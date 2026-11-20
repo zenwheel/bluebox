@@ -451,11 +451,22 @@ gaddr tb_PrOpenDoc(gaddr h, gaddr port, gaddr pIOBuf)
      * to draw; the recording is what gets printed. */
     int w = page.right - page.left, hgt = page.bottom - page.top;
     uint32_t row = (uint32_t)((w + 15) / 16 * 2);
-    job_bits = tb_NewPtr((int32_t)(row * (uint32_t)hgt), false, true);
+    job_bits = row <= 0x3FFE ? tb_NewPtr((int32_t)(row * (uint32_t)hgt), false, true) : 0;
+    qrect bounds = page;
+    if (!job_bits) {
+        /* A page too big for the heap (a print record asking for a high
+         * resolution: PostCard's documents' 19584 by 25344) draws into a
+         * strip at its top left, the rest clipped: it is the recording
+         * that is printed. */
+        row = 2;
+        bounds.right = (int16_t)(page.left + 16);
+        bounds.bottom = (int16_t)(page.top + 1);
+        job_bits = tb_NewPtr((int32_t)row, false, true);
+    }
     tb_OpenPort(port);
     wr32(port + GrafPort_portBits_off, job_bits);
     wr16(port + GrafPort_portBits_off + 4, (uint16_t)row);
-    qrect_put(port + GrafPort_portBits_off + 6, page);
+    qrect_put(port + GrafPort_portBits_off + 6, bounds);
     qrect_put(port + GrafPort_portRect_off, page);
     tb_RectRgn(GrafPort_visRgn(port), port + GrafPort_portRect_off);
     job_port = port;
@@ -473,9 +484,17 @@ void tb_PrOpenPage(gaddr port, gaddr pPageFrame)
      * as the drivers do (El Verbo Simple draws its form after opening a
      * port of its own and closing it again). */
     tb_SetPort(port);
+    /* A fresh page in the bitmap PrOpenDoc gave the port, and no more:
+     * a program may point the port at a bitmap of its own, or give it
+     * other bounds, before it opens the page (PostCard's documents, whose
+     * bounds would have cleared the application's code and stack). */
     gaddr bits = rd32(port + GrafPort_portBits_off);
     qrect b = qrect_get(port + GrafPort_portBits_off + 6);
-    gmemset(bits, 0, (uint32_t)rd16(port + GrafPort_portBits_off + 4) * (uint32_t)(b.bottom - b.top));
+    uint32_t n = (uint32_t)(rd16(port + GrafPort_portBits_off + 4) & 0x3FFF) * (uint32_t)(b.bottom > b.top ? b.bottom - b.top : 0);
+    if (bits && bits == job_bits) {
+        uint32_t size = (uint32_t)tb_GetPtrSize(job_bits);
+        gmemset(bits, 0, n < size ? n : size);
+    }
     qd_rec_open_page();
 }
 

@@ -529,10 +529,16 @@ static unsigned hist_len, hist_pos;
 
 static void trace_68k(cpu68k *c)
 {
+    /* A run through zeroed memory (ORI.B #0,D0 after ORI.B) is kept as
+     * its first instruction, so the jump into it stays in the history. */
+    uint16_t op = rd16(c->pc);
+    unsigned last = (hist_pos + hist_len - 1) % hist_len;
+    if (op == 0 && hist[last].op == 0 && hist[last].pc && c->pc - hist[last].pc <= 0x100000)
+        return;
     hist[hist_pos].pc = c->pc;
     hist[hist_pos].a7 = c->a[7];
     hist[hist_pos].d0 = c->d[0];
-    hist[hist_pos].op = rd16(c->pc);
+    hist[hist_pos].op = op;
     hist_pos = (hist_pos + 1) % hist_len;
 }
 

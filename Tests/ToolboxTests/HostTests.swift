@@ -257,6 +257,35 @@ extension BlueBox {
             tb_DisposePtr(other)
         }
 
+        /// A print record whose page is too big for a bitmap in the heap (a
+        /// typesetter's resolution) gets a strip to draw in, and PrOpenPage
+        /// clears only that, not memory from address 0 on (PostCard's
+        /// documents' Print wiped the program's code and stack).
+        @Test func aHugePageClearsOnlyItsBitmap() throws {
+            launchTestApp()
+            _ = initToolbox()
+            let h = tb_NewHandle(120, false, true)
+            tb_PrOpen()
+            tb_PrintDefault(h)
+            let p = rd32(h)
+            wr16(p + 8, 0); wr16(p + 10, 0); wr16(p + 12, 0x6300); wr16(p + 14, 0x4C80) // rPage
+            let canary = tb_NewPtr(16, false, true)
+            wr32(canary, 0x1234_5678)
+            let port = tb_PrOpenDoc(h, 0, 0)
+            #expect(port != 0)
+            let bits = rd32(port + UInt32(GrafPort_portBits_off))
+            #expect(bits != 0)
+            #expect(tb_GetPtrSize(bits) >= Int32(rd16(port + UInt32(GrafPort_portBits_off) + 4)))
+            tb_PrOpenPage(port, 0)
+            #expect(rd32(canary) == 0x1234_5678)
+            tb_MoveTo(100, 100)
+            tb_LineTo(5000, 5000)
+            #expect(rd32(canary) == 0x1234_5678)
+            tb_PrClosePage(port)
+            tb_PrCloseDoc(port)
+            tb_DisposePtr(canary)
+        }
+
         /// DrawText with a negative count draws nothing, on the page too
         /// (SIOW programs' Print did so, and the recording copied -127 bytes).
         @Test func negativeTextCountDrawsNothing() throws {
