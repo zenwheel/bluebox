@@ -2008,6 +2008,12 @@ static void sound_replay_due(void)
  * none of it either). */
 static void heard_trim_all(void)
 {
+    /* Called at every pump: the clock read only with something kept. */
+    bool any = sd_chan.nheard || hw_chan.nheard;
+    for (int i = 0; i < MAX_CHANNELS && !any; i++)
+        any = chans[i].nheard;
+    if (!any)
+        return;
     uint64_t now = now_ns();
     for (int i = 0; i < MAX_CHANNELS; i++)
         if (chans[i].nheard)

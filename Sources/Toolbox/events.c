@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "carbon_events.h"
 #include "machine.h"
 #include "qd_internal.h"
@@ -1312,12 +1313,9 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
          * the program sleeps, as it did on a Mac: then the wait is cut into
          * slices with the work done between them. */
         uint64_t total_ns = (uint64_t)(sleep > 600 ? 600 : sleep) * 1000000000ULL / 60;
-        struct timespec start;
-        clock_gettime(CLOCK_MONOTONIC, &start);
+        uint64_t start = bb_clock_ns();
         for (;;) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            uint64_t spent = (uint64_t)(now.tv_sec - start.tv_sec) * 1000000000ULL + (uint64_t)(now.tv_nsec - start.tv_nsec);
+            uint64_t spent = bb_clock_ns() - start;
             if (spent >= total_ns)
                 break;
             /* Woken only when the work is due: a Time Manager task's
@@ -1580,12 +1578,14 @@ BB_HOST static FILE *stall_log;
 
 static uint64_t mono_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
-static void note_poll(void) { last_poll_ns = mono_ns(); }
+static void note_poll(void)
+{
+    if (stall_log) /* only the stall log's watch reads it */
+        last_poll_ns = mono_ns();
+}
 
 bool time_in_interrupt(void);
 const char *trap_name(uint16_t tw);

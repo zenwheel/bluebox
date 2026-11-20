@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "present.h"
 #include "present_backend.h"
 
@@ -16,9 +17,7 @@ void ev_wake(void);
 
 uint64_t present_now_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 /* ---- Refreshes ---- */

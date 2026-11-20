@@ -91,7 +91,8 @@ bool hw_select_machine(const char *name)
 /* Time: the VIA's clock is the 68000's divided by ten */
 
 #define VIA_HZ 783360u
-static uint64_t via_clock(void) { return machine_time_ns() * 306u / 390625u; }
+static uint64_t via_clock_at(uint64_t ns) { return ns * 306u / 390625u; }
+static uint64_t via_clock(void) { return via_clock_at(machine_time_ns()); }
 
 /* ------------------------------------------------------------------ */
 /* VIA 1 */
@@ -123,7 +124,7 @@ static uint16_t t1_counter(uint64_t now)
 
 static void via_update(void)
 {
-    uint64_t ns = machine_time_ns(), now = via_clock();
+    uint64_t ns = machine_time_ns(), now = via_clock_at(ns); /* one read a pump */
     /* timer 1 */
     if (via.t1_on) {
         uint64_t e = now - via.t1_start, period = (uint64_t)via.t1l + 2;

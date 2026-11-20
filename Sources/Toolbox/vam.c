@@ -208,9 +208,21 @@ static int32_t ot_task_destroy(uint32_t id, int kind)
     return noErr;
 }
 
-/* The tasks whose time has come, from the Time Manager's pump. */
+/* Whether a task is scheduled: served every few ms. */
+bool ot_tasks_in_flight(void)
+{
+    for (int i = 0; i < MAX_OT_TASKS; i++)
+        if (ot_tasks[i].kind && ot_tasks[i].scheduled)
+            return true;
+    return false;
+}
+
+/* The tasks whose time has come, from the Time Manager's pump: the clock
+ * read only with one scheduled. */
 void ot_tasks_pump(void)
 {
+    if (!ot_tasks_in_flight())
+        return;
     uint64_t now = machine_time_ns();
     for (int i = 0; i < MAX_OT_TASKS; i++) {
         ot_task *t = &ot_tasks[i];
@@ -227,15 +239,6 @@ void ot_tasks_pump(void)
         else
             ppc_call(t->proc, &arg, 1);
     }
-}
-
-/* Whether a task is scheduled: served every few ms. */
-bool ot_tasks_in_flight(void)
-{
-    for (int i = 0; i < MAX_OT_TASKS; i++)
-        if (ot_tasks[i].kind && ot_tasks[i].scheduled)
-            return true;
-    return false;
 }
 
 static void ot_CreateTimerTask(ppc_cpu *c) { RETURN(ot_task_new(TASK_TIMER, R(0), R(1))); }

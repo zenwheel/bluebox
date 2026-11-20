@@ -369,7 +369,7 @@ bool qt_tune_playing(void)
 
 void qt_tune_pump(void)
 {
-    if (pumping)
+    if (pumping || !qt_tune_playing()) /* the clock read only for a tune playing */
         return;
     pumping = true;
     uint64_t now = machine_time_ns();

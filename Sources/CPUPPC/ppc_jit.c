@@ -60,6 +60,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "jit.h"
 #include "ppc.h"
 
@@ -1010,9 +1011,7 @@ static void emit_branch(tctx *t, uint32_t op, uint32_t pc)
 
 static uint64_t now_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 static uint64_t build_id(void)

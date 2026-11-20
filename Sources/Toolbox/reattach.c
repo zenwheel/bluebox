@@ -54,6 +54,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "bbclock.h"
 #include "hibernate.h"
 #include "hostgl.h"
 #include "machine.h"
@@ -87,9 +88,7 @@ BB_HOST static int64_t host_clock_offset; /* (made again at each restore from sa
 
 static uint64_t host_mono_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 uint64_t host_clock_ns(void) { return (uint64_t)((int64_t)host_mono_ns() + host_clock_offset); }

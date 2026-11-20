@@ -14,6 +14,7 @@
 #include <stdatomic.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "machine.h"
 #include "tb_internal.h"
 
@@ -32,9 +33,7 @@ BB_HOST static uint64_t held_since;
 
 static uint64_t mono_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 /* With the lock held: wait for a change, at most ns. */

@@ -55,6 +55,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "hostgl.h"
 #include "machine.h"
 #include "ppc.h"
@@ -82,9 +83,7 @@ BB_HOST static char last_where[256];           /* what kept it from a safe point
 
 static uint64_t host_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 void machine_drain_begin(bool exit_run)

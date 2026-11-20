@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "bbclock.h"
 #include "carbon_events.h"
 #include "forks.h"
 #include "hw68k.h"
@@ -172,9 +173,7 @@ void machine_set_hilite_color(uint16_t r, uint16_t g, uint16_t b)
 
 static uint64_t now_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 /* The processor we present: a 68040 with its FPU (a Quadra 800) by
@@ -1181,6 +1180,7 @@ static const unsigned throttle_duty[3] = { 100, 50, 10 }; /* percent of a period
 BB_HOST static _Atomic int host_visibility;
 BB_HOST static int throttled_at;
 BB_HOST static uint64_t throttle_period, throttle_cpu0;
+BB_HOST static uint64_t throttle_used, throttle_used_at; /* the period's use at the last look, and when */
 BB_HOST static int throttle_enabled = -1; /* the run's environment */
 
 void machine_set_host_visibility(int level)
@@ -1213,13 +1213,22 @@ static void throttle(void)
         throttle_period = 0;
         return;
     }
-    uint64_t now = now_ns(), used = thread_cpu_ns();
+    uint64_t now = now_ns();
     if (!throttle_period || now - throttle_period >= THROTTLE_PERIOD_NS) {
-        throttle_period = now;
-        throttle_cpu0 = used;
+        throttle_period = throttle_used_at = now;
+        throttle_cpu0 = thread_cpu_ns();
+        throttle_used = 0;
         return;
     }
-    if (used - throttle_cpu0 < (uint64_t)THROTTLE_PERIOD_NS * throttle_duty[v] / 100)
+    /* The thread's time (dear to read, a hundred times the clock) is
+     * looked at only once it may have used its share: it can't have used
+     * more since the last look than the time since. */
+    uint64_t share = (uint64_t)THROTTLE_PERIOD_NS * throttle_duty[v] / 100;
+    if (throttle_used + (now - throttle_used_at) < share)
+        return;
+    throttle_used = thread_cpu_ns() - throttle_cpu0;
+    throttle_used_at = now;
+    if (throttle_used < share)
         return;
     throttled_at = v;
     wall_wait(throttle_period + THROTTLE_PERIOD_NS - now, shown_more);

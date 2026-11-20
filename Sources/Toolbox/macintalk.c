@@ -40,6 +40,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "forks.h"
 #include "hw68k.h"
 #include "tb_internal.h"
@@ -326,12 +327,7 @@ static void open_native(cpu68k *c, uint16_t tw)
     c->d[0] = (uint32_t)(int32_t)err;
 }
 
-static double now_seconds(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
-}
+static double now_seconds(void) { return (double)bb_clock_ns() / 1e9; }
 
 /* The channel's voice and settings, from MacinTalk's. */
 static void apply(mt_speech *s)

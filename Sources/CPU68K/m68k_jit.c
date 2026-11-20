@@ -49,6 +49,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "jit.h"
 #include "m68k.h"
 
@@ -1382,9 +1383,7 @@ static void exec_insn(tctx *t, uint32_t len, uint32_t left)
 
 static uint64_t now_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return bb_clock_ns();
 }
 
 static uint64_t build_id(void)

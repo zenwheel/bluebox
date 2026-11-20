@@ -27,6 +27,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "forks.h"
 #include "machine.h"
 #include "phonwords.h"
@@ -217,12 +218,7 @@ int speech_symbol_phonemes(const uint8_t *text, int len, uint8_t *out, int max)
     return symbol_phonemes(text, len, out, max);
 }
 
-static double now_seconds(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
-}
+static double now_seconds(void) { return (double)bb_clock_ns() / 1e9; }
 
 /* The clock phonemes are timed by (a test's own, or the host's). */
 static double (*clock_fn)(void) = now_seconds;
@@ -727,7 +723,9 @@ static void deliver(void)
     memcpy(evs, pending, sizeof evs[0] * (size_t)n);
     npending = 0;
     pthread_mutex_unlock(&lock);
-    double now = clock_fn();
+    /* The clock read only when there is something to time (each pump
+     * comes here). */
+    double now = n ? clock_fn() : 0;
     for (int i = 0; i < n; i++) {
         if (evs[i].channel < 0 || evs[i].channel >= MAX_CHANNELS)
             continue;
@@ -780,10 +778,14 @@ static void deliver(void)
             break;
         }
     }
-    now = clock_fn();
+    bool due = false;
     for (int i = 0; i < MAX_CHANNELS; i++)
-        if (channels[i].chan && channels[i].busy && !channels[i].paused && (channels[i].nph || channels[i].close_at))
+        if (channels[i].chan && channels[i].busy && !channels[i].paused && (channels[i].nph || channels[i].close_at)) {
+            if (!due)
+                now = clock_fn();
+            due = true;
             phonemes_due(&channels[i], now, false);
+        }
     delivering = false;
 }
 
@@ -804,8 +806,10 @@ bool speech_waiting(void)
 static void serve_host(void)
 {
     static double last;
+    if (!speech_waiting()) /* first: the clock is read at every pump */
+        return;
     double t = now_seconds();
-    if (t - last >= 0.002 && speech_waiting()) {
+    if (t - last >= 0.002) {
         last = t;
         machine_serve_main_thread();
     }

@@ -610,6 +610,11 @@ void os9svc_pump(void)
         memmove(&queued[0], &queued[1], (size_t)(--nqueued) * sizeof queued[0]);
         call_handler(h, p1, p2);
     }
+    bool any = false; /* the clock read only with a timer set */
+    for (int i = 0; i < MAX_TIMERS && !any; i++)
+        any = timers[i].used;
+    if (!any)
+        return;
     uint64_t now = abs_now();
     for (int i = 0; i < MAX_TIMERS; i++) {
         if (!timers[i].used || timers[i].due > now)

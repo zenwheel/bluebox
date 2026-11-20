@@ -497,8 +497,11 @@ void time_pump(void)
     speech_interrupt();   /* the Speech Manager's callbacks, as the voice reaches them */
     adb_pump();
     hw_pump();            /* the VIA's timers and interrupts, the sound buffer */
-    uint64_t t = now();
-    for (int i = 0; i < MAX_TASKS; i++) {
+    bool armed = false; /* the clock read only with a task waiting */
+    for (int i = 0; i < MAX_TASKS && !armed; i++)
+        armed = timers[i].tm && timers[i].active;
+    uint64_t t = armed ? now() : 0;
+    for (int i = 0; armed && i < MAX_TASKS; i++) {
         if (!timers[i].tm || !timers[i].active || timers[i].due > t)
             continue;
         gaddr tm = timers[i].tm;
