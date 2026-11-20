@@ -128,6 +128,7 @@ bool dialog_std_filter(gaddr d, gaddr evt, gaddr itemp);
 int window_button(gaddr w, int n, char *title, size_t size, int *x, int *y); /* controls.c */
 bool ctl_push_button(gaddr ch, bool custom);
 void walker_idle(uint64_t now);
+void walker_slice(uint64_t icount);
 uint64_t walker_next_in(void); /* ns to the walk's next step; 0: due, or no walk */
 void walker_note_drawn(gaddr port, int top, int left, int bottom, int right); /* a picture drawn into a port */
 /* For the screen walk: a rectangle a point was tested against (PtInRect,

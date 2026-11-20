@@ -3425,6 +3425,8 @@ const hb_static hb_statics[] = {
     { "Toolbox/sound_input.c", "capturing", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/sound_input.c", "dev", 48, 0, 0xccefc790c6bc8106 },
     { "Toolbox/sound_input.c", "filter_stub", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/sound_input.c", "inner_buffer", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/sound_input.c", "inner_size", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/sound_input.c", "phase", 8, 0, 0x0a8c63534ea8bcfa },
     { "Toolbox/sound_input.c", "prev_in", 4, 0, 0x2f30739a97d4ec61 },
     { "Toolbox/sound_input.c", "rec", 88, 229, 0x6b976719a456155e },
@@ -3628,7 +3630,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1742;
+const unsigned hb_nstatics = 1744;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

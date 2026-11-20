@@ -286,12 +286,49 @@ static void write_word(jit_engine *e, uint32_t *at, uint32_t w)
     jit_code_write_end(&e->code, at, 4);
 }
 
+/* How often the block at each pc has been killed by stores into its code:
+ * a program that writes its own code as it runs (Vu-Mac's PowerPC loops
+ * patch their own instructions) had each block translated again for every
+ * pass, 33 million times in 200 million instructions, a hundred times the
+ * interpreter's time.  Past CHURN kills the pc is left to the interpreter,
+ * by a marker linked to no code, which no store takes away. */
+/* Kills count only as they come in a run with few other blocks made between
+ * them (WINDOW): code a program loads at the same place now and then (a
+ * segment unloaded and loaded again) stays translated. */
+enum { NCHURN = 4096, CHURN = 8, WINDOW = 64 };
+BB_HOST static struct {
+    uint32_t pc;
+    uint16_t kills;
+    uint8_t map;
+    uint64_t at; /* installs at the last kill */
+} churn[NCHURN];
+BB_HOST static uint64_t installs; /* blocks made, every engine */
+BB_HOST static bool churn_off;   /* ppc_jit_selftest's blocks, one after another at one place */
+
+static unsigned churn_slot(uint32_t pc) { return (pc >> 1) * 2654435761u >> 20 & (NCHURN - 1); }
+
+bool jit_churning(const jit_engine *e, uint32_t pc)
+{
+    unsigned s = churn_slot(pc);
+    return !churn_off && churn[s].pc == pc && churn[s].map == e->map_bit && churn[s].kills >= CHURN;
+}
+
+void jit_churn_watch(bool on) { churn_off = !on; }
+
 /* Take a block out of use: no more lookups find it, and code that still
  * branches to it (chained exits) is sent back to the dispatcher. */
 static void kill(jit_engine *e, jit_block *b)
 {
     if (!b->live)
         return;
+    if (b->ninsn) {
+        unsigned s = churn_slot(b->pc);
+        if (churn[s].pc != b->pc || churn[s].map != e->map_bit || installs - churn[s].at > WINDOW)
+            churn[s].pc = b->pc, churn[s].map = (uint8_t)e->map_bit, churn[s].kills = 0;
+        if (churn[s].kills < 0xFFFF)
+            churn[s].kills++;
+        churn[s].at = installs;
+    }
     b->live = false;
     for (jit_block **p = &e->pcs[pc_bucket(e, b->pc)]; *p; p = &(*p)->next)
         if (*p == b) {
@@ -354,7 +391,7 @@ void jit_flush(jit_engine *e)
 {
     for (size_t i = 0; i < e->npool; i++) {
         jit_block *b = e->pool[i];
-        if (b->live)
+        if (b->live && b->len)
             mem_code_unmark(on_bus(e, b->pc), on_bus(e, b->pc) + b->len, e->map_bit);
         bb_host_free(b);
     }
@@ -397,6 +434,7 @@ static jit_block *new_block(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t
     jit_block *b = bb_host_calloc(1, sizeof *b);
     if (!b)
         return NULL;
+    installs++;
     b->pc = pc;
     b->ninsn = ninsn;
     b->len = len;
@@ -404,7 +442,8 @@ static jit_block *new_block(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t
     e->pool[e->npool++] = b;
     b->next = e->pcs[pc_bucket(e, pc)];
     e->pcs[pc_bucket(e, pc)] = b;
-    link_regions(e, b, on_bus(e, pc), len);
+    if (len) /* (a churning pc's marker is linked to no code: it stays) */
+        link_regions(e, b, on_bus(e, pc), len);
     for (int d = 0; d < ndeps && d < JIT_MAX_DEPS; d++)
         if (deps[d].len) {
             b->deps[b->ndeps++] = deps[d];

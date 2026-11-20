@@ -1596,6 +1596,11 @@ void tb_GetMouse(gaddr p)
     idle_wrote(p, 4);
     if (!moved)
         idle_poll();
+    /* The mouse still and up, asked for again and again: a program waiting
+     * for a click on a screen of its own, which never asks the Event
+     * Manager (NGL's Button Sample, reading the button from MBState). */
+    if (!moved && !down && !host_attached && g_cpu)
+        walker_idle(g_cpu->icount);
 }
 
 /* ---------------------------------------------------------------------- */

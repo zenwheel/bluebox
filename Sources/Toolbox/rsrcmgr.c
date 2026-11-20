@@ -459,12 +459,18 @@ void res_err_proc(int16_t e)
 
 /* RomMapInsert: the next call also searches the ROM's resources (here the
  * System file stands in for the ROM, so it always does), loading them as
- * TmpResLoad says; both are cleared after that one call. */
+ * TmpResLoad says; both are cleared after that one call.  TmpResLoad is
+ * for the ROM's resources only: one of the program's own is loaded as
+ * ResLoad says (MacApp's UseROMMap sets RomMapInsert alone, TmpResLoad
+ * left clear, and the GetResource of a CODE segment that came next loaded
+ * nothing: FileIndexer relocated an empty segment for ever). */
+BB_HOST static int rom_load = -1; /* TmpResLoad during such a call */
+
 static uint8_t rom_map_begin(void)
 {
     uint8_t saved = rd8(LM_ResLoad);
     if (rd8(LM_RomMapInsert))
-        wr8(LM_ResLoad, rd8(LM_TmpResLoad));
+        rom_load = rd8(LM_TmpResLoad);
     return saved;
 }
 
@@ -472,9 +478,23 @@ static void rom_map_end(uint8_t saved)
 {
     if (!rd8(LM_RomMapInsert))
         return;
+    rom_load = -1;
     wr8(LM_ResLoad, saved);
     wr8(LM_RomMapInsert, 0);
     wr8(LM_TmpResLoad, 0);
+}
+
+/* A resource found by a call that searches the ROM too: the System file's
+ * loaded as TmpResLoad says. */
+static gaddr load_found(gaddr maph, uint32_t r, uint32_t type)
+{
+    if (rom_load < 0 || maph != rd32(LM_SysMapHndl))
+        return load_ref(maph, r, type);
+    uint8_t saved = rd8(LM_ResLoad);
+    wr8(LM_ResLoad, (uint8_t)rom_load);
+    gaddr h = load_ref(maph, r, type);
+    wr8(LM_ResLoad, saved);
+    return h;
 }
 
 static gaddr get_res_in(uint32_t type, int16_t id, bool one);
@@ -492,7 +512,7 @@ static gaddr get_res_in(uint32_t type, int16_t id, bool one)
     for (gaddr maph = cur_map(); maph; maph = map_next(maph)) {
         uint32_t r = find_ref(maph, type, id);
         if (r)
-            return load_ref(maph, r, type);
+            return load_found(maph, r, type);
         if (one)
             break;
     }
@@ -519,7 +539,7 @@ static gaddr get_named(uint32_t type, gaddr name, bool one)
             for (unsigned j = 0; j < n; j++) {
                 uint32_t r = ref_off(maph, (unsigned)t, j);
                 if (name_matches(maph, r, name))
-                    return load_ref(maph, r, type);
+                    return load_found(maph, r, type);
             }
         }
         if (one)
@@ -529,8 +549,24 @@ static gaddr get_named(uint32_t type, gaddr name, bool one)
     return 0;
 }
 
-gaddr tb_GetNamedResource(int32_t typ, gaddr nam) { return get_named((uint32_t)typ, nam, false); }
-gaddr tb_Get1NamedResource(int32_t typ, gaddr s) { return get_named((uint32_t)typ, s, true); }
+/* RomMapInsert holds for the next call that searches the maps, whichever it
+ * is, and is cleared by it, not only by GetResource (MacApp's AddAllRsrc
+ * sets it before each GetIndResource, and the last one is left set). */
+gaddr tb_GetNamedResource(int32_t typ, gaddr nam)
+{
+    uint8_t saved = rom_map_begin();
+    gaddr h = get_named((uint32_t)typ, nam, false);
+    rom_map_end(saved);
+    return h;
+}
+
+gaddr tb_Get1NamedResource(int32_t typ, gaddr s)
+{
+    uint8_t saved = rom_map_begin();
+    gaddr h = get_named((uint32_t)typ, s, true);
+    rom_map_end(saved);
+    return h;
+}
 
 static int16_t count_res(uint32_t type, bool one)
 {
@@ -546,8 +582,21 @@ static int16_t count_res(uint32_t type, bool one)
     return (int16_t)n;
 }
 
-int16_t tb_CountResources(int32_t typ) { return count_res((uint32_t)typ, false); }
-int16_t tb_Count1Resources(int32_t typ) { return count_res((uint32_t)typ, true); }
+int16_t tb_CountResources(int32_t typ)
+{
+    uint8_t saved = rom_map_begin();
+    int16_t n = count_res((uint32_t)typ, false);
+    rom_map_end(saved);
+    return n;
+}
+
+int16_t tb_Count1Resources(int32_t typ)
+{
+    uint8_t saved = rom_map_begin();
+    int16_t n = count_res((uint32_t)typ, true);
+    rom_map_end(saved);
+    return n;
+}
 
 static gaddr ind_res(uint32_t type, int16_t index, bool one)
 {
@@ -561,7 +610,7 @@ static gaddr ind_res(uint32_t type, int16_t index, bool one)
         if (t >= 0) {
             unsigned n = type_count(maph, (unsigned)t);
             if ((unsigned)remaining <= n)
-                return load_ref(maph, ref_off(maph, (unsigned)t, (unsigned)remaining - 1), type);
+                return load_found(maph, ref_off(maph, (unsigned)t, (unsigned)remaining - 1), type);
             remaining -= (int)n;
         }
         if (one)
@@ -571,8 +620,21 @@ static gaddr ind_res(uint32_t type, int16_t index, bool one)
     return 0;
 }
 
-gaddr tb_GetIndResource(int32_t typ, int16_t indx) { return ind_res((uint32_t)typ, indx, false); }
-gaddr tb_Get1IndResource(int32_t typ, int16_t i) { return ind_res((uint32_t)typ, i, true); }
+gaddr tb_GetIndResource(int32_t typ, int16_t indx)
+{
+    uint8_t saved = rom_map_begin();
+    gaddr h = ind_res((uint32_t)typ, indx, false);
+    rom_map_end(saved);
+    return h;
+}
+
+gaddr tb_Get1IndResource(int32_t typ, int16_t i)
+{
+    uint8_t saved = rom_map_begin();
+    gaddr h = ind_res((uint32_t)typ, i, true);
+    rom_map_end(saved);
+    return h;
+}
 
 /* Distinct types, in search order. */
 static int16_t types_visit(bool one, int16_t want, uint32_t *found)
@@ -601,11 +663,21 @@ static int16_t types_visit(bool one, int16_t want, uint32_t *found)
     return (int16_t)ns;
 }
 
-int16_t tb_CountTypes(void) { set_res_err(noErr); return types_visit(false, -1, NULL); }
-int16_t tb_Count1Types(void) { set_res_err(noErr); return types_visit(true, -1, NULL); }
+static int16_t count_types(bool one)
+{
+    uint8_t saved = rom_map_begin();
+    set_res_err(noErr);
+    int16_t n = types_visit(one, -1, NULL);
+    rom_map_end(saved);
+    return n;
+}
+
+int16_t tb_CountTypes(void) { return count_types(false); }
+int16_t tb_Count1Types(void) { return count_types(true); }
 
 static void ind_type(gaddr typ, int16_t indx, bool one)
 {
+    uint8_t saved = rom_map_begin();
     uint32_t t = 0;
     if (indx >= 1 && types_visit(one, indx, &t) == indx) {
         wr32(typ, t);
@@ -614,6 +686,7 @@ static void ind_type(gaddr typ, int16_t indx, bool one)
         wr32(typ, 0);
         set_res_err(resNotFound);
     }
+    rom_map_end(saved);
 }
 
 void tb_GetIndType(gaddr typ, int16_t indx) { ind_type(typ, indx, false); }

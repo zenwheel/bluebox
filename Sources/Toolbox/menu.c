@@ -2529,8 +2529,11 @@ bool menu_bar_item(int i, int n, char *text, size_t size, bool *enabled, bool *s
         return false;
     int len = rd8(it);
     int k = 0;
-    for (; k < len && k + 1 < (int)size; k++)
-        text[k] = (char)rd8(it + 1 + (gaddr)k);
+    /* A NUL in the text (CS ChemDraw Net starts its Windows menu's items
+     * with one) is left out, not taken for its end. */
+    for (int j = 0; j < len && k + 1 < (int)size; j++)
+        if (rd8(it + 1 + (gaddr)j))
+            text[k++] = (char)rd8(it + 1 + (gaddr)j);
     text[k] = 0;
     *submenu = rd8(it + 1 + (gaddr)len + 1) == 0x1B;
     *enabled = item_enabled(mh, n) && !(len && rd8(it + 1) == '-');

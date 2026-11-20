@@ -258,9 +258,10 @@ extension BlueBox {
             machine_skip_time(250_000_000)
             #expect(tb_SndChannelStatus(chan, 24, status) == 0)
             #expect(rd8(status + 12) == 0 && rd8(status + 14) == 0)
-            // A short buffer gets only what fits.
+            // A length short of an SCStatus is paramErr, nothing written
+            // (Classic Daleks passes a stale 3 and then asks the queue).
             gmemset(status, 0xEE, 24)
-            #expect(tb_SndChannelStatus(chan, 13, status) == 0 && rd8(status + 12) == 0 && rd8(status + 13) == 0xEE)
+            #expect(tb_SndChannelStatus(chan, 13, status) == -50 && rd8(status + 12) == 0xEE)
             #expect(tb_SndDisposeChannel(chan, 1) == 0)
         }
 

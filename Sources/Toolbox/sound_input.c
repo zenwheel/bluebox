@@ -285,6 +285,13 @@ static struct {
 
 static void stop_recording(int16_t result);
 
+/* The device's own buffer, for a recording into none (a NIL bufferPtr): the
+ * interrupt routine is given each piece there, as the driver's internal
+ * buffer filled (Amadeus's real-time spectrum records so, and waits for
+ * its routine to have seen some). */
+static gaddr inner_buffer;
+static uint32_t inner_size;
+
 /* Frames to bytes as the device keeps them, at `out`. */
 static void store(const int16_t *mono, uint32_t frames, uint8_t *out)
 {
@@ -371,6 +378,17 @@ static void record_pump(void)
         } else if (rec.buffer) {
             at = rec.buffer + rec.done;
             gput(at, bytes, n);
+        } else if (rec.pb && rd32(rec.pb + SPB_interruptRoutine)) {
+            if (n > inner_size) {
+                if (inner_buffer)
+                    tb_DisposePtr(inner_buffer);
+                inner_buffer = tb_NewPtr((int32_t)n, true, false);
+                inner_size = inner_buffer ? n : 0;
+            }
+            if (inner_buffer) {
+                at = inner_buffer;
+                gput(at, bytes, n);
+            }
         } else if (!rec.pb) {
             if (rec.done + n > rec.host_size) {
                 uint32_t size = (rec.done + n) * 2;

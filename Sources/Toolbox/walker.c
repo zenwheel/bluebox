@@ -58,6 +58,13 @@ static const uint64_t PATIENCE = 30000000000; /* ns */
 
 static bool walking;
 static int menu_i, item_n;  /* the next item to try */
+/* The items chosen, by menu and text: one that comes round again because
+ * items were put in above it (a Windows menu whose stationery choice
+ * opens a window listed first: CS ChemDraw Net's) is passed over, or the
+ * walk would choose it for ever. */
+enum { NCHOSEN = 1024 };
+static uint32_t chosen_items[NCHOSEN];
+static int nchosen_items;
 static int waits;           /* steps with every item left disabled */
 static uint32_t left_open;  /* one that stayed (its signature): a modeless window, walked past */
 
@@ -138,6 +145,7 @@ void machine_set_menu_walk(bool on)
     walking = on;
     menu_i = 0;
     item_n = 1;
+    nchosen_items = 0;
     waits = nopen = window_typed = 0;
     steps = field_dialogs = dialogs_shown = 0;
     field_window = 0;
@@ -1737,9 +1745,23 @@ uint64_t walker_next_in(void)
     return next_at - now;
 }
 
+/* The instruction count at the walk's last turn, for walker_slice. */
+static uint64_t turn_icount;
+
+/* At each slice: a program that has given the walk no turn for a long
+ * while is waiting in a loop of its own with no calls at all, reading the
+ * button or the keyboard from low memory (Puzzle Panic's About waits for
+ * MBState), and is given one. */
+void walker_slice(uint64_t icount)
+{
+    enum { NO_TURN = 300000000 }; /* instructions */
+    if (walking && icount - turn_icount > NO_TURN)
+        walker_idle(icount);
+}
+
 void walker_idle(uint64_t icount)
 {
-    (void)icount;
+    turn_icount = icount;
     uint64_t now = machine_time_ns();
     if (!walking || !g_cpu || g_cpu->halted || now < next_at)
         return;
@@ -2059,6 +2081,18 @@ void walker_idle(uint64_t icount)
                 continue;
             }
             int16_t id = menu_bar_id(mi);
+            uint32_t key = 2166136261u ^ (uint16_t)id;
+            for (const char *t = text; *t; t++)
+                key = (key ^ (uint8_t)*t) * 16777619u;
+            int seen = 0;
+            while (text[0] && seen < nchosen_items && chosen_items[seen] != key)
+                seen++;
+            if (text[0] && seen < nchosen_items) {
+                LOGF(LOG_TRAPS, "  walk passes menu %d item %d \"%s\" (chosen already)\n", id, n, text);
+                continue;
+            }
+            if (nchosen_items < NCHOSEN)
+                chosen_items[nchosen_items++] = key;
             snprintf(last, sizeof last, "menu %d item %d \"%s\"", id, n, text);
             say(last);
             chosen++;

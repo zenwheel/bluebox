@@ -1028,6 +1028,8 @@ static uint64_t build_id(void)
 static jit_block *translate(uint32_t pc)
 {
     uint64_t t0 = now_ns();
+    if (jit_churning(&E, pc))
+        return jit_marker(&E, pc, 0);
 
     /* How far the block goes. */
     uint32_t ops[MAX_INSN];
@@ -1350,6 +1352,9 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         return -1;
     }
     bool was = ppc_jit_enabled;
+    jit_churn_watch(false); /* every block at one place, each translated */
+    if (E.npool)
+        jit_flush(&E); /* (and no churning pc's marker left from before) */
     for (int iter = 0; iter < blocks; iter++) {
         int n = 1 + (int)(rnd(&s) % 40);
         uint32_t code[48];
@@ -1452,6 +1457,7 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         }
     }
     ppc_jit_enabled = was;
+    jit_churn_watch(true);
     bb_host_free(before);
     bb_host_free(after_i);
     return bad;

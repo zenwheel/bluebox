@@ -1414,13 +1414,33 @@ void tb_SetGrowZone(gaddr newgz)
     set_mem_err(noErr);
 }
 
+/* A zone's free bytes, kept while no block's header has changed since
+ * (heap_gen), as the Memory Manager kept zcbFree: MandelZot and PlayerPRO
+ * ask FreeMem over and over, and each walked every block of the zone. */
+enum { NFREE = 4 };
+BB_HOST static struct {
+    gaddr z, first, lim;
+    uint32_t gen, sum;
+} free_cache[NFREE];
+BB_HOST static unsigned free_next;
+
 static uint32_t total_free(gaddr z)
 {
+    gaddr first = z_first(z), lim = z_lim(z);
+    for (unsigned i = 0; i < NFREE; i++)
+        if (free_cache[i].z == z && z && free_cache[i].gen == heap_gen && free_cache[i].first == first &&
+            free_cache[i].lim == lim)
+            return free_cache[i].sum;
     uint32_t sum = 0;
-    gaddr lim = z_lim(z);
-    for (gaddr b = z_first(z); b < lim; b = b_next(b))
+    for (gaddr b = first; b < lim; b = b_next(b))
         if (b_use(b) == USE_FREE)
             sum += b_psize(b);
+    unsigned k = free_next++ % NFREE;
+    free_cache[k].z = z;
+    free_cache[k].first = first;
+    free_cache[k].lim = lim;
+    free_cache[k].gen = heap_gen;
+    free_cache[k].sum = sum;
     return sum;
 }
 

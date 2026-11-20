@@ -1526,6 +1526,8 @@ run_status machine_run(uint64_t max)
         events_script_pump(cpu.icount);
         events_sync_lowmem();
         time_pump();
+        if (!events_host_attached())
+            walker_slice(cpu.icount);
         /* A snapshot's at the slice boundary: taken once the slice's own
          * end is done (its ticks, input and interrupt-time work), as a
          * resumed machine starts with the next slice, which the one that

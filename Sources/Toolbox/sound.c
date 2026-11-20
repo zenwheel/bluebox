@@ -826,6 +826,18 @@ int16_t tb_SndPlayDoubleBuffer(gaddr chan, gaddr params)
 
 /* Run queued commands whose time has come: those queued before this pump
  * (a callback that queues another callBackCmd gets it at the next). */
+/* The queue is kept here, but its place in the guest's channel says
+ * whether it is empty, as the Sound Manager's did: qHead -1 when there is
+ * nothing waiting.  HyperCard 1.2 waits for that after a quietCmd. */
+static void show_queue(const channel *c)
+{
+    if (!c->chan || c->chan >= 0xFFFFFFFEu) /* gone (a callback disposed it), or private */
+        return;
+    bool empty = c->head == c->tail;
+    wr16(c->chan + SndChannel_qHead_off, empty ? 0xFFFF : (uint16_t)c->head);
+    wr16(c->chan + SndChannel_qTail_off, empty ? 0xFFFF : (uint16_t)c->tail);
+}
+
 static void pump(channel *c)
 {
     sound_replay_due(); /* a wait for the channel may come before any sound pump */
@@ -836,6 +848,7 @@ static void pump(channel *c)
         c->head = (c->head + 1) % QUEUE_LEN;
         dispatch(c, cmd, 0);
     }
+    show_queue(c);
 }
 
 static bool in_pump;
@@ -959,6 +972,7 @@ int16_t tb_SndNewChannel(gaddr chanpp, int16_t synth, int32_t init, gaddr userro
     if (!c)
         return notEnoughHardwareErr;
     c->init = init;
+    show_queue(c);
     return noErr;
 }
 
@@ -1037,6 +1051,7 @@ int16_t tb_SndDoImmediate(gaddr chan, gaddr cmdp)
     if (!c)
         return badChannel;
     dispatch(c, read_cmd(cmdp), cmdp);
+    show_queue(c);
     return noErr;
 }
 
@@ -1161,9 +1176,13 @@ int16_t tb_SndChannelStatus(gaddr chan, int16_t length, gaddr statusp)
     channel *c = find(chan);
     if (!c)
         return badChannel;
-    /* At most an SCStatus (24 bytes), whatever length the caller claims. */
-    if (length > 24)
-        length = 24;
+    /* At most an SCStatus (24 bytes), whatever length the caller claims;
+     * less than one is paramErr, nothing written.  (Classic Daleks passes
+     * a stale stack word, 3, for the length, and finding no error read the
+     * busy flag it was not given as busy for ever; with the error it asks
+     * the channel's queue instead.) */
+    if (length < 24)
+        return paramErr;
     pump(c);
     bool busy = c->head != c->tail || now_ns() < c->busy_until || c->db;
     /* SCStatus: scStartTime, scEndTime, scCurrentTime (seconds, unsigned
@@ -1183,10 +1202,8 @@ int16_t tb_SndChannelStatus(gaddr chan, int16_t length, gaddr statusp)
     st[14] = c->paused ? 1 : 0;
     uint32_t attr = (uint32_t)c->init;
     st[16] = (uint8_t)(attr >> 24), st[17] = (uint8_t)(attr >> 16), st[18] = (uint8_t)(attr >> 8), st[19] = (uint8_t)attr;
-    if (length > 0) {
-        gput(statusp, st, (uint32_t)length);
-        idle_wrote(statusp, (uint32_t)length);
-    }
+    gput(statusp, st, sizeof st);
+    idle_wrote(statusp, sizeof st);
     return noErr;
 }
 

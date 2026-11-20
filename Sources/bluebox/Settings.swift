@@ -297,6 +297,11 @@ let knownMachineRequirements: [UInt32: String] = [
     /* RARM RobotArm: its offscreen bitmap's size is the screen's row bytes
      * times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen */
     0x5241_524D: "plus",
+    /* RPM* Orion 1.82 (1988): takes the port InitWindows leaves current for
+     * a GrafPort and its portBits for the screen's; with Color QuickDraw
+     * that is the colour port, and the bitmap it builds from the pixel
+     * map's handle sent it clearing all of memory */
+    0x5250_4D2A: "se",
 ]
 
 /// Programs that need accurate timing, by creator: they time themselves by

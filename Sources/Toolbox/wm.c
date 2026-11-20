@@ -1538,6 +1538,21 @@ static gaddr new_window(gaddr storage, qrect bounds, gaddr title, bool vis, int1
     gaddr w = storage ? storage : tb_NewPtr(WindowRecord_SIZEOF, false, true);
     if (!w)
         return 0;
+    /* Storage that is a window still in the list (never closed) is taken
+     * out of it first: linked in front again, the list went round in a
+     * circle and the Window Manager with it.  Unite 2.1's Change Player
+     * makes its window again in the same record when the walk chose it
+     * with the one from the start still open. */
+    bool listed = false;
+    for (gaddr x = storage ? wlist() : 0; x && !listed; x = WindowRecord_nextWindow(x))
+        listed = same_window(x, w);
+    hrgn was;
+    hrgn_init(&was);
+    if (listed) {
+        if (wvisible(w))
+            rgn_read(WindowRecord_strucRgn(w), &was);
+        unlink_window(w);
+    }
     /* (CarbonLib's NewWindow made colour windows as NewCWindow does; a
      * Carbon program's storage, if any, is a CWindowRecord's size) */
     if (cfm_imports_carbonlib())
@@ -1586,6 +1601,9 @@ static gaddr new_window(gaddr storage, qrect bounds, gaddr title, bool vis, int1
     } else {
         calc_all_vis();
     }
+    if (!hrgn_empty(&was))
+        repaint(&was);
+    hrgn_free(&was);
     return w;
 }
 
@@ -2421,22 +2439,39 @@ void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)
 {
     if (!w)
         return;
-    hrgn old, pending;
+    hrgn old, old_cont, pending;
     hrgn_init(&old);
+    hrgn_init(&old_cont);
     hrgn_init(&pending);
     rgn_read(WindowRecord_strucRgn(w), &old);
+    rgn_read(WindowRecord_contRgn(w), &old_cont);
     rgn_read(WindowRecord_updateRgn(w), &pending);
     gaddr saved = qd_port();
     tb_SetPort(w);
     tb_PortSize(width, height);
     tb_SetPort(saved);
     call_wdef(w, wCalcRgns, 0);
-    hrgn now;
+    hrgn now, cont, tmp;
     hrgn_init(&now);
+    hrgn_init(&cont);
+    hrgn_init(&tmp);
     rgn_read(WindowRecord_strucRgn(w), &now);
-    hrgn_op(&old, &old, &now, RGN_UNION);
+    rgn_read(WindowRecord_contRgn(w), &cont);
+    /* What changed, as the ROM's SizeWindow had it: what the window no
+     * longer covers, its frame drawn again, and the content that is new;
+     * what it had and still has stays drawn and valid.  (The whole window
+     * erased and invalidated, MolView, sizing its palette to the same size
+     * while it drew it, was sent its update again and again.) */
+    hrgn_op(&old, &old, &now, RGN_DIFF);
+    hrgn_op(&tmp, &now, &cont, RGN_DIFF);
+    hrgn_op(&old, &old, &tmp, RGN_UNION);
+    hrgn_op(&tmp, &cont, &old_cont, RGN_DIFF);
+    hrgn_op(&old, &old, &tmp, RGN_UNION);
     if (wvisible(w)) /* a hidden window changes nothing on the screen */
         repaint(&old);
+    hrgn_free(&old_cont);
+    hrgn_free(&cont);
+    hrgn_free(&tmp);
     if (!flag) {
         /* The caller handles updating the new content itself: sizing adds
          * nothing to the update region, but what was already pending stays

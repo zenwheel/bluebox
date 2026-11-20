@@ -1469,6 +1469,8 @@ static uint8_t flags_read_at(uint32_t addr, uint32_t *len)
 static jit_block *translate(uint32_t pc)
 {
     uint64_t t0 = now_ns();
+    if (jit_churning(&E, pc))
+        return jit_marker(&E, pc, 0);
     tctx t;
     memset(&t, 0, sizeof t);
     memset(t.host, -1, sizeof t.host);
@@ -2150,6 +2152,9 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
     }
     bool was = cpu_jit_enabled, was_lookahead = lookahead;
     gen g = { &s, { 0 }, 0, scratch };
+    jit_churn_watch(false); /* every block at one place, each translated */
+    if (E.npool)
+        jit_flush(&E); /* (and no churning pc's marker left from before) */
     for (int iter = 0; iter < blocks; iter++) {
         /* Odd iterations chain blocks, with the flags looked for after
          * each: N Z V C may then be stale in SR where the code that
@@ -2233,6 +2238,7 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         }
     }
     cpu_jit_enabled = was;
+    jit_churn_watch(true);
     bb_host_free(before);
     bb_host_free(after_i);
     return bad;

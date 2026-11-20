@@ -865,6 +865,12 @@ static int iterate(gaddr cookie, uint32_t op, gaddr found, gaddr done, const fil
     eiter *it = eiter_of(cookie);
     if (!it || !found)
         return paramErr;
+    /* A new iterator goes on as kRegIterDescendants from where it was set:
+     * DVD Station walks the registry with kRegIterContinue from the first
+     * call, and with paramErr each time and done never set did so for
+     * ever. */
+    if (op == kRegIterContinue && !it->primed)
+        op = kRegIterSubTrees;
     if (op != kRegIterContinue) {
         entry *from = root ? find_in(root, it->start) : NULL;
         if (!from)

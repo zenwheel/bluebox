@@ -177,6 +177,11 @@ jit_block *jit_install(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t len,
                        uint32_t nwords, uint32_t dead_at, const jit_dep *deps, int ndeps);
 /* A marker: nothing translated at pc (len bytes looked at). */
 jit_block *jit_marker(jit_engine *e, uint32_t pc, uint32_t len);
+/* Whether the code at pc has been written over again and again since it
+ * was translated (code that changes itself as it runs): left to the
+ * interpreter, a marker in its place. */
+bool jit_churning(const jit_engine *e, uint32_t pc);
+void jit_churn_watch(bool on);
 void jit_flush(jit_engine *e);
 /* Point the exit stub that just left (if any) at n's entry. */
 void jit_chain(jit_engine *e, jit_block *n, uint64_t generation);
