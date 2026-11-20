@@ -1108,6 +1108,22 @@ extension BlueBox {
             #expect(select.wait(2) == menuChoice(2, 1))
         }
 
+        /// A choice clicked for twice (posted again while the program was on
+        /// its way to MenuSelect) leaves no press for Button once it is taken:
+        /// DOS-Namer's About box polls Button and ended at once.
+        @Test func aChoiceTakenLeavesNoPressForButton() {
+            launchTestApp()
+            setUpMenus()
+            tb_FlushEvents(-1, 0)
+            machine_choose_menu(2, 1)
+            machine_choose_menu(2, 1)
+            let ev = tb_NewPtr(16, false, true)
+            #expect(tb_GetNextEvent(2, ev) != 0) // the press in the menu bar
+            #expect(tb_MenuSelect(rd32(ev + 10)) == menuChoice(2, 1)!)
+            #expect(tb_Button() == 0)
+            tb_FlushEvents(-1, 0)
+        }
+
         /// Sliding from one menu to the next opens the second before the first
         /// closes; one choice must still come through promptly.
         @Test func movingBetweenMenusKeepsOneSession() {

@@ -364,6 +364,13 @@ static void note_park(thread *f)
 
 int thread_current_index(void) { return current; }
 
+/* Whether a lies in the running thread's own stack (a block in the heap). */
+bool thread_stack_holds(gaddr a)
+{
+    const thread *t = &threads[current];
+    return t->used && t->stack && a >= t->stack && a < t->stack + t->stack_size;
+}
+
 /* The threads a snapshot carries waiting (for the log). */
 int threads_parked(void)
 {

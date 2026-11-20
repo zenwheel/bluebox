@@ -136,12 +136,16 @@ void tb_CTabChanged(gaddr h)
 /* ---------------------------------------------------------------------- */
 /* Pixmaps and devices */
 
+/* A copy of the current device's pixel map, its pixels' address too, all
+ * but the colour table, which is a copy of the device's (Inside Macintosh:
+ * Imaging, NewPixMap).  ZOA Demo makes two and flips its window between
+ * them, giving only the second pixels of its own: the first is the screen,
+ * and with no address there it painted over low memory. */
 gaddr tb_NewPixMap(void)
 {
     gaddr h = tb_NewHandle(PixMap_SIZEOF, false, true);
     gaddr src = device_pixmap();
     gmemcpy(rd32(h), src, PixMap_SIZEOF);
-    PixMap_set_baseAddr(rd32(h), 0);
     uint32_t ct = PixMap_pmTable(src);
     if (ct) {
         tb_HandToHand(&ct);
@@ -366,11 +370,38 @@ static gaddr pixels_handle(gaddr pm)
     return 0;
 }
 
+/* A GWorld's port is a locked handle's, high in the heap, as QuickDraw
+ * made it: its first NewHandle, through the trap table.  HyperCard patches
+ * NewHandle before each NewGWorld to hand it a port of its own and take
+ * the patch out; never called, the patch stayed in and called itself. */
+static gaddr new_gworld_port(void)
+{
+    gaddr h = trap_new_handle_clear(CGrafPort_SIZEOF);
+    if (!h || !rd32(h))
+        return 0;
+    tb_MoveHHi(h);
+    tb_HLock(h);
+    return mem_strip(rd32(h));
+}
+
+/* The port's block: a handle's (above), or a pointer's in a GWorld made
+ * before ports were handles (a resumed snapshot's). */
+static void dispose_gworld_port(gaddr port)
+{
+    if (mm_pointer_valid(port)) {
+        tb_DisposePtr(port);
+        return;
+    }
+    gaddr h = tb_RecoverHandle(port, false);
+    if (h && mm_handle_valid(h))
+        tb_DisposeHandle(h);
+}
+
 int16_t tb_NewGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsRect, gaddr cTable, gaddr aGDevice,
                      int32_t flags)
 {
     gaddr saved = qd_port();
-    gaddr port = tb_NewPtr(CGrafPort_SIZEOF, false, true);
+    gaddr port = new_gworld_port();
     if (!port)
         return memFullErr;
     qd_open_screen_cport(port);
@@ -381,7 +412,7 @@ int16_t tb_NewGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsRect
     qrect pr, r = gworld_bounds(pixelDepth, qrect_get(boundsRect), depth, &pr);
     if (!set_pixels(port, r, depth, cTable)) {
         tb_CloseCPort(port);
-        tb_DisposePtr(port);
+        dispose_gworld_port(port);
         tb_SetPort(saved);
         return memFullErr;
     }
@@ -461,7 +492,7 @@ void tb_DisposeGWorld(gaddr port)
     tb_CloseCPort(port);
     if (bits)
         tb_DisposeHandle(bits);
-    tb_DisposePtr(port);
+    dispose_gworld_port(port);
 }
 
 void tb_GetGWorld(gaddr port, gaddr gdh)

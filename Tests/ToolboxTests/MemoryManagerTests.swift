@@ -32,6 +32,26 @@ extension BlueBox {
             #expect(mm_check_zone(appZone))
         }
 
+        /// A block carved by hand may be a whole number of words, not of
+        /// longs: UPS Helper's runtime splits a resource into blocks, the
+        /// last taking the resource's size correction.  The heap check
+        /// takes such a heap as the Memory Manager walks it.
+        @Test func blocksCarvedToWordsAreAHeap() {
+            #expect(!g_mem_24bit)
+            let p = tb_NewPtr(36, false, false) // 48 bytes with its header
+            #expect(p != 0 && rd32(p - 8) == 48)
+            wr32(p - 8, 16)
+            for (at, size) in [(p + 4, UInt32(18)), (p + 22, UInt32(14))] {
+                wr32(at, 0x4000_0000) // nonrelocatable, no size correction
+                wr32(at + 4, size)
+                wr32(at + 8, appZone)
+            }
+            #expect(mm_check_zone(appZone))
+            wr32(p - 8, 48)
+            tb_DisposePtr(p)
+            #expect(mm_check_zone(appZone))
+        }
+
         /// MaxApplZone grows the zone to the program's partition, not to
         /// all the room it could grow into (a program making its own heap
         /// of three quarters of the zone counted master pointers in a word,

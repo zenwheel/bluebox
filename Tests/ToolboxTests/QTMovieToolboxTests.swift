@@ -295,5 +295,23 @@ extension BlueBox {
             tb_DisposeMovieController(mc)
             tb_DisposeMovie(movie)
         }
+
+        /// The standard movie controller is a 'play' component a program may
+        /// open itself and use without a movie (ShareDraw quits without it).
+        @Test func movieControllerOpensAsAComponent() {
+            launchTestApp()
+            _ = initToolbox()
+            let mc = qtCall("OpenDefaultComponent", [fourCC("play"), 0])
+            #expect(mc != 0)
+            #expect(qtCall("MCSetControllerAttached", [mc, 0]) == 0)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 2); wr16(r + 2, 2); wr16(r + 4, 18); wr16(r + 6, 142)
+            #expect(qtCall("MCSetControllerBoundsRect", [mc, r]) == 0)
+            let out = tb_NewPtr(8, false, true)
+            #expect(qtCall("MCGetControllerBoundsRect", [mc, out]) == 0)
+            #expect(rd16(out + 4) == 18 && rd16(out + 6) == 142)
+            #expect(qtCall("CloseComponent", [mc]) == 0)
+            #expect(qtCall("MCGetControllerBoundsRect", [mc, out]) != 0) // closed: no instance
+        }
     }
 }

@@ -1305,6 +1305,7 @@ bool drain_take_rewind_ppc(struct ppc_cpu *c, const char *name);
 int threads_live(void);
 /* The running thread's index (0: the application's). */
 int thread_current_index(void);
+bool thread_stack_holds(gaddr a);
 int threads_parked(void);
 /* What the threads leave a snapshot unable to carry: the reason, or NULL
  * (each thread must wait in a Thread Manager call of its own level, or not

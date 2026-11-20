@@ -883,6 +883,37 @@ static void wheel_poll(void)
     pthread_mutex_unlock(&lock);
 }
 
+/* The menu bar clicks still waiting, taken back: the choice they were
+ * posted for has been made.  A click posted again while the program was
+ * on its way to MenuSelect was otherwise left in the queue, and a program
+ * polling Button afterwards saw the button down: DOS-Namer's About box
+ * ended its animation at once and disposed of a GWorld it never made. */
+void ev_drop_menubar_clicks(void)
+{
+    pthread_mutex_lock(&lock);
+    event keep[QSIZE];
+    int n = 0;
+    bool drop_up = false;
+    for (int i = qhead; i != qtail; i = (i + 1) % QSIZE) {
+        if (queue[i].what == mouseDown && queue[i].menubar) {
+            drop_up = true;
+            continue;
+        }
+        if (drop_up && queue[i].what == mouseUp) {
+            drop_up = false;
+            continue;
+        }
+        keep[n++] = queue[i];
+    }
+    if (n != (qtail - qhead + QSIZE) % QSIZE) {
+        qhead = 0;
+        qtail = n;
+        memcpy(queue, keep, (size_t)n * sizeof *keep);
+        qversion++;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 void ev_post_menubar_click(void)
 {
     pthread_mutex_lock(&lock);

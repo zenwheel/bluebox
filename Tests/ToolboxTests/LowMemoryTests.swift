@@ -14,6 +14,18 @@ extension BlueBox {
             g_cpu!.pointee.a.7 = stack + 65536 - 16
         }
 
+        /// CurApName is the application's name as the File Manager shows it,
+        /// in MacRoman: StuffIt InstallerMaker's installers open their own
+        /// data fork by it, and a host name's UTF-8 "ƒ" was not found.
+        @Test func curApNameIsMacRoman() {
+            launchTestApp(name: "Test ƒ App")
+            #expect(rd8(UInt32(LM_CurApName)) == 10 && rd8(UInt32(LM_CurApName) + 6) == 0xC4)
+            let pb = tb_NewPtr(128, true, true)
+            wr32(pb + 18, UInt32(LM_CurApName)) // ioNamePtr, the default volume and directory
+            #expect(tb_PBHOpenDF(pb, false) == 0)
+            #expect(tb_PBClose(pb, false) == 0)
+        }
+
         /// EventQueue holds the pending events as event records.
         @Test func eventQueueMirrorsTheEvents() {
             tb_FlushEvents(-1, 0)
@@ -432,6 +444,35 @@ extension BlueBox {
             #expect(tb_PBHGetVInfo(pb, false) == 0)
             #expect(rd32(pb + UInt32(HVolumeParam_ioVFilCnt_off)) == 3)
             #expect(rd32(pb + UInt32(HVolumeParam_ioVDirCnt_off)) == 1)
+        }
+
+        /// The boot volume's folders count the application's folder and the
+        /// folders in it, as its catalog lists them (Disk Librarian makes a
+        /// table of as many folders as the volume says, then walks them all).
+        @Test func theBootVolumeCountsTheApplicationsFolder() {
+            func dirCount() -> UInt32 {
+                _ = initToolbox()
+                let pb = tb_NewPtr(Int32(HVolumeParam_SIZEOF), false, true)
+                wr16(pb + UInt32(VolumeParam_ioVolIndex_off), 1)
+                #expect(tb_PBHGetVInfo(pb, false) == 0)
+                return rd32(pb + UInt32(HVolumeParam_ioVDirCnt_off))
+            }
+            let first = launchTestApp()
+            let before = dirCount()
+            // The same application in a folder with two folders in it.
+            let dir = tempDir()
+            for name in ["A", "B", "Test App", "._Test App"] {
+                let from = first.appendingPathComponent(name), to = dir.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: from.path) {
+                    try? FileManager.default.copyItem(at: from, to: to)
+                } else {
+                    try? FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+                }
+            }
+            bootMachine()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_launch(dir.appendingPathComponent("Test App").path, &err, err.count))
+            #expect(dirCount() == before + 2)
         }
 
         /// The mounted volume's drive is in the drive queue, on the CD-ROM

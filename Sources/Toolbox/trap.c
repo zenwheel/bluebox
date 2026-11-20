@@ -1364,9 +1364,15 @@ void trap_init(void)
  * a positive word, and a program reading a window's fields through nil
  * finds windowKind ($6C) there.  Snoop, its only window hidden, sends the
  * front window behind while its kind is negative (a desk accessory's). */
+enum { AUTOVECTOR_ROOM = 256 };
+
 void trap_autovectors(void)
 {
-    gaddr stub = mm_new_ptr_in(rd32(LM_SysZone), 6, false);
+    /* Each stub has a record's room after it: a program reading through
+     * nil takes a vector for a pointer and writes its fields there
+     * (ProCreation Life swaps the longs at +$28 and +$2C of what TRAP #6
+     * points at), over the stub's block, not the heap after it. */
+    gaddr stub = mm_new_ptr_in(rd32(LM_SysZone), AUTOVECTOR_ROOM, true);
     if (!stub)
         return;
     wr16(stub, 0x4EF9); /* JMP */
@@ -1376,7 +1382,7 @@ void trap_autovectors(void)
     /* TRAP #0-#15 (32..47) return at once: Mac OS used none of them, and
      * Apple HD SC Setup makes A/UX's getuid call (TRAP #0) whether or not
      * A/UX is running, then ignores the answer when it isn't. */
-    gaddr rte = mm_new_ptr_in(rd32(LM_SysZone), 2, false);
+    gaddr rte = mm_new_ptr_in(rd32(LM_SysZone), AUTOVECTOR_ROOM, true);
     if (!rte)
         return;
     wr16(rte, 0x4E73); /* RTE */

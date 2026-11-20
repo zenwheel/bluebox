@@ -18,10 +18,15 @@
 enum { fnfErrA = -43, paramErrA = -50, nsvErrA = -35 };
 /* tagHostPath is ours: the UTF-8 host path, exact even where Mac names
  * had to be shortened. */
-enum { tagParentName = 0, tagAbsolutePath = 2, tagHostPath = 0x434C, tagEnd = -1 };
+enum { tagParentName = 0, tagAbsolutePath = 2, tagHostPath = 0x434C, tagPad = 0x4350, tagEnd = -1 };
 enum { asiVolumeName = -1, asiAliasName = 0, asiParentName = 1 };
 
 #define FIXED_SIZE 150
+/* A minimal alias is the same size whatever it names, as the Alias
+ * Manager's were (a fixed part and the end): the paths it is resolved by
+ * here are padded out to their longest.  TruePix Installer copies its
+ * second minimal alias into a block the size of its first. */
+#define MINIMAL_SIZE (FIXED_SIZE + (4 + 1024) + (4 + PATH_MAX) + 4 + 4)
 
 static void put_pstr(uint8_t *dst, size_t max, const uint8_t *s, size_t n)
 {
@@ -48,7 +53,7 @@ static size_t add_tag(uint8_t *rec, size_t n, int16_t tag, const uint8_t *data, 
 /* Build an alias record for a Mac full path (and host path, if known) into
  * rec; returns its size. */
 static size_t build_record(const uint8_t *path, size_t plen, const char *host_path, bool folder, uint8_t *rec,
-                           uint32_t user_type)
+                           uint32_t user_type, bool minimal)
 {
     memset(rec, 0, FIXED_SIZE);
     /* Split "Volume:dir:...:parent:name". */
@@ -82,11 +87,18 @@ static size_t build_record(const uint8_t *path, size_t plen, const char *host_pa
     be16(rec + 132, 0xFFFF);
 
     size_t n = FIXED_SIZE;
-    if (nstart > vend + 1)
+    if (nstart > vend + 1 && !minimal)
         n = add_tag(rec, n, tagParentName, path + pstart, nstart - 1 - pstart);
     n = add_tag(rec, n, tagAbsolutePath, path, plen);
     if (host_path)
         n = add_tag(rec, n, tagHostPath, (const uint8_t *)host_path, strlen(host_path));
+    if (minimal && n + 8 <= MINIMAL_SIZE) {
+        size_t pad = MINIMAL_SIZE - n - 8;
+        be16(rec + n, (uint16_t)tagPad);
+        be16(rec + n + 2, (uint16_t)pad);
+        memset(rec + n + 4, 0, pad);
+        n += 4 + pad;
+    }
     be16(rec + n, (uint16_t)tagEnd);
     be16(rec + n + 2, 0);
     n += 4;
@@ -95,7 +107,7 @@ static size_t build_record(const uint8_t *path, size_t plen, const char *host_pa
 }
 
 /* The bytes and size an alias record needs for this path, at most. */
-#define MAX_RECORD (FIXED_SIZE + 4 + 64 + 4 + 1024 + 4 + PATH_MAX + 4)
+#define MAX_RECORD (FIXED_SIZE + 4 + 64 + 4 + 1024 + 4 + PATH_MAX + 4 + 4)
 
 static int16_t store(gaddr alias_out_or_handle, bool existing, const uint8_t *rec, size_t n)
 {
@@ -113,7 +125,7 @@ static int16_t store(gaddr alias_out_or_handle, bool existing, const uint8_t *re
     return noErr;
 }
 
-static int16_t alias_for_host(const char *given, gaddr alias, bool existing)
+static int16_t alias_for_host(const char *given, gaddr alias, bool existing, bool minimal)
 {
     char host[PATH_MAX];
     if (!realpath(given, host))
@@ -125,16 +137,16 @@ static int16_t alias_for_host(const char *given, gaddr alias, bool existing)
     struct stat st;
     bool folder = stat(host, &st) == 0 && S_ISDIR(st.st_mode);
     uint32_t user_type = existing && rd32(alias) ? rd32(rd32(alias)) : 0;
-    return store(alias, existing, rec, build_record(path, plen, host, folder, rec, user_type));
+    return store(alias, existing, rec, build_record(path, plen, host, folder, rec, user_type, minimal));
 }
 
 int16_t alias_new_for_host(const char *host, gaddr alias_out)
 {
     wr32(alias_out, 0);
-    return alias_for_host(host, alias_out, false);
+    return alias_for_host(host, alias_out, false, false);
 }
 
-static int16_t make_alias(gaddr target, gaddr alias, bool existing)
+static int16_t make_alias(gaddr target, gaddr alias, bool existing, bool minimal)
 {
     if (!target || !alias)
         return paramErrA;
@@ -142,17 +154,22 @@ static int16_t make_alias(gaddr target, gaddr alias, bool existing)
     if (!fm_host_path((int16_t)rd16(target + FSSpec_vRefNum_off), (int32_t)rd32(target + FSSpec_parID_off),
                       target + FSSpec_name_off, true, host, sizeof host))
         return nsvErrA;
-    return alias_for_host(host, alias, existing);
+    return alias_for_host(host, alias, existing, minimal);
 }
 
 int16_t tb_NewAlias(gaddr fromFile, gaddr target, gaddr alias)
 {
     if (alias)
         wr32(alias, 0);
-    return make_alias(target, alias, false);
+    return make_alias(target, alias, false, false);
 }
 
-int16_t tb_NewAliasMinimal(gaddr target, gaddr alias) { return tb_NewAlias(0, target, alias); }
+int16_t tb_NewAliasMinimal(gaddr target, gaddr alias)
+{
+    if (alias)
+        wr32(alias, 0);
+    return make_alias(target, alias, false, true);
+}
 
 int16_t tb_NewAliasMinimalFromFullPath(int16_t fullpathLength, gaddr fullpath, gaddr zoneName, gaddr serverName,
                                        gaddr alias)
@@ -163,14 +180,14 @@ int16_t tb_NewAliasMinimalFromFullPath(int16_t fullpathLength, gaddr fullpath, g
     uint8_t path[1024], rec[MAX_RECORD];
     gget(path, fullpath, (uint32_t)fullpathLength);
     bool folder = path[fullpathLength - 1] == ':';
-    return store(alias, false, rec, build_record(path, (size_t)fullpathLength, NULL, folder, rec, 0));
+    return store(alias, false, rec, build_record(path, (size_t)fullpathLength, NULL, folder, rec, 0, true));
 }
 
 int16_t tb_UpdateAlias(gaddr fromFile, gaddr target, gaddr alias, gaddr wasChanged)
 {
     if (wasChanged)
         wr8(wasChanged, 1);
-    return make_alias(target, alias, true);
+    return make_alias(target, alias, true, false);
 }
 
 /* Find a tag in the record; returns its data address (0 if absent). */

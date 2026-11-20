@@ -1680,6 +1680,13 @@ void tb_WritePartialResource(gaddr res, int32_t offset, gaddr buffer, int32_t co
     }
     if (offset + count > tb_GetHandleSize(res))
         tb_SetHandleSize(res, offset + count);
+    /* A locked handle with no room after it stays as it was: the bytes go
+     * nowhere rather than over the blocks after it (a2b music install
+     * writes 819 bytes through a locked 4-byte resource). */
+    if (offset + count > tb_GetHandleSize(res)) {
+        set_res_err((int16_t)rd16(LM_MemErr) ? (int16_t)rd16(LM_MemErr) : memFullErr);
+        return;
+    }
     gmemcpy(rd32(res) + (uint32_t)offset, buffer, (uint32_t)count);
     tb_ChangedResource(res);
     if (!rd16(LM_ResErr))
@@ -1692,6 +1699,10 @@ void tb_SetResourceSize(gaddr res, int32_t size)
     if (rd16(LM_ResErr))
         return;
     tb_SetHandleSize(res, size);
+    if (rd16(LM_MemErr)) {
+        set_res_err((int16_t)rd16(LM_MemErr));
+        return;
+    }
     tb_ChangedResource(res);
 }
 

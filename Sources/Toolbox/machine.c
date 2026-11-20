@@ -11,6 +11,7 @@
 
 #include "bbclock.h"
 #include "carbon_events.h"
+#include "filemgr_internal.h"
 #include "forks.h"
 #include "hw68k.h"
 #include "hostgl.h"
@@ -884,6 +885,20 @@ static bool is_installer(const char *name, uint32_t creator)
     return false;
 }
 
+/* Programs of the 32-bit days whose SIZE resource leaves the flag clear
+ * and that are not clean in 24-bit mode, by creator: Russian Spell Check
+ * 6.65 (1997) stores past a 64-byte block of its globals, over the next
+ * block's header, harmlessly in a 32-bit heap (its flags and size
+ * correction) and over its size in a 24-bit one. */
+static bool known_32bit(uint32_t creator)
+{
+    static const char *const creators[] = { "CASP" };
+    for (size_t i = 0; i < sizeof creators / sizeof *creators; i++)
+        if (creator == fourcc(creators[i]))
+            return true;
+    return false;
+}
+
 int machine_app_addressing(const char *app_path)
 {
     mac_file mf;
@@ -910,7 +925,8 @@ int machine_app_addressing(const char *app_path)
          * 32-bit mode, whatever its flags say (Dream Wars asks for 16 MB
          * and leaves the flag clear). */
         uint32_t min = d && size->data_len >= 10 ? (uint32_t)d[6] << 24 | (uint32_t)d[7] << 16 | (uint32_t)d[8] << 8 | d[9] : 0;
-        if (code && !ppc && !(d && (d[1] & 0x80)) && min <= GA24_TOP - 0x00400000u)
+        if (code && !ppc && !(d && (d[1] & 0x80)) && min <= GA24_TOP - 0x00400000u &&
+            !known_32bit(mac_file_creator(&mf)))
             bits = 24;
         rsrc_index_free(&idx);
     }
@@ -956,11 +972,19 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
     g_app_creator = mac_file_creator(&mf);
     g_is_finder = mac_file_type(&mf) == fourcc("FNDR");
 
-    const char *base = strrchr(app_path, '/');
-    base = base ? base + 1 : app_path;
-    pstr_from_c(LM_CurApName, mf.name[0] ? mf.name : base);
-    if (rd8(LM_CurApName) > 31)
-        wr8(LM_CurApName, 31);
+    /* The name the File Manager shows for the file, in MacRoman: a program
+     * opens its own data fork by CurApName (StuffIt InstallerMaker's
+     * installers read their archive so), and the host's UTF-8 name, with a
+     * "ƒ" in it, is not found. */
+    if (mf.name[0]) {
+        pstr_from_c(LM_CurApName, mf.name);
+        if (rd8(LM_CurApName) > 31)
+            wr8(LM_CurApName, 31);
+    } else {
+        uint8_t pname[32];
+        fm_mac_name(app_path, pname);
+        gput(LM_CurApName, pname, (uint32_t)pname[0] + 1);
+    }
 
     afterdark_apply_settings(app_path, mac_file_type(&mf), &mf.rsrc, &mf.rsrc_len); /* a module's kept settings */
     int16_t rn = rm_open_host_file(app_path, mf.rsrc, (uint32_t)mf.rsrc_len, true);

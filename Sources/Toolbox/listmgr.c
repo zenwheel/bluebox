@@ -514,8 +514,17 @@ static int16_t add_lines(gaddr list, int count, int at, bool rows)
             n.c[nr * n.cols + nc] = g.c[r * g.cols + c];
         }
     bb_free(g.c);
+    /* The cells' handle keeps its size: the ROM only inserted entries in
+     * the cell array.  Disinfectant writes its cells' data and offsets
+     * itself, the array's end entry left 0, then grows the handle by what
+     * it adds and writes to the end; shrunk by its last cell, it wrote
+     * four bytes past the block. */
+    gaddr cells = rd32(lp(list) + ListRec_cells_off);
+    int32_t had = tb_GetHandleSize(cells);
     grid_store(list, &n);
     grid_free(&n);
+    if (tb_GetHandleSize(cells) < had)
+        tb_SetHandleSize(cells, had);
     qrect vis = visible_of(list);
     set_visible(list, vis.top, vis.left);
     draw_all(list);
@@ -555,8 +564,17 @@ static void del_lines(gaddr list, int count, int at, bool rows)
             n.c[nr * n.cols + nc] = *src;
         }
     bb_free(g.c);
+    /* The cells' handle keeps its size: the ROM only inserted entries in
+     * the cell array.  Disinfectant writes its cells' data and offsets
+     * itself, the array's end entry left 0, then grows the handle by what
+     * it adds and writes to the end; shrunk by its last cell, it wrote
+     * four bytes past the block. */
+    gaddr cells = rd32(lp(list) + ListRec_cells_off);
+    int32_t had = tb_GetHandleSize(cells);
     grid_store(list, &n);
     grid_free(&n);
+    if (tb_GetHandleSize(cells) < had)
+        tb_SetHandleSize(cells, had);
     qrect vis = visible_of(list);
     set_visible(list, vis.top, vis.left);
     draw_all(list);

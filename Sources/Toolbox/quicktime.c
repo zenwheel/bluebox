@@ -2704,6 +2704,7 @@ typedef struct {
 static controller controllers[MAX_CONTROLLERS];
 static uint32_t mc_component;
 static gaddr mc_do_actions_stub(void);
+static controller *mc_new(uint32_t ci);
 
 static controller *controller_of(uint32_t ci)
 {
@@ -2950,7 +2951,13 @@ static void mc_entry(cpu68k *cpu, uint16_t tw)
     controller *c = controller_of(ci);
     int32_t result = 0;
     (void)storage;
-    if (what < 0) {
+    if (what == -1) { /* kComponentOpenSelect: a controller with no movie yet */
+        if (!c && !mc_new(ci))
+            result = memFullErr;
+    } else if (what == -2) { /* kComponentCloseSelect */
+        if (c)
+            c->used = false;
+    } else if (what < 0) {
         result = what == -3 ? 1 : what == -4 ? 0x00030000 : 0; /* can do, version */
     } else if (!c) {
         result = (int32_t)0x80008001; /* badComponentInstance */
@@ -3420,32 +3427,54 @@ static gaddr mc_do_actions_stub(void)
     return do_actions_stub;
 }
 
-gaddr tb_NewMovieController(gaddr movie_h, gaddr rect, int32_t flags)
+/* A controller for instance ci, as it opens: no movie yet, attached to
+ * one when it has one, drawn in the current port. */
+static controller *mc_new(uint32_t ci)
 {
-    if (!mc_component) {
-        uint32_t entry = native_register(mc_entry, "MovieController", 0);
-        mc_component = components_register_native(fourcc("play"), 0, fourcc("appl"), entry);
-    }
     int i = 0;
     while (i < MAX_CONTROLLERS && controllers[i].used)
         i++;
     if (i == MAX_CONTROLLERS)
-        return 0;
-    uint32_t ci = components_open(mc_component);
-    if (!ci)
-        return 0;
+        return NULL;
     controller *c = &controllers[i];
     memset(c, 0, sizeof *c);
     c->used = true;
     c->ci = ci;
-    c->movie = movie_h;
-    c->flags = flags;
-    c->visible = !(flags & mcNotVisible);
+    c->visible = true;
     c->attached = true;
     c->active = true;
     c->drawn_x = c->drawn_playing = -1;
     c->keys_enabled = c->ctl_keys_enabled = c->cursor_enabled = true;
     c->volume_step = 64;
+    c->port = qd_port();
+    return c;
+}
+
+/* The standard movie controller, a component of type 'play' as in
+ * QuickTime: a program may open it itself (OpenDefaultComponent('play',
+ * 0), then MCSetMovie) rather than with NewMovieController; ShareDraw
+ * does, and quits when it isn't there. */
+static void mc_register(void)
+{
+    if (!mc_component) {
+        uint32_t entry = native_register(mc_entry, "MovieController", 0);
+        mc_component = components_register_native(fourcc("play"), 0, fourcc("appl"), entry);
+    }
+}
+
+gaddr tb_NewMovieController(gaddr movie_h, gaddr rect, int32_t flags)
+{
+    mc_register();
+    uint32_t ci = components_open(mc_component);
+    controller *c = ci ? controller_of(ci) : NULL;
+    if (!c) {
+        if (ci)
+            components_close(ci);
+        return 0;
+    }
+    c->movie = movie_h;
+    c->flags = flags;
+    c->visible = !(flags & mcNotVisible);
     c->use_badge = (flags & 4) != 0; /* mcWithBadge */
     movie *m = movie_of(movie_h);
     c->port = m ? m->port : qd_port();
@@ -3453,13 +3482,7 @@ gaddr tb_NewMovieController(gaddr movie_h, gaddr rect, int32_t flags)
     return ci;
 }
 
-void tb_DisposeMovieController(gaddr ci)
-{
-    controller *c = controller_of(ci);
-    if (c)
-        c->used = false;
-    components_close(ci);
-}
+void tb_DisposeMovieController(gaddr ci) { components_close(ci); }
 
 /* A new run: nothing open. */
 void quicktime_reset(void)
@@ -3471,6 +3494,7 @@ void quicktime_reset(void)
     memset(timebases, 0, sizeof timebases);
     memset(controllers, 0, sizeof controllers);
     mc_component = 0;
+    mc_register();
     do_actions_stub = 0;
     movies_error = sticky_error = 0;
     error_proc = 0;

@@ -2570,17 +2570,23 @@ static bool vinfo_volume(int16_t idx, int16_t vref, gaddr namep, mount **m)
 
 /* The files and folders on a volume (the root and the Host and ~ folders not
  * counted), as its catalog kept them: programs show a search's progress
- * as a share of their sum (CatFinder divided by it).  Counted up to a
- * limit, and kept for a few seconds for programs that ask often. */
+ * as a share of their sum (CatFinder divided by it).  The application's
+ * folder at the root is counted with what is in it, as the catalog lists
+ * it: Disk Librarian makes a table of as many folders as the volume says
+ * and walks them all into it.  Counted up to a limit, and kept for a few
+ * seconds for programs that ask often. */
 static void count_tree(const char *dir, bool root, uint32_t *files, uint32_t *dirs, uint32_t *budget)
 {
     char **names;
     int n = list_entries(dir, false, &names);
     for (int i = 0; i < n; i++) {
-        if (*budget && !(root && (!strcmp(names[i], host_folder) || !strcmp(names[i], home_folder) ||
-                                  (app_root[0] && !strcmp(names[i], app_root_base()))))) {
+        bool app = root && app_root[0] && !strcmp(names[i], app_root_base());
+        if (*budget && !(root && (!strcmp(names[i], host_folder) || !strcmp(names[i], home_folder)))) {
             char full[PATH_MAX];
-            snprintf(full, sizeof full, "%s/%s", dir, names[i]);
+            if (app)
+                snprintf(full, sizeof full, "%s", app_root);
+            else
+                snprintf(full, sizeof full, "%s/%s", dir, names[i]);
             (*budget)--;
             if (is_dir(full)) {
                 (*dirs)++;
@@ -2600,15 +2606,16 @@ static void volume_counts(const char *root, uint32_t *files, uint32_t *dirs)
      * clock: headless, the counts a program reads after its own changes
      * are the same each run, however fast the host ran it.  (A clock
      * that went back, a host attaching, counts again.) */
-    BB_HOST static char last[PATH_MAX];
+    BB_HOST static char last[PATH_MAX], last_app[PATH_MAX];
     BB_HOST static uint32_t last_files, last_dirs;
     BB_HOST static time_t when;
     time_t now = machine_wall_clock() ? time(NULL) : (time_t)(machine_time_ns() / 1000000000u);
-    if (strcmp(last, root) || now - when > 5 || now < when) {
+    if (strcmp(last, root) || strcmp(last_app, app_root) || now - when > 5 || now < when) {
         uint32_t budget = 20000;
         last_files = last_dirs = 0;
         count_tree(root, !strcmp(root, root_path), &last_files, &last_dirs, &budget);
         snprintf(last, sizeof last, "%s", root);
+        snprintf(last_app, sizeof last_app, "%s", app_root); /* another application's folder: count again */
         when = now;
     }
     *files = last_files;

@@ -79,6 +79,23 @@ extension BlueBox {
             #expect(rd32(UInt32(LM_MenuList)) != 0 && tb_GetHandleSize(rd32(UInt32(LM_MenuList))) == 12)
         }
 
+        /// GetNewMBar and GetMenu load their resources with SetResLoad(false)
+        /// (Civ Crack Editor turns loading off around its menu bar).
+        @Test func getNewMBarLoadsWithResLoadOff() {
+            let menu = cat(be16(128), be16(0), be16(0), be16(0), be16(0), be32(0xFFFF_FFFF),
+                           [4] + Array("File".utf8), [4] + Array("Quit".utf8), [0, 0, 0, 0], [0])
+            launchTestApp([TestResource(type: "MENU", id: 128, data: menu),
+                           TestResource(type: "MBAR", id: 128, data: cat(be16(1), be16(128)))])
+            _ = initToolbox()
+            tb_SetResLoad(0)
+            let bar = tb_GetNewMBar(128)
+            tb_SetResLoad(1)
+            #expect(bar != 0)
+            tb_SetMenuBar(bar)
+            let m = tb_GetMenuHandle(128)
+            #expect(m != 0 && tb_CountMItems(m) == 1 && itemText(m, 1) == "Quit")
+        }
+
         /// GetMenuHandle(kHMHelpMenuID) finds the Help menu that is in every
         /// System 7 menu bar, as HMGetHelpMenuHandle does (Creative
         /// Minesweeper makes an object for it and uses it unchecked).

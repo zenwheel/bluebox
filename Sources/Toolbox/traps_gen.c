@@ -16579,6 +16579,7 @@ static void glue_HandAndHand(cpu68k *c, uint16_t trapword)
     gaddr a_h2 = (gaddr)c->a[1];
     int16_t r = tb_HandAndHand(a_h1, a_h2);
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+    c->a[0] = c->a[1]; /* the destination handle, in A0 too */
 }
 
 static void glue_HandToHand(cpu68k *c, uint16_t trapword)
@@ -23201,6 +23202,7 @@ static void glue_PtrAndHand(cpu68k *c, uint16_t trapword)
     int32_t a_s1 = (int32_t)c->d[0];
     int16_t r = tb_PtrAndHand(a_p, a_h, a_s1);
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+    c->a[0] = c->a[1]; /* the destination handle, in A0 too */
 }
 
 static void glue_PtrToHand(cpu68k *c, uint16_t trapword)
@@ -23222,6 +23224,7 @@ static void glue_PtrToXHand(cpu68k *c, uint16_t trapword)
     int32_t a_s = (int32_t)c->d[0];
     int16_t r = tb_PtrToXHand(a_p, a_h, a_s);
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+    c->a[0] = c->a[1]; /* the destination handle, in A0 too */
 }
 
 static void glue_PtrZone(cpu68k *c, uint16_t trapword)

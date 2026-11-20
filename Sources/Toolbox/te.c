@@ -827,8 +827,7 @@ static void set_null_style(gaddr teh, const tstyle *s)
     if (!sc)
         return;
     if (!s) {
-        tb_SetHandleSize(sc, 2);
-        wr16(rd32(sc), 0);
+        wr16(rd32(sc), 0); /* no style, the room for one kept */
         return;
     }
     tb_SetHandleSize(sc, 2 + SC_LEN);
@@ -948,7 +947,10 @@ gaddr tb_TEStyleNew(gaddr dst, gaddr view)
     gaddr tab = tb_NewHandle(0, false, true); /* style_index adds the first */
     gaddr lh = tb_NewHandle(4, false, true);
     gaddr ns = tb_NewHandle(8, false, true);
-    gaddr nscrap = tb_NewHandle(2, false, true);
+    /* The null style's scrap has room for its one style from the start,
+     * none in it yet, as TextEdit made it: Transverter Pro writes a style
+     * into it without growing it. */
+    gaddr nscrap = tb_NewHandle(2 + SC_LEN, false, true);
     wr32(rd32(ns) + 4, nscrap);
     gaddr sr = rd32(sh);
     wr16(sr + SR_NRUNS, 1);

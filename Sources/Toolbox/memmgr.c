@@ -1687,9 +1687,11 @@ bool mm_check_zone(gaddr z)
     gaddr b = z_first(z), prev = 0;
     while (b < lim) {
         uint32_t ps = b_psize(b);
-        /* A 24-bit heap's blocks may be whole words only, as a 68000's
-         * Memory Manager made them and programs grow heaps by hand. */
-        if (ps < HDR || b + ps > lim || (ps & (g_mem_24bit ? 1u : 3u))) {
+        /* Blocks may be whole words only: a 68000's Memory Manager made
+         * them so, and programs grow heaps and carve blocks by hand (UPS
+         * Helper's runtime splits a resource into handles, the last block
+         * taking the resource's size correction, two bytes over a long). */
+        if (ps < HDR || b + ps > lim || (ps & 1)) {
             /* The block before says where this one starts: its size may be
              * what was damaged. */
             log_printf("mm: zone %08X damaged at block %08X (size %u; the block before is %08X)\n", z, b, ps, prev);
@@ -1763,7 +1765,8 @@ static void note_stack_overrun(void)
         log_printf("mm: the PowerPC stack has run %u bytes below its block at %08X (r1 %08X): a recursion too deep\n",
                    cfm_ppc_stack_lo - r1, cfm_ppc_stack_lo, r1);
     gaddr a7 = g_cpu ? g_cpu->a[7] : 0, limit = rd32(LM_ApplLimit);
-    if (a7 && limit && a7 < limit && a7 > rd32(LM_ApplZone))
+    /* (A thread's stack is a block in the heap: a7 there is no overrun.) */
+    if (a7 && limit && a7 < limit && a7 > rd32(LM_ApplZone) && !thread_stack_holds(a7))
         log_printf("mm: the 68k stack has run below ApplLimit %08X (a7 %08X) into the heap\n", limit, a7);
 }
 

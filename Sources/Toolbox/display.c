@@ -286,6 +286,7 @@ BB_HOST static pthread_cond_t track_cond = PTHREAD_COND_INITIALIZER;
 static bool tracking, in_select, track_done;
 
 void ev_post_menubar_click(void);
+void ev_drop_menubar_clicks(void);
 
 void machine_choose_menu(int16_t menu_id, int16_t item)
 {
@@ -366,6 +367,8 @@ int32_t display_take_menu_choice(void)
     pending_choice = 0;
     choice_clicks = 0;
     pthread_mutex_unlock(&lock);
+    if (c)
+        ev_drop_menubar_clicks(); /* any posted again for it */
     return c;
 }
 

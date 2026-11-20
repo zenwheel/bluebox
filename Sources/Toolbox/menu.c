@@ -426,9 +426,20 @@ gaddr tb_NewMenu(int16_t mid, gaddr str)
     return h;
 }
 
+/* A menu's or menu bar's resource, loaded even with SetResLoad(false):
+ * Civ Crack Editor turns loading off to add its hacks' names with
+ * AppendResMenu and gets its menu bar with GetNewMBar meanwhile. */
+static gaddr menu_resource(uint32_t type, int16_t rid)
+{
+    gaddr h = tb_GetResource((int32_t)type, rid);
+    if (h && !rd32(h))
+        tb_LoadResource(h);
+    return h;
+}
+
 gaddr tb_GetMenu(int16_t rid)
 {
-    gaddr h = tb_GetResource((int32_t)fourcc("MENU"), rid);
+    gaddr h = menu_resource(fourcc("MENU"), rid);
     if (!h || !rd32(h))
         return 0;
     tb_HNoPurge(h);
@@ -922,7 +933,7 @@ void tb_SetMenuBar(gaddr ml)
 
 gaddr tb_GetNewMBar(int16_t mbarid)
 {
-    gaddr h = tb_GetResource((int32_t)fourcc("MBAR"), mbarid);
+    gaddr h = menu_resource(fourcc("MBAR"), mbarid);
     if (!h || !rd32(h))
         return 0;
     gaddr saved = tb_GetMenuBar();

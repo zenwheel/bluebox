@@ -193,6 +193,8 @@ bool ctl_platinum(gaddr ch)
 int ctl_subcontrols(gaddr ch, gaddr *out, int max)
 {
     int n = 0;
+    if (!ch) /* no control: none embedded (every top-level one has parent 0) */
+        return 0;
     for (int i = 0; i < nctls; i++)
         if (ctls[i].ch && ctls[i].parent == ch && n < max)
             out[n++] = ctls[i].ch;
@@ -1395,6 +1397,11 @@ static void unlink_control(gaddr w, gaddr ch)
 
 void tb_DisposeControl(gaddr ch)
 {
+    /* DisposeControl(nil) disposes of nothing; BMAPEdit makes the call
+     * restoring a document's state, and every control in every window
+     * went (embedded at the top level, parent nil). */
+    if (!ch)
+        return;
     gaddr w = cowner(ch);
     /* Its embedded controls go first. */
     gaddr subs[512];

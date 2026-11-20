@@ -360,7 +360,8 @@ def signature(fn):
     retbytes = 0 if (rti is None or conv == "reg") else stack_slot(rti)
     return dict(conv=conv, args=args, rti=rti, retreg=retreg,
                 argbytes=argbytes, retbytes=retbytes,
-                memerr="ReturnMemErr<D0>" in str(fn.get("executor_extras", "")))
+                memerr="ReturnMemErr<D0>" in str(fn.get("executor_extras", "")),
+                movea1="MoveA1ToA0" in str(fn.get("executor_extras", "")))
 
 
 REGS = {"D0": "c->d[0]", "D1": "c->d[1]", "D2": "c->d[2]", "A0": "c->a[0]",
@@ -486,6 +487,8 @@ def gen_glue(name, sig):
                 lines.append(f"    c->d[0] = (uint32_t)r;\n")
         if sig["memerr"]:
             lines.append("    c->d[0] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);\n")
+        if sig.get("movea1"):
+            lines.append("    c->a[0] = c->a[1]; /* the destination handle, in A0 too */\n")
     lines.append("}\n\n")
     return "".join(lines)
 

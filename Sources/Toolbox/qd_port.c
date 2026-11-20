@@ -824,6 +824,7 @@ gaddr tb_NewPixPat(void)
     gaddr pm = tb_NewPixMap(), data = tb_NewHandle(0, false, true), xdata = tb_NewHandle(0, false, true);
     gaddr p = rd32(h);
     PixPat_set_patType(p, 1); /* pixelPat */
+    PixMap_set_baseAddr(rd32(pm), 0); /* its pixels are patData's */
     wr32(p + PixPat_patMap_off, pm);
     wr32(p + PixPat_patData_off, data);
     wr32(p + PixPat_patXData_off, xdata);
