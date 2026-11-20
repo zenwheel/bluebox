@@ -1146,10 +1146,11 @@ static void isp_DevicesDeactivateClass(ppc_cpu *c) { set_class_active(c, false);
 
 static void isp_noErr(ppc_cpu *c) { RETURN(0); }
 
-/* 1.7, a NumVersion */
+/* 1.7.3, a NumVersion, as Game Sprockets 1.7.5 had it (Heavy Metal:
+ * F.A.K.K. 2 takes anything older for "missing or out of date"). */
 static void isp_GetVersion(ppc_cpu *c)
 {
-    ppc_struct_result(c, R(0), 0x01708000, 4);
+    ppc_struct_result(c, R(0), 0x01738000, 4);
     c->pc = c->lr;
 }
 

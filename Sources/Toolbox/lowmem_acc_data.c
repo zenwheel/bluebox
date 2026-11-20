@@ -1,6 +1,7 @@
 /*
  * The low-memory accessors (LMGetX / LMSetX) that LowMem.h and Mac OS 8.1's
- * InterfaceLib and PrivateInterfaceLib export beyond the ones gen.py makes
+ * InterfaceLib and PrivateInterfaceLib export (with the few 8.5 added)
+ * beyond the ones gen.py makes
  * from the low-memory table: one row for each, the address and what the
  * routine does there (lowmem_acc.c runs a row).  The rows were read from the
  * routines of Mac OS 8.1 itself, which are one or a few instructions each.
@@ -648,6 +649,14 @@ static const lm_entry lm_table[] = {
     { "LMSetsInfoPtr", LM_SET, 4, 0, 0x0CBC },
     { "LMSetsRsrcTblPtr", LM_SET, 4, 0, 0x0D24 },
     { "LMSetsdmBusErr", LM_SET, 4, 0, 0x0DC0 },
+    /* Mac OS 8.5's additions to InterfaceLib (TN1142); ABusGlobals is
+     * ABusVars by its new name. */
+    { "LMGetABusGlobals", LM_GETU, 4, 0, 0x02D8 },
+    { "LMGetKeyTime", LM_GETU, 4, 0, 0x0186 },
+    { "LMGetMBTicks", LM_GETU, 4, 0, 0x016E },
+    { "LMSetABusGlobals", LM_SET, 4, 0, 0x02D8 },
+    { "LMSetKeyTime", LM_SET, 4, 0, 0x0186 },
+    { "LMSetMBTicks", LM_SET, 4, 0, 0x016E },
 };
 
 static void lmt_0(ppc_cpu *c) { lmacc_run(&lm_table[0], c); }
@@ -1286,6 +1295,12 @@ static void lmt_632(ppc_cpu *c) { lmacc_run(&lm_table[632], c); }
 static void lmt_633(ppc_cpu *c) { lmacc_run(&lm_table[633], c); }
 static void lmt_634(ppc_cpu *c) { lmacc_run(&lm_table[634], c); }
 static void lmt_635(ppc_cpu *c) { lmacc_run(&lm_table[635], c); }
+static void lmt_636(ppc_cpu *c) { lmacc_run(&lm_table[636], c); }
+static void lmt_637(ppc_cpu *c) { lmacc_run(&lm_table[637], c); }
+static void lmt_638(ppc_cpu *c) { lmacc_run(&lm_table[638], c); }
+static void lmt_639(ppc_cpu *c) { lmacc_run(&lm_table[639], c); }
+static void lmt_640(ppc_cpu *c) { lmacc_run(&lm_table[640], c); }
+static void lmt_641(ppc_cpu *c) { lmacc_run(&lm_table[641], c); }
 
 const ppc_export lmacc_exports[] = {
     { "LMGetADBBase", lmt_0 },
@@ -1924,5 +1939,11 @@ const ppc_export lmacc_exports[] = {
     { "LMSetsInfoPtr", lmt_633 },
     { "LMSetsRsrcTblPtr", lmt_634 },
     { "LMSetsdmBusErr", lmt_635 },
+    { "LMGetABusGlobals", lmt_636 },
+    { "LMGetKeyTime", lmt_637 },
+    { "LMGetMBTicks", lmt_638 },
+    { "LMSetABusGlobals", lmt_639 },
+    { "LMSetKeyTime", lmt_640 },
+    { "LMSetMBTicks", lmt_641 },
 };
 const unsigned lmacc_export_count = sizeof lmacc_exports / sizeof lmacc_exports[0];

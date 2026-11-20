@@ -768,6 +768,10 @@ static const char *const native_libraries[] = {
     "MacDialogsLib", "ColorPickerLib", "ATSUnicodeLib", "LocalesLib", "Math64Lib", "UnicodeUtilitiesLib",
     "UnicodeUtilitiesCoreLib", "FontSyncLib", "DictionaryMgrLib", "LanguageAnalysisMgrLib", "SpeechRecognitionLib",
     "NSLPPCLib", "DebugLib",
+    /* 8.5's Find by Content (HTML Scout's searches), and the Translation
+     * Manager under the name 136 corpus programs import it by (iWrite's
+     * GetDocumentKindString). */
+    "Find by Content", "Translation",
     /* The Telephone Manager's, in the System file since 7.5 (telephone.c). */
     "TelephoneLib",
 };

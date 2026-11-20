@@ -154,7 +154,12 @@ static int16_t make_alias(gaddr target, gaddr alias, bool existing, bool minimal
     if (!fm_host_path((int16_t)rd16(target + FSSpec_vRefNum_off), (int32_t)rd32(target + FSSpec_parID_off),
                       target + FSSpec_name_off, true, host, sizeof host))
         return nsvErrA;
-    return alias_for_host(host, alias, existing, minimal);
+    int16_t err = alias_for_host(host, alias, existing, minimal);
+    /* A target that isn't there yet still gets its record, with fnfErr
+     * to say so: Thoth makes its Stationery folder when told that. */
+    if (!err && !fm_host_exists(host))
+        err = fnfErrA;
+    return err;
 }
 
 int16_t tb_NewAlias(gaddr fromFile, gaddr target, gaddr alias)

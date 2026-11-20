@@ -14387,6 +14387,16 @@ static void glue_GetNextEvent(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetNextFOND(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_fondHandle = (gaddr)cpu_pop32(c);
+    gaddr r = tb_GetNextFOND(a_fondHandle);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetNextFileView(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -18263,6 +18273,16 @@ static void glue_IsOutline(cpu68k *c, uint16_t trapword)
     uint32_t a_denom = (uint32_t)cpu_pop32(c);
     uint32_t a_numer = (uint32_t)cpu_pop32(c);
     int8_t r = tb_IsOutline(a_numer, a_denom);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
+static void glue_IsProcessVisible(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_psn = (gaddr)cpu_pop32(c);
+    int8_t r = tb_IsProcessVisible(a_psn);
     wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
     cpu_push32(c, ret);
 }
@@ -30463,6 +30483,17 @@ static void glue_ShowHide(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_ShowHideProcess(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_visible = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_psn = (gaddr)cpu_pop32(c);
+    int16_t r = tb_ShowHideProcess(a_psn, a_visible);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_ShowMovieInformation(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -35920,6 +35951,8 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA88F, (int32_t)0x4Fu, "PEntryFromProcessSerialNumber", CONV_STACK, 4, 4, glue_PEntryFromProcessSerialNumber},
     {0xA88F, (int32_t)0x55u, "OSDispatch55", CONV_STACK, 4, 2, glue_OSDispatch55},
     {0xA88F, (int32_t)0x5Au, "OSDispatch5A", CONV_STACK, 30, 4, glue_OSDispatch5A},
+    {0xA88F, (int32_t)0x5Fu, "IsProcessVisible", CONV_STACK, 4, 2, glue_IsProcessVisible},
+    {0xA88F, (int32_t)0x60u, "ShowHideProcess", CONV_STACK, 6, 2, glue_ShowHideProcess},
     {0xA88F, (int32_t)0x64u, "OSDispatch64", CONV_STACK, 8, 2, glue_OSDispatch64},
     {0xA88F, (int32_t)0x7Bu, "LaunchControlPanel", CONV_STACK, 4, 2, glue_LaunchControlPanel},
     {0xA9E7, (int32_t)0x0u, "LActivate", CONV_STACK, 6, 0, glue_LActivate},
@@ -36751,7 +36784,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA822, (int32_t)0x3u, "SetResourceSize", CONV_STACK, 8, 0, glue_SetResourceSize},
     {0xA822, (int32_t)0x7u, "SetScanOverride", CONV_STACK, 2, 0, glue_SetScanOverride},
     {0xA822, (int32_t)0x8u, "GetScanOverride", CONV_STACK, 0, 2, glue_GetScanOverride},
-    {0xA822, (int32_t)0xAu, "GetNextFOND", CONV_STACK, 4, 4, 0},
+    {0xA822, (int32_t)0xAu, "GetNextFOND", CONV_STACK, 4, 4, glue_GetNextFOND},
     {0xA822, (int32_t)0x10u, "FSpResourceFileAlreadyOpen", CONV_STACK, 12, 2, glue_FSpResourceFileAlreadyOpen},
     {0xA822, (int32_t)0x13u, "FSOpenResFile", CONV_STACK, 6, 2, glue_FSOpenResFile},
     {0xA822, (int32_t)0x14u, "FSCreateResFile", CONV_STACK, 28, 0, glue_FSCreateResFile},
@@ -39213,6 +39246,8 @@ const char *const dispatch_sig_args[] = {
     "P|p4|psn=p4",
     "P|b1|a=i4",
     "P|p4|bounds=r4,title=s4,visible=b1,procID=i2,behind=p4,goAway=b1,refCon=i4,proc=p4,flags=i4",
+    "P|b1|psn=p4",
+    "P|e2|psn=p4,visible=b1",
     "P|i2|thePoint=P4,theWindow=p4",
     "P|e2|pFileSpec=p4",
     "P||act=b1,list=h4",

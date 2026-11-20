@@ -13,6 +13,30 @@
     dispatcher: OSDispatch
     selector: 0x0039
 
+# IsProcessVisible and ShowHideProcess (OSDispatch $5F and $60, Universal
+# Interfaces 3.4's Processes.h): whether a process's windows are shown,
+# and hiding or showing them, as the Application menu does.  DragThing
+# 4.0.2 asks of each process it docks.
+- function:
+    name: IsProcessVisible
+    return: Boolean
+    args:
+      - name: psn
+        type: ProcessSerialNumber*
+    dispatcher: OSDispatch
+    selector: 0x005F
+
+- function:
+    name: ShowHideProcess
+    return: OSErr
+    args:
+      - name: psn
+        type: ProcessSerialNumber*
+      - name: visible
+        type: Boolean
+    dispatcher: OSDispatch
+    selector: 0x0060
+
 # MultiFinder's first OSDispatch calls, which the Process Manager kept
 # (OSDispatch selectors 1 to 3): Microsoft Word 5.0 asks GetSwitchInfo for
 # the system's signature and version, and GetActiveTaskInfo lists the

@@ -771,6 +771,32 @@ int16_t tb_HomeResFile(gaddr res)
     return map_refnum(maph);
 }
 
+/* GetNextFOND(fondHandle): the font family's next 'FOND' further down the
+ * resource chain (the same family ID in a file below the one this came
+ * from), or nil; a family's styles can be spread over several font files.
+ * Photoshop 6 collects its fonts so, and stops ("a hardware or system
+ * error") when the call isn't there. */
+gaddr tb_GetNextFOND(gaddr fondHandle)
+{
+    gaddr maph;
+    uint32_t r, type;
+    if (!fondHandle || !find_handle(fondHandle, &maph, &r, &type) || type != fourcc("FOND")) {
+        set_res_err(resNotFound);
+        return 0;
+    }
+    int16_t id = (int16_t)rd16(mp_of(maph) + r);
+    uint8_t saved = rom_map_begin();
+    gaddr found = 0;
+    for (gaddr m = map_next(maph); m && !found; m = map_next(m)) {
+        uint32_t next = find_ref(m, type, id);
+        if (next)
+            found = load_ref(m, next, type);
+    }
+    rom_map_end(saved);
+    set_res_err(found ? noErr : resNotFound);
+    return found;
+}
+
 int16_t tb_CurResFile(void) { return (int16_t)rd16(LM_CurMap); }
 
 void tb_UseResFile(int16_t rn)

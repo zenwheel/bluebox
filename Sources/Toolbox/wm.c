@@ -1503,7 +1503,7 @@ static gaddr new_string_handle(gaddr pstr)
  * dialog boxes, floating windows with the title on top or at the side), as
  * the procIDs of ours that draw the same kinds; their variation codes are
  * bits: grow box, vertical and horizontal zoom. */
-static int16_t appearance_proc(int16_t procid)
+int16_t wm_appearance_proc(int16_t procid)
 {
     int v = procid & 15;
     bool grow, zoom;
@@ -1533,7 +1533,7 @@ static gaddr new_window(gaddr storage, qrect bounds, gaddr title, bool vis, int1
          procid, vis);
     if ((procid >> 4) >= 64 && (procid >> 4) <= 67 && !carbonwm_registered_def((int16_t)(procid >> 4)) &&
         !tb_GetResource((int32_t)fourcc("WDEF"), (int16_t)(procid >> 4)))
-        procid = appearance_proc(procid); /* Mac OS 8's, as ours */
+        procid = wm_appearance_proc(procid); /* Mac OS 8's, as ours */
     gaddr saved = qd_port();
     gaddr w = storage ? storage : tb_NewPtr(WindowRecord_SIZEOF, false, true);
     if (!w)

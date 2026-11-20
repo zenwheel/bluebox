@@ -96,7 +96,8 @@ static void gestalt_machine(const hw_profile *m)
     static const char *const system7[] = {
         "evnt", "os  ", "ppc ", "edtn", "help", "alis", "fold", "fs  ", "stdf", "icon", "tmgr", "snd ", "qdgx", "pmgr",
         "teat", "drag", "cmnu", "pop!", "nmgr", "ttsc", "font", "appr", "apvr", "qtim", "cpnt", "thds", "sysa",
-        "otan", "otvr", "qdrw", "rsrc", "scr#", "te  ", "scsi", "vm  ", "lram", "ram ", "blbx",
+        "otan", "otvr", "qdrw", "rsrc", "scr#", "te  ", "scsi", "vm  ", "lram", "ram ", "blbx", "xlat", "dict",
+        "tree",
     };
     for (unsigned i = 0; i < sizeof system7 / sizeof system7[0]; i++)
         gestalt_delete(fourcc(system7[i]));
@@ -186,6 +187,13 @@ void gestalt_init(void)
     gestalt_set(fourcc("qdgx"), 0x01100000);    /* gestaltGXVersion: QuickDraw GX 1.1 (printing, shapes) */
     gestalt_set(fourcc("pmgr"), 0x01100000);    /* gestaltGXPrintingMgrVersion */
     gestalt_set(fourcc("teat"), 0x1);           /* gestaltTEAttr: TEGetHiliteRgn */
+    /* The Translation Manager (Macintosh Easy Open, carbonrest_trans.c),
+     * with GetPathFromTranslationDialog; the Dictionary Manager and the
+     * AVL trees (dictionary.c).  Programs ask before using them: the
+     * YA-NewsWatcher family refuses to run without 'xlat'. */
+    gestalt_set(fourcc("xlat"), 0x9);           /* gestaltTranslationMgrExists, GetPathAPIAvail */
+    gestalt_set(fourcc("dict"), 0x1);           /* gestaltDictionaryMgrPresent */
+    gestalt_set(fourcc("tree"), 0x1);           /* gestaltAVLTreeAttr: present */
     gestalt_set(fourcc("drag"), 0x1);           /* gestaltDragMgrAttr: the Drag Manager */
     gestalt_set(fourcc("cmnu"), 0x2);           /* gestaltContextualMenuTrapAvailable */
     /* gestaltPopupPresent (the pop-up menu CDEF, 63) and
@@ -219,17 +227,49 @@ void gestalt_init(void)
         gestalt_machine(hw_machine());
 }
 
-/* A PowerPC application: a PowerPC Mac's answers (a G4 or G3 with Mac OS 8.1,
+/* A PowerPC application: a PowerPC Mac's answers (a G4 or G3 with Mac OS 8.6,
  * the Code Fragment Manager, Mixed Mode, QuickTime's PowerPC library).
- * 8.1, as the Appearance Manager, Navigation Services, Contextual Menus
- * and Open Transport are there: Setback, Spades and sixtyforce ask for
- * it, and 8.5 would have programs look for Icon Services. */
+ * 8.6, the system the G4 shipped with, whose managers and libraries are
+ * here (8.5's Window, Menu, Control and Dialog Managers, Appearance 1.1,
+ * Navigation Services, Icon Services, ATSUI 1.1, Find by Content,
+ * Multiprocessing Services 2.0): many programs of the time refuse an
+ * older system (Illustrator 9, Photoshop 6, Commotion, SoundHack,
+ * FoldersSynchronizer, ImageViewer), and none in the corpus refuses 8.6
+ * that took 8.1. */
 void gestalt_powerpc(void)
 {
     cfm_install_68k_trap(); /* and its 68k code has the Code Fragment Manager's trap */
     gestalt_set(fourcc("sysa"), 2);      /* gestaltPowerPC */
-    gestalt_set(fourcc("sysv"), 0x0810);
-    wr16(LM_SysVersion, 0x0810);         /* SysEnvirons reads it */
+    gestalt_set(fourcc("sysv"), 0x0860);
+    wr16(LM_SysVersion, 0x0860);         /* SysEnvirons reads it */
+    /* What Mac OS 8.5 and 8.6 answer for their managers.  The 'menu' and
+     * 'wind' values are masks (Universal Interfaces 3.2's mistake, kept):
+     * the 8.5 Menu Manager; the 8.5 Window Manager, whose floating window
+     * calls work (carbon_wm.c). */
+    gestalt_set(fourcc("menu"), 0x1);    /* gestaltMenuMgrPresent */
+    gestalt_set(fourcc("wind"), 0x5);    /* gestaltWindowMgrPresent, gestaltHasFloatingWindows */
+    gestalt_set(fourcc("cntl"), 0x1);    /* gestaltControlMgrPresent */
+    gestalt_set(fourcc("dlog"), 0x1);    /* gestaltDialogMgrPresent */
+    /* The Drag Manager with its PowerPC DragLib: floating windows, drag
+     * images and drags from a floating window (Thoth asks for 1.1). */
+    gestalt_set(fourcc("drag"), 0x1F);
+    gestalt_set(fourcc("xlat"), 0xD);    /* and the Translation Manager's PowerPC library */
+    /* QuickDraw Text as 8.5 rebuilt it (FetchFontInfo, QDTextBounds, the
+     * anti-aliasing switch); no feature bits, the text being drawn from
+     * the fonts' bitmaps. */
+    gestalt_set(fourcc("qdtx"), 0x0100); /* gestaltAllegroQDText */
+    gestalt_set(fourcc("qdtf"), 0);
+    /* ATSUI 1.1, 8.6's (carbon_atsui.c): its tracking, memory, fallback,
+     * glyph bounds, line control and layout copy and cache calls. */
+    gestalt_set(fourcc("uisv"), 2u << 16); /* gestaltATSUUpdate1 */
+    gestalt_set(fourcc("uisf"), 0x1);
+    /* The Text Services Manager 1.5 with TSMTE built in (tsm.c,
+     * carbonrest_misc.c), and TSMTE as System 8.2 numbered it. */
+    gestalt_set(fourcc("tsmv"), 0x0150);
+    gestalt_set(fourcc("tsma"), 0x3);    /* gestaltTSMDisplayMgrAwareBit, gestaltTSMdoesTSMTEBit */
+    gestalt_set(fourcc("tmTE"), 0x1);    /* gestaltTSMTEPresent */
+    gestalt_set(fourcc("tmTV"), 0x0152); /* gestaltTSMTE152 */
+    gestalt_set(fourcc("fbcv"), 0x0011); /* Find by Content (carbonrest_fbc.c), gestaltFBCCurrentVersion */
     gestalt_set(fourcc("qtrs"), 0x1);    /* gestaltPPCQuickTimeLibPresent */
     gestalt_set(fourcc("dplv"), 0x00020000); /* the Display Manager, 2.0 */
     gestalt_set(fourcc("dply"), 0x1);    /* gestaltDisplayMgrPresent */

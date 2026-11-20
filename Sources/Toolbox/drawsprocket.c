@@ -135,11 +135,13 @@ static void dsp_Shutdown(ppc_cpu *c)
     video_fade(100, 0);
     RETURN(0);
 }
-/* 1.7, as a NumVersion through the result pointer in r3 */
+/* 1.7.5, Game Sprockets 1.7.5's (with InputSprocket 1.7.3), as a
+ * NumVersion through the result pointer in r3: Heavy Metal: F.A.K.K. 2
+ * wants that much. */
 static void dsp_GetVersion(ppc_cpu *c)
 {
     if (R(0))
-        wr32(R(0), 0x01708000);
+        wr32(R(0), 0x01758000);
     c->pc = c->lr;
 }
 

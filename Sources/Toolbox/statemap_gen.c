@@ -3141,6 +3141,9 @@ const hb_static hb_statics[] = {
     { "Toolbox/process.c", "launched", 128, 0, 0x3489b01dba6d8690 },
     { "Toolbox/process.c", "nlaunched", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/process.c", "nquit_runs", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/process.c", "proc_hidden", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/process.c", "proc_hidden_windows", 256, 17, 0x95efcc850914303a },
+    { "Toolbox/process.c", "proc_nhidden", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/process.c", "quit_runs", 128, 0, 0x3489b01dba6d8690 },
     { "Toolbox/q3_controller.c", "ctls", 512, 15, 0x2714f856ff4a7112 },
     { "Toolbox/q3_controller.c", "cursor_deltas", 1, 0, 0xa6aba2e36699f918 },
@@ -3625,7 +3628,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1739;
+const unsigned hb_nstatics = 1742;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

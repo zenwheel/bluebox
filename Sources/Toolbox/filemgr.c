@@ -2546,7 +2546,12 @@ static bool vinfo_volume(int16_t idx, int16_t vref, gaddr namep, mount **m)
                     *m = &mounts[k];
                     return true;
                 }
-            return false;
+            /* A name with no colon is no volume's: the volume is then
+             * ioVRefNum's, as the File Manager has it.  PowerMail asks
+             * so with its key file's parameter block (the file's name
+             * still in it), and took nsvErr for a volume it can't write. */
+            if (colon)
+                return false;
         }
     }
     if (vref == 0) {
@@ -2670,8 +2675,10 @@ static int16_t get_vinfo(gaddr pb, bool hfs)
     int16_t vref = (int16_t)rd16(pb + IOParam_ioVRefNum_off);
     gaddr namep = rd32(pb + IOParam_ioNamePtr_off);
     mount *m;
-    if (!vinfo_volume(idx, vref, namep, &m))
+    if (!vinfo_volume(idx, vref, namep, &m)) {
+        LOGF(LOG_TRAPS, "  GetVInfo index %d vref %d -> nsvErr\n", idx, vref);
         return nsvErr;
+    }
     const char *root = m ? m->root : root_path;
     LOGF(LOG_TRAPS, "  GetVInfo index %d vref %d -> %s\n", idx, vref, m ? m->root : root_path);
     if (namep)

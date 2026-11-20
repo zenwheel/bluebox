@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <string.h>
 #include <unistd.h>
+#include "carbon_hi.h"
 #include "machine.h"
 #include "tb_internal.h"
 
@@ -41,10 +42,16 @@ static bool finder_quit;
 static int quit_runs[32];
 static int nquit_runs;
 
+/* This process hidden by ShowHideProcess (below). */
+static bool proc_hidden;
+static int proc_nhidden;
+
 void process_reset(void)
 {
     finder_quit = false;
     nquit_runs = 0;
+    proc_hidden = false;
+    proc_nhidden = 0;
 }
 
 void process_finder_quit(void) { finder_quit = true; }
@@ -314,6 +321,50 @@ int16_t tb_SameProcess(gaddr a, gaddr b, gaddr same_out)
 }
 
 int16_t tb_SetFrontProcess(gaddr psn) { return is_us(psn) || is_finder(psn) ? noErr : procNotFound; }
+
+/* This process hidden (ShowHideProcess, proc_hidden above), and the
+ * windows that were shown then, to show again. */
+static gaddr proc_hidden_windows[64];
+
+/* IsProcessVisible(psn): this process's windows shown unless it hid them;
+ * the Finder's and the other runs' are theirs to show. */
+int8_t tb_IsProcessVisible(gaddr psn)
+{
+    if (!psn)
+        return 0;
+    if (is_us(psn))
+        return !proc_hidden;
+    machine_ae_process other;
+    return is_finder(psn) || other_run(psn, &other);
+}
+
+/* ShowHideProcess(psn, visible): this process's shown windows hidden, or
+ * shown again, as the Application menu's Hide does it; another run's
+ * aren't this one's to change. */
+int16_t tb_ShowHideProcess(gaddr psn, int8_t visible)
+{
+    machine_ae_process other;
+    if (!psn)
+        return paramErr;
+    if (!is_us(psn))
+        return is_finder(psn) || other_run(psn, &other) ? noErr : procNotFound;
+    if (!visible && !proc_hidden) {
+        proc_nhidden = 0;
+        for (gaddr w = rd32(LM_WindowList); w && proc_nhidden < 64; w = WindowRecord_nextWindow(w))
+            if (WindowRecord_visible(w))
+                proc_hidden_windows[proc_nhidden++] = w;
+        for (int i = 0; i < proc_nhidden; i++)
+            tb_ShowHide(proc_hidden_windows[i], 0);
+        proc_hidden = true;
+    } else if (visible && proc_hidden) {
+        for (int i = proc_nhidden - 1; i >= 0; i--)
+            if (wm_is_window(proc_hidden_windows[i]))
+                tb_ShowHide(proc_hidden_windows[i], 1);
+        proc_nhidden = 0;
+        proc_hidden = false;
+    }
+    return noErr;
+}
 void ev_wake_process(void);
 
 /* Woken, this process's sleep in WaitNextEvent ends; the Finder of

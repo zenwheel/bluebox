@@ -15083,6 +15083,13 @@ static void ppcglue_SetResourceSize(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_GetNextFOND(ppc_cpu *c)
+{
+    gaddr a_fondHandle = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_GetNextFOND(a_fondHandle);
+    c->pc = c->lr;
+}
+
 static void ppcglue_ROMlib_Fdec2str(ppc_cpu *c)
 {
     gaddr a_sp2 = (gaddr)c->gpr[3];
@@ -23488,6 +23495,21 @@ static void ppcglue_GetFrontProcess(ppc_cpu *c)
     gaddr a_serial_number = (gaddr)c->gpr[3];
     int32_t a_dummy = (int32_t)c->gpr[4];
     c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_GetFrontProcess(a_serial_number, a_dummy);
+    c->pc = c->lr;
+}
+
+static void ppcglue_IsProcessVisible(ppc_cpu *c)
+{
+    gaddr a_psn = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int8_t)tb_IsProcessVisible(a_psn);
+    c->pc = c->lr;
+}
+
+static void ppcglue_ShowHideProcess(ppc_cpu *c)
+{
+    gaddr a_psn = (gaddr)c->gpr[3];
+    int8_t a_visible = (int8_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_ShowHideProcess(a_psn, a_visible);
     c->pc = c->lr;
 }
 
@@ -37493,19 +37515,6 @@ static void ppctrap_RsrcMapEntry(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_GetNextFOND(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(4, 0);
-    ppc_trap_set(0, 0xAu);
-    ppc_trap_push(4, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA822));
-    uint32_t r = ppc_trap_result(4);
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
 static void ppctrap_ROMlib_Fsetenv(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -41411,7 +41420,7 @@ const ppc_export ppc_exports[] = {
     {"GetNextCallBack", ppcglue_GetNextCallBack},
     {"GetNextDevice", ppcglue_GetNextDevice},
     {"GetNextEvent", ppcglue_GetNextEvent},
-    {"GetNextFOND", ppctrap_GetNextFOND},
+    {"GetNextFOND", ppcglue_GetNextFOND},
     {"GetNextFileView", ppcglue_GetNextFileView},
     {"GetNextImageDescriptionExtensionType", ppcglue_GetNextImageDescriptionExtensionType},
     {"GetNextMappedFile", ppcglue_GetNextMappedFile},
@@ -41809,6 +41818,7 @@ const ppc_export ppc_exports[] = {
     {"IsMetric", ppcglue_IsMetric},
     {"IsMovieDone", ppcglue_IsMovieDone},
     {"IsOutline", ppcglue_IsOutline},
+    {"IsProcessVisible", ppcglue_IsProcessVisible},
     {"IsProcessorCyclingEnabled", ppcglue_IsProcessorCyclingEnabled},
     {"IsRegisteredSection", ppcglue_IsRegisteredSection},
     {"IsScrapMovie", ppcglue_IsScrapMovie},
@@ -43818,6 +43828,7 @@ const ppc_export ppc_exports[] = {
     {"ShowDragHilite", ppcglue_ShowDragHilite},
     {"ShowFloatingWindows", ppcglue_ShowFloatingWindows},
     {"ShowHide", ppcglue_ShowHide},
+    {"ShowHideProcess", ppcglue_ShowHideProcess},
     {"ShowMovieInformation", ppcglue_ShowMovieInformation},
     {"ShowMoviePoster", ppcglue_ShowMoviePoster},
     {"ShowPen", ppcglue_ShowPen},

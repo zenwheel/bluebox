@@ -40,6 +40,8 @@ int16_t wm_hit_part(gaddr w, uint32_t p);
 gaddr wm_zoom_state(gaddr w);
 qrect wm_std_state(void);
 void wm_redefine(gaddr w, gaddr defproc, int16_t var);
+/* Mac OS 8's procIDs (WDEFs 64 to 67) as Blue Box's own definitions'. */
+int16_t wm_appearance_proc(int16_t procid);
 /* The procID CreateNewWindow gives a class and attributes, or -1. */
 int16_t wm_class_proc(uint32_t windowClass, uint32_t attributes);
 

@@ -1384,6 +1384,7 @@ static void wm_CreateCustomWindow(ppc_cpu *c)
         return;
     }
     uint32_t kind = rd32(spec);
+    LOGF(LOG_TRAPS, "  CreateCustomWindow kind %u def %08X class %u attributes %08X\n", kind, rd32(spec + 4), R(1), R(2));
     gaddr def = 0;
     int16_t var = -1;
     if (kind == kWindowDefProcPtr) {
@@ -1392,6 +1393,13 @@ static void wm_CreateCustomWindow(ppc_cpu *c)
     } else if (kind == kWindowDefProcID) {
         int16_t proc = (int16_t)rd16(spec + 4);
         def = definition_for(proc);
+        if (!def) {
+            /* Mac OS 8's definitions (1024 on) are ours under other
+             * numbers, as NewCWindow finds them: DragThing's floating
+             * dock is a kWindowFloatSideProc. */
+            proc = wm_appearance_proc(proc);
+            def = definition_for(proc);
+        }
         var = (int16_t)(proc & 15);
     }
     if (!def) {

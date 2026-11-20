@@ -1549,8 +1549,12 @@ int16_t tb_OpenADataHandler(int32_t dataRef, int32_t dataHandlerSubType, int32_t
 
 int16_t tb_QTNewAlias(gaddr fss, gaddr alias, int8_t minimal)
 {
-    (void)minimal;
-    return minimal ? tb_NewAliasMinimal(fss, alias) : tb_NewAlias(0, fss, alias);
+    int16_t err = minimal ? tb_NewAliasMinimal(fss, alias) : tb_NewAlias(0, fss, alias);
+    /* A data reference to a file still to be made (a movie being
+     * created) is QuickTime's to give: the alias is made all the same. */
+    if (err == fnfErr && alias && rd32(alias))
+        err = noErr;
+    return err;
 }
 
 /* ---- Sample descriptions ---- */
