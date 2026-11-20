@@ -429,11 +429,16 @@ static void session_cancelled(bool save)
         call_hook(session.old_hook && !save ? 3 : 2);
 }
 
+/* The last call (sfHookLastCall) is System 7's, for the hooks of its own
+ * calls: a hook of the original ones (SFPGetFile's) has had the Cancel
+ * or Open that ends it, and IconMover's, cleaning up at any item it does
+ * not know, disposed of its list a second time. */
 static void end_session(void)
 {
     if (!session.dialog)
         return;
-    call_hook(sfHookLastCall);
+    if (!session.old_hook)
+        call_hook(sfHookLastCall);
     tb_DisposeDialog(session.dialog);
     memset(&session, 0, sizeof session);
 }

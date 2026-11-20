@@ -45,6 +45,10 @@ public func isMacArchive(type: UInt32, creator: UInt32, name: String, data: [UIn
     // Types alone are not enough: Word settings files, for one, are 'SITD'.
     if archiveTypes.contains(t) && archiveCreators.contains(c) { return true }
     if t == "APPL" && (c == "aust" || c == "EXTR") { return true } // self-extracting archives
+    // An application with nothing in its data fork holds no archive to
+    // extract, whatever its name: DD Expand™.sea is DiskDoubler's own
+    // program, "select all not .sit or .sea" an AppleScript applet.
+    if t == "APPL" && data.isEmpty { return false }
     let ext = (name as NSString).pathExtension.lowercased()
     return archiveExtensions.contains(ext)
 }

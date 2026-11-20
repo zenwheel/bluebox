@@ -767,6 +767,8 @@ static void carve(gaddr z, gaddr b, uint32_t psize, unsigned use, uint8_t state,
     zone_free_add(z, -(int64_t)psize);
 }
 
+static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low);
+
 static gaddr alloc_master(gaddr z)
 {
     gaddr mp = Zone_hFstFree(z);
@@ -774,7 +776,11 @@ static gaddr alloc_master(gaddr z)
         unsigned n = Zone_moreMast(z);
         if (!n)
             n = 32;
-        gaddr p = mm_new_ptr_in(z, n * 4, true);
+        /* As low as it goes, as the Memory Manager put master pointer
+         * blocks, though made inside a call (MoreMasters, NewHandle): at
+         * the rover, Gander Quill's eight MoreMasters moved its whole heap
+         * up, and its error alert ran into a freed block it still used. */
+        gaddr p = new_ptr_in(z, n * 4, true, true);
         if (!p)
             return 0;
         link_masters(z, p, n);
@@ -793,10 +799,10 @@ static void free_master(gaddr z, gaddr mp)
 
 static bool program_pointer(void) { return !in_call || !strncmp(in_call, "NewPtr", 6); }
 
-gaddr mm_new_ptr_in(gaddr z, uint32_t size, bool clear)
+static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low)
 {
     uint32_t ps = phys_for(size);
-    gaddr b = ps ? make_room_for(z, ps, program_pointer()) : 0;
+    gaddr b = ps ? make_room_for(z, ps, low) : 0;
     if (!b) {
         set_mem_err(memFullErr);
         return 0;
@@ -809,6 +815,8 @@ gaddr mm_new_ptr_in(gaddr z, uint32_t size, bool clear)
     set_mem_err(noErr);
     return b_data(b);
 }
+
+gaddr mm_new_ptr_in(gaddr z, uint32_t size, bool clear) { return new_ptr_in(z, size, clear, program_pointer()); }
 
 /* Allocate a relocatable block for master pointer mp. */
 static gaddr alloc_rel(gaddr z, gaddr mp, uint32_t size, bool clear)
@@ -1374,7 +1382,7 @@ void tb_HSetState(gaddr h, int8_t flags)
 void tb_MoreMasterPointers(uint32_t count)
 {
     gaddr z = cur_zone();
-    gaddr p = count ? mm_new_ptr_in(z, count * 4, true) : 0;
+    gaddr p = count ? new_ptr_in(z, count * 4, true, true) : 0; /* low, as alloc_master's */
     if (p)
         link_masters(z, p, count);
 }

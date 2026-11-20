@@ -1489,7 +1489,12 @@ static const char *dialog_asks_for(gaddr d)
 static void stays_up(int at)
 {
     walking = false;
-    if (open_dialogs[at].quits && !menu_bar_count()) {
+    /* (Or a dialog of it opened from the one with the Quit: Shiva Modems'
+     * settings, from its list of modems.) */
+    bool program = open_dialogs[at].quits;
+    for (int i = 0; i < nopen && !program; i++)
+        program = open_dialogs[i].quits && open_dialogs[i].clicked;
+    if (program && !menu_bar_count()) {
         printf("walk: the program is a dialog, its buttons pressed\n");
         printf("walk: %u items chosen, %u dialogs, %u left open\n", chosen, dialogs, left);
         fflush(stdout);
@@ -1547,17 +1552,35 @@ static bool has_controls(gaddr d)
 static bool nag_answered(gaddr d, int at)
 {
     char text[64], what[96], said[1024];
-    int x, y, b, best = 0, nag = 0;
+    int x, y, b, best = 0, later = 0, nag = 0;
     dialog_text(d, said, sizeof said);
     bool destructive = destroys(said);
     for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++) {
         if (b != 2 || passed_over(text) || (declines(text) && !destructive))
             continue;
         int rank = button_rank(text, destructive);
-        nag |= rank == 2 || destructive;
-        if (rank == 0 && !best && !(destructive && HAS_WORD(text, "yes", "ok", "delete*", "remove*", "erase*")))
+        /* A nag is one asking for money: a program's own start with Help
+         * or About beside its Play or Start (MacroMind Player's, The
+         * Grouch's, ArcPop's) is not, and its Play may never come back
+         * to the walk; the keys first, as before. */
+        nag |= destructive || HAS_WORD(text, "regist*", "buy", "order*", "purchase", "pay*");
+        /* Once: a button that only came back to the dialog (Torquemada's
+         * Start, whose file dialog a headless run cancels) is not the way
+         * on, and the keys and other buttons come next. */
+        if (open_dialogs[at].clicked & 1ull << (i - 1))
+            continue;
+        if (rank != 0 || (destructive && HAS_WORD(text, "yes", "ok", "delete*", "remove*", "erase*")))
+            continue;
+        /* "Not Yet" before an OK, which may be the form's own (Personal
+         * Log's, which waits for the name it asks for). */
+        if (!later && HAS_WORD(text, "not yet", "later", "continue", "try*", "demo*", "evaluat*", "skip", "remind*",
+                               "not now", "unregistered", "no thanks"))
+            later = i;
+        if (!best)
             best = i;
     }
+    if (later)
+        best = later;
     if (!nag || !best || dialog_button(d, best, text, sizeof text, &x, &y) != 2)
         return false;
     open_dialogs[at].clicked |= 1ull << (best - 1);
@@ -1642,8 +1665,11 @@ static bool fill_in(gaddr d, int at, bool stuck)
 {
     bool active = false;
     int item;
+    /* (Not a dialog that is the program, with a Quit of its own, come
+     * back after its Run: Differential's settings, whose numbers a name
+     * typed into left it running for ever.) */
     if (begun() || !(open_dialogs[at].again || stuck) || !dialog_modal(d) || open_dialogs[at].typed >= 8 ||
-        !(item = dialog_empty_field(d, &active)))
+        (!stuck && has_quit(d, true)) || !(item = dialog_empty_field(d, &active)))
         return false;
     open_dialogs[at].typed++;
     if (active) {

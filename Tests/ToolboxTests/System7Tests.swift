@@ -949,7 +949,9 @@ extension BlueBox {
         /// Cancelled, the dialog's hook sees the Cancel button's item before
         /// its last call, as ModalDialog would have given it: 3 in the old
         /// Get dialog, 2 in the others (HDT Extn Config quits from its hook
-        /// there, and asked again for ever without it).
+        /// there, and asked again for ever without it).  The last call is
+        /// System 7's, for its own calls' hooks only (IconMover's old hook
+        /// disposed of its list again at it).
         @Test func theHookSeesCancel() {
             launchTestApp()
             _ = initToolbox()
@@ -961,10 +963,10 @@ extension BlueBox {
             wr32(cursor, log)
             let old = tb_NewPtr(Int32(SFReply_SIZEOF), false, true)
             tb_SFPGetFile(0x0050_0050, 0, 0, -1, 0, noteHook(true, cursor), old, -4000, 0)
-            #expect(items() == [-1, 3, -2])
+            #expect(items() == [-1, 3])
             wr32(cursor, log)
             tb_SFPPutFile(0x0050_0050, 0, guestString("x"), noteHook(true, cursor), old, -3999, 0)
-            #expect(items() == [-1, 2, -2])
+            #expect(items() == [-1, 2])
             wr32(cursor, log)
             let reply = tb_NewPtr(Int32(StandardFileReply_SIZEOF), false, true)
             tb_CustomGetFile(0, -1, 0, reply, 0, 0xFFFF_FFFF, noteHook(false, cursor), 0, 0, 0, 0)

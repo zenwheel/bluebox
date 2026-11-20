@@ -438,6 +438,25 @@ extension BlueBox {
             tb_DisposeHandle(big)
         }
 
+        /// A block of master pointers goes as low as there is room even when
+        /// made inside a call (MoreMasters, a NewHandle that runs out of
+        /// them), as the Memory Manager put them (Gander Quill's eight
+        /// MoreMasters at the rover moved its whole heap up).
+        @Test func masterPointersMadeInsideACallGoLow() {
+            let hole = tb_NewPtr(256, false, false)
+            let big = tb_NewHandle(30000, false, false)
+            tb_DisposePtr(hole)
+            let call = UnsafeRawPointer(StaticString("MoreMasters").utf8Start).assumingMemoryBound(to: CChar.self)
+            let before = Zone_hFstFree(appZone)
+            _ = mm_debug_before_call(call)
+            tb_MoreMasterPointers(32)
+            _ = mm_debug_after_call(call)
+            let block = Zone_hFstFree(appZone)
+            #expect(block != before && block < rd32(big)) // below what came after the hole
+            #expect(mm_check_zone(appZone))
+            tb_DisposeHandle(big)
+        }
+
         @Test func handleStateAndRecovery() {
             let h = tb_NewHandle(8, false, false)
             #expect(tb_HGetState(h) == 0)

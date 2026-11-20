@@ -1765,12 +1765,22 @@ func resolveApplication(_ given: String, named: String?) -> String {
     case .macBinary, .archive, .diskImage:
         break
     }
+    // A self-extracting archive is a program too: what it holds is run
+    // when it can be extracted, and the archive itself, which extracts as
+    // it did on a Mac (asking for its password, say), when unar cannot
+    // or it holds no program.
+    let selfExtracting = summarise(path, sidecar: FileManager.default.fileExists(atPath: sidecarPath(path)))
+        .flatMap { $0.isApplication && ($0.hasCODE || $0.hasCfrg) ? $0 : nil }
     let entry: String
     do {
         let result = try ingest(path, library: defaultLibrary())
         entry = result.entry
         for n in result.notes { eprint("note: \(n)\n") }
     } catch {
+        if selfExtracting != nil, named == nil, let e = error as? IngestError, case .unarFailed = e {
+            eprint("note: \(error); running the archive's own extractor\n")
+            return path
+        }
         fail("\(error)")
     }
     let apps = scan(entry).filter { $0.isLaunchable }
@@ -1787,6 +1797,10 @@ func resolveApplication(_ given: String, named: String?) -> String {
     // No program, but a cdev: the Control Panel's host shows it.
     if candidates.isEmpty, named == nil, let cdev = scan(entry).first(where: { $0.type == fourCCValue("cdev") }) {
         return cdev.path
+    }
+    if candidates.isEmpty, named == nil, selfExtracting != nil {
+        eprint("note: no application in \(entry); running the archive's own extractor\n")
+        return path
     }
     if candidates.isEmpty {
         fail(named == nil ? "no application found in \(entry)" : "no application matching \"\(named!)\" in \(entry)")

@@ -1400,6 +1400,19 @@ static uint8_t *member_bytes(const mac_file *mf, const cfrg_member *m, size_t *l
         return NULL;
     }
     size_t take = m->where == kDataForkCFragLocator && m->length && m->length < avail ? m->length : avail;
+    /* A container whose sections reach past the length its 'cfrg' gives
+     * (LogotypeMaker's, a SuperCard player whose entry was not updated
+     * as its code grew) is read to its last section, as the Code
+     * Fragment Manager reads sections by their offsets in the file. */
+    if (take < avail && take >= 40 && !memcmp(src, "Joy!peff", 8)) {
+        int nsect = be16(src + 32);
+        for (int i = 0; i < nsect && 40 + (size_t)(i + 1) * 28 <= take; i++) {
+            const uint8_t *h = src + 40 + i * 28;
+            size_t end = (size_t)be32(h + 20) + be32(h + 16);
+            if (end > take && end <= avail)
+                take = end;
+        }
+    }
     uint8_t *bytes = bb_malloc(take ? take : 1, BB_BYTES);
     memcpy(bytes, src, take);
     *len = take;
@@ -1425,7 +1438,7 @@ static bool match_member(const cfrg_member *m, void *ctx)
 }
 
 /* The cfrg 0 resource of a file (host memory, malloc'd). */
-static uint8_t *file_cfrg(const mac_file *mf, size_t *len)
+static uint8_t *file_cfrg(const char *path, const mac_file *mf, size_t *len)
 {
     rsrc_index idx;
     char err[128];
@@ -1439,6 +1452,18 @@ static uint8_t *file_cfrg(const mac_file *mf, size_t *len)
             /* A compressed one (Graphing Calculator's) comes out plain. */
             if (rsrc_is_compressed(data, n) && rsrc_decompress(data, n, &out, len, err, sizeof err))
                 continue;
+            /* One compressed by a decompressor of the application's own (a
+             * REALbasic program's 'dcmp' 200: ViaHTTP's) through the
+             * Resource Manager, which runs it, once the application's
+             * resources are open. */
+            gaddr h;
+            if (rsrc_is_compressed(data, n) && app_file[0] && !strcmp(path, app_file) &&
+                (h = tb_GetResource((int32_t)fourcc("cfrg"), 0)) && rd32(h)) {
+                *len = (size_t)tb_GetHandleSize(h);
+                out = bb_malloc(*len ? *len : 1, BB_BYTES);
+                gget(out, rd32(h), (uint32_t)*len);
+                continue;
+            }
             *len = n;
             out = bb_malloc(n ? n : 1, BB_BYTES);
             memcpy(out, data, n);
@@ -1455,7 +1480,7 @@ static int load_from_file(const char *path, const char *want, char *err, size_t 
     if (!appledouble_read(path, &mf, err, errlen))
         return -1;
     size_t clen;
-    uint8_t *cfrg = file_cfrg(&mf, &clen);
+    uint8_t *cfrg = file_cfrg(path, &mf, &clen);
     member_search s = { .want = want };
     if (cfrg)
         cfrg_each(cfrg, clen, match_member, &s);
@@ -1528,7 +1553,7 @@ bool cfm_app_fragment_loadable(const char *path)
     if (!appledouble_read(path, &mf, err, sizeof err))
         return false;
     size_t clen, len = 0;
-    uint8_t *cfrg = file_cfrg(&mf, &clen);
+    uint8_t *cfrg = file_cfrg(path, &mf, &clen);
     member_search s = { .want = NULL };
     if (cfrg)
         cfrg_each(cfrg, clen, match_member, &s);
@@ -1603,7 +1628,7 @@ static bool file_holds_library(const char *path, const char *name, char *target,
         return false;
     }
     size_t clen;
-    uint8_t *cfrg = file_cfrg(&mf, &clen);
+    uint8_t *cfrg = file_cfrg(path, &mf, &clen);
     mac_file_free(&mf);
     member_search s = { .want = name };
     if (cfrg)
@@ -1677,7 +1702,7 @@ static bool library_directory(char *out, size_t outsize)
     if (!appledouble_read(frags[0].path, &mf, err, sizeof err))
         return false;
     size_t clen, len = 0;
-    uint8_t *cfrg = file_cfrg(&mf, &clen);
+    uint8_t *cfrg = file_cfrg(frags[0].path, &mf, &clen);
     member_search s = { .want = NULL };
     if (cfrg)
         cfrg_each(cfrg, clen, match_member, &s);
@@ -1964,6 +1989,12 @@ bool cfm_launch(const char *app_path, char *err, size_t errlen)
         snprintf(err, errlen, "no memory for the PowerPC stack");
         return false;
     }
+    /* The application's stack is the PowerPC one, as on a Power Mac:
+     * CurStackBase its top.  Programs take a pointer between r1 and
+     * CurStackBase to be on the stack; with the 68k stack's base far above
+     * the heap, Fwave IV's runtime kept every block above its stack's as a
+     * stack object, never freed, until it ran out of memory of its own. */
+    wr32(LM_CurStackBase, cfm_ppc_stack_lo + 1024 * 1024);
     /* CarbonLib set up the Toolbox for its programs as it loaded. */
     for (int i = 0; i < nfrags; i++)
         if (frags[i].native && !strcmp(frags[i].name, "CarbonLib"))

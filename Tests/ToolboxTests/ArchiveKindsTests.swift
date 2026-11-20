@@ -36,4 +36,12 @@ import Testing
         // Word's settings are 'SITD' too.
         #expect(!isMacArchive(type: code("SITD"), creator: code("MSWD"), name: "Word Settings", data: []))
     }
+
+    /// An application with nothing in its data fork has no archive in it,
+    /// whatever its name says: DiskDoubler's DD Expand™.sea, an applet.
+    @Test func anApplicationNamedSeaWithNoDataIsAProgram() {
+        #expect(!isMacArchive(type: code("APPL"), creator: code("DDAP"), name: "DD Expand™.sea", data: []))
+        #expect(!isMacArchive(type: code("APPL"), creator: code("aplt"), name: "select all not .sit or .sea", data: []))
+        #expect(isMacArchive(type: code("APPL"), creator: code("????"), name: "Modules.sea", data: [1, 2, 3]))
+    }
 }

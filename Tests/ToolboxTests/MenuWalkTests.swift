@@ -600,6 +600,49 @@ extension BlueBox {
             #expect(rd16(flag) == 0)
         }
 
+        /// A nag whose OK is the form's own (Personal Log's, which waits for
+        /// the name it asks for) has its Not Yet clicked, not its OK.
+        @Test func aNagsNotYetIsClickedBeforeItsOK() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([70, 300, 90, 390], 4, "OK"), ([70, 200, 90, 290], 4, "Not Yet"),
+                                       ([70, 100, 90, 190], 4, "Print Registration"),
+                                       ([10, 10, 50, 290], 0x88, "Please register this copy.")]))
+            let flag = rd32(UInt32(LM_CurrentA5)) - 0x30
+            wr16(flag, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(flag) == 0)
+        }
+
+        /// A program's own dialog with Help beside its Play is no nag: the
+        /// walk doesn't click Play first (MacroMind Player's, whose Play
+        /// never came back to the walk), and a button that only brought
+        /// the dialog back is not clicked again and again.
+        @Test func helpBesidePlayIsNoNag() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([70, 300, 90, 390], 4, "Play"), ([70, 200, 90, 290], 4, "Help"),
+                                       ([10, 10, 50, 290], 0x88, "MacroMind Player")]))
+            let flag = rd32(UInt32(LM_CurrentA5)) - 0x30
+            wr16(flag, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            // Return (Play, the default) once, then Enter, then the buttons:
+            // Play is pressed a few times at most, not at every step.
+            #expect(rd16(flag) < 4)
+        }
+
         /// A question at the start whether to delete something (Remove Old
         /// EMPs' "Delete all old copies?") is answered No, not with Return,
         /// which would be its Yes.

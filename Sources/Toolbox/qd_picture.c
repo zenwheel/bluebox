@@ -367,6 +367,17 @@ static void decode_pixels(reader *r, const pixinfo *pi, bool packed, image *img)
     bb_free(row);
 }
 
+/* A block of Blue Box's own while a picture is drawn, from the system
+ * heap when it has room: not the program's zone, where a decoded image
+ * the size of the window took the place of handles the program had just
+ * disposed of and still read (Font List's Layout, which then disposed of
+ * what it read there and ran out of master pointers). */
+static gaddr own_ptr(int32_t size, bool clear)
+{
+    gaddr p = tb_NewPtr(size, true, clear);
+    return p ? p : tb_NewPtr(size, false, clear);
+}
+
 /* Show an image: dithered to 1 bit through CopyBits (so clipping, scaling
  * and transfer modes apply), and recorded in colour when printing. */
 static void show_image(const image *img, qrect src, qrect dst, int mode, const hrgn *mask)
@@ -381,10 +392,10 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
      * an ordered dither. */
     bool deep = qd_port_pixels(port).depth > 1 || (rd16(port + GrafPort_portBits_off + 4) & 0x8000);
     uint32_t rb = deep ? (uint32_t)img->w * 4 : (uint32_t)((img->w + 15) / 16 * 2);
-    gaddr bits = tb_NewPtr((int32_t)(rb * (uint32_t)img->h), false, true);
+    gaddr bits = own_ptr((int32_t)(rb * (uint32_t)img->h), true);
     if (!bits)
         return;
-    gaddr bm = tb_NewPtr(PixMap_SIZEOF, false, true);
+    gaddr bm = own_ptr(PixMap_SIZEOF, true);
     if (deep) {
         for (int y = 0; y < img->h; y++)
             for (int x = 0; x < img->w; x++) {
@@ -410,7 +421,7 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
                 }
             }
     }
-    gaddr sr = tb_NewPtr(8, false, false), dr = tb_NewPtr(8, false, false);
+    gaddr sr = own_ptr(8, false), dr = own_ptr(8, false);
     wr32(bm, bits);
     wr16(bm + 4, (uint16_t)(rb | (deep ? 0x8000 : 0)));
     qrect_put(bm + 6, (qrect){ 0, 0, (int16_t)img->h, (int16_t)img->w });

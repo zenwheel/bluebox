@@ -473,40 +473,46 @@ func scan(_ root: String, matching: ((String) -> Bool)? = nil) -> [IngestedFile]
             continue
         }
         if let matching, !matching(name) { continue }
-        // The Finder info and the resource map only, and from what the
-        // listing says is there: reading every file whole (a CD's movies,
-        // disk images and big resource forks) made running a program by
-        // name take seconds with a few CDs in the library.
-        var st = stat()
-        let hasData = stat(path, &st) == 0
-        if hasData && (st.st_mode & S_IFMT) == S_IFDIR { continue }
-        var f = mac_file_summary()
-        guard appledouble_read_summary(path, listed.contains(sibling("._" + name)), &f) else { continue }
-        defer { mac_file_summary_free(&f) }
-        let types = UnsafeBufferPointer(start: f.types, count: f.ntypes)
-        var hasCODE = types.contains(fourCCValue("CODE")), hasCfrg = types.contains(fourCCValue("cfrg"))
-        if hasCODE || hasCfrg {
-            // Code only in a fork whose every resource is in range, as
-            // the Resource Manager will find it: a damaged one is not a
-            // program to run.
-            var whole = mac_file()
-            var idx = rsrc_index()
-            var err = [CChar](repeating: 0, count: 256)
-            if appledouble_read_meta(path, &whole), rsrc_parse(whole.rsrc, whole.rsrc_len, &idx, &err, err.count) {
-                rsrc_index_free(&idx)
-            } else {
-                hasCODE = false
-                hasCfrg = false
-            }
-            mac_file_free(&whole)
-        }
-        let finder = withUnsafeBytes(of: f.finder_info) { Array($0) }
-        func be32(_ at: Int) -> UInt32 { finder[at..<at + 4].reduce(0) { $0 << 8 | UInt32($1) } }
-        out.append(IngestedFile(path: path, type: be32(0), creator: be32(4),
-                                dataSize: hasData ? Int(st.st_size) : 0, rsrcSize: f.rsrc_len,
-                                hasCODE: hasCODE, hasCfrg: hasCfrg))
+        if let file = summarise(path, sidecar: listed.contains(sibling("._" + name))) { out.append(file) }
     }
     return out.sorted { $0.path < $1.path }
+}
+
+/// One file's Finder info and code (nil for a folder or a file with no Mac
+/// metadata); `sidecar` says whether its "._" file is there.
+func summarise(_ path: String, sidecar: Bool) -> IngestedFile? {
+    // The Finder info and the resource map only, and from what the
+    // listing says is there: reading every file whole (a CD's movies,
+    // disk images and big resource forks) made running a program by
+    // name take seconds with a few CDs in the library.
+    var st = stat()
+    let hasData = stat(path, &st) == 0
+    if hasData && (st.st_mode & S_IFMT) == S_IFDIR { return nil }
+    var f = mac_file_summary()
+    guard appledouble_read_summary(path, sidecar, &f) else { return nil }
+    defer { mac_file_summary_free(&f) }
+    let types = UnsafeBufferPointer(start: f.types, count: f.ntypes)
+    var hasCODE = types.contains(fourCCValue("CODE")), hasCfrg = types.contains(fourCCValue("cfrg"))
+    if hasCODE || hasCfrg {
+        // Code only in a fork whose every resource is in range, as
+        // the Resource Manager will find it: a damaged one is not a
+        // program to run.
+        var whole = mac_file()
+        var idx = rsrc_index()
+        var err = [CChar](repeating: 0, count: 256)
+        if appledouble_read_meta(path, &whole), rsrc_parse(whole.rsrc, whole.rsrc_len, &idx, &err, err.count) {
+            rsrc_index_free(&idx)
+        } else {
+            hasCODE = false
+            hasCfrg = false
+        }
+        mac_file_free(&whole)
+    }
+    let finder = withUnsafeBytes(of: f.finder_info) { Array($0) }
+    func be32(_ at: Int) -> UInt32 { finder[at..<at + 4].reduce(0) { $0 << 8 | UInt32($1) } }
+    return IngestedFile(path: path, type: be32(0), creator: be32(4),
+                        dataSize: hasData ? Int(st.st_size) : 0, rsrcSize: f.rsrc_len,
+                        hasCODE: hasCODE, hasCfrg: hasCfrg)
 }
 
 // MARK: - Disk images
