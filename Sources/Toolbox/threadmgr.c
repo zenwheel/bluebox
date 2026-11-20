@@ -695,6 +695,17 @@ static uint32_t stack_space(int i)
 
 uint32_t thread_stack_space(void) { return stack_space(current); }
 
+/* The bottom of the running thread's stack block, or of the application's
+ * PowerPC stack, when sp is in it; 0 for a stack of the program's own. */
+gaddr thread_ppc_stack_bottom(gaddr sp)
+{
+    const thread *t = &threads[current];
+    if (t->stack)
+        return sp > t->stack && sp - t->stack <= t->stack_size ? t->stack : 0;
+    gaddr lo = cfm_ppc_stack_lo;
+    return lo && sp > lo && sp - lo <= CFM_PPC_STACK_SIZE ? lo : 0;
+}
+
 int16_t tb_ThreadCurrentStackSpace(int32_t id, gaddr freep)
 {
     int i = find(id);

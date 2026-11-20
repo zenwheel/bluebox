@@ -280,6 +280,29 @@ extension BlueBox {
             #expect(reason.hasSuffix(": weak Q3IsInitialized from NoSuchLib, not there"))
         }
 
+        /// A Toolbox call goes over the stack below the caller's, as Mixed
+        /// Mode's and the routine's own frames did on a Mac: a local the
+        /// program never set reads zeros, not what its own code left there
+        /// (MacMidas joined such a Str255 to a title and, when the byte left
+        /// there was large, ran over its return address).  Only so far.
+        @Test func aToolboxCallLeavesTheStackBelowClear() {
+            bootMachine()
+            cfm_reset()
+            #expect(cfm_ppc_cpu())
+            guard let fn = cfm_export_fn("TickCount") else {
+                Issue.record("no export TickCount")
+                return
+            }
+            let tv = cfm_native_tvector(fn, "TickCount")
+            let r1 = g_ppc.gpr.1
+            for a in (r1 - 4096)..<r1 { wr8(a, 0xAA) }
+            _ = ppc_call(tv, nil, 0)
+            let sp = (r1 - 512) & ~15 // ppc_call's frame, where the call is made from
+            #expect(((sp - 1024)..<sp).allSatisfy { rd8($0) == 0 })
+            #expect(rd8(sp - 1025) == 0xAA)
+            #expect(rd8(sp + 8) == 0xAA) // the caller's frame is its own
+        }
+
         /// Mac OS 8.5 and 9's own libraries are there for a program that
         /// links to them weakly: QuickEditor and Earthcast take the Dialog
         /// Manager's 8.5 calls from MacDialogsLib once Appearance 1.1 is

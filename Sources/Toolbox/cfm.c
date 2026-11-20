@@ -109,6 +109,25 @@ typedef struct {
     uint32_t cr, lr, ctr, xer;
 } call_regs;
 
+/* A Toolbox call on a Mac runs on its caller's stack: Mixed Mode's
+ * frames, the 68k emulator's and the routine's own go over what lies
+ * below r1.  Ours run on the host's, and a local the program never set
+ * would read what its own code left there long before; it reads zeros
+ * instead, as left by a call (MacMidas joins a Str255 it never set to a
+ * window's title, and ran over its return address when the byte left
+ * there, from the clock, was large).  Only within a stack we know: the
+ * application's or a thread's. */
+#define NATIVE_STACK_USE 1024u
+
+static void clear_below_stack(gaddr sp)
+{
+    gaddr bottom = thread_ppc_stack_bottom(sp);
+    if (!bottom)
+        return;
+    gaddr lo = sp - bottom > NATIVE_STACK_USE ? sp - NATIVE_STACK_USE : bottom;
+    gmemset(lo, 0, sp - lo);
+}
+
 static void dispatch_native(ppc_cpu *c, uint32_t index)
 {
     if (index >= (uint32_t)nnatives) {
@@ -150,6 +169,7 @@ static void dispatch_native(ppc_cpu *c, uint32_t index)
         r.cr = c->cr, r.lr = c->lr, r.ctr = c->ctr, r.xer = c->xer;
         level_call = (int)index;
     }
+    clear_below_stack(c->gpr[1]);
     natives[index].fn(c);
     level_call = outer;
     if (g_macsbug_traps)
@@ -1884,7 +1904,7 @@ bool cfm_ppc_cpu(void)
 {
     if (ppc_cpu_ready)
         return true;
-    const uint32_t stack_size = 1024 * 1024;
+    const uint32_t stack_size = CFM_PPC_STACK_SIZE;
     gaddr stack = tb_NewPtr((int32_t)stack_size, false, true);
     if (!stack)
         return false;

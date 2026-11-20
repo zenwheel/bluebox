@@ -815,11 +815,15 @@ bool macintalk_substitute(const uint8_t *rsrc, size_t len, char *out, size_t out
 /* Code Fragment Manager (cfm.c): PowerPC applications. */
 struct ppc_cpu;
 extern struct ppc_cpu g_ppc;
-/* The bottom of the PowerPC stack's block (0 before PowerPC code runs). */
+/* The bottom of the PowerPC stack's block (0 before PowerPC code runs),
+ * CFM_PPC_STACK_SIZE bytes long. */
 extern gaddr cfm_ppc_stack_lo;
+#define CFM_PPC_STACK_SIZE (1024u * 1024u)
 extern gaddr cfm_ppc_appl_limit; /* ApplLimit when the PowerPC stack was made */
 /* The running thread's free stack (StackSpace, ThreadCurrentStackSpace). */
 uint32_t thread_stack_space(void);
+/* The bottom of the running thread's PowerPC stack, if sp is in it. */
+gaddr thread_ppc_stack_bottom(gaddr sp);
 extern bool g_ppc_mode;
 bool cfm_has_ppc(void);
 void cfm_reset(void);   /* a launch: no fragments, no PowerPC processor yet */
