@@ -1095,6 +1095,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     if rootlessGiven { screenWindow = false }
     periodScreenSize = rootlessGiven ? screenSize : screenGiven ? nil : screenSetting?.size
+    screenWindowPeriod = screenSize != nil || screenSetting?.size != nil
     // A game known to need a 13-inch monitor's screen gets it, unless a size is
     // given or set, it resumes on the one it hibernated with, or it is to stay rootless.
     let requiredSize = screenGiven || resumeRecord != nil || background || saved.display == "rootless"

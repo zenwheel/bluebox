@@ -571,7 +571,13 @@ final class TransientView: NSView {
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
-        followVsync() // the GPU presenter's refreshes, from a program window's display
+        if !presenterOn {
+            Vsync.shared.cpuDraw = { [weak self] in
+                guard let self, !Suspender.shared.suspended, !machine_halted() else { return false }
+                return self.drawWindows()
+            }
+        }
+        followVsync() // the presenter's refreshes, from a program window's display
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { (NSApp.delegate as? RootlessHost)?.displayChanged() }
@@ -659,16 +665,13 @@ final class TransientView: NSView {
         // A window unseen is drawn when it shows again (the machine is
         // throttled meanwhile when none is seen).
         noteHostVisibility(frontIsSeen: true)
-        for w in windows.values {
-            let seen = w.occlusionState.contains(.visible)
-            (w.contentView as? MacWindowView)?.setSeen(seen)
-            if seen { (w.contentView as? MacWindowView)?.refresh(force: false) }
-        }
+        for w in windows.values { (w.contentView as? MacWindowView)?.setSeen(w.occlusionState.contains(.visible)) }
         if let w = screenWindow, let view = w.contentView as? MacWindowView {
             view.clearDesktop = !NSApp.isActive
             view.setSeen(w.occlusionState.contains(.visible))
-            view.refresh(force: false)
         }
+        // The CPU path draws at the display's refreshes while they come.
+        if Vsync.shared.tickDraws { drawWindows() }
         followVsync()
         syncTransient()
         syncOverlay()
@@ -678,6 +681,20 @@ final class TransientView: NSView {
         DragOut.shared.tick()
         present_stats_host_look()
         present_stats_tick()
+    }
+
+    /// The windows seen drawn where their pixels changed: whether any is.
+    @discardableResult func drawWindows() -> Bool {
+        var any = false
+        for w in windows.values where w.occlusionState.contains(.visible) {
+            any = true
+            (w.contentView as? MacWindowView)?.refresh(force: false)
+        }
+        if let w = screenWindow, let view = w.contentView as? MacWindowView {
+            any = any || w.occlusionState.contains(.visible)
+            view.refresh(force: false)
+        }
+        return any
     }
 
     // MARK: Pop-up menus

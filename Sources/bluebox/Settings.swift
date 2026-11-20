@@ -109,6 +109,12 @@ struct AppSettings: Codable {
 /// display's size is; with the whole display, scaled to fit it.
 nonisolated(unsafe) var periodScreenSize: (Int32, Int32)?
 
+/// The screen in a window is a period screen (--screen WxH, or the screen
+/// setting's size): it keeps its size as a monitor's did, and resizing the
+/// window scales it to fit (aspect kept, the rest black).  Without one the
+/// screen follows the window (HostDelegate's requestScreenForWindow).
+nonisolated(unsafe) var screenWindowPeriod = false
+
 /// The PowerPC processor when neither the run (--powerpc) nor the settings
 /// say: a G4, whose AltiVec unit the interpreter runs (ppc_vec.c).
 let powerPCDefault = "g4"

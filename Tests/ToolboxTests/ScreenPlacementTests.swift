@@ -62,6 +62,38 @@ import Testing
         }
     }
 
+    /// A period screen in a window: at its own size (the scale's) it
+    /// fills it exactly; resized, it is scaled to fit, centred, black at
+    /// the sides or above and below; the pointer in the window's flipped
+    /// view finds the Mac pixel under it.
+    @Test func inWindow() {
+        let mac: (Int32, Int32) = (1024, 768)
+        let exact = ScreenMapping.inWindow(mac: mac, width: 2048, height: 1536, backing: 2)
+        #expect(exact.scale == 2 && exact.left == 0 && exact.top == 1536)
+        // At 1.5 on a 1x display: no whole number of pixels near it, the fit.
+        let odd = ScreenMapping.inWindow(mac: mac, width: 1536, height: 1152, backing: 1)
+        #expect(odd.scale == 1.5 && odd.left == 0 && odd.top == 1152)
+        // Made wider: the height fits, black either side.
+        let wide = ScreenMapping.inWindow(mac: mac, width: 1600, height: 768, backing: 2)
+        #expect(wide.scale == 1 && wide.left == 288 && wide.top == 768)
+        // Made taller and narrower: the width fits, black above and below.
+        let tall = ScreenMapping.inWindow(mac: mac, width: 800, height: 900, backing: 2)
+        #expect(abs(tall.scale - 800.0 / 1024) < 1e-9 && tall.left == 0)
+        let f = tall.frame(mac)
+        #expect(abs(f.y * 2 + f.height - 900) <= 1)
+        // The flipped view: its top left is Mac (0, 0) only where the screen starts.
+        #expect(wide.macInFlipped(288, 0, viewHeight: 768) == (0, 0))
+        #expect(wide.macInFlipped(288 + 1023.5, 767.5, viewHeight: 768) == (1023, 767))
+        #expect(wide.macInFlipped(100, 10, viewHeight: 768).0 < 0) // in the black: off the screen (clamped by the view)
+        #expect(ScreenMapping.clamp(wide.macInFlipped(100, 10, viewHeight: 768), to: mac) == (0, 10))
+        for (m, height) in [(exact, 1536.0), (odd, 1152), (wide, 768), (tall, 900)] {
+            for (x, y) in [(0, 0), (1, 1), (511, 383), (1023, 767)] {
+                let p = m.hostInFlipped(Double(x) + 0.5, Double(y) + 0.5, viewHeight: height)
+                #expect(m.macInFlipped(p.x, p.y, viewHeight: height) == (Int32(x), Int32(y)), "\(m) \(x),\(y)")
+            }
+        }
+    }
+
     /// With the whole display: the largest fit, or a whole number of
     /// device pixels a Mac pixel when that fills nearly as much; centred,
     /// black around.

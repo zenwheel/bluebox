@@ -59,6 +59,28 @@ bool present_live(void)
 }
 
 uint64_t present_vsync_seq(void) { return atomic_load(&vsync_seq); }
+
+/* The CPU path's refreshes (the host converting on the display link's
+ * refreshes): begun, and the screen read (the changed rows converted).
+ * Frame pacing goes by them as by the GPU's, so a program's frame and
+ * the host's look at the screen take turns.  With pacing on the wall
+ * clock and the looks on the host's own 60 Hz tick, the two clocks
+ * drifted against each other: a program that wrote its frame in a short
+ * burst (PixelToy's CopyBits from its offscreen world) could finish two
+ * frames between two looks and none between the next two, and a quarter
+ * of its frames were never shown. */
+uint64_t present_cpu_refresh_begin(void)
+{
+    uint64_t seq = present_vsync_begin();
+    present_stats_look();
+    return seq;
+}
+
+void present_cpu_refresh_done(uint64_t seq, bool shown)
+{
+    present_set_shown(shown);
+    present_vsync_read(seq);
+}
 bool present_read_done(uint64_t seq) { return atomic_load(&vsync_done) >= seq; }
 
 /* ---- Statistics ---- */
@@ -159,8 +181,10 @@ void present_stats_look(void)
 
 void present_stats_host_look(void)
 {
-    if (present_stats_on() && !strcmp(present_path(), "cpu"))
-        present_stats_look(); /* a GPU path looks at its own refreshes */
+    /* A GPU path looks at its own refreshes, and so does the CPU path
+     * while the display's come. */
+    if (present_stats_on() && !strcmp(present_path(), "cpu") && !present_live())
+        present_stats_look();
 }
 
 void present_stats_headless(void)

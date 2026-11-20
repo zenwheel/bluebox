@@ -339,6 +339,48 @@ extension BlueBox {
             usleep(20_000)
             #expect(!present_live())
         }
+
+        /// The CPU path's refreshes pace a program as the GPU's do: live
+        /// while they come and something is seen, a wait over once the
+        /// refresh has read (converted) the screen and not before, so the
+        /// program's frames and the host's looks take turns.
+        @Test func cpuRefreshesPaceTheProgram() throws {
+            launchTestApp()
+            _ = initToolbox()
+            for _ in 0..<3 {
+                present_cpu_refresh_done(present_cpu_refresh_begin(), true)
+                usleep(5000)
+            }
+            #expect(present_live())
+            // A refresh begun and not yet read holds a program waiting for it.
+            final class Box: @unchecked Sendable { var waited: UInt64 = 0; var readAt: UInt64 = 0 }
+            let box = Box()
+            let target = present_vsync_seq() + 1
+            let done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                usleep(4000)
+                let seq = present_cpu_refresh_begin()
+                usleep(6000) // the rows converted
+                box.readAt = present_now_ns()
+                present_cpu_refresh_done(seq, true)
+                done.signal()
+            }
+            let t0 = present_now_ns()
+            _ = machine_pace_wait_vsync(target)
+            let t1 = present_now_ns()
+            done.wait()
+            #expect(present_read_done(target))
+            #expect(t1 >= box.readAt, "the wait ended before the read")
+            #expect(t1 - t0 < 30_000_000, "waited \(t1 - t0) ns")
+            // Nothing seen: not live, and the next wait is the wall clock's.
+            present_cpu_refresh_done(present_cpu_refresh_begin(), false)
+            #expect(!present_live())
+            // Seen again, then the refreshes stop: the wall clock after 50 ms.
+            present_cpu_refresh_done(present_cpu_refresh_begin(), true)
+            #expect(present_live())
+            usleep(60_000)
+            #expect(!present_live())
+        }
     }
 }
 

@@ -37,7 +37,12 @@ final class ScreenView: NSView, MacScreenView {
     private let imageLayer = CALayer()
     private let pixels = LayerPixels()
 
-    override func makeBackingLayer() -> CALayer { presenterOn ? CAMetalLayer() : CALayer() }
+    /// A period screen (screenWindowPeriod) is scaled to fit the view, its
+    /// layer within the view's, the rest black; otherwise the view's layer
+    /// is the presenter's.
+    private let letterboxed = screenWindowPeriod && !hostFullScreen
+    private var metalLayer: CAMetalLayer?
+    override func makeBackingLayer() -> CALayer { presenterOn && !letterboxed ? CAMetalLayer() : CALayer() }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {}
 
@@ -65,6 +70,9 @@ final class ScreenView: NSView, MacScreenView {
     private func mac(_ p: NSPoint) -> (Int32, Int32) {
         var w: Int32 = 0, h: Int32 = 0
         machine_screen_size(&w, &h)
+        if let m = letterbox(w, h) { // off it, at its edge, as a Mac's pointer stopped there
+            return ScreenMapping.clamp(m.macInFlipped(p.x, p.y, viewHeight: bounds.height), to: (w, h))
+        }
         if hostFullScreen { // the whole screen stretched over the display
             return (Int32(p.x * CGFloat(w) / bounds.width), Int32(p.y * CGFloat(h) / bounds.height))
         }
@@ -83,7 +91,7 @@ final class ScreenView: NSView, MacScreenView {
     static var startAtFrontWindow = false
 
     func followMouse() {
-        guard !hostFullScreen else { return }
+        guard !hostFullScreen && !letterboxed else { return }
         var w: Int32 = 0, h: Int32 = 0
         machine_screen_size(&w, &h)
         let s = displayScale
@@ -136,12 +144,20 @@ final class ScreenView: NSView, MacScreenView {
         layerContentsRedrawPolicy = .never
         if let metal = layer as? CAMetalLayer {
             surface = PresenterSurface(layer: metal)
+        } else if presenterOn {
+            let metal = CAMetalLayer()
+            metal.actions = ["bounds": NSNull(), "position": NSNull()]
+            metal.isOpaque = true
+            layer?.addSublayer(metal)
+            metalLayer = metal
+            surface = PresenterSurface(layer: metal)
         } else {
             imageLayer.magnificationFilter = .nearest
             imageLayer.minificationFilter = .linear
             imageLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
             layer?.addSublayer(imageLayer)
         }
+        if letterboxed { layer?.backgroundColor = CGColor.black }
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 if Suspender.shared.suspended { // the machine still: nothing to show, the mouse let go
@@ -150,8 +166,10 @@ final class ScreenView: NSView, MacScreenView {
                 }
                 // Unseen, nothing to show: the machine is throttled too.
                 let seen = noteHostVisibility() < 2
+                self?.seen = seen
                 self?.surface?.visible(seen)
-                if seen { self?.refreshIfChanged() }
+                // The CPU path draws at the display's refreshes while they come.
+                if seen && Vsync.shared.tickDraws { self?.refreshIfChanged() }
                 present_stats_host_look()
                 present_stats_tick()
                 self?.updateCapture()
@@ -171,12 +189,21 @@ final class ScreenView: NSView, MacScreenView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private var shownCopy = [UInt8]() // the screen as last shown
+    /// Some of the window seen, at the last tick.
+    private var seen = true
 
     /// Ask for a redraw only when the framebuffer changed (compared with a
     /// copy of it).
     /// Told when the Mac screen changes size (the window follows it).
     var sizeChanged: (() -> Void)?
     private var shownSize: (Int32, Int32) = (0, 0)
+
+    /// The CPU path at a refresh of the display: whether it is seen.
+    func drawAtRefresh() -> Bool {
+        guard seen, !Suspender.shared.suspended, !machine_halted() else { return false }
+        refreshIfChanged()
+        return true
+    }
 
     func refreshIfChanged() {
         var w: Int32 = 0, h: Int32 = 0
@@ -197,13 +224,35 @@ final class ScreenView: NSView, MacScreenView {
             window?.isOpaque = !clear
             window?.backgroundColor = clear ? .clear : .windowBackgroundColor
             layer?.isOpaque = !clear
+            if letterboxed { layer?.backgroundColor = clear ? nil : CGColor.black }
+            metalLayer?.isOpaque = !clear
         }
+        // The classic cursor at the period screen's scale in the window.
+        if let m = letterbox(w, h) { cursorPointsPerPixel = CGFloat(m.scale) }
         timedPresent {
             if let surface {
-                // The GPU draws it at the next refresh, if it changed.
+                // The GPU draws it at the next refresh, if it changed; at
+                // once when a period screen's place in the view changed.
                 let r = shownRect(w, h)
-                surface.set(x: r.minX, y: r.minY, width: r.width, height: r.height, points: bounds.size,
-                            scale: window?.backingScaleFactor ?? 2)
+                let scale = window?.backingScaleFactor ?? 2
+                var points = bounds.size
+                if let metalLayer, let m = letterbox(w, h) {
+                    let f = m.frame((w, h))
+                    let frame = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
+                    points = frame.size
+                    if metalLayer.frame != frame || metalLayer.contentsScale != scale {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        metalLayer.frame = frame
+                        metalLayer.contentsScale = scale
+                        CATransaction.commit()
+                        surface.set(x: r.minX, y: r.minY, width: r.width, height: r.height, points: points, scale: scale)
+                        surface.desktop(clear)
+                        surface.drawNow()
+                        return
+                    }
+                }
+                surface.set(x: r.minX, y: r.minY, width: r.width, height: r.height, points: points, scale: scale)
                 surface.desktop(clear)
                 return
             }
@@ -219,10 +268,18 @@ final class ScreenView: NSView, MacScreenView {
         }
     }
 
+    /// A period screen's place in the view (y up, as the layers have it):
+    /// scaled to fit, centred, as with the whole display.  Nil without one.
+    private func letterbox(_ w: Int32, _ h: Int32) -> ScreenMapping? {
+        guard letterboxed else { return nil }
+        return .inWindow(mac: (w, h), width: bounds.width, height: bounds.height, backing: Double(window?.backingScaleFactor ?? 2))
+    }
+
     /// The part of the Mac screen the view shows: all of it stretched over
-    /// a full screen, else the view's size at the display scale from the pan.
+    /// a full screen (or a period screen's place), else the view's size at
+    /// the display scale from the pan.
     private func shownRect(_ w: Int32, _ h: Int32) -> CGRect {
-        if hostFullScreen { return CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)) }
+        if hostFullScreen || letterboxed { return CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)) }
         let s = displayScale
         return CGRect(x: pan.x, y: pan.y, width: bounds.width / s, height: bounds.height / s)
     }
@@ -230,7 +287,10 @@ final class ScreenView: NSView, MacScreenView {
     /// The CPU path's image, at the display scale from the pan.
     private func placeImage(_ w: Int32, _ h: Int32) {
         let frame: CGRect
-        if hostFullScreen {
+        if let m = letterbox(w, h) {
+            let f = m.frame((w, h))
+            frame = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
+        } else if hostFullScreen {
             frame = bounds
         } else {
             let s = displayScale
@@ -255,9 +315,10 @@ final class ScreenView: NSView, MacScreenView {
 
     /// Host points per Mac pixel across the view.
     private var pointsPerPixel: CGFloat {
-        guard hostFullScreen else { return displayScale }
         var w: Int32 = 0, h: Int32 = 0
         machine_screen_size(&w, &h)
+        if let m = letterbox(w, h) { return CGFloat(m.scale) }
+        guard hostFullScreen else { return displayScale }
         return w > 0 ? bounds.width / CGFloat(w) : 1
     }
 
@@ -299,7 +360,13 @@ final class ScreenView: NSView, MacScreenView {
         guard let window else { return }
         let scale = pointsPerPixel
         let origin = hostFullScreen ? .zero : pan
-        let inView = NSPoint(x: (CGFloat(x) - origin.x + 0.5) * scale, y: (CGFloat(y) - origin.y + 0.5) * scale)
+        var inView = NSPoint(x: (CGFloat(x) - origin.x + 0.5) * scale, y: (CGFloat(y) - origin.y + 0.5) * scale)
+        var w: Int32 = 0, h: Int32 = 0
+        machine_screen_size(&w, &h)
+        if let m = letterbox(w, h) {
+            let p = m.hostInFlipped(Double(x) + 0.5, Double(y) + 0.5, viewHeight: bounds.height)
+            inView = NSPoint(x: p.x, y: p.y)
+        }
         let onScreen = window.convertPoint(toScreen: convert(inView, to: nil))
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         CGWarpMouseCursorPosition(CGPoint(x: onScreen.x, y: top - onScreen.y))
@@ -737,10 +804,12 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         } else {
             // On its display at the scale: a screen larger than that (one
             // that can't change size) is shown in part, the view panning.
-            size = fitted(size, on: NSScreen.main)
+            size = screenWindowPeriod ? fittedKeepingShape(size, on: NSScreen.main) : fitted(size, on: NSScreen.main)
             window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            window.contentMinSize = NSSize(width: 512 * displayScale, height: 342 * displayScale)
+            // A period screen may be scaled down to half its size.
+            window.contentMinSize = screenWindowPeriod ? NSSize(width: CGFloat(w) / 2, height: CGFloat(h) / 2)
+                : NSSize(width: 512 * displayScale, height: 342 * displayScale)
         }
         window.title = title
         window.delegate = self
@@ -750,7 +819,10 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         if !hostFullScreen { window.center() }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
-        Vsync.shared.follow(view) // the GPU presenter's refreshes, from the window's display
+        if !presenterOn {
+            Vsync.shared.cpuDraw = { [weak view] in view?.drawAtRefresh() ?? false }
+        }
+        Vsync.shared.follow(view) // the presenter's refreshes, from the window's display
         activateFromShell()
         PickerStandIn.closeWhenAnotherShows()
         DragOut.shared.refresh = { [weak view] in view?.refreshIfChanged() }
@@ -789,7 +861,8 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     // 64 pixels; machine_request_screen_size), which the program gets at
     // its next event call, and the window then takes the screen's exact
     // size.  A program whose screen can't change keeps it, and the view
-    // pans over it (ScreenView.followMouse).
+    // pans over it (ScreenView.followMouse).  A period screen
+    // (screenWindowPeriod) keeps its size: the window resized scales it.
 
     /// The largest content the window can have on that display: its
     /// visible area less a title bar.
@@ -805,9 +878,16 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         return NSSize(width: min(size.width, limit.width), height: min(size.height, limit.height))
     }
 
+    /// The size scaled down to fit the display, its shape kept.
+    @MainActor func fittedKeepingShape(_ size: NSSize, on screen: NSScreen?) -> NSSize {
+        let limit = contentLimit(on: screen)
+        let f = min(1, limit.width / max(size.width, 1), limit.height / max(size.height, 1))
+        return NSSize(width: (size.width * f).rounded(.down), height: (size.height * f).rounded(.down))
+    }
+
     /// The Mac screen the window's content asks for.
     @MainActor func requestScreenForWindow() {
-        guard let window else { return }
+        guard let window, !screenWindowPeriod else { return }
         let content = window.contentRect(forFrameRect: window.frame).size
         var mw = Int32((content.width / displayScale).rounded(.down)), mh = Int32((content.height / displayScale).rounded(.down))
         machine_fit_screen(&mw, &mh)
@@ -827,6 +907,11 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         guard let window, !window.inLiveResize else { return }
         var w: Int32 = 0, h: Int32 = 0
         machine_screen_size(&w, &h)
+        if screenWindowPeriod { // the window as the user left it: the screen scaled to fit
+            window.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            window.contentView?.needsDisplay = true
+            return
+        }
         let size = fitted(NSSize(width: CGFloat(w) * displayScale, height: CGFloat(h) * displayScale), on: window.screen)
         window.contentMaxSize = machine_screen_fixed() == nil ? contentLimit(on: window.screen)
             : NSSize(width: CGFloat(w) * displayScale, height: CGFloat(h) * displayScale)

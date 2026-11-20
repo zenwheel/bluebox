@@ -108,6 +108,11 @@ bool present_live(void);
 /* Refreshes begun, and whether refresh seq's read of the screen is done. */
 uint64_t present_vsync_seq(void);
 bool present_read_done(uint64_t seq);
+/* The CPU path's own refreshes, on the host's thread: one begun (its
+ * number; a look for the statistics), and the screen read: a program
+ * waiting for it goes on.  shown: whether any of the screen is seen. */
+uint64_t present_cpu_refresh_begin(void);
+void present_cpu_refresh_done(uint64_t seq, bool shown);
 /* How long the emulator waited for a refresh, for the statistics. */
 void present_note_hold(uint64_t ns);
 

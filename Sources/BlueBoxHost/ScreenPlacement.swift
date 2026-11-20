@@ -125,6 +125,24 @@ public struct ScreenMapping: Equatable, Sendable {
         return (left, top - h, w, h)
     }
 
+    /// The same in a flipped view (y down) of that height, the mapping
+    /// made over the view's bounds as they are (y up): a period screen in
+    /// a window, scaled to fit it.
+    public func macInFlipped(_ x: Double, _ y: Double, viewHeight: Double) -> (Int32, Int32) {
+        mac(x, viewHeight - y)
+    }
+
+    public func hostInFlipped(_ x: Double, _ y: Double, viewHeight: Double) -> (x: Double, y: Double) {
+        let p = host(x, y)
+        return (p.x, viewHeight - p.y)
+    }
+
+    /// A period screen in a window of this size (points, y up), scaled to
+    /// fit and centred as with the whole display, the rest black.
+    public static func inWindow(mac: (Int32, Int32), width: Double, height: Double, backing: Double) -> ScreenMapping {
+        wholeDisplay(mac: mac, displayX: 0, displayY: 0, displayWidth: width, displayHeight: height, backing: backing)
+    }
+
     /// A Mac point kept on a screen of this size, as a Mac's pointer
     /// stopped at the screen's edges.
     public static func clamp(_ p: (Int32, Int32), to mac: (Int32, Int32)) -> (Int32, Int32) {

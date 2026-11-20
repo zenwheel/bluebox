@@ -53,7 +53,9 @@ final class PresenterSurface: @unchecked Sendable {
 /// The display's refreshes, told to the presenter: NSView's (or NSScreen's)
 /// display link on macOS 14, a CVDisplayLink of the presenter's own before.
 /// Pacing on, 60 a second whatever the display's rate; BLUEBOX_PACE=0, all
-/// of them (120 on ProMotion).
+/// of them (120 on ProMotion).  The CPU path (no presenter) converts at
+/// these refreshes too (`cpuDraw`, macOS 14), so that frame pacing goes
+/// by them; while none come it converts at the host's tick.
 @MainActor final class Vsync: NSObject {
     static let shared = Vsync()
     private var link: AnyObject?
@@ -68,12 +70,14 @@ final class PresenterSurface: @unchecked Sendable {
     /// own link counts its own), and the host tick's stand-in for them.
     private var realVsyncs: UInt64 = 0
     private var fallback = VsyncFallback()
+    /// The CPU path's drawing at a refresh: whether any of the screen is seen.
+    var cpuDraw: (() -> Bool)?
+    private var cpuRefreshAt: UInt64 = 0
 
     private static let pacing: Bool = ProcessInfo.processInfo.environment["BLUEBOX_PACE"].map { !$0.hasPrefix("0") } ?? true
 
     /// Refreshes for this view's display (nil: the main display's).
     func follow(_ view: NSView?) {
-        guard presenterOn else { return }
         followedView = view
         followsView = view != nil
         followed = true
@@ -92,7 +96,7 @@ final class PresenterSurface: @unchecked Sendable {
                 : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             l.add(to: .main, forMode: .common) // through menus, drags and live resizes
             link = l
-        } else {
+        } else if presenterOn {
             let screen = view?.window?.screen ?? NSScreen.main
             let id = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
                 ?? CGMainDisplayID()
@@ -107,7 +111,21 @@ final class PresenterSurface: @unchecked Sendable {
     @objc private func refreshed(_ l: CADisplayLink) {
         realVsyncs &+= 1
         let d = l.targetTimestamp - l.timestamp
-        present_vsync(d > 0 ? 1 / d : 60)
+        if presenterOn {
+            present_vsync(d > 0 ? 1 / d : 60)
+        } else if let draw = cpuDraw {
+            cpuRefreshAt = present_now_ns()
+            let seq = present_cpu_refresh_begin()
+            let shown = draw()
+            present_cpu_refresh_done(seq, shown)
+        }
+    }
+
+    /// The host's tick draws for the CPU path: no refresh came lately
+    /// (none yet, a covered window's link paused, macOS 13), or the GPU
+    /// presenter draws and the tick only tells it what to show.
+    var tickDraws: Bool {
+        presenterOn || cpuDraw == nil || present_now_ns() &- cpuRefreshAt > VsyncFallback.quietNs / 2
     }
 
     private static func displayID(of view: NSView?) -> CGDirectDisplayID {
@@ -119,7 +137,6 @@ final class PresenterSurface: @unchecked Sendable {
     /// Follows this view (nil: the main display) unless it already does,
     /// on the same display: called at every host tick.
     func keepFollowing(_ view: NSView?) {
-        guard presenterOn else { return }
         let same = view == nil ? !followsView : followedView === view
         if followed && same && Self.displayID(of: view) == followedDisplay { return }
         follow(view)
