@@ -97,7 +97,7 @@ static void gestalt_machine(const hw_profile *m)
         "evnt", "os  ", "ppc ", "edtn", "help", "alis", "fold", "fs  ", "stdf", "icon", "tmgr", "snd ", "qdgx", "pmgr",
         "teat", "drag", "cmnu", "pop!", "nmgr", "ttsc", "font", "appr", "apvr", "qtim", "cpnt", "thds", "sysa",
         "otan", "otvr", "qdrw", "rsrc", "scr#", "te  ", "scsi", "vm  ", "lram", "ram ", "blbx", "xlat", "dict",
-        "tree",
+        "tree", "cmtc", "cmta",
     };
     for (unsigned i = 0; i < sizeof system7 / sizeof system7[0]; i++)
         gestalt_delete(fourcc(system7[i]));
@@ -145,6 +145,10 @@ void gestalt_init(void)
         gestalt_set(fourcc("qtvv"), 0x03008000); /* QuickTime VR 3.0, QuickTime 4's */
     }
     gestalt_set(fourcc("cpnt"), 0x00030000); /* the Component Manager, as QuickTime 2.5 has it */
+    /* ColorSync 2.5, the last for 68k Macs (colorsync.c): its calls on
+     * _CMDispatch, with QuickDraw's high-level matching. */
+    gestalt_set(fourcc("cmtc"), 0x0250);     /* gestaltColorMatchingVersion */
+    gestalt_set(fourcc("cmta"), 0x1);        /* gestaltHighLevelMatching */
     gestalt_set(fourcc("lram"), g_mem_report_cap);
     gestalt_set(fourcc("vm  "), 0);
     gestalt_set(fourcc("rsrc"), 0x3);         /* Resource Manager: partial, has GetResourceSizeOnDisk */
@@ -270,6 +274,10 @@ void gestalt_powerpc(void)
     gestalt_set(fourcc("tmTE"), 0x1);    /* gestaltTSMTEPresent */
     gestalt_set(fourcc("tmTV"), 0x0152); /* gestaltTSMTE152 */
     gestalt_set(fourcc("fbcv"), 0x0011); /* Find by Content (carbonrest_fbc.c), gestaltFBCCurrentVersion */
+    /* ColorSync 2.6.1, 8.6's, with its PowerPC library (colorsync.c):
+     * gestaltHighLevelMatching, gestaltColorMatchingLibLoaded. */
+    gestalt_set(fourcc("cmtc"), 0x0261);
+    gestalt_set(fourcc("cmta"), 0x3);
     gestalt_set(fourcc("qtrs"), 0x1);    /* gestaltPPCQuickTimeLibPresent */
     gestalt_set(fourcc("dplv"), 0x00020000); /* the Display Manager, 2.0 */
     gestalt_set(fourcc("dply"), 0x1);    /* gestaltDisplayMgrPresent */

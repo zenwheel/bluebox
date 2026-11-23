@@ -240,6 +240,11 @@ uint32_t seg_launch(int16_t app_refnum, uint32_t *a5_out, char *err, size_t errl
 /* Whether a block holds a loaded segment (a jump table entry jumps into it). */
 bool seg_loaded_at(gaddr start, uint32_t size);
 
+/* ---- ColorSync ---- */
+
+/* The profiles programs chose forgotten (colorsync.c). */
+void colorsync_reset(void);
+
 /* ---- Gestalt ---- */
 
 void gestalt_init(void);

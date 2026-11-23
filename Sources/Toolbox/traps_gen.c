@@ -755,6 +755,7 @@ const char *const tb_trap_names[1024] = {
     [0x3E0] = "CursorComponentDispatch",
     [0x3EB] = "DisplayDispatch",
     [0x3ED] = "DragDispatch",
+    [0x3EE] = "ColorSyncDispatch",
     [0x3F1] = "GestaltValueDispatch",
     [0x3F2] = "ThreadDispatch",
     [0x3F6] = "CollectionDispatch",
@@ -2611,6 +2612,963 @@ static void glue_CDSequenceSetTimeBase(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_CMBeginMatching(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_myRef = (gaddr)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMBeginMatching(a_src, a_dst, a_myRef);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMCloneProfileRef(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMCloneProfileRef(a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMCloseProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMCloseProfile(a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertFixedXYZToXYZ(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertFixedXYZToXYZ(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertHLSToRGB(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertHLSToRGB(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertHSVToRGB(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertHSVToRGB(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertLabToXYZ(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_white = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertLabToXYZ(a_src, a_white, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertLuvToXYZ(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_white = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertLuvToXYZ(a_src, a_white, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertProfile2to1(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profv1 = (gaddr)cpu_pop32(c);
+    gaddr a_profv2 = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertProfile2to1(a_profv2, a_profv1);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertRGBToGray(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertRGBToGray(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertRGBToHLS(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertRGBToHLS(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertRGBToHSV(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertRGBToHSV(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertXYZToFixedXYZ(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertXYZToFixedXYZ(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertXYZToLab(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_white = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertXYZToLab(a_src, a_white, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertXYZToLuv(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_white = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertXYZToLuv(a_src, a_white, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertXYZToYxy(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertXYZToYxy(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMConvertYxyToXYZ(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMConvertYxyToXYZ(a_src, a_dst, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMCopyProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_srcProf = (gaddr)cpu_pop32(c);
+    gaddr a_targetLocation = (gaddr)cpu_pop32(c);
+    gaddr a_targetProf = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMCopyProfile(a_targetProf, a_targetLocation, a_srcProf);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMCountProfileElements(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_elementCount = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMCountProfileElements(a_prof, a_elementCount);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMCreateProfileIdentifier(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_size = (gaddr)cpu_pop32(c);
+    gaddr a_ident = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMCreateProfileIdentifier(a_prof, a_ident, a_size);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMDisposeProfileSearch(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_search = (gaddr)cpu_pop32(c);
+    tb_CMDisposeProfileSearch(a_search);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMDrawMatchedPicture(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_myRect = (gaddr)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_myPicture = (gaddr)cpu_pop32(c);
+    tb_CMDrawMatchedPicture(a_myPicture, a_dst, a_myRect);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMEnableMatchingComment(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_enableIt = (int8_t)(cpu_pop16(c) >> 8);
+    tb_CMEnableMatchingComment(a_enableIt);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMEndMatching(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_myRef = (gaddr)cpu_pop32(c);
+    tb_CMEndMatching(a_myRef);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMFlattenProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    uint32_t a_flags = (uint32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMFlattenProfile(a_prof, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetCWInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_info = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetCWInfo(a_cw, a_info);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetColorSyncFolderSpec(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_foundDirID = (gaddr)cpu_pop32(c);
+    gaddr a_foundVRefNum = (gaddr)cpu_pop32(c);
+    int8_t a_createFolder = (int8_t)(cpu_pop16(c) >> 8);
+    int16_t a_vRefNum = (int16_t)cpu_pop16(c);
+    int32_t r = tb_CMGetColorSyncFolderSpec(a_vRefNum, a_createFolder, a_foundVRefNum, a_foundDirID);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetColorSyncVersion(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_version = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetColorSyncVersion(a_version);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetDefaultProfileBySpace(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t a_dataColorSpace = (int32_t)cpu_pop32(c);
+    int32_t r = tb_CMGetDefaultProfileBySpace(a_dataColorSpace, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetDefaultProfileByUse(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t a_use = (int32_t)cpu_pop32(c);
+    int32_t r = tb_CMGetDefaultProfileByUse(a_use, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetIndNamedColorValue(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_PCSColor = (gaddr)cpu_pop32(c);
+    gaddr a_deviceColor = (gaddr)cpu_pop32(c);
+    uint32_t a_index = (uint32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetIndNamedColorValue(a_prof, a_index, a_deviceColor, a_PCSColor);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetIndProfileElement(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_elementData = (gaddr)cpu_pop32(c);
+    gaddr a_elementSize = (gaddr)cpu_pop32(c);
+    uint32_t a_index = (uint32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetIndProfileElement(a_prof, a_index, a_elementSize, a_elementData);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetIndProfileElementInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_refs = (gaddr)cpu_pop32(c);
+    gaddr a_elementSize = (gaddr)cpu_pop32(c);
+    gaddr a_tag = (gaddr)cpu_pop32(c);
+    uint32_t a_index = (uint32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetIndProfileElementInfo(a_prof, a_index, a_tag, a_elementSize, a_refs);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetNamedColorIndex(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_index = (gaddr)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetNamedColorIndex(a_prof, a_name, a_index);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetNamedColorInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_suffix = (gaddr)cpu_pop32(c);
+    gaddr a_prefix = (gaddr)cpu_pop32(c);
+    gaddr a_count = (gaddr)cpu_pop32(c);
+    gaddr a_PCSColorSpace = (gaddr)cpu_pop32(c);
+    gaddr a_deviceColorSpace = (gaddr)cpu_pop32(c);
+    gaddr a_deviceChannels = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetNamedColorInfo(a_prof, a_deviceChannels, a_deviceColorSpace, a_PCSColorSpace, a_count, a_prefix, a_suffix);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetNamedColorName(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    uint32_t a_index = (uint32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetNamedColorName(a_prof, a_index, a_name);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetNamedColorValue(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_PCSColor = (gaddr)cpu_pop32(c);
+    gaddr a_deviceColor = (gaddr)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetNamedColorValue(a_prof, a_name, a_deviceColor, a_PCSColor);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetPS2ColorRendering(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    uint32_t a_flags = (uint32_t)cpu_pop32(c);
+    gaddr a_dstProf = (gaddr)cpu_pop32(c);
+    gaddr a_srcProf = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetPS2ColorRendering(a_srcProf, a_dstProf, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetPS2ColorRenderingIntent(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    uint32_t a_flags = (uint32_t)cpu_pop32(c);
+    gaddr a_srcProf = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetPS2ColorRenderingIntent(a_srcProf, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetPS2ColorRenderingVMSize(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_vmSize = (gaddr)cpu_pop32(c);
+    gaddr a_dstProf = (gaddr)cpu_pop32(c);
+    gaddr a_srcProf = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetPS2ColorRenderingVMSize(a_srcProf, a_dstProf, a_vmSize, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetPS2ColorSpace(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    uint32_t a_flags = (uint32_t)cpu_pop32(c);
+    gaddr a_srcProf = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetPS2ColorSpace(a_srcProf, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetPartialProfileElement(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_elementData = (gaddr)cpu_pop32(c);
+    gaddr a_byteCount = (gaddr)cpu_pop32(c);
+    uint32_t a_offset = (uint32_t)cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetPartialProfileElement(a_prof, a_tag, a_offset, a_byteCount, a_elementData);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetPreferredCMM(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_cmmType = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetPreferredCMM(a_cmmType, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileAdditionalDataOffset(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_myProfile = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileAdditionalDataOffset(a_myProfile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileByAVID(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    uint32_t a_theAVID = (uint32_t)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileByAVID(a_theAVID, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileDescriptions(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_uCount = (gaddr)cpu_pop32(c);
+    gaddr a_uName = (gaddr)cpu_pop32(c);
+    gaddr a_mCode = (gaddr)cpu_pop32(c);
+    gaddr a_mName = (gaddr)cpu_pop32(c);
+    gaddr a_aCount = (gaddr)cpu_pop32(c);
+    gaddr a_aName = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileDescriptions(a_prof, a_aName, a_aCount, a_mName, a_mCode, a_uName, a_uCount);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileElement(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_elementData = (gaddr)cpu_pop32(c);
+    gaddr a_elementSize = (gaddr)cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileElement(a_prof, a_tag, a_elementSize, a_elementData);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileHeader(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_header = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileHeader(a_prof, a_header);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileLocation(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_theProfile = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileLocation(a_prof, a_theProfile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileName(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_IStringResult = (gaddr)cpu_pop32(c);
+    gaddr a_myProfile = (gaddr)cpu_pop32(c);
+    tb_CMGetProfileName(a_myProfile, a_IStringResult);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetProfileRefCount(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_count = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetProfileRefCount(a_prof, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetScriptProfileDescription(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_code = (gaddr)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetScriptProfileDescription(a_prof, a_name, a_code);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMGetSystemProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMGetSystemProfile(a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMIterateCMMInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_count = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMIterateCMMInfo(a_proc, a_count, a_refCon);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMIterateColorSyncFolder(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_count = (gaddr)cpu_pop32(c);
+    gaddr a_seed = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMIterateColorSyncFolder(a_proc, a_seed, a_count, a_refCon);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMNewProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_theProfile = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMNewProfile(a_prof, a_theProfile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMNewProfileSearch(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_searchResult = (gaddr)cpu_pop32(c);
+    gaddr a_count = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_searchSpec = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMNewProfileSearch(a_searchSpec, a_refCon, a_count, a_searchResult);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMOpenProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_theProfile = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMOpenProfile(a_prof, a_theProfile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMProfileElementExists(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_found = (gaddr)cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMProfileElementExists(a_prof, a_tag, a_found);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMProfileIdentifierFolderSearch(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_searchResult = (gaddr)cpu_pop32(c);
+    gaddr a_matchedCount = (gaddr)cpu_pop32(c);
+    gaddr a_ident = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMProfileIdentifierFolderSearch(a_ident, a_matchedCount, a_searchResult);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMProfileIdentifierListSearch(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_matchedList = (gaddr)cpu_pop32(c);
+    gaddr a_matchedCount = (gaddr)cpu_pop32(c);
+    uint32_t a_listSize = (uint32_t)cpu_pop32(c);
+    gaddr a_profileList = (gaddr)cpu_pop32(c);
+    gaddr a_ident = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMProfileIdentifierListSearch(a_ident, a_profileList, a_listSize, a_matchedCount, a_matchedList);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMProfileModified(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_modified = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMProfileModified(a_prof, a_modified);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMRemoveProfileElement(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMRemoveProfileElement(a_prof, a_tag);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSearchGetIndProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    uint32_t a_index = (uint32_t)cpu_pop32(c);
+    gaddr a_search = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSearchGetIndProfile(a_search, a_index, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSearchGetIndProfileFileSpec(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profileFile = (gaddr)cpu_pop32(c);
+    uint32_t a_index = (uint32_t)cpu_pop32(c);
+    gaddr a_search = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSearchGetIndProfileFileSpec(a_search, a_index, a_profileFile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetDefaultProfileBySpace(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t a_dataColorSpace = (int32_t)cpu_pop32(c);
+    int32_t r = tb_CMSetDefaultProfileBySpace(a_dataColorSpace, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetDefaultProfileByUse(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t a_use = (int32_t)cpu_pop32(c);
+    int32_t r = tb_CMSetDefaultProfileByUse(a_use, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetPartialProfileElement(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_elementData = (gaddr)cpu_pop32(c);
+    uint32_t a_byteCount = (uint32_t)cpu_pop32(c);
+    uint32_t a_offset = (uint32_t)cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetPartialProfileElement(a_prof, a_tag, a_offset, a_byteCount, a_elementData);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetProfileByAVID(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    uint32_t a_theAVID = (uint32_t)cpu_pop32(c);
+    int32_t r = tb_CMSetProfileByAVID(a_theAVID, a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetProfileDescriptions(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_uCount = (uint32_t)cpu_pop32(c);
+    gaddr a_uName = (gaddr)cpu_pop32(c);
+    int16_t a_mCode = (int16_t)cpu_pop16(c);
+    gaddr a_mName = (gaddr)cpu_pop32(c);
+    uint32_t a_aCount = (uint32_t)cpu_pop32(c);
+    gaddr a_aName = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetProfileDescriptions(a_prof, a_aName, a_aCount, a_mName, a_mCode, a_uName, a_uCount);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetProfileElement(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_elementData = (gaddr)cpu_pop32(c);
+    uint32_t a_elementSize = (uint32_t)cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetProfileElement(a_prof, a_tag, a_elementSize, a_elementData);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetProfileElementReference(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_referenceTag = (int32_t)cpu_pop32(c);
+    int32_t a_elementTag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetProfileElementReference(a_prof, a_elementTag, a_referenceTag);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetProfileElementSize(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_elementSize = (uint32_t)cpu_pop32(c);
+    int32_t a_tag = (int32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetProfileElementSize(a_prof, a_tag, a_elementSize);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetProfileHeader(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_header = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetProfileHeader(a_prof, a_header);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMSetSystemProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profileFileSpec = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMSetSystemProfile(a_profileFileSpec);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMUnflattenProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    gaddr a_resultFileSpec = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMUnflattenProfile(a_resultFileSpec, a_proc, a_refCon, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMUpdateProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMUpdateProfile(a_prof);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMUpdateProfileSearch(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_count = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_search = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMUpdateProfileSearch(a_search, a_refCon, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMUseProfileComment(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profile = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMUseProfileComment(a_profile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CMValidateProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_valid = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CMValidateProfile(a_prof, a_valid, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_CMY2RGB(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -2639,6 +3597,130 @@ static void glue_CTabChanged(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     gaddr a_arg0 = (gaddr)cpu_pop32(c);
     tb_CTabChanged(a_arg0);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWCheckBitmap(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_resultBitmap = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_progressProc = (gaddr)cpu_pop32(c);
+    gaddr a_bitmap = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWCheckBitmap(a_cw, a_bitmap, a_progressProc, a_refCon, a_resultBitmap);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWCheckColors(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_result = (gaddr)cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_myColors = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWCheckColors(a_cw, a_myColors, a_count, a_result);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWCheckPixMap(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_resultBitMap = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_progressProc = (gaddr)cpu_pop32(c);
+    gaddr a_myPixMap = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWCheckPixMap(a_cw, a_myPixMap, a_progressProc, a_refCon, a_resultBitMap);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWConcatColorWorld(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profileSet = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWConcatColorWorld(a_cw, a_profileSet);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWDisposeColorWorld(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    tb_CWDisposeColorWorld(a_cw);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWMatchBitmap(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_matchedBitmap = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_progressProc = (gaddr)cpu_pop32(c);
+    gaddr a_bitmap = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWMatchBitmap(a_cw, a_bitmap, a_progressProc, a_refCon, a_matchedBitmap);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWMatchColors(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_count = (uint32_t)cpu_pop32(c);
+    gaddr a_myColors = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWMatchColors(a_cw, a_myColors, a_count);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWMatchPixMap(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_progressProc = (gaddr)cpu_pop32(c);
+    gaddr a_myPixMap = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWMatchPixMap(a_cw, a_myPixMap, a_progressProc, a_refCon);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWNewColorWorld(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWNewColorWorld(a_cw, a_src, a_dst);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_CWNewLinkProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profileSet = (gaddr)cpu_pop32(c);
+    gaddr a_targetLocation = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_CWNewLinkProfile(a_prof, a_targetLocation, a_profileSet);
+    wr32(c->a[7], (uint32_t)r);
     cpu_push32(c, ret);
 }
 
@@ -3557,6 +4639,18 @@ static void glue_ConcatMatrix(cpu68k *c, uint16_t trapword)
     gaddr a_b = (gaddr)cpu_pop32(c);
     gaddr a_a = (gaddr)cpu_pop32(c);
     tb_ConcatMatrix(a_a, a_b);
+    cpu_push32(c, ret);
+}
+
+static void glue_ConcatenateProfiles(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_newDst = (gaddr)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_thru = (gaddr)cpu_pop32(c);
+    int32_t r = tb_ConcatenateProfiles(a_thru, a_dst, a_newDst);
+    wr32(c->a[7], (uint32_t)r);
     cpu_push32(c, ret);
 }
 
@@ -6226,6 +7320,18 @@ static void glue_DelaySystemIdle(cpu68k *c, uint16_t trapword)
     (void)trapword;
     int16_t r = tb_DelaySystemIdle();
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+}
+
+static void glue_DeleteDeviceProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_deleteMe = (gaddr)cpu_pop32(c);
+    int32_t a_refNum = (int32_t)cpu_pop32(c);
+    int32_t a_deviceType = (int32_t)cpu_pop32(c);
+    int32_t r = tb_DeleteDeviceProfile(a_deviceType, a_refNum, a_deleteMe);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
 }
 
 static void glue_DeleteGestaltValue(cpu68k *c, uint16_t trapword)
@@ -12971,6 +14077,20 @@ static void glue_GetIndexedCollectionItemInfo(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetIndexedProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_index = (gaddr)cpu_pop32(c);
+    gaddr a_returnProfile = (gaddr)cpu_pop32(c);
+    gaddr a_search = (gaddr)cpu_pop32(c);
+    int32_t a_refNum = (int32_t)cpu_pop32(c);
+    int32_t a_deviceType = (int32_t)cpu_pop32(c);
+    int32_t r = tb_GetIndexedProfile(a_deviceType, a_refNum, a_search, a_returnProfile, a_index);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetIndexedSubControl(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -14763,6 +15883,19 @@ static void glue_GetProcessSerialNumberFromPortName(cpu68k *c, uint16_t trapword
     gaddr a_port_name = (gaddr)cpu_pop32(c);
     int16_t r = tb_GetProcessSerialNumberFromPortName(a_port_name, a_serial_number);
     wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_GetProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_returnedProfile = (gaddr)cpu_pop32(c);
+    gaddr a_aProfile = (gaddr)cpu_pop32(c);
+    int32_t a_refNum = (int32_t)cpu_pop32(c);
+    int32_t a_deviceType = (int32_t)cpu_pop32(c);
+    int32_t r = tb_GetProfile(a_deviceType, a_refNum, a_aProfile, a_returnedProfile);
+    wr32(c->a[7], (uint32_t)r);
     cpu_push32(c, ret);
 }
 
@@ -19875,6 +21008,114 @@ static void glue_Munger(cpu68k *c, uint16_t trapword)
     int32_t a_off = (int32_t)cpu_pop32(c);
     gaddr a_h = (gaddr)cpu_pop32(c);
     int32_t r = tb_Munger(a_h, a_off, a_p1, a_len1, a_p2, a_len2);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCMBeginMatching(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_myRef = (gaddr)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCMBeginMatching(a_src, a_dst, a_myRef);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCMDrawMatchedPicture(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_myRect = (gaddr)cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_myPicture = (gaddr)cpu_pop32(c);
+    tb_NCMDrawMatchedPicture(a_myPicture, a_dst, a_myRect);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCMGetProfileLocation(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_locationSize = (gaddr)cpu_pop32(c);
+    gaddr a_theProfile = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCMGetProfileLocation(a_prof, a_theProfile, a_locationSize);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCMSetSystemProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_profLoc = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCMSetSystemProfile(a_profLoc);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCMUnflattenProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_preferredCMMnotfound = (gaddr)cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    gaddr a_targetLocation = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCMUnflattenProfile(a_targetLocation, a_proc, a_refCon, a_preferredCMMnotfound);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCMUseProfileComment(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_flags = (uint32_t)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCMUseProfileComment(a_prof, a_flags);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCWConcatColorWorld(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    gaddr a_profileSet = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCWConcatColorWorld(a_cw, a_profileSet, a_proc, a_refCon);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCWNewColorWorld(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_dst = (gaddr)cpu_pop32(c);
+    gaddr a_src = (gaddr)cpu_pop32(c);
+    gaddr a_cw = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCWNewColorWorld(a_cw, a_src, a_dst);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_NCWNewLinkProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_refCon = (gaddr)cpu_pop32(c);
+    gaddr a_proc = (gaddr)cpu_pop32(c);
+    gaddr a_profileSet = (gaddr)cpu_pop32(c);
+    gaddr a_targetLocation = (gaddr)cpu_pop32(c);
+    gaddr a_prof = (gaddr)cpu_pop32(c);
+    int32_t r = tb_NCWNewLinkProfile(a_prof, a_targetLocation, a_profileSet, a_proc, a_refCon);
     wr32(c->a[7], (uint32_t)r);
     cpu_push32(c, ret);
 }
@@ -29430,6 +30671,31 @@ static void glue_SetProcessorSpeed(cpu68k *c, uint16_t trapword)
     c->d[0] = (uint32_t)r;
 }
 
+static void glue_SetProfile(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_newProfile = (gaddr)cpu_pop32(c);
+    int32_t a_refNum = (int32_t)cpu_pop32(c);
+    int32_t a_deviceType = (int32_t)cpu_pop32(c);
+    int32_t r = tb_SetProfile(a_deviceType, a_refNum, a_newProfile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_SetProfileDescription(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_hProfile = (gaddr)cpu_pop32(c);
+    int32_t a_deviceData = (int32_t)cpu_pop32(c);
+    int32_t a_refNum = (int32_t)cpu_pop32(c);
+    int32_t a_deviceType = (int32_t)cpu_pop32(c);
+    int32_t r = tb_SetProfileDescription(a_deviceType, a_refNum, a_deviceData, a_hProfile);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_SetPt(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -34653,6 +35919,111 @@ const dispatch_sig dispatch_sigs[] = {
     {0xABF6, (int32_t)0x24u, "GetIndexedCollectionItemHdl", CONV_STACK, 12, 2, 0},
     {0xABF6, (int32_t)0x25u, "FlattenCollectionToHdl", CONV_STACK, 8, 2, 0},
     {0xABF6, (int32_t)0x26u, "UnflattenCollectionFromHdl", CONV_STACK, 8, 2, 0},
+    {0xABEE, (int32_t)0x0u, "CWNewColorWorld", CONV_STACK, 12, 4, glue_CWNewColorWorld},
+    {0xABEE, (int32_t)0x1u, "CWDisposeColorWorld", CONV_STACK, 4, 0, glue_CWDisposeColorWorld},
+    {0xABEE, (int32_t)0x2u, "CWMatchColors", CONV_STACK, 12, 4, glue_CWMatchColors},
+    {0xABEE, (int32_t)0x3u, "CWCheckColors", CONV_STACK, 16, 4, glue_CWCheckColors},
+    {0xABEE, (int32_t)0x4u, "CWMatchPixMap", CONV_STACK, 16, 4, glue_CWMatchPixMap},
+    {0xABEE, (int32_t)0x5u, "GetProfile", CONV_STACK, 16, 4, glue_GetProfile},
+    {0xABEE, (int32_t)0x6u, "SetProfile", CONV_STACK, 12, 4, glue_SetProfile},
+    {0xABEE, (int32_t)0x7u, "CWCheckPixMap", CONV_STACK, 20, 4, glue_CWCheckPixMap},
+    {0xABEE, (int32_t)0x8u, "CMUseProfileComment", CONV_STACK, 4, 4, glue_CMUseProfileComment},
+    {0xABEE, (int32_t)0x9u, "CMDrawMatchedPicture", CONV_STACK, 12, 0, glue_CMDrawMatchedPicture},
+    {0xABEE, (int32_t)0xAu, "CMBeginMatching", CONV_STACK, 12, 4, glue_CMBeginMatching},
+    {0xABEE, (int32_t)0xBu, "CMEndMatching", CONV_STACK, 4, 0, glue_CMEndMatching},
+    {0xABEE, (int32_t)0xCu, "ConcatenateProfiles", CONV_STACK, 12, 4, glue_ConcatenateProfiles},
+    {0xABEE, (int32_t)0xDu, "CMEnableMatchingComment", CONV_STACK, 2, 0, glue_CMEnableMatchingComment},
+    {0xABEE, (int32_t)0xEu, "CMGetProfileName", CONV_STACK, 8, 0, glue_CMGetProfileName},
+    {0xABEE, (int32_t)0xFu, "CMGetProfileAdditionalDataOffset", CONV_STACK, 4, 4, glue_CMGetProfileAdditionalDataOffset},
+    {0xABEE, (int32_t)0x10u, "SetProfileDescription", CONV_STACK, 16, 4, glue_SetProfileDescription},
+    {0xABEE, (int32_t)0x11u, "CMGetColorSyncFolderSpec", CONV_STACK, 12, 4, glue_CMGetColorSyncFolderSpec},
+    {0xABEE, (int32_t)0x12u, "GetIndexedProfile", CONV_STACK, 20, 4, glue_GetIndexedProfile},
+    {0xABEE, (int32_t)0x13u, "DeleteDeviceProfile", CONV_STACK, 12, 4, glue_DeleteDeviceProfile},
+    {0xABEE, (int32_t)0x14u, "NCWNewColorWorld", CONV_STACK, 12, 4, glue_NCWNewColorWorld},
+    {0xABEE, (int32_t)0x15u, "CWConcatColorWorld", CONV_STACK, 8, 4, glue_CWConcatColorWorld},
+    {0xABEE, (int32_t)0x16u, "NCMBeginMatching", CONV_STACK, 12, 4, glue_NCMBeginMatching},
+    {0xABEE, (int32_t)0x17u, "NCMDrawMatchedPicture", CONV_STACK, 12, 0, glue_NCMDrawMatchedPicture},
+    {0xABEE, (int32_t)0x18u, "CMGetSystemProfile", CONV_STACK, 4, 4, glue_CMGetSystemProfile},
+    {0xABEE, (int32_t)0x19u, "CMSetSystemProfile", CONV_STACK, 4, 4, glue_CMSetSystemProfile},
+    {0xABEE, (int32_t)0x1Au, "CMGetCWInfo", CONV_STACK, 8, 4, glue_CMGetCWInfo},
+    {0xABEE, (int32_t)0x1Bu, "CMNewProfile", CONV_STACK, 8, 4, glue_CMNewProfile},
+    {0xABEE, (int32_t)0x1Cu, "CMOpenProfile", CONV_STACK, 8, 4, glue_CMOpenProfile},
+    {0xABEE, (int32_t)0x1Du, "CMCloseProfile", CONV_STACK, 4, 4, glue_CMCloseProfile},
+    {0xABEE, (int32_t)0x1Eu, "CMProfileElementExists", CONV_STACK, 12, 4, glue_CMProfileElementExists},
+    {0xABEE, (int32_t)0x1Fu, "CMCountProfileElements", CONV_STACK, 8, 4, glue_CMCountProfileElements},
+    {0xABEE, (int32_t)0x20u, "CMGetProfileElement", CONV_STACK, 16, 4, glue_CMGetProfileElement},
+    {0xABEE, (int32_t)0x21u, "CMGetIndProfileElementInfo", CONV_STACK, 20, 4, glue_CMGetIndProfileElementInfo},
+    {0xABEE, (int32_t)0x22u, "CMGetIndProfileElement", CONV_STACK, 16, 4, glue_CMGetIndProfileElement},
+    {0xABEE, (int32_t)0x23u, "CMSetProfileElement", CONV_STACK, 16, 4, glue_CMSetProfileElement},
+    {0xABEE, (int32_t)0x24u, "CMRemoveProfileElement", CONV_STACK, 8, 4, glue_CMRemoveProfileElement},
+    {0xABEE, (int32_t)0x25u, "CMCopyProfile", CONV_STACK, 12, 4, glue_CMCopyProfile},
+    {0xABEE, (int32_t)0x26u, "CMValidateProfile", CONV_STACK, 12, 4, glue_CMValidateProfile},
+    {0xABEE, (int32_t)0x27u, "CMNewProfileSearch", CONV_STACK, 16, 4, glue_CMNewProfileSearch},
+    {0xABEE, (int32_t)0x28u, "CMUpdateProfileSearch", CONV_STACK, 12, 4, glue_CMUpdateProfileSearch},
+    {0xABEE, (int32_t)0x29u, "CMDisposeProfileSearch", CONV_STACK, 4, 0, glue_CMDisposeProfileSearch},
+    {0xABEE, (int32_t)0x2Au, "CMSearchGetIndProfile", CONV_STACK, 12, 4, glue_CMSearchGetIndProfile},
+    {0xABEE, (int32_t)0x2Bu, "CMSearchGetIndProfileFileSpec", CONV_STACK, 12, 4, glue_CMSearchGetIndProfileFileSpec},
+    {0xABEE, (int32_t)0x2Cu, "CWMatchBitmap", CONV_STACK, 20, 4, glue_CWMatchBitmap},
+    {0xABEE, (int32_t)0x2Du, "CWCheckBitmap", CONV_STACK, 20, 4, glue_CWCheckBitmap},
+    {0xABEE, (int32_t)0x2Eu, "CMGetPS2ColorSpace", CONV_STACK, 20, 4, glue_CMGetPS2ColorSpace},
+    {0xABEE, (int32_t)0x2Fu, "CMGetPS2ColorRenderingIntent", CONV_STACK, 20, 4, glue_CMGetPS2ColorRenderingIntent},
+    {0xABEE, (int32_t)0x30u, "CMGetPS2ColorRendering", CONV_STACK, 24, 4, glue_CMGetPS2ColorRendering},
+    {0xABEE, (int32_t)0x31u, "CMFlattenProfile", CONV_STACK, 20, 4, glue_CMFlattenProfile},
+    {0xABEE, (int32_t)0x32u, "CMUnflattenProfile", CONV_STACK, 16, 4, glue_CMUnflattenProfile},
+    {0xABEE, (int32_t)0x33u, "CWNewLinkProfile", CONV_STACK, 12, 4, glue_CWNewLinkProfile},
+    {0xABEE, (int32_t)0x34u, "CMUpdateProfile", CONV_STACK, 4, 4, glue_CMUpdateProfile},
+    {0xABEE, (int32_t)0x35u, "CMSetProfileElementReference", CONV_STACK, 12, 4, glue_CMSetProfileElementReference},
+    {0xABEE, (int32_t)0x36u, "CMGetPartialProfileElement", CONV_STACK, 20, 4, glue_CMGetPartialProfileElement},
+    {0xABEE, (int32_t)0x37u, "CMSetPartialProfileElement", CONV_STACK, 20, 4, glue_CMSetPartialProfileElement},
+    {0xABEE, (int32_t)0x38u, "CMSetProfileElementSize", CONV_STACK, 12, 4, glue_CMSetProfileElementSize},
+    {0xABEE, (int32_t)0x39u, "CMGetProfileHeader", CONV_STACK, 8, 4, glue_CMGetProfileHeader},
+    {0xABEE, (int32_t)0x3Au, "CMSetProfileHeader", CONV_STACK, 8, 4, glue_CMSetProfileHeader},
+    {0xABEE, (int32_t)0x3Bu, "NCMUseProfileComment", CONV_STACK, 8, 4, glue_NCMUseProfileComment},
+    {0xABEE, (int32_t)0x3Cu, "CMGetProfileLocation", CONV_STACK, 8, 4, glue_CMGetProfileLocation},
+    {0xABEE, (int32_t)0x3Du, "CMGetPS2ColorRenderingVMSize", CONV_STACK, 16, 4, glue_CMGetPS2ColorRenderingVMSize},
+    {0xABEE, (int32_t)0x3Eu, "CMGetScriptProfileDescription", CONV_STACK, 12, 4, glue_CMGetScriptProfileDescription},
+    {0xABEE, (int32_t)0x3Fu, "CMProfileIdentifierFolderSearch", CONV_STACK, 12, 4, glue_CMProfileIdentifierFolderSearch},
+    {0xABEE, (int32_t)0x40u, "CMProfileIdentifierListSearch", CONV_STACK, 20, 4, glue_CMProfileIdentifierListSearch},
+    {0xABEE, (int32_t)0x41u, "CMCreateProfileIdentifier", CONV_STACK, 12, 4, glue_CMCreateProfileIdentifier},
+    {0xABEE, (int32_t)0x42u, "CMCloneProfileRef", CONV_STACK, 4, 4, glue_CMCloneProfileRef},
+    {0xABEE, (int32_t)0x43u, "CMGetProfileRefCount", CONV_STACK, 8, 4, glue_CMGetProfileRefCount},
+    {0xABEE, (int32_t)0x44u, "CMProfileModified", CONV_STACK, 8, 4, glue_CMProfileModified},
+    {0xABEE, (int32_t)0x45u, "CMConvertProfile2to1", CONV_STACK, 8, 4, glue_CMConvertProfile2to1},
+    {0xABEE, (int32_t)0x46u, "CMGetNamedColorInfo", CONV_STACK, 28, 4, glue_CMGetNamedColorInfo},
+    {0xABEE, (int32_t)0x47u, "CMGetNamedColorValue", CONV_STACK, 16, 4, glue_CMGetNamedColorValue},
+    {0xABEE, (int32_t)0x48u, "CMGetIndNamedColorValue", CONV_STACK, 16, 4, glue_CMGetIndNamedColorValue},
+    {0xABEE, (int32_t)0x49u, "CMGetNamedColorIndex", CONV_STACK, 12, 4, glue_CMGetNamedColorIndex},
+    {0xABEE, (int32_t)0x4Au, "CMGetNamedColorName", CONV_STACK, 12, 4, glue_CMGetNamedColorName},
+    {0xABEE, (int32_t)0x4Bu, "CMConvertXYZToLab", CONV_STACK, 16, 4, glue_CMConvertXYZToLab},
+    {0xABEE, (int32_t)0x4Cu, "CMConvertLabToXYZ", CONV_STACK, 16, 4, glue_CMConvertLabToXYZ},
+    {0xABEE, (int32_t)0x4Du, "CMConvertXYZToLuv", CONV_STACK, 16, 4, glue_CMConvertXYZToLuv},
+    {0xABEE, (int32_t)0x4Eu, "CMConvertLuvToXYZ", CONV_STACK, 16, 4, glue_CMConvertLuvToXYZ},
+    {0xABEE, (int32_t)0x4Fu, "CMConvertXYZToYxy", CONV_STACK, 12, 4, glue_CMConvertXYZToYxy},
+    {0xABEE, (int32_t)0x50u, "CMConvertYxyToXYZ", CONV_STACK, 12, 4, glue_CMConvertYxyToXYZ},
+    {0xABEE, (int32_t)0x51u, "CMConvertRGBToHLS", CONV_STACK, 12, 4, glue_CMConvertRGBToHLS},
+    {0xABEE, (int32_t)0x52u, "CMConvertHLSToRGB", CONV_STACK, 12, 4, glue_CMConvertHLSToRGB},
+    {0xABEE, (int32_t)0x53u, "CMConvertRGBToHSV", CONV_STACK, 12, 4, glue_CMConvertRGBToHSV},
+    {0xABEE, (int32_t)0x54u, "CMConvertHSVToRGB", CONV_STACK, 12, 4, glue_CMConvertHSVToRGB},
+    {0xABEE, (int32_t)0x55u, "CMConvertRGBToGray", CONV_STACK, 12, 4, glue_CMConvertRGBToGray},
+    {0xABEE, (int32_t)0x56u, "CMConvertXYZToFixedXYZ", CONV_STACK, 12, 4, glue_CMConvertXYZToFixedXYZ},
+    {0xABEE, (int32_t)0x57u, "CMConvertFixedXYZToXYZ", CONV_STACK, 12, 4, glue_CMConvertFixedXYZToXYZ},
+    {0xABEE, (int32_t)0x58u, "CMIterateColorSyncFolder", CONV_STACK, 16, 4, glue_CMIterateColorSyncFolder},
+    {0xABEE, (int32_t)0x59u, "NCMGetProfileLocation", CONV_STACK, 12, 4, glue_NCMGetProfileLocation},
+    {0xABEE, (int32_t)0x5Au, "CMGetDefaultProfileBySpace", CONV_STACK, 8, 4, glue_CMGetDefaultProfileBySpace},
+    {0xABEE, (int32_t)0x5Bu, "CMSetDefaultProfileBySpace", CONV_STACK, 8, 4, glue_CMSetDefaultProfileBySpace},
+    {0xABEE, (int32_t)0x5Cu, "CMGetProfileByAVID", CONV_STACK, 8, 4, glue_CMGetProfileByAVID},
+    {0xABEE, (int32_t)0x5Du, "CMSetProfileByAVID", CONV_STACK, 8, 4, glue_CMSetProfileByAVID},
+    {0xABEE, (int32_t)0x5Eu, "CMGetPreferredCMM", CONV_STACK, 8, 4, glue_CMGetPreferredCMM},
+    {0xABEE, (int32_t)0x61u, "NCWConcatColorWorld", CONV_STACK, 16, 4, glue_NCWConcatColorWorld},
+    {0xABEE, (int32_t)0x62u, "NCWNewLinkProfile", CONV_STACK, 20, 4, glue_NCWNewLinkProfile},
+    {0xABEE, (int32_t)0x63u, "CMIterateCMMInfo", CONV_STACK, 12, 4, glue_CMIterateCMMInfo},
+    {0xABEE, (int32_t)0x64u, "NCMSetSystemProfile", CONV_STACK, 4, 4, glue_NCMSetSystemProfile},
+    {0xABEE, (int32_t)0x65u, "NCMUnflattenProfile", CONV_STACK, 16, 4, glue_NCMUnflattenProfile},
+    {0xABEE, (int32_t)0x66u, "CMGetColorSyncVersion", CONV_STACK, 4, 4, glue_CMGetColorSyncVersion},
+    {0xABEE, (int32_t)0x67u, "CMGetProfileDescriptions", CONV_STACK, 28, 4, glue_CMGetProfileDescriptions},
+    {0xABEE, (int32_t)0x68u, "CMSetProfileDescriptions", CONV_STACK, 26, 4, glue_CMSetProfileDescriptions},
+    {0xABEE, (int32_t)0x69u, "CMGetDefaultProfileByUse", CONV_STACK, 8, 4, glue_CMGetDefaultProfileByUse},
+    {0xABEE, (int32_t)0x79u, "CMSetDefaultProfileByUse", CONV_STACK, 8, 4, glue_CMSetDefaultProfileByUse},
     {0xAA72, (int32_t)0x1u, "InitContextualMenus", CONV_STACK, 0, 2, glue_InitContextualMenus},
     {0xAA72, (int32_t)0x2u, "IsShowContextualMenuClick", CONV_STACK, 4, 2, glue_IsShowContextualMenuClick},
     {0xAA72, (int32_t)0x3u, "ContextualMenuSelect", CONV_STACK, 34, 4, glue_ContextualMenuSelect},
@@ -37948,6 +39319,111 @@ const char *const dispatch_sig_args[] = {
     "P|e2|aCollection=p4,index=i4,itemData=p4",
     "P|e2|aCollection=p4,flattened=p4",
     "P|e2|aCollection=p4,flattened=p4",
+    "P|i4|cw=p4,src=h4,dst=h4",
+    "P||cw=p4",
+    "P|i4|cw=p4,myColors=p4,count=u4",
+    "P|i4|cw=p4,myColors=p4,count=u4,result=p4",
+    "P|i4|cw=p4,myPixMap=p4,progressProc=p4,refCon=p4",
+    "P|i4|deviceType=t4,refNum=i4,aProfile=h4,returnedProfile=p4",
+    "P|i4|deviceType=t4,refNum=i4,newProfile=h4",
+    "P|i4|cw=p4,myPixMap=p4,progressProc=p4,refCon=p4,resultBitMap=p4",
+    "P|i4|profile=h4",
+    "P||myPicture=h4,dst=h4,myRect=r4",
+    "P|i4|src=h4,dst=h4,myRef=p4",
+    "P||myRef=p4",
+    "P|i4|thru=h4,dst=h4,newDst=p4",
+    "P||enableIt=b1",
+    "P||myProfile=h4,IStringResult=p4",
+    "P|i4|myProfile=h4",
+    "P|i4|deviceType=t4,refNum=i4,deviceData=i4,hProfile=h4",
+    "P|i4|vRefNum=i2,createFolder=b1,foundVRefNum=p4,foundDirID=p4",
+    "P|i4|deviceType=t4,refNum=i4,search=h4,returnProfile=p4,index=p4",
+    "P|i4|deviceType=t4,refNum=i4,deleteMe=h4",
+    "P|i4|cw=p4,src=p4,dst=p4",
+    "P|i4|cw=p4,profileSet=p4",
+    "P|i4|src=p4,dst=p4,myRef=p4",
+    "P||myPicture=h4,dst=p4,myRect=r4",
+    "P|i4|prof=p4",
+    "P|i4|profileFileSpec=p4",
+    "P|i4|cw=p4,info=p4",
+    "P|i4|prof=p4,theProfile=p4",
+    "P|i4|prof=p4,theProfile=p4",
+    "P|i4|prof=p4",
+    "P|i4|prof=p4,tag=t4,found=p4",
+    "P|i4|prof=p4,elementCount=p4",
+    "P|i4|prof=p4,tag=t4,elementSize=p4,elementData=p4",
+    "P|i4|prof=p4,index=u4,tag=p4,elementSize=p4,refs=p4",
+    "P|i4|prof=p4,index=u4,elementSize=p4,elementData=p4",
+    "P|i4|prof=p4,tag=t4,elementSize=u4,elementData=p4",
+    "P|i4|prof=p4,tag=t4",
+    "P|i4|targetProf=p4,targetLocation=p4,srcProf=p4",
+    "P|i4|prof=p4,valid=p4,preferredCMMnotfound=p4",
+    "P|i4|searchSpec=p4,refCon=p4,count=p4,searchResult=p4",
+    "P|i4|search=p4,refCon=p4,count=p4",
+    "P||search=p4",
+    "P|i4|search=p4,index=u4,prof=p4",
+    "P|i4|search=p4,index=u4,profileFile=p4",
+    "P|i4|cw=p4,bitmap=p4,progressProc=p4,refCon=p4,matchedBitmap=p4",
+    "P|i4|cw=p4,bitmap=p4,progressProc=p4,refCon=p4,resultBitmap=p4",
+    "P|i4|srcProf=p4,flags=u4,proc=p4,refCon=p4,preferredCMMnotfound=p4",
+    "P|i4|srcProf=p4,flags=u4,proc=p4,refCon=p4,preferredCMMnotfound=p4",
+    "P|i4|srcProf=p4,dstProf=p4,flags=u4,proc=p4,refCon=p4,preferredCMMnotfound=p4",
+    "P|i4|prof=p4,flags=u4,proc=p4,refCon=p4,preferredCMMnotfound=p4",
+    "P|i4|resultFileSpec=p4,proc=p4,refCon=p4,preferredCMMnotfound=p4",
+    "P|i4|prof=p4,targetLocation=p4,profileSet=p4",
+    "P|i4|prof=p4",
+    "P|i4|prof=p4,elementTag=t4,referenceTag=t4",
+    "P|i4|prof=p4,tag=t4,offset=u4,byteCount=p4,elementData=p4",
+    "P|i4|prof=p4,tag=t4,offset=u4,byteCount=u4,elementData=p4",
+    "P|i4|prof=p4,tag=t4,elementSize=u4",
+    "P|i4|prof=p4,header=p4",
+    "P|i4|prof=p4,header=p4",
+    "P|i4|prof=p4,flags=u4",
+    "P|i4|prof=p4,theProfile=p4",
+    "P|i4|srcProf=p4,dstProf=p4,vmSize=p4,preferredCMMnotfound=p4",
+    "P|i4|prof=p4,name=s4,code=p4",
+    "P|i4|ident=p4,matchedCount=p4,searchResult=p4",
+    "P|i4|ident=p4,profileList=p4,listSize=u4,matchedCount=p4,matchedList=p4",
+    "P|i4|prof=p4,ident=p4,size=p4",
+    "P|i4|prof=p4",
+    "P|i4|prof=p4,count=p4",
+    "P|i4|prof=p4,modified=p4",
+    "P|i4|profv2=p4,profv1=p4",
+    "P|i4|prof=p4,deviceChannels=p4,deviceColorSpace=p4,PCSColorSpace=p4,count=p4,prefix=s4,suffix=s4",
+    "P|i4|prof=p4,name=s4,deviceColor=p4,PCSColor=p4",
+    "P|i4|prof=p4,index=u4,deviceColor=p4,PCSColor=p4",
+    "P|i4|prof=p4,name=s4,index=p4",
+    "P|i4|prof=p4,index=u4,name=s4",
+    "P|i4|src=p4,white=p4,dst=p4,count=u4",
+    "P|i4|src=p4,white=p4,dst=p4,count=u4",
+    "P|i4|src=p4,white=p4,dst=p4,count=u4",
+    "P|i4|src=p4,white=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|src=p4,dst=p4,count=u4",
+    "P|i4|proc=p4,seed=p4,count=p4,refCon=p4",
+    "P|i4|prof=p4,theProfile=p4,locationSize=p4",
+    "P|i4|dataColorSpace=t4,prof=p4",
+    "P|i4|dataColorSpace=t4,prof=p4",
+    "P|i4|theAVID=u4,prof=p4",
+    "P|i4|theAVID=u4,prof=p4",
+    "P|i4|cmmType=p4,preferredCMMnotfound=p4",
+    "P|i4|cw=p4,profileSet=p4,proc=p4,refCon=p4",
+    "P|i4|prof=p4,targetLocation=p4,profileSet=p4,proc=p4,refCon=p4",
+    "P|i4|proc=p4,count=p4,refCon=p4",
+    "P|i4|profLoc=p4",
+    "P|i4|targetLocation=p4,proc=p4,refCon=p4,preferredCMMnotfound=p4",
+    "P|i4|version=p4",
+    "P|i4|prof=p4,aName=c4,aCount=p4,mName=s4,mCode=p4,uName=p4,uCount=p4",
+    "P|i4|prof=p4,aName=c4,aCount=u4,mName=s4,mCode=i2,uName=p4,uCount=u4",
+    "P|i4|use=t4,prof=p4",
+    "P|i4|use=t4,prof=p4",
     "P|e2|",
     "P|b1|inEvent=p4",
     "P|i4|inMenu=h4,inGlobalLocation=P4,inReserved=b1,inHelpType=u4,inHelpItemString=s4,inSelection=p4,outUserSelectionType=p4,outMenuID=p4,outMenuItem=p4",
@@ -40405,6 +41881,7 @@ const dispatcher_info dispatchers[] = {
     {0xAA74, "AppearanceDispatch", "D0W"},
     {0xAA5A, "CodeFragmentDispatch", "StackW"},
     {0xABF6, "CollectionDispatch", "D0W"},
+    {0xABEE, "ColorSyncDispatch", "D0W"},
     {0xAA72, "ContextualMenuDispatch", "D0W"},
     {0xAA73, "ControlDispatch", "D0W"},
     {0xAAF2, "ControlStripDispatch", "D0<0xFF>"},

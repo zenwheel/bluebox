@@ -23490,6 +23490,979 @@ static void ppcglue_SRProcessEnd(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_CMNewProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_theProfile = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMNewProfile(a_prof, a_theProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMOpenProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_theProfile = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMOpenProfile(a_prof, a_theProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMCloseProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMCloseProfile(a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMUpdateProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMUpdateProfile(a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMCopyProfile(ppc_cpu *c)
+{
+    gaddr a_targetProf = (gaddr)c->gpr[3];
+    gaddr a_targetLocation = (gaddr)c->gpr[4];
+    gaddr a_srcProf = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMCopyProfile(a_targetProf, a_targetLocation, a_srcProf);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMValidateProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_valid = (gaddr)c->gpr[4];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMValidateProfile(a_prof, a_valid, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileLocation(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_theProfile = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileLocation(a_prof, a_theProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCMGetProfileLocation(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_theProfile = (gaddr)c->gpr[4];
+    gaddr a_locationSize = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_NCMGetProfileLocation(a_prof, a_theProfile, a_locationSize);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMFlattenProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    uint32_t a_flags = (uint32_t)c->gpr[4];
+    gaddr a_proc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMFlattenProfile(a_prof, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMUnflattenProfile(ppc_cpu *c)
+{
+    gaddr a_resultFileSpec = (gaddr)c->gpr[3];
+    gaddr a_proc = (gaddr)c->gpr[4];
+    gaddr a_refCon = (gaddr)c->gpr[5];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMUnflattenProfile(a_resultFileSpec, a_proc, a_refCon, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCMUnflattenProfile(ppc_cpu *c)
+{
+    gaddr a_targetLocation = (gaddr)c->gpr[3];
+    gaddr a_proc = (gaddr)c->gpr[4];
+    gaddr a_refCon = (gaddr)c->gpr[5];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_NCMUnflattenProfile(a_targetLocation, a_proc, a_refCon, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileHeader(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_header = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileHeader(a_prof, a_header);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetProfileHeader(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_header = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMSetProfileHeader(a_prof, a_header);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMProfileElementExists(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    gaddr a_found = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMProfileElementExists(a_prof, a_tag, a_found);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMCountProfileElements(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_elementCount = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMCountProfileElements(a_prof, a_elementCount);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileElement(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    gaddr a_elementSize = (gaddr)c->gpr[5];
+    gaddr a_elementData = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileElement(a_prof, a_tag, a_elementSize, a_elementData);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetProfileElement(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    uint32_t a_elementSize = (uint32_t)c->gpr[5];
+    gaddr a_elementData = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMSetProfileElement(a_prof, a_tag, a_elementSize, a_elementData);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetProfileElementSize(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    uint32_t a_elementSize = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMSetProfileElementSize(a_prof, a_tag, a_elementSize);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetProfileElementReference(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_elementTag = (int32_t)c->gpr[4];
+    int32_t a_referenceTag = (int32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMSetProfileElementReference(a_prof, a_elementTag, a_referenceTag);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetPartialProfileElement(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    uint32_t a_offset = (uint32_t)c->gpr[5];
+    gaddr a_byteCount = (gaddr)c->gpr[6];
+    gaddr a_elementData = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMGetPartialProfileElement(a_prof, a_tag, a_offset, a_byteCount, a_elementData);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetPartialProfileElement(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    uint32_t a_offset = (uint32_t)c->gpr[5];
+    uint32_t a_byteCount = (uint32_t)c->gpr[6];
+    gaddr a_elementData = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMSetPartialProfileElement(a_prof, a_tag, a_offset, a_byteCount, a_elementData);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetIndProfileElementInfo(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_tag = (gaddr)c->gpr[5];
+    gaddr a_elementSize = (gaddr)c->gpr[6];
+    gaddr a_refs = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMGetIndProfileElementInfo(a_prof, a_index, a_tag, a_elementSize, a_refs);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetIndProfileElement(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_elementSize = (gaddr)c->gpr[5];
+    gaddr a_elementData = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMGetIndProfileElement(a_prof, a_index, a_elementSize, a_elementData);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMRemoveProfileElement(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    int32_t a_tag = (int32_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMRemoveProfileElement(a_prof, a_tag);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetScriptProfileDescription(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_name = (gaddr)c->gpr[4];
+    gaddr a_code = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMGetScriptProfileDescription(a_prof, a_name, a_code);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileDescriptions(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_aName = (gaddr)c->gpr[4];
+    gaddr a_aCount = (gaddr)c->gpr[5];
+    gaddr a_mName = (gaddr)c->gpr[6];
+    gaddr a_mCode = (gaddr)c->gpr[7];
+    gaddr a_uName = (gaddr)c->gpr[8];
+    gaddr a_uCount = (gaddr)c->gpr[9];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileDescriptions(a_prof, a_aName, a_aCount, a_mName, a_mCode, a_uName, a_uCount);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetProfileDescriptions(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_aName = (gaddr)c->gpr[4];
+    uint32_t a_aCount = (uint32_t)c->gpr[5];
+    gaddr a_mName = (gaddr)c->gpr[6];
+    int16_t a_mCode = (int16_t)c->gpr[7];
+    gaddr a_uName = (gaddr)c->gpr[8];
+    uint32_t a_uCount = (uint32_t)c->gpr[9];
+    c->gpr[3] = (uint32_t)tb_CMSetProfileDescriptions(a_prof, a_aName, a_aCount, a_mName, a_mCode, a_uName, a_uCount);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMCloneProfileRef(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMCloneProfileRef(a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileRefCount(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_count = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileRefCount(a_prof, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMProfileModified(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_modified = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMProfileModified(a_prof, a_modified);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetNamedColorInfo(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_deviceChannels = (gaddr)c->gpr[4];
+    gaddr a_deviceColorSpace = (gaddr)c->gpr[5];
+    gaddr a_PCSColorSpace = (gaddr)c->gpr[6];
+    gaddr a_count = (gaddr)c->gpr[7];
+    gaddr a_prefix = (gaddr)c->gpr[8];
+    gaddr a_suffix = (gaddr)c->gpr[9];
+    c->gpr[3] = (uint32_t)tb_CMGetNamedColorInfo(a_prof, a_deviceChannels, a_deviceColorSpace, a_PCSColorSpace, a_count, a_prefix, a_suffix);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetNamedColorValue(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_name = (gaddr)c->gpr[4];
+    gaddr a_deviceColor = (gaddr)c->gpr[5];
+    gaddr a_PCSColor = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMGetNamedColorValue(a_prof, a_name, a_deviceColor, a_PCSColor);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetIndNamedColorValue(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_deviceColor = (gaddr)c->gpr[5];
+    gaddr a_PCSColor = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMGetIndNamedColorValue(a_prof, a_index, a_deviceColor, a_PCSColor);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetNamedColorIndex(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_name = (gaddr)c->gpr[4];
+    gaddr a_index = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMGetNamedColorIndex(a_prof, a_name, a_index);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetNamedColorName(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_name = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMGetNamedColorName(a_prof, a_index, a_name);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCWNewColorWorld(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_src = (gaddr)c->gpr[4];
+    gaddr a_dst = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_NCWNewColorWorld(a_cw, a_src, a_dst);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWConcatColorWorld(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_profileSet = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CWConcatColorWorld(a_cw, a_profileSet);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWNewLinkProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_targetLocation = (gaddr)c->gpr[4];
+    gaddr a_profileSet = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CWNewLinkProfile(a_prof, a_targetLocation, a_profileSet);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCWConcatColorWorld(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_profileSet = (gaddr)c->gpr[4];
+    gaddr a_proc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_NCWConcatColorWorld(a_cw, a_profileSet, a_proc, a_refCon);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCWNewLinkProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_targetLocation = (gaddr)c->gpr[4];
+    gaddr a_profileSet = (gaddr)c->gpr[5];
+    gaddr a_proc = (gaddr)c->gpr[6];
+    gaddr a_refCon = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_NCWNewLinkProfile(a_prof, a_targetLocation, a_profileSet, a_proc, a_refCon);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWDisposeColorWorld(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    tb_CWDisposeColorWorld(a_cw);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWMatchColors(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_myColors = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CWMatchColors(a_cw, a_myColors, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWCheckColors(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_myColors = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    gaddr a_result = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CWCheckColors(a_cw, a_myColors, a_count, a_result);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWMatchBitmap(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_bitmap = (gaddr)c->gpr[4];
+    gaddr a_progressProc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    gaddr a_matchedBitmap = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CWMatchBitmap(a_cw, a_bitmap, a_progressProc, a_refCon, a_matchedBitmap);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWCheckBitmap(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_bitmap = (gaddr)c->gpr[4];
+    gaddr a_progressProc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    gaddr a_resultBitmap = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CWCheckBitmap(a_cw, a_bitmap, a_progressProc, a_refCon, a_resultBitmap);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWMatchPixMap(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_myPixMap = (gaddr)c->gpr[4];
+    gaddr a_progressProc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CWMatchPixMap(a_cw, a_myPixMap, a_progressProc, a_refCon);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWCheckPixMap(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_myPixMap = (gaddr)c->gpr[4];
+    gaddr a_progressProc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    gaddr a_resultBitMap = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CWCheckPixMap(a_cw, a_myPixMap, a_progressProc, a_refCon, a_resultBitMap);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCMBeginMatching(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    gaddr a_myRef = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_NCMBeginMatching(a_src, a_dst, a_myRef);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMEndMatching(ppc_cpu *c)
+{
+    gaddr a_myRef = (gaddr)c->gpr[3];
+    tb_CMEndMatching(a_myRef);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCMDrawMatchedPicture(ppc_cpu *c)
+{
+    gaddr a_myPicture = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    gaddr a_myRect = (gaddr)c->gpr[5];
+    tb_NCMDrawMatchedPicture(a_myPicture, a_dst, a_myRect);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMEnableMatchingComment(ppc_cpu *c)
+{
+    int8_t a_enableIt = (int8_t)c->gpr[3];
+    tb_CMEnableMatchingComment(a_enableIt);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCMUseProfileComment(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    uint32_t a_flags = (uint32_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_NCMUseProfileComment(a_prof, a_flags);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMCreateProfileIdentifier(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    gaddr a_ident = (gaddr)c->gpr[4];
+    gaddr a_size = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMCreateProfileIdentifier(a_prof, a_ident, a_size);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetSystemProfile(ppc_cpu *c)
+{
+    gaddr a_prof = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMGetSystemProfile(a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetSystemProfile(ppc_cpu *c)
+{
+    gaddr a_profileFileSpec = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMSetSystemProfile(a_profileFileSpec);
+    c->pc = c->lr;
+}
+
+static void ppcglue_NCMSetSystemProfile(ppc_cpu *c)
+{
+    gaddr a_profLoc = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_NCMSetSystemProfile(a_profLoc);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetDefaultProfileBySpace(ppc_cpu *c)
+{
+    int32_t a_dataColorSpace = (int32_t)c->gpr[3];
+    gaddr a_prof = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetDefaultProfileBySpace(a_dataColorSpace, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetDefaultProfileBySpace(ppc_cpu *c)
+{
+    int32_t a_dataColorSpace = (int32_t)c->gpr[3];
+    gaddr a_prof = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMSetDefaultProfileBySpace(a_dataColorSpace, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileByAVID(ppc_cpu *c)
+{
+    uint32_t a_theAVID = (uint32_t)c->gpr[3];
+    gaddr a_prof = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileByAVID(a_theAVID, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetProfileByAVID(ppc_cpu *c)
+{
+    uint32_t a_theAVID = (uint32_t)c->gpr[3];
+    gaddr a_prof = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMSetProfileByAVID(a_theAVID, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetDefaultProfileByUse(ppc_cpu *c)
+{
+    int32_t a_use = (int32_t)c->gpr[3];
+    gaddr a_prof = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetDefaultProfileByUse(a_use, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetDefaultProfileByUse(ppc_cpu *c)
+{
+    int32_t a_use = (int32_t)c->gpr[3];
+    gaddr a_prof = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMSetDefaultProfileByUse(a_use, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMNewProfileSearch(ppc_cpu *c)
+{
+    gaddr a_searchSpec = (gaddr)c->gpr[3];
+    gaddr a_refCon = (gaddr)c->gpr[4];
+    gaddr a_count = (gaddr)c->gpr[5];
+    gaddr a_searchResult = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMNewProfileSearch(a_searchSpec, a_refCon, a_count, a_searchResult);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMUpdateProfileSearch(ppc_cpu *c)
+{
+    gaddr a_search = (gaddr)c->gpr[3];
+    gaddr a_refCon = (gaddr)c->gpr[4];
+    gaddr a_count = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMUpdateProfileSearch(a_search, a_refCon, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMDisposeProfileSearch(ppc_cpu *c)
+{
+    gaddr a_search = (gaddr)c->gpr[3];
+    tb_CMDisposeProfileSearch(a_search);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSearchGetIndProfile(ppc_cpu *c)
+{
+    gaddr a_search = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_prof = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMSearchGetIndProfile(a_search, a_index, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSearchGetIndProfileFileSpec(ppc_cpu *c)
+{
+    gaddr a_search = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_profileFile = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMSearchGetIndProfileFileSpec(a_search, a_index, a_profileFile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMProfileIdentifierFolderSearch(ppc_cpu *c)
+{
+    gaddr a_ident = (gaddr)c->gpr[3];
+    gaddr a_matchedCount = (gaddr)c->gpr[4];
+    gaddr a_searchResult = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMProfileIdentifierFolderSearch(a_ident, a_matchedCount, a_searchResult);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMProfileIdentifierListSearch(ppc_cpu *c)
+{
+    gaddr a_ident = (gaddr)c->gpr[3];
+    gaddr a_profileList = (gaddr)c->gpr[4];
+    uint32_t a_listSize = (uint32_t)c->gpr[5];
+    gaddr a_matchedCount = (gaddr)c->gpr[6];
+    gaddr a_matchedList = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMProfileIdentifierListSearch(a_ident, a_profileList, a_listSize, a_matchedCount, a_matchedList);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMIterateColorSyncFolder(ppc_cpu *c)
+{
+    gaddr a_proc = (gaddr)c->gpr[3];
+    gaddr a_seed = (gaddr)c->gpr[4];
+    gaddr a_count = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMIterateColorSyncFolder(a_proc, a_seed, a_count, a_refCon);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetColorSyncFolderSpec(ppc_cpu *c)
+{
+    int16_t a_vRefNum = (int16_t)c->gpr[3];
+    int8_t a_createFolder = (int8_t)c->gpr[4];
+    gaddr a_foundVRefNum = (gaddr)c->gpr[5];
+    gaddr a_foundDirID = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMGetColorSyncFolderSpec(a_vRefNum, a_createFolder, a_foundVRefNum, a_foundDirID);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetColorSyncFolderPath(ppc_cpu *c)
+{
+    int8_t a_createFolder = (int8_t)c->gpr[3];
+    gaddr a_lpBuffer = (gaddr)c->gpr[4];
+    uint32_t a_uSize = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMGetColorSyncFolderPath(a_createFolder, a_lpBuffer, a_uSize);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetCWInfo(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_info = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetCWInfo(a_cw, a_info);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertProfile2to1(ppc_cpu *c)
+{
+    gaddr a_profv2 = (gaddr)c->gpr[3];
+    gaddr a_profv1 = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMConvertProfile2to1(a_profv2, a_profv1);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetPreferredCMM(ppc_cpu *c)
+{
+    gaddr a_cmmType = (gaddr)c->gpr[3];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetPreferredCMM(a_cmmType, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMIterateCMMInfo(ppc_cpu *c)
+{
+    gaddr a_proc = (gaddr)c->gpr[3];
+    gaddr a_count = (gaddr)c->gpr[4];
+    gaddr a_refCon = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMIterateCMMInfo(a_proc, a_count, a_refCon);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetColorSyncVersion(ppc_cpu *c)
+{
+    gaddr a_version = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMGetColorSyncVersion(a_version);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMLaunchControlPanel(ppc_cpu *c)
+{
+    uint32_t a_flags = (uint32_t)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMLaunchControlPanel(a_flags);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertXYZToLab(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_white = (gaddr)c->gpr[4];
+    gaddr a_dst = (gaddr)c->gpr[5];
+    uint32_t a_count = (uint32_t)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMConvertXYZToLab(a_src, a_white, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertLabToXYZ(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_white = (gaddr)c->gpr[4];
+    gaddr a_dst = (gaddr)c->gpr[5];
+    uint32_t a_count = (uint32_t)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMConvertLabToXYZ(a_src, a_white, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertXYZToLuv(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_white = (gaddr)c->gpr[4];
+    gaddr a_dst = (gaddr)c->gpr[5];
+    uint32_t a_count = (uint32_t)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMConvertXYZToLuv(a_src, a_white, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertLuvToXYZ(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_white = (gaddr)c->gpr[4];
+    gaddr a_dst = (gaddr)c->gpr[5];
+    uint32_t a_count = (uint32_t)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMConvertLuvToXYZ(a_src, a_white, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertXYZToYxy(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertXYZToYxy(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertYxyToXYZ(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertYxyToXYZ(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertRGBToHLS(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertRGBToHLS(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertHLSToRGB(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertHLSToRGB(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertRGBToHSV(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertRGBToHSV(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertHSVToRGB(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertHSVToRGB(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertRGBToGray(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertRGBToGray(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertXYZToFixedXYZ(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertXYZToFixedXYZ(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMConvertFixedXYZToXYZ(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    uint32_t a_count = (uint32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMConvertFixedXYZToXYZ(a_src, a_dst, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetPS2ColorSpace(ppc_cpu *c)
+{
+    gaddr a_srcProf = (gaddr)c->gpr[3];
+    uint32_t a_flags = (uint32_t)c->gpr[4];
+    gaddr a_proc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMGetPS2ColorSpace(a_srcProf, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetPS2ColorRenderingIntent(ppc_cpu *c)
+{
+    gaddr a_srcProf = (gaddr)c->gpr[3];
+    uint32_t a_flags = (uint32_t)c->gpr[4];
+    gaddr a_proc = (gaddr)c->gpr[5];
+    gaddr a_refCon = (gaddr)c->gpr[6];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMGetPS2ColorRenderingIntent(a_srcProf, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetPS2ColorRendering(ppc_cpu *c)
+{
+    gaddr a_srcProf = (gaddr)c->gpr[3];
+    gaddr a_dstProf = (gaddr)c->gpr[4];
+    uint32_t a_flags = (uint32_t)c->gpr[5];
+    gaddr a_proc = (gaddr)c->gpr[6];
+    gaddr a_refCon = (gaddr)c->gpr[7];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[8];
+    c->gpr[3] = (uint32_t)tb_CMGetPS2ColorRendering(a_srcProf, a_dstProf, a_flags, a_proc, a_refCon, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetPS2ColorRenderingVMSize(ppc_cpu *c)
+{
+    gaddr a_srcProf = (gaddr)c->gpr[3];
+    gaddr a_dstProf = (gaddr)c->gpr[4];
+    gaddr a_vmSize = (gaddr)c->gpr[5];
+    gaddr a_preferredCMMnotfound = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMGetPS2ColorRenderingVMSize(a_srcProf, a_dstProf, a_vmSize, a_preferredCMMnotfound);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CWNewColorWorld(ppc_cpu *c)
+{
+    gaddr a_cw = (gaddr)c->gpr[3];
+    gaddr a_src = (gaddr)c->gpr[4];
+    gaddr a_dst = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CWNewColorWorld(a_cw, a_src, a_dst);
+    c->pc = c->lr;
+}
+
+static void ppcglue_ConcatenateProfiles(ppc_cpu *c)
+{
+    gaddr a_thru = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    gaddr a_newDst = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_ConcatenateProfiles(a_thru, a_dst, a_newDst);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMBeginMatching(ppc_cpu *c)
+{
+    gaddr a_src = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    gaddr a_myRef = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMBeginMatching(a_src, a_dst, a_myRef);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMDrawMatchedPicture(ppc_cpu *c)
+{
+    gaddr a_myPicture = (gaddr)c->gpr[3];
+    gaddr a_dst = (gaddr)c->gpr[4];
+    gaddr a_myRect = (gaddr)c->gpr[5];
+    tb_CMDrawMatchedPicture(a_myPicture, a_dst, a_myRect);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMUseProfileComment(ppc_cpu *c)
+{
+    gaddr a_profile = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMUseProfileComment(a_profile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileName(ppc_cpu *c)
+{
+    gaddr a_myProfile = (gaddr)c->gpr[3];
+    gaddr a_IStringResult = (gaddr)c->gpr[4];
+    tb_CMGetProfileName(a_myProfile, a_IStringResult);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetProfileAdditionalDataOffset(ppc_cpu *c)
+{
+    gaddr a_myProfile = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMGetProfileAdditionalDataOffset(a_myProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_GetProfile(ppc_cpu *c)
+{
+    int32_t a_deviceType = (int32_t)c->gpr[3];
+    int32_t a_refNum = (int32_t)c->gpr[4];
+    gaddr a_aProfile = (gaddr)c->gpr[5];
+    gaddr a_returnedProfile = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_GetProfile(a_deviceType, a_refNum, a_aProfile, a_returnedProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_SetProfile(ppc_cpu *c)
+{
+    int32_t a_deviceType = (int32_t)c->gpr[3];
+    int32_t a_refNum = (int32_t)c->gpr[4];
+    gaddr a_newProfile = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_SetProfile(a_deviceType, a_refNum, a_newProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_SetProfileDescription(ppc_cpu *c)
+{
+    int32_t a_deviceType = (int32_t)c->gpr[3];
+    int32_t a_refNum = (int32_t)c->gpr[4];
+    int32_t a_deviceData = (int32_t)c->gpr[5];
+    gaddr a_hProfile = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_SetProfileDescription(a_deviceType, a_refNum, a_deviceData, a_hProfile);
+    c->pc = c->lr;
+}
+
+static void ppcglue_GetIndexedProfile(ppc_cpu *c)
+{
+    int32_t a_deviceType = (int32_t)c->gpr[3];
+    int32_t a_refNum = (int32_t)c->gpr[4];
+    gaddr a_search = (gaddr)c->gpr[5];
+    gaddr a_returnProfile = (gaddr)c->gpr[6];
+    gaddr a_index = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_GetIndexedProfile(a_deviceType, a_refNum, a_search, a_returnProfile, a_index);
+    c->pc = c->lr;
+}
+
+static void ppcglue_DeleteDeviceProfile(ppc_cpu *c)
+{
+    int32_t a_deviceType = (int32_t)c->gpr[3];
+    int32_t a_refNum = (int32_t)c->gpr[4];
+    gaddr a_deleteMe = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_DeleteDeviceProfile(a_deviceType, a_refNum, a_deleteMe);
+    c->pc = c->lr;
+}
+
 static void ppcglue_GetFrontProcess(ppc_cpu *c)
 {
     gaddr a_serial_number = (gaddr)c->gpr[3];
@@ -40241,9 +41214,101 @@ const ppc_export ppc_exports[] = {
     {"CDSequenceSetSourceData", ppcglue_CDSequenceSetSourceData},
     {"CDSequenceSetSourceDataQueue", ppcglue_CDSequenceSetSourceDataQueue},
     {"CDSequenceSetTimeBase", ppcglue_CDSequenceSetTimeBase},
+    {"CMBeginMatching", ppcglue_CMBeginMatching},
+    {"CMCloneProfileRef", ppcglue_CMCloneProfileRef},
+    {"CMCloseProfile", ppcglue_CMCloseProfile},
+    {"CMConvertFixedXYZToXYZ", ppcglue_CMConvertFixedXYZToXYZ},
+    {"CMConvertHLSToRGB", ppcglue_CMConvertHLSToRGB},
+    {"CMConvertHSVToRGB", ppcglue_CMConvertHSVToRGB},
+    {"CMConvertLabToXYZ", ppcglue_CMConvertLabToXYZ},
+    {"CMConvertLuvToXYZ", ppcglue_CMConvertLuvToXYZ},
+    {"CMConvertProfile2to1", ppcglue_CMConvertProfile2to1},
+    {"CMConvertRGBToGray", ppcglue_CMConvertRGBToGray},
+    {"CMConvertRGBToHLS", ppcglue_CMConvertRGBToHLS},
+    {"CMConvertRGBToHSV", ppcglue_CMConvertRGBToHSV},
+    {"CMConvertXYZToFixedXYZ", ppcglue_CMConvertXYZToFixedXYZ},
+    {"CMConvertXYZToLab", ppcglue_CMConvertXYZToLab},
+    {"CMConvertXYZToLuv", ppcglue_CMConvertXYZToLuv},
+    {"CMConvertXYZToYxy", ppcglue_CMConvertXYZToYxy},
+    {"CMConvertYxyToXYZ", ppcglue_CMConvertYxyToXYZ},
+    {"CMCopyProfile", ppcglue_CMCopyProfile},
+    {"CMCountProfileElements", ppcglue_CMCountProfileElements},
+    {"CMCreateProfileIdentifier", ppcglue_CMCreateProfileIdentifier},
+    {"CMDisposeProfileSearch", ppcglue_CMDisposeProfileSearch},
+    {"CMDrawMatchedPicture", ppcglue_CMDrawMatchedPicture},
+    {"CMEnableMatchingComment", ppcglue_CMEnableMatchingComment},
+    {"CMEndMatching", ppcglue_CMEndMatching},
+    {"CMFlattenProfile", ppcglue_CMFlattenProfile},
+    {"CMGetCWInfo", ppcglue_CMGetCWInfo},
+    {"CMGetColorSyncFolderPath", ppcglue_CMGetColorSyncFolderPath},
+    {"CMGetColorSyncFolderSpec", ppcglue_CMGetColorSyncFolderSpec},
+    {"CMGetColorSyncVersion", ppcglue_CMGetColorSyncVersion},
+    {"CMGetDefaultProfileBySpace", ppcglue_CMGetDefaultProfileBySpace},
+    {"CMGetDefaultProfileByUse", ppcglue_CMGetDefaultProfileByUse},
+    {"CMGetIndNamedColorValue", ppcglue_CMGetIndNamedColorValue},
+    {"CMGetIndProfileElement", ppcglue_CMGetIndProfileElement},
+    {"CMGetIndProfileElementInfo", ppcglue_CMGetIndProfileElementInfo},
+    {"CMGetNamedColorIndex", ppcglue_CMGetNamedColorIndex},
+    {"CMGetNamedColorInfo", ppcglue_CMGetNamedColorInfo},
+    {"CMGetNamedColorName", ppcglue_CMGetNamedColorName},
+    {"CMGetNamedColorValue", ppcglue_CMGetNamedColorValue},
+    {"CMGetPS2ColorRendering", ppcglue_CMGetPS2ColorRendering},
+    {"CMGetPS2ColorRenderingIntent", ppcglue_CMGetPS2ColorRenderingIntent},
+    {"CMGetPS2ColorRenderingVMSize", ppcglue_CMGetPS2ColorRenderingVMSize},
+    {"CMGetPS2ColorSpace", ppcglue_CMGetPS2ColorSpace},
+    {"CMGetPartialProfileElement", ppcglue_CMGetPartialProfileElement},
+    {"CMGetPreferredCMM", ppcglue_CMGetPreferredCMM},
+    {"CMGetProfileAdditionalDataOffset", ppcglue_CMGetProfileAdditionalDataOffset},
+    {"CMGetProfileByAVID", ppcglue_CMGetProfileByAVID},
+    {"CMGetProfileDescriptions", ppcglue_CMGetProfileDescriptions},
+    {"CMGetProfileElement", ppcglue_CMGetProfileElement},
+    {"CMGetProfileHeader", ppcglue_CMGetProfileHeader},
+    {"CMGetProfileLocation", ppcglue_CMGetProfileLocation},
+    {"CMGetProfileName", ppcglue_CMGetProfileName},
+    {"CMGetProfileRefCount", ppcglue_CMGetProfileRefCount},
+    {"CMGetScriptProfileDescription", ppcglue_CMGetScriptProfileDescription},
+    {"CMGetSystemProfile", ppcglue_CMGetSystemProfile},
+    {"CMIterateCMMInfo", ppcglue_CMIterateCMMInfo},
+    {"CMIterateColorSyncFolder", ppcglue_CMIterateColorSyncFolder},
+    {"CMLaunchControlPanel", ppcglue_CMLaunchControlPanel},
+    {"CMNewProfile", ppcglue_CMNewProfile},
+    {"CMNewProfileSearch", ppcglue_CMNewProfileSearch},
+    {"CMOpenProfile", ppcglue_CMOpenProfile},
+    {"CMProfileElementExists", ppcglue_CMProfileElementExists},
+    {"CMProfileIdentifierFolderSearch", ppcglue_CMProfileIdentifierFolderSearch},
+    {"CMProfileIdentifierListSearch", ppcglue_CMProfileIdentifierListSearch},
+    {"CMProfileModified", ppcglue_CMProfileModified},
+    {"CMRemoveProfileElement", ppcglue_CMRemoveProfileElement},
+    {"CMSearchGetIndProfile", ppcglue_CMSearchGetIndProfile},
+    {"CMSearchGetIndProfileFileSpec", ppcglue_CMSearchGetIndProfileFileSpec},
+    {"CMSetDefaultProfileBySpace", ppcglue_CMSetDefaultProfileBySpace},
+    {"CMSetDefaultProfileByUse", ppcglue_CMSetDefaultProfileByUse},
+    {"CMSetPartialProfileElement", ppcglue_CMSetPartialProfileElement},
+    {"CMSetProfileByAVID", ppcglue_CMSetProfileByAVID},
+    {"CMSetProfileDescriptions", ppcglue_CMSetProfileDescriptions},
+    {"CMSetProfileElement", ppcglue_CMSetProfileElement},
+    {"CMSetProfileElementReference", ppcglue_CMSetProfileElementReference},
+    {"CMSetProfileElementSize", ppcglue_CMSetProfileElementSize},
+    {"CMSetProfileHeader", ppcglue_CMSetProfileHeader},
+    {"CMSetSystemProfile", ppcglue_CMSetSystemProfile},
+    {"CMUnflattenProfile", ppcglue_CMUnflattenProfile},
+    {"CMUpdateProfile", ppcglue_CMUpdateProfile},
+    {"CMUpdateProfileSearch", ppcglue_CMUpdateProfileSearch},
+    {"CMUseProfileComment", ppcglue_CMUseProfileComment},
+    {"CMValidateProfile", ppcglue_CMValidateProfile},
     {"CMY2RGB", ppcglue_CMY2RGB},
     {"CTab2Palette", ppcglue_CTab2Palette},
     {"CTabChanged", ppcglue_CTabChanged},
+    {"CWCheckBitmap", ppcglue_CWCheckBitmap},
+    {"CWCheckColors", ppcglue_CWCheckColors},
+    {"CWCheckPixMap", ppcglue_CWCheckPixMap},
+    {"CWConcatColorWorld", ppcglue_CWConcatColorWorld},
+    {"CWDisposeColorWorld", ppcglue_CWDisposeColorWorld},
+    {"CWMatchBitmap", ppcglue_CWMatchBitmap},
+    {"CWMatchColors", ppcglue_CWMatchColors},
+    {"CWMatchPixMap", ppcglue_CWMatchPixMap},
+    {"CWNewColorWorld", ppcglue_CWNewColorWorld},
+    {"CWNewLinkProfile", ppcglue_CWNewLinkProfile},
     {"CalcCMask", ppcglue_CalcCMask},
     {"CalcMask", ppcglue_CalcMask},
     {"CalcMenuSize", ppcglue_CalcMenuSize},
@@ -40332,6 +41397,7 @@ const ppc_export ppc_exports[] = {
     {"CompressSequenceBegin", ppcglue_CompressSequenceBegin},
     {"CompressSequenceFrame", ppcglue_CompressSequenceFrame},
     {"ConcatMatrix", ppcglue_ConcatMatrix},
+    {"ConcatenateProfiles", ppcglue_ConcatenateProfiles},
     {"ContextualMenuSelect", ppcglue_ContextualMenuSelect},
     {"ContinueSpeech", ppcglue_ContinueSpeech},
     {"ConvertFileToMovieFile", ppcglue_ConvertFileToMovieFile},
@@ -40557,6 +41623,7 @@ const ppc_export ppc_exports[] = {
     {"DelSearch", ppcglue_DelSearch},
     {"Delay", ppctrap_Delay},
     {"DelaySystemIdle", ppcglue_DelaySystemIdle},
+    {"DeleteDeviceProfile", ppcglue_DeleteDeviceProfile},
     {"DeleteEditionContainerFile", ppctrap_DeleteEditionContainerFile},
     {"DeleteGestaltValue", ppcglue_DeleteGestaltValue},
     {"DeleteMCEntries", ppcglue_DeleteMCEntries},
@@ -41289,6 +42356,7 @@ const ppc_export ppc_exports[] = {
     {"GetIndexedCollectionItemHdl", ppctrap_GetIndexedCollectionItemHdl},
     {"GetIndexedCollectionItemInfo", ppcglue_GetIndexedCollectionItemInfo},
     {"GetIndexedCollectionTag", ppctrap_GetIndexedCollectionTag},
+    {"GetIndexedProfile", ppcglue_GetIndexedProfile},
     {"GetIndexedSubControl", ppcglue_GetIndexedSubControl},
     {"GetIntModemInfo", ppcglue_GetIntModemInfo},
     {"GetIntlResource", ppcglue_GetIntlResource},
@@ -41458,6 +42526,7 @@ const ppc_export ppc_exports[] = {
     {"GetPrevTrackForCompositing", ppcglue_GetPrevTrackForCompositing},
     {"GetProcessInformation", ppcglue_GetProcessInformation},
     {"GetProcessSerialNumberFromPortName", ppcglue_GetProcessSerialNumberFromPortName},
+    {"GetProfile", ppcglue_GetProfile},
     {"GetPtrSize", ppcglue_GetPtrSize},
     {"GetQuickTimePreference", ppcglue_GetQuickTimePreference},
     {"GetResAttrs", ppcglue_GetResAttrs},
@@ -42445,6 +43514,15 @@ const ppc_export ppc_exports[] = {
     {"MovieSearchText", ppcglue_MovieSearchText},
     {"MoviesTask", ppcglue_MoviesTask},
     {"Munger", ppcglue_Munger},
+    {"NCMBeginMatching", ppcglue_NCMBeginMatching},
+    {"NCMDrawMatchedPicture", ppcglue_NCMDrawMatchedPicture},
+    {"NCMGetProfileLocation", ppcglue_NCMGetProfileLocation},
+    {"NCMSetSystemProfile", ppcglue_NCMSetSystemProfile},
+    {"NCMUnflattenProfile", ppcglue_NCMUnflattenProfile},
+    {"NCMUseProfileComment", ppcglue_NCMUseProfileComment},
+    {"NCWConcatColorWorld", ppcglue_NCWConcatColorWorld},
+    {"NCWNewColorWorld", ppcglue_NCWNewColorWorld},
+    {"NCWNewLinkProfile", ppcglue_NCWNewLinkProfile},
     {"NFindWord", ppcglue_NFindWord},
     {"NMInstall", ppcglue_NMInstall},
     {"NMRemove", ppcglue_NMRemove},
@@ -43716,6 +44794,8 @@ const ppc_export ppc_exports[] = {
     {"SetPosterBox", ppcglue_SetPosterBox},
     {"SetPreserveGlyph", ppcglue_SetPreserveGlyph},
     {"SetProcessorSpeed", ppcglue_SetProcessorSpeed},
+    {"SetProfile", ppcglue_SetProfile},
+    {"SetProfileDescription", ppcglue_SetProfileDescription},
     {"SetPt", ppcglue_SetPt},
     {"SetPtrSize", ppcglue_SetPtrSize},
     {"SetQuickTimePreference", ppcglue_SetQuickTimePreference},

@@ -1347,6 +1347,9 @@ static int implied_type(const char *path, uint8_t finfo[16])
         { "gif", "GIFf", "ogle", false }, { "jpg", "JPEG", "ogle", false }, { "jpeg", "JPEG", "ogle", false },
         { "png", "PNGf", "ogle", false }, { "tif", "TIFF", "ogle", false }, { "tiff", "TIFF", "ogle", false },
         { "bmp", "BMPp", "ogle", false },
+        /* ICC profiles: ColorSync's (a host's .icc file in the ColorSync
+         * Profiles folder is one of its profiles). */
+        { "icc", "prof", "sync", false }, { "icm", "prof", "sync", false },
     };
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
         if (strcasecmp(dot + 1, map[i].ext))
@@ -3579,6 +3582,7 @@ static const struct {
     { "info", "Help" },
     { "fasf", "Scripting Additions" },
     { "\xC4" "scr", "Scripts" }, /* 'ƒscr' */
+    { "prof", "ColorSync Profiles" }, /* Mac OS 8.5's, ColorSync's (colorsync.c) */
 };
 
 /* The standard folders, by index: the Desktop Folder (name NULL) and

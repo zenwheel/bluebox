@@ -774,6 +774,9 @@ static const char *const native_libraries[] = {
     "Find by Content", "Translation",
     /* The Telephone Manager's, in the System file since 7.5 (telephone.c). */
     "TelephoneLib",
+    /* ColorSync 2's (colorsync.c): Photoshop 6's and Illustrator 9's
+     * ACELib, GraphicConverter, Cumulus, the LaserWriter 8 driver. */
+    "ColorSync",
 };
 
 /* Apple libraries left unloaded even where an installer put them: the

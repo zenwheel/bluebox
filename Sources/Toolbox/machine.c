@@ -635,6 +635,7 @@ bool machine_boot(bool census)
     print_reset();
     carbonsvc_reset();
     carbonrest_reset();
+    colorsync_reset();
     icm_reset();
     gx_reset();
     aem_reset();

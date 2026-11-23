@@ -1,0 +1,1435 @@
+# ColorSync 2.x (CMApplication.h): profiles, color worlds, the system and
+# default profiles, searching the ColorSync Profiles folder, color space
+# conversions and the PostScript calls (colorsync.c, colorsync_xform.c).
+# PowerPC programs import them from the ColorSync library; 68k programs
+# call _CMDispatch ($ABEE), the selector in D0's low word (its high word
+# is the parameters' size).  The selectors are ColorSync 3.0's interfaces'
+# (2.5 and 2.6 added the ones from $58); the two without one are the
+# library's only.
+
+- dispatcher:
+    name: ColorSyncDispatch
+    trap: 0xABEE
+    selector-location: D0W
+
+- typedef:
+    name: CMError
+    type: SInt32
+
+- typedef:
+    name: CMProfileRef
+    type: Ptr
+
+- typedef:
+    name: CMWorldRef
+    type: Ptr
+
+- typedef:
+    name: CMMatchRef
+    type: Ptr
+
+- typedef:
+    name: CMProfileSearchRef
+    type: Ptr
+
+- function:
+    name: CMNewProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef*
+      - name: theProfile
+        type: const CMProfileLocation*
+    dispatcher: ColorSyncDispatch
+    selector: 0x001B
+
+- function:
+    name: CMOpenProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef*
+      - name: theProfile
+        type: const CMProfileLocation*
+    dispatcher: ColorSyncDispatch
+    selector: 0x001C
+
+- function:
+    name: CMCloseProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x001D
+
+- function:
+    name: CMUpdateProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0034
+
+- function:
+    name: CMCopyProfile
+    return: CMError
+    args:
+      - name: targetProf
+        type: CMProfileRef*
+      - name: targetLocation
+        type: const CMProfileLocation*
+      - name: srcProf
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0025
+
+- function:
+    name: CMValidateProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: valid
+        type: Boolean*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0026
+
+- function:
+    name: CMGetProfileLocation
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: theProfile
+        type: CMProfileLocation*
+    dispatcher: ColorSyncDispatch
+    selector: 0x003C
+
+- function:
+    name: NCMGetProfileLocation
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: theProfile
+        type: CMProfileLocation*
+      - name: locationSize
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0059
+
+- function:
+    name: CMFlattenProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: flags
+        type: UInt32
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0031
+
+- function:
+    name: CMUnflattenProfile
+    return: CMError
+    args:
+      - name: resultFileSpec
+        type: FSSpec*
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0032
+
+- function:
+    name: NCMUnflattenProfile
+    return: CMError
+    args:
+      - name: targetLocation
+        type: CMProfileLocation*
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0065
+
+- function:
+    name: CMGetProfileHeader
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: header
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0039
+
+- function:
+    name: CMSetProfileHeader
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: header
+        type: const void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x003A
+
+- function:
+    name: CMProfileElementExists
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+      - name: found
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x001E
+
+- function:
+    name: CMCountProfileElements
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: elementCount
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x001F
+
+- function:
+    name: CMGetProfileElement
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+      - name: elementSize
+        type: UInt32*
+      - name: elementData
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0020
+
+- function:
+    name: CMSetProfileElement
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+      - name: elementSize
+        type: UInt32
+      - name: elementData
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0023
+
+- function:
+    name: CMSetProfileElementSize
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+      - name: elementSize
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0038
+
+- function:
+    name: CMSetProfileElementReference
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: elementTag
+        type: OSType
+      - name: referenceTag
+        type: OSType
+    dispatcher: ColorSyncDispatch
+    selector: 0x0035
+
+- function:
+    name: CMGetPartialProfileElement
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+      - name: offset
+        type: UInt32
+      - name: byteCount
+        type: UInt32*
+      - name: elementData
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0036
+
+- function:
+    name: CMSetPartialProfileElement
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+      - name: offset
+        type: UInt32
+      - name: byteCount
+        type: UInt32
+      - name: elementData
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0037
+
+- function:
+    name: CMGetIndProfileElementInfo
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: index
+        type: UInt32
+      - name: tag
+        type: OSType*
+      - name: elementSize
+        type: UInt32*
+      - name: refs
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0021
+
+- function:
+    name: CMGetIndProfileElement
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: index
+        type: UInt32
+      - name: elementSize
+        type: UInt32*
+      - name: elementData
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0022
+
+- function:
+    name: CMRemoveProfileElement
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: tag
+        type: OSType
+    dispatcher: ColorSyncDispatch
+    selector: 0x0024
+
+- function:
+    name: CMGetScriptProfileDescription
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: name
+        type: StringPtr
+      - name: code
+        type: ScriptCode*
+    dispatcher: ColorSyncDispatch
+    selector: 0x003E
+
+- function:
+    name: CMGetProfileDescriptions
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: aName
+        type: char*
+      - name: aCount
+        type: UInt32*
+      - name: mName
+        type: StringPtr
+      - name: mCode
+        type: ScriptCode*
+      - name: uName
+        type: UInt16*
+      - name: uCount
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0067
+
+- function:
+    name: CMSetProfileDescriptions
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: aName
+        type: const char*
+      - name: aCount
+        type: UInt32
+      - name: mName
+        type: ConstStr255Param
+      - name: mCode
+        type: ScriptCode
+      - name: uName
+        type: const UInt16*
+      - name: uCount
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0068
+
+- function:
+    name: CMCloneProfileRef
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0042
+
+- function:
+    name: CMGetProfileRefCount
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: count
+        type: SInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0043
+
+- function:
+    name: CMProfileModified
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: modified
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0044
+
+- function:
+    name: CMGetNamedColorInfo
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: deviceChannels
+        type: UInt32*
+      - name: deviceColorSpace
+        type: OSType*
+      - name: PCSColorSpace
+        type: OSType*
+      - name: count
+        type: UInt32*
+      - name: prefix
+        type: StringPtr
+      - name: suffix
+        type: StringPtr
+    dispatcher: ColorSyncDispatch
+    selector: 0x0046
+
+- function:
+    name: CMGetNamedColorValue
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: name
+        type: StringPtr
+      - name: deviceColor
+        type: void*
+      - name: PCSColor
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0047
+
+- function:
+    name: CMGetIndNamedColorValue
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: index
+        type: UInt32
+      - name: deviceColor
+        type: void*
+      - name: PCSColor
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0048
+
+- function:
+    name: CMGetNamedColorIndex
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: name
+        type: StringPtr
+      - name: index
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0049
+
+- function:
+    name: CMGetNamedColorName
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: index
+        type: UInt32
+      - name: name
+        type: StringPtr
+    dispatcher: ColorSyncDispatch
+    selector: 0x004A
+
+- function:
+    name: NCWNewColorWorld
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef*
+      - name: src
+        type: CMProfileRef
+      - name: dst
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0014
+
+- function:
+    name: CWConcatColorWorld
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef*
+      - name: profileSet
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0015
+
+- function:
+    name: CWNewLinkProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef*
+      - name: targetLocation
+        type: const CMProfileLocation*
+      - name: profileSet
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0033
+
+- function:
+    name: NCWConcatColorWorld
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef*
+      - name: profileSet
+        type: void*
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0061
+
+- function:
+    name: NCWNewLinkProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef*
+      - name: targetLocation
+        type: const CMProfileLocation*
+      - name: profileSet
+        type: void*
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0062
+
+- function:
+    name: CWDisposeColorWorld
+    args:
+      - name: cw
+        type: CMWorldRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0001
+
+- function:
+    name: CWMatchColors
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: myColors
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0002
+
+- function:
+    name: CWCheckColors
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: myColors
+        type: void*
+      - name: count
+        type: UInt32
+      - name: result
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0003
+
+- function:
+    name: CWMatchBitmap
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: bitmap
+        type: void*
+      - name: progressProc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: matchedBitmap
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x002C
+
+- function:
+    name: CWCheckBitmap
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: bitmap
+        type: const void*
+      - name: progressProc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: resultBitmap
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x002D
+
+- function:
+    name: CWMatchPixMap
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: myPixMap
+        type: PixMap*
+      - name: progressProc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0004
+
+- function:
+    name: CWCheckPixMap
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: myPixMap
+        type: PixMap*
+      - name: progressProc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: resultBitMap
+        type: BitMap*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0007
+
+- function:
+    name: NCMBeginMatching
+    return: CMError
+    args:
+      - name: src
+        type: CMProfileRef
+      - name: dst
+        type: CMProfileRef
+      - name: myRef
+        type: CMMatchRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0016
+
+- function:
+    name: CMEndMatching
+    args:
+      - name: myRef
+        type: CMMatchRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x000B
+
+- function:
+    name: NCMDrawMatchedPicture
+    args:
+      - name: myPicture
+        type: PicHandle
+      - name: dst
+        type: CMProfileRef
+      - name: myRect
+        type: Rect*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0017
+
+- function:
+    name: CMEnableMatchingComment
+    args:
+      - name: enableIt
+        type: Boolean
+    dispatcher: ColorSyncDispatch
+    selector: 0x000D
+
+- function:
+    name: NCMUseProfileComment
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: flags
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x003B
+
+- function:
+    name: CMCreateProfileIdentifier
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef
+      - name: ident
+        type: void*
+      - name: size
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0041
+
+- function:
+    name: CMGetSystemProfile
+    return: CMError
+    args:
+      - name: prof
+        type: CMProfileRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0018
+
+- function:
+    name: CMSetSystemProfile
+    return: CMError
+    args:
+      - name: profileFileSpec
+        type: const FSSpec*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0019
+
+- function:
+    name: NCMSetSystemProfile
+    return: CMError
+    args:
+      - name: profLoc
+        type: const CMProfileLocation*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0064
+
+- function:
+    name: CMGetDefaultProfileBySpace
+    return: CMError
+    args:
+      - name: dataColorSpace
+        type: OSType
+      - name: prof
+        type: CMProfileRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x005A
+
+- function:
+    name: CMSetDefaultProfileBySpace
+    return: CMError
+    args:
+      - name: dataColorSpace
+        type: OSType
+      - name: prof
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x005B
+
+- function:
+    name: CMGetProfileByAVID
+    return: CMError
+    args:
+      - name: theAVID
+        type: UInt32
+      - name: prof
+        type: CMProfileRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x005C
+
+- function:
+    name: CMSetProfileByAVID
+    return: CMError
+    args:
+      - name: theAVID
+        type: UInt32
+      - name: prof
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x005D
+
+- function:
+    name: CMGetDefaultProfileByUse
+    return: CMError
+    args:
+      - name: use
+        type: OSType
+      - name: prof
+        type: CMProfileRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0069
+
+- function:
+    name: CMSetDefaultProfileByUse
+    return: CMError
+    args:
+      - name: use
+        type: OSType
+      - name: prof
+        type: CMProfileRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0079
+
+- function:
+    name: CMNewProfileSearch
+    return: CMError
+    args:
+      - name: searchSpec
+        type: void*
+      - name: refCon
+        type: void*
+      - name: count
+        type: UInt32*
+      - name: searchResult
+        type: CMProfileSearchRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0027
+
+- function:
+    name: CMUpdateProfileSearch
+    return: CMError
+    args:
+      - name: search
+        type: CMProfileSearchRef
+      - name: refCon
+        type: void*
+      - name: count
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0028
+
+- function:
+    name: CMDisposeProfileSearch
+    args:
+      - name: search
+        type: CMProfileSearchRef
+    dispatcher: ColorSyncDispatch
+    selector: 0x0029
+
+- function:
+    name: CMSearchGetIndProfile
+    return: CMError
+    args:
+      - name: search
+        type: CMProfileSearchRef
+      - name: index
+        type: UInt32
+      - name: prof
+        type: CMProfileRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x002A
+
+- function:
+    name: CMSearchGetIndProfileFileSpec
+    return: CMError
+    args:
+      - name: search
+        type: CMProfileSearchRef
+      - name: index
+        type: UInt32
+      - name: profileFile
+        type: FSSpec*
+    dispatcher: ColorSyncDispatch
+    selector: 0x002B
+
+- function:
+    name: CMProfileIdentifierFolderSearch
+    return: CMError
+    args:
+      - name: ident
+        type: void*
+      - name: matchedCount
+        type: UInt32*
+      - name: searchResult
+        type: CMProfileSearchRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x003F
+
+- function:
+    name: CMProfileIdentifierListSearch
+    return: CMError
+    args:
+      - name: ident
+        type: void*
+      - name: profileList
+        type: CMProfileRef*
+      - name: listSize
+        type: UInt32
+      - name: matchedCount
+        type: UInt32*
+      - name: matchedList
+        type: CMProfileRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0040
+
+- function:
+    name: CMIterateColorSyncFolder
+    return: CMError
+    args:
+      - name: proc
+        type: ProcPtr
+      - name: seed
+        type: UInt32*
+      - name: count
+        type: UInt32*
+      - name: refCon
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0058
+
+- function:
+    name: CMGetColorSyncFolderSpec
+    return: CMError
+    args:
+      - name: vRefNum
+        type: SInt16
+      - name: createFolder
+        type: Boolean
+      - name: foundVRefNum
+        type: SInt16*
+      - name: foundDirID
+        type: SInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0011
+
+- function:
+    name: CMGetColorSyncFolderPath
+    return: CMError
+    args:
+      - name: createFolder
+        type: Boolean
+      - name: lpBuffer
+        type: char*
+      - name: uSize
+        type: UInt32
+    cfm: ColorSync
+
+- function:
+    name: CMGetCWInfo
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef
+      - name: info
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x001A
+
+- function:
+    name: CMConvertProfile2to1
+    return: CMError
+    args:
+      - name: profv2
+        type: CMProfileRef
+      - name: profv1
+        type: Handle*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0045
+
+- function:
+    name: CMGetPreferredCMM
+    return: CMError
+    args:
+      - name: cmmType
+        type: OSType*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x005E
+
+- function:
+    name: CMIterateCMMInfo
+    return: CMError
+    args:
+      - name: proc
+        type: ProcPtr
+      - name: count
+        type: UInt32*
+      - name: refCon
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0063
+
+- function:
+    name: CMGetColorSyncVersion
+    return: CMError
+    args:
+      - name: version
+        type: UInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0066
+
+- function:
+    name: CMLaunchControlPanel
+    return: CMError
+    args:
+      - name: flags
+        type: UInt32
+    cfm: ColorSync
+
+- function:
+    name: CMConvertXYZToLab
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: white
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x004B
+
+- function:
+    name: CMConvertLabToXYZ
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: white
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x004C
+
+- function:
+    name: CMConvertXYZToLuv
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: white
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x004D
+
+- function:
+    name: CMConvertLuvToXYZ
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: white
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x004E
+
+- function:
+    name: CMConvertXYZToYxy
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x004F
+
+- function:
+    name: CMConvertYxyToXYZ
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0050
+
+- function:
+    name: CMConvertRGBToHLS
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0051
+
+- function:
+    name: CMConvertHLSToRGB
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0052
+
+- function:
+    name: CMConvertRGBToHSV
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0053
+
+- function:
+    name: CMConvertHSVToRGB
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0054
+
+- function:
+    name: CMConvertRGBToGray
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0055
+
+- function:
+    name: CMConvertXYZToFixedXYZ
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0056
+
+- function:
+    name: CMConvertFixedXYZToXYZ
+    return: CMError
+    args:
+      - name: src
+        type: const void*
+      - name: dst
+        type: void*
+      - name: count
+        type: UInt32
+    dispatcher: ColorSyncDispatch
+    selector: 0x0057
+
+- function:
+    name: CMGetPS2ColorSpace
+    return: CMError
+    args:
+      - name: srcProf
+        type: CMProfileRef
+      - name: flags
+        type: UInt32
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x002E
+
+- function:
+    name: CMGetPS2ColorRenderingIntent
+    return: CMError
+    args:
+      - name: srcProf
+        type: CMProfileRef
+      - name: flags
+        type: UInt32
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x002F
+
+- function:
+    name: CMGetPS2ColorRendering
+    return: CMError
+    args:
+      - name: srcProf
+        type: CMProfileRef
+      - name: dstProf
+        type: CMProfileRef
+      - name: flags
+        type: UInt32
+      - name: proc
+        type: ProcPtr
+      - name: refCon
+        type: void*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0030
+
+- function:
+    name: CMGetPS2ColorRenderingVMSize
+    return: CMError
+    args:
+      - name: srcProf
+        type: CMProfileRef
+      - name: dstProf
+        type: CMProfileRef
+      - name: vmSize
+        type: UInt32*
+      - name: preferredCMMnotfound
+        type: Boolean*
+    dispatcher: ColorSyncDispatch
+    selector: 0x003D
+
+- function:
+    name: CWNewColorWorld
+    return: CMError
+    args:
+      - name: cw
+        type: CMWorldRef*
+      - name: src
+        type: Handle
+      - name: dst
+        type: Handle
+    dispatcher: ColorSyncDispatch
+    selector: 0x0000
+
+- function:
+    name: ConcatenateProfiles
+    return: CMError
+    args:
+      - name: thru
+        type: Handle
+      - name: dst
+        type: Handle
+      - name: newDst
+        type: Handle*
+    dispatcher: ColorSyncDispatch
+    selector: 0x000C
+
+- function:
+    name: CMBeginMatching
+    return: CMError
+    args:
+      - name: src
+        type: Handle
+      - name: dst
+        type: Handle
+      - name: myRef
+        type: CMMatchRef*
+    dispatcher: ColorSyncDispatch
+    selector: 0x000A
+
+- function:
+    name: CMDrawMatchedPicture
+    args:
+      - name: myPicture
+        type: PicHandle
+      - name: dst
+        type: Handle
+      - name: myRect
+        type: Rect*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0009
+
+- function:
+    name: CMUseProfileComment
+    return: CMError
+    args:
+      - name: profile
+        type: Handle
+    dispatcher: ColorSyncDispatch
+    selector: 0x0008
+
+- function:
+    name: CMGetProfileName
+    args:
+      - name: myProfile
+        type: Handle
+      - name: IStringResult
+        type: void*
+    dispatcher: ColorSyncDispatch
+    selector: 0x000E
+
+- function:
+    name: CMGetProfileAdditionalDataOffset
+    return: SInt32
+    args:
+      - name: myProfile
+        type: Handle
+    dispatcher: ColorSyncDispatch
+    selector: 0x000F
+
+- function:
+    name: GetProfile
+    return: CMError
+    args:
+      - name: deviceType
+        type: OSType
+      - name: refNum
+        type: SInt32
+      - name: aProfile
+        type: Handle
+      - name: returnedProfile
+        type: Handle*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0005
+
+- function:
+    name: SetProfile
+    return: CMError
+    args:
+      - name: deviceType
+        type: OSType
+      - name: refNum
+        type: SInt32
+      - name: newProfile
+        type: Handle
+    dispatcher: ColorSyncDispatch
+    selector: 0x0006
+
+- function:
+    name: SetProfileDescription
+    return: CMError
+    args:
+      - name: deviceType
+        type: OSType
+      - name: refNum
+        type: SInt32
+      - name: deviceData
+        type: SInt32
+      - name: hProfile
+        type: Handle
+    dispatcher: ColorSyncDispatch
+    selector: 0x0010
+
+- function:
+    name: GetIndexedProfile
+    return: CMError
+    args:
+      - name: deviceType
+        type: OSType
+      - name: refNum
+        type: SInt32
+      - name: search
+        type: Handle
+      - name: returnProfile
+        type: Handle*
+      - name: index
+        type: SInt32*
+    dispatcher: ColorSyncDispatch
+    selector: 0x0012
+
+- function:
+    name: DeleteDeviceProfile
+    return: CMError
+    args:
+      - name: deviceType
+        type: OSType
+      - name: refNum
+        type: SInt32
+      - name: deleteMe
+        type: Handle
+    dispatcher: ColorSyncDispatch
+    selector: 0x0013
