@@ -530,6 +530,33 @@ extension BlueBox {
             #expect(tb_PBClose(pb, false) == 0)
             #expect(rd32(table + drn) == 0)
         }
+
+        /// The System file's resource fork is open at SysMap's refnum, and
+        /// GetFCBInfo says it is the System file in the System Folder
+        /// (CoolType walks the resource chain so, for Photoshop 6's fonts).
+        @Test func systemFileHasItsFCB() {
+            launchTestApp()
+            let sys = rd16(UInt32(LM_SysMap))
+            let pb = tb_NewPtr(128, false, true), name = tb_NewPtr(64, false, true)
+            wr32(pb + 18, name)
+            wr16(pb + 24, sys)
+            #expect(tb_PBGetFCBInfo(pb, false) == 0)
+            #expect(pstring(at: name) == "System")
+            #expect(rd16(pb + 36) & 0x0200 != 0) // a resource fork
+            let vref = tb_NewPtr(2, false, true), dir = tb_NewPtr(4, false, true)
+            #expect(tb_FindFolder(-1, 0x6D61_6373, 0, vref, dir) == 0) // 'macs'
+            #expect(rd16(pb + 52) == rd16(vref))
+            #expect(rd32(pb + 58) == rd32(dir))
+            // Indexed, the System file is among the open files.
+            var found = false
+            for i in 1...40 {
+                wr16(pb + 24, 0)
+                wr16(pb + 28, UInt16(i))
+                if tb_PBGetFCBInfo(pb, false) != 0 { break }
+                if rd16(pb + 24) == sys { found = true }
+            }
+            #expect(found)
+        }
     }
 
     @Suite struct RelativeLaunch {

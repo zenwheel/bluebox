@@ -1284,6 +1284,17 @@ void fm_init(const char *app_dir)
     wr32(LM_CurDirStore, (uint32_t)default_dir);
     wr16(LM_BootDrive, (uint16_t)fm_system_vref());
     guest_tables_init();
+    /* The System file's resource fork is open at SysMap's refnum, and the
+     * FCB says so: the System file in the System Folder (CoolType walks
+     * the resource chain and asks PBGetFCBInfo where each map is from). */
+    const uint8_t *sysfork;
+    uint32_t syslen;
+    int16_t sysrn = (int16_t)rd16(LM_SysMap);
+    if (rm_fork_of(sysrn, &sysfork, &syslen)) {
+        char sysfile[PATH_MAX];
+        snprintf(sysfile, sizeof sysfile, "%s/System", sys[0] ? sys : system_folder_path());
+        fm_fcb_record(sysrn, sysfile, true, false, syslen, 0);
+    }
 }
 
 /* The canonical form of a host path that need not exist yet: its folder
