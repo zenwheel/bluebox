@@ -4650,6 +4650,124 @@ static void dt_read_bundle(const char *path, int16_t vref, uint32_t creator)
     mac_file_free(&mf);
 }
 
+/* System 6's Desktop file, at the root of each volume: the bundles of
+ * the volume's applications, as the Finder copied them there (each one's
+ * BNDL, the FREFs and icons it names and its signature resource, given IDs
+ * of their own and the BNDL renumbered to match).  System 7 keeps a
+ * desktop database instead (the DT calls above); a program of System 6's
+ * day opens the file by name for the icons (ICONS!, an After Dark module).
+ * The fork for path when that is a volume's Desktop the host has none of,
+ * read-only. */
+typedef struct {
+    rsrc_spec *v;
+    uint8_t **data;
+    size_t n, cap;
+    int16_t next[3]; /* the next ID for ICN#, FREF and the rest */
+} dt_build;
+
+static void dt_add(dt_build *b, uint32_t type, int16_t id, uint8_t *data, uint32_t len)
+{
+    if (b->n == b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 64;
+        b->v = bb_realloc(b->v, b->cap * sizeof *b->v, BB_BYTES);
+        b->data = bb_realloc(b->data, b->cap * sizeof *b->data, BB_BYTES);
+    }
+    b->v[b->n] = (rsrc_spec){ .type = type, .id = id, .data = data, .len = len };
+    b->data[b->n++] = data;
+}
+
+static void dt_copy_bundle(dt_build *b, const char *path)
+{
+    mac_file mf;
+    if (!appledouble_read_meta(path, &mf))
+        return;
+    rsrc_index idx;
+    char err[64];
+    if (!mf.rsrc_len || !rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, err, sizeof err)) {
+        mac_file_free(&mf);
+        return;
+    }
+    uint32_t creator = mac_file_creator(&mf), blen = 0;
+    uint8_t *bndl = NULL;
+    for (size_t i = 0; i < idx.count; i++) {
+        uint32_t n;
+        if (idx.entries[i].type != fourcc("BNDL"))
+            continue;
+        uint8_t *d = fork_resource(mf.rsrc, &idx, fourcc("BNDL"), idx.entries[i].id, &n);
+        if (!d || n < 8 || (bndl && be32_at(bndl) == creator)) {
+            bb_free(d);
+            continue;
+        }
+        bb_free(bndl);
+        bndl = d;
+        blen = n;
+    }
+    if (bndl) {
+        uint32_t owner = be32_at(bndl), n;
+        uint8_t *sig = fork_resource(mf.rsrc, &idx, owner, be16_at(bndl + 4), &n);
+        if (sig) {
+            dt_add(b, owner, 0, sig, n);
+            bndl[4] = bndl[5] = 0;
+        }
+        int ntypes = be16_at(bndl + 6) + 1;
+        uint32_t off = 8;
+        for (int t = 0; t < ntypes && off + 6 <= blen; t++) {
+            uint32_t type = be32_at(bndl + off);
+            int count = be16_at(bndl + off + 4) + 1;
+            int k = type == fourcc("ICN#") ? 0 : type == fourcc("FREF") ? 1 : 2;
+            off += 6;
+            for (int i = 0; i < count && off + 4 <= blen; i++, off += 4) {
+                uint8_t *d = fork_resource(mf.rsrc, &idx, type, be16_at(bndl + off + 2), &n);
+                if (!d)
+                    continue;
+                int16_t id = b->next[k]++;
+                dt_add(b, type, id, d, n);
+                bndl[off + 2] = (uint8_t)((uint16_t)id >> 8);
+                bndl[off + 3] = (uint8_t)id;
+            }
+        }
+        dt_add(b, fourcc("BNDL"), b->next[2]++, bndl, blen);
+    }
+    rsrc_index_free(&idx);
+    mac_file_free(&mf);
+}
+
+bool fm_desktop_file(const char *path, uint8_t **fork, size_t *len)
+{
+    const char *slash = strrchr(path, '/');
+    if (!slash || strcmp(slash + 1, "Desktop") || exists(path))
+        return false;
+    int16_t vref = vref_of_path(path);
+    const char *root = dt_root(vref);
+    size_t rl = strlen(root);
+    while (rl > 1 && root[rl - 1] == '/')
+        rl--;
+    if ((size_t)(slash - path) != rl || strncmp(path, root, rl))
+        return false;
+    forget_appls(); /* the volume as it is now */
+    find_appls();
+    dt_build b = { .next = { 128, 128, 128 } };
+    uint32_t *seen = bb_malloc(sizeof *seen * (size_t)(nappls + 1), BB_BYTES);
+    int nseen = 0;
+    for (int i = 0; i < nappls; i++) {
+        bool dup = false;
+        for (int j = 0; j < nseen && !dup; j++)
+            dup = seen[j] == appls[i].creator;
+        if (dup || vref_of_path(appls[i].path) != vref || !exists(appls[i].path))
+            continue;
+        seen[nseen++] = appls[i].creator;
+        dt_copy_bundle(&b, appls[i].path);
+    }
+    bb_free(seen);
+    bool ok = rsrc_build(b.v, b.n, fork, len);
+    for (size_t i = 0; i < b.n; i++)
+        bb_free(b.data[i]);
+    bb_free(b.v);
+    bb_free(b.data);
+    LOGF(LOG_TRAPS, "  %s: System 6's Desktop file, %zu resources from %d applications\n", path, b.n, nseen);
+    return ok;
+}
+
 /* The bundles of a creator's applications on a volume, read once. */
 static void dt_read_creator(int16_t vref, uint32_t creator)
 {

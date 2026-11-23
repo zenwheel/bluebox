@@ -124,7 +124,7 @@ enum {
     PB_controls = 0, PB_monitors = 8, PB_colorQD = 12, PB_config = 14, PB_qd = 16, PB_brightness = 20,
     PB_demoRect = 22, PB_error = 30, PB_channel = 34, PB_version = 38, PB_extensions = 40, PB_SIZE = 44
 };
-enum { QDCOPY_SIZE = 130, AD_VERSION = 0x0300, DL_SLOTS = 16 };
+enum { QDCOPY_SIZE = 130, AD_VERSION = 0x0300, DL_SLOTS = 19 };
 enum { nullEvent = 0, mouseDown = 1, keyDown = 3, autoKey = 5 };
 
 /* The options (the CLI's and the screen saver's). */
@@ -733,13 +733,12 @@ static void vbl_native(cpu68k *c, uint16_t tw)
  *   26 OpenDatabase(params, name, *ref): OSErr  name nil: the module's own
  *   30 CloseDatabase(ref)   34 UseDatabase(ref)   38 RestoreDatabase(): long
  *
- * A named database is a resource file in the module's folder, in a
- * "Module Resources" folder beside it or one up, or in the System Folder's
- * "After Dark Files".  The 68k half (2 to 22, and 62, which links a
- * library by its 'dll#') isn't here: After Dark 4's modules carry PowerPC
- * code too, and a 68k one that needs it (Flying Toilets Demo) needs After
- * Dark 3's libraries as well, which the archive doesn't have.  A call to
- * it halts, naming the caller. */
+ * A named database is a resource file found by afterdark_find_file: by
+ * a path from the After Dark Files folder, or by name in the module's
+ * folder, a "Module Resources" folder beside it or one up, or the
+ * After Dark Files folder.  The 68k half (2 to 22, 42 to 74: linking a
+ * module's segments with its library, and the shared files' names) is
+ * afterdark_linker.c's. */
 enum { DL_DEPTH = 16, DL_FILES = 16 };
 static struct {
     int16_t rn[DL_FILES];       /* by ref - 1; 0 free */
@@ -765,6 +764,87 @@ static bool dl_find(const char *dir, const char *name, char *out, size_t outsize
     return false;
 }
 
+/* The "After Dark Files" folder, where After Dark 4's manual says it may
+ * be: in the Control Panels folder (preferred), the Extensions or
+ * Preferences folders, or the top of the System Folder. */
+bool afterdark_files_folder(char *out, size_t outsize)
+{
+    static const char *const places[] = { "Control Panels/", "Extensions/", "Preferences/", "" };
+    const char *sys = fm_system_folder_host();
+    struct stat st;
+    for (size_t i = 0; sys && i < sizeof places / sizeof places[0]; i++) {
+        snprintf(out, outsize, "%s/%sAfter Dark Files", sys, places[i]);
+        if (stat(out, &st) == 0 && S_ISDIR(st.st_mode))
+            return true;
+    }
+    return false;
+}
+
+/* A file After Dark finds for a module by its name, or by a path from
+ * the After Dark Files folder (":Module Resources:After Dark 4.0 Library",
+ * After Dark 3's ":Shared Resources:Shared Code"): from that folder, the
+ * module's or the one above it (a product folder's), the Control Panels
+ * or Extensions folder; and then the name alone, in the module's folder,
+ * a "Module Resources" folder beside it or one up, the After Dark Files
+ * folder or its Module Resources, or the System Folder. */
+bool afterdark_find_file(const char *name, char *out, size_t outsize)
+{
+    char module[1024], rel[256];
+    const char *leaf = strrchr(name, ':') ? strrchr(name, ':') + 1 : name;
+    if (!leaf[0])
+        return false;
+    size_t k = 0;
+    for (const char *p = name[0] == ':' ? name + 1 : name; *p && k + 1 < sizeof rel; p++)
+        rel[k++] = *p == ':' ? '/' : *p == '/' ? ':' : *p;
+    rel[k] = 0;
+    char dirs[6][1100], files[1100] = "";
+    int n = 0;
+    bool have_files = afterdark_files_folder(files, sizeof files);
+    if (have_files)
+        snprintf(dirs[n++], sizeof dirs[0], "%s", files);
+    bool have_module = ad.rn > 0 && rm_host_path(ad.rn, module, sizeof module);
+    if (have_module) {
+        char *slash = strrchr(module, '/');
+        if (slash)
+            *slash = 0;
+        snprintf(dirs[n++], sizeof dirs[0], "%s", module);
+        snprintf(dirs[n++], sizeof dirs[0], "%s/..", module);
+    }
+    const char *sys = fm_system_folder_host();
+    if (sys) {
+        snprintf(dirs[n++], sizeof dirs[0], "%s/Control Panels", sys);
+        snprintf(dirs[n++], sizeof dirs[0], "%s/Extensions", sys);
+    }
+    if (strchr(name, ':'))
+        for (int i = 0; i < n; i++) {
+            snprintf(out, outsize, "%s/%s", dirs[i], rel);
+            if (fm_host_exists(out))
+                return true;
+        }
+    if (have_module && dl_find(module, leaf, out, outsize))
+        return true;
+    if (have_files && dl_find(files, leaf, out, outsize))
+        return true;
+    return sys && dl_find(sys, leaf, out, outsize);
+}
+
+/* Open a file's resource fork read-only (on top of the chain), the
+ * current file kept: its reference number, or an error. */
+int16_t afterdark_open_res_file(const char *path)
+{
+    mac_file mf;
+    char e[256];
+    if (!appledouble_read(path, &mf, e, sizeof e))
+        return -43; /* fnfErr */
+    int16_t saved = tb_CurResFile();
+    int16_t rn = mf.rsrc_len ? rm_open_host_file(path, mf.rsrc, (uint32_t)mf.rsrc_len, true) : -1;
+    tb_UseResFile(saved);
+    mac_file_free(&mf);
+    return rn > 0 ? rn : -39; /* eofErr: no resource fork */
+}
+
+int16_t afterdark_module_file(void) { return ad.rn; }
+
 static void dl_open(cpu68k *c, uint16_t tw)
 {
     uint32_t ret = cpu_pop32(c);
@@ -775,28 +855,12 @@ static void dl_open(cpu68k *c, uint16_t tw)
     char cname[256] = "";
     if (name && rd8(name)) {
         snprintf(cname, sizeof cname, "%.*s", rd8(name), (const char *)gptr(name + 1));
-        char module[1024], dir[1024], path[1100];
+        char path[1100];
         err = -43; /* fnfErr */
-        if (rm_host_path(ad.rn, module, sizeof module)) {
-            snprintf(dir, sizeof dir, "%s", module);
-            char *slash = strrchr(dir, '/');
-            if (slash)
-                *slash = 0;
-            bool found = dl_find(dir, cname, path, sizeof path);
-            if (!found) {
-                snprintf(dir, sizeof dir, "%s", fm_system_folder_host());
-                found = dl_find(dir, cname, path, sizeof path);
-            }
-            mac_file mf;
-            char e[256];
-            if (found && appledouble_read(path, &mf, e, sizeof e)) {
-                int16_t saved = tb_CurResFile();
-                rn = mf.rsrc_len ? rm_open_host_file(path, mf.rsrc, (uint32_t)mf.rsrc_len, true) : -1;
-                tb_UseResFile(saved);
-                mac_file_free(&mf);
-                err = rn > 0 ? 0 : -39; /* eofErr: no resource fork */
-                own = rn > 0;
-            }
+        if (afterdark_find_file(cname, path, sizeof path)) {
+            rn = afterdark_open_res_file(path);
+            err = rn > 0 ? 0 : rn;
+            own = rn > 0;
         }
     }
     int ref = 0;
@@ -855,6 +919,7 @@ static void dl_restore(cpu68k *c, uint16_t tw)
 
 static void dl_end(void)
 {
+    adl_end();
     for (int i = 1; i <= DL_FILES; i++)
         dl_close_ref(i);
     dl.depth = 0;
@@ -862,7 +927,8 @@ static void dl_end(void)
 
 static void register_natives(void)
 {
-    if (natives_registered)
+    /* (a snapshot of an older build has the linker's later slots empty) */
+    if (natives_registered && dl_stubs[DL_SLOTS - 1])
         return;
     natives_registered = true;
     static const native_fn sd[7] = { sd_open, sd_close, sd_play, sd_quiet, sd_flush, sd_length, sd_busy };
@@ -881,6 +947,7 @@ static void register_natives(void)
     dl_stubs[7] = native_register(dl_close, "AD CloseDatabase", 0);
     dl_stubs[8] = native_register(dl_use, "AD UseDatabase", 0);
     dl_stubs[9] = native_register(dl_restore, "AD RestoreDatabase", 0);
+    adl_register(dl_stubs, DL_SLOTS);
 }
 
 static gaddr make_table(const gaddr *stubs, int n)
@@ -988,6 +1055,8 @@ static int16_t call_module(int16_t message)
     memcpy(c->a, a, sizeof a);
     stats.calls[message < 8 ? message : 8]++;
     stats.last_result = result;
+    if (message != msgDrawFrame || result)
+        LOGF(LOG_TRAPS, "After Dark: message %d -> %d\n", message, result);
     tb_SetPort(rd32(saved_port));
     tb_DisposePtr(saved_port);
     tb_UseResFile(saved_res);
@@ -1126,6 +1195,7 @@ static bool ad_begin(int16_t rn, bool over_program)
     /* After Dark 3 and 4 answered Gestalt 'aYmm' with the record the
      * event query gets (After Dark 4's AfterDarkExists asks so). */
     gestalt_set(fourcc("aYmm"), info_record());
+    gestalt_set(fourcc("ADfd"), adl_find_folder_proc());
     memset(&ad, 0, sizeof ad);
     ad.rn = rn;
     ad.own_file = over_program;
@@ -1450,7 +1520,7 @@ static int16_t open_module(const char *path)
     mac_file_free(&mf);
     tb_UseResFile(saved);
     /* One with PowerPC code runs on a Power Mac, as at a launch. */
-    if (rn > 0 && afterdark_has_powerpc(path))
+    if (rn > 0 && machine_prefers_ppc() && afterdark_has_powerpc(path))
         gestalt_powerpc();
     return rn;
 }

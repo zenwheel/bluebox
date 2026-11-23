@@ -123,7 +123,8 @@ func screensaverCommand(_ args: [String]) {
                 if a == "--max" { maxGiven = true }
                 let takesValue: Set<String> = ["--depth", "--screen", "--machine", "--cpu", "--fpu", "--addressing", "--timing", "--log",
                                                "--max", "--init", "--keys", "--gestalt", "--lowmem", "--fonts", "--app",
-                                               "--screenshot", "--appearance", "--scale", "--file-answer"]
+                                               "--screenshot", "--appearance", "--scale", "--file-answer", "--debugger",
+                                               "--debugger-script", "--debug", "--gdb", "--date"]
                 if takesValue.contains(a) { runArgs.append(next()) }
             } else {
                 modules.append(a)

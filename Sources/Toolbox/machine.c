@@ -771,6 +771,7 @@ static void build_app_parms(void)
 
 static bool prefer_ppc;
 void machine_set_prefer_ppc(bool on) { prefer_ppc = on; }
+bool machine_prefers_ppc(void) { return prefer_ppc; }
 
 BB_HOST static bool jit_on;
 BB_HOST static char jit_cache_dir[1024]; /* the run's choice */
@@ -1016,7 +1017,7 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
         /* One with PowerPC code ran on a Power Mac, whose Gestalt it asks
          * before calling it (Twist PPC, Quantum Vichyssoise); After Dark
          * itself was 68k there too. */
-        if (afterdark_has_powerpc(app_path))
+        if (prefer_ppc && afterdark_has_powerpc(app_path))
             gestalt_powerpc();
         gaddr top = g_mem_24bit ? GA_A5WORLD_TOP_24 : GA_A5WORLD_TOP;
         gaddr a5 = (top - 64) & ~3u, base = a5 - 1024;

@@ -289,6 +289,9 @@ bool fm_host_path(int16_t vref, int32_t dirid, gaddr name, bool hfs, char *out, 
 /* Whether a host file exists for the Mac: its data fork, or only its
  * AppleDouble sidecar (a file with an empty data fork). */
 bool fm_host_exists(const char *path);
+/* System 6's Desktop file for a volume's root (path), made from its
+ * applications' bundles when the host has none: a resource fork (malloc'd). */
+bool fm_desktop_file(const char *path, uint8_t **fork, size_t *len);
 /* Classic file type of a host file (0 if unknown). */
 uint32_t fm_type_of_path(const char *path);
 /* The application (host path) that opens a document: one with the
@@ -995,6 +998,18 @@ uint32_t ev_queue_polls(void);            /* moves with each call asking for an 
  * blanking in a run. */
 bool afterdark_is_module_file(void);
 uint32_t afterdark_module_entry(void);
+/* After Dark's files for a module (afterdark.c): one found by name or by a
+ * path from the After Dark Files folder (and that folder), a file's resources opened (its refnum or
+ * an error), the running module's file; the 68k linker (afterdark_linker.c):
+ * its routines' stubs in the 'ADdl' table's slots, Gestalt 'ADfd's routine,
+ * the end of a module's run. */
+bool afterdark_find_file(const char *name, char *out, size_t outsize);
+bool afterdark_files_folder(char *out, size_t outsize);
+int16_t afterdark_open_res_file(const char *path);
+int16_t afterdark_module_file(void);
+void adl_register(gaddr *stubs, int n);
+gaddr adl_find_folder_proc(void);
+void adl_end(void);
 bool afterdark_has_powerpc(const char *path); /* PowerPC code in the module file */
 void afterdark_idle(void);
 bool afterdark_running(void);

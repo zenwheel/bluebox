@@ -197,6 +197,154 @@ extension BlueBox {
             #expect(rd16(out + 16) == rd16(UInt32(LM_CurApRefNum)))  // and the module's file is back
         }
 
+        /// After Dark 3's 68k linker, as the 68k stub of an After Dark 4
+        /// module calls it: LinkLibrary finds the library by its path from
+        /// the module's folder, links the library's segment and the
+        /// module's (their jump tables, globals, exports and relocations),
+        /// GetMain gives main and the A5 world, FindSymbol a global, and
+        /// main, run with A5 at the world, calls the library through the
+        /// jump table and keeps what it answers.
+        @Test func theLinkerLinks68kCode() {
+            bootMachine()
+            let dir = tempDir()
+            let res = dir.appendingPathComponent("Module Resources")
+            try? FileManager.default.createDirectory(at: res, withIntermediateDirectories: true)
+            func name(_ s: String) -> [UInt8] { be16(s.utf8.count + 3) + [UInt8(s.utf8.count)] + Array(s.utf8) }
+            func sym(_ nameOff: UInt32, code: Bool, _ off: Int) -> [UInt8] {
+                be32(nameOff) + [0, 0, 0, 0, 0, 0] + be16(code ? 1 : 0) + be16(off)
+            }
+            func rel(_ off: UInt32, _ kind: Int, _ ref: Int32) -> [UInt8] {
+                be16(0) + be32(off) + be16(kind & 0xFFFF) + be32(UInt32(bitPattern: ref))
+            }
+            // The library: LIBtest's libValue (MOVE.L own(A5),D0; RTS), its
+            // globals holding the value.
+            _ = writeResourceFile([
+                TestResource(type: "JOHN", id: 129, name: "LIBtest", data: be32(6) + be32(4)),
+                TestResource(type: "CODE", id: 129, data: code68k([0x202D, 0x0000, 0x4E75])),
+                TestResource(type: "DATA", id: 129, data: be32(0x1234_5678)),
+                TestResource(type: "JUMP", id: 129, data: be16(0) + [0, 0, 0, 0, 0, 0]),
+                TestResource(type: "NAME", id: 129, data: name("libValue")),
+                TestResource(type: "SYMS", id: 129, data: sym(2, code: true, 2)),
+                TestResource(type: "CREL", id: 129, data: rel(2, -1, 0)),
+            ], name: "After Dark 4.0 Library", in: res)
+            // The module's segment: module_main (JSR libValue(A5); MOVE.L
+            // D0,theResult(A5); RTS); its globals theResult, a pointer to
+            // its own jump table and one to libValue.
+            let names = name("libValue") + name("module_main") + name("theResult") // at 2, 13, 27
+            let segment: [TestResource] = [
+                TestResource(type: "JOHN", id: 130, name: "Main", data: be32(10) + be32(12)),
+                TestResource(type: "CODE", id: 130, data: code68k([0x4EAD, 0x0000, 0x2B40, 0x0000, 0x4E75])),
+                TestResource(type: "DATA", id: 130, data: be32(0) + be32(2) + be32(0)),
+                TestResource(type: "JUMP", id: 130, data: be16(0) + [0, 0, 0, 0, 0, 0]),
+                TestResource(type: "NAME", id: 130, data: names),
+                TestResource(type: "SYMS", id: 130, data: sym(13, code: true, 2) + sym(27, code: false, 0)),
+                TestResource(type: "CREL", id: 130, data: rel(2, -2, 2) + rel(6, -1, 0)),
+                TestResource(type: "DREL", id: 130, data: rel(4, -1, -1) + rel(8, -1, 2)),
+            ]
+            let out = tb_NewPtr(32, true, true), entry = tb_NewPtr(16, true, true), path = tb_NewPtr(64, true, true)
+            let result = tb_NewPtr(16, true, true)
+            guestPString("module_main", at: entry)
+            guestPString(":Module Resources:After Dark 4.0 Library", at: path)
+            guestPString("theResult", at: result)
+            let dll = tb_NewHandle(10, true, true)
+            for (i, b) in (be16(1) + [7] + Array("LIBtest".utf8)).enumerated() { wr8(rd32(dll) + UInt32(i), b) }
+            func hi(_ a: UInt32) -> UInt16 { UInt16(a >> 16) }
+            func lo(_ a: UInt32) -> UInt16 { UInt16(a & 0xFFFF) }
+            let body: [UInt16] = [
+                0x206F, 0x0004,                   // MOVEA.L 4(SP),A0      params
+                0x2068, 0x0028,                   // MOVEA.L 40(A0),A0     the extensions
+                0x2468, 0x0016,                   // MOVEA.L 22(A0),A2     the linker's routines
+                0x4267,                           // CLR.W -(SP)           LinkLibrary(params, dll, entry, &conn, path)
+                0x2F2F, 0x0006,
+                0x2F3C, hi(dll), lo(dll),
+                0x2F3C, hi(entry), lo(entry),
+                0x2F3C, hi(out), lo(out),
+                0x2F3C, hi(path), lo(path),
+                0x206A, 0x003E, 0x4E90,
+                0x33DF, hi(out + 4), lo(out + 4), // MOVE.W (SP)+,out+4
+                0x2F39, hi(out), lo(out),         // GetMain(conn, &main, &a5)
+                0x2F3C, hi(out + 8), lo(out + 8),
+                0x2F3C, hi(out + 12), lo(out + 12),
+                0x206A, 0x000A, 0x4E90,
+                0x42A7,                           // FindSymbol(conn, "theResult")
+                0x2F39, hi(out), lo(out),
+                0x2F3C, hi(result), lo(result),
+                0x206A, 0x000E, 0x4E90,
+                0x23DF, hi(out + 16), lo(out + 16),
+                0x2F0D,                           // main(), A5 at the world
+                0x2A79, hi(out + 12), lo(out + 12),
+                0x2079, hi(out + 8), lo(out + 8),
+                0x4E90,
+                0x2A5F,
+            ]
+            let code = code68k([0x4A6F, 0x0008, 0x6600, UInt16(body.count * 2 + 2)] + body + [
+                0x426F, 0x0012, 0x225F, 0x4FEF, 0x000E, 0x4ED1, // noErr; return
+            ])
+            let module = moduleFile(code, extra: segment, in: dir)
+            machine_screensaver_set_seconds(0.1)
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_launch(module, &err, err.count))
+            machine_set_instruction_limit(g_cpu!.pointee.icount + 20_000_000)
+            _ = machine_run(30_000_000)
+            machine_set_instruction_limit(0)
+            #expect(String(cString: machine_halt_reason()).contains("ran its time"))
+            #expect(rd16(out + 4) == 0 && rd32(out) != 0)              // linked
+            let main = rd32(out + 8), a5 = rd32(out + 12), theResult = rd32(out + 16)
+            #expect(rd16(main) == 0x4EF9)                              // main: a JMP in the jump table
+            #expect(main > a5 && main < a5 + 64)                       // which is above A5
+            #expect(theResult != 0 && theResult < a5)                  // the globals below it
+            #expect(rd32(theResult) == 0x1234_5678)                    // main ran and called the library
+            #expect(rd32(theResult + 4) == main)                       // DREL: its own jump table
+            let libValue = rd32(theResult + 8)                         // DREL: libValue's address
+            #expect(rd16(libValue) == 0x4EF9 && rd16(rd32(libValue + 2)) == 0x202D)
+        }
+
+        /// System 6's Desktop file at the root of the volume, which ICONS!
+        /// opens for the Finder's icons: made from the volume's
+        /// applications' bundles, the BNDL renumbered to match.
+        @Test func theDesktopFileHasTheApplicationsIcons() {
+            let disk = tempDir()
+            let apps = disk.appendingPathComponent("Applications")
+            try? FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+            let icon = [UInt8](repeating: 0xAA, count: 256)
+            let bndl = Array("TEST".utf8) + be16(0) + be16(1) +          // owner TEST 0, two types
+                Array("ICN#".utf8) + be16(0) + be16(0) + be16(200) +       // local 0 = ICN# 200
+                Array("FREF".utf8) + be16(0) + be16(0) + be16(201)         // local 0 = FREF 201
+            var fork = buildFork([
+                TestResource(type: "BNDL", id: 128, data: bndl),
+                TestResource(type: "ICN#", id: 200, data: icon),
+                TestResource(type: "FREF", id: 201, data: Array("APPL".utf8) + be16(0) + [0]),
+                TestResource(type: "TEST", id: 0, data: [0]),
+            ])
+            var f = mac_file()
+            var empty: [UInt8] = [], err = [CChar](repeating: 0, count: 256)
+            withUnsafeMutableBytes(of: &f.finder_info) { fi in
+                for (i, b) in (Array("APPL".utf8) + Array("TEST".utf8)).enumerated() { fi[i] = b }
+            }
+            f.has_finder_info = true
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            #expect(appledouble_write(apps.appendingPathComponent("Tester").path, &f, &err, err.count))
+            testDiskPath = disk.path
+            defer { testDiskPath = testDisk }
+            launchTestApp()
+            let name = tb_NewPtr(16, false, true)
+            guestPString("Desktop", at: name)
+            let rn = tb_HOpenResFile(-1, 2, name, 1)                        // at the volume's root
+            #expect(rn > 0)
+            #expect(!FileManager.default.fileExists(atPath: disk.appendingPathComponent("Desktop").path))
+            #expect(tb_Count1Resources(Int32(bitPattern: fourCC("ICN#"))) == 1)
+            #expect(tb_Get1Resource(Int32(bitPattern: fourCC("TEST")), 0) != 0) // the signature
+            let b = tb_Get1IndResource(Int32(bitPattern: fourCC("BNDL")), 1)
+            #expect(b != 0)
+            if b != 0 {
+                let icnID = Int16(bitPattern: rd16(rd32(b) + 16))           // the ICN#'s ID, renumbered
+                let h = tb_Get1Resource(Int32(bitPattern: fourCC("ICN#")), icnID)
+                #expect(h != 0 && rd8(rd32(h)) == 0xAA)
+            }
+            if rn > 0 { tb_CloseResFile(rn) }
+        }
+
         /// Settings are kept, as After Dark kept them in the module's file:
         /// a control given once and a resource the module changed itself
         /// are there the next time, from a file of their own (the module
