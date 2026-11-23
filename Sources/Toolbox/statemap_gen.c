@@ -2298,7 +2298,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/codecheck.c", "nregions", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/codecheck.c", "regions", 16384, 67, 0x8ea4a2ab3c68c29b },
     { "Toolbox/colorsync.c", "cs_defaults", 16512, 0, 0x7035f1f6727222b6 },
+    { "Toolbox/colorsync.c", "cs_nsessions", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/colorsync.c", "cs_sessions", 64, 11, 0xe3410640a42c837a },
     { "Toolbox/colorsync.c", "cs_system_path", 1024, 0, 0xaed46b2759dc8470 },
+    { "Toolbox/colorsync.c", "qd_cs_match", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/components.c", "c_entry", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/components.c", "comps", 280576, 68, 0xcb6de23f7e56573e },
     { "Toolbox/components.c", "ic_current_profile", 4, 0, 0xb34e18f570e7c710 },
@@ -3634,7 +3637,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1748;
+const unsigned hb_nstatics = 1751;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

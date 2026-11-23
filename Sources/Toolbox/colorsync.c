@@ -18,13 +18,15 @@
  *    that programs set are kept for the session, by file.
  *  - A color world keeps copies of its profiles' bytes and how each is
  *    used; each match builds the transform from them (matrix and tone
- *    curves, gray curves, lut8 and lut16 tables, the PCS's conversions)
+ *    curves, gray curves, lut8, lut16 and ICC 4's lutAtoB and lutBtoA
+ *    tables, the PCS's conversions)
  *    and runs the colors, bitmaps or pixel maps through it.  A world
  *    between one profile and itself, or of profiles whose tables aren't
  *    read here, changes nothing (but a color's space, where the ends'
  *    differ).
- *  - QuickDraw matching (NCMBeginMatching, the matched pictures) passes
- *    drawing through unchanged: the screen is the system profile's sRGB.
+ *  - QuickDraw matching (NCMBeginMatching, the matched pictures and
+ *    their comments) matches the colours drawn into the port, from the
+ *    source profile to the destination's (see "QuickDraw matching").
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,10 +130,13 @@ static struct {
     char path[CS_PATH];
 } cs_defaults[CS_DEFAULTS];
 
+static void matching_reset(void);
+
 void colorsync_reset(void)
 {
     cs_system_path[0] = 0;
     memset(cs_defaults, 0, sizeof cs_defaults);
+    matching_reset();
 }
 
 /* ---- Guest memory ---- */
@@ -2225,42 +2230,487 @@ int32_t tb_CWCheckPixMap(gaddr cw, gaddr myPixMap, gaddr progressProc, gaddr ref
     return err;
 }
 
-/* ---- QuickDraw matching ---- */
+/* ---- QuickDraw matching ----
+ *
+ * Between NCMBeginMatching and CMEndMatching, what QuickDraw draws into
+ * the port that was current is matched from the source profile to the
+ * destination's, as ColorSync's QuickDraw patches did: the port's colours
+ * as they are drawn (QuickDraw asks cs_qd_match where it turns an RGB
+ * colour into a pixel), pixel patterns, and the colours of CopyBits's
+ * deep sources.  The match record (the program's reference) holds copies
+ * of the two profiles' bytes, the system profile's for none; sessions
+ * nest, the last begun applying.  Pictures drawn with DrawMatchedPicture,
+ * or within a session, follow their ColorSync comments: an embedded
+ * profile (cmComment's pieces, or an identifier of one in the profiles
+ * folder) becomes the source until cmEndProfile, and cmDisableMatching
+ * and cmEnableMatching turn matching off and on, for the rest of that
+ * picture.  Matching between one profile and itself changes nothing,
+ * so drawing with the system profile both ends is as it is unmatched. */
 
-/* Drawing between these profiles matched: the screen is sRGB, and what
- * programs draw goes to it as it is. */
+enum {
+    MR_MAGIC = 0,
+    MR_SRC = 4, /* the profiles' bytes, handles */
+    MR_DST = 8,
+    MR_PORT = 12,
+    MR_SIZE = 16,
+    CS_SESSIONS = 16,
+    CS_PICTURES = 8,
+    MC_CACHE = 4096,
+};
+
+/* QuickDraw's comments for ColorSync (PicComment kinds and cmComment's
+ * selectors, CMApplication.h). */
+enum {
+    cmBeginProfile = 220,
+    cmEndProfile = 221,
+    cmEnableMatching = 222,
+    cmDisableMatching = 223,
+    cmComment = 224,
+    cmBeginProfileSel = 0,
+    cmContinueProfileSel = 1,
+    cmEndProfileSel = 2,
+    cmProfileIdentifierSel = 3,
+};
+
+int qd_cs_match; /* sessions on, and matched pictures being drawn */
+static gaddr cs_sessions[CS_SESSIONS]; /* their match records, innermost last */
+static int cs_nsessions;
+
+/* Pictures being drawn into a matched port (the host's, for the call). */
+BB_HOST static struct {
+    gaddr port;
+    bool matched;      /* its comments are heeded */
+    bool own;          /* DrawMatchedPicture's, which ends it */
+    bool disabled;     /* cmDisableMatching */
+    uint8_t *dst;      /* DrawMatchedPicture's destination (NULL: the session's or the system's) */
+    uint32_t dst_n;
+    uint8_t *embedded; /* the profile the comments gave */
+    uint32_t embedded_n;
+    uint8_t *reading;  /* one being read from cmComment's pieces */
+    uint32_t reading_n;
+} cs_pics[CS_PICTURES];
+BB_HOST static int cs_npics;
+
+/* The transform last used, for a port and the state it was made in (any
+ * change to the sessions or pictures makes it again), with the colours
+ * it last matched. */
+BB_HOST static uint32_t mc_gen = 1;
+BB_HOST static struct {
+    uint32_t gen;
+    gaddr port;
+    bool on;
+    cs_xform *x;
+    uint8_t *src, *dst;
+    struct {
+        uint64_t key; /* the colour in, with bit 48 set */
+        uint16_t out[3];
+    } cache[MC_CACHE];
+} mc;
+
+static void mc_changed(void) { mc_gen++; }
+
+static gaddr match_ok(gaddr ref)
+{
+    return ref && mm_pointer_valid(ref) && rd32(ref + MR_MAGIC) == MAGIC_MATCH ? ref : 0;
+}
+
+/* A copy of a profile's bytes, or the system profile's for none. */
+static int32_t profile_copy(gaddr prof, gaddr *out)
+{
+    gaddr p;
+    bool opened;
+    int32_t err = profile_or_system(prof, &p, &opened);
+    if (err)
+        return err;
+    *out = copy_handle(profile_data(p));
+    if (opened)
+        tb_CMCloseProfile(p);
+    return *out ? noErr : memFullErr;
+}
+
+static uint8_t *host_bytes(gaddr h, uint32_t *n)
+{
+    cs_blob b = handle_blob(h);
+    uint8_t *p = b.n ? bb_host_malloc(b.n) : NULL;
+    if (p)
+        memcpy(p, b.p, b.n);
+    *n = p ? b.n : 0;
+    return p;
+}
+
+static uint8_t *host_dup(const uint8_t *p, uint32_t n)
+{
+    uint8_t *c = p && n ? bb_host_malloc(n) : NULL;
+    if (c)
+        memcpy(c, p, n);
+    return c;
+}
+
+static void mc_clear(void)
+{
+    cs_xform_free(mc.x);
+    bb_host_free(mc.src);
+    bb_host_free(mc.dst);
+    mc.x = NULL, mc.src = mc.dst = NULL;
+    mc.on = false;
+}
+
+/* The profiles for drawing into the port now: the innermost picture's
+ * and session's for it.  False when the port isn't matched. */
+static bool match_profiles(gaddr port, uint8_t **src, uint32_t *sn, uint8_t **dst, uint32_t *dn)
+{
+    *src = *dst = NULL;
+    *sn = *dn = 0;
+    int pic = -1, ses = -1;
+    for (int i = cs_npics - 1; i >= 0 && pic < 0; i--)
+        if (cs_pics[i].port == port)
+            pic = i;
+    for (int i = cs_nsessions - 1; i >= 0 && ses < 0; i--)
+        if (match_ok(cs_sessions[i]) && rd32(cs_sessions[i] + MR_PORT) == port)
+            ses = i;
+    if (pic >= 0 && (!cs_pics[pic].matched || cs_pics[pic].disabled))
+        return false;
+    if (pic < 0 && ses < 0)
+        return false;
+    if (pic >= 0 && cs_pics[pic].embedded)
+        *src = host_dup(cs_pics[pic].embedded, *sn = cs_pics[pic].embedded_n);
+    if (pic >= 0 && cs_pics[pic].dst)
+        *dst = host_dup(cs_pics[pic].dst, *dn = cs_pics[pic].dst_n);
+    if (ses >= 0) {
+        if (!*src)
+            *src = host_bytes(rd32(cs_sessions[ses] + MR_SRC), sn);
+        if (!*dst)
+            *dst = host_bytes(rd32(cs_sessions[ses] + MR_DST), dn);
+    }
+    gaddr sys = 0;
+    if ((!*src || !*dst) && profile_copy(0, &sys) == noErr) {
+        if (!*src)
+            *src = host_bytes(sys, sn);
+        if (!*dst)
+            *dst = host_bytes(sys, dn);
+        tb_DisposeHandle(sys);
+    }
+    return *src && *dst;
+}
+
+/* Whether any session or picture is for the port (nothing made). */
+static bool port_matched(gaddr port)
+{
+    for (int i = 0; i < cs_npics; i++)
+        if (cs_pics[i].port == port)
+            return true;
+    for (int i = 0; i < cs_nsessions; i++)
+        if (match_ok(cs_sessions[i]) && rd32(cs_sessions[i] + MR_PORT) == port)
+            return true;
+    return false;
+}
+
+bool cs_qd_matching(gaddr port)
+{
+    if (mc.gen == mc_gen && mc.port == port)
+        return mc.on;
+    if (!port_matched(port)) /* another port drawn into meanwhile keeps the transform */
+        return false;
+    mc_clear();
+    mc.gen = mc_gen;
+    mc.port = port;
+    memset(mc.cache, 0, sizeof mc.cache);
+    uint8_t *src, *dst;
+    uint32_t sn, dn;
+    if (!match_profiles(port, &src, &sn, &dst, &dn) || (sn == dn && !memcmp(src, dst, sn))) {
+        bb_host_free(src);
+        bb_host_free(dst);
+        return false;
+    }
+    cs_blob s = { src, sn }, d = { dst, dn };
+    if (cs_blob_valid(s) && cs_blob_valid(d)) {
+        uint32_t intent = cs_be32(src + 64);
+        bool link = cs_be32(src + 12) == CLASS_LINK;
+        cs_step steps[2] = { { link ? CS_STEP_LINK : CS_STEP_TO_PCS, intent, s }, { CS_STEP_FROM_PCS, intent, d } };
+        mc.x = cs_xform_new(steps, link ? 1 : 2);
+    }
+    mc.src = src, mc.dst = dst;
+    mc.on = mc.x != NULL;
+    return mc.on;
+}
+
+void cs_qd_match(gaddr port, uint16_t rgb[3])
+{
+    if (!cs_qd_matching(port))
+        return;
+    uint64_t key = (uint64_t)1 << 48 | (uint64_t)rgb[0] << 32 | (uint64_t)rgb[1] << 16 | rgb[2];
+    uint32_t slot = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 52) % MC_CACHE;
+    if (mc.cache[slot].key == key) {
+        memcpy(rgb, mc.cache[slot].out, sizeof mc.cache[slot].out);
+        return;
+    }
+    /* QuickDraw's colours are RGB: in the source's space and out of the
+     * destination's as ColorSync took them (a CMYK or gray end through
+     * the conversion without profiles). */
+    double in[CS_MAX_CHANNELS] = { 0 }, a[CS_MAX_CHANNELS] = { 0 }, o[CS_MAX_CHANNELS] = { 0 };
+    cs_decode16(SPACE_RGB, rgb, 3, a);
+    cs_naive_convert(SPACE_RGB, a, cs_xform_in_space(mc.x), in);
+    cs_xform_run(mc.x, in, o);
+    cs_naive_convert(cs_xform_out_space(mc.x), o, SPACE_RGB, a);
+    cs_encode16(SPACE_RGB, a, 3, rgb);
+    mc.cache[slot].key = key;
+    memcpy(mc.cache[slot].out, rgb, sizeof mc.cache[slot].out);
+}
+
+static void sessions_count(void)
+{
+    qd_cs_match = cs_nsessions + cs_npics;
+    mc_changed();
+}
+
+static void match_dispose(gaddr ref)
+{
+    tb_DisposeHandle(rd32(ref + MR_SRC));
+    tb_DisposeHandle(rd32(ref + MR_DST));
+    wr32(ref + MR_MAGIC, 0);
+    tb_DisposePtr(ref);
+}
+
 int32_t tb_NCMBeginMatching(gaddr src, gaddr dst, gaddr myRef)
 {
     if (!myRef)
         return paramErr;
     if ((src && !profile_data(src)) || (dst && !profile_data(dst)))
         return paramErr;
-    gaddr m = new_ptr(8);
+    gaddr port = qd_port();
+    if (!port)
+        return paramErr;
+    if (cs_nsessions >= CS_SESSIONS)
+        return cmCantConcatenateError;
+    gaddr m = new_ptr(MR_SIZE);
     if (!m)
         return memFullErr;
-    wr32(m, MAGIC_MATCH);
+    gaddr s = 0, d = 0;
+    int32_t err = profile_copy(src, &s);
+    if (!err)
+        err = profile_copy(dst, &d);
+    if (err) {
+        tb_DisposeHandle(s);
+        tb_DisposeHandle(d);
+        tb_DisposePtr(m);
+        return err;
+    }
+    wr32(m + MR_MAGIC, MAGIC_MATCH);
+    wr32(m + MR_SRC, s);
+    wr32(m + MR_DST, d);
+    wr32(m + MR_PORT, port);
+    cs_sessions[cs_nsessions++] = m;
+    sessions_count();
     wr32(myRef, m);
     return noErr;
 }
 
 void tb_CMEndMatching(gaddr myRef)
 {
-    if (myRef && mm_pointer_valid(myRef) && rd32(myRef) == MAGIC_MATCH) {
-        wr32(myRef, 0);
-        tb_DisposePtr(myRef);
+    if (!match_ok(myRef))
+        return;
+    for (int i = 0; i < cs_nsessions; i++)
+        if (cs_sessions[i] == myRef) {
+            memmove(&cs_sessions[i], &cs_sessions[i + 1], sizeof cs_sessions[0] * (size_t)(cs_nsessions - i - 1));
+            cs_nsessions--;
+            break;
+        }
+    match_dispose(myRef);
+    sessions_count();
+}
+
+/* A port that goes away (ClosePort, DisposeGWorld, a window closed) ends
+ * nothing by itself; a session whose port isn't drawn into again costs
+ * nothing but its record. */
+
+static void pic_free(int i)
+{
+    bb_host_free(cs_pics[i].dst);
+    bb_host_free(cs_pics[i].embedded);
+    bb_host_free(cs_pics[i].reading);
+    memset(&cs_pics[i], 0, sizeof cs_pics[i]);
+}
+
+/* A picture DrawPicture starts into the port: heeded when the port is
+ * matched (DrawMatchedPicture's own picture is already there). */
+bool cs_qd_picture_begin(gaddr port)
+{
+    if (cs_npics && cs_pics[cs_npics - 1].port == port && cs_pics[cs_npics - 1].own &&
+        !cs_pics[cs_npics - 1].matched) {
+        cs_pics[cs_npics - 1].matched = true; /* DrawMatchedPicture's, now begun */
+        mc_changed();
+        return false;
+    }
+    if (cs_npics >= CS_PICTURES)
+        return false;
+    bool matched = false;
+    for (int i = 0; i < cs_nsessions && !matched; i++)
+        matched = match_ok(cs_sessions[i]) && rd32(cs_sessions[i] + MR_PORT) == port;
+    for (int i = 0; i < cs_npics && !matched; i++)
+        matched = cs_pics[i].port == port && cs_pics[i].matched && !cs_pics[i].disabled;
+    if (!matched)
+        return false;
+    memset(&cs_pics[cs_npics], 0, sizeof cs_pics[0]);
+    cs_pics[cs_npics].port = port;
+    cs_pics[cs_npics].matched = true;
+    cs_npics++;
+    sessions_count();
+    return true;
+}
+
+void cs_qd_picture_end(gaddr port)
+{
+    if (cs_npics && cs_pics[cs_npics - 1].port == port) {
+        pic_free(--cs_npics);
+        sessions_count();
     }
 }
 
-void tb_NCMDrawMatchedPicture(gaddr myPicture, gaddr dst, gaddr myRect)
+static int list_profiles(char ***out);
+static void free_list(char **paths, int n);
+static bool identifier_matches(gaddr ident, cs_blob b);
+
+/* The profile in the folder an identifier names (its bytes, the host's). */
+static uint8_t *identified_profile(gaddr ident, uint32_t *n)
 {
-    (void)dst;
-    if (myPicture && myRect)
-        tb_DrawPicture(myPicture, myRect);
+    char **paths;
+    int count = list_profiles(&paths);
+    uint8_t *found = NULL;
+    for (int i = 0; i < count && !found; i++) {
+        uint32_t size = 0;
+        uint8_t *data = read_host_file(paths[i], &size);
+        if (data && identifier_matches(ident, (cs_blob){ data, size })) {
+            found = data;
+            *n = size;
+        } else
+            bb_host_free(data);
+    }
+    free_list(paths, count);
+    return found;
 }
 
-/* Whether DrawPicture honors the pictures' matching comments: there is no
- * matching to turn on or off. */
-void tb_CMEnableMatchingComment(int8_t enableIt) { (void)enableIt; }
+void cs_qd_comment(gaddr port, int kind, gaddr data, int size)
+{
+    if (kind < cmBeginProfile || kind > cmComment)
+        return;
+    int i = cs_npics - 1;
+    while (i >= 0 && cs_pics[i].port != port)
+        i--;
+    if (i < 0 || !cs_pics[i].matched)
+        return;
+    gaddr p = data && rd32(data) && size > 0 ? rd32(data) : 0;
+    switch (kind) {
+    case cmEnableMatching:
+    case cmDisableMatching:
+        cs_pics[i].disabled = kind == cmDisableMatching;
+        break;
+    case cmEndProfile:
+        bb_host_free(cs_pics[i].embedded);
+        cs_pics[i].embedded = NULL;
+        cs_pics[i].embedded_n = 0;
+        break;
+    case cmBeginProfile: { /* ColorSync 1.0's profile (or an ICC one) */
+        uint8_t *b = p ? bb_host_malloc((size_t)size) : NULL;
+        uint32_t n = (uint32_t)size;
+        if (b) {
+            gget(b, p, n);
+            if (cs_is_cs1(b, n)) {
+                uint8_t *icc = cs_icc_of_cs1(b, n, &n);
+                bb_host_free(b);
+                b = icc;
+            }
+        }
+        if (b && cs_blob_valid((cs_blob){ b, n })) {
+            bb_host_free(cs_pics[i].embedded);
+            cs_pics[i].embedded = b;
+            cs_pics[i].embedded_n = n;
+        } else
+            bb_host_free(b);
+        break;
+    }
+    case cmComment: {
+        if (!p || size < 4)
+            return;
+        uint32_t sel = rd32(p), n = (uint32_t)size - 4;
+        if (sel == cmBeginProfileSel || sel == cmContinueProfileSel) {
+            if (sel == cmBeginProfileSel) {
+                bb_host_free(cs_pics[i].reading);
+                cs_pics[i].reading = NULL;
+                cs_pics[i].reading_n = 0;
+            } else if (!cs_pics[i].reading)
+                return;
+            uint8_t *r = bb_host_realloc(cs_pics[i].reading, cs_pics[i].reading_n + n + 1);
+            if (!r)
+                return;
+            gget(r + cs_pics[i].reading_n, p + 4, n);
+            cs_pics[i].reading = r;
+            cs_pics[i].reading_n += n;
+            return; /* nothing drawn differently yet */
+        }
+        if (sel == cmEndProfileSel && cs_pics[i].reading) {
+            if (cs_blob_valid((cs_blob){ cs_pics[i].reading, cs_pics[i].reading_n })) {
+                bb_host_free(cs_pics[i].embedded);
+                cs_pics[i].embedded = cs_pics[i].reading;
+                cs_pics[i].embedded_n = cs_pics[i].reading_n;
+            } else
+                bb_host_free(cs_pics[i].reading);
+            cs_pics[i].reading = NULL;
+            cs_pics[i].reading_n = 0;
+        } else if (sel == cmProfileIdentifierSel && n >= 144) {
+            uint32_t found_n = 0;
+            uint8_t *found = identified_profile(p + 4, &found_n);
+            if (found) {
+                bb_host_free(cs_pics[i].embedded);
+                cs_pics[i].embedded = found;
+                cs_pics[i].embedded_n = found_n;
+            }
+        } else
+            return;
+        break;
+    }
+    }
+    mc_changed();
+}
+
+/* A picture drawn matched to the destination profile (the system's for
+ * none), its own comments saying the source. */
+void tb_NCMDrawMatchedPicture(gaddr myPicture, gaddr dst, gaddr myRect)
+{
+    gaddr port = qd_port();
+    if (!myPicture || !myRect || !port)
+        return;
+    if ((dst && !profile_data(dst)) || cs_npics >= CS_PICTURES) {
+        tb_DrawPicture(myPicture, myRect);
+        return;
+    }
+    int i = cs_npics++;
+    memset(&cs_pics[i], 0, sizeof cs_pics[i]);
+    cs_pics[i].port = port;
+    cs_pics[i].own = true;
+    if (dst)
+        cs_pics[i].dst = host_bytes(profile_data(dst), &cs_pics[i].dst_n);
+    sessions_count();
+    tb_DrawPicture(myPicture, myRect);
+    /* DrawPicture's own pictures pair up, leaving this one last */
+    while (cs_npics > i)
+        pic_free(--cs_npics);
+    sessions_count();
+}
+
+/* A new launch: no sessions (their records went with the old heap). */
+static void matching_reset(void)
+{
+    cs_nsessions = 0;
+    while (cs_npics)
+        pic_free(--cs_npics);
+    sessions_count();
+}
+
+/* In the picture being recorded, a comment turning matching on or off. */
+void tb_CMEnableMatchingComment(int8_t enableIt)
+{
+    tb_PicComment(enableIt ? cmEnableMatching : cmDisableMatching, 0, 0);
+}
 
 /* The profile in a picture being recorded: cmComment ($E0) comments, the
  * first cmBeginProfileSel, the rest cmContinueProfileSel, then
@@ -2954,12 +3404,31 @@ int32_t tb_CMLaunchControlPanel(uint32_t flags)
     return unimpErr;
 }
 
-/* Profiles are kept as ColorSync 2 made them. */
+/* A ColorSync 1.0 profile in a new handle: a display's or scanner's
+ * matrix and tone curves, or a gray curve (1.0 had no tables: other
+ * profiles can't be made one). */
 int32_t tb_CMConvertProfile2to1(gaddr profv2, gaddr profv1)
 {
-    (void)profv2;
     put32_opt(profv1, 0);
-    return cmMethodError;
+    gaddr data = profile_data(profv2);
+    if (!data || !profv1)
+        return paramErr;
+    description d;
+    if (!profile_description(profv2, &d))
+        memset(&d, 0, sizeof d);
+    int8_t state = tb_HGetState(data);
+    tb_HLock(data);
+    uint32_t n = 0;
+    uint8_t *v1 = cs_make_cs1(handle_blob(data), d.mac, d.script, &n);
+    tb_HSetState(data, state);
+    if (!v1)
+        return cmMethodError;
+    gaddr h = new_handle_with(v1, n);
+    bb_host_free(v1);
+    if (!h)
+        return memFullErr;
+    wr32(profv1, h);
+    return noErr;
 }
 
 /* ---- Flattening ---- */
@@ -3361,13 +3830,33 @@ static int32_t open_handle_profile(gaddr h, gaddr *prof, bool *opened)
     *opened = false;
     if (!h)
         return profile_or_system(0, prof, opened);
+    /* a 1.0 profile, matched as the ICC profile it amounts to */
+    gaddr icc = 0;
+    cs_blob b = handle_blob(h);
+    if (b.p && cs_is_cs1(b.p, b.n)) {
+        uint32_t n = 0;
+        uint8_t *data = cs_icc_of_cs1(b.p, b.n, &n);
+        if (!data)
+            return cmProfileError;
+        icc = new_handle_with(data, n);
+        bb_host_free(data);
+        if (!icc)
+            return memFullErr;
+        h = icc;
+    }
     gaddr loc = new_ptr(LOC_CURRENT);
-    if (!loc)
-        return memFullErr;
-    wr16(loc, cmHandleBasedProfile);
-    wr32(loc + 2, h);
-    int32_t err = open_location(loc, prof);
-    tb_DisposePtr(loc);
+    int32_t err = memFullErr;
+    if (loc) {
+        wr16(loc, cmHandleBasedProfile);
+        wr32(loc + 2, h);
+        err = open_location(loc, prof);
+        tb_DisposePtr(loc);
+    }
+    if (icc) {
+        if (!err)
+            wr16(*prof + PR_LOC, cmNoProfileBase); /* nowhere to update */
+        tb_DisposeHandle(icc);
+    }
     *opened = err == noErr;
     return err;
 }
@@ -3388,12 +3877,41 @@ int32_t tb_CWNewColorWorld(gaddr cw, gaddr src, gaddr dst)
     return err;
 }
 
-int32_t tb_CMBeginMatching(gaddr src, gaddr dst, gaddr myRef) { return tb_NCMBeginMatching(0, 0, myRef); }
+int32_t tb_CMBeginMatching(gaddr src, gaddr dst, gaddr myRef)
+{
+    gaddr s = 0, d = 0;
+    bool so = false, dop = false;
+    int32_t err = open_handle_profile(src, &s, &so);
+    if (!err)
+        err = open_handle_profile(dst, &d, &dop);
+    if (!err)
+        err = tb_NCMBeginMatching(s, d, myRef);
+    if (so)
+        tb_CMCloseProfile(s);
+    if (dop)
+        tb_CMCloseProfile(d);
+    return err;
+}
 
-void tb_CMDrawMatchedPicture(gaddr myPicture, gaddr dst, gaddr myRect) { tb_NCMDrawMatchedPicture(myPicture, 0, myRect); }
+void tb_CMDrawMatchedPicture(gaddr myPicture, gaddr dst, gaddr myRect)
+{
+    gaddr d = 0;
+    bool opened = false;
+    if (open_handle_profile(dst, &d, &opened) == noErr)
+        tb_NCMDrawMatchedPicture(myPicture, opened && dst ? d : 0, myRect);
+    else
+        tb_NCMDrawMatchedPicture(myPicture, 0, myRect);
+    if (opened)
+        tb_CMCloseProfile(d);
+}
 
 int32_t tb_CMUseProfileComment(gaddr profile)
 {
+    cs_blob b = handle_blob(profile);
+    if (b.p && cs_is_cs1(b.p, b.n) && b.n <= 32767) { /* 1.0's own comment, the profile whole */
+        tb_PicComment(cmBeginProfile, (int16_t)b.n, profile);
+        return noErr;
+    }
     gaddr p;
     bool opened;
     int32_t err = open_handle_profile(profile, &p, &opened);

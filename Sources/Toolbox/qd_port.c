@@ -674,6 +674,10 @@ void qd_port_bits(gaddr port, uint32_t *fg, uint32_t *bk)
     }
     if (fg_override)
         memcpy(f, fg_override_rgb, sizeof f);
+    if (qd_cs_match && cs_qd_matching(port)) { /* ColorSync's matching session */
+        cs_qd_match(port, f);
+        cs_qd_match(port, b);
+    }
     pixdst d = qd_port_pixels(port);
     if (d.depth == 1) {
         *fg = (uint32_t)rgb_dark(f[0], f[1], f[2]);

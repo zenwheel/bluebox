@@ -68,6 +68,10 @@ static bool fill_region_arith(gaddr port, const hrgn *r, const pixdst *d, const 
         fg[k] = rd16(port + CGrafPort_rgbFgColor_off + (uint32_t)k * 2);
         bk[k] = rd16(port + CGrafPort_rgbBkColor_off + (uint32_t)k * 2);
     }
+    if (qd_cs_match && cs_qd_matching(port)) {
+        cs_qd_match(port, fg);
+        cs_qd_match(port, bk);
+    }
     qd_port_op_color(port, op);
     bool fg_is_bk = qd_rgb_px(d->depth, d->ctab, fg) == qd_rgb_px(d->depth, d->ctab, bk);
     for (int i = 0; i < r->nbands; i++) {
@@ -178,8 +182,11 @@ static bool fill_region_pixpat(gaddr port, const hrgn *shape, gaddr pp, int mode
     if (!qd_pixpat_image(pp, &w, &h, &rgb))
         return false;
     uint32_t *px = bb_malloc(sizeof *px * (size_t)w * (size_t)h, BB_BYTES);
+    bool matched = qd_cs_match && cs_qd_matching(port);
     for (int i = 0; i < w * h; i++) {
         uint16_t c[3] = { rgb[i][0], rgb[i][1], rgb[i][2] };
+        if (matched)
+            cs_qd_match(port, c);
         if (mode & 4)
             for (int k = 0; k < 3; k++)
                 c[k] = (uint16_t)~c[k];
@@ -1062,14 +1069,17 @@ static gaddr port_bits_addr(gaddr port)
 
 /* One source pixel onto a destination pixel.  A 1-bit source is drawn in
  * the port's colours; a deep one is converted through RGB. */
-static uint32_t transfer(const pixdst *s, const pixdst *d, uint32_t sv, uint32_t dv, int m, uint32_t fg, uint32_t bk)
+static uint32_t transfer(const pixdst *s, const pixdst *d, uint32_t sv, uint32_t dv, int m, uint32_t fg, uint32_t bk,
+                         gaddr matched)
 {
     uint32_t inv = px_mask(d->depth);
     if (s->depth == 1)
         return apply_mode(m, (int)sv, dv, fg, bk, inv);
-    bool same = s->depth == d->depth && s->ctab == d->ctab;
+    bool same = s->depth == d->depth && s->ctab == d->ctab && !matched;
     uint16_t rgb[3];
     qd_px_rgb(s->depth, s->ctab, sv, rgb);
+    if (matched) /* ColorSync's matching: the port drawn into */
+        cs_qd_match(matched, rgb);
     if (m & 4) {
         rgb[0] = (uint16_t)~rgb[0];
         rgb[1] = (uint16_t)~rgb[1];
@@ -1198,6 +1208,9 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
         hrgn_free(&tmp);
         return;
     }
+    /* Drawn into a port ColorSync is matching: the source's colours
+     * matched (the port's own, for 1-bit sources, already are). */
+    gaddr matched = qd_cs_match && port && port_bits_addr(port) == dst_bm && cs_qd_matching(port) ? port : 0;
     int m = mode & 7;
     int arith_mode = mode & 0x3F; /* less ditherCopy (64), which copies */
     uint16_t op_color[3], bk_rgb[3] = { 0xFFFF, 0xFFFF, 0xFFFF };
@@ -1206,6 +1219,8 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
         if (port && qd_port_is_color(port))
             for (int i = 0; i < 3; i++)
                 bk_rgb[i] = rd16(port + CGrafPort_rgbBkColor_off + (uint32_t)i * 2);
+        if (matched)
+            cs_qd_match(matched, bk_rgb);
     } else {
         arith_mode = 0;
         if (mode >= 32)
@@ -1221,9 +1236,11 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
         /* Tables with the same seed are the same colours: indices copy as
          * they are (how programs put palette slots' indices on the screen). */
         bool same_seed = s.ctab && d.ctab && rd32(s.ctab) && rd32(d.ctab) && rd32(rd32(s.ctab)) == rd32(rd32(d.ctab));
-        bool same_table = s.depth == d.depth && (s.ctab == d.ctab || same_seed) && !(m & 4);
+        bool same_table = s.depth == d.depth && (s.ctab == d.ctab || same_seed) && !(m & 4) && !matched;
         uint16_t colours[256][3];
         qd_px_rgb_all(s.depth, s.ctab, colours);
+        for (int v = 0; matched && v < nv; v++)
+            cs_qd_match(matched, colours[v]);
         /* The last few conversions kept, by both sides' colours and the
          * destination's table: a program copying from several tables in
          * turn (Sail Away's sprites) otherwise matched every colour of the
@@ -1295,6 +1312,8 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
                 qd_px_rgb(1, s.ctab, v, s_rgb[v]);
         else
             qd_px_rgb_all(s.depth, s.ctab, s_rgb);
+        for (int v = 0; matched && v < 1 << s.depth; v++)
+            cs_qd_match(matched, s_rgb[v]);
     }
     if (arith_mode && arith_mode != transparent && d.depth <= 8) {
         d_rgb = bb_malloc(sizeof *d_rgb << d.depth, BB_BYTES);
@@ -1361,8 +1380,11 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
                         uint16_t sc[3], dc[3];
                         if (s_rgb)
                             memcpy(sc, s_rgb[sv & ((1u << s.depth) - 1)], sizeof sc);
-                        else
+                        else {
                             qd_px_rgb(s.depth, s.ctab, sv, sc);
+                            if (matched)
+                                cs_qd_match(matched, sc);
+                        }
                         if (arith_mode == transparent) {
                             if (memcmp(sc, bk_rgb, sizeof sc))
                                 put_px(&d, col, row, qd_rgb_px(d.depth, d.ctab, sc));
@@ -1389,7 +1411,7 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
                         }
                         put_px(&d, col, row, v);
                     } else {
-                        put_px(&d, col, row, transfer(&s, &d, sv, get_px(&d, col, row), m, fg, bk));
+                        put_px(&d, col, row, transfer(&s, &d, sv, get_px(&d, col, row), m, fg, bk, matched));
                     }
                 }
             }

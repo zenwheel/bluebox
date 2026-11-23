@@ -7,8 +7,9 @@
  * A world is a chain of stages, each a profile used one way: a device's
  * colors to the profile connection space (XYZ or L*a*b* for the D50 white)
  * or back.  A stage is a profile's matrix and tone curves (RGB displays
- * and scanners), its gray tone curve, or its lookup table (lut8 and lut16:
- * printers, CMYK, abstract profiles and device links).  Colors go through
+ * and scanners), its gray tone curve, or its lookup table (lut8 and lut16,
+ * or ICC 4's lutAtoB and lutBtoA: printers, CMYK, abstract profiles and
+ * device links).  Colors go through
  * as doubles, in their space's units: 0..1 for device channels, L*a*b* as
  * they are, XYZ with Y 1 for the white.  Relative colorimetric matching:
  * the white of each end is the PCS's white.
@@ -381,6 +382,197 @@ static void lut_eval(const lut *l, const double *in, double *out)
     lut_decode(l->out_space, l->is16, y, out, o);
 }
 
+/* ---- Multi-process element tables (ICC 4: lutAtoB 'mAB ', lutBtoA 'mBA ') ----
+ *
+ * ICC.1:2004-10, 10.10 and 10.11.  After the signature, reserved word and
+ * the channels in and out (a byte each, two reserved), five offsets from
+ * the tag's start, each 0 for an element left out: the B curves, the
+ * matrix, the M curves, the CLUT and the A curves.  A to B goes A curves,
+ * CLUT, M curves, matrix, B curves (device to PCS); B to A the reverse
+ * order.  The B, M and matrix side is the PCS's (or, in a device link,
+ * the output device's; the matrix only for three channels); the A curves
+ * are the input device's.  Curves are 'curv' or 'para', each padded to a
+ * four-byte boundary; the matrix is twelve s15Fixed16s, a 3x3 then the
+ * offsets; the CLUT sixteen bytes of grid points a dimension (those of
+ * the inputs used), its precision (1 or 2 bytes), three reserved, then
+ * its points, the first input varying slowest.  The PCS ends are encoded
+ * as lut8 encodes them (L* over 100, a* and b* +128 over 255; XYZ over
+ * 1+32767/32768). */
+
+typedef struct {
+    int in, out;
+    bool has_a, has_b, has_m, has_mat, has_clut;
+    curve a[CS_MAX_CHANNELS], b[CS_MAX_CHANNELS], m[CS_MAX_CHANNELS];
+    double mat[12];
+    uint8_t grid[16];
+    int prec;
+    const uint8_t *clut;
+    bool b2a;
+    uint32_t in_space, out_space;
+} mab;
+
+/* The curves at an offset: n of them, each padded to four bytes. */
+static bool mab_curves(cs_blob t, uint32_t off, int n, curve *c)
+{
+    for (int i = 0; i < n; i++) {
+        if (off >= t.n || t.n - off < 12)
+            return false;
+        cs_blob one = { t.p + off, t.n - off };
+        if (!curve_parse(one, &c[i]))
+            return false;
+        uint32_t size;
+        if (cs_be32(one.p) == CS_SIG('c', 'u', 'r', 'v'))
+            size = 12 + 2 * cs_be32(one.p + 8);
+        else {
+            static const uint32_t nparams[5] = { 1, 3, 4, 5, 7 };
+            size = 12 + 4 * nparams[cs_be16(one.p + 8)];
+        }
+        off += (size + 3) & ~3u;
+    }
+    return true;
+}
+
+static bool mab_parse(cs_blob t, uint32_t in_space, uint32_t out_space, mab *m)
+{
+    memset(m, 0, sizeof *m);
+    uint32_t sig = cs_be32(t.p);
+    if ((sig != CS_SIG('m', 'A', 'B', ' ') && sig != CS_SIG('m', 'B', 'A', ' ')) || t.n < 32)
+        return false;
+    m->b2a = sig == CS_SIG('m', 'B', 'A', ' ');
+    m->in = t.p[8], m->out = t.p[9];
+    if (m->in < 1 || m->in > CS_MAX_CHANNELS || m->out < 1 || m->out > CS_MAX_CHANNELS)
+        return false;
+    uint32_t ob = cs_be32(t.p + 12), om = cs_be32(t.p + 16), oM = cs_be32(t.p + 20), oc = cs_be32(t.p + 24),
+             oa = cs_be32(t.p + 28);
+    int pcs_n = m->b2a ? m->in : m->out, dev_n = m->b2a ? m->out : m->in;
+    if (ob) {
+        if (!mab_curves(t, ob, pcs_n, m->b))
+            return false;
+        m->has_b = true;
+    }
+    if (om) {
+        if (pcs_n != 3 || om > t.n || t.n - om < 48)
+            return false;
+        for (int i = 0; i < 12; i++)
+            m->mat[i] = s15f16(t.p + om + 4 * i);
+        m->has_mat = true;
+    }
+    if (oM) {
+        if (!mab_curves(t, oM, pcs_n, m->m))
+            return false;
+        m->has_m = true;
+    }
+    if (oa) {
+        if (!mab_curves(t, oa, dev_n, m->a))
+            return false;
+        m->has_a = true;
+    }
+    if (oc) {
+        if (m->in > 8 || oc > t.n || t.n - oc < 20)
+            return false;
+        memcpy(m->grid, t.p + oc, 16);
+        m->prec = t.p[oc + 16];
+        if (m->prec != 1 && m->prec != 2)
+            return false;
+        uint64_t points = 1;
+        for (int i = 0; i < m->in; i++) {
+            if (m->grid[i] < 1)
+                return false;
+            points *= m->grid[i];
+        }
+        if (points * (uint64_t)m->out * (uint64_t)m->prec > t.n - oc - 20)
+            return false;
+        m->clut = t.p + oc + 20;
+        m->has_clut = true;
+    } else if (m->in != m->out)
+        return false; /* without a CLUT the channels go through as they are */
+    m->in_space = in_space, m->out_space = out_space;
+    return true;
+}
+
+/* The CLUT at x (in its 0..1), interpolated between the 2^n points around. */
+static void mab_clut(const mab *m, const double *x, double *y)
+{
+    int n = m->in, o = m->out, base[8];
+    double fr[8];
+    uint32_t stride[8];
+    for (int k = 0; k < n; k++) {
+        int g = m->grid[k];
+        double p = clamp01(x[k]) * (g - 1);
+        int i = (int)p;
+        if (i > g - 2)
+            i = g >= 2 ? g - 2 : 0;
+        base[k] = i;
+        fr[k] = g >= 2 ? p - i : 0;
+    }
+    stride[n - 1] = (uint32_t)o;
+    for (int k = n - 2; k >= 0; k--)
+        stride[k] = stride[k + 1] * m->grid[k + 1];
+    for (int c = 0; c < o; c++)
+        y[c] = 0;
+    for (uint32_t corner = 0; corner < (1u << n); corner++) {
+        double w = 1;
+        uint32_t idx = 0;
+        for (int k = 0; k < n && w != 0; k++) {
+            int bit = (int)(corner >> (n - 1 - k)) & 1;
+            w *= bit ? fr[k] : 1 - fr[k];
+            idx += (uint32_t)(base[k] + bit) * stride[k];
+        }
+        if (w == 0)
+            continue;
+        for (int c = 0; c < o; c++) {
+            uint32_t at = idx + (uint32_t)c;
+            y[c] += w * (m->prec == 2 ? cs_be16(m->clut + 2 * at) / 65535.0 : m->clut[at] / 255.0);
+        }
+    }
+}
+
+/* The PCS side's B curves, matrix and M curves, toward the CLUT (B to A)
+ * or from it (A to B). */
+static void mab_pcs_side(const mab *m, double *v)
+{
+    int n = m->b2a ? m->in : m->out;
+    if (m->b2a && m->has_b)
+        for (int c = 0; c < n; c++)
+            v[c] = curve_eval(&m->b[c], v[c]);
+    if (!m->b2a && m->has_m)
+        for (int c = 0; c < n; c++)
+            v[c] = curve_eval(&m->m[c], v[c]);
+    if (m->has_mat) {
+        double r[3];
+        for (int i = 0; i < 3; i++)
+            r[i] = clamp01(m->mat[3 * i] * v[0] + m->mat[3 * i + 1] * v[1] + m->mat[3 * i + 2] * v[2] + m->mat[9 + i]);
+        memcpy(v, r, sizeof r);
+    }
+    if (m->b2a && m->has_m)
+        for (int c = 0; c < n; c++)
+            v[c] = curve_eval(&m->m[c], v[c]);
+    if (!m->b2a && m->has_b)
+        for (int c = 0; c < n; c++)
+            v[c] = curve_eval(&m->b[c], v[c]);
+}
+
+static void mab_eval(const mab *m, const double *in, double *out)
+{
+    double x[CS_MAX_CHANNELS], y[CS_MAX_CHANNELS];
+    lut_encode(m->in_space, false, in, x, m->in);
+    if (m->b2a)
+        mab_pcs_side(m, x);
+    else if (m->has_a)
+        for (int c = 0; c < m->in; c++)
+            x[c] = curve_eval(&m->a[c], x[c]);
+    if (m->has_clut)
+        mab_clut(m, x, y);
+    else
+        memcpy(y, x, (size_t)m->out * sizeof *y);
+    if (!m->b2a)
+        mab_pcs_side(m, y);
+    else if (m->has_a)
+        for (int c = 0; c < m->out; c++)
+            y[c] = curve_eval(&m->a[c], y[c]);
+    lut_decode(m->out_space, false, y, out, m->out);
+}
+
 /* ---- Color space conversions ---- */
 
 static double lab_f(double t)
@@ -635,7 +827,7 @@ void cs_naive_convert(uint32_t from, const double *in, uint32_t to, double *out)
 
 /* ---- Transforms ---- */
 
-enum { ST_MATRIX, ST_GRAY, ST_LUT, ST_PCS };
+enum { ST_MATRIX, ST_GRAY, ST_LUT, ST_MAB, ST_PCS };
 
 typedef struct {
     int kind;
@@ -645,8 +837,11 @@ typedef struct {
     double m[9], mi[9];
     curve trc[3];
     lut table;
+    mab mtable;      /* ST_MAB's */
     bool gamut;      /* the last stage: its 'gamt' table, when it has one */
+    bool gamut_mab;  /* (an ICC 4 one) */
     lut gamt;
+    mab mgamt;
 } stage;
 
 struct cs_xform {
@@ -720,21 +915,35 @@ static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
     s->pcs = pcs;
     if (cls == CS_SIG('l', 'i', 'n', 'k')) { /* device link: its own A2B0 only */
         cs_blob t;
-        if (!to_pcs || !cs_blob_tag(b, CS_SIG('A', '2', 'B', '0'), &t) || !lut_parse(t, space, pcs, &s->table))
+        if (!to_pcs || !cs_blob_tag(b, CS_SIG('A', '2', 'B', '0'), &t))
             return false;
-        s->kind = ST_LUT;
+        if (lut_parse(t, space, pcs, &s->table))
+            s->kind = ST_LUT;
+        else if (mab_parse(t, space, pcs, &s->mtable))
+            s->kind = ST_MAB;
+        else
+            return false;
         return true;
     }
     cs_blob t;
     if (table_for(b, to_pcs, intent, &t)) {
-        if (lut_parse(t, to_pcs ? space : pcs, to_pcs ? pcs : space, &s->table)) {
-            s->kind = ST_LUT;
-            if (!to_pcs && cs_blob_tag(b, CS_SIG('g', 'a', 'm', 't'), &t))
-                s->gamut = lut_parse(t, pcs, CS_SIG('G', 'R', 'A', 'Y'), &s->gamt) && s->gamt.out == 1;
+        uint32_t tin = to_pcs ? space : pcs, tout = to_pcs ? pcs : space;
+        bool ok = false;
+        if (lut_parse(t, tin, tout, &s->table))
+            s->kind = ST_LUT, ok = true;
+        else if (mab_parse(t, tin, tout, &s->mtable))
+            s->kind = ST_MAB, ok = true;
+        if (ok) {
+            if (!to_pcs && cs_blob_tag(b, CS_SIG('g', 'a', 'm', 't'), &t)) {
+                if (lut_parse(t, pcs, CS_SIG('G', 'R', 'A', 'Y'), &s->gamt))
+                    s->gamut = s->gamt.out == 1;
+                else if (mab_parse(t, pcs, CS_SIG('G', 'R', 'A', 'Y'), &s->mgamt))
+                    s->gamut = s->gamut_mab = s->mgamt.out == 1;
+            }
             return true;
         }
-        /* a table of a kind not read here ('mAB ', 'mBA '): the matrix or
-         * the gray curve if it has them, as ColorSync took them */
+        /* a table of a kind not read here: the matrix or the gray curve
+         * if it has them, as ColorSync took them */
     }
     if (space == SIG_RGB && matrix_parse(b, s)) {
         s->kind = ST_MATRIX;
@@ -884,13 +1093,20 @@ bool cs_xform_run(const cs_xform *x, const double *in, double *out)
             }
             break;
         case ST_LUT:
+        case ST_MAB:
             if (s->gamut) {
                 double g;
-                lut_eval(&s->gamt, v, &g);
+                if (s->gamut_mab)
+                    mab_eval(&s->mgamt, v, &g);
+                else
+                    lut_eval(&s->gamt, v, &g);
                 if (g > 0.5)
                     outside = true;
             }
-            lut_eval(&s->table, v, w);
+            if (s->kind == ST_MAB)
+                mab_eval(&s->mtable, v, w);
+            else
+                lut_eval(&s->table, v, w);
             break;
         default: /* a connection space's own profile */
             memcpy(w, v, 3 * sizeof *w);
@@ -960,7 +1176,7 @@ typedef struct {
 } tag_entry;
 
 typedef struct {
-    buf b[8];
+    buf b[10];
 } tag_data;
 
 static void text_desc(buf *b, const char *s)
@@ -1019,7 +1235,7 @@ static uint8_t *assemble(uint32_t cls, uint32_t space, uint32_t pcs, const tag_e
     put32(&out, (uint32_t)ntags);
     uint32_t table = out.n;
     put(&out, NULL, 12 * (uint32_t)ntags);
-    uint32_t offs[8];
+    uint32_t offs[10];
     for (int i = 0; i < ndata; i++) {
         while (out.n & 3)
             put(&out, NULL, 1);
@@ -1142,6 +1358,197 @@ uint8_t *cs_make_link(const cs_xform *x, uint32_t in_space, uint32_t out_space, 
         { CS_SIG('A', '2', 'B', '0'), 2 },
     };
     return assemble(CS_SIG('l', 'i', 'n', 'k'), in_space, out_space, tags, 3, &d, 3, size);
+}
+
+/* ---- ColorSync 1.0's profiles ----
+ *
+ * A CMProfile (CMICCProfile.h): the CMHeader (its size, CMM, version
+ * $0100, data space, device class, manufacturer, model, attributes, the
+ * name's and custom data's offsets, flags, the matching option, the white
+ * and black as CMXYZColors, 1.15 fixed point), the chromaticities of
+ * red, green, blue, cyan, magenta and yellow, then the responses: nine
+ * counts (gray, red, green, blue, cyan, magenta, yellow, under-colour
+ * removal, black generation) and each curve's values, device to linear
+ * over 0..65535; then the name (a CMIString) and the custom data.  As
+ * Apple's 1.0 display profiles have it, the white is the display's own
+ * and the primaries are those under it, summing to it, where an ICC
+ * profile's are adapted to D50. */
+
+/* Bradford's cone response, and colours adapted from one white to another
+ * through it. */
+static const double bradford[9] = { 0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296 };
+
+static void mat_mul(const double *a, const double *b, double *r)
+{
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            r[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
+}
+
+static void adapt_matrix(const double *from, const double *to, double *m)
+{
+    double bi[9], cf[3], ct[3], d[9] = { 0 }, t[9];
+    invert3(bradford, bi);
+    for (int i = 0; i < 3; i++) {
+        cf[i] = bradford[3 * i] * from[0] + bradford[3 * i + 1] * from[1] + bradford[3 * i + 2] * from[2];
+        ct[i] = bradford[3 * i] * to[0] + bradford[3 * i + 1] * to[1] + bradford[3 * i + 2] * to[2];
+        d[4 * i] = cf[i] != 0 ? ct[i] / cf[i] : 1;
+    }
+    mat_mul(d, bradford, t);
+    mat_mul(bi, t, m);
+}
+
+static uint16_t cs1_xyz(double v) { return (uint16_t)(v <= 0 ? 0 : v >= 65535.0 / 32768 ? 65535 : lround(v * 32768)); }
+
+uint8_t *cs_make_cs1(cs_blob b, const uint8_t *name, int16_t script, uint32_t *size)
+{
+    if (!cs_blob_valid(b))
+        return NULL;
+    uint32_t cls = cs_be32(b.p + 12), space = cs_be32(b.p + 16);
+    stage s;
+    if (!stage_make(b, true, 0, &s))
+        return NULL;
+    if (s.kind != ST_MATRIX && s.kind != ST_GRAY) { /* 1.0's had no tables */
+        stage_free(&s);
+        return NULL;
+    }
+    double white[3] = { cs_d50[0], cs_d50[1], cs_d50[2] }, black[3] = { 0, 0, 0 };
+    read_xyz(b, CS_SIG('w', 't', 'p', 't'), white);
+    read_xyz(b, CS_SIG('b', 'k', 'p', 't'), black);
+    enum { N = 256 };
+    buf out = { 0 };
+    put32(&out, 0); /* size, below */
+    uint32_t cmm = cs_be32(b.p + 4);
+    put32(&out, cmm ? cmm : CS_SIG('a', 'p', 'p', 'l'));
+    put32(&out, 0x0100);
+    put32(&out, space);
+    put32(&out, cls == CS_SIG('s', 'c', 'n', 'r') || cls == CS_SIG('p', 'r', 't', 'r') ? cls : CS_SIG('m', 'n', 't', 'r'));
+    put32(&out, cs_be32(b.p + 48));
+    put32(&out, cs_be32(b.p + 52));
+    put32(&out, cs_be32(b.p + 56));
+    put32(&out, cs_be32(b.p + 60));
+    put32(&out, 0); /* the name's offset, below */
+    put32(&out, 0); /* the custom data's */
+    put32(&out, 0); /* flags */
+    uint32_t intent = cs_be32(b.p + 64);
+    put32(&out, intent == 2 ? 2 : intent == 0 ? 0 : 1); /* perceptual, colorimetric, saturation */
+    for (int i = 0; i < 3; i++)
+        put16(&out, cs1_xyz(white[i]));
+    for (int i = 0; i < 3; i++)
+        put16(&out, cs1_xyz(black[i]));
+    /* the primaries under the profile's own white */
+    double adapt[9];
+    adapt_matrix(cs_d50, white, adapt);
+    for (int c = 0; c < 6; c++) {
+        double xyz[3] = { 0, 0, 0 };
+        if (s.kind == ST_MATRIX && c < 3)
+            for (int i = 0; i < 3; i++)
+                xyz[i] = adapt[3 * i] * s.m[c] + adapt[3 * i + 1] * s.m[3 + c] + adapt[3 * i + 2] * s.m[6 + c];
+        for (int i = 0; i < 3; i++)
+            put16(&out, cs1_xyz(xyz[i]));
+    }
+    for (int r = 0; r < 9; r++)
+        put16(&out, (uint16_t)((s.kind == ST_GRAY ? r == 0 : r >= 1 && r <= 3) ? N : 0));
+    for (int c = 0; c < (s.kind == ST_GRAY ? 1 : 3); c++)
+        for (int i = 0; i < N; i++)
+            put16(&out, (uint16_t)lround(clamp01(curve_eval(&s.trc[c], (double)i / (N - 1))) * 65535));
+    stage_free(&s);
+    uint32_t name_at = out.n;
+    put16(&out, (uint16_t)script);
+    uint8_t str[64] = { 0 };
+    memcpy(str, name, name[0] > 63 ? 64 : (size_t)name[0] + 1);
+    if (str[0] > 63)
+        str[0] = 63;
+    put(&out, str, 64);
+    set32(&out, 0, out.n);
+    set32(&out, 36, name_at);
+    set32(&out, 40, out.n); /* no custom data */
+    if (out.failed) {
+        bb_host_free(out.p);
+        return NULL;
+    }
+    *size = out.n;
+    return out.p;
+}
+
+bool cs_is_cs1(const uint8_t *p, uint32_t n)
+{
+    return n >= 118 && cs_be32(p) <= n && cs_be32(p + 8) == 0x0100;
+}
+
+/* A 1.0 profile as an ICC one (to match with): its primaries adapted to
+ * D50, its responses as tone curves, its name as the description. */
+uint8_t *cs_icc_of_cs1(const uint8_t *p, uint32_t n, uint32_t *size)
+{
+    if (!cs_is_cs1(p, n))
+        return NULL;
+    uint32_t space = cs_be32(p + 12), cls = cs_be32(p + 16);
+    double white[3], black[3], prim[3][3];
+    for (int i = 0; i < 3; i++) {
+        white[i] = cs_be16(p + 52 + 2 * i) / 32768.0;
+        black[i] = cs_be16(p + 58 + 2 * i) / 32768.0;
+        for (int c = 0; c < 3; c++)
+            prim[c][i] = cs_be16(p + 64 + 6 * c + 2 * i) / 32768.0;
+    }
+    if (white[1] <= 0)
+        memcpy(white, cs_d50, sizeof white);
+    uint32_t counts[9], at = 118;
+    const uint8_t *curves[9];
+    for (int r = 0; r < 9; r++) {
+        counts[r] = cs_be16(p + 100 + 2 * r);
+        curves[r] = p + at;
+        at += 2 * counts[r];
+    }
+    if (at > n)
+        return NULL;
+    bool gray = space == SIG_GRAY;
+    if (!gray && (space != SIG_RGB || counts[1] < 2 || counts[2] < 2 || counts[3] < 2))
+        return NULL;
+    if (gray && counts[0] < 2)
+        return NULL;
+    char name[64] = "ColorSync 1.0 Profile";
+    uint32_t name_at = cs_be32(p + 36);
+    if (name_at && name_at + 3 <= n && p[name_at + 2] && name_at + 3 + p[name_at + 2] <= n) {
+        uint32_t len = p[name_at + 2] < 63 ? p[name_at + 2] : 63;
+        memcpy(name, p + name_at + 3, len);
+        name[len] = 0;
+    }
+    tag_data d = { 0 };
+    text_desc(&d.b[0], name);
+    text(&d.b[1], copyright);
+    xyz(&d.b[2], white[0], white[1], white[2]);
+    xyz(&d.b[3], black[0], black[1], black[2]);
+    double adapt[9];
+    adapt_matrix(white, cs_d50, adapt);
+    for (int c = 0; c < (gray ? 1 : 3); c++) {
+        buf *t = &d.b[4 + c];
+        int r = gray ? 0 : c + 1;
+        put32(t, CS_SIG('c', 'u', 'r', 'v'));
+        put32(t, 0);
+        put32(t, counts[r]);
+        put(t, curves[r], 2 * counts[r]);
+        if (!gray) {
+            double v[3];
+            for (int i = 0; i < 3; i++)
+                v[i] = adapt[3 * i] * prim[c][0] + adapt[3 * i + 1] * prim[c][1] + adapt[3 * i + 2] * prim[c][2];
+            xyz(&d.b[7 + c], v[0], v[1], v[2]);
+        }
+    }
+    uint32_t dev = cls == CS_SIG('s', 'c', 'n', 'r') || cls == CS_SIG('p', 'r', 't', 'r') ? cls : CS_SIG('m', 'n', 't', 'r');
+    if (gray) {
+        static const tag_entry tags[] = {
+            { CS_SIG('d', 'e', 's', 'c'), 0 }, { CS_SIG('c', 'p', 'r', 't'), 1 }, { CS_SIG('w', 't', 'p', 't'), 2 },
+            { CS_SIG('b', 'k', 'p', 't'), 3 }, { CS_SIG('k', 'T', 'R', 'C'), 4 },
+        };
+        return assemble(dev, SIG_GRAY, SIG_XYZ, tags, 5, &d, 5, size);
+    }
+    static const tag_entry tags[] = {
+        { CS_SIG('d', 'e', 's', 'c'), 0 }, { CS_SIG('c', 'p', 'r', 't'), 1 }, { CS_SIG('w', 't', 'p', 't'), 2 },
+        { CS_SIG('b', 'k', 'p', 't'), 3 }, { CS_SIG('r', 'T', 'R', 'C'), 4 }, { CS_SIG('g', 'T', 'R', 'C'), 5 },
+        { CS_SIG('b', 'T', 'R', 'C'), 6 }, { CS_SIG('r', 'X', 'Y', 'Z'), 7 }, { CS_SIG('g', 'X', 'Y', 'Z'), 8 },
+        { CS_SIG('b', 'X', 'Y', 'Z'), 9 },
+    };
+    return assemble(dev, SIG_RGB, SIG_XYZ, tags, 10, &d, 10, size);
 }
 
 /* The named colors of an 'ncl2' tag: their number and device channels,

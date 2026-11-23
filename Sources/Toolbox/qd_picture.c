@@ -650,6 +650,8 @@ static void play_comment(reader *r, int kind, int n)
     need(r, (uint32_t)n);
     for (int i = 0; i < n; i++)
         wr8(rd32(h) + (uint32_t)i, (uint8_t)r8(r));
+    if (qd_cs_match)
+        cs_qd_comment(qd_port(), kind, h, n);
     tb_PicComment((int16_t)kind, (int16_t)n, h);
     tb_DisposeHandle(h);
 }
@@ -860,6 +862,8 @@ static void play(reader *r, mapping *m, gaddr port, const hrgn *base_clip)
             int kind = r16(r);
             if (qd_survey)
                 survey_comment(qd_survey, kind);
+            if (qd_cs_match)
+                cs_qd_comment(port, kind, 0, 0);
             tb_PicComment((int16_t)kind, 0, 0);
             break;
         }
@@ -1026,7 +1030,10 @@ void tb_DrawPicture(gaddr pic, gaddr dst)
     tb_TextSize(0);
     tb_TextFace(0);
     tb_TextMode(1);
+    bool matched = qd_cs_match && cs_qd_picture_begin(port); /* its ColorSync comments heeded */
     play(&r, &m, port, &base);
+    if (matched)
+        cs_qd_picture_end(port);
     hrgn_free(&base);
     tb_SetClip(saved_clip);
     tb_DisposeRgn(saved_clip);

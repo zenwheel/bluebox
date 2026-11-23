@@ -124,6 +124,16 @@ uint8_t *cs_make_gray(uint32_t *size);
  * conversion without profiles), for CWNewLinkProfile. */
 uint8_t *cs_make_link(const cs_xform *x, uint32_t in_space, uint32_t out_space, uint32_t *size);
 
+/* A ColorSync 1.0 profile (CMProfile) of a matrix and tone curve or gray
+ * profile, named so (a Pascal string, its script); NULL for another kind.
+ * The bytes are the caller's to free (bb_host_free). */
+uint8_t *cs_make_cs1(cs_blob b, const uint8_t *name, int16_t script, uint32_t *size);
+
+/* Whether bytes are a ColorSync 1.0 profile, and one as an ICC profile
+ * (an RGB display's or a gray one; NULL for others), the caller's to free. */
+bool cs_is_cs1(const uint8_t *p, uint32_t n);
+uint8_t *cs_icc_of_cs1(const uint8_t *p, uint32_t n, uint32_t *size);
+
 /* A named color profile's 'ncl2' tag: its colors' number and device
  * channels; a color's entry (its root name, 32 bytes, then its PCS value
  * and device values, 16 bits each), from 0. */

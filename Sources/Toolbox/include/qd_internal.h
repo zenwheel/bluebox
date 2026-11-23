@@ -282,6 +282,19 @@ extern const uint8_t qd_pat_black[8], qd_pat_white[8], qd_pat_gray[8], qd_pat_lt
 /* QDErr, QDError's answer (a low-memory word lowmem_gen.h lacks). */
 #define LM_QDErr_ADDR 0x0D6Eu
 
+/* ColorSync's matching of what QuickDraw draws (colorsync.c): qd_cs_match
+ * is nonzero only while a matching session (NCMBeginMatching) or a matched
+ * picture is on, and only then need the rest be asked.  cs_qd_matching
+ * says whether colours drawn into the port change; cs_qd_match matches
+ * one in place.  DrawPicture tells ColorSync of each picture it plays and
+ * its comments (the profiles and matching switches embedded in it). */
+extern int qd_cs_match;
+bool cs_qd_matching(gaddr port);
+void cs_qd_match(gaddr port, uint16_t rgb[3]);
+bool cs_qd_picture_begin(gaddr port);
+void cs_qd_picture_end(gaddr port);
+void cs_qd_comment(gaddr port, int kind, gaddr data, int size);
+
 /* Picture Utilities' survey of a picture as it is drawn (pictutil.c):
  * while qd_survey is set, playback reports to it and shows no images. */
 typedef struct pict_survey pict_survey;

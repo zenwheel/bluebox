@@ -598,6 +598,8 @@ void tb_SetCPixel(int16_t h, int16_t v, gaddr colorp)
         v < d.bounds.bottom) {
         uint16_t c[3];
         rgb_get(colorp, c);
+        if (qd_cs_match)
+            cs_qd_match(port, c);
         put_px(&d, h - d.bounds.left, v - d.bounds.top, qd_rgb_px(d.depth, d.ctab, c));
     }
     hrgn_free(&clip);

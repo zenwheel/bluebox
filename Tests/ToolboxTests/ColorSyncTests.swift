@@ -396,6 +396,370 @@ extension BlueBox {
             #expect(svcCall("CMConvertXYZToFixedXYZ", xyz, fixed, 1) == 0 && abs(Int(rd32(fixed + 4)) - 0x10000) < 16)
         }
 
+        func qdRect(_ t: Int, _ l: Int, _ b: Int, _ r: Int) -> UInt32 {
+            let p = svcPtr(8)
+            for (i, v) in [t, l, b, r].enumerated() { wr16(p + UInt32(i * 2), UInt16(truncatingIfNeeded: v)) }
+            return p
+        }
+
+        func qdColor(_ r: Int, _ g: Int, _ b: Int) -> UInt32 {
+            let p = svcPtr(6)
+            wr16(p, UInt16(r)); wr16(p + 2, UInt16(g)); wr16(p + 4, UInt16(b))
+            return p
+        }
+
+        /// A pixel's red, 0..255, of the current port.
+        func red(_ h: Int16, _ v: Int16) -> Int {
+            let c = svcPtr(6)
+            tb_GetCPixel(h, v, c)
+            return Int(rd16(c) >> 8)
+        }
+
+        /// The things a program draws: a painted gray, a pixel, an 8-bit
+        /// and a 32-bit image copied in, text.
+        func drawScene(_ gray8: UInt32, _ gray32: UInt32) {
+            tb_RGBForeColor(qdColor(0x8080, 0x8080, 0x8080))
+            tb_PaintRect(qdRect(0, 0, 10, 10))
+            tb_SetCPixel(12, 1, qdColor(0x8080, 0x4040, 0xC0C0))
+            let bits = rd32(tb_GetGWorldPixMap(currentPort()))
+            tb_CopyBits(gray8, bits, qdRect(0, 0, 4, 4), qdRect(10, 0, 14, 4), 0, 0)
+            tb_CopyBits(gray32, bits, qdRect(0, 0, 4, 4), qdRect(10, 10, 14, 14), 0, 0)
+            tb_RGBForeColor(qdColor(0x2000, 0x6000, 0xA000))
+            tb_MoveTo(2, 28)
+            tb_DrawString(svcPStr("Matched"))
+        }
+
+        func currentPort() -> UInt32 {
+            let port = svcPtr(4), dev = svcPtr(4)
+            tb_GetGWorld(port, dev)
+            return rd32(port)
+        }
+
+        /// A world's pixels, its rows' used bytes.
+        func pixels(_ port: UInt32) -> [UInt8] {
+            let pm = rd32(tb_GetGWorldPixMap(port))
+            let base = tb_GetPixBaseAddr(tb_GetGWorldPixMap(port)), rb = UInt32(rd16(pm + 4) & 0x3FFF)
+            var out: [UInt8] = []
+            for y in 0..<32 { out += svcBytes(base + UInt32(y) * rb, 4 * 48) }
+            return out
+        }
+
+        /// A gray image of each depth to copy in.
+        func grayImages() -> (UInt32, UInt32) {
+            var made: [UInt32] = []
+            for depth in [8, 32] as [Int16] {
+                let gw = svcPtr(4)
+                #expect(tb_NewGWorld(gw, depth, qdRect(0, 0, 4, 4), 0, 0, 0) == 0)
+                let saved = currentPort()
+                tb_SetGWorld(rd32(gw), 0)
+                #expect(tb_LockPixels(tb_GetGWorldPixMap(rd32(gw))) != 0)
+                tb_RGBForeColor(qdColor(0x8080, 0x8080, 0x8080))
+                tb_PaintRect(qdRect(0, 0, 4, 4))
+                tb_SetGWorld(saved, 0)
+                made.append(rd32(tb_GetGWorldPixMap(rd32(gw))))
+            }
+            return (made[0], made[1])
+        }
+
+        /// QuickDraw drawing between NCMBeginMatching and CMEndMatching is
+        /// matched: from the system profile to itself it is byte for byte
+        /// what it is unmatched; from straight tone curves to sRGB a half
+        /// gray comes out sRGB's 188, painted, set, copied or as text.
+        @Test func quickDrawDrawingIsMatched() {
+            launchTestApp()
+            _ = initToolbox()
+            let screen = svcPtr(4), dev = svcPtr(4)
+            tb_GetGWorld(screen, dev)
+            let (gray8, gray32) = grayImages()
+            let gw = svcPtr(4)
+            #expect(tb_NewGWorld(gw, 32, qdRect(0, 0, 32, 48), 0, 0, 0) == 0)
+            let port = rd32(gw)
+            tb_SetGWorld(port, 0)
+            #expect(tb_LockPixels(tb_GetGWorldPixMap(port)) != 0)
+            tb_EraseRect(qdRect(0, 0, 32, 48))
+            drawScene(gray8, gray32)
+            let plain = pixels(port)
+            #expect(red(5, 5) == 0x80 && red(11, 11) == 0x80)
+            let indexed = red(1, 11) // the 8-bit image's gray, its table's nearest
+            func srgb(_ v: Int) -> Int {
+                let x = Double(v) / 255
+                return Int((x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1 / 2.4) - 0.055) * 255 + 0.5)
+            }
+            // The system profile both ends, given or by default: the same bytes
+            let sys = profile("CMGetSystemProfile")
+            for (src, dst) in [(sys, sys), (0, 0), (sys, 0)] as [(UInt32, UInt32)] {
+                tb_ForeColor(33)
+                tb_EraseRect(qdRect(0, 0, 32, 48))
+                let ref = svcPtr(4)
+                #expect(svcCall("NCMBeginMatching", src, dst, ref) == 0 && rd32(ref) != 0)
+                tb_EraseRect(qdRect(0, 0, 32, 48))
+                drawScene(gray8, gray32)
+                svcCall("CMEndMatching", rd32(ref))
+                #expect(pixels(port) == plain)
+            }
+            // Straight curves to sRGB's
+            let linear = variant(linear: true)
+            let ref = svcPtr(4)
+            #expect(svcCall("NCMBeginMatching", linear, 0, ref) == 0)
+            tb_EraseRect(qdRect(0, 0, 32, 48))
+            drawScene(gray8, gray32)
+            for (h, v) in [(5, 5), (11, 11)] as [(Int16, Int16)] { #expect(abs(red(h, v) - 188) <= 1) }
+            #expect(abs(red(1, 11) - srgb(indexed)) <= 1)
+            #expect(abs(red(12, 1) - 188) <= 1)
+            #expect(red(40, 2) == 0xFF) // the background: white stays white
+            #expect(pixels(port) != plain)
+            // Another port isn't matched
+            let other = svcPtr(4)
+            #expect(tb_NewGWorld(other, 32, qdRect(0, 0, 4, 4), 0, 0, 0) == 0)
+            tb_SetGWorld(rd32(other), 0)
+            #expect(tb_LockPixels(tb_GetGWorldPixMap(rd32(other))) != 0)
+            tb_RGBForeColor(qdColor(0x8080, 0x8080, 0x8080))
+            tb_PaintRect(qdRect(0, 0, 4, 4))
+            #expect(red(1, 1) == 0x80)
+            tb_SetGWorld(port, 0)
+            svcCall("CMEndMatching", rd32(ref))
+            tb_EraseRect(qdRect(0, 0, 32, 48))
+            drawScene(gray8, gray32)
+            #expect(pixels(port) == plain)
+            // ColorSync 1.0's, with the profiles in handles
+            let h = svcPtr(4)
+            let lh = tb_NewHandle(0, false, false)
+            let loc = svcPtr(72)
+            wr16(loc, 2)
+            wr32(loc + 2, lh)
+            #expect(svcCall("CMCopyProfile", h, loc, linear) == 0)
+            #expect(svcCall("CMBeginMatching", lh, 0, ref) == 0)
+            tb_RGBForeColor(qdColor(0x8080, 0x8080, 0x8080))
+            tb_PaintRect(qdRect(0, 0, 10, 10))
+            #expect(abs(red(5, 5) - 188) <= 1)
+            svcCall("CMEndMatching", rd32(ref))
+            tb_SetGWorld(rd32(screen), rd32(dev))
+        }
+
+        /// Pictures carry their profiles in cmComment comments
+        /// (NCMUseProfileComment), end them with cmEndProfile and turn
+        /// matching off and on (CMEnableMatchingComment): DrawMatchedPicture
+        /// heeds them, DrawPicture alone doesn't, and in a matching session
+        /// it does.
+        @Test func picturesCarryTheirProfiles() {
+            launchTestApp()
+            _ = initToolbox()
+            let screen = svcPtr(4), dev = svcPtr(4)
+            tb_GetGWorld(screen, dev)
+            let gw = svcPtr(4)
+            #expect(tb_NewGWorld(gw, 32, qdRect(0, 0, 32, 48), 0, 0, 0) == 0)
+            let port = rd32(gw)
+            tb_SetGWorld(port, 0)
+            #expect(tb_LockPixels(tb_GetGWorldPixMap(port)) != 0)
+            let linear = variant(linear: true)
+            let frame = qdRect(0, 0, 32, 48)
+            let pic = tb_OpenPicture(frame)
+            tb_RGBForeColor(qdColor(0x8080, 0x8080, 0x8080))
+            tb_PaintRect(qdRect(0, 0, 4, 4))                      // before any profile
+            #expect(svcCall("NCMUseProfileComment", linear, 0) == 0)
+            tb_PaintRect(qdRect(0, 10, 4, 14))                    // the linear profile's
+            svcCall("CMEnableMatchingComment", 0)
+            tb_PaintRect(qdRect(0, 20, 4, 24))                    // matching off
+            svcCall("CMEnableMatchingComment", 1)
+            tb_PaintRect(qdRect(0, 30, 4, 34))                    // on again
+            tb_PicComment(221, 0, 0)                              // cmEndProfile
+            tb_PaintRect(qdRect(0, 40, 4, 44))                    // the system profile's again
+            tb_ClosePicture()
+            func reds() -> [Int] { [1, 11, 21, 31, 41].map { red(Int16($0), 1) } }
+            tb_EraseRect(frame)
+            tb_DrawPicture(pic, frame)
+            #expect(reds() == [0x80, 0x80, 0x80, 0x80, 0x80])
+            tb_EraseRect(frame)
+            svcCall("NCMDrawMatchedPicture", pic, 0, frame)
+            var r = reds()
+            #expect(r[0] == 0x80 && abs(r[1] - 188) <= 1 && r[2] == 0x80 && abs(r[3] - 188) <= 1 && r[4] == 0x80, "\(r)")
+            // In a session (system to system), DrawPicture heeds them too
+            let ref = svcPtr(4)
+            #expect(svcCall("NCMBeginMatching", 0, 0, ref) == 0)
+            tb_EraseRect(frame)
+            tb_DrawPicture(pic, frame)
+            r = reds()
+            #expect(r[0] == 0x80 && abs(r[1] - 188) <= 1 && r[2] == 0x80 && r[4] == 0x80, "\(r)")
+            // and the picture's profile ends with it
+            tb_PaintRect(qdRect(10, 0, 14, 4))
+            #expect(red(1, 11) == 0x80)
+            svcCall("CMEndMatching", rd32(ref))
+            // Unmatched again
+            tb_EraseRect(frame)
+            tb_DrawPicture(pic, frame)
+            #expect(reds() == [0x80, 0x80, 0x80, 0x80, 0x80])
+            tb_SetGWorld(rd32(screen), rd32(dev))
+        }
+
+        /// An ICC 4 profile of the tags given, in a pointer, opened.
+        func icc4(_ cls: String, _ space: String, _ pcs: String, _ tags: [(String, [UInt8])]) -> UInt32 {
+            var body: [UInt8] = []
+            var table: [UInt8] = be32(UInt32(tags.count))
+            let start = 128 + 4 + 12 * tags.count
+            for (sig, data) in tags {
+                while body.count % 4 != 0 { body.append(0) }
+                table += Array(sig.utf8) + be32(UInt32(start + body.count)) + be32(UInt32(data.count))
+                body += data
+            }
+            var header = [UInt8](repeating: 0, count: 128)
+            let total = 128 + table.count + body.count
+            header.replaceSubrange(0..<4, with: be32(UInt32(total)))
+            header.replaceSubrange(8..<12, with: be32(0x0420_0000))
+            header.replaceSubrange(12..<16, with: Array(cls.utf8))
+            header.replaceSubrange(16..<20, with: Array(space.utf8))
+            header.replaceSubrange(20..<24, with: Array(pcs.utf8))
+            header.replaceSubrange(36..<40, with: Array("acsp".utf8))
+            header.replaceSubrange(68..<80, with: be32(0xF6D6) + be32(0x10000) + be32(0xD32D))
+            let bytes = header + table + body
+            let p = svcPtr(bytes.count)
+            for (i, b) in bytes.enumerated() { wr8(p + UInt32(i), b) }
+            let loc = svcPtr(72)
+            wr16(loc, 3) // cmPtrBasedProfile
+            wr32(loc + 2, p)
+            return made("CMOpenProfile", loc)
+        }
+
+        func fixed(_ v: Double) -> [UInt8] { be32(UInt32(bitPattern: Int32((v * 65536).rounded()))) }
+        func para(_ type: Int, _ params: [Double]) -> [UInt8] {
+            cat(Array("para".utf8), be32(0), be16(type), be16(0), params.flatMap { fixed($0) })
+        }
+        let identity = cat(Array("curv".utf8), be32(0), be32(0))
+
+        /// A lutAtoB or lutBtoA tag: its elements in the order of the
+        /// offsets (B curves, matrix, M curves, CLUT, A curves), nil for
+        /// one left out.
+        func mab(_ sig: String, _ inputs: Int, _ outputs: Int, _ parts: [[UInt8]?]) -> [UInt8] {
+            var data: [UInt8] = []
+            var offsets: [UInt32] = []
+            for part in parts {
+                guard let part else { offsets.append(0); continue }
+                while data.count % 4 != 0 { data.append(0) }
+                offsets.append(UInt32(32 + data.count))
+                data += part
+            }
+            return cat(Array(sig.utf8), be32(0), [UInt8(inputs), UInt8(outputs), 0, 0], offsets.flatMap { be32($0) }, data)
+        }
+
+        /// Curves, each padded to four bytes.
+        func curves(_ c: [[UInt8]]) -> [UInt8] {
+            c.flatMap { $0 + [UInt8](repeating: 0, count: (4 - $0.count % 4) % 4) }
+        }
+
+        /// ICC 4's lutAtoB and lutBtoA tables: a display profile of
+        /// parametric A curves, a matrix and B curves (no CLUT) matches as
+        /// the matrix and tone curve form does; a gray profile with an L*a*b*
+        /// connection space goes through its CLUTs, one way and back.
+        @Test func icc4Tables() {
+            launchTestApp()
+            let sys = profile("CMGetSystemProfile")
+            // sRGB's D50 matrix, scaled for the tables' XYZ encoding (1.0 is 32768/65535)
+            let m = [0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786, 0.0606169, 0.0139322, 0.0971045, 0.7141733]
+            let k = 32768.0 / 65535
+            let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+            let inv = [
+                (m[4] * m[8] - m[5] * m[7]), (m[2] * m[7] - m[1] * m[8]), (m[1] * m[5] - m[2] * m[4]),
+                (m[5] * m[6] - m[3] * m[8]), (m[0] * m[8] - m[2] * m[6]), (m[2] * m[3] - m[0] * m[5]),
+                (m[3] * m[7] - m[4] * m[6]), (m[1] * m[6] - m[0] * m[7]), (m[0] * m[4] - m[1] * m[3]),
+            ].map { $0 / det }
+            let ones = curves([identity, identity, identity])
+            // Straight A curves (gamma 1, as 'para' type 0): sRGB's half gray
+            // comes out of the matrix as the linear variant's does
+            let straight = curves(Array(repeating: para(0, [1.0]), count: 3))
+            let a2b = mab("mAB ", 3, 3, [ones, (m.map { $0 * k } + [0, 0, 0]).flatMap { fixed($0) }, ones, nil, straight])
+            let b2a = mab("mBA ", 3, 3, [ones, (inv.map { $0 / k } + [0, 0, 0]).flatMap { fixed($0) }, ones, nil, straight])
+            let v4 = icc4("mntr", "RGB ", "XYZ ", [("A2B0", a2b), ("B2A0", b2a)])
+            let w = made("NCWNewColorWorld", v4, sys)
+            let mid = colors([(0x8000, 0x8000, 0x8000), (0, 0, 0), (0xFFFF, 0xFFFF, 0xFFFF)])
+            #expect(svcCall("CWMatchColors", w, mid, 3) == 0)
+            for c in 0..<3 { #expect(abs(Int(rd16(mid + UInt32(2 * c))) - 48195) < 128) }
+            #expect(rd16(mid + 8) < 128 && rd16(mid + 16) > 0xFFFF - 128)
+            let back = made("NCWNewColorWorld", sys, v4)
+            #expect(svcCall("CWMatchColors", back, mid, 1) == 0 && abs(Int(rd16(mid)) - 0x8000) < 128)
+            // sRGB's own curve as 'para' type 3, matched to the system profile: as it was
+            let srgbCurve = para(3, [2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045])
+            let sa2b = mab("mAB ", 3, 3, [ones, (m.map { $0 * k } + [0, 0, 0]).flatMap { fixed($0) }, ones, nil,
+                                          curves(Array(repeating: srgbCurve, count: 3))])
+            let like = icc4("mntr", "RGB ", "XYZ ", [("A2B0", sa2b)])
+            let same = made("NCWNewColorWorld", like, sys)
+            let three = colors([(0x2000, 0x8000, 0xE000)])
+            #expect(svcCall("CWMatchColors", same, three, 1) == 0)
+            #expect(abs(Int(rd16(three)) - 0x2000) < 160 && abs(Int(rd16(three + 2)) - 0x8000) < 160 && abs(Int(rd16(three + 4)) - 0xE000) < 160)
+            // Gray to L*a*b* through a 2-point CLUT: L* 0 to 100, a* and b* 0
+            let clut1 = cat([2] + [UInt8](repeating: 0, count: 15), [2, 0, 0, 0], be16(0), be16(0x8080), be16(0x8080),
+                            be16(0xFFFF), be16(0x8080), be16(0x8080))
+            let gA2B = mab("mAB ", 1, 3, [ones, nil, nil, clut1, curves([identity])])
+            // and back: L* alone, over a 2x2x2 grid of one byte
+            var grid: [UInt8] = []
+            for l in 0..<2 { for _ in 0..<4 { grid.append(l == 0 ? 0 : 255) } }
+            let clut3 = cat([2, 2, 2] + [UInt8](repeating: 0, count: 13), [1, 0, 0, 0], grid)
+            let gB2A = mab("mBA ", 3, 1, [ones, nil, nil, clut3, curves([identity])])
+            let gray = icc4("mntr", "GRAY", "Lab ", [("A2B0", gA2B), ("B2A0", gB2A)])
+            let g = made("NCWNewColorWorld", gray, sys)
+            let half = colors([(0x8000, 0, 0)])
+            #expect(svcCall("CWMatchColors", g, half, 1) == 0)
+            // L* 50 is Y 0.184, sRGB's 0.466
+            for c in 0..<3 { #expect(abs(Int(rd16(half + UInt32(2 * c))) - 30560) < 200, "\(rd16(half + UInt32(2 * c)))") }
+            let toGray = made("NCWNewColorWorld", sys, gray)
+            #expect(svcCall("CWMatchColors", toGray, half, 1) == 0 && abs(Int(rd16(half)) - 0x8000) < 200, "\(rd16(half))")
+        }
+
+        /// CMConvertProfile2to1 makes a ColorSync 1.0 profile (CMProfile)
+        /// of a display profile: its own white, the primaries under it,
+        /// the responses and the name; 1.0 profiles in handles match, in
+        /// sessions and in pictures' cmBeginProfile comments.
+        @Test func colorSync1Profiles() {
+            launchTestApp()
+            _ = initToolbox()
+            let sys = profile("CMGetSystemProfile")
+            let out = svcPtr(4)
+            #expect(svcCall("CMConvertProfile2to1", sys, out) == 0)
+            let h = rd32(out), p = rd32(h)
+            #expect(rd32(p) == UInt32(tb_GetHandleSize(h)) && rd32(p + 8) == 0x0100)
+            #expect(sig(p + 4) == "appl" && sig(p + 12) == "RGB " && sig(p + 16) == "mntr")
+            #expect(abs(Int(rd16(p + 52)) - 31145) < 8 && rd16(p + 54) == 0x8000) // D65's X and Y
+            // sRGB's red under D65: X 0.4124, Y 0.2126
+            #expect(abs(Int(rd16(p + 64)) - 13513) < 40 && abs(Int(rd16(p + 66)) - 6966) < 40)
+            #expect(rd16(p + 100) == 0 && rd16(p + 102) == 256 && rd16(p + 108) == 0)
+            let name = rd32(p + 36)
+            #expect(pstring(at: p + name + 2) == "sRGB Profile" && rd32(p + 40) == rd32(p))
+            // Gray converts; a device link (tables) doesn't
+            let gray = profile("CMGetDefaultProfileBySpace", fourCC("GRAY"))
+            #expect(svcCall("CMConvertProfile2to1", gray, out) == 0 && rd16(rd32(rd32(out)) + 100) == 256)
+            let linear = variant(linear: true)
+            let set = svcPtr(12)
+            wr16(set, 0)
+            wr16(set + 2, 2)
+            wr32(set + 4, linear)
+            wr32(set + 8, sys)
+            let link = made("CWNewLinkProfile", 0, set)
+            #expect(svcStatus(svcCall("CMConvertProfile2to1", link, out)) == -171)
+            // The straight-curved display as a 1.0 profile matches as it did
+            #expect(svcCall("CMConvertProfile2to1", linear, out) == 0)
+            let v1 = rd32(out)
+            let screen = svcPtr(4), dev = svcPtr(4)
+            tb_GetGWorld(screen, dev)
+            let gw = svcPtr(4)
+            #expect(tb_NewGWorld(gw, 32, qdRect(0, 0, 20, 20), 0, 0, 0) == 0)
+            tb_SetGWorld(rd32(gw), 0)
+            #expect(tb_LockPixels(tb_GetGWorldPixMap(rd32(gw))) != 0)
+            let ref = svcPtr(4)
+            #expect(svcCall("CMBeginMatching", v1, 0, ref) == 0)
+            tb_RGBForeColor(qdColor(0x8080, 0x8080, 0x8080))
+            tb_PaintRect(qdRect(0, 0, 4, 4))
+            #expect(abs(red(1, 1) - 188) <= 2)
+            svcCall("CMEndMatching", rd32(ref))
+            // and in a picture, as 1.0's cmBeginProfile comment
+            let frame = qdRect(0, 0, 20, 20)
+            let pic = tb_OpenPicture(frame)
+            #expect(svcCall("CMUseProfileComment", v1) == 0)
+            tb_PaintRect(qdRect(0, 0, 4, 4))
+            tb_ClosePicture()
+            tb_EraseRect(frame)
+            svcCall("CMDrawMatchedPicture", pic, 0, frame)
+            #expect(abs(red(1, 1) - 188) <= 2)
+            tb_SetGWorld(rd32(screen), rd32(dev))
+        }
+
         /// 68k programs call _CMDispatch, the selector in D0's low word.
         @Test func fromA68kProgram() {
             launchTestApp()
