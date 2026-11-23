@@ -42,10 +42,30 @@ void q3_put_pixels(const uint32_t *argb, int width, int height, const pixdst *d,
         for (int k = 0; k < (clip ? n : 2); k += 2) {
             int a = clip ? (xs[k] > x0 ? xs[k] : x0) : x0;
             int b = clip ? (xs[k + 1] < x1 ? xs[k + 1] : x1) : x1;
-            if (d->depth == 32) {
-                gaddr p = d->base + (uint32_t)(ty - d->bounds.top) * d->row_bytes + (uint32_t)(a - d->bounds.left) * 4;
-                for (int tx = a; tx < b; tx++, p += 4)
-                    wr32(p, src[tx - x] & 0xFFFFFF);
+            if ((d->depth == 32 || d->depth == 16) && b > a) {
+                /* A run at a time, as the guest's bytes, stored at once:
+                 * RAVE shows each frame so (X-Plane's at 16 bits). */
+                int bytes = d->depth / 8;
+                uint8_t run[512 * 4];
+                gaddr p = d->base + (uint32_t)(ty - d->bounds.top) * d->row_bytes +
+                          (uint32_t)(a - d->bounds.left) * (uint32_t)bytes;
+                if (g_qd_drawn_watch)
+                    qd_drawn(d, a - d->bounds.left, ty - d->bounds.top, b - d->bounds.left, ty - d->bounds.top + 1);
+                for (int t0 = a; t0 < b; t0 += 512) {
+                    int t1 = t0 + 512 < b ? t0 + 512 : b;
+                    uint8_t *o = run;
+                    for (int tx = t0; tx < t1; tx++) {
+                        uint32_t v = to_depth(d, src[tx - x]);
+                        if (bytes == 4) {
+                            *o++ = 0;
+                            *o++ = (uint8_t)(v >> 16);
+                        }
+                        *o++ = (uint8_t)(v >> 8);
+                        *o++ = (uint8_t)v;
+                    }
+                    gput(p, run, (uint32_t)(o - run));
+                    p += (uint32_t)(o - run);
+                }
                 continue;
             }
             for (int tx = a; tx < b; tx++)

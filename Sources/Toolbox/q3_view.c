@@ -214,6 +214,7 @@ void q3attrs_merge(q3attrs *a, const q3attrs *b)
 
 gaddr rave_frame_context(r3d_frame *f, int width, int height, gaddr *engine);
 void rave_frame_context_free(gaddr dc);
+bool rave_frame_context_apply(gaddr dc, r3d_state *s);
 
 enum { MAX_VIEWS = 64 };
 static q3view *views[MAX_VIEWS];
@@ -942,6 +943,7 @@ static void to_window(const q3view *v, const cvert *c, r3d_vertex *o)
     o->v = c->uv[1];
     o->kd_r = c->kd[0], o->kd_g = c->kd[1], o->kd_b = c->kd[2];
     o->ks_r = c->ks[0], o->ks_g = c->ks[1], o->ks_b = c->ks[2];
+    o->fog = v->ortho ? o->z : w; /* the camera's depth, 1 at yon */
 }
 
 static bool linear_filter(const q3view *v)
@@ -949,6 +951,28 @@ static bool linear_filter(const q3view *v)
     q3obj *r = q3_get(v->renderer);
     /* The renderer's RAVE texture filter: kQATextureFilter_Fast is nearest. */
     return !(r && r->data && ((q3node *)r->data)->w[5] == 0);
+}
+
+enum { kQ3FogModeLinear, kQ3FogModeExponential, kQ3FogModeExponentialSquared, kQ3FogModeAlpha };
+
+/* The fog style in force (state, mode, start, end, density, colour ARGB):
+ * its start and end in the camera's depth, 0 at the eye and 1 at yon, as
+ * the interactive renderer gave them to RAVE. */
+static void view_fog(const q3view *v, r3d_state *s)
+{
+    const uint32_t *f = v->st.fog;
+    if (f[0] != 1) /* kQ3On */
+        return;
+    static const int modes[4] = { R3D_FOG_LINEAR, R3D_FOG_EXP, R3D_FOG_EXP2, R3D_FOG_ALPHA };
+    if (f[1] > kQ3FogModeAlpha)
+        return;
+    s->fog = modes[f[1]];
+    s->fog_start = q3d_f(f, 2);
+    s->fog_end = q3d_f(f, 3);
+    s->fog_density = q3d_f(f, 4);
+    s->fog_rgb[0] = q3d_f(f, 6);
+    s->fog_rgb[1] = q3d_f(f, 7);
+    s->fog_rgb[2] = q3d_f(f, 8);
 }
 
 static void draw_tri(q3view *v, cvert *tri, int texture, bool clamp_u, bool clamp_v, bool transparent)
@@ -970,6 +994,12 @@ static void draw_tri(q3view *v, cvert *tri, int texture, bool clamp_u, bool clam
     s.linear = linear_filter(v);
     s.clamp_u = clamp_u;
     s.clamp_v = clamp_v;
+    view_fog(v, &s);
+    /* What the program set on the renderer's RAVE context goes on (as it
+     * did with the interactive renderer drawing through RAVE): OpenGL
+     * blending (Bugdom's glows add), depth writes off, fog. */
+    if (v->rave_dc && rave_frame_context_apply(v->rave_dc, &s) && !transparent)
+        transparent = s.blend != R3D_BLEND_NONE && !s.zwrite;
     for (int i = 1; i + 1 < n; i++) {
         r3d_vertex t3[3] = { rv[0], rv[i], rv[i + 1] };
         if (transparent) {
@@ -987,6 +1017,8 @@ static void draw_tri(q3view *v, cvert *tri, int texture, bool clamp_u, bool clam
             d->texture = texture;
             d->clamp_u = clamp_u;
             d->clamp_v = clamp_v;
+            d->has_state = true;
+            d->s = s;
         } else {
             r3d_draw(v->frame, &s, R3D_TRIANGLES, t3, 3);
         }
@@ -1795,6 +1827,8 @@ static void Q3View_EndRendering(ppc_cpu *c)
             s.linear = linear_filter(v);
             s.clamp_u = v->defer[i].clamp_u;
             s.clamp_v = v->defer[i].clamp_v;
+            if (v->defer[i].has_state)
+                s = v->defer[i].s;
             r3d_draw(v->frame, &s, R3D_TRIANGLES, v->defer[i].v, 3);
         }
         v->ndefer = 0;

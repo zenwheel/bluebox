@@ -44,6 +44,29 @@ extension BlueBox {
             return s
         }
 
+        /// A memory storage's own buffer, got and handed back to it after
+        /// the program filled it (Nanosaur's terrain textures), stays the
+        /// storage's: blocks allocated after don't land on it.
+        @Test func memoryStorageBufferHandedBack() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let st = storage([UInt8](repeating: 0, count: 64))
+            let b = tb_NewPtr(12, false, true)
+            #expect(Q.call("Q3MemoryStorage_GetBuffer", [st, b, b + 4, b + 8]) == 1)
+            let buffer = rd32(b)
+            #expect(buffer != 0 && rd32(b + 4) == 64 && rd32(b + 8) == 64)
+            for i in 0..<64 { wr8(buffer + UInt32(i), UInt8(i + 1)) }
+            #expect(Q.call("Q3MemoryStorage_SetBuffer", [st, buffer, 64, 64]) == 1)
+            var blocks: [UInt32] = []
+            for _ in 0..<8 { blocks.append(tb_NewPtr(64, false, true)) }
+            let out = tb_NewPtr(64, false, true), n = tb_NewPtr(4, false, true)
+            #expect(Q.call("Q3Storage_GetData", [st, 0, 64, out, n]) == 1 && rd32(n) == 64)
+            #expect((0..<64).allSatisfy { rd8(out + UInt32($0)) == UInt8($0 + 1) })
+            #expect(!blocks.contains(buffer))
+            for p in blocks + [b, out, n] { tb_DisposePtr(p) }
+            Q.call("Q3Object_Dispose", [st])
+        }
+
         /// Every object of a metafile in these bytes.
         func readAll(_ bytes: [UInt8], mode: UInt32? = nil) -> [UInt32] {
             let st = storage(bytes)

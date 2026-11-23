@@ -24,33 +24,64 @@
 static const char *shader_source =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
-    "struct VIn { float4 p; float4 c; float4 t; float4 s; };\n"
-    "struct VOut { float4 pos [[position]]; float4 c; float2 uv; float3 kd; float3 ks; float size [[point_size]]; };\n"
-    "struct U { float2 view; float size; int textured; int op; };\n"
+    "struct VIn { packed_float4 p; packed_float4 c; packed_float4 t; packed_float4 s; float f; };\n"
+    "struct VOut { float4 pos [[position]]; float4 c; float2 uv; float3 kd; float3 ks; float fog;\n"
+    "              float size [[point_size]]; };\n"
+    "struct U { float2 view; float size; int textured; int op; int fog; float fog_start, fog_end, fog_density;\n"
+    "           int alpha_test; float alpha_ref; float pad; float4 fog_color; };\n"
     "vertex VOut vs(uint i [[vertex_id]], const device VIn *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
     "  VIn a = v[i]; VOut o;\n"
-    "  float w = a.p.w > 0 ? 1.0 / a.p.w : 1.0;\n"
-    "  float x = a.p.x * 2.0 / u.view.x - 1.0, y = 1.0 - a.p.y * 2.0 / u.view.y;\n"
-    "  o.pos = float4(x * w, y * w, clamp(a.p.z, 0.0, 1.0) * w, w);\n"
-    "  o.c = a.c; o.uv = a.t.xy; o.kd = float3(a.t.z, a.t.w, a.s.x); o.ks = a.s.yzw; o.size = u.size;\n"
+    "  float4 p = float4(a.p);\n"
+    "  float w = p.w > 0 ? 1.0 / p.w : 1.0;\n"
+    "  float x = p.x * 2.0 / u.view.x - 1.0, y = 1.0 - p.y * 2.0 / u.view.y;\n"
+    "  o.pos = float4(x * w, y * w, clamp(p.z, 0.0, 1.0) * w, w);\n"
+    "  float4 t = float4(a.t), s = float4(a.s);\n"
+    "  o.c = float4(a.c); o.uv = t.xy; o.kd = float3(t.z, t.w, s.x); o.ks = s.yzw; o.fog = a.f; o.size = u.size;\n"
     "  return o;\n"
     "}\n"
     "fragment float4 fs(VOut i [[stage_in]], constant U &u [[buffer(1)]], texture2d<float> tx [[texture(0)]],\n"
     "                   sampler sm [[sampler(0)]]) {\n"
-    "  if (!u.textured) return i.c;\n"
-    "  float4 t = tx.sample(sm, i.uv);\n"
-    "  float3 rgb;\n"
-    "  if (u.op & 4) rgb = mix(i.c.rgb, t.rgb, t.a);\n"
-    "  else if (u.op & 1) rgb = t.rgb * i.kd + i.ks;\n"
-    "  else if (u.op & 2) rgb = t.rgb + i.ks;\n"
-    "  else rgb = t.rgb;\n"
-    "  return float4(clamp(rgb, 0.0, 1.0), (u.op & 4) ? i.c.a : t.a * i.c.a);\n"
+    "  float4 c = i.c;\n"
+    "  if (u.textured) {\n"
+    "    float4 t = tx.sample(sm, i.uv);\n"
+    "    float3 rgb;\n"
+    "    if (u.op & 4) rgb = mix(i.c.rgb, t.rgb, t.a);\n"
+    "    else if (u.op & 1) rgb = t.rgb * i.kd + i.ks;\n"
+    "    else if (u.op & 2) rgb = t.rgb + i.ks;\n"
+    "    else rgb = t.rgb;\n"
+    "    c = float4(clamp(rgb, 0.0, 1.0), (u.op & 4) ? i.c.a : t.a * i.c.a);\n"
+    "  }\n"
+    "  bool pass = true;\n"
+    "  switch (u.alpha_test) {\n"
+    "  case 1: pass = c.a < u.alpha_ref; break;\n"
+    "  case 2: pass = c.a == u.alpha_ref; break;\n"
+    "  case 3: pass = c.a <= u.alpha_ref; break;\n"
+    "  case 4: pass = c.a > u.alpha_ref; break;\n"
+    "  case 5: pass = c.a != u.alpha_ref; break;\n"
+    "  case 6: pass = c.a >= u.alpha_ref; break;\n"
+    "  default: break;\n"
+    "  }\n"
+    "  if (!pass) discard_fragment();\n"
+    "  if (u.fog) {\n"
+    "    float f = 1.0, d = i.fog;\n"
+    "    if (u.fog == 1) f = i.c.a;\n"
+    "    else if (u.fog == 2) f = u.fog_end != u.fog_start ? (u.fog_end - d) / (u.fog_end - u.fog_start) : 1.0;\n"
+    "    else if (u.fog == 3) f = exp(-u.fog_density * d);\n"
+    "    else if (u.fog == 4) f = exp(-(u.fog_density * d) * (u.fog_density * d));\n"
+    "    c.rgb = mix(u.fog_color.rgb, c.rgb, clamp(f, 0.0, 1.0));\n"
+    "  }\n"
+    "  return c;\n"
     "}\n";
 
 typedef struct {
     float view[2];
     float size;
     int32_t textured, op;
+    int32_t fog;
+    float fog_start, fog_end, fog_density;
+    int32_t alpha_test;
+    float alpha_ref, pad;
+    float fog_color[4];
 } uniforms;
 
 enum { CMD_DRAW, CMD_CLEAR };
@@ -95,6 +126,11 @@ enum { SRC_CLEAR, SRC_BUFFER, SRC_TEXTURE };
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLRenderPipelineState> pipelines[3], depth_only;
+static id<MTLLibrary> library;
+/* R3D_BLEND_GL's, made as first wanted, by OpenGL's source and destination
+ * factors (gl_factor's indices). */
+enum { GL_FACTORS = 11 };
+static id<MTLRenderPipelineState> gl_pipelines[GL_FACTORS][GL_FACTORS];
 static id<MTLDepthStencilState> depth_states[9][2];
 static id<MTLSamplerState> samplers[2][2][2];
 static id<MTLTexture> white; /* bound when nothing is textured */
@@ -122,6 +158,51 @@ static MTLRenderPipelineDescriptor *pipeline_descriptor(id<MTLLibrary> lib, int 
     return d;
 }
 
+/* An OpenGL blend factor (GL_ZERO, GL_ONE, GL_SRC_COLOR 0x300 to
+ * GL_SRC_ALPHA_SATURATE 0x308) as an index 0 to 10; -1 if it isn't one. */
+static int gl_factor(int f)
+{
+    if (f == 0 || f == 1)
+        return f;
+    return f >= 0x300 && f <= 0x308 ? 2 + (f - 0x300) : -1;
+}
+
+static const MTLBlendFactor mtl_factors[GL_FACTORS] = {
+    MTLBlendFactorZero,
+    MTLBlendFactorOne,
+    MTLBlendFactorSourceColor,
+    MTLBlendFactorOneMinusSourceColor,
+    MTLBlendFactorSourceAlpha,
+    MTLBlendFactorOneMinusSourceAlpha,
+    MTLBlendFactorDestinationAlpha,
+    MTLBlendFactorOneMinusDestinationAlpha,
+    MTLBlendFactorDestinationColor,
+    MTLBlendFactorOneMinusDestinationColor,
+    MTLBlendFactorSourceAlphaSaturated,
+};
+
+/* The pipeline for a draw's blending; nil if it can't be made. */
+static id<MTLRenderPipelineState> pipeline_for(const r3d_state *s)
+{
+    if (s->blend != R3D_BLEND_GL)
+        return pipelines[s->blend >= 0 && s->blend < 3 ? s->blend : 0];
+    int src = gl_factor(s->blend_src), dst = gl_factor(s->blend_dst);
+    if (src < 0)
+        src = 1; /* GL_ONE, OpenGL's default */
+    if (dst < 0)
+        dst = 0;
+    if (!gl_pipelines[src][dst]) {
+        MTLRenderPipelineDescriptor *d = pipeline_descriptor(library, R3D_BLEND_NONE);
+        MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
+        c.blendingEnabled = YES;
+        c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = mtl_factors[src];
+        c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = mtl_factors[dst];
+        NSError *err = nil;
+        gl_pipelines[src][dst] = [device newRenderPipelineStateWithDescriptor:d error:&err];
+    }
+    return gl_pipelines[src][dst];
+}
+
 bool r3dh_available(void)
 {
     if (available >= 0)
@@ -138,6 +219,7 @@ bool r3dh_available(void)
                                                     error:&err];
         if (!lib || !queue)
             return false;
+        library = lib;
         for (int b = 0; b < 3; b++) {
             pipelines[b] = [device newRenderPipelineStateWithDescriptor:pipeline_descriptor(lib, b) error:&err];
             if (!pipelines[b])
@@ -395,11 +477,21 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out)
                 continue;
             }
             const r3d_state *s = &c->s;
-            int blend = s->blend >= 0 && s->blend < 3 ? s->blend : 0;
+            id<MTLRenderPipelineState> pipeline = pipeline_for(s);
+            if (!pipeline)
+                continue;
             int zf = s->zfunc >= 0 && s->zfunc < 9 ? s->zfunc : R3D_Z_LT;
             id<MTLTexture> t = s->texture > 0 && s->texture < MAX_TEXTURES ? textures[s->texture] : nil;
             uniforms u = { { (float)o->width, (float)o->height }, s->size > 0 ? s->size : 1, t != nil, s->texop };
-            [e setRenderPipelineState:pipelines[blend]];
+            u.fog = s->fog >= R3D_FOG_ALPHA && s->fog <= R3D_FOG_EXP2 ? s->fog : 0;
+            u.fog_start = s->fog_start;
+            u.fog_end = s->fog_end;
+            u.fog_density = s->fog_density;
+            memcpy(u.fog_color, s->fog_rgb, sizeof s->fog_rgb);
+            u.fog_color[3] = 1;
+            u.alpha_test = s->alpha_test > R3D_ALPHA_NONE && s->alpha_test < R3D_ALPHA_TRUE ? s->alpha_test : 0;
+            u.alpha_ref = s->alpha_ref;
+            [e setRenderPipelineState:pipeline];
             [e setDepthStencilState:depth_states[zf][s->zwrite ? 1 : 0]];
             [e setVertexBuffer:vb offset:(NSUInteger)c->first * sizeof(r3d_vertex) atIndex:0];
             [e setVertexBytes:&u length:sizeof u atIndex:1];

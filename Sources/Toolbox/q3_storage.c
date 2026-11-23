@@ -407,9 +407,16 @@ static void Q3MemoryStorage_Set(ppc_cpu *c)
     Q3RETURN(ok ? kQ3Success : kQ3Failure);
 }
 
-/* The program's buffer, used in place. */
+/* The program's buffer, used in place.  The storage's own, handed back
+ * after Q3MemoryStorage_GetBuffer (Nanosaur fills its terrain tiles'
+ * textures so), stays the storage's: freeing it would leave the storage
+ * on freed memory. */
 static bool use_buffer(q3storage *s, gaddr buffer, uint32_t valid, uint32_t size)
 {
+    if (s->own && buffer == s->buffer) {
+        s->valid = valid < s->size ? valid : s->size;
+        return true;
+    }
     if (s->own && s->buffer)
         tb_DisposePtr(s->buffer);
     s->own = false;

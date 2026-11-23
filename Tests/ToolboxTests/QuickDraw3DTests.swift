@@ -209,6 +209,48 @@ extension BlueBox {
             for obj in [tm, v, dc] { Q.call("Q3Object_Dispose", [obj]) }
         }
 
+        /// What a program sets on the interactive renderer's RAVE context
+        /// goes on to the view's drawing (Bugdom's glows blend by OpenGL's
+        /// factors there), and the fog style fogs by the camera's depth,
+        /// 1 at yon.
+        @Test func raveStateAndFogInTheView() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            #expect(Q.call("Q3Initialize") == 1)
+            let (dc, image) = pixmapContext(64, 64)
+            let v = view(dc)
+            let tm = trimesh(), null = Q.call("Q3NULLIllumination_New")
+            func render(_ extra: () -> Void = {}) {
+                #expect(Q.call("Q3View_StartRendering", [v]) == 1)
+                #expect(Q.call("Q3Object_Submit", [null, v]) == 1)
+                extra()
+                #expect(Q.call("Q3Object_Submit", [tm, v]) == 1)
+                #expect(Q.call("Q3View_EndRendering", [v]) == 0)
+            }
+            render()
+            #expect(px(image, 64, 32, 34) == 0xFF0000)
+            let out = Q.words([0, 0, 0, 0])
+            #expect(Q.call("Q3View_GetRenderer", [v, out]) == 1)
+            let renderer = rd32(out)
+            #expect(Q.call("Q3InteractiveRenderer_GetRAVEDrawContexts", [renderer, out + 4, out + 8, out + 12, 0]) == 1)
+            let rave = rd32(out + 4)
+            #expect(rave != 0 && rd32(out + 12) == 1)
+            func setInt(_ tag: UInt32, _ value: UInt32) { _ = ppc_call(rd32(rave + 8 + 4), [rave, tag, value], 3) }
+            // kQABlend_OpenGL, GL_ONE and GL_ONE: red added to the blue clear.
+            setInt(9, 2); setInt(109, 1); setInt(110, 1)
+            render()
+            #expect(px(image, 64, 32, 34) == 0xFF00FF)
+            #expect(px(image, 64, 2, 2) == 0x0000FF)
+            setInt(9, 0)
+            // Linear fog to green from the eye to yon: the triangle, 5 of
+            // the camera's 10 away, half fogged.
+            let fog = Self.data([1, 0, Float(0), Float(1), Float(1), Float(1), Float(0), Float(1), Float(0)])
+            render { #expect(Q.call("Q3FogStyle_Submit", [fog, v]) == 1) }
+            let c = px(image, 64, 32, 34)
+            #expect(abs(Int(c >> 16) - 0x80) <= 4 && abs(Int(c >> 8 & 0xFF) - 0x80) <= 4 && c & 0xFF == 0)
+            for obj in [tm, null, v, dc] { Q.call("Q3Object_Dispose", [obj]) }
+        }
+
         /// Immediate mode with the state: a transform and a style, a
         /// triangle submitted from its data, a group with a box in it.
         @Test func immediateModeAndGroups() {

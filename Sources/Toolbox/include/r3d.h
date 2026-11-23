@@ -18,20 +18,33 @@
  * (1 for none).  Untextured, r g b a is the colour; textured, the colour
  * is the texel times kd plus ks (as RAVE's modulate), its alpha the
  * texel's times a.  u and v are the texture coordinates themselves (not
- * divided by w), 0 to 1 across the texture, v from its top. */
+ * divided by w), 0 to 1 across the texture, v from its top.  fog is the
+ * depth fog is reckoned by: 1/w (RAVE's 1/invW; QuickDraw 3D's camera
+ * depth, 1 at yon), or z without perspective. */
 typedef struct {
     float x, y, z, invw;
     float r, g, b, a;
     float u, v;
     float kd_r, kd_g, kd_b;
     float ks_r, ks_g, ks_b;
+    float fog;
 } r3d_vertex;
 
 /* Depth tests: RAVE's kQAZFunction values. */
 enum { R3D_Z_NONE = 0, R3D_Z_LT, R3D_Z_EQ, R3D_Z_LE, R3D_Z_GT, R3D_Z_NE, R3D_Z_GE, R3D_Z_TRUE, R3D_Z_FALSE };
-/* Blending: none, or RAVE's two (premultiplied colours, or colours
- * interpolated by their alpha). */
-enum { R3D_BLEND_NONE = 0, R3D_BLEND_PREMULTIPLY, R3D_BLEND_INTERPOLATE };
+/* Blending: none, or RAVE's three (premultiplied colours, colours
+ * interpolated by their alpha, or OpenGL's source and destination
+ * factors: blend_src and blend_dst, GL_ZERO, GL_ONE or GL_SRC_COLOR
+ * 0x300 to GL_SRC_ALPHA_SATURATE 0x308). */
+enum { R3D_BLEND_NONE = 0, R3D_BLEND_PREMULTIPLY, R3D_BLEND_INTERPOLATE, R3D_BLEND_GL };
+/* Fog: RAVE's kQAFogMode values.  The fraction f of the colour kept
+ * (the rest the fog's colour), at fog depth d: the vertex alpha (alpha
+ * mode), (end - d) / (end - start), exp(-density d), exp(-(density d)^2). */
+enum { R3D_FOG_NONE = 0, R3D_FOG_ALPHA, R3D_FOG_LINEAR, R3D_FOG_EXP, R3D_FOG_EXP2 };
+/* Alpha tests: RAVE's kQAAlphaTest values (the fragment's alpha against
+ * alpha_ref; a fragment failing is not drawn). */
+enum { R3D_ALPHA_NONE = 0, R3D_ALPHA_LT, R3D_ALPHA_EQ, R3D_ALPHA_LE, R3D_ALPHA_GT, R3D_ALPHA_NE, R3D_ALPHA_GE,
+       R3D_ALPHA_TRUE };
 /* What a texel does (RAVE's kQATextureOp bits): modulate by kd (and add
  * ks), or decal (the texel over the colour by its alpha); 0 is the texel
  * alone. */
@@ -47,6 +60,12 @@ typedef struct {
     bool linear;      /* bilinear filtering; else nearest */
     bool clamp_u, clamp_v;
     float size;       /* points' size in pixels */
+    int blend_src, blend_dst; /* R3D_BLEND_GL's factors */
+    int fog;                  /* R3D_FOG_ */
+    float fog_start, fog_end, fog_density;
+    float fog_rgb[3];
+    int alpha_test; /* R3D_ALPHA_ */
+    float alpha_ref;
 } r3d_state;
 
 typedef struct r3d_frame r3d_frame;

@@ -21,8 +21,11 @@
  * index 0 clear if the table says so.  The buffer access calls read the
  * frame drawn so far into memory the program may change (32-bit pixels,
  * 32-bit depths) and put back what it changed; a texture or bitmap can be
- * made from what a context has drawn.  Multiple textures are not
- * supported yet.
+ * made from what a context has drawn.  RAVE 1.6's OpenGL blending (the
+ * source and destination factors), depth and alpha fog and the alpha test
+ * are the host renderer's; what a program sets of them on the interactive
+ * renderer's context goes on to QuickDraw 3D's drawing too.  Multiple
+ * textures are not supported yet.
  */
 #include <math.h>
 #include <stdio.h>
@@ -41,13 +44,17 @@ enum {
 };
 enum {
     TAG_ZFunction = 0, TAG_Antialias = 8, TAG_Blend = 9, TAG_PerspectiveZ = 10, TAG_TextureFilter = 11,
-    TAG_TextureOp = 12, TAG_Texture = 13, TAG_ZBufferMask = 28, TAG_DontSwap = 32, TAG_BitmapFilter = 54,
-    TAG_GL_TextureWrapU = 101, TAG_GL_TextureWrapV = 102,
+    TAG_TextureOp = 12, TAG_Texture = 13, TAG_FogMode = 17, TAG_ZBufferMask = 28, TAG_AlphaTestFunc = 31,
+    TAG_DontSwap = 32, TAG_BitmapFilter = 54, TAG_GL_TextureWrapU = 101, TAG_GL_TextureWrapV = 102,
+    TAG_GL_BlendSrc = 109, TAG_GL_BlendDst = 110,
 };
 enum {
     TAG_ColorBG_a = 1, TAG_ColorBG_r, TAG_ColorBG_g, TAG_ColorBG_b, TAG_Width = 5, TAG_ZMinOffset = 6,
-    TAG_ZMinScale = 7, TAG_BitmapScale_x = 52, TAG_BitmapScale_y = 53,
+    TAG_ZMinScale = 7, TAG_FogColor_a = 18, TAG_FogColor_r, TAG_FogColor_g, TAG_FogColor_b, TAG_FogStart = 22,
+    TAG_FogEnd = 23, TAG_FogDensity = 24, TAG_FogMaxDepth = 25, TAG_AlphaTestRef = 46, TAG_BitmapScale_x = 52,
+    TAG_BitmapScale_y = 53,
 };
+enum { kQABlend_OpenGL = 2 };
 enum { kQAVertexMode_Point, kQAVertexMode_Line, kQAVertexMode_Polyline, kQAVertexMode_Tri, kQAVertexMode_Strip,
        kQAVertexMode_Fan };
 enum {
@@ -185,6 +192,7 @@ static void gouraud(const rctx *x, gaddr v, r3d_vertex *o)
     o->u = o->v = 0;
     o->kd_r = o->kd_g = o->kd_b = 1;
     o->ks_r = o->ks_g = o->ks_b = 0;
+    o->fog = rdf(v + 8); /* no 1/w: fog by z */
 }
 
 static void textured(const rctx *x, gaddr v, r3d_vertex *o)
@@ -206,6 +214,33 @@ static void textured(const rctx *x, gaddr v, r3d_vertex *o)
     o->ks_r = rdf(v + 52);
     o->ks_g = rdf(v + 56);
     o->ks_b = rdf(v + 60);
+    o->fog = invw > 0 ? 1.0f / invw : rdf(v + 8);
+}
+
+/* What a program sets that the host's renderer has as state beyond the
+ * basics: OpenGL's blending, fog and the alpha test (RAVE 1.6). */
+static void rave_apply_state(const rctx *x, r3d_state *s)
+{
+    if (x->ints[TAG_Blend] == kQABlend_OpenGL) {
+        s->blend = R3D_BLEND_GL;
+        s->blend_src = (int)x->ints[TAG_GL_BlendSrc];
+        s->blend_dst = (int)x->ints[TAG_GL_BlendDst];
+    }
+    uint32_t fog = x->ints[TAG_FogMode];
+    if (fog >= R3D_FOG_ALPHA && fog <= R3D_FOG_EXP2) {
+        s->fog = (int)fog;
+        s->fog_start = x->floats[TAG_FogStart];
+        s->fog_end = x->floats[TAG_FogEnd];
+        s->fog_density = x->floats[TAG_FogDensity];
+        s->fog_rgb[0] = x->floats[TAG_FogColor_r];
+        s->fog_rgb[1] = x->floats[TAG_FogColor_g];
+        s->fog_rgb[2] = x->floats[TAG_FogColor_b];
+    }
+    uint32_t at = x->ints[TAG_AlphaTestFunc];
+    if (at > R3D_ALPHA_NONE && at < R3D_ALPHA_TRUE) {
+        s->alpha_test = (int)at;
+        s->alpha_ref = x->floats[TAG_AlphaTestRef];
+    }
 }
 
 static r3d_state state_of(const rctx *x, bool texture)
@@ -222,6 +257,7 @@ static r3d_state state_of(const rctx *x, bool texture)
     s.clamp_u = x->ints[TAG_GL_TextureWrapU] != 0;
     s.clamp_v = x->ints[TAG_GL_TextureWrapV] != 0;
     s.size = x->floats[TAG_Width] > 0 ? x->floats[TAG_Width] : 1;
+    rave_apply_state(x, &s);
     return s;
 }
 
@@ -374,6 +410,7 @@ static void m_setFloat(ppc_cpu *c)
 {
     rctx *x = ctx_of(Q3R(0));
     uint32_t tag = Q3R(1);
+    LOGF(LOG_TRAPS, "  QA setFloat %u = %g\n", tag, (double)q3_farg(c, 0));
     if (x && tag < 160)
         x->floats[tag] = q3_farg(c, 0);
     Q3RETURN(0);
@@ -871,8 +908,9 @@ static void QAEngineGestalt(ppc_cpu *c)
     uint32_t v;
     switch (Q3R(1)) {
     case kQAGestalt_OptionalFeatures:
-        v = 1u << 0 | 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 8 | 1u << 13 | 1u << 14 | 1u << 22 |
-            1u << 26 | 1u << 27 | 1u << 28 | 1u << 29; /* CL4, CL8, the draw and z buffers' access */
+        v = 1u << 0 | 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 8 | 1u << 13 | 1u << 14 | 1u << 17 |
+            1u << 18 | 1u << 22 | 1u << 23 | 1u << 26 | 1u << 27 | 1u << 28 |
+            1u << 29; /* CL4, CL8, alpha and depth fog, the alpha test, the draw and z buffers' access */
         break;
     case kQAGestalt_FastFeatures: v = e ? 0 : 1u << 0 | 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4; break;
     case kQAGestalt_VendorID: v = 0; break; /* kQAVendor_Apple */
@@ -926,6 +964,8 @@ static gaddr publish(rctx *x, int slot)
     x->floats[TAG_Width] = 1;
     x->floats[TAG_ZMinScale] = 1.0f / 65535;
     x->floats[TAG_BitmapScale_x] = x->floats[TAG_BitmapScale_y] = 1;
+    x->ints[TAG_GL_BlendSrc] = 1; /* GL_ONE and GL_ZERO, OpenGL's own */
+    x->floats[TAG_FogEnd] = x->floats[TAG_FogDensity] = 1;
     ctxs[slot] = x;
     return g;
 }
@@ -1015,6 +1055,25 @@ gaddr rave_frame_context(r3d_frame *f, int width, int height, gaddr *engine)
     if (engine)
         *engine = engine_at(0);
     return g;
+}
+
+/* The interactive renderer's state for a triangle, with what the program
+ * set on the view's context put over it: OpenGL blending, depth writes
+ * off, fog, the alpha test, clamping.  False if dc isn't such a context. */
+bool rave_frame_context_apply(gaddr dc, r3d_state *s);
+bool rave_frame_context_apply(gaddr dc, r3d_state *s)
+{
+    rctx *x = ctx_of(dc);
+    if (!x || !x->external)
+        return false;
+    rave_apply_state(x, s);
+    if (x->ints[TAG_ZBufferMask] == 0)
+        s->zwrite = false;
+    if (x->ints[TAG_GL_TextureWrapU])
+        s->clamp_u = true;
+    if (x->ints[TAG_GL_TextureWrapV])
+        s->clamp_v = true;
+    return true;
 }
 
 void rave_frame_context_free(gaddr dc)

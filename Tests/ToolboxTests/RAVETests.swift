@@ -1,4 +1,5 @@
 import CCore
+import Foundation
 import CPUPPC
 import Testing
 import Toolbox
@@ -240,6 +241,124 @@ extension BlueBox {
             let engine = Q.call("QADeviceGetFirstEngine", [0])
             Q.call("QATextureDelete", [engine, rd32(out)])
             Q.call("QADrawContextDelete", [dc])
+        }
+
+        /// RAVE 1.6's OpenGL blending (Bugdom's glows add with GL_SRC_ALPHA
+        /// and GL_ONE), depth fog by its linear and exponential formulas,
+        /// and the alpha test.
+        @Test func blendingFogAndAlphaTest() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let (dc, pixels) = context(16, 16)
+            func setInt(_ tag: UInt32, _ v: UInt32) { _ = ppc_call(method(dc, 1), [dc, tag, v], 3) }
+            func setFloat(_ tag: UInt32, _ v: Double) {
+                ppc_set_fpr(&g_ppc, 1, v)
+                _ = ppc_call(method(dc, 0), [dc, tag], 2)
+            }
+            func tri(_ z: Float, _ r: Float, _ g: Float, _ b: Float, _ a: Float) -> UInt32 {
+                Q.floats([-16, -16, z, 1, r, g, b, a,  48, -16, z, 1, r, g, b, a,  -16, 48, z, 1, r, g, b, a])
+            }
+            func frame(_ draw: () -> Void) {
+                _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
+                draw()
+                _ = ppc_call(method(dc, 14), [dc, 0], 2)
+            }
+            func near(_ v: UInt32, _ want: UInt32) -> Bool {
+                (0..<3).allSatisfy { k in
+                    let a = Int(v >> (8 * UInt32(k)) & 0xFF), b = Int(want >> (8 * UInt32(k)) & 0xFF)
+                    return abs(a - b) <= 3
+                }
+            }
+            let r = Q.words([0])
+            #expect(Q.call("QAEngineGestalt", [Q.call("QADeviceGetFirstEngine", [0]), 0, r]) == 0)
+            #expect(rd32(r) & (1 << 17 | 1 << 18 | 1 << 23) == 1 << 17 | 1 << 18 | 1 << 23) // fog, alpha test
+            setInt(0, 7) // ZFunction True: everything drawn
+            let blue = tri(0.5, 0, 0, 1, 1), red = tri(0.5, 1, 0, 0, 0.5)
+            // Additive: red at half alpha over blue, GL_SRC_ALPHA, GL_ONE.
+            setInt(9, 2); setInt(109, 0x302); setInt(110, 1)
+            frame {
+                _ = ppc_call(method(dc, 8), [dc, blue, blue + 32, blue + 64, 0], 5)
+                _ = ppc_call(method(dc, 8), [dc, red, red + 32, red + 64, 0], 5)
+            }
+            #expect(near(px(pixels, 16, 8, 8), 0x8000FF))
+            // GL_ZERO, GL_ONE_MINUS_SRC_COLOR multiplies: blue, drawn without
+            // blending, times one less red is blue still.
+            frame {
+                setInt(9, 0)
+                _ = ppc_call(method(dc, 8), [dc, blue, blue + 32, blue + 64, 0], 5)
+                setInt(9, 2); setInt(109, 0); setInt(110, 0x301)
+                _ = ppc_call(method(dc, 8), [dc, red, red + 32, red + 64, 0], 5)
+            }
+            #expect(px(pixels, 16, 8, 8) == 0x0000FF)
+            setInt(9, 0)
+            // Linear fog to green from z 0.5 to 1: at 0.75, half of each.
+            setInt(17, 2); setFloat(19, 0); setFloat(20, 1); setFloat(21, 0)
+            setFloat(22, 0.5); setFloat(23, 1)
+            let far = tri(0.75, 1, 0, 0, 1)
+            frame { _ = ppc_call(method(dc, 8), [dc, far, far + 32, far + 64, 0], 5) }
+            #expect(near(px(pixels, 16, 8, 8), 0x808000))
+            // Exponential: exp(-2 * 0.75) of the colour kept.
+            setInt(17, 3); setFloat(24, 2)
+            frame { _ = ppc_call(method(dc, 8), [dc, far, far + 32, far + 64, 0], 5) }
+            let kept = UInt32((exp(-1.5) * 255).rounded())
+            #expect(near(px(pixels, 16, 8, 8), kept << 16 | (255 - kept) << 8))
+            setInt(17, 0)
+            // The alpha test: alpha 0.5 fails "greater than 0.6", passes "less than".
+            setInt(31, 4); setFloat(46, 0.6)
+            frame {
+                _ = ppc_call(method(dc, 8), [dc, blue, blue + 32, blue + 64, 0], 5)
+                _ = ppc_call(method(dc, 8), [dc, red, red + 32, red + 64, 0], 5)
+            }
+            #expect(px(pixels, 16, 8, 8) == 0x0000FF)
+            setInt(31, 1)
+            setInt(9, 2); setInt(109, 1); setInt(110, 0) // GL_ONE, GL_ZERO: replace
+            frame {
+                _ = ppc_call(method(dc, 8), [dc, blue, blue + 32, blue + 64, 0], 5)
+                _ = ppc_call(method(dc, 8), [dc, red, red + 32, red + 64, 0], 5)
+            }
+            #expect(px(pixels, 16, 8, 8) == 0xFF0000)
+            Q.call("QADrawContextDelete", [dc])
+        }
+
+        /// A context on the screen's GDevice shows its frame there at the
+        /// screen's depth, 32 and 16 bits, inside the clip region only.
+        @Test func drawsIntoTheScreenThroughItsClip() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let gdh = rd32(UInt32(LM_MainDevice))
+            for depth in [32, 16] {
+                #expect(qd_screen_set_depth(Int32(depth)))
+                let pm = rd32(rd32(rd32(gdh) + UInt32(GDevice_gdPMap_off)))
+                let base = rd32(pm + UInt32(PixMap_baseAddr_off))
+                let rowBytes = UInt32(rd16(pm + UInt32(PixMap_rowBytes_off)) & 0x3FFF)
+                let dev = Q.words([1, gdh]) // kQADeviceGDevice
+                let engine = Q.call("QADeviceGetFirstEngine", [dev])
+                // 40 by 20 at (100, 60); the clip the left half (global).
+                let rect = Q.words([100, 140, 60, 80])
+                let clip = tb_NewRgn()
+                tb_SetRectRgn(clip, 100, 60, 120, 80)
+                let out = Q.words([0])
+                #expect(Q.call("QADrawContextNew", [dev, rect, Q.words([0, clip]), engine, 0, out]) == 0) // TQAClip: a region
+                let dc = rd32(out)
+                for x in 90..<150 { for y in 55..<85 {
+                    let a = base + UInt32(y) * rowBytes + UInt32(x * depth / 8)
+                    if depth == 32 { wr32(a, 0) } else { wr16(a, 0) }
+                } }
+                _ = ppc_call(method(dc, 13), [dc, 0, 0], 3) // renderStart
+                let red = Q.floats([-10, -10, 0.5, 1, 1, 0, 0, 1,  90, -10, 0.5, 1, 1, 0, 0, 1,  -10, 90, 0.5, 1, 1, 0, 0, 1])
+                _ = ppc_call(method(dc, 8), [dc, red, red + 32, red + 64, 0], 5)
+                _ = ppc_call(method(dc, 14), [dc, 0], 2) // renderEnd
+                func at(_ x: Int, _ y: Int) -> UInt32 {
+                    let a = base + UInt32(y) * rowBytes + UInt32(x * depth / 8)
+                    return depth == 32 ? rd32(a) & 0xFFFFFF : UInt32(rd16(a))
+                }
+                let want: UInt32 = depth == 32 ? 0xFF0000 : 0x7C00
+                #expect(at(100, 60) == want && at(119, 79) == want && at(110, 70) == want)
+                #expect(at(120, 70) == 0 && at(139, 70) == 0) // clipped
+                #expect(at(99, 70) == 0 && at(110, 59) == 0 && at(110, 80) == 0) // outside
+                Q.call("QADrawContextDelete", [dc])
+                tb_DisposeHandle(clip)
+            }
         }
     }
 }

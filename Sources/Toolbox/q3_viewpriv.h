@@ -55,6 +55,8 @@ typedef struct {
     float depth;
     int texture;
     bool clamp_u, clamp_v;
+    bool has_state; /* s is the state to draw it with */
+    r3d_state s;
 } deferred;
 
 struct q3view {
