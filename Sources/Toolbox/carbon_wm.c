@@ -141,7 +141,7 @@ static bool valid(gaddr w) { return wm_is_window(w); }
 
 static uint32_t class_of(gaddr w)
 {
-    gaddr v = tb_NewPtr(4, false, true);
+    gaddr v = mm_scratch_ptr(4, true);
     uint32_t cls = 0;
     if (v && tb_GetWindowClass(w, v) == noErr)
         cls = rd32(v);

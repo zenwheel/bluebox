@@ -258,7 +258,7 @@ static void describe_paper(gaddr d)
     char text[96];
     snprintf(text, sizeof text, "Paper: %.4g x %.4g in, %s", ps.paper_width / 72, ps.paper_height / 72,
              ps.landscape ? "landscape" : "portrait");
-    gaddr s = tb_NewPtr(256, false, true), type = tb_NewPtr(2, false, true), item = tb_NewPtr(4, false, true),
+    gaddr s = mm_scratch_ptr(256, true), type = mm_scratch_ptr(2, true), item = mm_scratch_ptr(4, true),
           r = tb_NewPtr(8, false, true);
     wr8(s, (uint8_t)strlen(text));
     gput(s + 1, text, (uint32_t)strlen(text));

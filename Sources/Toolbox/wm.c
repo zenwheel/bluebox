@@ -459,7 +459,7 @@ static void draw_title(gaddr w, qrect t, bool clear_behind)
         tw = avail;
     int x = t.left + (t.right - t.left - tw) / 2;
     if (clear_behind) {
-        gaddr r = tb_NewPtr(8, false, false);
+        gaddr r = mm_scratch_ptr(8, false);
         set_rect(r, t.top + 1, x - 6, t.bottom, x + tw + 6);
         tb_EraseRect(r);
         tb_DisposePtr(r);
@@ -479,7 +479,7 @@ static void wdef_draw(gaddr w, int var, int32_t param)
         theme_draw_window(w, coll ? var | 0x200 : var, ct, hilited, WindowRecord_goAwayFlag(w) != 0, has_zoom(var),
                           param))
         return;
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     tb_PenNormal();
     if (is_dialog_variant(var)) {
         if (var == 1) {
@@ -621,7 +621,7 @@ static void wdef_grow_icon(gaddr w, int var, bool small)
     qrect c = qrect_get(w + GrafPort_portRect_off);
     if (native_frame(var) || theme_draw_grow(c, WindowRecord_hilited(w) != 0, small))
         return;
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     tb_PenNormal();
     tb_MoveTo((int16_t)(c.right - 16), c.top);
     tb_LineTo((int16_t)(c.right - 16), (int16_t)(c.bottom - 1));
@@ -756,7 +756,7 @@ static void float_title_text(gaddr w, qrect bar)
     if (tw > avail)
         return;
     int x = bar.left + (bar.right - bar.left - tw) / 2;
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     set_rect(r, bar.top + 1, x - 4, bar.bottom, x + tw + 4);
     tb_EraseRect(r);
     tb_DisposePtr(r);
@@ -774,7 +774,7 @@ static void wdef124_draw(gaddr w, int var, int32_t param)
     if (theme_draw_window(w, tvar, ct, hilited, goaway, float_zoom(var), param))
         return;
     qrect b = float_bar(c, var);
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     tb_PenNormal();
     if (param == wInGoAway || param == wInZoomIn || param == wInZoomOut) {
         int part = param == wInGoAway ? 1 : 2, px, py;
@@ -3256,7 +3256,7 @@ int16_t tb_CreateNewWindow(uint32_t windowClass, uint32_t attributes, gaddr boun
     int16_t proc = wm_class_proc(windowClass, attributes);
     if (proc < 0)
         return errUnrecognizedWindowClass;
-    gaddr title = tb_NewPtr(2, true, true);
+    gaddr title = mm_scratch_ptr(2, true);
     gaddr w = new_window(0, qrect_get(bounds), title, false, proc, IN_FRONT, (attributes & kWindowCloseBoxAttribute) != 0,
                          0, true);
     tb_DisposePtr(title);

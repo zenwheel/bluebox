@@ -153,7 +153,7 @@ static uint32_t draw_state(gaddr ch, int pressed_part)
 
 static gaddr tmp_rect(qrect r)
 {
-    gaddr p = tb_NewPtr(8, false, false);
+    gaddr p = mm_scratch_ptr(8, false);
     qrect_put(p, r);
     return p;
 }
@@ -207,7 +207,7 @@ bool ap_pane_background(gaddr w, qrect r, uint16_t saved[3])
         qrect p = inset(tab_pane_of(x, (ap_ctl *)ci->ap), 2);
         if (r.left < p.left || r.top < p.top || r.left >= p.right || r.top >= p.bottom)
             continue; /* (some run on past the pane's edge) */
-        gaddr c = tb_NewPtr(6, false, false);
+        gaddr c = mm_scratch_ptr(6, false);
         tb_GetBackColor(c);
         for (int i = 0; i < 3; i++)
             saved[i] = rd16(c + (uint32_t)i * 2);
@@ -224,7 +224,7 @@ bool ap_pane_background(gaddr w, qrect r, uint16_t saved[3])
 
 void ap_pane_background_end(const uint16_t saved[3])
 {
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     for (int i = 0; i < 3; i++)
         wr16(c + (uint32_t)i * 2, saved[i]);
     tb_RGBBackColor(c);
@@ -329,7 +329,7 @@ static void load_content(ap_ctl *a, int16_t type, int16_t res)
     dispose_content(a);
     a->content_type = type;
     if (type == kControlContentIconSuiteRes) {
-        gaddr h = tb_NewPtr(4, false, true);
+        gaddr h = mm_scratch_ptr(4, true);
         if (tb_GetIconSuite(h, res, 0xFFFFFFFFu) == 0)
             a->content = rd32(h);
         tb_DisposePtr(h);
@@ -343,7 +343,7 @@ static void load_content(ap_ctl *a, int16_t type, int16_t res)
         if (!a->content && res >= 0 && res <= 2) {
             if (thme_in_use())
                 thme_icon_id(fourcc(kinds[res]), &id);
-            gaddr h = tb_NewPtr(4, false, true);
+            gaddr h = mm_scratch_ptr(4, true);
             if (tb_GetIconSuite(h, id, 0xFFFFFFFFu) == 0 && rd32(h)) {
                 a->content = rd32(h);
                 a->content_type = kControlContentIconSuiteRes;
@@ -543,7 +543,7 @@ static int standard_kind(gaddr ch)
 
 static gaddr track_info(gaddr ch, int kind, int press)
 {
-    gaddr info = tb_NewPtr(36, false, true);
+    gaddr info = mm_scratch_ptr(36, true);
     qrect r = crect(ch);
     ap_ctl *a = ap_of(ch);
     wr16(info, (uint16_t)kind);
@@ -1233,7 +1233,7 @@ typedef struct {
 
 static void white_bk(bk_saved *s)
 {
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     tb_GetBackColor(c);
     for (int i = 0; i < 3; i++)
         s->back[i] = rd16(c + (uint32_t)i * 2);
@@ -1246,7 +1246,7 @@ static void white_bk(bk_saved *s)
 
 static void restore_bk(const bk_saved *s)
 {
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     for (int i = 0; i < 3; i++)
         wr16(c + (uint32_t)i * 2, s->back[i]);
     tb_RGBBackColor(c);
@@ -1393,7 +1393,7 @@ static int32_t edit_data(gaddr ch, ap_ctl *a, const access *x, bool set)
                 return give(x, a->clear, a->clear_len);
             gaddr h = a->dialog ? 0 : te ? TERec_hText(rd32(te)) : 0;
             if (a->dialog) {
-                gaddr ih = tb_NewPtr(4, false, true), t = tb_NewPtr(2, false, true), r = tb_NewPtr(8, false, true);
+                gaddr ih = mm_scratch_ptr(4, true), t = mm_scratch_ptr(2, true), r = mm_scratch_ptr(8, true);
                 tb_GetDialogItem(a->dialog, (int16_t)a->item, t, ih, r);
                 h = rd32(ih);
                 tb_DisposePtr(r);
@@ -1410,7 +1410,7 @@ static int32_t edit_data(gaddr ch, ap_ctl *a, const access *x, bool set)
         }
         int32_t n = x->size > 0 ? x->size : 0;
         if (a->dialog) {
-            gaddr ih = tb_NewPtr(4, false, true), t = tb_NewPtr(2, false, true), r = tb_NewPtr(8, false, true);
+            gaddr ih = mm_scratch_ptr(4, true), t = mm_scratch_ptr(2, true), r = mm_scratch_ptr(8, true);
             tb_GetDialogItem(a->dialog, (int16_t)a->item, t, ih, r);
             gaddr h = rd32(ih);
             if (h) {
@@ -1515,7 +1515,7 @@ static void static_draw(gaddr ch, ap_ctl *a)
     uint8_t *t;
     int32_t n;
     static_text(ch, a, &t, &n);
-    gaddr p = tb_NewPtr(n ? n : 1, false, false);
+    gaddr p = mm_scratch_ptr(n ? n : 1, false);
     if (n)
         gput(p, t, (uint32_t)n);
     gaddr rp = tmp_rect(r);
@@ -1536,7 +1536,7 @@ static int32_t static_data(gaddr ch, ap_ctl *a, const access *x, bool set)
     switch (x->tag) {
     case TAG('t', 'e', 'x', 't'): {
         if (a->dialog) { /* the item's own text */
-            gaddr ih = tb_NewPtr(4, false, true), t = tb_NewPtr(2, false, true), r = tb_NewPtr(8, false, true);
+            gaddr ih = mm_scratch_ptr(4, true), t = mm_scratch_ptr(2, true), r = mm_scratch_ptr(8, true);
             tb_GetDialogItem(a->dialog, (int16_t)a->item, t, ih, r);
             gaddr h = rd32(ih);
             tb_DisposePtr(r);
@@ -1752,7 +1752,7 @@ static void clock_draw(gaddr ch, ap_ctl *a)
         ap_little_arrows((qrect){ (int16_t)top, (int16_t)(r.right - 13), (int16_t)(top + h), r.right },
                          a->focused ? draw_state(ch, 0) : 0);
     }
-    gaddr now = tb_NewPtr(4, false, true), s = tb_NewPtr(256, false, true);
+    gaddr now = mm_scratch_ptr(4, true), s = mm_scratch_ptr(256, true);
     if (a->clock_secs && !(a->clock_flags & 2))
         wr32(now, a->clock_secs);
     else
@@ -1761,7 +1761,7 @@ static void clock_draw(gaddr ch, ap_ctl *a)
     uint8_t buf[256];
     int n;
     if (v == 2 || v == 3) {
-        gaddr dt = tb_NewPtr(14, false, true);
+        gaddr dt = mm_scratch_ptr(14, true);
         tb_SecondsToDate(rd32(now), dt);
         int year = (int16_t)rd16(dt), month = (int16_t)rd16(dt + 2), day = (int16_t)rd16(dt + 4);
         tb_DisposePtr(dt);
@@ -2311,7 +2311,7 @@ static int32_t data(gaddr ch, ap_ctl *a, gaddr rec, bool set)
         return 0;
     case 15:
         if (x.tag == TAG('d', 'a', 't', 'e')) { /* LongDateRec */
-            gaddr ld = tb_NewPtr(28, false, true), secs = tb_NewPtr(8, false, true);
+            gaddr ld = mm_scratch_ptr(28, true), secs = mm_scratch_ptr(8, true);
             int32_t err = 0;
             if (!set) {
                 if (a->clock_secs)
@@ -2906,7 +2906,7 @@ gaddr ap_item_control(gaddr d, int item, int kind)
         if (stand_ins[i].dialog == d && stand_ins[i].item == item && stand_ins[i].ch && rd32(stand_ins[i].ch))
             return stand_ins[i].ch;
     int16_t proc = kind == statText ? 288 : kind == editText ? 272 : kind == iconItem ? 320 : kind == picItem ? 304 : 256;
-    gaddr r = tb_NewPtr(8, false, true), t = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true);
+    gaddr r = mm_scratch_ptr(8, true), t = mm_scratch_ptr(2, true), h = mm_scratch_ptr(4, true);
     tb_GetDialogItem(d, (int16_t)item, t, h, r);
     /* Out of the window's list, so that DrawControls and FindControl leave
      * the item to the Dialog Manager. */
@@ -3044,7 +3044,7 @@ bool ap_is_stand_in(gaddr ch)
 
 static int16_t set_data(gaddr ch, int16_t part, uint32_t tag, const void *bytes, int32_t n)
 {
-    gaddr p = tb_NewPtr(n, false, false);
+    gaddr p = mm_scratch_ptr(n, false);
     gput(p, bytes, (uint32_t)n);
     int16_t err = tb_SetControlData(ch, part, (int32_t)tag, n, p);
     tb_DisposePtr(p);

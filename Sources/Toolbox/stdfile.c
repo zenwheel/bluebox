@@ -104,7 +104,7 @@ static void draw_offscreen(gaddr d)
      * an old GrafPort (Word 5's Open dialog) has its BitMap in that place,
      * and draws into a 1-bit world's pixels through it. */
     bool color = (rd16(d + 6) & 0xC000) == 0xC000;
-    gaddr r = tb_NewPtr(8, false, true), gwp = tb_NewPtr(4, false, true);
+    gaddr r = mm_scratch_ptr(8, true), gwp = mm_scratch_ptr(4, true);
     qrect_put(r, pr);
     if (tb_NewGWorld(gwp, color ? 32 : 1, r, 0, 0, 0) || !rd32(gwp)) {
         tb_DisposePtr(r);
@@ -194,8 +194,8 @@ static int session_items(machine_file_item *out, int max)
     if (!session.dialog)
         return 0;
     gaddr d = session.dialog;
-    gaddr type = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true), r = tb_NewPtr(8, false, true);
-    gaddr text = tb_NewPtr(256, false, true);
+    gaddr type = mm_scratch_ptr(2, true), h = mm_scratch_ptr(4, true), r = mm_scratch_ptr(8, true);
+    gaddr text = mm_scratch_ptr(256, true);
     int n = 0, count = (int16_t)rd16(rd32(rd32(d + DialogRecord_items_off))) + 1;
     /* User items with something to draw (SimpleText's document and
      * stationery icons beside its radio buttons): the dialog is drawn. */
@@ -341,7 +341,7 @@ static void standard_user_items(gaddr d, int first_extra)
     static gaddr stub;
     if (!stub || native_fn_at(native_index_for(stub)) != user_item_native)
         stub = native_register(user_item_native, "SFUserItem", 0);
-    gaddr type = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true), r = tb_NewPtr(8, false, true);
+    gaddr type = mm_scratch_ptr(2, true), h = mm_scratch_ptr(4, true), r = mm_scratch_ptr(8, true);
     int count = (int16_t)rd16(rd32(rd32(d + DialogRecord_items_off))) + 1;
     for (int i = 1; i < first_extra && i <= count; i++) {
         tb_GetDialogItem(d, (int16_t)i, type, h, r);

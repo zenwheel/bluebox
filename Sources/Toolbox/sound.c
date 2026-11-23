@@ -593,7 +593,7 @@ static void call_back(channel *c, sndcmd cmd)
     gaddr proc = rd32(c->chan + SndChannel_callBack_off);
     if (!proc)
         return;
-    gaddr cp = tb_NewPtr(SndCommand_SIZEOF, false, true);
+    gaddr cp = mm_scratch_ptr(SndCommand_SIZEOF, true);
     wr16(cp, cmd.cmd);
     wr16(cp + 2, (uint16_t)cmd.p1);
     wr32(cp + 4, (uint32_t)cmd.p2);
@@ -2094,7 +2094,7 @@ static void file_play_done(channel *c, bool call_completion)
 /* Read count bytes at offset of an open file into guest memory at dst. */
 static int16_t file_read(int16_t refnum, uint32_t offset, gaddr dst, uint32_t count)
 {
-    gaddr pb = tb_NewPtr(80, false, true);
+    gaddr pb = mm_scratch_ptr(80, true);
     if (!pb)
         return memFullErr;
     wr16(pb + 24, (uint16_t)refnum);       /* ioRefNum */
@@ -2111,7 +2111,7 @@ static int16_t file_read(int16_t refnum, uint32_t offset, gaddr dst, uint32_t co
 
 static uint32_t file_eof(int16_t refnum)
 {
-    gaddr pb = tb_NewPtr(80, false, true);
+    gaddr pb = mm_scratch_ptr(80, true);
     if (!pb)
         return 0;
     wr16(pb + 24, (uint16_t)refnum);
@@ -2146,7 +2146,7 @@ typedef struct {
 static int16_t aiff_scan(int16_t refnum, aiff_info *a)
 {
     uint8_t form[12];
-    gaddr tmp = tb_NewPtr(64, false, true);
+    gaddr tmp = mm_scratch_ptr(64, true);
     if (!tmp)
         return memFullErr;
     uint32_t eof = file_eof(refnum);

@@ -35,7 +35,7 @@ static void set_desc(gaddr desc, uint32_t type, gaddr h)
 
 static uint32_t desc_type(gaddr desc) { return (uint32_t)AEDesc_descriptorType(desc); }
 
-static gaddr new_desc(void) { return tb_NewPtr(AEDesc_SIZEOF, false, true); }
+static gaddr new_desc(void) { return mm_scratch_ptr(AEDesc_SIZEOF, true); }
 
 static void free_desc(gaddr d)
 {
@@ -46,7 +46,7 @@ static void free_desc(gaddr d)
 /* A four-character parameter of a record, or 0. */
 static uint32_t param_code(gaddr rec, uint32_t key, uint32_t type)
 {
-    gaddr v = tb_NewPtr(4, false, true);
+    gaddr v = mm_scratch_ptr(4, true);
     uint32_t r = tb_AEGetParamPtr(rec, (int32_t)key, (int32_t)type, 0, v, 4, 0) == noErr ? rd32(v) : 0;
     tb_DisposePtr(v);
     return r;
@@ -520,7 +520,7 @@ static int16_t make_record(uint32_t type, uint32_t code_key, uint32_t code_type,
 int16_t tb_CreateObjSpecifier(int32_t desired_class, gaddr container, int32_t key_form, gaddr key_data,
                               int8_t dispose, gaddr spec)
 {
-    gaddr rec = new_desc(), v = tb_NewPtr(4, false, true);
+    gaddr rec = new_desc(), v = mm_scratch_ptr(4, true);
     int16_t err = tb_AECreateList(0, 0, 1, rec);
     wr32(v, (uint32_t)desired_class);
     if (!err)
@@ -543,7 +543,7 @@ int16_t tb_CreateObjSpecifier(int32_t desired_class, gaddr container, int32_t ke
 
 int16_t tb_CreateOffsetDescriptor(int32_t offset, gaddr desc)
 {
-    gaddr v = tb_NewPtr(4, false, true);
+    gaddr v = mm_scratch_ptr(4, true);
     wr32(v, (uint32_t)offset);
     int16_t err = tb_AECreateDesc((int32_t)T("long"), v, 4, desc);
     tb_DisposePtr(v);

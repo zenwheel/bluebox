@@ -483,7 +483,7 @@ static void text_entry(gaddr p, int n)
 
 void tb_DrawChar(int16_t thec)
 {
-    gaddr c = tb_NewPtr(1, false, false);
+    gaddr c = mm_scratch_ptr(1, false);
     wr8(c, (uint8_t)thec);
     text_entry(c, 1);
     tb_DisposePtr(c);
@@ -552,8 +552,8 @@ void tb_GetFontName(int16_t fnum, gaddr fnam)
         gput(fnam + 1, classic_fonts[k].name, (uint32_t)n);
         return;
     }
-    gaddr name = tb_NewPtr(256, false, true);
-    gaddr id = tb_NewPtr(2, false, false), type = tb_NewPtr(4, false, false);
+    gaddr name = mm_scratch_ptr(256, true);
+    gaddr id = mm_scratch_ptr(2, false), type = mm_scratch_ptr(4, false);
     uint8_t saved = rd8(LM_ResLoad);
     wr8(LM_ResLoad, 0);
     gaddr h = tb_GetResource((int32_t)fourcc("FOND"), fnum);
@@ -575,7 +575,7 @@ void tb_GetFNum(gaddr fnam, gaddr fnum)
     uint8_t saved = rd8(LM_ResLoad);
     wr8(LM_ResLoad, 0);
     gaddr h = tb_GetNamedResource((int32_t)fourcc("FOND"), fnam);
-    gaddr id = tb_NewPtr(2, false, false), type = tb_NewPtr(4, false, false);
+    gaddr id = mm_scratch_ptr(2, false), type = mm_scratch_ptr(4, false);
     if (h) {
         tb_GetResInfo(h, id, type, 0);
         wr16(fnum, rd16(id));

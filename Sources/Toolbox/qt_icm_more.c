@@ -1304,7 +1304,7 @@ static gaddr pd_items(const char names[][32], int n, int *height)
 static void pd_select(pdialog *d, int k)
 {
     d->chosen = k;
-    gaddr t = tb_NewPtr(16, false, true);
+    gaddr t = mm_scratch_ptr(16, true);
     for (int i = 0; i < d->n; i++) {
         tb_GetDialogItem(d->dialog, (int16_t)(4 + i), t, t + 4, t + 8);
         if (rd32(t + 4))
@@ -1350,7 +1350,7 @@ int16_t tb_QTCreateStandardParameterDialog(int32_t effectList, int32_t parameter
     }
     char names[MAX_PD_EFFECTS][32];
     int n = tb_QTCountChildrenOfType((int32_t)list, 0, (int32_t)fourcc("type"));
-    gaddr tmp = tb_NewPtr(40, false, true);
+    gaddr tmp = mm_scratch_ptr(40, true);
     for (int i = 0; i < n && d->n < MAX_PD_EFFECTS; i++) {
         int32_t ta = tb_QTFindChildByIndex((int32_t)list, 0, (int32_t)fourcc("type"), (int16_t)(i + 1), tmp);
         uint32_t id = rd32(tmp);
@@ -1377,7 +1377,7 @@ int16_t tb_QTCreateStandardParameterDialog(int32_t effectList, int32_t parameter
         return paramErr;
     int height;
     gaddr items = pd_items(names, d->n, &height);
-    gaddr r = tb_NewPtr(8, false, true), title = tb_NewPtr(32, false, true);
+    gaddr r = mm_scratch_ptr(8, true), title = mm_scratch_ptr(32, true);
     qrect_put(r, (qrect){ 80, 80, (int16_t)(80 + height), 80 + 370 });
     gput(title, "\x07" "Effects", 8);
     d->dialog = items ? tb_NewDialog(0, r, title, 1, 5 /* movableDBoxProc */, (gaddr)-1, 0, 0, items) : 0;
@@ -1410,7 +1410,7 @@ int16_t tb_QTIsStandardParameterDialogEvent(gaddr pEvent, int32_t createdDialog)
         return paramErr;
     if (!tb_IsDialogEvent(pEvent))
         return featureUnsupportedErr;
-    gaddr out = tb_NewPtr(8, false, true);
+    gaddr out = mm_scratch_ptr(8, true);
     int16_t r = featureUnsupportedErr;
     if (tb_DialogSelect(pEvent, out, out + 4) && rd32(out) == d->dialog) {
         int16_t item = (int16_t)rd16(out + 4);

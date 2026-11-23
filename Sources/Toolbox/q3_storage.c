@@ -90,7 +90,7 @@ static bool spec_open(q3storage *s)
 {
     if (s->opens++ > 0)
         return true;
-    gaddr spec = tb_NewPtr(72, false, true), ref = spec ? spec + 70 : 0;
+    gaddr spec = mm_scratch_ptr(72, true), ref = spec ? spec + 70 : 0;
     if (!spec) {
         s->opens--;
         return false;
@@ -165,7 +165,7 @@ uint32_t q3_storage_size(gaddr storage)
  * through a guest buffer. */
 static uint32_t file_io(int16_t refnum, bool write, uint32_t off, uint32_t count, uint8_t *host)
 {
-    gaddr buf = tb_NewPtr(8192, false, false);
+    gaddr buf = mm_scratch_ptr(8192, false);
     uint32_t done = 0;
     while (buf && done < count) {
         uint32_t n = count - done > 8192 ? 8192 : count - done, actual = 0;

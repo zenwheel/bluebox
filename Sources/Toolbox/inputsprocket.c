@@ -1184,7 +1184,7 @@ static bool configurable(const element *e) { return e->kind == kButton || e->kin
  * by its place, kind, label and name, and whether the mouse steers. */
 static bool controls_path(char *out, size_t size)
 {
-    gaddr tmp = tb_NewPtr(2 + 4 + 64, false, true);
+    gaddr tmp = mm_scratch_ptr(2 + 4 + 64, true);
     if (!tmp)
         return false;
     gaddr vref = tmp, dir = tmp + 2, name = tmp + 6;

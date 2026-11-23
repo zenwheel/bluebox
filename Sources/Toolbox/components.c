@@ -137,7 +137,7 @@ static int32_t call_entry(instance *in, gaddr params)
  * so its storage), Internet Config's open function among others. */
 static int32_t send_request(instance *in, uint32_t ci, int16_t what, int has_arg, uint32_t arg)
 {
-    gaddr p = tb_NewPtr(12, false, true);
+    gaddr p = mm_scratch_ptr(12, true);
     if (!p)
         return memFullErr;
     wr8(p + 1, has_arg ? 4 : 0);
@@ -1224,7 +1224,7 @@ static void ic_file_name(gaddr str)
  * themselves and call it damaged when it has none (Internet Explorer). */
 void ic_make_file(void)
 {
-    gaddr tmp = tb_NewPtr(2 + 4 + 64 + FSSpec_SIZEOF, false, true);
+    gaddr tmp = mm_scratch_ptr(2 + 4 + 64 + FSSpec_SIZEOF, true);
     if (!tmp)
         return;
     gaddr vref = tmp, dir = tmp + 2, name = tmp + 6, spec = tmp + 70;

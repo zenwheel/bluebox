@@ -2436,7 +2436,7 @@ void qt_stream_adopt(gaddr movie)
         int32_t media = tb_GetTrackMedia(tb_GetMovieIndTrack((int32_t)movie, t));
         if (!media)
             continue;
-        gaddr type = tb_NewPtr(4, false, true);
+        gaddr type = mm_scratch_ptr(4, true);
         tb_GetMediaHandlerDescription(media, type, 0, 0);
         bool strm = rd32(type) == fourcc("strm");
         tb_DisposePtr(type);

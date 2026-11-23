@@ -270,7 +270,7 @@ static uint32_t features(gaddr ch)
 
 static gaddr tmp_rect(qrect r)
 {
-    gaddr p = tb_NewPtr(8, false, false);
+    gaddr p = mm_scratch_ptr(8, false);
     qrect_put(p, r);
     return p;
 }
@@ -369,7 +369,7 @@ static void cdef0_draw(gaddr ch)
     title_text(ch, title, &n);
     gaddr port = qd_port();
     int tw = qd_text_width(port, title, n);
-    gaddr fi = tb_NewPtr(8, false, false);
+    gaddr fi = mm_scratch_ptr(8, false);
     tb_GetFontInfo(fi);
     int asc = (int16_t)rd16(fi), desc = (int16_t)rd16(fi + 2);
     tb_DisposePtr(fi);
@@ -841,7 +841,7 @@ static void popup_parts(gaddr ch, qrect *title, qrect *box)
     if (cvariant(ch) & popupVariableWidth) {
         gaddr mh = popup_menu(ch);
         if (mh) {
-            gaddr s = tb_NewPtr(256, false, true);
+            gaddr s = mm_scratch_ptr(256, true);
             tb_GetMenuItemText(mh, cvalue(ch), s);
             uint8_t buf[256];
             gget(buf, s + 1, rd8(s));
@@ -869,7 +869,7 @@ static void popup_draw_platinum(gaddr ch, qrect box, int base)
     gaddr mh = popup_menu(ch);
     if (!mh)
         return;
-    gaddr s = tb_NewPtr(256, false, true);
+    gaddr s = mm_scratch_ptr(256, true);
     tb_GetMenuItemText(mh, cvalue(ch), s);
     uint8_t buf[256];
     int len = rd8(s);
@@ -890,7 +890,7 @@ static void popup_draw(gaddr ch)
     gaddr port = qd_port();
     qrect title, box;
     popup_parts(ch, &title, &box);
-    gaddr fi = tb_NewPtr(8, false, false);
+    gaddr fi = mm_scratch_ptr(8, false);
     tb_GetFontInfo(fi);
     int asc = (int16_t)rd16(fi), desc = (int16_t)rd16(fi + 2);
     tb_DisposePtr(fi);
@@ -927,7 +927,7 @@ static void popup_draw(gaddr ch)
     /* With the macOS appearance, macOS's pop-up button. */
     gaddr mh0 = popup_menu(ch);
     if (mh0) {
-        gaddr s = tb_NewPtr(256, false, true);
+        gaddr s = mm_scratch_ptr(256, true);
         tb_GetMenuItemText(mh0, cvalue(ch), s);
         uint8_t buf[256];
         int len = rd8(s);
@@ -956,7 +956,7 @@ static void popup_draw(gaddr ch)
     tb_LineTo(frame.right, (int16_t)(frame.top + 3));
     gaddr mh = popup_menu(ch);
     if (mh) {
-        gaddr s = tb_NewPtr(256, false, true);
+        gaddr s = mm_scratch_ptr(256, true);
         tb_GetMenuItemText(mh, cvalue(ch), s);
         uint8_t buf[256];
         int len = rd8(s);
@@ -2286,7 +2286,7 @@ static int16_t data_access(gaddr ch, int16_t part, int32_t tag, int32_t size, ga
     }
     if (!(features(ch) & kControlSupportsDataAccess))
         return errDataNotSupported;
-    gaddr rec = tb_NewPtr(16, false, true);
+    gaddr rec = mm_scratch_ptr(16, true);
     wr32(rec, (uint32_t)tag);
     wr32(rec + 4, (uint32_t)(int32_t)part);
     wr32(rec + 8, (uint32_t)size);

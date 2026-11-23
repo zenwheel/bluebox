@@ -77,7 +77,7 @@ static size_t build_record(const uint8_t *path, size_t plen, const char *host_pa
     be16(rec + 42, 0x4244); /* 'BD': HFS */
     char host[PATH_MAX];
     if (fm_host_of_mac_path(path, plen, host, sizeof host)) {
-        gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+        gaddr spec = mm_scratch_ptr(FSSpec_SIZEOF, true);
         fm_spec_for_path(host, spec);
         be32(rec + 46, rd32(spec + FSSpec_parID_off));
         tb_DisposePtr(spec);

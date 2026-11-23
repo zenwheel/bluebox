@@ -426,7 +426,7 @@ static void mn_AcquireRootMenu(ppc_cpu *c)
  * Manager knows. */
 static gaddr submenu_of(gaddr m, int item)
 {
-    gaddr cmd = tb_NewPtr(4, false, true);
+    gaddr cmd = mm_scratch_ptr(4, true);
     gaddr sub = 0;
     if (cmd) {
         tb_GetItemCmd(m, (int16_t)item, cmd);
@@ -1053,7 +1053,7 @@ static void mn_ChangeMenuItemPropertyAttributes(ppc_cpu *c)
 
 static uint32_t command_of(gaddr m, int i)
 {
-    gaddr v = tb_NewPtr(4, true, true);
+    gaddr v = mm_scratch_ptr(4, true);
     uint32_t cmd = 0;
     if (v && tb_GetMenuItemCommandID(m, (int16_t)i, v) == noErr)
         cmd = rd32(v);

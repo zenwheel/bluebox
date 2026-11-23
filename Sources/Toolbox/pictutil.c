@@ -480,8 +480,8 @@ static int16_t survey_picture(pict_survey *s, gaddr pic)
 
     /* Drawn into a port that shows nothing. */
     gaddr saved = qd_port();
-    gaddr port = tb_NewPtr(GrafPort_SIZEOF, false, true), bm = tb_NewPtr(BitMap_SIZEOF, false, true);
-    gaddr bits = tb_NewPtr(2, false, true), dst = tb_NewPtr(8, false, false);
+    gaddr port = mm_scratch_ptr(GrafPort_SIZEOF, true), bm = mm_scratch_ptr(BitMap_SIZEOF, true);
+    gaddr bits = mm_scratch_ptr(2, true), dst = mm_scratch_ptr(8, false);
     if (!port || !bm || !bits || !dst) {
         tb_DisposePtr(port);
         tb_DisposePtr(bm);

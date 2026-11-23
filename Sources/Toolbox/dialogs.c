@@ -104,7 +104,7 @@ static void edit_bk_begin(gaddr d, edit_bk *b)
     b->on = (dialog_flags(d) & kDialogFlagsUseThemeBackground) != 0;
     if (!b->on)
         return;
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     tb_GetBackColor(c);
     for (int i = 0; i < 3; i++)
         b->back[i] = rd16(c + (uint32_t)i * 2);
@@ -119,7 +119,7 @@ static void edit_bk_end(const edit_bk *b)
 {
     if (!b->on)
         return;
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     for (int i = 0; i < 3; i++)
         wr16(c + (uint32_t)i * 2, b->back[i]);
     tb_RGBBackColor(c);
@@ -263,7 +263,7 @@ static void activate_edit(gaddr d, int n, int start, int end)
     /* The item's font ('dftb'), or the dialog's. */
     item_font_saved fs;
     item_font_begin(d, n, &fs);
-    gaddr fi = tb_NewPtr(8, false, false);
+    gaddr fi = mm_scratch_ptr(8, false);
     tb_GetFontInfo(fi);
     t = rd32(te);
     TERec_set_txFont(t, GrafPort_txFont(d));
@@ -297,8 +297,8 @@ static gaddr make_item(gaddr d, int i)
     gaddr made = 0;
     if (type & ctrlItem) {
         int kind = type & 3;
-        gaddr r = tb_NewPtr(8, false, false);
-        gaddr title = tb_NewPtr(256, false, false);
+        gaddr r = mm_scratch_ptr(8, false);
+        gaddr title = mm_scratch_ptr(256, false);
         it = item_at(d, i);
         gmemcpy(r, it + 4, 8);
         if (kind == resCtrl) {
@@ -322,7 +322,7 @@ static gaddr make_item(gaddr d, int i)
         tb_DisposePtr(r);
         tb_DisposePtr(title);
     } else if (type == statText || type == editText) {
-        gaddr data = tb_NewPtr(len ? len : 1, false, false);
+        gaddr data = mm_scratch_ptr(len ? len : 1, false);
         gmemcpy(data, item_at(d, i) + 14, (uint32_t)len);
         made = text_handle_from(data, (uint32_t)len);
         tb_DisposePtr(data);
@@ -340,7 +340,7 @@ static gaddr make_item(gaddr d, int i)
  * nil).  Without an edit text item it keeps a text of its own. */
 static gaddr new_dialog_te(gaddr d, qrect rect)
 {
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     qrect_put(r, rect);
     gaddr saved = qd_port();
     tb_SetPort(d);
@@ -454,7 +454,7 @@ void tb_AppendDITL(gaddr d, gaddr ditl, int16_t method)
     if (WindowRecord_visible(d)) {
         gaddr saved = qd_port();
         tb_SetPort(d);
-        gaddr rp = tb_NewPtr(8, false, false);
+        gaddr rp = mm_scratch_ptr(8, false);
         for (int i = old + 1; i <= old + added; i++) {
             qrect r = item_rect(d, i);
             int out = (item_type(d, i) & 0x7F) == editText ? 4 : 0; /* with its frame */
@@ -600,7 +600,7 @@ static void apply_dftb(gaddr d, int16_t id, int base)
         }
         o += 24 + 1 + nl;
         if (i < item_count(d) && (item_type(d, i + 1) & ctrlItem) && item_handle(d, i + 1)) {
-            gaddr rec = tb_NewPtr(24, false, false);
+            gaddr rec = mm_scratch_ptr(24, false);
             gput(rec, f, 24);
             tb_SetControlFontStyle(item_handle(d, i + 1), rec);
             tb_DisposePtr(rec);
@@ -647,7 +647,7 @@ static void apply_ictb(gaddr d, int16_t id)
         if (data & 0x8000) { /* the font by name */
             uint32_t at = (uint16_t)font;
             if (at < len && at + 1 + rd8(p + at) <= len) {
-                gaddr name = tb_NewPtr(256, false, true), num = tb_NewPtr(2, false, true);
+                gaddr name = mm_scratch_ptr(256, true), num = mm_scratch_ptr(2, true);
                 gmemcpy(name, rd32(h) + at, rd8(rd32(h) + at) + 1u);
                 tb_GetFNum(name, num);
                 font = (int16_t)rd16(num);
@@ -776,7 +776,7 @@ void tb_CloseDialog(gaddr d)
     gaddr te = edit_te(d);
     if (te) {
         if (edit_item(d) > 0)
-            TERec_set_hText(rd32(te), tb_NewHandle(0, false, false)); /* the item owns its text */
+            TERec_set_hText(rd32(te), mm_scratch_handle(0, false)); /* the item owns its text */
         tb_TEDispose(te);
         wr32(d + DialogRecord_textH_off, 0);
     }
@@ -882,7 +882,7 @@ void tb_SetDialogItemText(gaddr item, gaddr text)
         tb_TESetSelect(32767, 32767, edit_te(d));
     }
     if (WindowRecord_visible(d)) {
-        gaddr r = tb_NewPtr(8, false, false);
+        gaddr r = mm_scratch_ptr(8, false);
         qrect_put(r, item_rect(d, i));
         uint16_t bk[3];
         bool pane = ap_pane_background(d, item_rect(d, i), bk);
@@ -965,9 +965,9 @@ static void draw_text_item(gaddr h, qrect r, bool substitute)
             out[k++] = src[i];
         }
     }
-    gaddr text = tb_NewPtr((int32_t)(k ? k : 1), false, false);
+    gaddr text = mm_scratch_ptr((int32_t)(k ? k : 1), false);
     gput(text, out, k);
-    gaddr rp = tb_NewPtr(8, false, false);
+    gaddr rp = mm_scratch_ptr(8, false);
     qrect_put(rp, r);
     tb_TETextBox(text, (int32_t)k, rp, teJustLeft);
     tb_DisposePtr(rp);
@@ -1006,7 +1006,7 @@ static void draw_item(gaddr d, int n)
     if (r.left > 8192)
         return; /* hidden */
     gaddr h = item_handle(d, n);
-    gaddr rp = tb_NewPtr(8, false, false);
+    gaddr rp = mm_scratch_ptr(8, false);
     qrect_put(rp, r);
     uint16_t bk[3];
     bool pane = !(type & ctrlItem) && ap_pane_background(d, r, bk);
@@ -1038,7 +1038,7 @@ static void draw_item(gaddr d, int n)
             ap_well_frame((qrect){ (int16_t)(r.top - 2), (int16_t)(r.left - 2), (int16_t)(r.bottom + 2), (int16_t)(r.right + 2) },
                           WindowRecord_hilited(d) ? 1 : 0);
         } else if (!native_draw_edit_frame(f, n == edit_item(d))) {
-            gaddr fp = tb_NewPtr(8, false, false);
+            gaddr fp = mm_scratch_ptr(8, false);
             qrect_put(fp, f);
             tb_PenNormal();
             tb_FrameRect(fp);
@@ -1122,7 +1122,7 @@ static void draw_default_ring(gaddr d)
     }
     if (button && rd32(button) && theme_draw_ring(r, ControlRecord_contrlHilite(rd32(button)) != 255))
         return; /* a Kaleidoscope scheme's */
-    gaddr rp = tb_NewPtr(8, false, false);
+    gaddr rp = mm_scratch_ptr(8, false);
     qrect_put(rp, (qrect){ (int16_t)(r.top - 4), (int16_t)(r.left - 4), (int16_t)(r.bottom + 4), (int16_t)(r.right + 4) });
     tb_PenSize(3, 3);
     tb_FrameRoundRect(rp, 16, 16);
@@ -1183,8 +1183,8 @@ void tb_PlotIcon(gaddr rect, gaddr icon)
 {
     if (!icon || !rd32(icon))
         return;
-    gaddr bm = tb_NewPtr(14, false, true);
-    gaddr src = tb_NewPtr(8, false, false);
+    gaddr bm = mm_scratch_ptr(14, true);
+    gaddr src = mm_scratch_ptr(8, false);
     tb_HLock(icon);
     wr32(bm, rd32(icon));
     wr16(bm + 4, 4);
@@ -1211,7 +1211,7 @@ int8_t tb_IsDialogEvent(gaddr evt)
     if (!kind_dialog(front))
         return 0;
     if (what == mouseDown) {
-        gaddr wp = tb_NewPtr(4, false, true);
+        gaddr wp = mm_scratch_ptr(4, true);
         int16_t part = tb_FindWindow(rd32(evt + EventRecord_where_off), wp);
         bool mine = part == inContent && rd32(wp) == front;
         tb_DisposePtr(wp);
@@ -1276,12 +1276,12 @@ int8_t tb_DialogSelect(gaddr evt, gaddr dpp, gaddr itemp)
         break;
     }
     case mouseDown: {
-        gaddr pt = tb_NewPtr(4, false, false);
+        gaddr pt = mm_scratch_ptr(4, false);
         wr32(pt, rd32(evt + EventRecord_where_off));
         tb_GlobalToLocal(pt);
         uint32_t p = rd32(pt);
         tb_DisposePtr(pt);
-        gaddr chp = tb_NewPtr(4, false, true);
+        gaddr chp = mm_scratch_ptr(4, true);
         int16_t part = tb_FindControl(p, d, chp);
         gaddr ch = rd32(chp);
         tb_DisposePtr(chp);
@@ -1606,8 +1606,8 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
     }
     if (host_alert_instead(d, itemp))
         return;
-    gaddr evt = tb_NewPtr(EventRecord_SIZEOF, false, true);
-    gaddr dp = tb_NewPtr(4, false, true);
+    gaddr evt = mm_scratch_ptr(EventRecord_SIZEOF, true);
+    gaddr dp = mm_scratch_ptr(4, true);
     gaddr outer = in_modal;
     in_modal = d;
     int x = extra_index(d, false);
@@ -2020,7 +2020,7 @@ int dialog_button(gaddr d, int n, char *title, size_t size, int *x, int *y)
                   ((type & 0x7F) == (ctrlItem | resCtrl) && h && rd32(h) && ctl_push_button(h, true));
     if (!button || !h || !rd32(h) || r.left >= 8192 || !ControlRecord_contrlVis(rd32(h)))
         return 0;
-    gaddr t = tb_NewPtr(256, false, true);
+    gaddr t = mm_scratch_ptr(256, true);
     tb_GetControlTitle(h, t);
     uint8_t text[256];
     gget(text, t + 1, rd8(t));

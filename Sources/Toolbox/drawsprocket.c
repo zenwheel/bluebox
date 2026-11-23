@@ -235,7 +235,7 @@ static void dsp_Reserve(ppc_cpu *c)
     wr16(ctx + CTX_TOP, 0);
 
     /* The back buffer: a GWorld of that size and depth. */
-    gaddr r = tb_NewPtr(8, true, true), gwp = tb_NewPtr(4, true, true);
+    gaddr r = mm_scratch_ptr(8, true), gwp = mm_scratch_ptr(4, true);
     wr16(r + 4, (uint16_t)h);
     wr16(r + 6, (uint16_t)w);
     gaddr ctab = want && back <= 8 ? rd32(want + 24) : 0;
@@ -250,13 +250,13 @@ static void dsp_Reserve(ppc_cpu *c)
 
 static void black_window(void)
 {
-    gaddr r = tb_NewPtr(16, true, true);
+    gaddr r = mm_scratch_ptr(16, true);
     wr16(r + 4, (uint16_t)g_screen_height);
     wr16(r + 6, (uint16_t)g_screen_width);
     gaddr title = r + 8, black = r + 10;
     gaddr w = tb_NewCWindow(0, r, title, true, 2 /* plainDBox */, 0xFFFFFFFFu, false, 0);
     if (w) {
-        gaddr saved = tb_NewPtr(4, false, true);
+        gaddr saved = mm_scratch_ptr(4, true);
         tb_GetPort(saved);
         tb_SetPort(w);
         tb_RGBForeColor(black);

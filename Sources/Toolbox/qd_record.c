@@ -178,7 +178,7 @@ void qd_rec_text(gaddr port, int family, int size, int face, int x, int y, const
     int dh, dv;
     device_offset(port, &dh, &dv);
     op->font_id = (int16_t)family;
-    gaddr name = tb_NewPtr(256, false, true);
+    gaddr name = mm_scratch_ptr(256, true);
     tb_GetFontName((int16_t)family, name);
     uint32_t n = rd8(name) < sizeof op->font_name - 1 ? rd8(name) : sizeof op->font_name - 1;
     gget(op->font_name, name + 1, n);

@@ -139,7 +139,7 @@ static void read_region(reader *r, const mapping *m, hrgn *out)
         size = 10;
     r->p = start;
     need(r, (uint32_t)size);
-    gaddr h = tb_NewHandle(size, false, false);
+    gaddr h = mm_scratch_handle(size, false);
     gmemcpy(rd32(h), start, (uint32_t)size);
     r->p = start;
     skip(r, (uint32_t)size);
@@ -367,17 +367,6 @@ static void decode_pixels(reader *r, const pixinfo *pi, bool packed, image *img)
     bb_free(row);
 }
 
-/* A block of Blue Box's own while a picture is drawn, from the system
- * heap when it has room: not the program's zone, where a decoded image
- * the size of the window took the place of handles the program had just
- * disposed of and still read (Font List's Layout, which then disposed of
- * what it read there and ran out of master pointers). */
-static gaddr own_ptr(int32_t size, bool clear)
-{
-    gaddr p = tb_NewPtr(size, true, clear);
-    return p ? p : tb_NewPtr(size, false, clear);
-}
-
 /* Show an image: dithered to 1 bit through CopyBits (so clipping, scaling
  * and transfer modes apply), and recorded in colour when printing. */
 static void show_image(const image *img, qrect src, qrect dst, int mode, const hrgn *mask)
@@ -392,10 +381,15 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
      * an ordered dither. */
     bool deep = qd_port_pixels(port).depth > 1 || (rd16(port + GrafPort_portBits_off + 4) & 0x8000);
     uint32_t rb = deep ? (uint32_t)img->w * 4 : (uint32_t)((img->w + 15) / 16 * 2);
-    gaddr bits = own_ptr((int32_t)(rb * (uint32_t)img->h), true);
+    /* Blue Box's own blocks, not the program's (mm_scratch_ptr): in its
+     * zone, a decoded image the size of the window took the place of
+     * handles the program had just disposed of and still read (Font
+     * List's Layout, which then disposed of what it read there and ran
+     * out of master pointers). */
+    gaddr bits = mm_scratch_ptr((int32_t)(rb * (uint32_t)img->h), true);
     if (!bits)
         return;
-    gaddr bm = own_ptr(PixMap_SIZEOF, true);
+    gaddr bm = mm_scratch_ptr(PixMap_SIZEOF, true);
     if (deep) {
         for (int y = 0; y < img->h; y++)
             for (int x = 0; x < img->w; x++) {
@@ -421,7 +415,7 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
                 }
             }
     }
-    gaddr sr = own_ptr(8, false), dr = own_ptr(8, false);
+    gaddr sr = mm_scratch_ptr(8, false), dr = mm_scratch_ptr(8, false);
     wr32(bm, bits);
     wr16(bm + 4, (uint16_t)(rb | (deep ? 0x8000 : 0)));
     qrect_put(bm + 6, (qrect){ 0, 0, (int16_t)img->h, (int16_t)img->w });
@@ -558,7 +552,7 @@ enum { V_FRAME, V_PAINT, V_ERASE, V_INVERT, V_FILL };
 
 static void shape_verb(int kind, int verb, qrect q, const last_shapes *ls)
 {
-    gaddr r = tb_NewPtr(8, false, false), pat = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false), pat = mm_scratch_ptr(8, false);
     qrect_put(r, q);
     gput(pat, ls->fill_pat, 8);
     switch (kind) {
@@ -599,7 +593,7 @@ static void shape_verb(int kind, int verb, qrect q, const last_shapes *ls)
 
 static void region_verb(int verb, const hrgn *shape, const last_shapes *ls)
 {
-    gaddr h = tb_NewRgn(), pat = tb_NewPtr(8, false, false);
+    gaddr h = tb_NewRgn(), pat = mm_scratch_ptr(8, false);
     rgn_write(h, shape);
     gput(pat, ls->fill_pat, 8);
     if (verb == V_FRAME) tb_FrameRgn(h);
@@ -629,7 +623,7 @@ static void poly_verb(int verb, const poly *pl, const last_shapes *ls)
 
 static void draw_text_op(gaddr port, reader *r, int n)
 {
-    gaddr t = tb_NewPtr(n ? n : 1, false, false);
+    gaddr t = mm_scratch_ptr(n ? n : 1, false);
     for (int i = 0; i < n; i++)
         wr8(t + (uint32_t)i, (uint8_t)r8(r));
     tb_DrawText(t, 0, (int16_t)n);
@@ -638,7 +632,7 @@ static void draw_text_op(gaddr port, reader *r, int n)
 
 static void set_pat(void (*fn)(gaddr), const uint8_t pat[8])
 {
-    gaddr p = tb_NewPtr(8, false, false);
+    gaddr p = mm_scratch_ptr(8, false);
     gput(p, pat, 8);
     fn(p);
     tb_DisposePtr(p);
@@ -648,7 +642,7 @@ static void set_pat(void (*fn)(gaddr), const uint8_t pat[8])
  * PicComment takes it. */
 static void play_comment(reader *r, int kind, int n)
 {
-    gaddr h = tb_NewHandle(n, false, false);
+    gaddr h = mm_scratch_handle(n, false);
     if (!h || !rd32(h)) {
         skip(r, (uint32_t)n);
         return;
@@ -771,7 +765,7 @@ static void play(reader *r, mapping *m, gaddr port, const hrgn *base_clip)
                 survey_rgb(qd_survey, c);
             if ((op == 0x1A || op == 0x1B) && qd_port_is_color(qd_port())) {
                 /* RGBFgCol, RGBBkCol: the colour itself in a colour port */
-                gaddr rgb = tb_NewPtr(6, false, false);
+                gaddr rgb = mm_scratch_ptr(6, false);
                 wr16(rgb, c[0]);
                 wr16(rgb + 2, c[1]);
                 wr16(rgb + 4, c[2]);
@@ -818,12 +812,12 @@ static void play(reader *r, mapping *m, gaddr port, const hrgn *base_clip)
             int len = (uint16_t)r16(r);
             gaddr start = r->p;
             int old_id = r16(r);
-            gaddr name = tb_NewPtr(256, false, true);
+            gaddr name = mm_scratch_ptr(256, true);
             int nl = r8(r);
             wr8(name, (uint8_t)nl);
             for (int i = 0; i < nl; i++)
                 wr8(name + 1 + (uint32_t)i, (uint8_t)r8(r));
-            gaddr num = tb_NewPtr(2, false, true);
+            gaddr num = mm_scratch_ptr(2, true);
             tb_GetFNum(name, num);
             int fid = (int16_t)rd16(num);
             if (qd_survey) {

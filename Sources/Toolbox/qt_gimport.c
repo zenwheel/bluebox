@@ -185,7 +185,7 @@ static int16_t set_handle(importer *g, gaddr h)
 /* The picture of a PICT file, in a new handle. */
 static gaddr pict_handle(importer *g)
 {
-    gaddr h = tb_NewHandle((int32_t)(g->len - 512), false, false);
+    gaddr h = mm_scratch_handle((int32_t)(g->len - 512), false);
     if (h && rd32(h))
         gput(rd32(h), g->data + 512, (uint32_t)(g->len - 512));
     return h;
@@ -224,13 +224,13 @@ static int16_t draw(importer *g)
 {
     if (g->kind == KIND_NONE)
         return paramErr;
-    gaddr saved = tb_NewPtr(8, false, true);
+    gaddr saved = mm_scratch_ptr(8, true);
     if (!saved)
         return memFullErr;
     tb_GetGWorld(saved, saved + 4);
     if (g->port)
         tb_SetGWorld(g->port, g->gdh);
-    gaddr r = tb_NewPtr(8, false, true);
+    gaddr r = mm_scratch_ptr(8, true);
     if (r) {
         put_rect(r, g->bounds);
         if (g->kind == KIND_PICT) {

@@ -55,7 +55,7 @@ static uint32_t active_proc, active_refcon, send_proc, send_refcon, create_proc,
 /* A descriptor of text or a long into a guest AEDesc. */
 static int16_t put_desc(uint32_t type, const void *data, uint32_t n, gaddr out)
 {
-    gaddr p = tb_NewPtr(n ? (int32_t)n : 1, false, false);
+    gaddr p = mm_scratch_ptr(n ? (int32_t)n : 1, false);
     if (n)
         gput(p, data, n);
     int16_t err = tb_AECreateDesc((int32_t)type, p, (int32_t)n, out);
@@ -247,7 +247,7 @@ static uint8_t *desc_bytes(gaddr desc, size_t *n)
 static int32_t names_to_desc(uint32_t list_id, gaddr out)
 {
     int32_t err = tb_AECreateList(0, 0, 0, out);
-    gaddr item = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    gaddr item = mm_scratch_ptr(AEDesc_SIZEOF, true);
     for (size_t i = 0, n = as_list_length(list_id); !err && i < n; i++) {
         const uint8_t *t;
         size_t len = as_list_text(list_id, i, &t);
@@ -319,7 +319,7 @@ static int32_t terminology_of(gaddr spec, uint32_t type, int16_t id, gaddr out)
 /* The system's terminology ('aeut') is in the AppleScript extension. */
 static int32_t sys_terminology(int16_t id, gaddr out)
 {
-    gaddr p = tb_NewPtr(8, false, true), name = tb_NewPtr(16, false, true), spec = tb_NewPtr(FSSpec_SIZEOF, true, true);
+    gaddr p = mm_scratch_ptr(8, true), name = mm_scratch_ptr(16, true), spec = mm_scratch_ptr(FSSpec_SIZEOF, true);
     int32_t err = errOSACantGetTerminology;
     if (p && name && spec) {
         wr8(name, 11);
@@ -688,7 +688,7 @@ static gaddr new_pstring(const uint8_t *text, size_t n)
 {
     if (n > 255)
         n = 255;
-    gaddr p = tb_NewPtr((int32_t)n + 1, false, false);
+    gaddr p = mm_scratch_ptr((int32_t)n + 1, false);
     wr8(p, (uint8_t)n);
     gput(p + 1, text, (uint32_t)n);
     return p;

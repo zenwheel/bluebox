@@ -125,7 +125,7 @@ static void use_style(const tstyle *s)
 
 static void use_color(const tstyle *s)
 {
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     for (int k = 0; k < 3; k++)
         wr16(c + (uint32_t)k * 2, s->color[k]);
     tb_RGBForeColor(c);
@@ -139,7 +139,7 @@ static void measure(tstyle *s)
     int16_t f = GrafPort_txFont(p), z = GrafPort_txSize(p);
     uint8_t face = GrafPort_txFace(p);
     use_style(s);
-    gaddr info = tb_NewPtr(8, false, false);
+    gaddr info = mm_scratch_ptr(8, false);
     tb_GetFontInfo(info);
     int asc = (int16_t)rd16(info), desc = (int16_t)rd16(info + 2), lead = (int16_t)rd16(info + 6);
     tb_DisposePtr(info);
@@ -606,7 +606,7 @@ static void draw_runs(gaddr teh, int ls, int le)
     if (!styled(teh)) {
         qd_draw_text(qd_port(), buf, le - ls);
     } else {
-        gaddr saved = tb_NewPtr(6, false, false);
+        gaddr saved = mm_scratch_ptr(6, false);
         tb_GetForeColor(saved);
         for (int i = ls; i < le;) {
             int r = run_of(teh, i), end = run_start(teh, r + 1);
@@ -659,7 +659,7 @@ void tb_TEUpdate(gaddr r, gaddr teh)
 /* Redraw everything visible (after edits). */
 static void redraw(gaddr teh)
 {
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     gmemcpy(r, te(teh) + TERec_viewRect_off, 8);
     tb_TEUpdate(r, teh);
     tb_DisposePtr(r);
@@ -887,7 +887,7 @@ static void set_font_metrics(gaddr teh)
 {
     if (styled(teh))
         return;
-    gaddr info = tb_NewPtr(8, false, false);
+    gaddr info = mm_scratch_ptr(8, false);
     port_state s = enter(teh);
     tb_GetFontInfo(info);
     leave(teh, s);
@@ -1317,7 +1317,7 @@ void tb_TESetScrapLength(int32_t ln) { wr16(LM_TEScrpLength, (uint16_t)(ln > 327
 int16_t tb_TEFromScrap(void)
 {
     gaddr h = scrap_handle();
-    gaddr off = tb_NewPtr(4, false, true);
+    gaddr off = mm_scratch_ptr(4, true);
     int32_t n = tb_GetScrap(h, (int32_t)fourcc("TEXT"), off);
     tb_DisposePtr(off);
     if (n < 0) {
@@ -1530,7 +1530,7 @@ static void modify(tstyle *s, int mode, gaddr ns, bool all_have)
 
 static void redraw_view(gaddr teh)
 {
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     gmemcpy(r, te(teh) + TERec_viewRect_off, 8);
     port_state s = enter(teh);
     tb_EraseRect(r);
@@ -1769,7 +1769,7 @@ void tb_TEUseStyleScrap(int32_t start, int32_t stop, gaddr newstyles, int8_t red
         stop = len;
     if (start < 0)
         start = 0;
-    gaddr ts = tb_NewPtr(TextStyle_SIZEOF, false, true);
+    gaddr ts = mm_scratch_ptr(TextStyle_SIZEOF, true);
     int a = te16(teh, TERec_selStart_off), b = te16(teh, TERec_selEnd_off);
     for (int i = 0; i < n; i++) {
         gaddr e = rd32(newstyles) + 2 + (uint32_t)i * SC_LEN;

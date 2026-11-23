@@ -966,7 +966,7 @@ static int16_t call_module(int16_t message)
 {
     cpu68k *c = g_cpu;
     int16_t saved_res = tb_CurResFile();
-    gaddr saved_port = tb_NewPtr(4, false, true);
+    gaddr saved_port = mm_scratch_ptr(4, true);
     tb_GetPort(saved_port);
     tb_UseResFile(ad.rn);
     tb_SetPort(ad.port);

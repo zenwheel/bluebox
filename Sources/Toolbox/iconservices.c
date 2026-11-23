@@ -980,7 +980,7 @@ int16_t tb_IconFamilyToIconSuite(gaddr iconFamily, uint32_t whichIcons, gaddr ic
         bb_free(f.b);
         return paramErr;
     }
-    gaddr sp = tb_NewPtr(4, false, true);
+    gaddr sp = mm_scratch_ptr(4, true);
     tb_NewIconSuite(sp);
     gaddr suite = rd32(sp);
     tb_DisposePtr(sp);

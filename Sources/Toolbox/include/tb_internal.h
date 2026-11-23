@@ -97,6 +97,23 @@ bool mm_debug_after_call(const char *name);
 /* BLUEBOX_HEAPCHECK=1: the zones checked before a call too; false if the
  * code run since the last check damaged them. */
 bool mm_debug_before_call(const char *name);
+/* Blue Box's scratch zone (memmgr.c): a block Blue Box takes for itself
+ * inside a Toolbox call and disposes of (DisposePtr, DisposeHandle) before
+ * the call returns, kept out of the program's zone; from the system heap,
+ * or else the current zone, when the scratch zone has no room. */
+gaddr mm_scratch_ptr(int32_t size, bool clear);
+gaddr mm_scratch_handle(int32_t size, bool clear);
+gaddr mm_scratch_zone(void); /* 0 until first used */
+/* A block for the PowerPC C library's malloc: from the rover, not as low
+ * as it goes (its pool kept freed blocks from being handed out at once). */
+gaddr mm_new_ptr_pool(int32_t size, bool clear);
+/* BLUEBOX_ALLOCTRACE (alloctrace.c): Blue Box's allocations inside a
+ * program's Toolbox calls, and whether each is disposed of before its
+ * call returns. */
+void alloctrace_enter(const char *name);
+void alloctrace_leave(const char *name);
+void alloctrace_alloc(gaddr addr, uint32_t size, char kind);
+void alloctrace_free(gaddr addr);
 /* BLUEBOX_CODECHECK (codecheck.c): code loaded at base kept for comparing
  * after Toolbox calls (what names it in the report), forgotten when it is
  * unloaded or the next program launches; false after a call when some of

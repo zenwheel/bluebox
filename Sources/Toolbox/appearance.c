@@ -302,7 +302,7 @@ void ap_text(int x, int y, const uint8_t *s, int n, const uint16_t rgb[3])
 /* The port's font's ascent and descent. */
 void ap_font_info(int *ascent, int *descent)
 {
-    gaddr fi = tb_NewPtr(8, false, false);
+    gaddr fi = mm_scratch_ptr(8, false);
     tb_GetFontInfo(fi);
     *ascent = (int16_t)rd16(fi);
     *descent = (int16_t)rd16(fi + 2);
@@ -458,7 +458,7 @@ int8_t tb_IsAppearanceClient(gaddr process) { return client; }
 
 static void set_rgb(bool fore, const uint16_t rgb[3])
 {
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     wr16(c, rgb[0]);
     wr16(c + 2, rgb[1]);
     wr16(c + 4, rgb[2]);
@@ -499,7 +499,7 @@ int32_t tb_SetThemeBackground(int16_t brush, int16_t depth, int8_t color)
     uint16_t rgb[3];
     if (!brush_for_depth(brush, depth, color, rgb))
         return themeInvalidBrushErr;
-    gaddr white = tb_NewPtr(8, false, true);
+    gaddr white = mm_scratch_ptr(8, true);
     tb_BackPat(white);
     tb_DisposePtr(white);
     set_rgb(false, rgb);
@@ -550,7 +550,7 @@ int32_t tb_SetThemeWindowBackground(gaddr w, int16_t brush, int8_t update)
         return paramErr;
     gaddr saved = qd_port();
     tb_SetPort(w);
-    gaddr white = tb_NewPtr(8, false, true);
+    gaddr white = mm_scratch_ptr(8, true);
     tb_BackPat(white);
     tb_DisposePtr(white);
     set_rgb(false, rgb);
@@ -1113,7 +1113,7 @@ int32_t tb_DrawThemeTab(gaddr rp, uint16_t style, uint16_t direction, gaddr labe
         /* ThemeTabTitleDrawProcPtr(const Rect *bounds, ThemeTabStyle, ThemeTabDirection, SInt16 depth,
          * Boolean isColorDev, UInt32 userData) */
         qrect lr = { (int16_t)(r.top + 2), (int16_t)(r.left + 4), (int16_t)(r.bottom - 3), (int16_t)(r.right - 4) };
-        gaddr b = tb_NewPtr(8, false, false);
+        gaddr b = mm_scratch_ptr(8, false);
         qrect_put(b, lr);
         int depth = qd_port_pixels(qd_port()).depth;
         uint32_t args[6] = { b, style, direction, (uint32_t)depth, depth >= 4, data };
@@ -1195,7 +1195,7 @@ void ap_push_button(qrect r, uint32_t state, bool is_default)
 static void platinum_radio(qrect box, int value, bool active, bool pressed)
 {
     uint16_t bg[3];
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     tb_GetBackColor(c);
     for (int i = 0; i < 3; i++)
         bg[i] = rd16(c + (uint32_t)i * 2);

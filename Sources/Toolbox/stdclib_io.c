@@ -132,7 +132,7 @@ static gaddr pstring_of(const char *s, size_t n)
 /* The directory ID of a folder's spec, or 0. */
 static int32_t folder_id(gaddr spec)
 {
-    gaddr pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true), name = tb_NewPtr(64, false, true);
+    gaddr pb = mm_scratch_ptr(CInfoPBRec_SIZEOF, true), name = mm_scratch_ptr(64, true);
     if (!pb || !name)
         return 0;
     gmemcpy(name, spec + FSSpec_name_off, 64);
@@ -371,7 +371,7 @@ static int16_t fs_refnum(gaddr entry) { return (int16_t)rd16(rd32(entry + IOE_CO
 
 static gaddr fs_pb(gaddr entry)
 {
-    gaddr pb = tb_NewPtr(HFileParam_SIZEOF, false, true);
+    gaddr pb = mm_scratch_ptr(HFileParam_SIZEOF, true);
     if (pb)
         wr16(pb + IOParam_ioRefNum_off, (uint16_t)fs_refnum(entry));
     return pb;

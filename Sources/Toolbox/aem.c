@@ -885,7 +885,7 @@ static int16_t entry_to_desc(gaddr h, uint32_t off, uint32_t desired, gaddr desc
         set_desc(desc_out, type, nh);
         return noErr;
     }
-    gaddr tmp = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    gaddr tmp = mm_scratch_ptr(AEDesc_SIZEOF, true);
     set_desc(tmp, type, nh);
     int16_t err = coerce_desc(tmp, desired, desc_out);
     tb_AEDisposeDesc(tmp);
@@ -899,7 +899,7 @@ static int16_t entry_to_ptr(gaddr h, uint32_t off, uint32_t desired, gaddr type_
     gaddr p = rd32(h);
     uint32_t type = rd32(p + off + 4), len = rd32(p + off + 8);
     if (desired != T("****") && desired != type) {
-        gaddr d = tb_NewPtr(AEDesc_SIZEOF, false, true);
+        gaddr d = mm_scratch_ptr(AEDesc_SIZEOF, true);
         int16_t err = entry_to_desc(h, off, desired, d);
         if (!err) {
             gaddr dh = desc_handle(d);
@@ -1539,8 +1539,12 @@ static bool take_event(pending_ae *e, gaddr *event, gaddr *reply)
     pthread_mutex_unlock(&lock);
     if (!e->flat)
         return false;
-    *event = tb_NewPtr(AEDesc_SIZEOF, false, true);
-    *reply = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    /* Blue Box's own, disposed of once the handlers are done (the 68k
+     * ones run after this call returns): in the program's zone, the
+     * descriptor took the place of routine descriptors mrc2M had just
+     * disposed of and still called. */
+    *event = mm_scratch_ptr(AEDesc_SIZEOF, true);
+    *reply = mm_scratch_ptr(AEDesc_SIZEOF, true);
     build_event(e, *event);
     /* The sender says in the event whether it wants the reply. */
     bool wanted = e->reply != NULL && (attr_long(*event, T("repq")) >> 24) != 0;
@@ -2308,7 +2312,7 @@ static int16_t finder_event(gaddr evt)
 static int16_t send_to_self(gaddr evt, gaddr reply, int32_t send_mode)
 {
     int mode = send_mode & 3;
-    gaddr r = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    gaddr r = mm_scratch_ptr(AEDesc_SIZEOF, true);
     make_reply(evt, r, mode != kAENoReply);
     uint16_t source = kAEDirectCall;
     put_keyed(evt, true, T("esrc"), T("shor"), 0, 2, &(uint16_t){ __builtin_bswap16(source) });
@@ -2738,7 +2742,7 @@ static uint8_t *event_message(const pending_ae *e, uint32_t *len, bool *owned)
         *len = e->flatlen;
         return e->flat;
     }
-    gaddr evt = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    gaddr evt = mm_scratch_ptr(AEDesc_SIZEOF, true);
     build_event(e, evt);
     uint8_t *buf = wire_event(evt, len);
     tb_AEDisposeDesc(evt);
@@ -2841,7 +2845,7 @@ int8_t tb_GetSpecificHighLevelEvent(gaddr fn, gaddr data, gaddr err_return)
             wr16(err_return, noOutstandingHLE);
         return 0;
     }
-    gaddr msg = tb_NewPtr(HighLevelEventMsg_SIZEOF, false, true), sender = tb_NewPtr(TargetID_SIZEOF, false, true);
+    gaddr msg = mm_scratch_ptr(HighLevelEventMsg_SIZEOF, true), sender = mm_scratch_ptr(TargetID_SIZEOF, true);
     bool found = false;
     for (int i = current.flat ? -1 : 0; !found; ) {
         pthread_mutex_lock(&lock);

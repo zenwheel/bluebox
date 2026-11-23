@@ -148,7 +148,7 @@ static const uint8_t *theme_icns_member(int16_t id, uint32_t type, uint32_t *n)
 
 int16_t tb_GetIconSuite(gaddr suitep, int16_t res_id, uint32_t selector)
 {
-    gaddr tmp = tb_NewPtr(4, false, true);
+    gaddr tmp = mm_scratch_ptr(4, true);
     tb_NewIconSuite(tmp);
     gaddr suite = rd32(tmp);
     tb_DisposePtr(tmp);
@@ -484,7 +484,7 @@ int16_t tb_PlotIconSuite(gaddr rect, int16_t align, int16_t transform, gaddr sui
 
 int16_t tb_PlotIconID(gaddr rect, int16_t align, int16_t transform, int16_t res_id)
 {
-    gaddr sp = tb_NewPtr(4, false, true);
+    gaddr sp = mm_scratch_ptr(4, true);
     int16_t err = tb_GetIconSuite(sp, res_id, 0xFFFFFFFFu);
     if (!err)
         err = tb_PlotIconSuite(rect, align, transform, rd32(sp));
@@ -631,7 +631,7 @@ int16_t tb_ForEachIconDo(gaddr suite, uint32_t selector, gaddr action, gaddr dat
 {
     if (!suite || !action)
         return paramErr_;
-    gaddr hp = tb_NewPtr(4, false, true);
+    gaddr hp = mm_scratch_ptr(4, true);
     if (!hp)
         return memFullErr;
     int16_t err = noErr;

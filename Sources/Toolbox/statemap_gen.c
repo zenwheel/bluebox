@@ -2755,6 +2755,8 @@ const hb_static hb_statics[] = {
     { "Toolbox/memmgr.c", "next_rover", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "nsubzones", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/memmgr.c", "rovers", 640, 123, 0xa237740535bf2870 },
+    { "Toolbox/memmgr.c", "scratch_lim", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/memmgr.c", "scratch_zone", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "subzones", 512, 124, 0xaabea96803077610 },
     { "Toolbox/menu.c", "cm_client", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/menu.c", "hier", 256, 17, 0x95efcc850914303a },
@@ -3632,7 +3634,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1746;
+const unsigned hb_nstatics = 1748;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

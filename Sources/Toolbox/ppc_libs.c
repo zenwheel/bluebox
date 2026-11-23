@@ -201,7 +201,7 @@ static void m_dec2num(ppc_cpu *c) { RETURN_F(sane_dec_get(R(0))); }
 /* dec2str(const decform *f, const decimal *d, char *s): a C string. */
 static void m_dec2str(ppc_cpu *c)
 {
-    gaddr tmp = tb_NewPtr(256, false, true);
+    gaddr tmp = mm_scratch_ptr(256, true);
     if (tmp) {
         tb_ROMlib_Fdec2str(R(0), R(1), tmp);
         uint8_t n = rd8(tmp);
@@ -214,7 +214,7 @@ static void m_dec2str(ppc_cpu *c)
 /* str2dec(const char *s, short *ix, decimal *d, short *vp) */
 static void m_str2dec(ppc_cpu *c)
 {
-    gaddr valid = tb_NewPtr(2, true, true);
+    gaddr valid = mm_scratch_ptr(2, true);
     tb_ROMlib_Fcstr2dec(R(0), R(1), R(2), valid);
     if (R(3))
         wr16(R(3), rd8(valid));
@@ -378,7 +378,7 @@ static void g_ReadLocation(ppc_cpu *c)
  * device calls with a parameter block made here. */
 static int16_t device_call(int16_t (*fn)(gaddr, bool), int16_t ref, int16_t code, gaddr params)
 {
-    gaddr pb = tb_NewPtr(80, true, true);
+    gaddr pb = mm_scratch_ptr(80, true);
     wr16(pb + 24, (uint16_t)ref);  /* ioCRefNum */
     wr16(pb + 26, (uint16_t)code); /* csCode */
     if (params)
@@ -542,7 +542,7 @@ static void g_DialogDelete(ppc_cpu *c) { dialog_te(c, tb_TEDelete); }
 /* GetWDInfo(wdRefNum, *vRefNum, *dirID, *procID) */
 static void g_GetWDInfo(ppc_cpu *c)
 {
-    gaddr pb = tb_NewPtr(128, true, true);
+    gaddr pb = mm_scratch_ptr(128, true);
     wr16(pb + 24, (uint16_t)R(0)); /* ioVRefNum */
     int16_t e = tb_PBGetWDInfo(pb, false);
     if (R(1))
@@ -557,7 +557,7 @@ static void g_GetWDInfo(ppc_cpu *c)
 /* OpenDriver(name, *refNum) / CloseDriver(refNum) */
 static void g_OpenDriver(ppc_cpu *c)
 {
-    gaddr pb = tb_NewPtr(128, true, true);
+    gaddr pb = mm_scratch_ptr(128, true);
     wr32(pb + 18, R(0)); /* ioNamePtr */
     int16_t e = tb_PBOpen(pb, false);
     if (R(1))

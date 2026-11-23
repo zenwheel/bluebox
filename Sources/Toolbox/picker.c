@@ -163,7 +163,7 @@ void tb_HSL2RGB(gaddr hsl, gaddr rgb)
     double cc = (1 - fabs(2 * l - 1)) * s, m = l - cc / 2;
     /* As HSV with value l + cc/2 and the matching saturation. */
     double v = m + cc, sv = v > 0 ? cc / v : 0;
-    gaddr tmp = tb_NewPtr(6, false, false);
+    gaddr tmp = mm_scratch_ptr(6, false);
     double hsv[3] = { h, sv, v };
     frac_out(tmp, hsv);
     tb_HSV2RGB(tmp, rgb);

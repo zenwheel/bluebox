@@ -34,13 +34,13 @@ gaddr hm_help_menu(void)
     if (!help_menu) {
         gaddr saved = tb_GetZone();
         tb_SetZone(rd32(LM_SysZone));
-        gaddr title = tb_NewPtr(2, false, false);
+        gaddr title = mm_scratch_ptr(2, false);
         wr8(title, 1);
         wr8(title + 1, '?');
         help_menu = tb_NewMenu(kHMHelpMenuID, title);
         tb_DisposePtr(title);
         static const char items[] = "About Balloon Help\xC9;(Show Balloons";
-        gaddr s = tb_NewPtr(sizeof items, false, false);
+        gaddr s = mm_scratch_ptr(sizeof items, false);
         pstr_from_c(s, items);
         tb_AppendMenu(help_menu, s);
         tb_DisposePtr(s);

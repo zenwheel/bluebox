@@ -332,7 +332,7 @@ static double now_seconds(void) { return (double)bb_clock_ns() / 1e9; }
 /* The channel's voice and settings, from MacinTalk's. */
 static void apply(mt_speech *s)
 {
-    gaddr spec = tb_NewPtr(8, true, true);
+    gaddr spec = mm_scratch_ptr(8, true);
     tb_MakeVoiceSpec((int32_t)fourcc("gala"), s->sex ? 20 : 11, spec); /* Victoria or Fred */
     tb_SetSpeechInfo(s->chan, (int32_t)fourcc("cvox"), spec);
     tb_SetSpeechRate(s->chan, (int32_t)s->rate << 16);
@@ -423,7 +423,7 @@ static void prime_native(cpu68k *c, uint16_t tw)
         count = 0;
     s->count = count;
     if (!s->chan) {
-        gaddr out = tb_NewPtr(4, true, true);
+        gaddr out = mm_scratch_ptr(4, true);
         if (tb_NewSpeechChannel(0, out) == noErr)
             s->chan = rd32(out);
         tb_DisposePtr(out);
@@ -508,7 +508,7 @@ static void wait_native(cpu68k *c, uint16_t tw)
     drv = mem_strip(drv); /* a master pointer's flags aren't part of it */
     if (!s->stop_word)
         s->stop_word = tb_NewPtr(2, true, true);
-    gaddr st = tb_NewPtr(8, true, true);
+    gaddr st = mm_scratch_ptr(8, true);
     uint32_t sp = c->a[7], pc = c->pc, a6 = c->a[6];
     while (st) {
         tb_SpeechBusy(); /* delivers the host's news */

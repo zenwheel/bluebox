@@ -413,29 +413,58 @@ extension BlueBox {
             [big, after].forEach { tb_DisposeHandle($0) }
         }
 
-        /// A pointer Blue Box takes for itself inside another call doesn't take
-        /// the block the program has just freed (mrc2M disposes of routine
-        /// descriptors it still uses); the program's own NewPtr does.
-        @Test func pointersTakenInsideACallLeaveFreedBlocksAlone() {
+        /// Every pointer goes as low as there is room, inside a call too, as
+        /// the Memory Manager put them; a block Blue Box takes for itself and
+        /// gives back within the call comes from its scratch zone instead, and
+        /// doesn't take the block the program has just freed (mrc2M disposes
+        /// of routine descriptors it still uses).
+        @Test func scratchBlocksLeaveFreedBlocksAlone() {
             let hole = tb_NewPtr(32, false, false)
             let big = tb_NewHandle(30000, false, false)
             tb_DisposePtr(hole)
-            // The dispatcher passes the call's name, a string that lasts.
-            func lasting(_ s: StaticString) -> UnsafePointer<CChar> {
-                UnsafeRawPointer(s.utf8Start).assumingMemoryBound(to: CChar.self)
-            }
-            let call = lasting("AEProcessAppleEvent"), newPtr = lasting("NewPtr")
+            let call = UnsafeRawPointer(StaticString("AEProcessAppleEvent").utf8Start).assumingMemoryBound(to: CChar.self)
             _ = mm_debug_before_call(call)
-            let inside = tb_NewPtr(8, false, false)
-            _ = mm_debug_after_call(call)
-            #expect(inside != 0 && !(inside >= hole && inside < hole + 32))
-            _ = mm_debug_before_call(newPtr)
+            let scratch = mm_scratch_ptr(8, true)
             let own = tb_NewPtr(8, false, false)
-            _ = mm_debug_after_call(newPtr)
+            _ = mm_debug_after_call(call)
+            #expect(scratch != 0 && !(scratch >= hole && scratch < hole + 32))
             #expect(own != 0 && own <= hole) // as low as there is room
-            #expect(mm_check_zone(appZone))
-            [inside, own].forEach { tb_DisposePtr($0) }
+            let zone = mm_scratch_zone()
+            #expect(zone != 0 && tb_PtrZone(scratch) == zone)
+            #expect(zone > sysZone && zone < Zone_bkLim(sysZone)) // inside a block of the system heap
+            #expect(mm_check_zone(zone) && mm_check_zone(appZone) && mm_check_zone(sysZone))
+            [scratch, own].forEach { tb_DisposePtr($0) }
             tb_DisposeHandle(big)
+        }
+
+        /// The scratch zone's blocks are disposed of in any order, as nested
+        /// calls and threads give them back; a handle there resizes in it;
+        /// one too big for it comes from the system heap, and so does one
+        /// it has no room left for.
+        @Test func scratchZoneTakesAnyOrderAndOverflows() {
+            let a = mm_scratch_ptr(100, false), b = mm_scratch_ptr(200, true), c = mm_scratch_ptr(300, false)
+            let zone = mm_scratch_zone()
+            #expect([a, b, c].allSatisfy { $0 != 0 && tb_PtrZone($0) == zone })
+            tb_DisposePtr(b)
+            let h = mm_scratch_handle(16, true)
+            #expect(h != 0 && tb_HandleZone(h) == zone)
+            tb_SetHandleSize(h, 4000)
+            #expect(memErr() == 0 && tb_GetHandleSize(h) == 4000)
+            tb_DisposePtr(a)
+            tb_DisposeHandle(h)
+            tb_DisposePtr(c)
+            let large = mm_scratch_ptr(200_000, false)
+            #expect(large != 0 && tb_PtrZone(large) == sysZone)
+            tb_DisposePtr(large)
+            var held: [UInt32] = []
+            while held.count < 64 {
+                let p = mm_scratch_ptr(16 << 10, false)
+                held.append(p)
+                if p == 0 || tb_PtrZone(p) != zone { break }
+            }
+            #expect(held.last.map { $0 != 0 && tb_PtrZone($0) == sysZone } == true)
+            held.forEach { tb_DisposePtr($0) }
+            #expect(mm_check_zone(zone) && mm_check_zone(sysZone))
         }
 
         /// A block of master pointers goes as low as there is room even when

@@ -355,7 +355,7 @@ void tb_CalcMenuSize(gaddr mh)
         gaddr saved = qd_port();
         if (rd32(LM_WMgrPort))
             with_wmgr_port(&saved);
-        gaddr which = tb_NewPtr(2, false, true);
+        gaddr which = mm_scratch_ptr(2, true);
         gaddr outer = menu_sizing;
         menu_sizing = mh;
         call_mdef(mh, mSizeMsg, (qrect){ 0, 0, 0, 0 }, 0, which);
@@ -588,7 +588,7 @@ static void res_menu(gaddr mh, int32_t restype, int after)
         types[1] = (int32_t)fourcc("FOND");
     uint8_t saved = rd8(LM_ResLoad);
     wr8(LM_ResLoad, 0);
-    gaddr name = tb_NewPtr(256, false, true), id = tb_NewPtr(2, false, false), type = tb_NewPtr(4, false, false);
+    gaddr name = mm_scratch_ptr(256, true), id = mm_scratch_ptr(2, false), type = mm_scratch_ptr(4, false);
     for (int t = 0; t < 2 && types[t]; t++) {
         int n = tb_CountResources(types[t]);
         for (int i = 1; i <= n && count < 512; i++) {
@@ -1045,7 +1045,7 @@ static void with_wmgr_port(gaddr *saved)
  * with Chicago 12). */
 static int title_baseline(void)
 {
-    gaddr fi = tb_NewPtr(8, false, false);
+    gaddr fi = mm_scratch_ptr(8, false);
     tb_GetFontInfo(fi);
     int asc = (int16_t)rd16(fi), desc = (int16_t)rd16(fi + 2);
     tb_DisposePtr(fi);
@@ -1518,7 +1518,7 @@ static void call_mdef(gaddr mh, int16_t msg, qrect r, uint32_t hit, gaddr which)
     gaddr proc = menu_proc(mh);
     if (!proc || !rd32(proc))
         return;
-    gaddr rect = tb_NewPtr(8, false, false);
+    gaddr rect = mm_scratch_ptr(8, false);
     qrect_put(rect, r);
     cpu68k *c = g_cpu;
     uint32_t sp = c->a[7];
@@ -1758,7 +1758,7 @@ int32_t tb_MenuSelect(uint32_t p)
     int open = -1;
     qrect box = { 0, 0, 0, 0 }, saved_area = { 0, 0, 0, 0 };
     uint32_t *under = NULL;
-    gaddr which = tb_NewPtr(2, false, true);
+    gaddr which = mm_scratch_ptr(2, true);
     int32_t result = 0;
     do {
         uint32_t m = ev_mouse_global();

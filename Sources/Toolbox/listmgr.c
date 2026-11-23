@@ -218,14 +218,14 @@ typedef struct {
 static port_state enter(gaddr list)
 {
     port_state s;
-    gaddr pp = tb_NewPtr(4, false, false);
+    gaddr pp = mm_scratch_ptr(4, false);
     tb_GetPort(pp);
     s.port = rd32(pp);
     tb_DisposePtr(pp);
     tb_SetPort(rd32(lp(list) + ListRec_port_off));
     s.clip = tb_NewRgn();
     tb_GetClip(s.clip);
-    gaddr view = tb_NewRgn(), r = tb_NewPtr(8, false, false);
+    gaddr view = tb_NewRgn(), r = mm_scratch_ptr(8, false);
     qrect_put(r, view_of(list));
     tb_RectRgn(view, r);
     tb_SectRgn(view, s.clip, view);
@@ -252,6 +252,11 @@ static void call_ldef(gaddr list, int16_t msg, bool sel, qrect r, uint32_t cell,
     if (!rd32(defh))
         return;
     cpu68k *c = g_cpu;
+    /* In the program's zone, as low as it goes, not the scratch zone (nor
+     * the stack, where the List Manager had it): MidiPhone's phone book,
+     * drawn by an LDEF of its own, runs only with this block in its zone;
+     * without it the program's blocks land elsewhere, and the code after
+     * its LNew writes into low memory (TheZone) through what it reads. */
     gaddr rect = tb_NewPtr(8, false, false);
     qrect_put(rect, r);
     uint8_t state = tb_HGetState(defh);
@@ -296,7 +301,7 @@ static void draw_all(gaddr list)
     if (!drawing(list))
         return;
     port_state s = enter(list);
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     qrect_put(r, view_of(list));
     tb_EraseRect(r);
     tb_DisposePtr(r);
@@ -361,7 +366,7 @@ void ldef0_native(cpu68k *c, uint16_t tw)
     switch (msg) {
     case lInitMsg: {
         /* Text starts 5 pixels in, on the font's baseline. */
-        gaddr fi = tb_NewPtr(8, false, false);
+        gaddr fi = mm_scratch_ptr(8, false);
         tb_GetFontInfo(fi);
         wr16(lp(list) + ListRec_indent_off, rd16(fi));
         wr16(lp(list) + ListRec_indent_off + 2, 5);
@@ -425,12 +430,12 @@ gaddr tb_LNew(gaddr rview, gaddr bounds, uint32_t csize, int16_t proc, gaddr win
     wr32(l + ListRec_lastClick_off, make_pt(-1, -1));
 
     /* Cell size: given, or the font's line height by rView's width shared out. */
-    gaddr saved = tb_NewPtr(4, false, false);
+    gaddr saved = mm_scratch_ptr(4, false);
     tb_GetPort(saved);
     tb_SetPort(wind);
     int16_t ch = pt_v(csize), cw = pt_h(csize);
     if (ch <= 0) {
-        gaddr fi = tb_NewPtr(8, false, false);
+        gaddr fi = mm_scratch_ptr(8, false);
         tb_GetFontInfo(fi);
         ch = (int16_t)((int16_t)rd16(fi) + (int16_t)rd16(fi + 2) + (int16_t)rd16(fi + 6));
         tb_DisposePtr(fi);
@@ -451,8 +456,8 @@ gaddr tb_LNew(gaddr rview, gaddr bounds, uint32_t csize, int16_t proc, gaddr win
         defh = tb_GetResource((int32_t)fourcc("LDEF"), 0);
     wr32(lp(list) + ListRec_listDefProc_off, defh);
 
-    gaddr empty = tb_NewPtr(2, false, true);
-    gaddr r = tb_NewPtr(8, false, true);
+    gaddr empty = mm_scratch_ptr(2, true);
+    gaddr r = mm_scratch_ptr(8, true);
     qrect_put(r, (qrect){ 0, 0, 16, 16 });
     if (scrollv)
         wr32(lp(list) + ListRec_vScroll_off, tb_NewControl(wind, r, empty, draw, 0, 0, 0, 16, (int32_t)list));
@@ -810,7 +815,7 @@ void tb_LUpdate(gaddr rgn, gaddr list)
 {
     port_state s = enter(list);
     int n = nrows(list) * ncols(list);
-    gaddr r = tb_NewPtr(8, false, false);
+    gaddr r = mm_scratch_ptr(8, false);
     /* The cells are the LDEF's to draw, wherever it draws them (an
      * application's LDEF may draw into an offscreen world of its own); only
      * the part of rView with no cells, below and right of the data, is

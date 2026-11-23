@@ -869,7 +869,7 @@ static void fill_with(void (*fill)(gaddr, gaddr), gaddr r, gaddr pp)
 {
     if (!pp || !rd32(pp))
         return;
-    gaddr pat = tb_NewPtr(8, false, false);
+    gaddr pat = mm_scratch_ptr(8, false);
     gmemcpy(pat, rd32(pp) + PixPat_pat1Data_off, 8);
     qd_fill_pixpat = pp;
     fill(r, pat);
@@ -885,7 +885,7 @@ static gaddr pat_of(gaddr pp)
 {
     if (!pp || !rd32(pp))
         return 0;
-    gaddr pat = tb_NewPtr(8, false, false);
+    gaddr pat = mm_scratch_ptr(8, false);
     gmemcpy(pat, rd32(pp) + PixPat_pat1Data_off, 8);
     return pat;
 }
@@ -1345,7 +1345,7 @@ static void pm_color(int16_t i, bool fore)
     gaddr pal = current_palette();
     if (i < 0 || i >= entries(pal))
         return;
-    gaddr c = tb_NewPtr(6, false, false);
+    gaddr c = mm_scratch_ptr(6, false);
     gmemcpy(c, entry(pal, i) + ColorInfo_ciRGB_off, 6);
     if (fore)
         tb_RGBForeColor(c);

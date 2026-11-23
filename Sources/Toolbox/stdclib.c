@@ -353,9 +353,10 @@ static void s_toascii(ppc_cpu *c) { RETURN(R(0) & 0x7F); }
 /* ---------------------------------------------------------------------- */
 /* stdlib */
 
-/* malloc and friends: Memory Manager pointers. */
-static void s_malloc(ppc_cpu *c) { RETURN(tb_NewPtr((int32_t)R(0), false, false)); }
-static void s_calloc(ppc_cpu *c) { RETURN(tb_NewPtr((int32_t)(R(0) * R(1)), false, true)); }
+/* malloc and friends: Memory Manager pointers, placed as a pool's would be
+ * (mm_new_ptr_pool). */
+static void s_malloc(ppc_cpu *c) { RETURN(mm_new_ptr_pool((int32_t)R(0), false)); }
+static void s_calloc(ppc_cpu *c) { RETURN(mm_new_ptr_pool((int32_t)(R(0) * R(1)), true)); }
 static void s_free(ppc_cpu *c)
 {
     if (R(0))
@@ -365,12 +366,12 @@ static void s_free(ppc_cpu *c)
 static gaddr srealloc(gaddr p, uint32_t n)
 {
     if (!p)
-        return tb_NewPtr((int32_t)n, false, false);
+        return mm_new_ptr_pool((int32_t)n, false);
     if (!n) {
         tb_DisposePtr(p);
         return 0;
     }
-    gaddr q = tb_NewPtr((int32_t)n, false, false);
+    gaddr q = mm_new_ptr_pool((int32_t)n, false);
     if (q) {
         uint32_t old = (uint32_t)tb_GetPtrSize(p);
         ppc_copy(q, p, old < n ? old : n);
@@ -383,7 +384,7 @@ static void s_realloc(ppc_cpu *c) { RETURN(srealloc(R(0), R(1))); }
 /* The AltiVec forms: 16-byte aligned, the block and the size just before. */
 static gaddr vec_alloc(uint32_t n, bool clear)
 {
-    gaddr p = tb_NewPtr((int32_t)(n + 24), false, clear);
+    gaddr p = mm_new_ptr_pool((int32_t)(n + 24), clear);
     if (!p)
         return 0;
     gaddr a = (p + 8 + 15) & ~15u;

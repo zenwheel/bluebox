@@ -299,6 +299,11 @@ static void forget_subzones(gaddr from, gaddr to)
 
 static bool in_zone(gaddr z, gaddr addr) { return z && addr >= z && addr < z_lim(z) + TRAILER; }
 
+/* Blue Box's scratch zone (see mm_scratch_ptr): 0 until made; with
+ * scratch_lim alone, none to be had. */
+static gaddr scratch_zone, scratch_lim;
+static gaddr scratch_ok(void);
+
 /* Which zone owns this address?  The innermost one that holds it. */
 static gaddr zone_of(gaddr addr)
 {
@@ -309,6 +314,9 @@ static gaddr zone_of(gaddr addr)
             best = subzones[i].z;
     if (best)
         return best;
+    gaddr x = scratch_ok();
+    if (in_zone(x, addr))
+        return x;
     gaddr s = sys_zone(), a = appl_zone(), t = cur_zone();
     if (in_zone(t, addr) && t != s && t != a && (in_zone(s, t) || in_zone(a, t)))
         return t; /* the current zone, nested in another */
@@ -390,22 +398,11 @@ static void link_masters(gaddr z, gaddr first, unsigned n)
     Zone_set_hFstFree(z, head);
 }
 
-/* The program's Toolbox call being made (see mm_debug_before_call), NULL
- * between calls.  A pointer the program asks for goes as low as it can,
- * as the Memory Manager put it; one Blue Box takes for its own use inside
- * another call (a picture's opcode buffer, an Apple event's descriptor),
- * where the ROM's code used its stack, is taken from the rover instead,
- * so it doesn't land at once on a block the program has just freed and
- * still uses: mrc2M disposes of its Apple event handlers' routine
- * descriptors after installing them, and AEProcessAppleEvent's descriptor
- * took their place; Word Translator, Infini-D, GrafEq, CD Remote Buddy
- * and 3-D Cannon read freed blocks as well. */
-BB_HOST static const char *in_call;
-
 void mm_init_zone(gaddr z, gaddr limit, uint16_t more_masters)
 {
-    in_call = NULL; /* a new zone: a new program, between calls */
     limit &= ~3u;
+    if (scratch_zone >= z && scratch_zone < limit) /* made over: the system heap made again */
+        scratch_zone = scratch_lim = 0;
     gmemset(z, 0, Zone_SIZEOF);
     gaddr first = z_first(z);
     gaddr lim = grain_end(first, limit - TRAILER);
@@ -767,8 +764,6 @@ static void carve(gaddr z, gaddr b, uint32_t psize, unsigned use, uint8_t state,
     zone_free_add(z, -(int64_t)psize);
 }
 
-static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low);
-
 static gaddr alloc_master(gaddr z)
 {
     gaddr mp = Zone_hFstFree(z);
@@ -776,11 +771,7 @@ static gaddr alloc_master(gaddr z)
         unsigned n = Zone_moreMast(z);
         if (!n)
             n = 32;
-        /* As low as it goes, as the Memory Manager put master pointer
-         * blocks, though made inside a call (MoreMasters, NewHandle): at
-         * the rover, Gander Quill's eight MoreMasters moved its whole heap
-         * up, and its error alert ran into a freed block it still used. */
-        gaddr p = new_ptr_in(z, n * 4, true, true);
+        gaddr p = mm_new_ptr_in(z, n * 4, true);
         if (!p)
             return 0;
         link_masters(z, p, n);
@@ -797,8 +788,6 @@ static void free_master(gaddr z, gaddr mp)
     Zone_set_hFstFree(z, mp);
 }
 
-static bool program_pointer(void) { return !in_call || !strncmp(in_call, "NewPtr", 6); }
-
 static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low)
 {
     uint32_t ps = phys_for(size);
@@ -813,10 +802,26 @@ static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low)
     if (clear)
         gmemset(b_data(b), 0, size);
     set_mem_err(noErr);
+    alloctrace_alloc(b_data(b), size, 'P');
     return b_data(b);
 }
 
-gaddr mm_new_ptr_in(gaddr z, uint32_t size, bool clear) { return new_ptr_in(z, size, clear, program_pointer()); }
+gaddr mm_new_ptr_in(gaddr z, uint32_t size, bool clear) { return new_ptr_in(z, size, clear, true); }
+
+/* A block for malloc and its kin in the PowerPC C library, from the rover
+ * rather than as low as it goes.  Apple's StdCLib took its blocks from a
+ * pool of its own, not each from the Memory Manager, so a block a program
+ * had just freed was not the next one handed out; as the lowest free
+ * block it was at once, and GrafEq 2.03's PowerPC Paste read a 168-byte
+ * block it had freed at Copy, a malloc's since. */
+gaddr mm_new_ptr_pool(int32_t size, bool clear)
+{
+    if (size < 0) {
+        set_mem_err(memFullErr);
+        return 0;
+    }
+    return new_ptr_in(cur_zone(), (uint32_t)size, clear, false);
+}
 
 /* Allocate a relocatable block for master pointer mp. */
 static gaddr alloc_rel(gaddr z, gaddr mp, uint32_t size, bool clear)
@@ -845,8 +850,101 @@ gaddr mm_new_handle_in(gaddr z, uint32_t size, bool clear)
         return 0;
     }
     set_mem_err(noErr);
+    alloctrace_alloc(mp, size, 'H');
     return mp;
 }
+
+/* ---------------------------------------------------------------------- */
+/* The scratch zone */
+
+/* Blocks Blue Box takes for itself inside a Toolbox call and disposes of
+ * before the call returns (a picture's decoded image, a rectangle handed
+ * to a definition procedure, a menu item's text being measured) come from
+ * a zone of its own, inside a block of the system heap, rather than from
+ * the program's.  The ROM's code kept such buffers on its stack, so they
+ * never appeared in the program's heap; taken from the program's zone, as
+ * low as its own pointers go, they landed at once on blocks it had just
+ * disposed of and still read (mrc2M's Apple event handlers' routine
+ * descriptors, Font List's handles; NetHack, Infini-D, Word Translator,
+ * GrafEq, CD Remote Buddy and 3-D Cannon too).  It is an ordinary zone:
+ * its blocks are disposed of as any are (DisposePtr, DisposeHandle), in
+ * any order, by nested calls and the Thread Manager's threads alike.  It
+ * is made when first wanted, not as the machine boots: a machine booted to
+ * resume a snapshot of a build that had none leaves it unset, and the
+ * snapshot's system heap then gets one.  A block too big for it, or one
+ * it has no room left for, comes from the system heap, and failing that
+ * from the current zone, as low as it goes. */
+enum { SCRATCH_SIZE = 128 * 1024, SCRATCH_MOST = SCRATCH_SIZE / 4 };
+
+/* The scratch zone, or 0 when there is none or it was written over (given
+ * up then: its blocks stay where they are, inside the system heap's). */
+static gaddr scratch_ok(void)
+{
+    if (scratch_zone && Zone_bkLim(scratch_zone) != scratch_lim) {
+        log_printf("mm: Blue Box's scratch zone at %08X was written over; it is no longer used\n", scratch_zone);
+        scratch_zone = 0;
+    }
+    return scratch_zone;
+}
+
+static gaddr scratch(void)
+{
+    gaddr sys = sys_zone();
+    if (!scratch_zone && !scratch_lim && sys) {
+        for (uint32_t size = SCRATCH_SIZE; size >= SCRATCH_SIZE / 4 && !scratch_zone; size /= 2) {
+            gaddr p = mm_new_ptr_in(sys, size, false);
+            if (p) {
+                mm_init_zone(p, p + size, 16);
+                scratch_zone = p;
+                scratch_lim = Zone_bkLim(p);
+                LOGF(LOG_MEM, "mm: the scratch zone is %08X..%08X\n", p, p + size);
+            }
+        }
+        if (!scratch_zone)
+            scratch_lim = 1;
+    }
+    return scratch_ok();
+}
+
+gaddr mm_scratch_ptr(int32_t size, bool clear)
+{
+    if (size < 0) {
+        set_mem_err(memFullErr);
+        return 0;
+    }
+    gaddr z = (uint32_t)size <= SCRATCH_MOST ? scratch() : 0, p = z ? mm_new_ptr_in(z, (uint32_t)size, clear) : 0;
+    if (!p && sys_zone()) {
+        if (z)
+            LOGF(LOG_MEM, "mm: the scratch zone has no room for %d bytes: from the system heap\n", size);
+        p = mm_new_ptr_in(sys_zone(), (uint32_t)size, clear);
+    }
+    if (!p) {
+        LOGF(LOG_MEM, "mm: no room for %d scratch bytes in the system heap: from the current zone\n", size);
+        p = mm_new_ptr_in(cur_zone(), (uint32_t)size, clear);
+    }
+    return p;
+}
+
+gaddr mm_scratch_handle(int32_t size, bool clear)
+{
+    if (size < 0) {
+        set_mem_err(memFullErr);
+        return 0;
+    }
+    gaddr z = (uint32_t)size <= SCRATCH_MOST ? scratch() : 0, h = z ? mm_new_handle_in(z, (uint32_t)size, clear) : 0;
+    if (!h && sys_zone()) {
+        if (z)
+            LOGF(LOG_MEM, "mm: the scratch zone has no room for a %d-byte handle: from the system heap\n", size);
+        h = mm_new_handle_in(sys_zone(), (uint32_t)size, clear);
+    }
+    if (!h) {
+        LOGF(LOG_MEM, "mm: no room for a %d-byte scratch handle in the system heap: from the current zone\n", size);
+        h = mm_new_handle_in(cur_zone(), (uint32_t)size, clear);
+    }
+    return h;
+}
+
+gaddr mm_scratch_zone(void) { return scratch_ok(); }
 
 /* ---------------------------------------------------------------------- */
 /* Pointers */
@@ -877,6 +975,7 @@ void tb_DisposePtr(gaddr p)
     }
     forget_subzones(b, b + b_psize(b));
     b_free(b_loc(b), b);
+    alloctrace_free(p);
     set_mem_err(noErr);
 }
 
@@ -1057,6 +1156,7 @@ gaddr tb_NewEmptyHandle(bool sys_p)
 {
     gaddr mp = alloc_master(pick_zone(sys_p));
     set_mem_err(mp ? noErr : memFullErr);
+    alloctrace_alloc(mp, 0, 'E');
     return mp;
 }
 
@@ -1084,6 +1184,7 @@ void tb_DisposeHandle(gaddr h)
         z = zone_of(h);
     if (z)
         free_master(z, h);
+    alloctrace_free(h);
     set_mem_err(noErr);
 }
 
@@ -1382,7 +1483,7 @@ void tb_HSetState(gaddr h, int8_t flags)
 void tb_MoreMasterPointers(uint32_t count)
 {
     gaddr z = cur_zone();
-    gaddr p = count ? new_ptr_in(z, count * 4, true, true) : 0; /* low, as alloc_master's */
+    gaddr p = count ? mm_new_ptr_in(z, count * 4, true) : 0;
     if (p)
         link_masters(z, p, count);
 }
@@ -1820,8 +1921,8 @@ static void note_port_bits(void)
 
 static bool zones_intact(void)
 {
-    gaddr zones[2] = { rd32(LM_SysZone), rd32(LM_ApplZone) };
-    for (int i = 0; i < 2; i++)
+    gaddr zones[3] = { rd32(LM_SysZone), rd32(LM_ApplZone), scratch_ok() };
+    for (int i = 0; i < 3; i++)
         if (zones[i] && !mm_check_zone(zones[i])) {
             note_stack_overrun();
             return false;
@@ -1866,7 +1967,7 @@ static void watch_calls(const char *name, bool before)
 
 bool mm_debug_after_call(const char *name)
 {
-    in_call = NULL;
+    alloctrace_leave(name);
     watch_calls(name, false);
     static unsigned calls;
     if (screen_dirty_verifying())
@@ -1888,7 +1989,7 @@ bool mm_debug_after_call(const char *name)
 bool mm_debug_before_call(const char *name)
 {
     watch_calls(name, true);
-    in_call = name;
+    alloctrace_enter(name);
     if (heap_check_every() != 1 || !checked_after)
         return true;
     if (!zones_intact()) {

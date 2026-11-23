@@ -80,8 +80,8 @@ static gaddr drive_element(int16_t drive)
 static int16_t drive_io(int16_t drive, int16_t dref, bool write, uint32_t off, uint32_t len, uint8_t *host)
 {
     uint32_t chunk = len < CHUNK ? len : CHUNK;
-    gaddr buf = tb_NewPtr((int32_t)chunk, true, false);
-    gaddr pb = tb_NewPtr(IOParam_SIZEOF, true, true);
+    gaddr buf = mm_scratch_ptr((int32_t)chunk, false);
+    gaddr pb = mm_scratch_ptr(IOParam_SIZEOF, true);
     if (!buf || !pb) {
         if (buf)
             tb_DisposePtr(buf);
@@ -416,7 +416,7 @@ int16_t drivevol_eject(int16_t drive)
     gaddr e = drive_element(drive);
     if (!e)
         return nsDrvErr;
-    gaddr pb = tb_NewPtr(CntrlParam_SIZEOF, true, true);
+    gaddr pb = mm_scratch_ptr(CntrlParam_SIZEOF, true);
     if (!pb)
         return memFullErr;
     wr16(pb + IOParam_ioRefNum_off, rd16(e + DrvQEl_dQRefNum_off));

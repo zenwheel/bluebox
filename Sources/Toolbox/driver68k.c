@@ -217,7 +217,7 @@ static gaddr find_drvr_resource(gaddr namep)
     int blen = n - skip;
     for (int i = 0; i < blen; i++)
         body[i] = rd8(namep + 1 + (uint32_t)(skip + i));
-    gaddr tmp = tb_NewPtr(264, false, true);
+    gaddr tmp = mm_scratch_ptr(264, true);
     if (!tmp)
         return 0;
     gaddr res = 0;
@@ -267,7 +267,7 @@ static gaddr find_drvr_resource(gaddr namep)
 static gaddr install_resource(gaddr res)
 {
     int count = rd16(LM_UnitNtryCnt);
-    gaddr info = tb_NewPtr(300, false, true);
+    gaddr info = mm_scratch_ptr(300, true);
     if (!info || !rd32(res))
         return 0;
     tb_GetResInfo(res, info, info + 4, info + 8);
@@ -449,7 +449,7 @@ static int16_t immediate(gaddr e, uint32_t which, gaddr pb, uint16_t trap, int16
 /* Control with a code and a long parameter. */
 static int16_t control_now(gaddr e, int16_t code, uint32_t param)
 {
-    gaddr pb = tb_NewPtr(CntrlParam_SIZEOF, false, true);
+    gaddr pb = mm_scratch_ptr(CntrlParam_SIZEOF, true);
     if (!pb)
         return memFullErr;
     wr16(pb + CntrlParam_ioCRefNum_off, (uint16_t)refnum_of(e));

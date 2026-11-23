@@ -1306,7 +1306,7 @@ int16_t tb_CloseMovieFile(int16_t refnum)
         tb_CloseResFile(refnum);
         return set_error(tb_ResError());
     }
-    gaddr pb = tb_NewPtr(IOParam_SIZEOF, false, true);
+    gaddr pb = mm_scratch_ptr(IOParam_SIZEOF, true);
     wr16(pb + IOParam_ioRefNum_off, (uint16_t)refnum);
     int16_t err = tb_PBClose(pb, false);
     tb_DisposePtr(pb);
