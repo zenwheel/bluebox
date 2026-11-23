@@ -430,11 +430,19 @@ static int32_t osa_call(int16_t what, gaddr params)
         wr32(ARG(0), id);
         return err;
     case kOSASelectStore: { /* (scriptID, desiredType, modeFlags, *resultingScriptData) */
+        /* The script with its properties' values as they are now. */
+        uint32_t type = ARG(2);
+        if (type != T("scpt") && type != T("ascr") && type != T("null") && type != 0)
+            return errOSABadStorageType;
+        uint8_t *data;
         size_t len;
-        const uint8_t *data = as_script_data(ARG(3), &len);
-        if (!data)
-            return errOSAInvalidID;
-        return put_desc(T("scpt"), data, (uint32_t)len, ARG(0));
+        bool changed;
+        err = as_store_script(ARG(3), &data, &len, &changed);
+        if (err)
+            return err == errOSAInvalidID ? errOSAInvalidID : errOSASystemError;
+        err = put_desc(T("scpt"), data, (uint32_t)len, ARG(0));
+        bb_free(data);
+        return err;
     }
     case kOSASelectExecute: /* (compiledScriptID, contextID, modeFlags, *resultingScriptValueID) */
         err = as_run_script(ARG(3), &id);
@@ -464,9 +472,22 @@ static int32_t osa_call(int16_t what, gaddr params)
         return noErr;
     case kOSASelectSetScriptInfo:
         return noErr;
-    case kOSASelectGetScriptInfo: /* (scriptID, selector, *result) */
-        wr32(ARG(0), 0);
+    case kOSASelectGetScriptInfo: { /* (scriptID, selector, *result) */
+        uint32_t sid = ARG(2), sel = ARG(1), v = 0;
+        if (!as_is_script(sid) && as_display(sid, text, sizeof text))
+            return errOSAInvalidID;
+        if (sel == T("modi")) /* kOSAScriptIsModified */
+            v = as_script_modified(sid);
+        else if (sel == T("cscr") || sel == T("cntx")) /* compiled script, script context */
+            v = as_is_script(sid);
+        else if (sel == T("valu")) /* a script value */
+            v = !as_is_script(sid);
+        else if (sel == T("best")) /* kOSAScriptBestType */
+            v = T("scpt");
+        /* the rest (kOSACanGetSource: we keep no source) are 0 */
+        wr32(ARG(0), v);
         return noErr;
+    }
     case kOSASelectSetActiveProc:
         active_proc = ARG(1);
         active_refcon = ARG(0);
@@ -617,6 +638,18 @@ static void report_error(int32_t err)
     as_ask(&d);
 }
 
+/* The script's quit handler, which quits by continuing the quit (or by
+ * an error); none: the applet quits. */
+static int32_t applet_quit_handler(uint32_t *result)
+{
+    int found = 0;
+    as_quit_requested = false;
+    int32_t err = as_run_event(applet.script, T("aevt"), T("quit"), 0, result, &found);
+    if (!found || as_quit_requested || err)
+        applet.quit = true;
+    return err;
+}
+
 /* The event handlers the applet installs: pascal OSErr (evt, reply, refcon). */
 static void applet_event(cpu68k *c, uint16_t tw)
 {
@@ -649,10 +682,7 @@ static void applet_event(cpu68k *c, uint16_t tw)
         break;
     }
     case 0x71756974: /* 'quit': the quit handler decides (continue quit) */
-        as_quit_requested = false;
-        err = as_run_event(applet.script, T("aevt"), T("quit"), 0, &result, &found);
-        if (!found || as_quit_requested || err)
-            applet.quit = true;
+        err = applet_quit_handler(&result);
         break;
     }
     as_dispose(result);
@@ -732,12 +762,67 @@ static void applet_menus(void)
     tb_DrawMenuBar();
 }
 
-/* A choice from the applet's menus: Quit quits; the rest does nothing. */
-static void applet_choice(int32_t choice)
+/* A choice from the applet's menus: Quit asks the script's quit handler,
+ * as the Quit Apple event does; with Shift down it is Emergency Quit,
+ * which quits at once (the properties are still saved).  The rest does
+ * nothing. */
+static void applet_choice(int32_t choice, uint16_t modifiers)
 {
-    if ((int16_t)(choice >> 16) == FILE_MENU && (int16_t)choice == 1)
-        applet.quit = true;
     tb_HiliteMenu(0);
+    if ((int16_t)(choice >> 16) != FILE_MENU || (int16_t)choice != 1)
+        return;
+    if (modifiers & 0x0200) { /* shiftKey */
+        applet.quit = true;
+        return;
+    }
+    uint32_t result = 0;
+    int32_t err = applet_quit_handler(&result);
+    as_dispose(result);
+    report_error(err);
+    if (err == asErrUserCanceled)
+        applet.quit = true;
+}
+
+/* As AppleScript's applet shell does when the applet quits (Emergency
+ * Quit too, and after a script error): the script, with its properties'
+ * and globals' values as they are now, written back into the applet as
+ * 'scpt' 128 when they changed, so the next run starts from them (the
+ * games keep their scores so).  Nothing is written when the file can't
+ * be: a locked file or disk, or a read-only one, keeps the script it had,
+ * without an error, as on a Mac. */
+static void applet_save(void)
+{
+    uint8_t *data;
+    size_t len;
+    bool changed;
+    if (as_store_script(applet.script, &data, &len, &changed))
+        return;
+    if (!changed || len > 0x7FFFFFF0) {
+        bb_free(data);
+        return;
+    }
+    int16_t rn = (int16_t)rd16(LM_CurApRefNum), cur = tb_CurResFile();
+    tb_UseResFile(rn);
+    gaddr h = tb_Get1Resource((int32_t)T("scpt"), 128);
+    int16_t err = h && rd32(h) ? noErr : resNotFound;
+    if (!err) {
+        tb_HNoPurge(h);
+        tb_SetHandleSize(h, (int32_t)len);
+        err = (int16_t)rd16(LM_MemErr);
+    }
+    if (!err) {
+        gput(rd32(h), data, (uint32_t)len);
+        tb_ChangedResource(h);
+        err = tb_ResError();
+    }
+    if (!err)
+        err = rm_write_own_file(rn);
+    tb_UseResFile(cur);
+    bb_free(data);
+    if (err)
+        LOGF(LOG_UNIMPL, "AppleScript: the applet's properties weren't saved (error %d)\n", err);
+    else
+        LOGF(LOG_UNIMPL, "AppleScript: the applet's properties saved (%zu bytes)\n", len);
 }
 
 static int32_t applet_main(void)
@@ -783,9 +868,9 @@ static int32_t applet_main(void)
         if (what == 23) /* kHighLevelEvent */
             tb_AEProcessAppleEvent(evt);
         else if (what == 3 && (rd16(evt + 14) & 0x0100))
-            applet_choice(tb_MenuKey((int16_t)(rd32(evt + 2) & 0xFF))); /* Command-Q */
+            applet_choice(tb_MenuKey((int16_t)(rd32(evt + 2) & 0xFF)), rd16(evt + 14)); /* Command-Q */
         else if (what == 1 && tb_FindWindow(rd32(evt + 10), wp) == 1) /* inMenuBar */
-            applet_choice(tb_MenuSelect(rd32(evt + 10)));
+            applet_choice(tb_MenuSelect(rd32(evt + 10)), rd16(evt + 14));
         if (!applet.ran && ++waited > 120) {
             /* No Open Application came (a launch without one): run anyway. */
             uint32_t r = 0;
@@ -819,6 +904,8 @@ static int32_t applet_main(void)
     tb_AERemoveEventHandler((int32_t)T("aevt"), (int32_t)T("oapp"), handler, 0);
     tb_AERemoveEventHandler((int32_t)T("aevt"), (int32_t)T("odoc"), handler, 0);
     tb_AERemoveEventHandler((int32_t)T("aevt"), (int32_t)T("quit"), handler, 0);
+    if (!g_cpu->halted) /* not cut off by the instruction limit */
+        applet_save();
     as_dispose(applet.script);
     return noErr;
 }

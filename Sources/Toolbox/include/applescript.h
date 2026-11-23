@@ -30,8 +30,21 @@ void as_reset(void);
 
 /* Load a compiled script; 0 or an error (errOSACorruptData ...). */
 int32_t as_load_script(const uint8_t *data, size_t len, uint32_t *id_out);
-/* The data a script was loaded from (OSAStore), or NULL. */
+/* The data a script was loaded from, or last stored, or NULL. */
 const uint8_t *as_script_data(uint32_t id, size_t *len);
+/* OSAStore: a script written as AppleScript writes it, with its
+ * properties' and globals' values as they are now (the data it was loaded
+ * from, byte for byte, when none changed), or a value written on its own.
+ * 0 or an error; *data (bb_malloc'd, the caller's to free) and *changed
+ * (it differs from the script's data, which it then becomes). */
+int32_t as_store_script(uint32_t id, uint8_t **data, size_t *len, bool *changed);
+/* Whether a script's properties or globals changed since it was loaded or
+ * stored (OSAGetScriptInfo's kOSAScriptIsModified). */
+bool as_script_modified(uint32_t id);
+bool as_is_script(uint32_t id);
+/* Whether compiled script data written again unchanged, in AppleScript's
+ * own numbering, is the same bytes (tests). */
+bool as_fasdump_check(const uint8_t *data, size_t len);
 /* Run a script's run handler, or the handler for an event (class and ID)
  * with an optional direct parameter (a value ID, or 0).  0 or the script's
  * error (as_error_number, as_error_message); the result's ID in *result

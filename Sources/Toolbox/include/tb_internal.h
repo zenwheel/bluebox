@@ -200,6 +200,13 @@ void rm_init(void);
 void rm_update_all(void);
 /* Open a host file's resource fork as a resource file; returns refnum or -1. */
 int16_t rm_open_host_file(const char *path, const uint8_t *fork, uint32_t len, bool read_only);
+/* A program writing its own file, which the launch opened read-only: an
+ * AppleScript applet saving its script as it quits.  Its changed
+ * resources written as UpdateResFile writes them, when the File Manager
+ * would let the file be written; wPrErr (a locked disk), fLckdErr (the
+ * file is locked: the host's immutable flag, the Finder's lock), permErr
+ * (the host file is read-only) or the write's error otherwise. */
+int16_t rm_write_own_file(int16_t rn);
 /* Make an open resource file the System file. */
 void rm_set_system(int16_t rn);
 /* Register an empty resource map to act as the System file. */

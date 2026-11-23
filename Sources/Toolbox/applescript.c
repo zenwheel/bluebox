@@ -676,7 +676,7 @@ static as_obj *fas_body(fas *f, int ref, int index, int size)
     case 6: { /* a record, as a chain of bindings */
         as_obj *r = as_record();
         fas_register(f, ref, r);
-        if (size == 1)
+        if (size == 0 || size == 1) /* the empty record */
             return r;
         if (size != 3) {
             fas_fail(f, "bad record");
@@ -723,11 +723,16 @@ static as_obj *fas_body(fas *f, int ref, int index, int size)
     case 10: { /* a class, property, constant or event identifier */
         int kind = (int)fas_u8(f);
         if (kind == 11 && size == 8) {
-            uint64_t hi = fas_u32(f);
-            return as_const(hi << 32 | fas_u32(f));
+            uint64_t hi = fas_u32(f), lo = fas_u32(f);
+            /* true and false as a property's value: the boolean */
+            if (hi == T("boov") && (lo == T("true") || lo == T("fals")))
+                return as_bool(lo == T("true"));
+            return as_const(hi << 32 | lo);
         }
-        if ((kind == 10 || kind == 47) && size == 4)
-            return as_const(fas_u32(f));
+        if ((kind == 10 || kind == 47) && size == 4) {
+            uint32_t code = fas_u32(f);
+            return kind == 10 && code == T("msng") ? as_missing() : as_const(code);
+        }
         if (kind == 46 && size == 24) {
             as_obj *e = as_new(V_EVENT);
             for (int i = 0; i < 6; i++)
@@ -928,6 +933,9 @@ as_obj *as_fasload(const uint8_t *data, size_t len, char *err, size_t errlen)
         snprintf(err, errlen, "%s", f.why);
         return NULL;
     }
+    /* A value stored on its own (OSAStore of a result): the value. */
+    if ((root->kind != V_VECTOR && root->kind != V_NULL) || (root->kind == V_VECTOR && root->btype == 4))
+        return script_value(root);
     as_obj *s = make_script(root);
     if (!s)
         snprintf(err, errlen, "no script object");
@@ -3348,6 +3356,61 @@ const uint8_t *as_script_data(uint32_t id, size_t *len)
     return ids[id - 1].data;
 }
 
+/* A script or value written (as_fasdump): 0 or errOSACorruptData's kin;
+ * *changed when it differs from the data the script was loaded from. */
+static int32_t dump(uint32_t id, uint8_t **data, size_t *len, bool *changed)
+{
+    as_obj *v = of_id(id);
+    *data = NULL;
+    *len = 0;
+    *changed = false;
+    if (!v)
+        return -1751; /* errOSAInvalidID */
+    char err[160];
+    const uint8_t *orig = v->kind == V_SCRIPT ? ids[id - 1].data : NULL;
+    size_t olen = orig ? ids[id - 1].len : 0;
+    if (v->kind == V_SCRIPT && !orig)
+        return -1751;
+    *data = as_fasdump(v, orig, olen, len, err, sizeof err);
+    if (!*data) {
+        LOGF(LOG_UNIMPL, "AppleScript: can't write the script: %s\n", err);
+        return asErrUnsupported;
+    }
+    *changed = !orig || *len != olen || memcmp(*data, orig, olen);
+    return 0;
+}
+
+int32_t as_store_script(uint32_t id, uint8_t **data, size_t *len, bool *changed)
+{
+    int32_t err = dump(id, data, len, changed);
+    if (!err && *changed && ids[id - 1].data) {
+        /* What is stored is the script's own from now on. */
+        bb_free(ids[id - 1].data);
+        ids[id - 1].data = bb_malloc(*len, BB_BYTES);
+        memcpy(ids[id - 1].data, *data, *len);
+        ids[id - 1].len = *len;
+    }
+    return err;
+}
+
+bool as_script_modified(uint32_t id)
+{
+    uint8_t *data;
+    size_t len;
+    bool changed;
+    as_obj *v = of_id(id);
+    if (!v || v->kind != V_SCRIPT || dump(id, &data, &len, &changed))
+        return false;
+    bb_free(data);
+    return changed;
+}
+
+bool as_is_script(uint32_t id)
+{
+    as_obj *v = of_id(id);
+    return v && v->kind == V_SCRIPT;
+}
+
 static int32_t finish_call(as_obj *r, uint32_t *result)
 {
     if (result)
@@ -3385,6 +3448,13 @@ int32_t as_run_event(uint32_t id, uint32_t cls, uint32_t eid, uint32_t direct, u
 
 int32_t as_run_script(uint32_t id, uint32_t *result)
 {
+    as_obj *v = of_id(id);
+    if (v && v->kind != V_SCRIPT) {
+        /* A value runs to itself. */
+        if (result)
+            *result = new_id(v);
+        return 0;
+    }
     int found;
     int32_t err = as_run_event(id, T("aevt"), T("oapp"), 0, result, &found);
     return err;

@@ -10,9 +10,12 @@
  * Map layout: 16-byte header copy, next map handle (16), refnum (20),
  * file attributes (22), type list offset (24), name list offset (26).
  */
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "filemgr_internal.h"
 #include "forks.h"
@@ -1592,6 +1595,56 @@ void rm_update_all(void)
     for (int i = 0; i < MAX_RESFILES; i++)
         if (files[i].used && files[i].path && !files[i].read_only)
             update_file(&files[i]);
+}
+
+int16_t rm_write_own_file(int16_t rn)
+{
+    resfile *f = file_for(rn);
+    if (!f || !f->path)
+        return rfNumErr;
+    if (f->gone)
+        return ioErr;
+    /* The File Manager's rules see the path with its links resolved (the
+     * data fork's file may not be there: its folder's). */
+    char real[PATH_MAX + 256], dir[PATH_MAX];
+    const char *slash = strrchr(f->path, '/');
+    snprintf(real, sizeof real, "%s", f->path);
+    if (slash && slash > f->path) {
+        snprintf(dir, sizeof dir, "%.*s", (int)(slash - f->path), f->path);
+        char rdir[PATH_MAX];
+        if (realpath(dir, rdir))
+            snprintf(real, sizeof real, "%s%s", rdir, slash);
+    }
+    if (!fm_writable(real))
+        return -44; /* wPrErr */
+    /* The host's files for it: the data fork's and its sidecar (either
+     * may be all there is). */
+    char *sidecar = appledouble_sidecar_path(f->path);
+    const char *paths[2] = { f->path, sidecar };
+    int16_t err = fnfErr;
+    for (int i = 0; i < 2; i++) {
+        struct stat st;
+        if (!paths[i] || stat(paths[i], &st))
+            continue;
+        if (err == fnfErr)
+            err = noErr;
+#ifdef UF_IMMUTABLE
+        if (st.st_flags & (UF_IMMUTABLE | SF_IMMUTABLE))
+            err = -45; /* fLckdErr */
+#endif
+        if (!err && access(paths[i], W_OK))
+            err = -54; /* permErr */
+    }
+    bb_free(sidecar);
+    if (err)
+        return err;
+    bool read_only = f->read_only;
+    f->read_only = false;
+    err = update_file(f);
+    f->read_only = read_only;
+    if (read_only)
+        wr16(mp_of(f->maph) + 22, rd16(mp_of(f->maph) + 22) | MAP_READ_ONLY);
+    return err;
 }
 
 static resfile *editable(gaddr res, gaddr *maph, uint32_t *r)

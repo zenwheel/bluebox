@@ -151,6 +151,11 @@ as_obj *as_call_named(as_obj *script, const char *name, as_obj *args, bool *foun
 
 /* The loader (applescript.c). */
 as_obj *as_fasload(const uint8_t *data, size_t len, char *err, size_t errlen);
+/* The writer (as_fasdump.c): a script written from the data it was loaded
+ * from, with its properties' and globals' values as they are now (the
+ * same bytes when none changed); a value of its own (no data) written as
+ * the root.  NULL with err set when it can't be. */
+uint8_t *as_fasdump(as_obj *v, const uint8_t *orig, size_t orig_len, size_t *out_len, char *err, size_t errlen);
 
 /* The garbage collector's roots beyond the interpreter's own: the OSA
  * component's script IDs (osa.c). */
