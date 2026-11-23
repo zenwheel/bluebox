@@ -221,6 +221,7 @@ static void missing_library_import(ppc_cpu *c) { (void)c; }
 
 static void ppc_ExitToShell(ppc_cpu *c)
 {
+    spool_drain(); /* Background Printing's jobs printed as the program goes */
     stdclib_terminate();
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
@@ -1876,6 +1877,7 @@ static void run_next_init(ppc_cpu *c)
 /* main returned: the application is done. */
 static void main_returned(ppc_cpu *c)
 {
+    spool_drain();
     stdclib_terminate();
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */

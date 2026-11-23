@@ -1406,6 +1406,10 @@ const char *hibernate_io_blocker(void);
 const char *network_io_open(void);
 const char *print_job_open(void);
 bool print_job_in_progress(void);
+/* Background Printing (print_spool.c): the next spool file printed when
+ * the program is idle; every one left, as the program quits. */
+void spool_idle(void);
+void spool_drain(void);
 bool qt_streams_open(void);
 /* Hibernating and resuming (reattach.c): the open files stamped as they
  * are on disk, and checked (how many changed or went: marked gone); the

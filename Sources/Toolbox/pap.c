@@ -21,6 +21,7 @@
 #include <time.h>
 
 #include "chooser.h"
+#include "lw.h"
 #include "tb_internal.h"
 
 enum { OpenConn = 1, OpenConnReply = 2, SendData = 3, Data = 4, Tickle = 5, CloseConn = 6, CloseConnReply = 7,
@@ -101,8 +102,9 @@ static void split_nbp(const char *nbp, char *obj, char *type, char *zone)
     snprintf(zone, 33, "%s", at + 1);
 }
 
-/* Send PostScript to a printer by NBP name; false with the reason. */
-bool pap_send(const char *nbp, const char *ps, size_t len, char *err, size_t errlen)
+/* Send PostScript to a printer by NBP name; false with the reason.  What
+ * the printer says back (a query's answers) goes into reply, if given. */
+bool pap_send_reply(const char *nbp, const char *ps, size_t len, char *reply, size_t rsize, char *err, size_t errlen)
 {
     if (!appletalk_enabled() || at_open() != noErr) {
         snprintf(err, errlen, "AppleTalk is inactive");
@@ -169,8 +171,10 @@ bool pap_send(const char *nbp, const char *ps, size_t len, char *err, size_t err
     uint16_t seq = 1;
     uint64_t last_tickle = ms();
     c.heard = ms();
-    char said[512] = "";
-    size_t nsaid = 0;
+    char said_own[512];
+    char *said = reply && rsize ? reply : said_own;
+    size_t said_size = reply && rsize ? rsize : sizeof said_own, nsaid = 0;
+    said[0] = 0;
     while (c.srv_skt && !(c.eof_sent && printer_eof)) {
         if (!reading) {
             uint32_t user = (uint32_t)c.conn << 24 | (uint32_t)SendData << 16 | seq;
@@ -181,7 +185,7 @@ bool pap_send(const char *nbp, const char *ps, size_t len, char *err, size_t err
             if (rd.result == noErr) {
                 c.heard = ms();
                 for (int i = 0; i < rd.count; i++) {
-                    for (int k = 0; k < rd.len[i] && nsaid < sizeof said - 1; k++)
+                    for (int k = 0; k < rd.len[i] && nsaid < said_size - 1; k++)
                         said[nsaid++] = rd.data[i][k] == '\r' ? '\n' : (char)rd.data[i][k];
                     if ((rd.user[i] >> 8) & 0xFF)
                         printer_eof = true;
@@ -205,7 +209,7 @@ bool pap_send(const char *nbp, const char *ps, size_t len, char *err, size_t err
         atp_host_cancel(&rd);
     said[nsaid] = 0;
     if (nsaid)
-        LOGF(LOG_TRAPS, "  PAP: the printer said: %s\n", said);
+        LOGF(LOG_TRAPS, "  PAP: the printer said: %.400s\n", said);
     bool ok = c.eof_sent && printer_eof;
     if (c.srv_skt) {
         uint32_t user = (uint32_t)c.conn << 24 | (uint32_t)CloseConn << 16;
@@ -215,6 +219,11 @@ bool pap_send(const char *nbp, const char *ps, size_t len, char *err, size_t err
     if (!ok && !err[0])
         snprintf(err, errlen, "the printer \"%s\" closed the connection", obj);
     return ok;
+}
+
+bool pap_send(const char *nbp, const char *ps, size_t len, char *err, size_t errlen)
+{
+    return pap_send_reply(nbp, ps, len, NULL, 0, err, errlen);
 }
 
 /* A job for the LaserWriter chosen: PostScript, over PAP. */

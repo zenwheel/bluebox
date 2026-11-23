@@ -550,7 +550,7 @@ func setCommand(_ args: [String]) {
             } else if validPrinter(value) {
                 s.printer = value
             } else {
-                fail("printer expects panel, pdf, host:NAME, laserwriter:NAME@ZONE, driver:FILE or default")
+                fail("printer expects panel, pdf, host:NAME, laserwriter:NAME@ZONE, imagewriter:modem, imagewriter:printer, driver:FILE or default")
             }
         case "user-name":
             s.userName = value == "default" ? nil : String(value.prefix(31))
@@ -628,8 +628,8 @@ func setCommand(_ args: [String]) {
 
 /// A printer as the Chooser chooses one (machine_set_printer's specs).
 func validPrinter(_ s: String) -> Bool {
-    ["panel", "pdf"].contains(s) || (s.hasPrefix("host:") && s.count > 5) || (s.hasPrefix("driver:") && s.count > 7)
-        || (s.hasPrefix("laserwriter:") && s.dropFirst(12).contains("@"))
+    ["panel", "pdf", "imagewriter:modem", "imagewriter:printer"].contains(s) || (s.hasPrefix("host:") && s.count > 5)
+        || (s.hasPrefix("driver:") && s.count > 7) || (s.hasPrefix("laserwriter:") && s.dropFirst(12).contains("@"))
 }
 
 /// What the Chooser changed, kept where the run's setting came from: the
@@ -665,7 +665,7 @@ func validHostPort(_ s: String) -> Bool {
 /// Whether a serial port spec is one machine_set_serial takes.
 func validSerialSpec(_ s: String) -> Bool {
     let num = { (t: Substring) in Int(t).map { $0 > 0 && $0 < 65536 } ?? false }
-    if ["modem", "pty", "none"].contains(s) || s.hasPrefix("/") { return true }
+    if ["modem", "pty", "none"].contains(s) || s.hasPrefix("/") || (s.hasPrefix("file:") && s.count > 5) { return true }
     if s.hasPrefix("modem:") { return num(s.dropFirst(6)) }
     if s.hasPrefix("listen:") { return num(s.dropFirst(7)) }
     if s.hasPrefix("tcp:") {

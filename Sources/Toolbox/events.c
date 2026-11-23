@@ -1221,6 +1221,7 @@ int8_t tb_GetNextEvent(int16_t em, gaddr evt)
     speech_pump();
     time_pump();
     notify_pump();
+    spool_idle(); /* Background Printing's step */
     machine_advance_ticks();
     display_sync();
     drv68k_periodic();
@@ -1320,6 +1321,7 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
     speech_pump();
     time_pump();
     notify_pump();
+    spool_idle(); /* Background Printing's step */
     display_sync();
     bool idled;
     drv68k_periodic();

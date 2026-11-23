@@ -10,6 +10,8 @@
  *   tcp:host:port    a TCP connection, made when the port is opened
  *   listen:port      the same, waiting for one
  *   pty              a pseudo-terminal; its name goes to stderr
+ *   file:path        a host file what is written is added to (a printer's
+ *                    output, for one); nothing is read
  *   /dev/...         a host serial device, with the Mac's baud rate, data
  *                    bits, parity and stop bits
  *   none             present but unplugged
@@ -40,7 +42,7 @@
 #include "trap.h"
 
 enum { PORT_A, PORT_B, NPORTS };
-enum { K_NONE, K_MODEM, K_TCP, K_LISTEN, K_PTY, K_DEVICE };
+enum { K_NONE, K_MODEM, K_TCP, K_LISTEN, K_PTY, K_DEVICE, K_FILE };
 enum { M_COMMAND, M_DIALING, M_ONLINE };
 enum { INBUF = 16384 };
 enum { abortErr = -27, notOpenErr = -28 };
@@ -259,6 +261,11 @@ static void connect_port(sport *p)
     case K_MODEM:
         if (p->spec[5] == ':')
             p->lfd = tcp_listen(atoi(p->spec + 6));
+        break;
+    case K_FILE:
+        p->fd = open(p->spec + 5, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (p->fd < 0)
+            fprintf(stderr, "bluebox: can't open %s: %s\n", p->spec + 5, strerror(errno));
         break;
     }
 }
@@ -742,7 +749,7 @@ static void close_port(sport *p)
     set_use(p, false);
     if (p->kind == K_MODEM) /* DTR drops: the modem hangs up */
         hang_up(p, false);
-    else if (p->kind == K_TCP)
+    else if (p->kind == K_TCP || p->kind == K_FILE)
         close_fd(&p->fd);
 }
 
@@ -1044,7 +1051,8 @@ bool machine_set_serial(int port, const char *spec)
         return false;
     bool ok = !strcmp(spec, "none") || !strcmp(spec, "pty") || !strcmp(spec, "modem") ||
               (!strncmp(spec, "modem:", 6) && atoi(spec + 6) > 0) || (!strncmp(spec, "tcp:", 4) && strchr(spec + 4, ':')) ||
-              (!strncmp(spec, "listen:", 7) && atoi(spec + 7) > 0) || spec[0] == '/';
+              (!strncmp(spec, "listen:", 7) && atoi(spec + 7) > 0) || spec[0] == '/' ||
+              (!strncmp(spec, "file:", 5) && spec[5]);
     if (ok)
         snprintf(specs[port], sizeof specs[port], "%s", spec);
     return ok;
@@ -1066,6 +1074,8 @@ static int kind_of(const char *spec)
         return K_PTY;
     if (spec[0] == '/')
         return K_DEVICE;
+    if (!strncmp(spec, "file:", 5))
+        return K_FILE;
     return K_NONE;
 }
 

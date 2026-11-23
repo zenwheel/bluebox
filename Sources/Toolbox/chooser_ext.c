@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "chooser.h"
+#include "lw.h"
 #include "tb_internal.h"
 #include "trap.h"
 
@@ -319,7 +320,11 @@ void chooser_ext_select(ch_device *d)
     if (ext.serial) {
         for (int i = 0; i < 2; i++)
             chooser_add_row(ports[i], NULL, 0);
-        chooser_select_row(1, true); /* the printer port */
+        int port = imagewriter_port(g_chooser.printer);
+        bool iw = strstr(d->name, "ImageWriter") != NULL;
+        chooser_select_row(port >= 0 && iw ? port : 1, true); /* the printer port */
+        if (iw) /* chosen as its icon is clicked, as the Chooser chose a serial printer */
+            chooser_set_printer(port >= 0 ? g_chooser.printer : "imagewriter:printer");
     } else if (takes(F_FILL)) {
         call(fillListMsg, 0, g_ch.list, 0);
         chooser_ext_get_selection();
@@ -370,6 +375,12 @@ void chooser_ext_selection_changed(int was, int now)
             uint32_t p2 = row_param(now);
             call(selectMsg, takes(F_FILL) ? 0 : ext.name, g_ch.list, p2);
         }
+    }
+    /* An ImageWriter's port chosen: printed as Blue Box's ImageWriter
+     * prints, on that port. */
+    if (now >= 0 && ext.serial && strstr(ext.d->name, "ImageWriter")) {
+        chooser_set_printer(now == 0 ? "imagewriter:modem" : "imagewriter:printer");
+        return;
     }
     /* A printer chosen: the driver programs see named. */
     if (now >= 0 && (ext.d->type == type_pres || ext.d->type == type_prer)) {

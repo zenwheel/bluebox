@@ -17,7 +17,7 @@ public enum ClassicPrint {
         let j = job.pointee
         let paper = j.paper
         // Pages drawn at a higher resolution (PrGeneral) are scaled back to points.
-        let sx = j.hres > 72 ? 72 / CGFloat(j.hres) : 1, sy = j.vres > 72 ? 72 / CGFloat(j.vres) : 1
+        let sx = j.hres > 0 ? 72 / CGFloat(j.hres) : 1, sy = j.vres > 0 ? 72 / CGFloat(j.vres) : 1
         let size = CGSize(width: CGFloat(paper.right - paper.left) * sx, height: CGFloat(paper.bottom - paper.top) * sy)
         let data = NSMutableData()
         var box = CGRect(origin: .zero, size: size)

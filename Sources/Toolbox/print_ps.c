@@ -341,7 +341,8 @@ size_t print_postscript(const machine_print_job *job, char **out)
     buf o = { bb_malloc(65536, BB_BYTES), 0, 65536 };
     if (!o.b)
         return 0;
-    double sx = job->hres > 72 ? 72.0 / job->hres : 1, sy = job->vres > 72 ? 72.0 / job->vres : 1;
+    /* (below 72: a LaserWriter's Page Setup scaled the page up) */
+    double sx = job->hres > 0 ? 72.0 / job->hres : 1, sy = job->vres > 0 ? 72.0 / job->vres : 1;
     double pw = (job->paper.right - job->paper.left) * sx, ph = (job->paper.bottom - job->paper.top) * sy;
     put(&o, "%%!PS-Adobe-3.0\n%%%%Creator: Blue Box\n%%%%Title: ");
     for (const char *t = job->title; *t; t++)
@@ -364,7 +365,17 @@ size_t print_postscript(const machine_print_job *job, char **out)
     put(&o, "] putinterval\n"
             "/RF {findfont dup length dict begin {1 index /FID ne {def} {pop pop} ifelse} forall\n"
             " /Encoding MacEncoding def currentdict end definefont pop} bd\n%%%%EndProlog\n%%%%BeginSetup\n");
-    put(&o, "/setpagedevice where {pop << /PageSize [%.2f %.2f] >> setpagedevice} if\n", pw, ph);
+    /* The PPD's code for the job's choices (paper, tray, resolution and
+     * the rest), else the paper's size. */
+    if (job->features && strstr(job->features, "*PageSize "))
+        put(&o, "%s", job->features);
+    else {
+        put(&o, "/setpagedevice where {pop << /PageSize [%.2f %.2f] >> setpagedevice} if\n", pw, ph);
+        if (job->features)
+            put(&o, "%s", job->features);
+    }
+    if (job->copies > 1)
+        put(&o, "/#copies %d def\n", job->copies);
     char fonts[32][80];
     int nf = 0;
     collect_fonts(job, fonts, &nf, 32);

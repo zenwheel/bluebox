@@ -643,6 +643,7 @@ typedef struct {
     char printer[256];           /* MACHINE_PRINT_TO_HOST: the host printer's name (UTF-8) */
     char folder[1024];           /* MACHINE_PRINT_TO_PDF: the folder */
     char title[256];             /* the document: the front window's title (UTF-8), or empty */
+    const char *features;        /* a LaserWriter's: its PPD's PostScript for the job's choices, or NULL */
 } machine_print_job;
 enum { MACHINE_PRINT_TO_PANEL, MACHINE_PRINT_TO_HOST, MACHINE_PRINT_TO_PDF };
 
@@ -663,8 +664,9 @@ void machine_set_print_handlers(machine_print_fn print, machine_page_setup_fn pa
  * the System's 'STR ' -16096), the printer and the folder PDF files go to.
  * A printer is "panel" (the host's print panel, the default), "pdf" (a PDF
  * file in the print folder), "host:NAME" (the host's printer NAME, without
- * a panel), "laserwriter:NAME@ZONE" (a LaserWriter on AppleTalk, over PAP)
- * or "driver:FILE" (a Chooser extension's printer in the System Folder,
+ * a panel), "laserwriter:NAME@ZONE" (a LaserWriter on AppleTalk, over PAP),
+ * "imagewriter:modem" or "imagewriter:printer" (an ImageWriter on that
+ * serial port) or "driver:FILE" (a Chooser extension's printer in the System Folder,
  * printed through the panel); false if the spec is none of these. */
 void machine_set_user_name(const char *utf8);
 bool machine_set_printer(const char *spec);
@@ -684,6 +686,11 @@ int machine_open_chooser(void);
 /* A print job as a PostScript program (what a LaserWriter is sent),
  * malloc'd; its length in *len. */
 char *machine_postscript(const machine_print_job *job, size_t *len);
+
+/* What a PostScript Printer Description file says (ppd.c), as text, for
+ * `bluebox ppd`; the generic one for an empty path.  False if the file
+ * isn't one. */
+bool machine_ppd_describe(const char *path, char *out, size_t size);
 
 /* The host's default paper, used for new print records. */
 void machine_set_page_defaults(const machine_page_setup *ps);

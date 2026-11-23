@@ -17,8 +17,17 @@ final class PAPStub {
     var reading: (tid: UInt16, got: [Int: [UInt8]], eof: Bool, total: Int)?
     var job: [UInt8] = []
     var done = false, closed = false, busyOnce: Bool
-    var opens = 0
+    var opens = 0, jobs = 0
     var heldRead: (UInt16, UInt8, UInt8)? // the workstation's SendData, answered once the job is in
+    /// What the printer's PostScript says to a query job (LaserWriter 8's
+    /// Auto Setup and Printer Info): its product and the rest.
+    var queryAnswer = "product=(Test LW)\nversion=47.0\nrevision=3\nfreevm=400000\nlevel=2\nfonts=35\n"
+
+    /// What the printer says back once the job is in.
+    func reply() -> [UInt8] {
+        let ps = String(decoding: job, as: UTF8.self)
+        return Array((ps.contains("%%?BeginQuery") ? queryAnswer : "%%[ status: idle ]%%\r").utf8)
+    }
 
     init(busyOnce: Bool = false) {
         self.busyOnce = busyOnce
@@ -117,13 +126,19 @@ final class PAPStub {
                 clientSkt = data[0]
                 conn = user[0]
                 let busy = busyOnce && opens == 1
+                if !busy { // a new job
+                    job = []
+                    done = false
+                    closed = false
+                    jobs += 1
+                }
                 let status = Array("status: \(busy ? "busy" : "idle")".utf8)
                 let reply = [rs, 8] + (busy ? [0xFF, 0xFF] : [0, 0]) + [UInt8(status.count)] + status
                 sendFrame(snode, sskt, sls, 3, atp(0x90, 0, t, [conn, 2, 0, 0], reply))
                 if !busy { askForData() }
             } else if dskt == rs && user[0] == conn && user[1] == 3 { // the workstation reads what we say
                 if done {
-                    let text = Array("%%[ status: idle ]%%\r".utf8)
+                    let text = reply()
                     sendFrame(snode, sskt, rs, 3, atp(0x90, 0, t, [conn, 4, 1, 0], text))
                 } else {
                     heldRead = (t, snode, sskt)
@@ -145,7 +160,7 @@ final class PAPStub {
                 if r.eof {
                     done = true
                     if let (ht, hn, hs) = heldRead {
-                        let text = Array("%%[ status: idle ]%%\r".utf8)
+                        let text = reply()
                         sendFrame(hn, hs, rs, 3, atp(0x90, 0, ht, [conn, 4, 1, 0], text))
                         heldRead = nil
                     }

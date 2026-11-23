@@ -210,7 +210,8 @@ func usage() -> Never {
                      Hayes modem, the modem port's default: ATDT host:port dials over
                      TCP), modem:PORT (one that also answers calls to PORT),
                      tcp:HOST:PORT, listen:PORT, pty, a device such as
-                     /dev/cu.usbserial, or none (the printer port's default)
+                     /dev/cu.usbserial, file:PATH (what is sent is added to the
+                     file: an ImageWriter's output), or none (the printer port's default)
           --scale S  host points per Mac pixel: 1, 1.5, 2 or 3 (default 1, or the app's or the
                      default setting), so classic interfaces are bigger on modern displays
           --screenshot P  write the screen to PNG file P when the run ends
@@ -297,6 +298,10 @@ func usage() -> Never {
           the AppleShare servers, LaserWriters and host printers to choose from,
           Save as PDF and its folder, the user name and AppleTalk on or off, kept
           as the default settings (printer, print-folder, user-name, appletalk).
+      bluebox ppd [file...]
+          What PostScript Printer Description files say (LaserWriter 8's PPDs):
+          the printer's names, paper sizes, resolutions and options; without a
+          file, the generic one Blue Box uses for a printer that has none
       bluebox appletalk [--appletalk A] [--ltoudp G:P] [--appletalk-zone Z] [info] [zones]
                 [lookup OBJECT:TYPE[@ZONE]]... [register OBJECT:TYPE] [--for SECONDS]
           AppleTalk on its own, no program running: this node's network and node,
@@ -327,7 +332,7 @@ func usage() -> Never {
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
                 [modem-port S|default] [printer-port S|default] [print-folder F|panel|default]
-                [printer panel|pdf|host:NAME|laserwriter:NAME@ZONE|driver:FILE|default] [user-name NAME|default]
+                [printer panel|pdf|host:NAME|laserwriter:NAME@ZONE|imagewriter:modem|imagewriter:printer|driver:FILE|default] [user-name NAME|default]
                 [appleshare S|none|default] [display rootless|screen|default]
                 [screen WxH|display|default] [jit on|off|default]
                 [debugger menu|stop|off|default]
@@ -2309,6 +2314,22 @@ func movieSpeedCommand(_ args: [String]) {
     exit(slow ? 1 : 0)
 }
 
+/// bluebox ppd [file...]: what each PostScript Printer Description says
+/// (the generic one without a file).
+func ppdCommand(_ args: [String]) {
+    var bad = false
+    var out = [CChar](repeating: 0, count: 1 << 16)
+    for path in args.isEmpty ? [""] : args {
+        if machine_ppd_describe(path, &out, out.count) {
+            print(String(decoding: out.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self), terminator: "")
+        } else {
+            FileHandle.standardError.write("\(path): not a PPD\n".data(using: .utf8)!)
+            bad = true
+        }
+    }
+    exit(bad ? 1 : 0)
+}
+
 guard let command = argv.first else { usage() }
 let rest = Array(argv.dropFirst())
 switch command {
@@ -2332,6 +2353,7 @@ case "browser":
 case "set": setCommand(rest)
 case "chooser": chooserCommand(rest)
 case "appletalk": appletalkCommand(rest)
+case "ppd": ppdCommand(rest)
 case "rsrc": rsrcCommand(rest)
 case "inspect": inspectCommand(rest)
 case "exports": exportsCommand(rest)

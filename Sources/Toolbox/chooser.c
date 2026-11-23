@@ -38,6 +38,7 @@
 
 #include "chooser.h"
 #include "forks.h"
+#include "lw.h"
 #include "machine.h"
 #include "qd_internal.h"
 #include "tb_internal.h"
@@ -81,7 +82,8 @@ void machine_set_user_name(const char *utf8)
 static bool valid_printer(const char *spec)
 {
     return !spec[0] || !strcmp(spec, "panel") || !strcmp(spec, "pdf") || (!strncmp(spec, "host:", 5) && spec[5]) ||
-           (!strncmp(spec, "laserwriter:", 12) && strchr(spec + 12, '@')) || (!strncmp(spec, "driver:", 7) && spec[7]);
+           (!strncmp(spec, "laserwriter:", 12) && strchr(spec + 12, '@')) || (!strncmp(spec, "driver:", 7) && spec[7]) ||
+           imagewriter_port(spec) >= 0;
 }
 
 bool machine_set_printer(const char *spec)
@@ -112,6 +114,8 @@ void chooser_driver_name(char *out, size_t size)
         snprintf(out, size, "LaserWriter");
     else if (!strcmp(p, "pdf"))
         snprintf(out, size, "Save as PDF");
+    else if (imagewriter_port(p) >= 0)
+        snprintf(out, size, "ImageWriter");
     else if (!strncmp(p, "driver:", 7)) {
         uint8_t mac[64];
         size_t n = utf8_to_macroman(p + 7, mac, 31);
@@ -211,6 +215,9 @@ void chooser_job_text(char *out, size_t size)
         snprintf(out, size, "The pages are printed on the LaserWriter \xD2%s\xD3, as chosen in the Chooser.", name);
     else if (!strcmp(p, "pdf") && g_chooser.folder[0])
         snprintf(out, size, "The pages are saved as a PDF file in \xD2%s\xD3, as chosen in the Chooser.", name);
+    else if (imagewriter_port(p) >= 0)
+        snprintf(out, size, "The pages are printed on the ImageWriter on the %s port, as chosen in the Chooser.",
+                 imagewriter_port(p) ? "printer" : "modem");
     else
         snprintf(out, size, "The printer, the number of copies and the pages to print are chosen in the next panel.");
 }
@@ -234,7 +241,7 @@ bool chooser_laserwriter(char *nbp, size_t size)
 /* The System file's resources: the desk accessory, its icons, the strings */
 
 /* Our own icons, 32 by 32 (masks filled in from the outline). */
-static const char *const icon_art[4][32] = {
+static const char *const icon_art[5][32] = {
     { /* AppleShare: a file server on the network */
       "................................", ".........##############.........", ".........#............#.........",
       ".........#.##########.#.........", ".........#.#........#.#.........", ".........#.##########.#.........",
@@ -282,6 +289,18 @@ static const char *const icon_art[4][32] = {
       "..######################....#....", ".....#.....................#....", ".....#..###########........#....",
       ".....#.....................#....", ".....#..#########..........#....", ".....#.....................#....",
       ".....#######################....", "................................", "................................",
+      "................................", "................................" },
+    { /* ImageWriter: a dot-matrix printer, fanfold paper through it */
+      "................................", "........#.#.#.#.#.#.#.#.........", "........#..............#........",
+      "........#.###########..#........", "........#..............#........", "........#.#########....#........",
+      "........#..............#........", "..############################..", ".#............................#.",
+      ".#..########################..#.", ".#..#......................#..#.", ".#..########################..#.",
+      ".#............................#.", ".#.##.....................###.#.", ".#.##.....................###.#.",
+      ".#............................#.", ".##############################.", ".#............................#.",
+      ".#..#.#.#.#.#.#.#.#.#.#.#.#.#.#.", ".#............................#.", ".##############################.",
+      "..###......................###..", "........#..............#........", "........#.#.#.#.#.#.#.#.........",
+      "................................", "................................", "................................",
+      "................................", "................................", "................................",
       "................................", "................................" },
 };
 
@@ -338,7 +357,7 @@ static void chooser_close_native(cpu68k *c, uint16_t tw);
  * RTS) and Close.  It needs time (the network's answers), locking and a
  * goodbye when the program quits. */
 static uint8_t drvr[64];
-static uint8_t icns[4][256];
+static uint8_t icns[5][256];
 static uint8_t str_driver[64], str_user[64];
 
 static void put_native(uint8_t *p, native_fn fn, const char *name)
@@ -375,10 +394,10 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
     drvr[close_at + 4] = 0x4E;
     drvr[close_at + 5] = 0x75;
 
-    if (n + 7 > max)
+    if (n + 8 > max)
         return n;
     specs[n++] = (rsrc_spec){ fourcc("DRVR"), CHOOSER_DRVR, "\0Chooser", 0x40 /* resSysHeap */, drvr, close_at + 6, 8 };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         make_icn(i, icns[i]);
         specs[n++] = (rsrc_spec){ fourcc("ICN#"), (int16_t)(ICON_BASE + i), NULL, 0x40, icns[i], 256 };
     }
@@ -397,7 +416,7 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
 /* The window */
 
 enum { WIN_W = 410, WIN_H = 252 };
-enum { DEV_APPLESHARE, DEV_LASERWRITER, DEV_PRINTER, DEV_PDF, DEV_EXTENSION };
+enum { DEV_APPLESHARE, DEV_LASERWRITER, DEV_PRINTER, DEV_PDF, DEV_EXTENSION, DEV_IMAGEWRITER };
 
 static const qrect icons_frame = { 8, 8, 168, 151 }, icons_area = { 9, 9, 167, 150 };
 static const qrect icons_bar = { 8, 150, 168, 166 };
@@ -492,6 +511,7 @@ static void find_devices(void)
     add_device("LaserWriter", DEV_LASERWRITER, true, ICON_BASE + 1);
     add_device("Printer", DEV_PRINTER, false, ICON_BASE + 2);
     add_device("Save as PDF", DEV_PDF, false, ICON_BASE + 3);
+    add_device("ImageWriter", DEV_IMAGEWRITER, false, ICON_BASE + 4);
     chooser_find_extensions();
 }
 
@@ -511,7 +531,8 @@ static int printer_device(void)
     for (int i = 0; i < g_ch.ndevices; i++) {
         ch_device *d = &g_ch.devices[i];
         if ((d->kind == DEV_LASERWRITER && !strncmp(p, "laserwriter:", 12)) ||
-            (d->kind == DEV_PRINTER && !strncmp(p, "host:", 5)) || (d->kind == DEV_PDF && !strcmp(p, "pdf")))
+            (d->kind == DEV_PRINTER && !strncmp(p, "host:", 5)) || (d->kind == DEV_PDF && !strcmp(p, "pdf")) ||
+            (d->kind == DEV_IMAGEWRITER && imagewriter_port(p) >= 0))
             return i;
         if (d->kind == DEV_EXTENSION && !strncmp(p, "driver:", 7)) {
             char utf8[128];
@@ -985,6 +1006,35 @@ void chooser_get_selection(const char *was)
     }
 }
 
+/* LaserWriter 8's controls: Create (no setup yet) or Setup… under the
+ * list, Background Printing On or Off below it; ImageWriter's radios
+ * the same. */
+static const qrect lw_rects[5] = {
+    { 110, 320, 128, 398 }, { 110, 230, 128, 310 }, { 130, 300, 146, 346 }, { 130, 348, 146, 398 },
+    { 130, 170, 146, 298 },
+};
+
+static void show_background(void)
+{
+    snprintf(g_ch.radio_label, sizeof g_ch.radio_label, "Background Printing");
+    bool on = lw_background();
+    tb_SetControlValue(g_ch.radio_on, on);
+    tb_SetControlValue(g_ch.radio_off, !on);
+    tb_ShowControl(g_ch.radio_on);
+    tb_ShowControl(g_ch.radio_off);
+    qrect area = { 108, 168, 147, 406 };
+    tb_InvalRect(ch_rect(area));
+}
+
+/* Create or Setup…, for the LaserWriter selected. */
+static void lw_button_title(void)
+{
+    char nbp[200];
+    lw_config c;
+    bool any = chooser_selected_row() >= 0 && chooser_laserwriter(nbp, sizeof nbp);
+    tb_SetControlTitle(g_ch.button1, ch_pstr(any && lw_get_config(nbp, &c) ? "Setup\xC9" : "Create"));
+}
+
 /* A device selected: its pane on the right. */
 static void select_device(int i)
 {
@@ -997,6 +1047,10 @@ static void select_device(int i)
         at_nbp_stop(g_ch.lookup);
     g_ch.lookup = 0;
     g_ch.nfound = 0;
+    /* The last device's lookup over: its answers would replace this one's
+     * rows (a serial printer's ports) at the next accRun. */
+    g_ch.lookup_type[0] = 0;
+    g_ch.found_changed = false;
     g_ch.current = i;
     if (was >= 0)
         draw_icon(was);
@@ -1022,9 +1076,24 @@ static void select_device(int i)
             chooser_start_lookup("AFPServer");
         break;
     case DEV_LASERWRITER:
-        chooser_set_label(appletalk_enabled() ? "Select a LaserWriter:" : "AppleTalk is inactive.");
+        chooser_set_label(appletalk_enabled() ? "Select a PostScript Printer:" : "AppleTalk is inactive.");
+        chooser_layout_controls(lw_rects, "Create", "", "On", "Off", true);
+        chooser_show_button(1, true);
+        lw_button_title();
+        show_background();
         if (appletalk_enabled())
             chooser_start_lookup("LaserWriter");
+        break;
+    case DEV_IMAGEWRITER:
+        chooser_set_label("Select a printer port:");
+        chooser_layout_controls(lw_rects, "", "", "On", "Off", true);
+        show_background();
+        chooser_add_row("Modem Port", NULL, 0);
+        chooser_add_row("Printer Port", NULL, 0);
+        /* chosen as its icon is clicked, on the port it had (the printer port at first) */
+        if (imagewriter_port(g_chooser.printer) < 0)
+            chooser_set_printer("imagewriter:printer");
+        chooser_select_row(imagewriter_port(g_chooser.printer), true);
         break;
     case DEV_PRINTER:
         chooser_set_label("Select a printer:");
@@ -1083,8 +1152,13 @@ static void selection_changed(int row_was)
             break;
         }
         case DEV_PDF: chooser_set_printer(row >= 0 ? "pdf" : "panel"); break;
+        case DEV_IMAGEWRITER:
+            chooser_set_printer(row == 0 ? "imagewriter:modem" : row == 1 ? "imagewriter:printer" : "panel");
+            break;
         default: break;
         }
+        if (d->kind == DEV_LASERWRITER)
+            lw_button_title();
     }
     chooser_update_buttons();
 }
@@ -1105,6 +1179,25 @@ static void button_hit(int which, int16_t modifiers)
     case DEV_PDF:
         if (which == 1)
             choose_pdf_folder();
+        break;
+    case DEV_LASERWRITER:
+    case DEV_IMAGEWRITER:
+        if (which == 1 && d->kind == DEV_LASERWRITER) {
+            char nbp[200];
+            lw_config c;
+            if (chooser_selected_row() >= 0 && chooser_laserwriter(nbp, sizeof nbp)) {
+                if (lw_get_config(nbp, &c))
+                    lw_setup_dialog(nbp);
+                else
+                    lw_create(nbp);
+                tb_SetPort(g_ch.window);
+                lw_button_title();
+            }
+        } else if (which == 3 || which == 4) {
+            lw_set_background(which == 3);
+            tb_SetControlValue(g_ch.radio_on, which == 3);
+            tb_SetControlValue(g_ch.radio_off, which == 4);
+        }
         break;
     case DEV_EXTENSION: chooser_ext_button(which, modifiers); break;
     default: break;

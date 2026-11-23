@@ -368,7 +368,7 @@ extension BlueBox {
             let (rn, w, h, v) = open()
             update(w)
             func messages() -> [Int16] { (0..<Int(rd16(log))).map { Int16(bitPattern: rd16(log + 2 + UInt32($0 * 2))) } }
-            click(w, (h, v), 9 + 35, 9 + 104 + 20) // the fifth device, the third row's first: Gadget
+            click(w, (h, v), 9 + 35 + 70, 9 + 104 + 20) // the sixth device, after ImageWriter: Gadget
             #expect(messages() == [11, 13, 14]) // chooserInitMsg, fillListMsg, getSelMsg
             click(w, (h, v), 191, 27 + 8)       // its "Dev1"
             #expect(messages().last == 15)      // selectMsg
@@ -458,6 +458,74 @@ extension BlueBox {
             #expect(Chooser.counts.images == 1)
             tb_PrDrvrClose()
             tb_PrClose()
+        }
+
+        /// LaserWriter 8's controls under the list: Create (the printer has
+        /// no setup yet), and Background Printing On and Off, kept in
+        /// LaserWriter 8 Prefs.
+        @Test func laserWriterBackgroundPrinting() {
+            boot()
+            defer { restore(); lw_set_background(false) }
+            lw_set_background(false)
+            let (rn, w, h, v) = open()
+            update(w)
+            click(w, (h, v), 9 + 35 + 70, 9 + 20) // LaserWriter
+            click(w, (h, v), 296 + 8, 130 + 8) // On
+            #expect(lw_background())
+            click(w, (h, v), 346 + 8, 130 + 8) // Off
+            #expect(!lw_background())
+            click(w, (h, v), 296 + 8, 130 + 8) // On again
+            lw_reset() // forgotten: read again from the prefs file
+            #expect(lw_background())
+            tb_CloseDeskAcc(rn)
+        }
+
+        /// The ImageWriter: its two ports to choose from, the printer
+        /// spec following; programs see the driver's name.
+        @Test func choosingAnImageWriterPort() {
+            boot()
+            defer { restore() }
+            let (rn, w, h, v) = open()
+            update(w)
+            click(w, (h, v), 9 + 35, 9 + 104 + 20) // ImageWriter, the fifth device
+            click(w, (h, v), 191, 27 + 8)          // Modem Port
+            #expect(Chooser.changes.contains { $0 == ("printer", "imagewriter:modem") })
+            click(w, (h, v), 191, 27 + 16 + 8)     // Printer Port
+            #expect(Chooser.changes.contains { $0 == ("printer", "imagewriter:printer") })
+            #expect(string(-8192) == "ImageWriter")
+            tb_CloseDeskAcc(rn)
+        }
+
+        /// A LaserWriter found by NBP, selected, then Create: Auto Setup asks
+        /// it what it is and finds its PPD; the button is Setup… after.
+        @Test func creatingALaserWriter() {
+            boot(appletalk: "local")
+            defer { restore() }
+            let folder = installPPDs()
+            defer {
+                try? FileManager.default.removeItem(atPath: folder + "/Test LW PPD")
+                try? FileManager.default.removeItem(atPath: folder + "/Other LW PPD")
+            }
+            forgetLaserWriterPrefs()
+            let lw = PAPStub()
+            defer { lw.thread.finish() }
+            let (rn, w, h, v) = open()
+            update(w)
+            click(w, (h, v), 9 + 35 + 70, 9 + 20) // LaserWriter: NBP looks
+            for _ in 0..<150 { // its answers, at accRun (time passing for the desk accessory)
+                appletalk_poll()
+                wr32(UInt32(LM_Ticks), rd32(UInt32(LM_Ticks)) &+ 31)
+                tb_SystemTask()
+                usleep(10000)
+            }
+            click(w, (h, v), 191, 27 + 8) // "Test LW"
+            #expect(Chooser.changes.contains { $0 == ("printer", "laserwriter:Test LW@*") })
+            var c = lw_config()
+            #expect(!lw_get_config("Test LW:LaserWriter@*", &c))
+            click(w, (h, v), 320 + 30, 110 + 8) // Create
+            #expect(lw_get_config("Test LW:LaserWriter@*", &c))
+            #expect(withUnsafeBytes(of: c.ppd) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) } == "Test LW PPD")
+            tb_CloseDeskAcc(rn)
         }
     }
 }

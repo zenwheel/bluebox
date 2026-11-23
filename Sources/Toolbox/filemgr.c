@@ -3583,6 +3583,8 @@ static const struct {
     { "shdf", "Shutdown Items" },
     { "amnu", "Apple Menu Items" },
     { "prnt", "PrintMonitor Documents" },
+    { "ppdf", "Extensions/Printer Descriptions" }, /* LaserWriter 8's PPDs */
+    { "prdr", "Extensions" },                      /* printer drivers */
     { "temp", "Temporary Items" },
     { "flnt", "Temporary Items" }, /* kChewableItemsFolderType */
     { "asup", "Application Support" },

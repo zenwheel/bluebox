@@ -17,6 +17,8 @@
 #include <string.h>
 
 #include "chooser.h"
+#include "filemgr_internal.h"
+#include "lw.h"
 #include "machine.h"
 #include "qd_internal.h"
 #include "tb_internal.h"
@@ -37,6 +39,10 @@ static machine_page_setup defaults = { 612, 792, 18, 18, 594, 774, false }; /* U
 /* The document being printed. */
 static gaddr job_port, job_print, job_bits;
 static bool job_owns_port;
+/* The ImageWriter's pages: each page's bitmap as QuickDraw drew it. */
+static iw_page *iw_pages;
+static int iw_count, iw_cap;
+static void iw_keep(gaddr port);
 
 void machine_set_print_handlers(machine_print_fn print, machine_page_setup_fn page_setup, void *ctx)
 {
@@ -64,11 +70,13 @@ gaddr tb_PrDrvrDCE(void)
 }
 int16_t tb_PrDrvrVers(void) { return 7; } /* the LaserWriter driver's of System 7 */
 
-/* The record's resolution: 72 dpi, or what PrGeneral's setRslOp chose. */
+/* The record's resolution: 72 dpi, or what PrGeneral's setRslOp chose
+ * (or, below 72, a LaserWriter Page Setup's scale above 100%). */
 static int res_of(gaddr p, int off)
 {
     int r = (int16_t)rd16(p + off);
-    return r >= 72 && r <= 600 ? r : 72;
+    int low = rd32(p + 82) == 0x62624C57 /* 'bbLW' */ ? 18 : 72;
+    return r >= low && r <= 600 ? r : 72;
 }
 
 /* Fill a print record from a page setup (in points), at the record's
@@ -112,7 +120,12 @@ void tb_PrintDefault(gaddr h)
     gaddr p = rd32(h);
     gmemset(p, 0, TPrint_SIZE);
     wr16(p, 3);                        /* iPrVersion */
-    print_put_setup(p, &defaults, 72, 72);
+    /* A LaserWriter's: its PPD's default paper. */
+    const ppd_file *ppd = lw_current_ppd(NULL);
+    machine_page_setup ps = defaults;
+    if (ppd)
+        lw_default_paper(ppd, &ps);
+    print_put_setup(p, &ps, 72, 72);
     wr16(p + 62, 1);                   /* iFstPage */
     wr16(p + 64, 9999);                /* iLstPage */
     wr16(p + 66, 1);                   /* iCopies */
@@ -132,6 +145,11 @@ int8_t tb_PrValidate(gaddr h)
 int8_t tb_PrStlDialog(gaddr h)
 {
     tb_PrValidate(h);
+    if (lw_current_ppd(NULL)) { /* a LaserWriter: its own dialog, with its PPD's paper */
+        bool ok = lw_style_dialog(h);
+        set_print_error(noErr);
+        return ok ? 1 : 0;
+    }
     machine_page_setup ps;
     print_get_setup(rd32(h), &ps);
     if (!page_setup_fn) {
@@ -153,6 +171,11 @@ int8_t tb_PrStlDialog(gaddr h)
 int8_t tb_PrJobDialog(gaddr h)
 {
     tb_PrValidate(h);
+    if (lw_current_ppd(NULL)) { /* a LaserWriter: copies, pages and its PPD's options */
+        bool ok = lw_job_dialog(h);
+        set_print_error(noErr);
+        return ok ? 1 : 0;
+    }
     gaddr p = rd32(h);
     wr16(p + 62, 1);
     wr16(p + 64, 9999);
@@ -296,6 +319,11 @@ void print_reset(void)
 {
     job_item_stub = style_item_stub = 0;
     ll_reset();
+    iw_pages = NULL; /* (a block of the run before) */
+    iw_count = iw_cap = 0;
+    lw_reset();
+    lwprint_reset();
+    spool_reset();
 }
 
 gaddr tb_PrJobInit(gaddr h)
@@ -390,18 +418,35 @@ void tb_PrGeneral(gaddr pData)
     int16_t err = noErr;
     gaddr h = rd32(pData + 8);
     switch (op) {
-    case getRslDataOp: /* iRgType 8, xRslRg 10, yRslRg 14, iRslRecCnt 18, rgRslRec 20 */
+    case getRslDataOp: { /* iRgType 8, xRslRg 10, yRslRg 14, iRslRecCnt 18, rgRslRec 20 */
+        /* A LaserWriter's are its PPD's (and 72, the screen's); 72 to 600
+         * otherwise. */
+        int16_t res[16];
+        int n = lw_resolutions(res + 1, 14);
+        if (n > 0) {
+            res[0] = 72;
+            n++;
+        } else {
+            n = (int)(sizeof resolutions / sizeof *resolutions);
+            memcpy(res, resolutions, sizeof resolutions);
+        }
+        int16_t lo = res[0], hi = res[0];
+        for (int i = 1; i < n; i++) {
+            lo = res[i] < lo ? res[i] : lo;
+            hi = res[i] > hi ? res[i] : hi;
+        }
         wr16(pData + 8, 1);
-        wr16(pData + 10, 72);
-        wr16(pData + 12, 600);
-        wr16(pData + 14, 72);
-        wr16(pData + 16, 600);
-        wr16(pData + 18, (uint16_t)(sizeof resolutions / sizeof *resolutions));
-        for (size_t i = 0; i < sizeof resolutions / sizeof *resolutions; i++) {
-            wr16(pData + 20 + 4 * (uint32_t)i, (uint16_t)resolutions[i]);
-            wr16(pData + 22 + 4 * (uint32_t)i, (uint16_t)resolutions[i]);
+        wr16(pData + 10, (uint16_t)lo);
+        wr16(pData + 12, (uint16_t)hi);
+        wr16(pData + 14, (uint16_t)lo);
+        wr16(pData + 16, (uint16_t)hi);
+        wr16(pData + 18, (uint16_t)n);
+        for (int i = 0; i < n; i++) {
+            wr16(pData + 20 + 4 * (uint32_t)i, (uint16_t)res[i]);
+            wr16(pData + 22 + 4 * (uint32_t)i, (uint16_t)res[i]);
         }
         break;
+    }
     case setRslOp: { /* hPrint 8, iXRsl 12, iYRsl 14 */
         int16_t x = (int16_t)rd16(pData + 12), y = (int16_t)rd16(pData + 14);
         if (x < 72 || x > 600 || y < 72 || y > 600 || !h || !rd32(h)) {
@@ -498,17 +543,124 @@ void tb_PrOpenPage(gaddr port, gaddr pPageFrame)
     qd_rec_open_page();
 }
 
-void tb_PrClosePage(gaddr pPrPort) { qd_rec_close_page(); }
+void tb_PrClosePage(gaddr pPrPort)
+{
+    qd_rec_close_page();
+    iw_keep(pPrPort == job_port ? job_port : 0);
+}
+
+
+static void iw_forget(void)
+{
+    for (int i = 0; i < iw_count; i++)
+        bb_free(iw_pages[i].bits);
+    bb_free(iw_pages);
+    iw_pages = NULL;
+    iw_count = iw_cap = 0;
+}
+
+/* A page closed: its bitmap kept when an ImageWriter is to print it. */
+static void iw_keep(gaddr port)
+{
+    if (imagewriter_port(g_chooser.printer) < 0 || !port)
+        return;
+    gaddr bits = rd32(port + GrafPort_portBits_off);
+    int row = rd16(port + GrafPort_portBits_off + 4) & 0x3FFF;
+    qrect b = qrect_get(port + GrafPort_portBits_off + 6);
+    int w = b.right - b.left, h = b.bottom - b.top;
+    if (!bits || w <= 0 || h <= 0 || row <= 0)
+        return;
+    if (iw_count == iw_cap) {
+        int cap = iw_cap ? iw_cap * 2 : 8;
+        iw_page *g = bb_realloc(iw_pages, sizeof *g * (size_t)cap, BB_BYTES);
+        if (!g)
+            return;
+        iw_pages = g;
+        iw_cap = cap;
+    }
+    iw_page *pg = &iw_pages[iw_count];
+    pg->width = w;
+    pg->height = h;
+    pg->rowbytes = row;
+    pg->bits = bb_malloc((size_t)row * (size_t)h, BB_BYTES);
+    if (!pg->bits)
+        return;
+    gget(pg->bits, bits, (uint32_t)(row * h));
+    iw_count++;
+}
+
+/* A job printed where a printer spec says (the Chooser's choice now, or
+ * a spool file's): a LaserWriter over PAP, an ImageWriter on its port, a
+ * host printer, PDF files in a folder or the print panel. */
+bool print_dispatch(const machine_print_job *in, const char *spec, const char *folder, const iw_page *bitmaps,
+                    int nbitmaps)
+{
+    machine_print_job job = *in;
+    job.printer[0] = job.folder[0] = 0;
+    job.destination = MACHINE_PRINT_TO_PANEL;
+    if (!strcmp(spec, "pdf") && folder && folder[0]) {
+        snprintf(job.folder, sizeof job.folder, "%s", folder);
+        job.destination = MACHINE_PRINT_TO_PDF;
+    } else if (!strncmp(spec, "host:", 5)) {
+        snprintf(job.printer, sizeof job.printer, "%s", spec + 5);
+        job.destination = MACHINE_PRINT_TO_HOST;
+    }
+    int iw = imagewriter_port(spec);
+    if (iw >= 0 && !job.save_pdf)
+        return imagewriter_print(bitmaps, nbitmaps, job.copies, iw);
+    if (!job.save_pdf && !strncmp(spec, "laserwriter:", 12)) {
+        /* NAME@ZONE as the NBP entity NAME:LaserWriter@ZONE, in MacRoman */
+        const char *at = strrchr(spec + 12, '@');
+        char obj[160], zone[160], nbp[200];
+        snprintf(obj, sizeof obj, "%.*s", at ? (int)(at - spec - 12) : 0, spec + 12);
+        snprintf(zone, sizeof zone, "%s", at ? at + 1 : "*");
+        uint8_t mo[40], mz[40];
+        size_t no = utf8_to_macroman(obj, mo, 32), nz = utf8_to_macroman(zone, mz, 32);
+        snprintf(nbp, sizeof nbp, "%.*s:LaserWriter@%.*s", (int)no, (const char *)mo, (int)nz, (const char *)mz);
+        return pap_print(&job, nbp);
+    }
+    if (print_fn)
+        return print_fn(&job, print_ctx);
+    LOGF(LOG_UNIMPL, "Printing Manager: no host, %d page(s) not printed\n", job.npages);
+    return false;
+}
 
 /* The recorded pages, printed where the Chooser says on the paper the
- * print record describes. */
-static void send_pages(gaddr p)
+ * print record describes: now, or spooled for Background Printing; for a
+ * LaserWriter, the pages the record's range leaves out dropped, as its
+ * driver dropped them. */
+static void send_pages(gaddr h)
 {
+    gaddr p = h ? rd32(h) : 0;
     const machine_print_page *pages;
     int n = qd_rec_pages(&pages);
-    if (n > 0 && print_error == noErr) {
+    if (n > 0 && print_error == noErr && p) {
         machine_print_job job;
         memset(&job, 0, sizeof job);
+        int first = (int16_t)rd16(p + 62), last = (int16_t)rd16(p + 64);
+        machine_print_page *kept = NULL;
+        int nb = iw_count;
+        const iw_page *bitmaps = iw_pages;
+        /* (a LaserWriter's: its Print dialog chose the range; elsewhere the
+         * host's panel chooses it once the pages are drawn) */
+        bool ranged = lw_current_ppd(NULL) != NULL;
+        if (ranged && (first > 1 || (last >= first && last < n))) {
+            kept = bb_malloc(sizeof *kept * (size_t)n, BB_BYTES);
+            int k = 0;
+            for (int i = 0; kept && i < n; i++)
+                if (i + 1 >= first && i + 1 <= last)
+                    kept[k++] = pages[i];
+            if (kept) {
+                pages = kept;
+                n = k;
+            }
+            if (nb > first - 1) { /* the ImageWriter's bitmaps likewise */
+                bitmaps += first - 1;
+                nb -= first - 1;
+                if (nb > n)
+                    nb = n;
+            }
+        }
         job.npages = n;
         job.pages = pages;
         qrect page = qrect_get(p + 8), paper = qrect_get(p + 16);
@@ -518,9 +670,6 @@ static void send_pages(gaddr p)
         job.vres = res_of(p, 4);
         job.hres = res_of(p, 6);
         job.save_pdf = save_pdf;
-        /* Where the Chooser says: a host printer, PDF files, the panel (the
-         * job dialog's Save as PDF still asks where). */
-        chooser_print_destination(&job);
         gaddr front = tb_FrontWindow();
         gaddr th = front ? rd32(front + WindowRecord_titleHandle_off) : 0;
         if (th && rd32(th)) {
@@ -528,21 +677,43 @@ static void send_pages(gaddr p)
             pstr_to_c(rd32(th), t, sizeof t);
             macroman_to_utf8((const uint8_t *)t, strlen(t), job.title, sizeof job.title);
         }
-        char lw[200];
-        if (!save_pdf && chooser_laserwriter(lw, sizeof lw))
-            pap_print(&job, lw);
-        else if (print_fn)
-            print_fn(&job, print_ctx);
-        else
-            LOGF(LOG_UNIMPL, "Printing Manager: no host, %d page(s) not printed\n", n);
+        char *features = lw_current_ppd(NULL) ? lw_job_features(h) : NULL;
+        job.features = features;
+        char file[PATH_MAX];
+        if (n <= 0) {
+            /* nothing in the range */
+        } else if (!save_pdf && lw_job_to_file(file, sizeof file)) {
+            /* Destination: File, the PostScript written there */
+            size_t len = 0;
+            char *ps = machine_postscript(&job, &len);
+            FILE *f = ps ? fopen(file, "wb") : NULL;
+            if (f) {
+                fwrite(ps, 1, len, f);
+                fclose(f);
+                uint8_t finfo[16] = { 'T', 'E', 'X', 'T', 'v', 'g', 'r', 'd' };
+                fm_set_info(file, finfo, NULL, 0, 0);
+                LOGF(LOG_TRAPS, "  LaserWriter: %d page(s) written as PostScript to %s\n", n, file);
+            }
+            bb_free(ps);
+        } else if (spool_wanted(&job) && spool_job(&job, bitmaps, nb, g_chooser.printer, g_chooser.folder, features)) {
+            /* printed in the background */
+        } else {
+            /* Where the Chooser says: a host printer, PDF files, the panel (the
+             * job dialog's Save as PDF still asks where). */
+            print_dispatch(&job, g_chooser.printer, g_chooser.folder, bitmaps, nb);
+        }
+        bb_free(features);
+        bb_free(kept);
     }
+    lw_job_done();
+    iw_forget();
 }
 
 void tb_PrCloseDoc(gaddr port)
 {
     if (port != job_port || !job_port)
         return;
-    send_pages(rd32(job_print));
+    send_pages(job_print);
     qd_rec_end();
     save_pdf = false;
     tb_ClosePort(port);
@@ -615,8 +786,10 @@ static void ll_page(void)
 
 static void ll_page_end(void)
 {
-    if (ll.page_open)
+    if (ll.page_open) {
         qd_rec_close_page();
+        iw_keep(ll.port);
+    }
     ll.page_open = false;
 }
 
@@ -625,7 +798,7 @@ static void ll_finish(void)
     if (!ll.port)
         return;
     ll_page_end();
-    send_pages(rd32(ll.print));
+    send_pages(ll.print);
     qd_rec_end();
     tb_ClosePort(ll.port);
     tb_DisposePtr(ll.port);

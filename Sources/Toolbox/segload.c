@@ -209,6 +209,7 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
 
 static void raw_ExitToShell(cpu68k *c, uint16_t tw)
 {
+    spool_drain(); /* Background Printing's jobs printed as the program goes */
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
     cpu_halt(c, "ExitToShell");
@@ -224,6 +225,7 @@ static void raw_Chain(cpu68k *c, uint16_t tw)
 /* Return address for the application's main routine. */
 static void app_returned(cpu68k *c, uint16_t tw)
 {
+    spool_drain();
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
     cpu_halt(c, "ExitToShell (main returned)");
