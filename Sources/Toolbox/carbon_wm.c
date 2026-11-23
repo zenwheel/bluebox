@@ -277,6 +277,15 @@ static void wm_SetWindowKind(ppc_cpu *c)
 }
 
 static void wm_IsWindowVisible(ppc_cpu *c) { RETURN(R(0) && WindowRecord_visible(R(0))); }
+/* IsWindowLatentVisible(window, outLatent): visible, or hidden only by the
+ * system (a floating window of a background app).  Nothing here hides
+ * windows that way, so it is the visible flag and no latent reasons. */
+static void wm_IsWindowLatentVisible(ppc_cpu *c)
+{
+    if (R(1))
+        wr32(R(1), 0);
+    RETURN(R(0) && WindowRecord_visible(R(0)));
+}
 static void wm_IsWindowHilited(ppc_cpu *c) { RETURN(R(0) && WindowRecord_hilited(R(0))); }
 static void wm_IsWindowUpdatePending(ppc_cpu *c) { RETURN(R(0) && !tb_EmptyRgn(WindowRecord_updateRgn(R(0)))); }
 static void wm_GetWindowList(ppc_cpu *c) { RETURN(rd32(LM_WindowList)); }
@@ -1745,6 +1754,7 @@ const ppc_export carbonwm_exports[] = {
     { "IsWindowActive", wm_IsWindowActive },
     { "IsWindowHilited", wm_IsWindowHilited },
     { "IsWindowInStandardState", wm_IsWindowInStandardState },
+    { "IsWindowLatentVisible", wm_IsWindowLatentVisible },
     { "IsWindowPathSelectClick", wm_false },
     { "IsWindowPathSelectEvent", wm_false },
     { "IsWindowUpdatePending", wm_IsWindowUpdatePending },
