@@ -251,6 +251,25 @@ gaddr q3v_rave_context(gaddr renderer, gaddr *engine, gaddr destroy)
     return 0;
 }
 
+/* The RAVE draw context of the view being rendered now (made on its
+ * frame if need be), 0 if none is: what the ATI engine's gestalt 1000
+ * answers for the screen, where the view draws (Nanosaur sets its fog on
+ * the context it gets so, between Q3View_StartRendering and
+ * Q3View_Cancel). */
+gaddr q3v_rendering_rave_context(void);
+gaddr q3v_rendering_rave_context(void)
+{
+    for (int i = 0; i < MAX_VIEWS; i++) {
+        q3view *v = views[i];
+        if (!v || v->loop != LOOP_RENDER || !v->frame || q3xr_is_plugin(v->renderer))
+            continue;
+        if (!v->rave_dc)
+            v->rave_dc = rave_frame_context(v->frame, v->fw, v->fh, &v->rave_engine);
+        return v->rave_dc;
+    }
+    return 0;
+}
+
 static void default_state(q3view *v)
 {
     vstate *s = &v->st;

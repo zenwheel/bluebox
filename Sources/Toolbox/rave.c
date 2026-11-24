@@ -26,11 +26,26 @@
  * are the host renderer's; what a program sets of them on the interactive
  * renderer's context goes on to QuickDraw 3D's drawing too.  Multiple
  * textures are not supported yet.
+ *
+ * A program can be given an ATI engine as well (machine_set_rave_engine,
+ * the raveengine setting), for games that look for one by its vendor
+ * (Bugdom and Nanosaur: without one they take a low-memory mode and leave
+ * out their fog).  It is Blue Box's engine again, first in the list,
+ * answering as ATI's 3D Rage Pro engine (ATI RAVE Engine 4.4.3, the
+ * "ATI 3DRage QD3D Rave Engine": vendor 1, engine ID 4, revision 43, a
+ * chip ID of 0x406) with the features Blue Box's engine has, and taking
+ * ATI's own tags (1000 up) on the state the renderer has: its fog tags
+ * as RAVE's, its fog mode numbered its way, depth writes; the others are
+ * kept and do nothing.  Its gestalt 1000 gives the context drawing on a
+ * device (Nanosaur's way to the interactive renderer's, for its fog).
+ * The interactive renderer draws with it.  Off, there is no such engine,
+ * and those tags are ignored as before.
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "machine.h"
 #include "q3_internal.h"
 #include "tb_internal.h"
 
@@ -73,7 +88,27 @@ enum { kQAVersion_1_6 = 4 };
 #define TAG_CTX 0x51416463u  /* 'QAdc' */
 #define TAG_TEX 0x51417478u  /* 'QAtx' */
 #define TAG_BMP 0x5141626Du  /* 'QAbm' */
-static const char *const engine_names[2] = { "Blue Box Metal Engine", "Apple Software Engine" };
+static const char *const engine_names[3] = { "Blue Box Metal Engine", "Apple Software Engine",
+                                             "ATI 3D Rage Pro (Blue Box Metal Engine)" };
+
+/* The ATI engine (engine 2), as ATI's RAVE engine 4.4.3 answered for a 3D
+ * Rage Pro (its TtEngineGestalt and SetChipID): vendor kQAVendor_ATI,
+ * engine ID 4, revision 43; the chip ID it gives as engine-specific
+ * integer 1011 (PCI 0x4750 at revision 0x5C).  Texture memory: what a
+ * 16 MB card had (Bugdom wants 2.25 MB or more). */
+enum {
+    ATI_VENDOR = 1, ATI_ENGINE_ID = 4, ATI_REVISION = 43, ATI_CHIP = 0x406, ATI_TEXTURE_MEMORY = 16u << 20,
+};
+/* ATI's engine-specific tags (from kQATag_EngineSpecific_Minimum). */
+enum {
+    ATI_TAG_FIRST = 1000, ATI_TAG_COUNT = 64,
+    ATI_TriangleCache = 1000, ATI_FogMode = 1002, ATI_FogColor_r = 1003, ATI_FogColor_g, ATI_FogColor_b,
+    ATI_FogColor_a, ATI_FogDensity = 1007, ATI_FogStart = 1008, ATI_FogEnd = 1009, ATI_ChipID = 1011,
+    ATI_ZWrite = 1022, ATI_AlphaTestRef = 1025, ATI_TextureCompression = 1027,
+};
+/* ATI's fog modes for kQATag_FogMode's and back: none, exponential,
+ * exponential squared, alpha, linear (one table both ways in its engine). */
+static const uint8_t ati_fog_modes[5] = { 0, 3, 4, 1, 2 };
 
 typedef struct {
     gaddr guest;
@@ -116,15 +151,30 @@ typedef struct {
     gaddr draw_buffer, z_buffer;
     uint32_t *access_px;
     float *access_z;
+    /* A context of the ATI engine (or the interactive renderer's with it):
+     * ATI's tags taken, kept here; set once ATI's fog tags are used, when
+     * RAVE's own fog tags no longer change the fog, as in ATI's engine. */
+    bool ati, ati_fog;
+    uint32_t ati_ints[ATI_TAG_COUNT];
+    float ati_floats[ATI_TAG_COUNT];
 } rctx;
 
 enum { MAX_CTX = 64, MAX_TEX = 4096 };
 static rctx *ctxs[MAX_CTX];
 static rtex *texs[MAX_TEX];
-static gaddr engines[2];
+static gaddr engines[3];
+/* Whether there is an ATI engine (machine_set_rave_engine). */
+static bool ati_engine;
+/* ATI tags met whose meaning isn't known, said once each. */
+static uint64_t ati_tags_said;
+
+void machine_set_rave_engine(int engine) { ati_engine = engine == 1; }
+int machine_rave_engine(void) { return ati_engine ? 1 : 0; }
 
 static gaddr engine_at(int i)
 {
+    if (i < 0 || (i == 2 && !ati_engine))
+        return 0;
     if (!engines[i] && r3d_available()) {
         engines[i] = tb_NewPtr(16, true, true);
         if (engines[i]) {
@@ -135,13 +185,22 @@ static gaddr engine_at(int i)
     return engines[i];
 }
 
-/* Which engine e is (0 or 1), or -1. */
+/* Which engine e is (0, 1, or 2 the ATI engine), or -1. */
 static int engine_index(gaddr e)
 {
-    for (int i = 0; e && i < 2; i++)
-        if (engines[i] == e)
+    for (int i = 0; e && i < 3; i++)
+        if (engines[i] == e && (i < 2 || ati_engine))
             return i;
     return -1;
+}
+
+/* The engines in the order a program finds them: the ATI engine first,
+ * as a Mac's accelerator came before Apple's engines. */
+static int engine_after(int i)
+{
+    if (i < 0)
+        return ati_engine ? 2 : 0;
+    return i == 2 ? 0 : i == 0 ? 1 : -1;
 }
 
 static rctx *ctx_of(gaddr dc)
@@ -406,12 +465,81 @@ static void notify(rctx *x, int method)
 /* ---------------------------------------------------------------------- */
 /* The draw context's methods */
 
+/* An ATI tag whose meaning isn't known: kept, and said once. */
+static void ati_unknown_tag(uint32_t tag, const char *kind)
+{
+    uint64_t bit = 1ull << (tag - ATI_TAG_FIRST);
+    if (!(ati_tags_said & bit)) {
+        ati_tags_said |= bit;
+        LOGF(LOG_UNIMPL, "RAVE: ATI engine %s tag %u kept, not used\n", kind, tag);
+    }
+}
+
+static bool is_ati_tag(const rctx *x, uint32_t tag)
+{
+    return x->ati && tag >= ATI_TAG_FIRST && tag < ATI_TAG_FIRST + ATI_TAG_COUNT;
+}
+
+/* RAVE's fog tags, which ATI's engine ignores once its own are used. */
+static bool rave_fog_tag(uint32_t tag, bool is_float)
+{
+    return is_float ? tag >= TAG_FogColor_a && tag <= TAG_FogDensity : tag == TAG_FogMode;
+}
+
+static float clamp01(float v) { return fminf(fmaxf(v, 0), 1); }
+
+/* ATI's float tags (ATI RAVE Engine 4.4.3's SetFloat): its fog colour,
+ * density, start and end are RAVE's, the colour clamped to 0..1; 1025 is
+ * the alpha test's reference.  Others (1014, the second texture's blend
+ * factor) are kept. */
+static void ati_set_float(rctx *x, uint32_t tag, float v)
+{
+    x->ati_floats[tag - ATI_TAG_FIRST] = v;
+    switch (tag) {
+    case ATI_FogColor_r: x->floats[TAG_FogColor_r] = clamp01(v); break;
+    case ATI_FogColor_g: x->floats[TAG_FogColor_g] = clamp01(v); break;
+    case ATI_FogColor_b: x->floats[TAG_FogColor_b] = clamp01(v); break;
+    case ATI_FogColor_a: x->floats[TAG_FogColor_a] = clamp01(v); break;
+    case ATI_FogDensity: x->floats[TAG_FogDensity] = v; break;
+    case ATI_FogStart: x->floats[TAG_FogStart] = v; break;
+    case ATI_FogEnd: x->floats[TAG_FogEnd] = v; break;
+    case ATI_AlphaTestRef: x->floats[TAG_AlphaTestRef] = clamp01(v); return;
+    default: ati_unknown_tag(tag, "float"); return;
+    }
+    x->ati_fog = true;
+}
+
+/* ATI's integer tags (its SetInt): 1002 the fog mode in its numbering,
+ * 1022 depth writes; 1000 (its triangle cache) and 1027 (how hard to
+ * compress textures: 4 not at all, 8 hard, else its default) change
+ * nothing here, where nothing is cached or compressed.  Others (the
+ * second texture's, the LOD bias, its own alpha test) are kept. */
+static void ati_set_int(rctx *x, uint32_t tag, uint32_t v)
+{
+    x->ati_ints[tag - ATI_TAG_FIRST] = v;
+    switch (tag) {
+    case ATI_FogMode:
+        v = v < 4 ? v : 4;
+        x->ati_ints[tag - ATI_TAG_FIRST] = v;
+        x->ints[TAG_FogMode] = ati_fog_modes[v];
+        x->ati_fog = true;
+        break;
+    case ATI_ZWrite: x->ints[TAG_ZBufferMask] = v != 0; break;
+    case ATI_TriangleCache: x->ati_ints[tag - ATI_TAG_FIRST] = v != 0; break;
+    case ATI_TextureCompression: x->ati_ints[tag - ATI_TAG_FIRST] = v == 4 || v == 8 ? v : 6; break;
+    case ATI_ChipID: x->ati_ints[tag - ATI_TAG_FIRST] = ATI_CHIP; break; /* the engine's to say */
+    default: ati_unknown_tag(tag, "integer"); break;
+    }
+}
+
 static void m_setFloat(ppc_cpu *c)
 {
     rctx *x = ctx_of(Q3R(0));
     uint32_t tag = Q3R(1);
     LOGF(LOG_TRAPS, "  QA setFloat %u = %g\n", tag, (double)q3_farg(c, 0));
-    if (x && tag < 160)
+    if (x && is_ati_tag(x, tag))
+        ati_set_float(x, tag, q3_farg(c, 0));
+    else if (x && tag < 160 && !(x->ati_fog && rave_fog_tag(tag, true)))
         x->floats[tag] = q3_farg(c, 0);
     Q3RETURN(0);
 }
@@ -421,8 +549,15 @@ static void m_setInt(ppc_cpu *c)
     rctx *x = ctx_of(Q3R(0));
     uint32_t tag = Q3R(1);
     LOGF(LOG_TRAPS, "  QA setInt %u = %u\n", tag, Q3R(2));
-    if (x && tag < 160)
+    if (x && is_ati_tag(x, tag)) {
+        ati_set_int(x, tag, Q3R(2));
+    } else if (x && tag < 160 && !(x->ati_fog && rave_fog_tag(tag, false))) {
         x->ints[tag] = Q3R(2);
+        if (x->ati && tag == TAG_FogMode)
+            x->ati_ints[ATI_FogMode - ATI_TAG_FIRST] = ati_fog_modes[Q3R(2) < 4 ? Q3R(2) : 4];
+        if (x->ati && tag == TAG_ZBufferMask)
+            x->ati_ints[ATI_ZWrite - ATI_TAG_FIRST] = Q3R(2) != 0;
+    }
     Q3RETURN(0);
 }
 
@@ -440,14 +575,14 @@ static void m_getFloat(ppc_cpu *c)
 {
     rctx *x = ctx_of(Q3R(0));
     uint32_t tag = Q3R(1);
-    q3_return_float(c, x && tag < 160 ? x->floats[tag] : 0);
+    q3_return_float(c, !x ? 0 : is_ati_tag(x, tag) ? x->ati_floats[tag - ATI_TAG_FIRST] : tag < 160 ? x->floats[tag] : 0);
 }
 
 static void m_getInt(ppc_cpu *c)
 {
     rctx *x = ctx_of(Q3R(0));
     uint32_t tag = Q3R(1);
-    Q3RETURN(x && tag < 160 ? x->ints[tag] : 0);
+    Q3RETURN(!x ? 0 : is_ati_tag(x, tag) ? x->ati_ints[tag - ATI_TAG_FIRST] : tag < 160 ? x->ints[tag] : 0);
 }
 
 static void m_getPtr(ppc_cpu *c)
@@ -883,12 +1018,46 @@ static bool device_ok(gaddr dev)
 }
 
 /* No device: any engine there is (Exobattle looks for fast texturing so). */
-static void QADeviceGetFirstEngine(ppc_cpu *c) { Q3RETURN(!Q3R(0) || device_ok(Q3R(0)) ? engine_at(0) : 0); }
+static void QADeviceGetFirstEngine(ppc_cpu *c)
+{
+    Q3RETURN(!Q3R(0) || device_ok(Q3R(0)) ? engine_at(engine_after(-1)) : 0);
+}
 
 static void QADeviceGetNextEngine(ppc_cpu *c)
 {
     int i = engine_index(Q3R(1));
-    Q3RETURN(i == 0 && (!Q3R(0) || device_ok(Q3R(0))) ? engine_at(1) : 0);
+    Q3RETURN(i >= 0 && (!Q3R(0) || device_ok(Q3R(0))) ? engine_at(engine_after(i)) : 0);
+}
+
+gaddr q3v_rendering_rave_context(void); /* q3_view.c */
+
+/* The ATI engine's own gestalt selectors: 1000, given a device in the
+ * response, answers the ATI draw context drawing there now (ATI's engine
+ * gives the one current on that card): one made on that device, else for
+ * a screen the context of the QuickDraw 3D view being rendered, else 0. */
+static int ati_gestalt(uint32_t sel, gaddr resp)
+{
+    if (sel != 1000) {
+        LOGF(LOG_UNIMPL, "RAVE: ATI engine gestalt %u unknown\n", sel);
+        return kQAGestaltUnknown;
+    }
+    gaddr dev = rd32(resp), found = 0;
+    if (!device_ok(dev))
+        return kQAError;
+    for (int i = 0; i < MAX_CTX; i++) {
+        rctx *x = ctxs[i];
+        if (!x || !x->ati || x->external || x->devtype != (int)rd32(dev))
+            continue;
+        bool here = x->devtype == kQADeviceMemory ? x->mem_base == rd32(dev + 20) : x->gdevice == rd32(dev + 4);
+        if (here && (!found || x->rendering))
+            found = x->guest;
+    }
+    if (!found && rd32(dev) == kQADeviceGDevice) {
+        rctx *x = ctx_of(q3v_rendering_rave_context());
+        found = x && x->ati ? x->guest : 0;
+    }
+    wr32(resp, found);
+    return kQANoErr;
 }
 
 static void QAEngineCheckDevice(ppc_cpu *c)
@@ -912,17 +1081,17 @@ static void QAEngineGestalt(ppc_cpu *c)
             1u << 18 | 1u << 22 | 1u << 23 | 1u << 26 | 1u << 27 | 1u << 28 |
             1u << 29; /* CL4, CL8, alpha and depth fog, the alpha test, the draw and z buffers' access */
         break;
-    case kQAGestalt_FastFeatures: v = e ? 0 : 1u << 0 | 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4; break;
-    case kQAGestalt_VendorID: v = 0; break; /* kQAVendor_Apple */
-    case kQAGestalt_EngineID: v = e ? 0 : ENGINE_ID; break; /* kQAEngine_AppleSW */
-    case kQAGestalt_Revision: v = 0x00010600; break;
+    case kQAGestalt_FastFeatures: v = e == 1 ? 0 : 1u << 0 | 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4; break;
+    case kQAGestalt_VendorID: v = e == 2 ? ATI_VENDOR : 0; break; /* kQAVendor_Apple */
+    case kQAGestalt_EngineID: v = e == 2 ? ATI_ENGINE_ID : e ? 0 : ENGINE_ID; break; /* kQAEngine_AppleSW */
+    case kQAGestalt_Revision: v = e == 2 ? ATI_REVISION : 0x00010600; break;
     case kQAGestalt_ASCIINameLength: v = (uint32_t)strlen(engine_names[e]); break;
     case kQAGestalt_ASCIIName:
         gput(resp, engine_names[e], (uint32_t)strlen(engine_names[e]) + 1);
         Q3RETURN(kQANoErr);
         return;
     case kQAGestalt_TextureMemory:
-    case kQAGestalt_FastTextureMemory: v = 64u << 20; break;
+    case kQAGestalt_FastTextureMemory: v = e == 2 ? ATI_TEXTURE_MEMORY : 64u << 20; break;
     case kQAGestalt_DrawContextPixelTypesAllowed:
     case kQAGestalt_DrawContextPixelTypesPreferred:
     case kQAGestalt_TexturePixelTypesAllowed: v = px16_32 | 1u << kQAPixel_CL4 | 1u << kQAPixel_CL8; break;
@@ -934,6 +1103,10 @@ static void QAEngineGestalt(ppc_cpu *c)
         break;
     case kQAGestalt_MultiTextureMax: v = 0; break;
     default:
+        if (e == 2 && Q3R(1) >= 1000) {
+            Q3RETURN(ati_gestalt(Q3R(1), resp));
+            return;
+        }
         LOGF(LOG_TRAPS, "  QAEngineGestalt %u: unknown\n", Q3R(1));
         Q3RETURN(kQAGestaltUnknown);
         return;
@@ -966,6 +1139,18 @@ static gaddr publish(rctx *x, int slot)
     x->floats[TAG_BitmapScale_x] = x->floats[TAG_BitmapScale_y] = 1;
     x->ints[TAG_GL_BlendSrc] = 1; /* GL_ONE and GL_ZERO, OpenGL's own */
     x->floats[TAG_FogEnd] = x->floats[TAG_FogDensity] = 1;
+    if (x->ati) {
+        /* ATI's engine's defaults (its SetupState): white fog, depth
+         * writes on, its own texture compression, its chip. */
+        for (int i = 0; i < 4; i++) {
+            x->floats[TAG_FogColor_a + i] = 1;
+            x->ati_floats[ATI_FogColor_r - ATI_TAG_FIRST + i] = 1;
+        }
+        x->ati_floats[ATI_FogEnd - ATI_TAG_FIRST] = x->ati_floats[ATI_FogDensity - ATI_TAG_FIRST] = 1;
+        x->ati_ints[ATI_ZWrite - ATI_TAG_FIRST] = 1;
+        x->ati_ints[ATI_TextureCompression - ATI_TAG_FIRST] = 6;
+        x->ati_ints[ATI_ChipID - ATI_TAG_FIRST] = ATI_CHIP;
+    }
     ctxs[slot] = x;
     return g;
 }
@@ -1013,6 +1198,7 @@ static void QADrawContextNew(ppc_cpu *c)
     x->height = bottom - top;
     x->clip = clip ? rd32(clip + 4) : 0;
     x->flags = flags;
+    x->ati = engine_index(Q3R(3)) == 2;
     x->frame = r3d_frame_new(x->width, x->height);
     x->pixels = bb_calloc((size_t)x->width * (size_t)x->height, 4, BB_BYTES);
     gaddr g = x->frame && x->pixels ? publish(x, slot) : 0;
@@ -1047,13 +1233,14 @@ gaddr rave_frame_context(r3d_frame *f, int width, int height, gaddr *engine)
     x->frame = f;
     x->width = width;
     x->height = height;
+    x->ati = ati_engine; /* the interactive renderer draws with the accelerator's engine */
     gaddr g = publish(x, slot);
     if (!g) {
         bb_free(x);
         return 0;
     }
     if (engine)
-        *engine = engine_at(0);
+        *engine = engine_at(engine_after(-1));
     return g;
 }
 
@@ -1432,6 +1619,6 @@ void rave_reset(void)
             bb_free(texs[i]);
             texs[i] = NULL;
         }
-    engines[0] = engines[1] = 0;
+    engines[0] = engines[1] = engines[2] = 0;
 }
 

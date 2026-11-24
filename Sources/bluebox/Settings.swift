@@ -51,13 +51,14 @@ struct AppSettings: Codable {
     var internet: InternetSettings? /* Internet Config's preferences */
     var keepSnapshots: Int? /* hibernated snapshots kept per program; unset: HibernatedSnapshots.defaultKeep */
     var keepSavePoints: Int? /* save points kept per program, apart; unset: HibernatedSnapshots.defaultKeepSavePoints */
+    var raveEngine: String? /* ati (an ATI engine as well, for games that want one) or standard; unset: standard */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
             && appleShare == nil && display == nil && screen == nil
             && jit == nil && debugger == nil
             && (internet?.isEmpty ?? true)
-            && keepSnapshots == nil && keepSavePoints == nil
+            && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -80,7 +81,8 @@ struct AppSettings: Codable {
             + "jit \(jit.map { $0 ? "on" : "off" } ?? "default (\(jitByDefault ? "on" : "off"))"), "
             + "debugger \(debugger ?? "default (the Debug menu when the developer tools are installed)"), "
             + "keep-snapshots \(keepSnapshots.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeep))"), "
-            + "keep-save-points \(keepSavePoints.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeepSavePoints))")"
+            + "keep-save-points \(keepSavePoints.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeepSavePoints))"), "
+            + "rave-engine \(raveEngine ?? "default (standard)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -99,7 +101,8 @@ struct AppSettings: Codable {
                            debugger: debugger ?? f.debugger,
                            internet: internet.map { $0.over(f.internet) } ?? f.internet,
                            keepSnapshots: keepSnapshots ?? f.keepSnapshots,
-                           keepSavePoints: keepSavePoints ?? f.keepSavePoints)
+                           keepSavePoints: keepSavePoints ?? f.keepSavePoints,
+                           raveEngine: raveEngine ?? f.raveEngine)
     }
 }
 
@@ -420,7 +423,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default] [appletalk-zone <zone>|default] [modem-port <spec>|default] [printer-port <spec>|default]
 ///     [print-folder <folder>|panel|default] [printer <spec>|default] [user-name <name>|default]
 ///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
-///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default]
+///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
 ///     [real-name|email|organization|mail-account|smtp-host|news-host|home-page|search-page <text>|default]
 ///     [http-proxy|ftp-proxy|gopher-proxy|socks <host:port>|none|default] [no-proxy <domains>|default]
 ///     [passive-ftp on|off|default]
@@ -600,6 +603,9 @@ func setCommand(_ args: [String]) {
             } else {
                 fail("keep-save-points expects a number of save points (1 or more) or default")
             }
+        case "rave-engine", "raveengine":
+            guard ["ati", "standard", "default"].contains(value) else { fail("rave-engine expects ati, standard or default") }
+            s.raveEngine = value == "default" ? nil : value
         case "passive-ftp":
             guard ["on", "off", "default"].contains(value) else { fail("passive-ftp expects on, off or default") }
             var i = s.internet ?? InternetSettings()
@@ -616,7 +622,7 @@ func setCommand(_ args: [String]) {
         default:
             fail("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
                  + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-                 + "keep-save-points, "
+                 + "keep-save-points, rave-engine, "
                  + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
         }
     }

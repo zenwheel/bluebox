@@ -177,6 +177,10 @@ func usage() -> Never {
                      errors, no 68020 instructions); a fat application then runs its 68k code
           --powerpc P  the PowerPC processor: g4 (the default: an MPC7400 with AltiVec, the
                      vector unit) or g3 (an MPC750, without; programs then take their G3 paths)
+          --rave-engine E  QuickDraw 3D's RAVE engines: standard (the default: Blue Box's and
+                     Apple's software engine) or ati (an ATI 3D Rage Pro engine as well, first,
+                     for games that want ATI's: Bugdom and Nanosaur then have their fog and
+                     larger 3D view)
           --fpu F    floating point: none, 68881, 68882 or 68040 (default: the machine's, else the
                      68040's own, a 68882 with a 68030, none with a 68020 or 68000)
           --timing T  fast (the default) or accurate: a 68000 at a compact Mac's speed, its
@@ -328,6 +332,7 @@ func usage() -> Never {
     \(exportUsage())
       bluebox set <app>|--default [depth 1|2|4|8|16|32|default]
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
+                [rave-engine ati|standard|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
@@ -347,7 +352,9 @@ func usage() -> Never {
           68040, cpu 68000 for one written for a Mac Plus or SE (with timing accurate
           if it times itself by the Plus's speed), or cpu 68040 for
           a fat application to run its 68k code.  powerpc g3 runs PowerPC code on a
-          G3 (no AltiVec) rather than the default G4.
+          G3 (no AltiVec) rather than the default G4.  rave-engine ati gives
+          QuickDraw 3D an ATI engine as well (Blue Box's, answering as ATI's 3D
+          Rage Pro engine), for a game that wants ATI's: Bugdom and Nanosaur.
           screen 1024x768 gives a program a period screen of that size rather than
           the display's: rootless, its windows are placed under the menu bar as
           usual; when it takes the whole screen, the screen is scaled up to fit the
@@ -741,6 +748,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var redrawCheck: String?
     var cpuModel: Int32?
     var powerPCModel: String?
+    var raveEngineOption: String?
     var fpuModel: Int32?
     var addressingBits: Int32?
     var timingOption: String?
@@ -915,6 +923,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
             i += 1
             guard i < args.count, ["g3", "g4"].contains(args[i]) else { fail("--powerpc expects g3 or g4") }
             powerPCModel = args[i]
+        case "--rave-engine":
+            i += 1
+            guard i < args.count, ["ati", "standard"].contains(args[i]) else { fail("--rave-engine expects ati or standard") }
+            raveEngineOption = args[i]
         case "--fpu":
             i += 1
             guard i < args.count, let f = parseFPU(args[i]) else { fail("--fpu expects none, 68881, 68882 or 68040") }
@@ -1214,6 +1226,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let m = processor, m != Int32(powerPCSetting) { machine_set_cpu(m) }
     if let f = fpuModel ?? saved.fpu.map(Int32.init) { machine_set_fpu(f) }
     machine_set_powerpc((powerPCModel ?? saved.powerpc ?? powerPCDefault) == "g3" ? 3 : 4)
+    machine_set_rave_engine((raveEngineOption ?? saved.raveEngine) == "ati" ? 1 : 0)
     // Addressing: as chosen, else the named machine's, else what the
     // program's SIZE resource says (24-bit for a 68k program not marked
     // 32-bit clean).

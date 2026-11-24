@@ -274,6 +274,13 @@ void machine_set_cpu(int model);
  * resumed snapshot keeps the one it was saved on. */
 void machine_set_powerpc(int g);
 int machine_powerpc(void);
+/* QuickDraw 3D's RAVE engines: 0, Blue Box's and Apple's software
+ * engine (the default), or 1, an ATI engine as well, first (Blue Box's
+ * again, answering as ATI's 3D Rage Pro engine and taking ATI's own tags),
+ * for games that want ATI's (Bugdom, Nanosaur).  Before machine_boot; a
+ * resumed snapshot keeps the one it was saved with. */
+void machine_set_rave_engine(int engine);
+int machine_rave_engine(void);
 /* AltiVec instructions run so far (all programs of the process). */
 uint64_t machine_vector_instructions(void);
 /* Its FPU: 0 (none), 68881, 68882 or 68040 (the 68040's own), where the

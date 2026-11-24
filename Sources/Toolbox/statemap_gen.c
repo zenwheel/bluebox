@@ -3423,8 +3423,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/r3d.c", "frames", 2048, 36, 0x05b4a414537b562f },
     { "Toolbox/r3d.c", "texs", 98304, 225, 0x0fe38b6126da728b },
     { "Toolbox/rave.c", "QARegisterDrawNotificationProc.next", 4, 0, 0x4984645b460455b1 },
+    { "Toolbox/rave.c", "ati_engine", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/rave.c", "ati_tags_said", 8, 21, 0x003ae18bf90d2c1c },
     { "Toolbox/rave.c", "ctxs", 512, 17, 0xdf2e2e337c4af2a7 },
-    { "Toolbox/rave.c", "engines", 8, 42, 0xc95d3f855a783b82 },
+    { "Toolbox/rave.c", "engines", 12, 147, 0x09d9c902e6d4dfb6 },
     { "Toolbox/rave.c", "texs", 32768, 226, 0x7dd32e7084cbf887 },
     { "Toolbox/reattach.c", "saved", 32, 227, 0x4f358073f06fb8d6 },
     { "Toolbox/rsrcmgr.c", "files", 4608, 228, 0x5f5e03bd02ae1cf6 },
@@ -3694,7 +3696,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1780;
+const unsigned hb_nstatics = 1782;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -3966,7 +3968,7 @@ const hb_typemap hb_types[] = {
     { "quicktime.c", "qtm_edit", 24, 354, 0xee4ede663d5230db },
     { "r3d.c", "r3d_frame", 40, 367, 0xa7fff45a323145f9 },
     { "rave.c", "r3d_vertex", 68, 0, 0x6ae8a902321e9552 },
-    { "rave.c", "rctx", 1448, 368, 0x00d72291f3d60f16 },
+    { "rave.c", "rctx", 1968, 368, 0x05b47e0a95a3b30b },
     { "rave.c", "rtex", 56, 369, 0x04e47f19bd87226c },
     { "rsrcfork.c", "rsrc_entry", 272, 0, 0xe6084eea2541ae59 },
     { "rsrcfork.c", "rsrc_spec", 40, 190, 0x1cc3187c1d26b858 },
@@ -3986,7 +3988,6 @@ const char *const hb_shape_lines[] = {
     "0054892e0d1cc630\tS\t32\tused@0x00=a6aba2e36699f918;persistent@0x01=a6aba2e36699f918;handler@0x04=4984645b460455b1;p1@0x08=4984645b460455b1;due@0x10=003ae18bf90d2c1c;period@0x18=003ae18bf90d2c1c",
     "006d864ffcbd0b9b\tA\t32\t003ae18bf90d2c1c",
     "00d6a5c21d874a08\tS\t2564\tn@0x00=b34e18f570e7c710;w@0x04=dbaa1e39a97bdabb",
-    "00d72291f3d60f16\tS\t1448\tguest@0x00=4984645b460455b1;devtype@0x04=b34e18f570e7c710;gdevice@0x08=4984645b460455b1;mem_row_bytes@0x0c=b34e18f570e7c710;mem_type@0x10=b34e18f570e7c710;mem_width@0x14=b34e18f570e7c710;mem_height@0x18=b34e18f570e7c710;mem_base@0x1c=4984645b460455b1;left@0x20=b34e18f570e7c710;top@0x24=b34e18f570e7c710;width@0x28=b34e18f570e7c710;height@0x2c=b34e18f570e7c710;clip@0x30=4984645b460455b1;flags@0x34=4984645b460455b1;ints@0x38=560cc0093ccf3693;floats@0x02b8=d1b4ccc966ab276d;texture@0x0538=4984645b460455b1;multitexture@0x053c=4984645b460455b1;frame@0x0540=0188b243098c164d;pixels@0x0548=85452c6a71dea21e;rendering@0x0550=a6aba2e36699f918;external@0x0551=a6aba2e36699f918;notice@0x0554=a87a6473314baf37;notice_ref@0x0568=a87a6473314baf37;submitted@0x0580=71357993518c8a5c;nsubmitted@0x0588=b34e18f570e7c710;draw_buffer@0x058c=4984645b460455b1;z_buffer@0x0590=4984645b460455b1;access_px@0x0598=85452c6a71dea21e;access_z@0x05a0=f56de79ae124b191",
     "00ec782fa67d46cf\tS\t76\tused@0x00=a6aba2e36699f918;ci@0x04=4984645b460455b1;movie@0x08=4984645b460455b1;port@0x0c=4984645b460455b1;bounds@0x10=af71dbb3906120f5;visible@0x18=a6aba2e36699f918;active@0x19=a6aba2e36699f918;attached@0x1a=a6aba2e36699f918;flags@0x1c=b34e18f570e7c710;filter@0x20=4984645b460455b1;filter_refcon@0x24=b34e18f570e7c710;drawn_x@0x28=b34e18f570e7c710;drawn_playing@0x2c=b34e18f570e7c710;editing@0x30=a6aba2e36699f918;palindrome@0x31=a6aba2e36699f918;keys_enabled@0x32=a6aba2e36699f918;play_selection@0x33=a6aba2e36699f918;use_badge@0x34=a6aba2e36699f918;every_frame@0x35=a6aba2e36699f918;drag_enabled@0x36=a6aba2e36699f918;cursor_enabled@0x37=a6aba2e36699f918;ctl_keys_enabled@0x38=a6aba2e36699f918;volume_step@0x3a=7579d81a04189ef3;grow_box@0x3c=af71dbb3906120f5;clip@0x44=4984645b460455b1;duration@0x48=b34e18f570e7c710",
     "00f124e0d01d3e0e\tS\t24\tpid@0x00=b34e18f570e7c710;sig@0x04=4984645b460455b1;event@0x08=9fd7d7c6b4c5d1e4;len@0x10=4984645b460455b1",
     "011e64629543790d\tS\t208\taddr@0x00=4984645b460455b1;window@0x04=4984645b460455b1;te@0x08=4984645b460455b1;is_window@0x0c=a6aba2e36699f918;frame@0x0e=af71dbb3906120f5;options@0x18=4984645b460455b1;encoding@0x1c=4984645b460455b1;refcon@0x20=4984645b460455b1;vbar@0x24=4984645b460455b1;hbar@0x28=4984645b460455b1;focused@0x2c=a6aba2e36699f918;bars_active@0x2d=a6aba2e36699f918;readonly@0x2e=a6aba2e36699f918;noselect@0x2f=a6aba2e36699f918;nowrap@0x30=a6aba2e36699f918;autoindent@0x31=a6aba2e36699f918;nouserio@0x32=a6aba2e36699f918;caret_inactive@0x33=a6aba2e36699f918;sel_inactive@0x34=a6aba2e36699f918;nodrag@0x35=a6aba2e36699f918;just@0x38=4984645b460455b1;line_dir@0x3c=4984645b460455b1;tabs@0x40=4984645b460455b1;carbon_events@0x44=4984645b460455b1;margins@0x48=a10b84363f37463a;changes@0x50=4984645b460455b1;typing_changes@0x54=4984645b460455b1;run_changes@0x58=4984645b460455b1;undo@0x60=17b49e8f3c085a93;redo@0x88=17b49e8f3c085a93;typing@0xb0=a6aba2e36699f918;echo@0xb1=a6aba2e36699f918;echo_char@0xb2=6fce0cd82d5f48e1;shadow@0xb8=9fd7d7c6b4c5d1e4;shadow_len@0xc0=b34e18f570e7c710;has_bg@0xc4=a6aba2e36699f918;bg@0xc6=447e55bce6b79e8d;spec@0xcc=4984645b460455b1",
@@ -4017,6 +4018,7 @@ const char *const hb_shape_lines[] = {
     "0572ea3ab42c5d14\tS\t2320\tmode@0x00=b34e18f570e7c710;at@0x08=003ae18bf90d2c1c;busy@0x10=a6aba2e36699f918;r@0x14=3a52e0a4453b820d;pc@0xa4=4984645b460455b1;sp@0xa8=4984645b460455b1;hw@0xb0=003ae18bf90d2c1c;calls@0xb8=003ae18bf90d2c1c;same@0xc0=4984645b460455b1;watching@0xc4=a6aba2e36699f918;watched@0xc5=a6aba2e36699f918;nstores@0xc8=b34e18f570e7c710;overflow@0xcc=a6aba2e36699f918;stores@0xd0=7b0537f47aaeab43;drew@0x03d0=a6aba2e36699f918;ndrawn@0x03d4=b34e18f570e7c710;nprev_drawn@0x03d8=b34e18f570e7c710;drawn_overflow@0x03dc=a6aba2e36699f918;drawn@0x03e0=5cee9ec7478713fe;prev_drawn@0x0660=5cee9ec7478713fe;nports@0x08e0=b34e18f570e7c710;ports@0x08e4=2ac76fab13b696c3;look@0x0908=003ae18bf90d2c1c",
     "0583194eeff63eb3\tS\t16\tsrc@0x00=9fd7d7c6b4c5d1e4;h@0x08=4984645b460455b1",
     "05ab0f36c0095cc3\tA\t8\t0f0d2b5d8b5605e3",
+    "05b47e0a95a3b30b\tS\t1968\tguest@0x00=4984645b460455b1;devtype@0x04=b34e18f570e7c710;gdevice@0x08=4984645b460455b1;mem_row_bytes@0x0c=b34e18f570e7c710;mem_type@0x10=b34e18f570e7c710;mem_width@0x14=b34e18f570e7c710;mem_height@0x18=b34e18f570e7c710;mem_base@0x1c=4984645b460455b1;left@0x20=b34e18f570e7c710;top@0x24=b34e18f570e7c710;width@0x28=b34e18f570e7c710;height@0x2c=b34e18f570e7c710;clip@0x30=4984645b460455b1;flags@0x34=4984645b460455b1;ints@0x38=560cc0093ccf3693;floats@0x02b8=d1b4ccc966ab276d;texture@0x0538=4984645b460455b1;multitexture@0x053c=4984645b460455b1;frame@0x0540=0188b243098c164d;pixels@0x0548=85452c6a71dea21e;rendering@0x0550=a6aba2e36699f918;external@0x0551=a6aba2e36699f918;notice@0x0554=a87a6473314baf37;notice_ref@0x0568=a87a6473314baf37;submitted@0x0580=71357993518c8a5c;nsubmitted@0x0588=b34e18f570e7c710;draw_buffer@0x058c=4984645b460455b1;z_buffer@0x0590=4984645b460455b1;access_px@0x0598=85452c6a71dea21e;access_z@0x05a0=f56de79ae124b191;ati@0x05a8=a6aba2e36699f918;ati_fog@0x05a9=a6aba2e36699f918;ati_ints@0x05ac=95efcc850914303a;ati_floats@0x06ac=b64299021a91b2f8",
     "05b4a414537b562f\tA\t256\t0188b243098c164d",
     "05ea325beb921044\tS\t4\tused@0x00=a6aba2e36699f918;time@0x01=a6aba2e36699f918;src@0x02=71afa73e9abbc280;dst@0x03=71afa73e9abbc280",
     "05eec0bb30b566a7\tS\t96\taddr@0x00=4984645b460455b1;text@0x04=4984645b460455b1;handle@0x08=a6aba2e36699f918;offset@0x0c=4984645b460455b1;length@0x10=4984645b460455b1;total@0x14=4984645b460455b1;runs@0x18=910039acf7424ce5;nruns@0x20=b34e18f570e7c710;controls@0x28=93f3774b83263a95;lines@0x38=34d26144be34ceac;nlines@0x40=b34e18f570e7c710;breaks@0x48=85452c6a71dea21e;nbreaks@0x50=b34e18f570e7c710;refcon@0x54=4984645b460455b1;transient@0x58=a6aba2e36699f918",

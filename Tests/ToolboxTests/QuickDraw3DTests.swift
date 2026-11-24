@@ -251,6 +251,50 @@ extension BlueBox {
             for obj in [tm, null, v, dc] { Q.call("Q3Object_Dispose", [obj]) }
         }
 
+        /// With the ATI engine, its gestalt 1000 given the screen answers
+        /// the view's RAVE context while the view renders (Nanosaur sets
+        /// its fog so, between Q3View_StartRendering and Q3View_Cancel),
+        /// and ATI's fog tags there fog the view's drawing.
+        @Test func atiGestaltGivesTheViewsContext() {
+            machine_set_rave_engine(1)
+            defer { machine_set_rave_engine(0) }
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            #expect(Q.call("Q3Initialize") == 1)
+            let (dc, image) = pixmapContext(64, 64)
+            let v = view(dc)
+            let tm = trimesh(), null = Q.call("Q3NULLIllumination_New")
+            let screen = Q.words([1, rd32(UInt32(LM_MainDevice))]) // kQADeviceGDevice
+            let ati = Q.call("QADeviceGetFirstEngine", [screen])
+            let r = Q.words([0])
+            #expect(Q.call("QAEngineGestalt", [ati, 2, r]) == 0 && rd32(r) == 1)
+            wr32(r, screen)
+            #expect(Q.call("QAEngineGestalt", [ati, 1000, r]) == 0 && rd32(r) == 0) // nothing rendering
+            #expect(Q.call("Q3View_StartRendering", [v]) == 1)
+            wr32(r, screen)
+            #expect(Q.call("QAEngineGestalt", [ati, 1000, r]) == 0)
+            let rave = rd32(r)
+            #expect(rave != 0)
+            #expect(Q.call("Q3View_Cancel", [v]) == 1)
+            guard rave != 0 else { return }
+            func setInt(_ tag: UInt32, _ value: UInt32) { _ = ppc_call(rd32(rave + 8 + 4), [rave, tag, value], 3) }
+            func setFloat(_ tag: UInt32, _ value: Double) {
+                ppc_set_fpr(&g_ppc, 1, value)
+                _ = ppc_call(rd32(rave + 8), [rave, tag], 2)
+            }
+            // ATI's linear fog (its mode 4) to green from the eye to yon: the
+            // triangle, 5 of the camera's 10 away, half fogged.
+            setInt(1002, 4)
+            setFloat(1003, 0); setFloat(1004, 1); setFloat(1005, 0); setFloat(1008, 0); setFloat(1009, 1)
+            #expect(Q.call("Q3View_StartRendering", [v]) == 1)
+            #expect(Q.call("Q3Object_Submit", [null, v]) == 1)
+            #expect(Q.call("Q3Object_Submit", [tm, v]) == 1)
+            #expect(Q.call("Q3View_EndRendering", [v]) == 0)
+            let c = px(image, 64, 32, 34)
+            #expect(abs(Int(c >> 16) - 0x80) <= 4 && abs(Int(c >> 8 & 0xFF) - 0x80) <= 4 && c & 0xFF == 0)
+            for obj in [tm, null, v, dc] { Q.call("Q3Object_Dispose", [obj]) }
+        }
+
         /// Immediate mode with the state: a transform and a style, a
         /// triangle submitted from its data, a group with a box in it.
         @Test func immediateModeAndGroups() {

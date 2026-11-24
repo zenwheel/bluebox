@@ -1187,6 +1187,14 @@ struct SettingsForm: View {
             }
             .help("The processor PowerPC code runs on: a G4, with the AltiVec vector unit programs check for "
                   + "and take their fast paths with, or a G3 without it, for a program whose G4 path misbehaves.")
+            Picker("3D engine", selection: $settings.raveEngine) {
+                Text("\(inherit) (\(fallback.raveEngine == "ati" ? "with ATI's" : "Blue Box's"))").tag(String?.none)
+                Text("Blue Box's").tag(String?.some("standard"))
+                Text("With ATI's").tag(String?.some("ati"))
+            }
+            .help("QuickDraw 3D's RAVE engines: Blue Box's own, or an ATI 3D Rage Pro engine as well (Blue Box's, "
+                  + "answering as ATI's), for games that want ATI's: Bugdom and Nanosaur then have their fog and "
+                  + "larger 3D view.")
             Picker("Floating point", selection: $settings.fpu) {
                 Text("\(inherit) (\(fallback.fpu.map(fpuName) ?? "the processor's own"))").tag(Int?.none)
                 ForEach([0, 68881, 68882, 68040], id: \.self) { f in Text(fpuName(f)).tag(Int?.some(f)) }

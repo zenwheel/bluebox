@@ -96,6 +96,137 @@ extension BlueBox {
             #expect(Q.call("QADeviceGetFirstEngine", [cl8]) == 0)
         }
 
+        /// The ATI engine is there only when the program is given it: then
+        /// first, saying ATI's vendor, its Rage Pro engine's ID and
+        /// revision, and plenty of texture memory; Blue Box's and Apple's
+        /// software engine after it.
+        @Test func atiEngineOnlyWhenOptedIn() {
+            func engines(_ dev: UInt32) -> [UInt32] {
+                var all: [UInt32] = []
+                var e = Q.call("QADeviceGetFirstEngine", [dev])
+                while e != 0 && all.count < 8 {
+                    all.append(e)
+                    e = Q.call("QADeviceGetNextEngine", [dev, e])
+                }
+                return all
+            }
+            func gestalt(_ e: UInt32, _ sel: UInt32) -> UInt32 {
+                let r = Q.words([0])
+                #expect(Q.call("QAEngineGestalt", [e, sel, r]) == 0)
+                return rd32(r)
+            }
+            machine_set_rave_engine(0)
+            launchTestApp()
+            let dev = Q.words([0, 64, 3, 16, 16, tb_NewPtr(1024, false, true)])
+            let standard = engines(dev)
+            #expect(standard.count == 2)
+            #expect(standard.allSatisfy { gestalt($0, 2 /* VendorID */) == 0 })
+            #expect(machine_rave_engine() == 0)
+
+            machine_set_rave_engine(1)
+            defer { machine_set_rave_engine(0) }
+            launchTestApp()
+            let dev2 = Q.words([0, 64, 3, 16, 16, tb_NewPtr(1024, false, true)])
+            let all = engines(dev2)
+            #expect(all.count == 3)
+            guard all.count == 3 else { return }
+            let ati = all[0]
+            #expect(gestalt(ati, 2) == 1)   // kQAVendor_ATI
+            #expect(gestalt(ati, 3) == 4)   // ATI's engine ID
+            #expect(gestalt(ati, 4) == 43)  // revision: ATI RAVE Engine 4.4.3
+            #expect(gestalt(ati, 7) >= 8 << 20 && gestalt(ati, 8) >= 8 << 20) // texture memory
+            #expect(gestalt(ati, 0) == gestalt(all[1], 0)) // the features Blue Box's engine has
+            #expect(gestalt(ati, 1) & 4 != 0)               // fast texturing
+            #expect(gestalt(all[1], 2) == 0 && gestalt(all[1], 3) == 0x426C7565) // Blue Box's
+            #expect(gestalt(all[2], 3) == 0)                // kQAEngine_AppleSW
+            let name = tb_NewPtr(64, true, true)
+            #expect(Q.call("QAEngineGestalt", [ati, 6, name]) == 0)
+            #expect(String(cString: Array((0..<Int(gestalt(ati, 5))).map { CChar(bitPattern: rd8(name + UInt32($0))) }) + [0])
+                        .hasPrefix("ATI 3D Rage Pro"))
+            // ATI's selector 1000: the ATI context drawing on a device.
+            let r = Q.words([dev2])
+            #expect(Q.call("QAEngineGestalt", [ati, 1000, r]) == 0 && rd32(r) == 0)
+            let rect = Q.words([0, 16, 0, 16]), out = Q.words([0])
+            #expect(Q.call("QADrawContextNew", [dev2, rect, 0, ati, 0, out]) == 0)
+            wr32(r, dev2)
+            #expect(Q.call("QAEngineGestalt", [ati, 1000, r]) == 0 && rd32(r) == rd32(out))
+            #expect(Q.call("QAEngineGestalt", [ati, 1001, r]) == 6) // not known: kQAGestaltUnknown
+            #expect(Q.call("QAEngineGestalt", [all[1], 1000, r]) == 6)
+            Q.call("QADrawContextDelete", [rd32(out)])
+        }
+
+        /// ATI's own tags on an ATI context: its fog mode (numbered its
+        /// way), colour, start and end fog as RAVE's do, after which RAVE's
+        /// fog tags change nothing; depth writes; the chip ID; others kept.
+        /// On Blue Box's engine they are not taken.
+        @Test func atiTags() {
+            machine_set_rave_engine(1)
+            defer { machine_set_rave_engine(0) }
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let pixels = tb_NewPtr(16 * 16 * 4, false, true)
+            let dev = Q.words([0, 64, 3, 16, 16, pixels])
+            let ati = Q.call("QADeviceGetFirstEngine", [dev])
+            let rect = Q.words([0, 16, 0, 16]), out = Q.words([0])
+            #expect(Q.call("QADrawContextNew", [dev, rect, 0, ati, 0, out]) == 0)
+            let dc = rd32(out)
+            func setInt(_ tag: UInt32, _ v: UInt32) { _ = ppc_call(method(dc, 1), [dc, tag, v], 3) }
+            func getInt(_ tag: UInt32) -> UInt32 { ppc_call(method(dc, 4), [dc, tag], 2) }
+            func setFloat(_ tag: UInt32, _ v: Double) {
+                ppc_set_fpr(&g_ppc, 1, v)
+                _ = ppc_call(method(dc, 0), [dc, tag], 2)
+            }
+            #expect(getInt(1011) == 0x406) // a 3D Rage Pro
+            setInt(1011, 0x500)
+            #expect(getInt(1011) == 0x406)
+            #expect(getInt(1022) == 1 && getInt(1027) == 6) // ATI's defaults
+            // ATI's modes: 1 exponential, 2 squared, 3 alpha, 4 linear.
+            for (ati, rave) in [(0, 0), (1, 3), (2, 4), (3, 1), (4, 2), (9, 2)] as [(UInt32, UInt32)] {
+                setInt(1002, ati)
+                #expect(getInt(17) == rave)
+            }
+            setInt(1002, 4)
+            #expect(getInt(1002) == 4)
+            // Linear fog to green (its green clamped to 1) from z 0.5 to 1:
+            // at 0.75, half of each.
+            setFloat(1003, 0); setFloat(1004, 2); setFloat(1005, 0)
+            setFloat(1008, 0.5); setFloat(1009, 1); setFloat(1007, 3)
+            setInt(0, 7) // ZFunction True
+            let far = Q.floats([-16, -16, 0.75, 1, 1, 0, 0, 1,  48, -16, 0.75, 1, 1, 0, 0, 1,  -16, 48, 0.75, 1, 1, 0, 0, 1])
+            func drawFar() -> UInt32 {
+                _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
+                _ = ppc_call(method(dc, 8), [dc, far, far + 32, far + 64, 0], 5)
+                _ = ppc_call(method(dc, 14), [dc, 0], 2)
+                return px(pixels, 16, 8, 8)
+            }
+            func halfFogged(_ c: UInt32) -> Bool {
+                abs(Int(c >> 16) - 0x80) <= 3 && abs(Int(c >> 8 & 0xFF) - 0x80) <= 3 && c & 0xFF == 0
+            }
+            #expect(halfFogged(drawFar()))
+            // RAVE's fog tags no longer change the fog.
+            setInt(17, 0); setFloat(22, 0.25); setFloat(20, 0)
+            #expect(getInt(17) == 2)
+            #expect(halfFogged(drawFar()))
+            // Depth writes off and on; the triangle cache and compression kept.
+            setInt(1022, 0)
+            #expect(getInt(28) == 0)
+            setInt(28, 1)
+            #expect(getInt(1022) == 1)
+            setInt(1000, 5); setInt(1027, 4); setInt(1013, 7)
+            #expect(getInt(1000) == 1 && getInt(1027) == 4 && getInt(1013) == 7)
+            setInt(1027, 5)
+            #expect(getInt(1027) == 6)
+            Q.call("QADrawContextDelete", [dc])
+            // Blue Box's engine doesn't take them.
+            let bb = Q.call("QADeviceGetNextEngine", [dev, ati])
+            #expect(Q.call("QADrawContextNew", [dev, rect, 0, bb, 0, out]) == 0)
+            let dc2 = rd32(out)
+            _ = ppc_call(method(dc2, 1), [dc2, 1002, 4], 3)
+            #expect(ppc_call(method(dc2, 4), [dc2, 17], 2) == 0)
+            #expect(ppc_call(method(dc2, 4), [dc2, 1011], 2) == 0)
+            Q.call("QADrawContextDelete", [dc2])
+        }
+
         /// A cleared frame with a Gouraud triangle, depth tested against
         /// a nearer one, appears in the device only at QARenderEnd.
         @Test func drawsTrianglesIntoMemory() {
