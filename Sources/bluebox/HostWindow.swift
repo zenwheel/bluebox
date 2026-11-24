@@ -567,8 +567,12 @@ struct LaunchEvents {
 /// Apple Events from macOS beyond those AppKit turns into delegate calls:
 /// Quit Application asks the classic program as its own Quit would (so it
 /// still asks about unsaved changes), Print Documents prints with it, and
-/// Do Script ('misc'/'dosc', from osascript or the bundle's dictionary)
-/// goes to it with its text, the program's reply coming back as the result.
+/// every other event (Do Script, AppleScript's get, set, count, make,
+/// delete, whose filters and the rest of the object model, the program's
+/// own suites) goes to the program as it is, its descriptors converted
+/// (ClassicAppleEvents), the program's reply coming back as the result,
+/// whenever the program answers (a suspended event too) or errAETimeout
+/// after the event's timeout.
 @MainActor final class HostAppleEvents: NSObject {
     static let shared = HostAppleEvents()
     /// Set once the application has finished launching (LaunchEvents).
@@ -576,12 +580,14 @@ struct LaunchEvents {
 
     func install() {
         let m = NSAppleEventManager.shared()
+        // Any class and ID not handled more particularly (AppKit's own
+        // open, reopen and open-application handlers stay AppKit's).
+        m.setEventHandler(self, andSelector: #selector(forward(_:reply:)), forEventClass: fourCCValue("****"),
+                          andEventID: fourCCValue("****"))
         m.setEventHandler(self, andSelector: #selector(quit(_:reply:)), forEventClass: fourCCValue("aevt"),
                           andEventID: fourCCValue("quit"))
         m.setEventHandler(self, andSelector: #selector(printDocuments(_:reply:)), forEventClass: fourCCValue("aevt"),
                           andEventID: fourCCValue("pdoc"))
-        m.setEventHandler(self, andSelector: #selector(doScript(_:reply:)), forEventClass: fourCCValue("misc"),
-                          andEventID: fourCCValue("dosc"))
     }
 
     @objc func quit(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
@@ -602,33 +608,35 @@ struct LaunchEvents {
         }
     }
 
-    @objc func doScript(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue ?? ""
+    @objc func forward(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        // AppleScript asking a running program for its scripting
+        // definition: it reads the bundle's instead.
+        if event.eventClass == fourCCValue("ascr") && event.eventID == fourCCValue("gsdf") {
+            reply.setParam(NSAppleEventDescriptor(int32: -1708), forKeyword: keyErrorNumber)
+            return
+        }
+        // Activate: the host brings the bundle to the front (few classic
+        // programs knew the event; the Process Manager did it for them).
+        if event.eventClass == fourCCValue("misc") && event.eventID == fourCCValue("actv") {
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         let manager = NSAppleEventManager.shared()
-        guard let suspension = manager.suspendCurrentAppleEvent() else { return }
-        let ctx = Unmanaged.passRetained(Suspended(suspension)).toOpaque()
-        machine_send_apple_event(fourCCValue("misc"), fourCCValue("dosc"), nil, 0, text, { ctx, data, len, err in
-            var result = [CChar](repeating: 0, count: 65536)
-            var errn: Int32 = 0
-            let has = data.map { machine_ae_reply_result($0, len, &result, result.count, &errn) } ?? false
-            let text = str(result)
-            let failure = err != 0 ? Int32(err) : errn
-            let suspended = Unmanaged<Suspended>.fromOpaque(ctx!).takeRetainedValue()
-            DispatchQueue.main.async {
+        guard reply.descriptorType != typeNull, let suspension = manager.suspendCurrentAppleEvent() else {
+            ClassicAppleEvents.send(event, call: nil) // no reply wanted
+            return
+        }
+        let id = Suspended(suspension)
+        ClassicAppleEvents.send(event, call: ClassicAppleEventCall { flat, err in
+            MainActor.assumeIsolated {
                 let manager = NSAppleEventManager.shared()
-                let reply = manager.replyAppleEvent(forSuspensionID: suspended.id)
-                if failure != 0 {
-                    reply.setParam(NSAppleEventDescriptor(int32: failure), forKeyword: keyErrorNumber)
-                    if !text.isEmpty { reply.setParam(NSAppleEventDescriptor(string: text), forKeyword: keyErrorString) }
-                } else if has {
-                    reply.setParam(NSAppleEventDescriptor(string: text), forKeyword: keyDirectObject)
-                }
-                manager.resume(withSuspensionID: suspended.id)
+                ClassicAppleEvents.fill(reply: manager.replyAppleEvent(forSuspensionID: id.id), flat: flat, error: err)
+                manager.resume(withSuspensionID: id.id)
             }
-        }, ctx)
+        })
     }
 
-    private final class Suspended {
+    private final class Suspended: @unchecked Sendable {
         let id: NSAppleEventManager.SuspensionID
         init(_ id: NSAppleEventManager.SuspensionID) { self.id = id }
     }

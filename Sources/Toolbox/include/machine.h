@@ -1078,6 +1078,11 @@ void machine_send_quit(void);
 typedef void (*machine_ae_reply_fn)(void *ctx, const uint8_t *reply, uint32_t len, int16_t err);
 void machine_send_apple_event(uint32_t cls, uint32_t id, const char *const *files, int nfiles, const char *text,
                               machine_ae_reply_fn reply, void *ctx);
+/* An Apple Event already flattened as aem_flatten does (a 'BRec' of its
+ * attributes and parameters; files as 'bbfp' host paths), as from another
+ * process: macOS's events, converted by the bundle (ClassicAppleEvents).
+ * The reply as machine_send_apple_event's. */
+void machine_send_flat_apple_event(const uint8_t *event, uint32_t len, machine_ae_reply_fn reply, void *ctx);
 /* Take Apple Events from other processes (other runs, `bluebox send`):
  * a Unix socket named for this process and its application's signature,
  * removed at exit.  After machine_launch. */

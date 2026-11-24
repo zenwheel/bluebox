@@ -10,9 +10,13 @@
  * accessor applied to each.  Ranges resolve their bounds within the
  * container and pass the accessor a range of tokens; tests ('cmpd' and
  * 'logi') are evaluated here, element by element, with the application's
- * count and compare callbacks, unless it does whose clauses itself
- * (kAEIDoWhose, which gets the test as it came).  The callbacks are
- * special handlers, as AESetObjectCallbacks installs them.
+ * count and compare callbacks into a list of tokens, or by its marking
+ * callbacks (kAEIDoMarking: a mark token, each element that passes
+ * marked, and the marks narrowed to "first", "2 thru 3" and the like).
+ * A program that does whose clauses itself (kAEIDoWhose) gets the test as
+ * a whose descriptor ('whos': the index, the test) for formWhose, folded
+ * with the selection made from it ("first word whose ...").  The
+ * callbacks are special handlers, as AESetObjectCallbacks installs them.
  */
 #include "machine.h"
 #include "tb_internal.h"
@@ -25,7 +29,7 @@ enum {
     errAEBadTestKey = -1730,
 };
 
-enum { kAEIDoWhose = 1 };
+enum { kAEIDoWhose = 1, kAEIDoMarking = 4 };
 
 static void set_desc(gaddr desc, uint32_t type, gaddr h)
 {
@@ -408,6 +412,225 @@ static int16_t access_range(uint32_t want, gaddr ctok, uint32_t cclass, gaddr se
     return err;
 }
 
+static uint32_t param_long(gaddr d);
+
+/* ---- A selection from the elements a test chose ----
+ * "first word whose ...", "words 2 thru 3 whose ...": an index, ordinal
+ * or range over the elements that pass, as a position (1-based; 0 for
+ * every one) or a run of them.  start and stop are 1-based and inclusive;
+ * false if the selector is not one of these. */
+static bool chosen_run(uint32_t form, gaddr seld, uint32_t n, uint32_t *start, uint32_t *stop)
+{
+    if (form == T("indx")) {
+        int32_t i = (int32_t)param_long(seld);
+        if (i < 0)
+            i = (int32_t)n + 1 + i;
+        if (i < 1 || (uint32_t)i > n)
+            return false;
+        *start = *stop = (uint32_t)i;
+        return true;
+    }
+    if (form == T("abso")) {
+        uint32_t o = param_long(seld);
+        if (o == T("all ")) {
+            *start = 1;
+            *stop = n;
+            return true;
+        }
+        if (!n)
+            return false;
+        uint32_t i = o == T("firs") ? 1 : o == T("last") ? n : o == T("midd") ? (n + 1) / 2
+                   : o == T("any ") ? 1 + (uint32_t)(tb_Random() & 0x7FFF) % n : 0;
+        if (!i)
+            return false;
+        *start = *stop = i;
+        return true;
+    }
+    if (form == T("rang")) {
+        static const char keys[2][5] = { "star", "stop" };
+        uint32_t ends[2] = { 0, 0 };
+        gaddr bound = new_desc();
+        for (int k = 0; k < 2; k++) {
+            if (tb_AEGetParamDesc(seld, (int32_t)T(keys[k]), (int32_t)T("****"), bound) != noErr)
+                break;
+            uint32_t a = 0, b = 0;
+            uint32_t bform = desc_type(bound) == T("obj ") ? param_code(bound, T("form"), T("enum")) : T("indx");
+            gaddr bsel = new_desc();
+            if (desc_type(bound) != T("obj ") ? tb_AEDuplicateDesc(bound, bsel) == noErr
+                                               : tb_AEGetParamDesc(bound, (int32_t)T("seld"), (int32_t)T("****"), bsel) == noErr) {
+                if (chosen_run(bform, bsel, n, &a, &b))
+                    ends[k] = k ? b : a;
+                tb_AEDisposeDesc(bsel);
+            }
+            tb_DisposePtr(bsel);
+            tb_AEDisposeDesc(bound);
+        }
+        tb_DisposePtr(bound);
+        if (!ends[0] || !ends[1])
+            return false;
+        *start = ends[0] < ends[1] ? ends[0] : ends[1];
+        *stop = ends[0] < ends[1] ? ends[1] : ends[0];
+        return true;
+    }
+    return false;
+}
+
+/* A long (or a code) as a descriptor holds it, coerced. */
+static uint32_t param_long(gaddr d)
+{
+    gaddr v = mm_scratch_ptr(4, true);
+    uint32_t r = 0;
+    int32_t want = desc_type(d) == T("abso") || desc_type(d) == T("enum") || desc_type(d) == T("type")
+                   ? (int32_t)desc_type(d) : (int32_t)T("long");
+    gaddr out = new_desc();
+    if (tb_AECoerceDesc(d, want, out) == noErr) {
+        tb_AEGetDescData(out, v, 4);
+        r = rd32(v);
+        tb_AEDisposeDesc(out);
+    }
+    tb_DisposePtr(out);
+    tb_DisposePtr(v);
+    return r;
+}
+
+/* The elements of a list of tokens from start to stop (one token, or a
+ * list of them); the others are disposed of with the list. */
+static int16_t pick_tokens(gaddr list, uint32_t start, uint32_t stop, bool single, gaddr token)
+{
+    gaddr count = tb_NewPtr(4, false, true), item = new_desc();
+    int16_t err = tb_AECountItems(list, count);
+    uint32_t n = err ? 0 : rd32(count);
+    tb_DisposePtr(count);
+    if (!err && !single)
+        err = tb_AECreateList(0, 0, 0, token);
+    for (uint32_t i = 1; i <= n && !err; i++) {
+        if ((err = tb_AEGetNthDesc(list, (int32_t)i, (int32_t)T("****"), 0, item)) != noErr)
+            break;
+        if (i < start || i > stop)
+            tb_AEDisposeToken(item);
+        else if (single)
+            gmemcpy(token, item, AEDesc_SIZEOF); /* the token, kept */
+        else
+            err = tb_AEPutDesc(token, 0, item);
+        if (!single || i < start || i > stop)
+            tb_AEDisposeDesc(item);
+    }
+    tb_DisposePtr(item);
+    tb_AEDisposeDesc(list);
+    return err;
+}
+
+/* formTest by the program's marking callbacks: a mark token for the
+ * container, each element that passes marked in turn; *marked says how
+ * many. */
+static int16_t mark_elements(uint32_t want, gaddr ctok, uint32_t cclass, gaddr test, const context *cx, gaddr token,
+                             uint32_t *marked)
+{
+    gaddr getmark = aem_special_handler(T("mkid")), mark = aem_special_handler(T("mark"));
+    uint32_t n;
+    *marked = 0;
+    int16_t err = count_elements(want, cclass, ctok, &n);
+    if (err)
+        return err;
+    /* pascal OSErr (const AEDesc *containerToken, DescType containerClass, AEDesc *result) */
+    uint32_t args[3] = { ctok, cclass, token };
+    if ((err = (int16_t)aem_call_proc(getmark, 0x00000FE0, args, 3)) != noErr)
+        return err;
+    gaddr index = new_desc(), elem = new_desc();
+    for (uint32_t i = 1; i <= n && !err; i++) {
+        gaddr v = tb_NewPtr(4, false, true);
+        wr32(v, i);
+        tb_AECreateDesc((int32_t)T("long"), v, 4, index);
+        tb_DisposePtr(v);
+        err = access(want, ctok, cclass, T("indx"), index, elem);
+        tb_AEDisposeDesc(index);
+        if (err)
+            break;
+        context inner = *cx;
+        inner.examined = elem;
+        inner.examined_class = want;
+        bool pass = false;
+        err = evaluate(test, &inner, &pass);
+        if (!err && pass) {
+            /* pascal OSErr (const AEDesc *theToken, const AEDesc *markToken, long markCount) */
+            uint32_t margs[3] = { elem, token, ++*marked };
+            err = (int16_t)aem_call_proc(mark, 0x00000FE0, margs, 3);
+        }
+        tb_AEDisposeToken(elem);
+    }
+    tb_DisposePtr(index);
+    tb_DisposePtr(elem);
+    if (err)
+        tb_AEDisposeToken(token);
+    return err;
+}
+
+static bool can_mark(const context *cx)
+{
+    return (cx->flags & kAEIDoMarking) && aem_special_handler(T("mkid")) && aem_special_handler(T("mark"));
+}
+
+/* A whose descriptor, as AEResolve hands it to a program that does whose
+ * clauses (kAEIDoWhose): {kidx: which of the elements that pass (an
+ * ordinal, an index, or a whose range 'wrng' of wstr and wstp), ktst:
+ * the test}. */
+static int16_t whose_descriptor(uint32_t form, gaddr seld, gaddr test, gaddr out)
+{
+    gaddr rec = new_desc(), index = new_desc();
+    int16_t err = tb_AECreateList(0, 0, 1, rec);
+    if (!err) {
+        if (form == T("test")) { /* every one */
+            gaddr v = tb_NewPtr(4, false, true);
+            wr32(v, T("all "));
+            err = tb_AECreateDesc((int32_t)T("abso"), v, 4, index);
+            tb_DisposePtr(v);
+        } else if (form == T("rang")) {
+            gaddr range = new_desc(), bound = new_desc(), bsel = new_desc();
+            static const char from[2][5] = { "star", "stop" }, to[2][5] = { "wstr", "wstp" };
+            err = tb_AECreateList(0, 0, 1, range);
+            for (int k = 0; k < 2 && !err; k++) {
+                if ((err = tb_AEGetParamDesc(seld, (int32_t)T(from[k]), (int32_t)T("****"), bound)) != noErr)
+                    break;
+                /* A bound is an element of the container ('ccnt'): its selector. */
+                if (desc_type(bound) == T("obj ") &&
+                    tb_AEGetParamDesc(bound, (int32_t)T("seld"), (int32_t)T("****"), bsel) == noErr) {
+                    err = tb_AEPutParamDesc(range, (int32_t)T(to[k]), bsel);
+                    tb_AEDisposeDesc(bsel);
+                } else
+                    err = tb_AEPutParamDesc(range, (int32_t)T(to[k]), bound);
+                tb_AEDisposeDesc(bound);
+            }
+            if (!err)
+                err = tb_AECoerceDesc(range, (int32_t)T("wrng"), index);
+            free_desc(range);
+            tb_DisposePtr(bound);
+            tb_DisposePtr(bsel);
+        } else
+            err = tb_AEDuplicateDesc(seld, index);
+    }
+    if (!err)
+        err = tb_AEPutParamDesc(rec, (int32_t)T("kidx"), index);
+    if (!err)
+        err = tb_AEPutParamDesc(rec, (int32_t)T("ktst"), test);
+    if (!err)
+        err = tb_AECoerceDesc(rec, (int32_t)T("whos"), out);
+    free_desc(rec);
+    free_desc(index);
+    return err;
+}
+
+/* "first word whose ...": an index, ordinal or range of a class over a
+ * test of the same class.  The test's specifier in *inner (for the
+ * caller to dispose of), and true, if so. */
+static bool over_test(gaddr from, uint32_t want, uint32_t form, gaddr inner)
+{
+    if (desc_type(from) != T("obj ") || (form != T("indx") && form != T("abso") && form != T("rang")))
+        return false;
+    if (param_code(from, T("form"), T("enum")) != T("test") || param_code(from, T("want"), T("type")) != want)
+        return false;
+    return tb_AEDuplicateDesc(from, inner) == noErr;
+}
+
 static int16_t resolve(gaddr spec, const context *cx, gaddr token, uint32_t *cls, bool *borrowed)
 {
     uint32_t t = desc_type(spec);
@@ -439,19 +662,76 @@ static int16_t resolve(gaddr spec, const context *cx, gaddr token, uint32_t *cls
     }
     if (!err)
         err = tb_AEGetParamDesc(spec, (int32_t)T("seld"), (int32_t)T("****"), seld);
+    /* A selection over a whose clause: the test's container is the
+     * container, and the selection is made from what passes. */
+    gaddr test = 0, over = new_desc();
+    if (!err && over_test(from, want, form, over)) {
+        test = new_desc();
+        gaddr outer = new_desc();
+        err = tb_AEGetParamDesc(over, (int32_t)T("seld"), (int32_t)T("****"), test);
+        if (!err && (err = tb_AEGetParamDesc(over, (int32_t)T("from"), (int32_t)T("****"), outer)) == -1701) {
+            set_desc(outer, T("null"), 0);
+            err = noErr;
+        }
+        tb_AEDisposeDesc(from);
+        gmemcpy(from, outer, AEDesc_SIZEOF);
+        tb_DisposePtr(outer);
+    }
+    free_desc(over);
     bool shared = false;
     if (!err)
         err = resolve(from, cx, ctok, &cclass, &shared);
     if (!err) {
-        if (form == T("rang"))
+        if (test || form == T("test")) {
+            gaddr t = test ? test : seld;
+            if (cx->flags & kAEIDoWhose) {
+                gaddr whos = new_desc();
+                err = whose_descriptor(test ? form : T("test"), seld, t, whos);
+                if (!err)
+                    err = access(want, ctok, cclass, T("whos"), whos, token);
+                free_desc(whos);
+            } else if (can_mark(cx)) {
+                uint32_t n, start = 1, stop = 0;
+                err = mark_elements(want, ctok, cclass, t, cx, token, &n);
+                gaddr adjust = aem_special_handler(T("adjm"));
+                if (!err && test) {
+                    if (!chosen_run(form, seld, n, &start, &stop))
+                        err = errAENoSuchObject;
+                    else if (adjust && (start != 1 || stop != n)) {
+                        /* pascal OSErr (long newStart, long newStop, const AEDesc *markToken) */
+                        uint32_t args[3] = { start, stop, token };
+                        err = (int16_t)aem_call_proc(adjust, 0x00000FE0, args, 3);
+                    }
+                    if (err)
+                        tb_AEDisposeToken(token);
+                }
+            } else {
+                gaddr list = new_desc();
+                err = select_elements(want, ctok, cclass, t, cx, test ? list : token);
+                if (!err && test) {
+                    gaddr count = tb_NewPtr(4, false, true);
+                    uint32_t start, stop;
+                    tb_AECountItems(list, count);
+                    if (chosen_run(form, seld, rd32(count), &start, &stop))
+                        err = pick_tokens(list, start, stop, form != T("rang") && param_long(seld) != T("all "),
+                                          token);
+                    else {
+                        tb_AEDisposeToken(list);
+                        err = errAENoSuchObject;
+                    }
+                    tb_DisposePtr(count);
+                }
+                tb_DisposePtr(list);
+            }
+        } else if (form == T("rang"))
             err = access_range(want, ctok, cclass, seld, cx, token);
-        else if (form == T("test") && !(cx->flags & kAEIDoWhose))
-            err = select_elements(want, ctok, cclass, seld, cx, token);
         else
             err = access(want, ctok, cclass, form, seld, token);
         if (!shared)
             tb_AEDisposeToken(ctok);
     }
+    if (test)
+        free_desc(test);
     free_desc(from);
     free_desc(seld);
     tb_DisposePtr(ctok);

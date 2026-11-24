@@ -258,6 +258,11 @@ void machine_send_apple_event(uint32_t cls, uint32_t id, const char *const *file
     queue_event(cls, id, files, nfiles, text, reply, ctx);
 }
 
+void machine_send_flat_apple_event(const uint8_t *event, uint32_t len, machine_ae_reply_fn reply, void *ctx)
+{
+    aem_queue_flat(event, len, reply, ctx);
+}
+
 /* The Process Manager's answer to Quit All Applications from a program,
  * once the others have quit: an 'ansr' with no error, which the program
  * waits for. */
@@ -2359,6 +2364,105 @@ static void answer_quit(gaddr evt, gaddr reply, int mode)
     }
 }
 
+/* The Apple Event at the head of the queue (not a raw high-level event):
+ * its class, ID, return ID and transaction. */
+static bool queued_apple_event(uint32_t *cls, uint32_t *id, int16_t *rtid, int32_t *tran)
+{
+    pthread_mutex_lock(&lock);
+    bool have = qn > 0 && !queue[0].raw && queue[0].flat;
+    *rtid = 0;
+    *tran = 0;
+    if (have) {
+        *cls = queue[0].cls;
+        *id = queue[0].id;
+        const uint8_t *p = queue[0].flat;
+        uint32_t na = queue[0].flatlen >= 12 ? rd32be(p + 4) : 0, off = 12;
+        for (uint32_t i = 0; i < na && off + 12 <= queue[0].flatlen; i++) {
+            uint32_t key = rd32be(p + off), n = rd32be(p + off + 8);
+            if (key == T("rtid") && n >= 2)
+                *rtid = (int16_t)(p[off + 12] << 8 | p[off + 13]);
+            else if (key == T("tran") && n >= 4)
+                *tran = (int32_t)rd32be(p + off + 12);
+            off += 12 + pad(n);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return have;
+}
+
+enum { errAEWaitCanceled = -1711, errAETimeout = -1712 };
+enum { kHighLevelEvent = 23 };
+
+/* AESend waiting for a reply from another run with the program's idle
+ * procedure (given update, activate, operating-system and null events,
+ * the time to sleep and the mouse region, and able to cancel the wait)
+ * and filter procedure (which high-level events for this program are
+ * handled meanwhile: those it accepts are dispatched at once). */
+static int16_t wait_with_procs(const uint8_t *addr, uint32_t atype, uint32_t alen, const uint8_t *data, uint32_t len,
+                               int32_t timeout, gaddr idle, gaddr filter, uint8_t **answer, uint32_t *answer_len)
+{
+    int16_t err;
+    int fd = aem_remote_start(addr, atype, alen, data, len, kAEWaitReply, &err);
+    if (fd < 0)
+        return err;
+    /* kAEDefaultTimeout (-1) about a minute; kNoTimeOut (-2) for ever. */
+    int64_t left = timeout == -2 ? -1 : timeout == -1 ? 60000 : (int64_t)timeout * 1000 / 60;
+    gaddr er = mm_scratch_ptr(EventRecord_SIZEOF, true), sleep = mm_scratch_ptr(4, true),
+          rgn = mm_scratch_ptr(4, true), sender = mm_scratch_ptr(AEDesc_SIZEOF, true);
+    int result;
+    for (;;) {
+        int ms = idle && rd32(sleep) ? (int)(rd32(sleep) * 1000 / 60) : 50;
+        if (ms < 10)
+            ms = 10;
+        if (ms > 250)
+            ms = 250;
+        if (left >= 0 && ms > left)
+            ms = (int)left;
+        if ((result = aem_remote_await(fd, ms, answer, answer_len, &err)) != 0)
+            break;
+        if (left >= 0 && (left -= ms) <= 0) {
+            close(fd);
+            err = errAETimeout;
+            break;
+        }
+        uint32_t cls, id;
+        int16_t rtid;
+        int32_t tran;
+        if (filter && queued_apple_event(&cls, &id, &rtid, &tran)) {
+            gmemset(er, 0, EventRecord_SIZEOF);
+            wr16(er, kHighLevelEvent);
+            wr32(er + 2, cls);
+            wr32(er + 10, id);
+            set_desc(sender, T("null"), 0);
+            /* pascal Boolean (EventRecord *, long returnID, long transactionID, const AEAddressDesc *) */
+            uint32_t args[4] = { er, (uint32_t)(int32_t)rtid, (uint32_t)tran, sender };
+            if (aem_call_proc(filter, 0x00003FD0, args, 4) & 0xFF) {
+                uint32_t c2, i2;
+                if (aem_next_event(&c2, &i2, NULL, true))
+                    tb_AEProcessAppleEvent(er);
+            }
+        }
+        if (idle) {
+            if (!tb_GetNextEvent(0x0040 | 0x0100 | (int16_t)0x8000, er)) { /* update, activate, os */
+                gmemset(er, 0, EventRecord_SIZEOF); /* a null event */
+                wr32(er + 6, rd32(LM_Ticks));
+            }
+            /* pascal Boolean (EventRecord *, long *sleepTime, RgnHandle *mouseRgn) */
+            uint32_t args[3] = { er, sleep, rgn };
+            if (aem_call_proc(idle, 0x00000FD0, args, 3) & 0xFF) {
+                close(fd);
+                err = errAEWaitCanceled;
+                break;
+            }
+        }
+    }
+    tb_DisposePtr(er);
+    tb_DisposePtr(sleep);
+    tb_DisposePtr(rgn);
+    tb_DisposePtr(sender);
+    return err;
+}
+
 int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, int32_t timeout, gaddr idle,
                   gaddr filter)
 {
@@ -2413,7 +2517,11 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
     uint8_t *data = flatten_data(h, &len);
     uint8_t *answer = NULL;
     uint32_t answer_len = 0;
-    int16_t err = aem_remote_send(addr, atype, alen > 64 ? 64 : alen, data, len, mode, timeout, &answer, &answer_len);
+    int16_t err = mode == kAEWaitReply && (idle || filter)
+                      ? wait_with_procs(addr, atype, alen > 64 ? 64 : alen, data, len, timeout, idle, filter, &answer,
+                                        &answer_len)
+                      : aem_remote_send(addr, atype, alen > 64 ? 64 : alen, data, len, mode, timeout, &answer,
+                                        &answer_len);
     bb_free(data);
     if (answer && mode == kAEWaitReply && reply) {
         gaddr rh = unflatten_data(answer, answer_len);

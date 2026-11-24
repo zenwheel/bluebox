@@ -1265,6 +1265,10 @@ int16_t aem_remote_send(const uint8_t *addr, uint32_t addr_type, uint32_t addr_l
 bool aem_remote_quit(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len, int16_t *err);
 /* A flattened event to process pid (with signature sig), waiting at most
  * timeout_ms (negative: for ever) for its reply; the handler's result. */
+const char *aem_socket_folder(void);
+int aem_remote_start(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len, const uint8_t *event, uint32_t len,
+                     int mode, int16_t *err);
+int aem_remote_await(int fd, int ms, uint8_t **reply, uint32_t *reply_len, int16_t *err);
 int16_t machine_ae_send(int pid, uint32_t sig, const uint8_t *event, uint32_t len, int mode, int timeout_ms,
                         uint8_t **reply, uint32_t *reply_len);
 void osl_reset(void);

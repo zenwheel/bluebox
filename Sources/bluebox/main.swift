@@ -318,17 +318,28 @@ func usage() -> Never {
           one --to names by process ID or creator): open or print documents, open,
           quit, or Do Script with TEXT; or any class and ID (eight characters, e.g.
           miscdosc) with text as the direct object or none.  Prints the reply's result.
+      bluebox send [--to PID|SIGNATURE] --script SOURCE
+          Run an AppleScript on the host whose events go to the running classic
+          application as its bundle passes them on, without installing it: `tell current
+          application` is the program, and terms are written as raw codes, e.g.
+          'tell current application to «event coregetd» «class cwor» 1 of «class docu» 1'.
       bluebox import <file>... [--library dir] [--force]
           Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt) or BinHex (.hqx)
           files to the library as AppleDouble.  Archives need unar (The Unarchiver).
       bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force] [--background]
+                [--launch-for-terms]
           Make a macOS application bundle for a classic application (default folder
           ~/Applications/Blue Box) with its Finder icon; documents dropped on it open
           in the application; --name gives the bundle another name than the program's.
           --background: one that runs in the background (see
           run --background) and carries its own copy of Blue Box and of the program's
           folder, so it can be moved to /Applications and opened at login; for a desk
-          accessory file such as the Talking Moose.
+          accessory file such as the Talking Moose.  The bundle's scripting dictionary
+          is made from the program's 'aete' (its empty standard suites filled in), or
+          from what the running program answers to Get AETE when its 'scsz' asks for
+          that (or with --launch-for-terms); every Apple Event it gets goes to the program.
+      bluebox sdef <app-or-archive> [--app name] [--launch]
+          Print the scripting definition (sdef) bluebox install gives the program's bundle.
     \(exportUsage())
       bluebox set <app>|--default [depth 1|2|4|8|16|32|default]
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
@@ -723,6 +734,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var debuggerGiven = false
     var gdbPort: Int32? // --gdb: a gdb-remote stub for lldb
     var headless = false
+    var getTerminology: String?
     var background = false
     var walkMenus = false
     var newCopy = false
@@ -768,6 +780,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
         switch a {
         case "--census": census = true
         case "--headless": headless = true
+        case "--get-terminology": // (bluebox install's) the program's answer to Get AETE, into a file
+            i += 1
+            guard i < args.count else { usage() }
+            getTerminology = args[i]
         case "--hibernate-at", "--then":
             i += 1
             guard i < args.count, let n = parseNumber(args[i]) else { fail("\(a) takes an instruction count") }
@@ -1410,6 +1426,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     launchDocumentsSent = !documents.isEmpty || resume != nil
     if !interactive && documents.isEmpty && resume == nil { machine_send_open_application() }
+    if let getTerminology { askForTerminology(into: getTerminology) }
     #else
     if documents.isEmpty && resume == nil { machine_send_open_application() }
     #endif
@@ -2228,6 +2245,7 @@ func redrawCheckReport(_ out: String) {
 /// another program on the Mac would send it, and its result.
 func sendCommand(_ args: [String]) {
     var to: String?
+    var script: String?
     var wait = true
     var words: [String] = []
     var i = 0
@@ -2238,9 +2256,24 @@ func sendCommand(_ args: [String]) {
             guard i < args.count else { usage() }
             to = args[i]
         case "--no-wait": wait = false
+        case "--script":
+            i += 1
+            guard i < args.count else { usage() }
+            script = args[i]
         default: words.append(args[i])
         }
         i += 1
+    }
+    if let script {
+        #if canImport(AppKit)
+        let target = sendTarget(to)
+        let (output, err) = runScript(script, to: target)
+        if err != 0 { fail("error \(err)" + (output.isEmpty ? "" : ": \(output)")) }
+        if !output.isEmpty { print(output) }
+        return
+        #else
+        fail("--script needs macOS's AppleScript")
+        #endif
     }
     guard let what = words.first else { usage() }
     let operands = Array(words.dropFirst())
@@ -2256,6 +2289,23 @@ func sendCommand(_ args: [String]) {
     let text = files.isEmpty && !operands.isEmpty ? operands.joined(separator: " ") : nil
     if (what == "odoc" || what == "pdoc") && files.isEmpty { usage() }
 
+    let target = sendTarget(to)
+    var result = [CChar](repeating: 0, count: 65536)
+    var errn: Int32 = 0
+    let err = withCStringArray(files) { paths in
+        machine_ae_send_to(target.pid, target.signature, fourCCValue(event.0), fourCCValue(event.1), paths,
+                           Int32(files.count), text, wait, &result, result.count, &errn)
+    }
+    let output = str(result)
+    if err != 0 || errn != 0 {
+        fail("error \(err != 0 ? Int32(err) : errn)" + (output.isEmpty ? "" : ": \(output)"))
+    }
+    if !output.isEmpty { print(output) }
+}
+
+/// The run `bluebox send` talks to: the only one, or the one --to names
+/// (by process ID or signature).
+func sendTarget(_ to: String?) -> machine_ae_process {
     var procs = [machine_ae_process](repeating: machine_ae_process(), count: 64)
     let running = procs.withUnsafeMutableBufferPointer { Array($0.prefix(Int(machine_ae_processes($0.baseAddress, 64)))) }
     let targets = running.filter { p in
@@ -2268,17 +2318,7 @@ func sendCommand(_ args: [String]) {
         fail("several are running; pick one with --to: "
              + targets.map { "\($0.pid) (\(fourCC($0.signature)))" }.joined(separator: ", "))
     }
-    var result = [CChar](repeating: 0, count: 65536)
-    var errn: Int32 = 0
-    let err = withCStringArray(files) { paths in
-        machine_ae_send_to(target.pid, target.signature, fourCCValue(event.0), fourCCValue(event.1), paths,
-                           Int32(files.count), text, wait, &result, result.count, &errn)
-    }
-    let output = str(result)
-    if err != 0 || errn != 0 {
-        fail("error \(err != 0 ? Int32(err) : errn)" + (output.isEmpty ? "" : ": \(output)"))
-    }
-    if !output.isEmpty { print(output) }
+    return target
 }
 
 /// Swift strings as a const char *const * array for the length of body.
@@ -2378,8 +2418,34 @@ case "bpf-helper": /* run as root by bridged AppleTalk: not for people */
     exit(machine_bpf_helper(rest[0], rest[1]))
 #if canImport(AppKit)
 case "install": installCommand(rest)
+case "sdef": sdefCommand(rest)
 case "export": exportCommand(rest)
 case "make-iconset": makeIconsetCommand(rest)
 #endif
 default: usage()
 }
+
+#if canImport(AppKit)
+/// bluebox install's question to a program whose 'scsz' says its terms
+/// come from it running: Get AETE ('ascr'/'gdte', in English), its reply
+/// written to `path` (flattened) and the run ended.  A program with no
+/// handler for it ends with its run, and the file is not written.
+func askForTerminology(into path: String) {
+    let event = NSAppleEventDescriptor.appleEvent(withEventClass: fourCCValue("ascr"), eventID: fourCCValue("gdte"),
+                                                  targetDescriptor: nil, returnID: -1, transactionID: 0)
+    event.setParam(NSAppleEventDescriptor(int32: 0), forKeyword: fourCCValue("----"))
+    let flat = ClassicAppleEvents.flatten(event: event, wantsReply: true)
+    let ctx = UnsafeMutableRawPointer(strdup(path))
+    flat.withUnsafeBufferPointer {
+        machine_send_flat_apple_event($0.baseAddress, UInt32($0.count), { ctx, data, len, err in
+            let path = String(cString: ctx!.assumingMemoryBound(to: CChar.self))
+            if let data, err == 0 {
+                try? Data(bytes: data, count: Int(len)).write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
+            eprint("bluebox: the program gave no terminology (error \(err))\n")
+            exit(1)
+        }, ctx)
+    }
+}
+#endif

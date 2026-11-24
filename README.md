@@ -234,9 +234,30 @@ bluebox send dosc "some script"     # Do Script, for applications that take scri
 bluebox send quit
 ```
 
-Their bundles are scriptable too, so AppleScript can do the same:
-`tell application "SimpleText" to do script "..."`, `open`, `print` and
-`quit`. Running applications also reach each other's Apple Events.
+Their bundles are scriptable too. A program's bundle (`bluebox install`)
+has the program's own scripting dictionary, made from the terms it carries
+(its `aete`), with the standard suites it only names (text, documents,
+windows and so on) filled in, so Script Editor shows it and AppleScript on
+macOS can use the program's object model as on a classic Mac: get, set,
+count, make, delete, whose filters, ranges and `every`:
+
+```applescript
+tell application "Scriptable Text Editor"
+    get word 1 of document 1
+    set word 2 of document 1 to "Café"
+    count words of document 1
+    get every word of document 1 whose it starts with "a"
+    make new word at end of document 1 with data "cherry"
+end tell
+```
+
+Every event goes to the program as it is, with text, numbers, files and
+object specifiers converted, and its answer (or its error) comes back.
+Programs that know no terms still take `open`, `print`, `quit` and
+`do script`. `bluebox sdef` prints the dictionary a bundle gets. The first
+time a script talks to a bundle, macOS asks whether the script's
+application may control it (System Settings, Privacy & Security,
+Automation). Running applications also reach each other's Apple Events.
 
 ### Networks, file servers and serial ports
 

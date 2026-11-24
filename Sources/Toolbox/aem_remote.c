@@ -63,6 +63,9 @@ static const char *folder(void)
     return path;
 }
 
+/* The folder of sockets, for tests that stand in for another run. */
+const char *aem_socket_folder(void) { return folder(); }
+
 static bool write_all(int fd, const uint8_t *p, size_t n)
 {
     while (n) {
@@ -411,6 +414,54 @@ int16_t aem_remote_send(const uint8_t *addr, uint32_t addr_type, uint32_t addr_l
     int16_t err = machine_ae_send(p.pid, p.signature, event, len, mode, ms, reply, reply_len);
     /* Delivered: the handler's error is in the reply (keyErrorNumber). */
     return *reply ? noErr : err;
+}
+
+/* For AESend's wait with an idle or filter procedure: the event sent, and
+ * the connection its reply comes back on (aem_remote_await); -1 if it
+ * could not be sent, *err saying why. */
+int aem_remote_start(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len, const uint8_t *event, uint32_t len,
+                     int mode, int16_t *err)
+{
+    machine_ae_process p;
+    *err = procNotFound;
+    if (!find_target(addr, addr_type, addr_len, &p))
+        return -1;
+    int fd = connect_to(p.pid, p.signature);
+    if (fd < 0)
+        return -1;
+    signal(SIGPIPE, SIG_IGN);
+    if (!send_message(fd, (uint32_t)mode, event, len)) {
+        close(fd);
+        return -1;
+    }
+    *err = noErr;
+    return fd;
+}
+
+/* The reply, if it comes within ms: 1 when it has (the connection then
+ * closed, *reply and *err set as aem_remote_send's), 0 if not yet, -1 if
+ * the connection failed (closed; *err errAETimeout). */
+int aem_remote_await(int fd, int ms, uint8_t **reply, uint32_t *reply_len, int16_t *err)
+{
+    *reply = NULL;
+    *reply_len = 0;
+    struct pollfd pfd = { fd, POLLIN, 0 };
+    int r = poll(&pfd, 1, ms);
+    if (r == 0 || (r < 0 && errno == EINTR))
+        return 0;
+    uint32_t word;
+    bool ok = r > 0 && read_message(fd, 60000, &word, reply, reply_len);
+    close(fd);
+    if (!ok) {
+        *err = errAETimeout;
+        return -1;
+    }
+    if (!*reply_len) {
+        bb_free(*reply);
+        *reply = NULL;
+    }
+    *err = *reply ? noErr : (int16_t)word; /* delivered: the handler's error is in the reply */
+    return 1;
 }
 
 /* Quit from a program to another run: the run is the user's, so it is

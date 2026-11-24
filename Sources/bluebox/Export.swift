@@ -317,7 +317,7 @@ func exportCommand(_ args: [String]) {
             info["CFBundleDocumentTypes"] = nil // it takes no documents
         }
         if background { info["LSUIElement"] = true }
-        try addScripting(&info, resources: resources)
+        try addScripting(&info, resources: resources, app: app)
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: URL(fileURLWithPath: work + "/Contents/Info.plist"))
         try Data("APPL\(info["CFBundleSignature"] as? String ?? "????")".utf8)

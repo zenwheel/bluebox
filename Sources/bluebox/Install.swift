@@ -65,30 +65,87 @@ private func versionString(_ path: String) -> String? {
 /// Why the application may ask for the microphone (the Sound Input Manager).
 private let microphoneUsage = "Classic programs record sound through the microphone."
 
-/// A scripting dictionary for the bundle, so AppleScript can say
-/// `tell application "SimpleText" to do script "..."`: Do Script goes to
-/// the classic program (HostAppleEvents), as do the core events.
+/// The bundle's scripting dictionary (sdef), so Script Editor shows the
+/// program's terms and AppleScript can say `tell application "Scriptable
+/// Text Editor" to get word 1 of document 1`: made from the program's own
+/// 'aete' (Terminology), its empty standard suites filled in; from the
+/// running program's answer to Get AETE when its 'scsz' says its terms
+/// come from there; and, for a program with none, the Required Suite and
+/// Do Script.  Every event the bundle gets goes to the classic program
+/// (HostAppleEvents).
 let scriptingDefinitionName = "BlueBox.sdef"
-private let scriptingDefinition = """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
-    <dictionary title="Classic Application">
-      <suite name="Classic Suite" code="bbox" description="Apple Events for the classic application.">
-        <command name="do script" code="miscdosc" description="Send the classic application a script to run.">
-          <direct-parameter type="text" description="The script, in the application's own language."/>
-          <result type="text" description="The application's result."/>
-        </command>
-      </suite>
-    </dictionary>
 
-    """
+/// The program's terminology: what the running program says (Get AETE)
+/// when asked to be launched for it, or its 'aete' resources.
+func programTerminology(app: String, launch: Bool? = nil) -> Terminology? {
+    var mf = mac_file()
+    var err = [CChar](repeating: 0, count: 256)
+    guard appledouble_read(app, &mf, &err, err.count) else { return nil }
+    defer { mac_file_free(&mf) }
+    guard let fork = ResourceFork(fork: mf.rsrc, length: mf.rsrc_len) else { return nil }
+    if launch ?? Terminology.launchToGetTerminology(fork: fork), let dynamic = runningTerminology(app: app) {
+        return dynamic
+    }
+    return Terminology.of(fork: fork)
+}
+
+/// The terminology a program gives when sent Get AETE ('ascr'/'gdte'),
+/// run headless for a moment; nil if it has no handler for it.
+private func runningTerminology(app: String) -> Terminology? {
+    guard let me = Bundle.main.executableURL?.resolvingSymlinksInPath().path else { return nil }
+    let out = NSTemporaryDirectory() + "bluebox-aete-\(getpid()).bin"
+    defer { try? FileManager.default.removeItem(atPath: out) }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: me)
+    // A start-up notice (BBEdit's demo's) is answered with its default
+    // button, as a user would to get on.
+    p.arguments = ["run", app, "--headless", "--get-terminology", out, "--max", "400000000",
+                   "--keys", "wait:20000000,return,wait:40000000,return,wait:80000000,return"]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    p.environment = ProcessInfo.processInfo.environment.merging(["BLUEBOX_NO_BUNDLE": "1"]) { $1 }
+    guard (try? p.run()) != nil else { return nil }
+    p.waitUntilExit()
+    guard let data = FileManager.default.contents(atPath: out) else { return nil }
+    return Terminology.list(flattened: [UInt8](data))
+}
+
+/// `bluebox sdef <app> [--launch]`: the scripting definition its bundle
+/// gets, on standard output.
+func sdefCommand(_ args: [String]) {
+    var source: String?
+    var launch: Bool?
+    var appName: String?
+    var i = 0
+    while i < args.count {
+        switch args[i] {
+        case "--launch": launch = true
+        case "--app":
+            i += 1
+            guard i < args.count else { usage() }
+            appName = args[i]
+        default:
+            if args[i].hasPrefix("-") || source != nil { usage() }
+            source = args[i]
+        }
+        i += 1
+    }
+    guard let source else { usage() }
+    let app = URL(fileURLWithPath: resolveApplication(source, named: appName)).standardizedFileURL.path
+    let title = (app as NSString).lastPathComponent
+    print(programTerminology(app: app, launch: launch).map { $0.sdef(title: title) }
+        ?? Terminology.minimalSdef(title: title), terminator: "")
+}
 
 /// The keys and the file that make a bundle scriptable.
-func addScripting(_ info: inout [String: Any], resources: String) throws {
+func addScripting(_ info: inout [String: Any], resources: String, app: String, launchForTerms: Bool? = nil) throws {
     info["NSAppleScriptEnabled"] = true
     info["OSAScriptingDefinition"] = scriptingDefinitionName
+    let title = info["CFBundleName"] as? String ?? (app as NSString).lastPathComponent
+    let sdef = programTerminology(app: app, launch: launchForTerms).map { $0.sdef(title: title) }
+        ?? Terminology.minimalSdef(title: title)
     let url = URL(fileURLWithPath: resources + "/" + scriptingDefinitionName)
-    let data = Data(scriptingDefinition.utf8)
+    let data = Data(sdef.utf8)
     if (try? Data(contentsOf: url)) != data { try data.write(to: url) }
 }
 
@@ -160,6 +217,7 @@ func installCommand(_ args: [String]) {
     var folder = defaultInstallFolder()
     var force = false
     var background = false
+    var launchForTerms: Bool?
     var bundleName: String?
     var i = 0
     while i < args.count {
@@ -178,6 +236,7 @@ func installCommand(_ args: [String]) {
             guard i < args.count else { usage() }
             appName = args[i]
         case "--force": force = true
+        case "--launch-for-terms": launchForTerms = true
         default:
             if args[i].hasPrefix("-") || source != nil { usage() }
             source = args[i]
@@ -242,7 +301,7 @@ func installCommand(_ args: [String]) {
             info["CFBundleDocumentTypes"] = nil // it takes no documents
             info["CFBundleIdentifier"] = (info["CFBundleIdentifier"] as? String ?? "local.bluebox.app") + ".background"
         }
-        try addScripting(&info, resources: bundlePath + "/Contents/Resources")
+        try addScripting(&info, resources: bundlePath + "/Contents/Resources", app: app, launchForTerms: launchForTerms)
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: URL(fileURLWithPath: bundlePath + "/Contents/Info.plist"))
         try Data("APPL\(info["CFBundleSignature"] as? String ?? "????")".utf8)
@@ -323,7 +382,7 @@ func reexecInNamedBundle(app: String, given: String? = nil) {
             try? fm.removeItem(atPath: exe)
             try fm.createSymbolicLink(atPath: exe, withDestinationPath: me)
         }
-        try addScripting(&info, resources: bundle + "/Contents/Resources")
+        try addScripting(&info, resources: bundle + "/Contents/Resources", app: app, launchForTerms: false)
         let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         let plistURL = URL(fileURLWithPath: bundle + "/Contents/Info.plist")
         if (try? Data(contentsOf: plistURL)) != plist { try plist.write(to: plistURL) }
