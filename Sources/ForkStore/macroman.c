@@ -14,6 +14,8 @@ static const uint16_t high[128] = {
     0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
 };
 
+uint32_t macroman_to_unicode(uint8_t c) { return c < 0x80 ? c : high[c - 0x80]; }
+
 size_t macroman_to_utf8(const uint8_t *in, size_t n, char *out, size_t outsize)
 {
     size_t o = 0;

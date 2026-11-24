@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build the compatibility System file's bitmap fonts.
+"""Build the compatibility System file's fonts.
 
 Reads bitmap faces from Resources/Fonts (the OFL Systemless faces in
 systemless/*.rs, and BDF strikes made by Generators/import_bitmap_font.py
 from ProFont, ChicagoFLF and others; see Resources/Fonts/README.md) and
-writes Sources/Toolbox/sysfonts_gen.c: NFNT strikes and FOND families, as
-byte arrays, plus a table the machine adds to the System file at boot.
+writes Sources/Toolbox/sysfonts_gen.c: NFNT strikes, each family's TrueType
+outline traced from them (Generators/outlines.py, IDs 15000 on) and FOND
+families, as byte arrays, plus a table the machine adds to the System file
+at boot.
 
     python3 Generators/fonts.py
 
@@ -18,6 +20,8 @@ import os
 import re
 import struct
 import unicodedata
+
+import outlines
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 FONTS = os.path.join(ROOT, "Resources", "Fonts")
@@ -40,6 +44,25 @@ FAMILIES = [
     # Mac OS 8's system font, by its family number there.
     (2002, "Classic Heavy", [("charcoal12/Charcoal-12.bdf", 12)]),
 ]
+
+# The PostScript names of the families a printer has a font for: the one
+# each is printed as (print_ps.c, as the LaserWriter put Helvetica for
+# Geneva, Times for New York and Courier for Monaco). Adobe's CoolType
+# (Photoshop 6, Illustrator 9) finds a script's default font by these names,
+# as a Mac OS 8.6 System had TrueType Helvetica, Times and Courier.
+PS_NAMES = {2: "Times-Roman", 3: "Helvetica", 4: "Courier"}
+
+# The outlines' copyright notices: whose bitmaps they are traced from.
+COPYRIGHT = {
+    0: "Traced from ChicagoFLF 12 by Robin Casady (public domain) and Systemless (SIL OFL 1.1).",
+    2: "Traced from AccuFonts Accuny by Doug Easterbrook, Arts Management Systems Ltd. "
+       "(mailto:doug@artsman.com, http://www.artsman.com), and Ironbark (Systemless, SIL OFL 1.1).",
+    3: "Traced from AccuFonts Accujen by Doug Easterbrook, Arts Management Systems Ltd. "
+       "(mailto:doug@artsman.com, http://www.artsman.com), Geneva 9 and 9.1 by Kelsey Higham, "
+       "bmpGeneva12 by uniqueidentity (CC BY-SA 3.0) and Kurrajong (Systemless, SIL OFL 1.1).",
+    4: "Traced from ProFont by Tobias Jung and others (MIT licence).",
+    2002: "Traced from Charcoal 12 by Jeremy Sachs (CC BY-SA 3.0).",
+}
 
 # Glyphs for low character codes the Menu Manager and Finder use.
 # 0x11 command key, 0x12 check mark (from menu_symbols.rs), 0x13 diamond,
@@ -507,7 +530,8 @@ def missing_glyph(ascent):
     return (8, 1, -h, rows)
 
 
-def build_nfnt(face, extra):
+def strike_glyphs(face, extra):
+    """Every glyph a strike has, by character code."""
     glyphs = dict(face["glyphs"])
     glyphs.update(extra)
     # NUL, tab and return are blank, as in Apple's fonts: text drawn with a
@@ -516,6 +540,11 @@ def build_nfnt(face, extra):
     glyphs.setdefault(0x00, (0, 0, 0, []))
     glyphs.setdefault(0x09, (space[0] if space else 4, 0, 0, []))
     glyphs.setdefault(0x0D, (0, 0, 0, []))
+    return glyphs
+
+
+def build_nfnt(face, extra):
+    glyphs = strike_glyphs(face, extra)
     first, last = min(glyphs), max(glyphs)
     asc, desc = face["ascent"], face["descent"]
     height = asc + desc
@@ -581,14 +610,31 @@ def build_nfnt(face, extra):
     return hdr + image + loc_bytes + ow_bytes
 
 
-def build_fond(fam, name, sizes, metrics):
-    asc, desc, lead, widmax = metrics
-    hdr = struct.pack(">hhhhhhhhiii", 0, fam, 0x20, 0xFF, 0, 0, 0, 0, 0, 0, 0)
-    hdr += b"\0" * 18 + b"\0" * 4 + struct.pack(">h", 2)
-    assoc = struct.pack(">h", len(sizes) - 1)
-    for size, rid in sizes:
-        assoc += struct.pack(">hhh", size, 0, rid)
-    return hdr + assoc
+def fixed412(v):
+    return int(round(v * 4096)) & 0xFFFF
+
+
+def build_fond(fam, sizes, sfnt_id, outline, ps_name):
+    """The family record, laid out as Mac OS 8.6's were: the outline (size
+    0) first in the font association table, then the strikes, a bounding
+    box table, and a style mapping table naming the PostScript font."""
+    widmax = fixed412(outline["widmax"])
+    l, b, r, t = (fixed412(v) for v in outline["box"])
+    assoc = [(0, 0, sfnt_id)] + [(size, 0, rid) for size, rid in sizes]
+    head_len = 52
+    assoc_bytes = struct.pack(">h", len(assoc) - 1) + b"".join(struct.pack(">hhh", *e) for e in assoc)
+    offsets = struct.pack(">hI", 0, 6)                    # one entry: the bounding boxes, 6 bytes on
+    boxes = struct.pack(">hhHHHH", 0, 0, l, b, r, t)      # plain style
+    style_off = head_len + len(assoc_bytes) + len(offsets) + len(boxes)
+    name = ps_name.encode("mac_roman")
+    styles = struct.pack(">hII", 5, 0, 0) + bytes([1] * 48) + struct.pack(">h", 1) + bytes([len(name)]) + name
+    hdr = struct.pack(">hhhhHHHHiii", 0x7000, fam, 0, 0xFF,
+                      fixed412(outline["ascent"]), fixed412(-outline["descent"]),
+                      fixed412(outline["leading"]), widmax, 0, 0, style_off)
+    hdr += b"\0" * 18 + b"\0" * 4 + struct.pack(">h", 3)
+    assert len(hdr) == head_len
+    data = hdr + assoc_bytes + offsets + boxes + styles
+    return data + b"\0" * (len(data) % 2)
 
 
 def c_array(name, data):
@@ -613,7 +659,7 @@ def main():
     table = []
     for fam, name, faces in FAMILIES:
         sizes = []
-        metrics = None
+        strikes = []
         for src, size in faces:
             face = load_face(src)
             # Synthesised MacRoman characters only where the face has none.
@@ -628,9 +674,19 @@ def main():
             parts.append(c_array(sym, data))
             table.append((0x4E464E54, rid, "", sym, len(data)))
             sizes.append((size, rid))
-            if metrics is None:
-                metrics = (face["ascent"], face["descent"], face["leading"], face["widmax"])
-        fond = build_fond(fam, name, sizes, metrics)
+            strikes.append((size, face["ascent"], face["descent"], face["leading"], strike_glyphs(face, more),
+                            missing_glyph(face["ascent"])))
+        # The outline font, traced from the strikes (Generators/outlines.py).
+        ps_name = PS_NAMES.get(fam, name.replace(" ", ""))
+        sfnt, outline = outlines.build_sfnt(name, ps_name, strikes, COPYRIGHT[fam], mono=fam == 4,
+                                            weight=700 if fam in (0, 2002) else 400)
+        # Outline IDs of their own (15000 on): not 0, which CoolType takes
+        # for none, nor the 9217 on of Apple's suitcases.
+        sfnt_id = 15000 + len([t for t in table if t[0] == 0x73666E74])
+        sym = f"sfnt_{fam}"
+        parts.append(c_array(sym, sfnt))
+        table.append((0x73666E74, sfnt_id, name, sym, len(sfnt)))
+        fond = build_fond(fam, sizes, sfnt_id, outline, ps_name)
         sym = f"fond_{fam}"
         parts.append(c_array(sym, fond))
         table.append((0x464F4E44, fam, name, sym, len(fond)))
@@ -638,6 +694,7 @@ def main():
     for t, rid, name, sym, n in table:
         parts.append(f'    {{ 0x{t:08X}u, {rid}, "{name}", {sym}, {n} }},\n')
     parts.append("};\nconst unsigned sysfont_count = sizeof sysfonts / sizeof sysfonts[0];\n")
+    parts.append("const sysfont_res *sysfonts_at(int i) { return &sysfonts[i]; }\n")
     with open(OUT, "w") as f:
         f.write("".join(parts))
     print(f"wrote {OUT}: {len(table)} resources")

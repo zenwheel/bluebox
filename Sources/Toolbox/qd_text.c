@@ -1,6 +1,7 @@
 /*
  * Font Manager and QuickDraw text: bitmap fonts (FONT/NFNT, found through
- * FOND families) drawn with the port's text mode, style and clipping.
+ * FOND families), and outline fonts ('sfnt') drawn as strikes of their
+ * sizes (ttscaler.c), drawn with the port's text mode, style and clipping.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "qd_internal.h"
 #include "tb_internal.h"
 #include "trap.h"
+#include "ttscaler.h"
 
 enum { bold = 1, italic = 2, underline = 4, outline = 8, shadow = 16, condense = 32, extend = 64 };
 
@@ -84,6 +86,184 @@ static gaddr font_resource_lookup(int family, int size, int *got)
     return h;
 }
 
+/* A font of a family's, by its ID in the family's FOND: from the file the
+ * FOND came from first, as fonts in the Fonts folder repeat each other's
+ * IDs (every one of Apple's TrueType suitcases has its 'sfnt' 9217 and its
+ * first strike 1025), then the resource chain. A strike of a family in the
+ * System file is looked for along the chain alone, as before, so a program
+ * may still bring its own strike of a System font's ID. */
+static gaddr family_font(gaddr fond, uint32_t type, int16_t id)
+{
+    int16_t home = fond ? tb_HomeResFile(fond) : -1;
+    bool system = home == 0 || home == (int16_t)rd16(LM_SysMap);
+    if (home >= 0 && !(system && type != fourcc("sfnt"))) {
+        int16_t cur = tb_CurResFile();
+        uint16_t res_err = rd16(LM_ResErr);
+        tb_UseResFile(home);
+        gaddr h = tb_Get1Resource((int32_t)type, id);
+        tb_UseResFile(cur);
+        wr16(LM_ResErr, res_err);
+        if (h && rd32(h))
+            return h;
+    }
+    return tb_GetResource((int32_t)type, id);
+}
+
+/* The 'sfnt' of a family, by the size-0 entry of its FOND. */
+static gaddr sfnt_resource(int family)
+{
+    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+    if (!fond || !rd32(fond))
+        return 0;
+    gaddr assoc = rd32(fond) + FamRec_SIZEOF;
+    int n = (int)rd16(assoc) + 1;
+    for (int i = 0; i < n; i++) {
+        gaddr e = assoc + 2 + (uint32_t)i * 6;
+        if (rd16s(e) == 0) {
+            gaddr h = family_font(fond, fourcc("sfnt"), rd16s(e + 4));
+            if (h && rd32(h))
+                return h;
+        }
+    }
+    return 0;
+}
+
+/* Whether the family has a plain bitmap strike of exactly this size. */
+static bool has_strike(int family, int size)
+{
+    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+    if (fond && rd32(fond)) {
+        gaddr assoc = rd32(fond) + FamRec_SIZEOF;
+        int n = (int)rd16(assoc) + 1;
+        for (int i = 0; i < n; i++) {
+            gaddr e = assoc + 2 + (uint32_t)i * 6;
+            if (rd16s(e) == size && rd16s(e + 2) == 0)
+                return true;
+        }
+    }
+    return tb_GetResource((int32_t)fourcc("FONT"), (int16_t)(family * 128 + size)) != 0;
+}
+
+/* Whether the family has any plain bitmap strike. */
+static bool has_any_strike(int family)
+{
+    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+    if (fond && rd32(fond)) {
+        gaddr assoc = rd32(fond) + FamRec_SIZEOF;
+        int n = (int)rd16(assoc) + 1;
+        for (int i = 0; i < n; i++) {
+            gaddr e = assoc + 2 + (uint32_t)i * 6;
+            if (rd16s(e) != 0 && rd16s(e + 2) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+/* Whether outlines are drawn even at the sizes a family has strikes of
+ * (SetOutlinePreferred). */
+static bool outline_preferred;
+
+/* The smallest size an outline is drawn at when the family has strikes.
+ * Mac OS 8 drew any size without a strike from the outline, its fonts'
+ * instructions fitting the glyphs to the pixels; Blue Box's scaler does
+ * not run them, and below this size an unhinted outline reads worse
+ * than the nearest strike scaled (strokes of half a pixel come and go),
+ * so a strike is scaled there, as before there were outlines. */
+enum { OUTLINE_MIN_SIZE = 13 };
+
+/* Whether the Font Manager draws this size of a family with an outline
+ * from the outline: when no strike has the size, or outlines are
+ * preferred (and always when the family has no strikes at all). */
+static bool outline_chosen(int family, int size)
+{
+    if (!has_any_strike(family))
+        return true;
+    return size >= OUTLINE_MIN_SIZE && (outline_preferred || !has_strike(family, size));
+}
+
+/* The strikes made from outline fonts: the 'sfnt' (and where its data
+ * was, which changes if it is purged and read again), the size, and the
+ * strike, a purgeable handle in the system heap as the Font Manager's
+ * cache of outline glyphs was. */
+enum { NOUTLINE = 8, MAX_PPEM = 127 };
+static struct {
+    gaddr sfnt, data, nfnt;
+    int ppem;
+} outline_strikes[NOUTLINE];
+static int outline_next;
+/* Counts the outline strikes thrown away, so an answer kept about one
+ * (font_resource) is not taken for another made where it was. */
+static uint32_t outline_dropped;
+
+/* The family's outline drawn at ppem as a strike, made the first time. */
+static gaddr outline_nfnt(gaddr sf, int ppem)
+{
+    gaddr data = rd32(sf);
+    for (int i = 0; i < NOUTLINE; i++)
+        if (outline_strikes[i].sfnt == sf && outline_strikes[i].data == data && outline_strikes[i].ppem == ppem &&
+            outline_strikes[i].nfnt && rd32(outline_strikes[i].nfnt))
+            return outline_strikes[i].nfnt;
+    uint32_t len = (uint32_t)tb_GetHandleSize(sf);
+    uint8_t *copy = bb_malloc(len ? len : 1, BB_BYTES);
+    gget(copy, data, len);
+    tt_font tf;
+    uint8_t *nfnt = NULL;
+    uint32_t nlen = 0;
+    gaddr h = 0;
+    if (tt_open(&tf, copy, len) && tt_make_nfnt(&tf, ppem, &nfnt, &nlen)) {
+        h = mm_new_handle_in(rd32(LM_SysZone), nlen, false);
+        if (h && rd32(h)) {
+            gput(rd32(h), nfnt, nlen);
+            tb_HPurge(h);
+        }
+        bb_free(nfnt);
+    }
+    bb_free(copy);
+    if (!h)
+        return 0;
+    int i = outline_next++ % NOUTLINE;
+    if (outline_strikes[i].nfnt && outline_strikes[i].nfnt != h) {
+        tb_DisposeHandle(outline_strikes[i].nfnt);
+        outline_dropped++;
+    }
+    outline_strikes[i].sfnt = sf;
+    outline_strikes[i].data = data;
+    outline_strikes[i].ppem = ppem;
+    outline_strikes[i].nfnt = h;
+    return h;
+}
+
+/* The strike the Font Manager draws a size from when the family has an
+ * outline and outline_chosen says to draw it: a strike made from the
+ * outline at that size. Above 127 points the outline is drawn at a
+ * fraction of the size and that strike scaled, in *got. */
+static gaddr outline_strike(int family, int size, int *got)
+{
+    uint16_t res_err = rd16(LM_ResErr);
+    gaddr sf = sfnt_resource(family);
+    int k;
+    if (!sf && (k = classic_index(family)) >= 0 && classic_fonts[k].drawn_as != family &&
+        !tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family)) {
+        family = classic_fonts[k].drawn_as;
+        sf = sfnt_resource(family);
+    }
+    gaddr h = 0;
+    if (sf && size > 0 && outline_chosen(family, size)) {
+        int ppem = size, parts = (size + MAX_PPEM - 1) / MAX_PPEM;
+        if (parts > 1)
+            ppem = (size + parts / 2) / parts;
+        int8_t state = tb_HGetState(sf);
+        tb_HLock(sf);
+        h = outline_nfnt(sf, ppem);
+        tb_HSetState(sf, state);
+        if (h)
+            *got = ppem;
+    }
+    wr16(LM_ResErr, res_err);
+    return h;
+}
+
 /* The last few answers kept: every measurement loads the strike, and
  * finding it searched the open resource files each time (TextEdit placing
  * its caret measured the line again for every character inserted, and
@@ -97,6 +277,8 @@ static gaddr font_resource(int family, int size, int *got)
         uint32_t top;
         uint16_t cur;
         gaddr h, data;
+        bool outline_preferred; /* the choice it was made under */
+        uint32_t outline_dropped;
     } fonts[NFONTS];
     static int next;
     static int sizes[NFONTS]; /* each one's strike's own size */
@@ -104,12 +286,15 @@ static gaddr font_resource(int family, int size, int *got)
     uint16_t cur = rd16(LM_CurMap);
     for (int i = 0; i < NFONTS; i++)
         if (fonts[i].h && fonts[i].family == family && fonts[i].size == size && fonts[i].top == top &&
-            fonts[i].cur == cur && rd32(fonts[i].h) == fonts[i].data) {
+            fonts[i].cur == cur && rd32(fonts[i].h) == fonts[i].data &&
+            fonts[i].outline_preferred == outline_preferred && fonts[i].outline_dropped == outline_dropped) {
             *got = sizes[i] > 0 ? sizes[i] : size;
             return fonts[i].h;
         }
     *got = size;
-    gaddr h = font_resource_lookup(family, size, got);
+    gaddr h = outline_strike(family, size, got);
+    if (!h)
+        h = font_resource_lookup(family, size, got);
     if (h && rd32(h)) {
         int i = next++ % NFONTS;
         sizes[i] = *got;
@@ -119,6 +304,8 @@ static gaddr font_resource(int family, int size, int *got)
         fonts[i].cur = cur;
         fonts[i].h = h;
         fonts[i].data = rd32(h);
+        fonts[i].outline_preferred = outline_preferred;
+        fonts[i].outline_dropped = outline_dropped;
     }
     return h;
 }
@@ -145,9 +332,9 @@ static gaddr font_resource_of(int family, int size, int *got)
             }
         }
         if (best_id >= 0) {
-            gaddr h = tb_GetResource((int32_t)fourcc("NFNT"), (int16_t)best_id);
+            gaddr h = family_font(fond, fourcc("NFNT"), (int16_t)best_id);
             if (!h)
-                h = tb_GetResource((int32_t)fourcc("FONT"), (int16_t)best_id);
+                h = family_font(fond, fourcc("FONT"), (int16_t)best_id);
             if (h && rd32(h)) {
                 *got = best_size;
                 return h;
@@ -749,19 +936,16 @@ void tb_MeasureText(int16_t count, gaddr text, gaddr locs)
 /* ---------------------------------------------------------------------- */
 /* The outline font calls (FontDispatch).
  *
- * Blue Box draws only bitmap strikes: there is no TrueType rasteriser, and
- * the built-in families have no 'sfnt'. A family a program or the System
- * file brings with an 'sfnt' (a FOND entry of size 0) still has its
- * outline metrics in the font's own tables, so IsOutline answers as the
- * Font Manager would choose (the outline when outlines are preferred or no
- * strike has the exact size), and OutlineMetrics measures the glyphs from
- * hmtx and the glyph headers in glyf: unhinted, and without the
- * algorithmic styles. The text itself is still drawn from the nearest
- * strike. */
+ * A family with an 'sfnt' (a FOND entry of size 0: the built-in families'
+ * outlines, traced from their strikes, or a font a program or the Fonts
+ * folder brings) is drawn from it at the sizes the Font Manager chooses
+ * the outline for (outline_strike, above). IsOutline answers by the same
+ * choice, and OutlineMetrics measures the glyphs from hmtx and the glyph
+ * headers in glyf: unhinted, and without the algorithmic styles. */
 
 enum { fontNotOutlineErr = -32615 };
 
-static bool outline_preferred, preserve_glyph;
+static bool preserve_glyph;
 
 typedef struct {
     gaddr base;
@@ -776,25 +960,6 @@ typedef struct {
 
 static uint32_t sf16(const sfnt *f, uint32_t at) { return at + 2 <= f->len ? rd16(f->base + at) : 0; }
 static uint32_t sf32(const sfnt *f, uint32_t at) { return at + 4 <= f->len ? rd32(f->base + at) : 0; }
-
-/* The 'sfnt' of a family, by the size-0 entry of its FOND. */
-static gaddr sfnt_resource(int family)
-{
-    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
-    if (!fond || !rd32(fond))
-        return 0;
-    gaddr assoc = rd32(fond) + FamRec_SIZEOF;
-    int n = (int)rd16(assoc) + 1;
-    for (int i = 0; i < n; i++) {
-        gaddr e = assoc + 2 + (uint32_t)i * 6;
-        if (rd16s(e) == 0) {
-            gaddr h = tb_GetResource((int32_t)fourcc("sfnt"), rd16s(e + 4));
-            if (h && rd32(h))
-                return h;
-        }
-    }
-    return 0;
-}
 
 /* Find the tables the metrics come from; false if any is missing or the
  * font is not one this can read (no Macintosh Roman cmap of format 0, 4 or
@@ -915,22 +1080,6 @@ static bool sfnt_metrics(const sfnt *f, int g, int *aw, int *lsb, int box[4])
     return true;
 }
 
-/* Whether the family has a plain bitmap strike of exactly this size. */
-static bool has_strike(int family, int size)
-{
-    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
-    if (fond && rd32(fond)) {
-        gaddr assoc = rd32(fond) + FamRec_SIZEOF;
-        int n = (int)rd16(assoc) + 1;
-        for (int i = 0; i < n; i++) {
-            gaddr e = assoc + 2 + (uint32_t)i * 6;
-            if (rd16s(e) == size && rd16s(e + 2) == 0)
-                return true;
-        }
-    }
-    return tb_GetResource((int32_t)fourcc("FONT"), (int16_t)(family * 128 + size)) != 0;
-}
-
 /* The current port's outline font, if the Font Manager would draw this
  * size from it: numer and denom (Points, vertical first) scale the size
  * as they scale the text. The 'sfnt' is left locked until outline_done. */
@@ -950,7 +1099,7 @@ static bool outline_font(uint32_t numer, uint32_t denom, sfnt *f, int *hsize, in
         family = classic_fonts[k].drawn_as;
         h = sfnt_resource(family);
     }
-    bool bitmap = h && !outline_preferred && has_strike(family, *vsize);
+    bool bitmap = h && !outline_chosen(family, *vsize);
     wr8(LM_ResLoad, saved);
     wr16(LM_ResErr, res_err);
     if (!h || bitmap)

@@ -79,5 +79,12 @@ original files (which are not kept here):
 The CC BY-SA faces' derived strikes (the BDFs and the NFNTs built from them)
 are under CC BY-SA 3.0 too, crediting their authors as above.
 
+Each family's TrueType outline ('sfnt') is traced by `Generators/outlines.py`
+from the family's own strikes, each glyph from the largest strike that has
+it (Classic Serif and Classic Sans from 24 points, the others from 12): no
+outline font is used. An outline is a derivative of the strikes it is traced
+from and carries their terms; its copyright notice (name ID 0) names them.
+Classic Heavy's, traced from Charcoal 12, is under CC BY-SA 3.0.
+
 Characters a face lacks among MacRoman 0x80-0xFF are synthesised by the
 generator from the face's own letters (accents, ligatures, dashes).

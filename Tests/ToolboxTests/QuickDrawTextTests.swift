@@ -154,10 +154,10 @@ extension BlueBox {
             return dir + body
         }
 
-        /// A family (300) with the outline, and a bitmap entry at 10 points.
+        /// A family (300) with the outline, and a bitmap entry at 14 points.
         func launchWithOutline() {
             let fond = cat([UInt8](repeating: 0, count: Int(FamRec_SIZEOF)),
-                           be16(1), be16(0), be16(0), be16(300), be16(10), be16(0), be16(301))
+                           be16(1), be16(0), be16(0), be16(300), be16(14), be16(0), be16(301))
             launchTestApp([TestResource(type: "FOND", id: 300, name: "Outline Test", data: fond),
                            TestResource(type: "sfnt", id: 300, data: testSfnt())])
             _ = initToolbox()
@@ -167,19 +167,23 @@ extension BlueBox {
         }
 
         /// IsOutline follows the Font Manager's choice: the outline unless a
-        /// strike has the exact size and outlines aren't preferred; the
-        /// built-in families are bitmaps only.
+        /// strike has the exact size and outlines aren't preferred, and
+        /// (Blue Box's outlines being unhinted) a strike scaled below 13
+        /// points; the built-in families' strike sizes are bitmaps.
         @Test func isOutlineFollowsTheFontsChoice() {
             launchWithOutline()
             let one: UInt32 = 0x0001_0001
-            tb_TextSize(12)
+            tb_TextSize(20)
             #expect(tb_IsOutline(one, one) != 0)
-            tb_TextSize(10)
+            tb_TextSize(14)
             #expect(tb_IsOutline(one, one) == 0)
-            #expect(tb_IsOutline(0x0002_0001, one) != 0) // scaled to 20 points vertically
+            #expect(tb_IsOutline(0x0002_0001, one) != 0) // scaled to 28 points vertically
             tb_SetOutlinePreferred(1)
             #expect(tb_IsOutline(one, one) != 0)
+            tb_TextSize(12)
+            #expect(tb_IsOutline(one, one) == 0)
             tb_SetOutlinePreferred(0)
+            #expect(tb_IsOutline(one, one) == 0)
             tb_TextFont(3)
             #expect(tb_IsOutline(one, one) == 0)
             #expect(tb_OutlineMetrics(1, string("A") + 1, one, one, 0, 0, 0, 0, 0) == -32615) // fontNotOutlineErr
@@ -202,19 +206,19 @@ extension BlueBox {
             #expect(rd32(bounds + 8) == 0 && rd32(bounds + 12) == 0) // the space has no outline
             #expect(rd16(yMax) == 14 && rd16(yMin) == 0)
 
-            // At 10 points (drawn from the outline when preferred) the space's
-            // 2.5 pixels round, or stay fractional with FractEnable.
-            tb_TextSize(10)
+            // At 14 points (drawn from the outline when preferred) the space's
+            // 3.5 pixels round, or stay fractional with FractEnable.
+            tb_TextSize(14)
             tb_SetOutlinePreferred(1)
             #expect(tb_OutlineMetrics(2, text, one, one, 0, 0, aw, lsb, 0) == 0)
-            #expect(rd32(aw + 4) == 3 << 16 && rd32(lsb) == 0x8000)
+            #expect(rd32(aw + 4) == 4 << 16 && rd32(lsb) == 0xB333)
             tb_SetFractEnable(1)
             #expect(tb_OutlineMetrics(2, text, one, one, 0, 0, aw, 0, 0) == 0)
-            #expect(rd32(aw) == 6 << 16 && rd32(aw + 4) == 0x0002_8000)
+            #expect(rd32(aw) == 0x0008_6666 && rd32(aw + 4) == 0x0003_8000)
 
             // Vertical scaling stretches the boxes, horizontal the advances.
             #expect(tb_OutlineMetrics(1, text, 0x0002_0003, 0x0001_0001, yMax, 0, aw, 0, bounds) == 0)
-            #expect(rd16(yMax) == 14 && rd16(bounds) == 14 && rd32(aw) == 18 << 16)
+            #expect(rd16(yMax) == 20 && rd16(bounds) == 20 && rd32(aw) == 0x0019_3333)
             tb_SetFractEnable(0)
             tb_SetOutlinePreferred(0)
         }

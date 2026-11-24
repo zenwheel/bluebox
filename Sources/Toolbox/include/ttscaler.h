@@ -1,0 +1,45 @@
+/*
+ * TrueType outlines drawn as bitmap strikes (ttscaler.c): the Font Manager
+ * draws a size a family has no strike of from its 'sfnt', as Mac OS 7.5
+ * onwards did, by making that size's strike from the outlines once and then
+ * drawing it as any other.
+ */
+#ifndef TTSCALER_H
+#define TTSCALER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    const uint8_t *data;
+    uint32_t len;
+    uint32_t head, hhea, hmtx, maxp, loca, glyf, hdmx;
+    uint32_t glyf_len, loca_len;
+    uint32_t mac_map, uni_map; /* cmap subtables: Macintosh Roman, Unicode */
+    int units_per_em, long_loca, num_glyphs, num_hmetrics;
+    int ascender, descender, line_gap;
+} tt_font;
+
+/* The font's tables; false if it is not a TrueType font this can draw
+ * (no glyf, or no Macintosh Roman or Unicode cmap). */
+bool tt_open(tt_font *f, const uint8_t *data, uint32_t len);
+/* A MacRoman character's glyph, 0 (.notdef) if it has none. */
+int tt_glyph(const tt_font *f, uint8_t c);
+/* A glyph's advance in font units, and in whole pixels at ppem (the
+ * font's hdmx width for that size if it has one, else rounded). */
+int tt_advance(const tt_font *f, int glyph);
+int tt_device_advance(const tt_font *f, int glyph, int ppem);
+
+/* A glyph drawn at ppem pixels per em, black and white (pixel centres
+ * inside the outline, by the non-zero winding rule, with dropouts filled
+ * in so thin strokes don't vanish): a bitmap of w by h pixels, one byte
+ * each, whose top-left is (left, top) pixels from the glyph's origin, y
+ * down. The caller frees *bits with bb_free. False if it has no outline. */
+bool tt_render(const tt_font *f, int glyph, int ppem, uint8_t **bits, int *w, int *h, int *left, int *top);
+
+/* The font's whole MacRoman character set at ppem as an 'NFNT' (a
+ * proportional font record, characters 0 to 255 and the missing glyph),
+ * in a block the caller frees with bb_free. */
+bool tt_make_nfnt(const tt_font *f, int ppem, uint8_t **nfnt, uint32_t *len);
+
+#endif
