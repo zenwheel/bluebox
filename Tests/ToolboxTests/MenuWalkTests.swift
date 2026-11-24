@@ -384,9 +384,17 @@ extension BlueBox {
 
         /// A program whose SIZE says it runs only in the background (a
         /// server: Syslogd) has nothing on the screen by design: its walk
-        /// ends finished, not "no menu bar or window".
+        /// ends finished, not "no menu bar or window".  It is given no keys or clicks, as a Mac gives it none (Web
+        /// Sharing Extension's): the program here quits at any event.
         @Test func aBackgroundOnlyProgramIsWalked() throws {
-            let dir = try launch(waiting)
+            let dir = try launch(cat(
+                be16(0x4267),                 // loop: CLR.W -(SP)
+                be16(0x3F3C), be16(0xFFFF),   // MOVE.W #everyEvent,-(SP)
+                be16(0x486D), be16(0xFFE0),   // PEA event(A5)
+                be16(0xA970),                 // _GetNextEvent
+                be16(0x4A1F),                 // TST.B (SP)+
+                be16(0x67F0),                 // BEQ loop
+                be16(0xA9F4)))                // _ExitToShell
             defer { try? FileManager.default.removeItem(at: dir) }
             g_app_size_flags = 0x1480 // canBackground, onlyBackground, 32-bit clean
             defer { g_app_size_flags = 0 }
@@ -758,6 +766,138 @@ extension BlueBox {
             defer { machine_set_menu_walk(false) }
             #expect(machine_run(2_000_000_000) == RUN_HALTED)
             #expect(String(cString: machine_halt_reason()) == "menu walk finished")
+        }
+
+        /// A program with a menu whose About shows the window at
+        /// about(A5) and disables the menu, then goes by what comes next
+        /// (after: code at byte 74 on, D0 the event's what, phase(A5) 1).
+        func aboutProgram(_ after: [UInt8]) -> [UInt8] {
+            cat(
+                be16(0x4267),                 // loop: CLR.W -(SP)
+                be16(0x3F3C), be16(0xFFFF),   // MOVE.W #everyEvent,-(SP)
+                be16(0x486D), be16(0xFFE0),   // PEA event(A5)
+                be16(0xA970),                 // _GetNextEvent
+                be16(0x4A1F),                 // TST.B (SP)+
+                be16(0x67F0),                 // BEQ loop
+                be16(0x302D), be16(0xFFE0),   // MOVE.W event.what(A5),D0
+                be16(0x4A6D), be16(0xFFD0),   // TST.W phase(A5)
+                be16(0x6630),                 // BNE after
+                be16(0x0C40), be16(1),        // CMPI.W #mouseDown,D0
+                be16(0x66E0),                 // BNE loop
+                be16(0x42A7),                 // CLR.L -(SP)
+                be16(0x2F2D), be16(0xFFEA),   // MOVE.L event.where(A5),-(SP)
+                be16(0xA93D),                 // _MenuSelect
+                be16(0x201F),                 // MOVE.L (SP)+,D0
+                be16(0x67D4),                 // BEQ loop
+                be16(0x2F2D), be16(0xFFF4),   // MOVE.L about(A5),-(SP)
+                be16(0xA915),                 // _ShowWindow
+                be16(0x2F2D), be16(0xFFF4),   // MOVE.L about(A5),-(SP)
+                be16(0xA91F),                 // _SelectWindow
+                be16(0x2F2D), be16(0xFFF0),   // MOVE.L menu(A5),-(SP)
+                be16(0x4267),                 // CLR.W -(SP): the whole menu
+                be16(0xA93A),                 // _DisableItem
+                be16(0x3B7C), be16(1), be16(0xFFD0), // MOVE.W #1,phase(A5)
+                be16(0x6000), be16(0xFFB8),   // BRA loop
+                after)                        // after:
+        }
+
+        /// The menu and the About window of aboutProgram; result(A5) 0.
+        func aboutSetUp() -> UInt32 {
+            _ = initToolbox()
+            func pstr(_ s: String) -> UInt32 {
+                let p = tb_NewPtr(Int32(s.utf8.count + 1), false, true)
+                wr8(p, UInt8(s.utf8.count))
+                for (i, b) in s.utf8.enumerated() { wr8(p + 1 + UInt32(i), b) }
+                return p
+            }
+            // (About in a menu of its own, not the Apple menu, with an item
+            // after it: the walk waits for items still to come.)
+            tb_InsertMenu(tb_NewMenu(1, pstr("\u{14}")), 0)
+            let m = tb_NewMenu(2, pstr("File"))
+            tb_AppendMenu(m, pstr("About Test;Open"))
+            tb_InsertMenu(m, 0)
+            tb_DrawMenuBar()
+            let w = tb_NewWindow(0, rect([100, 100, 250, 400]), pstr("About"), 0, 0, 0xFFFF_FFFF, 1, 0)
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            wr32(a5 - 12, w)
+            wr32(a5 - 16, m)
+            wr16(a5 - 0x30, 0)
+            wr16(a5 - 0x2E, 0)
+            return a5 - 0x2E
+        }
+
+        /// An About box of the program's own window, the menus disabled
+        /// until it goes (ChessWorks', PowerPlant's), is clicked in as a
+        /// person would, not given Return first: the program here quits
+        /// at the first click (result 1), or at a key (result 2).
+        @Test func anAboutWindowIsClickedNotReturned() throws {
+            let dir = try launch(aboutProgram(cat(
+                be16(0x0C40), be16(1),        // after: CMPI.W #mouseDown,D0
+                be16(0x6608),                 // BNE notClick
+                be16(0x3B7C), be16(1), be16(0xFFD2), // MOVE.W #1,result(A5)
+                be16(0xA9F4),                 // _ExitToShell
+                be16(0x0C40), be16(3),        // notClick: CMPI.W #keyDown,D0
+                be16(0x66A2),                 // BNE loop
+                be16(0x3B7C), be16(2), be16(0xFFD2), // MOVE.W #2,result(A5)
+                be16(0xA9F4))))               // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let result = aboutSetUp()
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(result) == 1)
+        }
+
+        /// One that goes only at a click in its close box has it clicked
+        /// there, after a click in it and Escape have done nothing.
+        @Test func anAboutWindowsCloseBoxIsClicked() throws {
+            let dir = try launch(aboutProgram(cat(
+                be16(0x0C40), be16(1),        // after: CMPI.W #mouseDown,D0
+                be16(0x66B0),                 // BNE loop
+                be16(0x554F),                 // SUBQ #2,SP
+                be16(0x2F2D), be16(0xFFEA),   // MOVE.L event.where(A5),-(SP)
+                be16(0x486D), be16(0xFFFC),   // PEA which(A5)
+                be16(0xA92C),                 // _FindWindow
+                be16(0x0C5F), be16(6),        // CMPI.W #inGoAway,(SP)+
+                be16(0x669E),                 // BNE loop
+                be16(0x3B7C), be16(1), be16(0xFFD2), // MOVE.W #1,result(A5)
+                be16(0xA9F4))))               // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let result = aboutSetUp()
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(600_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(result) == 1)
+        }
+
+        /// An About dialog a menu item opened is put away at its OK, not
+        /// with Return, which here is its first item (its text, enabled):
+        /// result 1 at OK, 2 at anything else.
+        @Test func anAboutDialogsOKIsClicked() throws {
+            let dir = try launch(aboutProgram(cat(
+                be16(0x42A7),                 // after: CLR.L -(SP): no filter
+                be16(0x486D), be16(0xFFDE),   // PEA itemHit(A5)
+                be16(0xA991),                 // _ModalDialog
+                be16(0x0C6D), be16(2), be16(0xFFDE), // CMPI.W #2,itemHit(A5)
+                be16(0x6608),                 // BNE other
+                be16(0x3B7C), be16(1), be16(0xFFD2), // MOVE.W #1,result(A5)
+                be16(0xA9F4),                 // _ExitToShell
+                be16(0x3B7C), be16(2), be16(0xFFD2), // other: MOVE.W #2,result(A5)
+                be16(0xA9F4))))               // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let result = aboutSetUp()
+            tb_InitDialogs(0)
+            wr32(rd32(UInt32(LM_CurrentA5)) - 12,
+                 tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 0, 1, 0xFFFF_FFFF, 0, 0,
+                              itemList([([10, 10, 50, 290], 8, "Test 1.0, by nobody."),
+                                        ([70, 200, 90, 290], 4, "OK")])))
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(result) == 1)
         }
 
         /// A program with nothing on the screen that installed Apple event

@@ -8,10 +8,15 @@
  * button first before anything has been chosen; then a click on each of
  * its buttons; at the program's start, a field it left empty first has a
  * name typed in), otherwise the next enabled item of the menu bar is
- * chosen, as the user would.  Items and buttons that would end the run or
- * touch the host's disks (Quit, Restart, Shut Down, Erase, Format) are
- * passed over, as are submenus and the Apple menu's desk accessories.  Each step is printed,
- * so a run that ends in a crash, an error or damaged heap (with
+ * chosen, as the user would.  What a choice opened is put away as a
+ * person would: a dialog's OK, Done, Close or Continue clicked, Return
+ * and Enter only in one with no button to click; a window of the
+ * program's own the choice brought in front that keeps the menus
+ * disabled (an About box) clicked in, then Escape, its close box or
+ * corner and Command-period, Return last.  Items and buttons that would end the run
+ * or touch the host's disks (Quit, Restart, Shut Down, Erase, Format) are
+ * passed over, as are submenus and the Apple menu's desk accessories.
+ * Each step is printed, so a run that ends in a crash, an error or damaged heap (with
  * BLUEBOX_HEAPCHECK) says which item it came from.
  *
  * A program with no menu bar is nudged with keys and clicks, then has the
@@ -30,6 +35,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "carbon_hi.h"
 #include "machine.h"
 #include "qd_internal.h"
 #include "tb_internal.h"
@@ -66,6 +72,10 @@ enum { NCHOSEN = 1024 };
 static uint32_t chosen_items[NCHOSEN];
 static int nchosen_items;
 static int waits;           /* steps with every item left disabled */
+static gaddr put_away_front; /* the window in front at the last of them */
+static int put_away_anew;    /* times another came in front (see nudge) */
+static gaddr front_at_choice; /* the window in front as the last item was chosen */
+static bool chose_about;      /* and that item was an About */
 static uint32_t left_open;  /* one that stayed (its signature): a modeless window, walked past */
 
 /* The dialogs being dismissed and how far each has got, told apart by
@@ -146,7 +156,9 @@ void machine_set_menu_walk(bool on)
     menu_i = 0;
     item_n = 1;
     nchosen_items = 0;
-    waits = nopen = window_typed = 0;
+    waits = nopen = window_typed = put_away_anew = 0;
+    put_away_front = front_at_choice = 0;
+    chose_about = false;
     steps = field_dialogs = dialogs_shown = 0;
     field_window = 0;
     return_next = false;
@@ -1248,6 +1260,173 @@ static bool screen_walk_over(void)
     return true;
 }
 
+/* A button that puts away what a window says: an About box's OK, a
+ * nag's Not Yet. */
+static bool acknowledges(const char *text)
+{
+    return HAS_WORD(text, "ok", "okay", "done", "close", "continue", "dismiss", "thanks", "thank you", "not yet",
+                    "later", "not now", "remind*", "no thanks");
+}
+
+/* The button of window w (a dialog with dialog) a person would click to
+ * put it away, shown and enabled and not among clicked (by item): one
+ * that acknowledges (OK, Done, Close, Continue), else its only button
+ * unless that one goes off to a form or a page of its own (Register,
+ * More Info).  None (0) in one with a Cancel, whose Escape is the way
+ * out, as a person would press it. */
+static int put_away_button(gaddr w, bool dialog, uint64_t clicked, char *text, size_t size, int *x, int *y)
+{
+    int (*button)(gaddr, int, char *, size_t, int *, int *) = dialog ? dialog_button : window_button;
+    char t[64];
+    int b, tx, ty, n = 0, only = 0, ack = 0;
+    for (int i = 1; i <= 64 && (b = button(w, i, t, sizeof t, &tx, &ty)) >= 0; i++) {
+        if (b != 2)
+            continue;
+        if (declines(t))
+            return 0;
+        n++;
+        if (passed_over(t) || (clicked & 1ull << (i - 1)))
+            continue;
+        if (!only && button_rank(t, false) != 2)
+            only = i;
+        if (!ack && acknowledges(t))
+            ack = i;
+    }
+    int i = ack ? ack : n == 1 ? only : 0;
+    return i && button(w, i, text, size, x, y) == 2 ? i : 0;
+}
+
+/* How many push buttons dialog d shows: with to_click, those a click
+ * would press now and the walk would (not a Quit); else any, dimmed too. */
+static int dialog_buttons(gaddr d, bool to_click)
+{
+    char text[64];
+    int b, x, y, n = 0;
+    for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++)
+        n += to_click ? b == 2 && !passed_over(text) : b != 0;
+    return n;
+}
+
+/* Whether window w is a box (an About box, a notice), not a document's
+ * or a game's: its content half the screen or less. */
+static bool a_box(gaddr w)
+{
+    int sw = 0, sh = 0;
+    gaddr c = WindowRecord_contRgn(w);
+    if (!c || !rd32(c))
+        return false;
+    qrect r = qrect_get(rd32(c) + 2);
+    machine_screen_size(&sw, &sh);
+    return area(r) * 2 <= (long)sw * sh;
+}
+
+/* The middle of window w's content, on the screen. */
+static void content_middle(gaddr w, int *x, int *y)
+{
+    gaddr c = WindowRecord_contRgn(w);
+    qrect r = c && rd32(c) ? qrect_get(rd32(c) + 2) : qrect_get(w + GrafPort_portRect_off);
+    if (!(c && rd32(c))) {
+        pixdst px = qd_port_pixels(w);
+        r.left -= px.bounds.left, r.right -= px.bounds.left;
+        r.top -= px.bounds.top, r.bottom -= px.bounds.top;
+    }
+    *x = (r.left + r.right) / 2;
+    *y = (r.top + r.bottom) / 2;
+}
+
+/* The middle of window w's close box on the screen, found along its
+ * title bar by what its definition says is there; false with none. */
+static bool close_box(gaddr w, int *x, int *y)
+{
+    gaddr s = WindowRecord_strucRgn(w), c = WindowRecord_contRgn(w);
+    if (!WindowRecord_goAwayFlag(w) || !s || !rd32(s) || !c || !rd32(c))
+        return false;
+    qrect sr = qrect_get(rd32(s) + 2), cr = qrect_get(rd32(c) + 2);
+    if (cr.top - sr.top < 8 || sr.right - sr.left > 4096)
+        return false; /* no title bar to find it in */
+    int v = (sr.top + cr.top) / 2, first = -1, end = -1;
+    for (int h = sr.left; h < sr.right; h++) {
+        bool in = wm_hit_part(w, (uint32_t)(uint16_t)v << 16 | (uint16_t)h) == 6 /* inGoAway */;
+        if (in && first < 0)
+            first = h;
+        if (!in && first >= 0) {
+            end = h;
+            break;
+        }
+    }
+    if (first < 0)
+        return false;
+    *x = (first + (end < 0 ? first + 1 : end)) / 2;
+    *y = v;
+    return true;
+}
+
+/* A key pressed to put something away, said: the walk's log tells what
+ * each step did. */
+static void press(int ch, int code, unsigned modifiers, const char *name, const char *why)
+{
+    char what[96];
+    snprintf(what, sizeof what, "press %s (%s)", name, why);
+    say(what);
+    key(ch, code, modifiers);
+}
+
+/* With the menus disabled after a choice that brought a box in front
+ * (an About box of the program's own window that keeps them so until it
+ * goes: PowerPlant's, MacApp's, ChessWorks'), that box put away as a
+ * person would: its OK clicked, or with none a click in it (many close at
+ * any click), then Escape, its close box (or with none its bottom right
+ * corner, where an OK goes), Command-period; Return only after those, as
+ * a program's own key handling may do anything with it (ChessWorks' About
+ * disposes of itself at Return and goes on to run what was in it). */
+static void put_away(int step)
+{
+    static const char *const why = "the menus disabled";
+    gaddr w = tb_FrontWindow();
+    bool shown = w && WindowRecord_visible(w);
+    char text[64], what[96];
+    int x = 0, y = 0;
+    switch (step) {
+    case 0:
+        if (shown && put_away_button(w, dialog_in_front() == w, 0, text, sizeof text, &x, &y)) {
+            snprintf(what, sizeof what, "button \"%s\" (%s)", text, why);
+            say(what);
+        } else {
+            if (shown)
+                content_middle(w, &x, &y);
+            else
+                machine_screen_size(&x, &y), x /= 2, y /= 2;
+            snprintf(what, sizeof what, "click in %s (%s)", shown ? "the window" : "the screen", why);
+            say(what);
+        }
+        click(x, y);
+        break;
+    case 1: press(0x1B, 0x35, 0, "Escape", why); break;
+    case 2:
+        /* Its close box, or with none, the corner where a box's OK goes
+         * (Allostris' notices draw theirs there). */
+        if (shown && close_box(w, &x, &y)) {
+            snprintf(what, sizeof what, "click in the close box (%s)", why);
+        } else if (shown && WindowRecord_contRgn(w) && rd32(WindowRecord_contRgn(w))) {
+            qrect r = qrect_get(rd32(WindowRecord_contRgn(w)) + 2);
+            x = r.right - 16 > r.left ? r.right - 16 : r.left;
+            y = r.bottom - 12 > r.top ? r.bottom - 12 : r.top;
+            snprintf(what, sizeof what, "click in the window's corner (%s)", why);
+        } else
+            break;
+        say(what);
+        click(x, y);
+        break;
+    case 3: press('.', 0x2F, 0x0100, "Command-period", why); break;
+    case 4: press(0x0D, 0x24, 0, "Return", why); break;
+    default:
+        /* A program polling Button finds it down. */
+        machine_screen_size(&x, &y);
+        click(x / 2, y / 2);
+        break;
+    }
+}
+
 /* The program nudged on from a screen of its own: Return, a click,
  * Escape, and with no menu bar space, an arrow and a digit between.
  * False when it has been nudged enough. */
@@ -1264,6 +1443,33 @@ static bool nudge(void)
     gaddr d = dialog_in_front();
     if (d && dialog_modal(d) && dialog_fields(d)) {
         waits++;
+        return true;
+    }
+    /* A box come in front since the last choice (a notice, a document's
+     * cover: eFax Microviewer's, whose Return there runs into nothing),
+     * or any window after an About item (Auction Action Tracker's covers
+     * the screen), is put away as a person would; not no window at all
+     * (FileMaker Pro's Recover), nor the window that was there, nor a
+     * game's (Allostris', whose play Return ends and Escape pauses).
+     * Another come in front then (a notice after the About box: Priority
+     * One's, of an extension not installed) is put away from the start,
+     * its OK first, a few times after a choice; so is the window that was
+     * there once it shows a button to put it away with (HexaSuper's
+     * registration after its About, whose Return is Register: its Not
+     * Yet), but not one with none to click (Allostris' nag, drawn in its
+     * game window, whose Not Yet is no button), nudged as before. */
+    gaddr front = tb_FrontWindow();
+    char text[64];
+    int x, y;
+    if (!menuless && begun() && front && WindowRecord_visible(front) && (chose_about || a_box(front)) &&
+        (front != front_at_choice ||
+         (put_away_front && put_away_button(front, dialog_in_front() == front, 0, text, sizeof text, &x, &y)))) {
+        if (front != put_away_front && waits % 6 && put_away_anew < 8) {
+            put_away_anew++;
+            waits -= waits % 6;
+        }
+        put_away_front = front;
+        put_away(waits++ % 6);
         return true;
     }
     switch (waits++ % 6) {
@@ -1808,6 +2014,31 @@ void walker_idle(uint64_t icount)
             return;
         if (!begun() && !open_dialogs[at].tries && nag_answered(d, at))
             return;
+        bool modal = dialog_modal(d), own = !modal && ev_queue_polls() == open_dialogs[at].polls;
+        /* After the walk's first choice, a dialog it opened (an About box)
+         * is put away first as a person would: its OK, Done, Close or
+         * Continue clicked, or with no buttons at all, a click in its
+         * middle; Return may not be what it takes (a dialog with no
+         * default, or one whose program's own filter does something else
+         * with it). */
+        if (begun() && !open_dialogs[at].tries) {
+            char text[64], what[96];
+            int x, y, i = put_away_button(d, true, open_dialogs[at].clicked, text, sizeof text, &x, &y);
+            if (i) {
+                open_dialogs[at].clicked |= 1ull << (i - 1);
+                snprintf(what, sizeof what, "button \"%s\"", text);
+                say(what);
+                click(x, y);
+                return;
+            }
+            if (modal && !open_dialogs[at].poked && !dialog_buttons(d, false) && !has_controls(d)) {
+                open_dialogs[at].poked++;
+                say("click in the dialog");
+                content_middle(d, &x, &y);
+                click(x, y);
+                return;
+            }
+        }
         int *tries = &open_dialogs[at].tries;
         /* Before the walk's first choice, a dialog is the program's own
          * start (a splash, a registration notice, Bolo's game setup), whose
@@ -1819,12 +2050,16 @@ void walker_idle(uint64_t icount)
             ++*tries;
         if ((step == 0 || step == 1) && !begun() && licence(d))
             return;
+        /* Return and Enter after the first choice only in a dialog with
+         * nothing to click: one with buttons has them clicked next. */
+        if ((step == 2 || step == 3) && begun() && (modal || own) && dialog_buttons(d, true))
+            step = *tries = 5;
         switch (step) {
-        case 0: key(0x1B, 0x35, 0); return;             /* Escape */
-        case 1: key('.', 0x2F, 0x0100); return;         /* Command-period */
-        case 2: key(0x0D, 0x24, 0); return;             /* Return */
-        case 3: key(0x03, 0x4C, 0); return;             /* Enter */
-        case 4: key('w', 0x0D, 0x0100); return;         /* Command-W, for a modeless one */
+        case 0: press(0x1B, 0x35, 0, "Escape", "a dialog"); return;
+        case 1: press('.', 0x2F, 0x0100, "Command-period", "a dialog"); return;
+        case 2: press(0x0D, 0x24, 0, "Return", "a dialog"); return;
+        case 3: press(0x03, 0x4C, 0, "Enter", "a dialog"); return;
+        case 4: press('w', 0x0D, 0x0100, "Command-W", "a modeless dialog"); return;
         default: {
             /* Keys did nothing for a modal dialog: its buttons, a click on
              * each in turn ("Not Yet" with no Cancel item, a nag's "Demo"
@@ -1839,8 +2074,7 @@ void walker_idle(uint64_t icount)
              * Keys): its buttons too, but not a Stop or Cancel. */
             char text[64], what[96];
             int x, y, b;
-            bool modal = dialog_modal(d), dimmed = false, starting = !begun() && !has_quit(d, true);
-            bool own = !modal && ev_queue_polls() == open_dialogs[at].polls;
+            bool dimmed = false, starting = !begun() && !has_quit(d, true);
             /* At the start, the button that best goes on with the program
              * first (button_rank: "Not Yet" before "Register"); after, in
              * turn.  A dialog asking for a disk or a file goes on at its
@@ -1868,7 +2102,7 @@ void walker_idle(uint64_t icount)
                     dimmed = true;
                     continue;
                 }
-                int rank = starting ? button_rank(text, prompt) : 0;
+                int rank = starting ? button_rank(text, prompt) : !acknowledges(text);
                 if (starting && prompt && destroys(said) && HAS_WORD(text, "yes", "ok", "delete*", "remove*", "erase*",
                                                                          "trash*", "replace*", "overwrite*", "discard*"))
                     rank = 3; /* only when nothing else goes on */
@@ -1957,6 +2191,16 @@ void walker_idle(uint64_t icount)
          * its own that waits for a key or a click (Diamonds). */
         if (now - started_at < WARM_UP)
             return;
+        /* One whose SIZE says it runs only in the background (Syslogd,
+         * Web Sharing Extension) is given no keys or clicks, as a Mac
+         * gives it none (Web Sharing Extension's debug check of a key
+         * converts the same string again and again until it overwrites
+         * its own jump table): it runs on, and that is its walk. */
+        if (g_app_size_flags & 0x0400) {
+            if (now - started_at >= PATIENCE)
+                no_menu_bar("the program is background-only, it ran on");
+            return;
+        }
         if (screening) {
             if (!screen_step(now) && !screen_walk_over())
                 no_menu_bar_found();
@@ -2040,13 +2284,6 @@ void walker_idle(uint64_t icount)
         /* Nothing on the screen of its own: a background program (a
          * server, a helper waiting for Apple events), or one that never got
          * as far as its first window. */
-        bool windowless = !tb_FrontWindow() && !game;
-        /* One whose SIZE says it runs only in the background (Syslogd)
-         * has nothing to show: it ran on, and that was its walk. */
-        if (windowless && (g_app_size_flags & 0x0400)) {
-            no_menu_bar("the program is background-only, it ran on");
-            return;
-        }
         /* Else its screen is walked, by what it tests the mouse against
          * and draws. */
         if (!screen_step(now) && !screen_walk_over())
@@ -2099,7 +2336,10 @@ void walker_idle(uint64_t icount)
             nopen = 0;
             menu_i = mi;
             item_n = n + 1;
-            waits = 0;
+            waits = put_away_anew = 0;
+            put_away_front = 0;
+            front_at_choice = tb_FrontWindow();
+            chose_about = (mi == 0 && n == 1) || HAS_WORD(text, "about");
             machine_choose_menu(id, (int16_t)n);
             return;
         }
