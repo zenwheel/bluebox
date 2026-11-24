@@ -521,6 +521,7 @@ void cfm_install_68k_trap(void); /* _CodeFragmentDispatch there, as on a Power M
 int mac_char_key(uint8_t c, bool case_sens, bool ignore_marks);
 void intl_convert_text(gaddr text, int32_t len, bool upper, bool strip);
 uint8_t *intl_itl2(uint32_t *lenp);
+int16_t intl_weak_order(gaddr a, int16_t la, gaddr b, int16_t lb);
 /* Default US 'itl0' and 'itl1' resources. */
 
 /* ---- Notification Manager ---- */

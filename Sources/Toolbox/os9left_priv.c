@@ -15,8 +15,12 @@
  * EndDrawingOffscreen(window) copies it to the window, DetachOffscreenBuffer
  * (window, *buffer) takes it back.
  *
- * Left out (see the report): the Code Fragment Manager's internals (the Frag*
- * and CFL* calls), the 68k emulator's (Emulated68KContext, EmulatorReturn),
+ * IUMagWString, the international utilities' weak ordering.  The Code
+ * Fragment Manager's FragAddNotifyProc, FragGetClosureInfo and the like
+ * are cfm.c's.
+ *
+ * Left out (see the report): the Code Fragment Manager's other internals
+ * (the CFL* calls), the 68k emulator's (Emulated68KContext, EmulatorReturn),
  * the virtual memory manager's (VM_*), the Window Manager's layers and
  * window state, the Process Manager's debugger interface, the Palette
  * Manager's and the Script Manager's private helpers: they act on ROM
@@ -318,6 +322,14 @@ static void pv_RealScript(ppc_cpu *c)
     RETURN(s);
 }
 
+/* IUMagWString(aPtr, bPtr, aLen, bLen): the two texts ordered weakly,
+ * case and diacritical marks ignored (-1, 0, 1); the international
+ * utilities' private relative of IUMagString. */
+static void pv_IUMagWString(ppc_cpu *c)
+{
+    RETURN((int32_t)intl_weak_order(R(0), (int16_t)R(2), R(1), (int16_t)R(3)));
+}
+
 /* CheckWindow(window): is it a window of the window list? */
 static void pv_CheckWindow(ppc_cpu *c)
 {
@@ -366,6 +378,7 @@ const ppc_export os9left_priv_exports[] = {
     { "GetSystemClientProcess", pv_GetSystemClientProcess },
     { "GetSystemHiFreeBytes", pv_GetSystemHiFreeBytes },
     { "GetZoneCompatibilityFlags", pv_GetZoneCompatibilityFlags },
+    { "IUMagWString", pv_IUMagWString },
     { "NewOffscreenBuffer", pv_NewOffscreenBuffer },
     { "PostFakeKeyDown", pv_PostFakeKeyDown },
     { "ProcessMgrMaxBlock", pv_ProcessMgrMaxBlock },

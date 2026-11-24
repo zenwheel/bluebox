@@ -744,6 +744,17 @@ static char app_dir[1024], app_file[1024];
 /* Init routines still to run at launch, in order (fragment indices). */
 static int init_queue[MAX_FRAGMENTS];
 static int ninit, init_next;
+/* Each fragment's instantiated sections (FragGetSectionInfo), and the
+ * fragments it imports from, a bit each (its closure: FragGetClosureInfo). */
+#define MAX_FRAG_SECTIONS 8
+static struct {
+    gaddr addr;
+    uint32_t size;
+} frag_sections[MAX_FRAGMENTS][MAX_FRAG_SECTIONS];
+static uint64_t frag_uses[MAX_FRAGMENTS];
+/* The routines FragAddNotifyProc installed. */
+#define MAX_FRAG_NOTIFY 16
+static gaddr frag_notify[MAX_FRAG_NOTIFY];
 
 /* Libraries whose exports are ours. */
 static const char *const native_libraries[] = {
@@ -1072,6 +1083,8 @@ static bool xcoff_load(const uint8_t *x, size_t len, fragment *f, char *err, siz
                 libfrag[ifile] = library_named(lname, lerr, sizeof lerr);
                 if (libfrag[ifile] < 0)
                     LOGF(LOG_UNIMPL, "cfm: library %s: %s\n", lname, lerr);
+                else
+                    frag_uses[f - frags] |= 1ull << libfrag[ifile];
             }
             sym[i] = bind_import(lname, ifile < 64 ? libfrag[ifile] : -1, names[i], cls, false, false);
         } else if (scn >= 1 && scn <= nscns && base[scn]) {
@@ -1143,6 +1156,8 @@ static bool xcoff_load(const uint8_t *x, size_t len, fragment *f, char *err, siz
  * data sections and reaches them from both. */
 static bool pef_load(const uint8_t *pef, size_t len, gaddr at, fragment *f, char *err, size_t errlen)
 {
+    frag_uses[f - frags] = 0;
+    memset(frag_sections[f - frags], 0, sizeof frag_sections[0]);
     if (len >= 20 && be16(pef) == kXCOFFMagic)
         return xcoff_load(pef, len, f, err, errlen);
     if (len < 40 || memcmp(pef, "Joy!peff", 8)) {
@@ -1259,6 +1274,8 @@ static bool pef_load(const uint8_t *pef, size_t len, gaddr at, fragment *f, char
         int li = library_named(lname, lerr, sizeof lerr);
         if (li < 0)
             LOGF(weak_lib ? LOG_SEG : LOG_UNIMPL, "cfm: library %s: %s\n", lname, lerr);
+        else
+            frag_uses[f - frags] |= 1ull << li;
         for (uint32_t k = first; k < first + count && k < nsyms; k++) {
             uint32_t w = be32(syms + k * 4);
             const char *sname = (const char *)loader + strings + (w & 0xFFFFFF);
@@ -1314,6 +1331,8 @@ static bool pef_load(const uint8_t *pef, size_t len, gaddr at, fragment *f, char
         else if (sections[i].base && sections[i].kind != kConstant)
             f->data = sections[i].base, f->data_size = sections[i].size;
     }
+    for (int i = 0; i < ninst && i < MAX_FRAG_SECTIONS; i++)
+        frag_sections[f - frags][i].addr = sections[i].base, frag_sections[f - frags][i].size = sections[i].size;
     for (int i = 0; i < ninst; i++)
         if (sections[i].kind == kCode && sections[i].base)
             code_check_add(sections[i].base, sections[i].size, f->name[0] ? f->name : "the application's code");
@@ -1834,8 +1853,14 @@ bool cfm_has_ppc(void)
     return false;
 }
 
-/* The CFragInitBlock for a fragment: its locator (an FSSpec of its file)
- * and name. */
+/* The one context: the application's (a CFragContextID). */
+#define CFM_CONTEXT 1
+
+/* The CFragInitBlock for a fragment: the context, its closure and
+ * connection (a fragment's closure is known by its connection), its
+ * locator (an FSSpec of its file) and name.  M's and Quicken 2000's
+ * libraries ask the Code Fragment Manager about their own connection
+ * (FragGetSectionInfo) by these. */
 static gaddr init_block(const fragment *f)
 {
     gaddr b = tb_NewPtr(64, false, true);
@@ -1846,6 +1871,10 @@ static gaddr init_block(const fragment *f)
     if (f->path[0])
         fm_spec_for_path(f->path, spec);
     size_t n = strlen(f->name);
+    uint32_t conn = (uint32_t)(f - frags) + 1;
+    wr32(b, CFM_CONTEXT);
+    wr32(b + 4, conn);
+    wr32(b + 8, conn);
     wr8(name, (uint8_t)n);
     gput(name + 1, f->name, (uint32_t)n);
     wr32(b + 12, kDataForkCFragLocator);
@@ -1919,6 +1948,9 @@ void cfm_reset(void)
     glue_area = 0;
     missing_len = missing_count = 0;
     nfrags = ninit = init_next = ndata_blocks = 0;
+    memset(frag_sections, 0, sizeof frag_sections);
+    memset(frag_uses, 0, sizeof frag_uses);
+    memset(frag_notify, 0, sizeof frag_notify);
     for (size_t i = 0; i < absent_count; i++)
         bb_free(absent_slots[i].name);
     absent_count = 0;
@@ -2018,15 +2050,21 @@ bool cfm_launch(const char *app_path, char *err, size_t errlen)
 
 static fragment *connection(uint32_t id) { return id >= 1 && id <= (uint32_t)nfrags ? &frags[id - 1] : NULL; }
 
-/* Run the init routines of fragments loaded since `from` (now, nested). */
+/* Run the init routines of fragments loaded since `from` (now, nested),
+ * and take them off the queue.  Those queued before stay to be run: a
+ * library that loads another as its init routine runs (Macintosh Common
+ * Lisp's kernel loads DriverServicesLib) is run before the application,
+ * whose own init routine is still to come (Igor Engraver's). */
 static void run_new_inits(int from)
 {
-    for (int q = from; q < ninit; q++) {
+    int end = ninit;
+    for (int q = from; q < end; q++) {
         const fragment *f = &frags[init_queue[q]];
         uint32_t block = init_block(f);
         ppc_call(f->init_tv, &block, 1);
     }
-    init_next = ninit;
+    /* Ones loaded by those init routines ran in their own calls here. */
+    ninit = from;
 }
 
 static void connect_result(ppc_cpu *c, int i, gaddr conn_p, gaddr main_p, gaddr err_p, const char *err)
@@ -2320,6 +2358,181 @@ static void ppc_FragFindOwnerOfPC(ppc_cpu *c)
     c->gpr[3] = (uint32_t)(int32_t)paramErr;
 }
 
+/* ---- The Code Fragment Manager's private calls (PrivateInterfaceLib,
+ * undocumented).  Their arguments are as the programs that call them pass
+ * them: the SOMobjects runtime that CMTools links in (its notify routine
+ * and the search for the fragment holding a class's data), and the
+ * libraries M and Quicken 2000 share, which ask about their own data
+ * section as they start.  What the records hold beyond what those read is
+ * left zero.  Fragments are never unloaded here, so the notify routines
+ * (told of closures being unloaded) are kept and never called. ---- */
+
+enum { cfragNoSectionErr = -2803, cfragClosureIDErr = -2829 };
+
+/* FragAddNotifyProc(proc), FragRemoveNotifyProc(proc) */
+static void ppc_FragAddNotifyProc(ppc_cpu *c)
+{
+    gaddr proc = c->gpr[3];
+    int32_t err = proc ? -108 /* memFullErr: the table is full */ : paramErr;
+    for (int i = 0; proc && i < MAX_FRAG_NOTIFY; i++)
+        if (frag_notify[i] == proc || !frag_notify[i]) {
+            frag_notify[i] = proc;
+            err = 0;
+            break;
+        }
+    c->gpr[3] = (uint32_t)err;
+    c->pc = c->lr;
+}
+
+static void ppc_FragRemoveNotifyProc(ppc_cpu *c)
+{
+    int32_t err = paramErr;
+    for (int i = 0; c->gpr[3] && i < MAX_FRAG_NOTIFY; i++)
+        if (frag_notify[i] == c->gpr[3]) {
+            frag_notify[i] = 0;
+            err = 0;
+        }
+    c->gpr[3] = (uint32_t)err;
+    c->pc = c->lr;
+}
+
+/* The connections of a closure (known by its root's connection): the root
+ * and the fragments it imports from, and theirs, as a bit each. */
+static uint64_t closure_members(int root)
+{
+    uint64_t in = 1ull << root, grown;
+    do {
+        grown = in;
+        for (int i = 0; i < nfrags; i++)
+            if (in >> i & 1)
+                in |= frag_uses[i];
+    } while (in != grown);
+    return in;
+}
+
+/* FragGetClosureInfo(context, closureID, options, *info, startIndex,
+ * requestCount, *connectionIDs): the record (16 bytes) holds the closure
+ * at 0, its root connection at 4 and how many connections it has at 8;
+ * the connections from startIndex on are listed, up to requestCount. */
+static void ppc_FragGetClosureInfo(ppc_cpu *c)
+{
+    fragment *root = connection(c->gpr[4]);
+    gaddr info = c->gpr[6], ids = c->gpr[9];
+    uint32_t start = c->gpr[7], want = c->gpr[8];
+    c->pc = c->lr;
+    if (!root) {
+        c->gpr[3] = (uint32_t)(int32_t)cfragClosureIDErr;
+        return;
+    }
+    uint64_t in = closure_members((int)(root - frags));
+    uint32_t count = 0;
+    for (int i = 0; i < nfrags; i++)
+        if (in >> i & 1) {
+            if (ids && count >= start && count - start < want)
+                wr32(ids + 4 * (count - start), (uint32_t)i + 1);
+            count++;
+        }
+    if (info) {
+        gmemset(info, 0, 16);
+        wr32(info, c->gpr[4]);
+        wr32(info + 4, c->gpr[4]);
+        wr32(info + 8, count);
+    }
+    c->gpr[3] = 0;
+}
+
+/* FragGetConnectionInfo(context, connectionID, options, *info): with
+ * options 1, the connection after connectionID instead (the first after
+ * 0), cfragConnectionIDErr past the last.  The record: the connection at
+ * 0, the context at 4, the fragment's locator at 20 (its kind, then for a
+ * file the FSSpec filled in where 24 points, its offset and length; for
+ * memory its address and length), its data section and size at 36 and
+ * 40 (SOMobjects and Open Transport take them), how many sections it has
+ * at 52 (InputSprocket walks them), its name (a Str63) at 76. */
+static void ppc_FragGetConnectionInfo(ppc_cpu *c)
+{
+    uint32_t id = c->gpr[4];
+    gaddr info = c->gpr[6];
+    c->pc = c->lr;
+    if (c->gpr[5] & 1)
+        id++;
+    fragment *f = connection(id);
+    if (!f) {
+        c->gpr[3] = (uint32_t)(int32_t)cfragConnectionIDErr;
+        return;
+    }
+    if (info) {
+        gaddr spec = rd32(info + 24);
+        gmemset(info, 0, 24);
+        gmemset(info + 28, 0, 76 + 64 - 28);
+        wr32(info, id);
+        wr32(info + 4, CFM_CONTEXT);
+        if (f->path[0] && !f->memory) {
+            wr32(info + 20, kDataForkCFragLocator);
+            if (spec)
+                fm_spec_for_path(f->path, spec);
+            wr32(info + 28, f->offset);
+            wr32(info + 32, f->length);
+        } else {
+            wr32(info + 20, kMemoryCFragLocator);
+            wr32(info + 24, f->memory);
+            wr32(info + 28, f->memory ? f->length : 0);
+        }
+        wr32(info + 36, f->data);
+        wr32(info + 40, f->data_size);
+        uint32_t nsect = 0;
+        for (uint32_t i = 0; i < MAX_FRAG_SECTIONS; i++)
+            if (frag_sections[f - frags][i].addr)
+                nsect = i + 1;
+        if (!nsect)
+            nsect = f->data ? 2 : f->code ? 1 : 0; /* XCOFF's */
+        wr32(info + 52, nsect);
+        size_t n = strlen(f->name) > 63 ? 63 : strlen(f->name);
+        wr8(info + 76, (uint8_t)n);
+        gput(info + 77, f->name, (uint32_t)n);
+    }
+    c->gpr[3] = 0;
+}
+
+/* FragGetSectionInfo(context, connectionID, sectionIndex, 1, *info): the
+ * instantiated section's address at 0 and size at 4, and at 8 a flag M's
+ * and Quicken 2000's start-up waits to see set (it is, the sections being
+ * there); cfragNoSectionErr past the last, which ends Open Transport's and
+ * InputSprocket's walks over a fragment's sections (holding them in memory,
+ * making the code executable). */
+static void ppc_FragGetSectionInfo(ppc_cpu *c)
+{
+    fragment *f = connection(c->gpr[4]);
+    uint32_t index = c->gpr[5];
+    gaddr info = c->gpr[7];
+    c->pc = c->lr;
+    if (!f) {
+        c->gpr[3] = (uint32_t)(int32_t)cfragConnectionIDErr;
+        return;
+    }
+    int k = (int)(f - frags);
+    gaddr addr = 0;
+    uint32_t size = 0;
+    if (index < MAX_FRAG_SECTIONS && frag_sections[k][index].addr) {
+        addr = frag_sections[k][index].addr;
+        size = frag_sections[k][index].size;
+    } else if (!frag_sections[k][0].addr && index <= 1 && (index ? f->data : f->code)) {
+        /* An XCOFF fragment: its code and data. */
+        addr = index ? f->data : f->code;
+        size = index ? f->data_size : f->code_size;
+    } else {
+        c->gpr[3] = (uint32_t)(int32_t)cfragNoSectionErr;
+        return;
+    }
+    if (info) {
+        gmemset(info, 0, 12);
+        wr32(info, addr);
+        wr32(info + 4, size);
+        wr8(info + 8, 1);
+    }
+    c->gpr[3] = 0;
+}
+
 /* CloseConnection(*connID): the fragment stays. */
 static void ppc_CloseConnection(ppc_cpu *c)
 {
@@ -2342,6 +2555,14 @@ void raw_CodeFragmentDispatch(cpu68k *c, uint16_t tw)
     uint16_t sel = cpu_pop16(c);
     if (sel < 1 || sel > 7) {
         cpu_halt(c, "CodeFragmentDispatch: selector %u", sel);
+        return;
+    }
+    /* A fragment loaded here may have an init routine to run: the
+     * PowerPC processor set up first, as for a routine descriptor (the
+     * StuffIt InstallerMaker installers' PowerPC code ran its init on a
+     * processor with no stack and no natives). */
+    if (!cfm_ppc_cpu()) {
+        cpu_halt(c, "CodeFragmentDispatch: no memory for the PowerPC stack");
         return;
     }
     static ppc_cpu regs; /* the arguments, as a PowerPC caller passes them */
@@ -2367,7 +2588,12 @@ const ppc_export cfm_exports[] = {
     { "CloseConnection", ppc_CloseConnection },
     { "CountSymbols", ppc_CountSymbols },
     { "FindSymbol", ppc_FindSymbol },
+    { "FragAddNotifyProc", ppc_FragAddNotifyProc },
     { "FragFindOwnerOfPC", ppc_FragFindOwnerOfPC },
+    { "FragGetClosureInfo", ppc_FragGetClosureInfo },
+    { "FragGetConnectionInfo", ppc_FragGetConnectionInfo },
+    { "FragGetSectionInfo", ppc_FragGetSectionInfo },
+    { "FragRemoveNotifyProc", ppc_FragRemoveNotifyProc },
     { "GetDiskFragment", ppc_GetDiskFragment },
     { "GetIndSymbol", ppc_GetIndSymbol },
     { "GetMemFragment", ppc_GetMemFragment },

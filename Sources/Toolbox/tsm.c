@@ -26,6 +26,9 @@ enum { MAX_DOCS = 32, MAX_SERVICE_WINDOWS = 16, MAX_SERVICES = 16 };
 /* A document: a small block of ours ('tdoc', its refcon) whose address is
  * the TSMDocumentID. */
 static gaddr docs[MAX_DOCS];
+/* A TSMTE document's TSMTERec handle (TSMTE, built into the Text Services
+ * Manager since System 8.2, makes one; the document's slot). */
+static gaddr doc_tsmte[MAX_DOCS];
 static gaddr active_doc;
 static struct {
     gaddr doc;
@@ -46,21 +49,45 @@ static bool doc_valid(gaddr d)
     return false;
 }
 
+/* TSMTE's interface type: its documents' refcon is the address of a
+ * TSMTERecHandle, which it fills with a new TSMTERec (the TEHandle, the
+ * pre- and post-update routines, their flags and a refcon: 20 bytes) for
+ * the program to fill in.  POPThing and AhmpCaster set the record's TEHandle
+ * through it at once. */
+#define kTSMTEInterfaceType 0x746D5445u /* 'tmTE' */
+enum { TSMTERec_SIZE = 20 };
+
 int16_t tb_NewTSMDocument(int16_t numOfInterface, gaddr supportedInterfaceTypes, gaddr idocID, int32_t refcon)
 {
     if (idocID)
         wr32(idocID, 0);
     if (!idocID)
         return paramErr;
+    bool tsmte = false;
+    for (int16_t k = 0; k < numOfInterface && supportedInterfaceTypes; k++)
+        if (rd32(supportedInterfaceTypes + 4 * (uint32_t)k) == kTSMTEInterfaceType)
+            tsmte = true;
     for (int i = 0; i < MAX_DOCS; i++) {
         if (docs[i])
             continue;
+        gaddr rec = 0;
+        if (tsmte && refcon) {
+            rec = tb_NewHandle(TSMTERec_SIZE, false, true);
+            if (!rec)
+                return memFullErr;
+        }
         gaddr d = tb_NewPtr(8, true, true);
-        if (!d)
+        if (!d) {
+            if (rec)
+                tb_DisposeHandle(rec);
             return memFullErr;
+        }
         wr32(d, TSM_DOC_SIGNATURE);
         wr32(d + 4, (uint32_t)refcon);
         docs[i] = d;
+        doc_tsmte[i] = rec;
+        if (rec)
+            wr32((gaddr)refcon, rec);
         wr32(idocID, d);
         return noErr;
     }
@@ -77,8 +104,12 @@ int16_t tb_DeleteTSMDocument(gaddr idocID)
             services[i].doc = 0;
         }
     for (int i = 0; i < MAX_DOCS; i++)
-        if (docs[i] == idocID)
+        if (docs[i] == idocID) {
             docs[i] = 0;
+            if (doc_tsmte[i]) /* TSMTE's record goes with its document */
+                tb_DisposeHandle(doc_tsmte[i]);
+            doc_tsmte[i] = 0;
+        }
     if (active_doc == idocID)
         active_doc = 0;
     wr32(idocID, 0);
@@ -345,6 +376,7 @@ int16_t tb_TSMSetInlineInputRegion(gaddr doc, gaddr window, gaddr region)
 void tsm_reset(void)
 {
     memset(docs, 0, sizeof docs);
+    memset(doc_tsmte, 0, sizeof doc_tsmte);
     memset(inline_regions, 0, sizeof inline_regions);
     memset(services, 0, sizeof services);
     memset(service_windows, 0, sizeof service_windows);

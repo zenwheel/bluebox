@@ -718,6 +718,22 @@ static int order(gaddr a, int la, gaddr b, int lb)
 }
 
 int16_t tb_IUMagString(gaddr a, gaddr b, int16_t la, int16_t lb) { return (int16_t)order(a, la, b, lb); }
+
+/* IUMagWString (PrivateInterfaceLib): the weak ordering, by the letters
+ * alone, case and diacritical marks ignored: -1, 0 or 1.  Microsoft's
+ * Windows library for the Mac (Office 98's lstrcmpi) compares by it. */
+int16_t intl_weak_order(gaddr a, int16_t la, gaddr b, int16_t lb)
+{
+    uint8_t plain[256];
+    char_map(itl2UpperStrip, plain);
+    int n = la < lb ? la : lb;
+    for (int i = 0; i < n; i++) {
+        int d = plain[rd8(a + (uint32_t)i)] - plain[rd8(b + (uint32_t)i)];
+        if (d)
+            return d < 0 ? -1 : 1;
+    }
+    return la == lb ? 0 : la < lb ? -1 : 1;
+}
 int16_t tb_IUMagPString(gaddr a, gaddr b, int16_t la, int16_t lb, gaddr h) { return (int16_t)order(a, la, b, lb); }
 
 /* Equality, ignoring case but not diacritical marks: 0 equal, 1 not. */

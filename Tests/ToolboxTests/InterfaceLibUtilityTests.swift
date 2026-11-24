@@ -587,10 +587,30 @@ extension BlueBox {
     @Suite struct TextServices {
         init() { bootMachine() }
 
+        /// A TSMTE document (interface 'tmTE') gets a TSMTERec, its handle
+        /// put where the refcon points, for the program to fill in (POPThing
+        /// and AhmpCaster set its TEHandle at once); it goes with the
+        /// document.
+        @Test func tsmteDocumentGetsItsRecord() {
+            guestStack()
+            let types = tb_NewPtr(8, false, true), docVar = tb_NewPtr(4, false, true), recVar = tb_NewPtr(4, false, true)
+            wr32(types, fourCC("text"))
+            wr32(types + 4, fourCC("tmTE"))
+            #expect(ilCall16("NewTSMDocument", [2, types, docVar, recVar]) == 0)
+            let rec = rd32(recVar)
+            #expect(rec != 0 && rd32(rec) != 0 && tb_GetHandleSize(rec) == 20)
+            #expect(rd32(rd32(rec)) == 0) // no TEHandle yet
+            #expect(ilCall16("DeleteTSMDocument", [rd32(docVar)]) == 0)
+            // Without TSMTE's interface, nothing is put through the refcon.
+            wr32(recVar, 0x1234_5678)
+            #expect(ilCall16("NewTSMDocument", [1, types, docVar, recVar]) == 0)
+            #expect(rd32(recVar) == 0x1234_5678)
+        }
+
         @Test func documentsAndServices() {
             guestStack()
             let types = tb_NewPtr(4, false, true), docVar = tb_NewPtr(4, false, true)
-            wr32(types, fourCC("tmTE"))
+            wr32(types, fourCC("text"))
             #expect(ilCall16("NewTSMDocument", [1, types, docVar, 42]) == 0)
             let doc = rd32(docVar)
             #expect(doc != 0 && rd32(doc + 4) == 42)
@@ -601,6 +621,7 @@ extension BlueBox {
             #expect(ilCall("TSMEvent", [tb_NewPtr(16, false, true)]) == 0)
             #expect(ilCall("TSMMenuSelect", [0x0080_0001]) == 0)
             #expect(ilCall16("UseInputWindow", [doc, 1]) == 0)
+            wr32(types, fourCC("tmTE"))
 
             // No services offered, no default input method.
             let list = tb_NewPtr(4, false, true), seed = tb_NewPtr(4, false, true)
