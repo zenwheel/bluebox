@@ -31,6 +31,11 @@ extern const ppc_export lib_exports[];
 extern const unsigned lib_export_count;
 /* The function that implements an export, or NULL. */
 void (*cfm_export_fn(const char *name))(ppc_cpu *);
+/* The same as library lib exports it (Conix's AGL calls from aglShdLib),
+ * and whether a library of ours answers an import of lib linked against
+ * versions old_imp to cur. */
+void (*cfm_library_export_fn(const char *lib, const char *name))(ppc_cpu *);
+bool cfm_answers_library(const char *lib, uint32_t old_imp, uint32_t cur);
 /* The address of an exported data symbol (allocated on first use), or 0. */
 gaddr ppc_data_export(const char *name);
 bool ppc_data_export_known(const char *name);

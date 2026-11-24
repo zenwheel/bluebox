@@ -270,15 +270,20 @@ void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr
     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
     glPixelStorei(GL_PACK_SKIP_ROWS, 0);
     glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-    glPixelStorei(GL_PACK_SWAP_BYTES, GL_TRUE);
+    glPixelStorei(GL_PACK_SWAP_BYTES, GL_FALSE);
     glPixelStorei(GL_PACK_LSB_FIRST, GL_FALSE);
-    /* A, R, G, B in memory: the guest's 32-bit xRGB. */
-    glReadPixels(x, y, width, height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, frame);
+    /* R, G, B, A bytes, the framebuffer's own order (no conversion by the
+     * driver), each pixel turned to the guest's A, R, G, B here. */
+    glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, frame);
     glPopClientAttrib();
     unuse();
     for (int r = 0; r < height; r++) {
-        memcpy(gptr(dst + (uint32_t)r * row_bytes), frame + (size_t)(height - 1 - r) * (size_t)width * 4,
-               (size_t)width * 4);
+        const uint32_t *from = (const uint32_t *)(frame + (size_t)(height - 1 - r) * (size_t)width * 4);
+        uint8_t *to = gptr(dst + (uint32_t)r * row_bytes);
+        for (int k = 0; k < width; k++) {
+            uint32_t v = from[k] << 8 | from[k] >> 24; /* host order: A to the first byte */
+            memcpy(to + 4 * k, &v, 4);
+        }
         mem_wrote(dst + (uint32_t)r * row_bytes, (uint32_t)width * 4); /* the screen's rows, often */
     }
 }

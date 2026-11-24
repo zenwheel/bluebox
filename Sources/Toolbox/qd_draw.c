@@ -1359,7 +1359,62 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
             }
         }
     }
-    for (int i = 0; !run && i < clip.nbands; i++) {
+    /* Direct pixels to direct pixels (16 or 32 bits), srcCopy, unscaled,
+     * the source inside its bitmap and apart from the destination, no
+     * matching: a run of a row at a time, each pixel as transfer gives it
+     * (an OpenGL frame shown in a 16-bit window, a frame a swap). */
+    bool rows_direct = !run && !lut_conv && !arith_mode && m == 0 && !snap && !matched &&
+                       (s.depth == 16 || s.depth == 32) && (d.depth == 16 || d.depth == 32) && sw == dw && sh == dh &&
+                       sr.left >= s.bounds.left && sr.top >= s.bounds.top && sr.right <= s.bounds.right &&
+                       sr.bottom <= s.bounds.bottom;
+    uint8_t *drun = rows_direct ? bb_malloc((size_t)sw * 8, BB_BYTES) : NULL;
+    bool same_px = s.depth == d.depth && s.ctab == d.ctab;
+    uint32_t sbytes = (uint32_t)s.depth / 8, dbytes = (uint32_t)d.depth / 8;
+    for (int i = 0; drun && i < clip.nbands; i++) {
+        const rband *b = &clip.bands[i];
+        uint8_t *out = drun + (size_t)sw * 4;
+        for (int y = b->top; y < b->bottom; y++) {
+            gaddr srow = s.base + (uint32_t)(sr.top + (y - dr.top) - s.bounds.top) * s.row_bytes;
+            gaddr drow = d.base + (uint32_t)(y - d.bounds.top) * d.row_bytes;
+            for (int k = 0; k < b->n; k += 2) {
+                int x0 = b->x[k], n = b->x[k + 1] - x0;
+                gaddr from = srow + (uint32_t)(sr.left + (x0 - dr.left) - s.bounds.left) * sbytes;
+                if (same_px) {
+                    gget(drun, from, (uint32_t)n * sbytes);
+                    gput(drow + (uint32_t)(x0 - d.bounds.left) * dbytes, drun, (uint32_t)n * dbytes);
+                    continue;
+                }
+                gget(drun, from, (uint32_t)n * sbytes);
+                for (int x = 0; x < n; x++) {
+                    const uint8_t *q = drun + (size_t)x * sbytes;
+                    uint32_t sv = sbytes == 4 ? (uint32_t)q[0] << 24 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 8 | q[3]
+                                              : (uint32_t)q[0] << 8 | q[1];
+                    uint32_t v;
+                    if (sbytes == 4 && dbytes == 2) /* qd_rgb_px(16) of qd_px_rgb(32): the top 5 bits */
+                        v = (sv >> 9 & 0x7C00) | (sv >> 6 & 0x3E0) | (sv >> 3 & 0x1F);
+                    else if (sbytes == dbytes) /* the colour alone */
+                        v = sv & (sbytes == 4 ? 0xFFFFFFu : 0x7FFFu);
+                    else {
+                        uint16_t rgb[3];
+                        qd_px_rgb(s.depth, s.ctab, sv, rgb);
+                        v = qd_rgb_px(d.depth, d.ctab, rgb);
+                    }
+                    uint8_t *o = out + (size_t)x * dbytes;
+                    if (dbytes == 4) {
+                        o[0] = (uint8_t)(v >> 24);
+                        o[1] = (uint8_t)(v >> 16);
+                        o[2] = (uint8_t)(v >> 8);
+                        o[3] = (uint8_t)v;
+                    } else {
+                        o[0] = (uint8_t)(v >> 8);
+                        o[1] = (uint8_t)v;
+                    }
+                }
+                gput(drow + (uint32_t)(x0 - d.bounds.left) * dbytes, out, (uint32_t)n * dbytes);
+            }
+        }
+    }
+    for (int i = 0; !run && !drun && i < clip.nbands; i++) {
         const rband *b = &clip.bands[i];
         for (int y = b->top; y < b->bottom; y++) {
             int syo = (int)((int64_t)(y - dr.top) * sh / dh);
@@ -1420,6 +1475,7 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
     qd_drawn_resume(watched);
     bb_free(snap);
     bb_free(run);
+    bb_free(drun);
     bb_free(lut_conv);
     bb_free(lut_white);
     bb_free(s_rgb);

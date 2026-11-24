@@ -254,6 +254,120 @@ extension BlueBox {
             gl("aglDestroyContext", [ctx])
         }
 
+        /// Call aglShdLib's export of a name, as Conix's OpenGL had it.
+        @discardableResult
+        func conix(_ name: String, _ args: [UInt32] = []) -> UInt32 {
+            guard let fn = cfm_library_export_fn("aglShdLib", name) else {
+                Issue.record("\(name) is not in aglShdLib")
+                return 0xFFFF_FFFF
+            }
+            let block = tb_NewPtr(4096, false, true), stack = block + 3072
+            withUnsafeMutableBytes(of: &g_ppc.gpr) { $0.storeBytes(of: stack, toByteOffset: 4, as: UInt32.self) }
+            for (i, a) in args.enumerated() {
+                withUnsafeMutableBytes(of: &g_ppc.gpr) { $0.storeBytes(of: a, toByteOffset: (3 + i) * 4, as: UInt32.self) }
+            }
+            fn(&g_ppc)
+            tb_DisposePtr(block)
+            return g_ppc.gpr.3
+        }
+
+        /// Conix's OpenGL (aglShdLib, gluShdLib, glMemory: X-Plane 4.21
+        /// carries them) is ours for programs linked against its 1.x, and a
+        /// later one's is left to the program's own copy.
+        @Test func conixLibrariesAreOurs() {
+            #expect(cfm_answers_library("aglShdLib", 0, 1))
+            #expect(cfm_answers_library("gluShdLib", 0, 1))
+            #expect(cfm_answers_library("glMemory", 0, 0))
+            #expect(!cfm_answers_library("aglShdLib", 2, 2))
+            #expect(cfm_answers_library("OpenGLLibrary", 0, 0))
+            #expect(!cfm_answers_library("aglShdLibrary", 0, 1))
+            // The calls whose forms differ are Conix's; the others Apple's.
+            #expect(cfm_library_export_fn("aglShdLib", "aglSwapBuffers") != nil)
+            #expect(cfm_export_fn("aglMakeCurrent") == nil)
+            #expect(cfm_library_export_fn("aglShdLib", "aglMakeCurrent") != nil)
+            #expect(cfm_library_export_fn("aglShdLib", "glBegin") != nil)
+            #expect(cfm_library_export_fn("OpenGLLibrary", "aglMakeCurrent") == nil)
+        }
+
+        /// X-Plane 4.21's way in: aglChoosePixelFormat for the main device,
+        /// aglCreateContext, aglMakeCurrent(window, context), then each
+        /// frame aglSwapBuffers() with no arguments, on the current context.
+        @Test func conixAGLDrawsIntoAWindow() {
+            launchTestApp()
+            _ = initToolbox()
+            let ver = tb_NewPtr(8, false, true)
+            #expect(conix("aglQueryVersion", [ver, ver + 4]) == 1)
+            #expect(rd32(ver) == 1 && rd32(ver + 4) == 0)
+            let rend = conix("aglGetRendererInfos")
+            #expect(rend != 0)
+            #expect(conix("aglDescribeRenderer", [rend, 73 /* AGL_ACCELERATED */, ver]) == 1 && rd32(ver) == 1)
+            #expect(conix("aglNextRendererInfo", [rend]) == 0)
+            #expect(conix("aglSwapBuffers") == 0)      // no current context
+            #expect(conix("aglGetError") == 10004)     // AGL_BAD_CONTEXT
+            #expect(conix("aglGetVirtualScreen") == 0xFFFF_FFFF)
+            _ = conix("aglGetError")
+
+            let w = tb_NewCWindow(0, rect(100, 100, 148, 164), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            let dev = words([tb_GetMainDevice()])
+            let pix = conix("aglChoosePixelFormat", [dev, 1, words([4, 5, 12, 16, 0])])
+            #expect(pix != 0)
+            let ctx = conix("aglCreateContext", [pix, 0])
+            #expect(ctx != 0)
+            #expect(conix("aglMakeCurrent", [0, ctx]) == 0)
+            #expect(conix("aglGetError") == 10005)     // AGL_BAD_DRAWABLE
+            #expect(conix("aglMakeCurrent", [w, ctx]) == 1)
+            #expect(conix("aglGetCurrentContext") == ctx)
+            #expect(conix("aglGetCurrentDrawable") == w)
+            #expect(conix("aglGetVirtualScreen") == 0)
+            #expect(conix("aglSetVirtualScreen", [1]) == 0)
+            #expect(conix("aglGetError") == 10009)
+            #expect(conix("aglUpdateCurrent") == 1)
+            let vp = tb_NewPtr(16, false, true)
+            gl("glGetIntegerv", [0x0BA2 /* GL_VIEWPORT */, vp])
+            #expect([rd32(vp + 8), rd32(vp + 12)] == [64, 48])
+
+            gl("glClearColor", fp: [0, 0, 1, 1])
+            gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+            gl("glColor3f", fp: [1, 0, 0])
+            gl("glBegin", [Self.GL_TRIANGLES])
+            gl("glVertex2f", fp: [-1, -1])
+            gl("glVertex2f", fp: [1, -1])
+            gl("glVertex2f", fp: [-1, 1])
+            gl("glEnd")
+            #expect(pixel(2, 45) == (0xFFFF, 0xFFFF, 0xFFFF)) // not yet swapped
+            #expect(conix("aglSwapBuffers") == 1)
+            tb_SetPort(w)
+            #expect(pixel(2, 45) == (0xFFFF, 0, 0))
+            #expect(pixel(61, 2) == (0, 0, 0xFFFF))
+
+            // aglSwapHint's rectangle (from the bottom left), used while
+            // aglSetOptions has bit 0 set: only the bottom left 8x8 again.
+            gl("glClearColor", fp: [0, 1, 0, 1])
+            gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+            #expect(conix("aglSwapHint", [0, 0, 8, 8]) == 1)
+            #expect(conix("aglSetOptions", [1]) == 1)
+            #expect(conix("aglSwapBuffers") == 1)
+            tb_SetPort(w)
+            #expect(pixel(2, 45) == (0, 0xFFFF, 0))
+            #expect(pixel(61, 2) == (0, 0, 0xFFFF))
+            #expect(conix("aglSetOptions", [0]) == 1)
+            #expect(conix("aglSwapBuffers") == 1)
+            tb_SetPort(w)
+            #expect(pixel(61, 2) == (0, 0xFFFF, 0))
+
+            // Characters as display lists, on the current context.
+            #expect(conix("aglUseFont", [0, 0, 12, 32, 96, 2000]) == 1)
+            #expect(gl("glIsList", [2000 + 1]) == 1) // "!", the second of 32 on
+            #expect(conix("aglGetError") == 0)
+
+            #expect(conix("aglMakeCurrent", [0, 0]) == 1)
+            #expect(conix("aglGetCurrentContext") == 0)
+            #expect(conix("aglGetCurrentDrawable") == 0)
+            #expect(conix("aglDestroyContext", [ctx]) == 1)
+            tb_DisposeWindow(w)
+        }
+
         /// glGetString's strings are the program's to read, and gl calls
         /// with no current context do nothing.
         @Test func stringsAndNoContext() {

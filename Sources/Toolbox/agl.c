@@ -752,6 +752,15 @@ static void present(actx *a)
     show_frame(a, s, d);
 }
 
+static void swap(actx *a)
+{
+    if (a->kind != DRAW_OFFSCREEN && a->kind != DRAW_NONE) { /* a frame shown: it may wait for the refresh */
+        pace_drew();
+        pace_poll(PACE_PRESENT);
+    }
+    present(a);
+}
+
 static void agl_SwapBuffers(ppc_cpu *c)
 {
     actx *a = ctx_of(R(0));
@@ -760,11 +769,7 @@ static void agl_SwapBuffers(ppc_cpu *c)
         RETURN(0);
         return;
     }
-    if (a->kind != DRAW_OFFSCREEN && a->kind != DRAW_NONE) { /* a frame shown: it may wait for the refresh */
-        pace_drew();
-        pace_poll(PACE_PRESENT);
-    }
-    present(a);
+    swap(a);
     RETURN(0);
 }
 
@@ -1055,3 +1060,163 @@ const ppc_export agl_exports[] = {
     { "aglResetLibrary", agl_ResetLibrary },
 };
 const unsigned agl_export_count = sizeof agl_exports / sizeof agl_exports[0];
+
+/* ---------------------------------------------------------------------- */
+/* Conix's AGL (aglShdLib) */
+
+/*
+ * Conix Enterprises' OpenGL for Mac OS (1.3.3, 1998: aglShdLib, gluShdLib
+ * and glMemory, with renderer plug-ins), which programs of before Apple's
+ * OpenGL carried in their folders (X-Plane 4).  Apple's AGL grew from it:
+ * the pixel format attributes and errors are numbered alike, and pixel
+ * formats, renderer information and contexts are made and described by
+ * the same calls.  What differs works on the current context, as GLX
+ * does: aglMakeCurrent(drawable, ctx) sets both (NULL, NULL lets go),
+ * aglUpdateCurrent, aglSwapBuffers(void), aglSwapHint(x, y, w, h) (the
+ * swap rectangle, used while aglSetOptions sets bit 0), aglUseFont without
+ * a context, and aglGetRendererInfos for the renderers.  aglQueryVersion
+ * says 1.0, as Conix's does.
+ */
+enum {
+    CONIX_OPTION_SWAP_HINT = 1,
+    CONIX_BAD_VALUE = 10009, /* Conix's code for an out-of-range value */
+};
+
+static actx *conix_current(void)
+{
+    if (!current)
+        set_error(AGL_BAD_CONTEXT);
+    return current;
+}
+
+/* aglMakeCurrent(drawable, ctx): the drawable is a window or colour port. */
+static void conix_MakeCurrent(ppc_cpu *c)
+{
+    gaddr drawable = R(0);
+    actx *a = R(1) ? ctx_of(R(1)) : NULL;
+    if (!drawable && !R(1)) {
+        current = NULL;
+        hostgl_set_current(NULL);
+        RETURN(1);
+        return;
+    }
+    if (!a || !drawable) {
+        set_error(a ? AGL_BAD_DRAWABLE : AGL_BAD_CONTEXT);
+        RETURN(0);
+        return;
+    }
+    if (a->kind != DRAW_PORT || a->port != drawable) {
+        close_fullscreen(a);
+        a->kind = DRAW_PORT;
+        a->port = drawable;
+    }
+    size_to_drawable(a);
+    current = a;
+    hostgl_set_current(a->h);
+    RETURN(1);
+}
+
+/* aglUpdateCurrent(): the drawable's size again. */
+static void conix_UpdateCurrent(ppc_cpu *c)
+{
+    actx *a = conix_current();
+    if (a)
+        size_to_drawable(a);
+    RETURN(a != NULL);
+}
+
+static void conix_GetCurrentDrawable(ppc_cpu *c)
+{
+    RETURN(current && current->kind == DRAW_PORT ? current->port : 0);
+}
+
+/* aglSetVirtualScreen(screen): one screen, 0. */
+static void conix_SetVirtualScreen(ppc_cpu *c)
+{
+    actx *a = conix_current();
+    if (a && R(0) != 0)
+        set_error(CONIX_BAD_VALUE);
+    RETURN(a && R(0) == 0);
+}
+
+static void conix_GetVirtualScreen(ppc_cpu *c) { RETURN(conix_current() ? 0 : 0xFFFFFFFFu); }
+
+static void conix_SwapBuffers(ppc_cpu *c)
+{
+    actx *a = conix_current();
+    if (a)
+        swap(a);
+    RETURN(a != NULL);
+}
+
+/* aglSwapHint(x, y, width, height): the swap rectangle, from the
+ * drawable's bottom left, as AGL_SWAP_RECT's. */
+static void conix_SwapHint(ppc_cpu *c)
+{
+    actx *a = conix_current();
+    for (int k = 0; a && k < 4; k++)
+        a->swap_rect[k] = (int32_t)R(k);
+    RETURN(a != NULL);
+}
+
+/* aglSetOptions(options): bit 0 swaps only the hint's rectangle; bit 1
+ * (Conix's renderer state copied again on a screen change) is moot with
+ * one screen. */
+static void conix_SetOptions(ppc_cpu *c)
+{
+    actx *a = conix_current();
+    if (a)
+        a->swap_rect_on = (R(0) & CONIX_OPTION_SWAP_HINT) != 0;
+    RETURN(a != NULL);
+}
+
+/* aglQueryVersion(&major, &minor) */
+static void conix_QueryVersion(ppc_cpu *c)
+{
+    if (R(0))
+        wr32(R(0), 1);
+    if (R(1))
+        wr32(R(1), 0);
+    RETURN(1);
+}
+
+/* aglGetRendererInfos(): the renderers, as aglQueryRendererInfo's. */
+static void conix_GetRendererInfos(ppc_cpu *c) { agl_QueryRendererInfo(c); }
+
+/* aglUseFont(fontID, face, size, first, count, base) on the current
+ * context. */
+static void conix_UseFont(ppc_cpu *c)
+{
+    actx *a = conix_current();
+    if (!a) {
+        RETURN(0);
+        return;
+    }
+    for (int k = 6; k > 0; k--)
+        c->gpr[3 + k] = c->gpr[2 + k];
+    c->gpr[3] = a->guest;
+    agl_UseFont(c);
+}
+
+/* The calls whose Conix forms differ; the rest are Apple's by name. */
+static const ppc_export conix_exports[] = {
+    { "aglMakeCurrent", conix_MakeCurrent },
+    { "aglUpdateCurrent", conix_UpdateCurrent },
+    { "aglGetCurrentDrawable", conix_GetCurrentDrawable },
+    { "aglSetVirtualScreen", conix_SetVirtualScreen },
+    { "aglGetVirtualScreen", conix_GetVirtualScreen },
+    { "aglSwapBuffers", conix_SwapBuffers },
+    { "aglSwapHint", conix_SwapHint },
+    { "aglSetOptions", conix_SetOptions },
+    { "aglQueryVersion", conix_QueryVersion },
+    { "aglGetRendererInfos", conix_GetRendererInfos },
+    { "aglUseFont", conix_UseFont },
+};
+
+void (*agl_conix_export_fn(const char *name))(ppc_cpu *)
+{
+    for (unsigned i = 0; i < sizeof conix_exports / sizeof conix_exports[0]; i++)
+        if (!strcmp(conix_exports[i].name, name))
+            return conix_exports[i].fn;
+    return NULL;
+}

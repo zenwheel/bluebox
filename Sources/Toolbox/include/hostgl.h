@@ -50,6 +50,9 @@ void glm_reset(void);
 /* The AGL exports (agl.c). */
 extern const ppc_export agl_exports[];
 extern const unsigned agl_export_count;
+/* Conix's AGL (aglShdLib, agl.c): its calls whose forms differ from
+ * Apple's, by name, or NULL. */
+void (*agl_conix_export_fn(const char *name))(ppc_cpu *);
 
 /* AGL's macro dispatch (agl_macro.c): a context's table of transition
  * vectors, one per OpenGL 1.1 call, and the vectors themselves (8 bytes

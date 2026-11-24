@@ -802,11 +802,41 @@ static bool core_library(const char *name)
     return !strcmp(name, "InterfaceLib") || !strcmp(name, "MathLib") || !strcmp(name, "StdCLib");
 }
 
+/* Conix's OpenGL for Mac OS (1.3.3, 1998), Apple's before Apple's own:
+ * its interface library (gl and AGL), GLU and memory manager, which
+ * programs carried in their folders for the user to put in Extensions
+ * (X-Plane 4.21's "put stuff in here in extensions").  Mac OS knew no
+ * other library by these names, and Apple's OpenGL, which grew from it,
+ * took new ones (OpenGLLibrary and the rest), so the Code Fragment
+ * Manager, binding by name and then version, never let a later OpenGL
+ * answer them.  Ours does, as for QuickDraw 3D's libraries that programs
+ * carry: OpenGL as the system has it, drawn by the host, in place of
+ * Conix's software renderer run instruction by instruction. */
+static bool conix_library(const char *name)
+{
+    return !strcmp(name, "aglShdLib") || !strcmp(name, "gluShdLib") || !strcmp(name, "glMemory");
+}
+
+/* Whether our library answers an import linked against versions old_imp
+ * to cur.  The Code Fragment Manager takes a definition when the import's
+ * old implementation version is at most the definition's current version
+ * and the definition's old definition version at most the import's
+ * current version.  Ours stands for Conix's 1.x containers (current 1,
+ * old definition 0); a program linked against a later Conix gets its own
+ * copy. */
+static bool native_version_ok(const char *name, uint32_t old_imp, uint32_t cur)
+{
+    (void)cur; /* the old definition version, 0, is at most any */
+    return !conix_library(name) || old_imp <= 1;
+}
+
 static bool is_native_library(const char *name)
 {
     /* Apple's OpenGL, where the host has one to draw with (opengl.c),
-     * and the memory manager installed with it (glm.c). */
-    if (!strcmp(name, "OpenGLLibrary") || !strcmp(name, "OpenGLUtility") || !strcmp(name, "OpenGLMemory"))
+     * and the memory manager installed with it (glm.c); Conix's, before
+     * it, on the same. */
+    if (!strcmp(name, "OpenGLLibrary") || !strcmp(name, "OpenGLUtility") || !strcmp(name, "OpenGLMemory") ||
+        conix_library(name))
         return hostgl_available();
     if (qd3d_library(name)) /* QuickDraw 3D, where the host can render it */
         return true;
@@ -856,6 +886,21 @@ static bool frag_find_export(const fragment *f, const char *name, gaddr *addr, u
 }
 
 /* An export's code address: a routine's transition vector holds it. */
+/* A routine of ours as library lname exports it: Conix's AGL calls where
+ * their forms differ from Apple's, else by name. */
+static void (*library_export_fn(const char *lname, const char *name))(ppc_cpu *)
+{
+    void (*fn)(ppc_cpu *) = !strcmp(lname, "aglShdLib") ? agl_conix_export_fn(name) : NULL;
+    return fn ? fn : export_fn(name);
+}
+
+void (*cfm_library_export_fn(const char *lib, const char *name))(ppc_cpu *) { return library_export_fn(lib, name); }
+
+bool cfm_answers_library(const char *lib, uint32_t old_imp, uint32_t cur)
+{
+    return native_version_ok(lib, old_imp, cur) && is_native_library(lib);
+}
+
 static gaddr export_code(const frag_export *e)
 {
     return e->cls == kTVectorCFragSymbol ? rd32(e->addr) : e->cls == kCodeCFragSymbol ? e->addr : 0;
@@ -914,7 +959,7 @@ static void add_export(fragment *f, const uint8_t *loader, uint32_t strings, con
     x->cls = (uint8_t)(cn >> 24) & 0x0F;
 }
 
-static int library_named(const char *name, char *err, size_t errlen);
+static int library_named(const char *name, bool native_ok, char *err, size_t errlen);
 
 /* What an import of sname (class cls) from library lname binds to: an
  * address (a transition vector or data), or 0 for a missing weak one.
@@ -930,7 +975,8 @@ static gaddr bind_import(const char *lname, int li, const char *sname, int cls, 
         /* By name, as CFM binds: a routine imported as data
          * (Hardwood Solitaire II's GetCurrentProcess) is still its
          * transition vector, unless we have data of that name. */
-        void (*fn)(ppc_cpu *) = cls == kDataCFragSymbol && ppc_data_export(sname) ? NULL : export_fn(sname);
+        void (*fn)(ppc_cpu *) =
+            cls == kDataCFragSymbol && ppc_data_export(sname) ? NULL : library_export_fn(lname, sname);
         if (fn)
             return native_tvector(fn, sname);
         /* Our data exports, whatever class the importer gave them
@@ -1080,7 +1126,7 @@ static bool xcoff_load(const uint8_t *x, size_t len, fragment *f, char *err, siz
             const char *lname = ifile < 64 && libname[ifile] ? libname[ifile] : "InterfaceLib";
             if (ifile < 64 && libfrag[ifile] == -2) {
                 char lerr[256];
-                libfrag[ifile] = library_named(lname, lerr, sizeof lerr);
+                libfrag[ifile] = library_named(lname, true, lerr, sizeof lerr);
                 if (libfrag[ifile] < 0)
                     LOGF(LOG_UNIMPL, "cfm: library %s: %s\n", lname, lerr);
                 else
@@ -1271,7 +1317,7 @@ static bool pef_load(const uint8_t *pef, size_t len, gaddr at, fragment *f, char
             next = first + count;
         bool weak_lib = (lib[20] & 0x40) != 0;
         char lerr[256];
-        int li = library_named(lname, lerr, sizeof lerr);
+        int li = library_named(lname, native_version_ok(lname, be32(lib + 4), be32(lib + 8)), lerr, sizeof lerr);
         if (li < 0)
             LOGF(weak_lib ? LOG_SEG : LOG_UNIMPL, "cfm: library %s: %s\n", lname, lerr);
         else
@@ -1746,7 +1792,7 @@ static bool library_directory(char *out, size_t outsize)
  * directory, its folder, the Extensions folder (Inside Macintosh:
  * PowerPC System Software, "Import Library Searching"), and last the
  * folders its package put it in above it. */
-static int library_named(const char *name, char *err, size_t errlen)
+static int library_named(const char *name, bool native_ok, char *err, size_t errlen)
 {
     for (int i = 0; i < nfrags; i++)
         if (!strcmp(frags[i].name, name))
@@ -1756,7 +1802,7 @@ static int library_named(const char *name, char *err, size_t errlen)
     for (int i = 0; i < nfrags; i++)
         if (frags[i].app_name[0] && !strcmp(frags[i].app_name, name))
             return i;
-    if (is_native_library(name)) {
+    if (native_ok && is_native_library(name)) {
         if (nfrags >= MAX_FRAGMENTS)
             return -1;
         fragment *f = &frags[nfrags];
@@ -2093,7 +2139,7 @@ static void ppc_GetSharedLibrary(ppc_cpu *c)
     char name[64], err[256];
     pname_to_c(gptr(c->gpr[3]), name, sizeof name);
     int before = ninit;
-    int i = library_named(name, err, sizeof err);
+    int i = library_named(name, true, err, sizeof err);
     if (i < 0)
         LOGF(LOG_SEG, "cfm: GetSharedLibrary %s: %s\n", name, err);
     run_new_inits(before);
@@ -2278,7 +2324,7 @@ static void ppc_FindSymbol(ppc_cpu *c)
     if (f && !f->native) {
         ok = frag_find_export(f, name, &addr, &cls);
     } else if (f) {
-        void (*fn)(ppc_cpu *) = export_fn(name);
+        void (*fn)(ppc_cpu *) = library_export_fn(f->name, name);
         if (fn) {
             addr = native_tvector(fn, name);
             ok = addr != 0;
