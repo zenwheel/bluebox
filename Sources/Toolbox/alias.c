@@ -416,8 +416,8 @@ int16_t tb_ResolveAlias(gaddr fromFile, gaddr alias, gaddr target, gaddr wasChan
     fm_spec_for_path(host, target);
     if (moved && wasChanged)
         wr8(wasChanged, 1); /* the program may update the record (UpdateAlias) */
-    struct stat st;
-    return stat(host, &st) == 0 ? noErr : fnfErrA;
+    /* a file whose forks are all in its sidecar is there too */
+    return fm_host_exists(host) ? noErr : fnfErrA;
 }
 
 /* FollowFinderAlias: what the Finder does to open an alias file, the

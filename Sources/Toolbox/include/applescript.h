@@ -45,6 +45,9 @@ bool as_is_script(uint32_t id);
 /* Whether compiled script data written again unchanged, in AppleScript's
  * own numbering, is the same bytes (tests). */
 bool as_fasdump_check(const uint8_t *data, size_t len);
+/* Whether a script written with all its objects made anew (as one made at
+ * run time is) reads back as the same values (tests). */
+bool as_fasdump_rebuild_check(const uint8_t *data, size_t len);
 /* Run a script's run handler, or the handler for an event (class and ID)
  * with an optional direct parameter (a value ID, or 0).  0 or the script's
  * error (as_error_number, as_error_message); the result's ID in *result

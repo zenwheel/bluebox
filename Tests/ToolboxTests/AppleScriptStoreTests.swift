@@ -407,7 +407,7 @@ extension BlueBox {
         @Test func corpusScriptsWriteBackTheSame() throws {
             guard let dir = ProcessInfo.processInfo.environment["BLUEBOX_SCPT_DIR"] else { return }
             prepare()
-            var same = 0, other = [String]()
+            var same = 0, other = [String](), rebuilt = 0, notRebuilt = [String]()
             for name in try FileManager.default.contentsOfDirectory(atPath: dir) where name.hasSuffix(".scpt") {
                 let data = [UInt8](try Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent(name)))
                 if data.withUnsafeBufferPointer({ as_fasdump_check($0.baseAddress, $0.count) }) {
@@ -415,13 +415,19 @@ extension BlueBox {
                 } else if data.count >= 16, String(decoding: data[8..<12], as: UTF8.self) != "1.00" {
                     other.append(name)
                 }
+                if data.withUnsafeBufferPointer({ as_fasdump_rebuild_check($0.baseAddress, $0.count) }) {
+                    rebuilt += 1
+                } else {
+                    notRebuilt.append(name)
+                }
                 var id: UInt32 = 0
                 if data.withUnsafeBufferPointer({ as_load_script($0.baseAddress, $0.count, &id) }) == 0 {
-                    #expect(store(id).data == data)
+                    #expect(store(id).data == data, "\(name)")
                     as_dispose(id)
                 }
             }
             print("scpt: \(same) written back the same; not: \(other)")
+            print("scpt: \(rebuilt) written anew read back the same; not: \(notRebuilt)")
             #expect(other.isEmpty)
         }
     }

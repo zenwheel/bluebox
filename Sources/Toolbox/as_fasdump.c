@@ -44,6 +44,7 @@ struct rnode {
     uint32_t nkids, kcap;
     int16_t out;          /* its number as written */
     bool numbered, emitted, built;
+    bool fresh;           /* numbered as a new object (one read from another script) */
     rnode *all;           /* every node, to free them */
 };
 
@@ -334,7 +335,7 @@ static int16_t number(writer *w, rnode *n)
     n->numbered = true;
     if (n->ref == 0)
         n->out = 0;
-    else if (w->renumber || n->built) {
+    else if (w->renumber || n->built || n->fresh) {
         if (n->ref > 0) {
             if (w->next_pos > 32767)
                 w->overflow = true;
@@ -488,19 +489,250 @@ static rnode *desc_node(graph *g, uint32_t type, const uint8_t *d, uint32_t n)
     return r;
 }
 
-/* The script's handlers by the value the script holds for each, and the
- * object each was read from (a handler kept in a property or a global). */
-typedef struct {
-    as_obj **values;
-    rnode **nodes;
-    uint32_t n;
-} handler_map;
-
-static rnode *value_node(graph *g, as_obj *v, const handler_map *hm, int depth)
+static rnode *event_node(graph *g, const uint32_t ev[6])
 {
+    uint8_t b[25];
+    b[0] = 46;
+    for (int i = 0; i < 6; i++)
+        be32(b + 1 + 4 * i, ev[i]);
+    return leaf(g, 10, -1, 24, b, 25);
+}
+
+/* What a value is written with: the graph, the handlers it holds (by
+ * their code), the script objects written so far (each once, so a script
+ * object two places hold stays one) and AppleScript's empty script
+ * object, the parent of a script of its own. */
+typedef struct {
+    graph *g;
+    rnode **handlers;
+    uint32_t nhandlers;
+    as_obj **sv;
+    rnode **sn;
+    uint32_t ns, scap;
+    rnode *ascr;
+    const char *why;
+} wctx;
+
+static bool handler_block(const rnode *n)
+{
+    return n && (n->index == 4 || n->index == 14) && n->npre && (n->pre[0] == 16 || n->pre[0] == 17) &&
+           n->nkids == 7;
+}
+
+static void index_handlers(wctx *w)
+{
+    bb_host_free(w->handlers);
+    w->handlers = NULL;
+    w->nhandlers = 0;
+    uint32_t cap = 0;
+    for (rnode *n = w->g->all; n; n = n->all)
+        if (handler_block(n) && n->kids[6]) {
+            if (w->nhandlers == cap) {
+                cap = cap ? cap * 2 : 32;
+                w->handlers = bb_host_realloc(w->handlers, cap * sizeof *w->handlers);
+            }
+            w->handlers[w->nhandlers++] = n;
+        }
+}
+
+/* The code an untyped data node holds (17, or 18 and 19 for long code). */
+static bool node_code(const rnode *c, const uint8_t **p, size_t *n)
+{
+    size_t skip = c->index == 17 ? 0 : c->index == 18 ? 5 : c->index == 19 ? 4 : (size_t)-1;
+    if (skip == (size_t)-1 || c->npre < skip)
+        return false;
+    *p = c->pre + skip;
+    *n = c->npre - skip;
+    return true;
+}
+
+/* A name node (an identifier, an event) is the name a value has. */
+static bool name_matches(const rnode *n, const as_obj *name)
+{
+    if (!n || !name)
+        return false;
+    if (name->kind == V_EVENT)
+        return n->index == 10 && n->npre == 25 && n->pre[0] == 46 &&
+               !memcmp(n->pre + 1, (uint8_t[8]){ (uint8_t)(name->ev[0] >> 24), (uint8_t)(name->ev[0] >> 16),
+                                                  (uint8_t)(name->ev[0] >> 8), (uint8_t)name->ev[0],
+                                                  (uint8_t)(name->ev[1] >> 24), (uint8_t)(name->ev[1] >> 16),
+                                                  (uint8_t)(name->ev[1] >> 8), (uint8_t)name->ev[1] }, 8);
+    if (name->kind == V_IDENT && n->index == 11 && n->npre >= 3) {
+        uint32_t al = (uint32_t)n->pre[1] << 8 | n->pre[2];
+        if (al != name->n || n->npre < 3 + al)
+            return false;
+        for (uint32_t i = 0; i < al; i++)
+            if (n->pre[3 + i] != (name->bytes[i] < 128 ? (uint8_t)tolower(name->bytes[i]) : name->bytes[i]))
+                return false;
+        return true;
+    }
+    return false;
+}
+
+static rnode *value_node(wctx *w, as_obj *v, int depth);
+
+static rnode *name_node(graph *g, as_obj *name)
+{
+    if (!name)
+        return NULL;
+    if (name->kind == V_IDENT || name->kind == V_TEXT)
+        return ident_node(g, name->bytes, name->n);
+    if (name->kind == V_EVENT)
+        return event_node(g, name->ev);
+    if (name->kind == V_CONST)
+        return const_node(g, name->code);
+    return NULL;
+}
+
+/* A name as a handler keeps it (its locals' may be none, or a pattern). */
+static rnode *handler_name(wctx *w, as_obj *name, int depth)
+{
+    rnode *n = name_node(w->g, name);
+    return n ? n : value_node(w, name, depth + 1);
+}
+
+/* A handler: the block it was read from (the same code, name and
+ * literals), else one made from it. */
+static rnode *handler_node(wctx *w, as_obj *h, int depth)
+{
+    for (uint32_t i = 0; i < w->nhandlers; i++) {
+        rnode *n = w->handlers[i];
+        const uint8_t *p;
+        size_t len;
+        if (n->kids[6] && node_code(n->kids[6], &p, &len) && len == h->d->n && !memcmp(p, h->d->bytes, len) &&
+            name_matches(n->kids[0], h->a) && n->kids[5] && h->c && n->kids[5]->nkids == h->c->n)
+            return n;
+    }
+    graph *g = w->g;
+    rnode *blk = block(g, 16);
+    rnode *name = handler_name(w, h->a, depth);
+    rnode *args;
+    if (h->i == 2 && h->b && h->b->n)
+        args = handler_name(w, h->b->items[0], depth);
+    else if (h->i == 1 && (!h->b || !h->b->n))
+        args = leaf(g, 2, -1, 0, NULL, 0);
+    else if (h->i == 1) {
+        args = block(g, 4);
+        rnode *names = block(g, 0);
+        for (uint32_t k = 0; k < h->b->n; k++)
+            kid_add(names, handler_name(w, h->b->items[k], depth), 0);
+        names->size = (uint16_t)names->nkids;
+        kid_add(args, int_node(g, (int32_t)h->b->n), 0);
+        kid_add(args, names, 0);
+        args->size = 2;
+    } else
+        args = leaf(g, 1, -1, 0, NULL, 0);
+    rnode *locals = leaf(g, 16, 1, 0, NULL, 0);
+    for (uint32_t k = 0; k < h->n; k++) {
+        rnode *nn = handler_name(w, h->items[k], depth);
+        if (!nn)
+            return NULL;
+        kid_add(locals, nn, 0);
+    }
+    rnode *lits = leaf(g, 16, 1, 0, NULL, 0);
+    for (uint32_t k = 0; h->c && k < h->c->n; k++) {
+        rnode *l = value_node(w, h->c->items[k], depth + 1);
+        if (!l)
+            return NULL;
+        kid_add(lits, l, 0);
+    }
+    if (!name || !args || h->d->n > 65535 || locals->nkids > 65535 || lits->nkids > 65535)
+        return NULL;
+    locals->size = (uint16_t)locals->nkids;
+    lits->size = (uint16_t)lits->nkids;
+    rnode *code = leaf(g, 17, -1, (uint16_t)h->d->n, h->d->bytes, h->d->n);
+    kid_add(blk, name, 0);
+    kid_add(blk, leaf(g, 1, -1, 0, NULL, 0), 0);
+    kid_add(blk, args, 0);
+    kid_add(blk, leaf(g, 2, -1, 0, NULL, 0), 0);
+    kid_add(blk, locals, 0);
+    kid_add(blk, lits, 0);
+    kid_add(blk, code, 0);
+    blk->size = 7;
+    return blk;
+}
+
+/* An application: as it was read, else its alias after a header. */
+static rnode *app_node(graph *g, as_obj *app)
+{
+    uint8_t *b;
+    size_t n;
+    if (app->b && app->b->kind == V_BYTES) {
+        n = app->b->n;
+        b = bb_host_malloc(1 + n);
+        memcpy(b + 1, app->b->bytes, n);
+    } else {
+        n = 94 + (size_t)app->n;
+        b = bb_host_calloc(1, 1 + n);
+        memcpy(b + 1 + 90, "alis", 4);
+        if (app->n)
+            memcpy(b + 1 + 94, app->bytes, app->n);
+    }
+    b[0] = 8;
+    rnode *r = n <= 65535 ? leaf(g, 15, 1, (uint16_t)n, b, 1 + n) : NULL;
+    bb_host_free(b);
+    return r;
+}
+
+/* An object specifier: a property of its container (21), an element by
+ * name or index (24) or by its ID (25), on a container that is itself one,
+ * an application, or nothing (the script). */
+static rnode *ref_node(wctx *w, as_obj *r, int depth)
+{
+    graph *g = w->g;
+    if (depth > 64)
+        return NULL;
+    rnode *c = NULL;
+    as_obj *a = r->a;
+    if (a && a->kind == V_REF)
+        c = ref_node(w, a, depth + 1);
+    else if (a && a->kind != V_SCRIPT && a->kind != V_NULL && a->kind != V_UNDEF)
+        c = value_node(w, a, depth + 1);
+    if (a && a->kind != V_SCRIPT && a->kind != V_NULL && a->kind != V_UNDEF && !c)
+        return NULL;
+    rnode *n;
+    switch (r->btype) {
+    case REF_PROPERTY:
+        if (!r->b || r->b->kind != V_CONST)
+            return NULL;
+        n = block(g, 21);
+        kid_add(n, c, 0);
+        kid_add(n, const_node(g, r->b->code), 0);
+        n->size = 2;
+        return n;
+    case REF_INDEX:
+    case REF_NAME:
+    case REF_KEY: {
+        if (!r->b || r->b->kind != V_CONST)
+            return NULL;
+        rnode *key = value_node(w, r->c, depth + 1);
+        if (!key)
+            return NULL;
+        bool id = r->btype == REF_KEY;
+        n = block(g, id ? 25 : 24);
+        kid_add(n, c, 0);
+        kid_add(n, const_node(g, r->b->code), 0);
+        kid_add(n, key, 0);
+        if (id)
+            kid_add(n, const_node(g, (uint64_t)T("kfrm") << 32 | T("ID  ")), 0);
+        n->size = (uint16_t)n->nkids;
+        return n;
+    }
+    }
+    /* every, some, ranges, positions, filters: not written */
+    w->why = "an object specifier of a form we don't write";
+    return NULL;
+}
+
+static rnode *script_node(wctx *w, as_obj *s, int depth);
+
+static rnode *value_node(wctx *w, as_obj *v, int depth)
+{
+    graph *g = w->g;
     if (!v || depth > 100)
         return NULL;
     switch ((as_kind)v->kind) {
+    case V_UNDEF:
     case V_NULL:
         return leaf(g, 1, -1, 0, NULL, 0);
     case V_MISSING:
@@ -537,12 +769,14 @@ static rnode *value_node(graph *g, as_obj *v, const handler_map *hm, int depth)
         return ident_node(g, v->bytes, v->n);
     case V_CONST:
         return const_node(g, v->code);
+    case V_EVENT:
+        return event_node(g, v->ev);
     case V_LIST: {
         /* a list: its count and a block of its items (none: null) */
         rnode *l = block(g, 4);
         rnode *items = v->n ? block(g, 0) : leaf(g, 1, -1, 0, NULL, 0);
         for (uint32_t i = 0; i < v->n; i++) {
-            rnode *k = value_node(g, v->items[i], hm, depth + 1);
+            rnode *k = value_node(w, v->items[i], depth + 1);
             if (!k)
                 return NULL;
             kid_add(items, k, 0);
@@ -557,6 +791,24 @@ static rnode *value_node(graph *g, as_obj *v, const handler_map *hm, int depth)
         l->size = 2;
         return l;
     }
+    case V_VECTOR: {
+        /* a block kept as read (a pointer block, block -1) */
+        rnode *b = v->btype < 0 ? leaf(g, 16, 1, 0, NULL, 0) : block(g, (uint8_t)v->btype);
+        for (uint32_t i = 0; i < v->n; i++) {
+            rnode *k = value_node(w, v->items[i], depth + 1);
+            if (!k)
+                return NULL;
+            kid_add(b, k, 0);
+        }
+        if (v->n > 65535)
+            return NULL;
+        b->size = (uint16_t)v->n;
+        return b;
+    }
+    case V_BYTES:
+        if (v->n > 65535)
+            return NULL;
+        return leaf(g, 17, -1, (uint16_t)v->n, v->bytes, v->n);
     case V_RECORD: {
         /* a chain of bindings (key, value, the next), ended by an empty one */
         rnode *first = NULL, *prev = NULL;
@@ -565,7 +817,7 @@ static rnode *value_node(graph *g, as_obj *v, const handler_map *hm, int depth)
             rnode *k = key->kind == V_CONST ? const_node(g, key->code)
                        : key->kind == V_IDENT || key->kind == V_TEXT ? ident_node(g, key->bytes, key->n)
                                                                     : NULL;
-            rnode *val = value_node(g, v->items[i], hm, depth + 1);
+            rnode *val = value_node(w, v->items[i], depth + 1);
             if (!k || !val)
                 return NULL;
             rnode *b = leaf(g, 6, 1, 3, NULL, 0);
@@ -592,15 +844,23 @@ static rnode *value_node(graph *g, as_obj *v, const handler_map *hm, int depth)
     case V_DESC:
         return desc_node(g, (uint32_t)v->code, v->bytes, v->n);
     case V_HANDLER:
-        for (uint32_t i = 0; i < hm->n; i++)
-            if (hm->values[i] == v)
-                return hm->nodes[i];
-        return NULL;
-    default:
-        /* applications, object specifiers, script objects made while
-         * running: not written (the value read stays) */
-        return NULL;
+        return handler_node(w, v, depth);
+    case V_APP:
+        return app_node(g, v);
+    case V_REF: {
+        /* a reference held as a value: block 20 around the specifier */
+        rnode *r = ref_node(w, v, depth + 1);
+        if (!r)
+            return NULL;
+        rnode *b = block(g, 20);
+        kid_add(b, r, 0);
+        b->size = 1;
+        return b;
     }
+    case V_SCRIPT:
+        return script_node(w, v, depth);
+    }
+    return NULL;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -650,6 +910,16 @@ static bool same_value(as_obj *a, as_obj *b, int depth)
             if (!same_value(a->keys[i], b->keys[i], depth + 1) || !same_value(a->items[i], b->items[i], depth + 1))
                 return false;
         return true;
+    case V_HANDLER:
+        /* the same code under the same name */
+        return same_value(a->a, b->a, depth + 1) && same_value(a->d, b->d, depth + 1) && a->n == b->n &&
+               (a->c ? a->c->n : 0) == (b->c ? b->c->n : 0);
+    case V_REF:
+        return a->btype == b->btype && same_value(a->a, b->a, depth + 1) && same_value(a->b, b->b, depth + 1) &&
+               same_value(a->c, b->c, depth + 1) && same_value(a->d, b->d, depth + 1);
+    case V_SCRIPT:
+        return a->i == b->i && same_value(a->nm, b->nm, depth + 1) && same_value(a->a, b->a, depth + 1) &&
+               same_value(a->b, b->b, depth + 1) && same_value(a->c, b->c, depth + 1);
     default:
         return false;
     }
@@ -659,7 +929,8 @@ static bool same_value(as_obj *a, as_obj *b, int depth)
 /* Scripts */
 
 static bool is_vector(const rnode *n) { return n && (n->index == 4 || n->index == 14 || n->index == 16); }
-static bool is_handler(const rnode *n) { return n && (n->index == 4 || n->index == 14) && n->npre && n->pre[0] == 16; }
+static bool is_handler(const rnode *n) { return handler_block(n); }
+static bool is_script_block(const rnode *n) { return n && (n->index == 4 || n->index == 14) && n->npre && n->pre[0] == 15; }
 
 static void bounds(graph *g, int *max_pos, int *min_neg)
 {
@@ -695,33 +966,253 @@ static as_obj *global_named(as_obj *globals, as_obj *name)
     return NULL;
 }
 
+/* A script object's property vector, found as the loader finds it. */
+static rnode *props_of(rnode *so)
+{
+    for (uint32_t i = so->nkids; i-- > 0;) {
+        rnode *p = so->kids[i];
+        if (is_vector(p) && p->nkids >= 2 && is_vector(p->kids[1]))
+            return p;
+    }
+    return NULL;
+}
+
+/* A script object read as so, now cur (fresh: as it was read): each
+ * property's object as read unless its value changed (a script object it
+ * holds that was read with it changed in place), and the globals it made
+ * after the rest.  *touched when anything changed; false when it can't be
+ * written so. */
+static bool update_script(wctx *w, rnode *so, as_obj *fresh, as_obj *cur, bool *touched, int depth)
+{
+    rnode *props = props_of(so);
+    if (!props || !fresh || fresh->kind != V_SCRIPT || !cur || cur->kind != V_SCRIPT || !cur->b || !fresh->b ||
+        !fresh->a || cur->b->n > fresh->b->n || depth > 32)
+        return false;
+    rnode *names = props->kids[1];
+    /* Each name's value now: the script's own, or for the globals an
+     * earlier store wrote (names the script object read without), its
+     * global of that name. */
+    uint32_t count = fresh->b->n;
+    for (uint32_t i = 0; i < count; i++) {
+        as_obj *now = i < cur->b->n ? cur->b->items[i] : global_named(cur->c, fresh->a->items[i]);
+        rnode *raw = i + 2 < props->nkids ? props->kids[i + 2] : NULL;
+        if (!now || (is_handler(raw) && now->kind == V_HANDLER && same_value(now, fresh->b->items[i], 0)))
+            continue;
+        if (same_value(now, fresh->b->items[i], 0))
+            continue;
+        if (is_script_block(raw) && now->kind == V_SCRIPT && fresh->b->items[i]->kind == V_SCRIPT) {
+            bool t = false;
+            if (update_script(w, raw, fresh->b->items[i], now, &t, depth + 1)) {
+                *touched |= t;
+                continue;
+            }
+        }
+        rnode *k = value_node(w, now, 0);
+        if (!k) {
+            char n[64] = "?";
+            if (i < fresh->a->n && fresh->a->items[i])
+                as_show(fresh->a->items[i], n, sizeof n);
+            LOGF(LOG_UNIMPL, "AppleScript: the property %s holds a value we can't write (%s): kept as it was\n", n,
+                 w->why ? w->why : "?");
+            continue;
+        }
+        while (props->nkids < i + 3)
+            kid_add(props, NULL, 0);
+        props->kids[i + 2] = k;
+        *touched = true;
+    }
+
+    /* Globals the script made: a name and a value each, after the rest. */
+    if (cur->c && cur->c->n && props->nkids == names->nkids + 2) {
+        for (uint32_t i = 0; i < cur->c->n; i++) {
+            as_obj *key = cur->c->keys[i], *val = cur->c->items[i];
+            if (!key || key->kind != V_IDENT || !val || val->kind == V_UNDEF)
+                continue;
+            bool known = false;
+            for (uint32_t j = cur->b->n; j < count && !known; j++)
+                known = same_name(key, fresh->a->items[j]);
+            if (known)
+                continue;
+            rnode *k = value_node(w, val, 0);
+            rnode *nm = ident_node(w->g, key->bytes, key->n);
+            if (!k || !nm) {
+                LOGF(LOG_UNIMPL, "AppleScript: the global %.*s holds a value we can't write: not kept\n", (int)key->n,
+                     key->bytes);
+                continue;
+            }
+            kid_add(names, nm, 0);
+            kid_add(props, k, 0);
+            *touched = true;
+        }
+    }
+    if (names->nkids > 65535 || props->nkids > 65535)
+        return false;
+    names->size = (uint16_t)names->nkids;
+    props->size = (uint16_t)props->nkids;
+    return true;
+}
+
+/* A script object of a compiled script of its own (`load script`): that
+ * script's objects read into the graph, as the script is now; NULL if it
+ * can't be. */
+static rnode *graft_script(wctx *w, as_obj *s)
+{
+    rnode *before = w->g->all;
+    size_t head, tail;
+    rnode *root;
+    if (!graph_read(w->g, s->d->bytes, s->d->n, &head, &root, &tail))
+        return NULL;
+    /* its objects are numbered as new ones */
+    for (rnode *n = w->g->all; n && n != before; n = n->all)
+        n->fresh = true;
+    root->ref = 1;
+    char why[128];
+    as_obj *fresh = as_fasload(s->d->bytes, s->d->n, why, sizeof why);
+    bool touched = false;
+    index_handlers(w);
+    if (!update_script(w, root, fresh, s, &touched, 1))
+        return NULL;
+    /* AppleScript's empty script object is the same one everywhere */
+    if (root->nkids >= 3 && root->kids[2] && is_script_block(root->kids[2]) && !root->kids[2]->nkids) {
+        if (w->ascr)
+            root->kids[2] = w->ascr;
+        else
+            w->ascr = root->kids[2];
+    }
+    return root;
+}
+
+/* A script object: [name, statement, parent, property vector], the
+ * vector being something, the names, then the values. */
+static rnode *script_node(wctx *w, as_obj *s, int depth)
+{
+    for (uint32_t i = 0; i < w->ns; i++)
+        if (w->sv[i] == s)
+            return w->sn[i];
+    if (depth > 32 || !s->a || !s->b)
+        return NULL;
+    graph *g = w->g;
+    rnode *so;
+    if (s->d && s->d->kind == V_BYTES) {
+        so = graft_script(w, s);
+        if (!so)
+            return NULL;
+    } else {
+        so = block(g, 15);
+        if (w->ns == w->scap) {
+            w->scap = w->scap ? w->scap * 2 : 8;
+            w->sv = bb_host_realloc(w->sv, w->scap * sizeof *w->sv);
+            w->sn = bb_host_realloc(w->sn, w->scap * sizeof *w->sn);
+        }
+        w->sv[w->ns] = s;
+        w->sn[w->ns++] = so;
+        rnode *props = leaf(g, 16, 1, 0, NULL, 0), *names = leaf(g, 16, 1, 0, NULL, 0);
+        kid_add(props, leaf(g, 1, -1, 0, NULL, 0), 0);
+        kid_add(props, names, 0);
+        for (uint32_t i = 0; i < s->a->n && i < s->b->n; i++) {
+            rnode *nm = handler_name(w, s->a->items[i], depth);
+            rnode *val = value_node(w, s->b->items[i], depth + 1);
+            if (!nm || !val)
+                return NULL;
+            kid_add(names, nm, 0);
+            kid_add(props, val, 0);
+        }
+        /* its globals are properties too */
+        for (uint32_t i = 0; s->c && i < s->c->n; i++) {
+            as_obj *key = s->c->keys[i], *val = s->c->items[i];
+            if (!key || key->kind != V_IDENT || !val || val->kind == V_UNDEF)
+                continue;
+            rnode *nm = ident_node(g, key->bytes, key->n), *vn = value_node(w, val, depth + 1);
+            if (!nm || !vn)
+                return NULL;
+            kid_add(names, nm, 0);
+            kid_add(props, vn, 0);
+        }
+        if (names->nkids > 65535 || props->nkids > 65535)
+            return NULL;
+        names->size = (uint16_t)names->nkids;
+        props->size = (uint16_t)props->nkids;
+        kid_add(so, s->nm ? ident_node(g, s->nm->bytes, s->nm->n) : leaf(g, 1, -1, 0, NULL, 0), 0);
+        kid_add(so, leaf(g, 1, -1, 0, NULL, 0), 0);
+        if (s->i) {
+            if (!w->ascr)
+                w->ascr = block(g, 15);
+            kid_add(so, w->ascr, 0);
+        } else {
+            kid_add(so, NULL, 0);
+        }
+        kid_add(so, props, 0);
+        so->size = 4;
+        return so;
+    }
+    if (w->ns == w->scap) {
+        w->scap = w->scap ? w->scap * 2 : 8;
+        w->sv = bb_host_realloc(w->sv, w->scap * sizeof *w->sv);
+        w->sn = bb_host_realloc(w->sn, w->scap * sizeof *w->sn);
+    }
+    w->sv[w->ns] = s;
+    w->sn[w->ns++] = so;
+    return so;
+}
+
+static void wctx_free(wctx *w)
+{
+    bb_host_free(w->handlers);
+    bb_host_free(w->sv);
+    bb_host_free(w->sn);
+}
+
 static const uint8_t value_head[] = "FasdUAS 1.101.10";
 static const uint8_t value_tail[] = { 0, 'a', 's', 'c', 'r', 0, 1, 0, 13, 0xFA, 0xDE, 0xDE, 0xAD };
 
 uint8_t *as_fasdump(as_obj *v, const uint8_t *orig, size_t orig_len, size_t *out_len, char *err, size_t errlen)
 {
     graph g = { 0 };
+    wctx w = { .g = &g };
     uint8_t *out = NULL;
     *out_len = 0;
     snprintf(err, errlen, "%s", "");
 
     if (!v || v->kind != V_SCRIPT || !orig) {
-        /* A value of its own: it is the root. */
-        handler_map none = { 0 };
-        rnode *root = value_node(&g, v, &none, 0);
-        if (!root) {
-            snprintf(err, errlen, "a value we can't write");
+        /* A value of its own: it is the root (a script object as a
+         * script of its own, AppleScript its parent). */
+        rnode *root = NULL;
+        if (v && v->kind == V_SCRIPT && !v->d) {
+            int32_t own = v->i;
+            v->i = 1;
+            root = value_node(&w, v, 0);
+            v->i = own;
         } else {
-            uint8_t *w = graph_write(&g, root, true, 0, 0, value_head, sizeof value_head - 1, value_tail,
-                                     sizeof value_tail, out_len);
-            if (w) {
+            root = value_node(&w, v, 0);
+        }
+        if (!root) {
+            snprintf(err, errlen, "%s", w.why ? w.why : "a value we can't write");
+        } else {
+            const uint8_t *head = value_head, *tail = value_tail;
+            size_t nhead = sizeof value_head - 1, ntail = sizeof value_tail;
+            if (v->kind == V_SCRIPT && v->d) {
+                /* a loaded script keeps its own header and trailer */
+                size_t h, t;
+                graph g2 = { 0 };
+                rnode *r2;
+                if (graph_read(&g2, v->d->bytes, v->d->n, &h, &r2, &t)) {
+                    head = v->d->bytes;
+                    nhead = h;
+                    tail = v->d->bytes + t;
+                    ntail = v->d->n - t;
+                }
+                graph_free(&g2);
+            }
+            uint8_t *wr = graph_write(&g, root, true, 0, 0, head, nhead, tail, ntail, out_len);
+            if (wr) {
                 out = bb_malloc(*out_len, BB_BYTES);
-                memcpy(out, w, *out_len);
-                bb_host_free(w);
+                memcpy(out, wr, *out_len);
+                bb_host_free(wr);
             } else {
                 snprintf(err, errlen, "too many objects");
             }
         }
+        wctx_free(&w);
         graph_free(&g);
         return out;
     }
@@ -741,109 +1232,39 @@ uint8_t *as_fasdump(as_obj *v, const uint8_t *orig, size_t orig_len, size_t *out
     bool renumber = w0 && n0 == orig_len && !memcmp(w0, orig, n0);
     bb_host_free(w0);
 
-    /* The property vector, found as the loader finds it. */
-    rnode *props = NULL;
-    for (uint32_t i = root->nkids; i-- > 0 && !props;) {
-        rnode *p = root->kids[i];
-        if (is_vector(p) && p->nkids >= 2 && is_vector(p->kids[1]))
-            props = p;
-    }
     char why[128];
-    as_obj *fresh = props ? as_fasload(orig, orig_len, why, sizeof why) : NULL;
-    if (!props || !fresh || fresh->kind != V_SCRIPT || !v->b || !fresh->b || !fresh->a || v->b->n > fresh->b->n) {
+    as_obj *fresh = as_fasload(orig, orig_len, why, sizeof why);
+    index_handlers(&w);
+    if (root->nkids >= 3 && root->kids[2] && is_script_block(root->kids[2]) && !root->kids[2]->nkids)
+        w.ascr = root->kids[2];
+    bool touched = false, ok = true;
+    if (is_handler(root)) {
+        /* a run handler alone: it has nothing to change */
+        if (v->c && v->c->n)
+            LOGF(LOG_UNIMPL, "AppleScript: a script that is a run handler alone keeps no globals\n");
+    } else if (!update_script(&w, root, fresh, v, &touched, 0)) {
         snprintf(err, errlen, "the script's properties aren't where they were read");
-        graph_free(&g);
-        return NULL;
+        ok = false;
     }
-    rnode *names = props->kids[1];
-    /* Each name's value now: the script's own, or for the globals an
-     * earlier store wrote (names the script object read without), its
-     * global of that name. */
-    uint32_t count = fresh->b->n;
-    as_obj **now = bb_host_calloc(count + 1, sizeof *now);
-    for (uint32_t i = 0; i < count; i++)
-        now[i] = i < v->b->n ? v->b->items[i] : global_named(v->c, fresh->a->items[i]);
-
-    handler_map hm = { 0 };
-    hm.values = bb_host_calloc(count + 1, sizeof *hm.values);
-    hm.nodes = bb_host_calloc(count + 1, sizeof *hm.nodes);
-    for (uint32_t i = 0; i < count; i++) {
-        rnode *raw = i + 2 < props->nkids ? props->kids[i + 2] : NULL;
-        if (is_handler(raw) && now[i] && now[i]->kind == V_HANDLER) {
-            hm.values[hm.n] = now[i];
-            hm.nodes[hm.n++] = raw;
-        }
-    }
-
-    /* Each property: its object as read unless its value changed. */
-    bool touched = false;
-    for (uint32_t i = 0; i < count; i++) {
-        as_obj *cur = now[i];
-        rnode *raw = i + 2 < props->nkids ? props->kids[i + 2] : NULL;
-        if (!cur || (is_handler(raw) && cur->kind == V_HANDLER))
-            continue;
-        if (same_value(cur, fresh->b->items[i], 0))
-            continue;
-        rnode *k = value_node(&g, cur, &hm, 0);
-        if (!k) {
-            char n[64] = "?";
-            if (i < fresh->a->n && fresh->a->items[i])
-                as_show(fresh->a->items[i], n, sizeof n);
-            LOGF(LOG_UNIMPL, "AppleScript: the property %s holds a value we can't write: kept as it was\n", n);
-            continue;
-        }
-        while (props->nkids < i + 3)
-            kid_add(props, NULL, 0);
-        props->kids[i + 2] = k;
-        touched = true;
-    }
-
-    /* Globals the script made: a name and a value each, after the rest. */
-    if (v->c && v->c->n && props->nkids == names->nkids + 2) {
-        for (uint32_t i = 0; i < v->c->n; i++) {
-            as_obj *key = v->c->keys[i], *val = v->c->items[i];
-            if (!key || key->kind != V_IDENT || !val || val->kind == V_UNDEF)
-                continue;
-            bool known = false;
-            for (uint32_t j = v->b->n; j < count && !known; j++)
-                known = same_name(key, fresh->a->items[j]);
-            if (known)
-                continue;
-            rnode *k = value_node(&g, val, &hm, 0);
-            rnode *nm = ident_node(&g, key->bytes, key->n);
-            if (!k || !nm) {
-                LOGF(LOG_UNIMPL, "AppleScript: the global %.*s holds a value we can't write: not kept\n", (int)key->n,
-                     key->bytes);
-                continue;
-            }
-            kid_add(names, nm, 0);
-            kid_add(props, k, 0);
-            touched = true;
-        }
-    }
-    bb_host_free(now);
-    if (!touched) {
+    if (!ok) {
+        /* not written */
+    } else if (!touched) {
         /* Nothing changed: the data as it was. */
         out = bb_malloc(orig_len ? orig_len : 1, BB_BYTES);
         memcpy(out, orig, orig_len);
         *out_len = orig_len;
-    } else if (names->nkids > 65535 || props->nkids > 65535) {
-        snprintf(err, errlen, "too many properties");
     } else {
-        names->size = (uint16_t)names->nkids;
-        props->size = (uint16_t)props->nkids;
-        uint8_t *w = graph_write(&g, root, renumber, max_pos, min_neg, orig, head, orig + tail, orig_len - tail,
-                                 out_len);
-        if (w) {
+        uint8_t *wr = graph_write(&g, root, renumber, max_pos, min_neg, orig, head, orig + tail, orig_len - tail,
+                                  out_len);
+        if (wr) {
             out = bb_malloc(*out_len ? *out_len : 1, BB_BYTES);
-            memcpy(out, w, *out_len);
-            bb_host_free(w);
+            memcpy(out, wr, *out_len);
+            bb_host_free(wr);
         } else {
             snprintf(err, errlen, "too many objects");
         }
     }
-    bb_host_free(hm.values);
-    bb_host_free(hm.nodes);
+    wctx_free(&w);
     graph_free(&g);
     return out;
 }
@@ -863,4 +1284,23 @@ bool as_fasdump_check(const uint8_t *data, size_t len)
     }
     graph_free(&g);
     return same;
+}
+
+/* Whether a script, written with every object made anew from its values
+ * (as a script object made at run time is), reads back as the same
+ * values (the tests check the corpus's scripts); true for data that
+ * doesn't read as a script. */
+bool as_fasdump_rebuild_check(const uint8_t *data, size_t len)
+{
+    char why[128];
+    as_obj *v = as_fasload(data, len, why, sizeof why);
+    if (!v)
+        return true; /* nothing read, nothing to write */
+    size_t n;
+    uint8_t *out = as_fasdump(v, NULL, 0, &n, why, sizeof why);
+    if (!out)
+        return false;
+    as_obj *back = as_fasload(out, n, why, sizeof why);
+    bb_free(out);
+    return back && same_value(v, back, 0);
 }

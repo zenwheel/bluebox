@@ -365,6 +365,13 @@ static as_obj *spec_path(gaddr spec)
     int16_t vref = (int16_t)rd16(spec + FSSpec_vRefNum_off);
     int32_t dir = (int32_t)rd32(spec + FSSpec_parID_off);
     uint8_t len = rd8(spec + FSSpec_name_off);
+    /* a folder's path ends with a colon, as AppleScript writes one */
+    for (uint32_t i = 0; i < CInfoPBRec_SIZEOF; i++)
+        wr8(pb + i, 0);
+    wr32(pb + DirInfo_ioNamePtr_off, spec + FSSpec_name_off);
+    wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+    wr32(pb + DirInfo_ioDrDirID_off, (uint32_t)dir);
+    bool folder = len && !tb_PBGetCatInfo(pb, false) && (rd8(pb + DirInfo_ioFlAttrib_off) & 0x10);
     gget(parts[np], spec + FSSpec_name_off + 1, len > 63 ? 63 : len);
     parts[np++][len > 63 ? 63 : len] = 0;
     while (dir > 1 && np < 16) {
@@ -386,7 +393,7 @@ static as_obj *spec_path(gaddr spec)
     as_obj *t = as_text("", 0);
     for (int i = np; i-- > 0;) {
         as_text_append(t, parts[i], strlen(parts[i]));
-        if (i)
+        if (i || folder)
             as_text_append(t, ":", 1);
     }
     return t;
@@ -428,6 +435,404 @@ as_obj *as_file_path(as_obj *file)
         as_clear_error();
     if (!r && file->code == T("alis"))
         r = recorded_path(file);
+    return r;
+}
+
+static int32_t pb_call(int16_t (*fn)(gaddr, bool), int16_t refnum, gaddr buf, int32_t count, int32_t *actual);
+
+/* new file: a file the user names (Standard File's save panel), as a
+ * file specification; with a prompt and a default name. */
+static as_obj *new_file(as_obj *params)
+{
+    gaddr reply = tb_NewPtr(StandardFileReply_SIZEOF, false, true);
+    gaddr prompt = 0, name = 0;
+    as_obj *p = param(params, "prmt"), *d = param(params, "dfnm");
+    as_obj *pt = p ? as_to_text(as_deref(p)) : as_cstr("New file name:");
+    as_obj *dt = d ? as_to_text(as_deref(d)) : as_cstr("untitled");
+    if (!pt || !dt) {
+        tb_DisposePtr(reply);
+        return NULL;
+    }
+    prompt = guest_pstr(pt);
+    name = guest_pstr(dt);
+    tb_StandardPutFile(prompt, name, reply);
+    as_obj *r;
+    if (rd8(reply + StandardFileReply_sfGood_off)) {
+        uint8_t b[FSSpec_SIZEOF];
+        gget(b, reply + StandardFileReply_sfFile_off, FSSpec_SIZEOF);
+        r = as_desc(T("fss "), b, FSSpec_SIZEOF);
+    } else {
+        r = as_raise(asErrUserCanceled, NULL, "User canceled.");
+    }
+    tb_DisposePtr(prompt);
+    tb_DisposePtr(name);
+    tb_DisposePtr(reply);
+    return r;
+}
+
+
+/* A file a script names: file "Disk:Folder:Name" is a file specification
+ * (the file need not be there), alias "..." an alias to one that is. */
+as_obj *as_file_value(uint32_t cls, as_obj *path)
+{
+    as_obj *t = as_to_text(path);
+    if (!t)
+        return NULL;
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), name = guest_pstr(t);
+    int16_t err = tb_FSMakeFSSpec(0, 0, name, spec);
+    tb_DisposePtr(name);
+    as_obj *r = NULL;
+    if (err && !(err == fnfErr && cls != T("alis"))) {
+        char sh[300];
+        as_show(t, sh, sizeof sh);
+        r = as_raise(err == fnfErr || err == -120 || err == -35 ? -43 : err, path, "File %s wasn't found.", sh);
+    } else if (cls == T("alis")) {
+        r = alias_of_spec(spec);
+    } else {
+        uint8_t b[FSSpec_SIZEOF];
+        gget(b, spec, FSSpec_SIZEOF);
+        r = as_desc(T("fss "), b, FSSpec_SIZEOF);
+    }
+    tb_DisposePtr(spec);
+    return r;
+}
+
+/* A fork of a file, read whole (bb_malloc'd); NULL with *err. */
+static uint8_t *read_fork(gaddr spec, bool rsrc, size_t *len, int16_t *err)
+{
+    gaddr rp = tb_NewPtr(2, false, true);
+    *err = rsrc ? tb_FSpOpenRF(spec, 1, rp) : tb_FSpOpenDF(spec, 1, rp);
+    int16_t refnum = (int16_t)rd16(rp);
+    tb_DisposePtr(rp);
+    if (*err)
+        return NULL;
+    int32_t eof = 0, got = 0;
+    pb_call(tb_PBGetEOF, refnum, 0, 0, &eof);
+    uint8_t *out = NULL;
+    gaddr buf = eof > 0 ? tb_NewPtr(eof, false, false) : 0;
+    if (eof > 0 && !buf) {
+        *err = memFullErr;
+    } else if (eof > 0) {
+        *err = (int16_t)pb_call(tb_PBRead, refnum, buf, eof, &got);
+        if (!*err || *err == -39) {
+            *err = 0;
+            out = bb_malloc((size_t)got + 1, BB_BYTES);
+            gget(out, buf, (uint32_t)got);
+            *len = (size_t)got;
+        }
+        tb_DisposePtr(buf);
+    } else {
+        out = bb_malloc(1, BB_BYTES);
+        *len = 0;
+    }
+    pb_call(tb_PBClose, refnum, 0, 0, NULL);
+    return out;
+}
+
+static uint32_t be32_at(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+static void be32_put(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+/* A resource in a resource fork's bytes, by type and ID: where its data is. */
+static const uint8_t *fork_resource(const uint8_t *f, size_t n, uint32_t type, int16_t id, size_t *len)
+{
+    if (n < 16)
+        return NULL;
+    uint32_t doff = be32_at(f), moff = be32_at(f + 4);
+    if (moff > n || n - moff < 30 || doff > n)
+        return NULL;
+    const uint8_t *m = f + moff;
+    size_t mlen = n - moff;
+    uint32_t tl = (uint32_t)(m[24] << 8 | m[25]);
+    if (tl + 2 > mlen)
+        return NULL;
+    uint32_t ntypes = (uint32_t)((m[tl] << 8 | m[tl + 1]) + 1) & 0xFFFF;
+    for (uint32_t t = 0; t < ntypes; t++) {
+        uint32_t e = tl + 2 + 8 * t;
+        if (e + 8 > mlen)
+            return NULL;
+        if (be32_at(m + e) != type)
+            continue;
+        uint32_t count = (uint32_t)((m[e + 4] << 8 | m[e + 5]) + 1) & 0xFFFF, rl = tl + (uint32_t)(m[e + 6] << 8 | m[e + 7]);
+        for (uint32_t k = 0; k < count; k++) {
+            uint32_t r = rl + 12 * k;
+            if (r + 12 > mlen)
+                return NULL;
+            if ((int16_t)(m[r] << 8 | m[r + 1]) != id)
+                continue;
+            uint32_t off = doff + (be32_at(m + r + 4) & 0xFFFFFF);
+            if (off + 4 > n || be32_at(f + off) > n - off - 4)
+                return NULL;
+            *len = be32_at(f + off);
+            return f + off + 4;
+        }
+    }
+    return NULL;
+}
+
+/* load script: a compiled script file's 'scpt' 128 (AppleScript 1.x
+ * keeps it in the resource fork), else its data fork. */
+as_obj *as_load_script_file(as_obj *file)
+{
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    if (!file_spec(file, spec)) {
+        tb_DisposePtr(spec);
+        return NULL;
+    }
+    size_t n = 0, len = 0;
+    int16_t err;
+    as_obj *r = NULL;
+    uint8_t *fork = read_fork(spec, true, &n, &err);
+    const uint8_t *d = fork ? fork_resource(fork, n, T("scpt"), 128, &len) : NULL;
+    if (d) {
+        r = as_script_from_data(d, len);
+    } else {
+        bb_free(fork);
+        fork = read_fork(spec, false, &n, &err);
+        if (fork && n >= 12 && (!memcmp(fork, "FasdUAS ", 8) || (fork[0] == '#' && fork[1] == '!')))
+            r = as_script_from_data(fork, n);
+        else if (err)
+            r = as_raise(err, file, "Can't read the script file (error %d).", err);
+        else
+            r = as_raise(-192 /* resNotFound */, file, "The file isn't a compiled script.");
+    }
+    bb_free(fork);
+    tb_DisposePtr(spec);
+    return r;
+}
+
+/* store script: a compiled script file ('osas', Script Editor's), its
+ * script in 'scpt' 128 of an otherwise empty resource fork. */
+static as_obj *store_script(as_obj *direct, as_obj *params)
+{
+    if (!direct)
+        return as_raise(-50, NULL, "store script needs a script.");
+    as_obj *file = param(params, "fpth");
+    if (!file)
+        return as_raise(-50, direct, "store script needs a file to store the script in.");
+    as_obj *repl = param(params, "savo");
+    uint32_t mode = repl && repl->kind == V_CONST ? (uint32_t)repl->code : T("ask ");
+    if (repl && repl->kind == V_BOOL)
+        mode = repl->i ? T("yes ") : T("no  ");
+    if (file->kind == V_REF && !as_app_rooted(file))
+        file = as_deref(file);
+    if (!file)
+        return NULL;
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), finfo = tb_NewPtr(16, false, true);
+    as_obj *result = NULL;
+    size_t len = 0;
+    uint8_t *data = NULL;
+    if (file->kind == V_DESC && file->code == T("fss ") && file->n >= FSSpec_SIZEOF) {
+        gput(spec, file->bytes, FSSpec_SIZEOF);
+    } else if (!file_spec(file, spec)) {
+        as_obj *t = as_to_text(file);
+        if (!t)
+            goto done;
+        as_clear_error();
+        as_obj *f = as_file_value(T("file"), t);
+        if (!f)
+            goto done;
+        gput(spec, f->bytes, FSSpec_SIZEOF);
+    }
+    if (tb_FSpGetFInfo(spec, finfo) == noErr) {
+        if (mode == T("no  ")) {
+            result = as_raise(-48 /* dupFNErr */, file, "Duplicate file name.");
+            goto done;
+        }
+        if (mode == T("ask ")) {
+            machine_script_dialog dlg = { .kind = MACHINE_SCRIPT_DIALOG, .icon = MACHINE_ALERT_CAUTION };
+            snprintf(dlg.message, sizeof dlg.message, "A file of that name already exists. Replace it?");
+            snprintf(dlg.buttons[0], sizeof dlg.buttons[0], "Cancel");
+            snprintf(dlg.buttons[1], sizeof dlg.buttons[1], "Replace");
+            dlg.nbuttons = 2;
+            dlg.default_button = 2;
+            dlg.cancel_button = 1;
+            if (as_ask(&dlg) != 2) {
+                result = as_raise(asErrUserCanceled, NULL, "User canceled.");
+                goto done;
+            }
+        }
+        int16_t err = tb_FSpDelete(spec);
+        if (err) {
+            result = as_raise(err, file, "Can't replace the file (error %d).", err);
+            goto done;
+        }
+    }
+    as_obj *v = direct->kind == V_REF && !as_app_rooted(direct) ? as_deref(direct) : direct;
+    if (!v || !(data = as_script_to_data(v, &len)))
+        goto done;
+    int16_t err = tb_FSpCreate(spec, (int32_t)T("ToyS"), (int32_t)T("osas"), 0);
+    if (!err) {
+        /* the fork: its header, the script's data, the map with one type */
+        size_t n = 256 + 4 + len + 50;
+        uint8_t *fork = bb_calloc(1, n, BB_BYTES);
+        uint32_t doff = 256, moff = (uint32_t)(256 + 4 + len), dlen = (uint32_t)(4 + len);
+        uint32_t hdr[4] = { doff, moff, dlen, 50 };
+        for (int i = 0; i < 4; i++) {
+            be32_put(fork + 4 * i, hdr[i]);
+            be32_put(fork + moff + 4 * i, hdr[i]);
+        }
+        be32_put(fork + doff, (uint32_t)len);
+        memcpy(fork + doff + 4, data, len);
+        uint8_t *m = fork + moff;
+        m[24] = 0, m[25] = 28;      /* the type list */
+        m[26] = 0, m[27] = 50;      /* the name list (empty) */
+        m[28] = 0, m[29] = 0;       /* one type */
+        be32_put(m + 30, T("scpt"));
+        m[34] = 0, m[35] = 0;       /* one of it */
+        m[36] = 0, m[37] = 10;      /* its reference list */
+        m[38] = 0, m[39] = 128;     /* ID 128 */
+        m[40] = 0xFF, m[41] = 0xFF; /* no name */
+        gaddr rp = tb_NewPtr(2, false, true);
+        err = tb_FSpOpenRF(spec, 2, rp);
+        int16_t refnum = (int16_t)rd16(rp);
+        tb_DisposePtr(rp);
+        if (!err) {
+            gaddr buf = tb_NewPtr((int32_t)n, false, false);
+            if (!buf) {
+                err = memFullErr;
+            } else {
+                gput(buf, fork, (uint32_t)n);
+                err = (int16_t)pb_call(tb_PBWrite, refnum, buf, (int32_t)n, NULL);
+                tb_DisposePtr(buf);
+            }
+            pb_call(tb_PBClose, refnum, 0, 0, NULL);
+        }
+        bb_free(fork);
+    }
+    if (err)
+        result = as_raise(err, file, "Can't store the script (error %d).", err);
+    else
+        result = as_undef();
+done:
+    bb_free(data);
+    tb_DisposePtr(spec);
+    tb_DisposePtr(finfo);
+    return result;
+}
+
+/* list folder: the names of what a folder holds, invisible ones too
+ * unless `without invisibles`. */
+static as_obj *list_folder(as_obj *direct, as_obj *params)
+{
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    if (!direct || !file_spec(direct, spec)) {
+        tb_DisposePtr(spec);
+        return direct ? NULL : as_raise(-50, NULL, "list folder needs a folder.");
+    }
+    bool invisibles = true;
+    as_obj *inv = param(params, "lfiv");
+    if (inv)
+        as_truth(as_deref(inv), &invisibles);
+    gaddr pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true), name = tb_NewPtr(256, false, true);
+    int16_t vref = (int16_t)rd16(spec + FSSpec_vRefNum_off);
+    /* the folder's own ID */
+    wr32(pb + DirInfo_ioNamePtr_off, spec + FSSpec_name_off);
+    wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+    wr32(pb + DirInfo_ioDrDirID_off, rd32(spec + FSSpec_parID_off));
+    int16_t err = tb_PBGetCatInfo(pb, false);
+    as_obj *r;
+    if (err || !(rd8(pb + DirInfo_ioFlAttrib_off) & 0x10)) {
+        r = as_raise(err ? err : -120, direct, "That isn't a folder (error %d).", err ? err : -120);
+    } else {
+        int32_t dir = (int32_t)rd32(pb + DirInfo_ioDrDirID_off);
+        r = as_list(0);
+        for (int16_t i = 1; i < 32000; i++) {
+            for (uint32_t k = 0; k < CInfoPBRec_SIZEOF; k++)
+                wr8(pb + k, 0);
+            wr32(pb + DirInfo_ioNamePtr_off, name);
+            wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+            wr16(pb + DirInfo_ioFDirIndex_off, (uint16_t)i);
+            wr32(pb + DirInfo_ioDrDirID_off, (uint32_t)dir);
+            if (tb_PBGetCatInfo(pb, false))
+                break;
+            /* Finder flags: 0x4000 invisible (files' and folders' alike) */
+            bool hidden = (rd16(pb + HFileInfo_ioFlFndrInfo_off + 8) & 0x4000) != 0;
+            if (hidden && !invisibles)
+                continue;
+            uint8_t len = rd8(name);
+            char buf[256];
+            gget(buf, name + 1, len);
+            as_list_push(r, as_text(buf, len));
+        }
+    }
+    tb_DisposePtr(pb);
+    tb_DisposePtr(name);
+    tb_DisposePtr(spec);
+    return r;
+}
+
+/* path to: the applet's own file (me, the current application), the
+ * startup disk, or one of the System's folders (FindFolder's types);
+ * as text when `as string` asks. */
+static as_obj *path_to(as_obj *direct, as_obj *params)
+{
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    as_obj *r = NULL;
+    /* in a tell, a folder's name reads as a property of the application */
+    if (direct && direct->kind == V_REF && direct->btype == REF_PROPERTY && direct->b && direct->b->kind == V_CONST)
+        direct = direct->b;
+    uint32_t what = direct && direct->kind == V_CONST ? (uint32_t)direct->code : 0;
+    if (!direct || direct->kind == V_SCRIPT || what == T("cura") || what == T("ascr")) {
+        gaddr pb = tb_NewPtr(FCBPBRec_SIZEOF, false, true), name = tb_NewPtr(256, false, true);
+        wr32(pb + FCBPBRec_ioNamePtr_off, name);
+        wr16(pb + FCBPBRec_ioRefNum_off, rd16(LM_CurApRefNum));
+        int16_t err = tb_PBGetFCBInfo(pb, false);
+        if (!err) {
+            wr16(spec + FSSpec_vRefNum_off, rd16(pb + FCBPBRec_ioFCBVRefNum_off));
+            wr32(spec + FSSpec_parID_off, rd32(pb + FCBPBRec_ioFCBParID_off));
+            for (uint32_t i = 0; i < 64; i++)
+                wr8(spec + FSSpec_name_off + i, rd8(name + i));
+            r = alias_of_spec(spec);
+        } else {
+            r = as_raise(err, direct, "Can't find the application's file (error %d).", err);
+        }
+        tb_DisposePtr(pb);
+        tb_DisposePtr(name);
+    } else if (what) {
+        gaddr vp = tb_NewPtr(2, false, true), dp = tb_NewPtr(4, false, true);
+        int16_t err = what == T("boot") ? tb_FindFolder(-32768, (int32_t)T("macs"), false, vp, dp)
+                                        : tb_FindFolder(-32768, (int32_t)what, false, vp, dp);
+        if (!err) {
+            gaddr empty = tb_NewPtr(2, false, true);
+            int16_t vref = (int16_t)rd16(vp);
+            int32_t dir = what == T("boot") ? 1 : (int32_t)rd32(dp);
+            if (what == T("boot")) {
+                /* the volume itself: its root's name, in its parent */
+                gaddr pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true), name = tb_NewPtr(256, false, true);
+                wr32(pb + DirInfo_ioNamePtr_off, name);
+                wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+                wr16(pb + DirInfo_ioFDirIndex_off, (uint16_t)-1);
+                wr32(pb + DirInfo_ioDrDirID_off, 2);
+                err = tb_PBGetCatInfo(pb, false);
+                if (!err)
+                    err = tb_FSMakeFSSpec(vref, 1, name, spec);
+                tb_DisposePtr(pb);
+                tb_DisposePtr(name);
+            } else {
+                err = tb_FSMakeFSSpec(vref, dir, empty, spec);
+            }
+            tb_DisposePtr(empty);
+        }
+        tb_DisposePtr(vp);
+        tb_DisposePtr(dp);
+        r = err ? as_raise(err == fnfErr ? -43 : err, direct, "Can't find that folder (error %d).", err) : alias_of_spec(spec);
+    } else {
+        r = as_raise(-1700, direct, "path to needs a folder or the application.");
+    }
+    tb_DisposePtr(spec);
+    as_obj *as = param(params, "rtyp");
+    if (r && as && as->kind == V_CONST) {
+        as_obj *p = as_file_path(r);
+        if ((uint32_t)as->code == T("TEXT") || (uint32_t)as->code == T("ctxt") || (uint32_t)as->code == T("utxt"))
+            r = p ? p : as_raise(-1700, r, "Can't make the path into text.");
+    }
     return r;
 }
 
@@ -537,6 +942,110 @@ static as_obj *read_file(as_obj *direct, as_obj *params)
     as_obj *t = as_text(host, (size_t)got);
     bb_free(host);
     return t;
+}
+
+/* write: text (or data) to a file opened for access (its reference
+ * number) or to a file, at its mark, `starting at` a byte (1 the first;
+ * eof the end) and `for` so many bytes; set eof: a file's length. */
+static as_obj *write_file(as_obj *direct, as_obj *params)
+{
+    as_obj *to = param(params, "refn");
+    if (!direct || !to)
+        return as_raise(-50, NULL, "write needs something to write and a file.");
+    to = as_deref(to);
+    if (!to)
+        return NULL;
+    const uint8_t *bytes;
+    uint32_t n;
+    as_obj *d = direct;
+    if (d->kind == V_DESC && d->code != T("TEXT")) {
+        bytes = d->bytes;
+        n = d->n;
+    } else {
+        d = as_to_text(d);
+        if (!d)
+            return NULL;
+        bytes = d->bytes;
+        n = d->n;
+    }
+    as_obj *count = param(params, "for ");
+    double x;
+    bool is_int;
+    if (count && as_to_number(as_deref(count), &x, &is_int) && x >= 0 && x < n)
+        n = (uint32_t)x;
+    int16_t refnum;
+    bool opened = false;
+    if (as_to_number(to, &x, &is_int) && is_int) {
+        refnum = (int16_t)x;
+    } else {
+        int16_t err = open_file(to, true, &refnum);
+        if (err == 1)
+            return NULL;
+        if (err)
+            return as_raise(err, to, "Can't open the file for writing (error %d).", err);
+        opened = true;
+    }
+    gaddr pb = tb_NewPtr(IOParam_SIZEOF + 16, false, true), buf = tb_NewPtr(n ? (int32_t)n : 1, false, false);
+    int16_t err = buf ? noErr : memFullErr;
+    if (buf) {
+        gput(buf, bytes, n);
+        wr16(pb + IOParam_ioRefNum_off, (uint16_t)refnum);
+        wr32(pb + IOParam_ioBuffer_off, buf);
+        wr32(pb + IOParam_ioReqCount_off, n);
+        wr16(pb + IOParam_ioPosMode_off, 0); /* fsAtMark */
+        as_obj *at = param(params, "wrat");
+        if (at) {
+            at = as_deref(at);
+            if (at && at->kind == V_CONST && (uint32_t)at->code == T("eof ")) {
+                wr16(pb + IOParam_ioPosMode_off, 2); /* fsFromLEOF */
+                wr32(pb + IOParam_ioPosOffset_off, 0);
+            } else if (at && as_to_number(at, &x, &is_int) && x >= 1) {
+                wr16(pb + IOParam_ioPosMode_off, 1); /* fsFromStart */
+                wr32(pb + IOParam_ioPosOffset_off, (uint32_t)(x - 1));
+            } else if (at && as_to_number(at, &x, &is_int) && x < 0) {
+                wr16(pb + IOParam_ioPosMode_off, 2); /* from the end: -1 the last byte */
+                wr32(pb + IOParam_ioPosOffset_off, (uint32_t)(int32_t)(x + 1));
+            }
+        } else if (opened) {
+            wr16(pb + IOParam_ioPosMode_off, 1);
+            wr32(pb + IOParam_ioPosOffset_off, 0);
+        }
+        err = tb_PBWrite(pb, false);
+        tb_DisposePtr(buf);
+    }
+    tb_DisposePtr(pb);
+    if (opened)
+        pb_call(tb_PBClose, refnum, 0, 0, NULL);
+    return err ? as_raise(err, to, "Can't write to the file (error %d).", err) : as_undef();
+}
+
+static as_obj *set_eof(as_obj *direct, as_obj *params)
+{
+    as_obj *to = param(params, "set2");
+    double x, len;
+    bool is_int;
+    if (!direct || !to || !as_to_number(as_deref(to), &len, &is_int) || len < 0)
+        return as_raise(-50, direct, "set eof needs a file and a length.");
+    int16_t refnum;
+    bool opened = false;
+    if (as_to_number(direct, &x, &is_int) && is_int) {
+        refnum = (int16_t)x;
+    } else {
+        int16_t err = open_file(direct, true, &refnum);
+        if (err == 1)
+            return NULL;
+        if (err)
+            return as_raise(err, direct, "Can't open the file (error %d).", err);
+        opened = true;
+    }
+    gaddr pb = tb_NewPtr(IOParam_SIZEOF + 16, false, true);
+    wr16(pb + IOParam_ioRefNum_off, (uint16_t)refnum);
+    wr32(pb + IOParam_ioMisc_off, (uint32_t)len);
+    int16_t err = tb_PBSetEOF(pb, false);
+    tb_DisposePtr(pb);
+    if (opened)
+        pb_call(tb_PBClose, refnum, 0, 0, NULL);
+    return err ? as_raise(err, direct, "Can't set the file's length (error %d).", err) : as_undef();
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1111,6 +1620,12 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
             return choose_file(params);
         case 0x63686C74: /* 'chlt' */
             return choose_from_list(direct, params);
+        case 0x6C6F6164: /* 'load': load script */
+            return direct ? as_load_script_file(direct) : as_raise(-50, NULL, "load script needs a file.");
+        case 0x73746F72: /* 'stor': store script */
+            return store_script(direct, params);
+        case 0x6E77666C: /* 'nwfl': new file */
+            return new_file(params);
         case 0x64656C61: { /* 'dela' */
             double n = 0;
             bool is_int;
@@ -1140,6 +1655,14 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
             return clipboard_get();
         if (id == T("pClp"))
             return clipboard_set(direct);
+        if (id == T("gKey")) /* keys pressed: none, as nobody holds one down */
+            return as_list(0);
+        break;
+    case 0x65617273: /* 'ears': path to */
+        if (id == T("ffdr"))
+            return path_to(direct, params);
+        if (id == T("lfdr"))
+            return list_folder(direct, params);
         break;
     case 0x67747170: /* 'gtqp' */
         if (id == T("chlt"))
@@ -1148,6 +1671,10 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
     case 0x72647772: /* 'rdwr': file commands, on the guest's files */
         if (id == T("read"))
             return read_file(direct, params);
+        if (id == T("writ"))
+            return write_file(direct, params);
+        if (id == T("seof"))
+            return set_eof(direct, params);
         if (id == T("open")) {
             as_obj *perm = param(params, "perm");
             bool w = false;
@@ -1198,10 +1725,29 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
             return count_of(direct, params);
         if (!app && id == T("getd") && direct)
             return as_deref(direct);
+        if (!app && id == T("doex") && direct) { /* exists: whether it can be got */
+            as_obj *v = direct->kind == V_REF ? as_deref(direct) : direct;
+            if (v && v->kind == V_DESC && v->code == T("fss ") && v->n >= FSSpec_SIZEOF) {
+                gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), info = tb_NewPtr(CInfoPBRec_SIZEOF, false, true);
+                gput(spec, v->bytes, FSSpec_SIZEOF);
+                wr32(info + DirInfo_ioNamePtr_off, spec + FSSpec_name_off);
+                wr16(info + DirInfo_ioVRefNum_off, rd16(spec + FSSpec_vRefNum_off));
+                wr32(info + DirInfo_ioDrDirID_off, rd32(spec + FSSpec_parID_off));
+                bool there = tb_PBGetCatInfo(info, false) == noErr; /* a file or a folder */
+                tb_DisposePtr(spec);
+                tb_DisposePtr(info);
+                return as_bool(there);
+            }
+            if (!v)
+                as_clear_error();
+            return as_bool(v != NULL);
+        }
         break;
     case 0x6D697363: /* 'misc' */
         if (!app && id == T("actv"))
             return as_undef();
+        if (!app && id == T("curd")) /* AppleScript 1.1's current date */
+            return current_date();
         break;
     case 0x61657674: /* 'aevt' */
         if (!app && id == T("quit")) {

@@ -234,21 +234,46 @@ void as_record_set(as_obj *r, as_obj *key, as_obj *v)
     r->items[r->n++] = v;
 }
 
-/* A copy as `copy` makes: lists and records copied all the way down. */
-as_obj *as_clone(as_obj *v)
+static bool is_parent_name(const as_obj *n) { return n && n->kind == V_CONST && n->code == 0x70617265; /* 'pare' */ }
+
+/* A copy as `copy` makes: lists, records and script objects copied all
+ * the way down (a script object's handlers and its parent are shared). */
+static as_obj *clone_depth(as_obj *v, int depth);
+
+as_obj *as_clone(as_obj *v) { return clone_depth(v, 0); }
+
+static as_obj *clone_depth(as_obj *v, int depth)
 {
-    if (!v)
+    if (!v || depth > 64)
         return v;
+    if (v->kind == V_SCRIPT) {
+        as_obj *n = as_new(V_SCRIPT);
+        n->a = as_new(V_VECTOR);
+        n->a->btype = v->a->btype;
+        for (uint32_t i = 0; i < v->a->n; i++)
+            as_list_push(n->a, v->a->items[i]);
+        n->b = as_list(v->b->n);
+        for (uint32_t i = 0; i < v->b->n; i++) {
+            as_obj *x = v->b->items[i];
+            as_list_push(n->b, i < v->a->n && is_parent_name(v->a->items[i]) ? x : clone_depth(x, depth + 1));
+        }
+        n->c = clone_depth(v->c, depth + 1);
+        n->d = v->d;
+        n->e = v->e;
+        n->i = v->i;
+        n->nm = v->nm;
+        return n;
+    }
     if (v->kind == V_LIST) {
         as_obj *l = as_list(v->n);
         for (uint32_t i = 0; i < v->n; i++)
-            as_list_push(l, as_clone(v->items[i]));
+            as_list_push(l, clone_depth(v->items[i], depth + 1));
         return l;
     }
     if (v->kind == V_RECORD) {
         as_obj *r = as_record();
         for (uint32_t i = 0; i < v->n; i++)
-            as_record_set(r, v->keys[i], as_clone(v->items[i]));
+            as_record_set(r, v->keys[i], clone_depth(v->items[i], depth + 1));
         return r;
     }
     return v;
@@ -257,7 +282,7 @@ as_obj *as_clone(as_obj *v)
 /* ---- Interpreter state (the collector's roots) ---- */
 
 typedef struct {
-    as_obj *handler, *script;
+    as_obj *handler, *script; /* script: the one whose handler runs (its properties) */
     as_obj **locals;
     uint32_t nlocals;
     const uint8_t *code;
@@ -265,6 +290,8 @@ typedef struct {
     uint32_t sp, blk;   /* the value and block stacks' depths at entry */
     as_obj *result;
     as_obj *lits;
+    as_obj *me;         /* `me`: the script the command went to (one inheriting the handler) */
+    bool init;          /* a script object's definition: the frame's locals are its properties */
 } frame;
 
 enum { BLK_LOOP, BLK_TRY, BLK_TELL, BLK_CONSIDER, BLK_TIMEOUT, BLK_TRANSACTION };
@@ -330,6 +357,8 @@ static void mark(as_obj *o)
         mark(o->a);
         mark(o->b);
         mark(o->c);
+        mark(o->e);
+        mark(o->nm);
         o = o->d;
     }
 }
@@ -356,6 +385,7 @@ void as_collect(void)
         mark(f->script);
         mark(f->result);
         mark(f->lits);
+        mark(f->me);
         for (uint32_t k = 0; k < f->nlocals; k++)
             mark(f->locals[k]);
     }
@@ -612,6 +642,9 @@ static as_obj *fas_vector(fas *f, int btype, int n)
 static as_obj *fas_application(const uint8_t *d, size_t n)
 {
     as_obj *app = as_new(V_APP);
+    /* the data as it was, for writing it again */
+    app->b = as_new(V_BYTES);
+    set_bytes(app->b, d, n);
     if (n >= 94) {
         const uint8_t *alias = d + 94;
         size_t alen = n - 94;
@@ -822,8 +855,65 @@ static as_obj *item_at(as_obj *v, uint32_t i)
     return v && (v->kind == V_VECTOR || v->kind == V_LIST) && i < v->n ? v->items[i] : NULL;
 }
 
+static as_obj *make_handler(as_obj *blk);
+static as_obj *make_script(as_obj *root);
+
+static bool is_handler_block(const as_obj *v)
+{
+    return v && v->kind == V_VECTOR && (v->btype == 16 || v->btype == 17) && v->n == 7;
+}
+
+/* An object specifier as a script keeps it (a property's value, a literal
+ * the compiler made of a constant reference): block 21 is a property of
+ * its container, 24 an element by name (text) or index, 25 an element by
+ * a key form (its ID), 20 the reference itself.  NULL if it isn't one. */
+static as_obj *ref_value(as_obj *v, int depth);
+
+static as_obj *ref_part(as_obj *v, int depth)
+{
+    as_obj *r = ref_value(v, depth + 1);
+    if (r)
+        return r;
+    if (v && v->kind == V_VECTOR && v->btype == 15 && v->n == 4)
+        return make_script(v);
+    return v;
+}
+
+static as_obj *ref_value(as_obj *v, int depth)
+{
+    if (!v || v->kind != V_VECTOR || depth > 64)
+        return NULL;
+    if (v->btype == 20 && v->n == 1)
+        return ref_part(v->items[0], depth);
+    as_obj *r = NULL;
+    if (v->btype == 21 && v->n == 2 && v->items[1]->kind == V_CONST) {
+        r = as_new(V_REF);
+        r->btype = REF_PROPERTY;
+        r->b = v->items[1];
+    } else if (v->btype == 24 && v->n == 3 && v->items[1]->kind == V_CONST) {
+        r = as_new(V_REF);
+        r->btype = v->items[2]->kind == V_TEXT ? REF_NAME : REF_INDEX;
+        r->b = v->items[1];
+        r->c = v->items[2];
+    } else if (v->btype == 25 && v->n == 4 && v->items[1]->kind == V_CONST) {
+        uint64_t form = v->items[3]->kind == V_CONST ? v->items[3]->code : 0;
+        r = as_new(V_REF);
+        r->btype = form == ((uint64_t)T("kfrm") << 32 | T("name"))   ? REF_NAME
+                   : form == ((uint64_t)T("kfrm") << 32 | T("indx")) ? REF_INDEX
+                                                                      : REF_KEY;
+        r->b = v->items[1];
+        r->c = v->items[2];
+    }
+    if (r) {
+        as_obj *c = v->items[0];
+        r->a = c->kind == V_NULL ? NULL : ref_part(c, depth);
+    }
+    return r;
+}
+
 /* A value as a script keeps it: lists (a property's {}) are value blocks
- * of type 4 holding the count and a vector of the items. */
+ * of type 4 holding the count and a vector of the items; a script object
+ * (block 15) and a handler (16, 17) are themselves; so are references. */
 static as_obj *script_value(as_obj *v)
 {
     if (v && v->kind == V_VECTOR && v->btype == 4 && v->n == 2 && v->items[0]->kind == V_INT) {
@@ -834,26 +924,42 @@ static as_obj *script_value(as_obj *v)
             as_list_push(l, script_value(items->items[i]));
         return l;
     }
-    if (v && v->kind == V_LIST)
+    if (v && v->kind == V_VECTOR && v->btype == 15 && v->n == 4) {
+        as_obj *s = make_script(v);
+        return s ? s : v;
+    }
+    if (is_handler_block(v)) {
+        as_obj *h = make_handler(v);
+        return h ? h : v;
+    }
+    as_obj *r = ref_value(v, 0);
+    if (r)
+        return r;
+    if (v && (v->kind == V_LIST || v->kind == V_RECORD))
         for (uint32_t i = 0; i < v->n; i++)
             v->items[i] = script_value(v->items[i]);
     return v;
 }
 
 /* A handler's value block: name, statement, parameters, labelled
- * parameters, local names, literals, bytecode. */
+ * parameters, local names, literals, bytecode.  Its literals hold the
+ * handlers that make the script objects it defines (block 17's). */
 static as_obj *make_handler(as_obj *blk)
 {
     as_obj *name = item_at(blk, 0), *args = item_at(blk, 2), *locals = item_at(blk, 4);
     as_obj *lits = item_at(blk, 5), *code = item_at(blk, 6);
     if (!name || !lits || !code || code->kind != V_BYTES || (lits->kind != V_VECTOR && lits->kind != V_LIST))
         return NULL;
-    for (uint32_t k = 0; k < lits->n; k++)
-        lits->items[k] = script_value(lits->items[k]);
+    /* Made once: a handler shared between places is the same value. */
+    if (blk->a && blk->a->kind == V_HANDLER)
+        return blk->a;
     as_obj *h = as_new(V_HANDLER);
+    blk->a = h;
     h->a = name;
     h->c = lits;
     h->d = code;
+    for (uint32_t k = 0; k < lits->n; k++)
+        lits->items[k] = script_value(lits->items[k]);
     if (args && args->kind == V_IDENT) {
         h->i = 2; /* an event handler's direct parameter */
         h->b = as_list(1);
@@ -876,12 +982,29 @@ static as_obj *make_handler(as_obj *blk)
     return h;
 }
 
-/* The root is a script object (block type 15) whose last slot is its
- * property vector: something, the names, then each one's value. */
+/* The script objects a script holds that were defined in it (a `script`
+ * block's) are its own: it is their parent. */
+static void adopt(as_obj *owner, as_obj *v, int depth)
+{
+    if (!v || depth > 8)
+        return;
+    if (v->kind == V_SCRIPT && v != owner && !v->e && !v->i)
+        v->e = owner;
+    else if (v->kind == V_LIST)
+        for (uint32_t i = 0; i < v->n; i++)
+            adopt(owner, v->items[i], depth + 1);
+}
+
+/* A script object (block type 15): its name, its statement, its parent
+ * (an empty script object for AppleScript's, a script of its own; none
+ * for the script it is in) and its property vector: something, the
+ * names, then each one's value. */
 static as_obj *make_script(as_obj *root)
 {
     if (!root || root->kind != V_VECTOR)
         return NULL;
+    if (root->a && root->a->kind == V_SCRIPT)
+        return root->a;
     as_obj *props = NULL;
     for (uint32_t i = root->n; i-- > 0 && !props;) {
         as_obj *p = root->items[i];
@@ -891,21 +1014,22 @@ static as_obj *make_script(as_obj *root)
     if (!props)
         return NULL;
     as_obj *s = as_new(V_SCRIPT);
+    root->a = s;
     as_obj *names = props->items[1];
     s->a = names;
     s->b = as_list(names->n);
+    s->c = as_record();
+    as_obj *name = item_at(root, 0), *parent = item_at(root, 2);
+    if (name && name->kind == V_IDENT)
+        s->nm = name;
+    s->i = parent && parent->kind == V_VECTOR && parent->btype == 15 && parent->n == 0;
     for (uint32_t i = 0; i < names->n; i++) {
         as_obj *v = i + 2 < props->n ? props->items[i + 2] : as_undef();
-        if (v && v->kind == V_VECTOR && v->btype == 16) {
-            as_obj *h = make_handler(v);
-            if (h)
-                v = h;
-        } else {
-            v = script_value(v);
-        }
+        v = script_value(v);
         as_list_push(s->b, v ? v : as_undef());
     }
-    s->c = as_record();
+    for (uint32_t i = 0; i < s->b->n; i++)
+        adopt(s, s->b->items[i], 0);
     return s;
 }
 
@@ -933,12 +1057,29 @@ as_obj *as_fasload(const uint8_t *data, size_t len, char *err, size_t errlen)
         snprintf(err, errlen, "%s", f.why);
         return NULL;
     }
+    /* A script that is a run handler alone: a script object with it. */
+    if (is_handler_block(root)) {
+        as_obj *h = make_handler(root);
+        if (h && h->a->kind == V_EVENT) {
+            as_obj *s = as_new(V_SCRIPT);
+            s->a = as_new(V_VECTOR);
+            s->a->btype = -1;
+            as_list_push(s->a, h->a);
+            s->b = as_list(1);
+            as_list_push(s->b, h);
+            s->c = as_record();
+            s->i = 1;
+            return s;
+        }
+    }
     /* A value stored on its own (OSAStore of a result): the value. */
-    if ((root->kind != V_VECTOR && root->kind != V_NULL) || (root->kind == V_VECTOR && root->btype == 4))
+    if ((root->kind != V_VECTOR && root->kind != V_NULL) || (root->kind == V_VECTOR && root->btype != 15))
         return script_value(root);
     as_obj *s = make_script(root);
     if (!s)
         snprintf(err, errlen, "no script object");
+    else
+        s->i = 1; /* a script of its own */
     return s;
 }
 
@@ -1250,7 +1391,12 @@ static void show_into(sbuf *b, as_obj *v, int depth)
         sb_str(b, "\"");
         return;
     case V_SCRIPT:
-        sb_str(b, "\xC7script\xC8");
+        sb_str(b, "\xC7script");
+        if (v->nm) {
+            sb_str(b, " ");
+            sb_put(b, (const char *)v->nm->bytes, v->nm->n);
+        }
+        sb_str(b, "\xC8");
         return;
     case V_HANDLER:
         sb_str(b, "\xC7handler ");
@@ -1304,10 +1450,10 @@ static void show_into(sbuf *b, as_obj *v, int depth)
     }
     case V_DESC: {
         char c[8];
-        if (v->code == T("alis")) {
+        if (v->code == T("alis") || v->code == T("fss ")) {
             as_obj *p = as_file_path(v);
             if (p) {
-                sb_str(b, "alias \"");
+                sb_str(b, v->code == T("alis") ? "alias \"" : "file \"");
                 sb_put(b, (const char *)p->bytes, p->n);
                 sb_str(b, "\"");
                 return;
@@ -1427,6 +1573,23 @@ as_obj *as_coerce(as_obj *v, uint32_t type)
         return v;
     case 0x74797065: /* 'type' */
         if (v->kind == V_CONST)
+            return v;
+        return cant_make(v, type);
+    case 0x616C6973: /* 'alis' */
+    case 0x66696C65: /* 'file' */
+    case 0x66737320: /* 'fss ' */
+        /* a path as a file, an alias as a file specification and back */
+        if (v->kind == V_TEXT)
+            return as_file_value(type, v);
+        if (v->kind == V_DESC && (v->code == T("alis") || v->code == T("fss "))) {
+            if ((type == T("alis")) == (v->code == T("alis")))
+                return v;
+            as_obj *p = as_file_path(v);
+            return p ? as_file_value(type, p) : cant_make(v, type);
+        }
+        return cant_make(v, type);
+    case 0x73637074: /* 'scpt' */
+        if (v->kind == V_SCRIPT)
             return v;
         return cant_make(v, type);
     }
@@ -1846,7 +2009,7 @@ static as_obj *elements(as_obj *container, uint32_t cls)
     return NULL;
 }
 
-static as_obj *script_property(as_obj *script, as_obj *key);
+static as_obj *owner_of(as_obj *s, const as_obj *key, int *slot);
 
 static as_obj *get_property(as_obj *ref, as_obj *c, as_obj *key)
 {
@@ -1872,9 +2035,25 @@ static as_obj *get_property(as_obj *ref, as_obj *c, as_obj *key)
             return as_const(T("reco"));
         return cant_get(ref);
     }
-    if (c->kind == V_SCRIPT && key->kind == V_IDENT) {
-        as_obj *v = script_property(c, key);
-        return v ? v : cant_get(ref);
+    if (c->kind == V_SCRIPT) {
+        /* a script object's property, or one it inherits */
+        int i;
+        as_obj *o = owner_of(c, key, &i);
+        if (o)
+            return o->b->items[i];
+        as_obj *g = key->kind == V_IDENT && c->c ? as_record_get(c->c, key) : NULL;
+        if (g)
+            return g;
+        if (code == T("pare"))
+            return as_script_parent(c);
+        if (code == T("pnam") && c->nm)
+            return as_text(c->nm->bytes, c->nm->n);
+        if (code == T("pcls"))
+            return as_const(T("scpt"));
+        /* what the script doesn't have, AppleScript (its last parent) may */
+        if (code == T("vers") || code == T("txdl"))
+            return get_property(ref, as_const(T("ascr")), key);
+        return cant_get(ref);
     }
     switch (code) {
     case 0x6C656E67: /* 'leng' */
@@ -1917,13 +2096,31 @@ static as_obj *get_property(as_obj *ref, as_obj *c, as_obj *key)
         if (code == T("wkdy"))
             return as_int(tm.tm_wday + 1);
     }
+    /* an element class as a property (count text items of x): every one */
+    if (code && (c->kind == V_TEXT || c->kind == V_LIST)) {
+        as_obj *els = elements(c, code == T("TEXT") || code == T("ctxt") ? T("cha ") : code);
+        if (els)
+            return els;
+    }
     return cant_get(ref);
 }
 
 /* The value an object specifier on the script's own values names. */
 static as_obj *get_ref(as_obj *ref)
 {
-    as_obj *c = as_deref(ref->a);
+    /* file "Disk:Folder:Name" and alias "...", not in an application: a
+     * file specification and an alias */
+    uint32_t fc = ref->b && ref->b->kind == V_CONST ? (uint32_t)ref->b->code : 0;
+    if ((fc == T("file") || fc == T("alis") || fc == T("fss ")) && (ref->btype == REF_INDEX || ref->btype == REF_NAME)) {
+        as_obj *key = as_deref(ref->c);
+        if (!key)
+            return NULL;
+        if (key->kind == V_DESC && (key->code == T("alis") || key->code == T("fss ")))
+            return key;
+        if (key->kind == V_TEXT)
+            return as_file_value(fc, key);
+    }
+    as_obj *c = ref->a ? as_deref(ref->a) : as_null();
     if (!c)
         return NULL;
     if (c->kind == V_APP)
@@ -2069,6 +2266,25 @@ static as_obj *set_ref(as_obj *ref, as_obj *value)
             as_record_set(c, ref->b, value);
             return value;
         }
+        if (c->kind == V_SCRIPT && ref->b) {
+            /* a script object's property (an inherited one is its parent's) */
+            int i;
+            as_obj *o = owner_of(c, ref->b, &i);
+            if (o) {
+                o->b->items[i] = value;
+                return value;
+            }
+            int at = c->c && ref->b->kind == V_IDENT ? record_find(c->c, ref->b) : -1;
+            if (at >= 0) {
+                c->c->items[at] = value;
+                return value;
+            }
+            if (is_parent_name(ref->b)) {
+                as_list_push(c->a, ref->b);
+                as_list_push(c->b, value);
+                return value;
+            }
+        }
     }
     if (c->kind == V_LIST) {
         if (ref->btype == REF_END) {
@@ -2140,14 +2356,15 @@ static bool considering_case(void)
     return false;
 }
 
-/* The target of commands: the innermost tell, else the script itself. */
+/* The target of commands: the innermost tell, else the script itself
+ * (`me`, which may be one inheriting the handler that runs). */
 static as_obj *current_target(void)
 {
     frame *f = top();
     for (uint32_t i = nblocks; f && i-- > f->blk;)
         if (blocks[i].kind == BLK_TELL)
             return blocks[i].v;
-    return f ? f->script : as_undef();
+    return f ? f->me : as_undef();
 }
 
 static as_obj *lit(frame *f, uint32_t i)
@@ -2157,35 +2374,80 @@ static as_obj *lit(frame *f, uint32_t i)
     return f->lits->items[i];
 }
 
+/* A script object's slot for a name (an identifier, an event handler's
+ * event, a property's code): its index, or -1. */
+static int slot_of(as_obj *s, const as_obj *key)
+{
+    as_obj *names = s->a;
+    for (uint32_t i = 0; names && i < names->n && i < s->b->n; i++) {
+        as_obj *n = names->items[i];
+        if (!n || n->kind != key->kind)
+            continue;
+        if (n->kind == V_EVENT ? n->ev[0] == key->ev[0] && n->ev[1] == key->ev[1] : key_eq(n, key))
+            return (int)i;
+    }
+    return -1;
+}
+
 static as_obj *script_property(as_obj *script, as_obj *key)
 {
-    as_obj *names = script->a;
-    for (uint32_t i = 0; names && i < names->n; i++)
-        if (names->items[i]->kind == V_IDENT && key_eq(names->items[i], key))
-            return script->b->items[i];
-    return NULL;
+    int i = slot_of(script, key);
+    return i < 0 ? NULL : script->b->items[i];
 }
 
-static as_obj *find_handler(as_obj *script, as_obj *name)
+as_obj *as_script_parent(as_obj *s)
 {
-    as_obj *v = script && script->kind == V_SCRIPT ? script_property(script, name) : NULL;
-    return v && v->kind == V_HANDLER ? v : NULL;
+    if (s && s->kind == V_SCRIPT) {
+        for (uint32_t i = 0; s->a && i < s->a->n && i < s->b->n; i++)
+            if (is_parent_name(s->a->items[i])) {
+                as_obj *p = s->b->items[i];
+                if (p && p->kind == V_REF && !as_app_rooted(p))
+                    p = as_deref(p);
+                if (p && p->kind != V_UNDEF)
+                    return p;
+            }
+        if (!s->i && s->e)
+            return s->e;
+    }
+    return as_const(T("ascr"));
 }
 
-static as_obj *find_event_handler(as_obj *script, uint32_t cls, uint32_t id)
+/* The script object, of s and those it inherits from, that has a slot
+ * for a name (*slot: which); NULL when none has. */
+static as_obj *owner_of(as_obj *s, const as_obj *key, int *slot)
 {
-    if (!script || script->kind != V_SCRIPT)
-        return NULL;
-    for (uint32_t i = 0; i < script->a->n; i++) {
-        as_obj *n = script->a->items[i];
-        if (n && n->kind == V_EVENT && n->ev[0] == cls && n->ev[1] == id && script->b->items[i]->kind == V_HANDLER)
-            return script->b->items[i];
+    for (int depth = 0; s && s->kind == V_SCRIPT && depth < 64; depth++) {
+        int i = slot_of(s, key);
+        if (i >= 0) {
+            *slot = i;
+            return s;
+        }
+        s = as_script_parent(s);
     }
     return NULL;
 }
 
+/* A handler of a script object or of one it inherits from; *owner: the
+ * script that has it, whose properties it sees. */
+static as_obj *find_handler_in(as_obj *script, const as_obj *name, as_obj **owner)
+{
+    int i;
+    as_obj *o = owner_of(script, name, &i);
+    if (!o || o->b->items[i]->kind != V_HANDLER)
+        return NULL;
+    if (owner)
+        *owner = o;
+    return o->b->items[i];
+}
+
+static as_obj *find_event_handler_in(as_obj *script, uint32_t cls, uint32_t id, as_obj **owner)
+{
+    as_obj key = { .kind = V_EVENT, .ev = { cls, id } };
+    return find_handler_in(script, &key, owner);
+}
+
 /* A global (by name): the script's globals, then its properties and
- * handlers by name. */
+ * handlers by name (and those it inherits), then the scripts it is in. */
 static as_obj *get_global(frame *f, as_obj *name)
 {
     if (name->kind == V_CONST) {
@@ -2209,21 +2471,43 @@ static as_obj *get_global(frame *f, as_obj *name)
             as_obj *d = as_delimiters();
             return d->n == 1 ? d->items[0] : d;
         }
+        case 0x70617265: /* 'pare': my parent */
+            return as_script_parent(f->script);
+        case 0x6D696E20: /* 'min ': minutes, in seconds */
+            return as_int(60);
+        case 0x686F7572: /* 'hour' */
+            return as_int(3600);
+        case 0x64617973: /* 'days' */
+            return as_int(86400);
+        case 0x7765656B: /* 'week' */
+            return as_int(604800);
         }
         return name; /* a class or constant used as a value */
     }
-    as_obj *script = f->script;
-    as_obj *v = script->c ? as_record_get(script->c, name) : NULL;
-    if (v)
-        return v;
-    v = script_property(script, name);
-    if (v)
-        return v;
+    /* The scripts it is in, then those of the handlers that called it:
+     * globals are the run's, as AppleScript's are (a loaded library's
+     * handler sees its caller's). */
+    for (uint32_t k = nframes; k-- > 0;) {
+        frame *fk = k == nframes - 1 ? f : &frames[k];
+        if (fk != f && fk->script == f->script)
+            continue;
+        for (as_obj *s = fk->script; s && s->kind == V_SCRIPT; s = s->e) {
+            as_obj *v = s->c ? as_record_get(s->c, name) : NULL;
+            if (v)
+                return v;
+            int i;
+            as_obj *o = owner_of(s, name, &i);
+            if (o)
+                return o->b->items[i];
+        }
+    }
     char n[128];
     as_show(name, n, sizeof n);
     return as_raise(asErrNotDefined, name, "The variable %s is not defined.", n);
 }
 
+/* Set a global: where the name is already (a global or a property of the
+ * script, or of a script it is in), else a new global of the outermost. */
 static void set_global(frame *f, as_obj *name, as_obj *v)
 {
     if (name->kind == V_CONST) {
@@ -2233,19 +2517,34 @@ static void set_global(frame *f, as_obj *name, as_obj *v)
             set_ref(&(as_obj){ .kind = V_REF, .btype = REF_PROPERTY, .a = as_const(T("ascr")), .b = name }, v);
         return;
     }
-    as_obj *script = f->script;
-    as_obj *names = script->a;
-    if (!as_record_get(script->c, name))
-        for (uint32_t i = 0; names && i < names->n; i++)
-            if (names->items[i]->kind == V_IDENT && key_eq(names->items[i], name)) {
-                script->b->items[i] = v;
+    as_obj *outer = f->script;
+    for (uint32_t k = nframes; k-- > 0;) {
+        frame *fk = k == nframes - 1 ? f : &frames[k];
+        if (fk != f && fk->script == f->script)
+            continue;
+        for (as_obj *s = fk->script; s && s->kind == V_SCRIPT; s = s->e) {
+            outer = s;
+            int at = s->c ? record_find(s->c, name) : -1;
+            if (at >= 0) {
+                s->c->items[at] = v;
                 return;
             }
-    as_record_set(script->c, name, v);
+            int i = slot_of(s, name);
+            if (i >= 0) {
+                s->b->items[i] = v;
+                return;
+            }
+        }
+    }
+    /* a new global: the run's (its outermost script's) */
+    if (!outer->c)
+        outer->c = as_record();
+    as_record_set(outer->c, name, v);
 }
 
-/* Enter a handler: a new frame with its arguments in the first locals. */
-static bool enter(as_obj *script, as_obj *h, as_obj **args, uint32_t nargs)
+/* Enter a handler of script (the one that has it) sent to me: a new
+ * frame with its arguments in the first locals. */
+static bool enter_as(as_obj *script, as_obj *me, as_obj *h, as_obj **args, uint32_t nargs)
 {
     uint32_t nparams = h->b ? h->b->n : 0;
     if (h->i == 1 && nargs != nparams) {
@@ -2277,8 +2576,39 @@ static bool enter(as_obj *script, as_obj *h, as_obj **args, uint32_t nargs)
     f->sp = sp;
     f->blk = nblocks;
     f->lits = h->c;
+    f->me = me ? me : script;
     nframes++;
     return true;
+}
+
+static bool enter(as_obj *script, as_obj *h, as_obj **args, uint32_t nargs)
+{
+    return enter_as(script, script, h, args, nargs);
+}
+
+/* A script object a definition made: its properties and handlers are the
+ * definition's locals, in their order (its handlers' references to its
+ * properties are by that order). */
+static as_obj *defined_script(frame *f)
+{
+    as_obj *h = f->handler;
+    as_obj *s = as_new(V_SCRIPT);
+    s->a = as_new(V_VECTOR);
+    s->a->btype = -1;
+    s->b = as_list(f->nlocals);
+    for (uint32_t i = 0; i < f->nlocals; i++) {
+        as_list_push(s->a, i < h->n && h->items[i] ? h->items[i] : as_ident(""));
+        as_list_push(s->b, f->locals[i] ? f->locals[i] : as_undef());
+    }
+    s->c = as_record();
+    s->e = f->script;
+    return s;
+}
+
+/* A frame's value as it returns: a definition's is its script object. */
+static as_obj *frame_value(frame *f, as_obj *v)
+{
+    return f->init ? defined_script(f) : v;
 }
 
 static void leave(void)
@@ -2354,15 +2684,71 @@ static as_obj *make_ref(int form)
     return r;
 }
 
+static as_obj *param_of(as_obj *params, uint32_t code)
+{
+    return params && params->kind == V_RECORD ? as_record_get_code(params, code) : NULL;
+}
+
+/* `run script` and `run` of a script object (or of a script file, or of
+ * source text, which needs a compiler we don't have): its run handler,
+ * with the parameters as its direct parameter.  False with an error. */
+static bool run_object(as_obj *direct, as_obj *params)
+{
+    as_obj *v = direct;
+    if (v && v->kind == V_REF && !as_app_rooted(v))
+        v = as_deref(v);
+    if (!v)
+        return false;
+    if (v->kind == V_DESC && (v->code == T("alis") || v->code == T("fss "))) {
+        v = as_load_script_file(v);
+        if (!v)
+            return false;
+    }
+    if (v->kind == V_TEXT || (v->kind == V_DESC && v->code == T("TEXT")))
+        return as_raise(asErrCantCompile, v,
+                        "Blue Box's AppleScript runs compiled scripts but can't compile them yet.") != NULL;
+    if (v->kind != V_SCRIPT) {
+        char sh[128];
+        as_show(v, sh, sizeof sh);
+        return as_raise(asErrCantCoerce, v, "Can't make %s into a script.", sh) != NULL;
+    }
+    as_obj *owner = NULL;
+    as_obj *h = find_event_handler_in(v, T("aevt"), T("oapp"), &owner);
+    if (!h) {
+        push(as_undef());
+        return true;
+    }
+    as_obj *args[1] = { param_of(params, T("plst")) };
+    if (!args[0])
+        args[0] = as_list(0);
+    else if (args[0]->kind != V_LIST) {
+        as_obj *l = as_list(1);
+        as_list_push(l, args[0]);
+        args[0] = l;
+    }
+    return enter_as(owner, v, h, args, h->i == 2 ? 1 : 0);
+}
+
 /* An event a script sends: to its own handler for it when the target is
- * a script that has one, otherwise a command (as_osax.c). */
+ * a script that has one (or inherits one), otherwise a command
+ * (as_osax.c); `run` and `run script` of a script object run it. */
 static bool send_event(as_obj *event, as_obj *direct, as_obj *params, as_obj *target)
 {
+    if (event->ev[0] == T("syso") && event->ev[1] == T("dsct"))
+        return run_object(direct, params);
+    if (event->ev[0] == T("aevt") && event->ev[1] == T("oapp") && direct) {
+        as_obj *d = direct->kind == V_REF && !as_app_rooted(direct) ? as_deref(direct) : direct;
+        if (!d)
+            return false;
+        if (d->kind == V_SCRIPT)
+            return run_object(d, params);
+    }
     if (target && target->kind == V_SCRIPT) {
-        as_obj *h = find_event_handler(target, event->ev[0], event->ev[1]);
+        as_obj *owner = NULL;
+        as_obj *h = find_event_handler_in(target, event->ev[0], event->ev[1], &owner);
         if (h) {
             as_obj *args[1] = { direct ? direct : as_undef() };
-            return enter(target, h, args, h->i == 2 ? 1 : 0);
+            return enter_as(owner, target, h, args, h->i == 2 ? 1 : 0);
         }
     }
     as_obj *r = as_command(event, direct, params, target);
@@ -2370,6 +2756,14 @@ static bool send_event(as_obj *event, as_obj *direct, as_obj *params, as_obj *ta
         return false;
     push(r);
     return true;
+}
+
+static bool not_understood(as_obj *target, as_obj *name)
+{
+    char s[128], t[128];
+    as_show(name, s, sizeof s);
+    as_show(target, t, sizeof t);
+    return as_raise(asErrNotHandled, target, "%s doesn't understand the %s message.", t, s) != NULL;
 }
 
 /* MessageSend: the direct parameter (`it` when there is none), the other
@@ -2402,26 +2796,20 @@ static bool message_send(frame *f, uint32_t li)
     if (name->kind == V_EVENT)
         return send_event(name, direct, params, target);
     /* A handler called with labelled parameters (or none). */
-    as_obj *script = target && target->kind == V_SCRIPT ? target : f->script;
-    as_obj *h = find_handler(script, name);
-    if (!h) {
-        char s[128];
-        as_show(name, s, sizeof s);
-        return as_raise(asErrNotHandled, name, "\xC7script\xC8 doesn't understand the %s message.", s) != NULL;
-    }
-    return enter(script, h, NULL, 0);
+    as_obj *script = target && target->kind == V_SCRIPT ? target : f->me;
+    as_obj *owner = NULL;
+    as_obj *h = find_handler_in(script, name, &owner);
+    if (!h)
+        return not_understood(script, name);
+    return enter_as(owner, script, h, NULL, 0);
 }
 
-static bool positional_send(frame *f, uint32_t li)
+static bool pop_args(frame *f, as_obj **args, int32_t *count)
 {
-    as_obj *name = lit(f, li);
-    if (!name)
-        return false;
     as_obj *cnt = pop();
     int32_t n = cnt->kind == V_INT ? cnt->i : 0;
     if (n < 0 || (uint32_t)n > sp - f->sp)
         n = 0;
-    as_obj *args[64];
     if (n > 64)
         return as_raise(asErrUnsupported, NULL, "Too many parameters.") != NULL;
     for (int32_t i = n; i-- > 0;) {
@@ -2433,20 +2821,95 @@ static bool positional_send(frame *f, uint32_t li)
         }
         args[i] = v;
     }
+    *count = n;
+    return true;
+}
+
+static bool positional_send(frame *f, uint32_t li)
+{
+    as_obj *name = lit(f, li);
+    if (!name)
+        return false;
+    as_obj *args[64];
+    int32_t n;
+    if (!pop_args(f, args, &n))
+        return false;
     as_obj *target = pop();
     if (target->kind == V_REF)
         target = as_deref(target);
     if (!target)
         return false;
     if (target->kind == V_SCRIPT) {
-        as_obj *h = find_handler(target, name);
+        as_obj *owner = NULL;
+        as_obj *h = find_handler_in(target, name, &owner);
         if (h)
-            return enter(target, h, args, (uint32_t)n);
+            return enter_as(owner, target, h, args, (uint32_t)n);
     }
-    char s[128], t[128];
-    as_show(name, s, sizeof s);
-    as_show(target, t, sizeof t);
-    return as_raise(asErrNotHandled, target, "%s doesn't understand the %s message.", t, s) != NULL;
+    return not_understood(target, name);
+}
+
+/* continue: the command goes on to the parent of the script whose handler
+ * runs (me stays the same); AppleScript's own (the applet's) quit quits,
+ * and its run, open and idle do nothing more.  The compiler pushes the parent
+ * and `it` after the parameters. */
+static bool continue_op(frame *f, uint8_t op, uint32_t li)
+{
+    as_obj *name = lit(f, li);
+    if (!name)
+        return false;
+    as_obj *parent = as_script_parent(f->script);
+    if (sp >= f->sp + 3 && stack[sp - 1] == current_target() &&
+        (stack[sp - 2] == parent || (stack[sp - 2]->kind == V_CONST && parent->kind == V_CONST &&
+                                     stack[sp - 2]->code == parent->code))) {
+        pop();
+        parent = pop();
+    }
+    if (op == 0x4A) { /* PositionalContinue: the target, the arguments and their count */
+        as_obj *args[64];
+        int32_t n;
+        if (!pop_args(f, args, &n))
+            return false;
+        pop();
+        as_obj *owner = NULL;
+        as_obj *h = parent->kind == V_SCRIPT ? find_handler_in(parent, name, &owner) : NULL;
+        if (!h)
+            return not_understood(parent, name);
+        return enter_as(owner, f->me, h, args, (uint32_t)n);
+    }
+    as_obj *cnt = pop();
+    int32_t n = cnt->kind == V_INT ? cnt->i : 0;
+    if (n < 0 || (uint32_t)n > sp - f->sp)
+        n = 0;
+    as_obj *params = as_record();
+    for (int32_t i = 0; i + 1 < n; i += 2)
+        as_record_set(params, stack[sp - (uint32_t)n + (uint32_t)i], stack[sp - (uint32_t)n + (uint32_t)i + 1]);
+    sp -= (uint32_t)n;
+    as_obj *direct = pop();
+    if (direct == f->me || direct == current_target())
+        direct = NULL;
+    if (parent->kind == V_SCRIPT) {
+        as_obj *owner = NULL, *h;
+        if (name->kind == V_EVENT) {
+            h = find_event_handler_in(parent, name->ev[0], name->ev[1], &owner);
+            if (h) {
+                as_obj *args[1] = { direct ? direct : as_undef() };
+                return enter_as(owner, f->me, h, args, h->i == 2 ? 1 : 0);
+            }
+        } else {
+            h = find_handler_in(parent, name, &owner);
+            if (h)
+                return enter_as(owner, f->me, h, NULL, 0);
+        }
+    }
+    if (name->kind == V_EVENT && (name->ev[0] == T("aevt") || (name->ev[0] == T("misc") && name->ev[1] == T("idle")))) {
+        if (name->ev[1] == T("quit"))
+            as_quit_requested = true;
+        push(as_undef());
+        return true;
+    }
+    if (name->kind != V_EVENT)
+        return not_understood(parent, name);
+    return send_event(name, direct, params, parent->kind == V_SCRIPT ? NULL : parent);
 }
 
 static as_obj *get_local(frame *f, uint32_t i)
@@ -2706,7 +3169,7 @@ static as_obj *run(uint32_t base)
             error_abort = true;
         } else if (f->pc >= f->len) {
             /* fell off the end: return the statement's value */
-            as_obj *v = sp > f->sp ? stack[sp - 1] : as_undef();
+            as_obj *v = frame_value(f, sp > f->sp ? stack[sp - 1] : as_undef());
             leave();
             if (nframes == base) {
                 result = v;
@@ -2720,6 +3183,7 @@ static as_obj *run(uint32_t base)
             if (v->kind == V_REF && !as_app_rooted(v))
                 v = as_deref(v);
             if (v) {
+                v = frame_value(f, v);
                 leave();
                 if (nframes == base) {
                     result = v;
@@ -2864,21 +3328,8 @@ static bool step(frame *f)
         return true;
     }
     case 0x10: /* Continue */
-    case 0x4A: { /* PositionalContinue: the event goes on to the applet */
-        uint32_t li = operand(f);
-        as_obj *name = lit(f, li);
-        if (!name)
-            return false;
-        as_obj *cnt = pop();
-        int32_t n = cnt->kind == V_INT ? cnt->i : 0;
-        for (int32_t i = 0; i < n; i++)
-            pop();
-        pop();
-        if (name->kind == V_EVENT && name->ev[0] == T("aevt") && name->ev[1] == T("quit"))
-            as_quit_requested = true;
-        push(as_undef());
-        return true;
-    }
+    case 0x4A: /* PositionalContinue */
+        return continue_op(f, op, operand(f));
     case 0x11: /* ObjectAliasQuote: `a reference to`, which GetData leaves as it is */
         a = pop();
         if (a->kind == V_REF) {
@@ -3011,7 +3462,7 @@ static bool step(frame *f)
         push(v);
         return true;
     case 0x29: /* PushMe */
-        push(f->script);
+        push(f->me);
         return true;
     case 0x2A: /* PushIt */
         push(current_target());
@@ -3139,10 +3590,11 @@ static bool step(frame *f)
         push(a->kind == V_LIST || a->kind == V_RECORD ? as_clone(a) : a);
         return true;
     case 0x62: /* PushParentVariable */
-    case 0x63: { /* PopParentVariable: the script's properties */
+    case 0x63: { /* PopParentVariable: a property of the script (level 1) or of one it is in */
         uint32_t level = operand(f), index = operand(f);
         as_obj *s = f->script;
-        (void)level;
+        for (uint32_t k = 1; k < level && s && s->kind == V_SCRIPT; k++)
+            s = s->e;
         if (!s || s->kind != V_SCRIPT || index >= s->b->n)
             return as_raise(asErrCorruptData, NULL, "The script refers to property %u, which it doesn't have.", index) != NULL;
         if (op == 0x62) {
@@ -3152,6 +3604,60 @@ static bool step(frame *f)
             push(a);
             s->b->items[index] = a;
         }
+        return true;
+    }
+    case 0x64: /* PushParent: the parent of the script whose handler runs */
+        push(as_script_parent(f->script));
+        return true;
+    case 0x4B: { /* a script object's definition: its handler runs, making it */
+        a = lit(f, operand(f));
+        if (!a)
+            return false;
+        if (a->kind != V_HANDLER)
+            return as_raise(asErrCorruptData, a, "A script object's definition isn't a handler.") != NULL;
+        if (!enter_as(f->script, f->me, a, NULL, 0))
+            return false;
+        top()->init = true;
+        return true;
+    }
+    case 0x53: { /* the script object defined, under its name */
+        as_obj *so = pop();
+        pop(); /* its statement */
+        as_obj *name = pop();
+        if (so->kind == V_SCRIPT && name->kind == V_IDENT)
+            so->nm = name;
+        push(so);
+        return true;
+    }
+    case 0x4C: { /* a handler of the script object being defined */
+        a = lit(f, operand(f));
+        if (!a)
+            return false;
+        if (a->kind != V_HANDLER)
+            return as_raise(asErrCorruptData, a, "A script object's handler isn't one.") != NULL;
+        for (uint32_t i = 0; f->handler && i < f->handler->n && i < f->nlocals; i++) {
+            as_obj *n = f->handler->items[i];
+            if (n && n->kind == a->a->kind &&
+                (n->kind == V_EVENT ? n->ev[0] == a->a->ev[0] && n->ev[1] == a->a->ev[1] : key_eq(n, a->a))) {
+                f->locals[i] = a;
+                push(a);
+                return true;
+            }
+        }
+        return as_raise(asErrCorruptData, a, "A script object's handler has no place in it.") != NULL;
+    }
+    case 0x4E: { /* a property of the script object being defined, by name (its parent) */
+        a = lit(f, operand(f));
+        if (!a)
+            return false;
+        b = pop();
+        push(b);
+        for (uint32_t i = 0; f->handler && i < f->handler->n && i < f->nlocals; i++)
+            if (f->handler->items[i] && key_eq(f->handler->items[i], a)) {
+                f->locals[i] = b;
+                return true;
+            }
+        set_global(f, a, b);
         return true;
     }
     case 0x65: /* PushTrue */
@@ -3238,11 +3744,11 @@ static bool step(frame *f)
 /* ---------------------------------------------------------------------- */
 /* Calls from outside */
 
-static as_obj *call(as_obj *script, as_obj *h, as_obj **args, uint32_t n)
+static as_obj *call(as_obj *script, as_obj *me, as_obj *h, as_obj **args, uint32_t n)
 {
     error_pending = error_abort = false;
     uint32_t base = nframes, saved_sp = sp, saved_blk = nblocks;
-    if (!enter(script, h, args, n))
+    if (!enter_as(script, me, h, args, n))
         return NULL;
     as_obj *r = run(base);
     sp = saved_sp;
@@ -3252,21 +3758,23 @@ static as_obj *call(as_obj *script, as_obj *h, as_obj **args, uint32_t n)
 
 as_obj *as_call_event(as_obj *script, uint32_t cls, uint32_t id, as_obj *direct, bool *found)
 {
-    as_obj *h = find_event_handler(script, cls, id);
+    as_obj *owner = NULL;
+    as_obj *h = find_event_handler_in(script, cls, id, &owner);
     *found = h != NULL;
     if (!h)
         return NULL;
     as_obj *args[1] = { direct ? direct : as_undef() };
-    return call(script, h, args, h->i == 2 ? 1 : 0);
+    return call(owner, script, h, args, h->i == 2 ? 1 : 0);
 }
 
 as_obj *as_call_named(as_obj *script, const char *name, as_obj *args, bool *found)
 {
-    as_obj *h = find_handler(script, as_ident(name));
+    as_obj *owner = NULL;
+    as_obj *h = find_handler_in(script, as_ident(name), &owner);
     *found = h != NULL;
     if (!h)
         return NULL;
-    return call(script, h, args ? args->items : NULL, args ? args->n : 0);
+    return call(owner, script, h, args ? args->items : NULL, args ? args->n : 0);
 }
 
 uint32_t as_random(void)
@@ -3629,23 +4137,42 @@ uint32_t as_copy_script(uint32_t id)
     as_obj *s = of_id(id);
     if (!s || s->kind != V_SCRIPT)
         return 0;
-    as_obj *n = as_new(V_SCRIPT);
-    n->a = as_new(V_VECTOR);
-    n->a->btype = s->a->btype;
-    for (uint32_t i = 0; i < s->a->n; i++)
-        as_list_push(n->a, s->a->items[i]);
-    n->b = as_list(s->b->n);
-    for (uint32_t i = 0; i < s->b->n; i++)
-        as_list_push(n->b, as_clone(s->b->items[i]));
-    n->c = as_clone(s->c);
-    n->d = s->d;
-    uint32_t out = new_id(n);
+    uint32_t out = new_id(as_clone(s));
     size_t len;
     const uint8_t *d = as_script_data(id, &len);
     if (d) {
         ids[out - 1].data = bb_malloc(len, BB_BYTES);
         memcpy(ids[out - 1].data, d, len);
         ids[out - 1].len = len;
+    }
+    return out;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Script objects as compiled scripts (load script, store script) */
+
+as_obj *as_script_from_data(const uint8_t *data, size_t len)
+{
+    char err[160];
+    as_obj *s = as_fasload(data, len, err, sizeof err);
+    if (!s)
+        return as_raise(asErrCorruptData, NULL, "The script's data is damaged (%s).", err);
+    if (s->kind == V_SCRIPT) {
+        s->d = as_new(V_BYTES);
+        set_bytes(s->d, data, len);
+    }
+    return s;
+}
+
+uint8_t *as_script_to_data(as_obj *v, size_t *len)
+{
+    char err[160];
+    bool own = v->kind == V_SCRIPT && v->d && v->d->kind == V_BYTES;
+    uint8_t *out = as_fasdump(v, own ? v->d->bytes : NULL, own ? v->d->n : 0, len, err, sizeof err);
+    if (!out) {
+        char s[64];
+        as_show(v, s, sizeof s);
+        as_raise(asErrUnsupported, v, "Can't store %s (%s).", s, err);
     }
     return out;
 }

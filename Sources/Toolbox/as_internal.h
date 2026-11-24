@@ -64,12 +64,17 @@ struct as_obj {
     as_obj **keys;     /* V_RECORD */
     as_obj *a, *b, *c, *d; /* V_REF: container, class, key, key 2; V_SCRIPT, V_HANDLER: see below */
     uint32_t ev[6];    /* V_EVENT: class, ID, result type, flags, direct type, its flags */
+    as_obj *e;         /* V_SCRIPT: the script it was made in */
+    as_obj *nm;        /* V_SCRIPT: its name (V_IDENT), or NULL */
 };
 
 /* A script object (V_SCRIPT): a = its property names (a V_VECTOR of
- * V_IDENT, or V_EVENT for event handlers), b = their values (V_LIST),
- * c = globals (a V_RECORD), d = the text item delimiters' owner (the
- * script's AppleScript object state: a V_LIST of delimiters). */
+ * V_IDENT, V_EVENT for event handlers, V_CONST for a property such as
+ * its parent), b = their values (V_LIST), c = globals (a V_RECORD), d =
+ * the compiled script it was loaded from (V_BYTES; `load script`), e =
+ * the script it was made in (a `script` block's or a handler's: its
+ * parent unless it names one), i = 1 for a script of its own (a loaded
+ * one: its parent is AppleScript), nm = its name. */
 /* A handler (V_HANDLER): a = name (V_IDENT or V_EVENT), b = parameters
  * (V_LIST of V_IDENT; NULL for an event handler without a direct
  * parameter), c = literals (V_VECTOR), d = bytecode (V_BYTES); n = the
@@ -151,6 +156,21 @@ as_obj *as_call_named(as_obj *script, const char *name, as_obj *args, bool *foun
 
 /* The loader (applescript.c). */
 as_obj *as_fasload(const uint8_t *data, size_t len, char *err, size_t errlen);
+/* A compiled script's data as a script object of its own (`load script`),
+ * keeping the data for writing it again; NULL with an error raised. */
+as_obj *as_script_from_data(const uint8_t *data, size_t len);
+/* A script object, or a value, as compiled script data (`store script`):
+ * bb_malloc'd, NULL with an error raised. */
+uint8_t *as_script_to_data(as_obj *v, size_t *len);
+/* A script object's parent: a script object, AppleScript (V_CONST
+ * 'ascr') or an application. */
+as_obj *as_script_parent(as_obj *s);
+/* A file named in a script (file "Disk:Folder:Name", alias "...") as a
+ * file specification or an alias (as_osax.c); NULL with an error raised. */
+as_obj *as_file_value(uint32_t cls, as_obj *path);
+/* A file's compiled script: its 'scpt' 128, else its data fork
+ * (as_osax.c); NULL with an error raised. */
+as_obj *as_load_script_file(as_obj *file);
 /* The writer (as_fasdump.c): a script written from the data it was loaded
  * from, with its properties' and globals' values as they are now (the
  * same bytes when none changed); a value of its own (no data) written as
