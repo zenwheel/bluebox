@@ -1148,6 +1148,172 @@ static void mp_MPGetNextTaskID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueTaskID
 static void mp_MPGetNextCpuID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueCpuID, R(1)) : paramErr); }
 static void mp_MPGetNextAreaID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueAreaID, R(1)) : paramErr); }
 
+/* The per-class ones of MPDiagnostics.h (MPLibrary 2.1, Mac OS 9):
+ * those owned by a process take its ID first, which is the one there is. */
+static void mp_MPGetNextProcessID(ppc_cpu *c) { RETURN(R(0) ? next_id(kOpaqueProcessID, R(0)) : paramErr); }
+static void mp_MPGetNextCoherenceID(ppc_cpu *c) { RETURN(R(0) ? next_id(kOpaqueCoherenceID, R(0)) : paramErr); }
+static void mp_MPGetNextConsoleID(ppc_cpu *c) { RETURN(R(0) ? next_id(kOpaqueConsoleID, R(0)) : paramErr); }
+static void mp_MPGetNextAddressSpaceID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueAddressSpaceID, R(1)) : paramErr); }
+static void mp_MPGetNextQueueID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueQueueID, R(1)) : paramErr); }
+static void mp_MPGetNextSemaphoreID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueSemaphoreID, R(1)) : paramErr); }
+static void mp_MPGetNextCriticalRegionID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueCriticalRegionID, R(1)) : paramErr); }
+static void mp_MPGetNextTimerID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueTimerID, R(1)) : paramErr); }
+static void mp_MPGetNextEventID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueEventID, R(1)) : paramErr); }
+static void mp_MPGetNextNotificationID(ppc_cpu *c) { RETURN(R(1) ? next_id(kOpaqueNotificationID, R(1)) : paramErr); }
+
+/* The first task waiting on an object, or 0. */
+static gaddr first_waiter(gaddr id)
+{
+    gaddr ids[65], on;
+    unsigned n = mp_task_ids(ids, 65);
+    for (unsigned i = 0; i < n; i++)
+        if (mp_task_blocking(ids[i], &on) && on == id)
+            return ids[i];
+    return 0;
+}
+
+/* The info records (MPQueueInfo and the rest): version (the record's
+ * version and its ID class), the process, the object's name (none), the
+ * number waiting and the first, then the kind's own. */
+static int32_t object_info(gaddr id, int kind, uint32_t cls, uint32_t version, gaddr out)
+{
+    if (!out)
+        return paramErr;
+    if ((version & 0xFFFF0000u) != cls << 16)
+        return paramErr;
+    uint32_t q[4];
+    if (ref_kind(id) != kind || mp_query(id, q) != kind)
+        return kMPInvalidIDErr;
+    wr32(out, version);
+    wr32(out + 4, fixed_ref(REF_PROCESS));
+    wr32(out + 8, 0);
+    wr32(out + 12, q[3]);
+    wr32(out + 16, first_waiter(id));
+    switch (kind) {
+    case REF_QUEUE: /* nMessages, nReserved, p1..p3 of the next message */
+        wr32(out + 20, q[1]);
+        wr32(out + 24, q[2]);
+        {
+            mpqueue *mq = ref_get(id, kind);
+            for (uint32_t i = 0; i < 3; i++)
+                wr32(out + 28 + 4 * i, mq->count ? mq->msgs[mq->head][i] : 0);
+        }
+        break;
+    case REF_SEMAPHORE: /* maximum, count */
+        wr32(out + 20, q[2]);
+        wr32(out + 24, q[1]);
+        break;
+    case REF_EVENT: /* events */
+        wr32(out + 20, q[1]);
+        break;
+    case REF_REGION: /* owningTask, count */
+        wr32(out + 20, q[1]);
+        wr32(out + 24, q[2]);
+        break;
+    }
+    return noErr;
+}
+
+static void mp_MPGetQueueInfo(ppc_cpu *c) { RETURN(object_info(R(0), REF_QUEUE, kOpaqueQueueID, R(1), R(2))); }
+static void mp_MPGetSemaphoreInfo(ppc_cpu *c) { RETURN(object_info(R(0), REF_SEMAPHORE, kOpaqueSemaphoreID, R(1), R(2))); }
+static void mp_MPGetEventInfo(ppc_cpu *c) { RETURN(object_info(R(0), REF_EVENT, kOpaqueEventID, R(1), R(2))); }
+static void mp_MPGetCriticalRegionInfo(ppc_cpu *c)
+{
+    RETURN(object_info(R(0), REF_REGION, kOpaqueCriticalRegionID, R(1), R(2)));
+}
+
+/* MPGetNotificationInfo(id, version, info): version, process, name, then
+ * the queue and its three parameters, the event group and its flags, the
+ * semaphore. */
+static void mp_MPGetNotificationInfo(ppc_cpu *c)
+{
+    gaddr out = R(2);
+    if (!out || (R(1) & 0xFFFF0000u) != (uint32_t)kOpaqueNotificationID << 16)
+        RETURN(paramErr);
+    notification *nt = ref_get(R(0), REF_NOTIFICATION);
+    if (!nt)
+        RETURN(kMPInvalidIDErr);
+    wr32(out, R(1));
+    wr32(out + 4, fixed_ref(REF_PROCESS));
+    wr32(out + 8, 0);
+    wr32(out + 12, nt->n.queue);
+    for (uint32_t i = 0; i < 3; i++)
+        wr32(out + 16 + 4 * i, nt->n.qparam[i]);
+    wr32(out + 28, nt->n.event);
+    wr32(out + 32, nt->n.flags);
+    wr32(out + 36, nt->n.sem);
+    RETURN(noErr);
+}
+
+/* MPGetAddressSpaceInfo(id, version, info): version, process, coherence
+ * group, tasks, the segments' VSIDs (none: no MMU segments here). */
+static void mp_MPGetAddressSpaceInfo(ppc_cpu *c)
+{
+    gaddr out = R(2);
+    if (!out || (R(1) & 0xFFFF0000u) != (uint32_t)kOpaqueAddressSpaceID << 16)
+        RETURN(paramErr);
+    if (R(0) != fixed_ref(REF_SPACE))
+        RETURN(kMPInvalidIDErr);
+    gaddr ids[65];
+    wr32(out, R(1));
+    wr32(out + 4, fixed_ref(REF_PROCESS));
+    wr32(out + 8, fixed_ref(REF_COHERENCE));
+    wr32(out + 12, mp_task_ids(ids, 65));
+    for (uint32_t i = 0; i < 16; i++)
+        wr32(out + 16 + 4 * i, 0);
+    RETURN(noErr);
+}
+
+/* _MPDebugStr(message): the debugger's DebugStr, as MPLibrary passed it on. */
+static void mp_MPDebugStr(ppc_cpu *c)
+{
+    void (*fn)(ppc_cpu *) = cfm_export_fn("DebugStr");
+    if (fn) {
+        fn(c);
+        return;
+    }
+    c->pc = c->lr;
+}
+
+/* _MPStatusCString(status) and _MPStatusPString(status): the status's
+ * name, as MPLibrary's debugging builds named them. */
+static const char *status_name(int32_t s)
+{
+    switch (s) {
+    case noErr: return "noErr";
+    case kMPIterationEndErr: return "kMPIterationEndErr";
+    case kMPDeletedErr: return "kMPDeletedErr";
+    case kMPTimeoutErr: return "kMPTimeoutErr";
+    case kMPTaskAbortedErr: return "kMPTaskAbortedErr";
+    case kMPInsufficientResourcesErr: return "kMPInsufficientResourcesErr";
+    case kMPInvalidIDErr: return "kMPInvalidIDErr";
+    case paramErr: return "paramErr";
+    case memFullErr: return "memFullErr";
+    default: return "unknown status";
+    }
+}
+
+static gaddr status_strings[2];
+
+static void mp_status_string(ppc_cpu *c, bool pascal)
+{
+    if (!status_strings[pascal])
+        status_strings[pascal] = tb_NewPtr(64, true, true);
+    gaddr p = status_strings[pascal];
+    const char *n = status_name((int32_t)R(0));
+    size_t len = strlen(n);
+    if (pascal) {
+        wr8(p, (uint8_t)len);
+        gput(p + 1, n, (uint32_t)len);
+    } else {
+        gput(p, n, (uint32_t)len + 1);
+    }
+    RETURN(p);
+}
+
+static void mp_MPStatusCString(ppc_cpu *c) { mp_status_string(c, false); }
+static void mp_MPStatusPString(ppc_cpu *c) { mp_status_string(c, true); }
+
 /* The page size: one class, 4 KB pages. */
 static void mp_MPGetPageSizeClasses(ppc_cpu *c) { RETURN(1); }
 static void mp_MPGetPageSize(ppc_cpu *c) { RETURN(R(0) == 1 ? 4096 : 0); }
@@ -1309,6 +1475,25 @@ const ppc_export mp_exports[] = {
     { "MPFree", mp_MPFree },
     { "MPGetAllocatedBlockSize", mp_MPGetAllocatedBlockSize },
     { "MPGetNextAreaID", mp_MPGetNextAreaID },
+    { "MPGetAddressSpaceInfo", mp_MPGetAddressSpaceInfo },
+    { "MPGetCriticalRegionInfo", mp_MPGetCriticalRegionInfo },
+    { "MPGetEventInfo", mp_MPGetEventInfo },
+    { "MPGetNextAddressSpaceID", mp_MPGetNextAddressSpaceID },
+    { "MPGetNextCoherenceID", mp_MPGetNextCoherenceID },
+    { "MPGetNextConsoleID", mp_MPGetNextConsoleID },
+    { "MPGetNextCriticalRegionID", mp_MPGetNextCriticalRegionID },
+    { "MPGetNextEventID", mp_MPGetNextEventID },
+    { "MPGetNextNotificationID", mp_MPGetNextNotificationID },
+    { "MPGetNextProcessID", mp_MPGetNextProcessID },
+    { "MPGetNextQueueID", mp_MPGetNextQueueID },
+    { "MPGetNextSemaphoreID", mp_MPGetNextSemaphoreID },
+    { "MPGetNextTimerID", mp_MPGetNextTimerID },
+    { "MPGetNotificationInfo", mp_MPGetNotificationInfo },
+    { "MPGetQueueInfo", mp_MPGetQueueInfo },
+    { "MPGetSemaphoreInfo", mp_MPGetSemaphoreInfo },
+    { "_MPDebugStr", mp_MPDebugStr },
+    { "_MPStatusCString", mp_MPStatusCString },
+    { "_MPStatusPString", mp_MPStatusPString },
     { "MPGetNextCpuID", mp_MPGetNextCpuID },
     { "MPGetNextID", mp_MPGetNextID },
     { "MPGetNextTaskID", mp_MPGetNextTaskID },

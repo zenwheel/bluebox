@@ -1059,6 +1059,58 @@ int16_t tb_AEGetDescData(gaddr desc, gaddr data, int32_t max_size)
     return noErr;
 }
 
+/* CarbonLib 1.6's flattened descriptors (AEFlattenDesc and the rest): the
+ * type, the data's length and the data as we keep it, lists and records
+ * whole within it, so AEUnflattenDesc makes the same descriptor again.  A
+ * stream of its own, with a tag and a version first, so a buffer that is
+ * not one is refused. */
+enum { FLAT_TAG = 0x42466C74 /* 'BFlt' */, FLAT_VERSION = 1, errAEBufferTooSmall = -1741 };
+
+void tb_AEInitializeDesc(gaddr desc) { set_desc(desc, T("null"), 0); }
+
+bool tb_AECheckIsRecord(gaddr desc)
+{
+    gaddr h = desc && desc_type(desc) != T("list") ? desc_handle(desc) : 0;
+    return h && rd32(h) && tb_GetHandleSize(h) >= 12 && rd32(rd32(h)) == RECO_TAG;
+}
+
+int32_t tb_AESizeOfFlattenedDesc(gaddr desc)
+{
+    return desc ? 16 + tb_AEGetDescDataSize(desc) : 0;
+}
+
+int16_t tb_AEFlattenDesc(gaddr desc, gaddr buffer, int32_t size, gaddr actual_out)
+{
+    if (!desc || !buffer)
+        return paramErr;
+    int32_t n = tb_AEGetDescDataSize(desc), need = 16 + n;
+    if (actual_out)
+        wr32(actual_out, (uint32_t)(size < need ? 0 : need));
+    if (size < need)
+        return errAEBufferTooSmall;
+    wr32(buffer, FLAT_TAG);
+    wr32(buffer + 4, FLAT_VERSION);
+    wr32(buffer + 8, desc_type(desc));
+    wr32(buffer + 12, (uint32_t)n);
+    if (n)
+        gmemcpy(buffer + 16, rd32(desc_handle(desc)), (uint32_t)n);
+    return noErr;
+}
+
+int16_t tb_AEUnflattenDesc(gaddr buffer, gaddr result)
+{
+    if (!buffer || !result)
+        return paramErr;
+    if (rd32(buffer) != FLAT_TAG || rd32(buffer + 4) != FLAT_VERSION)
+        return errAENotAEDesc;
+    uint32_t n = rd32(buffer + 12);
+    gaddr h = n ? handle_from_guest(buffer + 16, n) : 0;
+    if (n && !h)
+        return memFullErr;
+    set_desc(result, rd32(buffer + 8), h);
+    return noErr;
+}
+
 int16_t tb_AECoerceDesc(gaddr desc, int32_t result_type, gaddr desc_out)
 {
     return coerce_desc(desc, (uint32_t)result_type, desc_out);

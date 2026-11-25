@@ -13,6 +13,7 @@
  * completion routine calls it after, with the block, as an asynchronous
  * one would.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -510,7 +511,112 @@ static void icd_DisposeProperty(ppc_cpu *c)
     DONE_WITH(p ? noErr : kICAInvalidPropertyErr);
 }
 
+/* ---- CarbonLib 1.5's additions ---- */
+
+gaddr cfdict_new(gaddr alloc, bool mutable_);
+void cfdict_set(gaddr d, uint32_t key, uint32_t value);
+gaddr cfdata_new(gaddr alloc, const uint8_t *b, uint32_t n, bool mutable_);
+gaddr cfstr_from_utf8(const char *s);
+void svc_cfrelease(gaddr cf);
+int16_t hfs_fsref_path(gaddr ref, char *out, size_t outsize);
+void hfs_make_fsref(gaddr ref, const char *path);
+int16_t fm_set_info(const char *host, const uint8_t *finfo, const uint8_t *fxinfo, uint32_t created, uint32_t modified);
+size_t macroman_to_utf8(const uint8_t *in, size_t n, char *out, size_t outsize);
+
+static ica_property *prop_by_type(uint32_t object, uint32_t type)
+{
+    for (uint32_t i = 1; i < MAX_PROPERTIES; i++)
+        if (props[i].used && props[i].object == object && props[i].ptype == type)
+            return &props[i];
+    return NULL;
+}
+
+/* ICACopyObjectPropertyDictionary(pb): object at 6, the dictionary out at
+ * 10: the object's properties by their types (as four-character strings),
+ * each property's data as CFData. */
+static void ica_CopyObjectPropertyDictionary(ppc_cpu *c)
+{
+    uint32_t object = rd32(PB + 6);
+    int16_t err = obj_of(object) ? noErr : kICAInvalidObjectErr;
+    if (!err && !rd32(PB + 10))
+        err = rest_paramErr;
+    if (!err) {
+        gaddr d = cfdict_new(0, true);
+        for (uint32_t i = 1; i < MAX_PROPERTIES; i++) {
+            if (!props[i].used || props[i].object != object)
+                continue;
+            char key[5] = { (char)(props[i].ptype >> 24), (char)(props[i].ptype >> 16), (char)(props[i].ptype >> 8),
+                            (char)props[i].ptype, 0 };
+            gaddr k = cfstr_from_utf8(key), v = cfdata_new(0, props[i].data, props[i].size, false);
+            cfdict_set(d, k, v);
+            svc_cfrelease(k);
+            svc_cfrelease(v);
+        }
+        wr32(rd32(PB + 10), d);
+    }
+    DONE_WITH(err);
+}
+
+/* ICADownloadFile(pb): object at 6, the folder's FSRef at 10, flags at
+ * 14, file type and creator at 18 and 22, rotation at 26, the new file's
+ * FSRef out at 30.  The object's image data ('idat') written to a file
+ * named by its 'ifil' property (else "Image"); rotation is the device
+ * module's to have done. */
+static void ica_DownloadFile(ppc_cpu *c)
+{
+    uint32_t object = rd32(PB + 6);
+    int16_t err = obj_of(object) ? noErr : kICAInvalidObjectErr;
+    ica_property *data = err ? NULL : prop_by_type(object, T("idat"));
+    if (!err && !data)
+        err = kICAPropertyTypeNotFoundErr;
+    char dir[1024], path[1300];
+    if (!err && rd32(PB + 10))
+        err = hfs_fsref_path(rd32(PB + 10), dir, sizeof dir);
+    else if (!err)
+        err = rest_paramErr;
+    if (!err) {
+        ica_property *name = prop_by_type(object, T("ifil"));
+        uint8_t mac[256];
+        size_t n = 0;
+        if (name && name->size) {
+            /* a Pascal string, or plain text */
+            const uint8_t *t = name->data;
+            n = name->size;
+            if (t[0] == n - 1)
+                t++, n--;
+            n = n > 255 ? 255 : n;
+            memcpy(mac, t, n);
+        } else {
+            memcpy(mac, "Image", n = 5);
+        }
+        char host[768];
+        macroman_to_utf8(mac, n, host, sizeof host);
+        for (char *p = host; *p; p++)
+            if (*p == '/')
+                *p = ':';
+        snprintf(path, sizeof path, "%s/%s", dir, host);
+        FILE *f = fopen(path, "wb");
+        if (!f || fwrite(data->data, 1, data->size, f) != data->size)
+            err = -34; /* dskFulErr */
+        if (f)
+            fclose(f);
+    }
+    if (!err) {
+        uint8_t finfo[16] = { 0 };
+        for (int i = 0; i < 4; i++) {
+            finfo[i] = (uint8_t)(rd32(PB + 18) >> (24 - 8 * i));
+            finfo[4 + i] = (uint8_t)(rd32(PB + 22) >> (24 - 8 * i));
+        }
+        fm_set_info(path, finfo, NULL, 0, 0);
+        if (rd32(PB + 30))
+            hfs_make_fsref(rd32(PB + 30), path);
+    }
+    DONE_WITH(err);
+}
+
 const ppc_export rest_ica_exports[] = {
+    { "ICACopyObjectPropertyDictionary", ica_CopyObjectPropertyDictionary },
+    { "ICADownloadFile", ica_DownloadFile },
     { "ICAGetChildCount", ica_GetChildCount },
     { "ICAGetDeviceList", ica_GetDeviceList },
     { "ICAGetNthChild", ica_GetNthChild },

@@ -231,21 +231,25 @@ void gestalt_init(void)
         gestalt_machine(hw_machine());
 }
 
-/* A PowerPC application: a PowerPC Mac's answers (a G4 or G3 with Mac OS 8.6,
- * the Code Fragment Manager, Mixed Mode, QuickTime's PowerPC library).
- * 8.6, the system the G4 shipped with, whose managers and libraries are
- * here (8.5's Window, Menu, Control and Dialog Managers, Appearance 1.1,
- * Navigation Services, Icon Services, ATSUI 1.1, Find by Content,
- * Multiprocessing Services 2.0): many programs of the time refuse an
- * older system (Illustrator 9, Photoshop 6, Commotion, SoundHack,
- * FoldersSynchronizer, ImageViewer), and none in the corpus refuses 8.6
- * that took 8.1. */
+/* A PowerPC application: a PowerPC Mac's answers (a G4 or G3 with Mac OS
+ * 9.2.2, the Code Fragment Manager, Mixed Mode, QuickTime's PowerPC
+ * library).  9.2.2, the last classic system, whose additions are here
+ * (the File Manager's FSRef calls, Multiprocessing Services 2.x, the Text
+ * Encoding Converter, the Keychain, Find by Content, Navigation Services,
+ * and CarbonLib 1.6 below) over 8.5 and 8.6's managers (the Window, Menu,
+ * Control and Dialog Managers, Appearance 1.1, Icon Services, ATSUI 1.1):
+ * programs of the time refuse an older system (Illustrator 9 and
+ * Photoshop 6 want 8.5, FontBook 3.9, icnsConverter, ID3X and
+ * ProjectPlanner want 9 or 9.1). */
 void gestalt_powerpc(void)
 {
     cfm_install_68k_trap(); /* and its 68k code has the Code Fragment Manager's trap */
     gestalt_set(fourcc("sysa"), 2);      /* gestaltPowerPC */
-    gestalt_set(fourcc("sysv"), 0x0860);
-    wr16(LM_SysVersion, 0x0860);         /* SysEnvirons reads it */
+    gestalt_set(fourcc("sysv"), 0x0922);
+    wr16(LM_SysVersion, 0x0922);         /* SysEnvirons reads it */
+    /* gestaltFSAttr with gestaltHasHFSPlusAPIs: Mac OS 9's FSRef, fork and
+     * catalog calls (hfsplus.c). */
+    gestalt_set(fourcc("fs  "), 0x1003);
     /* What Mac OS 8.5 and 8.6 answer for their managers.  The 'menu' and
      * 'wind' values are masks (Universal Interfaces 3.2's mistake, kept):
      * the 8.5 Menu Manager; the 8.5 Window Manager, whose floating window
@@ -301,10 +305,10 @@ void gestalt_powerpc(void)
      * with TELNewWithResult (telephone.c), and no telephone tools. */
     gestalt_set(fourcc("tele"), 0x43);
     gestalt_set(fourcc("mixd"), 0x1);    /* gestaltPowerPCAware */
-    /* CarbonLib 1.1 (gestaltCarbonVersion): the Carbon Event Manager, the
-     * version's mark, is there (carbon_events.c), with what CarbonLib
-     * shares with InterfaceLib and its own additions as far as they go. */
-    gestalt_set(fourcc("cbon"), 0x0110);
+    /* CarbonLib 1.6 (gestaltCarbonVersion), the last for Mac OS 9: every
+     * call of its interfaces (carbon_*.c, carbonrest*.c, carbon16.c) but
+     * Mac OS X's own and the obsolete QuickTime music ones. */
+    gestalt_set(fourcc("cbon"), 0x0160);
     gestalt_set(fourcc("fpu "), 0);
     /* QuickDraw 3D 1.6 and its Viewer, where the host can render them
      * (q3_*.c, r3d.h). */

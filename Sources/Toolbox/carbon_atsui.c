@@ -416,6 +416,8 @@ static void free_layout(layout_t *l)
     bb_free(l);
 }
 
+static void fallback_objs_reset(void);
+
 void carbon_atsui_reset(void)
 {
     /* The blocks went with the heap; the records go too. */
@@ -440,6 +442,7 @@ void carbon_atsui_reset(void)
     layouts = NULL;
     nstyles = nlayouts = 0;
     nfallbacks = 0;
+    fallback_objs_reset();
     fallback_method = 0;
     scratch = 0;
 }
@@ -2059,6 +2062,134 @@ static void at_ATSUGetFontFallbacks(ppc_cpu *c)
     RET(noErr);
 }
 
+/* Font fallback objects (ATSUI 2.0, CarbonLib 1.5): a list of fonts and
+ * a method, for a layout's kATSULineFontFallbacksTag. */
+#define FALLBACKS_TAG 0x46420000u /* 'FB' and the index */
+enum { MAX_FALLBACK_OBJS = 32 };
+static struct {
+    bool used;
+    uint32_t fonts[64];
+    int n;
+    uint16_t method;
+} fallback_objs[MAX_FALLBACK_OBJS];
+
+static void fallback_objs_reset(void) { memset(fallback_objs, 0, sizeof fallback_objs); }
+
+static int fallback_obj(gaddr ref)
+{
+    uint32_t i = (ref & 0xFFFF) - 1;
+    return (ref & 0xFFFF0000u) == FALLBACKS_TAG && i < MAX_FALLBACK_OBJS && fallback_objs[i].used ? (int)i : -1;
+}
+
+static void at_ATSUCreateFontFallbacks(ppc_cpu *c)
+{
+    if (!A(0))
+        RET(paramErr);
+    for (int i = 0; i < MAX_FALLBACK_OBJS; i++)
+        if (!fallback_objs[i].used) {
+            memset(&fallback_objs[i], 0, sizeof fallback_objs[i]);
+            fallback_objs[i].used = true;
+            wr32(A(0), FALLBACKS_TAG | (uint32_t)(i + 1));
+            RET(noErr);
+        }
+    RET(memFullErr);
+}
+
+static void at_ATSUDisposeFontFallbacks(ppc_cpu *c)
+{
+    int i = fallback_obj(A(0));
+    if (i < 0)
+        RET(paramErr);
+    fallback_objs[i].used = false;
+    RET(noErr);
+}
+
+/* ATSUSetObjFontFallbacks(fallbacks, count, fonts, method) */
+static void at_ATSUSetObjFontFallbacks(ppc_cpu *c)
+{
+    int o = fallback_obj(A(0));
+    uint32_t n = A(1);
+    if (o < 0 || n > 64 || (n && !A(2)))
+        RET(paramErr);
+    for (uint32_t i = 0; i < n; i++) {
+        int16_t f;
+        uint8_t face;
+        if (!font_parts(rd32(A(2) + 4 * i), &f, &face))
+            RET(kATSUInvalidFontErr);
+    }
+    for (uint32_t i = 0; i < n; i++)
+        fallback_objs[o].fonts[i] = rd32(A(2) + 4 * i);
+    fallback_objs[o].n = (int)n;
+    fallback_objs[o].method = (uint16_t)A(3);
+    RET(noErr);
+}
+
+/* ATSUGetObjFontFallbacks(fallbacks, maxCount, fonts, &method, &count) */
+static void at_ATSUGetObjFontFallbacks(ppc_cpu *c)
+{
+    int o = fallback_obj(A(0));
+    if (o < 0)
+        RET(paramErr);
+    for (uint32_t i = 0; i < (uint32_t)fallback_objs[o].n && i < A(1) && A(2); i++)
+        wr32(A(2) + 4 * i, fallback_objs[o].fonts[i]);
+    if (A(3))
+        wr16(A(3), fallback_objs[o].method);
+    if (A(4))
+        wr32(A(4), (uint32_t)fallback_objs[o].n);
+    RET(noErr);
+}
+
+/* ATSUOffsetToCursorPosition(layout, offset, isLeading, movement, &main,
+ * &second, &split) (CarbonLib 1.5): the offset moved to a boundary the
+ * movement stops at (not inside a surrogate pair; by word, the word's
+ * start), then its caret as ATSUOffsetToPosition gives it. */
+static void at_ATSUOffsetToCursorPosition(ppc_cpu *c)
+{
+    LAYOUT_ARG(l, 0);
+    uint32_t off = A(1);
+    gaddr base = text_base(l);
+    if (off >= l->offset && off < text_end(l) && base) {
+        if (off > l->offset && (rd16(base + 2 * off) & 0xFC00) == 0xDC00)
+            off--;
+        if ((uint16_t)A(3) == kATSUByWord && word_char(rd16(base + 2 * off)))
+            while (off > l->offset && word_char(rd16(base + 2 * (off - 1))))
+                off--;
+    }
+    c->gpr[4] = off;
+    c->gpr[6] = A(4);
+    c->gpr[7] = A(5);
+    c->gpr[8] = A(6);
+    at_ATSUOffsetToPosition(c);
+}
+
+/* ATSUPositionToCursorOffset(layout, x, y, movement, &ioOffset,
+ * &isLeading, &secondary) (CarbonLib 1.5): the nearest boundary, by word
+ * the nearer end of the word there. */
+static void at_ATSUPositionToCursorOffset(ppc_cpu *c)
+{
+    uint16_t how = (uint16_t)A(3);
+    gaddr io = A(4);
+    LAYOUT_ARG(l, 0);
+    c->gpr[6] = A(4);
+    c->gpr[7] = A(5);
+    c->gpr[8] = A(6);
+    at_ATSUPositionToOffset(c);
+    gaddr base = text_base(l);
+    if (c->gpr[3] == noErr && how == kATSUByWord && io && base) {
+        uint32_t off = rd32(io), lo = off, hi = off;
+        while (lo > l->offset && word_char(rd16(base + 2 * (lo - 1))))
+            lo--;
+        while (hi < text_end(l) && word_char(rd16(base + 2 * hi)))
+            hi++;
+        if (lo != hi) {
+            off = off - lo <= hi - off ? lo : hi;
+            wr32(io, off);
+            if (A(6))
+                wr32(A(6), off);
+        }
+    }
+}
+
 /* ATSUMatchFontsToText(layout, start, length, &font, &changedOffset,
  * &changedLength): the families here hold Mac OS Roman; text outside it
  * has no font. */
@@ -2519,6 +2650,12 @@ const ppc_export carbon_atsui_exports[] = {
     { "ATSUGetAttribute", at_ATSUGetAttribute },
     { "ATSUGetContinuousAttributes", at_ATSUGetContinuousAttributes },
     { "ATSUGetFontFallbacks", at_ATSUGetFontFallbacks },
+    { "ATSUCreateFontFallbacks", at_ATSUCreateFontFallbacks },
+    { "ATSUDisposeFontFallbacks", at_ATSUDisposeFontFallbacks },
+    { "ATSUGetObjFontFallbacks", at_ATSUGetObjFontFallbacks },
+    { "ATSUSetObjFontFallbacks", at_ATSUSetObjFontFallbacks },
+    { "ATSUOffsetToCursorPosition", at_ATSUOffsetToCursorPosition },
+    { "ATSUPositionToCursorOffset", at_ATSUPositionToCursorOffset },
     { "ATSUGetFontFeature", at_ATSUGetFontFeature },
     { "ATSUGetFontFeatureNameCode", at_no_entry },
     { "ATSUGetFontFeatureSelectors", at_ATSUGetFontFeatureSelectors },

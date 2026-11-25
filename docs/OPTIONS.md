@@ -15,6 +15,8 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | screen | `bluebox set <app> screen <value>` | unless a screen size is set or given, the display setting is rootless, or it resumes |
 | addressing | `bluebox set <app> addressing <value>` | unless addressing or a machine is chosen (instead of what the SIZE resource says) |
 | rave-engine | `bluebox set <app> rave-engine <value>` | unless a rave-engine setting or --rave-engine chooses one |
+| system | `bluebox set <app> system <value>` | unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones) |
+| carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
 
 ## Programs
 
@@ -27,6 +29,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Glypha 3.0 (1990) | `sd09` | any | machine | se | Fastest, its default speed, is as fast as it draws |
 | Glypha 3.0 (1990) | `sd09` | any | timing | accurate | Fastest, its default speed, waits for nothing and ran far too fast |
 | Glypha II | `sD09` | any | depth | 4 (when not at 4) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Live Channel Lite | `CHAn` | any | carbonlib | 1.4 | "Version 1.1 to 1.4 required" of CarbonLib; it then wants an ATI Rage card |
 | Lunar Rescue | `LUNR` | any | machine | plus | its offscreen bitmap is NewPtr(21888), the Plus's screen, drawn into with the screen's row bytes and rows |
 | Mille Bornes | `&Mil` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |

@@ -831,6 +831,64 @@ static void fm_GetFontContainer(ppc_cpu *c)
     RETURN((uint32_t)(int32_t)(err ? kFMFontContainerAccessErr : noErr));
 }
 
+/* The font of a family instance at a size (CarbonLib 1.5's container and
+ * resource calls): that style's strike of that size, else its outline
+ * font, else the plain style's; -1 when the family has none. */
+static int instance_entry(gaddr fond, int want_style, int want_size)
+{
+    int best = -1, best_rank = 0;
+    for (int i = 0; i < assoc_count(fond); i++) {
+        int size, style, id;
+        if (!assoc_entry(fond, i, &size, &style, &id))
+            continue;
+        int rank = style == want_style ? (size == want_size ? 6 : size == 0 ? 5 : 2)
+                                       : style == 0 ? (size == want_size ? 4 : size == 0 ? 3 : 1) : 0;
+        if (rank > best_rank) {
+            best_rank = rank;
+            best = i;
+        }
+    }
+    return best;
+}
+
+/* FMGetFontContainerFromFontFamilyInstance(family, style, size,
+ * outContainer): the file holding that instance's font. */
+static void fm_GetFontContainerFromFontFamilyInstance(ppc_cpu *c)
+{
+    int16_t family = (int16_t)R(0);
+    gaddr fond = fond_of(family);
+    if (!fond) {
+        RETURN((uint32_t)kFMInvalidFontFamilyErr);
+        return;
+    }
+    int i = instance_entry(fond, (int16_t)R(1), (int16_t)R(2));
+    if (i < 0) {
+        RETURN((uint32_t)kFMInvalidFontErr);
+        return;
+    }
+    c->gpr[3] = make_font(family, i);
+    c->gpr[4] = R(3);
+    fm_GetFontContainer(c);
+}
+
+/* FMGetFontFamilyResource(family, style, size, bufferSize, buffer,
+ * outSize): the family's 'FOND' resource, as much as fits; outSize its
+ * whole length. */
+static void fm_GetFontFamilyResource(ppc_cpu *c)
+{
+    gaddr fond = fond_of((int16_t)R(0));
+    if (!fond || !rd32(fond)) {
+        RETURN((uint32_t)kFMInvalidFontFamilyErr);
+        return;
+    }
+    uint32_t n = (uint32_t)tb_GetHandleSize(fond);
+    if (R(4))
+        gmemcpy(R(4), rd32(fond), R(3) < n ? R(3) : n);
+    if (R(5))
+        wr32(R(5), n);
+    RETURN(noErr);
+}
+
 /* FMActivateFonts(container, filter, refCon, options): a font file's
  * fonts made available by keeping its resource fork open (as the Font
  * Manager finds fonts in every open resource file); FMDeactivateFonts
@@ -1087,6 +1145,21 @@ enum { kThemeNameTag = 0x6E616D65, kThemeVariantNameTag = 0x7661726E, kThemeHigh
        kThemeSystemFontTag = 0x6C677366, kThemeSmallSystemFontTag = 0x736D7366, kThemeViewsFontTag = 0x76666E74,
        kThemeViewsFontSizeTag = 0x7666737A };
 
+gaddr cfstr_from_utf8(const char *s); /* carbon_cfstring.c */
+
+/* CopyThemeIdentifier(outIdentifier) (CarbonLib 1.5): the appearance's
+ * identifier, Platinum's, the one Mac OS 9 has (a new CFString the caller
+ * releases). */
+static void ap_CopyThemeIdentifier(ppc_cpu *c)
+{
+    if (!R(0)) {
+        RETURN((uint32_t)paramErr);
+        return;
+    }
+    wr32(R(0), cfstr_from_utf8("com.apple.theme.appearance.platinum"));
+    RETURN(noErr);
+}
+
 static void ap_GetTheme(ppc_cpu *c)
 {
     gaddr coll = R(0);
@@ -1290,6 +1363,38 @@ static void hm_HMSetTagDelay(ppc_cpu *c)
     RETURN(noErr);
 }
 
+/* HMDisplayTag(inContent) and HMHideTag (CarbonLib 1.5): a tag shown at
+ * once, for the content's hot rectangle, and put away.  Tags are kept and
+ * not drawn here, as balloons aren't (help.c); the content is checked and
+ * held while shown.  With tags off there is nothing to show:
+ * errHMIllegalContentForMinimumState stands for that, as Mac OS X's. */
+enum { errHMIllegalContentForMinimumState = -10980, kHMNoContent = 0x6E6F6E65 /* 'none' */ };
+static uint8_t shown_tag[HM_CONTENT_SIZE];
+static bool tag_shown;
+
+static void hm_HMDisplayTag(ppc_cpu *c)
+{
+    gaddr content = R(0);
+    if (!content || rd32(content) != kMacHelpVersion) {
+        RETURN((uint32_t)paramErr);
+        return;
+    }
+    /* version(4), absHotRect(8), tagSide(2), then the minimum content's tag */
+    if (rd32(content + 14) == (uint32_t)kHMNoContent) {
+        RETURN((uint32_t)errHMIllegalContentForMinimumState);
+        return;
+    }
+    gget(shown_tag, content, HM_CONTENT_SIZE);
+    tag_shown = tags_displayed;
+    RETURN(noErr);
+}
+
+static void hm_HMHideTag(ppc_cpu *c)
+{
+    tag_shown = false;
+    RETURN(noErr);
+}
+
 /* HMGetHelpMenu(outHelpMenu, outFirstCustomItemIndex): the Help menu, and
  * where the program's own items go. */
 static void hm_HMGetHelpMenu(ppc_cpu *c)
@@ -1381,6 +1486,8 @@ const ppc_export carbonui_exports[] = {
     { "FMDisposeFontFamilyIterator", fm_DisposeIterator },
     { "FMDisposeFontIterator", fm_DisposeIterator },
     { "FMGetFontContainer", fm_GetFontContainer },
+    { "FMGetFontContainerFromFontFamilyInstance", fm_GetFontContainerFromFontFamilyInstance },
+    { "FMGetFontFamilyResource", fm_GetFontFamilyResource },
     { "FMGetFontFamilyFromName", fm_GetFontFamilyFromName },
     { "FMGetFontFamilyGeneration", fm_GetFontFamilyGeneration },
     { "FMGetFontFamilyInstanceFromFont", fm_GetFontFamilyInstanceFromFont },
@@ -1401,6 +1508,7 @@ const ppc_export carbonui_exports[] = {
     { "DrawThemeTextBox", ap_DrawThemeTextBox },
     { "GetTextAndEncodingFromCFString", ap_GetTextAndEncodingFromCFString },
     { "GetTheme", ap_GetTheme },
+    { "CopyThemeIdentifier", ap_CopyThemeIdentifier },
     { "GetThemeTextDimensions", ap_GetThemeTextDimensions },
     { "GetThemeTextShadowOutset", ap_GetThemeTextShadowOutset },
     { "IterateThemes", ap_IterateThemes },
@@ -1426,6 +1534,8 @@ const ppc_export carbonui_exports[] = {
     { "HMSetMenuHelpFromBalloonRsrc", hm_HMSetMenuHelpFromBalloonRsrc },
     { "HMSetMenuItemHelpContent", hm_SetMenuItemHelpContent },
     { "HMSetTagDelay", hm_HMSetTagDelay },
+    { "HMDisplayTag", hm_HMDisplayTag },
+    { "HMHideTag", hm_HMHideTag },
     { "HMSetWindowHelpContent", hm_SetWindowHelpContent },
 };
 const unsigned carbonui_export_count = sizeof carbonui_exports / sizeof carbonui_exports[0];
@@ -1448,6 +1558,7 @@ void carbonhi_reset(void)
 {
     carbonqd_reset();
     carbonwm_reset();
+    carbonwg_reset();
     carbonmenu_reset();
     carbonui_reset();
 }

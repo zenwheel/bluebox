@@ -59,6 +59,16 @@ uint32_t carbonwm_class(gaddr w);
 uint32_t carbonwm_attributes(gaddr w);
 void carbonwm_set_class(gaddr w, uint32_t cls, uint32_t attributes);
 void carbonwm_forget(gaddr w);
+/* Window groups (carbon_wgroup.c): what a window's group does when it
+ * comes to the front, moves or collapses, and a window gone. */
+qrect wm_global_content(gaddr w);
+void carbonwg_brought_front(gaddr w);
+void carbonwg_moved(gaddr w, int dh, int dv);
+void carbonwg_collapsed(gaddr w, bool collapsed);
+void carbonwg_forget(gaddr w);
+void carbonwg_reset(void);
+extern const ppc_export carbonwg_exports[];
+extern const unsigned carbonwg_export_count;
 
 /* CarbonLib's fields of menus and items, kept with the Menu Manager's own
  * (menu.c), and moved with an item as items come and go. */

@@ -1328,6 +1328,28 @@ static void s_vsprintf(ppc_cpu *c)
     args a = { c, R(2), 0 };
     RETURN(print_to_string(R(0), R(1), &a));
 }
+/* DebugLib's dprintf(format, ...) and vdprintf(format, va_list): the text
+ * to the low-level debugger's output, which is Blue Box's log. */
+static void debug_print(gaddr fmt, args *a)
+{
+    out_buf o = { 0 };
+    format(fmt, a, &o);
+    if (o.p)
+        LOGF(LOG_UNIMPL, "dprintf: %s%s", o.p, o.n && o.p[o.n - 1] == '\n' ? "" : "\n");
+    bb_free(o.p);
+}
+static void s_dprintf(ppc_cpu *c)
+{
+    args a = { c, 0, 1 };
+    debug_print(R(0), &a);
+    c->pc = c->lr;
+}
+static void s_vdprintf(ppc_cpu *c)
+{
+    args a = { c, R(1), 0 };
+    debug_print(R(0), &a);
+    c->pc = c->lr;
+}
 /* _doprnt(format, va_list, f): vfprintf's work. */
 static void s_doprnt(ppc_cpu *c)
 {
@@ -1381,6 +1403,7 @@ const ppc_export sc_stdio_exports[] = {
     { "remove", s_remove }, { "rename", s_rename }, { "perror", s_perror },
     { "printf", s_printf }, { "fprintf", s_fprintf }, { "sprintf", s_sprintf }, { "vprintf", s_vprintf },
     { "vfprintf", s_vfprintf }, { "vsprintf", s_vsprintf }, { "_doprnt", s_doprnt },
+    { "dprintf", s_dprintf }, { "vdprintf", s_vdprintf },
     { "scanf", s_scanf }, { "fscanf", s_fscanf }, { "sscanf", s_sscanf }, { "_doscan", s_doscan },
 };
 const unsigned sc_stdio_export_count = sizeof sc_stdio_exports / sizeof sc_stdio_exports[0];

@@ -62,7 +62,14 @@ int16_t tb_NavGetDefaultDialogOptions(gaddr options)
 
 int16_t tb_NavLoad(void) { return noErr; }
 int16_t tb_NavUnload(void) { return noErr; }
-uint32_t tb_NavLibraryVersion(void) { return 0x01108000; } /* 1.1 */
+/* Navigation Services 3.0, Mac OS 9.1's and later (its NavCreate...Dialog
+ * calls are here, carbon_nav.c), for programs that see Mac OS 9; 1.1,
+ * 8.6's, for the rest. */
+uint32_t tb_NavLibraryVersion(void)
+{
+    uint32_t sysv = 0;
+    return tb_Gestalt((int32_t)fourcc("sysv"), &sysv) == noErr && sysv >= 0x0910 ? 0x03008000 : 0x01108000;
+}
 int8_t tb_NavServicesCanRun(void) { return 1; }
 int8_t tb_NavServicesAvailable(void) { return 1; }
 

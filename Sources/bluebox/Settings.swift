@@ -52,6 +52,8 @@ struct AppSettings: Codable {
     var keepSnapshots: Int? /* hibernated snapshots kept per program; unset: HibernatedSnapshots.defaultKeep */
     var keepSavePoints: Int? /* save points kept per program, apart; unset: HibernatedSnapshots.defaultKeepSavePoints */
     var raveEngine: String? /* ati (an ATI engine as well, for games that want one) or standard; unset: standard */
+    var system: String? /* the system version programs see, e.g. 8.6 or 9.2.2; unset: 7.1 for 68k, 9.2.2 for PowerPC, or what a known program wants */
+    var carbonLib: String? /* the CarbonLib version PowerPC programs see, e.g. 1.4; unset: 1.6, or what a known program wants */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
@@ -59,6 +61,7 @@ struct AppSettings: Codable {
             && jit == nil && debugger == nil
             && (internet?.isEmpty ?? true)
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
+            && system == nil && carbonLib == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -82,7 +85,9 @@ struct AppSettings: Codable {
             + "debugger \(debugger ?? "default (the Debug menu when the developer tools are installed)"), "
             + "keep-snapshots \(keepSnapshots.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeep))"), "
             + "keep-save-points \(keepSavePoints.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeepSavePoints))"), "
-            + "rave-engine \(raveEngine ?? "default (standard)")"
+            + "rave-engine \(raveEngine ?? "default (standard)"), "
+            + "system \(system ?? "default (7.1 for 68k programs, 9.2.2 for PowerPC ones)"), "
+            + "carbonlib \(carbonLib ?? "default (1.6)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -102,7 +107,8 @@ struct AppSettings: Codable {
                            internet: internet.map { $0.over(f.internet) } ?? f.internet,
                            keepSnapshots: keepSnapshots ?? f.keepSnapshots,
                            keepSavePoints: keepSavePoints ?? f.keepSavePoints,
-                           raveEngine: raveEngine ?? f.raveEngine)
+                           raveEngine: raveEngine ?? f.raveEngine,
+                           system: system ?? f.system, carbonLib: carbonLib ?? f.carbonLib)
     }
 }
 
@@ -223,6 +229,8 @@ func matrixValues(rows: [CompatRow], own: AppSettings?, defaults: AppSettings?) 
         case "screen": applies = saved.screen == nil && saved.display != "rootless"
         case "addressing": applies = saved.addressing == nil && out["machine"] == nil
         case "rave-engine": applies = saved.raveEngine == nil
+        case "system": applies = saved.system == nil
+        case "carbonlib": applies = saved.carbonLib == nil
         default: applies = true
         }
         if applies { out[r.option] = r }
@@ -242,6 +250,8 @@ func fallbackSettings(_ defaults: AppSettings?, matrix: [String: CompatRow]) -> 
         case "screen": f.screen = r.value
         case "addressing": f.addressing = Int(r.value)
         case "rave-engine": f.raveEngine = r.value
+        case "system": f.system = r.value
+        case "carbonlib": f.carbonLib = r.value
         default: break
         }
     }
@@ -505,6 +515,16 @@ func setCommand(_ args: [String]) {
         case "rave-engine", "raveengine":
             guard ["ati", "standard", "default"].contains(value) else { fail("rave-engine expects ati, standard or default") }
             s.raveEngine = value == "default" ? nil : value
+        case "system":
+            guard value == "default" || systemVersionValue(value) != nil else {
+                fail("system expects a version from 6.0 to 9.2.2 (e.g. 8.6 or 9.0.4) or default")
+            }
+            s.system = value == "default" ? nil : value
+        case "carbonlib":
+            guard value == "default" || carbonLibVersionValue(value) != nil else {
+                fail("carbonlib expects a version from 1.0 to 1.6 (e.g. 1.4 or 1.2.5) or default")
+            }
+            s.carbonLib = value == "default" ? nil : value
         case "passive-ftp":
             guard ["on", "off", "default"].contains(value) else { fail("passive-ftp expects on, off or default") }
             var i = s.internet ?? InternetSettings()
@@ -521,7 +541,7 @@ func setCommand(_ args: [String]) {
         default:
             fail("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
                  + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-                 + "keep-save-points, rave-engine, "
+                 + "keep-save-points, rave-engine, system, carbonlib, "
                  + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
         }
     }

@@ -81,11 +81,15 @@ static struct {
     uint32_t keylen;
 } session_data[MAX_DATA];
 
+static void dests_reset(void);
+static void take_destination(gaddr ps);
+
 void carbon_print_reset(void)
 {
     global_session = printer = init_stub = pending_dialog = 0;
     global_count = 0;
     memset(session_data, 0, sizeof session_data);
+    dests_reset();
 }
 
 static bool is(gaddr o, uint32_t tag) { return o && o < 0xF0000000u && rd32(o + O_TAG) == tag; }
@@ -1264,6 +1268,7 @@ static int32_t begin_document(gaddr s, gaddr ps, gaddr pf)
         return memFullErr;
     combine(h, ps, pf);
     tb_PrValidate(h);
+    take_destination(ps);
     int vres, hres;
     document_res(pf, &vres, &hres);
     machine_page_setup setup;
@@ -1546,6 +1551,161 @@ static gaddr the_printer(void)
     return printer;
 }
 
+/* ---- Destinations (CarbonLib 1.6) ----
+ * Where a document a print settings object prints goes: the printer (as
+ * the Chooser says), or a file, PDF or PostScript, at a URL; kept by print
+ * settings and taken up when its document begins. */
+enum { kPMDestinationFile = 2, kPMDestinationFax = 3, kPMDestinationPreview = 4 };
+static const char kPMDocumentFormatPDF[] = "application/pdf";
+static const char kPMDocumentFormatPostScript[] = "application/postscript";
+gaddr cfstr_from_utf8(const char *s);
+gaddr cfurl_of_host_path(gaddr alloc, const char *host);
+bool cfurl_host_path(gaddr url, char *out, size_t outsize);
+gaddr cfarray_new(gaddr alloc, const uint32_t *v, uint32_t n, bool mutable_);
+
+enum { MAX_DESTS = 8 };
+static struct {
+    gaddr ps;
+    uint16_t type;
+    bool pdf;
+    char path[1024];
+} dests[MAX_DESTS];
+
+static void dests_reset(void) { memset(dests, 0, sizeof dests); }
+
+static int dest_index(gaddr ps, bool create)
+{
+    for (int i = 0; i < MAX_DESTS; i++)
+        if (dests[i].ps == ps && is(ps, PRINT_SETTINGS))
+            return i;
+    for (int i = 0; create && i < MAX_DESTS; i++)
+        if (!is(dests[i].ps, PRINT_SETTINGS) || !dests[i].ps) {
+            memset(&dests[i], 0, sizeof dests[i]);
+            dests[i].ps = ps;
+            dests[i].type = kPMDestinationPrinter;
+            dests[i].pdf = true;
+            return i;
+        }
+    return -1;
+}
+
+/* The document about to begin goes to the settings' file, if they name one. */
+static void take_destination(gaddr ps)
+{
+    int i = dest_index(ps, false);
+    if (i >= 0 && dests[i].type == kPMDestinationFile && dests[i].path[0])
+        print_set_file_destination(dests[i].path, dests[i].pdf);
+    else
+        print_set_file_destination(NULL, false);
+}
+
+/* PMSessionSetDestination(session, ps, type, format, location): the
+ * printer, or a file (the format PDF, the default, or PostScript; the
+ * location a file URL).  Fax and preview aren't here. */
+static void pm_PMSessionSetDestination(ppc_cpu *c)
+{
+    if (!is(A(0), SESSION))
+        RET(kPMInvalidPrintSession);
+    if (!is(A(1), PRINT_SETTINGS))
+        RET(kPMInvalidPrintSettings);
+    uint16_t type = (uint16_t)A(2);
+    if (type != kPMDestinationPrinter && type != kPMDestinationFile)
+        RET(type == kPMDestinationFax || type == kPMDestinationPreview ? kPMNotImplemented : kPMValueOutOfRange);
+    bool pdf = true;
+    if (A(3)) {
+        uint8_t f[256];
+        svc_cfstring_to_pascal(A(3), f);
+        f[f[0] + 1] = 0;
+        if (!strcmp((char *)f + 1, kPMDocumentFormatPostScript))
+            pdf = false;
+        else if (strcmp((char *)f + 1, kPMDocumentFormatPDF))
+            RET(kPMValueOutOfRange);
+    }
+    char path[1024] = "";
+    if (type == kPMDestinationFile && (!A(4) || !cfurl_host_path(A(4), path, sizeof path)))
+        RET(paramErr);
+    int i = dest_index(A(1), true);
+    if (i < 0)
+        RET(memFullErr);
+    dests[i].type = type;
+    dests[i].pdf = pdf;
+    snprintf(dests[i].path, sizeof dests[i].path, "%s", path);
+    RET(noErr);
+}
+
+static void pm_PMSessionGetDestinationType(ppc_cpu *c)
+{
+    if (!is(A(0), SESSION))
+        RET(kPMInvalidPrintSession);
+    if (!is(A(1), PRINT_SETTINGS))
+        RET(kPMInvalidPrintSettings);
+    if (!A(2))
+        RET(paramErr);
+    int i = dest_index(A(1), false);
+    wr16(A(2), i >= 0 ? dests[i].type : kPMDestinationPrinter);
+    RET(noErr);
+}
+
+static void pm_PMSessionCopyDestinationFormat(ppc_cpu *c)
+{
+    if (!is(A(0), SESSION))
+        RET(kPMInvalidPrintSession);
+    if (!is(A(1), PRINT_SETTINGS))
+        RET(kPMInvalidPrintSettings);
+    if (!A(2))
+        RET(paramErr);
+    int i = dest_index(A(1), false);
+    wr32(A(2), cfstr_from_utf8(i >= 0 && !dests[i].pdf ? kPMDocumentFormatPostScript : kPMDocumentFormatPDF));
+    RET(noErr);
+}
+
+/* The location: the file's URL; NULL for the printer. */
+static void pm_PMSessionCopyDestinationLocation(ppc_cpu *c)
+{
+    if (!is(A(0), SESSION))
+        RET(kPMInvalidPrintSession);
+    if (!is(A(1), PRINT_SETTINGS))
+        RET(kPMInvalidPrintSettings);
+    if (!A(2))
+        RET(paramErr);
+    int i = dest_index(A(1), false);
+    wr32(A(2), i >= 0 && dests[i].type == kPMDestinationFile ? cfurl_of_host_path(0, dests[i].path) : 0);
+    RET(noErr);
+}
+
+/* PMSessionCreatePrinterList(session, &list, &currentIndex,
+ * &currentPrinter): the one printer there is, the Chooser's, by name. */
+static const char printer_name[] = "Blue Box Printer";
+
+static void pm_PMSessionCreatePrinterList(ppc_cpu *c)
+{
+    if (!is(A(0), SESSION))
+        RET(kPMInvalidPrintSession);
+    if (!A(1))
+        RET(paramErr);
+    uint32_t name = cfstr_from_utf8(printer_name);
+    wr32(A(1), cfarray_new(0, &name, 1, false));
+    svc_cfrelease(name);
+    if (A(2))
+        wr32(A(2), 0);
+    if (A(3))
+        wr32(A(3), the_printer());
+    RET(noErr);
+}
+
+/* PMSessionSetCurrentPrinter(session, name): the one in the list. */
+static void pm_PMSessionSetCurrentPrinter(ppc_cpu *c)
+{
+    if (!is(A(0), SESSION))
+        RET(kPMInvalidPrintSession);
+    if (!A(1))
+        RET(paramErr);
+    uint8_t n[256];
+    svc_cfstring_to_pascal(A(1), n);
+    n[n[0] + 1] = 0;
+    RET(strcmp((char *)n + 1, printer_name) ? kPMInvalidPrinter : noErr);
+}
+
 static void pm_PMSessionGetCurrentPrinter(ppc_cpu *c)
 {
     if (!is(A(0), SESSION))
@@ -1782,6 +1942,12 @@ const ppc_export carbon_print_exports[] = {
     { "PMSessionError", pm_PMSessionError },
     { "PMSessionGeneral", pm_PMSessionGeneral },
     { "PMSessionGetCurrentPrinter", pm_PMSessionGetCurrentPrinter },
+    { "PMSessionCopyDestinationFormat", pm_PMSessionCopyDestinationFormat },
+    { "PMSessionCopyDestinationLocation", pm_PMSessionCopyDestinationLocation },
+    { "PMSessionCreatePrinterList", pm_PMSessionCreatePrinterList },
+    { "PMSessionGetDestinationType", pm_PMSessionGetDestinationType },
+    { "PMSessionSetCurrentPrinter", pm_PMSessionSetCurrentPrinter },
+    { "PMSessionSetDestination", pm_PMSessionSetDestination },
     { "PMSessionGetDataFromSession", pm_PMSessionGetDataFromSession },
     { "PMSessionGetDocumentFormatGeneration", pm_PMSessionGetDocumentFormatGeneration },
     { "PMSessionGetDocumentFormatSupported", pm_PMSessionGetDocumentFormatSupported },

@@ -726,6 +726,84 @@ static void tx_TXNSetFrameBounds(ppc_cpu *c)
     DONE();
 }
 
+static void draw(txn_t *t, gaddr port);
+
+/* A TXNLongRect (top, left, bottom, right as longs). */
+static qrect long_rect_get(gaddr p)
+{
+    int32_t v[4];
+    for (int i = 0; i < 4; i++) {
+        v[i] = (int32_t)rd32(p + 4 * (uint32_t)i);
+        v[i] = v[i] < -32768 ? -32768 : v[i] > 32767 ? 32767 : v[i];
+    }
+    return (qrect){ (int16_t)v[0], (int16_t)v[1], (int16_t)v[2], (int16_t)v[3] };
+}
+
+static void long_rect_put(gaddr p, qrect r)
+{
+    wr32(p, (uint32_t)(int32_t)r.top);
+    wr32(p + 4, (uint32_t)(int32_t)r.left);
+    wr32(p + 8, (uint32_t)(int32_t)r.bottom);
+    wr32(p + 12, (uint32_t)(int32_t)r.right);
+}
+
+/* TXNGetRectBounds(object, viewRect, destinationRect, textRect)
+ * (CarbonLib 1.5): where the text shows, where it is laid out (its width
+ * the wrapping width), and what the laid-out text covers. */
+static void tx_TXNGetRectBounds(ppc_cpu *c)
+{
+    OBJ_ARG(t);
+    gaddr r = te_rec(t);
+    qrect d = qrect_get(r + TERec_destRect_off);
+    if (A(1))
+        qrect_put(A(1), qrect_get(r + TERec_viewRect_off));
+    if (A(2))
+        long_rect_put(A(2), d);
+    if (A(3)) {
+        int h = text_height(t);
+        long_rect_put(A(3), (qrect){ d.top, d.left, (int16_t)(d.top + h), d.right });
+    }
+    RET(noErr);
+}
+
+/* TXNSetRectBounds(object, viewRect, destinationRect, update): the view
+ * (the frame becomes it with the scroll bars and margins around it) and
+ * where the text is laid out; drawn again at once when asked. */
+static void tx_TXNSetRectBounds(ppc_cpu *c)
+{
+    OBJ_ARG_VOID(t);
+    if (A(1)) {
+        qrect v = qrect_get(A(1));
+        if (t->vbar)
+            v.right = (int16_t)(v.right + (BAR - 1));
+        if (t->hbar || (t->options & kTXNDrawGrowIconMask))
+            v.bottom = (int16_t)(v.bottom + (BAR - 1));
+        v.top = (int16_t)(v.top - t->margins[0]);
+        v.left = (int16_t)(v.left - t->margins[1]);
+        t->frame = v;
+        layout(t);
+    }
+    if (A(2)) {
+        qrect_put(te_rec(t) + TERec_destRect_off, long_rect_get(A(2)));
+        port_saver s = enter(t);
+        tb_TECalText(t->te);
+        sync_bars(t);
+        leave(s);
+    }
+    if ((A(3) & 0xFF) && t->window)
+        draw(t, t->window);
+    DONE();
+}
+
+/* TXNRecalcTextLayout(object) (CarbonLib 1.5): the lines broken again
+ * for the frame as it is now. */
+static void tx_TXNRecalcTextLayout(ppc_cpu *c)
+{
+    OBJ_ARG_VOID(t);
+    layout(t);
+    DONE();
+}
+
 static void tx_TXNGetViewRect(ppc_cpu *c)
 {
     OBJ_ARG_VOID(t);
@@ -2609,6 +2687,9 @@ const ppc_export carbon_mlte_exports[] = {
     { "TXNSetDataFromFile", tx_TXNSetDataFromFile },
     { "TXNSetFontDefaults", tx_TXNSetFontDefaults },
     { "TXNSetFrameBounds", tx_TXNSetFrameBounds },
+    { "TXNGetRectBounds", tx_TXNGetRectBounds },
+    { "TXNSetRectBounds", tx_TXNSetRectBounds },
+    { "TXNRecalcTextLayout", tx_TXNRecalcTextLayout },
     { "TXNSetSelection", tx_TXNSetSelection },
     { "TXNSetTXNObjectControls", tx_TXNSetTXNObjectControls },
     { "TXNSetTypeAttributes", tx_TXNSetTypeAttributes },

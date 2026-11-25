@@ -75,6 +75,9 @@ extern const ppc_export lmacc_exports[];
 extern const unsigned lmacc_export_count;
 extern const ppc_export carbongaps_exports[];
 extern const unsigned carbongaps_export_count;
+extern const ppc_export carbon16_exports[];
+extern const unsigned carbon16_export_count;
+void carbon16_reset(void);
 /* Routines the archive walk found missing (vam.c). */
 extern const ppc_export vam_exports[];
 extern const unsigned vam_export_count;

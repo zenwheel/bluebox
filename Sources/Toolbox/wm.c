@@ -60,6 +60,7 @@ static void forget_varcode(gaddr w)
     set_collapsed(w, false);
     forget_properties(w);
     carbonwm_forget(w);
+    carbonwg_forget(w);
     for (int i = 0; i < 256; i++)
         if (varcodes[i].w == w)
             varcodes[i].w = 0;
@@ -156,6 +157,9 @@ static qrect global_content(gaddr w)
     port_offset(w, &dh, &dv);
     return (qrect){ (int16_t)(r.top - dv), (int16_t)(r.left - dh), (int16_t)(r.bottom - dv), (int16_t)(r.right - dh) };
 }
+
+/* For window groups (carbon_wgroup.c). */
+qrect wm_global_content(gaddr w) { return global_content(w); }
 
 /* ---------------------------------------------------------------------- */
 /* Calling window definition procedures */
@@ -1836,6 +1840,7 @@ void tb_BringToFront(gaddr w)
     if (!w)
         return;
     bring_to_front(w);
+    carbonwg_brought_front(w); /* its window group's level and layering */
     took_front();
 }
 
@@ -1850,6 +1855,7 @@ void tb_SelectWindow(gaddr w)
     if (active_window && same_window(w, active_window) && same_window(w, front_active()))
         return;
     bring_to_front(w);
+    carbonwg_brought_front(w);
     update_active();
 }
 
@@ -1953,6 +1959,7 @@ static void toggle_collapse(gaddr w)
     rgn_read(WindowRecord_strucRgn(w), &old);
     bool on = !is_collapsed(w);
     set_collapsed(w, on);
+    carbonwg_collapsed(w, on); /* a window group that hides on collapse */
     call_wdef(w, wCalcRgns, 0);
     hrgn now;
     hrgn_init(&now);
@@ -2433,6 +2440,7 @@ void tb_MoveWindow(gaddr w, int16_t h, int16_t v, int8_t front)
     hrgn_free(&old);
     hrgn_free(&shown);
     hrgn_free(&now);
+    carbonwg_moved(w, dh, dv); /* a window group that moves together */
 }
 
 void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)

@@ -120,6 +120,13 @@ int16_t tb_GetIconFromSuite(gaddr iconp, gaddr suite, int32_t type)
     for (unsigned i = 0; i < sizeof members / sizeof members[0]; i++)
         if ((uint32_t)type == fourcc(members[i]))
             return noErr;
+    /* Icon Services' members too (Mac OS 8.5): huge icons, 32-bit colour
+     * and 8-bit masks.  Icon Machine III asks for each slot to fill. */
+    static const char *const services[] = { "ich#", "ich4", "ich8", "ih32", "h8mk", "il32", "l8mk",
+                                            "is32", "s8mk", "it32", "t8mk" };
+    for (unsigned i = 0; i < sizeof services / sizeof services[0]; i++)
+        if ((uint32_t)type == fourcc(services[i]))
+            return noErr;
     return paramErr_;
 }
 

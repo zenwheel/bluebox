@@ -287,6 +287,18 @@ public let knownAddressing: [ProgramKey: Known<Int>] = [
                            + "harmless in a 32-bit heap, over the block's size in a 24-bit one"),
 ]
 
+/// Programs that refuse the system version Blue Box says (7.1 to 68k
+/// programs, Mac OS 9.2.2 to PowerPC ones) and take another, by creator.
+/// None known yet: an alert refusing the version names the setting to try.
+public let knownSystemVersions: [ProgramKey: Known<String>] = [:]
+
+/// Carbon programs that refuse CarbonLib 1.6, the version Blue Box says,
+/// and take an older one, by creator.
+public let knownCarbonLibVersions: [ProgramKey: Known<String>] = [
+    0x4348_416E: Known("1.4", program: "Live Channel Lite", /* CHAn */
+                       why: "\"Version 1.1 to 1.4 required\" of CarbonLib; it then wants an ATI Rage card"),
+]
+
 // MARK: The options
 
 /// An option the matrix gives values of.
@@ -336,6 +348,12 @@ public let compatOptions: [CompatOption] = [
                  table: "knownAddressing", row: knownRow(quoted: false)),
     CompatOption(name: "rave-engine", isSetting: true, applies: "unless a rave-engine setting or --rave-engine chooses one",
                  table: nil, row: knownRow(quoted: true)),
+    CompatOption(name: "system", isSetting: true,
+                 applies: "unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones)",
+                 table: "knownSystemVersions", row: knownRow(quoted: true)),
+    CompatOption(name: "carbonlib", isSetting: true,
+                 applies: "unless a carbonlib setting or --gestalt cbon= chooses one (1.6)",
+                 table: "knownCarbonLibVersions", row: knownRow(quoted: true)),
 ]
 
 /// A string as a Swift literal.
@@ -424,6 +442,12 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownAddressing", rows: knownAddressing.map { key, k in
         CompatRow(program: k.program, key: key, option: "addressing", value: String(k.value), why: k.why)
+    }),
+    CompatTable(name: "knownSystemVersions", rows: knownSystemVersions.map { key, k in
+        CompatRow(program: k.program, key: key, option: "system", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownCarbonLibVersions", rows: knownCarbonLibVersions.map { key, k in
+        CompatRow(program: k.program, key: key, option: "carbonlib", value: k.value, why: k.why)
     }),
 ]
 
@@ -525,6 +549,37 @@ public func requiredScreen(application path: String) -> (Int32, Int32)? {
 /// The addressing a program needs over what its SIZE resource says, or nil.
 public func requiredAddressing(application path: String) -> Int? {
     ProgramIdentity(path: path).flatMap { lookup(knownAddressing, $0)?.value }
+}
+
+/// The system and CarbonLib versions a known program takes, or nil.
+public func requiredSystemVersion(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownSystemVersions, $0)?.value }
+}
+
+public func requiredCarbonLibVersion(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownCarbonLibVersions, $0)?.value }
+}
+
+/// A version as Gestalt gives it ('sysv', 'cbon'): "9.0.4" is 0x0904, "8.6"
+/// 0x0860; nil for one not of that form.
+public func gestaltVersion(_ s: String) -> UInt32? {
+    let parts = s.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+    guard (1...3).contains(parts.count), parts.allSatisfy({ $0 != nil }) else { return nil }
+    let n = parts.map { $0! }
+    guard n[0] >= 0 && n[0] <= 15, n.dropFirst().allSatisfy({ (0...9).contains($0) }) else { return nil }
+    return UInt32(n[0]) << 8 | UInt32(n.count > 1 ? n[1] : 0) << 4 | UInt32(n.count > 2 ? n[2] : 0)
+}
+
+/// The system versions a run can say (sysv): System 6.0 to Mac OS 9.2.2.
+public func systemVersionValue(_ s: String) -> UInt32? {
+    guard let v = gestaltVersion(s), v >= 0x0600 && v <= 0x0922 else { return nil }
+    return v
+}
+
+/// The CarbonLib versions a run can say (cbon): 1.0 to 1.6, the last.
+public func carbonLibVersionValue(_ s: String) -> UInt32? {
+    guard let v = gestaltVersion(s), v >= 0x0100 && v <= 0x0160 else { return nil }
+    return v
 }
 
 /// The major and BCD minor version from a resource fork's 'vers' 1.

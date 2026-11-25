@@ -343,7 +343,7 @@ func usage() -> Never {
     \(exportUsage())
       bluebox set <app>|--default [depth 1|2|4|8|16|32|default]
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
-                [rave-engine ati|standard|default]
+                [rave-engine ati|standard|default] [system V|default] [carbonlib V|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
@@ -366,6 +366,11 @@ func usage() -> Never {
           G3 (no AltiVec) rather than the default G4.  rave-engine ati gives
           QuickDraw 3D an ATI engine as well (Blue Box's, answering as ATI's 3D
           Rage Pro engine), for a game that wants ATI's: Bugdom and Nanosaur.
+          system 8.6 (6.0 to 9.2.2) is the system version the program sees, for
+          one that refuses Blue Box's (7.1 for 68k programs, 9.2.2 for PowerPC
+          ones); carbonlib 1.4 (1.0 to 1.6) the CarbonLib version, for a Carbon
+          program that wants an older one than 1.6.  A program that refuses its
+          version names the setting to try when it stops.
           screen 1024x768 gives a program a period screen of that size rather than
           the display's: rootless, its windows are placed under the menu bar as
           usual; when it takes the whole screen, the screen is scaled up to fit the
@@ -1310,6 +1315,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
     machine_screen_size(&bootWidth, &bootHeight)
     let bootDepth = Int32(machine_screen_depth_setting())
     machine_set_log(logMask)
+    // The system and CarbonLib versions the program sees: its settings, or
+    // what it is known to want (the compatibility matrix's knownSystemVersions
+    // and knownCarbonLibVersions); --gestalt wins.
+    for (sel, text) in [(fourCCValue("sysv"), saved.system ?? requiredSystemVersion(application: app)),
+                        (fourCCValue("cbon"), saved.carbonLib ?? requiredCarbonLibVersion(application: app))] {
+        if let t = text, let v = gestaltVersion(t), !gestalts.contains(where: { $0.0 == sel }) { gestalt_override(sel, v) }
+    }
     for (sel, v) in gestalts { gestalt_override(sel, v) }
     // Internet Config's preferences: the Internet settings.
     for p in saved.internet?.preferences ?? [] {

@@ -407,7 +407,7 @@ extension BlueBox {
             }
             gestalt_powerpc()
             var v: UInt32 = 0
-            #expect(tb_Gestalt(Int32(bitPattern: fourCC("cbon")), &v) == 0 && v == 0x0110)
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("cbon")), &v) == 0 && v == 0x0160)
         }
     }
 }

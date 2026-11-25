@@ -589,6 +589,18 @@ static void iw_keep(gaddr port)
     iw_count++;
 }
 
+/* The next document's file (the Carbon Printing Manager's destination,
+ * PMSessionSetDestination): a PDF or PostScript file, written there
+ * instead of going where the Chooser says. */
+static char file_dest[1024];
+static bool file_dest_pdf;
+
+void print_set_file_destination(const char *path, bool pdf)
+{
+    snprintf(file_dest, sizeof file_dest, "%s", path ? path : "");
+    file_dest_pdf = pdf;
+}
+
 /* A job printed where a printer spec says (the Chooser's choice now, or
  * a spool file's): a LaserWriter over PAP, an ImageWriter on its port, a
  * host printer, PDF files in a folder or the print panel. */
@@ -682,7 +694,13 @@ static void send_pages(gaddr h)
         char file[PATH_MAX];
         if (n <= 0) {
             /* nothing in the range */
-        } else if (!save_pdf && lw_job_to_file(file, sizeof file)) {
+        } else if (file_dest[0] && file_dest_pdf) {
+            /* the program's destination: a PDF file (print_dispatch's
+             * folder, when not a folder, is the file) */
+            print_dispatch(&job, "pdf", file_dest, bitmaps, nb);
+        } else if (file_dest[0] || (!save_pdf && lw_job_to_file(file, sizeof file))) {
+            if (file_dest[0])
+                snprintf(file, sizeof file, "%s", file_dest);
             /* Destination: File, the PostScript written there */
             size_t len = 0;
             char *ps = machine_postscript(&job, &len);
@@ -707,6 +725,7 @@ static void send_pages(gaddr h)
     }
     lw_job_done();
     iw_forget();
+    file_dest[0] = 0;
 }
 
 void tb_PrCloseDoc(gaddr port)

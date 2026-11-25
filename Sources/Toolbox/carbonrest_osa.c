@@ -52,6 +52,7 @@ CALL(OSADebuggerGetVariable, 0x0908, "444")
 CALL(OSADebuggerSetVariable, 0x0909, "444")
 CALL(OSADebuggerGetPreviousCallFrame, 0x090A, "44")
 CALL(OSADebuggerDisposeCallFrame, 0x090B, "4")
+CALL(OSADebuggerCountVariables, 0x090C, "44")
 CALL(OSADebuggerGetBreakpoint, 0x0910, "444")
 CALL(OSADebuggerSetBreakpoint, 0x0911, "444")
 CALL(OSADebuggerGetDefaultBreakpoint, 0x0912, "44")
@@ -88,7 +89,7 @@ const ppc_export rest_osa_exports[] = {
     X(ASGetAppTerminology), X(ASGetHandler), X(ASGetProperty), X(ASGetSourceStyleNames), X(ASGetSourceStyles),
     X(ASInit), X(ASSetHandler), X(ASSetProperty), X(ASSetSourceStyles),
     X(OSACopyScript), X(OSAAvailableDialectCodeList), X(OSAAvailableDialects),
-    X(OSADebuggerCreateSession), X(OSADebuggerDisposeCallFrame), X(OSADebuggerDisposeSession),
+    X(OSADebuggerCountVariables), X(OSADebuggerCreateSession), X(OSADebuggerDisposeCallFrame), X(OSADebuggerDisposeSession),
     X(OSADebuggerGetBreakpoint), X(OSADebuggerGetCallFrameState), X(OSADebuggerGetCurrentCallFrame),
     X(OSADebuggerGetDefaultBreakpoint), X(OSADebuggerGetPreviousCallFrame), X(OSADebuggerGetSessionState),
     X(OSADebuggerGetStatementRanges), X(OSADebuggerGetVariable), X(OSADebuggerSessionStep),

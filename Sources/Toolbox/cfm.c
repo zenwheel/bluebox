@@ -286,6 +286,12 @@ static void (*export_fn(const char *name))(ppc_cpu *)
     for (unsigned i = 0; i < carbongaps_export_count; i++) /* CarbonLib's small additions */
         if (!strcmp(carbongaps_exports[i].name, name))
             return carbongaps_exports[i].fn;
+    for (unsigned i = 0; i < carbonwg_export_count; i++) /* window groups */
+        if (!strcmp(carbonwg_exports[i].name, name))
+            return carbonwg_exports[i].fn;
+    for (unsigned i = 0; i < carbon16_export_count; i++) /* CarbonLib 1.3 to 1.6's additions */
+        if (!strcmp(carbon16_exports[i].name, name))
+            return carbon16_exports[i].fn;
     for (unsigned i = 0; i < gimport_export_count; i++) /* QuickTime's graphics importers */
         if (!strcmp(gimport_exports[i].name, name))
             return gimport_exports[i].fn;

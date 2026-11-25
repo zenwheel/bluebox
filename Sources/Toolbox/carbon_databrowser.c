@@ -83,7 +83,7 @@ enum { kDataBrowserPart = 10 }; /* what a click in the browser answers */
 
 /* The procInfos of the callbacks we call. */
 enum {
-    piItemData = 0x00007FF0, piItemCompare = 0x00003FD0, piItemNotification = 0x00000FC0, piItem = 0x00000FC0,
+    piItemData = 0x00007FF0, piItemCompare = 0x00003FD0, piItemNotification = 0x00000FC0, piItemNotificationWithItem = 0x00003FC0, piItem = 0x00000FC0,
     piDrawItem = 0x0006FFC0, piGetContextualMenu = 0x0000FFC0, piSelectContextualMenu = 0x0000AFC0,
 };
 
@@ -212,8 +212,22 @@ static db_item *find_item(databrowser *b, uint32_t id)
 
 static void notify(databrowser *b, uint32_t item, uint32_t msg)
 {
-    if (b->cb[CB_NOTIFY])
-        mm_call(b->cb[CB_NOTIFY], piItemNotification, (uint32_t[]){ b->ch, item, msg }, 3);
+    if (!b->cb[CB_NOTIFY])
+        return;
+    /* CarbonLib 1.5's notification with the item's data (a UPP made by
+     * NewDataBrowserItemNotificationWithItemUPP): the data reference for
+     * the item goes too. */
+    uint32_t pi = 0;
+    int isa = 0;
+    gaddr proc = 0;
+    if (mm_is_descriptor(b->cb[CB_NOTIFY]) && mm_descriptor_routine(b->cb[CB_NOTIFY], 1, &pi, &isa, &proc) &&
+        pi == piItemNotificationWithItem) {
+        gmemset(b->item_data, 0, ID_SIZE);
+        wr32(b->item_data + ID_ITEM, item);
+        mm_call(b->cb[CB_NOTIFY], pi, (uint32_t[]){ b->ch, item, msg, b->item_data }, 4);
+        return;
+    }
+    mm_call(b->cb[CB_NOTIFY], piItemNotification, (uint32_t[]){ b->ch, item, msg }, 3);
 }
 
 /* Ask the program for an item's property: the item data record filled. */
@@ -2798,5 +2812,73 @@ int32_t tb_GetDataBrowserColumnViewDisplayType(gaddr ch, gaddr out)
     BROWSER(ch);
     if (out)
         wr32(out, b->display_type);
+    return noErr;
+}
+
+/* ---------------------------------------------------------------------- */
+/* CarbonLib 1.5's additions */
+
+bool databrowser_is(gaddr ch) { return db_of(ch) != NULL; }
+
+/* DataBrowserListViewHeaderDesc: version, minimum and maximum width, title
+ * offset, title (CFString), initial order, font style, content. */
+int32_t tb_GetDataBrowserListViewHeaderDesc(gaddr ch, uint32_t prop, gaddr desc)
+{
+    BROWSER(ch);
+    db_column *c = column(b, prop);
+    if (!c)
+        return errDataBrowserPropertyNotFound;
+    if (!desc)
+        return paramErr;
+    wr16(desc + 4, c->min_width);
+    wr16(desc + 6, c->max_width);
+    wr16(desc + 8, (uint16_t)c->title_offset);
+    wr32(desc + 10, carbon_cfstring_from_text(c->title + 1, c->title[0]));
+    wr16(desc + 14, c->initial_order);
+    return noErr;
+}
+
+int32_t tb_SetDataBrowserListViewHeaderDesc(gaddr ch, uint32_t prop, gaddr desc)
+{
+    BROWSER(ch);
+    db_column *c = column(b, prop);
+    if (!c)
+        return errDataBrowserPropertyNotFound;
+    if (!desc)
+        return paramErr;
+    c->min_width = rd16(desc + 4);
+    c->max_width = rd16(desc + 6);
+    c->title_offset = (int16_t)rd16(desc + 8);
+    if (rd32(desc + 10))
+        carbon_cfstring_to_pstr(rd32(desc + 10), c->title);
+    else
+        c->title[0] = 0;
+    c->initial_order = rd16(desc + 14);
+    if (c->min_width && c->width < c->min_width)
+        c->width = c->min_width;
+    if (c->max_width && c->width > c->max_width)
+        c->width = c->max_width;
+    redraw(b);
+    return noErr;
+}
+
+/* CopyDataBrowserEditText(browser, outText): the text of the item being
+ * edited, as a new CFString; paramErr when none is. */
+int32_t tb_CopyDataBrowserEditText(gaddr ch, gaddr out)
+{
+    BROWSER(ch);
+    if (!out)
+        return paramErr;
+    wr32(out, 0);
+    if (!b->edit_te)
+        return paramErr;
+    gaddr text = tb_TEGetText(b->edit_te);
+    int32_t n = (int16_t)rd16(rd32(b->edit_te) + TERec_teLength_off);
+    uint8_t buf[32768];
+    if (n > (int32_t)sizeof buf)
+        n = sizeof buf;
+    if (n > 0)
+        gget(buf, rd32(text), (uint32_t)n);
+    wr32(out, carbon_cfstring_from_text(buf, n > 0 ? (size_t)n : 0));
     return noErr;
 }

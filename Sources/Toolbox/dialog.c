@@ -145,6 +145,127 @@ bool depth_alert(const char *message)
     return true;
 }
 
+/* ---- Alerts that refuse the system or CarbonLib version ---- */
+
+/* A version as Gestalt has it ("9.0.4" 0x0904) at p, its length in *len;
+ * -1 when there is none. */
+static int32_t version_at(const char *p, int *len)
+{
+    const char *q = p;
+    int parts[3] = { 0 }, n = 0;
+    while (n < 3 && isdigit((unsigned char)*q)) {
+        int v = 0;
+        while (isdigit((unsigned char)*q))
+            v = v * 10 + (*q++ - '0');
+        parts[n++] = v;
+        if (*q != '.' || !isdigit((unsigned char)q[1]))
+            break;
+        q++;
+    }
+    if (!n || parts[0] > 15 || parts[1] > 9 || parts[2] > 9)
+        return -1;
+    *len = (int)(q - p);
+    return parts[0] << 8 | parts[1] << 4 | parts[2];
+}
+
+static void version_text(int32_t v, char *out, size_t n)
+{
+    if (v & 0xF)
+        snprintf(out, n, "%d.%d.%d", v >> 8, v >> 4 & 0xF, v & 0xF);
+    else
+        snprintf(out, n, "%d.%d", v >> 8, v >> 4 & 0xF);
+}
+
+/* What an alert asks of a kind of version after one of its names ("Mac OS
+ * 9.0 or later", "CarbonLib version 1.2.5 or newer", "Mac OS version 9.0.4
+ * to 9.2 required"): the least and the most it takes (-1: no bound).
+ * Whether it asks at all. */
+static bool asks_version(const char *m, const char *const *names, int32_t *least, int32_t *most)
+{
+    for (int k = 0; names[k]; k++) {
+        for (const char *p = strstr(m, names[k]); p; p = strstr(p + 1, names[k])) {
+            if (p > m && isalpha((unsigned char)p[-1])) /* "photos 3", not an OS */
+                continue;
+            const char *q = p + strlen(names[k]);
+            while (*q == ' ' || *q == '>' || *q == '=')
+                q++;
+            if (!strncmp(q, "version", 7))
+                q += 7;
+            while (*q == ' ' || *q == 'v')
+                q++;
+            int len;
+            int32_t v = version_at(q, &len);
+            if (v < 0)
+                continue;
+            q += len;
+            while (*q == ' ')
+                q++;
+            *least = v, *most = -1;
+            int len2;
+            int32_t v2;
+            if ((!strncmp(q, "to ", 3) && (v2 = version_at(q + 3, &len2)) >= v) ||
+                (*q == '-' && (v2 = version_at(q + 1, &len2)) >= v)) {
+                /* "9.0.4 to 9.2": through every 9.2.x */
+                *most = v2 & 0xF ? v2 : v2 | 0xF;
+                return true;
+            }
+            /* "or earlier", "or older": that one at most */
+            if (strstr(q, "or earlier") == q || strstr(q, "or older") == q || strstr(q, "or lower") == q)
+                *least = -1, *most = v;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* An alert that refuses the system or CarbonLib version the run says
+ * (FontBook 3.9's "requires MacOS 9 or later", Live Channel's "Version 1.1
+ * to 1.4 required"): the setting that gives a version it takes is the
+ * option hint (tb_option_hint), said when the run ends.  Mac OS X's requirements can't be
+ * met and are left alone. */
+static void version_alert(const char *message)
+{
+    char m[1024];
+    size_t n = 0;
+    for (const char *p = message; *p && n < sizeof m - 1; p++)
+        m[n++] = (char)tolower((unsigned char)*p);
+    m[n] = 0;
+    /* A refusal, not a note ("MacOS 8 to 9.1 users should use PhotoGrid 2"). */
+    static const char *const refusing[] = { "requir", "need", "must", "cannot", "can't", "can not", "only",
+                                            "sorry", "not supported", "have to", "won't run", "will not run" };
+    bool refuses = false;
+    for (size_t i = 0; i < sizeof refusing / sizeof refusing[0] && !refuses; i++)
+        refuses = strstr(m, refusing[i]) != NULL;
+    if (!refuses)
+        return;
+    static const char *const carbon[] = { "carbonlib", "carbon", NULL };
+    static const char *const sys[] = { "mac os", "macos", "system software", "system", "os", NULL };
+    struct { const char *const *names; uint32_t sel; const char *option, *what; int32_t lo, hi; } kinds[] = {
+        { carbon, 0x63626F6E /* 'cbon' */, "carbonlib", "CarbonLib", 0x0100, 0x0160 },
+        { sys, 0x73797376 /* 'sysv' */, "system", "system", 0x0600, 0x0922 },
+    };
+    for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        int32_t least, most;
+        uint32_t now;
+        if (!asks_version(m, kinds[k].names, &least, &most) || tb_Gestalt((int32_t)kinds[k].sel, &now))
+            continue;
+        int32_t want = least >= 0 && (int32_t)now < least ? least : most >= 0 && (int32_t)now > most ? most : -1;
+        if (want < 0)
+            continue;
+        if (want > kinds[k].hi && least >= 0 && least <= kinds[k].hi && (most < 0 || most >= kinds[k].hi))
+            want = kinds[k].hi;
+        if (want == most && (want & 0xF) == 0xF) /* a range's end: its last release we can say */
+            want = want > kinds[k].hi ? kinds[k].hi : want & ~0xF;
+        if (want < kinds[k].lo || want > kinds[k].hi)
+            continue; /* Mac OS X, or a CarbonLib that never was */
+        char v[16], why[96];
+        version_text(want, v, sizeof v);
+        snprintf(why, sizeof why, "an alert refused the %s version: it wants %s %s", kinds[k].what, kinds[k].what, v);
+        tb_option_hint(kinds[k].option, v, why);
+        return;
+    }
+}
+
 void machine_set_alert_handler(machine_alert_fn fn, void *ctx)
 {
     alert_fn = fn;
@@ -377,6 +498,7 @@ static int16_t run_alert(int16_t id, int kind)
     int16_t result = default_item;
     if (depth_alert(a.message))
         return result;
+    version_alert(a.message);
     if (alert_fn) {
         int r = alert_fn(&a, alert_ctx);
         if (r > 0)
@@ -441,6 +563,7 @@ int16_t dialog_standard_alert(int16_t type, gaddr error, gaddr explanation, gadd
     for (int i = 0; i < a.nbuttons; i++)
         a.buttons[i].is_default = a.buttons[i].item == default_item;
     int16_t result = default_item;
+    version_alert(a.message);
     if (alert_fn) {
         int r = alert_fn(&a, alert_ctx);
         if (r > 0)

@@ -1280,6 +1280,11 @@ void osl_reset(void);
 /* Carbon's small additions to older managers (carbon_gaps.c's exports). */
 int32_t tb_AEGetDescDataSize(gaddr desc);
 int16_t tb_AEGetDescData(gaddr desc, gaddr data, int32_t max_size);
+void tb_AEInitializeDesc(gaddr desc);
+bool tb_AECheckIsRecord(gaddr desc);
+int32_t tb_AESizeOfFlattenedDesc(gaddr desc);
+int16_t tb_AEFlattenDesc(gaddr desc, gaddr buffer, int32_t size, gaddr actual_out);
+int16_t tb_AEUnflattenDesc(gaddr buffer, gaddr result);
 void tb_MoreMasterPointers(uint32_t count);
 
 /* Mixed Mode (mixedmode.c). */
@@ -1430,6 +1435,7 @@ const char *hibernate_io_blocker(void);
 const char *network_io_open(void);
 const char *print_job_open(void);
 bool print_job_in_progress(void);
+void print_set_file_destination(const char *path, bool pdf);
 /* Background Printing (print_spool.c): the next spool file printed when
  * the program is idle; every one left, as the program quits. */
 void spool_idle(void);

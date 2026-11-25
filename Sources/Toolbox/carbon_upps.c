@@ -129,6 +129,8 @@ INVOKE(DMExtendedNotification, 0x00000EC0)
 NEW(DMExtendedNotification, 0x00000EC0)
 INVOKE(DMNotification, 0x000000C0)
 NEW(DMNotification, 0x000000C0)
+INVOKE(DataBrowserItemNotificationWithItem, 0x00003FC0)
+NEW(DataBrowserItemNotificationWithItem, 0x00003FC0)
 INVOKE(DMProfileListIterator, 0x00000FC0)
 NEW(DMProfileListIterator, 0x00000FC0)
 INVOKE(DataHCompletion, 0x00000BC0)
@@ -511,6 +513,9 @@ const ppc_export carbonupps_exports[] = {
     { "DisposeDMNotificationUPP", dispose_upp },
     { "InvokeDMNotificationUPP", invoke_DMNotification },
     { "NewDMNotificationUPP", new_DMNotification },
+    { "DisposeDataBrowserItemNotificationWithItemUPP", dispose_upp },
+    { "InvokeDataBrowserItemNotificationWithItemUPP", invoke_DataBrowserItemNotificationWithItem },
+    { "NewDataBrowserItemNotificationWithItemUPP", new_DataBrowserItemNotificationWithItem },
     { "DisposeDMProfileListIteratorUPP", dispose_upp },
     { "InvokeDMProfileListIteratorUPP", invoke_DMProfileListIterator },
     { "NewDMProfileListIteratorUPP", new_DMProfileListIterator },
