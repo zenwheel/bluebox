@@ -108,6 +108,7 @@ extension BlueBox {
             #expect(ids(tb_MIDIGetClients()) == [fourCC("host")])   // the host's, from the start
             signIn("seqr", "Sequencer")
             #expect(ids(tb_MIDIGetClients()) == [fourCC("host"), fourCC("seqr")])
+            #expect(tb_MIDIGetClRefCon(Int32(bitPattern: fourCC("seqr"))) == 0)
             let name = tb_NewPtr(256, false, true)
             tb_MIDIGetClientName(Int32(bitPattern: fourCC("seqr")), name)
             #expect(rd8(name) == 9 && rd8(name + 1) == UInt8(ascii: "S"))
@@ -136,6 +137,9 @@ extension BlueBox {
 
             tb_MIDISignOut(Int32(bitPattern: fourCC("seqr")))
             #expect(ids(tb_MIDIGetClients()) == [fourCC("host")])
+            // A client that isn't signed in has a refCon of -1 (programs ask
+            // with their own ID whether they signed in).
+            #expect(tb_MIDIGetClRefCon(Int32(bitPattern: fourCC("seqr"))) == -1)
             #expect(connections("host", "out ").isEmpty)
         }
 

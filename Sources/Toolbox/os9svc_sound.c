@@ -93,6 +93,60 @@ int16_t tb_GetCompressionName(int32_t type, gaddr name)
     return badComponentType;
 }
 
+/* GetCompressionInfo(compressionID, format, numChannels, sampleSize, cp):
+ * the packet a format's samples come in (Sound Manager 3.0).  The ID
+ * names MACE by number (3, 4), fixedCompression (-1) takes the format;
+ * not compressed, a sample is a packet.  The sizes are per channel, and
+ * a compressed format's samples come out 16 bits (SmartSound, Mozart
+ * size their buffers by them). */
+enum { siInvalidCompression = -223 };
+
+int16_t tb_GetCompressionInfo(int16_t compressionID, int32_t format_, int16_t numChannels, int16_t sampleSize,
+                              gaddr cp)
+{
+    uint32_t format = (uint32_t)format_;
+    if (!cp)
+        return paramErr;
+    (void)numChannels;
+    if (compressionID == 3)
+        format = fourcc("MAC3");
+    else if (compressionID == 4)
+        format = fourcc("MAC6");
+    else if (compressionID == 0 || compressionID == -2 || (compressionID == -1 && !format))
+        format = sampleSize > 8 ? fourcc("twos") : fourcc("raw ");
+    else if (compressionID != -1)
+        return siInvalidCompression;
+    uint16_t spp, bpp, bps;
+    if (format == fourcc("MAC3"))
+        spp = 6, bpp = 2, bps = 2;
+    else if (format == fourcc("MAC6"))
+        spp = 6, bpp = 1, bps = 2;
+    else if (format == fourcc("ima4"))
+        spp = 64, bpp = 34, bps = 2;
+    else if (format == fourcc("ulaw") || format == fourcc("alaw"))
+        spp = 1, bpp = 1, bps = 2;
+    else if (format == fourcc("raw ") || format == fourcc("NONE"))
+        spp = 1, bps = bpp = (uint16_t)(sampleSize > 8 ? (sampleSize + 7) / 8 : 1);
+    else if (format == fourcc("twos") || format == fourcc("sowt"))
+        spp = 1, bps = bpp = (uint16_t)(sampleSize > 0 ? (sampleSize + 7) / 8 : 2);
+    else if (format == fourcc("in24"))
+        spp = 1, bps = bpp = 3;
+    else if (format == fourcc("in32") || format == fourcc("fl32"))
+        spp = 1, bps = bpp = 4;
+    else if (format == fourcc("fl64"))
+        spp = 1, bps = bpp = 8;
+    else
+        return siInvalidCompression;
+    wr32(cp, 18); /* recordSize */
+    wr32(cp + 4, format);
+    wr16(cp + 8, (uint16_t)compressionID);
+    wr16(cp + 10, spp);
+    wr16(cp + 12, bpp);
+    wr16(cp + 14, bps);
+    wr16(cp + 16, 0);
+    return noErr;
+}
+
 /* ---- The mixer and the default output device ---- */
 
 /* OpenMixerSoundComponent(outputDescription, outputFlags, *mixer): an

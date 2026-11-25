@@ -40,6 +40,24 @@ extension BlueBox {
             #expect(ilCall16("GetCompressionName", [fourCC("zzzz"), p]) == -3000)
         }
 
+        /// GetCompressionInfo: the packet each format's samples come in, by
+        /// ID (MACE 3 and 6 by number) or by format with fixedCompression.
+        @Test func compressionInfo() {
+            let cp = tb_NewPtr(18, false, true)
+            func info(_ id: Int16, _ fmt: String, _ bits: Int16) -> (Int16, UInt32, UInt16, UInt16, UInt16) {
+                let r = tb_GetCompressionInfo(id, Int32(bitPattern: fmt.isEmpty ? 0 : fourCC(fmt)), 2, bits, cp)
+                return (r, rd32(cp + 4), rd16(cp + 10), rd16(cp + 12), rd16(cp + 14))
+            }
+            #expect(info(3, "", 8) == (0, fourCC("MAC3"), 6, 2, 2))
+            #expect(info(4, "", 8) == (0, fourCC("MAC6"), 6, 1, 2))
+            #expect(info(-1, "ima4", 16) == (0, fourCC("ima4"), 64, 34, 2))
+            #expect(info(0, "", 16) == (0, fourCC("twos"), 1, 2, 2))
+            #expect(info(0, "", 8) == (0, fourCC("raw "), 1, 1, 1))
+            #expect(info(-1, "ulaw", 8).2 == 1 && rd32(cp) == 18)
+            #expect(info(-1, "zzzz", 8).0 == -223)
+            #expect(info(7, "", 8).0 == -223)
+        }
+
         @Test func mixerAndSoundComponentCalls() {
             guestStack()
             let mixer = ilCall("OpenMixerSoundComponent", [0, 0, tb_NewPtr(4, false, true)])

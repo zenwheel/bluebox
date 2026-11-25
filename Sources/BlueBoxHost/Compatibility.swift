@@ -250,7 +250,21 @@ public let knownMachineRequirements: [ProgramKey: Known<String>] = [
                        why: "takes the port InitWindows leaves current for a GrafPort; with Color QuickDraw "
                            + "that is the colour port, and the bitmap it builds from the pixel map's handle "
                            + "sent it clearing all of memory"),
+    ProgramKey(0x4D50_4E54, name: "MacPaint"): Known("plus", program: "MacPaint 1.x (1984-85)", /* MPNT */
+                       why: "on the default Mac it runs into its stack after ShieldCursor, its first stroke; "
+                           + "MacPaint 2.0 (named so) runs on either"),
+    ProgramKey(0x4D41_4341, name: "MacWrite"): Known("plus", program: "MacWrite 4.5 (1985)", /* MACA */
+                       why: macWriteTrap4),
+    ProgramKey(0x4D41_4341, name: "MacWrite 4.5"): Known("plus", program: "MacWrite 4.5 (1985)", /* MACA */
+                       why: macWriteTrap4),
+    0x4C41_5A48: Known("plus", program: "LAZlife 2.0c (1987)", /* LAZH */
+                       why: "on the big colour screen its Go writes past its blocks and runs into an F-line "
+                           + "word"),
 ]
+
+let macWriteTrap4 = "its TRAP #4 handler drops the status word and returns with RTS, a 68000's exception "
+    + "frame; a later processor's has a format word more, and the return went to address $40 (MacWrite 4.6 "
+    + "was the release for the Mac II)"
 
 let plusScreen = "draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase"
 
@@ -298,12 +312,17 @@ public let knownRAVEEngines: [ProgramKey: Known<String>] = [
                        why: "draws through RAVE only on ATI's engine, else in its own software"),
 ]
 
-/// Programs of the 32-bit days whose SIZE resource leaves the 32-bit clean
-/// flag clear but that are not clean in 24-bit mode, by creator.
+/// Programs whose SIZE resource's 32-bit clean flag is wrong, by creator:
+/// ones that leave it clear but are not clean in 24-bit mode, and ones
+/// that set it but keep flags in pointers' high bytes.
 public let knownAddressing: [ProgramKey: Known<Int>] = [
     0x4341_5350: Known(32, program: "Russian Spell Check 6.65 (1997)", /* CASP */
                        why: "stores past a 64-byte block of its globals, over the next block's header: "
                            + "harmless in a 32-bit heap, over the block's size in a 24-bit one"),
+    0x4649_4C49: Known(24, program: "File List+ 1.0b1 (1991)", /* FILI */
+                       why: "its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high "
+                           + "byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its "
+                           + "stack"),
 ]
 
 /// Programs that refuse the system version Blue Box says (7.1 to 68k

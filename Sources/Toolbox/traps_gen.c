@@ -12098,6 +12098,20 @@ static void glue_GetCompressedPixMapInfo(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetCompressionInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_cp = (gaddr)cpu_pop32(c);
+    int16_t a_sampleSize = (int16_t)cpu_pop16(c);
+    int16_t a_numChannels = (int16_t)cpu_pop16(c);
+    int32_t a_format = (int32_t)cpu_pop32(c);
+    int16_t a_compressionID = (int16_t)cpu_pop16(c);
+    int16_t r = tb_GetCompressionInfo(a_compressionID, a_format, a_numChannels, a_sampleSize, a_cp);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetCompressionName(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38527,7 +38541,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA800, (int32_t)0x6680018u, "SoundConverterGetInfo", CONV_STACK, 12, 2, glue_SoundConverterGetInfo},
     {0xA800, (int32_t)0x66C0018u, "SoundConverterSetInfo", CONV_STACK, 12, 2, glue_SoundConverterSetInfo},
     {0xA800, (int32_t)0x7080014u, "SndRecordToFile", CONV_STACK, 14, 2, glue_SndRecordToFile},
-    {0xA800, (int32_t)0x7100018u, "GetCompressionInfo", CONV_STACK, 14, 2, 0},
+    {0xA800, (int32_t)0x7100018u, "GetCompressionInfo", CONV_STACK, 14, 2, glue_GetCompressionInfo},
     {0xA800, (int32_t)0x7580014u, "ParseAIFFHeader", CONV_STACK, 14, 2, glue_ParseAIFFHeader},
     {0xA800, (int32_t)0x8040014u, "SndRecord", CONV_STACK, 16, 2, glue_SndRecord},
     {0xA800, (int32_t)0x828000Cu, "SpeakBuffer", CONV_STACK, 16, 2, glue_SpeakBuffer},

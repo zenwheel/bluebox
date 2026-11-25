@@ -27,12 +27,17 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Diamonds | `DIA2` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
+| File List+ 1.0b1 (1991) | `FILI` | any | addressing | 24 | its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its stack |
 | Glider 4 Room Editor | `GLed` | any | depth | 4 (when not at 1, 4) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Glypha 3.0 (1990) | `sd09` | any | machine | se | Fastest, its default speed, is as fast as it draws |
 | Glypha 3.0 (1990) | `sd09` | any | timing | accurate | Fastest, its default speed, waits for nothing and ran far too fast |
 | Glypha II | `sD09` | any | depth | 4 (when not at 4) | refuses other depths ("set your monitor to 256 colors") and quits |
+| LAZlife 2.0c (1987) | `LAZH` | any | machine | plus | on the big colour screen its Go writes past its blocks and runs into an F-line word |
 | Live Channel Lite | `CHAn` | any | carbonlib | 1.4 | "Version 1.1 to 1.4 required" of CarbonLib; it then wants an ATI Rage card |
 | Lunar Rescue | `LUNR` | any | machine | plus | its offscreen bitmap is NewPtr(21888), the Plus's screen, drawn into with the screen's row bytes and rows |
+| MacPaint 1.x (1984-85) | `MPNT` named "MacPaint" | any | machine | plus | on the default Mac it runs into its stack after ShieldCursor, its first stroke; MacPaint 2.0 (named so) runs on either |
+| MacWrite 4.5 (1985) | `MACA` named "MacWrite 4.5" | any | machine | plus | its TRAP #4 handler drops the status word and returns with RTS, a 68000's exception frame; a later processor's has a format word more, and the return went to address $40 (MacWrite 4.6 was the release for the Mac II) |
+| MacWrite 4.5 (1985) | `MACA` named "MacWrite" | any | machine | plus | its TRAP #4 handler drops the status word and returns with RTS, a 68000's exception frame; a later processor's has a format word more, and the return went to address $40 (MacWrite 4.6 was the release for the Mac II) |
 | Mille Bornes | `&Mil` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Nanosaur | `NanO` | any | rave-engine | ati | fog only with ATI's engine, else its terrain ends at a hard edge, and alert 401 |
 | Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |

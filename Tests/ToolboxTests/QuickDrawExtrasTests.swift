@@ -1301,5 +1301,40 @@ extension BlueBox {
             #expect(tb_GetControlValue(ch) == 40)
             tb_DisposeWindow(w)
         }
+
+        /// InitGraf keeps the globals' address at 0(A5), the register: code
+        /// that wants only screenBits points A5 at a world on its stack for
+        /// the call, and the application's world must stay as it was (DD
+        /// Expand and Gander Quill found their saved A6 overwritten by the
+        /// next SetPort).
+        @Test func initGrafUsesTheA5Register() {
+            launchTestApp()
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            let words: [UInt16] = [
+                0x486D, 0xFFFC,         // PEA -4(A5)
+                0xA86E,                 // _InitGraf
+                0x2C4D,                 // MOVEA.L A5,A6
+                0x9EFC, 0x0200,         // SUBA.W #$200,A7
+                0x4BEF, 0x0100,         // LEA $100(A7),A5
+                0x486D, 0xFFFC,         // PEA -4(A5)
+                0xA86E,                 // _InitGraf
+                0x2E2D, 0x0000,         // MOVE.L 0(A5),D7
+                0x2A4E,                 // MOVEA.L A6,A5
+                0xA9F4,                 // _ExitToShell
+            ]
+            let code = tb_NewPtr(Int32(words.count * 2), false, false)
+            for (i, w) in words.enumerated() { wr16(code + UInt32(i * 2), w) }
+            let cpu = g_cpu!
+            let stack = tb_NewPtr(65536, false, true)
+            cpu.pointee.a.7 = stack + 65536 - 16
+            cpu.pointee.a.5 = a5
+            cpu.pointee.pc = code
+            cpu.pointee.halted = false
+            _ = cpu_run(cpu, 10_000)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd32(a5) == a5 - 4)                         // the application's world as it was
+            #expect(cpu.pointee.d.7 == stack + 65536 - 16 - 0x200 + 0x100 - 4) // the stack's world
+            #expect(rd16(cpu.pointee.d.7 - 116) == 0 && rd16(cpu.pointee.d.7 - 112) != 0) // its screenBits' bounds
+        }
     }
 }

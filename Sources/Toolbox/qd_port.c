@@ -49,7 +49,14 @@ uint32_t qd_screen_row_bytes(void);
 
 void tb_InitGraf(gaddr gp)
 {
-    wr32(rd32(LM_CurrentA5), gp);
+    /* The trap keeps the globals' address at 0(A5), the register, as the
+     * ROM's did: code that only wants screenBits points A5 at a world of
+     * its own on the stack for the call (DD Expand, Gander Quill), and
+     * the application's world (CurrentA5) must not be touched. */
+    gaddr a5 = rd32(LM_CurrentA5);
+    if ((trap_current_word() & 0xFBFF) == 0xA86E && g_cpu && g_cpu->a[5] && !(g_cpu->a[5] & 1))
+        a5 = g_cpu->a[5];
+    wr32(a5, gp);
     gaddr base = gp - QDGlobals_thePort_off;
     wr32(gp, 0); /* thePort */
     gput(base + QDGlobals_white_off, qd_pat_white, 8);

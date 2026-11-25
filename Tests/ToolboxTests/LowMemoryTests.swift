@@ -26,6 +26,19 @@ extension BlueBox {
             #expect(tb_PBClose(pb, false) == 0)
         }
 
+        /// Location 0, what a nil handle's master pointer reads, points at
+        /// zeros of its own: writing through a nil handle (Pirates! Gold's
+        /// fade, SimCity 2000's palette) leaves the exception vectors be.
+        @Test func nilHandleTargetIsHarmless() {
+            launchTestApp()
+            let target = rd32(0)
+            #expect(target >= 0x100)
+            #expect((0..<2048).allSatisfy { rd32(target + UInt32($0) * 4) == 0 })
+            let vector = rd32(0x28)
+            for i in 0..<256 { wr16(rd32(0) + 8 + UInt32(i) * 8 + 2, 0) } // a colour table's entries
+            #expect(rd32(0x28) == vector)
+        }
+
         /// EventQueue holds the pending events as event records.
         @Test func eventQueueMirrorsTheEvents() {
             tb_FlushEvents(-1, 0)

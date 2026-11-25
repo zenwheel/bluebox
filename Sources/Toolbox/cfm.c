@@ -2068,6 +2068,10 @@ bool cfm_launch(const char *app_path, char *err, size_t errlen)
     else
         app_dir[0] = 0;
     gestalt_powerpc();
+    /* Location 0 holds 0 again (machine.c points it at zeros of its own
+     * for 68k programs): PowerPC programs test what a nil handle holds,
+     * and iView MediaPro's startup went round for ever on the answer. */
+    wr32(0, 0);
     /* The application is fragment 0 (named "": imports find it only by
      * its name in the 'cfrg', as MacPerl's extensions do). */
     frags[0].path[0] = 0;

@@ -16069,6 +16069,17 @@ static void ppcglue_UnsignedFixedMulDiv(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_GetCompressionInfo(ppc_cpu *c)
+{
+    int16_t a_compressionID = (int16_t)c->gpr[3];
+    int32_t a_format = (int32_t)c->gpr[4];
+    int16_t a_numChannels = (int16_t)c->gpr[5];
+    int16_t a_sampleSize = (int16_t)c->gpr[6];
+    gaddr a_cp = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_GetCompressionInfo(a_compressionID, a_format, a_numChannels, a_sampleSize, a_cp);
+    c->pc = c->lr;
+}
+
 static void ppcglue_SndGetInfo(ppc_cpu *c)
 {
     gaddr a_chan = (gaddr)c->gpr[3];
@@ -39101,23 +39112,6 @@ static void ppctrap_UnloadSeg(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_GetCompressionInfo(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(2, 0);
-    ppc_trap_set(0, 0x7100018u);
-    ppc_trap_push(2, c->gpr[3]);
-    ppc_trap_push(4, c->gpr[4]);
-    ppc_trap_push(2, c->gpr[5]);
-    ppc_trap_push(2, c->gpr[6]);
-    ppc_trap_push(4, c->gpr[7]);
-    ppc_trap((uint16_t)(0xA800));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_result(2)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
 static void ppctrap_SetSoundPreference(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -42242,7 +42236,7 @@ const ppc_export ppc_exports[] = {
     {"GetColor", ppcglue_GetColor},
     {"GetCompressedImageSize", ppcglue_GetCompressedImageSize},
     {"GetCompressedPixMapInfo", ppcglue_GetCompressedPixMapInfo},
-    {"GetCompressionInfo", ppctrap_GetCompressionInfo},
+    {"GetCompressionInfo", ppcglue_GetCompressionInfo},
     {"GetCompressionName", ppcglue_GetCompressionName},
     {"GetCompressionTime", ppcglue_GetCompressionTime},
     {"GetControl32BitMaximum", ppcglue_GetControl32BitMaximum},

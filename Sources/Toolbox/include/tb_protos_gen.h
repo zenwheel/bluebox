@@ -1043,6 +1043,7 @@ int16_t tb_GetCollectionItemInfo(gaddr c, int32_t tag, int32_t id, gaddr index, 
 int8_t tb_GetColor(uint32_t arg0, gaddr arg1, gaddr arg2, gaddr arg3);
 int16_t tb_GetCompressedImageSize(int32_t desc, int32_t data, int32_t bufferSize, int32_t dataProc, gaddr dataSize);
 int16_t tb_GetCompressedPixMapInfo(int32_t pix, gaddr desc, gaddr data, gaddr bufferSize, gaddr dataProc, gaddr progressProc);
+int16_t tb_GetCompressionInfo(int16_t compressionID, int32_t format, int16_t numChannels, int16_t sampleSize, gaddr cp);
 int16_t tb_GetCompressionName(int32_t compressionType, gaddr compressionName);
 int16_t tb_GetCompressionTime(int32_t src, gaddr srcRect, int16_t colorDepth, int32_t cType, int32_t codec, gaddr spatialQuality, gaddr temporalQuality, gaddr compressTime);
 int32_t tb_GetControl32BitMaximum(gaddr theControl);

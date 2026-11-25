@@ -530,8 +530,11 @@ gaddr tb_MIDIGetClientIcon(int32_t id)
 
 int32_t tb_MIDIGetClRefCon(int32_t id)
 {
+    /* -1 for a client that hasn't signed in: programs ask with their own
+     * ID whether they did, and take anything else for their pointer
+     * (Melodic Ear Trainer's MIDI glue, quitting without having signed in). */
     int ci = find_client((uint32_t)id);
-    return ci >= 0 ? (int32_t)clients[ci].refcon : 0;
+    return ci >= 0 ? (int32_t)clients[ci].refcon : -1;
 }
 
 void tb_MIDISetClRefCon(int32_t id, int32_t refcon)

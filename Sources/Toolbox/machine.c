@@ -509,6 +509,8 @@ static bool open_system_file(void)
  * their own, so a program poking them writes there and not over the
  * vectors near address 0; what it writes into the sound buffer is played,
  * as later Macs did (hw68k.c).  (The driver unit table is drivers.c's.) */
+#define NIL_TARGET_SIZE 8192
+
 static void hardware_globals(void)
 {
     /* The chips are at their machine's addresses (hw68k.c). */
@@ -520,6 +522,18 @@ static void hardware_globals(void)
     if (name)
         gput(name, scrap, sizeof scrap - 1);
     wr32(LM_ScrapName, name);
+    /* Location 0, what a nil handle's master pointer reads: a block of
+     * zeros of its own, so a program writing through a nil handle writes
+     * there and not over the exception vectors (a Mac kept a value there
+     * that pointed nowhere it could hurt).  Pirates! Gold's FastFadeOut
+     * and SimCity 2000's palette animation clear and copy colour tables
+     * they haven't made yet; with the vectors gone, the next trap ran the
+     * ROM's first bytes.  Its middle: a size GetHandleSize gave as an
+     * error (-109) makes the offset negative (MidiPhone appends to a
+     * dialog's nil dataHandle at its "size").  A PowerPC program gets 0
+     * there again (cfm.c). */
+    gaddr nil_target = mm_new_ptr_in(GA_SYSHEAP, 2 * NIL_TARGET_SIZE, true);
+    wr32(0, nil_target ? nil_target + NIL_TARGET_SIZE : 0);
     hw_boot();
 }
 
