@@ -48,6 +48,20 @@ extension BlueBox {
             gestalt_init()
         }
 
+        /// _MixedModeDispatch is a Power Mac's: a 68k Mac's GetTrapAddress
+        /// finds it unimplemented (ultraSECURE's Administrator loads its
+        /// PowerPC patches when it is there), a Power Mac's finds it.
+        @Test func mixedModeTrapOnlyOnAPowerMac() {
+            bootMachine()
+            let unimp = tb_GetTrapAddress(0xA89F, true, true)
+            #expect(tb_GetTrapAddress(0xAAFE, true, true) == unimp)
+            #expect(tb_GetTrapAddress(0xAAFE, false, false) == unimp)
+            #expect(tb_GetTrapAddress(0xA9F4, true, true) != unimp)
+            gestalt_powerpc()
+            #expect(tb_GetTrapAddress(0xAAFE, true, true) != unimp)
+            gestalt_init()
+        }
+
         @Test func lowMemoryAccessorsOf85() {
             bootMachine()
             for name in ["LMGetKeyTime", "LMSetKeyTime", "LMGetMBTicks", "LMSetMBTicks", "LMGetABusGlobals",

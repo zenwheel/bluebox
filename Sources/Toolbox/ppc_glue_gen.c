@@ -37266,6 +37266,85 @@ static void ppcglue_MIDIDiscardPacket(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_MIDICallAddress(ppc_cpu *c)
+{
+    int16_t a_callNum = (int16_t)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_MIDICallAddress(a_callNum);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRSignIn(ppc_cpu *c)
+{
+    int32_t a_clientID = (int32_t)c->gpr[3];
+    int32_t a_refCon = (int32_t)c->gpr[4];
+    gaddr a_icon = (gaddr)c->gpr[5];
+    gaddr a_name = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_MDVRSignIn(a_clientID, a_refCon, a_icon, a_name);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRSignOut(ppc_cpu *c)
+{
+    int32_t a_clientID = (int32_t)c->gpr[3];
+    tb_MDVRSignOut(a_clientID);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVROpen(ppc_cpu *c)
+{
+    int16_t a_portType = (int16_t)c->gpr[3];
+    int16_t a_refnum = (int16_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_MDVROpen(a_portType, a_refnum);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRClose(ppc_cpu *c)
+{
+    gaddr a_portPtr = (gaddr)c->gpr[3];
+    tb_MDVRClose(a_portPtr);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRControlIn(ppc_cpu *c)
+{
+    gaddr a_portPtr = (gaddr)c->gpr[3];
+    gaddr a_inputCtl = (gaddr)c->gpr[4];
+    tb_MDVRControlIn(a_portPtr, a_inputCtl);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRControlOut(ppc_cpu *c)
+{
+    gaddr a_portPtr = (gaddr)c->gpr[3];
+    gaddr a_outputCtl = (gaddr)c->gpr[4];
+    tb_MDVRControlOut(a_portPtr, a_outputCtl);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRIn(ppc_cpu *c)
+{
+    gaddr a_portPtr = (gaddr)c->gpr[3];
+    tb_MDVRIn(a_portPtr);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVROut(ppc_cpu *c)
+{
+    gaddr a_portPtr = (gaddr)c->gpr[3];
+    gaddr a_dataPtr = (gaddr)c->gpr[4];
+    int16_t a_length = (int16_t)c->gpr[5];
+    tb_MDVROut(a_portPtr, a_dataPtr, a_length);
+    c->pc = c->lr;
+}
+
+static void ppcglue_MDVRNotesOff(ppc_cpu *c)
+{
+    gaddr a_portPtr = (gaddr)c->gpr[3];
+    int16_t a_mode = (int16_t)c->gpr[4];
+    tb_MDVRNotesOff(a_portPtr, a_mode);
+    c->pc = c->lr;
+}
+
 static void ppcglue_NewLayer(ppc_cpu *c)
 {
     gaddr a_layer = (gaddr)c->gpr[3];
@@ -43423,7 +43502,17 @@ const ppc_export ppc_exports[] = {
     {"LongMul", ppcglue_LongMul},
     {"LongSecondsToDate", ppcglue_LongSecondsToDate},
     {"MACEVersion", ppcglue_MACEVersion},
+    {"MDVRClose", ppcglue_MDVRClose},
+    {"MDVRControlIn", ppcglue_MDVRControlIn},
+    {"MDVRControlOut", ppcglue_MDVRControlOut},
+    {"MDVRIn", ppcglue_MDVRIn},
+    {"MDVRNotesOff", ppcglue_MDVRNotesOff},
+    {"MDVROpen", ppcglue_MDVROpen},
+    {"MDVROut", ppcglue_MDVROut},
+    {"MDVRSignIn", ppcglue_MDVRSignIn},
+    {"MDVRSignOut", ppcglue_MDVRSignOut},
     {"MIDIAddPort", ppcglue_MIDIAddPort},
+    {"MIDICallAddress", ppcglue_MIDICallAddress},
     {"MIDIConnectData", ppcglue_MIDIConnectData},
     {"MIDIConnectTime", ppcglue_MIDIConnectTime},
     {"MIDIConvertTime", ppcglue_MIDIConvertTime},

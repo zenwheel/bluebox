@@ -332,6 +332,12 @@ static int16_t run_tib(gaddr tib, bool in)
                     if (memcmp(tmp, xfer.in + xfer.pos + k, m))
                         return scCompareErr;
                 }
+            } else if (in && op == scNoInc) {
+                /* Every byte to the one address (a port), not a buffer:
+                 * the last stays there.  Tape Backup 40SC reads a block it
+                 * doesn't want so, to address 0. */
+                if (n)
+                    wr8(p1, xfer.in[xfer.pos + n - 1]);
             } else if (in) {
                 gput(p1, xfer.in + xfer.pos, n);
             }

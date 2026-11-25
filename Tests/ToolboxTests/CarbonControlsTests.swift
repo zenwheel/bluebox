@@ -95,6 +95,25 @@ extension BlueBox {
             tb_SetControlDataHandle(ch, 0)
         }
 
+        /// A nil control, or one whose master pointer is nil, has no record
+        /// to change: the setters leave low memory alone (YA-NewsWatcher set
+        /// its never-made status controls' titles over the A-line vector).
+        @Test func nilControlsChangeNothing() {
+            _ = setUp()
+            let low = (0..<64).map { rd8(UInt32($0)) }
+            let empty = tb_NewEmptyHandle(false)
+            for ch in [UInt32(0), empty] {
+                tb_SetControlTitle(ch, pstr("Pause"))
+                tb_SetControlValue(ch, 5)
+                tb_SetControlMinimum(ch, 1)
+                tb_SetControlMaximum(ch, 9)
+                tb_SetControlReference(ch, 42)
+                tb_SetControlAction(ch, 0x1234)
+            }
+            #expect((0..<64).map { rd8(UInt32($0)) } == low)
+            #expect(rd32(empty) == 0)
+        }
+
         @Test func popupMenuAccessors() {
             let w = setUp()
             let menu = tb_NewMenu(200, pstr("Pop"))

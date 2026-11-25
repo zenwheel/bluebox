@@ -162,6 +162,17 @@ extension BlueBox {
             #expect(r == 0 && st == 0 && rd8(buf) == 0x70 && rd8(buf + 2) == 7 && rd8(buf + 12) == 0x27)
             #expect(ppcErr("SCSIRead", [tib]) == 8)                            // no target connected
             #expect(tb_SCSIStat() == 0)
+            // scNoInc: every byte to the one address, the last one staying
+            // there (Tape Backup 40SC reads a block it doesn't want so).
+            for (i, b) in [UInt8](arrayLiteral: 0x12, 0, 0, 0, 36, 0).enumerated() { wr8(cdb + UInt32(i), b) }
+            gmemset(buf, 0xEE, 64)
+            #expect(ppcErr("SCSIGet", []) == 0 && ppcErr("SCSISelect", [0]) == 0)
+            #expect(ppcErr("SCSICmd", [cdb, 6]) == 0)
+            wr16(tib, 2); wr32(tib + 2, buf + 8); wr32(tib + 6, 36)          // scNoInc
+            wr16(tib + 10, 7)
+            #expect(ppcErr("SCSIRead", [tib]) == 0 && rd32(tib + 2) == buf + 8)
+            #expect(rd8(buf + 9) == 0xEE && rd8(buf + 7) == 0xEE)            // nothing beside it written
+            #expect(ppcErr("SCSIComplete", [stat, msg, 60]) == 0)
         }
 
         /// SCSIExecIO on the disk: data to a buffer, and autosense when a
@@ -859,6 +870,95 @@ extension BlueBox {
             #expect(ppcErr("GetFileViewAccessOptions", [acc, acc + 4]) == 0 && rd32(acc) == 7)
             #expect(ppcErr("UnmapFileView", [rd32(view)]) == 0 && ppcErr("CloseMappedFile", [rd32(id)]) == 0)
             #expect(ppcErr("CloseMappedFile", [rd32(id)]) == -640)
+        }
+
+        /// A Toolbox call PowerPC code makes runs as a trap here, where a
+        /// Power Mac ran it natively: not through the A-line vector, which a
+        /// program's write through a nil pointer may have spoilt.
+        @Test func powerPCCallsDontTakeTheALineVector() {
+            bootMachine()
+            let a = tb_NewPtr(16, false, true), b = tb_NewPtr(16, false, true)
+            guestPString("Same", at: a)
+            guestPString("same", at: b)
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            let vector = rd32(0x28)
+            wr32(0x28, 0)
+            defer { wr32(0x28, vector) }
+            #expect(ppcExport("EqualString", [a, b, 0, 1]) == 1)           // through _CmpString
+            #expect(ppcExport("EqualString", [a, b, 1, 1]) == 0)
+            #expect(!g_cpu!.pointee.halted)
+        }
+
+        /// A File Manager selector it doesn't have answers paramErr, in D0
+        /// and ioResult (Drive Setup and List Open Files try $50).
+        @Test func unknownFileManagerSelectorIsParamErr() {
+            bootMachine()
+            let pb = tb_NewPtr(128, false, true)
+            let reason = run68k([
+                0x207C, hiWord(pb), loWord(pb), // MOVEA.L #pb,A0
+                0x7050, 0xA260, 0x3E00,         // MOVEQ #$50,D0; _HFSDispatch; MOVE.W D0,D7
+                0x207C, hiWord(pb), loWord(pb),
+                0x700C, 0xA060, 0x3C00,         // MOVEQ #$0C,D0; _FSDispatch; MOVE.W D0,D6
+                0xA9F4,
+            ])
+            #expect(reason == "ExitToShell")
+            #expect(g_cpu!.pointee.d.7 & 0xFFFF == 0xFFCE && g_cpu!.pointee.d.6 & 0xFFFF == 0xFFCE)
+            #expect(rd16(pb + 16) == 0xFFCE)
+        }
+    }
+}
+
+extension BlueBox {
+    /// System 7's DialogDispatch: dispatched on D0's low byte, the high one
+    /// the arguments' size; GetWindowModalClass; a routine it hasn't taking
+    /// its arguments away by that size.
+    @Suite struct DialogDispatchSelectors {
+        /// QuickDraw GX's calls are C's: one Blue Box hasn't answers zero
+        /// and leaves the stack to its caller (WARGLE!'s GXNewLayout, the
+        /// LaserWriter Utility's GXFetchDTPData).
+        @Test func unknownGXCallsAnswerZero() {
+            bootMachine()
+            let reason = run68k([
+                0x2C0F, 0x2F3C, 0x1234, 0x5678,      // MOVE.L SP,D6; an argument
+                0x7E07, 0x303C, 0x0000, 0xA832, 0x2E00, // MOVEQ #7,D7; GXNewLayout; MOVE.L D0,D7
+                0x203C, 0x0002, 0x0005, 0xABFE,      // GXFetchDTPData
+                0x2A00, 0x588F, 0x280F, 0xA9F4,      // MOVE.L D0,D5; ADDQ.L #4,SP; MOVE.L SP,D4
+            ])
+            #expect(reason == "ExitToShell")
+            let c = g_cpu!.pointee
+            #expect(c.d.7 == 0 && c.d.5 == 0 && c.d.6 == c.d.4)
+        }
+
+        @Test func modalClassesAndUnknownRoutines() {
+            launchTestApp()
+            _ = initToolbox()
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [Int16(60), 60, 200, 300].enumerated() { wr16(r + UInt32(i * 2), UInt16(bitPattern: v)) }
+            let title = tb_NewPtr(8, false, true)
+            guestPString("T", at: title)
+            let modal = tb_NewWindow(0, r, title, 1, 1, 0xFFFF_FFFF, 0, 0)        // dBoxProc
+            let movable = tb_NewWindow(0, r, title, 1, 5, 0xFFFF_FFFF, 0, 0)      // movableDBoxProc
+            let doc = tb_NewWindow(0, r, title, 1, 0, 0xFFFF_FFFF, 0, 0)          // documentProc
+            let cls = tb_NewPtr(2, false, true)
+            #expect(tb_GetWindowModalClass(modal, cls) == 0 && rd16(cls) == 1)
+            #expect(tb_GetWindowModalClass(movable, cls) == 0 && rd16(cls) == 5)
+            #expect(tb_GetWindowModalClass(doc, cls) == 0 && rd16(cls) == 0)
+            #expect(tb_GetWindowModalClass(0, cls) == -50)
+            #expect(tb_GetFrontWindowModalClass(cls) == 0 && rd16(cls) == 0)  // the document window, in front
+            g_cpu!.pointee.halted = false
+            let reason = run68k([
+                0x4267, 0x2F3C, hiWord(modal), loWord(modal), // CLR.W -(SP); MOVE.L #modal,-(SP)
+                0x4879, hiWord(cls), loWord(cls),            // PEA cls
+                0x303C, 0x0302, 0xAA68, 0x3A1F,              // UpToDate's selector; MOVE.W (SP)+,D5
+                0x2C0F,                                      // MOVE.L SP,D6
+                0x4267, 0x2F3C, hiWord(modal), loWord(modal), 0x3F3C, 0x0002, // Onslaught's $0030
+                0x303C, 0x0030, 0xAA68, 0x2E0F,              // MOVE.L SP,D7
+                0xA9F4,
+            ])
+            #expect(reason == "ExitToShell")
+            #expect(g_cpu!.pointee.d.5 & 0xFFFF == 0 && rd16(cls) == 1)
+            #expect(g_cpu!.pointee.d.6 &- g_cpu!.pointee.d.7 == 8)     // nothing taken but the arguments it counted
         }
     }
 }

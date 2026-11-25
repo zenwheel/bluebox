@@ -274,7 +274,14 @@ static uint32_t table_slot(uint16_t n, bool newTraps, bool tool)
 
 gaddr tb_GetTrapAddress(uint16_t n, bool newTraps, bool tool)
 {
-    gaddr a = trap_visible_address(rd32(table_slot(n, newTraps, tool)));
+    uint32_t slot = table_slot(n, newTraps, tool);
+    gaddr a = trap_visible_address(rd32(slot));
+    /* Mixed Mode was a Power Mac's alone: a 68k Mac had no _MixedModeDispatch,
+     * and fat programs take it for a sign to load their PowerPC code
+     * (ultraSECURE's Administrator, its 'Ptch' fragments through the Code
+     * Fragment Manager), which a Power Mac's 68k code has here. */
+    if (slot == TB_TRAP_TABLE + 0x2FEu * 4 && native_index_for(a) >= 0 && gestalt_value(fourcc("sysa"), 1) != 2)
+        a = trap_unimplemented_address();
     LOGF(LOG_TRAPS, "GetTrapAddress(%04X%s) = %08X\n", n, newTraps ? (tool ? ", tool" : ", OS") : "", a);
     return a;
 }

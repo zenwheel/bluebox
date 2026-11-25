@@ -493,9 +493,15 @@ void stdfile_set_filter(bool (*fn)(const char *path)) { filter_fn = fn; }
  * call, as with the classic package (SFSaveDisk, CurDirStore). */
 static void fill_reply(gaddr reply, bool good, const char *path, bool save)
 {
-    gmemset(reply, 0, StandardFileReply_SIZEOF);
-    if (!good)
+    /* Cancelled: sfGood says so, and the rest is as it was (nothing else
+     * means anything then).  3D Buttons Installer passes a nil reply, so
+     * the record is low memory's first 88 bytes; clearing it whole zeroed
+     * the A-line vector, and its 68k CDEF's next trap stopped. */
+    if (!good) {
+        wr8(reply + StandardFileReply_sfGood_off, 0);
         return;
+    }
+    gmemset(reply, 0, StandardFileReply_SIZEOF);
     gaddr spec = reply + StandardFileReply_sfFile_off;
     struct stat st;
     bool exists = stat(path, &st) == 0;

@@ -78,6 +78,8 @@ void guest_call(gaddr fn);
 /* A trap table entry as GetTrapAddress reports it (Unimplemented's for a
  * dispatcher that is there only for the census). */
 gaddr trap_visible_address(gaddr a);
+/* _Unimplemented's stub, as GetTrapAddress gives it for a trap not there. */
+gaddr trap_unimplemented_address(void);
 /* The same for a definition procedure (WDEF, CDEF, MDEF, LDEF) at fn: the
  * managers jumped to it through A0, and a patched definition's stub finds
  * the procedure it replaced from A0. */

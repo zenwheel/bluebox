@@ -77,8 +77,14 @@ extension BlueBox {
         /// An application importing from "Init Lib", whose init routine
         /// calls GetSharedLibrary as it runs; the application's own init
         /// routine keeps its CFragInitBlock's address at `mark`.
-        func launch(mark: UInt32) -> Bool {
-            let dir = tempDir()
+        func launch(mark: UInt32, package: Bool = false) -> Bool {
+            let top = tempDir()
+            // In a package: the library in Contents/Libraries, the
+            // application in Contents/MacOS.
+            let dir = package ? top.appendingPathComponent("Pkg/Contents/MacOS") : top
+            let libDir = package ? top.appendingPathComponent("Pkg/Contents/Libraries") : top
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: libDir, withIntermediateDirectories: true)
             // The library: data [0] GetSharedLibrary's vector, [4] the init
             // routine's (code, TOC), [16] "\pInterfaceLib", [32] its connection.
             let libCode: [UInt32] = [
@@ -98,7 +104,7 @@ extension BlueBox {
             // RelocSmByImport 0; RelocBySectC 1; RelocBySectD 1.
             let lib = container(code: libCode, data: libData, relocs: [0x6000, 0x4000, 0x4200],
                                 library: "InterfaceLib", imports: ["GetSharedLibrary"], main: -1, initAt: 4)
-            writeFragment(dir.appendingPathComponent("Init Lib").path, type: "shlb", usage: 0, name: "Init Lib", pef: lib)
+            writeFragment(libDir.appendingPathComponent("Init Lib").path, type: "shlb", usage: 0, name: "Init Lib", pef: lib)
             // The application: main (li r3,0; blr) at code 0, its init at
             // code 8 storing r3 at mark; data [0] main's vector, [8] init's.
             let appCode: [UInt32] = [
@@ -138,6 +144,24 @@ extension BlueBox {
                 #expect(rd32(block + 8) == 1)      // the application's connection
                 #expect(rd32(block + 12) == 1)     // kDataForkCFragLocator
             }
+        }
+
+        /// An application package's libraries, in the folders beside its
+        /// Contents/MacOS (MacInstall Editor's MoreFilesLib, in Libraries;
+        /// Tape's MoreFilesCarbonLib, in Frameworks).
+        @Test func libraryInTheApplicationPackage() {
+            bootMachine()
+            let mark = tb_NewPtr(4, false, true)
+            guard launch(mark: mark, package: true) else { return }
+            let block = rd32(mark)
+            guard block != 0 else { Issue.record("no init block"); return }
+            let context = rd32(block), info = tb_NewPtr(256, false, true)
+            var at = rd32(block + 8), names: [String] = []
+            while ppcErr("FragGetConnectionInfo", [context, at, 1, info]) == 0 {
+                at = rd32(info)
+                names.append(pstring(at: info + 76))
+            }
+            #expect(names.contains("Init Lib"))
         }
 
         /// FragGetSectionInfo gives a section's address and size;

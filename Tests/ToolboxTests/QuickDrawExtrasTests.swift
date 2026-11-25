@@ -785,6 +785,13 @@ extension BlueBox {
             // floatSideProc (1993): the bar on the left.
             let s = tb_NewCWindow(0, rect(100, 300, 200, 360), title, 1, 1993, 0xFFFF_FFFF, 1, 0)
             #expect(bbox(WindowRecord_strucRgn(s)) == [99, 288, 202, 362])
+            // Their zoom states in dataHandle, as a document window's: user
+            // state and standard state (Idea Keeper's floatGrowProc window).
+            let g = tb_NewCWindow(0, rect(100, 400, 200, 460), title, 1, 1987, 0xFFFF_FFFF, 1, 0)
+            let ws = WindowRecord_dataHandle(g)
+            #expect(ws != 0 && tb_GetHandleSize(ws) == 16)
+            #expect(rd16(rd32(ws)) == 100 && rd16(rd32(ws) + 2) == 400)
+            tb_DisposeWindow(g)
             tb_DisposeWindow(s)
             tb_DisposeWindow(w)
         }

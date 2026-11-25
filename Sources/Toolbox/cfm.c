@@ -1864,6 +1864,17 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
      * "Move objects lib"), PanoTools' helpers (pano12.lib), and the
      * screen savers FlavorSavers and NOVA launch, whose library is a
      * fragment in the host application, which installs it when first run. */
+    /* An application package's own libraries, in the folders beside its
+     * Contents/MacOS: Frameworks (Tape's MoreFilesCarbonLib) or Libraries
+     * (MacInstall Editor's MoreFilesLib), as the package was made for. */
+    size_t al = strlen(app_dir);
+    if (al > 15 && !strcmp(app_dir + al - 15, "/Contents/MacOS")) {
+        snprintf(dir, sizeof dir, "%.*s", (int)(al - 6), app_dir);
+        if (find_library_file(dir, name, 1, path, sizeof path)) {
+            LOGF(LOG_SEG, "cfm: %s from its application package, %s\n", name, path);
+            return load_from_file(path, name, err, errlen);
+        }
+    }
     snprintf(dir, sizeof dir, "%s", app_dir);
     for (int up = 0; up < 2 && dir[0]; up++) {
         char *slash = strrchr(dir, '/');

@@ -51,6 +51,112 @@
     dispatcher: SoundDispatch
     selector: 0x00B00004
 
+# MIDICallAddress(callNum): the address of the MIDI Manager routine with
+# that routine selector, for calling at interrupt time without the trap
+# (Chroma and Fret Navigator take MIDIWritePacket's).
+- function:
+    name: MIDICallAddress
+    return: ProcPtr
+    args:
+      - name: callNum
+        type: INTEGER
+    dispatcher: SoundDispatch
+    selector: 0x00A40004
+
+# The MDVR calls: the MIDI Manager's serial driver interface, for MIDI
+# drivers (the Apple MIDI Driver's own), here on the host's MIDI.
+- function:
+    name: MDVRSignIn
+    return: OSErr
+    args:
+      - name: clientID
+        type: OSType
+      - name: refCon
+        type: LONGINT
+      - name: icon
+        type: Handle
+      - name: name
+        type: StringPtr
+    dispatcher: SoundDispatch
+    selector: 0x00B40004
+
+- function:
+    name: MDVRSignOut
+    args:
+      - name: clientID
+        type: OSType
+    dispatcher: SoundDispatch
+    selector: 0x00B80004
+
+- function:
+    name: MDVROpen
+    return: Ptr
+    args:
+      - name: portType
+        type: INTEGER
+      - name: refnum
+        type: INTEGER
+    dispatcher: SoundDispatch
+    selector: 0x00BC0004
+
+- function:
+    name: MDVRClose
+    args:
+      - name: portPtr
+        type: Ptr
+    dispatcher: SoundDispatch
+    selector: 0x00C00004
+
+- function:
+    name: MDVRControlIn
+    args:
+      - name: portPtr
+        type: Ptr
+      - name: inputCtl
+        type: Ptr
+    dispatcher: SoundDispatch
+    selector: 0x00C40004
+
+- function:
+    name: MDVRControlOut
+    args:
+      - name: portPtr
+        type: Ptr
+      - name: outputCtl
+        type: Ptr
+    dispatcher: SoundDispatch
+    selector: 0x00C80004
+
+- function:
+    name: MDVRIn
+    args:
+      - name: portPtr
+        type: Ptr
+    dispatcher: SoundDispatch
+    selector: 0x00CC0004
+
+- function:
+    name: MDVROut
+    args:
+      - name: portPtr
+        type: Ptr
+      - name: dataPtr
+        type: Ptr
+      - name: length
+        type: INTEGER
+    dispatcher: SoundDispatch
+    selector: 0x00D00004
+
+- function:
+    name: MDVRNotesOff
+    args:
+      - name: portPtr
+        type: Ptr
+      - name: mode
+        type: INTEGER
+    dispatcher: SoundDispatch
+    selector: 0x00D40004
+
 # Window Manager layers (System 7's, for the Process Manager): private,
 # PrivateInterfaceLib's to PowerPC programs and _LayerDispatch's to 68k
 # ones.  Only the selectors programs were seen to use are given here:
@@ -149,6 +255,40 @@
     name: QDExtensions
     trap: 0xAB1D
     selector-location: D0<0xFFFF>
+
+# The Dialog Manager's dispatcher (System 7's DialogDispatch.a) takes the
+# routine from D0's low byte; the high one is the arguments' size in words,
+# which interfaces gave differently: UpToDate 1.12 calls
+# GetWindowModalClass with $0302, Universal Interfaces with $0402.
+- dispatcher:
+    name: DialogDispatch
+    trap: 0xAA68
+    selector-location: D0<0xFF>
+
+# GetFrontWindowModalClass and GetWindowModalClass (System 7, private
+# interfaces): a window's modal class, dBoxProc or movableDBoxProc for a
+# dialog box the system WDEF draws, else 0 (DigiSign Utility, UpToDate).
+- function:
+    name: GetFrontWindowModalClass
+    return: OSErr
+    args:
+      - name: modalClass
+        type: INTEGER*
+    dispatcher: DialogDispatch
+    selector: 0x0201
+    ppc: false
+
+- function:
+    name: GetWindowModalClass
+    return: OSErr
+    args:
+      - name: theWindow
+        type: WindowPtr
+      - name: modalClass
+        type: INTEGER*
+    dispatcher: DialogDispatch
+    selector: 0x0402
+    ppc: false
 
 # The Display Manager's selectors, too, come with only the routine's number
 # in D0 from some programs (King of Parking, Bugs Bannis, Rain'Net:

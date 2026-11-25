@@ -13724,6 +13724,16 @@ static void glue_GetFrontServiceWindow(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetFrontWindowModalClass(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_modalClass = (gaddr)cpu_pop32(c);
+    int16_t r = tb_GetFrontWindowModalClass(a_modalClass);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetGDevice(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -17299,6 +17309,17 @@ static void glue_GetWindowFeatures(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetWindowModalClass(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_modalClass = (gaddr)cpu_pop32(c);
+    gaddr a_theWindow = (gaddr)cpu_pop32(c);
+    int16_t r = tb_GetWindowModalClass(a_theWindow, a_modalClass);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetWindowPic(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -20082,6 +20103,108 @@ static void glue_MACEVersion(cpu68k *c, uint16_t trapword)
     (void)trapword;
     uint32_t ret = cpu_pop32(c);
     int32_t r = tb_MACEVersion();
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRClose(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_portPtr = (gaddr)cpu_pop32(c);
+    tb_MDVRClose(a_portPtr);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRControlIn(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_inputCtl = (gaddr)cpu_pop32(c);
+    gaddr a_portPtr = (gaddr)cpu_pop32(c);
+    tb_MDVRControlIn(a_portPtr, a_inputCtl);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRControlOut(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_outputCtl = (gaddr)cpu_pop32(c);
+    gaddr a_portPtr = (gaddr)cpu_pop32(c);
+    tb_MDVRControlOut(a_portPtr, a_outputCtl);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRIn(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_portPtr = (gaddr)cpu_pop32(c);
+    tb_MDVRIn(a_portPtr);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRNotesOff(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_mode = (int16_t)cpu_pop16(c);
+    gaddr a_portPtr = (gaddr)cpu_pop32(c);
+    tb_MDVRNotesOff(a_portPtr, a_mode);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVROpen(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_refnum = (int16_t)cpu_pop16(c);
+    int16_t a_portType = (int16_t)cpu_pop16(c);
+    gaddr r = tb_MDVROpen(a_portType, a_refnum);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVROut(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_length = (int16_t)cpu_pop16(c);
+    gaddr a_dataPtr = (gaddr)cpu_pop32(c);
+    gaddr a_portPtr = (gaddr)cpu_pop32(c);
+    tb_MDVROut(a_portPtr, a_dataPtr, a_length);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRSignIn(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    gaddr a_icon = (gaddr)cpu_pop32(c);
+    int32_t a_refCon = (int32_t)cpu_pop32(c);
+    int32_t a_clientID = (int32_t)cpu_pop32(c);
+    int16_t r = tb_MDVRSignIn(a_clientID, a_refCon, a_icon, a_name);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_MDVRSignOut(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_clientID = (int32_t)cpu_pop32(c);
+    tb_MDVRSignOut(a_clientID);
+    cpu_push32(c, ret);
+}
+
+static void glue_MIDICallAddress(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_callNum = (int16_t)cpu_pop16(c);
+    gaddr r = tb_MIDICallAddress(a_callNum);
     wr32(c->a[7], (uint32_t)r);
     cpu_push32(c, ret);
 }
@@ -36151,11 +36274,13 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA08D, (int32_t)0x8u, "EnterSupervisorMode", CONV_REG, 0, 0, glue_EnterSupervisorMode},
     {0xAA68, (int32_t)0x7u, "IsUserCancelEvent", CONV_STACK, 4, 2, glue_IsUserCancelEvent},
     {0xAA68, (int32_t)0x8u, "CheckEventQueueForUserCancel", CONV_STACK, 4, 2, glue_CheckEventQueueForUserCancel},
+    {0xAA68, (int32_t)0x201u, "GetFrontWindowModalClass", CONV_STACK, 4, 2, glue_GetFrontWindowModalClass},
     {0xAA68, (int32_t)0x203u, "GetStdFilterProc", CONV_STACK, 4, 2, glue_GetStdFilterProc},
     {0xAA68, (int32_t)0x20Du, "AutoSizeDialog", CONV_STACK, 4, 2, glue_AutoSizeDialog},
     {0xAA68, (int32_t)0x304u, "SetDialogDefaultItem", CONV_STACK, 6, 2, glue_SetDialogDefaultItem},
     {0xAA68, (int32_t)0x305u, "SetDialogCancelItem", CONV_STACK, 6, 2, glue_SetDialogCancelItem},
     {0xAA68, (int32_t)0x306u, "SetDialogTracksCursor", CONV_STACK, 6, 2, glue_SetDialogTracksCursor},
+    {0xAA68, (int32_t)0x402u, "GetWindowModalClass", CONV_STACK, 8, 2, glue_GetWindowModalClass},
     {0xAA68, (int32_t)0x412u, "AppendDialogItemList", CONV_STACK, 8, 2, glue_AppendDialogItemList},
     {0xAA68, (int32_t)0x50Fu, "GetDialogItemAsControl", CONV_STACK, 10, 2, glue_GetDialogItemAsControl},
     {0xAA68, (int32_t)0x510u, "MoveDialogItem", CONV_STACK, 10, 2, glue_MoveDialogItem},
@@ -38326,9 +38451,19 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA800, (int32_t)0x940004u, "MIDISetTCFormat", CONV_STACK, 4, 0, glue_MIDISetTCFormat},
     {0xA800, (int32_t)0x980004u, "MIDISetRunRate", CONV_STACK, 8, 0, glue_MIDISetRunRate},
     {0xA800, (int32_t)0x9C0004u, "MIDIGetClientIcon", CONV_STACK, 4, 4, glue_MIDIGetClientIcon},
+    {0xA800, (int32_t)0xA40004u, "MIDICallAddress", CONV_STACK, 2, 4, glue_MIDICallAddress},
     {0xA800, (int32_t)0xA80004u, "MIDISetConnectionProc", CONV_STACK, 10, 0, glue_MIDISetConnectionProc},
     {0xA800, (int32_t)0xAC0004u, "MIDIGetConnectionProc", CONV_STACK, 10, 0, glue_MIDIGetConnectionProc},
     {0xA800, (int32_t)0xB00004u, "MIDIDiscardPacket", CONV_STACK, 6, 0, glue_MIDIDiscardPacket},
+    {0xA800, (int32_t)0xB40004u, "MDVRSignIn", CONV_STACK, 16, 2, glue_MDVRSignIn},
+    {0xA800, (int32_t)0xB80004u, "MDVRSignOut", CONV_STACK, 4, 0, glue_MDVRSignOut},
+    {0xA800, (int32_t)0xBC0004u, "MDVROpen", CONV_STACK, 4, 4, glue_MDVROpen},
+    {0xA800, (int32_t)0xC00004u, "MDVRClose", CONV_STACK, 4, 0, glue_MDVRClose},
+    {0xA800, (int32_t)0xC40004u, "MDVRControlIn", CONV_STACK, 8, 0, glue_MDVRControlIn},
+    {0xA800, (int32_t)0xC80004u, "MDVRControlOut", CONV_STACK, 8, 0, glue_MDVRControlOut},
+    {0xA800, (int32_t)0xCC0004u, "MDVRIn", CONV_STACK, 4, 0, glue_MDVRIn},
+    {0xA800, (int32_t)0xD00004u, "MDVROut", CONV_STACK, 10, 0, glue_MDVROut},
+    {0xA800, (int32_t)0xD40004u, "MDVRNotesOff", CONV_STACK, 6, 0, glue_MDVRNotesOff},
     {0xA800, (int32_t)0x108000Cu, "CountVoices", CONV_STACK, 4, 2, glue_CountVoices},
     {0xA800, (int32_t)0x1100014u, "SPBSignOutDevice", CONV_STACK, 2, 2, glue_SPBSignOutDevice},
     {0xA800, (int32_t)0x11C0008u, "SndSetSysBeepState", CONV_STACK, 2, 2, glue_SndSetSysBeepState},
@@ -39555,11 +39690,13 @@ const char *const dispatch_sig_args[] = {
     "R|i2@D0|",
     "P|b1|event=p4",
     "P|b1|reserved=i4",
+    "P|e2|modalClass=p4",
     "P|e2|proc=p4",
     "P|e2|dialog=p4",
     "P|e2|dialog=p4,new_item=i2",
     "P|e2|dialog=p4,new_item=i2",
     "P|e2|dialog=p4,tracks=b1",
+    "P|e2|theWindow=p4,modalClass=p4",
     "P|e2|dialog=p4,ditlID=i2,method=i2",
     "P|e2|dialog=p4,item=i2,control=p4",
     "P|e2|dialog=p4,item=i2,h=i2,v=i2",
@@ -41730,9 +41867,19 @@ const char *const dispatch_sig_args[] = {
     "P||refnum=i2,format=i2",
     "P||refnum=i2,rate=i2,time=i4",
     "P|h4|clientID=t4",
+    "P|p4|callNum=i2",
     "P||refnum=i2,connectionProc=p4,refCon=i4",
     "P||refnum=i2,connectionProc=p4,refCon=p4",
     "P||refnum=i2,packet=p4",
+    "P|e2|clientID=t4,refCon=i4,icon=h4,name=s4",
+    "P||clientID=t4",
+    "P|p4|portType=i2,refnum=i2",
+    "P||portPtr=p4",
+    "P||portPtr=p4,inputCtl=p4",
+    "P||portPtr=p4,outputCtl=p4",
+    "P||portPtr=p4",
+    "P||portPtr=p4,dataPtr=p4,length=i2",
+    "P||portPtr=p4,mode=i2",
     "P|e2|numVoices=p4",
     "P|e2|refnum=i2",
     "P|e2|state=i2",
@@ -41936,7 +42083,7 @@ const dispatcher_info dispatchers[] = {
     {0xABE0, "CursorComponentDispatch", "D0L"},
     {0xAA7E, "DebugLibDispatch", "D0W"},
     {0xA08D, "DebugUtil", "D0W"},
-    {0xAA68, "DialogDispatch", "D0W"},
+    {0xAA68, "DialogDispatch", "D0<0xFF>"},
     {0xAA53, "DictionaryDispatch", "D0W"},
     {0xABEB, "DisplayDispatch", "D0<0xFF>"},
     {0xABED, "DragDispatch", "D0W"},

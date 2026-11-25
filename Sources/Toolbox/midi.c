@@ -121,6 +121,7 @@ static port ports[MAX_PORTS];
 static conn conns[MAX_CONNS];
 static bool in_pump;
 static int host_in = -1, host_out = -1;
+static void mdvr_reset(void);
 static parser out_parser, in_parser;
 
 /* From the host's MIDI sources, on any thread. */
@@ -964,6 +965,7 @@ void midi_reset(void)
     memset(ports, 0, sizeof ports);
     memset(conns, 0, sizeof conns);
     in_pump = false;
+    mdvr_reset();
     reset_parser(&out_parser, sizeof out_parser.buf);
     reset_parser(&in_parser, PKT_MAX - PKT_HDR);
     pthread_mutex_lock(&in_lock);
@@ -977,4 +979,170 @@ void midi_reset(void)
     ports[host_in].offset = 0; /* midiGetCurrent */
     host_out = add_port(ci, HOST_OUT, midiPortTypeOutput);
     set_name(ports[host_out].name, "MIDI In");
+}
+
+/* ---- MIDICallAddress ---- */
+
+/* The stubs MIDICallAddress has given out, by routine selector: each is
+ * the routine's own glue, called as the trap would be, the arguments on
+ * the stack under the return address. */
+static gaddr call_stubs[64];
+
+gaddr tb_MIDICallAddress(int16_t callNum)
+{
+    uint32_t sel = (uint32_t)(uint16_t)callNum << 16 | 4;
+    if (callNum < 0 || callNum & 3 || callNum / 4 >= (int)(sizeof call_stubs / sizeof *call_stubs))
+        return 0;
+    if (call_stubs[callNum / 4])
+        return call_stubs[callNum / 4];
+    for (unsigned i = 0; i < dispatch_sig_count; i++) {
+        const dispatch_sig *s = &dispatch_sigs[i];
+        if (s->trap == 0xA800 && (uint32_t)s->selector == sel && s->glue) {
+            call_stubs[callNum / 4] = native_register(s->glue, s->name, 0xA800);
+            return call_stubs[callNum / 4];
+        }
+    }
+    return 0;
+}
+
+/* ---- MDVR: the serial driver interface ---- */
+
+/* The modem and printer ports, as the Apple MIDI Driver opened them:
+ * here both are the host's MIDI, out through its destinations (else the
+ * synthesizer) and in from its sources, which MDVRIn hands the input
+ * control's read procedure. */
+typedef struct {
+    gaddr rec;              /* the MDVRPtr given out; 0 when closed */
+    gaddr buf;              /* the characters the read procedure is given */
+    gaddr read_proc, comm_proc;
+    uint32_t refcon;
+    parser out;
+} mdvr_port;
+static mdvr_port mdvr[2];
+
+static void mdvr_reset(void)
+{
+    memset(mdvr, 0, sizeof mdvr);
+    memset(call_stubs, 0, sizeof call_stubs);
+}
+
+static mdvr_port *mdvr_of(gaddr p)
+{
+    for (int i = 0; i < 2; i++)
+        if (p && mdvr[i].rec == p)
+            return &mdvr[i];
+    return NULL;
+}
+
+int16_t tb_MDVRSignIn(int32_t id, int32_t refcon, gaddr icon, gaddr name)
+{
+    return tb_FinaleUnknown2(id, refcon, icon, name);
+}
+
+void tb_MDVRSignOut(int32_t id) { tb_MIDISignOut(id); }
+
+gaddr tb_MDVROpen(int16_t portType, int16_t refnum)
+{
+    (void)refnum;
+    if (portType < 0 || portType > 1 || mdvr[portType].rec)
+        return 0; /* no such port, or open already */
+    mdvr_port *m = &mdvr[portType];
+    memset(m, 0, sizeof *m);
+    m->rec = tb_NewPtr(16, true, true);
+    m->buf = tb_NewPtr(256, true, true);
+    if (!m->rec || !m->buf) {
+        if (m->rec)
+            tb_DisposePtr(m->rec);
+        if (m->buf)
+            tb_DisposePtr(m->buf);
+        m->rec = m->buf = 0;
+        return 0;
+    }
+    wr16(m->rec, (uint16_t)portType);
+    reset_parser(&m->out, sizeof m->out.buf);
+    return m->rec;
+}
+
+void tb_MDVRClose(gaddr p)
+{
+    mdvr_port *m = mdvr_of(p);
+    if (!m)
+        return;
+    tb_DisposePtr(m->rec);
+    tb_DisposePtr(m->buf);
+    memset(m, 0, sizeof *m);
+}
+
+/* MDVRInCtlRec: timeCodeClock, timeCodeFormat, readProc, commProc, refCon */
+void tb_MDVRControlIn(gaddr p, gaddr ctl)
+{
+    mdvr_port *m = mdvr_of(p);
+    if (!m || !ctl)
+        return;
+    m->read_proc = rd32(ctl + 4);
+    m->comm_proc = rd32(ctl + 8);
+    m->refcon = rd32(ctl + 12);
+}
+
+/* Time code isn't kept: the output control is taken and left. */
+void tb_MDVRControlOut(gaddr p, gaddr ctl) { (void)p; (void)ctl; }
+
+/* What the host's sources played, to the read procedure:
+ * PROCEDURE (midiChars: Ptr; length: INTEGER; refCon: LONGINT). */
+void tb_MDVRIn(gaddr p)
+{
+    mdvr_port *m = mdvr_of(p);
+    if (!m || !m->read_proc || !g_cpu)
+        return;
+    uint8_t bytes[256];
+    int n;
+    pthread_mutex_lock(&in_lock);
+    n = in_len < (int)sizeof bytes ? in_len : (int)sizeof bytes;
+    memcpy(bytes, in_bytes, (size_t)n);
+    memmove(in_bytes, in_bytes + n, (size_t)(in_len - n));
+    in_len -= n;
+    pthread_mutex_unlock(&in_lock);
+    if (!n)
+        return;
+    gput(m->buf, bytes, (uint32_t)n);
+    cpu68k *c = g_cpu;
+    uint32_t d[8], a[8];
+    uint16_t sr;
+    interrupt_regs(d, a, &sr);
+    cpu_push32(c, m->buf);
+    cpu_push16(c, (uint16_t)n);
+    cpu_push32(c, m->refcon);
+    guest_call(m->read_proc);
+    restore_regs(d, a, sr);
+}
+
+void tb_MDVROut(gaddr p, gaddr data, int16_t length)
+{
+    mdvr_port *m = mdvr_of(p);
+    if (!m || !data || length <= 0)
+        return;
+    uint8_t bytes[1024];
+    for (int done = 0; done < length;) {
+        int n = length - done < (int)sizeof bytes ? length - done : (int)sizeof bytes;
+        gget(bytes, data + (uint32_t)done, (uint32_t)n);
+        parse(&m->out, bytes, n, play_on_host);
+        done += n;
+    }
+}
+
+/* mdvrAbortNotesOff (0) has nothing to abort: the notes go off at once,
+ * each channel's All Notes Off (mdvrChanNotesOff, 1) or that and a note
+ * off for every key (mdvrAllNotesOff, 2). */
+void tb_MDVRNotesOff(gaddr p, int16_t mode)
+{
+    if (!mdvr_of(p) || mode < 1 || mode > 2)
+        return;
+    for (uint8_t ch = 0; ch < 16; ch++) {
+        uint8_t cc[3] = { (uint8_t)(0xB0 | ch), 123, 0 };
+        play_on_host(cc, 3, 0);
+        for (int key = 0; mode == 2 && key < 128; key++) {
+            uint8_t off[3] = { (uint8_t)(0x80 | ch), (uint8_t)key, 0 };
+            play_on_host(off, 3, 0);
+        }
+    }
 }

@@ -8,6 +8,7 @@
 #include "log.h"
 #include "machine.h"
 #include "lowmem_gen.h"
+#include "ppc_bridge.h"
 #include "tb_internal.h"
 
 BB_HOST bool g_trap_census; /* the run's choice */
@@ -218,6 +219,8 @@ gaddr trap_visible_address(gaddr a)
     return a;
 }
 
+gaddr trap_unimplemented_address(void) { return unimpl_stub; }
+
 /* Selectors whose glue is written by hand, as the program's own code
  * calls them. */
 typedef struct {
@@ -289,6 +292,39 @@ static void dispatch_native(cpu68k *c, uint16_t tw)
         }
     if (s && s->glue) {
         s->glue(c, tw);
+        return;
+    }
+    if (!s && (d->trap & 0xFF) == 0x60) {
+        /* The File Manager answers a selector it doesn't have (a private
+         * one, or one a later system added) with paramErr, in D0 and the
+         * parameter block, and programs check for that: Drive Setup and
+         * List Open Files try $50 before walking the FCBs themselves. */
+        LOGF(LOG_UNIMPL, "FSDispatch: selector %d (0x%X) at %08X answered paramErr\n", sel, (unsigned)sel, c->op_pc);
+        if (c->a[0])
+            wr16(c->a[0] + 16, (uint16_t)-50);
+        c->d[0] = (uint32_t)-50;
+        return;
+    }
+    if (!s && !strncmp(d->name, "GX", 2)) {
+        /* QuickDraw GX's calls are C's, their caller taking the arguments
+         * back: one Blue Box hasn't answers zero, as those it has without
+         * an implementation do (WARGLE!'s GXNewLayout, the LaserWriter
+         * Utility's GXFetchDTPData). */
+        LOGF(LOG_UNIMPL, "%s: selector $%X at %08X answered zero\n", d->name, (unsigned)sel, c->op_pc);
+        c->d[0] = 0;
+        return;
+    }
+    if (!s && d->trap == 0xAA68) {
+        /* The Dialog Manager's dispatcher takes a routine it hasn't off
+         * the stack by the size in D0's high byte (words) and goes on:
+         * Onslaught! 2.0 calls SetDialogCancelItem as $0030 (a digit short
+         * of $0305), its two arguments not counted, and its frame takes
+         * them away. */
+        LOGF(LOG_UNIMPL, "DialogDispatch: selector $%04X at %08X not there\n", c->d[0] & 0xFFFF, c->op_pc);
+        uint32_t ret = cpu_pop32(c);
+        c->a[7] += ((c->d[0] >> 8) & 0xFF) * 2;
+        cpu_push32(c, ret);
+        c->d[0] = (uint32_t)(int32_t)paramErr;
         return;
     }
     if (!s) {
@@ -520,7 +556,11 @@ int trap_call_depth(void) { return call_depth; }
 
 void trap_aline(cpu68k *c, uint16_t op)
 {
-    if (rd32(0x28) != aline_vector_stub) {
+    /* A Toolbox call PowerPC code makes runs here as a trap, where a Power
+     * Mac ran it natively, never by the 68k A-line vector: a PowerPC
+     * program's nil record written over the vectors (3D Buttons
+     * Installer's StandardGetFile reply, at 0) didn't stop its calls. */
+    if (rd32(0x28) != aline_vector_stub && !ppc_trap_word_at(c->op_pc)) {
         /* An app or debugger owns the A-line vector. */
         cpu_exception(c, 10, c->op_pc);
         return;

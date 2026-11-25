@@ -125,6 +125,36 @@ int8_t tb_IsUserCancelEvent(gaddr ev)
 
 int8_t tb_CheckEventQueueForUserCancel(int32_t reserved) { return ev_take_user_cancel(); }
 
+/* DialogDispatch 1 and 2: a window's modal class, as System 7's Dialog
+ * Manager answered it: the variant of a dBoxProc or movableDBoxProc window
+ * the system WDEF draws, else 0; paramErr for no window.  (It also marked
+ * a dBoxProc dialog modal in its flags, which changed no later answer.) */
+enum { dBoxProc = 1, movableDBoxProc = 5 };
+
+int16_t tb_GetWindowModalClass(gaddr w, gaddr modal_class)
+{
+    if (!w)
+        return paramErr;
+    int16_t var = tb_GetWVariant(w);
+    wr16(modal_class, 0);
+    if (var != dBoxProc && var != movableDBoxProc)
+        return noErr;
+    gaddr wdef = WindowRecord_windowDefProc(w);
+    gaddr id = tb_NewPtr(8, false, true);
+    if (!id || !wdef) {
+        if (id)
+            tb_DisposePtr(id);
+        return noErr;
+    }
+    tb_GetResInfo(wdef, id, id + 2, 0);
+    if (!tb_ResError() && rd32(id + 2) == fourcc("WDEF") && rd16(id) == 0)
+        wr16(modal_class, (uint16_t)var);
+    tb_DisposePtr(id);
+    return noErr;
+}
+
+int16_t tb_GetFrontWindowModalClass(gaddr modal_class) { return tb_GetWindowModalClass(tb_FrontWindow(), modal_class); }
+
 /* ---- The system heap ---- */
 
 /* What is free in the system heap now (FreeMem counts the room it can

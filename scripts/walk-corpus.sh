@@ -49,16 +49,27 @@ mkdir -p "$work/logs" "$work/homes"
 # "up" and the program's own "copy", as it always was in the walk: the
 # names don't matter to the search, and iShell Editor's own path code
 # overwrites its code where a folder in its path has a dot in its name.
+# An application package's keep theirs (Contents/MacOS), and the folders
+# beside MacOS are copied too, where its libraries are (Frameworks,
+# Libraries).
 copy_folder() {
 	from=$1
 	to=$2/pkg
+	package=
+	if [ "$(basename "$from")" = MacOS ] && [ "$(basename "$(dirname "$from")")" = Contents ]; then
+		package=1
+	fi
 	up=$from
 	for _ in 1 2; do
 		up=$(dirname "$up")
 		[ "$up" != "$dir/corpus" ] && [ "$up" != "$dir" ] || break
 		to=$to/up
 	done
-	to=$to/copy
+	if [ -n "$package" ]; then
+		to=$(dirname "$to")/Contents/MacOS
+	else
+		to=$to/copy
+	fi
 	mkdir -p "$(dirname "$to")"
 	cp -cR "$from" "$to" 2>/dev/null || cp -R "$from" "$to"
 	up=$from
@@ -71,6 +82,12 @@ copy_folder() {
 		done
 		at=$(dirname "$at")
 	done
+	if [ -n "$package" ]; then
+		for f in "$(dirname "$from")"/*; do
+			[ -d "$f" ] && [ "$f" != "$from" ] || continue
+			cp -cR "$f" "$(dirname "$to")/" 2>/dev/null || cp -R "$f" "$(dirname "$to")/"
+		done
+	fi
 	printf '%s\n' "$to"
 }
 

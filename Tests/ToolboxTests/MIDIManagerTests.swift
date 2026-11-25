@@ -229,6 +229,72 @@ extension BlueBox {
             #expect(Self.packets.map { $0.data } == [[0x90, 60, 100], [0x90, 60, 0], [0xF8], [0xF0, 1, 2, 0xF7]])
             #expect(Self.packets.allSatisfy { $0.refCon == 7 && $0.flags & 0x80 == 0 })
         }
+
+        /// MIDICallAddress gives a routine's address by its selector, called
+        /// as the trap would be (Chroma's and Fret Navigator's MIDIWritePacket).
+        @Test func callAddressCallsTheRoutine() {
+            bootMachine()
+            install()
+            defer { machine_set_midi_handler(nil, nil) }
+            signIn("chro", "Chroma")
+            let port = addPort("chro", "in  ", type: 1)
+            tb_MIDISetRefCon(port, 0x1234_5678)
+            let getRefCon = tb_MIDICallAddress(0x80)              // MIDIGetRefCon
+            #expect(getRefCon != 0 && tb_MIDICallAddress(0x80) == getRefCon)
+            #expect(tb_MIDICallAddress(0x6C) != 0)                 // MIDIWritePacket
+            #expect(tb_MIDICallAddress(0x82) == 0 && tb_MIDICallAddress(0x400) == 0)
+            let c = g_cpu!
+            cpu_push32(c, 0)                                       // the result's room
+            cpu_push16(c, UInt16(bitPattern: port))
+            guest_call(getRefCon)
+            #expect(cpu_pop32(c) == 0x1234_5678)
+        }
+
+        /// The MDVR serial driver calls on the host's MIDI: out to its
+        /// destinations, in from its sources to the read procedure.
+        nonisolated(unsafe) static var mdvrRead: [(bytes: [UInt8], refCon: UInt32)] = []
+        static let mdvrReadProc: native_fn = { c, _ in
+            guard let c else { return }
+            let ret = cpu_pop32(c)
+            let refCon = cpu_pop32(c), n = cpu_pop16(c), p = cpu_pop32(c)
+            MIDIManager.mdvrRead.append(((0..<UInt32(n)).map { rd8(p + $0) }, refCon))
+            cpu_push32(c, ret)
+        }
+
+        @Test func mdvrDriverPorts() {
+            bootMachine()
+            install()
+            Self.mdvrRead = []
+            defer { machine_set_midi_handler(nil, nil); machine_set_midi_out_handler(nil, nil) }
+            machine_set_midi_out_handler({ bytes, n, _ in
+                MIDIManager.hostOut.append(Array(UnsafeBufferPointer(start: bytes, count: Int(n))))
+                return true
+            }, nil)
+            let name = tb_NewPtr(64, false, true)
+            guestPString("Driver", at: name)
+            #expect(tb_MDVRSignIn(Int32(bitPattern: fourCC("drvr")), 0, 0, name) == 0)
+            let modem = tb_MDVROpen(0, 1)
+            #expect(modem != 0 && tb_MDVROpen(0, 1) == 0 && tb_MDVROpen(2, 1) == 0)
+            let data = tb_NewPtr(8, false, true)
+            for (i, b) in [UInt8]([0x90, 60, 100, 62, 90]).enumerated() { wr8(data + UInt32(i), b) }
+            tb_MDVROut(modem, data, 5)
+            #expect(Self.hostOut == [[0x90, 60, 100], [0x90, 62, 90]])
+            Self.hostOut = []
+            tb_MDVRNotesOff(modem, 1)
+            #expect(Self.hostOut.count == 16 && Self.hostOut[3] == [0xB3, 123, 0])
+
+            let ctl = tb_NewPtr(16, false, true)
+            wr32(ctl + 4, native_register(Self.mdvrReadProc, "MDVR read", 0))
+            wr32(ctl + 12, 99)
+            tb_MDVRControlIn(modem, ctl)
+            let bytes: [UInt8] = [0xB0, 7, 100]
+            machine_midi_in(bytes, 3)
+            tb_MDVRIn(modem)
+            #expect(Self.mdvrRead.count == 1 && Self.mdvrRead[0].bytes == bytes && Self.mdvrRead[0].refCon == 99)
+            tb_MDVRClose(modem)
+            #expect(tb_MDVROpen(0, 1) != 0)                        // free again
+            tb_MDVRSignOut(Int32(bitPattern: fourCC("drvr")))
+        }
     }
 }
 

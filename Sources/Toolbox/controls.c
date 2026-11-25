@@ -51,6 +51,11 @@ uint32_t ev_mouse_global(void);
 void ev_wait_tick(void);
 
 static gaddr cp(gaddr ch) { return rd32(ch); }
+/* No record to change: a nil handle, or one whose master pointer is nil
+ * (YA-NewsWatcher sets the title, value and maximum of its status
+ * window's controls when its startup failed and they were never made; a
+ * write there went into low memory, over the exception vectors). */
+static bool no_record(gaddr ch) { return !ch || !cp(ch); }
 static qrect crect(gaddr ch) { return qrect_get(cp(ch) + ControlRecord_contrlRect_off); }
 static int16_t cvalue(gaddr ch) { return ControlRecord_contrlValue(cp(ch)); }
 static int16_t cmin(gaddr ch) { return ControlRecord_contrlMin(cp(ch)); }
@@ -1687,6 +1692,8 @@ static void clamp_and_draw(gaddr ch)
 
 void tb_SetControlValue(gaddr ch, int16_t v)
 {
+    if (no_record(ch))
+        return;
     /* The same value again draws the control the same: for idle.c, only
      * the value, which it compares. */
     idle_wrote(cp(ch) + ControlRecord_contrlValue_off, 2);
@@ -1698,6 +1705,8 @@ int16_t tb_GetControlValue(gaddr ch) { return cvalue(ch); }
 
 void tb_SetControlMinimum(gaddr ch, int16_t v)
 {
+    if (no_record(ch))
+        return;
     ControlRecord_set_contrlMin(cp(ch), v);
     clamp_and_draw(ch);
 }
@@ -1706,6 +1715,8 @@ int16_t tb_GetControlMinimum(gaddr ch) { return cmin(ch); }
 
 void tb_SetControlMaximum(gaddr ch, int16_t v)
 {
+    if (no_record(ch))
+        return;
     ControlRecord_set_contrlMax(cp(ch), v);
     clamp_and_draw(ch);
 }
@@ -1714,6 +1725,8 @@ int16_t tb_GetControlMaximum(gaddr ch) { return cmax(ch); }
 
 void tb_SetControlTitle(gaddr ch, gaddr t)
 {
+    if (no_record(ch) || !t)
+        return;
     uint32_t tl = (uint32_t)rd8(t) + 1;
     tb_SetHandleSize(ch, (int32_t)(ControlRecord_contrlTitle_off + tl));
     gmemcpy(cp(ch) + ControlRecord_contrlTitle_off, t, tl);
@@ -1726,9 +1739,17 @@ void tb_GetControlTitle(gaddr ch, gaddr t)
     gmemcpy(t, s, (uint32_t)rd8(s) + 1);
 }
 
-void tb_SetControlReference(gaddr ch, int32_t data) { ControlRecord_set_contrlRfCon(cp(ch), data); }
+void tb_SetControlReference(gaddr ch, int32_t data)
+{
+    if (!no_record(ch))
+        ControlRecord_set_contrlRfCon(cp(ch), data);
+}
 int32_t tb_GetControlReference(gaddr ch) { return ControlRecord_contrlRfCon(cp(ch)); }
-void tb_SetControlAction(gaddr ch, gaddr a) { ControlRecord_set_contrlAction(cp(ch), a); }
+void tb_SetControlAction(gaddr ch, gaddr a)
+{
+    if (!no_record(ch))
+        ControlRecord_set_contrlAction(cp(ch), a);
+}
 gaddr tb_GetControlAction(gaddr ch) { return ControlRecord_contrlAction(cp(ch)); }
 
 /* Move a control and those embedded in it by (dh, dv). */

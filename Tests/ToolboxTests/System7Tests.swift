@@ -977,8 +977,12 @@ extension BlueBox {
             launchTestApp()
             let reply = tb_NewPtr(Int32(StandardFileReply_SIZEOF), false, true)
             machine_set_file_handler(nil, nil)
+            gmemset(reply, 0xAA, UInt32(StandardFileReply_SIZEOF))
             tb_StandardGetFile(0, -1, 0, reply)
             #expect(rd8(reply) == 0)
+            // The rest left as it was (3D Buttons Installer's reply is nil:
+            // low memory, the A-line vector at $28 among it).
+            #expect(rd32(reply + 0x28) == 0xAAAA_AAAA && rd8(reply + 1) == 0xAA)
             install()
             defer { machine_set_file_handler(nil, nil) }
             Self.path = ""

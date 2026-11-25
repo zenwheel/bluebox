@@ -889,6 +889,10 @@ void wdef124_native(cpu68k *c, uint16_t tw)
     case wDraw: wdef124_draw(w, var, param); break;
     case wHit: result = wdef124_hit(w, var, (uint32_t)param); break;
     case wCalcRgns: wdef124_calc(w, var); break;
+    /* Its zoom states in dataHandle too, as the document windows' (Idea
+     * Keeper reads its floating Organizer window's with a trap on nil). */
+    case wNew: wdef_new(w, 0); break;
+    case wDispose: wdef_dispose(w, 0); break;
     case wDrawGIcon:
         if (float_grow(var) && !is_collapsed(w))
             wdef_grow_icon(w, 0, true); /* a floating window's grow box */
