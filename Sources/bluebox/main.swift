@@ -384,6 +384,22 @@ func usage() -> Never {
           set --default http-proxy proxy.example.com:8080 gives every one a web
           proxy; none turns one off for an application.  With no setting given,
           show them.
+      bluebox compat-matrix [--markdown] [app]
+          Print the compatibility matrix: the programs Blue Box knows need another
+          value of an option (a depth, a Mac Plus, accurate timing, a screen size ...),
+          by creator and version, with the value and why; they get it unless their
+          settings or the run choose one.  With an application, its rows.  --markdown
+          prints docs/OPTIONS.md (regenerate it so after changing the tables in
+          Sources/BlueBoxHost/Compatibility.swift).
+      bluebox report <app> [<option> <value>] [--why TEXT] [--what TEXT] [--submit]
+          Print a compatibility report on a program as JSON: its creator, type and
+          version, the option and value it needs and why, Blue Box's version, the
+          options it runs with (and where each comes from) and its last stop and
+          hint, with the matrix row the report makes.  --submit opens a new issue on
+          GitHub (\(compatReportRepository)) prefilled with it in your browser, for you
+          to review and submit there; nothing is sent by Blue Box.  Only the program's
+          identity, its machine options and what you write go in: no file paths, user
+          or host names, or machine identifiers.
       bluebox shell
           Open the Blue Box shell: the library's applications to launch, with their
           settings and the defaults for every application; drop archives on its
@@ -1249,7 +1265,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let b = addressingBits ?? saved.addressing.map(Int32.init) {
         machine_set_addressing(b)
     } else if !hw_machine_chosen() {
-        machine_set_addressing(machine_app_addressing(app))
+        machine_set_addressing(requiredAddressing(application: app).map(Int32.init) ?? machine_app_addressing(app))
     }
     // Timing: as chosen for the run or the program, else accurate for a
     // program known to need it, else the defaults' (fast).
@@ -1590,6 +1606,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     let count = machine_instruction_count()
     relaunchAtWantedDepth()
+    reportOptionHint(app: app)
     screensaverReport()
     if status == RUN_HALTED {
         machine_dump_68k_trace() // a stop the CPU made itself, with no exception handler
@@ -1695,19 +1712,11 @@ nonisolated(unsafe) var runningApp = ""
 /// with the application, so the reason outlives the window.
 func reportUnexpectedStop() {
     let reason = String(cString: machine_halt_reason())
+    reportOptionHint(app: runningApp) // said even when it quit (a refused depth's alert, then Quit)
     guard !reason.hasPrefix("ExitToShell") else { return }
     let name = (runningApp as NSString).lastPathComponent
-    let logs = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/Blue Box")
-    let log = (logs as NSString).appendingPathComponent("Blue Box.log")
-    try? FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
-    let line = "\(ISO8601DateFormatter().string(from: Date())) \(runningApp): stopped: \(reason)\n"
-    if let h = FileHandle(forWritingAtPath: log) {
-        h.seekToEndOfFile()
-        h.write(Data(line.utf8))
-        h.closeFile()
-    } else {
-        FileManager.default.createFile(atPath: log, contents: Data(line.utf8))
-    }
+    let log = runLogPath()
+    appendRunLog(app: runningApp, "stopped: \(reason)")
     eprint("stopped: \(reason)\n")
     #if canImport(AppKit)
     MainActor.assumeIsolated {
@@ -1736,7 +1745,8 @@ func relaunchAtWantedDepth() {
         all[settingsKey(app)] = s
         saveSettings(all, library: defaultLibrary())
     }
-    print("relaunch: \(name) asked for depth \(depth)\(save ? " (now its setting)" : "")")
+    print("relaunch: \(name) asked for depth \(depth)"
+          + (save ? " (now its setting)" : "; to keep it: \(optionCommand(app: app, option: "depth", value: String(depth)))"))
     fflush(stdout)
     Registration.current?.end() // entered again by the run it becomes
     // --depth also keeps the second run from asking again.
@@ -2404,6 +2414,8 @@ case "browser":
     shellCommand([], browser: rest.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? defaultLibrary())
 #endif
 case "set": setCommand(rest)
+case "compat-matrix": compatMatrixCommand(rest)
+case "report": reportCommand(rest)
 case "chooser": chooserCommand(rest)
 case "appletalk": appletalkCommand(rest)
 case "ppd": ppdCommand(rest)

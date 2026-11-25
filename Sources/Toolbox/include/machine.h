@@ -292,7 +292,8 @@ void machine_set_fpu(int fpu);
  * 68000).  Before machine_boot. */
 void machine_set_addressing(int bits);
 /* What an application asks for: 32 if its SIZE resource says it is
- * 32-bit clean (or it has PowerPC code), else 24. */
+ * 32-bit clean (or it has PowerPC code), else 24.  (Programs known to
+ * need 32 anyway are the host's: knownAddressing.) */
 int machine_app_addressing(const char *app_path);
 /* The machine as booted: processor, FPU (as above), addressing mode, the
  * Gestalt machine type and MMU type standing for them. */
@@ -310,6 +311,11 @@ bool machine_halted(void);
  * machine_wanted_depth() gives N, for the host to start it again at. */
 void machine_set_depth_alerts(bool on);
 int machine_wanted_depth(void);
+/* A value of an option that would fix what the program hit (a depth an
+ * alert asked for when the run could not start it again at it), recorded
+ * by the detector (tb_option_hint) for the host to say when the run ends
+ * with the command to try (optionHint).  False when there is none. */
+bool machine_option_hint(char *option, size_t optlen, char *value, size_t valuelen, char *why, size_t whylen);
 /* The depths an alert's text says a program runs at, as bits 1 << depth. */
 uint64_t machine_alert_depths(const char *message);
 /* Write the screen to a PNG file. */

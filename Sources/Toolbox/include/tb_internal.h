@@ -800,6 +800,9 @@ extern bool g_is_finder;
  * the host allows (true when it did). */
 size_t append_text(char *out, size_t n, size_t cap, const uint8_t *s, size_t len);
 bool depth_alert(const char *message);
+/* A value of an option that would fix what the program hit, for the host
+ * to say when the run ends (machine_option_hint); logged now. */
+void tb_option_hint(const char *option, const char *value, const char *why);
 
 /* The Apple Menu Items folder (filemgr.c). */
 int fm_apple_menu_items(char (*names)[256], int max);

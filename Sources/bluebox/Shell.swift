@@ -909,6 +909,10 @@ struct ShellView: View {
                     }
                     Button("Show in Blue Box Browser") { BrowserWindowController.reveal(app.path) }
                     Divider()
+                    Button("Report Compatibility\u{2026}") { openCompatReport(app: app.path) }
+                        .help("Report on GitHub what this program needs (an option's value), with its creator, "
+                              + "version and options; only those go in, no file paths or names of yours. You "
+                              + "review the report in your browser before submitting it")
                     Button("Export as App\u{2026}") { model.exporting = app }
                 }
             } primaryAction: { items in
@@ -1057,17 +1061,17 @@ struct AppPage: View {
     let app: ShellApp
     @State private var confirmDelete = false
 
-    private var neededDepth: Int? {
-        requiredDepth(creator: app.creator, over: model.settings[defaultSettingsKey]?.depth)
+    /// The compatibility matrix's values that apply to it over its own
+    /// settings and the defaults.
+    private var matrix: [String: CompatRow] {
+        matrixValues(rows: knownRowsCached(app.path), own: model.settings[settingsKey(app.path)],
+                     defaults: model.settings[defaultSettingsKey])
     }
-    /// What unset settings come to: the defaults, with the depth a program
-    /// known to refuse the default one is given instead, and accurate timing
-    /// for one known to need it.
+    /// What unset settings come to: the defaults, with the matrix's values
+    /// (the depth a program known to refuse the default one is given, its
+    /// timing, screen ...) over them.
     private var fallback: AppSettings {
-        var f = model.settings[defaultSettingsKey] ?? AppSettings()
-        if let d = neededDepth { f.depth = d }
-        if knownAccurateTiming.contains(app.creator) { f.timing = "accurate" }
-        return f
+        fallbackSettings(model.settings[defaultSettingsKey], matrix: matrix)
     }
     var body: some View {
         Form {
@@ -1087,6 +1091,10 @@ struct AppPage: View {
                             .help("Resume asks which snapshot to go on from; Start Fresh launches it anew, keeping them")
                         Button("Start Fresh") { model.startFresh(path: app.path) }
                     }
+                    Button("Report Compatibility\u{2026}") { openCompatReport(app: app.path) }
+                        .help("Report on GitHub what this program needs (an option's value), with its creator, "
+                              + "version and options; only those go in, no file paths or names of yours. You "
+                              + "review the report in your browser before submitting it")
                     Button("Export as App\u{2026}") { model.exporting = app }
                         .help("Make a Mac application of it that runs without Blue Box")
                     Button("Delete…", role: .destructive) { confirmDelete = true }
@@ -1098,7 +1106,7 @@ struct AppPage: View {
             }
             SettingsForm(settings: model.settingsBinding(settingsKey(app.path)), themes: model.themes,
                          printers: model.hostPrinters, isDefault: false,
-                         fallback: fallback, depthNote: neededDepth == nil ? nil : "which it needs")
+                         fallback: fallback, known: matrix)
         }
         .formStyle(.grouped)
         .navigationTitle(app.name)
@@ -1124,8 +1132,14 @@ struct SettingsForm: View {
     /// What an unset setting comes to: the defaults' values (for an
     /// application), or nothing (the built-in values, for the defaults).
     let fallback: AppSettings
-    /// Why the inherited depth is what it is, when not simply the default's.
-    var depthNote: String? = nil
+    /// The compatibility matrix's values among the inherited ones, by
+    /// option: the pickers say so.
+    var known: [String: CompatRow] = [:]
+
+    /// ", known for Prince of Persia" after an inherited value the matrix gave.
+    private func knownNote(_ option: String) -> String {
+        known[option].map { ", known for \($0.program)" } ?? ""
+    }
 
     private var inherit: String { isDefault ? "Built-in" : "Default" }
 
@@ -1136,7 +1150,7 @@ struct SettingsForm: View {
                 ForEach([1.0, 1.5, 2.0, 3.0], id: \.self) { v in Text(scaleName(v)).tag(Double?.some(v)) }
             }
             Picker("Screen depth", selection: $settings.depth) {
-                Text("\(inherit) (\(depthName(fallback.depth ?? 32).lowercased())\(depthNote.map { ", " + $0 } ?? ""))")
+                Text("\(inherit) (\(depthName(fallback.depth ?? 32).lowercased())\(knownNote("depth")))")
                     .tag(Int?.none)
                 ForEach([1, 2, 4, 8, 16, 32], id: \.self) { d in
                     Text(depthName(d)).tag(Int?.some(d))
@@ -1159,7 +1173,7 @@ struct SettingsForm: View {
                   + "default a program is rootless until it shows it wants the whole screen, which then becomes "
                   + "its setting.")
             Picker("Screen size", selection: $settings.screen) {
-                Text("\(inherit) (\(screenName(fallback.screen)))").tag(String?.none)
+                Text("\(inherit) (\(screenName(fallback.screen))\(knownNote("screen")))").tag(String?.none)
                 Text(screenName("display")).tag(String?.some("display"))
                 ForEach(screenSizes(including: settings.screen), id: \.self) { v in Text(screenName(v)).tag(String?.some(v)) }
             }
@@ -1172,7 +1186,7 @@ struct SettingsForm: View {
         }
         Section("Machine") {
             Picker("Processor", selection: $settings.cpu) {
-                Text("\(inherit) (\(fallback.cpu.map(cpuName) ?? "PowerPC for fat applications, else 68040"))")
+                Text("\(inherit) (\(known["machine"].map { "as a Mac \($0.value == "se" ? "SE" : "Plus"), known for \($0.program)" } ?? fallback.cpu.map(cpuName).map { $0 + knownNote("cpu") } ?? "PowerPC for fat applications, else 68040"))")
                     .tag(Int?.none)
                 Text(cpuName(68040)).tag(Int?.some(68040))
                 Text(cpuName(68030)).tag(Int?.some(68030))
@@ -1202,14 +1216,14 @@ struct SettingsForm: View {
             .help("The FPU: the 68040's is inside it; a 68020 or 68030 had a 68881 or 68882 beside it, or "
                   + "none. By default a 68030 has a 68882 and a 68020 or 68000 none.")
             Picker("Addressing", selection: $settings.addressing) {
-                Text("\(inherit) (\(fallback.addressing.map { "\($0)-bit" } ?? "24-bit unless the program is 32-bit clean"))")
+                Text("\(inherit) (\(fallback.addressing.map { "\($0)-bit" + knownNote("addressing") } ?? "24-bit unless the program is 32-bit clean"))")
                     .tag(Int?.none)
                 Text("24-bit").tag(Int?.some(24))
                 Text("32-bit").tag(Int?.some(32))
             }
             .help("24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did, "
                   + "for programs that keep flags there; the program then has about 7 MB. A 68000 always has it.")
-            Toggle("Accurate timing", isOn: Binding(get: {
+            Toggle("Accurate timing\(settings.timing == nil ? known["timing"].map { " (known for \($0.program))" } ?? "" : "")", isOn: Binding(get: {
                 (settings.timing ?? fallback.timing) == "accurate"
             }, set: { on in
                 // Back to unset when it matches what it would inherit.

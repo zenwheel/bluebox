@@ -1,0 +1,53 @@
+# Known programs' options
+
+<!-- Generated from Sources/BlueBoxHost/Compatibility.swift by `bluebox compat-matrix --markdown`; do not edit. Regenerate: .build/release/bluebox compat-matrix --markdown > docs/OPTIONS.md -->
+
+Some programs need a value of an option other than Blue Box's default: a game that refuses to run in millions of colours, one written for a Mac Plus's screen or speed.  The programs Blue Box knows get that value with no setting, by their creator and version (the 'vers' 1 resource's; "any" is every version, and a program without one), or a desk accessory's name.  Their own setting (`bluebox set`) or the run's option still wins; `bluebox set <app>` and the shell say when a value comes from here.  A program not listed that stops for want of another value says which (`try bluebox set ...`) when it stops, and `bluebox report <app> <option> <value> --why <text>` prints a report of it, with the row it would make.
+
+## Options
+
+| Option | Set with | A known value applies |
+| --- | --- | --- |
+| depth | `bluebox set <app> depth <value>` | when neither the program's setting nor --depth chooses one and the default's (32) is not one it runs at |
+| machine | `bluebox run <app> --machine <value>` | unless a machine or processor is chosen (--machine, --cpu, or a cpu setting) |
+| cpu | `bluebox set <app> cpu <value>` | unless a processor is chosen (--cpu or a cpu setting) |
+| timing | `bluebox set <app> timing <value>` | unless the program's own setting or --timing chooses one (over the defaults') |
+| screen | `bluebox set <app> screen <value>` | unless a screen size is set or given, the display setting is rootless, or it resumes |
+| addressing | `bluebox set <app> addressing <value>` | unless addressing or a machine is chosen (instead of what the SIZE resource says) |
+| rave-engine | `bluebox set <app> rave-engine <value>` | unless a rave-engine setting or --rave-engine chooses one |
+
+## Programs
+
+| Program | Creator | Version | Option | Value | Why |
+| --- | --- | --- | --- | --- | --- |
+| Diamonds | `DIA2` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
+| Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
+| Glider 4 Room Editor | `GLed` | any | depth | 4 (when not at 1, 4) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Glypha 3.0 (1990) | `sd09` | any | machine | se | Fastest, its default speed, is as fast as it draws |
+| Glypha 3.0 (1990) | `sd09` | any | timing | accurate | Fastest, its default speed, waits for nothing and ran far too fast |
+| Glypha II | `sD09` | any | depth | 4 (when not at 4) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Lunar Rescue | `LUNR` | any | machine | plus | its offscreen bitmap is NewPtr(21888), the Plus's screen, drawn into with the screen's row bytes and rows |
+| Mille Bornes | `&Mil` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |
+| Orion 1.82 (1988) | `RPM*` | any | machine | se | takes the port InitWindows leaves current for a GrafPort; with Color QuickDraw that is the colour port, and the bitmap it builds from the pixel map's handle sent it clearing all of memory |
+| PaintScroll 1.0 (1986) | `SP  ` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |
+| Prince of Persia | `PoƒP` | any | depth | 8 (when not at 1, 2, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| RobotArm | `RARM` | any | machine | plus | its offscreen bitmap's size is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen |
+| Russian Spell Check 6.65 (1997) | `CASP` | any | addressing | 32 | stores past a 64-byte block of its globals, over the next block's header: harmless in a 32-bit heap, over the block's size in a 24-bit one |
+| S.C. Out | `KIRI` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Sail Away | `SAIL` | any | depth | 8 (when not at 1, 2, 4, 8) | depth × 3600 in 16-bit arithmetic overflows (TRAPV) above 8 bits |
+| Slider | `RWπ=` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Solarian II | `ßø¬¢` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Space Gypsy | `∆nL∫` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Space Joust | `ScJs` | any | depth | 8 (when not at 1, 2, 4, 8, 16) | depth × screen width in 16-bit arithmetic wraps at 32 bits on a 1024-wide screen, and its offscreen bitmap then points at low memory |
+| Spectre 1.0 | `Spec` | any | depth | 8 (when not at 1, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Spectre 1.1 | `Spe2` | any | depth | 8 (when not at 1, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Spectre 1.1 | `Spe2` | 1.0.1 | screen | 640x480 | the end-of-level statistics' numbers are drawn at the centred panel but also offset by the panel's own left edge, which is right only on a 640-wide screen |
+| SS II | `Suπr` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Star Flick | `chTS` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Super Munchers | `SMUN` | any | depth | 8 (when not at 1, 2, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| SuperColumns | `MKDN` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Talking Moose | desk accessory "Talking Moose" | any | depth | 1 (when not at 1) | draws itself into the screen, a bit a pixel, while it speaks |
+| Talking Moose | desk accessory "Talking Moose" | any | cpu | 68000 | its Quick Stop reads the interrupted PC and return address from a 68000's interrupt stack (a 68020's has a format word after the PC) |
+| Wave 15 (1985) | `?z$"` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |

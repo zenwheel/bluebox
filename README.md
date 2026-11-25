@@ -221,6 +221,48 @@ hibernated snapshots; it keeps its newest five of each, apart
 takes `savepoint` and `restore` in `--keys`, and `--savepoint-check` says
 whether the machine put back is the one saved.
 
+### Known programs' options and compatibility reports
+
+Some programs need a value of an option other than the default: a game that
+refuses millions of colours, one written for a Mac Plus's screen or speed.
+Blue Box keeps a compatibility matrix of the ones it knows, by creator and
+version (the `'vers' 1` resource's; "any" for every version), and they get
+that value with no setting; their own setting or the run's option still wins.
+`bluebox compat-matrix` prints it (`bluebox compat-matrix <app>` one
+program's rows), and [docs/OPTIONS.md](docs/OPTIONS.md) is made from it.
+`bluebox set <app>` and the shell's settings say when a value comes from the
+matrix ("known for Prince of Persia").
+
+A program the matrix doesn't know that stops for want of another value says
+which when the run ends, on the terminal and in `~/Library/Logs/Blue Box/Blue
+Box.log`, e.g. ``hint: it asked for depth 8 at 32; try `bluebox set "Spectre"
+depth 8` `` (today the depth alerts; other detectors use the same helper).
+
+To report what a program needs:
+
+```sh
+bluebox report "Some Game" depth 8 --why "says it needs 256 colours"  # prints the report
+bluebox report "Some Game" depth 8 --why "..." --submit              # opens it as a GitHub issue
+```
+
+The report is JSON: the program's name, creator, type and version, the option,
+value and reason, Blue Box's version, the machine options it runs with and
+where each comes from, and its last stop and hint, with the matrix row it
+makes. `--submit` opens a new issue on github.com/zenwheel/bluebox, prefilled
+from the compat-report form, in your browser for you to review and submit;
+Blue Box sends nothing itself. Only the program's identity, its machine
+options and what you write go in: no file paths, user or host names, or
+machine identifiers. The shell's Report Compatibility… button on a program's
+page does the same (choose the option and value on the form).
+
+Maintainers: `sh scripts/compat-reports.sh` reads the open reports with
+`gh`, groups them by creator, version, option and value, and prints each
+group's count, issues, reasons and proposed row (read-only; `--from FILE`
+reads saved `gh issue list --json number,title,body` output). An approved
+row goes into its table in `Sources/BlueBoxHost/Compatibility.swift`; then
+`.build/release/bluebox compat-matrix --markdown > docs/OPTIONS.md` (a test
+fails while the doc is out of date).
+
 ### Apple Events
 
 A running application takes Apple Events as it would from the Finder or

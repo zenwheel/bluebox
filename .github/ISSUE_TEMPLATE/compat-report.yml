@@ -1,0 +1,82 @@
+name: Compatibility report
+description: A classic program needs another value of an option (a depth, a Mac Plus, accurate timing, a screen size ...) to run in Blue Box.
+title: "Compatibility: "
+labels: ["compat-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `bluebox report <app> <option> <value> --why "..." --submit` (or the shell's Report Compatibility… button)
+        fills this in. Only the program's identity and its machine options go in: no file paths, user or host
+        names, or machine identifiers. Check it before submitting. Reports become rows of the compatibility
+        matrix (docs/OPTIONS.md) once reviewed.
+  - type: input
+    id: program
+    attributes:
+      label: Program
+      description: Its name, and the version if you know it.
+    validations:
+      required: true
+  - type: input
+    id: creator
+    attributes:
+      label: Creator
+      description: The four-character creator code (e.g. PoƒP).
+    validations:
+      required: true
+  - type: input
+    id: creator-code
+    attributes:
+      label: Creator (hex)
+      description: The creator as eight hex digits, as bluebox report gives it.
+  - type: input
+    id: type
+    attributes:
+      label: File type
+      description: Usually APPL.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The program's 'vers' 1 version (e.g. 1.1), or none.
+  - type: input
+    id: option
+    attributes:
+      label: Option
+      description: The option it needs (depth, machine, cpu, timing, screen, addressing, rave-engine).
+    validations:
+      required: true
+  - type: input
+    id: value
+    attributes:
+      label: Value
+      description: The value that makes it work (e.g. 8, plus, accurate, 640x480).
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Why
+      description: What goes wrong without it.
+    validations:
+      required: true
+  - type: input
+    id: bluebox-version
+    attributes:
+      label: Blue Box version
+  - type: textarea
+    id: stop
+    attributes:
+      label: Stop reason and hint
+      description: What Blue Box said when the program stopped, if it did.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Anything else worth knowing.
+  - type: textarea
+    id: report-json
+    attributes:
+      label: Report (JSON)
+      description: Filled in by bluebox report, for the importer (scripts/compat-reports.sh). Leave it as it is.
+      render: json

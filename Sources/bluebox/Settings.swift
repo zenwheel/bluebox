@@ -202,176 +202,69 @@ struct InternetSettings: Codable, Equatable {
     }
 }
 
-/// Depths a program will run at, and the one to give it when the chosen
-/// depth is not among them.
-struct DepthRequirement {
-    let allowed: [Int]
-    let preferred: Int
-}
+// The programs known to need another value of an option (depth, machine,
+// timing, screen ...) are BlueBoxHost's compatibility matrix
+// (Compatibility.swift), with requiredDepth and the rest that the run
+// applies them by.
 
-/// Programs, by creator, that refuse to run at depths they were not written
-/// for ("Please set your monitor to 256 colors") and quit: a real Mac's
-/// user switched the Monitors control panel first.  Applied only when the
-/// application has no depth setting of its own and the default is not one
-/// it accepts.
-let knownDepthRequirements: [UInt32: DepthRequirement] = [
-    0x506F_C450: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8), /* PoƒP Prince of Persia */
-    0x7344_3039: DepthRequirement(allowed: [4], preferred: 4),          /* sD09 Glypha II */
-    0x474C_6564: DepthRequirement(allowed: [1, 4], preferred: 4),       /* GLed Glider 4 Room Editor */
-    0x5370_6532: DepthRequirement(allowed: [1, 4, 8], preferred: 8),    /* Spe2 Spectre 1.1 */
-    0x5370_6563: DepthRequirement(allowed: [1, 4, 8], preferred: 8),    /* Spec Spectre 1.0 */
-    0x534D_554E: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8), /* SMUN Super Munchers */
-    0xA7BF_C2A2: DepthRequirement(allowed: [8], preferred: 8),          /* ßø¬¢ Solarian II */
-    0x4449_4132: DepthRequirement(allowed: [8], preferred: 8),          /* DIA2 Diamonds */
-    0x264D_696C: DepthRequirement(allowed: [8], preferred: 8),          /* &Mil Mille Bornes */
-    0x4B49_5249: DepthRequirement(allowed: [8], preferred: 8),          /* KIRI S.C. Out */
-    0x5375_B972: DepthRequirement(allowed: [8], preferred: 8),          /* Suπr SS II */
-    0x5257_B93D: DepthRequirement(allowed: [8], preferred: 8),          /* RWπ= Slider */
-    0xC66E_4CBA: DepthRequirement(allowed: [8], preferred: 8),          /* ∆nL∫ Space Gypsy */
-    0x6368_5453: DepthRequirement(allowed: [8], preferred: 8),          /* chTS Star Flick */
-    0x4D4B_444E: DepthRequirement(allowed: [8], preferred: 8),          /* MKDN SuperColumns */
-    /* SAIL Sail Away: depth × 3600 in 16-bit arithmetic overflows (TRAPV) above 8 bits */
-    0x5341_494C: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8),
-    /* ScJs Space Joust: depth × screen width in 16-bit arithmetic wraps at 32 bits on a
-     * 1024-wide screen, and its offscreen bitmap then points at low memory */
-    0x5363_4A73: DepthRequirement(allowed: [1, 2, 4, 8, 16], preferred: 8),
-    /* Psod Oh No! More Lemmings: takes any depth above 1 for 8 bits, its
-     * sprites drawn a byte a pixel into 32-bit buffers, past their ends */
-    0x5073_6F64: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8),
-]
-
-/// The depth a program with this creator needs when `depth` (nil: the
-/// built-in 32) is not one it runs at, or nil.
-func requiredDepth(creator: UInt32, over depth: Int?) -> Int? {
-    guard let r = knownDepthRequirements[creator], !r.allowed.contains(depth ?? 32) else { return nil }
-    return r.preferred
-}
-
-/// Desk accessories that need a depth, by name (a desk accessory file's
-/// creator is the Font/DA Mover's): written for the Mac Plus, they draw
-/// on the screen directly, a bit a pixel.
-let knownDeskAccessoryDepths: [String: DepthRequirement] = [
-    "Talking Moose": DepthRequirement(allowed: [1], preferred: 1), /* draws itself into the screen while it speaks */
-]
-
-func requiredDepth(application path: String, over depth: Int?) -> Int? {
-    var mf = mac_file()
-    var err = [CChar](repeating: 0, count: 256)
-    guard appledouble_read(path, &mf, &err, err.count) else { return nil }
-    defer { mac_file_free(&mf) }
-    for name in deskAccessoryNames(fork: mf.rsrc, length: mf.rsrc_len) {
-        if let r = knownDeskAccessoryDepths[name], !r.allowed.contains(depth ?? 32) { return r.preferred }
+/// The matrix's rows that apply to a program, by option, as a run applies
+/// them over its own settings and the defaults: depth when it has none of
+/// its own and the default is not one it runs at, timing over the
+/// defaults', the rest only when neither sets the option.
+func matrixValues(rows: [CompatRow], own: AppSettings?, defaults: AppSettings?) -> [String: CompatRow] {
+    let saved = (own ?? AppSettings()).over(defaults)
+    var out: [String: CompatRow] = [:]
+    for r in rows where out[r.option] == nil {
+        let applies: Bool
+        switch r.option {
+        case "depth": applies = own?.depth == nil && !(r.accepts ?? []).contains(String(saved.depth ?? 32))
+        case "cpu", "machine": applies = saved.cpu == nil
+        case "timing": applies = own?.timing == nil
+        case "screen": applies = saved.screen == nil && saved.display != "rootless"
+        case "addressing": applies = saved.addressing == nil && out["machine"] == nil
+        case "rave-engine": applies = saved.raveEngine == nil
+        default: applies = true
+        }
+        if applies { out[r.option] = r }
     }
-    return requiredDepth(creator: mac_file_creator(&mf), over: depth)
+    return out
 }
 
-/// Desk accessories that need a processor, by name: the Talking Moose's
-/// Quick Stop reads the interrupted PC and return address from a 68000's
-/// interrupt stack (a 68020's has a format word after the PC).
-let knownDeskAccessoryCPUs: [String: Int] = [
-    "Talking Moose": 68000,
-]
-
-func requiredCPU(application path: String) -> Int? {
-    var mf = mac_file()
-    var err = [CChar](repeating: 0, count: 256)
-    guard appledouble_read(path, &mf, &err, err.count) else { return nil }
-    defer { mac_file_free(&mf) }
-    return deskAccessoryNames(fork: mf.rsrc, length: mf.rsrc_len).lazy.compactMap { knownDeskAccessoryCPUs[$0] }.first
-}
-
-/// Programs that need a compact Mac, by creator (PLAN M22): written for
-/// the Plus, they draw on its 512×342 one-bit screen themselves, rows of
-/// 64 bytes from ScrnBase, and on a bigger, deeper screen showed garbage,
-/// or they time themselves by its speed and on a faster Mac divided by
-/// zero or ran far too fast (those also get accurate timing,
-/// knownAccurateTiming).  They run as that Mac unless a machine or
-/// processor is chosen.  Wave 15 waits for the tick between frames and
-/// PaintScroll scrolls with the mouse: the Plus's screen is all they need,
-/// and they run at the host's speed.
-let knownMachineRequirements: [UInt32: String] = [
-    0x3F7A_2422: "plus", /* ?z$" Wave 15 (1985) */
-    0x5350_2020: "plus", /* SP   PaintScroll 1.0 (1986) */
-    0x5348_4150: "plus", /* SHAP Down Hill Racer (1986): divides by the ticks a frame takes */
-    0x7364_3039: "se",   /* sd09 Glypha 3.0 (1990): Fastest, its default speed, is as fast as it draws */
-    /* LUNR Lunar Rescue: its offscreen bitmap is NewPtr(21888), the Plus's
-     * screen, drawn into with the screen's row bytes and rows */
-    0x4C55_4E52: "plus",
-    /* RARM RobotArm: its offscreen bitmap's size is the screen's row bytes
-     * times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen */
-    0x5241_524D: "plus",
-    /* RPM* Orion 1.82 (1988): takes the port InitWindows leaves current for
-     * a GrafPort and its portBits for the screen's; with Color QuickDraw
-     * that is the colour port, and the bitmap it builds from the pixel
-     * map's handle sent it clearing all of memory */
-    0x5250_4D2A: "se",
-]
-
-/// Programs that need accurate timing, by creator: they time themselves by
-/// a 68000's speed (Down Hill Racer divides by the ticks a frame takes) or
-/// have no other limit on it (Glypha 3.0's Fastest, its default speed,
-/// waits for nothing), and at the host's speed divided by zero or ran far
-/// too fast.  They get it unless their own settings or the run choose a
-/// timing (over the defaults' timing, as their machine is over the
-/// defaults' processor).
-let knownAccurateTiming: Set<UInt32> = [
-    0x5348_4150, /* SHAP Down Hill Racer (1986) */
-    0x7364_3039, /* sd09 Glypha 3.0 (1990) */
-]
-
-func requiresAccurateTiming(application path: String) -> Bool {
-    var mf = mac_file()
-    var err = [CChar](repeating: 0, count: 256)
-    guard appledouble_read(path, &mf, &err, err.count) else { return false }
-    defer { mac_file_free(&mf) }
-    return knownAccurateTiming.contains(mac_file_creator(&mf))
-}
-
-func requiredMachine(application path: String) -> String? {
-    var mf = mac_file()
-    var err = [CChar](repeating: 0, count: 256)
-    guard appledouble_read(path, &mf, &err, err.count) else { return nil }
-    defer { mac_file_free(&mf) }
-    return knownMachineRequirements[mac_file_creator(&mf)]
-}
-
-/// Programs that need the screen they were written for, by creator and the
-/// version in their 'vers' 1 resource (major, BCD minor): they centre what
-/// they draw on the screen but place part of it as if the screen were that
-/// size, and on a bigger one drew it in the wrong place or not at all.
-/// They get that screen, shown whole in a window, unless a size is chosen.
-let knownScreenRequirements: [(creator: UInt32, version: UInt16, size: (Int32, Int32))] = [
-    /* Spe2 Spectre 1.1 (1.1d16): the end-of-level statistics' numbers are
-     * drawn in a rectangle at the centred panel but also offset by the
-     * panel's own left edge, which is right only on a 640-wide screen.
-     * Spectre 1.0 and Supreme (2.0) share the creator and are right. */
-    (0x5370_6532, 0x0101, (640, 480)),
-]
-
-func requiredScreen(application path: String) -> (Int32, Int32)? {
-    var mf = mac_file()
-    var err = [CChar](repeating: 0, count: 256)
-    guard appledouble_read(path, &mf, &err, err.count) else { return nil }
-    defer { mac_file_free(&mf) }
-    let creator = mac_file_creator(&mf)
-    let known = knownScreenRequirements.filter { $0.creator == creator }
-    guard !known.isEmpty, let version = programVersion(fork: mf.rsrc, length: mf.rsrc_len) else { return nil }
-    return known.first { $0.version == version }?.size
-}
-
-/// The major and BCD minor version from a resource fork's 'vers' 1.
-private func programVersion(fork: UnsafePointer<UInt8>?, length: Int) -> UInt16? {
-    guard let fork, length > 0 else { return nil }
-    var idx = rsrc_index()
-    var err = [CChar](repeating: 0, count: 256)
-    guard rsrc_parse(fork, length, &idx, &err, err.count) else { return nil }
-    defer { rsrc_index_free(&idx) }
-    for i in 0..<idx.count where idx.entries[i].type == 0x7665_7273 && idx.entries[i].id == 1 {
-        var e = idx.entries[i]
-        guard e.data_len >= 2, let d = rsrc_data(fork, &idx, &e) else { return nil }
-        return UInt16(d[0]) << 8 | UInt16(d[1])
+/// What unset settings come to for a program: the defaults, with the
+/// matrix's values (matrixValues) over them.
+func fallbackSettings(_ defaults: AppSettings?, matrix: [String: CompatRow]) -> AppSettings {
+    var f = defaults ?? AppSettings()
+    for (option, r) in matrix {
+        switch option {
+        case "depth": f.depth = Int(r.value)
+        case "cpu": f.cpu = Int(r.value)
+        case "timing": f.timing = r.value
+        case "screen": f.screen = r.value
+        case "addressing": f.addressing = Int(r.value)
+        case "rave-engine": f.raveEngine = r.value
+        default: break
+        }
     }
-    return nil
+    return f
+}
+
+/// The matrix's values a program gets, said after its settings ("from the
+/// compatibility matrix: depth 8 (refuses ...)"), or "" with none.
+func matrixSummary(_ matrix: [String: CompatRow]) -> String {
+    let order = compatOptions.map(\.name)
+    let rows = matrix.values.sorted { (order.firstIndex(of: $0.option) ?? 99) < (order.firstIndex(of: $1.option) ?? 99) }
+    guard !rows.isEmpty else { return "" }
+    return "from the compatibility matrix (\(rows[0].program)): "
+        + rows.map { "\($0.option) \($0.value) (\($0.why))" }.joined(separator: "; ")
+}
+
+/// The application file `bluebox set` (or report) names: a path, or a
+/// name as bluebox apps lists it.
+func applicationFile(_ app: String) -> String? {
+    let sidecar = ((app as NSString).deletingLastPathComponent as NSString)
+        .appendingPathComponent("._" + (app as NSString).lastPathComponent)
+    let fm = FileManager.default
+    return fm.fileExists(atPath: app) || fm.fileExists(atPath: sidecar) ? app : findListedApplication(app)
 }
 
 /// An RGB highlight colour from "#RRGGBB" as 16-bit components.
@@ -439,8 +332,14 @@ func setCommand(_ args: [String]) {
     var all = loadSettings(library)
     var s = all[key] ?? AppSettings()
     var pairs = Array(rest.dropFirst())
+    // The matrix's values for it, said after its own (not for --default).
+    let matrixNote = {
+        guard key != defaultSettingsKey, let file = applicationFile(app) else { return "" }
+        let m = matrixSummary(matrixValues(rows: knownRows(application: file), own: all[key], defaults: all[defaultSettingsKey]))
+        return m.isEmpty ? "" : "\n  " + m
+    }
     if pairs.isEmpty {
-        print("\(key): \(s.summary)")
+        print("\(key): \(s.summary)\(matrixNote())")
         return
     }
     while pairs.count >= 2 {
@@ -629,7 +528,7 @@ func setCommand(_ args: [String]) {
     if !pairs.isEmpty { usage() }
     all[key] = s.isEmpty ? nil : s
     saveSettings(all, library: library)
-    print("\(key): \(s.summary)")
+    print("\(key): \(s.summary)\(matrixNote())")
 }
 
 /// A printer as the Chooser chooses one (machine_set_printer's specs).

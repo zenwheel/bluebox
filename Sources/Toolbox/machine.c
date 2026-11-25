@@ -887,20 +887,6 @@ static bool is_installer(const char *name, uint32_t creator)
     return false;
 }
 
-/* Programs of the 32-bit days whose SIZE resource leaves the flag clear
- * and that are not clean in 24-bit mode, by creator: Russian Spell Check
- * 6.65 (1997) stores past a 64-byte block of its globals, over the next
- * block's header, harmlessly in a 32-bit heap (its flags and size
- * correction) and over its size in a 24-bit one. */
-static bool known_32bit(uint32_t creator)
-{
-    static const char *const creators[] = { "CASP" };
-    for (size_t i = 0; i < sizeof creators / sizeof *creators; i++)
-        if (creator == fourcc(creators[i]))
-            return true;
-    return false;
-}
-
 int machine_app_addressing(const char *app_path)
 {
     mac_file mf;
@@ -927,8 +913,7 @@ int machine_app_addressing(const char *app_path)
          * 32-bit mode, whatever its flags say (Dream Wars asks for 16 MB
          * and leaves the flag clear). */
         uint32_t min = d && size->data_len >= 10 ? (uint32_t)d[6] << 24 | (uint32_t)d[7] << 16 | (uint32_t)d[8] << 8 | d[9] : 0;
-        if (code && !ppc && !(d && (d[1] & 0x80)) && min <= GA24_TOP - 0x00400000u &&
-            !known_32bit(mac_file_creator(&mf)))
+        if (code && !ppc && !(d && (d[1] & 0x80)) && min <= GA24_TOP - 0x00400000u)
             bits = 24;
         rsrc_index_free(&idx);
     }

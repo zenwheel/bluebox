@@ -36,7 +36,32 @@ static struct {
 } recent_alerts[NRECENT];
 static int nrecent;
 
+/* The option hint for the host (tb_option_hint): host-side, not saved. */
+BB_HOST static struct {
+    bool set;
+    char option[32], value[32], why[256];
+} hint;
+
 void machine_set_depth_alerts(bool on) { depth_alerts = on; }
+
+void tb_option_hint(const char *option, const char *value, const char *why)
+{
+    hint.set = true;
+    snprintf(hint.option, sizeof hint.option, "%s", option);
+    snprintf(hint.value, sizeof hint.value, "%s", value);
+    snprintf(hint.why, sizeof hint.why, "%s", why);
+    LOGF(LOG_UNIMPL, "%s: %s %s would do\n", why, option, value);
+}
+
+bool machine_option_hint(char *option, size_t optlen, char *value, size_t valuelen, char *why, size_t whylen)
+{
+    if (!hint.set)
+        return false;
+    snprintf(option, optlen, "%s", hint.option);
+    snprintf(value, valuelen, "%s", hint.value);
+    snprintf(why, whylen, "%s", hint.why);
+    return true;
+}
 int machine_wanted_depth(void) { return wanted_depth; }
 
 /* The depths an alert says a program runs at ("requires 256 colors", "set
@@ -92,8 +117,6 @@ uint64_t machine_alert_depths(const char *message)
  * whether it did. */
 bool depth_alert(const char *message)
 {
-    if (!depth_alerts)
-        return false;
     uint64_t set = machine_alert_depths(message);
     if (!set || (set & (1ull << qd_screen_depth())))
         return false;
@@ -101,6 +124,15 @@ bool depth_alert(const char *message)
     for (int d = 1; d <= 32; d <<= 1) {
         if ((set & (1ull << d)) && (d <= 8 || !(set & 0x1FF)))
             pick = d;
+    }
+    if (!depth_alerts) {
+        /* The alert is shown (the depth was chosen, or the run can't start
+         * again): the host says which depth to set when the run ends. */
+        char depth[8], why[64];
+        snprintf(depth, sizeof depth, "%d", pick);
+        snprintf(why, sizeof why, "it asked for depth %d at %d", pick, qd_screen_depth());
+        tb_option_hint("depth", depth, why);
+        return false;
     }
     wanted_depth = pick;
     LOGF(LOG_UNIMPL, "alert asks for depth %d: %s\n", pick, message);
@@ -135,6 +167,7 @@ void dialog_reset(void)
     have_answered = false;
     nrecent = 0;
     wanted_depth = 0; /* a new boot: nothing asked yet */
+    hint.set = false;
     repeats = 0;
     wr32(LM_DABeeper, native_register(standard_beeper, "StandardBeeper", 0));
 }
