@@ -42,6 +42,7 @@
 
 #ifdef __APPLE__
 #include "hostgl_internal.h"
+#include "glu_internal.h"
 
 /* ---------------------------------------------------------------------- */
 /* Contexts */
@@ -868,6 +869,15 @@ static gaddr guest_string(gaddr *slot_, const char *s)
     X(gluDisk, "iddii", Q() gluDisk(q, D(1), D(2), I(3), I(4))) \
     X(gluPartialDisk, "iddiidd", Q() gluPartialDisk(q, D(1), D(2), I(3), I(4), D(5), D(6)))
 
+/* GLU 1.3's mipmaps. */
+#define GLU13_RESULTS(X) \
+    X(gluBuild3DMipmaps, "iiiiiiii", gluBuild3DMipmaps(U(0), I(1), I(2), I(3), I(4), U(5), U(6), P(7))) \
+    X(gluBuild1DMipmapLevels, "iiiiiiiii", gluBuild1DMipmapLevels(U(0), I(1), I(2), U(3), U(4), I(5), I(6), I(7), P(8))) \
+    X(gluBuild2DMipmapLevels, "iiiiiiiiii", \
+      gluBuild2DMipmapLevels(U(0), I(1), I(2), I(3), U(4), U(5), I(6), I(7), I(8), P(9))) \
+    X(gluBuild3DMipmapLevels, "iiiiiiiiiii", \
+      gluBuild3DMipmapLevels(U(0), I(1), I(2), I(3), I(4), U(5), U(6), I(7), I(8), I(9), P(10)))
+
 /* Every call a display list can record, by its name. */
 enum {
     OP_NONE,
@@ -881,6 +891,9 @@ enum {
     OP_glMap1d, OP_glMap1f, OP_glMap2d, OP_glMap2f,
     OP_arrays,  /* glDrawArrays, glDrawElements: the arrays' elements as they were */
     OP_element, /* glArrayElement: the element's values */
+#define OP_ENUM(name, ...) OP_##name,
+    GLU13_RESULTS(OP_ENUM) /* after the rest: a saved display list's numbers stay */
+#undef OP_ENUM
     OP_COUNT
 };
 
@@ -935,6 +948,7 @@ GL_IMMEDIATE(DEFINE)
 GL_IMMEDIATE_V(DEFINE_V, DEFINE_T, DEFINE_R)
 GL_STATE(DEFINE)
 GL_RESULTS(DEFINE_RESULT)
+GLU13_RESULTS(DEFINE_RESULT)
 
 /* ---- Flushing: AGL shows the frame of a context with one buffer ---- */
 
@@ -1380,6 +1394,12 @@ static bool image_args(int op, const uint32_t *iv, gaddr *ptr, int *w, int *h, i
     case OP_glPolygonStipple: *ptr = iv[0], *w = *h = 32, *f = GL_COLOR_INDEX, *t = GL_BITMAP; return true;
     case OP_gluBuild1DMipmaps: *ptr = iv[5], *w = I(2), *f = U(3), *t = U(4); return true;
     case OP_gluBuild2DMipmaps: *ptr = iv[6], *w = I(2), *h = I(3), *f = U(4), *t = U(5); return true;
+    case OP_gluBuild3DMipmaps: *ptr = iv[7], *w = I(2), *h = I(3), *d = I(4), *f = U(5), *t = U(6); return true;
+    case OP_gluBuild1DMipmapLevels: *ptr = iv[8], *w = I(2), *f = U(3), *t = U(4); return true;
+    case OP_gluBuild2DMipmapLevels: *ptr = iv[9], *w = I(2), *h = I(3), *f = U(4), *t = U(5); return true;
+    case OP_gluBuild3DMipmapLevels:
+        *ptr = iv[10], *w = I(2), *h = I(3), *d = I(4), *f = U(5), *t = U(6);
+        return true;
     default: return false;
     }
 }
@@ -1396,7 +1416,31 @@ static void rec_pixels(gllist *l, const GLint *unpack, const void *data, size_t 
  * texture), kept for each (a display list draws one as it was set). */
 enum { MAX_QUADRICS = 64 };
 static uint32_t quadric_settings[MAX_QUADRICS][4];
+static gaddr quadric_error[MAX_QUADRICS]; /* gluQuadricCallback's GLU_ERROR */
 static int quadric_index(gaddr q);
+
+/* 0, or the GLU error a quadric call has (SGI's checks), told to the
+ * quadric's error routine. */
+static uint32_t quadric_check(int op, const uint32_t *iv, const double *fv)
+{
+    uint32_t e = 0;
+    switch (op) {
+    case OP_gluQuadricDrawStyle: e = U(1) >= GLU_POINT && U(1) <= GLU_SILHOUETTE ? 0 : GLU_INVALID_ENUM; break;
+    case OP_gluQuadricNormals: e = U(1) >= GLU_SMOOTH && U(1) <= GLU_NONE ? 0 : GLU_INVALID_ENUM; break;
+    case OP_gluQuadricOrientation: e = U(1) == GLU_OUTSIDE || U(1) == GLU_INSIDE ? 0 : GLU_INVALID_ENUM; break;
+    case OP_gluSphere: e = I(2) < 2 || I(3) < 1 || D(1) < 0 ? GLU_INVALID_VALUE : 0; break;
+    case OP_gluCylinder:
+        e = I(4) < 2 || I(5) < 1 || D(1) < 0 || D(2) < 0 || D(3) < 0 ? GLU_INVALID_VALUE : 0;
+        break;
+    case OP_gluDisk: case OP_gluPartialDisk:
+        e = I(3) < 2 || I(4) < 1 || D(2) <= 0 || D(1) < 0 || D(1) > D(2) ? GLU_INVALID_VALUE : 0;
+        break;
+    }
+    int q = e ? quadric_index(iv[0]) : -1;
+    if (q >= 0 && quadric_error[q])
+        glu_call_error(quadric_error[q], e);
+    return e;
+}
 
 /* What each call does as it compiles into a list, before the host call. */
 static bool compiled(int op)
@@ -1427,10 +1471,14 @@ static void hook(int op, const char *sig, const uint32_t *iv, const double *fv)
     case OP_gluQuadricDrawStyle: case OP_gluQuadricNormals: case OP_gluQuadricOrientation:
     case OP_gluQuadricTexture: {
         int q = quadric_index(iv[0]);
-        if (q >= 0)
+        if (q >= 0 && !quadric_check(op, iv, fv))
             quadric_settings[q][op - OP_gluQuadricDrawStyle] = iv[1];
         return;
     }
+    case OP_gluSphere: case OP_gluCylinder: case OP_gluDisk: case OP_gluPartialDisk:
+        if (quadric_check(op, iv, fv))
+            return; /* nothing drawn, nothing to record */
+        break;
     }
     if (!cur->recording || !compiled(op))
         return;
@@ -2336,29 +2384,6 @@ static void w_glArrayElement(ppc_cpu *c)
 
 /* ---- GLU ---- */
 
-static gaddr glu_strings[16];
-
-static void w_gluErrorString(ppc_cpu *c)
-{
-    ENTER();
-    GLenum e = (GLenum)c->gpr[3];
-    const GLubyte *s = gluErrorString(e);
-    unsigned k = (e == GL_NO_ERROR ? 0 : e >= GL_INVALID_ENUM && e <= GL_OUT_OF_MEMORY ? 1 + e - GL_INVALID_ENUM
-                                      : e >= GLU_INVALID_ENUM && e <= GLU_OUT_OF_MEMORY ? 8 + e - GLU_INVALID_ENUM
-                                                                                         : 15);
-    c->gpr[3] = s ? guest_string(&glu_strings[k], (const char *)s) : 0;
-    DONE();
-}
-static void w_gluGetString(ppc_cpu *c)
-{
-    static gaddr version, extensions;
-    ENTER();
-    c->gpr[3] = c->gpr[3] == GLU_VERSION ? guest_string(&version, "1.2")
-                : c->gpr[3] == GLU_EXTENSIONS ? guest_string(&extensions, "")
-                                              : 0;
-    DONE();
-}
-
 /* gluPickMatrix(x, y, width, height, viewport) */
 static void w_gluPickMatrix(ppc_cpu *c)
 {
@@ -2399,6 +2424,26 @@ static void w_gluUnProject(ppc_cpu *c)
 {
     ENTER();
     project(c, true);
+    DONE();
+}
+
+/* gluUnProject4(x, y, z, w, model, proj, viewport, near, far, &x, &y, &z, &w) */
+static void w_gluUnProject4(ppc_cpu *c)
+{
+    uint32_t iv[16];
+    double fv[16];
+    ENTER();
+    args_get(c, "ddddiiiddiiii", iv, fv);
+    GLdouble model[16], proj[16], out[4] = { 0 };
+    GLint vp[4];
+    gread(model, iv[4], 16, 8);
+    gread(proj, iv[5], 16, 8);
+    gread(vp, iv[6], 4, 4);
+    GLint r = gluUnProject4(D(0), D(1), D(2), D(3), model, proj, vp, D(7), D(8), &out[0], &out[1], &out[2], &out[3]);
+    for (int k = 0; k < 4; k++)
+        if (iv[9 + k])
+            put_double(iv[9 + k], out[k]);
+    c->gpr[3] = (uint32_t)r;
     DONE();
 }
 
@@ -2443,6 +2488,7 @@ static void w_gluNewQuadric(ppc_cpu *c)
             gaddr q = tb_NewPtr(4, true, true);
             if (q && (quadrics[i] = gluNewQuadric()) != NULL) {
                 quadric_names[i] = q;
+                quadric_error[i] = 0;
                 quadric_settings[i][0] = GLU_FILL;
                 quadric_settings[i][1] = GLU_SMOOTH;
                 quadric_settings[i][2] = GLU_OUTSIDE;
@@ -2463,7 +2509,21 @@ static void w_gluDeleteQuadric(ppc_cpu *c)
             tb_DisposePtr(quadric_names[i]);
             quadrics[i] = NULL;
             quadric_names[i] = 0;
+            quadric_error[i] = 0;
         }
+    DONE();
+}
+
+/* gluQuadricCallback(quad, GLU_ERROR, fn) */
+static void w_gluQuadricCallback(ppc_cpu *c)
+{
+    int q = quadric_index(c->gpr[3]);
+    if (q >= 0) {
+        if (c->gpr[4] == GLU_ERROR)
+            quadric_error[q] = c->gpr[5];
+        else if (quadric_error[q])
+            glu_call_error(quadric_error[q], GLU_INVALID_ENUM);
+    }
     DONE();
 }
 
@@ -2589,6 +2649,7 @@ GL_IMMEDIATE(REPLAY)
 GL_IMMEDIATE_V(REPLAY_V, REPLAY_T, REPLAY_R)
 GL_STATE(REPLAY)
 GL_RESULTS(REPLAY_RESULT)
+GLU13_RESULTS(REPLAY_RESULT)
 GL_PARAMS(REPLAY_PV, REPLAY_PV1, REPLAY_NO)
 GL_MATRICES(REPLAY_MATRIX)
 GLU_QUADRICS(REPLAY)
@@ -2712,7 +2773,7 @@ static void r_element(const uint8_t *p, uint32_t len)
 #define RP(name, ...) [OP_##name] = r_##name,
 #define RP_NO(...)
 static const replay_fn replays[OP_COUNT] = {
-    GL_IMMEDIATE(RP) GL_IMMEDIATE_V(RP, RP, RP) GL_STATE(RP) GL_RESULTS(RP) GL_PARAMS(RP, RP, RP_NO)
+    GL_IMMEDIATE(RP) GL_IMMEDIATE_V(RP, RP, RP) GL_STATE(RP) GL_RESULTS(RP) GLU13_RESULTS(RP) GL_PARAMS(RP, RP, RP_NO)
     GL_MATRICES(RP) GLU_QUADRICS(RP)
     [OP_glClipPlane] = r_glClipPlane, [OP_glCallLists] = r_glCallLists, [OP_glDrawBuffer] = r_glDrawBuffer,
     [OP_glPixelMapfv] = r_glPixelMapfv, [OP_glPixelMapuiv] = r_glPixelMapuiv, [OP_glPixelMapusv] = r_glPixelMapusv,
@@ -2891,12 +2952,73 @@ size_t hostgl_saved_bytes(void)
 int hostgl_display_lists(void) { return cur ? cur->group->nlists : 0; }
 
 /* ---------------------------------------------------------------------- */
+/* GLU's NURBS drawn into the current context (glu.c): as the program's
+ * own calls go, recorded into a display list being compiled. */
+
+bool hostgl_emit_ready(void) { return cur && use(cur); }
+
+void hostgl_emit_begin(uint32_t mode)
+{
+    uint32_t iv[1] = { mode };
+    double fv[1] = { 0 };
+    hook(OP_glBegin, "i", iv, fv);
+    glBegin(mode);
+}
+void hostgl_emit_end(void)
+{
+    hook(OP_glEnd, "", NULL, NULL);
+    glEnd();
+}
+void hostgl_emit_vertex(const float v[3])
+{
+    if (cur->recording)
+        record(OP_glVertex3fv, NULL, 0, v, 12);
+    glVertex3fv(v);
+}
+void hostgl_emit_normal(const float n[3])
+{
+    if (cur->recording)
+        record(OP_glNormal3fv, NULL, 0, n, 12);
+    glNormal3fv(n);
+}
+void hostgl_emit_color(const float c[4])
+{
+    if (cur->recording)
+        record(OP_glColor4fv, NULL, 0, c, 16);
+    glColor4fv(c);
+}
+void hostgl_emit_texcoord(const float *t, int n)
+{
+    static const int ops[4] = { OP_glTexCoord1fv, OP_glTexCoord2fv, OP_glTexCoord3fv, OP_glTexCoord4fv };
+    static void (*const calls[4])(const GLfloat *) = { glTexCoord1fv, glTexCoord2fv, glTexCoord3fv, glTexCoord4fv };
+    if (n < 1 || n > 4)
+        return;
+    if (cur->recording)
+        record(ops[n - 1], NULL, 0, t, 4 * (uint32_t)n);
+    calls[n - 1](t);
+}
+bool hostgl_emit_enabled(uint32_t cap) { return cur && use(cur) && glIsEnabled(cap); }
+bool hostgl_emit_matrices(float model[16], float proj[16], int32_t viewport[4])
+{
+    if (!cur || !use(cur))
+        return false;
+    GLint vp[4];
+    glGetFloatv(GL_MODELVIEW_MATRIX, model);
+    glGetFloatv(GL_PROJECTION_MATRIX, proj);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    for (int i = 0; i < 4; i++)
+        viewport[i] = vp[i];
+    return true;
+}
+
+/* ---------------------------------------------------------------------- */
 
 const ppc_export gl_exports[] = {
     GL_IMMEDIATE(EXPORT)
     GL_IMMEDIATE_V(EXPORT_V, EXPORT_V, EXPORT_V)
     GL_STATE(EXPORT)
     GL_RESULTS(EXPORT)
+    GLU13_RESULTS(EXPORT)
     GL_PARAMS(EXPORT_V, EXPORT_V, EXPORT_V)
     GL_MATRICES(EXPORT_V)
     GLU_QUADRICS(EXPORT)
@@ -2958,11 +3080,11 @@ const ppc_export gl_exports[] = {
     { "glDrawRangeElements", w_glDrawRangeElements },
     { "glArrayElement", w_glArrayElement },
     { "glArrayElementEXT", w_glArrayElement },
-    { "gluErrorString", w_gluErrorString },
-    { "gluGetString", w_gluGetString },
     { "gluPickMatrix", w_gluPickMatrix },
     { "gluProject", w_gluProject },
     { "gluUnProject", w_gluUnProject },
+    { "gluUnProject4", w_gluUnProject4 },
+    { "gluQuadricCallback", w_gluQuadricCallback },
     { "gluNewQuadric", w_gluNewQuadric },
     { "gluDeleteQuadric", w_gluDeleteQuadric },
 };
@@ -2973,9 +3095,9 @@ const unsigned gl_export_count = sizeof gl_exports / sizeof gl_exports[0];
 void hostgl_reset(void)
 {
     memset(strings, 0, sizeof strings);
-    memset(glu_strings, 0, sizeof glu_strings);
     for (int i = 0; i < MAX_QUADRICS; i++) {
         quadric_names[i] = 0;
+        quadric_error[i] = 0;
         quadrics[i] = NULL; /* their contexts are gone */
     }
     cur = NULL;
@@ -2983,6 +3105,22 @@ void hostgl_reset(void)
 }
 
 #else /* no host OpenGL */
+
+#include "glu_internal.h"
+
+bool hostgl_emit_ready(void) { return false; }
+void hostgl_emit_begin(uint32_t mode) { (void)mode; }
+void hostgl_emit_end(void) {}
+void hostgl_emit_vertex(const float v[3]) { (void)v; }
+void hostgl_emit_normal(const float n[3]) { (void)n; }
+void hostgl_emit_color(const float c[4]) { (void)c; }
+void hostgl_emit_texcoord(const float *t, int n) { (void)t, (void)n; }
+bool hostgl_emit_enabled(uint32_t cap) { return (void)cap, false; }
+bool hostgl_emit_matrices(float model[16], float proj[16], int32_t viewport[4])
+{
+    (void)model, (void)proj, (void)viewport;
+    return false;
+}
 
 bool hostgl_available(void) { return false; }
 hostgl_ctx *hostgl_create(hostgl_ctx *share, int depth_bits, int stencil_bits)

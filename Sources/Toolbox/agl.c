@@ -1022,6 +1022,7 @@ void agl_reset(void)
     devices = 0;
     memset(error_strings, 0, sizeof error_strings);
     hostgl_reset();
+    glu_reset();
 }
 
 const ppc_export agl_exports[] = {

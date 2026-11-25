@@ -378,6 +378,8 @@ static void (*export_fn(const char *name))(ppc_cpu *)
         for (unsigned i = 0; i < glm_export_count; i++)
             if (!strcmp(glm_exports[i].name, name))
                 return glm_exports[i].fn;
+    if (name[0] == 'g' && name[1] == 'l' && name[2] == 'u' && glu_export_fn(name))
+        return glu_export_fn(name); /* GLU's tessellators, NURBS and strings (glu.c) */
     if (name[0] == 'g' && name[1] == 'l')
         for (unsigned i = 0; i < gl_export_count; i++)
             if (!strcmp(gl_exports[i].name, name))

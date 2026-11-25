@@ -63,6 +63,11 @@ void agl_macro_fill(gaddr table, gaddr vectors);
 /* Guest memory gone (machine reset): the strings and names made in it. */
 void hostgl_reset(void);
 
+/* GLU's tessellators, NURBS and strings (glu.c), Blue Box's own, by
+ * name, or NULL; their objects let go of with guest memory. */
+void (*glu_export_fn(const char *name))(ppc_cpu *);
+void glu_reset(void);
+
 /* Hibernating (opengl_hib.c): why a context cannot be saved as it is, or
  * NULL; before the snapshot each context's state read back into the
  * machine, after it let go of; resumed, each context made again from it
