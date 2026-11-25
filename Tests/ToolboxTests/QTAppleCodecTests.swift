@@ -1,7 +1,7 @@
 import Testing
 import Toolbox
 
-/// Apple's Animation, Graphics, Video and None codecs, on small hand-made
+/// Apple's Animation, Graphics, Video, Planar RGB and None codecs, on small hand-made
 /// samples.
 @Suite struct QTAppleCodec {
     private static let rle: UInt32 = 0x726C_6520, smc: UInt32 = 0x736D_6320
@@ -178,5 +178,45 @@ import Toolbox
         }
         #expect(qt_vdec_supported(Self.smc, 8) && !qt_vdec_supported(Self.smc, 16))
         #expect(qt_vdec_supported(Self.rpza, 16) && !qt_vdec_supported(Self.rpza, 8))
+    }
+
+    /// Planar RGB ('8BPS'), Photoshop's: 4x2 at 24 bits, the red plane a run
+    /// of 255 on row 0 and literals on row 1, green all runs of 0, blue a
+    /// run of 255 on row 1 only.
+    @Test func planarRGB() throws {
+        let bps: UInt32 = 0x3842_5053
+        let d = try open(bps, 4, 2, 24)
+        defer { qt_vdec_free(d) }
+        let rows: [[UInt8]] = [[0xFD, 255], [0x03, 255, 0, 255, 0], // red
+                               [0xFD, 0], [0xFD, 0],                // green
+                               [0xFD, 0], [0xFD, 255]]              // blue
+        let sample: [UInt8] = rows.flatMap { [0, UInt8($0.count)] } + rows.flatMap { $0 }
+        var pixels = [UInt8](repeating: 0, count: 4 * 2 * 4)
+        #expect(decode(d, sample, into: &pixels))
+        for x in 0 ..< 4 {
+            #expect(rgb(pixels, 4, x, 0) == red)
+            #expect(rgb(pixels, 4, x, 1) == (x % 2 == 0 ? [255, 0, 255] : blue))
+        }
+        // Cut short: damaged.
+        #expect(!decode(d, Array(sample.prefix(sample.count - 2)), into: &pixels))
+
+        // 32 bits with its alpha plane after the colour, and without one.
+        let d32 = try open(bps, 4, 2, 32)
+        defer { qt_vdec_free(d32) }
+        let alpha: [[UInt8]] = [[0xFD, 255], [0xFD, 255]]
+        let all = rows + alpha
+        let sample32: [UInt8] = all.flatMap { [0, UInt8($0.count)] } + all.flatMap { $0 }
+        #expect(decode(d32, sample32, into: &pixels))
+        #expect(rgb(pixels, 4, 1, 1) == blue && rgb(pixels, 4, 0, 0) == red)
+        pixels = [UInt8](repeating: 0, count: 4 * 2 * 4)
+        #expect(decode(d32, sample, into: &pixels))
+        #expect(rgb(pixels, 4, 1, 1) == blue && rgb(pixels, 4, 0, 0) == red)
+
+        // 8 bits: one plane of indices.
+        let d8 = try open(bps, 4, 1, 8)
+        defer { qt_vdec_free(d8) }
+        #expect(decode(d8, [0, 5, 0x03, 0, 1, 2, 3], into: &pixels))
+        #expect(rgb(pixels, 4, 0, 0) == white && rgb(pixels, 4, 3, 0) == blue)
+        #expect(qt_vdec_supported(bps, 24) && !qt_vdec_supported(bps, 16))
     }
 }

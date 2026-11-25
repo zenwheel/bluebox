@@ -59,6 +59,7 @@ extern const qt_video_codec qt_codec_rle;   /* Animation (qt_codec_apple.c) */
 extern const qt_video_codec qt_codec_smc;   /* Graphics */
 extern const qt_video_codec qt_codec_rpza;  /* Apple Video (Road Pizza) */
 extern const qt_video_codec qt_codec_raw;   /* None */
+extern const qt_video_codec qt_codec_8bps;  /* Planar RGB (Photoshop's) */
 extern const qt_video_codec qt_codec_program; /* a program's own 'imdc' (qt_codec_comp.c) */
 bool qt_codec_program_supports(uint32_t format);
 

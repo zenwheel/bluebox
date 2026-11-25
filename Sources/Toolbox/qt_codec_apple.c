@@ -1,6 +1,6 @@
 /*
- * Apple's codecs: Animation ('rle '), Graphics ('smc '), Video ('rpza') and
- * None ('raw ').
+ * Apple's codecs: Animation ('rle '), Graphics ('smc '), Video ('rpza'),
+ * Planar RGB ('8BPS') and None ('raw ').
  *
  * Animation runs lengths along each line, in units of a few pixels for the
  * indexed depths; Graphics and Video work in 4x4 blocks (Graphics with
@@ -603,7 +603,78 @@ static bool raw_decode(void *s, const qt_video_format *f, const uint32_t *pal, c
     return true;
 }
 
+/* ---- Planar RGB ('8BPS') ----
+ *
+ * Each plane's rows run-length coded as PackBits: a count byte n, then n + 1
+ * bytes as they are (n < 128) or one byte 257 - n times.  All the planes'
+ * row lengths (16 bits each) come first, plane by plane, then the rows.
+ * 8 bits is one plane of colour indices; 24 is red, green and blue; 32 has
+ * an alpha plane after them (when its sample has room for it: some 32-bit
+ * ones don't), which isn't shown.  Every frame is whole.
+ */
+static bool bps_supports(int depth) { return depth == 8 || depth == 24 || depth == 32 || depth == 40; }
+
+static bool bps_decode(void *s, const qt_video_format *f, const uint32_t *pal, const uint8_t *data, size_t len,
+                       uint8_t *frame)
+{
+    (void)s;
+    int bits = bits_of(f->depth), w = f->width, h = f->height;
+    int planes = bits == 8 ? 1 : bits == 24 ? 3 : 4;
+    if (planes == 4) {
+        /* Room for the alpha plane's lengths and rows, or only three. */
+        size_t need = (size_t)h * 8;
+        for (size_t i = 0; i < (size_t)h * 4 && i * 2 + 1 < len; i++)
+            need += (size_t)data[i * 2] << 8 | data[i * 2 + 1];
+        if (need > len)
+            planes = 3;
+    }
+    size_t lens = (size_t)planes * (size_t)h * 2;
+    if (len < lens)
+        return false;
+    reader lr = { data, data + lens, false };
+    reader r = { data + lens, data + len, false };
+    uint8_t *line = bb_malloc((size_t)w, BB_BYTES);
+    if (!line)
+        return false;
+    bool ok = true;
+    for (int p = 0; p < planes && ok; p++) {
+        for (int y = 0; y < h; y++) {
+            size_t n = get16(&lr);
+            reader row = { r.p, r.p + n, false };
+            if (!skip(&r, n)) {
+                ok = false;
+                break;
+            }
+            int x = 0;
+            while (x < w && row.p < row.end) {
+                unsigned c = get8(&row);
+                if (c < 128)
+                    for (unsigned k = 0; k <= c && x < w; k++)
+                        line[x++] = (uint8_t)get8(&row);
+                else {
+                    uint8_t v = (uint8_t)get8(&row);
+                    for (unsigned k = 0; k < 257 - c && x < w; k++)
+                        line[x++] = v;
+                }
+            }
+            memset(line + x, 0, (size_t)(w - x));
+            if (p == 3) /* alpha: not shown */
+                continue;
+            uint8_t *dst = frame + (size_t)y * (size_t)w * 4;
+            for (x = 0; x < w; x++, dst += 4) {
+                if (planes == 1)
+                    put(dst, pal[line[x]]);
+                else
+                    dst[p] = line[x], dst[3] = 255;
+            }
+        }
+    }
+    bb_free(line);
+    return ok;
+}
+
 const qt_video_codec qt_codec_rle = { 0x726C6520, rle_supports, open_plain, rle_decode, close_ };
 const qt_video_codec qt_codec_smc = { 0x736D6320, smc_supports, smc_open, smc_decode, close_ };
 const qt_video_codec qt_codec_rpza = { 0x72707A61, rpza_supports, rpza_open, rpza_decode, close_ };
 const qt_video_codec qt_codec_raw = { 0x72617720, raw_supports, open_plain, raw_decode, close_ };
+const qt_video_codec qt_codec_8bps = { 0x38425053, bps_supports, open_plain, bps_decode, close_ };

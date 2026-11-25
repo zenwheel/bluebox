@@ -33,7 +33,9 @@ static gaddr mlist(void) { return rd32(LM_MenuList); }
 gaddr hm_help_menu(void); /* help.c */
 static int mbar_height(void) { return (int16_t)rd16(LM_MBarHeight); }
 
-#define MAX_HIER 64
+/* Photoshop 6 has some 70 submenus and pop-ups (its Filter menu's among
+ * the last); the ones past 64 were dropped. */
+#define MAX_HIER 256
 static gaddr hier[MAX_HIER]; /* InsertMenu(menu, -1)'s */
 static int nhier;
 
@@ -1362,6 +1364,16 @@ void tb_SetMenuFlash(int16_t i) { wr16(LM_MenuFlash, (uint16_t)i); }
 /* ---------------------------------------------------------------------- */
 /* The standard MDEF */
 
+/* The classic MDEF's submenu arrow: a black triangle pointing right, 5
+ * wide and 9 high, centred on y, in the pen's colour. */
+static void submenu_arrow(int x, int y)
+{
+    for (int i = 0; i < 5; i++) {
+        tb_MoveTo((int16_t)(x + i), (int16_t)(y - 4 + i));
+        tb_LineTo((int16_t)(x + i), (int16_t)(y + 4 - i));
+    }
+}
+
 static void mdef_draw(gaddr mh, qrect r, int hilite_item)
 {
     gaddr port = qd_port();
@@ -1401,7 +1413,7 @@ static void mdef_draw(gaddr mh, qrect r, int hilite_item)
             uint16_t c[3] = { 0, 0, 0 };
             ap_text_rgb(color, c);
             qd_set_fg_override(c);
-            if (mark) {
+            if (mark && key != 0x1B) {
                 tb_MoveTo((int16_t)(r.left + L.text_x - 8 - qd_text_width(port, &mark, 1)), (int16_t)(top + L.base));
                 tb_DrawChar(mark);
             }
@@ -1434,11 +1446,15 @@ static void mdef_draw(gaddr mh, qrect r, int hilite_item)
         GrafPort_set_txFace(port, style);
         draw_text_at(r.left + 15, top + 12, it);
         GrafPort_set_txFace(port, 0);
-        if (mark) {
+        /* A submenu's item has the key $1B and the submenu's ID for a
+         * mark, and the arrow at its right. */
+        if (mark && key != 0x1B) {
             tb_MoveTo((int16_t)(r.left + 2), (int16_t)(top + 12));
             tb_DrawChar(mark);
         }
-        if (key) {
+        if (key == 0x1B)
+            submenu_arrow(r.right - 14, top + 8);
+        else if (key) {
             tb_MoveTo((int16_t)(r.right - 24), (int16_t)(top + 12));
             tb_DrawChar(0x11); /* command symbol */
             tb_DrawChar(key);
@@ -1741,6 +1757,138 @@ static int32_t host_choice(void)
 
 bool display_menu_tracking_wait(void);
 
+/* The menus open while MenuSelect or PopUpMenuSelect tracks the mouse:
+ * the one pulled down or popped up, then the submenus opened from its
+ * items, each beside its item. */
+enum { MAX_LEVELS = 6 };
+typedef struct {
+    gaddr mh, which;
+    qrect box, area;
+    uint32_t *under;
+} menu_level;
+
+/* An item's submenu ID: the mark, or the whole ID SetMenuItemHierarchicalID
+ * kept when it wouldn't fit (and the mark still holds its low byte). */
+static int16_t hier_id_of(gaddr mh, int item)
+{
+    gaddr it = item_addr(mh, item);
+    int nl = rd8(it);
+    if (rd8(it + 1 + nl + 1) != 0x1B)
+        return 0;
+    uint8_t mark = rd8(it + 1 + nl + 2);
+    item_extra *e = item_extras(mh, item, false);
+    return e && e->hier_id && (uint8_t)e->hier_id == mark ? e->hier_id : mark;
+}
+
+/* The submenu an item opens: its key equivalent $1B, its mark the
+ * submenu's ID, the submenu in the menu list (InsertMenu(menu, -1)). */
+static gaddr item_submenu(gaddr mh, int item)
+{
+    if (!mh || !rd32(mh) || item < 1 || item > tb_CountMItems(mh))
+        return 0;
+    int16_t id = hier_id_of(mh, item);
+    if (!id || !item_enabled(mh, item))
+        return 0;
+    gaddr sub = tb_GetMenuHandle(id);
+    return sub && sub != mh && rd32(sub) ? sub : 0;
+}
+
+static bool in_box(qrect b, uint32_t m)
+{
+    int16_t h = pt_h(m), v = pt_v(m);
+    return h >= b.left && h < b.right && v >= b.top && v < b.bottom;
+}
+
+/* A level's menu drawn in its box, the screen under it kept. */
+static void level_show(menu_level *L, int kind)
+{
+    menu_kind = kind;
+    L->area = menu_area(L->box, kind);
+    L->under = save_bits(L->area);
+    menu_frame(L->box, kind != 1);
+    L->which = tb_NewPtr(2, false, true);
+    call_mdef(L->mh, mDrawMsg, L->box, 0, L->which);
+    menu_kind = 0;
+}
+
+static void level_close(menu_level *L)
+{
+    if (L->under)
+        restore_bits(L->area, L->under);
+    L->under = NULL;
+    if (L->which)
+        tb_DisposePtr(L->which);
+    L->which = 0;
+}
+
+/* Submenu sub of level p's item: beside the item at the menu's right,
+ * its top with the item's, kept on the screen (to the menu's left when
+ * there is no room at its right, as the Menu Manager did). */
+static void open_submenu(menu_level *lv, int p, int item, gaddr sub)
+{
+    size_for_showing(sub);
+    gaddr sp = menu_ptr(sub);
+    int w = MenuInfo_menuWidth(sp), h = MenuInfo_menuHeight(sp);
+    item_layout L = layout_of(lv[p].mh);
+    int top = lv[p].box.top + item_top(lv[p].mh, item, &L), left = lv[p].box.right + 1;
+    if (left + w + 2 > g_screen_width)
+        left = lv[p].box.left - w - 2;
+    if (left < 1)
+        left = 1;
+    if (top + h + 2 > g_screen_height)
+        top = g_screen_height - h - 2;
+    if (top < mbar_height() + 1)
+        top = mbar_height() + 1;
+    menu_level *L1 = &lv[p + 1];
+    *L1 = (menu_level){ .mh = sub, .box = { (int16_t)top, (int16_t)left, (int16_t)(top + h), (int16_t)(left + w) } };
+    level_show(L1, 2);
+}
+
+/* One look at the mouse while levels 0..*depth-1 are open: the innermost
+ * menu under it chooses, the submenu of the item it hilites opens and the
+ * ones it no longer leads to close; outside all of them the innermost
+ * menu's item is unhilited and the rest stay as they were. */
+static void levels_track(menu_level *lv, int *depth, uint32_t m)
+{
+    int in = *depth - 1;
+    while (in >= 0 && !in_box(lv[in].box, m))
+        in--;
+    bool outside = in < 0;
+    if (outside)
+        in = *depth - 1;
+    call_mdef(lv[in].mh, mChooseMsg, lv[in].box, m, lv[in].which);
+    if (outside)
+        return;
+    int item = (int16_t)rd16(lv[in].which);
+    gaddr sub = item_submenu(lv[in].mh, item);
+    bool keep = sub && *depth > in + 1 && lv[in + 1].mh == sub;
+    while (*depth > in + (keep ? 2 : 1))
+        level_close(&lv[--*depth]);
+    if (sub && !keep && *depth < MAX_LEVELS) {
+        open_submenu(lv, in, item, sub);
+        ++*depth;
+    }
+}
+
+/* What was chosen when the button came up: the innermost open menu's
+ * hilited item, unless it only opens a submenu. */
+static int32_t levels_choice(menu_level *lv, int depth)
+{
+    if (!depth)
+        return 0;
+    menu_level *L = &lv[depth - 1];
+    int item = (int16_t)rd16(L->which);
+    if (!item || item_submenu(L->mh, item))
+        return 0;
+    return ((int32_t)MenuInfo_menuID(menu_ptr(L->mh)) << 16) | item;
+}
+
+static void levels_close(menu_level *lv, int *depth, int from)
+{
+    while (*depth > from)
+        level_close(&lv[--*depth]);
+}
+
 int32_t tb_MenuSelect(uint32_t p)
 {
     bool hosted = display_menu_tracking_wait(); /* a host menu is open: wait for it */
@@ -1756,9 +1904,8 @@ int32_t tb_MenuSelect(uint32_t p)
     layout_titles();
     int n = nmenus();
     int open = -1;
-    qrect box = { 0, 0, 0, 0 }, saved_area = { 0, 0, 0, 0 };
-    uint32_t *under = NULL;
-    gaddr which = mm_scratch_ptr(2, true);
+    menu_level lv[MAX_LEVELS];
+    int depth = 0;
     int32_t result = 0;
     do {
         uint32_t m = ev_mouse_global();
@@ -1772,9 +1919,7 @@ int32_t tb_MenuSelect(uint32_t p)
             }
         if (title >= 0 && title != open) {
             if (open >= 0) {
-                if (under) /* nothing was saved under a disabled menu's title */
-                    restore_bits(saved_area, under);
-                under = NULL;
+                levels_close(lv, &depth, 0); /* nothing was saved under a disabled menu's title */
                 tb_HiliteMenu(0);
             }
             open = title;
@@ -1784,8 +1929,8 @@ int32_t tb_MenuSelect(uint32_t p)
             if (MenuInfo_enableFlags(menu_ptr(mh)) & 1) {
                 gaddr mp = menu_ptr(mh);
                 qrect t = title_rect(open);
-                box = (qrect){ (int16_t)mbar_height(), t.left, (int16_t)(mbar_height() + MenuInfo_menuHeight(mp)),
-                               (int16_t)(t.left + MenuInfo_menuWidth(mp)) };
+                qrect box = { (int16_t)mbar_height(), t.left, (int16_t)(mbar_height() + MenuInfo_menuHeight(mp)),
+                              (int16_t)(t.left + MenuInfo_menuWidth(mp)) };
                 /* A theme's frame wider than the classic pixel starts under
                  * the title's left edge, as the classic one does, the menu
                  * inside it (Hi-Tech's and Gizmo's, four pixels in). */
@@ -1811,19 +1956,14 @@ int32_t tb_MenuSelect(uint32_t p)
                         break;
                     }
                 }
-                menu_kind = 0;
-                saved_area = menu_area(box, 0);
-                under = save_bits(saved_area);
-                menu_frame(box, true);
-                wr16(which, 0);
-                call_mdef(mh, mDrawMsg, box, 0, which);
+                lv[0] = (menu_level){ .mh = mh, .box = box };
+                level_show(&lv[0], 0);
+                depth = 1;
                 appearance_sound(fourcc("mnuo"));
-            } else {
-                box = (qrect){ 0, 0, 0, 0 };
             }
         }
-        if (open >= 0 && !qrect_empty(box))
-            call_mdef(menu_at(open), mChooseMsg, box, m, which);
+        if (depth)
+            levels_track(lv, &depth, m);
         if (rd32(LM_MenuHook)) /* called on every pass while the menu is tracked */
             hook_call(rd32(LM_MenuHook), 0, 0, g_cpu->a[7]);
         if (!ev_still_down())
@@ -1831,22 +1971,78 @@ int32_t tb_MenuSelect(uint32_t p)
         ev_wait_tick();
     } while (1);
     if (open >= 0) {
-        int item = (int16_t)rd16(which);
-        gaddr mh = menu_at(open);
-        if (under)
-            restore_bits(saved_area, under);
-        if (item) {
-            result = ((int32_t)MenuInfo_menuID(menu_ptr(mh)) << 16) | item;
+        result = levels_choice(lv, depth);
+        levels_close(lv, &depth, 0);
+        if (result) {
             appearance_sound(fourcc("mnus"));
         } else {
             tb_HiliteMenu(0);
             appearance_sound(fourcc("mnuc"));
         }
     }
-    tb_DisposePtr(which);
     tb_SetPort(saved);
     last_choice = result;
     return result;
+}
+
+/* The menu bar's menu a menu is in, or opens from through submenus: its
+ * title is what a key equivalent hilites. */
+static int16_t menu_bar_parent(gaddr mh)
+{
+    for (int depth = 0; depth < MAX_LEVELS; depth++) {
+        for (int i = 0; i < nmenus(); i++)
+            if (menu_at(i) == mh)
+                return MenuInfo_menuID(menu_ptr(mh));
+        gaddr parent = 0;
+        int16_t id = MenuInfo_menuID(menu_ptr(mh));
+        gaddr cand[MAX_HIER + 64];
+        int n = 0;
+        int cap = (int)(sizeof cand / sizeof cand[0]);
+        for (int i = 0; i < nmenus() && n < cap; i++)
+            cand[n++] = menu_at(i);
+        for (int i = 0; i < nhier && n < cap; i++)
+            cand[n++] = hier[i];
+        for (int i = 0; i < n && !parent; i++) {
+            if (!rd32(cand[i]) || cand[i] == mh)
+                continue;
+            int items = tb_CountMItems(cand[i]);
+            for (int it = 1; it <= items && !parent; it++) {
+                gaddr p = item_addr(cand[i], it);
+                int nl = rd8(p);
+                if (rd8(p + 1 + nl + 1) == 0x1B && rd8(p + 1 + nl + 2) == (uint8_t)id)
+                    parent = cand[i];
+            }
+        }
+        if (!parent)
+            return id;
+        mh = parent;
+    }
+    return MenuInfo_menuID(menu_ptr(mh));
+}
+
+/* The menus a key equivalent is looked for in: the menu bar's, from the
+ * right, then the submenus their items open (and theirs), as the Menu
+ * Manager searched the hierarchical part of the menu list too (Photoshop's
+ * Filter > Blur, Image > Adjust > Levels with Command-L). */
+static int key_menus(gaddr *out, int max)
+{
+    int n = 0;
+    for (int i = nmenus() - 1; i >= 0 && n < max; i--)
+        out[n++] = menu_at(i);
+    for (int k = 0; k < n && n < max; k++) {
+        if (!rd32(out[k]))
+            continue;
+        int items = tb_CountMItems(out[k]);
+        for (int it = 1; it <= items && n < max; it++) {
+            gaddr sub = item_submenu(out[k], it);
+            bool seen = !sub;
+            for (int j = 0; j < n && !seen; j++)
+                seen = out[j] == sub;
+            if (!seen)
+                out[n++] = sub;
+        }
+    }
+    return n;
 }
 
 int32_t tb_MenuKey(int16_t thec)
@@ -1854,9 +2050,10 @@ int32_t tb_MenuKey(int16_t thec)
     uint8_t ch = (uint8_t)thec;
     if (ch >= 'a' && ch <= 'z')
         ch = (uint8_t)(ch - 32);
-    int n = nmenus();
-    for (int i = n - 1; i >= 0; i--) {
-        gaddr mh = menu_at(i);
+    gaddr menus[MAX_HIER + 64];
+    int n = key_menus(menus, (int)(sizeof menus / sizeof menus[0]));
+    for (int i = 0; i < n; i++) {
+        gaddr mh = menus[i];
         if (!(MenuInfo_enableFlags(menu_ptr(mh)) & 1))
             continue;
         int items = tb_CountMItems(mh);
@@ -1865,9 +2062,9 @@ int32_t tb_MenuKey(int16_t thec)
             uint8_t key = rd8(it + 1 + rd8(it) + 1);
             if (key >= 'a' && key <= 'z')
                 key = (uint8_t)(key - 32);
-            if (key && key == ch && item_enabled(mh, k)) {
+            if (key && key == ch && key != 0x1B && item_enabled(mh, k)) {
                 int16_t id = MenuInfo_menuID(menu_ptr(mh));
-                tb_HiliteMenu(id);
+                tb_HiliteMenu(menu_bar_parent(mh));
                 last_choice = ((int32_t)id << 16) | k;
                 return last_choice;
             }
@@ -1881,6 +2078,25 @@ int32_t tb_MenuChoice(void) { return last_choice; }
 uint32_t ev_press_count(void);
 uint32_t ev_key_count(void);
 
+/* The host shows what a pop-up menu draws over the windows (rootless,
+ * display_set_transient): the area round all of its open levels. */
+static void levels_transient(menu_level *lv, int depth)
+{
+    qrect u = lv[0].area;
+    for (int i = 1; i < depth; i++) {
+        qrect a = lv[i].area;
+        u = (qrect){ a.top < u.top ? a.top : u.top, a.left < u.left ? a.left : u.left,
+                     a.bottom > u.bottom ? a.bottom : u.bottom, a.right > u.right ? a.right : u.right };
+    }
+    display_set_transient(true, u.top, u.left, u.bottom, u.right);
+}
+
+static void popup_track(menu_level *lv, int *depth)
+{
+    levels_track(lv, depth, ev_mouse_global());
+    levels_transient(lv, *depth);
+}
+
 int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
 {
     size_for_showing(mh);
@@ -1889,18 +2105,16 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     gaddr mp = menu_ptr(mh);
     item_layout L = layout_of(mh);
     int16_t t = (int16_t)(top - (item > 0 ? item_top(mh, item, &L) : 0));
-    qrect box = { t, left, (int16_t)(t + MenuInfo_menuHeight(mp)), (int16_t)(left + MenuInfo_menuWidth(mp)) };
-    menu_kind = 1;
-    qrect area = menu_area(box, 1);
-    uint32_t *under = save_bits(area);
-    display_set_transient(true, area.top, area.left, area.bottom, area.right);
-    menu_frame(box, false);
-    gaddr which = tb_NewPtr(2, false, true);
-    call_mdef(mh, mDrawMsg, box, 0, which);
+    menu_level lv[MAX_LEVELS];
+    lv[0] = (menu_level){ .mh = mh,
+                          .box = { t, left, (int16_t)(t + MenuInfo_menuHeight(mp)), (int16_t)(left + MenuInfo_menuWidth(mp)) } };
+    int depth = 1;
+    level_show(&lv[0], 1);
+    levels_transient(lv, depth);
     /* At least once: a quick click chooses the item under the mouse. */
     uint32_t start = rd32(LM_Ticks);
     do {
-        call_mdef(mh, mChooseMsg, box, ev_mouse_global(), which);
+        popup_track(lv, &depth);
         if (!ev_still_down())
             break;
         ev_wait_tick();
@@ -1908,35 +2122,31 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     /* With a person at the mouse, a click that let go at once leaves the
      * menu open, as Mac OS 8's did: the next click chooses (or, outside the
      * menu, cancels). */
+    bool cancelled = false;
     if (events_host_attached() && rd32(LM_Ticks) - start < 30) {
         /* Presses are counted, as a quick click can fall between two looks
          * at the button; a key cancels. */
         uint32_t p0 = ev_press_count(), k0 = ev_key_count();
-        bool cancelled = false;
         while (ev_press_count() == p0) {
             if (ev_key_count() != k0) {
                 cancelled = true;
                 break;
             }
-            call_mdef(mh, mChooseMsg, box, ev_mouse_global(), which);
+            popup_track(lv, &depth);
             ev_wait_tick();
         }
         while (!cancelled && ev_still_down()) {
-            call_mdef(mh, mChooseMsg, box, ev_mouse_global(), which);
+            popup_track(lv, &depth);
             ev_wait_tick();
         }
-        if (cancelled)
-            wr16(which, 0);
-        else
-            call_mdef(mh, mChooseMsg, box, ev_mouse_global(), which);
+        if (!cancelled)
+            popup_track(lv, &depth);
     }
-    int chosen = (int16_t)rd16(which);
-    menu_kind = 0;
-    restore_bits(area, under);
+    int32_t chosen = cancelled ? 0 : levels_choice(lv, depth);
+    levels_close(lv, &depth, 0);
     display_set_transient(false, 0, 0, 0, 0);
-    tb_DisposePtr(which);
     tb_SetPort(saved);
-    return chosen ? ((int32_t)MenuInfo_menuID(mp) << 16) | chosen : 0;
+    return chosen;
 }
 
 void tb_InitProcMenu(int16_t mbid) { tb_InitMenus(); }
@@ -2308,6 +2518,10 @@ int16_t tb_SetMenuItemHierarchicalID(gaddr mh, int16_t item, int16_t id)
         return menuItemNotFoundErr;
     tb_SetItemCmd(mh, item, id ? 0x1B : 0);
     tb_SetItemMark(mh, item, id);
+    /* Mac OS 8.5's IDs go past the mark's byte: the whole one kept beside. */
+    item_extra *e = item_extras(mh, item, id > 255 || id < 0);
+    if (e)
+        e->hier_id = id;
     return noErr;
 }
 
@@ -2315,10 +2529,7 @@ int16_t tb_GetMenuItemHierarchicalID(gaddr mh, int16_t item, gaddr out)
 {
     if (!item_ok(mh, item))
         return menuItemNotFoundErr;
-    gaddr it = item_addr(mh, item);
-    int nl = rd8(it);
-    bool sub = rd8(it + 1 + nl + 1) == 0x1B;
-    wr16(out, sub ? rd8(it + 1 + nl + 2) : 0);
+    wr16(out, (uint16_t)hier_id_of(mh, item));
     return noErr;
 }
 
@@ -2444,10 +2655,11 @@ uint32_t tb_MenuEvent(gaddr evt)
     bool cmd = mods & 0x0100;
     uint8_t have = (uint8_t)((mods & 0x0200 ? kMenuShiftModifier : 0) | (mods & 0x0800 ? kMenuOptionModifier : 0) |
                              (mods & 0x1000 ? kMenuControlModifier : 0) | (cmd ? 0 : kMenuNoCommandModifier));
-    int n = nmenus();
+    gaddr menus[MAX_HIER + 64];
+    int n = key_menus(menus, (int)(sizeof menus / sizeof menus[0]));
     for (int pass = 0; pass < 2; pass++)
-        for (int i = n - 1; i >= 0; i--) {
-            gaddr mh = menu_at(i);
+        for (int i = 0; i < n; i++) {
+            gaddr mh = menus[i];
             if (!(MenuInfo_enableFlags(menu_ptr(mh)) & 1))
                 continue;
             int items = tb_CountMItems(mh);
@@ -2462,7 +2674,7 @@ uint32_t tb_MenuEvent(gaddr evt)
                 if (!match || !item_enabled(mh, k))
                     continue;
                 int16_t id = MenuInfo_menuID(menu_ptr(mh));
-                tb_HiliteMenu(id);
+                tb_HiliteMenu(menu_bar_parent(mh));
                 last_choice = ((int32_t)id << 16) | k;
                 return (uint32_t)last_choice;
             }

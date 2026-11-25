@@ -310,6 +310,12 @@ void gestalt_powerpc(void)
      * Mac OS X's own and the obsolete QuickTime music ones. */
     gestalt_set(fourcc("cbon"), 0x0160);
     gestalt_set(fourcc("fpu "), 0);
+    /* 256 MB of RAM, as a G4 of 1999 had (the Memory Manager still
+     * reports at most 128 MB free).  Photoshop 6 compares its 128 MB
+     * partition with the RAM less the system's and warned it was larger
+     * than the memory there was. */
+    gestalt_set(fourcc("ram "), 1u << 28);
+    gestalt_set(fourcc("lram"), 1u << 28);
     /* QuickDraw 3D 1.6 and its Viewer, where the host can render them
      * (q3_*.c, r3d.h). */
     if (r3d_available()) {

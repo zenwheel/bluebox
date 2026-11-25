@@ -1312,6 +1312,38 @@ static bool wne_event(int16_t mask, gaddr evp, bool *idled)
     return got;
 }
 
+/* WaitNextEvent's mouse-moved event: with no other event to give, an
+ * osEvt whose message has mouseMovedMessage ($FA) in its high byte, while
+ * the mouse is outside the mouseRgn the program passed (global; none, or
+ * an empty one, asks for none).  Photoshop 6 passes a region of the one
+ * pixel under the mouse and sets its cursor when it gets one. */
+static bool mouse_outside(int16_t mask, gaddr rgn)
+{
+    if (!(mask & 0x8000) || !rgn || !rd32(rgn))
+        return false;
+    hrgn r;
+    hrgn_init(&r);
+    rgn_read(rgn, &r);
+    uint32_t m = ev_mouse_global();
+    bool out = !hrgn_empty(&r) && !hrgn_contains(&r, pt_h(m), pt_v(m));
+    hrgn_free(&r);
+    return out;
+}
+
+static int8_t mouse_moved_event(gaddr evp)
+{
+    wr16(evp, osEvt);
+    wr32(evp + 2, 0xFA000000u);
+    wr32(evp + 6, rd32(LM_Ticks));
+    wr32(evp + 10, ev_mouse_global());
+    wr16(evp + 14, ev_modifiers());
+    LOGF(LOG_TRAPS, "  event 15 mouse moved where %08X\n", rd32(evp + 10));
+    /* No news: a program that leaves its region where it was gets these
+     * as it would null events, and is as idle. */
+    idle_poll();
+    return 1;
+}
+
 int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
 {
     pace_poll(PACE_EVENT);
@@ -1331,6 +1363,8 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
         idle_work();
         return 1;
     }
+    if (mouse_outside(mask, mousergn))
+        return mouse_moved_event(evp);
     /* Long enough without input: the screen saver, until input comes. */
     afterdark_idle();
     if (woken) { /* woken up: no sleep this time */
@@ -1374,7 +1408,7 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
                 waiting = qhead == qtail;
             }
             pthread_mutex_unlock(&lock);
-            if (!waiting || !busy || drain_wanted())
+            if (!waiting || !busy || drain_wanted() || mouse_outside(mask, mousergn))
                 break;
             machine_advance_ticks();
             sound_pump();
@@ -1386,6 +1420,8 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
         bool got = wne_event(mask, evp, &idled);
         if (got)
             idle_work();
+        else if (mouse_outside(mask, mousergn))
+            return mouse_moved_event(evp);
         return got;
     }
     if (!host_attached && !idled)

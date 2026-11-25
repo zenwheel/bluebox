@@ -39,6 +39,8 @@ extension BlueBox {
             #expect(gestalt("tsmv") == 0x0150 && gestalt("tsma") == 0x3)
             #expect(gestalt("tmTE") == 0x1 && gestalt("tmTV") == 0x0152)
             #expect(gestalt("fbcv") == 0x0011)
+            // A G4's 256 MB, more than Photoshop 6's 128 MB partition.
+            #expect(gestalt("ram ") == 0x1000_0000 && gestalt("lram") == 0x1000_0000)
             // An override still wins.
             gestalt_override(fourCC("sysv"), 0x0810)
             gestalt_powerpc()

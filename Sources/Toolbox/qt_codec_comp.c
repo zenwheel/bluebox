@@ -51,6 +51,7 @@ static const struct {
     { 0x726C6520, "Animation" },        /* 'rle ' */
     { 0x736D6320, "Graphics" },         /* 'smc ' */
     { 0x72707A61, "Video" },            /* 'rpza' */
+    { 0x38425053, "Planar RGB" },       /* '8BPS' */
     { 0x63766964, "Cinepak" },          /* 'cvid' */
     { 0x6A706567, "Photo - JPEG" },     /* 'jpeg' */
     { 0x6D6A7061, "Motion JPEG A" },    /* 'mjpa' */
