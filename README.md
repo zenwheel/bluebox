@@ -4,7 +4,8 @@ Blue Box runs classic Macintosh applications (System 7.1 to Mac OS 9.2) on
 modern macOS. It doesn't emulate a whole Mac and needs no Apple ROM or System
 file. Instead it reimplements the Mac Toolbox (QuickDraw, the Window, Menu,
 Dialog, Resource, File and Sound Managers, and the rest) in C, and runs each
-application's code on built-in 68k and PowerPC interpreters. Each classic
+application's code on built-in 68k and PowerPC interpreters (PowerPC programs
+see Mac OS 8.6, 68k programs System 7.1). Each classic
 application runs as its own macOS application, with its windows on the macOS
 desktop and its files kept as ordinary files with AppleDouble sidecars
 (`._name`).
@@ -142,16 +143,9 @@ bluebox install SimpleText
 
 A desk accessory file (a Font/DA Mover suitcase) runs too, in a small host
 of Blue Box's own with the file's desk accessories in its Apple menu. One
-that lives in the background, like the Talking Moose (1988), can become a
-menu bar application: no Dock icon, its menu in a status item (Tell a
-Joke, Be Quiet, Moose Settings, Open at Login, Quit), and the Moose popping
-up over your desktop when you leave the Mac alone. `--background` makes a
-bundle with its own copy of Blue Box and of the program's folder, which you
-can move to `/Applications`:
-
-```sh
-bluebox install "Moose Folder/Moose1.21" --background --name "Talking Moose"
-```
+that lives in the background can become a menu bar application with
+`install --background`; [The Talking Moose](#the-talking-moose) below
+shows how.
 
 `export` goes further: a Mac application that runs the program on a Mac
 without Blue Box, to copy anywhere or give away (when its licence lets
@@ -193,6 +187,12 @@ Some useful options for `run`:
 
 `bluebox set <app> depth 8` (or `cpu`, `fpu`, `addressing`, `timing`, `scale`)
 remembers a setting for one application. `bluebox --help` lists everything.
+
+Some 3D games (Bugdom, Nanosaur) look for ATI's 3D engine and, without
+one, use a smaller view and no fog. `bluebox set Bugdom rave-engine ati`
+gives such a game Blue Box's engine answering as ATI's (`--rave-engine
+ati` for one run). It is off by default, since a game that finds it may
+take a path that draws wrongly (Tomb Raider II does).
 
 Rootless, the Mac screen is the size of the display. A game that redraws the
 whole screen on a large display redraws millions of pixels a frame; `bluebox
@@ -270,11 +270,63 @@ shell's settings window or with `bluebox set` (`appletalk`, `modem-port`,
 | `--appletalk local` | AppleTalk between copies of Blue Box on this Mac (the default). |
 | `--appletalk lan` or `lan:en0` | AppleTalk on the local network as LocalTalk over UDP, the way other emulators and LToUDP routers speak it. Works over Wi-Fi. |
 | `--appletalk bridge:en5` | EtherTalk on a wired interface, with real Macs, netatalk servers and AppleTalk routers. It asks for an administrator password when AppleTalk opens. Wi-Fi isn't offered: AppleTalk doesn't get through it. A VM's network (UTM's `bridge100`) works. |
+| `--appletalk router:HOST[:PORT]` | LocalTalk over UDP sent straight to an AppleTalk router's hub (TashRouter and the like), for reaching a network that isn't on this LAN. The router's zones appear in the Chooser. |
 | `--appletalk off` | No AppleTalk. |
 | `--appleshare tcp:host/Volume` | Mount a file server's volume as a disk while the program runs (AFP over TCP, e.g. netatalk or Mac OS 9 file sharing). |
 | `--appleshare atalk:Server:AFPServer@*/Volume` | The same over AppleTalk (with `--appletalk` on). Put `user:password@` before the server to log in; without it you are a guest. Repeatable. |
-| `--modem-port S`, `--printer-port S` | What a serial port connects to: `modem` (the modem port's default: a Hayes modem whose `ATDT host:port` dials over TCP), `modem:PORT` (one that also answers calls to PORT), `tcp:HOST:PORT`, `listen:PORT`, `pty`, a device such as `/dev/cu.usbserial`, or `none` (the printer port's default). |
+| `--modem-port S`, `--printer-port S` | What a serial port connects to: `modem` (the modem port's default: a Hayes modem whose `ATDT host:port` dials over TCP), `modem:PORT` (one that also answers calls to PORT), `tcp:HOST:PORT`, `listen:PORT`, `pty`, a device such as `/dev/cu.usbserial`, `file:PATH` (what is sent is added to the file, such as an ImageWriter's output), or `none` (the printer port's default). |
 | `--realtime` | Headless runs follow real time, so networked copies agree on it. |
+
+### AppleTalk
+
+Blue Box is a full AppleTalk node, so classic network games (Bolo,
+Spectre, NetSprocket games), AppleShare file servers, LaserWriters and the
+Chooser work as they did. It speaks AppleTalk in one of two ways:
+
+- **LocalTalk over UDP (LToUDP):** LocalTalk's frames in UDP packets,
+  multicast to 239.192.76.84 port 1954, the convention other emulators
+  and AppleTalk routers use. `local` (the default) keeps them on this Mac,
+  so copies of Blue Box find each other; `lan` (or `lan:en0` for one
+  interface) puts them on the local network, Wi-Fi included, to meet other
+  copies, emulators and routers that speak LToUDP there. `--ltoudp
+  GROUP:PORT` picks another group and port, for a second LocalTalk network.
+- **EtherTalk** (`bridge:en5`): real AppleTalk on a wired Ethernet, with
+  real Macs, netatalk servers and AppleTalk routers. It needs an
+  administrator password when AppleTalk opens, to send and receive raw
+  frames. Wi-Fi doesn't carry EtherTalk, so only wired interfaces (and a
+  VM's network, such as UTM's `bridge100`) are offered.
+
+**Routers and zones.** With an AppleTalk router on the network
+([TashRouter](https://github.com/lampmerchant/tashrouter), jrouter, a
+real one), Blue Box learns the router and its network from RTMP and
+reaches the networks beyond it: the Chooser lists the router's zones, NBP
+lookups search other zones, and every protocol (ATP, ADSP, ASP, PAP, Open
+Transport) talks across. On EtherTalk, `--appletalk-zone Z` chooses the
+zone to be in when the router has several, as the AppleTalk control panel
+did.
+
+**Across the internet or a tailnet.** Multicast doesn't cross the internet
+or most VPNs, so `router:HOST[:PORT]` sends LToUDP straight to a router's
+hub instead, by unicast (port 1955 unless given), with keepalives every 20
+seconds. Run TashRouter with a unicast LToUDP port on a machine everyone
+can reach (a Tailscale tailnet works well) and point each copy of Blue Box
+at it; they then meet as if on one LocalTalk network, and the router joins
+them to its other networks:
+
+```sh
+bluebox run Bolo --appletalk router:atalk.example.ts.net
+bluebox set --default appletalk router:atalk.example.ts.net   # for every program
+```
+
+**Checking a network.** `bluebox appletalk` joins AppleTalk with no
+program running and shows this node, the router and the zones; `lookup
+NAME:TYPE@ZONE` shows who answers a lookup (`=` for any), and `register`
+puts up a name for another machine to find:
+
+```sh
+bluebox appletalk --appletalk lan info zones
+bluebox appletalk --appletalk router:atalk.example.ts.net lookup =:LaserWriter@*
+```
 
 ### Internet Config: name, servers and proxies
 
@@ -303,6 +355,41 @@ network with no setup, over Wi-Fi and VPNs too. MIDI Manager programs play
 through the Mac's General MIDI synthesizer, or to and from CoreMIDI devices
 when there are any.
 
+### Printing
+
+A program prints through the Chooser's choice, as on a Mac: to the macOS
+print panel (the default), straight to a Mac printer, to a PDF file in the
+print folder, to a LaserWriter on AppleTalk, or to an ImageWriter on a
+serial port.
+
+- **LaserWriters** are set up as LaserWriter 8 did it: Create (or Setup…)
+  in the Chooser asks the printer what it is and picks its PostScript
+  Printer Description (PPD) from the Printer Descriptions folder, or you
+  choose one, or the generic one. Page Setup and Print then offer that
+  printer's paper sizes, trays and options. `bluebox ppd FILE` shows what
+  a PPD holds.
+- **Background Printing** (on or off in the Chooser) spools each job to
+  PrintMonitor Documents and prints it while the program goes on, with
+  PrintMonitor's notification when it's done.
+- **ImageWriters** print on the modem or printer port; give the port
+  `file:PATH` to keep what is sent.
+
+### ColorSync
+
+Programs have ColorSync 2.6 (2.5 for 68k programs): ICC profiles,
+colour worlds that really convert colours, and QuickDraw's drawing matched
+when a program asks for it, pictures with embedded profiles included. The ColorSync Profiles
+folder holds an sRGB system profile and a generic gray one, made by Blue
+Box, and any `.icc` or `.icm` files you add.
+
+### AppleScript applets
+
+AppleScript applets run on Blue Box's own AppleScript, and keep their
+properties as AppleScript did: when an applet quits, the changed values
+are written back into the applet, so a game's scores are there next time.
+(Run a copy if you want the original left as it was; a locked applet isn't
+written.) Quit runs the applet's quit handler; Shift-Quit quits at once.
+
 ### Looking inside a program
 
 `bluebox inspect` lists a file's resources with what they hold: strings,
@@ -322,35 +409,130 @@ saved as they are (`.bin`).
 
 ## After Dark
 
-After Dark's graphics modules (files of type `ADgm`: Flying Toasters, Fish!,
-the third-party ones, and After Dark 4's `A4gm` modules with the After Dark
-4.0 Shared library beside them or in the Extensions folder) run as the
-screen saver they were written for:
+After Dark's graphics modules (Flying Toasters, Fish!, the third-party ones
+and After Dark 4's) run as the screen saver they were written for: in a
+window, over the whole display, over a running program when you leave it
+alone, or as a macOS screen saver. You don't need the After Dark control
+panel itself, only its modules.
+
+**1. Import the modules.** After Dark came on floppies or CDs, usually
+archived. Import the archive or disk image, as with any program:
 
 ```sh
-bluebox screensaver "Flying Toasters"                  # in a window; any key, click or mouse move ends it
-bluebox screensaver "Flying Toasters" --fullscreen
-bluebox screensaver Fish! --seconds 10 --png-every 2 frames   # headless, a PNG every 2 seconds
-bluebox screensaver "After Dark Files" --every 120 --random  # the modules of a folder, two minutes each
-bluebox screensaver Clock --monitor 640x480+0+0 --monitor 512x384+640+0  # two displays
-bluebox run SimpleText --screensaver "Flying Toasters" --idle 5  # blank after 5 idle minutes
+bluebox import "After Dark 2.0x.sit"
 ```
 
-`--control I=V` sets one of the module's four controls, `--button` presses a
-setup button first (PICS Player's Choose File, with `--file-answer`), and
-`--backdrop IMAGE` gives modules that work on the screen (Puzzle, Spotlight)
-a picture to start from. As After Dark kept them in the module, the settings
-(the controls given, what the module's setup chose) are kept from one run
-to the next, in "After Dark Settings" beside the library; the module file
-isn't changed. A module that asks for another depth ("requires Millions of
-colours") runs again at that depth. `bluebox help` has the rest.
+The modules are the files of type `ADgm` (After Dark 1 to 3 and most
+third-party ones) or `A4gm` (After Dark 4). Keep each one in its folder as
+it was installed: some read files beside them. After Dark 4's modules also
+need the "After Dark 4.0 Shared" library, beside the module or in the
+Extensions folder, as the installer put it. An archive holding a module
+works too, without importing it.
 
-`scripts/build-saver.sh` builds `Blue Box After Dark.saver`, a macOS screen
-saver (for Apple silicon and Intel Macs) that runs the modules imported into
-the library. Double-click it to install it, choose it in System Settings >
-Screen Saver, and pick the module and its settings with Options: its
-controls, its own setup buttons (run in a sheet), and modules taking turns.
-One module covers all the displays, each one of its monitors.
+**2. Run one.** Give its name (it is found in the library and on the Mac's
+disk) or a path. Any key, click or mouse move ends it:
+
+```sh
+bluebox screensaver "Flying Toasters"                 # in a window
+bluebox screensaver "Flying Toasters" --fullscreen    # over the whole display
+bluebox screensaver "Flying Toasters" --sound         # sound is off unless asked for
+```
+
+**3. Change its settings.** Each module has up to four controls (sliders,
+pop-ups, check boxes) and sometimes setup buttons. `--control I=V` sets
+control I (0 to 3 from the top) to V, and `--button B` presses a setup
+button first, with `--file-answer PATH` for a file it asks for (PICS
+Player's Choose File, Slide Show's folder). As After Dark kept them in the
+module, the settings stay from one run to the next, in "After Dark
+Settings" beside the library; the module file itself isn't changed.
+`--backdrop IMAGE` gives modules that work on what's on the screen
+(Puzzle, Spotlight) a picture to start from.
+
+```sh
+bluebox screensaver Fish! --control 0=80
+bluebox screensaver "PICS Player" --button 1000 --file-answer "Dancing Bears"   # press its first setup button, answer the file dialog
+```
+
+**4. Take turns.** Several modules, or a folder of them, take turns as
+After Dark's Randomize had them, a minute each by default:
+
+```sh
+bluebox screensaver "After Dark Files" --every 120 --random
+```
+
+**5. Blank a running program.** `--screensaver` on `run` blanks the
+screen after `--idle` minutes without input, as After Dark did; the waking
+key or click isn't passed on, and the program's screen comes back as it was:
+
+```sh
+bluebox run SimpleText --screensaver "Flying Toasters" --idle 5
+```
+
+**6. Use it as your Mac's screen saver.** `scripts/build-saver.sh` builds
+`Blue Box After Dark.saver` (for Apple silicon and Intel Macs), which runs
+the modules imported into the library. Double-click it to install it,
+choose it in System Settings > Screen Saver, and pick the module and its
+settings with Options: its controls, its own setup buttons (run in a
+sheet), and modules taking turns. One module covers all the displays.
+
+Also useful:
+
+- **Depth:** the screen is 8 bits deep unless `--depth` says; a module
+  that stops saying it needs another depth ("requires Millions of
+  colours") runs again at that depth.
+- **Several displays:** `--monitor WxH+X+Y`, given once for each display
+  (the main one first), hands the module each display as one of After
+  Dark's monitors.
+- **68k:** `--68k` runs a module as on a 68k Mac, After Dark 4's included
+  (through After Dark 3's linker).
+- **Headless:** `--seconds 10 --png-every 2 frames` draws off-screen and
+  saves a PNG every 2 seconds.
+
+`bluebox help` has the rest.
+
+## The Talking Moose
+
+Steve Halls's Talking Moose (1.21, 1988, and EDUCORP's New Talking Moose!)
+is a desk accessory: a moose that pops up in the corner of the screen and
+makes remarks when you leave the Mac alone, through MacinTalk. Blue Box runs
+it with its own MacinTalk, which speaks through macOS's voices, so you don't
+need Apple's.
+
+**1. Import it.** Import the archive it came in (`bluebox import
+"Talking Moose.sit"`). You need the Moose's file (a Font/DA Mover suitcase
+such as `Moose1.21`), kept in its folder. Phrase files beside it, such as
+Uli's Moose phrase files, add to what it says.
+
+**2. Try it.** Run the file. It opens in a small host with the Moose in its
+Apple menu, the way System 7 ran desk accessories:
+
+```sh
+bluebox run "Moose Folder/Moose1.21"
+```
+
+**3. Make it a menu bar application.** This is how it's meant to be used:
+no Dock icon, its menu in the menu bar's status area, and the Moose
+popping up over your desktop when you haven't typed or clicked for a
+while. Your typing in other applications counts as activity, as it would
+have on a Mac.
+
+```sh
+bluebox install "Moose Folder/Moose1.21" --background --name "Talking Moose"
+```
+
+That makes `Talking Moose.app` in `~/Applications/Blue Box`, with its own
+copy of Blue Box and of the Moose's folder, so you can move it to
+`/Applications`. Its menu has Tell a Joke, Be Quiet, Moose Settings (the
+Moose's own Talk Settings window), Open at Login, and Quit, when it says
+goodbye. Its settings are kept in Blue Box's System Folder, in
+Preferences:Talking Moose Prefs.
+
+Its voice is one of macOS's (for a run, `--speech avspeech` uses the newer
+speech engine). The MacinTalk voices Agnes and Victoria fall back to the default
+voice unless you've downloaded them in System Settings > Accessibility >
+Spoken Content. With `--machine plus`, `se` or `classic`, a copy of
+Apple's MacinTalk in the Moose's folder is used instead, speaking through
+the emulated Mac's own sound.
 
 ## What's in the repository
 
