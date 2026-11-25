@@ -1653,6 +1653,16 @@ static void glue_ActivateTSMDocument(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_AddAppTranslationInfoToDesktop(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_AddAppTranslationInfoToDesktop(a_dtRefNum);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_AddAppleMenuItem(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -4030,6 +4040,16 @@ static void glue_CheckQuickTimeRegistration(cpu68k *c, uint16_t trapword)
     int32_t a_flags = (int32_t)cpu_pop32(c);
     gaddr a_registrationKey = (gaddr)cpu_pop32(c);
     tb_CheckQuickTimeRegistration(a_registrationKey, a_flags);
+    cpu_push32(c, ret);
+}
+
+static void glue_CheckTranslationDesktopDatabase(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_CheckTranslationDesktopDatabase(a_dtRefNum);
+    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -20708,6 +20728,16 @@ static void glue_MapRgn(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_MarkTranslationDesktopDatabase(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_MarkTranslationDesktopDatabase(a_dtRefNum);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_MatchAlias(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -31700,6 +31730,16 @@ static void glue_ShortenDITL(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_ShouldAddTranslationDesktopRecord(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_dtPB = (gaddr)cpu_pop32(c);
+    int8_t r = tb_ShouldAddTranslationDesktopRecord(a_dtPB);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
 static void glue_ShowControl(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38468,8 +38508,12 @@ const dispatch_sig dispatch_sigs[] = {
     {0xABFC, (int32_t)0xCu, "TranslateFile", CONV_STACK, 12, 2, glue_TranslateFile},
     {0xABFC, (int32_t)0xEu, "TranslateScrap", CONV_STACK, 18, 2, glue_TranslateScrap},
     {0xABFC, (int32_t)0x16u, "GetDocumentKindString", CONV_STACK, 14, 2, glue_GetDocumentKindString},
+    {0xABFC, (int32_t)0x17u, "AddAppTranslationInfoToDesktop", CONV_STACK, 2, 2, glue_AddAppTranslationInfoToDesktop},
     {0xABFC, (int32_t)0x1Cu, "GetFileTypesThatAppCanNativelyOpen", CONV_STACK, 10, 2, glue_GetFileTypesThatAppCanNativelyOpen},
     {0xABFC, (int32_t)0x1Eu, "CanDocBeOpened", CONV_STACK, 24, 2, glue_CanDocBeOpened},
+    {0xABFC, (int32_t)0x2Bu, "ShouldAddTranslationDesktopRecord", CONV_STACK, 4, 2, glue_ShouldAddTranslationDesktopRecord},
+    {0xABFC, (int32_t)0x2Fu, "MarkTranslationDesktopDatabase", CONV_STACK, 2, 2, glue_MarkTranslationDesktopDatabase},
+    {0xABFC, (int32_t)0x30u, "CheckTranslationDesktopDatabase", CONV_STACK, 2, 2, glue_CheckTranslationDesktopDatabase},
     {0xABFC, (int32_t)0x36u, "GetTranslationExtensionName", CONV_STACK, 8, 2, glue_GetTranslationExtensionName},
     {0xABFC, (int32_t)0x37u, "GetPathFromTranslationDialog", CONV_STACK, 20, 2, glue_GetPathFromTranslationDialog},
     {0xABFC, (int32_t)0x38u, "GetFileTranslationPaths", CONV_STACK, 14, 2, glue_GetFileTranslationPaths},
@@ -41868,8 +41912,12 @@ const char *const dispatch_sig_args[] = {
     "P|e2|sourceDocument=p4,destinationDocument=p4,howToTranslate=p4",
     "P|e2|sourceDataGetter=p4,sourceDataGetterRefCon=p4,destinationFormat=t4,destinationData=h4,progressDialogID=i2",
     "P|e2|docVRefNum=i2,docType=t4,docCreator=t4,kindString=p4",
+    "P|e2|dtRefNum=i2",
     "P|e2|appVRefNumHint=i2,appSignature=t4,nativeTypes=p4",
     "P|e2|targetDocument=p4,appVRefNumHint=i2,appSignature=t4,nativeTypes=p4,onlyNative=b1,howToOpen=p4,howToTranslate=p4",
+    "P|b1|dtPB=p4",
+    "P|e2|dtRefNum=i2",
+    "P|e2|dtRefNum=i2",
     "P|e2|translationMethod=p4,extensionName=p4",
     "P|e2|theDocument=p4,theApplication=p4,typeList=p4,howToOpen=p4,howToTranslate=p4",
     "P|i2|srcDocument=p4,dstDocType=t4,maxResultCount=u2,resultBuffer=p4",

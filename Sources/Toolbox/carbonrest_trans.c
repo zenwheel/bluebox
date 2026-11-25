@@ -56,18 +56,97 @@ static int16_t find_app(int16_t vref_hint, uint32_t signature, gaddr spec)
     return err;
 }
 
-/* The file types an application's FREF resources name (not applications). */
+/* The maps in the resource chain: a file opened to look into it is closed
+ * after only when it wasn't open already (the application itself, or the
+ * file an installer has just opened). */
+static int chain_length(void)
+{
+    int n = 0;
+    for (gaddr m = rd32(LM_TopMapHndl); m && rd32(m) && n < 256; m = rd32(rd32(m) + 16))
+        n++;
+    return n;
+}
+
+/* An 'open' resource (Easy Open's list of the types an application opens
+ * by itself): its signature, a zero word, the count and the types, at
+ * most a TypesBlock's 64, as Easy Open checks it. */
+static bool open_valid(gaddr h)
+{
+    int32_t size = h && rd32(h) ? tb_GetHandleSize(h) : 0;
+    if (size < 8 || rd16(rd32(h) + 4))
+        return false;
+    int16_t n = (int16_t)rd16(rd32(h) + 6);
+    return n >= 0 && n <= kMaxTypes && n == (size - 8) / 4;
+}
+
+/* A 'kind' resource (the Finder's kind strings for an application's
+ * documents): its signature, region code, a zero word, the count, then
+ * each file type and its string, word-aligned. */
+static bool kind_valid(gaddr h)
+{
+    int32_t size = h && rd32(h) ? tb_GetHandleSize(h) : 0;
+    return size >= 10 && rd16(rd32(h) + 6) == 0;
+}
+
+/* The kind string a 'kind' resource gives a type, if it gives one. */
+static bool kind_lookup(gaddr h, uint32_t type, char *out, size_t max)
+{
+    gaddr p = rd32(h);
+    uint32_t size = (uint32_t)tb_GetHandleSize(h), off = 10;
+    int16_t count = (int16_t)rd16(p + 8);
+    for (int16_t i = 0; i < count && off + 5 <= size; i++) {
+        uint32_t len = rd8(p + off + 4);
+        if (off + 5 + len > size)
+            break;
+        if (rd32(p + off) == type) {
+            rest_pstr_get(p + off + 4, out, max);
+            return true;
+        }
+        off = (off + 5 + len + 1) & ~1u;
+    }
+    return false;
+}
+
+/* Count1Resources and Get1IndResource over one type, loaded. */
+static gaddr get1_ind(uint32_t type, int16_t i)
+{
+    gaddr h = tb_Get1IndResource((int32_t)type, i);
+    if (h)
+        tb_LoadResource(h);
+    return h;
+}
+
+/* The file types an application opens by itself: its 'open' resources',
+ * else (as Easy Open does without them) those its FREFs name, not
+ * applications. */
 static int app_types(gaddr spec, uint32_t *types, int max)
 {
     int16_t before = tb_CurResFile();
+    int maps = chain_length();
     int16_t rn = tb_FSpOpenResFile(spec, 1);
     int n = 0;
     if (rn >= 0) {
-        int16_t count = tb_Count1Resources((int32_t)T("FREF"));
+        bool opened = chain_length() > maps;
+        tb_UseResFile(rn);
+        bool listed = false;
+        int16_t count = tb_Count1Resources((int32_t)T("open"));
+        for (int16_t i = 1; i <= count; i++) {
+            gaddr h = get1_ind(T("open"), i);
+            if (!open_valid(h))
+                continue;
+            listed = true;
+            for (int16_t k = 0; k < (int16_t)rd16(rd32(h) + 6) && n < max; k++) {
+                uint32_t type = rd32(rd32(h) + 8 + 4u * (uint32_t)k);
+                bool seen = false;
+                for (int j = 0; j < n; j++)
+                    seen = seen || types[j] == type;
+                if (!seen)
+                    types[n++] = type;
+            }
+        }
+        count = listed ? 0 : tb_Count1Resources((int32_t)T("FREF"));
         for (int16_t i = 1; i <= count && n < max; i++) {
-            gaddr h = tb_Get1IndResource((int32_t)T("FREF"), i);
-            if (h)
-                tb_LoadResource(h);
+            gaddr h = get1_ind(T("FREF"), i);
             if (!h || !rd32(h) || tb_GetHandleSize(h) < 4)
                 continue;
             uint32_t type = rd32(rd32(h));
@@ -79,7 +158,8 @@ static int app_types(gaddr spec, uint32_t *types, int max)
             if (!seen)
                 types[n++] = type;
         }
-        tb_CloseResFile(rn);
+        if (opened)
+            tb_CloseResFile(rn);
         if (before)
             tb_UseResFile(before);
     }
@@ -87,8 +167,32 @@ static int app_types(gaddr spec, uint32_t *types, int max)
     return n;
 }
 
+/* The kind string an application's 'kind' resources give a type. */
+static bool app_kind(gaddr spec, uint32_t type, char *out, size_t max)
+{
+    int16_t before = tb_CurResFile();
+    int maps = chain_length();
+    int16_t rn = tb_FSpOpenResFile(spec, 1);
+    bool found = false;
+    if (rn >= 0) {
+        bool opened = chain_length() > maps;
+        tb_UseResFile(rn);
+        int16_t count = tb_Count1Resources((int32_t)T("kind"));
+        for (int16_t i = 1; i <= count && !found; i++) {
+            gaddr h = get1_ind(T("kind"), i);
+            found = kind_valid(h) && kind_lookup(h, type, out, max);
+        }
+        if (opened)
+            tb_CloseResFile(rn);
+        if (before)
+            tb_UseResFile(before);
+    }
+    set_res_err(noErr);
+    return found;
+}
+
 /* GetFileTypesThatAppCanNativelyOpen(appVRefNumHint, appSignature, nativeTypes):
- * the types of its FREFs in a TypesBlock (64 OSTypes, the rest zero); an
+ * the types of its 'open' resources or its FREFs in a TypesBlock (64 OSTypes, the rest zero); an
  * application not found is afpItemNotFound. */
 int16_t tb_GetFileTypesThatAppCanNativelyOpen(int16_t appVRefNumHint, int32_t appSignature, gaddr nativeTypes)
 {
@@ -205,8 +309,9 @@ int16_t tb_GetTranslationExtensionName(gaddr translationMethod, gaddr extensionN
 }
 
 /* GetDocumentKindString(vRefNum, docType, docCreator, kindString): as the
- * Finder says it: "application program", "<application> document" for a
- * creator that has an application, else "document". */
+ * Finder says it: "application program", the string the creator's
+ * application gives the type in its 'kind' resources, "<application>
+ * document" for a creator that has an application, else "document". */
 int16_t tb_GetDocumentKindString(int16_t docVRefNum, int32_t docType, int32_t docCreator, gaddr kindString)
 {
     if (!kindString)
@@ -219,7 +324,8 @@ int16_t tb_GetDocumentKindString(int16_t docVRefNum, int32_t docType, int32_t do
         if (spec && find_app(docVRefNum, (uint32_t)docCreator, spec) == noErr) {
             char name[64];
             rest_pstr_get(spec + 6, name, sizeof name - 10);
-            snprintf(kind, sizeof kind, "%s document", name);
+            if (!app_kind(spec, (uint32_t)docType, kind, sizeof kind))
+                snprintf(kind, sizeof kind, "%s document", name);
         }
         if (spec)
             tb_DisposePtr(spec);
@@ -253,3 +359,32 @@ int16_t tb_UpdateTranslationProgress(int32_t refNum, int16_t percentDone, gaddr 
         wr8(canceled, 0);
     return badTranslationSpecErr;
 }
+
+/* Easy Open's private calls for installers (Installer VISE makes them when
+ * Gestalt says there is a Translation Manager).  Easy Open kept what an
+ * application's 'open' and 'kind' resources say in the desktop database,
+ * as icon records of its own ('paul', 'atco'), so it knew an application's
+ * types without opening it.  The Translation Manager here reads them from
+ * the application whenever it is asked, through the desktop database's
+ * APPL entries, so there is nothing to copy: an installer's registering
+ * is done, Easy Open's records aren't needed, and a database never needs
+ * rebuilding for them. */
+
+/* AddAppTranslationInfoToDesktop(dtRefNum), $17: with an installed
+ * application's file the current resource file, its 'open' and 'kind'
+ * resources into the volume's database.  They are read from the
+ * application when wanted; Easy Open, too, always answered noErr. */
+int16_t tb_AddAppTranslationInfoToDesktop(int16_t dtRefNum) { return noErr; }
+
+/* ShouldAddTranslationDesktopRecord(dtPB), $2B: whether the installer
+ * should add the Easy Open record it has (PBDTAddIcon with the parameter
+ * block).  No: the information comes from the application itself. */
+int8_t tb_ShouldAddTranslationDesktopRecord(gaddr dtPB) { return false; }
+
+/* MarkTranslationDesktopDatabase(dtRefNum), $2F, and
+ * CheckTranslationDesktopDatabase(dtRefNum), $30: Easy Open's version
+ * record, which says the database has its records for every application
+ * (afpItemNotFound when it doesn't): always so here. */
+int16_t tb_MarkTranslationDesktopDatabase(int16_t dtRefNum) { return noErr; }
+
+int16_t tb_CheckTranslationDesktopDatabase(int16_t dtRefNum) { return noErr; }

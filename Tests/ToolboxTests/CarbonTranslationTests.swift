@@ -84,6 +84,65 @@ extension BlueBox {
             #expect(String(decoding: svcBytes(kind + 1, Int(rd8(kind))), as: UTF8.self) == "document")
         }
 
+        /// An application with Easy Open's resources: an 'open' list of the types it
+        /// opens (TEXT and RTF; its FREFs say TEXT and PICT) and a 'kind' string for RTF.
+        @Test func openAndKindResources() {
+            launchTestApp()
+            let spec = svcPtr(70)
+            _ = tb_FSMakeFSSpec(0, 0, svcPStr("Rich App"), spec)
+            tb_FSpCreateResFile(spec, Int32(bitPattern: fourCC("RcHa")), Int32(bitPattern: fourCC("APPL")), 0)
+            let rn = tb_FSpOpenResFile(spec, 3)
+            #expect(rn > 0)
+            for (id, type) in [(128, "APPL"), (129, "TEXT"), (130, "PICT")] {
+                tb_AddResource(handle(be32(fourCC(type)) + be16(0) + [0]), Int32(bitPattern: fourCC("FREF")), Int16(id), 0)
+            }
+            let open = be32(fourCC("RcHa")) + be16(0) + be16(2) + be32(fourCC("TEXT")) + be32(fourCC("RTF "))
+            tb_AddResource(handle(open), Int32(bitPattern: fourCC("open")), 128, 0)
+            let name = Array("Rich text".utf8)
+            let kind = be32(fourCC("RcHa")) + be16(0) + be16(0) + be16(2) + be32(fourCC("PICT")) + [4] + Array("Pict".utf8) + [0]
+                + be32(fourCC("RTF ")) + [UInt8(name.count)] + name
+            tb_AddResource(handle(kind), Int32(bitPattern: fourCC("kind")), 128, 0)
+            tb_CloseResFile(rn)
+            _ = tb_PBDTAddAPPL(svcPtr(Int(DTPBRec_SIZEOF)), false)
+            let natives = svcPtr(64 * 4)
+            #expect(tb_GetFileTypesThatAppCanNativelyOpen(0, Int32(bitPattern: fourCC("RcHa")), natives) == 0)
+            #expect(rd32(natives) == fourCC("TEXT") && rd32(natives + 4) == fourCC("RTF ") && rd32(natives + 8) == 0)
+            let str = svcPtr(64)
+            func kindOf(_ type: String) -> String {
+                #expect(tb_GetDocumentKindString(0, Int32(bitPattern: fourCC(type)), Int32(bitPattern: fourCC("RcHa")), str) == 0)
+                return String(decoding: svcBytes(str + 1, Int(rd8(str))), as: UTF8.self)
+            }
+            #expect(kindOf("RTF ") == "Rich text")
+            #expect(kindOf("PICT") == "Pict")
+            #expect(kindOf("TEXT") == "Rich App document")
+            // The application's file, open already (an installer has it open), stays open.
+            let again = tb_FSpOpenResFile(spec, 1)
+            #expect(again > 0)
+            #expect(tb_GetFileTypesThatAppCanNativelyOpen(0, Int32(bitPattern: fourCC("RcHa")), natives) == 0)
+            #expect(tb_CurResFile() == again && tb_Count1Resources(Int32(bitPattern: fourCC("open"))) == 1)
+            tb_CloseResFile(again)
+        }
+
+        /// Easy Open's private calls Installer VISE makes through $ABFC once Gestalt says
+        /// there is a Translation Manager: $17 with the database's reference after opening
+        /// an installed application, $2B asking whether to add Easy Open's record, and the
+        /// database's version record, $2F and $30; each takes its parameters off.
+        @Test func installerCallsFrom68k() {
+            bootMachine()
+            let pb = svcPtr(Int(DTPBRec_SIZEOF))
+            #expect(run68k([
+                0x2F3C, 0xCAFE, 0xBABE, 0x7AFF,                         // MOVE.L #$CAFEBABE,-(SP); MOVEQ #-1,D5
+                0x4267, 0x3F3C, 0x0001, 0x7017, 0xABFC, 0x3E1F,         // CLR.W -(SP); MOVE.W #1,-(SP); MOVEQ #$17,D0; _TranslationDispatch; MOVE.W (SP)+,D7
+                0x4227, 0x2F3C, hiWord(pb), loWord(pb), 0x702B, 0xABFC, 0x1A1F, // CLR.B -(SP); MOVE.L #pb,-(SP); MOVEQ #$2B,D0; ...; MOVE.B (SP)+,D5
+                0x4267, 0x3F3C, 0x0001, 0x702F, 0xABFC, 0x381F,         // MOVEQ #$2F ...; MOVE.W (SP)+,D4
+                0x4267, 0x3F3C, 0x0001, 0x7030, 0xABFC, 0x361F,         // MOVEQ #$30 ...; MOVE.W (SP)+,D3
+                0x2C1F, 0xA9F4,                                         // MOVE.L (SP)+,D6; _ExitToShell
+            ]) == "ExitToShell")
+            let d = g_cpu!.pointee.d
+            #expect(d.6 == 0xCAFE_BABE)
+            #expect(d.7 & 0xFFFF == 0 && d.5 & 0xFF == 0 && d.4 & 0xFFFF == 0 && d.3 & 0xFFFF == 0)
+        }
+
         nonisolated(unsafe) static var asked: [UInt32] = []
         /// pascal OSErr (ScrapType format, Handle data, void *refCon): has TEXT only
         static let getter: native_fn = { c, _ in

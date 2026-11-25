@@ -253,6 +253,50 @@
     dispatcher: TranslationDispatch
     selector: 0x0E
 
+# Private calls Macintosh Easy Open kept for installers (Installer VISE
+# makes them), routed by its dispatch table like the public ones: an
+# installed application's 'open' and 'kind' resources go into the desktop
+# database, and Easy Open's own records there.  The names are ours.
+- function:
+    name: AddAppTranslationInfoToDesktop
+    return: OSErr
+    args:
+      - name: dtRefNum
+        type: INTEGER
+    dispatcher: TranslationDispatch
+    selector: 0x17
+    ppc: false
+
+- function:
+    name: ShouldAddTranslationDesktopRecord
+    return: Boolean
+    args:
+      - name: dtPB
+        type: Ptr
+    dispatcher: TranslationDispatch
+    selector: 0x2B
+    ppc: false
+
+- function:
+    name: MarkTranslationDesktopDatabase
+    return: OSErr
+    args:
+      - name: dtRefNum
+        type: INTEGER
+    dispatcher: TranslationDispatch
+    selector: 0x2F
+    ppc: false
+
+- function:
+    name: CheckTranslationDesktopDatabase
+    return: OSErr
+    args:
+      - name: dtRefNum
+        type: INTEGER
+    dispatcher: TranslationDispatch
+    selector: 0x30
+    ppc: false
+
 # TranslationExtensions.h: calls a translator makes back to the Translation Manager
 - function:
     name: SetTranslationAdvertisement
