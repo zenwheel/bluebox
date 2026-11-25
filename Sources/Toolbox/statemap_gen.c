@@ -2678,6 +2678,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/filemgr.c", "sys_folder", 1024, 0, 0xaed46b2759dc8470 },
     { "Toolbox/filemgr.c", "the_vcb", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/filemgr.c", "vol_name", 32, 0, 0xb0613d3fcc579e3a },
+    { "Toolbox/filemgr.c", "wd_held", 64, 0, 0x8c779c17b2b09eb3 },
     { "Toolbox/filemgr.c", "wds", 512, 0, 0xa27624b9c96e61c9 },
     { "Toolbox/finder.c", "apple_items", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/finder.c", "pentry", 4, 1, 0x4984645b460455b1 },
@@ -3269,6 +3270,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/print_spool.c", "printing", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/print_spool.c", "spooled_at", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/private_os9.c", "switch_disabled", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/process.c", "finder_in_front", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/process.c", "finder_quit", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/process.c", "g_app_size_flags", 2, 0, 0x6fce0cd82d5f48e1 },
     { "Toolbox/process.c", "last_launched", 4, 0, 0xb34e18f570e7c710 },
@@ -3633,6 +3635,8 @@ const hb_static hb_statics[] = {
     { "Toolbox/stdfile.c", "last_dir", 1024, 0, 0xaed46b2759dc8470 },
     { "Toolbox/stdfile.c", "session", 24, 252, 0x792783f87c2c1b08 },
     { "Toolbox/stdfile.c", "standard_user_items.stub", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/stdfile.c", "walk_saves.asked", 4, 0, 0x4984645b460455b1 },
+    { "Toolbox/stdfile.c", "walk_saves.polls", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/te.c", "auto_view", 256, 19, 0x95efcc850914303a },
     { "Toolbox/te.c", "next_recent", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/te.c", "recent", 256, 19, 0x95efcc850914303a },
@@ -3770,7 +3774,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1805;
+const unsigned hb_nstatics = 1809;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

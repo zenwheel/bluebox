@@ -73,6 +73,7 @@ static uint32_t chosen_items[NCHOSEN];
 static int nchosen_items;
 static int waits;           /* steps with every item left disabled */
 static gaddr put_away_front; /* the window in front at the last of them */
+static bool to_form;         /* a nag at the start (Register, Enter Code) seen: a code's form may follow */
 static int put_away_anew;    /* times another came in front (see nudge) */
 static gaddr front_at_choice; /* the window in front as the last item was chosen */
 static bool chose_about;      /* and that item was an About */
@@ -150,6 +151,8 @@ static int nspots;
 
 static void screen_walk_reset(void);
 
+bool walker_walking(void) { return walking; }
+
 void machine_set_menu_walk(bool on)
 {
     walking = on;
@@ -164,6 +167,7 @@ void machine_set_menu_walk(bool on)
     return_next = false;
     next_at = menus_at = started_at = 0;
     chosen = dialogs = left = pressed = pictured = 0;
+    to_form = false;
     left_open = 0;
     npressed_in = 0;
     nspots = picture_waits = 0;
@@ -1675,9 +1679,15 @@ static void no_menu_bar_found(void)
     bool windowless = !tb_FrontWindow() && !machine_screen_mode_wanted();
     /* One that installed Apple event handlers of its own and waits for
      * them with nothing on the screen is a server (Cron's commands, a
-     * CGI, a mail router): it ran on, and that was its walk. */
+     * CGI, a mail router): it ran on, and that was its walk.  So is one
+     * waiting with a PPC Toolbox port open (MacDOS's filters, which their
+     * shell sends text to). */
     if (windowless && aem_app_handler_count() > 0 && machine_waiting_for_input()) {
         no_menu_bar("the program has nothing on the screen, it waits for Apple events");
+        return;
+    }
+    if (windowless && ppctb_open_ports() > 0 && machine_waiting_for_input()) {
+        no_menu_bar("the program has nothing on the screen, it waits for a PPC Toolbox session");
         return;
     }
     printf("walk: no menu bar appeared%s\n", windowless ? ", nor a window" : "");
@@ -1758,6 +1768,20 @@ static bool has_controls(gaddr d)
     return n >= 2;
 }
 
+/* A button of a nag that goes on with the program unregistered. */
+static bool goes_on_unregistered(const char *text)
+{
+    return HAS_WORD(text, "not yet", "later", "continue", "try*", "demo*", "evaluat*", "skip", "remind*", "not now",
+                    "unregistered", "no thanks");
+}
+
+/* A button of a nag that asks for money or a code that comes with paying
+ * (Register, Buy, Enter Code: Action Dome's, whose Return is its Code). */
+static bool asks_money(const char *text)
+{
+    return HAS_WORD(text, "regist*", "buy", "order*", "purchase", "pay*", "code*", "serial*", "licen*", "unlock*");
+}
+
 /* A nag at the program's start (a button to Register, Buy or Order among
  * its buttons, whose Return may well be that one: Zap'T'Balls', XTimer's)
  * has its button that goes on unregistered ("Not Yet", "Later",
@@ -1767,9 +1791,12 @@ static bool nag_answered(gaddr d, int at)
 {
     char text[64], what[96], said[1024];
     int x, y, b, best = 0, later = 0, nag = 0;
+    bool dimmed_later = false;
     dialog_text(d, said, sizeof said);
     bool destructive = destroys(said);
     for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++) {
+        if (b == 1 && button_rank(text, false) == 0)
+            dimmed_later = true;
         if (b != 2 || passed_over(text) || (declines(text) && !destructive))
             continue;
         int rank = button_rank(text, destructive);
@@ -1777,7 +1804,7 @@ static bool nag_answered(gaddr d, int at)
          * or About beside its Play or Start (MacroMind Player's, The
          * Grouch's, ArcPop's) is not, and its Play may never come back
          * to the walk; the keys first, as before. */
-        nag |= destructive || HAS_WORD(text, "regist*", "buy", "order*", "purchase", "pay*");
+        nag |= destructive || asks_money(text);
         /* Once: a button that only came back to the dialog (Torquemada's
          * Start, whose file dialog a headless run cancels) is not the way
          * on, and the keys and other buttons come next. */
@@ -1787,14 +1814,37 @@ static bool nag_answered(gaddr d, int at)
             continue;
         /* "Not Yet" before an OK, which may be the form's own (Personal
          * Log's, which waits for the name it asks for). */
-        if (!later && HAS_WORD(text, "not yet", "later", "continue", "try*", "demo*", "evaluat*", "skip", "remind*",
-                               "not now", "unregistered", "no thanks"))
+        if (!later && goes_on_unregistered(text))
             later = i;
         if (!best)
             best = i;
     }
+    /* A nag that is not itself the form (its Register or Enter Code goes
+     * to one): a form asking for the code may follow.  (TeleFinder's own
+     * form, with its "Nodes licensed" button, is no nag before one.) */
+    if (nag && !asks_for(said))
+        to_form = true;
     if (later)
         best = later;
+    /* A splash that says to click anywhere, its only button Register
+     * (InDisk Labeler's, whose Return is that button): a click in it,
+     * once, as it asks. */
+    else if (nag && !best && !open_dialogs[at].poked &&
+             HAS_WORD(said, "click anywhere", "click to continue", "click the mouse", "click mouse")) {
+        open_dialogs[at].poked++;
+        say("click in the dialog (it says to)");
+        content_middle(d, &x, &y);
+        click(x, y);
+        return true;
+    }
+    /* Its "Not Yet" or OK dimmed while it counts down (ObjectPlant's,
+     * SimpleImage's, GraphicConverter's): waited for, as a person would,
+     * not the Return that is its Enter Code. */
+    else if (nag && dimmed_later && open_dialogs[at].waited < BUTTON_WAITS) {
+        if (!open_dialogs[at].waited++)
+            say("wait (a nag counting down)");
+        return true;
+    }
     if (!nag || !best || dialog_button(d, best, text, sizeof text, &x, &y) != 2)
         return false;
     open_dialogs[at].clicked |= 1ull << (best - 1);
@@ -1802,6 +1852,28 @@ static bool nag_answered(gaddr d, int at)
     say(what);
     click(x, y);
     return true;
+}
+
+/* A form at the start asking for a serial number with a check box of its
+ * own to go on without one ("Install Evaluation Copy": DataViz's
+ * installers) has it clicked, once, and its buttons tried again. */
+static bool evaluation_chosen(gaddr d, int at)
+{
+    char text[64], what[96];
+    qrect r;
+    int x, y, b;
+    for (int i = 1; i <= 64 && (b = dialog_target(d, i, text, sizeof text, &r)) >= 0; i++) {
+        if (b != 2 || dialog_button(d, i, what, sizeof what, &x, &y) != 0 || (open_dialogs[at].clicked & 1ull << (i - 1)) ||
+            !HAS_WORD(text, "evaluat*", "demo*", "trial", "unregistered"))
+            continue;
+        open_dialogs[at].clicked = 1ull << (i - 1); /* its buttons again */
+        open_dialogs[at].tries = 5;
+        snprintf(what, sizeof what, "check box \"%s\"", text);
+        say(what);
+        click(r.left + 8, (r.top + r.bottom) / 2);
+        return true;
+    }
+    return false;
 }
 
 /* Text typed as the user would, a key a character (the ANSI keyboard's;
@@ -2123,6 +2195,8 @@ void walker_idle(uint64_t icount)
                 return;
             }
             if (best && dialog_button(d, best, text, sizeof text, &x, &y) == 2) {
+                if (starting && asks_money(text) && !wants)
+                    to_form = true;
                 open_dialogs[at].clicked |= 1ull << (best - 1);
                 snprintf(what, sizeof what, "button \"%s\"", text);
                 say(what);
@@ -2158,7 +2232,13 @@ void walker_idle(uint64_t icount)
              * as the last resort, not a licence's Decline, which quits, nor in a
              * dialog that is the program (see has_controls), whose Cancel
              * is its Quit. */
-            if (modal && !begun() && !open_dialogs[at].cancelled && !wants && !licence(d) && !has_controls(d)) {
+            /* (One that asks for a code the walk came to by a nag's
+             * Register or Enter Code, its Not Yet dimmed or none: its
+             * Cancel goes back to the nag, each time it comes,
+             * PrintUseMonitor's.) */
+            bool form = to_form && wants && !strcmp(wants, "a serial number");
+            if (modal && !begun() && (!open_dialogs[at].cancelled || form) && (!wants || form) && !licence(d) &&
+                (!has_controls(d) || form)) {
                 for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++)
                     if (b == 2 && declines(text) && !passed_over(text)) {
                         open_dialogs[at].cancelled = true;
@@ -2170,9 +2250,25 @@ void walker_idle(uint64_t icount)
                         return;
                     }
             }
+            if (modal && !begun() && wants && evaluation_chosen(d, at))
+                return;
             if ((left_open || wants) && !begun() && modal) {
                 stays_up(at);
                 return;
+            }
+            /* A modeless one a menu item opened that its keys left up
+             * (GraphicConverter's Convert More, whose own key handling
+             * takes no Escape) has its Cancel clicked, as a person would
+             * put it away, before it is walked past. */
+            if (!modal && !own && begun()) {
+                for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++)
+                    if (b == 2 && !strcasecmp(text, "cancel") && !(open_dialogs[at].clicked & 1ull << (i - 1))) {
+                        open_dialogs[at].clicked |= 1ull << (i - 1);
+                        snprintf(what, sizeof what, "button \"%s\"", text);
+                        say(what);
+                        click(x, y);
+                        return;
+                    }
             }
             printf("walk: a dialog stays open after %s; walking past it\n", last);
             fflush(stdout);

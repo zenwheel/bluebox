@@ -61,6 +61,19 @@ extension BlueBox {
             #expect(tb_PEntryFromProcessSerialNumber(psn(1, 99999)) == 0)
         }
 
+        /// SetFrontProcess brings the Finder forward, and GetFrontProcess
+        /// says so until this process is brought back (FinderLaunch waits
+        /// for the Finder to be in front, asking for ever).
+        @Test func theFinderBroughtToTheFront() {
+            launchTestApp()
+            let front = psn(0, 0), us = psn(0, 0)
+            #expect(tb_GetCurrentProcess(us) == 0)
+            #expect(tb_SetFrontProcess(psn(0, 0x1001)) == 0)
+            #expect(tb_GetFrontProcess(front, 0) == 0 && rd32(front + 4) == 0x1001)
+            #expect(tb_SetFrontProcess(us) == 0)
+            #expect(tb_GetFrontProcess(front, 0) == 0 && rd32(front + 4) == rd32(us + 4))
+        }
+
         @Test func volumeNotificationAndTheSystemHeap() {
             launchTestApp()
             #expect(tb_RequestVolumeNotification(0x1234, 7) == 0)

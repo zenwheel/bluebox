@@ -608,6 +608,111 @@ extension BlueBox {
             #expect(rd16(flag) == 0)
         }
 
+        /// A nag whose Return is its Code (Action Dome's "Not Yet" beside
+        /// "Code") has its Not Yet clicked: Code asks for money too.
+        @Test func aNagsNotYetIsClickedBeforeItsCode() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([70, 200, 90, 290], 4, "Code"), ([70, 100, 90, 190], 4, "Not Yet"),
+                                       ([10, 10, 50, 290], 0x88, "This game is shareware.")]))
+            let flag = rd32(UInt32(LM_CurrentA5)) - 0x30
+            wr16(flag, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(flag) == 0)
+        }
+
+        /// A nag's Not Yet dimmed while it counts down (ObjectPlant's) is
+        /// waited for, not passed for the Return that is its Enter Code:
+        /// the program here undims it at its filter's 30th call.
+        @Test func aNagsDimmedNotYetIsWaitedFor() throws {
+            let dir = try launch(cat(
+                be16(0x487A), be16(0x0018),   // loop: PEA filter(PC)
+                be16(0x486D), be16(0xFFDE),   // PEA itemHit(A5)
+                be16(0xA991),                 // _ModalDialog
+                be16(0x0C6D), be16(2), be16(0xFFDE), // CMPI.W #2,itemHit(A5)
+                be16(0x6706),                 // BEQ quit
+                be16(0x526D), be16(0xFFD0),   // ADDQ.W #1,flag(A5)
+                be16(0x60E8),                 // BRA loop
+                be16(0xA9F4),                 // quit: _ExitToShell
+                be16(0x526D), be16(0xFFC8),   // filter: ADDQ.W #1,calls(A5)
+                be16(0x0C6D), be16(30), be16(0xFFC8), // CMPI.W #30,calls(A5)
+                be16(0x660A),                 // BNE.S skip
+                be16(0x2F2D), be16(0xFFC0),   // MOVE.L notYet(A5),-(SP)
+                be16(0x4267),                 // CLR.W -(SP)
+                be16(0xA95D),                 // _HiliteControl
+                be16(0x4E71),                 // NOP
+                be16(0x205F),                 // skip: MOVE.L (SP)+,A0
+                be16(0x4FEF), be16(12),       // LEA 12(SP),SP
+                be16(0x4257),                 // CLR.W (SP): not handled
+                be16(0x4ED0)))                // JMP (A0)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            let d = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                                 itemList([([70, 200, 90, 290], 4, "Enter code..."), ([70, 100, 90, 190], 4, "Not Yet"),
+                                           ([10, 10, 50, 290], 0x88, "This product is not free.")]))
+            let kind = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true), box = tb_NewPtr(8, false, true)
+            tb_GetDialogItem(d, 2, kind, h, box)
+            tb_HiliteControl(rd32(h), 255)
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            wr32(a5 - 0x40, rd32(h))
+            wr16(a5 - 0x38, 0)
+            wr16(a5 - 0x30, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(a5 - 0x38) >= 30) // it was undimmed by then
+            #expect(rd16(a5 - 0x30) == 0)  // Enter Code never pressed
+        }
+
+        /// A form at the start asking for a serial number with a check box
+        /// to go on without one (DataViz's "Install Evaluation Copy") has
+        /// the box clicked.
+        @Test func anEvaluationCopyIsChosen() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 220, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([90, 200, 110, 290], 4, "OK"), ([90, 10, 106, 180], 5, "Install Evaluation Copy"),
+                                       ([10, 10, 26, 95], 0x88, "Serial Number:"), ([10, 100, 26, 280], 0x10, "")]))
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(1_500_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+        }
+
+        /// A save asked again and again, as long as it is cancelled (Sargon
+        /// IV's Piece Sculptor), is answered at its third asking with the
+        /// name it suggests: the program here ends once it has a file.
+        @Test func aSaveAskedForeverIsAnswered() throws {
+            let dir = try launch(cat(
+                be16(0x2F3C), be16(0x64), be16(0x64), // loop: MOVE.L #where,-(SP)
+                be16(0x42A7),                 // CLR.L -(SP): no prompt
+                be16(0x487A), be16(0x0016),   // PEA name(PC)
+                be16(0x42A7),                 // CLR.L -(SP): no hook
+                be16(0x486D), be16(0xFF10),   // PEA reply(A5)
+                be16(0x3F3C), be16(1),        // MOVE.W #SFPutFile,-(SP)
+                be16(0xA9EA),                 // _Pack3
+                be16(0x4A2D), be16(0xFF10),   // TST.B reply.good(A5)
+                be16(0x67E2),                 // BEQ loop
+                be16(0xA9F4),                 // _ExitToShell
+                [4], Array("Test".utf8), [0])) // name
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+        }
+
         /// A nag whose OK is the form's own (Personal Log's, which waits for
         /// the name it asks for) has its Not Yet clicked, not its OK.
         @Test func aNagsNotYetIsClickedBeforeItsOK() throws {
@@ -898,6 +1003,25 @@ extension BlueBox {
             #expect(machine_run(400_000_000) == RUN_HALTED)
             #expect(String(cString: machine_halt_reason()) == "ExitToShell")
             #expect(rd16(result) == 1)
+        }
+
+        /// So is one waiting with a PPC Toolbox port open (MacDOS's
+        /// filters, which their shell sends text to).
+        @Test func aPPCToolboxServerIsWalked() throws {
+            let dir = try launch(waiting)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let name = tb_NewPtr(72, true, true)
+            guestPString("doNothing", at: name + 2)
+            guestPString("Filt", at: name + 38)
+            let pb = tb_NewPtr(64, true, true)
+            wr8(pb + 44, 1) // ppcServiceRealTime
+            wr32(pb + 46, name)
+            #expect(tb_PPCOpenSync(pb) == 0)
+            defer { wr32(pb + 46, 0); _ = tb_PPCCloseSync(pb) }
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(1_000_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "menu walk finished")
         }
 
         /// A program with nothing on the screen that installed Apple event

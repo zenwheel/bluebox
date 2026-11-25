@@ -147,6 +147,7 @@ bool ctl_push_button(gaddr ch, bool custom);
 void walker_idle(uint64_t now);
 void walker_slice(uint64_t icount);
 uint64_t walker_next_in(void); /* ns to the walk's next step; 0: due, or no walk */
+bool walker_walking(void);     /* a menu or screen walk is going on */
 void walker_note_drawn(gaddr port, int top, int left, int bottom, int right); /* a picture drawn into a port */
 /* For the screen walk: a rectangle a point was tested against (PtInRect,
  * PtInRgn's box, with a point inside it to click), text drawn, and a
@@ -507,6 +508,7 @@ const char *wm_screen_fixed(void);
 void wm_screen_resized(int old_w, int old_h);
 void aem_display_notice(void);
 int aem_app_handler_count(void);
+int ppctb_open_ports(void); /* PPC Toolbox ports the program has open */
 bool aem_handles_display_notice(void);
 void machine_screen_request_poll(void);
 void raw_MemoryDispatch(cpu68k *c, uint16_t tw);

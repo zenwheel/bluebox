@@ -41,6 +41,22 @@ extension BlueBox {
         }
     }
 
+    /// A trap PowerPC code calls through InterfaceLib goes to the trap
+    /// table, not through the 68k A-line vector: BioAssistant writes over
+    /// the vector through a nil pointer, and its HLockHi still locks.
+    @Suite struct TrapsPastTheALineVector {
+        @Test func hLockHiWithTheVectorOverwritten() {
+            launchTestApp()
+            let h = tb_NewHandle(64, false, true)
+            let saved = rd32(0x28)
+            wr32(0x28, 0x2F4)
+            defer { wr32(0x28, saved) }
+            ilCall("HLockHi", [h])
+            #expect(!g_cpu.pointee.halted)
+            #expect(UInt8(bitPattern: tb_HGetState(h)) & 0x80 != 0)
+        }
+    }
+
     /// Driver Services' time base, atomic operations and memory calls, and
     /// the debugger utility trap, as InterfaceLib exports them.
     @Suite struct DriverServicesCalls {

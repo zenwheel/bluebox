@@ -443,6 +443,34 @@ static void end_session(void)
     memset(&session, 0, sizeof session);
 }
 
+/* With no host to ask, in the menu walk: a save asked again and again,
+ * the walk's cancel answered with nothing else asked between (Sargon
+ * IV's Piece Sculptor asks until it has a file, for ever), is answered
+ * on its third asking as a person would, with the name it suggests in
+ * the default directory (the walk's own copy of the program's folder). */
+static bool walk_saves(gaddr default_name, char *path, size_t pathsize)
+{
+    static uint32_t polls;
+    static unsigned asked;
+    uint32_t now = ev_queue_polls();
+    asked = asked && now == polls ? asked + 1 : 1;
+    polls = now;
+    if (!walker_walking() || asked < 3)
+        return false;
+    asked = 0;
+    gaddr name = default_name && rd8(default_name) ? default_name : 0;
+    if (!name) {
+        name = mm_scratch_ptr(16, false);
+        gput(name, "\x08Untitled", 9);
+    }
+    bool ok = fm_host_path(0, 0, name, false, path, pathsize);
+    if (name != default_name)
+        tb_DisposePtr(name);
+    if (ok)
+        LOGF(LOG_UNIMPL, "Standard File: asked again, the walk saves as %s\n", path);
+    return ok;
+}
+
 /* Ask the host; returns true with a path if the user did not cancel. */
 static bool ask(bool save, gaddr prompt, gaddr default_name, gaddr types, int16_t ntypes, char *path, size_t pathsize)
 {
@@ -460,7 +488,9 @@ static bool ask(bool save, gaddr prompt, gaddr default_name, gaddr types, int16_
         for (int i = 0; i < rq.ntypes; i++)
             rq.types[i] = rd32(types + (uint32_t)i * 4);
     }
-    return stdfile_request(&rq, path, pathsize);
+    if (stdfile_request(&rq, path, pathsize))
+        return true;
+    return save && file_fn == NULL && walk_saves(default_name, path, pathsize);
 }
 
 /* A panel request (Standard File's, or Navigation Services'): it starts

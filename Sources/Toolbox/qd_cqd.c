@@ -1668,15 +1668,45 @@ void tb_MakeITable(gaddr ctab, gaddr itab, int16_t res)
     gaddr t = rd32(itab);
     wr32(t, rd32(rd32(ctab)));
     wr16(t + 4, (uint16_t)res);
+    /* The tables made last, kept by the colours they were made from: a
+     * table for the same colours is copied, not searched for again
+     * (SuperCard's FarOut! makes one for its window at every idle, 32768
+     * searches each, and its About box took the walk's whole run). */
+    enum { KEPT = 4 };
+    BB_HOST static struct {
+        bool used;
+        int depth, res;
+        uint16_t rgb[256][3];
+        uint8_t cells[1u << 15];
+    } kept[KEPT];
+    BB_HOST static int next_kept;
+    uint16_t colours[256][3];
+    int nc = n < 256 ? n : 256;
+    memset(colours, 0, sizeof colours);
+    for (int v = 0; v < nc; v++)
+        qd_px_rgb(depth, ctab, (uint32_t)v, colours[v]);
+    for (int k = 0; k < KEPT; k++)
+        if (kept[k].used && kept[k].depth == depth && kept[k].res == res &&
+            !memcmp(kept[k].rgb, colours, sizeof colours)) {
+            gput(t + 6, kept[k].cells, cells);
+            return;
+        }
+    int k = next_kept;
+    next_kept = (next_kept + 1) % KEPT;
     uint32_t mask = (1u << res) - 1;
     for (uint32_t i = 0; i < cells; i++) {
         uint16_t rgb[3];
-        for (int k = 0; k < 3; k++) {
-            uint32_t q = (i >> (res * (2 - k))) & mask; /* the cell's value, spread over 16 bits */
-            rgb[k] = (uint16_t)(q * 0xFFFFu / mask);
+        for (int c = 0; c < 3; c++) {
+            uint32_t q = (i >> (res * (2 - c))) & mask; /* the cell's value, spread over 16 bits */
+            rgb[c] = (uint16_t)(q * 0xFFFFu / mask);
         }
-        wr8(t + 6 + i, (uint8_t)qd_rgb_px(depth, ctab, rgb));
+        kept[k].cells[i] = (uint8_t)qd_rgb_px(depth, ctab, rgb);
     }
+    kept[k].used = true;
+    kept[k].depth = depth;
+    kept[k].res = res;
+    memcpy(kept[k].rgb, colours, sizeof colours);
+    gput(t + 6, kept[k].cells, cells);
 }
 
 /* Give a device its inverse table handle, as every device had one (a

@@ -263,6 +263,13 @@ static struct {
     bool used;
     int32_t dirid;
 } wds[MAX_WDS];
+/* Working directories the system opened (the Finder's at launch, the
+ * System Folder's for SysEnvirons and BootDrive, Standard File's), as
+ * with ioWDProcID 'ERIK': a program's PBCloseWD leaves them open.  (The
+ * Dictionary Editor opens the System Folder, which is the same working
+ * directory, closes it, and then counted through the closed one's files
+ * for ever, each answering dirNFErr.) */
+static bool wd_held[MAX_WDS];
 
 static int16_t default_vref = VREF;
 static int32_t default_dir = ROOT_ID;
@@ -1235,6 +1242,7 @@ void fm_init(const char *app_dir)
     place_dir(ROOT_ID, ""); /* the root, 2 */
     catalog_nodes(load_kept_id, NULL);
     memset(wds, 0, sizeof wds);
+    memset(wd_held, 0, sizeof wd_held);
     for (int i = 0; i < MAX_FCBS; i++)
         bb_free(fcbs[i].buf);
     memset(fcbs, 0, sizeof fcbs);
@@ -2747,11 +2755,19 @@ int16_t tb_PBHGetVInfo(gaddr pb, bool async) { return get_vinfo(pb, true); }
 
 static int16_t wd_for(int32_t id);
 
+/* Working directory wd (any refnum) as one the system holds open. */
+static void wd_hold(int16_t wd)
+{
+    if (wd <= -32000 && wd > -32000 - MAX_WDS)
+        wd_held[-32000 - wd] = true;
+}
+
 /* The default directory as a working directory, as the Finder left it at
  * launch: apps open files next to themselves with GetVol's refnum. */
 static int16_t default_wd(void)
 {
     int16_t wd = default_dir == ROOT_ID ? VREF : wd_for(default_dir);
+    wd_hold(wd);
     return wd ? wd : default_vref;
 }
 
@@ -2840,7 +2856,7 @@ int16_t tb_PBOpenWD(gaddr pb, bool async)
 int16_t tb_PBCloseWD(gaddr pb, bool async)
 {
     int16_t v = (int16_t)rd16(pb + IOParam_ioVRefNum_off);
-    if (v <= -32000 && v > -32000 - MAX_WDS)
+    if (v <= -32000 && v > -32000 - MAX_WDS && !wd_held[-32000 - v])
         wds[-32000 - v].used = false;
     return noErr;
 }
@@ -3376,12 +3392,15 @@ int16_t fm_wd_for_path(const char *path, gaddr name_out)
     int32_t id = parent_id_of(full);
     put_name(name_out, full);
     for (int i = 0; i < MAX_WDS; i++)
-        if (wds[i].used && wds[i].dirid == id)
+        if (wds[i].used && wds[i].dirid == id) {
+            wd_held[i] = true;
             return (int16_t)(-32000 - i);
+        }
     for (int i = 0; i < MAX_WDS; i++)
         if (!wds[i].used) {
             wds[i].used = true;
             wds[i].dirid = id;
+            wd_held[i] = true;
             return (int16_t)(-32000 - i);
         }
     return VREF;
@@ -3567,6 +3586,7 @@ int16_t fm_system_vref(void)
     if (!realpath(system_folder_path(), full))
         return VREF;
     int16_t wd = wd_for(dir_id_for(rel_of(full)));
+    wd_hold(wd);
     return wd ? wd : VREF;
 }
 

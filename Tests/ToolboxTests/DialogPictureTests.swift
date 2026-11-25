@@ -175,6 +175,42 @@ extension BlueBox {
             tb_DisposeDialog(d)
         }
 
+        /// A disabled button item drawn active is pressed by a click all the
+        /// same, the program's filter taking it (GraphicConverter's start
+        /// notice): a button for the walk, not a dimmed one; one hilited
+        /// 255 is dimmed.
+        @Test func aDisabledButtonDrawnActiveIsForTheWalk() {
+            let d = open()
+            var title = [CChar](repeating: 0, count: 64)
+            var x: Int32 = 0, y: Int32 = 0
+            #expect(dialog_button(d, 5, &title, title.count, &x, &y) == 2)
+            #expect(String(cString: title) == "Later")
+            tb_HiliteControl(item(d, 5).handle, 255)
+            #expect(dialog_button(d, 5, &title, title.count, &x, &y) == 1)
+            tb_DisposeDialog(d)
+        }
+
+        /// The standard filter's Escape does not press a Cancel item that is
+        /// dimmed (SimpleImage's Later while its nag counts down: the flash
+        /// undimmed it), nor does Return a dimmed default button.
+        @Test func standardFilterLeavesADimmedButton() {
+            let d = open()
+            let later = item(d, 1).handle
+            _ = tb_SetDialogCancelItem(d, 1)
+            tb_DeactivateControl(later)
+            let evt = tb_NewPtr(16, false, true), hit = tb_NewPtr(2, false, true)
+            wr16(evt, 3) // keyDown
+            wr32(evt + 2, 0x0000_351B) // Escape
+            #expect(!dialog_std_filter(d, evt, hit))
+            wr32(evt + 2, 0x0000_240D) // Return
+            #expect(!dialog_std_filter(d, evt, hit))
+            #expect(tb_IsControlActive(later) == 0)
+            tb_ActivateControl(later)
+            #expect(dialog_std_filter(d, evt, hit))
+            #expect(rd16(hit) == 1)
+            tb_DisposeDialog(d)
+        }
+
         /// InterfaceLib's StdFilterProc presses the default button on Return
         /// for a program running a dialog in its own event loop (Conflict
         /// Catcher's demonstration notice), and leaves other keys alone.
@@ -705,6 +741,30 @@ extension BlueBox {
             wr16(spec + 2, 0xFFFF)
             tb_SetEntries(255, 0, spec)
             #expect(rgba(110, 110) == [255, 0, 0])
+        }
+
+        /// An inverse table made again for the same colours is the same
+        /// table (FarOut! makes one at every idle, and it is kept rather
+        /// than searched for again), and one for other colours is theirs.
+        @Test func inverseTablesFollowTheColours() {
+            launchTestApp()
+            _ = initToolbox()
+            let a = tb_GetCTable(8), b = tb_GetCTable(8)
+            // b's entry 0 (white) made red.
+            wr16(rd32(b) + 8 + 4, 0)
+            wr16(rd32(b) + 8 + 6, 0)
+            wr32(rd32(b), rd32(rd32(b)) &+ 1)
+            let itab = tb_NewHandle(6, false, true)
+            func table() -> [UInt8] { (0..<32768).map { rd8(rd32(itab) + 6 + UInt32($0)) } }
+            tb_MakeITable(a, itab, 5)
+            let first = table()
+            #expect(first[32767] == 0) // white is entry 0
+            tb_MakeITable(b, itab, 5)
+            let other = table()
+            #expect(other[32767] != 0)       // white is no longer entry 0's
+            #expect(other[0x7C00] == 0)      // red is
+            tb_MakeITable(a, itab, 5)
+            #expect(table() == first)
         }
 
         /// A tolerant palette's colours go where the Palette Manager's

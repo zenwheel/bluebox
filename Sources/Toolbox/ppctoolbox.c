@@ -871,6 +871,16 @@ int16_t tb_PPCBrowser(gaddr prompt, gaddr appl_label, int8_t default_specified, 
     return -128; /* userCanceledErr */
 }
 
+/* For the menu walker: how many ports the program has open (a helper
+ * waiting for its sessions, MacDOS's filters). */
+int ppctb_open_ports(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_PORTS; i++)
+        n += ports[i].used;
+    return n;
+}
+
 int16_t tb_PPCOpenSync(gaddr pb) { return ppctb_call(1, pb, false); }
 int16_t tb_PPCOpenAsync(gaddr pb) { return ppctb_call(1, pb, true); }
 int16_t tb_PPCStartSync(gaddr pb) { return ppctb_call(2, pb, false); }

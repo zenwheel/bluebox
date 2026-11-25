@@ -33,7 +33,7 @@
 #include "trap.h"
 
 enum {
-    siBadSoundInDevice = -220, siNoSoundInHardware = -221, siInvalidCompression = -223, siInvalidSampleRate = -225,
+    siNoSoundInHardware = -220, siBadSoundInDevice = -221, siInvalidCompression = -223, siInvalidSampleRate = -225,
     siInvalidSampleSize = -226, siDeviceBusyErr = -227, siBadDeviceName = -228, siBadRefNum = -229,
     siUnknownInfoType = -231, siUnknownQuality = -232, abortErr = -27, userCanceledErr = -128,
 };

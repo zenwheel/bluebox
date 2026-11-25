@@ -479,7 +479,9 @@ extension BlueBox {
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("snd ")), &answer) == 0 && answer & 0x20 != 0)
             let name = tb_NewPtr(256, false, true), icon = tb_NewPtr(4, false, true)
             #expect(tb_SPBGetIndexedDevice(1, name, icon) == 0 && pstring(at: name) == "Built-in" && rd32(icon) != 0)
-            #expect(tb_SPBGetIndexedDevice(2, name, icon) == -220)
+            // Past the last, siBadSoundInDevice (-221): MovieWorks' Sound counts
+            // the devices until it.
+            #expect(tb_SPBGetIndexedDevice(2, name, icon) == -221)
             let refnum = open()
             let info = tb_NewPtr(16, false, true)
             #expect(tb_SPBGetDeviceInfo(Int32(bitPattern: refnum), Int32(bitPattern: fourCC("srat")), info) == 0)

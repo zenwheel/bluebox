@@ -42,6 +42,11 @@ static bool finder_quit;
 static int quit_runs[32];
 static int nquit_runs;
 
+/* The Finder brought to the front by SetFrontProcess, until this
+ * process is again: GetFrontProcess says so.  (FinderLaunch brings the
+ * Finder forward and waits until it is in front, asking for ever.) */
+static bool finder_in_front;
+
 /* This process hidden by ShowHideProcess (below). */
 static bool proc_hidden;
 static int proc_nhidden;
@@ -52,6 +57,7 @@ void process_reset(void)
     nquit_runs = 0;
     proc_hidden = false;
     proc_nhidden = 0;
+    finder_in_front = false;
 }
 
 void process_finder_quit(void) { finder_quit = true; }
@@ -320,7 +326,13 @@ int16_t tb_SameProcess(gaddr a, gaddr b, gaddr same_out)
     return noErr;
 }
 
-int16_t tb_SetFrontProcess(gaddr psn) { return is_us(psn) || is_finder(psn) ? noErr : procNotFound; }
+int16_t tb_SetFrontProcess(gaddr psn)
+{
+    if (!is_us(psn) && !is_finder(psn))
+        return procNotFound;
+    finder_in_front = is_finder(psn);
+    return noErr;
+}
 
 /* This process hidden (ShowHideProcess, proc_hidden above), and the
  * windows that were shown then, to show again. */
@@ -484,6 +496,11 @@ void tb_TempDisposeHandle(gaddr h, gaddr result_code)
 
 int16_t tb_GetFrontProcess(gaddr psn, int32_t dummy)
 {
+    if (finder_in_front && !g_is_finder && !finder_quit) {
+        wr32(psn, 0);
+        wr32(psn + 4, FINDER_PSN);
+        return noErr;
+    }
     put_us(psn);
     return noErr;
 }

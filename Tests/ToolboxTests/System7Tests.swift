@@ -1028,6 +1028,25 @@ extension BlueBox {
             #expect(opened.allSatisfy { seen.contains($0) })
             #expect(seen.count < 64)
         }
+
+        /// The System Folder's working directory, as SysEnvirons gives it,
+        /// stays open when a program opens the System Folder (the same
+        /// working directory) and closes it: the Dictionary Editor then
+        /// counted through the closed one's files for ever.
+        @Test func theSystemsWorkingDirectoryStaysOpen() {
+            launchTestApp()
+            let sys = fm_system_vref()
+            #expect(sys <= -32000)
+            let pb = tb_NewPtr(Int32(WDPBRec_SIZEOF), true, true), name = tb_NewPtr(256, true, true)
+            wr16(pb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: sys))
+            #expect(tb_PBOpenWD(pb, false) == 0)
+            #expect(tb_PBCloseWD(pb, false) == 0)
+            let cpb = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), true, true)
+            wr32(cpb + UInt32(IOParam_ioNamePtr_off), name)
+            wr16(cpb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: sys))
+            wr16(cpb + UInt32(FileParam_ioFDirIndex_off), 1)
+            #expect(tb_PBGetCatInfo(cpb, false) == 0)
+        }
     }
 
     @Suite struct HostTextFiles {

@@ -7,6 +7,7 @@
 
 #include "log.h"
 #include "machine.h"
+#include "ppc_bridge.h"
 #include "lowmem_gen.h"
 #include "ppc_bridge.h"
 #include "tb_internal.h"
@@ -560,7 +561,15 @@ void trap_aline(cpu68k *c, uint16_t op)
      * Mac ran it natively, never by the 68k A-line vector: a PowerPC
      * program's nil record written over the vectors (3D Buttons
      * Installer's StandardGetFile reply, at 0) didn't stop its calls. */
-    if (rd32(0x28) != aline_vector_stub && !ppc_trap_word_at(c->op_pc)) {
+    /* Nor a call PowerPC code makes through InterfaceLib, which goes to
+     * the trap table, nor a routine descriptor's _MixedModeMagic, which
+     * the emulator knows itself: neither goes through the vector.  Nor
+     * any trap while a PowerPC program runs, whose writes through a nil
+     * pointer don't reach a Power Macintosh emulator's vectors:
+     * BioAssistant and ImageMapper write 0x2F4 over the vector, and their
+     * next HLockHi, grow-zone call or 68k CDEF's StripAddress ran off into
+     * the vector table. */
+    if (rd32(0x28) != aline_vector_stub && op != 0xAAFE && !g_ppc_mode && !ppc_trap_word_at(c->op_pc)) {
         /* An app or debugger owns the A-line vector. */
         cpu_exception(c, 10, c->op_pc);
         return;

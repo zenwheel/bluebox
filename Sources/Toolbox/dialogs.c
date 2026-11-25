@@ -1363,6 +1363,18 @@ static void flash_button(gaddr d, int n)
     tb_HiliteControl(ch, 0);
 }
 
+/* Whether item n is a control dimmed for now (deactivated, or hilited
+ * 255): a key does not press it, as a click would not (SimpleImage's
+ * "Later", its Cancel item, dimmed while the nag counts down: Escape
+ * undimmed it and answered the nag early, and the program ignored it). */
+static bool item_dimmed(gaddr d, int n)
+{
+    if (!(item_type(d, n) & ctrlItem))
+        return false;
+    gaddr ch = item_handle(d, n);
+    return ch && rd32(ch) && ctl_find(ch) && ControlRecord_contrlHilite(rd32(ch)) == 255;
+}
+
 /* The standard filter: Return and Enter press the default button; Escape
  * and Command-period the cancel button (when one is set). */
 bool dialog_std_filter(gaddr d, gaddr evt, gaddr itemp)
@@ -1380,7 +1392,7 @@ bool dialog_std_filter(gaddr d, gaddr evt, gaddr itemp)
         int x = extra_index(d, false);
         n = x >= 0 ? extras[x].cancel : 0;
     }
-    if (!item_enabled(d, n))
+    if (!item_enabled(d, n) || item_dimmed(d, n))
         return false;
     flash_button(d, n);
     wr16(itemp, (uint16_t)n);
@@ -2003,8 +2015,8 @@ uint32_t dialog_signature(gaddr d)
     return h;
 }
 
-/* Whether item n is a push button a click would press now (2: shown,
- * active and enabled), one that may become so (1: dimmed, as a nag's "Not
+/* Whether item n is a push button a click would press now (2: shown and
+ * active), one that may become so (1: dimmed, as a nag's "Not
  * Yet" while it counts down), or neither (0); -1 past the last item.  For
  * a button, its title and its centre on the screen. */
 int dialog_button(gaddr d, int n, char *title, size_t size, int *x, int *y)
@@ -2030,7 +2042,10 @@ int dialog_button(gaddr d, int n, char *title, size_t size, int *x, int *y)
     pixdst px = qd_port_pixels(d);
     *x = (r.left + r.right) / 2 - px.bounds.left;
     *y = (r.top + r.bottom) / 2 - px.bounds.top;
-    return (type & itemDisable) || ControlRecord_contrlHilite(rd32(h)) == 255 ? 1 : 2;
+    /* A disabled item that is drawn active is pressed by a click all the
+     * same: the program's filter takes it (GraphicConverter's start
+     * notice, whose OK and Order Form are disabled items). */
+    return ControlRecord_contrlHilite(rd32(h)) == 255 ? 1 : 2;
 }
 
 /* For the menu walker: the first edit text item shown with nothing typed
