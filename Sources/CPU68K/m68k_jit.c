@@ -278,6 +278,10 @@ static void load(tctx *t, int sz)
 /* The sz bytes of w2 to w1 (flags and x0-x18 lost). */
 static void store(tctx *t, int sz, bool watched)
 {
+    if (watched && g_jit_store_pcs) { /* which instruction stored, for the heap watch */
+        a64_mov32(&t->b, 9, t->ipc);
+        a64_ldst(&t->b, A64_STRW, 9, HC, FIELD(op_pc));
+    }
     mask_addr(t);
     uint32_t to_hw = hw_check(t);
     jit_store(&t->b, sz, watched, watched ? H_ST8 : H_PST8);

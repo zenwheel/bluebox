@@ -91,5 +91,77 @@ extension BlueBox {
             let v = rd32(0x98)
             #expect(rd16(v) == 0x4E73 && mm_block_end(v) - v >= 0x30)
         }
+
+        /// DisposeGWorld disposes of GWorlds only: RubikSolver disposes of
+        /// the port GetGWorld gave it, its window, in an update.
+        @Test func disposeGWorldLeavesAWindowAlone() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = tb_NewCWindow(0, rectAt(40, 40, 240, 340), pstr("Test"), 1, 0, 0xFFFF_FFFF, 0, 0)
+            let vis = rd32(w + UInt32(GrafPort_visRgn_off))
+            tb_DisposeGWorld(w)
+            #expect(mm_handle_valid(vis) && rd32(w + UInt32(GrafPort_visRgn_off)) == vis)
+            #expect(mm_check_zone(rd32(UInt32(LM_ApplZone))))
+            tb_DisposeWindow(w)
+        }
+
+        /// GetProcessInformation fills the record as far as its length
+        /// says: TakeABreak's has no processAppSpec, and what follows it
+        /// is no FSSpec to write.
+        @Test func processInformationStopsAtTheRecordsLength() {
+            launchTestApp()
+            let psn = tb_NewPtr(8, false, true)
+            #expect(tb_GetCurrentProcess(psn) == 0)
+            let info = tb_NewPtr(64, false, true)
+            let guardPtr = tb_NewPtr(4, false, true)
+            wr32(info, 56)                    // System 7.0's record
+            wr32(info + 56, guardPtr)         // whatever follows it
+            #expect(tb_GetProcessInformation(psn, info) == 0)
+            #expect(rd32(guardPtr) == 0 && tb_GetPtrSize(guardPtr) == 4)
+            #expect(rd32(info + 16) == fourCC("APPL"))
+            wr32(info, 60)
+            let spec = tb_NewPtr(70, false, true)
+            wr32(info + 56, spec)
+            #expect(tb_GetProcessInformation(psn, info) == 0 && rd16(spec) != 0)
+            #expect(mm_check_zone(rd32(UInt32(LM_ApplZone))))
+        }
+
+        /// The System file opened by its place in the System Folder is a
+        /// file of its own, read only: what a program does to a resource
+        /// it took from there goes when it closes it (PowerStrip makes the
+        /// printer's name a C string where it lies).
+        @Test func theSystemFileOpenedAgainIsACopy() {
+            launchTestApp()
+            let vref = tb_NewPtr(2, false, true), dir = tb_NewPtr(4, false, true)
+            #expect(tb_FindFolder(-32768, Int32(bitPattern: fourCC("macs")), 0, vref, dir) == 0)
+            for _ in 0..<2 {
+                let rn = tb_HOpenResFile(Int16(bitPattern: rd16(vref)), Int32(bitPattern: rd32(dir)), pstr("System"), 1)
+                #expect(rn > 0)
+                let h = tb_GetString(-8192)
+                #expect(h != 0 && rd8(rd32(h)) > 0 && rd8(rd32(h)) < 64)
+                wr8(rd32(h), 0x50) // made a C string of
+                tb_CloseResFile(rn)
+                #expect(resErr() == 0)
+            }
+            #expect(mm_check_zone(rd32(UInt32(LM_SysZone))))
+        }
+
+        /// The Window Manager erases on the screen: a window whose port the
+        /// program has pointed at pixels of its own is left to its update,
+        /// not erased in screen coordinates through it (MacCheck's buffer
+        /// was smaller than its window, and SizeWindow went past it).
+        @Test func windowsDrawingOffscreenAreNotErasedThroughTheirPorts() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = tb_NewWindow(0, rectAt(40, 40, 240, 340), pstr("Test"), 1, 0, 0xFFFF_FFFF, 0, 0)
+            let pixels = tb_NewPtr(64, false, true), after = tb_NewPtr(16, false, true)
+            for i in 0..<16 { wr8(after + UInt32(i), 0x5A) }
+            wr32(w + UInt32(GrafPort_portBits_off), pixels)
+            tb_SizeWindow(w, 400, 300, 1)
+            #expect(rd8(after) == 0x5A && rd8(after + 15) == 0x5A)
+            #expect(mm_check_zone(rd32(UInt32(LM_ApplZone))))
+            wr32(w + UInt32(GrafPort_portBits_off), rd32(UInt32(LM_ScrnBase)))
+            tb_DisposeWindow(w)
+        }
     }
 }

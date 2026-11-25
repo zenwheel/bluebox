@@ -183,7 +183,7 @@ static void dispatch_native(ppc_cpu *c, uint32_t index)
         return;
     }
     if (!mm_debug_after_call(natives[index].name))
-        ppc_halt(c, "heap damaged by %s", natives[index].name);
+        ppc_halt(c, "heap damaged by %s%s", natives[index].name, mm_damage_hint());
     else if (!code_check_after_call(natives[index].name))
         ppc_halt(c, "code changed by %s", natives[index].name);
 }
@@ -2068,10 +2068,18 @@ bool cfm_launch(const char *app_path, char *err, size_t errlen)
     else
         app_dir[0] = 0;
     gestalt_powerpc();
-    /* Location 0 holds 0 again (machine.c points it at zeros of its own
-     * for 68k programs): PowerPC programs test what a nil handle holds,
-     * and iView MediaPro's startup went round for ever on the answer. */
-    wr32(0, 0);
+    /* Location 0 points at zeros of their own (machine.c), and for
+     * PowerPC programs the first long there points 16 bytes on, at zeros:
+     * a list followed through a nil handle then ends at its next field,
+     * where with zeros there it led round to itself (iView MediaPro's
+     * startup, and Blue Box's own walk of its window's controls, one of
+     * them an empty handle, went round for ever), and a nil handle
+     * dereferenced is still an address with nothing at it, not 0 (Control
+     * Commander walks a nil handle's 12-byte records up to what it points
+     * to plus its size less 12, unsigned: from 0, all of memory). */
+    gaddr nil_target = rd32(0);
+    if (nil_target)
+        wr32(nil_target, nil_target + 16);
     /* The application is fragment 0 (named "": imports find it only by
      * its name in the 'cfrg', as MacPerl's extensions do). */
     frags[0].path[0] = 0;

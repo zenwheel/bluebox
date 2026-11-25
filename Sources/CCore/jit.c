@@ -13,6 +13,8 @@
 #include <pthread.h>
 #endif
 
+BB_HOST bool g_jit_store_pcs;
+
 /* ------------------------------------------------------------------ */
 /* Executable memory */
 
@@ -498,6 +500,8 @@ void jit_engine_cache(jit_engine *e, const char *dir, const char *name)
 
 static jit_cache *cache_of(jit_engine *e)
 {
+    if (g_jit_store_pcs)
+        return NULL; /* translations of another shape: not the cache's */
     if (!e->cache_tried) {
         e->cache_tried = true;
         if (e->cache_dir[0] && e->cache_name[0])

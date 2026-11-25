@@ -189,7 +189,7 @@ extern uint32_t g_app_creator;
  * not ours to see: about a System 7.5 Finder's. */
 #define OTHER_PARTITION 0x100000u
 
-int16_t tb_GetProcessInformation(gaddr psn, gaddr info)
+static int16_t process_info(gaddr psn, gaddr info)
 {
     machine_ae_process other;
     if (other_run(psn, &other)) {
@@ -264,6 +264,30 @@ int16_t tb_GetProcessInformation(gaddr psn, gaddr info)
     if (spec && g_app_path[0])
         fm_spec_for_path(g_app_path, spec);
     return noErr;
+}
+
+/* The record is filled as far as its processInfoLength says, as the
+ * Process Manager filled it: a program with a shorter one (System 7.0's,
+ * without processAppSpec) has whatever follows it as the pointer to the
+ * FSSpec, and TakeABreak's had a 4-byte block's header written over. */
+int16_t tb_GetProcessInformation(gaddr psn, gaddr info)
+{
+    uint32_t len = rd32(info);
+    LOGF(LOG_TRAPS, "  GetProcessInformation: a %u-byte record, processAppSpec %08X\n", len,
+         len >= ProcessInfoRec_SIZEOF ? ProcessInfoRec_processAppSpec(info) : 0);
+    if (len >= ProcessInfoRec_SIZEOF)
+        return process_info(psn, info);
+    gaddr tmp = mm_scratch_ptr(ProcessInfoRec_SIZEOF, true);
+    if (!tmp)
+        return memFullErr;
+    gmemcpy(tmp, info, len);
+    if (len < ProcessInfoRec_processName_off + 4)
+        wr32(tmp + ProcessInfoRec_processName_off, 0);
+    int16_t err = process_info(psn, tmp);
+    if (len > 4)
+        gmemcpy(info + 4, tmp + 4, len - 4);
+    tb_DisposePtr(tmp);
+    return err;
 }
 
 void hfs_make_fsref(gaddr ref, const char *path); /* hfsplus.c */

@@ -1111,6 +1111,19 @@ void tb_CloseResFile(int16_t rn)
  * own map must stay; Nisus Compact opens its modules again with
  * OpenResFile, keeps that map as its current file and loads segments from
  * the modules opened after it. */
+/* Whether path is the System file's place: "System" in the System Folder
+ * (by their real paths: the folder may be named through a link). */
+static bool is_system_file(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    if (!slash || strcmp(slash + 1, "System"))
+        return false;
+    char dir[1024], a[PATH_MAX], b[PATH_MAX];
+    snprintf(dir, sizeof dir, "%.*s", (int)(slash - path), path);
+    const char *folder = fm_system_folder_host();
+    return folder && realpath(dir, a) && realpath(folder, b) && !strcmp(a, b);
+}
+
 static int16_t open_path_perm(const char *path, int perm)
 {
     bool open_already = false;
@@ -1130,6 +1143,22 @@ static int16_t open_path_perm(const char *path, int perm)
     if (!appledouble_read(path, &mf, err, sizeof err)) {
         uint8_t *fork;
         size_t len;
+        /* Blue Box's System file, which the host has no copy of (it is
+         * made as the machine boots), opened by its place in the System
+         * Folder: a map of its own, read only, made from what the System
+         * file was made from, as opening a file already open for reading
+         * gives.  PowerStrip opens the System file, takes the printer's
+         * name from 'STR ' -8192, makes it a C string where it lies and
+         * closes the file; given the System file's own copy each time, it
+         * went on making C strings of C strings, 80 bytes from an 8-byte
+         * block. */
+        resfile *sys = file_for(sys_refnum);
+        if (sys && !sys->path && sys->fork && sys->len && is_system_file(path)) {
+            int16_t rn = open_fork(path, sys->fork, sys->len, true, rd32(LM_TheZone));
+            if (rn >= 0)
+                file_for(rn)->rd_perm = true;
+            return rn;
+        }
         if (fm_desktop_file(path, &fork, &len) || /* System 6's, made for the volume */
             fm_library_file(path, &fork, &len)) {  /* a library of the system's that is ours */
             int16_t rn = rm_open_host_file(path, fork, (uint32_t)len, true);

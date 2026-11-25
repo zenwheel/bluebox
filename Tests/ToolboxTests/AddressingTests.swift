@@ -152,18 +152,18 @@ extension BlueBox {
                 let z = rd32(UInt32(LM_ApplZone))
                 let p = tb_NewPtr(10, false, true)
                 #expect(rd32(p - 8) >> 30 == 1)
-                #expect(rd32(p - 8) & 0x00FF_FFFF == 20 && (rd32(p - 8) >> 24) & 0x0F == 2)
+                #expect(rd32(p - 8) & 0x00FF_FFFF == 32 && (rd32(p - 8) >> 24) & 0x0F == 14) // 12 of them its grace area
                 #expect(rd32(p - 4) == z && tb_GetPtrSize(p) == 10)
                 let h = tb_NewHandle(37, false, true)
                 let d = rd32(h)
-                #expect(rd32(d - 8) >> 30 == 2 && rd32(d - 8) & 0x00FF_FFFF == 48)
+                #expect(rd32(d - 8) >> 30 == 2 && rd32(d - 8) & 0x00FF_FFFF == 60)
                 #expect(rd32(d - 4) == h - z && tb_GetHandleSize(h) == 37)
                 #expect(tb_RecoverHandle(d, false) == h)
                 tb_HLock(h)
                 #expect(rd32(h) == d | 0x8000_0000 && rd32(d - 8) >> 30 == 2)  // the flags aren't in the header
                 tb_HUnlock(h)
                 let small = tb_NewHandle(0, false, true)
-                #expect(rd32(rd32(small) - 8) & 0x00FF_FFFF == 12)  // the smallest block
+                #expect(rd32(rd32(small) - 8) & 0x00FF_FFFF == 20)  // a header and the grace area
                 tb_SetHandleSize(h, 5000)
                 tb_DisposePtr(p)
                 _ = tb_CompactMem(0x7FFF_FFFF, false)

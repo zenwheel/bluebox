@@ -38,7 +38,7 @@ extension BlueBox {
         /// takes such a heap as the Memory Manager walks it.
         @Test func blocksCarvedToWordsAreAHeap() {
             #expect(!g_mem_24bit)
-            let p = tb_NewPtr(36, false, false) // 48 bytes with its header
+            let p = tb_NewPtr(20, false, false) // 48 bytes with its header and 16-byte grace area
             #expect(p != 0 && rd32(p - 8) == 48)
             wr32(p - 8, 16)
             for (at, size) in [(p + 4, UInt32(18)), (p + 22, UInt32(14))] {
@@ -164,6 +164,35 @@ extension BlueBox {
             // A copy whose source wraps, overlapping its destination.
             gmemcpy(0xFFFF_FFFA, 0xFFFF_FFF8, 12)
             #expect(rd8(0xFFFF_FFFA) == 1 && rd8(0xFFFF_FFFD) == 4 && rd8(0xFFFF_FFFE) == 0xAA && rd8(5) == 0xAA && rd8(6) == 15)
+        }
+
+        /// A master pointer the program pointed elsewhere on purpose is
+        /// left to it, as the Memory Manager left it: two handles' swapped
+        /// (WordHunter swaps its buffers so), one emptied (Plug Master
+        /// empties a resource's handle itself), one at another block.  Any
+        /// other value is damage.
+        @Test func zoneCheckLetsAProgramRepointAHandle() {
+            let a = tb_NewHandle(40, false, false), b = tb_NewHandle(60, false, false)
+            let pa = rd32(a), pb = rd32(b), p = tb_NewPtr(30, false, false)
+            wr32(a, pb)
+            wr32(b, pa)
+            #expect(mm_check_zone(appZone))
+            wr32(a, 0)
+            #expect(mm_check_zone(appZone))
+            wr32(a, p)
+            #expect(mm_check_zone(appZone))
+            wr32(a, pb + 6) // into another block's data
+            #expect(mm_check_zone(appZone))
+            wr32(a, pa + 6) // into its own: a stray store, unlocked
+            #expect(!mm_check_zone(appZone))
+            wr32(a, 0x1234) // outside the heaps
+            #expect(!mm_check_zone(appZone))
+            wr32(a, pa)
+            wr32(b, pb)
+            #expect(mm_check_zone(appZone))
+            tb_DisposeHandle(a)
+            tb_DisposeHandle(b)
+            tb_DisposePtr(p)
         }
 
         /// A locked handle's master pointer stepped into its own block is
@@ -683,7 +712,7 @@ extension BlueBox {
 
             // Handles: the master pointers stay; the rest comes back.
             let h = tb_NewHandle(300, false, false)
-            let withMasters = zcbFree(sub) + 320 // 300 bytes and a header, in 16-byte multiples
+            let withMasters = zcbFree(sub) + 336 // 300 bytes, a header and a grace area, in 16-byte multiples
             let blocker = tb_NewPtr(16, false, false)
             tb_SetHandleSize(h, 5000) // moves past the pointer
             #expect(zcbFree(sub) == freeBytes(sub))
@@ -831,7 +860,7 @@ extension BlueBox {
                     let size = Int32(i % 7 == 0 ? 2000 : 100 + Int.random(in: 0..<900, using: &rng))
                     let p = tb_NewPtr(size, false, false)
                     #expect(p != 0)
-                    let need = (UInt32(size) + 12 + 15) & ~15
+                    let need = (UInt32(size) + 12 + 16 + 15) & ~15 // header and grace area
                     if let w = lowestFree(appZone, need) { #expect(w > p - 12, "pointer \(i) above a free block") }
                     ptrs.append(p)
                 } else if r < 7 {

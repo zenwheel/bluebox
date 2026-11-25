@@ -449,6 +449,50 @@ bluebox inspect "SimpleText" --type snd --id 128 --export sounds
 `--type` and `--id` choose resources; chosen ones with no modern format are
 saved as they are (`.bin`).
 
+### Finding what damages a heap
+
+Programs that write past the end of a block destroy the header of the
+block after it, and the crash comes later, somewhere else. Two debugging
+options find the culprit:
+
+- `BLUEBOX_HEAPCHECK=n` checks the heaps after every nth Toolbox call (1
+  for every one) and stops the program with "heap damaged by X", the call
+  after which the damage was found. With 1, it also checks on the way into
+  each call, so damage the program's own code did between two calls is
+  told from damage a call did.
+- `BLUEBOX_HEAPWATCH=1` stops the program at the very instruction that
+  writes into a heap's structure: a block's header, a zone header's
+  `bkLim` or `hFstFree`, or a master pointer (changing a master pointer's
+  flags, as 24-bit programs do with `BSET #7`, is allowed). It watches the
+  68k and PowerPC processors, interpreted or translated, and only the
+  program's own stores: the Toolbox's writes are not watched. The log
+  names the instruction, its address and routine (the `CODE` resource and
+  offset, or the PowerPC fragment, and the MacsBug or traceback name), and
+  the block it ran past the end of (pointer or handle, its size, the
+  resource it holds) and by how much; stores into a block's unused tail
+  are logged and allowed. A run watched this way is slower: up to twice
+  as slow on busy PowerPC code, little on most programs.
+
+  It watches the Toolbox's own writes too (but the Memory Manager's): a
+  Toolbox call that writes past a block, or into a header, is named with
+  the Blue Box routines that did it.
+
+```sh
+BLUEBOX_HEAPWATCH=1 bluebox run "Some Program" --headless --walk-menus --log mem
+```
+
+Every block a program makes also has a small grace area after it, which
+it never sees (`GetPtrSize` and `GetHandleSize` say what it asked for): a
+program that writes a few bytes past a block, as many did harmlessly on
+a real Mac, leaves the next block's header whole. The log says when a
+block was written past its end. A program that writes further than the
+16 bytes given can have more (up to 128, or none with 0), and a heap
+damaged after a block says which to try:
+
+```sh
+bluebox set "Firefall Demo" grace-area 32
+```
+
 ## After Dark
 
 After Dark's graphics modules (Flying Toasters, Fish!, the third-party ones

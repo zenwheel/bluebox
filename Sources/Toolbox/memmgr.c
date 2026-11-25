@@ -53,6 +53,33 @@ enum { TRAILER = 12 }; /* the zone's last block, in both formats */
  * left, leaving trails.  The 24-bit Memory Manager's were longs. */
 #define GRAIN (g_mem_24bit ? 4u : 16u)
 
+/* Grace areas: every block made or resized gets a few bytes more than
+ * asked for, hidden in its size correction (GetPtrSize and GetHandleSize
+ * say what was asked).  Programs that write a little past their blocks
+ * (a string's terminating zero, one rectangle too many, a size counted
+ * from 1) wrote into the next block's header, which on a real Mac was
+ * often harmless for where blocks happened to be; here it destroyed the
+ * heap.  In a 32-bit heap the unused tail is filled with GRACE_FILL and
+ * the header's reserved byte says so (GRACE_MARK), so damage to it is
+ * seen (check_tail: when the block is disposed of or resized, and by the
+ * heap check) and the overrunning block named; blocks made before (a
+ * snapshot's) have no mark and aren't looked at.  A 24-bit header's size
+ * correction holds 15 at most: there the grace is 12 bytes at most, and
+ * not checked.  The default is GRACE_DEFAULT bytes; a program's setting
+ * (grace-area, machine_set_heap_grace) changes it. */
+enum { GRACE_DEFAULT = 16, GRACE_MOST = 128, GRACE_FILL = 0xA5, GRACE_MARK = 0x47 };
+BB_HOST static uint32_t grace = GRACE_DEFAULT;
+BB_HOST static bool grace_chosen; /* by a setting, or the table of programs known to need one */
+
+void machine_set_heap_grace(int bytes, bool chosen)
+{
+    grace = bytes < 0 ? GRACE_DEFAULT : bytes > GRACE_MOST ? GRACE_MOST : (uint32_t)bytes;
+    grace_chosen = chosen;
+}
+int machine_heap_grace(void) { return (int)grace; }
+
+static inline uint32_t grace_bytes(void) { return g_mem_24bit && grace > 12 ? 12 : grace; }
+
 /* What the Memory Manager reports at most (free space, Gestalt's RAM):
  * 128 MB, about what the Quadra 800 we answer as could hold (136 MB).
  * Programs add these up in signed longs (SpookHouse adds its own pool to
@@ -85,7 +112,9 @@ static inline gaddr mp_ptr(gaddr mp) { return mem_strip(rd32(mp)); }
 /* Point master pointer mp at data, keeping its flags in 24-bit mode. */
 static inline void mp_point(gaddr mp, gaddr data)
 {
+    g_mm_own++;
     wr32(mp, g_mem_24bit ? ((uint32_t)rd8(mp) << 24) | (data & 0x00FFFFFFu) : data);
+    g_mm_own--;
 }
 
 /* Block b's handle state (b in zone z): in 24-bit mode its master
@@ -108,47 +137,134 @@ static inline uint8_t h_state(gaddr h, gaddr b) { return g_mem_24bit ? rd8(mem_s
 static inline void h_set_state(gaddr h, gaddr b, uint8_t state)
 {
     enum { FLAGS = ST_LOCK | ST_PURGE | ST_RSRC };
+    g_mm_own++;
     if (g_mem_24bit)
         wr8(mem_strip(h), state);
     else
         wr8(b + 1, (uint8_t)((rd8(b + 1) & ~FLAGS) | (state & FLAGS)));
+    g_mm_own--;
 }
 
 /* Counts the changes to blocks' headers (find_lowest's note of where to
  * start holds while it is the same). */
 static uint32_t heap_gen;
 
+static void watch_mark_block(gaddr b);
+static void grace_fill(gaddr b);
+static uint32_t phys_bare(uint32_t logical, uint32_t extra);
+/* The heap watch's marks follow every header written (heapwatch.c). */
+static inline void watch_block(gaddr b)
+{
+    if (__builtin_expect(g_heapwatch, 0))
+        watch_mark_block(b);
+}
+
 static void b_set(gaddr b, unsigned use, uint8_t state, uint8_t sizec, uint32_t psize, uint32_t loc)
 {
     heap_gen++;
+    g_mm_own++;
     if (g_mem_24bit) {
         wr32(b, (uint32_t)use << 30 | (uint32_t)(sizec & 0x0F) << 24 | (psize & 0x00FFFFFFu));
         wr32(b + 4, loc);
-        return;
+    } else {
+        wr8(b, (uint8_t)(use << 6));
+        wr8(b + 1, state);
+        wr8(b + 2, 0);
+        wr8(b + 3, sizec);
+        wr32(b + 4, psize);
+        wr32(b + 8, loc);
+        if (use != USE_FREE)
+            grace_fill(b);
     }
-    wr8(b, (uint8_t)(use << 6));
-    wr8(b + 1, state);
-    wr8(b + 2, 0);
-    wr8(b + 3, sizec);
-    wr32(b + 4, psize);
-    wr32(b + 8, loc);
+    g_mm_own--;
+    watch_block(b);
 }
 
 static inline void b_set_psize(gaddr b, uint32_t psize)
 {
     heap_gen++;
+    g_mm_own++;
     if (g_mem_24bit)
         wr32(b, (rd32(b) & 0xFF000000u) | (psize & 0x00FFFFFFu));
     else
         wr32(b + 4, psize);
+    g_mm_own--;
+    watch_block(b);
 }
 
 static inline void b_set_sizec(gaddr b, uint8_t sizec)
 {
+    g_mm_own++;
     if (g_mem_24bit)
         wr8(b, (uint8_t)((rd8(b) & 0xF0) | (sizec & 0x0F)));
-    else
+    else {
         wr8(b + 3, sizec);
+        grace_fill(b);
+    }
+    g_mm_own--;
+    watch_block(b);
+}
+
+/* A 32-bit block's unused tail filled, and marked so, when it has a grace
+ * area. */
+static void grace_fill(gaddr b)
+{
+    uint32_t ps = rd32(b + 4), sc = rd8(b + 3);
+    bool fill = grace && sc && ps >= HDR + sc;
+    g_mm_own++;
+    if (fill)
+        gmemset(b + ps - sc, GRACE_FILL, sc);
+    wr8(b + 2, fill ? GRACE_MARK : 0);
+    g_mm_own--;
+}
+
+/* Whether block b (32-bit, in use, marked) had its tail written past its
+ * data: logged with the block, and the tail filled again.  why: what the
+ * Memory Manager was doing. */
+static unsigned tails_told;
+static void check_tail(gaddr b, const char *why)
+{
+    if (g_mem_24bit || rd8(b + 2) != GRACE_MARK || b_use(b) == USE_FREE)
+        return;
+    uint32_t sc = b_sizec(b), ps = b_psize(b);
+    if (ps < HDR + sc)
+        return;
+    gaddr t = b + ps - sc;
+    uint32_t worst = 0;
+    for (uint32_t i = 0; i < sc; i++)
+        if (rd8(t + i) != GRACE_FILL)
+            worst = i + 1;
+    if (!worst)
+        return;
+    g_mm_own++;
+    gmemset(t, GRACE_FILL, sc);
+    g_mm_own--;
+    if (tails_told >= 30)
+        return;
+    tails_told++;
+    char name[128];
+    mm_watch_name_block(b, name, sizeof name);
+    uint32_t lsize = b_lsize(b), room = phys_bare(lsize, 0) - HDR - lsize;
+    log_printf("mm: %s was written %u bytes past its end (found %s)%s\n", name, worst, why,
+               worst > room ? ": its grace area kept the next block's header whole" : "");
+    if (worst > room && !grace_chosen) {
+        char app[40], value[8], why[96];
+        mm_app_name(app, sizeof app);
+        uint32_t more = worst > grace / 2 ? (grace * 2 > GRACE_MOST ? GRACE_MOST : grace * 2) : grace;
+        log_printf("mm: this program needs grace areas of at least %u bytes (bluebox set \"%s\" grace-area %u)%s\n",
+                   worst, app, more, worst >= sc ? "; it may have written further than the grace area" : "");
+        snprintf(value, sizeof value, "%u", more);
+        snprintf(why, sizeof why, "it writes %u bytes past the end of a heap block", worst);
+        tb_option_hint("grace-area", value, why);
+    }
+}
+
+/* The program's name, as `bluebox set` takes it (CurApName). */
+void mm_app_name(char *out, size_t n)
+{
+    char name[64];
+    pstr_to_c(LM_CurApName, name, sizeof name);
+    snprintf(out, n, "%s", name[0] ? name : "the program");
 }
 
 static inline gaddr z_first(gaddr z) { return z + Zone_heapData_off; }
@@ -210,13 +326,16 @@ static uint32_t cap(uint32_t v) { return v > g_mem_report_cap ? g_mem_report_cap
 
 /* Physical size for a logical size: header + data, a multiple of GRAIN, at
  * least MIN_BLOCK; 0 when it can't be had (a 24-bit header holds 24 bits). */
-static uint32_t phys_for(uint32_t logical)
+static uint32_t phys_bare(uint32_t logical, uint32_t extra)
 {
-    uint64_t p = ((uint64_t)logical + HDR + GRAIN - 1) & ~(uint64_t)(GRAIN - 1);
+    uint64_t p = ((uint64_t)logical + extra + HDR + GRAIN - 1) & ~(uint64_t)(GRAIN - 1);
     if (p < MIN_BLOCK)
         p = MIN_BLOCK;
     return p > (g_mem_24bit ? 0x00FFFFFCu : 0xFFFFFFF0u) ? 0 : (uint32_t)p;
 }
+
+/* ... with the grace area after the data. */
+static uint32_t phys_for(uint32_t logical) { return phys_bare(logical, grace_bytes()); }
 
 /* The zone's allocPtr is the rover: allocation searches from it (next
  * fit), as the Memory Manager did, rather than from the zone's start.  It
@@ -390,12 +509,16 @@ static void write_trailer(gaddr lim)
 static void link_masters(gaddr z, gaddr first, unsigned n)
 {
     /* Thread new master pointers onto the zone's free list. */
+    g_mm_own++;
     gaddr head = Zone_hFstFree(z);
     for (unsigned i = n; i-- > 0;) {
         wr32(first + i * 4, head);
         head = first + i * 4;
     }
     Zone_set_hFstFree(z, head);
+    g_mm_own--;
+    if (g_heapwatch)
+        heapwatch_mark(first, first + n * 4);
 }
 
 void mm_init_zone(gaddr z, gaddr limit, uint16_t more_masters)
@@ -403,12 +526,20 @@ void mm_init_zone(gaddr z, gaddr limit, uint16_t more_masters)
     limit &= ~3u;
     if (scratch_zone >= z && scratch_zone < limit) /* made over: the system heap made again */
         scratch_zone = scratch_lim = 0;
+    g_mm_own++;
     gmemset(z, 0, Zone_SIZEOF);
+    g_mm_own--;
     gaddr first = z_first(z);
     gaddr lim = grain_end(first, limit - TRAILER);
     forget_subzones(z, limit);
+    g_mm_own++;
     Zone_set_bkLim(z, lim);
+    g_mm_own--;
     Zone_set_moreMast(z, more_masters ? more_masters : 32);
+    if (g_heapwatch) { /* its bkLim and hFstFree */
+        heapwatch_mark(z, z + 4);
+        heapwatch_mark(z + Zone_hFstFree_off, z + Zone_hFstFree_off + 4);
+    }
     b_set(first, USE_FREE, 0, 0, lim - first, 0);
     write_trailer(lim);
     Zone_set_zcbFree(z, (int32_t)(lim - first));
@@ -486,7 +617,9 @@ static bool grow_zone_by(gaddr z, uint32_t need, bool exact)
     b_set(lim, USE_FREE, 0, 0, newlim - lim, 0);
     zone_free_add(z, newlim - lim);
     write_trailer(newlim);
+    g_mm_own++;
     Zone_set_bkLim(z, newlim);
+    g_mm_own--;
     wr32(LM_HeapEnd, newlim);
     LOGF(LOG_MEM, "mm: application zone grown to %08X\n", newlim);
     return true;
@@ -617,7 +750,10 @@ static uint32_t compact(gaddr z)
         }
         if (dst && use == USE_REL && !(blk_state(z, b) & ST_LOCK)) {
             LOGF(LOG_MEM, "mm: compacting moved handle %08X from %08X to %08X\n", z + b_loc(b), b + HDR, dst + HDR);
+            g_mm_own++;
             gmemcpy(dst, b, ps);
+            g_mm_own--;
+            watch_block(dst);
             mp_point(z + b_loc(dst), dst + HDR); /* update the master pointer */
             dst += ps;
             gaddr next = b + ps;
@@ -652,7 +788,9 @@ static void purge(gaddr z)
     for (gaddr b = z_first(z); b < lim; b = b_next(b)) {
         if (b_use(b) == USE_REL && (blk_state(z, b) & (ST_PURGE | ST_LOCK)) == ST_PURGE) {
             gaddr h = z + b_loc(b);
+            g_mm_own++;
             wr32(h, 0);
+            g_mm_own--;
             b_free(z, b);
             LOGF(LOG_MEM, "mm: purged handle %08X\n", h);
         }
@@ -744,6 +882,19 @@ static gaddr make_room_for(gaddr z, uint32_t psize, bool low)
 
 static gaddr make_room(gaddr z, uint32_t psize) { return make_room_for(z, psize, false); }
 
+/* Where a block of ps bytes holding logical bytes is to be split when its
+ * size correction would be more than a header holds (a 24-bit header's
+ * four bits): with its grace area when what is left makes a block, else
+ * with as much of it as leaves one; ps when it can't be split. */
+static uint32_t split_at(uint32_t ps, uint32_t logical)
+{
+    uint32_t keep = phys_for(logical);
+    if (keep && ps >= keep && ps - keep >= MIN_BLOCK)
+        return keep;
+    keep = ps >= MIN_BLOCK ? (ps - MIN_BLOCK) & ~(GRAIN - 1) : 0;
+    return keep >= phys_bare(logical, 0) ? keep : ps;
+}
+
 /* Claim the front of free block b for a block of psize bytes. */
 static void carve(gaddr z, gaddr b, uint32_t psize, unsigned use, uint8_t state, uint32_t logical, uint32_t loc)
 {
@@ -755,10 +906,12 @@ static void carve(gaddr z, gaddr b, uint32_t psize, unsigned use, uint8_t state,
     }
     uint32_t sizec = psize - HDR - logical;
     if (sizec > MAX_SIZEC) { /* oversized tail: split it off after all */
-        uint32_t keep = phys_for(logical);
-        b_set(b + keep, USE_FREE, 0, 0, psize - keep, 0);
-        psize = keep;
-        sizec = psize - HDR - logical;
+        uint32_t keep = split_at(psize, logical);
+        if (keep < psize) {
+            b_set(b + keep, USE_FREE, 0, 0, psize - keep, 0);
+            psize = keep;
+            sizec = psize - HDR - logical;
+        }
     }
     b_set(b, use, state, (uint8_t)sizec, psize, loc);
     zone_free_add(z, -(int64_t)psize);
@@ -777,15 +930,19 @@ static gaddr alloc_master(gaddr z)
         link_masters(z, p, n);
         mp = Zone_hFstFree(z);
     }
+    g_mm_own++;
     Zone_set_hFstFree(z, rd32(mp));
     wr32(mp, 0);
+    g_mm_own--;
     return mp;
 }
 
 static void free_master(gaddr z, gaddr mp)
 {
+    g_mm_own++;
     wr32(mp, Zone_hFstFree(z));
     Zone_set_hFstFree(z, mp);
+    g_mm_own--;
 }
 
 static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low)
@@ -974,6 +1131,7 @@ void tb_DisposePtr(gaddr p)
         return;
     }
     forget_subzones(b, b + b_psize(b));
+    check_tail(b, "as it was disposed of");
     b_free(b_loc(b), b);
     alloctrace_free(p);
     set_mem_err(noErr);
@@ -1016,6 +1174,15 @@ static bool resize_in_place(gaddr z, gaddr b, uint32_t newsize)
         coalesce(z, b + need);
         ps = need;
         b_set_psize(b, ps);
+    }
+    if (ps - HDR - newsize > MAX_SIZEC) { /* a tail too long to say: split where it can be */
+        uint32_t keep = split_at(ps, newsize);
+        if (keep < ps) {
+            b_set(b + keep, USE_FREE, 0, 0, ps - keep, 0);
+            coalesce(z, b + keep);
+            ps = keep;
+            b_set_psize(b, ps);
+        }
     }
     zone_free_add(z, (int64_t)was - ps);
     uint32_t sizec = ps - HDR - newsize;
@@ -1086,6 +1253,7 @@ void tb_SetPtrSize(gaddr p, int32_t newsize)
         return;
     }
     gaddr z = b_loc(b);
+    check_tail(b, "as it was resized");
     if (!resize_in_place(z, b, (uint32_t)newsize) &&
         !(clear_after(z, b, phys_for((uint32_t)newsize)) && resize_in_place(z, b, (uint32_t)newsize))) {
         set_mem_err(memFullErr);
@@ -1178,6 +1346,7 @@ void tb_DisposeHandle(gaddr h)
         }
         z = zone_of(b);
         forget_subzones(b, b + b_psize(b));
+        check_tail(b, "as it was disposed of");
         b_free(z, b);
     }
     if (!z)
@@ -1210,6 +1379,7 @@ void tb_SetHandleSize(gaddr h, int32_t newsize)
         return;
     }
     gaddr z = zone_of(b);
+    check_tail(b, "as it was resized");
     if (resize_in_place(z, b, (uint32_t)newsize)) {
         set_mem_err(noErr);
         return;
@@ -1239,8 +1409,11 @@ void tb_SetHandleSize(gaddr h, int32_t newsize)
     gmemcpy(b_data(nb), b_data(b), old < (uint32_t)newsize ? old : (uint32_t)newsize);
     b_free(z, b);
     mp_point(h, b_data(nb));
-    if (g_mem_24bit)
+    if (g_mem_24bit) {
+        g_mm_own++;
         wr8(h, state); /* the flags as they were, unlocked again */
+        g_mm_own--;
+    }
     set_mem_err(noErr);
 }
 
@@ -1291,7 +1464,9 @@ void tb_ReallocateHandle(gaddr h, int32_t size)
         }
         state = h_state(h, b) & ST_RSRC;
         b_free(z, b);
+        g_mm_own++;
         wr32(h, 0);
+        g_mm_own--;
     }
     gaddr b = alloc_rel(z, h, (uint32_t)size, false);
     if (!b) {
@@ -1315,7 +1490,9 @@ void tb_EmptyHandle(gaddr h)
         return;
     }
     b_free(zone_of(b), b);
+    g_mm_own++;
     wr32(mem_strip(h), 0);
+    g_mm_own--;
     set_mem_err(noErr);
 }
 
@@ -1388,6 +1565,7 @@ int16_t mm_move_handle(gaddr h, bool high)
         return noErr;
     }
     memcpy(blk, g_mem + b, ps);
+    g_mm_own++;
     set_rover(z, 0); /* blocks move */
     heap_gen++;
     gaddr nb;
@@ -1397,6 +1575,7 @@ int16_t mm_move_handle(gaddr h, bool high)
             uint32_t qs = b_psize(q);
             if (b_use(q) == USE_REL) {
                 gmemcpy(dst, q, qs);
+                watch_block(dst);
                 mp_point(z + b_loc(dst), dst + HDR);
                 dst += qs;
             }
@@ -1415,6 +1594,7 @@ int16_t mm_move_handle(gaddr h, bool high)
             uint32_t qs = b_psize(list[n]);
             dst -= qs;
             gmemcpy(dst, list[n], qs);
+            watch_block(dst);
             mp_point(z + b_loc(dst), dst + HDR);
         }
         nb = lo;
@@ -1425,7 +1605,9 @@ int16_t mm_move_handle(gaddr h, bool high)
     if (g_code_map)
         mem_code_range(nb, ps);
     memcpy(g_mem + nb, blk, ps);
+    g_mm_own--;
     bb_free(blk);
+    watch_block(nb);
     if (gap < MIN_BLOCK) { /* the sliver goes with the block */
         b_set_psize(nb, ps + gap);
         b_set_sizec(nb, (uint8_t)(sizec + gap));
@@ -1579,7 +1761,9 @@ static uint32_t largest_possible(gaddr z, bool with_purge)
     run += growth_room(z);
     if (run > best)
         best = run;
-    return best > HDR ? best - HDR : 0;
+    /* what NewPtr of that size gets: the header and grace area come off */
+    uint32_t over = HDR + grace_bytes();
+    return best > over ? (best - over) & ~(g_mem_24bit ? 3u : 15u) : 0;
 }
 
 /* Zero the free blocks of a zone, as a fresh heap's memory is (After
@@ -1619,9 +1803,9 @@ int32_t tb_MaxMem(uint32_t *growp, bool sys_p)
 int32_t tb_CompactMem(int32_t sizeneeded, bool sys_p)
 {
     gaddr z = pick_zone(sys_p);
-    uint32_t largest = compact(z);
+    uint32_t largest = compact(z), over = HDR + grace_bytes();
     set_mem_err(noErr);
-    return (int32_t)cap(largest > HDR ? largest - HDR : 0);
+    return (int32_t)cap(largest > over ? (largest - over) & ~(g_mem_24bit ? 3u : 15u) : 0);
 }
 
 void tb_PurgeMem(int32_t needed, bool sys_p)
@@ -1629,7 +1813,7 @@ void tb_PurgeMem(int32_t needed, bool sys_p)
     gaddr z = pick_zone(sys_p);
     purge(z);
     uint32_t largest = compact(z);
-    set_mem_err(largest >= (uint32_t)needed + HDR ? noErr : memFullErr);
+    set_mem_err(phys_for((uint32_t)needed) && largest >= phys_for((uint32_t)needed) ? noErr : memFullErr);
 }
 
 /* The free space purging would leave, and the largest block in it; both
@@ -1810,6 +1994,39 @@ int16_t tb_HandAndHand(gaddr h1, gaddr h2)
 /* ---------------------------------------------------------------------- */
 /* Debugging */
 
+/* Whether the program pointed relocatable block b's master pointer mp
+ * somewhere of its own on purpose, as the Memory Manager let it (it read
+ * master pointers only to move a block, and then set them): emptied (0),
+ * or into another block's data.  WordHunter swaps two handles' master
+ * pointers to swap their buffers, New Venus points a handle at another
+ * block, MicroWorld's Demo-Viewer points one at a picture inside the file
+ * it read into another handle, Plug Master empties a resource's handle
+ * itself.  The block is left where it is, as it was; a stray store
+ * leaves the pointer anywhere else (in free space, outside the heaps, at
+ * an odd place in its own block). */
+static unsigned repointed_told;
+static bool mp_repointed(gaddr b, gaddr mp)
+{
+    gaddr v = mp_ptr(mp);
+    bool ok = v == 0;
+    gaddr z = v >= HDR ? zone_of(v - HDR) : 0;
+    if (!ok && z && v - HDR != b) {
+        gaddr lim = z_lim(z);
+        for (gaddr q = z_first(z); q < lim && b_psize(q) >= HDR && q < v; q += b_psize(q))
+            if (v >= q + HDR && v < q + b_psize(q)) {
+                ok = q != b && b_use(q) != USE_FREE;
+                break;
+            }
+    }
+    if (ok && repointed_told++ < 10)
+        log_printf("mm: the program pointed the handle %08X of the block at %08X at %08X, a block of its own\n", mp, b, v);
+    return ok;
+}
+
+/* The block before the header the last check found damaged, when it is
+ * in use (the damage was likely its overrun), else 0. */
+static gaddr damage_after;
+
 bool mm_check_zone(gaddr z)
 {
     gaddr lim = z_lim(z);
@@ -1824,6 +2041,7 @@ bool mm_check_zone(gaddr z)
             /* The block before says where this one starts: its size may be
              * what was damaged. */
             log_printf("mm: zone %08X damaged at block %08X (size %u; the block before is %08X)\n", z, b, ps, prev);
+            damage_after = prev && b_use(prev) != USE_FREE ? prev : 0;
             return false;
         }
         prev = b;
@@ -1838,7 +2056,8 @@ bool mm_check_zone(gaddr z)
              * block for a while (Bloodsuckers steps past a length word with
              * ADDQ.L #4,(A4) and puts it back before it disposes). */
             bool stepped = (blk_state(z, b) & ST_LOCK) && mem_strip(v) > b + HDR && mem_strip(v) <= b + ps;
-            if (v != b + HDR && !stepped && ((v & 0x00FFFFFFu) != b + HDR || b + HDR > 0x00FFFFFFu)) {
+            if (v != b + HDR && !stepped && ((v & 0x00FFFFFFu) != b + HDR || b + HDR > 0x00FFFFFFu) &&
+                !mp_repointed(b, mp)) {
                 log_printf("mm: zone %08X: block %08X master pointer %08X does not point back (it holds %08X)\n", z, b,
                            mp, rd32(mp));
                 return false;
@@ -1922,12 +2141,54 @@ static void note_port_bits(void)
 static bool zones_intact(void)
 {
     gaddr zones[3] = { rd32(LM_SysZone), rd32(LM_ApplZone), scratch_ok() };
+    damage_after = 0;
     for (int i = 0; i < 3; i++)
         if (zones[i] && !mm_check_zone(zones[i])) {
             note_stack_overrun();
             return false;
         }
+    /* intact: any grace area written into is told of, at every eighth
+     * check (each is a walk of every block; blocks disposed of or resized
+     * are looked at anyway) */
+    BB_HOST static unsigned checks;
+    bool tails = checks++ % 8 == 0;
+    for (int i = 0; i < 3 && tails; i++) {
+        gaddr z = zones[i], lim = z ? z_lim(z) : 0;
+        for (gaddr b = z ? z_first(z) : 0; b < lim; b += b_psize(b))
+            check_tail(b, "by the heap check");
+    }
     return true;
+}
+
+/* For the stop a damaged heap makes: the setting that may help a program
+ * with no grace area setting of its own, when the damage follows a block
+ * in use ("" otherwise). */
+const char *mm_damage_hint(void)
+{
+    static char hint[96];
+    hint[0] = 0;
+    if (!damage_after || grace_chosen || grace >= GRACE_MOST)
+        return hint;
+    char app[40];
+    mm_app_name(app, sizeof app);
+    if (g_mem_24bit && grace_bytes() >= 12) {
+        /* A 24-bit heap's grace area can't be more than 12 bytes: a 32-bit
+         * one's can. */
+        snprintf(hint, sizeof hint, " (try bluebox set \"%s\" addressing 32)", app);
+        log_printf("mm: the damage follows the block at %08X, in use: in a 32-bit heap a bigger grace area may keep it "
+                   "whole%s\n", damage_after, hint);
+        tb_option_hint("addressing", "32", "its heap was damaged after a block in use, past what a 24-bit heap's "
+                                           "grace area holds");
+        return hint;
+    }
+    uint32_t more = grace ? grace * 2 : 16;
+    snprintf(hint, sizeof hint, " (try bluebox set \"%s\" grace-area %u)", app, more > GRACE_MOST ? GRACE_MOST : more);
+    log_printf("mm: the damage follows the block at %08X, in use: grace areas of %u bytes may keep it whole%s\n",
+               damage_after, more > GRACE_MOST ? GRACE_MOST : more, hint);
+    char value[8];
+    snprintf(value, sizeof value, "%u", more > GRACE_MOST ? GRACE_MOST : more);
+    tb_option_hint("grace-area", value, "its heap was damaged after a block in use, as by a write past its end");
+    return hint;
 }
 
 /* BLUEBOX_WATCH_CALLS=addr[,len]: the Toolbox calls that change a range
@@ -1967,6 +2228,8 @@ static void watch_calls(const char *name, bool before)
 
 bool mm_debug_after_call(const char *name)
 {
+    if (g_heapwatch)
+        heapwatch_settle();
     alloctrace_leave(name);
     watch_calls(name, false);
     static unsigned calls;
@@ -1988,6 +2251,10 @@ bool mm_debug_after_call(const char *name)
  * damage the call does. */
 bool mm_debug_before_call(const char *name)
 {
+    if (g_heapwatch) {
+        heapwatch_settle();
+        heapwatch_call(name);
+    }
     watch_calls(name, true);
     alloctrace_enter(name);
     if (heap_check_every() != 1 || !checked_after)
@@ -2074,4 +2341,198 @@ bool mm_zone_block(gaddr z, gaddr *b, mm_block *out)
         out->mp = z + b_loc(at);
     *b = at + ps;
     return true;
+}
+
+/* ---------------------------------------------------------------------- */
+/* The heap watch's view (heapwatch.c) */
+
+/* Block b's header marked, and its unused tail (the size correction's
+ * bytes); its data not. */
+static void watch_mark_block(gaddr b)
+{
+    uint32_t ps = b_psize(b);
+    heapwatch_mark(b, b + HDR);
+    if (ps < HDR || b_use(b) == USE_FREE)
+        return;
+    uint32_t sc = b_sizec(b);
+    if (sc > ps - HDR)
+        return;
+    heapwatch_unmark(b + HDR, b + ps - sc);
+    if (sc)
+        heapwatch_mark(b + ps - sc, b + ps);
+}
+
+static void watch_mark_zone(gaddr z)
+{
+    if (!z)
+        return;
+    heapwatch_mark(z, z + 4);
+    heapwatch_mark(z + Zone_hFstFree_off, z + Zone_hFstFree_off + 4);
+    gaddr lim = z_lim(z), b;
+    unsigned n = 0;
+    for (b = z_first(z); b < lim && b_psize(b) >= HDR && n++ < 4000000; b += b_psize(b)) {
+        watch_mark_block(b);
+        if (b_use(b) == USE_REL)
+            heapwatch_mark(z + b_loc(b), z + b_loc(b) + 4);
+    }
+    if (b == lim)
+        heapwatch_mark(lim, lim + HDR);
+    n = 0;
+    for (gaddr m = Zone_hFstFree(z); m && in_zone(z, m) && n++ < 1000000; m = rd32(m))
+        heapwatch_mark(m, m + 4);
+}
+
+void mm_watch_mark_all(void)
+{
+    watch_mark_zone(sys_zone());
+    if (appl_zone() != sys_zone())
+        watch_mark_zone(appl_zone());
+    watch_mark_zone(scratch_ok());
+    for (int i = 0; i < nsubzones; i++)
+        watch_mark_zone(subzones[i].z);
+}
+
+/* What the store of len bytes at a reaches of a heap's structure. */
+void mm_watch_classify(gaddr a, uint32_t len, mm_watch_hit *h)
+{
+    memset(h, 0, sizeof *h);
+    gaddr z = zone_of(a);
+    if (!z)
+        return;
+    h->zone = z;
+    for (uint32_t i = 0; i < len; i++) {
+        gaddr x = a + i;
+        if (x - z < 4 || x - (z + Zone_hFstFree_off) < 4)
+            h->mask |= (uint8_t)(1u << i);
+    }
+    if (h->mask) {
+        h->kind = MMW_ZONE;
+        return;
+    }
+    gaddr lim = z_lim(z), last = a + len - 1, prev = 0;
+    for (gaddr b = z_first(z); b <= lim && b <= last;) {
+        uint32_t ps = b == lim ? TRAILER : b_psize(b);
+        if (ps < HDR)
+            return; /* damaged already: the check says so */
+        for (uint32_t i = 0; i < len; i++)
+            if (a + i - b < HDR)
+                h->mask |= (uint8_t)(1u << i);
+        if (h->mask) {
+            h->kind = MMW_HEADER;
+            h->block = b;
+            h->prev = prev;
+            if (prev) {
+                h->prev_use = b_use(prev) != USE_FREE;
+                h->prev_end = b_data(prev) + b_lsize(prev);
+            }
+            return;
+        }
+        if (b < lim && b_use(b) != USE_FREE) {
+            uint32_t sc = b_sizec(b);
+            gaddr t = b + ps - sc;
+            for (uint32_t i = 0; i < len && sc <= ps - HDR; i++)
+                if (a + i - t < sc)
+                    h->mask |= (uint8_t)(1u << i);
+            if (h->mask) {
+                h->kind = MMW_TAIL;
+                h->block = b;
+                h->prev_end = t;
+                return;
+            }
+        }
+        if (b == lim || b + ps > last)
+            break;
+        prev = b;
+        b += ps;
+    }
+    for (gaddr w = a & ~3u; w <= last && w >= (a & ~3u); w += 4) {
+        uint8_t m = 0;
+        for (uint32_t i = 0; i < len; i++)
+            if (a + i - w < 4)
+                m |= (uint8_t)(1u << i);
+        int16_t err;
+        gaddr hb = handle_block(w, &err), hz = hb ? zone_of(hb) : 0;
+        if (hz && hz + b_loc(hb) == w) {
+            h->kind = MMW_MASTER;
+            h->block = hb;
+            h->mask = m;
+            return;
+        }
+        unsigned n = 0;
+        for (gaddr f = Zone_hFstFree(z); f && n++ < 1000000; f = rd32(f)) {
+            if (f == w) {
+                h->kind = MMW_FREE_MASTER;
+                h->mask = m;
+                return;
+            }
+            if (!in_zone(z, f))
+                break;
+        }
+        if (!mp_ptr(w))
+            h->kind = MMW_EMPTY_MASTER; /* or a word of zeros: either way, left marked */
+    }
+}
+
+/* Whether master pointer mp still holds what the heap check wants of
+ * relocatable block b's (mm_check_zone). */
+bool mm_watch_master_ok(gaddr b, gaddr mp)
+{
+    gaddr z = zone_of(b);
+    uint32_t v = rd32(mp);
+    bool stepped = z && (blk_state(z, b) & ST_LOCK) && mem_strip(v) > b + HDR && mem_strip(v) <= b + b_psize(b);
+    return v == b + HDR || stepped || ((v & 0x00FFFFFFu) == b + HDR && b + HDR <= 0x00FFFFFFu) || mp_repointed(b, mp);
+}
+
+/* "pointer 004B1F00 (236 bytes)", "handle 004A0010 at 004B2000 (60 bytes, 'STR#' 128)" */
+void mm_watch_name_block(gaddr b, char *out, size_t n)
+{
+    gaddr z = zone_of(b);
+    switch (b_use(b)) {
+    case USE_NREL:
+        snprintf(out, n, "the pointer %08X (%u bytes)", b_data(b), b_lsize(b));
+        return;
+    case USE_REL: {
+        gaddr mp = z ? z + b_loc(b) : 0;
+        uint32_t type;
+        int16_t id, ref;
+        char rn[64];
+        if (mp && rsrc_info_of(mp, &type, &id, rn, sizeof rn, &ref))
+            snprintf(out, n, "the handle %08X at %08X (%u bytes, resource '%c%c%c%c' %d)", mp, b_data(b), b_lsize(b),
+                     (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type, id);
+        else
+            snprintf(out, n, "the handle %08X at %08X (%u bytes)", mp, b_data(b), b_lsize(b));
+        return;
+    }
+    default:
+        snprintf(out, n, "the free block at %08X", b);
+    }
+}
+
+/* "CODE 3+$0A2C" for 68k code at pc in a heap block (a resource's), or
+ * "pointer 004B1F00+$1C". */
+void mm_watch_code_of(gaddr pc, char *out, size_t n)
+{
+    out[0] = 0;
+    gaddr z = zone_of(pc);
+    if (!z)
+        return;
+    gaddr lim = z_lim(z);
+    for (gaddr b = z_first(z); b < lim; b += b_psize(b)) {
+        if (b_psize(b) < HDR)
+            return;
+        if (pc >= b + b_psize(b))
+            continue;
+        if (pc < b_data(b) || b_use(b) == USE_FREE)
+            return;
+        uint32_t type;
+        int16_t id, ref;
+        char rn[64];
+        if (b_use(b) == USE_REL && rsrc_info_of(z + b_loc(b), &type, &id, rn, sizeof rn, &ref))
+            snprintf(out, n, "'%c%c%c%c' %d+$%X", (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type,
+                     id, pc - b_data(b));
+        else
+            snprintf(out, n, "%s %08X+$%X", b_use(b) == USE_REL ? "handle block" : "pointer", b_data(b),
+                     pc - b_data(b));
+        return;
+    }
 }

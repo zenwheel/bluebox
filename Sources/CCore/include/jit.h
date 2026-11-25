@@ -167,6 +167,11 @@ typedef struct jit_engine {
     uint32_t addr_mask;
 } jit_engine;
 
+/* Translated code stores each guest instruction's address (op_pc) before
+ * a store it makes, so the store watch can name it (heapwatch.c); the
+ * persistent cache is not used meanwhile.  Read as blocks are translated. */
+extern bool g_jit_store_pcs;
+
 /* Set up an engine (once; false if there is no executable memory). */
 bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_size);
 jit_block *jit_lookup(jit_engine *e, uint32_t pc);

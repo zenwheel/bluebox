@@ -482,6 +482,13 @@ void tb_DisposeGWorld(gaddr port)
 {
     if (!port)
         return;
+    /* Only a GWorld goes: RubikSolver disposes of the port GetGWorld gave
+     * it, its window, after the world it drew in, and the window's regions
+     * and record went from under the update it was in. */
+    if (!gworld_of(port) && (uint16_t)rd16(port + CGrafPort_portVersion_off) != 0xC001) {
+        LOGF(LOG_TRAPS, "  DisposeGWorld(%08X): not a GWorld, left alone\n", port);
+        return;
+    }
     gaddr pm = rd32(rd32(port + CGrafPort_portPixMap_off));
     gaddr bits = pixels_handle(pm);
     if (PixMap_pmTable(pm))

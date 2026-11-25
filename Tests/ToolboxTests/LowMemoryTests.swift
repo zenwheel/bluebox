@@ -488,6 +488,49 @@ extension BlueBox {
             #expect(dirCount() == before + 2)
         }
 
+        /// The boot volume's folder count is what a walk of its catalog
+        /// finds but in Host, the home folder (~) and what is in it too: Disk Librarian
+        /// sized its table of folders by it and wrote past its end.
+        @Test func theBootVolumesFolderCountIsWhatItsCatalogHolds() throws {
+            let home = tempDir()
+            let inner = home.appendingPathComponent("a").appendingPathComponent("b")
+            try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+            let doc = inner.appendingPathComponent("Doc")
+            try Data("x".utf8).write(to: doc)
+            machine_set_home_folder(home.path)
+            defer { machine_set_home_folder(nil) }
+            launchTestApp(documents: [doc.path])
+            _ = initToolbox()
+            let pb = tb_NewPtr(Int32(HVolumeParam_SIZEOF), false, true)
+            wr16(pb + UInt32(VolumeParam_ioVolIndex_off), 1)
+            #expect(tb_PBHGetVInfo(pb, false) == 0)
+            let counted = rd32(pb + UInt32(HVolumeParam_ioVDirCnt_off))
+            // The folders an indexed walk of the catalog reaches.
+            let cpb = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), false, true), name = tb_NewPtr(256, false, true)
+            var walked: UInt32 = 0
+            func walk(_ dir: UInt32, depth: Int) {
+                var i: Int16 = 1
+                while depth < 12 {
+                    gmemset(cpb, 0, UInt32(CInfoPBRec_SIZEOF))
+                    wr32(cpb + UInt32(IOParam_ioNamePtr_off), name)
+                    wr16(cpb + UInt32(IOParam_ioVRefNum_off), rd16(pb + UInt32(IOParam_ioVRefNum_off)))
+                    wr16(cpb + UInt32(FileParam_ioFDirIndex_off), UInt16(bitPattern: i))
+                    wr32(cpb + UInt32(HFileInfo_ioDirID_off), dir)
+                    if tb_PBGetCatInfo(cpb, false) != 0 { break }
+                    let isHost = depth == 0 && pstring(at: name) == "Host" // the host's disk: not counted
+                    if rd8(cpb + UInt32(DirInfo_ioFlAttrib_off)) & 0x10 != 0 && !isHost {
+                        walked += 1
+                        let id = rd32(cpb + UInt32(DirInfo_ioDrDirID_off))
+                        walk(id, depth: depth + 1)
+                    }
+                    i += 1
+                }
+            }
+            walk(2, depth: 0)
+            #expect(walked >= 3) // the System Folder, ~, a and b at least
+            #expect(counted == walked, "counted \(counted), walked \(walked)")
+        }
+
         /// The mounted volume's drive is in the drive queue, on the CD-ROM
         /// driver (Prince of Persia 2 looks for it there and checks the
         /// driver's name), and the driver reports the drive's status.

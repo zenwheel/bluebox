@@ -985,6 +985,18 @@ uint64_t machine_frames_paced(uint64_t *drawn, uint64_t *refreshes, uint64_t *ns
 void machine_set_heap_check(int n);
 /* BLUEBOX_HEAPCHECK's value read: n, 0 when unset or "0", else 1. */
 int heap_check_setting(const char *e);
+/* The heap watch (heapwatch.c): the program's stores into the heaps'
+ * headers, zone headers and master pointers halt the run at the
+ * instruction, naming the block overrun.  1 on, 0 off, -1 as
+ * BLUEBOX_HEAPWATCH says (the default); taken at the next boot. */
+void machine_set_heap_watch(int on);
+/* Grace areas (memmgr.c): the hidden bytes every block made or resized
+ * gets after its data, so a program's small overruns don't reach the
+ * next block's header (-1: the default, 16; at most 128).  chosen: the
+ * program's setting or the table of programs known to need a value
+ * (else a heap damaged says which setting to try). */
+void machine_set_heap_grace(int bytes, bool chosen);
+int machine_heap_grace(void);
 /* The program's loaded PowerPC code sections compared with a copy after
  * every nth Toolbox call (0: never; BLUEBOX_CODECHECK=n sets it too): a
  * call that changes them halts the run with its name. */

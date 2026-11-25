@@ -54,6 +54,7 @@ struct AppSettings: Codable {
     var raveEngine: String? /* ati (an ATI engine as well, for games that want one) or standard; unset: standard */
     var system: String? /* the system version programs see, e.g. 8.6 or 9.2.2; unset: 7.1 for 68k, 9.2.2 for PowerPC, or what a known program wants */
     var carbonLib: String? /* the CarbonLib version PowerPC programs see, e.g. 1.4; unset: 1.6, or what a known program wants */
+    var graceArea: Int? /* bytes hidden after every heap block (0: none); unset: knownGraceAreas, else 16 */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
@@ -61,7 +62,7 @@ struct AppSettings: Codable {
             && jit == nil && debugger == nil
             && (internet?.isEmpty ?? true)
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
-            && system == nil && carbonLib == nil
+            && system == nil && carbonLib == nil && graceArea == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -87,7 +88,8 @@ struct AppSettings: Codable {
             + "keep-save-points \(keepSavePoints.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeepSavePoints))"), "
             + "rave-engine \(raveEngine ?? "default (standard)"), "
             + "system \(system ?? "default (7.1 for 68k programs, 9.2.2 for PowerPC ones)"), "
-            + "carbonlib \(carbonLib ?? "default (1.6)")"
+            + "carbonlib \(carbonLib ?? "default (1.6)"), "
+            + "grace-area \(graceArea.map(String.init) ?? "default (\(defaultGraceArea), or what the program is known to need)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -108,7 +110,8 @@ struct AppSettings: Codable {
                            keepSnapshots: keepSnapshots ?? f.keepSnapshots,
                            keepSavePoints: keepSavePoints ?? f.keepSavePoints,
                            raveEngine: raveEngine ?? f.raveEngine,
-                           system: system ?? f.system, carbonLib: carbonLib ?? f.carbonLib)
+                           system: system ?? f.system, carbonLib: carbonLib ?? f.carbonLib,
+                           graceArea: graceArea ?? f.graceArea)
     }
 }
 
@@ -231,6 +234,7 @@ func matrixValues(rows: [CompatRow], own: AppSettings?, defaults: AppSettings?) 
         case "rave-engine": applies = saved.raveEngine == nil
         case "system": applies = saved.system == nil
         case "carbonlib": applies = saved.carbonLib == nil
+        case "grace-area": applies = saved.graceArea == nil
         default: applies = true
         }
         if applies { out[r.option] = r }
@@ -327,6 +331,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [print-folder <folder>|panel|default] [printer <spec>|default] [user-name <name>|default]
 ///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
+///     [grace-area N|default]
 ///     [real-name|email|organization|mail-account|smtp-host|news-host|home-page|search-page <text>|default]
 ///     [http-proxy|ftp-proxy|gopher-proxy|socks <host:port>|none|default] [no-proxy <domains>|default]
 ///     [passive-ftp on|off|default]
@@ -525,6 +530,14 @@ func setCommand(_ args: [String]) {
                 fail("carbonlib expects a version from 1.0 to 1.6 (e.g. 1.4 or 1.2.5) or default")
             }
             s.carbonLib = value == "default" ? nil : value
+        case "grace-area", "gracearea":
+            if value == "default" {
+                s.graceArea = nil
+            } else if let n = Int(value), (0...128).contains(n) {
+                s.graceArea = n
+            } else {
+                fail("grace-area expects a number of bytes (0 to 128) or default")
+            }
         case "passive-ftp":
             guard ["on", "off", "default"].contains(value) else { fail("passive-ftp expects on, off or default") }
             var i = s.internet ?? InternetSettings()
@@ -541,7 +554,7 @@ func setCommand(_ args: [String]) {
         default:
             fail("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
                  + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-                 + "keep-save-points, rave-engine, system, carbonlib, "
+                 + "keep-save-points, rave-engine, system, carbonlib, grace-area, "
                  + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
         }
     }

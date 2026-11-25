@@ -135,8 +135,10 @@ static inline bool hw_mapped(gaddr a) { return __builtin_expect(g_hw_map[a >> 20
 /* The map serves one more owner that is not code: the screen's regions
  * not yet written since the presenters were last told (CODE_SCREEN,
  * dirty.c), so the first store into each, by anything that stores
- * through these helpers, says which rows changed. */
-enum { CODE_MAP_SHIFT = 8, CODE_PPC = 1, CODE_68K = 2, CODE_ICACHE = 4, CODE_SCREEN = 8, CODE_OWNERS = 4 };
+ * through these helpers, says which rows changed.  And while the heap
+ * watch is on (heapwatch.c), the regions holding a heap's structure
+ * (CODE_HEAP), so the Toolbox's own writes there are seen. */
+enum { CODE_MAP_SHIFT = 8, CODE_PPC = 1, CODE_68K = 2, CODE_ICACHE = 4, CODE_SCREEN = 8, CODE_HEAP = 16, CODE_OWNERS = 5 };
 extern uint8_t *g_code_map;
 /* A translator's handler for a store of [lo, hi) touching its regions
  * (the third is the 68020's and 68030's instruction cache, which the

@@ -748,7 +748,7 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             uint8_t args[ARGS_KEPT];
             gget(args, sp0, sizeof args);
             if (!mm_debug_before_call(trap_name(op))) {
-                cpu_halt(c, "heap damaged before %s", trap_name(op));
+                cpu_halt(c, "heap damaged before %s%s", trap_name(op), mm_damage_hint());
                 return;
             }
             if (!code_check_before_call(trap_name(op))) {
@@ -770,7 +770,7 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             if (rewound(c, op, &er, sp0, args, sizeof args))
                 return;
             if (!mm_debug_after_call(trap_name(op)))
-                cpu_halt(c, "heap damaged by %s", trap_name(op));
+                cpu_halt(c, "heap damaged by %s%s", trap_name(op), mm_damage_hint());
             else if (!code_check_after_call(trap_name(op)))
                 cpu_halt(c, "code changed by %s", trap_name(op));
             if (tb_reg_traps[op & 0x3FF]) {
@@ -809,7 +809,7 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
     idle_trap(op, n >= 0 && natives[n].fn == dispatch_native);
     if (n >= 0) {
         if (!mm_debug_before_call(trap_name(op))) {
-            cpu_halt(c, "heap damaged before %s", trap_name(op));
+            cpu_halt(c, "heap damaged before %s%s", trap_name(op), mm_damage_hint());
             return;
         }
         if (!code_check_before_call(trap_name(op))) {
@@ -829,7 +829,7 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
         if (rewound(c, op, &er, 0, NULL, 0))
             return;
         if (!mm_debug_after_call(trap_name(op)))
-            cpu_halt(c, "heap damaged by %s", trap_name(op));
+            cpu_halt(c, "heap damaged by %s%s", trap_name(op), mm_damage_hint());
         else if (!code_check_after_call(trap_name(op)))
             cpu_halt(c, "code changed by %s", trap_name(op));
         if (param_block_trap(op) && a0 && !c->halted)

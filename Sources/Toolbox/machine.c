@@ -515,9 +515,8 @@ static bool open_system_file(void)
  * time, overran its block once the system heap was 16K fuller).  Under
  * 2 GB above the A5 world in 32-bit mode; in the 24-bit layouts at
  * $E00000, past the screen and its card's slot space, below the I/O
- * (the compact Macs' chips leave $E00000-$E7FFFF free). */
-#define NIL_TARGET_SIZE 0x4000u
-
+ * (the compact Macs' chips leave $E00000-$E7FFFF free).  NIL_TARGET_SIZE
+ * is tb_internal.h's (the heap watch knows the place too). */
 static gaddr nil_target(void) { return g_mem_24bit ? 0x00E04000u : 0x7FFF8000u; }
 
 static void hardware_globals(void)
@@ -539,8 +538,8 @@ static void hardware_globals(void)
      * they haven't made yet; with the vectors gone, the next trap ran the
      * ROM's first bytes.  Its middle: a size GetHandleSize gave as an
      * error (-109) makes the offset negative (MidiPhone appends to a
-     * dialog's nil dataHandle at its "size").  A PowerPC program gets 0
-     * there again (cfm.c). */
+     * dialog's nil dataHandle at its "size").  A PowerPC program finds
+     * the first long there pointing at zeros (cfm.c). */
     gmemset(nil_target() - NIL_TARGET_SIZE, 0, 2 * NIL_TARGET_SIZE);
     wr32(0, nil_target());
     hw_boot();
@@ -585,6 +584,7 @@ bool machine_boot(bool census)
     if (!mem_set_layout(layout_for()))
         return false;
     mem_reset();
+    heapwatch_reset();
     cpu_init(&cpu);
     cpu_set_model(&cpu, cpu_model, fpu_for(cpu_model));
     cpu.addr_mask = g_mem_24bit ? 0x00FFFFFFu : 0xFFFFFFFFu;

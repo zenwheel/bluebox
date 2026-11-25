@@ -71,6 +71,45 @@ uint32_t mm_appl_heap_size(void);
 gaddr mm_new_handle_in(gaddr zone, uint32_t size, bool clear);
 gaddr mm_new_ptr_in(gaddr zone, uint32_t size, bool clear);
 int16_t mm_move_handle(gaddr h, bool high); /* MoveHHi, or MoveHLow */
+/* The heap watch (heapwatch.c, BLUEBOX_HEAPWATCH): the program's stores
+ * into the heaps' structure stopped at the instruction.  The Memory
+ * Manager marks the words it keeps that structure in; a store into a
+ * marked word is looked up (mm_watch_classify) and judged once made. */
+/* Location 0 points into zeros NIL_TARGET_SIZE bytes either side of it,
+ * out of every heap (machine.c), where writes through a nil handle land. */
+enum { NIL_TARGET_SIZE = 0x4000 };
+extern bool g_heapwatch;
+void heapwatch_reset(void);         /* machine_boot, before the heaps */
+void heapwatch_install(void);       /* after the display sets the store watch */
+void heapwatch_after_restore(void); /* a snapshot put back */
+void heapwatch_settle(void);        /* the last store judged (a Toolbox call's way in) */
+void heapwatch_store(gaddr a, uint32_t len);
+void heapwatch_mark(gaddr lo, gaddr hi);
+void heapwatch_unmark(gaddr lo, gaddr hi);
+void heapwatch_call(const char *name); /* the Toolbox call being made */
+/* Above 0 while the Memory Manager writes the heaps' structure itself. */
+extern int g_mm_own;
+/* What a store reaches: a block's header (prev the block before, and
+ * prev_end where its data ends), the zone header's bkLim or hFstFree, a
+ * relocatable block's master pointer, a free one, an empty one, or a
+ * block's unused tail (prev_end where its data ends); mask the store's
+ * bytes that are that. */
+enum { MMW_NONE, MMW_HEADER, MMW_ZONE, MMW_MASTER, MMW_FREE_MASTER, MMW_EMPTY_MASTER, MMW_TAIL };
+typedef struct {
+    int kind;
+    uint8_t mask;
+    bool prev_use;
+    gaddr zone, block, prev, prev_end;
+} mm_watch_hit;
+void mm_watch_classify(gaddr a, uint32_t len, mm_watch_hit *h);
+bool mm_watch_master_ok(gaddr b, gaddr mp);
+void mm_watch_name_block(gaddr b, char *out, size_t n);
+void mm_watch_code_of(gaddr pc, char *out, size_t n);
+void mm_watch_mark_all(void);
+/* After a heap check found damage: " (try bluebox set ... grace-area N)"
+ * when a grace area may help, else "". */
+const char *mm_damage_hint(void);
+void mm_app_name(char *out, size_t n);
 /* Cap on memory sizes reported to apps (FreeMem, MaxBlock ...). */
 extern uint32_t g_mem_report_cap;
 /* Check that the zone's blocks tile it correctly; returns false and logs on damage. */
@@ -908,6 +947,9 @@ void macsbug_switch_pop(void);
 /* The debugger's entry from the program's own call (PowerPC: PC already
  * at the return), kind and message as debugger.c logs them. */
 void macsbug_debugger_call(bool ppc, const char *kind, const char *msg);
+/* "Name+$off" for code at a (a MacsBug symbol, a PowerPC traceback's
+ * name, a fragment's export), or "" when nothing names it. */
+void macsbug_describe(gaddr a, char *out, size_t n);
 /* cfm.c, for the debugger: the fragment whose code holds a, and the
  * exported routine nearest before it; an exported routine's code. */
 bool cfm_describe(gaddr a, char *frag, size_t fn, char *sym, size_t sn, uint32_t *sym_off, uint32_t *frag_off);

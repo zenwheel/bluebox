@@ -270,6 +270,10 @@ static void load(tctx *t, int size, bool algebraic, bool reversed) { jit_load(&t
 static void store(tctx *t, int size, bool reversed)
 {
     a64_buf *b = &t->b;
+    if (g_jit_store_pcs) { /* which instruction stored, for the heap watch */
+        a64_mov32(b, 9, t->last_pc);
+        stf(t, 9, FIELD(op_pc));
+    }
     if (reversed) {
         if (size == 4)
             a64_rev(b, 2, 2);
@@ -285,6 +289,10 @@ static void store(tctx *t, int size, bool reversed)
 /* Run one instruction through the interpreter. */
 static void execute(tctx *t, uint32_t op)
 {
+    if (g_jit_store_pcs) {
+        a64_mov32(&t->b, 9, t->last_pc);
+        stf(t, 9, FIELD(op_pc));
+    }
     a64_mov(&t->b, true, 0, HC);
     a64_mov32(&t->b, 1, op);
     jit_call(&t->b, H_EXECUTE);

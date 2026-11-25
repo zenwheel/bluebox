@@ -2708,6 +2708,9 @@ const hb_static hb_statics[] = {
     { "Toolbox/glu.c", "tesses", 2048, 36, 0x3d84e4e6b8689835 },
     { "Toolbox/gx.c", "objects", 86016, 111, 0xf507fa2eef15beda },
     { "Toolbox/gx.c", "translators", 112, 112, 0xf0dac69e2e141c91 },
+    { "Toolbox/heapwatch.c", "next_fn", 8, 2, 0x4e6b49877cd40551 },
+    { "Toolbox/heapwatch.c", "next_len", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/heapwatch.c", "next_lo", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/help.c", "dialog_res_id", 2, 0, 0x7579d81a04189ef3 },
     { "Toolbox/help.c", "help_menu", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/help.c", "menu_res", 128, 0, 0xf956ed874c24901c },
@@ -2867,17 +2870,21 @@ const hb_static hb_statics[] = {
     { "Toolbox/memmgr.c", "appl_max_limit", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "call_gz_proc.in_gz", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/memmgr.c", "checked_after", 8, 3, 0x3f8fbaebd5612a91 },
+    { "Toolbox/memmgr.c", "damage_after", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "g_mem_report_cap", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "heap_gen", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "low_hint", 80, 135, 0xd81f8895a8388bef },
     { "Toolbox/memmgr.c", "low_next", 4, 0, 0x4984645b460455b1 },
+    { "Toolbox/memmgr.c", "mm_damage_hint.hint", 96, 0, 0x339b453bff76813b },
     { "Toolbox/memmgr.c", "mm_debug_after_call.calls", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "next_rover", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "nsubzones", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/memmgr.c", "repointed_told", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "rovers", 640, 136, 0xa237740535bf2870 },
     { "Toolbox/memmgr.c", "scratch_lim", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "scratch_zone", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/memmgr.c", "subzones", 512, 137, 0xaabea96803077610 },
+    { "Toolbox/memmgr.c", "tails_told", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/menu.c", "cm_client", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/menu.c", "hier", 1024, 30, 0x70af6b0752e0f4db },
     { "Toolbox/menu.c", "last_choice", 4, 0, 0xb34e18f570e7c710 },
@@ -3774,7 +3781,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1809;
+const unsigned hb_nstatics = 1816;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -4348,6 +4355,7 @@ const char *const hb_shape_lines[] = {
     "33296636f9712100\tA\t256\t161e82208ad167bb",
     "332be6fe1ddc190b\tA\t256\t45695f803fe8607f",
     "336c6c81930083b1\tA\t8\t8e175d18224bd46d",
+    "339b453bff76813b\tA\t96\t24fa16e46ec9be9d",
     "33aad1f6f0b985ec\tA\t64\t6e646b19a4a68545",
     "33c1998e6451a285\tS\t68\tname@0x00=47691214f2152784;addr@0x40=4984645b460455b1",
     "340202f584733f23\tP\t*frag_export",
@@ -5450,4 +5458,4 @@ const char *const hb_shape_lines[] = {
     "ff7dce9536b1fd7c\tA\t20\t63c023cfa9f822bf",
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
 };
-const unsigned hb_nshape_lines = 1383;
+const unsigned hb_nshape_lines = 1384;

@@ -246,6 +246,10 @@ public let knownMachineRequirements: [ProgramKey: Known<String>] = [
     0x5241_524D: Known("plus", program: "RobotArm", /* RARM */
                        why: "its offscreen bitmap's size is the screen's row bytes times its rows in 16 bits, "
                            + "NewPtr(0) on a 1024 by 768 screen"),
+    0x4D4F_4CC6: Known("plus", program: "3D Molecules 0.1", /* MOL∆ */
+                       why: "its offscreen bitmaps are NewPtr(21888), the Plus's screen, and the one it draws "
+                           + "into is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a "
+                           + "1024 by 768 screen: EraseRect went over the heap"),
     0x5250_4D2A: Known("se", program: "Orion 1.82 (1988)", /* RPM* */
                        why: "takes the port InitWindows leaves current for a GrafPort; with Color QuickDraw "
                            + "that is the colour port, and the bitmap it builds from the pixel map's handle "
@@ -337,6 +341,19 @@ public let knownCarbonLibVersions: [ProgramKey: Known<String>] = [
                        why: "\"Version 1.1 to 1.4 required\" of CarbonLib; it then wants an ATI Rage card"),
 ]
 
+/// The grace area every heap block gets after its data when nothing says
+/// otherwise (memmgr.c's GRACE_DEFAULT).
+public let defaultGraceArea = 16
+
+/// Programs that write further past the ends of their heap blocks than the
+/// default grace area covers, and the grace area that keeps the next
+/// block's header whole.  A program not here whose heap is damaged after
+/// a block in use is told which to try.
+public let knownGraceAreas: [ProgramKey: Known<Int>] = [
+    0x4669_7245: Known(32, program: "Firefall Demo 1.0b (1995)", /* FirE */
+                       why: "its demo's 'snd ' resources are empty, and it writes a sample rate 28 bytes into each"),
+]
+
 // MARK: The options
 
 /// An option the matrix gives values of.
@@ -384,6 +401,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "addressing", isSetting: true,
                  applies: "unless addressing or a machine is chosen (instead of what the SIZE resource says)",
                  table: "knownAddressing", row: knownRow(quoted: false)),
+    CompatOption(name: "grace-area", isSetting: true,
+                 applies: "unless a grace-area setting or --grace-area chooses one (else 16 bytes)",
+                 table: "knownGraceAreas", row: knownRow(quoted: false)),
     CompatOption(name: "rave-engine", isSetting: true, applies: "unless a rave-engine setting or --rave-engine chooses one",
                  table: "knownRAVEEngines", row: knownRow(quoted: true)),
     CompatOption(name: "system", isSetting: true,
@@ -489,6 +509,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownRAVEEngines", rows: knownRAVEEngines.map { key, k in
         CompatRow(program: k.program, key: key, option: "rave-engine", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownGraceAreas", rows: knownGraceAreas.map { key, k in
+        CompatRow(program: k.program, key: key, option: "grace-area", value: String(k.value), why: k.why)
     }),
 ]
 
@@ -626,6 +649,10 @@ public func carbonLibVersionValue(_ s: String) -> UInt32? {
 /// The RAVE engines a program known to want ATI's gets ("ati"), or nil.
 public func requiredRAVEEngine(application path: String) -> String? {
     ProgramIdentity(path: path).flatMap { lookup(knownRAVEEngines, $0)?.value }
+}
+
+public func requiredGraceArea(application path: String) -> Int? {
+    ProgramIdentity(path: path).flatMap { lookup(knownGraceAreas, $0)?.value }
 }
 
 /// The major and BCD minor version from a resource fork's 'vers' 1.

@@ -1247,6 +1247,19 @@ static void drag_hook(void)
 
 /* Repaint everything inside `clobbered` (global): frames, desk, and add
  * exposed content to update regions. */
+/* Whether port w draws on the screen (its pixels the screen's). */
+static bool port_on_screen(gaddr w)
+{
+    gaddr base;
+    if (qd_port_is_color(w)) {
+        gaddr pmh = rd32(w + CGrafPort_portPixMap_off);
+        base = pmh && rd32(pmh) ? PixMap_baseAddr(rd32(pmh)) : 0;
+    } else {
+        base = rd32(w + GrafPort_portBits_off);
+    }
+    return mem_strip(base) == mem_strip(rd32(LM_ScrnBase));
+}
+
 static void repaint(const hrgn *clobbered)
 {
     calc_all_vis();
@@ -1278,8 +1291,14 @@ static void repaint(const hrgn *clobbered)
                 rgn_write(WindowRecord_updateRgn(w), &upd);
                 hrgn_free(&upd);
             }
-            /* (or the program paints it: CarbonLib's InstallWindowContentPaintProc) */
-            if (!hrgn_empty(&cont) && rd16(LM_PaintWhite) && !carbonwm_paint_content(w, &cont)) {
+            /* (or the program paints it: CarbonLib's InstallWindowContentPaintProc).
+             * The Window Manager erased on the screen, through its own
+             * port: a window whose port the program has pointed at pixels
+             * of its own (an offscreen buffer the window's size, or less)
+             * is left to its update.  MacCheck's and 3D Molecules' were,
+             * and erasing it in screen coordinates went past their buffers
+             * into the heap. */
+            if (!hrgn_empty(&cont) && rd16(LM_PaintWhite) && port_on_screen(w) && !carbonwm_paint_content(w, &cont)) {
                 gaddr saved = qd_port();
                 tb_SetPort(w);
                 int dh, dv;

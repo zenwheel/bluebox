@@ -372,6 +372,9 @@ static void describe(gaddr a, char *out_, size_t n)
         snprintf(out_, n, "%s+$%04X", name, a - start);
 }
 
+/* The same for the heap watch (heapwatch.c). */
+void macsbug_describe(gaddr a, char *out, size_t n) { describe(a, out, n); }
+
 /* A trap's name for the disassembler: the routine a dispatcher's
  * selector picks when the instruction is the one stopped at. */
 static const char *aline_name(uint16_t op)

@@ -76,7 +76,10 @@ func usage() -> Never {
           --walk-menus  a headless run chooses every menu item it can, dismissing the
                  dialogs they open, and says each step (for finding what breaks;
                  BLUEBOX_HEAPCHECK=n also checks the heaps after every nth call,
-                 BLUEBOX_CODECHECK=n its PowerPC code for changes)
+                 BLUEBOX_HEAPWATCH=1 stops the program's own stores into a heap's
+                 headers and master pointers at the instruction, naming the block
+                 it ran past the end of, BLUEBOX_CODECHECK=n its PowerPC code
+                 for changes)
           --walk-avoid S  a step the walk of a program with no menu bar is not to
                  take ("X,Y" a click there, "key NAME" a key): one that ended
                  the program at an earlier run (scripts/walk-corpus.sh)
@@ -177,6 +180,9 @@ func usage() -> Never {
                      errors, no 68020 instructions); a fat application then runs its 68k code
           --powerpc P  the PowerPC processor: g4 (the default: an MPC7400 with AltiVec, the
                      vector unit) or g3 (an MPC750, without; programs then take their G3 paths)
+          --grace-area N  bytes hidden after every heap block's data (0 to 128; default 16, or
+                     what the program is known to need), so writing a little past a block
+                     doesn't damage the next one's header
           --rave-engine E  QuickDraw 3D's RAVE engines: standard (the default: Blue Box's and
                      Apple's software engine) or ati (an ATI 3D Rage Pro engine as well, first,
                      for games that want ATI's: Bugdom and Nanosaur then have their fog and
@@ -345,6 +351,7 @@ func usage() -> Never {
       bluebox set <app>|--default [depth 1|2|4|8|16|32|default]
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
                 [rave-engine ati|standard|default] [system V|default] [carbonlib V|default]
+                [grace-area N|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
@@ -784,6 +791,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var cpuModel: Int32?
     var powerPCModel: String?
     var raveEngineOption: String?
+    var graceAreaOption: Int?
     var fpuModel: Int32?
     var addressingBits: Int32?
     var timingOption: String?
@@ -962,6 +970,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
             i += 1
             guard i < args.count, ["g3", "g4"].contains(args[i]) else { fail("--powerpc expects g3 or g4") }
             powerPCModel = args[i]
+        case "--grace-area":
+            i += 1
+            guard i < args.count, let n = Int(args[i]), (0...128).contains(n) else { fail("--grace-area expects 0 to 128 bytes") }
+            graceAreaOption = n
         case "--rave-engine":
             i += 1
             guard i < args.count, ["ati", "standard"].contains(args[i]) else { fail("--rave-engine expects ati or standard") }
@@ -1270,6 +1282,12 @@ func runCommand(_ args: [String], resume: String? = nil) {
     let raveEngine = raveEngineOption ?? settings(for: app)?.raveEngine
         ?? requiredRAVEEngine(application: app) ?? saved.raveEngine
     machine_set_rave_engine(raveEngine == "ati" ? 1 : 0)
+    // Grace areas: as chosen, else what the program is known to need, else the default.
+    if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
+        machine_set_heap_grace(Int32(g), true)
+    } else {
+        machine_set_heap_grace(-1, false)
+    }
     // Addressing: as chosen, else the named machine's, else what the
     // program's SIZE resource says (24-bit for a 68k program not marked
     // 32-bit clean).

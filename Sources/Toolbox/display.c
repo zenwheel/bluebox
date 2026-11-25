@@ -787,6 +787,7 @@ static void apply_watch(void)
         g_watch_lo = screen_watch_lo;
         g_watch_len = screen_watch_len;
     }
+    heapwatch_install();
 }
 
 static bool debug_watch(void);
@@ -817,6 +818,7 @@ static bool debug_watch(void)
         g_watch_fn = debug_watch_written;
         g_watch_lo = debug_watch_lo;
         g_watch_len = debug_watch_len;
+        heapwatch_install();
     }
     return on;
 }
@@ -897,6 +899,7 @@ void display_reset(void)
     pace_once = false;
     all_stores = NULL;
     g_watch_len = 0;
+    heapwatch_install();
     wins_dirty = menus_dirty = true;
     pthread_mutex_lock(&lock);
     drag_w = 0;

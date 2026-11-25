@@ -14,6 +14,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | timing | `bluebox set <app> timing <value>` | unless the program's own setting or --timing chooses one (over the defaults') |
 | screen | `bluebox set <app> screen <value>` | unless a screen size is set or given, the display setting is rootless, or it resumes |
 | addressing | `bluebox set <app> addressing <value>` | unless addressing or a machine is chosen (instead of what the SIZE resource says) |
+| grace-area | `bluebox set <app> grace-area <value>` | unless a grace-area setting or --grace-area chooses one (else 16 bytes) |
 | rave-engine | `bluebox set <app> rave-engine <value>` | unless a rave-engine setting or --rave-engine chooses one |
 | system | `bluebox set <app> system <value>` | unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones) |
 | carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
@@ -22,12 +23,14 @@ Some programs need a value of an option other than Blue Box's default: a game th
 
 | Program | Creator | Version | Option | Value | Why |
 | --- | --- | --- | --- | --- | --- |
+| 3D Molecules 0.1 | `MOL∆` | any | machine | plus | its offscreen bitmaps are NewPtr(21888), the Plus's screen, and the one it draws into is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen: EraseRect went over the heap |
 | BS's Flying Circus | `BSFC` | any | depth | 16 (when not at 16) | alert 130 ("Couldn't switch monitor to a usable resolution") and quits at any depth but thousands of colours |
 | Bugdom | `BalZ` | any | rave-engine | ati | its whole 640x358 view, normal textures and fog only with ATI's engine |
 | Diamonds | `DIA2` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
 | File List+ 1.0b1 (1991) | `FILI` | any | addressing | 24 | its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its stack |
+| Firefall Demo 1.0b (1995) | `FirE` | any | grace-area | 32 | its demo's 'snd ' resources are empty, and it writes a sample rate 28 bytes into each |
 | Glider 4 Room Editor | `GLed` | any | depth | 4 (when not at 1, 4) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Glypha 3.0 (1990) | `sd09` | any | machine | se | Fastest, its default speed, is as fast as it draws |
 | Glypha 3.0 (1990) | `sd09` | any | timing | accurate | Fastest, its default speed, waits for nothing and ran far too fast |

@@ -2595,23 +2595,27 @@ static bool vinfo_volume(int16_t idx, int16_t vref, gaddr namep, mount **m)
     return false;
 }
 
-/* The files and folders on a volume (the root and the Host and ~ folders not
+/* The files and folders on a volume (the root and the Host folder not
  * counted), as its catalog kept them: programs show a search's progress
  * as a share of their sum (CatFinder divided by it).  The application's
- * folder at the root is counted with what is in it, as the catalog lists
- * it: Disk Librarian makes a table of as many folders as the volume says
- * and walks them all into it.  Counted up to a limit, and kept for a few
- * seconds for programs that ask often. */
+ * folder and the home folder (~) at the root are counted with what is in
+ * them, as the catalog lists them: Disk Librarian makes a table of as
+ * many folders as the volume says and walks them all into it, and with ~
+ * left out it wrote its records past the table's end.  Counted up to a
+ * limit, and kept for a few seconds for programs that ask often. */
 static void count_tree(const char *dir, bool root, uint32_t *files, uint32_t *dirs, uint32_t *budget)
 {
     char **names;
     int n = list_entries(dir, false, &names);
     for (int i = 0; i < n; i++) {
         bool app = root && app_root[0] && !strcmp(names[i], app_root_base());
-        if (*budget && !(root && (!strcmp(names[i], host_folder) || !strcmp(names[i], home_folder)))) {
+        bool home = root && home_path[0] && !strcmp(names[i], home_folder);
+        if (*budget && !(root && !strcmp(names[i], host_folder))) {
             char full[PATH_MAX];
             if (app)
                 snprintf(full, sizeof full, "%s", app_root);
+            else if (home)
+                snprintf(full, sizeof full, "%s", home_path);
             else
                 snprintf(full, sizeof full, "%s/%s", dir, names[i]);
             (*budget)--;
