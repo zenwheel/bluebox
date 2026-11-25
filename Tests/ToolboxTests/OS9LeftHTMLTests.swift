@@ -75,7 +75,7 @@ extension BlueBox {
 
         @Test func versionAndReferences() {
             let v = Rest.ptr(4)
-            #expect(Rest.signed("HRGetHTMLRenderingLibVersion", [v]) == 0 && rd32(v) == 0x0100_8000)
+            #expect(Rest.signed("HRGetHTMLRenderingLibVersion", [v]) == 0 && rd32(v) == 0x0104_8000)
             let port = gworld()
             let ref = Rest.ptr(4)
             #expect(Rest.signed("HRNewReference", [ref, 0x6874_3332, port]) == 0 && rd32(ref) != 0)
@@ -279,9 +279,10 @@ extension BlueBox {
             wr16(ev, 1)
             wr16(ev + 10, 14); wr16(ev + 12, 10) // v, h
             #expect(Rest.call("HRIsHREvent", [ev]) == 1)
-            #expect(Rest.string(rd32(seen)) == "http://example.com/next.html")
-            #expect(rd32(seen + 4) == 0x55)
+            // the page was asked for, not found: the shown one stays, and the
+            // program is not told of a new one
             #expect(rd32(seen + 0x14) == 1 && rd32(seen + 0x18) == 0x66) // kHRLookingForHTMLSource
+            #expect(rd32(seen) == 0)
             // a click away from any link, or outside, is not taken or does nothing
             wr32(seen, 0)
             wr16(ev + 10, 90); wr16(ev + 12, 120)
@@ -326,6 +327,128 @@ extension BlueBox {
             #expect(Rest.signed("HRGoToURL", [r, Rest.cstr("http://example.com/x.html"), 0, 0]) != 0) // no network
             // the page was kept after the failures
             #expect(Rest.signed("HRGetTitle", [r, t]) == 0 && pstring(at: t) == "Second")
+        }
+
+        /// The new-URL routine is called once the new page is read (so it
+        /// can ask for the title), with the addToHistory it was given.
+        @Test func newURLAfterThePageIsRead() throws {
+            try "<html><title>Start</title><body><a href=\"next.html\">to the next page</a></body></html>"
+                .write(to: dir.appendingPathComponent("start.html"), atomically: true, encoding: .utf8)
+            try "<html><title>Next</title><body>here</body></html>"
+                .write(to: dir.appendingPathComponent("next.html"), atomically: true, encoding: .utf8)
+            let seen = Rest.ptr(64)
+            // NewURL (url, target, addToHistory, refCon): keep the URL, the target, addToHistory, the refCon; count the calls
+            let newURL = Rest.routine(Rest.stash(seen) + [0x906B_0000, 0x908B_0004, 0x90AB_0008, 0x90CB_000C,
+                                                          0x818B_0010, 0x398C_0001, 0x918B_0010, 0x3860_0000, 0x4E80_0020])
+            let r = reference("")
+            Rest.call("HRRegisterNewURLUPP", [newURL, r, 0x77])
+            let spec = Rest.ptr(70)
+            fm_spec_for_path(dir.appendingPathComponent("start.html").path, spec)
+            #expect(Rest.signed("HRGoToFile", [r, spec, 0, 1]) == 0)
+            #expect(rd32(seen + 0x10) == 1)
+            #expect(Rest.string(rd32(seen)).hasSuffix("/start.html") && Rest.string(rd32(seen + 4)) == "")
+            #expect(rd32(seen + 8) & 0xFF == 0 && rd32(seen + 12) == 0x77)
+            // a click on the link: the next page is read, then the program told, to add it to its history
+            let ev = Rest.ptr(16)
+            wr16(ev, 1)
+            wr16(ev + 10, 14); wr16(ev + 12, 10)
+            #expect(Rest.call("HRIsHREvent", [ev]) == 1)
+            #expect(rd32(seen + 0x10) == 2 && Rest.string(rd32(seen)).hasSuffix("/next.html"))
+            #expect(rd32(seen + 8) & 0xFF == 1)
+            let t = Rest.ptr(256)
+            #expect(Rest.signed("HRGetTitle", [r, t]) == 0 && pstring(at: t) == "Next")
+            // by URL and from memory, with addToHistory passed on; an anchor on the page is not a new page
+            #expect(Rest.signed("HRGoToURL", [r, Rest.cstr("start.html"), 1, 0]) == 0)
+            #expect(rd32(seen + 0x10) == 3 && rd32(seen + 8) & 0xFF == 1)
+            let html = Array("<a name=x>x</a>".utf8)
+            let p = Rest.ptr(html.count)
+            for (i, b) in html.enumerated() { wr8(p + UInt32(i), b) }
+            #expect(Rest.signed("HRGoToPtr", [r, p, UInt32(html.count), 1, 0]) == 0)
+            #expect(rd32(seen + 0x10) == 4)
+            #expect(Rest.signed("HRGoToAnchor", [r, Rest.cstr("x")]) == 0)
+            #expect(rd32(seen + 0x10) == 4)
+            // a page not found is not a new page
+            #expect(Rest.signed("HRGoToURL", [r, Rest.cstr("missing.html"), 1, 0]) != 0)
+            #expect(rd32(seen + 0x10) == 4)
+        }
+
+        /// Links the program says it has visited are drawn in VLINK's colour.
+        @Test func visitedLinksTakeTheirColour() {
+            let page = "<body link=\"#0000FF\" vlink=\"#FF0000\"><a href=\"a.html\">visited link</a></body>"
+            func colours(_ r: UInt32) -> (blue: Int, red: Int) {
+                #expect(Rest.signed("HRDraw", [r, 0]) == 0)
+                var blue = 0, red = 0
+                for v in 0..<30 { for h in 0..<100 {
+                    let p = pixel(h, v)
+                    if p.b > 0x8000 && p.r < 0x4000 { blue += 1 }
+                    if p.r > 0x8000 && p.b < 0x4000 { red += 1 }
+                } }
+                return (blue, red)
+            }
+            let plain = colours(reference(page))
+            #expect(plain.blue > 15 && plain.red == 0)
+            let seen = Rest.ptr(16)
+            // WasURLVisited (url, refCon): keep the URL and the refCon, answer true
+            let yes = Rest.routine(Rest.stash(seen) + [0x906B_0000, 0x908B_0004, 0x3860_0001, 0x4E80_0020])
+            let r = reference(page)
+            Rest.call("HRRegisterWasURLVisitedUPP", [yes, r, 0x88])
+            let visited = colours(r)
+            #expect(visited.red > 15 && visited.blue == 0)
+            #expect(Rest.string(rd32(seen)) == "a.html" && rd32(seen + 4) == 0x88)
+            // a "no" leaves it blue
+            let no = Rest.routine([0x3860_0000, 0x4E80_0020])
+            let r2 = reference(page)
+            Rest.call("HRRegisterWasURLVisitedUPP", [no, r2, 0])
+            #expect(colours(r2).blue > 15)
+            Rest.call("HRUnregisterWasURLVisitedUPP", [r])
+        }
+
+        /// The system's HTMLRenderingLib file, which programs open for its
+        /// version (iArchive), in the Extensions folder.
+        func fcc(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+
+        @Test func libraryFileInExtensions() {
+            let vref = Rest.ptr(2), dirID = Rest.ptr(4)
+            #expect(tb_FindFolder(-32768, Int32(bitPattern: fcc("extn")), 1, vref, dirID) == 0)
+            let name = Rest.ptr(32)
+            let bytes = Array("HTMLRenderingLib".utf8)
+            wr8(name, UInt8(bytes.count))
+            for (i, b) in bytes.enumerated() { wr8(name + 1 + UInt32(i), b) }
+            let rn = tb_HOpenResFile(Int16(bitPattern: rd16(vref)), Int32(bitPattern: rd32(dirID)), name, 1)
+            #expect(rn > 0)
+            let vers = tb_Get1Resource(Int32(bitPattern: fcc("vers")), 1)
+            #expect(vers != 0 && rd32(rd32(vers)) == 0x0104_8000)
+            #expect(pstring(at: rd32(vers) + 6) == "1.0.4")
+            tb_CloseResFile(rn)
+            // only that name, only there
+            wr8(name + 1, UInt8(ascii: "X"))
+            #expect(tb_HOpenResFile(Int16(bitPattern: rd16(vref)), Int32(bitPattern: rd32(dirID)), name, 1) == -1)
+        }
+
+        @Test func carbonCallbacks() {
+            let seen = Rest.ptr(32)
+            // NewCFURL (CFURLRef, CFStringRef target, addToHistory, refCon): keep the URL and the refCon
+            let newURL = Rest.routine(Rest.stash(seen) + [0x906B_0000, 0x90CB_0004, 0x3860_0000, 0x4E80_0020])
+            let r = reference("")
+            Rest.call("HRRegisterNewCFURLUPP", [newURL, r, 0x99])
+            let html = Array("<a href=\"http://x.org/y.html\">y</a>".utf8)
+            let p = Rest.ptr(html.count)
+            for (i, b) in html.enumerated() { wr8(p + UInt32(i), b) }
+            #expect(Rest.signed("HRGoToPtr", [r, p, UInt32(html.count), 1, 0]) == 0)
+            #expect(rd32(seen + 4) == 0x99)
+            // WasCFURLVisited (CFURLRef, refCon): the link as a CFURL
+            let vis = Rest.routine(Rest.stash(seen) + [0x906B_0008, 0x3860_0001, 0x4E80_0020])
+            Rest.call("HRRegisterWasCFURLVisitedUPP", [vis, r, 0])
+            #expect(Rest.signed("HRDraw", [r, 0]) == 0)
+            #expect(rd32(seen + 8) != 0)
+            // URLToFSRef (CFString root, CFString link, FSRef *, kind, refCon): asked for the page; fnfErr
+            let toRef = Rest.routine(Rest.stash(seen) + [0x908B_000C, 0x90CB_0010, 0x3860_FFD5, 0x4E80_0020])
+            Rest.call("HRRegisterURLToFSRefUPP", [toRef, r, 0])
+            #expect(Rest.signed("HRGoToURL", [r, Rest.cstr("http://x.org/z.html"), 0, 0]) == -43)
+            #expect(rd32(seen + 12) != 0 && rd32(seen + 16) == 1)
+            Rest.call("HRUnregisterNewCFURLUPP", [r])
+            Rest.call("HRUnregisterWasCFURLVisitedUPP", [r])
+            Rest.call("HRUnregisterURLToFSRefUPP", [r])
         }
 
         @Test func fullURLs() {

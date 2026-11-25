@@ -1130,7 +1130,8 @@ static int16_t open_path_perm(const char *path, int perm)
     if (!appledouble_read(path, &mf, err, sizeof err)) {
         uint8_t *fork;
         size_t len;
-        if (fm_desktop_file(path, &fork, &len)) { /* System 6's, made for the volume */
+        if (fm_desktop_file(path, &fork, &len) || /* System 6's, made for the volume */
+            fm_library_file(path, &fork, &len)) {  /* a library of the system's that is ours */
             int16_t rn = rm_open_host_file(path, fork, (uint32_t)len, true);
             bb_free(fork);
             return rn;

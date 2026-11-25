@@ -789,6 +789,9 @@ static const char *const native_libraries[] = {
     /* ColorSync 2's (colorsync.c): Photoshop 6's and Illustrator 9's
      * ACELib, GraphicConverter, Cumulus, the LaserWriter 8 driver. */
     "ColorSync",
+    /* 8.5's HTML Rendering Library (os9left_html.c): iArchive, NetSmith's
+     * HTML plug-in, PowerMail 3, Thoth, Ptah. */
+    "HTMLRenderingLib",
 };
 
 /* Apple libraries left unloaded even where an installer put them: the

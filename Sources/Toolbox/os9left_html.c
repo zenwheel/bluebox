@@ -499,12 +499,19 @@ typedef struct hr {
     int nhist, curhist;
     /* callbacks */
     gaddr visited_upp, visited_ref, newurl_upp, newurl_ref, tospec_upp, tospec_ref;
+    /* the Carbon ones, with CFURLs, CFStrings and FSRefs */
+    gaddr visitedcf_upp, visitedcf_ref, newcfurl_upp, newcfurl_ref, tofsref_upp, tofsref_ref;
+    uint8_t *visited; /* per link, as the program answered: 0 not asked yet, 1 no, 2 yes */
 } hr;
 
 static ppc_cpu *hr_c; /* the call being served, for calls to other exports */
 static gaddr scratch;  /* 128 bytes of guest memory: rects, colours, points */
 static gaddr tbuf;     /* text for the port */
 static gaddr cbuf[3];  /* strings given to the program's routines: kept until the next call */
+
+static gaddr cf_from_cstr(const char *s);
+static gaddr cfurl_from_cstr(ppc_cpu *c, const char *s);
+static char *full_url(const char *root, const char *link);
 
 static gaddr cstring_for_callback(int slot, const char *s)
 {
@@ -1759,6 +1766,21 @@ static int16_t find_file(hr *h, const char *link, int kind, gaddr spec)
             uint32_t args[5] = { r, l, spec, (uint32_t)kind, h->tospec_ref };
             e = (int16_t)svc_call_upp(h->tospec_upp, 0xEFF0, args, 5);
         }
+    } else if (h->tofsref_upp && hr_c) {
+        /* Carbon's: CFStrings in, an FSRef out, made an FSSpec */
+        gaddr r = cf_from_cstr(root ? root : ""), l = cf_from_cstr(link), ref = tb_NewPtr(80, true, true);
+        if (r && l && ref) {
+            uint32_t args[5] = { r, l, ref, (uint32_t)kind, h->tofsref_ref };
+            e = (int16_t)svc_call_upp(h->tofsref_upp, 0xEFF0, args, 5);
+            if (!e)
+                e = tb_FSGetCatalogInfo(ref, 0, 0, 0, spec, 0);
+        }
+        if (r)
+            svc_cfrelease(r);
+        if (l)
+            svc_cfrelease(l);
+        if (ref)
+            tb_DisposePtr(ref);
     }
     bb_free(full);
     return e;
@@ -1845,6 +1867,8 @@ static void page_clear(hr *h)
     bb_free(h->links);
     h->links = NULL;
     h->nlinks = 0;
+    bb_free(h->visited);
+    h->visited = NULL;
     for (int i = 0; i < h->nanchors; i++)
         bb_free(h->anchors[i].name);
     bb_free(h->anchors);
@@ -2001,6 +2025,15 @@ static void ensure_layout(hr *h)
 /* ---------------------------------------------------------------------- */
 /* Drawing */
 
+/* A link's text and underline in VLINK's colour once visited (unless a
+ * FONT inside it gave its own). */
+static rgb link_colour(const hr *h, const ditem *it)
+{
+    bool vis = it->link >= 0 && h->visited && it->link < h->nlinks && h->visited[it->link] == 2 &&
+               !memcmp(&it->color, &h->link, sizeof it->color);
+    return vis ? h->vlink : it->color;
+}
+
 static void draw_items(hr *h, int ox, int oy, const int16_t clip[4])
 {
     for (int i = 0; i < h->items.n; i++) {
@@ -2013,7 +2046,7 @@ static void draw_items(hr *h, int ox, int oy, const int16_t clip[4])
         switch (it->kind) {
         case D_TEXT: {
             port_text(it->font, it->size, it->face & ~FACE_UNDERLINE);
-            set_rgb(it->link >= 0 ? it->color : it->color, true);
+            set_rgb(link_colour(h, it), true);
             for (int k = 0; k < it->len && k < 1000; k++)
                 wr8(tbuf + (uint32_t)k, (uint8_t)it->text[k]);
             tb_MoveTo((int16_t)x, (int16_t)y);
@@ -2029,7 +2062,7 @@ static void draw_items(hr *h, int ox, int oy, const int16_t clip[4])
             break;
         }
         case D_FILL:
-            set_rgb(it->color, true);
+            set_rgb(link_colour(h, it), true);
             set_rect(x, y, x + it->w, y + it->h);
             tb_PaintRect(scratch);
             break;
@@ -2131,6 +2164,36 @@ static void draw_scrollbar(hr *h, int left, int top, int right, int bottom)
 }
 
 /* Draw the page into a port: in the rectangle, clipped to the region. */
+/* Which links the program has visited, asked once a page (its routines
+ * may draw, so before the drawing starts): drawn in the page's VLINK
+ * colour. */
+static void ask_visited(hr *h)
+{
+    if ((!h->visited_upp && !h->visitedcf_upp) || !h->nlinks || h->visited)
+        return;
+    h->visited = bb_calloc((size_t)h->nlinks, 1, BB_BYTES);
+    if (!h->visited)
+        return;
+    const char *root = h->base ? h->base : h->url;
+    for (int i = 0; i < h->nlinks; i++) {
+        char *full = full_url(root, h->links[i]);
+        bool yes = false;
+        if (full && h->visited_upp) {
+            gaddr u = cstring_for_callback(2, full);
+            uint32_t args[2] = { u, h->visited_ref };
+            yes = u && (svc_call_upp(h->visited_upp, 0x3D0, args, 2) & 0xFF);
+        } else if (full && hr_c) {
+            gaddr u = cfurl_from_cstr(hr_c, full);
+            uint32_t args[2] = { u, h->visitedcf_ref };
+            yes = u && (svc_call_upp(h->visitedcf_upp, 0x3D0, args, 2) & 0xFF);
+            if (u)
+                svc_cfrelease(u);
+        }
+        h->visited[i] = yes ? 2 : 1;
+        bb_free(full);
+    }
+}
+
 static int32_t hr_draw(hr *h, gaddr update, gaddr port)
 {
     if (!scratch_ok())
@@ -2145,6 +2208,7 @@ static int32_t hr_draw(hr *h, gaddr update, gaddr port)
     h->port = target;
     ensure_layout(h);
     h->port = keep_port;
+    ask_visited(h);
     tb_SetPort(target);
     /* the port's text, pen and clip kept */
     int16_t font = (int16_t)rd16(target + GrafPort_txFont_off), size = (int16_t)rd16(target + GrafPort_txSize_off),
@@ -2213,6 +2277,29 @@ static int32_t hr_load_spec(hr *h, gaddr spec)
     return h->doc ? noErr : memFullErr;
 }
 
+/* The program's new-URL routine, told each time a page replaces the one
+ * shown (after it is read, so the routine can ask for its title), with
+ * the addToHistory it was given. */
+static void new_url(hr *h, bool add)
+{
+    const char *u = h->url ? h->url : "";
+    if (h->newurl_upp) {
+        gaddr s = cstring_for_callback(2, u), t = cstring_for_callback(1, "");
+        uint32_t args[4] = { s, t, add, h->newurl_ref };
+        if (s && t)
+            svc_call_upp(h->newurl_upp, 0x37F0, args, 4);
+    }
+    if (h->newcfurl_upp && hr_c) {
+        gaddr url = cfurl_from_cstr(hr_c, u), t = cf_from_cstr("");
+        uint32_t args[4] = { url, t, add, h->newcfurl_ref };
+        svc_call_upp(h->newcfurl_upp, 0x37F0, args, 4);
+        if (url)
+            svc_cfrelease(url);
+        if (t)
+            svc_cfrelease(t);
+    }
+}
+
 static int32_t hr_refresh(hr *h, bool force)
 {
     if (force && h->port)
@@ -2220,10 +2307,13 @@ static int32_t hr_refresh(hr *h, bool force)
     return noErr;
 }
 
-static int32_t hr_go_file(hr *h, gaddr spec, bool force)
+static int32_t hr_go_file(hr *h, gaddr spec, bool add, bool force)
 {
     int32_t e = hr_load_spec(h, spec);
-    return e ? e : hr_refresh(h, force);
+    if (e)
+        return e;
+    new_url(h, add);
+    return hr_refresh(h, force);
 }
 
 static int anchor_y(hr *h, const char *name)
@@ -2242,7 +2332,7 @@ static void scroll_to(hr *h, int hpos, int vpos)
     h->scroll_h = hpos < 0 ? 0 : hpos > maxh ? (maxh > 0 ? maxh : 0) : hpos;
 }
 
-static int32_t hr_go_url(hr *h, const char *url, bool force)
+static int32_t hr_go_url(hr *h, const char *url, bool add, bool force)
 {
     const char *root = h->base ? h->base : h->url;
     char *full = full_url(root, url);
@@ -2273,6 +2363,7 @@ static int32_t hr_go_url(hr *h, const char *url, bool force)
             if (y >= 0)
                 scroll_to(h, 0, y);
         }
+        new_url(h, add);
         e = hr_refresh(h, force);
     }
     tb_DisposePtr(spec);
@@ -2287,10 +2378,24 @@ static const char *link_at(hr *h, int x, int y)
 {
     for (int i = h->items.n - 1; i >= 0; i--) {
         ditem *it = &h->items.v[i];
-        if (it->link < 0 || it->link >= h->nlinks || (it->kind != D_TEXT && it->kind != D_IMAGE))
+        if (it->link < 0 || it->link >= h->nlinks)
             continue;
-        int top = it->kind == D_TEXT ? it->y - it->h * 3 / 4 : it->y, bot = it->kind == D_TEXT ? it->y + it->h / 4 : it->y + it->h;
-        if (x >= it->x && x < it->x + (it->kind == D_TEXT ? it->w : it->w) && y >= top && y < bot)
+        int top, bot;
+        if (it->kind == D_TEXT) {
+            top = it->y - it->h * 3 / 4;
+            bot = it->y + it->h / 4;
+        } else if (it->kind == D_IMAGE) {
+            top = it->y;
+            bot = it->y + it->h;
+        } else if (it->kind == D_FILL && i > 0 && h->items.v[i - 1].kind == D_TEXT && h->items.v[i - 1].link == it->link) {
+            /* the underlined space between a link's words: the words' band */
+            const ditem *w = &h->items.v[i - 1];
+            top = w->y - w->h * 3 / 4;
+            bot = w->y + w->h / 4;
+        } else {
+            continue;
+        }
+        if (x >= it->x && x < it->x + it->w && y >= top && y < bot)
             return h->links[it->link];
     }
     return NULL;
@@ -2325,18 +2430,9 @@ static bool click(hr *h, int px, int py)
     const char *href = link_at(h, px - left + h->scroll_h, py - top + h->scroll_v);
     if (href) {
         char *url = dups(href);
-        const char *root = h->base ? h->base : h->url;
-        char *full = full_url(root, href);
-        if (h->newurl_upp && full) {
-            gaddr u = cstring_for_callback(2, full);
-            if (u) {
-                uint32_t args[4] = { u, 0, 1, h->newurl_ref };
-                svc_call_upp(h->newurl_upp, 0x37F0, args, 4);
-            }
-        }
-        hr_go_url(h, url, true);
+        if (url)
+            hr_go_url(h, url, true, true);
         bb_free(url);
-        bb_free(full);
     }
     return true;
 }
@@ -2396,7 +2492,7 @@ static void hr_GetHTMLRenderingLibVersion(ppc_cpu *c)
 {
     if (!R(0))
         RETURN(paramErr);
-    wr32(R(0), 0x01008000); /* 1.0.0 final */
+    wr32(R(0), 0x01048000); /* 1.0.4 final, the 'vers' of its file (filemgr.c) */
     RETURN(noErr);
 }
 
@@ -2599,7 +2695,7 @@ static void hr_GoToFile(ppc_cpu *c)
     WITH(h);
     if (!R(1))
         RETURN(paramErr);
-    RETURN(hr_go_file(h, R(1), (R(3) & 0xFF) != 0));
+    RETURN(hr_go_file(h, R(1), (R(2) & 0xFF) != 0, (R(3) & 0xFF) != 0));
 }
 
 static char *cstr_at(gaddr p)
@@ -2624,7 +2720,7 @@ static void hr_GoToURL(ppc_cpu *c)
     char *u = cstr_at(R(1));
     if (!u)
         RETURN(memFullErr);
-    int32_t e = hr_go_url(h, u, (R(3) & 0xFF) != 0);
+    int32_t e = hr_go_url(h, u, (R(2) & 0xFF) != 0, (R(3) & 0xFF) != 0);
     bb_free(u);
     RETURN(e);
 }
@@ -2643,7 +2739,7 @@ static void hr_GoToAnchor(ppc_cpu *c)
     RETURN(hr_refresh(h, true));
 }
 
-static int32_t go_buffer(hr *h, const uint8_t *src, size_t n, bool force)
+static int32_t go_buffer(hr *h, const uint8_t *src, size_t n, bool add, bool force)
 {
     char *html = bb_malloc(n + 1, BB_BYTES);
     if (!html)
@@ -2653,6 +2749,7 @@ static int32_t go_buffer(hr *h, const uint8_t *src, size_t n, bool force)
     doc_set(h, html, n);
     h->have_spec = false;
     h->scroll_h = h->scroll_v = 0;
+    new_url(h, add);
     return hr_refresh(h, force);
 }
 
@@ -2665,7 +2762,7 @@ static void hr_GoToPtr(ppc_cpu *c)
     if (!tmp)
         RETURN(memFullErr);
     gget(tmp, R(1), R(2));
-    int32_t e = go_buffer(h, tmp, R(2), (R(4) & 0xFF) != 0);
+    int32_t e = go_buffer(h, tmp, R(2), (R(3) & 0xFF) != 0, (R(4) & 0xFF) != 0);
     bb_free(tmp);
     RETURN(e);
 }
@@ -2772,6 +2869,8 @@ static void hr_RegisterWasURLVisitedUPP(ppc_cpu *c)
     if (h) {
         h->visited_upp = R(0);
         h->visited_ref = R(2);
+        bb_free(h->visited);
+        h->visited = NULL;
     }
     c->pc = c->lr;
 }
@@ -2817,6 +2916,63 @@ static void hr_UnregisterURLToFSSpecUPP(ppc_cpu *c)
     hr *h = hr_of(R(0));
     if (h)
         h->tospec_upp = h->tospec_ref = 0;
+    c->pc = c->lr;
+}
+
+/* Carbon's: the same with CFURLs, CFStrings and FSRefs. */
+static void hr_RegisterWasCFURLVisitedUPP(ppc_cpu *c)
+{
+    hr *h = hr_of(R(1));
+    if (h) {
+        h->visitedcf_upp = R(0);
+        h->visitedcf_ref = R(2);
+        bb_free(h->visited);
+        h->visited = NULL;
+    }
+    c->pc = c->lr;
+}
+
+static void hr_UnregisterWasCFURLVisitedUPP(ppc_cpu *c)
+{
+    hr *h = hr_of(R(0));
+    if (h)
+        h->visitedcf_upp = h->visitedcf_ref = 0;
+    c->pc = c->lr;
+}
+
+static void hr_RegisterNewCFURLUPP(ppc_cpu *c)
+{
+    hr *h = hr_of(R(1));
+    if (h) {
+        h->newcfurl_upp = R(0);
+        h->newcfurl_ref = R(2);
+    }
+    c->pc = c->lr;
+}
+
+static void hr_UnregisterNewCFURLUPP(ppc_cpu *c)
+{
+    hr *h = hr_of(R(0));
+    if (h)
+        h->newcfurl_upp = h->newcfurl_ref = 0;
+    c->pc = c->lr;
+}
+
+static void hr_RegisterURLToFSRefUPP(ppc_cpu *c)
+{
+    hr *h = hr_of(R(1));
+    if (h) {
+        h->tofsref_upp = R(0);
+        h->tofsref_ref = R(2);
+    }
+    c->pc = c->lr;
+}
+
+static void hr_UnregisterURLToFSRefUPP(ppc_cpu *c)
+{
+    hr *h = hr_of(R(0));
+    if (h)
+        h->tofsref_upp = h->tofsref_ref = 0;
     c->pc = c->lr;
 }
 
@@ -2870,7 +3026,7 @@ static void hr_GoToCFURL(ppc_cpu *c)
     char *u = cfurl_to_cstr(c, R(1));
     if (!u)
         RETURN(paramErr);
-    int32_t e = hr_go_url(h, u, (R(3) & 0xFF) != 0);
+    int32_t e = hr_go_url(h, u, (R(2) & 0xFF) != 0, (R(3) & 0xFF) != 0);
     bb_free(u);
     RETURN(e);
 }
@@ -2896,7 +3052,7 @@ static void hr_GoToFSRef(ppc_cpu *c)
     if (!spec)
         RETURN(memFullErr);
     int16_t e = tb_FSGetCatalogInfo(R(1), 0, 0, 0, spec, 0);
-    int32_t r = e ? e : hr_go_file(h, spec, (R(3) & 0xFF) != 0);
+    int32_t r = e ? e : hr_go_file(h, spec, (R(2) & 0xFF) != 0, (R(3) & 0xFF) != 0);
     tb_DisposePtr(spec);
     RETURN(r);
 }
@@ -2913,7 +3069,7 @@ static void hr_GoToData(ppc_cpu *c)
     if (!tmp)
         RETURN(memFullErr);
     gget(tmp, bytes, n);
-    int32_t e = go_buffer(h, tmp, n, (R(3) & 0xFF) != 0);
+    int32_t e = go_buffer(h, tmp, n, (R(2) & 0xFF) != 0, (R(3) & 0xFF) != 0);
     bb_free(tmp);
     RETURN(e);
 }
@@ -3086,6 +3242,12 @@ const ppc_export os9left_html_exports[] = {
     { "HRUnregisterNewURLUPP", hr_UnregisterNewURLUPP },
     { "HRUnregisterURLToFSSpecUPP", hr_UnregisterURLToFSSpecUPP },
     { "HRUnregisterWasURLVisitedUPP", hr_UnregisterWasURLVisitedUPP },
+    { "HRRegisterWasCFURLVisitedUPP", hr_RegisterWasCFURLVisitedUPP },
+    { "HRUnregisterWasCFURLVisitedUPP", hr_UnregisterWasCFURLVisitedUPP },
+    { "HRRegisterNewCFURLUPP", hr_RegisterNewCFURLUPP },
+    { "HRUnregisterNewCFURLUPP", hr_UnregisterNewCFURLUPP },
+    { "HRRegisterURLToFSRefUPP", hr_RegisterURLToFSRefUPP },
+    { "HRUnregisterURLToFSRefUPP", hr_UnregisterURLToFSRefUPP },
     { "HRUtilCreateFullURL", hr_UtilCreateFullURL },
     { "HRUtilGetFSSpecFromURL", hr_UtilGetFSSpecFromURL },
     { "HRUtilGetURLFromFSSpec", hr_UtilGetURLFromFSSpec },

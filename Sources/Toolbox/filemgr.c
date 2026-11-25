@@ -4768,6 +4768,63 @@ bool fm_desktop_file(const char *path, uint8_t **fork, size_t *len)
     return ok;
 }
 
+/* The files of the system's libraries that are ours, as Mac OS 8.6 has
+ * them installed: programs read their 'vers' before relying on them
+ * (iArchive opens Extensions:HTMLRenderingLib and refuses to run without
+ * it).  Only where no file of that name is there. */
+static const struct {
+    const char *name;
+    uint8_t vers[4]; /* NumVersion */
+    const char *version;
+} library_files[] = {
+    { "HTMLRenderingLib", { 0x01, 0x04, 0x80, 0x00 }, "1.0.4" }, /* os9left_html.c */
+};
+
+static uint8_t *vers_resource(const uint8_t v[4], const char *shortv, const char *longv, uint32_t *n)
+{
+    size_t sl = strlen(shortv), ll = strlen(longv);
+    *n = (uint32_t)(6 + 1 + sl + 1 + ll);
+    uint8_t *d = bb_calloc(1, *n, BB_BYTES);
+    if (!d)
+        return NULL;
+    memcpy(d, v, 4); /* region 0, the US */
+    d[6] = (uint8_t)sl;
+    memcpy(d + 7, shortv, sl);
+    d[7 + sl] = (uint8_t)ll;
+    memcpy(d + 8 + sl, longv, ll);
+    return d;
+}
+
+bool fm_library_file(const char *path, uint8_t **fork, size_t *len)
+{
+    const char *slash = strrchr(path, '/');
+    if (!slash || exists(path))
+        return false;
+    int k = -1;
+    for (int i = 0; i < (int)(sizeof library_files / sizeof library_files[0]); i++)
+        if (!strcmp(slash + 1, library_files[i].name))
+            k = i;
+    char dir[PATH_MAX], want[PATH_MAX], full[PATH_MAX], wfull[PATH_MAX];
+    snprintf(dir, sizeof dir, "%.*s", (int)(slash - path), path);
+    snprintf(want, sizeof want, "%s/Extensions", system_folder_path());
+    if (k < 0 || !realpath(dir, full) || !realpath(want, wfull) || strcmp(full, wfull))
+        return false;
+    char longv[64];
+    snprintf(longv, sizeof longv, "%s, %s", library_files[k].version, library_files[k].name);
+    uint32_t n1, n2;
+    uint8_t *v1 = vers_resource(library_files[k].vers, library_files[k].version, longv, &n1);
+    uint8_t *v2 = vers_resource((const uint8_t[]){ 0x08, 0x60, 0x80, 0x00 }, "8.6", "Mac OS 8.6", &n2);
+    rsrc_spec specs[2] = {
+        { .type = fourcc("vers"), .id = 1, .data = v1, .len = n1 },
+        { .type = fourcc("vers"), .id = 2, .data = v2, .len = n2 },
+    };
+    bool ok = v1 && v2 && rsrc_build(specs, 2, fork, len);
+    bb_free(v1);
+    bb_free(v2);
+    LOGF(LOG_TRAPS, "  %s: the system's %s, ours\n", path, library_files[k].name);
+    return ok;
+}
+
 /* The bundles of a creator's applications on a volume, read once. */
 static void dt_read_creator(int16_t vref, uint32_t creator)
 {
