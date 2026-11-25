@@ -28,7 +28,7 @@ static const char *shader_source =
     "struct VOut { float4 pos [[position]]; float4 c; float2 uv; float3 kd; float3 ks; float fog;\n"
     "              float size [[point_size]]; };\n"
     "struct U { float2 view; float size; int textured; int op; int fog; float fog_start, fog_end, fog_density;\n"
-    "           int alpha_test; float alpha_ref; float pad; float4 fog_color; };\n"
+    "           int alpha_test; float alpha_ref; int blend; float4 fog_color; };\n"
     "vertex VOut vs(uint i [[vertex_id]], const device VIn *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
     "  VIn a = v[i]; VOut o;\n"
     "  float4 p = float4(a.p);\n"
@@ -46,9 +46,7 @@ static const char *shader_source =
     "    float4 t = tx.sample(sm, i.uv);\n"
     "    float3 rgb;\n"
     "    if (u.op & 4) rgb = mix(i.c.rgb, t.rgb, t.a);\n"
-    "    else if (u.op & 1) rgb = t.rgb * i.kd + i.ks;\n"
-    "    else if (u.op & 2) rgb = t.rgb + i.ks;\n"
-    "    else rgb = t.rgb;\n"
+    "    else rgb = ((u.op & 1) ? t.rgb * i.kd : t.rgb) + ((u.op & 2) ? i.ks : float3(0.0));\n"
     "    c = float4(clamp(rgb, 0.0, 1.0), (u.op & 4) ? i.c.a : t.a * i.c.a);\n"
     "  }\n"
     "  bool pass = true;\n"
@@ -62,6 +60,7 @@ static const char *shader_source =
     "  default: break;\n"
     "  }\n"
     "  if (!pass) discard_fragment();\n"
+    "  if (c.a <= 0.0 && (u.blend == 2 || (u.blend == 1 && all(c.rgb <= 0.0)))) discard_fragment();\n"
     "  if (u.fog) {\n"
     "    float f = 1.0, d = i.fog;\n"
     "    if (u.fog == 1) f = i.c.a;\n"
@@ -80,7 +79,8 @@ typedef struct {
     int32_t fog;
     float fog_start, fog_end, fog_density;
     int32_t alpha_test;
-    float alpha_ref, pad;
+    float alpha_ref;
+    int32_t blend;
     float fog_color[4];
 } uniforms;
 
@@ -491,6 +491,9 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out)
             u.fog_color[3] = 1;
             u.alpha_test = s->alpha_test > R3D_ALPHA_NONE && s->alpha_test < R3D_ALPHA_TRUE ? s->alpha_test : 0;
             u.alpha_ref = s->alpha_ref;
+            /* A blended fragment that adds nothing leaves the depth as it
+             * was too (Tomb Raider's overlapping glyphs, at one depth). */
+            u.blend = s->blend == R3D_BLEND_PREMULTIPLY || s->blend == R3D_BLEND_INTERPOLATE ? s->blend : 0;
             [e setRenderPipelineState:pipeline];
             [e setDepthStencilState:depth_states[zf][s->zwrite ? 1 : 0]];
             [e setVertexBuffer:vb offset:(NSUInteger)c->first * sizeof(r3d_vertex) atIndex:0];

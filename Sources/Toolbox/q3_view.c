@@ -1009,7 +1009,7 @@ static void draw_tri(q3view *v, cvert *tri, int texture, bool clamp_u, bool clam
     s.zwrite = !transparent;
     s.blend = transparent ? R3D_BLEND_INTERPOLATE : R3D_BLEND_NONE;
     s.texture = texture;
-    s.texop = R3D_TEXOP_MODULATE;
+    s.texop = R3D_TEXOP_MODULATE | R3D_TEXOP_HIGHLIGHT;
     s.linear = linear_filter(v);
     s.clamp_u = clamp_u;
     s.clamp_v = clamp_v;
@@ -1298,25 +1298,29 @@ void q3v_triangles(q3view *v, const q3pv *pv, uint32_t npv, const q3ptri *t, uin
             fn[0] = -fn[0], fn[1] = -fn[1], fn[2] = -fn[2];
         if (norm3(fn) < 1e-20f)
             continue;
+        /* A face's own normal, if it has one, is the face's: it says
+         * which side is the front, whatever the winding (Nanosaur's
+         * terrain is wound both ways under normals all pointing up,
+         * and was drawn whole with back faces removed). */
+        q3attrs fa = tr->a;
+        q3attrs_merge(&fa, &ga);
+        float face_n[3];
+        memcpy(face_n, fn, sizeof face_n);
+        if (fa.has & QA_N) {
+            float n[3];
+            q3m_vector(nm, fa.n, n);
+            if (norm3(n) >= 1e-20f)
+                memcpy(face_n, n, sizeof face_n);
+        }
         float toeye[3];
         if (v->ortho)
             memcpy(toeye, v->look, sizeof toeye);
         else
             sub3(v->eye, P[0], toeye);
-        bool back = dot3(fn, toeye) < 0;
+        bool back = dot3(face_n, toeye) < 0;
         if (back && v->st.backfacing == kQ3BackfacingStyleRemove)
             continue;
         bool flip = back && v->st.backfacing == kQ3BackfacingStyleFlip;
-        q3attrs fa = tr->a;
-        q3attrs_merge(&fa, &ga);
-        /* A face's own normal, if it has one, is the face's. */
-        float face_n[3];
-        if (tr->a.has & QA_N) {
-            q3m_vector(nm, tr->a.n, face_n);
-            norm3(face_n);
-        } else {
-            memcpy(face_n, fn, sizeof face_n);
-        }
         cvert cv[3];
         bool transparent = false;
         int texture = 0;
@@ -1842,7 +1846,7 @@ static void Q3View_EndRendering(ppc_cpu *c)
             s.zfunc = R3D_Z_LE;
             s.blend = R3D_BLEND_INTERPOLATE;
             s.texture = v->defer[i].texture;
-            s.texop = R3D_TEXOP_MODULATE;
+            s.texop = R3D_TEXOP_MODULATE | R3D_TEXOP_HIGHLIGHT;
             s.linear = linear_filter(v);
             s.clamp_u = v->defer[i].clamp_u;
             s.clamp_v = v->defer[i].clamp_v;

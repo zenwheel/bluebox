@@ -266,7 +266,9 @@ static void textured(const rctx *x, gaddr v, r3d_vertex *o)
     o->b = rdf(v + 24);
     o->a = rdf(v + 28);
     o->u = rdf(v + 32) / o->invw;
-    o->v = rdf(v + 36) / o->invw;
+    /* v from the bottom, as QuickDraw 3D's (its interactive renderer
+     * handed RAVE its own): the renderer's is from the top. */
+    o->v = 1 - rdf(v + 36) / o->invw;
     o->kd_r = rdf(v + 40);
     o->kd_g = rdf(v + 44);
     o->kd_b = rdf(v + 48);
@@ -532,6 +534,21 @@ static void ati_set_int(rctx *x, uint32_t tag, uint32_t v)
     }
 }
 
+/* A program that looks for ATI's engine without one: the setting that
+ * gives it one, said once (tb_option_hint). */
+BB_HOST static bool ati_suggested;
+
+static void suggest_ati(const char *what)
+{
+    if (ati_suggested)
+        return;
+    ati_suggested = true;
+    char why[160];
+    snprintf(why, sizeof why, "RAVE: the program %s (games that look for ATI's draw in software, in a smaller view or "
+                              "without fog otherwise)", what);
+    tb_option_hint("rave-engine", "ati", why);
+}
+
 static void m_setFloat(ppc_cpu *c)
 {
     rctx *x = ctx_of(Q3R(0));
@@ -539,6 +556,8 @@ static void m_setFloat(ppc_cpu *c)
     LOGF(LOG_TRAPS, "  QA setFloat %u = %g\n", tag, (double)q3_farg(c, 0));
     if (x && is_ati_tag(x, tag))
         ati_set_float(x, tag, q3_farg(c, 0));
+    else if (x && !ati_engine && tag >= ATI_TAG_FIRST && tag < ATI_TAG_FIRST + ATI_TAG_COUNT)
+        suggest_ati("sets ATI's own tags");
     else if (x && tag < 160 && !(x->ati_fog && rave_fog_tag(tag, true)))
         x->floats[tag] = q3_farg(c, 0);
     Q3RETURN(0);
@@ -551,6 +570,8 @@ static void m_setInt(ppc_cpu *c)
     LOGF(LOG_TRAPS, "  QA setInt %u = %u\n", tag, Q3R(2));
     if (x && is_ati_tag(x, tag)) {
         ati_set_int(x, tag, Q3R(2));
+    } else if (x && !ati_engine && tag >= ATI_TAG_FIRST && tag < ATI_TAG_FIRST + ATI_TAG_COUNT) {
+        suggest_ati("sets ATI's own tags");
     } else if (x && tag < 160 && !(x->ati_fog && rave_fog_tag(tag, false))) {
         x->ints[tag] = Q3R(2);
         if (x->ati && tag == TAG_FogMode)
@@ -1082,7 +1103,11 @@ static void QAEngineGestalt(ppc_cpu *c)
             1u << 29; /* CL4, CL8, alpha and depth fog, the alpha test, the draw and z buffers' access */
         break;
     case kQAGestalt_FastFeatures: v = e == 1 ? 0 : 1u << 0 | 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4; break;
-    case kQAGestalt_VendorID: v = e == 2 ? ATI_VENDOR : 0; break; /* kQAVendor_Apple */
+    case kQAGestalt_VendorID:
+        v = e == 2 ? ATI_VENDOR : 0; /* kQAVendor_Apple */
+        if (!ati_engine)
+            suggest_ati("asks whose 3D engine it has");
+        break;
     case kQAGestalt_EngineID: v = e == 2 ? ATI_ENGINE_ID : e ? 0 : ENGINE_ID; break; /* kQAEngine_AppleSW */
     case kQAGestalt_Revision: v = e == 2 ? ATI_REVISION : 0x00010600; break;
     case kQAGestalt_ASCIINameLength: v = (uint32_t)strlen(engine_names[e]); break;
@@ -1373,6 +1398,18 @@ static int upload(rtex *t)
     return id;
 }
 
+/* A colour table texture's indices from its image, one a byte (CL4's
+ * high nibble first). */
+static void read_indices(rtex *t)
+{
+    for (int y = 0; t->indices && y < t->height; y++)
+        for (int x = 0; x < t->width; x++) {
+            uint8_t b = rd8(t->image + (uint32_t)y * t->row_bytes + (uint32_t)(t->cl_bits == 4 ? x >> 1 : x));
+            t->indices[(size_t)y * (size_t)t->width + (size_t)x] =
+                t->cl_bits == 8 ? b : (uint8_t)((x & 1) ? b & 0xF : b >> 4);
+        }
+}
+
 static void new_image(ppc_cpu *c, bool bitmap)
 {
     uint32_t flags = Q3R(1), type = Q3R(2);
@@ -1403,14 +1440,9 @@ static void new_image(ppc_cpu *c, bool bitmap)
     t->row_bytes = rd32(images + 8);
     t->image = rd32(images + 12);
     t->cl_bits = cl_bits;
-    if (cl_bits) { /* the indices, one a byte (CL4's high nibble first) */
+    if (cl_bits) {
         t->indices = t->width > 0 && t->height > 0 ? bb_malloc((size_t)t->width * (size_t)t->height, BB_BYTES) : NULL;
-        for (int y = 0; t->indices && y < t->height; y++)
-            for (int x = 0; x < t->width; x++) {
-                uint8_t b = rd8(t->image + (uint32_t)y * t->row_bytes + (uint32_t)(cl_bits == 4 ? x >> 1 : x));
-                t->indices[(size_t)y * (size_t)t->width + (size_t)x] =
-                    cl_bits == 8 ? b : (uint8_t)((x & 1) ? b & 0xF : b >> 4);
-            }
+        read_indices(t);
     }
     t->texture = upload(t);
     if (!t->texture) {
@@ -1478,6 +1510,8 @@ static void QATextureDetach(ppc_cpu *c)
 {
     rtex *t = tex_of(Q3R(1));
     if (t && (t->flags & kQATexture_NoCopy)) {
+        if (t->cl_bits)
+            read_indices(t);
         int id = upload(t);
         if (id) {
             r3d_texture_free(t->texture);

@@ -195,6 +195,52 @@ extension BlueBox {
             for o in [group, dc, cam, view, null] { Q.call("Q3Object_Dispose", [o]) }
         }
 
+        /// With back faces removed, a triangle's own normal says which side
+        /// is its front, whatever its winding (Nanosaur's terrain, wound
+        /// both ways with every face normal up); without one, the winding.
+        @Test func faceNormalDecidesBackfacing() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            #expect(Q.call("Q3Initialize") == 1)
+            let image = tb_NewPtr(64 * 64 * 4, false, true)
+            func data(_ v: [Any]) -> UInt32 {
+                Q.words(v.map { x -> UInt32 in
+                    if let f = x as? Float { return f.bitPattern }
+                    if let i = x as? Int { return UInt32(truncatingIfNeeded: i) }
+                    return x as! UInt32
+                })
+            }
+            let dc = Q.call("Q3PixmapDrawContext_New", [data([1, Float(1), Float(0), Float(0), Float(1),
+                                                              Float(0), Float(0), Float(0), Float(0), 0,
+                                                              0, 0, 0, 0, 0, 0, 1, image, 64, 64, 256, 32, 0, 0, 0])])
+            let cam = Q.call("Q3ViewAngleAspectCamera_New", [data([Float(0), Float(0), Float(5), Float(0), Float(0), Float(0),
+                                                                   Float(0), Float(1), Float(0), Float(1), Float(10),
+                                                                   Float(-1), Float(1), Float(2), Float(2), Float(1), Float(1)])])
+            let view = Q.call("Q3View_New")
+            #expect(Q.call("Q3View_SetCamera", [view, cam]) == 1)
+            #expect(Q.call("Q3View_SetDrawContext", [view, dc]) == 1)
+            let null = Q.call("Q3NULLIllumination_New")
+            let red = Q.call("Q3AttributeSet_New")
+            #expect(Q.call("Q3AttributeSet_Add", [red, 5, Q.floats([1, 0, 0])]) == 1)
+            let up = Q.call("Q3AttributeSet_New")
+            #expect(Q.call("Q3AttributeSet_Add", [up, 3, Q.floats([0, 0, 1])]) == 1)
+            #expect(Q.call("Q3AttributeSet_Add", [up, 5, Q.floats([1, 0, 0])]) == 1)
+            // Clockwise as the camera sees it: a back face by its winding.
+            func drawn(_ set: UInt32) -> Bool {
+                let tri = data([Float(-1), Float(-1), Float(0), 0, Float(0), Float(1), Float(0), 0,
+                                Float(1), Float(-1), Float(0), 0, set])
+                #expect(Q.call("Q3View_StartRendering", [view]) == 1)
+                #expect(Q.call("Q3Object_Submit", [null, view]) == 1)
+                #expect(Q.call("Q3BackfacingStyle_Submit", [1, view]) == 1)
+                #expect(Q.call("Q3Triangle_Submit", [tri, view]) == 1)
+                #expect(Q.call("Q3View_EndRendering", [view]) == 0)
+                return rd32(image + UInt32((32 * 64 + 32) * 4)) & 0xFFFFFF == 0xFF0000
+            }
+            #expect(!drawn(red))
+            #expect(drawn(up))
+            for o in [red, up, dc, cam, view, null] { Q.call("Q3Object_Dispose", [o]) }
+        }
+
         /// Objects written through a view's write loop, binary and text,
         /// and read back the same.
         @Test func writesAndReadsBack() {

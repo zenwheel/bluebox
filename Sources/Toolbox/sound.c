@@ -129,6 +129,18 @@ static struct {
     bool speaker_mute;
 } out;
 
+/* SoundSprocket's filter on a channel (siSSpSpeakerSetup '3dst',
+ * siSSpLocalization '3dif'): the speakers, and the gains a localized
+ * source is heard with on the left and right, from its direction and
+ * distance.  Host-side, not saved: a program sets them again as its
+ * sources move, and after a resume they play unplaced until it does. */
+typedef struct {
+    bool localized;
+    uint32_t speakers; /* kSSpSpeakerKind_Stereo, Mono, Headphones */
+    float left, right;
+} ssp_channel;
+BB_HOST static ssp_channel ssp[MAX_CHANNELS];
+
 static void output_reset(void)
 {
     out.rate = 0xAC440000u; /* 44100 Hz */
@@ -219,6 +231,7 @@ static channel *add(gaddr chan, bool owned)
             chans[i].amp = 255;
             chans[i].volume = 0x01000100;
             chans[i].rate_mult = 0x00010000;
+            memset(&ssp[i], 0, sizeof ssp[i]);
             return &chans[i];
         }
     return NULL;
@@ -229,6 +242,25 @@ static channel *add(gaddr chan, bool owned)
 
 static void stop_host(channel *c);
 static void sound_replay_due(void);
+
+/* A localized channel's sound as stereo with its left and right gains
+ * (malloc'd; NULL when it plays as it is). */
+static int16_t *ssp_place(channel *c, const int16_t *pcm, int frames, int *nch)
+{
+    int i = (int)(c - chans);
+    if (!ssp[i].localized || (ssp[i].left == 1 && ssp[i].right == 1) || (*nch != 1 && *nch != 2))
+        return NULL;
+    int16_t *o = bb_malloc((size_t)frames * 2 * sizeof *o, BB_BYTES);
+    if (!o)
+        return NULL;
+    for (int f = 0; f < frames; f++) {
+        float l = pcm[f * *nch], r = pcm[f * *nch + *nch - 1];
+        o[2 * f] = (int16_t)lrintf(l * ssp[i].left);
+        o[2 * f + 1] = (int16_t)lrintf(r * ssp[i].right);
+    }
+    *nch = 2;
+    return o;
+}
 
 static void emit(channel *c, const int16_t *pcm, int frames, int nch, double rate)
 {
@@ -247,8 +279,12 @@ static void emit(channel *c, const int16_t *pcm, int frames, int nch, double rat
     if (sound_fn) {
         float vol = (float)((c->volume & 0xFFFF) + (c->volume >> 16)) / 2.0f / 256.0f * (float)c->amp / 255.0f *
                     output_gain();
+        int16_t *placed = ssp_place(c, pcm, frames, &nch);
+        if (placed)
+            pcm = placed;
         heard_keep(c, pcm, frames, nch, rate, vol, start, c->busy_until);
         sound_fn(c->id, pcm, frames, nch, rate, vol, sound_ctx);
+        bb_free(placed);
     }
 }
 
@@ -1277,6 +1313,7 @@ int16_t sound_output_get_info(uint32_t sel, gaddr info)
         uint32_t none = fourcc("NONE");
         put_list(info, &none, 1, 4);
     } else {
+        LOGF(LOG_UNIMPL, "Sound Manager: %s info '%c%c%c%c' unknown\n", "get", (char)(sel >> 24), (char)(sel >> 16), (char)(sel >> 8), (char)sel);
         return siUnknownInfoType;
     }
     return noErr;
@@ -1328,9 +1365,56 @@ int16_t sound_output_set_info(uint32_t sel, gaddr info)
     } else if (sel == fourcc("smut")) {
         out.speaker_mute = rd16(info) != 0;
     } else {
+        LOGF(LOG_UNIMPL, "Sound Manager: %s info '%c%c%c%c' unknown\n", "set", (char)(sel >> 24), (char)(sel >> 16), (char)(sel >> 8), (char)sel);
         return siUnknownInfoType;
     }
     return noErr;
+}
+
+static float rdf(gaddr a)
+{
+    uint32_t w = rd32(a);
+    float f;
+    memcpy(&f, &w, 4);
+    return f;
+}
+
+static void wrf(gaddr a, float f)
+{
+    uint32_t w;
+    memcpy(&w, &f, 4);
+    wr32(a, w);
+}
+
+/* SSpLocalizationData: its source mode at 24, reference distance at 28,
+ * cone at 32 and 36, then the SSpLocationData (elevation, azimuth,
+ * distance, projection angle ...) at 40.  A localized source is heard
+ * by its distance over the reference one (no louder than recorded),
+ * less outside its cone, and panned by its azimuth (positive is left) on
+ * stereo speakers or headphones; an ambient one from both sides; the
+ * others as they are.  No reverb, Doppler or binaural filtering. */
+static void ssp_localize(ptrdiff_t i, gaddr d)
+{
+    uint32_t mode = rd32(d + 24);
+    ssp[i].localized = mode == 1 || mode == 2;
+    ssp[i].left = ssp[i].right = 1;
+    if (mode == 2) {
+        ssp[i].left = ssp[i].right = 0.7071f;
+    } else if (mode == 1) {
+        float ref = rdf(d + 28), cone = rdf(d + 32), cone_att = rdf(d + 36);
+        float az = rdf(d + 44), dist = rdf(d + 48), proj = rdf(d + 52);
+        float g = dist > ref && dist > 0 && ref > 0 ? ref / dist : 1;
+        if (cone > -1 && cone < 1 && proj < cone && cone_att > 0)
+            g *= cone_att < 1 ? cone_att : 1;
+        float pan = ssp[i].speakers == 1 ? 0 : sinf(az); /* 1 all left, -1 all right */
+        pan = pan > 1 ? 1 : pan < -1 ? -1 : pan;
+        ssp[i].left = g * sqrtf((1 + pan) / 2) * 1.4142f;
+        ssp[i].right = g * sqrtf((1 - pan) / 2) * 1.4142f;
+        if (ssp[i].left > 1)
+            ssp[i].left = 1;
+        if (ssp[i].right > 1)
+            ssp[i].right = 1;
+    }
 }
 
 /* A channel's settings by selector (Sound Manager 3.1).  The channel's
@@ -1351,7 +1435,14 @@ int16_t tb_SndGetInfo(gaddr chan, int32_t selector, gaddr infoPtr)
         wr32(infoPtr, c->volume);
     else if (sel == fourcc("rmul"))
         wr32(infoPtr, c->rate_mult);
-    else
+    else if (sel == fourcc("3dll")) /* siSSpCPULoadLimit: the best is allowed */
+        wr32(infoPtr, 0);
+    else if (sel == fourcc("3dst")) { /* siSSpSpeakerSetup */
+        wr32(infoPtr, ssp[c - chans].speakers);
+        wrf(infoPtr + 4, ssp[c - chans].speakers == 0 ? 0.5236f : 0); /* 30 degrees either side */
+        wr32(infoPtr + 8, 0);
+        wr32(infoPtr + 12, 0);
+    } else
         return sound_output_get_info(sel, infoPtr);
     return noErr;
 }
@@ -1370,6 +1461,12 @@ int16_t tb_SndSetInfo(gaddr chan, int32_t selector, gaddr infoPtr)
         c->volume = rd32(infoPtr);
     else if (sel == fourcc("rmul"))
         c->rate_mult = rd32(infoPtr) ? rd32(infoPtr) : 0x00010000;
+    else if (sel == fourcc("3dst")) { /* siSSpSpeakerSetup: SSpSpeakerSetupData */
+        if (rd32(infoPtr) > 2)
+            return paramErr;
+        ssp[c - chans].speakers = rd32(infoPtr);
+    } else if (sel == fourcc("3dif")) /* siSSpLocalization: SSpLocalizationData */
+        ssp_localize(c - chans, infoPtr);
     else
         return sound_output_set_info(sel, infoPtr);
     return noErr;

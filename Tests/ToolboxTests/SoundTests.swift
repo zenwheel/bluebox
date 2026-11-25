@@ -390,6 +390,49 @@ extension BlueBox {
             #expect(tb_SndGetInfo(chan, Int32(bitPattern: fourCC("volu")), info) == -205)
         }
 
+        nonisolated(unsafe) static var placed: [(left: Int16, right: Int16, channels: Int32)] = []
+
+        /// SoundSprocket's filter on a channel (Nightfall): the speakers
+        /// set and read back, and a localized source to the left heard
+        /// louder on the left, quieter for its distance.
+        @Test func soundSprocketLocalizes() {
+            launchTestApp()
+            Self.placed = []
+            machine_set_sound_handler({ _, pcm, frames, channels, _, _, _ in
+                guard let pcm, frames > 0 else { return }
+                SoundManager.placed.append((pcm[0], pcm[Int(channels) - 1], channels))
+            }, nil)
+            defer { machine_set_sound_handler(nil, nil) }
+            let chanp = tb_NewPtr(4, false, true)
+            #expect(tb_SndNewChannel(chanp, 5, 0, 0) == 0)
+            let chan = rd32(chanp)
+            let info = tb_NewPtr(64, false, true)
+            func sel(_ s: String) -> Int32 { Int32(bitPattern: fourCC(s)) }
+            wr32(info, 0)                                         // kSSpSpeakerKind_Stereo
+            #expect(tb_SndSetInfo(chan, sel("3dst"), info) == 0)
+            wr32(info, 7)
+            #expect(tb_SndSetInfo(chan, sel("3dst"), info) == -50)
+            #expect(tb_SndGetInfo(chan, sel("3dst"), info) == 0 && rd32(info) == 0)
+            #expect(tb_SndGetInfo(chan, sel("3dll"), info) == 0)
+            for i in 0..<16 { wr32(info + UInt32(4 * i), 0) }
+            wr32(info + 24, 1)                                    // kSSpSourceMode_Localized
+            wr32(info + 28, Float(1).bitPattern)                  // reference distance
+            wr32(info + 32, Float(-1).bitPattern)                 // no cone
+            wr32(info + 44, (Float.pi / 2).bitPattern)             // azimuth: all left
+            wr32(info + 48, Float(2).bitPattern)                  // twice the reference distance
+            #expect(tb_SndSetInfo(chan, sel("3dif"), info) == 0)
+            var data = Self.snd(samples: 2225)
+            for i in (data.count - 2225)..<data.count { data[i] = 0xC0 } // a loud constant
+            let h = tb_NewHandle(Int32(data.count), false, false)
+            for (i, b) in data.enumerated() { wr8(rd32(h) + UInt32(i), b) }
+            #expect(tb_SndPlay(chan, h, 0) == 0)
+            #expect(Self.placed.first?.channels == 2)
+            if let p = Self.placed.first {
+                #expect(p.right == 0 && p.left != 0)
+            }
+            #expect(tb_SndDisposeChannel(chan, 1) == 0)
+        }
+
         /// The Sound Driver: StartSound's asynchronous free-form write stays
         /// in progress while it plays, then completes (StuntCopter).
         @Test func soundDriverPlaysFreeFormAsynchronously() {

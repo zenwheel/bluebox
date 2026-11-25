@@ -262,7 +262,8 @@ extension BlueBox {
         }
 
         /// A 2 by 2 texture over the whole context, nearest-filtered:
-        /// each quarter one texel, modulated by kd.
+        /// each quarter one texel, modulated by kd; v is 0 at the image's
+        /// bottom, as QuickDraw 3D's (Tomb Raider II's walls).
         @Test func texturedTriangles() {
             launchTestApp()
             _ = cfm_ppc_cpu()
@@ -279,7 +280,7 @@ extension BlueBox {
             func v(_ x: Float, _ y: Float, _ u: Float, _ vv: Float) -> [Float] {
                 [x, y, 0.5, 1, 1, 1, 1, 1, u, vv, 1, 1, 1, 0, 0, 0]
             }
-            let quad = Q.floats(v(0, 0, 0, 0) + v(16, 0, 1, 0) + v(0, 16, 0, 1) + v(16, 0, 1, 0) + v(16, 16, 1, 1) + v(0, 16, 0, 1))
+            let quad = Q.floats(v(0, 0, 0, 1) + v(16, 0, 1, 1) + v(0, 16, 0, 0) + v(16, 0, 1, 1) + v(16, 16, 1, 0) + v(0, 16, 0, 0))
             _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
             _ = ppc_call(method(dc, 11), [dc, 6, 3 /* Tri */, quad, 0], 5) // drawVTexture
             _ = ppc_call(method(dc, 14), [dc, 0], 2)
@@ -287,6 +288,85 @@ extension BlueBox {
             #expect(px(pixels, 16, 12, 3) == 0x00FF00)
             #expect(px(pixels, 16, 3, 12) == 0x0000FF)
             #expect(px(pixels, 16, 12, 12) == 0xFFFFFF)
+            Q.call("QATextureDelete", [engine, tex])
+            Q.call("QADrawContextDelete", [dc])
+        }
+
+        /// A bottom-up image (FlipOrigin): its first row is at v = 0. A
+        /// NoCopy CL8 texture: its pixels read again when it is detached.
+        /// The specular colour is added only with the highlight operation
+        /// (Tomb Raider II leaves screen coordinates in it).
+        @Test func flippedAndNoCopyTextures() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let (dc, pixels) = context(16, 16)
+            let engine = Q.call("QADeviceGetFirstEngine", [Q.words([0, 64, 3, 16, 16, pixels])])
+            func v(_ x: Float, _ y: Float, _ u: Float, _ vv: Float) -> [Float] {
+                [x, y, 0.5, 1, 1, 1, 1, 1, u, vv, 1, 1, 1, 300, 200, 100]
+            }
+            let quad = Q.floats(v(0, 0, 0, 1) + v(16, 0, 1, 1) + v(0, 16, 0, 0) + v(16, 0, 1, 1) + v(16, 16, 1, 0) + v(0, 16, 0, 0))
+            func draw(_ tex: UInt32) {
+                _ = ppc_call(method(dc, 2), [dc, 13, tex], 3)
+                _ = ppc_call(method(dc, 1), [dc, 12, 1], 3)
+                _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
+                _ = ppc_call(method(dc, 11), [dc, 6, 3, quad, 0], 5)
+                _ = ppc_call(method(dc, 14), [dc, 0], 2)
+            }
+            let out = Q.words([0])
+            let image = Q.words([0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0xFFFF_FFFF])
+            #expect(Q.call("QATextureNew", [engine, 64 /* FlipOrigin */, 4, Q.words([2, 2, 8, image]), out]) == 0)
+            let flipped = rd32(out)
+            draw(flipped)
+            #expect(px(pixels, 16, 3, 12) == 0xFF0000 && px(pixels, 16, 12, 12) == 0x00FF00)
+            #expect(px(pixels, 16, 3, 3) == 0x0000FF && px(pixels, 16, 12, 3) == 0xFFFFFF)
+            // CL8, 2 by 2, indices 1 2 / 3 4, then changed to 4 3 / 2 1.
+            let indices = Q.words([0x0102_0000, 0x0304_0000])
+            #expect(Q.call("QATextureNew", [engine, 32 /* NoCopy */, 6 /* CL8 */, Q.words([2, 2, 4, indices]), out]) == 0)
+            let cl = rd32(out)
+            var entries = [UInt32](repeating: 0, count: 256)
+            entries[1] = 0xFF0000; entries[2] = 0x00FF00; entries[3] = 0x0000FF; entries[4] = 0xFFFFFF
+            #expect(Q.call("QAColorTableNew", [engine, 0 /* CL8_RGB32 */, Q.words(entries), 0, out]) == 0)
+            let table = rd32(out)
+            #expect(Q.call("QATextureBindColorTable", [engine, cl, table]) == 0)
+            draw(cl)
+            #expect(px(pixels, 16, 3, 3) == 0xFF0000 && px(pixels, 16, 12, 12) == 0xFFFFFF)
+            wr32(indices, 0x0403_0000)
+            wr32(indices + 4, 0x0201_0000)
+            #expect(Q.call("QATextureDetach", [engine, cl]) == 0)
+            draw(cl)
+            #expect(px(pixels, 16, 3, 3) == 0xFFFFFF && px(pixels, 16, 12, 12) == 0xFF0000)
+            Q.call("QAColorTableDelete", [engine, table])
+            Q.call("QATextureDelete", [engine, flipped])
+            Q.call("QATextureDelete", [engine, cl])
+            Q.call("QADrawContextDelete", [dc])
+        }
+
+        /// A clear texel, blended, leaves the depth as it was: what is
+        /// drawn after it at the same depth with a less-than test still
+        /// shows (Tomb Raider's glyphs overlap at one depth).
+        @Test func clearTexelsLeaveDepth() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let (dc, pixels) = context(16, 16)
+            let engine = Q.call("QADeviceGetFirstEngine", [Q.words([0, 64, 3, 16, 16, pixels])])
+            let out = Q.words([0])
+            #expect(Q.call("QATextureNew", [engine, 0, 5 /* CL4 */, Q.words([2, 2, 4, Q.words([0, 0])]), out]) == 0)
+            let tex = rd32(out)
+            #expect(Q.call("QAColorTableNew", [engine, 1, Q.words([UInt32](repeating: 0xFFFFFF, count: 16)), 1, out]) == 0)
+            let table = rd32(out)
+            #expect(Q.call("QATextureBindColorTable", [engine, tex, table]) == 0)
+            _ = ppc_call(method(dc, 2), [dc, 13, tex], 3)
+            _ = ppc_call(method(dc, 1), [dc, 12, 1], 3)
+            _ = ppc_call(method(dc, 1), [dc, 0, 1], 3) // ZFunction LT
+            func t(_ x: Float, _ y: Float) -> [Float] { [x, y, 0.5, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0] }
+            let quad = Q.floats(t(0, 0) + t(16, 0) + t(0, 16) + t(16, 0) + t(16, 16) + t(0, 16))
+            let red = Q.floats([0, 0, 0.5, 1, 1, 0, 0, 1,  32, 0, 0.5, 1, 1, 0, 0, 1,  0, 32, 0.5, 1, 1, 0, 0, 1])
+            _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
+            _ = ppc_call(method(dc, 11), [dc, 6, 3, quad, 0], 5) // all clear
+            _ = ppc_call(method(dc, 8), [dc, red, red + 32, red + 64, 0], 5)
+            _ = ppc_call(method(dc, 14), [dc, 0], 2)
+            #expect(px(pixels, 16, 2, 2) == 0xFF0000)
+            Q.call("QAColorTableDelete", [engine, table])
             Q.call("QATextureDelete", [engine, tex])
             Q.call("QADrawContextDelete", [dc])
         }
@@ -315,7 +395,7 @@ extension BlueBox {
             func v(_ x: Float, _ y: Float, _ u: Float, _ vv: Float) -> [Float] {
                 [x, y, 0.5, 1, 1, 1, 1, 1, u, vv, 1, 1, 1, 0, 0, 0]
             }
-            let quad = Q.floats(v(0, 0, 0, 0) + v(16, 0, 1, 0) + v(0, 16, 0, 1) + v(16, 0, 1, 0) + v(16, 16, 1, 1) + v(0, 16, 0, 1))
+            let quad = Q.floats(v(0, 0, 0, 1) + v(16, 0, 1, 1) + v(0, 16, 0, 0) + v(16, 0, 1, 1) + v(16, 16, 1, 0) + v(0, 16, 0, 0))
             func draw() {
                 _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
                 _ = ppc_call(method(dc, 11), [dc, 6, 3, quad, 0], 5)

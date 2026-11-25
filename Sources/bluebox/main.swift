@@ -180,7 +180,8 @@ func usage() -> Never {
           --rave-engine E  QuickDraw 3D's RAVE engines: standard (the default: Blue Box's and
                      Apple's software engine) or ati (an ATI 3D Rage Pro engine as well, first,
                      for games that want ATI's: Bugdom and Nanosaur then have their fog and
-                     larger 3D view)
+                     larger 3D view, Tomb Raider I and II draw through RAVE; those get it
+                     unless the run or their settings say otherwise)
           --fpu F    floating point: none, 68881, 68882 or 68040 (default: the machine's, else the
                      68040's own, a 68882 with a 68030, none with a 68020 or 68000)
           --timing T  fast (the default) or accurate: a 68000 at a compact Mac's speed, its
@@ -365,12 +366,13 @@ func usage() -> Never {
           a fat application to run its 68k code.  powerpc g3 runs PowerPC code on a
           G3 (no AltiVec) rather than the default G4.  rave-engine ati gives
           QuickDraw 3D an ATI engine as well (Blue Box's, answering as ATI's 3D
-          Rage Pro engine), for a game that wants ATI's: Bugdom and Nanosaur.
-          system 8.6 (6.0 to 9.2.2) is the system version the program sees, for
-          one that refuses Blue Box's (7.1 for 68k programs, 9.2.2 for PowerPC
-          ones); carbonlib 1.4 (1.0 to 1.6) the CarbonLib version, for a Carbon
-          program that wants an older one than 1.6.  A program that refuses its
-          version names the setting to try when it stops.
+          Rage Pro engine), for a game that wants ATI's (Bugdom, Nanosaur and
+          Tomb Raider I and II have it unless set otherwise).  system 8.6 (6.0 to
+          9.2.2) is the system version the program sees, for one that refuses
+          Blue Box's (7.1 for 68k programs, 9.2.2 for PowerPC ones); carbonlib 1.4
+          (1.0 to 1.6) the CarbonLib version, for a Carbon program that wants an
+          older one than 1.6.  A program that refuses its version names the
+          setting to try when it stops.
           screen 1024x768 gives a program a period screen of that size rather than
           the display's: rootless, its windows are placed under the menu bar as
           usual; when it takes the whole screen, the screen is scaled up to fit the
@@ -1263,7 +1265,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let m = processor, m != Int32(powerPCSetting) { machine_set_cpu(m) }
     if let f = fpuModel ?? saved.fpu.map(Int32.init) { machine_set_fpu(f) }
     machine_set_powerpc((powerPCModel ?? saved.powerpc ?? powerPCDefault) == "g3" ? 3 : 4)
-    machine_set_rave_engine((raveEngineOption ?? saved.raveEngine) == "ati" ? 1 : 0)
+    // The RAVE engines: as chosen for the run or the program, else ATI's as
+    // well for a game known to want it, else the defaults' (standard).
+    let raveEngine = raveEngineOption ?? settings(for: app)?.raveEngine
+        ?? requiredRAVEEngine(application: app) ?? saved.raveEngine
+    machine_set_rave_engine(raveEngine == "ati" ? 1 : 0)
     // Addressing: as chosen, else the named machine's, else what the
     // program's SIZE resource says (24-bit for a 68k program not marked
     // 32-bit clean).

@@ -64,7 +64,8 @@ extension BlueBox {
             func v(_ x: Float, _ y: Float, _ u: Float, _ vv: Float) -> [Float] {
                 [x, y, 0.5, 1, 1, 1, 1, 1, u, vv, 1, 1, 1, 0, 0, 0]
             }
-            return Q.floats(v(0, 0, 0, 0) + v(w, 0, 1, 0) + v(0, w, 0, 1) + v(w, 0, 1, 0) + v(w, w, 1, 1) + v(0, w, 0, 1))
+            // v from the image's bottom, as RAVE's runs.
+            return Q.floats(v(0, 0, 0, 1) + v(w, 0, 1, 1) + v(0, w, 0, 0) + v(w, 0, 1, 1) + v(w, w, 1, 0) + v(0, w, 0, 0))
         }
 
         /// A RAVE texture made before hibernating draws after resuming: the

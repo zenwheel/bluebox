@@ -189,6 +189,10 @@ public let knownDepthRequirements: [ProgramKey: DepthRequirement] = [
     0xC66E_4CBA: DepthRequirement(allowed: [8], preferred: 8, program: "Space Gypsy", why: asksForDepth), /* ∆nL∫ */
     0x6368_5453: DepthRequirement(allowed: [8], preferred: 8, program: "Star Flick", why: asksForDepth), /* chTS */
     0x4D4B_444E: DepthRequirement(allowed: [8], preferred: 8, program: "SuperColumns", why: asksForDepth), /* MKDN */
+    /* BSFC */
+    0x4253_4643: DepthRequirement(allowed: [16], preferred: 16, program: "BS's Flying Circus",
+                                  why: "alert 130 (\"Couldn't switch monitor to a usable resolution\") and quits "
+                                      + "at any depth but thousands of colours"),
     /* SAIL */
     0x5341_494C: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, program: "Sail Away",
                                   why: "depth × 3600 in 16-bit arithmetic overflows (TRAPV) above 8 bits"),
@@ -279,6 +283,21 @@ public let knownScreenRequirements: [ProgramKey: Known<String>] = [
                                                          + "right only on a 640-wide screen"),
 ]
 
+/// Programs that want an ATI RAVE engine, by creator: they ask the
+/// engine's vendor and use RAVE only with ATI's, or choose their full
+/// view, textures and fog by it.  They get Blue Box's engine answering as
+/// ATI's as well unless their own settings or the run choose an engine.
+public let knownRAVEEngines: [ProgramKey: Known<String>] = [
+    0x4261_6C5A: Known("ati", program: "Bugdom", /* BalZ */
+                       why: "its whole 640x358 view, normal textures and fog only with ATI's engine"),
+    0x4E61_6E4F: Known("ati", program: "Nanosaur", /* NanO, Nanosaur Extreme too */
+                       why: "fog only with ATI's engine, else its terrain ends at a hard edge, and alert 401"),
+    0x546D_6247: Known("ati", program: "Tomb Raider (Gold)", /* TmbG */
+                       why: "draws through RAVE only on ATI's engine, else in its own software"),
+    0x546D_6232: Known("ati", program: "Tomb Raider II", /* Tmb2 */
+                       why: "draws through RAVE only on ATI's engine, else in its own software"),
+]
+
 /// Programs of the 32-bit days whose SIZE resource leaves the 32-bit clean
 /// flag clear but that are not clean in 24-bit mode, by creator.
 public let knownAddressing: [ProgramKey: Known<Int>] = [
@@ -347,7 +366,7 @@ public let compatOptions: [CompatOption] = [
                  applies: "unless addressing or a machine is chosen (instead of what the SIZE resource says)",
                  table: "knownAddressing", row: knownRow(quoted: false)),
     CompatOption(name: "rave-engine", isSetting: true, applies: "unless a rave-engine setting or --rave-engine chooses one",
-                 table: nil, row: knownRow(quoted: true)),
+                 table: "knownRAVEEngines", row: knownRow(quoted: true)),
     CompatOption(name: "system", isSetting: true,
                  applies: "unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones)",
                  table: "knownSystemVersions", row: knownRow(quoted: true)),
@@ -448,6 +467,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownCarbonLibVersions", rows: knownCarbonLibVersions.map { key, k in
         CompatRow(program: k.program, key: key, option: "carbonlib", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownRAVEEngines", rows: knownRAVEEngines.map { key, k in
+        CompatRow(program: k.program, key: key, option: "rave-engine", value: k.value, why: k.why)
     }),
 ]
 
@@ -580,6 +602,11 @@ public func systemVersionValue(_ s: String) -> UInt32? {
 public func carbonLibVersionValue(_ s: String) -> UInt32? {
     guard let v = gestaltVersion(s), v >= 0x0100 && v <= 0x0160 else { return nil }
     return v
+}
+
+/// The RAVE engines a program known to want ATI's gets ("ati"), or nil.
+public func requiredRAVEEngine(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownRAVEEngines, $0)?.value }
 }
 
 /// The major and BCD minor version from a resource fork's 'vers' 1.

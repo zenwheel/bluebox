@@ -22,6 +22,8 @@ Some programs need a value of an option other than Blue Box's default: a game th
 
 | Program | Creator | Version | Option | Value | Why |
 | --- | --- | --- | --- | --- | --- |
+| BS's Flying Circus | `BSFC` | any | depth | 16 (when not at 16) | alert 130 ("Couldn't switch monitor to a usable resolution") and quits at any depth but thousands of colours |
+| Bugdom | `BalZ` | any | rave-engine | ati | its whole 640x358 view, normal textures and fog only with ATI's engine |
 | Diamonds | `DIA2` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
@@ -32,6 +34,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Live Channel Lite | `CHAn` | any | carbonlib | 1.4 | "Version 1.1 to 1.4 required" of CarbonLib; it then wants an ATI Rage card |
 | Lunar Rescue | `LUNR` | any | machine | plus | its offscreen bitmap is NewPtr(21888), the Plus's screen, drawn into with the screen's row bytes and rows |
 | Mille Bornes | `&Mil` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Nanosaur | `NanO` | any | rave-engine | ati | fog only with ATI's engine, else its terrain ends at a hard edge, and alert 401 |
 | Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |
 | Orion 1.82 (1988) | `RPM*` | any | machine | se | takes the port InitWindows leaves current for a GrafPort; with Color QuickDraw that is the colour port, and the bitmap it builds from the pixel map's handle sent it clearing all of memory |
 | PaintScroll 1.0 (1986) | `SP  ` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |
@@ -53,4 +56,6 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | SuperColumns | `MKDN` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Talking Moose | desk accessory "Talking Moose" | any | depth | 1 (when not at 1) | draws itself into the screen, a bit a pixel, while it speaks |
 | Talking Moose | desk accessory "Talking Moose" | any | cpu | 68000 | its Quick Stop reads the interrupted PC and return address from a 68000's interrupt stack (a 68020's has a format word after the PC) |
+| Tomb Raider (Gold) | `TmbG` | any | rave-engine | ati | draws through RAVE only on ATI's engine, else in its own software |
+| Tomb Raider II | `Tmb2` | any | rave-engine | ati | draws through RAVE only on ATI's engine, else in its own software |
 | Wave 15 (1985) | `?z$"` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |
