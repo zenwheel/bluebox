@@ -55,6 +55,7 @@ struct AppSettings: Codable {
     var system: String? /* the system version programs see, e.g. 8.6 or 9.2.2; unset: 7.1 for 68k, 9.2.2 for PowerPC, or what a known program wants */
     var carbonLib: String? /* the CarbonLib version PowerPC programs see, e.g. 1.4; unset: 1.6, or what a known program wants */
     var graceArea: Int? /* bytes hidden after every heap block (0: none); unset: knownGraceAreas, else 16 */
+    var quickTime: String? /* the QuickTime version programs see, e.g. 2.5; unset: 4.1.2, or what a known program wants */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
@@ -62,7 +63,7 @@ struct AppSettings: Codable {
             && jit == nil && debugger == nil
             && (internet?.isEmpty ?? true)
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
-            && system == nil && carbonLib == nil && graceArea == nil
+            && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -89,6 +90,7 @@ struct AppSettings: Codable {
             + "rave-engine \(raveEngine ?? "default (standard)"), "
             + "system \(system ?? "default (7.1 for 68k programs, 9.2.2 for PowerPC ones)"), "
             + "carbonlib \(carbonLib ?? "default (1.6)"), "
+            + "quicktime \(quickTime ?? "default (4.1.2)"), "
             + "grace-area \(graceArea.map(String.init) ?? "default (\(defaultGraceArea), or what the program is known to need)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
@@ -111,7 +113,7 @@ struct AppSettings: Codable {
                            keepSavePoints: keepSavePoints ?? f.keepSavePoints,
                            raveEngine: raveEngine ?? f.raveEngine,
                            system: system ?? f.system, carbonLib: carbonLib ?? f.carbonLib,
-                           graceArea: graceArea ?? f.graceArea)
+                           graceArea: graceArea ?? f.graceArea, quickTime: quickTime ?? f.quickTime)
     }
 }
 
@@ -234,6 +236,7 @@ func matrixValues(rows: [CompatRow], own: AppSettings?, defaults: AppSettings?) 
         case "rave-engine": applies = saved.raveEngine == nil
         case "system": applies = saved.system == nil
         case "carbonlib": applies = saved.carbonLib == nil
+        case "quicktime": applies = saved.quickTime == nil
         case "grace-area": applies = saved.graceArea == nil
         default: applies = true
         }
@@ -256,6 +259,7 @@ func fallbackSettings(_ defaults: AppSettings?, matrix: [String: CompatRow]) -> 
         case "rave-engine": f.raveEngine = r.value
         case "system": f.system = r.value
         case "carbonlib": f.carbonLib = r.value
+        case "quicktime": f.quickTime = r.value
         default: break
         }
     }
@@ -530,6 +534,11 @@ func setCommand(_ args: [String]) {
                 fail("carbonlib expects a version from 1.0 to 1.6 (e.g. 1.4 or 1.2.5) or default")
             }
             s.carbonLib = value == "default" ? nil : value
+        case "quicktime":
+            guard value == "default" || quickTimeVersionValue(value) != nil else {
+                fail("quicktime expects a version from 1.0 to 4.1.2 (e.g. 2.5 or 3.0) or default")
+            }
+            s.quickTime = value == "default" ? nil : value
         case "grace-area", "gracearea":
             if value == "default" {
                 s.graceArea = nil
@@ -554,7 +563,7 @@ func setCommand(_ args: [String]) {
         default:
             fail("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
                  + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-                 + "keep-save-points, rave-engine, system, carbonlib, grace-area, "
+                 + "keep-save-points, rave-engine, system, carbonlib, quicktime, grace-area, "
                  + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
         }
     }

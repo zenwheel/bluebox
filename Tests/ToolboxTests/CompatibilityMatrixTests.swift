@@ -49,6 +49,20 @@ import Testing
         #expect(compatibilityMatrix.count >= 30)
     }
 
+    /// The QuickTime version a program sees, as Gestalt's 'qtim' says it
+    /// (1.0 to Blue Box's 4.1.2), and Beyond The Wall's projectors, whose
+    /// check refuses a version with a bug-fix digit, get 2.5.
+    @Test func quickTimeVersions() {
+        #expect(quickTimeVersionValue("2.5") == 0x0250_8000)
+        #expect(quickTimeVersionValue("4.1.2") == 0x0412_8000)
+        #expect(quickTimeVersionValue("3.0") == 0x0300_8000)
+        #expect(quickTimeVersionValue("4.2") == nil && quickTimeVersionValue("0.9") == nil)
+        #expect(quickTimeVersionValue("x") == nil)
+        let wall = ProgramIdentity(creator: 0x504A_3933, name: "Wall4")
+        #expect(lookup(knownQuickTimeVersions, wall)?.value == "2.5")
+        #expect(lookup(knownQuickTimeVersions, ProgramIdentity(creator: 0x504A_3933, name: "Other Projector")) == nil)
+    }
+
     @Test func versionRanges() {
         #expect(parseVersion("1.1") == 0x0110)
         #expect(parseVersion("1.0.2") == 0x0102)

@@ -104,6 +104,43 @@ extension BlueBox {
             #expect(heap_check_setting("yes") == 1)
         }
 
+        /// The heap checks are kept to a budget of blocks walked, the
+        /// instructions run (past a start): a big heap checked after every
+        /// cheap call of a busy loop (Control Commander's) spent ten times
+        /// the program's own time on them.
+        @Test func heapChecksKeepToABudget() {
+            var handles: [UInt32] = []
+            for _ in 0..<4000 { handles.append(tb_NewHandle(16, false, false)) }
+            defer { handles.forEach { tb_DisposeHandle($0) } }
+            machine_set_heap_check(1)
+            defer { machine_set_heap_check(0) }
+            let walked = mm_heap_check_walked(), ran = g_cpu.map { $0.pointee.icount } ?? 0
+            for _ in 0..<40000 { _ = mm_debug_after_call("GetHandleSize") }
+            // 4000 blocks after 40000 calls would be 160 million.
+            #expect(mm_heap_check_walked() - walked < 60_000_000 + (g_cpu.map { $0.pointee.icount } ?? 0) - ran)
+            #expect(mm_check_zone(appZone))
+        }
+
+        /// The application zone grows by an eighth of itself when that is
+        /// more than a megabyte: Grand-Ma told me takes 1000-byte pointers
+        /// until there are none, and each growth came after walks of every
+        /// one of them.
+        @Test func zoneGrowsByAnEighthOfItself() {
+            let big = tb_NewPtr(64 << 20, false, false)
+            #expect(big != 0)
+            let before = Zone_bkLim(appZone)
+            var ptrs: [UInt32] = []
+            defer { ptrs.forEach { tb_DisposePtr($0) } }
+            while Zone_bkLim(appZone) == before && ptrs.count < 100_000 {
+                let p = tb_NewPtr(1000, false, false)
+                if p == 0 { break }
+                ptrs.append(p)
+            }
+            #expect(Zone_bkLim(appZone) - before >= (before - appZone) / 8)
+            #expect(mm_check_zone(appZone))
+            tb_DisposePtr(big)
+        }
+
         /// ReserveMem makes room as low as it can and the next handle goes
         /// there, not at the rover high in the heap (Trilogy's FileMaker
         /// runtime reserves, makes a handle, locks it and grows it).

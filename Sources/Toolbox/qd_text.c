@@ -589,15 +589,28 @@ void qd_draw_text(gaddr port, const uint8_t *text, int len)
         uint32_t fg, bk;
         qd_port_bits(port, &fg, &bk);
         int mode = GrafPort_txMode(port) & 7;
+        /* Characters wholly outside the clip are only measured: a long
+         * line drawn into a narrow view (a log TextEdit never wraps,
+         * UAE's, drawn again at each line added) was drawn glyph by
+         * glyph, all of them clipped away. */
+        qrect cb = hrgn_bbox(&clip);
         for (int i = 0; i < len; i++) {
             int off, w;
             int idx = glyph_index(&s, text[i], &off, &w);
             off = scale_by(off, s.gnum, s.gden);
             at += char_step(&s, text[i], port, extra);
             int adv = start + pen_offset(at) - x;
-            if ((mode & 3) == 0 && adv > 0)
-                paint_cell(&s, x, adv, base, &d, &clip, mode, fg, bk);
-            draw_glyph(&s, idx, x + off, base - s.ascent, &d, &clip, mode, fg, bk);
+            /* (A margin for a face's emboldening, outline, shadow and
+             * italic slant.) */
+            int c0 = (int16_t)rd16(s.loc + (uint32_t)idx * 2), c1 = (int16_t)rd16(s.loc + (uint32_t)idx * 2 + 2);
+            int margin = 8 + s.height / 2, dw = c1 > c0 ? scale_by(c1 - c0, s.gnum, s.gden) : 0;
+            int gl = (x + off < x ? x + off : x) - margin, gr = (x + off + dw > x + adv ? x + off + dw : x + adv) + margin;
+            bool outside = gl >= cb.right || gr <= cb.left;
+            if (!outside) {
+                if ((mode & 3) == 0 && adv > 0)
+                    paint_cell(&s, x, adv, base, &d, &clip, mode, fg, bk);
+                draw_glyph(&s, idx, x + off, base - s.ascent, &d, &clip, mode, fg, bk);
+            }
             x += adv;
         }
         if ((s.face & underline) && x > start) {

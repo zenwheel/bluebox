@@ -18,12 +18,16 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | rave-engine | `bluebox set <app> rave-engine <value>` | unless a rave-engine setting or --rave-engine chooses one |
 | system | `bluebox set <app> system <value>` | unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones) |
 | carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
+| quicktime | `bluebox set <app> quicktime <value>` | unless a quicktime setting or --gestalt qtim= chooses one (4.1.2) |
 
 ## Programs
 
 | Program | Creator | Version | Option | Value | Why |
 | --- | --- | --- | --- | --- | --- |
 | 3D Molecules 0.1 | `MOL∆` | any | machine | plus | its offscreen bitmaps are NewPtr(21888), the Plus's screen, and the one it draws into is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen: EraseRect went over the heap |
+| Beyond The Wall (1996) | `PJ93` named "Wall4" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
+| Beyond The Wall (1996) | `PJ93` named "Wall5" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
+| Beyond The Wall (1996) | `PJ93` named "Wall8" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
 | Blind Watchmaker (1987) | `DAWK` | any | machine | plus | its offscreen bitmaps are the screen's size, one bit deep; a 1024 by 768 screen's don't fit its heap, and its first CopyBits went through the nil one over the A-line vector |
 | BS's Flying Circus | `BSFC` | any | depth | 16 (when not at 16) | alert 130 ("Couldn't switch monitor to a usable resolution") and quits at any depth but thousands of colours |
 | Bugdom | `BalZ` | any | rave-engine | ati | its whole 640x358 view, normal textures and fog only with ATI's engine |

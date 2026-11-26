@@ -182,8 +182,9 @@ void machine_set_menu_walk(bool on)
 
 static bool passed_over(const char *text)
 {
-    static const char *const words[] = { "quit", "exit", "restart", "shut down", "log out", "erase", "format",
-                                         "initialize" };
+    /* (Citgo's "ReBoot" restarts the Mac as Restart does.) */
+    static const char *const words[] = { "quit", "exit", "restart", "reboot", "re-boot", "shut down", "shutdown",
+                                         "log out", "erase", "format", "initialize" };
     for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
         if (strcasestr(text, words[i]))
             return true;
@@ -1790,13 +1791,15 @@ static bool asks_money(const char *text)
 static bool nag_answered(gaddr d, int at)
 {
     char text[64], what[96], said[1024];
-    int x, y, b, best = 0, later = 0, nag = 0;
+    int x, y, b, best = 0, later = 0, nag = 0, cancel = 0;
     bool dimmed_later = false;
     dialog_text(d, said, sizeof said);
     bool destructive = destroys(said);
     for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++) {
         if (b == 1 && button_rank(text, false) == 0)
             dimmed_later = true;
+        if (b == 2 && !cancel && HAS_WORD(text, "cancel") && !(open_dialogs[at].clicked & 1ull << (i - 1)))
+            cancel = i;
         if (b != 2 || passed_over(text) || (declines(text) && !destructive))
             continue;
         int rank = button_rank(text, destructive);
@@ -1845,6 +1848,12 @@ static bool nag_answered(gaddr d, int at)
             say("wait (a nag counting down)");
         return true;
     }
+    /* A nag with nothing to go on unregistered but its Cancel, and no
+     * field of its own (Mildew's "Enter Code", "Cancel", "Register...",
+     * whose Return is Enter Code): its Cancel, as a person would, not the
+     * keys that open the form for the code. */
+    else if (nag && !best && cancel && !destructive && !licence(d) && !dialog_fields(d))
+        best = cancel;
     if (!nag || !best || dialog_button(d, best, text, sizeof text, &x, &y) != 2)
         return false;
     open_dialogs[at].clicked |= 1ull << (best - 1);
@@ -1855,8 +1864,9 @@ static bool nag_answered(gaddr d, int at)
 }
 
 /* A form at the start asking for a serial number with a check box of its
- * own to go on without one ("Install Evaluation Copy": DataViz's
- * installers) has it clicked, once, and its buttons tried again. */
+ * own to go on without one ("Install Evaluation Copy", "Install Preview
+ * Version": DataViz's installers) has it clicked, once, and its buttons
+ * tried again. */
 static bool evaluation_chosen(gaddr d, int at)
 {
     char text[64], what[96];
@@ -1864,7 +1874,7 @@ static bool evaluation_chosen(gaddr d, int at)
     int x, y, b;
     for (int i = 1; i <= 64 && (b = dialog_target(d, i, text, sizeof text, &r)) >= 0; i++) {
         if (b != 2 || dialog_button(d, i, what, sizeof what, &x, &y) != 0 || (open_dialogs[at].clicked & 1ull << (i - 1)) ||
-            !HAS_WORD(text, "evaluat*", "demo*", "trial", "unregistered"))
+            !HAS_WORD(text, "evaluat*", "demo*", "trial", "unregistered", "preview"))
             continue;
         open_dialogs[at].clicked = 1ull << (i - 1); /* its buttons again */
         open_dialogs[at].tries = 5;

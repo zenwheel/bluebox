@@ -985,6 +985,9 @@ uint64_t machine_frames_paced(uint64_t *drawn, uint64_t *refreshes, uint64_t *ns
 void machine_set_heap_check(int n);
 /* BLUEBOX_HEAPCHECK's value read: n, 0 when unset or "0", else 1. */
 int heap_check_setting(const char *e);
+/* The blocks the heap checks have walked so far: kept to no more than the
+ * instructions run (past a start), the checks thinned beyond. */
+uint64_t mm_heap_check_walked(void);
 /* The heap watch (heapwatch.c): the program's stores into the heaps'
  * headers, zone headers and master pointers halt the run at the
  * instruction, naming the block overrun.  1 on, 0 off, -1 as

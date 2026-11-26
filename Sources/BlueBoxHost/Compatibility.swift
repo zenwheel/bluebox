@@ -364,6 +364,21 @@ public let knownCarbonLibVersions: [ProgramKey: Known<String>] = [
                        why: "\"Version 1.1 to 1.4 required\" of CarbonLib; it then wants an ATI Rage card"),
 ]
 
+/// Programs that refuse QuickTime 4.1.2, the version Blue Box says, and
+/// take an older one, by creator (and name, for Director projectors, which
+/// all share theirs).
+public let knownQuickTimeVersions: [ProgramKey: Known<String>] = [
+    ProgramKey(0x504A_3933, name: "Wall4"): Known("2.5", program: "Beyond The Wall (1996)", /* PJ93 */
+                                               why: "its check refuses any QuickTime whose version has a bug-fix digit "
+                                                   + "(4.1.2, 3.0.2): \"Your computer needs QuickTime 2.0 (or greater)\""),
+    ProgramKey(0x504A_3933, name: "Wall5"): Known("2.5", program: "Beyond The Wall (1996)", /* PJ93 */
+                                               why: "its check refuses any QuickTime whose version has a bug-fix digit "
+                                                   + "(4.1.2, 3.0.2): \"Your computer needs QuickTime 2.0 (or greater)\""),
+    ProgramKey(0x504A_3933, name: "Wall8"): Known("2.5", program: "Beyond The Wall (1996)", /* PJ93 */
+                                               why: "its check refuses any QuickTime whose version has a bug-fix digit "
+                                                   + "(4.1.2, 3.0.2): \"Your computer needs QuickTime 2.0 (or greater)\""),
+]
+
 /// The grace area every heap block gets after its data when nothing says
 /// otherwise (memmgr.c's GRACE_DEFAULT).
 public let defaultGraceArea = 16
@@ -435,6 +450,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "carbonlib", isSetting: true,
                  applies: "unless a carbonlib setting or --gestalt cbon= chooses one (1.6)",
                  table: "knownCarbonLibVersions", row: knownRow(quoted: true)),
+    CompatOption(name: "quicktime", isSetting: true,
+                 applies: "unless a quicktime setting or --gestalt qtim= chooses one (4.1.2)",
+                 table: "knownQuickTimeVersions", row: knownRow(quoted: true)),
 ]
 
 /// A string as a Swift literal.
@@ -529,6 +547,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownCarbonLibVersions", rows: knownCarbonLibVersions.map { key, k in
         CompatRow(program: k.program, key: key, option: "carbonlib", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownQuickTimeVersions", rows: knownQuickTimeVersions.map { key, k in
+        CompatRow(program: k.program, key: key, option: "quicktime", value: k.value, why: k.why)
     }),
     CompatTable(name: "knownRAVEEngines", rows: knownRAVEEngines.map { key, k in
         CompatRow(program: k.program, key: key, option: "rave-engine", value: k.value, why: k.why)
@@ -647,6 +668,10 @@ public func requiredCarbonLibVersion(application path: String) -> String? {
     ProgramIdentity(path: path).flatMap { lookup(knownCarbonLibVersions, $0)?.value }
 }
 
+public func requiredQuickTimeVersion(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownQuickTimeVersions, $0)?.value }
+}
+
 /// A version as Gestalt gives it ('sysv', 'cbon'): "9.0.4" is 0x0904, "8.6"
 /// 0x0860; nil for one not of that form.
 public func gestaltVersion(_ s: String) -> UInt32? {
@@ -667,6 +692,14 @@ public func systemVersionValue(_ s: String) -> UInt32? {
 public func carbonLibVersionValue(_ s: String) -> UInt32? {
     guard let v = gestaltVersion(s), v >= 0x0100 && v <= 0x0160 else { return nil }
     return v
+}
+
+/// The QuickTime versions a run can say, as Gestalt's 'qtim' gives them
+/// (the version in the high word, a final release's stage below): 1.0 to
+/// 4.1.2, Blue Box's own; "2.5" is 0x02508000.
+public func quickTimeVersionValue(_ s: String) -> UInt32? {
+    guard let v = gestaltVersion(s), v >= 0x0100 && v <= 0x0412 else { return nil }
+    return v << 16 | 0x8000
 }
 
 /// The RAVE engines a program known to want ATI's gets ("ati"), or nil.

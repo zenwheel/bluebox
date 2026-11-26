@@ -280,6 +280,22 @@ extension BlueBox {
             #expect(String(cString: machine_halt_reason()) == "ExitToShell")
         }
 
+        /// A button or item that reboots (Citgo's "ReBoot") is passed over
+        /// as Restart is: the program here would end at it.
+        @Test func aRebootIsPassedOver() throws {
+            let dir = try launch(untilAButton)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            let w = tb_NewWindow(0, rect([50, 50, 150, 250]), title("Citgo"), 1, 1, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            _ = tb_NewControl(w, rect([10, 10, 30, 80]), title("ReBoot"), 1, 0, 0, 1, 0, 0)
+            wr32(rd32(UInt32(LM_CurrentA5)) - 8, w)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(4_000_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) != "ExitToShell")
+        }
+
         /// A program that quits at a click inside the rect at rect(A5) of
         /// its window, the current port.
         let untilAPicture = cat(
@@ -685,6 +701,50 @@ extension BlueBox {
             #expect(rd16(flag) == 0)
         }
 
+        /// A nag with nothing to go on unregistered but its Cancel
+        /// (Mildew's "Enter Code", "Cancel", "Register..."), whose Return is
+        /// Enter Code, has its Cancel clicked, not the keys that open the
+        /// form for the code: the program here ends at Cancel.
+        @Test func aNagsCancelIsClickedWhenNothingElseGoesOn() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([70, 200, 90, 290], 4, "Enter Code"), ([70, 100, 90, 190], 4, "Cancel"),
+                                       ([70, 10, 90, 90], 4, "Register..."),
+                                       ([10, 10, 50, 290], 0x88, "Please note that this is not a free product.")]))
+            let flag = rd32(UInt32(LM_CurrentA5)) - 0x30
+            wr16(flag, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(flag) == 0) // Enter Code never pressed
+        }
+
+        /// A dialog whose icons, pictures and user items move about (SoftBackup
+        /// II's main guide animates its files so) is the same dialog to the
+        /// walk; one whose buttons move is another.
+        @Test func aDialogsMovingIconsKeepItsSignature() throws {
+            launchTestApp()
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            let d = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                                 itemList([([70, 200, 90, 290], 4, "OK"), ([10, 10, 42, 42], 0x80, ""),
+                                           ([10, 100, 50, 290], 0x88, "Main Guide")]))
+            let sig = dialog_signature(d)
+            let kind = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true), box = tb_NewPtr(8, false, true)
+            tb_GetDialogItem(d, 2, kind, h, box)
+            for (i, v) in [12, 30, 44, 62].enumerated() { wr16(box + UInt32(i * 2), UInt16(v)) }
+            tb_SetDialogItem(d, 2, Int16(bitPattern: rd16(kind)), rd32(h), box)
+            #expect(dialog_signature(d) == sig)
+            tb_GetDialogItem(d, 1, kind, h, box)
+            for (i, v) in [70, 100, 90, 190].enumerated() { wr16(box + UInt32(i * 2), UInt16(v)) }
+            tb_SetDialogItem(d, 1, Int16(bitPattern: rd16(kind)), rd32(h), box)
+            #expect(dialog_signature(d) != sig)
+        }
+
         /// A nag's Not Yet dimmed while it counts down (ObjectPlant's) is
         /// waited for, not passed for the Return that is its Enter Code:
         /// the program here undims it at its filter's 30th call.
@@ -740,6 +800,22 @@ extension BlueBox {
             tb_InitDialogs(0)
             _ = tb_NewDialog(0, rect([100, 100, 220, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
                              itemList([([90, 200, 110, 290], 4, "OK"), ([90, 10, 106, 180], 5, "Install Evaluation Copy"),
+                                       ([10, 10, 26, 95], 0x88, "Serial Number:"), ([10, 100, 26, 280], 0x10, "")]))
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(1_500_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+        }
+
+        /// DataViz's preview installer's "Install Preview Version" is such
+        /// a check box too.
+        @Test func aPreviewVersionIsChosen() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 220, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([90, 200, 110, 290], 4, "OK"), ([90, 10, 106, 180], 5, "Install Preview Version"),
                                        ([10, 10, 26, 95], 0x88, "Serial Number:"), ([10, 100, 26, 280], 0x10, "")]))
             machine_set_menu_walk(true)
             defer { machine_set_menu_walk(false) }

@@ -415,7 +415,31 @@ static void (*export_fn(const char *name))(ppc_cpu *)
     return NULL;
 }
 
-void (*cfm_export_fn(const char *name))(ppc_cpu *) { return export_fn(name); }
+/* An export looked up by name as the program runs is kept once found
+ * (the tables never change): YieldToAnyThread looks YieldToThread up at
+ * every call, and RTM JPEGShow, yielding in a loop, spent its time
+ * searching every table of exports, tens of thousands of names. */
+void (*cfm_export_fn(const char *name))(ppc_cpu *)
+{
+    enum { NMEMO = 64 };
+    BB_HOST static struct {
+        char name[48];
+        void (*fn)(ppc_cpu *);
+    } memo[NMEMO];
+    size_t len = strlen(name);
+    if (len >= sizeof memo[0].name)
+        return export_fn(name);
+    uint32_t h = 2166136261u;
+    for (const char *p = name; *p; p++)
+        h = (h ^ (uint8_t)*p) * 16777619u;
+    unsigned i = h % NMEMO;
+    if (memo[i].name[0] && !strcmp(memo[i].name, name))
+        return memo[i].fn;
+    void (*fn)(ppc_cpu *) = export_fn(name);
+    memcpy(memo[i].name, name, len + 1);
+    memo[i].fn = fn;
+    return fn;
+}
 
 /* Whether a library's export is ours (bluebox exports), as an import of it
  * is resolved: a routine by name, data by the data exports. */

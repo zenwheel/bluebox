@@ -568,13 +568,18 @@ void mm_set_appl_heap_size(uint32_t size) { appl_heap_size = size; }
 uint32_t mm_appl_heap_size(void) { return appl_heap_size; }
 
 /* Grow the application zone so that at least `need` more bytes exist at
- * the top: a megabyte more for what comes next, or (exact) just that. */
+ * the top: a megabyte more for what comes next, or an eighth of the zone
+ * when that is more, or (exact) just that.  (Each growth comes after
+ * walks of every block: Grand-Ma told me counts its free memory by taking
+ * 1000-byte pointers until there are none, and growing by a megabyte at a
+ * time walked the hundreds of thousands of them hundreds of times.) */
 static bool grow_zone_by(gaddr z, uint32_t need, bool exact)
 {
     if (z != appl_zone() || !appl_max_limit)
         return false;
     gaddr lim = z_lim(z);
-    uint64_t want = (uint64_t)need + (1u << 20);
+    uint32_t more = (lim - z_first(z)) / 8;
+    uint64_t want = (uint64_t)need + (more > (1u << 20) ? more : (1u << 20));
     want = exact ? ((uint64_t)need + GRAIN - 1) & ~(uint64_t)(GRAIN - 1) : (want + 0xFFFF) & ~(uint64_t)0xFFFF;
     gaddr limit = rd32(LM_ApplLimit);
     if (limit > appl_max_limit || limit == 0)
@@ -2043,12 +2048,18 @@ static bool mp_repointed(gaddr b, gaddr mp)
  * in use (the damage was likely its overrun), else 0. */
 static gaddr damage_after;
 
+/* Blocks the heap checks have walked (BLUEBOX_HEAPCHECK's budget, below),
+ * past a start that is never thinned. */
+#define HEAPCHECK_ALLOWANCE 50000000u
+BB_HOST static uint64_t blocks_walked;
+
 bool mm_check_zone(gaddr z)
 {
     gaddr lim = z_lim(z);
     gaddr b = z_first(z), prev = 0;
     while (b < lim) {
         uint32_t ps = b_psize(b);
+        blocks_walked++;
         /* Blocks may be whole words only: a 68000's Memory Manager made
          * them so, and programs grow heaps and carve blocks by hand (UPS
          * Helper's runtime splits a resource into handles, the last block
@@ -2098,7 +2109,11 @@ bool mm_check_zone(gaddr z)
 BB_HOST static int every = -1; /* the run's environment */
 static const char *checked_after; /* the call the last check followed */
 
-void machine_set_heap_check(int n) { every = n > 0 ? n : 0; }
+void machine_set_heap_check(int n)
+{
+    every = n > 0 ? n : 0;
+    blocks_walked = 0; /* a budget of its own */
+}
 
 /* What BLUEBOX_HEAPCHECK's value asks for: every nth call; none when
  * unset or "0"; every call for anything else. */
@@ -2170,8 +2185,32 @@ static bool zones_intact(void)
     bool tails = checks++ % 8 == 0;
     for (int i = 0; i < 3 && tails; i++) {
         gaddr z = zones[i], lim = z ? z_lim(z) : 0;
-        for (gaddr b = z ? z_first(z) : 0; b < lim; b += b_psize(b))
+        for (gaddr b = z ? z_first(z) : 0; b < lim; b += b_psize(b), blocks_walked++)
             check_tail(b, "by the heap check");
+    }
+    return true;
+}
+
+uint64_t mm_heap_check_walked(void) { return blocks_walked; }
+
+/* Whether the heap check after (or before) a call is over its budget and
+ * left out: the blocks walked kept to no more than the instructions run.
+ * A big heap checked after every cheap call of a busy loop (Control
+ * Commander's thousands of blocks, its WaitNextEvent loop behind a
+ * dialog) otherwise spent ten times the program's own time on the checks
+ * and the walk ran out of time.  It goes by instructions, not the host's
+ * clock, so a run thinned goes the same way each time; the calls a check
+ * covers are said when it finds damage. */
+static bool over_budget(void)
+{
+    BB_HOST static bool told;
+    uint64_t ran = g_cpu ? g_cpu->icount : 0;
+    if (blocks_walked <= ran + HEAPCHECK_ALLOWANCE)
+        return false;
+    if (!told) {
+        told = true;
+        log_printf("mm: the heap checks are thinned: the heaps are big for the calls made (%llu blocks walked in %llu "
+                   "instructions)\n", (unsigned long long)blocks_walked, (unsigned long long)ran);
     }
     return true;
 }
@@ -2249,13 +2288,23 @@ bool mm_debug_after_call(const char *name)
     alloctrace_leave(name);
     watch_calls(name, false);
     static unsigned calls;
+    BB_HOST static unsigned since; /* calls since the last check */
     if (screen_dirty_verifying())
         screen_dirty_note_call(name);
-    if (!heap_check_every() || ++calls % (unsigned)every)
+    if (!heap_check_every())
         return true;
+    since++;
+    if (++calls % (unsigned)every)
+        return true;
+    if (over_budget()) {
+        checked_after = NULL; /* nor the check before the next call, which would say since this one */
+        return true;
+    }
     checked_after = name;
+    unsigned covered = since;
+    since = 0;
     if (!zones_intact()) {
-        log_printf("mm: the zone was damaged by %s (or within the %d calls before it)\n", name, every - 1);
+        log_printf("mm: the zone was damaged by %s (or within the %u calls before it)\n", name, covered - 1);
         note_port_bits();
         return false;
     }
@@ -2273,7 +2322,7 @@ bool mm_debug_before_call(const char *name)
     }
     watch_calls(name, true);
     alloctrace_enter(name);
-    if (heap_check_every() != 1 || !checked_after)
+    if (heap_check_every() != 1 || !checked_after || over_budget())
         return true;
     if (!zones_intact()) {
         log_printf("mm: the zone was damaged before %s, since the check after %s: by code run between the two"

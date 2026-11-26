@@ -1998,7 +1998,10 @@ gaddr dialog_in_front(void)
 
 /* What tells the walker one dialog from another: its size and its items'
  * kinds and places, the same when a program puts the dialog up anew (a
- * registration notice asking again after a wrong code). */
+ * registration notice asking again after a wrong code).  The places of
+ * its user items, icons and pictures are left out: a program animates
+ * them by moving them about (SoftBackup II's main guide, its files flying
+ * from the Mac to the disk), which made it a new dialog at every step. */
 uint32_t dialog_signature(gaddr d)
 {
     qrect pr = qrect_get(d + GrafPort_portRect_off);
@@ -2007,7 +2010,10 @@ uint32_t dialog_signature(gaddr d)
     int n = item_count(d);
     for (int i = 0; i <= n; i++) {
         qrect r = i ? item_rect(d, i) : pr;
-        v[0] = (int16_t)(i ? item_type(d, i) & 0x7F : n);
+        int type = i ? item_type(d, i) & 0x7F : 0;
+        v[0] = (int16_t)(i ? type : n);
+        if (i && (type == userItem || (type & (iconItem | picItem))))
+            r = (qrect){ 0, 0, 0, 0 };
         v[1] = r.top, v[2] = r.left, v[3] = r.bottom, v[4] = r.right;
         for (int k = 0; k < 5; k++)
             h = (h ^ (uint16_t)v[k]) * 16777619u;

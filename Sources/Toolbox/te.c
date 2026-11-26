@@ -326,8 +326,11 @@ void tb_TECalText(gaddr teh)
     bool cr_only = te16(teh, TERec_crOnly_off) < 0;
     uint8_t *t = bb_malloc(len ? (size_t)len : 1, BB_BYTES);
     gget(t, text_ptr(teh), (uint32_t)len);
-    /* Every character's width, in its run's style. */
+    /* Every character's width, in its run's style: each byte's measured
+     * once a run (a log of 30000 characters a program adds to a line at a
+     * time, UAE's, looked its font up for every character every time). */
     int *cw = bb_malloc(((size_t)len + 1) * sizeof *cw, BB_BYTES);
+    int widths[256];
     for (int i = 0; i < len;) {
         int r = run_of(teh, i), end = run_start(teh, r + 1);
         if (end > len)
@@ -335,8 +338,12 @@ void tb_TECalText(gaddr teh)
         tstyle st;
         get_style(teh, run_style(teh, r), &st);
         use_style(&st);
-        for (; i < end; i++)
-            cw[i] = qd_text_width(qd_port(), t + i, 1);
+        memset(widths, 0xFF, sizeof widths);
+        for (; i < end; i++) {
+            if (widths[t[i]] < 0)
+                widths[t[i]] = qd_text_width(qd_port(), t + i, 1);
+            cw[i] = widths[t[i]];
+        }
     }
     int *starts = bb_malloc(((size_t)len + 2) * sizeof *starts, BB_BYTES);
     int n = 0, pos = 0;
@@ -625,11 +632,23 @@ static void draw_runs(gaddr teh, int ls, int le)
     bb_free(buf);
 }
 
+/* The lines within area drawn, what is there erased first: the view
+ * where it meets area, not the whole view (an edit redraws from its line
+ * down, below). */
 static void draw_lines(gaddr teh, qrect area)
 {
     qrect dest = qrect_get(te(teh) + TERec_destRect_off);
+    qrect view = qrect_get(te(teh) + TERec_viewRect_off), wipe = {
+        .top = view.top > area.top ? view.top : area.top, .left = view.left > area.left ? view.left : area.left,
+        .bottom = view.bottom < area.bottom ? view.bottom : area.bottom,
+        .right = view.right < area.right ? view.right : area.right };
     int n = nlines(teh);
-    tb_EraseRect(te(teh) + TERec_viewRect_off);
+    if (wipe.top < wipe.bottom && wipe.left < wipe.right) {
+        gaddr r = mm_scratch_ptr(8, false);
+        qrect_put(r, wipe);
+        tb_EraseRect(r);
+        tb_DisposePtr(r);
+    }
     for (int i = 0, top = dest.top; i < n; top += line_height(teh, i), i++) {
         int lh = line_height(teh, i);
         if (top + lh <= area.top || top >= area.bottom)
@@ -1172,11 +1191,27 @@ static void replace_styled(gaddr teh, const uint8_t *bytes, int n, const tstyle 
 
 static void replace(gaddr teh, const uint8_t *bytes, int n) { replace_styled(teh, bytes, n, NULL); }
 
+/* An edit redraws the view from the line before the one it changed
+ * down, as TextEdit did: the lines above are as they were.  A log window
+ * a program adds line after line to below its view (UAE's) drew its
+ * whole view again at each line, the text growing, until the walk ran
+ * out of time. */
 static void edit(gaddr teh, const uint8_t *bytes, int n)
 {
+    int a, b;
+    selection(teh, &a, &b);
     replace(teh, bytes, n);
     wr8(te(teh) + TERec_caretState_off, 0xFF);
-    redraw(teh);
+    int from = line_of(teh, a) - 1, top = qrect_get(te(teh) + TERec_destRect_off).top;
+    for (int i = 0; i < from; i++)
+        top += line_height(teh, i);
+    qrect area = qrect_get(te(teh) + TERec_viewRect_off);
+    if (top > area.top)
+        area.top = (int16_t)(top < area.bottom ? top : area.bottom);
+    gaddr r = mm_scratch_ptr(8, false);
+    qrect_put(r, area);
+    tb_TEUpdate(r, teh);
+    tb_DisposePtr(r);
     tb_TESelView(teh);
 }
 
