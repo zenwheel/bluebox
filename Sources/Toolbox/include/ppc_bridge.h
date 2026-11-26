@@ -92,6 +92,9 @@ extern const unsigned qtcapture_export_count;
 extern const ppc_export priv_os9_exports[];
 extern const unsigned priv_os9_export_count;
 void priv_os9_reset(void);
+/* Mac OS 8 and 9's Finders' own imports (finder_ppc.c). */
+extern const ppc_export finder_exports[];
+extern const unsigned finder_export_count;
 /* QuickTime's graphics importers (qt_gimport.c). */
 extern const ppc_export gimport_exports[];
 extern const unsigned gimport_export_count;

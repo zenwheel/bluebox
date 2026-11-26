@@ -322,6 +322,9 @@ static void (*export_fn(const char *name))(ppc_cpu *)
     for (unsigned i = 0; i < priv_os9_export_count; i++) /* Mac OS 9's private names */
         if (!strcmp(priv_os9_exports[i].name, name))
             return priv_os9_exports[i].fn;
+    for (unsigned i = 0; i < finder_export_count; i++) /* the Finder's own (finder_ppc.c) */
+        if (!strcmp(finder_exports[i].name, name))
+            return finder_exports[i].fn;
     for (unsigned i = 0; i < carbonuser_export_count; i++) /* CarbonLib's user and machine names */
         if (!strcmp(carbonuser_exports[i].name, name))
             return carbonuser_exports[i].fn;
@@ -910,6 +913,12 @@ static const char *const native_libraries[] = {
     /* MPW's C++ runtime (stdclib.c), which MrCpp's programs import by its
      * file's name too (DLOGManagerSample's "PPCCPlusLib.\xb9.pef"). */
     "PPCCPlusLib", "PPCCPlusLib.\xb9.pef",
+    /* Mac OS 8's heaps apart from the zones, which its Finder keeps its
+     * objects in (finder_ppc.c). */
+    "Memory Manager",
+    /* Mac OS 9's private libraries its Finder imports: font files
+     * activated, the Toolbox's notifications, and packages (finder_ppc.c). */
+    "FontObjects", "ToolboxUtils", "DesktopItemsLib",
 };
 
 /* Apple libraries left unloaded even where an installer put them: the

@@ -120,6 +120,16 @@ extension BlueBox {
             // and what it uncovers on closing is the desktop's to draw.
             tb_DisposeWindow(w)
             #expect(tb_PtInRgn(UInt32(150 << 16 | 150), rd32(desk + UInt32(WindowRecord_updateRgn_off))) != 0)
+            tb_BeginUpdate(desk)
+            tb_EndUpdate(desk)
+            // The Display Manager's drawing of the desktop is only its
+            // pattern: no update for the Finder to draw its icons again
+            // (Mac OS 9's Finder draws them calling it, for ever).
+            let all = tb_NewRgn()
+            tb_SetRectRgn(all, 0, 0, 2000, 2000)
+            tb_DMDrawDesktopRegion(all)
+            #expect(tb_EmptyRgn(rd32(desk + UInt32(WindowRecord_updateRgn_off))) != 0)
+            #expect(tb_CheckUpdate(ev) == 0)
         }
 
         /// Labels: System 7's, changed by SetLabel.

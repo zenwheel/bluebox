@@ -1,29 +1,36 @@
 /*
  * IconServicesLib's remaining exports, on the IconRefs of iconservices.c.
- * Where Mac OS 9's list has a name no header gave, the arguments here are
- * Blue Box's:
+ * Several are the names Mac OS 8.0 and 8.1's private Icon Services had,
+ * before 8.5 made it public under other names; Mac OS 9's library still
+ * exports them, and the only callers known are those Finders.  Their
+ * arguments are what Finder 8.1's call sites pass:
  *
- *   RegisterIconRef(creator, type, iconRef): the icons of iconRef are what
- *     GetIconRef finds for the creator and type.
+ *   GetIconRefByName(creator, type, *iconRef): the icon registered (or the
+ *     system's) for a creator and type, GetIconRef's without a volume.
+ *   FlushIconRefsByName(creator, type)
+ *   RegisterIconRef(creator, type, iconSuite, *iconRef): an icon suite's
+ *     icons registered for a creator and type.
+ *   NewIconSuiteFromIconRef(whichIcons, *suite, usageFlags, iconRef)
+ *   GetIconRefFromFileInfo(fsspec, *iconRef, creator, type, hasCustomIcon):
+ *     the file's own icon when it has one, else its kind's.  (Mac OS X's
+ *     call of the same name, by FSRef and catalog information, is told
+ *     apart by its second argument, a name's length, never a pointer.)
+ *   GetIconRefFromFolderInfo(vRefNum, folderID, *iconRef, type,
+ *     hasCustomIcon): a folder's icon, its own or, for a type other than
+ *     0 and 'fldr' (a shared folder, a drop box), the system's of that type.
+ *
+ * And Blue Box's guesses, from the names alone:
+ *
+ *   NewIconSuiteByName(creator, type, whichIcons, *suite)
  *   RegisterIconRefFromFile(creator, type, fsspec, *iconRef): the icon the
  *     file has (as GetIconRefFromFile gives it), registered so.
  *   OverrideIconRefFromFile(iconRef, fsspec): the file's icon is shown for
  *     iconRef.
  *   GetIconRefFromFileTypeAndCreator(fileType, creator, *iconRef)
- *   GetIconRefFromFileInfo(fsref, nameLength, name, whichInfo, catalogInfo,
- *     flags, *iconRef, *label): the file the FSRef is, else the kind its
- *     catalog Finder information (file type and creator) says
- *   GetIconRefFromFolderInfo(vRefNum, parentID, folderID, attributes,
- *     privileges, flags, *iconRef)
- *   NewIconFamilyFromIconRef, NewIconSuiteFromIconRef(iconRef, whichIcons,
- *     *result) and NewIconSuiteFromFile(fsspec, whichIcons, *suite)
- *   GetIconRefByName(name, *iconRef), NewIconSuiteByName(name, whichIcons,
- *     *suite) and FlushIconRefsByName(name): a Pascal string naming one of
- *     the system's icons (the kinds the Finder shows: "Folder",
- *     "Application", "Trash" ...), any case.
+ *   NewIconFamilyFromIconRef(iconRef, whichIcons, *family) and
+ *     NewIconSuiteFromFile(fsspec, whichIcons, *suite)
  */
 #include <string.h>
-#include <strings.h>
 
 #include "ppc_bridge.h"
 #include "tb_internal.h"
@@ -33,57 +40,14 @@ enum { noSuchIconErr = -2581, kAllAvailable = -1 };
 
 #define SYSTEM_CREATOR 0x6D616373u /* 'macs' */
 
-/* The names of the system's icons and the types they are filed under. */
-static const struct { const char *name; uint32_t type; } names[] = {
-    { "Application", 0x4150504C }, { "Generic Application", 0x4150504C },
-    { "Document", 0x646F6375 }, { "Generic Document", 0x646F6375 },
-    { "Folder", 0x666C6472 }, { "Generic Folder", 0x666C6472 },
-    { "Trash", 0x74727368 }, { "Full Trash", 0x66747268 },
-    { "Disk", 0x6864736B }, { "Generic Disk", 0x6864736B },
-    { "Floppy", 0x666C7079 }, { "Hard Disk", 0x6864736B },
-    { "Desktop", 0x6465736B }, { "System Folder", 0x6D616373 },
-    { "Control Panel", 0x6374726C }, { "Extension", 0x6578746E },
-};
-
-static uint32_t type_of_name(gaddr p, bool *ok)
-{
-    char s[256];
-    unsigned n = rd8(p);
-    for (unsigned i = 0; i < n; i++)
-        s[i] = (char)rd8(p + 1 + i);
-    s[n] = 0;
-    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (!strcasecmp(s, names[i].name)) {
-            *ok = true;
-            return names[i].type;
-        }
-    *ok = false;
-    return 0;
-}
-
 static void ic_GetIconRefByName(ppc_cpu *c)
 {
-    if (!R(0) || !R(1))
+    if (!R(2))
         RETURN(paramErr);
-    bool ok;
-    uint32_t type = type_of_name(R(0), &ok);
-    if (!ok) {
-        wr32(R(1), 0);
-        RETURN(noSuchIconErr);
-    }
-    RETURN(tb_GetIconRef(0, SYSTEM_CREATOR, (int32_t)type, R(1)));
+    RETURN(tb_GetIconRef(0, (int32_t)R(0), (int32_t)R(1), R(2)));
 }
 
-static void ic_FlushIconRefsByName(ppc_cpu *c)
-{
-    bool ok;
-    if (!R(0))
-        RETURN(paramErr);
-    uint32_t type = type_of_name(R(0), &ok);
-    if (!ok)
-        RETURN(noSuchIconErr);
-    RETURN(tb_FlushIconRefs(SYSTEM_CREATOR, (int32_t)type));
-}
+static void ic_FlushIconRefsByName(ppc_cpu *c) { RETURN(tb_FlushIconRefs((int32_t)R(0), (int32_t)R(1))); }
 
 /* An out cell for a result: the cell's long, and gone after. */
 static int16_t family_of(gaddr ref, uint32_t which, gaddr *fam)
@@ -118,9 +82,9 @@ static int16_t suite_of(gaddr ref, uint32_t which, gaddr out)
 
 static void ic_NewIconSuiteFromIconRef(ppc_cpu *c)
 {
-    if (!R(2))
+    if (!R(1))
         RETURN(paramErr);
-    RETURN(suite_of(R(0), R(1), R(2)));
+    RETURN(suite_of(R(3), R(0), R(1)));
 }
 
 /* Make a ref with a cell, run `then` on it, release it. */
@@ -158,36 +122,42 @@ static void ic_NewIconSuiteFromFile(ppc_cpu *c)
     RETURN(with_ref(get_file, (void *)(uintptr_t)R(0), make_suite, &r));
 }
 
-static int16_t get_named(gaddr cell, void *a)
+struct kind {
+    int32_t creator, type;
+};
+static int16_t get_kind(gaddr cell, void *a)
 {
-    bool ok;
-    uint32_t type = type_of_name((gaddr)(uintptr_t)a, &ok);
-    return ok ? tb_GetIconRef(0, SYSTEM_CREATOR, (int32_t)type, cell) : noSuchIconErr;
+    struct kind *k = a;
+    return tb_GetIconRef(0, k->creator, k->type, cell);
 }
 
 static void ic_NewIconSuiteByName(ppc_cpu *c)
 {
-    if (!R(0) || !R(2))
+    if (!R(3))
         RETURN(paramErr);
-    struct suite_req r = { R(1), R(2) };
-    RETURN(with_ref(get_named, (void *)(uintptr_t)R(0), make_suite, &r));
+    struct kind k = { (int32_t)R(0), (int32_t)R(1) };
+    struct suite_req r = { R(2), R(3) };
+    RETURN(with_ref(get_kind, &k, make_suite, &r));
 }
 
 /* ---- Registering and overriding ---- */
 
 static void ic_RegisterIconRef(ppc_cpu *c)
 {
-    gaddr fam, made = tb_NewPtr(4, false, true);
-    if (!made)
+    if (!R(2))
+        RETURN(paramErr);
+    gaddr cell = tb_NewPtr(4, false, true);
+    if (!cell)
         RETURN(memFullErr);
-    int16_t e = family_of(R(2), (uint32_t)kAllAvailable, &fam);
+    int16_t e = tb_IconSuiteToIconFamily(R(2), (uint32_t)kAllAvailable, cell);
     if (!e) {
-        e = tb_RegisterIconRefFromIconFamily((int32_t)R(0), (int32_t)R(1), fam, made);
+        gaddr fam = rd32(cell);
+        e = tb_RegisterIconRefFromIconFamily((int32_t)R(0), (int32_t)R(1), fam, R(3) ? R(3) : cell);
         tb_DisposeHandle(fam);
-        if (!e)
-            tb_ReleaseIconRef(rd32(made)); /* it stays, registered */
+        if (!e && !R(3))
+            tb_ReleaseIconRef(rd32(cell)); /* it stays, registered */
     }
-    tb_DisposePtr(made);
+    tb_DisposePtr(cell);
     RETURN(e);
 }
 
@@ -237,7 +207,8 @@ static void ic_GetIconRefFromFileTypeAndCreator(ppc_cpu *c)
 
 enum { kFSCatInfoFinderInfo = 0x800, CI_NODEFLAGS = 0, CI_FINDERINFO = 72 };
 
-static void ic_GetIconRefFromFileInfo(ppc_cpu *c)
+/* Mac OS X's form: by FSRef or catalog information. */
+static void fileinfo_x(ppc_cpu *c)
 {
     gaddr out = R(6);
     if (!out)
@@ -264,9 +235,33 @@ static void ic_GetIconRefFromFileInfo(ppc_cpu *c)
     RETURN(tb_GetIconRef(0, (int32_t)creator, (int32_t)type, out));
 }
 
+static void ic_GetIconRefFromFileInfo(ppc_cpu *c)
+{
+    if (R(1) < 0x10000) /* a name's length: Mac OS X's call */
+        return fileinfo_x(c);
+    /* Mac OS 8's: (fsspec, *iconRef, creator, type, hasCustomIcon) */
+    gaddr out = R(1);
+    wr32(out, 0);
+    int16_t e = noSuchIconErr;
+    if (R(0) && (R(4) & 0xFF))
+        e = tb_GetIconRefFromFile(R(0), out, 0);
+    if (e)
+        e = tb_GetIconRef(0, (int32_t)R(2), (int32_t)R(3), out);
+    if (e && R(0))
+        e = tb_GetIconRefFromFile(R(0), out, 0);
+    RETURN(e);
+}
+
 static void ic_GetIconRefFromFolderInfo(ppc_cpu *c)
 {
-    RETURN(tb_GetIconRefFromFolder((int16_t)R(0), (int32_t)R(1), (int32_t)R(2), (int8_t)R(3), (int8_t)R(4), R(6)));
+    gaddr out = R(2);
+    uint32_t type = R(3);
+    if (!out)
+        RETURN(paramErr);
+    if (!(R(4) & 0xFF) && type && type != 0x666C6472 /* 'fldr' */ &&
+        tb_GetIconRef(0, SYSTEM_CREATOR, (int32_t)type, out) == noErr)
+        RETURN(0);
+    RETURN(tb_GetIconRefFromFolder((int16_t)R(0), 0, (int32_t)R(1), 0, 0, out));
 }
 
 void os9left_ui_reset(void) {}

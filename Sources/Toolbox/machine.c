@@ -695,6 +695,7 @@ bool machine_boot(bool census)
     icons_reset();
     disk_driver_reset();
     finder_reset();
+    finder_ppc_reset();
     process_reset();
     shutdown_reset();
     iconservices_reset();

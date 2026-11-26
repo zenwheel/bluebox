@@ -55,14 +55,16 @@ extension BlueBox {
 
         @Test func byNameAndByTypeAndCreator() {
             let a = Rest.ptr(4), b = Rest.ptr(4), c = Rest.ptr(4)
-            #expect(Rest.signed("GetIconRefByName", [pname("Folder"), a]) == 0)
-            #expect(Rest.signed("GetIconRefByName", [pname("generic FOLDER"), b]) == 0)
+            // Mac OS 8's: by creator and type (Finder 8.1's 'macs' 'trsh')
+            #expect(Rest.signed("GetIconRefByName", [os("macs"), os("fldr"), a]) == 0)
+            #expect(Rest.signed("GetIconRefByName", [os("macs"), os("fldr"), b]) == 0)
             #expect(rd32(a) != 0 && rd32(a) == rd32(b))
             #expect(tb_GetIconRef(0, Int32(bitPattern: os("macs")), Int32(bitPattern: os("fldr")), c) == 0)
             #expect(rd32(c) == rd32(a))
             let folder = rd32(a)
-            #expect(Rest.signed("GetIconRefByName", [pname("No Such Icon"), a]) == -2581 && rd32(a) == 0)
-            #expect(Rest.signed("GetIconRefByName", [0, a]) == -50)
+            // an unknown kind: a generic one, as GetIconRef gives
+            #expect(Rest.signed("GetIconRefByName", [os("Nope"), os("Nope"), a]) == 0 && rd32(a) != 0)
+            #expect(Rest.signed("GetIconRefByName", [os("macs"), os("trsh"), 0]) == -50)
             wr32(a, folder)
             // by file type and creator: the system's for 'macs'
             #expect(Rest.signed("GetIconRefFromFileTypeAndCreator", [os("fldr"), os("macs"), b]) == 0)
@@ -72,27 +74,26 @@ extension BlueBox {
 
         @Test func flushingByName() {
             let a = Rest.ptr(4)
-            #expect(Rest.signed("GetIconRefByName", [pname("Trash"), a]) == 0)
+            #expect(Rest.signed("GetIconRefByName", [os("macs"), os("trsh"), a]) == 0)
             let ref = rd32(a)
             #expect(tb_ReleaseIconRef(ref) == 0)
-            #expect(Rest.signed("FlushIconRefsByName", [pname("Trash")]) == 0)
+            #expect(Rest.signed("FlushIconRefsByName", [os("macs"), os("trsh")]) == 0)
             #expect(tb_IsValidIconRef(ref) == 0)
-            #expect(Rest.signed("FlushIconRefsByName", [pname("Nothing")]) == -2581)
         }
 
         @Test func suitesAndFamiliesFromRefs() {
             let r = Rest.ptr(4), fam = Rest.ptr(4), suite = Rest.ptr(4), got = Rest.ptr(4)
-            #expect(Rest.signed("GetIconRefByName", [pname("Document"), r]) == 0)
+            #expect(Rest.signed("GetIconRefByName", [os("macs"), os("docu"), r]) == 0)
             #expect(Rest.signed("NewIconFamilyFromIconRef", [rd32(r), 0x1, fam]) == 0) // kSelectorLarge1Bit
             let h = tb_NewHandle(0, false, false)
             #expect(tb_GetIconFamilyData(rd32(fam), Int32(bitPattern: os("ICN#")), h) == 0 && tb_GetHandleSize(h) == 256)
-            #expect(Rest.signed("NewIconSuiteFromIconRef", [rd32(r), 0x1, suite]) == 0)
+            #expect(Rest.signed("NewIconSuiteFromIconRef", [0x1, suite, 0, rd32(r)]) == 0)
             #expect(tb_GetIconFromSuite(got, rd32(suite), Int32(bitPattern: os("ICN#"))) == 0)
             #expect(bytes(rd32(got)) == bytes(h))
-            #expect(Rest.signed("NewIconSuiteByName", [pname("Document"), 0x1, suite]) == 0 && rd32(suite) != 0)
-            #expect(Rest.signed("NewIconSuiteByName", [pname("Unknown"), 0x1, suite]) == -2581)
+            #expect(Rest.signed("NewIconSuiteByName", [os("macs"), os("docu"), 0x1, suite]) == 0 && rd32(suite) != 0)
+            #expect(Rest.signed("NewIconSuiteByName", [os("macs"), os("docu"), 0x1, 0]) == -50)
             #expect(Rest.signed("NewIconFamilyFromIconRef", [0x1234, 1, fam]) == -2580)
-            #expect(Rest.signed("NewIconSuiteFromIconRef", [rd32(r), 1, 0]) == -50)
+            #expect(Rest.signed("NewIconSuiteFromIconRef", [1, 0, 0, rd32(r)]) == -50)
         }
 
         /// A file with a custom icon of the given width.
@@ -127,7 +128,7 @@ extension BlueBox {
 
             // overriding
             let victim = Rest.ptr(4)
-            #expect(Rest.signed("GetIconRefByName", [pname("Application"), victim]) == 0)
+            #expect(Rest.signed("GetIconRefByName", [os("macs"), os("APPL"), victim]) == 0)
             let before = icn(rd32(victim))
             let other = customFile("Replacement", width: 8)
             #expect(Rest.signed("OverrideIconRefFromFile", [rd32(victim), other]) == 0)
@@ -145,18 +146,21 @@ extension BlueBox {
             wr32(rd32(fam) + 4, UInt32(bytesNeeded))
             let ref = Rest.ptr(4)
             #expect(tb_RegisterIconRefFromIconFamily(Int32(bitPattern: os("Mine")), Int32(bitPattern: os("Mn01")), fam, ref) == 0)
-            #expect(Rest.signed("RegisterIconRef", [os("Mine"), os("Mn02"), rd32(ref)]) == 0)
+            // Finder 8.1's: an icon suite registered for a creator and type
+            let suite = Rest.ptr(4), made = Rest.ptr(4)
+            #expect(tb_IconFamilyToIconSuite(fam, 0xFFFF_FFFF, suite) == 0)
+            #expect(Rest.signed("RegisterIconRef", [os("Mine"), os("Mn02"), rd32(suite), made]) == 0)
             let got = Rest.ptr(4)
             #expect(tb_GetIconRef(0, Int32(bitPattern: os("Mine")), Int32(bitPattern: os("Mn02")), got) == 0)
-            #expect(rd32(got) != 0 && icn(rd32(got)) == icnPound(width: 12))
-            #expect(Rest.signed("RegisterIconRef", [os("Mine"), os("Mn03"), 0x1234]) == -2580)
+            #expect(rd32(got) != 0 && rd32(got) == rd32(made) && icn(rd32(got)) == icnPound(width: 12))
+            #expect(Rest.signed("RegisterIconRef", [os("Mine"), os("Mn03"), 0, made]) == -50)
         }
 
         @Test func fromFolderInfoAndFileInfo() {
             let folder = Rest.ptr(4), generic = Rest.ptr(4)
             #expect(tb_GetIconRef(0, Int32(bitPattern: os("macs")), Int32(bitPattern: os("fldr")), generic) == 0)
             let plain = Rest.ptr(4)
-            #expect(Rest.signed("GetIconRefFromFolderInfo", [0, 0, 2, 0, 0, 0, folder]) == 0)
+            #expect(Rest.signed("GetIconRefFromFolderInfo", [0, 2, folder, 0, 0]) == 0)
             #expect(tb_GetIconRefFromFolder(0, 0, 2, 0, 0, plain) == 0)
             #expect(rd32(folder) != 0 && rd32(folder) == rd32(plain))
             // by catalog info alone: a folder, then a type and creator
@@ -170,6 +174,12 @@ extension BlueBox {
             #expect(rd32(out) != 0)
             #expect(Rest.signed("GetIconRefFromFileInfo", [0, 0, 0, 0, info, 0, out, label]) == -50)
             #expect(Rest.signed("GetIconRefFromFileInfo", [0, 0, 0, 0x800, info, 0, 0, label]) == -50)
+            // Mac OS 8's: by kind, and a shared folder's own type
+            #expect(Rest.signed("GetIconRefFromFileInfo", [0, out, os("macs"), os("APPL"), 0]) == 0 && rd32(out) != 0)
+            let shared = Rest.ptr(4), sys = Rest.ptr(4)
+            #expect(Rest.signed("GetIconRefFromFolderInfo", [0, 2, shared, os("shfl"), 0]) == 0)
+            #expect(tb_GetIconRef(0, Int32(bitPattern: os("macs")), Int32(bitPattern: os("shfl")), sys) == 0)
+            #expect(rd32(shared) == rd32(sys))
         }
     }
 }

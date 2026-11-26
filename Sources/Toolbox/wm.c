@@ -2852,6 +2852,38 @@ void tb_ZoomWindow(gaddr wp, int16_t part, int8_t front)
 
 void tb_CalcVis(gaddr w) { calc_all_vis(); }
 void tb_CalcVisBehind(gaddr w, gaddr clobbered) { calc_all_vis(); }
+/* The desktop's pattern drawn where a region (global) meets the uncovered
+ * desktop, and nothing more: the Display Manager's DMDrawDesktopRegion.
+ * The Finder calls it while it draws its own desktop icons; an update for
+ * its desktop window there too (as for desktop a window uncovers) asked
+ * it to draw them again, for ever, and Mac OS 9's never got a null event. */
+void wm_draw_desktop(gaddr global_rgn)
+{
+    calc_all_vis();
+    hrgn area, gray, s;
+    hrgn_init(&area);
+    hrgn_init(&gray);
+    hrgn_init(&s);
+    rgn_read(global_rgn, &area);
+    gray_rgn(&gray);
+    hrgn_op(&area, &area, &gray, RGN_SECT);
+    /* Not under the windows in front: in front of the caller's own when it
+     * draws in a window (Mac OS 9's Finder draws its desktop in a window
+     * of the screen's size at the back), else in front of the desktop. */
+    gaddr own = qd_port();
+    for (gaddr w = wlist(); w && !same_window(w, own); w = WindowRecord_nextWindow(w)) {
+        if (!wvisible(w))
+            continue;
+        rgn_read(WindowRecord_strucRgn(w), &s);
+        hrgn_op(&area, &area, &s, RGN_DIFF);
+    }
+    if (!hrgn_empty(&area))
+        paint_desk(&area);
+    hrgn_free(&area);
+    hrgn_free(&gray);
+    hrgn_free(&s);
+}
+
 void tb_PaintOne(gaddr w, gaddr clobbered)
 {
     hrgn c;

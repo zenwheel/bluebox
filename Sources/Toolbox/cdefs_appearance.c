@@ -52,7 +52,7 @@ enum { userItem = 0, statText = 8, editText = 16, iconItem = 32, picItem = 64 };
 enum {
     kControlContentTextOnly = 0, kControlContentIconSuiteRes = 1, kControlContentCIconRes = 2,
     kControlContentPictRes = 3, kControlContentIconSuiteHandle = 129, kControlContentCIconHandle = 130,
-    kControlContentPictHandle = 131,
+    kControlContentPictHandle = 131, kControlContentIconRef = 132,
 };
 
 typedef struct {
@@ -375,7 +375,7 @@ static void content_size(const ap_ctl *a, int *w, int *h)
     if (!a->content || !rd32(a->content))
         return;
     switch (a->content_type) {
-    case kControlContentIconSuiteRes: case kControlContentIconSuiteHandle:
+    case kControlContentIconSuiteRes: case kControlContentIconSuiteHandle: case kControlContentIconRef:
         *w = *h = 32;
         break;
     case kControlContentCIconRes: case kControlContentCIconHandle: {
@@ -430,6 +430,9 @@ static void draw_content(const ap_ctl *a, qrect r, bool inactive)
         break;
     case kControlContentPictRes: case kControlContentPictHandle:
         tb_DrawPicture(a->content, rp);
+        break;
+    case kControlContentIconRef: /* Appearance 1.1's: Mac OS 8's Finder's button views */
+        tb_PlotIconRef(rp, 0, (int16_t)(inactive ? 1 : a->transform), 0, a->content);
         break;
     default: break;
     }

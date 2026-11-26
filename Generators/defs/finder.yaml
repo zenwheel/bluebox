@@ -1,8 +1,8 @@
 # The Process Manager's calls that only the Finder makes (M21), found from
 # System 7.1's Finder's code: the argument lists are what its call sites
 # push.  See finder.c.  PowerPC Finders (Mac OS 8 and 9) reach them
-# through their own 68k glue or PrivateInterfaceLib, so there are no
-# PowerPC exports here.
+# through PrivateInterfaceLib under other names (finder_ppc.c), or call
+# the traps through their addresses, so there are no PowerPC exports here.
 
 # $42 and $43: the Finder hands the Process Manager a routine to call
 # when volumes come and go (and takes it back when it quits), with a
@@ -204,3 +204,53 @@
     dispatcher: OSDispatch
     ppc: false
     selector: 0x004F
+
+# ScriptUtil -82 ($8006FFAE): Mac OS 8's Finder calls it through the
+# trap's address (CallUniversalProc) with a word, 2, and a pointer to two
+# words, the script of its window font and 0, after rebuilding the
+# keyboard menu: by its use about the keyboard menu's state for that
+# script.  Blue Box has no keyboard menu, so it is taken.
+- function:
+    name: ScriptUtilAE
+    args:
+      - name: verb
+        type: INTEGER
+      - name: param
+        type: Ptr
+    dispatcher: ScriptUtil
+    selector: 0x8006FFAE
+    ppc: false
+
+# DisplayDispatch -10 ($FFFFFFF6): Mac OS 8's Finder calls it through the
+# trap's address with the event of every click on the desktop, before its
+# own handling, and handles the click only when it answers false: by its
+# use the Display Manager's chance to take a click meant for it (a guess;
+# no other caller is known).  Blue Box's Display Manager takes none.
+- function:
+    name: DMDesktopClick
+    return: Boolean
+    args:
+      - name: event
+        type: EventRecord*
+    dispatcher: DisplayDispatch
+    selector: 0x00F6
+    ppc: false
+
+# OSDispatch $75: Mac OS 9's Finder calls it through the trap's address
+# with a process's serial number and two longs to fill, for About This
+# Computer's bar for each process, which it redraws when either changes
+# (in K): by that use the process's partition and the memory it has in
+# use (a guess at the order: the first goes with the partition size).
+- function:
+    name: GetProcessMemoryUse
+    return: OSErr
+    args:
+      - name: psn
+        type: ProcessSerialNumber*
+      - name: partition
+        type: LONGINT*
+      - name: used
+        type: LONGINT*
+    dispatcher: OSDispatch
+    ppc: false
+    selector: 0x0075

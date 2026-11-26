@@ -6266,6 +6266,16 @@ static void glue_DMConfirmConfiguration(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_DMDesktopClick(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_event = (gaddr)cpu_pop32(c);
+    int8_t r = tb_DMDesktopClick(a_event);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
 static void glue_DMDisableDisplay(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -15929,6 +15939,18 @@ static void glue_GetProcessInformation(cpu68k *c, uint16_t trapword)
     gaddr a_info = (gaddr)cpu_pop32(c);
     gaddr a_serial_number = (gaddr)cpu_pop32(c);
     int16_t r = tb_GetProcessInformation(a_serial_number, a_info);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_GetProcessMemoryUse(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_used = (gaddr)cpu_pop32(c);
+    gaddr a_partition = (gaddr)cpu_pop32(c);
+    gaddr a_psn = (gaddr)cpu_pop32(c);
+    int16_t r = tb_GetProcessMemoryUse(a_psn, a_partition, a_used);
     wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
@@ -28159,6 +28181,16 @@ static void glue_ScreenRes(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_ScriptUtilAE(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_param = (gaddr)cpu_pop32(c);
+    int16_t a_verb = (int16_t)cpu_pop16(c);
+    tb_ScriptUtilAE(a_verb, a_param);
+    cpu_push32(c, ret);
+}
+
 static void glue_ScrollRect(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -36390,6 +36422,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xABEB, (int32_t)0x1Cu, "DMBlockMirroring", CONV_STACK, 0, 2, glue_DMBlockMirroring},
     {0xABEB, (int32_t)0x1Du, "DMUnblockMirroring", CONV_STACK, 0, 2, glue_DMUnblockMirroring},
     {0xABEB, (int32_t)0x25u, "DMResolveDisplayComponents", CONV_STACK, 0, 2, glue_DMResolveDisplayComponents},
+    {0xABEB, (int32_t)0xF6u, "DMDesktopClick", CONV_STACK, 4, 2, glue_DMDesktopClick},
     {0xABEB, (int32_t)0x206u, "DMBeginConfigureDisplays", CONV_STACK, 4, 2, glue_DMBeginConfigureDisplays},
     {0xABEB, (int32_t)0x207u, "DMEndConfigureDisplays", CONV_STACK, 4, 2, glue_DMEndConfigureDisplays},
     {0xABEB, (int32_t)0x213u, "DMGetDeskRegion", CONV_STACK, 4, 2, glue_DMGetDeskRegion},
@@ -37580,6 +37613,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA88F, (int32_t)0x5Fu, "IsProcessVisible", CONV_STACK, 4, 2, glue_IsProcessVisible},
     {0xA88F, (int32_t)0x60u, "ShowHideProcess", CONV_STACK, 6, 2, glue_ShowHideProcess},
     {0xA88F, (int32_t)0x64u, "OSDispatch64", CONV_STACK, 8, 2, glue_OSDispatch64},
+    {0xA88F, (int32_t)0x75u, "GetProcessMemoryUse", CONV_STACK, 12, 2, glue_GetProcessMemoryUse},
     {0xA88F, (int32_t)0x7Bu, "LaunchControlPanel", CONV_STACK, 4, 2, glue_LaunchControlPanel},
     {0xA9E7, (int32_t)0x0u, "LActivate", CONV_STACK, 6, 0, glue_LActivate},
     {0xA9E7, (int32_t)0x4u, "LAddColumn", CONV_STACK, 8, 2, glue_LAddColumn},
@@ -38436,6 +38470,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA815, (int32_t)0xCu, "SCSIMsgIn", CONV_STACK, 4, 2, glue_SCSIMsgIn},
     {0xA815, (int32_t)0xDu, "SCSIMsgOut", CONV_STACK, 2, 2, glue_SCSIMsgOut},
     {0xA8B5, (int32_t)0x80020004u, "KeyScript", CONV_STACK, 2, 0, glue_KeyScript},
+    {0xA8B5, (int32_t)0x8006FFAEu, "ScriptUtilAE", CONV_STACK, 6, 0, glue_ScriptUtilAE},
     {0xA8B5, (int32_t)0x8008001Eu, "DrawJust", CONV_STACK, 8, 0, glue_DrawJust},
     {0xA8B5, (int32_t)0x8008FFF0u, "LongSecondsToDate", CONV_STACK, 8, 0, glue_LongSecondsToDate},
     {0xA8B5, (int32_t)0x8008FFF2u, "LongDateToSeconds", CONV_STACK, 8, 0, glue_LongDateToSeconds},
@@ -39811,6 +39846,7 @@ const char *const dispatch_sig_args[] = {
     "P|e2|",
     "P|e2|",
     "P|e2|",
+    "P|b1|event=p4",
     "P|e2|displayState=p4",
     "P|e2|displayState=h4",
     "P|e2|desktopRegion=p4",
@@ -41001,6 +41037,7 @@ const char *const dispatch_sig_args[] = {
     "P|b1|psn=p4",
     "P|e2|psn=p4,visible=b1",
     "P|i2|thePoint=P4,theWindow=p4",
+    "P|e2|psn=p4,partition=p4,used=p4",
     "P|e2|pFileSpec=p4",
     "P||act=b1,list=h4",
     "P|i2|count=i2,coln=i2,list=h4",
@@ -41857,6 +41894,7 @@ const char *const dispatch_sig_args[] = {
     "P|e2|message=p4",
     "P|e2|message=i2",
     "P||scriptcode=i2",
+    "P||verb=i2,param=p4",
     "P||textbufp=p4,length=i2,slop=i2",
     "P||secs_inp=p4,ldatep=p4",
     "P||ldatep=p4,secs_outp=p4",

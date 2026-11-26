@@ -52,15 +52,13 @@ gaddr tb_DMGetNextScreenDevice(gaddr theDevice, int8_t activeOnly)
     return theDevice && rd32(theDevice) ? rd32(rd32(theDevice) + GDevice_gdNextGD_off) : 0;
 }
 
-/* The desktop drawn where the rectangle or region meets it. */
+/* The desktop drawn where the rectangle or region meets it: its pattern
+ * or picture only, with no update for the Finder's desktop window. */
 void tb_DMDrawDesktopRegion(gaddr globalRgn)
 {
     if (!globalRgn)
         return;
-    gaddr r = tb_NewRgn();
-    tb_SectRgn(globalRgn, rd32(LM_GrayRgn), r);
-    tb_PaintOne(0, r);
-    tb_DisposeRgn(r);
+    wm_draw_desktop(globalRgn);
 }
 
 void tb_DMDrawDesktopRect(gaddr globalRect)

@@ -531,6 +531,7 @@ void machine_tick_polled(void);
 gaddr wm_window_at(uint32_t p);
 /* The Finder's desktop window (outside the window list; FindWindow answers inDesk there). */
 gaddr wm_new_desk_window(void);
+void wm_draw_desktop(gaddr global_rgn); /* the desktop pattern alone (DMDrawDesktopRegion) */
 gaddr wm_desk_window(void);
 /* A window of Blue Box's own standing for the screen (a full-screen
  * context's): its maker redraws it, with no update event (NULL: no more). */
@@ -645,6 +646,7 @@ void notify_reset(void);
 void icons_reset(void); /* the Icon Utilities' labels and caches (icons.c) */
 void sm_note_kchr_cache(void); /* ExpandMem's emKeyCache: the keyboard layout's copy (scriptmgr.c) */
 void finder_reset(void); /* the Finder's Process Manager calls (finder.c) */
+void finder_ppc_reset(void); /* the PowerPC Finders' own imports (finder_ppc.c) */
 void shutdown_reset(void); /* the Shutdown Manager's procedures (shutdown.c) */
 int finder_apple_menu_items(void); /* the items the Finder last gave the Apple menu */
 void iconservices_reset(void); /* Icon Services (iconservices.c) */
