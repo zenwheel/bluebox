@@ -134,6 +134,64 @@ extension BlueBox {
             #expect(walker_next_in() > 0) // taken
         }
 
+        /// A program whose mouse region never takes in the mouse gets only
+        /// mouse-moved events from WaitNextEvent, never a null one: the
+        /// walk takes its steps at them all the same (Control Commander's,
+        /// its arrow's region left as it was with the mouse over its text).
+        @Test func mouseMovedEventsGiveTheWalkItsSteps() throws {
+            let dir = try launch(cat(be16(0xA9F4))) // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_FlushEvents(-1, 0)
+            machine_post_mouse(200, 150, -1)
+            tb_FlushEvents(-1, 0)
+            machine_set_instruction_limit(0)
+            let rgn = tb_NewRgn()
+            tb_RectRgn(rgn, rect([10, 10, 20, 20])) // far from the mouse
+            let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            #expect(tb_WaitNextEvent(0, ev, 0, 0) == 0) // no run of them left from before
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(walker_next_in() == 0) // a step due
+            for _ in 0..<49 {
+                #expect(tb_WaitNextEvent(-1, ev, 30, rgn) != 0)
+                #expect(rd16(ev) == 15 && rd32(ev + 2) >> 24 == 0xFA) // mouse-moved
+            }
+            #expect(walker_next_in() == 0) // not yet: a few are no spin
+            #expect(tb_WaitNextEvent(-1, ev, 30, rgn) != 0)
+            #expect(walker_next_in() > 0) // the step taken
+            tb_FlushEvents(-1, 0)
+        }
+
+        /// A mouse-moved event now and then, between null events, is the
+        /// program's to answer: the walk takes no step at it (Black Night,
+        /// whose walk a step there changed), only at the null events.
+        @Test func aMouseMovedEventNowAndThenTakesNoStep() throws {
+            let dir = try launch(cat(be16(0xA9F4))) // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_FlushEvents(-1, 0)
+            machine_post_mouse(200, 150, -1)
+            tb_FlushEvents(-1, 0)
+            machine_set_instruction_limit(0)
+            let away = tb_NewRgn(), under = tb_NewRgn()
+            tb_RectRgn(away, rect([10, 10, 20, 20]))
+            tb_RectRgn(under, rect([140, 190, 160, 210])) // the mouse in it
+            let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            #expect(tb_WaitNextEvent(0, ev, 0, under) == 0) // no run of them left from before
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            for _ in 0..<60 {
+                #expect(walker_next_in() == 0) // a step due, not taken
+                #expect(tb_WaitNextEvent(-1, ev, 0, away) != 0) // mouse-moved
+                #expect(walker_next_in() == 0)
+                #expect(tb_WaitNextEvent(0, ev, 0, under) == 0) // a null event
+                if walker_next_in() > 0 { break } // taken there
+            }
+            #expect(walker_next_in() > 0)
+            tb_FlushEvents(-1, 0)
+        }
+
         /// A rect in guest memory.
         func rect(_ v: [Int]) -> UInt32 {
             let r = tb_NewPtr(8, false, true)

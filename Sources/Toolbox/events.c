@@ -1330,6 +1330,12 @@ static bool mouse_outside(int16_t mask, gaddr rgn)
     return out;
 }
 
+/* WaitNextEvent's calls, and the mouse-moved events given in a row by
+ * them (host-side: a count for the walk only, which starts again). */
+enum { MOVED_SPIN = 50 }; /* mouse-moved events in a row that are a spin */
+BB_HOST static uint64_t wne_calls, moved_at_call;
+BB_HOST static unsigned moved_in_a_row;
+
 static int8_t mouse_moved_event(gaddr evp)
 {
     wr16(evp, osEvt);
@@ -1341,11 +1347,23 @@ static int8_t mouse_moved_event(gaddr evp)
     /* No news: a program that leaves its region where it was gets these
      * as it would null events, and is as idle. */
     idle_poll();
+    /* Only these, call after call: a program that never puts the mouse
+     * back in its region (Control Commander's, the arrow's region only,
+     * left as it was with the mouse over its text) gets nothing else, and
+     * a menu walk, which takes its turns at null events, would wait for
+     * ever; it takes them here too.  Not at one now and then, which the
+     * program answers before its next null event (Black Night's, whose
+     * walk goes as it did). */
+    moved_in_a_row = moved_at_call + 1 == wne_calls ? moved_in_a_row + 1 : 1;
+    moved_at_call = wne_calls;
+    if (moved_in_a_row >= MOVED_SPIN && !host_attached && g_cpu)
+        walker_idle(g_cpu->icount);
     return 1;
 }
 
 int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
 {
+    wne_calls++;
     pace_poll(PACE_EVENT);
     sleep = carbon_event_loop_turn(sleep); /* Carbon timers, posted events, MP tasks */
     machine_advance_ticks();
