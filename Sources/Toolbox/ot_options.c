@@ -614,6 +614,10 @@ static void o_OptionManagement(ppc_cpu *c)
         RETURN((uint32_t)kOTBadReferenceErr);
         return;
     }
+    if (ot_tpi_endpoint(p)) { /* the program's driver negotiates its own */
+        ot_tpi_call(c, p, __func__);
+        return;
+    }
     int32_t err = ot_option_mgmt(p, R(1), R(2));
     ot_complete(c, p, T_OPTMGMTCOMPLETE, err, R(2));
 }

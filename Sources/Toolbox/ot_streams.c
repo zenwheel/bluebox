@@ -14,12 +14,14 @@
  * ...) answer T_INFO_REQ with what their endpoints report and any other
  * TPI request with T_ERROR_ACK TNOTSUPPORT, and take no ioctl of their
  * own (EINVAL, as a STREAMS driver that doesn't know a command answers).
- * A module can be pushed only if Open Transport shipped it; one a program
- * brings along (a filter for IP) can't be loaded, and I_PUSH says EINVAL.
+ * Open Transport's own modules (timod, tirdwr ...) pass messages as they
+ * are; a module or driver a program brings along (OTModl$<name>) runs in
+ * the STREAMS kernel (ot_kernel.c), which a stream then goes through.
  * "sad" keeps the modules to push on a device's streams (autopush), and ip
  * answers the named-parameter ioctls for its tunables from the host's.
  * Endpoints for a stream's transport come from OTOpenEndpointOnStream.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +69,7 @@ enum {
 enum { T_INFO_REQ = 107, T_ERROR_ACK = 127, T_INFO_ACK = 129, TNOTSUPPORT = 18, T_DATA_REQ = 104, T_EXDATA_REQ = 106 };
 enum { MAX_QUEUE = 128, MAX_MODS = 8, NAMESZ = 32 };
 
-typedef enum { D_ECHO, D_NULS, D_PIPE, D_TPI, D_SAD, D_OTHER } drv_kind;
+typedef enum { D_ECHO, D_NULS, D_PIPE, D_TPI, D_SAD, D_OTHER, D_GUEST } drv_kind;
 
 typedef struct {
     uint8_t *ctl, *data;
@@ -92,6 +94,10 @@ struct ot_stream {
     bool get_pending;
     gaddr get_ctl, get_data, get_flags, get_band;
     bool get_any_band;
+    /* an endpoint on a program's own TPI driver (OTOpenEndpoint("Proxy")):
+     * its TPI state */
+    bool tpi_ep;
+    int32_t tpi_state;
 };
 
 /* ---- Streams as providers ---- */
@@ -118,7 +124,7 @@ static provider *stream_of(gaddr ref)
 static const char *const tpi_names[] = { "tcp", "udp", "rawip", "ip", "ddp", "atp", "adsp", "pap", "asp", "nbp", "zip",
                                          "aarp", "arp", "dnr", "atlk", "ltlk", NULL };
 /* The modules Open Transport shipped that a stream may have pushed. */
-static const char *const known_modules[] = { "timod", "tirdwr", "pipemod", "tilisten", "sockmod", "tmod", NULL };
+static const char *const known_modules[] = { "timod", "tirdwr", "pipemod", "tilisten", "sockmod", "tmod", "arpm", "tcpm", "udpm", NULL };
 
 static bool in_list(const char *const *list, const char *s)
 {
@@ -126,6 +132,14 @@ static bool in_list(const char *const *list, const char *s)
         if (!strcmp(list[i], s))
             return true;
     return false;
+}
+
+/* A module a stream can have pushed: Open Transport's, or one of the
+ * program's that the kernel finds (its library loaded). */
+static bool module_known(const char *name)
+{
+    bool driver = false;
+    return in_list(known_modules, name) || (ot_kernel_module(name, &driver) && !driver);
 }
 
 static provider_kind tpi_kind(const char *name)
@@ -183,11 +197,14 @@ static void free_msg(smsg *m)
     m->ctl = m->data = NULL;
 }
 
+static bool resetting; /* streams closing with the machine: none of the program's routines run */
+
 static void stream_free(provider *p)
 {
     struct ot_stream *s = p->st;
     if (!s)
         return;
+    ot_kernel_close((int)(p - ot_providers), !resetting);
     for (int i = 0; i < s->nq; i++)
         free_msg(&s->q[i]);
     if (s->peer >= 0 && ot_providers[s->peer].used && ot_providers[s->peer].st) {
@@ -236,7 +253,7 @@ static int32_t sad_ioctl(uint32_t cmd, gaddr info)
         for (int32_t i = 0; i < n; i++) {
             char m[NAMESZ];
             cstr_at(list + 32 * (uint32_t)i, m, sizeof m);
-            if (!in_list(known_modules, m))
+            if (!module_known(m))
                 return 1;
         }
         return 0;
@@ -271,7 +288,7 @@ static int32_t sad_ioctl(uint32_t cmd, gaddr info)
     char list[kAutopushMax][NAMESZ];
     for (int32_t i = 0; i < npush; i++) {
         cstr_at(info + 48 + 32 * (uint32_t)i, list[i], NAMESZ);
-        if (!in_list(known_modules, list[i]))
+        if (!module_known(list[i]))
             return kEINVALErr; /* a module Open Transport can't load */
     }
     if (at >= 0)
@@ -290,18 +307,89 @@ static int32_t sad_ioctl(uint32_t cmd, gaddr info)
 }
 
 /* ---- Named parameters (ND_GET, ND_SET: Mentat's "nd" ioctls, by I_STR to
- * ip): the IP stack's tunables, read from the host's.  Setting one changes
- * what this run's programs see, never the host. ---- */
+ * ip, tcp, udp or arp, or to ip with OT's tcpm, udpm and arpm pushed on it,
+ * as OT Advanced Tuner does): the stack's tunables, from the host's where
+ * it has the same one, else Mentat's defaults (as Solaris kept them; the
+ * values are guesses where Open Transport's own aren't known).  Setting one
+ * changes what this run's programs see, never the host. ---- */
 
 enum { ND_GET = 0x6300, ND_SET = 0x6301 };
 static struct {
     const char *name;
-    const char *sysctl;
-    int32_t value;
+    const char *sysctl; /* the host's, or NULL */
+    int32_t value;      /* the default */
     bool set;
 } nd_params[] = {
     { "ip_forwarding", "net.inet.ip.forwarding", 0, false },
     { "ip_def_ttl", "net.inet.ip.ttl", 64, false },
+    { "ip_forward_directed_broadcasts", NULL, 1, false },
+    { "ip_forward_src_routed", NULL, 1, false },
+    { "ip_respond_to_echo_broadcast", NULL, 1, false },
+    { "ip_respond_to_address_mask_broadcast", NULL, 0, false },
+    { "ip_respond_to_timestamp", NULL, 0, false },
+    { "ip_respond_to_timestamp_broadcast", NULL, 0, false },
+    { "ip_send_redirects", "net.inet.ip.redirect", 1, false },
+    { "ip_send_source_quench", NULL, 1, false },
+    { "ip_ignore_redirect", NULL, 0, false },
+    { "ip_path_mtu_discovery", NULL, 1, false },
+    { "ip_icmp_return_data_bytes", NULL, 64, false },
+    { "ip_broadcast_ttl", NULL, 1, false },
+    { "ip_ire_cleanup_interval", NULL, 30000, false },
+    { "ip_ire_flush_interval", NULL, 1200000, false },
+    { "ip_ire_redirect_interval", NULL, 60000, false },
+    { "ip_ire_pathmtu_interval", NULL, 600000, false },
+    { "ip_strict_dst_multihoming", NULL, 0, false },
+    { "ip_wroff_extra", NULL, 32, false },
+    { "ip_debug", NULL, 0, false },
+    { "tcp_close_wait_interval", NULL, 240000, false },
+    { "tcp_close_wait_rtt_multiplier", NULL, 3, false },
+    { "tcp_conn_grace_period", NULL, 0, false },
+    { "tcp_conn_request_max", "kern.ipc.somaxconn", 32, false },
+    { "tcp_deferred_ack_interval", NULL, 50, false },
+    { "tcp_dupack_fast_retransmit", NULL, 3, false },
+    { "tcp_ignore_path_mtu", NULL, 0, false },
+    { "tcp_ip_abort_cinterval", NULL, 180000, false },
+    { "tcp_ip_abort_interval", NULL, 480000, false },
+    { "tcp_ip_notify_cinterval", NULL, 10000, false },
+    { "tcp_ip_notify_interval", NULL, 10000, false },
+    { "tcp_ip_ttl", "net.inet.ip.ttl", 64, false },
+    { "tcp_keepalive_detached_interval", NULL, 7200000, false },
+    { "tcp_keepalive_interval", "net.inet.tcp.keepidle", 7200000, false },
+    { "tcp_keepalives_kill", NULL, 1, false },
+    { "tcp_smallest_nonpriv_port", NULL, 1024, false },
+    { "tcp_smallest_anon_port", "net.inet.ip.portrange.first", 49152, false },
+    { "tcp_largest_anon_port", "net.inet.ip.portrange.last", 65535, false },
+    { "tcp_mss_def", "net.inet.tcp.mssdflt", 536, false },
+    { "tcp_mss_max", NULL, 65495, false },
+    { "tcp_mss_min", "net.inet.tcp.minmss", 1, false },
+    { "tcp_naglim_def", NULL, 65535, false },
+    { "tcp_rcv_push_wait", NULL, 16, false },
+    { "tcp_rexmit_interval_initial", NULL, 3000, false },
+    { "tcp_rexmit_interval_max", NULL, 60000, false },
+    { "tcp_rexmit_interval_min", NULL, 200, false },
+    { "tcp_rwin_credit_pct", NULL, 50, false },
+    { "tcp_rwin_mss_multiplier", NULL, 4, false },
+    { "tcp_snd_lowat_fraction", NULL, 0, false },
+    { "tcp_send_lowat_fraction", NULL, 0, false },
+    { "tcp_sth_rcv_hiwat", "net.inet.tcp.recvspace", 8192, false },
+    { "tcp_sth_rcv_lowat", NULL, 0, false },
+    { "tcp_syn_rcvd_max", NULL, 64, false },
+    { "tcp_text_in_resets", NULL, 1, false },
+    { "tcp_wroff_xtra", NULL, 32, false },
+    { "tcp_xmit_hiwat", "net.inet.tcp.sendspace", 8192, false },
+    { "tcp_recv_hiwat", "net.inet.tcp.recvspace", 8192, false },
+    { "udp_smallest_nonpriv_port", NULL, 1024, false },
+    { "udp_smallest_anon_port", "net.inet.ip.portrange.first", 49152, false },
+    { "udp_largest_anon_port", "net.inet.ip.portrange.last", 65535, false },
+    { "udp_def_ttl", "net.inet.ip.ttl", 64, false },
+    { "udp_do_checksum", "net.inet.udp.checksum", 1, false },
+    { "udp_xmit_hiwat", "net.inet.udp.maxdgram", 8192, false },
+    { "udp_recv_hiwat", "net.inet.udp.recvspace", 8192, false },
+    { "udp_wroff_extra", NULL, 32, false },
+    { "arp_cleanup_interval", NULL, 300000, false },
+    { "arp_publish_count", NULL, 3, false },
+    { "arp_publish_interval", NULL, 2000, false },
+    { "arp_debug", NULL, 0, false },
 };
 
 static int32_t nd_value(int i)
@@ -311,48 +399,248 @@ static int32_t nd_value(int i)
 #ifdef __APPLE__
         int v;
         size_t len = sizeof v;
-        if (sysctlbyname(nd_params[i].sysctl, &v, &len, NULL, 0) == 0)
+        if (nd_params[i].sysctl && sysctlbyname(nd_params[i].sysctl, &v, &len, NULL, 0) == 0 && len == sizeof v)
             nd_params[i].value = v;
 #endif
     }
     return nd_params[i].value;
 }
 
-/* The buffer holds the name; ND_GET leaves the value in it as text (or, for
- * "?", the names), ND_SET has the value after the name's NUL. */
-static int32_t nd_ioctl(const struct ot_stream *s, uint32_t cmd, gaddr buf, int32_t len)
+/* ---- Mentat's named-dispatch reports: lines of text, each ending in a
+ * NUL, as ip and arp made them (the layouts are Mentat's as Solaris kept
+ * them, the columns checked against IPNetRouter's reading of them; the
+ * interface names are the ports' with the unit, "enet0"). ---- */
+
+typedef struct {
+    char *p;
+    size_t n, cap;
+} ndtext;
+
+static void nd_line(ndtext *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void nd_line(ndtext *t, const char *fmt, ...)
 {
-    if (strcmp(s->driver, "ip") || !buf || len <= 0)
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    size_t n = strlen(line) + 1;
+    if (t->n + n > t->cap) {
+        size_t cap = (t->n + n) * 2 + 256;
+        char *q = bb_realloc(t->p, cap, BB_BYTES);
+        if (!q)
+            return;
+        t->p = q;
+        t->cap = cap;
+    }
+    memcpy(t->p + t->n, line, n);
+    t->n += n;
+}
+
+static const char *dotted(uint32_t a, char out[16])
+{
+    snprintf(out, 16, "%u.%u.%u.%u", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
+    return out;
+}
+
+/* IP's interfaces: the host's adapters that have an address (the ports
+ * TCP/IP is configured on), named as Open Transport named them (and
+ * IPNetRouter names them in turn): the port's name, with a unit 0 if it
+ * doesn't end in a digit ("enet0", "enet1"). */
+static int ip_interfaces(char (*names)[36], ot_ifinfo *ifs, int max)
+{
+    int n = ot_port_interfaces(names, ifs, max), k = 0;
+    for (int i = 0; i < n; i++) {
+        if (!ifs[i].addr)
+            continue;
+        char port[36];
+        snprintf(port, sizeof port, "%.34s", names[i]);
+        size_t l = strlen(port);
+        bool unit = l && port[l - 1] >= '0' && port[l - 1] <= '9';
+        snprintf(names[k], 36, "%s%s", port, unit ? "" : "0");
+        ifs[k++] = ifs[i];
+    }
+    return k;
+}
+
+static void ipif_report(ndtext *t)
+{
+    char a[16], m[16], b[16], sn[16], pp[16];
+    char names[16][36];
+    ot_ifinfo ifs[16];
+    int n = ip_interfaces(names, ifs, 16);
+    nd_line(t, "IPIF     addr            mask            broadcast       subnet          p-p-dst         mtu   "
+               "metric name    flags");
+    nd_line(t, "%08x %-15s %-15s %-15s %-15s %-15s %05u %04u %-7s %s", 0x00100000u, dotted(0x7F000001u, a),
+            dotted(0xFF000000u, m), dotted(0x7FFFFFFFu, b), dotted(0x7F000000u, sn), dotted(0, pp), 8232u, 0u, "lo0",
+            "UP LOOPBACK RUNNING");
+    for (int i = 0; i < n; i++) {
+        const ot_ifinfo *f = &ifs[i];
+        char flags[96];
+        snprintf(flags, sizeof flags, "%s%s%s%s", f->up ? "UP " : "", f->bcast ? "BROADCAST " : "",
+                 f->running ? "RUNNING " : "", "MULTICAST");
+        nd_line(t, "%08x %-15s %-15s %-15s %-15s %-15s %05u %04u %-7s %s", 0x00100100u + 0x100u * (uint32_t)i,
+                dotted(f->addr, a), dotted(f->mask, m), dotted(f->bcast, b), dotted(f->addr & f->mask, sn),
+                dotted(0, pp), f->mtu ? f->mtu : 1500, 0u, names[i], flags);
+    }
+}
+
+static void ire_line(ndtext *t, uint32_t id, uint32_t addr, uint32_t mask, uint32_t src, uint32_t gw, uint32_t mtu,
+                     const char *type)
+{
+    char a[16], s[16], g[16];
+    nd_line(t, "%08x %08x %08x %-15s %08x %-15s %-15s %05u %06u %04u %u/%u/%u %s", 0x00200000u + 0x40u * id, 0u, 0u,
+            dotted(addr, a), mask, dotted(src, s), dotted(gw, g), mtu, 0u, 1u, 0u, 0u, 0u, type);
+}
+
+/* The routes IP has: each interface's own address, its network and
+ * broadcast address, loopback, multicast, and the host's default route. */
+static void ire_report(ndtext *t)
+{
+    char names[16][36];
+    ot_ifinfo ifs[16];
+    int n = ip_interfaces(names, ifs, 16);
+    uint32_t id = 0;
+    nd_line(t, "IRE      rfq      stq      addr            mask     src             gateway         mxfrg rtt    ref  "
+               "in/out/forward type");
+    ire_line(t, id++, 0x7F000001u, 0xFFFFFFFFu, 0x7F000001u, 0, 8232, "IRE_LOOPBACK");
+    for (int i = 0; i < n; i++) {
+        const ot_ifinfo *f = &ifs[i];
+        if (!f->addr)
+            continue;
+        uint32_t mtu = f->mtu ? f->mtu : 1500;
+        ire_line(t, id++, f->addr, 0xFFFFFFFFu, f->addr, 0, mtu, "IRE_LOCAL");
+        ire_line(t, id++, f->addr & f->mask, f->mask, f->addr, 0, mtu, "IRE_RESOLVER");
+        if (f->bcast)
+            ire_line(t, id++, f->bcast, 0xFFFFFFFFu, f->addr, 0, mtu, "IRE_BROADCAST");
+        ire_line(t, id++, 0xE0000000u, 0xF0000000u, f->addr, 0, mtu, "IRE_MULTICAST");
+        if (f->gateway)
+            ire_line(t, id++, 0, 0, f->addr, f->gateway, mtu, "IRE_GATEWAY");
+    }
+}
+
+/* ARP's cache: the interfaces' own addresses (published) and the host's. */
+static void arp_report(ndtext *t)
+{
+    char a[16], mac[20];
+    char names[16][36];
+    ot_ifinfo ifs[16];
+    int n = ip_interfaces(names, ifs, 16);
+    ot_arpent arp[64];
+    int na = ot_host_arp(arp, 64);
+    nd_line(t, "ifname   proto addr      proto mask      hardware addr     flags");
+    for (int i = 0; i < n; i++) {
+        if (!ifs[i].addr)
+            continue;
+        const uint8_t *m = ifs[i].mac;
+        snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+        nd_line(t, "%-8s %-15s %-15s %-17s %s", names[i], dotted(ifs[i].addr, a), "255.255.255.255", mac,
+                "PERM PUBLISH");
+    }
+    for (int k = 0; k < na; k++) {
+        const char *ifn = NULL;
+        for (int i = 0; i < n && !ifn; i++)
+            if (!strcmp(ifs[i].name, arp[k].ifname))
+                ifn = names[i];
+        if (!ifn)
+            continue;
+        const uint8_t *m = arp[k].mac;
+        snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+        nd_line(t, "%-8s %-15s %-15s %-17s %s", ifn, dotted(arp[k].addr, a), "255.255.255.255", mac,
+                arp[k].perm ? "PERM" : "");
+    }
+}
+
+static const struct {
+    const char *name;
+    void (*report)(ndtext *t);
+} nd_reports[] = {
+    { "ip_ipif_status", ipif_report },
+    { "ip_ire_status", ire_report },
+    { "arp_cache_report", arp_report },
+};
+
+static int find_module(struct ot_stream *s, const char *name);
+
+/* Whether a parameter or report is the stream's to answer: ip's on ip,
+ * and each of tcp's, udp's and arp's on its own driver, or on ip with its
+ * module (tcpm, udpm, arpm) pushed. */
+static bool nd_visible(struct ot_stream *s, const char *name)
+{
+    static const struct {
+        const char *prefix, *driver, *module;
+    } owners[] = { { "ip_", "ip", NULL }, { "tcp_", "tcp", "tcpm" }, { "udp_", "udp", "udpm" },
+                   { "arp_", "arp", "arpm" } };
+    for (size_t i = 0; i < sizeof owners / sizeof owners[0]; i++)
+        if (!strncmp(name, owners[i].prefix, strlen(owners[i].prefix)))
+            return !strcmp(s->driver, owners[i].driver) ||
+                   (owners[i].module && !strcmp(s->driver, "ip") && find_module(s, owners[i].module) >= 0);
+    return false;
+}
+
+/* ND_GET and ND_SET: the buffer holds the name; ND_GET leaves the value
+ * (or report, or for "?" the names) in it as NUL-ended lines, and answers
+ * with the length it needs when that is more than len (the program asks
+ * again with room); ND_SET has the value after the name's NUL.  *outlen is
+ * what the answer holds. */
+static int32_t nd_ioctl(struct ot_stream *s, uint32_t cmd, gaddr buf, int32_t len, int32_t *outlen)
+{
+    if (s->drv != D_TPI || !buf || len <= 0)
         return kEINVALErr;
     char name[64];
     cstr_at(buf, name, sizeof name);
-    char out[256] = "";
+    ndtext t = { 0 };
     int n = (int)(sizeof nd_params / sizeof nd_params[0]);
+    int nr = (int)(sizeof nd_reports / sizeof nd_reports[0]);
     if (cmd == ND_GET && !strcmp(name, "?")) {
         for (int i = 0; i < n; i++)
-            snprintf(out + strlen(out), sizeof out - strlen(out), "%s (read and write)\n", nd_params[i].name);
+            if (nd_visible(s, nd_params[i].name))
+                nd_line(&t, "%s (read and write)", nd_params[i].name);
+        for (int i = 0; i < nr; i++)
+            if (nd_visible(s, nd_reports[i].name))
+                nd_line(&t, "%s (read only)", nd_reports[i].name);
+        if (!t.p)
+            nd_line(&t, "%s", "");
     } else {
-        int i = 0;
-        while (i < n && strcmp(nd_params[i].name, name))
-            i++;
-        if (i == n)
+        if (!nd_visible(s, name))
             return kENOENTErr;
-        if (cmd == ND_SET) {
-            size_t at = strlen(name) + 1;
-            char val[32];
-            cstr_at(buf + (uint32_t)at, val, sizeof val);
-            nd_value(i);
-            nd_params[i].value = (int32_t)strtol(val, NULL, 0);
-            return 0;
+        int r = 0;
+        while (r < nr && strcmp(nd_reports[r].name, name))
+            r++;
+        if (r < nr) {
+            if (cmd == ND_SET)
+                return kEINVALErr; /* EACCES in Mentat's: a report can't be set */
+            nd_reports[r].report(&t);
+        } else {
+            int i = 0;
+            while (i < n && strcmp(nd_params[i].name, name))
+                i++;
+            if (i == n)
+                return kENOENTErr;
+            if (cmd == ND_SET) {
+                size_t at = strlen(name) + 1;
+                char val[32];
+                cstr_at(buf + (uint32_t)at, val, sizeof val);
+                nd_value(i);
+                nd_params[i].value = (int32_t)strtol(val, NULL, 0);
+                *outlen = 0;
+                return 0;
+            }
+            nd_line(&t, "%d", nd_value(i));
         }
-        snprintf(out, sizeof out, "%d", nd_value(i));
     }
-    uint32_t want = (uint32_t)strlen(out) + 1;
-    if (want > (uint32_t)len)
-        want = (uint32_t)len;
-    gput(buf, out, want - 1);
-    wr8(buf + want - 1, 0);
-    return 0;
+    if (!t.p)
+        return kENOSRErr;
+    int32_t r = 0;
+    if (t.n > (size_t)len) {
+        r = (int32_t)t.n; /* not room for it: how much there is */
+        *outlen = 0;
+    } else {
+        gput(buf, t.p, (uint32_t)t.n);
+        *outlen = (int32_t)t.n;
+    }
+    bb_free(t.p);
+    return r;
 }
 
 static int open_stream(const char *name, int32_t *err)
@@ -360,7 +648,10 @@ static int open_stream(const char *name, int32_t *err)
     drv_kind kind;
     if (!strncmp(name, "/dev/", 5)) /* the Unix path to a device is its name */
         name += 5;
-    if (!name[0] || !driver_known(name, &kind)) {
+    bool guest = false;
+    if (name[0] && !driver_known(name, &kind) && ot_kernel_module(name, &guest) && guest)
+        kind = D_GUEST;
+    else if (!name[0] || !driver_known(name, &kind)) {
         LOGF(LOG_UNIMPL, "OT: no driver \"%s\" to open a stream on\n", name);
         *err = kENXIOErr;
         return -1;
@@ -384,11 +675,23 @@ static int open_stream(const char *name, int32_t *err)
     s->peer = -1;
     s->cltime = 15 * 1000;
     ot_providers[i].st = s;
+    if (kind == D_GUEST) {
+        int32_t r = ot_kernel_open_driver(i, name);
+        if (r) {
+            stream_free(&ot_providers[i]);
+            ot_close_provider(&ot_providers[i]);
+            *err = r;
+            return -1;
+        }
+    }
     int ap = autopush_of(name);
     if (ap >= 0) { /* the modules set up for the device, the last pushed first under the head */
         for (int k = 0; k < autopush[ap].npush && s->nmods < MAX_MODS; k++) {
+            const char *m = autopush[ap].list[k];
+            if (!in_list(known_modules, m) && ot_kernel_push(i, m))
+                continue; /* the program's module wouldn't open */
             memmove(s->mods[1], s->mods[0], sizeof s->mods[0] * (size_t)s->nmods);
-            snprintf(s->mods[0], NAMESZ, "%s", autopush[ap].list[k]);
+            snprintf(s->mods[0], NAMESZ, "%s", m);
             s->nmods++;
         }
     }
@@ -415,6 +718,7 @@ static void signal_input(provider *p, const smsg *m)
 }
 
 static bool take_msg(provider *p, gaddr ctl, gaddr data, gaddr flagsp, gaddr bandp, bool any_band, int32_t *result);
+static void tpi_event(provider *p, const smsg *m);
 
 /* A message for the stream head: queued (a priority one first), and an
  * asynchronous getmsg waiting for it given it. */
@@ -442,6 +746,10 @@ static void deliver(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t
     memmove(&s->q[at + 1], &s->q[at], sizeof s->q[0] * (size_t)(s->nq - at));
     s->q[at] = m;
     s->nq++;
+    if (s->tpi_ep) { /* an endpoint's notifier hears what came, as Open Transport's endpoints say it */
+        tpi_event(p, &s->q[at]);
+        return;
+    }
     if (s->get_pending) {
         int32_t r;
         if (take_msg(p, s->get_ctl, s->get_data, s->get_flags, s->get_band, s->get_any_band, &r)) {
@@ -451,6 +759,25 @@ static void deliver(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t
         }
     }
     signal_input(p, &m);
+}
+
+/* For the kernel: a message reaching the head through a chain. */
+void ots_deliver(int i, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band, bool hipri)
+{
+    if (i >= 0 && i < MAX_PROVIDERS && ot_providers[i].used && ot_providers[i].st)
+        deliver(&ot_providers[i], ctl, clen, data, dlen, band, hipri);
+}
+
+/* A message from the driver up the stream: through its modules when it
+ * has a kernel chain, else to the head. */
+static void up(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+               bool hipri)
+{
+    int i = (int)(p - ot_providers);
+    if (ot_kernel_has_chain(i))
+        ot_kernel_up(i, ctl, clen, data, dlen, band, hipri);
+    else
+        deliver(p, ctl, clen, data, dlen, band, hipri);
 }
 
 static void drop_first(struct ot_stream *s)
@@ -597,7 +924,7 @@ static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
             be32put(ack + 40, rd32(info + 28) & 0x3); /* PROVIDER_flag */
             tb_DisposePtr(info);
         }
-        deliver(p, ack, sizeof ack, NULL, -1, 0, true);
+        up(p, ack, sizeof ack, NULL, -1, 0, true);
         return;
     }
     uint8_t err[16];
@@ -605,32 +932,155 @@ static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
     be32put(err + 4, prim);
     be32put(err + 8, TNOTSUPPORT);
     be32put(err + 12, 0);
-    deliver(p, err, sizeof err, NULL, -1, 0, true);
+    up(p, err, sizeof err, NULL, -1, 0, true);
 }
 
-/* A message sent down the stream, as its driver takes it. */
-static int32_t send_down(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
-                         bool hipri)
+/* ---- DLPI: the link-level devices (enet, enet1 ...) ---- */
+
+enum {
+    DL_INFO_REQ = 0x00, DL_BIND_REQ = 0x01, DL_UNBIND_REQ = 0x02, DL_INFO_ACK = 0x03, DL_ERROR_ACK = 0x05,
+    DL_OK_ACK = 0x06, DL_UNITDATA_REQ = 0x07, DL_UDERROR_IND = 0x09, DL_ATTACH_REQ = 0x0B, DL_DETACH_REQ = 0x0C,
+    DL_PHYS_ADDR_REQ = 0x31, DL_PHYS_ADDR_ACK = 0x32,
+    DL_ACCESS = 0x02, DL_OUTSTATE = 0x03, DL_SYSERR = 0x04, DL_BADPRIM = 0x09, DL_NOTSUPPORTED = 0x12,
+    DL_ETHER = 0x04, DL_UNBOUND = 0x00, DL_CLDLS = 0x02, DL_STYLE1 = 0x0500, DL_VERSION_2 = 0x02,
+    UNIX_EACCES = 13,
+};
+
+/* The host adapter a link device stands for, by its port's name. */
+static bool link_interface(const char *name, ot_ifinfo *out)
+{
+    char names[16][36];
+    ot_ifinfo ifs[16];
+    int n = ot_port_interfaces(names, ifs, 16);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(names[i], name)) {
+            *out = ifs[i];
+            return true;
+        }
+    return false;
+}
+
+static void dlpi_error(provider *p, uint32_t prim, uint32_t err, uint32_t unix_err)
+{
+    uint8_t a[16];
+    be32put(a, DL_ERROR_ACK);
+    be32put(a + 4, prim);
+    be32put(a + 8, err);
+    be32put(a + 12, unix_err);
+    up(p, a, sizeof a, NULL, -1, 0, true);
+}
+
+/* A DLPI request to a link device.  Its information and hardware address
+ * are the host adapter's; frames can't be had without the privileges a
+ * raw socket needs, so binding to a SAP (which would send and receive
+ * them) is refused with DL_SYSERR, EACCES, and said so in the log. */
+static void dlpi_request(provider *p, const uint8_t *ctl, int32_t clen)
 {
     struct ot_stream *s = p->st;
-    if (s->hangup)
-        return s->drv == D_PIPE ? kEPIPEErr : kENXIOErr;
+    bool link = !strncmp(s->driver, "enet", 4) || !strncmp(s->driver, "fenet", 5) || !strncmp(s->driver, "tokn", 4) ||
+                !strncmp(s->driver, "fddi", 4);
+    if (!link)
+        return;
+    uint32_t prim = be32get(ctl);
+    ot_ifinfo inf;
+    memset(&inf, 0, sizeof inf);
+    bool have = link_interface(s->driver, &inf);
+    switch (prim) {
+    case DL_INFO_REQ: {
+        /* dl_info_ack_t: 19 longs, then the address (MAC and a 2-byte SAP)
+         * and the broadcast address */
+        uint8_t a[76 + 8 + 6];
+        memset(a, 0, sizeof a);
+        be32put(a, DL_INFO_ACK);
+        be32put(a + 4, inf.mtu ? inf.mtu : 1500); /* dl_max_sdu */
+        be32put(a + 8, 1);                          /* dl_min_sdu */
+        be32put(a + 12, 8);                         /* dl_addr_length */
+        be32put(a + 16, DL_ETHER);                  /* dl_mac_type */
+        be32put(a + 24, DL_UNBOUND);                /* dl_current_state */
+        be32put(a + 28, (uint32_t)-2);              /* dl_sap_length: after the address */
+        be32put(a + 32, DL_CLDLS);                  /* dl_service_mode */
+        be32put(a + 52, DL_STYLE1);                 /* dl_provider_style */
+        be32put(a + 56, 76);                        /* dl_addr_offset */
+        be32put(a + 60, DL_VERSION_2);              /* dl_version */
+        be32put(a + 64, 6);                         /* dl_brdcst_addr_length */
+        be32put(a + 68, 84);                        /* dl_brdcst_addr_offset */
+        memcpy(a + 76, inf.mac, 6);
+        memset(a + 84, 0xFF, 6);
+        up(p, a, sizeof a, NULL, -1, 0, true);
+        break;
+    }
+    case DL_PHYS_ADDR_REQ: {
+        uint8_t a[12 + 6];
+        be32put(a, DL_PHYS_ADDR_ACK);
+        be32put(a + 4, 6);
+        be32put(a + 8, 12);
+        memcpy(a + 12, inf.mac, 6);
+        up(p, a, sizeof a, NULL, -1, 0, true);
+        break;
+    }
+    case DL_BIND_REQ:
+        LOGF(LOG_UNIMPL,
+             "OT: the program asked for the frames on \"%s\" (%s; DLPI bind): link-level access needs the "
+             "host's raw network, which Blue Box doesn't take; refused\n",
+             s->driver, have ? inf.name : "no such adapter");
+        dlpi_error(p, prim, have ? DL_SYSERR : DL_NOTSUPPORTED, have ? UNIX_EACCES : 0);
+        break;
+    case DL_UNBIND_REQ:
+    case DL_ATTACH_REQ:
+    case DL_DETACH_REQ: dlpi_error(p, prim, DL_OUTSTATE, 0); break;
+    case DL_UNITDATA_REQ: break; /* not bound: nowhere to send */
+    default: dlpi_error(p, prim, DL_NOTSUPPORTED, 0); break;
+    }
+}
+
+/* A message reaching the driver, as Open Transport's driver takes it. */
+static int32_t driver_put(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+                          bool hipri)
+{
+    struct ot_stream *s = p->st;
     switch (s->drv) {
-    case D_ECHO: deliver(p, ctl, clen, data, dlen, band, hipri); break;
+    case D_ECHO: up(p, ctl, clen, data, dlen, band, hipri); break;
     case D_PIPE:
         if (s->peer < 0 || !ot_providers[s->peer].used)
             return kEPIPEErr;
-        deliver(&ot_providers[s->peer], ctl, clen, data, dlen, band, hipri);
+        up(&ot_providers[s->peer], ctl, clen, data, dlen, band, hipri);
         break;
     case D_TPI:
         if (clen >= 0)
             tpi_request(p, ctl, clen);
         break;
+    case D_OTHER:
+        if (clen >= 4)
+            dlpi_request(p, ctl, clen);
+        break;
     case D_NULS:
     case D_SAD:
-    case D_OTHER: break;
+    case D_GUEST: break;
     }
     return kOTNoError;
+}
+
+void ots_driver_take(int i, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+                     bool hipri)
+{
+    if (i >= 0 && i < MAX_PROVIDERS && ot_providers[i].used && ot_providers[i].st)
+        driver_put(&ot_providers[i], ctl, clen, data, dlen, band, hipri);
+}
+
+/* A message sent down the stream from its head: through the modules of a
+ * kernel chain, else straight to the driver. */
+static int32_t send_down(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+                         bool hipri)
+{
+    struct ot_stream *s = p->st;
+    int i = (int)(p - ot_providers);
+    if (s->hangup)
+        return s->drv == D_PIPE ? kEPIPEErr : kENXIOErr;
+    if (ot_kernel_is_linked(i))
+        return kEINVALErr; /* linked under a multiplexor: not the program's to use */
+    if (ot_kernel_has_chain(i))
+        return ot_kernel_send(i, ctl, clen, data, dlen, band, hipri);
+    return driver_put(p, ctl, clen, data, dlen, band, hipri);
 }
 
 /* ---- Opening and closing ---- */
@@ -1124,7 +1574,8 @@ static uint16_t poll_events(provider *p, uint16_t want)
     if (!p)
         return POLLNVAL;
     struct ot_stream *s = p->st;
-    uint16_t got = POLLOUT; /* never flow-controlled */
+    /* writable unless a module's queue below the head is full */
+    uint16_t got = ot_kernel_canput((int)(p - ot_providers), 0) ? POLLOUT : 0;
     if (s->nq) {
         const smsg *m = &s->q[0];
         got |= m->hipri ? POLLPRI : (m->band ? POLLRDBAND : (POLLIN | POLLRDNORM));
@@ -1226,10 +1677,77 @@ static void flush(struct ot_stream *s, int32_t how, int band, bool by_band)
     }
 }
 
+/* The driver's answer to an ioctl sent down to it (as I_STR's ic_cmd with
+ * its data at buf, room bytes of it; or, room -1, a transparent one whose
+ * argument is buf): the ioctl's result or an error, *len what the data
+ * holds after. */
+static int32_t driver_ioctl(provider *p, uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
+{
+    struct ot_stream *s = p->st;
+    if (s->drv == D_SAD && (cmd >> 8) == 'g')
+        return sad_ioctl(cmd, buf);
+    if (room >= 0 && (cmd == ND_GET || cmd == ND_SET))
+        return nd_ioctl(s, cmd, buf, room, len);
+    return kEINVALErr; /* no module or driver here takes it */
+}
+
+/* An endpoint's transport answering its named parameters (I_STR ND_GET and
+ * ND_SET through OTIoctl): tcp's or udp's, as on a stream of the driver. */
+static int32_t endpoint_nd(const provider *p, uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
+{
+    if ((p->kind != P_TCP && p->kind != P_UDP) || room < 0 || (cmd != ND_GET && cmd != ND_SET))
+        return kEINVALErr;
+    struct ot_stream t;
+    memset(&t, 0, sizeof t);
+    snprintf(t.driver, sizeof t.driver, "%s", p->kind == P_UDP ? "udp" : "tcp");
+    t.drv = D_TPI;
+    return nd_ioctl(&t, cmd, buf, room, len);
+}
+
+int32_t ots_driver_ioctl(int i, uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
+{
+    if (i < 0 || i >= MAX_PROVIDERS || !ot_providers[i].used)
+        return kEINVALErr;
+    if (!ot_providers[i].st) /* an endpoint's stream: its transport */
+        return endpoint_nd(&ot_providers[i], cmd, buf, room, len);
+    return driver_ioctl(&ot_providers[i], cmd, buf, room, len);
+}
+
+static void flush(struct ot_stream *s, int32_t how, int band, bool by_band);
+
+void ots_head_flush(int i, int how, int band)
+{
+    if (i >= 0 && i < MAX_PROVIDERS && ot_providers[i].used && ot_providers[i].st)
+        flush(ot_providers[i].st, how, band < 0 ? 0 : band, band >= 0);
+}
+
+/* The head told of a hangup (1), an error (2, with its errno), a signal
+ * (3, with its number) or read options (4, from M_SETOPTS). */
+void ots_head_event(int i, int what, int32_t arg)
+{
+    if (i < 0 || i >= MAX_PROVIDERS || !ot_providers[i].used || !ot_providers[i].st)
+        return;
+    provider *p = &ot_providers[i];
+    struct ot_stream *s = p->st;
+    switch (what) {
+    case 1:
+        s->hangup = true;
+        ot_post(p, kSIGNALEVENT + kSIGHUP, 0, 0);
+        break;
+    case 2:
+        s->hangup = true; /* the stream is unusable after an M_ERROR */
+        ot_post(p, kSIGNALEVENT + kSIGHUP, arg, 0);
+        break;
+    case 3: ot_post(p, kSIGNALEVENT + (uint32_t)(arg & 0xFF), 0, 0); break;
+    case 4: s->rdopt = (s->rdopt & ~0x77) | (arg & 0x77); break;
+    }
+}
+
 /* One STREAMS head ioctl: its result, or a negative error. */
 static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
 {
     struct ot_stream *s = p->st;
+    int pi = (int)(p - ot_providers);
     char name[NAMESZ];
     switch (cmd) {
     case I_NREAD:
@@ -1238,10 +1756,17 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
         return s->nq;
     case I_PUSH:
         cstr_at(data, name, sizeof name);
-        if (!in_list(known_modules, name))
+        if (s->nmods >= MAX_MODS || !name[0])
             return kEINVALErr;
-        if (s->nmods >= MAX_MODS)
-            return kEINVALErr;
+        if (!in_list(known_modules, name)) {
+            /* a module of the program's: opened in the kernel */
+            bool driver = false;
+            if (!ot_kernel_module(name, &driver) || driver)
+                return kEINVALErr;
+            int32_t r = ot_kernel_push(pi, name);
+            if (r)
+                return r;
+        }
         memmove(s->mods[1], s->mods[0], sizeof s->mods[0] * (size_t)s->nmods);
         snprintf(s->mods[0], NAMESZ, "%s", name);
         s->nmods++;
@@ -1249,6 +1774,8 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
     case I_POP:
         if (!s->nmods)
             return kEINVALErr;
+        if (!in_list(known_modules, s->mods[0]))
+            ot_kernel_pop(pi);
         memmove(s->mods[0], s->mods[1], sizeof s->mods[0] * (size_t)--s->nmods);
         return 0;
     case I_LOOK:
@@ -1285,11 +1812,13 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
         if (data & ~(uint32_t)(FLUSHR | FLUSHW))
             return kEINVALErr;
         flush(s, (int32_t)data, 0, false);
+        ot_kernel_flush(pi, (int)data, -1); /* and down the modules */
         return 0;
     case I_FLUSHBAND: /* bandinfo: bi_pri (byte), bi_flag (long at +4) */
         if (!data)
             return kEINVALErr;
         flush(s, (int32_t)rd32(data + 4), rd8(data), true);
+        ot_kernel_flush(pi, (int)rd32(data + 4), rd8(data));
         return 0;
     case I_SRDOPT:
         if ((data & 0x07) && (data & 0x07) != RNORM && (data & 0x07) != RMSGD && (data & 0x07) != RMSGN)
@@ -1347,7 +1876,7 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
     case I_CANPUT:
         if (data > 255)
             return kEINVALErr;
-        return !s->hangup;
+        return !s->hangup && ot_kernel_canput(pi, (int)data);
     case I_SETCLTIME:
         if (!data)
             return kEINVALErr;
@@ -1363,6 +1892,7 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
     case I_GETDELAY:
         return p->blocking;
     case I_RUN_QUEUES:
+        ot_kernel_poll(); /* the STREAMS service routines */
         opentransport_poll();
         return 0;
     case I_OTGetMiscellaneousEvents:
@@ -1375,23 +1905,40 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
         /* a head ioctl sent as I_STR is still the head's */
         if ((sub >> 8) == 'A' && sub != I_STR)
             return stream_ioctl(p, sub, rd32(data + 12));
-        if (s->drv == D_SAD && (sub >> 8) == 'g')
-            return sad_ioctl(sub, rd32(data + 12));
-        if (sub == ND_GET || sub == ND_SET)
-            return nd_ioctl(s, sub, rd32(data + 12), (int32_t)rd32(data + 8));
-        return kEINVALErr; /* no module or driver here takes it */
+        if (ot_kernel_is_linked(pi))
+            return kEINVALErr;
+        if (ot_kernel_has_chain(pi)) /* down through the modules */
+            return ot_kernel_strioctl(pi, data);
+        int32_t len = (int32_t)rd32(data + 8);
+        int32_t r = driver_ioctl(p, sub, rd32(data + 12), len, &len);
+        if (r >= 0 && len >= 0 && (sub == ND_GET || sub == ND_SET))
+            wr32(data + 8, (uint32_t)len);
+        return r;
     }
     case I_SAD_SAP:
     case I_SAD_GAP:
     case I_SAD_VML: return s->drv == D_SAD ? sad_ioctl(cmd, data) : kEINVALErr;
     case I_LINK:
-    case I_PLINK:
+    case I_PLINK: {
+        /* the lower stream under this one's driver: a multiplexor, IP (which
+         * takes link streams) or a driver of the program's */
+        provider *lower = stream_of(data);
+        if (!lower || lower == p)
+            return kEBADFErr;
+        if (s->drv != D_GUEST && strcmp(s->driver, "ip"))
+            return kEINVALErr;
+        return ot_kernel_link(pi, (int)(lower - ot_providers), cmd == I_PLINK);
+    }
     case I_UNLINK:
-    case I_PUNLINK: return kEINVALErr; /* no multiplexing driver */
+    case I_PUNLINK: return ot_kernel_unlink(pi, (int32_t)data, cmd == I_PUNLINK);
     case I_SENDFD:
     case I_RECVFD:
     case I_FDINSERT: return s->drv == D_PIPE ? kEINVALErr : kENXIOErr;
-    default: return kEINVALErr;
+    default:
+        /* not the head's: a transparent ioctl for the modules and driver */
+        if (ot_kernel_has_chain(pi) && !ot_kernel_is_linked(pi) && (cmd >> 8) != 'A')
+            return ot_kernel_ioctl(pi, cmd, data);
+        return kEINVALErr;
     }
 }
 
@@ -1419,6 +1966,608 @@ static void s_StreamIoctl(ppc_cpu *c)
 
 /* OTIoctl on a stream (opentransport.c hands streams on to here). */
 int32_t ot_stream_ioctl(provider *p, uint32_t cmd, gaddr data) { return stream_ioctl(p, cmd, data); }
+
+/* ---- Modules on endpoints ---- */
+
+/* The modules OTAPRegisterAutoPushOnTCP and ...OnUDP named (the "OT
+ * AutoPush Support" extension's library, which is ours): pushed on every
+ * TCP or UDP stream opened after. */
+enum { MAX_OTAP = 8 };
+static char otap[2][MAX_OTAP][NAMESZ];
+
+static int otap_find(int which, const char *name)
+{
+    for (int i = 0; i < MAX_OTAP; i++)
+        if (otap[which][i][0] && !strcmp(otap[which][i], name))
+            return i;
+    return -1;
+}
+
+/* OTAPRegisterAutoPushOnTCP(moduleName) and the rest. */
+static void otap_register(ppc_cpu *c, int which)
+{
+    char name[NAMESZ];
+    cstr_at(R(0), name, sizeof name);
+    if (!module_known(name)) {
+        RETURN((uint32_t)kENOENTErr);
+        return;
+    }
+    if (otap_find(which, name) >= 0) {
+        RETURN((uint32_t)kEEXISTErr);
+        return;
+    }
+    for (int i = 0; i < MAX_OTAP; i++)
+        if (!otap[which][i][0]) {
+            snprintf(otap[which][i], NAMESZ, "%s", name);
+            LOGF(LOG_TRAPS, "OT: \"%s\" autopushed on %s\n", name, which ? "UDP" : "TCP");
+            RETURN(kOTNoError);
+            return;
+        }
+    RETURN((uint32_t)kENOSRErr);
+}
+
+static void otap_unregister(ppc_cpu *c, int which)
+{
+    char name[NAMESZ];
+    cstr_at(R(0), name, sizeof name);
+    int i = otap_find(which, name);
+    if (i < 0) {
+        RETURN((uint32_t)kENOENTErr);
+        return;
+    }
+    otap[which][i][0] = 0;
+    RETURN(kOTNoError);
+}
+
+static void s_APRegisterTCP(ppc_cpu *c) { otap_register(c, 0); }
+static void s_APRegisterUDP(ppc_cpu *c) { otap_register(c, 1); }
+static void s_APUnregisterTCP(ppc_cpu *c) { otap_unregister(c, 0); }
+static void s_APUnregisterUDP(ppc_cpu *c) { otap_unregister(c, 1); }
+
+/* The modules on a new endpoint: the ones autopushed on its transport
+ * ("sad"'s, then OT AutoPush Support's), then the configuration's above
+ * the transport ("OTSessionWatcher,tcp"), the nearest the transport first.
+ * Open Transport's own modules (tilisten ...) are there as they are. */
+void ot_endpoint_modules(provider *p, const char *config)
+{
+    if (p->kind != P_TCP && p->kind != P_UDP)
+        return;
+    int i = (int)(p - ot_providers);
+    int which = p->kind == P_UDP;
+    const char *dev = which ? "udp" : "tcp";
+    char want[MAX_MODS * 2][NAMESZ];
+    int n = 0;
+    int ap = autopush_of(dev);
+    for (int k = 0; ap >= 0 && k < autopush[ap].npush && n < MAX_MODS; k++)
+        snprintf(want[n++], NAMESZ, "%s", autopush[ap].list[k]);
+    for (int k = 0; k < MAX_OTAP && n < MAX_MODS; k++)
+        if (otap[which][k][0])
+            snprintf(want[n++], NAMESZ, "%s", otap[which][k]);
+    /* the configuration's elements, the transport last */
+    char elems[MAX_MODS + 1][NAMESZ];
+    int ne = 0;
+    for (const char *c = config; c && *c && ne <= MAX_MODS;) {
+        size_t len = 0;
+        int depth = 0;
+        while (c[len] && (depth || c[len] != ',')) {
+            depth += c[len] == '(' ? 1 : c[len] == ')' ? -1 : 0;
+            len++;
+        }
+        char e[NAMESZ];
+        snprintf(e, sizeof e, "%.*s", (int)(len < NAMESZ - 1 ? len : NAMESZ - 1), c);
+        e[strcspn(e, "(:")] = 0;
+        snprintf(elems[ne++], NAMESZ, "%s", e);
+        c += len;
+        if (*c == ',')
+            c++;
+    }
+    for (int k = ne - 2; k >= 0 && n < MAX_MODS * 2; k--)
+        snprintf(want[n++], NAMESZ, "%s", elems[k]);
+    for (int k = 0; k < n; k++) {
+        if (in_list(known_modules, want[k]) || !module_known(want[k]))
+            continue;
+        if (!ot_kernel_chain(i))
+            return;
+        int32_t r = ot_kernel_push(i, want[k]);
+        LOGF(LOG_TRAPS, "OT: module \"%s\" on endpoint %d (%s) -> %d\n", want[k], i, dev, r);
+    }
+}
+
+/* OTIoctl on an endpoint: the STREAMS head ioctls for its modules (push,
+ * pop, look, find, I_STR and the modules' own).  False if not one of them. */
+bool ot_endpoint_ioctl(provider *p, uint32_t cmd, gaddr data, int32_t *result)
+{
+    int i = (int)(p - ot_providers);
+    char name[NAMESZ];
+    char names[MAX_MODS][32];
+    int n = ot_kernel_names(i, names, MAX_MODS);
+    switch (cmd) {
+    case I_PUSH: {
+        cstr_at(data, name, sizeof name);
+        bool driver = false;
+        if (in_list(known_modules, name))
+            *result = 0;
+        else if (!ot_kernel_module(name, &driver) || driver || n >= MAX_MODS || !ot_kernel_chain(i))
+            *result = kEINVALErr;
+        else
+            *result = ot_kernel_push(i, name);
+        return true;
+    }
+    case I_POP:
+        if (!n) {
+            *result = kEINVALErr;
+            return true;
+        }
+        ot_kernel_pop(i);
+        *result = 0;
+        return true;
+    case I_LOOK:
+        if (!n) {
+            *result = kEINVALErr;
+            return true;
+        }
+        if (data)
+            gput(data, names[0], (uint32_t)strlen(names[0]) + 1);
+        *result = 0;
+        return true;
+    case I_FIND:
+        cstr_at(data, name, sizeof name);
+        *result = 0;
+        for (int k = 0; k < n; k++)
+            if (!strcmp(names[k], name))
+                *result = 1;
+        return true;
+    case I_STR:
+        if (!data)
+            return false;
+        if (ot_kernel_has_chain(i)) {
+            *result = ot_kernel_strioctl(i, data);
+            return true;
+        } else {
+            uint32_t sub = rd32(data);
+            int32_t len = (int32_t)rd32(data + 8);
+            if (sub != ND_GET && sub != ND_SET)
+                return false;
+            *result = endpoint_nd(p, sub, rd32(data + 12), len, &len);
+            if (*result >= 0)
+                wr32(data + 8, (uint32_t)len);
+            return true;
+        }
+    default:
+        if (!ot_kernel_has_chain(i) || (cmd >> 8) == 'A')
+            return false;
+        *result = ot_kernel_ioctl(i, cmd, data);
+        return true;
+    }
+}
+
+/* A TPI message for the modules on an endpoint, made from the call or
+ * event: the primitive's words, then the address (an InetAddress) where
+ * it has one, and the data. */
+void ot_endpoint_tap(provider *p, bool down, uint32_t prim, const struct sockaddr_in *sa, uint32_t word,
+                     const uint8_t *data, int32_t dlen)
+{
+    int i = (int)(p - ot_providers);
+    if (!ot_kernel_has_chain(i))
+        return;
+    uint8_t ctl[64];
+    memset(ctl, 0, sizeof ctl);
+    be32put(ctl, prim);
+    uint32_t fixed = 4, alen_at = 0, extra_at = 0;
+    bool hipri = false;
+    switch (prim) {
+    case TPI_BIND_REQ:
+    case TPI_BIND_ACK: fixed = 16; alen_at = 4; extra_at = 12; hipri = prim == TPI_BIND_ACK; break;
+    case TPI_CONN_REQ:
+    case TPI_CONN_CON:
+    case TPI_UNITDATA_REQ:
+    case TPI_UNITDATA_IND: fixed = 20; alen_at = 4; break;
+    case TPI_CONN_IND: fixed = 24; alen_at = 4; extra_at = 20; break;
+    case TPI_CONN_RES: fixed = 20; extra_at = 16; break;
+    case TPI_DATA_REQ:
+    case TPI_DATA_IND:
+    case TPI_EXDATA_REQ:
+    case TPI_EXDATA_IND: fixed = 8; extra_at = 4; break;
+    case TPI_DISCON_REQ: fixed = 8; extra_at = 4; break;
+    case TPI_DISCON_IND: fixed = 12; extra_at = 4; break;
+    case TPI_OK_ACK: fixed = 8; extra_at = 4; hipri = true; break;
+    default: break;
+    }
+    uint32_t clen = fixed;
+    if (alen_at && sa) {
+        be32put(ctl + alen_at, 16);
+        be32put(ctl + alen_at + 4, fixed);
+        uint8_t *a = ctl + fixed;
+        a[0] = 0;
+        a[1] = 2; /* AF_INET */
+        memcpy(a + 2, &sa->sin_port, 2);
+        memcpy(a + 4, &sa->sin_addr.s_addr, 4);
+        clen += 16;
+    }
+    if (extra_at)
+        be32put(ctl + extra_at, word);
+    if (prim == TPI_DISCON_IND)
+        be32put(ctl + 8, 0); /* SEQ_number */
+    if (down)
+        ot_kernel_send(i, ctl, (int32_t)clen, data, dlen, 0, hipri);
+    else
+        ot_kernel_up(i, ctl, (int32_t)clen, data, dlen, 0, hipri);
+}
+
+/* ---- Endpoints on a program's own TPI driver ----
+ * OTOpenEndpoint on a configuration naming a driver of the program's
+ * (IPNetMonitor's "Proxy"): a stream on the driver, its head the
+ * endpoint's, the client calls made TPI requests to the driver and its
+ * acknowledgements and indications taken from the head. */
+
+enum {
+    TPI_INFO_REQ = 107, TPI_OPTMGMT_REQ = 108, TPI_ERROR_ACK = 127, TPI_INFO_ACK = 129, TPI_OPTMGMT_ACK = 131,
+    TPI_UDERROR_IND = 134, TSYSERR = 8,
+};
+
+static uint32_t prim_of(const smsg *m) { return m->clen >= 4 ? be32get(m->ctl) : 0xFFFFFFFFu; }
+
+static void tpi_event(provider *p, const smsg *m)
+{
+    uint32_t ev = 0;
+    switch (prim_of(m)) {
+    case TPI_DATA_IND:
+    case TPI_UNITDATA_IND: ev = T_DATA; break;
+    case TPI_EXDATA_IND: ev = T_EXDATA; break;
+    case TPI_CONN_CON: ev = T_CONNECT; break;
+    case TPI_CONN_IND: ev = T_LISTEN; break;
+    case TPI_DISCON_IND: ev = T_DISCONNECT; break;
+    case TPI_ORDREL_IND: ev = T_ORDREL; break;
+    case TPI_UDERROR_IND: ev = T_UDERR; break;
+    default:
+        if (m->clen < 0)
+            ev = T_DATA; /* data with no primitive */
+        break;
+    }
+    if (ev)
+        ot_post(p, ev, 0, 0);
+}
+
+/* The queued message that answers a request: an acknowledgement of one of
+ * the primitives wanted, or T_ERROR_ACK.  Waits for it (the driver may
+ * answer from its service routine); its index, or -1. */
+static int tpi_wait_ack(provider *p, uint32_t want1, uint32_t want2)
+{
+    for (int guard = 0; guard < 100000; guard++) {
+        struct ot_stream *s = p->st;
+        if (!p->used || !s)
+            return -1;
+        for (int k = 0; k < s->nq; k++) {
+            uint32_t pr = prim_of(&s->q[k]);
+            if (pr == want1 || pr == want2 || pr == TPI_ERROR_ACK)
+                return k;
+        }
+        if (g_cpu->halted || drain_give_up() || s->hangup)
+            return -1;
+        machine_pass_tick();
+        opentransport_poll();
+        ot_kernel_poll();
+        if (guard > 15 * 60)
+            return -1; /* no answer in 15 seconds */
+    }
+    return -1;
+}
+
+static void drop_at(struct ot_stream *s, int k)
+{
+    free_msg(&s->q[k]);
+    memmove(&s->q[k], &s->q[k + 1], sizeof s->q[0] * (size_t)(s->nq - k - 1));
+    s->nq--;
+}
+
+/* The error an acknowledgement carries (0 for one that isn't T_ERROR_ACK). */
+static int32_t tpi_error(const smsg *m)
+{
+    if (prim_of(m) != TPI_ERROR_ACK || m->clen < 16)
+        return 0;
+    uint32_t tli = be32get(m->ctl + 8), unix_err = be32get(m->ctl + 12);
+    return tli == TSYSERR ? -3199 - (int32_t)unix_err : -3149 - (int32_t)tli;
+}
+
+/* A request sent and its answer awaited: 0, or an error; *k the answer. */
+static int32_t tpi_request_ack(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen,
+                               uint32_t want1, uint32_t want2, int *k)
+{
+    *k = -1;
+    int32_t r = send_down(p, ctl, clen, data, dlen, 0, false);
+    if (r)
+        return r;
+    *k = tpi_wait_ack(p, want1, want2);
+    if (*k < 0)
+        return -3270; /* kETIMEErr */
+    return tpi_error(&p->st->q[*k]);
+}
+
+/* A part of a TPI message (length, offset) into a TNetbuf. */
+static void tpi_part_to_netbuf(gaddr nb, const smsg *m, uint32_t at)
+{
+    if (!nb)
+        return;
+    uint32_t len = m->clen >= (int32_t)(at + 8) ? be32get(m->ctl + at) : 0;
+    uint32_t off = m->clen >= (int32_t)(at + 8) ? be32get(m->ctl + at + 4) : 0;
+    if (off + len > (uint32_t)m->clen)
+        len = 0;
+    uint32_t room = rd32(nb), n = len < room ? len : room;
+    if (n && rd32(nb + 8))
+        gput(rd32(nb + 8), m->ctl + off, n);
+    wr32(nb + 4, n);
+}
+
+/* A primitive with up to two netbuf parts after its fixed words. */
+static int32_t tpi_build(uint8_t *ctl, size_t room, uint32_t prim, uint32_t fixed, gaddr nb1, uint32_t at1, gaddr nb2,
+                         uint32_t at2)
+{
+    memset(ctl, 0, fixed);
+    be32put(ctl, prim);
+    uint32_t used = fixed;
+    gaddr nbs[2] = { nb1, nb2 };
+    uint32_t ats[2] = { at1, at2 };
+    for (int i = 0; i < 2; i++) {
+        if (!ats[i])
+            continue;
+        uint32_t len = nbs[i] ? rd32(nbs[i] + 4) : 0;
+        if (len > room - used)
+            len = (uint32_t)(room - used);
+        be32put(ctl + ats[i], len);
+        be32put(ctl + ats[i] + 4, len ? used : 0);
+        if (len && rd32(nbs[i] + 8))
+            gget(ctl + used, rd32(nbs[i] + 8), len);
+        used += len;
+    }
+    return (int32_t)used;
+}
+
+/* OTOpenEndpoint on a program's TPI driver: the provider, or -1 (err). */
+int ot_tpi_endpoint_open(const char *config, gaddr info, int32_t *err)
+{
+    *err = kOTNoError;
+    char drv[NAMESZ];
+    top_name(config, drv);
+    bool driver = false;
+    if (driver_known(drv, &(drv_kind){ D_OTHER }) || !ot_kernel_module(drv, &driver) || !driver)
+        return -1;
+    int i = open_stream(drv, err);
+    if (i < 0)
+        return -1;
+    provider *p = &ot_providers[i];
+    p->st->tpi_ep = true;
+    p->st->tpi_state = T_UNBND;
+    p->blocking = true;
+    if (info) {
+        uint8_t req[4];
+        be32put(req, TPI_INFO_REQ);
+        int k;
+        int32_t r = tpi_request_ack(p, req, 4, NULL, -1, TPI_INFO_ACK, TPI_INFO_ACK, &k);
+        gmemset(info, 0, 32);
+        if (!r && k >= 0 && p->st->q[k].clen >= 44) {
+            const uint8_t *a = p->st->q[k].ctl;
+            /* TEndpointInfo: addr, options, tsdu, etsdu, connect, discon, servtype, flags */
+            wr32(info + 0, be32get(a + 20));
+            wr32(info + 4, be32get(a + 24));
+            wr32(info + 8, be32get(a + 4));
+            wr32(info + 12, be32get(a + 8));
+            wr32(info + 16, be32get(a + 12));
+            wr32(info + 20, be32get(a + 16));
+            wr32(info + 24, be32get(a + 32));
+            wr32(info + 28, be32get(a + 40));
+        }
+        if (k >= 0)
+            drop_at(p->st, k);
+    }
+    LOGF(LOG_TRAPS, "OT: endpoint %d on the program's driver \"%s\"\n", i, drv);
+    *err = kOTNoError;
+    return i;
+}
+
+bool ot_tpi_endpoint(const provider *p) { return p->kind == P_STREAM && p->st && p->st->tpi_ep; }
+
+/* The first queued message of a kind the receiving calls take. */
+static int tpi_first(struct ot_stream *s, uint32_t prim)
+{
+    for (int k = 0; k < s->nq; k++)
+        if (prim_of(&s->q[k]) == prim || (prim == TPI_DATA_IND && s->q[k].clen < 0))
+            return k;
+    return -1;
+}
+
+static int tpi_wait_ind(provider *p, uint32_t prim)
+{
+    int k = tpi_first(p->st, prim);
+    while (k < 0 && p->blocking && !p->async && wait_for_msg(p)) {
+        k = tpi_first(p->st, prim);
+        if (k < 0) {
+            if (!ot_wait_slice(p))
+                break;
+            opentransport_poll();
+        }
+    }
+    return k;
+}
+
+/* The client's endpoint calls on such an endpoint (fn: opentransport.c's
+ * routine for the call). */
+void ot_tpi_call(ppc_cpu *c, provider *p, const char *fn)
+{
+    struct ot_stream *s = p->st;
+    uint8_t ctl[512];
+    int k = -1;
+    int32_t r;
+    if (!strcmp(fn, "ot_Bind")) { /* TBind: addr netbuf, qlen */
+        gaddr req = R(1), ret = R(2);
+        int32_t n = tpi_build(ctl, sizeof ctl, TPI_BIND_REQ, 16, req, 4, 0, 0);
+        be32put(ctl + 12, req ? rd32(req + 12) : 0);
+        r = tpi_request_ack(p, ctl, n, NULL, -1, TPI_BIND_ACK, TPI_BIND_ACK, &k);
+        if (!r && k >= 0) {
+            tpi_part_to_netbuf(ret, &s->q[k], 4);
+            if (ret && s->q[k].clen >= 16)
+                wr32(ret + 12, be32get(s->q[k].ctl + 12));
+            s->tpi_state = T_IDLE;
+        }
+        if (k >= 0)
+            drop_at(s, k);
+        ot_complete(c, p, T_BINDCOMPLETE, r, ret);
+    } else if (!strcmp(fn, "ot_Unbind")) {
+        be32put(ctl, TPI_UNBIND_REQ);
+        r = tpi_request_ack(p, ctl, 4, NULL, -1, TPI_OK_ACK, TPI_OK_ACK, &k);
+        if (k >= 0)
+            drop_at(s, k);
+        if (!r)
+            s->tpi_state = T_UNBND;
+        ot_complete(c, p, T_UNBINDCOMPLETE, r, 0);
+    } else if (!strcmp(fn, "o_OptionManagement")) { /* TOptMgmt: opt netbuf, flags */
+        gaddr req = R(1), ret = R(2);
+        int32_t n = tpi_build(ctl, sizeof ctl, TPI_OPTMGMT_REQ, 16, req, 4, 0, 0);
+        be32put(ctl + 12, req ? rd32(req + 12) : 0);
+        r = tpi_request_ack(p, ctl, n, NULL, -1, TPI_OPTMGMT_ACK, TPI_OPTMGMT_ACK, &k);
+        if (!r && k >= 0) {
+            tpi_part_to_netbuf(ret, &s->q[k], 4);
+            if (ret && s->q[k].clen >= 16)
+                wr32(ret + 12, be32get(s->q[k].ctl + 12));
+        }
+        if (k >= 0)
+            drop_at(s, k);
+        ot_complete(c, p, T_OPTMGMTCOMPLETE, r, ret);
+    } else if (!strcmp(fn, "ot_Connect")) { /* TCall: addr, opt, udata, sequence */
+        gaddr snd = R(1);
+        int32_t n = tpi_build(ctl, sizeof ctl, TPI_CONN_REQ, 20, snd, 4, snd ? snd + 12 : 0, 12);
+        r = tpi_request_ack(p, ctl, n, NULL, -1, TPI_OK_ACK, TPI_CONN_CON, &k);
+        if (k >= 0 && prim_of(&s->q[k]) == TPI_OK_ACK)
+            drop_at(s, k);
+        if (!r)
+            s->tpi_state = T_OUTCON;
+        RETURN((uint32_t)(r ? r : kOTNoDataErr)); /* T_CONNECT comes */
+    } else if (!strcmp(fn, "ot_RcvConnect")) {
+        k = tpi_wait_ind(p, TPI_CONN_CON);
+        if (k < 0) {
+            RETURN((uint32_t)kOTNoDataErr);
+            return;
+        }
+        tpi_part_to_netbuf(R(1), &s->q[k], 4);
+        drop_at(s, k);
+        s->tpi_state = T_DATAXFER;
+        RETURN(kOTNoError);
+    } else if (!strcmp(fn, "ot_Snd")) {
+        uint32_t n = ot_data_len(R(1), R(2));
+        uint8_t *d = bb_malloc(n ? n : 1, BB_BYTES);
+        if (!d) {
+            RETURN((uint32_t)kOTOutOfMemoryErr);
+            return;
+        }
+        ot_data_get(d, R(1), R(2), n);
+        be32put(ctl, (R(3) & T_EXPEDITED) ? TPI_EXDATA_REQ : TPI_DATA_REQ);
+        be32put(ctl + 4, (R(3) & T_MORE) ? 1 : 0);
+        r = send_down(p, ctl, 8, d, (int32_t)n, 0, false);
+        bb_free(d);
+        RETURN(r ? (uint32_t)r : n);
+    } else if (!strcmp(fn, "ot_Rcv")) {
+        k = tpi_wait_ind(p, TPI_DATA_IND);
+        if (k < 0) {
+            RETURN((uint32_t)kOTNoDataErr);
+            return;
+        }
+        smsg *m = &s->q[k];
+        uint32_t want = R(2), have = (uint32_t)bytes_of(m), n = have < want ? have : want;
+        if (n && R(1))
+            gput(R(1), m->data, n);
+        bool more = (m->clen >= 8 && be32get(m->ctl + 4)) || n < have;
+        if (R(3))
+            wr32(R(3), more ? T_MORE : 0);
+        if (n < have) {
+            memmove(m->data, m->data + n, have - n);
+            m->dlen -= (int32_t)n;
+        } else {
+            drop_at(s, k);
+        }
+        RETURN(n);
+    } else if (!strcmp(fn, "ot_SndUData")) { /* TUnitData: addr, opt, udata */
+        gaddr ud = R(1);
+        int32_t n = tpi_build(ctl, sizeof ctl, TPI_UNITDATA_REQ, 20, ud, 4, ud ? ud + 12 : 0, 12);
+        uint32_t dn = ud ? ot_data_len(rd32(ud + 32), rd32(ud + 28)) : 0;
+        uint8_t *d = bb_malloc(dn ? dn : 1, BB_BYTES);
+        if (d && ud)
+            ot_data_get(d, rd32(ud + 32), rd32(ud + 28), dn);
+        r = d ? send_down(p, ctl, n, d, (int32_t)dn, 0, false) : kOTOutOfMemoryErr;
+        bb_free(d);
+        RETURN((uint32_t)r);
+    } else if (!strcmp(fn, "ot_RcvUData")) {
+        gaddr ud = R(1);
+        if (R(2))
+            wr32(R(2), 0);
+        k = tpi_wait_ind(p, TPI_UNITDATA_IND);
+        if (k < 0) {
+            RETURN((uint32_t)kOTNoDataErr);
+            return;
+        }
+        smsg *m = &s->q[k];
+        tpi_part_to_netbuf(ud, m, 4);
+        tpi_part_to_netbuf(ud ? ud + 12 : 0, m, 12);
+        if (ud) {
+            uint32_t room = rd32(ud + 24), n = (uint32_t)bytes_of(m) < room ? (uint32_t)bytes_of(m) : room;
+            if (n && rd32(ud + 32))
+                gput(rd32(ud + 32), m->data, n);
+            wr32(ud + 28, n);
+        }
+        drop_at(s, k);
+        RETURN(kOTNoError);
+    } else if (!strcmp(fn, "ot_Look")) {
+        uint32_t ev = 0;
+        for (int q = 0; q < s->nq && !ev; q++) {
+            switch (prim_of(&s->q[q])) {
+            case TPI_DISCON_IND: ev = T_DISCONNECT; break;
+            case TPI_CONN_CON: ev = T_CONNECT; break;
+            case TPI_CONN_IND: ev = T_LISTEN; break;
+            case TPI_ORDREL_IND: ev = T_ORDREL; break;
+            case TPI_EXDATA_IND: ev = T_EXDATA; break;
+            case TPI_UDERROR_IND: ev = T_UDERR; break;
+            case TPI_DATA_IND:
+            case TPI_UNITDATA_IND: ev = T_DATA; break;
+            default: ev = s->q[q].clen < 0 ? T_DATA : 0; break;
+            }
+        }
+        RETURN(ev);
+    } else if (!strcmp(fn, "ot_SndDisconnect") || !strcmp(fn, "ot_SndOrderlyDisconnect")) {
+        bool abort = !strcmp(fn, "ot_SndDisconnect");
+        be32put(ctl, abort ? TPI_DISCON_REQ : TPI_ORDREL_REQ);
+        be32put(ctl + 4, 0);
+        if (abort) {
+            r = tpi_request_ack(p, ctl, 8, NULL, -1, TPI_OK_ACK, TPI_OK_ACK, &k);
+            if (k >= 0)
+                drop_at(s, k);
+            s->tpi_state = T_IDLE;
+            ot_complete(c, p, T_DISCONNECTCOMPLETE, r, R(1));
+        } else {
+            r = send_down(p, ctl, 4, NULL, -1, 0, false);
+            s->tpi_state = s->tpi_state == T_INREL ? T_IDLE : T_OUTREL;
+            RETURN((uint32_t)r);
+        }
+    } else if (!strcmp(fn, "ot_RcvDisconnect") || !strcmp(fn, "ot_RcvOrderlyDisconnect")) {
+        bool abort = !strcmp(fn, "ot_RcvDisconnect");
+        k = tpi_first(s, abort ? TPI_DISCON_IND : TPI_ORDREL_IND);
+        if (k < 0) {
+            RETURN((uint32_t)(abort ? kOTNoDisconnectErr : kOTNoReleaseErr));
+            return;
+        }
+        if (abort && R(1) && s->q[k].clen >= 8)
+            wr32(R(1) + 12, be32get(s->q[k].ctl + 4)); /* TDiscon: udata, reason */
+        drop_at(s, k);
+        s->tpi_state = abort ? T_IDLE : (s->tpi_state == T_OUTREL ? T_IDLE : T_INREL);
+        RETURN(kOTNoError);
+    } else if (!strcmp(fn, "ot_GetEndpointState")) {
+        RETURN((uint32_t)s->tpi_state);
+    } else if (!strcmp(fn, "ot_CountDataBytes")) {
+        k = tpi_first(s, TPI_DATA_IND);
+        if (R(1))
+            wr32(R(1), k >= 0 ? (uint32_t)bytes_of(&s->q[k]) : 0);
+        RETURN(k >= 0 ? kOTNoError : kOTNoDataErr);
+    } else {
+        RETURN((uint32_t)kOTNotSupportedErr);
+    }
+}
 
 /* ---- Streams and providers ---- */
 
@@ -1745,10 +2894,16 @@ static void s_SMPutMessage(ppc_cpu *c) { sm_do(c, "OTStreamPutMessage", kStreamW
 /* OTSMGetMessage(sm, strm, ctl, data, &flags) */
 static void s_SMGetMessage(ppc_cpu *c) { sm_do(c, "OTStreamGetMessage", kGetmsgEvent, 4, false); }
 
+/* Before the providers close with the machine (opentransport_reset). */
+void ot_streams_resetting(bool on) { resetting = on; }
+
 void ot_streams_reset(void)
 {
+    ot_kernel_reset();
+    resetting = false;
     memset(sms, 0, sizeof sms);
     memset(autopush, 0, sizeof autopush);
+    memset(otap, 0, sizeof otap);
     for (size_t i = 0; i < sizeof nd_params / sizeof nd_params[0]; i++)
         nd_params[i].set = false;
 }
@@ -1838,5 +2993,9 @@ const ppc_export otst_exports[] = {
     { "OTNotifyUser", s_NotifyUser }, { "OTNativeIdle", s_NativeIdle }, { "OTNativeDelay", s_NativeDelay },
     { "OTSetServerMode", s_void }, { "OTPowerUpdate", s_void }, { "OTSetMemoryLimits", s_noErr },
     { "OTTryClientShutdown", s_noErr }, { "StoreIntoNetbuf", s_StoreIntoNetbuf },
+    /* OTAutoPushSupportLib */
+    { "OTAPRegisterAutoPushOnTCP", s_APRegisterTCP }, { "OTAPRegisterAutoPushOnUDP", s_APRegisterUDP },
+    { "OTAPUnregisterAutoPushOnTCP", s_APUnregisterTCP }, { "OTAPUnregisterAutoPushOnUDP", s_APUnregisterUDP },
+    { "OTAPStartup", s_noErr }, { "OTAPShutdown", s_void },
 };
 const unsigned otst_export_count = sizeof otst_exports / sizeof otst_exports[0];

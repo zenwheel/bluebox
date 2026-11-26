@@ -180,6 +180,27 @@ static void ensure_scanned(void)
     }
 }
 
+/* The host's adapters as their ports have them (the STREAMS drivers' view:
+ * a DLPI device by its port's name, IP's interfaces): up to max of them,
+ * each port's name and the host's interface. */
+int ot_port_interfaces(char (*names)[36], ot_ifinfo *infos, int max)
+{
+    ensure_scanned();
+    ot_ifinfo ifs[16];
+    int n = ot_host_interfaces(ifs, 16), got = 0;
+    for (int k = 0; k < MAX_PORTS && got < max; k++) {
+        if (!ports[k].used || !ports[k].host)
+            continue;
+        for (int i = 0; i < n; i++)
+            if (!strcmp(ifs[i].name, ports[k].ifname)) {
+                snprintf(names[got], 36, "%s", ports[k].name);
+                infos[got++] = ifs[i];
+                break;
+            }
+    }
+    return got;
+}
+
 /* The port record in guest memory: the 296 bytes OTPortRecord is. */
 static void put_port(gaddr rec, const port_t *p)
 {

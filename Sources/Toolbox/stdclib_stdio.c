@@ -765,6 +765,18 @@ static int32_t print_to(gaddr f, gaddr fmt, args *a)
     return r;
 }
 
+/* A format and its arguments (the call's words from first on, or the
+ * va_list va) as text, for other libraries' printf-like calls (Open
+ * Transport's mi_sprintf and mi_mpprintf): bb_malloc'd, *len its length. */
+char *stdclib_format(const ppc_cpu *c, gaddr fmt, unsigned first, gaddr va, size_t *len)
+{
+    args a = { c, va, va ? 0 : first };
+    out_buf o = { 0 };
+    format(fmt, &a, &o);
+    *len = o.n;
+    return o.p;
+}
+
 static int32_t print_to_string(gaddr s, gaddr fmt, args *a)
 {
     out_buf o = { 0 };

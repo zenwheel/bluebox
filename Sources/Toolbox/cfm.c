@@ -825,6 +825,11 @@ static const char *const native_libraries[] = {
     "OTClientLib", "OTClientUtilLib", "OTInetClientLib", "OTUtilityLib", "OTXTILib", "OpenTransportLib",
     "OpenTptInternetLib", "OpenTptClientLib", "OpenTptUtilityLib", "OTATalkClientLib", "OTATalkSharedLib",
     "OpenTptAppleTalkLib", "OTNtvUtilLib", "OTNativeClientLib", "OTConfigLib",
+    /* the STREAMS kernel's, which a program's own STREAMS modules import */
+    "OTKernelLib", "OTKernelUtilLib",
+    /* Quinn's "OT AutoPush Support" extension's library (its INIT patched
+     * Open Transport at startup; ours autopushes itself) */
+    "OTAutoPushSupportLib",
     "QuickDrawGXLib", "CollectionsLib", "ContextualMenu", "IconServicesLib",
     "TextCommon", "UnicodeConverter", "TextEncodingConverter", "CarbonLib",
     "FontManager", "MPLibrary", "DriverServicesLib", "PowerMgrLib", "URLAccessLib", "NameRegistryLib",
@@ -1687,6 +1692,18 @@ static int load_from_file(const char *path, const char *want, char *err, size_t 
         snprintf(err, errlen, "can't read fragment %s", s.found.name);
         return -1;
     }
+    /* A container already loaded under another of its names (a 'cfrg'
+     * may name one container twice, as OTModl$Proxy and OTModl$Proxym):
+     * the Code Fragment Manager keeps one instance of a container in a
+     * context, so the names share its code and its globals. */
+    if (want && s.found.where == kDataForkCFragLocator)
+        for (int i = 0; i < nfrags; i++)
+            if (!frags[i].native && !strcmp(frags[i].path, path) && frags[i].offset == s.found.offset &&
+                frags[i].length == (uint32_t)len) {
+                bb_free(pef);
+                LOGF(LOG_SEG, "cfm: %s is %s, loaded already\n", s.found.name, frags[i].name);
+                return i;
+            }
     const char *dump = getenv("BLUEBOX_DUMP_FRAGMENTS"); /* a folder: each fragment's PEF, for study */
     if (dump) {
         char out[1200];
@@ -2376,6 +2393,27 @@ static void ppc_GetDiskFragment(ppc_cpu *c)
     if (i < 0)
         c->gpr[3] = (uint32_t)(int32_t)cfragFragmentFormatErr;
     c->pc = c->lr;
+}
+
+/* A library by its fragment name, found and loaded as GetSharedLibrary
+ * would (its init routine run): its connection (an index), or -1 with
+ * err.  Open Transport loads a STREAMS module's library this way. */
+int cfm_library_load(const char *name, char *err, size_t errlen)
+{
+    int before = ninit;
+    int i = library_named(name, false, err, errlen);
+    run_new_inits(before);
+    return i;
+}
+
+/* What a loaded library exports by that name: a routine's transition
+ * vector or a datum's address, 0 if it has none. */
+gaddr cfm_library_symbol(int conn, const char *name)
+{
+    gaddr a;
+    if (conn < 0 || conn >= nfrags || frags[conn].native || !frag_find_export(&frags[conn], name, &a, NULL))
+        return 0;
+    return a;
 }
 
 /* A shared library file (an extension's plug-in) loaded whole and its

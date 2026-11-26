@@ -202,6 +202,13 @@ typedef struct {
     uint32_t secondary[16];
 } ot_ifinfo;
 int ot_host_interfaces(ot_ifinfo *out, int max);
+typedef struct {
+    uint32_t addr;
+    uint8_t mac[6];
+    char ifname[16];
+    bool perm;
+} ot_arpent;
+int ot_host_arp(ot_arpent *out, int max);
 bool ot_primary_interface(ot_ifinfo *out);
 void ot_host_name(char *name, size_t size);
 
@@ -210,6 +217,8 @@ void ot_ports_reset(void);
 void ot_ports_poll(void);
 /* An event for every registered client, delivered at the next poll. */
 void ot_clients_post(uint32_t code, int32_t result, gaddr cookie);
+/* The host's adapters with their ports' names (enet, enet1 ...). */
+int ot_port_interfaces(char (*names)[36], ot_ifinfo *infos, int max);
 /* The port reference of the first (primary) Ethernet port. */
 uint32_t ot_default_port_ref(void);
 /* Open Transport's TCP/IP stack being used for the first time. */
@@ -251,6 +260,62 @@ extern const unsigned otst_export_count;
 void ot_stream_close(provider *p);
 int32_t ot_stream_ioctl(provider *p, uint32_t cmd, gaddr data);
 void ot_streams_reset(void);
+void ot_streams_resetting(bool on);
+
+/* ot_kernel.c: the STREAMS kernel (OTKernelLib) and the program's own
+ * modules and drivers.  A stream is known by its provider index. */
+extern const ppc_export otk_exports[];
+extern const unsigned otk_export_count;
+void ot_kernel_reset(void);
+void ot_kernel_poll(void);
+int ot_kernel_register(const char *name, gaddr install_info);
+bool ot_kernel_module(const char *name, bool *driver);
+bool ot_kernel_has_chain(int s);
+int32_t ot_kernel_push(int s, const char *name);
+void ot_kernel_pop(int s);
+int32_t ot_kernel_open_driver(int s, const char *name);
+void ot_kernel_close(int s, bool guest);
+int32_t ot_kernel_send(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+                       bool hipri);
+void ot_kernel_up(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+                  bool hipri);
+bool ot_kernel_canput(int s, int band);
+void ot_kernel_flush(int s, int how, int band);
+int32_t ot_kernel_strioctl(int s, gaddr strioctl);
+int32_t ot_kernel_ioctl(int s, uint32_t cmd, gaddr arg);
+int32_t ot_kernel_link(int s, int lower, bool persistent);
+int32_t ot_kernel_unlink(int s, int32_t muxid, bool persistent);
+bool ot_kernel_is_linked(int s);
+int ot_kernel_names(int s, char (*names)[32], int max);
+bool ot_kernel_chain(int s);
+/* ot_streams.c: modules on endpoints (a configuration's, autopushed, or
+ * pushed with OTIoctl) and the TPI messages an endpoint's calls make for
+ * them: down for a request, up for an indication or acknowledgement. */
+void ot_endpoint_modules(provider *p, const char *config);
+/* Endpoints on a program's own TPI driver ("Proxy"): opened on a raw
+ * stream, the client's calls made TPI requests (fn: the caller's name). */
+int ot_tpi_endpoint_open(const char *config, gaddr info, int32_t *err);
+bool ot_tpi_endpoint(const provider *p);
+void ot_tpi_call(ppc_cpu *c, provider *p, const char *fn);
+bool ot_endpoint_ioctl(provider *p, uint32_t cmd, gaddr data, int32_t *result);
+void ot_endpoint_tap(provider *p, bool down, uint32_t prim, const struct sockaddr_in *sa, uint32_t word,
+                     const uint8_t *data, int32_t dlen);
+enum {
+    TPI_BIND_REQ = 101, TPI_CONN_REQ = 102, TPI_CONN_RES = 103, TPI_DATA_REQ = 104, TPI_DISCON_REQ = 105,
+    TPI_EXDATA_REQ = 106, TPI_ORDREL_REQ = 109, TPI_UNBIND_REQ = 110, TPI_UNITDATA_REQ = 111, TPI_BIND_ACK = 122,
+    TPI_CONN_CON = 123, TPI_CONN_IND = 124, TPI_DATA_IND = 125, TPI_DISCON_IND = 126, TPI_EXDATA_IND = 128,
+    TPI_OK_ACK = 130, TPI_ORDREL_IND = 132, TPI_UNITDATA_IND = 133,
+};
+/* ot_streams.c's side of a chain: the head taking a message, Open
+ * Transport's driver taking one from above and answering an ioctl
+ * (room -1: transparent, buf the program's argument), and the head's
+ * flushes and events (1 hangup, 2 error, 3 signal, 4 read options). */
+void ots_deliver(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band, bool hipri);
+void ots_driver_take(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
+                     bool hipri);
+int32_t ots_driver_ioctl(int s, uint32_t cmd, gaddr buf, int32_t room, int32_t *len);
+void ots_head_flush(int s, int how, int band);
+void ots_head_event(int s, int what, int32_t arg);
 
 /* ot_config.c: configurations, configurators, control streams. */
 extern const ppc_export otf_exports[];

@@ -249,6 +249,7 @@ static void cfg_Create(ppc_cpu *c)
     }
     char path[256];
     cstr_at(R(0), path, sizeof path);
+    LOGF(LOG_TRAPS, "  OTCreateConfiguration \"%s\"\n", path);
     RETURN(ot_config_new(path));
 }
 

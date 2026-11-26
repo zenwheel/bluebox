@@ -948,6 +948,11 @@ bool cfm_has_ppc(void);
 bool cfm_has_m68k_only(void);
 void cfm_reset(void);   /* a launch: no fragments, no PowerPC processor yet */
 bool cfm_ppc_cpu(void); /* the PowerPC processor, set up when first needed */
+/* Open Transport's STREAMS kernel (ot_kernel.c): a module or driver known
+ * by its install_info (a streamtab and flags in guest memory) without a
+ * library, as the tests' modules are; the index, or -1. */
+int ot_kernel_register(const char *name, gaddr install_info);
+void ot_kernel_poll(void);
 void gestalt_powerpc(void);
 const char *fm_system_folder_host(void);
 /* The debugger (debugger.c): MacsBug's flags as it set them installed,
@@ -1321,6 +1326,10 @@ gaddr ctl_drag_receive_handler(void);
 bool cfm_launch(const char *app_path, char *err, size_t errlen);
 bool cfm_app_fragment_loadable(const char *path);
 bool cfm_load_library_file(const char *path, char *err, size_t errlen);
+int cfm_library_load(const char *name, char *err, size_t errlen);
+/* StdCLib's printf formatting for other libraries (stdclib_stdio.c). */
+char *stdclib_format(const struct ppc_cpu *c, gaddr fmt, unsigned first, gaddr va, size_t *len);
+gaddr cfm_library_symbol(int conn, const char *name);
 /* Load a PEF container in memory (an accelerated code resource's) once;
  * returns its main transition vector, or 0. */
 gaddr cfm_prepare_container(gaddr pef);

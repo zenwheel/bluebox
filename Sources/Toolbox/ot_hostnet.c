@@ -238,3 +238,66 @@ void ot_host_name(char *name, size_t size)
         snprintf(name, size, "localhost");
     name[size - 1] = 0;
 }
+
+/* The host's ARP cache (what `arp -a` lists; reading it needs no
+ * privileges): up to max entries, for IP's "arp_cache_report". */
+int ot_host_arp(ot_arpent *out, int max)
+{
+    int n = 0;
+#ifdef __APPLE__
+    int mib[6] = { CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_LLINFO };
+    size_t need = 0;
+    if (sysctl(mib, 6, NULL, &need, NULL, 0) < 0 || !need)
+        return 0;
+    char *buf = bb_malloc(need, BB_BYTES);
+    if (!buf)
+        return 0;
+    if (sysctl(mib, 6, buf, &need, NULL, 0) == 0) {
+        for (char *p = buf; p < buf + need && n < max;) {
+            struct rt_msghdr *rtm = (struct rt_msghdr *)p;
+            if (rtm->rtm_msglen == 0)
+                break;
+            struct sockaddr_in *sin = (struct sockaddr_in *)(rtm + 1);
+            struct sockaddr_dl *sdl = (struct sockaddr_dl *)((char *)sin + ((sin->sin_len + 3) & ~3u));
+            if (sin->sin_family == AF_INET && sdl->sdl_family == AF_LINK && sdl->sdl_alen == 6) {
+                memset(&out[n], 0, sizeof out[n]);
+                out[n].addr = ntohl(sin->sin_addr.s_addr);
+                memcpy(out[n].mac, LLADDR(sdl), 6);
+                if_indextoname(sdl->sdl_index, out[n].ifname);
+                out[n].perm = rtm->rtm_rmx.rmx_expire == 0;
+                n++;
+            }
+            p += rtm->rtm_msglen;
+        }
+    }
+    bb_free(buf);
+#else
+    FILE *f = fopen("/proc/net/arp", "r");
+    if (!f)
+        return 0;
+    char line[256];
+    if (!fgets(line, sizeof line, f)) { /* the heading */
+        fclose(f);
+        return 0;
+    }
+    while (n < max && fgets(line, sizeof line, f)) {
+        char ip[32], hw[32], dev[16];
+        unsigned type, flags, m[6];
+        if (sscanf(line, "%31s 0x%x 0x%x %31s %*s %15s", ip, &type, &flags, hw, dev) != 5 ||
+            sscanf(hw, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6 || !(flags & 2))
+            continue;
+        memset(&out[n], 0, sizeof out[n]);
+        struct in_addr a;
+        if (inet_pton(AF_INET, ip, &a) != 1)
+            continue;
+        out[n].addr = ntohl(a.s_addr);
+        for (int k = 0; k < 6; k++)
+            out[n].mac[k] = (uint8_t)m[k];
+        snprintf(out[n].ifname, sizeof out[n].ifname, "%s", dev);
+        out[n].perm = (flags & 4) != 0;
+        n++;
+    }
+    fclose(f);
+#endif
+    return n;
+}

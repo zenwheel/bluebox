@@ -105,13 +105,15 @@ static void close_provider(provider *p)
 {
     if (OT_ATALK(p))
         ota_close(p);
+    int i = (int)(p - providers);
     if (p->kind == P_STREAM)
         ot_stream_close(p);
+    else
+        ot_kernel_close(i, true); /* the modules on an endpoint's stream */
     if (p->fd >= 0)
         close(p->fd);
     if (p->pending_fd >= 0)
         close(p->pending_fd);
-    int i = (int)(p - providers);
     for (int k = 0; k < nevents; k++)
         if (events[k].provider == i)
             events[k].provider = -1;
@@ -126,6 +128,7 @@ void ot_close_provider(provider *p) { close_provider(p); }
 void opentransport_reset(void)
 {
     netsprocket_reset(); /* its endpoints are about to go */
+    ot_streams_resetting(true); /* the program's STREAMS modules go without running */
     for (int i = 0; i < MAX_PROVIDERS; i++) {
         if (providers[i].used) {
             if (providers[i].kind == P_STREAM)
@@ -197,6 +200,7 @@ void opentransport_poll(void)
         return;
     delivering = true;
     ot_ports_poll();
+    ot_kernel_poll(); /* STREAMS modules' timers and service routines */
     for (int i = 0; i < providers_in_use(); i++)
         if (providers[i].used)
             poll_provider(&providers[i]);
@@ -347,6 +351,14 @@ static bool wait_fd(provider *p, int fd, short what)
 }
 
 /* What has happened on the socket since we last looked. */
+/* A TPI message for the modules on the endpoint's stream, if it has any. */
+static void tap(provider *p, bool down, uint32_t prim, const struct sockaddr_in *sa, uint32_t word, const uint8_t *data,
+                int32_t dlen)
+{
+    if (ot_kernel_has_chain((int)(p - providers)))
+        ot_endpoint_tap(p, down, prim, sa, word, data, dlen);
+}
+
 static void poll_provider(provider *p)
 {
     if (OT_ATALK(p)) {
@@ -373,10 +385,12 @@ static void poll_provider(provider *p)
     }
     if (p->connected && !p->told_connect) {
         p->told_connect = true;
+        tap(p, false, TPI_CONN_CON, &p->peer, 0, NULL, -1);
         ot_post(p, T_CONNECT, 0, 0);
     }
     if (p->disconnected && !p->told_disc) {
         p->told_disc = true;
+        tap(p, false, TPI_DISCON_IND, NULL, (uint32_t)p->disc_reason, NULL, -1);
         ot_post(p, T_DISCONNECT, 0, 0);
     }
     if (p->qlen > 0 && p->pending_fd < 0) {
@@ -392,6 +406,7 @@ static void poll_provider(provider *p)
     }
     if (p->pending_fd >= 0 && !p->told_listen) {
         p->told_listen = true;
+        tap(p, false, TPI_CONN_IND, &p->pending_peer, 1, NULL, -1);
         ot_post(p, T_LISTEN, 0, 0);
     }
     if (p->state == T_DATAXFER || p->state == T_OUTREL || p->kind == P_UDP) {
@@ -419,10 +434,12 @@ static void poll_provider(provider *p)
         }
         if (p->eof && !p->told_ordrel) {
             p->told_ordrel = true;
+            tap(p, false, TPI_ORDREL_IND, NULL, 0, NULL, -1);
             ot_post(p, T_ORDREL, 0, 0);
         }
         if (p->disconnected && !p->told_disc) {
             p->told_disc = true;
+            tap(p, false, TPI_DISCON_IND, NULL, (uint32_t)p->disc_reason, NULL, -1);
             ot_post(p, T_DISCONNECT, 0, 0);
         }
         if (p->flow) {
@@ -480,6 +497,13 @@ void ot_put_info(gaddr info, provider_kind kind)
 
 static int open_endpoint(gaddr cfg, gaddr info, int32_t *err)
 {
+    if (cfg && cfg < 0xFFFFFFF0u) { /* a driver of the program's that speaks TPI itself */
+        char s[256];
+        config_string(cfg, s);
+        int t = ot_tpi_endpoint_open(s, info, err);
+        if (t >= 0 || *err != kOTNoError)
+            return t;
+    }
     provider_kind kind = kind_of(cfg);
     int i = ot_new_provider(kind);
     if (i < 0) {
@@ -499,6 +523,9 @@ static int open_endpoint(gaddr cfg, gaddr info, int32_t *err)
         return -1;
     }
     put_info(info, kind);
+    char s[256];
+    config_string(cfg, s);
+    ot_endpoint_modules(&providers[i], s);
     *err = kOTNoError;
     return i;
 }
@@ -564,11 +591,16 @@ static void ot_AsyncOpenInternetServices(ppc_cpu *c)
         return;                                        \
     }
 
-/* An endpoint call AppleTalk's providers answer themselves. */
+/* An endpoint call AppleTalk's providers answer themselves, and an
+ * endpoint on a program's TPI driver by TPI requests (ot_streams.c). */
 #define ENDPOINT(p, atalk)                             \
     PROVIDER(p);                                       \
     if (OT_ATALK(p)) {                                 \
         atalk(c, p);                                   \
+        return;                                        \
+    }                                                  \
+    if (ot_tpi_endpoint(p)) {                          \
+        ot_tpi_call(c, p, __func__);                   \
         return;                                        \
     }
 
@@ -642,14 +674,16 @@ static void ot_Bind(ppc_cpu *c)
     }
     if (result == kOTNoError) {
         p->state = T_IDLE;
+        struct sockaddr_in local;
+        socklen_t len = sizeof local;
+        memset(&local, 0, sizeof local);
+        getsockname(p->fd, (struct sockaddr *)&local, &len);
         if (ret) {
-            struct sockaddr_in local;
-            socklen_t len = sizeof local;
-            memset(&local, 0, sizeof local);
-            getsockname(p->fd, (struct sockaddr *)&local, &len);
             netbuf_put_inet(ret, &local);
             wr32(ret + 12, (uint32_t)p->qlen);
         }
+        tap(p, true, TPI_BIND_REQ, have ? &sa : NULL, (uint32_t)qlen, NULL, -1);
+        tap(p, false, TPI_BIND_ACK, &local, (uint32_t)p->qlen, NULL, -1);
     }
     ot_complete(c, p, T_BINDCOMPLETE, result, ret);
 }
@@ -658,6 +692,8 @@ static void ot_Unbind(ppc_cpu *c)
 {
     ENDPOINT(p, ota_Unbind);
     p->state = T_UNBND;
+    tap(p, true, TPI_UNBIND_REQ, NULL, 0, NULL, -1);
+    tap(p, false, TPI_OK_ACK, NULL, TPI_UNBIND_REQ, NULL, -1);
     ot_complete(c, p, T_UNBINDCOMPLETE, kOTNoError, 0);
 }
 
@@ -687,6 +723,7 @@ static void ot_Connect(ppc_cpu *c)
              ntohs(sa.sin_port), p->async ? "async" : "sync", p->blocking ? "blocking" : "non-blocking");
         p->peer = sa;
         p->connected = p->told_connect = p->disconnected = p->told_disc = false;
+        tap(p, true, TPI_CONN_REQ, &sa, 0, NULL, -1);
         int r = connect(p->fd, (struct sockaddr *)&sa, sizeof sa);
         if (r < 0 && errno != EINPROGRESS) {
             RETURN((uint32_t)errno_result(errno));
@@ -721,6 +758,8 @@ static void ot_Connect(ppc_cpu *c)
             RETURN((uint32_t)errno_result(p->disc_reason));
             return;
         }
+        if (!p->told_connect)
+            tap(p, false, TPI_CONN_CON, &p->peer, 0, NULL, -1);
         p->told_connect = true;
         p->state = T_DATAXFER;
         if (rcv)
@@ -759,6 +798,8 @@ static void ot_RcvConnect(ppc_cpu *c)
         RETURN((uint32_t)kOTNoDataErr);
         return;
     }
+    if (!p->told_connect)
+        tap(p, false, TPI_CONN_CON, &p->peer, 0, NULL, -1);
     p->told_connect = true;
     p->state = T_DATAXFER;
     if (R(1))
@@ -817,6 +858,10 @@ static void ot_Accept(ppc_cpu *c)
         if (R(2))
             ot_options_apply(w, R(2) + 12);
     }
+    tap(p, true, TPI_CONN_RES, NULL, 1, NULL, -1);
+    tap(p, false, TPI_OK_ACK, NULL, TPI_CONN_RES, NULL, -1);
+    if (w != p)
+        tap(w, false, TPI_CONN_CON, &w->peer, 0, NULL, -1);
     p->pending_fd = -1;
     p->told_listen = false;
     ot_complete(c, p, T_ACCEPTCOMPLETE, kOTNoError, R(2));
@@ -926,6 +971,14 @@ static void ot_Snd(ppc_cpu *c)
         RETURN((uint32_t)(done ? done : (uint32_t)kOTLookErr));
         return;
     }
+    if (done && ot_kernel_has_chain((int)(p - providers))) {
+        uint8_t *sent = gathered;
+        if (!sent && (sent = bb_malloc(done, BB_BYTES)) != NULL)
+            gget(sent, buf, done);
+        tap(p, true, sendflags ? TPI_EXDATA_REQ : TPI_DATA_REQ, NULL, (R(3) & T_MORE) ? 1 : 0, sent, (int32_t)done);
+        if (sent != gathered)
+            bb_free(sent);
+    }
     bb_free(gathered);
     if (sendflags)
         fcntl(p->fd, F_SETFL, oldfl);
@@ -967,6 +1020,14 @@ static void ot_Rcv(ppc_cpu *c)
         }
         if (r > 0 && rflags && flags)
             wr32(flags, T_EXPEDITED);
+        if (r > 0 && ot_kernel_has_chain((int)(p - providers))) {
+            uint8_t *got = bounce ? bounce : bb_malloc((size_t)r, BB_BYTES);
+            if (got && !bounce)
+                gget(got, buf, (uint32_t)r);
+            tap(p, false, rflags ? TPI_EXDATA_IND : TPI_DATA_IND, NULL, 0, got, (int32_t)r);
+            if (got != bounce)
+                bb_free(got);
+        }
         if (r > 0 && bounce) { /* the bytes as a chain of OTBuffer */
             gaddr head = ot_buffer_new(bounce, (uint32_t)r);
             wr32(buf, head);
@@ -1054,6 +1115,7 @@ static void ot_CountDataBytes(ppc_cpu *c)
 static void ot_SndOrderlyDisconnect(ppc_cpu *c)
 {
     ENDPOINT(p, ota_SndOrderlyDisconnect);
+    tap(p, true, TPI_ORDREL_REQ, NULL, 0, NULL, -1);
     if (p->fd >= 0)
         shutdown(p->fd, SHUT_WR);
     p->state = p->state == T_INREL ? T_IDLE : T_OUTREL;
@@ -1075,6 +1137,7 @@ static void ot_RcvOrderlyDisconnect(ppc_cpu *c)
 static void ot_SndDisconnect(ppc_cpu *c)
 {
     ENDPOINT(p, ota_SndDisconnect);
+    tap(p, true, TPI_DISCON_REQ, NULL, 0, NULL, -1);
     if (p->fd >= 0) {
         struct linger l = { 1, 0 };
         setsockopt(p->fd, SOL_SOCKET, SO_LINGER, &l, sizeof l);
@@ -1124,6 +1187,10 @@ static void ot_ResolveAddress(ppc_cpu *c)
 static void ot_GetEndpointState(ppc_cpu *c)
 {
     PROVIDER(p);
+    if (ot_tpi_endpoint(p)) {
+        ot_tpi_call(c, p, __func__);
+        return;
+    }
     poll_provider(p);
     RETURN((uint32_t)p->state);
 }
@@ -1159,6 +1226,8 @@ static void ot_SndUData(ppc_cpu *c)
     static uint8_t data[65536];
     uint32_t n = ot_data_get(data, rd32(ud + 32), rd32(ud + 28), sizeof data);
     ssize_t r = sendto(p->fd, data, n, 0, (struct sockaddr *)&sa, sizeof sa);
+    if (r >= 0)
+        tap(p, true, TPI_UNITDATA_REQ, &sa, 0, data, (int32_t)r);
     RETURN(r < 0 ? (uint32_t)(errno == EAGAIN ? kOTFlowErr : errno_result(errno)) : kOTNoError);
 }
 
@@ -1186,6 +1255,14 @@ static void ot_RcvUData(ppc_cpu *c)
                 wr32(ud + 28, (uint32_t)r);
             }
             netbuf_put_inet(ud, &sa);
+            if (ot_kernel_has_chain((int)(p - providers))) {
+                uint8_t *got = nocopy ? nocopy_bytes : bb_malloc(r ? (size_t)r : 1, BB_BYTES);
+                if (got && !nocopy && r)
+                    gget(got, rd32(ud + 32), (uint32_t)r);
+                tap(p, false, TPI_UNITDATA_IND, &sa, 0, got, (int32_t)r);
+                if (got != nocopy_bytes)
+                    bb_free(got);
+            }
             RETURN(kOTNoError);
             return;
         }
@@ -1747,9 +1824,10 @@ static void ot_Free(ppc_cpu *c) /* (ptr, structType) */
 void ot_unsupported(ppc_cpu *c) { RETURN((uint32_t)kOTNotSupportedErr); }
 
 /* OTIoctl(ref, cmd, data): a raw stream's head takes it (ot_streams.c).  An
- * endpoint's stream is the host's socket: it says how much is waiting and
- * takes a flush; the modules and drivers that would answer anything more
- * aren't there (EINVAL, as STREAMS says for a command nobody knows). */
+ * endpoint's stream is the host's socket, with the program's modules on it
+ * if it has any (they take I_PUSH, I_POP, I_STR and their own); otherwise
+ * it says how much is waiting and takes a flush, and anything more is
+ * EINVAL, as STREAMS says for a command nobody knows. */
 static void ot_Ioctl(ppc_cpu *c)
 {
     PROVIDER(p);
@@ -1758,6 +1836,8 @@ static void ot_Ioctl(ppc_cpu *c)
     int32_t r;
     if (p->kind == P_STREAM) {
         r = ot_stream_ioctl(p, cmd, data);
+    } else if (ot_endpoint_ioctl(p, cmd, data, &r)) {
+        /* the modules on the endpoint's stream took it */
     } else if (cmd == 0x4101) { /* I_NREAD: the messages waiting, the first's bytes */
         int n = 0;
         if (p->fd >= 0 && ioctl(p->fd, FIONREAD, &n) != 0)
@@ -1770,6 +1850,7 @@ static void ot_Ioctl(ppc_cpu *c)
     } else {
         r = -3221; /* kEINVALErr */
     }
+    LOGF(LOG_TRAPS, "OT: OTIoctl %08X on provider %d -> %d\n", cmd, (int)(p - providers), r);
     ot_complete(c, p, 0x21000005 /* kStreamIoctlEvent */, r, data);
 }
 
