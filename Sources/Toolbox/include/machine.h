@@ -351,9 +351,8 @@ bool machine_picture_rgba(const uint8_t *pict, size_t len, uint8_t **rgba, int *
 bool machine_snd_pcm(const uint8_t *snd, size_t len, int16_t **pcm, uint32_t *frames, int *channels,
                      double *rate, int *bits);
 /* The redraw check: repaint everything (every window's content erased and
- * queued for update), and go on running after the instruction limit. */
+ * queued for update). */
 void machine_redraw_all(void);
-void machine_continue(uint64_t more);
 
 /* Set a Gestalt selector; gestalt_override's answers (the run's own,
  * before launch) also stand over a PowerPC program's. */
@@ -382,6 +381,12 @@ void machine_post_key(int charcode, int keycode, unsigned modifiers, int down, i
 void machine_script_add(uint64_t at, int kind, int a, int b, int c);
 /* A scripted screenshot at an instruction count (snap:F.png, headless). */
 void machine_script_add_snap(uint64_t at, const char *path);
+/* The redraw check's script steps: kind 14 keeps the screen in slot a (0
+ * to 3), kind 13 repaints everything (machine_redraw_all) at the program's
+ * next GetNextEvent or WaitNextEvent.  A slot's screen (RGBA, w by h, the
+ * machine's own: not to be freed), and whether the repaint was done. */
+bool machine_redraw_check_grab(int slot, const uint8_t **rgba, int *w, int *h);
+bool machine_redraw_check_repainted(void);
 /* The scripted input dropped (a hibernated run's is its own). */
 void machine_script_clear(void);
 /* Scripted save points (kind 11: a 0 makes one, 1 restores the latest):

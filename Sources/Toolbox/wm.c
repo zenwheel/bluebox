@@ -625,13 +625,24 @@ static void wdef_grow_icon(gaddr w, int var, bool small)
     qrect c = qrect_get(w + GrafPort_portRect_off);
     if (native_frame(var) || theme_draw_grow(c, WindowRecord_hilited(w) != 0, small))
         return;
-    gaddr r = mm_scratch_ptr(8, false);
+    /* In black with a normal pen, whatever the program left the port's in,
+     * and those put back after, as the WDEF's own drawing does (Greg's
+     * Browser calls DrawGrowIcon with its grey theme pen still set). */
+    gaddr r = mm_scratch_ptr(8 + PenState_SIZEOF + 6, false);
+    gaddr pen = r + 8, fore = pen + PenState_SIZEOF;
+    tb_GetPenState(pen);
+    tb_GetForeColor(fore);
     tb_PenNormal();
-    tb_MoveTo((int16_t)(c.right - 16), c.top);
-    tb_LineTo((int16_t)(c.right - 16), (int16_t)(c.bottom - 1));
-    tb_MoveTo(c.left, (int16_t)(c.bottom - 16));
-    tb_LineTo((int16_t)(c.right - 1), (int16_t)(c.bottom - 16));
-    set_rect(r, c.bottom - 15, c.right - 15, c.bottom, c.right);
+    tb_ForeColor(33); /* blackColor */
+    /* The lines 15 in from the right and the bottom, where the standard
+     * scroll bars' edges are (right - 15 to right + 1, top - 1 to
+     * bottom - 14): drawn one further in, the box's erasing took the last
+     * row of a scroll bar drawn before it (INTERFAZED READ ME). */
+    tb_MoveTo((int16_t)(c.right - 15), c.top);
+    tb_LineTo((int16_t)(c.right - 15), (int16_t)(c.bottom - 1));
+    tb_MoveTo(c.left, (int16_t)(c.bottom - 15));
+    tb_LineTo((int16_t)(c.right - 1), (int16_t)(c.bottom - 15));
+    set_rect(r, c.bottom - 14, c.right - 14, c.bottom, c.right);
     tb_EraseRect(r);
     if (WindowRecord_hilited(w)) {
         set_rect(r, c.bottom - 12, c.right - 12, c.bottom - 3, c.right - 3);
@@ -640,6 +651,8 @@ static void wdef_grow_icon(gaddr w, int var, bool small)
         tb_EraseRect(r);
         tb_FrameRect(r);
     }
+    tb_RGBForeColor(fore);
+    tb_SetPenState(pen);
     tb_DisposePtr(r);
 }
 
@@ -981,6 +994,7 @@ void wm_rebuild_desk(void) { set_desk((int16_t)rd16(LM_MBarHeight)); }
 static gaddr desk_window;
 static void calc_all_vis(void);
 static void repaint(const hrgn *clobbered);
+static bool own_content_color(gaddr w, gaddr rgb);
 void display_windows_changed(void);
 
 static qrect rgn_bbox(gaddr rgn) { return qrect_get(rd32(rgn) + 2); }
@@ -1306,6 +1320,18 @@ static void repaint(const hrgn *clobbered)
                 hrgn_offset(&cont, dh, dv);
                 uint8_t bk[8];
                 qd_port_pattern(w, 1, bk);
+                /* A window with colours of its own is erased in its content
+                 * colour, as the Window Manager's PaintOne did (Shanghai II
+                 * sets a lavender one and leaves its board's background to
+                 * the erasing); others in the port's background, as
+                 * before. */
+                gaddr rgb = mm_scratch_ptr(12, false), saved_bk = rgb + 6;
+                bool own = qd_port_is_color(w) && own_content_color(w, rgb);
+                if (own) {
+                    tb_GetBackColor(saved_bk);
+                    tb_RGBBackColor(rgb);
+                    memcpy(bk, qd_pat_white, 8);
+                }
                 /* The Window Manager erases what was uncovered whatever
                  * clip the program has left set, which may leave some of
                  * its window out; only the visRgn limits it. */
@@ -1316,6 +1342,9 @@ static void repaint(const hrgn *clobbered)
                 hrgn_rect(&open, (qrect){ -32767, -32767, 32767, 32767 });
                 rgn_write(GrafPort_clipRgn(w), &open);
                 qd_fill_region(w, &cont, bk, patCopy);
+                if (own)
+                    tb_RGBBackColor(saved_bk);
+                tb_DisposePtr(rgb);
                 rgn_write(GrafPort_clipRgn(w), &clip);
                 hrgn_free(&clip);
                 hrgn_free(&open);
@@ -2897,6 +2926,27 @@ static gaddr aux_of(gaddr w)
         if (rd32(rd32(h) + AW_OWNER) == w)
             return h;
     return 0;
+}
+
+/* A window's own content colour (wContentColor in the colour table that
+ * SetWinColor or its 'wctb' gave it), as RGB, into rgb; false for one with
+ * the default table. */
+static bool own_content_color(gaddr w, gaddr rgb)
+{
+    gaddr h = w ? aux_of(w) : 0;
+    gaddr ct = h ? rd32(rd32(h) + AW_CTABLE) : 0;
+    if (!ct || !rd32(ct))
+        return false;
+    gaddr t = rd32(ct);
+    int n = (int16_t)rd16(t + 6) + 1;
+    for (int i = 0; i < n && i < 256; i++) {
+        gaddr e = t + 8 + (uint32_t)i * 8;
+        if (rd16(e) == 0) { /* wContentColor */
+            gmemcpy(rgb, e + 2, 6);
+            return true;
+        }
+    }
+    return false;
 }
 
 /* The default: content white, frame, text and highlight black, title bar

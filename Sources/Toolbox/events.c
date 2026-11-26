@@ -149,7 +149,8 @@ typedef struct {
     uint64_t at;
     int kind; /* 0 key, 1 mouse, 2 menu, 3 key down, 4 key up, 5 screenshot (a: its path's index),
                * 6 suspend or resume, 7 and 8 the scroll wheel, 9 the host's Suspend for a: ms,
-               * 10 sync, 11 a save point (a: MACHINE_SAVEPOINT_*) */
+               * 10 sync, 11 a save point (a: MACHINE_SAVEPOINT_*), 12 the programmer's switch,
+               * 13 everything repainted (the redraw check), 14 the screen kept (a: its slot) */
     int a, b, c;
     uint32_t seq; /* the order the steps were queued in */
 } script_step;
@@ -169,6 +170,61 @@ void machine_script_add(uint64_t at, int kind, int a, int b, int c)
         i--;
     }
     script[i] = (script_step){ at, kind, a, b, c, ++script_seq };
+}
+
+/* The redraw check (--redraw-check): screens kept at scripted counts, and
+ * everything repainted as if uncovered, at the program's next call for an
+ * event (GetNextEvent or WaitNextEvent, at whatever depth: in ModalDialog's
+ * loop too), where on a Mac another program's window going away would
+ * have given it its update events.  Done from the script, not after the
+ * run, as a run stopped inside a Toolbox loop or a callback cannot go on. */
+enum { REDRAW_GRABS = 4 };
+BB_HOST static uint8_t *redraw_grab[REDRAW_GRABS];
+BB_HOST static int redraw_grab_w[REDRAW_GRABS], redraw_grab_h[REDRAW_GRABS];
+BB_HOST static bool redraw_due, redraw_done;
+
+static void redraw_keep(int slot)
+{
+    if (slot < 0 || slot >= REDRAW_GRABS)
+        return;
+    int w = 0, h = 0;
+    machine_screen_size(&w, &h);
+    bb_host_free(redraw_grab[slot]);
+    redraw_grab[slot] = bb_host_malloc((size_t)w * (size_t)h * 4);
+    redraw_grab_w[slot] = w;
+    redraw_grab_h[slot] = h;
+    machine_screen_rgba(0, 0, w, h, redraw_grab[slot]);
+}
+
+static void events_redraw_point(void)
+{
+    if (!redraw_due)
+        return;
+    redraw_due = false;
+    redraw_done = true;
+    LOGF(LOG_TRAPS, "  redraw check: everything repainted\n");
+    machine_redraw_all();
+}
+
+bool machine_redraw_check_grab(int slot, const uint8_t **rgba, int *w, int *h)
+{
+    if (slot < 0 || slot >= REDRAW_GRABS || !redraw_grab[slot])
+        return false;
+    *rgba = redraw_grab[slot];
+    *w = redraw_grab_w[slot];
+    *h = redraw_grab_h[slot];
+    return true;
+}
+
+bool machine_redraw_check_repainted(void) { return redraw_done; }
+
+static void redraw_check_reset(void)
+{
+    for (int i = 0; i < REDRAW_GRABS; i++) {
+        bb_host_free(redraw_grab[i]);
+        redraw_grab[i] = NULL;
+    }
+    redraw_due = redraw_done = false;
 }
 
 static char **snap_paths;
@@ -195,7 +251,9 @@ void events_script_clear(void)
     bb_free(snap_paths);
     snap_paths = NULL;
     nsnap_paths = 0;
+    redraw_check_reset();
 }
+
 
 BB_HOST static machine_savepoint_fn savepoint_fn;
 BB_HOST static void *savepoint_ctx;
@@ -343,7 +401,7 @@ void events_after_savepoint_restore(void)
 uint64_t events_script_next_at(void)
 {
     for (int i = script_next; i < nscript; i++)
-        if (script[i].kind != 5 && script[i].kind != 11)
+        if (script[i].kind != 5 && script[i].kind != 11 && script[i].kind != 14)
             return script[i].at;
     return 0;
 }
@@ -377,6 +435,8 @@ void events_script_pump(uint64_t now)
         case 9: machine_pause_for((uint32_t)s.a); break; /* held still from the next pause point */
         case 10: break; /* sync: no input, only a point the clock stops at */
         case 12: machine_debug_break(); break; /* the programmer's switch: into the debugger */
+        case 13: redraw_due = true; break; /* done at the next call for an event */
+        case 14: redraw_keep(s.a); break;
         case 11: /* a save point made or put back: by the host, at the next safe point */
             if (s.a == MACHINE_SAVEPOINT_SAVE) {
                 save_step_due = s.at;
@@ -1203,6 +1263,7 @@ static bool gne_take(int16_t em, gaddr evt)
 
 int8_t tb_GetNextEvent(int16_t em, gaddr evt)
 {
+    events_redraw_point();
     pace_poll(PACE_EVENT);
     sound_pump();
     speech_pump();
@@ -1351,6 +1412,7 @@ static int8_t mouse_moved_event(gaddr evp)
 int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
 {
     wne_calls++;
+    events_redraw_point();
     pace_poll(PACE_EVENT);
     sleep = carbon_event_loop_turn(sleep); /* Carbon timers, posted events, MP tasks */
     machine_advance_ticks();

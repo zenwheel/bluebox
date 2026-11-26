@@ -410,8 +410,9 @@ gaddr tb_LNew(gaddr rview, gaddr bounds, uint32_t csize, int16_t proc, gaddr win
 {
     qrect b = qrect_get(bounds), v = qrect_get(rview);
     int rows = b.bottom - b.top, cols = b.right - b.left;
-    LOGF(LOG_TRAPS, "  LNew view %d,%d,%d,%d bounds %d,%d,%d,%d proc %d draw %d grow %d h %d v %d\n", v.top, v.left,
-         v.bottom, v.right, b.top, b.left, b.bottom, b.right, proc, draw, grow, scrollh, scrollv);
+    LOGF(LOG_TRAPS, "  LNew view %d,%d,%d,%d bounds %d,%d,%d,%d cell %d,%d proc %d draw %d grow %d h %d v %d\n", v.top,
+         v.left, v.bottom, v.right, b.top, b.left, b.bottom, b.right, pt_v(csize), pt_h(csize), proc, draw, grow,
+         scrollh, scrollv);
     if (rows < 0 || cols < 0)
         return 0;
     gaddr list = tb_NewHandle((int32_t)(ListRec_cellArray_off + (uint32_t)(rows * cols + 1) * 2), false, true);

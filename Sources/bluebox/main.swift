@@ -233,11 +233,13 @@ func usage() -> Never {
           --scale S  host points per Mac pixel: 1, 1.5, 2 or 3 (default 1, or the app's or the
                      default setting), so classic interfaces are bigger on modern displays
           --screenshot P  write the screen to PNG file P when the run ends
-          --redraw-check P  when the run ends waiting, repaint everything, let the program
-                     redraw (5 million instructions) and compare, leaving out pixels
-                     that change on their own: the differences go to
+          --redraw-check P  at the end of the run (--max), repaint everything at the
+                     program's next call for an event, let it redraw (5 million
+                     instructions) and compare, leaving out pixels that change on
+                     their own (over 10 million before): the differences go to
                      PNG file P, with P-before.png and P-after.png (screens where
-                     incremental drawing missed something)
+                     incremental drawing missed something); the run is 15 million
+                     instructions longer
           --print-to F  print to PDF file F instead of the print panel (headless runs)
           --speech S  speech through system (NSSpeechSynthesizer, the default), avspeech
                      (AVSpeechSynthesizer, also used when the system one is missing)
@@ -1668,9 +1670,20 @@ func runCommand(_ args: [String], resume: String? = nil) {
         hibernateContext = HibernateContext(app: app, args: args, title: (app as NSString).lastPathComponent,
                                             screen: [bootWidth, bootHeight], depth: bootDepth, display: "headless")
     }
-    let budget = maxInstructions
+    // The redraw check's steps (machine.h): the screen kept three times
+    // 5 million instructions apart, everything repainted, and kept again.
+    let checkLength: UInt64 = redrawCheck != nil ? 15_000_000 : 0
+    let budget = maxInstructions + checkLength
     let start = machine_instruction_count()
-    machine_set_instruction_limit(start + maxInstructions)
+    if redrawCheck != nil {
+        let at = start + maxInstructions
+        for (slot, after) in [(0, 0), (1, 5_000_000), (2, 10_000_000)] as [(Int32, UInt64)] {
+            machine_script_add(at + after, 14, slot, 0, 0)
+        }
+        machine_script_add(at + 10_000_000, 13, 0, 0, 0)
+        machine_script_add(at + 15_000_000, 14, 3, 0, 0)
+    }
+    machine_set_instruction_limit(start + budget)
     queueScript(keyScript, start: start)
     if !debuggerScript.isEmpty { startDebuggerScript(debuggerScript, setMode: !debuggerGiven) }
     if let gdbPort { startGDBStub(gdbPort) }
@@ -1734,7 +1747,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let screenshot {
         if machine_screenshot(screenshot) { print("screenshot: \(screenshot)") } else { eprint("could not write \(screenshot)\n") }
     }
-    if let redrawCheck, machine_waiting_for_input() || status == RUN_LIMIT {
+    if let redrawCheck {
         redrawCheckReport(redrawCheck)
     }
 
@@ -2301,38 +2314,42 @@ extension String {
     }
 }
 
-/// The redraw check: what is on the screen now, against what the program
-/// draws after everything is uncovered and updated again.  Programs that
-/// animate differ anyway; static screens should not.
+/// The redraw check: what was on the screen, against what the program
+/// drew after everything was uncovered and updated again (the screens the
+/// script kept, machine.h).  Programs that animate differ anyway; static
+/// screens should not.
 func redrawCheckReport(_ out: String) {
+    var shots: [[UInt32]] = []
     var w: Int32 = 0, h: Int32 = 0
-    machine_screen_size(&w, &h)
+    for slot in 0..<Int32(4) {
+        var p: UnsafePointer<UInt8>?
+        var sw: Int32 = 0, sh: Int32 = 0
+        guard machine_redraw_check_grab(slot, &p, &sw, &sh), let p else {
+            print("redraw check: not made (the run ended first)")
+            return
+        }
+        if slot == 0 { w = sw; h = sh }
+        guard sw == w && sh == h else {
+            print("redraw check: not made (the screen changed size)")
+            return
+        }
+        let n = Int(w) * Int(h)
+        shots.append(p.withMemoryRebound(to: UInt32.self, capacity: n) { Array(UnsafeBufferPointer(start: $0, count: n)) })
+    }
+    if !machine_redraw_check_repainted() {
+        print("redraw check: not made (the program asked for no events)")
+        return
+    }
     let n = Int(w) * Int(h)
-    func grab() -> [UInt32] {
-        var px = [UInt32](repeating: 0, count: n)
-        px.withUnsafeMutableBytes { machine_screen_rgba(0, 0, w, h, $0.baseAddress!.assumingMemoryBound(to: UInt8.self)) }
-        return px
-    }
-    func runOn() {
-        machine_continue(5_000_000)
-        _ = machine_run(5_000_000)
-    }
+    let (s0, s1, before, after) = (shots[0], shots[1], shots[2], shots[3])
     // Pixels that change on their own (animation, a blinking caret) over two
     // intervals left alone are not counted.
-    let s0 = grab()
-    runOn()
-    let s1 = grab()
-    runOn()
-    let before = grab()
     var moving = [Bool](repeating: false, count: n)
     var nmoving = 0
     for i in 0..<n where s0[i] != s1[i] || s1[i] != before[i] {
         moving[i] = true
         nmoving += 1
     }
-    machine_redraw_all()
-    runOn()
-    let after = grab()
     var differ = 0
     var minX = Int(w), minY = Int(h), maxX = -1, maxY = -1
     var diff = after
