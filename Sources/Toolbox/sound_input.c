@@ -191,6 +191,9 @@ static void host_capture(bool on)
 
 static const char device_name[] = "Built-in";
 
+/* The sequence grabber's sound channels taking samples (sound_input_grab). */
+static int grab_users;
+
 static void put_pstring(gaddr p, const char *s)
 {
     size_t n = strlen(s);
@@ -579,7 +582,8 @@ int16_t tb_SPBCloseDevice(int32_t refnum)
     if (--dev.opens <= 0) {
         dev.opens = 0;
         dev.writer = false;
-        host_capture(false);
+        if (!grab_users)
+            host_capture(false);
     }
     return noErr;
 }
@@ -1044,10 +1048,47 @@ int16_t tb_SndRecordToFile(gaddr filterp, uint32_t corner, int32_t quality, int1
     return err;
 }
 
+/* ---- The sequence grabber's sound channels ---- */
+
+/* A channel starts taking the device's samples, mono at hz. */
+void sound_input_grab_begin(double hz)
+{
+    if (!grab_users++ && !rec.active)
+        ring_reset(hz);
+    host_capture(true);
+}
+
+/* Up to `want` frames: the host's as they come, and silence for what it is
+ * more than half a second late with (all of it with no microphone, so a
+ * headless run records silence for as long as it records).  The frames
+ * given. */
+uint32_t sound_input_grab(int16_t *out, uint32_t want, double hz)
+{
+    if (!capturing) {
+        memset(out, 0, (size_t)want * sizeof *out);
+        return want;
+    }
+    uint32_t avail = ring_available(), late = (uint32_t)(hz / 2);
+    uint32_t n = ring_take(out, want < avail ? want : avail);
+    if (want > avail + late) {
+        uint32_t total = want - late;
+        memset(out + n, 0, (size_t)(total - n) * sizeof *out);
+        n = total;
+    }
+    return n;
+}
+
+void sound_input_grab_end(void)
+{
+    if (grab_users && !--grab_users && !dev.opens)
+        host_capture(false);
+}
+
 void sound_input_reset(void)
 {
-    if (dev.opens)
+    if (dev.opens || grab_users)
         host_capture(false);
+    grab_users = 0;
     bb_free(rec.host_buffer);
     memset(&rec, 0, sizeof rec);
     memset(&dev, 0, sizeof dev);

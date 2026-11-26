@@ -1229,6 +1229,7 @@ func postScriptLive(_ script: [String]) {
     DragOut.shared.install()
     if soundRecord == nil { ClassicAudio.shared.install() }
     ClassicSoundInput.shared.install()
+    if cameraWanted { ClassicVideoInput.shared.install() }
     if soundRecord == nil { ClassicMusic.shared.install() }
     ClassicMIDI.shared.install()
     GameControllers.shared.install()

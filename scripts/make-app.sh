@@ -167,6 +167,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<string>public.app-category.utilities</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Classic programs record sound through the microphone.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Classic programs digitize video from the camera, when you turn the camera setting on.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>The Blue Box Browser asks the Finder to empty the Trash when macOS keeps the Trash's contents from it.</string>
 	<key>NSLocalNetworkUsageDescription</key>

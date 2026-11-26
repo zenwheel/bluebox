@@ -361,12 +361,12 @@ int16_t tb_DMGetIndexedDisplayModeFromList(gaddr panelList, uint32_t itemIndex, 
         return kDMNotFoundErr;
     int w = mode_sizes[sizes[itemIndex]].w, h = mode_sizes[sizes[itemIndex]].h;
     static const int depths[3] = { 8, 16, 32 };
-    /* entry 28, name 256, timing 80 (20 used), depth block 20, 3 depth infos 20 each,
-     * 3 switch infos 16 each, 3 VPBlocks 42 each, resolution 32 */
-    gaddr m = mm_scratch_ptr(28 + 256 + 80 + 20 + 3 * (20 + 16 + 42) + 32, true);
+    /* entry 32, name 256, timing 80 (20 used), depth block 20, 3 depth infos 20 each,
+     * 3 switch infos 16 each, 3 VPBlocks 42 each, resolution 32, the mode's switch info 16 */
+    gaddr m = mm_scratch_ptr(32 + 256 + 80 + 20 + 3 * (20 + 16 + 42) + 32 + 16, true);
     if (!m)
         return memFullErr;
-    gaddr entry = m, name = m + 28, timing = name + 256, block = timing + 80, infos = block + 20;
+    gaddr entry = m, name = m + 32, timing = name + 256, block = timing + 80, infos = block + 20;
     gaddr switches = infos + 3 * 20, vps = switches + 3 * 16;
     char text[32];
     int len = snprintf(text, sizeof text, "%d x %d", w, h);
@@ -404,12 +404,21 @@ int16_t tb_DMGetIndexedDisplayModeFromList(gaddr panelList, uint32_t itemIndex, 
     wr32(res + 12, (uint32_t)h);
     wr32(res + 16, 60u << 16);
     wr16(res + 20, 0x85);
-    /* DMDisplayModeListEntryRec: flags, name, resolution, timing, depths, version */
+    /* The mode's VDSwitchInfoRec: the deepest depth's mode, the display mode. */
+    gaddr mode_sw = res + 32;
+    wr16(mode_sw, 0x85);
+    wr32(mode_sw + 2, 0x80 + itemIndex);
+    /* DMDisplayModeListEntryRec: flags, switch info, resolution, timing,
+     * depths, version, name, display info (BTV reads the name at 24 and
+     * the switch info at 4). */
     wr32(entry, 0);
-    wr32(entry + 4, name);
+    wr32(entry + 4, mode_sw);
     wr32(entry + 8, res);
     wr32(entry + 12, timing);
     wr32(entry + 16, block);
+    wr32(entry + 20, 1); /* kDisplayModeEntryVersionOne */
+    wr32(entry + 24, name);
+    wr32(entry + 28, 0);
     /* pascal void (void *userData, DMListIndexType index, DMDisplayModeListEntryPtr) */
     uint32_t args[3] = { userData, itemIndex, entry };
     if (listIterator)

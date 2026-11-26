@@ -36,7 +36,46 @@ FAMILIES = ["CallComponent", "Clock", "Curve", "DataCodec", "DataH", "FlashMedia
             "SpriteMedia", "TC", "TextExport", "TextMedia", "Tune", "Tweener", "VD", "VideoMedia", "XMLParse"]
 
 
-def family(name):
+# The sequence grabber's calls share one prefix but go to different
+# components with overlapping selectors: the grabber's own ('barg', SG),
+# every channel's (SGChannel), and those of the video, sound, text and
+# music channels and the settings panels.
+SG_CHANNEL = {"SGAlignChannelRect", "SGChannelGetCodecSettings", "SGChannelGetDataSourceName",
+              "SGChannelGetRequestedDataRate", "SGChannelPutPicture", "SGChannelSetCodecSettings",
+              "SGChannelSetDataSourceName", "SGChannelSetRequestedDataRate", "SGGetChannelBounds",
+              "SGGetChannelClip", "SGGetChannelDeviceList", "SGGetChannelInfo", "SGGetChannelMatrix",
+              "SGGetChannelMaxFrames", "SGGetChannelPlayFlags", "SGGetChannelSampleDescription",
+              "SGGetChannelTimeBase", "SGGetChannelTimeScale", "SGGetChannelUsage", "SGGetChannelVolume",
+              "SGGetDataRate", "SGInitChannel", "SGSetChannelBounds", "SGSetChannelClip", "SGSetChannelDevice",
+              "SGSetChannelMatrix", "SGSetChannelMaxFrames", "SGSetChannelPlayFlags", "SGSetChannelRefCon",
+              "SGSetChannelUsage", "SGSetChannelVolume", "SGWriteSamples"}
+SG_SOUND = {"SGSetSoundInputDriver", "SGGetSoundInputDriver", "SGSoundInputDriverChanged",
+            "SGSetSoundRecordChunkSize", "SGGetSoundRecordChunkSize", "SGSetSoundInputRate", "SGGetSoundInputRate",
+            "SGSetSoundInputParameters", "SGGetSoundInputParameters", "SGSetAdditionalSoundRates",
+            "SGGetAdditionalSoundRates"}
+SG_TEXT = {"SGSetFontName", "SGSetFontSize", "SGSetTextForeColor", "SGSetTextBackColor", "SGSetJustification",
+           "SGGetTextReturnToSpaceValue", "SGSetTextReturnToSpaceValue"}
+SG_MUSIC = {"SGGetInstrument", "SGSetInstrument"}
+SG_GRABBER = {"SGWriteMovieData", "SGAddFrameReference", "SGGetNextFrameReference", "SGGetTimeBase",
+              "SGSortDeviceList", "SGAddMovieData", "SGChangedSource", "SGAddExtendedFrameReference",
+              "SGGetNextExtendedFrameReference", "SGAddExtendedMovieData", "SGAddOutputDataRefToMedia"}
+
+
+def sg_family(name, sel):
+    if name.startswith("SGPanel"):
+        return "SGPanel"
+    for fam, names in (("SGChannel", SG_CHANNEL), ("SGSound", SG_SOUND), ("SGText", SG_TEXT),
+                       ("SGMusic", SG_MUSIC)):
+        if name in names:
+            return fam
+    if sel >= 0x100 and name not in SG_GRABBER:
+        return "SGVideo"
+    return "SG"
+
+
+def family(name, sel=0):
+    if name.startswith("SG") and name[2].isupper():
+        return sg_family(name, sel)
     best = None
     for f in FAMILIES:
         if name.startswith(f) and (len(name) == len(f) or name[len(f)].isupper()) and \
@@ -84,7 +123,7 @@ def scan(inc):
         f.write("# QuickTime component calls: name, selector, argument sizes, family (qt_calls.py)\n")
         for name in sorted(rows):
             sel, sizes = rows[name]
-            f.write(f"{name}\t0x{sel:04X}\t{sizes or '-'}\t{family(name)}\n")
+            f.write(f"{name}\t0x{sel:04X}\t{sizes or '-'}\t{family(name, sel)}\n")
     print(f"{len(rows)} calls, {len(bad)} mismatched", file=sys.stderr)
 
 

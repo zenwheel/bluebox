@@ -194,6 +194,12 @@ gives such a game Blue Box's engine answering as ATI's (`--rave-engine
 ati` for one run). It is off by default, since a game that finds it may
 take a path that draws wrongly (Tomb Raider II does).
 
+Video capture programs (BTV, VideoIN, BigEye) digitize a test pattern:
+colour bars and a running time code. `bluebox set <app> camera on` (or
+`--camera` for one run) gives them the Mac's camera as well, as QuickTime's
+default video digitizer; only in a window, and macOS asks once whether
+Blue Box may use it. Headless runs never touch the camera.
+
 Rootless, the Mac screen is the size of the display. A game that redraws the
 whole screen on a large display redraws millions of pixels a frame; `bluebox
 set <app> screen 1024x768` gives it a period screen instead: its windows are

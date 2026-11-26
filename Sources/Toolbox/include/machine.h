@@ -866,6 +866,19 @@ typedef bool (*machine_sound_input_fn)(bool start, void *ctx);
 void machine_set_sound_input_handler(machine_sound_input_fn fn, void *ctx);
 void machine_sound_input(const float *pcm, int frames, int channels, double rate);
 
+/* Video input from the host's camera, for QuickTime's video digitizers:
+ * only when the user asked for it (the camera setting) does the machine
+ * offer a camera digitizer beside its test pattern; set before the run
+ * boots, and never in a headless run or a test.  The handler starts
+ * capturing when a program first takes frames from that digitizer (start
+ * true; false if there is no camera) and stops when none does; frames come
+ * back through machine_video_input (32-bit BGRA rows; any thread), the
+ * latest kept. */
+void machine_set_camera(bool on);
+typedef bool (*machine_video_input_fn)(bool start, void *ctx);
+void machine_set_video_input_handler(machine_video_input_fn fn, void *ctx);
+void machine_video_input(const uint8_t *bgra, int width, int height, int row_bytes);
+
 /* ---- Game controllers ----
  * The host's game controllers, for InputSprocket: up to MACHINE_PADS of
  * them, each with its buttons (a mask of MACHINE_PAD_*), two sticks (-1 to

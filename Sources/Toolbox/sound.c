@@ -948,6 +948,7 @@ void sound_pump(void)
     sd_pump(true);
     sound_input_pump();
     qt_tune_pump();
+    qt_vdig_pump();
     in_pump = false;
 }
 

@@ -458,6 +458,7 @@ uint32_t components_register_c(uint32_t type, uint32_t subtype, uint32_t manufac
 int32_t components_call(uint32_t ci, gaddr params);
 uint32_t components_component_of(uint32_t ci);
 bool components_describe(uint32_t cid, uint32_t *type, uint32_t *subtype, uint32_t *manufacturer);
+bool components_name(uint32_t cid, char *out, size_t n);
 uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, uint32_t manufacturer);
 uint32_t components_open_component(uint32_t cid, int16_t *err);
 void qt_components_reset(void);
@@ -619,6 +620,12 @@ void sound_reset(void);
 void sound_input_pump(void);
 bool sound_input_busy(void);
 void sound_input_reset(void);
+/* The sequence grabber's sound channels on the device (sound_input.c). */
+void sound_input_grab_begin(double hz);
+uint32_t sound_input_grab(int16_t *out, uint32_t want, double hz);
+void sound_input_grab_end(void);
+/* Video digitizers' play-through, from the sound pump (qt_vdig.c). */
+void qt_vdig_pump(void);
 /* PCM straight to the host on a channel id of the caller's (movies). */
 void sound_host_pcm(int id, const int16_t *pcm, int frames, int nch, double rate, float volume);
 void sound_host_stop(int id);

@@ -2,11 +2,10 @@
  * QuickTimeLib's calls to the sequence grabber ('barg'), its channels
  * ('sgch'), video digitizers ('vdig') and movie import and export
  * components: each a call to the instance through the Component Manager,
- * with its selector and the sizes of its parameters.  Blue Box has no
- * such components, so the calls answer as for an instance that isn't
- * there (badComponentInstance); a program that opened none finds that
- * out rather than calling address 0 (VideoIN, BigEye, MacCRO and Marine
- * Aquarium, which import them weakly).
+ * with its selector and the sizes of its parameters.  The grabber, its
+ * channels and digitizers of ours are qt_seqgrab.c and qt_vdig.c; a call
+ * to an instance that isn't there answers badComponentInstance, so a
+ * program that opened none finds that out rather than calling address 0.
  */
 #include "ppc_bridge.h"
 #include "tb_internal.h"

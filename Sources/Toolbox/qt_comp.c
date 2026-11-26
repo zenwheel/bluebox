@@ -24,6 +24,7 @@ void qt_dhlr_register(void); /* qt_dhlr.c */
 void qt_mhlr_register(void); /* qt_mhlr.c */
 void qt_spriteworld_reset(void); /* qt_spriteworld.c */
 void qt_tween_register(void);     /* qt_tween.c */
+void qt_seqgrab_register(void);   /* qt_seqgrab.c */
 
 #define MAX_SLOTS 1024 /* the Component Manager's instances (their IDs' low word) */
 
@@ -141,10 +142,14 @@ static int32_t dispatch(uint32_t ci, gaddr params, void *cookie)
         return qtcBadSelector;
     }
     k.call = class_call(cls, k.what);
-    if (!k.call)
+    if (!k.call) {
+        LOGF(LOG_UNIMPL, "  %s: selector %d not taken\n", cls->name, k.what);
         return qtcBadSelector;
+    }
     read_args(&k, size);
-    return cls->fn(&k);
+    int32_t r = cls->fn(&k);
+    LOGF(LOG_TRAPS, "  %s -> %d\n", k.call->name, r);
+    return r;
 }
 
 uint32_t qtc_register(qtc_class *cls)
@@ -230,5 +235,6 @@ void qt_components_reset(void)
     qt_movie_controls_reset();
     qt_export_register();
     qt_idh_register();
+    qt_seqgrab_register();
     qt_stream_reset();
 }

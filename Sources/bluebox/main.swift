@@ -41,6 +41,10 @@ nonisolated(unsafe) var speechBackend = "system"
 nonisolated(unsafe) var speechGiven = false
 /// --sound record:FILE: the host's sound and MIDI logged, played nowhere.
 nonisolated(unsafe) var soundRecord: String?
+/// The host's camera for QuickTime's video digitizers: asked for (--camera
+/// or the camera setting) in a run with a window; the windowed hosts then
+/// give the machine the camera (ClassicVideoInput).
+nonisolated(unsafe) var cameraWanted = false
 /// --sound offline: a headless run's sound and music through the host's
 /// engines, rendered to nowhere (no output device).
 nonisolated(unsafe) var soundOffline = false
@@ -188,6 +192,9 @@ func usage() -> Never {
                      for games that want ATI's: Bugdom and Nanosaur then have their fog and
                      larger 3D view, Tomb Raider I and II draw through RAVE; those get it
                      unless the run or their settings say otherwise)
+          --camera   QuickTime's sequence grabber may digitize the host's camera (a digitizer
+                     called Camera, the default one, beside the test pattern); only with a
+                     window, and macOS asks once whether Blue Box may use the camera
           --fpu F    floating point: none, 68881, 68882 or 68040 (default: the machine's, else the
                      68040's own, a 68882 with a 68030, none with a 68020 or 68000)
           --timing T  fast (the default) or accurate: a 68000 at a compact Mac's speed, its
@@ -352,7 +359,7 @@ func usage() -> Never {
       bluebox set <app>|--default [depth 1|2|4|8|16|32|default]
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
                 [rave-engine ati|standard|default] [system V|default] [carbonlib V|default]
-                [quicktime V|default]
+                [quicktime V|default] [camera on|off|default]
                 [grace-area N|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
@@ -828,6 +835,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var cpuModel: Int32?
     var powerPCModel: String?
     var raveEngineOption: String?
+    var cameraOption = false
     var graceAreaOption: Int?
     var fpuModel: Int32?
     var addressingBits: Int32?
@@ -1011,6 +1019,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
             i += 1
             guard i < args.count, let n = Int(args[i]), (0...128).contains(n) else { fail("--grace-area expects 0 to 128 bytes") }
             graceAreaOption = n
+        case "--camera": cameraOption = true
         case "--rave-engine":
             i += 1
             guard i < args.count, ["ati", "standard"].contains(args[i]) else { fail("--rave-engine expects ati or standard") }
@@ -1319,6 +1328,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
     let raveEngine = raveEngineOption ?? settings(for: app)?.raveEngine
         ?? requiredRAVEEngine(application: app) ?? saved.raveEngine
     machine_set_rave_engine(raveEngine == "ati" ? 1 : 0)
+    // The camera: only when asked for, in a run with a window (never
+    // headless or walking menus: the test pattern stands in there, the
+    // same frames each run).
+    cameraWanted = (cameraOption || saved.camera == true) && interactive
+    machine_set_camera(cameraWanted)
     // Grace areas: as chosen, else what the program is known to need, else the default.
     if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
         machine_set_heap_grace(Int32(g), true)

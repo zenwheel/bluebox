@@ -64,6 +64,7 @@ private func versionString(_ path: String) -> String? {
 
 /// Why the application may ask for the microphone (the Sound Input Manager).
 private let microphoneUsage = "Classic programs record sound through the microphone."
+private let cameraUsage = "Classic programs digitize video from the camera, when you turn the camera setting on."
 
 /// The bundle's scripting dictionary (sdef), so Script Editor shows the
 /// program's terms and AppleScript can say `tell application "Scriptable
@@ -164,6 +165,7 @@ func infoPlist(app: String, name: String, executable: String, bundle: FinderBund
         "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": true,
         "NSMicrophoneUsageDescription": microphoneUsage,
+        "NSCameraUsageDescription": cameraUsage,
         "NSPrincipalClass": "NSApplication",
         bundleAppKey: app,
     ]
@@ -370,6 +372,7 @@ func reexecInNamedBundle(app: String, given: String? = nil) {
         "CFBundlePackageType": "APPL",
         "NSHighResolutionCapable": true,
         "NSMicrophoneUsageDescription": microphoneUsage,
+        "NSCameraUsageDescription": cameraUsage,
         "NSPrincipalClass": "NSApplication",
         bundleAppKey: app,
     ]

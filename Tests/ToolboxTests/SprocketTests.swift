@@ -333,13 +333,19 @@ extension BlueBox {
         }
 
         nonisolated(unsafe) static var timingFlags: [UInt32] = []
+        nonisolated(unsafe) static var names: [String] = []
+        nonisolated(unsafe) static var modes: [UInt32] = []
 
         /// The Display Manager's mode entries carry a VDTimingInfoRec whose
         /// csTimingFlags (at 16) say the mode is valid and safe: StarCraft
-        /// takes no mode without them.
+        /// takes no mode without them.  The entry's other fields are where
+        /// Displays.h has them: the switch info at 4, the name at 24 (BTV
+        /// copies the name into a buffer on its stack).
         @Test func modeListTimingsAreValid() {
             bootMachine()
             Self.timingFlags = []
+            Self.names = []
+            Self.modes = []
             // pascal void (void *userData, DMListIndexType, DMDisplayModeListEntryPtr)
             let iterator = native_register({ c, _ in
                 guard let c else { return }
@@ -348,6 +354,9 @@ extension BlueBox {
                 _ = cpu_pop32(c)
                 _ = cpu_pop32(c)
                 DrawSprocket.timingFlags.append(rd32(rd32(entry + 12) + 16))
+                let name = rd32(entry + 24)
+                DrawSprocket.names.append(String(decoding: (0..<Int(rd8(name))).map { rd8(name + 1 + UInt32($0)) }, as: UTF8.self))
+                DrawSprocket.modes.append(rd32(rd32(entry + 4) + 2))
                 cpu_push32(c, ret)
             }, "test mode iterator", 0)
             let count: UInt32 = 0x6000_0200, list: UInt32 = 0x6000_0204
@@ -361,6 +370,8 @@ extension BlueBox {
             #expect(call("DMNewDisplayModeList", [0, 0, 0, count, list]) == 0 && rd32(count) > 0)
             #expect(call("DMGetIndexedDisplayModeFromList", [rd32(list), 0, 0, iterator, 0]) == 0)
             #expect(Self.timingFlags == [3])
+            #expect(Self.names == ["640 x 480"])
+            #expect(Self.modes == [0x80])
         }
     }
 }

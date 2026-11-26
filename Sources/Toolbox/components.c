@@ -799,6 +799,24 @@ bool components_describe(uint32_t cid, uint32_t *type, uint32_t *subtype, uint32
     return true;
 }
 
+/* The component's name (its 'thng' name, or ours), for natives; "" when it has none. */
+bool components_name(uint32_t cid, char *out, size_t n)
+{
+    component *k = comp_of(cid);
+    if (!n)
+        return false;
+    out[0] = 0;
+    if (!k)
+        return false;
+    gaddr p = k->name && rd32(k->name) ? rd32(k->name) : 0;
+    if (p) {
+        size_t len = rd8(p) < n - 1 ? rd8(p) : n - 1;
+        gget(out, p + 1, (uint32_t)len);
+        out[len] = 0;
+    }
+    return true;
+}
+
 /* FindNextComponent for natives: description fields of 0 match anything. */
 uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, uint32_t manufacturer)
 {

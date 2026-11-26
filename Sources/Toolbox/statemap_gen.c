@@ -3456,6 +3456,13 @@ const hb_static hb_statics[] = {
     { "Toolbox/qt_native.c", "any_reader", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/qt_scdi.c", "scs", 1056, 219, 0x78240b50c4a54165 },
     { "Toolbox/qt_scdi.c", "settings_text.buf", 40, 0, 0x2814ba0914fb324c },
+    { "Toolbox/qt_seqgrab.c", "dialog", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/qt_seqgrab.c", "dialog_filter", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/qt_seqgrab.c", "dialog_refcon", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/qt_seqgrab.c", "filter_stub", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/qt_seqgrab.c", "grabber_class", 128, 214, 0x82bce30e13fdc194 },
+    { "Toolbox/qt_seqgrab.c", "sound_class", 128, 214, 0x82bce30e13fdc194 },
+    { "Toolbox/qt_seqgrab.c", "video_class", 128, 214, 0x82bce30e13fdc194 },
     { "Toolbox/qt_spriteworld.c", "sprites", 49152, 220, 0x78d1d0dd7c21c74b },
     { "Toolbox/qt_spriteworld.c", "worlds", 3584, 221, 0x92ca34d373b53aa9 },
     { "Toolbox/qt_stream.c", "app_name", 256, 0, 0x0974796a4c8d2062 },
@@ -3484,6 +3491,9 @@ const hb_static hb_statics[] = {
     { "Toolbox/qt_util.c", "prefs", 128, 48, 0x4470c681db0aa207 },
     { "Toolbox/qt_util.c", "sooner", 128, 228, 0x05ab0f36c0095cc3 },
     { "Toolbox/qt_util.c", "wall_clock", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/qt_vdig.c", "camera_class", 128, 214, 0x82bce30e13fdc194 },
+    { "Toolbox/qt_vdig.c", "camera_users", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/qt_vdig.c", "pattern_class", 128, 214, 0x82bce30e13fdc194 },
     { "Toolbox/qt_vr.c", "qt_vr_movie_modifiers.held", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/qt_vr.c", "vr_animate.carry", 8, 21, 0xbfaeadbb81e358d8 },
     { "Toolbox/qt_vr.c", "vrs", 24064, 229, 0xf3a2c8839ab8f815 },
@@ -3576,6 +3586,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/sound_input.c", "capturing", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/sound_input.c", "dev", 48, 0, 0xccefc790c6bc8106 },
     { "Toolbox/sound_input.c", "filter_stub", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/sound_input.c", "grab_users", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/sound_input.c", "inner_buffer", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/sound_input.c", "inner_size", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/sound_input.c", "phase", 8, 0, 0x0a8c63534ea8bcfa },
@@ -3784,7 +3795,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1819;
+const unsigned hb_nstatics = 1830;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
