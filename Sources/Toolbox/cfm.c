@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 
 #include "carbon_events.h"
+#include "cfm68k.h"
 #include "forks.h"
 #include "hostgl.h"
 #include "machine.h"
@@ -189,6 +190,20 @@ static void dispatch_native(ppc_cpu *c, uint32_t index)
 }
 
 static gaddr native_tvector(void (*fn)(ppc_cpu *), const char *name);
+
+/* For cfm68k.c: the call to the native behind one of our transition
+ * vectors made for a CFM-68K caller, the arguments in c's registers where
+ * a PowerPC caller's would be and c->lr its return address. */
+bool cfm_call_native(ppc_cpu *c, gaddr tv)
+{
+    gaddr code = tv ? rd32(tv) : 0;
+    uint32_t op = code ? rd32(code) : 0;
+    if ((op & 0xFC000000u) != PPC_NATIVE_OP)
+        return false;
+    c->pc = code + 4;
+    dispatch_native(c, op & 0x03FFFFFFu);
+    return true;
+}
 
 /* A transition vector (code, TOC) whose code calls fn. */
 gaddr cfm_native_tvector(void (*fn)(ppc_cpu *), const char *name) { return native_tvector(fn, name); }
@@ -738,6 +753,38 @@ static bool reloc_run(reloc_state *s, uint32_t from, uint32_t to)
     return true;
 }
 
+/* For the CFM-68K loader (cfm68k.c): 68k containers' pattern data and
+ * relocations are PowerPC ones'. */
+bool cfm_pef_unpack(const uint8_t *p, const uint8_t *end, gaddr out, uint32_t outsize)
+{
+    return unpack_pattern(p, end, out, outsize);
+}
+
+bool cfm_pef_relocate(const uint8_t *instr, uint32_t count, const uint32_t *deltas, int nsections, gaddr target,
+                      const gaddr *imports, const gaddr *is_routine, uint32_t nimports, char *err, size_t errlen)
+{
+    section *sections = bb_calloc((size_t)(nsections > 0 ? nsections : 1), sizeof *sections, BB_TAG(section));
+    for (int i = 0; i < nsections; i++)
+        sections[i].delta = deltas[i];
+    reloc_state st = {
+        .instr = instr,
+        .sections = sections,
+        .nsections = nsections,
+        .imports = imports,
+        .is_routine = is_routine,
+        .nimports = nimports,
+        .target_base = target,
+        .reloc = target,
+        .sect_c = nsections > 0 ? deltas[0] : 0,
+        .sect_d = nsections > 1 ? deltas[1] : 0,
+        .err = err,
+        .errlen = errlen,
+    };
+    bool ok = reloc_run(&st, 0, count);
+    bb_free(sections);
+    return ok;
+}
+
 /* The imports nothing provides, "Library:symbol" separated by spaces, for
  * the census; data imports are marked with a star. */
 static char *missing_imports;
@@ -946,6 +993,8 @@ static gaddr data_import(const char *name)
     }
     return a;
 }
+
+gaddr cfm_data_symbol(const char *name) { return data_import(name); }
 
 static bool frag_find_export(const fragment *f, const char *name, gaddr *addr, uint8_t *cls)
 {
@@ -2201,6 +2250,7 @@ void cfm_reset(void)
     cfm_ppc_stack_lo = 0;
     cfm_ppc_appl_limit = 0;
     code_check_reset(); /* the last program's code */
+    cfm68k_reset();
 }
 
 /* The PowerPC processor, set up once per launch: a stack of its own (1 MB,
@@ -2874,7 +2924,8 @@ void raw_CodeFragmentDispatch(cpu68k *c, uint16_t tw)
     for (int i = n - 1; i >= 0; i--)
         regs.gpr[3 + i] = cpu_pop32(c);
     LOGF(LOG_TRAPS, "  CodeFragmentDispatch selector %u\n", sel);
-    calls[sel](&regs);
+    if (!cfm68k_dispatch(sel, &regs)) /* a 68k fragment's: CFM-68K's */
+        calls[sel](&regs);
     wr16(c->a[7], (uint16_t)regs.gpr[3]); /* the OSErr */
     cpu_push32(c, ret);
 }

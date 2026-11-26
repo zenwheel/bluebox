@@ -1009,6 +1009,76 @@ def gen_traps():
     return len(by_trap), len(dispatchers), len(impl), errors
 
 
+# ---------------------------------------------------------------------------
+# CFM-68K (cfm68k.c): how many longs of arguments each exported name takes.
+# A CFM-68K caller pushes a routine's arguments last first, each widened to
+# a long (a 64-bit value takes two), and the routine pops them itself, so
+# the glue that hands the call to the PowerPC export has to know how many.
+# The names and arguments are the PowerPC exports' (gen_ppc): a PB call's
+# plain name takes the async bit as an argument, its Sync and Async forms
+# don't, and the other trap bits are fixed by the name.
+
+def cfm68k_arg_longs(fn, variant, name):
+    n = 0
+    for a in fn.get("args") or []:
+        reg = a.get("register") or ""
+        if reg.startswith("TrapBit"):
+            if variant is None and name.startswith("PB"):
+                n += 1
+            continue
+        try:
+            ti = type_info(a["type"])
+            n += 2 if ti.scalar and ti.size == 8 else 1
+        except (KeyError, ValueError):
+            n += 1
+    ret = clean(fn.get("return") or "void")
+    try:
+        rti = type_info(ret) if ret != "void" else None
+    except (KeyError, ValueError):
+        rti = None
+    if rti is not None and (rti.struct is not None or ret in PPC_STRUCT_RESULTS):
+        n += 1  # the result's address, as the PowerPC export takes it
+    return n
+
+
+def gen_cfm68k():
+    rows = {}
+    for fn in functions:
+        name = fn.get("name")
+        if not name or not re.match(r"^[A-Za-z_]\w*$", name):
+            continue
+        variants = list(fn.get("variants") or [])
+        if not variants and name.startswith("PB") and any(
+                (a.get("register") or "") == "TrapBit<0x400>" for a in fn.get("args") or []):
+            variants = [name + "Sync", name + "Async"]
+        rows.setdefault(name, cfm68k_arg_longs(fn, None, name))
+        for v in variants:
+            if v != name:
+                rows.setdefault(v, cfm68k_arg_longs(fn, v, name))
+    for v in lowmems:
+        name = v["name"]
+        if re.match(r"^[A-Z]\w*$", name):
+            rows.setdefault(f"LMGet{name}", 0)
+            rows.setdefault(f"LMSet{name}", 1)
+    # QuickTime's component calls (qt_calls.py's table): the instance, then
+    # the arguments after it.
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "defs", "qt_calls.tsv")) as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) >= 3:
+                rows.setdefault(cols[0], 1 + (0 if cols[2] == "-" else len(cols[2])))
+    out = [HEADER, "#include \"cfm68k.h\"\n\n",
+           "/* Each name's arguments, in longs, as a CFM-68K caller pushes them. */\n",
+           "const cfm68k_arg_count cfm68k_arg_counts[] = {\n"]
+    for name in sorted(rows):
+        out.append(f'    {{"{name}", {rows[name]}}},\n')
+    out.append("};\nconst unsigned cfm68k_arg_count_n = sizeof cfm68k_arg_counts / sizeof cfm68k_arg_counts[0];\n")
+    write(os.path.join(OUT_TOOLBOX, "cfm68k_gen.c"), "".join(out))
+    return len(rows)
+
+
 def write(path, text):
     old = None
     if os.path.exists(path):
@@ -1037,6 +1107,7 @@ def main():
     n_lm = gen_lowmem()
     n_st, n_bad, n_mis = gen_structs()
     n_tr, n_disp, n_impl, errs = gen_traps()
+    gen_cfm68k()
     print(f"lowmem: {n_lm}  structs: {n_st} ({n_bad} unresolved, {n_mis} size overrides)  "
           f"traps: {n_tr}  dispatchers: {n_disp}  implemented: {n_impl}  "
           f"unusable signatures: {len(errs)}")

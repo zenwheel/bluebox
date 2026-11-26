@@ -25,6 +25,7 @@
 #include "thme.h"
 #include "sysres_gen.h"
 #include "chooser.h"
+#include "cfm68k.h"
 #include "machine.h"
 #include "qd3d.h"
 #include "jit.h"
@@ -1127,13 +1128,11 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
         start_jit(app_path);
         return cfm_launch(app_path, err, errlen);
     }
-    /* A CFM-68K application: its CODE 0 has an empty jump table (the
-     * Process Manager hands such a program to the CFM-68K runtime), so
-     * started as a classic one it runs through empty memory. */
-    if (cfm_has_m68k_only()) {
-        snprintf(err, errlen, "a CFM-68K application, which needs the CFM-68K runtime Blue Box doesn't have");
-        return false;
-    }
+    /* A CFM-68K application: its process is a classic one's, and its
+     * fragment is prepared and run by the CFM-68K runtime (cfm68k.c) in
+     * place of its CODE resources' launcher.  A fat one has it too, run
+     * when 68k code is wanted (--68k). */
+    bool cfm68k_app = cfm_has_m68k_only() || (!prefer_ppc_now && cfm68k_has_app_fragment());
     /* An installer is told it runs on a PowerPC Mac, as a 68k installer
      * was on a Power Mac, with what a PowerPC program sees (Mac OS 8.1,
      * Open Transport, the Code Fragment Manager), so a fat one installs the
@@ -1149,6 +1148,8 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
     start_jit(app_path);
     uint32_t entry = seg_launch(rn, &a5, err, errlen);
     if (!entry)
+        return false;
+    if (cfm68k_app && !(entry = cfm68k_launch(app_path, a5, err, errlen)))
         return false;
     startup_run_inits(); /* the INITs asked for, before the program's first instruction */
     cpu.pc = entry;

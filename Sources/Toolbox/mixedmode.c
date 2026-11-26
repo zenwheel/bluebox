@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cfm68k.h"
 #include "log.h"
 #include "machine.h"
 #include "ppc_bridge.h"
@@ -35,6 +36,7 @@
 #include "trap.h"
 
 enum { kM68kISA = 0, kPowerPCISA = 1 };
+enum { kCFM68kRTA = 0x10 }; /* a 68k routine of CFM-68K code: its transition vector (cfm68k.c) */
 enum { kPascalStackBased = 0, kCStackBased = 1, kRegisterBased = 2, kThinkCStackBased = 5,
        kD0DispatchedPascalStackBased = 8, kD0DispatchedCStackBased = 9, kD1DispatchedPascalStackBased = 12,
        kStackDispatchedPascalStackBased = 14, kSpecialCase = 15 };
@@ -143,6 +145,10 @@ static int pick_record(gaddr rd, int want, const uint32_t *sel)
 
 /* The routine of a descriptor for the ISA wanted (else its first); for a
  * dispatched call, the selector's.  *rflags gets the record's flags. */
+/* The runtime architecture of the record mm_routine_sel last picked
+ * (kCFM68kRTA for CFM-68K code's). */
+static int picked_rta;
+
 static bool mm_routine_sel(gaddr rd, int want, const uint32_t *sel, uint32_t *procinfo, int *isa, gaddr *proc,
                            uint16_t *rflags)
 {
@@ -150,6 +156,7 @@ static bool mm_routine_sel(gaddr rd, int want, const uint32_t *sel, uint32_t *pr
     gaddr rr = rd + RD_RECORDS + (gaddr)pick * RR_SIZE;
     *procinfo = rd32(rr + RR_PROCINFO);
     *isa = rd8(rr + RR_ISA) & 0x0F;
+    picked_rta = rd8(rr + RR_ISA) & 0xF0;
     *proc = rd32(rr + RR_PROC);
     uint16_t flags = rd16(rr + RR_FLAGS);
     if (rflags)
@@ -259,6 +266,11 @@ static void ppc_return_native(ppc_cpu *c)
 
 uint32_t ppc_call(gaddr tvector, const uint32_t *args, int nargs)
 {
+    /* A CFM-68K program's routine pointer, which a library of ours calls
+     * as it would a PowerPC program's (Open Transport's notifiers,
+     * NetSprocket's handlers): its 68k routine. */
+    if (!g_ppc_mode && cfm68k_is_tvector(tvector))
+        return cfm68k_call(tvector, 0, args, nargs);
     static gaddr return_code;
     gaddr rtv = cfm_native_tvector(ppc_return_native, "Mixed Mode return");
     return_code = rtv ? rd32(rtv) : 0;
@@ -711,6 +723,10 @@ static void mixed_mode_native(cpu68k *c, uint16_t tw)
     }
     LOGF(LOG_TRAPS, "Mixed Mode: descriptor %08X, %s routine %08X, procInfo %08X, called from %08X\n", rd,
          isa == kM68kISA ? "68k" : "PowerPC", proc, pi, rd32(c->a[7]));
+    if (isa == kM68kISA && picked_rta == kCFM68kRTA) {
+        cfm68k_enter(c, proc, pi);
+        return;
+    }
     if (isa == kM68kISA) {
         cpu_push32(c, proc); /* returned to: the 68k routine, the caller's return under it */
         return;
@@ -1089,6 +1105,10 @@ static bool routine_for_call(gaddr upp, int want, uint32_t *pi, const uint32_t *
 uint32_t mm_call(gaddr upp, uint32_t pi, const uint32_t *args, int nargs)
 {
     gaddr code = upp;
+    /* A CFM-68K program's routine pointer where a UPP should be: its
+     * transition vector, called as the program's own code calls it. */
+    if (!mm_is_descriptor(upp) && cfm68k_is_tvector(upp))
+        return cfm68k_call(upp, pi, args, nargs);
     if (mm_is_descriptor(upp)) {
         int isa;
         bool drop = false;
@@ -1101,6 +1121,8 @@ uint32_t mm_call(gaddr upp, uint32_t pi, const uint32_t *args, int nargs)
         }
         if (isa == kPowerPCISA)
             return ppc_call(code, args, nargs);
+        if (picked_rta == kCFM68kRTA)
+            return code ? cfm68k_call(code, pi, args, nargs) : 0;
     }
     return code ? call_68k(code, pi, args, nargs) : 0;
 }
@@ -1124,6 +1146,13 @@ static void ppc_CallUniversalProc(ppc_cpu *c)
             return;
         }
         skip = drop ? 1 : 0;
+        if (isa == kM68kISA && picked_rta == kCFM68kRTA && code) {
+            if (drop && dispatched((int)(pi & 0xF)))
+                pi = undispatched(pi);
+            c->gpr[3] = cfm68k_call(code, pi, args + skip, n - skip);
+            c->pc = c->lr;
+            return;
+        }
         if (isa == kPowerPCISA) {
             /* A PowerPC routine: go straight there, returning to our caller,
              * with every argument moved down two places whatever either
@@ -1192,7 +1221,12 @@ const unsigned mm_export_count = sizeof mm_exports / sizeof mm_exports[0];
  * descriptors for code it loaded through the Code Fragment Manager, and
  * the Thread Manager's saving of Mixed Mode's state with a thread's. */
 
-gaddr tb_NewRoutineDescriptor(gaddr proc, uint32_t info, uint8_t isa) { return mm_new_descriptor(proc, info, isa & 0x0F); }
+/* The runtime architecture is kept with the ISA: CFM-68K code's routines
+ * (kM68kISA | kCFM68kRTA) are transition vectors. */
+gaddr tb_NewRoutineDescriptor(gaddr proc, uint32_t info, uint8_t isa)
+{
+    return mm_new_descriptor(proc, info, isa & (0x0F | kCFM68kRTA));
+}
 
 void tb_DisposeRoutineDescriptor(gaddr ptr)
 {

@@ -38,6 +38,7 @@
 #include <string.h>
 
 #include "carbon_events.h"
+#include "cfm68k.h"
 #include "machine.h"
 #include "ppc.h"
 #include "tb_internal.h"
@@ -202,7 +203,10 @@ static int next_ready(void)
 
 /* PowerPC programs give ThreadsLib their routines as transition vectors;
  * routine descriptors and 68k programs' routines are 68k calls. */
-static bool native_ppc(gaddr fn) { return g_ppc_mode && !mm_is_descriptor(fn); }
+/* A routine called as PowerPC code's: a PowerPC program's, or a CFM-68K
+ * program's routine pointer (a transition vector, which ppc_call runs as
+ * 68k code), as its CFM-68K ThreadsLib called it. */
+static bool native_ppc(gaddr fn) { return (g_ppc_mode && !mm_is_descriptor(fn)) || cfm68k_is_tvector(fn); }
 
 /* Call a switcher or terminator: pascal (ThreadID, void *). */
 static void call_proc(gaddr fn, uint32_t id, gaddr param)
