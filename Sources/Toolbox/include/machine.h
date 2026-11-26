@@ -1047,6 +1047,18 @@ void machine_set_menu_walk(bool on);
  * (they go the same way each time) where it ended the program: "X,Y" a
  * click there, "key NAME" a key.  NULL clears them. */
 void machine_walk_avoid(const char *step);
+/* The user's own answers to the program's registration dialog, from their
+ * serials file (the host reads it): text to type into a field by its label
+ * ("serial", "name", "organization", words of the label itself, or
+ * "field2", the dialog's second field).  The walk types no serial,
+ * password or code of its own: without the user's, it presses the
+ * dialog's Demo or Not Yet, or ends there.  The text is never said or
+ * saved.  NULL label clears them. */
+void machine_walk_answer(const char *label, const char *text);
+/* How the serials file names the program (creator, version, file name,
+ * tab-separated), said when the walk ends at a dialog asking for a serial
+ * the file has none for. */
+void machine_walk_program(const char *key);
 
 /* A hard cap on instructions executed, also inside routines the Toolbox
  * calls back (filters, hooks); 0 for none.  For headless runs. */

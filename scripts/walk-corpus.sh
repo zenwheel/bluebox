@@ -25,7 +25,10 @@
 #   call (default 0, none),
 #   WALK_TIMEOUT=s gives each run s seconds (default 600), MAX=n instructions
 #   (default 24000000000), NOWALK=1 leaves the programs alone (no walk),
-#   SHOTS=1 keeps each run's last screen in logs/ (its name, .png).
+#   SHOTS=1 keeps each run's last screen in logs/ (its name, .png),
+#   BLUEBOX_SERIALS=file the user's serials (default ~/VAM/serials.tsv in
+#   the real home, as each run has a home of its own; empty for none),
+#   whose values a walk types into a registration and never logs.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -40,6 +43,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # a full build may leave out).
 bin=${3:-${BLUEBOX:-"$(cd "$root" && swift build -c release --show-bin-path)/bluebox"}}
 jobs=${4:-8}
+BLUEBOX_SERIALS=${BLUEBOX_SERIALS-$HOME/VAM/serials.tsv}
+export BLUEBOX_SERIALS
 mkdir -p "$work/logs" "$work/homes"
 
 # A copy of a program's folder in the home, where the run is to find it

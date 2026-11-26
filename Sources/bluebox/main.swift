@@ -83,7 +83,11 @@ func usage() -> Never {
                  BLUEBOX_HEAPWATCH=1 stops the program's own stores into a heap's
                  headers and master pointers at the instruction, naming the block
                  it ran past the end of, BLUEBOX_CODECHECK=n its PowerPC code
-                 for changes)
+                 for changes); it makes up no serial number or password: it
+                 types the user's own from their serials file (BLUEBOX_SERIALS,
+                 else ~/VAM/serials.tsv; a line a program: creator, versions,
+                 file name, then label=text, as name=... serial=...), never
+                 logging them, or presses a registration's Demo or Not Yet
           --walk-avoid S  a step the walk of a program with no menu bar is not to
                  take ("X,Y" a click there, "key NAME" a key): one that ended
                  the program at an earlier run (scripts/walk-corpus.sh)
@@ -1171,6 +1175,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     guard var app else { usage() }
     app = resolveApplication(app, named: appName)
+    // A walk types the user's own serial into the program's registration,
+    // from their serials file, and none of its own.
+    if walkMenus { giveWalkSerials(app: app) }
 
     // The application's settings over the defaults; a program known to
     // refuse the default depth gets one it accepts.

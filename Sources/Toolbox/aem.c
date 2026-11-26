@@ -941,6 +941,15 @@ static int16_t entry_to_ptr(gaddr h, uint32_t off, uint32_t desired, gaddr type_
 int16_t tb_AECreateDesc(int32_t type, gaddr data, int32_t data_size, gaddr desc_out)
 {
     gaddr h;
+    /* A null descriptor has no data handle, as the Apple Event Manager
+     * makes one: Black Night makes one at its start and later disposes of
+     * two copies of it, harmless with no handle, but with an empty one the
+     * second disposed of whatever had its master pointer by then (its
+     * mouse region, which went on being used). */
+    if ((uint32_t)type == T("null")) {
+        set_desc(desc_out, T("null"), 0);
+        return noErr;
+    }
     if (data_size == 0 && ((uint32_t)type == T("list") || (uint32_t)type == T("reco") || (uint32_t)type == T("aevt")))
         h = new_container((uint32_t)type != T("list")); /* an empty list or record */
     else

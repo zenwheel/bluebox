@@ -524,10 +524,12 @@ static void noop_native(cpu68k *c, uint16_t tw) {}
 /* ROMBase+$0A, the ROM's start: programs from before the Shutdown
  * Manager restart the Mac by jumping there (World Builder's games, the
  * Macintosh Basics tour, after ejecting their disks when no Finder is to
- * be found).  Here the run ends. */
+ * be found; SuperParker's Boing! after parking the drives).  It is the
+ * program's own way to quit, not a crash (nothing lands on the ROM's
+ * start by chance): here the run ends as at ExitToShell. */
 static void restart_native(cpu68k *c, uint16_t tw)
 {
-    cpu_halt(c, "restart (jumped to the ROM's start)");
+    cpu_halt(c, "ExitToShell (the program restarted the Mac: it jumped to the ROM's start)");
 }
 
 static void dispatch_aline(cpu68k *c, uint16_t op);

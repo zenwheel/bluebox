@@ -33,6 +33,25 @@ extension BlueBox {
             return rd16(c) == 0 && rd16(c + 2) == 0
         }
 
+        /// InsetRect empties a rectangle inset past nothing, but moves an
+        /// inverted one on as it is (Buick Dimensions '90 zooms one in
+        /// until it equals its picture's frame).
+        @Test func insetRectKeepsAnInvertedRectangle() {
+            launchTestApp()
+            _ = initToolbox()
+            func get(_ p: UInt32) -> [Int16] { (0..<4).map { Int16(bitPattern: rd16(p + UInt32($0 * 2))) } }
+            let shrunk = rect(10, 10, 20, 20)
+            tb_InsetRect(shrunk, 6, 6)
+            #expect(get(shrunk) == [0, 0, 0, 0])
+            let inverted = rect(100, 100, 0, 0)
+            tb_InsetRect(inverted, -10, -10)
+            #expect(get(inverted) == [90, 90, 10, 10])
+            tb_InsetRect(inverted, -40, -40)
+            #expect(get(inverted) == [50, 50, 50, 50]) // empty now, kept: the next step shows it
+            tb_InsetRect(inverted, -5, -5)
+            #expect(get(inverted) == [45, 45, 55, 55])
+        }
+
         /// Text in srcCopy paints each character's whole cell: a number
         /// drawn over the last one leaves none of it (Maelstrom's score).
         @Test func copyModeTextPaintsTheWholeCell() {

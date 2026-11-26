@@ -173,9 +173,10 @@ bool dialog_modal(gaddr d);
 int dialog_button(gaddr d, int n, char *title, size_t size, int *x, int *y);
 int dialog_empty_field(gaddr d, bool *active);
 int dialog_fields(gaddr d);
+int dialog_field_item(gaddr d, int k);
 int dialog_field_length(gaddr d, int n);
 size_t dialog_text(gaddr d, char *out, size_t cap);
-void dialog_describe(gaddr d);
+void dialog_describe(gaddr d, bool hide_fields);
 size_t dialog_field_label(gaddr d, int n, char *out, size_t cap);
 gaddr te_field_in(gaddr port); /* the TextEdit record typing goes into in a port, or 0 (te.c) */
 /* The standard dialog filter: Return and Enter press the default button,

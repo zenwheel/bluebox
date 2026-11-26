@@ -669,6 +669,7 @@ static void parent_of(const char *path, char *out, size_t outsize)
 }
 
 static void canonical_path(const char *path, char *full, size_t size);
+static void listings_forget(void);
 
 /* Let the application see and change a host path: a folder and all inside
  * it, or a file and the other files in its folder. */
@@ -683,6 +684,7 @@ void fm_grant(const char *path, bool tree)
         grants[ngrants].path = bb_strdup(full);
         grants[ngrants].kind = tree ? GRANT_TREE : GRANT_FILE;
         ngrants++;
+        listings_forget(); /* what a folder lists can change */
     }
 }
 
@@ -931,7 +933,7 @@ static int cmp_names(const void *a, const void *b)
 
 /* The visible entries of a directory, sorted; the volume's root also lists
  * the Host folder (as "/"). */
-static int list_entries(const char *dir, bool files_only, char ***out)
+static int list_entries_now(const char *dir, bool files_only, char ***out)
 {
     char **names = NULL;
     int count = 0, cap = 0;
@@ -990,6 +992,87 @@ static int list_entries(const char *dir, bool files_only, char ***out)
     }
     if (count)
         qsort(names, (size_t)count, sizeof *names, cmp_names);
+    *out = names;
+    return count;
+}
+
+/* The last few listings of folders on the volume, kept while the folder's
+ * own times say no entry has come, gone or been renamed since: a program
+ * going through a folder by index (PBGetFInfo with ioFDirIndex 1, 2, 3 ...)
+ * had it read and every entry looked at again for each one; Final Draft's
+ * look through a folder of a few hundred files took minutes.  What a
+ * folder off the volume, and the root's own folders (Host, ~, the
+ * application's), follow the run's grants and mounts, so a change to them
+ * forgets them all.  (Final Draft goes through the root by index without
+ * end: hundreds of thousands of listings of it a minute.  The Host folder,
+ * the whole host's root, is listed each time.) */
+enum { NLISTINGS = 4 };
+BB_HOST static struct {
+    char *dir;
+    bool files_only;
+    dev_t dev;
+    ino_t ino;
+    struct timespec mtime, ctime;
+    int count;
+    char **names;
+} listings[NLISTINGS];
+BB_HOST static unsigned listings_next;
+
+static void listings_forget(void)
+{
+    for (int k = 0; k < NLISTINGS; k++) {
+        for (int i = 0; i < listings[k].count; i++)
+            bb_free(listings[k].names[i]);
+        bb_free(listings[k].names);
+        bb_free(listings[k].dir);
+        listings[k].names = NULL;
+        listings[k].dir = NULL;
+        listings[k].count = 0;
+    }
+}
+
+static int list_entries(const char *dir, bool files_only, char ***out)
+{
+    struct stat st;
+    as_ensure_dir(dir);
+    bool keep = strcmp(dir, "/") && stat(dir, &st) == 0;
+    int k = -1;
+    for (int i = 0; keep && i < NLISTINGS && k < 0; i++)
+        if (listings[i].dir && listings[i].files_only == files_only && !strcmp(listings[i].dir, dir))
+            k = i;
+    if (k >= 0 && (listings[k].dev != st.st_dev || listings[k].ino != st.st_ino ||
+                   memcmp(&listings[k].mtime, &st.st_mtimespec, sizeof st.st_mtimespec) ||
+                   memcmp(&listings[k].ctime, &st.st_ctimespec, sizeof st.st_ctimespec)))
+        k = -1; /* changed: listed again below, over the old one */
+    if (k < 0) {
+        char **names;
+        int count = list_entries_now(dir, files_only, &names);
+        if (!keep) {
+            *out = names;
+            return count;
+        }
+        for (int i = 0; i < NLISTINGS && k < 0; i++)
+            if (listings[i].dir && listings[i].files_only == files_only && !strcmp(listings[i].dir, dir))
+                k = i;
+        if (k < 0)
+            k = (int)(listings_next++ % NLISTINGS);
+        for (int i = 0; i < listings[k].count; i++)
+            bb_free(listings[k].names[i]);
+        bb_free(listings[k].names);
+        bb_free(listings[k].dir);
+        listings[k].dir = bb_strdup(dir);
+        listings[k].files_only = files_only;
+        listings[k].dev = st.st_dev;
+        listings[k].ino = st.st_ino;
+        listings[k].mtime = st.st_mtimespec;
+        listings[k].ctime = st.st_ctimespec;
+        listings[k].count = count;
+        listings[k].names = names;
+    }
+    int count = listings[k].count;
+    char **names = count ? bb_malloc((size_t)count * sizeof *names, BB_TAG(char *)) : NULL;
+    for (int i = 0; i < count; i++)
+        names[i] = bb_strdup(listings[k].names[i]);
     *out = names;
     return count;
 }
@@ -1251,6 +1334,7 @@ void fm_init(const char *app_dir)
         grants[i].path = NULL;
     }
     ngrants = 0;
+    listings_forget();
     for (int i = 0; i < ndirs; i++) {
         bb_free(dirs[i]);
         dirs[i] = NULL;
@@ -1286,6 +1370,7 @@ void fm_init(const char *app_dir)
     /* Folders mounted as volumes of their own (machine_mount_folder). */
     drivevol_reset();
     nmounts = 0;
+    listings_forget();
     for (int i = 0; i < npending && nmounts < MAX_MOUNTS; i++) {
         mount *m = &mounts[nmounts];
         if (!realpath(pending_mount[i], m->root))
@@ -1312,6 +1397,7 @@ void fm_init(const char *app_dir)
     default_dir = dir_id_for(rel_of(app));
     mount *am = mount_of_path(app);
     default_vref = am ? am->vref : VREF;
+    listings_forget(); /* the root's own folders are set */
     static const char name[] = "Macintosh HD";
     vol_name[0] = (char)(sizeof name - 1);
     memcpy(vol_name + 1, name, sizeof name - 1);
@@ -4049,6 +4135,7 @@ int16_t fm_mount_disk(const char *root, const uint8_t *name, int16_t drive, int1
     m->disk = true;
     m->info = *info;
     nmounts++;
+    listings_forget();
     add_vcb(m);
     *vref = m->vref;
     LOGF(LOG_TRAPS, "  mounted %.*s (vRefNum %d) on drive %d from %s\n", n, m->name + 1, m->vref, drive, m->root);
@@ -4080,6 +4167,7 @@ int16_t fm_mount_folder_now(const char *root, const char *name, int16_t *drive_o
     m->name[0] = (char)n;
     memcpy(m->name + 1, mac, n);
     nmounts++;
+    listings_forget();
     add_vcb(m);
     LOGF(LOG_TRAPS, "  mounted %.*s (vRefNum %d) from %s\n", (int)n, m->name + 1, m->vref, m->root);
     return m->vref;
@@ -4209,6 +4297,7 @@ static int16_t unmount(gaddr pb, int kind)
     int i = (int)(m - mounts);
     memmove(&mounts[i], &mounts[i + 1], (size_t)(nmounts - i - 1) * sizeof *mounts);
     nmounts--;
+    listings_forget();
     if (disk) {
         drivevol_forget(gone);
         if (kind == EJECT)

@@ -332,6 +332,57 @@ extension BlueBox {
             #expect(call("DSpContext_Release", [ctx]) == 0)
         }
 
+        /// SetCLUTEntries sets the display's colours and a swap maps through
+        /// them, whichever device is current: the back buffer's is, once a
+        /// program has drawn into it (DX-Ball's Carbon build, whose frames
+        /// all came out black).
+        @Test func swapAndColoursGoToTheDisplay() {
+            launchTestApp()
+            _ = initToolbox()
+            let attrs = tb_NewPtr(72, false, true), ctxp = tb_NewPtr(4, false, true), portp = tb_NewPtr(4, false, true)
+            wr32(attrs + 4, 64)
+            wr32(attrs + 8, 32)
+            wr32(attrs + 36, 8)
+            wr32(attrs + 44, 8)
+            wr32(attrs + 48, 2) // two pages: a back buffer swapped to the display
+            func call(_ name: String, _ args: [UInt32]) -> UInt32 {
+                for (i, a) in args.enumerated() {
+                    withUnsafeMutableBytes(of: &g_ppc.gpr) { $0.storeBytes(of: a, toByteOffset: (3 + i) * 4, as: UInt32.self) }
+                }
+                cfm_export_fn(name)!(&g_ppc)
+                return g_ppc.gpr.3
+            }
+            #expect(call("DSpStartup", []) == 0)
+            #expect(call("DSpFindBestContext", [attrs, ctxp]) == 0)
+            let ctx = rd32(ctxp)
+            #expect(call("DSpContext_Reserve", [ctx, attrs]) == 0)
+            #expect(call("DSpContext_SetState", [ctx, 0]) == 0)
+            #expect(call("DSpContext_GetBackBuffer", [ctx, 0, portp]) == 0)
+            let back = rd32(portp)
+            tb_SetGWorld(back, 0) // the program draws into it: its device current
+            let specs = tb_NewPtr(256 * 8, false, true)
+            for i in 0..<256 {
+                let at = specs + UInt32(i * 8)
+                wr16(at, UInt16(i))
+                wr16(at + 2, UInt16(i * 0x101))
+                wr16(at + 4, UInt16(0xFFFF - i * 0x101))
+                wr16(at + 6, 0x4000)
+            }
+            #expect(call("DSpContext_SetCLUTEntries", [ctx, specs, 0, 256]) == 0)
+            let bpm = rd32(rd32(back + UInt32(CGrafPort_portPixMap_off)))
+            let brow = UInt32(rd16(bpm + 4) & 0x3FFF)
+            wr8(rd32(bpm) + 10 * brow + 10, 0x80)
+            #expect(call("DSpContext_SwapBuffers", [ctx]) == 0)
+            let gd = rd32(rd32(UInt32(LM_MainDevice)))
+            let spm = rd32(rd32(gd + UInt32(GDevice_gdPMap_off)))
+            let srow = UInt32(rd16(spm + 4) & 0x3FFF)
+            let index = UInt32(rd8(rd32(spm) + 10 * srow + 10))
+            let ct = rd32(rd32(spm + UInt32(PixMap_pmTable_off)))
+            let rgb = (0..<3).map { Int(rd16(ct + 8 + index * 8 + 2 + UInt32($0 * 2))) }
+            #expect(abs(rgb[0] - 0x8080) < 0x1000 && abs(rgb[1] - 0x7F7F) < 0x1000 && abs(rgb[2] - 0x4000) < 0x1000)
+            #expect(call("DSpContext_Release", [ctx]) == 0)
+        }
+
         nonisolated(unsafe) static var timingFlags: [UInt32] = []
         nonisolated(unsafe) static var names: [String] = []
         nonisolated(unsafe) static var modes: [UInt32] = []

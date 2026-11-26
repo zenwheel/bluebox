@@ -148,6 +148,8 @@ static struct {
     bool clicked;
 } spots[NSPOTS];
 static int nspots;
+/* Which spots have moved: sprites (see walker_note_drawn). */
+static bool spot_moved[NSPOTS];
 
 static void screen_walk_reset(void);
 
@@ -322,12 +324,44 @@ static void click(int x, int y)
         next_at = machine_time_ns() + gap;
 }
 
+/* The user's own answers to the program's registration (machine_walk_answer),
+ * by label, and how their serials file names the program.  In the host's
+ * section: a snapshot never holds them. */
+enum { NANSWERS = 16 };
+BB_HOST static struct {
+    char label[48];
+    char text[128];
+} answers[NANSWERS];
+BB_HOST static int nanswers;
+BB_HOST static char program_key[300];
+
+/* What the walk says, with any of the user's answers in it (a program
+ * showing the serial typed, in a dialog's text) left out: never logged. */
+static void redact(char *text)
+{
+    for (int i = 0; i < nanswers; i++) {
+        size_t len = strlen(answers[i].text);
+        if (len < 3) /* (an initial, not a secret) */
+            continue;
+        static const char mark[] = "(the user's)";
+        for (char *from = text, *p; (p = strcasestr(from, answers[i].text)); from = p + sizeof mark - 1) {
+            memmove(p + sizeof mark - 1, p + len, strlen(p + len) + 1);
+            memcpy(p, mark, sizeof mark - 1);
+            if (strlen(text) >= 1000) /* (room in say's line) */
+                break;
+        }
+    }
+}
+
 /* Each step said; with BLUEBOX_WALK_SNAPS=dir, the screen a moment after
  * it saved there (dir/step-N.png), to see what each step did. */
 static void say(const char *what)
 {
     static unsigned said;
-    printf("walk: %s\n", what);
+    char line[1100];
+    snprintf(line, 1000, "%s", what); /* (room for redact's marks) */
+    redact(line);
+    printf("walk: %s\n", line);
     fflush(stdout);
     const char *dir = getenv("BLUEBOX_WALK_SNAPS");
     if (dir && *dir && g_cpu) {
@@ -1622,12 +1656,35 @@ void walker_note_drawn(gaddr port, int top, int left, int bottom, int right)
         return;
     if (watching())
         note_in_port(port, (qrect){ (int16_t)top, (int16_t)left, (int16_t)bottom, (int16_t)right }, T_DRAWN, NULL);
-    for (int i = 0; i < nspots; i++)
-        if (spots[i].port == port && spots[i].r.top == top && spots[i].r.left == left && spots[i].r.bottom == bottom &&
-            spots[i].r.right == right)
+    /* One the same size drawn over where one was is that one moved, a
+     * sprite; and one the same size as a sprite, anywhere, is a sprite come
+     * round again (Aspirin's, a picture a few pixels on at each frame, each
+     * clicked in turn for ever as a new one). */
+    qrect at = { (int16_t)top, (int16_t)left, (int16_t)bottom, (int16_t)right };
+    int sprite = -1;
+    for (int i = 0; i < nspots; i++) {
+        qrect s = spots[i].r;
+        if (spots[i].port != port || s.bottom - s.top != bottom - top || s.right - s.left != right - left)
+            continue;
+        if (s.top == top && s.left == left)
             return;
-    if (nspots == NSPOTS)
+        if (top < s.bottom && s.top < bottom && left < s.right && s.left < right) {
+            spots[i].r = at;
+            spot_moved[i] = true;
+            return;
+        }
+        if (spot_moved[i] && sprite < 0)
+            sprite = i;
+    }
+    if (sprite >= 0) {
+        spots[sprite].r = at;
+        return;
+    }
+    if (nspots == NSPOTS) {
         memmove(&spots[0], &spots[1], (size_t)--nspots * sizeof spots[0]);
+        memmove(&spot_moved[0], &spot_moved[1], (size_t)nspots * sizeof spot_moved[0]);
+    }
+    spot_moved[nspots] = false;
     spots[nspots].port = port;
     spots[nspots].r = (qrect){ (int16_t)top, (int16_t)left, (int16_t)bottom, (int16_t)right };
     spots[nspots++].clicked = false;
@@ -1697,13 +1754,167 @@ static void no_menu_bar_found(void)
     cpu_halt(g_cpu, windowless ? "menu walk found no menu bar or window" : "menu walk found no menu bar");
 }
 
+void machine_walk_answer(const char *label, const char *text)
+{
+    if (!label) {
+        memset(answers, 0, sizeof answers);
+        nanswers = 0;
+    } else if (nanswers < NANSWERS && text) {
+        snprintf(answers[nanswers].label, sizeof answers[0].label, "%s", label);
+        snprintf(answers[nanswers].text, sizeof answers[0].text, "%s", text);
+        nanswers++;
+    }
+}
+
+void machine_walk_program(const char *key) { snprintf(program_key, sizeof program_key, "%s", key ? key : ""); }
+
+/* What kind of thing a field's label asks for: 's' a serial number, a
+ * code, a key or a password (what comes with paying, which the walk never
+ * makes up), 'o' an organization, 'e' an e-mail address, 'a' a street
+ * address, 'p' a telephone number or postal code, 'n' a name, 0 none of
+ * these. */
+static char field_kind(const char *label)
+{
+    if (HAS_WORD(label, "mail*", "e-mail*", "internet"))
+        return 'e';
+    if (HAS_WORD(label, "phone", "telephone", "fax", "zip", "postal", "postcode"))
+        return 'p';
+    if (HAS_WORD(label, "serial*", "code*", "key", "password*", "unlock*", "licen*", "registration*", "activation",
+                 "pin", "number*", "#"))
+        return 's';
+    if (HAS_WORD(label, "address", "street", "city"))
+        return 'a';
+    if (HAS_WORD(label, "company", "organization*", "organisation*", "firm", "business"))
+        return 'o';
+    if (HAS_WORD(label, "name*", "user", "owner"))
+        return 'n';
+    return 0;
+}
+
+/* The user's answer for field k (the dialog's kth) labelled label, or
+ * NULL: "fieldK" for it, else the best of those whose label is the
+ * field's kind or words of its label (both best). */
+static const char *answer_for(int k, const char *label)
+{
+    char kind = field_kind(label), at[16];
+    int best = -1, best_score = 0;
+    snprintf(at, sizeof at, "field%d", k);
+    for (int i = 0; i < nanswers; i++) {
+        if (!strcasecmp(answers[i].label, at))
+            return answers[i].text;
+        const char *const words[] = { answers[i].label };
+        int score = (field_kind(answers[i].label) == kind && kind ? 2 : 0) + (has_word(label, words, 1) ? 1 : 0);
+        if (score > best_score ||
+            (score == best_score && best >= 0 && strlen(answers[i].label) > strlen(answers[best].label)))
+            best = i, best_score = score;
+    }
+    return best >= 0 && best_score ? answers[best].text : NULL;
+}
+
+/* Whether the dialog's text asks for a serial number or a password. */
+static bool wants_code(const char *text)
+{
+    const char *w = asks_for(text);
+    return w && (!strcmp(w, "a serial number") || !strcmp(w, "a password"));
+}
+
+/* Field k of dialog d (its item, label and kind): one the walk will not
+ * type into of its own, as it asks for a code ('s'; with no field of the
+ * dialog saying what it is, any but a name, an organization or an
+ * address, in a dialog asking for a code). */
+static bool secret_field(gaddr d, int k, char *label, size_t size)
+{
+    int item = dialog_field_item(d, k);
+    label[0] = 0;
+    if (!item)
+        return false;
+    dialog_field_label(d, item, label, size);
+    char kind = field_kind(label);
+    if (kind == 's')
+        return true;
+    if (kind)
+        return false;
+    char text[1024], other[64];
+    for (int i = 1; dialog_field_item(d, i); i++) {
+        dialog_field_label(d, dialog_field_item(d, i), other, sizeof other);
+        if (field_kind(other) == 's')
+            return false;
+    }
+    dialog_text(d, text, sizeof text);
+    return wants_code(text);
+}
+
+/* Whether dialog d asks for a code the user has given no answer for:
+ * a field of it the walk will not fill. */
+static bool code_unanswered(gaddr d)
+{
+    char label[64];
+    for (int k = 1; dialog_field_item(d, k); k++)
+        if (secret_field(d, k, label, sizeof label) && !answer_for(k, label))
+            return true;
+    return false;
+}
+
+/* Whether dialog d has a field asking for a code that the user has given
+ * an answer for. */
+static bool code_answered(gaddr d)
+{
+    char label[64];
+    for (int k = 1; dialog_field_item(d, k); k++)
+        if (secret_field(d, k, label, sizeof label) && answer_for(k, label))
+            return true;
+    return false;
+}
+
 /* What the dialog d asks for (asks_for), from its text and its fields'
  * labels, or NULL. */
 static const char *dialog_asks_for(gaddr d)
 {
-    char text[1024];
+    char text[1024], label[64];
     dialog_text(d, text, sizeof text);
-    return asks_for(text);
+    const char *w = asks_for(text);
+    if (w)
+        return w;
+    for (int k = 1; dialog_field_item(d, k); k++)
+        if (secret_field(d, k, label, sizeof label))
+            return HAS_WORD(label, "password*") ? "a password" : "a serial number";
+    return NULL;
+}
+
+/* At the end of the walk at a dialog asking for a code the user has given
+ * none for: the line of their serials file that would answer it, its
+ * fields' labels with nothing after them, so a log tells what to fill in.
+ * (The program's key from the host: creator, version, file name.) */
+static void say_serials_line(gaddr d)
+{
+    char line[600], label[64];
+    size_t n = (size_t)snprintf(line, sizeof line, "walk: the user's serials file has no line for this program: %s",
+                                program_key[0] ? program_key : "(the program's creator, version and name)");
+    int codes = 0;
+    for (int k = 1; dialog_field_item(d, k); k++)
+        codes += secret_field(d, k, label, sizeof label);
+    /* Each field by its kind; where two ask for codes (a Registration
+     * Number and an Activation Key), by their labels; one with a long
+     * label or none, by its place. */
+    for (int k = 1; dialog_field_item(d, k) && n < sizeof line; k++) {
+        bool code = secret_field(d, k, label, sizeof label);
+        char kind = field_kind(label), own[64];
+        size_t m = 0;
+        for (const char *c = label; *c && m < sizeof own - 1; c++)
+            if (*c != ':' && *c != '=' && *c != '\t' && (uint8_t)*c >= ' ' && (uint8_t)*c < 0x7F && (m || *c != ' '))
+                own[m++] = *c;
+        while (m && own[m - 1] == ' ')
+            m--;
+        own[m] = 0;
+        const char *name = code && codes > 1 ? (m && m <= 30 ? own : NULL) : code ? "serial" :
+                           kind == 'n' ? "name" : kind == 'o' ? "organization" : kind == 'e' ? "email" : NULL;
+        if (name)
+            n += (size_t)snprintf(line + n, sizeof line - n, "\t%s=", name);
+        else
+            n += (size_t)snprintf(line + n, sizeof line - n, "\tfield%d=", k);
+    }
+    printf("%s\n", line);
+    fflush(stdout);
 }
 
 /* The end of the walk at a dialog that stays.  With a Quit of its own,
@@ -1731,7 +1942,9 @@ static void stays_up(int at)
     gaddr d = dialog_in_front();
     const char *wants = d ? dialog_asks_for(d) : NULL;
     if (d)
-        dialog_describe(d);
+        dialog_describe(d, nanswers > 0);
+    if (wants && (!strcmp(wants, "a serial number") || !strcmp(wants, "a password")) && code_unanswered(d))
+        say_serials_line(d);
     if (wants)
         cpu_halt(g_cpu, "menu walk stuck in a dialog after %s: it asks for %s", last, wants);
     else
@@ -1827,6 +2040,14 @@ static bool nag_answered(gaddr d, int at)
      * form, with its "Nodes licensed" button, is no nag before one.) */
     if (nag && !asks_for(said))
         to_form = true;
+    /* A form asking for a serial number or a password the user has given
+     * none for, or for the program's original disk, with a Demo, Try or
+     * Not Yet of its own: that, as a person without one would (Skat's and
+     * Sheepshead's "insert the original software disk", modeless, whose
+     * Not Yet sets the game up; walked past, its New had no game). */
+    const char *wants = asks_for(said);
+    if (later && !nag && (code_unanswered(d) || (wants && !strcmp(wants, "its disk"))))
+        nag = true;
     if (later)
         best = later;
     /* A splash that says to click anywhere, its only button Register
@@ -1888,11 +2109,14 @@ static bool evaluation_chosen(gaddr d, int at)
 
 /* Text typed as the user would, a key a character (the ANSI keyboard's;
  * capitals and '@' shifted), Return following at the next step. */
-static void type_text(const char *text)
+static void type_text(const char *text, const char *said)
 {
     static const char keys[] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
     char what[96];
-    snprintf(what, sizeof what, "text \"%s\" (an empty field)", text);
+    if (said)
+        snprintf(what, sizeof what, "%s", said);
+    else
+        snprintf(what, sizeof what, "text \"%s\" (an empty field)", text);
     say(what);
     for (const char *c = text; *c; c++) {
         int ch = *c == '@' ? '2' : (unsigned char)tolower((unsigned char)*c), code = 0x31; /* else the space bar */
@@ -1932,16 +2156,18 @@ static bool sum_asked(const char *text, char *out, size_t size)
     return false;
 }
 
-/* What goes in a field labelled label: a name, unless it asks for a
- * number, a code or an address. */
+/* What goes in a field labelled label: a name, unless it asks for an
+ * address or a number; NULL for a serial number, a code or a password,
+ * which the walk never makes up (the user's own, or none). */
 static const char *field_text(const char *label)
 {
-    if (HAS_WORD(label, "mail*", "e-mail*", "internet", "address") && !HAS_WORD(label, "street"))
-        return HAS_WORD(label, "mail*", "e-mail*", "internet") ? "bluebox@example.com" : "1 Infinite Loop";
-    if (HAS_WORD(label, "serial*", "code*", "number*", "key", "password*", "unlock*", "licen*", "phone", "zip",
-                 "postal", "#"))
-        return "12345678";
-    return "Blue Box";
+    switch (field_kind(label)) {
+    case 'e': return "bluebox@example.com";
+    case 'a': return "1 Infinite Loop";
+    case 'p': return HAS_WORD(label, "zip", "postal", "postcode") ? "95014" : "408-555-0100";
+    case 's': return NULL;
+    default: return "Blue Box";
+    }
 }
 
 /* A field left empty at the program's start that the program will not go
@@ -1951,7 +2177,7 @@ static const char *field_text(const char *label)
  * again: a field may be left empty on purpose (Bolo RandomMap's, for a
  * value of its own choosing), and a registration's (HexaSuper's) has a
  * Not Yet to press instead. */
-static void type_name(void) { type_text("Blue Box"); }
+static void type_name(void) { type_text("Blue Box", NULL); }
 
 /* In a modal dialog put up again, or one stuck at the start with its
  * buttons pressed (stuck): a field a step, Tab moving on to the next,
@@ -1964,8 +2190,12 @@ static bool fill_in(gaddr d, int at, bool stuck)
     /* (Not a dialog that is the program, with a Quit of its own, come
      * back after its Run: Differential's settings, whose numbers a name
      * typed into left it running for ever.) */
-    if (begun() || !(open_dialogs[at].again || stuck) || !dialog_modal(d) || open_dialogs[at].typed >= 8 ||
-        (!stuck && has_quit(d, true)) || !(item = dialog_empty_field(d, &active)))
+    /* (A form asking for a code the user has given none for is left
+     * empty, for its Demo or Not Yet, or the end of the walk; one they
+     * have given theirs for is filled in straight away.) */
+    if (begun() || !dialog_modal(d) || open_dialogs[at].typed >= 8 || (!stuck && has_quit(d, true)) ||
+        code_unanswered(d) || !(open_dialogs[at].again || stuck || code_answered(d)) ||
+        !(item = dialog_empty_field(d, &active)))
         return false;
     open_dialogs[at].typed++;
     if (active) {
@@ -1976,7 +2206,26 @@ static bool fill_in(gaddr d, int at, bool stuck)
             key(0x08, 0x33, 0);
         dialog_field_label(d, item, label, sizeof label);
         dialog_text(d, text, sizeof text);
-        type_text(sum_asked(text, sum, sizeof sum) ? sum : field_text(label));
+        int k = 1;
+        while (dialog_field_item(d, k) && dialog_field_item(d, k) != item)
+            k++;
+        const char *mine = answer_for(k, label), *made = field_text(label);
+        if (mine) {
+            /* Said without what it is: the user's serial is theirs. */
+            char what[96], kind = field_kind(label);
+            const char *program = strrchr(program_key, '\t');
+            snprintf(what, sizeof what, "typed the user's %s for %.40s",
+                     secret_field(d, k, text, sizeof text) ? "serial" : kind == 'n' ? "name" :
+                     kind == 'o' ? "organization" : "entry", program ? program + 1 : "the program");
+            type_text(mine, what);
+        } else if (sum_asked(text, sum, sizeof sum))
+            type_text(sum, NULL);
+        else if (made)
+            type_text(made, NULL);
+        else {
+            say("key tab (a field for a code)");
+            key('\t', 0x30, 0);
+        }
     } else {
         say("key tab (an empty field)");
         key('\t', 0x30, 0);
@@ -2253,7 +2502,7 @@ void walker_idle(uint64_t icount)
                     if (b == 2 && declines(text) && !passed_over(text)) {
                         open_dialogs[at].cancelled = true;
                         open_dialogs[at].clicked |= 1ull << (i - 1);
-                        dialog_describe(d); /* what it was the walk gave up on */
+                        dialog_describe(d, nanswers > 0); /* what it was the walk gave up on */
                         snprintf(what, sizeof what, "button \"%s\" (the last resort)", text);
                         say(what);
                         click(x, y);

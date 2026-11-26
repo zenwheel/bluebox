@@ -20,6 +20,21 @@
 
 static gaddr jt_base(void) { return rd32(LM_CurrentA5) + rd16(LM_CurJTOffset); }
 static uint32_t jt_size; /* the jump table's, from CODE 0 at the launch */
+/* How far past CODE 0's jump table segments' entries go: MPW's Link -wrap
+ * puts the entries past 32K below A5, in the globals (StudioPro's). */
+static uint32_t jt_wrapped_end;
+/* _Debugger; RTS, in the system heap: LoadSeg's trap before launch. */
+static gaddr loadtrap_stub;
+
+/* The jump table entry at offset off, as the Segment Loader addressed it,
+ * a word's offset from A5: one past 32K wraps round to below A5. */
+static gaddr jt_entry(uint32_t off)
+{
+    return rd32(LM_CurrentA5) + (uint32_t)(int32_t)(int16_t)(uint16_t)(rd16(LM_CurJTOffset) + off);
+}
+
+/* The offsets the jump table's entries span, CODE 0's and any wrapped. */
+static uint32_t jt_span(void) { return jt_wrapped_end > jt_size ? jt_wrapped_end : jt_size; }
 
 /* GetResource('CODE', seg) through the trap table when a program has
  * patched it, as the ROM's LoadSeg calls it: self-expanding applications
@@ -83,8 +98,10 @@ static gaddr load_segment(int16_t seg)
     uint16_t count = rd16(code + 2);
     if (first == 0xA89F) /* still compressed: should have been expanded on load */
         return 0;
-    gaddr e = jt_base() + first;
-    for (unsigned i = 0; i < count; i++, e += 8) {
+    if (first + 8u * count > jt_span() && rd16(LM_CurJTOffset) + first + 8u * count <= 0x10000)
+        jt_wrapped_end = first + 8u * count;
+    for (unsigned i = 0; i < count; i++) {
+        gaddr e = jt_entry(first + 8u * i);
         if (rd16(e + 2) == JMP_ABS_L)
             continue;
         /* An unloaded entry that names another segment is that segment's:
@@ -115,10 +132,11 @@ bool seg_loaded_at(gaddr start, uint32_t size)
 {
     if (!rd32(LM_CurrentA5) || !jt_size)
         return false;
-    gaddr jt = jt_base();
-    for (gaddr e = jt; e < jt + jt_size; e += 8)
+    for (uint32_t o = 0; o < jt_span(); o += 8) {
+        gaddr e = jt_entry(o);
         if (rd16(e + 2) == JMP_ABS_L && rd32(e + 4) - start < size)
             return true;
+    }
     return false;
 }
 
@@ -145,6 +163,19 @@ static void raw_LoadSeg(cpu68k *c, uint16_t tw)
     }
     /* Re-execute the entry, now a JMP: entry+2 = trap address - 4. */
     cpu_push32(c, ret - 6);
+    /* LoadTrap set ("trap before launch"): a _Debugger before the jump
+     * into the segment, as the Segment Loader did, that address on the
+     * stack.  Dr. T's Beyond sets it in its own LoadSeg patch and takes
+     * the _Debugger in an A-line handler of its own, which puts its
+     * vector back and goes on into the segment on a stack of its own. */
+    if (rd8(LM_loadtrap)) {
+        if (!loadtrap_stub || rd16(loadtrap_stub) != 0xA9FF || rd16(loadtrap_stub + 2) != 0x4E75) {
+            loadtrap_stub = tb_NewPtr(4, true, false);
+            wr16(loadtrap_stub, 0xA9FF); /* _Debugger */
+            wr16(loadtrap_stub + 2, 0x4E75); /* RTS */
+        }
+        cpu_push32(c, loadtrap_stub);
+    }
 }
 
 /* Whether code from start (size bytes) is running: the caller returns
@@ -171,10 +202,8 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
     uint32_t ret = cpu_pop32(c);
     gaddr addr = cpu_pop32(c);
     cpu_push32(c, ret);
-    gaddr a5 = rd32(LM_CurrentA5);
     gaddr jt = jt_base();
     uint32_t jtsize = jt_size;
-    (void)a5;
     int16_t seg = -1;
     gaddr code = 0;
     /* The address of a routine as Pascal's @ gives it, its jump table
@@ -183,9 +212,12 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
      * unloaded form names a segment not loaded through the jump table,
      * so there is nothing to unload: getting the CODE resource would read
      * it in only to make it purgeable (HyperCard's standalones unload so
-     * segments they never called, CODE 4's 28K each time). */
-    if (addr >= jt && addr < jt + jtsize) {
-        gaddr e = jt + (addr - jt) / 8 * 8;
+     * segments they never called, CODE 4's 28K each time).  (An entry
+     * wrapped round to below A5 is one too.) */
+    uint32_t o = (uint16_t)(addr - jt);
+    bool wrapped = o >= jtsize && o < jt_span() && jt_entry(o) == addr;
+    if ((addr >= jt && addr < jt + jtsize) || wrapped) {
+        gaddr e = jt_entry(o / 8 * 8);
         if (rd16(e + 2) != JMP_ABS_L)
             return;
         int16_t s = (int16_t)rd16(e);
@@ -197,7 +229,8 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
                 code &= 0x00FFFFFFu;
         }
     }
-    for (gaddr e = jt; e < jt + jtsize && seg < 0; e += 8) {
+    for (uint32_t i = 0; i < jt_span() && seg < 0; i += 8) {
+        gaddr e = jt_entry(i);
         if (rd16(e + 2) != JMP_ABS_L)
             continue;
         int16_t s = (int16_t)rd16(e);
@@ -229,8 +262,9 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
      * own LoadSeg patch loads; the near form here sent its next call into
      * the middle of the entry (Envoy Viewer, whose _DataInit unloads
      * segment 5 by an address in it). */
-    bool far = jtsize >= 16 && rd16(jt + 8 + 2) == 0xFFFF;
-    for (gaddr e = jt; e < jt + jtsize; e += 8) {
+    bool far = jt_span() >= 16 && rd16(jt_entry(8) + 2) == 0xFFFF;
+    for (uint32_t i = 0; i < jt_span(); i += 8) {
+        gaddr e = jt_entry(i);
         if (rd16(e + 2) != JMP_ABS_L || (int16_t)rd16(e) != seg)
             continue;
         uint32_t target = rd32(e + 4);
@@ -341,6 +375,7 @@ uint32_t seg_launch(int16_t app_refnum, uint32_t *a5_out, char *err, size_t errl
     gmemset(a5, 0, above);
     gmemcpy(a5 + jtoff, c0 + 16, jtsize);
     jt_size = jtsize;
+    jt_wrapped_end = 0;
     /* CODE 0 is released once its jump table is in place, as the Segment
      * Loader did: a program unloading every purgeable CODE resource that is
      * in memory (Style) otherwise took CODE 0 for a segment, and its first

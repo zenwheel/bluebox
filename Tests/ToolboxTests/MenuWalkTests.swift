@@ -339,6 +339,49 @@ extension BlueBox {
             #expect(String(cString: machine_halt_reason()) == "ExitToShell")
         }
 
+        /// A sprite moving across a window with no menu bar, round and
+        /// round (Aspirin's), is one picture, not a new one at each frame
+        /// clicked in turn for ever: the walk ends.
+        @Test func aMovingSpriteIsOnePicture() throws {
+            let dir = try launch(cat(
+                be16(0x4267),                 // loop: CLR.W -(SP)
+                be16(0x3F3C), be16(0xFFFF),   // MOVE.W #everyEvent,-(SP)
+                be16(0x486D), be16(0xFFE0),   // PEA event(A5)
+                be16(0xA970),                 // _GetNextEvent
+                be16(0x548F),                 // ADDQ.L #2,SP
+                be16(0x2F2D), be16(0xFFC4),   // MOVE.L srcBits(A5),-(SP)
+                be16(0x2F2D), be16(0xFFC0),   // MOVE.L dstBits(A5),-(SP)
+                be16(0x486D), be16(0xFFC8),   // PEA srcRect(A5)
+                be16(0x486D), be16(0xFFD0),   // PEA dstRect(A5)
+                be16(0x4267),                 // CLR.W -(SP): srcCopy
+                be16(0x42A7),                 // CLR.L -(SP): no mask
+                be16(0xA8EC),                 // _CopyBits
+                be16(0x546D), be16(0xFFD2),   // ADDQ.W #2,dstRect.left(A5)
+                be16(0x546D), be16(0xFFD6),   // ADDQ.W #2,dstRect.right(A5)
+                be16(0x0C6D), be16(300), be16(0xFFD2), // CMPI.W #300,dstRect.left(A5)
+                be16(0x6DCC),                 // BLT loop
+                be16(0x046D), be16(280), be16(0xFFD2), // SUBI.W #280,dstRect.left(A5): round again
+                be16(0x046D), be16(280), be16(0xFFD6), // SUBI.W #280,dstRect.right(A5)
+                be16(0x60BE)))                // BRA loop
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            let w = tb_NewWindow(0, rect([50, 50, 250, 450]), 0, 1, 1, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            let bits = tb_NewPtr(14, false, true)
+            wr32(bits, tb_NewPtr(64 * 200, false, true))
+            wr16(bits + 4, 64)
+            gmemcpy(bits + 6, rect([0, 0, 200, 400]), 8)
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            wr32(a5 - 60, bits)
+            wr32(a5 - 64, w + 2)
+            gmemcpy(a5 - 56, rect([0, 0, 30, 40]), 8)
+            gmemcpy(a5 - 48, rect([100, 20, 130, 60]), 8)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(3_000_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()).contains("menu walk finished"))
+        }
+
         /// At the start a window's Cancel is passed over, as it may quit,
         /// but not when the window has a Quit button of its own, dimmed or
         /// not (HDBackup's while it asks for a disk): Cancel is pressed.
@@ -927,13 +970,15 @@ extension BlueBox {
             #expect(itemText(d, 2).hasPrefix("53"))
         }
 
-        /// A field labelled for a serial number has a number typed in; a
-        /// dialog that still stays ends the walk saying what it asks for.
+        /// A field labelled for a serial number is left empty: the walk
+        /// makes up no serial of its own, and the dialog that stays ends
+        /// the walk saying what it asks for.
         @Test func aSerialNumberIsAskedFor() throws {
             let dir = try launch(modalForEver)
             defer { try? FileManager.default.removeItem(at: dir) }
             _ = initToolbox()
             tb_InitDialogs(0)
+            machine_walk_answer(nil, nil)
             let d = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
                                  itemList([([70, 200, 90, 290], 4, "OK"), ([10, 10, 26, 95], 0x88, "Serial Number:"),
                                            ([10, 100, 26, 280], 0x10, "")]))
@@ -941,7 +986,88 @@ extension BlueBox {
             defer { machine_set_menu_walk(false) }
             #expect(machine_run(1_000_000_000) == RUN_HALTED)
             #expect(String(cString: machine_halt_reason()).hasSuffix(": it asks for a serial number"))
-            #expect(itemText(d, 3).hasPrefix("12345678"))
+            #expect(itemText(d, 3).trimmingCharacters(in: .whitespaces.union(.controlCharacters)).isEmpty) // (an Escape the keys typed)
+        }
+
+        /// The user's own answers (their serials file) are typed into a
+        /// registration's fields by their labels, the serial into the
+        /// field for it, and the program goes on at OK.
+        @Test func theUsersSerialIsTyped() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            machine_walk_answer(nil, nil)
+            machine_walk_answer("name", "Pat Q")
+            machine_walk_answer("serial", "XK-42")
+            defer { machine_walk_answer(nil, nil) }
+            let d = tb_NewDialog(0, rect([100, 100, 220, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                                 itemList([([90, 100, 110, 190], 4, "Cancel"), ([90, 200, 110, 290], 4, "OK"),
+                                           ([10, 10, 26, 95], 0x88, "Name:"), ([10, 100, 26, 280], 0x10, ""),
+                                           ([40, 10, 56, 95], 0x88, "Serial #:"), ([40, 100, 56, 280], 0x10, "")]))
+            // OK is item 2, which ends the program; the walk presses
+            // Return (the default, item 1 here) only after typing.
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            _ = machine_run(1_000_000_000)
+            #expect(itemText(d, 4).hasPrefix("Pat Q"))
+            #expect(itemText(d, 6).uppercased().hasPrefix("XK-42"))
+        }
+
+        /// A form asking for a serial number the user has given none for,
+        /// with a Demo of its own, has its Demo pressed, not its OK with
+        /// a made-up number.
+        @Test func aSerialFormsDemoIsPressed() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            machine_walk_answer(nil, nil)
+            let d = tb_NewDialog(0, rect([100, 100, 220, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                                 itemList([([90, 200, 110, 290], 4, "OK"), ([90, 100, 110, 190], 4, "Demo"),
+                                           ([10, 10, 26, 95], 0x88, "Serial #:"), ([10, 100, 26, 280], 0x10, "")]))
+            let flag = rd32(UInt32(LM_CurrentA5)) - 0x30
+            wr16(flag, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(1_000_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(flag) == 0) // OK never hit
+            #expect(itemText(d, 4).trimmingCharacters(in: .whitespaces.union(.controlCharacters)).isEmpty) // (an Escape the keys typed)
+        }
+
+        /// A dialog at the start asking for the program's original disk,
+        /// with a Not Yet (Skat's, Sheepshead's), has its Not Yet clicked
+        /// first, as a person without the disk would, not its OK.
+        @Test func anOriginalDisksNotYetIsClicked() throws {
+            let dir = try launch(untilItem2)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                             itemList([([70, 200, 90, 290], 4, "OK"), ([70, 100, 90, 190], 4, "Not Yet"),
+                                       ([10, 10, 50, 290], 0x88, "You can also insert the original software disk.")]))
+            let flag = rd32(UInt32(LM_CurrentA5)) - 0x30
+            wr16(flag, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(flag) == 0)
+        }
+
+        /// A program that restarts the Mac by jumping to the ROM's start
+        /// (World Builder's games, at their end) has quit, as at
+        /// ExitToShell: the walk ends clean.
+        @Test func aJumpToTheROMsStartIsAQuit() throws {
+            let dir = try launch(cat(
+                be16(0x2078), be16(0x02AE),   // MOVEA.L ROMBase,A0
+                be16(0x4EE8), be16(0x000A)))  // JMP 10(A0)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(100_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()).hasPrefix("ExitToShell (the program restarted the Mac"))
         }
 
         /// A modal dialog with no buttons at all (Power Players' "Player 2

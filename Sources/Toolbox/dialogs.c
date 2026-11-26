@@ -2120,6 +2120,16 @@ int dialog_fields(gaddr d)
     return n;
 }
 
+/* For the menu walker: the item number of the kth edit text item dialog d
+ * shows (k from 1), or 0. */
+int dialog_field_item(gaddr d, int k)
+{
+    for (int i = 1; i <= item_count(d); i++)
+        if ((item_type(d, i) & 0x7F) == editText && item_rect(d, i).left < 8192 && --k == 0)
+            return i;
+    return 0;
+}
+
 /* For the screen walk, as dialog_button: whether item n is something a
  * click may act on besides a push button (a control, a picture, an icon, a
  * user item: buttons of the program's own drawing), 2 when shown and
@@ -2181,8 +2191,9 @@ size_t dialog_text(gaddr d, char *out, size_t cap)
 }
 
 /* For the menu walker's log of a dialog it could not get past: each item,
- * its kind, place on the screen and text. */
-void dialog_describe(gaddr d)
+ * its kind, place on the screen and text; a field's text only as its
+ * length with hide_fields (the user's serial may be in one). */
+void dialog_describe(gaddr d, bool hide_fields)
 {
     static const char *const kinds[8] = { "button", "check box", "radio", "control", "text", "field", "icon", "picture" };
     pixdst px = qd_port_pixels(d);
@@ -2206,6 +2217,8 @@ void dialog_describe(gaddr d)
             uint8_t s[256];
             gget(s, t + 1, rd8(t));
             append_text(text, 0, sizeof text, s, rd8(t));
+        } else if (kind == editText && hide_fields && h && rd32(h)) {
+            snprintf(text, sizeof text, "(%d characters)", (int)tb_GetHandleSize(h));
         } else if ((kind == statText || kind == editText) && h && rd32(h)) {
             uint32_t len = (uint32_t)tb_GetHandleSize(h);
             uint8_t s[256];

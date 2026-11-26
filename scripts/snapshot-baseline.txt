@@ -994,10 +994,12 @@ S	Toolbox/memmgr.c	mm_debug_after_call.calls	-	-	4	d4952237c72370b5	4984645b4604
 S	Toolbox/memmgr.c	checked_after	-	-	8	414ba98c3de019c5	3f8fbaebd5612a91
 S	Toolbox/memmgr.c	nsubzones	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/memmgr.c	subzones	-	-	512	d4952237c72370b5	aabea96803077610
+S	Toolbox/memmgr.c	low_hint	-	-	80	d4952237c72370b5	d81f8895a8388bef
 S	Toolbox/memmgr.c	rovers	-	-	640	d4952237c72370b5	a237740535bf2870
 S	Toolbox/memmgr.c	next_rover	-	-	4	d4952237c72370b5	4984645b460455b1
-S	Toolbox/memmgr.c	low_hint	-	-	80	d4952237c72370b5	d81f8895a8388bef
 S	Toolbox/memmgr.c	tails_told	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/memmgr.c	free_sums	-	-	64	d4952237c72370b5	5e61d59db3f4ae1c
+S	Toolbox/memmgr.c	free_sums_next	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/memmgr.c	low_next	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/memmgr.c	call_gz_proc.in_gz	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/memmgr.c	repointed_told	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -1642,6 +1644,8 @@ S	Toolbox/scsi.c	io_pb	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/scsi.c	xrefs	-	-	128	d4952237c72370b5	a17ecae57a9844d2
 S	Toolbox/scsi.c	nxrefs	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/segload.c	jt_size	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/segload.c	jt_wrapped_end	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/segload.c	loadtrap_stub	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/serial.c	polling	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/serial.c	ports	-	-	34592	9443423ddce698fd	40b89a5fb98da6b7
 S	Toolbox/shutdown.c	nprocs	-	-	4	d4952237c72370b5	b34e18f570e7c710
@@ -2735,6 +2739,7 @@ Y	5da36461e12f01a5	A	33	71afa73e9abbc280
 Y	5dc8ec785920d973	A	8	deee0ad904d8f24b
 Y	5dd3f52d317213b3	A	64	8bb7bcff8328cd7b
 Y	5dec09e51190ea4a	S	260	name@0x00=078d2f2df9f075d7;icon@0x0100=7579d81a04189ef3;disabled@0x0102=a6aba2e36699f918
+Y	5e61d59db3f4ae1c	A	4	f7630be3339d5735
 Y	5e72695636b6c402	S	240	m@0x00=4b5c3b6243ef677a;a@0x40=811e76b9fe7cf18d;backfacing@0x88=4984645b460455b1;interpolation@0x8c=4984645b460455b1;fill@0x90=4984645b460455b1;orientation@0x94=4984645b460455b1;receive@0x98=4984645b460455b1;pickid@0x9c=4984645b460455b1;pickparts@0xa0=4984645b460455b1;highlight@0xa4=4984645b460455b1;subdiv_method@0xa8=4984645b460455b1;subdiv_c1@0xac=2f30739a97d4ec61;subdiv_c2@0xb0=2f30739a97d4ec61;aa@0xb4=09d9c902e6d4dfb6;fog@0xc0=78964fc5965f6d20;illumination@0xe4=4984645b460455b1;illum@0xe8=4984645b460455b1;texture@0xec=4984645b460455b1
 Y	5ecb6a20ec20643d	A	16	742934275b5ef6a8
 Y	5f49e202abaae4c5	A	32	abe1921bd0f4e0c3
@@ -3564,6 +3569,7 @@ Y	f66d47637e2c1d7a	S	80	sm@0x00=4984645b460455b1;buf@0x04=4984645b460455b1;proc@
 Y	f6a4e2a3f29a2449	A	7	c448c27e59a54535
 Y	f6b0eb2d15077a8e	P	*GLUquadric
 Y	f72c9d5cb0ac31c6	S	196608	strips@0x00=9c83b2489103a2e9
+Y	f7630be3339d5735	S	16	z@0x00=4984645b460455b1;first@0x04=4984645b460455b1;lim@0x08=4984645b460455b1;sum@0x0c=4984645b460455b1
 Y	f771566d53ba449e	P	*flavor
 Y	f77d1ea710fe090a	S	4116	status@0x00=71afa73e9abbc280;need@0x04=b34e18f570e7c710;buf@0x08=8eff6bffaed19bba;n@0x1008=b34e18f570e7c710;chunk@0x100c=b34e18f570e7c710;sysex@0x1010=a6aba2e36699f918;sysex_cont@0x1011=a6aba2e36699f918
 Y	f7f1fafe3d80b7a2	A	32	ed085162853b3ad8

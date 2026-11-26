@@ -907,12 +907,65 @@ extension BlueBox {
                 } else if !handles.isEmpty {
                     let h = handles[Int.random(in: 0..<handles.count, using: &rng)]
                     tb_SetHandleSize(h, Int32(50 + Int.random(in: 0..<6000, using: &rng)))
-                    if Int.random(in: 0..<4, using: &rng) == 0 { tb_MoveHHi(h) }
+                    switch Int.random(in: 0..<8, using: &rng) {
+                    case 0: tb_MoveHHi(h)
+                    case 1: _ = tb_CompactMem(0x7FFF_FFFF, false) // blocks copied down, headers and all
+                    default: break
+                    }
                 }
             }
             #expect(mm_check_zone(appZone))
             ptrs.forEach { tb_DisposePtr($0) }
             handles.forEach { tb_DisposeHandle($0) }
+        }
+
+        /// FreeMem keeps its count of a zone's free bytes as blocks come and
+        /// go (MandelZot asks it between NewPtrs and NewHandles, and each
+        /// walked the whole zone), and the count is what a walk finds: a
+        /// zcbFree written by the program has the blocks counted again.
+        @Test func freeMemFollowsTheBlocks() {
+            var rng = SystemRandomNumberGenerator()
+            var ptrs: [UInt32] = [], handles: [UInt32] = []
+            let at = appZone + UInt32(Zone_zcbFree_off)
+            func walked() -> Int32 {
+                let was = rd32(at)
+                wr32(at, 0x7FFF_0001) // not the count: the blocks walked
+                defer { wr32(at, was) }
+                return tb_FreeMem(false)
+            }
+            for i in 0..<2000 {
+                switch Int.random(in: 0..<12, using: &rng) {
+                case 0..<4:
+                    // (Still the lowest block that holds it after blocks
+                    // were copied down by compacting.)
+                    let size = UInt32(16 + Int.random(in: 0..<2000, using: &rng))
+                    let p = tb_NewPtr(Int32(size), false, false)
+                    if let w = lowestFree(appZone, (size + 12 + 16 + 15) & ~15) {
+                        #expect(w > p - 12, "pointer \(i) above a free block")
+                    }
+                    ptrs.append(p)
+                case 4..<6 where !ptrs.isEmpty:
+                    tb_DisposePtr(ptrs.remove(at: Int.random(in: 0..<ptrs.count, using: &rng)))
+                case 6..<8: handles.append(tb_NewHandle(Int32(Int.random(in: 0..<3000, using: &rng)), false, false))
+                case 8 where !handles.isEmpty:
+                    let h = handles[Int.random(in: 0..<handles.count, using: &rng)]
+                    tb_SetHandleSize(h, Int32(Int.random(in: 0..<6000, using: &rng)))
+                    if Int.random(in: 0..<3, using: &rng) == 0 { tb_HPurge(h) }
+                case 9 where !handles.isEmpty:
+                    tb_DisposeHandle(handles.remove(at: Int.random(in: 0..<handles.count, using: &rng)))
+                case 10:
+                    _ = tb_CompactMem(0x7FFF_FFFF, false)
+                    if i % 3 == 0 { tb_PurgeMem(0x7FFF_FFFF, false) }
+                default:
+                    if let h = handles.randomElement(using: &rng), rd32(h) == 0 { tb_ReallocateHandle(h, 40) }
+                }
+                #expect(tb_FreeMem(false) == walked(), "after step \(i)")
+                if i % 50 == 0 { #expect(mm_check_zone(appZone), "after step \(i)") }
+            }
+            #expect(rd32(at) == freeBytes(appZone))
+            ptrs.forEach { tb_DisposePtr($0) }
+            handles.forEach { tb_DisposeHandle($0) }
+            #expect(tb_FreeMem(false) == walked())
         }
 
         /// A PowerPC program's main stack shares the partition with the

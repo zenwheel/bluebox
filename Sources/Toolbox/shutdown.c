@@ -55,7 +55,10 @@ static void shut_down(bool restart)
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
     fm_flush_dirty();
-    cpu_halt(g_cpu, restart ? "ShutDwnStart (restart)" : "ShutDwnPower (shut down)");
+    /* The program's own end (a Finder's Restart, an installer's): as at
+     * ExitToShell, a quit, not a failure. */
+    cpu_halt(g_cpu, restart ? "ExitToShell (the program restarted the Mac: ShutDwnStart)"
+                            : "ExitToShell (the program shut the Mac down: ShutDwnPower)");
 }
 
 void tb_ShutDwnPower(void) { shut_down(false); }

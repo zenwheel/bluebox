@@ -580,6 +580,36 @@ extension BlueBox {
         }
     }
 
+    @Suite struct IndexedListing {
+        /// A folder gone through by index is listed once while nothing in it
+        /// changes (Final Draft's), and again when a file comes or goes.
+        @Test func filesByIndexFollowTheFolder() throws {
+            let dir = launchTestApp()
+            let pb = tb_NewPtr(128, false, true), out = tb_NewPtr(64, false, true)
+            func names() -> [String] {
+                var all: [String] = []
+                for i in 1...50 {
+                    gmemset(pb, 0, 128)
+                    wr32(pb + 18, out)
+                    wr16(pb + 28, UInt16(i))
+                    if tb_PBHGetFInfo(pb, false) != 0 { break }
+                    all.append(pstring(at: out))
+                }
+                return all
+            }
+            let before = names()
+            #expect(before.contains("Test App"))
+            #expect(names() == before)
+            let extra = dir.appendingPathComponent("Aardvark")
+            try Data("x".utf8).write(to: extra)
+            #expect(names() == (["Aardvark"] + before).sorted { $0.lowercased() < $1.lowercased() })
+            try FileManager.default.removeItem(at: extra)
+            #expect(names() == before)
+            try FileManager.default.createDirectory(at: dir.appendingPathComponent("Zebra"), withIntermediateDirectories: false)
+            #expect(names() == before) // a folder is no file
+        }
+    }
+
     @Suite struct SidecarOnlyFiles {
         /// A file with an empty data fork may be stored as just its sidecar.
         @Test func sidecarOnlyFileIsFoundAndListed() throws {

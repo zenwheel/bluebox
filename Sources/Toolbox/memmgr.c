@@ -159,9 +159,13 @@ static inline void watch_block(gaddr b)
         watch_mark_block(b);
 }
 
-static void b_set(gaddr b, unsigned use, uint8_t state, uint8_t sizec, uint32_t psize, uint32_t loc)
+static void low_hint_header(gaddr z, gaddr b, uint32_t psize, bool free);
+
+/* Block b's header written, b a block of zone z (0 for a zone's trailer). */
+static void b_set(gaddr z, gaddr b, unsigned use, uint8_t state, uint8_t sizec, uint32_t psize, uint32_t loc)
 {
     heap_gen++;
+    low_hint_header(z, b, psize, use == USE_FREE);
     g_mm_own++;
     if (g_mem_24bit) {
         wr32(b, (uint32_t)use << 30 | (uint32_t)(sizec & 0x0F) << 24 | (psize & 0x00FFFFFFu));
@@ -180,9 +184,10 @@ static void b_set(gaddr b, unsigned use, uint8_t state, uint8_t sizec, uint32_t 
     watch_block(b);
 }
 
-static inline void b_set_psize(gaddr b, uint32_t psize)
+static inline void b_set_psize(gaddr z, gaddr b, uint32_t psize)
 {
     heap_gen++;
+    low_hint_header(z, b, psize, b_use(b) == USE_FREE);
     g_mm_own++;
     if (g_mem_24bit)
         wr32(b, (rd32(b) & 0xFF000000u) | (psize & 0x00FFFFFFu));
@@ -290,17 +295,22 @@ static inline gaddr z_first(gaddr z) { return z + Zone_heapData_off; }
  * projectors give up a heap of their own made with InitZone when its
  * zcbFree is back to what it was when made, and went on using the blocks
  * in it). */
+static void free_sum_add(gaddr z, int64_t delta);
+static void free_sum_forget(gaddr z);
+
 static void zone_free_add(gaddr z, int64_t delta)
 {
-    if (z && delta)
+    if (z && delta) {
         Zone_set_zcbFree(z, (int32_t)(Zone_zcbFree(z) + delta));
+        free_sum_add(z, delta);
+    }
 }
 
 /* Block b of zone z (nonrelocatable or relocatable) becomes free. */
 static void b_free(gaddr z, gaddr b)
 {
     uint32_t ps = b_psize(b);
-    b_set(b, USE_FREE, 0, 0, ps, 0);
+    b_set(z, b, USE_FREE, 0, 0, ps, 0);
     zone_free_add(z, ps);
 }
 
@@ -315,8 +325,8 @@ static void adopt_hand_growth(gaddr z, gaddr lim)
     for (gaddr b = z_first(z); b < lim; b += b_psize(b)) {
         uint32_t ps = b_psize(b);
         if (b_use(b) == USE_FREE && (rd32(b) & 0x00FFFFFFu) == lim - b && b + ps != lim) {
-            b_set(b, USE_FREE, 0, 0, lim - b, 0);
-            b_set(lim, USE_FREE, 0, 0, TRAILER, 0);
+            b_set(z, b, USE_FREE, 0, 0, lim - b, 0);
+            b_set(z, lim, USE_FREE, 0, 0, TRAILER, 0);
             return;
         }
         if (ps < HDR || (ps & 3) || b + ps > lim)
@@ -405,7 +415,7 @@ static void coalesce(gaddr z, gaddr b)
         ps += b_psize(n);
         n = b + ps;
     }
-    b_set_psize(b, ps);
+    b_set_psize(z, b, ps);
     rover_merged(z, b, ps);
 }
 
@@ -519,7 +529,7 @@ static inline gaddr grain_end(gaddr from, gaddr to) { return to > from ? from + 
 
 static void write_trailer(gaddr lim)
 {
-    b_set(lim, USE_FREE, 0, 0, TRAILER, 0);
+    b_set(0, lim, USE_FREE, 0, 0, TRAILER, 0);
 }
 
 static void link_masters(gaddr z, gaddr first, unsigned n)
@@ -556,8 +566,9 @@ void mm_init_zone(gaddr z, gaddr limit, uint16_t more_masters)
         heapwatch_mark(z, z + 4);
         heapwatch_mark(z + Zone_hFstFree_off, z + Zone_hFstFree_off + 4);
     }
-    b_set(first, USE_FREE, 0, 0, lim - first, 0);
+    b_set(z, first, USE_FREE, 0, 0, lim - first, 0);
     write_trailer(lim);
+    free_sum_forget(z);
     Zone_set_zcbFree(z, (int32_t)(lim - first));
     set_rover(z, first);
     Zone_set_purgePtr(z, first);
@@ -623,10 +634,10 @@ static bool grow_zone_by(gaddr z, uint32_t need, bool exact)
             newlim = top + HDR <= limit ? (gaddr)top : grain_end(past, limit - HDR);
             gaddr hole = io_lo >= lim + MIN_BLOCK ? grain_end(lim, io_lo) : lim;
             if (hole > lim) {
-                b_set(lim, USE_FREE, 0, 0, hole - lim, 0);
+                b_set(z, lim, USE_FREE, 0, 0, hole - lim, 0);
                 zone_free_add(z, hole - lim);
             }
-            b_set(hole, USE_NREL, 0, 0, past - hole, z);
+            b_set(z, hole, USE_NREL, 0, 0, past - hole, z);
             lim = past;
         } else if (io_lo >= lim + MIN_BLOCK + HDR) {
             newlim = grain_end(lim, io_lo - HDR); /* up to it */
@@ -635,7 +646,7 @@ static bool grow_zone_by(gaddr z, uint32_t need, bool exact)
         }
     }
     /* The old trailer becomes a free block covering the new space. */
-    b_set(lim, USE_FREE, 0, 0, newlim - lim, 0);
+    b_set(z, lim, USE_FREE, 0, 0, newlim - lim, 0);
     zone_free_add(z, newlim - lim);
     write_trailer(newlim);
     g_mm_own++;
@@ -656,19 +667,79 @@ static bool grow_zone(gaddr z, uint32_t need) { return grow_zone_by(z, need, fal
  * pointers don't end up after the relocatable blocks and keep them from
  * growing (SpaceCURVS loads its Forth dictionary, frees a pointer below
  * it, takes small pointers and then grows the dictionary, locked). */
-/* What the last search of a zone found, while no header has changed
- * since (heap_gen): no block below at is free, and none below big_at of
- * big bytes or more, so the next search starts at one of them.  The block
- * NewPtr takes from the one found leaves that so (mm_new_ptr_in).
- * Grand-Ma told me counts its free memory by taking 1000-byte pointers
- * until there are none, and the application zone grows: each NewPtr
- * walked every pointer before it. */
+/* What the last search of a zone found: no block below at is free, and
+ * none below big_at of big bytes or more, so the next search starts at one
+ * of them.  Each free block written (b_set, b_set_psize) moves them down
+ * past itself where it breaks that (low_hint_freed); a block taken from a
+ * free one leaves it so.  Grand-Ma told me counts its free memory by
+ * taking 1000-byte pointers until there are none, and the application
+ * zone grows: each NewPtr walked every pointer before it.  (MandelZot
+ * takes a pointer between handles taken and given back: the hint once
+ * held only while no header changed, and each NewPtr walked its zone.)
+ * (gen is no longer read: the layout stays as snapshots saved it.) */
 enum { NLOW = 4 };
 static struct {
     gaddr z, at, big_at;
     uint32_t big, gen;
 } low_hint[NLOW];
 static unsigned low_next;
+
+/* Block b of zone z written, psize bytes, free or not: a free one below
+ * where a hint of z says none is moves it down to it, as does one that
+ * now reaches over that place (a block grown into the free one there),
+ * so the search still starts at a block's header. */
+static void low_hint_header(gaddr z, gaddr b, uint32_t psize, bool free)
+{
+    if (!z)
+        return;
+    for (int i = 0; i < NLOW; i++) {
+        if (low_hint[i].z != z)
+            continue;
+        if (b < low_hint[i].at && (free || b + psize > low_hint[i].at))
+            low_hint[i].at = b;
+        if (b < low_hint[i].big_at && ((free && psize >= low_hint[i].big) || b + psize > low_hint[i].big_at))
+            low_hint[i].big_at = b;
+    }
+}
+
+/* Blocks of zone z moved by copying them, headers and all (compacting,
+ * MoveHHi's shuffle): where its hints were may be inside one now. */
+static void low_hint_forget(gaddr z)
+{
+    for (int i = 0; i < NLOW; i++)
+        if (low_hint[i].z == z)
+            low_hint[i].z = 0;
+}
+
+/* Where zone z's first free block could be: no block below is free, so
+ * none there moves when compacting, nor is taken from (the zone's first
+ * block when nothing is known).  3D-Edit, its heap full, grows small
+ * handles near its top one after another, and each compacted the zone and
+ * looked for room from its first block. */
+static gaddr free_floor(gaddr z)
+{
+    gaddr first = z_first(z);
+    for (int i = 0; i < NLOW; i++)
+        if (low_hint[i].z == z && low_hint[i].at > first && low_hint[i].at <= z_lim(z))
+            return low_hint[i].at;
+    return first;
+}
+
+/* No block of zone z below at is free (a walk of it found so). */
+static void low_hint_set(gaddr z, gaddr at)
+{
+    int k = -1;
+    for (int i = 0; i < NLOW && k < 0; i++)
+        if (low_hint[i].z == z)
+            k = i;
+    if (k < 0)
+        k = (int)(low_next++ % NLOW);
+    low_hint[k].z = z;
+    low_hint[k].at = at;
+    low_hint[k].big = UINT32_MAX; /* nothing known of the bigger ones */
+    low_hint[k].big_at = at;
+    low_hint[k].gen = heap_gen;
+}
 
 static gaddr find_lowest(gaddr z, uint32_t psize)
 {
@@ -679,7 +750,7 @@ static gaddr find_lowest(gaddr z, uint32_t psize)
             k = i;
     if (k < 0)
         k = (int)(low_next++ % NLOW);
-    else if (low_hint[k].gen == heap_gen && low_hint[k].at > first && low_hint[k].at <= lim) {
+    else if (low_hint[k].at > first && low_hint[k].at <= lim) {
         start = none_below = low_hint[k].at;
         if (psize >= low_hint[k].big && low_hint[k].big_at > start && low_hint[k].big_at <= lim)
             start = low_hint[k].big_at;
@@ -709,18 +780,9 @@ static gaddr find_lowest(gaddr z, uint32_t psize)
     return found;
 }
 
-/* After a block is carved from what find_lowest found: still none free
- * below where it noted. */
-static void low_hint_carved(gaddr z, uint32_t gen)
-{
-    for (int i = 0; i < NLOW; i++)
-        if (low_hint[i].z == z && low_hint[i].gen == gen)
-            low_hint[i].gen = heap_gen;
-}
-
 static gaddr find_free(gaddr z, uint32_t psize)
 {
-    gaddr lim = z_lim(z), first = z_first(z);
+    gaddr lim = z_lim(z), first = free_floor(z); /* (none free below) */
     gaddr start = get_rover(z);
     if (start < first || start >= lim)
         start = first;
@@ -751,19 +813,25 @@ static gaddr find_free(gaddr z, uint32_t psize)
 static uint32_t compact(gaddr z)
 {
     set_rover(z, 0); /* blocks move */
+    gaddr from = free_floor(z); /* nothing below moves */
+    low_hint_forget(z);
     heap_gen++;
     gaddr lim = z_lim(z);
-    gaddr dst = 0; /* start of the free run being filled, or 0 */
+    gaddr dst = 0, first_free = 0; /* start of the free run being filled, or 0 */
     uint32_t largest = 0;
-    for (gaddr b = z_first(z); b < lim;) {
+    bool whole = true;
+    for (gaddr b = from; b < lim;) {
         uint32_t ps = b_psize(b);
         unsigned use = b_use(b);
         if (ps < HDR) { /* a damaged header: no way past it */
             LOGF(LOG_MEM, "mm: zone %08X damaged at block %08X\n", z, b);
             dst = 0;
+            whole = false;
             break;
         }
         if (use == USE_FREE) {
+            if (!first_free)
+                first_free = b;
             if (!dst)
                 dst = b;
             b += ps;
@@ -779,14 +847,14 @@ static uint32_t compact(gaddr z)
             dst += ps;
             gaddr next = b + ps;
             if (next > dst) /* mark the gap free so the walk stays valid */
-                b_set(dst, USE_FREE, 0, 0, next - dst, 0);
+                b_set(z, dst, USE_FREE, 0, 0, next - dst, 0);
             b = next;
             continue;
         }
         if (dst) {
             uint32_t gap = b - dst;
             if (gap) {
-                b_set(dst, USE_FREE, 0, 0, gap, 0);
+                b_set(z, dst, USE_FREE, 0, 0, gap, 0);
                 if (gap > largest)
                     largest = gap;
             }
@@ -795,10 +863,13 @@ static uint32_t compact(gaddr z)
         b += ps;
     }
     if (dst && lim > dst) {
-        b_set(dst, USE_FREE, 0, 0, lim - dst, 0);
+        b_set(z, dst, USE_FREE, 0, 0, lim - dst, 0);
         if (lim - dst > largest)
             largest = lim - dst;
     }
+    /* Still none free below the first free block it came to. */
+    if (whole)
+        low_hint_set(z, first_free ? first_free : lim);
     return largest;
 }
 
@@ -922,7 +993,7 @@ static void carve(gaddr z, gaddr b, uint32_t psize, unsigned use, uint8_t state,
 {
     uint32_t have = b_psize(b);
     if (have - psize >= MIN_BLOCK) {
-        b_set(b + psize, USE_FREE, 0, 0, have - psize, 0);
+        b_set(z, b + psize, USE_FREE, 0, 0, have - psize, 0);
     } else {
         psize = have;
     }
@@ -930,12 +1001,12 @@ static void carve(gaddr z, gaddr b, uint32_t psize, unsigned use, uint8_t state,
     if (sizec > MAX_SIZEC) { /* oversized tail: split it off after all */
         uint32_t keep = split_at(psize, logical);
         if (keep < psize) {
-            b_set(b + keep, USE_FREE, 0, 0, psize - keep, 0);
+            b_set(z, b + keep, USE_FREE, 0, 0, psize - keep, 0);
             psize = keep;
             sizec = psize - HDR - logical;
         }
     }
-    b_set(b, use, state, (uint8_t)sizec, psize, loc);
+    b_set(z, b, use, state, (uint8_t)sizec, psize, loc);
     zone_free_add(z, -(int64_t)psize);
 }
 
@@ -975,9 +1046,7 @@ static gaddr new_ptr_in(gaddr z, uint32_t size, bool clear, bool low)
         set_mem_err(memFullErr);
         return 0;
     }
-    uint32_t gen = heap_gen;
     carve(z, b, ps, USE_NREL, 0, size, z);
-    low_hint_carved(z, gen);
     if (clear)
         gmemset(b_data(b), 0, size);
     set_mem_err(noErr);
@@ -1186,24 +1255,24 @@ static bool resize_in_place(gaddr z, gaddr b, uint32_t newsize)
         if (ps + b_psize(n) < need)
             return false;
         uint32_t total = ps + b_psize(n);
-        b_set_psize(b, total);
+        b_set_psize(z, b, total);
         rover_merged(z, b, total);
         ps = total;
     }
     /* Shrink to fit, returning any tail of MIN_BLOCK or more. */
     if (ps - need >= MIN_BLOCK) {
-        b_set(b + need, USE_FREE, 0, 0, ps - need, 0);
+        b_set(z, b + need, USE_FREE, 0, 0, ps - need, 0);
         coalesce(z, b + need);
         ps = need;
-        b_set_psize(b, ps);
+        b_set_psize(z, b, ps);
     }
     if (ps - HDR - newsize > MAX_SIZEC) { /* a tail too long to say: split where it can be */
         uint32_t keep = split_at(ps, newsize);
         if (keep < ps) {
-            b_set(b + keep, USE_FREE, 0, 0, ps - keep, 0);
+            b_set(z, b + keep, USE_FREE, 0, 0, ps - keep, 0);
             coalesce(z, b + keep);
             ps = keep;
-            b_set_psize(b, ps);
+            b_set_psize(z, b, ps);
         }
     }
     zone_free_add(z, (int64_t)was - ps);
@@ -1589,6 +1658,7 @@ int16_t mm_move_handle(gaddr h, bool high)
     memcpy(blk, g_mem + b, ps);
     g_mm_own++;
     set_rover(z, 0); /* blocks move */
+    low_hint_forget(z);
     heap_gen++;
     gaddr nb;
     if (high) {
@@ -1605,7 +1675,7 @@ int16_t mm_move_handle(gaddr h, bool high)
         }
         nb = gap < MIN_BLOCK ? dst : dst + gap;
         if (gap >= MIN_BLOCK)
-            b_set(dst, USE_FREE, 0, 0, gap, 0);
+            b_set(z, dst, USE_FREE, 0, 0, gap, 0);
     } else {
         uint32_t n = 0;
         for (q = from; q < to; q = b_next(q))
@@ -1621,7 +1691,7 @@ int16_t mm_move_handle(gaddr h, bool high)
         }
         nb = lo;
         if (gap >= MIN_BLOCK)
-            b_set(lo + ps, USE_FREE, 0, 0, gap, 0);
+            b_set(z, lo + ps, USE_FREE, 0, 0, gap, 0);
     }
     bb_free(list);
     if (g_code_map)
@@ -1631,7 +1701,7 @@ int16_t mm_move_handle(gaddr h, bool high)
     bb_free(blk);
     watch_block(nb);
     if (gap < MIN_BLOCK) { /* the sliver goes with the block */
-        b_set_psize(nb, ps + gap);
+        b_set_psize(z, nb, ps + gap);
         b_set_sizec(nb, (uint8_t)(sizec + gap));
         zone_free_add(z, -(int64_t)gap);
     }
@@ -1719,33 +1789,54 @@ void tb_SetGrowZone(gaddr newgz)
     set_mem_err(noErr);
 }
 
-/* A zone's free bytes, kept while no block's header has changed since
- * (heap_gen), as the Memory Manager kept zcbFree: MandelZot and PlayerPRO
- * ask FreeMem over and over, and each walked every block of the zone. */
+/* A zone's free bytes, counted once by a walk of its blocks and then kept
+ * as blocks are taken and given back (zone_free_add), as the Memory
+ * Manager kept zcbFree: MandelZot asks FreeMem between NewPtrs and
+ * NewHandles over and over, and each walked every block of the zone.
+ * The count is used while the zone's own zcbFree, kept alongside it,
+ * agrees (a program that writes it, or a zone made anew, has its blocks
+ * counted again). */
 enum { NFREE = 4 };
-BB_HOST static struct {
+static struct {
     gaddr z, first, lim;
-    uint32_t gen, sum;
-} free_cache[NFREE];
-BB_HOST static unsigned free_next;
+    uint32_t sum;
+} free_sums[NFREE];
+static unsigned free_sums_next;
+
+static void free_sum_add(gaddr z, int64_t delta)
+{
+    for (unsigned i = 0; i < NFREE; i++)
+        if (free_sums[i].z == z)
+            free_sums[i].sum = (uint32_t)(free_sums[i].sum + delta);
+}
+
+static void free_sum_forget(gaddr z)
+{
+    for (unsigned i = 0; i < NFREE; i++)
+        if (free_sums[i].z == z)
+            free_sums[i].z = 0;
+}
 
 static uint32_t total_free(gaddr z)
 {
     gaddr first = z_first(z), lim = z_lim(z);
     for (unsigned i = 0; i < NFREE; i++)
-        if (free_cache[i].z == z && z && free_cache[i].gen == heap_gen && free_cache[i].first == first &&
-            free_cache[i].lim == lim)
-            return free_cache[i].sum;
+        if (free_sums[i].z == z && z && free_sums[i].first == first && free_sums[i].lim == lim &&
+            (uint32_t)Zone_zcbFree(z) == free_sums[i].sum)
+            return free_sums[i].sum;
+    free_sum_forget(z);
     uint32_t sum = 0;
     for (gaddr b = first; b < lim; b = b_next(b))
         if (b_use(b) == USE_FREE)
             sum += b_psize(b);
-    unsigned k = free_next++ % NFREE;
-    free_cache[k].z = z;
-    free_cache[k].first = first;
-    free_cache[k].lim = lim;
-    free_cache[k].gen = heap_gen;
-    free_cache[k].sum = sum;
+    /* Kept only when zcbFree agrees, which zone_free_add then keeps so. */
+    if (z && (uint32_t)Zone_zcbFree(z) == sum) {
+        unsigned k = free_sums_next++ % NFREE;
+        free_sums[k].z = z;
+        free_sums[k].first = first;
+        free_sums[k].lim = lim;
+        free_sums[k].sum = sum;
+    }
     return sum;
 }
 

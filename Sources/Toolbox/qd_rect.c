@@ -21,9 +21,14 @@ void tb_OffsetRect(gaddr r, int16_t dh, int16_t dv)
 void tb_InsetRect(gaddr r, int16_t dh, int16_t dv)
 {
     qrect q = qrect_get(r);
+    bool was_empty = qrect_empty(q);
     q = (qrect){ (int16_t)(q.top + dv), (int16_t)(q.left + dh), (int16_t)(q.bottom - dv), (int16_t)(q.right - dh) };
-    if (qrect_empty(q))
-        q = (qrect){ 0, 0, 0, 0 }; /* QuickDraw empties rather than inverting */
+    /* A rectangle inset past nothing is emptied rather than inverted; one
+     * inverted already is moved on as it is (Buick Dimensions '90 zooms
+     * its picture's frame in from an inverted one until it equals the
+     * picture's, and waits for that). */
+    if (qrect_empty(q) && !was_empty)
+        q = (qrect){ 0, 0, 0, 0 };
     qrect_put(r, q);
     idle_wrote(r, 8);
 }

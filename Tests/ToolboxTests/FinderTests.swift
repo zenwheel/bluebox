@@ -670,7 +670,9 @@ extension BlueBox {
             tb_ShutDwnStart()
             #expect(finderStages == [8, 2])
             #expect(g_cpu!.pointee.halted)
-            #expect(String(cString: machine_halt_reason()).contains("restart"))
+            // The program's own end, as a quit.
+            #expect(String(cString: machine_halt_reason()).hasPrefix("ExitToShell"))
+            #expect(String(cString: machine_halt_reason()).contains("restarted"))
         }
 
         /// Whose window is under the mouse: this run's, or none over the desktop.

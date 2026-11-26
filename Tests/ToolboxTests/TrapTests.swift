@@ -69,20 +69,21 @@ extension BlueBox {
         }
 
         /// Jumping to ROMBase+$0A restarted a Mac before the Shutdown
-        /// Manager (World Builder's games): the run ends there.
+        /// Manager (World Builder's games): the run ends there, as the
+        /// program's own quit.
         @Test func jumpToTheROMsStartRestarts() {
             let reason = run([
                 0x2078, 0x02AE,                 // MOVEA.L ROMBase,A0
                 0xD0FC, 0x000A,                 // ADDA.W #$A,A0
                 0x4ED0,                         // JMP (A0)
             ])
-            #expect(reason.hasPrefix("restart"))
+            #expect(reason.hasPrefix("ExitToShell (the program restarted the Mac"))
             // Running into the ROM's header from below is no restart.
             let wild = run([
                 0x41F9, 0xEFFF, 0xFFF0,         // LEA $EFFFFFF0,A0
                 0x4ED0,                         // JMP (A0): zeros up to the ROM
             ])
-            #expect(!wild.hasPrefix("restart"))
+            #expect(!wild.contains("restarted"))
         }
 
         /// A program's own A-line handler that passes traps on to the vector
@@ -684,6 +685,100 @@ extension BlueBox {
             #expect(String(cString: machine_halt_reason()) == "ExitToShell")
             let a5 = rd32(UInt32(LM_CurrentA5))
             #expect(rd16(a5 + 48) == 2 && rd16(a5 + 50) == 0xA9F0 && rd32(a5 + 52) == 4)
+        }
+
+        /// A jump table past 32K, as MPW's Link -wrap made it, goes on below
+        /// A5 in the globals: a segment's entries there are found by a
+        /// word's offset from A5 wrapping round, and all filled in when it
+        /// loads, not only the one called (StudioPro's LoadSeg patch calls
+        /// through its own code, and loaded segment 5 again at every call).
+        @Test func loadSegFillsEntriesWrappedBelowA5() throws {
+            bootMachine()
+            let jt = cat(be16(0), be16(0x3F3C), be16(1), be16(0xA9F0)) // entry 0: seg 1, offset 0
+            let code0 = cat(be32(40), be32(0x9000), be32(8), be32(32), jt)
+            let code1 = cat(
+                be16(0), be16(1),
+                be16(0x41ED), be16(0x8000),                       // LEA -$8000(A5),A0: JT offset $7FE0
+                be16(0x20FC), be32(0x0000_3F3C),                  // MOVE.L #...,(A0)+: seg 2, offset 0
+                be16(0x20FC), be32(0x0002_A9F0),
+                be16(0x20FC), be32(0x0000_3F3C),                  // the next entry: seg 2, offset 0
+                be16(0x20FC), be32(0x0002_A9F0),
+                be16(0x4EAD), be16(0x800A),                       // JSR -$7FF6(A5): the second entry
+                be16(0xA9F4))                                     // _ExitToShell
+            let code2 = cat(be16(0x7FE0), be16(2), be16(0x7209), be16(0x4E75)) // MOVEQ #9,D1; RTS
+            var fork = buildFork([
+                TestResource(type: "CODE", id: 0, data: code0),
+                TestResource(type: "CODE", id: 1, data: code1),
+                TestResource(type: "CODE", id: 2, data: code2),
+            ])
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let path = dir.appendingPathComponent("Wrapped").path
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(path, &f, &err, err.count))
+
+            #expect(machine_launch(path, &err, err.count))
+            #expect(machine_run(10_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(g_cpu!.pointee.d.1 == 9)  // CODE 2 ran
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            #expect(rd16(a5 - 0x8000 + 2) == 0x4EF9)  // the entry not called is a JMP too
+            #expect(rd16(a5 - 0x8000) == 2)
+        }
+
+        /// LoadTrap set, LoadSeg executes a _Debugger before going into the
+        /// segment, with the address to go on at on the stack, as the
+        /// Segment Loader did (Dr. T's Beyond sets it and catches the
+        /// _Debugger in its own A-line handler).
+        @Test func loadSegTrapsBeforeLaunchWhenLoadTrapIsSet() throws {
+            bootMachine()
+            let jt = cat(
+                be16(0), be16(0x3F3C), be16(1), be16(0xA9F0),     // entry 0: seg 1, offset 0
+                be16(0), be16(0x3F3C), be16(2), be16(0xA9F0))     // entry 1: seg 2, offset 0
+            let code0 = cat(be32(48), be32(256), be32(16), be32(32), jt)
+            let code1 = cat(
+                be16(0), be16(1),
+                be16(0x41FA), be16(0x0014),                       // LEA handler(PC),A0
+                be16(0x2E38), be16(0x0028),                       // MOVE.L ($28).W,D7
+                be16(0x21C8), be16(0x0028),                       // MOVE.L A0,($28).W
+                be16(0x50F8), be16(0x012D),                       // ST LoadTrap
+                be16(0x4EAD), be16(42),                           // JSR 42(A5): entry 1, CODE 2
+                be16(0xA9F4),                                     // _ExitToShell
+                // handler:
+                be16(0x226F), be16(2),                            // MOVEA.L 2(A7),A1: the trap's PC
+                be16(0x0C51), be16(0xA9FF),                       // CMPI.W #_Debugger,(A1)
+                be16(0x6704),                                     // BEQ.S ours
+                be16(0x2F07), be16(0x4E75),                       // another trap: on to the old vector
+                be16(0x7601),                                     // ours: MOVEQ #1,D3
+                be16(0x21C7), be16(0x0028),                       // MOVE.L D7,($28).W
+                be16(0x4238), be16(0x012D),                       // CLR.B LoadTrap
+                be16(0x54AF), be16(2),                            // ADDQ.L #2,2(A7): past the trap
+                be16(0x4E73))                                     // RTE
+            let code2 = cat(be16(8), be16(1), be16(0x7209), be16(0x4E75)) // MOVEQ #9,D1; RTS
+            var fork = buildFork([
+                TestResource(type: "CODE", id: 0, data: code0),
+                TestResource(type: "CODE", id: 1, data: code1),
+                TestResource(type: "CODE", id: 2, data: code2),
+            ])
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let path = dir.appendingPathComponent("LoadTrap").path
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(path, &f, &err, err.count))
+
+            #expect(machine_launch(path, &err, err.count))
+            #expect(machine_run(10_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(g_cpu!.pointee.d.3 == 1)  // the _Debugger was taken
+            #expect(g_cpu!.pointee.d.1 == 9)  // and CODE 2 ran after it
         }
 
         /// UnloadSeg given a jump table entry still in its unloaded form does

@@ -237,7 +237,8 @@ void tb_OpenPort(gaddr p)
     tb_InitPort(p);
 }
 
-void tb_ClosePort(gaddr p)
+/* What closing any port frees: its regions. */
+static void close_port_parts(gaddr p)
 {
     late_frames_finish(); /* a 3D frame waiting for it, shown first */
     port_list_remove(p);
@@ -374,9 +375,22 @@ void qd_open_screen_cport(gaddr p)
     wr32(LM_TheGDevice, saved);
 }
 
+/* ClosePort and CloseCPort are one trap ($A87D): a colour port closed by
+ * either has its pixmap, pixel patterns and grafVars disposed of too.
+ * (MandelZot opens a colour port and closes it with ClosePort for each
+ * band it draws; the port's handles piled up in its heap by the million,
+ * and each NewPtr walked them.) */
+void tb_ClosePort(gaddr p)
+{
+    if (qd_port_is_color(p))
+        tb_CloseCPort(p);
+    else
+        close_port_parts(p);
+}
+
 void tb_CloseCPort(gaddr p)
 {
-    tb_ClosePort(p);
+    close_port_parts(p);
     tb_DisposeHandle(rd32(p + CGrafPort_portPixMap_off));
     tb_DisposeHandle(rd32(p + CGrafPort_grafVars_off));
     struct port_pats *o = port_pats_of(p);

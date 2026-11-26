@@ -225,6 +225,34 @@ extension BlueBox {
             #expect(mm_check_zone(zone))
         }
 
+        /// ClosePort is CloseCPort's trap too: a colour port closed with it
+        /// gives back its pixmap, patterns and grafVars (MandelZot opens and
+        /// closes one for each band it draws, and its heap filled with them).
+        @Test func closePortClosesAColourPortWhole() {
+            launchTestApp()
+            _ = initToolbox()
+            let zone = rd32(UInt32(LM_ApplZone))
+            let saved = tb_NewPtr(4, false, true)
+            tb_GetPort(saved)
+            let port = tb_NewPtr(108, true, true)
+            func blocks() -> Int {
+                var b: UInt32 = 0, n = 0
+                var blk = mm_block()
+                while mm_zone_block(zone, &b, &blk) { n += blk.use == 0 ? 0 : 1 }
+                return n
+            }
+            tb_OpenCPort(port)
+            tb_ClosePort(port)
+            let before = blocks()
+            for _ in 0..<50 {
+                tb_OpenCPort(port)
+                tb_ClosePort(port)
+            }
+            #expect(blocks() == before)
+            tb_SetPort(rd32(saved))
+            #expect(mm_check_zone(zone))
+        }
+
         /// InitCPort leaves alone a port that is not a colour one: BeeBop
         /// 2000 passes NIL, and the port written at 0 put white over the
         /// A-line vector, so its next trap jumped to FFFFFFFF.

@@ -96,6 +96,15 @@ extension BlueBox {
             #expect(tb_AECreateDesc(code("TEXT"), guestBytes(Array("hi".utf8)), 2, text) == 0)
             #expect(tb_AECountItems(text, count) == -1703) // errAEWrongDataType
             #expect(tb_AEPutParamPtr(text, code("kwd1"), code("long"), guestLong(7), 4) == -1703)
+
+            // A null descriptor has no data handle: a copy of it disposed
+            // after the first (Black Night's) disposes of nothing.
+            let null = newDesc()
+            #expect(tb_AECreateDesc(code("null"), 0, 0, null) == 0)
+            #expect(rd32(null) == fourCC("null") && rd32(null + 4) == 0)
+            let copy = newDesc()
+            wr32(copy, rd32(null)); wr32(copy + 4, rd32(null + 4))
+            #expect(tb_AEDisposeDesc(null) == 0 && tb_AEDisposeDesc(copy) == 0)
         }
 
         @Test func standardCoercions() throws {

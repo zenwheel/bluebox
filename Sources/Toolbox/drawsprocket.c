@@ -360,7 +360,11 @@ static void swap(void)
     wr16(white + 4, 0xFFFF);
     gaddr saved_port = tb_NewPtr(8, false, true);
     tb_GetGWorld(saved_port, saved_port + 4);
-    tb_SetPort(w);
+    /* The display's device current for the copy, whose colours it maps to:
+     * not the back buffer's, current when the program drew into it last
+     * (DX-Ball's Carbon build, every colour of whose frames came out
+     * black). */
+    tb_SetGWorld(w, rd32(LM_MainDevice));
     tb_RGBForeColor(black);
     tb_RGBBackColor(white);
     tb_CopyBits(gw + CGrafPort_portPixMap_off, w + CGrafPort_portPixMap_off, src, dst, 0 /* srcCopy */, 0);
@@ -513,8 +517,14 @@ static void dsp_SetCLUTEntries(ppc_cpu *c)
         }
         wr32(ct, rd32(ct) + 1); /* ctSeed: a new table */
     }
-    if (screen_depth() <= 8 && entries && count > 0)
+    /* The display's colours, whichever device is current (SetEntries sets
+     * the current one's: the back buffer's, once the program has drawn). */
+    if (screen_depth() <= 8 && entries && count > 0) {
+        gaddr was = tb_GetGDevice();
+        tb_SetGDevice(rd32(LM_MainDevice));
         tb_SetEntries((int16_t)start, (int16_t)(count - 1), entries);
+        tb_SetGDevice(was);
+    }
     RETURN(0);
 }
 static void dsp_GetCLUTEntries(ppc_cpu *c)
