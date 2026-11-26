@@ -270,6 +270,10 @@ static struct {
  * directory, closes it, and then counted through the closed one's files
  * for ever, each answering dirNFErr.) */
 static bool wd_held[MAX_WDS];
+/* Each working directory's ioWDProcID, as PBOpenWD was given it when it
+ * made it: PBGetWDInfo counts only a given owner's (PowerStation closes
+ * the ones its process left open at start up, counting with its own). */
+static int32_t wd_proc[MAX_WDS];
 
 static int16_t default_vref = VREF;
 static int32_t default_dir = ROOT_ID;
@@ -1245,6 +1249,7 @@ void fm_init(const char *app_dir)
     catalog_nodes(load_kept_id, NULL);
     memset(wds, 0, sizeof wds);
     memset(wd_held, 0, sizeof wd_held);
+    memset(wd_proc, 0, sizeof wd_proc);
     for (int i = 0; i < MAX_FCBS; i++)
         bb_free(fcbs[i].buf);
     memset(fcbs, 0, sizeof fcbs);
@@ -2937,6 +2942,7 @@ static int16_t wd_for(int32_t id)
         if (!wds[i].used) {
             wds[i].used = true;
             wds[i].dirid = id;
+            wd_proc[i] = 0;
             return (int16_t)(-32000 - i);
         }
     return 0;
@@ -2952,9 +2958,16 @@ int16_t tb_PBOpenWD(gaddr pb, bool async)
         return err;
     if (!is_dir(path))
         return dirNFErr;
-    int16_t wd = wd_for(dir_id_for(rel_of(path)));
+    int32_t id = dir_id_for(rel_of(path));
+    bool fresh = true;
+    for (int i = 0; i < MAX_WDS; i++)
+        if (wds[i].used && wds[i].dirid == id)
+            fresh = false;
+    int16_t wd = wd_for(id);
     if (!wd)
         return tmwdoErr;
+    if (fresh && wd <= -32000 && wd > -32000 - MAX_WDS)
+        wd_proc[-32000 - wd] = (int32_t)rd32(pb + WDPBRec_ioWDProcID_off);
     wr16(pb + IOParam_ioVRefNum_off, (uint16_t)wd);
     return noErr;
 }
@@ -2986,8 +2999,10 @@ int16_t tb_PBGetWDInfo(gaddr pb, bool async)
     int16_t index = (int16_t)rd16(pb + WDPBRec_ioWDIndex_off);
     if (index > 0) {
         int16_t vol = v ? volume_of(v) : 0, n = 0, wd = 0;
+        int32_t owner = (int32_t)rd32(pb + WDPBRec_ioWDProcID_off);
         for (int i = 0; i < MAX_WDS && !wd; i++)
-            if (wds[i].used && (!vol || volume_of((int16_t)(-32000 - i)) == vol) && ++n == index)
+            if (wds[i].used && (!vol || volume_of((int16_t)(-32000 - i)) == vol) && (!owner || wd_proc[i] == owner) &&
+                ++n == index)
                 wd = (int16_t)(-32000 - i);
         if (!wd)
             return nsvErr;
@@ -3001,7 +3016,7 @@ int16_t tb_PBGetWDInfo(gaddr pb, bool async)
     mount *dm = host_of_dir(d, dpath, sizeof dpath) ? mount_of_path(dpath) : NULL;
     wr16(pb + WDPBRec_ioWDVRefNum_off, (uint16_t)(dm ? dm->vref : VREF));
     wr32(pb + WDPBRec_ioWDDirID_off, (uint32_t)out_id(d));
-    wr32(pb + WDPBRec_ioWDProcID_off, 0);
+    wr32(pb + WDPBRec_ioWDProcID_off, v <= -32000 && v > -32000 - MAX_WDS ? (uint32_t)wd_proc[-32000 - v] : 0);
     gaddr namep = rd32(pb + IOParam_ioNamePtr_off);
     if (namep)
         gput(namep, dm ? dm->name : vol_name, (uint32_t)(dm ? dm->name[0] : vol_name[0]) + 1);

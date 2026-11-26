@@ -51,6 +51,46 @@ extension BlueBox {
             #expect(tb_SetCurLayer(w) != 0 && tb_GetCurLayer() == app) // a window isn't a layer
         }
 
+        /// EachWindow (LayerDispatch -8) calls its routine with each window
+        /// of a layer, the layer and the data; from the root, a layer the
+        /// routine answers 0 for is gone into, one it answers 700 for is
+        /// not, and 701 stops (EntryPoint looks for the Finder's layer so).
+        @Test func eachWindowWalksTheLayers() {
+            bootMachine()
+            let app = tb_GetAppLayer(), root = tb_GetParent(app)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r + 4, 100)
+            wr16(r + 6, 100)
+            for name in ["A", "B"] { _ = tb_NewWindow(0, r, pstr(name), 1, 0, 0xFFFF_FFFF, 0, 0) }
+            let count = tb_NewPtr(8, false, true)
+            /// pascal short (window, parent, data): counts its calls at data,
+            /// answers the word at data+4.
+            func routine() -> UInt32 {
+                let words: [UInt16] = [
+                    0x206F, 0x0004,          // MOVEA.L 4(A7),A0   the data
+                    0x5290,                  // ADDQ.L #1,(A0)
+                    0x3F68, 0x0004, 0x0010,  // MOVE.W 4(A0),16(A7)  the result
+                    0x205F,                  // MOVEA.L (A7)+,A0
+                    0x4FEF, 0x000C,          // LEA 12(A7),A7
+                    0x4ED0,                  // JMP (A0)
+                ]
+                let p = tb_NewPtr(Int32(words.count * 2), false, true)
+                for (i, w) in words.enumerated() { wr16(p + UInt32(i * 2), w) }
+                return p
+            }
+            let proc = routine()
+            func walk(_ parent: UInt32, answer: Int16) -> UInt32 {
+                wr32(count, 0)
+                wr16(count + 4, UInt16(bitPattern: answer))
+                #expect(tb_EachWindow(parent, 0xFFFF_FFFF, 0, proc, count) == 0)
+                return rd32(count)
+            }
+            #expect(walk(app, answer: 700) == 2)   // the two windows
+            #expect(walk(root, answer: 700) == 1)  // the program's layer, not gone into
+            #expect(walk(root, answer: 0) == 3)    // the layer, then its windows
+            #expect(walk(app, answer: 701) == 1)   // stopped at the first
+        }
+
         /// The program's layer's refCon is its Process Manager entry, the
         /// serial number 0x24 bytes in (Font-o-rama! looks for its own
         /// layer so, and walked past the list's end for ever).

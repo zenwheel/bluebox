@@ -1,13 +1,44 @@
 # OSDispatch selectors that programs in the archive walk call and no
-# header, tech note or other program in the archive names: PrintMonitor
+# header, tech note or other program in the archive names: PowerStation
+# ($13 at start up, $17 for Show Memory Usage), PrintMonitor
 # (every version, System 5 to 7.1: $28, once at start up), Virtual and
 # DragStrip ($2B), NotePad Deluxe ($55, after it sets up its drag handlers)
 # and MACAST and MacAMP ($5A, and $64 after it).  The argument lists are what their call
 # sites push.  What the Process Manager does for them is not known, so
 # $28 and $55 answer as a call that finds nothing to do (nil, false);
-# $2B and $5A are worked out from their callers.  See vamosdispatch.c.  PowerPC
+# $13, $17, $2B and $5A are worked out from their callers.  See vamosdispatch.c.  PowerPC
 # programs reach them through their own 68k glue, so there are no
 # PowerPC exports.
+
+# $13 takes nothing and answers an INTEGER, which PowerStation (Suitcase
+# II's launcher) uses at start up as the ioWDProcID of the working
+# directories to close, those it left open in a run before (without
+# MultiFinder it uses its creator, 'ERIK').  So it is the number the
+# Process Manager knows the current process by: the low word of its
+# serial number.
+- function:
+    name: OSDispatch13
+    return: INTEGER
+    dispatcher: OSDispatch
+    ppc: false
+    selector: 0x0013
+
+# $17 takes a task's number from GetActiveTaskInfo's list and a record
+# of 80 bytes, and answers a long error.  PowerStation's Show Memory Usage
+# reads a name (a Str31 at $2E) and two sizes from it, the partition's
+# size ($2A) and its free bytes with the stack's space ($1E), and divides
+# by the size, so the task has to be found.
+- function:
+    name: OSDispatch17
+    return: LONGINT
+    args:
+      - name: task
+        type: INTEGER
+      - name: info
+        type: Ptr
+    dispatcher: OSDispatch
+    ppc: false
+    selector: 0x0017
 
 - function:
     name: OSDispatch28

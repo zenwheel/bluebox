@@ -1952,6 +1952,27 @@ static bool scan_override;
 void tb_SetScanOverride(int8_t scan) { scan_override = scan != 0; }
 int8_t tb_GetScanOverride(void) { return scan_override; }
 
+/* Private selectors -2 and -3, which Installer VISE 6.5 calls on each
+ * font file it has installed ('FFIL', 'ffil', 'tfil'): -2 with the file's
+ * FSSpec and a permission, answering a refnum (and ResError), then, when
+ * that worked, -3 with the refnum, answering a Boolean it does not use.
+ * By their use they open a font file so that its fonts are the system's
+ * at once.  Blue Box reads the Fonts folder as the program starts, so -2
+ * answers that the file isn't to be had, and VISE goes on without. */
+int16_t tb_ResourceDispatchFE(gaddr spec, int8_t perm)
+{
+    (void)spec;
+    (void)perm;
+    set_res_err(-193 /* resFNotFound */);
+    return -1;
+}
+
+int8_t tb_ResourceDispatchFD(int16_t refnum)
+{
+    (void)refnum;
+    return 0;
+}
+
 /* ---------------------------------------------------------------------- */
 /* By host path, for the FSRef calls (hfsplus.c) */
 

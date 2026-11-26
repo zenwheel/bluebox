@@ -391,6 +391,17 @@ extension BlueBox {
             #expect(toc != 0 && rd32(toc) == 0)
         }
 
+        /// ProcessMgrSupport is there, and GetCurrentProcessFragContext gives
+        /// the context the init blocks name (WebTen's libraries ask it).
+        @Test func processMgrSupportGivesTheContext() {
+            bootMachine()
+            cfm_reset()
+            _ = cfm_ppc_cpu()
+            let toc = cfm_prepare_container(importContainer("GetCurrentProcessFragContext", cls: 2, library: "ProcessMgrSupport"))
+            #expect(toc != 0 && rd32(toc) != 0)
+            #expect(call("GetCurrentProcessFragContext", []) == 1)
+        }
+
         /// OpenGLMemory, installed with OpenGL: Tomb Raider Chronicles
         /// calls glmSetMode first thing.  Blocks come from the heap the
         /// mode names, are counted, realloc keeps their contents, and the
@@ -511,7 +522,9 @@ extension BlueBox {
         @Test func librariesThroughAliases() {
             bootMachine()
             let root = tempDir()
-            let elsewhere = root.appendingPathComponent("Elsewhere"), app = root.appendingPathComponent("App")
+            // Three folders down from the one above (the folders beside the
+            // application's are searched two deep without an alias).
+            let elsewhere = root.appendingPathComponent("Elsewhere/Deeper/Still"), app = root.appendingPathComponent("App")
             try? FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
             let lib = elsewhere.appendingPathComponent("Hello Lib").path
@@ -559,6 +572,41 @@ extension BlueBox {
                 #expect(cfm_symbol_code("Hello", &found) == expected, "the library in \(at)")
                 try? FileManager.default.removeItem(atPath: lib)
                 try? FileManager.default.removeItem(atPath: (lib as NSString).deletingLastPathComponent + "/._Package Lib")
+            }
+        }
+
+        /// A library in a folder beside the application's is found
+        /// (PatchDance's "ToolBox 3.0", which its Read Me says to put next to
+        /// the application), and its file is the program's to open: its init
+        /// routine opens its resources.  Folders two deep beside it are
+        /// searched (QuarkXPress's "Items for System Folder"), three are
+        /// not, nor a folder beside the one above.
+        @Test func aLibraryInAFolderBesideIsFoundAndOpened() {
+            launchTestApp() // the File Manager set up, as a run has it
+            let appPEF = importPEF("Hello", cls: 2, library: "Beside Lib")
+            let root = tempDir()
+            let app = root.appendingPathComponent("Package/Program/App")
+            try? FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+            let tool = app.appendingPathComponent("Tool").path
+            writeFragmentFile(tool, type: "APPL", usage: 1, name: "Tool", pef: appPEF)
+            var err = [CChar](repeating: 0, count: 256)
+            var found: UInt32 = 0
+            for (at, expected) in [("Package/Program/ToolBox", true), ("Package/Program/Items/Place in Extensions", true),
+                                   ("Package/Program/Items/Deeper/Still", false), ("Package/Other", false)] {
+                let dir = root.appendingPathComponent(at)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let lib = dir.appendingPathComponent("Beside Lib").path
+                writeFragmentFile(lib, type: "shlb", usage: 0, name: "Beside Lib", pef: helloLibrary)
+                #expect(cfm_launch(tool, &err, err.count))
+                #expect(cfm_symbol_code("Hello", &found) == expected, "the library in \(at)")
+                if expected {
+                    let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), true, true)
+                    fm_spec_for_path(lib, spec)
+                    let rn = tb_FSpOpenResFile(spec, 1)
+                    #expect(rn > 0, "ResErr \(resErr())")
+                    if rn > 0 { tb_CloseResFile(rn) }
+                }
+                try? FileManager.default.removeItem(at: dir)
             }
         }
 

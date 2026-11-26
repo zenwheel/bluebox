@@ -291,6 +291,7 @@ void process_reset(void); /* the Process Manager's list (process.c): a fresh mac
 void process_other_run_quit(int pid);
 bool process_other_run_quit_by_us(int pid);
 bool process_is_us(uint32_t hi, uint32_t lo); /* this run's serial number or kCurrentProcess */
+uint32_t process_our_psn(void);               /* this run's serial number (its low long) */
 /* A run this one launched, waited for until it listens for events (true)
  * or ends; false at once for any other process. */
 bool process_await_launched(int pid);

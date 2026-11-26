@@ -44,8 +44,9 @@ mkdir -p "$work/logs" "$work/homes"
 
 # A copy of a program's folder in the home, where the run is to find it
 # (printed): under the two folders above it, holding copies of the files
-# in them (not the folders), as a library its package keeps there is
-# found (cfm.c), the corpus root not passed.  The folders are called
+# in them, and of the folders beside its own (where there are at most 8),
+# as a library its package keeps there is found (cfm.c), the corpus root
+# not passed.  The folders are called
 # "up" and the program's own "copy", as it always was in the walk: the
 # names don't matter to the search, and iShell Editor's own path code
 # overwrites its code where a folder in its path has a dot in its name.
@@ -87,6 +88,21 @@ copy_folder() {
 			[ -d "$f" ] && [ "$f" != "$from" ] || continue
 			cp -cR "$f" "$(dirname "$to")/" 2>/dev/null || cp -R "$f" "$(dirname "$to")/"
 		done
+	else
+		# The folders beside the program's, where it has at most 8: the
+		# Code Fragment Manager looks in them too (PatchDance's "ToolBox
+		# 3.0", QuarkXPress's "Items for System Folder").
+		up=$(dirname "$from")
+		n=0
+		for f in "$up"/*; do
+			[ -d "$f" ] && n=$((n + 1))
+		done
+		if [ "$up" != "$dir/corpus" ] && [ "$up" != "$dir" ] && [ "$n" -le 8 ]; then
+			for f in "$up"/*; do
+				[ -d "$f" ] && [ "$f" != "$from" ] || continue
+				cp -cR "$f" "$(dirname "$to")/" 2>/dev/null || cp -R "$f" "$(dirname "$to")/"
+			done
+		fi
 	fi
 	printf '%s\n' "$to"
 }

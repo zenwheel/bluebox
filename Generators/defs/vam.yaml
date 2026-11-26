@@ -247,6 +247,30 @@
     dispatcher: LayerDispatch
     selector: 0x0002
 
+# Selector -8 calls a routine for each window and layer under a layer:
+# EntryPoint looks for the Finder's layer with it (the parent layer, a
+# window to stop at, -1 for none, one to start at, nil for the first, the
+# routine and its data).  The routine, pascal short (window, parent,
+# data), answers 0 to go into a layer's windows, 700 to go on past it and
+# 701 to stop, as EntryPoint's does.
+- function:
+    name: EachWindow
+    return: OSErr
+    args:
+      - name: parentLayer
+        type: WindowPtr
+      - name: stopWindow
+        type: WindowPtr
+      - name: startWindow
+        type: WindowPtr
+      - name: action
+        type: ProcPtr
+      - name: parms
+        type: Ptr
+    dispatcher: LayerDispatch
+    ppc: false
+    selector: -8
+
 # QDExtensions with older interfaces' selectors: 32-Bit QuickDraw's first
 # headers loaded only the selector, MOVEQ #5,D0 for GetGWorld, without the
 # parameter size in the high word (Drol, Bubblomania 1.0 to 1.2, Chips &

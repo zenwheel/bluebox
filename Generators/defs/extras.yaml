@@ -177,6 +177,31 @@
     dispatcher: ResourceDispatch
     selector: 0x0008
 
+# Selectors -2 and -3, private, which Installer VISE 6.5 calls on each font
+# file it installs: -2 (an FSSpec and a permission) answers a refnum, then
+# -3 (that refnum) a Boolean it ignores.  See rsrcmgr.c.
+- function:
+    name: ResourceDispatchFE
+    return: INTEGER
+    args:
+      - name: spec
+        type: FSSpec*
+      - name: permission
+        type: SignedByte
+    dispatcher: ResourceDispatch
+    ppc: false
+    selector: 0x00FE
+
+- function:
+    name: ResourceDispatchFD
+    return: Boolean
+    args:
+      - name: refNum
+        type: INTEGER
+    dispatcher: ResourceDispatch
+    ppc: false
+    selector: 0x00FD
+
 - function:
     name: PBHOpenRFDeny
     return: OSErr

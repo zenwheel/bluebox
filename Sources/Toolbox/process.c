@@ -83,6 +83,7 @@ void process_other_run_quit(int pid)
 bool process_is_finder(uint32_t hi, uint32_t lo) { return hi == 0 && lo == FINDER_PSN; }
 static bool is_finder(gaddr psn) { return !g_is_finder && !finder_quit && process_is_finder(rd32(psn), rd32(psn + 4)); }
 
+uint32_t process_our_psn(void) { return our_psn(); }
 bool process_is_us(uint32_t hi, uint32_t lo) { return hi == 0 && (lo == our_psn() || lo == kCurrentProcess); }
 static bool is_us(gaddr psn) { return process_is_us(rd32(psn), rd32(psn + 4)); }
 

@@ -2680,6 +2680,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/filemgr.c", "the_vcb", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/filemgr.c", "vol_name", 32, 0, 0xb0613d3fcc579e3a },
     { "Toolbox/filemgr.c", "wd_held", 64, 0, 0x8c779c17b2b09eb3 },
+    { "Toolbox/filemgr.c", "wd_proc", 256, 0, 0x3cff9d174b4e70e3 },
     { "Toolbox/filemgr.c", "wds", 512, 0, 0xa27624b9c96e61c9 },
     { "Toolbox/finder.c", "apple_items", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/finder.c", "pentry", 4, 1, 0x4984645b460455b1 },

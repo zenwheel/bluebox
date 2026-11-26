@@ -218,6 +218,62 @@ extension BlueBox {
             tb_TETextBox(s, -112, r, 0)
         }
 
+        /// An edit redraws the view from the line before the one it
+        /// changed down, as TextEdit did, not the whole view: what is drawn
+        /// beside the lines above stays (UAE's log window drew its whole
+        /// view again at each line it added).
+        @Test func anEditRedrawsFromItsLineDown() {
+            launchTestApp()
+            _ = initToolbox()
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [0, 0, 100, 200].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            let te = tb_TENew(r, r)
+            let s = tb_NewPtr(16, false, true)
+            for (i, b) in Array("a\rb\rc\rd".utf8).enumerated() { wr8(s + UInt32(i), b) }
+            tb_TESetText(s, 7, te)
+            tb_TEUpdate(r, te)
+            let dot = tb_NewPtr(8, false, true)
+            for (i, v) in [2, 150, 4, 152].enumerated() { wr16(dot + UInt32(i * 2), UInt16(v)) }
+            tb_PaintRect(dot) // beside the first line
+            #expect(tb_GetPixel(150, 2) != 0)
+            tb_TESetSelect(7, 7, te)
+            tb_TEInsert(s, 1, te) // at the end, on the fourth line
+            #expect(tb_GetPixel(150, 2) != 0)
+            #expect(rd16(rd32(te) + UInt32(TERec_teLength_off)) == 8)
+            tb_TESetSelect(0, 0, te)
+            tb_TEInsert(s, 1, te) // on the first line: from there down
+            #expect(tb_GetPixel(150, 2) == 0)
+        }
+
+        /// Text drawn mostly outside the clip draws what is inside it as
+        /// before: the characters outside are only measured.
+        @Test func textOutsideTheClipIsMeasuredOnly() {
+            launchTestApp()
+            let port = initToolbox()
+            let s = tb_NewPtr(256, false, true)
+            for i in 0..<200 { wr8(s + UInt32(i), UInt8(65 + i % 26)) }
+            func draw(_ clip: [Int]) -> ([Bool], UInt32) {
+                let all = tb_NewPtr(8, false, true)
+                for (i, v) in [0, 0, 40, 400].enumerated() { wr16(all + UInt32(i * 2), UInt16(v)) }
+                tb_ClipRect(all)
+                tb_EraseRect(all)
+                let c = tb_NewPtr(8, false, true)
+                for (i, v) in clip.enumerated() { wr16(c + UInt32(i * 2), UInt16(bitPattern: Int16(v))) }
+                tb_ClipRect(c)
+                tb_MoveTo(-600, 20)
+                tb_DrawText(s, 0, 200)
+                let pen = rd32(port + UInt32(GrafPort_pnLoc_off))
+                var px: [Bool] = []
+                for v in 0..<40 { for h in 100..<160 { px.append(tb_GetPixel(Int16(h), Int16(v)) != 0) } }
+                return (px, pen)
+            }
+            let (wide, widePen) = draw([0, -1000, 40, 1000])
+            let (narrow, narrowPen) = draw([0, 100, 40, 160])
+            #expect(narrowPen == widePen) // the pen moves on past all of it
+            #expect(narrow == wide)
+            #expect(narrow.contains(true))
+        }
+
         /// caretTime is when the caret next blinks: apps sleep until then.
         @Test func caretTimeIsTheNextBlink() {
             launchTestApp()
@@ -1094,6 +1150,57 @@ extension BlueBox {
             #expect(svcCall("GetWDInfo", UInt32(wd), vref, dirID, proc) == 0)
             #expect(rd32(dirID) == folderID)
             #expect(rd16(vref) == rd16(spec))
+        }
+
+        /// A working directory keeps the ioWDProcID PBOpenWD made it with:
+        /// PBGetWDInfo says it, and an index with an owner counts only that
+        /// owner's.  PowerStation closes its own at start up, counting with
+        /// the number OSDispatch $13 gives, and went on for ever when every
+        /// working directory counted.
+        @Test func workingDirectoriesKeepTheirOwner() {
+            let dir = launchTestApp()
+            try? FileManager.default.createDirectory(at: dir.appendingPathComponent("mine"), withIntermediateDirectories: true)
+            let pb = tb_NewPtr(Int32(WDPBRec_SIZEOF), true, true)
+            let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
+            fm_spec_for_path(dir.appendingPathComponent("mine").path, spec)
+            let owner = Int32(tb_OSDispatch13())
+            #expect(owner != 0)
+            wr16(pb + UInt32(IOParam_ioVRefNum_off), rd16(spec))
+            wr32(pb + UInt32(WDPBRec_ioWDDirID_off), rd32(spec + 2))
+            wr32(pb + UInt32(IOParam_ioNamePtr_off), spec + 6)
+            wr32(pb + UInt32(WDPBRec_ioWDProcID_off), UInt32(bitPattern: owner))
+            #expect(tb_PBOpenWD(pb, false) == 0)
+            let wd = rd16(pb + UInt32(IOParam_ioVRefNum_off))
+            var mine: [UInt16] = []
+            for i in 1...64 {
+                gmemset(pb, 0, UInt32(WDPBRec_SIZEOF))
+                wr16(pb + UInt32(WDPBRec_ioWDIndex_off), UInt16(i))
+                wr32(pb + UInt32(WDPBRec_ioWDProcID_off), UInt32(bitPattern: owner))
+                guard tb_PBGetWDInfo(pb, false) == 0 else { break }
+                #expect(rd32(pb + UInt32(WDPBRec_ioWDProcID_off)) == UInt32(bitPattern: owner))
+                mine.append(rd16(pb + UInt32(IOParam_ioVRefNum_off)))
+            }
+            #expect(mine == [wd])
+            // Closed, it is counted no more.
+            wr16(pb + UInt32(IOParam_ioVRefNum_off), wd)
+            #expect(tb_PBCloseWD(pb, false) == 0)
+            gmemset(pb, 0, UInt32(WDPBRec_SIZEOF))
+            wr16(pb + UInt32(WDPBRec_ioWDIndex_off), 1)
+            wr32(pb + UInt32(WDPBRec_ioWDProcID_off), UInt32(bitPattern: owner))
+            #expect(tb_PBGetWDInfo(pb, false) == -35)
+        }
+
+        /// OSDispatch $17 gives task 1 of GetActiveTaskInfo's list (the
+        /// program) a name and its partition's sizes, and finds no other:
+        /// PowerStation's Show Memory Usage divides by the size.
+        @Test func taskInformationForShowMemoryUsage() {
+            launchTestApp()
+            let info = tb_NewPtr(80, true, true)
+            #expect(tb_OSDispatch17(1, info) == 0)
+            #expect(rd32(info + 0x2A) > 0)
+            #expect(rd32(info + 0x1E) > 0)
+            #expect(rd8(info + 0x2E) == rd8(UInt32(LM_CurApName)) & 31)
+            #expect(tb_OSDispatch17(2, info) == -600)
         }
 
         /// The System Folder's working directory, as SysEnvirons gives it,

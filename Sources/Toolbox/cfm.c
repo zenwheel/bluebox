@@ -827,6 +827,10 @@ static const char *const native_libraries[] = {
     /* 8.5's HTML Rendering Library (os9left_html.c): iArchive, NetSmith's
      * HTML plug-in, PowerMail 3, Thoth, Ptah. */
     "HTMLRenderingLib",
+    /* The Process Manager's library of the Code Fragment Manager's
+     * per-process calls: WebTen's (Tenon's) MachLib, UnixLib and libc ask
+     * it for the current process's context (GetCurrentProcessFragContext). */
+    "ProcessMgrSupport",
 };
 
 /* Apple libraries left unloaded even where an installer put them: the
@@ -1654,6 +1658,11 @@ static int load_from_file(const char *path, const char *want, char *err, size_t 
     }
     if (f->init_tv && ninit < MAX_FRAGMENTS)
         init_queue[ninit++] = i;
+    /* A library's init routine may open its own file's resources (from
+     * the locator it is given): PatchDance's ToolBox, in a folder beside
+     * the application's, has its MDEFs and pictures there. */
+    if (want)
+        fm_grant(path, false);
     LOGF(LOG_SEG, "cfm: loaded %s from %s (main %08X, init %08X)\n", f->name[0] ? f->name : "application", path,
          f->main_tv, f->init_tv);
     return i;
@@ -1893,8 +1902,8 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
     snprintf(ext, sizeof ext, "%s/Extensions", fm_system_folder_host());
     if (find_library_file(ext, name, 2, path, sizeof path))
         return load_from_file(path, name, err, errlen);
-    /* The two folders above the application's, the files in them alone:
-     * a package's library that its installer or host program put in the
+    /* The two folders above the application's (the files in them; the
+     * nearer one's folders too, below): a package's library that its installer or host program put in the
      * Extensions folder, where the program in a folder of its own expects
      * it.  Unity DS-1's and Retro AS-1's utilities (their installers'
      * "Move objects lib"), PanoTools' helpers (pano12.lib), and the
@@ -1911,13 +1920,19 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
             return load_from_file(path, name, err, errlen);
         }
     }
+    /* The folders beside the application's, two deep: PatchDance's
+     * archive has its "ToolBox 3.0" folder there, the library its Read Me
+     * says to put next to the application, and QuarkXPress 4.04 Demo's its
+     * "Items for System Folder:Place in Extensions folder" (Microsoft's OLE
+     * libraries), which its installer would have put in the Extensions
+     * folder. */
     snprintf(dir, sizeof dir, "%s", app_dir);
     for (int up = 0; up < 2 && dir[0]; up++) {
         char *slash = strrchr(dir, '/');
         if (!slash || slash == dir)
             break;
         *slash = 0;
-        if (find_library_file(dir, name, 0, path, sizeof path)) {
+        if (find_library_file(dir, name, up == 0 ? 2 : 0, path, sizeof path)) {
             LOGF(LOG_SEG, "cfm: %s from its package, %s\n", name, path);
             return load_from_file(path, name, err, errlen);
         }
@@ -2694,6 +2709,14 @@ static void ppc_FragGetSectionInfo(ppc_cpu *c)
     c->gpr[3] = 0;
 }
 
+/* GetCurrentProcessFragContext(): the current process's context, the
+ * one there is. */
+static void ppc_GetCurrentProcessFragContext(ppc_cpu *c)
+{
+    c->gpr[3] = CFM_CONTEXT;
+    c->pc = c->lr;
+}
+
 /* CloseConnection(*connID): the fragment stays. */
 static void ppc_CloseConnection(ppc_cpu *c)
 {
@@ -2714,6 +2737,27 @@ void raw_CodeFragmentDispatch(cpu68k *c, uint16_t tw)
                                                  ppc_CloseConnection, ppc_FindSymbol, ppc_CountSymbols, ppc_GetIndSymbol };
     uint32_t ret = cpu_pop32(c);
     uint16_t sel = cpu_pop16(c);
+    /* Private selectors, below 0, which The Fragmalyzer and its PEF
+     * Support plug-in call through CallUniversalProc, whose procInfo gives
+     * the arguments' sizes: -7 and -8 a pointer (once as the plug-in starts
+     * and as it ends, the result not looked at), -9 and -21 two longs, -11
+     * a long, a Boolean and a long, -12 six arguments (a Boolean the
+     * third), -13 (1.1.2's) a long, a long, a Boolean and a long, -14
+     * five longs.  What the Code Fragment Manager did for them
+     * is not known: -7 and -8 answer noErr, the others unimpErr, the call
+     * not there. */
+    static const struct { uint16_t sel; uint8_t bytes; int16_t err; } priv[] = {
+        { 0xFFF9, 4, 0 },   { 0xFFF8, 4, 0 },   { 0xFFF7, 8, -4 },  { 0xFFF5, 10, -4 },
+        { 0xFFF4, 22, -4 }, { 0xFFF3, 14, -4 }, { 0xFFF2, 20, -4 }, { 0xFFEB, 8, -4 },
+    };
+    for (size_t i = 0; i < sizeof priv / sizeof priv[0]; i++)
+        if (priv[i].sel == sel) {
+            c->a[7] += priv[i].bytes;
+            LOGF(LOG_TRAPS, "  CodeFragmentDispatch selector %d (private)\n", (int16_t)sel);
+            wr16(c->a[7], (uint16_t)priv[i].err); /* the OSErr */
+            cpu_push32(c, ret);
+            return;
+        }
     if (sel < 1 || sel > 7) {
         cpu_halt(c, "CodeFragmentDispatch: selector %u", sel);
         return;
@@ -2755,6 +2799,7 @@ const ppc_export cfm_exports[] = {
     { "FragGetConnectionInfo", ppc_FragGetConnectionInfo },
     { "FragGetSectionInfo", ppc_FragGetSectionInfo },
     { "FragRemoveNotifyProc", ppc_FragRemoveNotifyProc },
+    { "GetCurrentProcessFragContext", ppc_GetCurrentProcessFragContext },
     { "GetDiskFragment", ppc_GetDiskFragment },
     { "GetIndSymbol", ppc_GetIndSymbol },
     { "GetMemFragment", ppc_GetMemFragment },

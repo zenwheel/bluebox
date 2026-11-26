@@ -143,6 +143,52 @@ int8_t tb_IsLayer(gaddr window)
     return layer_index(window) >= 0;
 }
 
+/* What an EachWindow routine answers, as EntryPoint's does: 0 to go into
+ * a layer's windows, 700 to go on past it, 701 to stop. */
+enum { kEachGoOn = 700, kEachStop = 701 };
+
+/* The routine for each of a layer's windows and layers in turn, and for
+ * those in a layer it answers 0 for; false once it said stop. */
+static bool each_window(gaddr parent, gaddr stop, gaddr start, gaddr action, gaddr parms, int depth)
+{
+    gaddr items[64];
+    int n = 0;
+    int i = layer_index(parent);
+    if (i == 1) {
+        for (gaddr w = rd32(LM_WindowList); w && n < 64; w = rd32(w + WindowRecord_nextWindow_off))
+            items[n++] = w;
+    } else if (i >= 0) {
+        for (int k = 0; k < nlayers && n < 64; k++)
+            if (layer_parent[k] == parent)
+                items[n++] = layers[k];
+    }
+    bool started = !start;
+    for (int k = 0; k < n; k++) {
+        if (!started && items[k] != start)
+            continue;
+        started = true;
+        if (stop != 0xFFFFFFFFu && items[k] == stop)
+            return false;
+        uint32_t args[3] = { items[k], parent, parms };
+        int16_t r = (int16_t)mm_call(action, 0x00000FE0 /* pascal short (ptr, ptr, ptr) */, args, 3);
+        if (r == kEachStop)
+            return false;
+        if (r == 0 && depth < 4 && layer_index(items[k]) >= 0 &&
+            !each_window(items[k], stop, 0, action, parms, depth + 1))
+            return false;
+    }
+    return true;
+}
+
+int16_t tb_EachWindow(gaddr parentLayer, gaddr stopWindow, gaddr startWindow, gaddr action, gaddr parms)
+{
+    layers_init();
+    if (!action)
+        return paramErr;
+    each_window(parentLayer ? parentLayer : layers[0], stopWindow, startWindow, action, parms, 0);
+    return noErr;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Open Transport's tasks: a procedure (OTProcessUPP: void (*)(void *arg))
  * run later, at deferred task time.  A timer task runs once its time has

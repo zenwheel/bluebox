@@ -45,6 +45,35 @@ func hiWord(_ v: UInt32) -> UInt16 { UInt16(v >> 16) }
 func loWord(_ v: UInt32) -> UInt16 { UInt16(v & 0xFFFF) }
 
 extension BlueBox {
+    /// _ResourceDispatch's private -2 and -3, which Installer VISE 6.5 calls
+    /// on each font file it installs: -2 answers no refnum and
+    /// resFNotFound (the fonts are read as a program starts), -3 false;
+    /// each takes its arguments off the stack.
+    @Suite struct ResourceDispatchPrivate {
+        @Test func fontFileSelectors() {
+            bootMachine()
+            let out = tb_NewPtr(16, false, true), spec = tb_NewPtr(80, false, true)
+            run68k([
+                0x23CF, hiWord(out + 8), loWord(out + 8),        // MOVE.L SP,out+8: the stack before
+                0x3F3C, 0x1234,                                  // the result's place
+                0x2F3C, hiWord(spec), loWord(spec),              // the FSSpec
+                0x4227,                                          // CLR.B -(SP): fsCurPerm
+                0x70FE, 0xA822,                                  // MOVEQ #-2,D0; _ResourceDispatch
+                0x33DF, hiWord(out), loWord(out),                // MOVE.W (SP)+,out
+                0x3F3C, 0x1234,
+                0x3F3C, 0x0005,                                  // a refnum
+                0x70FD, 0xA822,                                  // MOVEQ #-3,D0
+                0x33DF, hiWord(out + 2), loWord(out + 2),        // MOVE.W (SP)+,out+2
+                0x23CF, hiWord(out + 12), loWord(out + 12),      // MOVE.L SP,out+12
+                0xA9F4,
+            ])
+            #expect(Int16(bitPattern: rd16(out)) == -1)
+            #expect(resErr() == -193)
+            #expect(rd8(out + 2) == 0)
+            #expect(rd32(out + 8) == rd32(out + 12))
+        }
+    }
+
     /// The Power Manager of a desktop Mac (no 'powr' in Gestalt), and the
     /// Start Manager's defaults in parameter RAM.
     @Suite struct PowerAndStartManagers {

@@ -1,11 +1,36 @@
 /*
  * OSDispatch selectors the archive walk found programs calling that no
  * header names (Generators/defs/vamosdispatch.yaml).  Blue Box does not
- * know what the Process Manager did for them; $2B and $5A are worked out
+ * know what the Process Manager did for them; $13, $17, $2B and $5A are worked out
  * from their callers ($64 is FindWindow), the others answer as a call with nothing to do: no
  * error, nil, false.
  */
 #include "tb_internal.h"
+
+enum { procNotFound = -600 };
+
+/* $13: the current process's number, which PowerStation takes for the
+ * ioWDProcID of its own working directories. */
+int16_t tb_OSDispatch13(void) { return (int16_t)process_our_psn(); }
+
+/* $17: a task's information by its number in GetActiveTaskInfo's list,
+ * which lists this program alone as task 1.  Of the 80 bytes, what is
+ * known is what PowerStation's Show Memory Usage reads (and divides by,
+ * so the task must be found): $1E the partition's free bytes, the stack's
+ * space counted in, $2A the partition's size and $2E the name. */
+int32_t tb_OSDispatch17(int16_t task, gaddr info)
+{
+    if (task != 1 || !info)
+        return procNotFound;
+    gmemset(info, 0, 80);
+    uint32_t zone = rd32(LM_ApplZone), top = rd32(LM_BufPtr);
+    uint32_t stack = rd32(LM_CurStackBase) - rd32(LM_ApplLimit);
+    wr32(info + 0x1E, (uint32_t)tb_FreeMem(false) + stack);
+    wr32(info + 0x2A, top > zone ? top - zone : 0);
+    gmemcpy(info + 0x2E, LM_CurApName, (uint32_t)(rd8(LM_CurApName) & 31) + 1);
+    wr8(info + 0x2E, rd8(LM_CurApName) & 31);
+    return noErr;
+}
 
 void tb_OSDispatch28(int32_t a, int32_t b, int16_t c)
 {

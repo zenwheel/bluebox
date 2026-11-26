@@ -8640,6 +8640,20 @@ static void glue_DumpControlHierarchy(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_EachWindow(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_parms = (gaddr)cpu_pop32(c);
+    gaddr a_action = (gaddr)cpu_pop32(c);
+    gaddr a_startWindow = (gaddr)cpu_pop32(c);
+    gaddr a_stopWindow = (gaddr)cpu_pop32(c);
+    gaddr a_parentLayer = (gaddr)cpu_pop32(c);
+    int16_t r = tb_EachWindow(a_parentLayer, a_stopWindow, a_startWindow, a_action, a_parms);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_EmbedControl(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -22171,6 +22185,26 @@ static void glue_NumToString(cpu68k *c, uint16_t trapword)
     tb_NumToString(a_l, a_s);
 }
 
+static void glue_OSDispatch13(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t r = tb_OSDispatch13();
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_OSDispatch17(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_info = (gaddr)cpu_pop32(c);
+    int16_t a_task = (int16_t)cpu_pop16(c);
+    int32_t r = tb_OSDispatch17(a_task, a_info);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_OSDispatch28(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -26703,6 +26737,27 @@ static void glue_ResolveAliasWithMountFlags(cpu68k *c, uint16_t trapword)
     gaddr a_alias = (gaddr)cpu_pop32(c);
     gaddr a_fromFile = (gaddr)cpu_pop32(c);
     int16_t r = tb_ResolveAliasWithMountFlags(a_fromFile, a_alias, a_target, a_wasChanged, a_mountFlags);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_ResourceDispatchFD(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_refNum = (int16_t)cpu_pop16(c);
+    int8_t r = tb_ResourceDispatchFD(a_refNum);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
+static void glue_ResourceDispatchFE(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_permission = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_spec = (gaddr)cpu_pop32(c);
+    int16_t r = tb_ResourceDispatchFE(a_spec, a_permission);
     wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
@@ -37407,6 +37462,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xAAA3, (int32_t)0x9Fu, "CDSequenceEquivalentImageDescriptionS", CONV_STACK, 16, 2, glue_CDSequenceEquivalentImageDescriptionS},
     {0xAAA3, (int32_t)0xA0u, "ReplaceDSequenceImageDescription", CONV_STACK, 8, 2, glue_ReplaceDSequenceImageDescription},
     {0xAAA3, (int32_t)0xA3u, "QTGetPixelFormatDepthForImageDescription", CONV_STACK, 4, 2, glue_QTGetPixelFormatDepthForImageDescription},
+    {0xA829, (int32_t)0xFFFFFFF8u, "EachWindow", CONV_STACK, 20, 2, glue_EachWindow},
     {0xA829, (int32_t)0xFFFFFFFFu, "GetAppLayer", CONV_STACK, 0, 4, glue_GetAppLayer},
     {0xA829, (int32_t)0x1u, "NewLayer", CONV_STACK, 16, 2, glue_NewLayer},
     {0xA829, (int32_t)0x2u, "IsLayer", CONV_STACK, 4, 2, glue_IsLayer},
@@ -37485,9 +37541,11 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA88F, (int32_t)0x3u, "CancelSwitch", CONV_STACK, 0, 0, glue_CancelSwitch},
     {0xA88F, (int32_t)0x4u, "CurrentProcessToken", CONV_STACK, 0, 4, glue_CurrentProcessToken},
     {0xA88F, (int32_t)0xFu, "ProcessTokenAt", CONV_STACK, 4, 4, glue_ProcessTokenAt},
+    {0xA88F, (int32_t)0x13u, "OSDispatch13", CONV_STACK, 0, 2, glue_OSDispatch13},
     {0xA88F, (int32_t)0x14u, "NewDesktopWindow", CONV_STACK, 4, 2, glue_NewDesktopWindow},
     {0xA88F, (int32_t)0x15u, "TempMaxMem", CONV_STACK, 4, 4, glue_TempMaxMem},
     {0xA88F, (int32_t)0x16u, "TempTopMem", CONV_STACK, 0, 4, glue_TempTopMem},
+    {0xA88F, (int32_t)0x17u, "OSDispatch17", CONV_STACK, 6, 4, glue_OSDispatch17},
     {0xA88F, (int32_t)0x18u, "TempFreeMem", CONV_STACK, 0, 4, glue_TempFreeMem},
     {0xA88F, (int32_t)0x1Du, "TempNewHandle", CONV_STACK, 8, 4, glue_TempNewHandle},
     {0xA88F, (int32_t)0x1Eu, "TempHLock", CONV_STACK, 8, 0, glue_TempHLock},
@@ -38357,6 +38415,8 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA822, (int32_t)0x13u, "FSOpenResFile", CONV_STACK, 6, 2, glue_FSOpenResFile},
     {0xA822, (int32_t)0x14u, "FSCreateResFile", CONV_STACK, 28, 0, glue_FSCreateResFile},
     {0xA822, (int32_t)0x15u, "FSResourceFileAlreadyOpen", CONV_STACK, 12, 2, glue_FSResourceFileAlreadyOpen},
+    {0xA822, (int32_t)0xFDu, "ResourceDispatchFD", CONV_STACK, 2, 2, glue_ResourceDispatchFD},
+    {0xA822, (int32_t)0xFEu, "ResourceDispatchFE", CONV_STACK, 6, 2, glue_ResourceDispatchFE},
     {0xA089, (int32_t)0x1u, "SCSIAction", CONV_REG, 0, 0, glue_SCSIAction},
     {0xA089, (int32_t)0x2u, "SCSIRegisterBus", CONV_REG, 0, 0, glue_SCSIRegisterBus},
     {0xA089, (int32_t)0x3u, "SCSIDeregisterBus", CONV_REG, 0, 0, glue_SCSIDeregisterBus},
@@ -40823,6 +40883,7 @@ const char *const dispatch_sig_args[] = {
     "P|e2|seqID=i4,newDesc=i4,equivalent=p4,canSwitch=p4",
     "P|e2|seqID=i4,newDesc=i4",
     "P|i2|pixelFormat=i4",
+    "P|e2|parentLayer=p4,stopWindow=p4,startWindow=p4,action=p4,parms=p4",
     "P|p4|",
     "P|e2|layer=p4,visible=b1,neverActive=b1,behind=p4,refCon=i4",
     "P|b1|window=p4",
@@ -40901,9 +40962,11 @@ const char *const dispatch_sig_args[] = {
     "P||",
     "P|i4|",
     "P|i4|where=P4",
+    "P|i2|",
     "P|e2|deskWindow=p4",
     "P|i4|grow=p4",
     "P|p4|",
+    "P|i4|task=i2,info=p4",
     "P|i4|",
     "P|h4|logical_size=i4,result_code=p4",
     "P||h=h4,result_code=p4",
@@ -41773,6 +41836,8 @@ const char *const dispatch_sig_args[] = {
     "P|i2|ref=p4,permission=i1",
     "P||parentRef=p4,nameLength=u4,name=p4,whichInfo=u4,catalogInfo=p4,newRef=p4,newSpec=p4",
     "P|b1|resourceFileRef=p4,inChain=p4,refNum=p4",
+    "P|b1|refNum=i2",
+    "P|i2|spec=p4,permission=i1",
     "R|e2@D0|parameterBlock=p4@A0",
     "R|e2@D0|parameterBlock=p4@A0",
     "R|e2@D0|parameterBlock=p4@A0",

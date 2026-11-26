@@ -780,6 +780,37 @@ extension BlueBox {
             #expect(rd16(out + 42) == 0 && rd32(out + 44) == tv)
         }
 
+        /// The private selectors The Fragmalyzer calls take their arguments
+        /// off the stack and answer: -7 noErr, -11 (a long, a Boolean, a
+        /// long) unimpErr; the stack is as it was before the call.
+        @Test func codeFragmentDispatchPrivateSelectors() {
+            bootMachine()
+            gestalt_powerpc()
+            cfm_reset()
+            let out = tb_NewPtr(16, false, true)
+            func hi(_ a: UInt32) -> UInt16 { UInt16(a >> 16) }
+            func lo(_ a: UInt32) -> UInt16 { UInt16(a & 0xFFFF) }
+            let reason = run68k([
+                0x23CF, hi(out + 8), lo(out + 8),                // MOVE.L SP,out+8: the stack before
+                0x3F3C, 0x1234,                                  // the OSErr's place
+                0x2F3C, 0x0000, 0x1000,                          // a pointer
+                0x3F3C, 0xFFF9, 0xAA5A,                          // -7
+                0x33DF, hi(out), lo(out),                        // MOVE.W (SP)+,out
+                0x3F3C, 0x1234,
+                0x2F3C, 0x0000, 0x0001,                          // a long
+                0x3F3C, 0x0100,                                  // a Boolean
+                0x2F3C, 0x0000, 0x0002,                          // a long
+                0x3F3C, 0xFFF5, 0xAA5A,                          // -11
+                0x33DF, hi(out + 2), lo(out + 2),                // MOVE.W (SP)+,out+2
+                0x23CF, hi(out + 12), lo(out + 12),              // MOVE.L SP,out+12
+                0xA9F4,                                          // ExitToShell
+            ])
+            #expect(reason.hasPrefix("ExitToShell"))
+            #expect(rd16(out) == 0)
+            #expect(Int16(bitPattern: rd16(out + 2)) == -4)
+            #expect(rd32(out + 8) == rd32(out + 12))
+        }
+
         /// A button pressed first, as in the control panel: ModuleSelected
         /// (when 'Cals' takes it), then the 'bVal' button's value.
         @Test func buttonsGoFirst() {
