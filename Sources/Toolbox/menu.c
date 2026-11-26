@@ -2149,7 +2149,18 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     return chosen;
 }
 
-void tb_InitProcMenu(int16_t mbid) { tb_InitMenus(); }
+/* InitProcMenu: the menu bar's definition is MBDF mbid, kept in the menu
+ * list's mbResID; the list is made (as InitMenus does) only when there is
+ * none, and the menus in it stay.  Excel 3.0 calls it between building
+ * its menu bar and setting it, and found its menus gone. */
+void tb_InitProcMenu(int16_t mbid)
+{
+    if (!mlist() || !rd32(mlist()))
+        tb_InitMenus();
+    gaddr l = mlist();
+    if (l && rd32(l))
+        wr16(rd32(l) + 4, (uint16_t)mbid);
+}
 
 /* ---------------------------------------------------------------------- */
 /* Items */

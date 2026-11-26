@@ -230,6 +230,36 @@ extension BlueBox {
             #expect(ppcErr("SCSIAction", [pb]) == 0 && Int16(bitPattern: rd16(pb + 36)) == -33)
         }
 
+        /// An SCSIExecIO with a completion routine calls it with the PB and
+        /// leaves the caller's stack as it was, whether the routine pops the
+        /// PB (Pascal, as MPR's) or leaves it (C).
+        @Test func completionRoutinesKeepTheStack() {
+            let pb = tb_NewPtr(176, false, true), data = tb_NewPtr(64, false, true)
+            wr16(pb + 6, 176)
+            wr8(pb + 8, 1)                        // SCSIExecIO
+            wr32(pb + 20, 0x4000_0000)            // scsiDirectionIn
+            wr32(pb + 40, data); wr32(pb + 44, 64)
+            wr8(pb + 53, 6)
+            for (i, b) in [0x12, 0, 0, 0, 36, 0].enumerated() { wr8(pb + 68 + UInt32(i), UInt8(b)) }  // INQUIRY
+            let pascal = tb_NewPtr(16, false, true)
+            for (i, w) in [UInt16(0x2E9F), 0x4E75].enumerated() { wr16(pascal + UInt32(i * 2), w) }  // MOVE.L (A7)+,(A7); RTS
+            let c = tb_NewPtr(4, false, true)
+            wr16(c, 0x4E75)                       // RTS
+            for routine in [pascal, c] {
+                wr32(pb + 16, routine)
+                let reason = run68k([0x244F,                          // MOVEA.L A7,A2
+                                     0x207C, hiWord(pb), loWord(pb),  // MOVEA.L #pb,A0
+                                     0x7001, 0xA089,                  // MOVEQ #1,D0; _SCSIAtomic
+                                     0x2C0F,                          // MOVE.L A7,D6
+                                     0x2E0A,                          // MOVE.L A2,D7
+                                     0xA9F4])
+                #expect(reason == "ExitToShell")
+                let cpu = g_cpu!.pointee
+                #expect(cpu.d.6 == cpu.d.7, "the stack moved by \(Int32(bitPattern: cpu.d.6 &- cpu.d.7))")
+                #expect(cpu.d.0 & 0xFFFF == 0)
+            }
+        }
+
         @Test func scsiManager43SeesOneBus() {
             var r: UInt32 = 0
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("scsi")), &r) == 0 && r & 1 == 1)

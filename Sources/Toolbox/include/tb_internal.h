@@ -527,6 +527,10 @@ uint64_t events_script_next_at(void);
 void machine_advance_ticks(void);
 /* The machine's clock (ns): wall clock with a host, instructions without. */
 uint64_t machine_time_ns(void);
+/* The PowerPC Mac's 68k emulator's own instructions ($FExx, emulator68k.c):
+ * installed at boot; the nanokernel's VMDispatch by itself (tests). */
+void emulator68k_install(void);
+uint32_t emulator_vm_dispatch(cpu68k *c, uint32_t sel, uint32_t a0, uint32_t a1);
 void machine_skip_time(uint64_t ns);
 /* A wait of ns on the wall clock: the host thread sleeps (headless, the
  * instruction count moves on meanwhile, for scripted input). */

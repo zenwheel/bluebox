@@ -9,6 +9,7 @@ typedef struct {
     int16_t id;
     const uint8_t *data;
     uint32_t len;
+    const char *name; /* or NULL */
 } sysres_entry;
 
 extern const sysres_entry sysres[];

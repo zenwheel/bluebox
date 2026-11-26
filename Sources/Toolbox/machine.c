@@ -479,11 +479,11 @@ static bool open_system_file(void)
             specs[n++] = (rsrc_spec){ fourcc("PACK"), (int16_t)i, NULL, RES_SYS_HEAP, packs[i], 6 };
     for (int i = 0; i < ap_cdef_stub_count && i < 32; i++)
         specs[n++] = (rsrc_spec){ fourcc("CDEF"), ap_cdef_stubs[i].id, NULL, RES_SYS_HEAP, ap_cdefs[i], 8 };
-    /* Standard cursors, alert icons, the U.S. keyboard layout and
-     * international resources (Generators/sysres.py). */
+    /* Standard cursors, alert icons, the U.S. keyboard layout,
+     * international resources and alert sounds (Generators/sysres.py). */
     for (unsigned i = 0; i < sysres_count && n < 512; i++)
-        specs[n++] = (rsrc_spec){ sysres[i].type, sysres[i].id, NULL, RES_SYS_HEAP | RES_PURGEABLE, sysres[i].data,
-                                  sysres[i].len };
+        specs[n++] = (rsrc_spec){ sysres[i].type, sysres[i].id, sysres[i].name, RES_SYS_HEAP | RES_PURGEABLE,
+                                  sysres[i].data, sysres[i].len };
     /* Bitmap fonts: generated from the OFL faces (Generators/fonts.py). */
     for (unsigned i = 0; i < sysfont_count && n < 512; i++)
         specs[n++] = (rsrc_spec){ sysfonts[i].type, sysfonts[i].id, sysfonts[i].name, RES_SYS_HEAP | RES_PURGEABLE,
@@ -595,6 +595,7 @@ bool machine_boot(bool census)
     g_cpu = &cpu;
     cpu.aline = trap_aline;
     cpu.native = trap_native;
+    emulator68k_install();
     cpu.sr = 0x2000; /* supervisor, interrupts enabled */
     const char *tr = getenv("BLUEBOX_68K_TRACE");
     if (tr && atoi(tr) > 0) {

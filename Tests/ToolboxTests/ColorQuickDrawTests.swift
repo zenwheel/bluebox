@@ -36,6 +36,45 @@ extension BlueBox {
             tb_DisposePalette(pal)
         }
 
+        /// GetCIcon makes a CIcon from the 'cicn': the PixMap's pmTable a
+        /// handle to the colour table and iconData one to the pixels, which
+        /// a program may change (iView MediaPro sets the first colour through
+        /// pmTable); PlotCIcon draws what they hold, DisposeCIcon frees them.
+        @Test func colourIconsHaveTheirOwnHandles() {
+            // 4x2 at 8 bits: every pixel colour 1 (red); the mask all set.
+            let pmap = cat(be32(0), be16(0x8004), be16(0), be16(0), be16(2), be16(4), be16(0), be16(0), be32(0),
+                           be32(0x0048_0000), be32(0x0048_0000), be16(0), be16(8), be16(1), be16(8),
+                           be32(0), be32(0), be32(0))
+            let bits = cat(be32(0), be16(2), be16(0), be16(0), be16(2), be16(4))
+            var cicn = pmap + bits + bits + be32(0) + [0xF0, 0, 0xF0, 0] + [0, 0, 0, 0]
+            cicn += cat(be32(0), be16(0), be16(1),
+                        be16(0), be16(0xFFFF), be16(0xFFFF), be16(0xFFFF),
+                        be16(1), be16(0xFFFF), be16(0), be16(0))
+            cicn += [UInt8](repeating: 1, count: 8)
+            launchTestApp([TestResource(type: "cicn", id: 300, data: cicn)])
+            _ = initToolbox()
+            let icon = tb_GetCIcon(300)
+            #expect(icon != 0 && tb_GetHandleSize(icon) == 82 + 8)
+            let table = rd32(rd32(icon) + 42), pixels = rd32(rd32(icon) + 78)
+            #expect(table != 0 && tb_GetHandleSize(table) == 8 + 2 * 8 && rd16(rd32(table) + 6) == 1)
+            #expect(pixels != 0 && tb_GetHandleSize(pixels) == 8 && rd8(rd32(pixels)) == 1)
+            wr16(rd32(table) + 8 + 8 + 4, 0xFFFF)  // colour 1 now yellow
+            let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)
+            tb_GetGWorld(screen, dev)
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 32, rect(0, 0, 10, 10), 0, 0, 0) == 0)
+            tb_SetGWorld(rd32(gw), 0)
+            _ = tb_LockPixels(tb_GetGWorldPixMap(rd32(gw)))
+            tb_PlotCIcon(rect(0, 0, 2, 4), icon)
+            let back = rgb(0, 0, 0)
+            tb_GetCPixel(1, 1, back)
+            #expect(rd16(back) == 0xFFFF && rd16(back + 2) == 0xFFFF && rd16(back + 4) == 0)
+            tb_SetGWorld(rd32(screen), rd32(dev))
+            tb_DisposeGWorld(rd32(gw))
+            tb_DisposeCIcon(icon)
+            #expect(mm_check_zone(rd32(UInt32(LM_ApplZone))))
+        }
+
         @Test func gworldDrawsIntoItsOwnPixels() {
             launchTestApp()
             _ = initToolbox()

@@ -265,6 +265,42 @@ extension BlueBox {
             }
         }
 
+        /// The PowerPC Mac's 68k emulator's own line-F words: the time
+        /// base and the nanokernel's VMDispatch (Gauge PRO, Connectix VGS),
+        /// on the default 68040; F-line exceptions on the older models.
+        @Test func emulatorInstructions() {
+            withModel(68040) {
+                // VMDispatch(getPTEntryGivenPage, page $50D): the page is its own
+                // physical page, resident; then ReadTimeBase64; then a word the
+                // emulator didn't take.
+                var reason = runAt { _ in
+                    [0x207C, 0x0000, 0x050D,  // MOVEA.L #$50D,A0
+                     0x7013, 0xFE0A,          // MOVEQ #19,D0; _VMDispatch
+                     0x2200,                  // MOVE.L D0,D1
+                     0xFE09,                  // _ReadTimeBase64
+                     0xA9F4]
+                }
+                #expect(reason == "ExitToShell")
+                let c = g_cpu!.pointee
+                #expect(c.d.1 >> 12 == 0x50D && c.d.1 & 1 == 1)
+                #expect(c.d.0 != 0 || c.a.0 != 0)
+                reason = runAt { _ in [0xFE00, 0xA9F4] }  // _RiscCoprocessorNop
+                #expect(reason == "ExitToShell")
+                #expect(runAt { _ in [0xFE03, 0xA9F4] }.hasPrefix("F-line"))
+                // ExchangePages swaps the two pages' bytes; GetPhysicalPage is the page.
+                let buf = tb_NewPtr(3 * 4096, false, true)
+                let p = (buf + 4095) / 4096
+                wr32(p * 4096, 0x1111_1111)
+                wr32((p + 1) * 4096, 0x2222_2222)
+                #expect(emulator_vm_dispatch(g_cpu, 12, p, p + 1) == 0)
+                #expect(rd32(p * 4096) == 0x2222_2222 && rd32((p + 1) * 4096) == 0x1111_1111)
+                #expect(emulator_vm_dispatch(g_cpu, 10, p, 0) == p)
+                #expect(emulator_vm_dispatch(g_cpu, 3, p, 0) == 1)
+                #expect(emulator_vm_dispatch(g_cpu, 99, p, 0) == UInt32(bitPattern: -50))
+            }
+            withModel(68030) { #expect(runAt { _ in [0xFE0A, 0xA9F4] }.hasPrefix("F-line")) }
+        }
+
         @Test func floatingPointUnits() {
             let fadd: [UInt16] = [0xF200, 0x0022, 0xA9F4]  // FADD.X FP0,FP0
             withModel(68020) { #expect(runAt { _ in fadd }.hasPrefix("F-line (no FPU) (vector 11)")) }

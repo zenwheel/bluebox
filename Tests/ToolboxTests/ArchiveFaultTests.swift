@@ -290,6 +290,48 @@ extension BlueBox {
             #expect(closed == 0 && tb_CurResFile() != file)
         }
 
+        /// An extended 'thng' with code for several platforms: a 68k program
+        /// gets its 68k platform's code, not the first ResourceSpec's; one
+        /// whose only platform code can't be prepared (not a fragment) keeps
+        /// the first spec's.  Eudora's plug-ins have only PowerPC code, which
+        /// was run as 68k.
+        @Test func extendedThngChoosesThePlatformsCode() {
+            launchTestApp()
+            let q = QTTune()
+            q.install()
+            func answer(_ v: UInt16) -> [UInt8] {  // what 5 answers v, the rest 0
+                [0x206F, 0x0008, 0x0C68, 0x0005, 0x0002, 0x6708,  // MOVEA.L 8(SP),A0; CMPI.W #5,2(A0); BEQ.S
+                 0x205F, 0x508F, 0x4297, 0x4ED0,                  // 0
+                 0x205F, 0x508F, 0x2EBC, 0, v, 0x4ED0].flatMap { be16(Int($0)) }  // v
+            }
+            func thng(_ sub: String, _ platforms: [(Int, Int)]) -> [UInt8] {
+                var t = cat(Array("ptst".utf8), Array(sub.utf8), Array("bbox".utf8), be32(0), be32(0),
+                            Array("PROC".utf8), be16(128), be32(0), be16(0), be32(0), be16(0), be32(0), be16(0))
+                t += cat(be32(0x0001_0000), be32(9), be16(0), be32(UInt32(platforms.count)))
+                for (id, platform) in platforms {
+                    t += cat(be32(0), Array("PROC".utf8), be16(id), be16(platform))
+                }
+                return t
+            }
+            let fork = buildFork([
+                TestResource(type: "thng", id: 128, data: thng("both", [(130, 2), (129, 1)])),
+                TestResource(type: "thng", id: 129, data: thng("ppc ", [(130, 2)])),
+                TestResource(type: "PROC", id: 128, data: answer(1)),
+                TestResource(type: "PROC", id: 129, data: answer(2)),
+                TestResource(type: "PROC", id: 130, data: [0x4E, 0x75, 0, 0]),  // not a fragment
+            ])
+            var bytes = fork
+            let rn = rm_open_host_file(nil, &bytes, UInt32(bytes.count), true)
+            #expect(rn > 0)
+            #expect(q.call([0x7014, 0xA82A], [UInt32(rn)]) == 2)  // RegisterComponentResourceFile
+            for (sub, want) in [("both", Int32(2)), ("ppc ", 1)] {
+                let ci = q.call([0x7021, 0xA82A], [fourCC("ptst"), fourCC(sub)])  // OpenDefaultComponent
+                #expect(ci != 0)
+                #expect(q.component(ci, 5, []) == want, "\(sub)")
+            }
+            tb_CloseResFile(rn)
+        }
+
         /// Every document window has zoom states in its dataHandle, a
         /// no-grow one without a zoom box too (iPoker sets them for its game
         /// window); a dialog's window has none.

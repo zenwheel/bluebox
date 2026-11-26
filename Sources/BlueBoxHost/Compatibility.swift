@@ -203,6 +203,11 @@ public let knownDepthRequirements: [ProgramKey: DepthRequirement] = [
     0x5363_4A73: DepthRequirement(allowed: [1, 2, 4, 8, 16], preferred: 8, program: "Space Joust",
                                   why: "depth × screen width in 16-bit arithmetic wraps at 32 bits on a 1024-wide "
                                       + "screen, and its offscreen bitmap then points at low memory"),
+    /* Bozo */
+    ProgramKey(0x426F_7A6F, versions: "1.1.2"): DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8,
+                                  program: "Giffer 1.1.2",
+                                  why: "its about box's animation takes Random() modulo 1 << pixel size, "
+                                      + "which is 0 in 16-bit arithmetic at 32 bits (divide by zero)"),
     /* Psod */
     0x5073_6F64: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, program: "Oh No! More Lemmings",
                                   why: "takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel "

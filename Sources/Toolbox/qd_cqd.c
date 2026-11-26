@@ -650,16 +650,97 @@ void qd_draw_rgba(const uint8_t *rgba, int w, int h, qrect dst)
 /* ---------------------------------------------------------------------- */
 /* Colour icons and cursors */
 
-/* We keep a cicn's resource bytes in the handle we return; PlotCIcon
- * decodes them. */
+/* A CIcon as GetCIcon makes it from a 'cicn' (Inside Macintosh): the
+ * PixMap, the mask and B&W BitMaps and the iconData handle (82 bytes),
+ * then the mask's and B&W image's bits; the PixMap's pmTable a handle to
+ * the colour table and iconData one to the pixel image, as programs that
+ * change an icon's colours expect (iView MediaPro writes its colour
+ * table's first entry through pmTable).  The resource's layout is the
+ * same with the colour table and pixels following the bits. */
+enum { CI_PMAP = 0, CI_MASK = 50, CI_BMAP = 64, CI_DATA = 78, CI_HEAD = 82, CI_PMTABLE = 42 };
+
+typedef struct {
+    uint32_t bits, ctab, pixels; /* sizes: the mask's and B&W bits, the table, the pixel image */
+} cicn_sizes;
+
+/* The parts' sizes from the 82-byte header at p; false when they make no sense. */
+static bool cicn_layout(gaddr p, cicn_sizes *z)
+{
+    int h = (int16_t)rd16(p + CI_PMAP + 10) - (int16_t)rd16(p + CI_PMAP + 6);
+    int rb = rd16(p + CI_PMAP + 4) & 0x3FFF;
+    int mh = (int16_t)rd16(p + CI_MASK + 10) - (int16_t)rd16(p + CI_MASK + 6);
+    int bh = (int16_t)rd16(p + CI_BMAP + 10) - (int16_t)rd16(p + CI_BMAP + 6);
+    if (h <= 0 || h > 2048 || mh < 0 || mh > 2048 || bh < 0 || bh > 2048)
+        return false;
+    z->bits = (uint32_t)(rd16(p + CI_MASK + 4) & 0x3FFF) * (uint32_t)mh +
+              (uint32_t)(rd16(p + CI_BMAP + 4) & 0x3FFF) * (uint32_t)bh;
+    z->pixels = (uint32_t)rb * (uint32_t)h;
+    z->ctab = 0;
+    return true;
+}
+
 gaddr tb_GetCIcon(int16_t id)
 {
     gaddr r = tb_GetResource((int32_t)fourcc("cicn"), id);
     if (!r || !rd32(r))
         return 0;
-    uint32_t h = r;
-    tb_HandToHand(&h);
-    return h;
+    uint32_t len = (uint32_t)tb_GetHandleSize(r);
+    cicn_sizes z;
+    uint32_t ct = CI_HEAD;
+    bool ok = len >= CI_HEAD + 8 && cicn_layout(rd32(r), &z) && CI_HEAD + z.bits + 8 <= len;
+    if (ok) {
+        ct = CI_HEAD + z.bits;
+        int n = (int16_t)rd16(rd32(r) + ct + 6) + 1;
+        z.ctab = 8 + 8 * (uint32_t)(n > 0 ? n : 0);
+        ok = n >= 0 && n <= 256 && ct + z.ctab + z.pixels <= len;
+    }
+    if (!ok) { /* not one we can take apart: its bytes, for PlotCIcon to try */
+        uint32_t h = r;
+        tb_HandToHand(&h);
+        return h;
+    }
+    gaddr icon = tb_NewHandle((int32_t)(CI_HEAD + z.bits), false, false);
+    gaddr table = tb_NewHandle((int32_t)z.ctab, false, false);
+    gaddr pixels = tb_NewHandle((int32_t)z.pixels, false, false);
+    if (!icon || !table || !pixels) {
+        tb_DisposeHandle(icon);
+        tb_DisposeHandle(table);
+        tb_DisposeHandle(pixels);
+        return 0;
+    }
+    gaddr src = rd32(r); /* the allocations above may have moved it */
+    gmemcpy(rd32(icon), src, CI_HEAD + z.bits);
+    gmemcpy(rd32(table), src + ct, z.ctab);
+    gmemcpy(rd32(pixels), src + ct + z.ctab, z.pixels);
+    gaddr p = rd32(icon);
+    wr32(p + CI_PMAP, 0); /* baseAddr: PlotCIcon finds the pixels in iconData */
+    wr32(p + CI_PMTABLE, table);
+    wr32(p + CI_MASK, 0);
+    wr32(p + CI_BMAP, 0);
+    wr32(p + CI_DATA, pixels);
+    return icon;
+}
+
+/* The icon's parts put back together in the resource's layout, for the
+ * decoder; NULL when its handles aren't there. */
+static uint8_t *cicn_bytes(gaddr icon, uint32_t *len)
+{
+    int32_t size = tb_GetHandleSize(icon);
+    gaddr p = rd32(icon);
+    cicn_sizes z;
+    if (size < CI_HEAD || !cicn_layout(p, &z) || (uint32_t)size < CI_HEAD + z.bits)
+        return NULL;
+    gaddr table = rd32(p + CI_PMTABLE), pixels = rd32(p + CI_DATA);
+    int32_t ts = table && rd32(table) ? tb_GetHandleSize(table) : -1;
+    int32_t ps = pixels && rd32(pixels) ? tb_GetHandleSize(pixels) : -1;
+    if (ts < 8 || ps < (int32_t)z.pixels)
+        return NULL;
+    *len = CI_HEAD + z.bits + (uint32_t)ts + z.pixels;
+    uint8_t *b = bb_malloc(*len, BB_BYTES);
+    gget(b, rd32(icon), CI_HEAD + z.bits);
+    gget(b + CI_HEAD + z.bits, rd32(table), (uint32_t)ts);
+    gget(b + CI_HEAD + z.bits + ts, rd32(pixels), z.pixels);
+    return b;
 }
 
 void tb_PlotCIcon(gaddr rect, gaddr icon)
@@ -674,9 +755,13 @@ void tb_PlotCIcon(gaddr rect, gaddr icon)
              rd32(icon), rd32(rd32(icon) - 12), rd32(rd32(icon) - 8), rd32(rd32(icon) - 4));
         return;
     }
-    uint32_t len = (uint32_t)size;
-    uint8_t *bytes = bb_malloc(len, BB_BYTES);
-    gget(bytes, rd32(icon), len);
+    uint32_t len;
+    uint8_t *bytes = cicn_bytes(icon, &len);
+    if (!bytes) { /* a 'cicn' resource's own bytes */
+        len = (uint32_t)size;
+        bytes = bb_malloc(len, BB_BYTES);
+        gget(bytes, rd32(icon), len);
+    }
     int w, h;
     uint8_t *rgba = qd_cicn_rgba(bytes, len, &w, &h);
     bb_free(bytes);
@@ -690,8 +775,17 @@ void tb_PlotCIcon(gaddr rect, gaddr icon)
 
 void tb_DisposeCIcon(gaddr icon)
 {
-    if (icon)
-        tb_DisposeHandle(icon);
+    if (!icon)
+        return;
+    if (rd32(icon) && tb_GetHandleSize(icon) >= CI_HEAD) {
+        gaddr p = rd32(icon);
+        gaddr table = rd32(p + CI_PMTABLE), pixels = rd32(p + CI_DATA);
+        if (table && mm_handle_valid(table))
+            tb_DisposeHandle(table);
+        if (pixels && mm_handle_valid(pixels))
+            tb_DisposeHandle(pixels);
+    }
+    tb_DisposeHandle(icon);
 }
 
 gaddr tb_GetCCursor(int16_t id)

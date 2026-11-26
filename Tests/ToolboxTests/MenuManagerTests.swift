@@ -63,6 +63,22 @@ extension BlueBox {
             #expect(rd32(0x10) == low)
         }
 
+        /// InitProcMenu keeps the menus in the menu list and records the
+        /// MBDF's ID in its mbResID (Excel 3.0 calls it after setting its
+        /// menu bar); with no list yet it makes one, as InitMenus.
+        @Test func initProcMenuKeepsTheMenus() {
+            launchTestApp()
+            _ = initToolbox()
+            let m = tb_NewMenu(301, pstr("Sheet"))
+            tb_InsertMenu(m, 0)
+            tb_InitProcMenu(0x18)
+            #expect(tb_GetMenuHandle(301) == m)
+            #expect(rd16(rd32(rd32(UInt32(LM_MenuList))) + 4) == 0x18)
+            wr32(UInt32(LM_MenuList), 0)
+            tb_InitProcMenu(0)
+            #expect(rd32(UInt32(LM_MenuList)) != 0 && tb_GetMenuHandle(301) == 0)
+        }
+
         /// GetNewMBar before any InitMenus (PICTshow) saves, clears and
         /// restores a list made empty, not one read through nil.
         @Test func getNewMBarWithoutInitMenus() {

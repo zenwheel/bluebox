@@ -214,26 +214,81 @@ static uint32_t find_next(uint32_t after, gaddr cd)
     return 0;
 }
 
+/* The extended 'thng' (ExtComponentResource): after the icon's spec its
+ * version, registration flags, icon family and a count of
+ * ComponentPlatformInfos (flags, the code's ResourceSpec, the platform),
+ * read when componentHasMultiplePlatforms is set. */
+enum { thng_regflags = 48, thng_count = 54, thng_platforms = 58, thng_platform_size = 12 };
+enum { componentHasMultiplePlatforms = 8, gestalt68k = 1, gestaltPowerPC = 2 };
+enum { uppComponentRoutineProcInfo = 0x3F0 }; /* pascal long (ComponentParameters *, Handle) */
+enum { kPowerPCISA = 1 };
+
+/* The code a platform's ResourceSpec names, detached and locked: the
+ * component outlives its file (a program registering the components of a
+ * file it found, Internet Config's extension, closes the file again,
+ * which would take the code with it). */
+static gaddr thng_code(uint32_t type, int16_t id)
+{
+    gaddr code = tb_GetResource((int32_t)type, id);
+    if (!code || !rd32(code))
+        return 0;
+    tb_DetachResource(code);
+    tb_HNoPurge(code);
+    tb_HLock(code);
+    return code;
+}
+
+/* The entry of an extended 'thng's code for the platform: a PowerPC one's
+ * code resource is a fragment (Eudora's plug-ins have only that), its main
+ * called through a routine descriptor; a 68k one's is called as it is.  A
+ * PowerPC program takes its own platform's code first, a 68k one 68k code
+ * first, either the other's when that is all there is.  0 when there is
+ * no extended platform list. */
+static gaddr thng_platform_entry(gaddr h)
+{
+    if (tb_GetHandleSize(h) < thng_platforms || !(rd32(rd32(h) + thng_regflags) & componentHasMultiplePlatforms))
+        return 0;
+    uint32_t n = rd32(rd32(h) + thng_count);
+    if (n > 16 || tb_GetHandleSize(h) < (int32_t)(thng_platforms + n * thng_platform_size))
+        return 0;
+    for (int pass = 0; pass < 2; pass++) {
+        bool want_ppc = g_ppc_mode != (pass == 1);
+        for (uint32_t i = 0; i < n; i++) {
+            gaddr pi = rd32(h) + thng_platforms + i * thng_platform_size;
+            int16_t platform = (int16_t)rd16(pi + 10);
+            if (platform != (want_ppc ? gestaltPowerPC : gestalt68k))
+                continue;
+            gaddr code = thng_code(rd32(pi + 4), (int16_t)rd16(pi + 8));
+            if (!code)
+                continue;
+            if (!want_ppc)
+                return rd32(code);
+            bool pef = rd32(rd32(code)) == 0x4A6F7921u; /* Joy! */
+            gaddr tv = pef && cfm_ppc_cpu() ? cfm_prepare_container(rd32(code)) : 0;
+            if (tv)
+                return mm_new_descriptor(tv, uppComponentRoutineProcInfo, kPowerPCISA);
+        }
+    }
+    return 0;
+}
+
 /* A 'thng' resource: ComponentDescription, then ResourceSpecs (type, id)
- * for the code, name, info string and icon. */
+ * for the code, name, info string and icon; an extended one, the code for
+ * each platform after them. */
 static uint32_t register_thng(gaddr h, int16_t resfile)
 {
     if (!h || !rd32(h))
         return 0;
-    gaddr p = rd32(h);
-    uint32_t code_type = rd32(p + 20);
-    int16_t code_id = (int16_t)rd16(p + 24);
-    gaddr code = tb_GetResource((int32_t)code_type, code_id);
-    if (!code || !rd32(code))
-        return 0;
-    /* The component outlives its file: a program registering the
-     * components of a file it found (Internet Config, its extension)
-     * closes the file again, which would take the code with it. */
-    tb_DetachResource(code);
-    tb_HNoPurge(code);
-    tb_HLock(code);
+    gaddr entry = thng_platform_entry(h);
+    if (!entry) {
+        gaddr p = rd32(h);
+        gaddr code = thng_code(rd32(p + 20), (int16_t)rd16(p + 24));
+        if (!code)
+            return 0;
+        entry = rd32(code);
+    }
     gaddr name = 0, info = 0, icon = 0;
-    p = rd32(h);
+    gaddr p = rd32(h);
     if (rd32(p + 26))
         name = tb_GetResource((int32_t)rd32(p + 26), (int16_t)rd16(p + 30));
     p = rd32(h);
@@ -247,8 +302,7 @@ static uint32_t register_thng(gaddr h, int16_t resfile)
         if (strs[i])
             tb_DetachResource(strs[i]);
     p = rd32(h);
-    return register_component(rd32(p), rd32(p + 4), rd32(p + 8), rd32(p + 12), rd32(code),
-                              name, info, icon, resfile);
+    return register_component(rd32(p), rd32(p + 4), rd32(p + 8), rd32(p + 12), entry, name, info, icon, resfile);
 }
 
 /* A public resource of a component (QuickTime 4): asked of the component

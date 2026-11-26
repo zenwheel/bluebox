@@ -98,6 +98,28 @@ extension BlueBox {
             }
         }
 
+        /// The System file's alert sounds: named 'snd ' resources a program
+        /// lists (AppendResMenu) and picks from (MacRing-A-Ling's Random
+        /// divides by their count), each one that SndPlay plays.
+        @Test func systemAlertSounds() {
+            launchTestApp()
+            install()
+            defer { machine_set_sound_handler(nil, nil) }
+            let type = Int32(bitPattern: 0x736E_6420)
+            #expect(tb_CountResources(type) >= 4)
+            let id = tb_NewPtr(2, false, true), name = tb_NewPtr(256, false, true)
+            for i in 1...4 {
+                let h = tb_GetResource(type, Int16(i))
+                #expect(h != 0)
+                tb_GetResInfo(h, id, 0, name)
+                #expect(rd8(name) > 0, "snd \(i) has a name")
+                let offset = tb_NewPtr(4, false, true)
+                #expect(tb_GetSoundHeaderOffset(h, offset) == 0 && rd32(offset) == 20)
+                #expect(tb_SndPlay(0, h, 0) == 0)
+            }
+            #expect(Self.played.count == 4 && Self.played.allSatisfy { $0.frames > 1000 })
+        }
+
         /// UnsignedFixedMulDiv (SoundDispatch $060C0018): value times
         /// multiplier over divisor in unsigned 16.16; 3-D Cannon scales its
         /// sample rates with it.  Over zero, or past the largest, the largest.

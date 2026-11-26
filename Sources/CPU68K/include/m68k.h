@@ -90,6 +90,13 @@ void cpu_set_model(cpu68k *c, int model, int fpu);
 void cpu_icache_flush(cpu68k *c, uint32_t addr, uint32_t len);
 void cpu_halt(cpu68k *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
+/* The 68k emulator of a PowerPC Mac took some of coprocessor 7's line-F
+ * words ($FExx) as its own instructions: reading the time base, the
+ * nanokernel's VM calls ($FE0A).  When set, line F calls this with the
+ * word (pc past it); it returns false to leave the word an F-line
+ * exception. */
+extern bool (*cpu_emulator_op)(cpu68k *c, uint16_t op);
+
 /* Stack helpers for native code. */
 static inline void cpu_push16(cpu68k *c, uint16_t v) { c->a[7] -= 2; wr16(c->a[7] & c->addr_mask, v); }
 static inline void cpu_push32(cpu68k *c, uint32_t v) { c->a[7] -= 4; wr32(c->a[7] & c->addr_mask, v); }

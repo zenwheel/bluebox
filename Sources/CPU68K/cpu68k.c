@@ -52,6 +52,7 @@ static cpu68k *icache_cpu;
 extern bool cpu68k_own_store;
 #if !CPU68K_STRICT
 bool cpu68k_own_store;
+bool (*cpu_emulator_op)(cpu68k *c, uint16_t op);
 #endif
 void cpu68k_step_strict(cpu68k *c);
 
@@ -2472,6 +2473,10 @@ static bool op_pmmu030(cpu68k *c, uint16_t op)
 
 static void op_lineF(cpu68k *c, uint16_t op)
 {
+    /* Coprocessor 7's words: the PowerPC Mac's 68k emulator's own (see
+     * cpu_emulator_op). */
+    if ((op & 0xFF00) == 0xFE00 && cpu_emulator_op && cpu_emulator_op(c, op))
+        return;
     if (c->model >= 68040 && op_040(c, op))
         return;
     if (c->model == 68030 && op_pmmu030(c, op))
