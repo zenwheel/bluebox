@@ -16,6 +16,8 @@ void r3dh_begin(int slot, const uint32_t *pixels, uint32_t clear_argb, float cle
 void r3dh_clear(int slot, int x0, int y0, int x1, int y1, bool color, uint32_t argb, bool depth, float z) {}
 void r3dh_draw(int slot, const r3d_state *s, int primitive, const r3d_vertex *v, int count) {}
 void r3dh_end(int slot, uint32_t *pixels) {}
+void r3dh_end_late(int slot) {}
+const uint32_t *r3dh_collect(int slot) { return NULL; }
 void r3dh_read(int slot, uint32_t *pixels, float *depth) {}
 void r3dh_write(int slot, const uint32_t *pixels, const float *depth) {}
 bool r3dh_texture_make(int slot, int width, int height, const uint32_t *pixels, bool mipmap) { return false; }

@@ -104,6 +104,7 @@ void r3d_frame_free(r3d_frame *f)
 {
     if (!f)
         return;
+    q3_late_finish(f); /* its frame waiting to be shown, shown */
     r3dh_frame_drop(f->slot);
     frames[f->slot] = NULL;
     bb_free(f->color);
@@ -145,6 +146,17 @@ void r3d_end(r3d_frame *f, uint32_t *pixels)
     f->begun = false;
     r3dh_end(f->slot, pixels);
 }
+
+bool r3d_end_late(r3d_frame *f)
+{
+    if (!host_frame(f))
+        return false;
+    f->begun = false;
+    r3dh_end_late(f->slot);
+    return true;
+}
+
+const uint32_t *r3d_collect(r3d_frame *f) { return f && r3dh_frame_live(f->slot) ? r3dh_collect(f->slot) : NULL; }
 
 void r3d_read(r3d_frame *f, uint32_t *pixels, float *depth)
 {

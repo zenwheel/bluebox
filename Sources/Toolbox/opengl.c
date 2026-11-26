@@ -82,6 +82,7 @@ bool hostgl_available(void)
 }
 
 static bool rebuild(hostgl_ctx *h);
+static void lates_drop(hostgl_ctx *h);
 
 /* Make h current for a while (AGL works on contexts that aren't), then
  * put the program's back.  False when h has no host context and none can
@@ -182,6 +183,7 @@ void hostgl_destroy(hostgl_ctx *h)
             contexts[i] = NULL;
     if (cur == h)
         cur = NULL;
+    lates_drop(h);
     if (h->cgl) {
         use(h);
         glDeleteFramebuffersEXT(1, &h->fbo);
@@ -252,6 +254,9 @@ void hostgl_resize(hostgl_ctx *h, int width, int height)
 static uint8_t *frame;
 static size_t frame_cap;
 
+static void frame_to_guest(const uint8_t *px, int width, int height, gaddr dst, uint32_t row_bytes);
+static void pack_defaults(void);
+
 void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr dst, uint32_t row_bytes)
 {
     if (width <= 0 || height <= 0)
@@ -266,20 +271,67 @@ void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr
     }
     if (!use(h))
         return;
+    GLint was = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &was);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-    glPixelStorei(GL_PACK_SWAP_BYTES, GL_FALSE);
-    glPixelStorei(GL_PACK_LSB_FIRST, GL_FALSE);
+    pack_defaults();
     /* R, G, B, A bytes, the framebuffer's own order (no conversion by the
      * driver), each pixel turned to the guest's A, R, G, B here. */
     glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, frame);
     glPopClientAttrib();
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)was);
     unuse();
+    frame_to_guest(frame, width, height, dst, row_bytes);
+}
+
+/* Frames read back late (aglSwapBuffers, lateframe.c): a context's pixel
+ * buffer objects, the oldest first, and the rectangle each holds.  The
+ * host's alone (made again with the context after resuming: cgl says
+ * whose names they are). */
+typedef struct {
+    hostgl_ctx *h;
+    CGLContextObj cgl;
+    GLuint pbo[2];
+    GLsizeiptr size[2];
+    int rect[2][4];
+    int first, n;
+    CGLContextObj reader; /* sharing the buffers: for a frame wanted mid glBegin */
+} late_reads;
+BB_HOST static late_reads lates[MAX_CONTEXTS];
+
+static late_reads *lates_of(hostgl_ctx *h, bool make)
+{
+    late_reads *free_one = NULL;
+    for (int i = 0; i < MAX_CONTEXTS; i++) {
+        if (lates[i].h == h) {
+            if (lates[i].cgl != h->cgl) { /* made again since: its names went with the old context */
+                if (lates[i].reader)
+                    CGLDestroyContext(lates[i].reader);
+                memset(&lates[i], 0, sizeof lates[i]);
+            }
+            else
+                return &lates[i];
+            free_one = &lates[i];
+            break;
+        }
+        if (!lates[i].h && !free_one)
+            free_one = &lates[i];
+    }
+    if (!make || !free_one)
+        return NULL;
+    memset(free_one, 0, sizeof *free_one);
+    free_one->h = h;
+    free_one->cgl = h->cgl;
+    glGenBuffers(2, free_one->pbo);
+    return free_one;
+}
+
+/* The rows into guest memory, top row first, from R, G, B, A bytes. */
+static void frame_to_guest(const uint8_t *px, int width, int height, gaddr dst, uint32_t row_bytes)
+{
     for (int r = 0; r < height; r++) {
-        const uint32_t *from = (const uint32_t *)(frame + (size_t)(height - 1 - r) * (size_t)width * 4);
+        const uint32_t *from = (const uint32_t *)(const void *)(px + (size_t)(height - 1 - r) * (size_t)width * 4);
         uint8_t *to = gptr(dst + (uint32_t)r * row_bytes);
         for (int k = 0; k < width; k++) {
             uint32_t v = from[k] << 8 | from[k] >> 24; /* host order: A to the first byte */
@@ -287,6 +339,104 @@ void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr
         }
         mem_wrote(dst + (uint32_t)r * row_bytes, (uint32_t)width * 4); /* the screen's rows, often */
     }
+}
+
+static void pack_defaults(void)
+{
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SWAP_BYTES, GL_FALSE);
+    glPixelStorei(GL_PACK_LSB_FIRST, GL_FALSE);
+}
+
+bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height)
+{
+    if (!h || width <= 0 || height <= 0 || !use(h))
+        return false;
+    late_reads *l = lates_of(h, true);
+    if (!l) {
+        unuse();
+        return false;
+    }
+    if (l->n == 2) { /* bounded: the oldest let go of */
+        l->first ^= 1;
+        l->n--;
+    }
+    int k = (l->first + l->n) & 1;
+    GLint was = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &was);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, l->pbo[k]);
+    GLsizeiptr need = (GLsizeiptr)width * height * 4;
+    if (l->size[k] != need) {
+        glBufferData(GL_PIXEL_PACK_BUFFER, need, NULL, GL_STREAM_READ);
+        l->size[k] = need;
+    }
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    pack_defaults();
+    glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL); /* into the buffer, not waited for */
+    glPopClientAttrib();
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)was);
+    glFlush(); /* sent: the reader context may be the one to map it */
+    l->rect[k][0] = x, l->rect[k][1] = y, l->rect[k][2] = width, l->rect[k][3] = height;
+    l->n++;
+    unuse();
+    return true;
+}
+
+bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes)
+{
+    if (!h || !h->cgl)
+        return false;
+    late_reads *l = lates_of(h, false);
+    if (!l || !l->n)
+        return false;
+    int k = l->first;
+    l->first ^= 1;
+    l->n--;
+    if (!dst)
+        return false;
+    /* Between the program's glBegin and glEnd (a screenshot comes at any
+     * instruction) the context takes no such calls: a context of its own,
+     * sharing the buffers, maps it instead. */
+    bool aside = h->in_begin;
+    if (aside) {
+        if (!l->reader && CGLCreateContext(pixel_format, h->cgl, &l->reader) != kCGLNoError)
+            l->reader = NULL;
+        if (!l->reader)
+            return false;
+        CGLSetCurrentContext(l->reader);
+    } else if (!use(h)) {
+        return false;
+    }
+    bool ok = false;
+    GLint was = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &was);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, l->pbo[k]);
+    const uint8_t *px = glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY); /* waits only if not done yet */
+    if (px) {
+        frame_to_guest(px, l->rect[k][2], l->rect[k][3], dst, row_bytes);
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        ok = true;
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)was);
+    unuse();
+    return ok;
+}
+
+static void lates_drop(hostgl_ctx *h)
+{
+    for (int i = 0; i < MAX_CONTEXTS; i++)
+        if (lates[i].h == h) {
+            if (h->cgl && lates[i].cgl == h->cgl && use(h)) {
+                glDeleteBuffers(2, lates[i].pbo);
+                unuse();
+            }
+            if (lates[i].reader)
+                CGLDestroyContext(lates[i].reader);
+            memset(&lates[i], 0, sizeof lates[i]);
+        }
 }
 
 void hostgl_copy_state(hostgl_ctx *src, hostgl_ctx *dst, uint32_t mask)
@@ -3102,6 +3252,10 @@ void hostgl_reset(void)
     }
     cur = NULL;
     CGLSetCurrentContext(NULL);
+    for (int i = 0; i < MAX_CONTEXTS; i++)
+        if (lates[i].reader)
+            CGLDestroyContext(lates[i].reader);
+    memset(lates, 0, sizeof lates); /* the contexts are gone */
 }
 
 #else /* no host OpenGL */
@@ -3136,6 +3290,16 @@ void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr
     (void)h, (void)x, (void)y, (void)width, (void)height, (void)dst, (void)row_bytes;
 }
 void hostgl_copy_state(hostgl_ctx *src, hostgl_ctx *dst, uint32_t mask) { (void)src, (void)dst, (void)mask; }
+bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height)
+{
+    (void)h, (void)x, (void)y, (void)width, (void)height;
+    return false;
+}
+bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes)
+{
+    (void)h, (void)dst, (void)row_bytes;
+    return false;
+}
 void hostgl_glyph_list(uint32_t list, int width, int height, int row_bytes, float xorig, float yorig, float xmove,
                        const uint8_t *bits)
 {

@@ -31,6 +31,17 @@ void hostgl_resize(hostgl_ctx *h, int width, int height);
 /* Copy part of the colour buffer (x, y from its bottom left) into guest
  * memory at dst, top row first, as 32-bit pixels (xRGB, big-endian). */
 void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr dst, uint32_t row_bytes);
+/* The same, not waited for (lateframe.c): the rectangle read into a
+ * buffer of the context's own while the GPU finishes, and
+ * hostgl_collect_frame puts the oldest so read into guest memory (as
+ * hostgl_read_frame does; dst 0: let go of), waiting only if the GPU
+ * hasn't finished it yet.  Two at most wait; a third lets the oldest go.
+ * False when it can't be done (no host context): read it now instead. */
+bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height);
+bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes);
+/* The frame of an aglSwapBuffers waiting to be shown (agl.c), shown now. */
+void agl_late_finish(void);
+void agl_late_reset(void); /* let go of, unshown */
 /* aglCopyContext: the state in mask (glPushAttrib's bits) from src to dst. */
 void hostgl_copy_state(hostgl_ctx *src, hostgl_ctx *dst, uint32_t mask);
 /* aglUseFont: display list `list` draws one glyph, a 1-bit bitmap of

@@ -684,6 +684,31 @@ static void present(q3view *v)
     q3_put_port(v->pixels, v->fw, v->fh, port, v->px, v->py);
 }
 
+/* A frame for the screen shown a frame late (lateframe.c), not waited for:
+ * a window's or the screen's port, without a mask.  False: end it and
+ * show it now (a pixel map or a GWorld the program may read). */
+static bool present_late(q3view *v)
+{
+    q3obj *o = q3_get(v->dctx);
+    if (!o || !o->data || !v->pixels || o->type == DC_PIXMAP)
+        return false;
+    const uint32_t *d = ((q3node *)o->data)->w;
+    gaddr port = d[20] ? d[20] : d[17];
+    if (d[15] || !port)
+        return false;
+    pixdst pd = qd_port_pixels(port);
+    if (!qd_on_screen(pd.base))
+        return false;
+    hrgn clip;
+    hrgn_init(&clip);
+    qd_port_clip(port, &clip);
+    bool ok = q3_late_put(v->frame, NULL, &pd, v->px, v->py, &clip);
+    if (ok)
+        pace_dest(pd.base);
+    hrgn_free(&clip);
+    return ok;
+}
+
 void q3v_present(q3view *v) { present(v); }
 
 void q3v_read_destination(q3view *v)
@@ -1856,10 +1881,12 @@ static void Q3View_EndRendering(ppc_cpu *c)
         }
         v->ndefer = 0;
     }
-    r3d_end(v->frame, v->pixels);
+    if (!present_late(v)) {
+        r3d_end(v->frame, v->pixels);
+        present(v);
+    }
     end_frame_textures(v);
     v->loop = LOOP_NONE;
-    present(v);
     if (v->end_frame) {
         uint32_t args[2] = { v->g, v->end_frame_data };
         ppc_call(v->end_frame, args, 2);

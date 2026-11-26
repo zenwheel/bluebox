@@ -359,8 +359,27 @@ static void agl_DescribeRenderer(ppc_cpu *c)
 /* ---------------------------------------------------------------------- */
 /* Contexts */
 
+/* The swap waiting to be shown (lateframe.c): its context, where its
+ * pixels go in the frame and the frame in the drawable, and the clip
+ * region show_frame needs, made at the swap (where memory may move). */
+BB_HOST static struct {
+    actx *a;
+    gaddr frame;
+    int top, x;
+    qrect s, d;
+    gaddr clip;
+} late;
+
+/* a's swap waiting, shown before its drawable or frame changes. */
+static void settle(actx *a)
+{
+    if (a && late.a == a)
+        agl_late_finish();
+}
+
 static void free_frame(actx *a)
 {
+    settle(a);
     if (a->frame) {
         if (PixMap_pmTable(a->frame))
             tb_DisposeHandle(PixMap_pmTable(a->frame));
@@ -371,6 +390,7 @@ static void free_frame(actx *a)
 
 static void close_fullscreen(actx *a)
 {
+    settle(a);
     if (a->kind == DRAW_FULLSCREEN && a->port)
         tb_DisposeWindow(a->port);
     a->kind = DRAW_NONE;
@@ -415,6 +435,7 @@ static void agl_CreateContext(ppc_cpu *c)
 
 static void destroy(actx *a)
 {
+    settle(a);
     if (current == a) {
         current = NULL;
         hostgl_set_current(NULL);
@@ -492,6 +513,8 @@ static void size_to_drawable(actx *a)
         w = 4000;
     if (h > 4000)
         h = 4000;
+    if (w != a->frame_w || h != a->frame_h)
+        settle(a);
     a->width = w;
     a->height = h;
     hostgl_resize(a->h, w, h);
@@ -508,6 +531,8 @@ static void agl_SetDrawable(ppc_cpu *c)
     }
     close_fullscreen(a);
     if (R(1)) {
+        if (a->kind != DRAW_PORT || a->port != R(1))
+            settle(a);
         a->kind = DRAW_PORT;
         a->port = R(1);
         size_to_drawable(a);
@@ -533,6 +558,7 @@ static void agl_SetOffScreen(ppc_cpu *c)
         return;
     }
     close_fullscreen(a);
+    settle(a);
     a->kind = DRAW_OFFSCREEN;
     a->off_base = R(4);
     a->off_row_bytes = R(3);
@@ -560,6 +586,7 @@ static void agl_SetFullScreen(ppc_cpu *c)
      * on each activate event (glTron) would get another, frame after
      * frame, never a null event. */
     if (a->kind == DRAW_FULLSCREEN && a->port) {
+        settle(a);
         a->width = (int32_t)R(1) > 0 ? (int)R(1) : g_screen_width;
         a->height = (int32_t)R(2) > 0 ? (int)R(2) : g_screen_height;
         size_to_drawable(a);
@@ -640,8 +667,9 @@ static bool frame_for(actx *a)
     return true;
 }
 
-/* The frame's rectangle s to d in the drawable. */
-static void show_frame(actx *a, qrect s, qrect d)
+/* The frame's rectangle s to d in the drawable, clip a region to use for
+ * the port's (0: none made). */
+static void show_frame_clipped(actx *a, qrect s, qrect d, gaddr clip)
 {
     gaddr src = a->scratch, dst = a->scratch + 8, saved = a->scratch + 16, fg = a->scratch + 24,
           bg = a->scratch + 30, black = a->scratch + 36, white = a->scratch + 42;
@@ -658,19 +686,24 @@ static void show_frame(actx *a, qrect s, qrect d)
     memset(gptr(white), 0xFF, 6);
     tb_RGBForeColor(black);
     tb_RGBBackColor(white);
-    gaddr clip = tb_NewRgn();
     if (clip) {
         tb_GetClip(clip);
         tb_ClipRect(a->port + GrafPort_portRect_off);
     }
     tb_CopyBits(a->frame, a->port + CGrafPort_portPixMap_off, src, dst, 0 /* srcCopy */, 0);
-    if (clip) {
+    if (clip)
         tb_SetClip(clip);
-        tb_DisposeRgn(clip);
-    }
     tb_RGBForeColor(fg);
     tb_RGBBackColor(bg);
     tb_SetGWorld(rd32(saved), rd32(saved + 4));
+}
+
+static void show_frame(actx *a, qrect s, qrect d)
+{
+    gaddr clip = tb_NewRgn();
+    show_frame_clipped(a, s, d, clip);
+    if (clip)
+        tb_DisposeRgn(clip);
 }
 
 /* A full-screen frame's place: scaled to fill the screen as the display
@@ -710,11 +743,11 @@ static void fullscreen_redraw(gaddr w)
         show_frame(a, (qrect){ 0, 0, (int16_t)a->height, (int16_t)a->width }, fullscreen_dest(a));
 }
 
-/* The frame (or the swap rectangle of it) to the drawable. */
-static void present(actx *a)
+/* Where a frame (or the swap rectangle of it) goes: its rectangle x, y,
+ * w, h (from the bottom left), top its first row from the top, s the
+ * same in the frame pixmap and d in the drawable.  False: nothing to show. */
+static bool frame_place(actx *a, int *xo, int *yo, int *wo, int *ho, int *topo, qrect *so, qrect *dout)
 {
-    if (!a || a->kind == DRAW_NONE)
-        return;
     int x = 0, y = 0, w = a->width, h = a->height;
     if (a->swap_rect_on) {
         int x1 = a->swap_rect[0] + a->swap_rect[2], y1 = a->swap_rect[1] + a->swap_rect[3];
@@ -723,20 +756,15 @@ static void present(actx *a)
         w = (x1 < a->width ? x1 : a->width) - x;
         h = (y1 < a->height ? y1 : a->height) - y;
         if (w <= 0 || h <= 0)
-            return;
+            return false;
     }
     /* Rows from the top: the rectangle's top is height - (y + h). */
     int top = a->height - y - h;
-    if (a->kind == DRAW_OFFSCREEN) {
-        hostgl_read_frame(a->h, x, y, w, h, a->off_base + (uint32_t)top * a->off_row_bytes + (uint32_t)x * 4,
-                          a->off_row_bytes);
-        return;
-    }
-    if (!a->port || !frame_for(a))
-        return;
-    uint32_t rb = (uint32_t)a->width * 4;
-    hostgl_read_frame(a->h, x, y, w, h, PixMap_baseAddr(a->frame) + (uint32_t)top * rb + (uint32_t)x * 4, rb);
-
+    *xo = x, *yo = y, *wo = w, *ho = h, *topo = top;
+    if (a->kind == DRAW_OFFSCREEN)
+        return true;
+    if (!a->port)
+        return false;
     qrect pr = qrect_get(a->port + GrafPort_portRect_off), d;
     qrect s = { (int16_t)top, (int16_t)x, (int16_t)(top + h), (int16_t)(x + w) };
     if (a->kind == DRAW_FULLSCREEN) {
@@ -749,7 +777,80 @@ static void present(actx *a)
         d = (qrect){ (int16_t)(ftop + s.top), (int16_t)(pr.left + bx + s.left), (int16_t)(ftop + s.bottom),
                      (int16_t)(pr.left + bx + s.right) };
     }
+    *so = s;
+    *dout = d;
+    return true;
+}
+
+/* The frame (or the swap rectangle of it) to the drawable, now. */
+static void present(actx *a)
+{
+    if (!a || a->kind == DRAW_NONE)
+        return;
+    late_frames_finish(); /* one waiting goes first */
+    int x, y, w, h, top;
+    qrect s, d;
+    if (!frame_place(a, &x, &y, &w, &h, &top, &s, &d))
+        return;
+    if (a->kind == DRAW_OFFSCREEN) {
+        hostgl_read_frame(a->h, x, y, w, h, a->off_base + (uint32_t)top * a->off_row_bytes + (uint32_t)x * 4,
+                          a->off_row_bytes);
+        return;
+    }
+    if (!a->port || !frame_for(a))
+        return;
+    uint32_t rb = (uint32_t)a->width * 4;
+    hostgl_read_frame(a->h, x, y, w, h, PixMap_baseAddr(a->frame) + (uint32_t)top * rb + (uint32_t)x * 4, rb);
     show_frame(a, s, d);
+}
+
+/* A swap shown a frame late (lateframe.c): a double-buffered context's,
+ * for a window or the screen, its pixels read back while the program goes
+ * on.  False: show it now. */
+static bool present_late(actx *a)
+{
+    if (!late_frames_on() || !a->fmt.dbl || !a->port || (a->kind != DRAW_PORT && a->kind != DRAW_FULLSCREEN))
+        return false;
+    if (a->kind == DRAW_PORT && !qd_on_screen(qd_port_pixels(a->port).base))
+        return false; /* a GWorld: the program may read it */
+    int x, y, w, h, top;
+    qrect s, d;
+    if (!frame_place(a, &x, &y, &w, &h, &top, &s, &d))
+        return true;
+    if (!frame_for(a))
+        return true;
+    gaddr clip = tb_NewRgn();
+    if (!hostgl_read_late(a->h, x, y, w, h)) {
+        if (clip)
+            tb_DisposeRgn(clip);
+        return false;
+    }
+    late_frame_next(); /* the one before, now the GPU has this one */
+    late.a = a;
+    late.frame = a->frame;
+    late.top = top, late.x = x;
+    late.s = s;
+    late.d = d;
+    late.clip = clip;
+    late_frame_queued();
+    return true;
+}
+
+void agl_late_finish(void)
+{
+    actx *a = late.a;
+    if (!a)
+        return;
+    late.a = NULL;
+    bool same = a->frame == late.frame && a->port && a->kind != DRAW_NONE && a->kind != DRAW_OFFSCREEN;
+    uint32_t rb = (uint32_t)a->frame_w * 4;
+    if (hostgl_collect_frame(a->h, same ? PixMap_baseAddr(a->frame) + (uint32_t)late.top * rb + (uint32_t)late.x * 4 : 0,
+                             rb) &&
+        same)
+        show_frame_clipped(a, late.s, late.d, late.clip);
+    if (late.clip)
+        tb_DisposeRgn(late.clip);
+    late.clip = 0;
 }
 
 static void swap(actx *a)
@@ -758,7 +859,8 @@ static void swap(actx *a)
         pace_drew();
         pace_poll(PACE_PRESENT);
     }
-    present(a);
+    if (!present_late(a))
+        present(a);
 }
 
 static void agl_SwapBuffers(ppc_cpu *c)
@@ -1005,8 +1107,11 @@ static void agl_ResetLibrary(ppc_cpu *c)
 }
 
 /* Guest memory is already gone: only the host's side to let go of. */
+void agl_late_reset(void) { memset(&late, 0, sizeof late); }
+
 void agl_reset(void)
 {
+    agl_late_reset(); /* its context and memory are gone */
     for (int i = 0; i < MAX_OBJECTS; i++) {
         if (ctxs[i]) {
             hostgl_destroy(ctxs[i]->h);
@@ -1108,6 +1213,7 @@ static void conix_MakeCurrent(ppc_cpu *c)
     }
     if (a->kind != DRAW_PORT || a->port != drawable) {
         close_fullscreen(a);
+        settle(a);
         a->kind = DRAW_PORT;
         a->port = drawable;
     }

@@ -97,7 +97,7 @@ static bool counting(void)
     return g_cpu && !g_cpu->halted && machine_wall_clock() && !idle_in_interrupt();
 }
 
-static bool on_screen(gaddr base)
+bool qd_on_screen(gaddr base)
 {
     int w, h;
     machine_screen_size(&w, &h);
@@ -107,7 +107,7 @@ static bool on_screen(gaddr base)
 
 void pace_dest(gaddr base)
 {
-    if (!drew && counting() && on_screen(base))
+    if (!drew && counting() && qd_on_screen(base))
         drew = true;
 }
 
@@ -117,7 +117,7 @@ void pace_port(gaddr port)
         return;
     gaddr base = qd_port_is_color(port) ? PixMap_baseAddr(rd32(rd32(port + CGrafPort_portPixMap_off)))
                                         : BitMap_baseAddr(port + GrafPort_portBits_off);
-    if (on_screen(base))
+    if (qd_on_screen(base))
         drew = true;
 }
 
@@ -145,6 +145,7 @@ static void log_now(uint64_t now)
 
 void pace_poll(int rank)
 {
+    late_frames_poll(rank);
     if (!counting())
         return;
     uint32_t at = g_ppc_mode && !mm_level_68k() ? g_ppc.lr : g_cpu->op_pc;

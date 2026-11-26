@@ -532,7 +532,8 @@ extension BlueBox {
         }
 
         /// A context on the screen's GDevice shows its frame there at the
-        /// screen's depth, 32 and 16 bits, inside the clip region only.
+        /// screen's depth, 32 and 16 bits, inside the clip region only, a
+        /// frame late (lateframe.c).
         @Test func drawsIntoTheScreenThroughItsClip() {
             launchTestApp()
             _ = cfm_ppc_cpu()
@@ -564,6 +565,9 @@ extension BlueBox {
                     return depth == 32 ? rd32(a) & 0xFFFFFF : UInt32(rd16(a))
                 }
                 let want: UInt32 = depth == 32 ? 0xFF0000 : 0x7C00
+                // Shown a frame late, not waited for: there once wanted.
+                #expect(at(110, 70) == 0)
+                late_frames_finish()
                 #expect(at(100, 60) == want && at(119, 79) == want && at(110, 70) == want)
                 #expect(at(120, 70) == 0 && at(139, 70) == 0) // clipped
                 #expect(at(99, 70) == 0 && at(110, 59) == 0 && at(110, 80) == 0) // outside

@@ -112,6 +112,15 @@ typedef struct {
     int nverts, capverts;
     command *cmds;
     int ncmds, capcmds;
+    /* Frames ended late (r3dh_end_late): their colours on the way back,
+     * oldest first, each in a buffer of its own, until collected. */
+    id<MTLBuffer> late[R3D_LATE_FRAMES];
+    id<MTLCommandBuffer> late_cb[R3D_LATE_FRAMES];
+    int late_first, nlate;
+    /* The vertices, kept from frame to frame rather than made each time:
+     * one buffer for each late slot (free again once its frame is
+     * collected) and one for the frames waited for. */
+    id<MTLBuffer> vbuf[R3D_LATE_FRAMES + 1];
 }
 @end
 @implementation R3DFrame
@@ -422,10 +431,27 @@ static void encode_clear(R3DFrame *o, id<MTLRenderCommandEncoder> e, const comma
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
 }
 
+static const uint32_t *collect(R3DFrame *o);
+
 /* The frame's commands drawn; the colour (and depth) read back if asked.
- * keep: more of the frame follows, so its buffers are kept. */
-static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out)
+ * keep: more of the frame follows, so its buffers are kept.  late: the
+ * colour read back into a late buffer of its own, not waited for. */
+static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool late)
 {
+    if (late && o->nlate == R3D_LATE_FRAMES) /* bounded: the oldest waited for and let go of */
+        collect(o);
+    id<MTLBuffer> to = o->readback;
+    int vslot = R3D_LATE_FRAMES;
+    if (late) {
+        int k = (o->late_first + o->nlate) % R3D_LATE_FRAMES;
+        vslot = k;
+        if (!o->late[k])
+            o->late[k] = [device newBufferWithLength:(NSUInteger)o->width * (NSUInteger)o->height * 4
+                                             options:MTLResourceStorageModeShared];
+        to = o->late[k];
+        if (!to)
+            late = false, to = o->readback, vslot = R3D_LATE_FRAMES;
+    }
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         NSUInteger w = (NSUInteger)o->width, h = (NSUInteger)o->height;
@@ -465,10 +491,19 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out)
         rp.depthAttachment.clearDepth = o->clear_z;
         rp.depthAttachment.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
         id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-        id<MTLBuffer> vb = o->nverts ? [device newBufferWithBytes:o->verts
-                                                           length:(NSUInteger)o->nverts * sizeof(r3d_vertex)
-                                                          options:MTLResourceStorageModeShared]
-                                     : nil;
+        id<MTLBuffer> vb = nil;
+        if (o->nverts) {
+            NSUInteger len = (NSUInteger)o->nverts * sizeof(r3d_vertex);
+            if (o->vbuf[vslot].length < len) {
+                NSUInteger cap = 64 * sizeof(r3d_vertex);
+                while (cap < len)
+                    cap *= 2;
+                o->vbuf[vslot] = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
+            }
+            vb = o->vbuf[vslot];
+            if (vb)
+                memcpy([vb contents], o->verts, len);
+        }
         [e setCullMode:MTLCullModeNone];
         for (int i = 0; i < o->ncmds; i++) {
             const command *c = &o->cmds[i];
@@ -513,7 +548,7 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out)
                      sourceLevel:0
                     sourceOrigin:MTLOriginMake(0, 0, 0)
                       sourceSize:MTLSizeMake(w, h, 1)
-                        toBuffer:o->readback
+                        toBuffer:to
                destinationOffset:0
           destinationBytesPerRow:w * 4
         destinationBytesPerImage:w * h * 4];
@@ -529,6 +564,13 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out)
             destinationBytesPerImage:w * h * 4];
         [b endEncoding];
         [cb commit];
+        if (late) {
+            int k = (o->late_first + o->nlate) % R3D_LATE_FRAMES;
+            o->late_cb[k] = cb;
+            o->nlate++;
+            o->nverts = o->ncmds = 0;
+            return;
+        }
         [cb waitUntilCompleted];
         if (pixels)
             memcpy(pixels, [o->readback contents], w * h * 4);
@@ -544,14 +586,41 @@ void r3dh_end(int slot, uint32_t *pixels)
 {
     R3DFrame *o = frame(slot);
     if (o)
-        run(o, false, pixels, NULL);
+        run(o, false, pixels, NULL, false);
+}
+
+void r3dh_end_late(int slot)
+{
+    R3DFrame *o = frame(slot);
+    if (o)
+        run(o, false, NULL, NULL, true);
+}
+
+/* The oldest frame ended late, waited for (by now the GPU has usually
+ * finished it): its colours, in its buffer (until two more end late). */
+static const uint32_t *collect(R3DFrame *o)
+{
+    if (!o->nlate)
+        return NULL;
+    int k = o->late_first;
+    [o->late_cb[k] waitUntilCompleted];
+    o->late_cb[k] = nil;
+    o->late_first = (k + 1) % R3D_LATE_FRAMES;
+    o->nlate--;
+    return [o->late[k] contents];
+}
+
+const uint32_t *r3dh_collect(int slot)
+{
+    R3DFrame *o = frame(slot);
+    return o ? collect(o) : NULL;
 }
 
 void r3dh_read(int slot, uint32_t *pixels, float *depth)
 {
     R3DFrame *o = frame(slot);
     if (o)
-        run(o, true, pixels, depth);
+        run(o, true, pixels, depth, false);
 }
 
 void r3dh_write(int slot, const uint32_t *pixels, const float *depth)
@@ -560,7 +629,7 @@ void r3dh_write(int slot, const uint32_t *pixels, const float *depth)
     if (!o)
         return;
     if (o->ncmds) /* what was drawn before stays before */
-        run(o, true, NULL, NULL);
+        run(o, true, NULL, NULL, false);
     size_t n = (size_t)o->width * (size_t)o->height * 4;
     if (pixels) {
         memcpy([o->readback contents], pixels, n);

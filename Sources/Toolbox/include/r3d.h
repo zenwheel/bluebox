@@ -88,6 +88,19 @@ void r3d_draw(r3d_frame *f, const r3d_state *s, int primitive, const r3d_vertex 
 /* Finish the frame and read it into pixels (as r3d_begin's). */
 void r3d_end(r3d_frame *f, uint32_t *pixels);
 
+/* Finish the frame without waiting for it: the GPU draws it and reads it
+ * back while the caller goes on, and r3d_collect waits for it then (the
+ * frames so ended, oldest first, R3D_LATE_FRAMES at most; one more waits
+ * for the oldest).  False if there is no host frame. */
+bool r3d_end_late(r3d_frame *f);
+/* The oldest frame r3d_end_late finished, waited for: its pixels (as
+ * r3d_begin's), there until f ends two more frames late; NULL if none. */
+const uint32_t *r3d_collect(r3d_frame *f);
+/* Frames waiting to be shown (q3_pixels.c, lateframe.c): f's (NULL: all)
+ * collected and shown now. */
+void q3_late_finish(r3d_frame *f);
+void q3_late_reset(void); /* a new machine: let go of, unshown */
+
 /* Mid-frame: what has been drawn so far, its colours into pixels and its
  * depths (0 to 1) into depth (either may be NULL), the frame going on. */
 void r3d_read(r3d_frame *f, uint32_t *pixels, float *depth);
@@ -114,7 +127,7 @@ size_t r3d_saved_bytes(void);
 
 /* ---- The host's side (r3d_metal.m), by the frame's or texture's slot ---- */
 
-enum { R3D_MAX_FRAMES = 256, R3D_MAX_TEXTURES = 4096 };
+enum { R3D_MAX_FRAMES = 256, R3D_MAX_TEXTURES = 4096, R3D_LATE_FRAMES = 2 };
 
 bool r3dh_available(void);
 bool r3dh_frame_make(int slot, int width, int height);
@@ -124,6 +137,8 @@ void r3dh_begin(int slot, const uint32_t *pixels, uint32_t clear_argb, float cle
 void r3dh_clear(int slot, int x0, int y0, int x1, int y1, bool color, uint32_t argb, bool depth, float z);
 void r3dh_draw(int slot, const r3d_state *s, int primitive, const r3d_vertex *v, int count);
 void r3dh_end(int slot, uint32_t *pixels);
+void r3dh_end_late(int slot);
+const uint32_t *r3dh_collect(int slot);
 void r3dh_read(int slot, uint32_t *pixels, float *depth);
 void r3dh_write(int slot, const uint32_t *pixels, const float *depth);
 bool r3dh_texture_make(int slot, int width, int height, const uint32_t *pixels, bool mipmap);

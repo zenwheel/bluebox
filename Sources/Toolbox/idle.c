@@ -1404,6 +1404,7 @@ static void call_kind(uint8_t kind, const char *name)
         st.busy = true;
         why_work(name);
     } else if (kind == DRAWS) {
+        late_frames_port(qd_port()); /* a 3D frame waiting under what it draws, first */
         pace_port(qd_port()); /* a frame, if on the screen */
         drawing();
     } else if (kind == HEAP) {

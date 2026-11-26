@@ -233,6 +233,8 @@ void screen_dirty_machine_thread(void)
     have_thread = true;
 }
 
+bool screen_dirty_on_machine_thread(void) { return have_thread && pthread_equal(pthread_self(), machine_thread); }
+
 void screen_dirty_publish(void)
 {
     if (!have_thread || pthread_equal(pthread_self(), machine_thread))

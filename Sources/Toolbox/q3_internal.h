@@ -55,6 +55,13 @@ void q3_get_pixels(uint32_t *argb, int width, int height, const pixdst *d, int x
 /* Into a port at (x, y) of its local coordinates, through its clip and
  * visible region. */
 void q3_put_port(const uint32_t *argb, int width, int height, gaddr port, int x, int y);
+/* A frame of f (the whole of it) for the screen, shown a frame late
+ * (lateframe.c): r3d_end_late'd, and put into d at x, y within clip when
+ * the next frame ends or the screen is wanted (q3_late_finish), its
+ * pixels into keep then (the owner's copy, as r3d_end gives it; NULL:
+ * none).  False when it must be shown now (not the screen, late frames
+ * off): the caller ends it as before. */
+bool q3_late_put(r3d_frame *f, uint32_t *keep, const pixdst *d, int x, int y, const hrgn *clip);
 /* A pixel of another format as 0xAARRGGBB: QuickDraw 3D's and RAVE's
  * 16 and 32-bit pixel types, big-endian in guest memory. */
 enum { Q3PX_RGB32, Q3PX_ARGB32, Q3PX_RGB16, Q3PX_ARGB16, Q3PX_RGB16_565, Q3PX_RGB24, Q3PX_ARGB16_4444 };

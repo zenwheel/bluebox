@@ -1026,6 +1026,7 @@ void tb_StdPoly(int8_t v, gaddr poly) { verb_poly(v, poly, port_fill(v)); }
 int8_t tb_GetPixel(int16_t h, int16_t v)
 {
     pixdst d = qd_port_pixels(qd_port());
+    late_frames_reading(d.base); /* the screen with its 3D frame waiting */
     if (h < d.bounds.left || h >= d.bounds.right || v < d.bounds.top || v >= d.bounds.bottom)
         return 0;
     uint32_t v0 = get_px(&d, h - d.bounds.left, v - d.bounds.top);
@@ -1165,6 +1166,7 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
     /* Callers pass a PixMap via its handle's master pointer or directly; a
      * CGrafPort's portBits field holds the pixmap handle. */
     pixdst s = bits_at(src_bm), d = bits_at(dst_bm);
+    late_frames_reading(s.base); /* the screen with its 3D frame waiting */
     pace_dest(d.base);
     gaddr port = qd_port();
     uint32_t fg = 1, bk = 0;

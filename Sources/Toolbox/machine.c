@@ -697,6 +697,7 @@ bool machine_boot(bool census)
     process_reset();
     shutdown_reset();
     iconservices_reset();
+    late_frames_reset(); /* 3D frames waiting for the old screen */
     agl_reset(); /* OpenGL's contexts, on the host */
     glm_reset(); /* and OpenGLMemory's blocks */
     qd3d_reset(); /* QuickDraw 3D's and RAVE's objects */

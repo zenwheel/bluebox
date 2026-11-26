@@ -117,6 +117,89 @@ extension BlueBox {
             tb_DisposeWindow(w)
         }
 
+        /// A swap into a window on the screen is read back without waiting
+        /// for the GPU and shown a frame late (lateframe.c): the screen's
+        /// pixels hold the frame before until the next swap, or until
+        /// something wants them (a read of the screen, a screenshot), or the
+        /// program goes idle at its event polls a tick on.
+        @Test func swapShowsAFrameLate() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = tb_NewCWindow(0, rect(100, 100, 148, 164), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            let ctx = context()
+            #expect(gl("aglSetDrawable", [ctx, w]) == 1)
+            // The screen's own pixels at the window's (2, 45), read as the
+            // program's loads would, without the Toolbox.
+            let d = qd_port_pixels(w)
+            let bpp = UInt32(d.depth / 8)
+            let at = d.base + UInt32(45 - Int(d.bounds.top)) * d.row_bytes + UInt32(2 - Int(d.bounds.left)) * bpp
+            func raw() -> UInt32 { bpp == 4 ? rd32(at) & 0xFFFFFF : UInt32(rd16(at)) }
+            func frame(_ r: Double, _ g: Double, _ b: Double) {
+                gl("glClearColor", fp: [r, g, b, 1])
+                gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+                #expect(gl("aglSwapBuffers", [ctx]) == 0)
+            }
+            let white = raw()
+            frame(0, 0, 1)
+            #expect(raw() == white)                     // blue waits
+            frame(1, 0, 0)
+            #expect(raw() != white)                     // blue shown, red waits
+            #expect(pixel(2, 45) == (0xFFFF, 0, 0))     // a read of the screen: red first
+            frame(0, 1, 0)
+            let red = raw()
+            // Idle: event polls, twice, once a tick has passed.
+            late_frames_poll(Int32(PACE_EVENT))
+            late_frames_poll(Int32(PACE_EVENT))
+            #expect(raw() == red)
+            machine_skip_time(20_000_000)
+            late_frames_poll(Int32(PACE_EVENT))
+            #expect(raw() != red)
+            tb_SetPort(w)
+            #expect(pixel(2, 45) == (0, 0xFFFF, 0))
+            // A screenshot (on the machine's thread) holds the last frame.
+            frame(1, 1, 0)
+            screen_dirty_machine_thread()
+            let shot = UnsafeMutablePointer<UInt8>.allocate(capacity: 4)
+            machine_screen_rgba(102, 145, 1, 1, shot)
+            #expect(shot[0] == 0xFF && shot[1] == 0xFF && shot[2] == 0)
+            shot.deallocate()
+            // Wanted between the program's glBegin and glEnd (a screenshot
+            // comes at any instruction): read through a context of its own.
+            frame(1, 0, 1)
+            let yellow = raw()
+            gl("glBegin", [Self.GL_TRIANGLES])
+            late_frames_finish()
+            gl("glEnd")
+            #expect(raw() != yellow)
+            #expect(gl("glGetError") == 0)
+            tb_SetPort(w)
+            #expect(pixel(2, 45) == (0xFFFF, 0, 0xFFFF))
+            // Destroyed with a frame waiting: shown first, then gone.
+            frame(0, 1, 1)
+            #expect(gl("aglSetCurrentContext", [0]) == 1)
+            #expect(gl("aglDestroyContext", [ctx]) == 1)
+            tb_SetPort(w)
+            #expect(pixel(2, 45) == (0, 0xFFFF, 0xFFFF))
+            tb_DisposeWindow(w)
+        }
+
+        /// An offscreen drawable's memory is the program's to read: its
+        /// swap is there when the call returns, as before.
+        @Test func offscreenSwapIsThereAtOnce() {
+            launchTestApp()
+            _ = initToolbox()
+            let ctx = context()
+            let mem = tb_NewPtr(16 * 8 * 4, true, true)
+            #expect(gl("aglSetOffScreen", [ctx, 16, 8, 64, mem]) == 1)
+            gl("glClearColor", fp: [1, 0, 0, 1])
+            gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+            #expect(gl("aglSwapBuffers", [ctx]) == 0)
+            #expect(rd32(mem) & 0xFFFFFF == 0xFF0000 && rd32(mem + 64 * 8 - 4) & 0xFFFFFF == 0xFF0000)
+            #expect(gl("aglSetCurrentContext", [0]) == 1)
+            #expect(gl("aglDestroyContext", [ctx]) == 1)
+        }
+
         /// The full screen is the display, not a window of the program's:
         /// set again it stays the same (glTron goes full screen on each
         /// activate event), and uncovered it is redrawn with the last frame,

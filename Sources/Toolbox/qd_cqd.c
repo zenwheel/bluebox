@@ -588,6 +588,7 @@ void tb_PixPatChanged(gaddr ppat) {}
 void tb_GetCPixel(int16_t h, int16_t v, gaddr colorp)
 {
     pixdst d = qd_port_pixels(qd_port());
+    late_frames_reading(d.base); /* the screen with its 3D frame waiting */
     uint16_t c[3] = { 0xFFFF, 0xFFFF, 0xFFFF };
     if (h >= d.bounds.left && h < d.bounds.right && v >= d.bounds.top && v < d.bounds.bottom)
         qd_px_rgb(d.depth, d.ctab, get_px(&d, h - d.bounds.left, v - d.bounds.top), c);

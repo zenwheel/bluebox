@@ -239,6 +239,7 @@ void tb_OpenPort(gaddr p)
 
 void tb_ClosePort(gaddr p)
 {
+    late_frames_finish(); /* a 3D frame waiting for it, shown first */
     port_list_remove(p);
     qd_port_forget(p);
     qd_screen_port_closed(p);

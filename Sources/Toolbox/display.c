@@ -642,10 +642,15 @@ void machine_overlay_rgba(int x, int y, int w, int h, uint8_t *out)
 }
 
 static bool pace_store(void);
+static bool late_store(void);
+static bool debug_watch(void);
+static void screen_range(gaddr *lo, gaddr *len);
 
 /* A store the program made into the screen (mem.h's watch). */
 static void screen_written(gaddr a, uint32_t len)
 {
+    if (late_store())
+        return;
     if (pace_store())
         return;
     gaddr base = rd32(LM_ScrnBase);
@@ -753,6 +758,47 @@ BB_HOST static bool pace_once;
 
 static void apply_watch(void);
 
+/* The screen watched while a 3D frame waits to be shown (lateframe.c):
+ * the program's first store into it puts the frame up first, under what
+ * it stores.  late_only: the watch is for that alone. */
+BB_HOST static bool late_once, late_only;
+
+void display_late_watch(void)
+{
+    if (late_once || debug_watch())
+        return;
+    late_once = true;
+    if (!screen_watch_len) {
+        screen_range(&screen_watch_lo, &screen_watch_len);
+        late_only = screen_watch_len != 0;
+        apply_watch();
+    }
+}
+
+void display_late_unwatch(void)
+{
+    if (!late_once)
+        return;
+    late_once = false;
+    if (late_only) {
+        late_only = false;
+        screen_watch_len = 0;
+        apply_watch();
+    }
+}
+
+static bool late_store(void)
+{
+    if (!late_once)
+        return false;
+    bool only = late_only;
+    display_late_unwatch();
+    late_frames_finish();
+    if (only)
+        pace_drew(); /* what pace_store would have said */
+    return only;
+}
+
 static bool pace_store(void)
 {
     pace_drew();
@@ -839,6 +885,9 @@ static void check_screen_mode(void)
     if (screen_reason && program_stored)
         screen_watch_len = 0;
     pace_once = false;
+    late_only = late_once && !screen_watch_len;
+    if (late_only)
+        screen_range(&screen_watch_lo, &screen_watch_len);
     apply_watch();
 }
 
@@ -897,6 +946,7 @@ void display_reset(void)
     program_stored = false;
     screen_watch_len = 0;
     pace_once = false;
+    late_once = late_only = false;
     all_stores = NULL;
     g_watch_len = 0;
     heapwatch_install();

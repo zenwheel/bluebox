@@ -133,6 +133,7 @@ static void capture_begin(void)
     saved.layout = g_mem_layout;
     saved.host_ns = host_clock_ns();
     files_before_hibernate();
+    late_frames_finish(); /* 3D frames waiting, onto the screen: the snapshot holds them */
     r3d_before_hibernate(); /* what the host drew and holds, into the machine */
     hostgl_before_hibernate();
     qt_movies_before_hibernate(); /* where VLC has the movies it plays */
@@ -284,6 +285,7 @@ bool machine_savepoint_restore(const uint8_t *buf, size_t len, int *differences,
     uint64_t was_at = g_cpu ? g_cpu->icount : 0;
     int layout = g_mem_layout;
     void *script = events_script_take();
+    late_frames_reset(); /* 3D frames waiting belong to the state going */
     sound_before_restore();
     speech_before_restore();
     qt_movies_before_restore();

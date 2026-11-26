@@ -231,6 +231,7 @@ bool qd_screen_set_depth(int depth)
         return false;
     if (depth == screen_depth)
         return true;
+    late_frames_finish(); /* 3D frames waiting, at the depth they were for */
     uint32_t old_rb = screen_row_bytes;
     screen_depth = depth;
     screen_row_bytes = row_bytes_for(depth, g_screen_width);
@@ -290,6 +291,7 @@ bool qd_screen_set_size(int width, int height)
 {
     if (width == g_screen_width && height == g_screen_height)
         return true;
+    late_frames_finish(); /* 3D frames waiting, onto the screen they were for */
     if (width < 512 || height < 342 || width > 4096 || height > 4096 || !fits(screen_depth, width, height))
         return false;
     uint32_t old_rb = screen_row_bytes;
@@ -443,6 +445,7 @@ void qd_screen_set_display_base(gaddr base)
 {
     if (base == display_base)
         return;
+    late_frames_finish();
     present_memory_changing(NULL, 0); /* the GPU's view of the old page goes */
     display_base = base;
     if (g_watch_fn && g_watch_len) {
@@ -465,6 +468,8 @@ static void dim(uint8_t *out, size_t n)
 
 void machine_screen_rgba(int x, int y, int w, int h, uint8_t *out)
 {
+    if (screen_dirty_on_machine_thread())
+        late_frames_finish(); /* a screenshot holds the last 3D frame */
     pixdst d = { display_base, screen_row_bytes, { 0, 0, (int16_t)g_screen_height, (int16_t)g_screen_width },
                  screen_depth, qd_screen_ctab() };
     bool inside = x >= 0 && y >= 0 && x + w <= g_screen_width && y + h <= g_screen_height;

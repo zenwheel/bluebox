@@ -1694,6 +1694,7 @@ static void free_window_parts(gaddr w)
 
 static void close_window(gaddr w, bool keep_parts)
 {
+    late_frames_finish(); /* a 3D frame waiting for it, shown while it is there */
     bool was_visible = wvisible(w);
     /* Only the front window closing makes the one behind it active: one
      * further back changes no highlighting.  Photoshop 6 makes a window at

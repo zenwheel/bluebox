@@ -253,6 +253,25 @@ void display_pace_watch(void);       /* the program's next store into the screen
 uint64_t machine_pace_wait(uint64_t ns); /* the machine's thread waits up to ns of real time, or for input */
 uint64_t machine_pace_wait_vsync(uint64_t seq); /* ... or until the display's refresh seq has read the screen */
 uint32_t ev_press_serial(void);      /* keys and mouse buttons pressed or let go so far */
+/* 3D frames for the screen shown a frame late, not waited for on the GPU
+ * (lateframe.c): whether a frame may wait; one queued (the one before
+ * already shown); every one waiting shown now (a screenshot, a snapshot,
+ * the screen wanted as it is); a poll of the program's loop (pace.h's
+ * ranks), where an idle program's is shown; the program reading pixels at
+ * base (shown first if base is the screen's); how many were queued, all
+ * shown at once, and shown at an idle poll. */
+bool late_frames_on(void);
+void late_frame_next(void); /* the one waiting shown, as the next is queued */
+void late_frame_queued(void);
+void late_frames_finish(void);
+void late_frames_poll(int rank);
+void late_frames_reading(gaddr base);
+void late_frames_port(gaddr port); /* QuickDraw about to draw through port (the screen's: shown first) */
+void late_frames_counts(uint64_t *queued, uint64_t *finished, uint64_t *idle);
+void late_frames_reset(void); /* a new machine: the ones waiting let go of, unshown */
+void display_late_watch(void);   /* the program's next store into the screen: late_frames_finish first */
+void display_late_unwatch(void); /* ... no longer */
+bool qd_on_screen(gaddr base); /* base is in the screen's pixels */
 void idle_interrupt_leave(void);
 void idle_reset(void);
 void walker_note_cursor(gaddr data); /* a cursor set: its image */
@@ -1072,6 +1091,7 @@ gaddr qd_screen_display_base(void);
  * BLUEBOX_DIRTY_VERIFY's call names and summary. */
 void screen_dirty_publish(void);
 void screen_dirty_machine_thread(void);
+bool screen_dirty_on_machine_thread(void); /* the caller is the machine's thread */
 void screen_dirty_all(void);
 bool screen_dirty_verifying(void);
 void screen_dirty_note_call(const char *name);

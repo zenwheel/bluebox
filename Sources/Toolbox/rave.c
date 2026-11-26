@@ -389,13 +389,55 @@ static int device_format(int32_t rave_type)
     }
 }
 
+/* A GDevice context's destination: its pixel map, and the clip. */
+static bool device_dest(rctx *x, pixdst *d, hrgn *clip)
+{
+    if (!x->gdevice || !rd32(x->gdevice))
+        return false;
+    gaddr pmh = rd32(rd32(x->gdevice) + GDevice_gdPMap_off);
+    gaddr pm = pmh ? rd32(pmh) : 0;
+    if (!pm)
+        return false;
+    d->base = PixMap_baseAddr(pm);
+    d->row_bytes = (uint16_t)PixMap_rowBytes(pm) & 0x3FFF;
+    d->bounds = qrect_get(pm + PixMap_bounds_off);
+    d->depth = PixMap_pixelSize(pm);
+    d->ctab = PixMap_pmTable(pm);
+    pixdst_clamp(d);
+    hrgn_init(clip);
+    if (x->clip && rd32(x->clip))
+        rgn_read(x->clip, clip);
+    else
+        hrgn_rect(clip, d->bounds);
+    return true;
+}
+
+/* A frame for the screen shown a frame late (lateframe.c), not waited
+ * for.  False: end it and show it now (a memory device, which the
+ * program reads). */
+static bool present_late(rctx *x)
+{
+    pixdst d;
+    hrgn clip;
+    if (x->devtype == kQADeviceMemory || r3d_frame_width(x->frame) != x->width ||
+        r3d_frame_height(x->frame) != x->height || !device_dest(x, &d, &clip))
+        return false;
+    bool ok = q3_late_put(x->frame, x->pixels, &d, x->left, x->top, &clip);
+    if (ok)
+        pace_dest(d.base);
+    hrgn_free(&clip);
+    return ok;
+}
+
 static void present(rctx *x)
 {
     if (x->external)
         return;
     if (x->rendering) {
-        r3d_end(x->frame, x->pixels);
         x->rendering = false;
+        if (present_late(x))
+            return;
+        r3d_end(x->frame, x->pixels);
     }
     if (x->devtype == kQADeviceMemory) {
         int fmt = device_format(x->mem_type);
@@ -431,26 +473,11 @@ static void present(rctx *x)
         }
         return;
     }
-    if (!x->gdevice || !rd32(x->gdevice))
-        return;
-    gaddr pmh = rd32(rd32(x->gdevice) + GDevice_gdPMap_off);
-    gaddr pm = pmh ? rd32(pmh) : 0;
-    if (!pm)
-        return;
     pixdst d;
-    d.base = PixMap_baseAddr(pm);
-    d.row_bytes = (uint16_t)PixMap_rowBytes(pm) & 0x3FFF;
-    d.bounds = qrect_get(pm + PixMap_bounds_off);
-    d.depth = PixMap_pixelSize(pm);
-    d.ctab = PixMap_pmTable(pm);
-    pixdst_clamp(&d);
-    pace_dest(d.base);
     hrgn clip;
-    hrgn_init(&clip);
-    if (x->clip && rd32(x->clip))
-        rgn_read(x->clip, &clip);
-    else
-        hrgn_rect(&clip, d.bounds);
+    if (!device_dest(x, &d, &clip))
+        return;
+    pace_dest(d.base);
     q3_put_pixels(x->pixels, x->width, x->height, &d, x->left, x->top, &clip);
     hrgn_free(&clip);
 }
@@ -1471,6 +1498,8 @@ static void new_rtex_from(ppc_cpu *c, bool bitmap)
         Q3RETURN(kQAParamErr);
         return;
     }
+    if (!x->rendering)
+        q3_late_finish(x->frame); /* its last frame, if it waits */
     if (x->rendering)
         r3d_read(x->frame, x->access_px, NULL);
     else if (x->pixels)
