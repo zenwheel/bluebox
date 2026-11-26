@@ -129,6 +129,17 @@ static uint32_t bswap32(uint32_t v) { return __builtin_bswap32(v); }
 static double fget(ppc_cpu *c, int n) { return ppc_fpr(c, n); }
 static void fset(ppc_cpu *c, int n, double d) { ppc_set_fpr(c, n, d); }
 static double single(double d) { return (double)(float)d; }
+/* fnmadd's and fnmsub's negation of the fused result: a NaN keeps its
+ * sign, as the processor leaves it.  The result goes through memory so the
+ * compiler can't fold the negation into the host's fnmadd, which negates
+ * the operands instead (an exact zero's sign differs), and the JIT, which
+ * negates the result, gets what the interpreter gets in every build. */
+static double negate(double d)
+{
+    volatile double v = d;
+    d = v;
+    return isnan(d) ? d : -d;
+}
 
 static float u32_float(uint32_t v)
 {
@@ -293,8 +304,8 @@ static void fp_arith(ppc_cpu *c, uint32_t op, bool is_single)
     case 26: r = 1.0 / sqrt(b); break;           /* frsqrte */
     case 28: r = fma(a, cc, -b); break;          /* fmsub */
     case 29: r = fma(a, cc, b); break;           /* fmadd */
-    case 30: r = -fma(a, cc, -b); break;         /* fnmsub */
-    case 31: r = -fma(a, cc, b); break;          /* fnmadd */
+    case 30: r = negate(fma(a, cc, -b)); break;  /* fnmsub */
+    case 31: r = negate(fma(a, cc, b)); break;   /* fnmadd */
     default:
         if (!is_single) {
             op63_x(c, op);

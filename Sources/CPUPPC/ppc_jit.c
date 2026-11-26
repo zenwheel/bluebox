@@ -92,7 +92,7 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, CODE_SIZE = 64 << 20 };
 /* Bumped whenever translated code changes shape (the cache's build). */
-#define TRANSLATOR_VERSION 4
+#define TRANSLATOR_VERSION 5
 
 /* The translator's helpers in the engine's context. */
 enum { H_EXECUTE, H_ST8, H_ST16, H_ST32, H_ICBI };
@@ -136,6 +136,7 @@ void ppc_jit_flush(void)
 /* Emitting */
 
 #define GPR(n) ((uint32_t)offsetof(ppc_cpu, gpr) + 4u * (uint32_t)(n))
+#define FPR(n) ((uint32_t)offsetof(ppc_cpu, fpr) + 8u * (uint32_t)(n))
 #define FIELD(f) ((uint32_t)offsetof(ppc_cpu, f))
 
 typedef struct tctx {
@@ -144,9 +145,11 @@ typedef struct tctx {
     uint32_t last_pc;            /* of the instruction being translated */
     int flags_crf;               /* CR field the host flags hold, or -1 */
     bool flags_signed;
+    bool flags_float;            /* ... from an fcmp (unordered: SO) */
     bool keeps_flags;            /* the instruction just emitted left them */
     int sets_flags;              /* ... or set them for this field */
     uint8_t cr_dead[MAX_INSN];   /* fields written that nothing reads */
+    bool fprf_dead[MAX_INSN];    /* FPSCR's FPRF set where nothing reads it */
     int at;                      /* index of the instruction */
     bool stored;                 /* the instruction may have stored */
     int8_t host[32];             /* the host register caching a GPR, or -1 */
@@ -224,6 +227,7 @@ static void cr_from_flags(tctx *t, int bf, bool is_signed)
 {
     t->sets_flags = bf;
     t->flags_signed = is_signed;
+    t->flags_float = false;
     if (t->cr_dead[t->at] & (1 << bf))
         return;
     a64_buf *b = &t->b;
@@ -382,8 +386,9 @@ static enum kind classify(uint32_t op)
     case 20: case 21: case 23: case 24: case 25: case 26: case 27: case 28: case 29:
     case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39:
     case 40: case 41: case 42: case 43: case 44: case 45:
+    case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55:
         return K_NATIVE;
-    case 46: case 47: case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55:
+    case 46: case 47:
         return K_EXEC;
     case 16: case 18:
         return K_BRANCH;
@@ -392,7 +397,7 @@ static enum kind classify(uint32_t op)
         case 16: case 528: return K_BRANCH;
         case 150: return K_NATIVE; /* isync */
         case 0: case 33: case 129: case 193: case 225: case 257: case 289: case 417: case 449:
-            return K_EXEC;
+            return K_NATIVE; /* mcrf, condition register logic */
         default: return K_STOP;
         }
     case 31: {
@@ -414,23 +419,24 @@ static enum kind classify(uint32_t op)
                 return K_STOP; /* the time base: counted per instruction */
             return (spr == 1 || spr == 8 || spr == 9) ? K_NATIVE : K_EXEC;
         }
+        case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: case 983:
+            return K_NATIVE; /* floating-point loads and stores */
         case 83: /* mfmsr: the processor's (ppc_msr), which a cached translation can't know */
-        case 512: case 595: case 659: case 20: case 150: case 533: case 597: case 661: case 725:
-        case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: case 983: case 1014:
+        case 512: case 595: case 659: case 20: case 150: case 533: case 597: case 661: case 725: case 1014:
             return K_EXEC;
         default:
             return K_STOP; /* tw, mftb, and anything illegal */
         }
     }
     case 59:
-        return fp_a_form(XO5(op)) ? K_EXEC : K_STOP;
+        return fp_a_form(XO5(op)) ? K_NATIVE : K_STOP;
     case 63:
         if (fp_a_form(XO5(op)))
-            return K_EXEC;
+            return K_NATIVE;
         switch (XO10(op)) {
         case 0: case 32: case 12: case 14: case 15: case 38: case 70: case 40: case 72: case 136: case 264:
         case 64: case 134: case 583: case 711:
-            return K_EXEC;
+            return K_NATIVE;
         default:
             return K_STOP;
         }
@@ -503,6 +509,24 @@ static void cr_use(uint32_t op, enum kind k, uint8_t *reads, uint8_t *writes)
         *writes = (uint8_t)(0x80 >> (RD(op) >> 2));
         return;
     }
+    if (o == 59 || o == 63) {
+        if (o == 63 && !fp_a_form(XO5(op)) && (XO10(op) == 0 || XO10(op) == 32 || XO10(op) == 64)) {
+            *writes = (uint8_t)(0x80 >> (RD(op) >> 2)); /* fcmpu, fcmpo, mcrfs */
+            return;
+        }
+        if (RCBIT(op))
+            *writes = 0x40; /* CR1 from the FPSCR */
+        return;
+    }
+    if (o == 19) {
+        if (XO10(op) == 0) { /* mcrf */
+            *reads = (uint8_t)(0x80 >> (RA(op) >> 2));
+            *writes = (uint8_t)(0x80 >> (RD(op) >> 2));
+        } else if (XO10(op) != 150) { /* a bit of a field: the rest kept */
+            *reads = (uint8_t)(0x80 >> (RA(op) >> 2) | 0x80 >> (RB(op) >> 2) | 0x80 >> (RD(op) >> 2));
+        }
+        return;
+    }
     if (o == 31 && XO10(op) == 19) { /* mfcr */
         *reads = 0xFF;
         return;
@@ -514,6 +538,75 @@ static void cr_use(uint32_t op, enum kind k, uint8_t *reads, uint8_t *writes)
     }
     if (records(op))
         *writes = 0x80;
+}
+
+/* Whether an instruction reads or wholly sets the FPSCR's FPRF (the
+ * result flags each arithmetic instruction sets). */
+static void fprf_use(uint32_t op, enum kind k, bool *reads, bool *writes)
+{
+    *reads = k == K_EXEC;
+    *writes = false;
+    if (k != K_NATIVE)
+        return;
+    if (OPCD(op) == 59 || OPCD(op) == 63) {
+        if (fp_a_form(XO5(op)))
+            *writes = XO5(op) != 23; /* fsel sets none */
+        else if (OPCD(op) == 63)
+            switch (XO10(op)) {
+            case 12: *writes = true; break; /* frsp */
+            case 64: case 583: *reads = true; break; /* mcrfs, mffs */
+            default: break;
+            }
+    }
+}
+
+/* Whether an instruction may store into guest memory (and so leave the
+ * block early if the store dropped translated code). */
+static bool may_store(uint32_t op, enum kind k)
+{
+    if (k == K_EXEC)
+        return exec_stores(op);
+    if (k != K_NATIVE)
+        return false;
+    switch (OPCD(op)) {
+    case 36: case 37: case 38: case 39: case 44: case 45: case 52: case 53: case 54: case 55:
+        return true;
+    case 31:
+        switch (XO10(op)) {
+        case 151: case 183: case 215: case 247: case 407: case 439: case 662: case 918:
+        case 663: case 695: case 727: case 759: case 983:
+            return true;
+        default:
+            return false;
+        }
+    default:
+        return false;
+    }
+}
+
+/* The GPRs a translated instruction names (for the register cache). */
+static void count_gprs(uint32_t op, int *uses)
+{
+    int o = (int)OPCD(op);
+    if (o == 59 || o == 63 || o == 19)
+        return;
+    if (o >= 48 && o <= 55) {
+        uses[RA(op)]++;
+        return;
+    }
+    if (o == 31) {
+        switch (XO10(op)) {
+        case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: case 983:
+            uses[RA(op)]++;
+            uses[RB(op)]++;
+            return;
+        default:
+            break;
+        }
+    }
+    uses[RD(op)]++;
+    uses[RA(op)]++;
+    uses[RB(op)]++;
 }
 
 /* ------------------------------------------------------------------ */
@@ -568,8 +661,9 @@ static void cond_branch(tctx *t, uint32_t op, uint32_t *not_taken)
     if (!(bo & 16)) {
         bool want = (bo >> 3) & 1;
         int field = bi >> 2, bit = bi & 3;
-        if (t->flags_crf == field && bit != 3) {
-            int c = bit == 0 ? (t->flags_signed ? A64_LT : A64_LO)
+        if (t->flags_crf == field && (bit != 3 || t->flags_float)) {
+            int c = t->flags_float ? (bit == 0 ? A64_MI : bit == 1 ? A64_GT : bit == 2 ? A64_EQ : A64_VS)
+                  : bit == 0 ? (t->flags_signed ? A64_LT : A64_LO)
                   : bit == 1 ? (t->flags_signed ? A64_GT : A64_HI)
                              : A64_EQ;
             not_taken[n++] = a64_here(b);
@@ -581,6 +675,418 @@ static void cond_branch(tctx *t, uint32_t op, uint32_t *not_taken)
         }
     }
     not_taken[n] = UINT32_MAX;
+}
+
+/* ------------------------------------------------------------------ */
+/* Floating point, as the interpreter does it: host doubles in the host's
+ * default rounding (the interpreter ignores the FPSCR's rounding mode and
+ * enables no exceptions, so neither changes a result here), single
+ * results rounded from the double one, FPRF classifying each result. */
+
+static void ldd(tctx *t, int dreg, int f) { a64_fldst(&t->b, A64_LDRD, dreg, HC, FPR(f)); }
+static void std_(tctx *t, int dreg, int f) { a64_fldst(&t->b, A64_STRD, dreg, HC, FPR(f)); }
+
+/* FPRF from the double in d0 (unless nothing reads it).  Uses w9-w14. */
+static void set_fprf(tctx *t)
+{
+    if (t->fprf_dead[t->at])
+        return;
+    a64_buf *b = &t->b;
+    a64_fmov_to_gp(b, true, 9, 0);
+    a64_ubfm(b, true, 10, 9, 63, 62);              /* x10: the bits less the sign */
+    a64_ubfm(b, true, 13, 9, 63, 63);              /* w13: the sign */
+    a64_movz(b, false, 12, 0x04, 0);               /* normal: 4, 8 negative */
+    a64_movz(b, true, 11, 0x0020, 3);
+    a64_addsub(b, A64_SUBS, true, A64_ZR, 10, 11, 0, 0);
+    a64_movz(b, false, 14, 0x14, 0);               /* exponent 0: denormal, 0x14 or 0x18 */
+    a64_csel(b, 12, 14, 12, A64_LO);
+    a64_movz(b, true, 11, 0xFFE0, 3);
+    a64_addsub(b, A64_SUBS, true, A64_ZR, 10, 11, 0, 0);
+    a64_movz(b, false, 14, 0x05, 0);               /* infinity: 5 or 9 */
+    a64_csel(b, 12, 14, 12, A64_HS);
+    a64_addsub(b, A64_ADD, false, 12, 12, 13, 0, 2);
+    a64_movz(b, false, 14, 0x11, 0);               /* NaN: 0x11 */
+    a64_csel(b, 12, 14, 12, A64_HI);
+    a64_movz(b, false, 14, 0x02, 0);               /* zero: 2 or 0x12 */
+    a64_logic(b, A64_ORR, false, 14, 14, 13, 0, 4);
+    a64_addsub_imm(b, A64_SUBSI, true, A64_ZR, 10, 0);
+    a64_csel(b, 12, 14, 12, A64_EQ);
+    ldf(t, 9, FIELD(fpscr));
+    a64_bfi(b, 9, 12, 12, 5);
+    stf(t, 9, FIELD(fpscr));
+}
+
+/* A record form's CR1: the FPSCR's top four bits. */
+static void fp_record(tctx *t, uint32_t op)
+{
+    if (!RCBIT(op) || (t->cr_dead[t->at] & (1 << 1)))
+        return;
+    a64_buf *b = &t->b;
+    ldf(t, 9, FIELD(fpscr));
+    a64_lsr(b, 9, 9, 28);
+    ldf(t, 11, FIELD(cr));
+    a64_bfi(b, 11, 9, 24, 4);
+    stf(t, 11, FIELD(cr));
+}
+
+/* fpscr |= bits (w9, w10). */
+static void fpscr_or(tctx *t, uint32_t bits)
+{
+    ldf(t, 9, FIELD(fpscr));
+    a64_mov32(&t->b, 10, bits);
+    a64_log(&t->b, A64_ORR, 9, 9, 10);
+    stf(t, 9, FIELD(fpscr));
+}
+
+/* An A-form instruction of opcode 59 (single) or 63 (double). */
+static void fp_arith(tctx *t, uint32_t op, bool is_single)
+{
+    a64_buf *b = &t->b;
+    int x = (int)XO5(op);
+    if (x != 22 && x != 24 && x != 26)
+        ldd(t, 1, RA(op));
+    if (x != 25)
+        ldd(t, 2, RB(op));
+    if (x == 23 || x == 25 || x >= 28)
+        ldd(t, 3, RC_(op));
+    switch (x) {
+    case 18: a64_fop(b, A64_FDIV, true, 0, 1, 2); break;
+    case 20: a64_fop(b, A64_FSUB, true, 0, 1, 2); break;
+    case 21: a64_fop(b, A64_FADD, true, 0, 1, 2); break;
+    case 22: a64_fop1(b, A64_FSQRT, true, 0, 2); break;
+    case 23: /* fsel: a >= 0 (a NaN takes b); no rounding, no FPRF */
+        a64_fcmp(b, true, 1, -1);
+        a64_fcsel(b, true, 0, 3, 2, A64_GE);
+        std_(t, 0, RD(op));
+        fp_record(t, op);
+        return;
+    case 24: /* fres */
+        a64_fmov_one(b, 4);
+        a64_fop(b, A64_FDIV, true, 0, 4, 2);
+        is_single = true;
+        break;
+    case 25: a64_fop(b, A64_FMUL, true, 0, 1, 3); break;
+    case 26: /* frsqrte */
+        a64_fop1(b, A64_FSQRT, true, 4, 2);
+        a64_fmov_one(b, 5);
+        a64_fop(b, A64_FDIV, true, 0, 5, 4);
+        break;
+    case 28: case 30: /* fmsub, fnmsub: a*c - b, fused */
+        a64_fop1(b, A64_FNEG, true, 4, 2);
+        a64_fma(b, A64_FMADD, true, 0, 1, 3, 4);
+        break;
+    default: /* 29, 31: fmadd, fnmadd */
+        a64_fma(b, A64_FMADD, true, 0, 1, 3, 2);
+        break;
+    }
+    if (x == 30 || x == 31) { /* negated, a NaN keeping its sign */
+        a64_fcmp(b, true, 0, 0);
+        a64_fop1(b, A64_FNEG, true, 4, 0);
+        a64_fcsel(b, true, 0, 4, 0, A64_VC);
+    }
+    if (is_single) {
+        a64_fcvt_sd(b, 0, 0);
+        a64_fcvt_ds(b, 0, 0);
+    }
+    std_(t, 0, RD(op));
+    set_fprf(t);
+    fp_record(t, op);
+}
+
+/* fctiw, fctiwz: to a 32-bit integer by the FPSCR's rounding mode or
+ * toward zero, saturating (VXCVI) and noting inexact results (XX). */
+static void fp_to_int(tctx *t, uint32_t op, bool toward_zero)
+{
+    a64_buf *b = &t->b;
+    uint32_t done[4];
+    int nd = 0;
+    ldd(t, 0, RB(op));
+    a64_fcmp(b, true, 0, 0);
+    uint32_t ordered = a64_here(b);
+    a64_bcond(b, A64_VC, 0);
+    fpscr_or(t, 0x80000100u); /* a NaN: FX, VXCVI */
+    a64_mov32(b, 0, 0x80000000u);
+    done[nd++] = a64_here(b);
+    a64_b(b, 0);
+    a64_patch_here(b, ordered);
+    if (toward_zero) {
+        a64_fop1(b, A64_FRINTZ, true, 1, 0);
+    } else {
+        static const uint32_t rint[4] = { A64_FRINTI, A64_FRINTZ, A64_FRINTP, A64_FRINTM };
+        uint32_t rounded[3];
+        ldf(t, 9, FIELD(fpscr));
+        a64_ubfx(b, 9, 9, 0, 2);
+        for (int m = 0; m < 3; m++) {
+            a64_cmp_imm(b, 9, (uint32_t)m);
+            uint32_t next = a64_here(b);
+            a64_bcond(b, A64_NE, 0);
+            a64_fop1(b, rint[m], true, 1, 0);
+            rounded[m] = a64_here(b);
+            a64_b(b, 0);
+            a64_patch_here(b, next);
+        }
+        a64_fop1(b, rint[3], true, 1, 0);
+        for (int m = 0; m < 3; m++)
+            a64_patch_here(b, rounded[m]);
+    }
+    a64_movz(b, true, 10, 0x41DF, 3); /* 2147483647.0 */
+    a64_movk(b, true, 10, 0xFFFF, 2);
+    a64_movk(b, true, 10, 0xFFC0, 1);
+    a64_fmov_from_gp(b, true, 2, 10);
+    a64_fcmp(b, true, 1, 2);
+    uint32_t not_big = a64_here(b);
+    a64_bcond(b, A64_LE, 0);
+    fpscr_or(t, 0x80000100u);
+    a64_mov32(b, 0, 0x7FFFFFFFu);
+    done[nd++] = a64_here(b);
+    a64_b(b, 0);
+    a64_patch_here(b, not_big);
+    a64_movz(b, true, 10, 0xC1E0, 3); /* -2147483648.0 */
+    a64_fmov_from_gp(b, true, 2, 10);
+    a64_fcmp(b, true, 1, 2);
+    uint32_t not_small = a64_here(b);
+    a64_bcond(b, A64_GE, 0);
+    fpscr_or(t, 0x80000100u);
+    a64_mov32(b, 0, 0x80000000u);
+    done[nd++] = a64_here(b);
+    a64_b(b, 0);
+    a64_patch_here(b, not_small);
+    a64_fcmp(b, true, 1, 0);
+    uint32_t exact = a64_here(b);
+    a64_bcond(b, A64_EQ, 0);
+    fpscr_or(t, 0x02000000u); /* XX */
+    a64_patch_here(b, exact);
+    a64_fcvtzs(b, 0, 1);
+    for (int i = 0; i < nd; i++)
+        a64_patch_here(b, done[i]);
+    a64_mov(b, false, 0, 0); /* the upper half: 0xFFF80000 */
+    a64_movz(b, true, 9, 0xFFF8, 3);
+    a64_logic(b, A64_ORR, true, 0, 0, 9, 0, 0);
+    a64_ldst(b, A64_STRX, 0, HC, FPR(RD(op)));
+    fp_record(t, op);
+}
+
+/* fcmpu, fcmpo: CR field bf and FPCC, and the host flags for a branch. */
+static void fp_compare(tctx *t, uint32_t op)
+{
+    a64_buf *b = &t->b;
+    int bf = (int)RD(op) >> 2;
+    ldd(t, 1, RA(op));
+    ldd(t, 2, RB(op));
+    a64_fcmp(b, true, 1, 2);
+    a64_cset(b, 9, A64_MI);
+    a64_cset(b, 10, A64_GT);
+    a64_logic(b, A64_ORR, false, 9, 10, 9, 0, 1);
+    a64_cset(b, 10, A64_EQ);
+    a64_logic(b, A64_ORR, false, 9, 10, 9, 0, 1);
+    a64_cset(b, 10, A64_VS);
+    a64_logic(b, A64_ORR, false, 9, 10, 9, 0, 1);
+    if (!(t->cr_dead[t->at] & (1 << bf))) {
+        ldf(t, 11, FIELD(cr));
+        a64_bfi(b, 11, 9, 28 - 4 * bf, 4);
+        stf(t, 11, FIELD(cr));
+    }
+    if (!t->fprf_dead[t->at]) {
+        ldf(t, 11, FIELD(fpscr));
+        a64_bfi(b, 11, 9, 12, 4);
+        stf(t, 11, FIELD(fpscr));
+    }
+    t->sets_flags = bf;
+    t->flags_float = true;
+}
+
+/* Opcode 63's X-form instructions. */
+static bool fp_x(tctx *t, uint32_t op)
+{
+    a64_buf *b = &t->b;
+    int d = (int)RD(op), rb = (int)RB(op);
+    switch (XO10(op)) {
+    case 0: case 32: /* fcmpu, fcmpo */
+        fp_compare(t, op);
+        return true;
+    case 12: /* frsp */
+        ldd(t, 2, rb);
+        a64_fcvt_sd(b, 0, 2);
+        a64_fcvt_ds(b, 0, 0);
+        std_(t, 0, d);
+        set_fprf(t);
+        fp_record(t, op);
+        return true;
+    case 14: case 15: /* fctiw, fctiwz */
+        fp_to_int(t, op, XO10(op) == 15);
+        return true;
+    case 38: case 70: { /* mtfsb1, mtfsb0 */
+        ldf(t, 9, FIELD(fpscr));
+        a64_mov32(b, 10, 0x80000000u >> d);
+        a64_log(b, XO10(op) == 38 ? A64_ORR : A64_BIC, 9, 9, 10);
+        stf(t, 9, FIELD(fpscr));
+        break;
+    }
+    case 40: case 72: case 136: case 264: /* fneg, fmr, fnabs, fabs: the bits */
+        a64_ldst(b, A64_LDRX, 0, HC, FPR(rb));
+        if (XO10(op) != 72) {
+            a64_movz(b, true, 9, 0x8000, 3);
+            a64_logic(b, XO10(op) == 40 ? A64_EOR : XO10(op) == 136 ? A64_ORR : A64_BIC, true, 0, 0, 9, 0, 0);
+        }
+        a64_ldst(b, A64_STRX, 0, HC, FPR(d));
+        if (!RCBIT(op))
+            t->keeps_flags = true;
+        break;
+    case 64: { /* mcrfs: the exception bits copied are cleared */
+        int bf = d >> 2, bfa = (int)RA(op) >> 2;
+        ldf(t, 9, FIELD(fpscr));
+        a64_ubfx(b, 10, 9, 28 - 4 * bfa, 4);
+        if (!(t->cr_dead[t->at] & (1 << bf))) {
+            ldf(t, 11, FIELD(cr));
+            a64_bfi(b, 11, 10, 28 - 4 * bf, 4);
+            stf(t, 11, FIELD(cr));
+        }
+        if (bfa < 4) {
+            a64_movz(b, false, 11, bfa == 0 ? 0x9 : 0xF, 0);
+            a64_log(b, A64_AND, 10, 10, 11);
+            a64_logic(b, A64_BIC, false, 9, 9, 10, 0, 28 - 4 * bfa);
+            stf(t, 9, FIELD(fpscr));
+        }
+        return true;
+    }
+    case 134: { /* mtfsfi */
+        int bf = d >> 2;
+        ldf(t, 9, FIELD(fpscr));
+        a64_movz(b, false, 10, (uint16_t)((op >> 12) & 0xF), 0);
+        a64_bfi(b, 9, 10, 28 - 4 * bf, 4);
+        stf(t, 9, FIELD(fpscr));
+        break;
+    }
+    case 583: /* mffs */
+        ldf(t, 0, FIELD(fpscr));
+        a64_movz(b, true, 9, 0xFFF8, 3);
+        a64_logic(b, A64_ORR, true, 0, 0, 9, 0, 0);
+        a64_ldst(b, A64_STRX, 0, HC, FPR(d));
+        break;
+    case 711: { /* mtfsf */
+        uint32_t fm = (op >> 17) & 0xFF, mask = 0;
+        for (int i = 0; i < 8; i++)
+            if (fm & (0x80 >> i))
+                mask |= 0xF0000000u >> (4 * i);
+        ldf(t, 9, FIELD(fpscr));
+        a64_ldst(b, A64_LDRW, 10, HC, FPR(rb));
+        a64_mov32(b, 11, mask);
+        a64_log(b, A64_AND, 10, 10, 11);
+        a64_log(b, A64_BIC, 9, 9, 11);
+        a64_log(b, A64_ORR, 9, 9, 10);
+        stf(t, 9, FIELD(fpscr));
+        break;
+    }
+    default:
+        return false;
+    }
+    fp_record(t, op);
+    return true;
+}
+
+/* Floating-point loads (the address in w1): lfs, lfd and their forms. */
+static void fp_load(tctx *t, uint32_t op, bool dbl, bool update)
+{
+    a64_buf *b = &t->b;
+    if (!dbl) {
+        load(t, 4, false, false);
+        a64_fmov_from_gp(b, false, 0, 0);
+        a64_fcvt_ds(b, 0, 0);
+        std_(t, 0, RD(op));
+    } else { /* two words, as the interpreter reads them */
+        a64_mov(b, false, 4, 1);
+        load(t, 4, false, false);
+        a64_mov(b, false, 3, 0);
+        a64_addsub_imm(b, A64_ADDI, false, 1, 4, 4);
+        load(t, 4, false, false);
+        a64_logic(b, A64_ORR, true, 0, 0, 3, 0, 32);
+        a64_ldst(b, A64_STRX, 0, HC, FPR(RD(op)));
+        a64_mov(b, false, 1, 4);
+    }
+    if (update)
+        stg(t, 1, RA(op));
+    t->keeps_flags = true;
+}
+
+/* Floating-point stores (the address in w1): stfs, stfd, stfiwx. */
+enum { FS_SINGLE, FS_DOUBLE, FS_INT };
+static void fp_store(tctx *t, uint32_t op, int kind, bool update)
+{
+    a64_buf *b = &t->b;
+    int d = (int)RD(op);
+    if (update)
+        stg(t, 1, RA(op));
+    if (kind == FS_SINGLE) {
+        ldd(t, 0, d);
+        a64_fcvt_sd(b, 0, 0);
+        a64_fmov_to_gp(b, false, 2, 0);
+        store(t, 4, false);
+    } else if (kind == FS_INT) {
+        a64_ldst(b, A64_LDRW, 2, HC, FPR(d));
+        store(t, 4, false);
+    } else { /* the high word, then the low one */
+        a64_ldst(b, A64_STRW, 1, JR_CTX, JIT_CTX(keep));
+        a64_ldst(b, A64_LDRW, 2, HC, FPR(d) + 4);
+        store(t, 4, false);
+        a64_ldst(b, A64_LDRW, 1, JR_CTX, JIT_CTX(keep));
+        a64_addsub_imm(b, A64_ADDI, false, 1, 1, 4);
+        a64_ldst(b, A64_LDRW, 2, HC, FPR(d));
+        store(t, 4, false);
+    }
+}
+
+/* Opcodes 48-55, 59 and 63. */
+static bool emit_fp(tctx *t, uint32_t op)
+{
+    int o = (int)OPCD(op);
+    if (o >= 48 && o <= 55) {
+        ldg0(t, 1, (int)RA(op));
+        add_imm(t, 1, 1, SIMM(op));
+        bool update = o & 1;
+        if (o <= 51)
+            fp_load(t, op, o >= 50, update);
+        else
+            fp_store(t, op, o >= 54 ? FS_DOUBLE : FS_SINGLE, update);
+        return true;
+    }
+    if (fp_a_form(XO5(op))) {
+        fp_arith(t, op, o == 59);
+        return true;
+    }
+    return o == 63 && fp_x(t, op);
+}
+
+/* Condition register logic: mcrf, and a bit from two. */
+static bool cr_logic(tctx *t, uint32_t op)
+{
+    a64_buf *b = &t->b;
+    int d = (int)RD(op), a = (int)RA(op), rb = (int)RB(op);
+    if (XO10(op) == 0) { /* mcrf */
+        if (t->cr_dead[t->at] & (1 << (d >> 2)))
+            return true;
+        ldf(t, 9, FIELD(cr));
+        a64_ubfx(b, 10, 9, 28 - 4 * (a >> 2), 4);
+        a64_bfi(b, 9, 10, 28 - 4 * (d >> 2), 4);
+        stf(t, 9, FIELD(cr));
+        return true;
+    }
+    ldf(t, 9, FIELD(cr));
+    a64_ubfx(b, 10, 9, 31 - a, 1);
+    a64_ubfx(b, 11, 9, 31 - rb, 1);
+    switch (XO10(op)) {
+    case 33: a64_log(b, A64_ORR, 10, 10, 11); a64_log(b, A64_ORN, 10, A64_ZR, 10); break; /* crnor */
+    case 129: a64_log(b, A64_BIC, 10, 10, 11); break;                                    /* crandc */
+    case 193: a64_log(b, A64_EOR, 10, 10, 11); break;                                    /* crxor */
+    case 225: a64_log(b, A64_AND, 10, 10, 11); a64_log(b, A64_ORN, 10, A64_ZR, 10); break; /* crnand */
+    case 257: a64_log(b, A64_AND, 10, 10, 11); break;                                    /* crand */
+    case 289: a64_log(b, A64_EON, 10, 10, 11); break;                                    /* creqv */
+    case 417: a64_log(b, A64_ORN, 10, 10, 11); break;                                    /* crorc */
+    case 449: a64_log(b, A64_ORR, 10, 10, 11); break;                                    /* cror */
+    default: return false;
+    }
+    a64_bfi(b, 9, 10, 31 - d, 1);
+    stf(t, 9, FIELD(cr));
+    return true;
 }
 
 /* Returns false when the instruction can't be translated after all. */
@@ -736,9 +1242,14 @@ static bool emit(tctx *t, uint32_t op, uint32_t pc)
         store(t, o == 36 ? 4 : o == 38 ? 1 : 2, false);
         return true;
     }
-    case 19: /* isync */
-        t->keeps_flags = true;
-        return XO10(op) == 150;
+    case 19: /* isync, mcrf, condition register logic */
+        if (XO10(op) == 150) {
+            t->keeps_flags = true;
+            return true;
+        }
+        return cr_logic(t, op);
+    case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: case 59: case 63:
+        return emit_fp(t, op);
     case 16: case 18:
         return false; /* branches: emit_branch */
     case 31:
@@ -925,6 +1436,19 @@ static bool emit(tctx *t, uint32_t op, uint32_t pc)
             record(t);
         return true;
     }
+    case 535: case 567: case 599: case 631: /* lfsx lfsux lfdx lfdux */
+    case 663: case 695: case 727: case 759: case 983: { /* stfsx stfsux stfdx stfdux stfiwx */
+        int x = (int)XO10(op);
+        ldg0(t, 1, a);
+        ldg(t, 2, rb);
+        a64_add(b, 1, 1, 2);
+        bool update = x == 567 || x == 631 || x == 695 || x == 759;
+        if (x <= 631)
+            fp_load(t, op, x >= 599, update);
+        else
+            fp_store(t, op, x == 983 ? FS_INT : x >= 727 ? FS_DOUBLE : FS_SINGLE, update);
+        return true;
+    }
     case 982: /* icbi */
         ldg0(t, 1, a);
         ldg(t, 2, rb);
@@ -1017,6 +1541,48 @@ static void emit_branch(tctx *t, uint32_t op, uint32_t pc)
 /* ------------------------------------------------------------------ */
 /* Blocks */
 
+/* State the liveness passes follow: the CR fields (0x80 for field 0) and
+ * the FPSCR's FPRF. */
+enum { LIVE_FPRF = 0x100, LIVE_ALL = 0x1FF, LOOKAHEAD = 16 };
+
+BB_HOST static bool lookahead = true; /* off: everything taken to be read after every block */
+
+static void state_use(uint32_t op, enum kind k, uint16_t *reads, uint16_t *writes)
+{
+    uint8_t rd, wr;
+    bool frd, fwr;
+    cr_use(op, k, &rd, &wr);
+    fprf_use(op, k, &frd, &fwr);
+    *reads = (uint16_t)(rd | (frd ? LIVE_FPRF : 0));
+    *writes = (uint16_t)(wr | (fwr ? LIVE_FPRF : 0));
+}
+
+/* What the code at addr may read before it sets it: straight on, up to
+ * LOOKAHEAD instructions, everything not yet set taken as read at a
+ * branch (after its own test), at an instruction that ends blocks (sc,
+ * a native call, a trap: those may read anything) or one the interpreter
+ * runs.  *len: the bytes looked at. */
+static uint16_t live_at(uint32_t addr, uint32_t *len)
+{
+    uint16_t need = 0, set = 0;
+    uint32_t at = addr;
+    for (int k = 0; k < LOOKAHEAD && set != LIVE_ALL; k++) {
+        uint32_t op = rd32(at);
+        enum kind kd = classify(op);
+        if (kd == K_STOP)
+            break;
+        uint16_t rd, wr;
+        state_use(op, kd, &rd, &wr);
+        need |= (uint16_t)(rd & ~set);
+        set |= wr;
+        at += 4;
+        if (kd == K_BRANCH || kd == K_EXEC)
+            break;
+    }
+    *len = at - addr;
+    return (uint16_t)(need | (LIVE_ALL & ~set));
+}
+
 static uint64_t now_ns(void)
 {
     return bb_clock_ns();
@@ -1074,30 +1640,65 @@ static jit_block *translate(uint32_t pc)
     t.ninsn = n;
     t.flags_crf = -1;
 
-    /* CR fields written and never read before the block ends or writes
-     * them again. */
-    uint8_t live = 0xFF;
+    /* What is read after the block: what its successors may read before
+     * setting it (none known after blr or bctr: everything).  The block
+     * then depends on the code looked at. */
+    uint16_t live_out = LIVE_ALL;
+    jit_dep deps[JIT_MAX_DEPS];
+    int ndeps = 0;
+    uint32_t last = ops[n - 1];
+    if (lookahead && !(ends_in_branch && OPCD(last) == 19)) {
+        uint32_t succ[2] = { pc + 4 * n, 0 };
+        int nsucc = 1;
+        if (ends_in_branch) {
+            uint32_t bpc = pc + 4 * (n - 1);
+            if (OPCD(last) == 18) {
+                int32_t li = (int32_t)(last << 6) >> 6 & ~3;
+                succ[0] = (last & 2) ? (uint32_t)li : bpc + (uint32_t)li;
+            } else {
+                uint32_t target = (uint32_t)(int32_t)(int16_t)(last & 0xFFFC);
+                succ[0] = (last & 2) ? target : bpc + target;
+                succ[1] = pc + 4 * n;
+                nsucc = 2;
+            }
+        }
+        live_out = 0;
+        for (int k = 0; k < nsucc; k++) {
+            uint32_t dlen;
+            live_out |= live_at(succ[k], &dlen);
+            if (dlen)
+                deps[ndeps++] = (jit_dep){ succ[k], dlen };
+        }
+        if (live_out == LIVE_ALL)
+            ndeps = 0;
+    }
+
+    /* CR fields and FPRF written and never read before the block ends or
+     * writes them again.  What only the successors overwrite is kept up to
+     * date before a store, after which the block may leave early (the
+     * store dropped translated code) for code that may read it. */
+    uint16_t live = live_out, ahead = (uint16_t)(LIVE_ALL & ~live_out);
     for (int i = (int)n - 1; i >= 0; i--) {
-        uint8_t rd, wr;
-        cr_use(ops[i], kinds[i], &rd, &wr);
-        uint8_t dead_fields = (uint8_t)(wr & ~live);
+        if (may_store(ops[i], kinds[i]))
+            live |= ahead;
+        uint16_t rd, wr;
+        state_use(ops[i], kinds[i], &rd, &wr);
+        uint16_t dead = (uint16_t)(wr & ~live);
         uint8_t m = 0;
         for (int f = 0; f < 8; f++)
-            if (dead_fields & (0x80 >> f))
+            if (dead & (0x80 >> f))
                 m |= (uint8_t)(1 << f);
         t.cr_dead[i] = m;
-        live = (uint8_t)((live & ~wr) | rd);
+        t.fprf_dead[i] = !(live & LIVE_FPRF);
+        live = (uint16_t)((live & ~wr) | rd);
     }
 
     /* The GPRs used most in the block's translated instructions live in
      * x24-x28 while it runs. */
     int uses[32] = { 0 };
     for (uint32_t i = 0; i < n; i++)
-        if (kinds[i] == K_NATIVE) {
-            uses[RD(ops[i])]++;
-            uses[RA(ops[i])]++;
-            uses[RB(ops[i])]++;
-        }
+        if (kinds[i] == K_NATIVE)
+            count_gprs(ops[i], uses);
     memset(t.host, -1, sizeof t.host);
     for (int h = 24; h <= 28; h++) {
         int best = -1;
@@ -1171,10 +1772,10 @@ static jit_block *translate(uint32_t pc)
     if (b->full)
         return jit_marker(&E, pc, 4); /* too big: leave it to the interpreter */
 
-    jit_block *blk = jit_install(&E, pc, n, 4 * n, b->p, b->n, dead_at, NULL, 0);
+    jit_block *blk = jit_install(&E, pc, n, 4 * n, b->p, b->n, dead_at, deps, ndeps);
     if (blk) {
         st.translated++;
-        jit_remember(&E, pc, n, 4 * n, 0, b->p, b->n, dead_at, NULL, 0);
+        jit_remember(&E, pc, n, 4 * n, 0, b->p, b->n, dead_at, deps, ndeps);
     }
     st.translate_ns += now_ns() - t0;
     return blk;
@@ -1283,7 +1884,7 @@ static uint32_t random_op(uint32_t *s)
         uint32_t crf = (rnd(s) % 8) << 2;
         if (rnd(s) % 4 == 0)
             imm = (uint32_t)(int32_t)(int16_t)(rnd(s) % 64 - 32) & 0xFFFF;
-        switch (r % 24) {
+        switch (r % 30) {
         case 0: { static const uint32_t o[] = { 7, 8, 12, 13, 14, 15 };
             return o[rnd(s) % 6] << 26 | d << 21 | a << 16 | imm; }
         case 1: return (rnd(s) & 1 ? 10u : 11u) << 26 | crf << 21 | a << 16 | imm;
@@ -1328,15 +1929,42 @@ static uint32_t random_op(uint32_t *s)
             uint32_t dd = rnd(s) % 28;
             return o[rnd(s) % 7] << 26 | dd << 21 | 29u << 16 | ((rnd(s) % 64) * 4);
         }
-        case 18: { /* floating point through the interpreter */
-            static const uint32_t x5[] = { 18, 20, 21, 25, 29, 28 };
+        case 18: case 22: case 23: { /* floating-point arithmetic */
+            static const uint32_t x5[] = { 18, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31 };
             uint32_t o = rnd(s) & 1 ? 59u : 63u;
             return o << 26 | (rnd(s) % 32) << 21 | (rnd(s) % 32) << 16 | (rnd(s) % 32) << 11 | (rnd(s) % 32) << 6 |
-                   x5[rnd(s) % 6] << 1 | rc;
+                   x5[rnd(s) % 12] << 1 | rc;
         }
-        case 19: /* cr logic through the interpreter */
+        case 19: /* condition register logic, mcrf */
+            if (rnd(s) % 4 == 0)
+                return 19u << 26 | crf << 21 | (rnd(s) % 8) << 18;
             return 19u << 26 | (rnd(s) % 32) << 21 | (rnd(s) % 32) << 16 | (rnd(s) % 32) << 11 |
                    (uint32_t[]){ 33, 129, 193, 225, 257, 289, 417, 449 }[rnd(s) % 8] << 1;
+        case 24: case 25: { /* opcode 63's X forms */
+            static const uint32_t x[] = { 0, 32, 12, 14, 15, 38, 70, 40, 72, 136, 264, 64, 134, 583, 711, 12, 0 };
+            uint32_t xo = x[rnd(s) % 17], fd = rnd(s) % 32, fa = rnd(s) % 32, fb = rnd(s) % 32;
+            switch (xo) {
+            case 0: case 32: return 63u << 26 | crf << 21 | fa << 16 | fb << 11 | xo << 1;
+            case 64: return 63u << 26 | crf << 21 | (rnd(s) % 8) << 18 | xo << 1;
+            case 134: return 63u << 26 | crf << 21 | (rnd(s) & 0xF) << 12 | xo << 1 | rc;
+            case 711: return 63u << 26 | (rnd(s) & 0xFF) << 17 | fb << 11 | xo << 1 | rc;
+            case 38: case 70: /* not the rounding mode: fctiw gets it from the start */
+                return 63u << 26 | (rnd(s) % 30) << 21 | xo << 1 | rc;
+            default: return 63u << 26 | fd << 21 | fb << 11 | xo << 1 | rc;
+            }
+        }
+        case 26: case 27: { /* floating-point loads and stores, D and X forms */
+            static const uint32_t o[] = { 48, 50, 52, 54 };
+            static const uint32_t x[] = { 535, 599, 663, 727, 983 };
+            uint32_t fr = rnd(s) % 32;
+            if (rnd(s) & 1)
+                return o[rnd(s) % 4] << 26 | fr << 21 | 31u << 16 | (rnd(s) & 0x7FF8);
+            return 31u << 26 | fr << 21 | 31u << 16 | 30u << 11 | x[rnd(s) % 5] << 1;
+        }
+        case 28: { /* their update forms off r29 */
+            static const uint32_t o[] = { 49, 51, 53, 55 };
+            return o[rnd(s) % 4] << 26 | (rnd(s) % 32) << 21 | 29u << 16 | ((rnd(s) % 64) * 4);
+        }
         case 20: /* srawi with small shifts too */
             return 31u << 26 | a << 21 | d << 16 | (rnd(s) % 32) << 11 | 824u << 1 | rc;
         case 21: /* stmw off r31 */
@@ -1345,6 +1973,84 @@ static uint32_t random_op(uint32_t *s)
             continue;
         }
     }
+}
+
+/* A double for a floating-point register: ordinary values, and often the
+ * edges (zeros, infinities, NaNs with payloads, denormals, values a single
+ * rounds or overflows, halfway cases, the integer conversion's limits). */
+static uint64_t random_double(uint32_t *s)
+{
+    static const double edge[] = {
+        0.0, -0.0, 1.0, -1.0, 0.5, 1.5, 2.5, -2.5, 3.0, 1e-40, -1e-40, 3.4028234663852886e38,
+        3.4028235677973366e38, 3.5e38, -3.5e38, 1.0000000596046448, 1.0000000894069672, 2147483647.0,
+        2147483647.5, 2147483648.0, -2147483648.0, -2147483648.5, -2147483649.0, 1e300, 1e-300, 4.9e-324,
+    };
+    uint64_t v;
+    double d;
+    switch (rnd(s) % 8) {
+    case 0: /* any bits */
+        return (uint64_t)rnd(s) << 32 | rnd(s);
+    case 1:
+        d = edge[rnd(s) % (sizeof edge / sizeof edge[0])];
+        break;
+    case 2: { /* infinities and NaNs, quiet and signalling, with payloads */
+        v = 0x7FF0000000000000ull | (rnd(s) & 1 ? 0x8000000000000000ull : 0);
+        switch (rnd(s) % 3) {
+        case 0: break;
+        case 1: v |= 0x0008000000000000ull | (uint64_t)(rnd(s) & 0xFFFF) << 16; break;
+        default: v |= ((uint64_t)rnd(s) << 20 | rnd(s)) & 0x0007FFFFFFFFFFFFull; v |= 1; break;
+        }
+        return v;
+    }
+    case 3: /* denormals */
+        return (rnd(s) & 1 ? 0x8000000000000000ull : 0) | (((uint64_t)rnd(s) << 32 | rnd(s)) & 0x000FFFFFFFFFFFFFull);
+    case 4: { /* singles, and singles with bits below their precision */
+        uint32_t f = rnd(s);
+        float x;
+        memcpy(&x, &f, 4);
+        d = x;
+        memcpy(&v, &d, 8);
+        if (rnd(s) & 1)
+            v ^= rnd(s) & 0x1FFFFFFF;
+        return v;
+    }
+    default:
+        d = (double)(int32_t)rnd(s) / (double)(1u << (rnd(s) % 24));
+        break;
+    }
+    memcpy(&v, &d, 8);
+    return v;
+}
+
+/* Chained blocks: runs of random instructions, each ending in a branch
+ * forward (to a later run or the end) on a random condition, and a NATIVE
+ * opcode at the end, which stops both runs (no native hook).  Returns
+ * the number of words. */
+static int random_chain(uint32_t *s, uint32_t *code, int cap)
+{
+    int nruns = 2 + (int)(rnd(s) % 5), n = 0;
+    int starts[8], fix[8];
+    for (int r = 0; r < nruns; r++) {
+        starts[r] = n;
+        int len = 1 + (int)(rnd(s) % 12);
+        for (int i = 0; i < len && n < cap - 2; i++)
+            code[n++] = random_op(s);
+        fix[r] = n;
+        code[n++] = 0; /* the branch, below */
+    }
+    starts[nruns] = n;
+    code[n++] = PPC_NATIVE_OP;
+    for (int r = 0; r < nruns; r++) {
+        int to = starts[r + 1 + (int)(rnd(s) % (uint32_t)(nruns - r))];
+        uint32_t disp = (uint32_t)(4 * (to - fix[r]));
+        uint32_t bo = (uint32_t[]){ 12, 4, 16, 18, 20, 8, 0, 12, 4 }[rnd(s) % 9];
+        uint32_t lk = rnd(s) % 8 == 0;
+        if (rnd(s) % 6 == 0)
+            code[fix[r]] = 18u << 26 | (disp & 0x03FFFFFC) | lk;
+        else
+            code[fix[r]] = 16u << 26 | bo << 21 | (rnd(s) % 32) << 16 | (disp & 0xFFFC) | lk;
+    }
+    return n;
 }
 
 int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
@@ -1364,24 +2070,40 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
     if (E.npool)
         jit_flush(&E); /* (and no churning pc's marker left from before) */
     for (int iter = 0; iter < blocks; iter++) {
-        int n = 1 + (int)(rnd(&s) % 40);
-        uint32_t code[48];
-        for (int i = 0; i < n; i++)
-            code[i] = random_op(&s);
-        /* A conditional branch on a random CR bit (or the counter) to
-         * either of two addresses holding a NATIVE opcode. */
-        uint32_t bo = (uint32_t[]){ 12, 4, 16, 18, 20, 8, 0 }[rnd(&s) % 7];
-        uint32_t bi = rnd(&s) % 32;
-        uint32_t end = code_at + 4 * (uint32_t)n;
-        code[n] = 16u << 26 | bo << 21 | bi << 16 | 8u; /* bc to end + 8 */
-        if (rnd(&s) % 4 == 0) /* or blr / bctr */
-            code[n] = 19u << 26 | (bo | 0) << 21 | bi << 16 | ((rnd(&s) & 1) ? 16u : 528u) << 1;
-        if ((code[n] >> 26) == 19 && ((code[n] >> 1) & 0x3FF) == 528)
-            code[n] |= 4u << 21; /* bcctr with a counter test is invalid */
-        for (int i = 0; i <= n; i++)
+        /* Odd iterations chain blocks, CR fields and FPRF then looked for
+         * after each (the run ends at a NATIVE opcode, before which
+         * everything is kept, so all of it is compared). */
+        bool chained = iter & 1;
+        uint32_t code[160];
+        int n, words;
+        uint32_t end;
+        uint64_t count;
+        if (chained) {
+            words = random_chain(&s, code, 150);
+            n = words - 1;
+            end = code_at + 4 * (uint32_t)n;
+            count = 100000;
+        } else {
+            n = 1 + (int)(rnd(&s) % 40);
+            for (int i = 0; i < n; i++)
+                code[i] = random_op(&s);
+            /* A conditional branch on a random CR bit (or the counter) to
+             * either of two addresses holding a NATIVE opcode. */
+            uint32_t bo = (uint32_t[]){ 12, 4, 16, 18, 20, 8, 0 }[rnd(&s) % 7];
+            uint32_t bi = rnd(&s) % 32;
+            end = code_at + 4 * (uint32_t)n;
+            code[n] = 16u << 26 | bo << 21 | bi << 16 | 8u; /* bc to end + 8 */
+            if (rnd(&s) % 4 == 0) /* or blr / bctr */
+                code[n] = 19u << 26 | (bo | 0) << 21 | bi << 16 | ((rnd(&s) & 1) ? 16u : 528u) << 1;
+            if ((code[n] >> 26) == 19 && ((code[n] >> 1) & 0x3FF) == 528)
+                code[n] |= 4u << 21; /* bcctr with a counter test is invalid */
+            code[n + 1] = PPC_NATIVE_OP;
+            code[n + 2] = PPC_NATIVE_OP;
+            words = n + 3;
+            count = (uint64_t)n + 1;
+        }
+        for (int i = 0; i < words; i++)
             wr32(code_at + 4 * (uint32_t)i, code[i]);
-        wr32(end + 4, PPC_NATIVE_OP);
-        wr32(end + 8, PPC_NATIVE_OP);
 
         ppc_cpu start;
         ppc_init(&start);
@@ -1389,17 +2111,14 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
             start.gpr[i] = rnd(&s);
             if (rnd(&s) % 4 == 0)
                 start.gpr[i] = rnd(&s) % 8;
-            start.fpr[i] = (uint64_t)rnd(&s) << 32 | rnd(&s);
-            if (rnd(&s) % 2) {
-                double v = (double)(int32_t)rnd(&s) / 64.0;
-                memcpy(&start.fpr[i], &v, 8);
-            }
+            start.fpr[i] = random_double(&s);
         }
         start.gpr[31] = scratch + 0x100;
         start.gpr[30] = rnd(&s) % 0x8000;
         start.gpr[29] = scratch + 0x8000;
         start.cr = rnd(&s);
         start.xer = rnd(&s) & 0xE000007Fu;
+        start.fpscr = rnd(&s);
         start.ctr = rnd(&s) % 3;
         start.lr = rnd(&s) % 2 ? end + 4 : end + 8;
         start.ctr = rnd(&s) % 2 ? start.ctr : (rnd(&s) % 2 ? end + 4 : end + 8);
@@ -1407,19 +2126,27 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         start.op_pc = code_at - 4;
         for (uint32_t i = 0; i < AREA; i++)
             before[i] = (uint8_t)rnd(&s);
+        for (uint32_t i = 0; i + 8 <= AREA; i += 8) /* some doubles worth loading */
+            if (rnd(&s) % 4 == 0) {
+                uint64_t v = random_double(&s);
+                for (int k = 0; k < 8; k++)
+                    before[i + (uint32_t)k] = (uint8_t)(v >> (56 - 8 * k));
+            }
 
         /* The interpreter. */
         gput(scratch, before, AREA);
         ppc_cpu ci = start;
         ppc_jit_enabled = false;
-        ppc_run(&ci, (uint64_t)n + 1);
+        ppc_run(&ci, count);
         memcpy(after_i, g_mem + scratch, AREA);
 
         /* The JIT, from the same state. */
         gput(scratch, before, AREA);
         ppc_cpu cj = start;
         ppc_jit_enabled = true;
-        ppc_run(&cj, (uint64_t)n + 1);
+        if (chained)
+            jit_flush(&E);
+        ppc_run(&cj, count);
 
         const char *what = NULL;
         int which = -1;
@@ -1449,16 +2176,19 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         }
         if (what) {
             if (!bad) {
-                int at = snprintf(why, (size_t)whylen, "block %d (%d ops): %s", iter, n + 1, what);
+                int at = snprintf(why, (size_t)whylen, "block %d (%s, %d words): %s", iter,
+                                  chained ? "chained" : "one block", words, what);
                 if (which >= 0)
-                    at += snprintf(why + at, (size_t)(whylen - at), "%d %08llX vs %08llX", which,
+                    at += snprintf(why + at, (size_t)(whylen - at), "%d %016llX vs %016llX", which,
                                    (unsigned long long)(what[0] == 'g' ? ci.gpr[which] : ci.fpr[which]),
                                    (unsigned long long)(what[0] == 'g' ? cj.gpr[which] : cj.fpr[which]));
                 else if (!strcmp(what, "cr"))
                     at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.cr, cj.cr);
                 else if (!strcmp(what, "xer"))
                     at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.xer, cj.xer);
-                for (int i = 0; i <= n && at < whylen - 10; i++)
+                else if (!strcmp(what, "fpscr"))
+                    at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.fpscr, cj.fpscr);
+                for (int i = 0; i < words && at < whylen - 10; i++)
                     at += snprintf(why + at, (size_t)(whylen - at), " %08X", code[i]);
             }
             bad++;

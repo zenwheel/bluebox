@@ -81,7 +81,7 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
 
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, MAX_BYTES = 512, CODE_SIZE = 64 << 20 };
-#define TRANSLATOR_VERSION 3
+#define TRANSLATOR_VERSION 4
 
 enum { H_ST8, H_ST16, H_ST32, H_PST8, H_PST16, H_PST32, H_EXEC, H_HWLOAD, H_HWREAD, H_HWWRITE };
 
@@ -96,6 +96,7 @@ BB_HOST static uint32_t *scratch;
 BB_HOST static cpu_jit_stats st;
 BB_HOST static uint32_t cur_mask = 0xFFFFFFFFu;
 BB_HOST static int cur_model = 68020;
+BB_HOST static int cur_fpu = 0; /* the FPU blocks are translated for (0: none) */
 BB_HOST static int max_insn = MAX_INSN; /* 1 for single-instruction tests */
 
 static void st8(uint32_t a, uint32_t v)
@@ -671,6 +672,338 @@ static void arith(tctx *t, bool sub, int sz, bool cmp)
 }
 
 /* Returns false if the instruction isn't translated. */
+/* ------------------------------------------------------------------ */
+/* The FPU, as the interpreter has it: host doubles (not the 68881's 80-bit
+ * extended precision), so its common instructions translate exactly.
+ * FMOVE, FINT, FINTRZ, FSQRT, FABS, FNEG, FADD, FSUB, FMUL, FDIV, FSGLMUL,
+ * FSGLDIV, FCMP and FTST (the 68040's FS and FD forms on a 68040), from a
+ * register or memory in .L .S .W .D .B, and FMOVE to a data register or
+ * memory in those formats; FBcc is a branch.  Extended and packed
+ * operands, the transcendental functions, FMOVECR, the control registers,
+ * FMOVEM, FScc, FTRAPcc, FSAVE and FRESTORE run in the interpreter inside
+ * the block (FDBcc ends it).  They leave the CCR alone. */
+
+#define FP(n) ((uint32_t)offsetof(cpu68k, fp) + 8u * (uint32_t)(n))
+
+static const int fp_fmt_size[8] = { 4, 4, 12, 12, 2, 8, 1, 12 };
+
+/* FPSR's condition code byte from the double in d0 (the interpreter's
+ * fp_setcc: N, Z, I, NaN).  Uses w9-w13. */
+static void fp_setcc(tctx *t)
+{
+    a64_buf *b = &t->b;
+    a64_fmov_to_gp(b, true, 9, 0);
+    a64_ubfm(b, true, 10, 9, 63, 62); /* the bits less the sign */
+    a64_ubfm(b, true, 11, 9, 63, 63); /* N */
+    a64_addsub_imm(b, A64_SUBSI, true, A64_ZR, 10, 0);
+    a64_cset(b, 12, A64_EQ);          /* Z */
+    a64_logic(b, A64_ORR, false, 11, 12, 11, 0, 1);
+    a64_movz(b, true, 13, 0xFFE0, 3);
+    a64_addsub(b, A64_SUBS, true, A64_ZR, 10, 13, 0, 0);
+    a64_cset(b, 12, A64_EQ);          /* I */
+    a64_logic(b, A64_ORR, false, 11, 12, 11, 0, 1);
+    a64_cset(b, 12, A64_HI);          /* NaN */
+    a64_logic(b, A64_ORR, false, 11, 12, 11, 0, 1);
+    a64_ldst(b, A64_LDRW, 9, HC, FIELD(fpsr));
+    a64_bfi(b, 9, 11, 24, 8);
+    a64_ldst(b, A64_STRW, 9, HC, FIELD(fpsr));
+}
+
+/* An integer in w0 of format fmt (L, S, W, B) as a double in d1. */
+static void fp_from_int(tctx *t, int fmt)
+{
+    a64_buf *b = &t->b;
+    if (fmt == 1) {
+        a64_fmov_from_gp(b, false, 1, 0);
+        a64_fcvt_ds(b, 1, 1);
+        return;
+    }
+    if (fmt == 4)
+        a64_sxth(b, 0, 0);
+    else if (fmt == 6)
+        a64_sxtb(b, 0, 0);
+    a64_scvtf(b, 1, 0);
+}
+
+/* The source operand <ea> of format fmt into d1; false if not translated. */
+static bool fp_src(tctx *t, int mode, int reg, int fmt)
+{
+    a64_buf *b = &t->b;
+    if (fmt != 0 && fmt != 1 && fmt != 4 && fmt != 5 && fmt != 6)
+        return false;
+    int sz = fp_fmt_size[fmt];
+    if (mode == 0) {
+        if (fmt == 5)
+            return false;
+        getr(t, 0, reg);
+        fp_from_int(t, fmt);
+        return true;
+    }
+    if (mode == 1)
+        return false;
+    if (mode == 7 && reg == 4) { /* immediate: the value is known */
+        double v;
+        uint64_t bits;
+        switch (fmt) {
+        case 0: v = (int32_t)ext32(t); break;
+        case 1: { uint32_t f = ext32(t); float x; memcpy(&x, &f, 4); v = x; break; }
+        case 4: v = (int16_t)ext16(t); break;
+        case 6: v = (int8_t)(ext16(t) & 0xFF); break;
+        default: bits = (uint64_t)ext32(t) << 32; bits |= ext32(t); memcpy(&v, &bits, 8); break;
+        }
+        memcpy(&bits, &v, 8);
+        a64_movz(b, true, 9, (uint16_t)bits, 0);
+        for (int hw = 1; hw < 4; hw++)
+            a64_movk(b, true, 9, (uint16_t)(bits >> (16 * hw)), hw);
+        a64_fmov_from_gp(b, true, 1, 9);
+        return true;
+    }
+    jea e;
+    if (!ea(t, mode, reg, sz, &e) || e.kind != EA_M)
+        return false;
+    if (fmt == 5) { /* two longs, as the interpreter reads them */
+        a64_mov(b, false, 4, 1);
+        load(t, 4);
+        a64_mov(b, false, 5, 0);
+        a64_addsub_imm(b, A64_ADDI, false, 1, 4, 4);
+        load(t, 4);
+        a64_logic(b, A64_ORR, true, 0, 0, 5, 0, 32);
+        a64_fmov_from_gp(b, true, 1, 0);
+    } else {
+        load(t, sz);
+        fp_from_int(t, fmt);
+    }
+    return true;
+}
+
+/* The operation of a general instruction's opmode (the 68040's FS and FD
+ * forms as the interpreter maps them), or -1 if not translated. */
+static int fp_opmode(int opmode)
+{
+    int op = opmode & 0x7F;
+    if (op >= 0x40) {
+        if (cur_fpu != 68040)
+            return -1;
+        switch (op) {
+        case 0x40: case 0x44: return 0x00;
+        case 0x41: case 0x45: return 0x04;
+        case 0x58: case 0x5C: return 0x18;
+        case 0x5A: case 0x5E: return 0x1A;
+        case 0x60: case 0x64: return 0x20;
+        case 0x62: case 0x66: return 0x22;
+        case 0x63: case 0x67: return 0x23;
+        case 0x68: case 0x6C: return 0x28;
+        default: return -1;
+        }
+    }
+    switch (op) {
+    case 0x00: case 0x01: case 0x03: case 0x04: case 0x18: case 0x1A: case 0x20: case 0x22: case 0x23:
+    case 0x24: case 0x27: case 0x28: case 0x38: case 0x3A:
+        return op;
+    default:
+        return -1;
+    }
+}
+
+/* The operation on the source in d1 and FPn: the result to FPn (rounded
+ * to single by FS forms) and FPSR's condition codes. */
+static void fp_operate(tctx *t, int opmode, int op, int ry)
+{
+    a64_buf *b = &t->b;
+    if (op >= 0x20)
+        a64_fldst(b, A64_LDRD, 2, HC, FP(ry));
+    switch (op) {
+    case 0x00: a64_fop1(b, A64_FMOV, true, 0, 1); break;
+    case 0x01: a64_fop1(b, A64_FRINTI, true, 0, 1); break;  /* FINT: nearbyint */
+    case 0x03: a64_fop1(b, A64_FRINTZ, true, 0, 1); break;  /* FINTRZ */
+    case 0x04: a64_fop1(b, A64_FSQRT, true, 0, 1); break;
+    case 0x18: a64_fop1(b, A64_FABS, true, 0, 1); break;
+    case 0x1A: a64_fop1(b, A64_FNEG, true, 0, 1); break;
+    case 0x20: a64_fop(b, A64_FDIV, true, 0, 2, 1); break;
+    case 0x22: a64_fop(b, A64_FADD, true, 0, 2, 1); break;
+    case 0x23: a64_fop(b, A64_FMUL, true, 0, 2, 1); break;
+    case 0x24: /* FSGLDIV: the quotient as a single */
+        a64_fop(b, A64_FDIV, true, 0, 2, 1);
+        a64_fcvt_sd(b, 0, 0);
+        a64_fcvt_ds(b, 0, 0);
+        break;
+    case 0x27: /* FSGLMUL: the operands as singles */
+        a64_fcvt_sd(b, 2, 2);
+        a64_fcvt_sd(b, 1, 1);
+        a64_fop(b, A64_FMUL, false, 0, 2, 1);
+        a64_fcvt_ds(b, 0, 0);
+        break;
+    case 0x28: a64_fop(b, A64_FSUB, true, 0, 2, 1); break;
+    case 0x38: /* FCMP: the flags of FPn - source */
+        a64_fop(b, A64_FSUB, true, 0, 2, 1);
+        fp_setcc(t);
+        return;
+    default: /* 0x3A FTST */
+        a64_fop1(b, A64_FMOV, true, 0, 1);
+        fp_setcc(t);
+        return;
+    }
+    if ((opmode & 0x44) == 0x40) {
+        a64_fcvt_sd(b, 0, 0);
+        a64_fcvt_ds(b, 0, 0);
+    }
+    a64_fldst(b, A64_STRD, 0, HC, FP(ry));
+    fp_setcc(t);
+}
+
+/* The double in d0 to an integer of format fmt (L, W, B) in w2: by
+ * FPCR's rounding mode, saturating, a NaN the largest. */
+static void fp_to_int(tctx *t, int fmt)
+{
+    a64_buf *b = &t->b;
+    int32_t lo = fmt == 0 ? INT32_MIN : fmt == 4 ? -32768 : -128;
+    int32_t hi = fmt == 0 ? INT32_MAX : fmt == 4 ? 32767 : 127;
+    a64_fcmp(b, true, 0, 0);
+    uint32_t ordered = a64_here(b);
+    a64_bcond(b, A64_VC, 0);
+    a64_mov32(b, 2, (uint32_t)hi);
+    uint32_t done = a64_here(b);
+    a64_b(b, 0);
+    a64_patch_here(b, ordered);
+    /* nearest (as nearbyint), zero, minus, plus */
+    static const uint32_t rint[4] = { A64_FRINTI, A64_FRINTZ, A64_FRINTM, A64_FRINTP };
+    uint32_t rounded[3];
+    a64_ldst(b, A64_LDRW, 9, HC, FIELD(fpcr));
+    a64_ubfx(b, 9, 9, 4, 2);
+    for (int m = 0; m < 3; m++) {
+        a64_cmp_imm(b, 9, (uint32_t)m);
+        uint32_t next = a64_here(b);
+        a64_bcond(b, A64_NE, 0);
+        a64_fop1(b, rint[m], true, 1, 0);
+        rounded[m] = a64_here(b);
+        a64_b(b, 0);
+        a64_patch_here(b, next);
+    }
+    a64_fop1(b, rint[3], true, 1, 0);
+    for (int m = 0; m < 3; m++)
+        a64_patch_here(b, rounded[m]);
+    a64_fcvtzs(b, 2, 1); /* saturates at the long's limits */
+    if (fmt != 0) {
+        a64_mov32(b, 9, (uint32_t)hi);
+        a64_cmp(b, 2, 9);
+        a64_csel(b, 2, 9, 2, A64_GT);
+        a64_mov32(b, 9, (uint32_t)lo);
+        a64_cmp(b, 2, 9);
+        a64_csel(b, 2, 9, 2, A64_LT);
+    }
+    a64_patch_here(b, done);
+}
+
+/* FMOVE FPn,<ea> of format fmt; false if not translated. */
+static bool fp_dst(tctx *t, int mode, int reg, int fmt, int ry)
+{
+    a64_buf *b = &t->b;
+    if (fmt != 0 && fmt != 1 && fmt != 4 && fmt != 5 && fmt != 6)
+        return false;
+    int sz = fp_fmt_size[fmt];
+    if (mode == 0) {
+        if (fmt == 5)
+            return false;
+        a64_fldst(b, A64_LDRD, 0, HC, FP(ry));
+        if (fmt == 1) {
+            a64_fcvt_sd(b, 0, 0);
+            a64_fmov_to_gp(b, false, 2, 0);
+        } else {
+            fp_to_int(t, fmt);
+        }
+        setr_sz(t, 2, reg, sz);
+        return true;
+    }
+    jea e;
+    if (mode == 1 || !ea(t, mode, reg, sz, &e) || e.kind != EA_M)
+        return false;
+    /* The value after the address (whose reads may call out). */
+    if (fmt == 5) { /* the high long, then the low */
+        a64_ldst(b, A64_STRW, 1, JR_CTX, JIT_CTX(keep));
+        a64_ldst(b, A64_LDRW, 2, HC, FP(ry) + 4);
+        store(t, 4, true);
+        a64_ldst(b, A64_LDRW, 1, JR_CTX, JIT_CTX(keep));
+        a64_addsub_imm(b, A64_ADDI, false, 1, 1, 4);
+        a64_ldst(b, A64_LDRW, 2, HC, FP(ry));
+        store(t, 4, true);
+        return true;
+    }
+    a64_fldst(b, A64_LDRD, 0, HC, FP(ry));
+    if (fmt == 1) {
+        a64_fcvt_sd(b, 0, 0);
+        a64_fmov_to_gp(b, false, 2, 0);
+    } else {
+        fp_to_int(t, fmt);
+    }
+    store(t, sz, true);
+    return true;
+}
+
+/* A general FPU instruction (coprocessor 1, type 0); false if not one
+ * translated. */
+static bool fpu_insn(tctx *t)
+{
+    uint16_t op = t->iop;
+    if (!cur_fpu || (op & 0x0FC0) != 0x0200)
+        return false;
+    int mode = (op >> 3) & 7, reg = op & 7;
+    uint16_t w = ext16(t);
+    int opclass = w >> 13, rx = (w >> 10) & 7, ry = (w >> 7) & 7;
+    bool ok = false;
+    switch (opclass) {
+    case 0: { /* FPm to FPn */
+        int o = fp_opmode(w & 0x7F);
+        if (o < 0)
+            return false;
+        a64_fldst(&t->b, A64_LDRD, 1, HC, FP(rx));
+        fp_operate(t, w & 0x7F, o, ry);
+        ok = true;
+        break;
+    }
+    case 2: { /* <ea> to FPn (rx 7: FMOVECR) */
+        int o = fp_opmode(w & 0x7F);
+        if (rx == 7 || o < 0 || !fp_src(t, mode, reg, rx))
+            return false;
+        fp_operate(t, w & 0x7F, o, ry);
+        ok = true;
+        break;
+    }
+    case 3:
+        ok = fp_dst(t, mode, reg, rx, ry);
+        break;
+    default:
+        return false;
+    }
+    t->fk = FK_NONE;
+    t->clobber = true;
+    return ok;
+}
+
+/* Whether FBcc's condition (the interpreter's fp_cond) holds for the
+ * FPSR condition codes N Z I NaN in the four bits of cc4. */
+static bool fp_cond_holds(int cc, int cc4)
+{
+    bool N = cc4 & 8, Z = cc4 & 4, U = cc4 & 1;
+    switch (cc & 15) {
+    case 0: return false;
+    case 1: return Z;
+    case 2: return !(U || Z || N);
+    case 3: return Z || !(U || N);
+    case 4: return N && !(U || Z);
+    case 5: return Z || (N && !U);
+    case 6: return !(U || Z);
+    case 7: return !U;
+    case 8: return U;
+    case 9: return U || Z;
+    case 10: return U || !(N || Z);
+    case 11: return U || Z || !N;
+    case 12: return U || (N && !Z);
+    case 13: return U || Z || N;
+    case 14: return !Z;
+    default: return true;
+    }
+}
+
 static bool insn(tctx *t)
 {
     a64_buf *b = &t->b;
@@ -934,6 +1267,8 @@ static bool insn(tctx *t)
         }
         return true;
     }
+    case 0xF:
+        return fpu_insn(t);
     default:
         return false;
     }
@@ -1123,6 +1458,8 @@ static bool is_branch(uint16_t op, int model)
         int mode = (op >> 3) & 7, reg = op & 7;
         return control(mode, reg);
     }
+    if ((op & 0xFF80) == 0xF280 && cur_fpu)
+        return true; /* FBcc */
     (void)model;
     return false;
 }
@@ -1167,6 +1504,35 @@ static bool branch(tctx *t)
         }
         uint32_t nt = a64_here(b);
         a64_bcond(b, a64_invert(h), 0);
+        exit_to(t, target);
+        a64_patch_here(b, nt);
+        exit_to(t, next);
+        return true;
+    }
+    if ((op & 0xFF80) == 0xF280) { /* FBcc: on FPSR's condition codes */
+        int cc = op & 0x3F;
+        int32_t disp = (op & 0x40) ? (int32_t)ext32(t) : (int16_t)ext16(t);
+        uint32_t target = base + (uint32_t)disp, next = t->at;
+        uint32_t holds = 0;
+        for (int i = 0; i < 16; i++)
+            if (fp_cond_holds(cc, i))
+                holds |= 1u << i;
+        cache_flush(t);
+        if (holds == 0 || holds == 0xFFFF) {
+            t->succ[0] = holds ? target : next;
+            t->nsucc = 1;
+            exit_to(t, holds ? target : next);
+            return true;
+        }
+        t->succ[0] = target;
+        t->succ[1] = next;
+        t->nsucc = 2;
+        a64_ldst(b, A64_LDRW, 9, HC, FIELD(fpsr));
+        a64_ubfx(b, 9, 9, 24, 4);
+        a64_mov32(b, 10, holds);
+        a64_shiftv(b, false, 1, 10, 10, 9);
+        uint32_t nt = a64_here(b);
+        a64_tbz(b, false, 10, 0, 0);
         exit_to(t, target);
         a64_patch_here(b, nt);
         exit_to(t, next);
@@ -1334,6 +1700,59 @@ static bool exec_decode(tctx *t)
         if (szb == 3) /* memory shifts */
             return ea(t, mode, reg, 2, &e);
         return true; /* register shifts and rotates */
+    case 0xF: { /* the FPU's (an F-line exception leaves the block) */
+        if (!cur_fpu || (op & 0x0E00) != 0x0200)
+            return false;
+        int type = (op >> 6) & 7;
+        if (type == 4 || type == 5) /* FSAVE, FRESTORE */
+            return ea(t, mode, reg, 4, &e);
+        if (type == 1) { /* FScc, FTRAPcc (FDBcc branches: not here) */
+            ext16(t);
+            if (mode == 1)
+                return false;
+            if (mode == 7 && reg >= 2) {
+                if (reg == 2)
+                    ext16(t);
+                else if (reg == 3)
+                    ext32(t);
+                return reg <= 4;
+            }
+            return ea(t, mode, reg, 1, &e);
+        }
+        if (type != 0)
+            return false;
+        uint16_t w = ext16(t);
+        int opclass = w >> 13, rx = (w >> 10) & 7;
+        switch (opclass) {
+        case 0:
+            return true;
+        case 2: case 3: {
+            if (opclass == 2 && rx == 7) /* FMOVECR */
+                return true;
+            int sz = fp_fmt_size[rx];
+            if (mode == 7 && reg == 4) { /* an immediate source */
+                if (opclass == 3)
+                    return false;
+                t->at += (uint32_t)(sz == 1 ? 2 : sz);
+                return true;
+            }
+            return ea(t, mode, reg, sz > 4 ? 4 : sz, &e);
+        }
+        case 4: case 5: { /* FMOVE(M) of the control registers */
+            if (mode == 7 && reg == 4) {
+                if (opclass == 5)
+                    return false;
+                t->at += 4u * (uint32_t)(((rx >> 2) & 1) + ((rx >> 1) & 1) + (rx & 1));
+                return true;
+            }
+            return ea(t, mode, reg, 4, &e);
+        }
+        case 6: case 7: /* FMOVEM */
+            return ea(t, mode, reg, 4, &e);
+        default:
+            return false;
+        }
+    }
     default:
         return false;
     }
@@ -1398,7 +1817,7 @@ static uint64_t build_id(void)
     return jit_hash(id, strlen(id), 0);
 }
 
-static uint64_t seed(void) { return (uint64_t)cur_mask << 20 ^ (uint64_t)cur_model; }
+static uint64_t seed(void) { return (uint64_t)cur_mask << 20 ^ (uint64_t)cur_model ^ (uint64_t)cur_fpu << 52; }
 
 typedef struct scan_info {
     uint32_t pc;
@@ -1409,6 +1828,7 @@ typedef struct scan_info {
     enum fkind kind;         /* the host flags it sets */
     bool clobber;            /* host flags not its own at its end */
     int cc;                  /* the condition it tests, or -1 */
+    bool stores;             /* it may store (and the block leave after it) */
 } scan_info;
 
 BB_HOST static bool lookahead = true; /* off: flags are taken to be read after every block */
@@ -1427,6 +1847,7 @@ static bool scan_one(tctx *t, uint32_t at, scan_info *si)
     t->setkind = FK_NONE;
     t->clobber = false;
     t->cc = -1;
+    t->stored = false;
     bool br = is_branch(t->iop, t->model);
     bool ok = br ? branch(t) : insn(t);
     uint32_t elen = 0;
@@ -1438,7 +1859,7 @@ static bool scan_one(tctx *t, uint32_t at, scan_info *si)
         t->clobber = true;
         t->cc = -1;
     }
-    *si = (scan_info){ at, t->iop, t->reads, t->writes, br, elen, t->setkind, t->clobber, t->cc };
+    *si = (scan_info){ at, t->iop, t->reads, t->writes, br, elen, t->setkind, t->clobber, t->cc, t->stored };
     return ok;
 }
 
@@ -1537,8 +1958,13 @@ static jit_block *translate(uint32_t pc)
      * must set the host's (host_need). */
     uint8_t live_after[MAX_INSN];
     bool host_need[MAX_INSN] = { false };
-    uint8_t live = live_out;
+    uint8_t live = live_out, ahead = (uint8_t)(FALL & ~live_out);
     for (int i = (int)n - 1; i >= 0; i--) {
+        /* What only the successors overwrite is kept in SR before a store,
+         * after which the block may leave early (the store dropped
+         * translated code: the code that follows may be new). */
+        if (info[i].stores)
+            live |= ahead;
         live_after[i] = live;
         uint8_t reads = info[i].reads;
         if (info[i].cc >= 2) {
@@ -1688,14 +2114,15 @@ void cpu_jit_enable(bool on, const char *cache_dir, const char *cache_name)
     jit_engine_cache(&E, cache_dir, cache_name);
 }
 
-/* Blocks are translated for one address mask and processor model. */
+/* Blocks are translated for one address mask, processor model and FPU. */
 static void check_mode(cpu68k *c)
 {
-    if (c->addr_mask != cur_mask || c->model != cur_model) {
+    if (c->addr_mask != cur_mask || c->model != cur_model || c->fpu != cur_fpu) {
         if (E.npool)
             jit_flush(&E);
         cur_mask = c->addr_mask;
         cur_model = c->model;
+        cur_fpu = c->fpu;
         E.addr_mask = cur_mask;
     }
 }
@@ -1917,6 +2344,105 @@ static int control_gen(gen *g, bool indexed)
     }
 }
 
+/* A double for an FPU register or operand: ordinary values and the edges
+ * (zeros, infinities, NaNs with payloads, denormals, singles' limits,
+ * halfway cases, the integer formats' limits). */
+static uint64_t random_double(uint32_t *s)
+{
+    static const double edge[] = {
+        0.0, -0.0, 1.0, -1.0, 0.5, 1.5, 2.5, -2.5, 1e-40, 3.4028235677973366e38, 3.5e38, 1.0000000596046448,
+        2147483647.5, 2147483648.0, -2147483649.0, 32767.5, -32768.5, 127.5, -128.5, 1e300, 4.9e-324,
+    };
+    uint64_t v;
+    double d;
+    switch (rnd(s) % 7) {
+    case 0:
+        return (uint64_t)rnd(s) << 32 | rnd(s);
+    case 1:
+        d = edge[rnd(s) % (sizeof edge / sizeof edge[0])];
+        break;
+    case 2: /* infinities and NaNs */
+        v = 0x7FF0000000000000ull | (rnd(s) & 1 ? 0x8000000000000000ull : 0);
+        if (rnd(s) % 3)
+            v |= ((uint64_t)rnd(s) << 20 | rnd(s) | 1) & 0x000FFFFFFFFFFFFFull;
+        return v;
+    case 3: /* denormals */
+        return (rnd(s) & 1 ? 0x8000000000000000ull : 0) | (((uint64_t)rnd(s) << 32 | rnd(s)) & 0x000FFFFFFFFFFFFFull);
+    case 4: {
+        uint32_t f = rnd(s);
+        float x;
+        memcpy(&x, &f, 4);
+        d = x;
+        break;
+    }
+    default:
+        d = (double)(int32_t)rnd(s) / (double)(1u << (rnd(s) % 20));
+        break;
+    }
+    memcpy(&v, &d, 8);
+    return v;
+}
+
+/* An FPU instruction: mostly the translated kinds (FPm to FPn, <ea> to
+ * FPn and FPn to <ea> in .L .S .W .D .B), now and then one the
+ * interpreter runs in the block (a transcendental function, an extended
+ * operand, FMOVE to and from FPCR and FPSR, FScc). */
+static void fpu_gen(gen *g)
+{
+    uint32_t *s = g->s;
+    static const uint16_t ops[] = {
+        0x00, 0x01, 0x03, 0x04, 0x18, 0x1A, 0x20, 0x22, 0x23, 0x24, 0x27, 0x28, 0x38, 0x3A, 0x38, 0x3A,
+        0x40, 0x44, 0x41, 0x45, 0x58, 0x5C, 0x5A, 0x5E, 0x60, 0x64, 0x62, 0x66, 0x63, 0x67, 0x68, 0x6C,
+    };
+    static const int fmts[] = { 0, 1, 4, 5, 6, 5, 1 };
+    int rx = (int)(rnd(s) % 8), ry = (int)(rnd(s) % 8);
+    uint16_t opmode = ops[rnd(s) % 32];
+    put(g, 0xF200);
+    switch (rnd(s) % 8) {
+    case 0: case 1: /* FPm to FPn */
+        put(g, (uint16_t)(rx << 10 | ry << 7 | opmode));
+        return;
+    case 2: case 3: case 4: { /* <ea> to FPn */
+        int fmt = fmts[rnd(s) % 7];
+        int sz = fp_fmt_size[fmt];
+        put(g, (uint16_t)(0x4000 | fmt << 10 | ry << 7 | opmode));
+        int e;
+        if (fmt == 5 && rnd(s) % 4 == 0) { /* #immediate double */
+            uint64_t v = random_double(s);
+            put32(g, (uint32_t)(v >> 32));
+            put32(g, (uint32_t)v);
+            e = 7 << 3 | 4;
+        } else {
+            e = ea_gen(g, sz == 8 ? 4 : sz, sz == 8, false);
+            if (sz == 8 && e < 8) /* a double from a data register: none */
+                e = 2 << 3 | (e & 7);
+        }
+        g->w[0] |= (uint16_t)e;
+        return;
+    }
+    case 5: case 6: { /* FPn to <ea> */
+        int fmt = fmts[rnd(s) % 7];
+        int sz = fp_fmt_size[fmt];
+        put(g, (uint16_t)(0x6000 | fmt << 10 | ry << 7));
+        int e = ea_gen(g, sz == 8 ? 4 : sz, true, false);
+        if (sz == 8 && e < 8)
+            e = 3 << 3 | (e & 7);
+        g->w[0] |= (uint16_t)e;
+        return;
+    }
+    default: { /* the interpreter's */
+        int dn = (int)(rnd(s) % 8);
+        switch (rnd(s) % 5) {
+        case 0: put(g, (uint16_t)(rx << 10 | ry << 7 | (rnd(s) & 1 ? 0x0E : 0x10))); return; /* FSIN, FETOX */
+        case 1: g->w[0] |= (uint16_t)dn; put(g, 0x9000); return; /* Dn to FPCR: a rounding mode */
+        case 2: g->w[0] |= (uint16_t)dn; put(g, (uint16_t)(0xA000 | (rnd(s) & 1 ? 0x1000 : 0x0800))); return;
+        case 3: g->w[0] = (uint16_t)(0xF240 | dn); put(g, (uint16_t)(rnd(s) % 16)); return; /* FScc Dn */
+        default: g->w[0] |= (uint16_t)(2 << 3 | (rnd(s) % 8)); put(g, (uint16_t)(0x4800 | ry << 7 | opmode)); return; /* .X */
+        }
+    }
+    }
+}
+
 /* One instruction of the kinds translated (or now and then one that
  * isn't, to end a block early), into g->w. */
 static void random_insn(gen *g)
@@ -1925,7 +2451,10 @@ static void random_insn(gen *g)
     g->n = 0;
     int dn = (int)(rnd(s) % 8), an = (int)(rnd(s) % 8);
     int sz = (int[]){ 1, 2, 4 }[rnd(s) % 3];
-    switch (rnd(s) % 22) {
+    switch (rnd(s) % 26) {
+    case 22: case 23: case 24: case 25:
+        fpu_gen(g);
+        return;
     case 0: { /* MOVE */
         put(g, 0);
         int src = ea_gen(g, sz, false, true);
@@ -2108,7 +2637,17 @@ static uint32_t random_code(gen *g, uint32_t code_at, bool chained, int *n)
         *n = k + 1;
         uint32_t to = code_at + (rnd(s) % 4) * 0x200, other = code_at + (rnd(s) % 4) * 0x200;
         int16_t disp = (int16_t)(to - (at + 2));
-        switch (rnd(s) % (chained ? 4 : 6)) {
+        switch (rnd(s) % (chained ? 5 : 7)) {
+        case 6: case 4: /* FBcc.W */
+            if (!chained && (rnd(s) & 1)) {
+                wr16(at, 0x4E75); /* RTS */
+                at += 2;
+                break;
+            }
+            wr16(at, (uint16_t)(0xF280 | (rnd(s) % 32)));
+            wr16(at + 2, chained ? (uint16_t)disp : 0x40);
+            at += 4;
+            break;
         case 0: /* Bcc.W */
             wr16(at, (uint16_t)(0x6000 | (rnd(s) % 16) << 8));
             wr16(at + 2, chained ? (uint16_t)disp : 0x40);
@@ -2129,7 +2668,6 @@ static uint32_t random_code(gen *g, uint32_t code_at, bool chained, int *n)
             wr32(at + 2, chained ? to : code_at + 0x1000);
             at += 6;
             break;
-        case 4: wr16(at, 0x4E75); at += 2; break;                    /* RTS */
         default: wr16(at, (uint16_t)(0x4ED0 | (rnd(s) % 8))); at += 2; /* JMP (An) */
         }
         if (chained) { /* BRA.W, for a branch not taken */
@@ -2175,6 +2713,13 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         cpu68k start;
         cpu_init(&start);
         start.model = 68040;
+        start.fpu = rnd(&s) % 3 ? 68040 : 68882;
+        for (int i = 0; i < 8; i++) {
+            uint64_t v = random_double(&s);
+            memcpy(&start.fp[i], &v, 8);
+        }
+        start.fpcr = rnd(&s) & 0x30;
+        start.fpsr = rnd(&s) & 0x0F00FFF8u;
         for (int i = 0; i < 8; i++) {
             start.d[i] = rnd(&s);
             if (rnd(&s) % 4 == 0)
@@ -2217,8 +2762,15 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
                 what = "a";
                 which = i;
             }
+        for (int i = 0; i < 8 && !what; i++)
+            if (memcmp(&ci.fp[i], &cj.fp[i], 8)) {
+                what = "fp";
+                which = i;
+            }
         if (!what) {
             if ((ci.sr & sr_mask) != (cj.sr & sr_mask)) what = "sr";
+            else if (ci.fpsr != cj.fpsr) what = "fpsr";
+            else if (ci.fpcr != cj.fpcr) what = "fpcr";
             else if (ci.pc != cj.pc) what = "pc";
             else if (ci.icount != cj.icount) what = "icount";
             else if (!chained && ci.op_pc != cj.op_pc) what = "op_pc";
@@ -2230,9 +2782,17 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
             if (!bad) {
                 int w = snprintf(why, (size_t)whylen, "case %d (%s, %llu instructions): %s", iter,
                                  chained ? "chained" : "one block", (unsigned long long)count, what);
-                if (which >= 0)
+                if (which >= 0 && what[0] == 'f') {
+                    uint64_t x, y;
+                    memcpy(&x, &ci.fp[which], 8);
+                    memcpy(&y, &cj.fp[which], 8);
+                    w += snprintf(why + w, (size_t)(whylen - w), "%d %016llX vs %016llX", which, (unsigned long long)x,
+                                  (unsigned long long)y);
+                } else if (which >= 0)
                     w += snprintf(why + w, (size_t)(whylen - w), "%d %08X vs %08X", which,
                                   what[0] == 'd' ? ci.d[which] : ci.a[which], what[0] == 'd' ? cj.d[which] : cj.a[which]);
+                else if (!strcmp(what, "fpsr"))
+                    w += snprintf(why + w, (size_t)(whylen - w), " %08X vs %08X", ci.fpsr, cj.fpsr);
                 else if (!strcmp(what, "sr"))
                     w += snprintf(why + w, (size_t)(whylen - w), " %04X vs %04X", ci.sr, cj.sr);
                 for (uint32_t a = code_at; a < end && a < code_at + 0x80 && w < whylen - 6; a += 2)

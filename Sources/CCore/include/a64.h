@@ -244,6 +244,68 @@ static inline void a64_adr(a64_buf *b, int rd, int32_t words)
     a64_emit(b, 0x10000000u | (imm & 3) << 29 | ((imm >> 2) & 0x7FFFF) << 5 | (uint32_t)rd);
 }
 
+/* Floating point (scalar; d registers are doubles, s registers singles). */
+enum {
+    A64_LDRD = 0xFD400000u, A64_STRD = 0xFD000000u, A64_LDRS = 0xBD400000u, A64_STRS = 0xBD000000u
+};
+/* ldr/str of an FP register, unsigned scaled offset (as a64_ldst). */
+static inline void a64_fldst(a64_buf *b, uint32_t kind, int rt, int rn, uint32_t byte_off)
+{
+    int scale = kind == A64_LDRD || kind == A64_STRD ? 3 : 2;
+    a64_emit(b, kind | (byte_off >> scale) << 10 | (uint32_t)rn << 5 | (uint32_t)rt);
+}
+/* Two-operand arithmetic; single adds 0 to these, double sets bit 22. */
+enum { A64_FMUL = 0x1E200800u, A64_FDIV = 0x1E201800u, A64_FADD = 0x1E202800u, A64_FSUB = 0x1E203800u };
+static inline void a64_fop(a64_buf *b, uint32_t kind, bool dbl, int rd, int rn, int rm)
+{
+    a64_emit(b, kind | (dbl ? 0x00400000u : 0) | A64_R(rd, rn, rm));
+}
+/* One-operand: fmov, fabs, fneg, fsqrt, the roundings to integral. */
+enum {
+    A64_FMOV = 0x1E204000u, A64_FABS = 0x1E20C000u, A64_FNEG = 0x1E214000u, A64_FSQRT = 0x1E21C000u,
+    A64_FRINTN = 0x1E244000u, A64_FRINTP = 0x1E24C000u, A64_FRINTM = 0x1E254000u, A64_FRINTZ = 0x1E25C000u,
+    A64_FRINTI = 0x1E27C000u /* by the host's rounding mode, as nearbyint */
+};
+static inline void a64_fop1(a64_buf *b, uint32_t kind, bool dbl, int rd, int rn)
+{
+    a64_emit(b, kind | (dbl ? 0x00400000u : 0) | (uint32_t)rn << 5 | (uint32_t)rd);
+}
+/* Fused multiply-add: d = a + n*m (fmadd), a - n*m (fmsub), -a - n*m
+ * (fnmadd), -a + n*m (fnmsub). */
+enum { A64_FMADD = 0x1F000000u, A64_FMSUB = 0x1F008000u, A64_FNMADD = 0x1F200000u, A64_FNMSUB = 0x1F208000u };
+static inline void a64_fma(a64_buf *b, uint32_t kind, bool dbl, int rd, int rn, int rm, int ra)
+{
+    a64_emit(b, kind | (dbl ? 0x00400000u : 0) | A64_R(rd, rn, rm) | (uint32_t)ra << 10);
+}
+/* fcvt: double to single (sd) or single to double (ds). */
+static inline void a64_fcvt_sd(a64_buf *b, int sd, int dn) { a64_emit(b, 0x1E624000u | (uint32_t)dn << 5 | (uint32_t)sd); }
+static inline void a64_fcvt_ds(a64_buf *b, int dd, int sn) { a64_emit(b, 0x1E22C000u | (uint32_t)sn << 5 | (uint32_t)dd); }
+/* fcmp dn, dm (rm < 0: with #0.0). */
+static inline void a64_fcmp(a64_buf *b, bool dbl, int rn, int rm)
+{
+    a64_emit(b, 0x1E202000u | (dbl ? 0x00400000u : 0) | (rm < 0 ? 8u : (uint32_t)rm << 16) | (uint32_t)rn << 5);
+}
+static inline void a64_fcsel(a64_buf *b, bool dbl, int rd, int rn, int rm, int cond)
+{
+    a64_emit(b, 0x1E200C00u | (dbl ? 0x00400000u : 0) | (uint32_t)cond << 12 | A64_R(rd, rn, rm));
+}
+/* Bits between general and FP registers: fmov xd, dn / dn, xd (64) and
+ * wd, sn / sn, wd (32). */
+static inline void a64_fmov_to_gp(a64_buf *b, bool x, int rd, int fn)
+{
+    a64_emit(b, (x ? 0x9E660000u : 0x1E260000u) | (uint32_t)fn << 5 | (uint32_t)rd);
+}
+static inline void a64_fmov_from_gp(a64_buf *b, bool x, int fd, int rn)
+{
+    a64_emit(b, (x ? 0x9E670000u : 0x1E270000u) | (uint32_t)rn << 5 | (uint32_t)fd);
+}
+/* fcvtzs wd, dn (toward zero, saturating) */
+static inline void a64_fcvtzs(a64_buf *b, int rd, int dn) { a64_emit(b, 0x1E780000u | (uint32_t)dn << 5 | (uint32_t)rd); }
+/* scvtf dd, wn (a signed 32-bit integer) */
+static inline void a64_scvtf(a64_buf *b, int dd, int rn) { a64_emit(b, 0x1E620000u | (uint32_t)rn << 5 | (uint32_t)dd); }
+/* fmov dd, #1.0 */
+static inline void a64_fmov_one(a64_buf *b, int dd) { a64_emit(b, 0x1E6E1000u | (uint32_t)dd); }
+
 /* Patch a forward branch emitted at `at` (b, b.cond, cbz, tbz) to land here. */
 static inline void a64_patch_here(a64_buf *b, uint32_t at)
 {
