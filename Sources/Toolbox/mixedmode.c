@@ -294,8 +294,12 @@ uint32_t ppc_call(gaddr tvector, const uint32_t *args, int nargs)
     char reason[sizeof g_ppc.halt_reason];
     memcpy(reason, g_ppc.halt_reason, sizeof reason);
     uint64_t icount = g_ppc.icount;
+    void (*trace)(ppc_cpu *) = g_ppc.trace;
     g_ppc = saved;
     g_ppc.icount = icount;
+    /* The trace hook as it is now: a breakpoint set (or the last one
+     * cleared) in the debugger during the call holds after it. */
+    g_ppc.trace = trace;
     if (!returned) {
         /* Stopped inside: the whole machine stops. */
         ppc_halt(&g_ppc, "%s", reason);

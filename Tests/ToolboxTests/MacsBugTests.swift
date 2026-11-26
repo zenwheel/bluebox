@@ -95,6 +95,27 @@ extension BlueBox {
             #expect(out.contains("D0 = 00000005"), "\(out)")
         }
 
+        /// A breakpoint's commands of four characters ('RD;G') are its
+        /// commands, not a count written as a four-character constant;
+        /// a trap break runs its own commands too.
+        @Test func breakpointsAndTrapBreaksRunTheirCommands() {
+            // MOVEQ #1,D1; MOVEQ #16,D0; _NewPtr; MOVEQ #3,D3; _ExitToShell
+            let p = code([0x7201, 0x7010, 0xA11E, 0x7603, 0xA9F4])
+            _ = debugCommand("br \(hex(p + 2)) 'RD;G'")
+            _ = debugCommand("atb NewPtr 'SC;G'")
+            #expect(debugCommand("brd").contains(hex(p + 2)))
+            machine_debug_script("rd")
+            #expect(run(p).hasPrefix("ExitToShell"))
+            let out = debugOutput()
+            #expect(out.contains("Breakpoint at $\(hex(p + 2))"), "\(out)")
+            #expect(out.contains("D1 = 00000001"), "\(out)")
+            #expect(out.contains("A-trap break at NewPtr"), "\(out)")
+            #expect(out.contains("Calling chain"), "\(out)")
+            #expect(!out.contains("no more commands"), "\(out)")
+            _ = debugCommand("brc")
+            _ = debugCommand("atc")
+        }
+
         @Test func memoryIsShownSetAndFound() {
             let buf = tb_NewPtr(64, false, true)
             _ = debugCommand("sm \(hex(buf)) 'MacsBug' 00 1234")
@@ -250,6 +271,76 @@ extension BlueBox {
             #expect(out.contains("Step\n  PowerPC at \(hex(p + 0x1C))"), "\(out)")
             #expect(out.contains("Breakpoint at $\(hex(p + 0x20))"), "\(out)")
             #expect(out.contains("li        r30,0x0005"), "\(out)")
+        }
+
+        /// PowerPC code of the test's own, a stack and the processor ready.
+        func ppcCode(_ words: [UInt32]) -> UInt32 {
+            _ = launchTestApp()
+            _ = cfm_ppc_cpu()
+            g_cpu!.pointee.halted = false
+            g_ppc.halted = false
+            let p = tb_NewPtr(Int32(words.count * 4), false, false)
+            for (i, w) in words.enumerated() { wr32(p + UInt32(i * 4), w) }
+            withUnsafeMutableBytes(of: &g_ppc.gpr) {
+                $0.storeBytes(of: tb_NewPtr(65536, false, true) + 60000, toByteOffset: 4, as: UInt32.self)
+            }
+            return p
+        }
+
+        /// A breakpoint on a PowerPC routine's first instruction stops
+        /// each time a bl reaches it; one with a condition when it holds.
+        @Test func powerPCBreakpointsStopAtACalledRoutine() {
+            g_ppc_mode = true
+            defer { g_ppc_mode = false }
+            // li r3,1; bl f; li r3,2; bl f; li r30,5; b .; f: addi r31,r3,0; blr
+            let p = ppcCode([0x3860_0001, 0x4800_0015, 0x3860_0002, 0x4800_000D, 0x3BC0_0005, 0x4800_0000,
+                             0x3BE3_0000, 0x4E80_0020])
+            let f = p + 0x18
+            _ = debugCommand("br \(hex(f))")
+            machine_debug_script("rd;g;rd;brc;g")
+            g_ppc.pc = p
+            _ = ppc_run(&g_ppc, 400)
+            var out = debugOutput()
+            #expect(out.components(separatedBy: "Breakpoint at $\(hex(f))").count - 1 == 2, "\(out)")
+            #expect(out.contains("LR = \(hex(p + 8))") && out.contains("LR = \(hex(p + 0x10))"), "\(out)")
+            #expect(g_ppc.gpr.30 == 5)
+
+            _ = debugCommand("br \(hex(f)) r3 = 2")
+            machine_debug_script("rd;brc;g")
+            g_ppc.pc = p
+            _ = ppc_run(&g_ppc, 400)
+            out = debugOutput()
+            #expect(out.components(separatedBy: "Breakpoint at $").count - 1 == 1, "\(out)")
+            #expect(out.contains("condition true") && out.contains("R3 = 00000002"), "\(out)")
+        }
+
+        /// A breakpoint set while stopped inside a routine the Toolbox
+        /// called (a callback, a fragment's initializer) holds once that
+        /// call returns: the call put the processor back as it was, the
+        /// debugger's hook with it, and nothing stopped again.
+        @Test func aBreakpointSetInACallbackHoldsAfterIt() {
+            g_ppc_mode = true
+            defer { g_ppc_mode = false }
+            // inner: mflr r31; li r3,24; lis/ori r12,tv; lwz r0,0(r12); mtctr r0; bctrl; mtlr r31; blr
+            // outer: li r30,1; li r30,2; li r30,3; b .
+            let p = ppcCode([0x7FE8_02A6, 0x3860_0018, 0x3D80_0000, 0x618C_0000, 0x800C_0000, 0x7C09_03A6,
+                             0x4E80_0421, 0x7FE8_03A6, 0x4E80_0020, 0x3BC0_0001, 0x3BC0_0002, 0x3BC0_0003,
+                             0x4800_0000])
+            let tv = cfm_native_tvector(cfm_export_fn("NewPtr")!, "NewPtr")
+            wr32(p + 8, 0x3D80_0000 | tv >> 16)
+            wr32(p + 12, 0x618C_0000 | (tv & 0xFFFF))
+            let inner = tb_NewPtr(8, false, true)
+            wr32(inner, p)
+            let outer = p + 0x24
+            _ = debugCommand("atb NewPtr")
+            machine_debug_script("atc;br \(hex(outer + 4));g;rd;brc;g")
+            _ = ppc_call(inner, nil, 0)
+            g_ppc.pc = outer
+            _ = ppc_run(&g_ppc, 100)
+            let out = debugOutput()
+            #expect(out.contains("PowerPC call break at NewPtr"), "\(out)")
+            #expect(out.contains("Breakpoint at $\(hex(outer + 4))"), "\(out)")
+            #expect(g_ppc.gpr.30 == 3)
         }
 
         /// The stack crawl crosses from PowerPC code to the 68k code that

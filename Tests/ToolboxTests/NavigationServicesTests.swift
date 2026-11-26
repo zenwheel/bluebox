@@ -170,7 +170,8 @@ extension BlueBox {
             _ = initToolbox()
             #expect(tb_InitContextualMenus() == 0)
             var answer: UInt32 = 0
-            #expect(tb_Gestalt(Int32(bitPattern: fourCC("cmnu")), &answer) == 0 && answer & 2 != 0)
+            // Present (bit 0, which Photoshop 6 asks) and the trap (bit 1).
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("cmnu")), &answer) == 0 && answer & 3 == 3)
             #expect(cfm_export_fn("ContextualMenuSelect") != nil)
 
             let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)

@@ -121,6 +121,7 @@ typedef struct {
     uint16_t lo, hi;  /* trap words (normalised) */
     char cond[96];
     uint32_t every, hits;
+    char cmds[160];   /* commands run when it stops (a break's) */
 } trap_watch;
 
 typedef struct {
@@ -165,6 +166,7 @@ BB_HOST static gaddr spy_lo, spy_hi;
 BB_HOST static uint32_t spy_sum;
 /* The instruction the machine goes on from is not broken on again. */
 BB_HOST static bool skip_armed, skip_ppc;
+BB_HOST static char watch_cmds[160]; /* the trap break's commands, for the stop it makes */
 BB_HOST static gaddr skip_pc;
 
 BB_HOST static atomic_bool break_wanted;
@@ -1301,6 +1303,7 @@ static void update_traps(void)
 static bool call_enter(bool ppc, uint16_t tw, const char *routine, const char *dispatcher, const char *desc,
                        unsigned sel_bytes, gaddr from, char *why, size_t wn)
 {
+    watch_cmds[0] = 0;
     char text[200];
     text[0] = 0;
     bool want_text = recording || step_reporting();
@@ -1330,6 +1333,8 @@ static bool call_enter(bool ppc, uint16_t tw, const char *routine, const char *d
             w->hits++;
             if (w->every <= 1 || w->hits % w->every == 0) {
                 snprintf(why, wn, "%s break at %s", ppc ? "PowerPC call" : "A-trap", text);
+                if (!stop_here)
+                    snprintf(watch_cmds, sizeof watch_cmds, "%s", w->cmds);
                 stop_here = true;
             }
         }
@@ -2165,13 +2170,37 @@ static void list_breaks(void)
 }
 
 /* A count, a condition, or 'commands' after an address. */
+/* Whether the n characters at s (any case) name a command. */
+static bool command_name(const char *s, size_t n)
+{
+    static const char *const known[] = { "g",  "gt", "t",  "so", "s",  "mr",  "ss",  "es",  "br",  "brc", "brd",
+                                         "atb", "att", "athc", "atc", "atd", "atr", "atp", "dx",  "dm",  "dp",  "db",
+                                         "dw", "dl", "sm", "sb", "sw", "sl", "f",  "fb",  "fw",  "fl",  "il",  "ip",
+                                         "id", "rd", "td", "tf", "sc", "sc6", "sc7", "hz",  "hx",  "hd",  "ht",  "hc",
+                                         "wh", "how", "help", "?", "ev" };
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (strlen(known[i]) == n && !strncasecmp(s, known[i], n))
+            return true;
+    return false;
+}
+
+/* A breakpoint's quoted commands, rather than a four-character constant
+ * (a count of 'abcd' times): what begins with a command's name ('RD;G',
+ * 'SC;G', 'help'). */
+static bool quoted_commands(const char *a, size_t len)
+{
+    if (a[0] == '"' || len != 6)
+        return true;
+    return command_name(a + 1, strcspn(a + 1, "; '"));
+}
+
 static void break_options(char args[][160], int from, int n, uint32_t *every, char *cond, size_t cn, char *cmds,
                           size_t mn)
 {
     for (int i = from; i < n; i++) {
         const char *a = args[i];
         size_t len = strlen(a);
-        if ((a[0] == '\'' || a[0] == '"') && len >= 2 && a[len - 1] == a[0] && !(a[0] == '\'' && len == 6)) {
+        if ((a[0] == '\'' || a[0] == '"') && len >= 2 && a[len - 1] == a[0] && quoted_commands(a, len)) {
             snprintf(cmds, mn, "%.*s", (int)(len - 2), a + 1);
             continue;
         }
@@ -2229,16 +2258,16 @@ static void add_watches(int kind, char args[][160], int n)
 {
     int added = 0;
     uint32_t every = 0;
-    char cond[96] = "";
+    char cond[96] = "", cmds[160] = "";
     int i = 1;
     if (n == 1) {
         if (nwatches < MAX_TRAPS)
-            watches[nwatches++] = (trap_watch){ kind, "", 0xA000, 0xAFFF, "", 0, 0 };
+            watches[nwatches++] = (trap_watch){ kind, "", 0xA000, 0xAFFF, "", 0, 0, "" };
         added++;
     }
     while (i < n) {
         const char *a = args[i];
-        trap_watch w = { kind, "", 0, 0, "", 0, 0 };
+        trap_watch w = { kind, "", 0, 0, "", 0, 0, "" };
         uint32_t lo, hi;
         uint16_t tw;
         bool is_num = (isxdigit((unsigned char)a[0]) || a[0] == '$') && eval_str(a, &lo) && lo >= 0xA000 &&
@@ -2251,6 +2280,12 @@ static void add_watches(int kind, char args[][160], int n)
             }
         } else if (trap_named(a, &tw) || args_for(a[0] == '_' ? a + 1 : a)) {
             snprintf(w.name, sizeof w.name, "%s", a[0] == '_' ? a + 1 : a);
+        } else if ((a[0] == '\'' || a[0] == '"') && strlen(a) >= 2 && a[strlen(a) - 1] == a[0] &&
+                   quoted_commands(a, strlen(a))) {
+            /* Commands to run when it stops. */
+            snprintf(cmds, sizeof cmds, "%.*s", (int)strlen(a) - 2, a + 1);
+            i++;
+            continue;
         } else {
             /* A count or condition for the traps before it. */
             const char *s = a;
@@ -2276,6 +2311,7 @@ static void add_watches(int kind, char args[][160], int n)
     for (int k = nwatches - added; k < nwatches; k++) {
         watches[k].every = every;
         snprintf(watches[k].cond, sizeof watches[k].cond, "%s", cond);
+        snprintf(watches[k].cmds, sizeof watches[k].cmds, "%s", cmds);
         const trap_watch *w = &watches[k];
         const char *what = kind == TW_BREAK ? "A-trap break" : kind == TW_TRACE ? "A-trap trace" : "A-trap heap check";
         if (w->name[0])
@@ -2434,10 +2470,11 @@ static void stop(bool ppc, const char *fmt, ...)
         console_fn(console_ctx, MACHINE_DEBUG_STOP, stop_why);
     step_report();
     stop_banner();
-    const char *cmds = break_cmds(pc);
+    const char *cmds = watch_cmds[0] ? watch_cmds : break_cmds(pc);
     if (cmds) {
         char copy[160];
         snprintf(copy, sizeof copy, "%s", cmds);
+        watch_cmds[0] = 0;
         run_line(copy);
     }
     char line[512];
@@ -2573,7 +2610,7 @@ static const char *const help_text[] = {
     "  BRC [addr]         clear one, or all",
     "  BRD                list them",
     "A-traps (68k traps and PowerPC Toolbox calls)",
-    "  ATB [trap...] [n|cond]  break at traps: names, numbers or a range; none: every one",
+    "  ATB [trap...] [n|cond] ['cmds']  break at traps: names, numbers or a range; none: every one",
     "  ATT [trap...]      trace them as they are called",
     "  ATHC [trap...]     check the heaps before each",
     "  ATR [ON|OFF]       record every call and its result",
@@ -2928,15 +2965,7 @@ static void run_one(const char *cmd)
         rest++;
     while (*rest == ' ' || *rest == '\t')
         rest++;
-    static const char *const known[] = { "g",  "gt", "t",  "so", "s",  "mr",  "ss",  "es",  "br",  "brc", "brd",
-                                         "atb", "att", "athc", "atc", "atd", "atr", "atp", "dx",  "dm",  "dp",  "db",
-                                         "dw", "dl", "sm", "sb", "sw", "sl", "f",  "fb",  "fw",  "fl",  "il",  "ip",
-                                         "id", "rd", "td", "tf", "sc", "sc6", "sc7", "hz",  "hx",  "hd",  "ht",  "hc",
-                                         "wh", "how", "help", "?", "ev" };
-    bool is_cmd = false;
-    for (size_t i = 0; i < sizeof known / sizeof known[0] && !is_cmd; i++)
-        is_cmd = !strcmp(args[0], known[i]);
-    if (!is_cmd) {
+    if (!command_name(args[0], strlen(args[0]))) {
         /* An expression on its own: its value. */
         uint32_t v;
         if (eval_str(cmd, &v))

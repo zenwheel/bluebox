@@ -44,8 +44,10 @@ uint32_t hi_call(const char *name, const uint32_t *args, int nargs, bool *found)
     fn(&g_ppc);
     uint32_t r = g_ppc.gpr[3];
     bool halted = g_ppc.halted;
+    void (*trace)(ppc_cpu *) = g_ppc.trace; /* the debugger's, set meanwhile, stays */
     g_ppc = saved;
     g_ppc.halted = halted;
+    g_ppc.trace = trace;
     return r;
 }
 

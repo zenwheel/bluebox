@@ -783,8 +783,10 @@ static uint32_t call_export(const char *name, const uint32_t *args, int n)
     bool halted = g_ppc.halted;
     char reason[sizeof g_ppc.halt_reason];
     memcpy(reason, g_ppc.halt_reason, sizeof reason);
+    void (*trace)(ppc_cpu *) = g_ppc.trace; /* the debugger's, set meanwhile, stays */
     g_ppc = saved;
     g_ppc.icount = icount;
+    g_ppc.trace = trace;
     if (halted)
         ppc_halt(&g_ppc, "%s", reason);
     return r;

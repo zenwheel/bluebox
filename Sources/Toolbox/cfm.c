@@ -1985,12 +1985,36 @@ static void main_returned(ppc_cpu *c)
 /* BLUEBOX_PPC_TRACE: each PowerPC instruction, for study. */
 static void trace_instruction(ppc_cpu *c)
 {
-    /* BLUEBOX_PPC_TRACE=N: from the Nth PowerPC instruction on. */
-    BB_HOST static long long from = -1;
-    if (from < 0)
-        from = atoll(getenv("BLUEBOX_PPC_TRACE"));
+    /* BLUEBOX_PPC_TRACE=N: from the Nth PowerPC instruction on;
+     * =@addr[/k][,n]: from the kth time addr is reached (the first),
+     * n instructions. */
+    BB_HOST static long long from = -1, left = -1, times = 1;
+    BB_HOST static uint32_t at;
+    if (from < 0) {
+        const char *e = getenv("BLUEBOX_PPC_TRACE");
+        from = 0;
+        if (e[0] == '@') {
+            char *end;
+            at = (uint32_t)strtoul(e + 1, &end, 16);
+            if (*end == '/')
+                times = strtoll(end + 1, &end, 10);
+            if (*end == ',')
+                left = atoll(end + 1);
+        } else {
+            from = atoll(e);
+        }
+    }
     if ((long long)c->icount < from)
         return;
+    if (at) {
+        if (c->pc != at || --times > 0)
+            return;
+        at = 0;
+    }
+    if (left == 0)
+        return;
+    if (left > 0)
+        left--;
     fprintf(stderr, "%08X %08X  r3 %08X r4 %08X r5 %08X lr %08X\n", c->pc, rd32(c->pc), c->gpr[3], c->gpr[4],
             c->gpr[5], c->lr);
 }

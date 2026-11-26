@@ -199,7 +199,10 @@ void gestalt_init(void)
     gestalt_set(fourcc("dict"), 0x1);           /* gestaltDictionaryMgrPresent */
     gestalt_set(fourcc("tree"), 0x1);           /* gestaltAVLTreeAttr: present */
     gestalt_set(fourcc("drag"), 0x1);           /* gestaltDragMgrAttr: the Drag Manager */
-    gestalt_set(fourcc("cmnu"), 0x2);           /* gestaltContextualMenuTrapAvailable */
+    /* The Contextual Menu Manager: bit 0 (gestaltContextualMenuUnusedBit,
+     * its "present" bit from Mac OS 8.0) and the trap.  Photoshop 6 sets
+     * the tool for a click in a document only with bit 0 set. */
+    gestalt_set(fourcc("cmnu"), 0x3);
     /* gestaltPopupPresent (the pop-up menu CDEF, 63) and
      * gestaltNotificationPresent, which System 7 has: AgendaMaker stops
      * with an error at launch without them. */
