@@ -1980,6 +1980,36 @@ int16_t rm_open_path(const char *path, int8_t perm) { return open_path_perm(path
 
 void rm_create_path(const char *path, uint32_t type, uint32_t creator) { create_res_file(path, type, creator, true); }
 
+static bool path_under(const char *path, const char *top)
+{
+    size_t n = strlen(top);
+    return !strncmp(path, top, n) && (path[n] == '/' || path[n] == 0);
+}
+
+bool rm_open_under(const char *path)
+{
+    for (int i = 0; i < MAX_RESFILES; i++)
+        if (files[i].used && files[i].path && path_under(files[i].path, path))
+            return true;
+    return false;
+}
+
+/* A file renamed or moved while open is written back where it went. */
+void rm_paths_moved(const char *from, const char *to)
+{
+    size_t n = strlen(from);
+    for (int i = 0; i < MAX_RESFILES; i++)
+        if (files[i].used && files[i].path && path_under(files[i].path, from)) {
+            size_t len = strlen(to) + strlen(files[i].path + n) + 1;
+            char *np = bb_malloc(len, BB_BYTES);
+            if (!np)
+                continue;
+            snprintf(np, len, "%s%s", to, files[i].path + n);
+            bb_free(files[i].path);
+            files[i].path = np;
+        }
+}
+
 /* Whether a host file's resource fork is open, its refnum, and whether its
  * map is in the resource chain (from TopMapHndl). */
 bool rm_path_open(const char *path, bool *in_chain, int16_t *refnum)

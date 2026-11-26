@@ -14,6 +14,7 @@ final class AFPStub {
         var data: [UInt8] = []
         var rsrc: [UInt8] = []
         var finder = [UInt8](repeating: 0, count: 32)
+        var modified: UInt32 = 366 * 86400 // AFP time: 2001-01-01
     }
     var nodes: [UInt32: Node] = [:]
     var nextID: UInt32 = 100
@@ -22,6 +23,9 @@ final class AFPStub {
     var versions: Set<String> = ["AFP2.2", "AFPVersion 2.1"]
     var commands: [UInt8] = []
     var reads = 0, writes = 0
+    var volumeDate: UInt32 = 366 * 86400
+    var resolvesIDs = true
+    var message = "Back at five."
 
     static func pattern(_ n: Int, _ k: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: $0 * k + ($0 >> 8)) } }
     static let readMe = pattern(10000, 3), readMeRsrc = pattern(700, 5)
@@ -52,7 +56,7 @@ final class AFPStub {
             case 0x1: p += be16(0)
             case 0x2: p += be32(n.parent)
             case 0x4: p += be32(0)              // created 2000-01-01 00:00 GMT
-            case 0x8: p += be32(366 * 86400)    // modified 2001-01-01
+            case 0x8: p += be32(n.modified)
             case 0x10: p += be32(0x8000_0000)
             case 0x20: p += n.finder
             case 0x40: nameAt = p.count; p += be16(0)
@@ -125,6 +129,16 @@ final class AFPStub {
                 out += rec
             }
             return (0, out)
+        case 17: // FPGetVolParms: its modification date
+            guard u16(c, 2) == 1, u16(c, 4) == 0x8 else { return (-5019, []) }
+            return (0, be16(0x8) + be32(volumeDate))
+        case 38: // FPGetSrvrMsg
+            return (0, be16(1) + be16(1) + [UInt8(message.utf8.count)] + Array(message.utf8))
+        case 41: // FPResolveID
+            guard resolvesIDs else { return (-5024, []) }
+            let id = u32(c, 4), bitmap = UInt16(u16(c, 8))
+            guard let n = nodes[id], !n.dir else { return (-5034, []) }
+            return (0, be16(Int(bitmap)) + params(id, bitmap))
         case 34: // FPGetFileDirParms
             let fb = UInt16(u16(c, 8)), db = UInt16(u16(c, 10))
             guard let id = resolve(u32(c, 4), path(c, 12).0) else { return (-5018, []) }
@@ -219,7 +233,8 @@ final class DSIStub {
     var port: UInt16 = 0
     var thread: StubThread!
     var dropNext = false
-    var sessions = 0, tickles = 0
+    var sessions = 0, tickles = 0, attentionsAcknowledged = 0
+    var conn: Int32 = -1
     let quantum: UInt32 = 4096
 
     init(_ afp: AFPStub) {
@@ -265,8 +280,14 @@ final class DSIStub {
         _ = p.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, p.count, 0) }
     }
 
+    /// An attention to the client, between its calls.
+    func attention(_ code: UInt16) {
+        send(conn, 0, 8, [0, 77], 0, be16(Int(code)))
+    }
+
     func serve(_ c: Int32) {
         var noise = false
+        conn = c
         defer { close(c) }
         while let h = readN(c, 16) {
             let len = Int(be32val(h, 8))
@@ -290,6 +311,7 @@ final class DSIStub {
                 let (r, d) = afp.handle(Array(payload[0..<off]), Array(payload[off...]))
                 send(c, 1, h[1], id, UInt32(bitPattern: r), d)
             case 5: tickles += 1
+            case 8: if h[0] == 1 { attentionsAcknowledged += 1 }
             case 1: return
             default: break
             }
@@ -633,6 +655,9 @@ extension BlueBox {
             exercise(s, afp, reads: 3, writes: 2) // 4624 bytes: eight ATP responses
             #expect(asp.writeContinues >= 4)
             #expect(asp.attentionsAnswered == 1)
+            var codes = [UInt16](repeating: 0, count: 8) // the stub's attention, kept for the mirror
+            let kept = afp_attentions(s, &codes, 8)
+            #expect(kept == asp.attentionsAnswered && (kept == 0 || codes[0] == 0x8000))
             afp_close(s)
             #expect(asp.closed)
             #expect(afp_connect_atalk("Nobody:AFPServer@*", nil, nil, &err, 256) == nil)
@@ -718,6 +743,183 @@ extension BlueBox {
             #expect(tb_FSMakeFSSpec(-2, 2, pstr(Array("Memo".utf8)), spec) == 0)
             #expect(tb_FSpDelete(spec) == 0)
             #expect(!afp.nodes.values.contains { $0.name == Array("Memo".utf8) })
+        }
+
+        /// A catalog record by index (from 1), by name, or by directory ID
+        /// (name nil, index -1): the result, and the record.
+        func catInfo(_ vref: Int16, _ dir: UInt32, _ name: [UInt8]?, index: Int16 = 0) -> (Int16, UInt32) {
+            let pb = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), false, true)
+            wr32(pb + UInt32(IOParam_ioNamePtr_off), name.map { pstr($0) } ?? tb_NewPtr(256, false, true))
+            wr16(pb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: vref))
+            wr16(pb + UInt32(FileParam_ioFDirIndex_off), UInt16(bitPattern: name == nil && index == 0 ? -1 : index))
+            wr32(pb + UInt32(HFileInfo_ioDirID_off), dir)
+            return (tb_PBGetCatInfo(pb, false), pb)
+        }
+
+        func name(_ pb: UInt32) -> [UInt8] {
+            let p = rd32(pb + UInt32(IOParam_ioNamePtr_off))
+            return (0..<Int(rd8(p))).map { rd8(p + 1 + UInt32($0)) }
+        }
+
+        /// A folder's names, as a program enumerates it.
+        func listing(_ vref: Int16, _ dir: UInt32) -> [String] {
+            var out = [String]()
+            for i in 1...64 {
+                let (err, pb) = catInfo(vref, dir, nil, index: Int16(i))
+                if err != 0 { break }
+                out.append(String(bytes: name(pb), encoding: .macOSRoman) ?? "?")
+            }
+            return out
+        }
+
+        func volumeDate(_ vref: Int16) -> UInt32 {
+            let vpb = tb_NewPtr(Int32(HParamBlockRec_SIZEOF), false, true)
+            wr16(vpb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: vref))
+            #expect(tb_PBHGetVInfo(vpb, false) == 0)
+            return rd32(vpb + UInt32(HVolumeParam_ioVLsMod_off))
+        }
+
+        func readAll(_ ref: Int16, _ n: Int) -> [UInt8] {
+            let buf = tb_NewPtr(Int32(n), false, true)
+            let pb = io(ref, buf, n)
+            _ = tb_PBRead(pb, false)
+            return (0..<Int(rd32(pb + UInt32(IOParam_ioActCount_off)))).map { rd8(buf + UInt32($0)) }
+        }
+
+        /// What others change on the server shows: new, deleted, renamed and
+        /// moved files and folders, changed sizes and dates, through
+        /// enumeration, names, IDs, file IDs, working directories, open
+        /// forks and the volume's date.
+        @Test func changesOnTheServerShow() {
+            let afp = AFPStub()
+            afp.nodes[30] = AFPStub.Node(name: Array("Notes".utf8), parent: 17, dir: false, data: [9, 9, 9])
+            afp.nodes[40] = AFPStub.Node(name: Array("Gone".utf8), parent: 2, dir: true)
+            afp.nodes[41] = AFPStub.Node(name: Array("Old".utf8), parent: 40, dir: false, data: [4])
+            let dsi = DSIStub(afp)
+            defer { machine_close_appleshares(); dsi.thread.finish() }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_mount_appleshare("tcp:127.0.0.1:\(dsi.port)/StubVol", &err, err.count), "\(String(cString: err))")
+            _ = launchTestApp()
+            _ = initToolbox()
+            let spec = tb_NewPtr(70, false, true), ref = tb_NewPtr(2, false, true)
+            #expect(tb_FSMakeFSSpec(-2, 2, pstr(Array("ReadMe".utf8)), spec) == 0)
+            let vref = Int16(bitPattern: rd16(spec))
+            #expect(listing(vref, 2) == ["Café", "Folder", "Gone", "ReadMe"])
+            // ReadMe's file ID, and it open.
+            let fid = tb_NewPtr(Int32(HParamBlockRec_SIZEOF), false, true)
+            wr32(fid + UInt32(IOParam_ioNamePtr_off), pstr(Array("ReadMe".utf8)))
+            wr16(fid + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: vref))
+            wr32(fid + 48, 2)
+            #expect(tb_PBCreateFileIDRef(fid, false) == 0)
+            let fileID = rd32(fid + 54)
+            #expect(tb_FSpOpenDF(spec, 1, ref) == 0)
+            let readMeRef = Int16(bitPattern: rd16(ref))
+            // Folder's ID, and working directories on it and on Gone.
+            let (e1, folderPB) = catInfo(vref, 2, Array("Folder".utf8))
+            #expect(e1 == 0)
+            let folderID = rd32(folderPB + UInt32(DirInfo_ioDrDirID_off))
+            func openWD(_ dir: [UInt8]) -> Int16 {
+                let pb = tb_NewPtr(Int32(WDPBRec_SIZEOF), false, true)
+                wr16(pb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: vref))
+                wr32(pb + UInt32(WDPBRec_ioWDDirID_off), 2)
+                wr32(pb + UInt32(IOParam_ioNamePtr_off), pstr(dir))
+                #expect(tb_PBOpenWD(pb, false) == 0)
+                return Int16(bitPattern: rd16(pb + UInt32(IOParam_ioVRefNum_off)))
+            }
+            let folderWD = openWD(Array("Folder".utf8)), goneWD = openWD(Array("Gone".utf8))
+            #expect(catInfo(goneWD, 0, Array("Old".utf8)).0 == 0)
+            #expect(listing(folderWD, 0) == ["Inner", "Notes"])
+            let date0 = volumeDate(vref)
+
+            // Others change the server: a file added, one deleted, ReadMe
+            // renamed while open, Inner moved to the root, Folder renamed,
+            // Notes rewritten, a folder deleted with its file.
+            afp.nodes[50] = AFPStub.Node(name: Array("Added".utf8), parent: 2, dir: false, data: [5, 5, 5, 5, 5])
+            afp.nodes[19] = nil
+            afp.nodes[18]!.name = Array("Read Me Now".utf8)
+            afp.nodes[20]!.parent = 2
+            afp.nodes[17]!.name = Array("Stuff".utf8)
+            afp.nodes[30]!.data = AFPStub.pattern(10, 7)
+            afp.nodes[30]!.modified = 400 * 86400
+            afp.nodes[40] = nil
+            afp.nodes[41] = nil
+            afp.volumeDate += 60
+
+            // Within the few seconds a listing stays current, nothing yet.
+            #expect(listing(vref, 2) == ["Café", "Folder", "Gone", "ReadMe"])
+            // The volume's date says it changed: every listing out of date,
+            // and the volume's own date moves on.
+            appleshare_check_volumes()
+            #expect(volumeDate(vref) > date0)
+            #expect(listing(vref, 2) == ["Added", "Inner", "Read Me Now", "Stuff"])
+            // By name: the deleted not found, the renamed by its new one.
+            #expect(catInfo(vref, 2, [0x43, 0x61, 0x66, 0x8E]).0 == -43) // "Café"
+            #expect(catInfo(vref, 2, Array("ReadMe".utf8)).0 == -43)
+            let (e2, renamed) = catInfo(vref, 2, Array("Read Me Now".utf8))
+            #expect(e2 == 0 && rd32(renamed + UInt32(HFileInfo_ioFlLgLen_off)) == 10000)
+            // By ID: the folder keeps its directory ID, its working
+            // directory still leads to it; the deleted folder's is gone.
+            let (e3, byID) = catInfo(vref, folderID, nil)
+            #expect(e3 == 0 && name(byID) == Array("Stuff".utf8))
+            #expect(listing(folderWD, 0) == ["Notes"])
+            #expect(catInfo(goneWD, 0, Array("Old".utf8)).0 == -120) // dirNFErr
+            // The renamed file keeps its file ID; its open fork reads on.
+            wr32(fid + UInt32(IOParam_ioNamePtr_off), tb_NewPtr(256, false, true))
+            #expect(tb_PBResolveFileIDRef(fid, false) == 0)
+            #expect(name(fid) == Array("Read Me Now".utf8) && rd32(fid + 48) == 2)
+            #expect(readAll(readMeRef, 4) == Array(AFPStub.readMe[0..<4]))
+            #expect(tb_PBClose(io(readMeRef, 0, 0), false) == 0)
+            // Notes: its new size and date, and its new contents when opened.
+            let (e4, notes) = catInfo(folderWD, 0, Array("Notes".utf8))
+            #expect(e4 == 0 && rd32(notes + UInt32(HFileInfo_ioFlLgLen_off)) == 10)
+            #expect(rd32(notes + UInt32(HFileInfo_ioFlMdDat_off)) > rd32(renamed + UInt32(HFileInfo_ioFlMdDat_off)))
+            #expect(tb_FSMakeFSSpec(folderWD, 0, pstr(Array("Notes".utf8)), spec) == 0)
+            #expect(tb_FSpOpenDF(spec, 1, ref) == 0)
+            #expect(readAll(Int16(bitPattern: rd16(ref)), 64) == AFPStub.pattern(10, 7))
+            #expect(tb_PBClose(io(Int16(bitPattern: rd16(ref)), 0, 0), false) == 0)
+            // The file added, read from the server.
+            #expect(tb_FSMakeFSSpec(vref, 2, pstr(Array("Added".utf8)), spec) == 0)
+            #expect(tb_FSpOpenDF(spec, 1, ref) == 0)
+            let addedRef = Int16(bitPattern: rd16(ref))
+            #expect(readAll(addedRef, 64) == [5, 5, 5, 5, 5])
+
+            // A file deleted on the server while open stays as the program
+            // read it until closed, as the server would have kept it.
+            afp.nodes[50] = nil
+            machine_skip_time(4_000_000_000) // past a listing's few seconds
+            #expect(listing(vref, 2) == ["Added", "Inner", "Read Me Now", "Stuff"])
+            #expect(readAll(addedRef, 64) == [5, 5, 5, 5, 5])
+            #expect(tb_PBClose(io(addedRef, 0, 0), false) == 0)
+            #expect(listing(vref, 2) == ["Inner", "Read Me Now", "Stuff"])
+
+            // The program's own new file is not taken for another's.
+            #expect(tb_FSMakeFSSpec(vref, 2, pstr(Array("Mine".utf8)), spec) == -43)
+            #expect(tb_FSpCreate(spec, 0x7474_7874, 0x5445_5854, 0) == 0)
+            machine_skip_time(4_000_000_000)
+            #expect(listing(vref, 2) == ["Inner", "Mine", "Read Me Now", "Stuff"])
+
+            // A server without FPResolveID: a file moved out of a folder
+            // listed first is gone from it, and new where it went.
+            afp.resolvesIDs = false
+            afp.nodes[20]!.parent = 17
+            machine_skip_time(4_000_000_000)
+            #expect(listing(vref, 2) == ["Mine", "Read Me Now", "Stuff"])
+            #expect(listing(folderWD, 0) == ["Inner", "Notes"])
+
+            // The server's notices: a volume-changed notification makes
+            // every listing out of date at once; a message is fetched.
+            afp.nodes[60] = AFPStub.Node(name: Array("Late".utf8), parent: 2, dir: false)
+            dsi.attention(0x3001)
+            dsi.attention(0x2000)
+            // (the stub's second small packet may wait for the first's
+            // acknowledgment: looked at until both are in)
+            for _ in 0..<40 where !afp.commands.contains(38) {
+                usleep(25_000)
+                appleshare_check_volumes()
+            }
+            #expect(afp.commands.filter { $0 == 38 }.count == 1) // FPGetSrvrMsg
+            #expect(listing(vref, 2) == ["Late", "Mine", "Read Me Now", "Stuff"])
+            #expect(dsi.attentionsAcknowledged >= 2)
         }
     }
 }

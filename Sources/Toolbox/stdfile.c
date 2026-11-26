@@ -504,6 +504,7 @@ bool stdfile_request(machine_file_request *rq, char *path, size_t pathsize)
         wm_modal_closed();
         return false;
     }
+    appleshare_refresh_all(); /* the panel lists AppleShare volumes' cache folders itself */
     bool chosen = file_fn(rq, path, pathsize, file_ctx) && path[0];
     if (!chosen && drain_abandon()) /* the host closed its panel for a drain: shown again after resuming */
         return false;

@@ -26,6 +26,8 @@ asp_session *asp_open_at(uint32_t node /* at_peer */, uint8_t sls, int interval_
 int16_t asp_status_at(uint32_t node /* at_peer */, uint8_t sls, uint8_t *status, int cap, int *status_len);
 /* The server's attentions, to fn (called while the stack runs). */
 void asp_set_attention(asp_session *s, void (*fn)(void *ctx, uint16_t code), void *ctx);
+/* Without a routine, they are kept: up to max taken, oldest first. */
+int asp_take_attentions(asp_session *s, uint16_t *codes, int max);
 /* A command: the AFP result from the reply's CmdResult (or a session
  * failure), and the reply data (up to cap bytes; *rlen its length). */
 int asp_command(asp_session *s, const uint8_t *cmd, int len, uint8_t *reply, int cap, int *rlen);

@@ -33,10 +33,26 @@ void afp_idle(afp_session *s);
  * as for a server's restart. */
 void afp_after_resume(afp_session *s);
 
+/* The server's attention codes (AFP 2.1: bit 15 a shutdown and bit 14 a
+ * crash, the low 12 bits the minutes left; bit 13 a message waiting, for
+ * afp_server_message; bit 12 "don't reconnect".  Bits 13 and 12 together
+ * are AFP 2.2/3's server notification, its low bits what changed: 1 a
+ * volume, whose date afp_volume_date then gives).  What the server sent
+ * since the last call is read without waiting; up to max codes taken, in
+ * the order they came; the count returned. */
+enum { AFP_ATTN_SHUTDOWN = 0x8000, AFP_ATTN_CRASH = 0x4000, AFP_ATTN_MESSAGE = 0x2000, AFP_ATTN_NO_RECONNECT = 0x1000,
+       AFP_ATTN_NOTIFY = 0x3000, AFP_ATTN_VOLUME_CHANGED = 0x0001, AFP_ATTN_MINUTES = 0x0FFF };
+int afp_attentions(afp_session *s, uint16_t *codes, int max);
+/* The server's message (FPGetSrvrMsg), MacRoman, NUL-terminated ("" for none). */
+int afp_server_message(afp_session *s, char *out, size_t size);
+
 /* The server's volumes (MacRoman Pascal-less names, NUL-terminated). */
 int afp_volumes(afp_session *s, char (**names)[28], int *count);
 int afp_open_volume(afp_session *s, const char *name, uint16_t *volid);
 int afp_close_volume(afp_session *s, uint16_t vol);
+/* A volume's modification date (FPGetVolParms; Mac time), which changes
+ * with anything on it: an unchanged one, nothing to look at again. */
+int afp_volume_date(afp_session *s, uint16_t vol, uint32_t *mod_date);
 
 typedef struct {
     bool dir;
@@ -52,6 +68,10 @@ typedef struct {
 int afp_list(afp_session *s, uint16_t vol, uint32_t dir, afp_entry **entries, int *count);
 /* One file or directory by name in a directory. */
 int afp_stat(afp_session *s, uint16_t vol, uint32_t dir, const char *name, afp_entry *out);
+/* An object by its ID wherever it is now: a directory by its ID, a file by
+ * its file number (FPResolveID, AFP 2.1; -5024 kFPCallNotSupported where
+ * the server has none, -5034 kFPIDNotFound or -5018 when it is gone). */
+int afp_stat_id(afp_session *s, uint16_t vol, uint32_t id, bool dir, afp_entry *out);
 /* A whole fork read (*data malloc'd), or written (replacing it). */
 int afp_read_fork(afp_session *s, uint16_t vol, uint32_t dir, const char *name, bool rsrc, uint8_t **data,
                   size_t *len);

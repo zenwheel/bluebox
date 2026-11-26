@@ -43,6 +43,9 @@ struct asp_session {
     /* the workstation's attention routine, if it has one */
     void (*attn)(void *ctx, uint16_t code);
     void *attn_ctx;
+    /* or, with none, the codes kept for asp_take_attentions */
+    uint16_t attn_kept[8];
+    int nattn_kept;
 };
 
 static uint32_t user_bytes(int fn, int b1, int word) { return (uint32_t)fn << 24 | (uint32_t)(b1 & 0xFF) << 16 | (uint16_t)word; }
@@ -61,8 +64,15 @@ static void incoming(void *ctx, uint8_t skt, at_peer node, uint8_t rskt, uint16_
     case TICKLE: break; /* the server is there; no response */
     case ATTENTION:
         atp_host_respond(skt, node, rskt, tid, 1, (const uint8_t(*)[ATP_PKT])pkts, lens, NULL);
-        if (s->attn)
+        if (s->attn) {
             s->attn(s->attn_ctx, (uint16_t)user);
+        } else {
+            if (s->nattn_kept == 8)
+                memmove(s->attn_kept, s->attn_kept + 1, sizeof s->attn_kept - sizeof s->attn_kept[0]);
+            else
+                s->nattn_kept++;
+            s->attn_kept[s->nattn_kept - 1] = (uint16_t)user;
+        }
         break;
     case CLOSE_SESS:
         s->open = false;
@@ -156,6 +166,15 @@ void asp_set_attention(asp_session *s, void (*fn)(void *ctx, uint16_t code), voi
 {
     s->attn = fn;
     s->attn_ctx = ctx;
+}
+
+int asp_take_attentions(asp_session *s, uint16_t *codes, int max)
+{
+    int n = s->nattn_kept < max ? s->nattn_kept : max;
+    memcpy(codes, s->attn_kept, sizeof *codes * (size_t)n);
+    memmove(s->attn_kept, s->attn_kept + n, sizeof s->attn_kept[0] * (size_t)(s->nattn_kept - n));
+    s->nattn_kept -= n;
+    return n;
 }
 
 asp_session *asp_open(const char *nbp_name, uint8_t *status, int *status_len, char *err, size_t errlen)

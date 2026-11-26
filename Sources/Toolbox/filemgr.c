@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -462,27 +463,40 @@ static int mac_char_cmp(const uint8_t *a, const uint8_t *b, int n)
 /* The host name in `dir` for a Mac name: the same name when it exists,
  * else an entry whose Mac name matches ignoring case (as HFS does) or that
  * was shortened to it; else the plain conversion (for new files). */
+static bool find_component(const char *dir, const uint8_t *mac, int n, char *out, size_t outsize);
+
 static void host_component(const char *dir, const uint8_t *mac, int n, char *out, size_t outsize)
 {
     as_ensure_dir(dir[0] ? dir : "/"); /* an AppleShare folder looked into: from the server */
+    if (find_component(dir, mac, n, out, outsize))
+        return;
+    /* Not there: on an AppleShare volume, perhaps added on the server
+     * since the folder was listed. */
+    as_refresh_dir(dir[0] ? dir : "/");
+    find_component(dir, mac, n, out, outsize);
+}
+
+static bool find_component(const char *dir, const uint8_t *mac, int n, char *out, size_t outsize)
+{
     mac_to_host(mac, n, out, outsize);
     char full[PATH_MAX];
     struct stat st;
     snprintf(full, sizeof full, "%s/%s", dir, out);
     if (lstat(full, &st) == 0) {
         disk_name(full, out, outsize);
-        return;
+        return true;
     }
     if (stat(full, &st) == 0)
-        return;
+        return true;
     char *side = appledouble_sidecar_path(full);
     bool have_side = side && stat(side, &st) == 0;
     bb_free(side);
     if (have_side)
-        return;
+        return true;
     DIR *d = opendir(dir[0] ? dir : "/");
     if (!d)
-        return;
+        return false;
+    bool found = false;
     struct dirent *e;
     while ((e = readdir(d))) {
         const char *name = entry_name(dir, e->d_name);
@@ -492,10 +506,14 @@ static void host_component(const char *dir, const uint8_t *mac, int n, char *out
         int ml = host_to_mac(name, m);
         if (ml == n && !mac_char_cmp(m, mac, n)) {
             snprintf(out, outsize, "%s", name);
+            found = true;
             break;
         }
     }
     closedir(d);
+    if (!found)
+        mac_to_host(mac, n, out, outsize); /* a new file's */
+    return found;
 }
 
 /* Directories are recorded relative to the volume's folder ("" for its
@@ -993,6 +1011,8 @@ static void entry_path(const char *dir, const char *name, char *out, size_t outs
 static bool nth_entry(const char *dir, int n, bool files_only, char *out, size_t outsize)
 {
     char **names;
+    if (n == 1)
+        as_refresh_dir(dir); /* an enumeration starting: an AppleShare folder's listing brought up to date */
     int count = list_entries(dir, files_only, &names);
     bool ok = n >= 1 && n <= count;
     if (ok)
@@ -1500,8 +1520,9 @@ static int16_t load_fork(fcb *f)
 {
     mac_file mf;
     char err[256];
-    as_ensure_file(f->path); /* an AppleShare placeholder: its forks from the server */
-    if (!appledouble_read(f->path, &mf, err, sizeof err))
+    /* An AppleShare placeholder: its forks from the server (a file gone
+     * from there is not found). */
+    if (!as_ensure_file(f->path) || !appledouble_read(f->path, &mf, err, sizeof err))
         return fnfErrF;
     uint8_t *src = f->rsrc ? mf.rsrc : mf.data;
     size_t n = f->rsrc ? mf.rsrc_len : mf.data_len;
@@ -2292,6 +2313,51 @@ static void retarget(const char *from, const char *to)
             fcbs[i].parid = parent_id_of(np);
             host_pname(fcbs[i].name, np);
         }
+    rm_paths_moved(from, to);
+}
+
+/* ---- Changes underneath: an AppleShare volume's server (appleshare.c) ---- */
+
+void fm_host_moved(const char *from, const char *to)
+{
+    retarget(from, to);
+    catalog_moved(from, to);
+}
+
+void fm_host_deleted(const char *path)
+{
+    forget_nodes(path);
+    catalog_moved(path, NULL);
+}
+
+bool fm_path_in_use(const char *path)
+{
+    for (int i = 0; i < MAX_FCBS; i++)
+        if (fcbs[i].used && fcbs[i].path[0] && under(fcbs[i].path, path))
+            return true;
+    return rm_open_under(path);
+}
+
+/* The volume changed: its folder's date (which GetVInfo reports) and its
+ * control block's, later than before, by the machine's clock. */
+void fm_volume_touched(const char *root)
+{
+    struct stat st;
+    if (stat(root, &st) != 0)
+        return;
+    time_t t = (time_t)machine_unix_now();
+    if (t <= st.st_mtime)
+        t = st.st_mtime + 1;
+    struct timeval tv[2] = { { st.st_atime, 0 }, { t, 0 } };
+    utimes(root, tv);
+    mount *m = mount_of_path(root);
+    if (!m || strcmp(m->root, root))
+        return;
+    uint32_t vc, vm;
+    host_times(root, &vc, &vm);
+    for (gaddr v = rd32(LM_VCBQHdr + 2); v; v = rd32(v))
+        if ((int16_t)rd16(v + VCB_vcbVRefNum_off) == m->vref)
+            wr32(v + VCB_vcbLsMod_off, vm);
 }
 
 static int16_t create_file(const char *path)
@@ -3045,6 +3111,11 @@ static int16_t get_cat_info(gaddr pb, char *path)
         int32_t d = base_dir(vref, dirid, true);
         if (!d || !host_of_dir(d, path, PATH_MAX))
             return dirNFErr;
+        /* On an AppleShare volume: still there, and where (its folder's
+         * listing brought up to date when old)? */
+        as_refresh_parent(path);
+        if (!host_of_dir(d, path, PATH_MAX) || !exists(path))
+            return dirNFErr;
         if (namep) {
             if (d == ROOT_ID)
                 gput(namep, vol_name, (uint32_t)vol_name[0] + 1);
@@ -3057,6 +3128,7 @@ static int16_t get_cat_info(gaddr pb, char *path)
         int16_t err = resolve(vref, dirid, namep, true, path, PATH_MAX);
         if (err)
             return err;
+        as_refresh_parent(path); /* on an AppleShare volume: as the server has it now */
         if (!exists(path))
             return fnfErrF;
     }
@@ -4507,7 +4579,7 @@ typedef struct {
 /* Depth first over a folder: false once enough matches are found. */
 static bool search_dir(cat_search *cs, const char *dir, int depth)
 {
-    as_ensure_dir(dir);
+    as_refresh_dir(dir);
     DIR *d = opendir(dir);
     if (!d || depth > 64) {
         if (d)
@@ -4592,6 +4664,8 @@ int16_t tb_PBCreateFileIDRef(gaddr pb, bool async)
 static bool file_of_id(int32_t id, char *path, size_t size)
 {
     struct stat st;
+    if (id >= 0x10000 && host_of_dir(id - 0x10000, path, size))
+        as_refresh_parent(path); /* an AppleShare file renamed, moved or deleted on the server */
     return id >= 0x10000 && host_of_dir(id - 0x10000, path, size) && !stat(path, &st) && !S_ISDIR(st.st_mode) &&
            visible(path);
 }
@@ -4604,7 +4678,7 @@ int16_t tb_PBResolveFileIDRef(gaddr pb, bool async)
     gaddr namep = rd32(pb + IOParam_ioNamePtr_off);
     if (namep)
         put_name(namep, path);
-    wr32(pb + FIDParam_ioSrcDirID, (uint32_t)parent_id_of(path));
+    wr32(pb + FIDParam_ioSrcDirID, (uint32_t)out_id(parent_id_of(path))); /* a mounted volume's root is 2 */
     return noErr;
 }
 
@@ -5349,6 +5423,7 @@ bool fm_is_host_root(const char *host) { return at_root(host); }
 int fm_list_dir(const char *dir, char ***paths)
 {
     char **names;
+    as_refresh_dir(dir);
     int count = list_entries(dir, false, &names);
     for (int i = 0; i < count; i++) {
         char full[PATH_MAX];

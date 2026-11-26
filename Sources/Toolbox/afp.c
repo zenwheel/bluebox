@@ -11,7 +11,8 @@
  * FPWrite's block and then its data, the write offset saying where the
  * data starts.  The server sends DSITickle when it has heard nothing in a
  * while, closing the session if it goes unanswered, and DSIAttention for
- * news (ignored here).
+ * news: a 16-bit attention code, kept for afp_attentions (a volume
+ * changed, a message waiting, a shutdown coming), and acknowledged.
  *
  * AFP itself: a call is a command byte and its parameters, big-endian,
  * the reply a 32-bit result (0, or kFPAccessDenied -5000 and on) and
@@ -59,9 +60,9 @@ enum {
 /* AFP commands */
 enum {
     FPCloseVol = 2, FPCloseFork = 4, FPCreateDir = 6, FPCreateFile = 7, FPDelete = 8, FPEnumerate = 9,
-    FPGetSrvrParms = 16, FPLogin = 18, FPLogout = 20, FPMoveAndRename = 23, FPOpenVol = 24, FPOpenFork = 26,
-    FPRead = 27, FPRename = 28, FPSetForkParms = 31, FPWrite = 33, FPGetFileDirParms = 34,
-    FPSetFileDirParms = 35,
+    FPGetSrvrParms = 16, FPGetVolParms = 17, FPLogin = 18, FPLogout = 20, FPMoveAndRename = 23, FPOpenVol = 24,
+    FPOpenFork = 26, FPRead = 27, FPRename = 28, FPSetForkParms = 31, FPWrite = 33, FPGetFileDirParms = 34,
+    FPSetFileDirParms = 35, FPGetSrvrMsg = 38, FPResolveID = 41,
 };
 /* File and directory bitmaps */
 enum {
@@ -72,7 +73,7 @@ enum {
 };
 enum { FILE_BITMAP = B_ATTR | B_PARENT | B_CREATE | B_MODIFY | B_FINDER | B_LONGNAME | B_NODE | B_DATALEN | B_RSRCLEN,
        DIR_BITMAP = B_ATTR | B_PARENT | B_CREATE | B_MODIFY | B_FINDER | B_LONGNAME | B_NODE };
-enum { VOL_ID_BIT = 0x20, LONG_NAMES = 2 };
+enum { VOL_MODIFY_BIT = 0x8, VOL_ID_BIT = 0x20, LONG_NAMES = 2 };
 /* DSI */
 enum { DSI_CLOSE = 1, DSI_COMMAND = 2, DSI_GETSTATUS = 3, DSI_OPEN = 4, DSI_TICKLE = 5, DSI_WRITE = 6,
        DSI_ATTENTION = 8 };
@@ -108,6 +109,9 @@ struct afp_session {
     int nvols;
     uint8_t *buf; /* replies */
     int bufcap;
+    /* attention codes the server sent, not yet taken (afp_attentions) */
+    uint16_t attn[8];
+    int nattn;
 };
 
 /* ---------------------------------------------------------------------- */
@@ -238,6 +242,56 @@ static void dsi_lost(afp_session *s)
     s->alive = false;
 }
 
+static void keep_attention(afp_session *s, uint16_t code)
+{
+    if (s->nattn == (int)(sizeof s->attn / sizeof s->attn[0]))
+        memmove(s->attn, s->attn + 1, sizeof s->attn - sizeof s->attn[0]); /* the oldest dropped */
+    else
+        s->nattn++;
+    s->attn[s->nattn - 1] = code;
+}
+
+/* A request from the server (its header read): a tickle answered, an
+ * attention kept and acknowledged, a close.  False when the session is
+ * lost. */
+static bool server_request(afp_session *s, const uint8_t *h)
+{
+    uint32_t len = g32(h + 8);
+    uint8_t data[16];
+    uint32_t keep = len < sizeof data ? len : (uint32_t)sizeof data;
+    if (!read_full(s->fd, data, keep) || !skip(s->fd, len - keep)) {
+        dsi_lost(s);
+        return false;
+    }
+    switch (h[1]) {
+    case DSI_TICKLE: dsi_send(s, 0, DSI_TICKLE, s->reqid++, 0, NULL, 0, NULL, 0); break;
+    case DSI_ATTENTION:
+        if (keep >= 2)
+            keep_attention(s, g16(data));
+        dsi_send(s, 1, DSI_ATTENTION, g16(h + 2), 0, NULL, 0, NULL, 0);
+        break;
+    case DSI_CLOSE: dsi_lost(s); return false;
+    }
+    return true;
+}
+
+/* What the server sent while no call was waiting, read without waiting. */
+static void dsi_drain(afp_session *s)
+{
+    struct pollfd pf = { s->fd, POLLIN, 0 };
+    while (s->alive && poll(&pf, 1, 0) == 1) {
+        uint8_t h[DSI_HDR];
+        if (!read_full(s->fd, h, DSI_HDR)) {
+            dsi_lost(s);
+            break;
+        }
+        if (h[0] == 0)
+            server_request(s, h);
+        else if (!skip(s->fd, g32(h + 8))) /* a reply no call waits for */
+            dsi_lost(s);
+    }
+}
+
 /* A DSI request and its reply (data into s->buf): the error code field. */
 static int dsi_call(afp_session *s, int cmd, const uint8_t *a, int alen, const uint8_t *b, int blen, uint32_t code,
                     int *rlen)
@@ -258,16 +312,8 @@ static int dsi_call(afp_session *s, int cmd, const uint8_t *a, int alen, const u
         }
         uint32_t len = g32(h + 8);
         if (h[0] == 0) { /* the server's request */
-            if (!skip(s->fd, len)) {
-                dsi_lost(s);
+            if (!server_request(s, h))
                 return kFPSessClosed;
-            }
-            if (h[1] == DSI_TICKLE)
-                dsi_send(s, 0, DSI_TICKLE, s->reqid++, 0, NULL, 0, NULL, 0);
-            else if (h[1] == DSI_CLOSE) {
-                dsi_lost(s);
-                return kFPSessClosed;
-            }
             continue;
         }
         if (g16(h + 2) != id || h[1] != cmd) {
@@ -507,16 +553,30 @@ void afp_idle(afp_session *s)
     if (s->tcp) {
         /* a tickle, and whatever the server sent meanwhile */
         dsi_send(s, 0, DSI_TICKLE, s->reqid++, 0, NULL, 0, NULL, 0);
-        struct pollfd pf = { s->fd, POLLIN, 0 };
-        while (s->alive && poll(&pf, 1, 0) == 1) {
-            uint8_t h[DSI_HDR];
-            if (!read_full(s->fd, h, DSI_HDR) || !skip(s->fd, g32(h + 8)) || (h[0] == 0 && h[1] == DSI_CLOSE))
-                dsi_lost(s);
-        }
+        dsi_drain(s);
     } else {
         asp_tickle(s->asp);
         s->last_sent = now_secs();
     }
+}
+
+int afp_attentions(afp_session *s, uint16_t *codes, int max)
+{
+    if (!s)
+        return 0;
+    if (s->tcp && s->alive)
+        dsi_drain(s);
+    else if (!s->tcp && s->asp) {
+        uint16_t c[8];
+        int n = asp_take_attentions(s->asp, c, 8);
+        for (int i = 0; i < n; i++)
+            keep_attention(s, c[i]);
+    }
+    int n = s->nattn < max ? s->nattn : max;
+    memcpy(codes, s->attn, sizeof *codes * (size_t)n);
+    memmove(s->attn, s->attn + n, sizeof s->attn[0] * (size_t)(s->nattn - n));
+    s->nattn -= n;
+    return n;
 }
 
 void afp_after_resume(afp_session *s)
@@ -626,6 +686,50 @@ int afp_open_volume(afp_session *s, const char *name, uint16_t *volid)
     if (strlen(name) > 27)
         return kFPParmErr;
     RETRYING(s, open_volume(s, name, volid));
+}
+
+static int volume_date(afp_session *s, uint16_t vol, uint32_t *mod_date)
+{
+    block k = { .n = 0 };
+    p8(&k, FPGetVolParms);
+    p8(&k, 0);
+    p16(&k, vol);
+    p16(&k, VOL_MODIFY_BIT);
+    int n, r = call(s, &k, &n);
+    if (r != 0)
+        return r;
+    if (n < 6)
+        return kFPMiscErr;
+    *mod_date = mac_time(g32(s->buf + 2));
+    return 0;
+}
+
+int afp_volume_date(afp_session *s, uint16_t vol, uint32_t *mod_date) { RETRYING(s, volume_date(s, vol, mod_date)); }
+
+static int server_message(afp_session *s, char *out, size_t size)
+{
+    block k = { .n = 0 };
+    p8(&k, FPGetSrvrMsg);
+    p8(&k, 0);
+    p16(&k, 1); /* the server message, not the login one */
+    p16(&k, 1); /* "get the message" */
+    int n, r = call(s, &k, &n);
+    if (r != 0)
+        return r;
+    if (n < 5 || 5 + s->buf[4] > n)
+        return kFPMiscErr;
+    size_t l = s->buf[4] < size ? s->buf[4] : size - 1;
+    memcpy(out, s->buf + 5, l);
+    out[l] = 0;
+    return 0;
+}
+
+int afp_server_message(afp_session *s, char *out, size_t size)
+{
+    if (!size)
+        return kFPParmErr;
+    out[0] = 0;
+    RETRYING(s, server_message(s, out, size));
 }
 
 int afp_close_volume(afp_session *s, uint16_t vol)
@@ -797,6 +901,31 @@ int afp_stat(afp_session *s, uint16_t vol, uint32_t dir, const char *name, afp_e
     if (!name_ok(name))
         return kFPParmErr;
     RETRYING(s, stat_entry(s, vol, dir, name, out));
+}
+
+/* A file by its number (FPResolveID), or a directory by its ID (its
+ * parameters with an empty path from it). */
+static int stat_id(afp_session *s, uint16_t vol, uint32_t id, bool dir, afp_entry *out)
+{
+    if (dir)
+        return stat_entry(s, vol, id, "", out);
+    block k = { .n = 0 };
+    p8(&k, FPResolveID);
+    p8(&k, 0);
+    p16(&k, vol);
+    p32(&k, id);
+    p16(&k, FILE_BITMAP);
+    int n, r = call(s, &k, &n);
+    if (r != 0)
+        return r;
+    if (n < 2 || !parse_params(s->buf + 2, n - 2, false, g16(s->buf), out))
+        return kFPMiscErr;
+    return 0;
+}
+
+int afp_stat_id(afp_session *s, uint16_t vol, uint32_t id, bool dir, afp_entry *out)
+{
+    RETRYING(s, stat_id(s, vol, id, dir, out));
 }
 
 /* ---------------------------------------------------------------------- */

@@ -454,12 +454,33 @@ bool fm_last_data_fork(char *out, size_t outsize); /* the data fork opened last 
 /* AppleShare volumes mirrored into cache folders (appleshare.c): a folder
  * filled from the server before it is looked into, and changes sent back. */
 void as_ensure_dir(const char *host_dir);
-void as_ensure_file(const char *path); /* a placeholder's forks fetched before they are read */
+bool as_ensure_file(const char *path); /* a placeholder's forks fetched before they are read; false: gone from the server */
 void as_file_changed(const char *path);
 void as_dir_created(const char *path);
 void as_deleted(const char *path);
 void as_moved(const char *from, const char *to);
-void as_idle(void); /* at event calls: idle sessions kept open */
+void as_idle(void); /* at event calls: idle sessions kept open, the server's notices taken */
+/* Kept current (appleshare.c): a folder a program enumerates is listed
+ * again when its listing is a few seconds old (or the volume changed),
+ * the difference merged into the cache; a name not found, an ID used,
+ * the same for the folder it is (or was) in. */
+void as_refresh_dir(const char *host_dir);
+void as_refresh_parent(const char *path);
+/* Before the host's file panels, which list the cache folders themselves:
+ * every folder listed again that is out of date. */
+void appleshare_refresh_all(void);
+/* The volumes' dates and the servers' notices looked at now (as_idle does
+ * every few seconds with a host; tests). */
+void appleshare_check_volumes(void);
+/* Changes underneath the File Manager, made by the AppleShare mirror
+ * (filemgr.c): an object moved or renamed keeps its directory ID or file
+ * number, as do its open forks and working directories and the catalog's
+ * records; one deleted loses them; whether anything at or under a path
+ * is open; the volume's modification date moved on. */
+void fm_host_moved(const char *from, const char *to);
+void fm_host_deleted(const char *path);
+bool fm_path_in_use(const char *path);
+void fm_volume_touched(const char *root);
 bool appleshare_mount_now(const char *spec, char *err, size_t errlen); /* mounted while the program runs */
 int16_t fm_mount_folder_now(const char *root, const char *name, int16_t *drive); /* a folder as a volume, now */
 void notify_host(int id, const char *text); /* a host notification of ours (notify.c) */
@@ -1311,6 +1332,10 @@ bool cglue_check(char *missing, size_t size);
 /* An open resource file's fork, by its reference number (rsrcmgr.c). */
 bool rm_fork_of(int16_t rn, const uint8_t **data, uint32_t *len);
 bool rm_host_path(int16_t rn, char *out, size_t outsize);
+/* Whether a resource file at or under a host path is open; open ones
+ * there now at another (a rename or move under them). */
+bool rm_open_under(const char *path);
+void rm_paths_moved(const char *from, const char *to);
 /* The File Manager writing a resource file's fork by its reference number:
  * the bytes from pos (zeros up to it past the end), or a new length. */
 int16_t rm_fork_write(int16_t rn, uint32_t pos, const uint8_t *src, uint32_t n);

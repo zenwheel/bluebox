@@ -247,7 +247,8 @@ void catalog_moved(const char *from, const char *to)
 {
     if (!open_db())
         return;
-    static const char *const tables[] = { "dirinfo", "comments", "putback" };
+    /* (the desktop databases' applications too: one moved is found where it went) */
+    static const char *const tables[] = { "dirinfo", "comments", "putback", "dt_appls" };
     for (size_t i = 0; i < sizeof tables / sizeof tables[0]; i++) {
         char sql[256];
         if (to)
