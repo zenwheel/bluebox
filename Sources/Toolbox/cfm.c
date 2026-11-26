@@ -1930,6 +1930,27 @@ bool cfm_has_ppc(void)
     return false;
 }
 
+/* The current resource file's cfrg 0 names a 68k application fragment
+ * (CFM-68K) and no PowerPC one. */
+bool cfm_has_m68k_only(void)
+{
+    gaddr h = tb_Get1Resource((int32_t)fourcc("cfrg"), 0);
+    if (!h || !rd32(h) || tb_GetHandleSize(h) < 32 || cfm_has_ppc())
+        return false;
+    gaddr p = rd32(h);
+    uint32_t n = rd32(p + 28);
+    gaddr m = p + 32;
+    for (uint32_t i = 0; i < n; i++) {
+        if (rd32(m) == 0x6D36386Bu /* m68k */ && rd8(m + 22) == kApplicationCFrag)
+            return true;
+        uint16_t size = rd16(m + 40);
+        if (!size)
+            break;
+        m += size;
+    }
+    return false;
+}
+
 /* The one context: the application's (a CFragContextID). */
 #define CFM_CONTEXT 1
 

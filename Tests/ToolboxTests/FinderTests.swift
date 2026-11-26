@@ -228,6 +228,11 @@ extension BlueBox {
             #expect(tb_PBControl(pb, false) == 0)
             let icon = rd32(pb + UInt32(CntrlParam_csParam_off))
             #expect(icon != 0 && (0..<256).contains { rd8(icon + UInt32($0)) != 0 })
+            // and after it the string Get Info shows for where it is
+            // (SoftPC copies it out)
+            let whereLen = rd8(icon + 256)
+            #expect(whereLen > 0 && whereLen < 64)
+            #expect((0..<UInt32(whereLen)).allSatisfy { (0x20..<0x7F).contains(rd8(icon + 257 + $0)) })
             wr16(pb + UInt32(CntrlParam_csCode_off), 23)
             #expect(tb_PBControl(pb, false) == 0 && rd32(pb + UInt32(CntrlParam_csParam_off)) & 0xFF == 1)
             wr16(pb + UInt32(CntrlParam_csCode_off), 99)

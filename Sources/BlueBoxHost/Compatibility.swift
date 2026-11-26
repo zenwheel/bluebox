@@ -261,6 +261,10 @@ public let knownMachineRequirements: [ProgramKey: Known<String>] = [
                        why: macWriteTrap4),
     ProgramKey(0x4D41_4341, name: "MacWrite 4.5"): Known("plus", program: "MacWrite 4.5 (1985)", /* MACA */
                        why: macWriteTrap4),
+    ProgramKey(0x3F3F_3F3F, name: "MazeWars"): Known("plus", program: "MazeWars (1986)", /* ???? */
+                       why: "its AppleTalk calls return through MOVE SR,-(SP) and RTE, a 68000's frame; a "
+                           + "later processor's RTE takes a format word more, and it jumped to an address "
+                           + "in a register it had just popped wrongly"),
     0x4C41_5A48: Known("plus", program: "LAZlife 2.0c (1987)", /* LAZH */
                        why: "on the big colour screen its Go writes past its blocks and runs into an F-line "
                            + "word"),

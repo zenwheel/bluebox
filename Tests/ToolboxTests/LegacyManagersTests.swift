@@ -258,6 +258,30 @@ extension BlueBox {
             #expect(ppcErr("SCSIDeregisterBus", [pb]) == -7869)
         }
 
+        /// SCSIExecIO's completion routine is Pascal by the headers (it takes
+        /// the PB off the stack, as MaxCelloReader's does) and may be C (it
+        /// leaves it): the caller's stack is as it was after either.
+        @Test func scsiCompletionLeavesTheStackAsItWas() {
+            let count = tb_NewPtr(4, false, true)
+            let bump: [UInt16] = [0x52B9, hiWord(count), loWord(count)] // ADDQ.L #1,count
+            let pascal = bump + [0x2E9F, 0x4E75]                          // MOVE.L (A7)+,(A7); RTS
+            let c = bump + [0x4E75]                                       // RTS
+            for (n, routine) in [pascal, c].enumerated() {
+                let done = tb_NewPtr(16, false, true)
+                for (i, w) in routine.enumerated() { wr16(done + UInt32(i * 2), w) }
+                let pb = tb_NewPtr(176, false, true)
+                wr16(pb + 6, 176)
+                wr8(pb + 8, 1)                   // SCSIExecIO to target 2
+                wr32(pb + 12, 0x0000_0200)
+                wr32(pb + 16, done)
+                // MOVE.L A7,D5; MOVEA.L #pb,A0; MOVEQ #1,D0; _SCSIAtomic; MOVE.L A7,D4
+                #expect(run68k([0x2A0F, 0x207C, hiWord(pb), loWord(pb), 0x7001, 0xA089, 0x280F, 0xA9F4])
+                    == "ExitToShell")
+                #expect(rd32(count) == UInt32(n + 1))
+                #expect(g_cpu!.pointee.d.4 == g_cpu!.pointee.d.5)
+            }
+        }
+
         @Test func ataManagerHasNoBuses() {
             let pb = tb_NewPtr(96, false, true)
             wr8(pb + 6, 1)

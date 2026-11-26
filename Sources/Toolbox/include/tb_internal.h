@@ -930,6 +930,9 @@ uint32_t thread_stack_space(void);
 gaddr thread_ppc_stack_bottom(gaddr sp);
 extern bool g_ppc_mode;
 bool cfm_has_ppc(void);
+/* Its cfrg 0 names only a CFM-68K application fragment, which needs the
+ * CFM-68K runtime Blue Box doesn't have. */
+bool cfm_has_m68k_only(void);
 void cfm_reset(void);   /* a launch: no fragments, no PowerPC processor yet */
 bool cfm_ppc_cpu(void); /* the PowerPC processor, set up when first needed */
 void gestalt_powerpc(void);

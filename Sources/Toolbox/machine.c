@@ -1077,6 +1077,13 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
         start_jit(app_path);
         return cfm_launch(app_path, err, errlen);
     }
+    /* A CFM-68K application: its CODE 0 has an empty jump table (the
+     * Process Manager hands such a program to the CFM-68K runtime), so
+     * started as a classic one it runs through empty memory. */
+    if (cfm_has_m68k_only()) {
+        snprintf(err, errlen, "a CFM-68K application, which needs the CFM-68K runtime Blue Box doesn't have");
+        return false;
+    }
     /* An installer is told it runs on a PowerPC Mac, as a 68k installer
      * was on a Power Mac, with what a PowerPC program sees (Mac OS 8.1,
      * Open Transport, the Code Fragment Manager), so a fat one installs the

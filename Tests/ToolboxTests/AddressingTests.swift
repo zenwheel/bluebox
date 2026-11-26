@@ -351,5 +351,34 @@ extension BlueBox {
             #expect(rd32(UInt32(LM_CurrentA5)) > 0x0100_0000)
             bootMachine()
         }
+
+        /// A CFM-68K application (a cfrg naming a 68k application fragment,
+        /// and a CODE 0 whose jump table is empty) is refused with a reason
+        /// rather than started at an empty jump table.
+        @Test func cfm68kApplicationsAreRefused() throws {
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let jt = cat(be16(0), be16(0x3F3C), be16(6), be16(0xA9F0))
+            var member = Array("m68k".utf8) + [0, 0, 0, 0] + be32(0) + be32(0) + be32(0) + be16(0) + [1, 1]
+            member += be32(0) + be32(0) + be32(0) + be32(0)
+            member += be16(44) + [1] + Array("A".utf8)
+            let cfrg = be32(0) + be32(0) + be32(1) + be32(0) + be32(0) + be32(0) + be32(0) + be32(1) + member
+            var fork = buildFork([
+                TestResource(type: "CODE", id: 0, data: cat(be32(32), be32(0), be32(0), be32(0), jt)),
+                TestResource(type: "CODE", id: 6, data: cat(be16(0), be16(1), be16(0xA9F4))),
+                TestResource(type: "cfrg", id: 0, data: cfrg),
+            ])
+            let path = dir.appendingPathComponent("CFM68K").path
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(path, &f, &err, err.count))
+            bootMachine()
+            #expect(!machine_launch(path, &err, err.count))
+            #expect(String(cString: err).contains("CFM-68K"))
+            bootMachine()
+        }
     }
 }

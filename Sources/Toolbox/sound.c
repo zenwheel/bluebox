@@ -627,7 +627,7 @@ static sndcmd read_cmd(gaddr p)
     return (sndcmd){ rd16(p), (int16_t)rd16(p + 2), (int32_t)rd32(p + 4) };
 }
 
-static void call_at_interrupt(gaddr fn);
+static void call_at_interrupt(gaddr fn, uint32_t arg_bytes);
 
 static void call_back(channel *c, sndcmd cmd)
 {
@@ -640,7 +640,7 @@ static void call_back(channel *c, sndcmd cmd)
     wr32(cp + 4, (uint32_t)cmd.p2);
     cpu_push32(g_cpu, c->chan);
     cpu_push32(g_cpu, cp);
-    call_at_interrupt(proc);
+    call_at_interrupt(proc, 8);
     tb_DisposePtr(cp);
 }
 
@@ -792,15 +792,21 @@ static void dispatch(channel *c, sndcmd cmd, gaddr result_cmd)
  * interrupt level, where a Mac ran it: interrupt-time work waits until it
  * returns.  Run at the program's level, the clock pump inside a long one
  * (PlayerPRO's doubleBack mixes its music) refilled the same channel again
- * from within, and the program's half-made buffer state crashed it. */
-static void call_at_interrupt(gaddr fn)
+ * from within, and the program's half-made buffer state crashed it.
+ * The routine is Pascal and takes its arguments (arg_bytes of them, pushed
+ * already) off the stack; one that ends in a plain RTS (Leisure Suit Larry
+ * 1 Enhanced's doubleBack) leaves them, and the stack is put back as the
+ * Sound Manager's interrupt handler left it either way. */
+static void call_at_interrupt(gaddr fn, uint32_t arg_bytes)
 {
+    uint32_t sp = g_cpu->a[7] + arg_bytes;
     uint16_t sr = g_cpu->sr;
     if (!(sr & 0x0700))
         g_cpu->sr = (uint16_t)((sr & ~0x0700) | 0x0100);
     idle_interrupt_enter();
     guest_call(fn);
     idle_interrupt_leave();
+    g_cpu->a[7] = sp;
     g_cpu->sr = (uint16_t)((g_cpu->sr & ~0x0700) | (sr & 0x0700));
 }
 
@@ -846,7 +852,7 @@ static void pump_double(channel *c)
         if (back) {
             cpu_push32(g_cpu, c->chan);
             cpu_push32(g_cpu, buf);
-            call_at_interrupt(back);
+            call_at_interrupt(back, 8);
         }
     }
 }
@@ -2195,7 +2201,7 @@ static void file_play_done(channel *c, bool call_completion)
     c->file_completion = 0;
     if (call_completion && proc && c->chan && c->chan != 0xFFFFFFFFu) {
         cpu_push32(g_cpu, c->chan);
-        call_at_interrupt(proc);
+        call_at_interrupt(proc, 4);
     }
 }
 

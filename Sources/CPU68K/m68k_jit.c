@@ -1788,10 +1788,16 @@ static void exec_insn(tctx *t, uint32_t len, uint32_t left)
     a64_cmp(b, 0, 9);
     uint32_t away = a64_here(b);
     a64_bcond(b, A64_NE, 0);
+    /* An instruction that set SR's T bit (MOVE, ORI or EORI to SR): the
+     * rest traced, in the interpreter. */
+    a64_ldst(b, A64_LDRH, 0, HC, FIELD(sr));
+    uint32_t traced = a64_here(b);
+    a64_tbz(b, true, 0, 15, 0);
     a64_ldst(b, A64_LDRB, 0, HC, FIELD(halted));
     uint32_t stays = a64_here(b);
     a64_cbz(b, false, 0, 0);
     a64_patch_here(b, away);
+    a64_patch_here(b, traced);
     if (left)
         a64_addsub_imm(b, A64_ADDI, true, HB, HB, left);
     jit_exit_plain(b);
@@ -2170,7 +2176,9 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
         uint64_t done = c->icount - start;
         if (done >= max)
             break;
-        if (!run_block(c, max - done)) {
+        /* Tracing (SR's T bit): the interpreter, which takes the trace
+         * exception after each instruction. */
+        if ((c->sr & SR_T) || !run_block(c, max - done)) {
             cpu_step(c);
             st.interpreted++;
             check_mode(c);

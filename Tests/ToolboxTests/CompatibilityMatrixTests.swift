@@ -105,6 +105,9 @@ import Testing
         let moose = knownRows(for: ProgramIdentity(creator: 0x444D_4F56, type: 0x6466_696C, deskAccessories: ["Talking Moose"]))
         #expect(Set(moose.map { "\($0.option) \($0.value)" }) == ["depth 1", "cpu 68000"])
         #expect(knownRows(for: ProgramIdentity(creator: 0x4341_5350)).map(\.value) == ["32"])
+        // MazeWars has no creator of its own: known by its name, and only so.
+        #expect(knownRows(for: ProgramIdentity(creator: 0x3F3F_3F3F, name: "MazeWars")).map(\.value) == ["plus"])
+        #expect(knownRows(for: ProgramIdentity(creator: 0x3F3F_3F3F, name: "Other")).isEmpty)
         #expect(requiredDepth(program: ProgramIdentity(creator: 0x506F_C450), over: nil) == 8)
         #expect(requiredDepth(program: ProgramIdentity(creator: 0x506F_C450), over: 4) == nil)
     }

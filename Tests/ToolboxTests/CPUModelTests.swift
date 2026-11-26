@@ -156,6 +156,37 @@ extension BlueBox {
             }
         }
 
+        /// Trace mode: with SR's T bit set, vector 9 after each
+        /// instruction (dBASE Mac decrypts its code in its trace handler).
+        @Test func traceExceptions() {
+            for model: Int32 in [68000, 68020, 68040] {
+                withModel(model) {
+                    // A handler counting in D7: ORI sets T, three NOPs and
+                    // the ANDI that clears it are traced, the trap after isn't.
+                    let handler = tb_NewPtr(4, true, false)
+                    wr16(handler, 0x5287)       // ADDQ.L #1,D7
+                    wr16(handler + 2, 0x4E73)   // RTE
+                    wr32(9 * 4, handler)
+                    let reason = runAt { _ in
+                        [0x7E00, 0x007C, 0x8000, 0x4E71, 0x4E71, 0x4E71, 0x027C, 0x7FFF, 0xA9F4]
+                    }
+                    #expect(reason == "ExitToShell", "\(model)")
+                    #expect(g_cpu!.pointee.d.7 == 4, "\(model)")
+                    // The frame: format 2 with the traced instruction's address.
+                    catchVector(9)
+                    var code0: UInt32 = 0
+                    runAt { code in code0 = code; return [0x007C, 0x8000, 0x4E71, 0xA9F4] }
+                    #expect(g_cpu!.pointee.stopped, "\(model)")
+                    let sp = g_cpu!.pointee.a.7
+                    #expect(rd16(sp) & 0x8000 != 0 && rd32(sp + 2) == code0 + 6, "\(model)")
+                    if model != 68000 {
+                        #expect(rd16(sp + 6) == 0x2024, "\(model)")
+                        #expect(rd32(sp + 8) == code0 + 4, "\(model)")
+                    }
+                }
+            }
+        }
+
         /// The 68020's and 68030's instruction caches: code a program
         /// changes itself runs as it was until the cache is flushed; the
         /// Toolbox's own stores (BlockMove) flush what they cover; the

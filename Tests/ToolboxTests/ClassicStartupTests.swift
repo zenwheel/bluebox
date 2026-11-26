@@ -216,6 +216,7 @@ extension BlueBox {
             #expect(tb_PBControl(pb, false) == 0 && rd32(st) == 4)
             wr16(pb + UInt32(CntrlParam_csCode_off), 21)
             #expect(tb_PBControl(pb, false) == 0 && rd32(st) != 0)
+            #expect(rd8(rd32(st) + 256) > 0 && rd8(rd32(st) + 256) < 64) // the where string after it
             wr16(pb + UInt32(CntrlParam_csCode_off), 7)
             #expect(tb_PBControl(pb, false) == -65)
             wr16(pb + UInt32(CntrlParam_csCode_off), 5)

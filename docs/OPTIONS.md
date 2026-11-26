@@ -41,6 +41,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | MacPaint 1.x (1984-85) | `MPNT` named "MacPaint" | any | machine | plus | on the default Mac it runs into its stack after ShieldCursor, its first stroke; MacPaint 2.0 (named so) runs on either |
 | MacWrite 4.5 (1985) | `MACA` named "MacWrite 4.5" | any | machine | plus | its TRAP #4 handler drops the status word and returns with RTS, a 68000's exception frame; a later processor's has a format word more, and the return went to address $40 (MacWrite 4.6 was the release for the Mac II) |
 | MacWrite 4.5 (1985) | `MACA` named "MacWrite" | any | machine | plus | its TRAP #4 handler drops the status word and returns with RTS, a 68000's exception frame; a later processor's has a format word more, and the return went to address $40 (MacWrite 4.6 was the release for the Mac II) |
+| MazeWars (1986) | `????` named "MazeWars" | any | machine | plus | its AppleTalk calls return through MOVE SR,-(SP) and RTE, a 68000's frame; a later processor's RTE takes a format word more, and it jumped to an address in a register it had just popped wrongly |
 | Mille Bornes | `&Mil` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Nanosaur | `NanO` | any | rave-engine | ati | fog only with ATI's engine, else its terrain ends at a hard edge, and alert 401 |
 | Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |

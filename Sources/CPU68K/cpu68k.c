@@ -2729,12 +2729,36 @@ static inline void step(cpu68k *c)
     execute(c, op);
 }
 
+/* The trace exception (vector 9), taken after an instruction begun with
+ * SR's T bit set: copy protection that decrypts its code an instruction at
+ * a time in its trace handler (dBASE Mac's) runs this way.  An instruction
+ * that took an exception instead is not traced (an A-line trap, an illegal
+ * one; the handler's RTE brings T back for the next), nor is a native
+ * routine of Blue Box's, which stands for ROM code run whole. */
+static void trace_exception(cpu68k *c, uint16_t op, int before)
+{
+    if (c->last_vector != -1 || c->halted || (op >> 12) == 0xA || op == CPU_NATIVE_OP) {
+        if (c->last_vector == -1)
+            c->last_vector = before;
+        return;
+    }
+    c->last_vector = before;
+    cpu_exception(c, 9, c->pc);
+}
+
 void cpu_step(cpu68k *c)
 {
     if (c->trace)
         c->trace(c);
     c->op_pc = c->pc;
     c->icount++;
+    if (__builtin_expect(c->sr & SR_T, 0)) {
+        int before = c->last_vector;
+        c->last_vector = -1;
+        step(c);
+        trace_exception(c, c->op, before);
+        return;
+    }
     step(c);
 }
 

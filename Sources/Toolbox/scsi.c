@@ -622,6 +622,18 @@ static int16_t exec_io(gaddr pb)
     return scsiNonZeroStatus;
 }
 
+/* A completion routine (SCSICallbackProcPtr, ATACallbackProcPtr) given
+ * the PB on the stack.  The headers make it Pascal, so the routine takes
+ * the PB off (MaxCelloReader's does); one written in C leaves it.  The
+ * stack is put back as it was either way. */
+static void call_completion(gaddr done, gaddr pb)
+{
+    uint32_t sp = g_cpu->a[7];
+    cpu_push32(g_cpu, pb);
+    guest_call(done);
+    g_cpu->a[7] = sp;
+}
+
 static int16_t action(gaddr pb)
 {
     uint8_t fn = rd8(pb + 8);
@@ -667,12 +679,10 @@ static int16_t action(gaddr pb)
     }
     wr16(pb + sh_result, (uint16_t)r);
     /* An I/O with a completion routine was asynchronous: the routine is
-     * called with the PB (C convention), and the call itself accepted. */
+     * called with the PB, and the call itself accepted. */
     gaddr done = rd32(pb + sh_completion);
     if (done && fn == 0x01) {
-        cpu_push32(g_cpu, pb);
-        guest_call(done);
-        g_cpu->a[7] += 4;
+        call_completion(done, pb);
         return noErr;
     }
     return r;
@@ -712,10 +722,7 @@ int16_t tb_ataManager(gaddr pb)
     }
     wr16(pb + ata_result, (uint16_t)r);
     gaddr done = rd32(pb + ata_callback);
-    if (done) {
-        cpu_push32(g_cpu, pb);
-        guest_call(done);
-        g_cpu->a[7] += 4;
-    }
+    if (done)
+        call_completion(done, pb);
     return r;
 }

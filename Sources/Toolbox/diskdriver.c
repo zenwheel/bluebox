@@ -5,6 +5,8 @@
  * status, and the blocks of the files jLg2Phys mapped on it (filemgr.c).  The mounted volumes' drives are the CD driver's; it answers
  * the same icon calls through disk_icon_control.
  */
+#include <string.h>
+
 #include "tb_internal.h"
 
 enum { kDriveIcon = 21, kMediaIcon = 22, kDriveInfo = 23, drvStsCode = 8 };
@@ -12,25 +14,32 @@ enum { controlErr_ = -17, statusErr_ = -18, nsDrvErr_ = -56 };
 enum { DISK_UNIT = DISK_DRIVER_UNIT };
 
 /* The icon (ICN#, data and mask) a driver hands back: a pointer to its 256
- * bytes, which stay put.  The System's hard disk icon, and its floppy disk
- * icon for the Sony driver. */
+ * bytes, which stay put, and after them the Pascal string Get Info shows
+ * as where the drive is (SoftPC copies it out as it looks the drives
+ * over: with no string there it took the next bytes' for a length and
+ * copied over its own stack).  The System's hard disk icon, and its
+ * floppy disk icon for the Sony driver. */
 static gaddr hd_icon, floppy_icon;
 
-static gaddr icon_copy(gaddr *slot, int16_t id)
+static gaddr icon_copy(gaddr *slot, int16_t id, const char *where)
 {
     if (!*slot) {
         gaddr h = tb_GetResource((int32_t)fourcc("ICN#"), id);
         if (!h || !rd32(h) || tb_GetHandleSize(h) < 256)
             return 0;
-        *slot = mm_new_ptr_in(rd32(LM_SysZone), 256, false);
-        if (*slot)
+        uint32_t n = (uint32_t)strlen(where);
+        *slot = mm_new_ptr_in(rd32(LM_SysZone), 256 + 1 + n, false);
+        if (*slot) {
             gmemcpy(*slot, rd32(h), 256);
+            wr8(*slot + 256, (uint8_t)n);
+            gput(*slot + 257, where, n);
+        }
     }
     return *slot;
 }
 
-static gaddr icon_bytes(void) { return icon_copy(&hd_icon, -3995); }
-gaddr disk_floppy_icon(void) { return icon_copy(&floppy_icon, -3998); }
+static gaddr icon_bytes(void) { return icon_copy(&hd_icon, -3995, "Internal hard disk"); }
+gaddr disk_floppy_icon(void) { return icon_copy(&floppy_icon, -3998, "Internal floppy drive"); }
 
 void disk_driver_reset(void) { hd_icon = floppy_icon = 0; }
 
