@@ -252,7 +252,7 @@ int16_t tb_CloseTSMAwareApplication(void) { return noErr; }
 
 /* ---- Service windows ---- */
 
-static bool is_service_window(gaddr w)
+bool tsm_is_service_window(gaddr w)
 {
     for (int i = 0; i < MAX_SERVICE_WINDOWS; i++)
         if (w && service_windows[i] == w)
@@ -271,8 +271,11 @@ static int16_t new_service_window(bool color, gaddr wStorage, gaddr boundsRect, 
         wr32(window, 0);
     if (slot < 0)
         return memFullErr;
-    /* In front of the program's windows, whatever behind says; the text
-     * service in its refCon. */
+    /* In front of the program's windows, whatever behind says, in a layer
+     * of their own: FrontWindow, FindWindow and activation pass over them
+     * (wm.c), as on a Mac, where they are not in the program's layer.
+     * Drop Viewer makes its floating palette one and took FrontWindow's
+     * refCon for its document's object.  The text service in its refCon. */
     gaddr w = color ? tb_NewCWindow(wStorage, boundsRect, title, visible, theProc, (gaddr)-1, goAwayFlag, (int32_t)ts)
                     : tb_NewWindow(wStorage, boundsRect, title, visible, theProc, (gaddr)-1, goAwayFlag, (int32_t)ts);
     if (!w)
@@ -310,7 +313,7 @@ int16_t tb_CloseServiceWindow(gaddr window)
 int16_t tb_GetFrontServiceWindow(gaddr window)
 {
     gaddr w = rd32(LM_WindowList);
-    while (w && !is_service_window(w))
+    while (w && !tsm_is_service_window(w))
         w = WindowRecord_nextWindow(w);
     if (window)
         wr32(window, w);
@@ -322,11 +325,11 @@ int16_t tb_GetFrontServiceWindow(gaddr window)
 int16_t tb_FindServiceWindow(uint32_t thePoint, gaddr theWindow)
 {
     gaddr tmp = tb_NewPtr(4, false, true);
-    int16_t part = tmp ? tb_FindWindow(thePoint, tmp) : 0;
+    int16_t part = tmp ? wm_find_window(thePoint, tmp, true) : 0;
     gaddr w = tmp ? rd32(tmp) : 0;
     if (tmp)
         tb_DisposePtr(tmp);
-    if (!is_service_window(w))
+    if (!tsm_is_service_window(w))
         part = 0, w = 0;
     if (theWindow)
         wr32(theWindow, w);

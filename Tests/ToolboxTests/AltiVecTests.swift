@@ -231,6 +231,20 @@ extension BlueBox {
             #expect(Self.getR(c, 5) == 0x0008_0200 && Self.getR(c, 6) & 0x0200_0000 == 0)
         }
 
+        /// The NanoKernel's back door into supervisor mode (SpeedMeter, G3
+        /// Cache Profiler): r3 the MSR; any other sc stops the program.
+        @Test func scBackDoor() {
+            var c = Self.cpu()
+            Self.setR(&c, 0, 0x5465_7279) // 'Tery'
+            Self.setR(&c, 3, 0x0502_1977)
+            Self.run(&c, 0x4400_0002) // sc
+            #expect(!c.halted && Self.getR(c, 3) == ppc_msr())
+            var d = Self.cpu()
+            Self.setR(&d, 0, 1)
+            Self.run(&d, 0x4400_0002)
+            #expect(d.halted)
+        }
+
         /// On a G3 the vector instructions are illegal, as there.
         @Test func aG3HasNoVectorUnit() {
             ppc_altivec = false

@@ -867,6 +867,13 @@ void ppc_execute(ppc_cpu *c, uint32_t op)
     case 17: /* sc */
         if (c->syscall)
             c->syscall(c);
+        else if (c->gpr[0] == 0x54657279u && c->gpr[3] == 0x05021977u)
+            /* The NanoKernel's back door ('Tery', 5/02/1977): back in
+             * supervisor mode, the MSR it had in r3.  Performance tools
+             * (SpeedMeter, G3 Cache Profiler) take it to read the
+             * processor's own registers, which the privileged
+             * instructions here answer harmlessly. */
+            c->gpr[3] = ppc_msr();
         else
             ppc_halt(c, "sc at %08X", c->op_pc);
         return;

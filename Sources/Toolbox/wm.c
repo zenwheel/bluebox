@@ -1378,7 +1378,7 @@ static gaddr first_visible(void)
     /* GhostWindow (a floating window) is never the front one. */
     gaddr ghost = rd32(LM_GhostWindow);
     for (gaddr w = wlist(); w; w = WindowRecord_nextWindow(w))
-        if (wvisible(w) && w != ghost)
+        if (wvisible(w) && w != ghost && !tsm_is_service_window(w))
             return w;
     return 0;
 }
@@ -1389,7 +1389,7 @@ static gaddr front_active(void)
 {
     gaddr ghost = rd32(LM_GhostWindow);
     for (gaddr w = wlist(); w; w = WindowRecord_nextWindow(w))
-        if (wvisible(w) && w != ghost && !(float_layer && is_floating(w)))
+        if (wvisible(w) && w != ghost && !(float_layer && is_floating(w)) && !tsm_is_service_window(w))
             return w;
     return 0;
 }
@@ -1487,11 +1487,15 @@ static void unlink_window(gaddr w)
 
 static void link_behind(gaddr w, gaddr behind)
 {
-    if (behind == IN_FRONT && float_layer && !is_floating(w)) {
-        /* In front of the others: behind the floating windows. */
-        gaddr last = 0;
-        for (gaddr x = wlist(); x && is_floating(x); x = WindowRecord_nextWindow(x))
+    if (behind == IN_FRONT && !tsm_is_service_window(w)) {
+        /* In front of the others: behind the text services' windows, then
+         * (a document window) behind the floating windows. */
+        gaddr last = 0, x = wlist();
+        for (; x && tsm_is_service_window(x); x = WindowRecord_nextWindow(x))
             last = x;
+        if (float_layer && !is_floating(w))
+            for (; x && is_floating(x); x = WindowRecord_nextWindow(x))
+                last = x;
         if (last)
             behind = last;
     }
@@ -2067,6 +2071,20 @@ gaddr wm_window_at(uint32_t p)
     return 0;
 }
 
+/* FindWindow with the text services' windows found too (FindServiceWindow);
+ * a flag, not an argument, so the body below stays FindWindow's (its
+ * static is saved by that name). */
+BB_HOST static bool find_services;
+
+int16_t wm_find_window(uint32_t p, gaddr wpp, bool services)
+{
+    bool was = find_services;
+    find_services = services;
+    int16_t part = tb_FindWindow(p, wpp);
+    find_services = was;
+    return part;
+}
+
 int16_t tb_FindWindow(uint32_t p, gaddr wpp)
 {
     wr32(wpp, 0);
@@ -2086,6 +2104,10 @@ int16_t tb_FindWindow(uint32_t p, gaddr wpp)
         hrgn_free(&s);
         if (!in)
             continue;
+        /* A text service's window is in a layer of its own: not one of the
+         * program's, so the desktop to it (FindServiceWindow finds it). */
+        if (!find_services && tsm_is_service_window(w))
+            return inDesk;
         int32_t hit = call_wdef(w, wHit, (int32_t)p);
         if (hit == wNoHit)
             continue;
@@ -3072,7 +3094,7 @@ gaddr tb_FrontNonFloatingWindow(void)
 {
     gaddr ghost = rd32(LM_GhostWindow);
     for (gaddr w = wlist(); w; w = WindowRecord_nextWindow(w))
-        if (wvisible(w) && w != ghost && !is_floating(w))
+        if (wvisible(w) && w != ghost && !is_floating(w) && !tsm_is_service_window(w))
             return w;
     return 0;
 }

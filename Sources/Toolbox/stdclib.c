@@ -586,6 +586,38 @@ static void s_qsort(ppc_cpu *c)
     RETURN_VOID();
 }
 
+/* The C++ runtime of Apple's MPW compilers (PPCCPlusLib, the shared
+ * library MrCpp's programs import): operator new and delete, and the
+ * loops that construct and destroy an array's elements. */
+static void s_op_new(ppc_cpu *c) { RETURN(mm_new_ptr_pool((int32_t)(R(0) ? R(0) : 1), false)); }
+
+/* __vec_ctor(array, size, count, ctor): each element made, first to last. */
+static void s_vec_ctor(ppc_cpu *c)
+{
+    gaddr a = R(0), fn = R(3);
+    uint32_t size = R(1);
+    int32_t n = (int32_t)R(2);
+    for (int32_t i = 0; a && fn && i < n && !g_cpu->halted; i++) {
+        uint32_t arg = a + (uint32_t)i * size;
+        sc_call(fn, &arg, 1);
+    }
+    RETURN(a);
+}
+
+/* __vec_dtor(array, size, count, dtor): last to first, each destroyed
+ * but not freed (the destructor's second argument 0). */
+static void s_vec_dtor(ppc_cpu *c)
+{
+    gaddr a = R(0), fn = R(3);
+    uint32_t size = R(1);
+    int32_t n = (int32_t)R(2);
+    for (int32_t i = n - 1; a && fn && i >= 0 && !g_cpu->halted; i--) {
+        uint32_t args[2] = { a + (uint32_t)i * size, 0 };
+        sc_call(fn, args, 2);
+    }
+    RETURN_VOID();
+}
+
 /* bsearch(key, base, n, size, compare) */
 static void s_bsearch(ppc_cpu *c)
 {
@@ -1983,6 +2015,9 @@ static const ppc_export sc_exports[] = {
     { "mblen", s_mblen }, { "mbtowc", s_mbtowc }, { "wctomb", s_wctomb }, { "mbstowcs", s_mbstowcs },
     { "wcstombs", s_wcstombs }, { "atexit", s_atexit }, { "exit", s_exit }, { "_exit", s__exit },
     { "abort", s_abort }, { "__abort", s_abort }, { "__abort__Fv", s_abort }, { "_DoExitProcs", s_DoExitProcs },
+    /* C++ (PPCCPlusLib) */
+    { "__nw__FUi", s_op_new }, { "__nw__FUl", s_op_new }, { "__dl__FPv", s_free },
+    { "__vec_ctor__FPvUiiPFv_Pv", s_vec_ctor }, { "__vec_dtor__FPvUiiPFv_i", s_vec_dtor },
     /* setjmp */
     { "setjmp", s_setjmp }, { "__setjmp", s_setjmp }, { "__vec_setjmp", s_setjmp }, { "longjmp", s_longjmp },
     { "__vec_longjmp", s_longjmp },

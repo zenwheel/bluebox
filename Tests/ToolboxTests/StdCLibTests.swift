@@ -469,6 +469,28 @@ extension BlueBox {
             #expect(g_cpu!.pointee.halted)
         }
 
+        /// MPW's C++ runtime (PPCCPlusLib): new, delete, and an array's
+        /// elements made first to last and destroyed last to first.
+        @Test func cplusplusRuntime() {
+            launchTestApp()
+            giveStack()
+            let p = call("__nw__FUi", [24])
+            #expect(p != 0 && tb_GetPtrSize(p) >= 24)
+            call("__dl__FPv", [p])
+            let array = buffer(12)
+            // ctor: *this = 0x55, returning this
+            let ctor = routine([0x3800_0055, 0x9003_0000, 0x4E80_0020])
+            #expect(call("__vec_ctor__FPvUiiPFv_Pv", [array, 4, 3, ctor]) == array)
+            #expect((0..<3).map { rd32(array + UInt32($0 * 4)) } == [0x55, 0x55, 0x55])
+            // dtor: order[n++] = this
+            let order = buffer(20)
+            wr32(order + 4, 8)
+            let dtor = routine(loadR4(order) + [0x80A4_0004, 0x7C64_292E, 0x38A5_0004, 0x90A4_0004, 0x4E80_0020])
+            call("__vec_dtor__FPvUiiPFv_i", [array, 4, 3, dtor])
+            #expect(rd32(order + 4) == 20)
+            #expect([rd32(order + 8), rd32(order + 12), rd32(order + 16)] == [array + 8, array + 4, array])
+        }
+
         @Test func setjmpAndLongjmp() {
             bootMachine()
             let jb = buffer(256)

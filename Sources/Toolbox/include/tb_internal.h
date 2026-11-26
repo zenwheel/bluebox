@@ -1352,6 +1352,12 @@ uint32_t wm_window_features(gaddr w);
  * the menu bar's height, and the desk's region made again. */
 void wm_set_floats_active(bool on);
 bool wm_floats_active(void);
+/* A text service window (NewServiceWindow): in a layer of its own, in
+ * front of the program's windows and not among them for FrontWindow,
+ * FindWindow or activation. */
+bool tsm_is_service_window(gaddr w);
+/* FindWindow, a service window's parts included (FindServiceWindow). */
+int16_t wm_find_window(uint32_t p, gaddr wpp, bool services);
 void wm_set_menu_bar_height(int16_t h);
 void wm_rebuild_desk(void);
 void wm_make_ports(void);

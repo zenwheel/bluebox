@@ -696,7 +696,20 @@ extension BlueBox {
             #expect(tb_GetFrontServiceWindow(front) == 0 && rd32(front) == sw)
             #expect(tb_FindServiceWindow(0x0064_0064, front) != 0 && rd32(front) == sw) // (100, 100)
             #expect(tb_FindServiceWindow(0x008C_00B4, front) == 0 && rd32(front) == 0)  // the other window's
+            // In a layer of its own: not the program's front window, nor
+            // what FindWindow says is there (Drop Viewer took FrontWindow's
+            // refCon for its document object), and a window the program
+            // brings to the front goes behind it.
+            #expect(tb_FrontWindow() == other)
+            #expect(tb_FrontNonFloatingWindow() == other)
+            #expect(tb_FindWindow(0x0064_0064, front) == 0 /* inDesk */ && rd32(front) == 0)
+            let third = tb_NewWindow(0, r, 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            #expect(tb_FrontWindow() == third)
+            #expect(rd32(UInt32(LM_WindowList)) == sw)
+            tb_SelectWindow(other)
+            #expect(tb_FrontWindow() == other && rd32(UInt32(LM_WindowList)) == sw)
             #expect(tb_CloseServiceWindow(sw) == 0)
+            #expect(tb_FrontWindow() == other)
             #expect(tb_CloseServiceWindow(sw) == -50)
             #expect(tb_GetFrontServiceWindow(front) == 0 && rd32(front) == 0)
         }

@@ -860,6 +860,9 @@ static const char *const native_libraries[] = {
      * per-process calls: WebTen's (Tenon's) MachLib, UnixLib and libc ask
      * it for the current process's context (GetCurrentProcessFragContext). */
     "ProcessMgrSupport",
+    /* MPW's C++ runtime (stdclib.c), which MrCpp's programs import by its
+     * file's name too (DLOGManagerSample's "PPCCPlusLib.\xb9.pef"). */
+    "PPCCPlusLib", "PPCCPlusLib.\xb9.pef",
 };
 
 /* Apple libraries left unloaded even where an installer put them: the
