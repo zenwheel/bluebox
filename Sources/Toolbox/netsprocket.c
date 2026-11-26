@@ -558,6 +558,8 @@ typedef struct {
 } game;
 
 static game games[MAX_GAMES];
+BB_HOST static scan_top games_top; /* the slots that may hold one (tb_internal.h) */
+static int games_in_use(void) { return scan_top_of(&games_top, MAX_GAMES); }
 static uint32_t next_token;
 
 /* Handlers */
@@ -1408,8 +1410,11 @@ void netsprocket_poll(void)
     if (polling || g_cpu->halted)
         return;
     bool any = false;
-    for (int i = 0; i < MAX_GAMES; i++)
+    int top = games_in_use();
+    for (int i = 0; i < top; i++)
         any |= games[i].used;
+    if (!any)
+        scan_top_trim(&games_top, 0);
     if (!any || !have_scratch())
         return;
     polling++;
@@ -1426,7 +1431,7 @@ void netsprocket_poll(void)
 
 bool netsprocket_in_flight(void)
 {
-    for (int i = 0; i < MAX_GAMES; i++)
+    for (int i = 0; i < games_in_use(); i++)
         if (games[i].used)
             return true;
     return false;
@@ -1746,6 +1751,7 @@ static game *game_new(bool host)
             if (!g->ref)
                 return NULL;
             g->used = true;
+            scan_top_use(&games_top, i, MAX_GAMES);
             g->host = host;
             g->hostlink = -1;
             g->next_player = 1;

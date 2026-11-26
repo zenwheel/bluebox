@@ -395,6 +395,12 @@ void machine_request_quit(void)
 
 bool aem_next_event(uint32_t *cls, uint32_t *id, int32_t *modifiers, bool remove)
 {
+    /* At every event call: the locks are taken only with something there
+     * (another process's event, queued under the lock meanwhile, is seen
+     * at the next call). */
+    if (!(remove && current.raw) && !__atomic_load_n(&qn, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&nout, __ATOMIC_ACQUIRE))
+        return false;
     /* A raw event the program asked for the next one without accepting is
      * gone, its sender told so (perhaps itself, in time for this call) if
      * it wanted a receipt. */
@@ -3160,6 +3166,8 @@ int16_t tb_PostHighLevelEvent(gaddr evt, gaddr receiver_id, int32_t refcon, gadd
  * original's refCon and the result in its modifiers. */
 static void send_receipts(void)
 {
+    if (!__atomic_load_n(&nout, __ATOMIC_ACQUIRE))
+        return;
     pthread_mutex_lock(&outbox_lock);
     pending_ae owed[16];
     int n = nout;

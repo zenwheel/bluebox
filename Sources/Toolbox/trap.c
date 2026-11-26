@@ -128,18 +128,52 @@ const char *trap_name(uint16_t tw)
 static trap_count census[CENSUS_SIZE];
 static unsigned census_n;
 
+/* Where each trap and selector is in the census, by a hash of the two:
+ * every call is counted, and a program waiting calls the same few again
+ * and again, so the list isn't searched each time.  Host state: an entry
+ * is only a hint, checked against the census (which a snapshot puts back
+ * or a reset empties), and a trap the hint doesn't find is looked for in
+ * the list as before. */
+#define CENSUS_HASH 16384
+BB_HOST static uint16_t census_at[CENSUS_HASH]; /* index + 1, 0 none */
+BB_HOST static unsigned census_hashed;
+
+static unsigned census_slot(uint16_t key, int32_t sel)
+{
+    return (((uint32_t)key * 2654435761u) ^ ((uint32_t)sel * 40503u)) >> 18 & (CENSUS_HASH - 1);
+}
+
 static void census_note(uint16_t trap, int32_t sel, bool implemented)
 {
     /* Normalise the trap word so flag variants count together. */
     uint16_t key = (trap & 0x0800) ? (uint16_t)(0xA800 | (trap & 0x3FF)) : (uint16_t)(0xA000 | (trap & 0xFF));
-    for (unsigned i = 0; i < census_n; i++) {
-        if (census[i].trap == key && census[i].selector == sel) {
+    unsigned h = census_slot(key, sel);
+    for (; census_at[h]; h = (h + 1) & (CENSUS_HASH - 1)) {
+        unsigned i = census_at[h] - 1u;
+        if (i < census_n && census[i].trap == key && census[i].selector == sel) {
             census[i].calls++;
             return;
         }
     }
-    if (census_n < CENSUS_SIZE)
+    /* Not hashed (new, or the census was put back): the list says. */
+    if (census_hashed >= CENSUS_HASH / 2) {
+        memset(census_at, 0, sizeof census_at);
+        census_hashed = 0;
+        h = census_slot(key, sel);
+    }
+    for (unsigned i = 0; i < census_n; i++) {
+        if (census[i].trap == key && census[i].selector == sel) {
+            census[i].calls++;
+            census_at[h] = (uint16_t)(i + 1);
+            census_hashed++;
+            return;
+        }
+    }
+    if (census_n < CENSUS_SIZE) {
+        census_at[h] = (uint16_t)(census_n + 1);
+        census_hashed++;
         census[census_n++] = (trap_count){ key, sel, 1, implemented };
+    }
 }
 
 const trap_count *trap_census(unsigned *count)
@@ -148,7 +182,12 @@ const trap_count *trap_census(unsigned *count)
     return census;
 }
 
-void trap_census_reset(void) { census_n = 0; }
+void trap_census_reset(void)
+{
+    census_n = 0;
+    memset(census_at, 0, sizeof census_at);
+    census_hashed = 0;
+}
 
 /* ---------------------------------------------------------------------- */
 /* Selector dispatchers */
@@ -161,6 +200,22 @@ typedef struct {
     unsigned count;
 } disp_entry;
 
+/* Where a dispatcher's selector is (its selector_location, read once). */
+enum { LOC_OTHER, LOC_D0W, LOC_D0L, LOC_D0MASK, LOC_TRAPBITS, LOC_STACKW, LOC_STACKWMASKED, LOC_STACKL, LOC_LOOKAHEAD };
+
+static int loc_kind(const char *loc)
+{
+    return !strcmp(loc, "D0W")                       ? LOC_D0W
+           : !strcmp(loc, "D0L")                     ? LOC_D0L
+           : !strncmp(loc, "D0<", 3)                 ? LOC_D0MASK
+           : !strcmp(loc, "TrapBits")                ? LOC_TRAPBITS
+           : !strcmp(loc, "StackW")                  ? LOC_STACKW
+           : !strncmp(loc, "StackWMasked", 12)       ? LOC_STACKWMASKED
+           : !strcmp(loc, "StackL")                  ? LOC_STACKL
+           : !strncmp(loc, "StackWLookahead", 15)    ? LOC_LOOKAHEAD
+                                                     : LOC_OTHER;
+}
+
 /* Room for every dispatcher (66 now; a table that fills silently drops the
  * rest, whose traps then answer "unimplemented").  The host's: made from
  * the generated tables at every boot, never changed after, and pointing
@@ -168,9 +223,25 @@ typedef struct {
  * finds a dispatcher by trap word). */
 BB_HOST static disp_entry disps[256];
 BB_HOST static unsigned ndisps;
+/* Every call through a dispatcher looks it up, its selector's place and
+ * its selector's routine: kept by trap number (index + 1), by entry, and
+ * the routines last found in a small table, all made again at boot. */
+BB_HOST static uint16_t disp_at[2048];
+BB_HOST static uint8_t disp_loc[256];
+BB_HOST static uint32_t disp_mask[256];
+enum { SEL_MEMO = 1024 };
+BB_HOST static struct {
+    const disp_entry *d;
+    int32_t sel;
+    const dispatch_sig *s;
+} sel_memo[SEL_MEMO];
+
+static unsigned disp_key(uint16_t tw) { return (tw & 0x0800) ? 1024 + (tw & 0x3FFu) : (tw & 0xFFu); }
 
 static const disp_entry *find_disp(uint16_t tw)
 {
+    if (disp_at[disp_key(tw)])
+        return &disps[disp_at[disp_key(tw)] - 1];
     for (unsigned i = 0; i < ndisps; i++) {
         uint16_t t = disps[i].trap;
         bool tool = t & 0x0800;
@@ -243,46 +314,61 @@ static void dispatch_native(cpu68k *c, uint16_t tw)
         return;
     }
     const char *loc = d->loc;
+    unsigned di = (unsigned)(d - disps);
     int32_t sel;
     uint32_t mask = 0xFFFFFFFFu; /* applied to the table's selectors too */
     bool on_stack = false;
-    if (!strcmp(loc, "D0W"))
+    switch (disp_loc[di]) {
+    case LOC_D0W:
         sel = (int16_t)c->d[0];
-    else if (!strcmp(loc, "D0L"))
+        break;
+    case LOC_D0L:
         sel = (int32_t)c->d[0];
-    else if (!strncmp(loc, "D0<", 3)) {
+        break;
+    case LOC_D0MASK:
         /* SoundDispatch: older interfaces left the parameter size byte zero. */
-        mask = (uint32_t)strtoul(loc + 3, NULL, 0);
+        mask = disp_mask[di];
         sel = (int32_t)(c->d[0] & mask);
-    }
-    else if (!strcmp(loc, "TrapBits"))
+        break;
+    case LOC_TRAPBITS:
         sel = tw & 0x600; /* as the table gives them: Gestalt 0, NewGestalt $200, ReplaceGestalt $400 */
-    else if (!strcmp(loc, "StackW") || !strncmp(loc, "StackWMasked", 12)) {
+        break;
+    case LOC_STACKW:
+    case LOC_STACKWMASKED:
         sel = (int16_t)rd16(c->a[7] + 4);
-        if (!strncmp(loc, "StackWMasked", 12))
+        if (disp_loc[di] == LOC_STACKWMASKED)
             sel &= 0xFF;
         on_stack = true;
-    } else if (!strcmp(loc, "StackL")) {
+        break;
+    case LOC_STACKL:
         sel = (int32_t)rd32(c->a[7] + 4);
         on_stack = true;
-    } else if (!strncmp(loc, "StackWLookahead", 15)) {
+        break;
+    case LOC_LOOKAHEAD:
         sel = rd16(c->a[7] + 4) & 0xFF;
-    } else {
+        break;
+    default:
         cpu_halt(c, "%s: unsupported selector location %s", d->name, loc);
         return;
     }
     const dispatch_sig *s = NULL;
-    for (unsigned i = 0; i < d->count; i++) {
-        if (((uint32_t)d->first[i].selector & mask) == (uint32_t)sel) {
-            s = &d->first[i];
-            break;
+    unsigned m = ((uint32_t)sel * 2654435761u ^ di * 40503u) >> 22 & (SEL_MEMO - 1);
+    if (sel_memo[m].d == d && sel_memo[m].sel == sel) {
+        s = sel_memo[m].s;
+    } else {
+        for (unsigned i = 0; i < d->count; i++) {
+            if (((uint32_t)d->first[i].selector & mask) == (uint32_t)sel) {
+                s = &d->first[i];
+                break;
+            }
         }
+        sel_memo[m].d = d, sel_memo[m].sel = sel, sel_memo[m].s = s;
     }
     census_note(tw, sel, s && s->glue);
     LOGF(LOG_TRAPS, "%08X   %s selector %d -> %s\n", c->op_pc, d->name, sel, s ? s->name : "?");
     if (on_stack) {
         uint32_t ret = cpu_pop32(c);
-        c->a[7] += strcmp(loc, "StackL") ? 2 : 4;
+        c->a[7] += disp_loc[di] == LOC_STACKL ? 4 : 2;
         cpu_push32(c, ret);
     }
     idle_selector(s ? s->name : NULL);
@@ -747,12 +833,13 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             gaddr sp0 = c->a[7];
             uint8_t args[ARGS_KEPT];
             gget(args, sp0, sizeof args);
-            if (!mm_debug_before_call(trap_name(op))) {
-                cpu_halt(c, "heap damaged before %s%s", trap_name(op), mm_damage_hint());
+            const char *name = trap_name(op); /* (again after the call: a nested one may reuse its buffer) */
+            if (!mm_debug_before_call(name)) {
+                cpu_halt(c, "heap damaged before %s%s", name, mm_damage_hint());
                 return;
             }
-            if (!code_check_before_call(trap_name(op))) {
-                cpu_halt(c, "code changed before %s", trap_name(op));
+            if (!code_check_before_call(name)) {
+                cpu_halt(c, "code changed before %s", name);
                 return;
             }
             current_trap = op;
@@ -769,10 +856,11 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             current_trap = 0;
             if (rewound(c, op, &er, sp0, args, sizeof args))
                 return;
-            if (!mm_debug_after_call(trap_name(op)))
-                cpu_halt(c, "heap damaged by %s%s", trap_name(op), mm_damage_hint());
-            else if (!code_check_after_call(trap_name(op)))
-                cpu_halt(c, "code changed by %s", trap_name(op));
+            name = trap_name(op);
+            if (!mm_debug_after_call(name))
+                cpu_halt(c, "heap damaged by %s%s", name, mm_damage_hint());
+            else if (!code_check_after_call(name))
+                cpu_halt(c, "code changed by %s", name);
             if (tb_reg_traps[op & 0x3FF]) {
                 /* Register-based routines with Toolbox numbers (HandToHand,
                  * PtrToHand ...) leave the condition codes from D0.W, as
@@ -808,12 +896,13 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
     walker_note_call(c->op_pc, op);
     idle_trap(op, n >= 0 && natives[n].fn == dispatch_native);
     if (n >= 0) {
-        if (!mm_debug_before_call(trap_name(op))) {
-            cpu_halt(c, "heap damaged before %s%s", trap_name(op), mm_damage_hint());
+        const char *name = trap_name(op); /* (again after the call: a nested one may reuse its buffer) */
+        if (!mm_debug_before_call(name)) {
+            cpu_halt(c, "heap damaged before %s%s", name, mm_damage_hint());
             return;
         }
-        if (!code_check_before_call(trap_name(op))) {
-            cpu_halt(c, "code changed before %s", trap_name(op));
+        if (!code_check_before_call(name)) {
+            cpu_halt(c, "code changed before %s", name);
             return;
         }
         entry_regs er;
@@ -828,10 +917,11 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
         current_trap = 0;
         if (rewound(c, op, &er, 0, NULL, 0))
             return;
-        if (!mm_debug_after_call(trap_name(op)))
-            cpu_halt(c, "heap damaged by %s%s", trap_name(op), mm_damage_hint());
-        else if (!code_check_after_call(trap_name(op)))
-            cpu_halt(c, "code changed by %s", trap_name(op));
+        name = trap_name(op);
+        if (!mm_debug_after_call(name))
+            cpu_halt(c, "heap damaged by %s%s", name, mm_damage_hint());
+        else if (!code_check_after_call(name))
+            cpu_halt(c, "code changed by %s", name);
         if (param_block_trap(op) && a0 && !c->halted)
             c->d[0] = (uint32_t)(int32_t)pb_call_done(a0, (int16_t)c->d[0], (op & 0x0400) != 0);
         c->a[1] = a1;
@@ -1193,7 +1283,11 @@ void trap_init(void)
 {
     native_count = 0;
     ndisps = 0;
+    memset(disp_at, 0, sizeof disp_at);
+    memset(sel_memo, 0, sizeof sel_memo);
     census_n = 0;
+    memset(census_at, 0, sizeof census_at);
+    census_hashed = 0;
     current_trap = 0;
 
     unimpl_stub = native_register(unimplemented_native, "Unimplemented", 0xA89F);
@@ -1316,6 +1410,11 @@ void trap_init(void)
         }
         if (!first || ndisps >= sizeof disps / sizeof disps[0])
             continue;
+        disp_loc[ndisps] = (uint8_t)loc_kind(di->selector_location);
+        if (disp_loc[ndisps] == LOC_D0MASK)
+            disp_mask[ndisps] = (uint32_t)strtoul(di->selector_location + 3, NULL, 0);
+        if (!disp_at[disp_key(di->trap)])
+            disp_at[disp_key(di->trap)] = (uint16_t)(ndisps + 1);
         disps[ndisps++] = (disp_entry){ di->trap, di->name, di->selector_location, first, count };
         if (!any && !g_trap_census && !answers_zero(di->name))
             continue;

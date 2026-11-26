@@ -38,6 +38,7 @@ typedef struct {
 } callback;
 
 static callback cbs[MAX_CALLBACKS];
+BB_HOST static scan_top cbs_top; /* the slots that may hold one */
 
 static callback *cb_of(gaddr token)
 {
@@ -77,6 +78,7 @@ int32_t tb_NewCallBack(int32_t tb, int16_t cbType)
                 break;
             wr32(rd32(h), 0x7163616C); /* 'qcal' */
             cbs[i] = (callback){ .token = h, .tb = (gaddr)tb, .type = cbType };
+            scan_top_use(&cbs_top, i, MAX_CALLBACKS);
             qt_set_error(noErr);
             return (int32_t)h;
         }
@@ -216,7 +218,8 @@ static bool due(callback *c)
 
 static void poll(bool interrupt_only)
 {
-    for (int i = 0; i < MAX_CALLBACKS; i++) {
+    /* (A callback may make another: the bound is read again each time.) */
+    for (int i = 0; i < scan_top_of(&cbs_top, MAX_CALLBACKS); i++) {
         callback *c = &cbs[i];
         if (!c->token || !c->armed || c->in_call)
             continue;
@@ -227,6 +230,10 @@ static void poll(bool interrupt_only)
             call(c);
         }
     }
+    int top = scan_top_of(&cbs_top, MAX_CALLBACKS);
+    while (top > 0 && !cbs[top - 1].token)
+        top--;
+    scan_top_trim(&cbs_top, top);
 }
 
 void qt_callbacks_poll(void) { poll(false); }
@@ -235,7 +242,7 @@ void qt_callbacks_periodic(void) { poll(true); }
 /* Whether an interrupt-time callback is armed: looked at every few ms. */
 bool qt_callbacks_in_flight(void)
 {
-    for (int i = 0; i < MAX_CALLBACKS; i++)
+    for (int i = 0; i < scan_top_of(&cbs_top, MAX_CALLBACKS); i++)
         if (cbs[i].token && cbs[i].armed && (cbs[i].type & (callBackAtInterrupt | callBackAtDeferredTask)))
             return true;
     return false;

@@ -1431,9 +1431,23 @@ void idle_trap(uint16_t op, bool by_selector)
 /* The routine a dispatcher (QDExtensions, IconDispatch ...) was asked for. */
 void idle_selector(const char *name)
 {
+    /* What each routine is, by the place of its name (the dispatch
+     * tables'): a program calls the same few again and again. */
+    BB_HOST static struct {
+        const char *name;
+        uint8_t kind;
+    } memo[512];
     if (in_interrupt())
         return;
-    uint8_t kind = kind_of(name);
+    unsigned m = (unsigned)(((uintptr_t)name >> 2) * 2654435761u >> 23) & 511;
+    uint8_t kind;
+    if (name && memo[m].name == name) {
+        kind = memo[m].kind;
+    } else {
+        kind = kind_of(name);
+        if (name)
+            memo[m].name = name, memo[m].kind = kind;
+    }
     call_kind(kind == SELECTOR ? WORK : kind, name);
 }
 

@@ -905,14 +905,24 @@ void drv68k_periodic(void)
     busy++;
     int count = rd16(LM_UnitNtryCnt);
     uint32_t now = rd32(LM_Ticks);
+    /* Called at every SystemTask: the table and its size are read again
+     * only after a driver has run (it may have changed them), not for
+     * every unit as dce_of_unit does. */
+    gaddr table = rd32(LM_UTableBase);
+    int live = table ? rd16(LM_UnitNtryCnt) : 0;
     for (int u = 0; u < count && u < MAX_UNITS; u++) {
-        gaddr e = dce_of_unit(u);
+        if (u >= live)
+            break;
+        gaddr h = rd32(table + 4 * (uint32_t)u);
+        gaddr e = h ? rd32(h) : 0;
         if (!e || (flags_of(e) & (dOpened | dNeedTime)) != (dOpened | dNeedTime) || driver_is_native(refnum_of(e)))
             continue;
         if ((int32_t)(now - rd32(e + DCtlEntry_dCtlCurTicks_off)) < 0)
             continue;
         wr32(e + DCtlEntry_dCtlCurTicks_off, now + rd16(e + DCtlEntry_dCtlDelay_off));
         control_now(e, accRun, 0);
+        table = rd32(LM_UTableBase);
+        live = table ? rd16(LM_UnitNtryCnt) : 0;
     }
     busy--;
 }

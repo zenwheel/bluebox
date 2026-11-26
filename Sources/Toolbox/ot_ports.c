@@ -53,6 +53,8 @@ typedef struct {
     uint8_t name[32]; /* the Pascal string */
 } client_t;
 static client_t clients[MAX_CLIENTS];
+BB_HOST static scan_top clients_top; /* the slots that may hold one (tb_internal.h) */
+static int clients_in_use(void) { return scan_top_of(&clients_top, MAX_CLIENTS); }
 
 typedef struct {
     uint32_t code;
@@ -424,6 +426,7 @@ static void p_RegisterAsClient(ppc_cpu *c)
         return;
     }
     slot->used = true;
+    scan_top_use(&clients_top, (int)(slot - clients), MAX_CLIENTS);
     slot->proc = R(1);
     slot->m68k = ot_from_68k;
     memcpy(slot->name, buf, 32);
@@ -475,9 +478,11 @@ void ot_ports_poll(void)
     if (delivering_clients)
         return;
     bool any = false;
-    for (int i = 0; i < MAX_CLIENTS; i++)
+    int top = clients_in_use();
+    for (int i = 0; i < top; i++)
         any |= clients[i].used;
     if (!any) {
+        scan_top_trim(&clients_top, 0);
         ncevents = 0;
         return;
     }

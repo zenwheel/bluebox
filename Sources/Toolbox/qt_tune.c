@@ -177,6 +177,8 @@ typedef struct {
 } player;
 
 static player players[MAX_PLAYERS];
+BB_HOST static scan_top players_top; /* the slots that may hold one (tb_internal.h) */
+static int players_in_use(void) { return scan_top_of(&players_top, MAX_PLAYERS); }
 static uint32_t tune_component, na_component;
 static bool pumping;
 
@@ -361,9 +363,13 @@ static void pump_player(player *p, uint64_t now)
 
 bool qt_tune_playing(void)
 {
-    for (int i = 0; i < MAX_PLAYERS; i++)
+    int top = players_in_use();
+    for (int i = 0; i < top; i++)
         if (players[i].used && players[i].nq)
             return true;
+    while (top > 0 && !players[top - 1].used)
+        top--;
+    scan_top_trim(&players_top, top);
     return false;
 }
 
@@ -373,7 +379,7 @@ void qt_tune_pump(void)
         return;
     pumping = true;
     uint64_t now = machine_time_ns();
-    for (int i = 0; i < MAX_PLAYERS; i++)
+    for (int i = 0; i < players_in_use(); i++) /* (a callback may open another) */
         if (players[i].used && players[i].nq)
             pump_player(&players[i], now);
     pumping = false;
@@ -480,6 +486,7 @@ static int32_t tune_open(uint32_t ci)
             player *p = &players[i];
             memset(p, 0, sizeof *p);
             p->used = true;
+            scan_top_use(&players_top, i, MAX_PLAYERS);
             p->ci = ci;
             p->id = TUNE_SYNTH + i;
             p->scale = 600;

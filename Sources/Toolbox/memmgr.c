@@ -231,6 +231,22 @@ static void check_tail(gaddr b, const char *why)
         return;
     gaddr t = b + ps - sc;
     uint32_t worst = 0;
+    /* A whole tail, the usual case, compared eight bytes at a time: the
+     * heap check looks at every block's. */
+    if (t + sc > t) {
+        const uint64_t fill = 0x0101010101010101ull * GRACE_FILL;
+        uint32_t i = 0;
+        for (; i + 8 <= sc; i += 8) {
+            uint64_t w;
+            memcpy(&w, g_mem + t + i, 8);
+            if (w != fill)
+                break;
+        }
+        while (i < sc && g_mem[t + i] == GRACE_FILL)
+            i++;
+        if (i == sc)
+            return;
+    }
     for (uint32_t i = 0; i < sc; i++)
         if (rd8(t + i) != GRACE_FILL)
             worst = i + 1;

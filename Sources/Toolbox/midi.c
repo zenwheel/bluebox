@@ -118,6 +118,8 @@ typedef void (*emit_fn)(const uint8_t *msg, int n, int cont);
 
 static client clients[MAX_CLIENTS];
 static port ports[MAX_PORTS];
+BB_HOST static scan_top ports_top; /* the slots that may hold one (tb_internal.h) */
+static int ports_in_use(void) { return scan_top_of(&ports_top, MAX_PORTS); }
 static conn conns[MAX_CONNS];
 static bool in_pump;
 static int host_in = -1, host_out = -1;
@@ -147,7 +149,7 @@ void machine_midi_in(const uint8_t *bytes, int n)
         n = (int)sizeof in_bytes - in_len; /* nobody is reading: drop the rest */
     if (n > 0) {
         memcpy(in_bytes + in_len, bytes, (size_t)n);
-        in_len += n;
+        __atomic_store_n(&in_len, in_len + n, __ATOMIC_RELEASE); /* (midi_pump looks unlocked) */
     }
     pthread_mutex_unlock(&in_lock);
     ev_wake(); /* a program waiting in a poll loop hears it now */
@@ -572,6 +574,7 @@ static int add_port(int ci, uint32_t id, int16_t type)
     port *p = &ports[pi];
     memset(p, 0, sizeof *p);
     p->used = true;
+    scan_top_use(&ports_top, pi, MAX_PORTS);
     p->owner = (unsigned)ci;
     p->id = id;
     p->type = type;
@@ -906,11 +909,8 @@ void tb_MIDIWakeUp(int16_t refnum, int32_t time, int32_t period, gaddr proc)
 
 /* From time_pump: what the host's sources played, packets come due at
  * input ports, and due time procedures, PROCEDURE (curTime, refCon). */
-void midi_pump(void)
+static __attribute__((noinline)) void take_host_bytes(void)
 {
-    if (in_pump)
-        return;
-    in_pump = true;
     uint8_t bytes[sizeof in_bytes];
     int n = 0;
     pthread_mutex_lock(&in_lock);
@@ -922,10 +922,22 @@ void midi_pump(void)
     pthread_mutex_unlock(&in_lock);
     if (n)
         parse(&in_parser, bytes, n, from_host);
-    for (int i = 0; i < MAX_PORTS; i++)
+}
+
+void midi_pump(void)
+{
+    if (in_pump)
+        return;
+    in_pump = true;
+    /* The lock taken (and the buffer made) only with bytes come: this
+     * runs at every pump. */
+    if (__atomic_load_n(&in_len, __ATOMIC_ACQUIRE))
+        take_host_bytes();
+    /* (A read or time procedure may add a port: the bound is read again.) */
+    for (int i = 0; i < ports_in_use(); i++)
         if (ports[i].used && ports[i].qn)
             deliver(&ports[i], ports[i].offset);
-    for (int i = 0; i < MAX_PORTS; i++) {
+    for (int i = 0; i < ports_in_use(); i++) {
         port *p = &ports[i];
         if (!p->used || !p->running || !p->wake_set)
             continue;
@@ -948,6 +960,10 @@ void midi_pump(void)
         guest_call(p->time_proc);
         restore_regs(d, a, sr);
     }
+    int top = ports_in_use();
+    while (top > 0 && !ports[top - 1].used)
+        top--;
+    scan_top_trim(&ports_top, top);
     in_pump = false;
 }
 
@@ -956,7 +972,7 @@ void midi_pump(void)
  * wake the machine's thread). */
 bool midi_in_flight(void)
 {
-    for (int i = 0; i < MAX_PORTS; i++)
+    for (int i = 0; i < ports_in_use(); i++)
         if (ports[i].used && (ports[i].qn || (ports[i].running && ports[i].wake_set)))
             return true;
     return false;

@@ -206,6 +206,31 @@ void idle_work(void);
 void idle_wrote(gaddr a, uint32_t len); /* a quiet call's answer, written into the program's memory */
 void idle_wrote_handle(gaddr h);        /* ... into a handle (a region) */
 void idle_after_restore(void); /* the machine put back from a snapshot */
+/* Tables the pumps look through at every SystemTask, TickCount and event
+ * call (Time Manager, sound, Open Transport ...) are scanned only up to the
+ * last slot that may be in use.  The bound is host state, a hint: it is
+ * raised whenever a slot is taken (scan_top_use), lowered past slots found
+ * empty (scan_top_trim), and forgotten (the whole table again) when a
+ * snapshot is put back (g_restore_epoch, bumped by hibernate.c). */
+extern unsigned g_restore_epoch;
+typedef struct {
+    unsigned epoch; /* g_restore_epoch + 1 when top is known */
+    int top;
+} scan_top;
+static inline int scan_top_of(scan_top *t, int max)
+{
+    if (t->epoch != g_restore_epoch + 1) {
+        t->epoch = g_restore_epoch + 1;
+        t->top = max;
+    }
+    return t->top;
+}
+static inline void scan_top_use(scan_top *t, int slot, int max)
+{
+    if (slot >= scan_top_of(t, max))
+        t->top = slot + 1;
+}
+static inline void scan_top_trim(scan_top *t, int top) { t->top = top; }
 /* Tests: an iteration's stores as the watch records them, hashed (idle.c). */
 uint64_t idle_test_store_pattern(const gaddr *addrs, const uint8_t *ops, int n, int reps);
 uint64_t mm_heap_fingerprint(void);     /* the zones' shape, for idle.c (memmgr.c) */

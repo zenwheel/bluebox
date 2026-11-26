@@ -34,6 +34,9 @@ static struct {
 } timers[MAX_TASKS];
 
 static gaddr vbls[MAX_TASKS];
+BB_HOST unsigned g_restore_epoch; /* tb_internal.h's scan_top */
+BB_HOST static scan_top timers_top; /* the slots that may hold a task */
+static int timers_in_use(void) { return scan_top_of(&timers_top, MAX_TASKS); }
 static uint32_t vbl_ticks; /* Ticks when VBL tasks last ran */
 static bool in_interrupt;
 bool time_in_interrupt(void) { return in_interrupt; }
@@ -55,6 +58,7 @@ static void ins_time(gaddr tm, bool extended)
     for (int i = 0; i < MAX_TASKS; i++)
         if (!timers[i].tm) {
             timers[i].tm = tm;
+            scan_top_use(&timers_top, i, MAX_TASKS);
             timers[i].active = false;
             timers[i].wake = 0;
             uint16_t type = rd16(tm + TMTask_qType_off) & (uint16_t)~TM_ACTIVE;
@@ -449,10 +453,10 @@ static void vbl_tick(void)
 /* Whether a Time Manager or VBL task is waiting to run. */
 bool time_busy(void)
 {
-    for (int i = 0; i < MAX_TASKS; i++)
-        if ((timers[i].tm && timers[i].active) || vbls[i])
+    for (int i = 0; i < timers_in_use(); i++)
+        if (timers[i].tm && timers[i].active)
             return true;
-    return false;
+    return time_vbl_tasks();
 }
 
 /* Whether a VBL task is installed: it runs at every tick. */
@@ -468,7 +472,7 @@ bool time_vbl_tasks(void)
 uint64_t time_next_due(void)
 {
     uint64_t due = 0;
-    for (int i = 0; i < MAX_TASKS; i++)
+    for (int i = 0; i < timers_in_use(); i++)
         if (timers[i].tm && timers[i].active && (!due || timers[i].due < due))
             due = timers[i].due;
     return due;
@@ -498,10 +502,17 @@ void time_pump(void)
     adb_pump();
     hw_pump();            /* the VIA's timers and interrupts, the sound buffer */
     bool armed = false; /* the clock read only with a task waiting */
-    for (int i = 0; i < MAX_TASKS && !armed; i++)
+    int top = timers_in_use();
+    for (int i = 0; i < top && !armed; i++)
         armed = timers[i].tm && timers[i].active;
+    if (!armed) {
+        while (top > 0 && !timers[top - 1].tm)
+            top--;
+        scan_top_trim(&timers_top, top);
+    }
     uint64_t t = armed ? now() : 0;
-    for (int i = 0; armed && i < MAX_TASKS; i++) {
+    /* (A task may install another: the bound is read again each time.) */
+    for (int i = 0; armed && i < timers_in_use(); i++) {
         if (!timers[i].tm || !timers[i].active || timers[i].due > t)
             continue;
         gaddr tm = timers[i].tm;

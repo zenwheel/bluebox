@@ -697,21 +697,11 @@ void machine_post_key(int charcode, int keycode, unsigned modifiers, int down, i
 /* ---------------------------------------------------------------------- */
 /* Mouse state for tracking loops */
 
-uint32_t ev_press_count(void)
-{
-    pthread_mutex_lock(&lock);
-    uint32_t n = presses;
-    pthread_mutex_unlock(&lock);
-    return n;
-}
+/* (Each a word the host's thread sets under the lock: read whole without
+ * it, as a poll loop asks at every turn.) */
+uint32_t ev_press_count(void) { return __atomic_load_n(&presses, __ATOMIC_ACQUIRE); }
 
-uint32_t ev_key_count(void)
-{
-    pthread_mutex_lock(&lock);
-    uint32_t n = key_presses;
-    pthread_mutex_unlock(&lock);
-    return n;
-}
+uint32_t ev_key_count(void) { return __atomic_load_n(&key_presses, __ATOMIC_ACQUIRE); }
 
 void machine_idle(void);
 void machine_pass_tick(void);
@@ -757,10 +747,7 @@ static bool button_now(void)
             return false;
         events_script_pump(g_cpu->icount);
     }
-    pthread_mutex_lock(&lock);
-    bool d = button_down;
-    pthread_mutex_unlock(&lock);
-    return d;
+    return __atomic_load_n(&button_down, __ATOMIC_ACQUIRE);
 }
 
 bool ev_still_down(void)
@@ -1559,7 +1546,8 @@ int8_t tb_Button(void)
     /* A press in the menu bar for a host menu is over at once, but a
      * program polling Button sees it, as it would the user's press there:
      * MacMan's game ends on a press, so that the menus can be used. */
-    if (!down) {
+    if (!down && __atomic_load_n(&qhead, __ATOMIC_ACQUIRE) != __atomic_load_n(&qtail, __ATOMIC_ACQUIRE)) {
+        /* (the lock taken only with events queued) */
         pthread_mutex_lock(&lock);
         for (int i = qhead; !down && i != qtail; i = (i + 1) % QSIZE)
             if (queue[i].what == mouseDown && queue[i].menubar) {

@@ -53,6 +53,8 @@ typedef struct {
 void machine_pass_tick(void); /* trap.c: time passes while waiting */
 
 provider ot_providers[MAX_PROVIDERS];
+BB_HOST static scan_top providers_top; /* the slots that may hold one (tb_internal.h) */
+static int providers_in_use(void) { return scan_top_of(&providers_top, MAX_PROVIDERS); }
 #define providers ot_providers
 static ot_event events[MAX_EVENTS];
 static int nevents;
@@ -85,6 +87,7 @@ int ot_new_provider(provider_kind kind)
         if (!providers[i].used) {
             providers[i] = (provider){ .used = true, .kind = kind, .fd = -1, .pending_fd = -1, .state = T_UNBND,
                                        .m68k = ot_from_68k };
+            scan_top_use(&providers_top, i, MAX_PROVIDERS);
             if (kind == P_TCP || kind == P_UDP || kind == P_INET_SERVICES)
                 ot_stack_loading(); /* the first use loads TCP/IP, and the registered clients hear of it */
             providers[i].ref = new_ref(i);
@@ -194,9 +197,13 @@ void opentransport_poll(void)
         return;
     delivering = true;
     ot_ports_poll();
-    for (int i = 0; i < MAX_PROVIDERS; i++)
+    for (int i = 0; i < providers_in_use(); i++)
         if (providers[i].used)
             poll_provider(&providers[i]);
+    int top = providers_in_use();
+    while (top > 0 && !providers[top - 1].used)
+        top--;
+    scan_top_trim(&providers_top, top);
     for (int k = 0; k < nevents && !g_cpu->halted; k++) {
         ot_event e = events[k];
         if (e.provider >= 0 && providers[e.provider].used && providers[e.provider].notifier)
@@ -211,7 +218,7 @@ void opentransport_poll(void)
  * its events are served every few ms. */
 bool opentransport_in_flight(void)
 {
-    for (int i = 0; i < MAX_PROVIDERS; i++)
+    for (int i = 0; i < providers_in_use(); i++)
         if (providers[i].used)
             return true;
     return netsprocket_in_flight();

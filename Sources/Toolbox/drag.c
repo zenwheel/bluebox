@@ -900,6 +900,8 @@ static uint32_t host_drag_new(void)
 /* At the program's event calls: the host's drag messages, in order. */
 void drag_host_pump(void)
 {
+    if (!__atomic_load_n(&nhost_msgs, __ATOMIC_ACQUIRE)) /* (the lock taken only with a message there) */
+        return;
     for (;;) {
         pthread_mutex_lock(&host_lock);
         if (!nhost_msgs) {

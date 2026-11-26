@@ -534,6 +534,8 @@ static struct {
     uint32_t p1;
     uint64_t due, period; /* time base units */
 } timers[MAX_TIMERS];
+BB_HOST static scan_top timers_top; /* the slots that may hold one (tb_internal.h) */
+static int timers_in_use(void) { return scan_top_of(&timers_top, MAX_TIMERS); }
 
 static int timer_index(uint32_t id)
 {
@@ -546,6 +548,7 @@ static int timer_new(gaddr handler, uint32_t p1, uint64_t due, uint64_t period, 
     for (int i = 0; i < MAX_TIMERS; i++)
         if (!timers[i].used) {
             timers[i].used = true;
+            scan_top_use(&timers_top, i, MAX_TIMERS);
             timers[i].handler = handler;
             timers[i].p1 = p1;
             timers[i].due = due;
@@ -611,12 +614,15 @@ void os9svc_pump(void)
         call_handler(h, p1, p2);
     }
     bool any = false; /* the clock read only with a timer set */
-    for (int i = 0; i < MAX_TIMERS && !any; i++)
+    int top = timers_in_use();
+    for (int i = 0; i < top && !any; i++)
         any = timers[i].used;
-    if (!any)
+    if (!any) {
+        scan_top_trim(&timers_top, 0);
         return;
+    }
     uint64_t now = abs_now();
-    for (int i = 0; i < MAX_TIMERS; i++) {
+    for (int i = 0; i < timers_in_use(); i++) { /* (a handler may set another) */
         if (!timers[i].used || timers[i].due > now)
             continue;
         gaddr h = timers[i].handler;
@@ -635,7 +641,7 @@ bool os9svc_in_flight(void)
 {
     if (nqueued)
         return true;
-    for (int i = 0; i < MAX_TIMERS; i++)
+    for (int i = 0; i < timers_in_use(); i++)
         if (timers[i].used)
             return true;
     return false;

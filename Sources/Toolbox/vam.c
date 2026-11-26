@@ -157,12 +157,15 @@ typedef struct {
     uint64_t due; /* machine_time_ns */
 } ot_task;
 static ot_task ot_tasks[MAX_OT_TASKS];
+BB_HOST static scan_top ot_tasks_top; /* the slots that may hold one (tb_internal.h) */
+static int ot_tasks_in_use(void) { return scan_top_of(&ot_tasks_top, MAX_OT_TASKS); }
 
 static uint32_t ot_task_new(int kind, gaddr proc, gaddr arg)
 {
     for (int i = 0; i < MAX_OT_TASKS; i++)
         if (!ot_tasks[i].kind) {
             ot_tasks[i] = (ot_task){ kind, proc, arg, false, 0 };
+            scan_top_use(&ot_tasks_top, i, MAX_OT_TASKS);
             return (uint32_t)(0x4F540000u | (uint32_t)(i + 1)); /* 'OT', the index from 1 */
         }
     return 0;
@@ -211,9 +214,13 @@ static int32_t ot_task_destroy(uint32_t id, int kind)
 /* Whether a task is scheduled: served every few ms. */
 bool ot_tasks_in_flight(void)
 {
-    for (int i = 0; i < MAX_OT_TASKS; i++)
+    int top = ot_tasks_in_use();
+    for (int i = 0; i < top; i++)
         if (ot_tasks[i].kind && ot_tasks[i].scheduled)
             return true;
+    while (top > 0 && !ot_tasks[top - 1].kind)
+        top--;
+    scan_top_trim(&ot_tasks_top, top);
     return false;
 }
 
@@ -224,7 +231,7 @@ void ot_tasks_pump(void)
     if (!ot_tasks_in_flight())
         return;
     uint64_t now = machine_time_ns();
-    for (int i = 0; i < MAX_OT_TASKS; i++) {
+    for (int i = 0; i < ot_tasks_in_use(); i++) { /* (a task may make another) */
         ot_task *t = &ot_tasks[i];
         if (!t->kind || !t->scheduled || (t->kind == TASK_TIMER && t->due > now))
             continue;

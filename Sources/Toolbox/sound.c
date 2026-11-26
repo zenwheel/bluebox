@@ -110,6 +110,10 @@ enum { RESUME_PLAY = 1, RESUME_FILE = 2 };
 
 static channel chans[MAX_CHANNELS];
 static int next_id = 1;
+/* The slots that may hold a channel, or what one played (tb_internal.h):
+ * the pumps look through no more. */
+BB_HOST static scan_top chans_top;
+static int chans_in_use(void) { return scan_top_of(&chans_top, MAX_CHANNELS); }
 BB_HOST static machine_sound_fn sound_fn;
 BB_HOST static void *sound_ctx;
 static uint16_t beep_state = 1;
@@ -232,6 +236,7 @@ static channel *add(gaddr chan, bool owned)
             chans[i].volume = 0x01000100;
             chans[i].rate_mult = 0x00010000;
             memset(&ssp[i], 0, sizeof ssp[i]);
+            scan_top_use(&chans_top, i, MAX_CHANNELS);
             return &chans[i];
         }
     return NULL;
@@ -896,7 +901,7 @@ static void heard_trim_all(void);
  * come at interrupt time, which must go on while the program waits. */
 bool sound_busy(void)
 {
-    for (int i = 0; i < MAX_CHANNELS; i++)
+    for (int i = 0; i < chans_in_use(); i++)
         if (chans[i].chan)
             return true;
     return sound_input_busy();
@@ -910,7 +915,7 @@ static bool sd_write_on(void);
 bool sound_active(void)
 {
     uint64_t t = now_ns();
-    for (int i = 0; i < MAX_CHANNELS; i++) {
+    for (int i = 0; i < chans_in_use(); i++) {
         const channel *c = &chans[i];
         if (c->chan && (c->head != c->tail || t < c->busy_until || c->db || c->file_playing))
             return true;
@@ -925,9 +930,15 @@ void sound_pump(void)
     in_pump = true;
     sound_replay_due();
     heard_trim_all();
-    for (int i = 0; i < MAX_CHANNELS; i++)
+    /* (A completion routine may open another channel: the bound is read
+     * again each time.) */
+    for (int i = 0; i < chans_in_use(); i++)
         if (chans[i].chan)
             pump(&chans[i]);
+    int top = chans_in_use();
+    while (top > 0 && !chans[top - 1].chan && !chans[top - 1].nheard)
+        top--;
+    scan_top_trim(&chans_top, top);
     sd_pump(true);
     sound_input_pump();
     qt_tune_pump();
@@ -2124,12 +2135,12 @@ static void heard_trim_all(void)
 {
     /* Called at every pump: the clock read only with something kept. */
     bool any = sd_chan.nheard || hw_chan.nheard;
-    for (int i = 0; i < MAX_CHANNELS && !any; i++)
+    for (int i = 0; i < chans_in_use() && !any; i++)
         any = chans[i].nheard;
     if (!any)
         return;
     uint64_t now = now_ns();
-    for (int i = 0; i < MAX_CHANNELS; i++)
+    for (int i = 0; i < chans_in_use(); i++)
         if (chans[i].nheard)
             heard_trim(&chans[i], now);
     if (sd_chan.nheard)

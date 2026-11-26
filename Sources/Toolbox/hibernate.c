@@ -115,6 +115,7 @@
 
 void idle_after_restore(void); /* idle.c */
 void heapwatch_after_restore(void); /* heapwatch.c */
+extern unsigned g_restore_epoch;   /* tb_internal.h's scan_top */
 
 #define MAGIC "BBHIBER2"
 #define VERSION 2
@@ -3525,6 +3526,7 @@ bool hb_restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stat
      * instruction cache came back with the rest of the machine. */
     mem_code_after_restore();
     idle_after_restore(); /* the idle watch's index of its record */
+    g_restore_epoch++;    /* the pumps' bounds on their tables (tb_internal.h) */
     heapwatch_after_restore(); /* the heap watch's marks, from the heaps put back */
     st->bytes = len;
     return true;
