@@ -952,6 +952,7 @@ void macsbug_debugger_call(bool ppc, const char *kind, const char *msg);
 void macsbug_describe(gaddr a, char *out, size_t n);
 /* cfm.c, for the debugger: the fragment whose code holds a, and the
  * exported routine nearest before it; an exported routine's code. */
+gaddr cfm_code_end(gaddr a);
 bool cfm_describe(gaddr a, char *frag, size_t fn, char *sym, size_t sn, uint32_t *sym_off, uint32_t *frag_off);
 bool cfm_symbol_code(const char *name, gaddr *addr);
 /* The Appearance Manager's StandardAlert (dialog.c). */

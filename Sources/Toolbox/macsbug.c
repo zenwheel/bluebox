@@ -1664,12 +1664,37 @@ static uint32_t list_one(bool ppc, gaddr a, bool mark)
     return len;
 }
 
-/* il, ip, id: n instructions from a, a routine's name above its first. */
-static void list(bool ppc, gaddr a, int n)
+/* Whether a is in memory worth listing: RAM below MemTop, or the ROM. */
+static bool listable(gaddr a)
+{
+    return a < g_mem_top || (a >= g_rom_base && a - g_rom_base < g_rom_size);
+}
+
+/* The most lines one il lists; a longer listing is asked for again. */
+enum { MAX_LIST_LINES = 1 << 16 };
+
+/* il, ip, id: n instructions from a, a routine's name above its first.
+ * It stops at the end of a fragment's code it started in, at the end of
+ * memory (the address would wrap) and at MAX_LIST_LINES. */
+static void list(bool ppc, gaddr a, uint32_t n)
 {
     char last[128] = "", name[128];
     gaddr pc = cur_pc();
-    for (int i = 0; i < n; i++) {
+    gaddr end = ppc ? cfm_code_end(a) : 0;
+    const char *why = NULL;
+    if (n > MAX_LIST_LINES) {
+        n = MAX_LIST_LINES;
+        why = "stopped at the most lines one listing shows";
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        if (!listable(a)) {
+            why = "stopped at the end of memory";
+            break;
+        }
+        if (end && a >= end) {
+            why = "stopped at the end of the fragment's code";
+            break;
+        }
         describe(a, name, sizeof name);
         char *plus = strrchr(name, '+');
         size_t base = plus ? (size_t)(plus - name) : strlen(name);
@@ -1679,8 +1704,16 @@ static void list(bool ppc, gaddr a, int n)
         } else if (!name[0] && last[0]) {
             last[0] = 0;
         }
-        a += list_one(ppc, a, a == pc);
+        gaddr b = a + list_one(ppc, a, a == pc);
+        if (b < a) {
+            why = "stopped at the end of memory";
+            a = b;
+            break;
+        }
+        a = b;
     }
+    if (why)
+        out("  Listing %s at %08X\n", why, a);
     list_next = a;
     list_kind = 'i';
 }
@@ -2889,7 +2922,7 @@ static void command(char args[][160], int n, const char *rest)
         bool ppc = ppc_code_at(a) || cur_ppc();
         if (IS("ip"))
             a = ppc ? a - 32 : back_68k(a, 8);
-        list(ppc, a, (int)(count ? count : 1));
+        list(ppc, a, count ? count : 1);
         dot = a;
     } else if (IS("rd") || IS("td")) {
         show_regs(IS("td"));

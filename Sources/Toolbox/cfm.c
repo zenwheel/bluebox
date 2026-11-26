@@ -946,6 +946,15 @@ bool cfm_describe(gaddr a, char *frag, size_t fn, char *sym, size_t sn, uint32_t
     return false;
 }
 
+/* The end of the code section of the fragment whose code holds a (0 if none). */
+gaddr cfm_code_end(gaddr a)
+{
+    for (int i = 0; i < nfrags; i++)
+        if (frags[i].code && a >= frags[i].code && a - frags[i].code < frags[i].code_size)
+            return frags[i].code + frags[i].code_size;
+    return 0;
+}
+
 /* The code address of a routine some fragment exports by that name. */
 bool cfm_symbol_code(const char *name, gaddr *addr)
 {

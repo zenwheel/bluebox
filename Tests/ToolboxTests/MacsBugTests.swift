@@ -155,6 +155,33 @@ extension BlueBox {
             #expect(debugCommand("id \(hex(p + 4))").contains("MOVEQ"))
         }
 
+        /// IL counts lines, not bytes, and stops at the end of memory and
+        /// at a most lines, however large the count.
+        @Test func aListingHasBounds() {
+            let p = code([0x7001, 0x7002, 0x4E75])
+            let few = debugCommand("il \(hex(p)) 2")
+            #expect(few.components(separatedBy: "\n").filter { $0.contains("MOVEQ") }.count == 2, "\(few)")
+            #expect(!few.contains("Listing stopped"))
+            let wrap = debugCommand("il FFFFFFF0 1000")
+            #expect(wrap.contains("Listing stopped"), "\(wrap)")
+            #expect(wrap.count < 2000)
+            var buf = [CChar](repeating: 0, count: 16 << 20)
+            machine_debug_command("il \(hex(p)) 10000000", &buf, buf.count)
+            let big = String(cString: buf)
+            #expect(big.contains("most lines one listing shows"), "\(big.suffix(200))")
+            #expect(big.split(separator: "\n").count <= 65540)
+        }
+
+        /// A PowerPC listing started in a fragment's code ends with it.
+        @Test func aPowerPCListingEndsWithTheFragmentsCode() {
+            let p = ppcCode([0x38600001, 0x38600002, 0x4E800020])
+            g_ppc_mode = true
+            defer { g_ppc_mode = false }
+            let r = debugCommand("il \(hex(p)) 3")
+            #expect(r.contains("li"), "\(r)")
+            #expect(r.split(separator: "\n").count < 10, "\(r)")
+        }
+
         @Test func theStackCrawlFollowsA6Links() {
             // main: LINK A6,#0; BSR sub; UNLK A6; _ExitToShell
             // sub:  LINK A6,#0; NOP; UNLK A6; RTS
