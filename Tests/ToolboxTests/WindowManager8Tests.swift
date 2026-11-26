@@ -49,6 +49,36 @@ extension BlueBox {
             tb_DisposeWindow(back)
         }
 
+        /// A window at the back closed or hidden changes no highlighting and
+        /// queues no activate events; only the front one's does (Inside
+        /// Macintosh's CloseWindow and HideWindow).  Photoshop 6 keeps its
+        /// document highlighted behind its palettes, and makes and disposes
+        /// of a window at the back as it zooms: the document went inactive,
+        /// with no scroll bars, from the second zoom on.
+        @Test func aWindowAtTheBackClosingLeavesTheHighlighting() {
+            launchTestApp()
+            _ = initToolbox()
+            let doc = tb_NewWindow(0, rect(60, 60, 160, 260), tb_NewPtr(2, false, true), 1, 0, 0xFFFF_FFFF, 0, 0)
+            let palette = tb_NewWindow(0, rect(40, 300, 140, 360), tb_NewPtr(2, false, true), 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_HiliteWindow(doc, 1) // the program's own highlighting: both
+            tb_HiliteWindow(palette, 1)
+            wr32(UInt32(LM_CurActivate), 0)
+            wr32(UInt32(LM_CurDeactive), 0)
+            let hilited = { (w: UInt32) in rd8(w + UInt32(WindowRecord_hilited_off)) != 0 }
+            for hide in [false, true] {
+                let scratch = tb_NewCWindow(0, rect(-16384, -16384, -16352, -16352), tb_NewPtr(2, false, true), 0, 0, 0, 0, 0)
+                tb_ShowHide(scratch, 1)
+                if hide { tb_HideWindow(scratch) }
+                tb_DisposeWindow(scratch)
+                #expect(hilited(doc) && hilited(palette))
+                #expect(rd32(UInt32(LM_CurActivate)) == 0 && rd32(UInt32(LM_CurDeactive)) == 0)
+            }
+            // The front window closing still makes the next one active.
+            tb_DisposeWindow(palette)
+            #expect(rd32(UInt32(LM_CurActivate)) == doc && hilited(doc))
+            tb_DisposeWindow(doc)
+        }
+
         /// The rounded-corner windows' WDEF 1 is a resource programs can get
         /// and call (DeskMates); NewWindow's procID 16 draws with it.
         @Test func roundedWindowDefinitionIsAResource() {

@@ -1185,6 +1185,13 @@ func postScriptLive(_ script: [String]) {
             }
             continue
         }
+        // A key named alone (b, escape, delete ...): pressed and let go.
+        if let code = scriptKeyCodes[step], step != "return" {
+            machine_post_key(scriptKeyChar(step), code, 0, 1, 0)
+            machine_post_key(scriptKeyChar(step), code, 0, 0, 0)
+            usleep(20_000)
+            continue
+        }
         var mods: UInt32 = 0
         var chars: [UInt8] = []
         if step.hasPrefix("cmd-") {
@@ -1195,9 +1202,12 @@ func postScriptLive(_ script: [String]) {
         } else if step == "return" {
             chars = [13]
         }
+        // Each on its own key, as typed: a program may look at the key code.
         for ch in chars {
-            machine_post_key(Int32(ch), 0, mods, 1, 0)
-            machine_post_key(Int32(ch), 0, mods, 0, 0)
+            let key = typedKey(ch)
+            let m = mods | (key.shift ? 0x200 : 0)
+            machine_post_key(Int32(ch), key.code, m, 1, 0)
+            machine_post_key(Int32(ch), key.code, m, 0, 0)
             usleep(20_000)
         }
     }

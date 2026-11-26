@@ -359,11 +359,11 @@ void events_script_pump(uint64_t now)
     while (script_next < nscript && script[script_next].at <= now) {
         script_step s = script[script_next++];
         switch (s.kind) {
-        case 0: /* a: character, b: modifiers, c: key code */
-            machine_post_key(s.a, s.c, (unsigned)s.b, 1, 0);
-            machine_post_key(s.a, s.c, (unsigned)s.b, 0, 0);
+        case 0: /* a: character, b: modifiers (low half), c: key code */
+            machine_post_key(s.a, s.c, (uint16_t)s.b, 1, 0);
+            machine_post_key(s.a, s.c, (uint16_t)s.b, 0, 0);
             pthread_mutex_lock(&lock);
-            key_mods = 0; /* and lets go of Command (cmd-x) */
+            key_mods = (uint16_t)((uint32_t)s.b >> 16); /* lets go of Command (cmd-x), keeps those held */
             pthread_mutex_unlock(&lock);
             break;
         case 3: machine_post_key(s.a, s.c, (unsigned)s.b, 1, 0); break; /* held down */

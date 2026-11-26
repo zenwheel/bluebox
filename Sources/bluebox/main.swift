@@ -259,7 +259,8 @@ func usage() -> Never {
                      kp0-kp9, kp., kp*, kp+, kp-, kp/, kp=, kpenter (enter), kpclear (clear), a
                      function key f1-f15, help, home, end, pageup, pagedown,
                      fwddelete; or shift,
-                     option, control, command or capslock, held for what follows), and
+                     option, control, command or capslock, held for what follows),
+                     K alone (b, escape, f5 ...) pressed and let go, and
                      the mouse: click:x/y, down:x/y, move:x/y, up:x/y, drag:x1/y1/x2/y2;
                      the scroll wheel: wheel:x/y/n (n lines up, down when negative),
                      hwheel:x/y/n (n columns left);
@@ -592,6 +593,14 @@ func queueScript(_ script: [String], start: UInt64) {
         at += gap
     }
     var pace: UInt64 = 0
+    // The modifiers held down (keydown:option ...): every key after them
+    // has them, until they are let go.
+    var held: Int32 = 0
+    // A key pressed and let go: modifiers in the low half of b, those
+    // still held after it in the high half.
+    func tap(_ ch: Int32, _ mods: Int32, _ code: Int32) {
+        add(0, ch, held << 16 | mods, code, after: 50_000)
+    }
     for step in script {
         if step.hasPrefix("wait:"), let n = UInt64(step.dropFirst(5)) {
             // pace:P: the waits after it stop the clock every P instructions.
@@ -690,12 +699,20 @@ func queueScript(_ script: [String], start: UInt64) {
                                                                    "capslock": (57, 0x400)]
             if let m = modifiers[name] {
                 let down = step.hasPrefix("keydown")
-                add(down ? 3 : 4, -1, down ? m.bit : 0, m.code, after: 50_000)
+                held = down ? held | m.bit : held & ~m.bit
+                add(down ? 3 : 4, -1, held, m.code, after: 50_000)
                 continue
             }
             guard let code = scriptKeyCodes[name] else { fail("unknown key: \(step)") }
             let ch = scriptKeyChar(name)
-            add(step.hasPrefix("keydown") ? 3 : 4, ch, 0, code, after: 50_000)
+            add(step.hasPrefix("keydown") ? 3 : 4, ch, held, code, after: 50_000)
+            continue
+        }
+        if step.isEmpty { continue }
+        // A key named alone (b, escape, delete, kpenter, f5 ...): pressed
+        // and let go, with the modifiers held.
+        if let code = scriptKeyCodes[step], step != "return", step != "tab" {
+            tap(scriptKeyChar(step), held, code)
             continue
         }
         var mods: Int32 = 0
@@ -709,12 +726,30 @@ func queueScript(_ script: [String], start: UInt64) {
             chars = [13]
         } else if step == "tab" {
             chars = [9]
+        } else {
+            fail("unknown --keys step: \(step) (a modifier is held with keydown:\(step), let go with keyup:\(step))")
         }
         for ch in chars {
-            let code = ch == 13 ? 36 : ch == 9 ? 48 : scriptKeyCodes[String(UnicodeScalar(ch))] ?? 0
-            add(0, Int32(ch), mods, code, after: 50_000)
+            let key = typedKey(ch)
+            tap(Int32(ch), mods | held | (key.shift ? 0x200 : 0), key.code)
         }
     }
+}
+
+/// The US key a typed character is on, and whether Shift is down for it.
+func typedKey(_ ch: UInt8) -> (code: Int32, shift: Bool) {
+    switch ch {
+    case 13: return (36, false)
+    case 9: return (48, false)
+    case 32: return (49, false)
+    default: break
+    }
+    let c = String(UnicodeScalar(ch))
+    if let code = scriptKeyCodes[c] { return (code, c != c.lowercased()) }
+    // The shifted symbols, on the keys of their unshifted ones.
+    let shifted = Array("~!@#$%^&*()_+{}|:\"<>?".utf8), plain = Array("`1234567890-=[]\\;',./".utf8)
+    if let i = shifted.firstIndex(of: ch) { return (scriptKeyCodes[String(UnicodeScalar(plain[i]))] ?? 0, true) }
+    return (0, false)
 }
 
 /// A headless run's MacsBug: the commands run from its first stop, at the

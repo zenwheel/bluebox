@@ -1695,6 +1695,11 @@ static void free_window_parts(gaddr w)
 static void close_window(gaddr w, bool keep_parts)
 {
     bool was_visible = wvisible(w);
+    /* Only the front window closing makes the one behind it active: one
+     * further back changes no highlighting.  Photoshop 6 makes a window at
+     * the back and disposes of it as it zooms, and keeps its document
+     * highlighted itself behind its palettes. */
+    bool was_front = was_visible && same_window(front_active(), w);
     if (was_visible)
         appearance_sound(fourcc(window_sound(w, "cls")));
     hrgn s;
@@ -1720,7 +1725,8 @@ static void close_window(gaddr w, bool keep_parts)
         free_window_parts(w);
     forget_varcode(w);
     if (was_visible) {
-        update_active();
+        if (was_front)
+            update_active();
         repaint(&s);
     }
     hrgn_free(&s);
@@ -1821,7 +1827,8 @@ void tb_HideWindow(gaddr w)
     set_hilite(w, false);
     if (was_front && !rd32(LM_CurDeactive))
         wr32(LM_CurDeactive, w);
-    update_active();
+    if (was_front) /* one further back changes no other highlighting */
+        update_active();
     repaint(&s);
     hrgn_free(&s);
 }
