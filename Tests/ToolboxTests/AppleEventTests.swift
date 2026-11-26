@@ -304,6 +304,39 @@ extension BlueBox {
             #expect(calls == 1)
         }
 
+        /// An event a program sends itself by its own serial number with no
+        /// reply wanted goes through its event queue, and is handled when
+        /// it takes the event (Fractal Designer sends itself one from a
+        /// window's destructor); addressed to kCurrentProcess it is
+        /// dispatched at once, as Inside Macintosh says.
+        @Test func selfByItsSerialNumberIsQueued() {
+            launchTestApp(sizeFlags: 0x0040)
+            guestStack()
+            var calls = 0
+            let handler = pascalProc([4, 4, 4]) { _ in calls += 1; return 0 }
+            _ = tb_AEInstallEventHandler(code("FRAC"), code("HMEN"), handler, 0, 0)
+            let psn = tb_NewPtr(8, false, true)
+            #expect(tb_GetCurrentProcess(psn) == 0)
+            let target = newDesc(), evt = newDesc(), reply = newDesc()
+            _ = tb_AECreateDesc(code("psn "), psn, 8, target)
+            _ = tb_AECreateAppleEvent(code("FRAC"), code("HMEN"), target, -1, 0, evt)
+            #expect(tb_AESend(evt, reply, 1, 0, -1, 0, 0) == 0) // kAENoReply
+            #expect(calls == 0)
+            let e = takeEvent()
+            #expect(e.map { rd32($0 + 2) } == fourCC("FRAC") && e.map { rd32($0 + 10) } == fourCC("HMEN"))
+            if let e { #expect(tb_AEProcessAppleEvent(e) == 0) }
+            #expect(calls == 1)
+
+            wr32(psn, 0)
+            wr32(psn + 4, 2) // kCurrentProcess
+            let current = newDesc(), direct = newDesc()
+            _ = tb_AECreateDesc(code("psn "), psn, 8, current)
+            _ = tb_AECreateAppleEvent(code("FRAC"), code("HMEN"), current, -1, 0, direct)
+            #expect(tb_AESend(direct, reply, 1, 0, -1, 0, 0) == 0)
+            #expect(calls == 2)
+            #expect(takeEvent() == nil)
+        }
+
         /// 68k code a PowerPC program runs through Mixed Mode installs 68k
         /// handlers (gist's): they are called as 68k code, though PowerPC
         /// code sends the event.

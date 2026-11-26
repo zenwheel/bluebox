@@ -386,5 +386,33 @@ extension BlueBox {
             #expect(svcCall("GetControlManagerDragTrackingHandler") == tracking)
             #expect(svcCall("InstallControlManagerDragHandlers") == 0)
         }
+
+        nonisolated(unsafe) static var aboutText = ""
+
+        /// MacDialogsLib's StandardInternalAboutBox, which Drive Setup
+        /// calls without asking whether it is there: the name, version
+        /// and copyright from its 'STR#', and its 'TEXT', until OK.
+        @Test func standardInternalAboutBox() {
+            func pstrs(_ list: [String]) -> [UInt8] {
+                be16(list.count) + list.flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) }
+            }
+            launchTestApp([
+                TestResource(type: "STR#", id: 134, data: pstrs(["About Disk Thing", "Disk Thing", "2.0.3", "(c) Someone"])),
+                TestResource(type: "TEXT", id: 128, data: Array("Disk Thing sets up disks.".utf8)),
+            ])
+            _ = initToolbox()
+            #expect(cfm_export_fn("StandardInternalAboutBox") != nil)
+            Self.aboutText = ""
+            machine_set_alert_handler({ a, _ in
+                guard let a else { return 0 }
+                MacOS9Toolbox.aboutText = withUnsafeBytes(of: a.pointee.message) {
+                    String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+                }
+                return 1
+            }, nil)
+            defer { machine_set_alert_handler(nil, nil) }
+            #expect(svcCall("StandardInternalAboutBox", 134, 128, 128, 0) == 0)
+            #expect(Self.aboutText == "Disk Thing 2.0.3\r\r(c) Someone\r\rDisk Thing sets up disks.")
+        }
     }
 }

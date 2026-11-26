@@ -189,6 +189,9 @@ public let knownDepthRequirements: [ProgramKey: DepthRequirement] = [
     0xC66E_4CBA: DepthRequirement(allowed: [8], preferred: 8, program: "Space Gypsy", why: asksForDepth), /* ∆nL∫ */
     0x6368_5453: DepthRequirement(allowed: [8], preferred: 8, program: "Star Flick", why: asksForDepth), /* chTS */
     0x4D4B_444E: DepthRequirement(allowed: [8], preferred: 8, program: "SuperColumns", why: asksForDepth), /* MKDN */
+    0x4352_5953: DepthRequirement(allowed: [8], preferred: 8, program: "Chrystar Demo", why: asksForDepth), /* CRYS */
+    ProgramKey(0x3F3F_3F3F, name: "ToyBox 1.01"): DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, /* ???? */
+                                                                 program: "ToyBox 1.01", why: toyBoxBuffer),
     /* BSFC */
     0x4253_4643: DepthRequirement(allowed: [16], preferred: 16, program: "BS's Flying Circus",
                                   why: "alert 130 (\"Couldn't switch monitor to a usable resolution\") and quits "
@@ -268,11 +271,18 @@ public let knownMachineRequirements: [ProgramKey: Known<String>] = [
     0x4C41_5A48: Known("plus", program: "LAZlife 2.0c (1987)", /* LAZH */
                        why: "on the big colour screen its Go writes past its blocks and runs into an F-line "
                            + "word"),
+    0x4441_574B: Known("plus", program: "Blind Watchmaker (1987)", /* DAWK */
+                       why: "its offscreen bitmaps are the screen's size, one bit deep; a 1024 by 768 screen's "
+                           + "don't fit its heap, and its first CopyBits went through the nil one over the "
+                           + "A-line vector"),
 ]
 
 let macWriteTrap4 = "its TRAP #4 handler drops the status word and returns with RTS, a 68000's exception "
     + "frame; a later processor's has a format word more, and the return went to address $40 (MacWrite 4.6 "
     + "was the release for the Mac II)"
+
+let toyBoxBuffer = "its offscreen buffer is a 400,000-byte pointer that CopyBits fills with the whole screen; "
+    + "on a 1024 by 768 screen, or one in thousands or millions of colours, it ran over the heap"
 
 let plusScreen = "draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase"
 
@@ -306,6 +316,12 @@ public let knownScreenRequirements: [ProgramKey: Known<String>] = [
                                                      why: "the end-of-level statistics' numbers are drawn at the centred "
                                                          + "panel but also offset by the panel's own left edge, which is "
                                                          + "right only on a 640-wide screen"),
+    /* CRYS: DrawBox builds a table of the screen's row offsets, a long a
+     * row and one more, in its own code segment, in room for 480 rows. */
+    0x4352_5953: Known("640x480", program: "Chrystar Demo",
+                       why: "its table of the screen's rows, kept in its code, has room for 480; a taller screen's "
+                           + "ran over the code after it and the program jumped into the wreck (an F-line stop)"),
+    ProgramKey(0x3F3F_3F3F, name: "ToyBox 1.01"): Known("640x480", program: "ToyBox 1.01", why: toyBoxBuffer), /* ???? */
 ]
 
 /// Programs that want an ATI RAVE engine, by creator: they ask the

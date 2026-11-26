@@ -553,14 +553,32 @@ static void free_absent(char **absent, uint32_t n)
 
 /* The missing weak import a call to 0 came through: the cross-TOC glue
  * (lwz r12,d(r2); stw r2,20(r1); lwz r0,0(r12); ...; bctr) saved the
- * caller's TOC at 20(r1), and its first instruction gives the slot. */
+ * caller's TOC at 20(r1), and its first instruction gives the slot.  A
+ * call through a nil transition vector goes where location 0 points (the
+ * zeros there, cfm_launch) and stops a word on; its glue is found from
+ * the bl before the return address. */
 static void name_nil_call(ppc_cpu *c)
 {
-    if (c->op_pc != 0 || !absent_count)
+    gaddr nil = rd32(0);
+    bool via_nil = nil && (c->op_pc == nil || (c->op_pc == nil + 4 && c->prev_pc == nil));
+    if (c->op_pc != 0 && !via_nil)
         return;
+    gaddr glue_end = c->prev_pc;
+    if (via_nil) {
+        uint32_t bl = rd32(c->lr - 4);
+        if ((bl & 0xFC000003u) != 0x48000001u) { /* not a bl: a pointer called from the program */
+            size_t n = strlen(c->halt_reason);
+            snprintf(c->halt_reason + n, sizeof c->halt_reason - n, ": a call through a nil routine pointer");
+            return;
+        }
+        int32_t disp = (int32_t)(bl & 0x03FFFFFCu);
+        if (disp & 0x02000000)
+            disp -= 0x04000000;
+        glue_end = c->lr - 4 + (uint32_t)disp + 4; /* its first instruction only */
+    }
     gaddr toc = rd32(c->gpr[1] + 20);
-    for (int back = 1; back <= 8; back++) {
-        uint32_t op = rd32(c->prev_pc - 4u * back);
+    for (int back = 1; back <= (via_nil ? 1 : 8); back++) {
+        uint32_t op = rd32(glue_end - 4u * back);
         if ((op & 0xFFFF0000u) != 0x81820000u) /* lwz r12,d(r2) */
             continue;
         gaddr slot = toc + (uint32_t)(int16_t)(op & 0xFFFF);
@@ -571,7 +589,16 @@ static void name_nil_call(ppc_cpu *c)
                          absent_slots[i].name);
                 return;
             }
+        if (via_nil) {
+            size_t n = strlen(c->halt_reason);
+            snprintf(c->halt_reason + n, sizeof c->halt_reason - n,
+                     ": a call through a nil transition vector (TOC %08X slot %08X)", toc, slot);
+        }
         return;
+    }
+    if (via_nil) { /* a pointer glue's (__ptr_glue: the vector in r12) */
+        size_t n = strlen(c->halt_reason);
+        snprintf(c->halt_reason + n, sizeof c->halt_reason - n, ": a call through a nil routine pointer");
     }
 }
 

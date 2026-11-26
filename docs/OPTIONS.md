@@ -24,8 +24,11 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Program | Creator | Version | Option | Value | Why |
 | --- | --- | --- | --- | --- | --- |
 | 3D Molecules 0.1 | `MOL∆` | any | machine | plus | its offscreen bitmaps are NewPtr(21888), the Plus's screen, and the one it draws into is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen: EraseRect went over the heap |
+| Blind Watchmaker (1987) | `DAWK` | any | machine | plus | its offscreen bitmaps are the screen's size, one bit deep; a 1024 by 768 screen's don't fit its heap, and its first CopyBits went through the nil one over the A-line vector |
 | BS's Flying Circus | `BSFC` | any | depth | 16 (when not at 16) | alert 130 ("Couldn't switch monitor to a usable resolution") and quits at any depth but thousands of colours |
 | Bugdom | `BalZ` | any | rave-engine | ati | its whole 640x358 view, normal textures and fog only with ATI's engine |
+| Chrystar Demo | `CRYS` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| Chrystar Demo | `CRYS` | any | screen | 640x480 | its table of the screen's rows, kept in its code, has room for 480; a taller screen's ran over the code after it and the program jumped into the wreck (an F-line stop) |
 | Diamonds | `DIA2` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
@@ -67,4 +70,6 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Talking Moose | desk accessory "Talking Moose" | any | cpu | 68000 | its Quick Stop reads the interrupted PC and return address from a 68000's interrupt stack (a 68020's has a format word after the PC) |
 | Tomb Raider (Gold) | `TmbG` | any | rave-engine | ati | draws through RAVE only on ATI's engine, else in its own software |
 | Tomb Raider II | `Tmb2` | any | rave-engine | ati | draws through RAVE only on ATI's engine, else in its own software |
+| ToyBox 1.01 | `????` named "ToyBox 1.01" | any | depth | 8 (when not at 1, 2, 4, 8) | its offscreen buffer is a 400,000-byte pointer that CopyBits fills with the whole screen; on a 1024 by 768 screen, or one in thousands or millions of colours, it ran over the heap |
+| ToyBox 1.01 | `????` named "ToyBox 1.01" | any | screen | 640x480 | its offscreen buffer is a 400,000-byte pointer that CopyBits fills with the whole screen; on a 1024 by 768 screen, or one in thousands or millions of colours, it ran over the heap |
 | Wave 15 (1985) | `?z$"` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |

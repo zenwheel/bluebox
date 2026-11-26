@@ -23260,6 +23260,15 @@ static void glue_PBKillIO(cpu68k *c, uint16_t trapword)
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
 }
 
+static void glue_PBLockRange(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    gaddr a_pb = (gaddr)c->a[0];
+    bool a_async = (trapword & 0x400) != 0;
+    int16_t r = tb_PBLockRange(a_pb, a_async);
+    c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+}
+
 static void glue_PBMakeFSRef(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -23525,6 +23534,15 @@ static void glue_PBStatus(cpu68k *c, uint16_t trapword)
     gaddr a_pbp = (gaddr)c->a[0];
     bool a_a = (trapword & 0x400) != 0;
     int16_t r = tb_PBStatus(a_pbp, a_a);
+    c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+}
+
+static void glue_PBUnlockRange(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    gaddr a_pb = (gaddr)c->a[0];
+    bool a_async = (trapword & 0x400) != 0;
+    int16_t r = tb_PBUnlockRange(a_pb, a_async);
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
 }
 
@@ -36452,8 +36470,8 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA060, (int32_t)0x9u, "PBGetCatInfo", CONV_REG, 0, 0, glue_PBGetCatInfo},
     {0xA060, (int32_t)0xAu, "PBSetCatInfo", CONV_REG, 0, 0, glue_PBSetCatInfo},
     {0xA060, (int32_t)0xBu, "PBSetVInfo", CONV_REG, 0, 0, glue_PBSetVInfo},
-    {0xA060, (int32_t)0x10u, "PBLockRange", CONV_REG, 0, 0, 0},
-    {0xA060, (int32_t)0x11u, "PBUnlockRange", CONV_REG, 0, 0, 0},
+    {0xA060, (int32_t)0x10u, "PBLockRange", CONV_REG, 0, 0, glue_PBLockRange},
+    {0xA060, (int32_t)0x11u, "PBUnlockRange", CONV_REG, 0, 0, glue_PBUnlockRange},
     {0xA060, (int32_t)0x12u, "PBXGetVolInfo", CONV_REG, 0, 0, glue_PBXGetVolInfo},
     {0xA060, (int32_t)0x14u, "PBCreateFileIDRef", CONV_REG, 0, 0, glue_PBCreateFileIDRef},
     {0xA060, (int32_t)0x15u, "PBDeleteFileIDRef", CONV_REG, 0, 0, glue_PBDeleteFileIDRef},

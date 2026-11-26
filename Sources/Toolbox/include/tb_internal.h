@@ -985,7 +985,9 @@ bool cfm_describe(gaddr a, char *frag, size_t fn, char *sym, size_t sn, uint32_t
 bool cfm_symbol_code(const char *name, gaddr *addr);
 /* The Appearance Manager's StandardAlert (dialog.c). */
 int16_t dialog_standard_alert(int16_t type, gaddr error, gaddr explanation, gaddr param, gaddr item_hit);
-bool dialog_alert_like(gaddr d); /* the host would show the dialog as its own alert */
+bool dialog_alert_like(gaddr d);
+/* An alert with the message (MacRoman) and an OK button (dialog.c). */
+void dialog_message_alert(int kind, const char *message); /* the host would show the dialog as its own alert */
 /* Native drivers (drivers.c): opened by name, called by negative refnum. */
 enum { DRIVER_CONTROL, DRIVER_STATUS, DRIVER_READ, DRIVER_WRITE, DRIVER_CLOSE, DRIVER_KILLIO };
 typedef struct {

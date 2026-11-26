@@ -99,8 +99,40 @@ extension BlueBox {
             _ = cfm_ppc_cpu()
             func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
             func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
-            // A PEF: code (li r3,7; blr), a data section holding main's vector,
-            // and a loader section that relocates the vector (RelocTVector8).
+            // The descriptor: one PowerPC routine, relative, needs preparing,
+            // procDescriptor stale, the container's offset (32) in reserved2.
+            let rdBytes = be16(0xAAFE) + [7, 0] + be32(0x00AE9FA0) + [0, 0] + be16(0)
+                + be32(0x30) + [0, 1] + be16(7) + be32(0x00AF588C) + be32(32) + be32(0) + sevenPEF()
+            let rd = bytes(rdBytes)
+            #expect(mm_call(rd, 0, nil, 0) == 7)
+            #expect(mm_call(rd, 0, nil, 0) == 7)                                            // and again, once prepared
+        }
+
+        /// A descriptor whose PowerPC record, marked as needing preparing,
+        /// points at another descriptor (the code resource's own, with the
+        /// container after it) goes on to that one's routine (WebWhacker's
+        /// fat CDEF stub copies such a descriptor over itself).
+        @Test func descriptorPreparingAnotherDescriptor() {
+            bootMachine()
+            cfm_reset()
+            _ = cfm_ppc_cpu()
+            func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+            func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
+            // The inner one: one PowerPC routine, relative, needs preparing, native, its container after it.
+            let inner = be16(0xAAFE) + [7, 0] + be32(0) + [0, 0] + be16(0)
+                + be32(0x30) + [0, 1] + be16(7) + be32(0x20) + be32(0) + be32(0) + sevenPEF()
+            // The outer one: its PowerPC record, relative and needing preparing, at the inner.
+            let outer = be16(0xAAFE) + [7, 0] + be32(0) + [0, 0] + be16(0)
+                + be32(0x30) + [0, 1] + be16(3) + be32(0x40) + be32(0) + be32(0)
+            let rd = bytes(outer + [UInt8](repeating: 0, count: 0x40 - outer.count) + inner)
+            #expect(mm_call(rd, 0, nil, 0) == 7)
+        }
+
+        /// A PEF: code (li r3,7; blr), a data section holding main's vector,
+        /// and a loader section that relocates the vector (RelocTVector8).
+        func sevenPEF() -> [UInt8] {
+            func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+            func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
             var loader = be32(1) + be32(0) + be32(UInt32(bitPattern: -1)) + be32(0) + be32(UInt32(bitPattern: -1)) + be32(0)
             loader += be32(0) + be32(0) + be32(1) + be32(68) + be32(72) + be32(72) + be32(0) + be32(0)
             loader += be16(1) + be16(0) + be32(1) + be32(0)                                 // relocations for section 1
@@ -112,13 +144,7 @@ extension BlueBox {
             pef += be32(UInt32(bitPattern: -1)) + be32(0) + be32(8) + be32(8) + be32(8) + be32(dataOff) + [1, 1, 2, 0]
             pef += be32(UInt32(bitPattern: -1)) + be32(0) + be32(0) + be32(0) + be32(UInt32(loader.count)) + be32(loaderOff) + [4, 1, 0, 0]
             pef += be32(0x3860_0007) + be32(0x4E80_0020) + be32(0) + be32(0) + loader
-            // The descriptor: one PowerPC routine, relative, needs preparing,
-            // procDescriptor stale, the container's offset (32) in reserved2.
-            let rdBytes = be16(0xAAFE) + [7, 0] + be32(0x00AE9FA0) + [0, 0] + be16(0)
-                + be32(0x30) + [0, 1] + be16(7) + be32(0x00AF588C) + be32(32) + be32(0) + pef
-            let rd = bytes(rdBytes)
-            #expect(mm_call(rd, 0, nil, 0) == 7)
-            #expect(mm_call(rd, 0, nil, 0) == 7)                                            // and again, once prepared
+            return pef
         }
 
         /// A PEF container in guest memory: one 8-byte data section whose
@@ -278,6 +304,46 @@ extension BlueBox {
             let reason = withUnsafeBytes(of: g_ppc.halt_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
             #expect(reason.hasPrefix("illegal PowerPC instruction 00000000 at 00000000"))
             #expect(reason.hasSuffix(": weak Q3IsInitialized from NoSuchLib, not there"))
+        }
+
+        /// The same call made where location 0 points somewhere (as it does
+        /// for a program: zeros of its own) stops a word into those zeros,
+        /// and is named from the glue the bl before the return address
+        /// called (Drive Setup's StandardInternalAboutBox, before it was
+        /// there); a pointer glue's call says it went through a nil pointer.
+        @Test func nilCallThroughLocationZeroNamesTheWeakImport() {
+            bootMachine()
+            cfm_reset()
+            _ = cfm_ppc_cpu()
+            let toc = cfm_prepare_container(importContainer("Q3IsInitialized", cls: 2, library: "NoSuchLib", weak: true))
+            #expect(toc != 0 && rd32(toc) == 0)
+            func code(_ words: [UInt32]) -> UInt32 {
+                bytes(words.flatMap { [UInt8($0 >> 24), UInt8(($0 >> 16) & 0xFF), UInt8(($0 >> 8) & 0xFF), UInt8($0 & 0xFF)] })
+            }
+            func run(_ start: UInt32, r12: UInt32 = 0) -> String {
+                let stack = tb_NewPtr(4096, false, true)
+                withUnsafeMutableBytes(of: &g_ppc.gpr) { gpr in
+                    gpr.storeBytes(of: stack + 2048, toByteOffset: 4, as: UInt32.self)
+                    gpr.storeBytes(of: toc, toByteOffset: 8, as: UInt32.self)
+                    gpr.storeBytes(of: r12, toByteOffset: 48, as: UInt32.self)
+                }
+                g_ppc.pc = start
+                g_ppc.halted = false
+                _ = ppc_run(&g_ppc, 20)
+                return withUnsafeBytes(of: g_ppc.halt_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            }
+            let nilTarget = rd32(0)
+            #expect(nilTarget != 0)
+            wr32(nilTarget, nilTarget + 16) // as cfm_launch leaves it
+            // bl +8 (over a nop) to the cross-TOC glue
+            let glue: [UInt32] = [0x8182_0000, 0x9041_0014, 0x800C_0000, 0x804C_0004, 0x7C09_03A6, 0x4E80_0420]
+            let caller = code([0x4800_0009, 0x6000_0000] + glue)
+            let reason = run(caller)
+            #expect(reason.hasPrefix(String(format: "illegal PowerPC instruction 00000000 at %08X", nilTarget + 4)))
+            #expect(reason.hasSuffix(": weak Q3IsInitialized from NoSuchLib, not there"))
+            // bl to a pointer glue (lwz r0,0(r12); stw r2,20(r1); mtctr r0; lwz r2,4(r12); bctr), r12 = 0
+            let ptrGlue: [UInt32] = [0x800C_0000, 0x9041_0014, 0x7C09_03A6, 0x804C_0004, 0x4E80_0420]
+            #expect(run(code([0x4800_0009, 0x6000_0000] + ptrGlue)).hasSuffix(": a call through a nil routine pointer"))
         }
 
         /// A Toolbox call goes over the stack below the caller's, as Mixed

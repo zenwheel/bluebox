@@ -991,6 +991,46 @@ extension BlueBox {
         }
     }
 
+    /// Byte-range locks (PBLockRange, PBUnlockRange): a range one access
+    /// path locks can't be locked through another path to the same file,
+    /// only its own path unlocks it, and closing the path drops its locks
+    /// (EIMS Server locks its files' records so).
+    @Suite struct RangeLocks {
+        @Test func lockRangeBetweenPaths() throws {
+            let dir = launchTestApp()
+            let path = dir.appendingPathComponent("Records").path
+            try Data(repeating: 7, count: 1000).write(to: URL(fileURLWithPath: path))
+            let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true), ref = tb_NewPtr(2, false, true)
+            fm_spec_for_path(path, spec)
+            #expect(tb_FSpOpenDF(spec, 1, ref) == 0) // fsRdPerm
+            let one = rd16(ref)
+            #expect(tb_FSpOpenDF(spec, 1, ref) == 0)
+            let two = rd16(ref)
+            let pb = tb_NewPtr(Int32(IOParam_SIZEOF), true, true)
+            func range(_ rn: UInt16, _ start: Int32, _ count: Int32, lock: Bool) -> Int16 {
+                gmemset(pb, 0, UInt32(IOParam_SIZEOF))
+                wr16(pb + UInt32(IOParam_ioRefNum_off), rn)
+                wr16(pb + UInt32(IOParam_ioPosMode_off), 1) // fsFromStart
+                wr32(pb + UInt32(IOParam_ioPosOffset_off), UInt32(bitPattern: start))
+                wr32(pb + UInt32(IOParam_ioReqCount_off), UInt32(bitPattern: count))
+                return lock ? tb_PBLockRange(pb, false) : tb_PBUnlockRange(pb, false)
+            }
+            #expect(range(one, 100, 50, lock: true) == 0)
+            #expect(range(two, 120, 10, lock: true) == -45) // fLckdErr
+            #expect(range(two, 150, 10, lock: true) == 0) // just after it
+            #expect(range(two, 100, 50, lock: false) == -5020) // afpRangeNotLocked: not its lock
+            #expect(range(one, 100, 50, lock: false) == 0)
+            #expect(range(two, 150, 10, lock: false) == 0)
+            #expect(range(two, 0, -1, lock: true) == 0)
+            #expect(range(one, 900, 1, lock: true) == -45)
+            gmemset(pb, 0, UInt32(IOParam_SIZEOF))
+            wr16(pb + UInt32(IOParam_ioRefNum_off), two)
+            #expect(tb_PBClose(pb, false) == 0)
+            #expect(range(one, 900, 1, lock: true) == 0) // its locks went with it
+            #expect(range(77, 0, 1, lock: true) == -51) // rfNumErr
+        }
+    }
+
     @Suite struct WorkingDirectories {
         /// PBGetWDInfo with an index counts through the working directories
         /// open, each one's refnum said, and answers nsvErr past the last
@@ -1027,6 +1067,33 @@ extension BlueBox {
             }
             #expect(opened.allSatisfy { seen.contains($0) })
             #expect(seen.count < 64)
+        }
+
+        /// InterfaceLib's GetWDInfo (the high-level call PowerPC programs
+        /// import) asks about the working directory it is given, not the
+        /// default directory (Sheepshead and Skat took their own folder's
+        /// ID for a volume and every file call failed with nsvErr).
+        @Test func powerPCGetWDInfoAsksAboutItsArgument() {
+            let dir = launchTestApp()
+            try? FileManager.default.createDirectory(at: dir.appendingPathComponent("Prefs"), withIntermediateDirectories: true)
+            let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
+            fm_spec_for_path(dir.appendingPathComponent("Prefs").path, spec)
+            let pb = tb_NewPtr(Int32(WDPBRec_SIZEOF), true, true)
+            wr16(pb + UInt32(IOParam_ioVRefNum_off), rd16(spec))
+            wr32(pb + UInt32(WDPBRec_ioWDDirID_off), rd32(spec + 2))
+            wr32(pb + UInt32(IOParam_ioNamePtr_off), spec + 6)
+            #expect(tb_PBOpenWD(pb, false) == 0)
+            let wd = rd16(pb + UInt32(IOParam_ioVRefNum_off))
+            let cat = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), true, true)
+            wr16(cat + UInt32(IOParam_ioVRefNum_off), rd16(spec))
+            wr32(cat + UInt32(HFileInfo_ioDirID_off), rd32(spec + 2))
+            wr32(cat + UInt32(IOParam_ioNamePtr_off), spec + 6)
+            #expect(tb_PBGetCatInfo(cat, false) == 0)
+            let folderID = rd32(cat + UInt32(HFileInfo_ioDirID_off))
+            let vref = tb_NewPtr(2, true, true), dirID = tb_NewPtr(4, true, true), proc = tb_NewPtr(4, true, true)
+            #expect(svcCall("GetWDInfo", UInt32(wd), vref, dirID, proc) == 0)
+            #expect(rd32(dirID) == folderID)
+            #expect(rd16(vref) == rd16(spec))
         }
 
         /// The System Folder's working directory, as SysEnvirons gives it,

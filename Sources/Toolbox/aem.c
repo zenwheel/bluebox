@@ -2402,6 +2402,38 @@ static int16_t send_to_self(gaddr evt, gaddr reply, int32_t send_mode)
     return result;
 }
 
+/* Whether an event to this program is dispatched straight to its handler:
+ * addressed to kCurrentProcess (or not at all), as Inside Macintosh:
+ * Interapplication Communication's "Addressing an Apple Event for Direct
+ * Dispatching" has it.  By its own serial number or signature it goes
+ * through the event queue, as from another process. */
+static bool direct_dispatch(gaddr evt)
+{
+    gaddr h = desc_handle(evt);
+    uint32_t off = find_entry(h, T("addr"), true);
+    if (!off)
+        return true;
+    gaddr p = rd32(h) + off;
+    return rd32(p + 4) == T("psn ") && rd32(p + 12) == 0 && rd32(p + 16) == 2; /* kCurrentProcess */
+}
+
+/* An event this program sends itself through its queue (no reply wanted):
+ * handled when it next takes a high-level event, after the code that sent
+ * it has gone on (Fractal Designer's window destructor sends itself its
+ * update-the-menus event; run at once, the handler found the window half
+ * destroyed). */
+static int16_t queue_to_self(gaddr evt)
+{
+    put_keyed(evt, true, T("esrc"), T("shor"), 0, 2, &(uint16_t){ __builtin_bswap16(kAESameProcess) });
+    uint32_t len;
+    uint8_t *data = flatten_data(desc_handle(evt), &len);
+    if (!data)
+        return memFullErr;
+    aem_queue_flat(data, len, NULL, NULL);
+    bb_free(data);
+    return noErr;
+}
+
 /* The answer to a Quit another run was sent, as a program that quit
  * gives it: no error, by the reply or as an Answer event later. */
 static void answer_quit(gaddr evt, gaddr reply, int mode)
@@ -2548,8 +2580,11 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
             return finder_event(evt);
         finder_run = true;
     }
-    if (!finder_run && to_self(evt))
+    if (!finder_run && to_self(evt)) {
+        if ((send_mode & 3) == kAENoReply && !direct_dispatch(evt))
+            return queue_to_self(evt);
         return send_to_self(evt, reply, send_mode);
+    }
     gaddr h = desc_handle(evt);
     uint32_t off = find_entry(h, T("addr"), true);
     gaddr p = rd32(h) + off;

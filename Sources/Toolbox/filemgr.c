@@ -292,6 +292,8 @@ typedef struct {
 
 static fcb fcbs[MAX_FCBS];
 static void block_maps_reset(void);
+static void range_locks_reset(void);
+static void range_locks_drop(int16_t rn);
 
 static int16_t fcb_refnum(int i) { return (int16_t)(2 + (FCB_FIRST + i) * 94); }
 static fcb *fcb_for(int16_t rn)
@@ -1248,6 +1250,7 @@ void fm_init(const char *app_dir)
     memset(fcbs, 0, sizeof fcbs);
     dt_reset();
     block_maps_reset();
+    range_locks_reset();
     char app[PATH_MAX];
     if (!realpath(app_dir, app))
         snprintf(app, sizeof app, "%s", app_dir);
@@ -1683,6 +1686,7 @@ static int16_t open_path(const char *path, bool rsrc, uint8_t perm, int16_t *rn)
             continue;
         fcb *f = &fcbs[i];
         memset(f, 0, sizeof *f);
+        range_locks_drop(fcb_refnum(i)); /* a path closed some other way */
         f->used = true;
         f->rsrc = rsrc;
         f->write = write;
@@ -1748,6 +1752,7 @@ int16_t fm_close_fork(int16_t rn)
     bb_free(f->buf);
     memset(f, 0, sizeof *f);
     fm_fcb_forget(rn);
+    range_locks_drop(rn);
     return err;
 }
 
@@ -2091,6 +2096,103 @@ static int16_t pb_set_fpos(gaddr pb, bool async)
     int16_t err = set_mark(f, rd16(pb + IOParam_ioPosMode_off), (int32_t)rd32(pb + IOParam_ioPosOffset_off));
     wr32(pb + IOParam_ioPosOffset_off, f->pos);
     return err;
+}
+
+/* Byte-range locks (PBLockRange, PBUnlockRange: _HFSDispatch $10, $11),
+ * which a program sharing a file between its access paths takes, as
+ * File Sharing or AppleShare kept them: a range locked through one path
+ * can't be locked again through another that has the same fork open
+ * (fLckdErr), and only its own path unlocks it, by the same start.  A
+ * path's locks go when it is closed. */
+enum { MAX_RANGE_LOCKS = 64, afpRangeNotLocked = -5020 };
+static struct {
+    bool used;
+    int16_t rn;
+    uint32_t start, end; /* end exclusive; UINT32_MAX: to the end of the file, whatever its size */
+} range_locks[MAX_RANGE_LOCKS];
+
+static void range_locks_reset(void) { memset(range_locks, 0, sizeof range_locks); }
+
+static void range_locks_drop(int16_t rn)
+{
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++)
+        if (range_locks[i].rn == rn)
+            range_locks[i].used = false;
+}
+
+/* The range a PB asks for: from ioPosMode and ioPosOffset, as a read's
+ * start, ioReqCount bytes (-1: to the end of the file). */
+static int16_t lock_range_of(gaddr pb, fcb *f, uint32_t *start, uint32_t *end)
+{
+    int32_t off = (int32_t)rd32(pb + IOParam_ioPosOffset_off);
+    int64_t pos;
+    switch (rd16(pb + IOParam_ioPosMode_off) & 3) {
+    case fsFromStart: pos = off; break;
+    case fsFromLEOF: pos = (int64_t)f->len + off; break;
+    case fsFromMark: pos = (int64_t)f->pos + off; break;
+    default: pos = f->pos; break;
+    }
+    if (pos < 0)
+        return posErr;
+    int32_t count = (int32_t)rd32(pb + IOParam_ioReqCount_off);
+    *start = (uint32_t)pos;
+    *end = count == -1 ? UINT32_MAX : (uint32_t)((int64_t)pos + (count > 0 ? count : 0));
+    wr32(pb + IOParam_ioPosOffset_off, *start);
+    return noErr;
+}
+
+int16_t tb_PBLockRange(gaddr pb, bool async)
+{
+    int16_t rn = (int16_t)rd16(pb + IOParam_ioRefNum_off);
+    fcb *f = fcb_for(rn);
+    if (f && f->gone)
+        return ioErrF;
+    if (!f)
+        return rfNumErr;
+    uint32_t start, end;
+    int16_t err = lock_range_of(pb, f, &start, &end);
+    if (err)
+        return err;
+    int slot = -1;
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++) {
+        fcb *g = range_locks[i].used ? fcb_for(range_locks[i].rn) : NULL;
+        if (!g) {
+            if (slot < 0)
+                slot = i;
+            continue;
+        }
+        if (g->rsrc != f->rsrc || strcmp(g->path, f->path) != 0)
+            continue;
+        if (start < range_locks[i].end && range_locks[i].start < end)
+            return range_locks[i].rn == rn && range_locks[i].start == start ? noErr : fLckdErr;
+    }
+    if (slot < 0)
+        return tmfoErr;
+    range_locks[slot].used = true;
+    range_locks[slot].rn = rn;
+    range_locks[slot].start = start;
+    range_locks[slot].end = end;
+    return noErr;
+}
+
+int16_t tb_PBUnlockRange(gaddr pb, bool async)
+{
+    int16_t rn = (int16_t)rd16(pb + IOParam_ioRefNum_off);
+    fcb *f = fcb_for(rn);
+    if (f && f->gone)
+        return ioErrF;
+    if (!f)
+        return rfNumErr;
+    uint32_t start, end;
+    int16_t err = lock_range_of(pb, f, &start, &end);
+    if (err)
+        return err;
+    for (int i = 0; i < MAX_RANGE_LOCKS; i++)
+        if (range_locks[i].used && range_locks[i].rn == rn && range_locks[i].start == start) {
+            range_locks[i].used = false;
+            return noErr;
+        }
+    return afpRangeNotLocked;
 }
 
 static int16_t pb_allocate(gaddr pb, bool async)

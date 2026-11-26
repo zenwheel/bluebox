@@ -578,6 +578,28 @@ int16_t dialog_standard_alert(int16_t type, gaddr error, gaddr explanation, gadd
     return noErr;
 }
 
+/* An alert of Blue Box's own making: the message (MacRoman, CR between
+ * paragraphs) and an OK button (MacDialogsLib's about box). */
+void dialog_message_alert(int kind, const char *message)
+{
+    machine_alert a;
+    memset(&a, 0, sizeof a);
+    a.kind = kind;
+    append_text(a.message, 0, sizeof a.message, (const uint8_t *)message, strlen(message));
+    a.default_item = 1;
+    a.nbuttons = 1;
+    a.buttons[0].item = 1;
+    a.buttons[0].is_default = true;
+    append_text(a.buttons[0].title, 0, sizeof a.buttons[0].title, (const uint8_t *)"OK", 2);
+    if (alert_fn) {
+        alert_fn(&a, alert_ctx);
+    } else {
+        LOGF(LOG_UNIMPL, "alert: %s\n", a.message);
+        headless_answer(0, &a, 1);
+    }
+    wm_modal_closed();
+}
+
 int16_t tb_StandardAlert(int16_t type, gaddr error, gaddr explanation, gaddr param, gaddr item_hit)
 {
     return dialog_standard_alert(type, error, explanation, param, item_hit);

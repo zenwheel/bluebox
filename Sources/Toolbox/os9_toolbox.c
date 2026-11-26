@@ -1557,6 +1557,65 @@ int16_t tb_InstallControlManagerDragHandlers(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* MacDialogsLib (Mac OS 9) */
+
+/* String n of a 'STR#' (MacRoman), "" when there is none. */
+static void ind_string(int16_t id, int n, char *out, size_t size)
+{
+    out[0] = 0;
+    gaddr h = tb_GetResource((int32_t)fourcc("STR#"), id);
+    if (!h || !rd32(h))
+        return;
+    gaddr p = rd32(h), end = p + (uint32_t)tb_GetHandleSize(h);
+    if (n < 1 || n > (int)rd16(p))
+        return;
+    p += 2;
+    for (int i = 1; i < n && p < end; i++)
+        p += 1u + rd8(p);
+    if (p < end)
+        pstr_get(p, out, size);
+}
+
+static size_t add_paragraph(char *out, size_t n, size_t size, const char *text)
+{
+    if (!text[0])
+        return n;
+    n += (size_t)snprintf(out + n, size - n, "%s%s", n ? "\r\r" : "", text);
+    return n < size ? n : size - 1;
+}
+
+/* StandardInternalAboutBox(strings, icon, text, filter): the about box
+ * Apple's own Mac OS 9 utilities show (Drive Setup, Startup Disk).  Its
+ * 'STR#' holds the window's title, the program's name, its version and
+ * the copyright; the 'TEXT' (with its 'styl') says what the program is
+ * for; the icon family is the program's.  Shown here as an alert of the
+ * name and version, the copyright and the text, until OK. */
+static void StandardInternalAboutBox(ppc_cpu *c)
+{
+    int16_t strings = (int16_t)R(0), text_id = (int16_t)R(2);
+    char name[256], version[256], copyright[256], line[600], msg[1024];
+    ind_string(strings, 2, name, sizeof name);
+    ind_string(strings, 3, version, sizeof version);
+    ind_string(strings, 4, copyright, sizeof copyright);
+    size_t n = 0;
+    msg[0] = 0;
+    snprintf(line, sizeof line, "%s%s%s", name, name[0] && version[0] ? " " : "", version);
+    n = add_paragraph(msg, n, sizeof msg, line);
+    n = add_paragraph(msg, n, sizeof msg, copyright);
+    gaddr h = tb_GetResource((int32_t)fourcc("TEXT"), text_id);
+    if (h && rd32(h)) {
+        uint32_t len = (uint32_t)tb_GetHandleSize(h);
+        if (len > sizeof line - 1)
+            len = sizeof line - 1;
+        gget(line, rd32(h), len);
+        line[len] = 0;
+        n = add_paragraph(msg, n, sizeof msg, line);
+    }
+    dialog_message_alert(MACHINE_ALERT_PLAIN, msg);
+    RETURN(noErr);
+}
+
+/* ---------------------------------------------------------------------- */
 
 #define E(name) { #name, name }
 static const ppc_export os9tbx_exports[] = {
@@ -1616,6 +1675,8 @@ static const ppc_export os9tbx_exports[] = {
     E(SetThemeSoundMask), E(GetThemeSoundMask), E(SetThemeSoundPanningSpread), E(GetThemeSoundPanningSpread),
     E(SetThemeSoundVolume), E(AreThemeSoundsPlaying), E(PlayThemeControlSound), E(BeginThemeDragIndicatorSound),
     E(GetThemePlaylist), E(SetThemePlaylist),
+    /* MacDialogsLib */
+    E(StandardInternalAboutBox),
 };
 #undef E
 

@@ -6121,6 +6121,50 @@ static void ppcglue_PBSetVInfoAsync(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_PBLockRange(ppc_cpu *c)
+{
+    gaddr a_pb = (gaddr)c->gpr[3];
+    bool a_async = c->gpr[4] != 0;
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)pb_call_done(a_pb, tb_PBLockRange(a_pb, a_async), a_async);
+    c->pc = c->lr;
+}
+
+static void ppcglue_PBLockRangeSync(ppc_cpu *c)
+{
+    gaddr a_pb = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)pb_call_done(a_pb, tb_PBLockRange(a_pb, false), false);
+    c->pc = c->lr;
+}
+
+static void ppcglue_PBLockRangeAsync(ppc_cpu *c)
+{
+    gaddr a_pb = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)pb_call_done(a_pb, tb_PBLockRange(a_pb, true), true);
+    c->pc = c->lr;
+}
+
+static void ppcglue_PBUnlockRange(ppc_cpu *c)
+{
+    gaddr a_pb = (gaddr)c->gpr[3];
+    bool a_async = c->gpr[4] != 0;
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)pb_call_done(a_pb, tb_PBUnlockRange(a_pb, a_async), a_async);
+    c->pc = c->lr;
+}
+
+static void ppcglue_PBUnlockRangeSync(ppc_cpu *c)
+{
+    gaddr a_pb = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)pb_call_done(a_pb, tb_PBUnlockRange(a_pb, false), false);
+    c->pc = c->lr;
+}
+
+static void ppcglue_PBUnlockRangeAsync(ppc_cpu *c)
+{
+    gaddr a_pb = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)pb_call_done(a_pb, tb_PBUnlockRange(a_pb, true), true);
+    c->pc = c->lr;
+}
+
 static void ppcglue_PBCreateFileIDRef(ppc_cpu *c)
 {
     gaddr a_pb = (gaddr)c->gpr[3];
@@ -38095,78 +38139,6 @@ static void ppctrap_PBSetFVersAsync(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_PBLockRange(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_set(0, 0x10u);
-    ppc_trap_set(8, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA060 | (c->gpr[4] ? 0x400 : 0)));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_get(0)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
-static void ppctrap_PBLockRangeSync(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_set(0, 0x10u);
-    ppc_trap_set(8, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA060));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_get(0)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
-static void ppctrap_PBLockRangeAsync(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_set(0, 0x10u);
-    ppc_trap_set(8, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA060 | 0x400));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_get(0)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
-static void ppctrap_PBUnlockRange(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_set(0, 0x11u);
-    ppc_trap_set(8, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA060 | (c->gpr[4] ? 0x400 : 0)));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_get(0)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
-static void ppctrap_PBUnlockRangeSync(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_set(0, 0x11u);
-    ppc_trap_set(8, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA060));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_get(0)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
-static void ppctrap_PBUnlockRangeAsync(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_set(0, 0x11u);
-    ppc_trap_set(8, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA060 | 0x400));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_get(0)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
 static void ppctrap_PBHGetLogInInfo(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -43991,9 +43963,9 @@ const ppc_export ppc_exports[] = {
     {"PBKillIOAsync", ppcglue_PBKillIOAsync},
     {"PBKillIOImmed", ppcglue_PBKillIOImmed},
     {"PBKillIOSync", ppcglue_PBKillIOSync},
-    {"PBLockRange", ppctrap_PBLockRange},
-    {"PBLockRangeAsync", ppctrap_PBLockRangeAsync},
-    {"PBLockRangeSync", ppctrap_PBLockRangeSync},
+    {"PBLockRange", ppcglue_PBLockRange},
+    {"PBLockRangeAsync", ppcglue_PBLockRangeAsync},
+    {"PBLockRangeSync", ppcglue_PBLockRangeSync},
     {"PBMakeFSRef", ppcglue_PBMakeFSRef},
     {"PBMakeFSRefAsync", ppcglue_PBMakeFSRefAsync},
     {"PBMakeFSRefSync", ppcglue_PBMakeFSRefSync},
@@ -44086,9 +44058,9 @@ const ppc_export ppc_exports[] = {
     {"PBStatusAsync", ppcglue_PBStatusAsync},
     {"PBStatusImmed", ppcglue_PBStatusImmed},
     {"PBStatusSync", ppcglue_PBStatusSync},
-    {"PBUnlockRange", ppctrap_PBUnlockRange},
-    {"PBUnlockRangeAsync", ppctrap_PBUnlockRangeAsync},
-    {"PBUnlockRangeSync", ppctrap_PBUnlockRangeSync},
+    {"PBUnlockRange", ppcglue_PBUnlockRange},
+    {"PBUnlockRangeAsync", ppcglue_PBUnlockRangeAsync},
+    {"PBUnlockRangeSync", ppcglue_PBUnlockRangeSync},
     {"PBUnmountVol", ppcglue_PBUnmountVol},
     {"PBWaitIOComplete", ppcglue_PBWaitIOComplete},
     {"PBWrite", ppcglue_PBWrite},

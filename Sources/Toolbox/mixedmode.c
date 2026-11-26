@@ -156,7 +156,11 @@ static bool mm_routine_sel(gaddr rd, int want, const uint32_t *sel, uint32_t *pr
         *rflags = flags;
     if (flags & 1) /* kProcDescriptorIsRelative */
         *proc += rd;
-    if ((flags & 2) && *isa == kPowerPCISA) {
+    /* (A routine that is a descriptor is followed below, whatever its
+     * flags say: WebWhacker's fat CDEF stub copies a descriptor over
+     * itself whose PowerPC record, marked as needing preparing, points at
+     * the resource's own descriptor, the container after that one.) */
+    if ((flags & 2) && *isa == kPowerPCISA && !mm_is_descriptor(*proc)) {
         /* kFragmentNeedsPreparing: the routine is a PEF container (an
          * accelerated code resource's); its main is the routine.  The
          * record keeps the result, as Mixed Mode's did. */

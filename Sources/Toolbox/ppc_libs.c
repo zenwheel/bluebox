@@ -543,14 +543,14 @@ static void g_DialogDelete(ppc_cpu *c) { dialog_te(c, tb_TEDelete); }
 static void g_GetWDInfo(ppc_cpu *c)
 {
     gaddr pb = mm_scratch_ptr(128, true);
-    wr16(pb + 24, (uint16_t)R(0)); /* ioVRefNum */
+    wr16(pb + IOParam_ioVRefNum_off, (uint16_t)R(0));
     int16_t e = tb_PBGetWDInfo(pb, false);
     if (R(1))
-        wr16(R(1), rd16(pb + 32)); /* ioWDVRefNum */
+        wr16(R(1), rd16(pb + WDPBRec_ioWDVRefNum_off));
     if (R(2))
-        wr32(R(2), rd32(pb + 48)); /* ioWDDirID */
+        wr32(R(2), rd32(pb + WDPBRec_ioWDDirID_off));
     if (R(3))
-        wr32(R(3), rd32(pb + 28)); /* ioWDProcID */
+        wr32(R(3), rd32(pb + WDPBRec_ioWDProcID_off));
     tb_DisposePtr(pb);
     RETURN((int32_t)e);
 }
