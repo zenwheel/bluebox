@@ -353,9 +353,10 @@ extension BlueBox {
         }
 
         /// A CFM-68K application (a cfrg naming a 68k application fragment,
-        /// and a CODE 0 whose jump table is empty) is refused with a reason
-        /// rather than started at an empty jump table.
-        @Test func cfm68kApplicationsAreRefused() throws {
+        /// and a CODE 0 whose jump table is empty) whose fragment is missing
+        /// (an empty data fork) is refused with a reason rather than started
+        /// at the empty jump table; one with its fragment runs (CFM68KTests).
+        @Test func cfm68kApplicationsWithoutTheirFragmentAreRefused() throws {
             let dir = tempDir()
             defer { try? FileManager.default.removeItem(at: dir) }
             let jt = cat(be16(0), be16(0x3F3C), be16(6), be16(0xA9F0))
@@ -377,7 +378,7 @@ extension BlueBox {
             #expect(appledouble_write(path, &f, &err, err.count))
             bootMachine()
             #expect(!machine_launch(path, &err, err.count))
-            #expect(String(cString: err).contains("CFM-68K"))
+            #expect(String(cString: err).contains("PEF"))
             bootMachine()
         }
     }

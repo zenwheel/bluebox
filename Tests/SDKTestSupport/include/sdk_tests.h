@@ -1,0 +1,24 @@
+/*
+ * The native SDK's tests, in C (Tests/ToolboxTests/NativeSDKTests.swift
+ * calls them): the SDK's own header declares the classic names, which the
+ * test target's Swift also sees from Carbon (another test imports it), so
+ * the SDK is used from C, as a native program would, and only these come
+ * across.  Each returns NULL when it passes, else what failed.
+ */
+#ifndef SDK_TESTS_H
+#define SDK_TESTS_H
+
+/* With a machine booted and a program launched (the SDK is attached and
+ * detached by each). */
+const char *sdk_test_records(void);
+const char *sdk_test_textedit(void);
+const char *sdk_test_modal_filter(void);
+const char *sdk_test_control_action(void);
+const char *sdk_test_resources(void);
+const char *sdk_test_speech(const char *log);
+/* No machine needed. */
+const char *sdk_test_memory(void);
+/* BBRun from start to end: the script types, a screenshot is taken. */
+const char *sdk_test_bbrun(const char *png);
+
+#endif

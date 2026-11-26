@@ -1,0 +1,87 @@
+import CCore
+import Foundation
+import SDKTestSupport
+import Testing
+import Toolbox
+
+/// The native SDK (docs/SDK.md): host-order shims over the Toolbox,
+/// callbacks into native code, host memory, the program's resources, and a
+/// whole native program run headless by BBRun.  The checks are native code
+/// (Tests/SDKTestSupport/sdk_tests.c), as the SDK's classic names would
+/// meet Carbon's here.
+extension BlueBox {
+    @Suite struct NativeSDK {
+        func passes(_ result: UnsafePointer<CChar>?) -> Bool {
+            if let result { Issue.record(Comment(rawValue: String(cString: result))) }
+            return result == nil
+        }
+
+        /// A machine with a program launched, on a stack of its own.
+        func launch(_ extra: [TestResource] = []) {
+            launchTestApp(extra)
+            g_cpu!.pointee.a.7 = tb_NewPtr(65536, false, true) + 65536 - 16
+        }
+
+        /// Records go in and come back in host order; references are the
+        /// guest's objects; strings are copied both ways; drawing lands on
+        /// the screen; refCons are pointer-wide.
+        @Test func recordsReferencesAndStrings() {
+            launch()
+            #expect(passes(sdk_test_records()))
+        }
+
+        /// TextEdit with host buffers: text in, selection and text out.
+        @Test func textEdit() {
+            launch()
+            #expect(passes(sdk_test_textedit()))
+        }
+
+        /// ModalDialog calls a native filter through a 68k stub: the
+        /// dialog, the event and the item come across, the item and the
+        /// result go back.
+        @Test func modalDialogFilter() {
+            launch()
+            #expect(passes(sdk_test_modal_filter()))
+        }
+
+        /// TrackControl calls a native action procedure while an arrow of
+        /// a scroll bar is held down.
+        @Test func trackControlAction() {
+            launch()
+            #expect(passes(sdk_test_control_action()))
+        }
+
+        /// The program's own resources: copies as native handles, and
+        /// GetNewWindow finding its WIND.
+        @Test func programResources() {
+            let wind = cat(be16(50), be16(60), be16(150), be16(260), be16(0), be16(0x0100), be16(0x0100),
+                           be32(0), [5] + Array("Hello".utf8))
+            launch([TestResource(type: "DATA", id: 128, data: [1, 2, 3, 4, 5]),
+                    TestResource(type: "WIND", id: 128, data: wind)])
+            #expect(passes(sdk_test_resources()))
+        }
+
+        /// SpeakString from native code reaches the Speech Manager.
+        @Test func speakString() {
+            launch()
+            let log = tempDir().appendingPathComponent("speech.txt").path
+            #expect(machine_set_speech_record(log))
+            defer { machine_set_speech_handler(nil, nil) }
+            #expect(passes(sdk_test_speech(log)))
+        }
+
+        /// The program's pointers and handles are host memory: more than
+        /// 4 GB in one block, and handles that keep their meaning.
+        @Test func hostMemoryBeyondFourGigabytes() {
+            #expect(passes(sdk_test_memory()))
+        }
+
+        /// A whole native program: BBRun boots its machine, the script
+        /// types into it, and a screenshot is taken on the way.
+        @Test func bbRunRunsAProgramWithAScript() {
+            let shot = tempDir().appendingPathComponent("native.png").path
+            #expect(passes(sdk_test_bbrun(shot)))
+            #expect(FileManager.default.fileExists(atPath: shot))
+        }
+    }
+}

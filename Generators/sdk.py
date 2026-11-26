@@ -1,0 +1,515 @@
+"""The native SDK's generated half (M11, docs/SDK.md).
+
+Called from gen.py once the definitions are loaded.  Reads the `sdk` item of
+Generators/defs/sdk.yaml and writes
+
+    Sources/BlueBoxSDK/include/BlueBoxSDK_gen.h   records, references, callbacks, prototypes
+    Sources/BlueBoxSDK/sdk_gen.c                  the shims, converters, callback natives, accessors
+
+Each shim takes host-order arguments, copies what the Toolbox reads into
+guest memory (on the 68k stack, sdk_runtime.c's frames), calls tb_<Name>,
+and copies back what it wrote.  How an argument travels is decided by its
+type in the definitions; a type this cannot marshal is an error.
+"""
+
+import glob
+import os
+import re
+
+import yaml
+
+# gen.py's module (run as __main__, so not importable by name): set by gen_sdk.
+gen = None
+IMPLEMENTED = set()
+
+
+def load_spec():
+    for path in sorted(glob.glob(os.path.join(gen.ROOT, "Generators", "defs", "*.yaml"))):
+        with open(path) as f:
+            for item in yaml.safe_load(f) or []:
+                if "sdk" in item:
+                    return item["sdk"]
+    raise SystemExit("sdk.yaml: no sdk item")
+
+
+class SDK:
+    def __init__(self, spec):
+        self.spec = spec
+        self.records = list(spec["records"])
+        self.objects = {}  # any name -> the reference type
+        self.object_types = []
+        for names in spec["objects"]:
+            if isinstance(names, dict):
+                for n in names["from"]:
+                    self.objects[n] = names["ref"]
+                continue
+            self.object_types.append(names)
+            for n in names:
+                self.objects[n] = n
+        self.callbacks = list(spec["callbacks"])
+        self.buffers = spec.get("buffers") or {}
+        self.ignore = spec.get("ignore") or {}
+        self.const = spec.get("const") or {}
+        self.errors = []
+
+    # ---- types ----
+
+    def chain(self, t):
+        return gen.typedef_chain(t)
+
+    def object_of(self, t):
+        """The reference type a definition type is (by its own name or a
+        typedef it goes through), or None."""
+        for n in self.chain(t):
+            if n in self.objects:
+                return self.objects[n]
+        return None
+
+    def record_of(self, t):
+        for n in self.chain(t):
+            if n in self.records:
+                return n
+        return None
+
+    def is_string(self, t):
+        for n in self.chain(t):
+            if re.match(r"^(Const)?Str\d+(Param)?$", n) or n in ("StringPtr", "ConstStringPtr"):
+                return True
+        return False
+
+    def scalar_type(self, t):
+        names = self.chain(t)
+        for special in ("Boolean", "OSErr", "OSType", "ResType"):
+            if special in names:
+                return special
+        ti = gen.type_info(t)
+        if not ti.scalar or ti.ptr:
+            return None
+        return {(1, True): "SInt8", (1, False): "UInt8", (2, True): "SInt16", (2, False): "UInt16",
+                (4, True): "SInt32", (4, False): "UInt32"}[(ti.size, ti.signed)]
+
+    def classify(self, raw, fname, aname):
+        """How an argument of definition type raw travels: (kind, native
+        type, extra)."""
+        t = gen.clean(raw)
+        const = bool(re.search(r"\bconst\b", raw)) or any(n.startswith("Const") for n in self.chain(t)) \
+            or aname in (self.const.get(fname) or [])
+        if aname in (self.ignore.get(fname) or []):
+            return ("ignore", "void *", None)
+        if fname in self.buffers and aname in self.buffers[fname]:
+            return ("buffer", "const void *", self.buffers[fname][aname])
+        if t in self.callbacks:
+            return ("callback", t, None)
+        obj = self.object_of(t)
+        if obj:
+            return ("ref", obj, None)
+        if self.is_string(t):
+            return ("pstr_in" if const else "pstr_out", "ConstStr255Param" if const else "StringPtr", None)
+        rec = self.record_of(t)
+        if rec:
+            ti = gen.type_info(t)
+            if ti.ptr:
+                return ("rec_ptr", ("const " if const else "") + rec + " *", (rec, const))
+            if ti.size <= 4:
+                return ("rec_val", rec, rec)
+            return ("rec_ptr", "const " + rec + " *", (rec, True))
+        if t.endswith("*"):
+            pointee = t[:-1].strip()
+            obj = self.object_of(pointee)
+            if obj:
+                return ("ref_ptr", obj + " *", obj)
+            rec = self.record_of(pointee)
+            if rec:
+                return ("rec_ptr", ("const " if const else "") + rec + " *", (rec, const))
+            st = self.scalar_type(pointee) if pointee not in ("void", "char") else None
+            if st:
+                return ("scalar_ptr", st + " *", (st, gen.type_info(pointee).size))
+            raise ValueError(f"{aname}: pointer type {raw}")
+        st = self.scalar_type(t)
+        if st:
+            return ("scalar", st, None)
+        raise ValueError(f"{aname}: type {raw}")
+
+    def native_return(self, raw):
+        t = gen.clean(raw)
+        obj = self.object_of(t)
+        if obj:
+            return ("ref", obj)
+        if t in self.callbacks:
+            return ("callback", t)
+        st = self.scalar_type(t)
+        if st:
+            return ("scalar", st)
+        raise ValueError(f"return type {raw}")
+
+
+# --------------------------------------------------------------------------
+# Records
+
+def c_field_type(sdk, raw):
+    t = gen.clean(raw)
+    m = re.match(r"^(.*)\[(\w+)\]$", t)
+    if m:
+        n = gen.constants.get(m.group(2), m.group(2))
+        n = int(n, 0) if isinstance(n, str) else int(n)
+        st = sdk.scalar_type(m.group(1))
+        return (st, n)
+    rec = sdk.record_of(t)
+    if rec:
+        return (rec, None)
+    return (sdk.scalar_type(t), None)
+
+
+def gen_records(sdk):
+    h, c = [], []
+    host = sdk.spec.get("host_records") or []
+    for rec in sdk.records:
+        fields = gen.member_list(gen.structs[rec]["members"])
+        layout = {n: (o, ti) for n, o, ti in gen.struct_layout(rec)[0]}
+        size = gen.struct_layout(rec)[1]
+        if rec in host:
+            h.append("#ifndef __MACTYPES__ /* else MacTypes.h's, the same */\n")
+        h.append(f"typedef struct {rec} {{\n")
+        put = [f"static void put_{rec}(gaddr g, const {rec} *n)\n{{\n"]
+        get = [f"static void get_{rec}(gaddr g, {rec} *n)\n{{\n"]
+        for m in fields:
+            name = m["name"]
+            ctype, n = c_field_type(sdk, m["type"])
+            off, ti = layout[name]
+            if n:
+                h.append(f"    {ctype} {name}[{n}];\n")
+                put.append(f"    for (int i = 0; i < {n}; i++)\n        wr8(g + {off}u + (uint32_t)i, (uint8_t)n->{name}[i]);\n")
+                get.append(f"    for (int i = 0; i < {n}; i++)\n        n->{name}[i] = ({ctype})rd8(g + {off}u + (uint32_t)i);\n")
+                if ti.size != n:
+                    raise ValueError(f"{rec}.{name}: arrays of bytes only")
+            elif rec in host:
+                h.append(f"    short {name};\n")
+                w = {1: "8", 2: "16", 4: "32"}[ti.size]
+                put.append(f"    wr{w}(g + {off}u, (uint{w}_t)n->{name});\n")
+                get.append(f"    n->{name} = (short)rd{w}(g + {off}u);\n")
+            elif ctype in sdk.records:
+                h.append(f"    {ctype} {name};\n")
+                put.append(f"    put_{ctype}(g + {off}u, &n->{name});\n")
+                get.append(f"    get_{ctype}(g + {off}u, &n->{name});\n")
+            else:
+                h.append(f"    {ctype} {name};\n")
+                w = {1: "8", 2: "16", 4: "32"}[ti.size]
+                put.append(f"    wr{w}(g + {off}u, (uint{w}_t)n->{name});\n")
+                get.append(f"    n->{name} = ({ctype})rd{w}(g + {off}u);\n")
+        h.append(f"}} {rec};\n")
+        h.append("#endif\n\n" if rec in host else "\n")
+        put.append("}\n\n")
+        get.append("}\n\n")
+        c.append(f"enum {{ {rec}_guest_size = {size} }};\n")
+        c += put + get
+    return "".join(h), "".join(c)
+
+
+# --------------------------------------------------------------------------
+# Functions
+
+def find_function(name):
+    found = [f for f in gen.functions if f.get("name") == name]
+    if not found:
+        raise ValueError("no definition")
+    return found[-1]
+
+
+def guest_of(kind, expr):
+    return f"SDK_G({expr})"
+
+
+def gen_function(sdk, name):
+    fn = find_function(name)
+    if name not in IMPLEMENTED:
+        raise ValueError("no tb_ routine implements it")
+    sig = gen.signature(fn)
+    if sig["conv"] != "stack":
+        raise ValueError("register-based call")
+    tb_params = gen.c_params(sig)
+    args = fn.get("args") or []
+    params, pre, post, call = [], [], [], []
+    for i, a in enumerate(args):
+        an = a.get("name") or f"arg{i}"
+        kind, ntype, extra = sdk.classify(a["type"], name, an)
+        tb_type = tb_params[i].rsplit(" ", 1)[0]
+        g = f"g_{an}"
+        if kind == "ignore":
+            params.append(f"void *{an}")
+            pre.append(f"    (void){an};\n")
+            call.append("0")
+        elif kind == "scalar":
+            params.append(f"{ntype} {an}")
+            call.append(f"({tb_type}){an}")
+        elif kind in ("ref", "callback"):
+            params.append(f"{ntype} {an}")
+            call.append(f"SDK_G({an})")
+        elif kind == "pstr_in":
+            params.append(f"{ntype} {an}")
+            pre.append(f"    gaddr {g} = sdk_pstr_in(&sdk_fr, {an});\n")
+            call.append(g)
+        elif kind == "pstr_out":
+            params.append(f"{ntype} {an}")
+            pre.append(f"    gaddr {g} = sdk_pstr_in(&sdk_fr, {an});\n")
+            post.append(f"    sdk_pstr_out({g}, {an});\n")
+            call.append(g)
+        elif kind == "buffer":
+            params.append(f"{ntype} {an}")
+            call.append(g)
+            # the length expression may use arguments not yet declared in
+            # C order: computed after all parameters are known (below)
+            pre.append(("buffer", an, extra))
+        elif kind == "rec_val":
+            params.append(f"{ntype} {an}")
+            pre.append(f"    gaddr {g} = sdk_alloc(&sdk_fr, {ntype}_guest_size);\n    put_{ntype}({g}, &{an});\n")
+            size = gen.struct_layout(ntype)[1]
+            call.append(f"rd32({g})" if size == 4 else f"rd16({g})")
+        elif kind == "rec_ptr":
+            rec, const = extra
+            params.append(f"{ntype}{an}")
+            pre.append(f"    gaddr {g} = {an} ? sdk_alloc(&sdk_fr, {rec}_guest_size) : 0;\n    if ({an})\n        put_{rec}({g}, {an});\n")
+            if not const:
+                post.append(f"    if ({an})\n        get_{rec}({g}, {an});\n")
+            call.append(g)
+        elif kind == "ref_ptr":
+            params.append(f"{ntype}{an}")
+            pre.append(f"    gaddr {g} = {an} ? sdk_alloc(&sdk_fr, 4) : 0;\n    if ({an})\n        wr32({g}, SDK_G(*{an}));\n")
+            post.append(f"    if ({an})\n        *{an} = ({extra})SDK_N(rd32({g}));\n")
+            call.append(g)
+        elif kind == "scalar_ptr":
+            st, size = extra
+            w = {1: "8", 2: "16", 4: "32"}[size]
+            params.append(f"{ntype}{an}")
+            pre.append(f"    gaddr {g} = {an} ? sdk_alloc(&sdk_fr, 4) : 0;\n    if ({an})\n        wr{w}({g}, (uint{w}_t)*{an});\n")
+            post.append(f"    if ({an})\n        *{an} = ({st})rd{w}({g});\n")
+            call.append(g)
+        else:
+            raise ValueError(f"{an}: {kind}")
+    lines = []
+    for p in pre:
+        if isinstance(p, tuple):
+            _, an, expr = p
+            lines.append(f"    gaddr g_{an} = sdk_buf_in(&sdk_fr, {an}, {expr});\n")
+        else:
+            lines.append(p)
+    ret = fn.get("return")
+    rkind = None
+    rtype = "void"
+    if ret and gen.clean(ret) != "void":
+        rkind, rtype = sdk.native_return(ret)
+    proto = f"{rtype} {name}({', '.join(params) or 'void'})"
+    body = [proto + "\n{\n", "    sdk_frame sdk_fr;\n", f"    sdk_enter(&sdk_fr, \"{name}\");\n"] + lines
+    tb_call = f"tb_{name}({', '.join(call)})"
+    if rkind is None:
+        body.append(f"    {tb_call};\n")
+    else:
+        body.append(f"    {gen.c_return(sig)} tbres = {tb_call};\n")
+    body += post
+    body.append("    sdk_leave(&sdk_fr);\n")
+    if rkind in ("ref", "callback"):
+        body.append(f"    return ({rtype})SDK_N(tbres);\n")
+    elif rkind == "scalar":
+        body.append(f"    return ({rtype})tbres;\n")
+    body.append("}\n\n")
+    return proto + ";\n", "".join(body)
+
+
+# --------------------------------------------------------------------------
+# Callbacks: a native for each procedure type, reached through a slot's
+# 68k stub (sdk_runtime.c); Pascal arguments off the 68k stack.
+
+def gen_callback(sdk, upp, index):
+    fp = None
+    for path in sorted(glob.glob(os.path.join(gen.DEFS, "*.yaml"))) + \
+            sorted(glob.glob(os.path.join(gen.ROOT, "Generators", "defs", "*.yaml"))):
+        with open(path) as f:
+            for item in yaml.safe_load(f) or []:
+                v = item.get("funptr") if isinstance(item, dict) else None
+                if v and v.get("name") == upp:
+                    fp = v
+    if not fp:
+        raise ValueError(f"{upp}: no funptr definition")
+    base = upp[:-3] if upp.endswith("UPP") else upp
+    procptr = base + "ProcPtr"
+    args = fp.get("args") or []
+    nparams, pops, pre, post, call = [], [], [], [], []
+    for i, a in enumerate(args):
+        an = a.get("name") or f"arg{i}"
+        kind, ntype, extra = sdk.classify(a["type"], upp, an)
+        ti = gen.type_info(a["type"])
+        slot = 4 if (ti.ptr or not ti.scalar or ti.size == 4) else 2
+        if slot == 4:
+            pops.append(f"    uint32_t a_{an} = cpu_pop32(c);\n")
+        elif ti.size == 1:
+            pops.append(f"    uint32_t a_{an} = (uint32_t)(cpu_pop16(c) >> 8);\n")
+        else:
+            pops.append(f"    uint32_t a_{an} = cpu_pop16(c);\n")
+        if kind == "scalar":
+            nparams.append(f"{ntype} {an}")
+            call.append(f"({ntype})a_{an}")
+        elif kind in ("ref", "callback"):
+            nparams.append(f"{ntype} {an}")
+            call.append(f"({ntype})SDK_N(a_{an})")
+        elif kind == "rec_ptr":
+            rec, const = extra
+            nparams.append(f"{ntype}{an}")
+            pre.append(f"    {rec} n_{an};\n    if (a_{an})\n        get_{rec}(a_{an}, &n_{an});\n")
+            if not const:
+                post.append(f"    if (a_{an})\n        put_{rec}(a_{an}, &n_{an});\n")
+            call.append(f"a_{an} ? &n_{an} : NULL")
+        elif kind == "scalar_ptr":
+            st, size = extra
+            w = {1: "8", 2: "16", 4: "32"}[size]
+            nparams.append(f"{ntype}{an}")
+            pre.append(f"    {st} n_{an} = a_{an} ? ({st})rd{w}(a_{an}) : 0;\n")
+            post.append(f"    if (a_{an})\n        wr{w}(a_{an}, (uint{w}_t)n_{an});\n")
+            call.append(f"a_{an} ? &n_{an} : NULL")
+        else:
+            raise ValueError(f"{upp}.{an}: {kind} in a callback")
+    ret = fp.get("return")
+    rtype = "void"
+    rti = None
+    if ret and gen.clean(ret) != "void":
+        _, rtype = sdk.native_return(ret)
+        rti = gen.type_info(ret)
+    h = [f"typedef {rtype} (*{procptr})({', '.join(nparams) or 'void'});\n",
+         f"typedef struct Opaque{upp} *{upp};\n",
+         f"{upp} New{upp}({procptr} proc);\n",
+         f"void Dispose{upp}({upp} upp);\n\n"]
+    c = [f"static void cbnative_{upp}(cpu68k *c, uint16_t trapword)\n{{\n",
+         "    (void)trapword;\n",
+         f"    {procptr} proc = ({procptr})sdk_callback_proc({index}, (int)(c->d[0] & 0xFFFF));\n",
+         "    uint32_t ret = cpu_pop32(c);\n"]
+    c += list(reversed(pops))
+    c += pre
+    cl = f"proc({', '.join(call)})"
+    if rti is None:
+        c.append(f"    if (proc)\n        {cl};\n")
+    else:
+        c.append(f"    {rtype} r = proc ? {cl} : 0;\n")
+    c += post
+    if rti is not None:
+        if rti.size == 1:
+            c.append("    wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));\n" if rtype == "Boolean"
+                     else "    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));\n")
+        elif rti.size == 2:
+            c.append("    wr16(c->a[7], (uint16_t)r);\n")
+        else:
+            c.append("    wr32(c->a[7], (uint32_t)r);\n")
+    c.append("    cpu_push32(c, ret);\n}\n\n")
+    c.append(f"{upp} New{upp}({procptr} proc)\n{{\n"
+             f"    return ({upp})SDK_N(sdk_callback_new({index}, (void (*)(void))proc));\n}}\n\n")
+    c.append(f"void Dispose{upp}({upp} upp)\n{{\n    sdk_callback_dispose({index}, SDK_G(upp));\n}}\n\n")
+    return "".join(h), "".join(c), f"cbnative_{upp}"
+
+
+# --------------------------------------------------------------------------
+# Accessors
+
+def gen_accessor(sdk, a):
+    rec, field = a["field"].split(".")
+    layout = {n: (o, ti) for n, o, ti in gen.struct_layout(rec)[0]}
+    raw = next(m["type"] for m in gen.member_list(gen.structs[rec]["members"]) if m["name"] == field)
+    off, ti = layout[field]
+    of = a["of"]
+    deref = a.get("deref", False)
+    base = [f"    gaddr p = SDK_G(o);\n"]
+    if deref:
+        base.append("    p = p ? rd32(p) : 0;\n")
+    t = gen.clean(raw)
+    rec2 = sdk.record_of(t)
+    obj = sdk.object_of(t)
+    h, c = [], []
+    if rec2:
+        h.append(f"{rec2} *{a['get']}({of} o, {rec2} *out);\n")
+        c.append(f"{rec2} *{a['get']}({of} o, {rec2} *out)\n{{\n" + "".join(base) +
+                 f"    if (p && out)\n        get_{rec2}(p + {off}u, out);\n    return out;\n}}\n\n")
+        if a.get("set"):
+            h.append(f"void {a['set']}({of} o, const {rec2} *v);\n")
+            c.append(f"void {a['set']}({of} o, const {rec2} *v)\n{{\n" + "".join(base) +
+                     f"    if (p && v)\n        put_{rec2}(p + {off}u, v);\n}}\n\n")
+        return "".join(h), "".join(c)
+    w = {1: "8", 2: "16", 4: "32"}[ti.size]
+    if obj:
+        rtype, conv, back = obj, f"({obj})SDK_N(rd32(p + {off}u))", "SDK_G(v)"
+    else:
+        rtype = sdk.scalar_type(t)
+        if not rtype:
+            raise ValueError(f"{rec}.{field}: type {raw}")
+        conv, back = f"({rtype})rd{w}(p + {off}u)", f"(uint{w}_t)v"
+    h.append(f"{rtype} {a['get']}({of} o);\n")
+    c.append(f"{rtype} {a['get']}({of} o)\n{{\n" + "".join(base) + f"    return p ? {conv} : 0;\n}}\n\n")
+    if a.get("set"):
+        h.append(f"void {a['set']}({of} o, {rtype} v);\n")
+        c.append(f"void {a['set']}({of} o, {rtype} v)\n{{\n" + "".join(base) +
+                 f"    if (p)\n        wr{w}(p + {off}u, {back});\n}}\n\n")
+    return "".join(h), "".join(c)
+
+
+# --------------------------------------------------------------------------
+
+def gen_sdk(genmod):
+    global gen
+    gen = genmod
+    out = os.path.join(gen.ROOT, "Sources", "BlueBoxSDK")
+    global IMPLEMENTED
+    IMPLEMENTED = gen.implemented_names()
+    sdk = SDK(load_spec())
+    head = [gen.HEADER.replace("Defs/multiversal", "Defs/multiversal and Generators/defs/sdk.yaml"),
+            "/* Included by BlueBoxSDK.h, after the basic types. */\n",
+            "#ifndef BLUEBOXSDK_GEN_H\n#define BLUEBOXSDK_GEN_H\n\n"]
+    body = [gen.HEADER.replace("Defs/multiversal", "Defs/multiversal and Generators/defs/sdk.yaml"),
+            "#include \"sdk_internal.h\"\n\n"]
+
+    head.append("/* ---- References to the Toolbox's objects (opaque: guest addresses) ---- */\n\n")
+    for names in sdk.object_types:
+        head.append(f"typedef struct Opaque{names[0]} *{names[0]};\n")
+        for alias in names[1:]:
+            head.append(f"typedef {names[0]} {alias};\n")
+    head.append("\n/* ---- Records, in host byte order ---- */\n\n")
+    rh, rc = gen_records(sdk)
+    head.append(rh)
+    body.append(rc)
+
+    head.append("/* ---- Procedures the Toolbox calls ---- */\n\n")
+    natives = []
+    for i, upp in enumerate(sdk.callbacks):
+        ch, cc, nat = gen_callback(sdk, upp, i)
+        head.append(ch)
+        body.append(cc)
+        natives.append((upp, nat))
+    body.append("const sdk_callback_kind sdk_callback_kinds[] = {\n")
+    for upp, nat in natives:
+        body.append(f"    {{ \"native {upp}\", {nat} }},\n")
+    body.append("};\nconst int sdk_callback_kind_count = %d;\n\n" % len(natives))
+
+    count = 0
+    for group, names in sdk.spec["functions"].items():
+        head.append(f"/* ---- {group} ---- */\n\n")
+        for name in names:
+            try:
+                p, c = gen_function(sdk, name)
+            except (KeyError, ValueError) as e:
+                sdk.errors.append(f"{name}: {e}")
+                continue
+            head.append(p)
+            body.append(c)
+            count += 1
+        head.append("\n")
+
+    head.append("/* ---- Accessors ---- */\n\n")
+    for a in sdk.spec.get("accessors") or []:
+        try:
+            ah, ac = gen_accessor(sdk, a)
+        except (KeyError, ValueError, StopIteration) as e:
+            sdk.errors.append(f"{a.get('get')}: {e}")
+            continue
+        head.append(ah)
+        body.append(ac)
+    head.append("\n#endif\n")
+
+    if sdk.errors:
+        raise SystemExit("sdk.yaml: cannot marshal:\n  " + "\n  ".join(sdk.errors))
+    gen.write(os.path.join(out, "include", "BlueBoxSDK_gen.h"), "".join(head))
+    gen.write(os.path.join(out, "sdk_gen.c"), "".join(body))
+    return count

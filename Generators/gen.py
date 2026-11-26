@@ -12,6 +12,7 @@ Outputs (all committed, so a normal build never needs Python):
     Sources/CCore/include/structs_gen.h     guest struct offsets, sizes, accessors
     Sources/Toolbox/include/tb_protos_gen.h prototypes for implemented tb_* routines
     Sources/Toolbox/traps_gen.c             trap names, signatures, generated glue
+    Sources/BlueBoxSDK/...                  the native SDK's header and shims (sdk.py)
 
 A Toolbox routine is "implemented" when some Sources/Toolbox/*.c file defines a
 function named tb_<Name>.  Its C signature is derived from the definition, so a
@@ -1108,6 +1109,8 @@ def main():
     n_st, n_bad, n_mis = gen_structs()
     n_tr, n_disp, n_impl, errs = gen_traps()
     gen_cfm68k()
+    import sdk  # the native SDK's shims (Generators/sdk.py)
+    print(f"  native SDK functions: {sdk.gen_sdk(sys.modules[__name__])}")
     print(f"lowmem: {n_lm}  structs: {n_st} ({n_bad} unresolved, {n_mis} size overrides)  "
           f"traps: {n_tr}  dispatchers: {n_disp}  implemented: {n_impl}  "
           f"unusable signatures: {len(errs)}")

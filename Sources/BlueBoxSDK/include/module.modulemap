@@ -1,0 +1,5 @@
+module BlueBoxSDK {
+    header "BlueBoxSDK.h"
+    textual header "BlueBoxSDK_gen.h"
+    export *
+}

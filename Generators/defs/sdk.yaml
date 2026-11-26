@@ -1,0 +1,146 @@
+# The native SDK (M11, docs/SDK.md): what Generators/sdk.py puts in front of
+# native code.  The definitions themselves (every argument's type, every
+# record's layout) are the Multiversal and Blue Box ones; this only names
+# what is exposed and says what the types alone cannot: which argument is
+# a buffer's length, and which arguments have no native meaning.
+#
+# gen.py's loader skips this item (its kind is none of the definition
+# kinds); sdk.py reads it.
+
+- sdk:
+    # Host-order records, copied in and out at the call.
+    records: [Point, Rect, RGBColor, Pattern, EventRecord, PenState, FontInfo]
+    # Records the host's MacTypes.h defines on macOS: spelt as it spells
+    # them (fields of short), and left to it when it came first.
+    host_records: [Point, Rect]
+
+    # Objects the Toolbox owns, behind opaque references: the first name is
+    # the reference type, the rest are other names for it (typedefs in the
+    # header); `from` lists definition types that are passed as it without
+    # a native name of their own.  A window, a dialog and a port are one
+    # reference, as in classic code.
+    objects:
+      - [GrafPtr, CGrafPtr, WindowPtr, WindowRef, CWindowPtr, DialogPtr, DialogRef]
+      - {ref: GrafPtr, from: [WindowPeek, CWindowPeek, DialogPeek, "WindowRecord*", "DialogRecord*"]}
+      - [MenuHandle, MenuRef]
+      - [ControlHandle, ControlRef]
+      - [TEHandle]
+      - [RgnHandle]
+      - [PicHandle]
+      - [PolyHandle]
+      # Any other handle the Toolbox made (a dialog item's, TEGetText's):
+      # a native Handle is the program's own, in host memory.
+      - [TBHandle]
+      - {ref: TBHandle, from: [Handle, CharsHandle, StringHandle]}
+
+    # Procedure types native code can supply (New<X>UPP / Dispose<X>UPP).
+    callbacks: [ModalFilterUPP, ControlActionUPP]
+
+    functions:
+      QuickDraw:
+        [SetPort, GetPort, SetOrigin, ClipRect, GetClip, SetClip, PenSize, PenMode, PenPat, PenNormal,
+         GetPenState, SetPenState, BackPat, MoveTo, Move, LineTo, Line,
+         SetRect, OffsetRect, InsetRect, SectRect, UnionRect, EqualRect, EmptyRect, PtInRect, Pt2Rect,
+         SetPt, EqualPt, AddPt, SubPt, LocalToGlobal, GlobalToLocal,
+         FrameRect, PaintRect, EraseRect, InvertRect, FillRect,
+         FrameOval, PaintOval, EraseOval, InvertOval, FillOval,
+         FrameRoundRect, PaintRoundRect, EraseRoundRect, InvertRoundRect, FillRoundRect,
+         FrameArc, PaintArc, EraseArc, InvertArc, FillArc,
+         NewRgn, DisposeRgn, OpenRgn, CloseRgn, CopyRgn, SetRectRgn, RectRgn, OffsetRgn, InsetRgn,
+         SectRgn, UnionRgn, DiffRgn, XorRgn, EqualRgn, EmptyRgn, PtInRgn,
+         FrameRgn, PaintRgn, EraseRgn, InvertRgn, FillRgn, ScrollRect,
+         ForeColor, BackColor, RGBForeColor, RGBBackColor, GetForeColor, GetBackColor,
+         TextFont, TextFace, TextSize, DrawChar, DrawString, DrawText, CharWidth, StringWidth, TextWidth,
+         GetFontInfo, GetPixel, Random, InitCursor, HideCursor, ShowCursor, ObscureCursor]
+      Windows:
+        [NewWindow, NewCWindow, GetNewWindow, GetNewCWindow, DisposeWindow, SetWTitle, GetWTitle,
+         FrontWindow, BringToFront, SelectWindow, HideWindow, ShowWindow, SendBehind, DrawGrowIcon,
+         FindWindow, TrackBox, TrackGoAway, ZoomWindow, MoveWindow, DragWindow, GrowWindow, SizeWindow,
+         InvalRect, InvalRgn, ValidRect, ValidRgn, BeginUpdate, EndUpdate, GetWVariant]
+      Menus:
+        [NewMenu, GetMenu, AppendMenu, AppendResMenu, InsertMenuItem, DeleteMenuItem, InsertMenu, DeleteMenu,
+         DrawMenuBar, ClearMenuBar, HiliteMenu, FlashMenuBar, MenuSelect, MenuKey, SetMenuItemText,
+         GetMenuItemText, EnableItem, DisableItem, CheckItem,
+         SetItemMark, GetItemMark, SetItemStyle, CountMItems, GetMenuHandle]
+      Events:
+        [GetNextEvent, WaitNextEvent, EventAvail, PostEvent, GetMouse, Button, StillDown, WaitMouseUp,
+         TickCount, SystemClick, SystemTask, SysBeep]
+      Dialogs:
+        [Alert, StopAlert, NoteAlert, CautionAlert, StandardAlert, NewDialog, GetNewDialog, DisposeDialog,
+         ModalDialog, IsDialogEvent, DialogSelect, DrawDialog, ParamText, GetDialogItem,
+         GetDialogItemText, SetDialogItemText, SelectDialogItemText, HideDialogItem, ShowDialogItem,
+         SetDialogDefaultItem, SetDialogCancelItem, GetDialogItemAsControl]
+      Controls:
+        [NewControl, DisposeControl, KillControls, ShowControl, HideControl, HiliteControl, DrawControls,
+         FindControl, TrackControl, SetControlValue, GetControlValue, SetControlMinimum, GetControlMinimum,
+         SetControlMaximum, GetControlMaximum, MoveControl, SizeControl]
+      TextEdit:
+        [TENew, TEDispose, TESetText, TEGetText, TEIdle, TEClick, TESetSelect, TEActivate, TEDeactivate,
+         TEKey, TECut, TECopy, TEPaste, TEDelete, TEInsert, TESetAlignment, TEUpdate, TEScroll, TECalText,
+         TEGetHeight, TEFromScrap, TEToScrap]
+      Scrap: [ZeroScrap]
+      Speech: [SpeakString, SpeechBusy]
+
+    # Buffers passed by host pointer: the argument and the C expression (of
+    # the native arguments) giving how many bytes the call reads.
+    buffers:
+      DrawText: {tb: "(size_t)(uint16_t)fb + (size_t)(uint16_t)bc"}
+      TextWidth: {tb: "(size_t)(uint16_t)fb + (size_t)(uint16_t)bc"}
+      TEInsert: {p: "ln > 0 ? (size_t)ln : 0"}
+      TESetText: {p: "ln > 0 ? (size_t)ln : 0"}
+
+    # Arguments with no native meaning, passed as 0: storage the program
+    # would lend the Toolbox (always the Toolbox's own here), and records
+    # not yet marshalled (StandardAlert's parameters: the defaults).
+    ignore:
+      NewWindow: [wst]
+      NewCWindow: [storage]
+      GetNewWindow: [wst]
+      GetNewCWindow: [arg1]
+      NewDialog: [dst]
+      GetNewDialog: [dst]
+      StandardAlert: [param]
+
+    # The item list NewDialog takes is a handle the dialog keeps: a TBHandle
+    # (BBNewDialogItems makes one from a host copy of a DITL).
+
+    # Pointer arguments the definitions leave writable that the call only
+    # reads: const in the header, and not copied back.
+    const:
+      ClipRect: [r]
+      SetPenState: [ps]
+      RGBForeColor: [arg0]
+      RGBBackColor: [arg0]
+      IsDialogEvent: [evt]
+      SystemClick: [evp]
+      StandardAlert: [error, explanation]
+
+    # Accessors to fields of the Toolbox's records (Carbon's, mostly):
+    # `of` is the reference, `field` the record and field; deref when the
+    # reference is a handle.  `get`/`set` name the routines.
+    accessors:
+      - {get: GetPortBounds, of: GrafPtr, field: GrafPort.portRect}
+      - {get: GetWindowPortBounds, of: GrafPtr, field: GrafPort.portRect}
+      - {get: GetPortPenLocation, of: GrafPtr, field: GrafPort.pnLoc}
+      - {get: GetPortTextFont, of: GrafPtr, field: GrafPort.txFont}
+      - {get: GetPortTextSize, of: GrafPtr, field: GrafPort.txSize}
+      - {get: GetPortVisibleRegion, of: GrafPtr, field: GrafPort.visRgn}
+      - {get: GetPortClipRegion, of: GrafPtr, field: GrafPort.clipRgn}
+      - {get: GetWindowKind, set: SetWindowKind, of: GrafPtr, field: WindowRecord.windowKind}
+      - {get: IsWindowVisible, of: GrafPtr, field: WindowRecord.visible}
+      - {get: IsWindowHilited, of: GrafPtr, field: WindowRecord.hilited}
+      - {get: GetNextWindow, of: GrafPtr, field: WindowRecord.nextWindow}
+      - {get: GetWindowControlList, of: GrafPtr, field: WindowRecord.controlList}
+      - {get: GetRegionBounds, of: RgnHandle, deref: true, field: Region.rgnBBox}
+      - {get: GetControlBounds, set: SetControlBounds, of: ControlHandle, deref: true, field: ControlRecord.contrlRect}
+      - {get: GetControlOwner, of: ControlHandle, deref: true, field: ControlRecord.contrlOwner}
+      - {get: GetControlHilite, of: ControlHandle, deref: true, field: ControlRecord.contrlHilite}
+      - {get: TEGetSelStart, of: TEHandle, deref: true, field: TERec.selStart}
+      - {get: TEGetSelEnd, of: TEHandle, deref: true, field: TERec.selEnd}
+      - {get: TEGetLength, of: TEHandle, deref: true, field: TERec.teLength}
+      - {get: TEGetLineCount, of: TEHandle, deref: true, field: TERec.nLines}
+      - {get: TEGetLineHeight, of: TEHandle, deref: true, field: TERec.lineHeight}
+      - {get: TEGetViewRect, set: TESetViewRect, of: TEHandle, deref: true, field: TERec.viewRect}
+      - {get: TEGetDestRect, set: TESetDestRect, of: TEHandle, deref: true, field: TERec.destRect}
+      - {get: TEIsActive, of: TEHandle, deref: true, field: TERec.active}
+      - {get: GetDialogTextEditHandle, of: GrafPtr, field: DialogRecord.textH}

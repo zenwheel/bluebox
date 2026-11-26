@@ -749,6 +749,8 @@ There are three backends behind `host_ops.speech`, chosen by profile or `--speec
 
 **Exit:** a native sample app (a text editor and a drawing app) uses the classic UI, speech and printing, and allocates more than 4 GB.
 
+**Started 2026-11-26** (docs/SDK.md has the design): `Sources/BlueBoxSDK`, a C library whose header and shims `Generators/sdk.py` generates from the definitions and `Generators/defs/sdk.yaml` (QuickDraw basics, the Window, Menu, Event, Dialog and Control Managers, TextEdit, `SpeakString`, about 230 calls and 25 accessors), with the runtime (`BBRun`: a machine with a stub application, headless for now, the `--keys` script), the Memory Manager on host memory (64-bit sizes, blocks over 4 GB) and native callbacks through 68k stubs (`ModalFilterUPP`, `ControlActionUPP`). Samples: `SDKTextEdit` (C) and `SDKSketch` (Swift), run headless by `scripts/sdk-samples.sh`. Next: windowed native programs (the shell's host as a library), printing, files, more of the generated surface.
+
 ---
 
 ### M12: Linux parity
