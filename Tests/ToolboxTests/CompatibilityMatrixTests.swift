@@ -86,14 +86,22 @@ import Testing
         #expect(lookup(table, ProgramIdentity(creator: 0x4F54_4852)) == nil)
     }
 
-    /// Spectre 1.1 (its 'vers' 1 reading 01 01) gets its depth and its
-    /// 640x480 screen, a later Spe2 only its depth; the Talking Moose by its desk accessory.
+    /// Spectre 1.1 (1.1d16, its 'vers' 1 reading 01 01, or any other 1.x
+    /// Spe2) gets its depth and its 640x480 screen; Spectre Supreme (2.0.4,
+    /// 2.0.5), a Spe2 without 'vers' and Spectre 1.0 ('Spec') only their
+    /// depth; the Talking Moose by its desk accessory.
     @Test func programsGetTheirRows() {
-        let spectre11 = knownRows(for: ProgramIdentity(creator: 0x5370_6532, version: 0x0101))
-        #expect(Set(spectre11.map(\.option)) == ["depth", "screen"])
-        #expect(spectre11.first { $0.option == "screen" }?.value == "640x480")
-        let spectre12 = knownRows(for: ProgramIdentity(creator: 0x5370_6532, version: 0x0200))
-        #expect(spectre12.map(\.option) == ["depth"])
+        for v: UInt16 in [0x0100, 0x0101, 0x0110, 0x0199] {
+            let spectre11 = knownRows(for: ProgramIdentity(creator: 0x5370_6532, version: v))
+            #expect(Set(spectre11.map(\.option)) == ["depth", "screen"])
+            #expect(spectre11.first { $0.option == "screen" }?.value == "640x480")
+        }
+        for v: UInt16? in [0x0200, 0x0204, 0x0205, nil] {
+            #expect(knownRows(for: ProgramIdentity(creator: 0x5370_6532, version: v)).map(\.option) == ["depth"])
+        }
+        #expect(knownRows(for: ProgramIdentity(creator: 0x5370_6563, version: 0x0100)).map(\.option) == ["depth"])
+        #expect(lookup(knownScreenRequirements, ProgramIdentity(creator: 0x5370_6532, version: 0x0101))?.program
+                == "Spectre 1.1 (1.1d16)")
         let moose = knownRows(for: ProgramIdentity(creator: 0x444D_4F56, type: 0x6466_696C, deskAccessories: ["Talking Moose"]))
         #expect(Set(moose.map { "\($0.option) \($0.value)" }) == ["depth 1", "cpu 68000"])
         #expect(knownRows(for: ProgramIdentity(creator: 0x4341_5350)).map(\.value) == ["32"])

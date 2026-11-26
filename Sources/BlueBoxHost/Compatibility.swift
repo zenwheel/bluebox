@@ -177,7 +177,7 @@ public let knownDepthRequirements: [ProgramKey: DepthRequirement] = [
     0x506F_C450: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, program: "Prince of Persia", why: asksForDepth), /* PoƒP */
     0x7344_3039: DepthRequirement(allowed: [4], preferred: 4, program: "Glypha II", why: asksForDepth), /* sD09 */
     0x474C_6564: DepthRequirement(allowed: [1, 4], preferred: 4, program: "Glider 4 Room Editor", why: asksForDepth), /* GLed */
-    0x5370_6532: DepthRequirement(allowed: [1, 4, 8], preferred: 8, program: "Spectre 1.1", why: asksForDepth), /* Spe2 */
+    0x5370_6532: DepthRequirement(allowed: [1, 4, 8], preferred: 8, program: "Spectre 1.1, Spectre Supreme", why: asksForDepth), /* Spe2 */
     0x5370_6563: DepthRequirement(allowed: [1, 4, 8], preferred: 8, program: "Spectre 1.0", why: asksForDepth), /* Spec */
     0x534D_554E: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, program: "Super Munchers", why: asksForDepth), /* SMUN */
     0xA7BF_C2A2: DepthRequirement(allowed: [8], preferred: 8, program: "Solarian II", why: asksForDepth), /* ßø¬¢ */
@@ -292,10 +292,13 @@ public let knownAccurateTiming: [ProgramKey: Known<String>] = [
 /// size, and on a bigger one drew it in the wrong place or not at all.
 /// They get that screen, shown whole in a window, unless a size is chosen.
 public let knownScreenRequirements: [ProgramKey: Known<String>] = [
-    /* Spectre 1.0 and Supreme (2.0) share the creator and are right.  The
-     * key is 'vers' 1's first bytes as the table had them since it was
-     * made, 01 01 (shown 1.0.1, though the program calls itself 1.1d16). */
-    ProgramKey(0x5370_6532, versions: VersionRange(low: 0x0101, high: 0x0101)): Known("640x480", program: "Spectre 1.1", /* Spe2 */
+    /* Every Spe2 1.x is a build of Spectre 1.1: the one known, 1.1d16,
+     * has 01 01 in 'vers' 1 (1.0.1).  Its statistics are wrong at 800x600
+     * and 1024x768 as well, and would be on a real Mac: the program adds
+     * the panel's left edge to numbers already placed in the panel.
+     * Spectre Supreme (2.0.4 and 2.0.5 demos) shares the creator but has
+     * no statistics board; Spectre 1.0 and its demo are 'Spec' and right. */
+    ProgramKey(0x5370_6532, versions: "1.0-1.9.9"): Known("640x480", program: "Spectre 1.1 (1.1d16)", /* Spe2 */
                                                      why: "the end-of-level statistics' numbers are drawn at the centred "
                                                          + "panel but also offset by the panel's own left edge, which is "
                                                          + "right only on a 640-wide screen"),

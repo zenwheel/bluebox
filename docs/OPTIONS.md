@@ -56,8 +56,8 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Space Gypsy | `∆nL∫` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Space Joust | `ScJs` | any | depth | 8 (when not at 1, 2, 4, 8, 16) | depth × screen width in 16-bit arithmetic wraps at 32 bits on a 1024-wide screen, and its offscreen bitmap then points at low memory |
 | Spectre 1.0 | `Spec` | any | depth | 8 (when not at 1, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
-| Spectre 1.1 | `Spe2` | any | depth | 8 (when not at 1, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
-| Spectre 1.1 | `Spe2` | 1.0.1 | screen | 640x480 | the end-of-level statistics' numbers are drawn at the centred panel but also offset by the panel's own left edge, which is right only on a 640-wide screen |
+| Spectre 1.1 (1.1d16) | `Spe2` | 1.0-1.9.9 | screen | 640x480 | the end-of-level statistics' numbers are drawn at the centred panel but also offset by the panel's own left edge, which is right only on a 640-wide screen |
+| Spectre 1.1, Spectre Supreme | `Spe2` | any | depth | 8 (when not at 1, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | SS II | `Suπr` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Star Flick | `chTS` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Super Munchers | `SMUN` | any | depth | 8 (when not at 1, 2, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
