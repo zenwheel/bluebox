@@ -176,11 +176,12 @@ void qt_movie_drawing_complete(qtm_movie *mv)
     if (!mv->draw_proc)
         return;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0);
     cpu_push32(c, qt_movie_handle(mv));
     cpu_push32(c, (uint32_t)mv->draw_refcon);
     guest_call(mv->draw_proc);
-    cpu_pop16(c);
+    guest_result(sp0, 2);
 }
 
 /* Compositing order: tracks are drawn from the highest layer (furthest
@@ -545,10 +546,12 @@ int16_t tb_PrePrerollMovie(int32_t m, int32_t time, int32_t rate, int32_t proc, 
         return invalidMovie;
     if (proc) { /* pascal void (Movie, OSErr, void *refcon) */
         cpu68k *c = g_cpu;
+        gaddr sp0 = c->a[7];
         cpu_push32(c, (uint32_t)m);
         cpu_push16(c, noErr);
         cpu_push32(c, refcon);
         guest_call((gaddr)proc);
+        guest_result(sp0, 0);
     }
     return noErr;
 }

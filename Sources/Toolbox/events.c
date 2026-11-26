@@ -1348,6 +1348,7 @@ static bool wne_event(int16_t mask, gaddr evp, bool *idled)
     if (!patch)
         return gne_take(mask, evp);
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0); /* the Boolean result */
     cpu_push16(c, (uint16_t)mask);
     cpu_push32(c, evp);
@@ -1355,7 +1356,7 @@ static bool wne_event(int16_t mask, gaddr evp, bool *idled)
     in_gne_patch = true;
     guest_call(patch);
     in_gne_patch = false;
-    bool got = (cpu_pop16(c) >> 8) != 0;
+    bool got = (guest_result(sp0, 2) >> 8) != 0;
     *idled = gne_idled;
     return got;
 }

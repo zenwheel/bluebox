@@ -292,6 +292,7 @@ static int16_t tween_value(tweener *t, int32_t at, uint8_t *out, size_t *len, ui
 static int32_t call_data_proc(gaddr proc, gaddr record, gaddr data, uint32_t size, gaddr refcon)
 {
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0);
     cpu_push32(c, record);
     cpu_push32(c, data);
@@ -302,7 +303,7 @@ static int32_t call_data_proc(gaddr proc, gaddr record, gaddr data, uint32_t siz
     cpu_push32(c, 0);
     cpu_push32(c, refcon);
     guest_call(proc);
-    return (int32_t)cpu_pop32(c);
+    return (int32_t)guest_result(sp0, 4);
 }
 
 static int16_t deliver(gaddr container, uint32_t atom, uint32_t type, double percent, const uint8_t *v, size_t len,

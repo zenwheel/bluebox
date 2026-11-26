@@ -78,6 +78,45 @@ extension BlueBox {
             #expect(size(other) == (2, 1))
         }
 
+        /// A search procedure written in C leaves its arguments on the stack
+        /// and still writes the Pascal result where its space was: LSearch
+        /// reads it from there and leaves the stack as it was, as the ROM's
+        /// LINK frame did.
+        @Test func searchProcThatLeavesItsArguments() {
+            let (_, list) = makeList()
+            #expect(tb_LAddRow(2, 0, list) == 0)
+            for (i, s) in ["one", "three"].enumerated() {
+                let (p, n) = text(s)
+                tb_LSetCell(p, n, pt(i, 0), list)
+            }
+            // MOVE.W 4(A7),D0; CMP.W 6(A7),D0 (bLen = aLen?); SNE D0;
+            // EXT.W D0; MOVE.W D0,16(A7); RTS (the arguments left)
+            let words: [UInt16] = [0x302F, 0x0004, 0xB06F, 0x0006, 0x56C0, 0x4880, 0x3F40, 0x0010, 0x4E75]
+            let proc = tb_NewPtr(Int32(words.count * 2), false, false)
+            for (i, w) in words.enumerated() { wr16(proc + UInt32(i * 2), w) }
+            let stack = tb_NewPtr(4096, false, true)
+            g_cpu!.pointee.a.7 = stack + 4000
+            let c = tb_NewPtr(4, false, true)
+            let (key, k) = text("abcde") // as long as "three"
+            #expect(tb_LSearch(key, k, proc, c, list) != 0 && rd32(c) == pt(1, 0))
+            #expect(g_cpu!.pointee.a.7 == stack + 4000)
+        }
+
+        /// LNew makes its scroll bars where they go, invalidating nothing:
+        /// a list made while drawing an update (MacGPS's, in a user item
+        /// procedure) asks for no second update.
+        @Test func newListInvalidatesNothing() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = tb_NewWindow(0, rect(50, 50, 300, 300), 0, 1, 0, 0xFFFF_FFFF, 1, 0)
+            tb_SetPort(w)
+            tb_ValidRect(rect(-1000, -1000, 1000, 1000))
+            #expect(tb_EmptyRgn(rd32(w + UInt32(WindowRecord_updateRgn_off))) != 0)
+            let list = tb_LNew(rect(10, 10, 110, 150), rect(0, 0, 3, 1), 0, 0, w, 1, 1, 1, 1)
+            #expect(list != 0)
+            #expect(tb_EmptyRgn(rd32(w + UInt32(WindowRecord_updateRgn_off))) != 0)
+        }
+
         @Test func rowsCellsAndData() {
             let (_, list) = makeList()
             #expect(tb_LAddRow(3, 0, list) == 0)

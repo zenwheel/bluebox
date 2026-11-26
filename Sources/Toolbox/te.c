@@ -932,6 +932,15 @@ static void note_recent(gaddr teh)
     next_recent = (next_recent + 1) % NRECENT;
 }
 
+/* The default click loop TENew puts in clikLoop, as the ROM's: it asks
+ * for nothing and says to go on (D0 = 1).  A program's own loop that ends
+ * by calling the one it replaced (its saved clikLoop) calls this one. */
+static void default_click_loop(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    c->d[0] = 1;
+}
+
 gaddr tb_TENew(gaddr dst, gaddr view)
 {
     gaddr teh = tb_NewHandle((int32_t)(TERec_lineStarts_off + MAX_LINES_GROW * 2), false, true);
@@ -947,6 +956,7 @@ gaddr tb_TENew(gaddr dst, gaddr view)
     wr16(t + TERec_txMode_off, (uint16_t)GrafPort_txMode(port));
     wr16(t + TERec_txSize_off, (uint16_t)GrafPort_txSize(port));
     wr8(t + TERec_caretState_off, 0);
+    TERec_set_clikLoop(t, native_stub_for(default_click_loop, "TEClickLoop", 0));
     set_font_metrics(teh);
     tb_TECalText(teh);
     note_recent(teh);
@@ -1377,6 +1387,37 @@ int16_t tb_TEToScrap(void)
 /* ---------------------------------------------------------------------- */
 /* Clicking */
 
+/* The record's click loop (clikLoop, TESetClickLoop's), called on each
+ * pass while the button is down as the ROM's TEClick did: register based,
+ * A3 the TERec, the other registers kept; D0 zero ends the click (an
+ * editor's routine scrolls the text as the mouse leaves the view).  A
+ * word of room is pushed for one written as a Pascal function with no
+ * arguments that leaves its Boolean on the stack (PowerPlant's
+ * LTextEditView::MyClickLoop, IPNetRouter's log window): without it the
+ * result went over the caller's stack.  A Boolean left there answers;
+ * otherwise D0 does. */
+static bool click_loop(gaddr teh)
+{
+    gaddr loop = TERec_clikLoop(te(teh));
+    cpu68k *c = g_cpu;
+    if (!loop || !c || c->halted)
+        return true;
+    uint32_t d[8], a[8];
+    memcpy(d, c->d, sizeof d);
+    memcpy(a, c->a, sizeof a);
+    uint16_t sr = c->sr;
+    c->a[3] = te(teh);
+    c->d[0] = 1;
+    cpu_push16(c, 0xA5A5);
+    gaddr slot = c->a[7];
+    guest_call_regs(loop);
+    bool more = rd8(slot) != 0xA5 ? rd8(slot) != 0 : (c->d[0] & 0xFF) != 0;
+    memcpy(c->d, d, sizeof d);
+    memcpy(c->a, a, sizeof a);
+    c->sr = sr;
+    return more && te_ok(teh);
+}
+
 void tb_TEClick(uint32_t p, int8_t ext, gaddr teh)
 {
     if (!te_ok(teh))
@@ -1411,6 +1452,8 @@ void tb_TEClick(uint32_t p, int8_t ext, gaddr teh)
             off = now_off;
             tb_TESetSelect(anchor < off ? anchor : off, anchor < off ? off : anchor, teh);
         }
+        if (!click_loop(teh))
+            break;
         ev_wait_tick();
     }
 }

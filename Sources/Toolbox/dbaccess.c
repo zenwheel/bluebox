@@ -281,6 +281,7 @@ int16_t tb_DBResultsToText(gaddr results, gaddr theText)
             if (h >= 0) {
                 /* pascal OSErr (type, len, places, flags, data, text) */
                 cpu68k *c = g_cpu;
+                gaddr sp0 = c->a[7];
                 cpu_push16(c, 0);
                 cpu_push32(c, type);
                 cpu_push16(c, (uint16_t)len);
@@ -289,7 +290,7 @@ int16_t tb_DBResultsToText(gaddr results, gaddr theText)
                 cpu_push32(c, p);
                 cpu_push32(c, text);
                 guest_call(handlers[h].proc);
-                int16_t err = (int16_t)cpu_pop16(c);
+                int16_t err = (int16_t)guest_result(sp0, 2);
                 if (err)
                     return err;
             } else {

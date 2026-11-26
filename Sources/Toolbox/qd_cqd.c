@@ -1889,6 +1889,7 @@ bool qd_search_color(gaddr base, const uint16_t rgb[3], uint32_t *out)
     bool found = false;
     for (; h && rd32(h) && !found && !c->halted; h = rd32(rd32(h))) {
         /* FUNCTION (VAR rgb: RGBColor; VAR position: LONGINT): BOOLEAN */
+        gaddr sp0 = c->a[7];
         c->a[7] -= 12;
         gaddr rgbp = c->a[7], posp = c->a[7] + 8;
         wr16(rgbp, rgb[0]);
@@ -1899,10 +1900,10 @@ bool qd_search_color(gaddr base, const uint16_t rgb[3], uint32_t *out)
         cpu_push32(c, rgbp);
         cpu_push32(c, posp);
         guest_call(rd32(rd32(h) + 4));
-        found = (cpu_pop16(c) >> 8) != 0;
+        found = (guest_result(sp0 - 12, 2) >> 8) != 0;
         if (found)
             *out = rd32(posp);
-        c->a[7] += 12;
+        c->a[7] = sp0;
     }
     busy = false;
     return found;
@@ -1948,11 +1949,13 @@ void tb_DeviceLoop(gaddr rgn, gaddr proc, int32_t data, uint32_t flags)
     if (!proc)
         return;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, (uint16_t)qd_screen_depth());
     cpu_push16(c, (uint16_t)(gd && rd32(gd) ? GDevice_gdFlags(rd32(gd)) : 0));
     cpu_push32(c, gd);
     cpu_push32(c, (uint32_t)data);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 /* ---------------------------------------------------------------------- */

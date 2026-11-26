@@ -232,6 +232,7 @@ static int32_t call_cdef(gaddr ch, int16_t msg, int32_t param)
     if (!h || !rd32(h))
         return 0;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0);
     cpu_push16(c, (uint16_t)cvariant(ch));
     cpu_push32(c, ch);
@@ -242,7 +243,7 @@ static int32_t call_cdef(gaddr ch, int16_t msg, int32_t param)
     guest_call_defproc(rd32(h));
     tb_HUnlock(ch);
     tb_HUnlock(h);
-    return (int32_t)cpu_pop32(c);
+    return (int32_t)guest_result(sp0, 4);
 }
 
 /* Whether the CDEF takes Control Manager 2.0's messages: ours do, others

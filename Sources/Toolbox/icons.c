@@ -52,11 +52,12 @@ static int cache_index(gaddr suite)
 /* FUNCTION getter(theType: ResType; yourDataPtr: Ptr): Handle */
 static gaddr call_getter(gaddr proc, uint32_t type, gaddr data)
 {
+    gaddr sp0 = g_cpu->a[7];
     cpu_push32(g_cpu, 0);
     cpu_push32(g_cpu, type);
     cpu_push32(g_cpu, data);
     guest_call(proc);
-    return cpu_pop32(g_cpu);
+    return guest_result(sp0, 4);
 }
 
 static gaddr suite_get(gaddr suite, uint32_t type)
@@ -648,12 +649,13 @@ int16_t tb_ForEachIconDo(gaddr suite, uint32_t selector, gaddr action, gaddr dat
         uint32_t type = fourcc(members[i]);
         gaddr before = suite_get(suite, type);
         wr32(hp, before);
+        gaddr sp0 = g_cpu->a[7];
         cpu_push16(g_cpu, 0);
         cpu_push32(g_cpu, type);
         cpu_push32(g_cpu, hp);
         cpu_push32(g_cpu, data);
         guest_call(action);
-        err = (int16_t)cpu_pop16(g_cpu);
+        err = (int16_t)guest_result(sp0, 2);
         if (rd32(hp) != before)
             suite_put(suite, type, rd32(hp));
     }

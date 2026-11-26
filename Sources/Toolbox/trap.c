@@ -602,6 +602,13 @@ int16_t pb_call_done(gaddr pb, int16_t err, bool async)
     if (!pb)
         return err;
     wr16(pb + 16, (uint16_t)err); /* ioResult */
+    /* "automatically set to NIL for all synchronous calls" (Inside
+     * Macintosh II-98): programs build a parameter block on the stack,
+     * make a synchronous call with it and reuse it asynchronously, its
+     * ioCompletion never set (TitleTrack's MacTCP glue: TCPCreate, then
+     * TCPActiveOpen async with a stale return address there). */
+    if (!async)
+        wr32(pb + 12, 0);
     /* async, with an ioCompletion; a driver call still in progress is
      * completed by the driver */
     if (async && rd32(pb + 12) && err != ioInProgress)
@@ -1256,6 +1263,27 @@ void guest_call_defproc(gaddr fn)
     c->a[0] = fn;
     guest_call(fn);
     c->a[0] = a0;
+}
+
+/* After a guest_call to a Pascal routine whose result space (bytes of it:
+ * 0, 2 or 4) and arguments were pushed on a stack that was at sp0: the
+ * result, read where its space was, and A7 back at sp0.  The ROM's callers
+ * kept their stack in a LINK frame, so a routine that leaves its arguments
+ * (one written in C), or takes more or fewer than it was given, returned
+ * to a caller whose stack was as before; so it does here. */
+/* Under a procedure's arguments, a return to the call's end as well as
+ * the one guest_call pushes: the ROM called user items from a routine
+ * that did nothing after the JSR but return, so a procedure whose glue
+ * pops its return address and arguments, calls its body and ends in RTS
+ * (Mystery Box's user items) came back through that routine's return. */
+void guest_push_backstop(void) { cpu_push32(g_cpu, guest_return_stub); }
+
+uint32_t guest_result(gaddr sp0, int bytes)
+{
+    cpu68k *c = g_cpu;
+    uint32_t r = bytes == 4 ? rd32(sp0 - 4) : bytes == 2 ? rd16(sp0 - 2) : 0;
+    c->a[7] = sp0;
+    return r;
 }
 
 /* ---------------------------------------------------------------------- */

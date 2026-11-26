@@ -181,24 +181,26 @@ static bool serves(const handler *h, gaddr w) { return w && (!h->window || h->wi
 /* pascal OSErr TrackingHandler(message, theWindow, refCon, theDrag) */
 static int16_t call_tracking(const handler *h, int16_t message, gaddr w, uint32_t ref)
 {
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, 0);
     cpu_push16(g_cpu, (uint16_t)message);
     cpu_push32(g_cpu, w);
     cpu_push32(g_cpu, h->refcon);
     cpu_push32(g_cpu, ref);
     guest_call(h->proc);
-    return (int16_t)cpu_pop16(g_cpu);
+    return (int16_t)guest_result(sp0, 2);
 }
 
 /* pascal OSErr ReceiveHandler(theWindow, refCon, theDrag) */
 static int16_t call_receive(const handler *h, gaddr w, uint32_t ref)
 {
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, 0);
     cpu_push32(g_cpu, w);
     cpu_push32(g_cpu, h->refcon);
     cpu_push32(g_cpu, ref);
     guest_call(h->proc);
-    return (int16_t)cpu_pop16(g_cpu);
+    return (int16_t)guest_result(sp0, 2);
 }
 
 /* Each handler serving w gets the message (handlers may remove themselves). */
@@ -428,13 +430,14 @@ static flavor *fetch(uint32_t theDrag, uint32_t theItemRef, uint32_t theType, in
     if (f->promised && d->send_proc) {
         /* pascal OSErr SendDataProc(theType, refCon, theItemRef, theDrag) */
         gaddr proc = d->send_proc, refcon = d->send_refcon;
+        gaddr sp0 = g_cpu->a[7];
         cpu_push16(g_cpu, 0);
         cpu_push32(g_cpu, theType);
         cpu_push32(g_cpu, refcon);
         cpu_push32(g_cpu, theItemRef);
         cpu_push32(g_cpu, theDrag);
         guest_call(proc);
-        int16_t e = (int16_t)cpu_pop16(g_cpu);
+        int16_t e = (int16_t)guest_result(sp0, 2);
         /* the drag's items may have moved while the sender added data */
         if (!(d = get_drag(theDrag)) || !(it = get_item(d, theItemRef)) || !(f = get_flavor(it, theType))) {
             *err = cantGetFlavorErr;

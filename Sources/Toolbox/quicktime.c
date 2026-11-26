@@ -2725,13 +2725,14 @@ static bool filter(controller *c, int16_t action, gaddr params)
     if (!c->filter)
         return false;
     cpu68k *cpu = g_cpu;
+    gaddr sp0 = cpu->a[7];
     cpu_push16(cpu, 0);
     cpu_push32(cpu, c->ci);
     cpu_push16(cpu, (uint16_t)action);
     cpu_push32(cpu, params);
     cpu_push32(cpu, (uint32_t)c->filter_refcon);
     guest_call(c->filter);
-    return (cpu_pop16(cpu) >> 8) != 0;
+    return (guest_result(sp0, 2) >> 8) != 0;
 }
 
 /* The slider thumb's centre for the movie's time, or -1 without one. */

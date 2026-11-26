@@ -1110,10 +1110,12 @@ static void complete(int16_t err, int16_t flag, gaddr rec)
     if (!rec || !rd32(rec))
         return;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, (uint16_t)err);
     cpu_push16(c, (uint16_t)flag);
     cpu_push32(c, rd32(rec + 4));
     guest_call(rd32(rec));
+    guest_result(sp0, 0);
 }
 
 void tb_ICMDecompressComplete(int32_t seqID, int16_t err, int16_t flag, int32_t completionRtn)

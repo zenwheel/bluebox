@@ -192,6 +192,11 @@ public let knownDepthRequirements: [ProgramKey: DepthRequirement] = [
     0x4352_5953: DepthRequirement(allowed: [8], preferred: 8, program: "Chrystar Demo", why: asksForDepth), /* CRYS */
     ProgramKey(0x3F3F_3F3F, name: "ToyBox 1.01"): DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, /* ???? */
                                                                  program: "ToyBox 1.01", why: toyBoxBuffer),
+    /* LEGA */
+    0x4C45_4741: DepthRequirement(allowed: [1, 2, 4, 8, 16], preferred: 16, program: "The Legal Assistant 1.0w",
+                                  why: "saves the screen in an offscreen pixmap whose 16-bit row bytes overflow at "
+                                      + "1024 pixels in millions of colours, and CopyBits then writes from address 0 "
+                                      + "over its own code"),
     /* BSFC */
     0x4253_4643: DepthRequirement(allowed: [16], preferred: 16, program: "BS's Flying Circus",
                                   why: "alert 130 (\"Couldn't switch monitor to a usable resolution\") and quits "
@@ -359,8 +364,12 @@ public let knownAddressing: [ProgramKey: Known<Int>] = [
 
 /// Programs that refuse the system version Blue Box says (7.1 to 68k
 /// programs, Mac OS 9.2.2 to PowerPC ones) and take another, by creator.
-/// None known yet: an alert refusing the version names the setting to try.
-public let knownSystemVersions: [ProgramKey: Known<String>] = [:]
+/// An alert refusing the version names the setting to try.
+public let knownSystemVersions: [ProgramKey: Known<String>] = [
+    0x4833_6A44: Known("7.5", program: "T-Minus Ten 2.0", /* H3jD */
+                       why: "below System 7.5 ('sysv' $0711) it throws its \"requires System 7.5\" error at "
+                           + "start-up, and its error report calls through a bad callback (CHK at $4038)"),
+]
 
 /// Carbon programs that refuse CarbonLib 1.6, the version Blue Box says,
 /// and take an older one, by creator.

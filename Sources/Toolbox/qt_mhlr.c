@@ -752,13 +752,14 @@ static void text_proc_check(mhlr *h)
     gaddr text = qt_dref_handle(b + 2, tl), flag = tb_NewPtr(2, false, true);
     bb_free(b);
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0);
     cpu_push32(c, text);
     cpu_push32(c, qt_movie_handle(mv));
     cpu_push32(c, flag);
     cpu_push32(c, h->text_refcon);
     guest_call(h->text_proc);
-    cpu_pop16(c);
+    guest_result(sp0, 2);
     if (rd16(flag) & dfDontDisplay) {
         qt_native *nat = qt_movie_native(mv);
         if (nat)
@@ -1895,10 +1896,12 @@ static int32_t base_call(mhlr *h, qtc_call *k)
     case 0x054C: /* PrePrerollBegin(time, rate, completeProc, refcon): ready at once */
         if (a[2]) {
             cpu68k *c = g_cpu;
+            gaddr sp0 = c->a[7];
             cpu_push32(c, k->ci);
             cpu_push16(c, noErr);
             cpu_push32(c, a[3]);
             guest_call(a[2]);
+            guest_result(sp0, 0);
         }
         return noErr;
     case 0x054D: /* PrePrerollCancel */

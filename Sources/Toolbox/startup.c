@@ -161,7 +161,7 @@ static int32_t cdev_call(gaddr code, int rn, int16_t msg, int16_t item, int16_t 
     cpu_push32(c, (uint32_t)value);
     cpu_push32(c, dlg);
     guest_call_regs(code);
-    int32_t result = (int32_t)cpu_pop32(c);
+    int32_t result = (int32_t)rd32(a[7] - 4); /* its result space, whatever it took off */
     memcpy(c->d, d, sizeof d);
     memcpy(c->a, a, sizeof a);
     tb_UseResFile(saved);

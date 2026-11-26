@@ -193,6 +193,7 @@ static int16_t call(int16_t msg, gaddr obj, uint32_t p1, uint32_t p2)
     tb_UseResFile(ext.rn);
     tb_SetPort(g_ch.window);
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0);
     cpu_push16(c, (uint16_t)msg);
     cpu_push16(c, chooserID);
@@ -202,7 +203,7 @@ static int16_t call(int16_t msg, gaddr obj, uint32_t p1, uint32_t p2)
     cpu_push32(c, p2);
     LOGF(LOG_TRAPS, "  Chooser: %.*s message %d\n", (int)strlen(ext.d->name), ext.d->name, msg);
     guest_call(rd32(ext.pack));
-    int16_t r = (int16_t)cpu_pop16(c);
+    int16_t r = (int16_t)guest_result(sp0, 2);
     tb_UseResFile(cur);
     tb_SetPort(port);
     return r;

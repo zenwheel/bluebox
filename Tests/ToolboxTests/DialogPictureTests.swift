@@ -61,6 +61,35 @@ extension BlueBox {
             #expect(item(d, 3).handle == bad)
         }
 
+        /// A user item's drawing procedure written in C (it leaves the
+        /// dialog and item number on the stack) returns to a DrawDialog
+        /// whose stack is as it was, as the ROM's LINK frame kept it; a
+        /// Pascal one that takes them off does the same, and so does one
+        /// whose glue pops its return address and arguments, calls its body
+        /// and returns through the long above them (Mystery Box's).
+        @Test func userItemProcsLeaveTheStackAsItWas() {
+            let d = open()
+            let count = tb_NewPtr(4, false, true)
+            let bump: [UInt16] = [0x52B9, hiWord(count), loWord(count)] // ADDQ.L #1,count
+            let pascal = bump + [0x205F, 0x5C8F, 0x4ED0]                 // MOVEA.L (A7)+,A0; ADDQ.L #6,A7; JMP (A0)
+            let c = bump + [0x4E75]                                       // RTS
+            // MOVEA.L (A7)+,A0; MOVE.W (A7)+,D1; MOVE.L (A7)+,D0; JSR body; RTS
+            let glue: [UInt16] = [0x205F, 0x321F, 0x201F, 0x4EBA, 0x0004, 0x4E75] + c
+            let it = item(d, 3)
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in it.rect.enumerated() { wr16(r + UInt32(i * 2), UInt16(bitPattern: v)) }
+            let stack = tb_NewPtr(4096, false, true)
+            for (n, routine) in [pascal, c, glue].enumerated() {
+                let proc = tb_NewPtr(32, false, false)
+                for (i, w) in routine.enumerated() { wr16(proc + UInt32(i * 2), w) }
+                tb_SetDialogItem(d, 3, 0, proc, r) // userItem
+                g_cpu!.pointee.a.7 = stack + 4000
+                tb_DrawDialog(d)
+                #expect(rd32(count) == UInt32(n + 1))
+                #expect(g_cpu!.pointee.a.7 == stack + 4000)
+            }
+        }
+
         @Test func itemsAreBuiltFromTheItemList() {
             let d = open()
             #expect(WindowRecord_windowKind(d) == 2)

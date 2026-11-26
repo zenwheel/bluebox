@@ -370,10 +370,11 @@ int8_t tb_PrDlgMain(gaddr h, gaddr initfptr)
     tb_PrValidate(h);
     gaddr d;
     if (initfptr) { /* pascal TPPrDlg init(THPrint) */
+        gaddr sp0 = g_cpu->a[7];
         cpu_push32(g_cpu, 0);
         cpu_push32(g_cpu, h);
         guest_call(initfptr);
-        d = cpu_pop32(g_cpu);
+        d = guest_result(sp0, 4);
     } else
         d = tb_PrJobInit(h);
     if (!d)
@@ -386,9 +387,11 @@ int8_t tb_PrDlgMain(gaddr h, gaddr initfptr)
     wr8(d + fDone_off, 0);
     while (!rd8(d + fDone_off) && !g_cpu->halted) {
         tb_ModalDialog(rd32(d + pFltrProc_off), itemp);
+        gaddr sp0 = g_cpu->a[7];
         cpu_push32(g_cpu, d);
         cpu_push16(g_cpu, rd16(itemp));
         guest_call(rd32(d + pItemProc_off));
+        guest_result(sp0, 0);
     }
     tb_DisposePtr(itemp);
     bool doit = rd8(d + fDoIt_off) != 0;

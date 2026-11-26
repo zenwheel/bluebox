@@ -123,12 +123,13 @@ static int32_t call_entry(instance *in, gaddr params)
     uint32_t saved_a5 = c->a[5];
     if (in->a5)
         c->a[5] = in->a5;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0);
     cpu_push32(c, params);
     cpu_push32(c, in->storage);
     guest_call(k->entry);
     c->a[5] = saved_a5;
-    return (int32_t)cpu_pop32(c);
+    return (int32_t)guest_result(sp0, 4);
 }
 
 /* Send one of the standard requests whose single argument is a long.  The
@@ -421,13 +422,14 @@ static void call_function(cpu68k *c, uint32_t ret)
     uint32_t n = 8;
     if (in && in->storage && ARG32(8) == in->storage)
         n = 12; /* the WithStorage form passed it */
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0);
     if (n == 12)
         cpu_push32(c, in->storage);
     c->a[7] -= size;
     gmemcpy(c->a[7], params + 4, size);
     guest_call(func);
-    uint32_t r = cpu_pop32(c);
+    uint32_t r = guest_result(sp0, 4);
     finish(c, ret, n, 4, r);
 }
 

@@ -33,11 +33,12 @@ static gaddr get_code_patched(int16_t seg)
     uint32_t d[8], a[8];
     memcpy(d, c->d, sizeof d);
     memcpy(a, c->a, sizeof a);
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0); /* the result */
     cpu_push32(c, fourcc("CODE"));
     cpu_push16(c, (uint16_t)seg);
     guest_call_regs(fn);
-    gaddr h = cpu_pop32(c);
+    gaddr h = guest_result(sp0, 4);
     memcpy(c->d, d, sizeof d);
     memcpy(c->a, a, sizeof a);
     return h;
@@ -146,6 +147,24 @@ static void raw_LoadSeg(cpu68k *c, uint16_t tw)
     cpu_push32(c, ret - 6);
 }
 
+/* Whether code from start (size bytes) is running: the caller returns
+ * into it, or an even long on the stack, up to its base, points into it. */
+static bool in_use(cpu68k *c, gaddr start, uint32_t size, uint32_t ret)
+{
+    if (mem_strip(ret) - start < size)
+        return true;
+    gaddr base = rd32(LM_CurStackBase);
+    gaddr sp = c->a[7];
+    if (base <= sp || base - sp > 0x100000)
+        return false;
+    for (gaddr p = sp; p + 4 <= base; p += 2) {
+        uint32_t v = mem_strip(rd32(p));
+        if (!(v & 1) && v - start < size)
+            return true;
+    }
+    return false;
+}
+
 /* _UnloadSeg(routineAddr): restore the jump table entries of its segment. */
 static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
 {
@@ -190,6 +209,13 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
             start &= 0x00FFFFFFu; /* as in load_segment */
         int32_t size = tb_GetHandleSize(h);
         if (addr >= start && addr < start + (uint32_t)size) {
+            /* Not one the program is in: its caller's code, or a routine
+             * a return address on the stack goes back into (PixelPaint
+             * Professional unloads its main segment by an address in it
+             * while running from it; read again elsewhere, the calls
+             * under way returned into the next segment's code). */
+            if (in_use(c, start, (uint32_t)size, ret))
+                return;
             seg = s;
             code = start;
             break;
@@ -197,10 +223,22 @@ static void raw_UnloadSeg(cpu68k *c, uint16_t tw)
     }
     if (seg < 0)
         return;
+    /* MPW's far model ("32-bit everything"): the second entry's $FFFF
+     * marks a jump table whose unloaded entries are seg(2) _LoadSeg
+     * offset.L, the offset from the segment's start, which the runtime's
+     * own LoadSeg patch loads; the near form here sent its next call into
+     * the middle of the entry (Envoy Viewer, whose _DataInit unloads
+     * segment 5 by an address in it). */
+    bool far = jtsize >= 16 && rd16(jt + 8 + 2) == 0xFFFF;
     for (gaddr e = jt; e < jt + jtsize; e += 8) {
         if (rd16(e + 2) != JMP_ABS_L || (int16_t)rd16(e) != seg)
             continue;
         uint32_t target = rd32(e + 4);
+        if (far) {
+            wr16(e + 2, LOADSEG_TRAP);
+            wr32(e + 4, target - code);
+            continue;
+        }
         wr16(e, (uint16_t)(target - code - 4));
         wr16(e + 2, MOVE_W_SP);
         wr16(e + 4, (uint16_t)seg);

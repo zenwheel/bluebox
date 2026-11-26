@@ -57,9 +57,11 @@ static void call(callback *c)
     gaddr token = c->token, proc = c->proc;
     int32_t refcon = c->refcon;
     cpu68k *cpu = g_cpu;
+    gaddr sp0 = cpu->a[7];
     cpu_push32(cpu, token);
     cpu_push32(cpu, (uint32_t)refcon);
     guest_call(proc);
+    guest_result(sp0, 0);
     c = cb_of(token); /* (the routine may have disposed of it) */
     if (c)
         c->in_call = false;

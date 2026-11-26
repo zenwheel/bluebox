@@ -416,6 +416,7 @@ void cdef1_native(cpu68k *c, uint16_t tw);
 void cdef63_native(cpu68k *c, uint16_t tw);
 void theme_system_icons(rsrc_spec *specs, size_t *n, size_t max);
 void ldef0_native(cpu68k *c, uint16_t tw);
+void mbdf0_native(cpu68k *c, uint16_t tw);
 void events_reset(void);
 void fm_init(const char *root);
 void display_reset(void);
@@ -433,7 +434,7 @@ static void defproc_stub(uint8_t out[8], native_fn fn, const char *name)
 
 static bool open_system_file(void)
 {
-    uint8_t wdef0[8], wdef124[8], mdef0[8], cdef0[8], cdef1[8], cdef63[8], ldef0[8];
+    uint8_t wdef0[8], wdef124[8], mdef0[8], cdef0[8], cdef1[8], cdef63[8], ldef0[8], mbdf0[8];
     defproc_stub(wdef0, wdef0_native, "WDEF 0");
     defproc_stub(wdef124, wdef124_native, "WDEF 124");
     defproc_stub(mdef0, mdef0_native, "MDEF 0");
@@ -441,6 +442,7 @@ static bool open_system_file(void)
     defproc_stub(cdef1, cdef1_native, "CDEF 1");
     defproc_stub(cdef63, cdef63_native, "CDEF 63");
     defproc_stub(ldef0, ldef0_native, "LDEF 0");
+    defproc_stub(mbdf0, mbdf0_native, "MBDF 0");
     /* The packages, for programs that get a PACK resource to keep it in
      * memory, or call it: MOVE.L trap's address,-(SP); RTS, so it runs
      * the package as its trap does (ResEdit's icon editor wants PACK 0). */
@@ -471,6 +473,7 @@ static bool open_system_file(void)
         { fourcc("CDEF"), 1, NULL, RES_SYS_HEAP, cdef1, 8 },
         { fourcc("CDEF"), 63, NULL, RES_SYS_HEAP, cdef63, 8 },
         { fourcc("LDEF"), 0, NULL, RES_SYS_HEAP, ldef0, 8 },
+        { fourcc("MBDF"), 0, NULL, RES_SYS_HEAP, mbdf0, 8 },
     };
     size_t n = 0;
     while (n < 512 && specs[n].type) /* the entries above */
@@ -502,6 +505,14 @@ static bool open_system_file(void)
     if (rn < 0)
         return false;
     rm_set_system(rn);
+    /* The standard definition procedures are in memory from the start,
+     * as the ROM's were, so a master pointer a program frees and then
+     * releases again is never one of theirs: RamDisk releases its INIT 3
+     * a second time after its dialog, whose WDEF 0, read in after the
+     * first release, had the freed master pointer, and DisposeDialog
+     * called the window's definition through a free block. */
+    for (size_t i = 0; i < n && specs[i].type != fourcc("PACK"); i++)
+        tb_GetResource((int32_t)specs[i].type, specs[i].id);
     return true;
 }
 

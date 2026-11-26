@@ -934,10 +934,12 @@ void qt_task_needed_sooner(void)
     for (int i = 0; i < MAX_SOONER; i++)
         if (sooner[i].proc) {
             cpu68k *c = g_cpu;
+            gaddr sp0 = c->a[7];
             cpu_push32(c, 0);
             cpu_push32(c, 0);
             cpu_push32(c, sooner[i].refcon);
             guest_call(sooner[i].proc);
+            guest_result(sp0, 0);
         }
 }
 

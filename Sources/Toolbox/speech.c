@@ -395,14 +395,18 @@ static void host_request(channel *c, int op, const char *text)
 
 enum { EV_DONE, EV_WORD, EV_SYNC, EV_PHONEME };
 
-/* A callback, its arguments pushed: with the channel's A5 if it has one. */
-static void call_back(channel *c, gaddr proc)
+/* A callback, its arguments (arg_bytes of them) pushed: with the
+ * channel's A5 if it has one, the stack as before it whatever the
+ * routine took off. */
+static void call_back(channel *c, gaddr proc, uint32_t arg_bytes)
 {
     cpu68k *cpu = g_cpu;
+    gaddr sp0 = cpu->a[7] + arg_bytes;
     uint32_t a5 = cpu->a[5];
     if (c->a5)
         cpu->a[5] = c->a5;
     guest_call(proc);
+    guest_result(sp0, 0);
     cpu->a[5] = a5;
 }
 
@@ -417,7 +421,7 @@ static void say_phoneme(channel *c, int opcode)
     cpu_push32(g_cpu, c->chan);
     cpu_push32(g_cpu, (uint32_t)c->refcon);
     cpu_push16(g_cpu, (uint16_t)opcode);
-    call_back(c, c->phoneme_proc);
+    call_back(c, c->phoneme_proc, 10);
 }
 
 /* The made-up phonemes that are due (all of them: the word is over), and
@@ -695,13 +699,13 @@ static void finish(channel *c)
         cpu_push32(g_cpu, out);
         cpu_push32(g_cpu, out + 4);
         cpu_push32(g_cpu, out + 8);
-        call_back(c, c->text_done_proc);
+        call_back(c, c->text_done_proc, 20);
         tb_DisposePtr(out);
     }
     if (c->done_proc) { /* SpeechDone(chan, refCon) */
         cpu_push32(g_cpu, c->chan);
         cpu_push32(g_cpu, (uint32_t)c->refcon);
-        call_back(c, c->done_proc);
+        call_back(c, c->done_proc, 8);
     }
 }
 
@@ -754,7 +758,7 @@ static void deliver(void)
                 cpu_push32(g_cpu, (uint32_t)c->refcon);
                 cpu_push32(g_cpu, (uint32_t)evs[i].a);
                 cpu_push16(g_cpu, (uint16_t)evs[i].b);
-                call_back(c, c->word_proc);
+                call_back(c, c->word_proc, 14);
             }
             /* Timed from when the host said so: the program may have kept
              * us waiting (its interrupts masked). */
@@ -766,7 +770,7 @@ static void deliver(void)
                 cpu_push32(g_cpu, c->chan);
                 cpu_push32(g_cpu, (uint32_t)c->refcon);
                 cpu_push32(g_cpu, (uint32_t)evs[i].a);
-                call_back(c, c->sync_proc);
+                call_back(c, c->sync_proc, 12);
             }
             break;
         case EV_PHONEME: /* the host's own: no more made-up ones */

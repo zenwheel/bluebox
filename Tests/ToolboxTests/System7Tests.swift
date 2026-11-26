@@ -168,6 +168,55 @@ extension BlueBox {
     }
 
     @Suite struct TextEdit {
+        /// TENew's record has the default click loop (it says to go on),
+        /// and TEClick calls the record's loop while the button is down
+        /// (register based, A3 the TERec): one that answers 0 ends the click.
+        @Test func clickLoopsAreCalledWhileTheButtonIsDown() {
+            launchTestApp()
+            _ = initToolbox()
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [0, 0, 100, 200].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            let te = tb_TENew(r, r)
+            let standard = rd32(rd32(te) + UInt32(TERec_clikLoop_off))
+            #expect(standard != 0)
+            // MOVE.L A3,seen; MOVEQ #0,D0; RTS
+            let seen = tb_NewPtr(4, false, true)
+            let words: [UInt16] = [0x23CB, hiWord(seen), loWord(seen), 0x7000, 0x4E75]
+            let loop = tb_NewPtr(Int32(words.count * 2), false, false)
+            for (i, w) in words.enumerated() { wr16(loop + UInt32(i * 2), w) }
+            wr32(rd32(te) + UInt32(TERec_clikLoop_off), loop)
+            wr16(rd32(te) + UInt32(TERec_clikStuff_off), 0xFFFF) // no earlier click here: not a double click
+            g_cpu!.pointee.a.7 = tb_NewPtr(4096, false, true) + 4000
+            tb_FlushEvents(-1, 0)
+            machine_post_mouse(10, 10, 1)
+            tb_FlushEvents(-1, 0) // the press taken, the button still down
+            #expect(tb_StillDown() != 0)
+            tb_TEClick(0x0005_0005, 0, te)
+            machine_post_mouse(10, 10, 0)
+            tb_FlushEvents(-1, 0)
+            #expect(rd32(seen) == rd32(te))
+            // A loop written as a Pascal function with no arguments leaves
+            // its Boolean on the stack (PowerPlant's): it gets room for it,
+            // not the caller's stack. LINK A6,#0; MOVE.B #0,8(A6); UNLK A6; RTS
+            let pascal: [UInt16] = [0x4E56, 0x0000, 0x1D7C, 0x0000, 0x0008, 0x4E5E, 0x4E75]
+            let ploop = tb_NewPtr(Int32(pascal.count * 2), false, false)
+            for (i, w) in pascal.enumerated() { wr16(ploop + UInt32(i * 2), w) }
+            wr32(rd32(te) + UInt32(TERec_clikLoop_off), ploop)
+            wr16(rd32(te) + UInt32(TERec_clikStuff_off), 0xFFFF)
+            let stack = tb_NewPtr(4096, false, true)
+            g_cpu!.pointee.a.7 = stack + 4000
+            wr32(stack + 4000, 0x1234_5678)
+            machine_post_mouse(10, 10, 1)
+            tb_FlushEvents(-1, 0)
+            tb_TEClick(0x0005_0005, 0, te) // ends at once: the loop said no
+            machine_post_mouse(10, 10, 0)
+            tb_FlushEvents(-1, 0)
+            #expect(rd32(stack + 4000) == 0x1234_5678)
+            // MOVEA.L #standard,A0; MOVEQ #0,D0; JSR (A0); MOVE.L D0,D3; _ExitToShell
+            #expect(run68k([0x207C, hiWord(standard), loWord(standard), 0x7000, 0x4E90, 0x2600, 0xA9F4]) == "ExitToShell")
+            #expect(g_cpu!.pointee.d.3 == 1)
+        }
+
         @Test func calTextTakesTheLengthFromTheTextHandle() {
             launchTestApp()
             _ = initToolbox()

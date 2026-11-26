@@ -39,9 +39,11 @@ static void need(reader *r, uint32_t n)
         want = r->cap - r->end;
     while (want) {
         uint16_t k = want > 0x7FFF ? 0x7FFF : (uint16_t)want;
+        gaddr sp0 = g_cpu->a[7];
         cpu_push32(g_cpu, r->end);
         cpu_push16(g_cpu, k);
         guest_call(r->proc);
+        guest_result(sp0, 0);
         r->end += k;
         want -= k;
     }
@@ -1069,10 +1071,12 @@ void tb_PicComment(int16_t kind, int16_t size, gaddr data)
         tb_StdComment(kind, size, data);
         return;
     }
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)kind);
     cpu_push16(g_cpu, (uint16_t)size);
     cpu_push32(g_cpu, data);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_StdComment(int16_t kind, int16_t size, gaddr data)

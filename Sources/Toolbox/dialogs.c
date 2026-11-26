@@ -19,6 +19,17 @@
 #include "tb_internal.h"
 #include "trap.h"
 
+/* A procedure a PowerPC program gave as a bare transition vector, where a
+ * routine descriptor (NewUserItemUPP, NewModalFilterUPP) belongs: its
+ * PowerPC code is called (Biorhythms 5.5, GraphicConverter's PowerPC beta
+ * and MacBPM Manager 3.0 pass their user item and filter procedures so),
+ * as aem.c does for Apple event handlers. */
+static bool bare_tvector(gaddr p)
+{
+    return g_ppc_mode && !(p & 3) && !mm_is_descriptor(p) && !mm_is_native(p) && !mm_is_68k_proc(p) &&
+           cfm_code_end(rd32(p)) != 0; /* its first word: code in a fragment */
+}
+
 enum {
     userItem = 0, ctrlItem = 4, btnCtrl = 0, chkCtrl = 1, radCtrl = 2, resCtrl = 3, statText = 8, editText = 16,
     iconItem = 32, picItem = 64, itemDisable = 128,
@@ -1061,10 +1072,20 @@ static void draw_item(gaddr d, int n)
     } else if (type == picItem) {
         if (h)
             tb_DrawPicture(h, rp);
+    } else if (type == userItem && h && bare_tvector(h)) {
+        /* A PowerPC program's procedure given as a bare transition vector
+         * (no NewUserItemUPP): its PowerPC code (Biorhythms 5.5,
+         * GraphicConverter's PPC beta, MacBPM Manager 3.0), as aem.c
+         * calls Apple event handlers given so. */
+        uint32_t args[2] = { d, (uint32_t)n };
+        ppc_call(h, args, 2);
     } else if (type == userItem && h) {
+        gaddr sp0 = g_cpu->a[7];
+        guest_push_backstop();
         cpu_push32(g_cpu, d);
         cpu_push16(g_cpu, (uint16_t)n);
         guest_call(h);
+        guest_result(sp0, 0);
     }
     item_font_end(d, &fs);
     if (pane)
@@ -1641,14 +1662,19 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
                 break;
             }
         }
-        if (filter) {
+        if (filter && bare_tvector(filter)) {
+            uint32_t args[3] = { d, evt, itemp };
+            if (ppc_call(filter, args, 3) & 0xFF)
+                break;
+        } else if (filter) {
             cpu68k *c = g_cpu;
+            gaddr sp0 = c->a[7];
             cpu_push16(c, 0);
             cpu_push32(c, d);
             cpu_push32(c, evt);
             cpu_push32(c, itemp);
             guest_call(filter);
-            if (cpu_pop16(c) & 0xFF00)
+            if (guest_result(sp0, 2) & 0xFF00)
                 break;
         } else if (dialog_std_filter(d, evt, itemp)) {
             break;

@@ -338,11 +338,12 @@ static int16_t gestalt_lookup(int32_t selector, uint32_t *responsep)
                 /* FUNCTION selFunc(selector: OSType; VAR response: LONGINT): OSErr */
                 cpu68k *c = g_cpu;
                 gaddr resp = tb_NewPtr(4, false, true);
+                gaddr sp0 = c->a[7];
                 cpu_push16(c, 0);
                 cpu_push32(c, (uint32_t)selector);
                 cpu_push32(c, resp);
                 guest_call(table[i].proc);
-                int16_t err = (int16_t)cpu_pop16(c);
+                int16_t err = (int16_t)guest_result(sp0, 2);
                 *responsep = rd32(resp);
                 tb_DisposePtr(resp);
                 return err;

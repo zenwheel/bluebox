@@ -605,6 +605,87 @@ extension BlueBox {
             #expect(rd16(a5 + 48) == 3)       // entry 2 is CODE 3's JMP
         }
 
+        /// UnloadSeg given an address in the code that is running (not a
+        /// jump table entry) leaves that segment loaded: PixelPaint
+        /// Professional unloads its main segment so while in it.
+        @Test func unloadSegLeavesTheRunningSegmentLoaded() throws {
+            bootMachine()
+            let jt = cat(be16(0), be16(0x3F3C), be16(1), be16(0xA9F0)) // entry 0: seg 1, offset 0
+            let code0 = cat(be32(40), be32(256), be32(8), be32(32), jt)
+            let code1 = cat(
+                be16(0), be16(1),
+                be16(0x487A), be16(0),                            // PEA *(PC)
+                be16(0xA9F1),                                     // _UnloadSeg
+                be16(0x7207),                                     // MOVEQ #7,D1
+                be16(0xA9F4))                                     // _ExitToShell
+            var fork = buildFork([TestResource(type: "CODE", id: 0, data: code0),
+                                  TestResource(type: "CODE", id: 1, data: code1)])
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let path = dir.appendingPathComponent("Self").path
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(path, &f, &err, err.count))
+            #expect(machine_launch(path, &err, err.count))
+            #expect(machine_run(10_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(g_cpu!.pointee.d.1 == 7)
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            #expect(rd16(a5 + 34) == 0x4EF9) // still the loaded JMP
+        }
+
+        /// A far-model jump table (MPW's: the second entry's word $FFFF) gets
+        /// its entries back in the far unloaded form, seg, _LoadSeg, the
+        /// offset in the segment as a long, which the program's own LoadSeg
+        /// patch reads (Envoy Viewer's _DataInit unloads a segment so).
+        @Test func unloadSegKeepsAFarModelJumpTableFar() throws {
+            bootMachine()
+            let jt = cat(
+                be16(0), be16(0x3F3C), be16(1), be16(0xA9F0),     // entry 0: seg 1, offset 0
+                be16(0), be16(0xFFFF), be32(0),                   // entry 1: the far model's mark
+                be16(0), be16(0), be32(0))                        // entry 2: CODE 2's, made below
+            let code0 = cat(be32(56), be32(256), be32(24), be32(32), jt)
+            let code1 = cat(
+                be16(0), be16(1),
+                be16(0x594F),                                     // SUBQ.W #4,SP
+                be16(0x2F3C), be16(0x434F), be16(0x4445),         // MOVE.L #'CODE',-(SP)
+                be16(0x3F3C), be16(2),                            // MOVE.W #2,-(SP)
+                be16(0xA9A0),                                     // _GetResource
+                be16(0x205F),                                     // MOVEA.L (SP)+,A0
+                be16(0xA029),                                     // _HLock
+                be16(0x2250), be16(0x5889),                       // MOVEA.L (A0),A1; ADDQ.L #4,A1
+                be16(0x3B7C), be16(2), be16(48),                  // MOVE.W #2,48(A5)
+                be16(0x3B7C), be16(0x4EF9), be16(50),             // MOVE.W #$4EF9,50(A5)
+                be16(0x2B49), be16(52),                           // MOVE.L A1,52(A5): entry 2 loaded
+                be16(0x486D), be16(50),                           // PEA 50(A5)
+                be16(0xA9F1),                                     // _UnloadSeg
+                be16(0xA9F4))                                     // _ExitToShell
+            let code2 = cat(be16(0), be16(1), be16(0x7209), be16(0x4E75)) // MOVEQ #9,D1; RTS
+            var fork = buildFork([
+                TestResource(type: "CODE", id: 0, data: code0),
+                TestResource(type: "CODE", id: 1, data: code1),
+                TestResource(type: "CODE", id: 2, data: code2),
+            ])
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let path = dir.appendingPathComponent("Far").path
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(path, &f, &err, err.count))
+
+            #expect(machine_launch(path, &err, err.count))
+            #expect(machine_run(10_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            #expect(rd16(a5 + 48) == 2 && rd16(a5 + 50) == 0xA9F0 && rd32(a5 + 52) == 4)
+        }
+
         /// UnloadSeg given a jump table entry still in its unloaded form does
         /// nothing: the segment wasn't loaded through it (HyperCard's
         /// standalones unload so segments they never called), and one the

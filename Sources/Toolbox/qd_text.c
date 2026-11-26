@@ -674,11 +674,13 @@ static void text_entry(gaddr p, int n)
         draw_guest(p, n);
         return;
     }
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)n);
     cpu_push32(g_cpu, p);
     cpu_push32(g_cpu, 0x00010001); /* numer, denom: 1:1 */
     cpu_push32(g_cpu, 0x00010001);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_DrawChar(int16_t thec)

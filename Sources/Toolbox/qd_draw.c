@@ -624,9 +624,11 @@ static void rect_entry(int verb, gaddr r, gaddr pat)
         return;
     }
     set_fill(verb, pat);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)(verb << 8));
     cpu_push32(g_cpu, r);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_FrameRect(gaddr r) { rect_entry(V_FRAME, r, 0); }
@@ -666,9 +668,11 @@ static void oval_entry(int verb, gaddr r, gaddr pat)
         return;
     }
     set_fill(verb, pat);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)(verb << 8));
     cpu_push32(g_cpu, r);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_FrameOval(gaddr r) { oval_entry(V_FRAME, r, 0); }
@@ -711,11 +715,13 @@ static void rrect_entry(int verb, gaddr r, int ow, int oh, gaddr pat)
         return;
     }
     set_fill(verb, pat);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)(verb << 8));
     cpu_push32(g_cpu, r);
     cpu_push16(g_cpu, (uint16_t)ow);
     cpu_push16(g_cpu, (uint16_t)oh);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_FrameRoundRect(gaddr r, int16_t ow, int16_t oh) { rrect_entry(V_FRAME, r, ow, oh, 0); }
@@ -757,11 +763,13 @@ static void arc_entry(int verb, gaddr r, int start, int angle, gaddr pat)
         return;
     }
     set_fill(verb, pat);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)(verb << 8));
     cpu_push32(g_cpu, r);
     cpu_push16(g_cpu, (uint16_t)start);
     cpu_push16(g_cpu, (uint16_t)angle);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_FrameArc(gaddr r, int16_t start, int16_t angle) { arc_entry(V_FRAME, r, start, angle, 0); }
@@ -803,9 +811,11 @@ static void rgn_entry(int verb, gaddr rh, gaddr pat)
         return;
     }
     set_fill(verb, pat);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)(verb << 8));
     cpu_push32(g_cpu, rh);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_FrameRgn(gaddr rh) { rgn_entry(V_FRAME, rh, 0); }
@@ -856,8 +866,10 @@ static void line_entry(int h, int v)
         line_to(h, v);
         return;
     }
+    gaddr sp0 = g_cpu->a[7];
     cpu_push32(g_cpu, make_pt((int16_t)v, (int16_t)h));
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_LineTo(int16_t h, int16_t v) { line_entry(h, v); }
@@ -1011,9 +1023,11 @@ static void poly_entry(int verb, gaddr poly, gaddr pat)
         return;
     }
     set_fill(verb, pat);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, (uint16_t)(verb << 8));
     cpu_push32(g_cpu, poly);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 void tb_FramePoly(gaddr poly) { poly_entry(V_FRAME, poly, 0); }
@@ -1714,12 +1728,14 @@ void tb_CopyBits(gaddr src_bitmap, gaddr dst_bitmap, gaddr src_rect, gaddr dst_r
     gaddr port = qd_port();
     gaddr proc = bottleneck(QDProcs_bitsProc_off);
     if (proc && port && is_port_bits(port, resolve_bits(dst_bitmap))) {
+        gaddr sp0 = g_cpu->a[7];
         cpu_push32(g_cpu, src_bitmap);
         cpu_push32(g_cpu, src_rect);
         cpu_push32(g_cpu, dst_rect);
         cpu_push16(g_cpu, (uint16_t)mode);
         cpu_push32(g_cpu, mask);
         guest_call(proc);
+        guest_result(sp0, 0);
         return;
     }
     copy_bits_entry(src_bitmap, dst_bitmap, src_rect, dst_rect, mode, mask);
@@ -1980,7 +1996,7 @@ static bool proc_boundary(matcher *m, uint32_t v, bool *handled)
     cpu_push32(c, rgbp);
     cpu_push32(c, posp);
     guest_call(m->proc);
-    *handled = (cpu_pop16(c) >> 8) != 0;
+    *handled = (guest_result(rgbp, 2) >> 8) != 0;
     bool boundary = rd32(posp) != 0;
     c->a[7] += 12;
     return boundary;

@@ -854,10 +854,11 @@ static bool call_gz_proc(gaddr z, uint32_t psize)
     wr32(LM_TheZone, z);
     wr32(LM_GZRootHnd, 0);
     wr32(LM_GZMoveHnd, 0);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push32(g_cpu, 0);
     cpu_push32(g_cpu, psize);
     guest_call(proc);
-    uint32_t freed = cpu_pop32(g_cpu);
+    uint32_t freed = guest_result(sp0, 4);
     wr32(LM_TheZone, saved);
     in_gz = false;
     return freed != 0;

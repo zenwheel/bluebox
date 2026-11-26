@@ -744,12 +744,13 @@ static bool call_modifier(gaddr chan, gaddr stub, sndcmd *cmd)
     wr16(cp, cmd->cmd);
     wr16(cp + 2, (uint16_t)cmd->p1);
     wr32(cp + 4, (uint32_t)cmd->p2);
+    gaddr sp0 = g_cpu->a[7];
     cpu_push16(g_cpu, 0);
     cpu_push32(g_cpu, chan);
     cpu_push32(g_cpu, cp);
     cpu_push32(g_cpu, stub);
     guest_call(rd32(stub + Stub_code));
-    bool more = (cpu_pop16(g_cpu) >> 8) != 0;
+    bool more = (guest_result(sp0, 2) >> 8) != 0;
     *cmd = read_cmd(cp);
     tb_DisposePtr(cp);
     return more;

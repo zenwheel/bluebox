@@ -325,9 +325,11 @@ static void call_back(player *p, const segment *done, uint64_t now)
     uint32_t saved_a5 = c->a[5];
     if (done->a5)
         c->a[5] = done->a5;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, p->status);
     cpu_push32(c, (uint32_t)done->refcon);
     guest_call(done->callback);
+    guest_result(sp0, 0);
     c->a[5] = saved_a5;
 }
 

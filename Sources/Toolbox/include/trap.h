@@ -84,6 +84,15 @@ gaddr trap_unimplemented_address(void);
  * managers jumped to it through A0, and a patched definition's stub finds
  * the procedure it replaced from A0. */
 void guest_call_defproc(gaddr fn);
+/* After a guest_call (or guest_call_defproc) to a Pascal routine whose
+ * result space (bytes: 0, 2 or 4) and arguments were pushed on a stack at
+ * sp0: the result from where its space was, A7 put back at sp0 whatever
+ * the routine took off (a Boolean is the word's high byte). */
+uint32_t guest_result(gaddr sp0, int bytes);
+/* Push, before a procedure's arguments, a second return to the end of
+ * the guest_call about to be made (for a routine that returns through
+ * the long above its arguments, as the ROM's callers let it). */
+void guest_push_backstop(void);
 /* NewHandle with the clear bit, through a program's patch of it if any. */
 gaddr trap_new_handle_clear(int32_t size);
 /* The same, leaving the registers as the routine left them. */

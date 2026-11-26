@@ -479,8 +479,10 @@ static int16_t run_alert(int16_t id, int kind)
     unsigned stage = (stages >> (count * 4)) & 0xF;
     int16_t default_item = (stage & 8) ? 2 : 1;
     if ((stage & 3) && rd32(LM_DABeeper)) { /* the stage's sound, through the sound procedure */
+        gaddr sp0 = g_cpu->a[7];
         cpu_push16(g_cpu, (uint16_t)(stage & 3));
         guest_call(rd32(LM_DABeeper));
+        guest_result(sp0, 0);
     }
     if (!(stage & 4)) /* no alert box at this stage */
         return -1;

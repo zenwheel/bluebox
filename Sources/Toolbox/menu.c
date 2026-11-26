@@ -816,6 +816,8 @@ void tb_InitMenus(void)
     nhier = 0;
     wr8(LM_MenuFlash, 3);
     wr16(LM_TheMenu, 0);
+    /* MBDFHndl: the menu bar's definition, as InitMenus loaded it. */
+    wr32(LM_MBDFHndl, tb_GetResource((int32_t)fourcc("MBDF"), 0));
     mc_init();
     tb_DrawMenuBar();
 }
@@ -1548,7 +1550,7 @@ static void call_mdef(gaddr mh, int16_t msg, qrect r, uint32_t hit, gaddr which)
     tb_HLock(proc);
     guest_call_defproc(rd32(proc));
     tb_HSetState(proc, state);
-    c->a[7] = sp; /* whatever it took off */
+    guest_result(sp, 0); /* whatever it took off */
     tb_DisposePtr(rect);
 }
 
@@ -1581,6 +1583,7 @@ void menu_call_def(gaddr mh, int16_t msg, gaddr rect, uint32_t hit, gaddr which)
     if (!proc || !rd32(proc))
         return;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, (uint16_t)msg);
     cpu_push32(c, mh);
     cpu_push32(c, rect);
@@ -1589,6 +1592,7 @@ void menu_call_def(gaddr mh, int16_t msg, gaddr rect, uint32_t hit, gaddr which)
     int8_t state = tb_HGetState(proc);
     tb_HLock(proc);
     guest_call_defproc(rd32(proc));
+    guest_result(sp0, 0);
     tb_HSetState(proc, state);
 }
 
@@ -1624,6 +1628,21 @@ static int menu_of_offset(int offset)
 {
     int i = (offset - 6) / 6;
     return offset >= 6 && (offset - 6) % 6 == 0 && i < nmenus() ? i : -1;
+}
+
+/* MBDF 0, the System's menu bar definition, for programs that get it and
+ * call it themselves: FUNCTION (selector, message, param1: INTEGER;
+ * param2: LONGINT): LONGINT.  SuperPaint 3 asks it for the bar's height
+ * (it found no MBDF and jumped through a nil handle). */
+void mbdf0_native(cpu68k *c, uint16_t tw)
+{
+    uint32_t ret = cpu_pop32(c);
+    int32_t param2 = (int32_t)cpu_pop32(c);
+    int16_t param1 = (int16_t)cpu_pop16(c);
+    int16_t msg = (int16_t)cpu_pop16(c);
+    cpu_pop16(c); /* the selector (variant) */
+    wr32(c->a[7], (uint32_t)menu_standard_mbdf(msg, param1, param2));
+    cpu_push32(c, ret);
 }
 
 int32_t menu_standard_mbdf(int16_t msg, int16_t param1, int32_t param2)

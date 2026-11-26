@@ -906,8 +906,6 @@ static void g_MIDIVersion(ppc_cpu *c)
         wr32(R(0), (uint32_t)tb_DirectorUnknown3());
     c->pc = c->lr;
 }
-/* No AppleTalk: the port isn't configured. */
-static void g_portNotCf(ppc_cpu *c) { RETURN((uint32_t)(int32_t)-98); }
 static void g_GetVideoDefault(ppc_cpu *c)
 {
     if (R(0))
@@ -1356,6 +1354,16 @@ static void g_GetNodeAddress(ppc_cpu *c)
 }
 static void g_IsMPPOpen(ppc_cpu *c) { RETURN(at_opened() ? 1 : 0); }
 static void g_MPPOpen(ppc_cpu *c) { RETURN((int32_t)at_open()); }
+/* ATPLoad: ATP is part of AppleTalk once .MPP is open (Object Plant calls
+ * it at start-up and shows an error, then stops, when it fails). OpenXPP:
+ * .XPP's reference number back with AppleTalk open. */
+static void g_OpenXPP(ppc_cpu *c)
+{
+    int32_t err = at_open();
+    if (!err && R(0))
+        wr16(R(0), (uint16_t)-41); /* xppRefNum */
+    RETURN(err);
+}
 
 /* ---------------------------------------------------------------------- */
 /* More InterfaceLib */
@@ -1665,8 +1673,8 @@ const ppc_export lib_exports[] = {
     /* Odds and ends */
     { "equalstring", g_equalstring }, { "relstring", g_relstring }, { "SVersion", g_SVersion },
     { "MIDIVersion", g_MIDIVersion }, { "InstallExceptionHandler", g_noErr },
-    { "GetVideoDefault", g_GetVideoDefault }, { "MPPOpen", g_portNotCf }, { "PPCInit", g_noErr },
-    { "OpenXPP", g_portNotCf }, { "ATPLoad", g_portNotCf }, { "MPPClose", g_noErr },
+    { "GetVideoDefault", g_GetVideoDefault }, { "PPCInit", g_noErr },
+    { "OpenXPP", g_OpenXPP }, { "ATPLoad", g_MPPOpen }, { "MPPClose", g_noErr },
     { "GetDefaultUser", g_GetDefaultUser }, { "TruncText", g_TruncText },
     { "GetScript", g_GetScript }, { "SetScript", g_SetScript }, { "GetEnvirons", g_GetEnvirons },
     { "SetEnvirons", g_SetEnvirons },

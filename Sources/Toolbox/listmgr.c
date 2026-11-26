@@ -262,6 +262,7 @@ static void call_ldef(gaddr list, int16_t msg, bool sel, qrect r, uint32_t cell,
     uint8_t state = tb_HGetState(defh);
     tb_HLock(defh);
     tb_HLock(list);
+    gaddr sp0 = c->a[7];
     cpu_push16(c, (uint16_t)msg);
     cpu_push16(c, sel ? 0x0100 : 0);
     cpu_push32(c, rect);
@@ -270,6 +271,7 @@ static void call_ldef(gaddr list, int16_t msg, bool sel, qrect r, uint32_t cell,
     cpu_push16(c, (uint16_t)len);
     cpu_push32(c, list);
     guest_call_defproc(rd32(defh));
+    guest_result(sp0, 0);
     tb_HUnlock(list);
     tb_HSetState(defh, state);
     tb_DisposePtr(rect);
@@ -388,20 +390,30 @@ void ldef0_native(cpu68k *c, uint16_t tw)
 /* ---------------------------------------------------------------------- */
 /* Creating and disposing */
 
-static void place_scroll_bars(gaddr list)
+/* Where the scroll bars go: beside and below rView, leaving the grow box's
+ * corner when only one of them is there. */
+static void scroll_bar_rects(gaddr list, bool hasv, bool hash, qrect *vr, qrect *hr)
 {
     qrect v = view_of(list);
     bool grow = rd8(lp(list) + ListRec_lReserved_off) & 0x02;
+    *vr = (qrect){ (int16_t)(v.top - 1), v.right, (int16_t)(v.bottom + 1 - (grow && !hash ? 15 : 0)),
+                   (int16_t)(v.right + 16) };
+    *hr = (qrect){ v.bottom, (int16_t)(v.left - 1), (int16_t)(v.bottom + 16),
+                   (int16_t)(v.right + 1 - (grow && !hasv ? 15 : 0)) };
+}
+
+static void place_scroll_bars(gaddr list)
+{
     gaddr vs = vscroll(list), hs = hscroll(list);
+    qrect vr, hr;
+    scroll_bar_rects(list, vs != 0, hs != 0, &vr, &hr);
     if (vs) {
-        int bottom = v.bottom + 1 - (grow && !hs ? 15 : 0);
-        tb_MoveControl(vs, (int16_t)(v.right), (int16_t)(v.top - 1));
-        tb_SizeControl(vs, 16, (int16_t)(bottom - (v.top - 1)));
+        tb_MoveControl(vs, vr.left, vr.top);
+        tb_SizeControl(vs, (int16_t)(vr.right - vr.left), (int16_t)(vr.bottom - vr.top));
     }
     if (hs) {
-        int right = v.right + 1 - (grow && !vs ? 15 : 0);
-        tb_MoveControl(hs, (int16_t)(v.left - 1), (int16_t)(v.bottom));
-        tb_SizeControl(hs, (int16_t)(right - (v.left - 1)), 16);
+        tb_MoveControl(hs, hr.left, hr.top);
+        tb_SizeControl(hs, (int16_t)(hr.right - hr.left), (int16_t)(hr.bottom - hr.top));
     }
 }
 
@@ -457,16 +469,26 @@ gaddr tb_LNew(gaddr rview, gaddr bounds, uint32_t csize, int16_t proc, gaddr win
         defh = tb_GetResource((int32_t)fourcc("LDEF"), 0);
     wr32(lp(list) + ListRec_listDefProc_off, defh);
 
+    /* The scroll bars are made where they go, as the ROM's LNew makes them:
+     * one made elsewhere and moved is hidden on the way, and its erased
+     * rectangle invalidated, so a list made while drawing an update asked
+     * for another (MacGPS's Preferences dialog makes its list in a user
+     * item procedure, which then puts the list's handle in the item; the
+     * second update called that handle and stopped at _A5A5). */
     gaddr empty = mm_scratch_ptr(2, true);
     gaddr r = mm_scratch_ptr(8, true);
-    qrect_put(r, (qrect){ 0, 0, 16, 16 });
-    if (scrollv)
+    qrect vr, hr;
+    scroll_bar_rects(list, scrollv, scrollh, &vr, &hr);
+    if (scrollv) {
+        qrect_put(r, vr);
         wr32(lp(list) + ListRec_vScroll_off, tb_NewControl(wind, r, empty, draw, 0, 0, 0, 16, (int32_t)list));
-    if (scrollh)
+    }
+    if (scrollh) {
+        qrect_put(r, hr);
         wr32(lp(list) + ListRec_hScroll_off, tb_NewControl(wind, r, empty, draw, 0, 0, 0, 16, (int32_t)list));
+    }
     tb_DisposePtr(r);
     tb_DisposePtr(empty);
-    place_scroll_bars(list);
     set_visible(list, b.top, b.left);
 
     call_ldef(list, lInitMsg, false, (qrect){ 0, 0, 0, 0 }, 0, 0, 0);
@@ -777,13 +799,14 @@ int8_t tb_LSearch(gaddr dp, int16_t dl, gaddr proc, gaddr cellp, gaddr list)
              * Browser's procedure reads them so). */
             cpu68k *c = g_cpu;
             tb_HLock(cells);
+            gaddr sp0 = c->a[7];
             cpu_push16(c, 0);
             cpu_push32(c, rd32(cells) + off);
             cpu_push32(c, dp);
             cpu_push16(c, (uint16_t)len);
             cpu_push16(c, (uint16_t)dl);
             guest_call(proc);
-            match = cpu_pop16(c) == 0;
+            match = guest_result(sp0, 2) == 0;
             tb_HUnlock(cells);
         } else {
             match = same_text(dp, dl, rd32(cells) + off, (int)len);
@@ -1073,9 +1096,10 @@ int8_t tb_LClick(uint32_t pt, int16_t mods, gaddr list)
         }
         gaddr loop = rd32(lp(list) + ListRec_lClikLoop_off);
         if (loop) {
+            gaddr sp0 = g_cpu->a[7];
             cpu_push16(g_cpu, 0);
             guest_call(loop);
-            if (!(cpu_pop16(g_cpu) >> 8))
+            if (!(guest_result(sp0, 2) >> 8))
                 break;
         }
         if (!tb_StillDown())

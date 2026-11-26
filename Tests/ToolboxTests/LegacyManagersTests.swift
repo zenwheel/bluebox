@@ -612,6 +612,29 @@ extension BlueBox {
             #expect(ppcErr("GetZoneList", [pb, 0]) == -93 && ppcExport("GetBridgeAddress", []) == 0)
         }
 
+        /// ATPLoad opens AppleTalk as MPPOpen does (Object Plant stopped at
+        /// its error), and OpenXPP gives .XPP's reference number.
+        @Test func atpLoadAndOpenXPPOpenAppleTalk() {
+            #expect(machine_set_appletalk("local"))
+            _ = launchTestApp()
+            #expect(ppcErr("ATPLoad", []) == 0)
+            let rn = tb_NewPtr(2, false, true)
+            #expect(ppcErr("OpenXPP", [rn]) == 0 && Int16(bitPattern: rd16(rn)) == -41)
+        }
+
+        /// A synchronous call leaves ioCompletion nil, as the File Manager
+        /// set it (TitleTrack reuses a block it made a synchronous MacTCP
+        /// call with for an asynchronous one, its ioCompletion never set).
+        @Test func synchronousCallsClearIoCompletion() {
+            bootMachine()
+            let pb = tb_NewPtr(80, false, true)
+            wr32(pb + 12, 0x1234_5678)
+            wr16(pb + 22, 0xFFFF) // ioVRefNum -1
+            // MOVEA.L #pb,A0; _GetVolInfo; _ExitToShell
+            #expect(run68k([0x207C, hiWord(pb), loWord(pb), 0xA007, 0xA9F4]) == "ExitToShell")
+            #expect(rd32(pb + 12) == 0)
+        }
+
         @Test func lapProtocolHandlersAndTheTransitionQueue() {
             #expect(machine_set_appletalk("local"))
             _ = launchTestApp()

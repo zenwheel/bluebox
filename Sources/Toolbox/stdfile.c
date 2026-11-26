@@ -73,6 +73,7 @@ static int16_t call_hook(int16_t item)
     if (!session.hook)
         return item;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0);
     cpu_push16(c, (uint16_t)item);
     cpu_push32(c, session.dialog);
@@ -82,7 +83,7 @@ static int16_t call_hook(int16_t item)
     tb_SetPort(session.dialog);
     guest_call(session.hook);
     tb_SetPort(saved);
-    return (int16_t)cpu_pop16(c);
+    return (int16_t)guest_result(sp0, 2);
 }
 
 /* The dialog as the program draws it, its user items included: drawn
@@ -279,6 +280,7 @@ void machine_file_idle(void)
         gaddr ev = tb_NewPtr(EventRecord_SIZEOF, false, true), item = tb_NewPtr(2, false, true);
         wr32(ev + EventRecord_when_off, rd32(LM_Ticks));
         wr32(ev + EventRecord_where_off, rd32(LM_MouseLocation));
+        gaddr sp0 = c->a[7];
         cpu_push16(c, 0);
         cpu_push32(c, session.dialog);
         cpu_push32(c, ev);
@@ -288,7 +290,7 @@ void machine_file_idle(void)
         tb_SetPort(session.dialog);
         guest_call(session.filter_proc);
         tb_SetPort(saved);
-        bool handled = (cpu_pop16(c) & 0xFF00) != 0;
+        bool handled = (guest_result(sp0, 2) & 0xFF00) != 0;
         int16_t hit = (int16_t)rd16(item);
         tb_DisposePtr(item);
         tb_DisposePtr(ev);
@@ -406,12 +408,13 @@ bool machine_file_filtered(const char *path)
     bool hide = false;
     if (tb_PBGetCatInfo(pb, false) == 0) {
         cpu68k *c = g_cpu;
+        gaddr sp0 = c->a[7];
         cpu_push16(c, 0);
         cpu_push32(c, pb);
         if (filter.yd)
             cpu_push32(c, filter.data);
         guest_call(filter.proc);
-        hide = (cpu_pop16(c) & 0xFF00) != 0;
+        hide = (guest_result(sp0, 2) & 0xFF00) != 0;
     }
     tb_DisposePtr(name);
     tb_DisposePtr(spec);

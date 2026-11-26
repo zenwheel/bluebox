@@ -71,8 +71,10 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Star Flick | `chTS` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Super Munchers | `SMUN` | any | depth | 8 (when not at 1, 2, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | SuperColumns | `MKDN` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
+| T-Minus Ten 2.0 | `H3jD` | any | system | 7.5 | below System 7.5 ('sysv' $0711) it throws its "requires System 7.5" error at start-up, and its error report calls through a bad callback (CHK at $4038) |
 | Talking Moose | desk accessory "Talking Moose" | any | depth | 1 (when not at 1) | draws itself into the screen, a bit a pixel, while it speaks |
 | Talking Moose | desk accessory "Talking Moose" | any | cpu | 68000 | its Quick Stop reads the interrupted PC and return address from a 68000's interrupt stack (a 68020's has a format word after the PC) |
+| The Legal Assistant 1.0w | `LEGA` | any | depth | 16 (when not at 1, 2, 4, 8, 16) | saves the screen in an offscreen pixmap whose 16-bit row bytes overflow at 1024 pixels in millions of colours, and CopyBits then writes from address 0 over its own code |
 | Tomb Raider (Gold) | `TmbG` | any | rave-engine | ati | draws through RAVE only on ATI's engine, else in its own software |
 | Tomb Raider II | `Tmb2` | any | rave-engine | ati | draws through RAVE only on ATI's engine, else in its own software |
 | ToyBox 1.01 | `????` named "ToyBox 1.01" | any | depth | 8 (when not at 1, 2, 4, 8) | its offscreen buffer is a 400,000-byte pointer that CopyBits fills with the whole screen; on a 1024 by 768 screen, or one in thousands or millions of colours, it ran over the heap |

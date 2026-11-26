@@ -884,6 +884,18 @@ static bool set_up_68k(uint32_t pi, const uint32_t *args, int nargs)
     return true;
 }
 
+/* A Pascal routine's result, from the space pushed for it under sp, not
+ * from where A7 is: a routine that leaves its arguments (written in C, or
+ * a Pascal one that takes the wrong count off) still gives its result
+ * there, as the ROM's callers read it from their frame. */
+static uint32_t pascal_result(int rcode, gaddr sp)
+{
+    if (rcode == 3)
+        return rd32(sp - 4);
+    uint16_t w = rd16(sp - 2);
+    return rcode == 1 ? (uint32_t)(w >> 8) : w;
+}
+
 /* The result of a call set_up_68k made ready with these arguments, the
  * 68k stack at sp before, the routine returned. */
 static uint32_t result_68k(uint32_t pi, const uint32_t *args, int nargs, gaddr sp)
@@ -898,10 +910,10 @@ static uint32_t result_68k(uint32_t pi, const uint32_t *args, int nargs, gaddr s
         bool pascal = conv != kD0DispatchedCStackBased;
         if (!rcode)
             return 0;
-        return widen(rcode, pascal ? ppc_trap_result(rcode == 3 ? 4 : rcode == 1 ? 1 : 2) : g_cpu->d[0]);
+        return widen(rcode, pascal ? pascal_result(rcode, sp) : g_cpu->d[0]);
     }
     if (conv == kPascalStackBased)
-        return rcode ? widen(rcode, ppc_trap_result(rcode == 3 ? 4 : rcode == 1 ? 1 : 2)) : 0;
+        return rcode ? widen(rcode, pascal_result(rcode, sp)) : 0;
     if (conv == kCStackBased || conv == kThinkCStackBased)
         return widen(rcode ? rcode : 3, g_cpu->d[0]);
     int loc = (int)((pi >> 6) & 31);

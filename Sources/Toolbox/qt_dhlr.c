@@ -107,10 +107,12 @@ static void complete(gaddr proc, gaddr request, uint32_t refcon, int16_t err)
     if (!proc)
         return;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, request);
     cpu_push32(c, refcon);
     cpu_push16(c, (uint16_t)err);
     guest_call(proc);
+    guest_result(sp0, 0);
 }
 
 static uint64_t wide_at(gaddr p) { return p ? (uint64_t)rd32(p) << 32 | rd32(p + 4) : 0; }

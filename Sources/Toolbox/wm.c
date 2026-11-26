@@ -178,6 +178,7 @@ static int32_t call_wdef(gaddr w, int16_t msg, int32_t param)
     if (!h || !rd32(h))
         return 0;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0);              /* result */
     cpu_push16(c, (uint16_t)varcode(w));
     cpu_push32(c, w);
@@ -200,7 +201,7 @@ static int32_t call_wdef(gaddr w, int16_t msg, int32_t param)
     if (stand_in)
         wr32(gv_at, grafvars);
     tb_HUnlock(h);
-    return (int32_t)cpu_pop32(c);
+    return (int32_t)guest_result(sp0, 4);
 }
 
 /* Whether a window definition is one of ours (a stub that calls native
@@ -2620,8 +2621,11 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, int16_t axis,
     gget(pat, LM_DragPattern, 8);
     while (ev_still_down()) {
         drag_hook();
-        if (proc) /* the caller's action procedure, on every pass */
+        if (proc) { /* the caller's action procedure, on every pass */
+            gaddr sp0 = g_cpu->a[7];
             guest_call(proc);
+            guest_result(sp0, 0);
+        }
         uint32_t m = ev_mouse_global();
         int ndh = pt_h(m) - pt_h(startp), ndv = pt_v(m) - pt_v(startp);
         if (axis == 1)

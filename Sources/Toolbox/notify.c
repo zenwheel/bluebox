@@ -100,8 +100,10 @@ void notify_pump(void)
         if (resp == 0xFFFFFFFFu) {
             tb_NMRemove(nm);
         } else if (resp) {
+            gaddr sp0 = g_cpu->a[7];
             cpu_push32(g_cpu, nm);
             guest_call(resp);
+            guest_result(sp0, 0);
         }
     }
 }

@@ -52,6 +52,33 @@ extension BlueBox {
 
         /// A program that never calls InitMenus (Test Drive II) gets an
         /// empty menu list from its first InsertMenu, not writes through nil.
+        /// The System has MBDF 0, and MBDFHndl holds it after InitMenus:
+        /// SuperPaint 3 gets it and calls it for the bar's height.
+        @Test func systemMenuBarDefinitionAnswersItsHeight() {
+            launchTestApp()
+            _ = initToolbox()
+            let h = tb_GetResource(Int32(bitPattern: 0x4D42_4446), 0) // 'MBDF'
+            #expect(h != 0 && rd32(LM_MBDFHndl) == h)
+            // CLR.L -(SP); CLR.W -(SP); MOVE.W #6,-(SP); CLR.W -(SP); CLR.L -(SP);
+            // MOVEA.L #h,A0; MOVEA.L (A0),A0; JSR (A0); MOVE.L (SP)+,D3; _ExitToShell
+            #expect(run68k([0x42A7, 0x4267, 0x3F3C, 0x0006, 0x4267, 0x42A7,
+                            0x207C, hiWord(h), loWord(h), 0x2050, 0x4E90, 0x261F, 0xA9F4]) == "ExitToShell")
+            #expect(g_cpu!.pointee.d.3 == UInt32(rd16(LM_MBarHeight)))
+        }
+
+        /// The standard definition procedures are in memory from boot, as
+        /// the ROM's were: a master pointer a program frees and releases
+        /// again is never one of theirs (RamDisk's double ReleaseResource).
+        @Test func standardDefinitionsAreInMemoryFromTheStart() {
+            bootMachine()
+            tb_SetResLoad(0)
+            defer { tb_SetResLoad(1) }
+            for (type, id) in [(0x5744_4546, 0), (0x4D44_4546, 0), (0x4344_4546, 0), (0x4C44_4546, 0), (0x4D42_4446, 0)] {
+                let h = tb_GetResource(Int32(bitPattern: UInt32(type)), Int16(id))
+                #expect(h != 0 && rd32(h) != 0)
+            }
+        }
+
         @Test func insertMenuWithoutInitMenus() {
             launchTestApp()
             _ = initToolbox()

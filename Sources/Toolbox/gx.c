@@ -938,10 +938,11 @@ int32_t tb_GXRemoveQDTranslator(gaddr port, gaddr statistic)
         tb_DisposePtr(dst);
     tb_KillPicture(pict);
     if (shape && spool) { /* C: OSErr spool(gxShape toSpool, long refCon) */
+        gaddr sp0 = g_cpu->a[7];
         cpu_push32(g_cpu, reference);
         cpu_push32(g_cpu, shape);
         guest_call(spool);
-        g_cpu->a[7] += 8;
+        guest_result(sp0, 0);
     }
     release(shape, 0); /* the spool procedure took its own reference, if it kept the shape */
     return 0;

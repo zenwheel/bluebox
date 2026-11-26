@@ -228,13 +228,14 @@ static bool read_user(void *ctx, uint64_t off, void *buf, uint32_t n)
     if (!g)
         return false;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0);
     cpu_push32(c, (uint32_t)off);
     cpu_push32(c, n);
     cpu_push32(c, g);
     cpu_push32(c, u->refcon);
     guest_call(u->proc);
-    int16_t err = (int16_t)cpu_pop16(c);
+    int16_t err = (int16_t)guest_result(sp0, 2);
     if (!err)
         gget(buf, g, n);
     tb_DisposePtr(g);
@@ -599,6 +600,7 @@ static bool tell(progress *p, int16_t message, int32_t percent)
     if (!p->proc)
         return true;
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push16(c, 0);
     cpu_push32(c, p->movie);
     cpu_push16(c, (uint16_t)message);
@@ -606,7 +608,7 @@ static bool tell(progress *p, int16_t message, int32_t percent)
     cpu_push32(c, (uint32_t)percent);
     cpu_push32(c, (uint32_t)p->refcon);
     guest_call(p->proc);
-    return cpu_pop16(c) == noErr;
+    return guest_result(sp0, 2) == noErr;
 }
 
 /* A chunk to copy: a track's runs from one to the next chunk start. */

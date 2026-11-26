@@ -219,9 +219,11 @@ static void call_proc(gaddr fn, uint32_t id, gaddr param)
         return;
     }
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, id);
     cpu_push32(c, param);
     guest_call(fn);
+    guest_result(sp0, 0);
 }
 
 /* Call a routine that takes a ThreadID or a pointer and gives a ThreadID
@@ -231,10 +233,11 @@ static uint32_t call_ret(gaddr fn, uint32_t arg)
     if (native_ppc(fn))
         return ppc_call(fn, &arg, 1);
     cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
     cpu_push32(c, 0);
     cpu_push32(c, arg);
     guest_call(fn);
-    return cpu_pop32(c);
+    return guest_result(sp0, 4);
 }
 
 /* ---- Saving and loading a thread's state ---- */
@@ -627,10 +630,11 @@ static void *host_main(void *arg)
         } else if (native_ppc(t->entry)) {
             result = ppc_call(t->entry, &t->param, 1);
         } else {
+            gaddr sp0 = c->a[7];
             cpu_push32(c, 0); /* the result */
             cpu_push32(c, t->param);
             guest_call(t->entry);
-            result = cpu_pop32(c);
+            result = guest_result(sp0, 4);
         }
         if (!c->halted && threads[i].used) {
             LOGF(LOG_IDLE, "threads: thread %u ended (%08X)\n", t->id, result);
