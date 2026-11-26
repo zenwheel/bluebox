@@ -1186,6 +1186,31 @@ void jit_engine_cache_counts(jit_engine *e, uint64_t *records, uint64_t *bytes)
 
 #define CTX(f) ((uint32_t)offsetof(jit_ctx, f))
 
+/* Load (or store) the pinned registers from (to) the CPU structure in
+ * x19: neighbours of a kind as pairs where the offsets allow. */
+static void pins_move(a64_buf *b, const jit_engine *e, bool load)
+{
+    for (int i = 0; i < e->npins; i++) {
+        const jit_pin *p = &e->pins[i], *q = i + 1 < e->npins ? &e->pins[i + 1] : NULL;
+        uint32_t size = p->kind == JIT_PIN_W ? 4 : 8;
+        if (q && q->kind == p->kind && q->off == p->off + size && p->off <= 63 * size) {
+            if (p->kind == JIT_PIN_W)
+                (load ? a64_ldpw : a64_stpw)(b, p->host, q->host, 19, p->off);
+            else if (p->kind == JIT_PIN_D)
+                (load ? a64_ldpd : a64_stpd)(b, p->host, q->host, 19, p->off);
+            else
+                (load ? a64_ldp : a64_stp)(b, p->host, q->host, 19, p->off);
+            i++;
+        } else if (p->kind == JIT_PIN_W) {
+            a64_ldst(b, load ? A64_LDRW : A64_STRW, p->host, 19, p->off);
+        } else if (p->kind == JIT_PIN_D) {
+            a64_fldst(b, load ? A64_LDRD : A64_STRD, p->host, 19, p->off);
+        } else {
+            a64_ldst(b, load ? A64_LDRX : A64_STRX, p->host, 19, p->off);
+        }
+    }
+}
+
 bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_size)
 {
     if (e->ready)
@@ -1194,32 +1219,57 @@ bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_si
         return false;
     e->map_bit = map_bit;
     e->align_shift = align_shift;
-    uint32_t words[64];
-    a64_buf b = { words, 0, 64, false };
-    /* enter(cpu x0, ctx x1, budget x2, entry x3) -> budget left */
-    a64_stp_pre(&b, 29, 30, A64_SP, -96);
+    uint32_t words[256];
+    a64_buf b = { words, 0, 256, false };
+    /* enter(cpu x0, ctx x1, budget x2, entry x3) -> budget left; the
+     * callee-saved registers kept (d8-d15 hold pinned doubles). */
+    a64_stp_pre(&b, 29, 30, A64_SP, -160);
     a64_stp(&b, 19, 20, A64_SP, 16);
     a64_stp(&b, 21, 22, A64_SP, 32);
     a64_stp(&b, 23, 24, A64_SP, 48);
     a64_stp(&b, 25, 26, A64_SP, 64);
     a64_stp(&b, 27, 28, A64_SP, 80);
+    a64_stpd(&b, 8, 9, A64_SP, 96);
+    a64_stpd(&b, 10, 11, A64_SP, 112);
+    a64_stpd(&b, 12, 13, A64_SP, 128);
+    a64_stpd(&b, 14, 15, A64_SP, 144);
     a64_addsub_imm(&b, A64_ADDI, true, 29, A64_SP, 0);
     a64_mov(&b, true, 19, 0);
     a64_mov(&b, true, 21, 1);
     a64_mov(&b, true, 22, 2);
+    a64_mov(&b, true, 16, 3); /* (x0-x15 may be pinned) */
     a64_ldst(&b, A64_LDRX, 20, 21, CTX(mem));
     a64_ldst(&b, A64_LDRX, 23, 21, CTX(map));
-    a64_br(&b, 3);
+    pins_move(&b, e, true);
+    a64_br(&b, 16);
     uint32_t exit_at = b.n;
     a64_ldst(&b, A64_STRX, 1, 21, CTX(last_stub));
+    pins_move(&b, e, false);
     a64_mov(&b, true, 0, 22);
+    a64_ldpd(&b, 14, 15, A64_SP, 144);
+    a64_ldpd(&b, 12, 13, A64_SP, 128);
+    a64_ldpd(&b, 10, 11, A64_SP, 112);
+    a64_ldpd(&b, 8, 9, A64_SP, 96);
     a64_ldp(&b, 27, 28, A64_SP, 80);
     a64_ldp(&b, 25, 26, A64_SP, 64);
     a64_ldp(&b, 23, 24, A64_SP, 48);
     a64_ldp(&b, 21, 22, A64_SP, 32);
     a64_ldp(&b, 19, 20, A64_SP, 16);
-    a64_ldp_post(&b, 29, 30, A64_SP, 96);
+    a64_ldp_post(&b, 29, 30, A64_SP, 160);
     a64_ret(&b);
+    /* sync: call x16 with the pinned registers in the structure, then
+     * take them back from it (what the helper changed included).  A frame
+     * of its own keeps the return into the block and the frame chain. */
+    uint32_t sync_at = b.n;
+    a64_stp_pre(&b, 29, 30, A64_SP, -16);
+    a64_addsub_imm(&b, A64_ADDI, true, 29, A64_SP, 0);
+    pins_move(&b, e, false);
+    a64_blr(&b, 16);
+    pins_move(&b, e, true);
+    a64_ldp_post(&b, 29, 30, A64_SP, 16);
+    a64_ret(&b);
+    if (b.full)
+        return false;
     uint32_t *at = jit_code_alloc(&e->code, b.n * 4);
     jit_code_write_begin(&e->code);
     memcpy(at, words, b.n * 4);
@@ -1227,6 +1277,7 @@ bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_si
     e->code_start = e->code.used;
     e->enter = (uint64_t (*)(void *, jit_ctx *, int64_t, uint32_t *))(void *)at;
     e->ctx.exit = at + exit_at;
+    e->ctx.sync = at + sync_at;
     e->ctx.mem = g_mem;
     e->ctx.fast = e->fast;
     for (size_t i = 0; i < (1u << JIT_FAST_BITS); i++)

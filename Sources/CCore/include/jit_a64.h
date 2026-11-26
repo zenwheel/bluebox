@@ -26,12 +26,15 @@ gaddr jit_shadow_addr(gaddr a);
 static inline uint16_t jit_rd16(gaddr a) { return rd16(g_jit_read_bias ? jit_shadow_addr(a) : a); }
 static inline uint32_t jit_rd32(gaddr a) { return rd32(g_jit_read_bias ? jit_shadow_addr(a) : a); }
 
-/* Call the translator's helper i (arguments in w0..., per the host ABI;
- * x0-x18 and the flags are lost). */
+/* Call the translator's helper i (arguments in w0..., per the host ABI),
+ * through ctx.sync: the pinned registers are in the CPU structure while
+ * it runs and come back from it after (what it changed there included).
+ * The other registers of x0-x18 and v0-v7, and the flags, are lost. */
 static inline void jit_call(a64_buf *b, int i)
 {
     a64_ldst(b, A64_LDRX, 16, JR_CTX, JIT_HELPER(i));
-    a64_blr(b, 16);
+    a64_ldst(b, A64_LDRX, 17, JR_CTX, JIT_CTX(sync));
+    a64_blr(b, 17);
 }
 
 /* Leave for the dispatcher, nothing to chain. */
@@ -52,17 +55,17 @@ static inline void jit_exit_chainable_tail(a64_buf *b)
 }
 
 /* Go straight to the translation of the guest address in w`reg` when the
- * fast table has it; otherwise fall through.  Uses x13-x16. */
+ * fast table has it; otherwise fall through.  Uses x9-x11 and x16. */
 static inline void jit_fast_lookup(a64_buf *b, int reg, int align_shift)
 {
-    a64_ldst(b, A64_LDRX, 13, JR_CTX, JIT_CTX(fast));
-    a64_ubfx(b, 14, reg, align_shift, JIT_FAST_BITS);
-    a64_addsub(b, A64_ADD, true, 13, 13, 14, 0, 4);
-    a64_ldst(b, A64_LDRW, 15, 13, 0);
-    a64_cmp(b, 15, reg);
+    a64_ldst(b, A64_LDRX, 9, JR_CTX, JIT_CTX(fast));
+    a64_ubfx(b, 10, reg, align_shift, JIT_FAST_BITS);
+    a64_addsub(b, A64_ADD, true, 9, 9, 10, 0, 4);
+    a64_ldst(b, A64_LDRW, 11, 9, 0);
+    a64_cmp(b, 11, reg);
     uint32_t miss = a64_here(b);
     a64_bcond(b, A64_NE, 0);
-    a64_ldst(b, A64_LDRX, 16, 13, 8);
+    a64_ldst(b, A64_LDRX, 16, 9, 8);
     a64_br(b, 16);
     a64_patch_here(b, miss);
 }
@@ -90,8 +93,9 @@ static inline void jit_load(a64_buf *b, int size, bool algebraic, bool reversed)
  * in w1.  Inline unless the address is in a region of the code map or (if
  * `watched`) the screen watch range; then through helper `slow` (+0, +1,
  * +2 for 1, 2, 4 bytes), called with (address, value), which does what
- * the interpreter does.  x0-x18 and the flags are lost. */
-static inline void jit_store(a64_buf *b, int size, bool watched, int slow)
+ * the interpreter does, after `before_slow` (if any) has emitted what that
+ * path needs first (keeping w1 and w2).  x0-x18 and the flags are lost. */
+static inline void jit_store_ex(a64_buf *b, int size, bool watched, int slow, void (*before_slow)(void *), void *arg)
 {
     uint32_t to_slow1 = UINT32_MAX;
     if (watched) {
@@ -119,10 +123,16 @@ static inline void jit_store(a64_buf *b, int size, bool watched, int slow)
     if (to_slow1 != UINT32_MAX)
         a64_patch_here(b, to_slow1);
     a64_patch_here(b, to_slow2);
+    if (before_slow)
+        before_slow(arg);
     a64_mov(b, false, 0, 1);
     a64_mov(b, false, 1, 2);
     jit_call(b, slow + (size == 1 ? 0 : size == 2 ? 1 : 2));
     a64_patch_here(b, to_done);
+}
+static inline void jit_store(a64_buf *b, int size, bool watched, int slow)
+{
+    jit_store_ex(b, size, watched, slow, NULL, NULL);
 }
 
 /* After an instruction that stored: whether a store dropped a block (the

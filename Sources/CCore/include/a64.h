@@ -140,6 +140,12 @@ static inline void a64_bfm(a64_buf *b, int rd, int rn, int immr, int imms)
 {
     a64_emit(b, 0x33000000u | (uint32_t)immr << 16 | (uint32_t)imms << 10 | (uint32_t)rn << 5 | (uint32_t)rd);
 }
+/* bfi xd, xn, #lsb, #width (64-bit; lsb 0 is bfxil) */
+static inline void a64_bfi64(a64_buf *b, int rd, int rn, int lsb, int width)
+{
+    a64_emit(b, 0xB3400000u | (uint32_t)((64 - lsb) & 63) << 16 | (uint32_t)(width - 1) << 10 | (uint32_t)rn << 5 |
+                    (uint32_t)rd);
+}
 static inline void a64_lsl(a64_buf *b, int rd, int rn, int s) { a64_ubfm(b, false, rd, rn, (32 - s) & 31, 31 - s); }
 static inline void a64_lsr(a64_buf *b, int rd, int rn, int s) { a64_ubfm(b, false, rd, rn, s, 31); }
 static inline void a64_asr(a64_buf *b, int rd, int rn, int s) { a64_sbfm(b, false, rd, rn, s, 31); }
@@ -197,6 +203,11 @@ static inline void a64_ldpw(a64_buf *b, int rt, int rt2, int rn, int off)
     a64_emit(b, 0x29400000u | ((uint32_t)(off / 4) & 0x7F) << 15 | (uint32_t)rt2 << 10 | (uint32_t)rn << 5 |
                     (uint32_t)rt);
 }
+static inline void a64_stpw(a64_buf *b, int rt, int rt2, int rn, int off)
+{
+    a64_emit(b, 0x29000000u | ((uint32_t)(off / 4) & 0x7F) << 15 | (uint32_t)rt2 << 10 | (uint32_t)rn << 5 |
+                    (uint32_t)rt);
+}
 /* Register-offset form: [xn, wm, uxtw] (a guest address added to the arena). */
 enum {
     A64_LDRB_R = 0x38604800u, A64_STRB_R = 0x38204800u, A64_LDRH_R = 0x78604800u, A64_STRH_R = 0x78204800u,
@@ -225,6 +236,17 @@ static inline void a64_stp(a64_buf *b, int rt, int rt2, int rn, int off)
 static inline void a64_ldp(a64_buf *b, int rt, int rt2, int rn, int off)
 {
     a64_emit(b, 0xA9400000u | ((uint32_t)(off / 8) & 0x7F) << 15 | (uint32_t)rt2 << 10 | (uint32_t)rn << 5 |
+                    (uint32_t)rt);
+}
+/* The same for d registers (signed offset, a multiple of 8). */
+static inline void a64_stpd(a64_buf *b, int rt, int rt2, int rn, int off)
+{
+    a64_emit(b, 0x6D000000u | ((uint32_t)(off / 8) & 0x7F) << 15 | (uint32_t)rt2 << 10 | (uint32_t)rn << 5 |
+                    (uint32_t)rt);
+}
+static inline void a64_ldpd(a64_buf *b, int rt, int rt2, int rn, int off)
+{
+    a64_emit(b, 0x6D400000u | ((uint32_t)(off / 8) & 0x7F) << 15 | (uint32_t)rt2 << 10 | (uint32_t)rn << 5 |
                     (uint32_t)rt);
 }
 

@@ -107,13 +107,34 @@ void jit_cache_close(jit_cache *c);
  * Translated code runs with:
  *   x19  the guest CPU structure      x20  the guest memory arena
  *   x21  the engine's jit_ctx         x22  the instruction budget left
- *   x23  the code map                 x24-x28  free for the translator
+ *   x23  the code map
  * entered through jit_enter, and leaves by branching to ctx.exit with x1
  * the exit stub to chain (or 0).  A block starts with the budget check
  * (subs x22, x22, #n; b.lt over) and has a dead path (pc stored, exit)
- * that kill() points its entry at. */
+ * that kill() points its entry at.
+ *
+ * Pinned registers: the translator names guest state that lives in host
+ * registers for the whole of a run, across blocks and the chained and
+ * looked-up jumps between them (jit_pin: a 32-bit guest register in a w
+ * register; eight bytes of the CPU structure in an x register, two 32-bit
+ * guest registers packed low and high, for registers written less often
+ * (a write to half of one waits for the other); or a double in a d
+ * register).  jit_enter loads them all; ctx.exit stores
+ * them all, so the dispatcher, the interpreter and anything after a run
+ * see the structure exact; and every helper call goes through ctx.sync,
+ * which stores them before the call and loads them after (a helper may
+ * read or change the structure: ppc_execute, cpu_execute_at, the store
+ * watch, the devices).  Between those points the structure's copy is
+ * stale and translated code uses the host registers only. */
 
-enum { JIT_FAST_BITS = 14, JIT_MAX_HELPERS = 16, JIT_MAX_DEPS = 2 };
+enum { JIT_FAST_BITS = 14, JIT_MAX_HELPERS = 16, JIT_MAX_DEPS = 2, JIT_MAX_PINS = 40 };
+
+enum { JIT_PIN_X, JIT_PIN_D, JIT_PIN_W };
+typedef struct jit_pin {
+    uint8_t host;            /* register number */
+    uint8_t kind;            /* JIT_PIN_X, _D (8 bytes) or _W (4) */
+    uint16_t off;            /* where it is in the CPU structure (aligned) */
+} jit_pin;
 
 /* Guest code a translation depends on besides its own (what a 68k block
  * found its successors read, say): stores there drop the block too. */
@@ -129,6 +150,7 @@ typedef struct jit_fast {
 
 typedef struct jit_ctx {
     void *exit;              /* the exit routine */
+    void *sync;              /* calls x16 with the pinned registers stored, then loads them */
     uint8_t *mem;            /* g_mem */
     uint8_t *map;            /* g_code_map */
     const uint8_t *hw;       /* g_hw_map (the 68k's device windows) */
@@ -185,6 +207,9 @@ typedef struct jit_engine {
      * Blocks are found by the processor's pc, flags and all, but the code
      * they hold is where the bus puts it, and stores there kill them. */
     uint32_t addr_mask;
+    /* Guest state kept in host registers (set before jit_engine_init). */
+    jit_pin pins[JIT_MAX_PINS];
+    int npins;
     /* The cache's second translation of a block (jit_remember): the
      * translator's own translate, run with `shadow` set, whose result
      * jit_install keeps here rather than installing. */

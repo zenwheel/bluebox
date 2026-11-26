@@ -22,6 +22,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* ---------------------------------------------------------------------- */
 /* The 68000's address errors */
@@ -2160,6 +2161,23 @@ static bool fp_cond(cpu68k *c, int cc)
 }
 
 /* The arithmetic of a general instruction's opmode; false if unknown. */
+/* The NaN of a commutative operation on a and b (one at least a NaN), as
+ * the host gives it for a op b, the order the JIT keeps: a signalling NaN
+ * before a quiet one, then a's, quieted.  Written out so the compiler,
+ * free to swap the operands of + and *, can't change which. */
+static double nan_of(double a, double b)
+{
+    uint64_t x, y;
+    memcpy(&x, &a, 8);
+    memcpy(&y, &b, 8);
+    const uint64_t quiet = 1ull << 51;
+    bool sa = isnan(a) && !(x & quiet), sb = isnan(b) && !(y & quiet);
+    uint64_t r = (sa ? x : sb ? y : isnan(a) ? x : y) | quiet;
+    double d;
+    memcpy(&d, &r, 8);
+    return d;
+}
+
 static bool fp_arith(cpu68k *c, int opmode, double src, int dst)
 {
     double d = c->fp[dst], r;
@@ -2208,12 +2226,16 @@ static bool fp_arith(cpu68k *c, int opmode, double src, int dst)
     case 0x1F: { int e; r = src == 0 || isinf(src) || isnan(src) ? src : frexp(src, &e) * 2; break; } /* FGETMAN */
     case 0x20: r = d / src; break;
     case 0x21: r = fmod(d, src); break;
-    case 0x22: r = d + src; break;
-    case 0x23: r = d * src; break;
+    case 0x22: r = isnan(d) || isnan(src) ? nan_of(d, src) : d + src; break;
+    case 0x23: r = isnan(d) || isnan(src) ? nan_of(d, src) : d * src; break;
     case 0x24: r = (float)(d / src); break;
     case 0x25: r = remainder(d, src); break;
     case 0x26: r = ldexp(d, (int)src); break;
-    case 0x27: r = (float)d * (float)src; break;
+    case 0x27: { /* (the singles' NaNs quiet, as converting leaves them) */
+        float fa = (float)d, fb = (float)src;
+        r = isnan(fa) ? fa : isnan(fb) ? fb : fa * fb;
+        break;
+    }
     case 0x28: r = d - src; break;
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
         c->fp[op & 7] = cos(src); /* FSINCOS: cosine to FPc, sine to FPs */
