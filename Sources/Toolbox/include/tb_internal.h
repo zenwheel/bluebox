@@ -328,6 +328,7 @@ int32_t ic_count_prefs(void);
 uint32_t ic_get_seed(void);
 uint32_t seg_launch(int16_t app_refnum, uint32_t *a5_out, char *err, size_t errlen);
 /* Whether a block holds a loaded segment (a jump table entry jumps into it). */
+uint32_t seg_jump_table(gaddr *at);
 bool seg_loaded_at(gaddr start, uint32_t size);
 
 /* ---- ColorSync ---- */
@@ -993,6 +994,7 @@ void macsbug_describe(gaddr a, char *out, size_t n);
 /* cfm.c, for the debugger: the fragment whose code holds a, and the
  * exported routine nearest before it; an exported routine's code. */
 gaddr cfm_code_end(gaddr a);
+bool cfm_fragment_code(int i, gaddr *code, uint32_t *size, void (*root)(gaddr a, void *ctx), void *ctx);
 bool cfm_describe(gaddr a, char *frag, size_t fn, char *sym, size_t sn, uint32_t *sym_off, uint32_t *frag_off);
 bool cfm_symbol_code(const char *name, gaddr *addr);
 /* The Appearance Manager's StandardAlert (dialog.c). */

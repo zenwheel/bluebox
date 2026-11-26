@@ -342,7 +342,7 @@ func usage() -> Never {
           Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt) or BinHex (.hqx)
           files to the library as AppleDouble.  Archives need unar (The Unarchiver).
       bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force] [--background]
-                [--launch-for-terms]
+                [--launch-for-terms] [--pretranslate]
           Make a macOS application bundle for a classic application (default folder
           ~/Applications/Blue Box) with its Finder icon; documents dropped on it open
           in the application; --name gives the bundle another name than the program's.
@@ -353,6 +353,14 @@ func usage() -> Never {
           is made from the program's 'aete' (its empty standard suites filled in), or
           from what the running program answers to Get AETE when its 'scsz' asks for
           that (or with --launch-for-terms); every Apple Event it gets goes to the program.
+          --pretranslate: the program's code translated ahead of its first run as well
+          (bluebox pretranslate).
+      bluebox pretranslate <app-or-archive> [run options]
+          Translate the program's code into the JIT's cache ahead of its first run, as a
+          run would (the same settings and run options: --68k, --cpu, --jit-cache ...):
+          PowerPC fragments from their entry points, exports and transition vectors, 68k
+          segments from their jump table entries, and code resources; then each block's
+          branch targets.  The cache finds blocks by their code, wherever it loads.
       bluebox sdef <app-or-archive> [--app name] [--launch]
           Print the scripting definition (sdef) bluebox install gives the program's bundle.
     \(exportUsage())
@@ -830,6 +838,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var preferPPC: Bool? /* nil: the application's setting */
     var useJIT: Bool? /* nil: BLUEBOX_JIT, else the settings, else jitByDefault */
     var jitCache: String? /* nil: the default folder, "": none */
+    var pretranslate = false /* bluebox pretranslate: translate the program ahead of time, don't run it */
     var scaleOption: Double?
     var redrawCheck: String?
     var cpuModel: Int32?
@@ -971,6 +980,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
             guard i < args.count else { usage() }
             jitCache = args[i]
         case "--no-jit-cache": jitCache = ""
+        case "--pretranslate":
+            pretranslate = true
+            headless = true
         case "--ppc": preferPPC = true
         case "--68k": preferPPC = false
         case "--depth":
@@ -1502,6 +1514,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
         #endif
     } else {
         guard machine_launch(app, &err, err.count) else { fail(str(err)) }
+        if pretranslate {
+            if jitCache == "" { fail("pretranslate: --no-jit-cache leaves nowhere to keep the translations") }
+            var summary = [CChar](repeating: 0, count: 1024)
+            let ok = machine_pretranslate(&summary, summary.count)
+            print("pretranslated: \(str(summary))")
+            exit(ok ? 0 : 1)
+        }
     }
     // Other programs (other runs, bluebox send) can send it Apple Events.
     _ = machine_listen_for_apple_events()
@@ -2489,6 +2508,11 @@ guard let command = argv.first else { usage() }
 let rest = Array(argv.dropFirst())
 switch command {
 case "run": runCommand(rest)
+case "pretranslate":
+    // bluebox pretranslate APP [run options]: APP's code translated into
+    // the JIT's cache ahead of its first run (as run would translate it).
+    guard !rest.isEmpty else { usage() }
+    runCommand(rest + ["--pretranslate"])
 case "resume": resumeCommand(rest)
 case "snapshots": snapshotsCommand(rest)
 case "hibernate-diff": hibernateDiffCommand(rest)

@@ -8,13 +8,23 @@
  * jit_code_write_begin and jit_code_write_end, which also makes the
  * instruction cache see them.
  *
- * The translation cache keeps blocks on disk between runs: a record per
- * block holds its guest address, its length in guest instructions, a hash
- * of its guest code and the host code translated from it.  The host code
- * must not depend on where it is put (no absolute addresses; calls and
- * exits go through a context the code is handed).  A record is only used
- * when the guest code at that address hashes the same, and a file is only
- * read by the translator build that wrote it.
+ * The translation cache keeps blocks on disk between runs, found by what
+ * they were translated from rather than where: a record holds a hash of
+ * its guest code (the key), those bytes themselves, its length in guest
+ * instructions, the host code, and where in the host code the block's own
+ * address went (the pc stored at exits, branch targets, return addresses:
+ * each a movz/movk pair, rewritten for the address the block is found at).
+ * So a block is used wherever its code is loaded this time (a fragment or
+ * code resource in another place, the application moved), but only when
+ * the guest bytes there are the same, and those its translation looked at
+ * beyond itself hash the same too.  Which host words hold the address is
+ * found by comparing two translations of the same code at different
+ * addresses: a record is first kept unchecked, for its own address only,
+ * and when its code is found elsewhere the translation made there is
+ * compared with it (jit_remember); ahead-of-time translation makes the
+ * second one at once, as if the block were elsewhere.  A block whose code
+ * changes otherwise with its address is kept for that address only.  A
+ * file is only read by the translator build that wrote it.
  */
 #ifndef CCORE_JIT_H
 #define CCORE_JIT_H
@@ -55,13 +65,21 @@ static inline uint64_t jit_hash(const void *data, size_t n, uint64_t seed)
 /* The persistent translation cache */
 
 typedef struct jit_cache_rec {
-    uint32_t pc;        /* guest address */
+    uint64_t key;       /* hash of the guest code (jit_code_key) */
+    uint32_t pc;        /* the guest address it was translated at */
     uint32_t ninsn;     /* guest instructions */
-    uint32_t guest_len; /* bytes of guest code hashed */
-    uint32_t code_len;  /* bytes of host code */
-    uint64_t hash;      /* of the guest code */
-    const uint8_t *code;
+    uint32_t guest_len; /* bytes of guest code */
+    uint32_t flags;     /* JIT_REC_FIXED */
+    uint32_t body_len;  /* bytes of body */
+    const uint8_t *guest; /* the guest code it was translated from */
+    const uint8_t *body;  /* host code and its trailer (jit.c) */
 } jit_cache_rec;
+
+/* A translation whose code depends on its address other than through the
+ * relocations recorded: used only at that address.  Unchecked: not yet
+ * compared with a translation of the same code elsewhere, so used only at
+ * its address until it is (jit.c). */
+enum { JIT_REC_FIXED = 1, JIT_REC_UNCHECKED = 2 };
 
 typedef struct jit_cache jit_cache;
 
@@ -69,11 +87,13 @@ typedef struct jit_cache jit_cache;
  * translator: records written by another build are ignored.  NULL when the
  * cache can't be used (the JIT then translates everything itself). */
 jit_cache *jit_cache_open(const char *dir, const char *name, uint64_t build);
-/* The record for guest address pc, or NULL. */
-const jit_cache_rec *jit_cache_find(jit_cache *c, uint32_t pc);
-/* Add a translation (appended to the file at once). */
-void jit_cache_add(jit_cache *c, uint32_t pc, uint32_t ninsn, uint32_t guest_len, uint64_t hash, const void *code,
-                   uint32_t code_len);
+/* The records with this key, newest first: the one after `prev` (NULL:
+ * the first), or NULL. */
+const jit_cache_rec *jit_cache_next(jit_cache *c, uint64_t key, const jit_cache_rec *prev);
+/* Add a record (appended to the file at once; its guest and body copied). */
+void jit_cache_add(jit_cache *c, const jit_cache_rec *r);
+/* Records read and added, bytes in the file. */
+void jit_cache_counts(const jit_cache *c, uint64_t *records, uint64_t *bytes);
 void jit_cache_close(jit_cache *c);
 
 /* ------------------------------------------------------------------ */
@@ -165,6 +185,24 @@ typedef struct jit_engine {
      * Blocks are found by the processor's pc, flags and all, but the code
      * they hold is where the bus puts it, and stores there kill them. */
     uint32_t addr_mask;
+    /* The cache's second translation of a block (jit_remember): the
+     * translator's own translate, run with `shadow` set, whose result
+     * jit_install keeps here rather than installing. */
+    jit_block *(*translate)(uint32_t pc);
+    bool shadow, shadow_got;
+    uint32_t *shadow_code;
+    uint32_t shadow_cap, shadow_nwords, shadow_dead_at, shadow_ninsn, shadow_len;
+    jit_dep shadow_deps[JIT_MAX_DEPS];
+    int shadow_ndeps;
+    /* Find relocations as a block is stored (ahead-of-time translation),
+     * rather than when it is first found elsewhere. */
+    bool relocate_now;
+    /* An unchecked record of the same code elsewhere, found by the last
+     * jit_from_cache at pending_pc: compared with the translation made. */
+    const jit_cache_rec *pending;
+    uint32_t pending_pc;
+    uint64_t cache_moved;    /* blocks from the cache found at another address */
+    uint64_t cache_fixed;    /* translations kept for their address only */
 } jit_engine;
 
 /* Translated code stores each guest instruction's address (op_pc) before
@@ -187,6 +225,9 @@ jit_block *jit_marker(jit_engine *e, uint32_t pc, uint32_t len);
  * interpreter, a marker in its place. */
 bool jit_churning(const jit_engine *e, uint32_t pc);
 void jit_churn_watch(bool on);
+/* Whether pc is inside a translated block, past its start (where a run's
+ * slice began, say: no other run would start a block there). */
+bool jit_inside(jit_engine *e, uint32_t pc);
 void jit_flush(jit_engine *e);
 /* Point the exit stub that just left (if any) at n's entry. */
 void jit_chain(jit_engine *e, jit_block *n, uint64_t generation);
@@ -195,14 +236,19 @@ static inline uint64_t jit_enter(jit_engine *e, void *cpu, int64_t budget, uint3
 {
     return e->enter(cpu, &e->ctx, budget, entry);
 }
-/* Persistent cache: where (dir NULL: none); the block for pc from it, if
- * the guest code there and what it depends on still hash the same (seed
- * mixed in: what else the translation was made for). */
+/* Persistent cache: where (dir NULL: none); the block of len bytes at pc
+ * from it, if a record has those same guest bytes, what its translation
+ * looked at beyond them still hashes the same, and it can be put at pc
+ * (seed mixed in: what else the translation was made for). */
 void jit_engine_cache(jit_engine *e, const char *dir, const char *name);
-jit_block *jit_from_cache(jit_engine *e, uint32_t pc, uint64_t seed);
-/* Record a translation in the cache: its code, then its dead path's
- * offset and its dependencies (each with a hash of its bytes). */
+jit_block *jit_from_cache(jit_engine *e, uint32_t pc, uint32_t len, uint64_t seed);
+/* Record a translation in the cache: its code, its dead path's offset and
+ * its dependencies, with the relocations found by comparing it with the
+ * same code's record from elsewhere (or with a second translation, when
+ * relocate_now); otherwise unchecked. */
 void jit_remember(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t len, uint64_t seed, const uint32_t *code,
                   uint32_t nwords, uint32_t dead_at, const jit_dep *deps, int ndeps);
+/* Records in the engine's cache file and its size (0 without one). */
+void jit_engine_cache_counts(jit_engine *e, uint64_t *records, uint64_t *bytes);
 
 #endif

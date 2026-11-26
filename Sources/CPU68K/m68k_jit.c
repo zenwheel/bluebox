@@ -69,6 +69,12 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
 void cpu_jit_step1(cpu68k *c) { cpu_step(c); }
 void cpu_jit_flush(void) {}
 void cpu_jit_get_stats(cpu_jit_stats *s) { memset(s, 0, sizeof *s); }
+uint32_t cpu_jit_pretranslate(cpu68k *c, uint32_t pc, uint32_t *ninsn)
+{
+    *ninsn = 0;
+    return 0;
+}
+void cpu_jit_cache_counts(uint64_t *records, uint64_t *bytes) { *records = *bytes = 0; }
 int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
 {
     snprintf(why, (size_t)whylen, "no JIT on this host");
@@ -166,13 +172,13 @@ typedef struct tctx {
 
 static uint16_t ext16(tctx *t)
 {
-    uint16_t v = rd16(t->at & t->mask);
+    uint16_t v = jit_rd16(t->at & t->mask);
     t->at += 2;
     return v;
 }
 static uint32_t ext32(tctx *t)
 {
-    uint32_t v = rd32(t->at & t->mask);
+    uint32_t v = jit_rd32(t->at & t->mask);
     t->at += 4;
     return v;
 }
@@ -1846,7 +1852,7 @@ static bool scan_one(tctx *t, uint32_t at, scan_info *si)
     BB_HOST static uint32_t dummy[1];
     t->b = (a64_buf){ dummy, 0, 0, false };
     t->ipc = at;
-    t->iop = rd16(at & t->mask);
+    t->iop = jit_rd16(at & t->mask);
     t->at = at + 2;
     t->reads = t->writes = 0;
     t->fk = FK_NONE;
@@ -1926,7 +1932,7 @@ static jit_block *translate(uint32_t pc)
     if (n == 0)
         return jit_marker(&E, pc, 2);
 
-    jit_block *cached = jit_from_cache(&E, pc, seed());
+    jit_block *cached = jit_from_cache(&E, pc, len, seed());
     if (cached) {
         st.from_cache++;
         st.translate_ns += now_ns() - t0;
@@ -2071,6 +2077,7 @@ static bool setup(void)
     if (!scratch || !jit_engine_init(&E, CODE_68K, 1, CODE_SIZE))
         return false;
     E.build = build_id();
+    E.translate = translate;
     E.ctx.helper[H_ST8] = (void *)st8;
     E.ctx.helper[H_ST16] = (void *)st16;
     E.ctx.helper[H_ST32] = (void *)st32;
@@ -2134,10 +2141,16 @@ static void check_mode(cpu68k *c)
 }
 
 /* One block run from the dispatcher; false if the interpreter must step. */
-static bool run_block(cpu68k *c, uint64_t left)
+static bool run_block(cpu68k *c, uint64_t left, bool tail, bool settling)
 {
     jit_block *b = jit_lookup(&E, c->pc);
-    if (!b)
+    /* Near a slice's end the interpreter takes what is left, and at a
+     * slice's start what is left of a block the last one ended in: blocks
+     * made there, one an instruction further on each time, would be
+     * suffixes of others, which no other run starts at. */
+    if (!b && settling && jit_inside(&E, c->pc))
+        return false;
+    if (!b && !(tail && left < MAX_INSN))
         b = translate(c->pc);
     if (!b || !b->ninsn || b->ninsn > left)
         return false;
@@ -2170,6 +2183,7 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
     }
     E.ctx.mem = g_mem;
     check_mode(c);
+    uint32_t settle = 0;
     /* A trace hook set meanwhile (the debugger's, from a native that
      * stopped in it) sends the rest of the run to the interpreter. */
     while (!c->halted && !c->stopped && !c->trace) {
@@ -2178,7 +2192,10 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
             break;
         /* Tracing (SR's T bit): the interpreter, which takes the trace
          * exception after each instruction. */
-        if ((c->sr & SR_T) || !run_block(c, max - done)) {
+        bool settling = done == settle && settle < MAX_INSN;
+        if ((c->sr & SR_T) || !run_block(c, max - done, done != 0, settling)) {
+            if (settling)
+                settle++;
             cpu_step(c);
             st.interpreted++;
             check_mode(c);
@@ -2201,7 +2218,7 @@ void cpu_jit_step1(cpu68k *c)
     jit_block *b = jit_lookup(&E, c->pc);
     if (b && b->ninsn != 1)
         jit_flush(&E);
-    if (!run_block(c, 1))
+    if (!run_block(c, 1, false, false))
         cpu_step(c);
     max_insn = was;
 }
@@ -2212,7 +2229,29 @@ void cpu_jit_get_stats(cpu_jit_stats *s)
     s->invalidated = E.invalidated;
     s->flushes = E.flushes;
     s->chained = E.chained;
+    s->cache_moved = E.cache_moved;
+    s->cache_fixed = E.cache_fixed;
 }
+
+uint32_t cpu_jit_pretranslate(cpu68k *c, uint32_t pc, uint32_t *ninsn)
+{
+    *ninsn = 0;
+    if (!setup())
+        return 0;
+    E.ctx.mem = g_mem;
+    check_mode(c);
+    jit_block *b = jit_lookup(&E, pc);
+    E.relocate_now = true; /* (the program may load its code elsewhere when it runs) */
+    if (!b)
+        b = translate(pc);
+    E.relocate_now = false;
+    if (!b)
+        return 0;
+    *ninsn = b->ninsn;
+    return b->len;
+}
+
+void cpu_jit_cache_counts(uint64_t *records, uint64_t *bytes) { jit_engine_cache_counts(&E, records, bytes); }
 
 /* ------------------------------------------------------------------ */
 /* Differential self-test */

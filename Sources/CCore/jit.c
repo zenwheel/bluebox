@@ -1,6 +1,7 @@
 #include "jit.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,65 +71,168 @@ void jit_code_write_end(jit_code *j, void *p, size_t n)
 /* ------------------------------------------------------------------ */
 /* The persistent translation cache
  *
- * File layout (host byte order; the file is only read by the build that
- * wrote it): a header of the magic "BBJT", a format number and the
+ * Data file layout (host byte order; the file is only read by the build
+ * that wrote it): a header of the magic "BBJT", a format number and the
  * translator's build identity, then records of
- *   magic "BLK1", pc, ninsn, guest_len, code_len, hash (8 bytes),
- *   a check of those fields and the code (8 bytes), code_len bytes of code.
+ *   magic "BLK2", pc, ninsn, guest_len, body_len, flags, key (8 bytes),
+ *   a check of all that and what follows (8 bytes), the guest code
+ *   (guest_len bytes, padded to 4), the body (body_len bytes).
  * A record cut short (a run that ended while writing) ends the file.
+ * Runs only add to it, a record a write, so runs adding at once don't mix
+ * theirs; one replaced (cut short, or started again) is a new file renamed
+ * over it, and runs that have the old one keep that.
  *
- * A file grows by what each run translates that the file didn't have
- * (code a program loads at another address this time, say), so one past
- * CACHE_MAX bytes is started again, and a run stops adding to it there. */
+ * Records are found by their key, a hash of the guest code; several may
+ * share one (the same code with other code after it, or kept for another
+ * address).  So that a big file (a program translated ahead of time) costs
+ * little to open, an index file beside it (name.idx) holds every record's
+ * key and place up to some point, sorted by key with a table by the key's
+ * top 16 bits: records are read from the file only when their key is
+ * looked for, and checked then.  Records past the index's end are read
+ * when the file is opened, and the index is written again when many were.
+ *
+ * A file grows by what each run translates that it didn't have (code that
+ * changed, or followed by other code), so one past CACHE_MAX bytes is
+ * started again, and a run stops adding to it there. */
 
-enum { CACHE_FORMAT = 1, BUCKETS = 1 << 14 };
-#define CACHE_MAX (32L << 20)
+enum { CACHE_FORMAT = 2, BUCKETS = 1 << 16, REC_HDR = 40, FIRST = 1 << 16, IDX_HDR = 32, REINDEX = 4096 };
+#define CACHE_MAX (256L << 20)
 
 #define HDR_MAGIC 0x544A4242u /* "BBJT" */
-#define REC_MAGIC 0x314B4C42u /* "BLK1" */
+#define REC_MAGIC 0x324B4C42u /* "BLK2" */
+#define IDX_MAGIC 0x494A4242u /* "BBJI" */
 
 typedef struct rec_node {
     jit_cache_rec r;
-    bool owned; /* code copied in this run (not part of the file as read) */
+    bool owned; /* added in this run: guest and body in one block from REC_HDR before guest */
+    int8_t state; /* 0: its check not yet made (records read are checked when first found), 1 good, -1 bad */
+    uint64_t check;
     struct rec_node *next;
 } rec_node;
 
+/* Nodes are made in chunks (a file read holds tens of thousands). */
+enum { CHUNK = 4096 };
+typedef struct node_chunk {
+    struct node_chunk *next;
+    size_t used;
+    rec_node n[CHUNK];
+} node_chunk;
+
+/* An index entry: a record's key, and where it is in the data file. */
+typedef struct idx_ent {
+    uint64_t key;
+    uint32_t off, whole;
+} idx_ent;
+
 struct jit_cache {
-    FILE *f;
-    long size; /* of the file */
-    uint8_t *data; /* the file as read */
+    int fd;    /* the data file, appended to */
+    char path[1200];
+    uint32_t hdr[4];
+    long size; /* of the data file, as far as this run knows */
+    uint8_t *map; /* the data file as opened (mapped) */
+    size_t map_len;
+    /* The index as opened: entries, the first of each top 16 bits of key
+     * (FIRST + 1), and a bit per entry once made a node. */
+    uint8_t *imap;
+    size_t imap_len;
+    const uint32_t *first;
+    const idx_ent *ents;
+    uint32_t nents;
+    uint8_t *faulted;
+    /* Records the index doesn't hold (read past its end, or added). */
+    idx_ent *extra;
+    size_t nextra, capextra, indexed_extra;
+    /* Records added, not yet written: written together when WBUF bytes
+     * have gathered, when the cache is closed, and when the process exits
+     * (a run that ends in the middle of them loses those). */
+    uint8_t *wbuf;
+    size_t wlen, wcap, wfirst; /* wfirst: the first extra entry they hold */
+    uint32_t covered; /* every record before here is in the index or extra */
+    bool gap;         /* another run's records came between ours */
+    uint64_t records;
+    node_chunk *chunks;
     rec_node *buckets[BUCKETS];
 };
 
-static unsigned bucket(uint32_t pc) { return (pc >> 2) * 2654435761u >> (32 - 14); }
+static unsigned bucket(uint64_t key) { return (unsigned)(key * 0x9E3779B97F4A7C15ull >> 48); }
+static uint32_t pad4(uint32_t n) { return (n + 3) & ~3u; }
+
+/* A hash of n bytes (n a multiple of 4), a word at a time: the records'
+ * checks cover their host code too, kilobytes. */
+static uint64_t words_hash(const uint8_t *p, size_t n, uint64_t h)
+{
+    for (size_t i = 0; i < n; i += 4) {
+        uint32_t w;
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 31;
+    }
+    return h;
+}
 
 static uint64_t rec_check(const jit_cache_rec *r)
 {
-    uint32_t f[4] = { r->pc, r->ninsn, r->guest_len, r->code_len };
-    return jit_hash(r->code, r->code_len, jit_hash(f, sizeof f, r->hash));
+    uint32_t f[5] = { r->pc, r->ninsn, r->guest_len, r->body_len, r->flags };
+    uint64_t h = words_hash((const uint8_t *)f, sizeof f, r->key);
+    h = jit_hash(r->guest, r->guest_len, h);
+    return words_hash(r->body, r->body_len & ~3u, h ^ r->body_len);
 }
 
-static void insert(jit_cache *c, const jit_cache_rec *r, bool owned)
+static void insert(jit_cache *c, const jit_cache_rec *r, bool owned, uint64_t check)
 {
-    unsigned b = bucket(r->pc);
-    for (rec_node *n = c->buckets[b]; n; n = n->next)
-        if (n->r.pc == r->pc) { /* a later translation replaces it */
-            if (n->owned)
-                bb_host_free((void *)n->r.code);
-            n->r = *r;
-            n->owned = owned;
+    if (!c->chunks || c->chunks->used == CHUNK) {
+        node_chunk *k = bb_host_malloc(sizeof *k);
+        if (!k) {
+            if (owned)
+                bb_host_free((void *)(r->guest - REC_HDR));
             return;
         }
-    rec_node *n = bb_host_malloc(sizeof *n);
-    if (!n) {
-        if (owned)
-            bb_host_free((void *)r->code);
-        return;
+        k->next = c->chunks;
+        k->used = 0;
+        c->chunks = k;
     }
+    rec_node *n = &c->chunks->n[c->chunks->used++];
+    unsigned b = bucket(r->key);
     n->r = *r;
     n->owned = owned;
+    n->state = owned ? 1 : 0;
+    n->check = check;
     n->next = c->buckets[b];
     c->buckets[b] = n;
+}
+
+/* The record at off in the mapped data file (whole bytes), as a node;
+ * false if what is there isn't one. */
+static bool insert_mapped(jit_cache *c, uint32_t off, uint32_t whole, uint64_t want_key, bool any_key)
+{
+    if ((size_t)off + REC_HDR > c->map_len || (size_t)off + whole > c->map_len)
+        return false;
+    const uint8_t *p = c->map + off;
+    uint32_t f[6];
+    uint64_t key, check;
+    memcpy(f, p, sizeof f);
+    memcpy(&key, p + 24, 8);
+    memcpy(&check, p + 32, 8);
+    if (f[0] != REC_MAGIC || f[3] > 0x10000 || f[4] > 0x100000 || REC_HDR + pad4(f[3]) + f[4] != whole ||
+        (!any_key && key != want_key))
+        return false;
+    jit_cache_rec r = { key, f[1], f[2], f[3], f[5], f[4], p + REC_HDR, p + REC_HDR + pad4(f[3]) };
+    insert(c, &r, false, check);
+    return true;
+}
+
+static void add_extra(jit_cache *c, uint64_t key, uint32_t off, uint32_t whole)
+{
+    if (c->nextra == c->capextra) {
+        size_t cap = c->capextra ? 2 * c->capextra : 1024;
+        idx_ent *e = bb_host_realloc(c->extra, cap * sizeof *e);
+        if (!e)
+            return;
+        c->extra = e;
+        c->capextra = cap;
+    }
+    c->extra[c->nextra++] = (idx_ent){ key, off, whole };
+    c->records++;
 }
 
 static void mkdirs(const char *dir)
@@ -144,106 +248,334 @@ static void mkdirs(const char *dir)
     mkdir(path, 0755);
 }
 
+/* Put a file's bytes (two pieces) in place at path, through a new file
+ * renamed over it (another run may have the old one mapped: it keeps that). */
+static bool replace_file(const char *path, const void *head, size_t hlen, const void *rest, size_t rlen)
+{
+    char tmp[1300];
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    bool ok = write(fd, head, hlen) == (ssize_t)hlen && (!rlen || write(fd, rest, rlen) == (ssize_t)rlen);
+    close(fd);
+    if (ok && rename(tmp, path) == 0)
+        return true;
+    unlink(tmp);
+    return false;
+}
+
+static int cmp_ent(const void *a, const void *b)
+{
+    uint64_t x = ((const idx_ent *)a)->key, y = ((const idx_ent *)b)->key;
+    return x < y ? -1 : x > y;
+}
+
+/* Write the index again: the one opened and the records it didn't hold,
+ * up to where every record is known.  It names the data file by its inode,
+ * so an index left from a file since replaced is not used. */
+static void flush_writes(jit_cache *c);
+static void track_open(jit_cache *c, jit_cache *was);
+
+static void write_index(jit_cache *c)
+{
+    flush_writes(c);
+    struct stat sb;
+    if (c->fd < 0 || fstat(c->fd, &sb) != 0)
+        return;
+    size_t n = 0;
+    for (size_t i = 0; i < c->nextra; i++)
+        n += (size_t)c->extra[i].off + c->extra[i].whole <= c->covered;
+    idx_ent *add = bb_host_malloc((n ? n : 1) * sizeof *add);
+    size_t total = (size_t)c->nents + n, bytes = IDX_HDR + 4 * (FIRST + 1) + total * sizeof(idx_ent);
+    uint8_t *out = bb_host_malloc(bytes);
+    if (!add || !out) {
+        bb_host_free(add);
+        bb_host_free(out);
+        return;
+    }
+    n = 0;
+    for (size_t i = 0; i < c->nextra; i++)
+        if ((size_t)c->extra[i].off + c->extra[i].whole <= c->covered)
+            add[n++] = c->extra[i];
+    qsort(add, n, sizeof *add, cmp_ent);
+    idx_ent *ents = (idx_ent *)(void *)(out + IDX_HDR + 4 * (FIRST + 1));
+    size_t i = 0, j = 0, k = 0;
+    while (i < c->nents || j < n)
+        ents[k++] = j >= n || (i < c->nents && c->ents[i].key <= add[j].key) ? c->ents[i++] : add[j++];
+    uint32_t *first = (uint32_t *)(void *)(out + IDX_HDR);
+    for (size_t t = 0, e = 0; t <= FIRST; t++) {
+        while (e < total && (ents[e].key >> 48) < t)
+            e++;
+        first[t] = (uint32_t)e;
+    }
+    uint64_t ino = (uint64_t)sb.st_ino;
+    uint32_t h[8] = { IDX_MAGIC, CACHE_FORMAT, c->hdr[2], c->hdr[3], (uint32_t)ino, (uint32_t)(ino >> 32), c->covered,
+                      (uint32_t)total };
+    memcpy(out, h, sizeof h);
+    char ipath[1300];
+    snprintf(ipath, sizeof ipath, "%s.idx", c->path);
+    replace_file(ipath, out, bytes, NULL, 0);
+    c->indexed_extra = c->nextra;
+    bb_host_free(add);
+    bb_host_free(out);
+}
+
+/* The index beside the data file, if it is that file's (ino) and whole. */
+static void open_index(jit_cache *c, uint64_t ino)
+{
+    char ipath[1300];
+    snprintf(ipath, sizeof ipath, "%s.idx", c->path);
+    int fd = open(ipath, O_RDONLY);
+    struct stat sb;
+    if (fd < 0)
+        return;
+    if (fstat(fd, &sb) == 0 && sb.st_size >= IDX_HDR + 4 * (FIRST + 1)) {
+        size_t len = (size_t)sb.st_size;
+        uint8_t *m = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (m != MAP_FAILED) {
+            uint32_t h[8];
+            memcpy(h, m, sizeof h);
+            const uint32_t *first = (const uint32_t *)(const void *)(m + IDX_HDR);
+            if (h[0] == IDX_MAGIC && h[1] == CACHE_FORMAT && h[2] == c->hdr[2] && h[3] == c->hdr[3] &&
+                ((uint64_t)h[5] << 32 | h[4]) == ino && h[6] <= c->map_len && h[6] >= 16 &&
+                len == IDX_HDR + 4 * (FIRST + 1) + (size_t)h[7] * sizeof(idx_ent) && first[FIRST] == h[7]) {
+                c->imap = m;
+                c->imap_len = len;
+                c->first = first;
+                c->ents = (const idx_ent *)(const void *)(first + FIRST + 1);
+                c->nents = h[7];
+                c->covered = h[6];
+                c->faulted = bb_host_calloc((c->nents + 7) / 8 + 1, 1);
+                c->records = c->nents;
+            } else {
+                munmap(m, len);
+            }
+        }
+    }
+    close(fd);
+}
+
 jit_cache *jit_cache_open(const char *dir, const char *name, uint64_t build)
 {
     jit_cache *c = bb_host_calloc(1, sizeof *c);
     if (!c)
         return NULL;
+    c->fd = -1;
     mkdirs(dir);
-    char path[1200];
-    snprintf(path, sizeof path, "%s/%s", dir, name);
+    snprintf(c->path, sizeof c->path, "%s/%s", dir, name);
+    uint32_t hdr[4] = { HDR_MAGIC, CACHE_FORMAT, (uint32_t)build, (uint32_t)(build >> 32) };
+    memcpy(c->hdr, hdr, sizeof hdr);
     bool fresh = true;
-    FILE *in = fopen(path, "rb");
-    if (in) {
-        fseek(in, 0, SEEK_END);
-        long size = ftell(in);
-        fseek(in, 0, SEEK_SET);
-        uint32_t hdr[4];
-        if (size >= (long)sizeof hdr && size <= CACHE_MAX && fread(hdr, sizeof hdr, 1, in) == 1 &&
-            hdr[0] == HDR_MAGIC && hdr[1] == CACHE_FORMAT && ((uint64_t)hdr[3] << 32 | hdr[2]) == build) {
-            size_t n = (size_t)size - sizeof hdr;
-            c->data = bb_host_malloc(n ? n : 1);
-            if (c->data && fread(c->data, 1, n, in) == n) {
-                fresh = false;
-                size_t at = 0;
-                while (at + 36 <= n) {
-                    uint32_t f[5];
-                    uint64_t hash, check;
-                    memcpy(f, c->data + at, sizeof f);
-                    memcpy(&hash, c->data + at + 20, 8);
-                    memcpy(&check, c->data + at + 28, 8);
-                    if (f[0] != REC_MAGIC || at + 36 + f[4] > n)
-                        break;
-                    jit_cache_rec r = { f[1], f[2], f[3], f[4], hash, c->data + at + 36 };
-                    if (rec_check(&r) != check)
-                        break;
-                    insert(c, &r, false);
-                    at += 36 + f[4];
-                }
-                c->size = (long)(sizeof hdr + at);
-                /* Whatever followed the last whole record is dropped. */
-                if (at < n) {
-                    fclose(in);
-                    in = NULL;
-                    if (truncate(path, (off_t)(sizeof hdr + at)) != 0)
-                        fresh = true;
-                }
+    int in = open(c->path, O_RDONLY);
+    struct stat sb;
+    if (in >= 0 && fstat(in, &sb) == 0 && sb.st_size > (off_t)sizeof hdr && sb.st_size <= CACHE_MAX) {
+        size_t size = (size_t)sb.st_size;
+        uint8_t *m = mmap(NULL, size, PROT_READ, MAP_PRIVATE, in, 0);
+        if (m != MAP_FAILED && !memcmp(m, hdr, sizeof hdr)) {
+            c->map = m;
+            c->map_len = size;
+            fresh = false;
+            c->covered = sizeof hdr;
+            open_index(c, (uint64_t)sb.st_ino);
+            /* The records past the index's end. */
+            size_t at = c->covered;
+            while (at + REC_HDR <= size) {
+                uint32_t f[6];
+                memcpy(f, m + at, sizeof f);
+                size_t whole = REC_HDR + (size_t)pad4(f[3]) + f[4];
+                if (f[0] != REC_MAGIC || f[3] > 0x10000 || f[4] > 0x100000 || at + whole > size ||
+                    !insert_mapped(c, (uint32_t)at, (uint32_t)whole, 0, true))
+                    break;
+                uint64_t key;
+                memcpy(&key, m + at + 24, 8);
+                add_extra(c, key, (uint32_t)at, (uint32_t)whole);
+                at += whole;
             }
+            c->covered = (uint32_t)at;
+            c->size = (long)at;
+            /* Whatever followed the last whole record is dropped. */
+            if (at < size && !replace_file(c->path, m, at, NULL, 0))
+                c->size = CACHE_MAX; /* (used as read, never added to) */
+        } else if (m != MAP_FAILED) {
+            munmap(m, size);
         }
-        if (in)
-            fclose(in);
     }
-    c->f = fopen(path, fresh ? "wb" : "ab");
-    if (c->f && fresh) {
-        uint32_t hdr[4] = { HDR_MAGIC, CACHE_FORMAT, (uint32_t)build, (uint32_t)(build >> 32) };
-        fwrite(hdr, sizeof hdr, 1, c->f);
+    if (in >= 0)
+        close(in);
+    if (fresh) {
+        char ipath[1300];
+        snprintf(ipath, sizeof ipath, "%s.idx", c->path);
+        unlink(ipath);
+        if (!replace_file(c->path, hdr, sizeof hdr, NULL, 0))
+            return c;
         c->size = (long)sizeof hdr;
+        c->covered = sizeof hdr;
     }
+    c->fd = open(c->path, O_WRONLY | O_APPEND);
+    c->wfirst = c->nextra;
+    track_open(c, NULL);
+    if (c->nextra >= REINDEX || (c->nextra && fresh == false && c->size < (long)sb.st_size))
+        write_index(c);
     return c;
 }
 
-const jit_cache_rec *jit_cache_find(jit_cache *c, uint32_t pc)
+/* The index's records with this key made nodes (once). */
+static void fault_in(jit_cache *c, uint64_t key)
 {
-    for (rec_node *n = c->buckets[bucket(pc)]; n; n = n->next)
-        if (n->r.pc == pc)
+    if (!c->nents)
+        return;
+    uint32_t lo = c->first[key >> 48], hi = c->first[(key >> 48) + 1];
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (c->ents[mid].key < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (uint32_t i = lo; i < c->nents && c->ents[i].key == key; i++)
+        if (!(c->faulted[i / 8] & (1 << (i % 8)))) {
+            c->faulted[i / 8] |= (uint8_t)(1 << (i % 8));
+            if (c->ents[i].off + (size_t)c->ents[i].whole <= c->covered)
+                insert_mapped(c, c->ents[i].off, c->ents[i].whole, key, false);
+        }
+}
+
+const jit_cache_rec *jit_cache_next(jit_cache *c, uint64_t key, const jit_cache_rec *prev)
+{
+    if (!prev)
+        fault_in(c, key);
+    rec_node *n = prev ? ((const rec_node *)(const void *)prev)->next : c->buckets[bucket(key)];
+    for (; n; n = n->next) {
+        if (n->r.key != key)
+            continue;
+        if (!n->state)
+            n->state = rec_check(&n->r) == n->check ? 1 : -1;
+        if (n->state > 0)
             return &n->r;
+    }
     return NULL;
 }
 
-void jit_cache_add(jit_cache *c, uint32_t pc, uint32_t ninsn, uint32_t guest_len, uint64_t hash, const void *code,
-                   uint32_t code_len)
+enum { WBUF = 256 << 10, MAX_OPEN = 8 };
+BB_HOST static jit_cache *open_caches[MAX_OPEN];
+BB_HOST static bool flush_at_exit;
+
+/* Write the records gathered; each gets its place in the file (another
+ * run may have added to it meanwhile). */
+static void flush_writes(jit_cache *c)
 {
-    if (!c->f || c->size + 36 + (long)code_len > CACHE_MAX)
+    if (!c->wlen)
         return;
-    c->size += 36 + (long)code_len;
-    uint8_t *copy = bb_host_malloc(code_len ? code_len : 1);
-    if (!copy)
+    if (c->fd < 0 || write(c->fd, c->wbuf, c->wlen) != (ssize_t)c->wlen) {
+        if (c->fd >= 0)
+            close(c->fd);
+        c->fd = -1;
+        c->nextra = c->wfirst; /* (not in the file) */
+        c->wlen = 0;
         return;
-    memcpy(copy, code, code_len);
-    jit_cache_rec r = { pc, ninsn, guest_len, code_len, hash, copy };
-    uint32_t f[5] = { REC_MAGIC, pc, ninsn, guest_len, code_len };
+    }
+    off_t start = lseek(c->fd, 0, SEEK_CUR) - (off_t)c->wlen;
+    for (size_t i = c->wfirst; i < c->nextra; i++) {
+        c->extra[i].off += (uint32_t)start;
+        if (!c->gap && c->extra[i].off == c->covered)
+            c->covered += c->extra[i].whole;
+        else
+            c->gap = true;
+    }
+    c->wfirst = c->nextra;
+    c->wlen = 0;
+}
+
+static void flush_all(void)
+{
+    for (int i = 0; i < MAX_OPEN; i++)
+        if (open_caches[i])
+            flush_writes(open_caches[i]);
+}
+
+static void track_open(jit_cache *c, jit_cache *was)
+{
+    for (int i = 0; i < MAX_OPEN; i++)
+        if (open_caches[i] == was) {
+            open_caches[i] = c;
+            break;
+        }
+    if (c && !flush_at_exit) {
+        flush_at_exit = true;
+        atexit(flush_all);
+    }
+}
+
+void jit_cache_add(jit_cache *c, const jit_cache_rec *rec)
+{
+    size_t whole = REC_HDR + pad4(rec->guest_len) + rec->body_len;
+    if (c->fd < 0 || c->size + (long)whole > CACHE_MAX)
+        return;
+    uint8_t *w = bb_host_calloc(1, whole);
+    if (!w)
+        return;
+    jit_cache_rec r = *rec;
+    r.guest = w + REC_HDR;
+    r.body = w + REC_HDR + pad4(rec->guest_len);
+    memcpy((uint8_t *)r.guest, rec->guest, rec->guest_len);
+    memcpy((uint8_t *)r.body, rec->body, rec->body_len);
+    uint32_t f[6] = { REC_MAGIC, r.pc, r.ninsn, r.guest_len, r.body_len, r.flags };
     uint64_t check = rec_check(&r);
-    fwrite(f, sizeof f, 1, c->f);
-    fwrite(&hash, 8, 1, c->f);
-    fwrite(&check, 8, 1, c->f);
-    fwrite(code, 1, code_len, c->f);
-    insert(c, &r, true);
+    memcpy(w, f, sizeof f);
+    memcpy(w + 24, &r.key, 8);
+    memcpy(w + 32, &check, 8);
+    if (c->wlen + whole > c->wcap) {
+        flush_writes(c);
+        if (whole > c->wcap) {
+            size_t cap = whole > WBUF ? whole : WBUF;
+            uint8_t *b = bb_host_realloc(c->wbuf, cap);
+            if (!b) {
+                bb_host_free(w);
+                return;
+            }
+            c->wbuf = b;
+            c->wcap = cap;
+        }
+    }
+    memcpy(c->wbuf + c->wlen, w, whole);
+    add_extra(c, r.key, (uint32_t)c->wlen, (uint32_t)whole); /* (made a file offset when written) */
+    c->wlen += whole;
+    c->size += (long)whole;
+    insert(c, &r, true, check);
+}
+
+void jit_cache_counts(const jit_cache *c, uint64_t *records, uint64_t *bytes)
+{
+    *records = c ? c->records : 0;
+    *bytes = c ? (uint64_t)c->size : 0;
 }
 
 void jit_cache_close(jit_cache *c)
 {
     if (!c)
         return;
-    if (c->f)
-        fclose(c->f);
-    for (int b = 0; b < BUCKETS; b++)
-        for (rec_node *n = c->buckets[b], *next; n; n = next) {
-            next = n->next;
-            if (n->owned)
-                bb_host_free((void *)n->r.code);
-            bb_host_free(n);
-        }
-    bb_host_free(c->data);
+    flush_writes(c);
+    track_open(NULL, c);
+    bb_host_free(c->wbuf);
+    /* Many records added: the index again, so the next run needn't read them. */
+    if (c->nextra - c->indexed_extra >= REINDEX)
+        write_index(c);
+    if (c->fd >= 0)
+        close(c->fd);
+    for (node_chunk *k = c->chunks, *next; k; k = next) {
+        next = k->next;
+        for (size_t i = 0; i < k->used; i++)
+            if (k->n[i].owned)
+                bb_host_free((void *)(k->n[i].r.guest - REC_HDR));
+        bb_host_free(k);
+    }
+    if (c->map)
+        munmap(c->map, c->map_len);
+    if (c->imap)
+        munmap(c->imap, c->imap_len);
+    bb_host_free(c->faulted);
+    bb_host_free(c->extra);
     bb_host_free(c);
 }
 
@@ -256,6 +588,17 @@ void jit_cache_close(jit_cache *c)
 #include "mem.h"
 
 BB_HOST static jit_engine *engines[2]; /* by code map bit */
+
+BB_HOST uint32_t g_a64_pair_lo, g_a64_pair_len;
+
+/* Constants near pc in movz/movk pairs (a64_mov32) while a block that may
+ * go in the cache is translated; none when len is 0. */
+enum { PAIR_NEAR = 8 << 20 };
+static void pair_window(uint32_t pc, bool on)
+{
+    g_a64_pair_lo = pc - PAIR_NEAR;
+    g_a64_pair_len = on ? 2u * PAIR_NEAR : 0;
+}
 
 static unsigned pc_bucket(const jit_engine *e, uint32_t pc)
 {
@@ -311,6 +654,8 @@ static unsigned churn_slot(uint32_t pc) { return (pc >> 1) * 2654435761u >> 20 &
 
 bool jit_churning(const jit_engine *e, uint32_t pc)
 {
+    if (e->shadow)
+        return false;
     unsigned s = churn_slot(pc);
     return !churn_off && churn[s].pc == pc && churn[s].map == e->map_bit && churn[s].kills >= CHURN;
 }
@@ -352,6 +697,17 @@ static void kill(jit_engine *e, jit_block *b)
  * The blocks it overlaps go; a region with none left is unmarked, so
  * stores to data sharing it stop coming here. */
 static uint32_t on_bus(const jit_engine *e, uint32_t a) { return e->addr_mask ? a & e->addr_mask : a; }
+
+bool jit_inside(jit_engine *e, uint32_t pc)
+{
+    uint32_t r = on_bus(e, pc) >> CODE_MAP_SHIFT;
+    for (jit_region_link *l = e->regions[rg_bucket(r)]; l; l = l->next) {
+        const jit_block *b = l->b;
+        if (l->region == r && b->live && b->ninsn && pc - b->pc - 1 < b->len - 1)
+            return true;
+    }
+    return false;
+}
 
 static void code_written(jit_engine *e, gaddr lo, gaddr hi)
 {
@@ -454,11 +810,42 @@ static jit_block *new_block(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t
     return b;
 }
 
-jit_block *jit_marker(jit_engine *e, uint32_t pc, uint32_t len) { return new_block(e, pc, 0, len, NULL, 0); }
+jit_block *jit_marker(jit_engine *e, uint32_t pc, uint32_t len)
+{
+    pair_window(0, false);
+    return e->shadow ? NULL : new_block(e, pc, 0, len, NULL, 0);
+}
+
+/* The cache's second translation: kept for jit_remember, not installed. */
+static void keep_shadow(jit_engine *e, uint32_t ninsn, uint32_t len, const uint32_t *code, uint32_t nwords,
+                        uint32_t dead_at, const jit_dep *deps, int ndeps)
+{
+    if (nwords > e->shadow_cap) {
+        uint32_t *p = bb_host_realloc(e->shadow_code, 4 * (size_t)nwords);
+        if (!p)
+            return;
+        e->shadow_code = p;
+        e->shadow_cap = nwords;
+    }
+    memcpy(e->shadow_code, code, 4 * (size_t)nwords);
+    e->shadow_nwords = nwords;
+    e->shadow_dead_at = dead_at;
+    e->shadow_ninsn = ninsn;
+    e->shadow_len = len;
+    e->shadow_ndeps = ndeps < JIT_MAX_DEPS ? ndeps : JIT_MAX_DEPS;
+    for (int d = 0; d < e->shadow_ndeps; d++)
+        e->shadow_deps[d] = deps[d];
+    e->shadow_got = true;
+}
 
 jit_block *jit_install(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t len, const uint32_t *code,
                        uint32_t nwords, uint32_t dead_at, const jit_dep *deps, int ndeps)
 {
+    pair_window(0, false);
+    if (e->shadow) {
+        keep_shadow(e, ninsn, len, code, nwords, dead_at, deps, ndeps);
+        return NULL;
+    }
     uint32_t *at = jit_code_alloc(&e->code, nwords * 4);
     if (!at) {
         jit_flush(e);
@@ -510,57 +897,291 @@ static jit_cache *cache_of(jit_engine *e)
     return e->cache;
 }
 
-/* The cache record's trailer, after the code: per dependency lo, len and
- * its hash (two words), then dead_at, then the number of dependencies. */
-jit_block *jit_from_cache(jit_engine *e, uint32_t pc, uint64_t seed)
+/* A cache record's body: the host code (nwords words), its relocations
+ * (two words each: the index of a movz/movk pair and the value it loads
+ * less the block's address), its dependencies (five words each: address,
+ * or offset from the block's, length, hash, whether an offset), then
+ * dead_at, nwords, the number of relocations and of dependencies. */
+enum { REL_WORDS = 2, DEP_WORDS = 5, TRAILER = 4, MAX_RELOCS = 512 };
+#define DEP_REL 1u
+
+BB_HOST uint32_t g_jit_read_bias;
+/* While the second translation is made: where it is (the block moved by
+ * the bias), and the first translation's dependencies.  Code it reads near
+ * there is the block's and what follows it, moved; elsewhere (a JMP to an
+ * absolute address, the code the first translation looked at there) it is
+ * where it is.  A read taken the wrong way only makes the translations
+ * differ, and the block is kept for its own address. */
+enum { SHADOW_NEAR = 8 << 20 };
+BB_HOST static jit_dep shadow_fixed[JIT_MAX_DEPS];
+BB_HOST static int nshadow_fixed;
+BB_HOST static uint32_t shadow_at, shadow_mask; /* (addresses compared as the bus sees them) */
+
+gaddr jit_shadow_addr(gaddr a)
 {
+    for (int d = 0; d < nshadow_fixed; d++)
+        if (((a - shadow_fixed[d].lo) & shadow_mask) < shadow_fixed[d].len)
+            return a;
+    return ((a - shadow_at + SHADOW_NEAR) & shadow_mask) < 2u * SHADOW_NEAR ? a - g_jit_read_bias : a;
+}
+
+static uint64_t code_key(const uint8_t *p, uint32_t len, uint64_t seed)
+{
+    return jit_hash(p, len, seed ^ (uint64_t)len << 32 ^ 0x4B45594Bull);
+}
+static uint64_t dep_hash(const uint8_t *p, uint32_t len, uint64_t seed)
+{
+    return jit_hash(p, len, seed ^ (uint64_t)len << 32 ^ 0x44455053ull);
+}
+
+/* movz wd, #imm (no shift) and movk wd, #imm, lsl 16 */
+static bool is_movz0(uint32_t w) { return (w & 0xFFE00000u) == 0x52800000u; }
+static bool is_movk1(uint32_t w) { return (w & 0xFFE00000u) == 0x72A00000u; }
+static uint32_t pair_value(const uint32_t *w) { return (w[1] >> 5 & 0xFFFF) << 16 | (w[0] >> 5 & 0xFFFF); }
+static void set_pair(uint32_t *w, uint32_t v)
+{
+    w[0] = (w[0] & ~(0xFFFFu << 5)) | (v & 0xFFFF) << 5;
+    w[1] = (w[1] & ~(0xFFFFu << 5)) | (v >> 16) << 5;
+}
+
+/* Whether moving a value by delta keeps it where the bus puts it (in
+ * 24-bit mode, the top byte the processor keeps). */
+static bool moves(const jit_engine *e, uint32_t v, uint32_t delta)
+{
+    return !e->addr_mask || !((v ^ (v + delta)) & ~e->addr_mask);
+}
+
+jit_block *jit_from_cache(jit_engine *e, uint32_t pc, uint32_t len, uint64_t seed)
+{
+    if (e->shadow || !len)
+        return NULL;
+    e->pending = NULL;
     jit_cache *c = cache_of(e);
+    /* (A miss is translated next, for the cache.) */
+    pair_window(pc, c != NULL);
     if (!c)
         return NULL;
-    const jit_cache_rec *r = jit_cache_find(c, pc);
-    if (!r || !r->ninsn || r->code_len < 12 || !r->guest_len)
-        return NULL;
-    if (jit_hash(g_mem + on_bus(e, pc), r->guest_len, seed ^ pc) != r->hash)
-        return NULL;
-    const uint32_t *w = (const uint32_t *)(const void *)r->code;
-    uint32_t total = r->code_len / 4, ndeps = w[total - 1];
-    if (ndeps > JIT_MAX_DEPS || total <= 2 + 4 * ndeps)
-        return NULL;
-    uint32_t nwords = total - 2 - 4 * ndeps;
-    const uint32_t *t = w + nwords;
-    jit_dep deps[JIT_MAX_DEPS];
-    for (uint32_t d = 0; d < ndeps; d++) {
-        deps[d] = (jit_dep){ t[4 * d], t[4 * d + 1] };
-        uint64_t h = (uint64_t)t[4 * d + 3] << 32 | t[4 * d + 2];
-        if (jit_hash(g_mem + on_bus(e, deps[d].lo), deps[d].len, seed ^ deps[d].lo) != h)
-            return NULL;
+    const uint8_t *here = g_mem + on_bus(e, pc);
+    uint64_t key = code_key(here, len, seed);
+    for (const jit_cache_rec *r = jit_cache_next(c, key, NULL); r; r = jit_cache_next(c, key, r)) {
+        if (r->guest_len != len || !r->ninsn || memcmp(r->guest, here, len))
+            continue;
+        if ((r->flags & JIT_REC_UNCHECKED) && r->pc != pc && !e->pending) {
+            e->pending = r; /* compared with the translation made now (jit_remember) */
+            e->pending_pc = pc;
+        }
+        if ((r->flags & (JIT_REC_FIXED | JIT_REC_UNCHECKED)) && r->pc != pc)
+            continue;
+        uint32_t delta = pc - r->pc;
+        if (!moves(e, r->pc, delta))
+            continue;
+        const uint32_t *w = (const uint32_t *)(const void *)r->body;
+        uint32_t total = r->body_len / 4;
+        if (total < TRAILER)
+            continue;
+        const uint32_t *t = w + total - TRAILER;
+        uint32_t dead_at = t[0], nwords = t[1], nrel = t[2], ndeps = t[3];
+        if (ndeps > JIT_MAX_DEPS || nrel > MAX_RELOCS || dead_at >= nwords ||
+            (uint64_t)nwords + REL_WORDS * nrel + DEP_WORDS * ndeps + TRAILER != total)
+            continue;
+        const uint32_t *rel = w + nwords, *dp = rel + REL_WORDS * nrel;
+        jit_dep deps[JIT_MAX_DEPS];
+        bool ok = true;
+        for (uint32_t d = 0; d < ndeps && ok; d++) {
+            const uint32_t *q = dp + DEP_WORDS * d;
+            deps[d] = (jit_dep){ q[4] & DEP_REL ? pc + q[0] : q[0], q[1] };
+            ok = dep_hash(g_mem + on_bus(e, deps[d].lo), deps[d].len, seed) == ((uint64_t)q[3] << 32 | q[2]);
+        }
+        if (!ok)
+            continue;
+        pair_window(0, false);
+        if (!nrel)
+            return jit_install(e, pc, r->ninsn, len, w, nwords, dead_at, deps, (int)ndeps);
+        /* Its own address put in where it went. */
+        if (nwords > e->shadow_cap) {
+            uint32_t *p = bb_host_realloc(e->shadow_code, 4 * (size_t)nwords);
+            if (!p)
+                return NULL;
+            e->shadow_code = p;
+            e->shadow_cap = nwords;
+        }
+        uint32_t *code = e->shadow_code;
+        memcpy(code, w, 4 * (size_t)nwords);
+        for (uint32_t k = 0; k < nrel && ok; k++) {
+            uint32_t at = rel[2 * k], v = r->pc + rel[2 * k + 1];
+            ok = at + 1 < nwords && moves(e, v, delta);
+            if (ok)
+                set_pair(code + at, v + delta);
+        }
+        if (!ok)
+            continue;
+        if (delta)
+            e->cache_moved++;
+        return jit_install(e, pc, r->ninsn, len, code, nwords, dead_at, deps, (int)ndeps);
     }
-    return jit_install(e, pc, r->ninsn, r->guest_len, w, nwords, t[4 * ndeps], deps, (int)ndeps);
+    return NULL;
+}
+
+/* A record's translation (made at its own address) as the second one to
+ * compare with: what find_relocs reads.  Its dependencies are addresses
+ * (an unchecked record has no offsets). */
+static bool shadow_from_record(jit_engine *e, const jit_cache_rec *r)
+{
+    const uint32_t *w = (const uint32_t *)(const void *)r->body;
+    uint32_t total = r->body_len / 4;
+    if (total < TRAILER)
+        return false;
+    const uint32_t *t = w + total - TRAILER;
+    uint32_t dead_at = t[0], nwords = t[1], nrel = t[2], ndeps = t[3];
+    if (nrel || ndeps > JIT_MAX_DEPS || dead_at >= nwords || (uint64_t)nwords + DEP_WORDS * ndeps + TRAILER != total)
+        return false;
+    if (nwords > e->shadow_cap) {
+        uint32_t *p = bb_host_realloc(e->shadow_code, 4 * (size_t)nwords);
+        if (!p)
+            return false;
+        e->shadow_code = p;
+        e->shadow_cap = nwords;
+    }
+    memcpy(e->shadow_code, w, 4 * (size_t)nwords);
+    e->shadow_nwords = nwords;
+    e->shadow_dead_at = dead_at;
+    e->shadow_ninsn = r->ninsn;
+    e->shadow_len = r->guest_len;
+    e->shadow_ndeps = (int)ndeps;
+    for (uint32_t d = 0; d < ndeps; d++)
+        e->shadow_deps[d] = (jit_dep){ w[nwords + DEP_WORDS * d], w[nwords + DEP_WORDS * d + 1] };
+    e->shadow_got = true;
+    return true;
+}
+
+/* Which words of a translation hold its own address: those that differ
+ * from a second translation made as if the block were `bias` further on
+ * (reading the same bytes), each a movz/movk pair whose value moved by
+ * just that.  rel gets index and value less pc; false if anything else
+ * differs (the translation depends on its address in other ways). */
+static bool find_relocs(jit_engine *e, uint32_t pc, uint32_t bias, uint32_t ninsn, uint32_t len,
+                        const uint32_t *a, uint32_t nwords, uint32_t dead_at, const jit_dep *deps, int ndeps,
+                        uint32_t *rel, uint32_t *nrel, uint32_t *dep_rel)
+{
+    if (!e->shadow_got || e->shadow_nwords != nwords || e->shadow_dead_at != dead_at || e->shadow_ninsn != ninsn ||
+        e->shadow_len != len || e->shadow_ndeps != ndeps)
+        return false;
+    for (int d = 0; d < ndeps; d++) {
+        const jit_dep *x = &deps[d], *y = &e->shadow_deps[d];
+        if (x->len != y->len)
+            return false;
+        if (y->lo == x->lo + bias)
+            dep_rel[d] = DEP_REL;
+        else if (y->lo == x->lo)
+            dep_rel[d] = 0;
+        else
+            return false;
+    }
+    const uint32_t *b = e->shadow_code;
+    *nrel = 0;
+    for (uint32_t i = 0; i < nwords; i++) {
+        if (i + 1 < nwords && is_movz0(a[i]) && is_movk1(a[i + 1]) && (a[i] & 31) == (a[i + 1] & 31) &&
+            (a[i] != b[i] || a[i + 1] != b[i + 1])) {
+            if (!is_movz0(b[i]) || !is_movk1(b[i + 1]) || (a[i] ^ b[i]) & 31 || (a[i + 1] ^ b[i + 1]) & 31)
+                return false;
+            uint32_t va = pair_value(a + i), vb = pair_value(b + i);
+            if (vb - va != bias || *nrel >= MAX_RELOCS)
+                return false;
+            rel[2 * *nrel] = i;
+            rel[2 * *nrel + 1] = va - pc;
+            ++*nrel;
+            i++;
+            continue;
+        }
+        if (a[i] != b[i])
+            return false;
+    }
+    return true;
 }
 
 void jit_remember(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t len, uint64_t seed, const uint32_t *code,
                   uint32_t nwords, uint32_t dead_at, const jit_dep *deps, int ndeps)
 {
+    if (e->shadow)
+        return;
     jit_cache *c = cache_of(e);
-    if (!c)
+    if (!c || !len || ndeps > JIT_MAX_DEPS)
         return;
-    uint32_t total = nwords + 2 + 4 * (uint32_t)ndeps;
-    uint32_t *copy = bb_host_malloc(4 * total);
-    if (!copy)
+    BB_HOST static uint32_t rel[2 * MAX_RELOCS];
+    uint32_t total = nwords + REL_WORDS * MAX_RELOCS + DEP_WORDS * (uint32_t)ndeps + TRAILER;
+    uint32_t *body = bb_host_malloc(4 * (size_t)total);
+    if (!body)
         return;
-    memcpy(copy, code, 4 * nwords);
-    uint32_t *t = copy + nwords;
-    for (int d = 0; d < ndeps; d++) {
-        uint64_t h = jit_hash(g_mem + on_bus(e, deps[d].lo), deps[d].len, seed ^ deps[d].lo);
-        t[4 * d] = deps[d].lo;
-        t[4 * d + 1] = deps[d].len;
-        t[4 * d + 2] = (uint32_t)h;
-        t[4 * d + 3] = (uint32_t)(h >> 32);
+    memcpy(body, code, 4 * (size_t)nwords); /* (code is the translator's buffer, which translating again reuses) */
+
+    /* Compared with the same code translated elsewhere: a record of it
+     * found unchecked, or (ahead of time) a second translation as if the
+     * block were moved by a bias moving both halves of an address, away
+     * from the end of the address space.  Else kept unchecked: a first
+     * run pays for one translation of each block. */
+    uint32_t nrel = 0, dep_rel[JIT_MAX_DEPS] = { 0 };
+    bool fixed = true;
+    uint32_t flags = JIT_REC_UNCHECKED;
+    const jit_cache_rec *other = e->pending && e->pending_pc == pc && e->pending->guest_len == len ? e->pending : NULL;
+    e->pending = NULL;
+    if (other && shadow_from_record(e, other)) {
+        /* The same code translated elsewhere before: the differences are
+         * what depends on the address. */
+        fixed = !find_relocs(e, pc, other->pc - pc, ninsn, len, body, nwords, dead_at, deps, ndeps, rel, &nrel,
+                             dep_rel);
+        flags = fixed ? JIT_REC_FIXED : 0;
+    } else if (e->translate && e->relocate_now) {
+        uint32_t span = e->addr_mask ? e->addr_mask : 0xFFFFFFFFu;
+        uint32_t bias = (on_bus(e, pc) & span) > span / 2 ? (uint32_t)-0x12340 : 0x12340;
+        e->shadow = true;
+        e->shadow_got = false;
+        shadow_at = pc + bias;
+        shadow_mask = e->addr_mask ? e->addr_mask : 0xFFFFFFFFu;
+        nshadow_fixed = ndeps;
+        for (int d = 0; d < ndeps; d++)
+            shadow_fixed[d] = deps[d];
+        g_jit_read_bias = bias;
+        pair_window(pc + bias, true);
+        e->translate(pc + bias);
+        g_jit_read_bias = 0;
+        nshadow_fixed = 0;
+        e->shadow = false;
+        fixed = !find_relocs(e, pc, bias, ninsn, len, body, nwords, dead_at, deps, ndeps, rel, &nrel, dep_rel);
+        flags = fixed ? JIT_REC_FIXED : 0;
     }
-    t[4 * ndeps] = dead_at;
-    t[4 * ndeps + 1] = (uint32_t)ndeps;
-    jit_cache_add(c, pc, ninsn, len, jit_hash(g_mem + on_bus(e, pc), len, seed ^ pc), copy, 4 * total);
-    bb_host_free(copy);
+    pair_window(0, false);
+    if (fixed) {
+        nrel = 0;
+        memset(dep_rel, 0, sizeof dep_rel);
+        if (flags & JIT_REC_FIXED)
+            e->cache_fixed++;
+    }
+    uint32_t *t = body + nwords;
+    memcpy(t, rel, 4 * REL_WORDS * (size_t)nrel);
+    t += REL_WORDS * nrel;
+    for (int d = 0; d < ndeps; d++, t += DEP_WORDS) {
+        uint64_t h = dep_hash(g_mem + on_bus(e, deps[d].lo), deps[d].len, seed);
+        t[0] = dep_rel[d] ? deps[d].lo - pc : deps[d].lo;
+        t[1] = deps[d].len;
+        t[2] = (uint32_t)h;
+        t[3] = (uint32_t)(h >> 32);
+        t[4] = dep_rel[d];
+    }
+    t[0] = dead_at;
+    t[1] = nwords;
+    t[2] = nrel;
+    t[3] = (uint32_t)ndeps;
+    t += TRAILER;
+    const uint8_t *guest = g_mem + on_bus(e, pc);
+    jit_cache_rec r = { code_key(guest, len, seed), pc, ninsn, len, flags,
+                        (uint32_t)(4 * (t - body)), guest, (const uint8_t *)body };
+    jit_cache_add(c, &r);
+    bb_host_free(body);
+}
+
+void jit_engine_cache_counts(jit_engine *e, uint64_t *records, uint64_t *bytes)
+{
+    jit_cache_counts(cache_of(e), records, bytes);
 }
 
 #define CTX(f) ((uint32_t)offsetof(jit_ctx, f))

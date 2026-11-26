@@ -101,6 +101,13 @@ static gaddr load_segment(int16_t seg)
     return code;
 }
 
+/* The jump table (for ahead-of-time translation): its address and size. */
+uint32_t seg_jump_table(gaddr *at)
+{
+    *at = rd32(LM_CurrentA5) ? jt_base() : 0;
+    return *at ? jt_size : 0;
+}
+
 /* Whether the block at [start, start + size) is a loaded segment: a jump
  * table entry jumps into it. */
 bool seg_loaded_at(gaddr start, uint32_t size)

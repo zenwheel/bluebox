@@ -35,6 +35,18 @@ bool machine_prefers_ppc(void); /* --68k: false */
 bool machine_set_jit(bool on, const char *cache_dir);
 /* A line per CPU about what the JIT did (empty when it was off). */
 void machine_jit_report(char *buf, size_t len);
+bool machine_jit_on(void);
+/* The name the JITs' cache files for the application at path start with
+ * (16 hex digits: they are named after the program, not where it is). */
+void machine_jit_cache_name(const char *path, char *out, size_t outsize);
+/* The translation cache's blocks and bytes for one CPU. */
+void machine_jit_cache_counts(bool ppc, uint64_t *records, uint64_t *bytes);
+/* Done with the translation caches (their files closed, indexes written). */
+void machine_jit_cache_close(void);
+/* Ahead-of-time translation of the program machine_launch launched (not
+ * yet run) into the translation cache (pretranslate.c); a line saying what
+ * was done in summary.  False when the JIT is off. */
+bool machine_pretranslate(char *summary, size_t len);
 /* Before launching: a host folder becomes a volume of its own, named name
  * (UTF-8; the folder's name if empty), as the disk an application came on. */
 void machine_mount_folder(const char *path, const char *name);

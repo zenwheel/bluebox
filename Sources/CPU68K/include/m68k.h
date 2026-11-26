@@ -118,8 +118,16 @@ void cpu_jit_flush(void);
 typedef struct cpu_jit_stats {
     uint64_t blocks, translated, from_cache, invalidated, flushes, chained, interpreted, jitted;
     uint64_t translate_ns;
+    uint64_t cache_moved, cache_fixed; /* from the cache at another address; kept for one address only */
 } cpu_jit_stats;
 void cpu_jit_get_stats(cpu_jit_stats *s);
+/* Ahead-of-time translation (bluebox pretranslate): the block at pc made
+ * as the dispatcher would make it for c's processor (so kept in the
+ * translation cache), or found.  Returns the bytes of guest code it covers
+ * (0: nothing) and its instructions (0: the interpreter runs what is at pc). */
+uint32_t cpu_jit_pretranslate(cpu68k *c, uint32_t pc, uint32_t *ninsn);
+/* The translation cache file's blocks and bytes (0 without one). */
+void cpu_jit_cache_counts(uint64_t *records, uint64_t *bytes);
 /* Differential test: random blocks of the instructions the JIT translates,
  * run by the interpreter and by the JIT from the same state, registers and
  * a scratch area of memory (at `scratch`, 512 KB) compared.  Returns the

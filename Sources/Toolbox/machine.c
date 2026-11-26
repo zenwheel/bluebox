@@ -814,18 +814,62 @@ bool machine_set_jit(bool on, const char *cache_dir)
 }
 
 /* The JITs for the application at path (68k code runs in PowerPC
- * programs too): their cache files are named after a hash of the path
- * (blocks are checked against their code anyway). */
+ * programs too).  Their cache files are named after the application, not
+ * where it is: its creator, type, data fork length and name, so a copy
+ * moved elsewhere finds them (blocks are found by their code and checked
+ * against it anyway, so two programs sharing a name lose nothing but room). */
+void machine_jit_cache_name(const char *path, char *out, size_t outsize)
+{
+    struct {
+        uint32_t creator, type;
+        uint64_t data_len;
+        char name[64];
+    } id;
+    memset(&id, 0, sizeof id);
+    mac_file mf;
+    char err[256];
+    if (appledouble_read(path, &mf, err, sizeof err)) {
+        id.creator = mac_file_creator(&mf);
+        id.type = mac_file_type(&mf);
+        id.data_len = mf.data_len;
+        snprintf(id.name, sizeof id.name, "%s", mf.name);
+        mac_file_free(&mf);
+    }
+    if (!id.name[0]) {
+        const char *slash = strrchr(path, '/');
+        snprintf(id.name, sizeof id.name, "%s", slash ? slash + 1 : path);
+    }
+    snprintf(out, outsize, "%016llx", (unsigned long long)jit_hash(&id, sizeof id, 0));
+}
+
+bool machine_jit_on(void) { return jit_on; }
+
+void machine_jit_cache_counts(bool ppc, uint64_t *records, uint64_t *bytes)
+{
+    if (ppc)
+        ppc_jit_cache_counts(records, bytes);
+    else
+        cpu_jit_cache_counts(records, bytes);
+}
+
+void machine_jit_cache_close(void)
+{
+    if (!jit_on)
+        return;
+    ppc_jit_enable(ppc_jit_enabled, NULL, NULL);
+    cpu_jit_enable(cpu_jit_enabled, NULL, NULL);
+}
+
 static void start_jit(const char *path)
 {
     if (!jit_on)
         return;
     const char *dir = jit_cache_dir[0] ? jit_cache_dir : NULL;
-    unsigned long long h = (unsigned long long)jit_hash(path, strlen(path), 0);
-    char name[64];
-    snprintf(name, sizeof name, "%016llx-ppc.bbjit", h);
+    char id[32], name[64];
+    machine_jit_cache_name(path, id, sizeof id);
+    snprintf(name, sizeof name, "%s-ppc.bbjit", id);
     ppc_jit_enable(true, dir, name);
-    snprintf(name, sizeof name, "%016llx-68k.bbjit", h);
+    snprintf(name, sizeof name, "%s-68k.bbjit", id);
     cpu_jit_enable(true, dir, name);
 }
 
@@ -838,7 +882,7 @@ void machine_jit_resume(const char *app_path) { start_jit(app_path); }
  * instructions). */
 static void jit_line(char *buf, size_t len, const char *cpu, uint64_t translated, uint64_t from_cache, uint64_t ns,
                      uint64_t jitted, uint64_t interpreted, uint64_t blocks, uint64_t chained, uint64_t invalidated,
-                     uint64_t flushes)
+                     uint64_t flushes, uint64_t moved, uint64_t fixed)
 {
     uint64_t all = jitted + interpreted;
     size_t at = strlen(buf);
@@ -851,6 +895,10 @@ static void jit_line(char *buf, size_t len, const char *cpu, uint64_t translated
              (double)ns / 1e6, 100.0 * (double)jitted / (double)all, (unsigned long long)all,
              (unsigned long long)blocks, (unsigned long long)chained, (unsigned long long)invalidated,
              (unsigned long long)flushes);
+    at = strlen(buf);
+    if ((moved || fixed) && at + 1 < len)
+        snprintf(buf + at, len - at, " (cache: %llu found at another address, %llu kept for their address only)",
+                 (unsigned long long)moved, (unsigned long long)fixed);
 }
 
 void machine_jit_report(char *buf, size_t len)
@@ -863,11 +911,11 @@ void machine_jit_report(char *buf, size_t len)
     cpu_jit_stats k;
     cpu_jit_get_stats(&k);
     jit_line(buf, len, "68k", k.translated, k.from_cache, k.translate_ns, k.jitted, k.interpreted, k.blocks,
-             k.chained, k.invalidated, k.flushes);
+             k.chained, k.invalidated, k.flushes, k.cache_moved, k.cache_fixed);
     ppc_jit_stats p;
     ppc_jit_get_stats(&p);
     jit_line(buf, len, "ppc", p.translated, p.from_cache, p.translate_ns, p.jitted, p.interpreted, p.blocks,
-             p.chained, p.invalidated, p.flushes);
+             p.chained, p.invalidated, p.flushes, p.cache_moved, p.cache_fixed);
 }
 
 static int cmp_names(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }

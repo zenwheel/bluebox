@@ -53,10 +53,20 @@ static inline void a64_movn(a64_buf *b, bool x, int rd, uint16_t imm, int hw)
 {
     a64_emit(b, A64_SF(x) | 0x12800000u | (uint32_t)hw << 21 | (uint32_t)imm << 5 | (uint32_t)rd);
 }
+/* Constants in [g_a64_pair_lo, + g_a64_pair_len) take two instructions
+ * whatever they are: while the persistent translation cache keeps what is
+ * translated (jit.c), the window around the block, where its own address
+ * and its neighbours' are, so they can be put right in place for a block
+ * found at another address.  (Empty otherwise.) */
+extern uint32_t g_a64_pair_lo, g_a64_pair_len;
+
 /* A 32-bit constant in one or two instructions. */
 static inline void a64_mov32(a64_buf *b, int rd, uint32_t v)
 {
-    if ((v >> 16) == 0)
+    if (v - g_a64_pair_lo < g_a64_pair_len) {
+        a64_movz(b, false, rd, (uint16_t)v, 0);
+        a64_movk(b, false, rd, (uint16_t)(v >> 16), 1);
+    } else if ((v >> 16) == 0)
         a64_movz(b, false, rd, (uint16_t)v, 0);
     else if ((v & 0xFFFF) == 0)
         a64_movz(b, false, rd, (uint16_t)(v >> 16), 1);

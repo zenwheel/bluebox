@@ -79,6 +79,12 @@ uint64_t ppc_jit_run(ppc_cpu *c, uint64_t max)
 }
 void ppc_jit_flush(void) {}
 void ppc_jit_get_stats(ppc_jit_stats *s) { memset(s, 0, sizeof *s); }
+uint32_t ppc_jit_pretranslate(uint32_t pc, uint32_t *ninsn)
+{
+    *ninsn = 0;
+    return 0;
+}
+void ppc_jit_cache_counts(uint64_t *records, uint64_t *bytes) { *records = *bytes = 0; }
 int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
 {
     snprintf(why, (size_t)whylen, "no JIT on this host");
@@ -1567,7 +1573,7 @@ static uint16_t live_at(uint32_t addr, uint32_t *len)
     uint16_t need = 0, set = 0;
     uint32_t at = addr;
     for (int k = 0; k < LOOKAHEAD && set != LIVE_ALL; k++) {
-        uint32_t op = rd32(at);
+        uint32_t op = jit_rd32(at);
         enum kind kd = classify(op);
         if (kd == K_STOP)
             break;
@@ -1611,7 +1617,7 @@ static jit_block *translate(uint32_t pc)
     uint32_t n = 0;
     bool ends_in_branch = false;
     while (n < MAX_INSN) {
-        uint32_t op = rd32(pc + 4 * n);
+        uint32_t op = jit_rd32(pc + 4 * n);
         enum kind k = classify(op);
         if (k == K_STOP)
             break;
@@ -1626,7 +1632,7 @@ static jit_block *translate(uint32_t pc)
     if (n == 0)
         return jit_marker(&E, pc, 4);
 
-    jit_block *cached = jit_from_cache(&E, pc, 0);
+    jit_block *cached = jit_from_cache(&E, pc, 4 * n, 0);
     if (cached) {
         st.from_cache++;
         st.translate_ns += now_ns() - t0;
@@ -1789,6 +1795,7 @@ static bool setup(void)
     if (!scratch || !jit_engine_init(&E, CODE_PPC, 2, CODE_SIZE))
         return false;
     E.build = build_id();
+    E.translate = translate;
     E.ctx.helper[H_EXECUTE] = (void *)ppc_execute;
     E.ctx.helper[H_ST8] = (void *)st8;
     E.ctx.helper[H_ST16] = (void *)st16;
@@ -1817,6 +1824,7 @@ uint64_t ppc_jit_run(ppc_cpu *c, uint64_t max)
     E.ctx.mem = g_mem;
     /* A trace hook set meanwhile (the debugger's, from a native that
      * stopped in it) sends the rest of the run to the interpreter. */
+    uint32_t settle = 0;
     while (!c->halted && !c->stop && !c->trace) {
         uint64_t done = c->icount - start;
         if (done >= max)
@@ -1824,7 +1832,13 @@ uint64_t ppc_jit_run(ppc_cpu *c, uint64_t max)
         uint64_t left = max - done;
         c->pc &= ~3u; /* the word a branch's low bits are in, as ppc_step */
         jit_block *b = jit_lookup(&E, c->pc);
-        if (!b)
+        /* Near a slice's end the interpreter takes what is left, and at a
+         * slice's start what is left of a block the last one ended in:
+         * blocks made there, one an instruction further on each time,
+         * would be suffixes of others, which no other run starts at. */
+        if (!b && settle < MAX_INSN && done == settle && jit_inside(&E, c->pc))
+            settle++;
+        else if (!b && !(done && left < MAX_INSN))
             b = translate(c->pc);
         if (!b || !b->ninsn || b->ninsn > left) {
             ppc_step(c);
@@ -1859,7 +1873,29 @@ void ppc_jit_get_stats(ppc_jit_stats *s)
     s->invalidated = E.invalidated;
     s->flushes = E.flushes;
     s->chained = E.chained;
+    s->cache_moved = E.cache_moved;
+    s->cache_fixed = E.cache_fixed;
 }
+
+uint32_t ppc_jit_pretranslate(uint32_t pc, uint32_t *ninsn)
+{
+    *ninsn = 0;
+    if (!setup())
+        return 0;
+    E.ctx.mem = g_mem;
+    pc &= ~3u;
+    jit_block *b = jit_lookup(&E, pc);
+    E.relocate_now = true; /* (the program may load its code elsewhere when it runs) */
+    if (!b)
+        b = translate(pc);
+    E.relocate_now = false;
+    if (!b)
+        return 0;
+    *ninsn = b->ninsn;
+    return b->len;
+}
+
+void ppc_jit_cache_counts(uint64_t *records, uint64_t *bytes) { jit_engine_cache_counts(&E, records, bytes); }
 
 /* ------------------------------------------------------------------ */
 /* Differential self-test */

@@ -16,6 +16,16 @@ enum { JR_CPU = 19, JR_MEM = 20, JR_CTX = 21, JR_BUDGET = 22, JR_MAP = 23 };
 #define JIT_CTX(f) ((uint32_t)offsetof(jit_ctx, f))
 #define JIT_HELPER(i) ((uint32_t)offsetof(jit_ctx, helper) + 8u * (uint32_t)(i))
 
+/* Guest code as the translators read it.  The cache's second translation
+ * of a block (jit.c) translates it as if it were g_jit_read_bias further
+ * on, so reads are moved back by that, but for the code the first
+ * translation looked at outside the block, which may be at a fixed address
+ * (a JMP to an absolute address): jit_shadow_addr. */
+extern uint32_t g_jit_read_bias;
+gaddr jit_shadow_addr(gaddr a);
+static inline uint16_t jit_rd16(gaddr a) { return rd16(g_jit_read_bias ? jit_shadow_addr(a) : a); }
+static inline uint32_t jit_rd32(gaddr a) { return rd32(g_jit_read_bias ? jit_shadow_addr(a) : a); }
+
 /* Call the translator's helper i (arguments in w0..., per the host ABI;
  * x0-x18 and the flags are lost). */
 static inline void jit_call(a64_buf *b, int i)

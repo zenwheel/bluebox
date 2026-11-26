@@ -221,6 +221,7 @@ func installCommand(_ args: [String]) {
     var background = false
     var launchForTerms: Bool?
     var bundleName: String?
+    var pretranslate = false
     var i = 0
     while i < args.count {
         switch args[i] {
@@ -238,6 +239,7 @@ func installCommand(_ args: [String]) {
             guard i < args.count else { usage() }
             appName = args[i]
         case "--force": force = true
+        case "--pretranslate": pretranslate = true
         case "--launch-for-terms": launchForTerms = true
         default:
             if args[i].hasPrefix("-") || source != nil { usage() }
@@ -330,6 +332,28 @@ func installCommand(_ args: [String]) {
     if finder.appIcons.isEmpty { print("  note: no Finder icon found; the bundle uses the generic icon") }
     let types = finder.documentTypes.map(fourCCString).joined(separator: ", ")
     if !types.isEmpty { print("  documents: \(types)") }
+    if pretranslate { pretranslateInstalled(app: app, blueBox: selfPath) }
+}
+
+/// The program's code translated ahead of its first run, into the JIT's
+/// cache (`bluebox pretranslate`, in a process of its own: it launches the
+/// program as a run would, without running it).
+private func pretranslateInstalled(app: String, blueBox: String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: blueBox)
+    p.arguments = ["pretranslate", app]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
+    if p.terminationStatus == 0, line.hasPrefix("pretranslated: ") {
+        print("  translated ahead of time: \(line.dropFirst("pretranslated: ".count))")
+    } else if line.hasPrefix("pretranslated: ") {
+        print("  not translated ahead of time: \(line.dropFirst("pretranslated: ".count))")
+    }
 }
 
 // MARK: - Dock name

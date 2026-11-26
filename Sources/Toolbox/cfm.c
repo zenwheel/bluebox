@@ -1001,6 +1001,39 @@ bool cfm_describe(gaddr a, char *frag, size_t fn, char *sym, size_t sn, uint32_t
     return false;
 }
 
+/* For ahead-of-time translation (pretranslate.c): fragment i's first code
+ * section, when it came from a file (Blue Box's own libraries have none),
+ * and the addresses in it the fragment gives out, each passed to root:
+ * main, init and term, the exports, and the words of its data section
+ * that point into its code (the loader's relocations made them: transition
+ * vectors, tables of routines).  False past the last fragment. */
+bool cfm_fragment_code(int i, gaddr *code, uint32_t *size, void (*root)(gaddr a, void *ctx), void *ctx)
+{
+    if (i < 0 || i >= nfrags)
+        return false;
+    const fragment *f = &frags[i];
+    *code = 0;
+    *size = 0;
+    if (f->native || !f->code || !f->code_size)
+        return true;
+    *code = f->code;
+    *size = f->code_size;
+    const gaddr tvs[3] = { f->main_tv, f->init_tv, f->term_tv };
+    for (int k = 0; k < 3; k++)
+        if (tvs[k])
+            root(tvs[k] - f->code < f->code_size ? tvs[k] : rd32(tvs[k]), ctx);
+    for (uint32_t j = 0; j < f->nexports; j++)
+        if (export_code(&f->exports[j]))
+            root(export_code(&f->exports[j]), ctx);
+    if (f->data)
+        for (uint32_t off = 0; off + 4 <= f->data_size; off += 4) {
+            gaddr a = rd32(f->data + off);
+            if (a - f->code < f->code_size && !(a & 3))
+                root(a, ctx);
+        }
+    return true;
+}
+
 /* The end of the code section of the fragment whose code holds a (0 if none). */
 gaddr cfm_code_end(gaddr a)
 {
