@@ -9,7 +9,8 @@
 
 - sdk:
     # Host-order records, copied in and out at the call.
-    records: [Point, Rect, RGBColor, Pattern, EventRecord, PenState, FontInfo]
+    records: [Point, Rect, RGBColor, Pattern, EventRecord, PenState, FontInfo,
+              FInfo, FXInfo, DInfo, DXInfo, FSSpec, StandardFileReply, SFReply]
     # Records the host's MacTypes.h defines on macOS: spelt as it spells
     # them (fields of short), and left to it when it came first.
     host_records: [Point, Rect]
@@ -33,8 +34,73 @@
       - [TBHandle]
       - {ref: TBHandle, from: [Handle, CharsHandle, StringHandle]}
 
+    # The File Manager's parameter blocks: host records with host pointers
+    # (a name is copied in and back; ioBuffer, ioMisc and ioCompletion are
+    # the calls' own, sdk_files.c), laid out with two-byte alignment so a
+    # union's members line up as on a Mac.  A union with `by` is converted
+    # as the member a flag in their common part says (a CInfoPBRec is a
+    # folder's when ioFlAttrib has bit 4); the others by each call.
+    pb_records: [IOParam, FileParam, VolumeParam, HIoParam, HFileParam, HVolumeParam, HFileInfo, DirInfo,
+                 CMovePBRec, WDPBRec, FCBPBRec]
+    pb_unions:
+      ParamBlockRec: {}
+      HParamBlockRec: {}
+      CInfoPBRec: {by: ioFlAttrib, bit: 0x10, set: dirInfo, clear: hFileInfo}
+    pb_pointers: {ParmBlkPtr: ParamBlockRec, HParmBlkPtr: HParamBlockRec, CInfoPBPtr: CInfoPBRec,
+                  CMovePBPtr: CMovePBRec, WDPBPtr: WDPBRec, FCBPBPtr: FCBPBRec, FSSpecPtr: FSSpec}
+
+    # The parameter block calls (each as <Name>Sync, <Name>Async and
+    # <Name>(pb, async)): the block's type, the union's member the call
+    # uses (the file member for a call by directory: its ioDirID, and the
+    # I/O member's ioRefNum and ioPermssn are at the same places in it), and what ioMisc holds (an integer, a name or an FSSpec's
+    # address) or ioBuffer (bytes the call reads or writes, ioReqCount of
+    # them, through a guest buffer 64 KB at a time).
+    pb_calls:
+      PBGetCatInfo: {rec: CInfoPBRec}
+      PBSetCatInfo: {rec: CInfoPBRec}
+      PBCatMove: {rec: CMovePBRec}
+      PBGetFCBInfo: {rec: FCBPBRec}
+      PBHGetVol: {rec: WDPBRec}
+      PBHSetVol: {rec: WDPBRec}
+      PBOpenWD: {rec: WDPBRec}
+      PBCloseWD: {rec: WDPBRec}
+      PBGetWDInfo: {rec: WDPBRec}
+      PBHGetFInfo: {rec: HParamBlockRec, member: fileParam}
+      PBHSetFInfo: {rec: HParamBlockRec, member: fileParam}
+      PBHCreate: {rec: HParamBlockRec, member: fileParam}
+      PBHDelete: {rec: HParamBlockRec, member: fileParam}
+      PBDirCreate: {rec: HParamBlockRec, member: fileParam}
+      PBHOpen: {rec: HParamBlockRec, member: fileParam}
+      PBHOpenDF: {rec: HParamBlockRec, member: fileParam}
+      PBHOpenRF: {rec: HParamBlockRec, member: fileParam}
+      PBHRename: {rec: HParamBlockRec, member: fileParam, misc: name}
+      PBMakeFSSpec: {rec: HParamBlockRec, member: fileParam, misc: fsspec}
+      PBHGetVInfo: {rec: HParamBlockRec, member: volumeParam}
+      PBOpen: {rec: ParamBlockRec, member: ioParam}
+      PBOpenDF: {rec: ParamBlockRec, member: ioParam}
+      PBOpenRF: {rec: ParamBlockRec, member: ioParam}
+      PBClose: {rec: ParamBlockRec, member: ioParam}
+      PBRead: {rec: ParamBlockRec, member: ioParam, buffer: read}
+      PBWrite: {rec: ParamBlockRec, member: ioParam, buffer: write}
+      PBGetEOF: {rec: ParamBlockRec, member: ioParam, misc: int}
+      PBSetEOF: {rec: ParamBlockRec, member: ioParam, misc: int}
+      PBGetFPos: {rec: ParamBlockRec, member: ioParam}
+      PBSetFPos: {rec: ParamBlockRec, member: ioParam}
+      PBFlushFile: {rec: ParamBlockRec, member: ioParam}
+      PBAllocate: {rec: ParamBlockRec, member: ioParam}
+      PBAllocContig: {rec: ParamBlockRec, member: ioParam}
+      PBCreate: {rec: ParamBlockRec, member: ioParam}
+      PBDelete: {rec: ParamBlockRec, member: ioParam}
+      PBRename: {rec: ParamBlockRec, member: ioParam, misc: name}
+      PBGetVol: {rec: ParamBlockRec, member: ioParam}
+      PBSetVol: {rec: ParamBlockRec, member: ioParam}
+      PBFlushVol: {rec: ParamBlockRec, member: ioParam}
+      PBGetFInfo: {rec: ParamBlockRec, member: fileParam}
+      PBSetFInfo: {rec: ParamBlockRec, member: fileParam}
+      PBGetVInfo: {rec: ParamBlockRec, member: volumeParam}
+
     # Procedure types native code can supply (New<X>UPP / Dispose<X>UPP).
-    callbacks: [ModalFilterUPP, ControlActionUPP]
+    callbacks: [ModalFilterUPP, ControlActionUPP, FileFilterUPP]
 
     functions:
       QuickDraw:
@@ -79,6 +145,11 @@
          TEKey, TECut, TECopy, TEPaste, TEDelete, TEInsert, TESetAlignment, TEUpdate, TEScroll, TECalText,
          TEGetHeight, TEFromScrap, TEToScrap]
       Scrap: [ZeroScrap]
+      Files:
+        [FSMakeFSSpec, FSpOpenDF, FSpOpenRF, FSpCreate, FSpDirCreate, FSpDelete, FSpGetFInfo, FSpSetFInfo,
+         FSpRename, FSpCatMove, FSpExchangeFiles, FSpOpenResFile, FSpCreateResFile,
+         FindFolder, CloseResFile, UseResFile, CurResFile, UpdateResFile]
+      Standard File: [StandardPutFile, StandardGetFile, SFPutFile, SFGetFile]
       Speech: [SpeakString, SpeechBusy]
 
     # Buffers passed by host pointer: the argument and the C expression (of
@@ -88,6 +159,12 @@
       TextWidth: {tb: "(size_t)(uint16_t)fb + (size_t)(uint16_t)bc"}
       TEInsert: {p: "ln > 0 ? (size_t)ln : 0"}
       TESetText: {p: "ln > 0 ? (size_t)ln : 0"}
+
+    # Arrays of scalars passed by host pointer, each element written in the
+    # guest's byte order: the argument, the element type and the count.
+    arrays:
+      StandardGetFile: {tl: {type: OSType, count: numt}}
+      SFGetFile: {tl: {type: OSType, count: numt}}
 
     # Arguments with no native meaning, passed as 0: storage the program
     # would lend the Toolbox (always the Toolbox's own here), and records
@@ -100,6 +177,8 @@
       NewDialog: [dst]
       GetNewDialog: [dst]
       StandardAlert: [param]
+      SFPutFile: [dh]
+      SFGetFile: [dh]
 
     # The item list NewDialog takes is a handle the dialog keeps: a TBHandle
     # (BBNewDialogItems makes one from a host copy of a DITL).
@@ -114,6 +193,18 @@
       IsDialogEvent: [evt]
       SystemClick: [evp]
       StandardAlert: [error, explanation]
+      FSpOpenDF: [spec]
+      FSpOpenRF: [spec]
+      FSpCreate: [spec]
+      FSpDirCreate: [spec]
+      FSpDelete: [spec]
+      FSpSetFInfo: [spec, fndr_info]
+      FSpGetFInfo: [spec]
+      FSpRename: [spec]
+      FSpCatMove: [src, dst]
+      FSpExchangeFiles: [src, dst]
+      FSpOpenResFile: [spec]
+      FSpCreateResFile: [spec]
 
     # Accessors to fields of the Toolbox's records (Carbon's, mostly):
     # `of` is the reference, `field` the record and field; deref when the
@@ -144,3 +235,12 @@
       - {get: TEGetDestRect, set: TESetDestRect, of: TEHandle, deref: true, field: TERec.destRect}
       - {get: TEIsActive, of: TEHandle, deref: true, field: TERec.active}
       - {get: GetDialogTextEditHandle, of: GrafPtr, field: DialogRecord.textH}
+
+# A file filter says true to hide a file: a Boolean, in the high byte of the
+# result's word, as Standard File reads it (the definitions say INTEGER).
+- funptr:
+    name: FileFilterUPP
+    return: Boolean
+    args:
+      - name: pb
+        type: CInfoPBPtr

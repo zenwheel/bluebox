@@ -1,0 +1,295 @@
+/*
+ * Open Transport's client calls for native programs (docs/SDK.md), on Blue
+ * Box's Open Transport (TCP and UDP over the host's sockets, DNS through
+ * the host's resolver).  Included by BlueBoxSDK.h.
+ *
+ * As in the classic interfaces, except:
+ *  - Providers, endpoints and configurations are opaque references.
+ *  - The records (TBind, TCall, InetAddress, InetHostInfo ...) are in host
+ *    byte order with host pointers; a TNetbuf's buffer is copied for the
+ *    call.  An address in a TNetbuf is converted field by field when it is
+ *    an InetAddress or a DNSAddress (the address types Blue Box's TCP/IP
+ *    takes); options and user data are bytes, copied as they are.
+ *  - A notifier is an ordinary host function, called on the machine's
+ *    thread while the program is in a Toolbox or Open Transport call (as a
+ *    deferred task would be): from WaitNextEvent, from a blocking call's
+ *    wait (kOTSyncIdleEvent), or as an asynchronous call completes.  Its
+ *    contextPtr is the program's own pointer; the cookie of a completion
+ *    is the program's record (the TBind, the InetHostInfo ...) filled in.
+ *  - OTRcv's no-copy form (kNetbufDataIsOTBufferStar) is not offered.
+ */
+#ifndef BLUEBOXSDK_OT_H
+#define BLUEBOXSDK_OT_H
+
+typedef SInt32 OTResult;
+typedef UInt32 OTEventCode;
+typedef UInt32 OTFlags;
+typedef UInt32 OTByteCount;
+typedef UInt32 OTItemCount;
+typedef UInt32 OTOpenFlags;
+typedef UInt32 OTQLen;
+typedef SInt32 OTSequence;
+typedef SInt32 OTReason;
+typedef SInt32 OTDataSize;
+typedef UInt32 OTServiceType;
+typedef UInt16 OTAddressType;
+typedef UInt16 InetPort;
+typedef UInt32 InetHost;
+typedef char InetDomainName[256];
+typedef UInt64 OTTimeStamp; /* microseconds */
+
+typedef struct OpaqueProviderRef *ProviderRef;
+typedef ProviderRef EndpointRef;
+typedef ProviderRef MapperRef;
+typedef ProviderRef InetSvcRef;
+typedef struct OpaqueOTConfigurationRef *OTConfigurationRef;
+typedef struct OpaqueOTClientContextPtr *OTClientContextPtr;
+
+#define kOTInvalidRef ((ProviderRef)0)
+#define kOTInvalidProviderRef ((ProviderRef)0)
+#define kOTInvalidEndpointRef ((EndpointRef)0)
+#define kOTInvalidConfigurationPtr ((OTConfigurationRef)0)
+/* The TCP/IP stack's services (the classic headers' -3L). */
+#define kDefaultInternetServicesPath ((OTConfigurationRef)(intptr_t)-3)
+#define kTCPName "tcp"
+#define kUDPName "udp"
+#define kRawIPName "rawip"
+#define kDNRName "dnr"
+
+typedef void (*OTNotifyProcPtr)(void *contextPtr, OTEventCode code, OTResult result, void *cookie);
+typedef OTNotifyProcPtr OTNotifyUPP;
+/* Host functions themselves: nothing to make or dispose of. */
+#define NewOTNotifyUPP(proc) ((OTNotifyUPP)(proc))
+#define DisposeOTNotifyUPP(upp) ((void)(upp))
+
+typedef struct TNetbuf {
+    OTByteCount maxlen;
+    OTByteCount len;
+    UInt8 *buf;
+} TNetbuf;
+
+typedef struct TBind {
+    TNetbuf addr;
+    OTQLen qlen;
+} TBind;
+
+typedef struct TCall {
+    TNetbuf addr;
+    TNetbuf opt;
+    TNetbuf udata;
+    OTSequence sequence;
+} TCall;
+
+typedef struct TDiscon {
+    TNetbuf udata;
+    OTReason reason;
+    OTSequence sequence;
+} TDiscon;
+
+typedef struct TUnitData {
+    TNetbuf addr;
+    TNetbuf opt;
+    TNetbuf udata;
+} TUnitData;
+
+typedef struct TEndpointInfo {
+    OTDataSize addr;
+    OTDataSize options;
+    OTDataSize tsdu;
+    OTDataSize etsdu;
+    OTDataSize connect;
+    OTDataSize discon;
+    OTServiceType servtype;
+    UInt32 flags;
+} TEndpointInfo;
+
+/* OTSnd's data as a chain (nbytes kNetbufDataIsOTData). */
+typedef struct OTData {
+    void *fNext;
+    void *fData;
+    OTByteCount fLen;
+} OTData;
+
+enum { AF_INET_OT = 2, AF_DNS = 42 };
+#ifndef AF_INET
+enum { AF_INET = 2 };
+#endif
+enum { kOTAnyInetAddress = 0 };
+
+typedef struct InetAddress {
+    OTAddressType fAddressType; /* AF_INET */
+    InetPort fPort;
+    InetHost fHost;
+    UInt8 fUnused[8];
+} InetAddress;
+
+typedef struct DNSAddress {
+    OTAddressType fAddressType; /* AF_DNS */
+    InetDomainName fName;       /* "host" or "host:port" */
+} DNSAddress;
+
+enum { kMaxHostAddrs = 10, kMaxSysStringLen = 32 };
+typedef struct InetHostInfo {
+    InetDomainName name;
+    InetHost addrs[kMaxHostAddrs];
+} InetHostInfo;
+
+typedef struct InetSysInfo {
+    char cpuType[kMaxSysStringLen];
+    char osType[kMaxSysStringLen];
+} InetSysInfo;
+
+typedef struct InetMailExchange {
+    UInt16 preference;
+    InetDomainName exchange;
+} InetMailExchange;
+
+/* Errors */
+enum {
+    kOTNoError = 0, kOTOutOfMemoryErr = -3211, kOTNotFoundErr = -3201, kOTDuplicateFoundErr = -3216,
+    kOTBadAddressErr = -3150, kOTBadOptionErr = -3151, kOTAccessErr = -3152, kOTBadReferenceErr = -3153,
+    kOTNoAddressErr = -3154, kOTOutStateErr = -3155, kOTBadSequenceErr = -3156, kOTSysErrorErr = -3157,
+    kOTLookErr = -3158, kOTBadDataErr = -3159, kOTBufferOverflowErr = -3160, kOTFlowErr = -3161,
+    kOTNoDataErr = -3162, kOTNoDisconnectErr = -3163, kOTNoUDErrErr = -3164, kOTBadFlagErr = -3165,
+    kOTNoReleaseErr = -3166, kOTNotSupportedErr = -3167, kOTStateChangeErr = -3168,
+    kOTNoStructureTypeErr = -3169, kOTBadNameErr = -3170, kOTBadQLenErr = -3171, kOTAddressBusyErr = -3172,
+    kOTIndOutErr = -3173, kOTProviderMismatchErr = -3174, kOTResQLenErr = -3175, kOTResAddressErr = -3176,
+    kOTQFullErr = -3177, kOTProtocolErr = -3178, kOTBadSyncErr = -3179, kOTCanceledErr = -3180,
+    kENETUNREACHErr = -3249, kECONNRESETErr = -3253, kETIMEDOUTErr = -3259, kECONNREFUSEDErr = -3260,
+    kEHOSTDOWNErr = -3263, kEHOSTUNREACHErr = -3264,
+};
+
+/* OTLook's events */
+enum {
+    T_LISTEN = 0x0001, T_CONNECT = 0x0002, T_DATA = 0x0004, T_EXDATA = 0x0008, T_DISCONNECT = 0x0010,
+    T_ERROR = 0x0020, T_UDERR = 0x0040, T_ORDREL = 0x0080, T_GODATA = 0x0100, T_GOEXDATA = 0x0200,
+    T_REQUEST = 0x0400, T_REPLY = 0x0800, T_PASSCON = 0x1000, T_RESET = 0x2000,
+};
+/* Completions and other events a notifier hears */
+enum {
+    T_BINDCOMPLETE = 0x20000001, T_UNBINDCOMPLETE = 0x20000002, T_ACCEPTCOMPLETE = 0x20000003,
+    T_REPLYCOMPLETE = 0x20000004, T_DISCONNECTCOMPLETE = 0x20000005, T_OPTMGMTCOMPLETE = 0x20000006,
+    T_OPENCOMPLETE = 0x20000007, T_GETPROTADDRCOMPLETE = 0x20000008, T_RESOLVEADDRCOMPLETE = 0x20000009,
+    kOTSyncIdleEvent = 0x20000011,
+    T_DNRSTRINGTOADDRCOMPLETE = 0x10000001, T_DNRADDRTONAMECOMPLETE = 0x10000002,
+    T_DNRSYSINFOCOMPLETE = 0x10000003, T_DNRMAILEXCHANGECOMPLETE = 0x10000004,
+    T_DNRQUERYCOMPLETE = 0x10000005,
+};
+/* Endpoint states */
+enum { T_UNINIT = 0, T_UNBND = 1, T_IDLE = 2, T_OUTCON = 3, T_INCON = 4, T_DATAXFER = 5, T_OUTREL = 6, T_INREL = 7 };
+/* OTFlags */
+enum { T_MORE = 0x0001, T_EXPEDITED = 0x0002, T_ACKNOWLEDGED = 0x0004, T_PARTIALDATA = 0x0008, T_TIMEDOUT = 0x0020 };
+/* Service types */
+enum { T_COTS = 1, T_COTS_ORD = 2, T_CLTS = 3, T_TRANS = 5, T_TRANS_ORD = 6, T_TRANS_CLTS = 7 };
+enum { T_INFINITE = -1, T_INVALID = -2 };
+enum { kNetbufDataIsOTData = 0xFFFFFFFEu };
+
+/* ---- Starting ---- */
+
+OSStatus InitOpenTransport(void);
+OSStatus InitOpenTransportInContext(UInt32 flags, OTClientContextPtr *outClientContext);
+void CloseOpenTransport(void);
+void CloseOpenTransportInContext(OTClientContextPtr clientContext);
+
+/* ---- Configurations ---- */
+
+OTConfigurationRef OTCreateConfiguration(const char *path);
+OTConfigurationRef OTCloneConfiguration(OTConfigurationRef cfig);
+void OTDestroyConfiguration(OTConfigurationRef cfig);
+
+/* ---- Providers ---- */
+
+EndpointRef OTOpenEndpoint(OTConfigurationRef config, OTOpenFlags oflag, TEndpointInfo *info, OSStatus *err);
+EndpointRef OTOpenEndpointInContext(OTConfigurationRef config, OTOpenFlags oflag, TEndpointInfo *info, OSStatus *err,
+                                    OTClientContextPtr clientContext);
+/* The endpoint comes to the notifier with T_OPENCOMPLETE (its cookie the
+ * EndpointRef); info is filled then. */
+OSStatus OTAsyncOpenEndpoint(OTConfigurationRef config, OTOpenFlags oflag, TEndpointInfo *info, OTNotifyUPP proc,
+                             void *contextPtr);
+OSStatus OTAsyncOpenEndpointInContext(OTConfigurationRef config, OTOpenFlags oflag, TEndpointInfo *info,
+                                      OTNotifyUPP proc, void *contextPtr, OTClientContextPtr clientContext);
+InetSvcRef OTOpenInternetServices(OTConfigurationRef config, OTOpenFlags oflag, OSStatus *err);
+InetSvcRef OTOpenInternetServicesInContext(OTConfigurationRef config, OTOpenFlags oflag, OSStatus *err,
+                                           OTClientContextPtr clientContext);
+OSStatus OTAsyncOpenInternetServices(OTConfigurationRef config, OTOpenFlags oflag, OTNotifyUPP proc, void *contextPtr);
+OSStatus OTAsyncOpenInternetServicesInContext(OTConfigurationRef config, OTOpenFlags oflag, OTNotifyUPP proc,
+                                              void *contextPtr, OTClientContextPtr clientContext);
+OSStatus OTCloseProvider(ProviderRef ref);
+
+OSStatus OTSetSynchronous(ProviderRef ref);
+OSStatus OTSetAsynchronous(ProviderRef ref);
+OSStatus OTSetBlocking(ProviderRef ref);
+OSStatus OTSetNonBlocking(ProviderRef ref);
+Boolean OTIsSynchronous(ProviderRef ref);
+Boolean OTIsBlocking(ProviderRef ref);
+OSStatus OTInstallNotifier(ProviderRef ref, OTNotifyUPP proc, void *contextPtr);
+void OTRemoveNotifier(ProviderRef ref);
+OSStatus OTCancelSynchronousCalls(ProviderRef ref, OSStatus err);
+/* A notifier's calls: whether it may make a synchronous call (not from a
+ * notifier), and the critical section a notifier keeps (nothing here: one
+ * thread runs). */
+Boolean OTCanMakeSyncCall(void);
+Boolean OTEnterNotifier(ProviderRef ref);
+void OTLeaveNotifier(ProviderRef ref);
+/* Time for Open Transport to deliver events: what an event loop's
+ * WaitNextEvent also does. */
+void OTIdle(void);
+
+/* ---- Endpoints ---- */
+
+OSStatus OTGetEndpointInfo(EndpointRef ref, TEndpointInfo *info);
+OTResult OTGetEndpointState(EndpointRef ref);
+OTResult OTLook(EndpointRef ref);
+OSStatus OTCountDataBytes(EndpointRef ref, OTByteCount *countPtr);
+OSStatus OTGetProtAddress(EndpointRef ref, TBind *boundAddr, TBind *peerAddr);
+OSStatus OTBind(EndpointRef ref, TBind *reqAddr, TBind *retAddr);
+OSStatus OTUnbind(EndpointRef ref);
+OSStatus OTConnect(EndpointRef ref, TCall *sndCall, TCall *rcvCall);
+OSStatus OTRcvConnect(EndpointRef ref, TCall *call);
+OSStatus OTListen(EndpointRef ref, TCall *call);
+OSStatus OTAccept(EndpointRef listener, EndpointRef worker, TCall *call);
+OSStatus OTSndDisconnect(EndpointRef ref, TCall *call);
+OSStatus OTSndOrderlyDisconnect(EndpointRef ref);
+OSStatus OTRcvDisconnect(EndpointRef ref, TDiscon *discon);
+OSStatus OTRcvOrderlyDisconnect(EndpointRef ref);
+/* Bytes sent or received, or an error (negative). */
+OTResult OTSnd(EndpointRef ref, void *buf, OTByteCount nbytes, OTFlags flags);
+OTResult OTRcv(EndpointRef ref, void *buf, OTByteCount nbytes, OTFlags *flags);
+OSStatus OTSndUData(EndpointRef ref, TUnitData *udata);
+OSStatus OTRcvUData(EndpointRef ref, TUnitData *udata, OTFlags *flags);
+OSStatus OTAckSends(EndpointRef ref);
+OSStatus OTDontAckSends(EndpointRef ref);
+Boolean OTIsAckingSends(EndpointRef ref);
+
+/* ---- TCP/IP ---- */
+
+void OTInitInetAddress(InetAddress *addr, InetPort port, InetHost host);
+/* The address's length (for a TNetbuf's len). */
+OTByteCount OTInitDNSAddress(DNSAddress *addr, char *str);
+OSStatus OTInetStringToHost(const char *str, InetHost *host);
+void OTInetHostToString(InetHost host, char *str);
+OSStatus OTInetStringToAddress(InetSvcRef ref, char *name, InetHostInfo *hinfo);
+OSStatus OTInetAddressToName(InetSvcRef ref, InetHost addr, InetDomainName name);
+OSStatus OTInetSysInfo(InetSvcRef ref, char *name, InetSysInfo *sysinfo);
+OSStatus OTInetMailExchange(InetSvcRef ref, char *name, UInt16 *num, InetMailExchange *mx);
+
+/* ---- Utilities (host memory and the host's clock) ---- */
+
+void *OTAllocMem(OTByteCount size);
+void OTFreeMem(void *mem);
+void OTMemcpy(void *dest, const void *src, OTByteCount nBytes);
+void OTMemmove(void *dest, const void *src, OTByteCount nBytes);
+void OTMemzero(void *dest, OTByteCount nBytes);
+void OTMemset(void *dest, UInt8 toSet, OTByteCount nBytes);
+Boolean OTMemcmp(const void *mem1, const void *mem2, OTByteCount nBytes);
+OTByteCount OTStrLength(const char *str);
+void OTStrCopy(char *dest, const char *src);
+void OTStrCat(char *dest, const char *src);
+Boolean OTStrEqual(const char *s1, const char *s2);
+void OTGetTimeStamp(OTTimeStamp *currentTime);
+UInt32 OTElapsedMilliseconds(OTTimeStamp *startTime);
+UInt32 OTElapsedMicroseconds(OTTimeStamp *startTime);
+UInt32 OTTimeStampInMilliseconds(OTTimeStamp *delta);
+UInt32 OTGetClockTimeInSecs(void);
+
+#endif

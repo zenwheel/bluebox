@@ -46,6 +46,7 @@ let package = Package(
         .library(name: "BlueBoxSDK", targets: ["BlueBoxSDK"]),
         .executable(name: "SDKTextEdit", targets: ["SDKTextEdit"]),
         .executable(name: "SDKSketch", targets: ["SDKSketch"]),
+        .executable(name: "SDKFetch", targets: ["SDKFetch"]),
     ],
     dependencies: [
         // Software updates for Blue Box.app's shell (macOS only).
@@ -124,11 +125,14 @@ let package = Package(
                 // Textual includes of the core's headers: its module would bring in
                 // tb_internal.h, whose constants have the public header's names.
                 cSettings: sdkWarnings + [.unsafeFlags(["-fno-modules"])]),
-        // Its samples: a text editor in C, a drawing program in Swift.
+        // Its samples: a text editor in C, a drawing program in Swift, an
+        // HTTP downloader in C (Open Transport, Standard File, the File Manager).
         .executableTarget(name: "SDKTextEdit", dependencies: ["BlueBoxSDK"], path: "Samples/SDKTextEdit",
                           cSettings: sdkWarnings),
         .executableTarget(name: "SDKSketch", dependencies: ["BlueBoxSDK"], path: "Samples/SDKSketch",
                           swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "SDKFetch", dependencies: ["BlueBoxSDK"], path: "Samples/SDKFetch",
+                          cSettings: sdkWarnings + [.unsafeFlags(["-Wno-four-char-constants"])]),
         // The native SDK's tests, in C (the test target's Swift sees Carbon's
         // classic names too).
         .target(name: "SDKTestSupport", dependencies: ["BlueBoxSDK", "Toolbox"], path: "Tests/SDKTestSupport",

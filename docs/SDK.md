@@ -4,7 +4,7 @@ New programs written against the classic Toolbox as native 64-bit host
 code: a C header and library, `BlueBoxSDK`, that put the Toolbox Blue Box
 already implements for 68k and PowerPC programs in front of host code, in
 host byte order and with 64-bit pointers.  This note is the design; the
-first slice of it is built (see "What the first slice has").
+first two slices of it are built (see "What the slices have").
 
 ## The shape of it
 
@@ -49,7 +49,8 @@ ordinary C call: no message passing, no locks.  That thread is the one
   AppKit's thread, and the host side needs nothing new: the Event
   Manager already sleeps for host input (`host_attached`) inside
   `WaitNextEvent`.  This needs the shell's host moved out of the `bluebox`
-  executable into a library target both link.
+  executable into a library target both link; "Windowed runs: the plan"
+  below says how, and why it waits.
 
 Calls from any other thread are a programming error (as Toolbox calls
 from an interrupt were); the runtime notes the owning thread so a debug
@@ -77,6 +78,28 @@ of our own:
   translation the JIT made of it goes stale.
 - The callback runs nested inside the Toolbox call that made it, on the
   same thread, exactly as on a Mac; it may call the Toolbox itself.
+
+A file filter (`NewFileFilterUPP`, for `StandardGetFile`) is one of
+these too: its native gets a copy of the parameter block, with the file's
+name in a string of its own.
+
+Two kinds of callback need no stub, as the Toolbox never calls them as
+code:
+
+- An asynchronous parameter block call (`PBReadAsync`) completes before it
+  returns, and then calls the block's `ioCompletion`, a host function
+  taking the block (as a completion routine whose call finished at once
+  was called before the call returned on a Mac).
+- An Open Transport notifier is a host function too.  The providers a
+  native program opens are opened as a 68k program's are, so Open
+  Transport calls their notifiers as 68k code; each is given one native of
+  the SDK's (`native OTNotifyProc`) with, as its context, the index of an
+  entry holding the program's function and its own context pointer.  An
+  asynchronous call's guest records (a `TBind`, an `InetHostInfo`) are
+  kept until its completion comes to the notifier, then copied back into
+  the program's record, which is the cookie the notifier gets.  The
+  notifier runs where Open Transport delivers events: in `WaitNextEvent`,
+  `OTIdle`, or a blocking call's wait (`kOTSyncIdleEvent`).
 
 The same stubs make the procedure pointers the Toolbox keeps (a
 control's action, `SetControlAction`) work, and they are what Mixed Mode
@@ -112,6 +135,28 @@ call.**
   read out with copying accessors (`TBHandleCopy`, `GetResource` below).
 - **Out parameters** to scalars and references (`short *itemHit`,
   `WindowRef *`) are copied the same way.
+- **Arrays of scalars** (`StandardGetFile`'s types) are host arrays,
+  each element written in the guest's byte order; the defs name the count.
+- **The File Manager's parameter blocks** (`ParamBlockRec`,
+  `HParamBlockRec`, `CInfoPBRec`, `CMovePBRec`, `WDPBRec`, `FCBPBRec`) are
+  host records with host pointers, laid out with two-byte alignment as
+  Apple's headers laid them out on every processor, so the members of a
+  union line up as they did on a Mac (`pb.dirInfo.ioDrDirID` is
+  `pb.hFileInfo.ioDirID`) and classic code that mixes them works.  Each
+  call converts the member it uses (a `CInfoPBRec` the one its folder flag
+  says); the name is copied in and back; `ioMisc` is an integer, a name or
+  an `FSSpec`'s address as the call says; `ioBuffer` goes through a guest
+  buffer 64 KB at a time, so a read or write may be any size a long holds
+  (the File Manager's high-level calls take longs, as classic code has
+  them).
+- **Open Transport's records** (`TNetbuf`, `TBind`, `TCall`, `TDiscon`,
+  `TUnitData`, `TEndpointInfo`, `InetAddress`, `InetHostInfo`) are host
+  records; a `TNetbuf`'s buffer is copied for the call.  An address in one
+  is converted field by field when it is an `InetAddress` or a
+  `DNSAddress` (what Blue Box's TCP/IP takes); options and user data are
+  bytes, as they come.  `OTSnd` and `OTRcv` go through a guest buffer
+  64 KB at a time; `OTSnd` gathers an `OTData` chain; the no-copy receive
+  (`OTBuffer`) is not offered.
 - **Widened values.**  Values the Toolbox stores for the program but
   never reads (a window's `refCon`) are 64 bits wide in the SDK: the low
   32 bits go to the record, the whole value to a host table keyed by the
@@ -172,10 +217,19 @@ marshal is an error, not a silent omission.  The shims call the `tb_*`
 prototypes from `tb_protos_gen.h`, so a definition that disagrees with
 the implementation fails to compile.
 
-Hand-written (`sdk_runtime.c`, `sdk_memory.c`, `sdk_extras.c`): the
-runtime (boot, the stub application, the script), the Memory Manager,
-resources, the widened `refCon`s, string helpers, and the few calls
-whose classic form has no native meaning (`InitGraf` and the other
+The generator also makes the parameter block calls (`pb_calls` in the
+yaml: each as `<Name>Sync`, `<Name>Async` and the classic `<Name>(pb,
+async)`) and the parameter block records and their unions (`pb_records`,
+`pb_unions`).
+
+Hand-written (`sdk_runtime.c`, `sdk_memory.c`, `sdk_toolbox.c`,
+`sdk_files.c`, `sdk_ot.c`): the runtime (boot, the stub application, the
+script, `--file-answer`), the Memory Manager, resources, the widened
+`refCon`s, string helpers, the File Manager's high-level calls (`FSOpen`,
+`FSRead`, `HCreate` ..., written on the parameter block calls as the glue
+68k programs linked was), Open Transport (its calls are functions on a
+PowerPC register frame, `cfm_export_fn`, which `sdk_ot.c` calls with the
+guest copies), and the few calls whose classic form has no native meaning (`InitGraf` and the other
 `Init` calls are made by `BBRun`; the programs' calls are kept for source
 compatibility and do nothing).
 
@@ -189,7 +243,9 @@ compatibility and do nothing).
   hands its real main to `BBRun(argc, argv, appMain)`.  `BBRun` takes
   the runtime's options (as `bluebox run`'s): `--headless`, `--keys S`,
   `--screen WxH`, `--instructions N`, `--speech-record FILE`,
-  `--resources FILE`, `--name NAME`, and passes the rest to `appMain`.
+  `--resources FILE`, `--name NAME`, `--file-answer PATH` (the next open
+  or save dialog's answer, without a panel), and passes the rest to
+  `appMain`.
   It boots the machine with no guest program: a stub application (a
   `SIZE` and a `CODE` that is never run, plus the program's resources)
   is written to a temporary folder and launched, so the A5 world, the
@@ -203,7 +259,7 @@ compatibility and do nothing).
 - Native apps use the same install path as classic ones later (an `.app`
   bundle with the executable, a `.desktop` file on Linux).
 
-## What the first slice has
+## What the slices have
 
 - QuickDraw basics (ports, rects, regions, lines and shapes, text,
   colours, patterns), the Window, Menu, Event, Dialog (alerts, simple
@@ -221,6 +277,65 @@ compatibility and do nothing).
   classic names): the shims' marshalling, callbacks, native memory beyond
   4 GB, resources, speech, and `BBRun` with a script.
 
+The second slice (2026-11-27):
+
+- The File Manager: the `FSSpec` calls (`FSMakeFSSpec`, `FSpCreate`,
+  `FSpOpenDF`, `FSpOpenRF`, `FSpDelete`, `FSpRename`, `FSpGetFInfo`,
+  `FSpSetFInfo`, `FSpDirCreate`, `FSpCatMove`, `FSpExchangeFiles`,
+  `FSpOpenResFile`, `FSpCreateResFile`), `FindFolder`, the resource file
+  calls (`CloseResFile`, `UseResFile`, `CurResFile`, `UpdateResFile`), the
+  high-level calls (`FSOpen`, `OpenDF`, `OpenRF`, `HOpen`, `HOpenDF`,
+  `HOpenRF`, `FSRead`, `FSWrite`, `FSClose`, `GetEOF`, `SetEOF`,
+  `GetFPos`, `SetFPos`, `Allocate`, `AllocContig`, `GetVRefNum`, `Create`,
+  `HCreate`, `FSDelete`, `HDelete`, `Rename`, `HRename`, `GetFInfo`,
+  `SetFInfo`, `HGetFInfo`, `HSetFInfo`, `DirCreate`, `CatMove`, `GetVol`,
+  `SetVol`, `HGetVol`, `HSetVol`, `FlushVol`, `GetVInfo`) and 42 parameter
+  block calls in their three forms (`PBGetCatInfo`, `PBSetCatInfo`,
+  `PBHGetFInfo`, `PBHOpenDF`, `PBRead`, `PBWrite`, `PBGetFCBInfo`,
+  `PBMakeFSSpec`, `PBHGetVInfo`, `PBCatMove`, `PBOpenWD` ...).
+- Standard File: `StandardPutFile`, `StandardGetFile` (with a native file
+  filter and a host array of types), `SFPutFile`, `SFGetFile`; headless,
+  `--file-answer` answers them.
+- Open Transport's client calls: `InitOpenTransport`, configurations,
+  `OTOpenEndpoint` and `OTAsyncOpenEndpoint`, `OTOpenInternetServices`
+  and its asynchronous form, the modes, notifiers, `OTBind`, `OTUnbind`,
+  `OTConnect`, `OTRcvConnect`, `OTListen`, `OTAccept`, `OTSnd`, `OTRcv`,
+  `OTSndUData`, `OTRcvUData`, `OTLook`, `OTCountDataBytes`,
+  `OTGetEndpointInfo`, `OTGetEndpointState`, `OTGetProtAddress`, the
+  orderly and abortive disconnects, `OTCancelSynchronousCalls`, `OTIdle`;
+  TCP/IP's `OTInetStringToAddress`, `OTInetAddressToName`,
+  `OTInetSysInfo`, `OTInetMailExchange`, `OTInetHostToString`,
+  `OTInetStringToHost`, `OTInitInetAddress`, `OTInitDNSAddress`; and the
+  utilities on host memory and the host's clock.  Bind, accept and the
+  name look-ups have asynchronous forms whose records come back with the
+  completion.
+- `SDKFetch` (C, chosen as the API is C's own: records with pointers in
+  them, buffers, notifiers as functions; in Swift it would be mostly
+  unsafe-pointer handling): an HTTP downloader in Fetch's manner.  A URL
+  field (TextEdit), a Get button, a progress bar drawn in QuickDraw and a
+  status line; the host looked up and the connection made with Open
+  Transport's synchronous blocking calls (the notifier hears
+  `kOTSyncIdleEvent` while they wait), the reply read without blocking on
+  null events; Content-Length, chunked and to-the-end bodies; redirects
+  within http; https refused with a message; the body saved through
+  `StandardPutFile`, `FSpCreate`, `FSpOpenDF`, `FSWrite` and `SetEOF`.
+  `scripts/sdk-samples.sh` runs it against a web server it starts on
+  127.0.0.1 (`scripts/sdk-fetch-server.py`, Python's http.server with a
+  redirect and a chunked path) and compares what it saved with what was
+  served.
+- Tests: the File Manager and Standard File (`fileManagerAndStandardFile`)
+  and Open Transport against a server thread of the test's own
+  (`openTransport`: names, bind, connect, send and receive to the orderly
+  release, a notifier's events, a UDP datagram, asynchronous calls
+  completing with the program's records).
+
+Not yet: Navigation Services (its reply's `AEDescList` needs the Apple
+Event Manager's descriptor calls in the SDK first), `OTOptionManagement`
+and options converted by field, the volume calls that fill a buffer of the
+program's (`PBHGetVolParms`), and the custom Standard File calls
+(`CustomPutFile`, `CustomGetFile`: their dialog hooks take `yourDataPtr`,
+a pointer the generator has no marshalling for yet).
+
 On macOS the basic types and `Point` and `Rect` are spelt exactly as the
 host's `MacTypes.h` spells them, so a program (or Swift module) that also
 sees the system's header has one definition of each.  A Swift program
@@ -228,12 +343,60 @@ that imports Carbon or AppKit sees Apple's deprecated `NewPtr`,
 `EventRecord` and the rest under the same C names, and cannot use both;
 Foundation alone is fine.
 
+## Windowed runs: the plan
+
+Running a native program in windows means the shell's host (AppKit on
+the main thread, the machine on an emulator thread) running the
+program's main on that emulator thread.  The host's two places that
+start the machine (`HostWindow.swift`'s and `HostRootless.swift`'s
+`Thread.detachNewThread { while !machine_halted() { machine_run } }`)
+are the only ones that change: they take the emulator thread's body as
+a closure, the `machine_run` loop by default; for a native program it
+attaches the SDK to that thread (`BBAttachToMachine`, so `sdk_enter`'s
+owner is the emulator thread) and calls the program's main.
+
+What makes it large is where the host lives.  The `bluebox` executable's
+30 files form one closure: the windowed hosts reach `Suspender`,
+`Vsync`, `DragOut`, the settings, the debugger, the registry, the save
+points and `main.swift`'s globals, and those reach most of the rest.
+Moving the host into a library both `bluebox` and a native program link
+is therefore a move of nearly the whole executable into a `BlueBoxShell`
+target, with `main.swift` split into its globals (to the library) and a
+one-line `main` (staying), and every declaration used across the new
+module boundary marked `package` (Swift 5.9's package access, so nothing
+becomes public API).  That is mechanical but touches every file of
+`Sources/bluebox`, which the hostproc (M21 phase 2) and standalone (M15)
+work are changing at the same time; it is best done as its own commit
+right after those land, with nothing else in it:
+
+1. `git mv` the files but `main.swift` into `Sources/BlueBoxShell`;
+   split `main.swift`; add `package` where the compiler asks for it.
+   The `bluebox` executable depends on `BlueBoxShell`; behaviour is
+   unchanged (the full test suite and a walk check it).
+2. In the hosts, the emulator thread's body as a closure (above), and an
+   entry for a native run: `blueboxShellRunNative(argc, argv, main)`,
+   `@_cdecl`, which sets the shell up as `bluebox run` does for a
+   program (the stub application launched, rootless by default) and
+   starts AppKit.
+3. A small product, `BlueBoxSDKWindowed` (Swift, depending on
+   `BlueBoxShell` and `BlueBoxSDK`), whose start-up registers that entry
+   with the SDK (`BBSetWindowedHost`); `BBRun` without `--headless` calls
+   it, and a program that links only `BlueBoxSDK` keeps the headless-only
+   message it has now.  The samples link `BlueBoxSDKWindowed`.
+
+A cheaper route was considered and left: the native program built as a
+plug-in bundle that `bluebox run --native` loads (`-bundle_loader`), so
+the one Toolbox in the `bluebox` executable serves it.  SwiftPM does not
+build such bundles, and a program would no longer be an ordinary
+executable, which the install path (an `.app` with the program's own
+executable) wants.
+
 ## Next
 
-- Windowed native programs (the shell's host as a library, above).
+- Windowed native programs (the plan above).
 - Printing (`THPrint` and the Printing Manager's calls; a native handle
-  kept in step with a guest copy for calls that keep it), Standard File
-  and Navigation Services, the File Manager on `FSSpec`s, the Scrap
+  kept in step with a guest copy for calls that keep it), Navigation
+  Services (with the Apple Event Manager's descriptor calls), the Scrap
   Manager's own calls, sound.
 - More of the generated surface: every manager whose `tb_*` routines
   take only types the generator marshals is a list entry in `sdk.yaml`;

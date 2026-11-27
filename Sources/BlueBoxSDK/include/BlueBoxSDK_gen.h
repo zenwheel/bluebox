@@ -72,6 +72,369 @@ typedef struct FontInfo {
     SInt16 leading;
 } FontInfo;
 
+typedef struct FInfo {
+    OSType fdType;
+    OSType fdCreator;
+    UInt16 fdFlags;
+    Point fdLocation;
+    UInt16 fdFldr;
+} FInfo;
+
+typedef struct FXInfo {
+    UInt16 fdIconID;
+    UInt16 fdUnused[4];
+    UInt16 fdComment;
+    SInt32 fdPutAway;
+} FXInfo;
+
+typedef struct DInfo {
+    Rect frRect;
+    UInt16 frFlags;
+    Point frLocation;
+    UInt16 frView;
+} DInfo;
+
+typedef struct DXInfo {
+    Point frScroll;
+    SInt32 frOpenChain;
+    UInt16 frUnused;
+    UInt16 frComment;
+    SInt32 frPutAway;
+} DXInfo;
+
+typedef struct FSSpec {
+    SInt16 vRefNum;
+    SInt32 parID;
+    UInt8 name[64];
+} FSSpec;
+
+typedef struct StandardFileReply {
+    Boolean sfGood;
+    Boolean sfReplacing;
+    OSType sfType;
+    FSSpec sfFile;
+    SInt16 sfScript;
+    SInt16 sfFlags;
+    Boolean sfIsFolder;
+    Boolean sfIsVolume;
+    SInt32 sfReserved1;
+    SInt16 sfReserved2;
+} StandardFileReply;
+
+typedef struct SFReply {
+    Boolean good;
+    Boolean copy;
+    OSType fType;
+    SInt16 vRefNum;
+    SInt16 version;
+    UInt8 fName[64];
+} SFReply;
+
+/* The File Manager's parameter blocks: laid out as on a 68k Mac (two-byte
+ * alignment, as Apple's headers have them on every processor), so the
+ * members of a union line up as they did; pointers are host pointers.
+ * An asynchronous call completes before it returns and then calls
+ * ioCompletion, a host function, with the parameter block. */
+typedef void (*IOCompletionProcPtr)(void *paramBlock);
+typedef IOCompletionProcPtr IOCompletionUPP;
+#pragma pack(push, 2)
+
+typedef struct IOParam {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioRefNum;
+    SInt8 ioVersNum;
+    SInt8 ioPermssn;
+    Ptr ioMisc;
+    Ptr ioBuffer;
+    SInt32 ioReqCount;
+    SInt32 ioActCount;
+    SInt16 ioPosMode;
+    SInt32 ioPosOffset;
+} IOParam;
+
+typedef struct FileParam {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioFRefNum;
+    SInt8 ioFVersNum;
+    SInt8 filler1;
+    SInt16 ioFDirIndex;
+    SInt8 ioFlAttrib;
+    SInt8 ioFlVersNum;
+    FInfo ioFlFndrInfo;
+    SInt32 ioFlNum;
+    SInt16 ioFlStBlk;
+    SInt32 ioFlLgLen;
+    SInt32 ioFlPyLen;
+    SInt16 ioFlRStBlk;
+    SInt32 ioFlRLgLen;
+    SInt32 ioFlRPyLen;
+    UInt32 ioFlCrDat;
+    UInt32 ioFlMdDat;
+} FileParam;
+
+typedef struct VolumeParam {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt32 filler2;
+    SInt16 ioVolIndex;
+    UInt32 ioVCrDate;
+    UInt32 ioVLsBkUp;
+    UInt16 ioVAtrb;
+    UInt16 ioVNmFls;
+    UInt16 ioVDirSt;
+    UInt16 ioVBlLn;
+    UInt16 ioVNmAlBlks;
+    SInt32 ioVAlBlkSiz;
+    SInt32 ioVClpSiz;
+    UInt16 ioAlBlSt;
+    SInt32 ioVNxtFNum;
+    UInt16 ioVFrBlk;
+} VolumeParam;
+
+typedef struct HIoParam {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioRefNum;
+    SInt8 ioVersNum;
+    SInt8 ioPermssn;
+    Ptr ioMisc;
+    Ptr ioBuffer;
+    SInt32 ioReqCount;
+    SInt32 ioActCount;
+    SInt16 ioPosMode;
+    SInt32 ioPosOffset;
+} HIoParam;
+
+typedef struct HFileParam {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioFRefNum;
+    SInt8 ioFVersNum;
+    SInt8 filler1;
+    SInt16 ioFDirIndex;
+    SInt8 ioFlAttrib;
+    SInt8 ioFlVersNum;
+    FInfo ioFlFndrInfo;
+    SInt32 ioDirID;
+    SInt16 ioFlStBlk;
+    SInt32 ioFlLgLen;
+    SInt32 ioFlPyLen;
+    SInt16 ioFlRStBlk;
+    SInt32 ioFlRLgLen;
+    SInt32 ioFlRPyLen;
+    UInt32 ioFlCrDat;
+    UInt32 ioFlMdDat;
+} HFileParam;
+
+typedef struct HVolumeParam {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt32 pfiller2;
+    SInt16 ioVolIndex;
+    UInt32 ioVCrDate;
+    UInt32 ioVLsMod;
+    SInt16 ioVAtrb;
+    UInt16 ioVNmFls;
+    UInt16 ioVBitMap;
+    UInt16 ioVAllocPtr;
+    UInt16 ioVNmAlBlks;
+    SInt32 ioVAlBlkSiz;
+    SInt32 ioVClpSiz;
+    UInt16 ioAlBlSt;
+    SInt32 ioVNxtCNID;
+    UInt16 ioVFrBlk;
+    UInt16 ioVSigWord;
+    SInt16 ioVDrvInfo;
+    SInt16 ioVDRefNum;
+    SInt16 ioVFSID;
+    SInt32 ioVBkUp;
+    UInt16 ioVSeqNum;
+    SInt32 ioVWrCnt;
+    SInt32 ioVFilCnt;
+    SInt32 ioVDirCnt;
+    SInt32 ioVFndrInfo[8];
+} HVolumeParam;
+
+typedef struct HFileInfo {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioFRefNum;
+    SInt8 ioFVersNum;
+    SInt8 filler1;
+    SInt16 ioFDirIndex;
+    SInt8 ioFlAttrib;
+    SInt8 ioACUser;
+    FInfo ioFlFndrInfo;
+    SInt32 ioDirID;
+    SInt16 ioFlStBlk;
+    SInt32 ioFlLgLen;
+    SInt32 ioFlPyLen;
+    SInt16 ioFlRStBlk;
+    SInt32 ioFlRLgLen;
+    SInt32 ioFlRPyLen;
+    UInt32 ioFlCrDat;
+    UInt32 ioFlMdDat;
+    UInt32 ioFlBkDat;
+    FXInfo ioFlXFndrInfo;
+    SInt32 ioFlParID;
+    SInt32 ioFlClpSiz;
+} HFileInfo;
+
+typedef struct DirInfo {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioFRefNum;
+    SInt8 ioFVersNum;
+    SInt8 filler1;
+    SInt16 ioFDirIndex;
+    SInt8 ioFlAttrib;
+    SInt8 ioACUser;
+    DInfo ioDrUsrWds;
+    SInt32 ioDrDirID;
+    UInt16 ioDrNmFls;
+    UInt16 filler3[9];
+    UInt32 ioDrCrDat;
+    UInt32 ioDrMdDat;
+    UInt32 ioDrBkDat;
+    DXInfo ioDrFndrInfo;
+    SInt32 ioDrParID;
+} DirInfo;
+
+typedef struct CMovePBRec {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt32 filler1;
+    StringPtr ioNewName;
+    SInt32 filler2;
+    SInt32 ioNewDirID;
+    SInt32 filler3[2];
+    SInt32 ioDirID;
+} CMovePBRec;
+
+typedef struct WDPBRec {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    UInt16 filler1;
+    SInt16 ioWDIndex;
+    SInt32 ioWDProcID;
+    SInt16 ioWDVRefNum;
+    SInt16 filler2[7];
+    SInt32 ioWDDirID;
+} WDPBRec;
+
+typedef struct FCBPBRec {
+    void * qLink;
+    SInt16 qType;
+    SInt16 ioTrap;
+    Ptr ioCmdAddr;
+    IOCompletionUPP ioCompletion;
+    OSErr ioResult;
+    StringPtr ioNamePtr;
+    SInt16 ioVRefNum;
+    SInt16 ioRefNum;
+    UInt16 filler;
+    SInt16 ioFCBIndx;
+    SInt16 ioFCBobnoxiousfiller;
+    SInt32 ioFCBFlNm;
+    UInt16 ioFCBFlags;
+    SInt16 ioFCBStBlk;
+    SInt32 ioFCBEOF;
+    SInt32 ioFCBPLen;
+    SInt32 ioFCBCrPs;
+    SInt16 ioFCBVRefNum;
+    SInt32 ioFCBClpSiz;
+    SInt32 ioFCBParID;
+} FCBPBRec;
+
+typedef union ParamBlockRec {
+    IOParam ioParam;
+    FileParam fileParam;
+    VolumeParam volumeParam;
+} ParamBlockRec;
+
+typedef union HParamBlockRec {
+    HIoParam ioParam;
+    HFileParam fileParam;
+    HVolumeParam volumeParam;
+} HParamBlockRec;
+
+typedef union CInfoPBRec {
+    HFileInfo hFileInfo;
+    DirInfo dirInfo;
+} CInfoPBRec;
+
+#pragma pack(pop)
+
+typedef ParamBlockRec *ParmBlkPtr;
+typedef HParamBlockRec *HParmBlkPtr;
+typedef CInfoPBRec *CInfoPBPtr;
+typedef CMovePBRec *CMovePBPtr;
+typedef WDPBRec *WDPBPtr;
+typedef FCBPBRec *FCBPBPtr;
+typedef FSSpec *FSSpecPtr;
+
 /* ---- Procedures the Toolbox calls ---- */
 
 typedef Boolean (*ModalFilterProcPtr)(DialogPtr theDialog, EventRecord *theEvent, SInt16 *itemHit);
@@ -83,6 +446,11 @@ typedef void (*ControlActionProcPtr)(ControlHandle arg0, SInt16 arg1);
 typedef struct OpaqueControlActionUPP *ControlActionUPP;
 ControlActionUPP NewControlActionUPP(ControlActionProcPtr proc);
 void DisposeControlActionUPP(ControlActionUPP upp);
+
+typedef Boolean (*FileFilterProcPtr)(CInfoPBRec *pb);
+typedef struct OpaqueFileFilterUPP *FileFilterUPP;
+FileFilterUPP NewFileFilterUPP(FileFilterProcPtr proc);
+void DisposeFileFilterUPP(FileFilterUPP upp);
 
 /* ---- QuickDraw ---- */
 
@@ -331,10 +699,167 @@ OSErr TEToScrap(void);
 
 SInt32 ZeroScrap(void);
 
+/* ---- Files ---- */
+
+OSErr FSMakeFSSpec(SInt16 vRefNum, SInt32 dir_id, ConstStr255Param file_name, FSSpec *spec);
+OSErr FSpOpenDF(const FSSpec *spec, SInt8 perms, SInt16 *refNum_out);
+OSErr FSpOpenRF(const FSSpec *spec, SInt8 perms, SInt16 *refNum_out);
+OSErr FSpCreate(const FSSpec *spec, OSType creator, OSType file_type, SInt16 script);
+OSErr FSpDirCreate(const FSSpec *spec, SInt16 script, SInt32 *created_dir_id);
+OSErr FSpDelete(const FSSpec *spec);
+OSErr FSpGetFInfo(const FSSpec *spec, FInfo *fndr_info);
+OSErr FSpSetFInfo(const FSSpec *spec, const FInfo *fndr_info);
+OSErr FSpRename(const FSSpec *spec, ConstStr255Param new_name);
+OSErr FSpCatMove(const FSSpec *src, const FSSpec *dst);
+OSErr FSpExchangeFiles(const FSSpec *src, const FSSpec *dst);
+SInt16 FSpOpenResFile(const FSSpec *spec, SInt8 perms);
+void FSpCreateResFile(const FSSpec *spec, OSType creator, OSType file_type, SInt16 script);
+OSErr FindFolder(SInt16 vRefNum, OSType folderType, Boolean createFolder, SInt16 *foundVRefNum, SInt32 *foundDirID);
+void CloseResFile(SInt16 rn);
+void UseResFile(SInt16 rn);
+SInt16 CurResFile(void);
+void UpdateResFile(SInt16 rn);
+
+/* ---- Standard File ---- */
+
+void StandardPutFile(ConstStr255Param prompt, ConstStr255Param defaultname, StandardFileReply *replyp);
+void StandardGetFile(FileFilterUPP filef, SInt16 numt, const OSType *tl, StandardFileReply *replyp);
+void SFPutFile(Point p, ConstStr255Param prompt, ConstStr255Param name, void *dh, SFReply *rep);
+void SFGetFile(Point p, ConstStr255Param prompt, FileFilterUPP filef, SInt16 numt, const OSType *tl, void *dh, SFReply *rep);
+
 /* ---- Speech ---- */
 
 OSErr SpeakString(ConstStr255Param textToBeSpoken);
 SInt16 SpeechBusy(void);
+
+/* ---- The File Manager's parameter block calls ---- */
+
+OSErr PBGetCatInfoSync(CInfoPBRec *pb);
+OSErr PBGetCatInfoAsync(CInfoPBRec *pb);
+OSErr PBGetCatInfo(CInfoPBRec *pb, Boolean async);
+OSErr PBSetCatInfoSync(CInfoPBRec *pb);
+OSErr PBSetCatInfoAsync(CInfoPBRec *pb);
+OSErr PBSetCatInfo(CInfoPBRec *pb, Boolean async);
+OSErr PBCatMoveSync(CMovePBRec *pb);
+OSErr PBCatMoveAsync(CMovePBRec *pb);
+OSErr PBCatMove(CMovePBRec *pb, Boolean async);
+OSErr PBGetFCBInfoSync(FCBPBRec *pb);
+OSErr PBGetFCBInfoAsync(FCBPBRec *pb);
+OSErr PBGetFCBInfo(FCBPBRec *pb, Boolean async);
+OSErr PBHGetVolSync(WDPBRec *pb);
+OSErr PBHGetVolAsync(WDPBRec *pb);
+OSErr PBHGetVol(WDPBRec *pb, Boolean async);
+OSErr PBHSetVolSync(WDPBRec *pb);
+OSErr PBHSetVolAsync(WDPBRec *pb);
+OSErr PBHSetVol(WDPBRec *pb, Boolean async);
+OSErr PBOpenWDSync(WDPBRec *pb);
+OSErr PBOpenWDAsync(WDPBRec *pb);
+OSErr PBOpenWD(WDPBRec *pb, Boolean async);
+OSErr PBCloseWDSync(WDPBRec *pb);
+OSErr PBCloseWDAsync(WDPBRec *pb);
+OSErr PBCloseWD(WDPBRec *pb, Boolean async);
+OSErr PBGetWDInfoSync(WDPBRec *pb);
+OSErr PBGetWDInfoAsync(WDPBRec *pb);
+OSErr PBGetWDInfo(WDPBRec *pb, Boolean async);
+OSErr PBHGetFInfoSync(HParamBlockRec *pb);
+OSErr PBHGetFInfoAsync(HParamBlockRec *pb);
+OSErr PBHGetFInfo(HParamBlockRec *pb, Boolean async);
+OSErr PBHSetFInfoSync(HParamBlockRec *pb);
+OSErr PBHSetFInfoAsync(HParamBlockRec *pb);
+OSErr PBHSetFInfo(HParamBlockRec *pb, Boolean async);
+OSErr PBHCreateSync(HParamBlockRec *pb);
+OSErr PBHCreateAsync(HParamBlockRec *pb);
+OSErr PBHCreate(HParamBlockRec *pb, Boolean async);
+OSErr PBHDeleteSync(HParamBlockRec *pb);
+OSErr PBHDeleteAsync(HParamBlockRec *pb);
+OSErr PBHDelete(HParamBlockRec *pb, Boolean async);
+OSErr PBDirCreateSync(HParamBlockRec *pb);
+OSErr PBDirCreateAsync(HParamBlockRec *pb);
+OSErr PBDirCreate(HParamBlockRec *pb, Boolean async);
+OSErr PBHOpenSync(HParamBlockRec *pb);
+OSErr PBHOpenAsync(HParamBlockRec *pb);
+OSErr PBHOpen(HParamBlockRec *pb, Boolean async);
+OSErr PBHOpenDFSync(HParamBlockRec *pb);
+OSErr PBHOpenDFAsync(HParamBlockRec *pb);
+OSErr PBHOpenDF(HParamBlockRec *pb, Boolean async);
+OSErr PBHOpenRFSync(HParamBlockRec *pb);
+OSErr PBHOpenRFAsync(HParamBlockRec *pb);
+OSErr PBHOpenRF(HParamBlockRec *pb, Boolean async);
+OSErr PBHRenameSync(HParamBlockRec *pb);
+OSErr PBHRenameAsync(HParamBlockRec *pb);
+OSErr PBHRename(HParamBlockRec *pb, Boolean async);
+OSErr PBMakeFSSpecSync(HParamBlockRec *pb);
+OSErr PBMakeFSSpecAsync(HParamBlockRec *pb);
+OSErr PBMakeFSSpec(HParamBlockRec *pb, Boolean async);
+OSErr PBHGetVInfoSync(HParamBlockRec *pb);
+OSErr PBHGetVInfoAsync(HParamBlockRec *pb);
+OSErr PBHGetVInfo(HParamBlockRec *pb, Boolean async);
+OSErr PBOpenSync(ParamBlockRec *pb);
+OSErr PBOpenAsync(ParamBlockRec *pb);
+OSErr PBOpen(ParamBlockRec *pb, Boolean async);
+OSErr PBOpenDFSync(ParamBlockRec *pb);
+OSErr PBOpenDFAsync(ParamBlockRec *pb);
+OSErr PBOpenDF(ParamBlockRec *pb, Boolean async);
+OSErr PBOpenRFSync(ParamBlockRec *pb);
+OSErr PBOpenRFAsync(ParamBlockRec *pb);
+OSErr PBOpenRF(ParamBlockRec *pb, Boolean async);
+OSErr PBCloseSync(ParamBlockRec *pb);
+OSErr PBCloseAsync(ParamBlockRec *pb);
+OSErr PBClose(ParamBlockRec *pb, Boolean async);
+OSErr PBReadSync(ParamBlockRec *pb);
+OSErr PBReadAsync(ParamBlockRec *pb);
+OSErr PBRead(ParamBlockRec *pb, Boolean async);
+OSErr PBWriteSync(ParamBlockRec *pb);
+OSErr PBWriteAsync(ParamBlockRec *pb);
+OSErr PBWrite(ParamBlockRec *pb, Boolean async);
+OSErr PBGetEOFSync(ParamBlockRec *pb);
+OSErr PBGetEOFAsync(ParamBlockRec *pb);
+OSErr PBGetEOF(ParamBlockRec *pb, Boolean async);
+OSErr PBSetEOFSync(ParamBlockRec *pb);
+OSErr PBSetEOFAsync(ParamBlockRec *pb);
+OSErr PBSetEOF(ParamBlockRec *pb, Boolean async);
+OSErr PBGetFPosSync(ParamBlockRec *pb);
+OSErr PBGetFPosAsync(ParamBlockRec *pb);
+OSErr PBGetFPos(ParamBlockRec *pb, Boolean async);
+OSErr PBSetFPosSync(ParamBlockRec *pb);
+OSErr PBSetFPosAsync(ParamBlockRec *pb);
+OSErr PBSetFPos(ParamBlockRec *pb, Boolean async);
+OSErr PBFlushFileSync(ParamBlockRec *pb);
+OSErr PBFlushFileAsync(ParamBlockRec *pb);
+OSErr PBFlushFile(ParamBlockRec *pb, Boolean async);
+OSErr PBAllocateSync(ParamBlockRec *pb);
+OSErr PBAllocateAsync(ParamBlockRec *pb);
+OSErr PBAllocate(ParamBlockRec *pb, Boolean async);
+OSErr PBAllocContigSync(ParamBlockRec *pb);
+OSErr PBAllocContigAsync(ParamBlockRec *pb);
+OSErr PBAllocContig(ParamBlockRec *pb, Boolean async);
+OSErr PBCreateSync(ParamBlockRec *pb);
+OSErr PBCreateAsync(ParamBlockRec *pb);
+OSErr PBCreate(ParamBlockRec *pb, Boolean async);
+OSErr PBDeleteSync(ParamBlockRec *pb);
+OSErr PBDeleteAsync(ParamBlockRec *pb);
+OSErr PBDelete(ParamBlockRec *pb, Boolean async);
+OSErr PBRenameSync(ParamBlockRec *pb);
+OSErr PBRenameAsync(ParamBlockRec *pb);
+OSErr PBRename(ParamBlockRec *pb, Boolean async);
+OSErr PBGetVolSync(ParamBlockRec *pb);
+OSErr PBGetVolAsync(ParamBlockRec *pb);
+OSErr PBGetVol(ParamBlockRec *pb, Boolean async);
+OSErr PBSetVolSync(ParamBlockRec *pb);
+OSErr PBSetVolAsync(ParamBlockRec *pb);
+OSErr PBSetVol(ParamBlockRec *pb, Boolean async);
+OSErr PBFlushVolSync(ParamBlockRec *pb);
+OSErr PBFlushVolAsync(ParamBlockRec *pb);
+OSErr PBFlushVol(ParamBlockRec *pb, Boolean async);
+OSErr PBGetFInfoSync(ParamBlockRec *pb);
+OSErr PBGetFInfoAsync(ParamBlockRec *pb);
+OSErr PBGetFInfo(ParamBlockRec *pb, Boolean async);
+OSErr PBSetFInfoSync(ParamBlockRec *pb);
+OSErr PBSetFInfoAsync(ParamBlockRec *pb);
+OSErr PBSetFInfo(ParamBlockRec *pb, Boolean async);
+OSErr PBGetVInfoSync(ParamBlockRec *pb);
+OSErr PBGetVInfoAsync(ParamBlockRec *pb);
+OSErr PBGetVInfo(ParamBlockRec *pb, Boolean async);
 
 /* ---- Accessors ---- */
 

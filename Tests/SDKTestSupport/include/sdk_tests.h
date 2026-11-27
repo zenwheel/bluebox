@@ -16,6 +16,10 @@ const char *sdk_test_modal_filter(void);
 const char *sdk_test_control_action(void);
 const char *sdk_test_resources(void);
 const char *sdk_test_speech(const char *log);
+/* The File Manager and Standard File, in folder dir (a host path). */
+const char *sdk_test_files(const char *dir);
+/* Open Transport against a web server of the test's own on 127.0.0.1. */
+const char *sdk_test_open_transport(void);
 /* No machine needed. */
 const char *sdk_test_memory(void);
 /* BBRun from start to end: the script types, a screenshot is taken. */

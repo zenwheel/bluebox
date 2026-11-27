@@ -508,6 +508,24 @@ static unsigned log_mask(const char *list)
     return m;
 }
 
+/* --file-answer: the paths the next open and save dialogs are answered
+ * with, in turn (as `bluebox run --file-answer` answers them). */
+enum { MAX_ANSWERS = 16 };
+static char *answers[MAX_ANSWERS];
+static int nanswers, next_answer;
+
+static bool answer_file(const machine_file_request *rq, char *path, size_t pathsize, void *ctx)
+{
+    (void)rq;
+    (void)ctx;
+    if (next_answer >= nanswers || !path || !pathsize)
+        return false;
+    snprintf(path, pathsize, "%s", answers[next_answer]);
+    fprintf(stderr, "BlueBoxSDK: file dialog answered with %s\n", answers[next_answer]);
+    next_answer++;
+    return true;
+}
+
 Boolean BBQuitRequested(void) { return quit_called || !running || machine_halted(); }
 
 static void finish(int result)
@@ -521,6 +539,9 @@ static void finish(int result)
         printf("ended: main returned %d after %llu instructions\n", result, (unsigned long long)n);
     fflush(stdout);
     running = false;
+    if (nanswers)
+        machine_set_file_handler(NULL, NULL);
+    nanswers = next_answer = 0;
     /* The machine is left as a host that goes on with it finds it: no
      * limit, no script (Blue Box's tests run one after another). */
     machine_set_instruction_limit(0);
@@ -604,6 +625,10 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
             snprintf(name, sizeof name, "%s", argv[++i]);
         } else if (!strcmp(a, "--log") && next) {
             logs = argv[++i];
+        } else if (!strcmp(a, "--file-answer") && next) {
+            if (nanswers == MAX_ANSWERS)
+                usage("too many --file-answer paths");
+            answers[nanswers++] = argv[++i];
         } else {
             rest[nrest++] = argv[i];
         }
@@ -636,6 +661,8 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
         usage(err);
     }
 
+    if (nanswers)
+        machine_set_file_handler(answer_file, NULL);
     init_managers();
     int result = main_proc(nrest, rest);
     finish(result);

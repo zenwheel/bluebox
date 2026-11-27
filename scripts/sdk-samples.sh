@@ -1,8 +1,10 @@
 #!/bin/sh
 # Build the native SDK's samples (docs/SDK.md) and run each headless with a
 # script, saving screenshots on the way: SDKTextEdit (C: typing, selecting,
-# Copy and Paste, Speak Selection, the About box) and SDKSketch (Swift:
-# drawing in colours).  Speech is logged, not spoken.
+# Copy and Paste, Speak Selection, the About box), SDKSketch (Swift:
+# drawing in colours) and SDKFetch (C: HTTP downloads from a web server
+# started here on 127.0.0.1, saved through Standard File and compared with
+# what was served).  Speech is logged, not spoken.
 #
 # usage: sh scripts/sdk-samples.sh [output folder]   (default .build/sdk-samples)
 set -eu
@@ -13,6 +15,7 @@ mkdir -p "$out"
 cd "$root"
 swift build -c release --product SDKTextEdit >/dev/null
 swift build -c release --product SDKSketch >/dev/null
+swift build -c release --product SDKFetch >/dev/null
 bin=$(swift build -c release --show-bin-path)
 
 # The editor's window is at 30,50 (global); its text starts at 34,54.  A
@@ -35,6 +38,57 @@ keys="$keys,click:242/59,text:2,down:60/420,move:120/380,move:200/430,move:280/3
 keys="$keys,wait:300000,snap:$out/sketch.png,menu:128/1,wait:300000"
 "$bin/SDKSketch" --headless --instructions 40000000 --keys "$keys" >"$out/sketch.txt"
 
-for f in textedit-typed textedit-selection textedit-pasted textedit-about sketch; do
+# SDKFetch: a web server on a free port of 127.0.0.1 serving a temporary
+# folder, a download of each kind (a Content-Length, a redirect, a chunked
+# body), each saved where --file-answer says and compared with the file.
+www=$(mktemp -d "${TMPDIR:-/tmp}/sdkfetch.XXXXXX")
+server=
+cleanup() {
+	if [ -n "$server" ]; then
+		kill "$server" 2>/dev/null || :
+	fi
+	rm -rf "$www"
+}
+trap cleanup EXIT INT TERM
+mkdir "$www/site"
+head -c 300000 /dev/urandom >"$www/site/data.bin"
+printf 'Hello from the web server, as SDKFetch saw it.\n' >"$www/site/hello.txt"
+python3 -I "$root/scripts/sdk-fetch-server.py" "$www/site" "$www/port" 2>"$out/fetch-server.txt" &
+server=$!
+tries=0
+while [ ! -s "$www/port" ]; do
+	tries=$((tries + 1))
+	if [ "$tries" -gt 20 ]; then
+		echo "sdk-samples: the web server did not start" >&2
+		exit 1
+	fi
+	sleep 1
+done
+port=$(cat "$www/port")
+fetch() { # name url-path served-file
+	rm -f "$out/fetched-$1" "$out/._fetched-$1"
+	"$bin/SDKFetch" --headless --instructions 200000000 --file-answer "$out/fetched-$1" \
+		--keys "wait:1500000,snap:$out/fetch-$1-start.png,cmd-g" "http://127.0.0.1:$port$2" --quit \
+		>"$out/fetch-$1.txt"
+	if cmp -s "$www/site/$3" "$out/fetched-$1"; then
+		echo "SDKFetch $1: the same as served"
+	else
+		echo "SDKFetch $1: differs from what was served (see $out/fetch-$1.txt)" >&2
+		exit 1
+	fi
+}
+fetch plain /data.bin data.bin
+fetch redirect /redirect/hello.txt hello.txt
+fetch chunked /chunked/data.bin data.bin
+# The window when a download is done, and the About box.
+"$bin/SDKFetch" --headless --instructions 60000000 --file-answer "$out/fetched-shown" \
+	--keys "wait:1500000,cmd-g,wait:6000000,snap:$out/fetch-done.png,menu:128/1,wait:1000000,snap:$out/fetch-about.png,return" \
+	"http://127.0.0.1:$port/data.bin" >"$out/fetch-shown.txt"
+# https is refused with a message.
+"$bin/SDKFetch" --headless --instructions 8000000 --keys "wait:1500000,cmd-g,wait:1000000,snap:$out/fetch-https.png" \
+	"https://127.0.0.1:$port/data.bin" >"$out/fetch-https.txt" || :
+grep -q "https needs TLS" "$out/fetch-https.txt" || { echo "SDKFetch: https was not refused" >&2; exit 1; }
+
+for f in textedit-typed textedit-selection textedit-pasted textedit-about sketch fetch-done fetch-about fetch-https; do
 	echo "$out/$f.png"
 done

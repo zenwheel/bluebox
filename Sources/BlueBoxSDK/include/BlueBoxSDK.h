@@ -136,6 +136,28 @@ enum { systemFont = 0, applFont = 1, kFontIDNewYork = 2, kFontIDGeneva = 3, kFon
 /* TextEdit */
 enum { teJustLeft = 0, teJustCenter = 1, teJustRight = -1 };
 
+/* The File Manager */
+enum {
+    dskFulErr = -34, nsvErr = -35, ioErr = -36, bdNamErr = -37, fnOpnErr = -38, eofErr = -39, posErr = -40,
+    tmfoErr = -42, fnfErr = -43, wPrErr = -44, fLckdErr = -45, vLckdErr = -46, fBsyErr = -47, dupFNErr = -48,
+    opWrErr = -49, rfNumErr = -51, permErr = -54, wrPermErr = -61, dirNFErr = -120, userCanceledErr = -128,
+};
+enum { fsCurPerm = 0, fsRdPerm = 1, fsWrPerm = 2, fsRdWrPerm = 3, fsRdWrShPerm = 4 };
+enum { fsAtMark = 0, fsFromStart = 1, fsFromLEOF = 2, fsFromMark = 3 };
+enum { fsRtParID = 1, fsRtDirID = 2 };
+enum { smSystemScript = -1 };
+/* FindFolder */
+enum { kOnSystemDisk = -32768, kCreateFolder = 1, kDontCreateFolder = 0 };
+enum {
+    kSystemFolderType = 'macs', kDesktopFolderType = 'desk', kTrashFolderType = 'trsh',
+    kPreferencesFolderType = 'pref', kTemporaryFolderType = 'temp', kDocumentsFolderType = 'docs',
+    kApplicationSupportFolderType = 'asup', kExtensionFolderType = 'extn', kControlPanelFolderType = 'ctrl',
+    kStartupFolderType = 'strt', kAppleMenuFolderType = 'amnu', kFontsFolderType = 'font',
+};
+/* Finder flags (FInfo's fdFlags) */
+enum { kIsOnDesk = 0x0001, kHasCustomIcon = 0x0400, kIsStationery = 0x0800, kNameLocked = 0x1000,
+       kHasBundle = 0x2000, kIsInvisible = 0x4000, kIsAlias = 0x8000 };
+
 #define HiWord(x) ((SInt16)(((UInt32)(x)) >> 16))
 #define LoWord(x) ((SInt16)((UInt32)(x) & 0xFFFF))
 
@@ -159,6 +181,9 @@ typedef int (*BBMainProc)(int argc, char **argv);
  *                          AppleDouble, or a bare fork in the data)
  *   --name NAME            the program's name (by default argv[0]'s)
  *   --log L                Blue Box's log (traps, mem, rsrc ...)
+ *   --file-answer P        answer the next open or save dialog (StandardGetFile,
+ *                          StandardPutFile ...) with host path P, without a
+ *                          panel (repeatable, taken in order)
  * An argument the runtime does not know is the program's. */
 int BBRun(int argc, char **argv, BBMainProc main);
 
@@ -267,6 +292,46 @@ Handle TBHandleToHandle(TBHandle h);
 TBHandle TBNewHandle(const void *data, Size len);
 void TBDisposeHandle(TBHandle h);
 
+/* ---- The File Manager's high-level calls (on the parameter block calls) ----
+ * The FSSpec calls (FSMakeFSSpec, FSpOpenDF, FSpCreate ...), FindFolder and
+ * the PB...Sync / PB...Async calls are in BlueBoxSDK_gen.h.  Counts and
+ * positions are longs, as in classic code; a fork is at most 2 GB. */
+
+OSErr FSOpen(ConstStr255Param fileName, SInt16 vRefNum, SInt16 *refNum);
+OSErr OpenDF(ConstStr255Param fileName, SInt16 vRefNum, SInt16 *refNum);
+OSErr OpenRF(ConstStr255Param fileName, SInt16 vRefNum, SInt16 *refNum);
+OSErr HOpen(SInt16 vRefNum, long dirID, ConstStr255Param fileName, SInt8 permission, SInt16 *refNum);
+OSErr HOpenDF(SInt16 vRefNum, long dirID, ConstStr255Param fileName, SInt8 permission, SInt16 *refNum);
+OSErr HOpenRF(SInt16 vRefNum, long dirID, ConstStr255Param fileName, SInt8 permission, SInt16 *refNum);
+OSErr FSRead(SInt16 refNum, long *count, void *buffPtr);
+OSErr FSWrite(SInt16 refNum, long *count, const void *buffPtr);
+OSErr FSClose(SInt16 refNum);
+OSErr GetEOF(SInt16 refNum, long *logEOF);
+OSErr SetEOF(SInt16 refNum, long logEOF);
+OSErr GetFPos(SInt16 refNum, long *filePos);
+OSErr SetFPos(SInt16 refNum, SInt16 posMode, long posOff);
+OSErr Allocate(SInt16 refNum, long *count);
+OSErr AllocContig(SInt16 refNum, long *count);
+OSErr GetVRefNum(SInt16 refNum, SInt16 *vRefNum);
+OSErr Create(ConstStr255Param fileName, SInt16 vRefNum, OSType creator, OSType fileType);
+OSErr HCreate(SInt16 vRefNum, long dirID, ConstStr255Param fileName, OSType creator, OSType fileType);
+OSErr FSDelete(ConstStr255Param fileName, SInt16 vRefNum);
+OSErr HDelete(SInt16 vRefNum, long dirID, ConstStr255Param fileName);
+OSErr Rename(ConstStr255Param oldName, SInt16 vRefNum, ConstStr255Param newName);
+OSErr HRename(SInt16 vRefNum, long dirID, ConstStr255Param oldName, ConstStr255Param newName);
+OSErr GetFInfo(ConstStr255Param fileName, SInt16 vRefNum, FInfo *fndrInfo);
+OSErr SetFInfo(ConstStr255Param fileName, SInt16 vRefNum, const FInfo *fndrInfo);
+OSErr HGetFInfo(SInt16 vRefNum, long dirID, ConstStr255Param fileName, FInfo *fndrInfo);
+OSErr HSetFInfo(SInt16 vRefNum, long dirID, ConstStr255Param fileName, const FInfo *fndrInfo);
+OSErr DirCreate(SInt16 vRefNum, long parentDirID, ConstStr255Param directoryName, long *createdDirID);
+OSErr CatMove(SInt16 vRefNum, long dirID, ConstStr255Param oldName, long newDirID, ConstStr255Param newName);
+OSErr GetVol(StringPtr volName, SInt16 *vRefNum);
+OSErr SetVol(ConstStr255Param volName, SInt16 vRefNum);
+OSErr FlushVol(ConstStr255Param volName, SInt16 vRefNum);
+OSErr HGetVol(StringPtr volName, SInt16 *vRefNum, long *dirID);
+OSErr HSetVol(ConstStr255Param volName, SInt16 vRefNum, long dirID);
+OSErr GetVInfo(SInt16 drvNum, StringPtr volName, SInt16 *vRefNum, long *freeBytes);
+
 /* ---- Resources ---- */
 
 /* A copy of the resource's data, as a native handle (dispose of it with
@@ -276,6 +341,8 @@ Handle GetResource(ResType type, SInt16 id);
 Handle Get1Resource(ResType type, SInt16 id);
 void ReleaseResource(Handle h);
 OSErr ResError(void);
+
+#include "BlueBoxSDK_OT.h"
 
 #ifdef __cplusplus
 }

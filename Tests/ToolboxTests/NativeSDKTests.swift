@@ -70,6 +70,28 @@ extension BlueBox {
             #expect(passes(sdk_test_speech(log)))
         }
 
+        /// The File Manager from native code: Standard File's answer as an
+        /// FSSpec, FSpCreate, FSWrite and FSRead in 64 KB pieces, the
+        /// parameter block calls (a CInfoPBRec's union as on a Mac, an
+        /// asynchronous call's completion), the calls by directory,
+        /// FindFolder, and StandardGetFile with a native file filter.
+        @Test func fileManagerAndStandardFile() {
+            launch()
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(passes(sdk_test_files(dir.path)))
+        }
+
+        /// Open Transport from native code against a web server on
+        /// 127.0.0.1: names, a TCP endpoint's bind, connect, send and
+        /// receive to the orderly release with a native notifier, a UDP
+        /// datagram to itself, and asynchronous calls completing through
+        /// the notifier with the program's own records.
+        @Test func openTransport() {
+            launch()
+            #expect(passes(sdk_test_open_transport()))
+        }
+
         /// The program's pointers and handles are host memory: more than
         /// 4 GB in one block, and handles that keep their meaning.
         @Test func hostMemoryBeyondFourGigabytes() {
