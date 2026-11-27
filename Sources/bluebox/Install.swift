@@ -4,6 +4,8 @@
 //
 // The bundle's executable is a small sh script that execs `bluebox run`
 // with the application, so the process Launch Services started is ours.
+// With --standalone the bundle carries Blue Box and the program instead
+// (bluebox export's bundle, Export.swift), so it stands alone.
 
 #if canImport(AppKit)
 import AppKit
@@ -214,6 +216,7 @@ func defaultInstallFolder() -> String {
 }
 
 func installCommand(_ args: [String]) {
+    if args.contains("--standalone") { standaloneInstall(args.filter { $0 != "--standalone" }) }
     var source: String?
     var appName: String?
     var folder = defaultInstallFolder()
@@ -335,13 +338,41 @@ func installCommand(_ args: [String]) {
     if pretranslate { pretranslateInstalled(app: app, blueBox: selfPath) }
 }
 
+/// `bluebox install --standalone`: a bundle that stands alone, made as
+/// `bluebox export` makes one (Blue Box, the program and its folder, its
+/// settings, all inside; what it writes in its own folder in Application
+/// Support), in the install folder unless --to says otherwise, replacing
+/// a bundle install made there before.  Not registered with Launch
+/// Services: the Finder finds it there, and it can be moved anywhere.
+private func standaloneInstall(_ args: [String]) -> Never {
+    var pass: [String] = []
+    var launchForTerms: Bool?
+    var pretranslate = false
+    for a in args {
+        switch a {
+        case "--launch-for-terms": launchForTerms = true
+        case "--pretranslate": pretranslate = true
+        default: pass.append(a)
+        }
+    }
+    let bundle = exportCommand(pass, folder: defaultInstallFolder(), launchForTerms: launchForTerms,
+                               replacingInstalled: true)
+    if pretranslate, let info = NSDictionary(contentsOfFile: bundle + "/Contents/Info.plist"),
+       let exe = info["CFBundleExecutable"] as? String {
+        // Its own Blue Box translates, into its own cache.
+        pretranslateInstalled(app: nil, blueBox: bundle + "/Contents/MacOS/" + exe)
+    }
+    exit(0)
+}
+
 /// The program's code translated ahead of its first run, into the JIT's
 /// cache (`bluebox pretranslate`, in a process of its own: it launches the
 /// program as a run would, without running it).
-private func pretranslateInstalled(app: String, blueBox: String) {
+private func pretranslateInstalled(app: String?, blueBox: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: blueBox)
-    p.arguments = ["pretranslate", app]
+    // (A bundle standing alone: its executable runs the program it carries.)
+    p.arguments = app.map { ["pretranslate", $0] } ?? ["--pretranslate"]
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice

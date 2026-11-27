@@ -88,9 +88,14 @@ public enum ExportBundle {
     public static func pack(_ source: String, to dest: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try fm.copyItem(atPath: source, toPath: dest)
+        if !fm.fileExists(atPath: source) && fm.fileExists(atPath: sidecar(source)) {
+            // A program with an empty data fork may be its sidecar alone.
+            fm.createFile(atPath: dest, contents: nil)
+        } else {
+            try fm.copyItem(atPath: source, toPath: dest)
+        }
         var isDir: ObjCBool = false
-        if fm.fileExists(atPath: source, isDirectory: &isDir), !isDir.boolValue {
+        if fm.fileExists(atPath: dest, isDirectory: &isDir), !isDir.boolValue {
             let side = sidecar(source)
             if fm.fileExists(atPath: side) { try fm.copyItem(atPath: side, toPath: sidecar(dest)) }
             try nativeForksToSidecar(dest)
@@ -212,6 +217,134 @@ public enum ExportBundle {
         try unpack(resources + "/" + themesFolder, to: support + "/" + themesFolder)
         try Data(stamp.utf8).write(to: URL(fileURLWithPath: stampPath))
         return app
+    }
+}
+
+// MARK: - Standing alone
+
+extension ExportBundle {
+    /// Where a library may be loaded from on any Mac: the system's own.
+    static func isSystemPath(_ path: String) -> Bool {
+        path.hasPrefix("/usr/lib/") || path.hasPrefix("/System/")
+    }
+
+    static let lcRpath: UInt32 = 0x8000_001C
+    /// LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB.
+    static let lcDylibs: Set<UInt32> = [0xC, 0x8000_0018, 0x8000_001F, 0x20, 0x8000_0023]
+    /// What an absolute search path outside the system becomes: the
+    /// bundle's own Frameworks folder, or (where that doesn't fit) the
+    /// executable's folder.
+    static let rpathInside = ["@executable_path/../Frameworks", "@loader_path"]
+
+    /// The 64-bit Mach-O images in an executable (one, or each of a
+    /// universal file's), as offsets into it.
+    public static func machImages(_ bytes: [UInt8]) -> [Int] {
+        func be32(_ at: Int) -> UInt32 {
+            at + 4 <= bytes.count ? bytes[at..<at + 4].reduce(0) { $0 << 8 | UInt32($1) } : 0
+        }
+        func le32(_ at: Int) -> UInt32 {
+            at + 4 <= bytes.count ? bytes[at..<at + 4].reversed().reduce(0) { $0 << 8 | UInt32($1) } : 0
+        }
+        if le32(0) == 0xFEED_FACF { return [0] }
+        guard be32(0) == 0xCAFE_BABE else { return [] }
+        var out: [Int] = []
+        for i in 0..<Int(min(be32(4), 64)) {
+            let off = Int(be32(8 + i * 20 + 8))
+            if le32(off) == 0xFEED_FACF { out.append(off) }
+        }
+        return out
+    }
+
+    /// Each load command of an image: its command, offset and size.
+    public static func loadCommands(_ bytes: [UInt8], image: Int) -> [(cmd: UInt32, at: Int, size: Int)] {
+        func le32(_ at: Int) -> UInt32 {
+            at + 4 <= bytes.count ? bytes[at..<at + 4].reversed().reduce(0) { $0 << 8 | UInt32($1) } : 0
+        }
+        var out: [(UInt32, Int, Int)] = []
+        var at = image + 32
+        let end = at + Int(le32(image + 20))
+        for _ in 0..<le32(image + 16) {
+            let size = Int(le32(at + 4))
+            guard size >= 8, at + size <= min(end, bytes.count) else { break }
+            out.append((le32(at), at, size))
+            at += size
+        }
+        return out
+    }
+
+    /// The string a load command holds at the offset its third word gives.
+    public static func commandString(_ bytes: [UInt8], at: Int, size: Int) -> String? {
+        let off = Int(bytes[at + 8..<at + 12].reversed().reduce(0) { $0 << 8 | UInt32($1) })
+        guard off >= 12, off < size else { return nil }
+        let s = bytes[at + off..<at + size].prefix { $0 != 0 }
+        return String(decoding: s, as: UTF8.self)
+    }
+
+    /// The executable's search paths for libraries (LC_RPATH) that name a
+    /// folder of this Mac outside the system's (the toolchain's, where
+    /// the build found Swift's libraries) made the bundle's own, in place,
+    /// so the copy refers to nothing outside itself.  Before signing.
+    /// Returns the paths replaced.
+    @discardableResult
+    public static func keepSearchPathsInside(executable: String) throws -> [String] {
+        let url = URL(fileURLWithPath: executable)
+        var bytes = [UInt8](try Data(contentsOf: url))
+        var replaced: [String] = []
+        for image in machImages(bytes) {
+            for c in loadCommands(bytes, image: image) where c.cmd == lcRpath {
+                guard let path = commandString(bytes, at: c.at, size: c.size),
+                      path.hasPrefix("/"), !isSystemPath(path) else { continue }
+                let off = Int(bytes[c.at + 8..<c.at + 12].reversed().reduce(0) { $0 << 8 | UInt32($1) })
+                guard let inside = rpathInside.first(where: { $0.utf8.count < c.size - off }) else { continue }
+                for i in c.at + off..<c.at + c.size { bytes[i] = 0 }
+                for (i, b) in inside.utf8.enumerated() { bytes[c.at + off + i] = b }
+                replaced.append(path)
+            }
+        }
+        if !replaced.isEmpty { try Data(bytes).write(to: url) }
+        return replaced
+    }
+
+    /// What a bundle refers to outside itself, for a Mac without Blue Box
+    /// (or without whatever it names) to lack: libraries and search paths
+    /// of its executables that aren't the system's, absolute paths in its
+    /// Info.plist, and symbolic links that lead out of it.
+    public static func outsideReferences(bundle: String) -> [String] {
+        let fm = FileManager.default
+        let root = (bundle as NSString).standardizingPath
+        var out: [String] = []
+        func outside(_ path: String) -> Bool {
+            path.hasPrefix("/") && !isSystemPath(path) && path != root && !path.hasPrefix(root + "/")
+        }
+        for rel in (try? fm.subpathsOfDirectory(atPath: root)) ?? [] {
+            let path = root + "/" + rel
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: path) {
+                let target = dest.hasPrefix("/") ? dest
+                    : (((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(dest) as NSString).standardizingPath
+                if outside(target) { out.append("\(rel): a link to \(dest)") }
+                continue
+            }
+            guard fm.isExecutableFile(atPath: path),
+                  let data = fm.contents(atPath: path), data.count > 32 else { continue }
+            let bytes = [UInt8](data)
+            for image in machImages(bytes) {
+                for c in loadCommands(bytes, image: image) where c.cmd == lcRpath || lcDylibs.contains(c.cmd) {
+                    guard let s = commandString(bytes, at: c.at, size: c.size), outside(s) else { continue }
+                    let what = c.cmd == lcRpath ? "searches for libraries in" : "loads"
+                    let line = "\(rel): \(what) \(s)"
+                    if !out.contains(line) { out.append(line) }
+                }
+            }
+        }
+        if let info = NSDictionary(contentsOfFile: root + "/Contents/Info.plist") as? [String: Any] {
+            func walk(_ v: Any, _ key: String) {
+                if let s = v as? String, outside(s) { out.append("Info.plist \(key): \(s)") }
+                if let a = v as? [Any] { a.forEach { walk($0, key) } }
+                if let d = v as? [String: Any] { d.forEach { walk($0.value, key + "." + $0.key) } }
+            }
+            info.forEach { walk($0.value, $0.key) }
+        }
+        return out
     }
 }
 

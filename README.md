@@ -147,19 +147,56 @@ that lives in the background can become a menu bar application with
 `install --background`; [The Talking Moose](#the-talking-moose) below
 shows how.
 
-`export` goes further: a Mac application that runs the program on a Mac
-without Blue Box, to copy anywhere or give away (when its licence lets
-you). It carries its own Blue Box, the program's folder, the fonts and
-extensions of Blue Box's System Folder, the program's settings and theme,
-its icon and document types, signed ad hoc or with a Developer ID
-(`--sign`), and notarized when asked (`--notarize` with a notarytool
-keychain profile). What the program saves goes to
-`~/Library/Application Support/<bundle id>`, never into the application.
-The shell's Export as App… does the same:
+The bundle `install` makes leans on Blue Box and the library staying where
+they are. `install --standalone` (in `~/Applications/Blue Box`, or `--to`
+a folder) and `export` (the same bundle, made in the current folder by
+default) make one that stands alone: a Mac application that
+runs the program on a Mac without Blue Box, to move, copy anywhere or give
+away (when its licence lets you). Inside it are its own Blue Box (without
+the updater), the program with both forks (as AppleDouble files) and the
+folder it sits in (its data files, or a CD's contents), the fonts,
+extensions and Apple menu items of Blue Box's System Folder, the program's
+settings (less what belongs to you or this Mac: your name, Internet
+identity, file servers) and theme, its icon, name and document types.
+Nothing is ever written into it, so its signature stays valid: the first
+time it opens, the program's folder is copied to
+`~/Library/Application Support/<bundle id>`, and its System Folder,
+preferences, saved documents, hibernated snapshots and settings changes
+live there, kept across launches wherever the application is moved;
+translations go to `~/Library/Caches/<bundle id>`. Its name is the one in
+the Dock and the menu bar, documents dropped on it open in the program,
+and `--pretranslate` translates its code ahead of the first launch. The
+shell's Export as App… does the same:
 
 ```sh
+bluebox install --standalone SimpleText
 bluebox export SimpleText --to ~/Desktop
 ```
+
+It prints whether the bundle refers to anything outside itself (it
+shouldn't: only macOS's own libraries). Playing QuickTime movies our
+decoders don't handle still needs VLC on that Mac, as it does here.
+
+Signing: a standalone bundle is signed ad hoc by default, which opens on
+this Mac and, on another, once Gatekeeper's warning is answered (Control-click
+→ Open, or System Settings → Privacy & Security → Open Anyway). To hand it to
+others without the warning, sign it with a Developer ID Application
+certificate from the Apple Developer Program and have Apple notarize it:
+
+```sh
+# once: keep your notary credentials in the keychain
+xcrun notarytool store-credentials bluebox-notary --apple-id you@example.com --team-id TEAMID
+# then: sign with the Developer ID, notarize and staple the ticket
+bluebox install --standalone SimpleText --sign "Developer ID Application: Your Name (TEAMID)" \
+    --notarize bluebox-notary
+```
+
+That needs Apple's Command Line Tools (`xcode-select --install`) for
+notarytool and stapler; Blue Box never asks for them itself. The bundle
+is signed from the inside out with the hardened runtime and Blue Box's
+entitlements (the translators' JIT, the microphone and camera, Apple
+events), checked with `codesign --verify --deep --strict`, zipped with
+`ditto`, sent with `notarytool submit --wait` and stapled.
 
 The shell is a window listing the library's applications with their
 settings. Its sidebar's search field finds applications by name or folder,

@@ -154,7 +154,8 @@ import AppKit
 private func exportSource(app: String) -> (folder: String, single: Bool) {
     if let (root, _) = volumeRoot(containing: app) { return (root, false) }
     let parent = (app as NSString).deletingLastPathComponent
-    let top = [defaultLibrary(), defaultDisk(), NSHomeDirectory(), "/"].map { ($0 as NSString).standardizingPath }
+    let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+    let top = [defaultLibrary(), defaultDisk(), home, NSHomeDirectory(), "/"].map { ($0 as NSString).standardizingPath }
     if top.contains((parent as NSString).standardizingPath) { return (app, true) }
     return (parent, false)
 }
@@ -168,10 +169,15 @@ private func folderSize(_ path: String) -> Int {
     return total
 }
 
-func exportCommand(_ args: [String]) {
+/// `bluebox export`, and `bluebox install --standalone` (made in the
+/// install folder, over a bundle install made there before, with the
+/// program asked for its terms if `launchForTerms`).  Returns the bundle.
+@discardableResult
+func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launchForTerms: Bool? = nil,
+                   replacingInstalled: Bool = false) -> String {
     var source: String?
     var appName: String?
-    var folder = FileManager.default.currentDirectoryPath
+    var folder = defaultFolder ?? FileManager.default.currentDirectoryPath
     var bundleName: String?
     var bundleID: String?
     var background = false
@@ -231,7 +237,7 @@ func exportCommand(_ args: [String]) {
     let bundlePath = (folder as NSString).appendingPathComponent(name.replacingOccurrences(of: "/", with: ":") + ".app")
     if fm.fileExists(atPath: bundlePath) {
         let existing = NSDictionary(contentsOfFile: bundlePath + "/Contents/Info.plist")
-        guard force || existing?[ExportBundle.infoKey] != nil else {
+        guard force || existing?[ExportBundle.infoKey] != nil || replacingInstalled && existing?[bundleAppKey] != nil else {
             fail("\(bundlePath) exists and was not made by bluebox export (use --force to replace it)")
         }
     }
@@ -282,6 +288,8 @@ func exportCommand(_ args: [String]) {
         try fm.createDirectory(atPath: resources, withIntermediateDirectories: true)
         try fm.copyItem(atPath: selfPath, toPath: work + "/Contents/MacOS/" + executable)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: work + "/Contents/MacOS/" + executable)
+        // The build's own search paths (the toolchain's folder) not carried.
+        try ExportBundle.keepSearchPathsInside(executable: work + "/Contents/MacOS/" + executable)
 
         let programDest = resources + "/" + ExportBundle.programFolder + "/" + (single ? file : (sourceFolder as NSString).lastPathComponent)
         try ExportBundle.pack(sourceFolder, to: programDest)
@@ -317,7 +325,7 @@ func exportCommand(_ args: [String]) {
             info["CFBundleDocumentTypes"] = nil // it takes no documents
         }
         if background { info["LSUIElement"] = true }
-        try addScripting(&info, resources: resources, app: app)
+        try addScripting(&info, resources: resources, app: app, launchForTerms: launchForTerms)
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: URL(fileURLWithPath: work + "/Contents/Info.plist"))
         try Data("APPL\(info["CFBundleSignature"] as? String ?? "????")".utf8)
@@ -355,6 +363,13 @@ func exportCommand(_ args: [String]) {
     print("  bundle id \(id); its files go to ~/Library/Application Support/\(id)")
     let size = folderSize(bundlePath)
     print("  \(String(format: "%.1f", Double(size) / 1_048_576)) MB, signed \(identity == "-" ? "ad hoc" : "by \(identity)")")
+    let outside = ExportBundle.outsideReferences(bundle: bundlePath)
+    if outside.isEmpty {
+        print("  refers to nothing outside itself but macOS")
+    } else {
+        print("  note: it refers to files outside itself, which another Mac may lack:")
+        outside.forEach { print("    " + $0) }
+    }
     if finder.appIcons.isEmpty { print("  note: no Finder icon found; the application has the generic icon") }
     let types = finder.documentTypes.map(fourCCString).joined(separator: ", ")
     if !types.isEmpty && !background && !isModule { print("  documents: \(types)") }
@@ -375,6 +390,7 @@ func exportCommand(_ args: [String]) {
         print("  notarized and stapled")
     }
     print("  sharing someone else's program is up to you and its licence")
+    return bundlePath
 }
 
 /// Code inside the bundle other than its executable, deepest first:

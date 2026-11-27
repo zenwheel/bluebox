@@ -348,7 +348,8 @@ func usage() -> Never {
           Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt) or BinHex (.hqx)
           files to the library as AppleDouble.  Archives need unar (The Unarchiver).
       bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force] [--background]
-                [--launch-for-terms] [--pretranslate]
+                [--launch-for-terms] [--pretranslate] [--standalone [--bundle-id ID] [--sign identity]
+                [--notarize profile]]
           Make a macOS application bundle for a classic application (default folder
           ~/Applications/Blue Box) with its Finder icon; documents dropped on it open
           in the application; --name gives the bundle another name than the program's.
@@ -361,6 +362,11 @@ func usage() -> Never {
           that (or with --launch-for-terms); every Apple Event it gets goes to the program.
           --pretranslate: the program's code translated ahead of its first run as well
           (bluebox pretranslate).
+          --standalone: a bundle that stands alone, as bluebox export makes (below):
+          Blue Box, the program with its folder and its settings inside, so it can
+          be moved or copied to another Mac without Blue Box; what the program
+          writes (its System Folder, preferences, documents, snapshots) goes to
+          ~/Library/Application Support/<bundle id>.  Signed ad hoc unless --sign.
       bluebox pretranslate <app-or-archive> [run options]
           Translate the program's code into the JIT's cache ahead of its first run, as a
           run would (the same settings and run options: --68k, --cpu, --jit-cache ...):

@@ -3848,10 +3848,12 @@ static const char *system_folder_path(void)
 {
     if (!sys_folder[0]) {
         snprintf(sys_folder, sizeof sys_folder, "%s/System Folder", disk_path());
-        char base[PATH_MAX], old[PATH_MAX];
+        char base[PATH_MAX], old[PATH_MAX], disk[PATH_MAX];
         data_folder(base, sizeof base);
         snprintf(old, sizeof old, "%s/System Folder", base);
-        if (!is_dir(sys_folder) && is_dir(old))
+        /* Only into Blue Box's own disk, never an exported application's. */
+        snprintf(disk, sizeof disk, "%s/Macintosh HD", base);
+        if (!strcmp(disk_path(), disk) && !is_dir(sys_folder) && is_dir(old))
             rename(old, sys_folder);
     }
     make_dirs(sys_folder);

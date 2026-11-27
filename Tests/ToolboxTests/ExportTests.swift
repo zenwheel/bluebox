@@ -366,6 +366,122 @@ import Testing
         let settings = (info[ExportBundle.infoKey] as? [String: Any])?[ExportInfo.settings] as? [String: Any]
         #expect(settings?["appearance"] as? String == "Gilded")
     }
+    // MARK: - Standing alone (install --standalone)
+
+    /// A 64-bit Mach-O with the load commands given: (cmd, string, offset
+    /// of the string, size of the command).
+    private func machO(_ commands: [(UInt32, String, Int, Int)]) -> [UInt8] {
+        func le32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8(v >> (8 * UInt32($0)) & 0xFF) } }
+        var cmds: [UInt8] = []
+        for (cmd, s, off, size) in commands {
+            var c = le32(cmd) + le32(UInt32(size)) + le32(UInt32(off))
+            c += [UInt8](repeating: 0, count: off - 12) + Array(s.utf8)
+            c += [UInt8](repeating: 0, count: size - c.count)
+            cmds += c
+        }
+        return le32(0xFEED_FACF) + le32(0x0100_000C) + le32(0) + le32(2) + le32(UInt32(commands.count))
+            + le32(UInt32(cmds.count)) + le32(0) + le32(0) + cmds + [UInt8](repeating: 0x90, count: 64)
+    }
+
+    @Test func searchPathsOutsideTheSystemBecomeTheBundles() throws {
+        let dir = tempDir().path
+        let exe = dir + "/tool"
+        let xcode = "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-6.2/macosx"
+        let bytes = machO([(0x8000_001C, "/usr/lib/swift", 12, 32),
+                           (0x8000_001C, xcode, 12, 120),
+                           (0x8000_001C, "/opt/x", 12, 24), // too short for either: kept
+                           (0xC, "/usr/lib/libSystem.B.dylib", 24, 56),
+                           (0x8000_0018, "@rpath/Sparkle.framework/Versions/B/Sparkle", 24, 72)])
+        try Data(bytes).write(to: URL(fileURLWithPath: exe))
+        #expect(chmod(exe, 0o755) == 0)
+        #expect(try ExportBundle.keepSearchPathsInside(executable: exe) == [xcode])
+        let after = [UInt8](try Data(contentsOf: URL(fileURLWithPath: exe)))
+        #expect(after.count == bytes.count)
+        let rpaths = ExportBundle.loadCommands(after, image: 0).filter { $0.cmd == 0x8000_001C }
+            .compactMap { ExportBundle.commandString(after, at: $0.at, size: $0.size) }
+        #expect(rpaths == ["/usr/lib/swift", "@executable_path/../Frameworks", "/opt/x"])
+        // Nothing else moved.
+        #expect(after[0..<32] == bytes[0..<32] && after.suffix(64) == bytes.suffix(64))
+        // Done twice, nothing more to do.
+        #expect(try ExportBundle.keepSearchPathsInside(executable: exe).isEmpty)
+    }
+
+    @Test func outsideReferencesFindWhatABundleLeansOn() throws {
+        let fm = FileManager.default
+        let app = tempDir().path + "/Lean.app"
+        try fm.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: app + "/Contents/Resources", withIntermediateDirectories: true)
+        let exe = app + "/Contents/MacOS/Lean"
+        try Data(machO([(0x8000_001C, "/usr/lib/swift", 12, 32), (0x8000_001C, "@loader_path", 12, 32),
+                        (0xC, "/usr/lib/libSystem.B.dylib", 24, 56),
+                        (0x8000_0018, "/opt/homebrew/lib/libvlc.dylib", 24, 64)])).write(to: URL(fileURLWithPath: exe))
+        #expect(chmod(exe, 0o755) == 0)
+        let info: [String: Any] = ["CFBundleExecutable": "Lean", "ClassicApplicationPath": "/Users/u/Library/x",
+                                   "Inside": app + "/Contents/Resources", "Sys": "/System/Library/x"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
+        try fm.createSymbolicLink(atPath: app + "/Contents/Resources/out", withDestinationPath: "/Users/u/Program")
+        try fm.createSymbolicLink(atPath: app + "/Contents/Resources/in", withDestinationPath: "../MacOS/Lean")
+        let found = ExportBundle.outsideReferences(bundle: app)
+        #expect(found.sorted() == ["Contents/MacOS/Lean: loads /opt/homebrew/lib/libvlc.dylib",
+                                   "Contents/Resources/out: a link to /Users/u/Program",
+                                   "Info.plist ClassicApplicationPath: /Users/u/Library/x"])
+    }
+
+    /// `bluebox install --standalone`: the bundle export makes, in the
+    /// folder given, over a bundle `install` made there; it refers to
+    /// nothing outside itself; moved and copied to other folders it runs
+    /// on a Mac with no Blue Box, its files kept in its own folder in
+    /// Application Support from one launch to the next, the bundle never
+    /// written; and Blue Box's own old System Folder is left alone.
+    @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+    func standaloneInstallMovesAndKeepsItsFiles() throws {
+        let bluebox = blueboxExecutable()!
+        let fm = FileManager.default
+        let home = tempDir().path
+        let src = savingProgram(in: tempDir().path + "/Saver Folder")
+        let out = tempDir().path
+        // A launcher bundle install made earlier: replaced.
+        try fm.createDirectory(atPath: out + "/Saver.app/Contents", withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["ClassicApplicationPath": src], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: out + "/Saver.app/Contents/Info.plist"))
+        var r = run(bluebox, ["install", "--standalone", src, "--to", out], home: home)
+        #expect(r.0 == 0, "\(r.1)")
+        #expect(r.1.contains("refers to nothing outside itself"), "\(r.1)")
+        #expect(!fm.fileExists(atPath: home + "/Applications"))
+        let app = out + "/Saver.app"
+        let info = try #require(NSDictionary(contentsOfFile: app + "/Contents/Info.plist") as? [String: Any])
+        #expect(info[ExportBundle.infoKey] != nil && info["ClassicApplicationPath"] == nil)
+        #expect(info["CFBundleName"] as? String == "Saver")
+        #expect(ExportBundle.outsideReferences(bundle: app).isEmpty)
+        #expect(run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], home: home).0 == 0)
+
+        // Another Mac: a fresh home, with only an old Blue Box System Folder
+        // that is not this application's.
+        let elsewhere = tempDir().path
+        let oldSystem = elsewhere + "/Library/Application Support/Blue Box/System Folder"
+        try fm.createDirectory(atPath: oldSystem, withIntermediateDirectories: true)
+        let first = tempDir().path + "/Saver.app"
+        try fm.moveItem(atPath: app, toPath: first)
+        r = run(first + "/Contents/MacOS/Saver", ["--headless", "--max", "5000000"], home: elsewhere)
+        #expect(r.0 == 0 && r.1.contains("ExitToShell"), "\(r.1)")
+        let support = elsewhere + "/Library/Application Support/" + (info["CFBundleIdentifier"] as? String ?? "")
+        let saved = support + "/Program/Saver Folder/Saved"
+        #expect(fm.fileExists(atPath: saved), "\(r.1)")
+        #expect(fm.fileExists(atPath: support + "/Macintosh HD/System Folder"))
+        #expect(fm.fileExists(atPath: oldSystem))
+        // What it saved is there for a copy of it in another folder.
+        try Data("kept".utf8).write(to: URL(fileURLWithPath: saved))
+        let second = tempDir().path + "/Copy of Saver.app"
+        try fm.copyItem(atPath: first, toPath: second)
+        r = run(second + "/Contents/MacOS/Saver", ["--headless", "--max", "5000000"], home: elsewhere)
+        #expect(r.0 == 0, "\(r.1)")
+        #expect(fm.contents(atPath: saved) == Data("kept".utf8))
+        for bundle in [first, second] {
+            #expect(!fm.fileExists(atPath: bundle + "/Contents/Resources/Program/Saver Folder/Saved"))
+            #expect(run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], home: home).0 == 0)
+        }
+    }
 }
 
 /// The package's folder.
