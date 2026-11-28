@@ -253,49 +253,194 @@
     dispatcher: TranslationDispatch
     selector: 0x0E
 
-# Private calls Macintosh Easy Open kept for installers (Installer VISE
-# makes them), routed by its dispatch table like the public ones: an
-# installed application's 'open' and 'kind' resources go into the desktop
-# database, and Easy Open's own records there.  The names are ours.
+# Macintosh Easy Open's private calls (Mac OS 8's "Mac OS Easy Open"
+# exports them by these names from its "Translation" library, whose glue
+# gives each one's selector and parameter sizes).  The installers' four
+# (Installer VISE makes them when Gestalt says there is a Translation
+# Manager) keep an application's 'open' and 'kind' resources in the desktop
+# database; the rest are the Finder's: the types an application opens with
+# translation (to highlight it under a dragged document), the documents
+# dropped on an application or opened from it translated first, and the
+# choice when a document's application is missing.
 - function:
-    name: AddAppTranslationInfoToDesktop
+    name: InstallDesktopResources
     return: OSErr
     args:
       - name: dtRefNum
         type: INTEGER
     dispatcher: TranslationDispatch
     selector: 0x17
-    ppc: false
 
 - function:
-    name: ShouldAddTranslationDesktopRecord
+    name: PreflightPaulIconInstall
     return: Boolean
     args:
       - name: dtPB
         type: Ptr
     dispatcher: TranslationDispatch
     selector: 0x2B
-    ppc: false
 
 - function:
-    name: MarkTranslationDesktopDatabase
+    name: LeaveOurMarkOnTheTree
     return: OSErr
     args:
       - name: dtRefNum
         type: INTEGER
     dispatcher: TranslationDispatch
     selector: 0x2F
-    ppc: false
 
 - function:
-    name: CheckTranslationDesktopDatabase
+    name: WeveBeenToThisTreeBefore
     return: OSErr
     args:
       - name: dtRefNum
         type: INTEGER
     dispatcher: TranslationDispatch
     selector: 0x30
-    ppc: false
+
+- function:
+    name: GetTranslatorMgrGlobalsLocation
+    return: Ptr
+    returnreg: D0
+    dispatcher: TranslationDispatch
+    selector: 0x03
+
+- function:
+    name: GetTranslationPaths
+    return: INTEGER
+    args:
+      - name: srcDocument
+        type: Ptr
+      - name: dstDocType
+        type: OSType
+      - name: maxResultCount
+        type: uint16_t
+      - name: resultBuffer
+        type: Ptr
+    dispatcher: TranslationDispatch
+    selector: 0x2C
+
+- function:
+    name: RebuildAllTranslationLists
+    return: OSErr
+    dispatcher: TranslationDispatch
+    selector: 0x0D
+
+- function:
+    name: InitDialogSequence
+    return: OSErr
+    args:
+      - name: documentCount
+        type: LONGINT
+    dispatcher: TranslationDispatch
+    selector: 0x0F
+
+- function:
+    name: FindAlternateCreator
+    return: OSErr
+    args:
+      - name: vRefNum
+        type: INTEGER
+      - name: dirID
+        type: LONGINT
+      - name: name
+        type: Ptr
+      - name: fileType
+        type: OSType
+      - name: fileCreator
+        type: OSType
+      - name: reserved1
+        type: Boolean
+      - name: reserved2
+        type: LONGINT
+      - name: alternateCreator
+        type: Ptr
+    dispatcher: TranslationDispatch
+    selector: 0x10
+
+- function:
+    name: HandleOpenDocument
+    return: OSErr
+    args:
+      - name: document
+        type: Ptr
+      - name: application
+        type: Ptr
+      - name: reserved1
+        type: Boolean
+      - name: reserved2
+        type: LONGINT
+      - name: translated
+        type: Ptr
+      - name: canceled
+        type: Ptr
+      - name: reserved3
+        type: Boolean
+      - name: reserved4
+        type: LONGINT
+    dispatcher: TranslationDispatch
+    selector: 0x11
+
+- function:
+    name: IsOpenableTypeListValid
+    return: Boolean
+    args:
+      - name: appSignature
+        type: OSType
+      - name: stamp
+        type: LONGINT
+    dispatcher: TranslationDispatch
+    selector: 0x12
+
+- function:
+    name: GetOpenableTypeList
+    return: OSErr
+    args:
+      - name: vRefNum
+        type: INTEGER
+      - name: dirID
+        type: LONGINT
+      - name: name
+        type: Ptr
+      - name: fileType
+        type: OSType
+      - name: fileCreator
+        type: OSType
+      - name: stamp
+        type: Ptr
+      - name: typeList
+        type: Ptr
+    dispatcher: TranslationDispatch
+    selector: 0x13
+
+- function:
+    name: ZeroScrapTranslationNotification
+    return: OSErr
+    dispatcher: TranslationDispatch
+    selector: 0x19
+
+- function:
+    name: ResetDoubleClickFlag
+    return: OSErr
+    dispatcher: TranslationDispatch
+    selector: 0x32
+
+- function:
+    name: BeginTranslate
+    return: OSErr
+    args:
+      - name: documentCount
+        type: LONGINT
+      - name: hasFolders
+        type: Boolean
+    dispatcher: TranslationDispatch
+    selector: 0x33
+
+- function:
+    name: EndTranslate
+    return: OSErr
+    dispatcher: TranslationDispatch
+    selector: 0x34
 
 # TranslationExtensions.h: calls a translator makes back to the Translation Manager
 - function:

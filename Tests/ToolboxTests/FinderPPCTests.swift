@@ -94,11 +94,11 @@ extension BlueBox {
         @Test func theTranslationManagersFinderHalf() {
             Rest.boot()
             let g = Rest.call("GetTranslatorMgrGlobalsLocation")
-            #expect(g != 0 && rd32(g) != 0 && rd32(rd32(g) + 0x28) == 0)
+            #expect(g != 0 && rd32(g) != 0 && rd32(rd32(g) + 0x28) == 1) // Translation Choices on
             #expect(Rest.call("GetTranslatorMgrGlobalsLocation") == g)
             #expect(Rest.signed("RebuildAllTranslationLists") == 0)
             #expect(Rest.call("IsOpenableTypeListValid", [0, 0]) == 0)
-            #expect(Rest.signed("GetOpenableTypeList", [0, 0, 0, 0, 0, 0, 0]) == -3025)
+            #expect(Rest.signed("GetOpenableTypeList", [0, 0, 0, 0, 0, 0, 0]) == -50) // no name, no list (EasyOpenTests has the rest)
             #expect(Rest.signed("WeveBeenToThisTreeBefore", [0xFFFF]) == 0)
         }
 

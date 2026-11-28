@@ -919,7 +919,6 @@ S	Toolbox/finder.c	pentry	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/finder.c	apple_items	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/finder_ppc.c	overrides	-	-	128	d4952237c72370b5	a54438cbe2b41587
 S	Toolbox/finder_ppc.c	icon_device	-	-	4	d4952237c72370b5	4984645b460455b1
-S	Toolbox/finder_ppc.c	xlat_globals_ptr	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/finder_ppc.c	listeners	-	-	96	d4952237c72370b5	b2e677bc0613d566
 S	Toolbox/fmap.c	files	-	-	512	1fa7ce4d810c5da4	df6b1132620d0ebe
 S	Toolbox/fmap.c	views	-	-	1280	cff5a9db3eba8685	8ae92829b62acc27
@@ -1922,6 +1921,7 @@ S	Toolbox/timemgr.c	vbl_ticks	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/timemgr.c	system_vbl	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/translation.c	host_xlators_off	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/translation.c	always_pick	-	-	1	d4952237c72370b5	a6aba2e36699f918
+S	Toolbox/translation.c	nchains	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/translation.c	nspecs	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/translation.c	ngroups	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/translation.c	nxlators	-	-	4	d4952237c72370b5	b34e18f570e7c710
@@ -1931,6 +1931,11 @@ S	Toolbox/translation.c	groups	-	-	6144	d4952237c72370b5	dbecd8e28d4cf625
 S	Toolbox/translation.c	specs	-	-	81920	d4952237c72370b5	71ef4ae022797f2d
 S	Toolbox/translation.c	xlators	-	-	576	d4952237c72370b5	a18d7851f83bd051
 S	Toolbox/translation.c	scrap_cache	-	-	16	d4952237c72370b5	961d1c1b505bbd38
+S	Toolbox/translation.c	globals_cell	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/translation.c	sequence	-	-	12	d4952237c72370b5	a9a8f15668390602
+S	Toolbox/translation.c	chosen	-	-	164	d4952237c72370b5	3c2b246190a0da52
+S	Toolbox/translation.c	lists_stamp	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/translation.c	chains	-	-	2816	d4952237c72370b5	7dd4b891e03eac97
 S	Toolbox/trap.c	last_trapword	-	-	2	d4952237c72370b5	6fce0cd82d5f48e1
 S	Toolbox/trap.c	native_count	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/trap.c	natives	-	-	196608	734d854d3c31b9cb	15f9df5f55a52f75
@@ -2687,6 +2692,7 @@ Y	383c4a9afd44a58b	S	16	bytes@0x00=9fd7d7c6b4c5d1e4;len@0x08=4984645b460455b1;gu
 Y	387960ce2865ee5e	A	4096	24fa16e46ec9be9d
 Y	39188a3d87afa347	S	40	data_start@0x00=4984645b460455b1;map_start@0x04=4984645b460455b1;data_len@0x08=4984645b460455b1;map_len@0x0c=4984645b460455b1;file_attrs@0x10=6fce0cd82d5f48e1;entries@0x18=0c39f59312cc714e;count@0x20=abcd60c15ef2d649
 Y	39200dda62fbbccd	S	16	app@0x00=3f8fbaebd5612a91;suite@0x08=3f8fbaebd5612a91
+Y	39441e3e2c0b2f6e	S	88	x@0x00=b34e18f570e7c710;src@0x04=11735df51bc2c1d3;dst@0x18=11735df51bc2c1d3;x2@0x2c=b34e18f570e7c710;mid@0x30=11735df51bc2c1d3;mid2@0x44=11735df51bc2c1d3
 Y	397d7de7dc5dcbec	S	336	id@0x00=4984645b460455b1;thread@0x04=4984645b460455b1;notify_queue@0x08=4984645b460455b1;term1@0x0c=4984645b460455b1;term2@0x10=4984645b460455b1;type@0x14=4984645b460455b1;weight@0x18=4984645b460455b1;resumer@0x1c=4984645b460455b1;status@0x20=b34e18f570e7c710;terminated@0x24=a6aba2e36699f918;created@0x28=003ae18bf90d2c1c;exception_queue@0x30=4984645b460455b1;blocked_on@0x34=4984645b460455b1;storage@0x38=95efcc850914303a;next@0x0138=536be30b64041266;waiting@0x0140=a6aba2e36699f918;wait_until@0x0148=003ae18bf90d2c1c
 Y	39886eac356cffcd	P	*cevent
 Y	39d6e2d9a5490f8f	S	1344	tag@0x00=95efcc850914303a;valid@0x0100=031284654fe43be2;data@0x0140=70af6b0752e0f4db
@@ -2706,6 +2712,7 @@ Y	3b9f421f304b88a4	A	256	fa04c8ee7312c78b
 Y	3bea4909e8f44d4f	S	24	n@0x00=b34e18f570e7c710;e@0x08=a05faf49e42dc5c8;media_scale@0x10=b34e18f570e7c710;movie_scale@0x14=b34e18f570e7c710
 Y	3bf47884ce1eb6fa	A	64	55c3b6ab350e741e
 Y	3c11c870770a4aca	E	4	A_WORD=0,A_SPACE=1,A_BREAK=2,A_BOX=3
+Y	3c2b246190a0da52	S	164	valid@0x00=a6aba2e36699f918;vref@0x02=7579d81a04189ef3;dir@0x04=b34e18f570e7c710;name@0x08=031284654fe43be2;app@0x48=4984645b460455b1;p@0x4c=39441e3e2c0b2f6e
 Y	3c3ed1ef1b92d3f3	S	40	d@0x00=597248f181587f55;rn@0x08=7579d81a04189ef3;pack@0x0c=4984645b460455b1;flags@0x10=4984645b460455b1;ctls@0x14=4984645b460455b1;zone@0x18=4984645b460455b1;name@0x1c=4984645b460455b1;serial@0x20=a6aba2e36699f918
 Y	3c4fb0feee09ae7b	A	13	4984645b460455b1
 Y	3cbb73a22a39897c	A	32	f04026aa81ca21f2
@@ -3079,6 +3086,7 @@ Y	7c52143cb224cade	A	8	c74fba84668e5ba7
 Y	7d5bd4728b70e888	A	1100	71afa73e9abbc280
 Y	7d668779d65db13b	S	16	file_type@0x00=4984645b460455b1;from@0x04=4984645b460455b1;to@0x08=4984645b460455b1;flags@0x0c=4984645b460455b1
 Y	7dd32e7084cbf887	A	4096	d43fd672725904f0
+Y	7dd4b891e03eac97	A	32	39441e3e2c0b2f6e
 Y	7de264eafc6b865d	S	24	on@0x00=a6aba2e36699f918;config@0x01=0235eaff5a564ddf;minute@0x14=b34e18f570e7c710
 Y	7de72d861ab4dbba	A	70	71afa73e9abbc280
 Y	7e2af5c142034b41	P	*hit
@@ -3328,6 +3336,7 @@ Y	a884d9fd661bb435	S	2888	used@0x00=a6aba2e36699f918;url@0x01=aed46b2759dc8470;s
 Y	a904bcf01021d4fa	A	5	3f8fbaebd5612a91
 Y	a935e729b0df3c85	S	1668	n@0x00=b34e18f570e7c710;e@0x04=c82d4f189bd905ae
 Y	a99efcd66bc6ad7b	P	*hostgl_ctx
+Y	a9a8f15668390602	S	12	count@0x00=b34e18f570e7c710;folders@0x04=a6aba2e36699f918;depth@0x08=b34e18f570e7c710
 Y	a9e1ae21743d8dbf	A	6	71afa73e9abbc280
 Y	aa2664222f81734d	S	132	r@0x00=f401b27e78cd3183;n@0x80=b34e18f570e7c710
 Y	aa8b7976a1c1370f	S	104	type@0x00=b34e18f570e7c710;s@0x08=0ea09361901e85fd;data@0x18=0ea09361901e85fd;pub@0x28=0ea09361901e85fd;an@0x38=021a74a3293fdf58;av@0x40=021a74a3293fdf58;nattr@0x48=4984645b460455b1;empty@0x4c=a6aba2e36699f918;closed@0x4d=a6aba2e36699f918;pos@0x50=4984645b460455b1;kids@0x58=92b3648d1c63f332;nkids@0x60=4984645b460455b1;cap@0x64=4984645b460455b1

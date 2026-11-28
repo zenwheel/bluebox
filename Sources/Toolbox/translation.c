@@ -37,9 +37,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "carbonrest.h"
 #include "filemgr_internal.h"
+#include "hibernate.h"
 #include "qd_internal.h"
 #include "tb_internal.h"
 #include "trap.h"
@@ -87,6 +90,7 @@ static struct {
 } groups[MAX_GROUPS];
 static tspec specs[MAX_SPECS];
 static int nxlators, ngroups, nspecs;
+static int nchains; /* the two-translator ways handed out (chains, below) */
 static bool scanned;          /* the folders looked through, this run */
 static bool host_xlators_off; /* the host's translators not offered */
 static bool always_pick;      /* choose the first way without asking (tests, scripted runs) */
@@ -95,13 +99,15 @@ void machine_set_host_translators(bool on) { host_xlators_off = !on; }
 void machine_set_translation_autopick(bool on) { always_pick = on; }
 
 static void scrap_cache_reset(void);
+static void private_reset(void);
 
 /* A new run: nothing known yet. */
 void translation_reset(void)
 {
-    nxlators = ngroups = nspecs = 0;
+    nxlators = ngroups = nspecs = nchains = 0;
     scanned = false;
     scrap_cache_reset();
+    private_reset();
 }
 
 /* A translator's routine (TranslationExtensions.h's Do... calls): the
@@ -173,9 +179,265 @@ static void read_list(int x, gaddr h, bool scrap)
     }
 }
 
-/* A translator's lists, asked of it once: a handle with an empty list in
- * it (a modDate of 0, so a translator comparing it with its own always
- * fills it). */
+/* ---- The lists kept between runs ----
+ * Easy Open kept the translators' lists in the desktop database, so a
+ * startup asked only the translators that had changed.  Here they are
+ * kept in a host file of the cache folder ("Translator Lists"): a line
+ * for each translator file's component, with the file's and its resource
+ * fork's sizes and dates, what DoGetFileTranslationList and
+ * DoGetScrapTranslationList answered and the lists they gave.  A line
+ * whose file has changed is asked again, and all of them after Blue Box
+ * itself changes (the first line names its build: a translator that ran
+ * into something since put right shouldn't keep what it said then). */
+
+#define MAX_KEPT 96
+typedef struct {
+    char path[1024];
+    uint32_t type, sub, manu;
+    int64_t stamp[4];  /* the data fork's and the ._ file's sizes and dates */
+    int32_t result[2]; /* the file and scrap lists' answers (1: not asked) */
+    uint8_t *list[2];
+    uint32_t len[2];
+} kept_list;
+BB_HOST static char cache_dir[1024];
+BB_HOST static kept_list *kept;
+BB_HOST static int nkept;
+BB_HOST static bool kept_loaded, kept_dirty, kept_bypass;
+
+static void kept_free(void)
+{
+    for (int i = 0; i < nkept; i++)
+        for (int k = 0; k < 2; k++)
+            bb_host_free(kept[i].list[k]);
+    bb_host_free(kept);
+    kept = NULL;
+    nkept = 0;
+    kept_loaded = kept_dirty = false;
+}
+
+void machine_set_translator_cache(const char *dir)
+{
+    kept_free();
+    snprintf(cache_dir, sizeof cache_dir, "%s", dir ? dir : "");
+}
+
+static bool kept_on(void)
+{
+    const char *env = getenv("BLUEBOX_TRANSLATOR_CACHE");
+    if (env && !strcmp(env, "0"))
+        return false;
+    return cache_dir[0] != 0;
+}
+
+static int64_t mtime_ns(const struct stat *st)
+{
+#ifdef __APPLE__
+    return (int64_t)st->st_mtimespec.tv_sec * 1000000000 + st->st_mtimespec.tv_nsec;
+#else
+    return (int64_t)st->st_mtim.tv_sec * 1000000000 + st->st_mtim.tv_nsec;
+#endif
+}
+
+/* A translator file's sizes and dates, its data fork's and its resource
+ * fork's (the ._ file beside it, where the host keeps that). */
+static void file_stamp(const char *path, int64_t out[4])
+{
+    struct stat st;
+    memset(out, 0, 4 * sizeof *out);
+    if (!stat(path, &st)) {
+        out[0] = (int64_t)st.st_size;
+        out[1] = mtime_ns(&st);
+    }
+    char side[1100];
+    const char *slash = strrchr(path, '/');
+    if (slash)
+        snprintf(side, sizeof side, "%.*s/._%s", (int)(slash - path), path, slash + 1);
+    else
+        snprintf(side, sizeof side, "._%s", path);
+    if (!stat(side, &st)) {
+        out[2] = (int64_t)st.st_size;
+        out[3] = mtime_ns(&st);
+    }
+}
+
+static const char kept_name[] = "Translator Lists";
+
+static uint8_t *hex_in(const char *s, uint32_t *len)
+{
+    *len = 0;
+    if (!strcmp(s, "-"))
+        return NULL;
+    size_t n = strlen(s) / 2;
+    uint8_t *b = bb_host_malloc(n ? n : 1);
+    for (size_t i = 0; i < n; i++) {
+        unsigned v;
+        if (sscanf(s + 2 * i, "%2x", &v) != 1)
+            break;
+        b[i] = (uint8_t)v;
+    }
+    *len = (uint32_t)n;
+    return b;
+}
+
+/* Lines of: "xlat1", type, subtype, manufacturer, the four stamps, then
+ * for the file list and the scrap list its answer and its bytes in hex
+ * ("-" for none), a field kept empty, and the file's path, separated by
+ * tabs. */
+static void kept_load(void)
+{
+    if (kept_loaded)
+        return;
+    kept_loaded = true;
+    char path[1100];
+    snprintf(path, sizeof path, "%s/%s", cache_dir, kept_name);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *text = size > 0 ? bb_host_malloc((size_t)size + 1) : NULL;
+    if (!text || fread(text, 1, (size_t)size, f) != (size_t)size) {
+        bb_host_free(text);
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    text[size] = 0;
+    kept = bb_host_calloc(MAX_KEPT, sizeof *kept);
+    char build[33], first[48];
+    hb_build_id(build);
+    snprintf(first, sizeof first, "build %s\n", build);
+    if (strncmp(text, first, strlen(first))) {
+        bb_host_free(text);
+        return;
+    }
+    for (char *line = text + strlen(first), *next; line && *line && nkept < MAX_KEPT; line = next) {
+        next = strchr(line, '\n');
+        if (next)
+            *next++ = 0;
+        char *field[14];
+        int nf = 0;
+        for (char *p = line; p && nf < 14; nf++) {
+            field[nf] = p;
+            p = strchr(p, '\t');
+            if (p)
+                *p++ = 0;
+        }
+        if (nf != 14 || strcmp(field[0], "xlat1") || !field[13][0])
+            continue;
+        kept_list *k = &kept[nkept++];
+        memset(k, 0, sizeof *k);
+        k->type = (uint32_t)strtoul(field[1], NULL, 16);
+        k->sub = (uint32_t)strtoul(field[2], NULL, 16);
+        k->manu = (uint32_t)strtoul(field[3], NULL, 16);
+        for (int i = 0; i < 4; i++)
+            k->stamp[i] = strtoll(field[4 + i], NULL, 10);
+        for (int i = 0; i < 2; i++) {
+            k->result[i] = (int32_t)strtol(field[8 + 2 * i], NULL, 10);
+            k->list[i] = hex_in(field[9 + 2 * i], &k->len[i]);
+        }
+        snprintf(k->path, sizeof k->path, "%s", field[13]);
+    }
+    bb_host_free(text);
+}
+
+static void kept_save(void)
+{
+    if (!kept_dirty || !kept_on())
+        return;
+    kept_dirty = false;
+    char path[1100], tmp[1120];
+    snprintf(path, sizeof path, "%s/%s", cache_dir, kept_name);
+    snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+    /* the folder, as the JIT's is made */
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", cache_dir);
+    for (char *p = dir + 1; *p; p++)
+        if (*p == '/') {
+            *p = 0;
+            mkdir(dir, 0755);
+            *p = '/';
+        }
+    mkdir(dir, 0755);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return;
+    char build[33];
+    hb_build_id(build);
+    fprintf(f, "build %s\n", build);
+    for (int i = 0; i < nkept; i++) {
+        const kept_list *k = &kept[i];
+        fprintf(f, "xlat1\t%08X\t%08X\t%08X", k->type, k->sub, k->manu);
+        for (int j = 0; j < 4; j++)
+            fprintf(f, "\t%lld", (long long)k->stamp[j]);
+        for (int j = 0; j < 2; j++) {
+            fprintf(f, "\t%d\t", (int)k->result[j]);
+            if (!k->list[j])
+                fputc('-', f);
+            for (uint32_t b = 0; b < k->len[j]; b++)
+                fprintf(f, "%02X", k->list[j][b]);
+        }
+        fprintf(f, "\t\t%s\n", k->path);
+    }
+    if (fclose(f) || rename(tmp, path))
+        remove(tmp);
+}
+
+/* The kept lists of a translator, if its file hasn't changed since. */
+static kept_list *kept_find(const char *path, uint32_t type, uint32_t sub, uint32_t manu, const int64_t stamp[4])
+{
+    if (!kept_on() || kept_bypass)
+        return NULL;
+    kept_load();
+    for (int i = 0; i < nkept; i++)
+        if (!strcmp(kept[i].path, path) && kept[i].type == type && kept[i].sub == sub && kept[i].manu == manu)
+            return memcmp(kept[i].stamp, stamp, sizeof kept[i].stamp) ? NULL : &kept[i];
+    return NULL;
+}
+
+static void kept_store(const char *path, uint32_t type, uint32_t sub, uint32_t manu, const int64_t stamp[4],
+                       const int32_t result[2], gaddr const lists[2])
+{
+    if (!kept_on())
+        return;
+    kept_load();
+    if (!kept)
+        kept = bb_host_calloc(MAX_KEPT, sizeof *kept);
+    kept_list *k = NULL;
+    for (int i = 0; i < nkept && !k; i++)
+        if (!strcmp(kept[i].path, path) && kept[i].type == type && kept[i].sub == sub && kept[i].manu == manu)
+            k = &kept[i];
+    if (!k) {
+        if (nkept >= MAX_KEPT)
+            return;
+        k = &kept[nkept++];
+    }
+    for (int j = 0; j < 2; j++)
+        bb_host_free(k->list[j]);
+    memset(k, 0, sizeof *k);
+    snprintf(k->path, sizeof k->path, "%s", path);
+    k->type = type;
+    k->sub = sub;
+    k->manu = manu;
+    memcpy(k->stamp, stamp, sizeof k->stamp);
+    for (int j = 0; j < 2; j++) {
+        k->result[j] = result[j];
+        gaddr h = lists[j];
+        uint32_t len = h && rd32(h) && !result[j] ? (uint32_t)tb_GetHandleSize(h) : 0;
+        if (len) {
+            k->list[j] = bb_host_malloc(len);
+            gget(k->list[j], rd32(h), len);
+            k->len[j] = len;
+        }
+    }
+    kept_dirty = true;
+}
+
+/* A translator's lists, asked of it once (or kept from an earlier run
+ * when its file hasn't changed): a handle with an empty list in it (a
+ * modDate of 0, so a translator comparing it with its own always fills
+ * it). */
 static void add_xlator(uint32_t cid)
 {
     if (nxlators >= MAX_XLATORS)
@@ -187,10 +449,33 @@ static void add_xlator(uint32_t cid)
     xlators[x].cid = cid;
     xlators[x].sig = manu; /* a translator's signature: Easy Open's are told apart by manufacturer */
     xlators[x].cflags = components_flags(cid);
+    char path[1024];
+    int64_t stamp[4];
+    bool from_file = components_path(cid, path, sizeof path);
+    if (from_file)
+        file_stamp(path, stamp);
+    kept_list *k = from_file ? kept_find(path, type, sub, manu, stamp) : NULL;
+    if (k) {
+        for (int scrap = 0; scrap < 2; scrap++) {
+            if (k->result[scrap] || !k->list[scrap])
+                continue;
+            gaddr h = tb_NewHandle((int32_t)k->len[scrap], false, true);
+            if (!h)
+                break;
+            gput(rd32(h), k->list[scrap], k->len[scrap]);
+            read_list(x, h, scrap);
+            tb_DisposeHandle(h);
+        }
+        LOGF(LOG_TRAPS, "  translator '%.4s': lists kept from an earlier run\n",
+             (char *)&(uint32_t){ __builtin_bswap32(manu) });
+        return;
+    }
     uint32_t ci = xopen(x);
     if (!ci)
         return;
     uint32_t f = xlators[x].cflags & (kSupportsFileTranslation | kSupportsScrapTranslation);
+    int32_t result[2] = { 1, 1 };
+    gaddr lists[2] = { 0, 0 };
     for (int scrap = 0; scrap < 2; scrap++) {
         if (f && !(f & (scrap ? kSupportsScrapTranslation : kSupportsFileTranslation)))
             continue;
@@ -203,9 +488,21 @@ static void add_xlator(uint32_t cid)
             read_list(x, h, scrap);
         LOGF(LOG_TRAPS, "  translator '%.4s': %s list %d\n", (char *)&(uint32_t){ __builtin_bswap32(manu) },
              scrap ? "scrap" : "file", (int)r);
-        tb_DisposeHandle(h);
+        if (getenv("BLUEBOX_XLAT_DUMP") && !r) {
+            uint32_t n = (uint32_t)tb_GetHandleSize(h);
+            for (uint32_t i = 0; i < n; i += 4)
+                fprintf(stderr, "%08X%c", rd32(rd32(h) + i), (i / 4) % 8 == 7 ? '\n' : ' ');
+            fprintf(stderr, "\n");
+        }
+        result[scrap] = r;
+        lists[scrap] = h;
     }
     components_close(ci);
+    if (from_file)
+        kept_store(path, type, sub, manu, stamp, result, lists);
+    for (int scrap = 0; scrap < 2; scrap++)
+        if (lists[scrap])
+            tb_DisposeHandle(lists[scrap]);
 }
 
 /* Whether a translator is still registered. */
@@ -311,6 +608,21 @@ static void scan_folders(void)
 
 uint32_t hostxlat_register(void); /* hostxlat.c */
 
+/* What the translators' lists say, as a number that changes when they do
+ * (never 0): the Finder's openable type lists are good while it holds. */
+static uint32_t lists_stamp;
+
+static void lists_changed(void)
+{
+    uint32_t h = 2166136261u;
+    for (int x = 0; x < nxlators; x++)
+        h = (h ^ xlators[x].cid ^ xlators[x].sig) * 16777619u;
+    for (int i = 0; i < nspecs; i++)
+        h = (h ^ specs[i].format ^ specs[i].type) * 16777619u;
+    h = (h ^ (uint32_t)ngroups) * 16777619u;
+    lists_stamp = h ? h : 1;
+}
+
 /* Every translator, its lists asked for once: the folders' (looked
  * through at the first call of a run), the host's, and any a program
  * registered itself since. */
@@ -325,6 +637,7 @@ static void refresh(void)
             hostxlat_register();
         scan_folders();
     }
+    int before = nxlators;
     for (uint32_t c = components_find_next(0, T("xlat"), 0, 0); c; c = components_find_next(c, T("xlat"), 0, 0)) {
         bool known = false;
         for (int x = 0; x < nxlators && !known; x++)
@@ -332,6 +645,9 @@ static void refresh(void)
         if (!known)
             add_xlator(c);
     }
+    if (nxlators != before)
+        lists_changed();
+    kept_save();
 }
 
 /* The type a translation's destination is made as. */
@@ -354,13 +670,33 @@ static tspec get_tspec(gaddr p)
 /* ---- Documents and their translations ---- */
 
 /* One way to translate a document: a translator, its source format for
- * the document and a destination format. */
+ * the document and a destination format; or two translators one after
+ * the other, the second taking what the first makes (mid, as the first
+ * makes it; mid2, as the second takes it), when no one translator makes
+ * the document what is wanted.  x < 0: no translation (an application
+ * opening the document as it is). */
 typedef struct {
     int x;
     tspec src, dst;
+    int x2;
+    tspec mid, mid2;
 } xpath;
 
 #define MAX_PATHS 64
+
+static xpath one_step(int x, const tspec *src, const tspec *dst)
+{
+    return (xpath){ x, *src, *dst, -1, { 0 }, { 0 } };
+}
+
+/* The same way: the same translators to the same format. */
+static bool same_way(const xpath *a, const xpath *b)
+{
+    return a->x == b->x && a->x2 == b->x2 && a->dst.format == b->dst.format && dst_type(&a->dst) == dst_type(&b->dst);
+}
+
+/* The translator that makes the destination (the second of two). */
+static int last_xlator(const xpath *p) { return p->x2 >= 0 ? p->x2 : p->x; }
 
 static int16_t doc_info(gaddr doc, uint32_t *type, uint32_t *creator)
 {
@@ -379,17 +715,26 @@ static bool creator_matches(uint32_t want, uint32_t creator)
     return !want || want == T("????") || want == creator;
 }
 
+/* Whether a translator's source takes what another's destination makes:
+ * the same format, or a source of the file type it is made as. */
+static bool feeds(const tspec *made, const tspec *src)
+{
+    return src->format == made->format || (src->type && src->type == dst_type(made));
+}
+
 /* Every way the translators make the document into a type (0: any), at
- * most max; the number. */
+ * most max; the number.  Two translators one after the other only make
+ * what no one of them does. */
 static int doc_paths(gaddr doc, uint32_t want, xpath *out, int max)
 {
     uint32_t type, creator;
     if (!doc || doc_info(doc, &type, &creator))
         return 0;
     refresh();
-    int n = 0;
+    xpath one[MAX_PATHS];
+    int n1 = 0;
     gaddr found = tb_NewPtr(4, false, true);
-    for (int x = 0; x < nxlators && n < max; x++) {
+    for (int x = 0; x < nxlators && n1 < MAX_PATHS; x++) {
         if (!alive(x))
             continue;
         bool has = false;
@@ -407,43 +752,107 @@ static int doc_paths(gaddr doc, uint32_t want, xpath *out, int max)
             format = rd32(found);
             components_close(ci);
         }
+        LOGF(LOG_TRAPS, "  translator '%.4s' identifies '%.4s' as '%.4s': %d\n",
+             (char *)&(uint32_t){ __builtin_bswap32(xlators[x].sig) }, (char *)&(uint32_t){ __builtin_bswap32(type) },
+             (char *)&(uint32_t){ __builtin_bswap32(format) }, (int)r);
         if (r && r != badComponentSelector)
             continue;
-        for (int g = 0; g < ngroups && n < max; g++) {
+        /* By the format it said; when none of its sources is that format
+         * (MacLinkPlus names a Word 5 document 'MSW5' and lists the
+         * 'WDBN' type), by the type and creator, as for one that can't say. */
+        bool by_format = false;
+        for (int g = 0; g < ngroups && r == noErr && !by_format; g++)
+            for (int i = 0; groups[g].xlator == x && !groups[g].scrap && i < groups[g].nsrc && !by_format; i++)
+                by_format = specs[groups[g].src + i].format == format;
+        for (int g = 0; g < ngroups && n1 < MAX_PATHS; g++) {
             if (groups[g].xlator != x || groups[g].scrap)
                 continue;
             const tspec *src = NULL;
             for (int i = 0; i < groups[g].nsrc && !src; i++) {
                 const tspec *s = &specs[groups[g].src + i];
-                if (r == noErr ? s->format == format
-                               : (s->type ? s->type == type : s->format == type) && creator_matches(s->creator, creator))
+                if (by_format ? s->format == format
+                              : (s->type ? s->type == type : s->format == type) && creator_matches(s->creator, creator))
                     src = s;
             }
             if (!src)
                 continue;
-            for (int i = 0; i < groups[g].ndst && n < max; i++) {
+            for (int i = 0; i < groups[g].ndst && n1 < MAX_PATHS; i++) {
                 const tspec *d = &specs[groups[g].dst + i];
-                if (d->format == src->format || (want && dst_type(d) != want))
+                if (d->format == src->format)
                     continue;
+                xpath p = one_step(x, src, d);
                 bool dup = false;
-                for (int k = 0; k < n && !dup; k++)
-                    dup = out[k].x == x && out[k].dst.format == d->format && dst_type(&out[k].dst) == dst_type(d);
+                for (int k = 0; k < n1 && !dup; k++)
+                    dup = same_way(&one[k], &p);
                 if (!dup)
-                    out[n++] = (xpath){ x, *src, *d };
+                    one[n1++] = p;
             }
         }
     }
     if (found)
         tb_DisposePtr(found);
+    int n = 0;
+    for (int k = 0; k < n1 && n < max; k++)
+        if (!want || dst_type(&one[k].dst) == want)
+            out[n++] = one[k];
+    /* Two steps: what one translator makes taken by another's source. */
+    for (int k = 0; k < n1 && n < max; k++) {
+        const xpath *a = &one[k];
+        for (int g = 0; g < ngroups && n < max; g++) {
+            int y = groups[g].xlator;
+            if (groups[g].scrap || y == a->x || !alive(y))
+                continue;
+            const tspec *mid2 = NULL;
+            for (int i = 0; i < groups[g].nsrc && !mid2; i++)
+                if (feeds(&a->dst, &specs[groups[g].src + i]))
+                    mid2 = &specs[groups[g].src + i];
+            if (!mid2)
+                continue;
+            for (int i = 0; i < groups[g].ndst && n < max; i++) {
+                const tspec *d = &specs[groups[g].dst + i];
+                if (d->format == mid2->format || d->format == a->src.format || d->format == a->dst.format ||
+                    dst_type(d) == type || (want && dst_type(d) != want))
+                    continue;
+                bool direct = false;
+                for (int j = 0; j < n1 && !direct; j++)
+                    direct = one[j].dst.format == d->format || dst_type(&one[j].dst) == dst_type(d);
+                if (direct)
+                    continue;
+                xpath p = { a->x, a->src, *d, y, a->dst, *mid2 };
+                bool dup = false;
+                for (int j = 0; j < n && !dup; j++)
+                    dup = out[j].x2 >= 0 && out[j].dst.format == p.dst.format && dst_type(&out[j].dst) == dst_type(&p.dst);
+                if (!dup)
+                    out[n++] = p;
+            }
+        }
+    }
     return n;
+}
+
+/* The two-translator ways handed out in FileTranslationSpecs: the spec's
+ * translationSystemInfo names one of them ('XC' and its number). */
+#define MAX_CHAINS 32
+#define CHAIN_TAG 0x58430000u
+static xpath chains[MAX_CHAINS];
+
+static uint32_t chain_id(const xpath *p)
+{
+    for (int i = 0; i < nchains; i++)
+        if (same_way(&chains[i], p) && chains[i].src.format == p->src.format)
+            return CHAIN_TAG | (uint32_t)i;
+    int i = nchains < MAX_CHAINS ? nchains++ : MAX_CHAINS - 1;
+    chains[i] = *p;
+    return CHAIN_TAG | (uint32_t)i;
 }
 
 static void put_path(gaddr out, const xpath *p)
 {
-    if (!out)
+    if (!out || p->x < 0)
         return;
     wr32(out, xlators[p->x].sig);
-    wr32(out + 4, xlators[p->x].cid); /* translationSystemInfo: ours */
+    /* translationSystemInfo: ours, the component (or the two's way) */
+    wr32(out + 4, p->x2 >= 0 ? chain_id(p) : xlators[p->x].cid);
     put_tspec(out + 8, &p->src);
     put_tspec(out + 8 + kFileTypeSpecSize, &p->dst);
 }
@@ -462,6 +871,25 @@ static int spec_xlator(gaddr spec)
         if (xlators[x].sig == rd32(spec) && alive(x))
             return x;
     return -1;
+}
+
+/* The way a FileTranslationSpec names (one translator's, or two's); false
+ * for none. */
+static bool spec_path(gaddr spec, xpath *out)
+{
+    if (!spec)
+        return false;
+    uint32_t info = rd32(spec + 4);
+    if ((info & 0xFFFF0000u) == CHAIN_TAG && (int)(info & 0xFFFF) < nchains) {
+        *out = chains[info & 0xFFFF];
+        return alive(out->x) && alive(out->x2) && xlators[out->x].sig == rd32(spec);
+    }
+    int x = spec_xlator(spec);
+    if (x < 0)
+        return false;
+    tspec s = get_tspec(spec + 8), d = get_tspec(spec + 8 + kFileTypeSpecSize);
+    *out = one_step(x, &s, &d);
+    return true;
 }
 
 static void clear_spec(gaddr spec)
@@ -685,7 +1113,23 @@ typedef struct {
     xpath p;
     char app[64];
     char path[1024]; /* the application's host file, when one was chosen among all */
+    uint32_t creator; /* and its signature */
 } choice;
+
+/* Who translates: "<translator>", or "<first> and <second>". */
+static void way_by(const xpath *p, char *out, size_t n)
+{
+    char a[64], b[64];
+    if (!components_name(xlators[p->x].cid, a, sizeof a) || !a[0])
+        snprintf(a, sizeof a, "a translator");
+    if (p->x2 < 0) {
+        snprintf(out, n, "%s", a);
+        return;
+    }
+    if (!components_name(xlators[p->x2].cid, b, sizeof b) || !b[0])
+        snprintf(b, sizeof b, "another translator");
+    snprintf(out, n, "%s, then %s", a, b);
+}
 
 /* The dialog Easy Open showed: the document, then each way (the
  * application, what the document becomes and by whose translator), the
@@ -729,6 +1173,10 @@ static int ask_choice(const char *docname, const choice *c, int n)
     ITEM(10, 10, 58, width - 10, 8 | 0x80, prompt);
     for (int i = 0; i < n; i++) {
         char line[256], kind[64];
+        if (c[i].p.x < 0) { /* the application opens it as it is */
+            ITEM(66 + i * 20, 20, 84 + i * 20, width - 10, 6, c[i].app);
+            continue;
+        }
         uint32_t t = dst_type(&c[i].p.dst);
         kind_of(0, t, c[i].p.dst.creator, kind, sizeof kind);
         if (!strcmp(kind, "document")) {
@@ -737,9 +1185,8 @@ static int ask_choice(const char *docname, const choice *c, int n)
                 if (T(known_kinds[k].type) == t)
                     snprintf(kind, sizeof kind, "%s", known_kinds[k].kind);
         }
-        char via[64];
-        if (!components_name(xlators[c[i].p.x].cid, via, sizeof via) || !via[0])
-            snprintf(via, sizeof via, "a translator");
+        char via[140];
+        way_by(&c[i].p, via, sizeof via);
         if (c[i].app[0])
             snprintf(line, sizeof line, "%s: %s, by %s", c[i].app, kind, via);
         else
@@ -799,7 +1246,7 @@ static int paths_into(gaddr doc, const uint32_t *types, int ntypes, const char *
             if (dst_type(&ps[i].dst) == types[t]) {
                 bool dup = false;
                 for (int k = 0; k < n && !dup; k++)
-                    dup = out[k].p.x == ps[i].x && out[k].p.dst.format == ps[i].dst.format;
+                    dup = same_way(&out[k].p, &ps[i]);
                 if (dup)
                     continue;
                 memset(&out[n], 0, sizeof out[n]);
@@ -1049,6 +1496,41 @@ static int16_t translate(gaddr src, gaddr dst, int x, const tspec *s, const tspe
     return (int16_t)r;
 }
 
+/* A way: one translator's, or two's through a file in the Temporary
+ * Items folder made by the first, taken by the second and deleted. */
+static int16_t translate_path(gaddr src, gaddr dst, const xpath *p, uint32_t creator)
+{
+    if (p->x < 0)
+        return badTranslationSpecErr;
+    if (p->x2 < 0)
+        return translate(src, dst, p->x, &p->src, &p->dst, creator);
+    gaddr vp = tb_NewPtr(8, false, true), tmp = tb_NewPtr(FSSpec_SIZEOF, false, true),
+          name = tb_NewPtr(64, false, true);
+    int16_t err = memFullErr;
+    if (vp && tmp && name && (err = tb_FindFolder(-1, (int32_t)T("temp"), 1, vp, vp + 2)) == noErr) {
+        char base[64], s[64];
+        rest_pstr_get(src + FSSpec_name_off, base, sizeof base);
+        err = dupFNErr;
+        for (int k = 1; k < 100 && err == dupFNErr; k++) {
+            snprintf(s, sizeof s, "%.20s (Translating %d)", base, k);
+            rest_pstr_put(name, s, 31);
+            if (tb_FSMakeFSSpec((int16_t)rd16(vp), (int32_t)rd32(vp + 2), name, tmp) == fnfErr)
+                err = noErr;
+        }
+        if (!err)
+            err = translate(src, tmp, p->x, &p->src, &p->mid, 0);
+        if (!err) {
+            err = translate(tmp, dst, p->x2, &p->mid2, &p->dst, creator);
+            tb_FSpDelete(tmp);
+        }
+    }
+    gaddr ps[] = { vp, tmp, name };
+    for (size_t i = 0; i < 3; i++)
+        if (ps[i])
+            tb_DisposePtr(ps[i]);
+    return err;
+}
+
 /* The name for a translated copy: "Name (Converted)", "Name (Converted
  * 2)" ... (Easy Open's), or the translator's own when it makes one
  * (kTranslatorCanGenerateFilename), in the document's folder, else the
@@ -1140,10 +1622,10 @@ static bool open_as(gaddr doc, const uint32_t *types, int ntypes, const char *ap
     int k = n ? ask_choice(docname, c, n) : -1;
     *err = !n ? noTranslationPathErr : k < 0 ? userCanceledErr : noErr;
     if (k >= 0) {
-        if (!converted_spec(doc, c[k].p.x, &c[k].p.dst, out))
+        if (!converted_spec(doc, last_xlator(&c[k].p), &c[k].p.dst, out))
             *err = dupFNErr;
         else
-            *err = translate(doc, out, c[k].p.x, &c[k].p.src, &c[k].p.dst, creator);
+            *err = translate_path(doc, out, &c[k].p, creator);
     }
     bb_free(c);
     return k >= 0 && !*err;
@@ -1170,8 +1652,9 @@ bool xlat_open_chosen(const char *path, const uint32_t *types, int ntypes, char 
     return done;
 }
 
-/* The types Standard File offers for a program's list: the list and the
- * types translators make into them, at most max. */
+/* The types Standard File offers for a program's list: the list, the
+ * types translators make into them, and those two translators one after
+ * the other do, at most max. */
 int xlat_extend_types(const uint32_t *types, int ntypes, uint32_t *out, int max)
 {
     int n = 0;
@@ -1180,17 +1663,34 @@ int xlat_extend_types(const uint32_t *types, int ntypes, uint32_t *out, int max)
     if (!g_cpu)
         return n;
     refresh();
+    bool *into = bb_calloc((size_t)(ngroups ? ngroups : 1), sizeof *into, BB_BYTES);
     for (int g = 0; g < ngroups; g++) {
         if (groups[g].scrap || !alive(groups[g].xlator))
             continue;
-        bool into = false;
-        for (int i = 0; i < groups[g].ndst && !into; i++)
-            into = type_in(dst_type(&specs[groups[g].dst + i]), types, ntypes);
-        for (int i = 0; into && i < groups[g].nsrc; i++) {
+        for (int i = 0; i < groups[g].ndst && !into[g]; i++)
+            into[g] = type_in(dst_type(&specs[groups[g].dst + i]), types, ntypes);
+        for (int i = 0; into[g] && i < groups[g].nsrc; i++) {
             const tspec *s = &specs[groups[g].src + i];
             add_type(out, &n, max, s->type ? s->type : s->format);
         }
     }
+    for (int h = 0; h < ngroups; h++) {
+        if (groups[h].scrap || into[h] || !alive(groups[h].xlator))
+            continue;
+        bool feeding = false;
+        for (int g = 0; g < ngroups && !feeding; g++) {
+            if (!into[g] || groups[g].xlator == groups[h].xlator)
+                continue;
+            for (int i = 0; i < groups[h].ndst && !feeding; i++)
+                for (int j = 0; j < groups[g].nsrc && !feeding; j++)
+                    feeding = feeds(&specs[groups[h].dst + i], &specs[groups[g].src + j]);
+        }
+        for (int i = 0; feeding && i < groups[h].nsrc; i++) {
+            const tspec *s = &specs[groups[h].src + i];
+            add_type(out, &n, max, s->type ? s->type : s->format);
+        }
+    }
+    bb_free(into);
     return n;
 }
 
@@ -1248,53 +1748,113 @@ void xlat_open_event(gaddr evt)
             tb_DisposePtr(ps[i]);
 }
 
-/* A document whose own application is missing (the Finder's open): the
- * applications there are and what each opens, the ways of making the
- * document one of those, and the one the user picks; the translated
- * document and its application (host paths). */
+/* The ways of opening a document whose own application is missing: the
+ * applications there are that open its type as it is (when native), and
+ * those that open what a translator makes of it, at most max. */
+static int ways_without_app(gaddr doc, bool native, choice *c, int max)
+{
+    uint32_t type, dcreator;
+    if (doc_info(doc, &type, &dcreator))
+        return 0;
+    xpath ps[MAX_PATHS];
+    int np = doc_paths(doc, 0, ps, MAX_PATHS), n = 0;
+    gaddr aspec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    char path[1024];
+    uint32_t creator;
+    for (int a = 0; aspec && (np || native) && n < max && a < 400 && fm_appl_at(a, path, sizeof path, &creator); a++) {
+        if (!fm_host_exists(path))
+            continue;
+        fm_spec_for_path(path, aspec);
+        uint32_t types[kMaxTypes];
+        int nt = app_types(aspec, types, kMaxTypes);
+        if (type_in(T("****"), types, nt))
+            continue; /* anything: not an application for this document */
+        bool dup = false;
+        for (int k = 0; k < n && !dup; k++)
+            dup = !strcmp(c[k].path, path);
+        if (dup)
+            continue;
+        if (native && type_in(type, types, nt)) {
+            memset(&c[n], 0, sizeof c[n]);
+            c[n].p.x = c[n].p.x2 = -1;
+            rest_pstr_get(aspec + FSSpec_name_off, c[n].app, sizeof c[n].app);
+            snprintf(c[n].path, sizeof c[n].path, "%s", path);
+            c[n].creator = creator;
+            n++;
+            continue;
+        }
+        for (int i = 0; i < np && n < max; i++) {
+            if (!type_in(dst_type(&ps[i].dst), types, nt))
+                continue;
+            memset(&c[n], 0, sizeof c[n]);
+            c[n].p = ps[i];
+            rest_pstr_get(aspec + FSSpec_name_off, c[n].app, sizeof c[n].app);
+            snprintf(c[n].path, sizeof c[n].path, "%s", path);
+            c[n].creator = creator;
+            c[n].p.dst.creator = creator;
+            n++;
+        }
+    }
+    if (aspec)
+        tb_DisposePtr(aspec);
+    return n;
+}
+
+/* A document given at launch to a program without high-level events (its
+ * AppFiles: CountAppFiles and GetAppFiles read them from AppParmHandle):
+ * one of a type it doesn't open, translated for it first when that can be
+ * done (the user choosing when there are several ways), as Easy Open did
+ * as the Finder launched it.  The program's resource file is the current
+ * one.  The translated copy (a host path), or false to give it as it is. */
+bool xlat_launch_document(const char *path, char *out, size_t outsize)
+{
+    if (!g_cpu || g_is_finder)
+        return false;
+    uint32_t types[kMaxTypes];
+    int ntypes = current_types(types, kMaxTypes), own = 0;
+    set_res_err(noErr);
+    for (int i = 0; i < ntypes; i++)
+        if (types[i] != T("****"))
+            types[own++] = types[i];
+    if (!own)
+        return false;
+    gaddr doc = tb_NewPtr(FSSpec_SIZEOF, false, true), conv = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    bool done = false;
+    if (doc && conv) {
+        char name[64];
+        rest_pstr_get(LM_CurApName, name, sizeof name);
+        int16_t err;
+        fm_spec_for_path(path, doc);
+        done = open_as(doc, types, own, name, 0, conv, &err) && host_path_of(conv, out, outsize);
+    }
+    if (doc)
+        tb_DisposePtr(doc);
+    if (conv)
+        tb_DisposePtr(conv);
+    return done;
+}
+
+/* A document whose own application is missing (the Finder's open, for
+ * programs that send it): the applications there are and what each opens,
+ * the ways of making the document one of those, and the one the user
+ * picks; the translated document and its application (host paths). */
 int16_t xlat_open_without_app(const char *doc_path, char *app, size_t appsize, char *out, size_t outsize)
 {
     if (!g_cpu)
         return noTranslationPathErr;
-    gaddr doc = tb_NewPtr(FSSpec_SIZEOF, false, true), aspec = tb_NewPtr(FSSpec_SIZEOF, false, true),
-          conv = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    gaddr doc = tb_NewPtr(FSSpec_SIZEOF, false, true), conv = tb_NewPtr(FSSpec_SIZEOF, false, true);
     choice *c = bb_calloc(MAX_PATHS, sizeof *c, BB_BYTES);
-    int n = 0;
     int16_t err = noTranslationPathErr;
-    if (doc && aspec && conv) {
+    if (doc && conv) {
         fm_spec_for_path(doc_path, doc);
-        xpath ps[MAX_PATHS];
-        int np = doc_paths(doc, 0, ps, MAX_PATHS);
-        char path[1024];
-        uint32_t creator;
-        for (int a = 0; np && n < MAX_PATHS && a < 400 && fm_appl_at(a, path, sizeof path, &creator); a++) {
-            if (!fm_host_exists(path))
-                continue;
-            fm_spec_for_path(path, aspec);
-            uint32_t types[kMaxTypes];
-            int nt = app_types(aspec, types, kMaxTypes);
-            for (int i = 0; i < np && n < MAX_PATHS; i++) {
-                if (!type_in(dst_type(&ps[i].dst), types, nt) || type_in(T("****"), types, nt))
-                    continue;
-                bool dup = false;
-                for (int k = 0; k < n && !dup; k++)
-                    dup = !strcmp(c[k].path, path) && c[k].p.x == ps[i].x && c[k].p.dst.format == ps[i].dst.format;
-                if (dup)
-                    continue;
-                c[n].p = ps[i];
-                rest_pstr_get(aspec + FSSpec_name_off, c[n].app, sizeof c[n].app);
-                snprintf(c[n].path, sizeof c[n].path, "%s", path);
-                c[n].p.dst.creator = creator;
-                n++;
-            }
-        }
+        int n = ways_without_app(doc, false, c, MAX_PATHS);
         char docname[64];
         rest_pstr_get(doc + FSSpec_name_off, docname, sizeof docname);
         int k = n ? ask_choice(docname, c, n) : -1;
         err = !n ? noTranslationPathErr : k < 0 ? userCanceledErr : noErr;
         if (k >= 0) {
-            err = converted_spec(doc, c[k].p.x, &c[k].p.dst, conv)
-                      ? translate(doc, conv, c[k].p.x, &c[k].p.src, &c[k].p.dst, c[k].p.dst.creator)
+            err = converted_spec(doc, last_xlator(&c[k].p), &c[k].p.dst, conv)
+                      ? translate_path(doc, conv, &c[k].p, c[k].creator)
                       : dupFNErr;
             if (!err && host_path_of(conv, out, outsize) && strlen(c[k].path) < appsize)
                 strcpy(app, c[k].path);
@@ -1303,10 +1863,10 @@ int16_t xlat_open_without_app(const char *doc_path, char *app, size_t appsize, c
         }
     }
     bb_free(c);
-    gaddr ps[] = { doc, aspec, conv };
-    for (size_t i = 0; i < 3; i++)
-        if (ps[i])
-            tb_DisposePtr(ps[i]);
+    if (doc)
+        tb_DisposePtr(doc);
+    if (conv)
+        tb_DisposePtr(conv);
     return err;
 }
 
@@ -1471,16 +2031,16 @@ int16_t tb_GetPathFromTranslationDialog(gaddr theDocument, gaddr theApplication,
 }
 
 /* TranslateFile(source, destination, howToTranslate): the translation the
- * spec names, into a destination the Translation Manager makes. */
+ * spec names (one translator's, or two's one after the other), into a
+ * destination the Translation Manager makes. */
 int16_t tb_TranslateFile(gaddr sourceDocument, gaddr destinationDocument, gaddr howToTranslate)
 {
     if (!sourceDocument || !destinationDocument || !howToTranslate)
         return paramErr;
-    int x = spec_xlator(howToTranslate);
-    if (x < 0)
+    xpath p;
+    if (!spec_path(howToTranslate, &p))
         return badTranslationSpecErr;
-    tspec s = get_tspec(howToTranslate + 8), d = get_tspec(howToTranslate + 8 + kFileTypeSpecSize);
-    return translate(sourceDocument, destinationDocument, x, &s, &d, 0);
+    return translate_path(sourceDocument, destinationDocument, &p, 0);
 }
 
 /* GetTranslationExtensionName(spec, name): of the extension that does it. */
@@ -1659,31 +2219,437 @@ int32_t xlat_scrap_lookup(uint32_t type, gaddr h)
     return n;
 }
 
-/* ---- Easy Open's private calls for installers ----
- * Installer VISE makes them when Gestalt says there is a Translation
- * Manager.  Easy Open kept what an application's 'open' and 'kind'
- * resources say in the desktop database, as icon records of its own
+/* ---- Easy Open's private calls ----
+ * Mac OS 8's "Mac OS Easy Open" exports them by name from its PowerPC
+ * "Translation" library, whose glue calls $ABFC with each one's selector
+ * and parameter sizes; their arguments are those and what the Finder (8.1
+ * and 9.1's) passes and does with the answers.
+ *
+ * The installers' four: Easy Open kept what an application's 'open' and
+ * 'kind' resources say in the desktop database, as icon records of its own
  * ('paul', 'atco'), so it knew an application's types without opening it.
  * The Translation Manager here reads them from the application whenever it
  * is asked, through the desktop database's APPL entries, so there is
  * nothing to copy: an installer's registering is done, Easy Open's
  * records aren't needed, and a database never needs rebuilding for them. */
 
-/* AddAppTranslationInfoToDesktop(dtRefNum), $17: with an installed
- * application's file the current resource file, its 'open' and 'kind'
- * resources into the volume's database.  They are read from the
- * application when wanted; Easy Open, too, always answered noErr. */
-int16_t tb_AddAppTranslationInfoToDesktop(int16_t dtRefNum) { return noErr; }
+/* InstallDesktopResources(dtRefNum), $17: with an installed application's
+ * file the current resource file, its 'open' and 'kind' resources into the
+ * volume's database.  They are read from the application when wanted;
+ * Easy Open, too, always answered noErr. */
+int16_t tb_InstallDesktopResources(int16_t dtRefNum) { return noErr; }
 
-/* ShouldAddTranslationDesktopRecord(dtPB), $2B: whether the installer
- * should add the Easy Open record it has (PBDTAddIcon with the parameter
- * block).  No: the information comes from the application itself. */
-int8_t tb_ShouldAddTranslationDesktopRecord(gaddr dtPB) { return false; }
+/* PreflightPaulIconInstall(dtPB), $2B: whether the installer should add
+ * the Easy Open record it has (PBDTAddIcon with the parameter block).  No:
+ * the information comes from the application itself. */
+int8_t tb_PreflightPaulIconInstall(gaddr dtPB) { return false; }
 
-/* MarkTranslationDesktopDatabase(dtRefNum), $2F, and
- * CheckTranslationDesktopDatabase(dtRefNum), $30: Easy Open's version
- * record, which says the database has its records for every application
- * (afpItemNotFound when it doesn't): always so here. */
-int16_t tb_MarkTranslationDesktopDatabase(int16_t dtRefNum) { return noErr; }
+/* LeaveOurMarkOnTheTree(dtRefNum), $2F, and
+ * WeveBeenToThisTreeBefore(dtRefNum), $30: Easy Open's version record,
+ * which says the database has its records for every application
+ * (afpItemNotFound when it doesn't, and the Finder goes through the disk
+ * adding them): always so here. */
+int16_t tb_LeaveOurMarkOnTheTree(int16_t dtRefNum) { return noErr; }
 
-int16_t tb_CheckTranslationDesktopDatabase(int16_t dtRefNum) { return noErr; }
+int16_t tb_WeveBeenToThisTreeBefore(int16_t dtRefNum) { return noErr; }
+
+/* GetTranslatorMgrGlobalsLocation(), $03: where the manager's globals
+ * pointer is.  The Finder reads the control panel's settings at +$28 of
+ * them: bit 0, "Translation Choices" on, without which it neither asks
+ * HandleOpenDocument about documents dropped on applications nor
+ * FindAlternateCreator about one whose application is missing. */
+enum { kGlobalsFlags = 0x28, kTranslationChoicesOn = 1 };
+static gaddr globals_cell;
+
+gaddr tb_GetTranslatorMgrGlobalsLocation(void)
+{
+    if (!globals_cell) {
+        globals_cell = mm_new_ptr_in(rd32(LM_SysZone), 4 + 0x100, true);
+        if (globals_cell) {
+            wr32(globals_cell, globals_cell + 4);
+            wr32(globals_cell + 4 + kGlobalsFlags, kTranslationChoicesOn);
+        }
+    }
+    return globals_cell;
+}
+
+/* GetTranslationPaths(source, dstDocType, max, results), $2C: Easy Open
+ * 1.0's GetFileTranslationPaths, with its arguments. */
+int16_t tb_GetTranslationPaths(gaddr srcDocument, int32_t dstDocType, uint16_t maxResultCount, gaddr resultBuffer)
+{
+    return tb_GetFileTranslationPaths(srcDocument, dstDocType, maxResultCount, resultBuffer);
+}
+
+/* RebuildAllTranslationLists(), $0D: every translator asked for its lists
+ * again (and its kept ones not used), those found since among them. */
+int16_t tb_RebuildAllTranslationLists(void)
+{
+    nxlators = ngroups = nspecs = nchains = 0;
+    scanned = false;
+    kept_bypass = true;
+    refresh();
+    kept_bypass = false;
+    lists_changed();
+    return noErr;
+}
+
+/* ZeroScrapTranslationNotification(), $19: the scrap changed, so what was
+ * translated from it is gone. */
+int16_t tb_ZeroScrapTranslationNotification(void)
+{
+    if (scrap_cache.data)
+        tb_DisposeHandle(scrap_cache.data);
+    scrap_cache_reset();
+    return noErr;
+}
+
+/* The Finder's opening of documents, a sequence of them at a time:
+ * InitDialogSequence(count), $0F, then BeginTranslate(count, hasFolders),
+ * $33, before the documents dropped on an application or opened from it
+ * go through HandleOpenDocument, and EndTranslate(), $34, after.  A
+ * double-click's choice of application (FindAlternateCreator) is kept for
+ * the HandleOpenDocument of the same document that follows, until
+ * ResetDoubleClickFlag(), $32. */
+static struct {
+    int32_t count;
+    bool folders;
+    int depth;
+} sequence;
+
+static struct {
+    bool valid;
+    int16_t vref;
+    int32_t dir;
+    uint8_t name[64];
+    uint32_t app;
+    xpath p;
+} chosen;
+
+int16_t tb_InitDialogSequence(int32_t documentCount)
+{
+    sequence.count = documentCount;
+    return noErr;
+}
+
+int16_t tb_BeginTranslate(int32_t documentCount, int8_t hasFolders)
+{
+    sequence.count = documentCount;
+    sequence.folders = hasFolders != 0;
+    sequence.depth++;
+    return noErr;
+}
+
+int16_t tb_EndTranslate(void)
+{
+    if (sequence.depth > 0)
+        sequence.depth--;
+    return noErr;
+}
+
+static void private_reset(void)
+{
+    globals_cell = 0;
+    lists_stamp = 0;
+    memset(&sequence, 0, sizeof sequence);
+    memset(&chosen, 0, sizeof chosen);
+}
+
+int16_t tb_ResetDoubleClickFlag(void)
+{
+    memset(&chosen, 0, sizeof chosen);
+    return noErr;
+}
+
+static bool is_chosen(gaddr doc, uint32_t app)
+{
+    if (!chosen.valid || chosen.app != app || (int16_t)rd16(doc + FSSpec_vRefNum_off) != chosen.vref ||
+        (int32_t)rd32(doc + FSSpec_parID_off) != chosen.dir)
+        return false;
+    gaddr n = doc + FSSpec_name_off;
+    uint32_t len = rd8(n);
+    if (len != chosen.name[0])
+        return false;
+    for (uint32_t i = 1; i <= len; i++)
+        if (rd8(n + i) != chosen.name[i])
+            return false;
+    return true;
+}
+
+/* "The document could not be opened": the Finder's double-click of a
+ * document whose application is missing and that no application there
+ * opens, even translated. */
+static void cannot_open(const char *docname)
+{
+    if (always_pick)
+        return;
+    char text[256];
+    snprintf(text, sizeof text,
+             "The document \xD2%s\xD3 could not be opened, because the application program that created it could not "
+             "be found, and no translator makes it a document an application here opens.", docname);
+    uint8_t buf[512];
+    size_t at = 2, len;
+    struct {
+        int16_t r[4];
+        uint8_t kind;
+        const char *s;
+    } items[] = { { { 90, 300, 110, 370 }, 4, "OK" }, { { 10, 60, 82, 370 }, 8 | 0x80, text } };
+    for (size_t i = 0; i < 2; i++) {
+        len = strlen(items[i].s) > 250 ? 250 : strlen(items[i].s);
+        memset(buf + at, 0, 4);
+        for (int q = 0; q < 4; q++) {
+            buf[at + 4 + q * 2] = (uint8_t)((uint16_t)items[i].r[q] >> 8);
+            buf[at + 5 + q * 2] = (uint8_t)items[i].r[q];
+        }
+        buf[at + 12] = items[i].kind;
+        buf[at + 13] = (uint8_t)len;
+        memcpy(buf + at + 14, items[i].s, len);
+        at += 14 + len + (len & 1);
+    }
+    buf[0] = 0;
+    buf[1] = 1;
+    gaddr h = tb_NewHandle((int32_t)at, false, false), r = tb_NewPtr(8, false, true), hit = tb_NewPtr(2, false, true);
+    if (h && r && hit) {
+        gput(rd32(h), buf, (uint32_t)at);
+        qrect_put(r, (qrect){ 80, 80, 200, 460 });
+        gaddr d = tb_NewDialog(0, r, 0, 1, 1 /* dBoxProc */, (gaddr)-1, 0, 0, h);
+        if (d) {
+            tb_SetDialogDefaultItem(d, 1);
+            tb_ModalDialog(0, hit);
+            tb_DisposeDialog(d);
+        }
+    }
+    if (r)
+        tb_DisposePtr(r);
+    if (hit)
+        tb_DisposePtr(hit);
+}
+
+/* FindAlternateCreator(vRefNum, dirID, name, fileType, fileCreator, ?, ?,
+ * &alternateCreator), $10: the Finder's double-click of a document whose
+ * application is missing.  The applications there are that open it, as it
+ * is or translated, the user choosing among them; the one chosen's
+ * signature, which the Finder then opens the document with, and the way
+ * kept for its HandleOpenDocument.  None: 0, after saying so (the Finder
+ * says nothing then); the user's Cancel: userCanceledErr. */
+int16_t tb_FindAlternateCreator(int16_t vRefNum, int32_t dirID, gaddr name, int32_t fileType, int32_t fileCreator,
+                                int8_t reserved1, int32_t reserved2, gaddr alternateCreator)
+{
+    (void)fileType;
+    (void)fileCreator;
+    (void)reserved1;
+    (void)reserved2;
+    if (alternateCreator)
+        wr32(alternateCreator, 0);
+    if (!name || !alternateCreator)
+        return paramErr;
+    gaddr doc = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    if (!doc)
+        return memFullErr;
+    int16_t err = tb_FSMakeFSSpec(vRefNum, dirID, name, doc);
+    if (err) {
+        tb_DisposePtr(doc);
+        return err;
+    }
+    choice *c = bb_calloc(MAX_PATHS, sizeof *c, BB_BYTES);
+    int n = ways_without_app(doc, true, c, MAX_PATHS);
+    char docname[64];
+    rest_pstr_get(doc + FSSpec_name_off, docname, sizeof docname);
+    int k = n ? ask_choice(docname, c, n) : -1;
+    if (!n)
+        cannot_open(docname);
+    else if (k < 0)
+        err = userCanceledErr;
+    else {
+        wr32(alternateCreator, c[k].creator);
+        memset(&chosen, 0, sizeof chosen);
+        chosen.valid = c[k].p.x >= 0;
+        chosen.vref = (int16_t)rd16(doc + FSSpec_vRefNum_off);
+        chosen.dir = (int32_t)rd32(doc + FSSpec_parID_off);
+        gget(chosen.name, doc + FSSpec_name_off, 64);
+        chosen.app = c[k].creator;
+        chosen.p = c[k].p;
+    }
+    LOGF(LOG_TRAPS, "  FindAlternateCreator \"%s\": %d ways, %d chosen\n", docname, n, k);
+    bb_free(c);
+    tb_DisposePtr(doc);
+    return err;
+}
+
+/* The record the Finder passes for a document or an application: its
+ * FSSpec, then its file type and creator. */
+enum { kItemType = 70, kItemCreator = 74 };
+
+/* A document converter (a Document Converter file: an application of
+ * creator 'tran' whose 'dflt' 0 is a FileTranslationSpec after 11 bytes):
+ * the document translated into the format it names, beside it. */
+static int16_t convert_with(gaddr doc, gaddr app)
+{
+    int16_t before = tb_CurResFile();
+    int maps = chain_length();
+    int16_t rn = tb_FSpOpenResFile(app, 1);
+    tspec want = { 0 };
+    uint32_t sig = 0;
+    if (rn >= 0) {
+        bool opened = chain_length() > maps;
+        tb_UseResFile(rn);
+        gaddr h = tb_Get1Resource((int32_t)T("dflt"), 0);
+        if (h && rd32(h) && tb_GetHandleSize(h) >= 11 + kFileTranslationSpecSize) {
+            sig = rd32(rd32(h) + 11);
+            want = get_tspec(rd32(h) + 11 + 8 + kFileTypeSpecSize);
+        }
+        if (opened)
+            tb_CloseResFile(rn);
+        if (before)
+            tb_UseResFile(before);
+    }
+    set_res_err(noErr);
+    if (!want.format)
+        return badTranslationSpecErr;
+    xpath ps[MAX_PATHS];
+    int np = doc_paths(doc, 0, ps, MAX_PATHS), k = -1;
+    for (int i = 0; i < np && k < 0; i++) /* the converter's own translator's way first */
+        if (ps[i].dst.format == want.format && xlators[last_xlator(&ps[i])].sig == sig)
+            k = i;
+    for (int i = 0; i < np && k < 0; i++)
+        if (ps[i].dst.format == want.format)
+            k = i;
+    /* a converter made by another version of the translators may name the
+     * format otherwise: the kind of file it makes, then */
+    for (int i = 0; i < np && k < 0 && want.type; i++)
+        if (dst_type(&ps[i].dst) == want.type && (!want.creator || ps[i].dst.creator == want.creator))
+            k = i;
+    if (k < 0)
+        return noTranslationPathErr;
+    ps[k].dst.type = want.type ? want.type : ps[k].dst.type;
+    ps[k].dst.creator = want.creator ? want.creator : ps[k].dst.creator;
+    gaddr out = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    int16_t err = !out ? memFullErr
+                       : converted_spec(doc, last_xlator(&ps[k]), &ps[k].dst, out)
+                             ? translate_path(doc, out, &ps[k], ps[k].dst.creator)
+                             : dupFNErr;
+    if (out)
+        tb_DisposePtr(out);
+    return err;
+}
+
+/* HandleOpenDocument(document, application, ?, ?, &translated, &canceled,
+ * ?, ?), $11: a document dropped on an application or opened in it from
+ * the Finder.  One it doesn't open as it is is translated for it (the way
+ * the user chose at the double-click, else the one way, else the user
+ * choosing), the record changed to the translated copy and translated
+ * set; userCanceledErr for the user's Cancel.  A document converter's
+ * documents are translated beside them and not opened (an error the
+ * Finder takes as that: it leaves the document out of those it opens). */
+int16_t tb_HandleOpenDocument(gaddr document, gaddr application, int8_t reserved1, int32_t reserved2,
+                              gaddr translated, gaddr canceled, int8_t reserved3, int32_t reserved4)
+{
+    (void)reserved1;
+    (void)reserved2;
+    (void)canceled;
+    (void)reserved3;
+    (void)reserved4;
+    if (translated)
+        wr8(translated, 0);
+    if (!document || !application)
+        return noErr;
+    uint32_t acreator = rd32(application + kItemCreator);
+    if (acreator == T("tran")) {
+        int16_t err = convert_with(document, application);
+        return err ? err : 1;
+    }
+    uint32_t type, dcreator, types[kMaxTypes];
+    if (doc_info(document, &type, &dcreator))
+        return noErr;
+    int n = app_types(application, types, kMaxTypes);
+    if (!n || type_in(type, types, n))
+        return noErr;
+    char app[64], docname[64];
+    rest_pstr_get(application + FSSpec_name_off, app, sizeof app);
+    rest_pstr_get(document + FSSpec_name_off, docname, sizeof docname);
+    choice *c = bb_calloc(MAX_PATHS, sizeof *c, BB_BYTES);
+    int np = 0, k = -1;
+    if (is_chosen(document, acreator)) {
+        c[0].p = chosen.p;
+        np = 1;
+        k = 0;
+        memset(&chosen, 0, sizeof chosen);
+    } else {
+        np = paths_into(document, types, n, app, c, MAX_PATHS);
+        k = np ? ask_choice(docname, c, np) : -1;
+    }
+    int16_t err = noErr;
+    if (np && k < 0)
+        err = userCanceledErr;
+    else if (k >= 0) {
+        gaddr out = tb_NewPtr(FSSpec_SIZEOF, false, true);
+        err = !out ? memFullErr
+                   : converted_spec(document, last_xlator(&c[k].p), &c[k].p.dst, out)
+                         ? translate_path(document, out, &c[k].p, acreator)
+                         : dupFNErr;
+        if (!err) {
+            gmemcpy(document, out, FSSpec_SIZEOF);
+            wr32(document + kItemType, dst_type(&c[k].p.dst));
+            wr32(document + kItemCreator, acreator);
+            if (translated)
+                wr8(translated, 1);
+        }
+        if (out)
+            tb_DisposePtr(out);
+    }
+    LOGF(LOG_TRAPS, "  HandleOpenDocument \"%s\" in %s: %d ways, %d\n", docname, app, np, (int)err);
+    bb_free(c);
+    return err;
+}
+
+/* GetOpenableTypeList(vRefNum, dirID, name, fileType, fileCreator, &stamp,
+ * typeList), $13: the types an application opens, as it is or translated
+ * (the Finder highlights it under a document of one of them), in a
+ * TypesBlock: 64 OSTypes at most, the rest zero; and the stamp the list
+ * is good for.  afpItemNotFound when it isn't an application we can read (the
+ * Finder then looks for itself). */
+int16_t tb_GetOpenableTypeList(int16_t vRefNum, int32_t dirID, gaddr name, int32_t fileType, int32_t fileCreator,
+                               gaddr stamp, gaddr typeList)
+{
+    (void)fileType;
+    (void)fileCreator;
+    if (!name || !typeList)
+        return paramErr;
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    if (!spec)
+        return memFullErr;
+    int16_t err = tb_FSMakeFSSpec(vRefNum, dirID, name, spec);
+    uint32_t types[kMaxTypes], all[kMaxTypes];
+    int n = err ? 0 : app_types(spec, types, kMaxTypes);
+    tb_DisposePtr(spec);
+    if (err)
+        return err;
+    if (!n)
+        return afpItemNotFound;
+    int m = type_in(T("****"), types, n) ? 0 : xlat_extend_types(types, n, all, kMaxTypes - 1);
+    if (!m) {
+        memcpy(all, types, sizeof types);
+        m = n < kMaxTypes - 1 ? n : kMaxTypes - 1;
+    }
+    gmemset(typeList, 0, kMaxTypes * 4);
+    for (int i = 0; i < m; i++)
+        wr32(typeList + 4u * (uint32_t)i, all[i]);
+    if (stamp) {
+        refresh();
+        if (!lists_stamp)
+            lists_changed();
+        wr32(stamp, lists_stamp);
+    }
+    LOGF(LOG_TRAPS, "  GetOpenableTypeList: %d types, %d with translation\n", n, m);
+    return noErr;
+}
+
+/* IsOpenableTypeListValid(appSignature, stamp), $12: whether a list
+ * GetOpenableTypeList gave is still good (the translators the same). */
+int8_t tb_IsOpenableTypeListValid(int32_t appSignature, int32_t stamp)
+{
+    (void)appSignature;
+    refresh();
+    if (!lists_stamp)
+        lists_changed();
+    return stamp && (uint32_t)stamp == lists_stamp;
+}

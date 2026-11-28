@@ -936,15 +936,31 @@ them, 68k or PowerPC:
   copy, "Name (Converted)", beside the original (or in Temporary Items
   when that folder can't be written);
 - a document given to a program that doesn't open its kind (`bluebox run
-  SimpleText Letter.rtf`, or a drop) is translated first;
+  SimpleText Letter.rtf`, or a drop) is translated first, whether the
+  program takes Apple events or reads its documents at launch (its
+  AppFiles, as older programs did);
 - a document whose own application is missing is opened, translated, in
   one that is there;
+- in Mac OS 8 and 9's Finders (run as the system's Finder), double-clicking
+  a document whose application is missing offers the applications that
+  open it, as it is or translated; an application is highlighted under a
+  dragged document it opens only after translating; and a Document
+  Converter file (an application of creator `tran`, as MacLinkPlus made
+  them) translates the documents dropped on it beside them;
 - pasting translates what is on the Clipboard into the kind the program
   asks for.
 
-When there is more than one way, a dialog asks which. Programs that call
-the Translation Manager themselves get the translators' lists, paths and
-translations.
+When no one translator makes a document what is wanted, two do it one
+after the other (Word 5 to text by one, text to another kind by the
+next). When there is more than one way, a dialog asks which. Programs
+that call the Translation Manager themselves get the translators' lists,
+paths and translations.
+
+Each translator's lists (the kinds it reads and makes) are kept between
+runs in `~/Library/Caches/Blue Box/Translators` (`$XDG_CACHE_HOME/bluebox/
+Translators` elsewhere), so a run asks only the translators that are new
+or whose files changed. `BLUEBOX_TRANSLATOR_CACHE=0 bluebox run ...` asks
+them all every time.
 
 The host is a translator too: RTF, and (on macOS) Word 97 to 2004, Word
 2007 and later and OpenDocument text become styled text, as SimpleText

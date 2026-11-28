@@ -178,8 +178,9 @@ func tempDir() -> URL {
 /// Returns the folder it lives in.
 @discardableResult
 func launchTestApp(_ extra: [TestResource] = [], sizeFlags: UInt16 = 0, documents: [String] = [],
-                   name: String = "Test App", relative: Bool = false) -> URL {
+                   name: String = "Test App", relative: Bool = false, prepare: (() -> Void)? = nil) -> URL {
     bootMachine()
+    prepare?() // after the boot, before the launch
     let jt = cat(be16(0), be16(0x3F3C), be16(1), be16(0xA9F0))
     let code0 = cat(be32(40), be32(256), be32(8), be32(32), jt)
     let code1 = cat(be16(0), be16(1), be16(0xA9F4))

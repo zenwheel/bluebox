@@ -538,6 +538,7 @@ bool components_name(uint32_t cid, char *out, size_t n);
 uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, uint32_t manufacturer);
 uint32_t components_open_component(uint32_t cid, int16_t *err);
 uint32_t components_flags(uint32_t cid);
+bool components_path(uint32_t cid, char *out, size_t n);
 int components_register_file(int16_t rn, uint32_t type);
 /* The Translation Manager (translation.c): a new run; Standard File's
  * types with those translators make into them, and a chosen document
@@ -549,6 +550,7 @@ int xlat_extend_types(const uint32_t *types, int ntypes, uint32_t *out, int max)
 bool xlat_open_chosen(const char *path, const uint32_t *types, int ntypes, char *out, size_t outsize);
 void xlat_open_event(gaddr evt);
 int16_t xlat_open_without_app(const char *doc_path, char *app, size_t appsize, char *out, size_t outsize);
+bool xlat_launch_document(const char *path, char *out, size_t outsize);
 void qt_components_reset(void);
 void qt_callbacks_periodic(void); /* QuickTime's interrupt-time callbacks (qt_callbacks.c) */
 void components_reset(void);

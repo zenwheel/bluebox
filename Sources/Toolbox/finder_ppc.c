@@ -280,36 +280,6 @@ static void ppc_FragRelease(ppc_cpu *c)
         RETURN(0);
 }
 
-/* ---- The Translation Manager's Finder calls ----
- * Macintosh Easy Open's private half, which only the Finder calls (the
- * public half is translation.c): translation lists the Finder keeps
- * for highlighting the applications a dragged document could open in,
- * the desktop database's translator icons, and the double-click dialog.
- * Their arguments aren't documented, so the lists stay empty and every
- * question is answered "no translation", which the Finder takes as the
- * documents opening only in their own applications; a document opened
- * from it is still translated for the program it goes to when that
- * doesn't open its type (an Open Documents event, translation.c). */
-enum { noTranslationPathErr = -3025 };
-
-static gaddr xlat_globals_ptr;
-
-/* GetTranslatorMgrGlobalsLocation(): where the manager's globals pointer
- * is.  The Finder reads a flag at +$28 of them; all zero here. */
-static void ppc_GetTranslatorMgrGlobalsLocation(ppc_cpu *c)
-{
-    if (!xlat_globals_ptr) {
-        xlat_globals_ptr = mm_new_ptr_in(rd32(LM_SysZone), 4 + 0x100, true);
-        if (xlat_globals_ptr)
-            wr32(xlat_globals_ptr, xlat_globals_ptr + 4);
-    }
-    RETURN(xlat_globals_ptr);
-}
-
-static void ppc_xlat_noErr(ppc_cpu *c) { RETURN(0); }
-static void ppc_xlat_none(ppc_cpu *c) { RETURN(noTranslationPathErr); }
-static void ppc_xlat_false(ppc_cpu *c) { RETURN(0); }
-
 /* ---- Mac OS 9's Finder ---- */
 
 /* FontObjects: FOActivateFontFile(spec, options, reserved) and
@@ -393,14 +363,11 @@ static void ppc_VM_GetHoldableBytes(ppc_cpu *c)
 
 const ppc_export finder_exports[] = {
     { "AddAppleMenuItem", ppc_AddAppleMenuItem },
-    { "BeginTranslate", ppc_xlat_none },
     { "CloseResFileUnderSystemMap", ppc_CloseResFileUnderSystemMap },
     { "DeclineVolumeNotification", ppc_DeclineVolumeNotification },
     { "DeleteAppleMenuItem", ppc_DeleteAppleMenuItem },
     { "DrawMBARString", ppc_DrawMBARString },
     { "DrawPreview", ppc_DrawPreview },
-    { "EndTranslate", ppc_xlat_noErr },
-    { "FindAlternateCreator", ppc_xlat_none },
     { "DI_GetPackageInformation", ppc_DI_GetPackageInformation },
     { "DI_IsContainedInPackage", ppc_DI_IsContainedInPackage },
     { "FindLayer", ppc_FindLayer },
@@ -409,15 +376,8 @@ const ppc_export finder_exports[] = {
     { "FragGetAppLocator", ppc_FragGetAppLocator },
     { "FragRelease", ppc_FragRelease },
     { "GetIconDevice", ppc_GetIconDevice },
-    { "GetOpenableTypeList", ppc_xlat_none },
     { "GetOverrideAttributes", ppc_GetOverrideAttributes },
     { "GetScanOverride", ppc_GetScanOverride },
-    { "GetTranslatorMgrGlobalsLocation", ppc_GetTranslatorMgrGlobalsLocation },
-    { "HandleOpenDocument", ppc_xlat_none },
-    { "InitDialogSequence", ppc_xlat_noErr },
-    { "InstallDesktopResources", ppc_xlat_noErr },
-    { "IsOpenableTypeListValid", ppc_xlat_false },
-    { "LeaveOurMarkOnTheTree", ppc_xlat_noErr },
     { "MMAllocateClearIn", ppc_MMAllocateClearIn },
     { "MMAllocateIn", ppc_MMAllocateIn },
     { "MMFree", ppc_MMFree },
@@ -425,13 +385,10 @@ const ppc_export finder_exports[] = {
     { "MMNewHeap", ppc_MMNewHeap },
     { "NewDesktopLayerOwner", ppc_NewDesktopLayerOwner },
     { "OpenResFileUnderSystemMap", ppc_OpenResFileUnderSystemMap },
-    { "PreflightPaulIconInstall", ppc_xlat_noErr },
     { "QuitEditionPack", ppc_QuitEditionPack },
-    { "RebuildAllTranslationLists", ppc_xlat_noErr },
     { "RegisterToolboxListener", ppc_RegisterToolboxListener },
     { "RebuildKeybdMenu", ppc_RebuildKeybdMenu },
     { "RequestVolumeNotification", ppc_RequestVolumeNotification },
-    { "ResetDoubleClickFlag", ppc_xlat_noErr },
     { "ResolveIDConflicts", ppc_ResolveIDConflicts },
     { "SetIconDevice", ppc_SetIconDevice },
     { "SetLabel", ppc_SetLabel },
@@ -439,7 +396,6 @@ const ppc_export finder_exports[] = {
     { "SysZoneFloatSizes", ppc_SysZoneFloatSizes },
     { "UnregisterToolboxListener", ppc_UnregisterToolboxListener },
     { "VM_GetHoldableBytes", ppc_VM_GetHoldableBytes },
-    { "WeveBeenToThisTreeBefore", ppc_xlat_noErr }, /* "yes": no scan */
 };
 const unsigned finder_export_count = sizeof finder_exports / sizeof finder_exports[0];
 
@@ -447,7 +403,6 @@ const unsigned finder_export_count = sizeof finder_exports / sizeof finder_expor
 void finder_ppc_reset(void)
 {
     icon_device = 0;
-    xlat_globals_ptr = 0;
     memset(listeners, 0, sizeof listeners);
     memset(overrides, 0, sizeof overrides);
 }

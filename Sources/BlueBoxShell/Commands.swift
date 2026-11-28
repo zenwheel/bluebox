@@ -61,6 +61,12 @@ func defaultJITCache() -> String {
     #endif
 }
 
+/// Where the Translation Manager keeps the translators' lists between
+/// runs: beside the JIT's translations.
+func defaultTranslatorCache() -> String {
+    (defaultJITCache() as NSString).deletingLastPathComponent + "/Translators"
+}
+
 /// The machines --machine knows, for its message.
 func machineNames() -> String {
     var names: [String] = []
@@ -1426,6 +1432,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
         // Asked for, it must be there; by default, a host without one interprets.
         if !machine_set_jit(true, dir.isEmpty ? nil : dir) && useJIT == true { fail("--jit: no JIT on this host") }
     }
+    // The translators' lists, kept between runs (BLUEBOX_TRANSLATOR_CACHE=0: not).
+    machine_set_translator_cache(defaultTranslatorCache())
     #if canImport(AppKit)
     // The host's double-click and key-repeat times, in ticks (headless runs
     // keep the defaults, so they repeat exactly).

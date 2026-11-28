@@ -413,19 +413,22 @@ static void component_call(cpu68k *c, uint32_t ret)
 /* CallComponentFunction(params, func) and
  * CallComponentFunctionWithStorage(storage, params, func) share a selector;
  * the function is called with the caller's arguments, after the storage
- * for the second. */
+ * for the second.  The second is told by its storage: the instance's, or
+ * the instance itself (MacLinkPlus for Easy Open keeps itself in its
+ * storage and passes that). */
 static void call_function(cpu68k *c, uint32_t ret)
 {
     gaddr func = ARG32(0), params = ARG32(4);
     uint32_t size = rd8(params + 1);
-    instance *in = inst_of(rd32(params + 4 + size));
-    uint32_t n = 8;
-    if (in && in->storage && ARG32(8) == in->storage)
+    uint32_t self = rd32(params + 4 + size);
+    instance *in = inst_of(self);
+    uint32_t n = 8, storage = ARG32(8);
+    if (in && ((in->storage && storage == in->storage) || storage == self))
         n = 12; /* the WithStorage form passed it */
     gaddr sp0 = c->a[7];
     cpu_push32(c, 0);
     if (n == 12)
-        cpu_push32(c, in->storage);
+        cpu_push32(c, storage);
     c->a[7] -= size;
     gmemcpy(c->a[7], params + 4, size);
     guest_call(func);
@@ -842,6 +845,20 @@ uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, u
 }
 
 uint32_t components_open_component(uint32_t cid, int16_t *err) { return open_component(cid, err); }
+
+/* The host file a component was registered from ("" for one of ours or a
+ * program's own): what the Translation Manager keys its kept lists by. */
+bool components_path(uint32_t cid, char *out, size_t n)
+{
+    component *k = comp_of(cid);
+    if (!n)
+        return false;
+    out[0] = 0;
+    if (!k || !k->path[0])
+        return false;
+    snprintf(out, n, "%s", k->path);
+    return true;
+}
 
 /* The component's componentFlags, for natives (the Translation Manager's
  * kSupportsFileTranslation and kSupportsScrapTranslation); 0 for none. */

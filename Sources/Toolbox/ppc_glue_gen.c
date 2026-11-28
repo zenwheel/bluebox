@@ -23239,6 +23239,138 @@ static void ppcglue_TranslateScrap(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_InstallDesktopResources(ppc_cpu *c)
+{
+    int16_t a_dtRefNum = (int16_t)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_InstallDesktopResources(a_dtRefNum);
+    c->pc = c->lr;
+}
+
+static void ppcglue_PreflightPaulIconInstall(ppc_cpu *c)
+{
+    gaddr a_dtPB = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int8_t)tb_PreflightPaulIconInstall(a_dtPB);
+    c->pc = c->lr;
+}
+
+static void ppcglue_LeaveOurMarkOnTheTree(ppc_cpu *c)
+{
+    int16_t a_dtRefNum = (int16_t)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_LeaveOurMarkOnTheTree(a_dtRefNum);
+    c->pc = c->lr;
+}
+
+static void ppcglue_WeveBeenToThisTreeBefore(ppc_cpu *c)
+{
+    int16_t a_dtRefNum = (int16_t)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_WeveBeenToThisTreeBefore(a_dtRefNum);
+    c->pc = c->lr;
+}
+
+static void ppcglue_GetTranslatorMgrGlobalsLocation(ppc_cpu *c)
+{
+    c->gpr[3] = (uint32_t)tb_GetTranslatorMgrGlobalsLocation();
+    c->pc = c->lr;
+}
+
+static void ppcglue_GetTranslationPaths(ppc_cpu *c)
+{
+    gaddr a_srcDocument = (gaddr)c->gpr[3];
+    int32_t a_dstDocType = (int32_t)c->gpr[4];
+    uint16_t a_maxResultCount = (uint16_t)c->gpr[5];
+    gaddr a_resultBuffer = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_GetTranslationPaths(a_srcDocument, a_dstDocType, a_maxResultCount, a_resultBuffer);
+    c->pc = c->lr;
+}
+
+static void ppcglue_RebuildAllTranslationLists(ppc_cpu *c)
+{
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_RebuildAllTranslationLists();
+    c->pc = c->lr;
+}
+
+static void ppcglue_InitDialogSequence(ppc_cpu *c)
+{
+    int32_t a_documentCount = (int32_t)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_InitDialogSequence(a_documentCount);
+    c->pc = c->lr;
+}
+
+static void ppcglue_FindAlternateCreator(ppc_cpu *c)
+{
+    int16_t a_vRefNum = (int16_t)c->gpr[3];
+    int32_t a_dirID = (int32_t)c->gpr[4];
+    gaddr a_name = (gaddr)c->gpr[5];
+    int32_t a_fileType = (int32_t)c->gpr[6];
+    int32_t a_fileCreator = (int32_t)c->gpr[7];
+    int8_t a_reserved1 = (int8_t)c->gpr[8];
+    int32_t a_reserved2 = (int32_t)c->gpr[9];
+    gaddr a_alternateCreator = (gaddr)c->gpr[10];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_FindAlternateCreator(a_vRefNum, a_dirID, a_name, a_fileType, a_fileCreator, a_reserved1, a_reserved2, a_alternateCreator);
+    c->pc = c->lr;
+}
+
+static void ppcglue_HandleOpenDocument(ppc_cpu *c)
+{
+    gaddr a_document = (gaddr)c->gpr[3];
+    gaddr a_application = (gaddr)c->gpr[4];
+    int8_t a_reserved1 = (int8_t)c->gpr[5];
+    int32_t a_reserved2 = (int32_t)c->gpr[6];
+    gaddr a_translated = (gaddr)c->gpr[7];
+    gaddr a_canceled = (gaddr)c->gpr[8];
+    int8_t a_reserved3 = (int8_t)c->gpr[9];
+    int32_t a_reserved4 = (int32_t)c->gpr[10];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_HandleOpenDocument(a_document, a_application, a_reserved1, a_reserved2, a_translated, a_canceled, a_reserved3, a_reserved4);
+    c->pc = c->lr;
+}
+
+static void ppcglue_IsOpenableTypeListValid(ppc_cpu *c)
+{
+    int32_t a_appSignature = (int32_t)c->gpr[3];
+    int32_t a_stamp = (int32_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)(int32_t)(int8_t)tb_IsOpenableTypeListValid(a_appSignature, a_stamp);
+    c->pc = c->lr;
+}
+
+static void ppcglue_GetOpenableTypeList(ppc_cpu *c)
+{
+    int16_t a_vRefNum = (int16_t)c->gpr[3];
+    int32_t a_dirID = (int32_t)c->gpr[4];
+    gaddr a_name = (gaddr)c->gpr[5];
+    int32_t a_fileType = (int32_t)c->gpr[6];
+    int32_t a_fileCreator = (int32_t)c->gpr[7];
+    gaddr a_stamp = (gaddr)c->gpr[8];
+    gaddr a_typeList = (gaddr)c->gpr[9];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_GetOpenableTypeList(a_vRefNum, a_dirID, a_name, a_fileType, a_fileCreator, a_stamp, a_typeList);
+    c->pc = c->lr;
+}
+
+static void ppcglue_ZeroScrapTranslationNotification(ppc_cpu *c)
+{
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_ZeroScrapTranslationNotification();
+    c->pc = c->lr;
+}
+
+static void ppcglue_ResetDoubleClickFlag(ppc_cpu *c)
+{
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_ResetDoubleClickFlag();
+    c->pc = c->lr;
+}
+
+static void ppcglue_BeginTranslate(ppc_cpu *c)
+{
+    int32_t a_documentCount = (int32_t)c->gpr[3];
+    int8_t a_hasFolders = (int8_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_BeginTranslate(a_documentCount, a_hasFolders);
+    c->pc = c->lr;
+}
+
+static void ppcglue_EndTranslate(ppc_cpu *c)
+{
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_EndTranslate();
+    c->pc = c->lr;
+}
+
 static void ppcglue_SetTranslationAdvertisement(ppc_cpu *c)
 {
     int32_t a_refNum = (int32_t)c->gpr[3];
@@ -41392,6 +41524,7 @@ const ppc_export ppc_exports[] = {
     {"BeginMediaEdits", ppcglue_BeginMediaEdits},
     {"BeginSystemMode", ppcglue_BeginSystemMode},
     {"BeginThemeDragSound", ppcglue_BeginThemeDragSound},
+    {"BeginTranslate", ppcglue_BeginTranslate},
     {"BeginUpdate", ppcglue_BeginUpdate},
     {"BitAnd", ppcglue_BitAnd},
     {"BitClr", ppcglue_BitClr},
@@ -41993,6 +42126,7 @@ const ppc_export ppc_exports[] = {
     {"EndMediaEdits", ppcglue_EndMediaEdits},
     {"EndSystemMode", ppcglue_EndSystemMode},
     {"EndThemeDragSound", ppcglue_EndThemeDragSound},
+    {"EndTranslate", ppcglue_EndTranslate},
     {"EndUpdate", ppcglue_EndUpdate},
     {"Enqueue", ppcglue_Enqueue},
     {"EnterMovies", ppcglue_EnterMovies},
@@ -42119,6 +42253,7 @@ const ppc_export ppc_exports[] = {
     {"FillRoundRect", ppcglue_FillRoundRect},
     {"FinaleUnknown1", ppcglue_FinaleUnknown1},
     {"FinaleUnknown2", ppcglue_FinaleUnknown2},
+    {"FindAlternateCreator", ppcglue_FindAlternateCreator},
     {"FindCodec", ppcglue_FindCodec},
     {"FindControl", ppcglue_FindControl},
     {"FindControlUnderMouse", ppcglue_FindControlUnderMouse},
@@ -42718,6 +42853,7 @@ const ppc_export ppc_exports[] = {
     {"GetOSDefault", ppcglue_GetOSDefault},
     {"GetOSEvent", ppcglue_GetOSEvent},
     {"GetOSTrapAddress", ppcglue_GetOSTrapAddress},
+    {"GetOpenableTypeList", ppcglue_GetOpenableTypeList},
     {"GetOutlinePreferred", ppcglue_GetOutlinePreferred},
     {"GetPageState", ppcglue_GetPageState},
     {"GetPalette", ppcglue_GetPalette},
@@ -42867,6 +43003,8 @@ const ppc_export ppc_exports[] = {
     {"GetTrackUserData", ppcglue_GetTrackUserData},
     {"GetTrackVolume", ppcglue_GetTrackVolume},
     {"GetTranslationExtensionName", ppcglue_GetTranslationExtensionName},
+    {"GetTranslationPaths", ppcglue_GetTranslationPaths},
+    {"GetTranslatorMgrGlobalsLocation", ppcglue_GetTranslatorMgrGlobalsLocation},
     {"GetTrapAddress", ppcglue_GetTrapAddress},
     {"GetUserData", ppcglue_GetUserData},
     {"GetUserDataItem", ppcglue_GetUserDataItem},
@@ -42940,6 +43078,7 @@ const ppc_export ppc_exports[] = {
     {"HandleControlDragTracking", ppcglue_HandleControlDragTracking},
     {"HandleControlKey", ppcglue_HandleControlKey},
     {"HandleControlSetCursor", ppcglue_HandleControlSetCursor},
+    {"HandleOpenDocument", ppcglue_HandleOpenDocument},
     {"HandleZone", ppcglue_HandleZone},
     {"HardDiskPowered", ppcglue_HardDiskPowered},
     {"HardDiskQInstall", ppcglue_HardDiskQInstall},
@@ -43027,6 +43166,7 @@ const ppc_export ppc_exports[] = {
     {"InitDataBrowserCallbacks", ppcglue_InitDataBrowserCallbacks},
     {"InitDataBrowserCustomCallbacks", ppcglue_InitDataBrowserCustomCallbacks},
     {"InitDateCache", ppcglue_InitDateCache},
+    {"InitDialogSequence", ppcglue_InitDialogSequence},
     {"InitDialogs", ppcglue_InitDialogs},
     {"InitEditionPackVersion", ppcglue_InitEditionPackVersion},
     {"InitFloatingWindows", ppcglue_InitFloatingWindows},
@@ -43063,6 +43203,7 @@ const ppc_export ppc_exports[] = {
     {"InsetRgn", ppcglue_InsetRgn},
     {"InstallControlManagerDragHandlers", ppcglue_InstallControlManagerDragHandlers},
     {"InstallDebugAssertOutputHandler", ppcglue_InstallDebugAssertOutputHandler},
+    {"InstallDesktopResources", ppcglue_InstallDesktopResources},
     {"InstallExtensionNotificationProc", ppcglue_InstallExtensionNotificationProc},
     {"InstallExtensionTableHandlerProc", ppcglue_InstallExtensionTableHandlerProc},
     {"InstallFS", ppcglue_InstallFS},
@@ -43105,6 +43246,7 @@ const ppc_export ppc_exports[] = {
     {"IsMenuItemIconEnabled", ppcglue_IsMenuItemIconEnabled},
     {"IsMetric", ppcglue_IsMetric},
     {"IsMovieDone", ppcglue_IsMovieDone},
+    {"IsOpenableTypeListValid", ppcglue_IsOpenableTypeListValid},
     {"IsOutline", ppcglue_IsOutline},
     {"IsProcessVisible", ppcglue_IsProcessVisible},
     {"IsProcessorCyclingEnabled", ppcglue_IsProcessorCyclingEnabled},
@@ -43626,6 +43768,7 @@ const ppc_export ppc_exports[] = {
     {"LaunchApplication", ppcglue_LaunchApplication},
     {"LaunchControlPanel", ppcglue_LaunchControlPanel},
     {"LaunchDeskAccessory", ppcglue_LaunchDeskAccessory},
+    {"LeaveOurMarkOnTheTree", ppcglue_LeaveOurMarkOnTheTree},
     {"Line", ppcglue_Line},
     {"LineTo", ppcglue_LineTo},
     {"LoWord", ppcglue_LoWord},
@@ -44351,6 +44494,7 @@ const ppc_export ppc_exports[] = {
     {"PrStlInit", ppcglue_PrStlInit},
     {"PrValidate", ppcglue_PrValidate},
     {"PrePrerollMovie", ppcglue_PrePrerollMovie},
+    {"PreflightPaulIconInstall", ppcglue_PreflightPaulIconInstall},
     {"PrerollMovie", ppcglue_PrerollMovie},
     {"PrimeTime", ppcglue_PrimeTime},
     {"PrintDefault", ppcglue_PrintDefault},
@@ -44544,6 +44688,7 @@ const ppc_export ppc_exports[] = {
     {"RealColor", ppcglue_RealColor},
     {"RealFont", ppcglue_RealFont},
     {"ReallocateHandle", ppcglue_ReallocateHandle},
+    {"RebuildAllTranslationLists", ppcglue_RebuildAllTranslationLists},
     {"RecordPictInfo", ppcglue_RecordPictInfo},
     {"RecordPixMapInfo", ppcglue_RecordPixMapInfo},
     {"RecoverHandle", ppcglue_RecoverHandle},
@@ -44599,6 +44744,7 @@ const ppc_export ppc_exports[] = {
     {"ReserveMem", ppcglue_ReserveMem},
     {"ReserveMemSys", ppcglue_ReserveMemSys},
     {"ResetAlertStage", ppcglue_ResetAlertStage},
+    {"ResetDoubleClickFlag", ppcglue_ResetDoubleClickFlag},
     {"ResizePalette", ppcglue_ResizePalette},
     {"ResolveAlias", ppcglue_ResolveAlias},
     {"ResolveAliasFile", ppcglue_ResolveAliasFile},
@@ -45435,6 +45581,7 @@ const ppc_export ppc_exports[] = {
     {"WaitMouseUp", ppcglue_WaitMouseUp},
     {"WaitNextEvent", ppcglue_WaitNextEvent},
     {"WakeUpProcess", ppcglue_WakeUpProcess},
+    {"WeveBeenToThisTreeBefore", ppcglue_WeveBeenToThisTreeBefore},
     {"WriteEdition", ppctrap_WriteEdition},
     {"WriteIconFile", ppcglue_WriteIconFile},
     {"WriteParam", ppcglue_WriteParam},
@@ -45443,6 +45590,7 @@ const ppc_export ppc_exports[] = {
     {"XorRgn", ppcglue_XorRgn},
     {"YieldToThread", ppcglue_YieldToThread},
     {"ZeroScrap", ppcglue_ZeroScrap},
+    {"ZeroScrapTranslationNotification", ppcglue_ZeroScrapTranslationNotification},
     {"ZoomRects", ppcglue_ZoomRects},
     {"ZoomRegion", ppcglue_ZoomRegion},
     {"ZoomWindow", ppcglue_ZoomWindow},

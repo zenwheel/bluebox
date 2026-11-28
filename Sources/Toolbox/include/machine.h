@@ -1072,6 +1072,10 @@ void machine_set_launch_documents(const char *const *paths, int n);
  * made without asking (the first; for scripted runs and tests). */
 void machine_set_host_translators(bool on);
 void machine_set_translation_autopick(bool on);
+/* A host folder where the translators' lists are kept between runs, keyed
+ * by each translator's file and its dates, so a run asks only the
+ * translators that are new or changed (NULL or "": not kept). */
+void machine_set_translator_cache(const char *dir);
 
 /* The host folder that stands in for the System Folder (Preferences and
  * the other FindFolder folders live inside it).  The default is

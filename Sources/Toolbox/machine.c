@@ -801,14 +801,18 @@ static void build_app_parms(void)
     gaddr name = tb_NewPtr(256, false, true);
     for (int i = 0; i < n; i++) {
         fm_grant(launch_docs[i], false);
-        int16_t vref = fm_wd_for_path(launch_docs[i], name);
+        /* One of a type it doesn't open goes as what a translator makes
+         * of it (Easy Open's), the program not knowing. */
+        char converted[1024];
+        const char *doc = xlat_launch_document(launch_docs[i], converted, sizeof converted) ? converted : launch_docs[i];
+        int16_t vref = fm_wd_for_path(doc, name);
         uint32_t nl = rd8(name);
         uint32_t rec = 8 + ((nl + 2) & ~1u);
         int32_t size = tb_GetHandleSize(h);
         tb_SetHandleSize(h, size + (int32_t)rec);
         gaddr p = rd32(h) + (uint32_t)size;
         wr16(p, (uint16_t)vref);
-        wr32(p + 2, fm_type_of_path(launch_docs[i]));
+        wr32(p + 2, fm_type_of_path(doc));
         wr8(p + 6, 0);
         wr8(p + 7, 0);
         gmemcpy(p + 8, name, nl + 1);

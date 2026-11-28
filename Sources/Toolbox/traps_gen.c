@@ -1653,16 +1653,6 @@ static void glue_ActivateTSMDocument(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
-static void glue_AddAppTranslationInfoToDesktop(cpu68k *c, uint16_t trapword)
-{
-    (void)trapword;
-    uint32_t ret = cpu_pop32(c);
-    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
-    int16_t r = tb_AddAppTranslationInfoToDesktop(a_dtRefNum);
-    wr16(c->a[7], (uint16_t)r);
-    cpu_push32(c, ret);
-}
-
 static void glue_AddAppleMenuItem(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -2310,6 +2300,17 @@ static void glue_BeginThemeDragSound(cpu68k *c, uint16_t trapword)
     int32_t a_kind = (int32_t)cpu_pop32(c);
     int32_t r = tb_BeginThemeDragSound(a_kind);
     wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_BeginTranslate(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_hasFolders = (int8_t)(cpu_pop16(c) >> 8);
+    int32_t a_documentCount = (int32_t)cpu_pop32(c);
+    int16_t r = tb_BeginTranslate(a_documentCount, a_hasFolders);
+    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -4040,16 +4041,6 @@ static void glue_CheckQuickTimeRegistration(cpu68k *c, uint16_t trapword)
     int32_t a_flags = (int32_t)cpu_pop32(c);
     gaddr a_registrationKey = (gaddr)cpu_pop32(c);
     tb_CheckQuickTimeRegistration(a_registrationKey, a_flags);
-    cpu_push32(c, ret);
-}
-
-static void glue_CheckTranslationDesktopDatabase(cpu68k *c, uint16_t trapword)
-{
-    (void)trapword;
-    uint32_t ret = cpu_pop32(c);
-    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
-    int16_t r = tb_CheckTranslationDesktopDatabase(a_dtRefNum);
-    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -8790,6 +8781,15 @@ static void glue_EndThemeDragSound(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_EndTranslate(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t r = tb_EndTranslate();
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_EndUpdate(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -10287,6 +10287,23 @@ static void glue_FinaleUnknown2(cpu68k *c, uint16_t trapword)
     int32_t a_refCon = (int32_t)cpu_pop32(c);
     int32_t a_clientID = (int32_t)cpu_pop32(c);
     int16_t r = tb_FinaleUnknown2(a_clientID, a_refCon, a_icon, a_name);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_FindAlternateCreator(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_alternateCreator = (gaddr)cpu_pop32(c);
+    int32_t a_reserved2 = (int32_t)cpu_pop32(c);
+    int8_t a_reserved1 = (int8_t)(cpu_pop16(c) >> 8);
+    int32_t a_fileCreator = (int32_t)cpu_pop32(c);
+    int32_t a_fileType = (int32_t)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    int32_t a_dirID = (int32_t)cpu_pop32(c);
+    int16_t a_vRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_FindAlternateCreator(a_vRefNum, a_dirID, a_name, a_fileType, a_fileCreator, a_reserved1, a_reserved2, a_alternateCreator);
     wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
@@ -15695,6 +15712,22 @@ static void glue_GetOSEvent(cpu68k *c, uint16_t trapword)
     c->d[0] = r ? 0 : 0xFFFFFFFFu;
 }
 
+static void glue_GetOpenableTypeList(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_typeList = (gaddr)cpu_pop32(c);
+    gaddr a_stamp = (gaddr)cpu_pop32(c);
+    int32_t a_fileCreator = (int32_t)cpu_pop32(c);
+    int32_t a_fileType = (int32_t)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    int32_t a_dirID = (int32_t)cpu_pop32(c);
+    int16_t a_vRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_GetOpenableTypeList(a_vRefNum, a_dirID, a_name, a_fileType, a_fileCreator, a_stamp, a_typeList);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetOutlinePreferred(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -17248,6 +17281,26 @@ static void glue_GetTranslationExtensionName(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetTranslationPaths(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_resultBuffer = (gaddr)cpu_pop32(c);
+    uint16_t a_maxResultCount = (uint16_t)cpu_pop16(c);
+    int32_t a_dstDocType = (int32_t)cpu_pop32(c);
+    gaddr a_srcDocument = (gaddr)cpu_pop32(c);
+    int16_t r = tb_GetTranslationPaths(a_srcDocument, a_dstDocType, a_maxResultCount, a_resultBuffer);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_GetTranslatorMgrGlobalsLocation(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    gaddr r = tb_GetTranslatorMgrGlobalsLocation();
+    c->d[0] = (uint32_t)r;
+}
+
 static void glue_GetTrapAddress(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -17918,6 +17971,23 @@ static void glue_HandleControlSetCursor(cpu68k *c, uint16_t trapword)
     gaddr a_control = (gaddr)cpu_pop32(c);
     int32_t r = tb_HandleControlSetCursor(a_control, a_localPoint, a_modifiers, a_cursorWasSet);
     wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_HandleOpenDocument(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_reserved4 = (int32_t)cpu_pop32(c);
+    int8_t a_reserved3 = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_canceled = (gaddr)cpu_pop32(c);
+    gaddr a_translated = (gaddr)cpu_pop32(c);
+    int32_t a_reserved2 = (int32_t)cpu_pop32(c);
+    int8_t a_reserved1 = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_application = (gaddr)cpu_pop32(c);
+    gaddr a_document = (gaddr)cpu_pop32(c);
+    int16_t r = tb_HandleOpenDocument(a_document, a_application, a_reserved1, a_reserved2, a_translated, a_canceled, a_reserved3, a_reserved4);
+    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -18784,6 +18854,16 @@ static void glue_InitDateCache(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_InitDialogSequence(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_documentCount = (int32_t)cpu_pop32(c);
+    int16_t r = tb_InitDialogSequence(a_documentCount);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_InitDialogs(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -19119,6 +19199,16 @@ static void glue_InstallDebugAssertOutputHandler(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     gaddr a_handler = (gaddr)cpu_pop32(c);
     tb_InstallDebugAssertOutputHandler(a_handler);
+    cpu_push32(c, ret);
+}
+
+static void glue_InstallDesktopResources(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_InstallDesktopResources(a_dtRefNum);
+    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -19518,6 +19608,17 @@ static void glue_IsMovieDone(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     gaddr a_movie = (gaddr)cpu_pop32(c);
     int8_t r = tb_IsMovieDone(a_movie);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
+static void glue_IsOpenableTypeListValid(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_stamp = (int32_t)cpu_pop32(c);
+    int32_t a_appSignature = (int32_t)cpu_pop32(c);
+    int8_t r = tb_IsOpenableTypeListValid(a_appSignature, a_stamp);
     wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
     cpu_push32(c, ret);
 }
@@ -20026,6 +20127,16 @@ static void glue_LaunchDeskAccessory(cpu68k *c, uint16_t trapword)
     gaddr a_pDAName = (gaddr)cpu_pop32(c);
     gaddr a_pFileSpec = (gaddr)cpu_pop32(c);
     int16_t r = tb_LaunchDeskAccessory(a_pFileSpec, a_pDAName);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_LeaveOurMarkOnTheTree(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_LeaveOurMarkOnTheTree(a_dtRefNum);
     wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
@@ -20940,16 +21051,6 @@ static void glue_MapRgn(cpu68k *c, uint16_t trapword)
     gaddr a_srcr = (gaddr)cpu_pop32(c);
     gaddr a_rh = (gaddr)cpu_pop32(c);
     tb_MapRgn(a_rh, a_srcr, a_dstr);
-    cpu_push32(c, ret);
-}
-
-static void glue_MarkTranslationDesktopDatabase(cpu68k *c, uint16_t trapword)
-{
-    (void)trapword;
-    uint32_t ret = cpu_pop32(c);
-    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
-    int16_t r = tb_MarkTranslationDesktopDatabase(a_dtRefNum);
-    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -24555,6 +24656,16 @@ static void glue_PrePrerollMovie(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_PreflightPaulIconInstall(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_dtPB = (gaddr)cpu_pop32(c);
+    int8_t r = tb_PreflightPaulIconInstall(a_dtPB);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
 static void glue_PrerollMovie(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -26225,6 +26336,15 @@ static void glue_ReallocateHandle(cpu68k *c, uint16_t trapword)
     c->d[0] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
 }
 
+static void glue_RebuildAllTranslationLists(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t r = tb_RebuildAllTranslationLists();
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_RecordPictInfo(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -26758,6 +26878,15 @@ static void glue_ResetAlertStage(cpu68k *c, uint16_t trapword)
     (void)trapword;
     uint32_t ret = cpu_pop32(c);
     tb_ResetAlertStage();
+    cpu_push32(c, ret);
+}
+
+static void glue_ResetDoubleClickFlag(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t r = tb_ResetDoubleClickFlag();
+    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -32064,16 +32193,6 @@ static void glue_ShortenDITL(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
-static void glue_ShouldAddTranslationDesktopRecord(cpu68k *c, uint16_t trapword)
-{
-    (void)trapword;
-    uint32_t ret = cpu_pop32(c);
-    gaddr a_dtPB = (gaddr)cpu_pop32(c);
-    int8_t r = tb_ShouldAddTranslationDesktopRecord(a_dtPB);
-    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
-    cpu_push32(c, ret);
-}
-
 static void glue_ShowControl(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -35277,6 +35396,16 @@ static void glue_WakeUpProcess(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_WeveBeenToThisTreeBefore(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_dtRefNum = (int16_t)cpu_pop16(c);
+    int16_t r = tb_WeveBeenToThisTreeBefore(a_dtRefNum);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_WriteIconFile(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -35343,6 +35472,15 @@ static void glue_ZeroScrap(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     int32_t r = tb_ZeroScrap();
     wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_ZeroScrapTranslationNotification(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t r = tb_ZeroScrapTranslationNotification();
+    wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
 
@@ -38866,16 +39004,28 @@ const dispatch_sig dispatch_sigs[] = {
     {0xABF2, (int32_t)0xE03u, "NewThread", CONV_STACK, 28, 2, glue_NewThread},
     {0xABFC, (int32_t)0x1u, "UpdateTranslationProgress", CONV_STACK, 10, 2, glue_UpdateTranslationProgress},
     {0xABFC, (int32_t)0x2u, "SetTranslationAdvertisement", CONV_STACK, 8, 2, glue_SetTranslationAdvertisement},
+    {0xABFC, (int32_t)0x3u, "GetTranslatorMgrGlobalsLocation", CONV_REG, 0, 0, glue_GetTranslatorMgrGlobalsLocation},
     {0xABFC, (int32_t)0x9u, "ExtendFileTypeList", CONV_STACK, 14, 2, glue_ExtendFileTypeList},
     {0xABFC, (int32_t)0xCu, "TranslateFile", CONV_STACK, 12, 2, glue_TranslateFile},
+    {0xABFC, (int32_t)0xDu, "RebuildAllTranslationLists", CONV_STACK, 0, 2, glue_RebuildAllTranslationLists},
     {0xABFC, (int32_t)0xEu, "TranslateScrap", CONV_STACK, 18, 2, glue_TranslateScrap},
+    {0xABFC, (int32_t)0xFu, "InitDialogSequence", CONV_STACK, 4, 2, glue_InitDialogSequence},
+    {0xABFC, (int32_t)0x10u, "FindAlternateCreator", CONV_STACK, 28, 2, glue_FindAlternateCreator},
+    {0xABFC, (int32_t)0x11u, "HandleOpenDocument", CONV_STACK, 28, 2, glue_HandleOpenDocument},
+    {0xABFC, (int32_t)0x12u, "IsOpenableTypeListValid", CONV_STACK, 8, 2, glue_IsOpenableTypeListValid},
+    {0xABFC, (int32_t)0x13u, "GetOpenableTypeList", CONV_STACK, 26, 2, glue_GetOpenableTypeList},
     {0xABFC, (int32_t)0x16u, "GetDocumentKindString", CONV_STACK, 14, 2, glue_GetDocumentKindString},
-    {0xABFC, (int32_t)0x17u, "AddAppTranslationInfoToDesktop", CONV_STACK, 2, 2, glue_AddAppTranslationInfoToDesktop},
+    {0xABFC, (int32_t)0x17u, "InstallDesktopResources", CONV_STACK, 2, 2, glue_InstallDesktopResources},
+    {0xABFC, (int32_t)0x19u, "ZeroScrapTranslationNotification", CONV_STACK, 0, 2, glue_ZeroScrapTranslationNotification},
     {0xABFC, (int32_t)0x1Cu, "GetFileTypesThatAppCanNativelyOpen", CONV_STACK, 10, 2, glue_GetFileTypesThatAppCanNativelyOpen},
     {0xABFC, (int32_t)0x1Eu, "CanDocBeOpened", CONV_STACK, 24, 2, glue_CanDocBeOpened},
-    {0xABFC, (int32_t)0x2Bu, "ShouldAddTranslationDesktopRecord", CONV_STACK, 4, 2, glue_ShouldAddTranslationDesktopRecord},
-    {0xABFC, (int32_t)0x2Fu, "MarkTranslationDesktopDatabase", CONV_STACK, 2, 2, glue_MarkTranslationDesktopDatabase},
-    {0xABFC, (int32_t)0x30u, "CheckTranslationDesktopDatabase", CONV_STACK, 2, 2, glue_CheckTranslationDesktopDatabase},
+    {0xABFC, (int32_t)0x2Bu, "PreflightPaulIconInstall", CONV_STACK, 4, 2, glue_PreflightPaulIconInstall},
+    {0xABFC, (int32_t)0x2Cu, "GetTranslationPaths", CONV_STACK, 14, 2, glue_GetTranslationPaths},
+    {0xABFC, (int32_t)0x2Fu, "LeaveOurMarkOnTheTree", CONV_STACK, 2, 2, glue_LeaveOurMarkOnTheTree},
+    {0xABFC, (int32_t)0x30u, "WeveBeenToThisTreeBefore", CONV_STACK, 2, 2, glue_WeveBeenToThisTreeBefore},
+    {0xABFC, (int32_t)0x32u, "ResetDoubleClickFlag", CONV_STACK, 0, 2, glue_ResetDoubleClickFlag},
+    {0xABFC, (int32_t)0x33u, "BeginTranslate", CONV_STACK, 6, 2, glue_BeginTranslate},
+    {0xABFC, (int32_t)0x34u, "EndTranslate", CONV_STACK, 0, 2, glue_EndTranslate},
     {0xABFC, (int32_t)0x36u, "GetTranslationExtensionName", CONV_STACK, 8, 2, glue_GetTranslationExtensionName},
     {0xABFC, (int32_t)0x37u, "GetPathFromTranslationDialog", CONV_STACK, 20, 2, glue_GetPathFromTranslationDialog},
     {0xABFC, (int32_t)0x38u, "GetFileTranslationPaths", CONV_STACK, 14, 2, glue_GetFileTranslationPaths},
@@ -42298,16 +42448,28 @@ const char *const dispatch_sig_args[] = {
     "P|e2|threadStyle=i4,threadEntry=p4,threadParam=p4,stackSize=i4,options=i4,threadResult=p4,threadMade=p4",
     "P|e2|refNum=i4,percentDone=i2,canceled=p4",
     "P|e2|refNum=i4,advertisement=h4",
+    "R|p4@D0|",
     "P|e2|originalTypeList=p4,numberOriginalTypes=i2,extendedTypeList=p4,numberExtendedTypes=p4",
     "P|e2|sourceDocument=p4,destinationDocument=p4,howToTranslate=p4",
+    "P|e2|",
     "P|e2|sourceDataGetter=p4,sourceDataGetterRefCon=p4,destinationFormat=t4,destinationData=h4,progressDialogID=i2",
+    "P|e2|documentCount=i4",
+    "P|e2|vRefNum=i2,dirID=i4,name=p4,fileType=t4,fileCreator=t4,reserved1=b1,reserved2=i4,alternateCreator=p4",
+    "P|e2|document=p4,application=p4,reserved1=b1,reserved2=i4,translated=p4,canceled=p4,reserved3=b1,reserved4=i4",
+    "P|b1|appSignature=t4,stamp=i4",
+    "P|e2|vRefNum=i2,dirID=i4,name=p4,fileType=t4,fileCreator=t4,stamp=p4,typeList=p4",
     "P|e2|docVRefNum=i2,docType=t4,docCreator=t4,kindString=p4",
     "P|e2|dtRefNum=i2",
+    "P|e2|",
     "P|e2|appVRefNumHint=i2,appSignature=t4,nativeTypes=p4",
     "P|e2|targetDocument=p4,appVRefNumHint=i2,appSignature=t4,nativeTypes=p4,onlyNative=b1,howToOpen=p4,howToTranslate=p4",
     "P|b1|dtPB=p4",
+    "P|i2|srcDocument=p4,dstDocType=t4,maxResultCount=u2,resultBuffer=p4",
     "P|e2|dtRefNum=i2",
     "P|e2|dtRefNum=i2",
+    "P|e2|",
+    "P|e2|documentCount=i4,hasFolders=b1",
+    "P|e2|",
     "P|e2|translationMethod=p4,extensionName=p4",
     "P|e2|theDocument=p4,theApplication=p4,typeList=p4,howToOpen=p4,howToTranslate=p4",
     "P|i2|srcDocument=p4,dstDocType=t4,maxResultCount=u2,resultBuffer=p4",
