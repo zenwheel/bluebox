@@ -1723,9 +1723,63 @@ bool machine_snd_pcm(const uint8_t *snd, size_t len, int16_t **pcm, uint32_t *fr
 }
 
 /* SysBeep: a short, soft classic beep. */
+/* The alert sound chosen (SimpleSound, da_simplesound.c): a 'snd ' handle
+ * in the system heap, or 0 for the simple beep below.  Read from its
+ * preferences at the first beep. */
+static gaddr alert_snd;
+static bool alert_known;
+
+void sound_set_alert(gaddr sndh)
+{
+    if (alert_snd && alert_snd != sndh)
+        tb_DisposeHandle(alert_snd);
+    alert_snd = sndh;
+    alert_known = true;
+}
+
+/* A 'snd ' resource's sampled sound played as the beep is: on a channel
+ * of its own that nothing waits for.  False if it has none. */
+static bool beep_with(gaddr sndh)
+{
+    gaddr p = sndh ? rd32(sndh) : 0;
+    if (!p)
+        return false;
+    int format = (int16_t)rd16(p);
+    gaddr q = format == 1 ? p + 4 + (uint32_t)(int16_t)rd16(p + 2) * 6 : format == 2 ? p + 4 : 0;
+    if (!q)
+        return false;
+    int ncmds = (int16_t)rd16(q);
+    q += 2;
+    for (int i = 0; i < ncmds && i < 64; i++, q += 8) {
+        sndcmd cmd = read_cmd(q);
+        if (!(cmd.cmd & dataPointerFlag) || ((cmd.cmd & 0x7FFF) != bufferCmd && (cmd.cmd & 0x7FFF) != soundCmd))
+            continue;
+        channel *c = add(0xFFFFFFFEu, true);
+        if (!c)
+            return false;
+        uint32_t frames;
+        int nch, bits;
+        double rate;
+        int16_t *pcm = decode_header(p + (uint32_t)cmd.p2, &frames, &nch, &rate, &bits);
+        if (!pcm)
+            return false;
+        emit(c, pcm, (int)frames, nch, rate);
+        bb_free(pcm);
+        c->chan = 0;
+        return true;
+    }
+    return false;
+}
+
 void sound_beep(void)
 {
     if (!(beep_state & 1))
+        return;
+    if (!alert_known) {
+        alert_known = true;
+        simplesound_load_alert();
+    }
+    if (alert_snd && beep_with(alert_snd))
         return;
     channel *c = add(0xFFFFFFFEu, true);
     if (!c)
@@ -2167,6 +2221,8 @@ void sound_app_dead(void)
 
 void sound_reset(void)
 {
+    alert_snd = 0; /* the system heap is new */
+    alert_known = false;
     sd_pb = sd_ft = sd_gave_up = 0;
     heard_clear(&sd_chan);
     memset(&sd_chan, 0, sizeof sd_chan);

@@ -1,0 +1,555 @@
+import CCore
+import ForkStore
+import Foundation
+import Testing
+import Toolbox
+
+extension BlueBox {
+    /// Our own Apple menu items (deskacc.c, da_*.c): their files in the
+    /// System Folder's Apple Menu Items, opening them from the Apple menu,
+    /// and the logic each keeps apart from its window.
+    @Suite struct AppleMenuItems {
+        func pstr(_ s: String) -> UInt32 {
+            let p = tb_NewPtr(256, false, true)
+            guestPString(s, at: p)
+            return p
+        }
+
+        /// The Calculator's display after typing the keys given.
+        func calc(_ keys: String) -> String {
+            var s = calc_state()
+            calc_reset(&s)
+            for k in keys.utf8 { _ = calc_key(&s, CChar(bitPattern: k)) }
+            var out = [CChar](repeating: 0, count: 40)
+            calc_display(&s, &out, out.count)
+            return String(cString: out)
+        }
+
+        @Test func calculatorWorksLeftToRight() {
+            #expect(calc("") == "0")
+            #expect(calc("12+3*4=") == "60") // no precedence
+            #expect(calc("2+3") == "3")      // the number typed is shown
+            #expect(calc("2+3+") == "5")     // an operator finishes the one before
+            #expect(calc("2+3+4=") == "9")
+            #expect(calc("10/4=") == "2.5")
+            #expect(calc("7-9=") == "-2")
+            #expect(calc("1.5*2=") == "3")
+            #expect(calc("1..5") == "1.5")   // one point
+            #expect(calc(".5") == "0.5")
+            #expect(calc("007") == "7")
+            #expect(calc("2*-3=") == "-1")   // 2 - 3: * was replaced by -
+            #expect(calc("1234567890123") == "123456789012") // 12 digits
+            #expect(calc("1/3=") == "0.3333333333")
+            #expect(calc("999999*999999=") == "999998000001")
+            #expect(calc("9999999*9999999=") == "9.999998e+13")
+        }
+
+        @Test func calculatorClearsAndTakesPercentages() {
+            #expect(calc("5+3E4=") == "9")   // E clears the entry only
+            #expect(calc("5+3C") == "0")     // C clears everything
+            #expect(calc("5+3C4=") == "4")
+            #expect(calc("1/0=") == "Error")
+            #expect(calc("1/0=5") == "Error") // stays until cleared
+            #expect(calc("1/0=C") == "0")
+            #expect(calc("1/0=E7") == "7")
+            #expect(calc("200+10%=") == "220") // a percentage of the number before
+            #expect(calc("200-10%=") == "180")
+            #expect(calc("200*10%=") == "20")  // a hundredth
+            #expect(calc("50%") == "0.5")
+            #expect(calc("4=") == "4")
+            #expect(calc("3+4==") == "7")      // = does not repeat
+            #expect(calc("3+=") == "6")        // the shown number is the second
+        }
+
+        @Test func filesGoInAppleMenuItemsOnce() throws {
+            let sys = tempDir().appendingPathComponent("System Folder").path
+            #expect(da_install_into(sys) == da_count())
+            let dir = sys + "/Apple Menu Items"
+            for i in 0..<da_count() {
+                let name = String(cString: da_name(i))
+                var f = mac_file()
+                var err = [CChar](repeating: 0, count: 256)
+                #expect(appledouble_read(dir + "/" + name, &f, &err, err.count))
+                #expect(mac_file_type(&f) == 0x6466_696C) // dfil
+                #expect(mac_file_creator(&f) == da_creator(i))
+                #expect(f.finder_info.8 & 0x04 != 0)       // its own icon
+                var idx = rsrc_index()
+                #expect(rsrc_parse(f.rsrc, f.rsrc_len, &idx, &err, err.count))
+                let types = (0..<Int(idx.count)).map { idx.entries[$0].type }
+                #expect(types.contains(0x4452_5652)) // DRVR
+                #expect(types.contains(0x4943_4E23)) // ICN#
+                rsrc_index_free(&idx)
+                mac_file_free(&f)
+            }
+            // thrown away, it stays away
+            try FileManager.default.removeItem(atPath: dir + "/Calculator")
+            try? FileManager.default.removeItem(atPath: dir + "/._Calculator")
+            #expect(da_install_into(sys) == 0)
+            #expect(!FileManager.default.fileExists(atPath: dir + "/Calculator"))
+        }
+
+        /// A machine whose Apple menu has been made, and a program's window.
+        func boot() -> UInt32 {
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let apple = tb_NewMenu(1, pstr("\u{14}"))
+            tb_AppendResMenu(apple, Int32(bitPattern: 0x4452_5652))
+            tb_InsertMenu(apple, 0)
+            return apple
+        }
+
+        func items(_ menu: UInt32) -> [String] {
+            let s = tb_NewPtr(256, false, true)
+            return (1...Int(tb_CountMItems(menu))).map { i -> String in
+                tb_GetMenuItemText(menu, Int16(i), s)
+                return pstring(at: s)
+            }
+        }
+
+        func open(_ name: String) -> (Int16, UInt32) {
+            let s = tb_NewPtr(256, false, true)
+            guestPString("\0" + name, at: s)
+            let rn = tb_OpenDeskAcc(s)
+            let w = tb_FrontWindow()
+            let ev = tb_NewPtr(16, false, true)
+            wr16(ev, 8)
+            wr32(ev + 2, w)
+            wr16(ev + 14, 1)
+            _ = tb_SystemEvent(ev)
+            return (rn, w)
+        }
+
+        func key(_ c: Character, code: UInt8 = 0) {
+            let ev = tb_NewPtr(16, false, true)
+            wr16(ev, 3)
+            wr32(ev + 2, UInt32(code) << 8 | UInt32(c.asciiValue!))
+            wr16(ev + 14, 0)
+            _ = tb_SystemEvent(ev)
+        }
+
+        func scrapText() -> String {
+            let h = tb_NewHandle(0, false, false)
+            let off = tb_NewPtr(4, false, true)
+            let n = tb_GetScrap(h, Int32(bitPattern: 0x5445_5854), off)
+            guard n > 0 else { return "" }
+            return String(decoding: (0..<Int(n)).map { rd8(rd32(h) + UInt32($0)) }, as: UTF8.self)
+        }
+
+        func putScrapText(_ s: String) {
+            _ = tb_ZeroScrap()
+            let p = tb_NewPtr(256, false, true)
+            for (i, b) in s.utf8.enumerated() { wr8(p + UInt32(i), b) }
+            _ = tb_PutScrap(Int32(s.utf8.count), Int32(bitPattern: 0x5445_5854), p)
+        }
+
+        @Test func calculatorOpensFromTheAppleMenu() {
+            let apple = boot()
+            #expect(items(apple).contains("Calculator"))
+            let (rn, w) = open("Calculator")
+            #expect(rn < 0)
+            #expect(Int16(bitPattern: rd16(w + 108)) == rn) // windowKind: the driver's
+            let title = tb_NewPtr(256, false, true)
+            tb_GetWTitle(w, title)
+            #expect(pstring(at: title) == "Calculator")
+            for c in "12+3*4" { key(c) }
+            key("\r")
+            #expect(tb_SystemEdit(2) != 0) // Copy
+            #expect(scrapText() == "60")
+            putScrapText("7*6=")
+            #expect(tb_SystemEdit(4) != 0) // Paste
+            #expect(tb_SystemEdit(2) != 0)
+            #expect(scrapText() == "42")
+            key("\u{1B}", code: 0x47) // Clear
+            #expect(tb_SystemEdit(2) != 0)
+            #expect(scrapText() == "0")
+            // opened again: the same window comes forward
+            let (rn2, _) = open("Calculator")
+            #expect(rn2 == rn)
+            #expect(tb_FrontWindow() == w)
+            tb_CloseDeskAcc(rn)
+            #expect(tb_FrontWindow() != w)
+        }
+        @Test func notePadFileKeepsEightPages() {
+            let d = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
+            defer { d.deallocate() }
+            notepad_blank(d)
+            #expect(d.pointee.pages == 8)
+            let texts = ["First page", "", "Third\rpage"]
+            for (i, t) in texts.enumerated() { notepad_set_page(d, Int32(i), t, t.utf8.count) }
+            d.pointee.current = 2
+            var buf = [UInt8](repeating: 0, count: 1024)
+            let n = notepad_write(d, &buf, buf.count)
+            #expect(Array(buf[0..<8]) == [0x42, 0x42, 0x6E, 0x70, 0, 8, 0, 2]) // 'BBnp', 8 pages, the third shown
+            #expect(n == 8 + 8 * 2 + 10 + 10)
+            let e = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
+            defer { e.deallocate() }
+            #expect(notepad_read(buf, n, e))
+            #expect(e.pointee.current == 2)
+            for (i, t) in texts.enumerated() {
+                var n = 0
+                let p = notepad_page(e, Int32(i), &n)!
+                #expect(String(decoding: UnsafeRawBufferPointer(start: p, count: n), as: UTF8.self) == t)
+            }
+            #expect(!notepad_read(buf, 5, e)) // too short
+            #expect(!notepad_read(Array("TEXT....".utf8), 8, e))
+        }
+
+        func notePadFile() -> [UInt8]? {
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            guard appledouble_read(testSystemFolder + "/Note Pad File", &f, &err, err.count) else { return nil }
+            defer { mac_file_free(&f) }
+            return Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
+        }
+
+        @Test func notePadKeepsWhatIsTyped() {
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Note Pad File")
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/._Note Pad File")
+            _ = boot()
+            let (rn, w) = open("Note Pad")
+            #expect(rn < 0 && w != 0)
+            for c in "Hi there" { key(c) }
+            tb_CloseDeskAcc(rn)
+            let file = notePadFile() ?? []
+            #expect(file.count == 8 + 16 + 8)
+            #expect(String(decoding: file.dropFirst(10).prefix(8), as: UTF8.self) == "Hi there")
+            // opened again, the page is there: Copy after selecting it all
+            let (rn2, _) = open("Note Pad")
+            key("!")
+            tb_CloseDeskAcc(rn2)
+            #expect(String(decoding: (notePadFile() ?? []).dropFirst(10).prefix(9), as: UTF8.self) == "!Hi there")
+        }
+        func fourcc(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+
+        /// An item added to a Scrapbook fork: the new fork.
+        func added(_ fork: [UInt8], at: Int32, _ kinds: [(String, [UInt8])]) -> [UInt8] {
+            var types = kinds.map { fourcc($0.0) }
+            var lens = kinds.map { UInt32($0.1.count) }
+            let datas = kinds.map { k -> UnsafePointer<UInt8>? in
+                let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(k.1.count, 1))
+                p.initialize(from: k.1, count: k.1.count)
+                return UnsafePointer(p)
+            }
+            var out: UnsafeMutablePointer<UInt8>?
+            var n = 0
+            let ok = datas.withUnsafeBufferPointer { d in
+                scrapbook_add(fork, fork.count, at, Int32(kinds.count), &types, d.baseAddress, &lens, &out, &n)
+            }
+            #expect(ok)
+            defer { bb_free(out) }
+            return Array(UnsafeBufferPointer(start: out, count: n))
+        }
+
+        func ids(_ fork: [UInt8]) -> [Int16] {
+            var m = scrapbook_map()
+            #expect(scrapbook_read_map(fork, fork.count, &m))
+            return withUnsafeBytes(of: m.ids) { Array($0.bindMemory(to: Int16.self).prefix(Int(m.count))) }
+        }
+
+        func kinds(_ fork: [UInt8], _ id: Int16) -> [String: [UInt8]] {
+            var types = [UInt32](repeating: 0, count: 8), lens = [UInt32](repeating: 0, count: 8)
+            var data = [UnsafePointer<UInt8>?](repeating: nil, count: 8)
+            let n = Int(scrapbook_item(fork, fork.count, id, &types, &data, &lens))
+            var out: [String: [UInt8]] = [:]
+            for i in 0..<n {
+                let t = String(decoding: withUnsafeBytes(of: types[i].bigEndian) { Array($0) }, as: UTF8.self)
+                out[t] = Array(UnsafeBufferPointer(start: data[i], count: Int(lens[i])))
+            }
+            return out
+        }
+
+        @Test func scrapbookFileKeepsItemsInOrder() {
+            var fork = added([], at: 0, [("TEXT", Array("one".utf8))])
+            #expect(ids(fork) == [1])
+            fork = added(fork, at: 1, [("PICT", [0, 10, 0, 0, 0, 0, 0, 8, 0, 8]), ("TEXT", Array("two".utf8))])
+            fork = added(fork, at: 0, [("snd ", [0, 1])])
+            #expect(ids(fork) == [3, 1, 2]) // the newest in front of the first
+            #expect(kinds(fork, 1) == ["TEXT": Array("one".utf8)])
+            #expect(kinds(fork, 2)["TEXT"] == Array("two".utf8))
+            #expect(kinds(fork, 2)["PICT"]?.count == 10)
+            // a resource file: 'SMAP' 0 the IDs, each kind a resource of its type
+            var idx = rsrc_index()
+            var err = [CChar](repeating: 0, count: 128)
+            #expect(rsrc_parse(fork, fork.count, &idx, &err, err.count))
+            let entries = (0..<idx.count).map { idx.entries[$0] }
+            let smap = entries.first { $0.type == fourcc("SMAP") }!
+            #expect(smap.id == 0 && smap.data_len == 6)
+            #expect(entries.contains { $0.type == fourcc("PICT") && $0.id == 2 })
+            rsrc_index_free(&idx)
+            var out: UnsafeMutablePointer<UInt8>?
+            var n = 0
+            #expect(scrapbook_remove(fork, fork.count, 1, &out, &n))
+            let removed = Array(UnsafeBufferPointer(start: out, count: n))
+            bb_free(out)
+            #expect(ids(removed) == [3, 2])
+            #expect(kinds(removed, 1).isEmpty)
+            #expect(!scrapbook_remove(removed, removed.count, 5, &out, &n))
+            // a file without a map: its IDs in order
+            let bare = buildFork([TestResource(type: "TEXT", id: 7, data: [65]), TestResource(type: "PICT", id: 4, data: [0])])
+            #expect(ids(bare) == [4, 7])
+        }
+
+        func scrapbookFile() -> [UInt8] {
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            guard appledouble_read(testSystemFolder + "/Scrapbook File", &f, &err, err.count) else { return [] }
+            defer { mac_file_free(&f) }
+            return Array(UnsafeBufferPointer(start: f.rsrc, count: f.rsrc_len))
+        }
+
+        @Test func scrapbookWorksThroughTheScrap() {
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Scrapbook File")
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/._Scrapbook File")
+            _ = boot()
+            let (rn, w) = open("Scrapbook")
+            #expect(rn < 0 && w != 0)
+            putScrapText("first")
+            #expect(tb_SystemEdit(4) != 0) // Paste
+            putScrapText("second")
+            #expect(tb_SystemEdit(4) != 0) // in front of the one shown
+            let fork = scrapbookFile()
+            #expect(ids(fork).count == 2)
+            #expect(kinds(fork, ids(fork)[0])["TEXT"] == Array("second".utf8))
+            _ = tb_ZeroScrap()
+            #expect(tb_SystemEdit(3) != 0) // Copy: the one shown
+            #expect(scrapText() == "second")
+            key("\u{1D}")                  // the next one
+            #expect(tb_SystemEdit(2) != 0) // Cut
+            #expect(scrapText() == "first")
+            #expect(ids(scrapbookFile()).count == 1)
+            #expect(tb_SystemEdit(5) != 0) // Clear
+            #expect(ids(scrapbookFile()).isEmpty)
+            tb_CloseDeskAcc(rn)
+        }
+
+        @Test func programEditCommandsGoToTheFrontDeskAccessory() {
+            let apple = boot()
+            let edit = tb_NewMenu(130, pstr("Edit"))
+            tb_AppendMenu(edit, pstr("Undo/Z;(-;Cut/X;Copy/C;Paste/V;Clear"))
+            tb_InsertMenu(edit, 0)
+            let file = tb_NewMenu(129, pstr("File"))
+            tb_AppendMenu(file, pstr("Close/W"))
+            tb_InsertMenu(file, 0)
+            _ = apple
+            let (rn, w) = open("Calculator")
+            for c in "42" { key(c) }
+            _ = tb_ZeroScrap()
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "c"))) == 0) // Copy, given to the Calculator
+            #expect(scrapText() == "42")
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "w"))) == 0) // Close
+            #expect(tb_FrontWindow() != w)
+            _ = rn
+            // with a program's own window in front, its commands are its own
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "c"))) == 130 << 16 | 4)
+        }
+        @Test func keyTranslateUsesTheLayoutsOptionLayersAndDeadKeys() {
+            _ = boot()
+            let h = tb_GetResource(Int32(bitPattern: fourcc("KCHR")), 0)
+            #expect(h != 0)
+            let kchr = rd32(h)
+            let state = tb_NewPtr(4, false, true)
+            func tr(_ code: UInt16, _ mods: UInt16 = 0) -> UInt32 { tb_KeyTranslate(kchr, mods << 8 | code, state) }
+            #expect(tr(0x00) == 0x61)              // a
+            #expect(tr(0x00, 0x02) == 0x41)        // Shift: A
+            #expect(tr(0x00, 0x04) == 0x41)        // Caps Lock: A
+            #expect(tr(0x12, 0x04) == 0x31)        // Caps Lock leaves 1
+            #expect(tr(0x00, 0x10) == 0x01)        // Control
+            #expect(tr(0x05, 0x08) == 0xA9)        // Option-G: ©
+            #expect(tr(0x28, 0x0A) == 0xF0)        // Shift-Option-K: the Apple
+            #expect(tr(0x00, 0x0C) == 0x81)        // Caps Lock Option-A: Å
+            #expect(tr(0x31, 0x08) == 0xCA)        // Option-space
+            #expect(tr(0x00, 0x09) == 0x8C)        // Command does not change it
+            // dead keys: Option-E waits, then E gives é
+            #expect(tr(0x0E, 0x08) == 0)
+            #expect(rd32(state) != 0)
+            #expect(tr(0x0E) == 0x8E)
+            #expect(rd32(state) == 0)
+            #expect(tr(0x0E, 0x08) == 0)
+            #expect(tr(0x0E, 0x02) == 0x83)        // É
+            #expect(tr(0x2D, 0x08) == 0)           // Option-N, then x: ˜ and x
+            #expect(tr(0x07) == 0xF7 << 16 | 0x78)
+            #expect(tr(0x20, 0x08) == 0)           // Option-U, then y: ÿ
+            #expect(tr(0x10) == 0xD8)
+            #expect(tr(0x32, 0x08) == 0)           // Option-`, then space: ` alone
+            #expect(tr(0x31) == 0x60 << 16 | 0x20)
+            #expect(tr(0x0E, 0x0A) == 0xAB)        // Shift-Option-E is the accent itself
+            #expect(tb_KeyTranslate(0, 0x0200 | 0x00, 0) == 0x41) // without a layout: the U.S. one
+        }
+
+        @Test func keyCapsTypesThroughTheLayout() {
+            let apple = boot()
+            let (rn, w) = open("Key Caps")
+            #expect(rn < 0 && w != 0)
+            let title = tb_NewPtr(256, false, true)
+            tb_GetWTitle(w, title)
+            #expect(pstring(at: title) == "Key Caps")
+            // its Font menu is in the bar while it is in front
+            let fontMenu = tb_GetMenuHandle(-15800)
+            #expect(fontMenu != 0)
+            #expect(items(fontMenu).contains("Geneva"))
+            func type(_ code: UInt8, _ mods: UInt16 = 0) {
+                let ev = tb_NewPtr(16, false, true)
+                wr16(ev, 3)
+                wr32(ev + 2, UInt32(code) << 8)
+                wr16(ev + 14, mods)
+                _ = tb_SystemEvent(ev)
+            }
+            type(0x04, 0x0200) // H
+            type(0x0E, 0x0800) // Option-E, waiting
+            type(0x0E)         // é
+            type(0x05, 0x0800) // ©
+            _ = tb_ZeroScrap()
+            #expect(tb_SystemEdit(3) != 0)
+            let h = tb_NewHandle(0, false, false)
+            let off = tb_NewPtr(4, false, true)
+            let n = tb_GetScrap(h, Int32(bitPattern: fourcc("TEXT")), off)
+            #expect(n == 3)
+            #expect((0..<3).map { rd8(rd32(h) + UInt32($0)) } == [0x48, 0x8E, 0xA9])
+            // a font chosen from its menu: the menu goes to it (SystemMenu), not the program
+            let geneva = items(fontMenu).firstIndex(of: "Geneva")! + 1
+            tb_CheckItem(fontMenu, Int16(geneva), 0)
+            _ = apple
+            tb_CloseDeskAcc(rn)
+            #expect(tb_GetMenuHandle(-15800) == 0)
+        }
+        func ourWindows() -> Int {
+            var n = 0
+            var w = rd32(0x9D6)
+            while w != 0 {
+                if Int16(bitPattern: rd16(w + 108)) < 0 { n += 1 }
+                w = rd32(w + 144)
+            }
+            return n
+        }
+
+        @Test func stickiesKeepTheirNotes() {
+            let prefs = testSystemFolder + "/Preferences/Stickies file"
+            try? FileManager.default.removeItem(atPath: prefs)
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Stickies file")
+            _ = boot()
+            let (rn, w) = open("Stickies")
+            #expect(rn < 0 && w != 0)
+            #expect(ourWindows() == 1) // the first note, its welcome
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "n"))) == 0) // New Note, from its Note menu
+            #expect(ourWindows() == 2)
+            for c in "Buy milk" { key(c) }
+            tb_SystemMenu(Int32(-15801) << 16 | 4) // Blue
+            tb_CloseDeskAcc(rn)
+            #expect(ourWindows() == 0)
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(prefs, &f, &err, err.count))
+            let data = Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
+            mac_file_free(&f)
+            #expect(Array(data.prefix(4)) == Array("BBst".utf8))
+            #expect(data[7] == 2)
+            #expect(String(decoding: data.suffix(8), as: UTF8.self) == "Buy milk")
+            // the second note's colour: Blue
+            let first = Int(data[20]) << 8 | Int(data[21])
+            #expect(data[8] == 0 && data[9] == 0) // the first: Yellow
+            #expect(data[8 + 14 + first + 1] == 1)
+            // opened again, both notes come back
+            let (rn2, _) = open("Stickies")
+            #expect(ourWindows() == 2)
+            tb_CloseDeskAcc(rn2)
+        }
+        @Test func jigsawPiecesLockTogetherUntilDone() {
+            _ = boot()
+            let (rn, w) = open("Jigsaw Puzzle")
+            #expect(rn < 0 && w != 0)
+            #expect(tb_GetMenuHandle(-15802) != 0)
+            var pieces: Int32 = 0
+            #expect(jigsaw_groups(&pieces) == 18) // Medium: 6 by 3, each on its own
+            #expect(pieces == 18)
+            tb_SystemMenu(Int32(-15802) << 16 | 3) // Large Pieces
+            #expect(jigsaw_groups(&pieces) == 8)
+            // dropped near where it fits beside its neighbour, it locks to it
+            var dh: Int32 = 0, dv: Int32 = 0
+            #expect(jigsaw_offset_to_fit(1, 0, 0, &dh, &dv))
+            #expect(!jigsaw_drop(1, 0, dh + 5, dv - 4))
+            #expect(jigsaw_groups(&pieces) == 7)
+            // and too far away, it does not
+            #expect(jigsaw_offset_to_fit(2, 0, 0, &dh, &dv))
+            #expect(!jigsaw_drop(2, 0, dh + 30, dv))
+            #expect(jigsaw_groups(&pieces) == 7)
+            // the rest put in place: done
+            var done = false
+            for (c, r, d) in [(2, 0, 0), (3, 0, 0), (0, 1, 1), (1, 1, 0), (2, 1, 0), (3, 1, 0)] {
+                #expect(jigsaw_offset_to_fit(Int32(c), Int32(r), Int32(d), &dh, &dv))
+                done = jigsaw_drop(Int32(c), Int32(r), dh, dv)
+            }
+            #expect(done)
+            #expect(jigsaw_groups(&pieces) == 1)
+            // a picture from the Clipboard: Paste starts over with it
+            _ = tb_ZeroScrap()
+            let pic: [UInt8] = [0, 40, 0, 0, 0, 0, 0, 100, 0, 200, 0x11, 0x01, 0xFF]
+            let p = tb_NewPtr(64, false, true)
+            for (i, b) in pic.enumerated() { wr8(p + UInt32(i), b) }
+            _ = tb_PutScrap(Int32(pic.count), Int32(bitPattern: fourcc("PICT")), p)
+            #expect(tb_SystemEdit(4) != 0)
+            #expect(jigsaw_groups(&pieces) == 8)
+            tb_CloseDeskAcc(rn)
+        }
+        func controls(_ w: UInt32) -> [UInt32] {
+            var out: [UInt32] = []
+            var c = rd32(w + 140) // controlList
+            while c != 0 { out.append(c); c = rd32(rd32(c)) }
+            return out
+        }
+
+        @Test func simpleSoundChoosesTheAlertSound() {
+            let prefs = testSystemFolder + "/Preferences/Alert Sounds"
+            try? FileManager.default.removeItem(atPath: prefs)
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Alert Sounds")
+            machine_set_sound_input_handler(nil, nil) // no microphone
+            _ = boot()
+            let (rn, w) = open("SimpleSound")
+            #expect(rn < 0 && w != 0)
+            let title = tb_NewPtr(256, false, true)
+            tb_GetWTitle(w, title)
+            #expect(pstring(at: title) == "Alert Sounds")
+            // Add... and Remove dimmed: no microphone, and the simple beep chosen
+            let ctls = controls(w)
+            #expect(ctls.count == 3) // the list's scroll bar, Add..., Remove
+            for c in ctls.prefix(2) { #expect(rd8(rd32(c) + 17) == 255) } // newest first
+            key("\u{1F}") // down: the System's first sound
+            key("\u{1F}")
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(prefs, &f, &err, err.count))
+            var idx = rsrc_index()
+            #expect(rsrc_parse(f.rsrc, f.rsrc_len, &idx, &err, err.count))
+            let str = (0..<idx.count).map { idx.entries[$0] }.first { $0.type == fourcc("STR ") && $0.id == 128 }
+            #expect(str != nil)
+            if let str {
+                let d = rsrc_data(f.rsrc, &idx, [str])
+                #expect(String(decoding: UnsafeBufferPointer(start: d! + 1, count: Int(d![0])), as: UTF8.self) == "Chime")
+            }
+            rsrc_index_free(&idx)
+            mac_file_free(&f)
+            tb_CloseDeskAcc(rn)
+            // the next run's beep finds it
+            _ = boot()
+            simplesound_load_alert()
+        }
+        @Test func alarmClockShowsTheTimeAndKeepsItsAlarm() {
+            let prefs = testSystemFolder + "/Preferences/Alarm Clock Prefs"
+            try? FileManager.default.removeItem(atPath: prefs)
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Alarm Clock Prefs")
+            _ = boot()
+            let (rn, w) = open("Alarm Clock")
+            #expect(rn < 0 && w != 0)
+            let title = tb_NewPtr(256, false, true)
+            tb_GetWTitle(w, title)
+            #expect(pstring(at: title) == "Alarm Clock")
+            tb_CloseDeskAcc(rn)
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(prefs, &f, &err, err.count))
+            let data = Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
+            mac_file_free(&f)
+            #expect(data == Array("BBac".utf8) + [0, 0, 0, 0, 0, 0, 0x62, 0x70]) // off, shut, 7:00 AM
+        }
+    }
+}

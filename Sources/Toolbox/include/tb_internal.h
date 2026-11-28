@@ -956,6 +956,16 @@ void tb_option_hint(const char *option, const char *value, const char *why);
 
 /* The Apple Menu Items folder (filemgr.c). */
 int fm_apple_menu_items(char (*names)[256], int max);
+/* Our own desk accessories (deskacc.c): reset at boot, and whether a menu
+ * ID is an open one's menu. */
+void deskacc_reset(void);
+bool da_menu_owner(int16_t id);
+bool da_front_edit(int32_t choice);
+/* The alert sound (sound.c): a 'snd ' in the system heap, 0 the simple
+ * beep; SimpleSound's choice read from its preferences (da_simplesound.c). */
+void sound_set_alert(gaddr sndh);
+void simplesound_load_alert(void);
+bool sound_input_available(void); /* sound_input.c */
 bool fm_open_apple_menu_item(const uint8_t *name, int n);
 
 /* Speech Manager (speech.c): callbacks at safe points and at interrupt

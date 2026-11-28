@@ -1991,6 +1991,22 @@ static void levels_close(menu_level *lv, int *depth, int from)
         level_close(&lv[--*depth]);
 }
 
+/* A choice from a desk accessory's menu goes to it through SystemMenu,
+ * and the program is told nothing was chosen, as the Menu Manager did.
+ * So do the program's Edit commands and Close while a desk accessory's
+ * window is in front (da_front_edit), as System 7's DA Handler gave them:
+ * programs of its time never pass them on with SystemEdit. */
+static int32_t da_menu_choice(int32_t r)
+{
+    int16_t id = (int16_t)(r >> 16);
+    if (r && da_front_edit(r))
+        return 0;
+    if (!r || id >= 0 || !da_menu_owner(id))
+        return r;
+    drv68k_system_menu(r);
+    return 0;
+}
+
 int32_t tb_MenuSelect(uint32_t p)
 {
     bool hosted = display_menu_tracking_wait(); /* a host menu is open: wait for it */
@@ -1999,7 +2015,7 @@ int32_t tb_MenuSelect(uint32_t p)
         chosen = 0; /* closed without a choice */
     if (chosen >= 0) {
         last_choice = chosen;
-        return chosen;
+        return da_menu_choice(chosen);
     }
     gaddr saved;
     with_wmgr_port(&saved);
@@ -2113,7 +2129,7 @@ int32_t tb_MenuSelect(uint32_t p)
         result = 0;
     }
     last_choice = result;
-    return result;
+    return da_menu_choice(result);
 }
 
 /* The menu bar's menu a menu is in, or opens from through submenus: its
@@ -2197,7 +2213,7 @@ int32_t tb_MenuKey(int16_t thec)
                 int16_t id = MenuInfo_menuID(menu_ptr(mh));
                 tb_HiliteMenu(menu_bar_parent(mh));
                 last_choice = ((int32_t)id << 16) | k;
-                return last_choice;
+                return da_menu_choice(last_choice);
             }
         }
     }

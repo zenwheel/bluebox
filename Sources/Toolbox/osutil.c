@@ -476,7 +476,7 @@ void raw_SysError(cpu68k *c, uint16_t tw)
 void tb_InitAllPacks(void) {}
 void tb_InitPack(int16_t id) {}
 
-/* ---- KeyTranslate: a US 'KCHR' ----
+/* ---- KeyTranslate ----
  * keycode: the virtual key in bits 0-6, key up in bit 7, modifiers in the
  * high byte.  The result's low byte is the character. */
 
@@ -500,10 +500,9 @@ static char shifted(char ch)
     return p && ch ? to[p - from] : ch;
 }
 
-uint32_t tb_KeyTranslate(gaddr kchr, uint16_t keycode, gaddr state)
+/* Without a layout: the U.S. one's plain, Shift, Caps Lock and Control. */
+static uint32_t key_translate_us(uint16_t keycode)
 {
-    if (state)
-        wr32(state, 0);
     char ch = key_plain[keycode & 0x7F];
     uint16_t mods = keycode & 0xFF00;
     bool letter = ch >= 'a' && ch <= 'z';
@@ -512,6 +511,82 @@ uint32_t tb_KeyTranslate(gaddr kchr, uint16_t keycode, gaddr state)
     if ((mods & 0x1000) && letter) /* control */
         ch = (char)(ch & 0x1F);
     return (uint8_t)ch;
+}
+
+/* With a 'KCHR': its version, the modifiers' table numbers (256 bytes),
+ * the tables (128 bytes each), then the dead keys: each its table and key
+ * code, its completers (count, then pairs of the character that follows
+ * and what the two become) and the no-match pair (0, the accent alone).
+ * A dead key leaves *state at its record (1 up) and gives nothing; the
+ * key after it gives what the pair says, or the accent and itself (the
+ * accent in the high word). */
+static gaddr dead_key(gaddr kchr, int ntables, int table, int key, int index)
+{
+    gaddr p = kchr + 260 + (uint32_t)ntables * 128;
+    int count = (int16_t)rd16(p);
+    p += 2;
+    for (int i = 0; i < count && i < 256; i++) {
+        int n = (int16_t)rd16(p + 2);
+        if (n < 0 || n > 512)
+            return 0;
+        if (index ? i + 1 == index : rd8(p) == table && rd8(p + 1) == key)
+            return p;
+        p += 4 + 2 * (uint32_t)n + 2;
+    }
+    return 0;
+}
+
+uint32_t tb_KeyTranslate(gaddr kchr, uint16_t keycode, gaddr state)
+{
+    if (!kchr) {
+        if (state)
+            wr32(state, 0);
+        return key_translate_us(keycode);
+    }
+    int ntables = (int16_t)rd16(kchr + 258);
+    int table = rd8(kchr + 2 + (keycode >> 8));
+    int key = keycode & 0x7F;
+    bool up = keycode & 0x80;
+    if (ntables < 1 || ntables > 64 || table >= ntables)
+        return key_translate_us(keycode);
+    uint8_t ch = rd8(kchr + 260 + (uint32_t)table * 128 + (uint32_t)key);
+    uint32_t pending = state ? rd32(state) : 0;
+    /* the key with a dead key's record waiting */
+    if (pending && !up) {
+        wr32(state, 0);
+        gaddr rec = dead_key(kchr, ntables, 0, 0, (int)pending);
+        if (rec) {
+            int n = (int16_t)rd16(rec + 2);
+            for (int i = 0; i < n; i++)
+                if (rd8(rec + 4 + 2 * (uint32_t)i) == ch)
+                    return rd8(rec + 5 + 2 * (uint32_t)i);
+            uint8_t alone = rd8(rec + 4 + 2 * (uint32_t)n + 1);
+            /* a dead key twice, or one after another: the first alone */
+            if (dead_key(kchr, ntables, table, key, 0)) {
+                uint32_t r = alone;
+                return r;
+            }
+            return (uint32_t)alone << 16 | ch;
+        }
+    }
+    gaddr rec = dead_key(kchr, ntables, table, key, 0);
+    if (rec) {
+        if (up)
+            return 0;
+        /* its number among the records, 1 up */
+        gaddr p = kchr + 260 + (uint32_t)ntables * 128 + 2;
+        uint32_t i = 1;
+        while (p < rec) {
+            p += 4 + 2 * (uint32_t)(int16_t)rd16(p + 2) + 2;
+            i++;
+        }
+        if (state)
+            wr32(state, i);
+        else
+            return rd8(rec + 4 + 2 * (uint32_t)(int16_t)rd16(rec + 2) + 1); /* no state: the accent */
+        return 0;
+    }
+    return ch;
 }
 
 /* Key1Trans and Key2Trans (low-memory vectors, called by JSR): the key

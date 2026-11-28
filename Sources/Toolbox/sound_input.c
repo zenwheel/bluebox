@@ -63,6 +63,10 @@ void machine_set_sound_input_handler(machine_sound_input_fn fn, void *ctx)
     host_ctx = ctx;
 }
 
+/* Whether there is a microphone to record from: the host has given one.
+ * Asking opens nothing (SimpleSound's Add... is enabled by it). */
+bool sound_input_available(void) { return host_fn != NULL; }
+
 /* Captured samples at the device's rate, mono, waiting for a recording. */
 #define RING (1 << 18)
 BB_HOST static pthread_mutex_t ring_lock = PTHREAD_MUTEX_INITIALIZER;

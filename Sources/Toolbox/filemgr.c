@@ -43,6 +43,7 @@
 #include "catalog.h"
 #include "filemgr_internal.h"
 #include "forks.h"
+#include "deskacc.h"
 #include "tb_internal.h"
 
 enum {
@@ -5418,6 +5419,12 @@ bool fm_refnum_host_path(int16_t refnum, char *out, size_t outsize)
 int fm_apple_menu_items(char (*names)[256], int max)
 {
     char given[PATH_MAX], dir[PATH_MAX];
+    /* Our desk accessories, put there for the first Apple menu a process makes. */
+    static BB_HOST bool installed;
+    if (!installed) {
+        installed = true;
+        da_install_into(system_folder_path());
+    }
     snprintf(given, sizeof given, "%s/Apple Menu Items", system_folder_path());
     if (!realpath(given, dir)) /* grants are by real path */
         return 0;

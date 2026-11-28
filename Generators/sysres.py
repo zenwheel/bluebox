@@ -595,6 +595,29 @@ KEY_PLAIN = (
 )
 
 
+# The Option layers of the U.S. layout, by the plain character of each
+# key, and its dead keys (Option-E, -`, -I, -N, -U): the accent they wait
+# with, what each letter becomes after them, and the accent alone when
+# what follows does not take it.
+OPTION = dict(zip("abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;',./` ",
+                  "å∫ç∂\0ƒ©˙\0∆˚¬µ\0øπœ®ß†\0√∑≈¥Ω¡™£¢∞§¶•ªº–≠“‘«…æ≤≥÷\0\u00a0"))
+SHIFT_OPTION = dict(zip("abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;',./`",
+                        "Åıç´´Ï˝ÓˆÔ\uf8ffÒÂ˜Ø∏Œ‰Íˇ¨◊„˛Á¸⁄€‹›ﬁﬂ‡°·‚—±”’»ÚÆ¯˘¿`"))
+SHIFT_OPTION["c"] = "Ç"
+SHIFT_OPTION["d"] = "Î"
+DEAD = {  # key: (alone, letters and what they become)
+    "e": ("´", "aáeéiíoóuúAÁEÉIÍOÓUÚ"),
+    "`": ("`", "aàeèiìoòuùAÀEÈIÌOÒUÙ"),
+    "i": ("ˆ", "aâeêiîoôuûAÂEÊIÎOÔUÛ"),
+    "n": ("˜", "aãoõnñAÃOÕNÑ"),
+    "u": ("¨", "aäeëiïoöuüyÿAÄEËIÏOÖUÜYŸ"),
+}
+
+
+def mac(ch):
+    return ch.encode("mac_roman")[0] if ch != "\0" else 0
+
+
 def kchr():
     assert len(KEY_PLAIN) == 128
     frm, to = "1234567890-=[]\\;',./`", "!@#$%^&*()_+{}|:\"<>?~"
@@ -603,10 +626,34 @@ def kchr():
                   for c in plain)
     caps = bytes(c - 32 if 97 <= c <= 122 else c for c in plain)
     control = bytes(c & 0x1F if 97 <= c <= 122 else c for c in plain)
-    tables = [plain, shift, caps, control]
-    # Modifier byte: bit 0 command, 1 shift, 2 caps lock, 3 option, 4 control.
-    index = bytes(3 if m & 0x10 else 1 if m & 0x02 else 2 if m & 0x04 else 0 for m in range(256))
-    return be16(2) + index + be16(len(tables)) + b"".join(tables) + be16(0)
+    option = bytes(mac(OPTION[chr(c)]) if c and chr(c) in OPTION else c for c in plain)
+    shift_option = bytes(mac(SHIFT_OPTION[chr(c)]) if c and chr(c) in SHIFT_OPTION else c for c in plain)
+    # Caps Lock with Option: the Option layer, its letters' capitals where
+    # Shift-Option gives a capital of the same letter (å Å, ç Ç, ø Ø, œ Œ, æ Æ).
+    caps_option = bytes(shift_option[i] if chr(plain[i]) in "acoq'" and plain[i] else option[i]
+                        for i in range(128))
+    tables = [plain, shift, caps, option, shift_option, caps_option, control]
+    # Modifier byte: bit 0 command, 1 shift, 2 caps lock, 3 option, 4
+    # control (5-7 the right-hand ones, taken as the left).
+    def table(m):
+        m = (m | (m >> 4)) & 0x1F if m & 0xE0 else m
+        shift_on, caps_on, opt, ctl = m & 0x02, m & 0x04, m & 0x08, m & 0x10
+        if ctl:
+            return 6
+        if opt:
+            return 4 if shift_on else 5 if caps_on else 3
+        return 1 if shift_on else 2 if caps_on else 0
+    index = bytes(table(m) for m in range(256))
+    dead = b""
+    count = 0
+    for t in (3, 5):  # Option, and Caps Lock with Option
+        for key, (alone, pairs) in DEAD.items():
+            code = KEY_PLAIN.index(key)
+            comp = b"".join(bytes([mac(pairs[i]), mac(pairs[i + 1])]) for i in range(0, len(pairs), 2))
+            # table, key code, the completers, then the no-match pair (0, the accent)
+            dead += bytes([t, code]) + be16(len(pairs) // 2) + comp + bytes([0, mac(alone)])
+            count += 1
+    return be16(2) + index + be16(len(tables)) + b"".join(tables) + be16(count) + dead
 
 
 # The ADB keyboards' key map ('KMAP'): the keyboard driver's table from the

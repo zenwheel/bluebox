@@ -25,6 +25,7 @@
 #include "thme.h"
 #include "sysres_gen.h"
 #include "chooser.h"
+#include "deskacc_internal.h"
 #include "cfm68k.h"
 #include "machine.h"
 #include "qd3d.h"
@@ -494,6 +495,8 @@ static bool open_system_file(void)
                                   sysfonts[i].data, sysfonts[i].len };
     /* The Chooser, its icons, and the strings it keeps (chooser.c). */
     n = chooser_system_resources(specs, n, 512);
+    /* Where our desk accessories' files go on into (deskacc.c). */
+    n = da_system_resources(specs, n, 512);
     /* A theme's own Finder and system icons replace ours. */
     theme_system_icons(specs, &n, 512);
     uint8_t *fork;
@@ -693,6 +696,7 @@ bool machine_boot(bool census)
     serial_reset();
     appletalk_reset();
     chooser_reset(); /* after the serial ports and AppleTalk */
+    deskacc_reset();
     ppc_glue_reset();
     ppc_libs_reset();
     sound_converters_reset();

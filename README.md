@@ -147,6 +147,19 @@ that lives in the background can become a menu bar application with
 `install --background`; [The Talking Moose](#the-talking-moose) below
 shows how.
 
+Every program's Apple menu also has Blue Box's own versions of System
+7.5's Apple menu items, written from scratch, which open in the program's
+own window layer as desk accessories did: Alarm Clock, Calculator, the
+Chooser, Jigsaw Puzzle (the world map, or the picture on the Clipboard),
+Key Caps (the font and keyboard layout in use, with Option and the dead
+keys), Note Pad, Scrapbook, SimpleSound (the alert sound; Add… records
+only when Blue Box has a microphone) and Stickies. They are files in the
+System Folder's Apple Menu Items, put there the first time a program's
+Apple menu is made; throw one away and it stays away. What they keep goes
+in the System Folder (Note Pad File, Scrapbook File) and its Preferences
+folder (Stickies file, Alert Sounds, Alarm Clock Prefs). The program's
+Edit menu and Close work on the one in front.
+
 The bundle `install` makes leans on Blue Box and the library staying where
 they are. `install --standalone` (in `~/Applications/Blue Box`, or `--to`
 a folder) and `export` (the same bundle, made in the current folder by
