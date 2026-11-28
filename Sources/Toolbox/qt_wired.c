@@ -27,9 +27,20 @@
  * variables and operands), GoToURL (the program's filter, then a movie on
  * this machine in this one's place, else the host's handler), status
  * strings, app messages, pushed and popped times, and scripts (the
- * program's mcActionDoScript, else an AppleScript run here).  Custom
- * action handlers, child movies and Flash's own button actions are passed
- * by, logged.
+ * program's mcActionDoScript, else an AppleScript run here).
+ *
+ * Flash tracks' own buttons take the mouse (qt_flash.c), and what their
+ * actions ask of the movie (stop, play, a frame, a URL) is done to it
+ * here.  Child movies (movie tracks) are the targets 'moti', 'mtix',
+ * 'motn', 'momi' and 'momn' name: the movie actions on them set their own
+ * rate and time, and LoadChildMovie loads another of the track's data
+ * references.  Custom action handlers (kActionOpenCustomActionHandler)
+ * are opened as the components they describe and kept with the movie;
+ * an action Blue Box doesn't know goes to the program's action filter as
+ * mcActionExecuteOneActionForQTEvent, where a program's own handler takes
+ * it, using the controller's mcActionPerformActionList,
+ * mcActionEvaluateExpression and mcActionFetchParameterAs to run lists,
+ * evaluate expressions and fetch parameters (qt_wired_controller_action).
  */
 #include <math.h>
 #include <stdlib.h>
@@ -41,6 +52,7 @@
 #include "qd_internal.h"
 #include "qt_atoms.h"
 #include "qt_errors.h"
+#include "qt_flash.h"
 #include "qt_movie_internal.h"
 #include "qt_native.h"
 #include "qt_sprite.h"
@@ -1309,6 +1321,8 @@ static bool more_operand(wctx *x, uint32_t o, uint32_t type, double *v)
 }
 
 /* The strings a movie held, gone with it (and every one at a run's start). */
+static void close_handlers(const qtm_movie *mv);
+
 void qt_wired_forget(const qtm_movie *mv)
 {
     for (int i = 0; i < MAX_SVARS; i++)
@@ -1318,14 +1332,65 @@ void qt_wired_forget(const qtm_movie *mv)
         }
     ql_forget(mv);
     qt_wired_more_forget(mv);
+    close_handlers(mv);
 }
 
 
 /* ---- Actions ---- */
 
+/* A child movie an action is for: its movie track's place, -1 none. */
+static int child_target(wctx *x, uint32_t a)
+{
+    uint32_t t = child(x, a, four("targ"), 0), k, len;
+    if (!t || !x->native)
+        return -1;
+    qtm_movie *mv = x->mv;
+    static const char *const kinds[] = { "moti", "mtix", "motn", "momi", "momn" };
+    for (int kind = 0; kind < 5; kind++) {
+        if (!(k = child(x, t, four(kinds[kind]), 0)))
+            continue;
+        uint32_t e = child(x, k, four("expr"), 0);
+        const uint8_t *d = leaf(x, k, &len);
+        double v = e ? eval_expr(x, e) : num(d, len, 'l');
+        int n = 0;
+        for (int i = 0; i < mv->ntracks; i++) {
+            qtm_track *tr = mv->tracks[i];
+            if (!tr->media || tr->media->type != four("moov"))
+                continue;
+            n++;
+            if ((kind == 0 && tr->id == (uint32_t)v) || (kind == 1 && n == (int)v) || kind >= 2)
+                return i; /* by name: the first (names aren't kept apart here) */
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static void child_action(wctx *x, int track, uint32_t which, uint32_t a)
+{
+    qt_native *p = x->native;
+    switch (which) {
+    case 1025: qt_native_child_control(p, track, 0, param(x, a, 1, 'f') * 65536); break;
+    case 1027: qt_native_child_control(p, track, 1, param(x, a, 1, 'l')); break;
+    case 1029: qt_native_child_control(p, track, 2, -1); break;
+    case 1030: qt_native_child_control(p, track, 2, -2); break;
+    case 1038:
+        qt_native_child_control(p, track, 1, param(x, a, 1, 'l'));
+        qt_native_child_control(p, track, 0, 65536);
+        break;
+    default: LOGF(LOG_UNIMPL, "wired: movie action %u on a child movie passed by\n", which);
+    }
+    x->changed = true;
+}
+
 static void movie_action(wctx *x, uint32_t which, uint32_t a)
 {
     int32_t m = (int32_t)x->movie;
+    int ct = child_target(x, a);
+    if (ct >= 0) {
+        child_action(x, ct, which, a);
+        return;
+    }
     switch (which) {
     case 1024: tb_SetMovieVolume(m, (int16_t)flagged(x, a, param(x, a, 1, 'h'), tb_GetMovieVolume(x->movie))); break;
     case 1025: tb_SetMovieRate(m, (int32_t)lround(flagged(x, a, param(x, a, 1, 'f'), tb_GetMovieRate(m) / 65536.0) * 65536)); break;
@@ -1474,6 +1539,102 @@ static void sprite_action(wctx *x, uint32_t which, uint32_t a)
 }
 
 /* Case: the first 'test' (in ID order) whose expression holds runs its list. */
+/* ---- Movie tracks: child movies ---- */
+
+static void movie_track_action(wctx *x, uint32_t which, uint32_t a)
+{
+    int track = child_target(x, a);
+    if (track < 0) {
+        qtm_track *t = target_track(x, a);
+        track = t && t->media && t->media->type == four("moov") ? qt_track_index(x->mv, t) : -1;
+    }
+    if (track < 0)
+        for (int i = 0; i < x->mv->ntracks && track < 0; i++)
+            if (x->mv->tracks[i]->media && x->mv->tracks[i]->media->type == four("moov"))
+                track = i;
+    switch (which) {
+    case 11265: /* LoadChildMovie(id) */
+    case 11266: /* LoadChildMovieWithQTListParams(id, XML): the parameters aren't passed on */
+        if (track >= 0 && qt_native_child_load(x->native, track, (uint32_t)param(x, a, 1, 'l')))
+            x->changed = true;
+        break;
+    default: LOGF(LOG_UNIMPL, "wired: movie track action %u passed by\n", which);
+    }
+}
+
+/* ---- Custom action handlers ---- */
+
+#define MAX_HANDLERS 16
+static struct {
+    const qtm_movie *mv;
+    uint32_t id, ci;
+} handlers[MAX_HANDLERS];
+
+/* OpenCustomActionHandler(handlerID, ComponentDescription): the component
+ * opened and kept with the movie. */
+static void open_custom_handler(wctx *x, uint32_t a)
+{
+    uint32_t id = (uint32_t)param(x, a, 1, 'l'), len;
+    const uint8_t *d = param_data(x, a, 2, &len);
+    if (!d || len < 12)
+        return;
+    for (int i = 0; i < MAX_HANDLERS; i++)
+        if (handlers[i].ci && handlers[i].mv == x->mv && handlers[i].id == id)
+            return;
+    uint32_t cid = components_find_next(0, be32(d), be32(d + 4), be32(d + 8));
+    int16_t err = 0;
+    uint32_t ci = cid ? components_open_component(cid, &err) : 0;
+    if (!ci) {
+        LOGF(LOG_UNIMPL, "wired: no custom action handler '%.4s' '%.4s'\n", (const char *)d, (const char *)d + 4);
+        return;
+    }
+    for (int i = 0; i < MAX_HANDLERS; i++)
+        if (!handlers[i].ci) {
+            handlers[i].mv = x->mv;
+            handlers[i].id = id;
+            handlers[i].ci = ci;
+            return;
+        }
+    components_close(ci);
+}
+
+static void close_handlers(const qtm_movie *mv)
+{
+    for (int i = 0; i < MAX_HANDLERS; i++)
+        if (handlers[i].ci && (!mv || handlers[i].mv == mv)) {
+            if (mv)
+                components_close(handlers[i].ci);
+            memset(&handlers[i], 0, sizeof handlers[i]);
+        }
+}
+
+/* An action Blue Box doesn't run: the program's (its custom handler's)
+ * through mcActionExecuteOneActionForQTEvent, a ResolvedQTEventSpec of
+ * the action's atom in a copy of the container, the target track and 0. */
+static bool custom_action(wctx *x, uint32_t a)
+{
+    if (!x->movie || !x->c || x->n < 12)
+        return false;
+    gaddr h = tb_NewHandle((int32_t)x->n, false, false);
+    gaddr spec = tb_NewPtr(16, false, true);
+    if (!h || !rd32(h) || !spec) {
+        if (h)
+            tb_DisposeHandle(h);
+        if (spec)
+            tb_DisposePtr(spec);
+        return false;
+    }
+    gput(rd32(h), x->c, (uint32_t)x->n);
+    qtm_track *t = target_track(x, a);
+    wr32(spec, h);
+    wr32(spec + 4, a);
+    wr32(spec + 8, t ? t->token : 0);
+    bool taken = qt_movie_mc_action(x->movie, 64, spec);
+    tb_DisposePtr(spec);
+    tb_DisposeHandle(h);
+    return taken;
+}
+
 static void run_case(wctx *x, uint32_t a)
 {
     uint32_t p = child(x, a, four("parm"), 1);
@@ -1512,6 +1673,8 @@ static void run_action(wctx *x, uint32_t a)
         sprite_action(x, which, a);
     else if (which == 6144)
         run_case(x, a);
+    else if (which == 6157)
+        open_custom_handler(x, a);
     else if (which == 6145)
         run_while(x, a);
     else if (which == 7168) { /* SetVariable (ID, value) */
@@ -1562,11 +1725,13 @@ static void run_action(wctx *x, uint32_t a)
         system_action(x, which, a);
     } else if (which >= 10240 && which < 11264) {
         flash_action(x, which, a);
+    } else if (which >= 11264 && which < 12288) {
+        movie_track_action(x, which, a);
     } else if (which >= 12288 && which < 13312) {
         text_action(x, which, a);
     } else if (which >= 13312 && which < 14336) {
         list_action(x, which, a);
-    } else {
+    } else if (!custom_action(x, a)) {
         LOGF(LOG_UNIMPL, "wired sprites: action %u passed by\n", which);
     }
 }
@@ -1765,10 +1930,67 @@ static wctx text_ctx(qtm_movie *mv, gaddr movie, qt_native *native, int track, c
     return w;
 }
 
+/* ---- Flash tracks: the mouse, and what their actions ask ---- */
+
+/* What a Flash track's actions asked of the movie: stopped, played, at a
+ * frame (its main timeline's), a URL. */
+static void flash_requests(qtm_movie *mv, gaddr movie, qt_native *native, int track)
+{
+    qt_flash *f = qt_native_flash(native, track);
+    qtm_track *t = track >= 0 && track < mv->ntracks ? mv->tracks[track] : NULL;
+    qt_flash_request r;
+    while (f && t && qt_flash_request_next(f, &r)) {
+        int32_t m = (int32_t)movie;
+        int frame = r.kind == QT_FLASH_STOP ? qt_flash_current(f) : r.frame;
+        if (r.kind == QT_FLASH_GOTO || r.kind == QT_FLASH_STOP) {
+            uint32_t mh = handler_of(t);
+            gaddr out = tb_NewPtr(4, false, true);
+            uint32_t args[2] = { (uint32_t)frame, out };
+            if (mh && frame > 0 && qtc_call_named(mh, "FlashMediaFrameNumberToMovieTime", args) == noErr &&
+                (r.kind == QT_FLASH_GOTO || tb_GetMovieTime(m, 0) != (int32_t)rd32(out)))
+                tb_SetMovieTimeValue(m, (int32_t)rd32(out));
+            tb_DisposePtr(out);
+        }
+        if (r.kind == QT_FLASH_STOP && tb_GetMovieRate(m))
+            tb_SetMovieRate(m, 0);
+        if (r.kind == QT_FLASH_PLAY && !tb_GetMovieRate(m))
+            tb_SetMovieRate(m, mv->pref_rate ? mv->pref_rate : 0x10000);
+        if (r.kind == QT_FLASH_URL) {
+            char text[700];
+            snprintf(text, sizeof text, "<%s>%s%s%s", r.url, r.target[0] ? " T<" : "", r.target,
+                     r.target[0] ? ">" : "");
+            if (!qt_movie_go_to_url(movie, text))
+                LOGF(LOG_UNIMPL, "Flash: getURL %s went nowhere\n", r.url);
+        }
+    }
+}
+
+/* The mouse over (or pressed on) a Flash track, a point of the movie's box. */
+static bool flash_mouse(qtm_movie *mv, gaddr movie, qt_native *native, int track, qrect box, int h, int v,
+                        bool click)
+{
+    qtm_track *t = mv->tracks[track];
+    qt_flash *f = qt_native_flash(native, track);
+    double x, y, sx, sy;
+    if (!f || !(t->flags & 1) || !track_point(mv, t, box, h, v, &x, &y) ||
+        !qt_native_flash_point(native, track, x, y, &sx, &sy))
+        return false;
+    bool hit = qt_flash_mouse(f, sx, sy, click);
+    if (click)
+        hit |= qt_flash_mouse(f, sx, sy, false);
+    flash_requests(mv, movie, native, track);
+    return hit;
+}
+
 bool qt_wired_click(qtm_movie *mv, gaddr movie, qt_native *native, qrect box, int h, int v)
 {
     if (!native)
         return false;
+    /* a Flash track's buttons */
+    for (int i = mv->ntracks - 1; i >= 0; i--)
+        if (mv->tracks[i]->media && mv->tracks[i]->media->type == four("flsh") &&
+            flash_mouse(mv, movie, native, i, box, h, v, true))
+            return true;
     /* the front-most sprite track first: the lowest layer */
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < mv->ntracks; i++) {
@@ -1814,6 +2036,26 @@ void qt_wired_task(qtm_movie *mv, gaddr movie, qt_native *native, gaddr port, qr
     if (!native)
         return;
     gaddr pt = 0;
+    /* Flash tracks: the mouse over their buttons, what their actions asked */
+    for (int i = 0; i < mv->ntracks; i++) {
+        qtm_track *t = mv->tracks[i];
+        if (!t->media || t->media->type != four("flsh") || !qt_native_flash(native, i))
+            continue;
+        if (port) {
+            if (!pt)
+                pt = tb_NewPtr(8, false, true);
+            gaddr saved = pt + 4;
+            tb_GetPort(saved);
+            tb_SetPort(port);
+            tb_GetMouse(pt);
+            tb_SetPort(rd32(saved));
+            int mh = (int16_t)rd16(pt + 2), mvv = (int16_t)rd16(pt);
+            if (mh >= box.left && mh < box.right && mvv >= box.top && mvv < box.bottom)
+                flash_mouse(mv, movie, native, i, box, mh, mvv, false);
+        }
+        flash_requests(mv, movie, native, i);
+        qt_movie_update(mv); /* stopped: its clips play on */
+    }
     for (int i = 0; i < mv->ntracks; i++) {
         qtm_track *t = mv->tracks[i];
         if (!t->media || t->media->type != four("sprt"))
@@ -1929,4 +2171,113 @@ void qt_wired_task(qtm_movie *mv, gaddr movie, qt_native *native, gaddr port, qr
     }
     if (pt)
         tb_DisposePtr(pt);
+}
+
+/* ---- The controller's services to custom action handlers ---- */
+
+/* A QTAtomSpec's container (a Handle) copied, and its atom. */
+static uint8_t *spec_container(gaddr spec, uint32_t *n, uint32_t *atom)
+{
+    gaddr h = spec ? rd32(spec) : 0;
+    if (!h || !rd32(h))
+        return NULL;
+    int32_t len = tb_GetHandleSize(h);
+    uint8_t *c = len > 0 ? bb_malloc((size_t)len, BB_BYTES) : NULL;
+    if (!c)
+        return NULL;
+    gget(c, rd32(h), (uint32_t)len);
+    *n = (uint32_t)len;
+    *atom = rd32(spec + 4);
+    return c;
+}
+
+static int track_of_token(qtm_movie *mv, uint32_t token)
+{
+    for (int i = 0; token && i < mv->ntracks; i++)
+        if (mv->tracks[i]->token == token)
+            return i;
+    return 0;
+}
+
+bool qt_wired_controller_action(qtm_movie *mv, gaddr movie, qt_native *native, int16_t action, gaddr params)
+{
+    if (!mv || !params)
+        return false;
+    uint32_t n = 0, atom = 0;
+    uint8_t *c = spec_container(params, &n, &atom);
+    if (!c)
+        return false;
+    int track = action == 63 || action == 64 ? track_of_token(mv, rd32(params + 8)) : 0;
+    qtm_track *t = track < mv->ntracks ? mv->tracks[track] : NULL;
+    qt_sprite *s = native && t && t->media && t->media->type == four("sprt") ? qt_native_sprite(native, track) : NULL;
+    float vv[32];
+    uint32_t vid[32];
+    int nv = 0;
+    wctx x = { mv, movie, native, track, s, 0, c, n, 0, 0, 0, false, vv, vid, &nv, 32 };
+    bool ok = true;
+    switch (action) {
+    case 63: /* mcActionExecuteAllActionsForQTEvent: an event's actions */
+    case 72: /* mcActionPerformActionList */
+        run_list(&x, atom);
+        break;
+    case 64: /* mcActionExecuteOneActionForQTEvent */
+        run_action(&x, atom);
+        break;
+    case 73: { /* mcActionEvaluateExpression(QTEvaluateExpressionRecord: spec, float *result) */
+        float r = (float)eval_expr(&x, atom);
+        uint32_t w;
+        memcpy(&w, &r, 4);
+        if (rd32(params + 8))
+            wr32(rd32(params + 8), w);
+        break;
+    }
+    case 74: { /* mcActionFetchParameterAs(spec, index, type, allocFlags, *flags, *data, dataSize) */
+        uint32_t index = rd32(params + 8), type = rd32(params + 12);
+        gaddr flags = rd32(params + 20), data = rd32(params + 24);
+        uint32_t size = rd32(params + 28);
+        uint32_t p = child(&x, atom, four("parm"), index), len;
+        const uint8_t *d = p && !child(&x, p, four("expr"), 0) ? leaf(&x, p, &len) : NULL;
+        double v = param(&x, atom, index, type == 8 ? 'F' : type == 12 ? 'f' : type == 1 ? 'b' : type == 2 ? 'h' : 'l');
+        if (flags) {
+            uint32_t fa = child(&x, atom, four("flag"), index), fl;
+            const uint8_t *fd = leaf(&x, fa, &fl);
+            wr32(flags, fd && fl >= 4 ? be32(fd) : 0);
+        }
+        if (!data)
+            break;
+        switch (type) {
+        case 1: if (size >= 1) wr8(data, v != 0); break;                          /* Boolean */
+        case 2: if (size >= 2) wr16(data, (uint16_t)(int16_t)v); break;           /* short */
+        case 3: if (size >= 4) wr32(data, (uint32_t)(int32_t)v); break;           /* long */
+        case 8: { float fv = (float)v; uint32_t w; memcpy(&w, &fv, 4); if (size >= 4) wr32(data, w); break; }
+        case 12: if (size >= 4) wr32(data, (uint32_t)(int32_t)lround(v * 65536)); break; /* Fixed */
+        case 7:                                                                     /* Str255 */
+        case 16: {                                                                  /* C string */
+            char *str = param_str(&x, atom, index);
+            size_t l = strlen(str);
+            if (type == 7) {
+                l = l > 255 ? 255 : l;
+                if (size >= l + 1) {
+                    wr8(data, (uint8_t)l);
+                    gput(data + 1, str, (uint32_t)l);
+                }
+            } else if (size >= l + 1) {
+                gput(data, str, (uint32_t)l + 1);
+            }
+            bb_free(str);
+            break;
+        }
+        default: /* the data as it is: a point, a matrix, a description */
+            if (d && size)
+                gput(data, d, len < size ? len : size);
+            else
+                ok = false;
+        }
+        break;
+    }
+    default: ok = false;
+    }
+    finish(&x);
+    bb_free(c);
+    return ok;
 }

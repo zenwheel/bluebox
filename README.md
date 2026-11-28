@@ -829,18 +829,41 @@ bluebox run SimpleText "Fire"
 bluebox movie-speed BarrelWalk.mov   # how fast our decoders play a movie
 ```
 
+Flash tracks (QuickTime 4 and 5's, Flash 1 to 5 movies) play here as
+QuickTime played them: their shapes, gradients, bitmaps, texts, buttons and
+movie clips drawn into the track, their ActionScript run (Flash 4's
+actions and Flash 5's objects and functions), their buttons answering the
+mouse, and their stop, play and go-to-frame actions stopping, playing and
+moving the movie. iScreensaver Designer's sample movies, for example; a
+Flash movie's sounds stay silent:
+
+```sh
+bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops
+```
+
+A movie track (QuickTime 5's movie in a movie) shows its child movie, a
+file beside the parent named by a URL or an alias, looped or clipped as
+the track says.
+
 Wired movies run their actions as QuickTime 5 did: on sprites, text
-tracks (and their hypertext links), Flash tracks' frames and variables
-(Flash's own pictures still play through VLC),
-QuickTime VR panoramas and objects, music tracks' notes, the movie's
-lists (filled from XML), and strings. A GoToURL goes to the program
-first; a movie beside this one then opens in its place, and other URLs go
-to the Mac's handler for them (nothing is fetched by Blue Box itself). An
-AppleScript a movie runs (DoScript) runs if the program doesn't take it.
+tracks (and their hypertext links), Flash tracks, child movies (their
+rate and time, another child loaded), QuickTime VR panoramas and objects,
+music tracks' notes, the movie's lists (filled from XML), and strings. A
+GoToURL goes to the program first; a movie beside this one then opens in
+its place, and other URLs go to the Mac's handler for them (nothing is
+fetched by Blue Box itself). An AppleScript a movie runs (DoScript) runs
+if the program doesn't take it. A custom action handler a movie opens is
+the component it names, and actions QuickTime didn't have go to the
+program's own handler, which the controller helps run them. A program
+that asks for the controller's custom button gets it at the right of the
+bar.
 
 The effects dialog (QuickTime's standard parameter dialog) lists the
 effects with their parameters, each edited as the effect describes it,
 and effects components of other makers with their own descriptions.
+Effects files put in the Extensions folder of Blue Box's System Folder
+(Buena Software's Effects Pack, say) are listed without the program
+registering them, as QuickTime registered them at start-up.
 
 ### Carbon programs made for Mac OS X
 

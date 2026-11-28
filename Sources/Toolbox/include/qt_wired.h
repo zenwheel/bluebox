@@ -29,6 +29,12 @@ bool qt_wired_sprite_event(qtm_movie *mv, gaddr movie, struct qt_native *native,
 bool qt_wired_execute(qtm_movie *mv, gaddr movie, struct qt_native *native, int track, const uint8_t *atoms,
                       uint32_t len, uint32_t action, float *vars, uint32_t *ids, int *nvars, int maxvars);
 
+/* The controller's services to a program's own (custom) action handlers:
+ * mcActionExecuteAllActionsForQTEvent (63) and ...OneAction... (64) with a
+ * ResolvedQTEventSpec, mcActionPerformActionList (72) with a QTAtomSpec,
+ * mcActionEvaluateExpression (73) and mcActionFetchParameterAs (74). */
+bool qt_wired_controller_action(qtm_movie *mv, gaddr movie, struct qt_native *native, int16_t action, gaddr params);
+
 /* What wired actions ask of the movie's controller (quicktime.c): an
  * action for the program's filter (true if it took it); MIDI for the
  * movie's synthesizer; GoToURL (the filter, then a local movie in this

@@ -30,7 +30,11 @@ int16_t qt_movie_from_bytes(const uint8_t *bytes, uint32_t len, const char *path
 gaddr qt_new_movie_for(qtm_movie *mv, const char *path);
 qtm_movie *qt_copy_model(const qtm_movie *mv);
 uint8_t *qt_moov_uncompress(uint8_t *moov, uint32_t *len);
+/* A movie file's 'moov' atom (its resource, else its data fork's), uncompressed; NULL none. */
+uint8_t *qt_moov_of_file(const char *path, uint32_t *len);
 int64_t qt_movie_now(const qtm_movie *mv);
+/* A stopped movie's picture drawn again if it changed. */
+void qt_movie_update(const qtm_movie *mv);
 bool qt_movie_frame_at(const qtm_movie *mv, int64_t time, uint8_t **rgba, int *w, int *h);
 bool qt_scrap_has_movie(void);
 struct qt_native;

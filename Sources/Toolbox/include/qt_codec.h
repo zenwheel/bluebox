@@ -115,6 +115,8 @@ int16_t icm_dseq_replace(int32_t id, gaddr desc);
 bool icm_is_effect(uint32_t type);
 /* The effects as 'eff ' components, registered at each run's start. */
 void icm_effect_components_register(void);
+/* The 'eff ' components of the component files in the Extensions folder, once a run. */
+void icm_extension_effects_register(void);
 uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t size, gaddr frameTime, int *w, int *h);
 /* An effect's frame from host images: its sources (RGBA, W x H; srcA,
  * srcB and a matte, NULL where there is none) and parameters (an atom

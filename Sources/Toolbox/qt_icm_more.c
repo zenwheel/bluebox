@@ -21,16 +21,19 @@
  * none of ours does: they answer noCodecErr, as QuickTime did for codecs
  * other than Motion JPEG's.
  */
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "qd_internal.h"
 #include "qt_atoms.h"
 #include "qt_codec.h"
 #include "qt_comp.h"
 #include "qt_errors.h"
+#include "forks.h"
 #include "qt_movie_internal.h"
 #include "tb_internal.h"
 #include "trap.h"
@@ -1352,6 +1355,7 @@ int16_t tb_QTGetEffectsList(gaddr returnedList, int32_t minSources, int32_t maxS
 {
     if (!returnedList)
         return paramErr;
+    icm_extension_effects_register();
     gaddr c = qt_atoms_new();
     if (!c)
         return memFullErr;
@@ -1440,8 +1444,94 @@ static int32_t eff_call(qtc_call *k)
 
 static qtc_class eff_classes[NEFFECTS];
 
+/* ---- Third-party effects in the Extensions folder ----
+ * QuickTime registered every component file in the Extensions folder at
+ * start-up; the effects among them ('eff ' components: Buena Software's
+ * Effects Pack, say) are registered here, once a run, when a program
+ * enters QuickTime or asks for the effects, so QTGetEffectsList and the
+ * standard parameter dialog list them without the program registering
+ * them.  A file whose 'thng' resources hold none stays closed. */
+static bool extension_effects_done;
+
+static void effect_file(const char *path)
+{
+    mac_file mf;
+    if (!appledouble_read_meta(path, &mf))
+        return;
+    bool thng = false;
+    rsrc_index idx;
+    char err[128];
+    if (mf.rsrc && rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, err, sizeof err)) {
+        for (size_t i = 0; i < idx.count && !thng; i++)
+            thng = idx.entries[i].type == 0x74686E67u && idx.entries[i].data_len >= 12 && /* 'thng' */
+                   !memcmp(rsrc_data(mf.rsrc, &idx, &idx.entries[i]), "eff ", 4);
+        rsrc_index_free(&idx);
+    }
+    mac_file_free(&mf);
+    if (!thng)
+        return;
+    char e[128];
+    if (!appledouble_read(path, &mf, e, sizeof e))
+        return;
+    int16_t saved = tb_CurResFile();
+    int16_t rn = mf.rsrc_len ? rm_open_host_file(path, mf.rsrc, (uint32_t)mf.rsrc_len, true) : -1;
+    mac_file_free(&mf);
+    if (rn < 0)
+        return;
+    int n = components_register_file(rn, 0x65666620 /* 'eff ' */);
+    if (n <= 0)
+        tb_CloseResFile(rn);
+    tb_UseResFile(saved);
+    LOGF(LOG_TRAPS, "QuickTime: %d effect%s from %s\n", n, n == 1 ? "" : "s", path);
+}
+
+static void effects_dir(const char *dir, int depth)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char path[1024];
+        struct stat st;
+        /* a "._" sidecar alone: a file of only a resource fork */
+        if (e->d_name[0] == '.' && e->d_name[1] == '_' && e->d_name[2]) {
+            snprintf(path, sizeof path, "%s/%s", dir, e->d_name + 2);
+            if (lstat(path, &st))
+                effect_file(path);
+            continue;
+        }
+        if (e->d_name[0] == '.')
+            continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (stat(path, &st))
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth > 0)
+                effects_dir(path, depth - 1);
+            continue;
+        }
+        effect_file(path);
+    }
+    closedir(d);
+}
+
+void icm_extension_effects_register(void)
+{
+    if (extension_effects_done || !g_mem)
+        return;
+    extension_effects_done = true;
+    const char *sys = fm_system_folder_host();
+    if (!sys || !*sys)
+        return;
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/Extensions", sys);
+    effects_dir(dir, 2);
+}
+
 void icm_effect_components_register(void)
 {
+    extension_effects_done = false; /* a new run: its Extensions folder looked at again */
     for (size_t i = 0; i < NEFFECTS; i++) {
         eff_classes[i] = (qtc_class){ 0x65666620 /* 'eff ' */, effects[i].type, 0x6170706C, 0, effects[i].name,
                                       effects[i].name, 0x00010001, { "ImageCodec" }, 4, eff_call, 0 };

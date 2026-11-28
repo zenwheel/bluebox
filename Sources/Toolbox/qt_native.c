@@ -15,6 +15,17 @@
  * layers behind.  A movie with them is as big as its tracks reach.
  * Video tracks past the first decode with decoders of their own.
  *
+ * A Flash track (QuickTime 4's) is its one sample, the SWF file, played
+ * by qt_flash.c: its main timeline at the frame its media time reaches,
+ * its movie clips stepped at the SWF's rate by the clock, drawn into the
+ * track's box (the background left out in an alpha graphics mode).  A
+ * movie track (QuickTime 5's movie media) shows a child movie: each
+ * sample an atom container naming the movie by data reference ('mmdr',
+ * the one 'ddri' names, else the first) with its clip begin ('clpb'),
+ * looping ('loop') and slaving ('slti'), the child opened from its file
+ * here and played by a player of its own, its time the parent's within
+ * the sample (or its own clock, once wired actions set its rate or time).
+ *
  * Tracks feed others (a track's 'ssrc' references, each input described
  * by its media's input map, 'imap'): a tween track's values set the
  * receiving track's matrix, clip and graphics mode, a sprite's matrix,
@@ -39,8 +50,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <math.h>
+#include <time.h>
+
 #include "qt_atoms.h"
 #include "qt_codec.h"
+#include "qt_dref.h"
+#include "qt_flash.h"
+#include "qt_movie_internal.h"
 #include "qt_music.h"
 #include "qt_native.h"
 #include "qt_sprite.h"
@@ -141,9 +158,29 @@ typedef struct {
     int64_t decoded;
     uint8_t *frame;
     int fw, fh;
+    /* a Flash track's player, the part of its stage shown and its clock */
+    qt_flash *flash;
+    bool flash_failed;
+    double flash_view[4];
+    double flash_clock;             /* seconds, when its clips last stepped */
+    /* a movie track's child movie */
+    qt_native *child;
+    int64_t child_sample;           /* the sample it was opened for, -1 none */
+    uint32_t child_id;              /* the data reference to load (0: the sample's default) */
+    uint32_t child_ref_type, child_ref_for;
+    uint8_t *child_ref;             /* a reference set by SetChildMovieDataReference */
+    uint32_t child_ref_len;
+    int32_t child_scale;
+    int64_t child_dur_ms, child_begin_ms;
+    int child_loop;                 /* 0 none, 1 loop, 2 back and forth */
+    bool child_free;                /* its own clock: */
+    double child_rate, child_ms0, child_clock0;
+    uint32_t child_serial;
+    char child_path[1024];
 } visual;
 
 struct qt_native {
+    char self_path[1024];           /* the movie's file, for its children's references */
     FILE *fp;                       /* the movie's data, or */
     qt_native_reader reader;        /* a reader of every sample's place */
     void *reader_ctx;
@@ -343,7 +380,7 @@ static int32_t mdhd_scale(const uint8_t *mdhd, uint32_t len, int64_t *duration)
 }
 
 /* The track's tables; false if anything needed is missing or damaged. */
-enum { SOUND, VIDEO, MUSIC, TEXT, SPRITE, EFFECT, VIDEO2, TWEEN };
+enum { SOUND, VIDEO, MUSIC, TEXT, SPRITE, EFFECT, VIDEO2, TWEEN, FLASH, CHILD };
 
 /* The first sample description, whole (from its size field). */
 static bool raw_desc(trak *t, const uint8_t *stsd, uint32_t len)
@@ -663,6 +700,10 @@ static bool set_up_composite(qt_native *p)
         }
         double base[6] = { v->a, v->b, v->c, v->d, v->tx, v->ty };
         memcpy(v->base, base, sizeof base);
+        if ((v->kind == FLASH || v->kind == CHILD) && (v->tw <= 0 || v->th <= 0)) {
+            v->tw = 320; /* no size in its header: a stage's usual */
+            v->th = 240;
+        }
         if (v->kind == TEXT && (v->tw <= 0 || v->th <= 0) && v->t->raw_desc_len >= 38) {
             v->tw = (int16_t)be16(v->t->raw_desc + 36); /* the default text box's right and bottom */
             v->th = (int16_t)be16(v->t->raw_desc + 34);
@@ -690,6 +731,19 @@ static bool set_up_composite(qt_native *p)
 
 static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *data_path, qt_native_reader reader,
                               void *ctx, int32_t movie_scale, const uint32_t *screen_palette, int screen_depth);
+
+/* A track's graphics mode from its media header ('gmhd' 'gmin'): a Flash
+ * track's in an alpha mode or transparent shows what is behind it. */
+static int32_t graphics_mode(const uint8_t *tr, uint32_t len)
+{
+    static const char *const gmin_path[] = { "mdia", "minf", "gmhd", "gmin" };
+    uint32_t n;
+    const uint8_t *g = path(tr, len, gmin_path, 4, &n);
+    if (!g || n < 6)
+        return 0;
+    int32_t mode = (int32_t)be16(g + 4);
+    return mode == 32 || mode == 36 || (mode >= 256 && mode <= 260) ? mode : 0;
+}
 
 /* A video track of effects (its first description an effect's type). */
 static bool effect_track(const uint8_t *tr, uint32_t len)
@@ -794,12 +848,18 @@ static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *dat
                 self_contained_check(t + 8, tn - 8, &ok);
                 if (!read_trak(&p->music, t + 8, tn - 8, MUSIC))
                     ok = false;
-            } else if (enabled && (type == four("text") || type == four("sprt") || type == four("vide")) &&
+            } else if (enabled && (type == four("text") || type == four("sprt") || type == four("vide") ||
+                                   type == four("flsh") || type == four("moov")) &&
                        p->nextra < MAX_VISUAL) {
-                /* text, sprites, effects and video tracks past the first */
+                /* text, sprites, effects, video tracks past the first, Flash and child movies */
                 self_contained_check(t + 8, tn - 8, &ok);
                 trak *x = &p->extra[p->nextra++];
-                int kind = type == four("text") ? TEXT : type == four("sprt") ? SPRITE : effect ? EFFECT : VIDEO2;
+                int kind = type == four("text")   ? TEXT
+                           : type == four("sprt") ? SPRITE
+                           : type == four("flsh") ? FLASH
+                           : type == four("moov") ? CHILD
+                           : effect               ? EFFECT
+                                                  : VIDEO2;
                 if (!read_trak(x, t + 8, tn - 8, kind))
                     ok = false;
                 for (int i = 0; ok && kind == VIDEO2 && i < x->ndescs; i++)
@@ -810,8 +870,11 @@ static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *dat
                 v->kind = kind;
                 v->t = x;
                 v->decoded = -1;
+                v->child_sample = -1;
                 place(v, tkhd, kn);
                 read_inputs(t + 8, tn - 8, v->in, &v->nin);
+                if (kind == FLASH)
+                    v->mode = graphics_mode(t + 8, tn - 8);
                 p->composite = true;
             } else if (enabled && type == four("twen") && p->ntween < MAX_TWEEN) {
                 self_contained_check(t + 8, tn - 8, &ok);
@@ -848,6 +911,8 @@ static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *dat
         ok = set_up_composite(p);
     p->reader = reader;
     p->reader_ctx = ctx;
+    if (data_path)
+        snprintf(p->self_path, sizeof p->self_path, "%s", data_path);
     if (ok && !reader && (p->video.present || p->sound.present || p->music.present || p->nextra))
         p->fp = fopen(data_path, "rb");
     if (ok && (p->fp || p->reader) && p->music.present)
@@ -916,6 +981,9 @@ void qt_native_close(qt_native *p)
         bb_free(p->vis[i].alt);
         qt_sprite_free(p->vis[i].sprite);
         bb_free(p->vis[i].rgba);
+        qt_flash_free(p->vis[i].flash);
+        qt_native_close(p->vis[i].child);
+        bb_free(p->vis[i].child_ref);
     }
     for (int i = 0; i < p->nextra; i++)
         free_trak(&p->extra[i]);
@@ -1228,9 +1296,9 @@ static void compose(qt_native *p)
             continue;
         if (v->kind == VIDEO && p->frame && p->decoded >= 0)
             blit(p, v, p->frame, p->fw, p->fh, x0, y0, x1, y1);
-        else if (v->kind == VIDEO2 && v->frame && v->decoded >= 0)
+        else if ((v->kind == VIDEO2 || v->kind == CHILD) && v->frame && v->decoded >= 0)
             blit(p, v, v->frame, v->fw, v->fh, x0, y0, x1, y1);
-        else if (v->kind != VIDEO && v->kind != VIDEO2 && v->drawn)
+        else if (v->kind != VIDEO && v->kind != VIDEO2 && v->kind != CHILD && v->drawn)
             blit(p, v, v->rgba, v->tw, v->th, x0, y0, x1, y1);
     }
 }
@@ -1518,6 +1586,356 @@ static bool effect_to(qt_native *p, visual *v, int64_t ms, bool sources_changed)
     return true;
 }
 
+/* ---- Flash ---- */
+
+static double clock_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* A Flash track at a time: its main timeline at the frame the media time
+ * reaches, its clips stepped by the clock, drawn when anything changed. */
+static bool flash_to(qt_native *p, visual *v, int64_t ms)
+{
+    trak *t = v->t;
+    if (!v->flash && !v->flash_failed) {
+        uint8_t *data = t->nsamples ? read_at(p, t->offset[0], t->size[0]) : NULL;
+        v->flash = data ? qt_flash_new(data, t->size[0]) : NULL;
+        v->flash_failed = !v->flash;
+        bb_free(data);
+        v->flash_clock = clock_s();
+    }
+    if (!v->flash)
+        return false;
+    int64_t mt = media_time(t, p->scale, ms);
+    if (mt < 0) {
+        /* past the track's end (the clock jumped over its last frame): that frame */
+        int64_t end = 0;
+        for (int i = 0; i < t->nedits; i++)
+            end = t->edits[i].movie_start + t->edits[i].movie_len;
+        int64_t end_ms = t->nedits ? end * 1000 / p->scale : t->media_duration * 1000 / t->scale;
+        if (ms >= end_ms && end_ms > 0 && t->media_duration > 0) {
+            mt = t->media_duration;
+        } else {
+            bool was = v->drawn;
+            v->drawn = false;
+            return was;
+        }
+    }
+    /* at (or past) the media's end: its last frame, whose actions (a loop
+     * back to the start, often) run as the movie ends */
+    double rate = qt_flash_rate(v->flash);
+    /* (two milliseconds' grace: the movie's clock keeps milliseconds, a
+     * frame's start comes back a little early) */
+    int frame = (int)floor(((double)mt + t->scale * 0.002) * rate / t->scale) + 1;
+    if (t->media_duration > 0 && mt >= t->media_duration - 1)
+        frame = qt_flash_frames(v->flash);
+    qt_flash_seek(v->flash, frame);
+    double now = clock_s();
+    if (now - v->flash_clock >= 1 / rate) {
+        qt_flash_tick(v->flash);
+        v->flash_clock = now - v->flash_clock > 4 / rate ? now : v->flash_clock + 1 / rate;
+    }
+    if (!qt_flash_changed(v->flash) && v->drawn)
+        return false;
+    bool opaque = !(v->mode >= 256 && v->mode <= 260);
+    qt_flash_draw(v->flash, v->rgba, v->tw, v->th, v->flash_view, opaque);
+    v->drawn = true;
+    return true;
+}
+
+qt_flash *qt_native_flash(qt_native *p, int track)
+{
+    for (int i = 0; p && i < p->nvis; i++)
+        if (p->vis[i].track == track && p->vis[i].kind == FLASH) {
+            visual *v = &p->vis[i];
+            if (!v->flash && !v->flash_failed)
+                flash_to(p, v, 0);
+            return v->flash;
+        }
+    return NULL;
+}
+
+bool qt_native_flash_point(qt_native *p, int track, double x, double y, double *sx, double *sy)
+{
+    for (int i = 0; p && i < p->nvis; i++) {
+        visual *v = &p->vis[i];
+        if (v->track != track || v->kind != FLASH || !v->flash || v->tw <= 0 || v->th <= 0)
+            continue;
+        int w, h;
+        qt_flash_stage(v->flash, &w, &h);
+        const double *vw = v->flash_view;
+        if (vw[2] > vw[0] && vw[3] > vw[1]) {
+            /* a zoomed view: twips of the stage, from its left top */
+            double tx = vw[0] + x * (vw[2] - vw[0]) / v->tw, ty = vw[1] + y * (vw[3] - vw[1]) / v->th;
+            *sx = tx / 20, *sy = ty / 20;
+        } else {
+            *sx = x * w / v->tw;
+            *sy = y * h / v->th;
+        }
+        return true;
+    }
+    return false;
+}
+
+void qt_native_flash_view(qt_native *p, int track, const double view[4])
+{
+    for (int i = 0; p && i < p->nvis; i++)
+        if (p->vis[i].track == track && p->vis[i].kind == FLASH) {
+            memcpy(p->vis[i].flash_view, view, sizeof p->vis[i].flash_view);
+            p->vis[i].drawn = false;
+            p->dirty = true;
+        }
+}
+
+/* ---- Child movies ---- */
+
+/* The data reference a movie track's sample names (id 0: the default). */
+static bool child_ref_of(const uint8_t *c, uint32_t n, uint32_t id, uint32_t *type, const uint8_t **ref,
+                         uint32_t *len, uint32_t *id_out)
+{
+    if (!id) {
+        uint32_t dl;
+        const uint8_t *d = qta_data(c, n, qta_find(c, n, 0, four("ddri"), 1), &dl);
+        if (d && dl >= 4)
+            id = be32(d);
+    }
+    uint32_t got = 0;
+    uint32_t a = id ? qta_find(c, n, 0, four("mmdr"), id) : qta_index(c, n, 0, four("mmdr"), 1, &got);
+    if (!a)
+        a = qta_index(c, n, 0, four("mmdr"), 1, &got);
+    else if (id)
+        got = id;
+    uint32_t dl;
+    const uint8_t *d = a ? qta_data(c, n, a, &dl) : NULL;
+    if (!d || dl < 4)
+        return false;
+    *type = be32(d);
+    *ref = d + 4;
+    *len = dl - 4;
+    if (id_out)
+        *id_out = got ? got : qta_id(c, a);
+    return true;
+}
+
+static uint32_t leaf32(const uint8_t *c, uint32_t n, const char *type, uint32_t dflt, int bytes)
+{
+    uint32_t dl;
+    const uint8_t *d = qta_data(c, n, qta_find(c, n, 0, four(type), 1), &dl);
+    if (!d || dl < (uint32_t)bytes)
+        return dflt;
+    return bytes == 1 ? d[0] : bytes == 2 ? be16(d) : be32(d);
+}
+
+static int64_t time_record_ms(const uint8_t *c, uint32_t n, const char *type)
+{
+    uint32_t dl;
+    const uint8_t *d = qta_data(c, n, qta_find(c, n, 0, four(type), 1), &dl);
+    if (!d || dl < 12 || !be32(d + 8))
+        return 0;
+    return (int64_t)be64(d) * 1000 / (int32_t)be32(d + 8);
+}
+
+static void load_child(qt_native *p, visual *v, int64_t s)
+{
+    qt_native_close(v->child);
+    v->child = NULL;
+    v->child_sample = s;
+    v->decoded = -1;
+    v->child_serial = 0;
+    v->child_path[0] = 0;
+    if (s < 0)
+        return;
+    uint32_t n = v->t->size[s];
+    uint8_t *c = as_container(read_at(p, v->t->offset[s], n), &n);
+    if (!c)
+        return;
+    uint32_t type = 0, len = 0, id = 0;
+    const uint8_t *ref = NULL;
+    bool have = child_ref_of(c, n, v->child_id, &type, &ref, &len, &id);
+    if (v->child_ref && (!have || v->child_ref_for == id || !v->child_ref_for)) {
+        type = v->child_ref_type;
+        ref = v->child_ref;
+        len = v->child_ref_len;
+        have = true;
+    }
+    v->child_begin_ms = time_record_ms(c, n, "clpb");
+    v->child_loop = (int)leaf32(c, n, "loop", 0, 1);
+    char path[1024];
+    bool found = false;
+    if (have && type == four("url ") && len && !memchr(ref, ':', strnlen((const char *)ref, len)) && p->self_path[0]) {
+        /* a relative URL: beside the movie's file */
+        const char *slash = strrchr(p->self_path, '/');
+        snprintf(path, sizeof path, "%.*s/%.*s", slash ? (int)(slash - p->self_path) : 0, p->self_path,
+                 (int)strnlen((const char *)ref, len), (const char *)ref);
+        found = true;
+    }
+    if (found || (have && qt_dref_path(type, ref, len, p->self_path[0] ? p->self_path : NULL, path, sizeof path))) {
+        uint32_t ml = 0;
+        uint8_t *moov = qt_moov_of_file(path, &ml);
+        const uint8_t *mvhd = NULL;
+        uint32_t hn = 0;
+        if (moov)
+            mvhd = child(moov + 8, moov + ml, "mvhd", &hn);
+        if (mvhd && hn >= 20) {
+            int at = mvhd[0] == 1 ? 20 : 12;
+            v->child_scale = (int32_t)be32(mvhd + at);
+            uint64_t dur = mvhd[0] == 1 ? be64(mvhd + at + 4) : be32(mvhd + at + 4);
+            v->child_dur_ms = v->child_scale > 0 ? (int64_t)(dur * 1000 / (uint64_t)v->child_scale) : 0;
+            int64_t clip_d = time_record_ms(c, n, "clpd");
+            if (clip_d > 0 && v->child_begin_ms + clip_d < v->child_dur_ms)
+                v->child_dur_ms = v->child_begin_ms + clip_d;
+            v->child = qt_native_open(moov, ml, path, v->child_scale, NULL, 0);
+            snprintf(v->child_path, sizeof v->child_path, "%s", path);
+        }
+        bb_free(moov);
+    }
+    bb_free(c);
+}
+
+static bool child_to(qt_native *p, visual *v, int64_t ms)
+{
+    int64_t s = showing(p, v->t, ms);
+    if (s != v->child_sample)
+        load_child(p, v, s);
+    if (!v->child) {
+        bool was = v->decoded >= 0;
+        v->decoded = -1;
+        return was;
+    }
+    double cms;
+    if (v->child_free) {
+        cms = v->child_ms0 + (clock_s() - v->child_clock0) * 1000 * v->child_rate;
+    } else {
+        int64_t start = media_to_ms(v->t, p->scale, v->t->time[s]);
+        cms = (double)(ms - start) + v->child_begin_ms;
+    }
+    int64_t dur = v->child_dur_ms;
+    if (dur > v->child_begin_ms && cms >= dur) {
+        double span = (double)(dur - v->child_begin_ms);
+        double k = fmod(cms - v->child_begin_ms, span);
+        if (v->child_loop == 1)
+            cms = v->child_begin_ms + k;
+        else if (v->child_loop == 2)
+            cms = ((int64_t)((cms - v->child_begin_ms) / span) & 1) ? dur - k : v->child_begin_ms + k;
+        else
+            cms = (double)dur - 1;
+    }
+    if (cms < 0)
+        cms = 0;
+    uint32_t serial = v->child_serial;
+    if (!qt_native_frame(v->child, (int64_t)cms, &serial, &v->frame, &v->fw, &v->fh))
+        return false;
+    v->child_serial = serial;
+    v->decoded = 0;
+    return true;
+}
+
+static visual *child_visual(qt_native *p, int track)
+{
+    for (int i = 0; p && i < p->nvis; i++)
+        if (p->vis[i].kind == CHILD && (track < 0 || p->vis[i].track == track))
+            return &p->vis[i];
+    return NULL;
+}
+
+bool qt_native_child_info(qt_native *p, int track, char *path, size_t n, int64_t *dur_ms)
+{
+    visual *v = child_visual(p, track);
+    if (!v || !v->child)
+        return false;
+    if (path)
+        snprintf(path, n, "%s", v->child_path);
+    if (dur_ms)
+        *dur_ms = v->child_dur_ms;
+    return true;
+}
+
+bool qt_native_child_ref(qt_native *p, int track, uint32_t id, int index, uint32_t *type, uint8_t **ref,
+                         uint32_t *len, uint32_t *id_out)
+{
+    visual *v = child_visual(p, track);
+    if (!v || !v->t->nsamples)
+        return false;
+    int64_t s = v->child_sample >= 0 ? v->child_sample : 0;
+    uint32_t n = v->t->size[s];
+    uint8_t *c = as_container(read_at(p, v->t->offset[s], n), &n);
+    if (!c)
+        return false;
+    if (!id && index > 0) {
+        uint32_t got = 0;
+        if (qta_index(c, n, 0, four("mmdr"), index, &got))
+            id = got;
+    }
+    const uint8_t *r;
+    bool ok = child_ref_of(c, n, id, type, &r, len, id_out);
+    if (ok && v->child_ref && v->child_ref_for == *id_out) {
+        *type = v->child_ref_type;
+        r = v->child_ref;
+        *len = v->child_ref_len;
+    }
+    if (ok) {
+        *ref = bb_malloc(*len ? *len : 1, BB_BYTES);
+        if (*ref)
+            memcpy(*ref, r, *len);
+    }
+    bb_free(c);
+    return ok && *ref;
+}
+
+bool qt_native_child_set_ref(qt_native *p, int track, uint32_t id, uint32_t type, const uint8_t *ref, uint32_t len)
+{
+    visual *v = child_visual(p, track);
+    if (!v)
+        return false;
+    bb_free(v->child_ref);
+    v->child_ref = bb_malloc(len ? len : 1, BB_BYTES);
+    if (!v->child_ref)
+        return false;
+    memcpy(v->child_ref, ref, len);
+    v->child_ref_len = len;
+    v->child_ref_type = type;
+    v->child_ref_for = id;
+    return true;
+}
+
+bool qt_native_child_load(qt_native *p, int track, uint32_t id)
+{
+    visual *v = child_visual(p, track);
+    if (!v)
+        return false;
+    v->child_id = id;
+    v->child_sample = -2; /* opened again when next shown */
+    p->dirty = true;
+    return true;
+}
+
+/* A wired action on a child movie: rate (65536 normal), time (ms), or
+ * the start (-1) or end (-2). */
+bool qt_native_child_control(qt_native *p, int track, int what, double value)
+{
+    visual *v = child_visual(p, track);
+    if (!v || !v->child)
+        return false;
+    double now = clock_s();
+    double cur = v->child_free ? v->child_ms0 + (now - v->child_clock0) * 1000 * v->child_rate : v->child_begin_ms;
+    if (!v->child_free)
+        v->child_rate = 1;
+    v->child_free = true;
+    switch (what) {
+    case 0: v->child_rate = value / 65536.0; break;
+    case 1: cur = value; break;
+    case 2: cur = value < -1.5 ? (double)v->child_dur_ms : v->child_begin_ms; break;
+    default: return false;
+    }
+    v->child_ms0 = cur;
+    v->child_clock0 = now;
+    p->dirty = true;
+    return true;
+}
+
 static bool composite_frame(qt_native *p, int64_t ms)
 {
     bool changed = !p->composed || p->dirty;
@@ -1537,6 +1955,10 @@ static bool composite_frame(qt_native *p, int64_t ms)
                     video2_to(p, v, want);
                 now = true;
             }
+        } else if (v->kind == FLASH) {
+            now = flash_to(p, v, ms);
+        } else if (v->kind == CHILD) {
+            now = child_to(p, v, ms);
         } else {
             int64_t want = showing(p, v->t, ms);
             if (want != v->shown || !p->composed) {

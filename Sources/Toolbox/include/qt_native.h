@@ -53,4 +53,25 @@ int64_t qt_native_showing(qt_native *p, int track);
 uint8_t *qt_native_text_sample(qt_native *p, int track, uint32_t *len);
 void qt_native_text_override(qt_native *p, int track, int64_t sample, const uint8_t *bytes, uint32_t len, bool hidden);
 
+/* A Flash track's player (NULL none), a point of the track (its own
+ * coordinates) on its stage in pixels, and the part of the stage shown
+ * (twips: left, top, right, bottom; all 0 the whole). */
+struct qt_flash;
+struct qt_flash *qt_native_flash(qt_native *p, int track);
+bool qt_native_flash_point(qt_native *p, int track, double x, double y, double *sx, double *sy);
+void qt_native_flash_view(qt_native *p, int track, const double view[4]);
+
+/* A movie track's child movie (track -1: the first): its file and length;
+ * the data reference of an ID (0 the default, or the index-th), *ref
+ * malloc'd; another reference for an ID; the child loaded again from an
+ * ID's reference; and wired actions on it (0 rate, 1 time in ms, 2 to
+ * its start (value -1) or end (-2)). */
+#include <stddef.h>
+bool qt_native_child_info(qt_native *p, int track, char *path, size_t n, int64_t *dur_ms);
+bool qt_native_child_ref(qt_native *p, int track, uint32_t id, int index, uint32_t *type, uint8_t **ref,
+                         uint32_t *len, uint32_t *id_out);
+bool qt_native_child_set_ref(qt_native *p, int track, uint32_t id, uint32_t type, const uint8_t *ref, uint32_t len);
+bool qt_native_child_load(qt_native *p, int track, uint32_t id);
+bool qt_native_child_control(qt_native *p, int track, int what, double value);
+
 #endif

@@ -28,6 +28,7 @@
 #include "qt_comp.h"
 #include "qt_dref.h"
 #include "qt_errors.h"
+#include "qt_flash.h"
 #include "qt_model.h"
 #include "qt_movie_internal.h"
 #include "qt_native.h"
@@ -1419,13 +1420,73 @@ static int32_t movie_media_call(mhlr *h, qtc_call *k)
             return paramErr;
         }
     }
-    case 0x0105: /* GetCurrentTrackProperty(trackID, which, *value) */
-        return paramErr;
-    case 0x0106: /* GetChildMovieDataReference(id, index, *type, *ref, *idOut, *indexOut) */
-    case 0x0107: /* SetChildMovieDataReference(id, type, ref) */
-    case 0x0108: /* LoadChildMovieFromDataReference(id) */
-        /* the samples' data references: movie media atoms Blue Box does not play */
-        return featureUnsupported;
+    case 0x0105: { /* GetCurrentTrackProperty(trackID, which, *value): the child's tracks */
+        qtm_movie *mv;
+        qtm_track *t;
+        if (!media_of(h, &t, &mv) || !a[2])
+            return invalidMedia;
+        char path[1024];
+        if (!qt_native_child_info(qt_movie_native(mv), qt_track_index(mv, t), path, sizeof path, NULL))
+            return paramErr;
+        uint32_t ml = 0;
+        uint8_t *moov = qt_moov_of_file(path, &ml);
+        uint32_t found = 0;
+        /* each 'trak''s 'tkhd' ID, and its 'hdlr' type */
+        for (uint32_t at = 8; moov && at + 8 <= ml && !found;) {
+            uint32_t n = (uint32_t)moov[at] << 24 | (uint32_t)moov[at + 1] << 16 | (uint32_t)moov[at + 2] << 8 | moov[at + 3];
+            if (n < 8 || n > ml - at)
+                break;
+            if (!memcmp(moov + at + 4, "trak", 4)) {
+                const uint8_t *tk = memmem(moov + at, n, "tkhd", 4), *hd = memmem(moov + at, n, "hdlr", 4);
+                uint32_t id = tk ? (uint32_t)tk[16] << 24 | (uint32_t)tk[17] << 16 | (uint32_t)tk[18] << 8 | tk[19] : 0;
+                if (id == a[0] && a[1] == 0x6D747970 /* 'mtyp' */ && hd) {
+                    wr32(a[2], (uint32_t)hd[12] << 24 | (uint32_t)hd[13] << 16 | (uint32_t)hd[14] << 8 | hd[15]);
+                    found = 1;
+                }
+            }
+            at += n;
+        }
+        bb_free(moov);
+        return found ? noErr : paramErr;
+    }
+    case 0x0106: { /* GetChildMovieDataReference(id, index, *type, *ref, *idOut, *indexOut) */
+        qtm_movie *mv;
+        qtm_track *t;
+        if (!media_of(h, &t, &mv))
+            return invalidMedia;
+        uint32_t type = 0, len = 0, id = 0;
+        uint8_t *ref = NULL;
+        if (!qt_native_child_ref(qt_movie_native(mv), qt_track_index(mv, t), a[0], (int16_t)a[1], &type, &ref, &len, &id))
+            return paramErr;
+        if (a[2])
+            wr32(a[2], type);
+        if (a[3])
+            wr32(a[3], qt_dref_handle(ref, len));
+        if (a[4])
+            wr32(a[4], id);
+        if (a[5])
+            wr16(a[5], (uint16_t)(a[1] ? a[1] : 1));
+        bb_free(ref);
+        return noErr;
+    }
+    case 0x0107: { /* SetChildMovieDataReference(id, type, ref) */
+        qtm_movie *mv;
+        qtm_track *t;
+        if (!media_of(h, &t, &mv))
+            return invalidMedia;
+        uint32_t len = 0;
+        uint8_t *ref = qt_dref_bytes(a[2], &len);
+        bool ok = ref && qt_native_child_set_ref(qt_movie_native(mv), qt_track_index(mv, t), a[0], a[1], ref, len);
+        bb_free(ref);
+        return ok ? noErr : paramErr;
+    }
+    case 0x0108: { /* LoadChildMovieFromDataReference(id) */
+        qtm_movie *mv;
+        qtm_track *t;
+        if (!media_of(h, &t, &mv))
+            return invalidMedia;
+        return qt_native_child_load(qt_movie_native(mv), qt_track_index(mv, t), a[0]) ? noErr : paramErr;
+    }
     }
     return qtcBadSelector;
 }
@@ -2251,22 +2312,66 @@ static void var_key(gaddr path, gaddr name, char *out, size_t n)
     snprintf(out, n, "%s%s%s", a, a[0] ? "/" : "", b);
 }
 
-/* The Flash media's calls.  Flash's pictures aren't drawn (the movie
- * plays through VLC), so the view and buttons are kept as set; frames map
- * to the movie's time by the SWF's rate. */
+/* The track's Flash player (qt_flash.c), when our decoders play the movie. */
+static qt_flash *flash_of(mhlr *h, qtm_movie **mvp, int *track)
+{
+    qtm_track *t;
+    qtm_movie *mv;
+    if (!media_of(h, &t, &mv))
+        return NULL;
+    if (mvp)
+        *mvp = mv;
+    int i = qt_track_index(mv, t);
+    if (track)
+        *track = i;
+    return qt_native_flash(qt_movie_native(mv), i);
+}
+
+/* The part of the stage shown, from the pan (percent of the stage, from
+ * its centre) and zoom (percent) or the zoom rectangle (twips). */
+static void flash_view(mhlr *h)
+{
+    qtm_movie *mv;
+    int track;
+    qt_flash *f = flash_of(h, &mv, &track);
+    if (!f)
+        return;
+    double view[4] = { 0, 0, 0, 0 };
+    const int32_t *zr = h->flash_zoom_rect;
+    if (zr[2] > zr[0] && zr[3] > zr[1]) {
+        for (int i = 0; i < 4; i++)
+            view[i] = zr[i];
+    } else if ((h->flash_zoom && h->flash_zoom != 100) || h->flash_pan[0] || h->flash_pan[1]) {
+        int w, hh;
+        qt_flash_stage(f, &w, &hh);
+        double z = h->flash_zoom > 0 ? h->flash_zoom / 100.0 : 1, vw = w * 20 / z, vh = hh * 20 / z;
+        double cx = w * 20 * (0.5 + h->flash_pan[0] / 100.0), cy = hh * 20 * (0.5 + h->flash_pan[1] / 100.0);
+        view[0] = cx - vw / 2, view[1] = cy - vh / 2, view[2] = cx + vw / 2, view[3] = cy + vh / 2;
+    }
+    qt_native_flash_view(qt_movie_native(mv), track, view);
+}
+
+/* The Flash media's calls: the view, frames and labels, variables and
+ * buttons' actions, through the track's player (qt_flash.c) when our
+ * decoders play the movie; frames map to the movie's time by the SWF's
+ * rate. */
 static int32_t flash_call(mhlr *h, qtc_call *k)
 {
     uint32_t *a = k->a;
     switch (k->what) {
     case 0x0101: /* SetPan(xPercent, yPercent) */
         h->flash_pan[0] = (int16_t)a[0], h->flash_pan[1] = (int16_t)a[1];
+        flash_view(h);
         return noErr;
     case 0x0102: /* SetZoom(factor) */
         h->flash_zoom = (int16_t)a[0];
+        memset(h->flash_zoom_rect, 0, sizeof h->flash_zoom_rect);
+        flash_view(h);
         return noErr;
     case 0x0103: /* SetZoomRect(left, top, right, bottom) */
         for (int i = 0; i < 4; i++)
             h->flash_zoom_rect[i] = (int32_t)a[i];
+        flash_view(h);
         return noErr;
     case 0x0104: /* GetRefConBounds(refCon, *left, *top, *right, *bottom): buttons aren't laid out here */
         for (int i = 1; i <= 4; i++)
@@ -2286,6 +2391,11 @@ static int32_t flash_call(mhlr *h, qtc_call *k)
         qtm_movie *mv;
         if (!media_of(h, &t, &mv) || !a[0])
             return paramErr;
+        qt_flash *fl = flash_of(h, NULL, NULL);
+        if (fl && qt_flash_current(fl) > 0) {
+            wr32(a[0], (uint32_t)qt_flash_current(fl));
+            return noErr;
+        }
         flash_read(h);
         int64_t mt = media_now(mv, t);
         int32_t ms = t->media->scale > 0 ? t->media->scale : 600;
@@ -2305,6 +2415,22 @@ static int32_t flash_call(mhlr *h, qtc_call *k)
         return paramErr;
     }
     case 0x010A: { /* GetFlashVariable(path, name, *value (Handle)) */
+        qt_flash *f = flash_of(h, NULL, NULL);
+        if (f && a[2]) {
+            char path[256], name[256];
+            guest_cstr(a[0], path, sizeof path);
+            guest_cstr(a[1], name, sizeof name);
+            char *v = qt_flash_get_variable(f, path, name);
+            if (!v)
+                return paramErr;
+            size_t n = strlen(v) + 1;
+            gaddr hd = tb_NewHandle((int32_t)n, false, false);
+            if (hd && rd32(hd))
+                gput(rd32(hd), v, (uint32_t)n);
+            wr32(a[2], hd);
+            bb_free(v);
+            return noErr;
+        }
         char key[128];
         var_key(a[0], a[1], key, sizeof key);
         int i = flash_var(h, key, false);
@@ -2319,6 +2445,14 @@ static int32_t flash_call(mhlr *h, qtc_call *k)
         return i >= 0 ? noErr : paramErr;
     }
     case 0x010B: { /* SetFlashVariable(path, name, value, updateFocus) */
+        qt_flash *f = flash_of(h, NULL, NULL);
+        if (f) {
+            char path[256], name[256], value[1024];
+            guest_cstr(a[0], path, sizeof path);
+            guest_cstr(a[1], name, sizeof name);
+            guest_cstr(a[2], value, sizeof value);
+            return qt_flash_set_variable(f, path, name, value) ? noErr : paramErr;
+        }
         char key[128];
         var_key(a[0], a[1], key, sizeof key);
         int i = flash_var(h, key, true);
@@ -2327,9 +2461,14 @@ static int32_t flash_call(mhlr *h, qtc_call *k)
         guest_cstr(a[2], h->flash_vars[i].value, sizeof h->flash_vars[i].value);
         return noErr;
     }
-    case 0x010C: /* DoButtonActions(path, buttonID, transition): Flash's own actions aren't run here */
-        LOGF(LOG_UNIMPL, "Flash: button %u's actions passed by\n", a[1]);
+    case 0x010C: { /* DoButtonActions(path, buttonID, transition) */
+        qt_flash *f = flash_of(h, NULL, NULL);
+        char path[256];
+        guest_cstr(a[0], path, sizeof path);
+        if (!f || !qt_flash_button_actions(f, path, a[1], a[2]))
+            LOGF(LOG_UNIMPL, "Flash: button %u has no actions for %u\n", a[1], a[2]);
         return noErr;
+    }
     case 0x010D: /* GetSupportedSwfVersion(*version): QuickTime 5's */
         if (a[0])
             wr8(a[0], 5);

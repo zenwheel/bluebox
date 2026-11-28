@@ -44,6 +44,7 @@
 #include "m68k.h"
 #include "qd_internal.h"
 #include "qt_atoms.h"
+#include "qt_codec.h"
 #include "qt_dref.h"
 #include "qt_edit.h"
 #include "qt_model.h"
@@ -508,6 +509,16 @@ static uint8_t *uncompress_moov(uint8_t *moov, uint32_t *len)
 }
 
 uint8_t *qt_moov_uncompress(uint8_t *moov, uint32_t *len) { return uncompress_moov(moov, len); }
+
+/* A movie file's 'moov' atom (its resource, else its data fork's), uncompressed. */
+uint8_t *qt_moov_of_file(const char *path, uint32_t *len)
+{
+    int16_t id = 0;
+    uint8_t *moov = moov_resource(path, &id, len);
+    if (!moov)
+        moov = moov_in_data(path, 0, len);
+    return moov ? uncompress_moov(moov, len) : NULL;
+}
 
 static int temp_count;
 
@@ -1201,6 +1212,15 @@ void qt_movie_redraw(const qtm_movie *mv)
         draw_frame(m, true);
 }
 
+/* The movie's picture drawn if it changed (a stopped movie's Flash clips
+ * playing on, its buttons lighting up). */
+void qt_movie_update(const qtm_movie *mv)
+{
+    movie *m = movie_of_model(mv);
+    if (m && !m->playing)
+        draw_frame(m, false);
+}
+
 /* The movie's port, GWorld device and box, for drawing beside it. */
 void qt_movie_place(const qtm_movie *mv, gaddr *port, qrect *box)
 {
@@ -1286,7 +1306,11 @@ static void task(movie *m)
 /* ---------------------------------------------------------------------- */
 /* The Movie Toolbox calls */
 
-int16_t tb_EnterMovies(void) { return set_error(noErr); }
+int16_t tb_EnterMovies(void)
+{
+    icm_extension_effects_register(); /* the effects in the Extensions folder, as at start-up */
+    return set_error(noErr);
+}
 
 void tb_ExitMovies(void)
 {
@@ -2748,11 +2772,16 @@ static bool filter(controller *c, int16_t action, gaddr params)
     return (guest_result(sp0, 2) >> 8) != 0;
 }
 
+/* mcFlagsUseCustomButton: a button at the bar's right end, for the
+ * program's mcActionCustomButtonClick. */
+enum { mcFlagsUseCustomButton = 1 << 5, CUSTOM_W = 16 };
+static int slider_right(const controller *c, qrect b) { return b.right - 6 - (c->flags & mcFlagsUseCustomButton ? CUSTOM_W : 0); }
+
 /* The slider thumb's centre for the movie's time, or -1 without one. */
 static int thumb_x(const controller *c, movie *m)
 {
     qrect b = bar_rect(c);
-    int left = b.left + 18, right = b.right - 6;
+    int left = b.left + 18, right = slider_right(c, b);
     if (!m || m->mv->duration <= 0 || right <= left)
         return -1;
     return left + (int)((right - left) * movie_ms(m) / (duration_ms(m) ? duration_ms(m) : 1));
@@ -2796,7 +2825,7 @@ static void draw_bar(controller *c)
     }
     c->drawn_playing = m && m->playing;
     /* The time slider, the selection a thick stretch of it. */
-    int left = b.left + 18, right = b.right - 6;
+    int left = b.left + 18, right = slider_right(c, b);
     tb_MoveTo((int16_t)left, (int16_t)(b.top + 8));
     tb_LineTo((int16_t)right, (int16_t)(b.top + 8));
     if (m && m->mv->sel_duration > 0 && m->mv->duration > 0 && right > left) {
@@ -2810,6 +2839,14 @@ static void draw_bar(controller *c)
         qrect_put(r, thumb_rect(c, c->drawn_x));
         tb_EraseRect(r);
         tb_FrameRect(r);
+    }
+    if (c->flags & mcFlagsUseCustomButton) {
+        /* a downward triangle, as QuickTime's custom button showed */
+        int cx = b.right - CUSTOM_W / 2 - 3;
+        for (int i = 0; i < 4; i++) {
+            tb_MoveTo((int16_t)(cx - 3 + i), (int16_t)(b.top + 6 + i));
+            tb_LineTo((int16_t)(cx + 3 - i), (int16_t)(b.top + 6 + i));
+        }
     }
     tb_DisposePtr(r);
     tb_SetPort(saved);
@@ -2836,7 +2873,7 @@ static void update_bar(controller *c)
     gaddr r = tb_NewPtr(8, false, false);
     qrect_put(r, old);
     tb_EraseRect(r);
-    int left = b.left + 18, right = b.right - 6; /* the slider's line where the thumb was */
+    int left = b.left + 18, right = slider_right(c, b); /* the slider's line where the thumb was */
     int from = old.left > left ? old.left : left, to = old.right - 1 < right ? old.right - 1 : right;
     if (to >= from) {
         tb_MoveTo((int16_t)from, (int16_t)(b.top + 8));
@@ -2869,6 +2906,8 @@ static void mc_idle(controller *c)
         return;
     bool was = m->playing;
     task(m);
+    /* the wired and Flash tracks' share, as MoviesTask gives it */
+    qt_wired_task(m->mv, m->handle, m->native, m->port, m->box);
     if (m->playing || was)
         update_bar(c);
 }
@@ -2900,8 +2939,26 @@ static bool mc_click_with(controller *c, uint32_t pt, bool shift)
         return false;
     if (in_bar && qt_vr_bar_click(m->handle, c->ci, pt, b, c->flags))
         return true;
+    if (in_bar && (c->flags & mcFlagsUseCustomButton) && h >= b.right - CUSTOM_W - 4) {
+        /* the custom button: the program's, with the mouse-down event */
+        gaddr ev = tb_NewPtr(16, false, true);
+        gaddr where = tb_NewPtr(4, false, false);
+        gaddr saved = qd_port();
+        tb_SetPort(c->port);
+        wr16(where, (uint16_t)v);
+        wr16(where + 2, (uint16_t)h);
+        tb_LocalToGlobal(where);
+        tb_SetPort(saved);
+        wr16(ev, 1); /* mouseDown */
+        wr32(ev + 6, tb_TickCount());
+        wr32(ev + 10, rd32(where));
+        filter(c, 60, ev);
+        tb_DisposePtr(where);
+        tb_DisposePtr(ev);
+        return true;
+    }
     if (in_bar && h >= b.left + 18) {
-        int left = b.left + 18, right = b.right - 6;
+        int left = b.left + 18, right = slider_right(c, b);
         if (right > left) {
             int64_t ms = duration_ms(m) * (h < left ? 0 : h > right ? right - left : h - left) / (right - left);
             if (shift && c->editing) { /* the selection from the current time (or its far end) to here */
@@ -3269,7 +3326,12 @@ static void mc_entry(cpu68k *cpu, uint16_t tw)
             case 91: if (p) wr32(p, 0); break;                     /* mcActionGetMovieID */
             case 92: if (p) wr8(p, m && m->active); break;         /* mcActionGetMovieActive */
             case 62: case 66: case 85: break;                      /* internal ones and app messages */
-            case 63: case 64: case 72: case 73: case 74: case 75: case 76: case 78: case 79: case 81: case 89:
+            case 63: case 64: case 72: case 73: case 74:
+                /* a program's custom action handler asking the controller to run
+                 * an event's actions, an action list, an expression, a parameter */
+                result = m && qt_wired_controller_action(m->mv, m->handle, m->native, action, p) ? 0 : -50;
+                break;
+            case 75: case 76: case 78: case 79: case 81: case 89:
             case 70: /* wired actions, expressions and scripts: ours run in the movie itself (qt_wired.c) */
                 result = 0;
                 break;
