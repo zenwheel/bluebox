@@ -2016,6 +2016,9 @@ func shellCommand(_ args: [String], browser: String? = nil) -> Never {
     view.addItem(withTitle: "as List", action: #selector(BrowserWindowController.viewAsList(_:)), keyEquivalent: "2")
     view.addItem(withTitle: "as Columns", action: #selector(BrowserWindowController.viewAsColumns(_:)), keyEquivalent: "3")
     view.addItem(.separator())
+    view.addItem(withTitle: "Clean Up", action: #selector(BrowserWindowController.cleanUp(_:)), keyEquivalent: "")
+    view.addItem(withTitle: "Clean Up By Name", action: #selector(BrowserWindowController.cleanUpByName(_:)), keyEquivalent: "")
+    view.addItem(.separator())
     view.addItem(withTitle: "Show Hidden Files", action: #selector(BrowserWindowController.toggleHidden(_:)), keyEquivalent: ".")
         .keyEquivalentModifierMask = [.command, .shift]
     view.addItem(withTitle: "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")

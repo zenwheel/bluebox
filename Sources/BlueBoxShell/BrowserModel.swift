@@ -28,6 +28,9 @@ struct BrowserItem: Hashable, @unchecked Sendable {
     let modified: Date
     let created: Date
     let kind: String
+    /// Where its icon was put in its folder (a folder's or a classic
+    /// file's Finder information; host files' are the browser's own).
+    var location: ClassicPoint? = nil
 
     var url: URL { URL(fileURLWithPath: path) }
     var label: Int { Int((flags & FinderFlags.labelMask) >> 1) }
@@ -36,7 +39,8 @@ struct BrowserItem: Hashable, @unchecked Sendable {
     var isPackage: Bool { !isFolder && (path as NSString).pathExtension == "app" }
     var parent: String { (path as NSString).deletingLastPathComponent }
 
-    static func == (a: BrowserItem, b: BrowserItem) -> Bool { a.path == b.path && a.modified == b.modified && a.flags == b.flags && a.size == b.size }
+    static func == (a: BrowserItem, b: BrowserItem) -> Bool { a.path == b.path && a.modified == b.modified && a.flags == b.flags && a.size == b.size
+        && a.location == b.location }
     func hash(into h: inout Hasher) { h.combine(path) }
 }
 
@@ -87,9 +91,10 @@ enum BrowserListing {
         let created = Date(timeIntervalSince1970: TimeInterval(dated.st_birthtimespec.tv_sec))
         let package = isDir && NSWorkspace.shared.isFilePackage(atPath: path)
         if isDir && !package {
-            let flags = ClassicFileOps.folderFlags(path)
-            return BrowserItem(path: path, name: name, isFolder: true, isClassic: false, type: 0, creator: 0, flags: flags,
-                               size: -1, resourceSize: 0, modified: modified, created: created, kind: "Folder")
+            let info = ClassicFileOps.folderInfo(path)
+            return BrowserItem(path: path, name: name, isFolder: true, isClassic: false, type: 0, creator: 0, flags: info.flags,
+                               size: -1, resourceSize: 0, modified: modified, created: created, kind: "Folder",
+                               location: info.location.isPlaced ? info.location : nil)
         }
         let dataSize = there ? Int(st.st_size) : 0
         if !package && (hasSidecar || appledouble_has_native(path)) {
@@ -100,10 +105,13 @@ enum BrowserListing {
                 let type = fi[0..<4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
                 let creator = fi[4..<8].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
                 let flags = UInt16(fi[8]) << 8 | UInt16(fi[9])
+                let at = ClassicPoint(v: Int16(bitPattern: UInt16(fi[10]) << 8 | UInt16(fi[11])),
+                                      h: Int16(bitPattern: UInt16(fi[12]) << 8 | UInt16(fi[13])))
                 if type != 0 || creator != 0 || s.rsrc_len > 0 || flags != 0 {
                     return BrowserItem(path: path, name: name, isFolder: false, isClassic: true, type: type, creator: creator,
                                        flags: flags, size: dataSize + s.rsrc_len, resourceSize: s.rsrc_len,
-                                       modified: modified, created: created, kind: classicKind(type: type, flags: flags))
+                                       modified: modified, created: created, kind: classicKind(type: type, flags: flags),
+                                       location: at.isPlaced ? at : nil)
                 }
             }
         }

@@ -34,6 +34,16 @@ import UniformTypeIdentifiers
     func browserClickedName(_ item: BrowserItem)
     func browserCancelRename()
     func browserQuickLook()
+    /// A drag held over a folder (nil: over none), for spring-loading.
+    func browserDragHover(_ folder: String?)
+    /// A drop made in the window (a spring-loaded folder stays open).
+    func browserDropped()
+    /// Host files' icons' places in a folder (the rest are the items').
+    func browserIconPositions(in folder: String) -> [String: ClassicPoint]
+    /// Icons put in places by a drag in the icon view.
+    func browserIconsMoved(_ moves: [(String, ClassicPoint)])
+    /// Icons given places, or none (nil), by Clean Up.
+    func browserIconsPlaced(_ moves: [(String, ClassicPoint?)])
 }
 
 /// A view of a folder's items: icons, a list or columns.
@@ -157,6 +167,7 @@ enum BrowserMode: Int { case icons, list, columns }
     private func build() {
         guard let w = window else { return }
         sidebar.onChoose = { [weak self] place in self?.go(to: place.path) }
+        sidebar.onHover = { [weak self] path in self?.browserDragHover(path) }
         sidebar.onDrop = { [weak self] info, path, accept in
             guard let self else { return [] }
             if accept { return self.browserAcceptDrop(info, into: path) ? .copy : [] }
@@ -456,6 +467,11 @@ enum BrowserMode: Int { case icons, list, columns }
             add("Paste", #selector(paste(_:)), "v")
             add(showHidden ? "Hide Hidden Files" : "Show Hidden Files", #selector(toggleHidden(_:)), ".", [.command, .shift])
             add("Show in Finder", #selector(showInFinder(_:)))
+            if mode == .icons && search.isEmpty {
+                menu.addItem(.separator())
+                add("Clean Up", #selector(cleanUp(_:)))
+                add("Clean Up By Name", #selector(cleanUpByName(_:)))
+            }
             if location == BrowserPlaces.trash { add("Empty Trash", #selector(emptyTrash(_:))) }
             return menu
         }
@@ -1013,6 +1029,7 @@ enum BrowserMode: Int { case icons, list, columns }
         case #selector(viewAsList(_:)): item.state = mode == .list ? .on : .off
         case #selector(viewAsColumns(_:)): item.state = mode == .columns ? .on : .off
         case #selector(toggleHidden(_:)): item.title = showHidden ? "Hide Hidden Files" : "Show Hidden Files"
+        case #selector(cleanUp(_:)), #selector(cleanUpByName(_:)): return mode == .icons && search.isEmpty
         case #selector(setLabel(_:)):
             if !none { item.state = selection.allSatisfy { $0.label == item.tag } ? .on : .off }
             return !none
@@ -1139,8 +1156,145 @@ enum BrowserMode: Int { case icons, list, columns }
     }
 
     func browserAcceptDrop(_ info: NSDraggingInfo, into folder: String) -> Bool {
-        BrowserDrag.shared.accept(info, into: folder, browser: self)
+        browserDropped()
+        return BrowserDrag.shared.accept(info, into: folder, browser: self)
     }
+
+    // MARK: Spring-loaded folders
+
+    private var spring = SpringLoading()
+    private var springWait: (folder: String, work: DispatchWorkItem)?
+    private var springPoll: Timer?
+    private var springHistory: (back: [String], forward: [String])?
+    private var springReleased: TimeInterval?
+    /// Whether a drag goes on (the button held) and is over this window:
+    /// the mouse's own, or a test's.
+    var dragState: (() -> (held: Bool, inside: Bool))?
+    private var testDrag: (((held: Bool, inside: Bool)) -> Void)?
+
+    private func currentDragState() -> (held: Bool, inside: Bool) {
+        if let dragState { return dragState() }
+        return (NSEvent.pressedMouseButtons & 1 != 0, window?.frame.contains(NSEvent.mouseLocation) ?? false)
+    }
+
+    func browserDragHover(_ folder: String?) {
+        guard let delay = Self.ephemeral ? 0.5 : SpringLoading.delay() else { return }
+        spring.delay = delay
+        let now = ProcessInfo.processInfo.systemUptime
+        switch spring.hover(folder.flatMap { BrowserListing.readable($0) ? $0 : nil }, location: location, at: now) {
+        case .none:
+            springWait?.work.cancel()
+            springWait = nil
+        case .wait(let f, let until):
+            guard springWait?.folder != f else { return }
+            springWait?.work.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.springWait?.folder == f else { return }
+                self.springWait = nil
+                // Still held over this window (a drag that left it without
+                // saying so springs nothing).
+                let state = self.currentDragState()
+                guard state.held && state.inside else { return }
+                self.browserDragHover(f)
+            }
+            springWait = (f, work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, until - now) + 0.01, execute: work)
+        case .open(let f):
+            springOpen(f)
+        }
+    }
+
+    /// The folder held over opens in the window, the way back kept.
+    private func springOpen(_ folder: String) {
+        if springHistory == nil { springHistory = (back, forward) }
+        go(to: folder)
+        if springPoll == nil {
+            springReleased = nil
+            let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.springCheck() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            springPoll = t
+        }
+    }
+
+    /// The drag gone from the window, or ended with no drop in it (allowing
+    /// a moment for the drop to be made after the button comes up): the
+    /// window goes back.
+    private func springCheck() {
+        let state = currentDragState()
+        if state.held && state.inside {
+            springReleased = nil
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if state.inside, !state.held {
+            if springReleased == nil { springReleased = now }
+            if now - (springReleased ?? now) < 0.5 { return }
+        }
+        springBack()
+    }
+
+    private func springBack() {
+        springStop()
+        guard let origin = spring.leave() else { return }
+        let history = springHistory
+        springHistory = nil
+        go(to: origin, remember: false)
+        if let history {
+            back = history.back
+            forward = history.forward
+            historyControl?.setEnabled(!back.isEmpty, forSegment: 0)
+            historyControl?.setEnabled(!forward.isEmpty, forSegment: 1)
+        }
+    }
+
+    private func springStop() {
+        springPoll?.invalidate()
+        springPoll = nil
+        springWait?.work.cancel()
+        springWait = nil
+    }
+
+    func browserDropped() {
+        springStop()
+        spring.dropped()
+        springHistory = nil
+    }
+
+    // MARK: Icon positions
+
+    /// Host files' places, kept in the browser's defaults (a test's window:
+    /// in memory).
+    static let hostPositions = HostIconPositions(defaults: ephemeral ? nil : .standard)
+
+    func browserIconPositions(in folder: String) -> [String: ClassicPoint] {
+        Self.hostPositions.positions(in: folder)
+    }
+
+    func browserIconsMoved(_ moves: [(String, ClassicPoint)]) {
+        browserIconsPlaced(moves.map { ($0.0, Optional($0.1)) })
+    }
+
+    /// Each place kept where the item keeps it: a folder's or a classic
+    /// file's Finder information, else the browser's own list.
+    func browserIconsPlaced(_ moves: [(String, ClassicPoint?)]) {
+        guard !moves.isEmpty else { return }
+        let positions = Self.hostPositions
+        perform("move", reload: [], select: false) { ops in
+            for (path, point) in moves {
+                // A locked file's place isn't kept, as its other Finder information isn't.
+                if (try? ops.setIconLocation(path, point)) ?? true { continue }
+                positions.set(point, for: (path as NSString).lastPathComponent, in: (path as NSString).deletingLastPathComponent)
+            }
+            return []
+        }
+    }
+
+    /// View › Clean Up: icons put somewhere snap to the grid.
+    @objc func cleanUp(_ sender: Any?) { (views[.icons] as? BrowserIconView)?.cleanUp(byName: false) }
+    /// View › Clean Up By Name: every icon back in name order.
+    @objc func cleanUpByName(_ sender: Any?) { (views[.icons] as? BrowserIconView)?.cleanUp(byName: true) }
 
     /// Copy or move paths into a folder, asking what to do about names
     /// already there.
@@ -1189,6 +1343,7 @@ enum BrowserMode: Int { case icons, list, columns }
     // MARK: The window
 
     func windowWillClose(_ notification: Notification) {
+        springStop()
         editor?.end()
         cancelPendingRename()
         watcher?.cancel()
@@ -1280,7 +1435,11 @@ enum BrowserMode: Int { case icons, list, columns }
     /// Keys sent to the window (BLUEBOX_BROWSER_KEYS, comma-separated:
     /// down, up, left, right, return, esc, space, tab, text:LETTERS,
     /// dump), a step a second apart, for tests of the keyboard; dump
-    /// writes what is selected and edited to standard error.
+    /// writes what is selected and edited to standard error.  Drags are
+    /// played to the window as its views report them: hover:NAME (held
+    /// over the folder NAME in the folder shown), release (the button up,
+    /// no drop), leave (out of the window), drop (a drop made); and the
+    /// icon view's move:NAME:DX:DY, cleanup and byname.
     func runKeysForTest(_ steps: [String], then done: @escaping @MainActor () -> Void) {
         guard let step = steps.first, let w = window else { return done() }
         let codes: [String: (UInt16, String)] = ["down": (125, "\u{F701}"), "up": (126, "\u{F700}"),
@@ -1295,7 +1454,23 @@ enum BrowserMode: Int { case icons, list, columns }
                                            isARepeat: false, keyCode: code) else { return }
             w.sendEvent(e)
         }
-        if step == "dump" {
+        if step.hasPrefix("hover:") {
+            var held = (held: true, inside: true)
+            dragState = { held }
+            testDrag = { held = $0 }
+            browserDragHover(location + "/" + step.dropFirst(6))
+        } else if step == "release" || step == "leave" {
+            testDrag?(step == "release" ? (false, true) : (true, false))
+        } else if step == "drop" {
+            browserDropped()
+        } else if step.hasPrefix("move:") {
+            let parts = step.split(separator: ":").map(String.init)
+            if parts.count == 4, let dx = Double(parts[2]), let dy = Double(parts[3]) {
+                (views[.icons] as? BrowserIconView)?.moveForTest(parts[1], by: NSPoint(x: dx, y: dy))
+            }
+        } else if step == "cleanup" || step == "byname" {
+            (views[.icons] as? BrowserIconView)?.cleanUp(byName: step == "byname")
+        } else if step == "dump" {
             var chain: [String] = []
             var r = w.firstResponder
             while let x = r, chain.count < 6 { chain.append(String(describing: type(of: x))); r = x.nextResponder }
@@ -1303,7 +1478,8 @@ enum BrowserMode: Int { case icons, list, columns }
             FileHandle.standardError.write(Data(("dump: responder \(chain.joined(separator: ">")) selected "
                 + "\(selection.map(\.name)) editing \(editor.map { "“" + $0.field.stringValue + "”" } ?? "no") "
                 + "location \((location as NSString).lastPathComponent) files \(names) "
-                + ((current as? BrowserColumnView)?.debugState ?? "") + "\n").utf8))
+                + ((current as? BrowserColumnView)?.debugState ?? "")
+                + ((current as? BrowserIconView).map { "icons " + $0.debugFrames } ?? "") + "\n").utf8))
         } else if step.hasPrefix("text:") {
             if let editor, let text = editor.field.currentEditor() as? NSTextView {
                 text.insertText(String(step.dropFirst(5)), replacementRange: text.selectedRange())
@@ -1359,6 +1535,15 @@ extension BrowserWindowController {
 
 // MARK: - The sidebar
 
+/// The sidebar's list, which says when a drag leaves it.
+final class BrowserSidebarOutline: NSOutlineView {
+    var onDragExit: (() -> Void)?
+    override func draggingExited(_ info: NSDraggingInfo?) {
+        super.draggingExited(info)
+        onDragExit?()
+    }
+}
+
 /// The sidebar's places, a source list in sections, each a drop target.
 @MainActor final class BrowserSidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     var sections: [(title: String, places: [BrowserPlace])] = [] {
@@ -1374,7 +1559,9 @@ extension BrowserWindowController {
     }
     var onChoose: ((BrowserPlace) -> Void)?
     var onDrop: ((NSDraggingInfo, String, Bool) -> NSDragOperation)?
-    private let outline = NSOutlineView()
+    /// A drag over a place (nil: none), for spring-loading.
+    var onHover: ((String?) -> Void)?
+    private let outline = BrowserSidebarOutline()
     private var choosing = false
 
     final class Section: NSObject {
@@ -1402,6 +1589,7 @@ extension BrowserWindowController {
         outline.dataSource = self
         outline.delegate = self
         outline.registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) })
+        outline.onDragExit = { [weak self] in self?.onHover?(nil) }
         scroll.documentView = outline
         view = scroll
         outline.reloadData()
@@ -1491,7 +1679,11 @@ extension BrowserWindowController {
 
     func outlineView(_ o: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
-        guard let p = item as? Place, index == NSOutlineViewDropOnItemIndex else { return [] }
+        guard let p = item as? Place, index == NSOutlineViewDropOnItemIndex else {
+            onHover?(nil)
+            return []
+        }
+        onHover?(p.place.path)
         return onDrop?(info, p.place.path, false) ?? []
     }
 

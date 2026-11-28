@@ -201,6 +201,72 @@ extension BlueBox {
             #expect(p.ops.putBackLocation(again) == nil)
         }
 
+        @Test func iconPlacesAreKeptInFinderInformation() throws {
+            let p = try Place()
+            defer { p.cleanUp() }
+            let doc = p.disk + "/Doc", folder = p.disk + "/Folder", host = p.disk + "/notes.txt"
+            let meta = try Self.makeClassic(doc)
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: URL(fileURLWithPath: host))
+            #expect(p.ops.iconLocation(doc) == nil && p.ops.iconLocation(folder) == nil)
+            // A classic file's in its sidecar (fdLocation), the rest of it as it was.
+            #expect(try p.ops.setIconLocation(doc, ClassicPoint(v: 40, h: 120)))
+            #expect(p.ops.iconLocation(doc) == ClassicPoint(v: 40, h: 120))
+            let after = try #require(ClassicMeta.read(doc))
+            #expect(Array(after.finderInfo[10..<14]) == [0, 40, 0, 120])
+            #expect(after.type == meta.type && after.label == meta.label && after.resourceFork == meta.resourceFork)
+            // A folder's in the catalog (frLocation), beside its label.
+            try p.ops.update(folder) { $0.label = 2 }
+            #expect(try p.ops.setIconLocation(folder, ClassicPoint(v: 7, h: 9)))
+            let info = ClassicFileOps.folderInfo(folder)
+            #expect(info.location == ClassicPoint(v: 7, h: 9) && info.flags & FinderFlags.labelMask == 2 << 1)
+            // Moved, the folder's place goes with it.
+            let moved = try p.ops.move(folder, into: p.library)
+            #expect(p.ops.iconLocation(moved) == ClassicPoint(v: 7, h: 9))
+            // Forgotten.
+            try p.ops.setIconLocation(doc, nil)
+            #expect(p.ops.iconLocation(doc) == nil)
+            // A host file is never given a sidecar for it: the browser keeps its place.
+            #expect(try !p.ops.setIconLocation(host, ClassicPoint(v: 1, h: 1)))
+            #expect(!FileManager.default.fileExists(atPath: p.disk + "/._notes.txt"))
+            let kept = HostIconPositions(defaults: nil)
+            kept.set(ClassicPoint(v: 30, h: 60), for: "notes.txt", in: p.disk)
+            #expect(kept.positions(in: p.disk) == ["notes.txt": ClassicPoint(v: 30, h: 60)])
+            kept.set(nil, for: "notes.txt", in: p.disk)
+            #expect(kept.positions(in: p.disk).isEmpty)
+        }
+
+        /// A file promised to a drop on a program's window, as the
+        /// browser's promise writes it (the file's own forks; AppKit hands
+        /// promises over only inside a real drag), kept in Dropped Items and
+        /// made Blue Box's form before the program gets it.
+        #if canImport(Darwin)
+        @Test func promisedFilesBecomeFilesTheRunTakes() throws {
+            let p = try Place()
+            defer { p.cleanUp() }
+            let src = p.library + "/Chart"
+            let meta = try Self.makeClassic(src, type: "PICT", creator: "ttxt")
+            let dropped = PromisedDrop.folder(disk: p.disk)
+            try FileManager.default.createDirectory(atPath: dropped, withIntermediateDirectories: true)
+            try p.ops.exportForHost(src, to: dropped + "/Chart")
+            #expect(appledouble_has_native(dropped + "/Chart"))
+            ClassicFileOps.adoptInRun(dropped + "/Chart")
+            #expect(FileManager.default.fileExists(atPath: dropped + "/._Chart") && !appledouble_has_native(dropped + "/Chart"))
+            var hostSide = meta
+            hostSide.comment = []
+            #expect(Self.sameClassicSide(ClassicMeta.read(dropped + "/Chart"), hostSide))
+            // A promised folder: each file in it, and the folder's own Finder information.
+            let folder = p.library + "/Set"
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            _ = try Self.makeClassic(folder + "/One")
+            try p.ops.update(folder) { $0.label = 5 }
+            try p.ops.exportForHost(folder, to: dropped + "/Set")
+            ClassicFileOps.adoptInRun(dropped + "/Set")
+            #expect(FileManager.default.fileExists(atPath: dropped + "/Set/._One"))
+            #expect(ClassicFileOps.folderInfo(dropped + "/Set").flags & FinderFlags.labelMask == 5 << 1)
+        }
+        #endif
+
         @Test func fixAliasPointsItElsewhere() throws {
             let p = try Place()
             defer { p.cleanUp() }
@@ -443,6 +509,82 @@ extension BlueBox {
         #expect(t.isTyping(at: 20.8) && !t.isTyping(at: 21.5)) // a space now is Quick Look's
         t.reset()
         #expect(!t.isTyping(at: 20.4))
+    }
+}
+
+@Suite("Browser icon places and spring-loading") struct BrowserArrangementTests {
+    @Test func iconsPutSomewhereStayAndTheRestFillTheGrid() {
+        // 4 columns in 470 points: 12 + 4 * 104 + 3 * 8 + 12 = 464.
+        #expect(IconGrid.columns(width: 470) == 4)
+        let grid = IconGrid.frames([nil, nil, nil], width: 470)
+        #expect(grid.map(\.origin) == [CGPoint(x: 12, y: 12), CGPoint(x: 124, y: 12), CGPoint(x: 236, y: 12)])
+        // One put on the second place: the others go round it.
+        let placed = IconGrid.frames([nil, CGPoint(x: 124, y: 12), nil], width: 470)
+        #expect(placed.map(\.origin) == [CGPoint(x: 12, y: 12), CGPoint(x: 124, y: 12), CGPoint(x: 236, y: 12)])
+        let over = IconGrid.frames([nil, nil, CGPoint(x: 14, y: 20)], width: 470)
+        #expect(over.map(\.origin) == [CGPoint(x: 124, y: 12), CGPoint(x: 236, y: 12), CGPoint(x: 14, y: 20)])
+        // Narrower, the grid wraps.
+        #expect(IconGrid.frames([nil, nil], width: 200)[1].origin == CGPoint(x: 12, y: 132))
+        // Finder coordinates: kept as the Finder's smaller window's, never "unplaced".
+        let p = IconGrid.classic(CGPoint(x: 175, y: 35))
+        #expect(p == ClassicPoint(v: 20, h: 100) && IconGrid.point(p) == CGPoint(x: 175, y: 35))
+        #expect(IconGrid.classic(.zero).isPlaced)
+    }
+
+    @Test func cleanUpSnapsToTheNearestFreePlace() {
+        let tidy = IconGrid.cleanUp([CGPoint(x: 130, y: 20), nil, CGPoint(x: 120, y: 15), CGPoint(x: 300, y: 250)], width: 470)
+        #expect(tidy[1] == nil)
+        // Both near the second place: the higher takes it, the other the next nearest.
+        #expect(tidy[2] == CGPoint(x: 124, y: 12))
+        #expect(tidy[0] == CGPoint(x: 236, y: 12))
+        #expect(tidy[3] == CGPoint(x: 348, y: 252))
+    }
+
+    @Test func arrowsMoveToTheNearestIconThatWay() {
+        let f = IconGrid.frames([nil, nil, nil, nil, nil], width: 470) // two rows: 4 then 1
+        #expect(IconGrid.neighbor(of: 0, in: f, toward: .right) == 1)
+        #expect(IconGrid.neighbor(of: 1, in: f, toward: .left) == 0)
+        #expect(IconGrid.neighbor(of: 0, in: f, toward: .down) == 4)
+        #expect(IconGrid.neighbor(of: 4, in: f, toward: .up) == 0)
+        #expect(IconGrid.neighbor(of: 3, in: f, toward: .right) == nil)
+        #expect(IconGrid.neighbor(of: 2, in: f, toward: .down) == 4) // no icon below: the nearest lower down
+        #expect(IconGrid.neighbor(of: 0, in: f, toward: .up) == nil)
+    }
+
+    @Test func foldersSpringOpenAndBack() {
+        var s = SpringLoading(delay: 0.5)
+        #expect(s.hover("/a/Sub", location: "/a", at: 10) == .wait(folder: "/a/Sub", until: 10.5))
+        #expect(s.hover("/a/Sub", location: "/a", at: 10.2) == .wait(folder: "/a/Sub", until: 10.5))
+        #expect(s.hover("/a/Sub", location: "/a", at: 10.6) == .open("/a/Sub"))
+        #expect(s.sprang)
+        // Deeper: the way back is still to the first.
+        #expect(s.hover("/a/Sub/In", location: "/a/Sub", at: 11) == .wait(folder: "/a/Sub/In", until: 11.5))
+        #expect(s.hover(nil, location: "/a/Sub", at: 11.2) == .none) // moved off it
+        #expect(s.hover("/a/Sub/In", location: "/a/Sub", at: 11.3) == .wait(folder: "/a/Sub/In", until: 11.8))
+        #expect(s.hover("/a/Sub/In", location: "/a/Sub", at: 11.9) == .open("/a/Sub/In"))
+        #expect(s.leave() == "/a" && !s.sprang)
+        #expect(s.leave() == nil)
+        // Dropped in it: the window stays.
+        _ = s.hover("/a/B", location: "/a", at: 20)
+        #expect(s.hover("/a/B", location: "/a", at: 21) == .open("/a/B"))
+        s.dropped()
+        #expect(s.leave() == nil)
+        // The folder shown is no folder to spring to.
+        #expect(s.hover("/a", location: "/a", at: 30) == .none)
+    }
+
+    @Test func promisedDropWaitsForEveryFile() {
+        final class Box: @unchecked Sendable { var calls: [[String]] = [] }
+        let box = Box()
+        let drop = PromisedDrop(expecting: 3) { box.calls.append($0) }
+        drop.received("/x/one")
+        drop.received(nil) // a promise broken
+        #expect(box.calls.isEmpty)
+        drop.received("/x/two")
+        #expect(box.calls == [["/x/one", "/x/two"]])
+        drop.received("/x/three") // too many: said once only
+        #expect(box.calls.count == 1)
+        #expect(PromisedDrop.folder(disk: "/d/Macintosh HD") == "/d/Macintosh HD/Dropped Items")
     }
 }
 

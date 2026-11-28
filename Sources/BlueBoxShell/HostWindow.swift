@@ -506,10 +506,47 @@ func sendOpenDocuments(_ urls: [URL]) -> Bool {
 /// A drag from the Blue Box Browser brings its items' paths (its own
 /// type, beside the promise it gives the Finder): they are the files
 /// themselves, opened where they are, as a drop from the Finder's window
-/// on a program's did.
+/// on a program's did.  A drag of file promises alone (Mail's attachments,
+/// Photos' pictures, a web page's image) is written at the drop into
+/// Macintosh HD's "Dropped Items" folder (PromisedDrop), the files made
+/// Blue Box's own form, and then dropped on the program as files.
 @MainActor enum FileDrops {
     static let browserPaths = NSPasteboard.PasteboardType(BrowserPaths.pasteboardType)
     static let types: [NSPasteboard.PasteboardType] = [.fileURL, .string, DragOut.marker, browserPaths, DragOut.classicFlavors]
+        + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+    private static let promiseQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    /// The drag's file promises, when it has no files of its own.
+    static func promises(_ info: NSDraggingInfo) -> [NSFilePromiseReceiver] {
+        guard urls(info).isEmpty else { return [] }
+        return info.draggingPasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil)
+            as? [NSFilePromiseReceiver] ?? []
+    }
+
+    /// The promises kept in Dropped Items, then the files dropped where the
+    /// drag ended (the program's handlers for the window there, or an Open
+    /// Documents event).
+    static func receive(_ receivers: [NSFilePromiseReceiver], at: (Int32, Int32)) {
+        let folder = PromisedDrop.folder(disk: String(cString: machine_disk()))
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let drop = PromisedDrop(expecting: receivers.reduce(0) { $0 + max(1, $1.fileTypes.count) }) { paths in
+            guard !paths.isEmpty else { return }
+            DispatchQueue.main.async {
+                withCStringArray(paths) { machine_host_drag(Int32(MACHINE_DRAG_ENTER), at.0, at.1, $0, Int32(paths.count), nil) }
+                machine_host_drag(Int32(MACHINE_DRAG_DROP), at.0, at.1, nil, 0, nil)
+            }
+        }
+        for r in receivers {
+            r.receivePromisedFiles(atDestination: URL(fileURLWithPath: folder), options: [:], operationQueue: promiseQueue) { url, error in
+                if error == nil { ClassicFileOps.adoptInRun(url.path) }
+                drop.received(error == nil ? url.path : nil)
+            }
+        }
+    }
 
     /// Another run's drag: its items' classic flavors whole.
     static func classicItems(_ info: NSDraggingInfo) -> [Data] {
@@ -549,8 +586,14 @@ func sendOpenDocuments(_ urls: [URL]) -> Bool {
             }
             return .copy
         }
-        let paths = urls(info).map(\.path), text = self.text(info)
+        let paths = urls(info).map(\.path)
         let classic = info.draggingPasteboard.types?.contains(DragOut.classicFlavors) ?? false
+        // Promises: nothing to show the program until they are kept.
+        if paths.isEmpty && !classic, case let receivers = promises(info), !receivers.isEmpty {
+            if kind == Int32(MACHINE_DRAG_DROP) { receive(receivers, at: at) }
+            return .copy
+        }
+        let text = self.text(info)
         guard !paths.isEmpty || text != nil || classic else { return [] }
         if kind == Int32(MACHINE_DRAG_ENTER) {
             var cpaths = paths.map { strdup($0) }

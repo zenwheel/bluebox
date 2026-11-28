@@ -3974,6 +3974,8 @@ static const char *disk_path(void)
     return disk_folder;
 }
 
+const char *machine_disk(void) { return disk_path(); }
+
 /* The System Folder is on the volume.  One kept beside it by earlier
  * versions moves in. */
 const char *fm_system_folder_host(void);

@@ -118,6 +118,14 @@ public struct ClassicFileOps: Sendable {
         Catalog.dirinfo(path).map { UInt16($0[8]) << 8 | UInt16($0[9]) } ?? 0
     }
 
+    /// A folder's Finder flags and its icon's place, from the catalog.
+    public static func folderInfo(_ path: String) -> (flags: UInt16, location: ClassicPoint) {
+        guard let fi = Catalog.dirinfo(path) else { return (0, .unplaced) }
+        var meta = ClassicMeta()
+        meta.finderInfo = fi
+        return (meta.flags, meta.location)
+    }
+
     public func info(_ path: String) -> ClassicItemInfo {
         var st = stat()
         let there = stat(path, &st) == 0
@@ -173,6 +181,34 @@ public struct ClassicFileOps: Sendable {
         var url = URL(fileURLWithPath: path)
         try url.setResourceValues(values)
         #endif
+    }
+
+    // MARK: Icon positions
+
+    /// Whether an item keeps its icon's place in its Finder information (a
+    /// folder's in the catalog, a classic file's in its sidecar) rather
+    /// than in the browser's own list (HostIconPositions): a host file is
+    /// never given a sidecar just for where its icon is.
+    public func keepsOwnLocation(_ path: String) -> Bool {
+        isFolder(path) || fm.fileExists(atPath: classicSidecarPath(path)) || appledouble_has_native(path)
+    }
+
+    /// Where the item's icon was put in its folder (the Finder's
+    /// fdLocation, a folder's frLocation), nil when it has no place.
+    public func iconLocation(_ path: String) -> ClassicPoint? {
+        guard keepsOwnLocation(path) else { return nil }
+        let p = info(path).meta.location
+        return p.isPlaced ? p : nil
+    }
+
+    /// The icon's place kept (nil: none, the view finds it one), for a
+    /// folder or a classic file; false for a host file, whose place the
+    /// browser keeps itself.
+    @discardableResult
+    public func setIconLocation(_ path: String, _ point: ClassicPoint?) throws -> Bool {
+        guard keepsOwnLocation(path) else { return false }
+        try update(path) { $0.location = point ?? .unplaced }
+        return true
     }
 
     // MARK: Copying, moving, renaming
@@ -253,6 +289,14 @@ public struct ClassicFileOps: Sendable {
     public func adopt(_ path: String) {
         if isFolder(path) { normalizeTree(path) } else { normalizeFile(path) }
     }
+
+    /// The same, in a Blue Box run, whose catalog is already open (a file
+    /// promise dropped on a program's window): the catalog stays the run's.
+    public static func adoptInRun(_ path: String) {
+        ClassicFileOps(keepingCatalog: path).adopt(path)
+    }
+
+    private init(keepingCatalog path: String) { disk = (path as NSString).deletingLastPathComponent }
 
     /// A file with forks of its own given a sidecar instead.
     func normalizeFile(_ path: String) {
@@ -523,6 +567,21 @@ public struct ClassicFileOps: Sendable {
                     if !fm.fileExists(atPath: file) { fm.createFile(atPath: file, contents: nil) }
                     if let meta = ClassicMeta.read(file) { writeNativeForks(meta, to: file) }
                     try? fm.removeItem(atPath: side)
+                }
+                // Folders' Finder flags (their labels) from the catalog,
+                // as the host keeps a folder's.
+                var dirs = [""]
+                if let e = fm.enumerator(atPath: dest) {
+                    while let rel = e.nextObject() as? String {
+                        if isFolder(dest + "/" + rel) { dirs.append("/" + rel) }
+                    }
+                }
+                for d in dirs {
+                    let flags = ClassicFileOps.folderInfo(src + d).flags
+                    guard flags & ~FinderFlags.hasBeenInited != 0 else { continue }
+                    var meta = ClassicMeta()
+                    meta.flags = flags
+                    writeNativeForks(meta, to: dest + d)
                 }
             } else {
                 if fm.fileExists(atPath: src) {

@@ -70,6 +70,19 @@ public func classicSidecarPath(_ path: String) -> String {
 /// Whether a name is a sidecar's ("._name"), never listed for itself.
 public func isSidecarName(_ name: String) -> Bool { name.hasPrefix("._") }
 
+/// A point in a Finder window, as the Finder information keeps it.
+public struct ClassicPoint: Sendable, Hashable {
+    public var v: Int16
+    public var h: Int16
+    public init(v: Int16, h: Int16) {
+        self.v = v
+        self.h = h
+    }
+    /// The Finder's "not placed yet" (it finds the icon a place).
+    public static let unplaced = ClassicPoint(v: 0, h: 0)
+    public var isPlaced: Bool { self != .unplaced }
+}
+
 /// A file's classic side: Finder information, resource fork, comment and
 /// dates.  Its data fork is left where it is.
 public struct ClassicMeta: Sendable, Equatable {
@@ -130,6 +143,19 @@ public struct ClassicMeta: Sendable, Equatable {
         set { flags = (flags & ~FinderFlags.labelMask) | (UInt16(max(0, min(7, newValue))) << 1) }
     }
     public var isAlias: Bool { flags & FinderFlags.isAlias != 0 }
+    /// Where the Finder shows the icon in its folder's window (fdLocation,
+    /// a folder's frLocation: bytes 10 to 13, v then h).
+    public var location: ClassicPoint {
+        get {
+            ClassicPoint(v: Int16(bitPattern: UInt16(finderInfo[10]) << 8 | UInt16(finderInfo[11])),
+                         h: Int16(bitPattern: UInt16(finderInfo[12]) << 8 | UInt16(finderInfo[13])))
+        }
+        set {
+            let v = UInt16(bitPattern: newValue.v), h = UInt16(bitPattern: newValue.h)
+            finderInfo.replaceSubrange(10..<14, with: [UInt8(v >> 8), UInt8(v & 0xFF), UInt8(h >> 8), UInt8(h & 0xFF)])
+            hasFinderInfo = true
+        }
+    }
     public var commentText: String {
         get { macRomanText(comment) }
         set { comment = macRomanBytes(newValue, max: 200) }

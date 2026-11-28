@@ -78,7 +78,8 @@ func sizeText(_ item: BrowserItem) -> String {
 
     private func update() {
         let on = isSelected || highlightState == .forSelection
-        plate.layer?.backgroundColor = on ? NSColor.quaternaryLabelColor.cgColor : nil
+        plate.layer?.backgroundColor = highlightState == .asDropTarget ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor
+            : on ? NSColor.quaternaryLabelColor.cgColor : nil
         if on {
             name.layer?.backgroundColor = NSColor.selectedContentBackgroundColor.cgColor
             name.textColor = .alternateSelectedControlTextColor
@@ -107,7 +108,22 @@ func sizeText(_ item: BrowserItem) -> String {
     var onClickName: ((IndexPath) -> Void)?
     var onMouseDown: (() -> Void)?
     var onQuickLook: (() -> Void)?
+    /// A drag over the view (perform: dropped), and the drag gone.
+    var onDrag: ((NSDraggingInfo, Bool) -> NSDragOperation)?
+    var onDragExit: (() -> Void)?
+    /// An arrow key with items selected (extend: Shift held).
+    var onArrow: ((IconDirection, Bool) -> Bool)?
     private var typeSelect = TypeSelect()
+
+    // Drops are the view's own (BrowserIconView): a folder's icon takes
+    // them, the rest of the view either moves the icons dragged in it or
+    // takes them into the folder shown, wherever the layout has the icons.
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation { onDrag?(info, false) ?? [] }
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { onDrag?(info, false) ?? [] }
+    override func draggingExited(_ info: NSDraggingInfo?) { onDragExit?() }
+    override func prepareForDragOperation(_ info: NSDraggingInfo) -> Bool { true }
+    override func performDragOperation(_ info: NSDraggingInfo) -> Bool { !(onDrag?(info, true) ?? []).isEmpty }
+    override func concludeDragOperation(_ info: NSDraggingInfo?) { onDragExit?() }
 
     override func mouseDown(with event: NSEvent) {
         typeSelect.reset()
@@ -139,6 +155,11 @@ func sizeText(_ item: BrowserItem) -> String {
             onArrowFromNothing?(first)
             return
         }
+        if let arrow = iconDirection(event), event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           onArrow?(arrow, event.modifierFlags.contains(.shift)) == true {
+            typeSelect.reset()
+            return
+        }
         if event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let chars = event.characters,
            let typed = typeSelect.feed(chars, at: event.timestamp) {
             onType?(typed)
@@ -149,23 +170,68 @@ func sizeText(_ item: BrowserItem) -> String {
     }
 }
 
+/// The icon view's layout: icons where they were put, the rest in the
+/// grid's free places (IconGrid).
+@MainActor final class BrowserIconLayout: NSCollectionViewLayout {
+    /// Each item's place, or nil: one in the grid.
+    var placed: [CGPoint?] = [] { didSet { invalidateLayout() } }
+    private(set) var frames: [CGRect] = []
+    private var width: CGFloat = 0
+
+    private var visible: NSSize { collectionView?.enclosingScrollView?.contentSize ?? collectionView?.bounds.size ?? .zero }
+
+    override func prepare() {
+        super.prepare()
+        width = visible.width
+        frames = IconGrid.frames(placed, width: width)
+    }
+
+    override var collectionViewContentSize: NSSize {
+        let size = visible
+        return NSSize(width: max(size.width, (frames.map(\.maxX).max() ?? 0) + IconGrid.inset),
+                      height: max(size.height, (frames.map(\.maxY).max() ?? 0) + IconGrid.inset))
+    }
+
+    override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
+        frames.indices.filter { frames[$0].intersects(rect) }.map(attributes)
+    }
+
+    override func layoutAttributesForItem(at ip: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        frames.indices.contains(ip.item) ? attributes(ip.item) : nil
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange b: NSRect) -> Bool { visible.width != width }
+
+    private func attributes(_ i: Int) -> NSCollectionViewLayoutAttributes {
+        let a = NSCollectionViewLayoutAttributes(forItemWith: IndexPath(item: i, section: 0))
+        a.frame = frames[i]
+        return a
+    }
+}
+
 @MainActor final class BrowserIconView: NSObject, BrowserContentView, NSCollectionViewDataSource, NSCollectionViewDelegate {
     private weak var delegate: BrowserViewDelegate?
     private let scroll = NSScrollView()
     private let collection = BrowserCollectionView()
+    private let layout = BrowserIconLayout()
     private var items: [BrowserItem] = []
     private var location = ""
+    /// A drag of icons from here: where it began (in the view) and which.
+    private var dragStart: NSPoint?
+    private var dragged: [Int] = []
+    private var dropTarget: IndexPath?
     var view: NSView { scroll }
 
     init(delegate: BrowserViewDelegate) {
         self.delegate = delegate
         super.init()
-        let layout = NSCollectionViewFlowLayout()
-        layout.itemSize = NSSize(width: 104, height: 112)
-        layout.minimumInteritemSpacing = 8
-        layout.minimumLineSpacing = 8
-        layout.sectionInset = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         collection.collectionViewLayout = layout
+        collection.onDrag = { [weak self] info, perform in self?.drag(info, perform: perform) ?? [] }
+        collection.onDragExit = { [weak self] in
+            self?.highlight(nil)
+            self?.delegate?.browserDragHover(nil)
+        }
+        collection.onArrow = { [weak self] d, extend in self?.arrow(d, extend: extend) ?? false }
         collection.isSelectable = true
         collection.allowsMultipleSelection = true
         collection.backgroundColors = [.textBackgroundColor]
@@ -175,6 +241,8 @@ func sizeText(_ item: BrowserItem) -> String {
         collection.registerForDraggedTypes(dropTypes)
         collection.setDraggingSourceOperationMask(.every, forLocal: true)
         collection.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         collection.onOpen = { [weak self] in self?.openSelection() }
         collection.onArrowFromNothing = { [weak self] first in
             guard let self, let item = first ? self.items.first : self.items.last else { return }
@@ -222,7 +290,105 @@ func sizeText(_ item: BrowserItem) -> String {
     func show(_ items: [BrowserItem], location: String) {
         self.items = items
         self.location = location
+        // Search results come from many folders: the grid alone.
+        let host = delegate?.browserIconPositions(in: location) ?? [:]
+        layout.placed = items.map { item in
+            guard item.parent == location, let p = item.location ?? host[item.name] else { return nil }
+            return IconGrid.point(p)
+        }
         collection.reloadData()
+    }
+
+    // MARK: Icons put in places
+
+    /// Icons moved by a drag in the view: by how far it went, kept.
+    private func move(_ indices: [Int], by delta: NSPoint) {
+        var placed = layout.placed, moves: [(String, ClassicPoint)] = []
+        for i in indices where layout.frames.indices.contains(i) {
+            let f = layout.frames[i]
+            let to = CGPoint(x: max(IconGrid.inset / 2, f.minX + delta.x), y: max(IconGrid.inset / 2, f.minY + delta.y))
+            let kept = IconGrid.classic(to)
+            placed[i] = IconGrid.point(kept)
+            moves.append((items[i].path, kept))
+        }
+        layout.placed = placed
+        delegate?.browserIconsMoved(moves)
+    }
+
+    /// Clean Up: the icons put somewhere moved to the grid's nearest
+    /// places; by name: every place forgotten, the icons in name order.
+    func cleanUp(byName: Bool) {
+        guard items.allSatisfy({ $0.parent == location }) else { return }
+        let width = scroll.contentSize.width
+        let tidy = byName ? items.map { _ in nil } : IconGrid.cleanUp(layout.placed, width: width)
+        var moves: [(String, ClassicPoint?)] = []
+        for (i, p) in tidy.enumerated() where p != layout.placed[i] {
+            moves.append((items[i].path, p.map(IconGrid.classic)))
+        }
+        layout.placed = tidy.map { $0.map { IconGrid.point(IconGrid.classic($0)) } }
+        delegate?.browserIconsPlaced(moves)
+    }
+
+    /// Where each icon is drawn, by name (for tests).
+    var debugFrames: String {
+        items.indices.filter { layout.frames.indices.contains($0) }
+            .map { "\(items[$0].name)@\(Int(layout.frames[$0].minX)),\(Int(layout.frames[$0].minY))" }.joined(separator: " ")
+    }
+
+    /// A test's drag of an icon in the view, by (dx, dy).
+    func moveForTest(_ name: String, by delta: NSPoint) {
+        if let i = items.firstIndex(where: { $0.name == name }) { move([i], by: delta) }
+    }
+
+    private func arrow(_ d: IconDirection, extend: Bool) -> Bool {
+        guard let last = collection.selectionIndexPaths.max()?.item,
+              let next = IconGrid.neighbor(of: last, in: layout.frames, toward: d) else { return true }
+        let ip = IndexPath(item: next, section: 0)
+        collection.selectionIndexPaths = extend ? collection.selectionIndexPaths.union([ip]) : [ip]
+        collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
+        delegate?.browserSelectionChanged()
+        return true
+    }
+
+    // MARK: Drops
+
+    private func highlight(_ ip: IndexPath?) {
+        guard ip != dropTarget else { return }
+        if let old = dropTarget { collection.item(at: old)?.highlightState = .none }
+        dropTarget = ip
+        if let ip { collection.item(at: ip)?.highlightState = .asDropTarget }
+    }
+
+    /// Whether the drag is of icons from this view, in the folder shown.
+    private func movingHere(_ info: NSDraggingInfo) -> Bool {
+        (info.draggingSource as? NSCollectionView) === collection && dragStart != nil && !dragged.isEmpty
+            && dragged.allSatisfy { items.indices.contains($0) && items[$0].parent == location }
+    }
+
+    private func drag(_ info: NSDraggingInfo, perform: Bool) -> NSDragOperation {
+        let p = collection.convert(info.draggingLocation, from: nil)
+        var folder: IndexPath?
+        if let ip = collection.indexPathForItem(at: p), items.indices.contains(ip.item), items[ip.item].isFolder,
+           !(movingHere(info) && dragged.contains(ip.item)) {
+            folder = ip
+        }
+        highlight(perform ? nil : folder)
+        if let folder {
+            let path = items[folder.item].path
+            if perform { return delegate?.browserAcceptDrop(info, into: path) == true ? .copy : [] }
+            delegate?.browserDragHover(path)
+            return delegate?.browserValidateDrop(info, into: path) ?? []
+        }
+        delegate?.browserDragHover(nil)
+        if movingHere(info) {
+            if perform, let start = dragStart {
+                move(dragged, by: NSPoint(x: p.x - start.x, y: p.y - start.y))
+                delegate?.browserDropped()
+            }
+            return .move
+        }
+        if perform { return delegate?.browserAcceptDrop(info, into: location) == true ? .copy : [] }
+        return delegate?.browserValidateDrop(info, into: location) ?? []
     }
 
     func select(_ paths: Set<String>) {
@@ -280,26 +446,15 @@ func sizeText(_ item: BrowserItem) -> String {
 
     func collectionView(_ cv: NSCollectionView, draggingSession session: NSDraggingSession, willBeginAt point: NSPoint,
                         forItemsAt ips: Set<IndexPath>) {
+        dragged = ips.map(\.item).sorted()
+        if let w = collection.window { dragStart = collection.convert(w.convertPoint(fromScreen: point), from: nil) }
         delegate?.browserDragBegan(ips.sorted().compactMap { items.indices.contains($0.item) ? items[$0.item] : nil })
     }
 
-    /// Dropped on a folder: into it; elsewhere, into the folder shown.
-    private func target(_ ip: IndexPath, _ op: NSCollectionView.DropOperation) -> String {
-        if op == .on, items.indices.contains(ip.item), items[ip.item].isFolder { return items[ip.item].path }
-        return location
-    }
-
-    func collectionView(_ cv: NSCollectionView, validateDrop info: NSDraggingInfo,
-                        proposedIndexPath ip: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
-                        dropOperation op: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
-        let path = target(ip.pointee as IndexPath, op.pointee)
-        if path == location { op.pointee = .before; ip.pointee = NSIndexPath(forItem: items.count, inSection: 0) }
-        return delegate?.browserValidateDrop(info, into: path) ?? []
-    }
-
-    func collectionView(_ cv: NSCollectionView, acceptDrop info: NSDraggingInfo, indexPath ip: IndexPath,
-                        dropOperation op: NSCollectionView.DropOperation) -> Bool {
-        delegate?.browserAcceptDrop(info, into: target(ip, op)) ?? false
+    func collectionView(_ cv: NSCollectionView, draggingSession session: NSDraggingSession, endedAt point: NSPoint,
+                        dragOperation operation: NSDragOperation) {
+        dragStart = nil
+        dragged = []
     }
 }
 
@@ -315,7 +470,14 @@ func sizeText(_ item: BrowserItem) -> String {
     /// The letters typed for the table's own type-select, to tell a space
     /// in a name from Quick Look's.
     private var typed = TypeSelect()
+    /// The drag gone (spring-loaded folders spring back).
+    var onDragExit: (() -> Void)?
     override func menu(for event: NSEvent) -> NSMenu? { onMenu?(event) }
+
+    override func draggingExited(_ info: NSDraggingInfo?) {
+        super.draggingExited(info)
+        onDragExit?()
+    }
 
     override func mouseDown(with event: NSEvent) {
         typed.reset()
@@ -362,6 +524,17 @@ func sizeText(_ item: BrowserItem) -> String {
 @MainActor func isQuickLookKey(_ event: NSEvent, _ typeSelect: TypeSelect) -> Bool {
     event.keyCode == 49 && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
         && !typeSelect.isTyping(at: event.timestamp)
+}
+
+/// An arrow key's direction, for the icon view's own moves.
+@MainActor func iconDirection(_ event: NSEvent) -> IconDirection? {
+    switch event.keyCode {
+    case 123: return .left
+    case 124: return .right
+    case 125: return .down
+    case 126: return .up
+    default: return nil
+    }
 }
 
 /// An arrow key pressed with nothing selected: whether it picks the first
@@ -438,6 +611,7 @@ func sizeText(_ item: BrowserItem) -> String {
         }
         outline.onMouseDown = { [weak self] in self?.delegate?.browserCancelRename() }
         outline.onQuickLook = { [weak self] in self?.delegate?.browserQuickLook() }
+        outline.onDragExit = { [weak self] in self?.delegate?.browserDragHover(nil) }
         outline.onMenu = { [weak self] event in
             guard let self else { return nil }
             let row = self.outline.row(at: self.outline.convert(event.locationInWindow, from: nil))
@@ -645,8 +819,10 @@ func sizeText(_ item: BrowserItem) -> String {
                      proposedChildIndex index: Int) -> NSDragOperation {
         // On a folder: into it; anywhere else, into the folder shown.
         if let node = item as? BrowserNode, node.item.isFolder, index == NSOutlineViewDropOnItemIndex {
+            delegate?.browserDragHover(node.item.path)
             return delegate?.browserValidateDrop(info, into: node.item.path) ?? []
         }
+        delegate?.browserDragHover(nil)
         o.setDropItem(nil, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return delegate?.browserValidateDrop(info, into: location) ?? []
     }
@@ -681,6 +857,13 @@ func sizeText(_ item: BrowserItem) -> String {
     /// The letters typed for the browser's own type-select.
     private var typed = TypeSelect()
     override func menu(for event: NSEvent) -> NSMenu? { onMenu?(event) }
+
+    var onDragExit: (() -> Void)?
+
+    override func draggingExited(_ info: NSDraggingInfo?) {
+        super.draggingExited(info)
+        onDragExit?()
+    }
 
     /// The column whose list has the focus, or -1.
     func focusedColumn() -> Int {
@@ -783,6 +966,7 @@ final class BrowserNSWindow: NSWindow {
             self.delegate?.browserRename(self.selectedItems[0])
         }
         browser.onQuickLook = { [weak self] in self?.delegate?.browserQuickLook() }
+        browser.onDragExit = { [weak self] in self?.delegate?.browserDragHover(nil) }
         browser.onMouseDown = { [weak self] in self?.delegate?.browserCancelRename() }
         browser.onClickName = { [weak self] row, column in
             guard let self, let item = (self.browser.item(atRow: row, inColumn: column) as? BrowserColumnNode)?.item else { return }
@@ -1015,7 +1199,12 @@ final class BrowserNSWindow: NSWindow {
 
     func browser(_ b: NSBrowser, validateDrop info: NSDraggingInfo, proposedRow row: UnsafeMutablePointer<Int>,
                  column: UnsafeMutablePointer<Int>, dropOperation: UnsafeMutablePointer<NSBrowser.DropOperation>) -> NSDragOperation {
-        delegate?.browserValidateDrop(info, into: dropFolder(b, row.pointee, column.pointee, dropOperation.pointee)) ?? []
+        let folder = dropFolder(b, row.pointee, column.pointee, dropOperation.pointee)
+        // Held over a folder's row: it springs open.
+        let onFolder = dropOperation.pointee == .on && row.pointee >= 0
+            && (b.item(atRow: row.pointee, inColumn: column.pointee) as? BrowserColumnNode)?.path == folder
+        delegate?.browserDragHover(onFolder ? folder : nil)
+        return delegate?.browserValidateDrop(info, into: folder) ?? []
     }
 
     func browser(_ b: NSBrowser, acceptDrop info: NSDraggingInfo, atRow row: Int, column: Int,

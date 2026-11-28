@@ -328,6 +328,48 @@ row goes into its table in `Sources/BlueBoxHost/Compatibility.swift`; then
 `.build/release/bluebox compat-matrix --markdown > docs/OPTIONS.md` (a test
 fails while the doc is out of date).
 
+### The Blue Box Browser
+
+A Finder of Blue Box's own: a window of Blue Box.app, in macOS's look, for
+the library, Macintosh HD and your own files, which keeps classic files
+whole (a file's resource fork, type, creator, label and comment go with it
+through copies, moves, renames, aliases and the Trash). Open one with File ›
+New Browser Window (Command-N, Command-T for a tab), from the Dock icon's
+menu, the "Open in Blue Box" service in the Finder, or:
+
+```sh
+bluebox browser                     # the library
+bluebox browser ~/Downloads
+```
+
+It works as the macOS Finder does:
+
+- icons, a list or columns (Command-1, 2, 3); the column view ends with a
+  preview of the file selected (its icon, kind, both forks' sizes, dates,
+  type and creator);
+- Return, or a click on the name of the item selected, renames it in place
+  (the name before its extension selected; Escape leaves it as it was);
+- the space bar (or File › Quick Look, Command-Y) shows the selection in
+  Quick Look, a classic file macOS can't show in Blue Box's own preview
+  (its icon, information, text, pictures, sounds and resources);
+- Command-Delete moves to the Trash, and in the Trash it is Put Back,
+  which returns an item to the folder it came from (made again if it is
+  gone), as the Finder kept it;
+- in the icon view, icons dragged somewhere stay there (a folder's place
+  and a classic file's are kept in their Finder information, so the Finder
+  in a run shows the same arrangement; your own files' places are the
+  browser's); View › Clean Up puts them on the grid, Clean Up By Name back
+  in name order;
+- a drag held over a folder, in any view or in the sidebar, springs it
+  open in the window, and the window springs back if the drag leaves it
+  or ends without a drop (macOS's spring-loading setting and delay, in
+  System Settings › Accessibility › Pointer Control, apply);
+- classic programs and documents open in Blue Box runs, host files with
+  macOS. Dragged out to the Finder, a classic file keeps its forks as the
+  host's own (extended attributes); Save as MacBinary… is for where they
+  don't survive (mail, the web). Dragged onto a running program's window,
+  it is the file itself the program opens.
+
 ### Programs side by side
 
 Every program, the Finder included, is its own Blue Box run, a host
@@ -342,7 +384,10 @@ System 7's Application menu at the right of its menu bar. The clipboard
 goes to the host whole when a program changes it (text, styled text as
 RTF, pictures, and the program's own types, which another run takes back
 as they were), styled text copied in a host program comes in styled, and
-drags between runs carry every classic flavor. The Finder's Restart, Shut
+drags between runs carry every classic flavor. Files promised to a drop
+rather than given (Mail's attachments, a picture from Photos or a web page)
+are written into Macintosh HD's Dropped Items folder, made Blue Box's form
+of a classic file, and dropped on the program as files. The Finder's Restart, Shut
 Down and Quit All, and any program's restart or shut down (an
 installer's), ask each other run to quit, the Finder last (each still
 asks about unsaved changes, and a cancel stops it); `bluebox quit-all`

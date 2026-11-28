@@ -1039,6 +1039,8 @@ void machine_set_home_folder(const char *path);
 /* The folder that is the Mac's volume ("Macintosh HD"); by default
  * Application Support/Blue Box/Macintosh HD.  Before machine_launch. */
 void machine_set_disk(const char *path);
+/* That folder's host path (the one set, or the default), made if missing. */
+const char *machine_disk(void);
 /* What a serial port (0 the modem port, 1 the printer port) connects to:
  * "modem" or "modem:PORT" (a Hayes modem on TCP, answering calls to PORT),
  * "tcp:HOST:PORT", "listen:PORT", "pty", a host device path, or "none".
