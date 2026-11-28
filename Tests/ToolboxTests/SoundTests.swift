@@ -760,6 +760,30 @@ extension BlueBox {
 extension BlueBox {
     /// The old Sound Driver (.Sound, reference number -4).
     @Suite struct SoundDriver {
+        nonisolated(unsafe) static var frames = 0
+
+        /// A free-form write reaches the host's sound handler: the Sound
+        /// Driver's channel is not one of the Sound Manager's, and sending it
+        /// out once read a SoundSprocket placement far outside its table
+        /// (StuntCopter 1.2 crashed in a window; headless runs have no handler).
+        @Test func freeFormWriteReachesTheHost() {
+            launchTestApp()
+            Self.frames = 0
+            machine_set_sound_handler({ _, pcm, frames, _, _, _, _ in
+                if pcm != nil { SoundDriver.frames += Int(frames) }
+            }, nil)
+            defer { machine_set_sound_handler(nil, nil) }
+            let rec = tb_NewPtr(6 + 2225, false, true)  // free-form, a tenth of a second
+            wr32(rec + 2, 0x0001_0000)
+            for i in 0..<2225 { wr8(rec + 6 + UInt32(i), i & 8 == 0 ? 0x40 : 0xC0) }
+            let pb = tb_NewPtr(Int32(IOParam_SIZEOF), false, true)
+            wr16(pb + UInt32(IOParam_ioRefNum_off), UInt16(bitPattern: -4))
+            wr32(pb + UInt32(IOParam_ioBuffer_off), rec)
+            wr32(pb + UInt32(IOParam_ioReqCount_off), 6 + 2225)
+            #expect(tb_PBWrite(pb, false) == 0)
+            #expect(Self.frames > 0)
+        }
+
         /// KillIO runs the completion of a write that has finished but whose
         /// completion has not run yet, before it returns: The Colony disposes
         /// of the parameter block straight after and reuses the memory.

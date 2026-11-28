@@ -252,6 +252,10 @@ static void sound_replay_due(void);
  * (malloc'd; NULL when it plays as it is). */
 static int16_t *ssp_place(channel *c, const int16_t *pcm, int frames, int *nch)
 {
+    /* The Sound Driver's channel (sd_chan) is not one of chans and is never
+     * localized: indexing ssp by it read far outside the array. */
+    if (c < chans || c >= chans + MAX_CHANNELS)
+        return NULL;
     int i = (int)(c - chans);
     if (!ssp[i].localized || (ssp[i].left == 1 && ssp[i].right == 1) || (*nch != 1 && *nch != 2))
         return NULL;
