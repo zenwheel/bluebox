@@ -522,20 +522,53 @@ the system's Frameworks folder) still can't run.
 
 ### AppleScript
 
-Blue Box has its own AppleScript (1.1), nothing of the Mac's: it compiles
-source, runs compiled scripts (AppleScript 1.0's to 1.4's) and shows them
-as source again, with the Standard Additions built in.  Script Editor
-compiles, checks syntax, runs and saves scripts, opens the ones you have,
-and records: press Record, use a recordable program (Scriptable Text
-Editor, say) running beside it, and the steps appear as AppleScript.  A
-`tell application "X"` reaches X when it is running in Blue Box; nothing a
-script does reaches the Mac's own programs.
+Blue Box has its own AppleScript (1.1), nothing of the Mac's. Classic
+programs script each other with it inside Blue Box; to script classic
+programs from macOS instead, see [Apple Events](#apple-events) above.
 
-AppleScript applets run on it too, and keep their properties as
-AppleScript did: when an applet quits, the changed values are written
-back into the applet, so a game's scores are there next time. (Run a copy
-if you want the original left as it was; a locked applet isn't written.)
-Quit runs the applet's quit handler; Shift-Quit quits at once.
+**What runs.** Compiled scripts from AppleScript 1.0 to 1.4: applets and
+droplets (run, open, idle and quit handlers, Stay Open, the startup
+screen), Script Editor's files, and scripts a program runs through the
+OSA (OSACompile, OSAExecute, OSADoScript, `run script`, `load script`,
+`store script`). Applets keep their properties as AppleScript did: when an
+applet quits, changed values are written back into it, so a game's scores
+are there next time (run a copy if you want the original left as it was;
+a locked applet isn't written). Quit runs the applet's quit handler;
+Shift-Quit quits at once.
+
+**Script Editor** (System 7 Pro's and later, from your own disks) compiles,
+checks syntax, runs and opens scripts, and records: press Record, use a
+recordable program running beside it (Scriptable Text Editor, say), and
+the steps appear as AppleScript. Compiled scripts are shown as source
+again from their compiled form, so even run-only scripts can be read.
+
+**The language.** Handlers with positional and labelled parameters,
+script objects (properties, handlers, parents), `tell`, `if`, `repeat` in
+all its forms, `try`/`on error`, `considering` and `ignoring`, lists,
+records, coercions, `whose` filters, ranges, `every`, `before`/`after`,
+and the object specifier forms of AppleScript 1.x.
+
+**The Standard Additions** are built in: display dialog, choose file,
+choose folder, choose application, choose from list, beep, delay, say,
+set volume, current date, time to GMT, random number, round, offset,
+ASCII character, ASCII number, info for, list folder, path to, new file,
+open for access, read, write, get eof, set eof, close access, the
+clipboard, set the clipboard to, and scripting components. Dialogs show as
+native alerts; files, the clipboard and speech are the classic Mac's.
+
+**Talking to programs.** `tell application "X"` reaches X when it is
+running in Blue Box (each program is its own run), with its dictionary
+read from its `aete`; events go across runs and answers come back.
+Recording works across runs too.
+
+**What it won't do.** A script stays inside the classic Mac: `do shell
+script`, `open location` and `mount volume` are refused, and `tell
+application` never reaches the Mac's own applications. Third-party
+scripting additions in the Scripting Additions folder lend their terms
+(so scripts using them compile and decompile) but their code isn't run
+yet. Two things still wait for a check by hand: Script Editor's Save and
+Save As in a window, and scripts compiled here run by a real Mac's
+AppleScript (and the other way round).
 
 ### Shared libraries
 
