@@ -142,9 +142,19 @@ void qd_fill_region(gaddr port, const hrgn *shape, const uint8_t pat[8], int mod
                 if (d.depth == 1) {
                     fill_span_1bpp(&d, row, c0, c1, p, mode, fg, bk);
                 } else {
-                    for (int c = c0; c < c1; c++) {
-                        int s = (p >> (7 - (c & 7))) & 1;
-                        put_px(&d, c, row, apply_mode(mode, s, get_px(&d, c, row), fg, bk, inv));
+                    /* A run at a time: the destination read first where
+                     * the mode needs it. */
+                    uint32_t vals[256];
+                    for (int c = c0; c < c1;) {
+                        int n = c1 - c < 256 ? c1 - c : 256;
+                        if ((mode & 3) != 0)
+                            qd_get_row(&d, c, c + n, row, vals);
+                        for (int j = 0; j < n; j++) {
+                            int s = (p >> (7 - ((c + j) & 7))) & 1;
+                            vals[j] = apply_mode(mode, s, (mode & 3) ? vals[j] : 0, fg, bk, inv);
+                        }
+                        qd_put_row(&d, c, c + n, row, vals);
+                        c += n;
                     }
                 }
             }
@@ -198,16 +208,65 @@ static bool fill_region_pixpat(gaddr port, const hrgn *shape, gaddr pp, int mode
     qd_port_clip(port, &r);
     hrgn_op(&r, shape, &r, RGN_SECT);
     bool watched = qd_drawn_area(&d, hrgn_bbox(&r));
+    /* At 8, 16 and 32 bits each of the pattern's rows is laid out as
+     * stored, repeated over the destination's width and one pattern more,
+     * so a run is one copy from where it starts in the pattern.  Other
+     * depths build each run's values. */
+    int bytes = d.depth / 8;
+    qrect box = hrgn_bbox(&r);
+    int span = box.right - box.left;
+    uint8_t *tiles = NULL;
+    size_t tile_row = 0;
+    if ((d.depth == 8 || d.depth == 16 || d.depth == 32) && span > 0) {
+        tile_row = (size_t)(span + w) * (size_t)bytes;
+        tiles = bb_malloc(tile_row * (size_t)h, BB_BYTES);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < span + w; x++) {
+                uint32_t v = px[(size_t)y * (size_t)w + (size_t)(x % w)];
+                uint8_t *o = tiles + (size_t)y * tile_row + (size_t)x * (size_t)bytes;
+                if (bytes == 1) {
+                    o[0] = (uint8_t)v;
+                } else if (bytes == 2) {
+                    o[0] = (uint8_t)(v >> 8);
+                    o[1] = (uint8_t)v;
+                } else { /* as put_px stores it */
+                    o[0] = 0;
+                    o[1] = (uint8_t)(v >> 16);
+                    o[2] = (uint8_t)(v >> 8);
+                    o[3] = (uint8_t)v;
+                }
+            }
+    }
+    uint32_t vals[256];
     for (int i = 0; i < r.nbands; i++) {
         const rband *b = &r.bands[i];
         for (int y = b->top; y < b->bottom; y++) {
-            int row = y - d.bounds.top;
-            const uint32_t *line = px + (size_t)(((row % h) + h) % h) * (size_t)w;
-            for (int k = 0; k < b->n; k += 2)
-                for (int c = b->x[k] - d.bounds.left; c < b->x[k + 1] - d.bounds.left; c++)
-                    put_px(&d, c, row, line[((c % w) + w) % w]);
+            int row = y - d.bounds.top, pr = ((row % h) + h) % h;
+            const uint32_t *line = px + (size_t)pr * (size_t)w;
+            for (int k = 0; k < b->n; k += 2) {
+                int c = b->x[k] - d.bounds.left, end = b->x[k + 1] - d.bounds.left;
+                if (tiles && end > c) {
+                    if (__builtin_expect(g_qd_drawn_watch, 0))
+                        qd_drawn(&d, c, row, end, row + 1);
+                    gput(d.base + (uint32_t)row * d.row_bytes + (uint32_t)(c * bytes),
+                         tiles + (size_t)pr * tile_row + (size_t)(((c % w) + w) % w) * (size_t)bytes,
+                         (uint32_t)((end - c) * bytes));
+                    continue;
+                }
+                while (c < end) {
+                    int n = end - c < 256 ? end - c : 256;
+                    for (int j = 0, at = ((c % w) + w) % w; j < n; j++) {
+                        vals[j] = line[at];
+                        if (++at == w)
+                            at = 0;
+                    }
+                    qd_put_row(&d, c, c + n, row, vals);
+                    c += n;
+                }
+            }
         }
     }
+    bb_free(tiles);
     qd_drawn_resume(watched);
     hrgn_free(&r);
     bb_free(px);
@@ -1245,6 +1304,7 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
     /* Indexed colour sources: each source value converted once. */
     uint32_t *lut_conv = NULL;
     uint8_t *lut_white = NULL;
+    bool lut_same = false; /* values copied as they are */
     if (s.depth > 1 && s.depth <= 8) {
         int nv = 1 << s.depth;
         lut_conv = bb_malloc(sizeof *lut_conv * (size_t)nv, BB_BYTES);
@@ -1253,6 +1313,7 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
          * they are (how programs put palette slots' indices on the screen). */
         bool same_seed = s.ctab && d.ctab && rd32(s.ctab) && rd32(d.ctab) && rd32(rd32(s.ctab)) == rd32(rd32(d.ctab));
         bool same_table = s.depth == d.depth && (s.ctab == d.ctab || same_seed) && !(m & 4) && !matched;
+        lut_same = same_table;
         uint16_t colours[256][3];
         qd_px_rgb_all(s.depth, s.ctab, colours);
         for (int v = 0; matched && v < nv; v++)
@@ -1359,6 +1420,9 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
                  sh == dh && sr.left >= s.bounds.left && sr.top >= s.bounds.top && sr.right <= s.bounds.right &&
                  sr.bottom <= s.bounds.bottom;
     uint8_t *run = rows8 ? bb_malloc((size_t)sw, BB_BYTES) : NULL;
+    uint8_t lut8[256];
+    for (int v = 0; run && v < 256; v++)
+        lut8[v] = (uint8_t)lut_conv[v];
     bool watched = qd_drawn_area(&d, hrgn_bbox(&clip));
     for (int i = 0; run && i < clip.nbands; i++) {
         const rband *b = &clip.bands[i];
@@ -1368,10 +1432,14 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
             for (int k = 0; k < b->n; k += 2) {
                 int x0 = b->x[k], n = b->x[k + 1] - x0;
                 gaddr from = srow + (uint32_t)(sr.left + (x0 - dr.left) - s.bounds.left);
+                gaddr to = drow + (uint32_t)(x0 - d.bounds.left);
+                if (lut_same) { /* (apart: the source isn't the destination's bitmap) */
+                    gmemcpy(to, from, (uint32_t)n);
+                    continue;
+                }
                 gget(run, from, (uint32_t)n);
-                for (int x = 0; x < n; x++)
-                    run[x] = (uint8_t)lut_conv[run[x]];
-                gput(drow + (uint32_t)(x0 - d.bounds.left), run, (uint32_t)n);
+                qd_map_bytes(run, (size_t)n, lut8);
+                gput(to, run, (uint32_t)n);
             }
         }
     }
@@ -1430,7 +1498,162 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
             }
         }
     }
-    for (int i = 0; !run && !drun && i < clip.nbands; i++) {
+    /* Everything else a run of a row at a time: the source's values, the
+     * destination's where the mode reads them, the run worked out and
+     * stored.  Unless source and destination share memory without being
+     * the same bitmap (then a pixel at a time, below: a pixel stored may
+     * be one read next). */
+    uint64_t s_lo = s.base, s_hi = s_lo + (uint64_t)s.row_bytes * (uint64_t)(s.bounds.bottom - s.bounds.top);
+    uint64_t d_lo = d.base, d_hi = d_lo + (uint64_t)d.row_bytes * (uint64_t)(d.bounds.bottom - d.bounds.top);
+    bool spans = !run && !drun && (snap || s_hi <= d_lo || d_hi <= s_lo);
+    bool need_dv = arith_mode ? arith_mode != transparent : (m & 3) != 0; /* (the copies don't read it) */
+    int s_cols = s.bounds.right - s.bounds.left, s_rows = s.bounds.bottom - s.bounds.top;
+    uint32_t memo_sv = 0, memo_out = 0;
+    bool memo_ok = false;
+    bool bits_to_bytes = spans && !snap && !arith_mode && !lut_conv && s.depth == 1 && d.depth == 8 && (m & 3) == 0 &&
+                         sw == dw;
+    uint8_t colour_of_bit[2] = { (uint8_t)apply_mode(m, 0, 0, fg, bk, inv), (uint8_t)apply_mode(m, 1, 0, fg, bk, inv) };
+    for (int i = 0; spans && i < clip.nbands; i++) {
+        const rband *b = &clip.bands[i];
+        enum { CH = 256 };
+        uint32_t sv[CH], dv[CH], out[CH];
+        bool put[CH];
+        for (int y = b->top; y < b->bottom; y++) {
+            int syo = (int)((int64_t)(y - dr.top) * sh / dh);
+            int sy = sr.top + syo - s.bounds.top, row = y - d.bounds.top;
+            bool row_in = sy >= 0 && sy < s_rows;
+            for (int k = 0; k < b->n; k += 2) {
+                for (int x = b->x[k]; x < b->x[k + 1];) {
+                    int n = b->x[k + 1] - x < CH ? b->x[k + 1] - x : CH, col0 = x - d.bounds.left;
+                    if (bits_to_bytes) { /* a 1-bit source copied unscaled into 8 bits: each bit a colour */
+                        int sx0 = sr.left + x - dr.left - s.bounds.left;
+                        if (row_in && sx0 >= 0 && sx0 + n <= s_cols &&
+                            mem_below_top(s.base + (uint32_t)sy * s.row_bytes, s.row_bytes) == s.row_bytes) {
+                            const uint8_t *sp = gptr(s.base + (uint32_t)sy * s.row_bytes);
+                            uint8_t o8[CH];
+                            for (int j = 0; j < n; j++)
+                                o8[j] = colour_of_bit[(sp[(sx0 + j) >> 3] >> (7 - ((sx0 + j) & 7))) & 1];
+                            if (__builtin_expect(g_qd_drawn_watch, 0))
+                                qd_drawn(&d, col0, row, col0 + n, row + 1);
+                            gput(d.base + (uint32_t)row * d.row_bytes + (uint32_t)col0, o8, (uint32_t)n);
+                            x += n;
+                            continue;
+                        }
+                    }
+                    if (!snap && sw == dw) { /* unscaled: the run's source pixels in a row */
+                        int sx0 = sr.left + x - dr.left - s.bounds.left;
+                        int j0 = sx0 < 0 ? -sx0 : 0, j1 = s_cols - sx0 < n ? s_cols - sx0 : n;
+                        if (!row_in || j0 > n || j1 < j0)
+                            j0 = j1 = 0;
+                        for (int j = 0; j < n; j++)
+                            put[j] = j >= j0 && j < j1;
+                        memset(sv, 0, sizeof *sv * (size_t)n);
+                        if (j1 > j0)
+                            qd_get_row(&s, sx0 + j0, sx0 + j1, sy, sv + j0);
+                    }
+                    /* Scaled: each pixel's source column (x - dr.left) * sw / dw,
+                     * stepped rather than divided. */
+                    int64_t num = (int64_t)(x - dr.left) * sw;
+                    int q = (int)(num / dw), rem = (int)(num % dw), qstep = sw / dw, rstep = sw % dw;
+                    for (int j = 0; !(!snap && sw == dw) && j < n; j++) {
+                        int sxo = q;
+                        q += qstep;
+                        rem += rstep;
+                        if (rem >= dw) {
+                            rem -= dw;
+                            q++;
+                        }
+                        if (snap) {
+                            sv[j] = snap[(size_t)syo * (size_t)sw + (size_t)sxo];
+                            put[j] = true;
+                            continue;
+                        }
+                        int sx = sr.left + sxo - s.bounds.left;
+                        put[j] = row_in && sx >= 0 && sx < s_cols;
+                        sv[j] = put[j] ? get_px(&s, sx, sy) : 0;
+                    }
+                    if (need_dv)
+                        qd_get_row(&d, col0, col0 + n, row, dv);
+                    for (int j = 0; j < n; j++) {
+                        if (!put[j])
+                            continue;
+                        if (arith_mode) {
+                            uint16_t sc[3], dc[3];
+                            if (s_rgb)
+                                memcpy(sc, s_rgb[sv[j] & ((1u << s.depth) - 1)], sizeof sc);
+                            else {
+                                qd_px_rgb(s.depth, s.ctab, sv[j], sc);
+                                if (matched)
+                                    cs_qd_match(matched, sc);
+                            }
+                            if (arith_mode == transparent) {
+                                put[j] = memcmp(sc, bk_rgb, sizeof sc) != 0;
+                                if (put[j])
+                                    out[j] = qd_rgb_px(d.depth, d.ctab, sc);
+                                continue;
+                            }
+                            if (d_rgb)
+                                memcpy(dc, d_rgb[dv[j] & ((1u << d.depth) - 1)], sizeof dc);
+                            else
+                                qd_px_rgb(d.depth, d.ctab, dv[j], dc);
+                            for (int c = 0; c < 3; c++)
+                                dc[c] = arith(arith_mode, sc[c], dc[c], op_color[c]);
+                            out[j] = qd_rgb_px(d.depth, d.ctab, dc);
+                        } else if (lut_conv) {
+                            uint32_t conv = lut_conv[sv[j]];
+                            bool white = lut_white[sv[j]];
+                            switch (m & 3) {
+                            case 0: out[j] = conv; break;
+                            case 1: out[j] = white ? dv[j] : conv; break;
+                            case 2: out[j] = white ? dv[j] : dv[j] ^ inv; break;
+                            default: out[j] = white ? dv[j] : bk; break;
+                            }
+                        } else if (s.depth == 1) { /* the port's colours, as transfer gives them */
+                            out[j] = apply_mode(m, (int)sv[j], (m & 3) ? dv[j] : 0, fg, bk, inv);
+                        } else if ((m & 3) == 0) { /* a copy: by the source's value alone */
+                            if (!memo_ok || sv[j] != memo_sv) {
+                                memo_sv = sv[j];
+                                memo_out = transfer(&s, &d, sv[j], 0, m, fg, bk, matched);
+                                memo_ok = true;
+                            }
+                            out[j] = memo_out;
+                        } else {
+                            out[j] = transfer(&s, &d, sv[j], dv[j], m, fg, bk, matched);
+                        }
+                    }
+                    /* Stored by runs of the pixels that are; at whole
+                     * bytes a pixel, a run with gaps (a transparent copy's
+                     * sprite) as one, the gaps' pixels as they were. */
+                    int gaps = 0;
+                    for (int j = 0; j < n; j++)
+                        gaps += !put[j];
+                    if (gaps && gaps < n && (d.depth == 8 || d.depth == 16)) { /* (32: its pad byte kept) */
+                        if (!need_dv)
+                            qd_get_row(&d, col0, col0 + n, row, dv);
+                        for (int j = 0; j < n; j++)
+                            if (!put[j])
+                                out[j] = dv[j];
+                        qd_put_row(&d, col0, col0 + n, row, out);
+                        x += n;
+                        continue;
+                    }
+                    for (int j = 0; j < n;) {
+                        if (!put[j]) {
+                            j++;
+                            continue;
+                        }
+                        int e = j;
+                        while (e < n && put[e])
+                            e++;
+                        qd_put_row(&d, col0 + j, col0 + e, row, out + j);
+                        j = e;
+                    }
+                    x += n;
+                }
+            }
+        }
+    }
+    for (int i = 0; !run && !drun && !spans && i < clip.nbands; i++) {
         const rband *b = &clip.bands[i];
         for (int y = b->top; y < b->bottom; y++) {
             int syo = (int)((int64_t)(y - dr.top) * sh / dh);

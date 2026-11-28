@@ -499,6 +499,11 @@ extension BlueBox {
         /// folders in it, as its catalog lists them (Disk Librarian makes a
         /// table of as many folders as the volume says, then walks them all).
         @Test func theBootVolumeCountsTheApplicationsFolder() {
+            // A home folder of its own, beside the application's rather than
+            // around it, wherever the test's folders are (an application in
+            // ~ is reached through ~, not as a folder of the disk's own).
+            machine_set_home_folder(tempDir().path)
+            defer { machine_set_home_folder(nil) }
             func dirCount() -> UInt32 {
                 _ = initToolbox()
                 let pb = tb_NewPtr(Int32(HVolumeParam_SIZEOF), false, true)

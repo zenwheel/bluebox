@@ -208,7 +208,54 @@ static void poly_region(const poly *pl, hrgn *out)
 typedef struct {
     int w, h;
     uint8_t *rgba;
+    /* An indexed source's values too (one byte a pixel), and its colours
+     * as the RGBA has them: drawn through a table of those, not as RGB. */
+    uint8_t *index;
+    uint8_t colours[256][3];
 } image;
+
+/* PackBits from host memory, as unpack_bits reads a reader without a
+ * getPicProc: what lies past the end reads as 0. */
+static void unpack_host(const uint8_t *in, uint32_t len, uint8_t *out, int n, int unit)
+{
+    uint32_t i = 0;
+    int k = 0;
+#define IN() (i < len ? in[i++] : 0)
+    while (k < n && i < len) {
+        int c = (int8_t)IN();
+        if (c >= 0) {
+            int run = (c + 1) * unit;
+            if (unit == 1 && i + (uint32_t)run <= len && k + run <= n) {
+                memcpy(out + k, in + i, (size_t)run);
+                i += (uint32_t)run;
+                k += run;
+                continue;
+            }
+            for (int j = 0; j < run; j++) {
+                uint8_t b = (uint8_t)IN();
+                if (k < n)
+                    out[k++] = b;
+            }
+        } else if (c != -128) {
+            uint8_t v[2];
+            for (int u = 0; u < unit; u++)
+                v[u] = (uint8_t)IN();
+            if (unit == 1) {
+                int run = -c + 1;
+                if (run > n - k)
+                    run = n - k;
+                memset(out + k, v[0], (size_t)run);
+                k += run;
+                continue;
+            }
+            for (int j = 0; j < -c + 1; j++)
+                for (int u = 0; u < unit; u++)
+                    if (k < n)
+                        out[k++] = v[u];
+        }
+    }
+#undef IN
+}
 
 /* Expand PackBits; unit is 1 (bytes) or 2 (16-bit pixels). */
 static void unpack_bits(reader *r, uint8_t *out, int n, int unit)
@@ -237,6 +284,15 @@ static void unpack_bits(reader *r, uint8_t *out, int n, int unit)
 /* One row of pixel data: unpacked below 8 row bytes, else count + PackBits. */
 static void read_row(reader *r, uint8_t *row, int row_bytes, int unit, bool packed)
 {
+    if ((!packed || row_bytes < 8) && !r->proc) { /* as r8 a byte at a time: 0 past the end */
+        uint32_t have = r->p < r->end ? r->end - r->p : 0;
+        if (have > (uint32_t)row_bytes)
+            have = (uint32_t)row_bytes;
+        gget(row, r->p, have);
+        memset(row + have, 0, (size_t)row_bytes - have);
+        r->p += have;
+        return;
+    }
     if (!packed || row_bytes < 8) {
         for (int i = 0; i < row_bytes; i++)
             row[i] = (uint8_t)r8(r);
@@ -244,8 +300,12 @@ static void read_row(reader *r, uint8_t *row, int row_bytes, int unit, bool pack
     }
     int count = row_bytes > 250 ? (uint16_t)r16(r) : r8(r);
     need(r, (uint32_t)count);
-    reader sub = { r->p, r->p + (uint32_t)count, r->v2, 0, 0, 0 };
-    unpack_bits(&sub, row, row_bytes, unit);
+    if (mem_below_top(r->p, (uint32_t)count) == (uint32_t)count) {
+        unpack_host(gptr(r->p), (uint32_t)count, row, row_bytes, unit);
+    } else {
+        reader sub = { r->p, r->p + (uint32_t)count, r->v2, 0, 0, 0 };
+        unpack_bits(&sub, row, row_bytes, unit);
+    }
     skip(r, (uint32_t)count);
 }
 
@@ -292,11 +352,22 @@ static void decode_pixels(reader *r, const pixinfo *pi, bool packed, image *img)
     int w = pi->bounds.right - pi->bounds.left, h = pi->bounds.bottom - pi->bounds.top;
     img->w = w > 0 ? w : 0;
     img->h = h > 0 ? h : 0;
-    img->rgba = bb_calloc((size_t)img->w * (size_t)img->h * 4 + 4, 1, BB_BYTES);
+    /* An indexed image's RGBA is made when asked for (image_rgba). */
+    bool indexed = !(pi->is_pixmap && (pi->pixel_size == 32 || pi->pixel_size == 16));
+    img->rgba = indexed ? NULL : bb_calloc((size_t)img->w * (size_t)img->h * 4 + 4, 1, BB_BYTES);
+    img->index = NULL;
+    if (indexed) {
+        img->index = bb_calloc((size_t)img->w * (size_t)img->h + 1, 1, BB_BYTES);
+        for (int v = 0; v < 256; v++)
+            for (int c = 0; c < 3; c++)
+                img->colours[v][c] = pi->is_pixmap ? (uint8_t)(pi->ctable[v][c] >> 8) : v ? 0 : 255;
+    }
     int rb = pi->row_bytes;
-    uint8_t *row = bb_calloc((size_t)rb + 16, 1, BB_BYTES);
+    /* (Room for a row as wide as the image too, which a row's bytes
+     * may not cover: zero there.) */
+    uint8_t *row = bb_calloc((size_t)(rb > img->w ? rb : img->w) + 16, 1, BB_BYTES);
     for (int y = 0; y < img->h; y++) {
-        uint8_t *px = img->rgba + (size_t)y * (size_t)img->w * 4;
+        uint8_t *px = img->rgba ? img->rgba + (size_t)y * (size_t)img->w * 4 : NULL;
         if (pi->is_pixmap && pi->pixel_size == 32) {
             int planes = pi->cmp_count ? pi->cmp_count : 3;
             if (pi->pack_type == 4 || (packed && pi->pack_type == 0)) {
@@ -304,9 +375,13 @@ static void decode_pixels(reader *r, const pixinfo *pi, bool packed, image *img)
                 if (packed && rb >= 8) {
                     int count = rb > 250 ? (uint16_t)r16(r) : r8(r);
                     need(r, (uint32_t)count);
-                    reader sub = { r->p, r->p + (uint32_t)count, r->v2, 0, 0, 0 };
                     uint8_t *buf = bb_calloc((size_t)n + 1, 1, BB_BYTES);
-                    unpack_bits(&sub, buf, n, 1);
+                    if (mem_below_top(r->p, (uint32_t)count) == (uint32_t)count) {
+                        unpack_host(gptr(r->p), (uint32_t)count, buf, n, 1);
+                    } else {
+                        reader sub = { r->p, r->p + (uint32_t)count, r->v2, 0, 0, 0 };
+                        unpack_bits(&sub, buf, n, 1);
+                    }
                     skip(r, (uint32_t)count);
                     for (int x = 0; x < img->w; x++) {
                         int o = planes == 4 ? 1 : 0;
@@ -355,37 +430,170 @@ static void decode_pixels(reader *r, const pixinfo *pi, bool packed, image *img)
         int bpp = pi->is_pixmap ? pi->pixel_size : 1;
         if (bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8)
             bpp = 1;
-        for (int x = 0; x < img->w; x++) {
-            int bit = x * bpp;
-            int v = (row[bit >> 3] >> (8 - bpp - (bit & 7))) & ((1 << bpp) - 1);
-            if (pi->is_pixmap) {
-                px[x * 4] = (uint8_t)(pi->ctable[v][0] >> 8);
-                px[x * 4 + 1] = (uint8_t)(pi->ctable[v][1] >> 8);
-                px[x * 4 + 2] = (uint8_t)(pi->ctable[v][2] >> 8);
-            } else {
-                uint8_t c = v ? 0 : 255;
-                px[x * 4] = px[x * 4 + 1] = px[x * 4 + 2] = c;
+        uint8_t *ix = img->index + (size_t)y * (size_t)img->w;
+        if (bpp == 8) {
+            memcpy(ix, row, (size_t)img->w);
+        } else {
+            for (int x = 0; x < img->w; x++) {
+                int bit = x * bpp;
+                ix[x] = (uint8_t)((row[bit >> 3] >> (8 - bpp - (bit & 7))) & ((1 << bpp) - 1));
             }
-            px[x * 4 + 3] = 255;
         }
     }
     bb_free(row);
 }
 
+/* Images decoded lately, kept by what they were decoded from: the pixel
+ * map's description and the bytes the decoding read, at the same place.
+ * A program drawing the same pictures again and again (SimTower's sky
+ * and scenery, at every scroll and frame) unpacked each one again each
+ * time.  Only pictures in memory (not spooled through getPicProc) whose
+ * decoding read nothing past the picture's end are kept; a picture
+ * whose bytes changed is decoded again.  Host state, in the host's
+ * memory: a fresh process decodes again. */
+enum { KEPT_IMAGES = 16, KEPT_BYTES = 32 << 20 };
+typedef struct {
+    bool used, packed;
+    uint32_t age;
+    gaddr at;
+    uint32_t len;
+    pixinfo pi;
+    uint8_t *data;           /* the bytes read */
+    int w, h;
+    uint8_t *rgba, *index;   /* as the image's */
+    uint8_t colours[256][3];
+    size_t bytes;
+} kept_image;
+BB_HOST static kept_image kept_images[KEPT_IMAGES];
+BB_HOST static uint32_t kept_clock;
+
+static void kept_drop(kept_image *k)
+{
+    bb_host_free(k->data);
+    bb_host_free(k->rgba);
+    bb_host_free(k->index);
+    memset(k, 0, sizeof *k);
+}
+
+static uint8_t *dup_bytes(const uint8_t *p, size_t n, bool tracked)
+{
+    if (!p)
+        return NULL;
+    uint8_t *q = tracked ? bb_malloc(n ? n : 1, BB_BYTES) : bb_host_malloc(n ? n : 1);
+    if (q)
+        memcpy(q, p, n);
+    return q;
+}
+
+static void decode_pixels_kept(reader *r, const pixinfo *pi, bool packed, image *img)
+{
+    gaddr at = r->p;
+    bool keepable = !r->proc && r->p < r->end;
+    for (int i = 0; keepable && i < KEPT_IMAGES; i++) {
+        kept_image *k = &kept_images[i];
+        if (!k->used || k->at != at || k->packed != packed || r->end - at <= k->len ||
+            mem_below_top(at, k->len) != k->len || memcmp(&k->pi, pi, sizeof *pi) || memcmp(k->data, gptr(at), k->len))
+            continue;
+        size_t px = (size_t)k->w * (size_t)k->h;
+        img->w = k->w;
+        img->h = k->h;
+        img->rgba = k->rgba ? dup_bytes(k->rgba, px * 4 + 4, true) : NULL;
+        img->index = k->index ? dup_bytes(k->index, px + 1, true) : NULL;
+        memcpy(img->colours, k->colours, sizeof img->colours);
+        r->p = at + k->len;
+        k->age = ++kept_clock;
+        return;
+    }
+    decode_pixels(r, pi, packed, img);
+    /* (Not when the decoding met the end: what lay past it read as 0.) */
+    if (!keepable || r->p >= r->end || r->p <= at || mem_below_top(at, r->p - at) != r->p - at)
+        return;
+    size_t px = (size_t)img->w * (size_t)img->h, len = r->p - at;
+    size_t bytes = len + (img->rgba ? px * 4 + 4 : 0) + (img->index ? px + 1 : 0);
+    if (bytes > KEPT_BYTES / 4)
+        return;
+    size_t total = bytes;
+    for (int i = 0; i < KEPT_IMAGES; i++)
+        total += kept_images[i].bytes;
+    /* The oldest go first, until there is room and a slot. */
+    for (;;) {
+        int oldest = -1, empty = -1;
+        for (int i = 0; i < KEPT_IMAGES; i++) {
+            if (!kept_images[i].used)
+                empty = i;
+            else if (oldest < 0 || kept_images[i].age < kept_images[oldest].age)
+                oldest = i;
+        }
+        if (empty >= 0 && total <= KEPT_BYTES) {
+            kept_image *k = &kept_images[empty];
+            k->data = dup_bytes(gptr(at), len, false);
+            k->rgba = dup_bytes(img->rgba, img->rgba ? px * 4 + 4 : 0, false);
+            k->index = dup_bytes(img->index, img->index ? px + 1 : 0, false);
+            if (!k->data || (img->rgba && !k->rgba) || (img->index && !k->index)) {
+                kept_drop(k);
+                return;
+            }
+            k->used = true;
+            k->packed = packed;
+            k->at = at;
+            k->len = (uint32_t)len;
+            memcpy(&k->pi, pi, sizeof *pi);
+            k->w = img->w;
+            k->h = img->h;
+            memcpy(k->colours, img->colours, sizeof k->colours);
+            k->bytes = bytes;
+            k->age = ++kept_clock;
+            return;
+        }
+        if (oldest < 0)
+            return;
+        total -= kept_images[oldest].bytes;
+        kept_drop(&kept_images[oldest]);
+    }
+}
+
+/* The image's RGBA, made from an indexed image's values the first time. */
+static const uint8_t *image_rgba(image *img)
+{
+    if (img->rgba || !img->index)
+        return img->rgba;
+    img->rgba = bb_malloc((size_t)img->w * (size_t)img->h * 4 + 4, BB_BYTES);
+    for (size_t i = 0, n = (size_t)img->w * (size_t)img->h; i < n; i++) {
+        const uint8_t *c = img->colours[img->index[i]];
+        img->rgba[i * 4] = c[0];
+        img->rgba[i * 4 + 1] = c[1];
+        img->rgba[i * 4 + 2] = c[2];
+        img->rgba[i * 4 + 3] = 255;
+    }
+    return img->rgba;
+}
+
 /* Show an image: dithered to 1 bit through CopyBits (so clipping, scaling
  * and transfer modes apply), and recorded in colour when printing. */
-static void show_image(const image *img, qrect src, qrect dst, int mode, const hrgn *mask)
+static void show_image(image *img, qrect src, qrect dst, int mode, const hrgn *mask)
 {
     if (img->w <= 0 || img->h <= 0)
         return;
     gaddr port = qd_port();
     if (qd_rec_active(port))
-        qd_rec_image(port, img->w, img->h, img->rgba, src, dst);
+        qd_rec_image(port, img->w, img->h, image_rgba(img), src, dst);
     /* Into a colour port: the image as a 32-bit PixMap, which CopyBits
      * takes to the port's depth and colours; into a black-and-white one,
      * an ordered dither. */
-    bool deep = qd_port_pixels(port).depth > 1 || (rd16(port + GrafPort_portBits_off + 4) & 0x8000);
-    uint32_t rb = deep ? (uint32_t)img->w * 4 : (uint32_t)((img->w + 15) / 16 * 2);
+    pixdst pd = qd_port_pixels(port);
+    bool deep = pd.depth > 1 || (rd16(port + GrafPort_portBits_off + 4) & 0x8000);
+    /* An indexed image goes as 8 bits through a table of its colours as
+     * the RGBA has them, which CopyBits converts once a value where the
+     * 32-bit image was converted a pixel at a time, to the same pixels.
+     * The table's seed is one no other has, so its values are never
+     * copied as they are (unless the port's table has that seed too:
+     * then as RGB). */
+    enum { IMAGE_SEED = 0x426C4278 };
+    bool indexed = deep && img->index && img->w <= 0x3FF0 &&
+                   !(pd.ctab && rd32(pd.ctab) && rd32(rd32(pd.ctab)) == IMAGE_SEED);
+    uint32_t rb = indexed ? (uint32_t)(img->w + 1) & ~1u
+                  : deep  ? (uint32_t)img->w * 4
+                          : (uint32_t)((img->w + 15) / 16 * 2);
     /* Blue Box's own blocks, not the program's (mm_scratch_ptr): in its
      * zone, a decoded image the size of the window took the place of
      * handles the program had just disposed of and still read (Font
@@ -395,12 +603,45 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
     if (!bits)
         return;
     gaddr bm = mm_scratch_ptr(PixMap_SIZEOF, true);
-    if (deep) {
+    gaddr ctab = 0, ctab_h = 0;
+    if (indexed) {
         for (int y = 0; y < img->h; y++)
+            gput(bits + (uint32_t)y * rb, img->index + (size_t)y * (size_t)img->w, (uint32_t)img->w);
+        ctab = mm_scratch_ptr(8 + 256 * 8, false);
+        ctab_h = mm_scratch_ptr(4, false);
+        uint8_t t[8 + 256 * 8];
+        t[0] = IMAGE_SEED >> 24, t[1] = (IMAGE_SEED >> 16) & 0xFF, t[2] = (IMAGE_SEED >> 8) & 0xFF, t[3] = IMAGE_SEED & 0xFF;
+        t[4] = t[5] = 0; /* ctFlags */
+        t[6] = 0, t[7] = 255; /* ctSize */
+        for (int v = 0; v < 256; v++) {
+            uint8_t *e = t + 8 + v * 8;
+            e[0] = 0, e[1] = (uint8_t)v;
+            for (int c = 0; c < 3; c++)
+                e[2 + c * 2] = e[3 + c * 2] = img->colours[v][c]; /* as qd_px_rgb gives a 32-bit pixel's */
+        }
+        gput(ctab, t, sizeof t);
+        wr32(ctab_h, ctab);
+        PixMap_set_pixelSize(bm, 8);
+        PixMap_set_pixelType(bm, 0); /* chunky */
+        PixMap_set_cmpCount(bm, 1);
+        PixMap_set_cmpSize(bm, 8);
+        PixMap_set_pmTable(bm, ctab_h);
+        PixMap_set_hRes(bm, 72 << 16);
+        PixMap_set_vRes(bm, 72 << 16);
+    } else if (deep) {
+        const uint8_t *rgba = image_rgba(img);
+        uint8_t *line = bb_malloc((size_t)img->w * 4 + 4, BB_BYTES);
+        for (int y = 0; y < img->h; y++) {
+            const uint8_t *p = rgba + (size_t)y * (size_t)img->w * 4;
             for (int x = 0; x < img->w; x++) {
-                const uint8_t *p = img->rgba + ((size_t)y * (size_t)img->w + (size_t)x) * 4;
-                wr32(bits + (uint32_t)y * rb + (uint32_t)x * 4, (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2]);
+                line[x * 4] = 0;
+                line[x * 4 + 1] = p[x * 4];
+                line[x * 4 + 2] = p[x * 4 + 1];
+                line[x * 4 + 3] = p[x * 4 + 2];
             }
+            gput(bits + (uint32_t)y * rb, line, (uint32_t)img->w * 4);
+        }
+        bb_free(line);
         PixMap_set_pixelSize(bm, 32);
         PixMap_set_pixelType(bm, 16); /* RGBDirect */
         PixMap_set_cmpCount(bm, 3);
@@ -408,10 +649,11 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
         PixMap_set_hRes(bm, 72 << 16);
         PixMap_set_vRes(bm, 72 << 16);
     } else {
+        const uint8_t *rgba = image_rgba(img);
         static const int bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
         for (int y = 0; y < img->h; y++)
             for (int x = 0; x < img->w; x++) {
-                const uint8_t *p = img->rgba + ((size_t)y * (size_t)img->w + (size_t)x) * 4;
+                const uint8_t *p = rgba + ((size_t)y * (size_t)img->w + (size_t)x) * 4;
                 int lum = (p[0] * 30 + p[1] * 59 + p[2] * 11) / 100;
                 int threshold = (bayer[y & 3][x & 3] * 255 + 128) / 16;
                 if (lum < threshold || (lum < 255 && lum == 0)) {
@@ -440,6 +682,10 @@ static void show_image(const image *img, qrect src, qrect dst, int mode, const h
     tb_DisposePtr(sr);
     tb_DisposePtr(bm);
     tb_DisposePtr(bits);
+    if (ctab) {
+        tb_DisposePtr(ctab_h);
+        tb_DisposePtr(ctab);
+    }
 }
 
 /* BitsRect, BitsRgn, PackBitsRect, PackBitsRgn, DirectBitsRect, DirectBitsRgn. */
@@ -467,10 +713,11 @@ static void bits_op(reader *r, const mapping *m, int op)
     if (rgn)
         read_region(r, m, &mask);
     image img;
-    decode_pixels(r, &pi, packed || direct, &img);
+    decode_pixels_kept(r, &pi, packed || direct, &img);
     if (qd_survey) {
-        survey_image(qd_survey, pi.is_pixmap, pi.is_pixmap ? pi.pixel_size : 1, img.rgba, img.w, img.h);
+        survey_image(qd_survey, pi.is_pixmap, pi.is_pixmap ? pi.pixel_size : 1, image_rgba(&img), img.w, img.h);
         bb_free(img.rgba);
+        bb_free(img.index);
         hrgn_free(&mask);
         return;
     }
@@ -479,6 +726,7 @@ static void bits_op(reader *r, const mapping *m, int op)
                    (int16_t)(src.bottom - pi.bounds.top), (int16_t)(src.right - pi.bounds.left) };
     show_image(&img, src, map_rect(m, dst), mode, rgn ? &mask : NULL);
     bb_free(img.rgba);
+    bb_free(img.index);
     hrgn_free(&mask);
 }
 
@@ -512,7 +760,8 @@ static gaddr pixpat(reader *r, uint8_t pat[8])
     read_pixmap_fields(r, &pi);
     read_ctable(r, &pi);
     image img;
-    decode_pixels(r, &pi, true, &img);
+    decode_pixels_kept(r, &pi, true, &img);
+    image_rgba(&img);
     if (qd_survey && img.rgba)
         for (int i = 0; i < img.w * img.h; i++)
             survey_rgb(qd_survey, (const uint16_t[3]){ (uint16_t)(img.rgba[i * 4] * 0x101),
@@ -537,6 +786,7 @@ static gaddr pixpat(reader *r, uint8_t pat[8])
                  (uint32_t)img.rgba[i * 4] << 16 | (uint32_t)img.rgba[i * 4 + 1] << 8 | img.rgba[i * 4 + 2]);
     }
     bb_free(img.rgba);
+    bb_free(img.index);
     return pp;
 }
 

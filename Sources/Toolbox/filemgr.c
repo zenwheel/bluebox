@@ -1282,10 +1282,17 @@ static void guest_tables_init(void)
     }
 }
 
-void fm_fcb_record(int16_t rn, const char *path, bool rsrc, bool write, uint32_t eof, uint32_t pos)
+static void canonical_path(const char *path, char *full, size_t size);
+
+void fm_fcb_record(int16_t rn, const char *given, bool rsrc, bool write, uint32_t eof, uint32_t pos)
 {
     if (!fcb_table || rn < 2 || (rn - 2) % FCB_LEN || rn >= 2 + FCB_SLOTS * FCB_LEN)
         return;
+    /* The folder's ID by the path's canonical form, as the catalog has it:
+     * a program opened by a path through a symbolic link (/tmp, /var) had
+     * its file's parent counted as another folder. */
+    char path[PATH_MAX];
+    canonical_path(given, path, sizeof path);
     gaddr f = fcb_table + (uint32_t)rn;
     gmemset(f, 0, FCB_LEN);
     wr32(f, (uint32_t)dir_id_for(rel_of(path)) + 0x10000); /* fcbFlNum: never 0 while open */

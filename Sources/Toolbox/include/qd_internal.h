@@ -211,6 +211,15 @@ void qd_port_forget(gaddr port);
 void qd_port_pattern(gaddr port, int which, uint8_t out[8]);
 void qd_port_op_color(gaddr port, uint16_t out[3]);
 
+/* Pixel loops on the host's vector unit (qd_simd.c); the _c forms are the
+ * plain loops, the reference the tests compare with. */
+void qd_map_bytes(uint8_t *p, size_t n, const uint8_t lut[256]);
+void qd_map_bytes_c(uint8_t *p, size_t n, const uint8_t lut[256]);
+/* Pixels [c0, c1) of a row as raw values (put_px's and get_px's), a run
+ * at a time. */
+void qd_put_row(const pixdst *d, int c0, int c1, int row, const uint32_t *v);
+void qd_get_row(const pixdst *d, int c0, int c1, int row, uint32_t *v);
+
 /* Fill a region with an 8x8 1-bit pattern using a pattern transfer mode
  * (patCopy..notPatBic = 8..15), in the current port's colours. */
 void qd_fill_region(gaddr port, const hrgn *shape, const uint8_t pat[8], int mode);

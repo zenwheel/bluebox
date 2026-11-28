@@ -390,7 +390,9 @@ extension BlueBox {
     /// that changed 16 rows and one that changed every row (printed;
     /// nothing checked).  hold: from the refresh to its read of the screen
     /// done (what a paced program waits); cpu: processor time a frame (the
-    /// presenter's thread, or the converting thread on the CPU path).
+    /// presenter's thread, or the converting thread on the CPU path);
+    /// publish: the emulator thread's own time a frame, telling the
+    /// presenters which rows changed (machine_screen_publish).
     @Suite struct PresentBench {
         @Test func timings() throws {
             guard ProcessInfo.processInfo.environment["BLUEBOX_PRESENT_BENCH"] == "1" else { return }
@@ -399,7 +401,7 @@ extension BlueBox {
             func median(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
             func pad(_ s: String, _ n: Int) -> String { s.padding(toLength: n, withPad: " ", startingAt: 0) }
             func threadCPU() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
-            print("size       depth  path       frame       hold ms   cpu ms")
+            print("size       depth  path       frame       hold ms   cpu ms   publish ms")
             for (w, h, d) in [(1024, 768, 8), (1024, 768, 16), (1024, 768, 32), (2560, 1440, 32)] {
                 machine_set_screen(Int32(w), Int32(h))
                 launchTestApp()
@@ -409,6 +411,7 @@ extension BlueBox {
                 // A frame: the program ran (its count moved on) and wrote rows,
                 // each frame's bytes new.
                 var serial = 0
+                var publish = [Double]()
                 func frame(_ rows: Int, _ f0: Int) {
                     serial += 1
                     let f = serial
@@ -417,7 +420,9 @@ extension BlueBox {
                         let y = rows >= h ? r : (r * 37 + f * 5) % h
                         wr8(base + UInt32(y) * rb + UInt32((f * 13 + r) % Int(rb)), UInt8(truncatingIfNeeded: f &+ r &+ 1))
                     }
+                    let t = threadCPU()
                     benchPublish()
+                    publish.append(ms(threadCPU() - t))
                 }
                 let kinds: [(String, Int)] = [("unchanged", 0), ("16 rows", 16), ("all rows", h)]
                 // The CPU path: the changed rows found and converted, and the
@@ -442,13 +447,15 @@ extension BlueBox {
                 cpuFrame()
                 for (name, rows) in kinds {
                     var cpu = [Double]()
+                    publish = []
                     for f in 0..<30 {
                         frame(rows, f)
                         let t = threadCPU()
                         cpuFrame()
                         cpu.append(ms(threadCPU() - t))
                     }
-                    print(String(format: "%4dx%-4d  %2d    %@  %@  %@   %7.3f", w, h, d, pad("cpu", 9), pad(name, 10), pad("-", 7), median(cpu)))
+                    print(String(format: "%4dx%-4d  %2d    %@  %@  %@   %7.3f   %7.4f", w, h, d, pad("cpu", 9), pad(name, 10),
+                                 pad("-", 7), median(cpu), median(publish)))
                 }
                 guard present_start() else { continue }
                 for p in ["zero-copy", "shared", "managed"] where present_force_path(p) {
@@ -471,6 +478,7 @@ extension BlueBox {
                     usleep(16000)
                     for (name, rows) in kinds {
                         var hold = [Double](), cpu = [Double]()
+                        publish = []
                         for f in 0..<30 {
                             frame(rows, f)
                             let (hh, cc) = refresh()
@@ -478,7 +486,8 @@ extension BlueBox {
                             cpu.append(cc)
                             usleep(16000)
                         }
-                        print(String(format: "%4dx%-4d  %2d    %@  %@  %7.3f   %7.3f", w, h, d, pad(p, 9), pad(name, 10), median(hold), median(cpu)))
+                        print(String(format: "%4dx%-4d  %2d    %@  %@  %7.3f   %7.3f   %7.4f", w, h, d, pad(p, 9), pad(name, 10),
+                                     median(hold), median(cpu), median(publish)))
                     }
                     present_surface_free(s)
                 }

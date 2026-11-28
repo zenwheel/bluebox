@@ -573,6 +573,26 @@ extension BlueBox {
             #expect(r.in_blocks == 0)
         }
 
+        /// A scrap the host sent that no program has taken yet is the host's,
+        /// in the host's memory: it was a tracked block behind a pointer of
+        /// the host's sections, which the scan of whichever test came next
+        /// found (scanFindsNoUntrackedPointers, aNewStaticsBlockIsKept in
+        /// full runs after the scrap's tests), and which a restore freed
+        /// under it.
+        @Test func aWaitingHostScrapIsTheHosts() {
+            _ = setUp()
+            let scrap: [UInt8] = [0x54, 0x45, 0x58, 0x54, 0, 0, 0, 2, 0x68, 0x69]
+            machine_set_scrap(scrap, UInt32(scrap.count))
+            #expect(hb_scan(stderr, 10, 0).host_to_blocks == 0)
+            let snap = save()
+            let (ok, err, _) = restore(snap)
+            #expect(ok, Comment(rawValue: err))
+            // Still waiting, whole: the program's next look takes it.
+            let h = tb_NewHandle(0, false, false), off = tb_NewPtr(4, false, true)
+            #expect(tb_GetScrap(h, Int32(bitPattern: 0x5445_5854), off) == 2)
+            #expect(rd8(rd32(h)) == 0x68 && rd8(rd32(h) + 1) == 0x69)
+        }
+
         /// The scan finds a pointer the map cannot know of: one to a tracked
         /// block, kept in a block no tag describes.
         @Test func scanFindsAPlantedPointer() {

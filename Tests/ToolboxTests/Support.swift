@@ -115,9 +115,13 @@ func resErr() -> Int16 { Int16(bitPattern: rd16(UInt32(LM_ResErr))) }
 enum TestTemp {
     static let root: URL = {
         let fm = FileManager.default
-        // (not the TMPDIR variable: some tests care whether the path is the
-        // per-user folder under /var, as before)
-        let tmp = FileManager.default.temporaryDirectory
+        // TMPDIR's folder when it names one, else the per-user folder; the
+        // tests don't depend on which (or on its path's form: /var or
+        // /private/var, /tmp or /private/tmp, a folder under /Users).
+        let env = ProcessInfo.processInfo.environment["TMPDIR"] ?? ""
+        var isDir: ObjCBool = false
+        let tmp = !env.isEmpty && fm.fileExists(atPath: env, isDirectory: &isDir) && isDir.boolValue
+            ? URL(fileURLWithPath: env, isDirectory: true) : fm.temporaryDirectory
         // Folders of test processes that are gone.
         for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? [] where name.hasPrefix("bbt-") {
             if let pid = pid_t(name.dropFirst(4).prefix { $0 != "-" }), kill(pid, 0) != 0, errno == ESRCH {

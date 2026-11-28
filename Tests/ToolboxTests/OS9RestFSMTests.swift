@@ -115,11 +115,13 @@ extension BlueBox {
             #expect(errs("UTEjectVol", [main]) == -17) // a fixed disk
             #expect(errs("UTEjectVol", [main + 1]) == -35)
 
-            // a working directory
+            // a working directory, on a folder of its own (a spec for a name
+            // in it has the folder's ID): the application's folder may have
+            // one already, by where it is
             let sub = dir.appendingPathComponent("wdir")
             try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
             let spec = Rest.ptr(Int(FSSpec_SIZEOF))
-            fm_spec_for_path(sub.path, spec)
+            fm_spec_for_path(sub.appendingPathComponent("x").path, spec)
             let pb = Rest.ptr(128)
             wr16(pb + UInt32(IOParam_ioVRefNum_off), rd16(spec))
             wr32(pb + UInt32(WDPBRec_ioWDDirID_off), rd32(spec + 2))

@@ -52,17 +52,26 @@ enum HostTemp {
 }
 
 nonisolated(unsafe) private var signalsTaken = false
+nonisolated(unsafe) private var signalSources: [DispatchSourceSignal] = []
 
 /// SIGINT, SIGTERM and SIGHUP end the process through exit, so its atexit
-/// work (temporary files, the run's socket and folder) is done; a stuck
-/// exit is cut short after a few seconds.
+/// work (temporary files, the run's socket and folder) is done.  exit is
+/// not safe in a signal handler (it may stop in a lock the interrupted
+/// thread holds), so the handler only starts the backstop, and the exit
+/// is made on a queue of its own, which a dispatch source wakes for the
+/// signal whatever the main and emulator threads are doing.  The backstop
+/// (SIGALRM's default) ends the process if that exit hasn't in three
+/// seconds.  The handler is a real one, not SIG_IGN, so a program the run
+/// starts gets the signals' defaults back.
 func exitOnSignals() {
     if signalsTaken { return }
     signalsTaken = true
+    let queue = DispatchQueue(label: "bluebox.signals")
     for sig in [SIGINT, SIGTERM, SIGHUP] {
-        signal(sig) { s in
-            alarm(3) // SIGALRM's default ends it if exit hangs
-            exit(128 + s)
-        }
+        signal(sig) { _ in alarm(3) } // (alarm is safe in a handler)
+        let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+        source.setEventHandler { exit(128 + sig) }
+        source.resume()
+        signalSources.append(source)
     }
 }

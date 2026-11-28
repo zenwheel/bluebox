@@ -503,6 +503,60 @@ static void draw_glyph(const strike *s, int idx, int x, int top, const pixdst *d
     /* A scaled strike: each pixel drawn from the one of the strike's it
      * falls in. */
     int dw = scale_by(gw, s->gnum, s->gden);
+    if (!(s->face & bold) && dw <= 1024) {
+        /* A row's run at a time, each run the glyph's row inside one of
+         * the clip's intervals: in the copy modes every pixel, in the
+         * others the set ones. */
+        uint32_t vals[1024], dv[1024];
+        uint8_t bits[1024];
+        uint32_t inv = px_mask(d->depth);
+        for (int r = 0; r < s->height; r++) {
+            int y = top + r;
+            int n;
+            const int16_t *xs = hrgn_row(clip, y, &n);
+            if (!xs)
+                continue;
+            int sr = (int)((int64_t)r * s->gden / s->gnum);
+            if (sr >= s->rows)
+                sr = s->rows - 1;
+            int x0 = x + ((s->face & italic) ? (s->ascent - r) / 2 : 0);
+            gaddr srow = row_base + (uint32_t)sr * row_bytes;
+            bool unscaled = s->gnum == s->gden;
+            for (int k = 0; k < dw; k++) {
+                int col = unscaled ? c0 + k : c0 + (int)((int64_t)k * s->gden / s->gnum);
+                if (col >= c1)
+                    col = c1 - 1;
+                bits[k] = (rd8(srow + (uint32_t)(col >> 3)) >> (7 - (col & 7))) & 1;
+            }
+            int dr = y - d->bounds.top;
+            for (int j = 0; j < n; j += 2) {
+                int lo = xs[j] > x0 ? xs[j] : x0, hi = xs[j + 1] < x0 + dw ? xs[j + 1] : x0 + dw;
+                if (hi <= lo)
+                    continue;
+                int dc = lo - d->bounds.left, cn = hi - lo;
+                const uint8_t *b = bits + (lo - x0);
+                if ((mode & 3) == 0) {
+                    for (int i = 0; i < cn; i++)
+                        vals[i] = apply_mode(mode, b[i], 0, fg, bk, inv);
+                    qd_put_row(d, dc, dc + cn, dr, vals);
+                    continue;
+                }
+                if (d->depth != 8 && d->depth != 16) { /* the set pixels, one by one */
+                    for (int i = 0; i < cn; i++)
+                        if (b[i])
+                            put_px(d, dc + i, dr, apply_mode(mode, 1, get_px(d, dc + i, dr), fg, bk, inv));
+                    continue;
+                }
+                /* At 8 and 16 bits the run stored whole, the unset pixels as
+                 * they were. */
+                qd_get_row(d, dc, dc + cn, dr, dv);
+                for (int i = 0; i < cn; i++)
+                    vals[i] = b[i] ? apply_mode(mode, 1, dv[i], fg, bk, inv) : dv[i];
+                qd_put_row(d, dc, dc + cn, dr, vals);
+            }
+        }
+        return;
+    }
     for (int r = 0; r < s->height; r++) {
         int y = top + r;
         int n;
@@ -544,6 +598,11 @@ static void draw_glyph(const strike *s, int idx, int x, int top, const pixdst *d
 static void paint_cell(const strike *s, int x, int w, int base, const pixdst *d, const hrgn *clip, int mode,
                        uint32_t fg, uint32_t bk)
 {
+    /* (Only the copy modes paint the cell: each pixel the background, or
+     * the foreground for notSrcCopy, whatever was there.) */
+    uint32_t v = apply_mode(mode, 0, 0, fg, bk, px_mask(d->depth)), vals[256];
+    for (int i = 0; i < 256; i++)
+        vals[i] = v;
     for (int y = base - s->ascent; y < base + s->descent; y++) {
         int n;
         const int16_t *xs = hrgn_row(clip, y, &n);
@@ -551,9 +610,9 @@ static void paint_cell(const strike *s, int x, int w, int base, const pixdst *d,
             continue;
         for (int j = 0; j < n; j += 2) {
             int x0 = xs[j] > x ? xs[j] : x, x1 = xs[j + 1] < x + w ? xs[j + 1] : x + w;
-            for (int xx = x0; xx < x1; xx++) {
+            for (int xx = x0; xx < x1; xx += 256) {
                 int dc = xx - d->bounds.left, dr = y - d->bounds.top;
-                put_px(d, dc, dr, apply_mode(mode, 0, get_px(d, dc, dr), fg, bk, px_mask(d->depth)));
+                qd_put_row(d, dc, dc + (x1 - xx < 256 ? x1 - xx : 256), dr, vals);
             }
         }
     }

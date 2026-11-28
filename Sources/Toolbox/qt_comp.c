@@ -38,6 +38,10 @@ typedef struct {
 } slot;
 
 static slot slots[MAX_SLOTS];
+/* qtc_each runs at every sound pump (each TickCount and event call): it
+ * looks only as far as the last slot taken (instances are numbered from
+ * the lowest free). */
+BB_HOST static scan_top slots_top;
 
 static slot *slot_of(uint32_t ci)
 {
@@ -93,6 +97,7 @@ static int32_t dispatch(uint32_t ci, gaddr params, void *cookie)
             return noErr;
         s = &slots[ci & (MAX_SLOTS - 1)];
         *s = (slot){ ci, cls, bb_calloc(1, cls->size ? cls->size : 1, BB_UNTYPED), ci };
+        scan_top_use(&slots_top, (int)(ci & (MAX_SLOTS - 1)), MAX_SLOTS);
         if (!s->self) {
             s->ci = 0;
             return memFullErr;
@@ -163,9 +168,14 @@ uint32_t qtc_register(qtc_class *cls)
 
 void qtc_each(const qtc_class *cls, void (*fn)(void *self, uint32_t ci))
 {
-    for (int i = 0; i < MAX_SLOTS; i++)
+    /* (fn may open or close instances: the bound is read again each time.) */
+    for (int i = 0; i < scan_top_of(&slots_top, MAX_SLOTS); i++)
         if (slots[i].ci && slots[i].cls == cls)
             fn(slots[i].self, slots[i].ci);
+    int top = scan_top_of(&slots_top, MAX_SLOTS);
+    while (top > 0 && !slots[top - 1].ci)
+        top--;
+    scan_top_trim(&slots_top, top);
 }
 
 uint32_t qtc_open(const qtc_class *cls)
