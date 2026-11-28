@@ -26,6 +26,8 @@
 #   WALK_TIMEOUT=s gives each run s seconds (default 600), MAX=n instructions
 #   (default 24000000000), NOWALK=1 leaves the programs alone (no walk),
 #   SHOTS=1 keeps each run's last screen in logs/ (its name, .png),
+#   SILENT_SOUND= (empty) runs without the silent sound handler, which by
+#   default takes every sound as a window's host would and plays nothing,
 #   BLUEBOX_SERIALS=file the user's serials (default ~/VAM/serials.tsv in
 #   the real home, as each run has a home of its own; empty for none),
 #   whose values a walk types into a registration and never logs.
@@ -159,7 +161,7 @@ walk_one() {
 		done <<-EOF
 			$avoid
 		EOF
-		HOME="$home" BLUEBOX_HEAPCHECK="${HEAPCHECK-1}" BLUEBOX_CODECHECK="${CODECHECK-0}" ASAN_OPTIONS=detect_leaks=0 timeout "${WALK_TIMEOUT:-600}" \
+		HOME="$home" BLUEBOX_SILENT_SOUND="${SILENT_SOUND-1}" BLUEBOX_HEAPCHECK="${HEAPCHECK-1}" BLUEBOX_CODECHECK="${CODECHECK-0}" ASAN_OPTIONS=detect_leaks=0 timeout "${WALK_TIMEOUT:-600}" \
 			"$bin" run "$@" >"$log" 2>&1 || status=$?
 		rm -rf "$home"
 		if [ "$tries" -gt 0 ] && grep -a -q '^stopped: menu walk found no menu bar' "$log"; then

@@ -165,6 +165,19 @@ static float output_gain(void)
     return (float)((out.volume & 0xFFFF) + (out.volume >> 16)) / 2.0f / 256.0f;
 }
 
+/* BLUEBOX_SILENT_SOUND: a host that hears nothing but reads every sample,
+ * so headless runs (the corpus walk) go down the same paths a windowed
+ * run's sound does; with no handler, sound stops short of the host. */
+static void silent_sound(int id, const int16_t *pcm, int frames, int nch, double rate, float volume, void *ctx)
+{
+    (void)id, (void)rate, (void)volume, (void)ctx;
+    if (!pcm)
+        return;
+    volatile int32_t sum = 0; /* volatile: every sample is really read */
+    for (long i = 0; i < (long)frames * nch; i++)
+        sum += pcm[i];
+}
+
 void machine_set_sound_handler(machine_sound_fn fn, void *ctx)
 {
     sound_fn = fn;
@@ -2243,6 +2256,9 @@ void sound_reset(void)
     }
     output_reset();
     sound_input_reset();
+    const char *silent = getenv("BLUEBOX_SILENT_SOUND");
+    if (!sound_fn && silent && *silent && strcmp(silent, "0") != 0)
+        machine_set_sound_handler(silent_sound, NULL);
 }
 
 
