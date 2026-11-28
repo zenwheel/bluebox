@@ -145,6 +145,43 @@ void aslm_cstr(gaddr p, char *out, size_t outsize)
     out[i] = 0;
 }
 
+/* Whether a set is the one an ID names.  An ID a program passes as a
+ * string may end in the version it wants ("dvz:read$Word4FuncSet,1.1",
+ * DataViz's; the glue's ID records keep it apart, at +12): the set must
+ * stand for it, from its oldest to its own version ($0110 is 1.1, $0123
+ * 1.2.3). */
+bool aslm_id_matches(const aslm_set *S, const char *id)
+{
+    const char *comma = strchr(id, ',');
+    if (!comma)
+        return !strcmp(S->id, id);
+    size_t n = (size_t)(comma - id);
+    if (strncmp(S->id, id, n) || S->id[n])
+        return false;
+    unsigned v[3] = { 0, 0, 0 };
+    if (sscanf(comma + 1, "%u.%u.%u", &v[0], &v[1], &v[2]) < 1)
+        return true;
+    uint16_t want = (uint16_t)((v[0] & 0xFF) << 8 | (v[1] & 0xF) << 4 | (v[2] & 0xF));
+    return !S->version || (want <= S->version && want >= S->min_version);
+}
+
+/* A library unregistered (UnregisterLibraryFile) keeps its place, so the
+ * cookies and stubs that name its sets by index stay good: its ID and its
+ * sets' have their first character's top bit set, which no ID (ASCII) has,
+ * so no lookup finds them until the file is registered again. */
+static bool hidden(const char *id) { return (uint8_t)id[0] & 0x80; }
+
+static void show_lib(int li, bool show)
+{
+    aslm_lib *L = &aslm_libs[li];
+    if (hidden(L->id) == !show)
+        return;
+    L->id[0] ^= (char)0x80;
+    for (int i = 0; i < aslm_nsets; i++)
+        if (aslm_sets[i].lib == li && aslm_sets[i].id[0])
+            aslm_sets[i].id[0] ^= (char)0x80;
+}
+
 /* A 'libr' (or 'Libr') resource: the library and its sets.  The first
  * library to name a set keeps it (the Extensions folder's before the
  * program's folder's). */
@@ -157,9 +194,15 @@ void aslm_register_libr(const char *path, const uint8_t *r, size_t len, int16_t 
     size_t at = cstr_at(r, 0, len, L->id, sizeof L->id);
     if (at + 24 > len)
         return;
-    for (int i = 0; i < aslm_nlibs; i++)
-        if (!strcmp(aslm_libs[i].id, L->id) && aslm_libs[i].ppc == ppc)
+    for (int i = 0; i < aslm_nlibs; i++) {
+        aslm_lib *O = &aslm_libs[i];
+        if (O->ppc == ppc && O->rid == rid && hidden(O->id) && !strcmp(O->path, path)) {
+            show_lib(i, true); /* unregistered, registered again */
+            return;
+        }
+        if (!strcmp(O->id, L->id) && O->ppc == ppc)
             return; /* the same library in another file: the first found is it */
+    }
     snprintf(L->path, sizeof L->path, "%s", path);
     L->rid = rid;
     L->ppc = ppc;
@@ -282,6 +325,42 @@ void aslm_register_file(const char *path)
 {
     aslm_scan();
     scan_file(path);
+}
+
+/* RegisterLibraryFile(TFileSpec *) and UnregisterLibraryFile(TFileSpec *,
+ * force) (the root function set's, aslm_root.c), for a library file or a
+ * folder of them: DataViz's translators keep their libraries in the System
+ * Folder's "DataViz" folder and register it when they start.  A folder's
+ * files are taken, not the folders in it.  Unregistering leaves a loaded
+ * library registered (its stubs and objects still lead to it). */
+int16_t aslm_register_path(const char *path, bool add)
+{
+    struct stat st;
+    bool dir = !stat(path, &st) && S_ISDIR(st.st_mode);
+    char side[1100];
+    const char *slash = strrchr(path, '/');
+    snprintf(side, sizeof side, "%.*s/._%s", slash ? (int)(slash - path) : 0, path, slash ? slash + 1 : path);
+    if (!dir && stat(path, &st) && stat(side, &st))
+        return -43; /* fnfErr */
+    aslm_scan();
+    if (add) {
+        if (dir)
+            scan_dir(path, 0);
+        else
+            scan_file(path);
+        LOGF(LOG_TRAPS, "aslm: RegisterLibraryFile(%s)\n", path);
+        return 0;
+    }
+    size_t n = strlen(path);
+    for (int i = 0; i < aslm_nlibs; i++) {
+        const aslm_lib *L = &aslm_libs[i];
+        bool in = dir ? !strncmp(L->path, path, n) && L->path[n] == '/' && !strchr(L->path + n + 1, '/')
+                      : !strcmp(L->path, path);
+        if (in && !L->loaded)
+            show_lib(i, false);
+    }
+    LOGF(LOG_TRAPS, "aslm: UnregisterLibraryFile(%s)\n", path);
+    return 0;
 }
 
 /* ---- 68k calls ---- */
@@ -756,6 +835,12 @@ static void mgr_call(cpu68k *c, int slot)
     case 0xA0: /* CleanupLibraryManager(&gLibraryManager, nonApp): whether to unload the manager (no) */
         cleanup_client68(arg68(c, 1));
         break;
+    case 0x94: /* LeaveCodeResource(a5, client), the glue's: the A5 and the client its EnterCodeResource
+                  replaced (the root function set's SetCurrentClient's answer) put back; the code's A5 */
+        r = c->a[5];
+        c->a[5] = arg68(c, 1);
+        aslm_set_current_client(arg68(c, 2));
+        break;
     default: {
         /* A client's methods by class ID (aslm_class.c): FoxPro's
          * LoadFunctionSet and GetFunctionPointer among them. */
@@ -828,6 +913,7 @@ MGR_SLOT(0x48)
 MGR_SLOT(0x50)
 MGR_SLOT(0x6C)
 MGR_SLOT(0x70)
+MGR_SLOT(0x94)
 MGR_SLOT(0x9C)
 MGR_SLOT(0xA0)
 LIB_SLOT(0x4C)
@@ -840,7 +926,8 @@ static const struct {
     native_fn fn;
 } vt_fns[] = { { VT_MANAGER, 0x40, mgr_0x40 }, { VT_MANAGER, 0x44, mgr_0x44 }, { VT_MANAGER, 0x4C, mgr_0x4C },
                { VT_MANAGER, 0x6C, mgr_0x6C },
-               { VT_MANAGER, 0x70, mgr_0x70 }, { VT_MANAGER, 0x9C, mgr_0x9C }, { VT_MANAGER, 0xA0, mgr_0xA0 },
+               { VT_MANAGER, 0x70, mgr_0x70 }, { VT_MANAGER, 0x94, mgr_0x94 }, { VT_MANAGER, 0x9C, mgr_0x9C },
+               { VT_MANAGER, 0xA0, mgr_0xA0 },
                { VT_LIBRARY, 0x4C, lib_0x4C }, { VT_LIBRARY, 0x50, lib_0x50 }, { VT_LIBRARY, 0x54, lib_0x54 },
                { VT_LIBRARY, 0x58, lib_0x58 }, { VT_LIBRARY, 0x64, lib_0x64 }, { VT_MANAGER, 0x24, mgr_0x24 },
                { VT_MANAGER, 0x28, mgr_0x28 }, { VT_MANAGER, 0x30, mgr_0x30 }, { VT_MANAGER, 0x34, mgr_0x34 },

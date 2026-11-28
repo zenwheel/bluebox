@@ -121,6 +121,8 @@ extern int aslm_clients;  /* InitLibraryManager's callers not cleaned up */
 /* aslm.c */
 void aslm_scan(void);
 void aslm_register_file(const char *path);
+int16_t aslm_register_path(const char *path, bool add);
+bool aslm_id_matches(const aslm_set *S, const char *id);
 void aslm_register_libr(const char *path, const uint8_t *r, size_t len, int16_t rid, bool ppc);
 int aslm_find_set(const char *id);
 bool aslm_load_lib(int li);

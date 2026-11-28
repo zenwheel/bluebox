@@ -967,7 +967,8 @@ Library Manager (ASLM: files holding `libr` or `Libr` resources, such as
 IPNetRouter 68K's `OTModl$Proxy` or a FoxPro program's `FoxTools.mlb`),
 are found in Blue Box's System Folder's Extensions folder, or beside the
 program (its folder and the folders in it), where an archive usually keeps
-what its installer would have put in Extensions. Blue Box is its own
+what its installer would have put in Extensions, or in a folder a program
+registers itself (MacLinkPlus's "DataViz" folder). Blue Box is its own
 Shared Library Manager, for 68k and PowerPC programs alike: Apple's
 "Shared Library Manager" extension isn't needed. A library is loaded into
 the run that asks for it, and unloaded again when the last part of the
@@ -1023,8 +1024,24 @@ them, 68k or PowerPC:
   dragged document it opens only after translating; and a Document
   Converter file (an application of creator `tran`, as MacLinkPlus made
   them) translates the documents dropped on it beside them;
+- a Document Converter run with documents converts them beside them, as
+  Easy Open did, without running the converter itself:
+  `bluebox run "to ClarisWks 4.0 document" SAMPLE.RTF` makes
+  "SAMPLE.RTF (Converted)", a ClarisWorks 4 document. MacLinkPlus's own
+  "Document Converter", which names no format, asks what to convert to,
+  among every kind its translators make;
 - pasting translates what is on the Clipboard into the kind the program
   asks for.
+
+DataViz's MacLinkPlus 8.1 for Easy Open (on Mac OS 7.6.1's CD) works when
+installed as its installer did: "MacLinkPlus for Easy Open" in the
+Extensions folder and the "DataViz" folder of translator libraries in the
+System Folder (Shared Library Manager libraries, which it registers
+itself). It reads Word 4 to 6, ClarisWorks 1 to 4, WordPerfect, RTF and
+many DOS and Windows formats, and names them in the choice dialog
+("WordStar 3, 4 document"); it is older than ClarisWorks 5 and says it
+can't read that format. The first translation shows its one-time "First
+Use" screen (Continue Translation).
 
 When no one translator makes a document what is wanted, two do it one
 after the other (Word 5 to text by one, text to another kind by the

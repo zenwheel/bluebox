@@ -537,6 +537,7 @@ int32_t components_call(uint32_t ci, gaddr params);
 uint32_t components_component_of(uint32_t ci);
 bool components_describe(uint32_t cid, uint32_t *type, uint32_t *subtype, uint32_t *manufacturer);
 bool components_name(uint32_t cid, char *out, size_t n);
+int16_t components_resfile(uint32_t cid);
 uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, uint32_t manufacturer);
 uint32_t components_open_component(uint32_t cid, int16_t *err);
 uint32_t components_flags(uint32_t cid);
@@ -553,6 +554,7 @@ bool xlat_open_chosen(const char *path, const uint32_t *types, int ntypes, char 
 void xlat_open_event(gaddr evt);
 int16_t xlat_open_without_app(const char *doc_path, char *app, size_t appsize, char *out, size_t outsize);
 bool xlat_launch_document(const char *path, char *out, size_t outsize);
+int16_t xlat_convert_document(const char *doc_path, const char *converter_path, char *made, size_t madesize);
 void qt_components_reset(void);
 void qt_callbacks_periodic(void); /* QuickTime's interrupt-time callbacks (qt_callbacks.c) */
 void components_reset(void);

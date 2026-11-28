@@ -356,6 +356,62 @@ extension BlueBox {
             #expect(Int16(bitPattern: rd16(frame + 0x94)) == -42)
         }
 
+        /// A folder of libraries registered as DataViz's translators register theirs (the
+        /// root function set's #35 a TFileSpec, #23 RegisterLibraryFile, #24 Unregister...),
+        /// a set asked for with the version it wants after its ID ("test$Arith,1.0"), and
+        /// the glue's EnterCodeResource and LeaveCodeResource (#30 SetCurrentClient, the
+        /// root's +$94 putting back the A5 and client it replaced).
+        @Test func aFolderOfLibrariesIsRegistered() {
+            launchTestApp()
+            let libs = tempDir().appendingPathComponent("Libraries")
+            try? FileManager.default.createDirectory(at: libs, withIntermediateDirectories: true)
+            writeLibrary(in: libs)
+            fm_grant(libs.path, true)
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            ot_68k_prepare()
+            let client = newClient68()
+            let arith = cString("test$Arith,1.0")
+            #expect(Int32(bitPattern: method68(client, 0x40, [arith, 0])) == -3120) // not known yet
+            let folder = svcPtr(70), spec = block(72)
+            fm_spec_for_path(libs.path, folder)
+            #expect(call68(stubRecord("!$fset", 35), [spec, UInt32(rd16(folder)), rd32(folder + 2), folder + 6]) == spec)
+            let register = stubRecord("!$fset", 23), unregister = stubRecord("!$fset", 24)
+            #expect(call68(register, [spec]) == 0)
+            #expect(call68(unregister, [spec, 0]) == 0)
+            #expect(Int32(bitPattern: method68(client, 0x40, [arith, 0])) == -3120) // forgotten
+            #expect(call68(register, [spec]) == 0)
+            #expect(method68(client, 0x40, [arith, 0]) == 0)
+            #expect(Int32(bitPattern: method68(client, 0x40, [cString("test$Arith,2.0"), 0])) == -3120) // too new
+            #expect(method68(client, 0x40, [cString("test$Arith"), 0]) == 0)
+            let missing = block(72)
+            fm_spec_for_path(libs.appendingPathComponent("Nothing").path, folder)
+            _ = call68(stubRecord("!$fset", 35), [missing, UInt32(rd16(folder)), rd32(folder + 2), folder + 6])
+            #expect(Int32(bitPattern: call68(register, [missing])) == -43)
+            // EnterCodeResource: SetCurrentClient(the code's client) answers the one before
+            let setClient = stubRecord("!$fset", 30), getClient = stubRecord("!$fset", 29)
+            let before = call68(getClient, [])
+            let was = call68(setClient, [client])
+            #expect(call68(getClient, []) == client)
+            // LeaveCodeResource on the root: the A5 and the client put back, the code's A5 answered
+            let root = rd32(rd32(rd32(0x2B6) + 0x10C) + 0x10)
+            let c = g_cpu!
+            let a5 = c.pointee.a.5
+            c.pointee.a.5 = 0x123400
+            let leave = rd32(rd32(root) + 0x94)
+            // MOVE.L #was,-(A7); MOVE.L #a5,-(A7); MOVE.L #root,-(A7); JSR leave; LEA 12(A7),A7; RTS
+            var words: [UInt16] = []
+            for v in [was, a5, root] { words += [0x2F3C, UInt16(v >> 16), UInt16(v & 0xFFFF)] }
+            words += [0x4EB9, UInt16(leave >> 16), UInt16(leave & 0xFFFF), 0x4FEF, 0x000C, 0x4E75]
+            let code = block(words.count * 2)
+            for (i, w) in words.enumerated() { wr16(code + UInt32(i * 2), w) }
+            guest_call_regs(code)
+            #expect(c.pointee.d.0 == 0x123400)
+            #expect(c.pointee.a.5 == a5)
+            #expect(call68(getClient, []) == before)
+            cleanup68(client)
+        }
+
         /// The PowerPC glue's global through SLMGlobal's __gSLMGlobal: the root
         /// TLibraryManager's InitLibraryManager (vtable $74) makes the client's, and a
         /// function stub through the dispatcher at $88 binds the root's GetCurrentA5.

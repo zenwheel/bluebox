@@ -812,6 +812,9 @@ bool components_describe(uint32_t cid, uint32_t *type, uint32_t *subtype, uint32
 }
 
 /* The component's name (its 'thng' name, or ours), for natives; "" when it has none. */
+/* OpenComponentResFile for the managers: the component's file, -1 if none. */
+int16_t components_resfile(uint32_t cid) { return comp_resfile(comp_of(cid)); }
+
 bool components_name(uint32_t cid, char *out, size_t n)
 {
     component *k = comp_of(cid);

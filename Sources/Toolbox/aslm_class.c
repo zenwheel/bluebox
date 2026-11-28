@@ -173,7 +173,7 @@ int aslm_find_set_isa(const char *id, bool ppc)
 {
     aslm_scan();
     for (int i = 0; i < aslm_nsets; i++)
-        if (aslm_sets[i].ppc == ppc && !strcmp(aslm_sets[i].id, id))
+        if (aslm_sets[i].ppc == ppc && aslm_id_matches(&aslm_sets[i], id))
             return i;
     return -1;
 }

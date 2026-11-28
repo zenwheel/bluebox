@@ -1117,6 +1117,31 @@ typedef struct {
 } choice;
 
 /* Who translates: "<translator>", or "<first> and <second>". */
+/* A format's name from the 'kind' resources of the translator's file
+ * (MacLinkPlus names its formats so: 'kind' 129, for creator 'mdos',
+ * gives 'WStr' "WordStar 3, 4 document"), the one for the creator the
+ * translation makes first. */
+static bool format_kind(int x, const tspec *d, char *out, size_t max)
+{
+    int16_t rn = x >= 0 ? components_resfile(xlators[x].cid) : -1;
+    if (rn <= 0)
+        return false;
+    int16_t before = tb_CurResFile();
+    tb_UseResFile(rn);
+    bool found = false;
+    int16_t n = tb_Count1Resources((int32_t)T("kind"));
+    for (int pass = 0; pass < 2 && !found; pass++)
+        for (int16_t i = 1; i <= n && !found; i++) {
+            gaddr h = get1_ind(T("kind"), i);
+            if (!kind_valid(h) || (!pass && rd32(rd32(h)) != d->creator))
+                continue;
+            found = kind_lookup(h, d->format, out, max);
+        }
+    tb_UseResFile(before);
+    set_res_err(noErr);
+    return found;
+}
+
 static void way_by(const xpath *p, char *out, size_t n)
 {
     char a[64], b[64];
@@ -1141,12 +1166,16 @@ static int ask_choice(const char *docname, const choice *c, int n)
         return -1;
     if (n == 1 || always_pick)
         return 0;
-    if (n > 12)
-        n = 12;
-    uint8_t buf[4096];
+    /* More than 12 in columns (a converter of no format offers every kind
+     * the translators make: MacLinkPlus's 59 for a Word document), at most
+     * 60 in three of 20 */
+    if (n > 60)
+        n = 60;
+    int cols = n > 40 ? 3 : n > 12 ? 2 : 1, rows = (n + cols - 1) / cols;
+    uint8_t buf[16384];
     size_t at = 2;
     int count = 0;
-    int width = 400, height = 80 + n * 20 + 40;
+    int colw = cols == 3 ? 330 : 390, width = 10 + cols * colw, height = 80 + rows * 20 + 40;
     #define ITEM(t, l, b, r, kind, text)                                                                               \
         do {                                                                                                           \
             size_t len = strlen(text) > 200 ? 200 : strlen(text);                                                      \
@@ -1164,8 +1193,16 @@ static int ask_choice(const char *docname, const choice *c, int n)
         } while (0)
     ITEM(height - 30, width - 80, height - 10, width - 10, 4, "Open");
     ITEM(height - 30, width - 160, height - 10, width - 90, 4, "Cancel");
+    /* one translator for every way, in columns: named once, above */
+    bool one_by = cols > 1 && !c[0].app[0] && c[0].p.x >= 0;
+    for (int i = 1; i < n && one_by; i++)
+        one_by = c[i].p.x2 == c[0].p.x2 && c[i].p.x == c[0].p.x;
     char prompt[256];
-    if (c[0].app[0])
+    if (one_by) {
+        char via[140];
+        way_by(&c[0].p, via, sizeof via);
+        snprintf(prompt, sizeof prompt, "Choose what to translate \xD2%s\xD3 into, by %s:", docname, via);
+    } else if (c[0].app[0])
         snprintf(prompt, sizeof prompt, "Choose how to open \xD2%s\xD3: the application to open it with, and the "
                                         "translation that makes it a document it opens.", docname);
     else
@@ -1173,12 +1210,14 @@ static int ask_choice(const char *docname, const choice *c, int n)
     ITEM(10, 10, 58, width - 10, 8 | 0x80, prompt);
     for (int i = 0; i < n; i++) {
         char line[256], kind[64];
+        int top = 66 + (i % rows) * 20, left = 20 + (i / rows) * colw, right = left + colw - 20;
         if (c[i].p.x < 0) { /* the application opens it as it is */
-            ITEM(66 + i * 20, 20, 84 + i * 20, width - 10, 6, c[i].app);
+            ITEM(top, left, top + 18, right, 6, c[i].app);
             continue;
         }
         uint32_t t = dst_type(&c[i].p.dst);
-        kind_of(0, t, c[i].p.dst.creator, kind, sizeof kind);
+        if (!format_kind(last_xlator(&c[i].p), &c[i].p.dst, kind, sizeof kind))
+            kind_of(0, t, c[i].p.dst.creator, kind, sizeof kind);
         if (!strcmp(kind, "document")) {
             snprintf(kind, sizeof kind, "\xD4%.4s\xD5 document", (char *)&(uint32_t){ __builtin_bswap32(t) });
             for (size_t k = 0; k < sizeof known_kinds / sizeof known_kinds[0]; k++)
@@ -1187,11 +1226,13 @@ static int ask_choice(const char *docname, const choice *c, int n)
         }
         char via[140];
         way_by(&c[i].p, via, sizeof via);
-        if (c[i].app[0])
+        if (one_by)
+            snprintf(line, sizeof line, "%c%s", kind[0] >= 'a' && kind[0] <= 'z' ? kind[0] - 32 : kind[0], kind + 1);
+        else if (c[i].app[0])
             snprintf(line, sizeof line, "%s: %s, by %s", c[i].app, kind, via);
         else
             snprintf(line, sizeof line, "%c%s, by %s", kind[0] >= 'a' && kind[0] <= 'z' ? kind[0] - 32 : kind[0], kind + 1, via);
-        ITEM(66 + i * 20, 20, 84 + i * 20, width - 10, 6 /* ctrlItem + radCtrl */, line);
+        ITEM(top, left, top + 18, right, 6 /* ctrlItem + radCtrl */, line);
     }
     #undef ITEM
     buf[0] = (uint8_t)((count - 1) >> 8);
@@ -1201,7 +1242,8 @@ static int ask_choice(const char *docname, const choice *c, int n)
     if (!items || !r || !title)
         return 0;
     gput(rd32(items), buf, (uint32_t)at);
-    qrect_put(r, (qrect){ 60, 60, (int16_t)(60 + height), (int16_t)(60 + width) });
+    int16_t x = cols == 3 ? 10 : 60, y = cols == 1 ? 60 : 30;
+    qrect_put(r, (qrect){ y, x, (int16_t)(y + height), (int16_t)(x + width) });
     rest_pstr_put(title, "Translation Choices", 30);
     gaddr d = tb_NewDialog(0, r, title, 1, 5 /* movableDBoxProc */, (gaddr)-1, 0, 0, items);
     tb_DisposePtr(r);
@@ -2482,7 +2524,7 @@ enum { kItemType = 70, kItemCreator = 74 };
 /* A document converter (a Document Converter file: an application of
  * creator 'tran' whose 'dflt' 0 is a FileTranslationSpec after 11 bytes):
  * the document translated into the format it names, beside it. */
-static int16_t convert_with(gaddr doc, gaddr app)
+static int16_t convert_with(gaddr doc, gaddr app, char *made, size_t madesize)
 {
     int16_t before = tb_CurResFile();
     int maps = chain_length();
@@ -2503,10 +2545,39 @@ static int16_t convert_with(gaddr doc, gaddr app)
             tb_UseResFile(before);
     }
     set_res_err(noErr);
-    if (!want.format)
-        return badTranslationSpecErr;
     xpath ps[MAX_PATHS];
     int np = doc_paths(doc, 0, ps, MAX_PATHS), k = -1;
+    /* A converter that names no format (MacLinkPlus's own "Document
+     * Converter", the one its converters were made from): the user picks
+     * what the document becomes. */
+    if (!want.format) {
+        if (!np)
+            return noTranslationPathErr;
+        /* each kind once, by one translator where one does it */
+        choice *c = bb_calloc((size_t)np, sizeof *c, BB_BYTES);
+        int nc = 0;
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < np; i++) {
+                if ((ps[i].x2 >= 0) != pass)
+                    continue;
+                bool dup = false;
+                for (int j = 0; j < nc && !dup; j++)
+                    dup = c[j].p.dst.format == ps[i].dst.format;
+                if (!dup)
+                    c[nc++].p = ps[i];
+            }
+        char docname[64];
+        rest_pstr_get(doc + FSSpec_name_off, docname, sizeof docname);
+        int pick = ask_choice(docname, c, nc);
+        LOGF(LOG_TRAPS, "  a converter of no format: %d kinds for \"%s\", %d chosen\n", nc, docname, pick);
+        if (pick >= 0) {
+            want = c[pick].p.dst;
+            sig = xlators[last_xlator(&c[pick].p)].sig;
+        }
+        bb_free(c);
+        if (pick < 0)
+            return userCanceledErr;
+    }
     for (int i = 0; i < np && k < 0; i++) /* the converter's own translator's way first */
         if (ps[i].dst.format == want.format && xlators[last_xlator(&ps[i])].sig == sig)
             k = i;
@@ -2527,8 +2598,32 @@ static int16_t convert_with(gaddr doc, gaddr app)
                        : converted_spec(doc, last_xlator(&ps[k]), &ps[k].dst, out)
                              ? translate_path(doc, out, &ps[k], ps[k].dst.creator)
                              : dupFNErr;
+    if (!err && made && !host_path_of(out, made, madesize))
+        made[0] = 0;
     if (out)
         tb_DisposePtr(out);
+    return err;
+}
+
+/* A document given at launch to a document converter (creator 'tran'):
+ * converted beside it, as Easy Open did when the Finder opened documents
+ * with one, the converter itself not run (on its own it only says Easy
+ * Open must be there).  The copy's host path in made. */
+int16_t xlat_convert_document(const char *doc_path, const char *converter_path, char *made, size_t madesize)
+{
+    if (!g_cpu)
+        return noTranslationPathErr;
+    gaddr doc = tb_NewPtr(FSSpec_SIZEOF, false, true), app = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    int16_t err = memFullErr;
+    if (doc && app) {
+        fm_spec_for_path(doc_path, doc);
+        fm_spec_for_path(converter_path, app);
+        err = convert_with(doc, app, made, madesize);
+    }
+    if (doc)
+        tb_DisposePtr(doc);
+    if (app)
+        tb_DisposePtr(app);
     return err;
 }
 
@@ -2554,7 +2649,7 @@ int16_t tb_HandleOpenDocument(gaddr document, gaddr application, int8_t reserved
         return noErr;
     uint32_t acreator = rd32(application + kItemCreator);
     if (acreator == T("tran")) {
-        int16_t err = convert_with(document, application);
+        int16_t err = convert_with(document, application, NULL, 0);
         return err ? err : 1;
     }
     uint32_t type, dcreator, types[kMaxTypes];

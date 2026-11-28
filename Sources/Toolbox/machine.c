@@ -798,7 +798,7 @@ uint32_t fm_type_of_path(const char *path);
 static void build_app_parms(void)
 {
     /* Apps that take high-level events get an Open Documents event instead. */
-    int n = (g_app_size_flags & 0x0040) ? 0 : nlaunch_docs;
+    int n = (g_app_size_flags & 0x0040) || g_app_creator == fourcc("tran") ? 0 : nlaunch_docs;
     gaddr h = rd32(LM_AppParmHandle);
     tb_SetHandleSize(h, 4);
     wr16(rd32(h), 0); /* appOpen */
@@ -823,6 +823,41 @@ static void build_app_parms(void)
         gmemcpy(p + 8, name, nl + 1);
     }
     tb_DisposePtr(name);
+}
+
+/* The documents given to a document converter, converted beside them
+ * (machine_launch). */
+BB_HOST static char converter_path[1024];
+
+static void run_converter(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    /* The Toolbox set up as the Finder had it, for the translators' and
+     * the choice's dialogs (the converter's own code never runs) */
+    gaddr qd = tb_NewPtr(206, true, true);
+    if (qd)
+        tb_InitGraf(qd + 202); /* thePort, the QuickDraw globals' last field */
+    tb_InitFonts();
+    tb_InitWindows();
+    tb_InitMenus();
+    tb_TEInit();
+    tb_InitDialogs(0);
+    tb_InitCursor();
+    int done = 0;
+    for (int i = 0; i < nlaunch_docs; i++) {
+        fm_grant(launch_docs[i], false);
+        char made[1024] = "";
+        int16_t e = xlat_convert_document(launch_docs[i], converter_path, made, sizeof made);
+        const char *base = strrchr(launch_docs[i], '/'), *out = strrchr(made, '/');
+        base = base ? base + 1 : launch_docs[i];
+        if (!e) {
+            done++;
+            LOGF(LOG_UNIMPL, "document converter: %s -> %s\n", base, out ? out + 1 : made);
+        } else {
+            LOGF(LOG_UNIMPL, "document converter: %s not converted (%d)\n", base, (int)e);
+        }
+    }
+    cpu_halt(c, "document converter: %d of %d documents converted", done, nlaunch_docs);
 }
 
 static bool prefer_ppc;
@@ -1185,6 +1220,14 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
         return false;
     startup_run_inits(); /* the INITs asked for, before the program's first instruction */
     cpu.pc = entry;
+    /* A document converter given documents: Easy Open converted them as
+     * the Finder opened them with it, and the converter didn't run (on its
+     * own it only says Easy Open must be there).  The conversion is the
+     * run's, so its dialogs take the run's keys. */
+    if (g_app_creator == fourcc("tran") && nlaunch_docs && !g_is_finder) {
+        snprintf(converter_path, sizeof converter_path, "%s", app_path);
+        cpu.pc = native_register(run_converter, "Easy Open's document converter", 0);
+    }
     return true;
 }
 

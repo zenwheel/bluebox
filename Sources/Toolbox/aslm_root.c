@@ -16,8 +16,16 @@
  *       place to go on, A2-A4, A6, A7), +$8C the message, +$90 the
  *       client, +$94 the error.  Fail unwinds to the top frame, its TRY
  *       going on with 1 (r3, D0); with no frame it returns.
+ *   23  RegisterLibraryFile(TFileSpec *), 24 UnregisterLibraryFile(
+ *       TFileSpec *, force): a library file or a folder of them made
+ *       known, or forgotten (aslm.c); 0, or fnfErr
  *   29  GetCurrentClient(): the client's record (our TLibraryManager:
  *       its default pool at +4 and +$C, its frames at +$20)
+ *   30  SetCurrentClient(client): the one before it (the glue's
+ *       EnterCodeResource keeps it, and its LeaveCodeResource gives it
+ *       back to the root's TLibraryManager +$94 with the A5 to go back to)
+ *   35  a TFileSpec made at this from (vRefNum, dirID, name): ours holds
+ *       an FSSpec (70 bytes; the glue's room for it is 72)
  *   49  GetCurrentA5(), 50 SetCurrentA5(a5): the 68k A5 (a PowerPC
  *       client's exit patch puts CurrentA5 back)
  *
@@ -46,6 +54,7 @@
 #include <string.h>
 
 #include "aslm.h"
+#include "filemgr_internal.h"
 #include "ppc_bridge.h"
 #include "tb_internal.h"
 
@@ -54,7 +63,11 @@ enum {
     kFsetPushException = 19,
     kFsetPopException = 20,
     kFsetFail = 21,
+    kFsetRegisterLibraryFile = 23,
+    kFsetUnregisterLibraryFile = 24,
     kFsetGetCurrentClient = 29,
+    kFsetSetCurrentClient = 30,
+    kFsetMakeFileSpec = 35,
     kFsetGetCurrentA5 = 49,
     kFsetSetCurrentA5 = 50,
 };
@@ -261,6 +274,28 @@ static uint32_t root_call(root_kind kind, int index, const uint32_t *a, bool ppc
             return pop_exception(client_or_root(), a[0]);
         case kFsetGetCurrentClient:
             return client_or_root();
+        case kFsetSetCurrentClient: {
+            gaddr was = current_client;
+            current_client = a[0];
+            return was;
+        }
+        case kFsetMakeFileSpec:
+            if (a[0]) {
+                wr16(a[0] + FSSpec_vRefNum_off, (uint16_t)a[1]);
+                wr32(a[0] + FSSpec_parID_off, a[2]);
+                uint8_t n = a[3] ? rd8(a[3]) : 0;
+                for (uint32_t i = 0; i < 64; i++)
+                    wr8(a[0] + FSSpec_name_off + i, i <= n && i < 64 ? rd8(a[3] + i) : 0);
+            }
+            return a[0];
+        case kFsetRegisterLibraryFile:
+        case kFsetUnregisterLibraryFile: {
+            char path[1024];
+            if (!a[0] || fm_resolve((int16_t)rd16(a[0] + FSSpec_vRefNum_off), (int32_t)rd32(a[0] + FSSpec_parID_off),
+                                    a[0] + FSSpec_name_off, path, sizeof path))
+                return (uint32_t)(int32_t)-43; /* fnfErr */
+            return (uint32_t)(int32_t)aslm_register_path(path, index == kFsetRegisterLibraryFile);
+        }
         case kFsetGetCurrentA5:
             return a5;
         default:
