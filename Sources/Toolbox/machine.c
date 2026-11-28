@@ -1627,6 +1627,15 @@ run_status machine_run(uint64_t max)
     return cpu.halted ? RUN_HALTED : RUN_LIMIT;
 }
 
+void machine_native_slice(void)
+{
+    if (cpu.halted || !events_host_attached())
+        return;
+    machine_advance_ticks(); /* the screen published, the pause point */
+    events_sync_lowmem();
+    time_pump();
+}
+
 const char *machine_halt_reason(void) { return cpu.halt_reason; }
 
 bool machine_halted(void) { return cpu.halted; }

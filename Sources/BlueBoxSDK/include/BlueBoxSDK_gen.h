@@ -113,7 +113,7 @@ typedef struct StandardFileReply {
     Boolean sfReplacing;
     OSType sfType;
     FSSpec sfFile;
-    SInt16 sfScript;
+    ScriptCode sfScript;
     SInt16 sfFlags;
     Boolean sfIsFolder;
     Boolean sfIsVolume;
@@ -129,6 +129,36 @@ typedef struct SFReply {
     SInt16 version;
     UInt8 fName[64];
 } SFReply;
+
+typedef struct AEDesc {
+    DescType descriptorType;
+    TBHandle dataHandle;
+} AEDesc;
+
+typedef struct NavDialogOptions {
+    UInt16 version;
+    NavDialogOptionFlags dialogOptionFlags;
+    Point location;
+    UInt8 clientName[256];
+    UInt8 windowTitle[256];
+    UInt8 actionButtonLabel[256];
+    UInt8 cancelButtonLabel[256];
+    UInt8 savedFileName[256];
+    UInt8 message[256];
+    UInt32 preferenceKey;
+    TBHandle popupExtension;
+} NavDialogOptions;
+
+typedef struct NavReplyRecord {
+    UInt16 version;
+    Boolean validRecord;
+    Boolean replacing;
+    Boolean isStationery;
+    Boolean translationNeeded;
+    AEDesc selection;
+    ScriptCode keyScript;
+    TBHandle fileTranslation;
+} NavReplyRecord;
 
 /* The File Manager's parameter blocks: laid out as on a 68k Mac (two-byte
  * alignment, as Apple's headers have them on every processor), so the
@@ -704,8 +734,8 @@ SInt32 ZeroScrap(void);
 OSErr FSMakeFSSpec(SInt16 vRefNum, SInt32 dir_id, ConstStr255Param file_name, FSSpec *spec);
 OSErr FSpOpenDF(const FSSpec *spec, SInt8 perms, SInt16 *refNum_out);
 OSErr FSpOpenRF(const FSSpec *spec, SInt8 perms, SInt16 *refNum_out);
-OSErr FSpCreate(const FSSpec *spec, OSType creator, OSType file_type, SInt16 script);
-OSErr FSpDirCreate(const FSSpec *spec, SInt16 script, SInt32 *created_dir_id);
+OSErr FSpCreate(const FSSpec *spec, OSType creator, OSType file_type, ScriptCode script);
+OSErr FSpDirCreate(const FSSpec *spec, ScriptCode script, SInt32 *created_dir_id);
 OSErr FSpDelete(const FSSpec *spec);
 OSErr FSpGetFInfo(const FSSpec *spec, FInfo *fndr_info);
 OSErr FSpSetFInfo(const FSSpec *spec, const FInfo *fndr_info);
@@ -713,7 +743,7 @@ OSErr FSpRename(const FSSpec *spec, ConstStr255Param new_name);
 OSErr FSpCatMove(const FSSpec *src, const FSSpec *dst);
 OSErr FSpExchangeFiles(const FSSpec *src, const FSSpec *dst);
 SInt16 FSpOpenResFile(const FSSpec *spec, SInt8 perms);
-void FSpCreateResFile(const FSSpec *spec, OSType creator, OSType file_type, SInt16 script);
+void FSpCreateResFile(const FSSpec *spec, OSType creator, OSType file_type, ScriptCode script);
 OSErr FindFolder(SInt16 vRefNum, OSType folderType, Boolean createFolder, SInt16 *foundVRefNum, SInt32 *foundDirID);
 void CloseResFile(SInt16 rn);
 void UseResFile(SInt16 rn);
@@ -731,6 +761,45 @@ void SFGetFile(Point p, ConstStr255Param prompt, FileFilterUPP filef, SInt16 num
 
 OSErr SpeakString(ConstStr255Param textToBeSpoken);
 SInt16 SpeechBusy(void);
+
+/* ---- Apple Events ---- */
+
+OSErr AEDisposeDesc(AEDesc *desc);
+OSErr AEDuplicateDesc(const AEDesc *src, AEDesc *dst);
+OSErr AECoerceDesc(const AEDesc *desc, DescType result_type, AEDesc *desc_out);
+OSErr AECreateList(const void * list_elt_prefix, Size list_elt_prefix_size, Boolean is_record_p, AEDesc *list_out);
+OSErr AECountItems(const AEDesc *list, SInt32 *count_out);
+OSErr AEPutDesc(AEDesc *list, SInt32 index, const AEDesc *desc);
+OSErr AEGetNthDesc(const AEDesc *list, SInt32 index, DescType desired_type, AEKeyword *keyword_out, AEDesc *desc_out);
+OSErr AEDeleteItem(AEDesc *list, SInt32 index);
+OSErr AEPutParamDesc(AEDesc *record, AEKeyword keyword, const AEDesc *desc);
+OSErr AEGetParamDesc(const AEDesc *record, AEKeyword keyword, DescType desired_type, AEDesc *desc_out);
+OSErr AEDeleteParam(AEDesc *record, AEKeyword keyword);
+OSErr AECreateAppleEvent(AEEventClass event_class, AEEventID event_id, const AEDesc *target, SInt16 return_id, SInt32 transaction_id, AEDesc *evt);
+OSErr AEPutAttributeDesc(AEDesc *evt, AEKeyword keyword, const AEDesc *desc);
+OSErr AEGetAttributeDesc(const AEDesc *evt, AEKeyword keyword, DescType desired_type, AEDesc *desc_out);
+
+/* ---- Navigation Services ---- */
+
+OSErr NavLoad(void);
+OSErr NavUnload(void);
+UInt32 NavLibraryVersion(void);
+Boolean NavServicesCanRun(void);
+Boolean NavServicesAvailable(void);
+OSErr NavGetDefaultDialogOptions(NavDialogOptions *dialogOptions);
+OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD);
+OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD);
+OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD);
+OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD);
+OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD);
+OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *callBackUD);
+OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, OSType fileType, OSType fileCreator, void *callBackUD);
+OSErr NavDisposeReply(NavReplyRecord *reply);
+OSErr NavCompleteSave(NavReplyRecord *translateInfo, NavTranslationOptions howToTranslate);
+OSErr NavTranslateFile(NavReplyRecord *translateInfo, NavTranslationOptions howToTranslate);
+OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesAction action, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD);
+OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD);
+OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardChangesResult *reply, void *eventProc, void *callBackUD);
 
 /* ---- The File Manager's parameter block calls ---- */
 

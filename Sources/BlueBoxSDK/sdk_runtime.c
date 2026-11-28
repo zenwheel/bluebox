@@ -2,8 +2,10 @@
  * The native SDK's runtime (docs/SDK.md): BBRun boots a machine with a
  * stub application in place of a program, initialises the managers and
  * calls the native program's main on this thread, which owns the machine
- * from then on.  Also here: the shims' guest frames, the callback slots
- * and the headless input script (the steps `bluebox run --keys` takes).
+ * from then on; or, windowed, hands the stub to the shell's host, whose
+ * emulator thread calls main.  Also here: the shims' guest frames, the
+ * callback slots and the headless input script (the steps `bluebox run
+ * --keys` takes).
  */
 #include <errno.h>
 #include <pthread.h>
@@ -11,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "bbmem.h"
@@ -24,6 +27,17 @@ static bool running, quit_called;
 static gaddr qd_globals; /* &thePort */
 static char app_dir[1024], app_path[1200];
 static uint64_t start_count;
+/* A windowed run: the shell's host (BBSetWindowedHost), the program's
+ * main and its arguments for the emulator thread, and main's result. */
+static BBWindowedHostProc windowed_host;
+static bool windowed;
+static BBMainProc windowed_main;
+static int windowed_argc, windowed_result;
+static char **windowed_argv;
+static int depth;            /* Toolbox calls in progress (callbacks nest them) */
+static uint64_t last_slice; /* windowed: when the last call's slice work was done */
+
+void screen_dirty_machine_thread(void); /* this thread publishes the screen (dirty.c) */
 
 /* ---------------------------------------------------------------------- */
 /* Frames: a shim's guest copies */
@@ -41,6 +55,7 @@ void sdk_enter(sdk_frame *f, const char *name)
     f->sp = g_cpu->a[7];
     f->nblocks = 0;
     f->name = name;
+    depth++;
 }
 
 /* Each call takes the machine's clock on by a 68k program's call's time
@@ -50,13 +65,31 @@ void sdk_enter(sdk_frame *f, const char *name)
  * scripted input it waits for, nor meet the run's end. */
 enum { CALL_NS = 20000 };
 
+/* Windowed, time is the host's: a program busy in a loop of its own
+ * (drawing while StillDown) has what the end of an emulated program's
+ * slice gives it instead, once a millisecond at most, at its outermost
+ * calls: the ticks brought up to date, interrupt-time work, the screen
+ * shown, a suspended machine's stop. */
+enum { SLICE_NS = 1000000 };
+
 void sdk_leave(sdk_frame *f)
 {
     for (int i = 0; i < f->nblocks; i++)
         tb_DisposePtr(f->blocks[i]);
     f->nblocks = 0;
     g_cpu->a[7] = f->sp;
-    machine_pass_time(CALL_NS);
+    depth--;
+    if (!windowed) {
+        machine_pass_time(CALL_NS);
+    } else if (!depth) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+        if (now - last_slice >= SLICE_NS) {
+            last_slice = now;
+            machine_native_slice();
+        }
+    }
 }
 
 gaddr sdk_alloc(sdk_frame *f, size_t n)
@@ -539,6 +572,7 @@ static void finish(int result)
         printf("ended: main returned %d after %llu instructions\n", result, (unsigned long long)n);
     fflush(stdout);
     running = false;
+    windowed = false;
     if (nanswers)
         machine_set_file_handler(NULL, NULL);
     nanswers = next_answer = 0;
@@ -549,10 +583,24 @@ static void finish(int result)
     remove_stub();
 }
 
+/* The machine stopped as a classic program's quit stops it: a windowed
+ * host sees that and ends the process. */
+static void halt_quit(const char *why)
+{
+    if (!machine_halted())
+        cpu_halt(g_cpu, "%s", why);
+}
+
 void ExitToShell(void)
 {
     quit_called = true;
+    bool was_windowed = windowed;
     finish(0);
+    if (was_windowed) {
+        halt_quit("ExitToShell");
+        for (;;) /* until the host's main thread ends the process */
+            pause();
+    }
     exit(0);
 }
 
@@ -571,14 +619,21 @@ static void init_managers(void)
     tb_InitCursor();
 }
 
-void BBAttachToMachine(void)
+/* This thread owns the machine from now on. */
+static void attach_here(void)
 {
     owner = pthread_self();
     running = true;
     quit_called = false;
+    depth = 0;
     nslots = 0; /* a new machine: the old stubs are gone */
     memset(kind_natives, 0, sizeof kind_natives);
     start_count = machine_instruction_count();
+}
+
+void BBAttachToMachine(void)
+{
+    attach_here();
     init_managers();
 }
 
@@ -590,9 +645,41 @@ static void usage(const char *why)
     exit(2);
 }
 
+void BBSetWindowedHost(BBWindowedHostProc host) { windowed_host = host; }
+
+/* The emulator thread's body in a windowed run: main on a thread of the
+ * SDK's own with a main thread's stack (the host's threads have half a
+ * megabyte), which owns the machine until main returns. */
+static void *windowed_thread(void *arg)
+{
+    (void)arg;
+    attach_here();
+    screen_dirty_machine_thread();
+    init_managers();
+    windowed_result = windowed_main(windowed_argc, windowed_argv);
+    finish(windowed_result);
+    halt_quit("ExitToShell (main returned)");
+    return NULL;
+}
+
+static void windowed_body(void)
+{
+    pthread_attr_t attr;
+    pthread_t t;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)8 << 20);
+    if (pthread_create(&t, &attr, windowed_thread, NULL)) {
+        fprintf(stderr, "BlueBoxSDK: the program's thread did not start\n");
+        halt_quit("the native program's thread did not start");
+    } else {
+        pthread_join(t, NULL);
+    }
+    pthread_attr_destroy(&attr);
+}
+
 int BBRun(int argc, char **argv, BBMainProc main_proc)
 {
-    bool headless = false;
+    bool headless = false, screen_given = false;
     const char *keys = NULL, *rsrc_file = NULL, *speech = NULL, *logs = NULL;
     char name[64];
     const char *base = argc > 0 && argv[0] ? strrchr(argv[0], '/') : NULL;
@@ -617,6 +704,7 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
         } else if (!strcmp(a, "--screen") && next) {
             if (sscanf(argv[++i], "%dx%d", &width, &height) != 2 || width < 64 || height < 64)
                 usage("--screen takes WxH");
+            screen_given = true;
         } else if (!strcmp(a, "--speech-record") && next) {
             speech = argv[++i];
         } else if (!strcmp(a, "--resources") && next) {
@@ -633,10 +721,45 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
             rest[nrest++] = argv[i];
         }
     }
-    if (!headless)
-        usage("only headless runs for now (--headless); windowed native programs come with the shell's host");
-
     char err[512] = "";
+    if (!headless) {
+        if (!windowed_host)
+            usage("this program runs headless only (--headless): windows need it linked with BlueBoxSDKWindowed");
+        if (!write_stub(name, rsrc_file, err, sizeof err))
+            usage(err);
+        /* The options as `bluebox run` takes them. */
+        char screen[32], speech_opt[1100];
+        const char *opts[16 + 2 * MAX_ANSWERS];
+        int nopts = 0;
+        if (keys)
+            opts[nopts++] = "--keys", opts[nopts++] = keys;
+        if (screen_given) {
+            snprintf(screen, sizeof screen, "%dx%d", width, height);
+            opts[nopts++] = "--screen", opts[nopts++] = screen;
+        }
+        if (logs)
+            opts[nopts++] = "--log", opts[nopts++] = logs;
+        if (speech) {
+            snprintf(speech_opt, sizeof speech_opt, "record:%s", speech);
+            opts[nopts++] = "--speech", opts[nopts++] = speech_opt;
+        }
+        for (int i = 0; i < nanswers; i++)
+            opts[nopts++] = "--file-answer", opts[nopts++] = answers[i];
+        nanswers = next_answer = 0; /* the shell's to answer */
+        windowed = true;
+        windowed_main = main_proc;
+        windowed_argc = nrest;
+        windowed_argv = rest;
+        windowed_result = 0;
+        last_slice = 0;
+        windowed_host(app_path, nopts, opts, windowed_body);
+        /* A host that returns (a test's): the run is over. */
+        windowed = false;
+        remove_stub();
+        free(rest);
+        return windowed_result;
+    }
+
     machine_set_screen(width, height);
     if (!machine_boot(false))
         usage("the machine did not start");

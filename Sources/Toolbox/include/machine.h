@@ -247,6 +247,12 @@ void machine_screen_rgba_bands(int x, int y, int w, int h, const int32_t *bands,
  * (present_dirty_rows).  The machine's thread does it at the end of each
  * slice and at every wait; a test writing the screen itself calls it. */
 void machine_screen_publish(void);
+/* A native program's Toolbox call ended, with a host attached (the SDK,
+ * docs/SDK.md): what the end of a slice does for emulated code, which a
+ * native program never runs: the ticks brought up to date, the screen
+ * published, a pause taken, interrupt-time work done.  On the machine's
+ * thread. */
+void machine_native_slice(void);
 /* Window, control and menu appearance; the colour ones use an 8-bit screen.
  * Call before boot. */
 enum { MACHINE_APPEARANCE_BW, MACHINE_APPEARANCE_THEME, MACHINE_APPEARANCE_NATIVE };

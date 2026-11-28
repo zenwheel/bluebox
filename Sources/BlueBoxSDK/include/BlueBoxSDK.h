@@ -62,9 +62,32 @@ typedef Ptr *Handle;
 typedef long Size;
 /* A value kept for the program (a window's refCon): pointer-wide. */
 typedef void *SRefCon;
+typedef SInt16 ScriptCode;
 #endif
 
+/* The Apple Event Manager's and Navigation Services' scalar types. */
+typedef ResType DescType;
+typedef FourCharCode AEKeyword;
+typedef FourCharCode AEEventClass;
+typedef FourCharCode AEEventID;
+typedef SInt16 AEReturnID;
+typedef SInt32 AETransactionID;
+typedef UInt32 NavDialogOptionFlags;
+typedef UInt32 NavAskSaveChangesAction;
+typedef UInt32 NavAskSaveChangesResult;
+typedef UInt32 NavAskDiscardChangesResult;
+typedef UInt32 NavTranslationOptions;
+
 #include "BlueBoxSDK_gen.h"
+
+/* An AEDesc's other names (the record is in BlueBoxSDK_gen.h: its
+ * dataHandle is the Toolbox's handle, read with AEGetDescData or
+ * TBHandleCopy). */
+typedef AEDesc AEDescList;
+typedef AEDesc AERecord;
+typedef AEDesc AEAddressDesc;
+typedef AEDesc AppleEvent;
+typedef AEDesc *AEDescPtr;
 
 /* ---- Constants (Inside Macintosh's) ---- */
 
@@ -158,6 +181,47 @@ enum {
 enum { kIsOnDesk = 0x0001, kHasCustomIcon = 0x0400, kIsStationery = 0x0800, kNameLocked = 0x1000,
        kHasBundle = 0x2000, kIsInvisible = 0x4000, kIsAlias = 0x8000 };
 
+/* The Apple Event Manager */
+enum {
+    typeNull = 'null', typeWildCard = '****', typeBoolean = 'bool', typeChar = 'TEXT', typeSInt16 = 'shor',
+    typeSInt32 = 'long', typeIEEE64BitFloatingPoint = 'doub', typeType = 'type', typeEnumerated = 'enum',
+    typeQDPoint = 'qdpt', typeQDRectangle = 'qdrt', typeFSS = 'fss ', typeAlias = 'alis', typeAEList = 'list', typeAERecord = 'reco', typeAppleEvent = 'aevt',
+    typeProcessSerialNumber = 'psn ', typeApplSignature = 'sign', typeKeyword = 'keyw',
+    keyDirectObject = '----', keyErrorNumber = 'errn', keyErrorString = 'errs',
+    keyEventClassAttr = 'evcl', keyEventIDAttr = 'evid', keyAddressAttr = 'addr', keyReturnIDAttr = 'rtid',
+    kCoreEventClass = 'aevt', kAEOpenApplication = 'oapp', kAEOpenDocuments = 'odoc', kAEPrintDocuments = 'pdoc',
+    kAEQuitApplication = 'quit',
+};
+enum { kAutoGenerateReturnID = -1, kAnyTransactionID = 0 };
+enum {
+    errAECoercionFail = -1700, errAEDescNotFound = -1701, errAECorruptData = -1702, errAEWrongDataType = -1703,
+    errAENotAEDesc = -1704, errAEBadListItem = -1705, errAENewerVersion = -1706, errAENotAppleEvent = -1707,
+};
+
+/* Navigation Services */
+enum { kNavDialogOptionsVersion = 0, kNavReplyRecordVersion = 0 };
+enum {
+    kNavDefaultNavDlogOptions = 0x000000E4, kNavNoTypePopup = 0x00000001, kNavDontAutoTranslate = 0x00000002,
+    kNavDontAddTranslateItems = 0x00000004, kNavAllFilesInPopup = 0x00000010, kNavAllowStationery = 0x00000020,
+    kNavAllowPreviews = 0x00000040, kNavAllowMultipleFiles = 0x00000080, kNavAllowInvisibleFiles = 0x00000100,
+    kNavDontResolveAliases = 0x00000200, kNavSelectDefaultLocation = 0x00000400, kNavSelectAllReadableItem = 0x00000800,
+};
+enum { kNavSaveChangesClosingDocument = 1, kNavSaveChangesQuittingApplication = 2, kNavSaveChangesOther = 0 };
+enum { kNavAskSaveChangesSave = 1, kNavAskSaveChangesCancel = 2, kNavAskSaveChangesDontSave = 3 };
+enum { kNavAskDiscardChanges = 1, kNavAskDiscardChangesCancel = 2 };
+enum { kNavTranslateInPlace = 0, kNavTranslateCopy = 1 };
+/* The file types an open panel offers: a native handle (NewHandle) holding
+ * one in host order (an 'open' resource from GetResource is the Mac's
+ * bytes: its fields swapped first). */
+typedef struct NavTypeList {
+    OSType componentSignature;
+    SInt16 reserved;
+    SInt16 osTypeCount;
+    OSType osType[1];
+} NavTypeList;
+typedef NavTypeList *NavTypeListPtr;
+typedef Handle NavTypeListHandle;
+
 #define HiWord(x) ((SInt16)(((UInt32)(x)) >> 16))
 #define LoWord(x) ((SInt16)((UInt32)(x) & 0xFFFF))
 
@@ -169,13 +233,20 @@ typedef int (*BBMainProc)(int argc, char **argv);
 
 /* Start a machine, run main on it, and end: returns main's result.  Takes
  * the runtime's own options out of argv (as `bluebox run` takes them):
- *   --headless             no window (the only mode for now)
+ *   --headless             no window: the machine on this thread, on the
+ *                          instruction clock.  Without it the program runs
+ *                          in windows (rootless, the host's menu bar), for a
+ *                          program linking BlueBoxSDKWindowed: the shell's
+ *                          host takes this thread (AppKit's) and main runs on
+ *                          its emulator thread; BBRun does not return
  *   --keys S               scripted input, comma separated (wait:N, click:x/y,
  *                          drag:x1/y1/x2/y2, text:abc, cmd-x, menu:ID/item,
  *                          return, tab, a key's name, keydown:K, keyup:K,
  *                          snap:F.png ...: bluebox help run)
- *   --instructions N       the run's length in instructions (its clock)
- *   --screen WxH           the screen's size
+ *   --instructions N       the run's length in instructions (its clock;
+ *                          headless only)
+ *   --screen WxH           the screen's size (windowed: the whole screen in
+ *                          a window that size, as `bluebox run --screen`)
  *   --speech-record FILE   speech logged to FILE ("-": stderr), not spoken
  *   --resources FILE       resources for the program (a file's resource fork:
  *                          AppleDouble, or a bare fork in the data)
@@ -187,6 +258,15 @@ typedef int (*BBMainProc)(int argc, char **argv);
  * An argument the runtime does not know is the program's. */
 int BBRun(int argc, char **argv, BBMainProc main);
 
+/* The windowed host BBRun hands a run without --headless to
+ * (BlueBoxSDKWindowed registers the shell's): it runs the stub application
+ * app as `bluebox run` runs a program, with options (bluebox run's), and
+ * calls body on its emulator thread in place of the machine's own run.
+ * The shell's never returns; a host that does (a test's) has BBRun return
+ * main's result. */
+typedef void (*BBWindowedHostProc)(const char *app, int noptions, const char *const *options, void (*body)(void));
+void BBSetWindowedHost(BBWindowedHostProc host);
+
 /* For a host that has booted a machine and launched a program itself
  * (Blue Box's tests): this thread owns it from now on, and the managers
  * are initialised as BBRun does; detached, no call may be made. */
@@ -197,7 +277,8 @@ void BBDetachFromMachine(void);
  * ExitToShell called): the program's event loop should end. */
 Boolean BBQuitRequested(void);
 
-/* Ends the program here (main does not return). */
+/* Ends the program here (main does not return).  Windowed, the host then
+ * ends the process, as for a classic program's quit. */
 void ExitToShell(void) __attribute__((noreturn));
 
 /* A resource for the program's resource fork; before BBRun (or before the
@@ -331,6 +412,40 @@ OSErr FlushVol(ConstStr255Param volName, SInt16 vRefNum);
 OSErr HGetVol(StringPtr volName, SInt16 *vRefNum, long *dirID);
 OSErr HSetVol(ConstStr255Param volName, SInt16 vRefNum, long dirID);
 OSErr GetVInfo(SInt16 drvNum, StringPtr volName, SInt16 *vRefNum, long *freeBytes);
+
+/* ---- Apple Event descriptors' data by pointer ----
+ * The rest of the Apple Event Manager's calls are in BlueBoxSDK_gen.h.  A
+ * descriptor's data is the Toolbox's, kept as a Mac keeps it; the data of
+ * the types with numbers in them (typeSInt16, typeSInt32, typeType,
+ * typeEnumerated, typeIEEE64BitFloatingPoint, typeProcessSerialNumber,
+ * typeQDPoint, typeQDRectangle, typeFSS ...) is converted at these calls,
+ * so the program's side is in host order (an FSSpec its host record, whose
+ * size is sizeof(FSSpec)); other data is bytes, as it comes. */
+
+OSErr AECreateDesc(DescType typeCode, const void *dataPtr, Size dataSize, AEDesc *result);
+OSErr AECoercePtr(DescType typeCode, const void *dataPtr, Size dataSize, DescType toType, AEDesc *result);
+OSErr AEPutPtr(AEDescList *theAEDescList, SInt32 index, DescType typeCode, const void *dataPtr, Size dataSize);
+OSErr AEPutParamPtr(AERecord *theAERecord, AEKeyword theAEKeyword, DescType typeCode, const void *dataPtr,
+                    Size dataSize);
+OSErr AEPutAttributePtr(AppleEvent *theAppleEvent, AEKeyword theAEKeyword, DescType typeCode, const void *dataPtr,
+                        Size dataSize);
+OSErr AEGetNthPtr(const AEDescList *theAEDescList, SInt32 index, DescType desiredType, AEKeyword *theAEKeyword,
+                  DescType *typeCode, void *dataPtr, Size maximumSize, Size *actualSize);
+OSErr AEGetParamPtr(const AERecord *theAERecord, AEKeyword theAEKeyword, DescType desiredType, DescType *typeCode,
+                    void *dataPtr, Size maximumSize, Size *actualSize);
+OSErr AEGetAttributePtr(const AppleEvent *theAppleEvent, AEKeyword theAEKeyword, DescType desiredType,
+                        DescType *typeCode, void *dataPtr, Size maximumSize, Size *actualSize);
+OSErr AESizeOfNthItem(const AEDescList *theAEDescList, SInt32 index, DescType *typeCode, Size *dataSize);
+OSErr AESizeOfParam(const AERecord *theAERecord, AEKeyword theAEKeyword, DescType *typeCode, Size *dataSize);
+OSErr AESizeOfAttribute(const AppleEvent *theAppleEvent, AEKeyword theAEKeyword, DescType *typeCode, Size *dataSize);
+
+/* An empty descriptor (typeNull, no data). */
+void AEInitializeDesc(AEDesc *desc);
+/* The size of a descriptor's data, and up to max bytes of it into dst. */
+Size AEGetDescDataSize(const AEDesc *desc);
+OSErr AEGetDescData(const AEDesc *desc, void *dst, Size max);
+/* Its data replaced with a copy of len bytes, its type with type. */
+OSErr AEReplaceDescData(DescType type, const void *data, Size len, AEDesc *desc);
 
 /* ---- Resources ---- */
 

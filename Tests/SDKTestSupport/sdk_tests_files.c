@@ -461,3 +461,171 @@ const char *sdk_test_open_transport(void)
     BBDetachFromMachine();
     return NULL;
 }
+
+/* ---- The Apple Event Manager's descriptors, lists and records ---- */
+
+const char *sdk_test_apple_events(void)
+{
+    BBAttachToMachine();
+    AEDesc d;
+    AEInitializeDesc(&d);
+    CHECK(d.descriptorType == typeNull && d.dataHandle == NULL);
+    CHECK(AECreateDesc(typeChar, "hello", 5, &d) == noErr);
+    CHECK(d.descriptorType == typeChar && d.dataHandle != NULL);
+    CHECK((uintptr_t)d.dataHandle < 0x100000000ull); /* the Toolbox's handle */
+    char text[8] = { 0 };
+    CHECK(AEGetDescDataSize(&d) == 5 && AEGetDescData(&d, text, sizeof text) == noErr && !strcmp(text, "hello"));
+    AEDesc copy;
+    CHECK(AEDuplicateDesc(&d, &copy) == noErr && copy.dataHandle != d.dataHandle);
+    CHECK(AEReplaceDescData(typeChar, "bye", 3, &copy) == noErr && AEGetDescDataSize(&copy) == 3);
+
+    /* A list: items put by pointer and by descriptor, read back by number. */
+    AEDescList list;
+    CHECK(AECreateList(NULL, 0, false, &list) == noErr && list.descriptorType == typeAEList);
+    SInt32 n32 = 0x12345678;
+    CHECK(AEPutPtr(&list, 0, typeSInt32, &n32, sizeof n32) == noErr);
+    CHECK(AEPutDesc(&list, 0, &d) == noErr);
+    SInt32 items = 0;
+    CHECK(AECountItems(&list, &items) == noErr && items == 2);
+    AEKeyword key = 0;
+    DescType type = 0;
+    Size size = 0;
+    SInt32 got = 0;
+    CHECK(AEGetNthPtr(&list, 1, typeSInt32, &key, &type, &got, sizeof got, &size) == noErr);
+    CHECK(got == 0x12345678 && type == typeSInt32 && size == 4);
+    /* The buffer's bytes past what the call wrote are left as they were. */
+    char buf[16];
+    memset(buf, 'x', sizeof buf);
+    CHECK(AEGetNthPtr(&list, 2, typeChar, &key, &type, buf, sizeof buf, &size) == noErr);
+    CHECK(size == 5 && !memcmp(buf, "hellox", 6));
+    AEDesc second;
+    CHECK(AEGetNthDesc(&list, 2, typeWildCard, &key, &second) == noErr && second.descriptorType == typeChar);
+    CHECK(AESizeOfNthItem(&list, 2, &type, &size) == noErr && size == 5);
+    CHECK(AEDeleteItem(&list, 1) == noErr && AECountItems(&list, &items) == noErr && items == 1);
+    /* Coercion: a short to a long. */
+    SInt16 s16 = 300;
+    AEDesc coerced;
+    CHECK(AECoercePtr(typeSInt16, &s16, sizeof s16, typeSInt32, &coerced) == noErr);
+    CHECK(coerced.descriptorType == typeSInt32 && AEGetDescData(&coerced, &got, sizeof got) == noErr && got == 300);
+
+    /* An Apple event: its parameters and attributes. */
+    AppleEvent ev;
+    AEAddressDesc target;
+    OSType sig = 'TEST';
+    CHECK(AECreateDesc(typeApplSignature, &sig, sizeof sig, &target) == noErr);
+    CHECK(AECreateAppleEvent(kCoreEventClass, kAEOpenDocuments, &target, kAutoGenerateReturnID, kAnyTransactionID,
+                             &ev) == noErr);
+    CHECK(AEPutParamDesc(&ev, keyDirectObject, &list) == noErr);
+    CHECK(AEPutParamPtr(&ev, 'numb', typeSInt32, &n32, sizeof n32) == noErr);
+    got = 0;
+    CHECK(AEGetParamPtr(&ev, 'numb', typeSInt32, &type, &got, sizeof got, &size) == noErr && got == 0x12345678);
+    AEDescList back;
+    CHECK(AEGetParamDesc(&ev, keyDirectObject, typeAEList, &back) == noErr);
+    CHECK(AECountItems(&back, &items) == noErr && items == 1);
+    CHECK(AESizeOfParam(&ev, 'numb', &type, &size) == noErr && size == 4);
+    CHECK(AEDeleteParam(&ev, 'numb') == noErr && AESizeOfParam(&ev, 'numb', &type, &size) == errAEDescNotFound);
+    AEEventID id = 0;
+    CHECK(AEGetAttributePtr(&ev, keyEventIDAttr, typeType, &type, &id, sizeof id, &size) == noErr);
+    CHECK(id == kAEOpenDocuments);
+
+    AEDisposeDesc(&back);
+    AEDisposeDesc(&ev);
+    AEDisposeDesc(&target);
+    AEDisposeDesc(&coerced);
+    AEDisposeDesc(&second);
+    AEDisposeDesc(&list);
+    AEDisposeDesc(&copy);
+    CHECK(AEDisposeDesc(&d) == noErr && d.dataHandle == NULL && d.descriptorType == typeNull);
+    BBDetachFromMachine();
+    return NULL;
+}
+
+/* ---- Navigation Services, answered with a host path ---- */
+
+static machine_file_request seen;
+
+static bool answer_nav(const machine_file_request *rq, char *path, size_t pathsize, void *ctx)
+{
+    (void)ctx;
+    seen = *rq;
+    snprintf(path, pathsize, "%s", answer);
+    return true;
+}
+
+const char *sdk_test_navigation(const char *dir)
+{
+    BBAttachToMachine();
+    CHECK(NavServicesAvailable() && NavLoad() == noErr);
+    NavDialogOptions opts;
+    memset(&opts, 0xAA, sizeof opts);
+    CHECK(NavGetDefaultDialogOptions(&opts) == noErr);
+    CHECK(opts.dialogOptionFlags == kNavDefaultNavDlogOptions && opts.savedFileName[0] == 0);
+    pstr(opts.savedFileName, "Saved by Nav");
+    pstr(opts.message, "Save the document as:");
+
+    /* Save: the reply's selection is one FSSpec, of the answered file. */
+    snprintf(answer, sizeof answer, "%s/nav-saved.txt", dir);
+    machine_set_file_handler(answer_nav, NULL);
+    NavReplyRecord reply;
+    memset(&reply, 0, sizeof reply);
+    OSErr e = NavPutFile(NULL, &reply, &opts, NULL, 'TEXT', 'ttxt', NULL);
+    machine_set_file_handler(NULL, NULL);
+    CHECK(e == noErr);
+    CHECK(seen.save && !strcmp(seen.default_name, "Saved by Nav") && !strcmp(seen.prompt, "Save the document as:"));
+    CHECK(reply.validRecord && !reply.replacing);
+    SInt32 items = 0;
+    CHECK(AECountItems(&reply.selection, &items) == noErr && items == 1);
+    FSSpec spec;
+    AEKeyword key;
+    DescType type;
+    Size size;
+    CHECK(AEGetNthPtr(&reply.selection, 1, typeFSS, &key, &type, &spec, sizeof spec, &size) == noErr);
+    CHECK(spec.name[0] == 13 && !memcmp(spec.name + 1, "nav-saved.txt", 13));
+    CHECK(FSpCreate(&spec, 'ttxt', 'TEXT', smSystemScript) == noErr);
+    SInt16 ref;
+    CHECK(FSpOpenDF(&spec, fsRdWrPerm, &ref) == noErr);
+    long count = 5;
+    CHECK(FSWrite(ref, &count, "saved") == noErr && FSClose(ref) == noErr);
+    CHECK(NavCompleteSave(&reply, kNavTranslateInPlace) == noErr);
+    CHECK(NavDisposeReply(&reply) == noErr && !reply.validRecord);
+
+    /* Open, the types from a native handle's NavTypeList. */
+    Handle types = NewHandleClear(sizeof(NavTypeList) + sizeof(OSType));
+    NavTypeList *tl = (NavTypeList *)*types;
+    tl->componentSignature = 'ttxt';
+    tl->osTypeCount = 2;
+    tl->osType[0] = 'TEXT';
+    tl->osType[1] = 'PICT';
+    memset(&reply, 0, sizeof reply);
+    machine_set_file_handler(answer_nav, NULL);
+    e = NavGetFile(NULL, &reply, NULL, NULL, NULL, NULL, types, NULL);
+    machine_set_file_handler(NULL, NULL);
+    DisposeHandle(types);
+    CHECK(e == noErr && !seen.save && seen.ntypes == 2 && seen.types[0] == 'TEXT' && seen.types[1] == 'PICT');
+    CHECK(reply.validRecord);
+    CHECK(AEGetNthPtr(&reply.selection, 1, typeFSS, &key, &type, &spec, sizeof spec, &size) == noErr);
+    CHECK(FSpOpenDF(&spec, fsRdPerm, &ref) == noErr);
+    char five[6] = { 0 };
+    count = 5;
+    CHECK(FSRead(ref, &count, five) == noErr && !strcmp(five, "saved") && FSClose(ref) == noErr);
+    CHECK(NavDisposeReply(&reply) == noErr);
+
+    /* A folder, with the default location an FSSpec of the file. */
+    AEDesc where;
+    CHECK(AECreateDesc(typeFSS, &spec, sizeof spec, &where) == noErr);
+    snprintf(answer, sizeof answer, "%s", dir);
+    memset(&reply, 0, sizeof reply);
+    machine_set_file_handler(answer_nav, NULL);
+    e = NavChooseFolder(&where, &reply, NULL, NULL, NULL, NULL);
+    machine_set_file_handler(NULL, NULL);
+    AEDisposeDesc(&where);
+    CHECK(e == noErr && seen.folders && seen.directory[0]);
+    CHECK(reply.validRecord && NavDisposeReply(&reply) == noErr);
+
+    /* Asked to save changes, headless: the default button, Save. */
+    NavAskSaveChangesResult answer_given = 0;
+    CHECK(NavAskSaveChanges(&opts, kNavSaveChangesClosingDocument, &answer_given, NULL, NULL) == noErr);
+    CHECK(answer_given == kNavAskSaveChangesSave);
+    BBDetachFromMachine();
+    return NULL;
+}

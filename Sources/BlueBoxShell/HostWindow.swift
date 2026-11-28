@@ -804,6 +804,12 @@ nonisolated(unsafe) var appIcon: NSImage?
 /// Set when the command line already sent the launch event.
 nonisolated(unsafe) var launchDocumentsSent = false
 
+/// The emulator thread's usual body (both hosts'): the machine run until
+/// it stops.
+@Sendable func runMachine() {
+    while !machine_halted() { _ = machine_run(1_000_000) }
+}
+
 final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     let title: String
     var window: NSWindow!
@@ -811,7 +817,14 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     /// Scripted input (--keys), posted live once the machine runs.
     var script: [String] = []
 
-    init(title: String) { self.title = title }
+    /// The emulator thread's body: the machine run until it stops, or a
+    /// native program's main (runNativeProgram).
+    let emulatorBody: @Sendable () -> Void
+
+    init(title: String, body: @escaping @Sendable () -> Void = runMachine) {
+        self.title = title
+        emulatorBody = body
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) { HostAppleEvents.shared.install() }
     func application(_ application: NSApplication, open urls: [URL]) { launchEvents.open(urls) }
@@ -873,11 +886,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         Suspender.shared.listen()
 
         // Run the machine off the main thread.
-        Thread.detachNewThread {
-            while !machine_halted() {
-                _ = machine_run(1_000_000)
-            }
-        }
+        Thread.detachNewThread(emulatorBody)
         // Scripted input from its own thread, with wall-clock pauses, as
         // in rootless mode.
         let script = self.script
@@ -1010,7 +1019,8 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 }
 
 /// Show the classic screen in a window until the app quits.  Never returns.
-@MainActor func runHostWindow(title: String, icon: NSImage?, script: [String] = []) -> Never {
+@MainActor func runHostWindow(title: String, icon: NSImage?, script: [String] = [],
+                              body: @escaping @Sendable () -> Void = runMachine) -> Never {
     nameProcess(title)
     machine_attach_host(true)
     let app = NSApplication.shared
@@ -1033,7 +1043,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     NativeControls.install()
     if !speechBackend.hasPrefix("record:") { ClassicSpeech.shared.install(avspeech: speechBackend == "avspeech") }
     NotificationRelay.shared.install()
-    let delegate = HostDelegate(title: title)
+    let delegate = HostDelegate(title: title, body: body)
     delegate.script = script
     app.delegate = delegate
     Suspender.shared.installHibernateKey()

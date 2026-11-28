@@ -82,6 +82,24 @@ extension BlueBox {
             #expect(passes(sdk_test_files(dir.path)))
         }
 
+        /// The Apple Event Manager's descriptors from native code: data in
+        /// and out (an out buffer's untouched bytes kept), lists, coercion,
+        /// an Apple event's parameters and attributes.
+        @Test func appleEventDescriptors() {
+            launch()
+            #expect(passes(sdk_test_apple_events()))
+        }
+
+        /// Navigation Services: NavPutFile's reply an FSSpec the program
+        /// writes, NavGetFile with a NavTypeList in a native handle, a
+        /// folder from a default location, and NavAskSaveChanges.
+        @Test func navigationServices() {
+            launch()
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(passes(sdk_test_navigation(dir.path)))
+        }
+
         /// Open Transport from native code against a web server on
         /// 127.0.0.1: names, a TCP endpoint's bind, connect, send and
         /// receive to the orderly release with a native notifier, a UDP
@@ -104,6 +122,15 @@ extension BlueBox {
             let shot = tempDir().appendingPathComponent("native.png").path
             #expect(passes(sdk_test_bbrun(shot)))
             #expect(FileManager.default.fileExists(atPath: shot))
+        }
+
+        /// A windowed run as the shell's host makes it, with a host of the
+        /// test's own: BBRun hands it the stub and the options, main runs on
+        /// a thread of its own that owns the machine, reads the input the
+        /// host posts while it waits, and its return stops the machine as a
+        /// quit.
+        @Test func bbRunWithoutHeadlessUsesTheWindowedHost() {
+            #expect(passes(sdk_test_bbrun_windowed()))
         }
     }
 }

@@ -4,7 +4,8 @@ New programs written against the classic Toolbox as native 64-bit host
 code: a C header and library, `BlueBoxSDK`, that put the Toolbox Blue Box
 already implements for 68k and PowerPC programs in front of host code, in
 host byte order and with 64-bit pointers.  This note is the design; the
-first two slices of it are built (see "What the slices have").
+first slices of it are built (see "What the slices have"), and native
+programs run headless or in windows ("Windowed runs").
 
 ## The shape of it
 
@@ -33,7 +34,7 @@ calls it **on the thread that owns the machine**, directly, as an
 ordinary C call: no message passing, no locks.  That thread is the one
 `BBRun` calls the program's main on.
 
-- Headless (this slice): `BBRun` boots the machine on the calling
+- Headless (`--headless`): `BBRun` boots the machine on the calling
   thread, launches a stub application (below) and calls the program's
   main there.  Scripted input and screenshots are the same `--keys`
   steps `bluebox run --headless` takes, due at the machine's instruction
@@ -42,15 +43,14 @@ ordinary C call: no message passing, no locks.  That thread is the one
   none moves it on (`machine_idle_for`), as far as the next scripted step
   when the program sleeps in `WaitNextEvent`.  So a native program's loop
   meets the script the same way a 68k program's does.
-- Windowed (next): the shell's host (HostRootless, AppKit) owns the
-  process's main thread and runs the machine on its emulator thread, as it
-  does now for a classic program; for a native program that thread calls
-  the program's main instead of `machine_run`.  The program never runs on
-  AppKit's thread, and the host side needs nothing new: the Event
-  Manager already sleeps for host input (`host_attached`) inside
-  `WaitNextEvent`.  This needs the shell's host moved out of the `bluebox`
-  executable into a library target both link; "Windowed runs: the plan"
-  below says how, and why it waits.
+- Windowed (without `--headless`, for a program linking
+  `BlueBoxSDKWindowed`): the shell's host (rootless windows, AppKit) owns
+  the process's main thread and runs the machine on its emulator thread,
+  as it does for a classic program; for a native program that thread
+  calls the program's main instead of `machine_run`.  The program never
+  runs on AppKit's thread, and the Event Manager's waits for host input
+  (`host_attached`) inside `WaitNextEvent` are what they are for a classic
+  program.  "Windowed runs" below has the details.
 
 Calls from any other thread are a programming error (as Toolbox calls
 from an interrupt were); the runtime notes the owning thread so a debug
@@ -329,8 +329,39 @@ The second slice (2026-11-27):
   release, a notifier's events, a UDP datagram, asynchronous calls
   completing with the program's records).
 
-Not yet: Navigation Services (its reply's `AEDescList` needs the Apple
-Event Manager's descriptor calls in the SDK first), `OTOptionManagement`
+The third slice (2026-11-27), besides windowed runs:
+
+- The Apple Event Manager's descriptors, lists, records and events
+  (`AECreateDesc`, `AEDisposeDesc`, `AEDuplicateDesc`, `AECoercePtr`,
+  `AECoerceDesc`, `AECreateList`, `AECountItems`, `AEPutPtr`, `AEPutDesc`,
+  `AEGetNthPtr`, `AEGetNthDesc`, `AESizeOfNthItem`, `AEDeleteItem`, the
+  `Param` and `Attribute` calls, `AECreateAppleEvent`, and Carbon's
+  `AEInitializeDesc`, `AEGetDescDataSize`, `AEGetDescData`,
+  `AEReplaceDescData`).  An `AEDesc` is a host record whose `dataHandle`
+  is the Toolbox's handle (a `TBHandle`); the data stays as a Mac keeps it,
+  big-endian, so the Toolbox's descriptors and the program's are one, and
+  the calls taking or giving data by pointer (`sdk_ae.c`) convert the
+  types with numbers in them (the integers, floats, four-character codes,
+  a process serial number, a `Point`, a `Rect`, an `FSSpec`, whose host
+  record is larger and whose size is the host's).  Text and other bytes
+  go as they are.  Sending events (`AESend`) and handlers are not in yet.
+- Navigation Services on the host's panels: `NavGetFile`, `NavChooseFile`,
+  `NavChooseFolder`, `NavChooseVolume`, `NavChooseObject`, `NavNewFolder`,
+  `NavPutFile`, `NavDisposeReply`, `NavCompleteSave`, `NavTranslateFile`,
+  `NavAskSaveChanges`, `NavCustomAskSaveChanges`, `NavAskDiscardChanges`,
+  `NavGetDefaultDialogOptions` and the rest.  `NavDialogOptions` and
+  `NavReplyRecord` are host records; the reply's selection is an
+  `AEDescList` of `FSSpec`s; a type list is a native handle holding a
+  `NavTypeList` in host order (`native_handles` in the yaml: a guest copy
+  for the call).  The event, preview and object filter procedures are not
+  taken yet (NULL); headless, `--file-answer` answers the panels as it
+  does Standard File's.
+- Generator: record fields holding a Toolbox reference, a native handle
+  converted for a call, byte counts spelt `Size` (`sizes` in the yaml).
+- Tests: `appleEventDescriptors` and `navigationServices` in
+  `NativeSDKTests`.
+
+Not yet: `OTOptionManagement`
 and options converted by field, the volume calls that fill a buffer of the
 program's (`PBHGetVolParms`), and the custom Standard File calls
 (`CustomPutFile`, `CustomGetFile`: their dialog hooks take `yourDataPtr`,
@@ -343,46 +374,60 @@ that imports Carbon or AppKit sees Apple's deprecated `NewPtr`,
 `EventRecord` and the rest under the same C names, and cannot use both;
 Foundation alone is fine.
 
-## Windowed runs: the plan
+## Windowed runs
 
-Running a native program in windows means the shell's host (AppKit on
-the main thread, the machine on an emulator thread) running the
-program's main on that emulator thread.  The host's two places that
-start the machine (`HostWindow.swift`'s and `HostRootless.swift`'s
-`Thread.detachNewThread { while !machine_halted() { machine_run } }`)
-are the only ones that change: they take the emulator thread's body as
-a closure, the `machine_run` loop by default; for a native program it
-attaches the SDK to that thread (`BBAttachToMachine`, so `sdk_enter`'s
-owner is the emulator thread) and calls the program's main.
+A native program runs in windows as a classic one does: the shell's host
+(AppKit on the main thread, the machine on an emulator thread) runs it,
+and the program's main runs where the machine's run would.
 
-What makes it large is where the host lives.  The `bluebox` executable's
-30 files form one closure: the windowed hosts reach `Suspender`,
-`Vsync`, `DragOut`, the settings, the debugger, the registry, the save
-points and `main.swift`'s globals, and those reach most of the rest.
-Moving the host into a library both `bluebox` and a native program link
-is therefore a move of nearly the whole executable into a `BlueBoxShell`
-target, with `main.swift` split into its globals (to the library) and a
-one-line `main` (staying), and every declaration used across the new
-module boundary marked `package` (Swift 5.9's package access, so nothing
-becomes public API).  That is mechanical but touches every file of
-`Sources/bluebox`, which the hostproc (M21 phase 2) and standalone (M15)
-work are changing at the same time; it is best done as its own commit
-right after those land, with nothing else in it:
-
-1. `git mv` the files but `main.swift` into `Sources/BlueBoxShell`;
-   split `main.swift`; add `package` where the compiler asks for it.
-   The `bluebox` executable depends on `BlueBoxShell`; behaviour is
-   unchanged (the full test suite and a walk check it).
-2. In the hosts, the emulator thread's body as a closure (above), and an
-   entry for a native run: `blueboxShellRunNative(argc, argv, main)`,
-   `@_cdecl`, which sets the shell up as `bluebox run` does for a
-   program (the stub application launched, rootless by default) and
-   starts AppKit.
-3. A small product, `BlueBoxSDKWindowed` (Swift, depending on
-   `BlueBoxShell` and `BlueBoxSDK`), whose start-up registers that entry
-   with the SDK (`BBSetWindowedHost`); `BBRun` without `--headless` calls
-   it, and a program that links only `BlueBoxSDK` keeps the headless-only
-   message it has now.  The samples link `BlueBoxSDKWindowed`.
+- **The shell is a library.**  `Sources/BlueBoxShell` is the whole of
+  what was the `bluebox` executable (the commands, both hosts, the
+  launcher, settings, the debugger, save points); `bluebox` itself is a
+  one-line `main.swift` calling `blueboxMain()`, the one declaration used
+  across the boundary (`package` access, so nothing became public API).
+- **The emulator thread's body is a closure.**  The two hosts
+  (`HostWindow.swift`'s screen in a window, `HostRootless.swift`'s
+  rootless windows) take it as `body`, `runMachine` (the `machine_run`
+  loop) by default.
+- **The entry.**  `BBRun` without `--headless` writes the stub
+  application as it does headless, and hands it to the windowed host
+  registered with `BBSetWindowedHost`, with its own options as `bluebox
+  run` takes them (`--keys`, `--screen WxH`, `--log`, `--speech-record F`
+  as `--speech record:F`, `--file-answer`).  The shell's
+  (`bb_shell_run_native`, `NativeRun.swift`) runs `bluebox run`'s
+  `runCommand` on the stub (the settings, the screen covering the display,
+  the native window frames, sound, speech, printing, the clipboard, file
+  panels: all as for a classic program, rootless unless `--screen` asks
+  for the screen in a window) with the program's main as the hosts'
+  `body`.  It never returns: the process ends as a classic run's does.
+- **`BlueBoxSDKWindowed`** (a product and a small C target) registers the
+  shell's host before `main` (a constructor), so a program that links it
+  runs windowed with no call of its own; `BBUseShellHost()` does the same
+  by hand.  A program linking only `BlueBoxSDK` stays headless-only (and
+  says so without `--headless`).  The samples link it.
+- **On the emulator thread** the SDK starts a thread of its own with a
+  main thread's stack (8 MB; the host's threads have half a megabyte),
+  which attaches to the machine (`sdk_enter`'s owner, the screen's
+  publishing thread), initialises the managers and calls main.  main
+  returning, or `ExitToShell`, stops the machine as a classic program's
+  quit does ("ExitToShell"), and the host's next tick ends the process.
+- **Time is the host's.**  Headless, each call moves the instruction clock
+  on by a 68k call's time; windowed, the clock is the wall's, and at the
+  end of an outermost Toolbox call, once a millisecond at most, the SDK
+  does what the end of an emulated program's slice does
+  (`machine_native_slice`): the ticks brought up to date, the screen
+  published to the host, a suspended machine's stop, the Time Manager's
+  and the Event Manager's interrupt-time work.  So a loop of the program's
+  own (drawing while `StillDown`) is shown as it draws, and Suspend
+  (from the shell or the host's menu) parks the program at its next call.
+- **What a native run does not do**: hibernate or make save points (its
+  state is the host's own memory; the host says "this run cannot be
+  hibernated"), re-execute itself in a bundle of the program's name (it
+  is its own executable, named as the Dock shows it), enter the run
+  registry, or relaunch itself at another depth.  MacsBug's break stops
+  emulated code only, of which a native program has none.  A classic
+  program the native one launches (`LaunchApplication`) would be started
+  with the native executable; that is not supported yet.
 
 A cheaper route was considered and left: the native program built as a
 plug-in bundle that `bluebox run --native` loads (`-bundle_loader`), so
@@ -393,11 +438,10 @@ executable) wants.
 
 ## Next
 
-- Windowed native programs (the plan above).
 - Printing (`THPrint` and the Printing Manager's calls; a native handle
   kept in step with a guest copy for calls that keep it), Navigation
-  Services (with the Apple Event Manager's descriptor calls), the Scrap
-  Manager's own calls, sound.
+  Services' event and filter procedures, `AESend` and Apple event
+  handlers, the Scrap Manager's own calls, sound.
 - More of the generated surface: every manager whose `tb_*` routines
   take only types the generator marshals is a list entry in `sdk.yaml`;
   definition procedures (`WDEF`, `CDEF`, `LDEF`, `MDEF`) and user items as

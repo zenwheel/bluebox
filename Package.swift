@@ -44,6 +44,8 @@ let package = Package(
         .executable(name: "BlueBoxPreview", targets: ["BlueBoxPreview"]),
         // The native SDK (M11, docs/SDK.md) and its samples.
         .library(name: "BlueBoxSDK", targets: ["BlueBoxSDK"]),
+        // A native program linking this runs in windows on the shell's host.
+        .library(name: "BlueBoxSDKWindowed", targets: ["BlueBoxSDKWindowed"]),
         .executable(name: "SDKTextEdit", targets: ["SDKTextEdit"]),
         .executable(name: "SDKSketch", targets: ["SDKSketch"]),
         .executable(name: "SDKFetch", targets: ["SDKFetch"]),
@@ -96,17 +98,22 @@ let package = Package(
         .target(name: "ClassicFiles", dependencies: ["ForkStore", "CCore"]),
         // Host-side helpers: Finder icons and document types, keyboard layouts, printing to PDF.
         .target(name: "BlueBoxHost", dependencies: ["ClassicFiles", "Toolbox", "ForkStore", "CCore"]),
-        // Command-line tool: run, import, install, apps, rsrc, inspect.
+        // The shell: the command line's commands (run, import, install, apps,
+        // rsrc, inspect ...), the windowed hosts, the launcher and its
+        // settings, as a library the `bluebox` executable and native
+        // programs' windowed runs (BlueBoxSDKWindowed) link.
         // Sparkle is weakly linked: the program also runs on its own, outside
         // Blue Box.app (copied onto the PATH), where there is no framework;
         // in the app it is found in Contents/Frameworks.
-        .executableTarget(name: "bluebox",
-                          dependencies: ["BlueBoxHost", "Toolbox", "ForkStore", "CCore",
-                                         .product(name: "Sparkle", package: "Sparkle",
-                                                  condition: .when(platforms: [.macOS]))],
-                          linkerSettings: [.unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "Sparkle",
-                                                         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"],
-                                                        .when(platforms: [.macOS]))]),
+        .target(name: "BlueBoxShell",
+                dependencies: ["BlueBoxHost", "Toolbox", "ForkStore", "CCore",
+                               .product(name: "Sparkle", package: "Sparkle",
+                                        condition: .when(platforms: [.macOS]))],
+                linkerSettings: [.unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "Sparkle",
+                                               "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"],
+                                              .when(platforms: [.macOS]))]),
+        // Command-line tool: BlueBoxShell's main.
+        .executableTarget(name: "bluebox", dependencies: ["BlueBoxShell"]),
         // Blue Box After Dark.saver: After Dark modules as a macOS screen saver
         // (macOS only; empty elsewhere).
         .target(name: "BlueBoxSaver", dependencies: ["Toolbox", "ForkStore", "CCore", "BlueBoxHost"],
@@ -125,13 +132,17 @@ let package = Package(
                 // Textual includes of the core's headers: its module would bring in
                 // tb_internal.h, whose constants have the public header's names.
                 cSettings: sdkWarnings + [.unsafeFlags(["-fno-modules"])]),
+        // Windowed runs: the shell's host handed to BBRun before main
+        // (BlueBoxShell's NativeRun.swift).
+        .target(name: "BlueBoxSDKWindowed", dependencies: ["BlueBoxSDK", "BlueBoxShell"], cSettings: sdkWarnings),
         // Its samples: a text editor in C, a drawing program in Swift, an
-        // HTTP downloader in C (Open Transport, Standard File, the File Manager).
-        .executableTarget(name: "SDKTextEdit", dependencies: ["BlueBoxSDK"], path: "Samples/SDKTextEdit",
+        // HTTP downloader in C (Open Transport, Standard File, the File
+        // Manager), each windowed or headless.
+        .executableTarget(name: "SDKTextEdit", dependencies: ["BlueBoxSDK", "BlueBoxSDKWindowed"], path: "Samples/SDKTextEdit",
                           cSettings: sdkWarnings),
-        .executableTarget(name: "SDKSketch", dependencies: ["BlueBoxSDK"], path: "Samples/SDKSketch",
+        .executableTarget(name: "SDKSketch", dependencies: ["BlueBoxSDK", "BlueBoxSDKWindowed"], path: "Samples/SDKSketch",
                           swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "SDKFetch", dependencies: ["BlueBoxSDK"], path: "Samples/SDKFetch",
+        .executableTarget(name: "SDKFetch", dependencies: ["BlueBoxSDK", "BlueBoxSDKWindowed"], path: "Samples/SDKFetch",
                           cSettings: sdkWarnings + [.unsafeFlags(["-Wno-four-char-constants"])]),
         // The native SDK's tests, in C (the test target's Swift sees Carbon's
         // classic names too).

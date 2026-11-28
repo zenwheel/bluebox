@@ -50,6 +50,8 @@ class SDK:
         self.pb_records = list(spec.get("pb_records") or [])
         self.pb_unions = dict(spec.get("pb_unions") or {})
         self.buffers = spec.get("buffers") or {}
+        self.native_handles = spec.get("native_handles") or {}
+        self.sizes = spec.get("sizes") or {}
         self.arrays = spec.get("arrays") or {}
         self.ignore = spec.get("ignore") or {}
         self.const = spec.get("const") or {}
@@ -82,7 +84,10 @@ class SDK:
 
     def scalar_type(self, t):
         names = self.chain(t)
-        for special in ("Boolean", "OSErr", "OSType", "ResType"):
+        for special in ("Boolean", "OSErr", "DescType", "AEKeyword", "AEEventClass", "AEEventID", "AEReturnID",
+                        "AETransactionID", "ScriptCode", "NavDialogOptionFlags", "NavAskSaveChangesAction",
+                        "NavAskSaveChangesResult", "NavAskDiscardChangesResult", "NavTranslationOptions",
+                        "OSType", "ResType"):
             if special in names:
                 return special
         ti = gen.type_info(t)
@@ -104,6 +109,13 @@ class SDK:
             return ("array", "const " + a["type"] + " *", a)
         if fname in self.buffers and aname in self.buffers[fname]:
             return ("buffer", "const void *", self.buffers[fname][aname])
+        if aname in (self.native_handles.get(fname) or {}):
+            return ("native_handle", "Handle", self.native_handles[fname][aname])
+        if aname in (self.sizes.get(fname) or []):
+            # a byte count the classic interfaces spell Size (a long here)
+            if t.endswith("*"):
+                return ("scalar_ptr", "Size *", ("Size", 4))
+            return ("scalar", "Size", None)
         if t in self.callbacks:
             return ("callback", t, None)
         obj = self.object_of(t)
@@ -253,6 +265,12 @@ def gen_records(sdk):
                 w = {1: "8", 2: "16", 4: "32"}[ti.size]
                 put.append(f"    wr{w}(g + {off}u, (uint{w}_t)n->{name});\n")
                 get.append(f"    n->{name} = (short)rd{w}(g + {off}u);\n")
+            elif sdk.object_of(gen.clean(m["type"])):
+                # a reference the record holds (an AEDesc's dataHandle)
+                ref = sdk.object_of(gen.clean(m["type"]))
+                h.append(f"    {ref} {name};\n")
+                put.append(f"    wr32(g + {off}u, SDK_G(n->{name}));\n")
+                get.append(f"    n->{name} = ({ref})SDK_N(rd32(g + {off}u));\n")
             elif ctype in sdk.records:
                 h.append(f"    {ctype} {name};\n")
                 put.append(f"    put_{ctype}(g + {off}u, &n->{name});\n")
@@ -332,6 +350,13 @@ def gen_function(sdk, name):
             # the length expression may use arguments not yet declared in
             # C order: computed after all parameters are known (below)
             pre.append(("buffer", an, extra))
+        elif kind == "native_handle":
+            # a handle of the program's (host memory) the call only reads:
+            # a guest copy for the call, converted as its record says
+            params.append(f"{ntype} {an}")
+            pre.append(f"    gaddr {g} = sdk_{extra}_handle_in({an});\n")
+            post.append(f"    if ({g})\n        tb_DisposeHandle({g});\n")
+            call.append(g)
         elif kind == "array":
             # scalars in host order, each written big-endian
             size = gen.type_info(extra["type"]).size

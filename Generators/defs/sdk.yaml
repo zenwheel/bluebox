@@ -10,7 +10,8 @@
 - sdk:
     # Host-order records, copied in and out at the call.
     records: [Point, Rect, RGBColor, Pattern, EventRecord, PenState, FontInfo,
-              FInfo, FXInfo, DInfo, DXInfo, FSSpec, StandardFileReply, SFReply]
+              FInfo, FXInfo, DInfo, DXInfo, FSSpec, StandardFileReply, SFReply,
+              AEDesc, NavDialogOptions, NavReplyRecord]
     # Records the host's MacTypes.h defines on macOS: spelt as it spells
     # them (fields of short), and left to it when it came first.
     host_records: [Point, Rect]
@@ -151,6 +152,21 @@
          FindFolder, CloseResFile, UseResFile, CurResFile, UpdateResFile]
       Standard File: [StandardPutFile, StandardGetFile, SFPutFile, SFGetFile]
       Speech: [SpeakString, SpeechBusy]
+      # The Apple Event Manager's descriptors, lists and records (an
+      # AEDesc's dataHandle is the Toolbox's handle: a TBHandle).  The calls
+      # taking or giving a descriptor's data by pointer are sdk_ae.c's: the
+      # data of the types with numbers in them is converted.
+      Apple Events:
+        [AEDisposeDesc, AEDuplicateDesc, AECoerceDesc, AECreateList, AECountItems, AEPutDesc,
+         AEGetNthDesc, AEDeleteItem, AEPutParamDesc, AEGetParamDesc, AEDeleteParam, AECreateAppleEvent,
+         AEPutAttributeDesc, AEGetAttributeDesc]
+      # Navigation Services on the host's panels (navigation.c): the event,
+      # preview and filter procedures are not taken yet (pass NULL).
+      Navigation Services:
+        [NavLoad, NavUnload, NavLibraryVersion, NavServicesCanRun, NavServicesAvailable,
+         NavGetDefaultDialogOptions, NavGetFile, NavChooseFile, NavChooseFolder, NavChooseVolume,
+         NavChooseObject, NavNewFolder, NavPutFile, NavDisposeReply, NavCompleteSave, NavTranslateFile,
+         NavAskSaveChanges, NavCustomAskSaveChanges, NavAskDiscardChanges]
 
     # Buffers passed by host pointer: the argument and the C expression (of
     # the native arguments) giving how many bytes the call reads.
@@ -159,6 +175,20 @@
       TextWidth: {tb: "(size_t)(uint16_t)fb + (size_t)(uint16_t)bc"}
       TEInsert: {p: "ln > 0 ? (size_t)ln : 0"}
       TESetText: {p: "ln > 0 ? (size_t)ln : 0"}
+      AECreateList: {list_elt_prefix: "list_elt_prefix_size > 0 ? (size_t)list_elt_prefix_size : 0"}
+
+    # Byte counts the classic interfaces spell Size, which the definitions
+    # spell as 32-bit integers: Size (a long) in the header, so classic code
+    # passing a Size or its address compiles unchanged.
+    sizes:
+      AECreateList: [list_elt_prefix_size]
+
+    # Handles of the program's own (host memory) a call only reads: a guest
+    # copy for the call, converted as the record named (sdk_<record>_handle_in:
+    # a NavTypeList in host order, made with NewHandle).
+    native_handles:
+      NavGetFile: {typeList: NavTypeList}
+      NavChooseFile: {typeList: NavTypeList}
 
     # Arrays of scalars passed by host pointer, each element written in the
     # guest's byte order: the argument, the element type and the count.
@@ -179,6 +209,16 @@
       StandardAlert: [param]
       SFPutFile: [dh]
       SFGetFile: [dh]
+      NavGetFile: [eventProc, previewProc, filterProc, callBackUD]
+      NavChooseFile: [eventProc, previewProc, filterProc, callBackUD]
+      NavChooseFolder: [eventProc, filterProc, callBackUD]
+      NavChooseVolume: [eventProc, filterProc, callBackUD]
+      NavChooseObject: [eventProc, filterProc, callBackUD]
+      NavNewFolder: [eventProc, callBackUD]
+      NavPutFile: [eventProc, callBackUD]
+      NavAskSaveChanges: [eventProc, callBackUD]
+      NavCustomAskSaveChanges: [eventProc, callBackUD]
+      NavAskDiscardChanges: [eventProc, callBackUD]
 
     # The item list NewDialog takes is a handle the dialog keeps: a TBHandle
     # (BBNewDialogItems makes one from a host copy of a DITL).
@@ -205,6 +245,26 @@
       FSpExchangeFiles: [src, dst]
       FSpOpenResFile: [spec]
       FSpCreateResFile: [spec]
+      AECoerceDesc: [desc]
+      AEDuplicateDesc: [src]
+      AECountItems: [list]
+      AEPutDesc: [desc]
+      AEGetNthDesc: [list]
+      AEPutParamDesc: [desc]
+      AEGetParamDesc: [record]
+      AECreateAppleEvent: [target]
+      AEPutAttributeDesc: [desc]
+      AEGetAttributeDesc: [evt]
+      NavGetFile: [defaultLocation, dialogOptions]
+      NavChooseFile: [defaultLocation, dialogOptions]
+      NavChooseFolder: [defaultLocation, dialogOptions]
+      NavChooseVolume: [defaultLocation, dialogOptions]
+      NavChooseObject: [defaultLocation, dialogOptions]
+      NavNewFolder: [defaultLocation, dialogOptions]
+      NavPutFile: [defaultLocation, dialogOptions]
+      NavAskSaveChanges: [dialogOptions]
+      NavCustomAskSaveChanges: [dialogOptions]
+      NavAskDiscardChanges: [dialogOptions]
 
     # Accessors to fields of the Toolbox's records (Carbon's, mostly):
     # `of` is the reference, `field` the record and field; deref when the

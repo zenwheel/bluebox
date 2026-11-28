@@ -410,9 +410,14 @@ final class TransientView: NSView {
     /// its screen saver running, the host itself asleep.
     var awayReasons = Set<String>()
 
-    init(title: String, background: Bool = false) {
+    /// The emulator thread's body: the machine run until it stops, or a
+    /// native program's main (runNativeProgram).
+    let emulatorBody: @Sendable () -> Void
+
+    init(title: String, background: Bool = false, body: @escaping @Sendable () -> Void = runMachine) {
         self.title = title
         self.background = background
+        emulatorBody = body
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) { HostAppleEvents.shared.install() }
@@ -560,9 +565,7 @@ final class TransientView: NSView {
         // Manager's outline would show only where it crosses a window.
         machine_set_live_window_drag(true)
         let script = self.script
-        Thread.detachNewThread {
-            while !machine_halted() { _ = machine_run(1_000_000) }
-        }
+        Thread.detachNewThread(emulatorBody)
         if !script.isEmpty {
             // Scripted input from its own thread, with wall-clock pauses
             // (the emulator thread sleeps while the app waits for events).
@@ -1214,7 +1217,8 @@ func postScriptLive(_ script: [String]) {
 }
 
 /// Run with rootless windows and the native menu bar until the app quits.
-@MainActor func runRootless(title: String, icon: NSImage?, script: [String] = [], background: Bool = false) -> Never {
+@MainActor func runRootless(title: String, icon: NSImage?, script: [String] = [], background: Bool = false,
+                            body: @escaping @Sendable () -> Void = runMachine) -> Never {
     nameProcess(title)
     machine_attach_host(true)
     let app = NSApplication.shared
@@ -1236,7 +1240,7 @@ func postScriptLive(_ script: [String]) {
     NativeControls.install()
     if !speechBackend.hasPrefix("record:") { ClassicSpeech.shared.install(avspeech: speechBackend == "avspeech") }
     NotificationRelay.shared.install()
-    let host = RootlessHost(title: title, background: background)
+    let host = RootlessHost(title: title, background: background, body: body)
     host.script = script
     app.delegate = host
     app.run()

@@ -2,9 +2,11 @@
  * The native SDK's tests (sdk_tests.h): native code using the SDK as a
  * program would, checking what comes back.
  */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "BlueBoxSDK.h"
 #include "machine.h"
@@ -340,6 +342,101 @@ const char *sdk_test_bbrun(const char *png)
     CHECK(result == 7);
     CHECK(extra_seen); /* the runtime's options are its own, the rest the program's */
     CHECK(!strcmp(typed, "Hi there"));
+    CHECK(BBQuitRequested());
+    return NULL;
+}
+
+/* BBRun without --headless, on a windowed host of the test's own in place
+ * of the shell's: it is handed the stub application and the run's options
+ * as `bluebox run` takes them, boots the machine and launches the stub as
+ * the shell does, attaches itself as a host and calls the body on a thread
+ * of its own (the emulator thread); main runs on a thread of the SDK's,
+ * reads the keys the host posts in the host's waits, and ends the run. */
+static char host_opts[512], host_app[1200];
+static bool host_app_there, host_launched;
+static pthread_t body_thread, main_thread;
+static char win_typed[16];
+static int win_extra;
+
+static int windowed_main(int argc, char **argv)
+{
+    main_thread = pthread_self();
+    win_extra = argc == 2 && !strcmp(argv[1], "extra");
+    Rect r = { 40, 10, 200, 300 };
+    Str255 t;
+    pstr(t, "Windowed");
+    WindowRef w = NewWindow(NULL, &r, t, true, documentProc, (WindowRef)-1, false, 0);
+    SetPort(w);
+    EventRecord ev;
+    size_t n = 0;
+    while (!BBQuitRequested()) {
+        if (!WaitNextEvent(everyEvent, &ev, 30, NULL) || ev.what != keyDown)
+            continue;
+        char ch = (char)(ev.message & charCodeMask);
+        if (ch == 'q')
+            break;
+        if (n < sizeof win_typed - 1)
+            win_typed[n++] = ch;
+    }
+    win_typed[n] = 0;
+    DisposeWindow(w);
+    return 9;
+}
+
+static void *host_body(void *body)
+{
+    body_thread = pthread_self();
+    ((void (*)(void))body)();
+    return NULL;
+}
+
+static void test_host(const char *app, int noptions, const char *const *options, void (*body)(void))
+{
+    snprintf(host_app, sizeof host_app, "%s", app);
+    host_app_there = access(app, F_OK) == 0;
+    host_opts[0] = 0;
+    for (int i = 0; i < noptions; i++) {
+        strncat(host_opts, options[i], sizeof host_opts - strlen(host_opts) - 2);
+        strcat(host_opts, i + 1 < noptions ? " " : "");
+    }
+    char err[256];
+    host_launched = machine_boot(false) && machine_launch(app, err, sizeof err);
+    if (!host_launched)
+        return;
+    machine_attach_host(true);
+    pthread_t t;
+    pthread_create(&t, NULL, host_body, (void *)body);
+    /* Input as a host sends it, while the program waits for it. */
+    static const struct { int ch, code; } keys[] = { { 'h', 4 }, { 'i', 34 }, { 'q', 12 } };
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        usleep(50000);
+        machine_post_key(keys[i].ch, keys[i].code, 0, 1, 0);
+        machine_post_key(keys[i].ch, keys[i].code, 0, 0, 0);
+    }
+    pthread_join(t, NULL);
+    machine_attach_host(false);
+}
+
+const char *sdk_test_bbrun_windowed(void)
+{
+    char *argv[] = { "NativeWindowed", "--keys", "wait:1", "--screen", "512x384", "--speech-record", "/dev/null",
+                     "--file-answer", "/tmp/answer", "extra", NULL };
+    win_typed[0] = 0;
+    win_extra = 0;
+    BBSetWindowedHost(test_host);
+    int result = BBRun(10, argv, windowed_main);
+    BBSetWindowedHost(NULL);
+    CHECK(host_launched);
+    CHECK(host_app_there); /* the stub, written for the host to launch */
+    CHECK(strstr(host_app, "/NativeWindowed") != NULL);
+    CHECK(access(host_app, F_OK) != 0); /* and gone once the run is over */
+    CHECK(!strcmp(host_opts, "--keys wait:1 --screen 512x384 --speech record:/dev/null --file-answer /tmp/answer"));
+    CHECK(result == 9);
+    CHECK(win_extra);
+    CHECK(!strcmp(win_typed, "hi"));
+    /* main on a thread of its own, not the host's emulator thread nor this one */
+    CHECK(!pthread_equal(main_thread, body_thread) && !pthread_equal(main_thread, pthread_self()));
+    CHECK(machine_halted() && !strcmp(machine_halt_reason(), "ExitToShell (main returned)"));
     CHECK(BBQuitRequested());
     return NULL;
 }

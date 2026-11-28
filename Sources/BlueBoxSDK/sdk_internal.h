@@ -47,6 +47,9 @@ gaddr sdk_pstr_in(sdk_frame *f, const unsigned char *s);
 void sdk_pstr_out(gaddr g, unsigned char *s);
 /* n bytes of host memory copied for the call (0 for NULL). */
 gaddr sdk_buf_in(sdk_frame *f, const void *p, size_t n);
+/* A guest copy of a native handle's NavTypeList, in the guest's byte order,
+ * for a call that only reads it (the caller disposes of it; 0 for NULL). */
+gaddr sdk_NavTypeList_handle_in(Handle h);
 
 /* Callbacks: each kind a native the slots' stubs jump to (sdk_gen.c's
  * table, in sdk.yaml's order). */

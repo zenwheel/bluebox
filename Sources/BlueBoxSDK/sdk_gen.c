@@ -226,7 +226,7 @@ static void get_StandardFileReply(gaddr g, StandardFileReply *n)
     n->sfReplacing = (Boolean)rd8(g + 1u);
     n->sfType = (OSType)rd32(g + 2u);
     get_FSSpec(g + 6u, &n->sfFile);
-    n->sfScript = (SInt16)rd16(g + 76u);
+    n->sfScript = (ScriptCode)rd16(g + 76u);
     n->sfFlags = (SInt16)rd16(g + 78u);
     n->sfIsFolder = (Boolean)rd8(g + 80u);
     n->sfIsVolume = (Boolean)rd8(g + 81u);
@@ -255,6 +255,87 @@ static void get_SFReply(gaddr g, SFReply *n)
     n->version = (SInt16)rd16(g + 8u);
     for (int i = 0; i < 64; i++)
         n->fName[i] = (UInt8)rd8(g + 10u + (uint32_t)i * 1u);
+}
+
+enum { AEDesc_guest_size = 8 };
+static void put_AEDesc(gaddr g, const AEDesc *n)
+{
+    wr32(g + 0u, (uint32_t)n->descriptorType);
+    wr32(g + 4u, SDK_G(n->dataHandle));
+}
+
+static void get_AEDesc(gaddr g, AEDesc *n)
+{
+    n->descriptorType = (DescType)rd32(g + 0u);
+    n->dataHandle = (TBHandle)SDK_N(rd32(g + 4u));
+}
+
+enum { NavDialogOptions_guest_size = 1554 };
+static void put_NavDialogOptions(gaddr g, const NavDialogOptions *n)
+{
+    wr16(g + 0u, (uint16_t)n->version);
+    wr32(g + 2u, (uint32_t)n->dialogOptionFlags);
+    put_Point(g + 6u, &n->location);
+    for (int i = 0; i < 256; i++)
+        wr8(g + 10u + (uint32_t)i * 1u, (uint8_t)n->clientName[i]);
+    for (int i = 0; i < 256; i++)
+        wr8(g + 266u + (uint32_t)i * 1u, (uint8_t)n->windowTitle[i]);
+    for (int i = 0; i < 256; i++)
+        wr8(g + 522u + (uint32_t)i * 1u, (uint8_t)n->actionButtonLabel[i]);
+    for (int i = 0; i < 256; i++)
+        wr8(g + 778u + (uint32_t)i * 1u, (uint8_t)n->cancelButtonLabel[i]);
+    for (int i = 0; i < 256; i++)
+        wr8(g + 1034u + (uint32_t)i * 1u, (uint8_t)n->savedFileName[i]);
+    for (int i = 0; i < 256; i++)
+        wr8(g + 1290u + (uint32_t)i * 1u, (uint8_t)n->message[i]);
+    wr32(g + 1546u, (uint32_t)n->preferenceKey);
+    wr32(g + 1550u, SDK_G(n->popupExtension));
+}
+
+static void get_NavDialogOptions(gaddr g, NavDialogOptions *n)
+{
+    n->version = (UInt16)rd16(g + 0u);
+    n->dialogOptionFlags = (NavDialogOptionFlags)rd32(g + 2u);
+    get_Point(g + 6u, &n->location);
+    for (int i = 0; i < 256; i++)
+        n->clientName[i] = (UInt8)rd8(g + 10u + (uint32_t)i * 1u);
+    for (int i = 0; i < 256; i++)
+        n->windowTitle[i] = (UInt8)rd8(g + 266u + (uint32_t)i * 1u);
+    for (int i = 0; i < 256; i++)
+        n->actionButtonLabel[i] = (UInt8)rd8(g + 522u + (uint32_t)i * 1u);
+    for (int i = 0; i < 256; i++)
+        n->cancelButtonLabel[i] = (UInt8)rd8(g + 778u + (uint32_t)i * 1u);
+    for (int i = 0; i < 256; i++)
+        n->savedFileName[i] = (UInt8)rd8(g + 1034u + (uint32_t)i * 1u);
+    for (int i = 0; i < 256; i++)
+        n->message[i] = (UInt8)rd8(g + 1290u + (uint32_t)i * 1u);
+    n->preferenceKey = (UInt32)rd32(g + 1546u);
+    n->popupExtension = (TBHandle)SDK_N(rd32(g + 1550u));
+}
+
+enum { NavReplyRecord_guest_size = 20 };
+static void put_NavReplyRecord(gaddr g, const NavReplyRecord *n)
+{
+    wr16(g + 0u, (uint16_t)n->version);
+    wr8(g + 2u, (uint8_t)n->validRecord);
+    wr8(g + 3u, (uint8_t)n->replacing);
+    wr8(g + 4u, (uint8_t)n->isStationery);
+    wr8(g + 5u, (uint8_t)n->translationNeeded);
+    put_AEDesc(g + 6u, &n->selection);
+    wr16(g + 14u, (uint16_t)n->keyScript);
+    wr32(g + 16u, SDK_G(n->fileTranslation));
+}
+
+static void get_NavReplyRecord(gaddr g, NavReplyRecord *n)
+{
+    n->version = (UInt16)rd16(g + 0u);
+    n->validRecord = (Boolean)rd8(g + 2u);
+    n->replacing = (Boolean)rd8(g + 3u);
+    n->isStationery = (Boolean)rd8(g + 4u);
+    n->translationNeeded = (Boolean)rd8(g + 5u);
+    get_AEDesc(g + 6u, &n->selection);
+    n->keyScript = (ScriptCode)rd16(g + 14u);
+    n->fileTranslation = (TBHandle)SDK_N(rd32(g + 16u));
 }
 
 enum { IOParam_guest_size = 50 };
@@ -3169,7 +3250,7 @@ OSErr FSpOpenRF(const FSSpec *spec, SInt8 perms, SInt16 *refNum_out)
     return (OSErr)tbres;
 }
 
-OSErr FSpCreate(const FSSpec *spec, OSType creator, OSType file_type, SInt16 script)
+OSErr FSpCreate(const FSSpec *spec, OSType creator, OSType file_type, ScriptCode script)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "FSpCreate");
@@ -3181,7 +3262,7 @@ OSErr FSpCreate(const FSSpec *spec, OSType creator, OSType file_type, SInt16 scr
     return (OSErr)tbres;
 }
 
-OSErr FSpDirCreate(const FSSpec *spec, SInt16 script, SInt32 *created_dir_id)
+OSErr FSpDirCreate(const FSSpec *spec, ScriptCode script, SInt32 *created_dir_id)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "FSpDirCreate");
@@ -3297,7 +3378,7 @@ SInt16 FSpOpenResFile(const FSSpec *spec, SInt8 perms)
     return (SInt16)tbres;
 }
 
-void FSpCreateResFile(const FSSpec *spec, OSType creator, OSType file_type, SInt16 script)
+void FSpCreateResFile(const FSSpec *spec, OSType creator, OSType file_type, ScriptCode script)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "FSpCreateResFile");
@@ -3448,6 +3529,563 @@ SInt16 SpeechBusy(void)
     int16_t tbres = tb_SpeechBusy();
     sdk_leave(&sdk_fr);
     return (SInt16)tbres;
+}
+
+OSErr AEDisposeDesc(AEDesc *desc)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEDisposeDesc");
+    gaddr g_desc = desc ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc)
+        put_AEDesc(g_desc, desc);
+    int16_t tbres = tb_AEDisposeDesc(g_desc);
+    if (desc)
+        get_AEDesc(g_desc, desc);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEDuplicateDesc(const AEDesc *src, AEDesc *dst)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEDuplicateDesc");
+    gaddr g_src = src ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (src)
+        put_AEDesc(g_src, src);
+    gaddr g_dst = dst ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (dst)
+        put_AEDesc(g_dst, dst);
+    int16_t tbres = tb_AEDuplicateDesc(g_src, g_dst);
+    if (dst)
+        get_AEDesc(g_dst, dst);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AECoerceDesc(const AEDesc *desc, DescType result_type, AEDesc *desc_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AECoerceDesc");
+    gaddr g_desc = desc ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc)
+        put_AEDesc(g_desc, desc);
+    gaddr g_desc_out = desc_out ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc_out)
+        put_AEDesc(g_desc_out, desc_out);
+    int16_t tbres = tb_AECoerceDesc(g_desc, (int32_t)result_type, g_desc_out);
+    if (desc_out)
+        get_AEDesc(g_desc_out, desc_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AECreateList(const void * list_elt_prefix, Size list_elt_prefix_size, Boolean is_record_p, AEDesc *list_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AECreateList");
+    gaddr g_list_elt_prefix = sdk_buf_in(&sdk_fr, list_elt_prefix, list_elt_prefix_size > 0 ? (size_t)list_elt_prefix_size : 0);
+    gaddr g_list_out = list_out ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (list_out)
+        put_AEDesc(g_list_out, list_out);
+    int16_t tbres = tb_AECreateList(g_list_elt_prefix, (int32_t)list_elt_prefix_size, (int8_t)is_record_p, g_list_out);
+    if (list_out)
+        get_AEDesc(g_list_out, list_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AECountItems(const AEDesc *list, SInt32 *count_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AECountItems");
+    gaddr g_list = list ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (list)
+        put_AEDesc(g_list, list);
+    gaddr g_count_out = count_out ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (count_out)
+        wr32(g_count_out, (uint32_t)*count_out);
+    int16_t tbres = tb_AECountItems(g_list, g_count_out);
+    if (count_out)
+        *count_out = (SInt32)rd32(g_count_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEPutDesc(AEDesc *list, SInt32 index, const AEDesc *desc)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEPutDesc");
+    gaddr g_list = list ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (list)
+        put_AEDesc(g_list, list);
+    gaddr g_desc = desc ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc)
+        put_AEDesc(g_desc, desc);
+    int16_t tbres = tb_AEPutDesc(g_list, (int32_t)index, g_desc);
+    if (list)
+        get_AEDesc(g_list, list);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEGetNthDesc(const AEDesc *list, SInt32 index, DescType desired_type, AEKeyword *keyword_out, AEDesc *desc_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEGetNthDesc");
+    gaddr g_list = list ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (list)
+        put_AEDesc(g_list, list);
+    gaddr g_keyword_out = keyword_out ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (keyword_out)
+        wr32(g_keyword_out, (uint32_t)*keyword_out);
+    gaddr g_desc_out = desc_out ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc_out)
+        put_AEDesc(g_desc_out, desc_out);
+    int16_t tbres = tb_AEGetNthDesc(g_list, (int32_t)index, (int32_t)desired_type, g_keyword_out, g_desc_out);
+    if (keyword_out)
+        *keyword_out = (AEKeyword)rd32(g_keyword_out);
+    if (desc_out)
+        get_AEDesc(g_desc_out, desc_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEDeleteItem(AEDesc *list, SInt32 index)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEDeleteItem");
+    gaddr g_list = list ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (list)
+        put_AEDesc(g_list, list);
+    int16_t tbres = tb_AEDeleteItem(g_list, (int32_t)index);
+    if (list)
+        get_AEDesc(g_list, list);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEPutParamDesc(AEDesc *record, AEKeyword keyword, const AEDesc *desc)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEPutParamDesc");
+    gaddr g_record = record ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (record)
+        put_AEDesc(g_record, record);
+    gaddr g_desc = desc ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc)
+        put_AEDesc(g_desc, desc);
+    int16_t tbres = tb_AEPutParamDesc(g_record, (int32_t)keyword, g_desc);
+    if (record)
+        get_AEDesc(g_record, record);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEGetParamDesc(const AEDesc *record, AEKeyword keyword, DescType desired_type, AEDesc *desc_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEGetParamDesc");
+    gaddr g_record = record ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (record)
+        put_AEDesc(g_record, record);
+    gaddr g_desc_out = desc_out ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc_out)
+        put_AEDesc(g_desc_out, desc_out);
+    int16_t tbres = tb_AEGetParamDesc(g_record, (int32_t)keyword, (int32_t)desired_type, g_desc_out);
+    if (desc_out)
+        get_AEDesc(g_desc_out, desc_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEDeleteParam(AEDesc *record, AEKeyword keyword)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEDeleteParam");
+    gaddr g_record = record ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (record)
+        put_AEDesc(g_record, record);
+    int16_t tbres = tb_AEDeleteParam(g_record, (int32_t)keyword);
+    if (record)
+        get_AEDesc(g_record, record);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AECreateAppleEvent(AEEventClass event_class, AEEventID event_id, const AEDesc *target, SInt16 return_id, SInt32 transaction_id, AEDesc *evt)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AECreateAppleEvent");
+    gaddr g_target = target ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (target)
+        put_AEDesc(g_target, target);
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    int16_t tbres = tb_AECreateAppleEvent((int32_t)event_class, (int32_t)event_id, g_target, (int16_t)return_id, (int32_t)transaction_id, g_evt);
+    if (evt)
+        get_AEDesc(g_evt, evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEPutAttributeDesc(AEDesc *evt, AEKeyword keyword, const AEDesc *desc)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEPutAttributeDesc");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    gaddr g_desc = desc ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc)
+        put_AEDesc(g_desc, desc);
+    int16_t tbres = tb_AEPutAttributeDesc(g_evt, (int32_t)keyword, g_desc);
+    if (evt)
+        get_AEDesc(g_evt, evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEGetAttributeDesc(const AEDesc *evt, AEKeyword keyword, DescType desired_type, AEDesc *desc_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEGetAttributeDesc");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    gaddr g_desc_out = desc_out ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (desc_out)
+        put_AEDesc(g_desc_out, desc_out);
+    int16_t tbres = tb_AEGetAttributeDesc(g_evt, (int32_t)keyword, (int32_t)desired_type, g_desc_out);
+    if (desc_out)
+        get_AEDesc(g_desc_out, desc_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavLoad(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavLoad");
+    int16_t tbres = tb_NavLoad();
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavUnload(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavUnload");
+    int16_t tbres = tb_NavUnload();
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+UInt32 NavLibraryVersion(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavLibraryVersion");
+    uint32_t tbres = tb_NavLibraryVersion();
+    sdk_leave(&sdk_fr);
+    return (UInt32)tbres;
+}
+
+Boolean NavServicesCanRun(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavServicesCanRun");
+    int8_t tbres = tb_NavServicesCanRun();
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+Boolean NavServicesAvailable(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavServicesAvailable");
+    int8_t tbres = tb_NavServicesAvailable();
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+OSErr NavGetDefaultDialogOptions(NavDialogOptions *dialogOptions)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavGetDefaultDialogOptions");
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    int16_t tbres = tb_NavGetDefaultDialogOptions(g_dialogOptions);
+    if (dialogOptions)
+        get_NavDialogOptions(g_dialogOptions, dialogOptions);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavGetFile");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)previewProc;
+    (void)filterProc;
+    gaddr g_typeList = sdk_NavTypeList_handle_in(typeList);
+    (void)callBackUD;
+    int16_t tbres = tb_NavGetFile(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0, g_typeList, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    if (g_typeList)
+        tb_DisposeHandle(g_typeList);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavChooseFile");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)previewProc;
+    (void)filterProc;
+    gaddr g_typeList = sdk_NavTypeList_handle_in(typeList);
+    (void)callBackUD;
+    int16_t tbres = tb_NavChooseFile(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0, g_typeList, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    if (g_typeList)
+        tb_DisposeHandle(g_typeList);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavChooseFolder");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)filterProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavChooseFolder(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavChooseVolume");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)filterProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavChooseVolume(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavChooseObject");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)filterProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavChooseObject(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavNewFolder");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavNewFolder(g_defaultLocation, g_reply, g_dialogOptions, 0, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, OSType fileType, OSType fileCreator, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavPutFile");
+    gaddr g_defaultLocation = defaultLocation ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (defaultLocation)
+        put_AEDesc(g_defaultLocation, defaultLocation);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    (void)eventProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavPutFile(g_defaultLocation, g_reply, g_dialogOptions, 0, (int32_t)fileType, (int32_t)fileCreator, 0);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavDisposeReply(NavReplyRecord *reply)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavDisposeReply");
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (reply)
+        put_NavReplyRecord(g_reply, reply);
+    int16_t tbres = tb_NavDisposeReply(g_reply);
+    if (reply)
+        get_NavReplyRecord(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavCompleteSave(NavReplyRecord *translateInfo, NavTranslationOptions howToTranslate)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavCompleteSave");
+    gaddr g_translateInfo = translateInfo ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (translateInfo)
+        put_NavReplyRecord(g_translateInfo, translateInfo);
+    int16_t tbres = tb_NavCompleteSave(g_translateInfo, (uint32_t)howToTranslate);
+    if (translateInfo)
+        get_NavReplyRecord(g_translateInfo, translateInfo);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavTranslateFile(NavReplyRecord *translateInfo, NavTranslationOptions howToTranslate)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavTranslateFile");
+    gaddr g_translateInfo = translateInfo ? sdk_alloc(&sdk_fr, NavReplyRecord_guest_size) : 0;
+    if (translateInfo)
+        put_NavReplyRecord(g_translateInfo, translateInfo);
+    int16_t tbres = tb_NavTranslateFile(g_translateInfo, (uint32_t)howToTranslate);
+    if (translateInfo)
+        get_NavReplyRecord(g_translateInfo, translateInfo);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesAction action, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavAskSaveChanges");
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (reply)
+        wr32(g_reply, (uint32_t)*reply);
+    (void)eventProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavAskSaveChanges(g_dialogOptions, (uint32_t)action, g_reply, 0, 0);
+    if (reply)
+        *reply = (NavAskSaveChangesResult)rd32(g_reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavCustomAskSaveChanges");
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (reply)
+        wr32(g_reply, (uint32_t)*reply);
+    (void)eventProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavCustomAskSaveChanges(g_dialogOptions, g_reply, 0, 0);
+    if (reply)
+        *reply = (NavAskSaveChangesResult)rd32(g_reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardChangesResult *reply, void *eventProc, void *callBackUD)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "NavAskDiscardChanges");
+    gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
+    if (dialogOptions)
+        put_NavDialogOptions(g_dialogOptions, dialogOptions);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (reply)
+        wr32(g_reply, (uint32_t)*reply);
+    (void)eventProc;
+    (void)callBackUD;
+    int16_t tbres = tb_NavAskDiscardChanges(g_dialogOptions, g_reply, 0, 0);
+    if (reply)
+        *reply = (NavAskDiscardChangesResult)rd32(g_reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
 }
 
 static OSErr pb_PBGetCatInfo(CInfoPBRec *pb, Boolean async)
