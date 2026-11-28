@@ -5,7 +5,8 @@ code: a C header and library, `BlueBoxSDK`, that put the Toolbox Blue Box
 already implements for 68k and PowerPC programs in front of host code, in
 host byte order and with 64-bit pointers.  This note is the design; the
 first slices of it are built (see "What the slices have"), and native
-programs run headless or in windows ("Windowed runs").
+programs run headless or in windows ("Windowed runs"), print, take Apple
+events and launch other programs.
 
 ## The shape of it
 
@@ -76,8 +77,17 @@ of our own:
 - A slot's stub is never freed or rewritten: `Dispose…UPP` frees the
   slot, and a later `New…UPP` reuses it with the same code, so no
   translation the JIT made of it goes stale.
-- The callback runs nested inside the Toolbox call that made it, on the
-  same thread, exactly as on a Mac; it may call the Toolbox itself.
+- The callback runs nested inside the Toolbox call that made it, exactly
+  as on a Mac; it may call the Toolbox itself.  Usually that is the
+  machine's thread; a host panel's question (an open panel asking a
+  Navigation object filter about each file) comes on AppKit's thread while
+  the machine's waits in the call, and the native lends that thread the
+  machine for the callback (`sdk_callback_enter`).
+- Values the Toolbox keeps for the program and gives back unread (an
+  Apple event handler's refcon, Navigation's `callBackUD`) are
+  pointer-wide `SRefCon`s: the Toolbox keeps a 32-bit token
+  (`sdk_refcon_in`), the native gets the pointer back
+  (`sdk_refcon_out`).  `refcons` in the yaml names them.
 
 A file filter (`NewFileFilterUPP`, for `StandardGetFile`) is one of
 these too: its native gets a copy of the parameter block, with the file's
@@ -157,6 +167,21 @@ call.**
   bytes, as they come.  `OTSnd` and `OTRcv` go through a guest buffer
   64 KB at a time; `OTSnd` gathers an `OTData` chain; the no-copy receive
   (`OTBuffer`) is not offered.
+- **Kept native handles.**  A `THPrint` is the program's own handle
+  (`NewHandleClear(sizeof(TPrint))`, host order).  Each Printing Manager
+  call gets a guest copy made from it and copied back after the call
+  (`native_handles` with `inout` in the yaml); `PrOpenDoc` keeps its copy
+  as the document's record until `PrCloseDoc` (the driver reads the
+  record then), and calls in between with the same handle get that copy,
+  brought up to date first.  A record's pointer fields the guest never
+  needs (a job's idle procedure and spool file name) are the program's,
+  left out of the copy (`opaque_fields`).
+- **Hand-written records.**  Records whose host form the generator cannot
+  make (a union of structs, a pointer to an `EventRecord` inside) are
+  declared in the yaml (`hand_records`: `NavCBRec`,
+  `NavFileOrFolderInfo`) so arguments of their types marshal; their
+  structs are `BlueBoxSDK.h`'s and their converters `sdk_nav.c`'s, on the
+  guest layouts the generator writes (`sdk_layouts_gen.h`).
 - **Widened values.**  Values the Toolbox stores for the program but
   never reads (a window's `refCon`) are 64 bits wide in the SDK: the low
   32 bits go to the record, the whole value to a host table keyed by the
@@ -223,7 +248,8 @@ async)`) and the parameter block records and their unions (`pb_records`,
 `pb_unions`).
 
 Hand-written (`sdk_runtime.c`, `sdk_memory.c`, `sdk_toolbox.c`,
-`sdk_files.c`, `sdk_ot.c`): the runtime (boot, the stub application, the
+`sdk_files.c`, `sdk_ot.c`, `sdk_ae.c`, `sdk_print.c`, `sdk_nav.c`,
+`sdk_process.c`): the runtime (boot, the stub application, the
 script, `--file-answer`), the Memory Manager, resources, the widened
 `refCon`s, string helpers, the File Manager's high-level calls (`FSOpen`,
 `FSRead`, `HCreate` ..., written on the parameter block calls as the glue
@@ -361,6 +387,85 @@ The third slice (2026-11-27), besides windowed runs:
 - Tests: `appleEventDescriptors` and `navigationServices` in
   `NativeSDKTests`.
 
+The fourth slice (2026-11-27): native programs are whole applications.
+
+- The Printing Manager: `PrOpen`, `PrClose`, `PrintDefault`,
+  `PrValidate`, `PrStlDialog`, `PrJobDialog`, `PrJobMerge`, `PrOpenDoc`,
+  `PrOpenPage`, `PrClosePage`, `PrCloseDoc`, `PrPicFile`, `PrError`,
+  `PrSetError`, `PrGeneral` (its resolution, draft and orientation
+  blocks), `PrCtlCall` and the driver calls; `TPrint` and its parts are
+  host records.  The pages go where Blue Box's printing goes (the
+  Chooser's printer, the host's panel, PDF files); headless,
+  `--print-to FILE` writes PDF through the host's renderer (the shell's
+  `ClassicPrint`, registered by `BlueBoxSDKWindowed`:
+  `BBSetPrintToFileHost`) or PostScript for a `.ps` name.  The Carbon
+  Printing Manager's session calls (`PMCreateSession`,
+  `PMSessionDefaultPageFormat`, the dialogs, `PMSessionBeginDocument` to
+  `PMSessionEndDocument`, `PMSessionGetGraphicsContext` with NULL for
+  QuickDraw, the page and paper rectangles, resolution, scale,
+  orientation, copies and page range, `PMSessionMakeOldPrintRecord`,
+  `PMSessionConvertOldPrintRecord`) are `carbon_print.c`'s, called as
+  Open Transport's are (`sdk_print.c`).  The classic dialogs' hooks
+  (`PrJobInit`, `PrStlInit`, `PrDlgMain`) are not offered.
+- Apple events: `AEInstallEventHandler`, `AERemoveEventHandler`,
+  `AEGetEventHandler`, `AEProcessAppleEvent`, `AESend` (with
+  `AEIdleUPP` and `AEFilterUPP` procedures), `AEGetTheCurrentEvent`,
+  `AESetTheCurrentEvent`, `AESuspendTheCurrentEvent`,
+  `AEResumeTheCurrentEvent`, the interaction level and `AEResetTimer`;
+  handlers are native callbacks.  `BBRun` sends the first events as the
+  Finder does (Open Documents for `--open FILE`, Print Documents for
+  `--print FILE`, else Open Application) and listens for other runs'
+  events (`bluebox send`, a classic program's `AESend`, by the signature
+  `--signature CODE` gives the stub); `--realtime` puts a headless run on
+  the wall's clock for that.  `AESend` reaches the program itself (a reply
+  waited for is the handler's, at once), other runs by signature or
+  process, and the host's Finder stand-in, as a classic program's does.
+  Windowed, macOS's Apple events reach the program as a classic
+  program's do (the shell's `HostAppleEvents`: open and print from the
+  Finder, Quit from the Dock, every other event as it is), and `bluebox
+  install --native PROGRAM` makes a bundle whose events (AppleScript,
+  `osascript`) and dropped documents go to the program, with a scripting
+  dictionary from the `aete` in its `--resources` file.
+- Navigation Services' procedures: `NavEventUPP`, `NavPreviewUPP` and
+  `NavObjectFilterUPP` are native callbacks.  The panels are the host's,
+  so the event procedure hears what can be told of them (`kNavCBStart`,
+  `kNavCBAccept` or `kNavCBCancel` with the user's action in the
+  `NavCBRec`, `kNavCBTerminate`), the object filter decides which files
+  an open panel offers (with each file's `NavFileOrFolderInfo`, from the
+  host), and a preview procedure is never called.  (This is
+  `navigation.c`'s, so 68k and PowerPC programs' procedures are called
+  the same way.)
+- The Process Manager's `LaunchApplication`, `GetCurrentProcess`,
+  `GetNextProcess`, `SameProcess`, `SetFrontProcess`, `WakeUpProcess`.
+  A classic program is started with Blue Box's executable (`$BLUEBOX`,
+  the `bluebox` beside the program, or the PATH's: `bluebox run APP
+  DOC...`), a native program as itself (`PROG --open DOC...`), headless
+  and windowed (the shell's launcher knows a native run's executable is
+  not Blue Box); without `launchContinue` the caller quits, as on a Mac.
+  `BBLaunchCommand` and `BBIsNativeProgram` say what it would run.
+- MacsBug: the programmer's switch (the debugger window's, `debug` in a
+  `--keys` script, `machine_debug_break`) stops a native program at the
+  start of its next outermost Toolbox call, the one safe point it has
+  (`machine_debug_native_point`: "User break in native code, at
+  TickCount"); the registers shown are the 68k processor's, which native
+  code does not use, so only the commands about the machine (memory,
+  heaps, traps, `g`) mean anything there.  `Debugger` and `DebugStr` are
+  the 68k traps' (`--debugger MODE`).
+- Samples: `SDKTextEdit` opens text files (Navigation, with an event
+  procedure and an object filter), has Page Setup and Print, and handles
+  Open Application, Open and Print Documents (printing and quitting, as
+  when the Finder prints) and Quit; `SDKSketch` prints its drawing with the
+  Carbon session calls.  `scripts/sdk-samples.sh` prints with both to PDF.
+- Generator: refcons, callback pointers (`AEGetEventHandler`'s), handles
+  copied both ways, hand-written records, opaque fields, typedefs after a
+  record, argument types that say more than the definitions
+  (`arg_types`), converters exported to the hand-written files.
+- Tests: `printingManager`, `navigationProcedures`,
+  `debuggerBreakStopsNativeCode`, `applicationEventsAndPrinting` (a whole
+  program by `BBRun`: Open and Print Documents to its handlers, a PDF
+  printed, `AESend` to itself with the reply and a queued Quit, to an
+  absent run, `LaunchApplication`'s path and command).
+
 Not yet: `OTOptionManagement`
 and options converted by field, the volume calls that fill a buffer of the
 program's (`PBHGetVolParms`), and the custom Standard File calls
@@ -424,10 +529,8 @@ and the program's main runs where the machine's run would.
   state is the host's own memory; the host says "this run cannot be
   hibernated"), re-execute itself in a bundle of the program's name (it
   is its own executable, named as the Dock shows it), enter the run
-  registry, or relaunch itself at another depth.  MacsBug's break stops
-  emulated code only, of which a native program has none.  A classic
-  program the native one launches (`LaunchApplication`) would be started
-  with the native executable; that is not supported yet.
+  registry, or relaunch itself at another depth.  MacsBug's break stops it
+  at its next Toolbox call (above).
 
 A cheaper route was considered and left: the native program built as a
 plug-in bundle that `bluebox run --native` loads (`-bundle_loader`), so
@@ -438,10 +541,9 @@ executable) wants.
 
 ## Next
 
-- Printing (`THPrint` and the Printing Manager's calls; a native handle
-  kept in step with a guest copy for calls that keep it), Navigation
-  Services' event and filter procedures, `AESend` and Apple event
-  handlers, the Scrap Manager's own calls, sound.
+- The Scrap Manager's own calls, sound, the classic print dialogs' hooks
+  (`PrJobInit`, `PrStlInit`, `PrDlgMain`), a native program's first event
+  other than Open Documents when another program launches it.
 - More of the generated surface: every manager whose `tb_*` routines
   take only types the generator marshals is a list entry in `sdk.yaml`;
   definition procedures (`WDEF`, `CDEF`, `LDEF`, `MDEF`) and user items as

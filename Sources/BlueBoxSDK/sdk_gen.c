@@ -3,6 +3,8 @@
 
 #include "sdk_internal.h"
 
+enum { NavCBRec_guest_size = 254 };
+enum { NavFileOrFolderInfo_guest_size = 268 };
 enum { Point_guest_size = 4 };
 static void put_Point(gaddr g, const Point *n)
 {
@@ -80,6 +82,9 @@ static void get_EventRecord(gaddr g, EventRecord *n)
     n->modifiers = (SInt16)rd16(g + 14u);
 }
 
+void sdk_put_EventRecord(gaddr g, const EventRecord *n) { put_EventRecord(g, n); }
+void sdk_get_EventRecord(gaddr g, EventRecord *n) { get_EventRecord(g, n); }
+
 enum { PenState_guest_size = 18 };
 static void put_PenState(gaddr g, const PenState *n)
 {
@@ -133,6 +138,9 @@ static void get_FInfo(gaddr g, FInfo *n)
     n->fdFldr = (UInt16)rd16(g + 14u);
 }
 
+void sdk_put_FInfo(gaddr g, const FInfo *n) { put_FInfo(g, n); }
+void sdk_get_FInfo(gaddr g, FInfo *n) { get_FInfo(g, n); }
+
 enum { FXInfo_guest_size = 16 };
 static void put_FXInfo(gaddr g, const FXInfo *n)
 {
@@ -152,6 +160,9 @@ static void get_FXInfo(gaddr g, FXInfo *n)
     n->fdPutAway = (SInt32)rd32(g + 12u);
 }
 
+void sdk_put_FXInfo(gaddr g, const FXInfo *n) { put_FXInfo(g, n); }
+void sdk_get_FXInfo(gaddr g, FXInfo *n) { get_FXInfo(g, n); }
+
 enum { DInfo_guest_size = 16 };
 static void put_DInfo(gaddr g, const DInfo *n)
 {
@@ -168,6 +179,9 @@ static void get_DInfo(gaddr g, DInfo *n)
     get_Point(g + 10u, &n->frLocation);
     n->frView = (UInt16)rd16(g + 14u);
 }
+
+void sdk_put_DInfo(gaddr g, const DInfo *n) { put_DInfo(g, n); }
+void sdk_get_DInfo(gaddr g, DInfo *n) { get_DInfo(g, n); }
 
 enum { DXInfo_guest_size = 16 };
 static void put_DXInfo(gaddr g, const DXInfo *n)
@@ -187,6 +201,9 @@ static void get_DXInfo(gaddr g, DXInfo *n)
     n->frComment = (UInt16)rd16(g + 10u);
     n->frPutAway = (SInt32)rd32(g + 12u);
 }
+
+void sdk_put_DXInfo(gaddr g, const DXInfo *n) { put_DXInfo(g, n); }
+void sdk_get_DXInfo(gaddr g, DXInfo *n) { get_DXInfo(g, n); }
 
 enum { FSSpec_guest_size = 70 };
 static void put_FSSpec(gaddr g, const FSSpec *n)
@@ -270,6 +287,9 @@ static void get_AEDesc(gaddr g, AEDesc *n)
     n->dataHandle = (TBHandle)SDK_N(rd32(g + 4u));
 }
 
+void sdk_put_AEDesc(gaddr g, const AEDesc *n) { put_AEDesc(g, n); }
+void sdk_get_AEDesc(gaddr g, AEDesc *n) { get_AEDesc(g, n); }
+
 enum { NavDialogOptions_guest_size = 1554 };
 static void put_NavDialogOptions(gaddr g, const NavDialogOptions *n)
 {
@@ -336,6 +356,173 @@ static void get_NavReplyRecord(gaddr g, NavReplyRecord *n)
     get_AEDesc(g + 6u, &n->selection);
     n->keyScript = (ScriptCode)rd16(g + 14u);
     n->fileTranslation = (TBHandle)SDK_N(rd32(g + 16u));
+}
+
+enum { ProcessSerialNumber_guest_size = 8 };
+static void put_ProcessSerialNumber(gaddr g, const ProcessSerialNumber *n)
+{
+    wr32(g + 0u, (uint32_t)n->highLongOfPSN);
+    wr32(g + 4u, (uint32_t)n->lowLongOfPSN);
+}
+
+static void get_ProcessSerialNumber(gaddr g, ProcessSerialNumber *n)
+{
+    n->highLongOfPSN = (UInt32)rd32(g + 0u);
+    n->lowLongOfPSN = (UInt32)rd32(g + 4u);
+}
+
+enum { TPrInfo_guest_size = 14 };
+static void put_TPrInfo(gaddr g, const TPrInfo *n)
+{
+    wr16(g + 0u, (uint16_t)n->iDev);
+    wr16(g + 2u, (uint16_t)n->iVRes);
+    wr16(g + 4u, (uint16_t)n->iHRes);
+    put_Rect(g + 6u, &n->rPage);
+}
+
+static void get_TPrInfo(gaddr g, TPrInfo *n)
+{
+    n->iDev = (SInt16)rd16(g + 0u);
+    n->iVRes = (SInt16)rd16(g + 2u);
+    n->iHRes = (SInt16)rd16(g + 4u);
+    get_Rect(g + 6u, &n->rPage);
+}
+
+enum { TPrStl_guest_size = 8 };
+static void put_TPrStl(gaddr g, const TPrStl *n)
+{
+    wr16(g + 0u, (uint16_t)n->wDev);
+    wr16(g + 2u, (uint16_t)n->iPageV);
+    wr16(g + 4u, (uint16_t)n->iPageH);
+    wr8(g + 6u, (uint8_t)n->bPort);
+    wr8(g + 7u, (uint8_t)n->feed);
+}
+
+static void get_TPrStl(gaddr g, TPrStl *n)
+{
+    n->wDev = (SInt16)rd16(g + 0u);
+    n->iPageV = (SInt16)rd16(g + 2u);
+    n->iPageH = (SInt16)rd16(g + 4u);
+    n->bPort = (SInt8)rd8(g + 6u);
+    n->feed = (SInt8)rd8(g + 7u);
+}
+
+enum { TPrXInfo_guest_size = 16 };
+static void put_TPrXInfo(gaddr g, const TPrXInfo *n)
+{
+    wr16(g + 0u, (uint16_t)n->iRowBytes);
+    wr16(g + 2u, (uint16_t)n->iBandV);
+    wr16(g + 4u, (uint16_t)n->iBandH);
+    wr16(g + 6u, (uint16_t)n->iDevBytes);
+    wr16(g + 8u, (uint16_t)n->iBands);
+    wr8(g + 10u, (uint8_t)n->bPatScale);
+    wr8(g + 11u, (uint8_t)n->bULThick);
+    wr8(g + 12u, (uint8_t)n->bULOffset);
+    wr8(g + 13u, (uint8_t)n->bULShadow);
+    wr8(g + 14u, (uint8_t)n->scan);
+    wr8(g + 15u, (uint8_t)n->bXInfoX);
+}
+
+static void get_TPrXInfo(gaddr g, TPrXInfo *n)
+{
+    n->iRowBytes = (SInt16)rd16(g + 0u);
+    n->iBandV = (SInt16)rd16(g + 2u);
+    n->iBandH = (SInt16)rd16(g + 4u);
+    n->iDevBytes = (SInt16)rd16(g + 6u);
+    n->iBands = (SInt16)rd16(g + 8u);
+    n->bPatScale = (SInt8)rd8(g + 10u);
+    n->bULThick = (SInt8)rd8(g + 11u);
+    n->bULOffset = (SInt8)rd8(g + 12u);
+    n->bULShadow = (SInt8)rd8(g + 13u);
+    n->scan = (SInt8)rd8(g + 14u);
+    n->bXInfoX = (SInt8)rd8(g + 15u);
+}
+
+enum { TPrJob_guest_size = 20 };
+static void put_TPrJob(gaddr g, const TPrJob *n)
+{
+    wr16(g + 0u, (uint16_t)n->iFstPage);
+    wr16(g + 2u, (uint16_t)n->iLstPage);
+    wr16(g + 4u, (uint16_t)n->iCopies);
+    wr8(g + 6u, (uint8_t)n->bJDocLoop);
+    wr8(g + 7u, (uint8_t)n->fFromUsr);
+    wr32(g + 8u, 0); /* pIdleProc: the program's */
+    wr32(g + 12u, 0); /* pFileName: the program's */
+    wr16(g + 16u, (uint16_t)n->iFileVol);
+    wr8(g + 18u, (uint8_t)n->bFileVers);
+    wr8(g + 19u, (uint8_t)n->bJobX);
+}
+
+static void get_TPrJob(gaddr g, TPrJob *n)
+{
+    n->iFstPage = (SInt16)rd16(g + 0u);
+    n->iLstPage = (SInt16)rd16(g + 2u);
+    n->iCopies = (SInt16)rd16(g + 4u);
+    n->bJDocLoop = (SInt8)rd8(g + 6u);
+    n->fFromUsr = (Boolean)rd8(g + 7u);
+    n->iFileVol = (SInt16)rd16(g + 16u);
+    n->bFileVers = (SInt8)rd8(g + 18u);
+    n->bJobX = (SInt8)rd8(g + 19u);
+}
+
+enum { TPrint_guest_size = 120 };
+static void put_TPrint(gaddr g, const TPrint *n)
+{
+    wr16(g + 0u, (uint16_t)n->iPrVersion);
+    put_TPrInfo(g + 2u, &n->prInfo);
+    put_Rect(g + 16u, &n->rPaper);
+    put_TPrStl(g + 24u, &n->prStl);
+    put_TPrInfo(g + 32u, &n->prInfoPT);
+    put_TPrXInfo(g + 46u, &n->prXInfo);
+    put_TPrJob(g + 62u, &n->prJob);
+    for (int i = 0; i < 19; i++)
+        wr16(g + 82u + (uint32_t)i * 2u, (uint16_t)n->printX[i]);
+}
+
+static void get_TPrint(gaddr g, TPrint *n)
+{
+    n->iPrVersion = (SInt16)rd16(g + 0u);
+    get_TPrInfo(g + 2u, &n->prInfo);
+    get_Rect(g + 16u, &n->rPaper);
+    get_TPrStl(g + 24u, &n->prStl);
+    get_TPrInfo(g + 32u, &n->prInfoPT);
+    get_TPrXInfo(g + 46u, &n->prXInfo);
+    get_TPrJob(g + 62u, &n->prJob);
+    for (int i = 0; i < 19; i++)
+        n->printX[i] = (SInt16)rd16(g + 82u + (uint32_t)i * 2u);
+}
+
+void sdk_put_TPrint(gaddr g, const TPrint *n) { put_TPrint(g, n); }
+void sdk_get_TPrint(gaddr g, TPrint *n) { get_TPrint(g, n); }
+
+enum { TPrStatus_guest_size = 26 };
+static void put_TPrStatus(gaddr g, const TPrStatus *n)
+{
+    wr16(g + 0u, (uint16_t)n->iTotPages);
+    wr16(g + 2u, (uint16_t)n->iCurPage);
+    wr16(g + 4u, (uint16_t)n->iTotCopies);
+    wr16(g + 6u, (uint16_t)n->iCurCopy);
+    wr16(g + 8u, (uint16_t)n->iTotBands);
+    wr16(g + 10u, (uint16_t)n->iCurBand);
+    wr8(g + 12u, (uint8_t)n->fPgDirty);
+    wr8(g + 13u, (uint8_t)n->fImaging);
+    wr32(g + 14u, 0); /* hPrint: the program's */
+    wr32(g + 18u, SDK_G(n->pPRPort));
+    wr32(g + 22u, SDK_G(n->hPic));
+}
+
+static void get_TPrStatus(gaddr g, TPrStatus *n)
+{
+    n->iTotPages = (SInt16)rd16(g + 0u);
+    n->iCurPage = (SInt16)rd16(g + 2u);
+    n->iTotCopies = (SInt16)rd16(g + 4u);
+    n->iCurCopy = (SInt16)rd16(g + 6u);
+    n->iTotBands = (SInt16)rd16(g + 8u);
+    n->iCurBand = (SInt16)rd16(g + 10u);
+    n->fPgDirty = (Boolean)rd8(g + 12u);
+    n->fImaging = (Boolean)rd8(g + 13u);
+    n->pPRPort = (TPPrPort)SDK_N(rd32(g + 18u));
+    n->hPic = (PicHandle)SDK_N(rd32(g + 22u));
 }
 
 enum { IOParam_guest_size = 50 };
@@ -882,6 +1069,7 @@ static void cbnative_ModalFilterUPP(cpu68k *c, uint16_t trapword)
     uint32_t a_itemHit = cpu_pop32(c);
     uint32_t a_theEvent = cpu_pop32(c);
     uint32_t a_theDialog = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
     EventRecord n_theEvent;
     if (a_theEvent)
         get_EventRecord(a_theEvent, &n_theEvent);
@@ -891,6 +1079,7 @@ static void cbnative_ModalFilterUPP(cpu68k *c, uint16_t trapword)
         put_EventRecord(a_theEvent, &n_theEvent);
     if (a_itemHit)
         wr16(a_itemHit, (uint16_t)n_itemHit);
+    sdk_callback_leave(saved);
     wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));
     cpu_push32(c, ret);
 }
@@ -912,8 +1101,10 @@ static void cbnative_ControlActionUPP(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     uint32_t a_arg1 = cpu_pop16(c);
     uint32_t a_arg0 = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
     if (proc)
         proc((ControlHandle)SDK_N(a_arg0), (SInt16)a_arg1);
+    sdk_callback_leave(saved);
     cpu_push32(c, ret);
 }
 
@@ -933,6 +1124,7 @@ static void cbnative_FileFilterUPP(cpu68k *c, uint16_t trapword)
     FileFilterProcPtr proc = (FileFilterProcPtr)sdk_callback_proc(2, (int)(c->d[0] & 0xFFFF));
     uint32_t ret = cpu_pop32(c);
     uint32_t a_pb = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
     CInfoPBRec n_pb;
     Str255 nm_pb;
     memset(&n_pb, 0, sizeof n_pb);
@@ -941,6 +1133,7 @@ static void cbnative_FileFilterUPP(cpu68k *c, uint16_t trapword)
     if (a_pb)
         get_CInfoPBRec(a_pb, &n_pb);
     Boolean r = proc ? proc(a_pb ? &n_pb : NULL) : 0;
+    sdk_callback_leave(saved);
     wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));
     cpu_push32(c, ret);
 }
@@ -955,12 +1148,214 @@ void DisposeFileFilterUPP(FileFilterUPP upp)
     sdk_callback_dispose(2, SDK_G(upp));
 }
 
+static void cbnative_AEEventHandlerUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    AEEventHandlerProcPtr proc = (AEEventHandlerProcPtr)sdk_callback_proc(3, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_refcon = cpu_pop32(c);
+    uint32_t a_reply = cpu_pop32(c);
+    uint32_t a_evt = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    AEDesc n_evt;
+    if (a_evt)
+        get_AEDesc(a_evt, &n_evt);
+    AEDesc n_reply;
+    if (a_reply)
+        get_AEDesc(a_reply, &n_reply);
+    OSErr r = proc ? proc(a_evt ? &n_evt : NULL, a_reply ? &n_reply : NULL, sdk_refcon_out(a_refcon)) : 0;
+    if (a_reply)
+        put_AEDesc(a_reply, &n_reply);
+    sdk_callback_leave(saved);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+AEEventHandlerUPP NewAEEventHandlerUPP(AEEventHandlerProcPtr proc)
+{
+    return (AEEventHandlerUPP)SDK_N(sdk_callback_new(3, (void (*)(void))proc));
+}
+
+void DisposeAEEventHandlerUPP(AEEventHandlerUPP upp)
+{
+    sdk_callback_dispose(3, SDK_G(upp));
+}
+
+static void cbnative_AEIdleUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    AEIdleProcPtr proc = (AEIdleProcPtr)sdk_callback_proc(4, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_mouseRgn = cpu_pop32(c);
+    uint32_t a_sleepTime = cpu_pop32(c);
+    uint32_t a_theEvent = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    EventRecord n_theEvent;
+    if (a_theEvent)
+        get_EventRecord(a_theEvent, &n_theEvent);
+    SInt32 n_sleepTime = a_sleepTime ? (SInt32)rd32(a_sleepTime) : 0;
+    RgnHandle n_mouseRgn = a_mouseRgn ? (RgnHandle)SDK_N(rd32(a_mouseRgn)) : NULL;
+    Boolean r = proc ? proc(a_theEvent ? &n_theEvent : NULL, a_sleepTime ? &n_sleepTime : NULL, a_mouseRgn ? &n_mouseRgn : NULL) : 0;
+    if (a_theEvent)
+        put_EventRecord(a_theEvent, &n_theEvent);
+    if (a_sleepTime)
+        wr32(a_sleepTime, (uint32_t)n_sleepTime);
+    if (a_mouseRgn)
+        wr32(a_mouseRgn, SDK_G(n_mouseRgn));
+    sdk_callback_leave(saved);
+    wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));
+    cpu_push32(c, ret);
+}
+
+AEIdleUPP NewAEIdleUPP(AEIdleProcPtr proc)
+{
+    return (AEIdleUPP)SDK_N(sdk_callback_new(4, (void (*)(void))proc));
+}
+
+void DisposeAEIdleUPP(AEIdleUPP upp)
+{
+    sdk_callback_dispose(4, SDK_G(upp));
+}
+
+static void cbnative_AEFilterUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    AEFilterProcPtr proc = (AEFilterProcPtr)sdk_callback_proc(5, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_sender = cpu_pop32(c);
+    uint32_t a_transactionID = cpu_pop32(c);
+    uint32_t a_returnID = cpu_pop32(c);
+    uint32_t a_theEvent = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    EventRecord n_theEvent;
+    if (a_theEvent)
+        get_EventRecord(a_theEvent, &n_theEvent);
+    AEDesc n_sender;
+    if (a_sender)
+        get_AEDesc(a_sender, &n_sender);
+    Boolean r = proc ? proc(a_theEvent ? &n_theEvent : NULL, (SInt32)a_returnID, (SInt32)a_transactionID, a_sender ? &n_sender : NULL) : 0;
+    if (a_theEvent)
+        put_EventRecord(a_theEvent, &n_theEvent);
+    sdk_callback_leave(saved);
+    wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));
+    cpu_push32(c, ret);
+}
+
+AEFilterUPP NewAEFilterUPP(AEFilterProcPtr proc)
+{
+    return (AEFilterUPP)SDK_N(sdk_callback_new(5, (void (*)(void))proc));
+}
+
+void DisposeAEFilterUPP(AEFilterUPP upp)
+{
+    sdk_callback_dispose(5, SDK_G(upp));
+}
+
+static void cbnative_NavEventUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    NavEventProcPtr proc = (NavEventProcPtr)sdk_callback_proc(6, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_callBackUD = cpu_pop32(c);
+    uint32_t a_callbackParms = cpu_pop32(c);
+    uint32_t a_callBackSelector = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    NavCBRec n_callbackParms;
+    if (a_callbackParms)
+        get_NavCBRec(a_callbackParms, &n_callbackParms);
+    if (proc)
+        proc((UInt32)a_callBackSelector, a_callbackParms ? &n_callbackParms : NULL, sdk_refcon_out(a_callBackUD));
+    if (a_callbackParms)
+        put_NavCBRec(a_callbackParms, &n_callbackParms);
+    sdk_callback_leave(saved);
+    cpu_push32(c, ret);
+}
+
+NavEventUPP NewNavEventUPP(NavEventProcPtr proc)
+{
+    return (NavEventUPP)SDK_N(sdk_callback_new(6, (void (*)(void))proc));
+}
+
+void DisposeNavEventUPP(NavEventUPP upp)
+{
+    sdk_callback_dispose(6, SDK_G(upp));
+}
+
+static void cbnative_NavPreviewUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    NavPreviewProcPtr proc = (NavPreviewProcPtr)sdk_callback_proc(7, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_callBackUD = cpu_pop32(c);
+    uint32_t a_callbackParms = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    NavCBRec n_callbackParms;
+    if (a_callbackParms)
+        get_NavCBRec(a_callbackParms, &n_callbackParms);
+    Boolean r = proc ? proc(a_callbackParms ? &n_callbackParms : NULL, sdk_refcon_out(a_callBackUD)) : 0;
+    if (a_callbackParms)
+        put_NavCBRec(a_callbackParms, &n_callbackParms);
+    sdk_callback_leave(saved);
+    wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));
+    cpu_push32(c, ret);
+}
+
+NavPreviewUPP NewNavPreviewUPP(NavPreviewProcPtr proc)
+{
+    return (NavPreviewUPP)SDK_N(sdk_callback_new(7, (void (*)(void))proc));
+}
+
+void DisposeNavPreviewUPP(NavPreviewUPP upp)
+{
+    sdk_callback_dispose(7, SDK_G(upp));
+}
+
+static void cbnative_NavObjectFilterUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    NavObjectFilterProcPtr proc = (NavObjectFilterProcPtr)sdk_callback_proc(8, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_filterMode = cpu_pop16(c);
+    uint32_t a_callBackUD = cpu_pop32(c);
+    uint32_t a_info = cpu_pop32(c);
+    uint32_t a_theItem = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    AEDesc n_theItem;
+    if (a_theItem)
+        get_AEDesc(a_theItem, &n_theItem);
+    NavFileOrFolderInfo n_info;
+    if (a_info)
+        get_NavFileOrFolderInfo(a_info, &n_info);
+    Boolean r = proc ? proc(a_theItem ? &n_theItem : NULL, a_info ? &n_info : NULL, sdk_refcon_out(a_callBackUD), (SInt16)a_filterMode) : 0;
+    if (a_theItem)
+        put_AEDesc(a_theItem, &n_theItem);
+    sdk_callback_leave(saved);
+    wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));
+    cpu_push32(c, ret);
+}
+
+NavObjectFilterUPP NewNavObjectFilterUPP(NavObjectFilterProcPtr proc)
+{
+    return (NavObjectFilterUPP)SDK_N(sdk_callback_new(8, (void (*)(void))proc));
+}
+
+void DisposeNavObjectFilterUPP(NavObjectFilterUPP upp)
+{
+    sdk_callback_dispose(8, SDK_G(upp));
+}
+
 const sdk_callback_kind sdk_callback_kinds[] = {
     { "native ModalFilterUPP", cbnative_ModalFilterUPP },
     { "native ControlActionUPP", cbnative_ControlActionUPP },
     { "native FileFilterUPP", cbnative_FileFilterUPP },
+    { "native AEEventHandlerUPP", cbnative_AEEventHandlerUPP },
+    { "native AEIdleUPP", cbnative_AEIdleUPP },
+    { "native AEFilterUPP", cbnative_AEFilterUPP },
+    { "native NavEventUPP", cbnative_NavEventUPP },
+    { "native NavPreviewUPP", cbnative_NavPreviewUPP },
+    { "native NavObjectFilterUPP", cbnative_NavObjectFilterUPP },
 };
-const int sdk_callback_kind_count = 3;
+const int sdk_callback_kind_count = 9;
 
 void SetPort(GrafPtr p)
 {
@@ -3763,6 +4158,423 @@ OSErr AEGetAttributeDesc(const AEDesc *evt, AEKeyword keyword, DescType desired_
     return (OSErr)tbres;
 }
 
+OSErr AEInstallEventHandler(AEEventClass event_class, AEEventID event_id, AEEventHandlerUPP hdlr, SRefCon refcon, Boolean system_handler_p)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEInstallEventHandler");
+    int16_t tbres = tb_AEInstallEventHandler((int32_t)event_class, (int32_t)event_id, SDK_G(hdlr), (int32_t)sdk_refcon_in(refcon), (int8_t)system_handler_p);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AERemoveEventHandler(AEEventClass event_class, AEEventID event_id, AEEventHandlerUPP hdlr, Boolean system_handler_p)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AERemoveEventHandler");
+    int16_t tbres = tb_AERemoveEventHandler((int32_t)event_class, (int32_t)event_id, SDK_G(hdlr), (int8_t)system_handler_p);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEGetEventHandler(AEEventClass event_class, AEEventID event_id, AEEventHandlerUPP *hdlr, SRefCon *refcon, Boolean system_handler_p)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEGetEventHandler");
+    gaddr g_hdlr = hdlr ? sdk_alloc(&sdk_fr, 4) : 0;
+    gaddr g_refcon = refcon ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (refcon)
+        wr32(g_refcon, sdk_refcon_in(*refcon));
+    int16_t tbres = tb_AEGetEventHandler((int32_t)event_class, (int32_t)event_id, g_hdlr, g_refcon, (int8_t)system_handler_p);
+    if (hdlr)
+        *hdlr = (AEEventHandlerUPP)SDK_N(rd32(g_hdlr));
+    if (refcon)
+        *refcon = sdk_refcon_out(rd32(g_refcon));
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEProcessAppleEvent(const EventRecord *evt)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEProcessAppleEvent");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, EventRecord_guest_size) : 0;
+    if (evt)
+        put_EventRecord(g_evt, evt);
+    int16_t tbres = tb_AEProcessAppleEvent(g_evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AESend(const AEDesc *evt, AEDesc *reply, SInt32 send_mode, SInt16 send_priority, SInt32 timeout, AEIdleUPP idle_proc, AEFilterUPP filter_proc)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AESend");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (reply)
+        put_AEDesc(g_reply, reply);
+    int16_t tbres = tb_AESend(g_evt, g_reply, (int32_t)send_mode, (int16_t)send_priority, (int32_t)timeout, SDK_G(idle_proc), SDK_G(filter_proc));
+    if (reply)
+        get_AEDesc(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEGetTheCurrentEvent(AEDesc *return_evt)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEGetTheCurrentEvent");
+    gaddr g_return_evt = return_evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (return_evt)
+        put_AEDesc(g_return_evt, return_evt);
+    int16_t tbres = tb_AEGetTheCurrentEvent(g_return_evt);
+    if (return_evt)
+        get_AEDesc(g_return_evt, return_evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AESetTheCurrentEvent(AEDesc *evt)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AESetTheCurrentEvent");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    int16_t tbres = tb_AESetTheCurrentEvent(g_evt);
+    if (evt)
+        get_AEDesc(g_evt, evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AESuspendTheCurrentEvent(AEDesc *evt)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AESuspendTheCurrentEvent");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    int16_t tbres = tb_AESuspendTheCurrentEvent(g_evt);
+    if (evt)
+        get_AEDesc(g_evt, evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEResumeTheCurrentEvent(AEDesc *evt, AEDesc *reply, AEEventHandlerUPP dispatcher, SRefCon refcon)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEResumeTheCurrentEvent");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    gaddr g_reply = reply ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (reply)
+        put_AEDesc(g_reply, reply);
+    int16_t tbres = tb_AEResumeTheCurrentEvent(g_evt, g_reply, SDK_G(dispatcher), (int32_t)sdk_refcon_in(refcon));
+    if (evt)
+        get_AEDesc(g_evt, evt);
+    if (reply)
+        get_AEDesc(g_reply, reply);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AESetInteractionAllowed(UInt8 level)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AESetInteractionAllowed");
+    int16_t tbres = tb_AESetInteractionAllowed((uint8_t)level);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEGetInteractionAllowed(UInt8 *return_level)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEGetInteractionAllowed");
+    gaddr g_return_level = return_level ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (return_level)
+        wr8(g_return_level, (uint8_t)*return_level);
+    int16_t tbres = tb_AEGetInteractionAllowed(g_return_level);
+    if (return_level)
+        *return_level = (UInt8)rd8(g_return_level);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr AEResetTimer(AEDesc *evt)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AEResetTimer");
+    gaddr g_evt = evt ? sdk_alloc(&sdk_fr, AEDesc_guest_size) : 0;
+    if (evt)
+        put_AEDesc(g_evt, evt);
+    int16_t tbres = tb_AEResetTimer(g_evt);
+    if (evt)
+        get_AEDesc(g_evt, evt);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+void Debugger(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "Debugger");
+    tb_Debugger();
+    sdk_leave(&sdk_fr);
+}
+
+void DebugStr(ConstStr255Param p)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "DebugStr");
+    gaddr g_p = sdk_pstr_in(&sdk_fr, p);
+    tb_DebugStr(g_p);
+    sdk_leave(&sdk_fr);
+}
+
+OSErr GetCurrentProcess(ProcessSerialNumber *serial_number)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "GetCurrentProcess");
+    gaddr g_serial_number = serial_number ? sdk_alloc(&sdk_fr, ProcessSerialNumber_guest_size) : 0;
+    if (serial_number)
+        put_ProcessSerialNumber(g_serial_number, serial_number);
+    int16_t tbres = tb_GetCurrentProcess(g_serial_number);
+    if (serial_number)
+        get_ProcessSerialNumber(g_serial_number, serial_number);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr GetNextProcess(ProcessSerialNumber *serial_number)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "GetNextProcess");
+    gaddr g_serial_number = serial_number ? sdk_alloc(&sdk_fr, ProcessSerialNumber_guest_size) : 0;
+    if (serial_number)
+        put_ProcessSerialNumber(g_serial_number, serial_number);
+    int16_t tbres = tb_GetNextProcess(g_serial_number);
+    if (serial_number)
+        get_ProcessSerialNumber(g_serial_number, serial_number);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr SameProcess(const ProcessSerialNumber *serial_number0, const ProcessSerialNumber *serial_number1, Boolean *same_out)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "SameProcess");
+    gaddr g_serial_number0 = serial_number0 ? sdk_alloc(&sdk_fr, ProcessSerialNumber_guest_size) : 0;
+    if (serial_number0)
+        put_ProcessSerialNumber(g_serial_number0, serial_number0);
+    gaddr g_serial_number1 = serial_number1 ? sdk_alloc(&sdk_fr, ProcessSerialNumber_guest_size) : 0;
+    if (serial_number1)
+        put_ProcessSerialNumber(g_serial_number1, serial_number1);
+    gaddr g_same_out = same_out ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (same_out)
+        wr8(g_same_out, (uint8_t)*same_out);
+    int16_t tbres = tb_SameProcess(g_serial_number0, g_serial_number1, g_same_out);
+    if (same_out)
+        *same_out = (Boolean)rd8(g_same_out);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr SetFrontProcess(const ProcessSerialNumber *serial_number)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "SetFrontProcess");
+    gaddr g_serial_number = serial_number ? sdk_alloc(&sdk_fr, ProcessSerialNumber_guest_size) : 0;
+    if (serial_number)
+        put_ProcessSerialNumber(g_serial_number, serial_number);
+    int16_t tbres = tb_SetFrontProcess(g_serial_number);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+OSErr WakeUpProcess(const ProcessSerialNumber *serial_number)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "WakeUpProcess");
+    gaddr g_serial_number = serial_number ? sdk_alloc(&sdk_fr, ProcessSerialNumber_guest_size) : 0;
+    if (serial_number)
+        put_ProcessSerialNumber(g_serial_number, serial_number);
+    int16_t tbres = tb_WakeUpProcess(g_serial_number);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
+}
+
+void PrOpen(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrOpen");
+    tb_PrOpen();
+    sdk_leave(&sdk_fr);
+}
+
+void PrClose(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrClose");
+    tb_PrClose();
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 PrError(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrError");
+    int16_t tbres = tb_PrError();
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+void PrSetError(SInt16 iErr)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrSetError");
+    tb_PrSetError((int16_t)iErr);
+    sdk_leave(&sdk_fr);
+}
+
+void PrDrvrOpen(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrDrvrOpen");
+    tb_PrDrvrOpen();
+    sdk_leave(&sdk_fr);
+}
+
+void PrDrvrClose(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrDrvrClose");
+    tb_PrDrvrClose();
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 PrDrvrVers(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrDrvrVers");
+    int16_t tbres = tb_PrDrvrVers();
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+TBHandle PrDrvrDCE(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrDrvrDCE");
+    gaddr tbres = tb_PrDrvrDCE();
+    sdk_leave(&sdk_fr);
+    return (TBHandle)SDK_N(tbres);
+}
+
+void PrCtlCall(SInt16 iWhichCtl, SInt32 lParam1, SInt32 lParam2, SInt32 lParam3)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrCtlCall");
+    tb_PrCtlCall((int16_t)iWhichCtl, (int32_t)lParam1, (int32_t)lParam2, (int32_t)lParam3);
+    sdk_leave(&sdk_fr);
+}
+
+void PrintDefault(THPrint hPrint)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrintDefault");
+    gaddr g_hPrint = sdk_TPrint_handle_in((Handle)hPrint);
+    tb_PrintDefault(g_hPrint);
+    sdk_TPrint_handle_out((Handle)hPrint, g_hPrint);
+    sdk_leave(&sdk_fr);
+}
+
+Boolean PrValidate(THPrint hPrint)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrValidate");
+    gaddr g_hPrint = sdk_TPrint_handle_in((Handle)hPrint);
+    int8_t tbres = tb_PrValidate(g_hPrint);
+    sdk_TPrint_handle_out((Handle)hPrint, g_hPrint);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+Boolean PrStlDialog(THPrint hPrint)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrStlDialog");
+    gaddr g_hPrint = sdk_TPrint_handle_in((Handle)hPrint);
+    int8_t tbres = tb_PrStlDialog(g_hPrint);
+    sdk_TPrint_handle_out((Handle)hPrint, g_hPrint);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+Boolean PrJobDialog(THPrint hPrint)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrJobDialog");
+    gaddr g_hPrint = sdk_TPrint_handle_in((Handle)hPrint);
+    int8_t tbres = tb_PrJobDialog(g_hPrint);
+    sdk_TPrint_handle_out((Handle)hPrint, g_hPrint);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+void PrJobMerge(THPrint hPrintSrc, THPrint hPrintDst)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrJobMerge");
+    gaddr g_hPrintSrc = sdk_TPrint_handle_in((Handle)hPrintSrc);
+    gaddr g_hPrintDst = sdk_TPrint_handle_in((Handle)hPrintDst);
+    tb_PrJobMerge(g_hPrintSrc, g_hPrintDst);
+    sdk_TPrint_handle_out((Handle)hPrintSrc, g_hPrintSrc);
+    sdk_TPrint_handle_out((Handle)hPrintDst, g_hPrintDst);
+    sdk_leave(&sdk_fr);
+}
+
+void PrOpenPage(TPPrPort port, const Rect *pPageFrame)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrOpenPage");
+    gaddr g_pPageFrame = pPageFrame ? sdk_alloc(&sdk_fr, Rect_guest_size) : 0;
+    if (pPageFrame)
+        put_Rect(g_pPageFrame, pPageFrame);
+    tb_PrOpenPage(SDK_G(port), g_pPageFrame);
+    sdk_leave(&sdk_fr);
+}
+
+void PrClosePage(TPPrPort pPrPort)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrClosePage");
+    tb_PrClosePage(SDK_G(pPrPort));
+    sdk_leave(&sdk_fr);
+}
+
+void PrPicFile(THPrint hPrint, TPPrPort pPrPort, void *pIOBuf, void *pDevBuf, TPrStatus *prStatus)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrPicFile");
+    gaddr g_hPrint = sdk_TPrint_handle_in((Handle)hPrint);
+    (void)pIOBuf;
+    (void)pDevBuf;
+    gaddr g_prStatus = prStatus ? sdk_alloc(&sdk_fr, TPrStatus_guest_size) : 0;
+    if (prStatus)
+        put_TPrStatus(g_prStatus, prStatus);
+    tb_PrPicFile(g_hPrint, SDK_G(pPrPort), 0, 0, g_prStatus);
+    sdk_TPrint_handle_out((Handle)hPrint, g_hPrint);
+    if (prStatus)
+        get_TPrStatus(g_prStatus, prStatus);
+    sdk_leave(&sdk_fr);
+}
+
 OSErr NavLoad(void)
 {
     sdk_frame sdk_fr;
@@ -3822,7 +4634,7 @@ OSErr NavGetDefaultDialogOptions(NavDialogOptions *dialogOptions)
     return (OSErr)tbres;
 }
 
-OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD)
+OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavPreviewUPP previewProc, NavObjectFilterUPP filterProc, Handle typeList, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavGetFile");
@@ -3835,12 +4647,8 @@ OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const Nav
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)previewProc;
-    (void)filterProc;
-    gaddr g_typeList = sdk_NavTypeList_handle_in(typeList);
-    (void)callBackUD;
-    int16_t tbres = tb_NavGetFile(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0, g_typeList, 0);
+    gaddr g_typeList = sdk_NavTypeList_handle_in((Handle)typeList);
+    int16_t tbres = tb_NavGetFile(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), SDK_G(previewProc), SDK_G(filterProc), g_typeList, (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     if (g_typeList)
@@ -3849,7 +4657,7 @@ OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const Nav
     return (OSErr)tbres;
 }
 
-OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD)
+OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavPreviewUPP previewProc, NavObjectFilterUPP filterProc, Handle typeList, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavChooseFile");
@@ -3862,12 +4670,8 @@ OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const 
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)previewProc;
-    (void)filterProc;
-    gaddr g_typeList = sdk_NavTypeList_handle_in(typeList);
-    (void)callBackUD;
-    int16_t tbres = tb_NavChooseFile(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0, g_typeList, 0);
+    gaddr g_typeList = sdk_NavTypeList_handle_in((Handle)typeList);
+    int16_t tbres = tb_NavChooseFile(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), SDK_G(previewProc), SDK_G(filterProc), g_typeList, (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     if (g_typeList)
@@ -3876,7 +4680,7 @@ OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const 
     return (OSErr)tbres;
 }
 
-OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD)
+OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavObjectFilterUPP filterProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavChooseFolder");
@@ -3889,17 +4693,14 @@ OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, cons
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)filterProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavChooseFolder(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0);
+    int16_t tbres = tb_NavChooseFolder(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), SDK_G(filterProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
 }
 
-OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD)
+OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavObjectFilterUPP filterProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavChooseVolume");
@@ -3912,17 +4713,14 @@ OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, cons
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)filterProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavChooseVolume(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0);
+    int16_t tbres = tb_NavChooseVolume(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), SDK_G(filterProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
 }
 
-OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD)
+OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavObjectFilterUPP filterProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavChooseObject");
@@ -3935,17 +4733,14 @@ OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, cons
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)filterProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavChooseObject(g_defaultLocation, g_reply, g_dialogOptions, 0, 0, 0);
+    int16_t tbres = tb_NavChooseObject(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), SDK_G(filterProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
 }
 
-OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *callBackUD)
+OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavNewFolder");
@@ -3958,16 +4753,14 @@ OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const N
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavNewFolder(g_defaultLocation, g_reply, g_dialogOptions, 0, 0);
+    int16_t tbres = tb_NavNewFolder(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
 }
 
-OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, OSType fileType, OSType fileCreator, void *callBackUD)
+OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, OSType fileType, OSType fileCreator, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavPutFile");
@@ -3980,9 +4773,7 @@ OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const Nav
     gaddr g_dialogOptions = dialogOptions ? sdk_alloc(&sdk_fr, NavDialogOptions_guest_size) : 0;
     if (dialogOptions)
         put_NavDialogOptions(g_dialogOptions, dialogOptions);
-    (void)eventProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavPutFile(g_defaultLocation, g_reply, g_dialogOptions, 0, (int32_t)fileType, (int32_t)fileCreator, 0);
+    int16_t tbres = tb_NavPutFile(g_defaultLocation, g_reply, g_dialogOptions, SDK_G(eventProc), (int32_t)fileType, (int32_t)fileCreator, (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         get_NavReplyRecord(g_reply, reply);
     sdk_leave(&sdk_fr);
@@ -4031,7 +4822,7 @@ OSErr NavTranslateFile(NavReplyRecord *translateInfo, NavTranslationOptions howT
     return (OSErr)tbres;
 }
 
-OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesAction action, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD)
+OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesAction action, NavAskSaveChangesResult *reply, NavEventUPP eventProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavAskSaveChanges");
@@ -4041,16 +4832,14 @@ OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChanges
     gaddr g_reply = reply ? sdk_alloc(&sdk_fr, 4) : 0;
     if (reply)
         wr32(g_reply, (uint32_t)*reply);
-    (void)eventProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavAskSaveChanges(g_dialogOptions, (uint32_t)action, g_reply, 0, 0);
+    int16_t tbres = tb_NavAskSaveChanges(g_dialogOptions, (uint32_t)action, g_reply, SDK_G(eventProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         *reply = (NavAskSaveChangesResult)rd32(g_reply);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
 }
 
-OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD)
+OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesResult *reply, NavEventUPP eventProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavCustomAskSaveChanges");
@@ -4060,16 +4849,14 @@ OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveC
     gaddr g_reply = reply ? sdk_alloc(&sdk_fr, 4) : 0;
     if (reply)
         wr32(g_reply, (uint32_t)*reply);
-    (void)eventProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavCustomAskSaveChanges(g_dialogOptions, g_reply, 0, 0);
+    int16_t tbres = tb_NavCustomAskSaveChanges(g_dialogOptions, g_reply, SDK_G(eventProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         *reply = (NavAskSaveChangesResult)rd32(g_reply);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
 }
 
-OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardChangesResult *reply, void *eventProc, void *callBackUD)
+OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardChangesResult *reply, NavEventUPP eventProc, SRefCon callBackUD)
 {
     sdk_frame sdk_fr;
     sdk_enter(&sdk_fr, "NavAskDiscardChanges");
@@ -4079,9 +4866,7 @@ OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardC
     gaddr g_reply = reply ? sdk_alloc(&sdk_fr, 4) : 0;
     if (reply)
         wr32(g_reply, (uint32_t)*reply);
-    (void)eventProc;
-    (void)callBackUD;
-    int16_t tbres = tb_NavAskDiscardChanges(g_dialogOptions, g_reply, 0, 0);
+    int16_t tbres = tb_NavAskDiscardChanges(g_dialogOptions, g_reply, SDK_G(eventProc), (gaddr)sdk_refcon_in(callBackUD));
     if (reply)
         *reply = (NavAskDiscardChangesResult)rd32(g_reply);
     sdk_leave(&sdk_fr);

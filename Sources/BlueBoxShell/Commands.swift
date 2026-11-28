@@ -369,6 +369,11 @@ func usage() -> Never {
           that (or with --launch-for-terms); every Apple Event it gets goes to the program.
           --pretranslate: the program's code translated ahead of its first run as well
           (bluebox pretranslate).
+          --native PROGRAM [--resources F] [--signature CODE] [--no-register]: a bundle
+          for a native SDK program (docs/SDK.md): documents dropped on it and every
+          Apple Event it gets (AppleScript, osascript) go to the program's handlers;
+          its dictionary is made from the 'aete' in F; --no-register leaves Launch
+          Services to find it when it is first opened.
           --standalone: a bundle that stands alone, as bluebox export makes (below):
           Blue Box, the program with its folder and its settings inside, so it can
           be moved or copied to another Mac without Blue Box; what the program
@@ -1935,10 +1940,10 @@ func reportUnexpectedStop() {
 /// A run LaunchApplication starts from a headless run that asked for real
 /// launches: headless too, on the real clock, its output its own.
 func startHeadlessRun(_ path: String, documents: [String]) -> Bool {
-    let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-    var args = ["run", path] + documents + ["--headless", "--realtime"]
+    let (exe, given, classic) = launchCommand(path, documents: documents)
+    var args = given + ["--headless", "--realtime"]
     #if canImport(AppKit)
-    if let first = firstEventFile() { args += ["--first-event", first] }
+    if classic, let first = firstEventFile() { args += ["--first-event", first] }
     #endif
     let p = Process()
     p.executableURL = exe

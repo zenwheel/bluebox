@@ -12,6 +12,7 @@ typedef GrafPtr WindowRef;
 typedef GrafPtr CWindowPtr;
 typedef GrafPtr DialogPtr;
 typedef GrafPtr DialogRef;
+typedef GrafPtr TPPrPort;
 typedef struct OpaqueMenuHandle *MenuHandle;
 typedef MenuHandle MenuRef;
 typedef struct OpaqueControlHandle *ControlHandle;
@@ -23,6 +24,9 @@ typedef struct OpaquePolyHandle *PolyHandle;
 typedef struct OpaqueTBHandle *TBHandle;
 
 /* ---- Records, in host byte order ---- */
+
+typedef struct NavCBRec NavCBRec;
+typedef struct NavFileOrFolderInfo NavFileOrFolderInfo;
 
 #ifndef __MACTYPES__ /* else MacTypes.h's, the same */
 typedef struct Point {
@@ -159,6 +163,81 @@ typedef struct NavReplyRecord {
     ScriptCode keyScript;
     TBHandle fileTranslation;
 } NavReplyRecord;
+
+typedef struct ProcessSerialNumber {
+    UInt32 highLongOfPSN;
+    UInt32 lowLongOfPSN;
+} ProcessSerialNumber;
+
+typedef struct TPrInfo {
+    SInt16 iDev;
+    SInt16 iVRes;
+    SInt16 iHRes;
+    Rect rPage;
+} TPrInfo;
+
+typedef struct TPrStl {
+    SInt16 wDev;
+    SInt16 iPageV;
+    SInt16 iPageH;
+    SInt8 bPort;
+    SInt8 feed;
+} TPrStl;
+
+typedef struct TPrXInfo {
+    SInt16 iRowBytes;
+    SInt16 iBandV;
+    SInt16 iBandH;
+    SInt16 iDevBytes;
+    SInt16 iBands;
+    SInt8 bPatScale;
+    SInt8 bULThick;
+    SInt8 bULOffset;
+    SInt8 bULShadow;
+    SInt8 scan;
+    SInt8 bXInfoX;
+} TPrXInfo;
+
+typedef struct TPrJob {
+    SInt16 iFstPage;
+    SInt16 iLstPage;
+    SInt16 iCopies;
+    SInt8 bJDocLoop;
+    Boolean fFromUsr;
+    void * pIdleProc;
+    StringPtr pFileName;
+    SInt16 iFileVol;
+    SInt8 bFileVers;
+    SInt8 bJobX;
+} TPrJob;
+
+typedef struct TPrint {
+    SInt16 iPrVersion;
+    TPrInfo prInfo;
+    Rect rPaper;
+    TPrStl prStl;
+    TPrInfo prInfoPT;
+    TPrXInfo prXInfo;
+    TPrJob prJob;
+    SInt16 printX[19];
+} TPrint;
+
+typedef TPrint *TPPrint;
+typedef TPPrint *THPrint;
+
+typedef struct TPrStatus {
+    SInt16 iTotPages;
+    SInt16 iCurPage;
+    SInt16 iTotCopies;
+    SInt16 iCurCopy;
+    SInt16 iTotBands;
+    SInt16 iCurBand;
+    Boolean fPgDirty;
+    Boolean fImaging;
+    THPrint hPrint;
+    TPPrPort pPRPort;
+    PicHandle hPic;
+} TPrStatus;
 
 /* The File Manager's parameter blocks: laid out as on a 68k Mac (two-byte
  * alignment, as Apple's headers have them on every processor), so the
@@ -482,6 +561,36 @@ typedef struct OpaqueFileFilterUPP *FileFilterUPP;
 FileFilterUPP NewFileFilterUPP(FileFilterProcPtr proc);
 void DisposeFileFilterUPP(FileFilterUPP upp);
 
+typedef OSErr (*AEEventHandlerProcPtr)(const AEDesc *evt, AEDesc *reply, SRefCon refcon);
+typedef struct OpaqueAEEventHandlerUPP *AEEventHandlerUPP;
+AEEventHandlerUPP NewAEEventHandlerUPP(AEEventHandlerProcPtr proc);
+void DisposeAEEventHandlerUPP(AEEventHandlerUPP upp);
+
+typedef Boolean (*AEIdleProcPtr)(EventRecord *theEvent, SInt32 *sleepTime, RgnHandle *mouseRgn);
+typedef struct OpaqueAEIdleUPP *AEIdleUPP;
+AEIdleUPP NewAEIdleUPP(AEIdleProcPtr proc);
+void DisposeAEIdleUPP(AEIdleUPP upp);
+
+typedef Boolean (*AEFilterProcPtr)(EventRecord *theEvent, SInt32 returnID, SInt32 transactionID, const AEDesc *sender);
+typedef struct OpaqueAEFilterUPP *AEFilterUPP;
+AEFilterUPP NewAEFilterUPP(AEFilterProcPtr proc);
+void DisposeAEFilterUPP(AEFilterUPP upp);
+
+typedef void (*NavEventProcPtr)(UInt32 callBackSelector, NavCBRec *callbackParms, SRefCon callBackUD);
+typedef struct OpaqueNavEventUPP *NavEventUPP;
+NavEventUPP NewNavEventUPP(NavEventProcPtr proc);
+void DisposeNavEventUPP(NavEventUPP upp);
+
+typedef Boolean (*NavPreviewProcPtr)(NavCBRec *callbackParms, SRefCon callBackUD);
+typedef struct OpaqueNavPreviewUPP *NavPreviewUPP;
+NavPreviewUPP NewNavPreviewUPP(NavPreviewProcPtr proc);
+void DisposeNavPreviewUPP(NavPreviewUPP upp);
+
+typedef Boolean (*NavObjectFilterProcPtr)(AEDesc *theItem, const NavFileOrFolderInfo *info, SRefCon callBackUD, SInt16 filterMode);
+typedef struct OpaqueNavObjectFilterUPP *NavObjectFilterUPP;
+NavObjectFilterUPP NewNavObjectFilterUPP(NavObjectFilterProcPtr proc);
+void DisposeNavObjectFilterUPP(NavObjectFilterUPP upp);
+
 /* ---- QuickDraw ---- */
 
 void SetPort(GrafPtr p);
@@ -778,6 +887,51 @@ OSErr AEDeleteParam(AEDesc *record, AEKeyword keyword);
 OSErr AECreateAppleEvent(AEEventClass event_class, AEEventID event_id, const AEDesc *target, SInt16 return_id, SInt32 transaction_id, AEDesc *evt);
 OSErr AEPutAttributeDesc(AEDesc *evt, AEKeyword keyword, const AEDesc *desc);
 OSErr AEGetAttributeDesc(const AEDesc *evt, AEKeyword keyword, DescType desired_type, AEDesc *desc_out);
+OSErr AEInstallEventHandler(AEEventClass event_class, AEEventID event_id, AEEventHandlerUPP hdlr, SRefCon refcon, Boolean system_handler_p);
+OSErr AERemoveEventHandler(AEEventClass event_class, AEEventID event_id, AEEventHandlerUPP hdlr, Boolean system_handler_p);
+OSErr AEGetEventHandler(AEEventClass event_class, AEEventID event_id, AEEventHandlerUPP *hdlr, SRefCon *refcon, Boolean system_handler_p);
+OSErr AEProcessAppleEvent(const EventRecord *evt);
+OSErr AESend(const AEDesc *evt, AEDesc *reply, SInt32 send_mode, SInt16 send_priority, SInt32 timeout, AEIdleUPP idle_proc, AEFilterUPP filter_proc);
+OSErr AEGetTheCurrentEvent(AEDesc *return_evt);
+OSErr AESetTheCurrentEvent(AEDesc *evt);
+OSErr AESuspendTheCurrentEvent(AEDesc *evt);
+OSErr AEResumeTheCurrentEvent(AEDesc *evt, AEDesc *reply, AEEventHandlerUPP dispatcher, SRefCon refcon);
+OSErr AESetInteractionAllowed(UInt8 level);
+OSErr AEGetInteractionAllowed(UInt8 *return_level);
+OSErr AEResetTimer(AEDesc *evt);
+
+/* ---- Debugging ---- */
+
+void Debugger(void);
+void DebugStr(ConstStr255Param p);
+
+/* ---- Process Manager ---- */
+
+OSErr GetCurrentProcess(ProcessSerialNumber *serial_number);
+OSErr GetNextProcess(ProcessSerialNumber *serial_number);
+OSErr SameProcess(const ProcessSerialNumber *serial_number0, const ProcessSerialNumber *serial_number1, Boolean *same_out);
+OSErr SetFrontProcess(const ProcessSerialNumber *serial_number);
+OSErr WakeUpProcess(const ProcessSerialNumber *serial_number);
+
+/* ---- Printing ---- */
+
+void PrOpen(void);
+void PrClose(void);
+SInt16 PrError(void);
+void PrSetError(SInt16 iErr);
+void PrDrvrOpen(void);
+void PrDrvrClose(void);
+SInt16 PrDrvrVers(void);
+TBHandle PrDrvrDCE(void);
+void PrCtlCall(SInt16 iWhichCtl, SInt32 lParam1, SInt32 lParam2, SInt32 lParam3);
+void PrintDefault(THPrint hPrint);
+Boolean PrValidate(THPrint hPrint);
+Boolean PrStlDialog(THPrint hPrint);
+Boolean PrJobDialog(THPrint hPrint);
+void PrJobMerge(THPrint hPrintSrc, THPrint hPrintDst);
+void PrOpenPage(TPPrPort port, const Rect *pPageFrame);
+void PrClosePage(TPPrPort pPrPort);
+void PrPicFile(THPrint hPrint, TPPrPort pPrPort, void *pIOBuf, void *pDevBuf, TPrStatus *prStatus);
 
 /* ---- Navigation Services ---- */
 
@@ -787,19 +941,19 @@ UInt32 NavLibraryVersion(void);
 Boolean NavServicesCanRun(void);
 Boolean NavServicesAvailable(void);
 OSErr NavGetDefaultDialogOptions(NavDialogOptions *dialogOptions);
-OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD);
-OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *previewProc, void *filterProc, Handle typeList, void *callBackUD);
-OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD);
-OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD);
-OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *filterProc, void *callBackUD);
-OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, void *callBackUD);
-OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, void *eventProc, OSType fileType, OSType fileCreator, void *callBackUD);
+OSErr NavGetFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavPreviewUPP previewProc, NavObjectFilterUPP filterProc, Handle typeList, SRefCon callBackUD);
+OSErr NavChooseFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavPreviewUPP previewProc, NavObjectFilterUPP filterProc, Handle typeList, SRefCon callBackUD);
+OSErr NavChooseFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavObjectFilterUPP filterProc, SRefCon callBackUD);
+OSErr NavChooseVolume(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavObjectFilterUPP filterProc, SRefCon callBackUD);
+OSErr NavChooseObject(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, NavObjectFilterUPP filterProc, SRefCon callBackUD);
+OSErr NavNewFolder(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, SRefCon callBackUD);
+OSErr NavPutFile(const AEDesc *defaultLocation, NavReplyRecord *reply, const NavDialogOptions *dialogOptions, NavEventUPP eventProc, OSType fileType, OSType fileCreator, SRefCon callBackUD);
 OSErr NavDisposeReply(NavReplyRecord *reply);
 OSErr NavCompleteSave(NavReplyRecord *translateInfo, NavTranslationOptions howToTranslate);
 OSErr NavTranslateFile(NavReplyRecord *translateInfo, NavTranslationOptions howToTranslate);
-OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesAction action, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD);
-OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesResult *reply, void *eventProc, void *callBackUD);
-OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardChangesResult *reply, void *eventProc, void *callBackUD);
+OSErr NavAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesAction action, NavAskSaveChangesResult *reply, NavEventUPP eventProc, SRefCon callBackUD);
+OSErr NavCustomAskSaveChanges(const NavDialogOptions *dialogOptions, NavAskSaveChangesResult *reply, NavEventUPP eventProc, SRefCon callBackUD);
+OSErr NavAskDiscardChanges(const NavDialogOptions *dialogOptions, NavAskDiscardChangesResult *reply, NavEventUPP eventProc, SRefCon callBackUD);
 
 /* ---- The File Manager's parameter block calls ---- */
 

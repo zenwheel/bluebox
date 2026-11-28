@@ -217,6 +217,7 @@ func defaultInstallFolder() -> String {
 
 func installCommand(_ args: [String]) {
     if args.contains("--standalone") { standaloneInstall(args.filter { $0 != "--standalone" }) }
+    if args.contains("--native") { nativeInstall(args.filter { $0 != "--native" }) }
     var source: String?
     var appName: String?
     var folder = defaultInstallFolder()
@@ -336,6 +337,120 @@ func installCommand(_ args: [String]) {
     let types = finder.documentTypes.map(fourCCString).joined(separator: ", ")
     if !types.isEmpty { print("  documents: \(types)") }
     if pretranslate { pretranslateInstalled(app: app, blueBox: selfPath) }
+}
+
+/// `bluebox install --native PROGRAM`: a bundle for a native SDK program
+/// (docs/SDK.md), so it has its own Dock icon, takes documents dropped on
+/// it (Open Documents) and is scriptable from macOS like a classic
+/// program's bundle: every Apple Event the bundle gets goes to the
+/// program's handlers (HostAppleEvents), and its scripting dictionary is
+/// made from the 'aete' in its resources (--resources), or is the Required
+/// Suite's.  The executable is a script that execs the program, with its
+/// --resources and --signature.  --no-register leaves Launch Services
+/// alone (the bundle is found when it is first opened).
+private func nativeInstall(_ args: [String]) -> Never {
+    var program: String?
+    var resources: String?
+    var signature: String?
+    var bundleName: String?
+    var folder = defaultInstallFolder()
+    var force = false
+    var register = true
+    var i = 0
+    func value() -> String {
+        i += 1
+        guard i < args.count, !args[i].isEmpty else { usage() }
+        return args[i]
+    }
+    while i < args.count {
+        switch args[i] {
+        case "--resources": resources = URL(fileURLWithPath: value()).standardizedFileURL.path
+        case "--signature":
+            signature = value()
+            guard signature?.utf8.count == 4 else { fail("--signature takes four characters (a creator code)") }
+        case "--name": bundleName = value()
+        case "--to": folder = (value() as NSString).expandingTildeInPath
+        case "--force": force = true
+        case "--no-register": register = false
+        default:
+            if args[i].hasPrefix("-") || program != nil { usage() }
+            program = URL(fileURLWithPath: args[i]).standardizedFileURL.resolvingSymlinksInPath().path
+        }
+        i += 1
+    }
+    guard let program else { usage() }
+    guard isNativeProgram(program) else { fail("\(program) is not a native program (an executable built with BlueBoxSDK)") }
+    let name = bundleName ?? (program as NSString).lastPathComponent
+    let bundlePath = (folder as NSString).appendingPathComponent(name + ".app")
+    let fm = FileManager.default
+    if fm.fileExists(atPath: bundlePath) {
+        let existing = NSDictionary(contentsOfFile: bundlePath + "/Contents/Info.plist")
+        guard force || existing?[bundleAppKey] != nil else {
+            fail("\(bundlePath) exists and was not made by bluebox install (use --force to replace it)")
+        }
+        do { try fm.removeItem(atPath: bundlePath) } catch { fail("cannot replace \(bundlePath): \(error)") }
+    }
+    let executable = name.replacingOccurrences(of: "/", with: ":")
+    var script = "#!/bin/sh\n# Made by bluebox install --native.\nexec \(shellQuote(program))"
+    if let resources { script += " --resources \(shellQuote(resources))" }
+    if let signature { script += " --signature \(shellQuote(signature))" }
+    script += " \"$@\"\n"
+    let slug = name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
+    var info: [String: Any] = [
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleExecutable": executable,
+        "CFBundleIdentifier": "local.bluebox.\(slug)",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": name,
+        "CFBundleDisplayName": name,
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1",
+        "LSMinimumSystemVersion": "13.0",
+        "NSHighResolutionCapable": true,
+        "NSPrincipalClass": "NSApplication",
+        bundleAppKey: program,
+        "CFBundleDocumentTypes": [[
+            "CFBundleTypeName": "Document",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": ["public.data", "public.content"],
+        ]],
+    ]
+    if let signature { info["CFBundleSignature"] = signature }
+    info["NSAppleScriptEnabled"] = true
+    info["OSAScriptingDefinition"] = scriptingDefinitionName
+    let sdef = resources.flatMap(resourceTerminology).map { $0.sdef(title: name) } ?? Terminology.minimalSdef(title: name)
+    do {
+        try fm.createDirectory(atPath: bundlePath + "/Contents/MacOS", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: bundlePath + "/Contents/Resources", withIntermediateDirectories: true)
+        let launcher = bundlePath + "/Contents/MacOS/" + executable
+        try Data(script.utf8).write(to: URL(fileURLWithPath: launcher))
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher)
+        try Data(sdef.utf8).write(to: URL(fileURLWithPath: bundlePath + "/Contents/Resources/" + scriptingDefinitionName))
+        let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try data.write(to: URL(fileURLWithPath: bundlePath + "/Contents/Info.plist"))
+        try Data("APPL\(signature ?? "????")".utf8).write(to: URL(fileURLWithPath: bundlePath + "/Contents/PkgInfo"))
+    } catch {
+        fail("cannot create \(bundlePath): \(error)")
+    }
+    if register {
+        let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if let p = try? Process.run(URL(fileURLWithPath: lsregister), arguments: ["-f", bundlePath]) { p.waitUntilExit() }
+    }
+    print(bundlePath)
+    exit(0)
+}
+
+/// The terms in a resource file's 'aete' (AppleDouble, or a bare fork in
+/// the data, as a native program's --resources takes either).
+private func resourceTerminology(_ path: String) -> Terminology? {
+    var mf = mac_file()
+    var err = [CChar](repeating: 0, count: 256)
+    guard appledouble_read(path, &mf, &err, err.count) else { return nil }
+    defer { mac_file_free(&mf) }
+    let fork = mf.rsrc_len > 0 ? ResourceFork(fork: mf.rsrc, length: mf.rsrc_len)
+                               : ResourceFork(fork: mf.data, length: mf.data_len)
+    return fork.flatMap(Terminology.of)
 }
 
 /// `bluebox install --standalone`: a bundle that stands alone, made as

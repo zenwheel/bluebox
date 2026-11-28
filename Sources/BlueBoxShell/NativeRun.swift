@@ -12,6 +12,10 @@ import Darwin
 import Glibc
 #endif
 import Foundation
+#if canImport(AppKit)
+import BlueBoxHost
+import Toolbox
+#endif
 
 /// A native program's main, as the emulator thread's body (nil for a
 /// classic program's run, whose body is runMachine).
@@ -39,3 +43,67 @@ package func shellRunNative(_ app: UnsafePointer<CChar>, _ count: Int32,
     let given = (0..<Int(count)).compactMap { options?[$0].map { String(cString: $0) } }
     runNativeProgram(app: String(cString: app), options: given) { body() }
 }
+
+// MARK: - Launching from a native run
+
+/// Whether path is a native program (a host executable: Mach-O or ELF),
+/// not a classic application.
+func isNativeProgram(_ path: String) -> Bool {
+    guard FileManager.default.isExecutableFile(atPath: path), let h = FileHandle(forReadingAtPath: path) else { return false }
+    defer { try? h.close() }
+    let m = [UInt8](h.readData(ofLength: 4))
+    guard m.count == 4 else { return false }
+    let be = UInt32(m[0]) << 24 | UInt32(m[1]) << 16 | UInt32(m[2]) << 8 | UInt32(m[3])
+    return [0xCFFA_EDFE, 0xCEFA_EDFE, 0xFEED_FACF, 0xFEED_FACE, 0xCAFE_BABE, 0x7F45_4C46].contains(be)
+}
+
+/// Blue Box's own executable, for a run LaunchApplication starts: this
+/// one, unless this run is a native program's (whose executable is the
+/// program): then $BLUEBOX, the bluebox beside the program, or the PATH's.
+func blueBoxExecutable() -> URL {
+    if !isNativeRun {
+        let me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        return (Bundle.main.executableURL ?? me).resolvingSymlinksInPath()
+    }
+    if let env = ProcessInfo.processInfo.environment["BLUEBOX"], !env.isEmpty { return URL(fileURLWithPath: env) }
+    if let me = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+        let beside = me.deletingLastPathComponent().appendingPathComponent("bluebox")
+        if FileManager.default.isExecutableFile(atPath: beside.path) { return beside }
+    }
+    for dir in (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":") {
+        let p = URL(fileURLWithPath: String(dir)).appendingPathComponent("bluebox")
+        if FileManager.default.isExecutableFile(atPath: p.path) { return p }
+    }
+    return URL(fileURLWithPath: "/usr/local/bin/bluebox")
+}
+
+/// What LaunchApplication runs for path: a native program itself, its
+/// documents as --open; a classic one with Blue Box, `run path docs`.
+/// classic says which (only a classic run takes the launcher's options).
+func launchCommand(_ path: String, documents: [String]) -> (exe: URL, args: [String], classic: Bool) {
+    if isNativeProgram(path) {
+        return (URL(fileURLWithPath: path), documents.flatMap { ["--open", $0] }, false)
+    }
+    return (blueBoxExecutable(), ["run", path] + documents, true)
+}
+
+#if canImport(AppKit)
+/// The SDK's PDF renderer for a headless native run's --print-to
+/// (BBPrintToFileProc; BlueBoxSDKWindowed registers it).
+@_cdecl("bb_shell_print_pdf")
+package func shellPrintPDF(_ job: UnsafeRawPointer?, _ path: UnsafePointer<CChar>?) -> UInt8 {
+    guard let job, let path else { return 0 }
+    let j = job.assumingMemoryBound(to: machine_print_job.self)
+    let title = withUnsafeBytes(of: j.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+    let url = pdfDestination(String(cString: path), title: title.isEmpty ? ProcessInfo.processInfo.processName : title)
+    do {
+        try ClassicPrint.pdf(j).write(to: url)
+        print("printed \(j.pointee.npages) page(s) to \(url.path)")
+        fflush(stdout)
+        return 1
+    } catch {
+        eprint("could not write \(url.path): \(error)\n")
+        return 0
+    }
+}
+#endif

@@ -234,6 +234,10 @@
         type: Rect
       - name: eventData
         type: NavEventData
+      - name: userAction
+        type: uint32_t
+      - name: reserved
+        type: char[218]
 - typedef:
     name: NavCBRecPtr
     type: NavCBRec*

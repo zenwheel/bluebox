@@ -11,7 +11,23 @@
     # Host-order records, copied in and out at the call.
     records: [Point, Rect, RGBColor, Pattern, EventRecord, PenState, FontInfo,
               FInfo, FXInfo, DInfo, DXInfo, FSSpec, StandardFileReply, SFReply,
-              AEDesc, NavDialogOptions, NavReplyRecord]
+              AEDesc, NavDialogOptions, NavReplyRecord, ProcessSerialNumber,
+              TPrInfo, TPrStl, TPrXInfo, TPrJob, TPrint, TPrStatus]
+    # Records whose host struct and converters are hand-written (in
+    # BlueBoxSDK.h and sdk_nav.c: a union of structs, a pointer to an
+    # EventRecord): declared here, so arguments of their types marshal.
+    hand_records: [NavCBRec, NavFileOrFolderInfo]
+    # Records whose converters the hand-written parts call too.
+    exported_records: [EventRecord, FInfo, FXInfo, DInfo, DXInfo, AEDesc]
+    # Names a record's header entry is followed by.
+    typedefs:
+      TPrint: ["typedef TPrint *TPPrint;", "typedef TPPrint *THPrint;"]
+    # Pointer fields with no meaning on the guest's side: the host's type,
+    # 0 in the guest's copy, the program's value kept (a print job's idle
+    # procedure and spool file, which the host's printing does without).
+    opaque_fields:
+      TPrJob: {pIdleProc: "void *", pFileName: StringPtr}
+      TPrStatus: {hPrint: THPrint}
     # Records the host's MacTypes.h defines on macOS: spelt as it spells
     # them (fields of short), and left to it when it came first.
     host_records: [Point, Rect]
@@ -22,7 +38,8 @@
     # a native name of their own.  A window, a dialog and a port are one
     # reference, as in classic code.
     objects:
-      - [GrafPtr, CGrafPtr, WindowPtr, WindowRef, CWindowPtr, DialogPtr, DialogRef]
+      # (a printing port starts with its GrafPort: SetPort takes it)
+      - [GrafPtr, CGrafPtr, WindowPtr, WindowRef, CWindowPtr, DialogPtr, DialogRef, TPPrPort]
       - {ref: GrafPtr, from: [WindowPeek, CWindowPeek, DialogPeek, "WindowRecord*", "DialogRecord*"]}
       - [MenuHandle, MenuRef]
       - [ControlHandle, ControlRef]
@@ -101,7 +118,38 @@
       PBGetVInfo: {rec: ParamBlockRec, member: volumeParam}
 
     # Procedure types native code can supply (New<X>UPP / Dispose<X>UPP).
-    callbacks: [ModalFilterUPP, ControlActionUPP, FileFilterUPP]
+    callbacks: [ModalFilterUPP, ControlActionUPP, FileFilterUPP, AEEventHandlerUPP, AEIdleUPP, AEFilterUPP,
+                NavEventUPP, NavPreviewUPP, NavObjectFilterUPP]
+
+    # Values the Toolbox keeps for the program and hands back without
+    # reading (an Apple event handler's refcon, Navigation's callBackUD):
+    # pointer-wide in the SDK, a 32-bit token in the guest (sdk_refcon_in /
+    # sdk_refcon_out), so a program can keep a pointer there.
+    refcons:
+      AEInstallEventHandler: [refcon]
+      AEGetEventHandler: [refcon]
+      AEResumeTheCurrentEvent: [refcon]
+      AEEventHandlerUPP: [refcon]
+      NavEventUPP: [callBackUD]
+      NavPreviewUPP: [callBackUD]
+      NavObjectFilterUPP: [callBackUD]
+      NavGetFile: [callBackUD]
+      NavChooseFile: [callBackUD]
+      NavChooseFolder: [callBackUD]
+      NavChooseVolume: [callBackUD]
+      NavChooseObject: [callBackUD]
+      NavNewFolder: [callBackUD]
+      NavPutFile: [callBackUD]
+      NavAskSaveChanges: [callBackUD]
+      NavCustomAskSaveChanges: [callBackUD]
+      NavAskDiscardChanges: [callBackUD]
+
+    # Arguments whose definition type says less than the call means: an
+    # AESend's idle and filter procedures (ProcPtrs in the definitions), a
+    # Navigation filter's info (a NavFileOrFolderInfo).
+    arg_types:
+      AESend: {idle_proc: AEIdleUPP, filter_proc: AEFilterUPP}
+      NavObjectFilterUPP: {info: "NavFileOrFolderInfo *"}
 
     functions:
       QuickDraw:
@@ -159,9 +207,25 @@
       Apple Events:
         [AEDisposeDesc, AEDuplicateDesc, AECoerceDesc, AECreateList, AECountItems, AEPutDesc,
          AEGetNthDesc, AEDeleteItem, AEPutParamDesc, AEGetParamDesc, AEDeleteParam, AECreateAppleEvent,
-         AEPutAttributeDesc, AEGetAttributeDesc]
-      # Navigation Services on the host's panels (navigation.c): the event,
-      # preview and filter procedures are not taken yet (pass NULL).
+         AEPutAttributeDesc, AEGetAttributeDesc,
+         AEInstallEventHandler, AERemoveEventHandler, AEGetEventHandler, AEProcessAppleEvent, AESend,
+         AEGetTheCurrentEvent, AESetTheCurrentEvent, AESuspendTheCurrentEvent, AEResumeTheCurrentEvent,
+         AESetInteractionAllowed, AEGetInteractionAllowed, AEResetTimer]
+      # MacsBug stops at these when it is on (--debugger stop), as at a 68k
+      # program's; otherwise they are logged, or halt the run.
+      Debugging: [Debugger, DebugStr]
+      Process Manager: [GetCurrentProcess, GetNextProcess, SameProcess, SetFrontProcess, WakeUpProcess]
+      # The Printing Manager (print.c: where the Chooser says; headless,
+      # --print-to's PDF).  A THPrint is the program's handle (host memory),
+      # copied to a guest one for each call; PrOpenDoc, PrCloseDoc and
+      # PrGeneral are sdk_print.c's (the document keeps its record).
+      Printing:
+        [PrOpen, PrClose, PrError, PrSetError, PrDrvrOpen, PrDrvrClose, PrDrvrVers, PrDrvrDCE, PrCtlCall,
+         PrintDefault, PrValidate, PrStlDialog, PrJobDialog, PrJobMerge, PrOpenPage, PrClosePage, PrPicFile]
+      # Navigation Services on the host's panels (navigation.c): the event
+      # procedure hears the panel's start, accept or cancel, and end; the
+      # object filter decides what an open panel offers; a preview
+      # procedure is taken and never called (the host's panel previews).
       Navigation Services:
         [NavLoad, NavUnload, NavLibraryVersion, NavServicesCanRun, NavServicesAvailable,
          NavGetDefaultDialogOptions, NavGetFile, NavChooseFile, NavChooseFolder, NavChooseVolume,
@@ -189,6 +253,14 @@
     native_handles:
       NavGetFile: {typeList: NavTypeList}
       NavChooseFile: {typeList: NavTypeList}
+      # A THPrint: copied in and back (sdk_TPrint_handle_in/_out).
+      PrintDefault: {hPrint: {rec: TPrint, type: THPrint, inout: true}}
+      PrValidate: {hPrint: {rec: TPrint, type: THPrint, inout: true}}
+      PrStlDialog: {hPrint: {rec: TPrint, type: THPrint, inout: true}}
+      PrJobDialog: {hPrint: {rec: TPrint, type: THPrint, inout: true}}
+      PrJobMerge: {hPrintSrc: {rec: TPrint, type: THPrint, inout: true},
+                   hPrintDst: {rec: TPrint, type: THPrint, inout: true}}
+      PrPicFile: {hPrint: {rec: TPrint, type: THPrint, inout: true}}
 
     # Arrays of scalars passed by host pointer, each element written in the
     # guest's byte order: the argument, the element type and the count.
@@ -209,16 +281,7 @@
       StandardAlert: [param]
       SFPutFile: [dh]
       SFGetFile: [dh]
-      NavGetFile: [eventProc, previewProc, filterProc, callBackUD]
-      NavChooseFile: [eventProc, previewProc, filterProc, callBackUD]
-      NavChooseFolder: [eventProc, filterProc, callBackUD]
-      NavChooseVolume: [eventProc, filterProc, callBackUD]
-      NavChooseObject: [eventProc, filterProc, callBackUD]
-      NavNewFolder: [eventProc, callBackUD]
-      NavPutFile: [eventProc, callBackUD]
-      NavAskSaveChanges: [eventProc, callBackUD]
-      NavCustomAskSaveChanges: [eventProc, callBackUD]
-      NavAskDiscardChanges: [eventProc, callBackUD]
+      PrPicFile: [pIOBuf, pDevBuf]
 
     # The item list NewDialog takes is a handle the dialog keeps: a TBHandle
     # (BBNewDialogItems makes one from a host copy of a DITL).
@@ -265,6 +328,14 @@
       NavAskSaveChanges: [dialogOptions]
       NavCustomAskSaveChanges: [dialogOptions]
       NavAskDiscardChanges: [dialogOptions]
+      AEProcessAppleEvent: [evt]
+      NavObjectFilterUPP: [info]
+      AESend: [evt]
+      AEFilterUPP: [sender]
+      SameProcess: [serial_number0, serial_number1]
+      SetFrontProcess: [serial_number]
+      WakeUpProcess: [serial_number]
+      PrOpenPage: [pPageFrame]
 
     # Accessors to fields of the Toolbox's records (Carbon's, mostly):
     # `of` is the reference, `field` the record and field; deref when the
@@ -304,3 +375,54 @@
     args:
       - name: pb
         type: CInfoPBPtr
+
+# AESend's procedures while it waits for a reply (the definitions have
+# ProcPtrs): the idle procedure sees the events that are not for it, the
+# filter says which high-level events may come in meanwhile.
+- funptr:
+    name: AEIdleUPP
+    return: Boolean
+    args:
+      - name: theEvent
+        type: EventRecord*
+      - name: sleepTime
+        type: int32_t*
+      - name: mouseRgn
+        type: RgnHandle*
+
+- funptr:
+    name: AEFilterUPP
+    return: Boolean
+    args:
+      - name: theEvent
+        type: EventRecord*
+      - name: returnID
+        type: int32_t
+      - name: transactionID
+        type: int32_t
+      - name: sender
+        type: const AEAddressDesc*
+
+# Navigation's preview and object filter procedures answer a Boolean (the
+# definitions leave it out); the filter's mode is a word.
+- funptr:
+    name: NavPreviewUPP
+    return: Boolean
+    args:
+      - name: callbackParms
+        type: NavCBRecPtr
+      - name: callBackUD
+        type: void*
+
+- funptr:
+    name: NavObjectFilterUPP
+    return: Boolean
+    args:
+      - name: theItem
+        type: AEDesc *
+      - name: info
+        type: void *
+      - name: callBackUD
+        type: void*
+      - name: filterMode
+        type: int16_t  # (NavFilterModes is an SInt16, passed as a word: the definitions' typedef is wider)

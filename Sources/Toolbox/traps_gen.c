@@ -24403,6 +24403,16 @@ static void glue_PrJobInit(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_PrJobMerge(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_hPrintDst = (gaddr)cpu_pop32(c);
+    gaddr a_hPrintSrc = (gaddr)cpu_pop32(c);
+    tb_PrJobMerge(a_hPrintSrc, a_hPrintDst);
+    cpu_push32(c, ret);
+}
+
 static void glue_PrLoadDriver(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -37983,7 +37993,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA8FD, (int32_t)0x44040410u, "PrJobInit", CONV_STACK, 4, 4, glue_PrJobInit},
     {0xA8FD, (int32_t)0x4A040894u, "PrDlgMain", CONV_STACK, 8, 2, glue_PrDlgMain},
     {0xA8FD, (int32_t)0x52040498u, "PrValidate", CONV_STACK, 4, 2, glue_PrValidate},
-    {0xA8FD, (int32_t)0x5804089Cu, "PrJobMerge", CONV_STACK, 8, 0, 0},
+    {0xA8FD, (int32_t)0x5804089Cu, "PrJobMerge", CONV_STACK, 8, 0, glue_PrJobMerge},
     {0xA8FD, (int32_t)0x60051480u, "PrPicFile", CONV_STACK, 20, 0, glue_PrPicFile},
     {0xA8FD, (int32_t)0x70070480u, "PrGeneral", CONV_STACK, 4, 0, glue_PrGeneral},
     {0xA8FD, (int32_t)0x80000000u, "PrDrvrOpen", CONV_STACK, 0, 0, glue_PrDrvrOpen},

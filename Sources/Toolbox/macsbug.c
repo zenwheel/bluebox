@@ -1265,6 +1265,16 @@ void machine_debug_break(void)
 
 bool machine_debug_stopped(void) { return stopped; }
 
+/* A native program (the SDK's) at the start of a Toolbox call, the one
+ * safe point it has: the host's break stops it there, as the next
+ * instruction stops emulated code.  The registers shown are the 68k
+ * processor's, which the native program does not use. */
+void machine_debug_native_point(const char *call)
+{
+    if (atomic_load(&break_wanted) && atomic_exchange(&break_wanted, false))
+        stop(false, "User break in native code, at %s", call ? call : "a Toolbox call");
+}
+
 /* ---------------------------------------------------------------------- */
 /* Traps: breaks, traces, records, a step's calls */
 

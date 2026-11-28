@@ -3517,19 +3517,23 @@ static inline uint32_t Nanoseconds_lo(gaddr p) { return (uint32_t)rd32(p + 4u); 
 static inline void Nanoseconds_set_lo(gaddr p, uint32_t v) { wr32(p + 4u, (uint32_t)v); }
 
 /* NavCBRec */
-#define NavCBRec_SIZEOF 32u
+#define NavCBRec_SIZEOF 254u
 #define NavCBRec_version_off 0u
 #define NavCBRec_context_off 2u
 #define NavCBRec_window_off 6u
 #define NavCBRec_customRect_off 10u
 #define NavCBRec_previewRect_off 18u
 #define NavCBRec_eventData_off 26u
+#define NavCBRec_userAction_off 32u
+#define NavCBRec_reserved_off 36u
 static inline uint16_t NavCBRec_version(gaddr p) { return (uint16_t)rd16(p + 0u); }
 static inline void NavCBRec_set_version(gaddr p, uint16_t v) { wr16(p + 0u, (uint16_t)v); }
 static inline gaddr NavCBRec_context(gaddr p) { return (gaddr)rd32(p + 2u); }
 static inline void NavCBRec_set_context(gaddr p, gaddr v) { wr32(p + 2u, (uint32_t)v); }
 static inline gaddr NavCBRec_window(gaddr p) { return (gaddr)rd32(p + 6u); }
 static inline void NavCBRec_set_window(gaddr p, gaddr v) { wr32(p + 6u, (uint32_t)v); }
+static inline uint32_t NavCBRec_userAction(gaddr p) { return (uint32_t)rd32(p + 32u); }
+static inline void NavCBRec_set_userAction(gaddr p, uint32_t v) { wr32(p + 32u, (uint32_t)v); }
 
 /* NavDialogOptions */
 #define NavDialogOptions_SIZEOF 1554u

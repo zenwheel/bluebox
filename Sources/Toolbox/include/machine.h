@@ -165,6 +165,9 @@ void machine_debug_command(const char *line, char *out, size_t n);
 void machine_debug_script(const char *text);
 char *machine_debug_take_output(void);
 void machine_debug_break(void);
+/* A native program's safe point (the SDK's outermost Toolbox calls): a
+ * break asked for stops there, the call named. */
+void machine_debug_native_point(const char *call);
 bool machine_debug_stopped(void);
 void machine_debug_attach(machine_debug_fn fn, void *ctx, bool interactive);
 void machine_debug_post(const char *line);

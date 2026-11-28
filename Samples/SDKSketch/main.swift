@@ -1,6 +1,7 @@
 // SDKSketch: a drawing program written in Swift against Blue Box's native
 // SDK (docs/SDK.md): a window to draw in with the mouse, a palette of
-// colours, menus, and an About alert from the program's own resources.
+// colours, menus, an About alert from the program's own resources, and
+// printing through the Carbon Printing Manager's session calls.
 //
 //   swift run SDKSketch --headless --keys "drag:100/150/300/250,snap:/tmp/s.png"
 
@@ -155,18 +156,73 @@ func track(from start: Point) {
     drawPalette()
 }
 
+// MARK: - Printing (the Carbon Printing Manager's session calls)
+
+/// The page format Page Setup chose, kept for the next Print.
+var pageFormat: PMPageFormat?
+
+func withSession(_ body: (PMPrintSession?) -> Void) {
+    var session: PMPrintSession?
+    guard PMCreateSession(&session) == noErr else { return }
+    if pageFormat == nil, PMCreatePageFormat(&pageFormat) == noErr {
+        _ = PMSessionDefaultPageFormat(session, pageFormat)
+    }
+    body(session)
+    _ = PMRelease(UnsafeMutableRawPointer(session))
+}
+
+func pageSetup() {
+    withSession { session in
+        var accepted: DarwinBoolean = false
+        _ = PMSessionPageSetupDialog(session, pageFormat, &accepted)
+    }
+}
+
+/// The drawing on one page, its strokes where they are in the window.
+func printSketch() {
+    withSession { session in
+        var settings: PMPrintSettings?
+        guard PMCreatePrintSettings(&settings) == noErr else { return }
+        defer { _ = PMRelease(UnsafeMutableRawPointer(settings)) }
+        _ = PMSessionDefaultPrintSettings(session, settings)
+        var accepted: DarwinBoolean = false
+        guard PMSessionPrintDialog(session, settings, pageFormat, &accepted) == noErr, accepted.boolValue,
+              PMSessionBeginDocument(session, settings, pageFormat) == noErr else { return }
+        var saved: GrafPtr?
+        GetPort(&saved)
+        if PMSessionBeginPage(session, pageFormat, nil) == noErr {
+            var context: UnsafeMutableRawPointer?
+            if PMSessionGetGraphicsContext(session, nil, &context) == noErr, let context {
+                SetPort(OpaquePointer(context))
+                for s in strokes { drawStroke(s) }
+                MoveTo(8, 16)
+                TextFont(Int16(kFontIDGeneva))
+                TextSize(10)
+                DrawString(pstr("Sketch: \(strokes.count) stroke\(strokes.count == 1 ? "" : "s"), printed natively."))
+            }
+            _ = PMSessionEndPage(session)
+        }
+        _ = PMSessionEndDocument(session)
+        SetPort(saved)
+        print("printed: \(strokes.count) strokes, error \(PMSessionError(session))")
+    }
+}
+
 func doMenu(_ choice: Int32) {
     let menu = Int16(truncatingIfNeeded: choice >> 16), item = Int16(truncatingIfNeeded: choice)
     switch menu {
     case appleMenu where item == 1:
         _ = NoteAlert(128, nil) // ALRT and DITL 128: the program's own resources
     case fileMenu:
-        if item == 1 {
+        switch item {
+        case 1:
             strokes.removeAll()
             SetPort(window)
             redraw()
-        } else if item == 3 {
-            quitting = true
+        case 3: pageSetup()
+        case 4: printSketch()
+        case 6: quitting = true
+        default: break
         }
     case colourMenu:
         choose(Int(item) - 1)
@@ -214,7 +270,7 @@ func addMenu(_ id: Int16, _ title: String, _ items: String) -> MenuRef? {
 
 let appMain: BBMainProc = { _, _ in
     _ = addMenu(appleMenu, "\u{14}", "About SDKSketch...")
-    _ = addMenu(fileMenu, "File", "Clear/K;-;Quit/Q")
+    _ = addMenu(fileMenu, "File", "Clear/K;-;Page Setup...;Print.../P;-;Quit/Q")
     let colours = addMenu(colourMenu, "Colour", swatches.map { $0.name }.joined(separator: ";"))
     CheckItem(colours, Int16(current + 1), true)
     DrawMenuBar()

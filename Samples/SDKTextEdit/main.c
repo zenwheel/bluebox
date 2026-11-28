@@ -2,9 +2,15 @@
  * SDKTextEdit: a small text editor written against Blue Box's native SDK
  * (docs/SDK.md) in C, as a classic Toolbox program would be: a menu bar,
  * a document window with TextEdit and a scroll bar, Cut, Copy and Paste,
- * Speak Selection, and an About box with a filter procedure.
+ * Speak Selection, and an About box with a filter procedure.  It opens
+ * text files (Navigation Services, with an event procedure and an object
+ * filter), prints with the Printing Manager (Page Setup and Print), and
+ * takes the required Apple events: Open Documents (a file dropped on it,
+ * --open FILE), Print Documents (--print FILE: printed, then it quits, as
+ * when the Finder prints), Open Application and Quit.
  *
  *   swift run SDKTextEdit --headless --keys "text:Hello,cmd-a,snap:/tmp/t.png"
+ *   swift run SDKTextEdit --headless --print notes.txt --print-to notes.pdf
  */
 #include <stdio.h>
 #include <string.h>
@@ -13,7 +19,7 @@
 
 enum { mApple = 128, mFile = 129, mEdit = 130, mSpeech = 131 };
 enum { iAbout = 1 };
-enum { iQuit = 1 };
+enum { iOpen = 1, iPageSetup = 3, iPrint = 4, iQuit = 6 };
 enum { iUndo = 1, iCut = 3, iCopy = 4, iPaste = 5, iClear = 6, iSelectAll = 8 };
 enum { iSpeak = 1 };
 
@@ -22,6 +28,8 @@ static TEHandle te;
 static ControlRef vbar;
 static Boolean quitting;
 static int about_filter_calls;
+static THPrint print_record; /* the program's own handle, kept for Page Setup's choices */
+static int printing_only;     /* Print Documents before anything else: quit once printed */
 
 static const char welcome[] =
     "This window is a native program's: its code is arm64 or x86_64, "
@@ -169,6 +177,218 @@ static void speak_selection(void)
     SpeakString(s);
 }
 
+/* ---- Files ---- */
+
+static void set_title(ConstStr255Param name)
+{
+    Str255 t;
+    memcpy(t, name, (size_t)name[0] + 1);
+    SetWTitle(window, t);
+}
+
+/* A text file's contents into the window (line ends as the Mac's). */
+static OSErr open_file(const FSSpec *spec)
+{
+    SInt16 ref;
+    OSErr e = FSpOpenDF(spec, fsRdPerm, &ref);
+    if (e)
+        return e;
+    static char text[32000];
+    long n = sizeof text;
+    e = FSRead(ref, &n, text);
+    FSClose(ref);
+    if (e && e != eofErr)
+        return e;
+    for (long i = 0; i < n; i++)
+        if (text[i] == '\n')
+            text[i] = '\r';
+    TESetText(text, (SInt32)n, te);
+    TESetSelect(0, 0, te);
+    set_title(spec->name);
+    Rect r;
+    GetPortBounds(window, &r);
+    InvalRect(&r);
+    adjust_scroll();
+    printf("opened %.*s (%ld bytes)\n", spec->name[0], (const char *)spec->name + 1, n);
+    return noErr;
+}
+
+/* Navigation's event procedure: what the panel did, for the log. */
+static void nav_event(UInt32 message, NavCBRec *parms, SRefCon ud)
+{
+    (void)ud;
+    if (message == kNavCBAccept || message == kNavCBCancel)
+        printf("open panel: %s\n", parms->userAction == kNavUserActionCancel ? "cancelled" : "accepted");
+}
+
+/* The object filter: text files and folders. */
+static Boolean nav_filter(AEDesc *item, const NavFileOrFolderInfo *info, SRefCon ud, SInt16 mode)
+{
+    (void)item, (void)ud, (void)mode;
+    return info->isFolder || info->fileAndFolder.fileInfo.finderInfo.fdType == 'TEXT' ||
+           info->fileAndFolder.fileInfo.finderInfo.fdType == 0; /* a host file with no type */
+}
+
+static void open_dialog(void)
+{
+    NavReplyRecord reply;
+    memset(&reply, 0, sizeof reply);
+    NavEventUPP ev = NewNavEventUPP(nav_event);
+    NavObjectFilterUPP filter = NewNavObjectFilterUPP(nav_filter);
+    if (NavGetFile(NULL, &reply, NULL, ev, NULL, filter, NULL, NULL) == noErr && reply.validRecord) {
+        FSSpec spec;
+        AEKeyword key;
+        DescType type;
+        Size size;
+        if (AEGetNthPtr(&reply.selection, 1, typeFSS, &key, &type, &spec, sizeof spec, &size) == noErr)
+            open_file(&spec);
+        NavDisposeReply(&reply);
+    }
+    DisposeNavEventUPP(ev);
+    DisposeNavObjectFilterUPP(filter);
+}
+
+/* ---- Printing ---- */
+
+static void page_setup(void)
+{
+    PrOpen();
+    PrValidate(print_record);
+    PrStlDialog(print_record);
+    PrClose();
+}
+
+/* The text, a page at a time: a TextEdit record of its own in the printing
+ * port, its destination moved up a page's worth of whole lines each time. */
+static void print_text(void)
+{
+    PrOpen();
+    PrValidate(print_record);
+    if (!PrJobDialog(print_record)) {
+        PrClose();
+        return;
+    }
+    TPPrPort port = PrOpenDoc(print_record, NULL, NULL);
+    if (PrError() == noErr) {
+        GrafPtr saved;
+        GetPort(&saved);
+        SetPort((GrafPtr)port);
+        TextFont(kFontIDGeneva);
+        TextSize(12);
+        Rect page = (**print_record).prInfo.rPage;
+        InsetRect(&page, 36, 36);
+        TEHandle pte = TENew(&page, &page);
+        char text[32000];
+        Size n = TBHandleCopy(TEGetText(te), text, sizeof text);
+        TESetText(text, (SInt32)n, pte);
+        SInt16 lines = TEGetLineCount(pte), line = TEGetLineHeight(pte);
+        SInt16 per = line > 0 ? (SInt16)((page.bottom - page.top) / line) : 1;
+        if (per < 1)
+            per = 1;
+        int pages = 0;
+        for (SInt16 first = 0; first < lines || first == 0; first = (SInt16)(first + per)) {
+            PrOpenPage(port, NULL);
+            if (PrError() == noErr) {
+                SetPort((GrafPtr)port);
+                Rect dest = page;
+                OffsetRect(&dest, 0, (SInt16)(-first * line));
+                dest.bottom = (SInt16)(dest.top + 32000);
+                TESetDestRect(pte, &dest);
+                TECalText(pte);
+                Rect clip = page;
+                clip.bottom = (SInt16)(page.top + per * line);
+                ClipRect(&clip);
+                TEUpdate(&clip, pte);
+                pages++;
+            }
+            PrClosePage(port);
+            if (lines == 0)
+                break;
+        }
+        TEDispose(pte);
+        PrCloseDoc(port);
+        SetPort(saved);
+        printf("printed %d page(s)\n", pages);
+    }
+    PrClose();
+}
+
+/* ---- Apple events ---- */
+
+/* The files of an event's direct object, each given to f. */
+static OSErr each_file(const AppleEvent *evt, OSErr (*f)(const FSSpec *))
+{
+    AEDescList list;
+    OSErr e = AEGetParamDesc(evt, keyDirectObject, typeAEList, &list);
+    if (e)
+        return e;
+    SInt32 n = 0;
+    AECountItems(&list, &n);
+    for (SInt32 i = 1; i <= n && !e; i++) {
+        FSSpec spec;
+        AEKeyword key;
+        DescType type;
+        Size size;
+        e = AEGetNthPtr(&list, i, typeFSS, &key, &type, &spec, sizeof spec, &size);
+        if (!e)
+            e = f(&spec);
+    }
+    AEDisposeDesc(&list);
+    return e;
+}
+
+static int events_seen;
+
+static OSErr on_open_application(const AppleEvent *evt, AppleEvent *reply, SRefCon refcon)
+{
+    (void)evt, (void)reply, (void)refcon;
+    events_seen++;
+    printf("Apple event: Open Application\n");
+    return noErr;
+}
+
+static OSErr on_open_documents(const AppleEvent *evt, AppleEvent *reply, SRefCon refcon)
+{
+    (void)reply, (void)refcon;
+    events_seen++;
+    printf("Apple event: Open Documents\n");
+    return each_file(evt, open_file);
+}
+
+static OSErr print_file(const FSSpec *spec)
+{
+    OSErr e = open_file(spec);
+    if (!e)
+        print_text();
+    return e;
+}
+
+static OSErr on_print_documents(const AppleEvent *evt, AppleEvent *reply, SRefCon refcon)
+{
+    (void)reply, (void)refcon;
+    printf("Apple event: Print Documents\n");
+    OSErr e = each_file(evt, print_file);
+    if (!events_seen++)
+        printing_only = 1; /* launched to print: done once it has */
+    return e;
+}
+
+static OSErr on_quit(const AppleEvent *evt, AppleEvent *reply, SRefCon refcon)
+{
+    (void)evt, (void)reply, (void)refcon;
+    printf("Apple event: Quit Application\n");
+    quitting = true;
+    return noErr;
+}
+
+static void install_handlers(void)
+{
+    AEInstallEventHandler(kCoreEventClass, kAEOpenApplication, NewAEEventHandlerUPP(on_open_application), NULL, false);
+    AEInstallEventHandler(kCoreEventClass, kAEOpenDocuments, NewAEEventHandlerUPP(on_open_documents), NULL, false);
+    AEInstallEventHandler(kCoreEventClass, kAEPrintDocuments, NewAEEventHandlerUPP(on_print_documents), NULL, false);
+    AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, NewAEEventHandlerUPP(on_quit), NULL, false);
+}
+
 static void do_menu(SInt32 choice)
 {
     SInt16 menu = HiWord(choice), item = LoWord(choice);
@@ -178,8 +398,12 @@ static void do_menu(SInt32 choice)
             about();
         break;
     case mFile:
-        if (item == iQuit)
-            quitting = true;
+        switch (item) {
+        case iOpen: open_dialog(); break;
+        case iPageSetup: page_setup(); break;
+        case iPrint: print_text(); break;
+        case iQuit: quitting = true; break;
+        }
         break;
     case mEdit:
         switch (item) {
@@ -269,7 +493,7 @@ static void update(WindowRef w)
 static int app_main(int argc, char **argv)
 {
     add_menu(mApple, "\x14", "About SDKTextEdit\xC9");
-    add_menu(mFile, "File", "Quit/Q");
+    add_menu(mFile, "File", "Open\xC9/O;-;Page Setup\xC9;Print\xC9/P;-;Quit/Q");
     MenuRef edit = add_menu(mEdit, "Edit", "Undo/Z;-;Cut/X;Copy/C;Paste/V;Clear;-;Select All/A");
     DisableItem(edit, iUndo);
     add_menu(mSpeech, "Speech", "Speak Selection/J");
@@ -295,9 +519,15 @@ static int app_main(int argc, char **argv)
     SetWRefCon(window, (SRefCon)te); /* a pointer-wide refCon */
     adjust_scroll();
     TEActivate(te);
+    print_record = (THPrint)NewHandleClear(sizeof(TPrint));
+    install_handlers();
 
     while (!quitting && !BBQuitRequested()) {
         EventRecord ev;
+        if (printing_only) {
+            quitting = true; /* as the Finder's Quit after printing */
+            break;
+        }
         if (!WaitNextEvent(everyEvent, &ev, 10, NULL)) {
             TEIdle(te);
             continue;
@@ -317,6 +547,7 @@ static int app_main(int argc, char **argv)
             break;
         }
         case updateEvt: update(BBEventWindow(&ev)); break;
+        case kHighLevelEvent: AEProcessAppleEvent(&ev); break;
         case activateEvt:
             if (ev.modifiers & activeFlag)
                 TEActivate(te);
@@ -336,6 +567,7 @@ static int app_main(int argc, char **argv)
     printf("text (%ld bytes):\n%s\n", (long)n, text);
     TEDispose(te);
     DisposeWindow(window);
+    DisposeHandle((Handle)print_record);
     return 0;
 }
 

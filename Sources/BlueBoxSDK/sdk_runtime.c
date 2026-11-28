@@ -26,11 +26,13 @@ static pthread_t owner;
 static bool running, quit_called;
 static gaddr qd_globals; /* &thePort */
 static char app_dir[1024], app_path[1200];
+static char signature[5] = "????"; /* the program's creator (--signature) */
 static uint64_t start_count;
 /* A windowed run: the shell's host (BBSetWindowedHost), the program's
  * main and its arguments for the emulator thread, and main's result. */
 static BBWindowedHostProc windowed_host;
 static bool windowed;
+static bool realtime; /* headless on the wall's clock (--realtime) */
 static BBMainProc windowed_main;
 static int windowed_argc, windowed_result;
 static char **windowed_argv;
@@ -52,6 +54,8 @@ void sdk_enter(sdk_frame *f, const char *name)
         fprintf(stderr, "BlueBoxSDK: %s called from a thread other than the machine's\n", name);
         abort();
     }
+    if (!depth) /* the programmer's switch: MacsBug, here */
+        machine_debug_native_point(name);
     f->sp = g_cpu->a[7];
     f->nblocks = 0;
     f->name = name;
@@ -79,7 +83,7 @@ void sdk_leave(sdk_frame *f)
     f->nblocks = 0;
     g_cpu->a[7] = f->sp;
     depth--;
-    if (!windowed) {
+    if (!windowed && !realtime) {
         machine_pass_time(CALL_NS);
     } else if (!depth) {
         struct timespec ts;
@@ -199,6 +203,52 @@ void (*sdk_callback_proc(int kind, int slot))(void)
     if (slot < 0 || slot >= nslots || slots[slot].kind != kind || !slots[slot].used)
         return NULL;
     return slots[slot].proc;
+}
+
+sdk_owner sdk_callback_enter(void)
+{
+    sdk_owner saved = owner;
+    owner = pthread_self();
+    return saved;
+}
+
+void sdk_callback_leave(sdk_owner saved) { owner = saved; }
+
+/* ---------------------------------------------------------------------- */
+/* Refcons: tokens 1, 2 ... for the values given, each value one token
+ * (a handler installed again with the same refcon takes no new one).  A
+ * value the Toolbox made, not ours (a token out of range), comes back as
+ * it is. */
+
+static void **refcon_values;
+static uint32_t nrefcons, refcon_cap;
+
+uint32_t sdk_refcon_in(const void *v)
+{
+    if (!v)
+        return 0;
+    for (uint32_t i = 0; i < nrefcons; i++)
+        if (refcon_values[i] == v)
+            return i + 1;
+    if (nrefcons == refcon_cap) {
+        uint32_t cap = refcon_cap ? refcon_cap * 2 : 64;
+        void **p = realloc(refcon_values, cap * sizeof *p);
+        if (!p)
+            return 0;
+        refcon_values = p;
+        refcon_cap = cap;
+    }
+    refcon_values[nrefcons++] = (void *)(uintptr_t)v;
+    return nrefcons;
+}
+
+void *sdk_refcon_out(uint32_t token)
+{
+    if (!token)
+        return NULL;
+    if (token <= nrefcons)
+        return refcon_values[token - 1];
+    return (void *)(uintptr_t)token;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -338,7 +388,8 @@ static bool write_stub(const char *name, const char *rsrc_file, char *err, size_
     f.data_len = 0;
     f.rsrc = out;
     f.rsrc_len = out_len;
-    memcpy(f.finder_info, "APPL????", 8);
+    memcpy(f.finder_info, "APPL", 4);
+    memcpy(f.finder_info + 4, signature, 4);
     f.has_finder_info = true;
     ok = appledouble_write(app_path, &f, err, errlen);
     bb_free(out); /* ForkStore's tracked allocator */
@@ -543,9 +594,31 @@ static unsigned log_mask(const char *list)
 
 /* --file-answer: the paths the next open and save dialogs are answered
  * with, in turn (as `bluebox run --file-answer` answers them). */
-enum { MAX_ANSWERS = 16 };
+enum { MAX_ANSWERS = 16, MAX_DOCS = 64 };
 static char *answers[MAX_ANSWERS];
 static int nanswers, next_answer;
+/* --open and --print: the documents the program is to open or print first
+ * (Open Documents, Print Documents), in place of Open Application. */
+static const char *docs[MAX_DOCS];
+static bool doc_print[MAX_DOCS];
+static int ndocs;
+
+/* The program's first events, as the Finder sends them at a launch: its
+ * documents to open, then to print, or Open Application. */
+static void send_first_events(void)
+{
+    const char *list[MAX_DOCS];
+    for (int pass = 0; pass < 2; pass++) {
+        int n = 0;
+        for (int i = 0; i < ndocs; i++)
+            if (doc_print[i] == (pass == 1))
+                list[n++] = docs[i];
+        if (n)
+            machine_open_documents(list, n, pass == 1);
+    }
+    if (!ndocs)
+        machine_send_open_application();
+}
 
 static bool answer_file(const machine_file_request *rq, char *path, size_t pathsize, void *ctx)
 {
@@ -557,6 +630,40 @@ static bool answer_file(const machine_file_request *rq, char *path, size_t paths
     fprintf(stderr, "BlueBoxSDK: file dialog answered with %s\n", answers[next_answer]);
     next_answer++;
     return true;
+}
+
+/* --print-to: every document printed to this file (or folder) as PDF,
+ * through the host's renderer, or as PostScript for a .ps file. */
+static const char *print_to;
+static BBPrintToFileProc print_host;
+static bool print_installed;
+
+void BBSetPrintToFileHost(BBPrintToFileProc proc) { print_host = proc; }
+
+static bool print_to_file(const machine_print_job *job, void *ctx)
+{
+    (void)ctx;
+    if (!print_to)
+        return false;
+    size_t n = strlen(print_to);
+    if (n > 3 && !strcmp(print_to + n - 3, ".ps")) {
+        size_t len = 0;
+        char *ps = machine_postscript(job, &len);
+        FILE *f = ps ? fopen(print_to, "wb") : NULL;
+        if (f) {
+            fwrite(ps, 1, len, f);
+            fclose(f);
+            printf("printed %d page(s) to %s\n", job->npages, print_to);
+        }
+        bb_free(ps);
+        return f != NULL;
+    }
+    if (!print_host) {
+        fprintf(stderr, "BlueBoxSDK: %d page(s) not printed: PDF needs the host's renderer (link "
+                        "BlueBoxSDKWindowed), or give --print-to a .ps file\n", job->npages);
+        return false;
+    }
+    return print_host(job, print_to);
 }
 
 Boolean BBQuitRequested(void) { return quit_called || !running || machine_halted(); }
@@ -576,6 +683,11 @@ static void finish(int result)
     if (nanswers)
         machine_set_file_handler(NULL, NULL);
     nanswers = next_answer = 0;
+    if (print_installed)
+        machine_set_print_handlers(NULL, NULL, NULL);
+    print_installed = false;
+    print_to = NULL;
+    ndocs = 0;
     /* The machine is left as a host that goes on with it finds it: no
      * limit, no script (Blue Box's tests run one after another). */
     machine_set_instruction_limit(0);
@@ -656,6 +768,13 @@ static void *windowed_thread(void *arg)
     attach_here();
     screen_dirty_machine_thread();
     init_managers();
+    const char *printing[MAX_DOCS];
+    int np = 0;
+    for (int i = 0; i < ndocs; i++)
+        if (doc_print[i])
+            printing[np++] = docs[i];
+    if (np)
+        machine_open_documents(printing, np, true);
     windowed_result = windowed_main(windowed_argc, windowed_argv);
     finish(windowed_result);
     halt_quit("ExitToShell (main returned)");
@@ -680,12 +799,15 @@ static void windowed_body(void)
 int BBRun(int argc, char **argv, BBMainProc main_proc)
 {
     bool headless = false, screen_given = false;
-    const char *keys = NULL, *rsrc_file = NULL, *speech = NULL, *logs = NULL;
+    const char *keys = NULL, *rsrc_file = NULL, *speech = NULL, *logs = NULL, *debugger = NULL;
     char name[64];
     const char *base = argc > 0 && argv[0] ? strrchr(argv[0], '/') : NULL;
     snprintf(name, sizeof name, "%s", base ? base + 1 : argc > 0 && argv[0] ? argv[0] : "Native");
     uint64_t budget = 200000000;
     int width = 640, height = 480;
+    print_to = NULL;
+    ndocs = 0;
+    realtime = false;
     char **rest = calloc((size_t)argc + 1, sizeof *rest);
     if (!rest)
         return 1;
@@ -713,6 +835,21 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
             snprintf(name, sizeof name, "%s", argv[++i]);
         } else if (!strcmp(a, "--log") && next) {
             logs = argv[++i];
+        } else if (!strcmp(a, "--realtime")) {
+            realtime = true;
+        } else if (!strcmp(a, "--signature") && next) {
+            if (strlen(argv[i + 1]) != 4)
+                usage("--signature takes four characters (a creator code)");
+            memcpy(signature, argv[++i], 5);
+        } else if (!strcmp(a, "--debugger") && next) {
+            debugger = argv[++i];
+        } else if (!strcmp(a, "--print-to") && next) {
+            print_to = argv[++i];
+        } else if ((!strcmp(a, "--open") || !strcmp(a, "--print")) && next) {
+            if (ndocs == MAX_DOCS)
+                usage("too many --open and --print documents");
+            docs[ndocs] = argv[++i];
+            doc_print[ndocs++] = a[2] == 'p';
         } else if (!strcmp(a, "--file-answer") && next) {
             if (nanswers == MAX_ANSWERS)
                 usage("too many --file-answer paths");
@@ -729,8 +866,17 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
             usage(err);
         /* The options as `bluebox run` takes them. */
         char screen[32], speech_opt[1100];
-        const char *opts[16 + 2 * MAX_ANSWERS];
+        const char *opts[20 + 2 * MAX_ANSWERS + MAX_DOCS];
         int nopts = 0;
+        /* Documents to open come first (the shell sends Open Documents for
+         * them); to print, Print Documents once main runs. */
+        for (int i = 0; i < ndocs; i++)
+            if (!doc_print[i])
+                opts[nopts++] = docs[i];
+        if (print_to)
+            opts[nopts++] = "--print-to", opts[nopts++] = print_to;
+        if (debugger)
+            opts[nopts++] = "--debugger", opts[nopts++] = debugger;
         if (keys)
             opts[nopts++] = "--keys", opts[nopts++] = keys;
         if (screen_given) {
@@ -786,7 +932,19 @@ int BBRun(int argc, char **argv, BBMainProc main_proc)
 
     if (nanswers)
         machine_set_file_handler(answer_file, NULL);
+    machine_set_realtime(realtime);
+    if (print_to) {
+        machine_set_print_handlers(print_to_file, NULL, NULL);
+        print_installed = true;
+    }
+    if (debugger)
+        machine_set_debugger(!strcmp(debugger, "halt") ? DEBUGGER_HALT : !strcmp(debugger, "quiet") ? DEBUGGER_QUIET
+                             : !strcmp(debugger, "stop") ? DEBUGGER_STOP : DEBUGGER_LOG);
+    sdk_install_launcher(true);
+    /* Other runs (bluebox send, a classic program's AESend) reach it. */
+    machine_listen_for_apple_events();
     init_managers();
+    send_first_events();
     int result = main_proc(nrest, rest);
     finish(result);
     free(rest);

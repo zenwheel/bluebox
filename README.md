@@ -382,6 +382,9 @@ Programs that know no terms still take `open`, `print`, `quit` and
 time a script talks to a bundle, macOS asks whether the script's
 application may control it (System Settings, Privacy & Security,
 Automation). Running applications also reach each other's Apple Events.
+Native programs written with the SDK take and send them the same way, and
+`bluebox install --native` makes one's bundle scriptable (see
+[Writing new programs](#writing-new-programs-the-native-sdk)).
 
 ### Networks, file servers and serial ports
 
@@ -724,15 +727,54 @@ bar as the host's (`--screen WxH` gives the whole screen in a window
 instead), the clipboard, sound, speech and file panels. Given
 `--headless` it runs without a window on the instruction clock, with
 `--keys` scripts and screenshots as `bluebox run --headless` takes them
-(`--file-answer PATH` answers its open and save dialogs). Printing comes
-next. Three samples are built with the package: `SDKTextEdit` (C, a text
-editor), `SDKSketch` (Swift, drawing in colours) and `SDKFetch` (C, an
+(`--file-answer PATH` answers its open and save dialogs). It prints with
+the Printing Manager (`PrOpenDoc`, `PrOpenPage` ... on a `THPrint` of its
+own, `PrGeneral`) or the Carbon session calls (`PMSessionBeginDocument`
+...), to wherever Blue Box's printing goes (see [Printing](#printing));
+headless, `--print-to out.pdf` writes the pages to a file.
+
+A native program takes and sends Apple events as a classic one does (see
+[Apple Events](#apple-events)): it installs handlers with
+`AEInstallEventHandler`, hands `kHighLevelEvent`s to `AEProcessAppleEvent`,
+and gets the required events: Open Documents for `--open FILE` or a file
+dropped on it, Print Documents for `--print FILE`, Open Application
+otherwise, and Quit when it is asked to quit. `AESend` reaches the program
+itself, other Blue Box runs by their signature (`--signature CODE` gives a
+native program one) and `bluebox send`. `LaunchApplication` starts a
+classic program with Blue Box and another native program as itself.
+
+```c
+static OSErr open_docs(const AppleEvent *evt, AppleEvent *reply, SRefCon refcon) {
+	/* AEGetParamDesc(evt, keyDirectObject, typeAEList, &list), then each FSSpec */
+	return noErr;
+}
+AEInstallEventHandler(kCoreEventClass, kAEOpenDocuments, NewAEEventHandlerUPP(open_docs), NULL, false);
+```
+
+```sh
+.build/release/SDKTextEdit --headless --realtime --signature BBte &
+bluebox send --to BBte odoc notes.txt       # the editor opens it
+bluebox install --native .build/release/SDKTextEdit --signature BBte
+osascript -e 'tell application "SDKTextEdit" to open POSIX file "/tmp/notes.txt"'
+```
+
+`bluebox install --native` makes the program a macOS bundle (in
+`~/Applications/Blue Box`, as for classic programs): documents dropped on
+it open in it, and AppleScript and other macOS applications reach its
+handlers; its scripting dictionary comes from the `aete` in its
+`--resources` file, or is the Required Suite's. MacsBug's break (the
+programmer's switch, `--debugger stop`) stops a native program at its next
+Toolbox call, and `Debugger` and `DebugStr` stop there too. Three samples are built with the package: `SDKTextEdit` (C, a text
+editor that opens, prints and takes the required Apple events),
+`SDKSketch` (Swift, drawing in colours, printed with the Carbon session
+calls) and `SDKFetch` (C, an
 HTTP downloader in the manner of Fetch: Open Transport for DNS and TCP, a
 progress bar, Standard File to save).
 
 ```sh
 swift build -c release --product SDKTextEdit
 .build/release/SDKTextEdit                  # in windows; File > Quit ends it
+.build/release/SDKTextEdit --headless --print notes.txt --print-to notes.pdf
 .build/release/SDKFetch http://example.com/ # a URL to start with (Command-G gets it)
 sh scripts/sdk-samples.sh        # runs all three headless and saves screenshots;
                                  # SDKFetch against a web server on 127.0.0.1

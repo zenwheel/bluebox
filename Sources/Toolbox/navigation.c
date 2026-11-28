@@ -4,8 +4,11 @@
  *
  * The program's object filter decides which files an open panel offers,
  * called for each with the file's FSSpec and NavFileOrFolderInfo as the
- * browser list would; its event and preview procedures are not called,
- * the panel being the host's own.  A reply's selection is an AEDescList
+ * browser list would.  Its event procedure hears what it can of a panel
+ * that is the host's own: kNavCBStart as it comes up, kNavCBAccept or
+ * kNavCBCancel (the NavCBRec's userAction saying what was done), and
+ * kNavCBTerminate as it goes; the preview procedure is not called (the
+ * host's panel shows its own previews).  A reply's selection is an AEDescList
  * of FSSpecs (one: the panels choose one item).  Asking to save or
  * discard changes is the host's alert, as other alerts are.
  */
@@ -16,6 +19,7 @@
 #include <unistd.h>
 
 #include "carbon_svc.h"
+#include "filemgr_internal.h"
 #include "forks.h"
 #include "machine.h"
 #include "tb_internal.h"
@@ -32,6 +36,41 @@ enum { kNavFilteringBrowserList = 0 };
 
 /* NavObjectFilterProcPtr: pascal Boolean (AEDesc *, void *info, void *ud, NavFilterModes) */
 enum { uppNavObjectFilterProcInfo = 0x00002FD0 };
+/* NavEventProcPtr: pascal void (NavEventCallbackMessage, NavCBRecPtr, void *ud) */
+enum { uppNavEventProcInfo = 0x00000FC0 };
+enum { kNavCBStart = 2, kNavCBTerminate = 3, kNavCBAccept = 9, kNavCBCancel = 10 };
+enum { kNavUserActionNone = 0, kNavUserActionCancel = 1, kNavUserActionOpen = 2, kNavUserActionSaveAs = 3,
+       kNavUserActionChoose = 4, kNavUserActionNewFolder = 5, kNavUserActionSaveChanges = 6,
+       kNavUserActionDontSaveChanges = 7, kNavUserActionDiscardChanges = 8 };
+
+uint32_t aem_call_proc(gaddr upp, uint32_t procinfo, const uint32_t *args, int n); /* aem.c */
+
+/* ---------------------------------------------------------------------- */
+/* The event procedure */
+
+static void tell(gaddr proc, gaddr ud, uint32_t message, uint32_t action)
+{
+    if (!proc)
+        return;
+    gaddr cb = tb_NewPtr(NavCBRec_SIZEOF, false, true);
+    if (!cb)
+        return;
+    wr16(cb + NavCBRec_version_off, 0);
+    wr32(cb + NavCBRec_context_off, cb); /* the dialog's: unique while it is up */
+    wr32(cb + NavCBRec_userAction_off, action);
+    uint32_t args[3] = { message, cb, ud };
+    aem_call_proc(proc, uppNavEventProcInfo, args, 3);
+    tb_DisposePtr(cb);
+}
+
+/* A panel's end: what was done, then its going. */
+static int16_t told_end(gaddr proc, gaddr ud, int16_t e, uint32_t done)
+{
+    uint32_t action = e == noErr ? done : kNavUserActionCancel;
+    tell(proc, ud, action == kNavUserActionCancel ? kNavCBCancel : kNavCBAccept, action);
+    tell(proc, ud, kNavCBTerminate, action);
+    return e;
+}
 
 /* ---------------------------------------------------------------------- */
 /* Options */
@@ -137,37 +176,33 @@ static gaddr filter_proc, filter_ud;
 static bool nav_filtered(const char *path)
 {
     gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), desc = tb_NewPtr(AEDesc_SIZEOF, false, true);
-    gaddr info = tb_NewPtr(NavFileOrFolderInfo_SIZEOF, false, true), pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true);
-    gaddr name = tb_NewPtr(256, false, true);
+    gaddr info = tb_NewPtr(NavFileOrFolderInfo_SIZEOF, false, true);
     fm_spec_for_path(path, spec);
     tb_AECreateDesc((int32_t)typeFSS, spec, FSSpec_SIZEOF, desc);
-    gmemcpy(name, spec + FSSpec_name_off, 64);
-    wr32(pb + HFileInfo_ioNamePtr_off, name);
-    wr16(pb + HFileInfo_ioVRefNum_off, rd16(spec + FSSpec_vRefNum_off));
-    wr32(pb + HFileInfo_ioDirID_off, rd32(spec + FSSpec_parID_off));
     wr8(info + NavFileOrFolderInfo_visible_off, 1);
-    if (tb_PBGetCatInfo(pb, false) == noErr) {
-        bool folder = (rd8(pb + HFileInfo_ioFlAttrib_off) & 0x10) != 0;
-        wr8(info + NavFileOrFolderInfo_isFolder_off, folder);
-        wr32(info + NavFileOrFolderInfo_creationDate_off, rd32(pb + HFileInfo_ioFlCrDat_off));
-        wr32(info + NavFileOrFolderInfo_modificationDate_off, rd32(pb + HFileInfo_ioFlMdDat_off));
-        if (folder) {
-            wr32(info + NavFileOrFolderInfo_fileAndFolder_folderInfo_numberOfFiles_off,
-                 rd16(pb + DirInfo_ioDrNmFls_off));
-            gmemcpy(info + NavFileOrFolderInfo_fileAndFolder_folderInfo_finderDInfo_off, pb + HFileInfo_ioFlFndrInfo_off, 16);
+    /* What the panel shows of it, from the host (the program has been
+     * given no access to the folder yet: only to what the user chooses). */
+    fm_info fi;
+    if (fm_info_of(path, &fi)) {
+        wr8(info + NavFileOrFolderInfo_isFolder_off, fi.dir);
+        wr32(info + NavFileOrFolderInfo_creationDate_off, fi.created);
+        wr32(info + NavFileOrFolderInfo_modificationDate_off, fi.modified);
+        if (fi.dir) {
+            wr32(info + NavFileOrFolderInfo_fileAndFolder_folderInfo_numberOfFiles_off, fi.valence);
+            gput(info + NavFileOrFolderInfo_fileAndFolder_folderInfo_finderDInfo_off, fi.finder_info, 32);
         } else {
-            wr8(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_locked_off, rd8(pb + HFileInfo_ioFlAttrib_off) & 1);
-            wr32(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_dataSize_off, rd32(pb + HFileInfo_ioFlLgLen_off));
-            wr32(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_resourceSize_off, rd32(pb + HFileInfo_ioFlRLgLen_off));
-            gmemcpy(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_finderInfo_off, pb + HFileInfo_ioFlFndrInfo_off, 16);
+            wr8(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_resourceOpen_off, fi.rsrc_open);
+            wr8(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_dataOpen_off, fi.data_open);
+            wr32(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_dataSize_off, fi.data_len);
+            wr32(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_resourceSize_off, fi.rsrc_len);
+            gput(info + NavFileOrFolderInfo_fileAndFolder_fileInfo_finderInfo_off, fi.finder_info, 32);
         }
     }
     uint32_t args[4] = { desc, info, filter_ud, kNavFilteringBrowserList };
-    uint32_t shown = mm_is_descriptor(filter_proc) ? mm_call(filter_proc, uppNavObjectFilterProcInfo, args, 4)
-                                                   : ppc_call(filter_proc, args, 4);
+    /* (a routine descriptor, a PowerPC program's transition vector, or 68k
+     * code: a 68k program's procedure, or a native program's stub) */
+    uint32_t shown = aem_call_proc(filter_proc, uppNavObjectFilterProcInfo, args, 4);
     tb_AEDisposeDesc(desc);
-    tb_DisposePtr(name);
-    tb_DisposePtr(pb);
     tb_DisposePtr(info);
     tb_DisposePtr(desc);
     tb_DisposePtr(spec);
@@ -176,10 +211,21 @@ static bool nav_filtered(const char *path)
 
 /* An open panel for a file (types from the NavTypeList: component
  * signature, reserved, count, the types) or a folder. */
-static int16_t choose(gaddr location, gaddr reply, gaddr options, gaddr filter, gaddr types, gaddr ud, bool folders)
+static int16_t choose_panel(gaddr location, gaddr reply, gaddr options, gaddr filter, gaddr types, gaddr ud,
+                            bool folders);
+
+static int16_t choose(gaddr location, gaddr reply, gaddr options, gaddr event, gaddr filter, gaddr types, gaddr ud,
+                      bool folders, uint32_t done)
 {
     if (!reply)
         return paramErr;
+    tell(event, ud, kNavCBStart, kNavUserActionNone);
+    return told_end(event, ud, choose_panel(location, reply, options, filter, types, ud, folders), done);
+}
+
+static int16_t choose_panel(gaddr location, gaddr reply, gaddr options, gaddr filter, gaddr types, gaddr ud,
+                            bool folders)
+{
     clear_reply(reply);
     machine_file_request rq;
     request(&rq, location, options, false, folders);
@@ -207,32 +253,37 @@ static int16_t choose(gaddr location, gaddr reply, gaddr options, gaddr filter, 
 int16_t tb_NavGetFile(gaddr defaultLocation, gaddr reply, gaddr dialogOptions, gaddr eventProc, gaddr previewProc,
                       gaddr filterProc, gaddr typeList, gaddr callBackUD)
 {
-    return choose(defaultLocation, reply, dialogOptions, filterProc, typeList, callBackUD, false);
+    return choose(defaultLocation, reply, dialogOptions, eventProc, filterProc, typeList, callBackUD, false,
+                  kNavUserActionOpen);
 }
 
 int16_t tb_NavChooseFile(gaddr defaultLocation, gaddr reply, gaddr dialogOptions, gaddr eventProc, gaddr previewProc,
                          gaddr filterProc, gaddr typeList, gaddr callBackUD)
 {
-    return choose(defaultLocation, reply, dialogOptions, filterProc, typeList, callBackUD, false);
+    return choose(defaultLocation, reply, dialogOptions, eventProc, filterProc, typeList, callBackUD, false,
+                  kNavUserActionChoose);
 }
 
 int16_t tb_NavChooseFolder(gaddr defaultLocation, gaddr reply, gaddr dialogOptions, gaddr eventProc,
                            gaddr filterProc, gaddr callBackUD)
 {
-    return choose(defaultLocation, reply, dialogOptions, filterProc, 0, callBackUD, true);
+    return choose(defaultLocation, reply, dialogOptions, eventProc, filterProc, 0, callBackUD, true,
+                  kNavUserActionChoose);
 }
 
 int16_t tb_NavChooseObject(gaddr defaultLocation, gaddr reply, gaddr dialogOptions, gaddr eventProc,
                            gaddr filterProc, gaddr callBackUD)
 {
-    return choose(defaultLocation, reply, dialogOptions, filterProc, 0, callBackUD, false);
+    return choose(defaultLocation, reply, dialogOptions, eventProc, filterProc, 0, callBackUD, false,
+                  kNavUserActionChoose);
 }
 
 /* NavChooseVolume: a folder chosen, and its disk the answer. */
 int16_t tb_NavChooseVolume(gaddr defaultLocation, gaddr reply, gaddr dialogOptions, gaddr eventProc,
                            gaddr filterProc, gaddr callBackUD)
 {
-    int16_t e = choose(defaultLocation, reply, dialogOptions, filterProc, 0, callBackUD, true);
+    int16_t e = choose(defaultLocation, reply, dialogOptions, eventProc, filterProc, 0, callBackUD, true,
+                       kNavUserActionChoose);
     if (e != noErr)
         return e;
     gaddr list = reply + NavReplyRecord_selection_off, spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
@@ -269,10 +320,11 @@ int16_t tb_NavPutFile(gaddr defaultLocation, gaddr reply, gaddr dialogOptions, g
     if (!rq.default_name[0])
         snprintf(rq.default_name, sizeof rq.default_name, "untitled");
     char path[PATH_MAX];
+    tell(eventProc, callBackUD, kNavCBStart, kNavUserActionNone);
     if (!stdfile_request(&rq, path, sizeof path))
-        return userCanceledErr;
+        return told_end(eventProc, callBackUD, userCanceledErr, 0);
     fill_reply(reply, path, true);
-    return noErr;
+    return told_end(eventProc, callBackUD, noErr, kNavUserActionSaveAs);
 }
 
 /* NavNewFolder: a save panel for the name, and the folder made. */
@@ -286,13 +338,14 @@ int16_t tb_NavNewFolder(gaddr defaultLocation, gaddr reply, gaddr dialogOptions,
     if (!rq.default_name[0])
         snprintf(rq.default_name, sizeof rq.default_name, "untitled folder");
     char path[PATH_MAX];
+    tell(eventProc, callBackUD, kNavCBStart, kNavUserActionNone);
     if (!stdfile_request(&rq, path, sizeof path))
-        return userCanceledErr;
+        return told_end(eventProc, callBackUD, userCanceledErr, 0);
     struct stat st;
     if (stat(path, &st) != 0 && mkdir(path, 0777) != 0)
-        return -34; /* dskFulErr: it couldn't be made */
+        return told_end(eventProc, callBackUD, -34, 0); /* dskFulErr: it couldn't be made */
     fill_reply(reply, path, false);
-    return noErr;
+    return told_end(eventProc, callBackUD, noErr, kNavUserActionNewFolder);
 }
 
 int16_t tb_NavDisposeReply(gaddr reply)
@@ -375,6 +428,17 @@ static int save_changes(machine_alert *a, gaddr reply)
     return noErr;
 }
 
+/* Asked to save, with the event procedure told. */
+static int16_t asked_save(machine_alert *a, gaddr reply, gaddr event, gaddr ud)
+{
+    tell(event, ud, kNavCBStart, kNavUserActionNone);
+    save_changes(a, reply);
+    uint32_t r = reply ? rd32(reply) : kNavAskSaveChangesCancel;
+    return told_end(event, ud, noErr, r == kNavAskSaveChangesSave       ? kNavUserActionSaveChanges
+                                      : r == kNavAskSaveChangesDontSave ? kNavUserActionDontSaveChanges
+                                                                        : kNavUserActionCancel);
+}
+
 /* NavAskSaveChanges(options, action, &reply, eventProc, ud): "Save changes
  * to the document ... before closing?" (or quitting). */
 int16_t tb_NavAskSaveChanges(gaddr dialogOptions, uint32_t action, gaddr reply, gaddr eventProc, gaddr callBackUD)
@@ -387,7 +451,7 @@ int16_t tb_NavAskSaveChanges(gaddr dialogOptions, uint32_t action, gaddr reply, 
                       : action == kNavSaveChangesClosingDocument   ? RQ " before closing?"
                                                                    : RQ "?";
     append(a.message, n, sizeof a.message, end, strlen(end));
-    return (int16_t)save_changes(&a, reply);
+    return asked_save(&a, reply, eventProc, callBackUD);
 }
 
 /* NavCustomAskSaveChanges(options, &reply, eventProc, ud): the program's
@@ -397,7 +461,7 @@ int16_t tb_NavCustomAskSaveChanges(gaddr dialogOptions, gaddr reply, gaddr event
     machine_alert a;
     memset(&a, 0, sizeof a);
     append_pstr(a.message, 0, sizeof a.message, dialogOptions ? dialogOptions + NavDialogOptions_message_off : 0);
-    return (int16_t)save_changes(&a, reply);
+    return asked_save(&a, reply, eventProc, callBackUD);
 }
 
 /* NavAskDiscardChanges(options, &reply, eventProc, ud): revert? */
@@ -411,8 +475,10 @@ int16_t tb_NavAskDiscardChanges(gaddr dialogOptions, gaddr reply, gaddr eventPro
     append(a.message, n, sizeof a.message, RQ "?", strlen(RQ "?"));
     button(&a, kNavAskDiscardChanges, "OK", true);
     button(&a, kNavAskDiscardChangesCancel, "Cancel", false);
+    tell(eventProc, callBackUD, kNavCBStart, kNavUserActionNone);
     int r = ask(&a);
     if (reply)
         wr32(reply, (uint32_t)r);
-    return noErr;
+    return told_end(eventProc, callBackUD, noErr,
+                    r == kNavAskDiscardChanges ? kNavUserActionDiscardChanges : kNavUserActionCancel);
 }

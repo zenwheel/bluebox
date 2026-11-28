@@ -9,6 +9,7 @@
 #ifndef SDK_INTERNAL_H
 #define SDK_INTERNAL_H
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -64,6 +65,48 @@ gaddr sdk_callback_new(int kind, void (*proc)(void));
 void sdk_callback_dispose(int kind, gaddr stub);
 /* The host procedure in a slot, if it is of that kind. */
 void (*sdk_callback_proc(int kind, int slot))(void);
+
+/* A callback runs on whichever thread the Toolbox calls it from (a host
+ * panel asks for a file filter's answer on AppKit's thread while the
+ * machine's waits in the call): that thread owns the machine meanwhile. */
+typedef pthread_t sdk_owner;
+sdk_owner sdk_callback_enter(void);
+void sdk_callback_leave(sdk_owner saved);
+
+/* A pointer-wide value the Toolbox keeps for the program (a handler's
+ * refcon, Navigation's callBackUD) as a 32-bit token, and back. */
+uint32_t sdk_refcon_in(const void *v);
+void *sdk_refcon_out(uint32_t token);
+
+/* A THPrint's guest copy for a call (sdk_print.c): the open document's own
+ * when it is that document's record; _out copies it back and disposes of
+ * it unless the document keeps it. */
+gaddr sdk_TPrint_handle_in(Handle h);
+void sdk_TPrint_handle_out(Handle h, gaddr g);
+
+/* Converters sdk_gen.c exports (exported_records, and records kept in
+ * native handles), and the hand records' (sdk_nav.c). */
+void sdk_put_TPrint(gaddr g, const TPrint *n);
+void sdk_get_TPrint(gaddr g, TPrint *n);
+void sdk_put_EventRecord(gaddr g, const EventRecord *n);
+void sdk_get_EventRecord(gaddr g, EventRecord *n);
+void sdk_put_FInfo(gaddr g, const FInfo *n);
+void sdk_get_FInfo(gaddr g, FInfo *n);
+void sdk_put_FXInfo(gaddr g, const FXInfo *n);
+void sdk_get_FXInfo(gaddr g, FXInfo *n);
+void sdk_put_DInfo(gaddr g, const DInfo *n);
+void sdk_get_DInfo(gaddr g, DInfo *n);
+void sdk_put_DXInfo(gaddr g, const DXInfo *n);
+void sdk_get_DXInfo(gaddr g, DXInfo *n);
+void sdk_put_AEDesc(gaddr g, const AEDesc *n);
+void sdk_get_AEDesc(gaddr g, AEDesc *n);
+void put_NavCBRec(gaddr g, const NavCBRec *n);
+void get_NavCBRec(gaddr g, NavCBRec *n);
+void put_NavFileOrFolderInfo(gaddr g, const NavFileOrFolderInfo *n);
+void get_NavFileOrFolderInfo(gaddr g, NavFileOrFolderInfo *n);
+
+/* LaunchApplication's handler for a headless run (sdk_process.c). */
+void sdk_install_launcher(bool headless);
 
 /* The QuickDraw globals' thePort, in guest memory (sdk_runtime.c). */
 gaddr sdk_qd_globals(void);

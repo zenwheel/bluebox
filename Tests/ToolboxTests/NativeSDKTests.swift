@@ -1,3 +1,4 @@
+import BlueBoxHost
 import CCore
 import Foundation
 import SDKTestSupport
@@ -108,6 +109,47 @@ extension BlueBox {
         @Test func openTransport() {
             launch()
             #expect(passes(sdk_test_open_transport()))
+        }
+
+        /// The Printing Manager from native code: a THPrint of the program's
+        /// own made valid and kept in step, the dialogs, PrGeneral's
+        /// resolutions and orientation, PrJobMerge, a document of two pages
+        /// reaching the host's printing, and the Carbon session calls.
+        @Test func printingManager() {
+            launch()
+            #expect(passes(sdk_test_printing()))
+        }
+
+        /// Navigation's event procedure hears the panel's start, its answer
+        /// (accepted or cancelled, with the user's action) and its end; the
+        /// object filter decides what the host's panel offers; callBackUD
+        /// comes back pointer-wide.
+        @Test func navigationProcedures() {
+            launch()
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(passes(sdk_test_navigation_procs(dir.path)))
+        }
+
+        /// MacsBug's break stops a native program at its next Toolbox call.
+        @Test func debuggerBreakStopsNativeCode() {
+            launch()
+            #expect(passes(sdk_test_debugger_break()))
+        }
+
+        /// A whole application by BBRun: its Apple event handlers given Open
+        /// Documents (--open) and Print Documents (--print), the page printed
+        /// to a PDF file (--print-to, the host's renderer), AESend to itself
+        /// with the reply waited for and a Quit queued; LaunchApplication's
+        /// document reaching the launcher, and the command it would run.
+        @Test func applicationEventsAndPrinting() {
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(passes(sdk_test_application(dir.path) { job, path in
+                guard let job, let path else { return 0 }
+                let data = ClassicPrint.pdf(job.assumingMemoryBound(to: machine_print_job.self))
+                return (try? data.write(to: URL(fileURLWithPath: String(cString: path)))) != nil ? 1 : 0
+            }))
         }
 
         /// The program's pointers and handles are host memory: more than

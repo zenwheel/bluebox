@@ -10388,6 +10388,14 @@ static void ppcglue_PrJobDialog(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_PrJobMerge(ppc_cpu *c)
+{
+    gaddr a_hPrintSrc = (gaddr)c->gpr[3];
+    gaddr a_hPrintDst = (gaddr)c->gpr[4];
+    tb_PrJobMerge(a_hPrintSrc, a_hPrintDst);
+    c->pc = c->lr;
+}
+
 static void ppcglue_GetCurrentProcess(ppc_cpu *c)
 {
     gaddr a_serial_number = (gaddr)c->gpr[3];
@@ -38648,17 +38656,6 @@ static void ppctrap_SwapMMUMode(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_PrJobMerge(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(4, c->gpr[3]);
-    ppc_trap_push(4, c->gpr[4]);
-    ppc_trap_push(4, 0x5804089Cu);
-    ppc_trap((uint16_t)(0xA8FD));
-    ppc_trap_end();
-    c->pc = c->lr;
-}
-
 static void ppctrap_GetMaskTable(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -44308,7 +44305,7 @@ const ppc_export ppc_exports[] = {
     {"PrGeneral", ppcglue_PrGeneral},
     {"PrJobDialog", ppcglue_PrJobDialog},
     {"PrJobInit", ppcglue_PrJobInit},
-    {"PrJobMerge", ppctrap_PrJobMerge},
+    {"PrJobMerge", ppcglue_PrJobMerge},
     {"PrLoadDriver", ppcglue_PrLoadDriver},
     {"PrNoPurge", ppcglue_PrNoPurge},
     {"PrOpen", ppcglue_PrOpen},

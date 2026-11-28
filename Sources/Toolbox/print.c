@@ -747,6 +747,17 @@ void tb_PrCloseDoc(gaddr port)
 
 void tb_PrPicFile(gaddr h, gaddr pPrPort, gaddr pIOBuf, gaddr pDevBuf, gaddr prStatus) {}
 
+/* PrJobMerge: one job dialog's answers (prJob: pages, copies, the loop)
+ * for each document printed, a record of each's own taking them. */
+void tb_PrJobMerge(gaddr hPrintSrc, gaddr hPrintDst)
+{
+    tb_PrValidate(hPrintSrc);
+    tb_PrValidate(hPrintDst);
+    if (hPrintSrc && hPrintDst && rd32(hPrintSrc) && rd32(hPrintDst))
+        gmemcpy(rd32(hPrintDst) + 62, rd32(hPrintSrc) + 62, 20);
+    set_print_error(noErr);
+}
+
 /* ---------------------------------------------------------------------- */
 /* The low-level calls: the printer driver's control calls (PrCtlCall, or
  * Control to .Print), which printed text as it came, bitmaps, and the

@@ -55,6 +55,17 @@ class SDK:
         self.arrays = spec.get("arrays") or {}
         self.ignore = spec.get("ignore") or {}
         self.const = spec.get("const") or {}
+        self.hand_records = list(spec.get("hand_records") or [])
+        self.typedefs = spec.get("typedefs") or {}
+        self.opaque_fields = spec.get("opaque_fields") or {}
+        self.refcons = spec.get("refcons") or {}
+        self.arg_types = spec.get("arg_types") or {}
+        # records whose converters sdk_*.c call (kept native handles, hand records' members)
+        self.exported = set(spec.get("exported_records") or [])
+        for how in self.native_handles.values():
+            for v in how.values():
+                if isinstance(v, dict):
+                    self.exported.add(v["rec"])
         self.errors = []
 
     # ---- types ----
@@ -72,7 +83,7 @@ class SDK:
 
     def record_of(self, t):
         for n in self.chain(t):
-            if n in self.records or n in self.pb_records or n in self.pb_unions:
+            if n in self.records or n in self.pb_records or n in self.pb_unions or n in self.hand_records:
                 return n
         return None
 
@@ -99,18 +110,26 @@ class SDK:
     def classify(self, raw, fname, aname):
         """How an argument of definition type raw travels: (kind, native
         type, extra)."""
+        raw = (self.arg_types.get(fname) or {}).get(aname, raw)
         t = gen.clean(raw)
         const = bool(re.search(r"\bconst\b", raw)) or any(n.startswith("Const") for n in self.chain(t)) \
             or aname in (self.const.get(fname) or [])
         if aname in (self.ignore.get(fname) or []):
             return ("ignore", "void *", None)
+        if aname in (self.refcons.get(fname) or []):
+            # pointer-wide for the program, a token for the Toolbox
+            return ("refcon_ptr", "SRefCon *", None) if t.endswith("*") and t != "void*" and t != "void *" \
+                else ("refcon", "SRefCon", None)
         if fname in self.arrays and aname in self.arrays[fname]:
             a = self.arrays[fname][aname]
             return ("array", "const " + a["type"] + " *", a)
         if fname in self.buffers and aname in self.buffers[fname]:
             return ("buffer", "const void *", self.buffers[fname][aname])
         if aname in (self.native_handles.get(fname) or {}):
-            return ("native_handle", "Handle", self.native_handles[fname][aname])
+            how = self.native_handles[fname][aname]
+            if isinstance(how, dict):  # copied in and back, as its record says
+                return ("native_handle", how.get("type", "Handle"), how)
+            return ("native_handle", "Handle", {"rec": how})
         if aname in (self.sizes.get(fname) or []):
             # a byte count the classic interfaces spell Size (a long here)
             if t.endswith("*"):
@@ -135,6 +154,8 @@ class SDK:
             t = self.chain(t)[-1]  # a pointer type's name (CInfoPBPtr)
         if t.endswith("*"):
             pointee = t[:-1].strip()
+            if pointee in self.callbacks:
+                return ("callback_ptr", pointee + " *", pointee)
             obj = self.object_of(pointee)
             if obj:
                 return ("ref_ptr", obj + " *", obj)
@@ -194,6 +215,12 @@ def gen_records(sdk):
     host = sdk.spec.get("host_records") or []
     pb = sdk.pb_records
     in_pack = False
+    for rec in sdk.hand_records:
+        # the struct is BlueBoxSDK.h's and the converters sdk_*.c's
+        h.append(f"typedef struct {rec} {rec};\n")
+        c.append(f"enum {{ {rec}_guest_size = {gen.struct_layout(rec)[1]} }};\n")
+    if sdk.hand_records:
+        h.append("\n")
     for rec in sdk.records + pb + list(sdk.pb_unions):
         is_pb = rec in pb or rec in sdk.pb_unions
         if is_pb and not in_pack:
@@ -239,9 +266,15 @@ def gen_records(sdk):
         put = [f"static void put_{rec}({frame}gaddr g, const {rec} *n)\n{{\n"]
         get = [f"static void get_{rec}(gaddr g, {rec} *n)\n{{\n"]
         names = []
+        opaque = sdk.opaque_fields.get(rec) or {}
         for m in fields:
             name = m["name"]
             off, ti = layout[name]
+            if name in opaque:
+                # the program's own: not given to the Toolbox, kept as it was
+                h.append(f"    {opaque[name]} {name};\n")
+                put.append(f"    wr32(g + {off}u, 0); /* {name}: the program's */\n")
+                continue
             if is_pb and ti.ptr:
                 ptype = PB_POINTERS.get(name)
                 if not ptype:
@@ -284,10 +317,18 @@ def gen_records(sdk):
                 get.append(f"    n->{name} = ({ctype})rd{w}(g + {off}u);\n")
         h.append(f"}} {rec};\n")
         h.append("#endif\n\n" if rec in host else "\n")
+        for td in sdk.typedefs.get(rec) or []:
+            h.append(td + "\n")
+        if sdk.typedefs.get(rec):
+            h.append("\n")
         put.append("}\n\n")
         get.append("}\n\n")
         c.append(f"enum {{ {rec}_guest_size = {size} }};\n")
         c += put + get
+        if rec in sdk.exported:
+            # for the hand-written calls that keep a copy (sdk_print.c)
+            c.append(f"void sdk_put_{rec}(gaddr g, const {rec} *n) {{ put_{rec}(g, n); }}\n"
+                     f"void sdk_get_{rec}(gaddr g, {rec} *n) {{ get_{rec}(g, n); }}\n\n")
     if in_pack:
         h.append("#pragma pack(pop)\n\n")
         for alias, target in (sdk.spec.get("pb_pointers") or {}).items():
@@ -351,11 +392,24 @@ def gen_function(sdk, name):
             # C order: computed after all parameters are known (below)
             pre.append(("buffer", an, extra))
         elif kind == "native_handle":
-            # a handle of the program's (host memory) the call only reads:
-            # a guest copy for the call, converted as its record says
+            # a handle of the program's (host memory): a guest copy for the
+            # call, converted as its record says, and copied back when the
+            # call may change it
             params.append(f"{ntype} {an}")
-            pre.append(f"    gaddr {g} = sdk_{extra}_handle_in({an});\n")
-            post.append(f"    if ({g})\n        tb_DisposeHandle({g});\n")
+            rec = extra["rec"]
+            pre.append(f"    gaddr {g} = sdk_{rec}_handle_in((Handle){an});\n")
+            if extra.get("inout"):
+                post.append(f"    sdk_{rec}_handle_out((Handle){an}, {g});\n")
+            else:
+                post.append(f"    if ({g})\n        tb_DisposeHandle({g});\n")
+            call.append(g)
+        elif kind == "refcon":
+            params.append(f"{ntype} {an}")
+            call.append(f"({tb_type})sdk_refcon_in({an})")
+        elif kind == "refcon_ptr":
+            params.append(f"{ntype}{an}")
+            pre.append(f"    gaddr {g} = {an} ? sdk_alloc(&sdk_fr, 4) : 0;\n    if ({an})\n        wr32({g}, sdk_refcon_in(*{an}));\n")
+            post.append(f"    if ({an})\n        *{an} = sdk_refcon_out(rd32({g}));\n")
             call.append(g)
         elif kind == "array":
             # scalars in host order, each written big-endian
@@ -376,6 +430,11 @@ def gen_function(sdk, name):
             pre.append(f"    gaddr {g} = {an} ? sdk_alloc(&sdk_fr, {rec}_guest_size) : 0;\n    if ({an})\n        put_{rec}({fr}{g}, {an});\n")
             if not const:
                 post.append(f"    if ({an})\n        get_{rec}({g}, {an});\n")
+            call.append(g)
+        elif kind == "callback_ptr":
+            params.append(f"{ntype}{an}")
+            pre.append(f"    gaddr {g} = {an} ? sdk_alloc(&sdk_fr, 4) : 0;\n")
+            post.append(f"    if ({an})\n        *{an} = ({extra})SDK_N(rd32({g}));\n")
             call.append(g)
         elif kind == "ref_ptr":
             params.append(f"{ntype}{an}")
@@ -459,9 +518,17 @@ def gen_callback(sdk, upp, index):
         if kind == "scalar":
             nparams.append(f"{ntype} {an}")
             call.append(f"({ntype})a_{an}")
+        elif kind == "refcon":
+            nparams.append(f"{ntype} {an}")
+            call.append(f"sdk_refcon_out(a_{an})")
         elif kind in ("ref", "callback"):
             nparams.append(f"{ntype} {an}")
             call.append(f"({ntype})SDK_N(a_{an})")
+        elif kind == "ref_ptr":
+            nparams.append(f"{ntype}{an}")
+            pre.append(f"    {extra} n_{an} = a_{an} ? ({extra})SDK_N(rd32(a_{an})) : NULL;\n")
+            post.append(f"    if (a_{an})\n        wr32(a_{an}, SDK_G(n_{an}));\n")
+            call.append(f"a_{an} ? &n_{an} : NULL")
         elif kind == "rec_ptr":
             rec, const = extra
             nparams.append(f"{ntype}{an}")
@@ -502,6 +569,9 @@ def gen_callback(sdk, upp, index):
          f"    {procptr} proc = ({procptr})sdk_callback_proc({index}, (int)(c->d[0] & 0xFFFF));\n",
          "    uint32_t ret = cpu_pop32(c);\n"]
     c += list(reversed(pops))
+    # (on whichever thread the Toolbox calls it from: a host panel's asks
+    # while the machine's thread waits in the call)
+    c.append("    sdk_owner saved = sdk_callback_enter();\n")
     c += pre
     cl = f"proc({', '.join(call)})"
     if rti is None:
@@ -509,6 +579,7 @@ def gen_callback(sdk, upp, index):
     else:
         c.append(f"    {rtype} r = proc ? {cl} : 0;\n")
     c += post
+    c.append("    sdk_callback_leave(saved);\n")
     if rti is not None:
         if rti.size == 1:
             c.append("    wr16(c->a[7], (uint16_t)((r ? 1u : 0u) << 8));\n" if rtype == "Boolean"
@@ -738,6 +809,16 @@ def gen_sdk(genmod):
 
     if sdk.errors:
         raise SystemExit("sdk.yaml: cannot marshal:\n  " + "\n  ".join(sdk.errors))
+    # The hand records' guest layouts, for their converters (sdk_nav.c).
+    lay = [gen.HEADER.replace("Defs/multiversal", "Defs/multiversal and Generators/defs/sdk.yaml"),
+           "#ifndef SDK_LAYOUTS_GEN_H\n#define SDK_LAYOUTS_GEN_H\n\n"]
+    for rec in sdk.hand_records:
+        fields, size = gen.struct_layout(rec)[:2]
+        lay.append(f"/* {rec} */\nenum {{\n    {rec}_g_size = {size},\n")
+        lay += [f"    {rec}_g_{n} = {o},\n" for n, o, _ in fields]
+        lay.append("};\n\n")
+    lay.append("#endif\n")
+    gen.write(os.path.join(out, "sdk_layouts_gen.h"), "".join(lay))
     gen.write(os.path.join(out, "include", "BlueBoxSDK_gen.h"), "".join(head))
     gen.write(os.path.join(out, "sdk_gen.c"), "".join(body))
     return count

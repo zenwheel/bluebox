@@ -2283,6 +2283,7 @@ int16_t tb_PrError(void);
 void tb_PrGeneral(gaddr pData);
 int8_t tb_PrJobDialog(gaddr hPrint);
 gaddr tb_PrJobInit(gaddr hPrint);
+void tb_PrJobMerge(gaddr hPrintSrc, gaddr hPrintDst);
 int16_t tb_PrLoadDriver(void);
 void tb_PrNoPurge(void);
 void tb_PrOpen(void);

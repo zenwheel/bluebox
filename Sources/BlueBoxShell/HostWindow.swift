@@ -1321,23 +1321,23 @@ func installLaunchHandler() {
         guard let pathPtr else { return false }
         let path = String(cString: pathPtr)
         let docs = (0..<Int(ndocs)).compactMap { i in docsPtr?[i].map { String(cString: $0) } }
-        // The program itself, not the bundle this run was named by.
-        let me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        let exe = (Bundle.main.executableURL ?? me).resolvingSymlinksInPath()
-        var args = ["run", path] + docs
-        for option in ["--appearance", "--scale", "--screen"] {
+        // Blue Box itself, not the bundle this run was named by (nor a native
+        // program's executable); a native program is started as itself.
+        let (exe, given, classic) = launchCommand(path, documents: docs)
+        var args = given
+        for option in ["--appearance", "--scale", "--screen"] where classic {
             if let i = CommandLine.arguments.firstIndex(of: option), i + 1 < CommandLine.arguments.count {
                 args += [option, CommandLine.arguments[i + 1]]
             }
         }
-        if CommandLine.arguments.contains("--screen-window") { args.append("--screen-window") }
-        if CommandLine.arguments.contains("--rootless") { args.append("--rootless") }
+        if classic && CommandLine.arguments.contains("--screen-window") { args.append("--screen-window") }
+        if classic && CommandLine.arguments.contains("--rootless") { args.append("--rootless") }
         // The screen keeps a depth other than the default, as a Mac's did from
         // one program to the next (Dark Castle's loader, at 1 bit, launches
         // its game); at the default, the next program may still ask for its own.
-        if machine_screen_depth() != 32 { args += ["--depth", String(machine_screen_depth())] }
+        if classic && machine_screen_depth() != 32 { args += ["--depth", String(machine_screen_depth())] }
         // LaunchApplication's first event other than Open Documents.
-        if let first = firstEventFile() { args += ["--first-event", first] }
+        if classic, let first = firstEventFile() { args += ["--first-event", first] }
         let p = Process()
         p.executableURL = exe
         p.arguments = args

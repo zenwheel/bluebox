@@ -1,8 +1,9 @@
 #!/bin/sh
 # Build the native SDK's samples (docs/SDK.md) and run each headless with a
 # script, saving screenshots on the way: SDKTextEdit (C: typing, selecting,
-# Copy and Paste, Speak Selection, the About box), SDKSketch (Swift:
-# drawing in colours) and SDKFetch (C: HTTP downloads from a web server
+# Copy and Paste, Speak Selection, the About box; then printing a file it
+# is sent in Print Documents to a PDF), SDKSketch (Swift: drawing in
+# colours, printed to a PDF) and SDKFetch (C: HTTP downloads from a web server
 # started here on 127.0.0.1, saved through Standard File and compared with
 # what was served).  Speech is logged, not spoken.
 #
@@ -30,13 +31,33 @@ keys="$keys,menu:128/1,wait:1000000,snap:$out/textedit-about.png,return,wait:300
 "$bin/SDKTextEdit" --headless --instructions 60000000 --speech-record "$out/speech.txt" --keys "$keys" \
 	>"$out/textedit.txt"
 
+# Print Documents at launch (as the Finder's Print): the file opened,
+# printed through the Printing Manager to a PDF file, and the editor quits.
+printf 'Printed by a native program\nthrough the classic Printing Manager.\n' >"$out/notes.txt"
+rm -f "$out/notes.pdf"
+"$bin/SDKTextEdit" --headless --instructions 60000000 --print "$out/notes.txt" --print-to "$out/notes.pdf" \
+	>"$out/textedit-print.txt"
+if [ -s "$out/notes.pdf" ]; then
+	echo "SDKTextEdit: Print Documents printed notes.txt to notes.pdf"
+else
+	echo "SDKTextEdit: nothing printed (see $out/textedit-print.txt)" >&2
+	exit 1
+fi
+
 # The sketch's window is at 16,44; its palette's swatches 34 wide from 24,50.
 keys="wait:1500000,down:120/160,move:180/200,move:260/230,move:340/210,up:400/170"
 keys="$keys,click:174/59,down:150/300,move:250/330,move:330/360,up:420/380"
 keys="$keys,click:208/59,text:6,down:470/110,move:480/220,move:520/300,up:560/330"
 keys="$keys,click:242/59,text:2,down:60/420,move:120/380,move:200/430,move:280/380,move:360/430,up:440/390"
-keys="$keys,wait:300000,snap:$out/sketch.png,menu:128/1,wait:300000"
-"$bin/SDKSketch" --headless --instructions 40000000 --keys "$keys" >"$out/sketch.txt"
+keys="$keys,wait:300000,snap:$out/sketch.png,cmd-p,wait:300000,menu:128/1,wait:300000"
+rm -f "$out/sketch.pdf"
+"$bin/SDKSketch" --headless --instructions 40000000 --print-to "$out/sketch.pdf" --keys "$keys" >"$out/sketch.txt"
+if [ -s "$out/sketch.pdf" ]; then
+	echo "SDKSketch: printed the drawing to sketch.pdf (the Carbon Printing Manager's session calls)"
+else
+	echo "SDKSketch: nothing printed (see $out/sketch.txt)" >&2
+	exit 1
+fi
 
 # SDKFetch: a web server on a free port of 127.0.0.1 serving a temporary
 # folder, a download of each kind (a Content-Length, a redirect, a chunked
