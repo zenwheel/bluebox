@@ -1,21 +1,60 @@
 # Blue Box
 
-Blue Box runs classic Macintosh applications (System 7.1 to Mac OS 9.2) on
+Blue Box runs classic Macintosh applications (System 6 to Mac OS 9.2) on
 modern macOS. It doesn't emulate a whole Mac and needs no Apple ROM or System
 file. Instead it reimplements the Mac Toolbox (QuickDraw, the Window, Menu,
 Dialog, Resource, File and Sound Managers, and the rest) in C, and runs each
-application's code on built-in 68k and PowerPC interpreters (PowerPC programs
-see Mac OS 8.6, 68k programs System 7.1). Each classic
-application runs as its own macOS application, with its windows on the macOS
-desktop and its files kept as ordinary files with AppleDouble sidecars
-(`._name`).
+application's code on built-in 68k and PowerPC processors, translated to
+the host's own code by a JIT on Apple silicon. PowerPC programs see Mac OS
+9.2.2, 68k programs System 7.1, and the compact Macs and the Mac II System
+6.0.8. Each classic application runs as its own macOS application, with its
+windows on the macOS desktop and its files kept as ordinary files with
+AppleDouble sidecars (`._name`).
 
 It is a work in progress. [PLAN.md](PLAN.md) has the milestones and
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) has the latest results from
-running a corpus of applications. Linux support is planned (M12) but not
-there yet.
+running a corpus of applications; [what doesn't work yet](#what-doesnt-work-yet)
+lists the gaps a user might run into. On Linux the core and headless runs
+build and work, but there is no windowed host yet (M12).
 
-## Building
+## Contents
+
+- [Getting started](#getting-started): [building](#building),
+  [installing](#installing), [importing and running a program](#importing-and-running-a-program),
+  [the shell](#the-shell)
+- [Running programs](#running-programs): [run options](#run-options),
+  [settings for one program or all](#settings-for-one-program-or-all),
+  [known programs and compatibility reports](#known-programs-options-and-compatibility-reports),
+  [the screen and windows](#the-screen-and-windows),
+  [keys the host keeps](#keys-the-host-keeps),
+  [suspending, hibernating and save points](#suspending-hibernating-and-save-points),
+  [older Macs: System 6, floppies and control panels](#older-macs-system-6-floppies-and-control-panels),
+  [the versions a program sees](#the-versions-a-program-sees) (and
+  [Carbon programs made for Mac OS X](#carbon-programs-made-for-mac-os-x)),
+  [speed](#speed), [headless runs and scripted input](#headless-runs-and-scripted-input),
+  [making a Mac application of a program](#making-a-mac-application-of-a-program)
+- [The classic Mac](#the-classic-mac): [the Apple menu](#the-apple-menu),
+  [Apple's Finder and programs side by side](#apples-finder-and-programs-side-by-side),
+  [the Blue Box Browser](#the-blue-box-browser), [printing](#printing),
+  [networks](#networks-appletalk-file-servers-serial-ports-and-the-internet),
+  [Apple events and AppleScript](#apple-events-and-applescript),
+  [QuickTime](#quicktime), [sound, speech and MIDI](#sound-speech-and-midi),
+  [3D and games](#3d-and-games), [ColorSync](#colorsync),
+  [shared libraries](#shared-libraries),
+  [the Translation Manager](#opening-other-programs-documents-the-translation-manager)
+- [Writing new programs: the native SDK](#writing-new-programs-the-native-sdk)
+- [Looking inside a program](#looking-inside-a-program): [what a run does](#what-a-run-does),
+  [MacsBug and lldb](#macsbug-and-lldb),
+  [finding what damages a heap](#finding-what-damages-a-heap)
+- [After Dark](#after-dark)
+- [The Talking Moose](#the-talking-moose)
+- [What doesn't work yet](#what-doesnt-work-yet)
+- [For maintainers](#for-maintainers)
+- [What's in the repository](#whats-in-the-repository)
+
+## Getting started
+
+### Building
 
 You need:
 
@@ -28,7 +67,9 @@ Build:
 swift build -c release
 ```
 
-The program is `.build/release/bluebox`. To run the tests:
+That builds everything, the SDK's samples too; `swift build -c release
+--product bluebox` builds only the command-line tool. The program is
+`.build/release/bluebox`. To run the tests:
 
 ```sh
 swift test
@@ -41,7 +82,12 @@ The generated sources (`*_gen.c`) are checked in;
 `uv run --with pyyaml python Generators/gen.py` regenerates them from `Defs/`
 and `Generators/defs/`.
 
-### Cleaning
+These are optional and found at run time:
+
+- **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
+- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video, QDesign Music and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG and their sounds need nothing extra.
+
+#### Cleaning
 
 ```sh
 swift package clean      # removes the build products in .build, keeping the package cache
@@ -53,12 +99,7 @@ A build that behaves oddly after switching branches or Xcode versions
 usually needs only `swift package clean`; `swift package reset` is for when
 that isn't enough.
 
-These are optional and found at run time:
-
-- **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
-- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video, QDesign Music and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG and their sounds need nothing extra.
-
-## Installing
+### Installing
 
 Put `bluebox` somewhere stable on your `PATH`. The application bundles it
 makes refer to it by its path, so don't move it afterwards.
@@ -67,7 +108,7 @@ makes refer to it by its path, so don't move it afterwards.
 sudo install -m 755 .build/release/bluebox /usr/local/bin/bluebox
 ```
 
-### As a Mac application
+#### As a Mac application
 
 ```sh
 sh scripts/make-app.sh          # makes build/Blue Box.app
@@ -78,6 +119,10 @@ sh scripts/make-app.sh          # makes build/Blue Box.app
 - the program, with its fonts built in;
 - The Unarchiver's `unar`, when it's installed here (Homebrew), so archives import without it;
 - [Sparkle](https://sparkle-project.org), with which the shell checks for updates (Blue Box ▸ Check for Updates…);
+- two Quick Look extensions, so the macOS Finder shows classic files (an
+  AppleDouble pair, or MacBinary) with their own icons as thumbnails and
+  previews their Finder information, text, pictures, sounds and resources;
+- the "Open in Blue Box" service for the Finder's selection;
 - its icon (drawn by `bluebox make-iconset`) and the licences.
 
 Opening it shows the shell. Dropping archives or disk images on its icon
@@ -92,29 +137,7 @@ use it from Terminal (with no arguments it opens the shell):
 sudo ln -s "/Applications/Blue Box.app/Contents/MacOS/bluebox" /usr/local/bin/bluebox
 ```
 
-### Releases
-
-`scripts/release.sh` (or `make release`) builds `Blue Box.app` with a version
-number, signs it with the Developer ID certificate and the hardened runtime
-(`scripts/BlueBox.entitlements`) and zips it:
-
-```sh
-make release VERSION=1.2                                # build/BlueBox-1.2.zip, for testing
-NOTARY_PROFILE=zenwheel-notary make release VERSION=1.2 # the release itself
-```
-
-With `NOTARY_PROFILE` (a `notarytool` keychain profile) set, it notarizes and
-staples the app, zips it to `releases/BlueBox-1.2.zip`, and runs Sparkle's
-`generate_appcast`, which signs the zip with the EdDSA key in the login
-keychain, makes deltas from the older zips in `releases/` and rewrites
-`releases/appcast.xml`. It publishes nothing: copy `releases/` to
-`~/Developer/zenwheel-site/static/software/bluebox/` and run that site's
-`deploy.sh`. The shell reads the appcast from
-<https://www.zenwheel.com/software/bluebox/appcast.xml>. `releases/` is not
-in git (it is backed up separately); keep the old zips there for the deltas.
-`scripts/release.sh -h` says more.
-
-## Running classic applications
+### Importing and running a program
 
 Classic software usually comes as an archive or a disk image. Import it into
 the library (`~/Library/Application Support/Blue Box/Library`, or set
@@ -133,6 +156,248 @@ bluebox run "Prince of Persia" --depth 8
 ```
 
 `run` also accepts an archive directly; it imports it first.
+
+A desk accessory file (a Font/DA Mover suitcase) runs too, in a small host
+of Blue Box's own with the file's desk accessories in its Apple menu. One
+that lives in the background can become a menu bar application with
+`install --background`; [The Talking Moose](#the-talking-moose) below
+shows how.
+
+Themes (Kaleidoscope schemes and Mac OS 8.5 theme files) import the same
+way and are listed by `bluebox themes`; see [the screen and
+windows](#the-screen-and-windows). Blue Box draws text with its own fonts,
+look-alikes of the classic ones; `bluebox fonts import` copies the real
+ones from a System disk image of your own into Blue Box's Fonts folder,
+and every run uses them from then on:
+
+```sh
+bluebox fonts                                   # the fonts every run has
+bluebox fonts import "System 7.5.3 Disk.img"    # raw, Disk Copy or .dmg, gzipped too
+```
+
+### The shell
+
+The shell is a window listing the library's applications (and those on
+the classic Mac's disk) with their settings; Blue Box.app opens it, and so
+does:
+
+```sh
+bluebox shell
+```
+
+Its sidebar has Defaults (the settings every application gets), the System
+Folder and every application; its search field finds applications by name
+or folder, and a folder's context menu moves the whole folder to the Trash.
+A program's page launches it (Bring to Front when it is running, Resume… or
+Start Fresh when it is hibernated), edits its settings (the same ones as
+`bluebox set`, saying which come from the [compatibility
+matrix](#known-programs-options-and-compatibility-reports)), and has Show in
+Finder, Show in Blue Box Browser, Report Compatibility…, Export as App… and
+Delete…. Drop archives or disk images on the window or the Dock icon, or
+use Import…, to import them. Hibernated Snapshots… lists the [snapshots and
+save points](#suspending-hibernating-and-save-points) kept, to resume, show
+or throw away. A status item in the menu bar lists the running, suspended,
+hibernated and recent programs, and stays when the window is closed.
+
+## Running programs
+
+### Run options
+
+Some useful options for `run`:
+
+| Option | |
+|---|---|
+| `--depth 1\|2\|4\|8\|16\|32` | Screen depth. Older games often want 8. |
+| `--scale 1\|1.5\|2\|3` | Make classic windows bigger on modern displays. |
+| `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
+| `--powerpc g4\|g3` | The PowerPC processor: a G4 by default, with AltiVec (the vector unit), whose instructions the JIT translates to the host's own vector instructions, so G4 code (G4TimeDemo, SoundJam MP, PlayerPRO G4) takes its fast paths at speed; or a G3, without, for a program whose G4 path goes wrong (`bluebox set <app> powerpc g3`). |
+| `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT (on Apple silicon), as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
+| `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
+| `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. A program that reads the input hardware itself finds the Plus's keyboard on the VIA's shift register and its mouse's quadrature lines on the SCC and VIA, and the SE's, Classic's and Mac II's keyboard and mouse on the Apple Desktop Bus through the VIA's ADB transceiver; on a Mac II, a program that sets the screen's colours or depth on the video card's own registers (the Bt453 colour table and the TFB's mode register in slot 9) changes them as the card's driver would. |
+| `--timing fast\|accurate` | How fast a 68000 runs. Fast, the default, runs it at this Mac's speed (it is still a 68000: 24-bit, address errors, no 68020 instructions). Accurate gives it a compact Mac's speed: its clock cycles counted at 7.8336 MHz, QuickDraw's drawing taking ROM QuickDraw's time, and in a window no faster than that, for games that time themselves by the Plus (Down Hill Racer and Glypha 3.0 get it unless a timing is chosen). Other processors have no cycle model yet, so accurate changes nothing for them. An accurately timed 68000 is interpreted (the JIT counts no cycles); it runs no faster than a Plus then anyway. |
+| `--appearance native\|bw\|platinum\|THEME` | The look: macOS window frames, System 7's black and white, Mac OS 8's Platinum, or a theme ([the screen and windows](#the-screen-and-windows)). |
+| `--headless --screenshot out.png` | Run without a window and save the screen at the end ([headless runs](#headless-runs-and-scripted-input)). |
+| `--background` | No Dock icon or menu bar: the program's menus are in a status item, its windows float over the desktop. |
+
+`bluebox --help` lists every option; most can be remembered for a program
+as [settings](#settings-for-one-program-or-all). Some more of them:
+
+| Option | |
+|---|---|
+| `--new` | Start another copy. Otherwise a program already running comes to the front (resumed if suspended) and is given the documents, and a hibernated one is resumed. |
+| `--fresh` | A hibernated program starts afresh, its snapshots kept (otherwise the run asks which snapshot to resume). |
+| `--init FILE` | Run an INIT or extension's INIT resources before the program starts, as the Start Manager did (repeatable). |
+| `--fonts FILE` | Also open a font suitcase (AppleDouble) for its fonts (repeatable). |
+| `--gestalt sel=value` | Answer a Gestalt selector with another value, e.g. `--gestalt sysv=0x0755`. |
+| `--lowmem NAME=V` | Set a low-memory setting: `DoubleTime`, `CaretTime`, `KeyThresh`, `KeyRepThresh` (ticks; windowed runs take these four from macOS), `SdVolume`, `MenuFlash`, `DlgFont`, `SysFontFam`, `ApFontID`, `ScrDmpEnb` or the parameter RAM copies (`SPVolCtl`, `SPClikCaret`, `SPKbd`, `SPMisc2`, `SPFont`, `SPAlarm`). |
+| `--date D` | Start the machine's clock at D (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS` or seconds since 1970) instead of today, for a program that reads the date or seeds its random numbers with it. |
+| `--speech system\|avspeech` | Speak through NSSpeechSynthesizer (the default) or AVSpeechSynthesizer. |
+| `--jit` / `--no-jit` | Translate the program's code to the host's (the default on Apple silicon) or interpret it; see [speed](#speed). |
+
+### Settings for one program or all
+
+`bluebox set` remembers settings for one application (by file name), and
+`bluebox set --default` for every application without its own; every run of
+it uses them, installed bundles too, and the shell's settings window edits
+the same ones. `bluebox set <app>` with no setting shows them, and a
+setting's value `default` forgets it:
+
+```sh
+bluebox set "Star Chaos" depth 8           # a game that wants 256 colours
+bluebox set --default scale 2              # every classic window twice the size
+bluebox set "Star Chaos" depth default
+bluebox set "Star Chaos"                   # show them
+```
+
+| Settings | What they are |
+|---|---|
+| `depth`, `scale`, `appearance`, `highlight`, `display`, `screen` | [The screen and windows](#the-screen-and-windows) |
+| `cpu`, `powerpc`, `fpu`, `addressing`, `timing`, `jit` | The processor ([run options](#run-options), [speed](#speed)) |
+| `system`, `carbonlib`, `quicktime` | [The versions a program sees](#the-versions-a-program-sees) |
+| `extensions`, `shared-heap` | [Programs side by side](#apples-finder-and-programs-side-by-side) |
+| `grace-area` | [Finding what damages a heap](#finding-what-damages-a-heap) |
+| `rave-engine`, `camera` | [3D and games](#3d-and-games), [video capture](#quicktime) |
+| `appletalk`, `appletalk-zone`, `appleshare`, `modem-port`, `printer-port` | [Networks](#networks-appletalk-file-servers-serial-ports-and-the-internet) |
+| `printer`, `print-folder`, `user-name` | [Printing](#printing) and the Chooser |
+| `real-name`, `email`, `organization`, `mail-account`, `smtp-host`, `news-host`, `home-page`, `search-page`, `http-proxy`, `ftp-proxy`, `gopher-proxy`, `socks`, `no-proxy`, `passive-ftp` | [Internet Config](#internet-config-name-servers-and-proxies) |
+| `keep-snapshots`, `keep-save-points` | [Hibernating and save points](#suspending-hibernating-and-save-points) |
+| `debugger` | [MacsBug](#macsbug-and-lldb) |
+
+#### Known programs' options and compatibility reports
+
+Some programs need a value of an option other than the default: a game that
+refuses millions of colours, one written for a Mac Plus's screen or speed.
+Blue Box keeps a compatibility matrix of the ones it knows, by creator and
+version (the `'vers' 1` resource's; "any" for every version), and they get
+that value with no setting; their own setting or the run's option still wins.
+`bluebox compat-matrix` prints it (`bluebox compat-matrix <app>` one
+program's rows), and [docs/OPTIONS.md](docs/OPTIONS.md) is made from it.
+`bluebox set <app>` and the shell's settings say when a value comes from the
+matrix ("known for Prince of Persia").
+
+A program the matrix doesn't know that stops for want of another value says
+which when the run ends, on the terminal and in `~/Library/Logs/Blue Box/Blue
+Box.log`, e.g. ``hint: it asked for depth 8 at 32; try `bluebox set "Spectre"
+depth 8` `` (today the depth alerts; other detectors use the same helper).
+
+To report what a program needs:
+
+```sh
+bluebox report "Some Game" depth 8 --why "says it needs 256 colours"  # prints the report
+bluebox report "Some Game" depth 8 --why "..." --submit              # opens it as a GitHub issue
+```
+
+The report is JSON: the program's name, creator, type and version, the option,
+value and reason, Blue Box's version, the machine options it runs with and
+where each comes from, and its last stop and hint, with the matrix row it
+makes. `--submit` opens a new issue on github.com/zenwheel/bluebox, prefilled
+from the compat-report form, in your browser for you to review and submit;
+Blue Box sends nothing itself. Only the program's identity, its machine
+options and what you write go in: no file paths, user or host names, or
+machine identifiers. The shell's Report Compatibility… button on a program's
+page does the same (choose the option and value on the form).
+
+### The screen and windows
+
+A program's windows are rootless by default: each is a macOS window, and
+the program's menu bar is the host's. `--screen-window` (or `bluebox set
+<app> display screen`) shows the whole classic screen in one window
+instead, and `--screen WxH` sizes that screen; a game known to need a
+13-inch monitor's 640x480 gets that. `--scale 1.5`, `2` or `3` (the `scale`
+setting) makes classic windows bigger on modern displays.
+
+The look is the `appearance` setting, or `--appearance` for one run:
+`native` (macOS window frames, the default rootless), `bw` (System 7's
+black and white, the default for the whole screen), `platinum` (Mac OS 8's
+look, drawn with no theme file; Mac OS 8's and 9's Finders get it), or a
+theme: a Kaleidoscope scheme or Mac OS 8.5 theme file, an archive of them
+(`"Themes.sit:Name"` picks one), or the name of one imported. Themes use a
+32-bit screen. `highlight` is the highlight colour: `host` (macOS's
+selection colour, the default) or `#RRGGBB`.
+
+```sh
+bluebox themes                                  # the themes imported
+bluebox run SimpleText --appearance platinum
+bluebox set SimpleText appearance "Hi-Tech"     # an imported theme, by name
+bluebox set --default highlight "#CCCCFF"
+bluebox themes --render "Hi-Tech" hitech.png    # a theme's parts, drawn off-screen
+```
+
+Rootless, the Mac screen is the size of the display. A game that redraws the
+whole screen on a large display redraws millions of pixels a frame; `bluebox
+set <app> screen 1024x768` gives it a period screen instead: its windows are
+placed under the menu bar as usual, and when it takes the whole screen the
+screen is scaled up to fill the display, with black around it (`--screen
+1024x768 --rootless` does the same for one run). A program that takes the
+whole screen for the first time gets `screen 1024x768` from its next run;
+`screen display` keeps the display's size, `screen default` forgets it.
+
+Rootless, a window dragged by its title bar (a program's or a desk
+accessory's, such as the Calculator or Key Caps over a document) moves with
+the pointer, and the windows behind it show their own contents where it
+was, during the drag and after the drop until their programs have drawn
+them again. With the whole screen in a window the drag shows the Mac's gray
+outline, and the screen changes at the drop only once what the move
+uncovered is drawn. Nothing changes for the program: it sees the same
+screen, update events and regions as before.
+
+### Keys the host keeps
+
+Command keys go to the program, as on a Mac, Command-Q too. The host keeps
+a few, in a window, in the whole screen and rootless:
+
+| Keys | |
+|---|---|
+| Command-Option-Q | Force Quit, for a program that ignores Command-Q. |
+| Command-H, Command-Option-H | Hide and Hide Others, unless the program has a Command-H item of its own. |
+| Control-Option-Command-H | Hibernate: save the program to disk and quit; opening it again resumes it where it was. It works when the program hides the menu bar or reads the keyboard itself (a game); when the program can't be saved, an alert says why. |
+| Control-Option-Command-S | Make Save Point: save the program where it is and go on, as a game's quick save. Nothing quits or pauses for more than a moment; its sound plays on and its network connections stay open. "Saved" shows over its window. |
+| Control-Option-Command-R | Restore Save Point: go back to the latest save point at once, in the same windows, without asking, as a game's quick load. Its sound and connections are those of the save point's moment (a connection is over, as after resuming). "Restored" shows over its window. |
+| Control-Option-Command-D | Break into MacsBug, when the Debug menu is there (see [MacsBug](#macsbug-and-lldb)). |
+
+### Suspending, hibernating and save points
+
+Suspend, in a program's application menu (or a background program's status
+item menu, or the shell), holds it still: no instruction runs, and its
+clock, sound and voices stand still until Resume, so the program finds no
+jump when it goes on. Meanwhile its windows are greyed, with Resume,
+Hibernate and Hide over each.
+
+Hibernate, beside it (Control-Option-Command-H), saves the program to a
+snapshot in `~/Library/Application Support/Blue Box/Hibernated` and quits
+it; opening the program again (from its bundle, the shell or `bluebox run`)
+offers its snapshots, to resume it where it was (`--fresh` starts afresh,
+keeping them). A program that can't be
+saved (one with a network connection open, say) is told so in an alert and
+goes on. A snapshot resumes in any build of Blue Box whose saved state
+has the same shape (`bluebox fingerprint <snapshot>` says whether it does).
+
+```sh
+bluebox snapshots                              # the snapshots kept, with their paths
+bluebox resume "SimpleText 2026-11-28 10.15.00.bbhib"
+bluebox snapshots thumbnail "SimpleText 2026-11-28 10.15.00.bbhib" screen.png
+bluebox snapshots delete SimpleText            # a program's, to the Trash (--permanently: at once)
+bluebox run SimpleText --headless --hibernate-at 50000000   # save a headless run
+bluebox run SimpleText --headless --resume     # and go on from it
+```
+
+Snapshots are named for the program and the time they were saved.
+
+Make Save Point and Restore Save Point are also in the application menu
+after Hibernate. Opening a program offers its save points beside its
+hibernated snapshots; it keeps its newest five of each, apart
+(`bluebox set <app> keep-save-points N`, `keep-snapshots N`). A headless run
+takes `savepoint` and `restore` in `--keys`, and `--savepoint-check` says
+whether the machine put back is the one saved.
+
+### Older Macs: System 6, floppies and control panels
+
+`--machine plus`, `se`, `classic` or `macii` (see [run options](#run-options))
+runs a program on a compact Mac or a Mac II with System 6.0.8, for programs
+that address the screen, the sound buffer or the chips themselves, need
+24-bit addressing or a 68000, or time themselves by the Plus (with
+`--timing accurate`). Programs known to need one get it from the
+[matrix](#known-programs-options-and-compatibility-reports).
 
 A floppy disk's image (a 400K or 800K sector dump such as an MFS `.dsk`
 from 1985, or a Disk Copy 4.2 image with its tags) is kept with the
@@ -164,45 +429,91 @@ the same one SimpleSound chooses:
 bluebox run "System Folder/Sound" --machine plus
 ```
 
-To make a macOS application for it in `~/Applications/Blue Box`, with its
+### The versions a program sees
+
+PowerPC programs see Mac OS 9.2.2, CarbonLib 1.6 and QuickTime 4.1.2; 68k
+programs see System 7.1. A program that refuses those can be told another
+(and names the setting to try when it stops):
+
+```sh
+bluebox set "Some Program" system 8.6        # 6.0 to 9.2.2
+bluebox set "Some Program" carbonlib 1.4     # 1.0 to 1.6
+bluebox set "Beyond The Wall" quicktime 2.5  # 1.0 to 4.1.2
+```
+
+#### Carbon programs made for Mac OS X
+
+Some Carbon programs of the time came in a copy for Mac OS 9 and one for
+Mac OS X, and the Mac OS X one refuses anything older ("requires Mac OS X").
+Many of them use only calls CarbonLib has, and run when told they are on
+Mac OS X: `bluebox set <app> system 10.1` (10.0 to 10.4.9 can be said).
+The matrix does it for those known to run (BBEdit Lite 6.1 for OS X,
+GestLabXCapt, PcConverter X), and one that refuses names the setting when
+it stops. Those that load Mac OS X's own frameworks (Mach-O code, through
+the system's Frameworks folder) still can't run.
+
+### Speed
+
+On Apple silicon the 68k and PowerPC code is translated to the host's own
+by a JIT, on by default (`--no-jit`, `BLUEBOX_JIT=0` or `bluebox set <app>
+jit off` interprets it). Translations are kept in
+`~/Library/Caches/Blue Box/JIT` between runs (`--jit-cache DIR` keeps them
+elsewhere, `--no-jit-cache` not at all), and found by the code itself
+wherever it loads. `bluebox pretranslate` translates a program ahead of its
+first run, as `install --pretranslate` does:
+
+```sh
+bluebox pretranslate "Bugdom"
+```
+
+A program waiting for an event by spinning is noticed and lets the host
+sleep, a program drawing faster than the display's 60 frames a second
+waits for the next refresh, and a run whose windows are unseen (minimized,
+hidden, covered) uses at most a tenth of the host, behind another
+application's windows half.
+
+### Headless runs and scripted input
+
+`--headless` runs a program without a window, on a clock of its own (ten
+million instructions a second, so a run repeats exactly; `--realtime`
+follows real time instead, for networked copies that must agree), and
+`--screenshot out.png` saves the screen at the end. `--keys` scripts the
+input, comma separated:
+
+| Step | |
+|---|---|
+| `wait:N`, `at:N` | Wait N instructions; the steps after `at:N` start N instructions after the start. In a window, `wait:N` is N/1000 ms. |
+| `text:abc`, `return`, `tab`, `cmd-x`, a key alone (`b`, `escape`, `f5`, `left`, `kp5` ...) | Type. |
+| `keydown:K`, `keyup:K` | Press or let go of a key; `shift`, `option`, `control`, `command` or `capslock` held for what follows. |
+| `menu:ID/item` | Choose a menu item, e.g. `menu:128/1`. |
+| `click:x/y`, `down:x/y`, `move:x/y`, `up:x/y`, `drag:x1/y1/x2/y2`, `wheel:x/y/n`, `hwheel:x/y/n` | The mouse and the scroll wheel. |
+| `snap:F.png` | Save the screen. |
+| `sync`, `pace:N` | Wake a program sleeping until the next input; `pace:N` does so every N instructions in the waits after it. |
+| `pause:N` | Suspend the program for N ms of real time. |
+| `savepoint`, `restore` | Make a save point, go back to it. |
+| `debug` | Break into MacsBug. |
+
+`--file-answer PATH` answers the next open or save dialog with a host path
+without showing a panel (repeatable, in order), `--print-to out.pdf` prints
+to a file, and `--date` fixes the date. `--sound record:FILE` writes a line
+to FILE for each sound the program plays (its time, channel and the
+samples' hash) and `--speech record:FILE` one for each thing it asks to
+say, with nothing heard; `--sound offline` renders a headless run's sound
+through the host's engines with no output device.
+
+```sh
+bluebox run SimpleText --headless --keys "wait:20000000,text:Hello,cmd-s,wait:5000000,snap:hello.png" \
+    --file-answer /tmp/Hello
+```
+
+### Making a Mac application of a program
+
+To make a macOS application for a program in `~/Applications/Blue Box`, with its
 Finder icon and with document drag and drop:
 
 ```sh
 bluebox install SimpleText
 ```
-
-A desk accessory file (a Font/DA Mover suitcase) runs too, in a small host
-of Blue Box's own with the file's desk accessories in its Apple menu. One
-that lives in the background can become a menu bar application with
-`install --background`; [The Talking Moose](#the-talking-moose) below
-shows how.
-
-Every program's Apple menu also has Blue Box's own versions of System
-7.5's Apple menu items, written from scratch, which open in the program's
-own window layer as desk accessories did: Alarm Clock, Calculator, the
-Chooser, Jigsaw Puzzle (the world map, or the picture on the Clipboard),
-Key Caps (the font and keyboard layout in use, with Option and the dead
-keys), Note Pad, Scrapbook, SimpleSound (the alert sound; Add… records
-one when Blue Box has a microphone, and the recording goes into the
-System file, so every program's sound lists offer it) and Stickies (its close box asks
-whether to save a note's text as a file first; Option-click throws the
-note away at once; its Note menu has Find… and Find Again, Command-F
-and Command-G, which look through all the notes, and Import Text… and
-Export Text…, which make a note from a text file and save the front
-note as one). They are files in the
-System Folder's Apple Menu Items, put there the first time a program's
-Apple menu is made; throw one away and it stays away. What they keep goes
-in the System Folder (Note Pad File, Scrapbook File, and System Additions:
-what has been added to the System file) and its Preferences
-folder (Stickies file, Alert Sounds, Alarm Clock Prefs). The program's
-Edit menu and Close work on the one in front. As with System 7.5's Apple
-Menu Options, each item has its small icon beside it, and a folder in
-Apple Menu Items is a submenu of what is in it (the Scripts submenu,
-under [AppleScript](#applescript), is one); choosing an item there opens
-it. The alarm set in the Alarm
-Clock is the System's (parameter RAM's, which programs can set too): it
-goes off in whatever program is running when its time comes, with the
-alert sound and a notice, whether or not the Alarm Clock is open.
 
 The bundle `install` makes leans on Blue Box and the library staying where
 they are. `install --standalone` (in `~/Applications/Blue Box`, or `--to`
@@ -284,146 +595,105 @@ what the program saves (preferences, saved files) across quitting and
 opening again. Its files are in `~/Library/Application Support/<bundle id>`
 (the id is printed by `bluebox export`); delete that folder to start fresh.
 
-The shell is a window listing the library's applications with their
-settings. Its sidebar's search field finds applications by name or folder,
-and a folder's context menu moves the whole folder to the Trash. You can drop
-archives on it to import them:
+## The classic Mac
+
+### The Apple menu
+
+Every program's Apple menu also has Blue Box's own versions of System
+7.5's Apple menu items, written from scratch, which open in the program's
+own window layer as desk accessories did: Alarm Clock, Calculator, the
+Chooser, Jigsaw Puzzle (the world map, or the picture on the Clipboard),
+Key Caps (the font and keyboard layout in use, with Option and the dead
+keys), Note Pad, Scrapbook, SimpleSound (the alert sound; Add… records
+one when Blue Box has a microphone, and the recording goes into the
+System file, so every program's sound lists offer it) and Stickies (its close box asks
+whether to save a note's text as a file first; Option-click throws the
+note away at once; its Note menu has Find… and Find Again, Command-F
+and Command-G, which look through all the notes, and Import Text… and
+Export Text…, which make a note from a text file and save the front
+note as one). They are files in the
+System Folder's Apple Menu Items, put there the first time a program's
+Apple menu is made; throw one away and it stays away. What they keep goes
+in the System Folder (Note Pad File, Scrapbook File, and System Additions:
+what has been added to the System file) and its Preferences
+folder (Stickies file, Alert Sounds, Alarm Clock Prefs). The program's
+Edit menu and Close work on the one in front. As with System 7.5's Apple
+Menu Options, each item has its small icon beside it, and a folder in
+Apple Menu Items is a submenu of what is in it (the Scripts submenu,
+under [AppleScript](#applescript-inside-blue-box), is one); choosing an item there opens
+it. The alarm set in the Alarm
+Clock is the System's (parameter RAM's, which programs can set too): it
+goes off in whatever program is running when its time comes, with the
+alert sound and a notice, whether or not the Alarm Clock is open.
+
+### Apple's Finder and programs side by side
+
+Apple's own Finder runs from your own copy (System 7.1's, or Mac OS 8.0's,
+8.1's or 9.1's PowerPC one) as the desktop of a whole-screen run:
 
 ```sh
-bluebox shell
+bluebox run "/path/to/System Folder/Finder"
 ```
 
-Some useful options for `run`:
+It opens folders, copies, renames, trashes and launches programs as runs of
+their own; in Mac OS 8's and 9's, icons dragged on the desktop move, and
+dropped on the Trash or a disk they go there. Folder windows keep their places and views, and those open at
+Shut Down open again next time (kept in Blue Box's catalog beside
+Macintosh HD, as the Finder writes them). A Finder's run puts a link to the
+Finder in Blue Box's System Folder, and stand-ins for the extensions Mac OS
+8's Finder checks for at Shut Down (Appearance Extension, Text Encoding
+Converter) and the System file, which Blue Box has built in (the empty
+`System` there stands for Blue Box's own; Mac OS 8 badges the System
+Folder from it). A disk mounted while the Finder runs (a disk image a
+program's driver serves, an AppleShare volume from the Chooser) shows on
+its desktop at once, and the Finder is asked before a volume is ejected or
+put away, so it can close what it has open there or say it is busy with
+it. Get Info's Locked is the host
+file's own lock (Locked in the macOS Finder too), the label names and
+colours set in the Labels control panel are kept, and About This Macintosh
+(About This Computer in Mac OS 8 and 9) shows the machine, the largest
+unused block, what the system uses and a bar for each other running
+program, with the partition and memory in use it reports. Get Info on a
+PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
+the note on how much less it would need with virtual memory on.
+Control-click in Mac OS 8's and 9's Finders (and in programs that offer
+them) brings up the contextual menu, kept on the screen; Contextual Menu
+Items plug-ins are SOM objects, which Blue Box can't load, so they add
+nothing. Folders spring open under a drag held over them, Duplicate copies
+(in 8.1 the copy isn't selected afterwards yet), and Find needs Apple's
+Find File or Sherlock, as on a Mac without them. The Finder answers scripts
+too (see [Apple events](#scripting-classic-programs-from-macos)).
 
-| Option | |
-|---|---|
-| `--depth 1\|2\|4\|8\|16\|32` | Screen depth. Older games often want 8. |
-| `--scale 1\|1.5\|2\|3` | Make classic windows bigger on modern displays. |
-| `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
-| `--powerpc g4\|g3` | The PowerPC processor: a G4 by default, with AltiVec (the vector unit), whose instructions the JIT translates to the host's own vector instructions, so G4 code (G4TimeDemo, SoundJam MP, PlayerPRO G4) takes its fast paths at speed; or a G3, without, for a program whose G4 path goes wrong (`bluebox set <app> powerpc g3`). |
-| `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT, as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
-| `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
-| `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. A program that reads the input hardware itself finds the Plus's keyboard on the VIA's shift register and its mouse's quadrature lines on the SCC and VIA, and the SE's, Classic's and Mac II's keyboard and mouse on the Apple Desktop Bus through the VIA's ADB transceiver; on a Mac II, a program that sets the screen's colours or depth on the video card's own registers (the Bt453 colour table and the TFB's mode register in slot 9) changes them as the card's driver would. |
-| `--timing fast\|accurate` | How fast a 68000 runs. Fast, the default, runs it at this Mac's speed (it is still a 68000: 24-bit, address errors, no 68020 instructions). Accurate gives it a compact Mac's speed: its clock cycles counted at 7.8336 MHz, QuickDraw's drawing taking ROM QuickDraw's time, and in a window no faster than that, for games that time themselves by the Plus (Down Hill Racer and Glypha 3.0 get it unless a timing is chosen). Other processors have no cycle model yet, so accurate changes nothing for them. An accurately timed 68000 is interpreted (the JIT counts no cycles); it runs no faster than a Plus then anyway. |
-| `--appearance native` | Use macOS window frames. `--appearance platinum` draws Mac OS 8's look with no theme file (Mac OS 8's and 9's Finders get it by default); a Kaleidoscope scheme or Mac OS 8.5 theme can be given instead. |
-| `--headless --screenshot out.png` | Run without a window and save the screen at the end. |
-| `--background` | No Dock icon or menu bar: the program's menus are in a status item, its windows float over the desktop. |
+Every program, the Finder included, is its own Blue Box run, a host
+process of its own; what classic programs did to each other goes through
+the host. The Process Manager lists the other runs (GetNextProcess,
+GetProcessInformation with who launched each), brings one forward through
+the host (SetFrontProcess, with suspend and resume events as the host's
+activation moves), and LaunchApplication starts a run with its whole
+interface (launch-and-continue, launchDontSwitch, the launch parameters'
+first Apple event). A run on the whole screen (the Finder's desktop) has
+System 7's Application menu at the right of its menu bar. The clipboard
+goes to the host whole when a program changes it (text, styled text as
+RTF, pictures, and the program's own types, which another run takes back
+as they were), styled text copied in a host program comes in styled, and
+drags between runs carry every classic flavor. Files promised to a drop
+rather than given (Mail's attachments, a picture from Photos or a web page)
+are written into Macintosh HD's Dropped Items folder, made Blue Box's form
+of a classic file, and dropped on the program as files. The Finder's Restart, Shut
+Down and Quit All, and any program's restart or shut down (an
+installer's), ask each other run to quit, the Finder last (each still
+asks about unsaved changes, and a cancel stops it); `bluebox quit-all`
+does the same from a terminal. Programs talk over the PPC Toolbox between
+runs too.
 
-`bluebox set <app> depth 8` (or `cpu`, `fpu`, `addressing`, `timing`, `scale`)
-remembers a setting for one application. `bluebox --help` lists everything.
-
-3D is drawn by the Mac's GPU through Metal: QuickDraw 3D, RAVE and OpenGL
-(Apple's OpenGL 1.2 for Mac OS 9 and Conix's that X-Plane 4 carries, with
-GLU) are Blue Box's own, so nothing needs macOS's deprecated OpenGL. A
-program's OpenGL errors can be watched with `BLUEBOX_GL_ERRORS=1 bluebox run
-...`, which says each on stderr with the call it came from.
-
-Some 3D games (Bugdom, Nanosaur) look for ATI's 3D engine and, without
-one, use a smaller view and no fog. `bluebox set Bugdom rave-engine ati`
-gives such a game Blue Box's engine answering as ATI's (`--rave-engine
-ati` for one run). It is off by default, since a game that finds it may
-take a path that draws wrongly, but the games known to want it have it
-already: Bugdom, Nanosaur, Tomb Raider I and II, and BS's Flying Circus
-(whose trees and smoke are blended only on ATI's engine).
-
-A 3D game runs at its own pace headless too: on a headless run's clock
-(ten million instructions a second) a 3D frame costs the game nothing, so a
-game timed by its frames drew thousands a second; now each drawable puts at
-most one 3D frame on the screen a tick, sixty a second, as a swap waiting
-for the display did. Weekend Warrior's intro and attract mode go by at
-their real speed (`bluebox run "Weekend Warrior™ " --headless --keys
-"wait:60000000,click:512/384,return,wait:100000000,snap:ww.png"` is in a
-game), as with `--realtime`. `BLUEBOX_PACE=0` turns it off, with the
-wall clock's frame pacing.
-
-Games' 3D sound (SoundSprocket) is placed by Blue Box: a sound source to
-the listener's left is heard on the left, quieter with distance and outside
-its cone. There is nothing to set up: SoundSprocket's speaker dialog
-accepts the host's own output as it is.
-
-Video capture programs (BTV, VideoIN, BigEye) digitize a test pattern:
-colour bars and a running time code. `bluebox set <app> camera on` (or
-`--camera` for one run) gives them the Mac's camera as well, as QuickTime's
-default video digitizer; only in a window, and macOS asks once whether
-Blue Box may use it. Headless runs never touch the camera.
-
-Rootless, the Mac screen is the size of the display. A game that redraws the
-whole screen on a large display redraws millions of pixels a frame; `bluebox
-set <app> screen 1024x768` gives it a period screen instead: its windows are
-placed under the menu bar as usual, and when it takes the whole screen the
-screen is scaled up to fill the display, with black around it (`--screen
-1024x768 --rootless` does the same for one run). A program that takes the
-whole screen for the first time gets `screen 1024x768` from its next run;
-`screen display` keeps the display's size, `screen default` forgets it.
-
-Rootless, a window dragged by its title bar (a program's or a desk
-accessory's, such as the Calculator or Key Caps over a document) moves with
-the pointer, and the windows behind it show their own contents where it
-was, during the drag and after the drop until their programs have drawn
-them again. With the whole screen in a window the drag shows the Mac's gray
-outline, and the screen changes at the drop only once what the move
-uncovered is drawn. Nothing changes for the program: it sees the same
-screen, update events and regions as before.
-
-Command keys go to the program, as on a Mac, Command-Q too. The host keeps
-a few, in a window, in the whole screen and rootless:
-
-| Keys | |
-|---|---|
-| Command-Option-Q | Force Quit, for a program that ignores Command-Q. |
-| Command-H, Command-Option-H | Hide and Hide Others, unless the program has a Command-H item of its own. |
-| Control-Option-Command-H | Hibernate: save the program to disk and quit; opening it again resumes it where it was. It works when the program hides the menu bar or reads the keyboard itself (a game); when the program can't be saved, an alert says why. |
-| Control-Option-Command-S | Make Save Point: save the program where it is and go on, as a game's quick save. Nothing quits or pauses for more than a moment; its sound plays on and its network connections stay open. "Saved" shows over its window. |
-| Control-Option-Command-R | Restore Save Point: go back to the latest save point at once, in the same windows, without asking, as a game's quick load. Its sound and connections are those of the save point's moment (a connection is over, as after resuming). "Restored" shows over its window. |
-
-Make Save Point and Restore Save Point are also in the application menu
-after Hibernate. Opening a program offers its save points beside its
-hibernated snapshots; it keeps its newest five of each, apart
-(`bluebox set <app> keep-save-points N`, `keep-snapshots N`). A headless run
-takes `savepoint` and `restore` in `--keys`, and `--savepoint-check` says
-whether the machine put back is the one saved.
-
-### Known programs' options and compatibility reports
-
-Some programs need a value of an option other than the default: a game that
-refuses millions of colours, one written for a Mac Plus's screen or speed.
-Blue Box keeps a compatibility matrix of the ones it knows, by creator and
-version (the `'vers' 1` resource's; "any" for every version), and they get
-that value with no setting; their own setting or the run's option still wins.
-`bluebox compat-matrix` prints it (`bluebox compat-matrix <app>` one
-program's rows), and [docs/OPTIONS.md](docs/OPTIONS.md) is made from it.
-`bluebox set <app>` and the shell's settings say when a value comes from the
-matrix ("known for Prince of Persia").
-
-A program the matrix doesn't know that stops for want of another value says
-which when the run ends, on the terminal and in `~/Library/Logs/Blue Box/Blue
-Box.log`, e.g. ``hint: it asked for depth 8 at 32; try `bluebox set "Spectre"
-depth 8` `` (today the depth alerts; other detectors use the same helper).
-
-To report what a program needs:
-
-```sh
-bluebox report "Some Game" depth 8 --why "says it needs 256 colours"  # prints the report
-bluebox report "Some Game" depth 8 --why "..." --submit              # opens it as a GitHub issue
-```
-
-The report is JSON: the program's name, creator, type and version, the option,
-value and reason, Blue Box's version, the machine options it runs with and
-where each comes from, and its last stop and hint, with the matrix row it
-makes. `--submit` opens a new issue on github.com/zenwheel/bluebox, prefilled
-from the compat-report form, in your browser for you to review and submit;
-Blue Box sends nothing itself. Only the program's identity, its machine
-options and what you write go in: no file paths, user or host names, or
-machine identifiers. The shell's Report Compatibility… button on a program's
-page does the same (choose the option and value on the form).
-
-Maintainers: `sh scripts/compat-reports.sh` reads the open reports with
-`gh`, groups them by creator, version, option and value, and prints each
-group's count, issues, reasons and proposed row (read-only; `--from FILE`
-reads saved `gh issue list --json number,title,body` output). An approved
-row goes into its table in `Sources/BlueBoxHost/Compatibility.swift`; then
-`.build/release/bluebox compat-matrix --markdown > docs/OPTIONS.md` (a test
-fails while the doc is out of date).
+Per program: `bluebox set <app> extensions "Some INIT,Other INIT"` runs
+those INITs (files, or names in the System Folder's Extensions folder) at
+each of its launches, and `bluebox set <app> shared-heap on` shares its
+system heap with the other runs that share theirs (blocks a program makes
+and handles with NewPtrSys and NewHandleSys, and Gestalt selectors
+pointing into them, are seen by its siblings, PowerPC and CFM-68K programs'
+too, and code one changes there runs changed in the others). A desk accessory chosen from a program's Apple menu opens in
+that program's run; opened from the Finder, it is a run of its own.
 
 ### The Blue Box Browser
 
@@ -467,73 +737,207 @@ It works as the macOS Finder does:
   don't survive (mail, the web). Dragged onto a running program's window,
   it is the file itself the program opens.
 
-### Programs side by side
+### Printing
 
-Every program, the Finder included, is its own Blue Box run, a host
-process of its own; what classic programs did to each other goes through
-the host. The Process Manager lists the other runs (GetNextProcess,
-GetProcessInformation with who launched each), brings one forward through
-the host (SetFrontProcess, with suspend and resume events as the host's
-activation moves), and LaunchApplication starts a run with its whole
-interface (launch-and-continue, launchDontSwitch, the launch parameters'
-first Apple event). A run on the whole screen (the Finder's desktop) has
-System 7's Application menu at the right of its menu bar. The clipboard
-goes to the host whole when a program changes it (text, styled text as
-RTF, pictures, and the program's own types, which another run takes back
-as they were), styled text copied in a host program comes in styled, and
-drags between runs carry every classic flavor. Files promised to a drop
-rather than given (Mail's attachments, a picture from Photos or a web page)
-are written into Macintosh HD's Dropped Items folder, made Blue Box's form
-of a classic file, and dropped on the program as files. The Finder's Restart, Shut
-Down and Quit All, and any program's restart or shut down (an
-installer's), ask each other run to quit, the Finder last (each still
-asks about unsaved changes, and a cancel stops it); `bluebox quit-all`
-does the same from a terminal. Programs talk over the PPC Toolbox between
-runs too.
+A program prints through the Chooser's choice, as on a Mac: to the macOS
+print panel (the default), straight to a Mac printer, to an AirPrint
+printer on the network, to a PDF file in the print folder, to a
+LaserWriter on AppleTalk, or to an ImageWriter on a serial port.
 
-Apple's own Finder runs from your own copy (System 7.1's, or Mac OS 8.0's,
-8.1's or 9.1's PowerPC one) as the desktop of a whole-screen run:
+The Chooser is in every program's Apple menu, and opens on its own with
+`bluebox chooser`. What is chosen there (the printer, the PDF folder, the
+user name and AppleTalk on or off) is kept as the default settings; the
+same can be set per program or for all with `bluebox set`: `printer`
+(`panel`, `pdf`, `host:NAME`, `airprint:NAME`, `laserwriter:NAME@ZONE`,
+`imagewriter:PORT`, `lq-imagewriter:PORT`, `stylewriter:PORT` with PORT
+`modem` or `printer`, or `driver:FILE`), `print-folder` (where `pdf` puts
+its files) and `user-name`. A headless run's `--print-to out.pdf` writes
+what it prints to a file.
 
 ```sh
-bluebox run "/path/to/System Folder/Finder"
+bluebox chooser
+bluebox set --default print-folder ~/Documents/Printed printer pdf
+bluebox set SimpleText printer "host:Hall Printer"
 ```
 
-It opens folders, copies, renames, trashes and launches programs as runs of
-their own; in Mac OS 8's and 9's, icons dragged on the desktop move, and
-dropped on the Trash or a disk they go there. Folder windows keep their places and views, and those open at
-Shut Down open again next time (kept in Blue Box's catalog beside
-Macintosh HD, as the Finder writes them). A Finder's run puts a link to the
-Finder in Blue Box's System Folder, and stand-ins for the extensions Mac OS
-8's Finder checks for at Shut Down (Appearance Extension, Text Encoding
-Converter) and the System file, which Blue Box has built in (the empty
-`System` there stands for Blue Box's own; Mac OS 8 badges the System
-Folder from it). A disk mounted while the Finder runs (a disk image a
-program's driver serves, an AppleShare volume from the Chooser) shows on
-its desktop at once, and the Finder is asked before a volume is ejected or
-put away, so it can close what it has open there or say it is busy with
-it. Get Info's Locked is the host
-file's own lock (Locked in the macOS Finder too), the label names and
-colours set in the Labels control panel are kept, and About This Macintosh
-(About This Computer in Mac OS 8 and 9) shows the machine, the largest
-unused block, what the system uses and a bar for each other running
-program, with the partition and memory in use it reports. Get Info on a
-PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
-the note on how much less it would need with virtual memory on.
-Control-click in Mac OS 8's and 9's Finders (and in programs that offer
-them) brings up the contextual menu, kept on the screen; Contextual Menu
-Items plug-ins are SOM objects, which Blue Box can't load, so they add
-nothing.
+- **Printer** lists the printers set up on the Mac (System Settings >
+  Printers & Scanners). Choose one and programs print to it without the
+  print panel.
+- **AirPrint** lists the AirPrint printers on your network that the Mac
+  has *not* set up, found by Bonjour while the Chooser shows them.
+  Choose one and programs print to it directly over IPP (as PDF, or as
+  Apple or PWG raster for printers that don't take PDF); nothing is
+  added to the Mac's printers. Setup… shows what the printer says about
+  itself (model, state, papers, colour, two-sided) and sets two-sided
+  and black-and-white printing for it. The first time the Chooser looks,
+  macOS asks whether Blue Box may find devices on your local network:
+  allow it, or the list stays empty (System Settings > Privacy & Security
+  > Local Network turns it on later). The same from the command line:
 
-Per program: `bluebox set <app> extensions "Some INIT,Other INIT"` runs
-those INITs (files, or names in the System Folder's Extensions folder) at
-each of its launches, and `bluebox set <app> shared-heap on` shares its
-system heap with the other runs that share theirs (blocks a program makes
-and handles with NewPtrSys and NewHandleSys, and Gestalt selectors
-pointing into them, are seen by its siblings, PowerPC and CFM-68K programs'
-too, and code one changes there runs changed in the others). A desk accessory chosen from a program's Apple menu opens in
-that program's run; opened from the Finder, it is a run of its own.
+      bluebox airprint                         # the printers found
+      bluebox airprint info "Hall Printer"     # what one can do
+      bluebox airprint print "Hall Printer" letter.pdf
 
-### Apple Events
+- **LaserWriters** are set up as LaserWriter 8 did it: Create (or Setup…)
+  in the Chooser asks the printer what it is and picks its PostScript
+  Printer Description (PPD) from the Printer Descriptions folder, or you
+  choose one, or the generic one. Page Setup and Print then offer that
+  printer's paper sizes, trays (and Manual Feed) and options. Print's
+  Cover Page adds a page saying who printed the document, from which
+  program, when and where, before or after it; Destination: File saves
+  the job instead, as a PostScript job, EPS (the first page) or PDF.
+  The pop-up under the printer's name switches the Print dialog's panel,
+  as in LaserWriter 8.5: **Layout** prints 2, 4, 6, 9 or 16 pages on each
+  sheet (across or down first, left to right or right to left; the small
+  pages are not turned, so two a sheet go one above the other on a tall
+  page) with a border round each if you choose one; **Color Matching**
+  prints Black and White (pictures dithered), Grayscale, Color/Grayscale
+  (as drawn), ColorSync Color Matching (its Intent goes to the Mac's
+  colour matching as the page is made) or PostScript Color Matching (for
+  Level 2 printers: the printer's own colour rendering for the Intent).
+  The Printer Profile pop-up lists the ColorSync Profiles folder; the
+  profile chosen isn't applied yet. The dialog opens on the panel you
+  last used. `bluebox ppd FILE` shows what a PPD holds.
+- **Background Printing** (on or off in the Chooser) spools each job to
+  PrintMonitor Documents and prints it while the program goes on, with
+  PrintMonitor's notification when it's done. PrintMonitor in the Apple
+  menu shows the documents waiting: Cancel Printing takes one out, Set
+  Print Time… prints it at a time of day or postpones it, and its
+  PrintMonitor menu's Stop Printing holds the whole queue (even into
+  later runs) until Resume Printing.
+- **Desktop printers**, as LaserWriter 8.6 had them: each LaserWriter
+  set up in the Chooser gets a file on the desktop, named for it and
+  shown with its PPD's own desktop printer icon (any Finder shows it,
+  Apple's included); the default one, the Chooser's, is the outlined
+  icon, and a printer that can't be reached (AppleTalk off) is dimmed.
+  Open one (in the Finder, or `tell application "Finder" to open file
+  "LaserWriter" of desktop`) and its queue opens, as Desktop
+  PrintMonitor's window: the documents waiting for that printer, with
+  Hold and Resume, Remove and Set Print Time…, and a Printing menu whose
+  Set Default Printer makes it the Chooser's printer.
+- **ImageWriters** print on the modem or printer port; give the port
+  `file:PATH` to keep what is sent. The Chooser has the ImageWriter (II)
+  and the LQ ImageWriter, and Page Setup and Print are their drivers':
+  the paper (fanfold and computer paper too), Tall or Wide, Tall
+  Adjusted (square dots: 72 an inch across instead of 80), 50 %
+  Reduction (the LQ's 66 % and 33 %) and No Gaps Between Pages; Print's
+  Quality is Best (the page drawn again at twice the dots each way, two
+  passes of the head a line), Faster, or Draft (the text alone, in the
+  printer's own font), with Hand Feed (Blue Box asks for each sheet) and
+  the LQ's Head Scan. For example, to send an ImageWriter's output to a
+  file you can look at:
+
+      bluebox set SimpleText printer imagewriter:printer
+      bluebox set SimpleText printer-port file:/tmp/imagewriter.out
+
+  (`lq-imagewriter:printer` for the LQ.)
+
+- **StyleWriter** in the Chooser gives programs the StyleWriter's own
+  Page Setup (its papers, a scale) and Print dialogs (Best or Faster,
+  Sheet Feeder or Manual); the pages are printed by the Mac through its
+  print panel, since a real StyleWriter's serial protocol isn't known.
+
+### Networks: AppleTalk, file servers, serial ports and the internet
+
+These can also be set per application, or for every application, in the
+shell's settings window or with `bluebox set` (`appletalk`, `modem-port`,
+`printer-port`, `appleshare`).
+
+| Option | |
+|---|---|
+| `--appletalk local` | AppleTalk between copies of Blue Box on this Mac (the default). |
+| `--appletalk lan` or `lan:en0` | AppleTalk on the local network as LocalTalk over UDP, the way other emulators and LToUDP routers speak it. Works over Wi-Fi. |
+| `--appletalk bridge:en5` | EtherTalk on a wired interface, with real Macs, netatalk servers and AppleTalk routers. It asks for an administrator password when AppleTalk opens. Wi-Fi isn't offered: AppleTalk doesn't get through it. A VM's network (UTM's `bridge100`) works. |
+| `--appletalk router:HOST[:PORT]` | LocalTalk over UDP sent straight to an AppleTalk router's hub (TashRouter and the like), for reaching a network that isn't on this LAN. The router's zones appear in the Chooser. |
+| `--appletalk off` | No AppleTalk. |
+| `--appleshare tcp:host/Volume` | Mount a file server's volume as a disk while the program runs (AFP over TCP, e.g. netatalk or Mac OS 9 file sharing). |
+| `--appleshare atalk:Server:AFPServer@*/Volume` | The same over AppleTalk (with `--appletalk` on). Put `user:password@` before the server to log in; without it you are a guest. Repeatable. |
+| `--modem-port S`, `--printer-port S` | What a serial port connects to: `modem` (the modem port's default: a Hayes modem whose `ATDT host:port` dials over TCP), `modem:PORT` (one that also answers calls to PORT), `tcp:HOST:PORT`, `listen:PORT`, `pty`, a device such as `/dev/cu.usbserial`, `file:PATH` (what is sent is added to the file, such as an ImageWriter's output), or `none` (the printer port's default). |
+| `--realtime` | Headless runs follow real time, so networked copies agree on it. |
+
+#### AppleTalk
+
+Blue Box is a full AppleTalk node, so classic network games (Bolo,
+Spectre, NetSprocket games), AppleShare file servers, LaserWriters and the
+Chooser work as they did. It speaks AppleTalk in one of two ways:
+
+- **LocalTalk over UDP (LToUDP):** LocalTalk's frames in UDP packets,
+  multicast to 239.192.76.84 port 1954, the convention other emulators
+  and AppleTalk routers use. `local` (the default) keeps them on this Mac,
+  so copies of Blue Box find each other; `lan` (or `lan:en0` for one
+  interface) puts them on the local network, Wi-Fi included, to meet other
+  copies, emulators and routers that speak LToUDP there. `--ltoudp
+  GROUP:PORT` picks another group and port, for a second LocalTalk network.
+- **EtherTalk** (`bridge:en5`): real AppleTalk on a wired Ethernet, with
+  real Macs, netatalk servers and AppleTalk routers. It needs an
+  administrator password when AppleTalk opens, to send and receive raw
+  frames. Wi-Fi doesn't carry EtherTalk, so only wired interfaces (and a
+  VM's network, such as UTM's `bridge100`) are offered.
+
+**Routers and zones.** With an AppleTalk router on the network
+([TashRouter](https://github.com/lampmerchant/tashrouter), jrouter, a
+real one), Blue Box learns the router and its network from RTMP and
+reaches the networks beyond it: the Chooser lists the router's zones, NBP
+lookups search other zones, and every protocol (ATP, ADSP, ASP, PAP, Open
+Transport) talks across. On EtherTalk, `--appletalk-zone Z` chooses the
+zone to be in when the router has several, as the AppleTalk control panel
+did. Names a program registers answer lookups from other
+zones in this network's zone by name, so a Mac in another zone sees them
+there (on LocalTalk the zone is learnt from the router, or from the first
+lookup it forwards; `bluebox appletalk info` shows it as `zone:`).
+
+**Across the internet or a tailnet.** Multicast doesn't cross the internet
+or most VPNs, so `router:HOST[:PORT]` sends LToUDP straight to a router's
+hub instead, by unicast (port 1955 unless given), with keepalives every 20
+seconds. Run TashRouter with a unicast LToUDP port on a machine everyone
+can reach (a Tailscale tailnet works well) and point each copy of Blue Box
+at it; they then meet as if on one LocalTalk network, and the router joins
+them to its other networks:
+
+```sh
+bluebox run Bolo --appletalk router:atalk.example.ts.net
+bluebox set --default appletalk router:atalk.example.ts.net   # for every program
+```
+
+**Checking a network.** `bluebox appletalk` joins AppleTalk with no
+program running and shows this node, the router and the zones; `lookup
+NAME:TYPE@ZONE` shows who answers a lookup (`=` for any), and `register`
+puts up a name for another machine to find:
+
+```sh
+bluebox appletalk --appletalk lan info zones
+bluebox appletalk --appletalk router:atalk.example.ts.net lookup =:LaserWriter@*
+```
+
+#### Internet Config: name, servers and proxies
+
+Internet Config's preferences come from the Internet settings, set for
+every application in the shell's Defaults (Internet and Proxies) or with
+`bluebox set --default`, and per application over those. Programs that use
+Internet Config (Internet Explorer, Netscape 4, Fetch, mail and news
+readers) read them instead of asking; programs with settings of their own
+keep using those.
+
+```sh
+bluebox set --default real-name "Pat Doe" email pat@example.com smtp-host smtp.example.com
+bluebox set --default http-proxy proxy.example.com:8080 socks socks.example.com:1080 no-proxy "lan, example.com"
+bluebox set "Some Program" http-proxy none      # no web proxy for this one
+```
+
+The settings are `real-name`, `email`, `organization`, `mail-account`
+(user@host), `smtp-host`, `news-host`, `home-page`, `search-page`,
+`http-proxy`, `ftp-proxy`, `gopher-proxy` and `socks` (host:port, or
+`none`), `no-proxy` (domains, comma-separated) and `passive-ftp` (`on` or
+`off`); `default` clears one. A URL a program opens through Internet
+Config opens in the Mac's default browser.
+
+MacTCP and Open Transport programs (Fetch, Eudora, IRC and Telnet
+clients, web browsers) use the Mac's own network with no setup, over Wi-Fi
+and VPNs too.
+
+### Apple events and AppleScript
+
+#### Scripting classic programs from macOS
 
 A running application takes Apple Events as it would from the Finder or
 another program. Documents opened on its Dock icon or bundle arrive as
@@ -653,269 +1057,11 @@ As with a program's bundle, the first time a script (or Terminal, for
 osascript) talks to Blue Box, macOS asks whether it may control it (System
 Settings, Privacy & Security, Automation).
 
-### Networks, file servers and serial ports
-
-These can also be set per application, or for every application, in the
-shell's settings window or with `bluebox set` (`appletalk`, `modem-port`,
-`printer-port`, `appleshare`).
-
-| Option | |
-|---|---|
-| `--appletalk local` | AppleTalk between copies of Blue Box on this Mac (the default). |
-| `--appletalk lan` or `lan:en0` | AppleTalk on the local network as LocalTalk over UDP, the way other emulators and LToUDP routers speak it. Works over Wi-Fi. |
-| `--appletalk bridge:en5` | EtherTalk on a wired interface, with real Macs, netatalk servers and AppleTalk routers. It asks for an administrator password when AppleTalk opens. Wi-Fi isn't offered: AppleTalk doesn't get through it. A VM's network (UTM's `bridge100`) works. |
-| `--appletalk router:HOST[:PORT]` | LocalTalk over UDP sent straight to an AppleTalk router's hub (TashRouter and the like), for reaching a network that isn't on this LAN. The router's zones appear in the Chooser. |
-| `--appletalk off` | No AppleTalk. |
-| `--appleshare tcp:host/Volume` | Mount a file server's volume as a disk while the program runs (AFP over TCP, e.g. netatalk or Mac OS 9 file sharing). |
-| `--appleshare atalk:Server:AFPServer@*/Volume` | The same over AppleTalk (with `--appletalk` on). Put `user:password@` before the server to log in; without it you are a guest. Repeatable. |
-| `--modem-port S`, `--printer-port S` | What a serial port connects to: `modem` (the modem port's default: a Hayes modem whose `ATDT host:port` dials over TCP), `modem:PORT` (one that also answers calls to PORT), `tcp:HOST:PORT`, `listen:PORT`, `pty`, a device such as `/dev/cu.usbserial`, `file:PATH` (what is sent is added to the file, such as an ImageWriter's output), or `none` (the printer port's default). |
-| `--realtime` | Headless runs follow real time, so networked copies agree on it. |
-
-### AppleTalk
-
-Blue Box is a full AppleTalk node, so classic network games (Bolo,
-Spectre, NetSprocket games), AppleShare file servers, LaserWriters and the
-Chooser work as they did. It speaks AppleTalk in one of two ways:
-
-- **LocalTalk over UDP (LToUDP):** LocalTalk's frames in UDP packets,
-  multicast to 239.192.76.84 port 1954, the convention other emulators
-  and AppleTalk routers use. `local` (the default) keeps them on this Mac,
-  so copies of Blue Box find each other; `lan` (or `lan:en0` for one
-  interface) puts them on the local network, Wi-Fi included, to meet other
-  copies, emulators and routers that speak LToUDP there. `--ltoudp
-  GROUP:PORT` picks another group and port, for a second LocalTalk network.
-- **EtherTalk** (`bridge:en5`): real AppleTalk on a wired Ethernet, with
-  real Macs, netatalk servers and AppleTalk routers. It needs an
-  administrator password when AppleTalk opens, to send and receive raw
-  frames. Wi-Fi doesn't carry EtherTalk, so only wired interfaces (and a
-  VM's network, such as UTM's `bridge100`) are offered.
-
-**Routers and zones.** With an AppleTalk router on the network
-([TashRouter](https://github.com/lampmerchant/tashrouter), jrouter, a
-real one), Blue Box learns the router and its network from RTMP and
-reaches the networks beyond it: the Chooser lists the router's zones, NBP
-lookups search other zones, and every protocol (ATP, ADSP, ASP, PAP, Open
-Transport) talks across. On EtherTalk, `--appletalk-zone Z` chooses the
-zone to be in when the router has several, as the AppleTalk control panel
-did. Names a program registers answer lookups from other
-zones in this network's zone by name, so a Mac in another zone sees them
-there (on LocalTalk the zone is learnt from the router, or from the first
-lookup it forwards; `bluebox appletalk info` shows it as `zone:`).
-
-**Across the internet or a tailnet.** Multicast doesn't cross the internet
-or most VPNs, so `router:HOST[:PORT]` sends LToUDP straight to a router's
-hub instead, by unicast (port 1955 unless given), with keepalives every 20
-seconds. Run TashRouter with a unicast LToUDP port on a machine everyone
-can reach (a Tailscale tailnet works well) and point each copy of Blue Box
-at it; they then meet as if on one LocalTalk network, and the router joins
-them to its other networks:
-
-```sh
-bluebox run Bolo --appletalk router:atalk.example.ts.net
-bluebox set --default appletalk router:atalk.example.ts.net   # for every program
-```
-
-**Checking a network.** `bluebox appletalk` joins AppleTalk with no
-program running and shows this node, the router and the zones; `lookup
-NAME:TYPE@ZONE` shows who answers a lookup (`=` for any), and `register`
-puts up a name for another machine to find:
-
-```sh
-bluebox appletalk --appletalk lan info zones
-bluebox appletalk --appletalk router:atalk.example.ts.net lookup =:LaserWriter@*
-```
-
-### Internet Config: name, servers and proxies
-
-Internet Config's preferences come from the Internet settings, set for
-every application in the shell's Defaults (Internet and Proxies) or with
-`bluebox set --default`, and per application over those. Programs that use
-Internet Config (Internet Explorer, Netscape 4, Fetch, mail and news
-readers) read them instead of asking; programs with settings of their own
-keep using those.
-
-```sh
-bluebox set --default real-name "Pat Doe" email pat@example.com smtp-host smtp.example.com
-bluebox set --default http-proxy proxy.example.com:8080 socks socks.example.com:1080 no-proxy "lan, example.com"
-bluebox set "Some Program" http-proxy none      # no web proxy for this one
-```
-
-The settings are `real-name`, `email`, `organization`, `mail-account`
-(user@host), `smtp-host`, `news-host`, `home-page`, `search-page`,
-`http-proxy`, `ftp-proxy`, `gopher-proxy` and `socks` (host:port, or
-`none`), `no-proxy` (domains, comma-separated) and `passive-ftp` (`on` or
-`off`); `default` clears one. A URL a program opens through Internet
-Config opens in the Mac's default browser.
-
-MacTCP programs (Fetch, Eudora, IRC and Telnet clients) use the Mac's own
-network with no setup, over Wi-Fi and VPNs too. MIDI Manager programs play
-through the Mac's General MIDI synthesizer, or to and from CoreMIDI devices
-when there are any.
-
-### Printing
-
-A program prints through the Chooser's choice, as on a Mac: to the macOS
-print panel (the default), straight to a Mac printer, to an AirPrint
-printer on the network, to a PDF file in the print folder, to a
-LaserWriter on AppleTalk, or to an ImageWriter on a serial port.
-
-- **Printer** lists the printers set up on the Mac (System Settings >
-  Printers & Scanners). Choose one and programs print to it without the
-  print panel.
-- **AirPrint** lists the AirPrint printers on your network that the Mac
-  has *not* set up, found by Bonjour while the Chooser shows them.
-  Choose one and programs print to it directly over IPP (as PDF, or as
-  Apple or PWG raster for printers that don't take PDF); nothing is
-  added to the Mac's printers. Setup… shows what the printer says about
-  itself (model, state, papers, colour, two-sided) and sets two-sided
-  and black-and-white printing for it. The first time the Chooser looks,
-  macOS asks whether Blue Box may find devices on your local network:
-  allow it, or the list stays empty (System Settings > Privacy & Security
-  > Local Network turns it on later). The same from the command line:
-
-      bluebox airprint                         # the printers found
-      bluebox airprint info "Hall Printer"     # what one can do
-      bluebox airprint print "Hall Printer" letter.pdf
-
-- **LaserWriters** are set up as LaserWriter 8 did it: Create (or Setup…)
-  in the Chooser asks the printer what it is and picks its PostScript
-  Printer Description (PPD) from the Printer Descriptions folder, or you
-  choose one, or the generic one. Page Setup and Print then offer that
-  printer's paper sizes, trays (and Manual Feed) and options. Print's
-  Cover Page adds a page saying who printed the document, from which
-  program, when and where, before or after it; Destination: File saves
-  the job instead, as a PostScript job, EPS (the first page) or PDF.
-  The pop-up under the printer's name switches the Print dialog's panel,
-  as in LaserWriter 8.5: **Layout** prints 2, 4, 6, 9 or 16 pages on each
-  sheet (across or down first, left to right or right to left; the small
-  pages are not turned, so two a sheet go one above the other on a tall
-  page) with a border round each if you choose one; **Color Matching**
-  prints Black and White (pictures dithered), Grayscale, Color/Grayscale
-  (as drawn), ColorSync Color Matching (its Intent goes to the Mac's
-  colour matching as the page is made) or PostScript Color Matching (for
-  Level 2 printers: the printer's own colour rendering for the Intent).
-  The Printer Profile pop-up lists the ColorSync Profiles folder; the
-  profile chosen isn't applied yet. The dialog opens on the panel you
-  last used. `bluebox ppd FILE` shows what a PPD holds.
-- **Background Printing** (on or off in the Chooser) spools each job to
-  PrintMonitor Documents and prints it while the program goes on, with
-  PrintMonitor's notification when it's done. PrintMonitor in the Apple
-  menu shows the documents waiting: Cancel Printing takes one out, Set
-  Print Time… prints it at a time of day or postpones it, and its
-  PrintMonitor menu's Stop Printing holds the whole queue (even into
-  later runs) until Resume Printing.
-- **Desktop printers**, as LaserWriter 8.6 had them: each LaserWriter
-  set up in the Chooser gets a file on the desktop, named for it and
-  shown with its PPD's own desktop printer icon (any Finder shows it,
-  Apple's included); the default one, the Chooser's, is the outlined
-  icon, and a printer that can't be reached (AppleTalk off) is dimmed.
-  Open one (in the Finder, or `tell application "Finder" to open file
-  "LaserWriter" of desktop`) and its queue opens, as Desktop
-  PrintMonitor's window: the documents waiting for that printer, with
-  Hold and Resume, Remove and Set Print Time…, and a Printing menu whose
-  Set Default Printer makes it the Chooser's printer.
-- **ImageWriters** print on the modem or printer port; give the port
-  `file:PATH` to keep what is sent. The Chooser has the ImageWriter (II)
-  and the LQ ImageWriter, and Page Setup and Print are their drivers':
-  the paper (fanfold and computer paper too), Tall or Wide, Tall
-  Adjusted (square dots: 72 an inch across instead of 80), 50 %
-  Reduction (the LQ's 66 % and 33 %) and No Gaps Between Pages; Print's
-  Quality is Best (the page drawn again at twice the dots each way, two
-  passes of the head a line), Faster, or Draft (the text alone, in the
-  printer's own font), with Hand Feed (Blue Box asks for each sheet) and
-  the LQ's Head Scan. For example, to send an ImageWriter's output to a
-  file you can look at:
-
-      bluebox set SimpleText printer imagewriter:printer
-      bluebox set SimpleText printer-port file:/tmp/imagewriter.out
-
-  (`lq-imagewriter:printer` for the LQ.)
-
-- **StyleWriter** in the Chooser gives programs the StyleWriter's own
-  Page Setup (its papers, a scale) and Print dialogs (Best or Faster,
-  Sheet Feeder or Manual); the pages are printed by the Mac through its
-  print panel, since a real StyleWriter's serial protocol isn't known.
-
-### ColorSync
-
-Programs have ColorSync 2.6 (2.5 for 68k programs): ICC profiles,
-colour worlds that really convert colours, and QuickDraw's drawing matched
-when a program asks for it, pictures with embedded profiles included. The ColorSync Profiles
-folder holds an sRGB system profile and a generic gray one, made by Blue
-Box, and any `.icc` or `.icm` files you add. The image calls of ColorSync's
-scripting library work on JPEG and TIFF files: the profile embedded in one
-read, replaced or taken out, and an image matched, proofed or linked through
-profiles into a new file with the destination's profile in it.
-
-### QuickTime movies
-
-Programs see QuickTime 4.1 (`Gestalt('qtim')`), and Blue Box plays most
-movies itself (VLC, above, for the codecs it hasn't got). Beyond video,
-sound, music, text and sprite tracks, a movie's tracks can feed each other
-as QuickTime 3 and 4 had them: a tween track moving, clipping or fading
-another track or a sprite (path, polygon and QuickDraw 3D tweens
-included), and effects tracks (the cross fade, wipes, blur, fire, clouds,
-HSL balance, the travelling matte and the rest) drawing from the tracks
-they take as their sources. iBuild Lite's Fire and Clouds movies and
-iShell's BarrelWalk.mov, for example:
-
-```sh
-bluebox run SimpleText "Fire"
-bluebox movie-speed BarrelWalk.mov   # how fast our decoders play a movie
-```
-
-Flash tracks (QuickTime 4 and 5's, Flash 1 to 5 movies) play here as
-QuickTime played them: their shapes, gradients, bitmaps, texts, buttons and
-movie clips drawn into the track, their ActionScript run (Flash 4's
-actions and Flash 5's objects and functions), their buttons answering the
-mouse, and their stop, play and go-to-frame actions stopping, playing and
-moving the movie. iScreensaver Designer's sample movies, for example; a
-Flash movie's sounds stay silent:
-
-```sh
-bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops
-```
-
-A movie track (QuickTime 5's movie in a movie) shows its child movie, a
-file beside the parent named by a URL or an alias, looped or clipped as
-the track says.
-
-Wired movies run their actions as QuickTime 5 did: on sprites, text
-tracks (and their hypertext links), Flash tracks, child movies (their
-rate and time, another child loaded), QuickTime VR panoramas and objects,
-music tracks' notes, the movie's lists (filled from XML), and strings. A
-GoToURL goes to the program first; a movie beside this one then opens in
-its place, and other URLs go to the Mac's handler for them (nothing is
-fetched by Blue Box itself). An AppleScript a movie runs (DoScript) runs
-if the program doesn't take it. A custom action handler a movie opens is
-the component it names, and actions QuickTime didn't have go to the
-program's own handler, which the controller helps run them. A program
-that asks for the controller's custom button gets it at the right of the
-bar.
-
-The effects dialog (QuickTime's standard parameter dialog) lists the
-effects with their parameters, each edited as the effect describes it,
-and effects components of other makers with their own descriptions.
-Effects files put in the Extensions folder of Blue Box's System Folder
-(Buena Software's Effects Pack, say) are listed without the program
-registering them, as QuickTime registered them at start-up.
-
-### Carbon programs made for Mac OS X
-
-Some Carbon programs of the time came in a copy for Mac OS 9 and one for
-Mac OS X, and the Mac OS X one refuses anything older ("requires Mac OS X").
-Many of them use only calls CarbonLib has, and run when told they are on
-Mac OS X: `bluebox set <app> system 10.1` (10.0 to 10.4.9 can be said).
-The matrix does it for those known to run (BBEdit Lite 6.1 for OS X,
-GestLabXCapt, PcConverter X), and one that refuses names the setting when
-it stops. Those that load Mac OS X's own frameworks (Mach-O code, through
-the system's Frameworks folder) still can't run.
-
-### AppleScript
+#### AppleScript inside Blue Box
 
 Blue Box has its own AppleScript (1.1), nothing of the Mac's. Classic
 programs script each other with it inside Blue Box; to script classic
-programs from macOS instead, see [Apple Events](#apple-events) above.
+programs from macOS instead, see [Apple Events](#apple-events-and-applescript) above.
 
 **What runs.** Compiled scripts from AppleScript 1.0 to 1.4: applets and
 droplets (run, open, idle and quit handlers, Stay Open, the startup
@@ -994,6 +1140,118 @@ it from the Apple menu's Scripts puts today's date on the Clipboard:
 
 Blue Box puts one script of its own there, Show the Date and Time. A
 script that stops with an error says so in an alert.
+
+### QuickTime
+
+Programs see QuickTime 4.1.2 (`Gestalt('qtim')`), and Blue Box plays most
+movies itself (VLC, above, for the codecs it hasn't got). Beyond video,
+sound, music, text and sprite tracks, a movie's tracks can feed each other
+as QuickTime 3 and 4 had them: a tween track moving, clipping or fading
+another track or a sprite (path, polygon and QuickDraw 3D tweens
+included), and effects tracks (the cross fade, wipes, blur, fire, clouds,
+HSL balance, the travelling matte and the rest) drawing from the tracks
+they take as their sources. iBuild Lite's Fire and Clouds movies and
+iShell's BarrelWalk.mov, for example:
+
+```sh
+bluebox run SimpleText "Fire"
+bluebox movie-speed BarrelWalk.mov   # how fast our decoders play a movie
+```
+
+Flash tracks (QuickTime 4 and 5's, Flash 1 to 5 movies) play here as
+QuickTime played them: their shapes, gradients, bitmaps, texts, buttons and
+movie clips drawn into the track, their ActionScript run (Flash 4's
+actions and Flash 5's objects and functions), their buttons answering the
+mouse, and their stop, play and go-to-frame actions stopping, playing and
+moving the movie. iScreensaver Designer's sample movies, for example; a
+Flash movie's sounds stay silent:
+
+```sh
+bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops
+```
+
+A movie track (QuickTime 5's movie in a movie) shows its child movie, a
+file beside the parent named by a URL or an alias, looped or clipped as
+the track says.
+
+Wired movies run their actions as QuickTime 5 did: on sprites, text
+tracks (and their hypertext links), Flash tracks, child movies (their
+rate and time, another child loaded), QuickTime VR panoramas and objects,
+music tracks' notes, the movie's lists (filled from XML), and strings. A
+GoToURL goes to the program first; a movie beside this one then opens in
+its place, and other URLs go to the Mac's handler for them (nothing is
+fetched by Blue Box itself). An AppleScript a movie runs (DoScript) runs
+if the program doesn't take it. A custom action handler a movie opens is
+the component it names, and actions QuickTime didn't have go to the
+program's own handler, which the controller helps run them. A program
+that asks for the controller's custom button gets it at the right of the
+bar.
+
+The effects dialog (QuickTime's standard parameter dialog) lists the
+effects with their parameters, each edited as the effect describes it,
+and effects components of other makers with their own descriptions.
+Effects files put in the Extensions folder of Blue Box's System Folder
+(Buena Software's Effects Pack, say) are listed without the program
+registering them, as QuickTime registered them at start-up.
+
+Video capture programs (BTV, VideoIN, BigEye) digitize a test pattern:
+colour bars and a running time code. `bluebox set <app> camera on` (or
+`--camera` for one run) gives them the Mac's camera as well, as QuickTime's
+default video digitizer; only in a window, and macOS asks once whether
+Blue Box may use it. Headless runs never touch the camera.
+
+### Sound, speech and MIDI
+
+Sound plays through the Mac's output with nothing to set up. Programs that
+speak (the Speech Manager, MacinTalk) are heard through macOS's voices
+(`--speech avspeech` uses the newer speech engine); Blue Box's MacinTalk
+needs no copy of Apple's. MIDI Manager programs play through the Mac's
+General MIDI synthesizer, or to and from CoreMIDI devices when there are
+any. A program that records sound (SimpleSound's Add…, a video capture
+program, anything using the Sound Input Manager) uses the Mac's microphone;
+macOS asks once whether Blue Box may use it.
+
+### 3D and games
+
+3D is drawn by the Mac's GPU through Metal: QuickDraw 3D, RAVE and OpenGL
+(Apple's OpenGL 1.2 for Mac OS 9 and Conix's that X-Plane 4 carries, with
+GLU) are Blue Box's own, so nothing needs macOS's deprecated OpenGL. A
+program's OpenGL errors can be watched with `BLUEBOX_GL_ERRORS=1 bluebox run
+...`, which says each on stderr with the call it came from.
+
+Some 3D games (Bugdom, Nanosaur) look for ATI's 3D engine and, without
+one, use a smaller view and no fog. `bluebox set Bugdom rave-engine ati`
+gives such a game Blue Box's engine answering as ATI's (`--rave-engine
+ati` for one run). It is off by default, since a game that finds it may
+take a path that draws wrongly, but the games known to want it have it
+already: Bugdom, Nanosaur, Tomb Raider I and II, and BS's Flying Circus
+(whose trees and smoke are blended only on ATI's engine).
+
+A 3D game runs at its own pace headless too: on a headless run's clock
+(ten million instructions a second) a 3D frame costs the game nothing, so a
+game timed by its frames drew thousands a second; now each drawable puts at
+most one 3D frame on the screen a tick, sixty a second, as a swap waiting
+for the display did. Weekend Warrior's intro and attract mode go by at
+their real speed (`bluebox run "Weekend Warrior™ " --headless --keys
+"wait:60000000,click:512/384,return,wait:100000000,snap:ww.png"` is in a
+game), as with `--realtime`. `BLUEBOX_PACE=0` turns it off, with the
+wall clock's frame pacing.
+
+Games' 3D sound (SoundSprocket) is placed by Blue Box: a sound source to
+the listener's left is heard on the left, quieter with distance and outside
+its cone. There is nothing to set up: SoundSprocket's speaker dialog
+accepts the host's own output as it is.
+
+### ColorSync
+
+Programs have ColorSync 2.6 (2.5 for 68k programs): ICC profiles,
+colour worlds that really convert colours, and QuickDraw's drawing matched
+when a program asks for it, pictures with embedded profiles included. The ColorSync Profiles
+folder holds an sRGB system profile and a generic gray one, made by Blue
+Box, and any `.icc` or `.icm` files you add. The image calls of ColorSync's
+scripting library work on JPEG and TIFF files: the profile embedded in one
+read, replaced or taken out, and an image matched, proofed or linked through
+profiles into a new file with the destination's profile in it.
 
 ### Shared libraries
 
@@ -1097,69 +1355,6 @@ Photoshop pictures become PICT, and PICT becomes PNG, JPEG or TIFF. So
 SimpleText opens a `.rtf`, `.docx` or `.png` file. `BLUEBOX_HOST_TRANSLATORS=0`
 turns the host's translators off.
 
-### Looking inside a program
-
-`bluebox inspect` lists a file's resources with what they hold: strings,
-picture and icon sizes, sound formats, menus, dialogs and the `SIZE` flags.
-With `--export` it saves them as files a modern Mac opens: pictures (drawn by
-Blue Box's own QuickDraw) and icons as PNG, sounds as WAV, strings and text as
-UTF-8.
-
-```sh
-bluebox inspect "SimpleText"
-bluebox inspect "SimpleText" --export SimpleText-resources
-bluebox inspect "SimpleText" --type snd --id 128 --export sounds
-```
-
-`--type` and `--id` choose resources; chosen ones with no modern format are
-saved as they are (`.bin`).
-
-### Finding what damages a heap
-
-Programs that write past the end of a block destroy the header of the
-block after it, and the crash comes later, somewhere else. Two debugging
-options find the culprit:
-
-- `BLUEBOX_HEAPCHECK=n` checks the heaps after every nth Toolbox call (1
-  for every one) and stops the program with "heap damaged by X", the call
-  after which the damage was found. With 1, it also checks on the way into
-  each call, so damage the program's own code did between two calls is
-  told from damage a call did. A handle the program points elsewhere on
-  purpose is not damage: at another of its blocks, at a buffer on its
-  stack, emptied, or still at a block it has since disposed of.
-- `BLUEBOX_HEAPWATCH=1` stops the program at the very instruction that
-  writes into a heap's structure: a block's header, a zone header's
-  `bkLim` or `hFstFree`, or a master pointer (changing a master pointer's
-  flags, as 24-bit programs do with `BSET #7`, is allowed). It watches the
-  68k and PowerPC processors, interpreted or translated, and only the
-  program's own stores: the Toolbox's writes are not watched. The log
-  names the instruction, its address and routine (the `CODE` resource and
-  offset, or the PowerPC fragment, and the MacsBug or traceback name), and
-  the block it ran past the end of (pointer or handle, its size, the
-  resource it holds) and by how much; stores into a block's unused tail
-  are logged and allowed. A run watched this way is slower: up to twice
-  as slow on busy PowerPC code, little on most programs.
-
-  It watches the Toolbox's own writes too (but the Memory Manager's): a
-  Toolbox call that writes past a block, or into a header, is named with
-  the Blue Box routines that did it.
-
-```sh
-BLUEBOX_HEAPWATCH=1 bluebox run "Some Program" --headless --walk-menus --log mem
-```
-
-Every block a program makes also has a small grace area after it, which
-it never sees (`GetPtrSize` and `GetHandleSize` say what it asked for): a
-program that writes a few bytes past a block, as many did harmlessly on
-a real Mac, leaves the next block's header whole. The log says when a
-block was written past its end. A program that writes further than the
-16 bytes given can have more (up to 128, or none with 0), and a heap
-damaged after a block says which to try:
-
-```sh
-bluebox set "Firefall Demo" grace-area 32
-```
-
 ## Writing new programs: the native SDK
 
 New programs can be written against the classic Toolbox as native 64-bit
@@ -1235,7 +1430,7 @@ own, `PrGeneral`) or the Carbon session calls (`PMSessionBeginDocument`
 headless, `--print-to out.pdf` writes the pages to a file.
 
 A native program takes and sends Apple events as a classic one does (see
-[Apple Events](#apple-events)): it installs handlers with
+[Apple Events](#apple-events-and-applescript)): it installs handlers with
 `AEInstallEventHandler`, hands `kHighLevelEvent`s to `AEProcessAppleEvent`,
 and gets the required events: Open Documents for `--open FILE` or a file
 dropped on it, Print Documents for `--print FILE`, Open Application
@@ -1304,6 +1499,155 @@ sh scripts/sdk-samples.sh        # runs all three headless and saves screenshots
 
 [docs/SDK.md](docs/SDK.md) has the design: threads, callbacks, memory and
 what each call converts.
+
+## Looking inside a program
+
+`bluebox inspect` lists a file's resources with what they hold: strings,
+picture and icon sizes, sound formats, menus, dialogs and the `SIZE` flags.
+With `--export` it saves them as files a modern Mac opens: pictures (drawn by
+Blue Box's own QuickDraw) and icons as PNG, sounds as WAV, strings and text as
+UTF-8.
+
+```sh
+bluebox inspect "SimpleText"
+bluebox inspect "SimpleText" --export SimpleText-resources
+bluebox inspect "SimpleText" --type snd --id 128 --export sounds
+```
+
+`--type` and `--id` choose resources; chosen ones with no modern format are
+saved as they are (`.bin`). `bluebox rsrc FILE` lists the resources alone.
+
+```sh
+bluebox exports "OpenGLLibrary" --missing   # a PowerPC library's exports Blue Box lacks
+bluebox sdef "Scriptable Text Editor"       # the scripting dictionary its bundle gets
+bluebox movie-speed BarrelWalk.mov          # how fast Blue Box's decoders play a movie
+```
+
+`bluebox exports` reads a PowerPC library (a stub library from Universal
+Interfaces, the library itself, or CFMDump's `CFM Symbols.txt`) and says
+which of its exports Blue Box provides.
+
+#### What a run does
+
+`--log` names what to log, comma separated: `traps` (every Toolbox call),
+`unimpl` (calls Blue Box lacks), `seg` (segment loads), `rsrc` (resources),
+`mem` (the Memory Manager), `cpu`, `speech` (the Speech Manager's callbacks,
+timed) and `idle` (a program waiting by spinning, found, and every five
+seconds how many frames it drew and the display showed). The log goes to
+stderr; a windowed program's unexpected stop (said in an alert, as a Mac
+said "… has unexpectedly quit") and the option hints are also kept in
+`~/Library/Logs/Blue Box/Blue Box.log`. `--census` keeps going past calls
+Blue Box lacks and lists every call the program made. A headless run
+stops after 50 million instructions unless `--max N` says otherwise.
+
+`--walk-menus` has a headless run choose every menu item it can, dismissing
+the dialogs they open, and say each step, for finding what breaks. It makes
+up no serial number: a registration's Demo or Not Yet button is pressed,
+or the user's own serial is typed from a file they keep (`BLUEBOX_SERIALS`,
+a line a program: creator, versions, file name, then `name=...`,
+`serial=...`), never logged. `--redraw-check out.png` repaints everything at
+the end of a run, lets the program redraw and saves where the two differ
+(screens where its incremental drawing missed something):
+
+```sh
+bluebox run "Some Program" --headless --walk-menus --log unimpl
+bluebox run "Some Program" --headless --census --log traps 2> traps.txt
+bluebox run "Some Program" --headless --redraw-check redraw.png
+```
+
+#### MacsBug and lldb
+
+Blue Box is a Mac with MacsBug installed. By default a program's own
+`Debugger`, `DebugStr` and `SysBreak` calls are logged (the message, where
+from and how often) and the program goes on, as `g` in MacsBug would;
+`--debugger halt` stops the run there, `--debugger quiet` only counts
+them, and `--debugger stop` opens MacsBug there.
+
+MacsBug itself is Blue Box's own, for 68k and PowerPC code: `g`, `gt`,
+`t`, `s`, `mr`, `ss`, `es`; breakpoints with counts, conditions and
+commands (`br`, `brc`, `brd`); trap breaks and trap logging (`atb`, `att`,
+`athc`, `atr`, `atp`, `atc`, `atd`, `dx`); memory shown (`dm` with
+templates, `db`, `dw`, `dl`, `dp`), set (`sm`, `sb`, `sw`, `sl`) and searched
+(`f`); disassembly (`il`, `ip`, `id`); the registers (`rd`, `td`, `tf`, and
+setting them); the stack crawl, across 68k and PowerPC code where Mixed
+Mode switched (`sc`, `sc6`, `sc7`); the heaps (`hz`, `hx`, `hd`, `ht`,
+`hc`); and `wh`, `how`, `ev` and `help`, with expressions over registers,
+low memory and trap and routine names. A step over a trap shows
+the call with its arguments and result.
+
+In a window, a program's application menu has a Debug submenu (Break into
+MacsBug, Show MacsBug, Stop at the Program's Debugger Calls) when the
+developer tools are installed, or when its `debugger` setting is `menu`
+(`stop` also stops at its own Debugger calls; `off` keeps the menu away).
+Control-Option-Command-D is the programmer's switch. The MacsBug window has
+the output, a command line with its history (Return alone repeats the last
+command), the registers, and Go, Step, Step Into, Return and Break buttons.
+
+Headless, MacsBug takes its commands from a file (`--debugger-script F`, one
+or more a line separated by `;`) or the command line (`--debug "..."`), run
+from the first instruction: each stop runs the next ones until one goes on,
+and what MacsBug prints goes to stdout. The `--keys` step `debug` breaks in.
+
+```sh
+bluebox set "Some Program" debugger menu
+bluebox run "Some Program" --headless --debug "atb GetResource;g;sc;g"
+```
+
+`--gdb PORT` gives lldb a gdb-remote stub on 127.0.0.1: the headless run
+waits for lldb to attach, then starts stopped. lldb sees the program's
+processor (PowerPC, or 68k) with its registers and memory, disassembles
+PowerPC code, and its breakpoints and steps are MacsBug's:
+
+```sh
+bluebox run "Some Program" --headless --gdb 1234 &
+lldb -o "gdb-remote 1234"
+```
+
+#### Finding what damages a heap
+
+Programs that write past the end of a block destroy the header of the
+block after it, and the crash comes later, somewhere else. Two debugging
+options find the culprit:
+
+- `BLUEBOX_HEAPCHECK=n` checks the heaps after every nth Toolbox call (1
+  for every one) and stops the program with "heap damaged by X", the call
+  after which the damage was found. With 1, it also checks on the way into
+  each call, so damage the program's own code did between two calls is
+  told from damage a call did. A handle the program points elsewhere on
+  purpose is not damage: at another of its blocks, at a buffer on its
+  stack, emptied, or still at a block it has since disposed of.
+- `BLUEBOX_HEAPWATCH=1` stops the program at the very instruction that
+  writes into a heap's structure: a block's header, a zone header's
+  `bkLim` or `hFstFree`, or a master pointer (changing a master pointer's
+  flags, as 24-bit programs do with `BSET #7`, is allowed). It watches the
+  68k and PowerPC processors, interpreted or translated, and only the
+  program's own stores: the Toolbox's writes are not watched. The log
+  names the instruction, its address and routine (the `CODE` resource and
+  offset, or the PowerPC fragment, and the MacsBug or traceback name), and
+  the block it ran past the end of (pointer or handle, its size, the
+  resource it holds) and by how much; stores into a block's unused tail
+  are logged and allowed. A run watched this way is slower: up to twice
+  as slow on busy PowerPC code, little on most programs.
+
+  It watches the Toolbox's own writes too (but the Memory Manager's): a
+  Toolbox call that writes past a block, or into a header, is named with
+  the Blue Box routines that did it.
+
+```sh
+BLUEBOX_HEAPWATCH=1 bluebox run "Some Program" --headless --walk-menus --log mem
+```
+
+Every block a program makes also has a small grace area after it, which
+it never sees (`GetPtrSize` and `GetHandleSize` say what it asked for): a
+program that writes a few bytes past a block, as many did harmlessly on
+a real Mac, leaves the next block's header whole. The log says when a
+block was written past its end. A program that writes further than the
+16 bytes given can have more (up to 128, or none with 0), and a heap
+damaged after a block says which to try:
+
+```sh
+bluebox set "Firefall Demo" grace-area 32
+```
 
 ## After Dark
 
@@ -1432,16 +1776,87 @@ Spoken Content. With `--machine plus`, `se` or `classic`, a copy of
 Apple's MacinTalk in the Moose's folder is used instead, speaking through
 the emulated Mac's own sound.
 
+## What doesn't work yet
+
+The things a user might expect that aren't there yet, one line each;
+[PLAN.md](PLAN.md) has the details and what is next.
+
+- **Linux:** the core and headless runs only; no windowed host, shell or
+  `install` (M12).
+- **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
+  interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
+  half is built but untried.
+- **Mac OS X programs** that load Mac OS X's own frameworks (Mach-O code)
+  don't run; Carbon programs that use only CarbonLib do (M20).
+- **The Finder:** Contextual Menu Items plug-ins (SOM objects) add nothing;
+  Mac OS 8.1's Duplicate doesn't select the copy; dropping a document on an
+  application's icon in Finder 8.1 opens nothing yet (double-clicking
+  works) (M16, M21).
+- **Hand checks still wanted** for the interactive parts of programs side by
+  side (activation, the Application menu with a real Finder, drags between
+  two runs' windows), for scripting bundles and Blue Box.app from macOS,
+  for Script Editor's Save and Save As, and for scripts compiled here run by
+  a real Mac's AppleScript (M14, M21).
+- **QuickTime:** Sorenson Video, QDesign Music and Motion JPEG B play only
+  through VLC; Flash tracks' sounds are silent (M4, M20).
+- **Printing:** the LaserWriter Print dialog's Printer Profile is listed but
+  not applied; a StyleWriter prints through the print panel, its own
+  serial protocol being unknown (M13).
+- **Accurate timing** is for a 68000 only; other processors have no cycle
+  model (M22).
+- **Open Transport:** its TCP/IP configuration (the Network Setup library)
+  and link-level frames (DLPI), which IPNetRouter and IPNetMonitor need,
+  aren't there (PLAN.md's backlog).
+- **OpenGL:** colour-index mode, accumulation buffers, the imaging subset
+  and aglSetFullScreen changing the display's resolution (the backlog).
+
+## For maintainers
+
+### Releases
+
+`scripts/release.sh` (or `make release`) builds `Blue Box.app` with a version
+number, signs it with the Developer ID certificate and the hardened runtime
+(`scripts/BlueBox.entitlements`) and zips it:
+
+```sh
+make release VERSION=1.2                                # build/BlueBox-1.2.zip, for testing
+NOTARY_PROFILE=zenwheel-notary make release VERSION=1.2 # the release itself
+```
+
+With `NOTARY_PROFILE` (a `notarytool` keychain profile) set, it notarizes and
+staples the app, zips it to `releases/BlueBox-1.2.zip`, and runs Sparkle's
+`generate_appcast`, which signs the zip with the EdDSA key in the login
+keychain, makes deltas from the older zips in `releases/` and rewrites
+`releases/appcast.xml`. It publishes nothing: copy `releases/` to
+`~/Developer/zenwheel-site/static/software/bluebox/` and run that site's
+`deploy.sh`. The shell reads the appcast from
+<https://www.zenwheel.com/software/bluebox/appcast.xml>. `releases/` is not
+in git (it is backed up separately); keep the old zips there for the deltas.
+`scripts/release.sh -h` says more.
+
+### Compatibility reports
+
+`sh scripts/compat-reports.sh` reads the open reports with
+`gh`, groups them by creator, version, option and value, and prints each
+group's count, issues, reasons and proposed row (read-only; `--from FILE`
+reads saved `gh issue list --json number,title,body` output). An approved
+row goes into its table in `Sources/BlueBoxHost/Compatibility.swift`; then
+`.build/release/bluebox compat-matrix --markdown > docs/OPTIONS.md` (a test
+fails while the doc is out of date).
+
 ## What's in the repository
 
 | | |
 |---|---|
-| `Sources/Toolbox` | The Toolbox managers, trap dispatch, the Code Fragment Manager and Mixed Mode (C) |
-| `Sources/CPU68K`, `Sources/CPUPPC` | The 68k and PowerPC interpreters |
-| `Sources/ForkStore` | AppleDouble, MacBinary, resource forks, disk images |
-| `Sources/BlueBoxHost`, `Sources/BlueBoxShell`, `Sources/bluebox` | The macOS host, the shell and its commands, and the command-line tool's main (Swift) |
-| `Sources/BlueBoxSDK`, `Sources/BlueBoxSDKWindowed`, `Samples/` | The native SDK, its windowed runs and its sample programs ([docs/SDK.md](docs/SDK.md)) |
+| `Sources/Toolbox` | The Toolbox managers, trap dispatch, the Code Fragment Manager and Mixed Mode, MacsBug, the OpenGL and 3D renderers (C) |
+| `Sources/CPU68K`, `Sources/CPUPPC` | The 68k and PowerPC interpreters and JITs |
+| `Sources/CCore` | Guest memory, the machine's clock, logging and the JITs' shared code (C) |
+| `Sources/ForkStore`, `Sources/ClassicFiles` | AppleDouble, MacBinary, resource forks, HFS and disk images; classic file operations for the host (Swift) |
+| `Sources/BlueBoxHost`, `Sources/BlueBoxShell`, `Sources/bluebox` | The macOS host, the shell and every command (a library), and the command-line tool's one-line main (Swift) |
+| `Sources/BlueBoxPreview`, `Sources/BlueBoxThumbnails` | The Quick Look extensions that show classic files in the macOS Finder |
+| `Sources/BlueBoxSDK`, `Sources/BlueBoxSDKWindowed`, `Sources/BlueBoxSDKSwift`, `Samples/` | The native SDK, its windowed runs, its Swift overlay and its sample programs ([docs/SDK.md](docs/SDK.md)) |
 | `Sources/BlueBoxSaver` | The After Dark screen saver for macOS (Swift; `scripts/build-saver.sh`) |
+| `Sources/MACE`, `Sources/GLUTess` | The MACE sound decoder (from FFmpeg) and GLU's polygon tessellator (SGI's libtess) |
 | `Generators/` | Generates trap tables, glue and structure layouts from the API definitions in `Defs/` |
 | `Tests/` | Unit tests, CPU test vectors, probe programs |
 
@@ -1451,5 +1866,6 @@ git ignores.
 
 ## Licence
 
-MIT, except `Sources/MACE` (LGPL 2.1 or later) and the fonts and definitions
-listed in [LICENSE](LICENSE).
+MIT, except `Sources/MACE` (LGPL 2.1 or later), `Sources/GLUTess` (SGI Free
+Software License B 2.0) and the fonts and definitions listed in
+[LICENSE](LICENSE).
