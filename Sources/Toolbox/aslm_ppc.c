@@ -22,8 +22,8 @@
  *        manager may go
  *
  * Libraries of PowerPC code ('Libr' resources) hold a fragment in their
- * code resource (ID 0); its main symbol is the library's entry, called
- * as a 68k library's is.
+ * code resource (the 'Libr''s ID, else 0); its main symbol is the
+ * library's entry, called as a 68k library's is.
  */
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +43,7 @@ static gaddr missing_tv;
 #define RET(v) do { c->gpr[3] = (uint32_t)(v); c->pc = c->lr; } while (0)
 
 static void prepare(void);
+static bool start_ppc(int li, gaddr main_tv);
 
 gaddr aslm_ppc_global(void)
 {
@@ -86,13 +87,16 @@ static void vt_ppc(ppc_cpu *c)
             aslm_add_export(c->gpr[5], c->gpr[6]);
             RET(c->gpr[4]);
             return;
-        case 0x30: /* SetClassExports(cookie, vtable, table, x, y, count) */
-            aslm_set_class_exports(c->gpr[4], c->gpr[5], c->gpr[6], c->gpr[9]);
+        case 0x30: /* SetClassExports(cookie, vtable, table, parent's ID record, size, flags) */
+            aslm_set_class_exports(c->gpr[4], c->gpr[5], c->gpr[6], c->gpr[7], (int32_t)c->gpr[8], c->gpr[9]);
             RET(0);
             return;
         case 0x34: /* SetExportTable(cookie, table, x) */
             aslm_set_exports(c->gpr[4], c->gpr[5]);
             RET(0);
+            return;
+        case 0x3C: /* a class's record (idRecord, load): a parent's, its vtable at +0 */
+            RET(aslm_class_record(c->gpr[4], c->gpr[5] != 0, true));
             return;
         default:
             LOGF(LOG_UNIMPL, "aslm: a library's call +$%02X(%08X, %08X, %08X, %08X) not supported (PowerPC, from %08X)\n",
@@ -134,6 +138,7 @@ static void vt_ppc(ppc_cpu *c)
             }
             if (aslm_current_client() == lm)
                 aslm_set_current_client(0);
+            aslm_client_gone(lm);
             tb_DisposePtr(lm);
             if (aslm_clients > 0)
                 aslm_clients--;
@@ -143,11 +148,19 @@ static void vt_ppc(ppc_cpu *c)
         RET(0);
         return;
     }
-    default:
+    default: {
+        uint32_t a[6], r = 0;
+        for (int i = 0; i < 6; i++)
+            a[i] = c->gpr[3 + i];
+        if (slot >= 0 && aslm_client_method(slot, a, true, &r)) { /* by class ID (aslm_class.c) */
+            RET(r);
+            return;
+        }
         LOGF(LOG_UNIMPL, "aslm: TLibraryManager +$%02X(%08X, %08X, %08X, %08X) not supported (PowerPC, from %08X)\n",
              slot, self, c->gpr[4], c->gpr[5], c->gpr[6], c->lr);
         RET(0);
         return;
+    }
     }
 }
 
@@ -172,6 +185,7 @@ static void dispatch_ppc(ppc_cpu *c, int kind)
     } else {
         LOGF(LOG_TRAPS, "aslm: %s #%d -> %08X (PowerPC)\n", id, index, tv);
         wr32(rec, tv);
+        aslm_note_bound(rec, si, c->gpr[11]); /* r11 the caller's TLibraryManager */
         if (kind == 0 || kind == 1) {
             gaddr k = aslm_class_counter(si);
             if (k) {
@@ -269,6 +283,8 @@ bool aslm_load_lib_ppc(int li)
         return true;
     if (L->failed)
         return false;
+    if (L->world && L->entry) /* unloaded: its fragment stayed prepared */
+        return start_ppc(li, L->entry);
     L->failed = true;
     mac_file mf;
     char err[256];
@@ -279,8 +295,11 @@ bool aslm_load_lib_ppc(int li)
     rsrc_index idx;
     gaddr code = 0;
     if (mf.rsrc && rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, err, sizeof err)) {
+        /* the code resource of the 'Libr''s ID (Apple's support libraries'
+         * cod2 2), or 0 (Open Transport's) */
+        for (size_t pass = 0; pass < 2 && !code; pass++)
         for (size_t i = 0; i < idx.count && !code; i++)
-            if (idx.entries[i].type == L->code_type && idx.entries[i].id == 0) {
+            if (idx.entries[i].type == L->code_type && idx.entries[i].id == (pass ? 0 : L->rid)) {
                 uint32_t len = idx.entries[i].data_len;
                 code = tb_NewPtr((int32_t)len, true, false);
                 if (code)
@@ -296,10 +315,18 @@ bool aslm_load_lib_ppc(int li)
             tb_DisposePtr(code);
         return false;
     }
-    prepare();
     L->world = code;
     L->entry = main_tv;
-    L->record = tb_NewPtr(ASLM_LIBREC_SIZE, true, true);
+    return start_ppc(li, main_tv);
+}
+
+/* The library's main called for its globals, its record and its exports. */
+static bool start_ppc(int li, gaddr main_tv)
+{
+    aslm_lib *L = &aslm_libs[li];
+    prepare();
+    if (!L->record)
+        L->record = tb_NewPtr(ASLM_LIBREC_SIZE, true, true);
     if (L->record)
         wr32(L->record + ASLM_LIBREC_MGR, libsideppc);
     L->loaded = true;

@@ -74,13 +74,14 @@ extension BlueBox {
 
         /// Call through a stub record as the glue does (A0 the record, on to the global's
         /// dispatcher at $88 the first time, to what it bound after), the arguments C's.
-        func call68(_ rec: UInt32, _ args: [UInt32]) -> UInt32 {
+        func call68(_ rec: UInt32, _ args: [UInt32], client: UInt32 = 0) -> UInt32 {
             let c = g_cpu!
             let sp = c.pointee.a.7
+            c.pointee.d.0 = client // the caller's TLibraryManager, as a stub passes it
             for a in args.reversed() { cpu_push32(c, a) }
-            // LEA rec,A0; MOVE.L (A0),D0; BEQ.S +4; MOVEA.L D0,A1; JMP (A1);
+            // LEA rec,A0; MOVE.L (A0),D1; BEQ.S +4; MOVEA.L D1,A1; JMP (A1);
             // MOVEA.L $2B6,A1; MOVEA.L $10C(A1),A1; MOVEA.L $88(A1),A1; JMP (A1)
-            let words: [UInt16] = [0x41F9, UInt16(rec >> 16), UInt16(rec & 0xFFFF), 0x2010, 0x6704, 0x2240, 0x4ED1,
+            let words: [UInt16] = [0x41F9, UInt16(rec >> 16), UInt16(rec & 0xFFFF), 0x2210, 0x6704, 0x2241, 0x4ED1,
                                    0x2278, 0x02B6, 0x2269, 0x010C, 0x2269, 0x0088, 0x4ED1]
             let stub = block(words.count * 2)
             for (i, w) in words.enumerated() { wr16(stub + UInt32(i * 2), w) }
@@ -119,6 +120,159 @@ extension BlueBox {
             #expect(Int32(bitPattern: call68(none, [1])) == -3120)
             #expect(rd32(none) == 0)
             #expect(!aslm_has_set68("test$Nothing") && aslm_has_set68("test$Arith"))
+        }
+
+        /// A 68k library of one class, test$Counter (TDynamic's subclass, 12 bytes, that
+        /// NewObject may make): its entry (selector 2, its static destructors, counts in
+        /// ApplScratch), the class's initProc (its parent's record from the library side's
+        /// +$64, TDynamic's methods copied into its vtable, SetClassExports), its
+        /// constructor (its vtable, 42 at +4), destructor and Get (vtable +$24).
+        static let classSegment = hexBytes(
+            "ffff00000000000000000001000000000000000000000188000000000000018a0000000000000000"
+                + "202f00046700001453806700001253806700001853806700001a70004e7541fa00ce20af00087000"
+                + "4e7552b80a7870004e7548e70030207a00b6246800142652487800012f0a206b004c4e90508f487a"
+                + "00a2487a00162f002f0a206b00504e904fef00104cdf0c004e7548e70038207a007e246800144878"
+                + "0001487a00942f0a2052206800644e904fef000c20402050508843fa00945089700622d851c8fffc"
+                + "42a74878000c487a0068487a00a4487a00782f2f00242f0a2052206800544e904fef001c4cdf1c00"
+                + "4e75206f000443fa00582089217c0000002a000420084e7570004e75206f0004202800044e750000"
+                + "0000000000000000000000000000010001007465737424436f756e74657200000000000000000000"
+                + "0000000001000100212464796e61000000000000000000e000000000000000000000000000000000"
+                + "000000000000000000000000000000e400000000000000ca000000e0000000ca000080aa10040202"
+                + "0000")
+
+        func writeClassLibrary(in dir: URL) {
+            let libr = cat(cstr("test$CounterLib,1.0"), Array("tcls".utf8), be16(0x0110), be16(0x0100), be16(0x8000),
+                           be16(1), be32(0), be32(0), be16(0), be16(1),
+                           be32(0x102), be16(0x0100), be16(0x0100), cstr("test$Counter"), be16(1), cstr("!$dyna"))
+            let jt = cat(be16(0), be16(0xFFFF), be32(0), be16(1), be16(0xA9F0), be32(0x28))
+            let code0 = cat(be32(0x40), be32(0x100), be32(UInt32(jt.count)), be32(0x20), jt)
+            _ = writeResourceFile([
+                TestResource(type: "libr", id: 1, data: libr),
+                TestResource(type: "tcls", id: 0, data: code0),
+                TestResource(type: "tcls", id: 1, data: Self.classSegment),
+            ], name: "Counter Library", in: dir)
+        }
+
+        func cString(_ s: String) -> UInt32 {
+            let p = block(s.utf8.count + 1)
+            for (i, b) in s.utf8.enumerated() { wr8(p + UInt32(i), b) }
+            return p
+        }
+
+        func readCString(_ p: UInt32) -> String {
+            var b = [UInt8]()
+            var i: UInt32 = 0
+            while p != 0 && rd8(p + i) != 0 && i < 256 { b.append(rd8(p + i)); i += 1 }
+            return String(decoding: b, as: UTF8.self)
+        }
+
+        /// A TLibraryManager method of 68k code's (its vtable's offset), C's arguments.
+        func method68(_ obj: UInt32, _ slot: UInt32, _ args: [UInt32]) -> UInt32 {
+            var a = [obj] + args
+            return aslm_call68(rd32(rd32(obj) + slot), Int32(a.count), &a)
+        }
+
+        /// A client's TLibraryManager, as the 1.1 glue's InitLibraryManager makes it on the root.
+        func newClient68() -> UInt32 {
+            let root = rd32(rd32(rd32(0x2B6) + 0x10C) + 0x10)
+            let variable = block(4)
+            #expect(method68(root, 0x9C, [variable, 0, 0, 0, 0, 0]) == 0)
+            return rd32(variable)
+        }
+
+        func cleanup68(_ client: UInt32) {
+            let root = rd32(rd32(rd32(0x2B6) + 0x10C) + 0x10)
+            let variable = block(4)
+            wr32(variable, client)
+            _ = method68(root, 0xA0, [variable, 0])
+        }
+
+        /// NewObject and the other methods by class ID, on a 68k library's class.
+        @Test func newObjectMakesALibrarysClass() {
+            let dir = launchTestApp()
+            writeClassLibrary(in: dir)
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            let client = newClient68()
+            #expect(client != 0)
+            let err = block(2)
+            let obj = method68(client, 0x24, [cString("test$Counter"), err, 0])
+            #expect(obj != 0 && rd16(err) == 0)
+            #expect(rd32(obj + 4) == 42) // its constructor ran
+            let vt = rd32(obj)
+            #expect(method68(obj, 0x24, []) == 42) // Get, its own method
+            // TDynamic's methods copied in from its parent's record, and the class's record
+            // in the vtable's head, leading back to the vtable.
+            #expect(rd32(vt + 8) != 0 && rd32(vt + 0x20) != 0)
+            #expect(rd32(rd32(vt)) == vt)
+            // The pool's block: the glue's operator delete finds the pool at -4.
+            #expect(rd32(obj - 4) != 0)
+            // Derived from TDynamic, not from TStandardPool; a class nobody exports.
+            #expect(method68(client, 0x34, [cString("test$Counter"), cString("!$dyna")]) == 0)
+            #expect(Int16(truncatingIfNeeded: method68(client, 0x34, [cString("!$stdp"), cString("test$Counter")])) == -3123)
+            #expect(Int16(truncatingIfNeeded: method68(client, 0x34, [cString("test$Counter"), cString("test$None")])) == -3120)
+            #expect(method68(client, 0x28, [cString("test$Counter"), cString("!$dyna"), err, 0]) != 0)
+            #expect(method68(client, 0x28, [cString("test$Counter"), cString("!$stdp"), err, 0]) == 0)
+            #expect(Int16(bitPattern: rd16(err)) == -3123)
+            // CastObject: to its parent, not to another class.
+            #expect(method68(client, 0x38, [obj, cString("!$dyna"), err]) == obj && rd16(err) == 0)
+            #expect(method68(client, 0x38, [obj, cString("!$stdp"), err]) == 0)
+            #expect(Int16(bitPattern: rd16(err)) == -3123)
+            #expect(method68(client, 0x3C, [obj]) == obj)
+            #expect(method68(client, 0x24, [cString("test$None"), err, 0]) == 0)
+            #expect(Int16(bitPattern: rd16(err)) == -3120)
+            // GetClassInfo: the class's ID, library, size and parent; Next to the end.
+            let info = method68(client, 0x30, [cString("test$Counter"), err])
+            #expect(info != 0 && rd16(err) == 0)
+            #expect(readCString(method68(info, 0x24, [])) == "test$Counter")
+            #expect(readCString(method68(info, 0x28, [])) == "test$CounterLib,1.0")
+            #expect(method68(info, 0x34, []) == 12)
+            #expect(method68(info, 0x3C, []) == 1 && method68(info, 0x40, []) == 1)
+            #expect(readCString(method68(info, 0x44, [0])) == "!$dyna")
+            #expect(method68(info, 0x48, []) == 0) // no other class derives from it
+            _ = method68(info, 4, [1])
+            // Loaded, and kept while an object of its class is left.
+            #expect(method68(client, 0x48, [cString("test$Counter")]) == 1)
+            wr32(0xA78, 0)
+            cleanup68(client)
+            #expect(rd32(0xA78) == 0)
+        }
+
+        /// A library goes when its last client lets it go: its static destructors run
+        /// (entry selector 2), the stub records bound to it are unbound, and it loads
+        /// again when next asked for.
+        @Test func aLibraryUnloadsWhenItsLastClientGoes() {
+            let dir = launchTestApp()
+            writeLibrary(in: dir)
+            writeClassLibrary(in: dir)
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            let a = newClient68(), b = newClient68()
+            wr32(0xA78, 0)
+            let counter = cString("test$Counter")
+            #expect(method68(a, 0x40, [counter, 0]) == 0)
+            #expect(method68(b, 0x40, [counter, 0]) == 0)
+            #expect(method68(a, 0x48, [counter]) == 1)
+            cleanup68(a)
+            #expect(method68(b, 0x48, [counter]) == 1) // b still holds it
+            #expect(method68(b, 0x44, [counter]) == 0) // UnloadClass: b's last use
+            #expect(method68(b, 0x48, [counter]) == 0)
+            #expect(rd32(0xA78) == 1) // its static destructors ran
+            // A function set's library, held through a stub a client called.
+            let double = stubRecord("test$Arith", 1)
+            #expect(call68(double, [21], client: b) == 42)
+            #expect(rd32(double) != 0)
+            #expect(method68(b, 0x48, [cString("test$Arith")]) == 1)
+            cleanup68(b)
+            #expect(rd32(double) == 0) // unbound
+            #expect(method68(newClient68(), 0x48, [cString("test$Arith")]) == 0)
+            // Asked for again, it loads again.
+            let c = newClient68()
+            #expect(call68(double, [50], client: c) == 100)
+            let err = block(2)
+            let fn = method68(c, 0x50, [cString("test$Arith"), 2, err])
+            var args: [UInt32] = [40, 2]
+            #expect(fn != 0 && aslm_call68(fn, 2, &args) == 42)
         }
 
         /// The root function set's exceptions for 68k code: a TRY's frame pushed, Fail
@@ -217,6 +371,96 @@ extension BlueBox {
             var d: [UInt32] = [pool, 0]
             _ = ppc_call(rd32(vtable + 4), &d, 2)
             #expect(rd32(pool + 0x30) == 0 && rd32(left - 4) == 0)
+        }
+    }
+}
+
+extension BlueBox {
+    /// Apple's own ASLM libraries when the user has them (the Shared Library Manager 2.0
+    /// files, for 68k and PowerPC code: BLUEBOX_ASLM names their folder, else the corpus's
+    /// copy), loaded by our manager beside the program: NewObject makes their support
+    /// libraries' classes, whose vtables take TDynamic's methods from our root.
+    @Suite struct AppleASLMLibraries {
+        static var folder: String? {
+            let env = ProcessInfo.processInfo.environment["BLUEBOX_ASLM"]
+            let corpus = NSHomeDirectory()
+                + "/VAM/corpus/batch-0001/ASLM Installer 2.0/ASLM Installer 2.0/ASLM Installer/Shared Library Manager Files"
+            let path = env ?? corpus
+            return FileManager.default.fileExists(atPath: path + "/Shared Library Manager") ? path : nil
+        }
+
+        func install(_ name: String, in dir: URL) throws {
+            let src = Self.folder! + "/" + name
+            try FileManager.default.copyItem(atPath: src, toPath: dir.path + "/" + name)
+            let side = Self.folder! + "/._" + name
+            if FileManager.default.fileExists(atPath: side) {
+                try FileManager.default.copyItem(atPath: side, toPath: dir.path + "/._" + name)
+            }
+        }
+
+        func cString(_ s: String) -> UInt32 {
+            let p = tb_NewPtr(Int32(s.utf8.count + 1), false, true)
+            for (i, b) in s.utf8.enumerated() { wr8(p + UInt32(i), b) }
+            return p
+        }
+
+        @Test(.enabled(if: folder != nil)) func the68kSupportLibrariesClasses() throws {
+            let dir = launchTestApp()
+            try install("Shared Library Manager", in: dir)
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            func method(_ obj: UInt32, _ slot: UInt32, _ args: [UInt32]) -> UInt32 {
+                var a = [obj] + args
+                return aslm_call68(rd32(rd32(obj) + slot), Int32(a.count), &a)
+            }
+            let root = rd32(rd32(rd32(0x2B6) + 0x10C) + 0x10)
+            let variable = tb_NewPtr(4, false, true)
+            #expect(method(root, 0x9C, [variable, 0, 0, 0, 0, 0]) == 0)
+            let client = rd32(variable)
+            let err = tb_NewPtr(2, false, true)
+            // TFastRandom (TDynamic's), TSimpleRandom (TFastRandom's), TArray (TCollection's).
+            for id in ["slm:supp$frnd", "slm:supp$srnd", "slm:coll$arry"] {
+                let obj = method(client, 0x24, [cString(id), err, 0])
+                #expect(obj != 0 && rd16(err) == 0, "\(id)")
+                guard obj != 0 else { continue }
+                let vt = rd32(obj)
+                #expect(vt != 0 && rd32(rd32(vt)) == vt, "\(id)") // its class's record in the head
+                #expect(method(client, 0x38, [obj, cString("!$dyna"), err]) == obj, "\(id)")
+            }
+            let srnd = method(client, 0x24, [cString("slm:supp$srnd"), err, 0])
+            let frnd = method(client, 0x24, [cString("slm:supp$frnd"), err, 0])
+            #expect(rd32(rd32(srnd) + 8) == rd32(rd32(frnd) + 8)) // TDynamic's methods, as TFastRandom has them
+            #expect(method(client, 0x34, [cString("slm:supp$srnd"), cString("slm:supp$frnd")]) == 0)
+            #expect(method(client, 0x38, [frnd, cString("slm:supp$srnd"), err]) == 0)
+            // TBitmap's 'libr' doesn't let NewObject make one.
+            #expect(method(client, 0x24, [cString("slm:supp$bmap"), err, 0]) == 0)
+            #expect(Int16(bitPattern: rd16(err)) == -3167)
+        }
+
+        @Test(.enabled(if: folder != nil)) func thePowerPCSupportLibrariesClasses() throws {
+            let dir = launchTestApp()
+            try install("Shared Library Manager PPC", in: dir)
+            _ = cfm_ppc_cpu()
+            func method(_ obj: UInt32, _ slot: UInt32, _ args: [UInt32]) -> UInt32 {
+                var a = [obj] + args
+                return ppc_call(rd32(rd32(obj) + slot), &a, Int32(a.count))
+            }
+            let root = rd32(rd32(ppc_data_export("__gSLMGlobal")) + 0x10)
+            let variable = tb_NewPtr(4, false, true), frame = tb_NewPtr(0x90, false, true)
+            #expect(method(root, 0x74, [variable, frame, 0, 0, 0, 0]) == 0)
+            let client = rd32(variable)
+            let err = tb_NewPtr(2, false, true)
+            let dyna = aslm_root_routine_ppc("!$dyna", 2)
+            for id in ["slm:supp$frnd", "slm:supp$srnd", "slm:coll$arry", "slm:coll$llst"] {
+                let obj = method(client, 0x24, [cString(id), err, 0])
+                #expect(obj != 0 && rd16(err) == 0, "\(id)")
+                guard obj != 0 else { continue }
+                let vt = rd32(obj)
+                #expect(vt != 0 && rd32(rd32(vt)) == vt, "\(id)")
+                #expect(method(client, 0x38, [obj, cString("!$dyna"), err]) == obj, "\(id)")
+                if id.hasPrefix("slm:supp") { #expect(rd32(vt + 8) == dyna, "\(id)") } // TDynamic's, from our root
+            }
+            #expect(method(client, 0x48, [cString("slm:coll$arry")]) == 1)
         }
     }
 }

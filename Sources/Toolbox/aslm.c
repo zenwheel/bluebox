@@ -68,19 +68,27 @@
  * the manager its export table with SetExportTable(cookie, table, 0)
  * (+$58): a pointer to its routines' names (C strings, 0-ended, or 0),
  * then the routines; a function's index is its place after that, from 1.
- * A class's gives SetClassExports(cookie, vtable, table, 0, 0, count)
- * (+$54): its vtable, and a table whose +0 points to its other exported
- * methods (count of them, before the table), the destructor at +8 and the
- * constructors after it.  A class's stub index is the destructor's 0 and
- * a constructor's its place after it (from 1), a method's its slot in a
- * PowerPC vtable (one more in a 68k one, MPW C++'s): what OT's 68k
- * library and the glue of RealPlayer G2's installer have.
+ * A class's gives SetClassExports(cookie, vtable, table, parent, size,
+ * flags) (+$54): its vtable (the parent's methods copied into it from the
+ * parent's class record, +$64), a table whose +0 points to its other
+ * exported methods (count of them, before the table), +4 the constructor
+ * NewObject runs, the destructor at +8 and the constructors after it, the
+ * parent's ID record, its size (negative if NewObject may not make it)
+ * and flags.  A constructor stub's index is its place in the table (#1
+ * NewObject's, #3 the first of the class's own: what Apple's support
+ * libraries' NewObject constructors call, and the root classes' numbers
+ * in RealPlayer G2's glue), a destructor stub's the destructor; a method
+ * stub's is taken as its slot in a PowerPC vtable (one more in a 68k one),
+ * which no library in the archive was seen to use.
  * The library's own calls to other libraries go through stubs as a
  * program's do; its 'libi' resource lists the ID records it uses (A5
  * offsets after a 12-byte header).
  *
  * Every program is its own run, so a library is loaded once in the run
- * that wants it and stays until the run ends.
+ * that wants it; it goes when its last client lets it go (aslm_class.c,
+ * with TLibraryManager's methods by class ID).  The libraries stay the
+ * run's own, not in the shared system heap a sharing run has: each run
+ * loads its own copy, so another run could make no use of one there.
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -377,7 +385,7 @@ static void relocate(uint8_t *code, size_t len, size_t at, uint32_t delta)
     }
 }
 
-static void free_lib68(aslm_lib *L)
+void aslm_free_lib68(aslm_lib *L)
 {
     for (int s = 0; s < ASLM_MAX_SEGS; s++)
         if (L->seg[s]) {
@@ -390,6 +398,7 @@ static void free_lib68(aslm_lib *L)
         tb_DisposePtr(L->record);
     L->world = L->a5 = L->record = L->entry = L->exports = 0;
     L->nseg = 0;
+    memset(L->seglen, 0, sizeof L->seglen);
 }
 
 /* The code and globals of a 68k library, made ready as the Shared Library
@@ -471,7 +480,7 @@ static bool load_lib68(int li)
     if (!ok) {
         LOGF(LOG_UNIMPL, "aslm: %s: its code ('%c%c%c%c') could not be loaded\n", L->id, (char)(L->code_type >> 24),
              (char)(L->code_type >> 16), (char)(L->code_type >> 8), (char)L->code_type);
-        free_lib68(L);
+        aslm_free_lib68(L);
         return false;
     }
     /* The jump table: each entry for a segment there a JMP to its routine
@@ -492,7 +501,7 @@ static bool load_lib68(int li)
     }
     if (!L->entry) {
         LOGF(LOG_UNIMPL, "aslm: %s has no entry in its jump table\n", L->id);
-        free_lib68(L);
+        aslm_free_lib68(L);
         return false;
     }
     L->loaded = true;
@@ -569,8 +578,10 @@ gaddr aslm_class_routine(int si, int kind, int index)
     aslm_set *S = &aslm_sets[si];
     if (index < 0 || index > 255)
         return 0;
-    if (kind == 0 || kind == 1)
-        return S->exports ? rd32(S->exports + 8 + 4 * (uint32_t)index) : 0;
+    if (kind == 0) /* the destructor's (#0 or #2) */
+        return S->exports ? rd32(S->exports + 8) : 0;
+    if (kind == 1) /* a constructor's: its place in the table (#1 NewObject's, #3 on the class's own) */
+        return S->exports && index >= 1 ? rd32(S->exports + 4 * (uint32_t)index) : 0;
     if (!S->vtable)
         return 0;
     return rd32(S->vtable + 4 * (uint32_t)(index + (S->ppc ? 0 : 1)));
@@ -615,7 +626,7 @@ void aslm_add_export(gaddr init_proc, gaddr idrec)
     LOGF(LOG_UNIMPL, "aslm: %s exports %s, which its 'libr' doesn't name\n", li >= 0 ? aslm_libs[li].id : "?", id);
 }
 
-void aslm_set_class_exports(uint32_t cookie, gaddr vtable, gaddr table, uint32_t nmethods)
+void aslm_set_class_exports(uint32_t cookie, gaddr vtable, gaddr table, gaddr parent, int32_t size, uint32_t flags)
 {
     int si = ASLM_COOKIE_SET(cookie);
     if (si < 0 || si >= aslm_nsets || !table)
@@ -624,9 +635,9 @@ void aslm_set_class_exports(uint32_t cookie, gaddr vtable, gaddr table, uint32_t
     S->exports = table;
     S->vtable = vtable;
     S->methods = rd32(table);
-    S->nmethods = nmethods;
     S->nexports = 0;
-    LOGF(LOG_SEG, "aslm: class %s: vtable %08X, table %08X, %u other methods\n", S->id, vtable, table, nmethods);
+    aslm_class_exports(si, vtable, table, parent, size, flags);
+    LOGF(LOG_SEG, "aslm: class %s: vtable %08X, table %08X, %d bytes, flags %X\n", S->id, vtable, table, size, flags);
 }
 
 void aslm_set_exports(uint32_t cookie, gaddr table)
@@ -706,6 +717,7 @@ static void cleanup_client68(gaddr var)
         }
         if (aslm_current_client() == lm)
             aslm_set_current_client(0);
+        aslm_client_gone(lm);
         tb_DisposePtr(lm);
         if (aslm_clients > 0)
             aslm_clients--;
@@ -724,26 +736,6 @@ static void mgr_call(cpu68k *c, int slot)
     gaddr self = arg68(c, 0);
     uint32_t r = 0;
     switch (slot) {
-    case 0x40: { /* LoadFunctionSet(id, forceAll): OSErr (the ID a C string) */
-        char id[ASLM_ID_LEN];
-        aslm_cstr(arg68(c, 1), id, sizeof id);
-        r = aslm_load_set68(id) ? 0 : (uint32_t)(int32_t)ASLM_ERR_NOT_FOUND;
-        LOGF(r ? LOG_UNIMPL : LOG_TRAPS, "aslm: LoadFunctionSet(\"%s\") -> %d\n", id, (int32_t)r);
-        break;
-    }
-    case 0x44: /* UnloadFunctionSet(id): its library stays the run's */
-        break;
-    case 0x4C: { /* GetFunctionPointer(setID, name, &err): the routine, or 0 and the error (FoxPro's
-                  * SET LIBRARY asks a .mlb library for DISPATCHAPI) */
-        char id[ASLM_ID_LEN], name[256];
-        aslm_cstr(arg68(c, 1), id, sizeof id);
-        aslm_cstr(arg68(c, 2), name, sizeof name);
-        r = aslm_function68(id, name);
-        if (arg68(c, 3))
-            wr16(arg68(c, 3), r ? 0 : (uint16_t)ASLM_ERR_NOT_FOUND);
-        LOGF(r ? LOG_TRAPS : LOG_UNIMPL, "aslm: GetFunctionPointer(\"%s\", \"%s\") -> %08X\n", id, name, r);
-        break;
-    }
     case 0x6C: /* InitLibraryManager(&gLibraryManager, frame, poolSize, zone, memType), ASLM 1.0's */
     case 0x9C: /* InitLibraryManager(&gLibraryManager, frame, poolSize, zone, memType, nonApp) */
         r = init_client68(arg68(c, 1));
@@ -757,10 +749,18 @@ static void mgr_call(cpu68k *c, int slot)
     case 0xA0: /* CleanupLibraryManager(&gLibraryManager, nonApp): whether to unload the manager (no) */
         cleanup_client68(arg68(c, 1));
         break;
-    default:
+    default: {
+        /* A client's methods by class ID (aslm_class.c): FoxPro's
+         * LoadFunctionSet and GetFunctionPointer among them. */
+        uint32_t a[6];
+        for (int i = 0; i < 6; i++)
+            a[i] = arg68(c, i);
+        if (slot >= 0 && aslm_client_method(slot, a, false, &r))
+            break;
         LOGF(LOG_UNIMPL, "aslm: TLibraryManager +$%02X(%08X, %08X, %08X, %08X) not supported (from %08X)\n", slot, self,
              arg68(c, 1), arg68(c, 2), arg68(c, 3), rd32(c->a[7]));
         break;
+    }
     }
     return_c(c, r);
 }
@@ -777,11 +777,14 @@ static void lib_call(cpu68k *c, int slot)
         aslm_add_export(arg68(c, 2), arg68(c, 3));
         r = arg68(c, 1);
         break;
-    case 0x54: /* SetClassExports(cookie, vtable, table, x, y, count) */
-        aslm_set_class_exports(arg68(c, 1), arg68(c, 2), arg68(c, 3), arg68(c, 6));
+    case 0x54: /* SetClassExports(cookie, vtable, table, parent's ID record, size, flags) */
+        aslm_set_class_exports(arg68(c, 1), arg68(c, 2), arg68(c, 3), arg68(c, 4), (int32_t)arg68(c, 5), arg68(c, 6));
         break;
     case 0x58: /* SetExportTable(cookie, table, x) */
         aslm_set_exports(arg68(c, 1), arg68(c, 2));
+        break;
+    case 0x64: /* a class's record (idRecord, load): a parent's, its vtable at +0 */
+        r = aslm_class_record(arg68(c, 1), arg68(c, 2) != 0, false);
         break;
     default:
         LOGF(LOG_UNIMPL, "aslm: a library's call +$%02X(%08X, %08X, %08X, %08X) not supported (from %08X)\n", slot,
@@ -808,6 +811,14 @@ static void lib_call(cpu68k *c, int slot)
 MGR_SLOT(0x40)
 MGR_SLOT(0x44)
 MGR_SLOT(0x4C)
+MGR_SLOT(0x24)
+MGR_SLOT(0x28)
+MGR_SLOT(0x30)
+MGR_SLOT(0x34)
+MGR_SLOT(0x38)
+MGR_SLOT(0x3C)
+MGR_SLOT(0x48)
+MGR_SLOT(0x50)
 MGR_SLOT(0x6C)
 MGR_SLOT(0x70)
 MGR_SLOT(0x9C)
@@ -816,6 +827,7 @@ LIB_SLOT(0x4C)
 LIB_SLOT(0x50)
 LIB_SLOT(0x54)
 LIB_SLOT(0x58)
+LIB_SLOT(0x64)
 static const struct {
     int table, slot;
     native_fn fn;
@@ -823,7 +835,10 @@ static const struct {
                { VT_MANAGER, 0x6C, mgr_0x6C },
                { VT_MANAGER, 0x70, mgr_0x70 }, { VT_MANAGER, 0x9C, mgr_0x9C }, { VT_MANAGER, 0xA0, mgr_0xA0 },
                { VT_LIBRARY, 0x4C, lib_0x4C }, { VT_LIBRARY, 0x50, lib_0x50 }, { VT_LIBRARY, 0x54, lib_0x54 },
-               { VT_LIBRARY, 0x58, lib_0x58 } };
+               { VT_LIBRARY, 0x58, lib_0x58 }, { VT_LIBRARY, 0x64, lib_0x64 }, { VT_MANAGER, 0x24, mgr_0x24 },
+               { VT_MANAGER, 0x28, mgr_0x28 }, { VT_MANAGER, 0x30, mgr_0x30 }, { VT_MANAGER, 0x34, mgr_0x34 },
+               { VT_MANAGER, 0x38, mgr_0x38 }, { VT_MANAGER, 0x3C, mgr_0x3C }, { VT_MANAGER, 0x48, mgr_0x48 },
+               { VT_MANAGER, 0x50, mgr_0x50 } };
 
 /* The others: which slot it is from the stub run (logged as not supported). */
 static void mgr_other(cpu68k *c, uint16_t tw)
@@ -896,6 +911,7 @@ void aslm_dispatch68(cpu68k *c, int kind)
     }
     LOGF(LOG_TRAPS, "aslm: %s #%d -> %08X\n", id, index, target);
     wr32(rec, target);
+    aslm_note_bound(rec, si, c->d[0]); /* D0 the caller's TLibraryManager */
     if (kind == 0 || kind == 1) { /* a destructor's or constructor's: the count */
         gaddr k = aslm_class_counter(si);
         if (k) {
@@ -1010,6 +1026,7 @@ void aslm_reset(void)
     scan_app[0] = 0;
     aslm_root_reset();
     aslm_ppc_reset();
+    aslm_class_reset();
 }
 
 /* Whether a class or function set is there for 68k code, its library
@@ -1049,8 +1066,10 @@ gaddr aslm_function68(const char *set, const char *name)
 {
     aslm_scan();
     for (int i = 0; i < aslm_nsets; i++)
-        if (!aslm_sets[i].ppc && !strcmp(aslm_sets[i].id, set))
+        if (!aslm_sets[i].ppc && !strcmp(aslm_sets[i].id, set)) {
+            aslm_pin_lib(aslm_sets[i].lib); /* Open Transport keeps the module's library for the run */
             return aslm_set_routine_named(i, name);
+        }
     return 0;
 }
 

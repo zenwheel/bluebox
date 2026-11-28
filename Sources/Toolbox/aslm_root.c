@@ -37,9 +37,11 @@
  *       and #10 GrowBy, the defaults a subclass inherits.
  *
  * The others ASLM's root exported (the collections, iterators and
- * schedulers) are logged as not there when a program asks.  A 68k vtable
- * has one more entry before the methods than a PowerPC one (MPW C++'s),
- * so slot n on PowerPC is entry n+1 on 68k.
+ * schedulers) are logged as not there when a program asks; a library's
+ * subclass of one gets a vtable of logged entries for it (aslm_class.c).
+ * A vtable's slots are at the same offsets for both processors (Apple's
+ * 68k manager calls a pool's Allocate at +$24, slot 9, as PowerPC code
+ * does): the head entry at 0 (the class's record), the destructor at 4.
  */
 #include <stdio.h>
 #include <string.h>
@@ -403,10 +405,9 @@ gaddr aslm_root_routine68(const char *id, int index)
     for (int k = 0; k < ROOT_POOLVT; k++)
         if (!strcmp(root_ids[k], id)) {
             if (!pool_vt68) {
-                /* the pool's vtable: entry n+1 for slot n */
-                pool_vt68 = tb_NewPtr(4 * (POOL_SLOTS + 1), true, true);
+                pool_vt68 = tb_NewPtr(4 * POOL_SLOTS, true, true);
                 for (int s = 1; s < POOL_SLOTS && pool_vt68; s++)
-                    wr32(pool_vt68 + 4 * (uint32_t)(s + 1), stub68(ROOT_POOLVT, s));
+                    wr32(pool_vt68 + 4 * (uint32_t)s, stub68(ROOT_POOLVT, s));
             }
             return stub68((root_kind)k, index);
         }
@@ -498,10 +499,81 @@ gaddr aslm_root_routine_ppc(const char *id, int index)
     return 0;
 }
 
+/* ---- Vtables and pools for the class registry (aslm_class.c) ---- */
+
+static gaddr dyna_vt68, dyna_vt_ppc, plnt_vt68, plnt_vt_ppc;
+
+static gaddr routine(root_kind k, int index, bool ppc) { return ppc ? tv_of(k, index) : stub68(k, index); }
+
+/* A root class's vtable: TDynamic's (its destructor, then its seven
+ * methods), TStandardPool's, TPoolNotifier's (Notify 9, GrowBy 10). */
+gaddr aslm_root_vtable(const char *id, bool ppc)
+{
+    if (!strcmp(id, "!$stdp")) {
+        if (!(ppc ? pool_vt_ppc : pool_vt68))
+            ppc ? aslm_root_routine_ppc(id, 0) : aslm_root_routine68(id, 0);
+        return ppc ? pool_vt_ppc : pool_vt68;
+    }
+    bool dyna = !strcmp(id, "!$dyna");
+    if (!dyna && strcmp(id, "!$plnt"))
+        return 0;
+    gaddr *vt = dyna ? (ppc ? &dyna_vt_ppc : &dyna_vt68) : (ppc ? &plnt_vt_ppc : &plnt_vt68);
+    if (*vt)
+        return *vt;
+    *vt = tb_NewPtr(4 * POOL_SLOTS, true, true);
+    for (int s = 1; *vt && s < (dyna ? 9 : 11); s++) {
+        root_kind k = s >= 2 && s <= 8 ? ROOT_DYNA : dyna ? ROOT_DYNA : ROOT_PLNT;
+        wr32(*vt + 4 * (uint32_t)s, routine(k, s == 1 ? 0 : s, ppc));
+    }
+    return *vt;
+}
+
+/* A TStandardPool made as NewPoolMemory and its constructor make one. */
+gaddr aslm_new_standard_pool(bool ppc)
+{
+    gaddr p = new_pool_memory(POOL_SIZE, 0x10000, 4);
+    if (p) {
+        aslm_root_vtable("!$stdp", ppc);
+        pool_init(p, ppc);
+    }
+    return p;
+}
+
+/* A client's default pool (its +4 and +$C), made when first needed. */
+gaddr aslm_client_pool(gaddr client, bool ppc)
+{
+    if (!client)
+        client = client_or_root();
+    if (!client)
+        return 0;
+    gaddr p = rd32(client + ASLM_MGR_POOL);
+    if (!p) {
+        p = aslm_new_standard_pool(ppc);
+        wr32(client + ASLM_MGR_POOL, p);
+        wr32(client + ASLM_MGR_POOL2, p);
+    }
+    return p;
+}
+
+/* Room from a pool: ours natively, a program's own through its Allocate
+ * (slot 9). */
+gaddr aslm_pool_allocate(gaddr pool, uint32_t size, bool ppc)
+{
+    gaddr vt = rd32(pool);
+    if (vt && (vt == pool_vt68 || vt == pool_vt_ppc))
+        return pool_allocate(pool, size);
+    gaddr fn = vt ? rd32(vt + 9 * 4) : 0;
+    if (!fn)
+        return 0;
+    uint32_t a[2] = { pool, size };
+    return ppc ? ppc_call(fn, a, 2) : aslm_call68(fn, 2, a);
+}
+
 void aslm_root_reset(void)
 {
     memset(stubs68, 0, sizeof stubs68);
     memset(tv_ppc, 0, sizeof tv_ppc);
     pool_vt68 = pool_vt_ppc = 0;
+    dyna_vt68 = dyna_vt_ppc = plnt_vt68 = plnt_vt_ppc = 0;
     current_client = 0;
 }

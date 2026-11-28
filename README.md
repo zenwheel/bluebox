@@ -784,7 +784,19 @@ program (its folder and the folders in it), where an archive usually keeps
 what its installer would have put in Extensions. Blue Box is its own
 Shared Library Manager, for 68k and PowerPC programs alike: Apple's
 "Shared Library Manager" extension isn't needed. A library is loaded into
-the run that asks for it. A plug-in that needs a library found nowhere is
+the run that asks for it, and unloaded again when the last part of the
+program that used it lets it go. Programs can make a library's objects by
+their class ID (NewObject), ask which classes there are and cast objects
+between them. ASLM's own support libraries (collections, timers,
+schedulers) are Apple's, not Blue Box's: a program that needs them finds
+them when Apple's "Shared Library Manager" and "Shared Library Manager
+PPC" files (with their resource forks) are put in the Extensions folder,
+`~/Library/Application Support/Blue Box/Macintosh HD/System
+Folder/Extensions`, or beside the program. The root classes those support
+libraries build on (TCollection, TSimpleList, the schedulers) aren't Blue
+Box's yet: their methods are logged as missing when called.
+
+A plug-in that needs a library found nowhere is
 refused, as the Code Fragment Manager refused it, and the program goes on
 without it (QuarkXPress skips an XTension whose library is missing); the
 log names the library (`cfm: ... not loaded: it needs library ...`). A

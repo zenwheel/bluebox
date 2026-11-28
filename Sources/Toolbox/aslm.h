@@ -52,9 +52,18 @@ enum { ASLM_NEWOBJECT = 0x2, ASLM_FUNCTION_SET = 0x4, ASLM_CLASS = 0x100 };
 #define ASLM_COOKIE(si) ((uint32_t)(si) + 1)
 #define ASLM_COOKIE_SET(c) ((int)(c) - 1)
 
-/* Errors (LibraryManager.h's): the class or function set not there, no
- * memory for it, the manager not loaded (the glue's own). */
-enum { ASLM_ERR_NOT_FOUND = -3120, ASLM_ERR_NO_MEMORY = -3126, ASLM_ERR_NOT_LOADED = -3132 };
+/* Errors (LibraryManager.h's): the class or function set not there, a
+ * class not derived from the one asked for, an object no registered
+ * class made, no memory for it, the manager not loaded (the glue's own),
+ * a class NewObject may not make (Apple's 2.0 manager's answer). */
+enum {
+    ASLM_ERR_NOT_FOUND = -3120,
+    ASLM_ERR_NOT_RELATED = -3123,
+    ASLM_ERR_NOT_OBJECT = -3124,
+    ASLM_ERR_NO_MEMORY = -3126,
+    ASLM_ERR_NOT_LOADED = -3132,
+    ASLM_ERR_NOT_NEWOBJECT = -3167,
+};
 
 typedef struct {
     char id[ASLM_ID_LEN]; /* "OTLib$Proxy,0.4" */
@@ -110,7 +119,8 @@ gaddr aslm_set_routine_named(int si, const char *name);
 gaddr aslm_new_export_list(uint32_t count);
 void aslm_add_export(gaddr init_proc, gaddr idrec);
 void aslm_set_exports(uint32_t cookie, gaddr table);
-void aslm_set_class_exports(uint32_t cookie, gaddr vtable, gaddr table, uint32_t nmethods);
+void aslm_set_class_exports(uint32_t cookie, gaddr vtable, gaddr table, gaddr parent, int32_t size, uint32_t flags);
+void aslm_free_lib68(aslm_lib *L);
 gaddr aslm_class_routine(int si, int kind, int index);
 gaddr aslm_class_counter(int si);
 gaddr aslm_resolve68(const char *id, uint16_t version, int kind, int index, int *set_out);
@@ -134,6 +144,34 @@ void aslm_root_reset(void);
 /* The client calls are made for: the last to call InitLibraryManager. */
 void aslm_set_current_client(gaddr lm);
 gaddr aslm_current_client(void);
+
+/* aslm_root.c, for the class registry: a root class's vtable ("!$dyna",
+ * "!$stdp", "!$plnt"), a new TStandardPool, a client's default pool, room
+ * from a pool (ours or a program's). */
+gaddr aslm_root_vtable(const char *id, bool ppc);
+gaddr aslm_new_standard_pool(bool ppc);
+gaddr aslm_client_pool(gaddr client, bool ppc);
+gaddr aslm_pool_allocate(gaddr pool, uint32_t size, bool ppc);
+
+/* aslm_class.c: TLibraryManager's methods by class ID, class records,
+ * clients' uses of libraries and unloading. */
+void aslm_class_reset(void);
+int aslm_find_set_isa(const char *id, bool ppc);
+void aslm_class_exports(int si, gaddr vtable, gaddr table, gaddr parent, int32_t size, uint32_t flags);
+gaddr aslm_class_record(gaddr idrec, bool load, bool ppc);
+bool aslm_client_method(int slot, const uint32_t *a, bool ppc, uint32_t *result);
+gaddr aslm_new_object(gaddr client, const char *id, gaddr err, gaddr pool, bool ppc);
+gaddr aslm_cast_object(gaddr obj, const char *id, gaddr err, bool ppc);
+gaddr aslm_get_class_info(const char *id, gaddr err, bool ppc);
+int16_t aslm_verify_class(const char *id, const char *parent, bool ppc);
+int16_t aslm_client_load(gaddr client, const char *id, bool ppc);
+int16_t aslm_client_unload(gaddr client, const char *id, bool ppc);
+bool aslm_is_loaded(const char *id, bool ppc);
+void aslm_note_bound(gaddr rec, int si, gaddr client);
+void aslm_client_gone(gaddr client);
+void aslm_pin_lib(int lib);
+void aslm_unload_lib(int lib);
+bool aslm_is_class_info(gaddr ci);
 
 /* aslm_ppc.c */
 bool aslm_load_lib_ppc(int li);
