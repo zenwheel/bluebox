@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "lowmem_gen.h"
+#include "ppc_bridge.h"
 #include "sdk_internal.h"
 
 static int kind_wdef = -1, kind_cdef = -1, kind_mdef = -1, kind_ldef = -1;
@@ -390,6 +391,96 @@ OSStatus CreateCustomList(const Rect *rView, const Rect *dataBounds, Point cellS
     if (id)
         RegisterListDefinition(id, NULL); /* the list keeps its handle */
     return *outList ? noErr : memFullErr;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Carbon's custom windows and controls: the Toolbox's CreateCustomWindow
+ * and CreateCustomControl take a UPP that is a routine descriptor, so the
+ * native procedure's stub gets one (a 68k routine of the definition
+ * procedures' own signature, which both share) for the call; the manager
+ * copies it into the definition it keeps. */
+
+enum { uppDefProcInfo = 0x00003BB0 };
+
+static gaddr def_descriptor(gaddr stub)
+{
+    return sdk_callback_slot_of(stub) < 0 ? 0 : tb_NewRoutineDescriptor(stub, uppDefProcInfo, 0 /* kM68kISA */);
+}
+
+OSStatus CreateNewWindow(WindowClass windowClass, WindowAttributes attributes, const Rect *contentBounds,
+                         WindowRef *outWindow)
+{
+    if (!contentBounds || !outWindow)
+        return paramErr;
+    sdk_frame f;
+    sdk_enter(&f, "CreateNewWindow");
+    gaddr r = sdk_alloc(&f, 8), out = sdk_alloc(&f, 4);
+    rect_to(r, contentBounds);
+    wr32(out, 0);
+    OSStatus err = tb_CreateNewWindow(windowClass, attributes, r, out);
+    *outWindow = err ? NULL : (WindowRef)SDK_N(rd32(out));
+    sdk_leave(&f);
+    return err;
+}
+
+OSStatus CreateCustomWindow(const WindowDefSpec *def, WindowClass windowClass, WindowAttributes attributes,
+                            const Rect *contentBounds, WindowRef *outWindow)
+{
+    if (!def || !contentBounds || !outWindow)
+        return paramErr;
+    if (def->defType != kWindowDefProcPtr)
+        return paramErr;
+    void (*fn)(ppc_cpu *) = cfm_export_fn("CreateCustomWindow");
+    gaddr desc = def_descriptor(SDK_G(def->u.defProc));
+    if (!fn || !desc)
+        return paramErr;
+    sdk_frame f;
+    sdk_enter(&f, "CreateCustomWindow");
+    gaddr spec = sdk_alloc(&f, 8), r = sdk_alloc(&f, 8), out = sdk_alloc(&f, 4);
+    wr32(spec, kWindowDefProcPtr);
+    wr32(spec + 4, desc);
+    rect_to(r, contentBounds);
+    wr32(out, 0);
+    ppc_cpu *regs = calloc(1, sizeof *regs);
+    OSStatus err = memFullErr;
+    if (regs) {
+        regs->gpr[3] = spec;
+        regs->gpr[4] = windowClass;
+        regs->gpr[5] = attributes;
+        regs->gpr[6] = r;
+        regs->gpr[7] = out;
+        fn(regs);
+        err = (OSStatus)regs->gpr[3];
+        free(regs);
+    }
+    *outWindow = err ? NULL : (WindowRef)SDK_N(rd32(out));
+    tb_DisposeRoutineDescriptor(desc);
+    sdk_leave(&f);
+    return err;
+}
+
+OSStatus CreateCustomControl(WindowRef owningWindow, const Rect *contBounds, const ControlDefSpec *def,
+                             Collection initData, ControlRef *outControl)
+{
+    if (outControl)
+        *outControl = NULL;
+    if (!owningWindow || !contBounds || !def || !outControl || def->defType != kControlDefProcPtr)
+        return paramErr;
+    gaddr desc = def_descriptor(SDK_G(def->u.defProc));
+    if (!desc)
+        return paramErr;
+    sdk_frame f;
+    sdk_enter(&f, "CreateCustomControl");
+    gaddr spec = sdk_alloc(&f, 8), r = sdk_alloc(&f, 8), out = sdk_alloc(&f, 4);
+    wr32(spec, kControlDefProcPtr);
+    wr32(spec + 4, desc);
+    rect_to(r, contBounds);
+    wr32(out, 0);
+    OSStatus err = tb_CreateCustomControl(SDK_G(owningWindow), r, spec, SDK_G(initData), out);
+    *outControl = err ? NULL : (ControlRef)SDK_N(rd32(out));
+    tb_DisposeRoutineDescriptor(desc);
+    sdk_leave(&f);
+    return err;
 }
 
 /* ---------------------------------------------------------------------- */

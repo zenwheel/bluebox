@@ -70,7 +70,8 @@ typedef struct SndCommand {
 /* The command numbers */
 enum {
     nullCmd = 0, initCmd = 1, freeCmd = 2, quietCmd = 3, flushCmd = 4, reInitCmd = 5, waitCmd = 10,
-    pauseCmd = 11, resumeCmd = 12, callBackCmd = 13, syncCmd = 14, availableCmd = 24, versionCmd = 25,
+    pauseCmd = 11, resumeCmd = 12, callBackCmd = 13, syncCmd = 14, emptyCmd = 15, tickleCmd = 20,
+    requestNextCmd = 21, howOftenCmd = 22, wakeUpCmd = 23, availableCmd = 24, versionCmd = 25,
     totalLoadCmd = 26, loadCmd = 27, freqDurationCmd = 40, restCmd = 41, freqCmd = 42, ampCmd = 43,
     timbreCmd = 44, getAmpCmd = 45, volumeCmd = 46, getVolumeCmd = 47, waveTableCmd = 60, soundCmd = 80,
     bufferCmd = 81, rateCmd = 82, continueCmd = 83, doubleBufferCmd = 84, getRateCmd = 85,
@@ -174,6 +175,32 @@ typedef struct OpaqueSndCallBackUPP *SndCallBackUPP;
 SndCallBackUPP NewSndCallBackUPP(SndCallBackProcPtr proc);
 void DisposeSndCallBackUPP(SndCallBackUPP upp);
 
+/* A modifier (SndAddModifier): a routine each command passes through
+ * before the ones added earlier and the synthesizer.  It may change the
+ * command, make it nullCmd to drop it, or answer TRUE to be called again
+ * with requestNextCmd (param1 counting the calls) to send another.  The
+ * program's own initCmd comes first, with SndAddModifier's init as param2;
+ * freeCmd comes when the channel goes.  mod is a host record the modifier
+ * keeps its own state in (userInfo, count, every, flags); a command's
+ * param2 is a pointer-wide value, but where it points at something (a
+ * sound header, a wave table, a getter's result) it is the Toolbox's guest
+ * address, to be passed on, not followed. */
+typedef struct ModifierStub ModifierStub;
+typedef ModifierStub *ModifierStubPtr;
+typedef Boolean (*SndModifierProcPtr)(SndChannelPtr chan, SndCommand *cmd, ModifierStubPtr mod);
+typedef struct OpaqueSndModifierUPP *SndModifierUPP;
+struct ModifierStub {
+    ModifierStubPtr nextStub;
+    SndModifierUPP code;
+    long userInfo;          /* pointer-wide */
+    long count;
+    SInt16 every;
+    UInt8 flags;
+    UInt8 hState;
+};
+SndModifierUPP NewSndModifierUPP(SndModifierProcPtr proc);
+void DisposeSndModifierUPP(SndModifierUPP upp);
+
 typedef struct SndDoubleBuffer {
     SInt32 dbNumFrames;
     SInt32 dbFlags;
@@ -249,6 +276,10 @@ enum {
 /* ---- Channels and commands ---- */
 
 OSErr SndNewChannel(SndChannelPtr *chan, SInt16 synth, long init, SndCallBackUPP userRoutine);
+/* modifier NULL: id is a synthesizer's (squareWaveSynth, waveTableSynth,
+ * sampledSynth), as Sound Manager 3 takes it; any other names a 'snth'
+ * resource, which cannot run (resProblem). */
+OSErr SndAddModifier(SndChannelPtr chan, SndModifierUPP modifier, SInt16 id, long init);
 OSErr SndDisposeChannel(SndChannelPtr chan, Boolean quietNow);
 OSErr SndDoCommand(SndChannelPtr chan, const SndCommand *cmd, Boolean noWait);
 /* At once, ahead of the queue; a getter's result comes back through its

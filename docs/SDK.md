@@ -541,13 +541,68 @@ The fifth slice (2026-11-28): the rest of the planned surface.
   `printDialogHooks`, `definitionProcedures`, and `NativeSDKSwift`'s
   `valuesAndErrors` and `closuresAsProcedures`.
 
-Not yet: the volume calls that fill a buffer of the program's
-(`PBHGetVolParms`), `SndAddModifier` (a modifier is a Sound Manager 2
-routine), Open Transport's no-copy receive, `CreateCustomWindow` and
-`CreateCustomControl` (Carbon's window classes and Collections), and the
-custom Standard File calls
-(`CustomPutFile`, `CustomGetFile`: their dialog hooks take `yourDataPtr`,
-a pointer the generator has no marshalling for yet).
+## The sixth slice: the small leftovers
+
+- `PBHGetVolParms` (`buffer: volparms` in `sdk.yaml`'s `pb_calls`): the
+  Toolbox's 20 bytes made into the program's `GetVolParmsInfoBuffer` (host
+  record, two-byte packed like the Mac's, `vMLocalHand` a pointer, always
+  NULL), as much as `ioReqCount` holds; the `bHas...` attribute bits are
+  named.  Test `volumeParameters`.
+- `SndAddModifier` with a native modifier (`NewSndModifierUPP`,
+  `SndModifierProcPtr`: `Boolean (chan, SndCommand *cmd, ModifierStub *mod)`).
+  The modifier gets `initCmd` with the init value, every command on its way
+  to the synthesizer (it may change it, drop it with `nullCmd`, or answer
+  true to be called with `requestNextCmd` and send another) and `freeCmd`
+  with the channel.  `mod` is a host record per stub (made when the stub
+  first runs, freed with the channel) for the modifier's `userInfo` and
+  counters; its `nextStub` and `code` are the chain's.  A command's `param2`
+  that points at something (a sound header, a wave table, a getter's
+  result) is the Toolbox's guest address: pass it on, do not follow it.
+  The SDK's own bookkeeping `callBackCmd`s never reach it.  With no
+  modifier, `id` is a synthesizer's number, as Sound Manager 3 takes it.
+  Test `soundModifiers`; the Swift overlay has `makeSndModifierUPP`.
+- Open Transport's no-copy receive: `OTRcv` with `nbytes` of
+  `kOTNetbufDataIsOTBufferStar` and `buf` the address of an `OTBuffer *`,
+  and `OTRcvUData` with that as `udata.maxlen` and `udata.buf` likewise.
+  The Toolbox's chain is copied into host `OTBuffer` records (one block
+  each, the bytes after the record) and the guest's given back at once;
+  `OTReleaseBuffer` frees the program's chain (records the program made
+  itself are left alone), `OTBufferDataSize`, `OTInitBufferInfo` and
+  `OTReadBuffer` (copy on from where an `OTBufferInfo` has got to; true
+  when the chain is all read) work on it.  `T_NOCOPY` is not a name in
+  Apple's headers: the constant is `kOTNetbufDataIsOTBufferStar`.  Test
+  `openTransportNoCopy`.
+- `CreateNewWindow`, `CreateCustomWindow` and `CreateCustomControl`
+  (`sdk_defs.c`).  The Toolbox's calls take a UPP that is a routine
+  descriptor; the SDK wraps the native procedure's stub in a 68k one
+  (`uppControlDefProcInfo`, which the window definition shares) for the
+  call and the manager copies it, so no definition resource is made.  The
+  window class and attribute constants are in the header.  A control's
+  `initData` is a `Collection`: the Collection Manager (`sdk_collect.c`:
+  `NewCollection`, `DisposeCollection`, `CloneCollection`,
+  `CountCollectionItems`, `AddCollectionItem`, `GetCollectionItem`,
+  `GetCollectionItemInfo`, `RemoveCollectionItem`, the indexed calls) is
+  the Toolbox's behind a reference, an item's data the program's bytes
+  copied, so the numbers the control's standard tags
+  (`kControlCollectionTagValue` ...) hold are big-endian as the Toolbox
+  reads them.  `CloneCollection` is the Toolbox's, which shares the
+  collection and counts owners.  Test `customWindowsAndControls`.
+- `CustomGetFile` and `CustomPutFile` (`sdk_stdfile.c`) with native
+  `FileFilterYDUPP`, `DlgHookYDUPP`, `ModalFilterYDUPP` and `ActivateYDUPP`
+  (the `...YDProcPtr` types: the classic arguments and `yourDataPtr` last).
+  `yourDataPtr` is pointer-wide: a token (`sdk_refcon_in`) in the Toolbox,
+  the program's own pointer in every procedure.  The hook's items are
+  `sfHookFirstCall`, `sfHookNullEvent`, the clicked items, `sfHookLastCall`;
+  the filter gets a host `CInfoPBRec` with `ioNamePtr` set.  `activeList`
+  and `activateProc` are accepted and, as in the Toolbox's Standard File
+  (which has no focus order to keep), not used.  A UPP not made by the SDK
+  gives a zeroed reply.  Tests `customStandardFile` (headless: the test's
+  panel handler calls the filter, idle and item hooks as the host does) and
+  the Swift overlay's closures for all four.
+
+Left: nothing from M11's list.  The Toolbox's `collectionItemNotFoundErr` and
+`collectionIndexRangeErr` are -5752 and -5753; Apple's headers have -5751
+and -5752, which would be worth checking against Inside Macintosh.
 
 On macOS the basic types and `Point` and `Rect` are spelt exactly as the
 host's `MacTypes.h` spells them, so a program (or Swift module) that also

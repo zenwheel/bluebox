@@ -111,6 +111,14 @@ extension BlueBox {
             #expect(passes(sdk_test_open_transport()))
         }
 
+        /// Open Transport's no-copy receive from native code: a TCP
+        /// reply and a UDP datagram as chains of OTBuffer host records,
+        /// read with OTReadBuffer, sized and released.
+        @Test func openTransportNoCopy() {
+            launch()
+            #expect(passes(sdk_test_ot_nocopy()))
+        }
+
         /// Open Transport's options from native code: negotiated and read
         /// back in host order (longs converted, a byte as it is), walked
         /// and found in the program's buffer, made from text and back.
@@ -126,6 +134,42 @@ extension BlueBox {
         @Test func soundManager() {
             launch()
             #expect(passes(sdk_test_sound()))
+        }
+
+        /// PBHGetVolParms from native code: the volume's attributes in the
+        /// program's own record (a pointer-wide handle), a short buffer cut
+        /// off, and a volume that is not there.
+        @Test func volumeParameters() {
+            launch()
+            #expect(passes(sdk_test_vol_parms()))
+        }
+
+        /// SndAddModifier with native modifiers: initCmd with the init
+        /// value, commands changed and passed down the chain, one dropped,
+        /// requestNextCmd for another, a modifier's own userInfo, freeCmd
+        /// with the channel.
+        @Test func soundModifiers() {
+            launch()
+            #expect(passes(sdk_test_sound_modifier()))
+        }
+
+        /// Carbon's CreateCustomWindow and CreateCustomControl with
+        /// native definition procedures (no resource), the control's
+        /// settings from a Collection, and the Collection Manager's calls.
+        @Test func customWindowsAndControls() {
+            launch()
+            #expect(passes(sdk_test_custom_definitions()))
+        }
+
+        /// CustomGetFile and CustomPutFile with native hooks: the dialog
+        /// hook's first, null, item and last calls, a file filter that sees
+        /// each file's name, a modal filter, the program's own
+        /// yourDataPtr back in all of them, Cancel, and a refused UPP.
+        @Test func customStandardFile() {
+            launch()
+            let dir = tempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(passes(sdk_test_custom_file(dir.path)))
         }
 
         /// The Scrap Manager from native code: PutScrap and GetScrap into a

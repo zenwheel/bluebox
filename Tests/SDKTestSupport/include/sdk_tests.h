@@ -55,6 +55,11 @@ const char *sdk_test_ot_options(void);
 const char *sdk_test_sound(void);
 /* The Scrap Manager's classic and Carbon calls, a promise kept natively. */
 const char *sdk_test_scrap(void);
+const char *sdk_test_vol_parms(void);
+const char *sdk_test_custom_file(const char *dir);
+const char *sdk_test_custom_definitions(void);
+const char *sdk_test_ot_nocopy(void);
+const char *sdk_test_sound_modifier(void);
 /* PrDlgMain with a native init procedure extending PrJobInit's dialog,
  * its item procedure and filter. */
 const char *sdk_test_print_hooks(void);
@@ -63,7 +68,7 @@ const char *sdk_test_definitions(void);
 /* ModalDialog with a filter and a sound channel with a callback, both
  * made by the Swift overlay from closures (attached by the caller); *heard is set by the
  * callback's closure (to the command's param1). */
-const char *sdk_test_swift_closures(void *filter, void *sound_callback, int *heard);
+const char *sdk_test_swift_closures(void *filter, void *sound_callback, int *heard, void *modifier, int *init_seen);
 
 /* The Swift overlay's checks, written in Swift (Tests/SDKSwiftTestSupport):
  * its values and errors, and (with a machine launched) its closures. */

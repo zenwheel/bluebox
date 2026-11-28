@@ -21,7 +21,12 @@
  *    for an option whose value is longs (a boolean, a count, an address,
  *    a t_linger, a t_kpalive, a TIPAddMulticast), each long of its value;
  *    a value of bytes (IP_TTL, IP_OPTIONS) is as it comes.
- *  - OTRcv's no-copy form (kNetbufDataIsOTBufferStar) is not offered.
+ *  - The no-copy receive (OTRcv with nbytes kOTNetbufDataIsOTBufferStar and
+ *    buf the address of an OTBuffer *; OTRcvUData with that as udata.maxlen
+ *    and udata.buf likewise) gives a chain of OTBuffer host records, one
+ *    block each with the bytes after the record, as one the program built
+ *    is not: read it with OTReadBuffer and OTBufferDataSize, or walk
+ *    fNext, fData and fLen, and give it back with OTReleaseBuffer.
  */
 #ifndef BLUEBOXSDK_OT_H
 #define BLUEBOXSDK_OT_H
@@ -378,6 +383,42 @@ OTResult OTSnd(EndpointRef ref, void *buf, OTByteCount nbytes, OTFlags flags);
 OTResult OTRcv(EndpointRef ref, void *buf, OTByteCount nbytes, OTFlags *flags);
 OSStatus OTSndUData(EndpointRef ref, TUnitData *udata);
 OSStatus OTRcvUData(EndpointRef ref, TUnitData *udata, OTFlags *flags);
+/* ---- The no-copy receive's buffers ---- */
+
+#define kOTNetbufDataIsOTBufferStar ((OTByteCount)0xFFFFFFFD)
+typedef struct OTBuffer OTBuffer;
+struct OTBuffer {
+    void *fLink;            /* the Toolbox's: not for the program */
+    void *fLink2;
+    OTBuffer *fNext;
+    UInt8 *fData;
+    OTByteCount fLen;
+    void *fSave;
+    UInt8 fBand;
+    UInt8 fType;            /* M_DATA, or M_PROTO and M_PCPROTO for a control part */
+    UInt8 fPad1;
+    UInt8 fPad2;
+};
+/* Where a read has got to in a chain: fBuffer is the buffer being read
+ * (NULL when all is read), fOffset the bytes of it already used. */
+typedef struct OTBufferInfo {
+    OTBuffer *fBuffer;
+    OTByteCount fOffset;
+    UInt8 fPad;
+} OTBufferInfo;
+enum { M_DATA = 0, M_PROTO = 1, M_PCPROTO = 2 };
+
+/* Gives a chain back (the chain's blocks are freed; a record the program
+ * made itself is left alone). */
+void OTReleaseBuffer(OTBuffer *buffer);
+/* The bytes in a chain. */
+OTByteCount OTBufferDataSize(OTBuffer *buffer);
+void OTInitBufferInfo(OTBufferInfo *info, OTBuffer *buffer);
+/* Copies up to *len bytes on from where info has got to into dest, sets
+ * *len to the bytes copied and moves info on; true when all of the chain
+ * has been read. */
+Boolean OTReadBuffer(OTBufferInfo *info, void *dest, OTByteCount *len);
+
 OSStatus OTAckSends(EndpointRef ref);
 OSStatus OTDontAckSends(EndpointRef ref);
 Boolean OTIsAckingSends(EndpointRef ref);

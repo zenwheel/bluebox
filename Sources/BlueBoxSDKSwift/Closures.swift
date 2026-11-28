@@ -74,6 +74,26 @@ public func makeFileFilterUPP(_ body: @escaping FileFilterClosure) -> FileFilter
     attach(NewFileFilterUPP { pb in boolean(current(FileFilterClosure.self)?(pb) ?? false) }, body)
 }
 
+public typealias FileFilterYDClosure = (UnsafeMutablePointer<CInfoPBRec>?, UnsafeMutableRawPointer?) -> Bool
+public func makeFileFilterYDUPP(_ body: @escaping FileFilterYDClosure) -> FileFilterYDUPP? {
+    attach(NewFileFilterYDUPP { pb, yd in boolean(current(FileFilterYDClosure.self)?(pb, yd) ?? false) }, body)
+}
+
+public typealias DlgHookYDClosure = (Int16, DialogRef?, UnsafeMutableRawPointer?) -> Int16
+public func makeDlgHookYDUPP(_ body: @escaping DlgHookYDClosure) -> DlgHookYDUPP? {
+    attach(NewDlgHookYDUPP { item, d, yd in current(DlgHookYDClosure.self)?(item, d, yd) ?? item }, body)
+}
+
+public typealias ModalFilterYDClosure = (DialogRef?, UnsafeMutablePointer<EventRecord>?, UnsafeMutablePointer<Int16>?, UnsafeMutableRawPointer?) -> Bool
+public func makeModalFilterYDUPP(_ body: @escaping ModalFilterYDClosure) -> ModalFilterYDUPP? {
+    attach(NewModalFilterYDUPP { d, e, i, yd in boolean(current(ModalFilterYDClosure.self)?(d, e, i, yd) ?? false) }, body)
+}
+
+public typealias ActivateYDClosure = (DialogRef?, Int16, Bool, UnsafeMutableRawPointer?) -> Void
+public func makeActivateYDUPP(_ body: @escaping ActivateYDClosure) -> ActivateYDUPP? {
+    attach(NewActivateYDUPP { d, item, on, yd in current(ActivateYDClosure.self)?(d, item, bool(on), yd) }, body)
+}
+
 // MARK: - Apple events and Navigation Services
 
 public typealias AEEventHandlerClosure = (UnsafePointer<AEDesc>?, UnsafeMutablePointer<AEDesc>?, SRefCon?) -> OSErr
@@ -121,6 +141,11 @@ public func makeSndDoubleBackUPP(_ body: @escaping SndDoubleBackClosure) -> SndD
 public typealias FilePlayCompletionClosure = (SndChannelPtr?) -> Void
 public func makeFilePlayCompletionUPP(_ body: @escaping FilePlayCompletionClosure) -> FilePlayCompletionUPP? {
     attach(NewFilePlayCompletionUPP { c in current(FilePlayCompletionClosure.self)?(c) }, body)
+}
+
+public typealias SndModifierClosure = (SndChannelPtr?, UnsafeMutablePointer<SndCommand>?, UnsafeMutablePointer<ModifierStub>?) -> Bool
+public func makeSndModifierUPP(_ body: @escaping SndModifierClosure) -> SndModifierUPP? {
+    attach(NewSndModifierUPP { c, cmd, m in boolean(current(SndModifierClosure.self)?(c, cmd, m) ?? false) }, body)
 }
 
 public typealias ScrapPromiseKeeperClosure = (ScrapRef?, ScrapFlavorType, UnsafeMutableRawPointer?) -> OSStatus

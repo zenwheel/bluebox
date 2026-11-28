@@ -406,3 +406,22 @@ OSErr GetVInfo(SInt16 drvNum, StringPtr volName, SInt16 *vRefNum, long *freeByte
         *freeBytes = (long)pb.volumeParam.ioVFrBlk * pb.volumeParam.ioVAlBlkSiz;
     return e;
 }
+
+/* ---- Volume parameters ---- */
+
+/* PBHGetVolParms's reply: the Mac's 20 bytes (version, attributes, the
+ * local handle, server address, grade, foreign ID) as the program's host
+ * record, whose handle is a pointer; as much of it as the buffer holds. */
+long sdk_volparms_out(char *hb, long want, gaddr gb)
+{
+    GetVolParmsInfoBuffer v;
+    memset(&v, 0, sizeof v);
+    v.vMVersion = (SInt16)rd16(gb);
+    v.vMAttrib = (SInt32)rd32(gb + 2);
+    v.vMServerAdr = (SInt32)rd32(gb + 10);
+    v.vMVolumeGrade = (SInt32)rd32(gb + 14);
+    v.vMForeignPrivID = (SInt16)rd16(gb + 18);
+    long n = want < (long)sizeof v ? want : (long)sizeof v;
+    memcpy(hb, &v, (size_t)n);
+    return n;
+}

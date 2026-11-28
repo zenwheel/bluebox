@@ -255,6 +255,9 @@ def gen_records(sdk):
                          f"    if (rd8(g + {off}u) & {how['bit']})\n"
                          f"        get_{mtypes[how['set']]}(g, &n->{how['set']});\n    else\n"
                          f"        get_{mtypes[how['clear']]}(g, &n->{how['clear']});\n}}\n\n")
+            if rec in sdk.exported:
+                c.append(f"void sdk_put_{rec}(sdk_frame *f, gaddr g, const {rec} *n) {{ put_{rec}(f, g, n); }}\n"
+                         f"void sdk_get_{rec}(gaddr g, {rec} *n) {{ get_{rec}(g, n); }}\n\n")
             continue
         fields = gen.member_list(gen.structs[rec]["members"])
         layout = {n: (o, ti) for n, o, ti in gen.struct_layout(rec)[0]}
@@ -328,7 +331,8 @@ def gen_records(sdk):
         if rec in sdk.exported:
             # for the hand-written calls that keep a copy (sdk_print.c)
             c.append(f"void sdk_put_{rec}(gaddr g, const {rec} *n) {{ put_{rec}(g, n); }}\n"
-                     f"void sdk_get_{rec}(gaddr g, {rec} *n) {{ get_{rec}(g, n); }}\n\n")
+                     f"void sdk_get_{rec}(gaddr g, {rec} *n) {{ get_{rec}(g, n); }}\n"
+                     f"const unsigned sdk_guest_size_{rec} = {size};\n\n")
     if in_pack:
         h.append("#pragma pack(pop)\n\n")
         for alias, target in (sdk.spec.get("pb_pointers") or {}).items():
@@ -644,7 +648,17 @@ def gen_pb_call(sdk, name, how):
         b.append(f"    gaddr gs = sdk_alloc(&sdk_fr, FSSpec_guest_size);\n    wr32(g + {moff}u, gs);\n")
     elif misc:
         raise ValueError(f"misc {misc}")
-    if buf:
+    if buf == "volparms":
+        # The volume's parameters: a guest buffer of the Mac's 20 bytes,
+        # then the program's host GetVolParmsInfoBuffer made from them.
+        bo, ro, ao = lay["ioBuffer"], lay["ioReqCount"], lay["ioActCount"]
+        b.append(f"    char *hb = {acc}.ioBuffer;\n"
+                 f"    long want = {acc}.ioReqCount > 0 ? {acc}.ioReqCount : 0;\n"
+                 f"    gaddr gb = sdk_alloc(&sdk_fr, 20);\n"
+                 f"    gmemset(gb, 0, 20);\n"
+                 f"    wr32(g + {bo}u, gb);\n    wr32(g + {ro}u, 20);\n"
+                 f"    OSErr e = tb_{name}(g, false);\n")
+    elif buf:
         # Through a guest buffer a piece at a time: the first piece where
         # the block says, the rest from the mark.
         bo, ro, ao, po = lay["ioBuffer"], lay["ioReqCount"], lay["ioActCount"], lay["ioPosMode"]
@@ -670,7 +684,10 @@ def gen_pb_call(sdk, name, how):
     else:
         b.append(f"    OSErr e = tb_{name}(g, false);\n")
     b.append(f"    get_{conv}(g, {target});\n")
-    if buf:
+    if buf == "volparms":
+        b.append(f"    {acc}.ioBuffer = hb;\n    {acc}.ioReqCount = (SInt32)want;\n"
+                 f"    {acc}.ioActCount = e || !hb ? 0 : (SInt32)sdk_volparms_out(hb, want, gb);\n")
+    elif buf:
         b.append(f"    {acc}.ioBuffer = hb;\n    {acc}.ioReqCount = (SInt32)want;\n    {acc}.ioActCount = (SInt32)done;\n")
     if misc == "int":
         b.append(f"    {macc}.ioMisc = (Ptr)(intptr_t)(int32_t)rd32(g + {moff}u);\n")

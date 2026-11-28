@@ -908,10 +908,114 @@ OTResult OTSnd(EndpointRef ref, void *buf, OTByteCount nbytes, OTFlags flags)
     return total;
 }
 
+/* ---- No-copy buffers ---- */
+
+/* The marker in fLink2 of a block of ours (OTReleaseBuffer frees only
+ * those). */
+static char buffer_mark;
+
+/* A guest OTBuffer chain (28 bytes a buffer: fNext +8, fData +12, fLen
+ * +16, fBand +24, fType +25) as host records, each in one block with its
+ * bytes after it, and the guest's given back. */
+static OTBuffer *chain_in(gaddr head)
+{
+    OTBuffer *first = NULL, **link = &first;
+    for (gaddr b = head; b; b = rd32(b + 8)) {
+        uint32_t n = rd32(b + 16);
+        OTBuffer *h = calloc(1, sizeof *h + n);
+        if (!h) {
+            OTReleaseBuffer(first);
+            first = NULL;
+            break;
+        }
+        h->fLink2 = &buffer_mark;
+        h->fData = (UInt8 *)(h + 1);
+        h->fLen = n;
+        h->fBand = rd8(b + 24);
+        h->fType = rd8(b + 25);
+        if (n)
+            gget(h->fData, rd32(b + 12), n);
+        *link = h;
+        link = &h->fNext;
+    }
+    if (head)
+        CALL("OTReleaseBuffer", head);
+    return first;
+}
+
+void OTReleaseBuffer(OTBuffer *buffer)
+{
+    for (OTBuffer *b = buffer, *next; b; b = next) {
+        next = b->fNext;
+        if (b->fLink2 == &buffer_mark)
+            free(b);
+    }
+}
+
+OTByteCount OTBufferDataSize(OTBuffer *buffer)
+{
+    OTByteCount n = 0;
+    for (OTBuffer *b = buffer; b; b = b->fNext)
+        n += b->fLen;
+    return n;
+}
+
+void OTInitBufferInfo(OTBufferInfo *info, OTBuffer *buffer)
+{
+    if (!info)
+        return;
+    info->fBuffer = buffer;
+    info->fOffset = 0;
+    info->fPad = 0;
+}
+
+Boolean OTReadBuffer(OTBufferInfo *info, void *dest, OTByteCount *len)
+{
+    if (!info || !len)
+        return true;
+    OTByteCount want = *len, done = 0;
+    OTBuffer *b = info->fBuffer;
+    while (b && done < want) {
+        OTByteCount avail = b->fLen > info->fOffset ? b->fLen - info->fOffset : 0;
+        OTByteCount n = avail < want - done ? avail : want - done;
+        if (n && dest)
+            memcpy((UInt8 *)dest + done, b->fData + info->fOffset, n);
+        done += n;
+        info->fOffset += n;
+        if (info->fOffset >= b->fLen) {
+            b = b->fNext;
+            info->fOffset = 0;
+        }
+    }
+    /* empty buffers at the end are read already */
+    while (b && b->fLen == 0)
+        b = b->fNext;
+    info->fBuffer = b;
+    *len = done;
+    return b == NULL;
+}
+
 OTResult OTRcv(EndpointRef ref, void *buf, OTByteCount nbytes, OTFlags *flags)
 {
+    if (nbytes == kOTNetbufDataIsOTBufferStar) {
+        /* the Toolbox fills a chain, which is copied to host records */
+        sdk_frame f;
+        sdk_enter(&f, "OTRcv");
+        gaddr g = sdk_alloc(&f, 4), gf = sdk_alloc(&f, 4);
+        wr32(g, 0);
+        wr32(gf, 0);
+        OTResult r = (OTResult)CALL("OTRcv", SDK_G(ref), g, nbytes, flags ? gf : 0);
+        if (buf)
+            *(OTBuffer **)buf = r > 0 ? chain_in(rd32(g)) : NULL;
+        if (r > 0 && buf && !*(OTBuffer **)buf)
+            r = kOTOutOfMemoryErr;
+        if (flags)
+            *flags = rd32(gf);
+        sdk_leave(&f);
+        return r;
+    }
     if (nbytes >= 0xFFFFFFF0u)
-        return kOTBadDataErr; /* the no-copy forms */
+        return kOTBadDataErr; /* the OTData form is for sending */
     sdk_frame f;
     sdk_enter(&f, "OTRcv");
     uint32_t n = nbytes < IO_CHUNK ? nbytes : IO_CHUNK;
@@ -939,6 +1043,31 @@ OSStatus OTSndUData(EndpointRef ref, TUnitData *udata)
 
 OSStatus OTRcvUData(EndpointRef ref, TUnitData *udata, OTFlags *flags)
 {
+    if (udata && udata->udata.maxlen == kOTNetbufDataIsOTBufferStar) {
+        /* a copy with no data buffer; the data's netbuf asks for a chain */
+        OTBuffer **slot = (OTBuffer **)udata->udata.buf;
+        TUnitData tmp = *udata;
+        tmp.udata.maxlen = 0;
+        tmp.udata.len = 0;
+        tmp.udata.buf = NULL;
+        sdk_frame f;
+        sdk_enter(&f, "OTRcvUData");
+        ot_mem m = { .f = &f };
+        gaddr g = udata_in(&m, &tmp), gf = mem_alloc(&m, 4), cell = mem_alloc(&m, 4);
+        wr32(g + 24, kOTNetbufDataIsOTBufferStar);
+        wr32(g + 32, cell);
+        OSStatus r = (OSStatus)CALL("OTRcvUData", SDK_G(ref), g, flags ? gf : 0);
+        udata_out(&tmp, g);
+        udata->addr.len = tmp.addr.len;
+        udata->opt.len = tmp.opt.len;
+        udata->udata.len = r == kOTNoError ? rd32(g + 28) : 0;
+        if (slot)
+            *slot = r == kOTNoError ? chain_in(rd32(cell)) : NULL;
+        if (flags)
+            *flags = rd32(gf);
+        sdk_leave(&f);
+        return r;
+    }
     sdk_frame f;
     sdk_enter(&f, "OTRcvUData");
     ot_mem m = { .f = &f };

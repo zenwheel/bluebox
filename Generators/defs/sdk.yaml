@@ -18,7 +18,7 @@
     # EventRecord): declared here, so arguments of their types marshal.
     hand_records: [NavCBRec, NavFileOrFolderInfo]
     # Records whose converters the hand-written parts call too.
-    exported_records: [EventRecord, FInfo, FXInfo, DInfo, DXInfo, AEDesc]
+    exported_records: [EventRecord, FInfo, FXInfo, DInfo, DXInfo, AEDesc, CInfoPBRec, StandardFileReply]
     # Names a record's header entry is followed by.
     typedefs:
       TPrint: ["typedef TPrint *TPPrint;", "typedef TPPrint *THPrint;"]
@@ -95,6 +95,7 @@
       PBHRename: {rec: HParamBlockRec, member: fileParam, misc: name}
       PBMakeFSSpec: {rec: HParamBlockRec, member: fileParam, misc: fsspec}
       PBHGetVInfo: {rec: HParamBlockRec, member: volumeParam}
+      PBHGetVolParms: {rec: HParamBlockRec, member: ioParam, buffer: volparms}
       PBOpen: {rec: ParamBlockRec, member: ioParam}
       PBOpenDF: {rec: ParamBlockRec, member: ioParam}
       PBOpenRF: {rec: ParamBlockRec, member: ioParam}

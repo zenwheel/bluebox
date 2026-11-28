@@ -45,6 +45,8 @@ gaddr sdk_alloc(sdk_frame *f, size_t n);
 /* A Pascal string's copy in a 256-byte block (0 for NULL), and a result
  * copied back. */
 gaddr sdk_pstr_in(sdk_frame *f, const unsigned char *s);
+/* A volume's parameters (the Mac's 20 bytes at gb) as the program's GetVolParmsInfoBuffer. */
+long sdk_volparms_out(char *hb, long want, gaddr gb);
 void sdk_pstr_out(gaddr g, unsigned char *s);
 /* n bytes of host memory copied for the call (0 for NULL). */
 gaddr sdk_buf_in(sdk_frame *f, const void *p, size_t n);
@@ -106,6 +108,11 @@ void sdk_put_DXInfo(gaddr g, const DXInfo *n);
 void sdk_get_DXInfo(gaddr g, DXInfo *n);
 void sdk_put_AEDesc(gaddr g, const AEDesc *n);
 void sdk_get_AEDesc(gaddr g, AEDesc *n);
+void sdk_put_StandardFileReply(gaddr g, const StandardFileReply *n);
+void sdk_get_StandardFileReply(gaddr g, StandardFileReply *n);
+extern const unsigned sdk_guest_size_StandardFileReply;
+void sdk_put_CInfoPBRec(sdk_frame *f, gaddr g, const CInfoPBRec *n);
+void sdk_get_CInfoPBRec(gaddr g, CInfoPBRec *n);
 void put_NavCBRec(gaddr g, const NavCBRec *n);
 void get_NavCBRec(gaddr g, NavCBRec *n);
 void put_NavFileOrFolderInfo(gaddr g, const NavFileOrFolderInfo *n);

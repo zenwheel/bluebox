@@ -84,6 +84,7 @@ static void get_EventRecord(gaddr g, EventRecord *n)
 
 void sdk_put_EventRecord(gaddr g, const EventRecord *n) { put_EventRecord(g, n); }
 void sdk_get_EventRecord(gaddr g, EventRecord *n) { get_EventRecord(g, n); }
+const unsigned sdk_guest_size_EventRecord = 16;
 
 enum { PenState_guest_size = 18 };
 static void put_PenState(gaddr g, const PenState *n)
@@ -140,6 +141,7 @@ static void get_FInfo(gaddr g, FInfo *n)
 
 void sdk_put_FInfo(gaddr g, const FInfo *n) { put_FInfo(g, n); }
 void sdk_get_FInfo(gaddr g, FInfo *n) { get_FInfo(g, n); }
+const unsigned sdk_guest_size_FInfo = 16;
 
 enum { FXInfo_guest_size = 16 };
 static void put_FXInfo(gaddr g, const FXInfo *n)
@@ -162,6 +164,7 @@ static void get_FXInfo(gaddr g, FXInfo *n)
 
 void sdk_put_FXInfo(gaddr g, const FXInfo *n) { put_FXInfo(g, n); }
 void sdk_get_FXInfo(gaddr g, FXInfo *n) { get_FXInfo(g, n); }
+const unsigned sdk_guest_size_FXInfo = 16;
 
 enum { DInfo_guest_size = 16 };
 static void put_DInfo(gaddr g, const DInfo *n)
@@ -182,6 +185,7 @@ static void get_DInfo(gaddr g, DInfo *n)
 
 void sdk_put_DInfo(gaddr g, const DInfo *n) { put_DInfo(g, n); }
 void sdk_get_DInfo(gaddr g, DInfo *n) { get_DInfo(g, n); }
+const unsigned sdk_guest_size_DInfo = 16;
 
 enum { DXInfo_guest_size = 16 };
 static void put_DXInfo(gaddr g, const DXInfo *n)
@@ -204,6 +208,7 @@ static void get_DXInfo(gaddr g, DXInfo *n)
 
 void sdk_put_DXInfo(gaddr g, const DXInfo *n) { put_DXInfo(g, n); }
 void sdk_get_DXInfo(gaddr g, DXInfo *n) { get_DXInfo(g, n); }
+const unsigned sdk_guest_size_DXInfo = 16;
 
 enum { FSSpec_guest_size = 70 };
 static void put_FSSpec(gaddr g, const FSSpec *n)
@@ -251,6 +256,10 @@ static void get_StandardFileReply(gaddr g, StandardFileReply *n)
     n->sfReserved2 = (SInt16)rd16(g + 86u);
 }
 
+void sdk_put_StandardFileReply(gaddr g, const StandardFileReply *n) { put_StandardFileReply(g, n); }
+void sdk_get_StandardFileReply(gaddr g, StandardFileReply *n) { get_StandardFileReply(g, n); }
+const unsigned sdk_guest_size_StandardFileReply = 88;
+
 enum { SFReply_guest_size = 74 };
 static void put_SFReply(gaddr g, const SFReply *n)
 {
@@ -289,6 +298,7 @@ static void get_AEDesc(gaddr g, AEDesc *n)
 
 void sdk_put_AEDesc(gaddr g, const AEDesc *n) { put_AEDesc(g, n); }
 void sdk_get_AEDesc(gaddr g, AEDesc *n) { get_AEDesc(g, n); }
+const unsigned sdk_guest_size_AEDesc = 8;
 
 enum { NavDialogOptions_guest_size = 1554 };
 static void put_NavDialogOptions(gaddr g, const NavDialogOptions *n)
@@ -494,6 +504,7 @@ static void get_TPrint(gaddr g, TPrint *n)
 
 void sdk_put_TPrint(gaddr g, const TPrint *n) { put_TPrint(g, n); }
 void sdk_get_TPrint(gaddr g, TPrint *n) { get_TPrint(g, n); }
+const unsigned sdk_guest_size_TPrint = 120;
 
 enum { TPrStatus_guest_size = 26 };
 static void put_TPrStatus(gaddr g, const TPrStatus *n)
@@ -1060,6 +1071,9 @@ static void get_CInfoPBRec(gaddr g, CInfoPBRec *n)
     else
         get_HFileInfo(g, &n->hFileInfo);
 }
+
+void sdk_put_CInfoPBRec(sdk_frame *f, gaddr g, const CInfoPBRec *n) { put_CInfoPBRec(f, g, n); }
+void sdk_get_CInfoPBRec(gaddr g, CInfoPBRec *n) { get_CInfoPBRec(g, n); }
 
 static void cbnative_ModalFilterUPP(cpu68k *c, uint16_t trapword)
 {
@@ -5692,6 +5706,37 @@ static OSErr pb_PBHGetVInfo(HParamBlockRec *pb, Boolean async)
 OSErr PBHGetVInfoSync(HParamBlockRec *pb) { return pb_PBHGetVInfo(pb, false); }
 OSErr PBHGetVInfoAsync(HParamBlockRec *pb) { return pb_PBHGetVInfo(pb, true); }
 OSErr PBHGetVInfo(HParamBlockRec *pb, Boolean async) { return pb_PBHGetVInfo(pb, async); }
+
+static OSErr pb_PBHGetVolParms(HParamBlockRec *pb, Boolean async)
+{
+    if (!pb)
+        return paramErr;
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PBHGetVolParms");
+    gaddr g = sdk_alloc(&sdk_fr, 122);
+    gmemset(g, 0, 122);
+    put_HIoParam(&sdk_fr, g, &pb->ioParam);
+    char *hb = pb->ioParam.ioBuffer;
+    long want = pb->ioParam.ioReqCount > 0 ? pb->ioParam.ioReqCount : 0;
+    gaddr gb = sdk_alloc(&sdk_fr, 20);
+    gmemset(gb, 0, 20);
+    wr32(g + 32u, gb);
+    wr32(g + 36u, 20);
+    OSErr e = tb_PBHGetVolParms(g, false);
+    get_HIoParam(g, &pb->ioParam);
+    pb->ioParam.ioBuffer = hb;
+    pb->ioParam.ioReqCount = (SInt32)want;
+    pb->ioParam.ioActCount = e || !hb ? 0 : (SInt32)sdk_volparms_out(hb, want, gb);
+    pb->ioParam.ioResult = e;
+    sdk_leave(&sdk_fr);
+    if (async && pb->ioParam.ioCompletion)
+        pb->ioParam.ioCompletion(pb);
+    return e;
+}
+
+OSErr PBHGetVolParmsSync(HParamBlockRec *pb) { return pb_PBHGetVolParms(pb, false); }
+OSErr PBHGetVolParmsAsync(HParamBlockRec *pb) { return pb_PBHGetVolParms(pb, true); }
+OSErr PBHGetVolParms(HParamBlockRec *pb, Boolean async) { return pb_PBHGetVolParms(pb, async); }
 
 static OSErr pb_PBOpen(ParamBlockRec *pb, Boolean async)
 {

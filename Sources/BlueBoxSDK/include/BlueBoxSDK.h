@@ -339,6 +339,27 @@ typedef struct LaunchParamBlockRec {
 } LaunchParamBlockRec;
 #pragma pack(pop)
 typedef LaunchParamBlockRec *LaunchPBPtr;
+/* PBHGetVolParms's buffer (a host record: vMLocalHand is a host pointer,
+ * always NULL, as no volume is a local one).  Pass its size as ioReqCount;
+ * ioActCount comes back as the bytes filled in. */
+#pragma pack(push, 2)
+typedef struct GetVolParmsInfoBuffer {
+    SInt16 vMVersion;
+    SInt32 vMAttrib;
+    void *vMLocalHand;
+    SInt32 vMServerAdr;
+    SInt32 vMVolumeGrade;
+    SInt16 vMForeignPrivID;
+} GetVolParmsInfoBuffer;
+#pragma pack(pop)
+enum {
+    bLimitFCBs = 31, bLocalWList = 30, bNoMiniFndr = 29, bNoVNEdit = 28, bNoLclSync = 27, bTrshOffLine = 26,
+    bNoSwitchTo = 25, bNoDeskItems = 20, bNoBootBlks = 19, bAccessCntl = 18, bNoSysDir = 17, bHasExtFSVol = 16,
+    bHasOpenDeny = 15, bHasCopyFile = 14, bHasMoveRename = 13, bHasDesktopMgr = 12, bHasShortName = 11,
+    bHasFolderLock = 10, bHasPersonalAccessPrivileges = 9, bHasUserGroupList = 8, bHasCatSearch = 7,
+    bHasFileIDs = 6, bHasBTreeMgr = 5, bHasBlankAccessPrivileges = 4, bSupportsAsyncRequests = 3,
+    bSupportsTrashVolumeCache = 2,
+};
 OSErr LaunchApplication(LaunchPBPtr launchParams);
 /* Whether path is a native program (a host executable) rather than a
  * classic application. */
@@ -780,6 +801,45 @@ OSErr AEGetDescData(const AEDesc *desc, void *dst, Size max);
 /* Its data replaced with a copy of len bytes, its type with type. */
 OSErr AEReplaceDescData(DescType type, const void *data, Size len, AEDesc *desc);
 
+/* ---- The custom Standard File calls ----
+ * CustomGetFile and CustomPutFile with a dialog of the program's own
+ * (dlgID, a DLOG in its resources; 0 for the standard one), hooks and
+ * a file filter, each given yourDataPtr as the program passed it (a host
+ * pointer: the procedures here are Pascal's with it as a last argument,
+ * as the classic ...YDProcPtr types).  The hook's item is sfHookFirstCall
+ * (-1) first, then sfHookNullEvent (100) while the panel is up and the
+ * items' numbers when one is clicked, and sfHookLastCall (-2) at the end;
+ * what it returns is the item to act on (1 for Open or Save, 2 for
+ * Cancel).  activeList and activateProc are taken but not used: the host's
+ * panel does not move the focus between the program's items.  A procedure
+ * not made by New...UPP of the SDK gives a zeroed reply. */
+typedef Boolean (*FileFilterYDProcPtr)(CInfoPBRec *pb, void *yourDataPtr);
+typedef struct OpaqueFileFilterYDUPP *FileFilterYDUPP;
+FileFilterYDUPP NewFileFilterYDUPP(FileFilterYDProcPtr proc);
+void DisposeFileFilterYDUPP(FileFilterYDUPP upp);
+typedef SInt16 (*DlgHookYDProcPtr)(SInt16 item, DialogRef theDialog, void *yourDataPtr);
+typedef struct OpaqueDlgHookYDUPP *DlgHookYDUPP;
+DlgHookYDUPP NewDlgHookYDUPP(DlgHookYDProcPtr proc);
+void DisposeDlgHookYDUPP(DlgHookYDUPP upp);
+typedef Boolean (*ModalFilterYDProcPtr)(DialogRef theDialog, EventRecord *theEvent, SInt16 *itemHit,
+                                        void *yourDataPtr);
+typedef struct OpaqueModalFilterYDUPP *ModalFilterYDUPP;
+ModalFilterYDUPP NewModalFilterYDUPP(ModalFilterYDProcPtr proc);
+void DisposeModalFilterYDUPP(ModalFilterYDUPP upp);
+typedef void (*ActivateYDProcPtr)(DialogRef theDialog, SInt16 itemNo, Boolean activating, void *yourDataPtr);
+typedef struct OpaqueActivateYDUPP *ActivateYDUPP;
+ActivateYDUPP NewActivateYDUPP(ActivateYDProcPtr proc);
+void DisposeActivateYDUPP(ActivateYDUPP upp);
+/* The item numbers to activate in order: a count, then the numbers. */
+typedef SInt16 *ActivationOrderListPtr;
+enum { sfHookFirstCall = -1, sfHookLastCall = -2, sfHookNullEvent = 100 };
+void CustomGetFile(FileFilterYDUPP fileFilter, SInt16 numTypes, const OSType *typeList, StandardFileReply *reply,
+                   SInt16 dlgID, Point where, DlgHookYDUPP dlgHook, ModalFilterYDUPP filterProc,
+                   ActivationOrderListPtr activeList, ActivateYDUPP activateProc, void *yourDataPtr);
+void CustomPutFile(ConstStr255Param prompt, ConstStr255Param defaultName, StandardFileReply *reply, SInt16 dlgID,
+                   Point where, DlgHookYDUPP dlgHook, ModalFilterYDUPP filterProc,
+                   ActivationOrderListPtr activeList, ActivateYDUPP activateProc, void *yourDataPtr);
+
 /* ---- The List Manager ----
  * The calls are in BlueBoxSDK_gen.h (LGetCell here: its data comes back by
  * pointer).  A list is the Toolbox's; a cell's data is the program's
@@ -862,6 +922,65 @@ OSStatus SetMenuDefinition(MenuRef menu, const MenuDefSpec *defSpec);
 OSStatus CreateCustomList(const Rect *rView, const Rect *dataBounds, Point cellSize, const ListDefSpec *theSpec,
                           WindowRef theWindow, Boolean drawIt, Boolean hasGrow, Boolean scrollHoriz,
                           Boolean scrollVert, ListHandle *outList);
+
+/* ---- Carbon's custom windows and controls ----
+ * CreateCustomWindow and CreateCustomControl take the same native
+ * definition procedures (ControlDefUPP, WindowDefUPP above) without a
+ * resource: the spec's defType is kWindowDefProcPtr / kControlDefProcPtr.
+ * A control's initData is a Collection (below) holding the control's
+ * settings by the standard tags; its items' data are the Mac's bytes
+ * (the numbers big-endian). */
+typedef UInt32 WindowClass;
+typedef UInt32 WindowAttributes;
+enum {
+    kAlertWindowClass = 1, kMovableAlertWindowClass = 2, kModalWindowClass = 3, kMovableModalWindowClass = 4,
+    kFloatingWindowClass = 5, kDocumentWindowClass = 6, kUtilityWindowClass = 8, kHelpWindowClass = 10,
+    kSheetWindowClass = 11, kToolbarWindowClass = 12, kPlainWindowClass = 13, kOverlayWindowClass = 14,
+    kSheetAlertWindowClass = 15, kAltPlainWindowClass = 16, kAllWindowClasses = 0xFFFFFFFF,
+};
+enum {
+    kWindowNoAttributes = 0, kWindowCloseBoxAttribute = 1 << 0, kWindowHorizontalZoomAttribute = 1 << 1,
+    kWindowVerticalZoomAttribute = 1 << 2, kWindowFullZoomAttribute = 3 << 1, kWindowCollapseBoxAttribute = 1 << 3,
+    kWindowResizableAttribute = 1 << 4, kWindowSideTitlebarAttribute = 1 << 5,
+    kWindowStandardDocumentAttributes = 1 << 0 | 3 << 1 | 1 << 3 | 1 << 4,
+    kWindowStandardFloatingAttributes = 1 << 0 | 1 << 3,
+};
+/* A window of a class, its content at contentBounds (global coordinates). */
+OSStatus CreateNewWindow(WindowClass windowClass, WindowAttributes attributes, const Rect *contentBounds,
+                         WindowRef *outWindow);
+/* As CreateNewWindow, drawn by the program's definition procedure. */
+OSStatus CreateCustomWindow(const WindowDefSpec *def, WindowClass windowClass, WindowAttributes attributes,
+                            const Rect *contentBounds, WindowRef *outWindow);
+
+/* The Collection Manager (a collection is the Toolbox's, behind a
+ * reference; an item's data are copied). */
+typedef struct OpaqueCollection *Collection;
+enum {
+    kControlCollectionTagValue = 'valu', kControlCollectionTagMinimum = 'min ', kControlCollectionTagMaximum = 'max ',
+    kControlCollectionTagVisible = 'visi', kControlCollectionTagRefCon = 'refc', kControlCollectionTagTitle = 'titl',
+    kControlCollectionTagIDSignature = 'idsi', kControlCollectionTagIDID = 'idid',
+    kControlCollectionTagCommand = 'cmd ', kControlCollectionTagVarCode = 'varc',
+};
+enum { collectionItemLockedErr = -5750, collectionItemNotFoundErr = -5751, collectionIndexRangeErr = -5752, collectionVersionErr = -5753 }; /* MacErrors.h */
+Collection NewCollection(void);
+void DisposeCollection(Collection c);
+Collection CloneCollection(Collection c);
+SInt32 CountCollectionItems(Collection c);
+OSErr AddCollectionItem(Collection c, OSType tag, SInt32 id, SInt32 itemSize, const void *itemData);
+/* *itemSize is the room in itemData (when it is not NULL) and comes back
+ * as the item's size. */
+OSErr GetCollectionItem(Collection c, OSType tag, SInt32 id, SInt32 *itemSize, void *itemData);
+OSErr RemoveCollectionItem(Collection c, OSType tag, SInt32 id);
+OSErr GetCollectionItemInfo(Collection c, OSType tag, SInt32 id, SInt32 *index, SInt32 *itemSize,
+                            SInt32 *attributes);
+OSErr GetIndexedCollectionItem(Collection c, SInt32 index, SInt32 *itemSize, void *itemData);
+OSErr GetIndexedCollectionItemInfo(Collection c, SInt32 index, OSType *tag, SInt32 *id, SInt32 *itemSize,
+                                   SInt32 *attributes);
+OSErr ReplaceIndexedCollectionItem(Collection c, SInt32 index, SInt32 itemSize, const void *itemData);
+/* A control made with the program's definition, from the settings in a
+ * Collection (NULL: none). */
+OSStatus CreateCustomControl(WindowRef owningWindow, const Rect *contBounds, const ControlDefSpec *def,
+                             Collection initData, ControlRef *outControl);
 
 /* The messages */
 enum { wDraw = 0, wHit = 1, wCalcRgns = 2, wNew = 3, wDispose = 4, wGrow = 5, wDrawGIcon = 6,

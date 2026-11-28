@@ -76,6 +76,9 @@ func overlayClosureChecks() -> String? {
     let heard = UnsafeMutablePointer<Int32>.allocate(capacity: 1) // (the C side reads it while the closure writes)
     heard.pointee = 0
     defer { heard.deallocate() }
+    let initSeen = UnsafeMutablePointer<Int32>.allocate(capacity: 1) // the modifier's initCmd value
+    initSeen.pointee = 0
+    defer { initSeen.deallocate() }
     BBAttachToMachine()
     defer { BBDetachFromMachine() }
     let filter = makeModalFilterUPP { _, _, item in
@@ -86,13 +89,21 @@ func overlayClosureChecks() -> String? {
     let callback = makeSndCallBackUPP { _, cmd in
         heard.pointee = Int32(cmd?.pointee.param1 ?? -1)
     }
+    let modifier = makeSndModifierUPP { _, cmd, _ in
+        if cmd?.pointee.cmd == UInt16(initCmd) { initSeen.pointee = Int32(truncatingIfNeeded: cmd?.pointee.param2 ?? -1) }
+        return false
+    }
     defer { // (before the machine is let go)
+        releaseClosure(of: modifier)
         releaseClosure(of: filter)
         releaseClosure(of: callback)
     }
-    if let r = sdk_test_swift_closures(UnsafeMutableRawPointer(filter), UnsafeMutableRawPointer(callback), heard) {
+    if let r = sdk_test_swift_closures(UnsafeMutableRawPointer(filter), UnsafeMutableRawPointer(callback), heard,
+                                        UnsafeMutableRawPointer(modifier), initSeen) {
         return String(cString: r)
     }
-    guard filtered >= 1, heard.pointee == 3 else { return fail("closures called \(filtered), heard \(heard.pointee)") }
+    guard filtered >= 1, heard.pointee == 3, initSeen.pointee == 55 else {
+        return fail("closures called \(filtered), heard \(heard.pointee), modifier init \(initSeen.pointee)")
+    }
     return nil
 }

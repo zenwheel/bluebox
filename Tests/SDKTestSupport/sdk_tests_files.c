@@ -462,6 +462,109 @@ const char *sdk_test_open_transport(void)
     return NULL;
 }
 
+/* The no-copy receive: OTRcv's and OTRcvUData's chains of OTBuffer. */
+const char *sdk_test_ot_nocopy(void)
+{
+    int port = start_server();
+    if (port < 0)
+        return "the test's server did not start";
+    BBAttachToMachine();
+    memset(&heard, 0, sizeof heard);
+    CHECK(InitOpenTransport() == noErr);
+    OSStatus err = -1;
+
+    /* TCP: the reply as chains, read with OTReadBuffer into one buffer. */
+    EndpointRef ep = OTOpenEndpoint(OTCreateConfiguration(kTCPName), 0, NULL, &err);
+    CHECK(ep != NULL && err == kOTNoError);
+    CHECK(OTSetBlocking(ep) == kOTNoError && OTBind(ep, NULL, NULL) == kOTNoError);
+    InetAddress addr;
+    OTInitInetAddress(&addr, (InetPort)port, 0x7F000001);
+    TCall call;
+    memset(&call, 0, sizeof call);
+    call.addr.buf = (UInt8 *)&addr;
+    call.addr.len = sizeof addr;
+    CHECK(OTConnect(ep, &call, NULL) == kOTNoError);
+    const char *req = "GET /data HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    CHECK(OTSnd(ep, (void *)req, (OTByteCount)strlen(req), 0) == (OTResult)strlen(req));
+    static unsigned char got[BODY + 4096];
+    long n = 0;
+    int chains = 0;
+    for (;;) {
+        OTBuffer *chain = (OTBuffer *)(uintptr_t)1;
+        OTFlags flags = 0;
+        OTResult r = OTRcv(ep, &chain, kOTNetbufDataIsOTBufferStar, &flags);
+        if (r == kOTLookErr) {
+            CHECK(OTLook(ep) == T_ORDREL);
+            CHECK(OTRcvOrderlyDisconnect(ep) == kOTNoError);
+            break;
+        }
+        CHECK(r > 0 && chain != NULL);
+        CHECK(OTBufferDataSize(chain) == (OTByteCount)r);
+        CHECK(chain->fType == M_DATA && chain->fData == (UInt8 *)(chain + 1));
+        OTBufferInfo info;
+        OTInitBufferInfo(&info, chain);
+        OTByteCount len = sizeof got - (OTByteCount)n;
+        CHECK(OTReadBuffer(&info, got + n, &len) && len == (OTByteCount)r && info.fBuffer == NULL);
+        n += (long)len;
+        chains++;
+        OTReleaseBuffer(chain);
+    }
+    CHECK(chains >= 1 && n > BODY && !memcmp(got, "HTTP/1.0 200", 12));
+    CHECK(!memcmp(got + n - BODY, body, BODY));
+    CHECK(OTCloseProvider(ep) == kOTNoError);
+
+    /* OTReadBuffer by pieces across a chain of the program's own. */
+    OTBuffer b2 = { 0 }, b1 = { 0 };
+    UInt8 d1[3] = { 1, 2, 3 }, d2[4] = { 4, 5, 6, 7 };
+    b1.fData = d1;
+    b1.fLen = 3;
+    b1.fNext = &b2;
+    b2.fData = d2;
+    b2.fLen = 4;
+    CHECK(OTBufferDataSize(&b1) == 7);
+    OTBufferInfo bi;
+    OTInitBufferInfo(&bi, &b1);
+    UInt8 piece[8];
+    OTByteCount want = 2;
+    CHECK(!OTReadBuffer(&bi, piece, &want) && want == 2 && piece[0] == 1 && piece[1] == 2);
+    want = 4;
+    CHECK(!OTReadBuffer(&bi, piece, &want) && want == 4 && piece[0] == 3 && piece[3] == 6);
+    CHECK(bi.fBuffer == &b2 && bi.fOffset == 3);
+    want = 8;
+    CHECK(OTReadBuffer(&bi, piece, &want) && want == 1 && piece[0] == 7 && bi.fBuffer == NULL);
+    OTReleaseBuffer(&b1); /* not ours: left alone */
+
+    /* UDP: a datagram into a chain. */
+    EndpointRef udp = OTOpenEndpoint(OTCreateConfiguration(kUDPName), 0, NULL, &err);
+    CHECK(udp != NULL && OTSetBlocking(udp) == kOTNoError);
+    InetAddress here, mine, from;
+    OTInitInetAddress(&here, 0, 0x7F000001);
+    TBind ureq = { { sizeof here, sizeof here, (UInt8 *)&here }, 0 }, uret = { { sizeof mine, 0, (UInt8 *)&mine }, 0 };
+    CHECK(OTBind(udp, &ureq, &uret) == kOTNoError);
+    TUnitData ud;
+    memset(&ud, 0, sizeof ud);
+    ud.addr.buf = (UInt8 *)&mine;
+    ud.addr.len = sizeof mine;
+    ud.udata.buf = (UInt8 *)"datagram";
+    ud.udata.len = 8;
+    CHECK(OTSndUData(udp, &ud) == kOTNoError);
+    OTBuffer *dchain = NULL;
+    memset(&ud, 0, sizeof ud);
+    ud.addr.buf = (UInt8 *)&from;
+    ud.addr.maxlen = sizeof from;
+    ud.udata.maxlen = kOTNetbufDataIsOTBufferStar;
+    ud.udata.buf = (UInt8 *)&dchain;
+    OTFlags uflags = 0;
+    CHECK(OTRcvUData(udp, &ud, &uflags) == kOTNoError);
+    CHECK(ud.udata.len == 8 && dchain != NULL && OTBufferDataSize(dchain) == 8);
+    CHECK(!memcmp(dchain->fData, "datagram", 8));
+    CHECK(from.fAddressType == AF_INET_OT && from.fHost == 0x7F000001 && from.fPort == mine.fPort);
+    OTReleaseBuffer(dchain);
+    CHECK(OTCloseProvider(udp) == kOTNoError);
+    BBDetachFromMachine();
+    return NULL;
+}
+
 /* ---- The Apple Event Manager's descriptors, lists and records ---- */
 
 const char *sdk_test_apple_events(void)

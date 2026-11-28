@@ -61,7 +61,17 @@ static struct {
     bool handle;
 } blocks[MAX_BLOCKS];
 
-static int kind_callback = -1, kind_doubleback = -1, kind_fileplay = -1;
+static int kind_callback = -1, kind_doubleback = -1, kind_fileplay = -1, kind_modifier = -1;
+
+/* The program's view of each modifier stub of a channel: a host record the
+ * native modifier keeps its userInfo and counters in, made when the stub
+ * first calls it (its initCmd) and dropped with the channel. */
+enum { MAX_STUBS = 64, STUB_nextStub = 0, STUB_code = 4 };
+static struct {
+    gaddr chan;
+    gaddr stub;
+    ModifierStub *host;
+} stubs[MAX_STUBS];
 
 static sdk_channel *chan_of(gaddr g)
 {
@@ -130,6 +140,11 @@ static void channel_free(sdk_channel *c)
     c->db_header = c->db_guest[0] = c->db_guest[1] = 0;
     if (c->our_callback)
         sdk_callback_dispose(kind_callback, c->our_callback);
+    for (int i = 0; i < MAX_STUBS; i++)
+        if (stubs[i].host && stubs[i].chan == c->chan) {
+            free(stubs[i].host);
+            stubs[i].host = NULL;
+        }
     memset(c, 0, sizeof *c);
 }
 
@@ -423,12 +438,70 @@ static void fileplay_native(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+/* A modifier: FUNCTION (chan, VAR cmd, mod): BOOLEAN.  The program's
+ * procedure gets a host command (a refcon as the program gave it, other
+ * pointers as the Toolbox's guest addresses) and the stub's host record;
+ * what it leaves in the command goes on down the chain. */
+static ModifierStub *stub_host(gaddr chan, gaddr stub)
+{
+    if (!stub)
+        return NULL;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_STUBS; i++) {
+        if (stubs[i].host && stubs[i].stub == stub && stubs[i].chan == chan)
+            return stubs[i].host;
+        if (!stubs[i].host && free_slot < 0)
+            free_slot = i;
+    }
+    if (free_slot < 0)
+        return NULL;
+    ModifierStub *m = calloc(1, sizeof *m);
+    if (!m)
+        return NULL;
+    stubs[free_slot].chan = chan;
+    stubs[free_slot].stub = stub;
+    stubs[free_slot].host = m;
+    return m;
+}
+
+static void modifier_native(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    SndModifierProcPtr proc = (SndModifierProcPtr)sdk_callback_proc(kind_modifier, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    gaddr stub = cpu_pop32(c);
+    gaddr gc = cpu_pop32(c);
+    gaddr chan = cpu_pop32(c);
+    bool more = false;
+    uint16_t op = rd16(gc);
+    int16_t p1 = (int16_t)rd16(gc + 2);
+    uint32_t p2 = rd32(gc + 4);
+    ModifierStub *m = stub_host(chan, stub);
+    /* our own callBackCmds (that free a block) are not the program's */
+    if (proc && m && !(op == callBackCmd && p1 == OUR_CALLBACK)) {
+        m->nextStub = stub_host(chan, rd32(stub + STUB_nextStub));
+        m->code = (SndModifierUPP)SDK_N(rd32(stub + STUB_code));
+        SndCommand cmd = { op, p1, op == callBackCmd ? (long)(uintptr_t)sdk_refcon_out(p2) : (long)(int32_t)p2 };
+        long given = cmd.param2;
+        sdk_owner saved = sdk_callback_enter();
+        more = proc((SndChannelPtr)SDK_N(chan), &cmd, m);
+        sdk_callback_leave(saved);
+        wr16(gc, cmd.cmd);
+        wr16(gc + 2, (uint16_t)cmd.param1);
+        if (cmd.param2 != given)
+            wr32(gc + 4, op == callBackCmd ? sdk_refcon_in((const void *)cmd.param2) : (uint32_t)cmd.param2);
+    }
+    wr16(c->a[7], (uint16_t)((more ? 1u : 0u) << 8));
+    cpu_push32(c, ret);
+}
+
 static void kinds(void)
 {
     if (kind_callback < 0) {
         kind_callback = sdk_callback_kind_add("native SndCallBackUPP", callback_native);
         kind_doubleback = sdk_callback_kind_add("native SndDoubleBackUPP", doubleback_native);
         kind_fileplay = sdk_callback_kind_add("native FilePlayCompletionUPP", fileplay_native);
+        kind_modifier = sdk_callback_kind_add("native SndModifierUPP", modifier_native);
     }
 }
 
@@ -455,6 +528,14 @@ FilePlayCompletionUPP NewFilePlayCompletionUPP(FilePlayCompletionProcPtr proc)
 }
 
 void DisposeFilePlayCompletionUPP(FilePlayCompletionUPP upp) { sdk_callback_dispose(kind_fileplay, SDK_G(upp)); }
+
+SndModifierUPP NewSndModifierUPP(SndModifierProcPtr proc)
+{
+    kinds();
+    return (SndModifierUPP)SDK_N(sdk_callback_new(kind_modifier, (void (*)(void))proc));
+}
+
+void DisposeSndModifierUPP(SndModifierUPP upp) { sdk_callback_dispose(kind_modifier, SDK_G(upp)); }
 
 /* ---------------------------------------------------------------------- */
 /* Channels */
@@ -488,6 +569,16 @@ OSErr SndNewChannel(SndChannelPtr *chan, SInt16 synth, long init, SndCallBackUPP
     } else {
         sdk_callback_dispose(kind_callback, stub);
     }
+    sdk_leave(&f);
+    return err;
+}
+
+OSErr SndAddModifier(SndChannelPtr chan, SndModifierUPP modifier, SInt16 id, long init)
+{
+    sdk_frame f;
+    sdk_enter(&f, "SndAddModifier");
+    /* (the modifier's initCmd comes before this returns) */
+    OSErr err = tb_SndAddModifier(SDK_G(chan), SDK_G(modifier), id, (int32_t)init);
     sdk_leave(&f);
     return err;
 }
