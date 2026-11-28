@@ -717,6 +717,12 @@ static void na_send_midi(note_channel *n, gaddr packet)
         if (i + need >= len)
             break;
         uint8_t d1 = rd8(d + i + 1), d2 = need == 2 ? rd8(d + i + 2) : 0;
+        /* A message cut short by the next one's status byte: that starts
+         * the next (taken as data, a program past 127 ended the host). */
+        if (d1 >= 0x80 || d2 >= 0x80) {
+            i += d1 >= 0x80 ? 1 : 2;
+            continue;
+        }
         na_send((uint8_t)((st & 0xF0) | n->channel), d1, d2);
         i += 1 + need;
     }

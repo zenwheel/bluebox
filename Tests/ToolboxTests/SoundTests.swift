@@ -2,6 +2,7 @@ import CCore
 import CPU68K
 import Foundation
 import Testing
+import BlueBoxHost
 import MACE
 import Toolbox
 
@@ -419,6 +420,52 @@ extension BlueBox {
             #expect(tb_SetDefaultOutputVolume(0x0100_0100) == 0)
             #expect(tb_SndDisposeChannel(chan, 1) == 0)
             #expect(tb_SndGetInfo(chan, Int32(bitPattern: fourCC("volu")), info) == -205)
+        }
+
+        /// A rate multiplier far past any real rate (128 times, on a 22 kHz
+        /// sound) reaches the host at a rate its mixer takes: AVAudioEngine
+        /// stopped the process with an exception for a player at more than
+        /// 64 times its output's rate, so only a windowed run crashed.  The
+        /// sound is as long as it was, its frames averaged down.
+        @Test func aHugeRateMultiplierReachesTheHostAtARateItTakes() {
+            launchTestApp()
+            install()
+            defer { machine_set_sound_handler(nil, nil) }
+            let chanp = tb_NewPtr(4, false, true)
+            #expect(tb_SndNewChannel(chanp, 5, 0, 0) == 0)
+            let chan = rd32(chanp)
+            let cmd = tb_NewPtr(8, false, true)
+            wr16(cmd, 86); wr32(cmd + 4, 0x0080_0000)            // rateMultiplierCmd, 128.0
+            #expect(tb_SndDoImmediate(chan, cmd) == 0)
+            let data = Self.snd(samples: 22254)
+            let h = tb_NewHandle(Int32(data.count), false, false)
+            for (i, b) in data.enumerated() { wr8(rd32(h) + UInt32(i), b) }
+            #expect(tb_SndPlay(chan, h, 0) == 0)
+            let p = Self.played.first
+            #expect(p != nil && p!.rate > 0 && p!.rate <= 192_000)
+            if let p { #expect(abs(Double(p.frames) / p.rate - 22254 / (128 * 22254.5)) < 0.001) }
+            #expect(tb_SndDisposeChannel(chan, 1) == 0)
+        }
+
+        /// The host's players: each SndPlay with no channel opens a channel
+        /// of its own, with an id of its own, and each had a player attached
+        /// to the host's engine for good (thousands in an hour of a game's
+        /// sound effects, each attach slower than the last).  Players whose
+        /// sound has played out a while go when new ones come.  Through the
+        /// real host, offline (--sound offline), so a headless test sees it.
+        @Test func hostPlayersOfPlayedChannelsGo() {
+            launchTestApp()
+            ClassicAudio.shared.install(offline: true)
+            defer { machine_set_sound_handler(nil, nil) }
+            let data = Self.snd(samples: 100)
+            let h = tb_NewHandle(Int32(data.count), false, false)
+            for (i, b) in data.enumerated() { wr8(rd32(h) + UInt32(i), b) }
+            let before = ClassicAudio.shared.playerCount
+            for _ in 0..<40 { #expect(tb_SndPlay(0, h, 0) == 0) }
+            #expect(ClassicAudio.shared.playerCount >= before + 17)  // ids of their own
+            Thread.sleep(forTimeInterval: 1.2)                       // played out, and a while since
+            #expect(tb_SndPlay(0, h, 0) == 0)
+            #expect(ClassicAudio.shared.playerCount <= 2)
         }
 
         nonisolated(unsafe) static var placed: [(left: Int16, right: Int16, channels: Int32)] = []

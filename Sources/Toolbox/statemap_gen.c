@@ -4296,12 +4296,13 @@ const hb_typemap hb_types[] = {
     { "rsrcfork.c", "rsrc_entry", 272, 0, 0xe6084eea2541ae59 },
     { "rsrcfork.c", "rsrc_spec", 40, 217, 0x1cc3187c1d26b858 },
     { "rsrcmgr.c", "ref_rec", 272, 404, 0x3f8cd6bd845566ba },
+    { "sound.c", "machine_midi_event", 8, 0, 0x870a7f603a57ac3a },
     { "thme.c", "tcoord", 12, 0, 0xf9565e4337452c3a },
     { "thme.c", "trec", 32, 0, 0x9de4074f7f6362e7 },
     { "threadmgr.c", "exec_ctx", 3864, 405, 0x8c38da99b6f9fec6 },
     { "wm.c", "window_property", 24, 299, 0xe66ae5c53b0ee4bf },
 };
-const unsigned hb_ntypes = 287;
+const unsigned hb_ntypes = 288;
 
 /* Each shape, by its hash: what a build resuming another's snapshot reads
  * to carry a saved value across a change to its type. */

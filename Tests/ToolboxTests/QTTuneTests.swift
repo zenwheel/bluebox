@@ -165,5 +165,31 @@ extension BlueBox {
             #expect(component(na, 5, [nc]) == 0)                  // NADisposeNoteChannel
             #expect(component(na, 13, [nc, 60, 80]) != 0)         // gone
         }
+
+        /// NASendMIDI's packet with a program change cut short by the next
+        /// message's status byte: that byte starts the next message, and
+        /// nothing the host gets has data past seven bits (Apple's DLS
+        /// synthesizer ends the process at a program past 127; headless runs
+        /// have no synthesizer, so only a windowed run crashed).
+        @Test func noteAllocatorMIDIPacketCutShort() {
+            bootMachine()
+            install()
+            defer { machine_set_midi_handler(nil, nil) }
+            let na = openDefault("nota")
+            let nr = guestBytes(noteRequest(gm: 1))
+            let ncp = tb_NewPtr(4, false, true)
+            #expect(component(na, 4, [nr, ncp]) == 0)             // NANewNoteChannel
+            let nc = rd32(ncp)
+            Self.midi = []
+            let bytes: [UInt8] = [0xC0, 0x90, 0x3C, 0x64, 0xB0, 0x07, 0xE0, 0x00, 0x40]
+            let packet = guestBytes(cat(be16(bytes.count), be32(0), bytes))
+            #expect(component(na, 35, [nc, packet]) == 0)         // NASendMIDI
+            let events = sent(0x4E41_0000)
+            #expect(events.allSatisfy { $0.status >= 0x80 && $0.data1 < 0x80 && $0.data2 < 0x80 })
+            #expect(events.contains { $0.status & 0xF0 == 0x90 && $0.data1 == 0x3C && $0.data2 == 0x64 })
+            #expect(events.contains { $0.status & 0xF0 == 0xE0 && $0.data1 == 0 && $0.data2 == 0x40 })
+            #expect(!events.contains { $0.status & 0xF0 == 0xC0 || $0.status & 0xF0 == 0xB0 })
+            #expect(component(na, 5, [nc]) == 0)                  // NADisposeNoteChannel
+        }
     }
 }

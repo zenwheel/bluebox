@@ -61,7 +61,8 @@ public final class ClassicMusic: @unchecked Sendable {
         for e in events {
             let send: @Sendable () -> Void = { [weak self] in
                 guard let self, self.generation[id, default: 0] == gen else { return }
-                synth.sendMIDIEvent(e.status, data1: e.data1, data2: e.data2)
+                // (The DLS synth asserts, ending the process, at a program past 127.)
+                synth.sendMIDIEvent(e.status, data1: e.data1 & 0x7F, data2: e.data2 & 0x7F)
             }
             if e.delay_ms <= 0 {
                 send()

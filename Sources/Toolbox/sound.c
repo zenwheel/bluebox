@@ -284,6 +284,38 @@ static int16_t *ssp_place(channel *c, const int16_t *pcm, int frames, int *nch)
     return o;
 }
 
+/* Sound to the host's handler.  The host's mixer (AVAudioEngine) refuses a
+ * player at more than 64 times its output's rate with an exception, the
+ * process gone: a rate multiplier of 128 on a 22 kHz sound was enough.  A
+ * sound faster than any real rate goes at a fraction of it, k frames
+ * averaged into one, as long as it was. */
+#define HOST_RATE_MAX 192000.0
+
+static void to_host(int id, const int16_t *pcm, int frames, int nch, double rate, float volume)
+{
+    if (!sound_fn || !pcm || frames <= 0 || nch < 1 || !(rate > 0) || !isfinite(rate))
+        return;
+    if (rate <= HOST_RATE_MAX) {
+        sound_fn(id, pcm, frames, nch, rate, volume, sound_ctx);
+        return;
+    }
+    double k = ceil(rate / HOST_RATE_MAX);
+    int n = (int)(frames / k);
+    int16_t *o = n > 0 ? bb_malloc((size_t)n * (size_t)nch * sizeof *o, BB_BYTES) : NULL;
+    if (!o)
+        return;
+    int step = (int)k;
+    for (int f = 0; f < n; f++)
+        for (int ch = 0; ch < nch; ch++) {
+            int64_t sum = 0;
+            for (int j = 0; j < step; j++)
+                sum += pcm[((size_t)f * (size_t)step + (size_t)j) * (size_t)nch + (size_t)ch];
+            o[(size_t)f * (size_t)nch + (size_t)ch] = (int16_t)(sum / step);
+        }
+    sound_fn(id, o, n, nch, rate / k, volume, sound_ctx);
+    bb_free(o);
+}
+
 static void emit(channel *c, const int16_t *pcm, int frames, int nch, double rate)
 {
     if (frames <= 0 || rate <= 0)
@@ -305,7 +337,7 @@ static void emit(channel *c, const int16_t *pcm, int frames, int nch, double rat
         if (placed)
             pcm = placed;
         heard_keep(c, pcm, frames, nch, rate, vol, start, c->busy_until);
-        sound_fn(c->id, pcm, frames, nch, rate, vol, sound_ctx);
+        to_host(c->id, pcm, frames, nch, rate, vol);
         bb_free(placed);
     }
 }
@@ -317,6 +349,16 @@ void machine_set_midi_handler(machine_midi_fn fn, void *ctx)
 {
     midi_fn = fn;
     midi_ctx = ctx;
+}
+
+/* BLUEBOX_SILENT_SOUND's synthesizer: reads every event as the host's
+ * would and plays nothing (see silent_sound). */
+static void silent_midi(int id, const machine_midi_event *events, int n, void *ctx)
+{
+    (void)id, (void)ctx;
+    volatile uint32_t sum = 0;
+    for (int i = 0; i < n; i++)
+        sum += events[i].delay_ms + events[i].status + events[i].data1 + events[i].data2;
 }
 
 /* What each of the host's synthesizers has been told that lasts: its
@@ -396,6 +438,19 @@ static void synth_note(synth_state *s, const machine_midi_event *e)
     }
 }
 
+/* The host's synthesizer takes channel messages with data of seven bits:
+ * Apple's DLS synthesizer ends the process (an assertion) at a program
+ * change past 127, which a program's own MIDI (NASendMIDI) can make.  The
+ * rest are dropped and the data masked, as the synth_state keeps them. */
+static int midi_for_host(const machine_midi_event *in, int n, machine_midi_event *out)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++)
+        if (in[i].status >= 0x80 && in[i].status < 0xF0)
+            out[k++] = (machine_midi_event){ in[i].delay_ms, in[i].status, in[i].data1 & 127, in[i].data2 & 127 };
+    return k;
+}
+
 void sound_host_midi(int id, const machine_midi_event *events, int n)
 {
     sound_replay_due();
@@ -404,8 +459,21 @@ void sound_host_midi(int id, const machine_midi_event *events, int n)
         memset(s->held, 0, sizeof s->held);
     for (int i = 0; s && i < n; i++)
         synth_note(s, &events[i]);
-    if (midi_fn)
-        midi_fn(id, events, n, midi_ctx);
+    if (!midi_fn)
+        return;
+    if (!n) {
+        midi_fn(id, events, 0, midi_ctx);
+        return;
+    }
+    machine_midi_event local[128];
+    machine_midi_event *ev = n <= 128 ? local : bb_malloc(sizeof *ev * (size_t)n, BB_TAG(machine_midi_event));
+    if (!ev)
+        return;
+    int k = midi_for_host(events, n, ev);
+    if (k)
+        midi_fn(id, ev, k, midi_ctx);
+    if (ev != local)
+        bb_free(ev);
 }
 
 /* A new synthesizer told what the old one had been, a channel at a time:
@@ -442,8 +510,7 @@ static void synth_replay(const synth_state *s)
 void sound_host_pcm(int id, const int16_t *pcm, int frames, int nch, double rate, float volume)
 {
     sound_replay_due();
-    if (sound_fn && frames > 0)
-        sound_fn(id, pcm, frames, nch, rate, volume * output_gain(), sound_ctx);
+    to_host(id, pcm, frames, nch, rate, volume * output_gain());
 }
 
 void sound_host_stop(int id)
@@ -2168,16 +2235,18 @@ static void heard_replay(channel *c)
     for (int i = 0; i < c->nheard; i++) {
         const heard_sound *h = &c->heard[i];
         if (h->start_ns > at && h->start_ns - at < REPLAY_GAP_MAX_NS) {
-            uint32_t frames = (uint32_t)((double)(h->start_ns - at) / 1e9 * h->rate);
+            double qrate = h->rate < HOST_RATE_MAX ? h->rate : HOST_RATE_MAX;
+            uint32_t frames = (uint32_t)((double)(h->start_ns - at) / 1e9 * qrate);
             int16_t *quiet = frames ? bb_calloc((size_t)frames * (size_t)h->nch, sizeof *quiet, BB_BYTES) : NULL;
             if (quiet)
-                sound_fn(c->id, quiet, (int)frames, h->nch, h->rate, h->volume, sound_ctx);
+                to_host(c->id, quiet, (int)frames, h->nch, qrate, h->volume);
             bb_free(quiet);
         }
-        uint32_t skip = h->start_ns < now ? (uint32_t)((double)(now - h->start_ns) / 1e9 * h->rate) : 0;
+        double played = h->start_ns < now ? (double)(now - h->start_ns) / 1e9 * h->rate : 0;
+        uint32_t skip = played < h->frames ? (uint32_t)played : h->frames;
         if (skip < h->frames)
-            sound_fn(c->id, h->pcm + (size_t)skip * (size_t)h->nch, (int)(h->frames - skip), h->nch, h->rate,
-                     h->volume, sound_ctx);
+            to_host(c->id, h->pcm + (size_t)skip * (size_t)h->nch, (int)(h->frames - skip), h->nch, h->rate,
+                    h->volume);
         at = h->end_ns;
     }
 }
@@ -2257,8 +2326,12 @@ void sound_reset(void)
     output_reset();
     sound_input_reset();
     const char *silent = getenv("BLUEBOX_SILENT_SOUND");
-    if (!sound_fn && silent && *silent && strcmp(silent, "0") != 0)
-        machine_set_sound_handler(silent_sound, NULL);
+    if (silent && *silent && strcmp(silent, "0") != 0) {
+        if (!sound_fn)
+            machine_set_sound_handler(silent_sound, NULL);
+        if (!midi_fn)
+            machine_set_midi_handler(silent_midi, NULL);
+    }
 }
 
 

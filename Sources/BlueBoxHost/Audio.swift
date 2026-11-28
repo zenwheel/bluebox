@@ -17,8 +17,20 @@ public final class ClassicAudio: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "bluebox.audio")
     /* Touched only on `queue`.  scheduled: seconds of sound given to the
-     * player since it last started. */
-    private var players: [Int32: (node: AVAudioPlayerNode, format: AVAudioFormat, scheduled: Double)] = [:]
+     * player since it last started; until: when what it was given has
+     * played (the host's uptime, ns). */
+    private var players: [Int32: (node: AVAudioPlayerNode, format: AVAudioFormat, scheduled: Double, until: UInt64)] = [:]
+    /// Every channel the machine opens has an id of its own (SndPlay with
+    /// no channel opens one a sound), and each had a player attached to the
+    /// engine for good: an hour of a game's sound effects was thousands of
+    /// players, and attaching one more takes longer the more there are.
+    /// Past this many, players that have played out for `idleGrace` go
+    /// when a new one comes (a channel that plays again gets a new one).
+    private let sweepAbove = 16
+    private let idleGrace: UInt64 = 1_000_000_000
+
+    /// The players attached (for tests).
+    public var playerCount: Int { queue.sync { players.count } }
     /// More waiting to play than this when the next sound comes is sound
     /// that fell behind: the machine paces its channels by its clock and
     /// keeps at most about a tenth of a second ahead.
@@ -60,7 +72,12 @@ public final class ClassicAudio: @unchecked Sendable {
                 self.engine.pause()
             } else {
                 if !self.engine.isRunning { try? self.engine.start() }
-                for (channel, entry) in self.players where entry.scheduled > 0 { self.start(channel) }
+                // What waited plays from now (it may not be swept before).
+                let now = DispatchTime.now().uptimeNanoseconds
+                for (channel, entry) in self.players where entry.scheduled > 0 {
+                    self.players[channel]?.until = now + UInt64(entry.scheduled * 1e9)
+                    self.start(channel)
+                }
             }
         }
     }
@@ -72,6 +89,7 @@ public final class ClassicAudio: @unchecked Sendable {
             for (channel, entry) in self.players {
                 entry.node.stop()
                 self.players[channel]?.scheduled = 0
+                self.players[channel]?.until = 0
             }
         }
     }
@@ -82,10 +100,13 @@ public final class ClassicAudio: @unchecked Sendable {
             queue.async {
                 self.players[channel]?.node.stop()
                 self.players[channel]?.scheduled = 0
+                self.players[channel]?.until = 0
             }
             return
         }
-        guard frames > 0, channels >= 1, channels <= 2,
+        // A rate the mixer refuses is an exception Swift cannot catch (the
+        // machine keeps its rates below 192 kHz; this is the last guard).
+        guard frames > 0, channels >= 1, channels <= 2, rate.isFinite, rate > 0, rate <= 192_000,
               let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
                                          channels: AVAudioChannelCount(channels), interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))
@@ -112,21 +133,25 @@ public final class ClassicAudio: @unchecked Sendable {
             }
         }
         var entry = players[channel]
+        let now = DispatchTime.now().uptimeNanoseconds
         if entry == nil || entry!.format != format {
             if let old = entry?.node {
                 old.stop()
                 engine.detach(old)
             }
+            if entry == nil && players.count >= sweepAbove && !suspended { sweep(now: now) }
             let node = AVAudioPlayerNode()
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
-            entry = (node, format, 0)
+            entry = (node, format, 0, 0)
             players[channel] = entry
         }
         let node = entry!.node
+        let seconds = Double(buffer.frameLength) / format.sampleRate
+        entry!.until = max(entry!.until, now) + UInt64(seconds * 1e9)
         if suspended { // what came just before: it waits with the rest
             node.scheduleBuffer(buffer, completionHandler: nil)
-            entry!.scheduled += Double(buffer.frameLength) / format.sampleRate
+            entry!.scheduled += seconds
             players[channel] = entry
             return
         }
@@ -140,12 +165,23 @@ public final class ClassicAudio: @unchecked Sendable {
         if backlog(node, scheduled: entry!.scheduled) > maxBacklog {
             node.stop()
             entry!.scheduled = 0
+            entry!.until = now + UInt64(seconds * 1e9)
         }
         node.volume = volume
         node.scheduleBuffer(buffer, completionHandler: nil)
         entry!.scheduled += Double(buffer.frameLength) / format.sampleRate
         players[channel] = entry
         if !node.isPlaying { start(channel) }
+    }
+
+    /// On `queue`: the players whose sound has played out a while ago
+    /// stopped and detached.
+    private func sweep(now: UInt64) {
+        for (channel, entry) in players where entry.until + idleGrace < now {
+            entry.node.stop()
+            engine.detach(entry.node)
+            players.removeValue(forKey: channel)
+        }
     }
 
     /// On `queue`: the channel's player playing.  The engine can stop under
