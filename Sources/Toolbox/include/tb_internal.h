@@ -608,6 +608,23 @@ void display_set_transient(bool on, int16_t top, int16_t left, int16_t bottom, i
 bool display_live_window_drag(void);
 void display_window_drag(gaddr w, int dh, int dv);
 void display_window_drag_done(void);
+/* A window move shown whole (wm_hold.c): what the windows show kept as
+ * they are about to be covered by w's structure moved by dh, dv (shown:
+ * w is on the screen already; wmhold_will_cover in qd_internal.h for any
+ * area); a window gone; a live drag begun; the drop, before the move; how
+ * far the window moved; after it (the hold then waits for the updates);
+ * and the check at safe points.  display_hold_release lets the hold go
+ * once the host has the windows as they are (display.c). */
+void wmhold_will_cover_window(gaddr w, int dh, int dv, bool shown);
+void wmhold_forget(gaddr w);
+void wmhold_drag_begin(gaddr w);
+void wmhold_drop(gaddr w);
+void wmhold_moved(int dh, int dv);
+void wmhold_settle(void);
+void wmhold_poll(void);
+void display_hold_release(void);
+/* Between BeginUpdate and EndUpdate (wm.c). */
+bool wm_in_update(void);
 /* Scripted input (events.c): apply the steps due by `now`; the next one's time. */
 void events_script_pump(uint64_t now);
 uint64_t events_script_next_at(void);

@@ -1,0 +1,285 @@
+import CCore
+import CPU68K
+import Foundation
+import Testing
+import Toolbox
+
+/// What the presenters showed, looked at from DragWindow's tracking.
+nonisolated(unsafe) private var dragLook: () -> Void = {}
+
+extension BlueBox {
+    /// A window dragged is shown whole (wm_hold.c, present_hold.c): the
+    /// windows behind it show their own pixels where it was, during the
+    /// drag and after the drop until their updates are drawn, and the
+    /// program's own screen and regions are as they always were.
+    @Suite struct SmoothDrag {
+        func rect(_ t: Int, _ l: Int, _ b: Int, _ r: Int) -> UInt32 {
+            let p = tb_NewPtr(8, false, true)
+            for (i, v) in [t, l, b, r].enumerated() { wr16(p + UInt32(i * 2), UInt16(bitPattern: Int16(v))) }
+            return p
+        }
+
+        func bbox(_ rgn: UInt32) -> [Int] { (0..<4).map { Int(Int16(bitPattern: rd16(rd32(rgn) + 2 + UInt32($0 * 2)))) } }
+
+        /// The pixel at (h, v) as a host surface showing the rectangle
+        /// [top, left, bottom, right] would draw it (the CPU path).
+        func shown(_ r: [Int], _ h: Int, _ v: Int) -> [UInt8] {
+            let w = r[3] - r[1], ht = r[2] - r[0]
+            var out = [UInt8](repeating: 0, count: w * ht * 4)
+            let bands: [Int32] = [Int32(r[0]), Int32(r[2])]
+            machine_screen_rgba_bands(Int32(r[1]), Int32(r[0]), Int32(w), Int32(ht), bands, 1, nil, false, &out)
+            let i = ((v - r[0]) * w + (h - r[1])) * 4
+            return Array(out[i..<i + 3])
+        }
+
+        /// The same through the GPU presenter (nil without one).
+        func gpuShown(_ r: [Int], _ h: Int, _ v: Int) -> [UInt8]? {
+            let w = r[3] - r[1], ht = r[2] - r[0]
+            var out = [UInt8](repeating: 0, count: w * ht * 4)
+            guard present_offscreen(Double(r[1]), Double(r[0]), Double(w), Double(ht), Int32(w), Int32(ht), nil, false,
+                                    &out) else { return nil }
+            let i = ((v - r[0]) * w + (h - r[1])) * 4
+            return Array(out[i..<i + 3])
+        }
+
+        func screen(_ h: Int, _ v: Int) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: 4)
+            machine_screen_rgba(Int32(h), Int32(v), 1, 1, &px)
+            return Array(px[0..<3])
+        }
+
+        /// The host's pass over the windows: read, placed, and its next look.
+        func hostLooks() {
+            var list = [machine_window](repeating: machine_window(), count: 64)
+            _ = machine_windows_version()
+            _ = machine_windows(&list, 64)
+            _ = machine_windows_version()
+        }
+
+        let black: [UInt8] = [0, 0, 0], white: [UInt8] = [255, 255, 255]
+
+        /// A black document window, and a white one opened over it.
+        func twoWindows() -> (back: UInt32, front: UInt32) {
+            let back = tb_NewCWindow(0, rect(60, 40, 400, 500), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460))
+            tb_ValidRect(rect(0, 0, 340, 460))
+            let front = tb_NewCWindow(0, rect(100, 100, 200, 300), 0, 1, 5, 0xFFFF_FFFF, 0, 0) // movableDBoxProc
+            tb_SetPort(front)
+            tb_ValidRect(rect(0, 0, 100, 200))
+            return (back, front)
+        }
+
+        /// Drag w from (h, v) by (dh, dv) in its tracking, with a look
+        /// midway.
+        func drag(_ w: UInt32, from h: Int, _ v: Int, by dh: Int, _ dv: Int, look: @escaping () -> Void) {
+            dragLook = look
+            machine_set_savepoint_handler({ _, _ in dragLook() }, nil)
+            defer {
+                machine_set_savepoint_handler(nil, nil)
+                dragLook = {}
+                events_note_savepoint() // the step's count taken, then dropped
+                events_note_savepoint()
+                machine_script_clear()
+            }
+            machine_post_mouse(Int32(h), Int32(v), 1)
+            tb_FlushEvents(-1, 0)
+            let t0 = machine_instruction_count()
+            machine_script_add(t0 + 100_000, 1, Int32(h + dh), Int32(v + dv), -1)
+            machine_script_add(t0 + 200_000, 11, Int32(MACHINE_SAVEPOINT_SAVE), 0, 0)
+            machine_script_add(t0 + 300_000, 1, Int32(h + dh), Int32(v + dv), 0)
+            tb_DragWindow(w, UInt32(v) << 16 | UInt32(h), rect(20, 0, 700, 1000))
+        }
+
+        /// Rootless windows: while the front window is dragged, the window
+        /// behind shows its own black where the front one was (not the
+        /// front one's white, a ghost of it), and the dragged window's
+        /// surface shows it.  After the drop the program's screen there is
+        /// erased and waits for its update, as on a Mac, but the
+        /// presenters still show the black until the update is drawn and
+        /// the host has the windows where they went.
+        @Test func aLiveDragShowsNoGhostAndNoErasedArea() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_live_window_drag(true)
+            defer {
+                machine_set_live_window_drag(false)
+                present_hold_end()
+            }
+            let (back, front) = twoWindows()
+            let b = bbox(WindowRecord_strucRgn(back)), f0 = bbox(WindowRecord_strucRgn(front))
+            #expect(screen(200, 150) == white) // the front window's content
+            var during: [[UInt8]] = []
+            drag(front, from: f0[1] + 100, f0[0] + 8, by: 150, 150) {
+                during = [self.shown(b, 200, 150), self.shown(f0, 200, 150), self.screen(200, 150)]
+                if let g = self.gpuShown(b, 200, 150) { during.append(g) }
+                if let g = self.gpuShown(f0, 200, 150) { during.append(g) }
+            }
+            #expect(during.count >= 3)
+            if during.count >= 3 {
+                #expect(during[0] == black) // behind: its own pixels
+                #expect(during[1] == white) // the dragged window, where the host has it
+                #expect(during[2] == white) // the program's screen untouched
+            }
+            if during.count == 5 {
+                #expect(during[3] == black)
+                #expect(during[4] == white)
+            }
+            let f1 = bbox(WindowRecord_strucRgn(front))
+            #expect(f1 == [f0[0] + 150, f0[1] + 150, f0[2] + 150, f0[3] + 150])
+            // Dropped: the program's screen as the Window Manager left it,
+            // erased with an update to come; the presenters hold.
+            #expect(screen(200, 150) == white)
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(back)) == 0)
+            #expect(present_hold_on())
+            #expect(shown(b, 200, 150) == black)
+            #expect(shown(f1, 300, 300) == white) // the moved window where the host takes it
+            #expect(shown(f0, 300 - 150, 300 - 150) == white) // and where the host had it
+            // The update drawn: the hold waits for the host's look.
+            tb_BeginUpdate(back)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460))
+            tb_EndUpdate(back)
+            #expect(present_hold_on())
+            hostLooks()
+            #expect(!present_hold_on())
+            #expect(shown(b, 200, 150) == screen(200, 150))
+            #expect(shown(f1, 300, 300) == screen(300, 300))
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
+        /// A window behind another, dragged, shows its own pixels where the
+        /// other hides it (kept when the other covered it), not the
+        /// other's.
+        @Test func aWindowDraggedFromBehindShowsItself() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_live_window_drag(true)
+            defer {
+                machine_set_live_window_drag(false)
+                present_hold_end()
+            }
+            let (back, front) = twoWindows()
+            let b = bbox(WindowRecord_strucRgn(back))
+            var seen: [UInt8] = []
+            drag(back, from: b[1] + 100, b[0] + 8, by: 0, 0) {
+                seen = self.shown(b, 200, 150) // under the front window
+            }
+            #expect(seen == black)
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
+        /// The whole screen in one window (the outline drag): after the
+        /// drop the presenters show the screen as it was until the updates
+        /// are drawn, then the screen as it is, with no host to wait for.
+        @Test func anOutlineDragHoldsTheScreenUntilTheUpdates() {
+            launchTestApp()
+            _ = initToolbox()
+            defer { present_hold_end() }
+            let (back, front) = twoWindows()
+            let f0 = bbox(WindowRecord_strucRgn(front))
+            let full = [0, 0, 768, 1024]
+            drag(front, from: f0[1] + 100, f0[0] + 8, by: 150, 150) {}
+            #expect(screen(200, 150) == white)
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(back)) == 0)
+            #expect(present_hold_on())
+            #expect(shown(full, 200, 150) == white) // the front window as it was there
+            #expect(shown(full, 300, 300) == black) // not yet here
+            tb_BeginUpdate(back)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460))
+            tb_EndUpdate(back)
+            #expect(!present_hold_on())
+            #expect(shown(full, 200, 150) == black)
+            #expect(shown(full, 300, 300) == white)
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
+        /// A desk accessory (Key Caps) dragged off a program's black window:
+        /// the window shows its black there during the drag and after it,
+        /// until the program's event calls have its update drawn; Key
+        /// Caps's own surface shows Key Caps.
+        @Test func aDeskAccessoryDraggedOffAWindow() {
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            // The desk accessories in the System Folder as a first run puts
+            // them there, whatever tests before this one threw away.
+            if let sys = machine_system_folder().map({ String(cString: $0) }) {
+                try? FileManager.default.removeItem(atPath: sys + "/Preferences/Blue Box Desk Accessories")
+                _ = da_install_into(sys)
+            }
+            let appleTitle = tb_NewPtr(4, false, true)
+            guestPString("\u{14}", at: appleTitle)
+            let apple = tb_NewMenu(1, appleTitle)
+            tb_AppendResMenu(apple, Int32(bitPattern: 0x4452_5652))
+            tb_InsertMenu(apple, 0)
+            machine_set_live_window_drag(true)
+            defer {
+                machine_set_live_window_drag(false)
+                present_hold_end()
+            }
+            let back = tb_NewCWindow(0, rect(60, 40, 600, 800), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 540, 760))
+            tb_ValidRect(rect(0, 0, 540, 760))
+            let name = tb_NewPtr(256, false, true)
+            guestPString("\0Key Caps", at: name)
+            let rn = tb_OpenDeskAcc(name)
+            let calc = tb_FrontWindow()
+            #expect(rn < 0 && calc != 0 && calc != back)
+            let ev = tb_NewPtr(16, false, true)
+            while tb_GetNextEvent(-1, ev) != 0 {} // its update drawn
+            let b = bbox(WindowRecord_strucRgn(back)), c0 = bbox(WindowRecord_strucRgn(calc))
+            let (mh, mv) = ((c0[1] + c0[3]) / 2, (c0[0] + c0[2]) / 2) // the middle of it
+            let calcPixel = screen(mh, mv)
+            #expect(calcPixel != black || screen(mh + 1, mv) != black)
+            var during: [[UInt8]] = []
+            let (dh, dv) = (300, 200)
+            drag(calc, from: c0[1] + 20, c0[0] + 5, by: dh, dv) {
+                during = [self.shown(b, mh, mv), self.shown(c0, mh, mv)]
+            }
+            #expect(during == [black, calcPixel])
+            let c1 = bbox(WindowRecord_strucRgn(calc))
+            #expect(c1 == [c0[0] + dv, c0[1] + dh, c0[2] + dv, c0[3] + dh])
+            #expect(present_hold_on())
+            #expect(shown(b, mh, mv) == black)
+            #expect(shown(c1, mh + dh, mv + dv) == calcPixel)
+            // The program's event calls: the window's update, then the host's look.
+            for _ in 0..<4 where tb_GetNextEvent(-1, ev) != 0 {
+                if rd16(ev) == 6 && rd32(ev + 2) == back { // updateEvt: the program redraws its black
+                    tb_BeginUpdate(back)
+                    tb_SetPort(back)
+                    tb_PaintRect(rect(0, 0, 540, 760))
+                    tb_EndUpdate(back)
+                }
+            }
+            hostLooks()
+            #expect(!present_hold_on())
+            #expect(screen(mh, mv) == black)
+            #expect(shown(c1, mh + dh, mv + dv) == screen(mh + dh, mv + dv))
+            tb_CloseDeskAcc(rn)
+            tb_DisposeWindow(back)
+        }
+
+        /// A program that never draws its update: the hold ends anyway, a
+        /// third of a second on.
+        @Test func aHoldEndsWithoutTheUpdate() {
+            launchTestApp()
+            _ = initToolbox()
+            defer { present_hold_end() }
+            let (back, front) = twoWindows()
+            let f0 = bbox(WindowRecord_strucRgn(front))
+            drag(front, from: f0[1] + 100, f0[0] + 8, by: 150, 150) {}
+            #expect(present_hold_on())
+            wr32(UInt32(LM_Ticks), rd32(UInt32(LM_Ticks)) &+ 30)
+            machine_screen_publish()
+            #expect(!present_hold_on())
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+    }
+}

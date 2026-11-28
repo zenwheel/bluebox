@@ -535,6 +535,7 @@ typedef struct {
     int32_t x, y, w, h, depth, brightness;
     uint32_t base, row_bytes;
     uint8_t clut[256][3], lut[3][256];
+    uint64_t hold; /* present_hold_gen: a hold begun or ended changes everything */
 } shadow_head;
 /* After it, not compared: the rows written this host has seen (dirty.c),
  * and its looks since it last compared everything. */
@@ -633,10 +634,22 @@ int machine_screen_changed_rows(int x, int y, int w, int h, uint8_t *shadow, siz
     const uint8_t (*lut)[256] = video_output_lut();
     if (lut)
         memcpy(head.lut, lut, sizeof head.lut);
+    head.hold = present_hold_gen();
     if (!all && memcmp(shadow, &head, sizeof head) != 0) {
         memcpy(shadow, &head, sizeof head);
         all = true;
     }
+    /* A window move shown whole: what is held changes only when the hold
+     * does (its rows written meanwhile are looked at when it ends). */
+    if (present_hold_on()) {
+        if (!all)
+            return 0;
+        present_hold_taken(head.hold);
+        bands[0] = y;
+        bands[1] = y + h;
+        return 1;
+    }
+    present_hold_taken(head.hold);
     /* Only the rows written since the last look are compared (dirty.c);
      * everything now and then, and always when writes aren't tracked. */
     shadow_tail *tail = (shadow_tail *)(void *)(shadow + sizeof head);
@@ -685,7 +698,8 @@ void machine_screen_rgba_bands(int x, int y, int w, int h, const int32_t *bands,
             continue;
         size_t first = (size_t)(r0 - y) * (size_t)w, count = (size_t)(r1 - r0) * (size_t)w;
         uint32_t *px = (uint32_t *)(void *)(out + first * 4);
-        machine_screen_rgba(x, r0, w, r1 - r0, (uint8_t *)px);
+        if (!present_hold_rgba(x, y, w, h, r0, r1, out))
+            machine_screen_rgba(x, r0, w, r1 - r0, (uint8_t *)px);
         if (shape)
             for (size_t k = 0; k < count; k++)
                 if (!shape[first + k])

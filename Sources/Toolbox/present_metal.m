@@ -206,6 +206,11 @@ static id<MTLCommandBuffer> last_cmd, last_copy;
  * since. */
 static uint64_t dirty_seen, progress_seen;
 static int since_full;
+/* A window move shown whole (present_hold.c): the hold drawn last, and the
+ * moved window's own pixels for the surface showing it. */
+static uint64_t hold_seen;
+static bool holding;
+static id<MTLBuffer> hold_win;
 
 static bool vsync_wanted, thread_running;
 static uint64_t vsync_count;
@@ -499,6 +504,16 @@ static int update_copy(int32_t *bands, bool force, bool *all, bool *scanned, id<
     *all = force || !copy_valid || memcmp(&st, &shown_state, sizeof st) != 0;
     *scanned = false;
     *copy = nil;
+    uint64_t hg = present_hold_gen();
+    if (hg != hold_seen) {
+        *all = true;
+        hold_seen = hg;
+        holding = present_hold_on();
+    }
+    /* Held: the copy changes only when the hold does (the rows written
+     * meanwhile are taken when it ends). */
+    if (holding && !*all)
+        return 0;
     /* The rows written since the last refresh (dirty.c): none, and nothing
      * is to be done.  Everything is looked at once a second while the
      * emulator runs, in case a writer wasn't seen. */
@@ -535,6 +550,25 @@ static int update_copy(int32_t *bands, bool force, bool *all, bool *scanned, id<
     }
     if (!rows_buf)
         return 0;
+    if (holding) {
+        wait_gpu(); /* the GPU done with the copy before it changes */
+        hold_win = nil;
+        if (present_hold_copy(&st, rows_buf.contents, len)) {
+            id<MTLBuffer> win = [device newBufferWithLength:len options:MTLResourceStorageModeShared];
+            if (win && present_hold_window_copy(&st, win.contents, len))
+                hold_win = win;
+            if (path == PATH_MANAGED)
+                [rows_buf didModifyRange:NSMakeRange(0, len)];
+            bands[0] = 0;
+            bands[1] = st.height;
+            shown_state = st;
+            copy_valid = true;
+            present_hold_taken(hg);
+            return 1;
+        }
+        holding = false; /* the screen changed form: shown as it is */
+    }
+    present_hold_taken(hg);
     int n;
     /* Zero-copy: many rows written are copied by the GPU from the screen's
      * own pages (the processor copies nothing); a few by the processor, as
@@ -680,6 +714,15 @@ static void encode(id<MTLCommandBuffer> cmd, PresentSurface *s, id<MTLTexture> t
     u.cx0 = (int)floor(s->x), u.cy0 = (int)floor(s->y);
     u.cx1 = (int)ceil(s->x + s->w) - 1, u.cy1 = (int)ceil(s->y + s->h) - 1;
     id<MTLBuffer> src = rows_buf;
+    /* The window a held move moved: its own pixels, wherever the host
+     * has it. */
+    int ox, oy;
+    if (holding && hold_win && present_hold_source(s->x, s->y, s->w, s->h, &ox, &oy)) {
+        src = hold_win;
+        u.origin[0] -= (float)ox, u.origin[1] -= (float)oy;
+        u.shape_x -= ox, u.shape_y -= oy;
+        u.cx0 -= ox, u.cy0 -= oy, u.cx1 -= ox, u.cy1 -= oy;
+    }
     uint32_t clut[256];
     for (int i = 0; i < 256; i++)
         clut[i] = (uint32_t)st->clut[i][0] | (uint32_t)st->clut[i][1] << 8 | (uint32_t)st->clut[i][2] << 16;

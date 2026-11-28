@@ -259,6 +259,15 @@ screen is scaled up to fill the display, with black around it (`--screen
 whole screen for the first time gets `screen 1024x768` from its next run;
 `screen display` keeps the display's size, `screen default` forgets it.
 
+Rootless, a window dragged by its title bar (a program's or a desk
+accessory's, such as the Calculator or Key Caps over a document) moves with
+the pointer, and the windows behind it show their own contents where it
+was, during the drag and after the drop until their programs have drawn
+them again. With the whole screen in a window the drag shows the Mac's gray
+outline, and the screen changes at the drop only once what the move
+uncovered is drawn. Nothing changes for the program: it sees the same
+screen, update events and regions as before.
+
 Command keys go to the program, as on a Mac, Command-Q too. The host keeps
 a few, in a window, in the whole screen and rootless:
 

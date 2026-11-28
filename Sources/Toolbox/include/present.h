@@ -116,6 +116,35 @@ void present_cpu_refresh_done(uint64_t seq, bool shown);
 /* How long the emulator waited for a refresh, for the statistics. */
 void present_note_hold(uint64_t ns);
 
+/* ---- A window move shown whole (present_hold.c) ---- */
+
+/* The machine's thread: from now on the presenters show page (a copy of
+ * the screen in its form, bb_host_malloc'd, taken over) instead of the
+ * screen, and a surface showing the rectangle (x, y, w, h), or that
+ * rectangle moved as present_hold_moved says, shows win (a page the same
+ * form holding that window's pixels at the rectangle; NULL: none) there.
+ * Ended by present_hold_end, from any thread. */
+void present_hold_begin(uint8_t *page, uint8_t *win, int x, int y, int w, int h);
+void present_hold_moved(int dh, int dv);
+void present_hold_end(void);
+bool present_hold_on(void);
+/* A number that changes when a hold begins or ends; the presenters say
+ * which they have drawn (present_hold_taken), and present_hold_ready
+ * says whether they have drawn the last (or none is shown). */
+uint64_t present_hold_gen(void);
+void present_hold_taken(uint64_t gen);
+bool present_hold_ready(void);
+/* The presenters: the held page, or the window's, copied into rows (the
+ * screen's form st, len bytes); false if no hold or another form. */
+bool present_hold_copy(const present_state *st, uint8_t *rows, size_t len);
+bool present_hold_window_copy(const present_state *st, uint8_t *rows, size_t len);
+/* Whether a surface showing (x, y, w, h) shows the moved window: its
+ * pixels are in the window's page at (x - *ox, y - *oy). */
+bool present_hold_source(double x, double y, double w, double h, int *ox, int *oy);
+/* The CPU path: rows [r0, r1) of the rectangle (x, y, w, h) as RGBA from
+ * what is held (out is the whole rectangle's); false if nothing is. */
+bool present_hold_rgba(int x, int y, int w, int h, int r0, int r1, uint8_t *out);
+
 /* ---- Guest memory moving under the presenter ---- */
 
 /* The host pages [lo, lo + len) are about to be unmapped or mapped again

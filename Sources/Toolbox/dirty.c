@@ -190,6 +190,7 @@ static void verify(void);
 
 void machine_screen_publish(void)
 {
+    wmhold_poll(); /* a window move's hold over (wm_hold.c) */
     if (!dirty_mode() || !g_mem)
         return;
     int w, h;

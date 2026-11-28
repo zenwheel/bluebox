@@ -12,6 +12,7 @@
 
 #include "machine.h"
 #include "ppc.h"
+#include "present.h"
 #include "qd_internal.h"
 #include "hw68k.h"
 #include "tb_internal.h"
@@ -131,11 +132,40 @@ void display_window_drag_done(void)
     publish_windows(true);
 }
 
+/* A window move's hold (wm_hold.c) let go: at once when no host shows
+ * the windows themselves; else once the host has read the windows as they
+ * are now and placed them (its next look after the read: it reads them
+ * and places every one in the same pass), so no window's surface shows
+ * the place it left.  A host that stops looking lets go after a while. */
+enum { RELEASE_WAIT_NS = 500000000 };
+BB_HOST static bool release_wanted;
+BB_HOST static uint32_t release_version, host_read;
+BB_HOST static uint64_t release_at;
+
+void display_hold_release(void)
+{
+    if (!live_drag) {
+        present_hold_end();
+        return;
+    }
+    pthread_mutex_lock(&lock);
+    release_wanted = true;
+    release_version = win_version;
+    release_at = present_now_ns();
+    pthread_mutex_unlock(&lock);
+}
+
 uint32_t machine_windows_version(void)
 {
     pthread_mutex_lock(&lock);
     uint32_t v = win_version;
+    bool end = release_wanted &&
+               ((int32_t)(host_read - release_version) >= 0 || present_now_ns() - release_at > RELEASE_WAIT_NS);
+    if (end)
+        release_wanted = false;
     pthread_mutex_unlock(&lock);
+    if (end)
+        present_hold_end();
     return v;
 }
 
@@ -143,6 +173,7 @@ uint32_t machine_windows_version(void)
 int machine_windows(machine_window *out, int max)
 {
     pthread_mutex_lock(&lock);
+    host_read = win_version;
     int n = nwins < max ? nwins : max;
     for (int i = 0; i < n; i++)
     {

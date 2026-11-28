@@ -16,6 +16,7 @@
 #include "carbon_hi.h"
 #include "hw68k.h"
 #include "machine.h"
+#include "present.h"
 #include "tb_internal.h"
 #include "thme.h"
 
@@ -1657,6 +1658,7 @@ static gaddr new_window(gaddr storage, qrect bounds, gaddr title, bool vis, int1
         call_wdef(w, wCalcRgns, 0);
     tb_SetPort(saved);
     if (vis) {
+        wmhold_will_cover_window(w, 0, 0, false);
         update_active();
         repaint_rgn_of(w);
     } else {
@@ -1730,6 +1732,7 @@ static void close_window(gaddr w, bool keep_parts)
 {
     late_frames_finish(); /* a 3D frame waiting for it, shown while it is there */
     bool was_visible = wvisible(w);
+    wmhold_forget(w);
     /* Only the front window closing makes the one behind it active: one
      * further back changes no highlighting.  Photoshop 6 makes a window at
      * the back and disposes of it as it zooms, and keeps its document
@@ -1841,6 +1844,7 @@ void tb_ShowWindow(gaddr w)
         return;
     WindowRecord_set_visible(w, 1);
     call_wdef(w, wCalcRgns, 0);
+    wmhold_will_cover_window(w, 0, 0, false);
     update_active();
     repaint_rgn_of(w);
     appearance_sound(fourcc(window_sound(w, "opn")));
@@ -1879,6 +1883,8 @@ void tb_ShowHide(gaddr w, int8_t flag)
     hrgn_init(&s);
     WindowRecord_set_visible(w, flag ? 1 : 0);
     call_wdef(w, wCalcRgns, 0);
+    if (flag)
+        wmhold_will_cover_window(w, 0, 0, false);
     rgn_read(WindowRecord_strucRgn(w), &s);
     repaint(&s);
     hrgn_free(&s);
@@ -1895,6 +1901,8 @@ static void bring_to_front(gaddr w)
 {
     if (same_window(wlist(), w))
         return;
+    if (wvisible(w))
+        wmhold_will_cover_window(w, 0, 0, true);
     unlink_window(w);
     link_behind(w, IN_FRONT);
     repaint_rgn_of(w);
@@ -1941,6 +1949,8 @@ void tb_SendBehind(gaddr w, gaddr behind)
     hrgn s;
     hrgn_init(&s);
     rgn_read(WindowRecord_strucRgn(w), &s);
+    if (wvisible(w))
+        wmhold_will_cover(&s, 0);
     unlink_window(w);
     link_behind(w, behind);
     update_active();
@@ -2266,7 +2276,10 @@ void tb_EndUpdate(gaddr w)
     if (w == update_window && (dh != update_dh || dv != update_dv))
         tb_OffsetRgn(GrafPort_visRgn(w), (int16_t)(dh - update_dh), (int16_t)(dv - update_dv));
     update_window = 0;
+    wmhold_poll(); /* a move's hold may be over */
 }
+
+bool wm_in_update(void) { return update_window != 0; }
 
 /* Windows Blue Box puts up as a screen (AGL's and DrawSprocket's full
  * screen): on a Mac the program drew on the display itself, with no window
@@ -2490,9 +2503,11 @@ void tb_MoveWindow(gaddr w, int16_t h, int16_t v, int8_t front)
     hrgn_init(&now);
     rgn_read(WindowRecord_strucRgn(w), &old);
     bool vis = wvisible(w);
-    if (vis)
-        visible_struct(w, &shown);
     qrect before = global_content(w);
+    if (vis) {
+        wmhold_will_cover_window(w, h - before.left, v - before.top, true);
+        visible_struct(w, &shown);
+    }
     gaddr saved = qd_port();
     tb_SetPort(w);
     tb_MovePortTo(h, v);
@@ -2639,7 +2654,10 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, int16_t axis,
         if (live) {
             dh = ndh;
             dv = ndv;
-            display_window_drag(live, dh, dv);
+            /* Moved on the host once the presenters show what was behind
+             * it (wm_hold.c). */
+            if (present_hold_ready())
+                display_window_drag(live, dh, dv);
         } else if (ndh != dh || ndv != dv || !shown) {
             if (shown)
                 qd_fill_region(wmgr_port(), &moved, pat, patXor);
@@ -2672,8 +2690,19 @@ void tb_DragWindow(gaddr wp, uint32_t p, gaddr rp)
         return;
     int nx, ny;
     if (complete_action(wp, MACHINE_ACTION_MOVE, &nx, &ny)) {
+        /* The host moved its window already: shown whole meanwhile. */
+        bool held = display_live_window_drag() && wvisible(wp);
+        qrect b0 = rgn_bbox(WindowRecord_strucRgn(wp));
+        if (held)
+            wmhold_drag_begin(wp);
         tb_MoveWindow(wp, (int16_t)nx, (int16_t)ny, 0);
+        if (held) {
+            qrect b1 = rgn_bbox(WindowRecord_strucRgn(wp));
+            wmhold_moved(b1.left - b0.left, b1.top - b0.top);
+        }
         tb_SelectWindow(wp);
+        if (held)
+            wmhold_settle();
         return;
     }
     /* A second click in the title bar without moving it collapses or
@@ -2691,18 +2720,28 @@ void tb_DragWindow(gaddr wp, uint32_t p, gaddr rp)
         return;
     }
     gaddr live = display_live_window_drag() && wvisible(wp) ? wp : 0;
+    /* Shown whole: the windows behind it with their own pixels while it
+     * moves, and the screen as it was until the updates the move leaves
+     * are drawn (wm_hold.c). */
+    if (live)
+        wmhold_drag_begin(wp);
     int32_t d = drag_track(WindowRecord_strucRgn(wp), p, rp, 0, 0, live);
     int16_t dh = pt_h((uint32_t)d), dv = pt_v((uint32_t)d);
     last_w = dh || dv ? 0 : wp;
     last_ticks = now;
     last_p = p;
     if (dh || dv) {
-        qrect c = global_content(wp);
+        if (!live)
+            wmhold_drop(wp);
+        qrect c = global_content(wp), b0 = rgn_bbox(WindowRecord_strucRgn(wp));
         tb_MoveWindow(wp, (int16_t)(c.left + dh), (int16_t)(c.top + dv), 0);
+        qrect b1 = rgn_bbox(WindowRecord_strucRgn(wp));
+        wmhold_moved(b1.left - b0.left, b1.top - b0.top);
     }
     if (live) /* the window where the host showed it last, its pixels moved there */
         display_window_drag_done();
     tb_SelectWindow(wp);
+    wmhold_settle();
 }
 
 int32_t tb_GrowWindow(gaddr w, uint32_t startp, gaddr rp)
