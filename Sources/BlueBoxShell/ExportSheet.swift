@@ -12,13 +12,15 @@ import UniformTypeIdentifiers
 
 extension ShellModel {
     /// Make the exported application: `bluebox export`, in the background.
-    func export(_ app: ShellApp, to bundle: URL, background: Bool, identity: String, notarize profile: String?) {
+    func export(_ app: ShellApp, to bundle: URL, background: Bool, asImage: Bool = false, identity: String,
+                notarize profile: String?) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
         let name = bundle.deletingPathExtension().lastPathComponent
         var args = ["export", app.path, "--to", bundle.deletingLastPathComponent().path, "--name", name,
                     "--sign", identity, "--force"] // the save panel has asked about replacing it
         if background { args.append("--background") }
+        if asImage { args.append("--as-image") }
         if let profile { args += ["--notarize", profile] }
         p.arguments = args
         let pipe = Pipe()
@@ -57,6 +59,7 @@ struct ExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var background = false
+    @State private var asImage = false
     @State private var signing = SigningPick.adHoc
     @State private var notarize = false
     @State private var profile = UserDefaults.standard.string(forKey: "notaryProfile") ?? ""
@@ -84,6 +87,8 @@ struct ExportSheet: View {
                 TextField("Name", text: $name)
                 Toggle("Run in the background (menus in the menu bar)", isOn: $background)
                     .help("As the Talking Moose runs: no Dock icon, and its windows float over the others")
+                Toggle("Carry the program as one disk image", isOn: $asImage)
+                    .help("Its folder as a single HFS image instead of AppleDouble files, which zipping or a file server can part from their files")
                 Picker("Signature", selection: $signing) {
                     Text("Ad hoc").tag(SigningPick.adHoc)
                     ForEach(choices?.developerIDs ?? [], id: \.self) { id in
@@ -157,7 +162,8 @@ struct ExportSheet: View {
         let notary = notarize && developerID != nil ? profile.trimmingCharacters(in: .whitespaces) : nil
         if let notary { UserDefaults.standard.set(notary, forKey: "notaryProfile") }
         dismiss()
-        model.export(app, to: url, background: background, identity: identity, notarize: notary)
+        model.export(app, to: url, background: background, asImage: asImage, identity: identity,
+                     notarize: notary)
     }
 }
 #endif

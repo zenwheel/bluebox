@@ -23,6 +23,10 @@ struct ExportedProgram: Sendable {
     /// Its settings, as a property list (AppSettings).
     var settings: Data?
     var stamp: String
+    /// The program's folder as a disk image in Resources, and the folder
+    /// (in the Program folder) its files go to, when it is carried so.
+    var image: String?
+    var imageFolder: String
     var bundleIdentifier: String
     var resources: String
     var bundlePath: String
@@ -39,7 +43,9 @@ let currentExport: ExportedProgram? = {
     }
     return ExportedProgram(program: program, command: info[ExportInfo.command] as? String ?? "run",
                            options: info[ExportInfo.options] as? [String] ?? [], settings: settings,
-                           stamp: info[ExportInfo.stamp] as? String ?? "", bundleIdentifier: id,
+                           stamp: info[ExportInfo.stamp] as? String ?? "",
+                           image: info[ExportInfo.image] as? String,
+                           imageFolder: info[ExportInfo.imageFolder] as? String ?? "", bundleIdentifier: id,
                            resources: resources, bundlePath: Bundle.main.bundlePath)
     #else
     return nil
@@ -111,7 +117,8 @@ func runExported(_ argv: [String]) {
     if let first = argv.first, !first.hasPrefix("-"), !FileManager.default.fileExists(atPath: first) { return }
     let app: String
     do {
-        app = try ExportBundle.prepare(resources: e.resources, support: support, program: e.program, stamp: e.stamp)
+        app = try ExportBundle.prepare(resources: e.resources, support: support, program: e.program, stamp: e.stamp,
+                                       image: e.image, imageFolder: e.imageFolder)
     } catch {
         fail("cannot copy \(e.program) to \(support): \(error)")
     }
@@ -126,7 +133,7 @@ func runExported(_ argv: [String]) {
 func exportUsage() -> String {
     """
       bluebox export <app-or-archive> [--app name] [--to folder] [--name N] [--bundle-id ID] [--background]
-                [--sign identity] [--notarize profile] [--force]
+                [--as-image] [--sign identity] [--notarize profile] [--force]
           Make a macOS application of a classic program that runs on its own, on a
           Mac without Blue Box: it carries Blue Box, the program's folder, the
           fonts, extensions and Apple menu items of Blue Box's System Folder, the
@@ -136,7 +143,11 @@ func exportUsage() -> String {
           never changed.  --to: the folder to make it in (default the current one);
           --name: its name (default the program's); --bundle-id: its identifier
           (default local.bluebox.export.<creator>.<name>); --background: run as
-          run --background does.  --sign: a code-signing identity (default -, ad
+          run --background does.  --as-image: carry the program's folder as one
+          disk image (an HFS volume holding every fork and Finder's information)
+          instead of AppleDouble files, which a zip or a file server may part from
+          their files; names longer than 31 characters or over 2 GB can't be carried
+          so.  --sign: a code-signing identity (default -, ad
           hoc; a "Developer ID Application" one for other Macs to open it without
           a warning); --notarize: notarize with that identity and the notarytool
           keychain profile given, and staple the ticket (needs the Command Line
@@ -181,6 +192,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
     var bundleName: String?
     var bundleID: String?
     var background = false
+    var asImage = false
     var identity = "-"
     var profile: String?
     var force = false
@@ -197,6 +209,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
         case "--name": bundleName = value()
         case "--bundle-id": bundleID = value()
         case "--background": background = true
+        case "--as-image": asImage = true
         case "--sign": identity = value()
         case "--notarize": profile = value()
         case "--force": force = true
@@ -283,6 +296,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
     let (sourceFolder, single) = exportSource(app: app)
     let inProgram = single ? file : (sourceFolder as NSString).lastPathComponent + "/" + String(app.dropFirst(sourceFolder.count + 1))
     let finder = finderBundle(applicationAt: app)
+    var imageInfo: ExportBundle.ImageSummary?
     do {
         try fm.createDirectory(atPath: work + "/Contents/MacOS", withIntermediateDirectories: true)
         try fm.createDirectory(atPath: resources, withIntermediateDirectories: true)
@@ -292,7 +306,13 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
         try ExportBundle.keepSearchPathsInside(executable: work + "/Contents/MacOS/" + executable)
 
         let programDest = resources + "/" + ExportBundle.programFolder + "/" + (single ? file : (sourceFolder as NSString).lastPathComponent)
-        try ExportBundle.pack(sourceFolder, to: programDest)
+        if asImage {
+            let volume = single ? name : (sourceFolder as NSString).lastPathComponent
+            imageInfo = try ExportBundle.packImage(sourceFolder, to: resources + "/" + ExportBundle.imageFile,
+                                                   volume: String(volume.prefix(27)))
+        } else {
+            try ExportBundle.pack(sourceFolder, to: programDest)
+        }
         let system = defaultDisk() + "/System Folder"
         for sub in ExportBundle.carriedSystemFolders {
             let from = system + "/" + sub
@@ -313,7 +333,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
         if isDeskAccessory { info["CFBundleSignature"] = nil } // a desk accessory file's creator is the Font/DA Mover's
         let settingsPlist = try PropertyListSerialization.propertyList(
             from: PropertyListEncoder().encode(settings), options: [], format: nil)
-        info[ExportBundle.infoKey] = [
+        var export: [String: Any] = [
             ExportInfo.program: inProgram,
             ExportInfo.command: isModule ? "screensaver" : "run",
             ExportInfo.options: background ? ["--background"] : [],
@@ -321,6 +341,11 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
             ExportInfo.stamp: UUID().uuidString,
             ExportInfo.version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
         ] as [String: Any]
+        if asImage {
+            export[ExportInfo.image] = ExportBundle.imageFile
+            export[ExportInfo.imageFolder] = single ? "" : (sourceFolder as NSString).lastPathComponent
+        }
+        info[ExportBundle.infoKey] = export
         if background || isModule {
             info["CFBundleDocumentTypes"] = nil // it takes no documents
         }
@@ -362,6 +387,9 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
     print(bundlePath)
     print("  bundle id \(id); its files go to ~/Library/Application Support/\(id)")
     let size = folderSize(bundlePath)
+    if let imageInfo {
+        print("  the program's folder is one disk image (\(imageInfo.entries) files and folders, \(String(format: "%.1f", Double(imageInfo.bytes) / 1_048_576)) MB)")
+    }
     print("  \(String(format: "%.1f", Double(size) / 1_048_576)) MB, signed \(identity == "-" ? "ad hoc" : "by \(identity)")")
     let outside = ExportBundle.outsideReferences(bundle: bundlePath)
     if outside.isEmpty {

@@ -103,6 +103,91 @@ import Testing
         #expect(fm.fileExists(atPath: support + "/Program/Game/Data/Levels"))
     }
 
+    // MARK: - The program as a disk image
+
+    /// programFolder() with real AppleDouble: Game's sidecar holds a type and creator.
+    private func imageProgramFolder() throws -> String {
+        let dir = try programFolder()
+        var f = mac_file()
+        f.has_finder_info = true
+        withUnsafeMutableBytes(of: &f.finder_info) { b in
+            for (i, c) in "APPLGame".utf8.enumerated() { b[i] = c }
+        }
+        var err = [CChar](repeating: 0, count: 256)
+        var data = Array("app".utf8)
+        data.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 3 }
+        try FileManager.default.removeItem(atPath: dir + "/._Game")
+        #expect(appledouble_write(dir + "/Game", &f, &err, err.count))
+        return dir
+    }
+
+    @Test func packImageKeepsForksAndUnpacksOnlyWhatIsMissing() throws {
+        let src = try imageProgramFolder()
+        let fm = FileManager.default
+        let image = tempDir().path + "/Program.hfs"
+        let summary = try ExportBundle.packImage(src, to: image, volume: "Game")
+        // Game, Data, Levels, Native (the sidecar belongs to Game; the note of the source is left out).
+        #expect(summary.entries == 4)
+        #expect(ExportBundle.inspectImage(image) == summary)
+
+        let out = tempDir().appendingPathComponent("Game").path
+        #expect(try ExportBundle.unpackImage(image, to: out) >= 3)
+        #expect(fm.contents(atPath: out + "/Game") == Data("app".utf8))
+        var game = mac_file()
+        var gerr = [CChar](repeating: 0, count: 256)
+        #expect(appledouble_read(out + "/Game", &game, &gerr, gerr.count))
+        #expect(mac_file_type(&game) == fourCC("APPL") && mac_file_creator(&game) == fourCC("Game"))
+        mac_file_free(&game)
+        #expect(fm.contents(atPath: out + "/Data/Levels") == Data("level 1".utf8))
+        #expect(!fm.fileExists(atPath: out + "/.classic-source"))
+        // Native's resource fork (from extended attributes) came through.
+        var mf = mac_file()
+        var err = [CChar](repeating: 0, count: 256)
+        #expect(appledouble_read(out + "/Native", &mf, &err, err.count))
+        #expect(mf.rsrc_len > 0 && mf.data_len == 4)
+        mac_file_free(&mf)
+        // What the program changed stays; what is gone comes back.
+        try Data("saved".utf8).write(to: URL(fileURLWithPath: out + "/Data/Levels"))
+        try fm.removeItem(atPath: out + "/Game")
+        #expect(try ExportBundle.unpackImage(image, to: out) >= 1)
+        #expect(fm.contents(atPath: out + "/Data/Levels") == Data("saved".utf8))
+        #expect(fm.contents(atPath: out + "/Game") == Data("app".utf8))
+        // No half-made folders left beside it.
+        #expect(try fm.contentsOfDirectory(atPath: (out as NSString).deletingLastPathComponent) == ["Game"])
+    }
+
+    @Test func packImageOfOneFileAndOfBadNames() throws {
+        let fm = FileManager.default
+        let dir = tempDir().path
+        let alone = dir + "/Alone"
+        try Data("x".utf8).write(to: URL(fileURLWithPath: alone))
+        var f = mac_file()
+        f.has_finder_info = true
+        var err = [CChar](repeating: 0, count: 256)
+        #expect(appledouble_write(alone, &f, &err, err.count))
+        let image = tempDir().path + "/one.hfs"
+        #expect(try ExportBundle.packImage(alone, to: image, volume: "Alone").entries == 1)
+        let out = tempDir().appendingPathComponent("o").path
+        _ = try ExportBundle.unpackImage(image, to: out)
+        #expect(fm.fileExists(atPath: out + "/Alone"))
+        // A name a classic disk can't hold is said, not cut.
+        let long = tempDir().appendingPathComponent("Long").path
+        try fm.createDirectory(atPath: long, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: URL(fileURLWithPath: long + "/" + String(repeating: "n", count: 32)))
+        #expect(throws: ExportError.self) { try ExportBundle.packImage(long, to: image, volume: "Long") }
+    }
+
+    @Test func prepareFromAnImage() throws {
+        let resources = tempDir().path
+        try ExportBundle.packImage(try imageProgramFolder(), to: resources + "/" + ExportBundle.imageFile, volume: "Game")
+        let support = tempDir().appendingPathComponent("local.bluebox.export.game").path
+        let app = try ExportBundle.prepare(resources: resources, support: support, program: "Game/Game", stamp: "one",
+                                           image: ExportBundle.imageFile, imageFolder: "Game")
+        #expect(app == support + "/Program/Game/Game")
+        #expect(FileManager.default.fileExists(atPath: app))
+        #expect(FileManager.default.contents(atPath: support + "/Program/Game/Data/Levels") == Data("level 1".utf8))
+    }
+
     // MARK: - Signing
 
     /// A stand-in for the tools, recording what was run.
@@ -328,6 +413,59 @@ import Testing
         #expect(run(bluebox, ["export", src, "--to", out, "--name", "Saver Test"], home: home).0 == 0)
         try fm.createDirectory(atPath: out + "/Other.app/Contents", withIntermediateDirectories: true)
         #expect(run(bluebox, ["export", src, "--to", out, "--name", "Other"], home: home).0 != 0)
+    }
+
+    /// `--as-image`: the program's folder is one file in the bundle (no
+    /// sidecars to part from their files), opened by the first run into the
+    /// application's own folder; the outside-references check looks at it.
+    @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+    func exportAsImageCarriesOneDiskImage() throws {
+        let bluebox = blueboxExecutable()!
+        let fm = FileManager.default
+        let home = tempDir().path
+        let src = savingProgram(in: tempDir().path + "/Saver Folder")
+        try Data("level".utf8).write(to: URL(fileURLWithPath: (src as NSString).deletingLastPathComponent + "/Levels"))
+        let out = tempDir().path
+        var r = run(bluebox, ["export", src, "--to", out, "--name", "Image Test", "--as-image"], home: home)
+        #expect(r.0 == 0, "\(r.1)")
+        #expect(r.1.contains("one disk image"), "\(r.1)")
+        #expect(r.1.contains("refers to nothing outside itself"), "\(r.1)")
+        let app = out + "/Image Test.app"
+        let resources = app + "/Contents/Resources"
+        #expect(fm.fileExists(atPath: resources + "/" + ExportBundle.imageFile))
+        #expect(!fm.fileExists(atPath: resources + "/Program"))
+        let info = try #require(NSDictionary(contentsOfFile: app + "/Contents/Info.plist") as? [String: Any])
+        let export = try #require(info[ExportBundle.infoKey] as? [String: Any])
+        #expect(export[ExportInfo.image] as? String == ExportBundle.imageFile)
+        #expect(export[ExportInfo.imageFolder] as? String == "Saver Folder")
+        #expect(ExportBundle.outsideReferences(bundle: app).isEmpty)
+        #expect(run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], home: home).0 == 0)
+
+        // Run on a Mac without Blue Box, from a copy as a zip would leave it.
+        let elsewhere = tempDir().path
+        let copy = tempDir().path + "/Image Test.app"
+        try fm.copyItem(atPath: app, toPath: copy)
+        r = run(copy + "/Contents/MacOS/Image Test", ["--headless", "--max", "5000000"], home: elsewhere)
+        #expect(r.0 == 0 && r.1.contains("ExitToShell"), "\(r.1)")
+        let support = elsewhere + "/Library/Application Support/" + (info["CFBundleIdentifier"] as? String ?? "")
+        #expect(fm.fileExists(atPath: support + "/Program/Saver Folder/Saved"), "\(r.1)")
+        #expect(fm.contents(atPath: support + "/Program/Saver Folder/Levels") == Data("level".utf8))
+        // The program's resource fork came out of the image (it ran, so it has code).
+        #expect(fm.fileExists(atPath: support + "/Program/Saver Folder/._Saver"))
+        #expect(!fm.fileExists(atPath: resources + "/Saved"))
+        #expect(run("/usr/bin/codesign", ["--verify", "--deep", "--strict", copy], home: home).0 == 0)
+
+        // A damaged image is named by the check.
+        let broken = tempDir().path + "/Broken.app"
+        try fm.copyItem(atPath: app, toPath: broken)
+        try Data("not a disk".utf8).write(to: URL(fileURLWithPath: broken + "/Contents/Resources/" + ExportBundle.imageFile))
+        #expect(ExportBundle.outsideReferences(bundle: broken).contains { $0.contains("not a disk image") })
+
+        // install --standalone takes the option too.
+        let installed = tempDir().path
+        r = run(bluebox, ["install", "--standalone", src, "--to", installed, "--as-image"], home: home)
+        #expect(r.0 == 0, "\(r.1)")
+        #expect(fm.fileExists(atPath: installed + "/Saver.app/Contents/Resources/" + ExportBundle.imageFile))
     }
 
     /// A theme the program's appearance names goes with it, with the sound

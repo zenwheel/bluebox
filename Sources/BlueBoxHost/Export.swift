@@ -15,7 +15,16 @@
 // Archive Utility and ditto treat "._" files as macOS's own metadata when a
 // copy of the application is zipped or unzipped, and would fold them into
 // extended attributes, breaking both the signature and the program.
+//
+// With an image (`--as-image`) the program's folder is carried as one file
+// instead, a bare HFS volume (Contents/Resources/Program.hfs) holding every
+// fork and the Finder's information of every file, so nothing but a byte
+// copy of one file can separate a fork from its file.  The run opens it as
+// a disk and copies what the program's folder needs to Application Support,
+// as it mounts any disk image (the File Manager works on host folders); the
+// image itself is only read.
 
+import CCore
 import Foundation
 import ForkStore
 
@@ -33,6 +42,8 @@ public enum ExportBundle {
     public static let carriedSystemFolders = ["Fonts", "Extensions", "Apple Menu Items"]
     /// A theme the program's appearance setting names, with its sound sets.
     public static let themesFolder = "Themes"
+    /// The program's folder as an HFS volume image, in Contents/Resources.
+    public static let imageFile = "Program.hfs"
     /// In Application Support: the export the files there came from.
     public static let stampFile = ".export-stamp"
 
@@ -195,13 +206,116 @@ public enum ExportBundle {
         return 1
     }
 
+
+    // MARK: - The program as a disk image
+
+    private static func cMessage(_ buffer: [CChar]) -> String {
+        String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// What an image holds: its files and folders and its size in bytes.
+    public struct ImageSummary: Equatable, Sendable {
+        public var entries: Int
+        public var bytes: Int
+    }
+
+    /// The folder (or the one file, with its sidecar) as an HFS volume
+    /// image written to `dest`: both forks and the Finder's information of
+    /// every file inside it, folders as folders.  `volume` is the disk's
+    /// name.  Fails for a name longer than a classic disk's 31 characters
+    /// and for more than HFS's 2 GB.
+    @discardableResult
+    public static func packImage(_ source: String, to dest: String, volume: String) throws -> ImageSummary {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: source, isDirectory: &isDir), isDir.boolValue {
+            return try packImage(folder: source, to: dest, volume: volume)
+        }
+        // One file (or a sidecar alone): a folder of its own to walk.
+        try fm.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let tmp = (dest as NSString).deletingLastPathComponent + "/.image-\(UUID().uuidString)"
+        try fm.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: tmp) }
+        let name = (source as NSString).lastPathComponent
+        if fm.fileExists(atPath: source) { try fm.copyItem(atPath: source, toPath: tmp + "/" + name) }
+        if fm.fileExists(atPath: sidecar(source)) { try fm.copyItem(atPath: sidecar(source), toPath: tmp + "/._" + name) }
+        return try packImage(folder: tmp, to: dest, volume: volume)
+    }
+
+    private static func packImage(folder root: String, to dest: String, volume: String) throws -> ImageSummary {
+        var image: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        var files = 0
+        var err = [CChar](repeating: 0, count: 256)
+        guard hfs_pack_folder(root, volume, &image, &length, &files, &err, err.count), let image else {
+            throw ExportError("cannot make a disk image: \(cMessage(err))")
+        }
+        defer { bb_free(image) }
+        try FileManager.default.createDirectory(atPath: (dest as NSString).deletingLastPathComponent,
+                                                withIntermediateDirectories: true)
+        try Data(bytes: image, count: length).write(to: URL(fileURLWithPath: dest))
+        return ImageSummary(entries: files, bytes: length)
+    }
+
+    /// Whether a file is an HFS volume image the run can open, and how
+    /// many files and folders it holds.
+    public static func inspectImage(_ path: String) -> ImageSummary? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped) else { return nil }
+        return data.withUnsafeBytes { raw -> ImageSummary? in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            var err = [CChar](repeating: 0, count: 256)
+            guard let v = hfs_open(base, raw.count, &err, err.count) else { return nil }
+            defer { hfs_close(v) }
+            var list: UnsafeMutablePointer<hfs_entry>?
+            var n = 0
+            guard hfs_list(v, &list, &n, &err, err.count), let list else { return nil }
+            defer { bb_free(list) }
+            // (the root folder, ID 2, is the disk itself)
+            return ImageSummary(entries: UnsafeBufferPointer(start: list, count: n).filter { $0.cnid != 2 }.count,
+                                bytes: raw.count)
+        }
+    }
+
+    /// Copy what an image holds into `dest`, adding only what isn't there
+    /// yet (as `unpack` does for a folder).  Returns how many files were
+    /// copied.  The files are made in a folder of their own beside `dest`
+    /// first, so a run stopped half way leaves nothing half-written.
+    @discardableResult
+    public static func unpackImage(_ image: String, to dest: String) throws -> Int {
+        let fm = FileManager.default
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: image), options: .alwaysMapped) else {
+            throw ExportError("cannot read the disk image \(image)")
+        }
+        try fm.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let tmp = (dest as NSString).deletingLastPathComponent + "/.unpack-\(UUID().uuidString)"
+        try fm.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: tmp) }
+        var failure: String?
+        data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { failure = "the disk image is empty"; return }
+            var err = [CChar](repeating: 0, count: 256)
+            guard let v = hfs_open(base, raw.count, &err, err.count) else {
+                failure = cMessage(err)
+                return
+            }
+            defer { hfs_close(v) }
+            if !hfs_extract(v, tmp, nil, nil, nil, &err, err.count) { failure = cMessage(err) }
+        }
+        if let failure { throw ExportError("cannot open the disk image \(image): \(failure)") }
+        return try unpack(tmp, to: dest)
+    }
+
     /// Before a run: the program's folder, the System Folder items and the
     /// themes from the bundle's Resources into the application's folder in
     /// Application Support (`support`), once for each export (`stamp`), and
     /// again if the program's file has gone.  `program` is the program's
-    /// path inside the Program folder.  Returns the program's path there.
+    /// path inside the Program folder; `image` (a file in Resources) holds
+    /// the folder instead, its files going to the folder `imageFolder` names
+    /// in the Program folder (none: the Program folder itself).  Returns the
+    /// program's path there.
     @discardableResult
-    public static func prepare(resources: String, support: String, program: String, stamp: String) throws -> String {
+    public static func prepare(resources: String, support: String, program: String, stamp: String,
+                               image: String? = nil, imageFolder: String = "") throws -> String {
         let fm = FileManager.default
         let app = support + "/" + programFolder + "/" + program
         let stampPath = support + "/" + stampFile
@@ -210,7 +324,13 @@ public enum ExportBundle {
             return app
         }
         try fm.createDirectory(atPath: support, withIntermediateDirectories: true)
-        try unpack(resources + "/" + programFolder, to: support + "/" + programFolder)
+        if let image {
+            // The disk image's files, in the folder its disk was made from.
+            let into = support + "/" + programFolder + (imageFolder.isEmpty ? "" : "/" + imageFolder)
+            try unpackImage(resources + "/" + image, to: into)
+        } else {
+            try unpack(resources + "/" + programFolder, to: support + "/" + programFolder)
+        }
         for folder in carriedSystemFolders {
             try unpack(resources + "/" + systemFolder + "/" + folder, to: support + "/Macintosh HD/System Folder/" + folder)
         }
@@ -343,6 +463,16 @@ extension ExportBundle {
                 if let d = v as? [String: Any] { d.forEach { walk($0.value, key + "." + $0.key) } }
             }
             info.forEach { walk($0.value, $0.key) }
+            // A program carried as a disk image: the image is inside, and is
+            // one the run can open (a damaged or missing one would send the
+            // run looking for the program elsewhere).
+            if let export = info[ExportBundle.infoKey] as? [String: Any],
+               let image = export[ExportInfo.image] as? String {
+                let path = root + "/Contents/Resources/" + image
+                if image.hasPrefix("/") || image.contains("..") || ExportBundle.inspectImage(path) == nil {
+                    out.append("Info.plist \(ExportBundle.infoKey).\(ExportInfo.image): \(image) is not a disk image inside the bundle")
+                }
+            }
         }
         return out
     }
@@ -362,6 +492,10 @@ public enum ExportInfo {
     public static let stamp = "Stamp"
     /// The Blue Box it carries.
     public static let version = "BlueBoxVersion"
+    /// The program's folder as a disk image (a file in Resources), when it is carried so.
+    public static let image = "Image"
+    /// The folder its files go to in Application Support's Program folder (empty: it itself).
+    public static let imageFolder = "ImageFolder"
 }
 
 public struct ExportError: Error, CustomStringConvertible {

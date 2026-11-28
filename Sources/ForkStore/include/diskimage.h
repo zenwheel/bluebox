@@ -117,4 +117,11 @@ typedef struct {
 bool hfs_build(const hfs_build_params *params, const hfs_build_entry *entries, size_t count, uint8_t **out,
                char *err, size_t errlen);
 
+/* A host folder as an HFS volume image (malloc'd, freed with bb_free): files as
+ * AppleDouble (or native forks) say, folders as folders; `volume` names the
+ * disk.  `files` (if any) gets the entries' count.  False with err set when a
+ * name is too long for HFS (31 characters) or the folder is too big (2 GB). */
+bool hfs_pack_folder(const char *root, const char *volume, uint8_t **out, size_t *out_len, size_t *files,
+                     char *err, size_t errlen);
+
 #endif
