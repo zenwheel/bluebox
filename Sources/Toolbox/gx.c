@@ -544,7 +544,7 @@ int32_t tb_CountCollectionItems(gaddr c)
     return o ? o->nitems : 0;
 }
 
-enum { collectionItemNotFoundErr = -5752, collectionIndexRangeErr = -5753 };
+enum { collectionItemNotFoundErr = -5751, collectionIndexRangeErr = -5752 }; /* MacErrors.h */
 
 static struct item *find_item(object *o, int32_t tag, int32_t id, int *index)
 {

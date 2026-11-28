@@ -77,7 +77,7 @@ extension BlueBox {
             wr32(size, 8)
             #expect(tb_GetCollectionItem(c, 0x7465_7374, 1, size, out) == 0)
             #expect(rd32(size) == 4 && rd32(out) == 0x1234_5678)
-            #expect(tb_GetCollectionItem(c, 0x7465_7374, 2, size, out) == -5752)  // not found
+            #expect(tb_GetCollectionItem(c, 0x7465_7374, 2, size, out) == -5751)  // collectionItemNotFoundErr
             wr32(data, 7)
             #expect(tb_ReplaceIndexedCollectionItem(c, 1, 4, data) == 0)
             wr32(size, 4)
