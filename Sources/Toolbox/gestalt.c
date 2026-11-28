@@ -96,7 +96,7 @@ static void gestalt_machine(const hw_profile *m)
     static const char *const system7[] = {
         "evnt", "os  ", "ppc ", "edtn", "help", "alis", "fold", "fs  ", "stdf", "icon", "tmgr", "snd ", "qdgx", "pmgr",
         "teat", "drag", "cmnu", "pop!", "nmgr", "ttsc", "font", "appr", "apvr", "qtim", "cpnt", "thds", "sysa",
-        "otan", "otvr", "qdrw", "rsrc", "scr#", "te  ", "scsi", "vm  ", "lram", "ram ", "blbx", "xlat", "dict",
+        "otan", "otvr", "qdrw", "rsrc", "scr#", "te  ", "scsi", "vm  ", "lram", "ram ", "rram", "blbx", "xlat", "dict",
         "tree", "cmtc", "cmta",
     };
     for (unsigned i = 0; i < sizeof system7 / sizeof system7[0]; i++)
@@ -139,6 +139,10 @@ void gestalt_init(void)
      * from System 6's days, whose ROM wasn't 32-bit clean). */
     gestalt_set(fourcc("addr"), !g_mem_24bit ? 0x7 : model == 68000 || hw_machine_chosen() ? 0 : 0x4);
     gestalt_set(fourcc("ram "), g_mem_report_cap);
+    /* The memory installed, which Mac OS 9's About This Computer shows as
+     * its Built-in Memory ('ram ' may be less there, of what the system
+     * can use). */
+    gestalt_set(fourcc("rram"), g_mem_report_cap);
     /* QuickTime 4.1.2, the last for 68k Macs: its importers and exporters,
      * graphics importers and exporters, wired sprites, tweens, effects,
      * streaming and QuickTime VR are there */
@@ -334,6 +338,7 @@ void gestalt_powerpc(void)
      * partition with the RAM less the system's and warned it was larger
      * than the memory there was. */
     gestalt_set(fourcc("ram "), 1u << 28);
+    gestalt_set(fourcc("rram"), 1u << 28);
     gestalt_set(fourcc("lram"), 1u << 28);
     /* QuickDraw 3D 1.6 and its Viewer, where the host can render them
      * (q3_*.c, r3d.h). */

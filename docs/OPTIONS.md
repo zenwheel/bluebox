@@ -17,6 +17,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | grace-area | `bluebox set <app> grace-area <value>` | unless a grace-area setting or --grace-area chooses one (else 16 bytes) |
 | rave-engine | `bluebox set <app> rave-engine <value>` | unless a rave-engine setting or --rave-engine chooses one |
 | system | `bluebox set <app> system <value>` | unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones) |
+| appearance | `bluebox set <app> appearance <value>` | unless an appearance setting or --appearance chooses one (bw on the whole screen, native rootless) |
 | carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
 | quicktime | `bluebox set <app> quicktime <value>` | unless a quicktime setting or --gestalt qtim= chooses one (4.1.2) |
 
@@ -39,6 +40,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
 | File List+ 1.0b1 (1991) | `FILI` | any | addressing | 24 | its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its stack |
+| Finder 8.0 to 9.2 | `MACS` type `FNDR` | 8.0- | appearance | platinum | Mac OS 8's and 9's Finders were drawn in the Appearance Manager's Platinum, which their windows, list views and About This Computer are laid out for |
 | Firefall Demo 1.0b (1995) | `FirE` | any | grace-area | 32 | its demo's 'snd ' resources are empty, and it writes a sample rate 28 bytes into each |
 | GestLabXCapt 1.0 | `gLaß` | any | system | 10.1 | "GestLabXCapt requires Mac OS X" and quits; as 10.1 it captures the screen and asks where to save it |
 | Giffer 1.1.2 | `Bozo` | 1.1.2 | depth | 8 (when not at 1, 2, 4, 8) | its about box's animation takes Random() modulo 1 << pixel size, which is 0 in 16-bit arithmetic at 32 bits (divide by zero) |

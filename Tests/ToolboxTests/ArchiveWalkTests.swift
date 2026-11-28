@@ -103,6 +103,30 @@ extension BlueBox {
             #expect(tb_SameProcess(entry + 0x24, psn, same) == 0 && rd8(same) != 0)
         }
 
+        /// A layer's record links its next sibling at $90 (nextWindow) and
+        /// its first child at $94 (windowPic), the program's layer's first
+        /// child the front window, as System 7.1's Finder walks them after
+        /// LayerDispatch -1; kept as windows come and go.
+        @Test func layersLinkTheirChildren() {
+            bootMachine()
+            let app = tb_GetAppLayer(), root = tb_GetParent(app)
+            #expect(rd32(root + UInt32(WindowRecord_windowPic_off)) == app)
+            #expect(rd32(app + UInt32(WindowRecord_nextWindow_off)) == 0)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r + 4, 100)
+            wr16(r + 6, 100)
+            let a = tb_NewWindow(0, r, pstr("A"), 1, 0, 0xFFFF_FFFF, 0, 0)
+            let b = tb_NewWindow(0, r, pstr("B"), 1, 0, 0xFFFF_FFFF, 0, 0)
+            _ = tb_GetAppLayer()
+            #expect(rd32(app + UInt32(WindowRecord_windowPic_off)) == b)
+            #expect(rd32(b + UInt32(WindowRecord_nextWindow_off)) == a)
+            let mine = tb_NewPtr(4, false, true)
+            #expect(tb_NewLayer(mine, 1, 0, 0, 0) == 0)
+            _ = tb_GetCurLayer()
+            #expect(rd32(app + UInt32(WindowRecord_nextWindow_off)) == 0)
+            #expect(tb_GetParent(rd32(mine)) == app)
+        }
+
         /// Open Transport's timer and deferred tasks run their procedure,
         /// with its argument, from the Time Manager's pump once due.
         @Test func openTransportTasks() {

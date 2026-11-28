@@ -278,7 +278,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
     // what belongs to this Mac; and the theme they name.
     var settings = exportableSettings((settings(for: app) ?? AppSettings()).over(defaultSettings()))
     var themeFiles: [String] = []
-    if let a = settings.appearance, !["bw", "classic", "native"].contains(a) {
+    if let a = settings.appearance, !["bw", "classic", "native", "platinum"].contains(a) {
         if let theme = findTheme(a) {
             themeFiles = [theme] + scan((theme as NSString).deletingLastPathComponent)
                 .filter { fourCCString($0.type) == "tsnd" }.map(\.path)

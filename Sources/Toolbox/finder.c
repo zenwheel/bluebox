@@ -247,25 +247,34 @@ void tb_ScriptUtilAE(int16_t verb, gaddr param) {}
 /* DisplayDispatch -10: no click is the Display Manager's (finder.yaml). */
 int8_t tb_DMDesktopClick(gaddr event) { return 0; }
 
-/* OSDispatch $75 (finder.yaml): this run's partition is its application
- * zone as far as it may grow (ApplLimit); what is not free in it is in
- * use.  Another run's is unknown here. */
+/* OSDispatch $75 (finder.yaml): a process's partition and what of it is
+ * in use: this run's application zone as far as it may grow, another
+ * run's as it told it (process_memory_use). */
 int16_t tb_GetProcessMemoryUse(gaddr psn, gaddr partition, gaddr used)
 {
-    if (!psn || !process_is_us(rd32(psn), rd32(psn + 4)))
+    uint32_t p = 0, u = 0;
+    if (!psn)
         return -600; /* procNotFound */
-    gaddr z = rd32(LM_ApplZone);
-    gaddr lim = rd32(LM_ApplLimit) > Zone_bkLim(z) ? rd32(LM_ApplLimit) : Zone_bkLim(z);
-    uint32_t size = lim - z;
-    gaddr saved = rd32(LM_TheZone);
-    wr32(LM_TheZone, z);
-    uint32_t free_ = (uint32_t)tb_FreeMem(false);
-    wr32(LM_TheZone, saved);
+    int16_t err = process_memory_use(psn, &p, &u, (uint32_t)tb_TempMaxMem(0));
+    LOGF(LOG_TRAPS, "  GetProcessMemoryUse {%u, %u}: %d, partition %u, used %u\n", rd32(psn), rd32(psn + 4), err, p, u);
+    if (err)
+        return err;
     if (partition)
-        wr32(partition, size);
+        wr32(partition, p);
     if (used)
-        wr32(used, free_ < size ? size - free_ : 0);
+        wr32(used, u);
     return noErr;
+}
+
+/* OSDispatch $74 (finder.yaml): the largest block a program launched
+ * now could have, which Mac OS 9's About This Computer shows as its
+ * Largest Unused Block (less the default stack, as it shows each
+ * process's partition): temporary memory's largest block, which in a
+ * Finder's run leaves out the other runs' partitions too. */
+int32_t tb_LargestUnusedBlock(void)
+{
+    uint32_t unused = (uint32_t)tb_TempMaxMem(0), stack = rd32(LM_DefltStack);
+    return (int32_t)(unused < 0x7FFFFFFFu - stack ? unused + stack : 0x7FFFFFFFu);
 }
 
 /* ---- The System Folder the Finder checks ----

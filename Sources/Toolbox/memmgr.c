@@ -2019,6 +2019,24 @@ uint32_t mm_machine_room(uint32_t ram)
     return used < ram ? (uint32_t)(ram - used) : 0;
 }
 
+/* The application zone as it stands (its header to its trailer) and what
+ * of it is in use: a run's partition and use, told to the others
+ * (process.c). */
+uint32_t mm_appl_zone_extent(void)
+{
+    gaddr az = appl_zone();
+    return az ? z_lim(az) - az : 0;
+}
+
+uint32_t mm_appl_zone_used(void)
+{
+    gaddr az = appl_zone();
+    if (!az)
+        return 0;
+    uint64_t span = z_lim(az) - z_first(az), free_ = total_free(az);
+    return span > free_ ? (uint32_t)(span - free_) : 0;
+}
+
 int32_t tb_FreeMem(bool sys_p)
 {
     gaddr z = pick_zone(sys_p);

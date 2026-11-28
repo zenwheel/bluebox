@@ -204,6 +204,23 @@ extension BlueBox {
             #expect(bar[0] == bar[1] && bar[1] == bar[2] && bar[0] > 0x80 && bar[0] < 0xFF)
         }
 
+        /// "platinum" with no such file: Mac OS 8's own look with no theme
+        /// file at all (Mac OS 8's and 9's Finders get it by default).
+        @Test func platinumWithoutAThemeFile() {
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_load_theme("platinum", &err, err.count))
+            defer { machine_set_appearance(Int32(MACHINE_APPEARANCE_BW)); thme_unload() }
+            #expect(thme_on() && String(cString: thme_name()) == "Platinum")
+            launchTestApp()
+            _ = initToolbox()
+            let file = tb_NewMenu(128, pstr("File"))
+            tb_AppendMenu(file, pstr("New;Quit"))
+            tb_InsertMenu(file, 0)
+            tb_DrawMenuBar()
+            let bar = screen(500, 10)                                         // Platinum's grey, not white
+            #expect(bar[0] == bar[1] && bar[1] == bar[2] && bar[0] > 0x80 && bar[0] < 0xFF)
+        }
+
         @Test func pushButtonsStretchRoundTheirText() {
             var err = [CChar](repeating: 0, count: 256)
             #expect(machine_load_theme(Self.scheme().path, &err, err.count))

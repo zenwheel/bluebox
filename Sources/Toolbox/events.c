@@ -1104,6 +1104,7 @@ static bool next_event(int16_t mask, gaddr evt, bool remove, bool os_only)
     ctb_poll();
     fm_flush_dirty();
     sharedheap_poll(); /* code a sibling run changed in the shared heap */
+    process_memory_poll(); /* this run's memory, told to the others */
     as_idle();
     appletalk_poll();
     if (!os_only)

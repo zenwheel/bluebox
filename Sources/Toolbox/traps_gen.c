@@ -20102,6 +20102,15 @@ static void glue_LUpdate(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_LargestUnusedBlock(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t r = tb_LargestUnusedBlock();
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_LaunchApplication(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -37843,6 +37852,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA88F, (int32_t)0x5Fu, "IsProcessVisible", CONV_STACK, 4, 2, glue_IsProcessVisible},
     {0xA88F, (int32_t)0x60u, "ShowHideProcess", CONV_STACK, 6, 2, glue_ShowHideProcess},
     {0xA88F, (int32_t)0x64u, "OSDispatch64", CONV_STACK, 8, 2, glue_OSDispatch64},
+    {0xA88F, (int32_t)0x74u, "LargestUnusedBlock", CONV_STACK, 0, 4, glue_LargestUnusedBlock},
     {0xA88F, (int32_t)0x75u, "GetProcessMemoryUse", CONV_STACK, 12, 2, glue_GetProcessMemoryUse},
     {0xA88F, (int32_t)0x7Bu, "LaunchControlPanel", CONV_STACK, 4, 2, glue_LaunchControlPanel},
     {0xA9E7, (int32_t)0x0u, "LActivate", CONV_STACK, 6, 0, glue_LActivate},
@@ -41287,6 +41297,7 @@ const char *const dispatch_sig_args[] = {
     "P|b1|psn=p4",
     "P|e2|psn=p4,visible=b1",
     "P|i2|thePoint=P4,theWindow=p4",
+    "P|i4|",
     "P|e2|psn=p4,partition=p4,used=p4",
     "P|e2|pFileSpec=p4",
     "P||act=b1,list=h4",

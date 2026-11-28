@@ -274,7 +274,9 @@ void machine_set_hilite_color(uint16_t r, uint16_t g, uint16_t b);
  * thread while the machine runs: they take effect at its next event call. */
 void machine_set_accent_color(uint16_t r, uint16_t g, uint16_t b);
 /* Use a Kaleidoscope 2 scheme file (AppleDouble) for windows and controls;
- * implies MACHINE_APPEARANCE_THEME and a 32-bit screen.  Before boot. */
+ * implies MACHINE_APPEARANCE_THEME and a 32-bit screen.  Before boot.
+ * "platinum" (no such file there) is Mac OS 8's own look, drawn with no
+ * theme file. */
 bool machine_load_theme(const char *path, char *err, size_t errlen);
 /* A Mac OS 8.5 Appearance theme file's parts, as text on stdout (with the
  * layouts' coordinates if asked), or drawn off-screen into a PNG: a sheet
@@ -1308,13 +1310,20 @@ int machine_ae_processes(machine_ae_process *out, int max);
 bool machine_ae_process_info(int pid, uint32_t sig, uint8_t name[32], uint32_t *type, char *path, size_t size);
 /* And the details a run gives after those: the process ID of the run that
  * launched it (0 if none did), when it started (seconds since 1970) and
- * its SIZE flags; false if it gives none (an older run). */
+ * its SIZE flags; then its partition and the memory in use in it, as it
+ * last told them (0 if it has not: an older run); false if it gives none
+ * (an older run). */
 typedef struct {
     int launcher;
     int64_t started;
     uint16_t size_flags;
+    uint32_t partition, used;
 } machine_ae_run_detail;
 bool machine_ae_run_details(int pid, uint32_t sig, machine_ae_run_detail *out);
+/* Tell the other runs this run's partition and the memory in use in it
+ * (About This Macintosh's bars in a Finder's run); the listing is written
+ * again only when they have changed. */
+void machine_ae_publish_memory(uint32_t partition, uint32_t used);
 /* Send a run an event as machine_send_apple_event builds them; with wait,
  * its result (the reply's direct object as text, or the error's message)
  * and keyErrorNumber come back.  The handler's result, or procNotFound,

@@ -2376,10 +2376,21 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     with_wmgr_port(&saved);
     gaddr mp = menu_ptr(mh);
     item_layout L = layout_of(mh);
-    int16_t t = (int16_t)(top - (item > 0 ? item_top(mh, item, &L) : 0));
+    int t = top - (item > 0 ? item_top(mh, item, &L) : 0);
+    /* Kept on the screen, below the menu bar, as the MDEF's pop-up
+     * message placed it (a contextual menu at the screen's right edge,
+     * a pop-up near its bottom). */
+    int w = MenuInfo_menuWidth(mp), h = MenuInfo_menuHeight(mp), l = left;
+    if (l + w + 2 > g_screen_width)
+        l = g_screen_width - w - 2;
+    if (l < 1)
+        l = 1;
+    if (t + h + 2 > g_screen_height)
+        t = g_screen_height - h - 2;
+    if (t < mbar_height() + 1)
+        t = mbar_height() + 1;
     menu_level lv[MAX_LEVELS];
-    lv[0] = (menu_level){ .mh = mh,
-                          .box = { t, left, (int16_t)(t + MenuInfo_menuHeight(mp)), (int16_t)(left + MenuInfo_menuWidth(mp)) } };
+    lv[0] = (menu_level){ .mh = mh, .box = { (int16_t)t, (int16_t)l, (int16_t)(t + h), (int16_t)(l + w) } };
     int depth = 1;
     level_show(&lv[0], 1);
     levels_transient(lv, depth);
@@ -2593,10 +2604,13 @@ void tb_SetMenuItemText(gaddr mh, int16_t item, gaddr str)
 
 /* ---------------------------------------------------------------------- */
 /* The Contextual Menu Manager (Mac OS 8): the program's menu as a pop-up
- * where it asks, Control-click the gesture.  No plug-ins add items, and
- * no help item is added. */
+ * where it asks, Control-click the gesture, with the help item the program
+ * asks for at its top.  Plug-ins (Contextual Menu Items' 'cmnu' files)
+ * are SOM objects, and Blue Box has no SOM runtime to load them in, so
+ * none adds items. */
 
-enum { kCMNothingSelected = 0, kCMMenuItemSelected = 1 };
+enum { kCMNothingSelected = 0, kCMMenuItemSelected = 1, kCMShowHelpSelected = 3 };
+enum { kCMHelpItemNoHelp = 0, kCMHelpItemAppleGuide = 1, kCMHelpItemOtherHelp = 2, kCMHelpItemRemoveHelp = 3 };
 enum { mouseDownEvt = 1, controlKeyMask = 0x1000, userCanceled = -128 };
 
 static bool cm_client;
@@ -2622,16 +2636,52 @@ int32_t tb_ContextualMenuSelect(gaddr inMenu, uint32_t inGlobalLocation, int8_t 
 {
     if (!inMenu || !rd32(inMenu))
         return paramErr;
+    /* The help item and a line under it, put in for the pop-up and taken
+     * out after: Help (Apple Guide's, or the program's own named by the
+     * string), chosen as kCMShowHelpSelected. */
+    int added = 0;
+    if (inHelpType == kCMHelpItemAppleGuide || inHelpType == kCMHelpItemOtherHelp) {
+        gaddr text = tb_NewPtr(256, false, true);
+        if (text) {
+            if (inHelpType == kCMHelpItemOtherHelp && inHelpItemString && rd8(inHelpItemString))
+                gmemcpy(text, inHelpItemString, (uint32_t)rd8(inHelpItemString) + 1);
+            else
+                gput(text, "\004Help", 5);
+            gaddr line = tb_NewPtr(4, false, true);
+            if (line) {
+                gput(line, "\002(-", 3);
+                tb_InsertMenuItem(inMenu, line, 0);
+                tb_DisposePtr(line);
+                added++;
+            }
+            tb_InsertMenuItem(inMenu, text, 0);
+            tb_SetMenuItemText(inMenu, 1, text); /* InsertMenuItem reads metacharacters in it */
+            tb_DisposePtr(text);
+            added++;
+        }
+    }
     tb_CalcMenuSize(inMenu);
     int32_t r = tb_PopUpMenuSelect(inMenu, pt_v(inGlobalLocation), pt_h(inGlobalLocation), 0);
-    uint16_t item = (uint16_t)(r & 0xFFFF);
+    for (int i = 0; i < added; i++)
+        tb_DeleteMenuItem(inMenu, 1);
+    if (added)
+        tb_CalcMenuSize(inMenu);
+    int16_t item = (int16_t)(r & 0xFFFF);
+    uint32_t type = kCMNothingSelected;
+    if (item && added && (uint16_t)(r >> 16) == MenuInfo_menuID(menu_ptr(inMenu))) {
+        if (item == 1)
+            type = kCMShowHelpSelected;
+        item = item > added ? (int16_t)(item - added) : 0;
+    }
+    if (item && type == kCMNothingSelected)
+        type = kCMMenuItemSelected;
     if (outUserSelectionType)
-        wr32(outUserSelectionType, item ? kCMMenuItemSelected : kCMNothingSelected);
+        wr32(outUserSelectionType, type);
     if (outMenuID)
         wr16(outMenuID, item ? (uint16_t)(r >> 16) : 0);
     if (outMenuItem)
-        wr16(outMenuItem, item);
-    return item ? noErr : userCanceled;
+        wr16(outMenuItem, (uint16_t)item);
+    return type != kCMNothingSelected ? noErr : userCanceled;
 }
 
 int8_t tb_ProcessIsContextualMenuClient(gaddr inPSN) { return cm_client; }

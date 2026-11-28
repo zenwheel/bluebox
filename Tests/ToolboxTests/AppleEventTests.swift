@@ -180,6 +180,26 @@ extension BlueBox {
             #expect(tb_AECoercePtr(code("TEXT"), guestBytes(Array("1".utf8)), 1, code("QDpt"), d) == -1700)
         }
 
+        /// An object specifier is an AERecord to 'reco' whatever handler
+        /// takes 'obj ' to anything: Mac OS 8's Finder installs one that
+        /// resolves the object, and reads its specifiers' keys as records.
+        @Test func objectSpecifiersAreRecords() {
+            launchTestApp()
+            guestStack()
+            var called = 0
+            let resolve = pascalProc([4, 4, 4, 4]) { _ in called += 1; return -1700 }
+            #expect(tb_AEInstallCoercionHandler(code("obj "), code("****"), resolve, 0, 1, 0) == 0)
+            let rec = newDesc(), obj = newDesc(), back = newDesc()
+            _ = tb_AECreateList(0, 0, 1, rec)
+            _ = tb_AEPutParamPtr(rec, code("want"), code("type"), guestLong(fourCC("cdis")), 4)
+            #expect(tb_AECoerceDesc(rec, code("obj "), obj) == 0 && descType(obj) == fourCC("obj "))
+            #expect(tb_AECoerceDesc(obj, code("reco"), back) == 0 && descType(back) == fourCC("reco"))
+            #expect(called == 0)
+            // to another type it is the handler's
+            #expect(tb_AECoerceDesc(obj, code("cdis"), back) == -1700 && called == 1)
+            #expect(tb_AERemoveCoercionHandler(code("obj "), code("****"), resolve, 0) == 0)
+        }
+
         @Test func arrays() {
             launchTestApp()
             let list = newDesc()

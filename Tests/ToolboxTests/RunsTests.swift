@@ -32,7 +32,8 @@ private final class StandIn {
     var pid: Int32 { process.processIdentifier }
 
     init(folder: String, signature: String, name: String, type: String = "APPL", path: String = "",
-         launcher: Int32 = 0, started: Int = Int(Date().timeIntervalSince1970), sizeFlags: UInt16 = 0) throws {
+         launcher: Int32 = 0, started: Int = Int(Date().timeIntervalSince1970), sizeFlags: UInt16 = 0,
+         memory: (UInt32, UInt32)? = nil) throws {
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         process.arguments = ["30"]
         try process.run()
@@ -40,6 +41,7 @@ private final class StandIn {
         let n = Array(name.utf8)
         var info = [UInt8(n.count)] + n + Array(type.utf8) + Array(path.utf8) + [0]
         info += be32(UInt32(bitPattern: launcher)) + be32(UInt32(started)) + be16(Int(sizeFlags))
+        if let (partition, used) = memory { info += be32(partition) + be32(used) }
         FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
         FileManager.default.createFile(atPath: entry, contents: nil)
     }
@@ -146,6 +148,45 @@ extension BlueBox {
             #expect(same(psn(1, UInt32(finder.pid)), psn(0, 0x1001)))
             #expect(same(psn(1, UInt32(getpid())), psn(0, 2))) // us, however named
             #expect(!same(psn(1, UInt32(other.pid)), psn(0, 2)))
+        }
+
+        /// Each run tells the others its partition and the memory in use
+        /// in it (after its details in the listing): GetProcessInformation
+        /// and OSDispatch $75 answer them, an older run's are a stand-in's
+        /// megabyte, and a Finder's run counts the others' partitions out
+        /// of the largest unused block, as About This Macintosh adds them
+        /// up.
+        @Test func memoryToldBetweenRuns() throws {
+            launchTestApp(sizeFlags: 0x0040)
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let told = try StandIn(folder: folder, signature: "TOLD", name: "Told", memory: (0x0C00_0000, 0x18_0000))
+            defer { told.end() }
+            let older = try StandIn(folder: folder, signature: "OLDR", name: "Older")
+            defer { older.end() }
+            let (err, rec, _) = info(of: psn(1, UInt32(told.pid)))
+            #expect(err == 0)
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processSize_off)) == 0x0C00_0000)
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processFreeMem_off)) == 0x0C00_0000 - 0x18_0000)
+            let size = tb_NewPtr(4, false, true), used = tb_NewPtr(4, false, true)
+            #expect(tb_GetProcessMemoryUse(psn(1, UInt32(told.pid)), size, used) == 0)
+            #expect(rd32(size) == 0x0C00_0000 && rd32(used) == 0x18_0000)
+            #expect(tb_GetProcessMemoryUse(psn(1, UInt32(older.pid)), size, used) == 0)
+            #expect(rd32(size) == 0x10_0000)
+            // this run's own: its partition, and what is in use in it
+            #expect(tb_GetProcessMemoryUse(psn(0, 2), size, used) == 0)
+            let (_, own, _) = info(of: psn(0, 2))
+            #expect(rd32(own + UInt32(ProcessInfoRec_processSize_off)) == rd32(size))
+            #expect(rd32(used) > 0 && rd32(used) <= rd32(size))
+            #expect(tb_GetProcessMemoryUse(psn(1, 99_999), size, used) == -600)
+            // the largest unused block: the others' left out in a Finder's
+            // run only (a partition of 192 MB, more than the machine's
+            // memory leaves after it)
+            let alone = UInt32(bitPattern: tb_TempMaxMem(0))
+            g_is_finder = true
+            defer { g_is_finder = false }
+            let withOthers = UInt32(bitPattern: tb_TempMaxMem(0))
+            #expect(withOthers < alone && alone - withOthers <= 0x0C00_0000)
         }
 
         /// Headless, SetFrontProcess tells the other run to come forward
@@ -787,6 +828,15 @@ extension BlueBox {
             let (err, rec, name) = info(of: psn(1, UInt32(run.processIdentifier)))
             #expect(err == 0 && name == "Waiter")
             #expect(rd32(rec + UInt32(ProcessInfoRec_processLauncher_off) + 4) == 0x1000)
+            // its memory, told at its event calls: the SIZE resource's 512K
+            let size = tb_NewPtr(4, false, true), used = tb_NewPtr(4, false, true)
+            for _ in 0..<100 {
+                #expect(tb_GetProcessMemoryUse(psn(1, UInt32(run.processIdentifier)), size, used) == 0)
+                if rd32(size) != 0x10_0000 { break }
+                usleep(50_000)
+            }
+            #expect(rd32(size) >= 0x7_0000 && rd32(size) < 0x20_0000)
+            #expect(rd32(used) > 0 && rd32(used) < rd32(size))
             #expect(tb_SetFrontProcess(psn(1, UInt32(run.processIdentifier))) == 0)
             #expect(front() == (1, UInt32(run.processIdentifier)))
             #expect(machine_quit_other_runs(20_000))

@@ -283,6 +283,8 @@ static int16_t put_data(flavor *f, gaddr dataPtr, int32_t dataSize, uint32_t off
 int16_t tb_AddDragItemFlavor(uint32_t theDrag, uint32_t theItemRef, int32_t theType, gaddr dataPtr,
                              int32_t dataSize, uint32_t theFlags)
 {
+    LOGF(LOG_TRAPS, "  AddDragItemFlavor item %08X '%c%c%c%c' %d bytes%s, flags %X\n", theItemRef, (char)(theType >> 24),
+         (char)(theType >> 16), (char)(theType >> 8), (char)theType, dataSize, dataPtr ? "" : " (promised)", theFlags);
     drag *d = get_drag(theDrag);
     if (!d)
         return badDragRefErr;
@@ -470,6 +472,8 @@ int16_t tb_GetFlavorData(uint32_t theDrag, uint32_t theItemRef, int32_t theType,
 {
     int16_t err;
     flavor *f = fetch(theDrag, theItemRef, theType, &err);
+    LOGF(LOG_TRAPS, "  GetFlavorData item %08X '%c%c%c%c': %d\n", theItemRef, (char)(theType >> 24), (char)(theType >> 16),
+         (char)(theType >> 8), (char)theType, f ? 0 : err);
     if (!f)
         return err;
     int32_t want = (int32_t)rd32(dataSize);
@@ -681,6 +685,19 @@ int8_t tb_WaitMouseMoved(uint32_t initialMouse)
 }
 
 static int16_t drop(uint32_t ref, gaddr w);
+/* The window a drag is over: one of the window list's, or over the
+ * desktop the Finder's desktop window (wm.c keeps it out of the list),
+ * which its handlers serve as any window: Mac OS 8's Finder takes drops
+ * on the Trash and the disks there, and springs folders open from it. */
+static gaddr drag_window_at(uint32_t p)
+{
+    gaddr w = wm_window_at(p);
+    gaddr desk = wm_desk_window();
+    if (w || !desk || !rd32(LM_GrayRgn))
+        return w;
+    return tb_PtInRgn(p, rd32(LM_GrayRgn)) ? desk : 0;
+}
+
 static bool out_offer(uint32_t ref);
 static int16_t out_follow(uint32_t ref, gaddr sender);
 static void out_set_tracking(bool on);
@@ -692,7 +709,7 @@ int16_t tb_TrackDrag(uint32_t theDrag, gaddr theEvent, gaddr theRegion)
         return badDragRefErr;
     d->origin = d->mouse = d->pinned = rd32(theEvent + 10); /* EventRecord: where 10, modifiers 14 */
     d->mods = d->down_mods = rd16(theEvent + 14);
-    gaddr sender = wm_window_at(d->origin);
+    gaddr sender = drag_window_at(d->origin);
     d->attributes = kDragInsideSenderApplication | (sender ? kDragInsideSenderWindow : 0);
 
     /* The outline, as DragGrayRgn draws it: XOR, one pixel wide. */
@@ -727,7 +744,7 @@ int16_t tb_TrackDrag(uint32_t theDrag, gaddr theEvent, gaddr theRegion)
         }
         int ndh = pt_h(m) - pt_h(d->origin), ndv = pt_v(m) - pt_v(d->origin);
         bool move = first || ndh != dh || ndv != dv;
-        gaddr w = wm_window_at(m);
+        gaddr w = drag_window_at(m);
         if (w != sender) {
             d->attributes |= kDragHasLeftSenderWindow;
             d->attributes &= ~(uint32_t)kDragInsideSenderWindow;
@@ -777,17 +794,23 @@ int16_t tb_TrackDrag(uint32_t theDrag, gaddr theEvent, gaddr theRegion)
 }
 
 /* The drag ends over window w (or none): its receive handlers are offered
- * it, and the tracking handlers told it has left. */
+ * it, then the tracking handlers told it has left.  The receive handlers
+ * come first, while the tracking handlers' state is still the drop's:
+ * Mac OS 8's Finder keeps the target under the mouse from its tracking and
+ * forgets it on kDragTrackingLeaveWindow, so a drop on the Trash, a disk
+ * or the desktop did nothing when the window was left first. */
 static int16_t drop(uint32_t ref, gaddr w)
 {
     int16_t result = dragNotAcceptedErr;
     if (w) {
-        tell(kDragTrackingLeaveWindow, w, ref);
         for (int i = 0; i < nreceiving && result != noErr; i++)
             if (serves(&receiving[i], w)) {
                 handler h = receiving[i];
-                result = call_receive(&h, w, ref) ? dragNotAcceptedErr : noErr;
+                int16_t r = call_receive(&h, w, ref);
+                LOGF(LOG_TRAPS, "  drag %u dropped on %08X: receive handler %08X answers %d\n", ref, w, h.proc, r);
+                result = r ? dragNotAcceptedErr : noErr;
             }
+        tell(kDragTrackingLeaveWindow, w, ref);
     }
     for (int i = 0; i < ntracking; i++)
         if (tracking[i].entered) {
@@ -1004,7 +1027,7 @@ void drag_host_pump(void)
         d->mouse = d->pinned = pt;
         d->attributes = 0; /* from another application */
         gaddr saved = qd_port();
-        gaddr w = kind == MACHINE_DRAG_LEAVE ? 0 : wm_window_at(pt);
+        gaddr w = kind == MACHINE_DRAG_LEAVE ? 0 : drag_window_at(pt);
         if (kind == MACHINE_DRAG_DROP) {
             if (w != host_window)
                 change_window(host_window, w, host_ref);
@@ -1604,9 +1627,9 @@ static int16_t out_follow(uint32_t ref, gaddr sender)
             break;
         }
         uint32_t pt = make_pt((int16_t)msg.v, (int16_t)msg.h);
-        gaddr w = msg.kind == OUT_OVER && msg.inside ? wm_window_at(pt) : 0;
+        gaddr w = msg.kind == OUT_OVER && msg.inside ? drag_window_at(pt) : 0;
         if (msg.kind == OUT_END && msg.how == MACHINE_DRAG_OUT_INSIDE)
-            w = wm_window_at(pt);
+            w = drag_window_at(pt);
         if (msg.kind == OUT_OVER || msg.how == MACHINE_DRAG_OUT_INSIDE) {
             d->mouse = d->pinned = pt;
             d->mods = ev_modifiers();

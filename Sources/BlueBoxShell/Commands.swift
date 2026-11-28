@@ -269,7 +269,8 @@ func usage() -> Never {
           --file-answer P  answer the next open or save dialog with host path P,
                      without a panel (headless runs; repeatable, in order)
           --appearance A  native (macOS window frames, the default in rootless windows);
-                     bw (the default otherwise); or a theme: a
+                     bw (the default otherwise); platinum (Mac OS 8's look, drawn
+                     with no theme file: Mac OS 8's and 9's Finders' default); or a theme: a
                      Kaleidoscope scheme or Mac OS 8.5 theme file, an archive of
                      them (.sit etc., "archive.sit:Name" picks one), or the name
                      of an imported one (bluebox themes lists them); themes use a
@@ -965,6 +966,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
             switch args[i] {
             case "bw", "classic": appearance = Int32(MACHINE_APPEARANCE_BW)
             case "native": appearance = Int32(MACHINE_APPEARANCE_NATIVE)
+            case "platinum" where findTheme(args[i]) == nil: // Mac OS 8's own look, no theme file
+                themePath = "platinum"
+                appearance = Int32(MACHINE_APPEARANCE_THEME)
             default:
                 guard let path = findTheme(args[i]) else {
                     fail("no theme \"\(args[i])\": give a scheme file, or import one and use its name (bluebox themes)")
@@ -1290,13 +1294,19 @@ func runCommand(_ args: [String], resume: String? = nil) {
         let scale = scaleOption ?? saved.scale ?? 1
         MainActor.assumeIsolated { displayScale = CGFloat(scale) }
     }
-    if !appearanceGiven, let a = saved.appearance {
+    // With none chosen, the one a known program gets (Mac OS 8's and 9's
+    // Finders: Platinum).
+    if !appearanceGiven, let a = saved.appearance ?? requiredAppearance(application: app) {
         switch a {
         case "bw", "classic":
             appearance = Int32(MACHINE_APPEARANCE_BW)
             appearanceSet = true
         case "native":
             appearance = Int32(MACHINE_APPEARANCE_NATIVE)
+            appearanceSet = true
+        case "platinum" where findTheme(a) == nil:
+            themePath = "platinum"
+            appearance = Int32(MACHINE_APPEARANCE_THEME)
             appearanceSet = true
         default:
             if let path = exportedTheme(a) ?? findTheme(a) {

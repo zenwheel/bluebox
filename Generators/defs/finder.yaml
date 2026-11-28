@@ -236,11 +236,24 @@
     selector: 0x00F6
     ppc: false
 
+# OSDispatch $74: Mac OS 9's Finder calls it through the trap's address,
+# with nothing, every few seconds while About This Computer is open, and
+# shows the answer less the default stack (DefltStack, as it takes off
+# each process's partition) as the Largest Unused Block: by that use the
+# largest partition a program launched now could have, in bytes.
+- function:
+    name: LargestUnusedBlock
+    return: LONGINT
+    dispatcher: OSDispatch
+    ppc: false
+    selector: 0x0074
+
 # OSDispatch $75: Mac OS 9's Finder calls it through the trap's address
 # with a process's serial number and two longs to fill, for About This
 # Computer's bar for each process, which it redraws when either changes
 # (in K): by that use the process's partition and the memory it has in
 # use (a guess at the order: the first goes with the partition size).
+# It asks it of the system process ({0, 1}) too, for the Mac OS entry.
 - function:
     name: GetProcessMemoryUse
     return: OSErr

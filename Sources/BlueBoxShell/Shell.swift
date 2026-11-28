@@ -1184,6 +1184,7 @@ struct SettingsForm: View {
                     .tag(String?.none)
                 Text("Black and white").tag(String?.some("bw"))
                 Text("macOS window frames").tag(String?.some("native"))
+                Text("Platinum").tag(String?.some("platinum"))
                 ForEach(themes, id: \.self) { t in Text("Theme: \(t)").tag(String?.some(t)) }
             }
             Picker("Display", selection: $settings.display) {
@@ -1440,6 +1441,7 @@ struct SettingsForm: View {
         switch a {
         case "bw", "classic": return "Black and white"
         case "native": return "macOS window frames"
+        case "platinum": return "Platinum"
         default: return "Theme: \(a)"
         }
     }

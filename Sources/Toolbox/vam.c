@@ -53,11 +53,38 @@ static gaddr new_layer(gaddr parent, bool visible, int32_t refcon)
     return l;
 }
 
+/* The links a layer's record keeps, as System 7's Window Manager kept
+ * them in the record's window fields: its next sibling in nextWindow
+ * ($90) and its first child in windowPic ($94), the program's layer's
+ * first child being the front window.  System 7.1's Finder walks them
+ * itself after LayerDispatch -1 (CODE 142: down a layer's children by
+ * $94, along them by $90 to the last); with none it read low memory at
+ * $90.  Kept up to date at every layer call, as the window list changes
+ * between them. */
+static void layer_links(void)
+{
+    for (int i = 0; i < nlayers; i++) {
+        gaddr next = 0, child = 0;
+        for (int k = i + 1; k < nlayers && !next; k++)
+            if (layer_parent[k] == layer_parent[i])
+                next = layers[k];
+        for (int k = 0; k < nlayers && !child; k++)
+            if (layer_parent[k] == layers[i])
+                child = layers[k];
+        if (i == 1)
+            child = rd32(LM_WindowList);
+        wr32(layers[i] + WindowRecord_nextWindow_off, next);
+        wr32(layers[i] + WindowRecord_windowPic_off, child);
+    }
+}
+
 /* The root and the program's layer, made when first asked for. */
 static void layers_init(void)
 {
-    if (nlayers)
+    if (nlayers) {
+        layer_links();
         return;
+    }
     gaddr root = new_layer(0, true, 0);
     /* An application's layer's refCon is its Process Manager entry, the
      * process's serial number 0x24 bytes in: Font-o-rama! walks the
@@ -68,6 +95,7 @@ static void layers_init(void)
         tb_GetCurrentProcess(entry + 0x24);
     gaddr app = new_layer(root, true, (int32_t)entry);
     cur_layer = app;
+    layer_links();
 }
 
 int16_t tb_NewLayer(gaddr layer, int8_t visible, int8_t neverActive, gaddr behind, int32_t refCon)

@@ -317,6 +317,15 @@ uint32_t process_our_psn(void);               /* this run's serial number (its l
  * or ends; false at once for any other process. */
 bool process_await_launched(int pid);
 bool process_launched_by_us(int pid); /* a run LaunchApplication started here */
+/* Memory between runs (process.c): this run's partition and use, told to
+ * the others at event calls; theirs, as told; a process's for $75. */
+void process_own_memory(uint32_t *partition, uint32_t *used);
+uint32_t mm_appl_zone_extent(void); /* the application zone as it stands (memmgr.c) */
+uint32_t mm_appl_zone_used(void);   /* and what of it is in use */
+void process_memory_poll(void);
+uint32_t process_other_partitions(void);
+void process_memory_forget(void); /* the folder of runs changed */
+int16_t process_memory_use(gaddr psn, uint32_t *partition, uint32_t *used, uint32_t unused);
 /* A control message from another run's Process Manager (aem_remote.c):
  * 'actv' this run comes forward, 'quit' it is asked to quit, 'hide' and
  * 'show' its windows; arg the sender's process ID. */

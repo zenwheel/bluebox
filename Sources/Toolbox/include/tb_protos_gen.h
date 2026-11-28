@@ -1820,6 +1820,7 @@ void tb_LSetDrawingMode(int8_t draw, gaddr list);
 void tb_LSetSelect(int8_t setit, uint32_t cell, gaddr list);
 void tb_LSize(int16_t width, int16_t height, gaddr list);
 void tb_LUpdate(gaddr rgn, gaddr list);
+int32_t tb_LargestUnusedBlock(void);
 int16_t tb_LaunchApplication(gaddr params);
 int16_t tb_LaunchControlPanel(gaddr pFileSpec);
 int16_t tb_LaunchDeskAccessory(gaddr pFileSpec, gaddr pDAName);

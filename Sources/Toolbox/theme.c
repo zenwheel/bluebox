@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "forks.h"
 #include "machine.h"
@@ -223,8 +224,38 @@ static cinf_desc cinf_for(int16_t id)
     return c;
 }
 
+/* "platinum": the Appearance Manager's own look with no theme file, as
+ * Mac OS 8.0 and 8.1 drew it before themes (and 8.5's Apple platinum
+ * file holds no pictures of it either): thme_platinum.c's drawing, the
+ * colour variation Mac OS Default's, from a fork holding only the owner
+ * resource an Apple theme file has. */
+static bool load_platinum(char *err, size_t errlen)
+{
+    static const uint8_t owner[1] = { 0 };
+    rsrc_spec spec = { .type = fourcc("tthm"), .id = 0, .data = owner, .len = 0 };
+    uint8_t *fork;
+    size_t len;
+    if (!rsrc_build(&spec, 1, &fork, &len)) {
+        snprintf(err, errlen, "no memory for Platinum");
+        return false;
+    }
+    bool ok = thme_load("Platinum", fork, len, err, errlen);
+    bb_free(fork);
+    if (!ok)
+        return false;
+    loaded = false;
+    machine_set_appearance(MACHINE_APPEARANCE_THEME);
+    return true;
+}
+
 bool machine_load_theme(const char *path, char *err, size_t errlen)
 {
+    if (!strcmp(path, "platinum")) {
+        char side[16];
+        snprintf(side, sizeof side, "._%s", path);
+        if (access(path, F_OK) != 0 && access(side, F_OK) != 0)
+            return load_platinum(err, errlen);
+    }
     mac_file mf;
     if (!appledouble_read(path, &mf, err, errlen))
         return false;

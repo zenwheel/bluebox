@@ -33,6 +33,7 @@ enum { procNotFound = -600 };
 #define OUR_PSN 0x1000u
 #define FINDER_PSN 0x1001u
 #define kCurrentProcess 2u
+#define kSystemProcess 1u
 
 static uint32_t our_psn(void) { return g_is_finder ? FINDER_PSN : OUR_PSN; }
 
@@ -288,9 +289,121 @@ static bool listed_or_us(int pid)
     return pid == getpid() || listed(pid, &p);
 }
 
-/* The partition reported for the Finder and other runs, whose memory is
- * not ours to see: about a System 7.5 Finder's. */
+/* The partition reported for the Finder and other runs that have not
+ * told theirs (an older run): about a System 7.5 Finder's. */
 #define OTHER_PARTITION 0x100000u
+
+/* ---- Memory, told between runs ----
+ * Each run is a host process of its own, so its memory is not another's
+ * to see; it tells the others its partition and what is in use in it
+ * (machine_ae_publish_memory), at its event calls, for About This
+ * Macintosh's bars and GetProcessInformation in the others.  The
+ * partition is what the SIZE resource asked (the heap MaxApplZone makes),
+ * or what is in use when the program has grown its zone on demand past
+ * that (Blue Box lets it), with the stack above it; what is in use is the
+ * zone's blocks that are not free, with the stack. */
+void process_own_memory(uint32_t *partition, uint32_t *used)
+{
+    uint32_t stack = rd32(LM_DefltStack);
+    uint32_t heap = mm_appl_heap_size(), in_use = mm_appl_zone_used();
+    if (!heap)
+        heap = mm_appl_zone_extent(); /* no SIZE resource: the zone as it is */
+    *partition = (heap > in_use ? heap : in_use) + stack;
+    *used = in_use + stack;
+    if (*used > *partition)
+        *used = *partition;
+}
+
+/* Told about once a second, in whole K so that it changes only as the
+ * memory does. */
+void process_memory_poll(void)
+{
+    BB_HOST static uint32_t last;
+    uint32_t now = rd32(LM_Ticks);
+    if (last && now - last < 60)
+        return;
+    last = now;
+    uint32_t partition, used;
+    process_own_memory(&partition, &used);
+    machine_ae_publish_memory(partition & ~0x3FFu, (used + 0x3FF) & ~0x3FFu);
+}
+
+/* Another run's partition and use, as it told them; false if it has not
+ * (an older run, or one not yet at its event loop). */
+static bool other_memory(int pid, uint32_t sig, uint32_t *partition, uint32_t *used)
+{
+    machine_ae_run_detail d;
+    if (!machine_ae_run_details(pid, sig, &d) || !d.partition)
+        return false;
+    *partition = d.partition;
+    *used = d.used < d.partition ? d.used : d.partition;
+    return true;
+}
+
+/* The partitions of the other runs, which a Finder's run counts out of
+ * the machine's memory as a Mac's Process Manager did (process_temp_room):
+ * looked at again at most every half second of real time, or when the
+ * folder of runs changes (process_memory_forget). */
+BB_HOST static double others_when;
+BB_HOST static uint32_t others_sum;
+
+void process_memory_forget(void) { others_when = 0; }
+
+uint32_t process_other_partitions(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    double now = (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+    if (others_when > 0 && now - others_when < 0.5)
+        return others_sum;
+    others_when = now;
+    uint32_t sum = 0;
+    machine_ae_process procs[64];
+    int n = machine_ae_processes(procs, 64);
+    for (int i = 0; i < n; i++) {
+        uint32_t part, used;
+        if (procs[i].pid != getpid() && !process_other_run_quit_by_us(procs[i].pid) &&
+            other_memory(procs[i].pid, procs[i].signature, &part, &used))
+            sum += part;
+    }
+    others_sum = sum;
+    return sum;
+}
+
+/* OSDispatch $75's answer for a process (finder.c): this run's own
+ * figures, another's as it told them; the system process's ({0, 1}) is
+ * what the machine's memory leaves after the largest unused block
+ * (unused) and every process's partition, of which the system heap's free
+ * space is not in use. */
+int16_t process_memory_use(gaddr psn, uint32_t *partition, uint32_t *used, uint32_t unused)
+{
+    if (rd32(psn) == 0 && rd32(psn + 4) == kSystemProcess) {
+        /* The Finder's partition is the system's, as About This
+         * Computer shows it (it leaves the Finder out of its list). */
+        uint32_t ram = gestalt_value(fourcc("ram "), g_mem_report_cap), own = 0, own_used = 0;
+        if (!g_is_finder)
+            process_own_memory(&own, &own_used);
+        uint64_t taken = (uint64_t)unused + process_other_partitions() + own;
+        uint32_t sys = taken < ram ? ram - (uint32_t)taken : 0;
+        uint32_t sys_free = (uint32_t)tb_FreeMem(true);
+        *partition = sys;
+        *used = sys_free < sys ? sys - sys_free : 0;
+        return noErr;
+    }
+    if (is_us(psn)) {
+        process_own_memory(partition, used);
+        return noErr;
+    }
+    machine_ae_process other;
+    if (other_run(psn, &other)) {
+        if (!other_memory(other.pid, other.signature, partition, used)) {
+            *partition = OTHER_PARTITION;
+            *used = OTHER_PARTITION - OTHER_PARTITION / 4;
+        }
+        return noErr;
+    }
+    return procNotFound;
+}
 
 static int16_t process_info(gaddr psn, gaddr info)
 {
@@ -315,10 +428,13 @@ static int16_t process_info(gaddr psn, gaddr info)
         bool detailed = machine_ae_run_details(other.pid, other.signature, &d);
         ProcessInfoRec_set_processMode(info, (detailed ? d.size_flags : 0) | 0x0040); /* takes high-level events */
         ProcessInfoRec_set_processLocation(info, 0);
-        /* A partition of its own, as a Finder's or an application's:
-         * memory monitors divide by it (Monitor showed each one's use). */
-        ProcessInfoRec_set_processSize(info, OTHER_PARTITION);
-        ProcessInfoRec_set_processFreeMem(info, OTHER_PARTITION / 4);
+        /* A partition of its own, as a Finder's or an application's,
+         * as the run told it: memory monitors divide by it (Monitor
+         * showed each one's use), About This Macintosh draws its bar. */
+        uint32_t part = OTHER_PARTITION, used = OTHER_PARTITION - OTHER_PARTITION / 4;
+        other_memory(other.pid, other.signature, &part, &used);
+        ProcessInfoRec_set_processSize(info, part);
+        ProcessInfoRec_set_processFreeMem(info, part - used);
         wr32(info + ProcessInfoRec_processLauncher_off, 0);
         wr32(info + ProcessInfoRec_processLauncher_off + 4, 0);
         if (detailed && d.launcher > 0 && listed_or_us(d.launcher))
@@ -369,8 +485,10 @@ static int16_t process_info(gaddr psn, gaddr info)
     ProcessInfoRec_set_processSignature(info, (int32_t)g_app_creator);
     ProcessInfoRec_set_processMode(info, g_app_size_flags); /* the SIZE flags, as the Process Manager gave */
     ProcessInfoRec_set_processLocation(info, rd32(LM_ApplZone));
-    ProcessInfoRec_set_processSize(info, (uint32_t)tb_FreeMem(false));
-    ProcessInfoRec_set_processFreeMem(info, (uint32_t)tb_FreeMem(false));
+    uint32_t part, used;
+    process_own_memory(&part, &used);
+    ProcessInfoRec_set_processSize(info, part);
+    ProcessInfoRec_set_processFreeMem(info, part - used);
     wr32(info + ProcessInfoRec_processLauncher_off, 0);
     wr32(info + ProcessInfoRec_processLauncher_off + 4, 0);
     /* The run that launched this one, if it is still there. */
@@ -668,6 +786,15 @@ int16_t tb_EndSystemMode(void) { return 0; }
 static int32_t temp_room(int32_t zone_answer)
 {
     uint32_t room = mm_machine_room(gestalt_value(fourcc("ram "), g_mem_report_cap));
+    /* A Finder's run counts the other runs' partitions out too, so that
+     * its About box's Largest Unused Block, the programs' bars and the
+     * system's add up to the machine's memory as on a Mac.  Other runs
+     * don't: each is a host process with memory of its own, and a
+     * program's temporary memory should not run short for its siblings. */
+    if (g_is_finder) {
+        uint32_t others = process_other_partitions();
+        room = others < room ? room - others : 0;
+    }
     return zone_answer > 0 && (uint32_t)zone_answer > room ? (int32_t)room : zone_answer;
 }
 

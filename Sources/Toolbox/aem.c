@@ -881,6 +881,12 @@ static int16_t coerce_desc(gaddr desc, uint32_t to, gaddr out)
     if (to == from || to == T("****"))
         return tb_AEDuplicateDesc(desc, out);
     const coercion_entry *c = find_coercion(from, to);
+    /* A record of any type (an object specifier, a range) is an AERecord
+     * without asking a handler that takes it to anything ('****'): Mac
+     * OS 8's Finder installs one from 'obj ' (resolving the object) and
+     * coerces its object specifiers to 'reco' to read their keys. */
+    if (to == T("reco") && c && (c->to != to || c->from != from) && shape(desc_handle(desc)) == RECORD)
+        c = NULL;
     if (c) {
         int16_t err;
         if (c->from_desc) {
@@ -1172,7 +1178,11 @@ int16_t tb_AEUnflattenDesc(gaddr buffer, gaddr result)
 
 int16_t tb_AECoerceDesc(gaddr desc, int32_t result_type, gaddr desc_out)
 {
-    return coerce_desc(desc, (uint32_t)result_type, desc_out);
+    int16_t err = coerce_desc(desc, (uint32_t)result_type, desc_out);
+    uint32_t from = desc ? rd32(desc) : 0, to = (uint32_t)result_type;
+    LOGF(LOG_TRAPS, "  AECoerceDesc '%c%c%c%c' to '%c%c%c%c': %d\n", (char)(from >> 24), (char)(from >> 16), (char)(from >> 8),
+         (char)from, (char)(to >> 24), (char)(to >> 16), (char)(to >> 8), (char)to, err);
+    return err;
 }
 
 int16_t tb_AECoercePtr(int32_t data_type, gaddr data, int32_t data_size, int32_t result_type, gaddr desc_out)
@@ -1378,6 +1388,8 @@ int aem_app_handler_count(void) { return nhandlers[0]; }
 int16_t tb_AEInstallCoercionHandler(int32_t from, int32_t to, gaddr hdlr, int32_t refcon, int8_t from_desc, int8_t sys)
 {
     mm_note_proc(hdlr);
+    LOGF(LOG_TRAPS, "  AEInstallCoercionHandler '%c%c%c%c' to '%c%c%c%c'%s\n", (char)(from >> 24), (char)(from >> 16),
+         (char)(from >> 8), (char)from, (char)(to >> 24), (char)(to >> 16), (char)(to >> 8), (char)to, sys ? " (system)" : "");
     int s = sys != 0;
     coercion_entry e = { (uint32_t)from, (uint32_t)to, hdlr, refcon, from_desc != 0 };
     for (int i = 0; i < ncoercions[s]; i++)

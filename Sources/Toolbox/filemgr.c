@@ -4697,6 +4697,7 @@ int16_t tb_PBDTGetAPPL(gaddr dtp, bool async)
     int want = (int16_t)rd16(dtp + DTPBRec_ioIndex_off);
     if (want < 1)
         want = 1;
+    LOGF(LOG_TRAPS, "  PBDTGetAPPL '%.4s' index %d on %d\n", (const char *)&(uint32_t){ __builtin_bswap32(creator) }, want, vref);
     /* Those added (the most recent first), then those found on the
      * volume, each once. */
     char added[PATH_MAX];

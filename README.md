@@ -304,7 +304,7 @@ Some useful options for `run`:
 | `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
 | `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. A program that reads the input hardware itself finds the Plus's keyboard on the VIA's shift register and its mouse's quadrature lines on the SCC and VIA, and the SE's, Classic's and Mac II's keyboard and mouse on the Apple Desktop Bus through the VIA's ADB transceiver; on a Mac II, a program that sets the screen's colours or depth on the video card's own registers (the Bt453 colour table and the TFB's mode register in slot 9) changes them as the card's driver would. |
 | `--timing fast\|accurate` | How fast a 68000 runs. Fast, the default, runs it at this Mac's speed (it is still a 68000: 24-bit, address errors, no 68020 instructions). Accurate gives it a compact Mac's speed: its clock cycles counted at 7.8336 MHz, QuickDraw's drawing taking ROM QuickDraw's time, and in a window no faster than that, for games that time themselves by the Plus (Down Hill Racer and Glypha 3.0 get it unless a timing is chosen). Other processors have no cycle model yet, so accurate changes nothing for them. An accurately timed 68000 is interpreted (the JIT counts no cycles); it runs no faster than a Plus then anyway. |
-| `--appearance native` | Use macOS window frames. A Kaleidoscope scheme can be given instead. |
+| `--appearance native` | Use macOS window frames. `--appearance platinum` draws Mac OS 8's look with no theme file (Mac OS 8's and 9's Finders get it by default); a Kaleidoscope scheme or Mac OS 8.5 theme can be given instead. |
 | `--headless --screenshot out.png` | Run without a window and save the screen at the end. |
 | `--background` | No Dock icon or menu bar: the program's menus are in a status item, its windows float over the desktop. |
 
@@ -482,7 +482,8 @@ bluebox run "/path/to/System Folder/Finder"
 ```
 
 It opens folders, copies, renames, trashes and launches programs as runs of
-their own. Folder windows keep their places and views, and those open at
+their own; in Mac OS 8's and 9's, icons dragged on the desktop move, and
+dropped on the Trash or a disk they go there. Folder windows keep their places and views, and those open at
 Shut Down open again next time (kept in Blue Box's catalog beside
 Macintosh HD, as the Finder writes them). A Finder's run puts a link to the
 Finder in Blue Box's System Folder, and stand-ins for the extensions Mac OS
@@ -496,7 +497,15 @@ put away, so it can close what it has open there or say it is busy with
 it. Get Info's Locked is the host
 file's own lock (Locked in the macOS Finder too), the label names and
 colours set in the Labels control panel are kept, and About This Macintosh
-shows the machine and what the system uses.
+(About This Computer in Mac OS 8 and 9) shows the machine, the largest
+unused block, what the system uses and a bar for each other running
+program, with the partition and memory in use it reports. Get Info on a
+PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
+the note on how much less it would need with virtual memory on.
+Control-click in Mac OS 8's and 9's Finders (and in programs that offer
+them) brings up the contextual menu, kept on the screen; Contextual Menu
+Items plug-ins are SOM objects, which Blue Box can't load, so they add
+nothing.
 
 Per program: `bluebox set <app> extensions "Some INIT,Other INIT"` runs
 those INITs (files, or names in the System Folder's Extensions folder) at
@@ -518,6 +527,15 @@ application running, or the one `--to` names by process ID or creator):
 bluebox send odoc letter.txt
 bluebox send dosc "some script"     # Do Script, for applications that take scripts
 bluebox send quit
+```
+
+Apple's Finder answers scripts about its own objects (Mac OS 8's and 9's
+object model: disks, folders, files, the desktop, windows), in raw codes
+from a terminal:
+
+```sh
+bluebox send --to MACS --script 'get «class pnam» of every «class cobj» of «class cdis» 1'
+bluebox send --to MACS --script 'make new «class cfol» at «property desk» with properties {«class pnam»:"Made"}'
 ```
 
 Their bundles are scriptable too. A program's bundle (`bluebox install`)

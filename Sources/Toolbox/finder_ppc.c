@@ -264,11 +264,53 @@ static void ppc_DrawPreview(ppc_cpu *c)
     RETURN(0);
 }
 
-/* FragGetAppLocator(spec, name, &locator, &where): where an application's
- * code fragment is, which the Finder's Get Info sizes its memory from.
- * Answered "no such fragment" (cfragNoLibraryErr): Get Info then shows
- * the SIZE resource's numbers alone. */
-static void ppc_FragGetAppLocator(ppc_cpu *c) { RETURN(-2801); }
+/* FragGetAppLocator(cfrg, spec, &locator, &member): where an application's
+ * PowerPC code is, from its locked 'cfrg' 0 (the resource's bytes) and
+ * its file.  Get Info (8.1's and 9.1's alike) takes a locator whose first
+ * long is 1, a fragment in the data fork, and sizes the code from its
+ * offset (+8) and length (+12, 0 to the fork's end): the older
+ * FragmentLocator, { where, fileSpec, offset, length }; that size is the
+ * note "will decrease by ...K if virtual memory is turned on".  The
+ * fourth argument, a long the Finder never reads, is given the member's
+ * address in the resource (a guess).  A fragment in a resource has the
+ * older kOnDiskSegmented form { 2, fileSpec, type, ID }; none is
+ * cfragNoLibraryErr. */
+enum { cfragNoLibraryErr = -2801, kApplicationCFrag = 1, kDataForkCFragLocator = 1, kResourceCFragLocator = 2 };
+
+static void ppc_FragGetAppLocator(ppc_cpu *c)
+{
+    gaddr p = c->gpr[3], spec = c->gpr[4], loc = c->gpr[5], out = c->gpr[6];
+    if (!p || !loc) {
+        RETURN(paramErr);
+        return;
+    }
+    uint32_t n = rd32(p + 28);
+    gaddr m = p + 32;
+    for (uint32_t i = 0; i < n && i < 64; i++) {
+        uint16_t size = rd16(m + 40);
+        uint8_t where = rd8(m + 23);
+        if (rd32(m) == 0x70777063u /* pwpc */ && rd8(m + 22) == kApplicationCFrag &&
+            (where == kDataForkCFragLocator || where == kResourceCFragLocator)) {
+            wr32(loc, where);
+            wr32(loc + 4, spec);
+            if (where == kDataForkCFragLocator) {
+                wr32(loc + 8, rd32(m + 24));
+                wr32(loc + 12, rd32(m + 28));
+            } else {
+                wr32(loc + 8, rd32(m + 24)); /* the resource's type */
+                wr16(loc + 12, (uint16_t)rd32(m + 28)); /* and ID */
+            }
+            if (out)
+                wr32(out, m);
+            RETURN(noErr);
+            return;
+        }
+        if (size < 43)
+            break;
+        m += size;
+    }
+    RETURN(cfragNoLibraryErr);
+}
 
 /* FragRelease(&connection): CloseConnection's older name. */
 static void ppc_FragRelease(ppc_cpu *c)

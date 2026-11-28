@@ -136,6 +136,7 @@ void aem_set_socket_folder(const char *path)
     snprintf(folder_path, sizeof folder_path, "%s", path ? path : "");
     if (path)
         mkdir(folder_path, 0700);
+    process_memory_forget();
 }
 
 static bool write_all(int fd, const uint8_t *p, size_t n)
@@ -227,6 +228,9 @@ static void unlink_socket(void)
 
 extern char g_app_path[];
 
+/* The memory this run last told the others of (machine_ae_publish_memory). */
+BB_HOST static uint32_t told_partition, told_used;
+
 /* Written before the socket is made, so a run listed is a run described;
  * whole or not at all (renamed into place). */
 static void write_info(void)
@@ -254,6 +258,12 @@ static void write_info(void)
     put32(more + 5, (uint32_t)time(NULL));
     more[9] = (uint8_t)(g_app_size_flags >> 8), more[10] = (uint8_t)g_app_size_flags;
     fwrite(more, 1, sizeof more, f);
+    /* Then its partition and what is in use in it, rewritten as they
+     * change; a reader of the details alone stops before them. */
+    uint8_t mem[8];
+    put32(mem, told_partition);
+    put32(mem + 4, told_used);
+    fwrite(mem, 1, sizeof mem, f);
     if (fclose(f) != 0 || rename(tmp, info) != 0)
         unlink(tmp);
 }
@@ -399,7 +409,21 @@ bool machine_ae_run_details(int pid, uint32_t sig, machine_ae_run_detail *out)
     out->launcher = (int)be32(d);
     out->started = (int64_t)be32(d + 4);
     out->size_flags = (uint16_t)(d[8] << 8 | d[9]);
+    if ((size_t)(d - buf) + 18 <= n) {
+        out->partition = be32(d + 10);
+        out->used = be32(d + 14);
+    }
     return true;
+}
+
+void machine_ae_publish_memory(uint32_t partition, uint32_t used)
+{
+    if (partition == told_partition && used == told_used)
+        return;
+    told_partition = partition;
+    told_used = used;
+    if (socket_path[0])
+        write_info();
 }
 
 static int connect_to(int pid, uint32_t sig)

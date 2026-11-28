@@ -191,5 +191,41 @@ extension BlueBox {
             #expect(tb_ContextualMenuSelect(m, 100 << 16 | 100, 0, 0, 0, 0, type, id, item) == -128)
             #expect(rd32(type) == 0 && rd16(item) == 0)
         }
+
+        /// A help item asked for (Apple Guide's, or the program's own by
+        /// name) heads the menu with a line under it, chosen as
+        /// kCMShowHelpSelected; the program's items keep their numbers,
+        /// and its menu is as it was after.
+        @Test func theHelpItem() {
+            launchTestApp()
+            _ = initToolbox()
+            let m = tb_NewMenu(301, pstr("Ctx"))
+            tb_AppendMenu(m, pstr("Cut;Copy;Paste"))
+            let type = tb_NewPtr(4, false, true), id = tb_NewPtr(2, false, true), item = tb_NewPtr(2, false, true)
+            machine_post_mouse(110, 100 + 8, -1) // over the help item
+            #expect(tb_ContextualMenuSelect(m, 100 << 16 | 100, 0, 2, pstr("Ctx Help"), 0, type, id, item) == 0)
+            #expect(rd32(type) == 3) // kCMShowHelpSelected
+            #expect(tb_CountMItems(m) == 3)
+            machine_post_mouse(110, 100 + 2 * 16 + 8, -1) // the third row: Cut, the program's first
+            #expect(tb_ContextualMenuSelect(m, 100 << 16 | 100, 0, 1, 0, 0, type, id, item) == 0)
+            #expect(rd32(type) == 1 && rd16(id) == 301 && rd16(item) == 1)
+            let text = tb_NewPtr(256, false, true)
+            tb_GetMenuItemText(m, 1, text)
+            #expect(pstring(at: text) == "Cut")
+        }
+
+        /// At the screen's right edge the menu is moved onto the screen, as
+        /// the MDEF placed a pop-up: the mouse there is over its first item.
+        @Test func keptOnTheScreen() {
+            launchTestApp()
+            _ = initToolbox()
+            let m = tb_NewMenu(302, pstr("Ctx"))
+            tb_AppendMenu(m, pstr("Cut;Copy;Paste"))
+            let type = tb_NewPtr(4, false, true), id = tb_NewPtr(2, false, true), item = tb_NewPtr(2, false, true)
+            let right = Int32(g_screen_width) - 4
+            machine_post_mouse(right, 100 + 8, -1)
+            #expect(tb_ContextualMenuSelect(m, 100 << 16 | UInt32(right), 0, 0, 0, 0, type, id, item) == 0)
+            #expect(rd32(type) == 1 && rd16(item) == 1)
+        }
     }
 }

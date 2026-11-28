@@ -393,6 +393,13 @@ public let knownSystemVersions: [ProgramKey: Known<String>] = [
                            + "start-up, and its error report calls through a bad callback (CHK at $4038)"),
 ]
 
+/// Programs drawn in a look of their own when no appearance is chosen.
+public let knownAppearances: [ProgramKey: Known<String>] = [
+    ProgramKey(0x4D41_4353, versions: "8.0-", type: 0x464E_4452): Known("platinum", program: "Finder 8.0 to 9.2", /* MACS */
+                       why: "Mac OS 8's and 9's Finders were drawn in the Appearance Manager's Platinum, "
+                           + "which their windows, list views and About This Computer are laid out for"),
+]
+
 /// Carbon programs that refuse CarbonLib 1.6, the version Blue Box says,
 /// and take an older one, by creator.
 public let knownCarbonLibVersions: [ProgramKey: Known<String>] = [
@@ -483,6 +490,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "system", isSetting: true,
                  applies: "unless a system setting or --gestalt sysv= chooses one (7.1 for 68k programs, 9.2.2 for PowerPC ones)",
                  table: "knownSystemVersions", row: knownRow(quoted: true)),
+    CompatOption(name: "appearance", isSetting: true,
+                 applies: "unless an appearance setting or --appearance chooses one (bw on the whole screen, native rootless)",
+                 table: "knownAppearances", row: knownRow(quoted: true)),
     CompatOption(name: "carbonlib", isSetting: true,
                  applies: "unless a carbonlib setting or --gestalt cbon= chooses one (1.6)",
                  table: "knownCarbonLibVersions", row: knownRow(quoted: true)),
@@ -580,6 +590,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownSystemVersions", rows: knownSystemVersions.map { key, k in
         CompatRow(program: k.program, key: key, option: "system", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownAppearances", rows: knownAppearances.map { key, k in
+        CompatRow(program: k.program, key: key, option: "appearance", value: k.value, why: k.why)
     }),
     CompatTable(name: "knownCarbonLibVersions", rows: knownCarbonLibVersions.map { key, k in
         CompatRow(program: k.program, key: key, option: "carbonlib", value: k.value, why: k.why)
@@ -693,6 +706,11 @@ public func requiredScreen(application path: String) -> (Int32, Int32)? {
 /// The addressing a program needs over what its SIZE resource says, or nil.
 public func requiredAddressing(application path: String) -> Int? {
     ProgramIdentity(path: path).flatMap { lookup(knownAddressing, $0)?.value }
+}
+
+/// The appearance a known program gets when none is chosen, or nil.
+public func requiredAppearance(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownAppearances, $0)?.value }
 }
 
 /// The system and CarbonLib versions a known program takes, or nil.

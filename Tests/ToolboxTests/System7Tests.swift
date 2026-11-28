@@ -354,6 +354,51 @@ extension BlueBox {
 
     /// The Drag Manager's items and flavors, and TextEdit's highlight region.
     @Suite struct DragManager {
+        /// Over the desktop the drag is over the Finder's desktop window
+        /// (kept out of the window list), whose handlers track and take it
+        /// as any window's; at the drop the receive handler comes before
+        /// kDragTrackingLeaveWindow, while the tracking state is the drop's
+        /// (Mac OS 8's Finder forgets its target on leaving).
+        @Test func dropsOnTheDesktopWindow() {
+            launchTestApp()
+            _ = initToolbox()
+            let out = tb_NewPtr(4, false, true)
+            #expect(tb_NewDesktopWindow(out) == 0)
+            let desk = rd32(out)
+            let log = tb_NewPtr(64, false, true), win = tb_NewPtr(4, false, true)
+            let hi = UInt16(log >> 16), lo = UInt16(log & 0xFFFF)
+            let track: [UInt16] = [0x207C, hi, lo,          // MOVEA.L #log,A0
+                                   0x3010, 0x5250, 0xD040,  // count, one more, as an offset
+                                   0x31AF, 0x0010, 0x0002,  // MOVE.W message,2(A0,D0.W)
+                                   0x426F, 0x0012,          // CLR.W result
+                                   0x205F, 0x4FEF, 0x000E, 0x4ED0]
+            let receive: [UInt16] = [0x207C, hi, lo, 0x3010, 0x5250, 0xD040,
+                                     0x31BC, 0x0063, 0x0002, // 99: the drop
+                                     0x23EF, 0x000C, UInt16(win >> 16), UInt16(win & 0xFFFF),
+                                     0x426F, 0x0010,
+                                     0x205F, 0x4FEF, 0x000C, 0x4ED0]
+            func code(_ w: [UInt16]) -> UInt32 {
+                let c = tb_NewPtr(Int32(w.count * 2), false, false)
+                for (i, v) in w.enumerated() { wr16(c + UInt32(i * 2), v) }
+                return c
+            }
+            #expect(tb_InstallTrackingHandler(code(track), 0, 0) == 0)
+            #expect(tb_InstallReceiveHandler(code(receive), 0, 0) == 0)
+            let ref = tb_NewPtr(4, false, true)
+            #expect(tb_NewDrag(ref) == 0)
+            let drag = rd32(ref)
+            let p = tb_NewPtr(2, false, false)
+            #expect(tb_AddDragItemFlavor(drag, 1, Int32(bitPattern: fourCC("TEXT")), p, 2, 0) == 0)
+            machine_post_mouse(400, 300, 0) // the button let go over the desktop
+            let event = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            wr32(event + 10, 300 << 16 | 400)
+            #expect(tb_TrackDrag(drag, event, 0) == 0)
+            let messages = (0..<Int(rd16(log))).map { rd16(log + 2 + UInt32($0 * 2)) }
+            #expect(messages == [1, 2, 99, 4, 5]) // enter handler, enter window, drop, leave window, leave handler
+            #expect(rd32(win) == desk)
+            #expect(tb_DisposeDrag(drag) == 0)
+        }
+
         @Test func itemsCarryFlavorData() {
             launchTestApp()
             _ = initToolbox()

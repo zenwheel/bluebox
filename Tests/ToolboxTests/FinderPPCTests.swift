@@ -129,6 +129,56 @@ extension BlueBox {
             #expect(tb_GetProcessMemoryUse(psn, size, used) == -600)
         }
 
+        /// FragGetAppLocator(cfrg, spec, &locator, &member): Get Info sizes
+        /// an application's code from the older FragmentLocator it fills
+        /// (where, fileSpec, offset, length) for the 'cfrg' member of usage
+        /// kApplicationCFrag.
+        @Test func anApplicationsFragmentLocator() {
+            Rest.boot()
+            func member(usage: UInt8, where w: UInt8, offset: UInt32, length: UInt32) -> [UInt8] {
+                var m = Array("pwpc".utf8) + [0, 0, 0, 0] + be32(0) + be32(0) + be32(0) + [0, 0]
+                m += [usage, w] + be32(offset) + be32(length) + be32(0) + [0, 0] + [0, 0]
+                m += be16(44) + [1, 0x41] // memberSize, name "A"
+                return m
+            }
+            let lib = member(usage: 0, where: 1, offset: 0, length: 0x100)
+            let app = member(usage: 1, where: 1, offset: 0x2000, length: 0x41000)
+            let res = [UInt8](repeating: 0, count: 28) + be32(2) + lib + app
+            let cfrg = tb_NewPtr(Int32(res.count), false, true)
+            for (i, b) in res.enumerated() { wr8(cfrg + UInt32(i), b) }
+            let spec = tb_NewPtr(70, false, true), loc = tb_NewPtr(16, false, true), out = tb_NewPtr(4, false, true)
+            #expect(Rest.signed("FragGetAppLocator", [cfrg, spec, loc, out]) == 0)
+            #expect(rd32(loc) == 1 && rd32(loc + 4) == spec) // kDataForkCFragLocator, the file
+            #expect(rd32(loc + 8) == 0x2000 && rd32(loc + 12) == 0x41000)
+            #expect(rd32(out) == cfrg + 32 + UInt32(lib.count)) // the member
+            // a 'cfrg' of libraries alone: no application's fragment
+            let only = tb_NewPtr(Int32(32 + lib.count), false, true)
+            for (i, b) in ([UInt8](repeating: 0, count: 28) + be32(1) + lib).enumerated() { wr8(only + UInt32(i), b) }
+            #expect(Rest.signed("FragGetAppLocator", [only, spec, loc, out]) == -2801)
+        }
+
+        /// OSDispatch $74 and $75 for Mac OS 9's About This Computer: the
+        /// largest unused block (with the default stack, which the Finder
+        /// takes off) and the system process's memory, which with the
+        /// largest unused block makes up the machine's memory in a Finder's
+        /// run (the Finder's partition being the system's there).
+        @Test func aboutThisComputersMemory() {
+            launchTestApp()
+            g_is_finder = true
+            defer { g_is_finder = false }
+            let sys = tb_NewPtr(8, false, true)
+            wr32(sys, 0); wr32(sys + 4, 1) // kSystemProcess
+            let size = tb_NewPtr(4, false, true), used = tb_NewPtr(4, false, true)
+            let stack = rd32(UInt32(LM_DefltStack))
+            let unused = UInt32(bitPattern: tb_TempMaxMem(0))
+            #expect(UInt32(bitPattern: tb_LargestUnusedBlock()) == unused + stack)
+            #expect(tb_GetProcessMemoryUse(sys, size, used) == 0)
+            let ram = gestalt_value(fourCC("ram "), 0)
+            #expect(rd32(size) + unused + process_other_partitions() == ram)
+            #expect(rd32(used) > 0 && rd32(used) <= rd32(size))
+            #expect(gestalt_value(fourCC("rram"), 0) == ram) // Built-in Memory
+        }
+
         @Test func theDesktopsPrivateTrapCalls() {
             launchTestApp()
             #expect(tb_DMDesktopClick(0) == 0)

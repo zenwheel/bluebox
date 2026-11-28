@@ -3214,6 +3214,7 @@ const cfm68k_arg_count cfm68k_arg_counts[] = {
     {"LSetSelect", 3},
     {"LSize", 3},
     {"LUpdate", 2},
+    {"LargestUnusedBlock", 0},
     {"LaunchApplication", 1},
     {"LaunchControlPanel", 1},
     {"LaunchDeskAccessory", 2},
