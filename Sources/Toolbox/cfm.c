@@ -35,6 +35,7 @@
 #include "qt_vr.h"
 #include "qd3d.h"
 #include "tb_internal.h"
+#include "veclib.h"
 #include "trap.h"
 
 ppc_cpu g_ppc;
@@ -271,12 +272,19 @@ static void (*export_fn(const char *name))(ppc_cpu *)
     for (unsigned i = 0; i < hfs_export_count; i++)
         if (!strcmp(hfs_exports[i].name, name))
             return hfs_exports[i].fn;
+    void (*vec)(ppc_cpu *) = veclib_export_fn(name); /* vecLib */
+    if (vec)
+        return vec;
     for (unsigned i = 0; i < isp_export_count; i++)
         if (!strcmp(isp_exports[i].name, name))
             return isp_exports[i].fn;
     for (unsigned i = 0; i < nsp_export_count; i++)
         if (!strcmp(nsp_exports[i].name, name))
             return nsp_exports[i].fn;
+    if (!strncmp(name, "SSp", 3))
+        for (unsigned i = 0; i < sndsprocket_export_count; i++)
+            if (!strcmp(sndsprocket_exports[i].name, name))
+                return sndsprocket_exports[i].fn;
     for (unsigned i = 0; i < carbon_export_count; i++)
         if (!strcmp(carbon_exports[i].name, name))
             return carbon_exports[i].fn;
@@ -876,7 +884,7 @@ static const char *const native_libraries[] = {
     "PrivateInterfaceLib", "ObjectSupportLib", "AppleScriptLib", "TranslationLib", "ControlStripLib",
     "WindowsLib", "MenusLib", "ControlsLib", "DialogsLib", "NavigationLib", "SoundLib", "SpeechLib",
     "InternetConfigLib", "ICAp;InternetConfigLib", "CodeFragmentMgr", "DisplayLib", "DrawSprocketLib", "InputSprocketLib",
-    "NetSprocketLib",
+    "NetSprocketLib", "SoundSprocketLib", "vecLib",
     "OTClientLib", "OTClientUtilLib", "OTInetClientLib", "OTUtilityLib", "OTXTILib", "OpenTransportLib",
     "OpenTptInternetLib", "OpenTptClientLib", "OpenTptUtilityLib", "OTATalkClientLib", "OTATalkSharedLib",
     "OpenTptAppleTalkLib", "OTNtvUtilLib", "OTNativeClientLib", "OTConfigLib",

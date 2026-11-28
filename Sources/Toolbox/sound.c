@@ -1493,9 +1493,9 @@ static void wrf(gaddr a, float f)
  * cone at 32 and 36, then the SSpLocationData (elevation, azimuth,
  * distance, projection angle ...) at 40.  A localized source is heard
  * by its distance over the reference one (no louder than recorded),
- * less outside its cone, and panned by its azimuth (positive is left) on
- * stereo speakers or headphones; an ambient one from both sides; the
- * others as they are.  No reverb, Doppler or binaural filtering. */
+ * less outside its cone (by coneAttenuation decibels), and panned by its
+ * azimuth (positive is left) on stereo speakers or headphones; an
+ * ambient one from both sides; the others as they are.  No reverb, Doppler or binaural filtering. */
 static void ssp_localize(ptrdiff_t i, gaddr d)
 {
     uint32_t mode = rd32(d + 24);
@@ -1507,8 +1507,8 @@ static void ssp_localize(ptrdiff_t i, gaddr d)
         float ref = rdf(d + 28), cone = rdf(d + 32), cone_att = rdf(d + 36);
         float az = rdf(d + 44), dist = rdf(d + 48), proj = rdf(d + 52);
         float g = dist > ref && dist > 0 && ref > 0 ? ref / dist : 1;
-        if (cone > -1 && cone < 1 && proj < cone && cone_att > 0)
-            g *= cone_att < 1 ? cone_att : 1;
+        if (cone > -1 && cone < 1 && proj < cone && cone_att > 0) /* decibels, positive quieter */
+            g *= powf(10, -cone_att / 20);
         float pan = ssp[i].speakers == 1 ? 0 : sinf(az); /* 1 all left, -1 all right */
         pan = pan > 1 ? 1 : pan < -1 ? -1 : pan;
         ssp[i].left = g * sqrtf((1 + pan) / 2) * 1.4142f;

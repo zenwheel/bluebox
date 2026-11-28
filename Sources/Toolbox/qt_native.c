@@ -129,6 +129,10 @@ struct qt_native {
     uint8_t *pic[PIC_CACHE];
     int64_t pic_for[PIC_CACHE];
     size_t pic_n[PIC_CACHE];
+    /* the last sample given the decoder, in decoding order, plus one (0
+     * none): a picture shown from the cache leaves it where it was */
+    int64_t fed1;
+    uint32_t decodes;               /* samples given the decoder */
 };
 
 static uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
@@ -792,6 +796,7 @@ void qt_native_close(qt_native *p)
     bb_free(p);
 }
 
+uint32_t qt_native_decoder_calls(const qt_native *p) { return p ? p->decodes : 0; }
 bool qt_native_has_video(const qt_native *p) { return p && (p->video.present || p->composite); }
 bool qt_native_has_sound(const qt_native *p) { return p && p->sound.present; }
 bool qt_native_has_music(const qt_native *p) { return p && p->music.present; }
@@ -906,6 +911,7 @@ static bool decode_sample(qt_native *p, int64_t k)
     uint8_t *data = read_at(p, t->offset[k], t->size[k]);
     if (!data)
         return false;
+    p->decodes++;
     bool ok = qt_vdec_decode(p->dec, data, t->size[k], p->frame);
     bb_free(data);
     return ok;
@@ -916,7 +922,10 @@ static void video_to(qt_native *p, int64_t want)
 {
     trak *t = &p->video;
     /* From the last key frame at or before it, unless decoding on from
-     * the current picture gets there without passing one. */
+     * the last sample the decoder was given gets there without passing
+     * one (a B-frame shown after the picture it refers to, that picture
+     * from the cache, decodes only itself, not the B-frames before it
+     * again). */
     size_t n = (size_t)p->fw * (size_t)p->fh * 4;
     if (t->disp_order && p->frame) /* a picture decoded already */
         for (int i = 0; i < PIC_CACHE; i++)
@@ -925,13 +934,17 @@ static void video_to(qt_native *p, int64_t want)
                 p->decoded = want;
                 return;
             }
-    int64_t from = want;
+    int64_t from = want, fed = p->dec ? p->fed1 - 1 : -1;
     while (from > 0 && !t->key[from])
         from--;
-    if (p->decoded >= 0 && p->decoded < want && p->decoded >= from)
-        from = p->decoded + 1;
+    if (fed >= 0 && fed < want && fed >= from)
+        from = fed + 1;
     for (int64_t k = from; k <= want; k++) {
-        decode_sample(p, k);
+        if (!decode_sample(p, k)) {
+            p->fed1 = 0;
+            continue;
+        }
+        p->fed1 = k + 1;
         if (t->disp_order && p->frame) { /* kept, in the slot of the oldest */
             int slot = (int)(k % PIC_CACHE);
             size_t fn = (size_t)p->fw * (size_t)p->fh * 4;

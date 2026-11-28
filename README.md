@@ -253,7 +253,14 @@ Some 3D games (Bugdom, Nanosaur) look for ATI's 3D engine and, without
 one, use a smaller view and no fog. `bluebox set Bugdom rave-engine ati`
 gives such a game Blue Box's engine answering as ATI's (`--rave-engine
 ati` for one run). It is off by default, since a game that finds it may
-take a path that draws wrongly (Tomb Raider II does).
+take a path that draws wrongly, but the games known to want it have it
+already: Bugdom, Nanosaur, Tomb Raider I and II, and BS's Flying Circus
+(whose trees and smoke are blended only on ATI's engine).
+
+Games' 3D sound (SoundSprocket) is placed by Blue Box: a sound source to
+the listener's left is heard on the left, quieter with distance and outside
+its cone. There is nothing to set up: SoundSprocket's speaker dialog
+accepts the host's own output as it is.
 
 Video capture programs (BTV, VideoIN, BigEye) digitize a test pattern:
 colour bars and a running time code. `bluebox set <app> camera on` (or
@@ -802,6 +809,11 @@ without it (QuarkXPress skips an XTension whose library is missing); the
 log names the library (`cfm: ... not loaded: it needs library ...`). A
 program that needs one itself still starts, and stops naming the library
 when it first calls it.
+
+Apple's own libraries are Blue Box's and need no copies: vecLib, for
+instance (Mac OS 9's vDSP FFTs and filters, BLAS, vector maths and big
+integers), runs its batches on the host's Accelerate on macOS. A program
+that brings its own copy of such a library gets Blue Box's.
 
 ### Opening other programs' documents: the Translation Manager
 

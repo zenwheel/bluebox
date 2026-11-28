@@ -197,8 +197,9 @@ func usage() -> Never {
           --rave-engine E  QuickDraw 3D's RAVE engines: standard (the default: Blue Box's and
                      Apple's software engine) or ati (an ATI 3D Rage Pro engine as well, first,
                      for games that want ATI's: Bugdom and Nanosaur then have their fog and
-                     larger 3D view, Tomb Raider I and II draw through RAVE; those get it
-                     unless the run or their settings say otherwise)
+                     larger 3D view, Tomb Raider I and II draw through RAVE, BS's Flying
+                     Circus blends its trees and smoke; those get it unless the run or
+                     their settings say otherwise)
           --camera   QuickTime's sequence grabber may digitize the host's camera (a digitizer
                      called Camera, the default one, beside the test pattern); only with a
                      window, and macOS asks once whether Blue Box may use the camera
@@ -421,9 +422,10 @@ func usage() -> Never {
           a fat application to run its 68k code.  powerpc g3 runs PowerPC code on a
           G3 (no AltiVec) rather than the default G4.  rave-engine ati gives
           QuickDraw 3D an ATI engine as well (Blue Box's, answering as ATI's 3D
-          Rage Pro engine), for a game that wants ATI's (Bugdom, Nanosaur and
-          Tomb Raider I and II have it unless set otherwise).  system 8.6 (6.0 to
-          9.2.2, or 10.0 to 10.4.9 for a Carbon program made for Mac OS X alone)
+          Rage Pro engine), for a game that wants ATI's (Bugdom, Nanosaur, Tomb
+          Raider I and II and BS's Flying Circus have it unless set otherwise).
+          system 8.6 (6.0 to 9.2.2, or 10.0 to 10.4.9 for a Carbon program made
+          for Mac OS X alone)
           is the system version the program sees, for one that refuses Blue
           Box's (7.1 for 68k programs, 9.2.2 for PowerPC ones); carbonlib 1.4
           (1.0 to 1.6) the CarbonLib version, for a Carbon program that wants an

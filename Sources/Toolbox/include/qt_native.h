@@ -23,6 +23,9 @@ qt_native *qt_native_open_reader(const uint8_t *moov, uint32_t len, qt_native_re
                                  int32_t movie_scale, const uint32_t *screen_palette, int screen_depth);
 void qt_native_close(qt_native *p);
 bool qt_native_has_video(const qt_native *p);
+/* How many video samples the decoders have been given (each once, played
+ * forward, B-frames too). */
+uint32_t qt_native_decoder_calls(const qt_native *p);
 bool qt_native_has_sound(const qt_native *p);
 bool qt_native_has_music(const qt_native *p);
 

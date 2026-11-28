@@ -339,6 +339,9 @@ public let knownScreenRequirements: [ProgramKey: Known<String>] = [
 /// view, textures and fog by it.  They get Blue Box's engine answering as
 /// ATI's as well unless their own settings or the run choose an engine.
 public let knownRAVEEngines: [ProgramKey: Known<String>] = [
+    0x4253_4643: Known("ati", program: "BS's Flying Circus", /* BSFC */
+                       why: "blends its trees, fire and smoke by their alpha only on ATI's engine; on others "
+                           + "it leaves RAVE's premultiplied blending, and they draw in white or orange boxes"),
     0x4261_6C5A: Known("ati", program: "Bugdom", /* BalZ */
                        why: "its whole 640x358 view, normal textures and fog only with ATI's engine"),
     0x4E61_6E4F: Known("ati", program: "Nanosaur", /* NanO, Nanosaur Extreme too */

@@ -125,6 +125,9 @@ void inputsprocket_reset(void);
  * Transport's poll calls it). */
 extern const ppc_export nsp_exports[];
 extern const unsigned nsp_export_count;
+/* SoundSprocket's listeners and sources (soundsprocket.c). */
+extern const ppc_export sndsprocket_exports[];
+extern const unsigned sndsprocket_export_count;
 void netsprocket_reset(void);
 void netsprocket_poll(void);
 bool netsprocket_in_flight(void); /* a game open */
