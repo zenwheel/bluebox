@@ -65,6 +65,9 @@ typedef struct {
     bool data_open, rsrc_open;
 } fm_info;
 bool fm_info_of(const char *host, fm_info *out);
+/* A file's lock (the host file's locked flag), and changing it. */
+bool fm_locked(const char *host);
+int16_t fm_set_locked(const char *host, bool lock);
 /* Change what a file keeps: its Finder information (either half may be
  * NULL) and dates (0 leaves one alone).  A directory keeps nothing. */
 int16_t fm_set_info(const char *host, const uint8_t *finfo, const uint8_t *fxinfo, uint32_t created,
@@ -93,6 +96,9 @@ int16_t fm_next_fork(int16_t after);
 bool fm_volume(uint32_t index, int16_t vref, int16_t *vref_out, char *root, size_t rootsize, uint8_t name[32],
                int16_t *drive, int16_t *driver);
 void fm_flush_volume(void);
+/* A volume's Finder information (32 bytes), and changing it. */
+void fm_volume_finder_info(int16_t vref, uint8_t out[32]);
+int16_t fm_set_volume_finder_info(int16_t vref, const uint8_t info[32]);
 
 /* A disk on a drive a program's driver serves, as its master directory
  * block described it when it was mounted. */

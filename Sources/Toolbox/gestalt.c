@@ -114,6 +114,10 @@ void gestalt_init(void)
     /* The machine chosen, or the one standing for the processor
      * (machine.c): a Mac SE, II, IIci or Quadra 800. */
     gestalt_set(fourcc("mach"), (uint32_t)machine_gestalt_type());
+    /* gestaltMachineIcon: the machine's icon family in the System file
+     * (sysres.py's MACHINE_ICON), which About This Macintosh shows with
+     * the machine's name ('STR#' -16395 by 'mach'). */
+    gestalt_set(fourcc("micn"), (uint32_t)-16400);
     /* Open Transport for 68k programs, on the host's sockets: through the glue and the
      * Shared Library Manager (aslm.c, ot_68k.c; the same TCP/IP and AppleTalk
      * the PowerPC programs get) */

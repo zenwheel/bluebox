@@ -5,8 +5,10 @@
  * its view and scroll, its icon's place, label and flags) and its comment
  * live here, by host path.  So does each volume's desktop database: the
  * applications and icons programs (the Finder's rebuild above all) add,
- * and whether the database has been built; and where an item moved to the
- * Trash came from, for Put Back.  The file is Catalog.sqlite
+ * and whether the database has been built; each volume's own Finder
+ * information (the folders whose windows the Finder reopens); the Finder's
+ * labels' colours and names as the Labels control panel set them; and
+ * where an item moved to the Trash came from, for Put Back.  The file is Catalog.sqlite
  * beside the Macintosh HD folder; when it cannot be opened the File
  * Manager carries on without it, as before.
  */
@@ -54,6 +56,9 @@ static sqlite3 *open_db(void)
         "CREATE TABLE IF NOT EXISTS dirinfo(path TEXT PRIMARY KEY, finfo BLOB, fxinfo BLOB);"
         "CREATE TABLE IF NOT EXISTS comments(path TEXT PRIMARY KEY, text BLOB);"
         "CREATE TABLE IF NOT EXISTS putback(path TEXT PRIMARY KEY, original TEXT);"
+        "CREATE TABLE IF NOT EXISTS volinfo(root TEXT PRIMARY KEY, finfo BLOB);"
+        "CREATE TABLE IF NOT EXISTS labels(idx INTEGER PRIMARY KEY, red INTEGER, green INTEGER, blue INTEGER,"
+        " name BLOB);"
         "CREATE TABLE IF NOT EXISTS dt_volumes(root TEXT PRIMARY KEY);"
         "CREATE TABLE IF NOT EXISTS dt_appls(root TEXT, creator INTEGER, path TEXT, tag INTEGER,"
         " PRIMARY KEY(root, creator, path));"
@@ -173,6 +178,73 @@ bool catalog_set_dirinfo(const char *path, const uint8_t *finfo, const uint8_t *
     sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT);
     sqlite3_bind_blob(st, 2, fi, 16, SQLITE_TRANSIENT);
     sqlite3_bind_blob(st, 3, fx, 16, SQLITE_TRANSIENT);
+    return run(st);
+}
+
+/* ---- Volumes' Finder information ----
+ * The 32 bytes of a volume's (PBSetVInfo's ioVFndrInfo): its blessed
+ * folder, and the first of the folders whose windows were open at Shut
+ * Down, the rest chained through their DXInfo's frOpenChain. */
+
+bool catalog_get_volinfo(const char *root, uint8_t finfo[32])
+{
+    sqlite3_stmt *st = prep("SELECT finfo FROM volinfo WHERE root = ?");
+    if (!st)
+        return false;
+    sqlite3_bind_text(st, 1, root, -1, SQLITE_TRANSIENT);
+    bool found = false;
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_bytes(st, 0) == 32) {
+        memcpy(finfo, sqlite3_column_blob(st, 0), 32);
+        found = true;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+bool catalog_set_volinfo(const char *root, const uint8_t finfo[32])
+{
+    sqlite3_stmt *st = prep("INSERT OR REPLACE INTO volinfo(root, finfo) VALUES(?, ?)");
+    if (!st)
+        return false;
+    sqlite3_bind_text(st, 1, root, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_blob(st, 2, finfo, 32, SQLITE_TRANSIENT);
+    return run(st);
+}
+
+/* ---- Labels ----
+ * A label's colour and name (MacRoman), 1 to 7, as SetLabel last made
+ * them; those never set are System 7's own (icons.c). */
+
+bool catalog_get_label(int idx, uint16_t rgb[3], uint8_t *name, int *len)
+{
+    sqlite3_stmt *st = prep("SELECT red, green, blue, name FROM labels WHERE idx = ?");
+    if (!st)
+        return false;
+    sqlite3_bind_int(st, 1, idx);
+    bool found = false;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        for (int c = 0; c < 3; c++)
+            rgb[c] = (uint16_t)sqlite3_column_int(st, c);
+        int n = sqlite3_column_bytes(st, 3);
+        if (n > *len)
+            n = *len;
+        memcpy(name, sqlite3_column_blob(st, 3), (size_t)n);
+        *len = n;
+        found = true;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+bool catalog_set_label(int idx, const uint16_t rgb[3], const uint8_t *name, int len)
+{
+    sqlite3_stmt *st = prep("INSERT OR REPLACE INTO labels(idx, red, green, blue, name) VALUES(?, ?, ?, ?, ?)");
+    if (!st)
+        return false;
+    sqlite3_bind_int(st, 1, idx);
+    for (int c = 0; c < 3; c++)
+        sqlite3_bind_int(st, 2 + c, rgb[c]);
+    sqlite3_bind_blob(st, 5, name, len, SQLITE_TRANSIENT);
     return run(st);
 }
 

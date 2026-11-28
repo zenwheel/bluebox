@@ -8,6 +8,7 @@ the alert icons (ICON 0-2: stop, note, caution), drawn here as ASCII art
 rely on when they customise them, the U.S. keyboard layout, the ADB key
 maps (KMAP 0 and 2) and the U.S.
 international resources (itl0, itl1, itl2, itl4, itlb, itlc; intlres.py),
+the machine icon and names (Gestalt 'micn', 'STR#' -16395),
 and alert sounds ('snd ' 1-4, synthesized here), written as byte arrays to Sources/Toolbox/sysres_gen.c for the
 compatibility System file.
 
@@ -489,11 +490,53 @@ def suitcase(n):
     return c
 
 
+def macintosh(n):
+    """A Macintosh, for About This Macintosh (Gestalt 'micn')."""
+    c = Canvas(n)
+    if n == 32:
+        c.frame(6, 1, 26, 26, "k", "l")      # case
+        c.frame(9, 4, 23, 16, "k", "b")      # screen
+        c.hline(10, 22, 5, "w")              # menu bar
+        c.fill(11, 9, 13, 11, "k")           # a happy face
+        c.fill(19, 9, 21, 11, "k")
+        c.hline(13, 19, 13, "k")
+        c.hline(15, 22, 20, "k")             # floppy slot
+        c.set(9, 22, "B")                    # light
+        c.frame(5, 26, 27, 31, "k", "m")     # base
+    else:
+        c.frame(3, 0, 13, 13, "k", "l")
+        c.frame(5, 2, 11, 8, "k", "b")
+        c.hline(8, 12, 10, "k")
+        c.frame(2, 13, 14, 16, "k", "m")
+    return c
+
+
+# The machine icon's ID (Gestalt 'micn', gestalt.c) and the machine names
+# ('STR#' -16395, by Gestalt 'mach' number) About This Macintosh shows:
+# those of the machines Blue Box presents (machine.c, hw68k.c's profiles).
+MACHINE_ICON = -16400
+MACHINE_NAMES = {
+    4: "Macintosh Plus", 5: "Macintosh SE", 6: "Macintosh II", 7: "Macintosh IIx", 8: "Macintosh IIcx",
+    9: "Macintosh SE/30", 11: "Macintosh IIci", 13: "Macintosh IIfx", 17: "Macintosh Classic",
+    18: "Macintosh IIsi", 19: "Macintosh LC", 20: "Macintosh Quadra 900", 22: "Macintosh Quadra 700",
+    23: "Macintosh Classic II", 26: "Macintosh Quadra 950", 35: "Macintosh Quadra 800",
+}
+
+
+def machine_names():
+    count = max(MACHINE_NAMES)
+    out = bytearray(count.to_bytes(2, "big"))
+    for i in range(1, count + 1):
+        name = MACHINE_NAMES.get(i, "").encode("mac_roman")
+        out += bytes([len(name)]) + name
+    return bytes(out)
+
+
 ICON_FAMILIES = {
     -4000: document, -3999: folder, -3998: floppy, -3997: lambda n: folder(n, open_=True),
     -3996: application, -3995: hard_disk, -3993: trash, -3992: desktop,
     -3984: lambda n: trash(n, True), -3983: system_folder,
-    -3991: desk_accessory, -3970: suitcase,
+    -3991: desk_accessory, -3970: suitcase, MACHINE_ICON: macintosh,
 }
 # The special folders (Apple Menu Items, Startup Items, Control Panels,
 # Preferences, Extensions, Fonts …) look like plain folders here.
@@ -759,6 +802,8 @@ def main():
     # GetPattern(CPanelID): the System 6 Keyboard cdev dims its items so.
     parts.append("/* PAT -15904: the Control Panel's pattern */\n" + c_array("pat_m15904", bytes.fromhex("4000040040000400")))
     table.append(("PAT ", -15904, "pat_m15904"))
+    parts.append("/* STR# -16395: the machines' names */\n" + c_array("strs_m16395", machine_names()))
+    table.append(("STR#", -16395, "strs_m16395"))
     parts.append("/* KCHR 0: U.S. keyboard layout */\n" + c_array("kchr_0", kchr()))
     table.append(("KCHR", 0, "kchr_0"))
     # KMAP 0 for any ADB keyboard, and 2 for the Extended Keyboard KbdType says

@@ -2,8 +2,8 @@
 // program put in its scrap goes out whole, so another run takes it back as
 // it was (private types too), with text, RTF and the picture beside it for
 // the host's own programs; what comes back is that whole scrap when the
-// pasteboard holds one, else the host's text, else its picture made a
-// 'PICT'.
+// pasteboard holds one, else the host's styled text (RTF, made 'TEXT' and
+// 'styl'), else its text, else its picture made a 'PICT'.
 
 #if canImport(AppKit)
 import AppKit
@@ -63,12 +63,15 @@ public enum ScrapPasteboard {
         /// A whole scrap (another run's).
         case scrap(Data)
         case text(String)
+        /// Styled text (RTF), with its plain text: 'TEXT' and 'styl'.
+        case styled(Data, String?)
         /// A picture, as a 'PICT'.
         case picture(Data)
     }
 
     public static func read(_ pb: NSPasteboard) -> Import? {
         if let scrap = pb.data(forType: scrapType), !scrap.isEmpty { return .scrap(scrap) }
+        if let rtf = pb.data(forType: .rtf), !rtf.isEmpty { return .styled(rtf, pb.string(forType: .string)) }
         if let text = pb.string(forType: .string) { return .text(text) }
         if let pict = pb.data(forType: pictType), !pict.isEmpty { return .picture(pict) }
         guard let data = pb.data(forType: .png) ?? pb.data(forType: .tiff),
@@ -84,6 +87,15 @@ public enum ScrapPasteboard {
             d.withUnsafeBytes { machine_set_scrap($0.bindMemory(to: UInt8.self).baseAddress, UInt32(d.count)) }
         case .text(let t):
             t.withCString { machine_set_clipboard_text($0) }
+        case .styled(let rtf, let plain):
+            rtf.withUnsafeBytes { raw in
+                let p = raw.bindMemory(to: UInt8.self).baseAddress
+                if let plain {
+                    plain.withCString { machine_set_clipboard_rtf(p, rtf.count, $0) }
+                } else {
+                    machine_set_clipboard_rtf(p, rtf.count, nil)
+                }
+            }
         case .picture(let p):
             let scrap = entry("PICT", p)
             scrap.withUnsafeBytes { machine_set_scrap($0.bindMemory(to: UInt8.self).baseAddress, UInt32(scrap.count)) }

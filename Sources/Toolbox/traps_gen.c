@@ -14334,6 +14334,16 @@ static void glue_GetMainDevice(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetMap(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_refNum = (int16_t)cpu_pop16(c);
+    gaddr r = tb_GetMap(a_refNum);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetMappedFileInformation(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -15694,6 +15704,16 @@ static void glue_GetOutlinePreferred(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetOverrideAttributes(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_resourceMap = (gaddr)cpu_pop32(c);
+    int8_t r = tb_GetOverrideAttributes(a_resourceMap);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
 static void glue_GetPageState(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -16086,15 +16106,6 @@ static void glue_GetScaledBatteryInfo(cpu68k *c, uint16_t trapword)
     uint32_t a_theInfo = 0;
     tb_GetScaledBatteryInfo(a_whichBattery, &a_theInfo);
     c->d[0] = a_theInfo;
-}
-
-static void glue_GetScanOverride(cpu68k *c, uint16_t trapword)
-{
-    (void)trapword;
-    uint32_t ret = cpu_pop32(c);
-    int8_t r = tb_GetScanOverride();
-    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
-    cpu_push32(c, ret);
 }
 
 static void glue_GetScrap(cpu68k *c, uint16_t trapword)
@@ -19583,6 +19594,16 @@ static void glue_IsThemeInColor(cpu68k *c, uint16_t trapword)
     int8_t a_isColorDevice = (int8_t)(cpu_pop16(c) >> 8);
     int16_t a_depth = (int16_t)cpu_pop16(c);
     int8_t r = tb_IsThemeInColor(a_depth, a_isColorDevice);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
+static void glue_IsThisASystemResourceMap(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_resourceMap = (gaddr)cpu_pop32(c);
+    int8_t r = tb_IsThisASystemResourceMap(a_resourceMap);
     wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
     cpu_push32(c, ret);
 }
@@ -30868,6 +30889,16 @@ static void glue_SetOutlinePreferred(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_SetOverrideAttributes(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_attributes = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_resourceMap = (gaddr)cpu_pop32(c);
+    tb_SetOverrideAttributes(a_resourceMap, a_attributes);
+    cpu_push32(c, ret);
+}
+
 static void glue_SetPalette(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38482,11 +38513,13 @@ const dispatch_sig dispatch_sigs[] = {
     {0xAAAA, (int32_t)0x3A5u, "QTGetMovieRestrictions", CONV_STACK, 12, 2, glue_QTGetMovieRestrictions},
     {0xAAAA, (int32_t)0x3B2u, "QTGetSupportedRestrictions", CONV_STACK, 8, 2, glue_QTGetSupportedRestrictions},
     {0xAAAA, (int32_t)0x3B4u, "NewMovieFromStorageOffset", CONV_STACK, 18, 2, glue_NewMovieFromStorageOffset},
+    {0xA822, (int32_t)0x0u, "GetMap", CONV_STACK, 2, 4, glue_GetMap},
     {0xA822, (int32_t)0x1u, "ReadPartialResource", CONV_STACK, 16, 0, glue_ReadPartialResource},
     {0xA822, (int32_t)0x2u, "WritePartialResource", CONV_STACK, 16, 0, glue_WritePartialResource},
     {0xA822, (int32_t)0x3u, "SetResourceSize", CONV_STACK, 8, 0, glue_SetResourceSize},
     {0xA822, (int32_t)0x7u, "SetScanOverride", CONV_STACK, 2, 0, glue_SetScanOverride},
-    {0xA822, (int32_t)0x8u, "GetScanOverride", CONV_STACK, 0, 2, glue_GetScanOverride},
+    {0xA822, (int32_t)0x8u, "GetOverrideAttributes", CONV_STACK, 4, 2, glue_GetOverrideAttributes},
+    {0xA822, (int32_t)0x9u, "SetOverrideAttributes", CONV_STACK, 6, 0, glue_SetOverrideAttributes},
     {0xA822, (int32_t)0xAu, "GetNextFOND", CONV_STACK, 4, 4, glue_GetNextFOND},
     {0xA822, (int32_t)0x10u, "FSpResourceFileAlreadyOpen", CONV_STACK, 12, 2, glue_FSpResourceFileAlreadyOpen},
     {0xA822, (int32_t)0x13u, "FSOpenResFile", CONV_STACK, 6, 2, glue_FSOpenResFile},
@@ -38494,6 +38527,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA822, (int32_t)0x15u, "FSResourceFileAlreadyOpen", CONV_STACK, 12, 2, glue_FSResourceFileAlreadyOpen},
     {0xA822, (int32_t)0xFDu, "ResourceDispatchFD", CONV_STACK, 2, 2, glue_ResourceDispatchFD},
     {0xA822, (int32_t)0xFEu, "ResourceDispatchFE", CONV_STACK, 6, 2, glue_ResourceDispatchFE},
+    {0xA822, (int32_t)0xFFu, "IsThisASystemResourceMap", CONV_STACK, 4, 2, glue_IsThisASystemResourceMap},
     {0xA089, (int32_t)0x1u, "SCSIAction", CONV_REG, 0, 0, glue_SCSIAction},
     {0xA089, (int32_t)0x2u, "SCSIRegisterBus", CONV_REG, 0, 0, glue_SCSIRegisterBus},
     {0xA089, (int32_t)0x3u, "SCSIDeregisterBus", CONV_REG, 0, 0, glue_SCSIDeregisterBus},
@@ -41909,11 +41943,13 @@ const char *const dispatch_sig_args[] = {
     "P|e2|theMovie=i4,outRestrictionSet=p4,outSeed=p4",
     "P|e2|inRestrictionClass=i4,outRestrictionIDs=p4",
     "P|e2|theMovie=p4,dh=i4,fileOffset=p4,newMovieFlags=i2,dataRefWasChanged=p4",
+    "P|h4|refNum=i2",
     "P||resource=h4,offset=i4,buffer=p4,count=i4",
     "P||resource=h4,offset=i4,buffer=p4,count=i4",
     "P||resource=h4,size=i4",
     "P||scanOverride=b1",
-    "P|b1|",
+    "P|i1|resourceMap=h4",
+    "P||resourceMap=h4,attributes=i1",
     "P|h4|fondHandle=h4",
     "P|b1|resourceFile=p4,inChain=p4,refNum=p4",
     "P|i2|ref=p4,permission=i1",
@@ -41921,6 +41957,7 @@ const char *const dispatch_sig_args[] = {
     "P|b1|resourceFileRef=p4,inChain=p4,refNum=p4",
     "P|b1|refNum=i2",
     "P|i2|spec=p4,permission=i1",
+    "P|b1|resourceMap=h4",
     "R|e2@D0|parameterBlock=p4@A0",
     "R|e2@D0|parameterBlock=p4@A0",
     "R|e2@D0|parameterBlock=p4@A0",

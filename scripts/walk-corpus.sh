@@ -60,6 +60,15 @@ mkdir -p "$work/logs" "$work/homes"
 # An application package's keep theirs (Contents/MacOS), and the folders
 # beside MacOS are copied too, where its libraries are (Frameworks,
 # Libraries).
+# Remove a run's home: a program may have locked files in it (SetFLock
+# is the host file's locked flag, which rm can't pass).
+remove_home() {
+	if command -v chflags >/dev/null 2>&1 && [ -e "$1" ]; then
+		chflags -R nouchg "$1" 2>/dev/null || :
+	fi
+	rm -rf "$1"
+}
+
 copy_folder() {
 	from=$1
 	to=$2/pkg
@@ -150,7 +159,7 @@ walk_one() {
 	avoid=
 	tries=0
 	while :; do
-		rm -rf "$home"
+		remove_home "$home"
 		copy=$(copy_folder "$folder" "$home")
 		status=0
 		set -- "$copy/$(basename "$rel")" --headless --census "$walk" --max "${MAX:-24000000000}"
@@ -163,7 +172,7 @@ walk_one() {
 		EOF
 		HOME="$home" BLUEBOX_SILENT_SOUND="${SILENT_SOUND-1}" BLUEBOX_HEAPCHECK="${HEAPCHECK-1}" BLUEBOX_CODECHECK="${CODECHECK-0}" ASAN_OPTIONS=detect_leaks=0 timeout "${WALK_TIMEOUT:-600}" \
 			"$bin" run "$@" >"$log" 2>&1 || status=$?
-		rm -rf "$home"
+		remove_home "$home"
 		if [ "$tries" -gt 0 ] && grep -a -q '^stopped: menu walk found no menu bar' "$log"; then
 			mv "$log.before" "$log"
 			status=0

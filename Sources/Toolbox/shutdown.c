@@ -1,9 +1,9 @@
 /*
  * The Shutdown Manager (_ShutDown, $A895): procedures programs install to
  * run at shut down or restart, and ShutDwnPower and ShutDwnStart, which
- * here end the run (M21: the Finder's Shut Down and Restart, and any
- * program's), after the procedures have run, stage by stage, and the
- * files are written out.
+ * here end every run (M21: the Finder's Shut Down and Restart, and any
+ * program's): the others asked to quit, then this one's procedures run,
+ * stage by stage, its files written out and the run ended.
  */
 #include "tb_internal.h"
 #include "machine.h"
@@ -49,11 +49,13 @@ static void run_stage(int16_t stage)
 
 static void shut_down(bool restart)
 {
-    /* The Finder's Restart or Shut Down: the other runs asked to quit
-     * first (a minute each at most), as the Process Manager quit every
-     * application; nothing more happens to the host. */
-    if (g_is_finder)
-        machine_quit_other_runs(60000);
+    /* Restart or Shut Down, the Finder's or any program's (an installer's
+     * restart): the other runs asked to quit first, the Finder's last (a
+     * minute each at most), as the Process Manager quit every application
+     * and then the Finder; nothing more happens to the host.  One whose
+     * user cancelled stops it, and the call returns, as on a Mac. */
+    if (!machine_quit_other_runs(60000))
+        return;
     run_stage(sdOnDrivers);
     run_stage(sdOnUnmount);
     run_stage(sdOnBootVolUnmount);

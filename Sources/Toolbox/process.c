@@ -660,13 +660,24 @@ int16_t tb_EndSystemMode(void) { return 0; }
 
 /* ---- Temporary memory ---- */
 
-int32_t tb_TempFreeMem(void) { return tb_FreeMem(false); }
+/* Temporary memory comes from the application zone, as far as the
+ * machine has room (mm_machine_room): About This Macintosh's Largest
+ * Unused Block is TempMaxMem's, and its System Software what the total
+ * leaves after that and the programs' partitions, the system heap and the
+ * Finder's own then, as on a Mac (with the zone's free arena it was none). */
+static int32_t temp_room(int32_t zone_answer)
+{
+    uint32_t room = mm_machine_room(gestalt_value(fourcc("ram "), g_mem_report_cap));
+    return zone_answer > 0 && (uint32_t)zone_answer > room ? (int32_t)room : zone_answer;
+}
+
+int32_t tb_TempFreeMem(void) { return temp_room(tb_FreeMem(false)); }
 
 int32_t tb_TempMaxMem(gaddr grow)
 {
     if (grow)
         wr32(grow, 0);
-    return tb_MaxBlock(false);
+    return temp_room(tb_MaxBlock(false));
 }
 
 gaddr tb_TempTopMem(void) { return rd32(LM_ApplLimit); }

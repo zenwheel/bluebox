@@ -17,6 +17,7 @@
 
 #include "icons_internal.h"
 #include "qd_internal.h"
+#include "catalog.h"
 #include "tb_internal.h"
 #include "thme.h"
 
@@ -227,7 +228,9 @@ int16_t tb_SetSuiteLabel(gaddr suite, int16_t label)
 }
 
 /* The Finder's labels: System 7's colours and names, until the Labels
- * control panel (SetLabel) changes them.  Label 0 is none: black. */
+ * control panel (SetLabel) changes them, which the catalog keeps from run
+ * to run (as the System file kept them on a Mac).  Label 0 is none:
+ * black.  Names are MacRoman. */
 static struct {
     uint16_t rgb[3];
     char name[32];
@@ -252,6 +255,12 @@ static void labels_init(void)
         labels[i].rgb[1] = std[i].g;
         labels[i].rgb[2] = std[i].b;
         snprintf(labels[i].name, sizeof labels[i].name, "%s", std[i].name);
+        uint8_t name[31];
+        int len = (int)sizeof name;
+        if (i && catalog_get_label(i, labels[i].rgb, name, &len)) {
+            memcpy(labels[i].name, name, (size_t)len);
+            labels[i].name[len] = 0;
+        }
     }
     labels_set = true;
 }
@@ -280,7 +289,7 @@ int16_t tb_GetLabel(int16_t label, gaddr color, gaddr str)
 }
 
 /* SetLabel (IconDispatch $50C, the Labels control panel's): a label's
- * colour and name for the rest of the run. */
+ * colour and name, kept. */
 int16_t tb_SetLabel(int16_t label, gaddr color, gaddr str)
 {
     if (label < 1 || label > 7)
@@ -295,6 +304,7 @@ int16_t tb_SetLabel(int16_t label, gaddr color, gaddr str)
         gget(labels[label].name, str + 1, (uint32_t)n);
         labels[label].name[n] = 0;
     }
+    catalog_set_label(label, labels[label].rgb, (const uint8_t *)labels[label].name, (int)strlen(labels[label].name));
     return noErr;
 }
 

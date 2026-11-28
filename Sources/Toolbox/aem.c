@@ -2644,6 +2644,25 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
      * answered as it would be (aem_remote_quit); a run of the Finder goes
      * as the Finder's stand-in does. */
     bool quit = attr_long(evt, T("evcl")) == T("aevt") && attr_long(evt, T("evid")) == T("quit");
+    /* To the system process ({0, kSystemProcess}), as PostHighLevelEvent's
+     * below: Mac OS 8's Finder sends its Quit All Applications so at Shut
+     * Down and Restart. */
+    {
+        gaddr hh = desc_handle(evt);
+        uint32_t o = find_entry(hh, T("addr"), true);
+        if (o && rd32(rd32(hh) + o + 4) == T("psn ") && rd32(rd32(hh) + o + 8) >= 8 &&
+            rd32(rd32(hh) + o + 12) == 0 && rd32(rd32(hh) + o + 16) == 1) {
+            LOGF(LOG_TRAPS, "  AESend %08X %08X to the system process\n", attr_long(evt, T("evcl")),
+                 attr_long(evt, T("evid")));
+            if (attr_long(evt, T("evcl")) == T("aevt") && attr_long(evt, T("evid")) == T("quia")) {
+                if (g_is_finder)
+                    quit_all_then_finder();
+                else
+                    queue_quit_all_answer();
+            }
+            return noErr;
+        }
+    }
     bool finder_run = false;
     if (to_finder(evt)) {
         if (!finder_listening() || quit)

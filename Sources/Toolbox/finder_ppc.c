@@ -196,33 +196,44 @@ static struct {
     uint32_t attrs;
 } overrides[MAX_OVERRIDES];
 
-static void ppc_GetOverrideAttributes(ppc_cpu *c)
+int8_t tb_GetOverrideAttributes(gaddr map)
 {
-    uint32_t attrs = 0;
     for (int i = 0; i < MAX_OVERRIDES; i++)
-        if (overrides[i].map && overrides[i].map == c->gpr[3])
-            attrs = overrides[i].attrs;
-    RETURN(attrs);
+        if (overrides[i].map && overrides[i].map == map)
+            return (int8_t)overrides[i].attrs;
+    return 0;
 }
 
-static void ppc_SetOverrideAttributes(ppc_cpu *c)
+void tb_SetOverrideAttributes(gaddr map, int8_t attrs)
 {
     int free_ = -1;
     for (int i = 0; i < MAX_OVERRIDES; i++) {
-        if (overrides[i].map == c->gpr[3]) {
-            overrides[i].attrs = c->gpr[4];
-            RETURN(0);
+        if (overrides[i].map == map) {
+            overrides[i].attrs = (uint8_t)attrs;
             return;
         }
         if (!overrides[i].map && free_ < 0)
             free_ = i;
     }
-    if (free_ >= 0 && c->gpr[3]) {
-        overrides[free_].map = c->gpr[3];
-        overrides[free_].attrs = c->gpr[4];
+    if (free_ >= 0 && map) {
+        overrides[free_].map = map;
+        overrides[free_].attrs = (uint8_t)attrs;
     }
+}
+
+static void ppc_GetOverrideAttributes(ppc_cpu *c) { RETURN((uint8_t)tb_GetOverrideAttributes(c->gpr[3])); }
+
+static void ppc_SetOverrideAttributes(ppc_cpu *c)
+{
+    tb_SetOverrideAttributes(c->gpr[3], (int8_t)c->gpr[4]);
     RETURN(0);
 }
+
+/* GetScanOverride(): whether override maps are scanned (SetScanOverride's
+ * is InterfaceLib's, from the trap's glue; the 68k selector 8 is
+ * GetOverrideAttributes). */
+int8_t tb_GetScanOverride(void); /* rsrcmgr.c */
+static void ppc_GetScanOverride(ppc_cpu *c) { RETURN((uint8_t)tb_GetScanOverride()); }
 
 /* ResolveIDConflicts(refNum): renumbers a font file's resources that clash
  * with the System file's as it is opened into the chain.  Blue Box's fonts
@@ -400,6 +411,7 @@ const ppc_export finder_exports[] = {
     { "GetIconDevice", ppc_GetIconDevice },
     { "GetOpenableTypeList", ppc_xlat_none },
     { "GetOverrideAttributes", ppc_GetOverrideAttributes },
+    { "GetScanOverride", ppc_GetScanOverride },
     { "GetTranslatorMgrGlobalsLocation", ppc_GetTranslatorMgrGlobalsLocation },
     { "HandleOpenDocument", ppc_xlat_none },
     { "InitDialogSequence", ppc_xlat_noErr },

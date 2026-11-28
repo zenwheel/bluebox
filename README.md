@@ -341,17 +341,38 @@ first Apple event). A run on the whole screen (the Finder's desktop) has
 System 7's Application menu at the right of its menu bar. The clipboard
 goes to the host whole when a program changes it (text, styled text as
 RTF, pictures, and the program's own types, which another run takes back
-as they were), and drags between runs carry every classic flavor. The
-Finder's Restart, Shut Down and Quit All ask each other run to quit, the
-Finder last (each still asks about unsaved changes); `bluebox quit-all`
-does the same from a terminal.
+as they were), styled text copied in a host program comes in styled, and
+drags between runs carry every classic flavor. The Finder's Restart, Shut
+Down and Quit All, and any program's restart or shut down (an
+installer's), ask each other run to quit, the Finder last (each still
+asks about unsaved changes, and a cancel stops it); `bluebox quit-all`
+does the same from a terminal. Programs talk over the PPC Toolbox between
+runs too.
+
+Apple's own Finder runs from your own copy (System 7.1's, or Mac OS 8.0's,
+8.1's or 9.1's PowerPC one) as the desktop of a whole-screen run:
+
+```sh
+bluebox run "/path/to/System Folder/Finder"
+```
+
+It opens folders, copies, renames, trashes and launches programs as runs of
+their own. Folder windows keep their places and views, and those open at
+Shut Down open again next time (kept in Blue Box's catalog beside
+Macintosh HD, as the Finder writes them). A Finder's run puts a link to the
+Finder in Blue Box's System Folder, and stand-ins for the extensions Mac OS
+8's Finder checks for at Shut Down (Appearance Extension, Text Encoding
+Converter), which Blue Box has built in. Get Info's Locked is the host
+file's own lock (Locked in the macOS Finder too), the label names and
+colours set in the Labels control panel are kept, and About This Macintosh
+shows the machine and what the system uses.
 
 Per program: `bluebox set <app> extensions "Some INIT,Other INIT"` runs
 those INITs (files, or names in the System Folder's Extensions folder) at
 each of its launches, and `bluebox set <app> shared-heap on` shares its
 system heap with the other runs that share theirs (blocks a program makes
-with NewPtrSys, and Gestalt selectors pointing into them, are seen by its
-siblings). A desk accessory chosen from a program's Apple menu opens in
+and handles with NewPtrSys and NewHandleSys, and Gestalt selectors
+pointing into them, are seen by its siblings). A desk accessory chosen from a program's Apple menu opens in
 that program's run; opened from the Finder, it is a run of its own.
 
 ### Apple Events

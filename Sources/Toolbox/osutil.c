@@ -305,6 +305,9 @@ int16_t tb_OpenDeskAcc(gaddr acc)
     if (n && name[0] == 0) { /* desk accessories' names start with a NUL */
         memmove(name, name + 1, (size_t)--n);
     }
+    /* From the Finder, one of the System file's own: a run of its own. */
+    if (finder_open_system_da(acc))
+        return 0;
     bool found;
     int16_t rn = drv68k_open_desk_acc(acc, &found);
     if (found)

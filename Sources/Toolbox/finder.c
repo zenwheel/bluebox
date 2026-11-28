@@ -4,7 +4,15 @@
  * private OSDispatch selectors it uses are found from its code
  * (Generators/defs/finder.yaml) and carried out on Blue Box's own records.
  */
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "filemgr_internal.h"
+#include "forks.h"
 #include "tb_internal.h"
 
 /* ---- Volume notification ----
@@ -224,4 +232,197 @@ int16_t tb_GetProcessMemoryUse(gaddr psn, gaddr partition, gaddr used)
     if (used)
         wr32(used, free_ < size ? size - free_ : 0);
     return noErr;
+}
+
+/* ---- The System Folder the Finder checks ----
+ * Mac OS 8's and 9's Finders check at Shut Down and Restart that the
+ * System Folder holds the Finder and the files their 'oktb' resources list
+ * (the Appearance Extension, and from 8.1 the Text Encoding Converter),
+ * and ask before going on when one is missing ("The startup
+ * disk no longer has a valid System Folder ... Do you want to continue?").
+ * Blue Box has those built in, so a Finder's run gets the System Folder a
+ * Mac had: the Finder in it (a symbolic link to the Finder being run, and
+ * to its sidecar) and a stand-in file, typed as the list says, for each
+ * listed one not there.  A Finder kept in the System Folder, or a file of
+ * the user's under the name, is left alone. */
+
+static void link_finder(const char *app_path)
+{
+    char app[PATH_MAX], sys[PATH_MAX], link[PATH_MAX + 64], name[64];
+    if (!realpath(app_path, app) || !realpath(fm_system_folder_host(), sys))
+        return;
+    uint8_t n = rd8(LM_FinderName);
+    if (!n || n > 15)
+        return;
+    uint8_t mac[16];
+    gget(mac, LM_FinderName + 1, n);
+    macroman_to_utf8(mac, n, name, sizeof name);
+    snprintf(link, sizeof link, "%s/%s", sys, name);
+    if (!strcmp(link, app))
+        return; /* the Finder run is the System Folder's own */
+    struct stat st;
+    char target[PATH_MAX];
+    if (lstat(link, &st) == 0) {
+        if (!S_ISLNK(st.st_mode))
+            return;
+        ssize_t k = readlink(link, target, sizeof target - 1);
+        if (k > 0 && (size_t)k < sizeof target) {
+            target[k] = 0;
+            if (!strcmp(target, app))
+                return;
+        }
+        unlink(link);
+    }
+    if (symlink(app, link) != 0)
+        return;
+    char *side = appledouble_sidecar_path(app), *side_link = appledouble_sidecar_path(link);
+    if (side && side_link && stat(side, &st) == 0) {
+        if (lstat(side_link, &st) == 0 && S_ISLNK(st.st_mode))
+            unlink(side_link);
+        if (symlink(side, side_link) != 0) { /* a Finder without its forks: no use */
+            unlink(link);
+        }
+    }
+    bb_free(side);
+    bb_free(side_link);
+}
+
+/* One 'oktb' entry: type, creator, the folder's FindFolder type, the name
+ * (a Pascal string, the next entry at an even offset). */
+static void stand_in(uint32_t type, uint32_t creator, uint32_t folder, const uint8_t *mac, uint8_t n)
+{
+    char dir[PATH_MAX], name[256], path[PATH_MAX + 256];
+    if (!n || fm_find_folder(folder, true, dir, sizeof dir) != noErr)
+        return;
+    macroman_to_utf8(mac, n, name, sizeof name);
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    if (fm_host_exists(path))
+        return;
+    mac_file mf;
+    memset(&mf, 0, sizeof mf);
+    mf.data = bb_malloc(1, BB_BYTES);
+    if (!mf.data)
+        return;
+    for (int i = 0; i < 4; i++) {
+        mf.finder_info[i] = (uint8_t)(type >> (24 - 8 * i));
+        mf.finder_info[4 + i] = (uint8_t)(creator >> (24 - 8 * i));
+    }
+    mf.has_finder_info = true;
+    char err[256];
+    appledouble_write(path, &mf, err, sizeof err);
+    bb_free(mf.data);
+}
+
+void finder_system_folder(const char *app_path)
+{
+    link_finder(app_path);
+    /* 'oktb' 128, the list checked on every machine (Mac OS 9.1's 1406,
+     * its Mac OS ROM, is a NewWorld machine's, which Blue Box is not). */
+    gaddr h = tb_Get1Resource((int32_t)fourcc("oktb"), 128);
+    gaddr p = h ? rd32(h) : 0;
+    if (p) {
+        uint32_t size = (uint32_t)tb_GetHandleSize(h), off = 2;
+        uint16_t entries = rd16(p);
+        for (uint16_t e = 0; e < entries && off + 13 <= size; e++) {
+            uint8_t n = rd8(p + off + 12);
+            if (off + 13 + n > size)
+                break;
+            uint8_t mac[256];
+            gget(mac, p + off + 13, n);
+            stand_in(rd32(p + off), rd32(p + off + 4), rd32(p + off + 8), mac, n);
+            off = (off + 13 + n + 1) & ~1u;
+        }
+    }
+}
+
+/* ---- The System file's desk accessories, from the Finder ----
+ * A desk accessory opened from the Finder is a run of its own (the DA
+ * host), as a desk accessory file is (filemgr.c).  One of the System
+ * file's DRVRs (put there by Font/DA Mover or an installer) has no file
+ * to give that run, so it gets one: a desk accessory file in Temporary
+ * Items holding the DRVR and the resources it owns (IDs $C000 | its ID
+ * << 5 | 0-31), as Font/DA Mover would have copied them out. */
+
+enum { MAX_OWNED = 256 };
+
+bool finder_open_system_da(gaddr name)
+{
+    if (!g_is_finder || !name || !rd8(name))
+        return false;
+    int16_t cur = tb_CurResFile(), sys = (int16_t)rd16(LM_SysMap);
+    tb_UseResFile(sys);
+    bool loads = rd8(LM_ResLoad) != 0;
+    tb_SetResLoad(true);
+    gaddr drvr = tb_Get1NamedResource((int32_t)fourcc("DRVR"), name);
+    bool ok = false;
+    if (drvr) {
+        gaddr idp = tb_NewPtr(8, false, true);
+        tb_GetResInfo(drvr, idp, idp + 2, 0);
+        int16_t id = (int16_t)rd16(idp);
+        tb_DisposePtr(idp);
+        rsrc_spec *specs = bb_calloc(MAX_OWNED, sizeof *specs, BB_BYTES);
+        uint8_t dname[256];
+        gget(dname, name, (uint32_t)rd8(name) + 1);
+        size_t n = 0;
+        if (specs && id >= 0 && id < 64) {
+            specs[n++] = (rsrc_spec){ fourcc("DRVR"), id, (const char *)dname + 1, 0, NULL,
+                                      (uint32_t)tb_GetHandleSize(drvr), dname[0] };
+            int16_t lo = (int16_t)(0xC000 | id << 5), types = tb_Count1Types();
+            for (int16_t t = 1; t <= types && n < MAX_OWNED; t++) {
+                gaddr tp = tb_NewPtr(4, false, true);
+                tb_Get1IndType(tp, t);
+                uint32_t type = rd32(tp);
+                tb_DisposePtr(tp);
+                int16_t count = tb_Count1Resources((int32_t)type);
+                for (int16_t i = 1; i <= count && n < MAX_OWNED; i++) {
+                    gaddr h = tb_Get1IndResource((int32_t)type, i);
+                    gaddr info = tb_NewPtr(8, false, true);
+                    tb_GetResInfo(h, info, info + 2, 0);
+                    int16_t rid = (int16_t)rd16(info);
+                    tb_DisposePtr(info);
+                    if (h && rid >= lo && rid <= lo + 31)
+                        specs[n++] = (rsrc_spec){ type, rid, NULL, 0, (const uint8_t *)(uintptr_t)h,
+                                                  (uint32_t)tb_GetHandleSize(h) };
+                }
+            }
+            /* the data, copied out of the guest (h kept in data until now) */
+            uint8_t **copies = bb_calloc(n, sizeof *copies, BB_BYTES);
+            for (size_t k = 0; copies && k < n; k++) {
+                gaddr h = k ? (gaddr)(uintptr_t)specs[k].data : drvr;
+                copies[k] = bb_malloc(specs[k].len ? specs[k].len : 1, BB_BYTES);
+                if (copies[k] && rd32(h))
+                    gget(copies[k], rd32(h), specs[k].len);
+                specs[k].data = copies[k];
+            }
+            uint8_t *fork = NULL;
+            size_t len = 0;
+            char dir[PATH_MAX], file[256], path[PATH_MAX + 256];
+            if (copies && rsrc_build(specs, n, &fork, &len) && fm_find_folder(fourcc("temp"), true, dir, sizeof dir) == noErr) {
+                macroman_to_utf8(dname + 2, dname[0] ? dname[0] - 1u : 0, file, sizeof file); /* past its NUL */
+                for (char *c = file; *c; c++)
+                    if (*c == '/')
+                        *c = ':';
+                snprintf(path, sizeof path, "%s/%s", dir, file[0] ? file : "Desk Accessory");
+                mac_file mf;
+                memset(&mf, 0, sizeof mf);
+                mf.data = bb_malloc(1, BB_BYTES);
+                mf.rsrc = fork;
+                mf.rsrc_len = len;
+                memcpy(mf.finder_info, "dfilDMOV", 8);
+                mf.has_finder_info = true;
+                char err[256];
+                ok = mf.data && appledouble_write(path, &mf, err, sizeof err) && process_launch(path, NULL, 0);
+                bb_free(mf.data);
+                LOGF(LOG_TRAPS, "  the System file's desk accessory as its own run: %s\n", ok ? path : "(failed)");
+            }
+            bb_free(fork);
+            for (size_t k = 0; copies && k < n; k++)
+                bb_free(copies[k]);
+            bb_free(copies);
+        }
+        bb_free(specs);
+    }
+    tb_SetResLoad(loads);
+    tb_UseResFile(cur);
+    return ok;
 }

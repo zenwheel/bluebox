@@ -24698,12 +24698,6 @@ static void ppcglue_SetScanOverride(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppcglue_GetScanOverride(ppc_cpu *c)
-{
-    c->gpr[3] = (uint32_t)(int32_t)(int8_t)tb_GetScanOverride();
-    c->pc = c->lr;
-}
-
 static void ppcglue_PBHOpenRFDeny(ppc_cpu *c)
 {
     gaddr a_pb = (gaddr)c->gpr[3];
@@ -42722,7 +42716,6 @@ const ppc_export ppc_exports[] = {
     {"GetRootControl", ppcglue_GetRootControl},
     {"GetSCSIDiskModeAddress", ppcglue_GetSCSIDiskModeAddress},
     {"GetScaledBatteryInfo", ppctrap_GetScaledBatteryInfo},
-    {"GetScanOverride", ppcglue_GetScanOverride},
     {"GetScrap", ppcglue_GetScrap},
     {"GetScriptManagerVariable", ppcglue_GetScriptManagerVariable},
     {"GetScriptQDPatchAddress", ppcglue_GetScriptQDPatchAddress},

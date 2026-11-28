@@ -35,6 +35,7 @@ int16_t xpp_asp_control(gaddr pb, bool async);
 /* ppctoolbox.c */
 void ppc_toolbox_reset(void);
 void ppc_toolbox_poll(void);
+void ppc_toolbox_set_folder(const char *path);
 
 /* osutil.c: an ADB command, as _ADBOp does it */
 int16_t adb_op(gaddr buf, gaddr fn, gaddr data, uint8_t cmd);

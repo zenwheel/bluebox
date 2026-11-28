@@ -1005,6 +1005,10 @@ void machine_set_scrap_handler(machine_scrap_fn fn, void *ctx);
 /* A whole scrap (as machine_scrap_export's) becomes the program's, at its
  * next look at the scrap, as host text does. */
 void machine_set_scrap(const uint8_t *scrap, uint32_t len);
+/* Styled text from the host (RTF, as its pasteboard has it): the program's
+ * scrap becomes its 'TEXT' and 'styl', as host text does; the plain text
+ * (UTF-8, may be NULL) stands in when the RTF gives nothing. */
+void machine_set_clipboard_rtf(const uint8_t *rtf, size_t len, const char *plain_utf8);
 /* A picture for the scrap from the host's image: a version 2 'PICT' of the
  * pixels (RGBA, w by h) as direct bits; *pict bb_malloc'd. */
 bool machine_pict_from_rgba(const uint8_t *rgba, int w, int h, uint8_t **pict, size_t *len);

@@ -6,7 +6,8 @@
  * call, so a ZeroScrap and its PutScraps go together), with its text, its
  * styled text as RTF and its picture drawn, for the host's programs; the
  * host's comes in at the next look at the scrap after it changed (a
- * resume): another run's whole scrap, or the host's text or picture.
+ * resume): another run's whole scrap, or the host's styled text (RTF made
+ * 'TEXT' and 'styl', rtfread.c), its text or its picture.
  * (The older text-only bridge, machine_set_clipboard_handler, is kept.)
  */
 #include <pthread.h>
@@ -28,6 +29,9 @@ BB_HOST static void *clipboard_ctx;
 /* The whole scrap from the host, waiting like the text; and the handler
  * the scrap goes out to, once changed (scrap_changed). */
 BB_HOST static uint8_t *incoming_scrap;
+/* RTF from the host, waiting like the text (which stands in for it). */
+BB_HOST static uint8_t *incoming_rtf;
+BB_HOST static size_t incoming_rtf_len;
 BB_HOST static uint32_t incoming_scrap_len;
 BB_HOST static machine_scrap_fn scrap_fn;
 BB_HOST static void *scrap_ctx;
@@ -49,6 +53,8 @@ void machine_set_scrap(const uint8_t *scrap, uint32_t len)
     incoming_scrap_len = len;
     bb_free(incoming);
     incoming = NULL;
+    bb_free(incoming_rtf);
+    incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
 }
 
@@ -65,8 +71,23 @@ void machine_set_clipboard_text(const char *utf8)
     incoming = bb_strdup(utf8 ? utf8 : "");
     bb_free(incoming_scrap);
     incoming_scrap = NULL;
+    bb_free(incoming_rtf);
+    incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
 }
+
+void machine_set_clipboard_rtf(const uint8_t *rtf, size_t len, const char *plain_utf8)
+{
+    machine_set_clipboard_text(plain_utf8);
+    pthread_mutex_lock(&lock);
+    incoming_rtf = bb_malloc(len ? len : 1, BB_BYTES);
+    if (incoming_rtf && len)
+        memcpy(incoming_rtf, rtf, len);
+    incoming_rtf_len = incoming_rtf ? len : 0;
+    pthread_mutex_unlock(&lock);
+}
+
+bool rtf_to_styled(const uint8_t *rtf, size_t len, uint8_t **text, size_t *text_len, uint8_t **styl, size_t *styl_len);
 
 static void export_text(gaddr data, int32_t len)
 {
@@ -124,11 +145,36 @@ static void import_host(void)
     uint8_t *scrap = incoming_scrap;
     uint32_t scrap_len = incoming_scrap_len;
     incoming_scrap = NULL;
+    uint8_t *rtf = incoming_rtf;
+    size_t rtf_len = incoming_rtf_len;
+    incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
     if (scrap) {
         import_scrap(scrap, scrap_len);
         bb_free(scrap);
     }
+    uint8_t *styled = NULL, *styl = NULL;
+    size_t styled_len = 0, styl_len = 0;
+    if (rtf && rtf_to_styled(rtf, rtf_len, &styled, &styled_len, &styl, &styl_len)) {
+        gaddr p = tb_NewPtr((int32_t)(styled_len > styl_len ? styled_len : styl_len), false, false);
+        if (p) {
+            importing = true;
+            tb_ZeroScrap();
+            gput(p, styled, (uint32_t)styled_len);
+            tb_PutScrap((int32_t)styled_len, (int32_t)fourcc("TEXT"), p);
+            if (styl) {
+                gput(p, styl, (uint32_t)styl_len);
+                tb_PutScrap((int32_t)styl_len, (int32_t)fourcc("styl"), p);
+            }
+            importing = false;
+            tb_DisposePtr(p);
+            bb_free(text);
+            text = NULL; /* the RTF's text it is */
+        }
+    }
+    bb_free(styled);
+    bb_free(styl);
+    bb_free(rtf);
     if (!text)
         return;
     size_t n = strlen(text);

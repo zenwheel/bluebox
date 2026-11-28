@@ -1952,6 +1952,11 @@ static bool scan_override;
 void tb_SetScanOverride(int8_t scan) { scan_override = scan != 0; }
 int8_t tb_GetScanOverride(void) { return scan_override; }
 
+/* GetMap(refNum): an open resource file's map handle (0 for none), and
+ * IsThisASystemResourceMap(map): whether it is the System file's. */
+gaddr tb_GetMap(int16_t refNum) { return rm_map_handle(refNum); }
+int8_t tb_IsThisASystemResourceMap(gaddr map) { return map && map == rd32(LM_SysMapHndl); }
+
 /* Private selectors -2 and -3, which Installer VISE 6.5 calls on each
  * font file it has installed ('FFIL', 'ffil', 'tfil'): -2 with the file's
  * FSSpec and a permission, answering a refnum (and ResError), then, when

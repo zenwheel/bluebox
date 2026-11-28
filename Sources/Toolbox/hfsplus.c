@@ -228,7 +228,7 @@ static void put_cat_info(gaddr ci, const char *path, uint32_t which)
         wr32(ci + FSCatalogInfo_textEncodingHint_off, 0); /* kTextEncodingMacRoman */
     if (which & kFSCatInfoNodeFlags) {
         uint16_t f = (uint16_t)((in.dir ? 0x10 : 0) | (in.data_open ? 0x08 : 0) | (in.rsrc_open ? 0x04 : 0) |
-                                (in.data_open || in.rsrc_open ? 0x80 : 0));
+                                (in.data_open || in.rsrc_open ? 0x80 : 0) | (fm_locked(path) ? 0x01 : 0));
         wr16(ci + FSCatalogInfo_nodeFlags_off, f);
     }
     if (which & kFSCatInfoVolume)
@@ -269,9 +269,10 @@ static void put_cat_info(gaddr ci, const char *path, uint32_t which)
     }
 }
 
-/* What a file keeps of its catalog information: Finder information and
- * the creation and modification dates.  Locks, permissions and the other
- * dates are not kept, as on the File Manager's other calls. */
+/* What a file keeps of its catalog information: Finder information, the
+ * creation and modification dates, and its lock (nodeFlags' bit 0, as
+ * SetFLock).  Permissions and the other dates are not kept, as on the
+ * File Manager's other calls. */
 static int16_t set_cat_info(const char *path, uint32_t which, gaddr ci)
 {
     if (which & ~(uint32_t)kFSCatInfoSettableInfo)
@@ -280,6 +281,11 @@ static int16_t set_cat_info(const char *path, uint32_t which, gaddr ci)
         return noErr;
     if (!ci)
         return errFSMissingCatInfo;
+    if ((which & kFSCatInfoNodeFlags) && (rd16(ci + FSCatalogInfo_nodeFlags_off) & 1) != fm_locked(path)) {
+        int16_t err = fm_set_locked(path, rd16(ci + FSCatalogInfo_nodeFlags_off) & 1);
+        if (err)
+            return err;
+    }
     uint8_t fi[16], fx[16];
     gget(fi, ci + FSCatalogInfo_finderInfo_off, 16);
     gget(fx, ci + FSCatalogInfo_extFinderInfo_off, 16);
@@ -1297,8 +1303,11 @@ int16_t tb_FSGetVolumeInfo(int16_t volume, uint32_t volumeIndex, gaddr actualVol
             wr32(info + FSVolumeInfo_dataClumpSize_off, 65536);
         if (whichInfo & 0x0800)
             wr32(info + FSVolumeInfo_nextCatalogID_off, 0x20000); /* past every file number */
-        if (whichInfo & 0x1000)
-            gmemset(info + FSVolumeInfo_finderInfo_off, 0, 32);
+        if (whichInfo & 0x1000) {
+            uint8_t fi[32];
+            fm_volume_finder_info(vref, fi);
+            gput(info + FSVolumeInfo_finderInfo_off, fi, 32);
+        }
         if (whichInfo & 0x2000)
             wr16(info + FSVolumeInfo_flags_off, vref == -1 || (is_disk && !disk.locked) ? 0 : 0x8080); /* mounted folders are locked */
         if (whichInfo & 0x4000) {
@@ -1321,8 +1330,8 @@ int16_t tb_PBGetVolumeInfo(gaddr pb, bool async)
                               rd32(pb + FSVolumeInfoParam_volumeName_off), rd32(pb + FSVolumeInfoParam_ref_off));
 }
 
-/* Nothing of a volume's is kept (as PBSetVInfo); a mounted folder is
- * locked. */
+/* Of a volume's, only the startup volume's Finder information is kept (as
+ * PBSetVInfo); a mounted folder is locked. */
 int16_t tb_FSSetVolumeInfo(int16_t volume, uint32_t whichInfo, gaddr info)
 {
     if (whichInfo & ~(uint32_t)kFSVolInfoSettableInfo)
@@ -1332,6 +1341,11 @@ int16_t tb_FSSetVolumeInfo(int16_t volume, uint32_t whichInfo, gaddr info)
     uint8_t name[32];
     if (!fm_volume(0, volume, &vref, root, sizeof root, name, &drive, &driver))
         return nsvErr;
+    if (vref == -1 && (whichInfo & 0x1000) && info) { /* kFSVolInfoFinderInfo */
+        uint8_t fi[32];
+        gget(fi, info + FSVolumeInfo_finderInfo_off, 32);
+        return fm_set_volume_finder_info(vref, fi);
+    }
     return vref == -1 ? noErr : wPrErr;
 }
 

@@ -1176,6 +1176,9 @@ static void add_vcb(const mount *m)
         wr32(mv + VCB_vcbAlBlkSiz_off, in->block_size);
         wr32(mv + VCB_vcbClpSiz_off, in->clump_size);
         wr16(mv + VCB_vcbFreeBks_off, (uint16_t)in->free_blocks);
+        gput(mv + VCB_vcbFndrInfo_off, in->finder_info, 32);
+    } else {
+        gmemset(mv + VCB_vcbFndrInfo_off, 0, 32);
     }
     gput(mv + VCB_vcbVN_off, m->name, (uint32_t)m->name[0] + 1);
     wr16(mv + VCB_vcbDrvNum_off, (uint16_t)m->drive);
@@ -1188,6 +1191,8 @@ static void add_vcb(const mount *m)
         wr32(LM_VCBQHdr + 2, mv);
     wr32(LM_VCBQHdr + 6, mv);
 }
+
+static void volume_finder_info(const mount *m, uint8_t out[32]);
 
 static void guest_tables_init(void)
 {
@@ -1208,6 +1213,15 @@ static void guest_tables_init(void)
     wr32(v + VCB_vcbClpSiz_off, 32768);
     wr16(v + VCB_vcbFreeBks_off, HOST_FREE_BLOCKS);
     gput(v + VCB_vcbVN_off, vol_name, (uint32_t)vol_name[0] + 1);
+    /* System 7's Finder reads the volume's Finder information from here
+     * (the folders open at Shut Down, chained).  The blessed folder is left
+     * out, as it was: given it here, Mac OS 8.0's Finder walks a list of a
+     * folder object it never made, for ever (to look into); PBHGetVInfo
+     * answers it. */
+    uint8_t fi[32];
+    volume_finder_info(NULL, fi);
+    memset(fi, 0, 4);
+    gput(v + VCB_vcbFndrInfo_off, fi, 32);
     wr16(v + VCB_vcbDrvNum_off, BOOT_DRIVE);
     wr16(v + VCB_vcbDRefNum_off, (uint16_t)(-1 - DISK_DRIVER_UNIT));
     wr16(v + VCB_vcbVRefNum_off, (uint16_t)VREF);
@@ -1793,7 +1807,7 @@ static int16_t open_path(const char *path, bool rsrc, uint8_t perm, int16_t *rn)
     if (!exists(path) || is_dir(path))
         return fnfErrF;
     bool write = perm != fsRdPerm;
-    if (write && !writable(path)) {
+    if (write && (!writable(path) || fm_locked(path))) {
         if (perm == fsWrPerm)
             return permErr;
         write = false; /* read-write (or current) permission: read-only here */
@@ -2515,6 +2529,8 @@ static int16_t delete_path(const char *path)
         return fnfErrF;
     if (!writable(path) || at_root(path))
         return wPrErr;
+    if (fm_locked(path))
+        return fLckdErr;
     if (is_open(path))
         return fBsyErr;
     if (is_dir(path)) {
@@ -2551,6 +2567,8 @@ int16_t tb_PBHDelete(gaddr pb, bool async)
     return err ? err : delete_path(path);
 }
 
+static bool set_locked(const char *path, bool lock);
+
 /* Rename or move a host object, its sidecar with it. */
 static int16_t rename_host(const char *from, const char *to)
 {
@@ -2565,8 +2583,20 @@ static int16_t rename_host(const char *from, const char *to)
         return dupFNErr;
     if (!writable(from) || !writable(to) || at_root(from))
         return wPrErr;
-    if (there && rename(from, to) != 0) /* not there: only its sidecar is */
+    /* A locked file keeps its name, but may move (its lock with it). */
+    bool locked = fm_locked(from);
+    const char *b1 = strrchr(from, '/'), *b2 = strrchr(to, '/');
+    if (locked && strcmp(b1 ? b1 + 1 : from, b2 ? b2 + 1 : to))
+        return fLckdErr;
+    if (locked)
+        set_locked(from, false);
+    if (there && rename(from, to) != 0) { /* not there: only its sidecar is */
+        if (locked)
+            set_locked(from, true);
         return ioErrF;
+    }
+    if (locked)
+        set_locked(to, true);
     counts_stale = true; /* moved out of the volume, into Host, or back */
     char *s1 = appledouble_sidecar_path(from), *s2 = appledouble_sidecar_path(to);
     rename(s1, s2);
@@ -2605,34 +2635,75 @@ int16_t tb_PBHRename(gaddr pb, bool async)
     return err ? err : rename_path(path, rd32(pb + IOParam_ioMisc_off));
 }
 
-/* Locking: the file must be there; the lock itself isn't kept (the host
- * file's permissions stay the program's to change). */
-static int16_t lock_file(gaddr pb, bool hfs)
+/* A file's lock (SetFLock, Get Info's Locked): the host file's own locked
+ * flag, macOS's uchg, which its Finder shows as Locked too.  A locked file
+ * opens for reading only and can't be renamed or deleted (fLckdErr), but
+ * can be moved, as on HFS.  A host without the flag keeps no lock. */
+bool fm_locked(const char *path)
+{
+#ifdef UF_IMMUTABLE
+    struct stat st;
+    return stat(path, &st) == 0 && !S_ISDIR(st.st_mode) && (st.st_flags & UF_IMMUTABLE);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+static bool set_locked(const char *path, bool lock)
+{
+#ifdef UF_IMMUTABLE
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return false;
+    uint32_t flags = lock ? st.st_flags | UF_IMMUTABLE : st.st_flags & ~(uint32_t)UF_IMMUTABLE;
+    return flags == st.st_flags || chflags(path, flags) == 0;
+#else
+    (void)path;
+    (void)lock;
+    return true;
+#endif
+}
+
+int16_t fm_set_locked(const char *path, bool lock)
+{
+    if (!exists(path))
+        return fnfErrF;
+    if (is_dir(path))
+        return noErr; /* folders keep no lock here */
+    if (!writable(path))
+        return wPrErr;
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return noErr; /* only its sidecar is there: nothing to lock */
+    return set_locked(path, lock) ? noErr : ioErrF;
+}
+
+static int16_t lock_file(gaddr pb, bool hfs, bool lock)
 {
     char path[PATH_MAX];
     int16_t err = pb_path(pb, hfs, path, sizeof path);
-    struct stat st;
-    return err ? err : stat(path, &st) != 0 ? fnfErrF : noErr;
+    return err ? err : fm_set_locked(path, lock);
 }
 
-int16_t tb_PBSetFLock(gaddr pb, bool async) { return lock_file(pb, hfs_call()); }
-int16_t tb_PBRstFLock(gaddr pb, bool async) { return lock_file(pb, hfs_call()); }
+int16_t tb_PBSetFLock(gaddr pb, bool async) { return lock_file(pb, hfs_call(), true); }
+int16_t tb_PBRstFLock(gaddr pb, bool async) { return lock_file(pb, hfs_call(), false); }
 
 /* SetFLock / RstFLock(fileName, vRefNum): the glue's parameter block. */
-static int16_t lock_by_name(gaddr name, int16_t vrn)
+static int16_t lock_by_name(gaddr name, int16_t vrn, bool lock)
 {
     gaddr pb = tb_NewPtr(IOParam_SIZEOF, false, true);
     if (!pb)
         return memFullErr;
     wr32(pb + IOParam_ioNamePtr_off, name);
     wr16(pb + IOParam_ioVRefNum_off, (uint16_t)vrn);
-    int16_t err = lock_file(pb, false);
+    int16_t err = lock_file(pb, false, lock);
     tb_DisposePtr(pb);
     return err;
 }
 
-int16_t tb_SetFLock(gaddr filen, int16_t vrn) { return lock_by_name(filen, vrn); }
-int16_t tb_RstFLock(gaddr filen, int16_t vrn) { return lock_by_name(filen, vrn); }
+int16_t tb_SetFLock(gaddr filen, int16_t vrn) { return lock_by_name(filen, vrn, true); }
+int16_t tb_RstFLock(gaddr filen, int16_t vrn) { return lock_by_name(filen, vrn, false); }
 
 /* ---------------------------------------------------------------------- */
 /* File information */
@@ -2690,7 +2761,7 @@ static void fill_file_info(gaddr pb, const char *path, bool cat)
 {
     fm_info in;
     fm_info_of(path, &in);
-    wr8(pb + FileParam_ioFlAttrib_off, is_open(path) ? 0x80 : 0);
+    wr8(pb + FileParam_ioFlAttrib_off, (is_open(path) ? 0x80 : 0) | (fm_locked(path) ? 0x01 : 0));
     if (cat)
         wr8(pb + HFileInfo_ioACUser_off, 0);
     gput(pb + FileParam_ioFlFndrInfo_off, in.finder_info, 16);
@@ -3016,17 +3087,63 @@ static int16_t get_vinfo(gaddr pb, bool hfs)
         volume_counts(root, &files, &dirs);
         wr32(pb + HVolumeParam_ioVFilCnt_off, files);
         wr32(pb + HVolumeParam_ioVDirCnt_off, dirs);
-        gmemset(pb + HVolumeParam_ioVFndrInfo_off, 0, 32);
-        /* The startup volume's Finder information names its blessed folder,
-         * the System Folder, first: programs from before FindFolder find
-         * it there. */
-        if (!m) {
-            char full[PATH_MAX];
-            if (realpath(system_folder_path(), full))
-                wr32(pb + HVolumeParam_ioVFndrInfo_off, (uint32_t)out_id(dir_id_for(rel_of(full))));
-        }
+        uint8_t fi[32];
+        volume_finder_info(m, fi);
+        gput(pb + HVolumeParam_ioVFndrInfo_off, fi, 32);
     }
     return noErr;
+}
+
+/* A volume's Finder information (ioVFndrInfo; FSVolumeInfo's finderInfo):
+ * a disk's from its master directory block, as changed since; a mounted
+ * folder has none; the startup volume's is kept in the catalog, as the
+ * Finder writes it at Shut Down (its third long the first folder whose
+ * window was open, the rest chained through their frOpenChain).  Its
+ * first long, the blessed folder, is always the System Folder: programs
+ * from before FindFolder look for it there. */
+static void volume_finder_info(const mount *m, uint8_t out[32])
+{
+    memset(out, 0, 32);
+    if (m) {
+        if (m->disk)
+            memcpy(out, m->info.finder_info, 32);
+        return;
+    }
+    catalog_get_volinfo(root_path, out);
+    char full[PATH_MAX];
+    if (realpath(system_folder_path(), full)) {
+        uint32_t id = (uint32_t)out_id(dir_id_for(rel_of(full)));
+        out[0] = (uint8_t)(id >> 24), out[1] = (uint8_t)(id >> 16), out[2] = (uint8_t)(id >> 8), out[3] = (uint8_t)id;
+    }
+}
+
+void fm_volume_finder_info(int16_t vref, uint8_t out[32])
+{
+    mount *m;
+    memset(out, 0, 32);
+    if (vinfo_volume(0, vref, 0, &m))
+        volume_finder_info(m, out);
+}
+
+/* PBSetVInfo's and FSSetVolumeInfo's Finder information: the startup
+ * volume's kept, a disk's for as long as it is mounted; a mounted folder
+ * keeps nothing (it is locked), as before. */
+int16_t fm_set_volume_finder_info(int16_t vref, const uint8_t info[32])
+{
+    mount *m;
+    if (!vinfo_volume(0, vref, 0, &m))
+        return nsvErr;
+    if (m && !m->disk)
+        return noErr;
+    if (m)
+        memcpy(m->info.finder_info, info, 32);
+    for (gaddr v = rd32(LM_VCBQHdr + 2); v; v = rd32(v))
+        if ((int16_t)rd16(v + VCB_vcbVRefNum_off) == (m ? m->vref : VREF)) {
+            gput(v + VCB_vcbFndrInfo_off, info, 32);
+            if (!m)
+                wr32(v + VCB_vcbFndrInfo_off, 0); /* as guest_tables_init leaves it */
+        }
+    return m || catalog_set_volinfo(root_path, info) ? noErr : ioErr;
 }
 
 int16_t tb_PBGetVInfo(gaddr pb, bool async) { return get_vinfo(pb, false); }
@@ -4362,9 +4479,19 @@ int16_t tb_PBHOpenRFDeny(gaddr pb, bool async) { return open_deny(pb, true); }
 /* Access privileges are an AppleShare matter; the local volume has none. */
 int16_t tb_PBHGetDirAccess(gaddr pb, bool async) { return paramErr; }
 
-/* Volume dates, attributes and Finder information: the volume's are its
- * folder's, and nothing here is kept. */
-int16_t tb_PBSetVInfo(gaddr pb, bool async) { return noErr; }
+/* Volume dates and attributes: the volume's are its folder's, and are
+ * not kept; its Finder information is (fm_set_volume_finder_info), when
+ * the volume is one PBHGetVInfo would answer for. */
+int16_t tb_PBSetVInfo(gaddr pb, bool async)
+{
+    gaddr namep = rd32(pb + IOParam_ioNamePtr_off);
+    mount *m;
+    if (!vinfo_volume(namep && rd8(namep) ? -1 : 0, (int16_t)rd16(pb + IOParam_ioVRefNum_off), namep, &m))
+        return nsvErr;
+    uint8_t fi[32];
+    gget(fi, pb + HVolumeParam_ioVFndrInfo_off, 32);
+    return fm_set_volume_finder_info(m ? m->vref : VREF, fi);
+}
 
 /* ---------------------------------------------------------------------- */
 /* The Desktop Manager (PBDT calls).  Each volume has a desktop database,

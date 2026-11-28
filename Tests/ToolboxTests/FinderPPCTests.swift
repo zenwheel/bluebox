@@ -161,7 +161,9 @@ extension BlueBox.FinderPPC {
             _ = machine_run(200_000_000)
             machine_set_instruction_limit(0)
             let why = String(cString: machine_halt_reason())
-            #expect(why.isEmpty || why.contains("instruction limit"), "\(path): \(why)")
+            // in its event loop, not lost in a routine called from the
+            // Toolbox (Mac OS 8.0's PPCInform completion, once)
+            #expect(why.isEmpty || (why.contains("instruction limit") && !why.contains("call from")), "\(path): \(why)")
             let desk = wm_desk_window()
             #expect(desk != 0, "\(path)")
             let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)

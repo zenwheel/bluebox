@@ -1,5 +1,6 @@
 import CCore
 import CPU68K
+import ForkStore
 import Foundation
 import Testing
 import Toolbox
@@ -132,17 +133,91 @@ extension BlueBox {
             #expect(tb_CheckUpdate(ev) == 0)
         }
 
-        /// Labels: System 7's, changed by SetLabel.
-        @Test func labels() {
+        /// ResourceDispatch's private calls on a map that System 7.1's
+        /// Finder makes reading an Apple menu item's resources: GetMap (0),
+        /// IsThisASystemResourceMap (-1), Get/SetOverrideAttributes (8, 9),
+        /// each taking its arguments off the stack.
+        @Test func privateResourceMapCalls() {
             launchTestApp()
-            let rgb = tb_NewPtr(6, false, true), name = tb_NewPtr(256, false, true)
+            let sysRef = rd16(UInt32(LM_SysMap))
+            let words: [UInt16] = [
+                0x280F,                 // move.l a7,d4
+                0x598F, 0x3F3C, sysRef, // subq #4,a7; move.w #sysRef,-(a7)
+                0x7000, 0xA822,         // GetMap
+                0x2E1F,                 // move.l (a7)+,d7
+                0x558F, 0x2F07,         // subq #2,a7; move.l d7,-(a7)
+                0x70FF, 0xA822,         // IsThisASystemResourceMap
+                0x1C1F,                 // move.b (a7)+,d6
+                0x2F07, 0x1F3C, 0x000C, // move.l d7,-(a7); move.b #$0C,-(a7)
+                0x7009, 0xA822,         // SetOverrideAttributes
+                0x558F, 0x2F07,         // subq #2,a7; move.l d7,-(a7)
+                0x7008, 0xA822,         // GetOverrideAttributes
+                0x1A1F,                 // move.b (a7)+,d5
+                0x988F,                 // sub.l a7,d4
+                0xA9F4,
+            ]
+            let cpu = g_cpu!
+            let code = tb_NewPtr(Int32(words.count * 2), false, false)
+            for (i, w) in words.enumerated() { wr16(code + UInt32(i * 2), w) }
+            let stack = tb_NewPtr(4096, false, true)
+            cpu.pointee.a.7 = stack + 4096 - 16
+            cpu.pointee.pc = code
+            cpu.pointee.halted = false
+            _ = cpu_run(cpu, 10_000)
+            #expect(String(cString: machine_halt_reason()).hasPrefix("ExitToShell"))
+            #expect(cpu.pointee.d.7 == rd32(UInt32(LM_SysMapHndl)) && cpu.pointee.d.7 != 0)
+            #expect(cpu.pointee.d.6 & 0xFF == 1)
+            #expect(cpu.pointee.d.5 & 0xFF == 0x0C)
+            #expect(cpu.pointee.d.4 == 0) // the stack as it was
+            #expect(tb_GetMap(-1) == 0 && tb_IsThisASystemResourceMap(0) == 0)
+        }
+
+        /// What About This Macintosh shows: the machine's icon (Gestalt
+        /// 'micn', a family in the System file) and name ('STR#' -16395
+        /// by 'mach'), and temporary memory no more than the machine has
+        /// left (its System Software is the total less that and the
+        /// partitions: the system heap and the Finder's, not nothing).
+        @Test func aboutThisMacintosh() {
+            launchTestApp()
+            var micn: UInt32 = 0, mach: UInt32 = 0, ram: UInt32 = 0
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("micn")), &micn) == 0)
+            #expect(Int16(truncatingIfNeeded: micn) == -16400)
+            #expect(tb_GetResource(Int32(bitPattern: fourCC("ICN#")), Int16(truncatingIfNeeded: micn)) != 0)
+            #expect(tb_GetResource(Int32(bitPattern: fourCC("icl8")), Int16(truncatingIfNeeded: micn)) != 0)
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("mach")), &mach) == 0)
+            let names = tb_GetResource(Int32(bitPattern: fourCC("STR#")), -16395)
+            #expect(names != 0 && rd16(rd32(names)) >= UInt16(mach))
+            var p = rd32(names) + 2
+            for _ in 1..<mach { p += 1 + UInt32(rd8(p)) }
+            #expect(pstring(at: p).hasPrefix("Macintosh"))
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("ram ")), &ram) == 0)
+            let largest = UInt32(tb_TempMaxMem(0)), free = UInt32(tb_TempFreeMem())
+            let sysHeap = rd32(rd32(UInt32(LM_SysZone)))  // bkLim: the system heap's end
+            #expect(largest > 0 && largest <= free && free <= ram - sysHeap)
+        }
+
+        /// Labels: System 7's, changed by SetLabel (the Labels control
+        /// panel's), which the catalog keeps from run to run.
+        @Test func labels() {
+            let folder = launchTestApp()
+            var rgb = tb_NewPtr(6, false, true), name = tb_NewPtr(256, false, true)
             #expect(tb_GetLabel(2, rgb, name) == 0 && pstring(at: name) == "Hot" && rd16(rgb) > 0xC000)
+            let hot = (0..<3).map { rd16(rgb + UInt32($0 * 2)) }
             guestPString("Urgent", at: name)
             wr16(rgb, 0x1111); wr16(rgb + 2, 0x2222); wr16(rgb + 4, 0x3333)
             #expect(tb_SetLabel(2, rgb, name) == 0)
             gmemset(rgb, 0, 6)
             #expect(tb_GetLabel(2, rgb, name) == 0 && pstring(at: name) == "Urgent" && rd16(rgb + 2) == 0x2222)
             #expect(tb_GetLabel(8, rgb, name) == -50 && tb_SetLabel(0, rgb, name) == -50)
+            relaunch(folder)
+            rgb = tb_NewPtr(6, false, true)
+            name = tb_NewPtr(256, false, true)
+            #expect(tb_GetLabel(2, rgb, name) == 0 && pstring(at: name) == "Urgent" && rd16(rgb + 4) == 0x3333)
+            #expect(tb_GetLabel(3, rgb, name) == 0 && pstring(at: name) == "In Progress")
+            // put back for the other tests
+            guestPString("Hot", at: name)
+            for (i, v) in hot.enumerated() { wr16(rgb + UInt32(i * 2), v) }
+            #expect(tb_SetLabel(2, rgb, name) == 0)
         }
 
         /// An ICN# whose mask is the top half.
@@ -312,6 +387,43 @@ extension BlueBox {
             let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
             #expect(tb_FSMakeFSSpec(0, 0, pname(name), spec) == 0)
             return spec
+        }
+
+        /// A file's lock (Get Info's Locked) is the host file's locked flag:
+        /// kept, shown in ioFlAttrib and nodeFlags, and it keeps the file
+        /// from being written, renamed or deleted, though not moved.
+        @Test func fileLocksAreKept() throws {
+            let folder = launchTestApp()
+            let spec = makeFile(folder, "Locked One", "keep me")
+            let host = folder.appendingPathComponent("Locked One").path
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: host) }
+            #expect(tb_SetFLock(pname("Locked One"), 0) == 0)
+            let attrs = try FileManager.default.attributesOfItem(atPath: host)
+            #expect(attrs[.immutable] as? Bool == true)
+            let pb = catInfo(Int16(bitPattern: rd16(spec)), rd32(spec + 2), "Locked One")
+            #expect(rd8(pb + UInt32(FileParam_ioFlAttrib_off)) & 1 == 1)
+            #expect(tb_FSpDelete(spec) == -45)                      // fLckdErr
+            #expect(tb_FSpRename(spec, pname("Renamed")) == -45)
+            let rn = tb_NewPtr(2, false, true)
+            #expect(tb_FSpOpenDF(spec, 2, rn) == -54)               // fsWrPerm: permErr
+            // Moved into a folder, still locked.
+            let sub = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true), dirID = tb_NewPtr(4, false, true)
+            #expect(tb_FSMakeFSSpec(0, 0, pname("Holder"), sub) == -43)
+            #expect(tb_FSpDirCreate(sub, 0, dirID) == 0)
+            #expect(tb_FSpCatMove(spec, sub) == 0)
+            let moved = folder.appendingPathComponent("Holder/Locked One").path
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: moved) }
+            #expect((try FileManager.default.attributesOfItem(atPath: moved))[.immutable] as? Bool == true)
+            // FSGetCatalogInfo's nodeFlags, and FSSetCatalogInfo unlocking it.
+            let spec2 = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
+            #expect(tb_FSMakeFSSpec(0, Int32(bitPattern: rd32(dirID)), pname("Locked One"), spec2) == 0)
+            let ref = tb_NewPtr(80, false, true), ci = tb_NewPtr(Int32(FSCatalogInfo_SIZEOF), false, true)
+            #expect(tb_FSpMakeFSRef(spec2, ref) == 0)
+            #expect(tb_FSGetCatalogInfo(ref, 0x2, ci, 0, 0, 0) == 0 && rd16(ci + UInt32(FSCatalogInfo_nodeFlags_off)) & 1 == 1)
+            wr16(ci + UInt32(FSCatalogInfo_nodeFlags_off), 0)
+            #expect(tb_FSSetCatalogInfo(ref, 0x2, ci) == 0)
+            #expect(tb_FSGetCatalogInfo(ref, 0x2, ci, 0, 0, 0) == 0 && rd16(ci + UInt32(FSCatalogInfo_nodeFlags_off)) & 1 == 0)
+            #expect(tb_FSpDelete(spec2) == 0)
         }
 
         /// System 7's volume folders are at the volume's root, and volumes
@@ -506,6 +618,112 @@ extension BlueBox {
             #expect(rd16(pb + UInt32(DirInfo_ioDrUsrWds_off) + 8) & 0x4000 != 0)
         }
 
+        /// The startup volume's Finder information (the folders the Finder
+        /// reopens, chained from its third long) is kept in the catalog,
+        /// from PBSetVInfo or FSSetVolumeInfo; its blessed folder is always
+        /// the System Folder, and the VCB carries the rest for System 7's
+        /// Finder, which reads it there.
+        @Test func volumeFinderInformationIsKept() {
+            let folder = launchTestApp()
+            let vpb = tb_NewPtr(Int32(HParamBlockRec_SIZEOF), false, true)
+            wr16(vpb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: -1))
+            #expect(tb_PBHGetVInfo(vpb, false) == 0)
+            let fi = vpb + UInt32(HVolumeParam_ioVFndrInfo_off)
+            let blessed = rd32(fi)
+            #expect(blessed != 0)
+            wr32(fi, 0x1234) // not taken: the System Folder stays blessed
+            wr32(fi + 8, 0x99)
+            wr32(fi + 12, 0x55)
+            #expect(tb_PBSetVInfo(vpb, false) == 0)
+            func vcbInfo(_ i: UInt32) -> UInt32 { rd32(rd32(UInt32(LM_VCBQHdr) + 2) + UInt32(VCB_vcbFndrInfo_off) + 4 * i) }
+            #expect(vcbInfo(2) == 0x99 && vcbInfo(3) == 0x55 && vcbInfo(0) == 0)
+            relaunch(folder)
+            #expect(vcbInfo(2) == 0x99 && vcbInfo(0) == 0)
+            let vpb2 = tb_NewPtr(Int32(HParamBlockRec_SIZEOF), false, true)
+            wr16(vpb2 + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: -1))
+            #expect(tb_PBHGetVInfo(vpb2, false) == 0)
+            let fi2 = vpb2 + UInt32(HVolumeParam_ioVFndrInfo_off)
+            #expect(rd32(fi2) == blessed && rd32(fi2 + 8) == 0x99 && rd32(fi2 + 12) == 0x55)
+            // FSGetVolumeInfo and FSSetVolumeInfo's finderInfo (kFSVolInfoFinderInfo).
+            let info = tb_NewPtr(Int32(FSVolumeInfo_SIZEOF), false, true)
+            #expect(tb_FSGetVolumeInfo(-1, 0, 0, 0x1000, info, 0, 0) == 0)
+            let vfi = info + UInt32(FSVolumeInfo_finderInfo_off)
+            #expect(rd32(vfi) == blessed && rd32(vfi + 8) == 0x99)
+            wr32(vfi + 8, 0x77)
+            #expect(tb_FSSetVolumeInfo(-1, 0x1000, info) == 0)
+            #expect(tb_PBHGetVInfo(vpb2, false) == 0 && rd32(fi2 + 8) == 0x77 && vcbInfo(2) == 0x77)
+        }
+
+        /// Mac OS 8's Finder sends its Quit All Applications to the system
+        /// process with AESend, as System 7's posted it: the other runs are
+        /// asked to quit, then the Finder.
+        @Test func quitAllSentToTheSystemProcess() {
+            launchTestApp(sizeFlags: 0x0040) // takes high-level events
+            let runs = testTempRoot.path + "/" + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+            aem_set_socket_folder(runs)
+            defer { aem_set_socket_folder(nil); try? FileManager.default.removeItem(atPath: runs) }
+            g_is_finder = true
+            defer { g_is_finder = false }
+            let target = tb_NewPtr(8, false, true), evt = tb_NewPtr(8, false, true)
+            let system = psn(0, 1)
+            #expect(tb_AECreateDesc(Int32(bitPattern: fourCC("psn ")), system, 8, target) == 0)
+            #expect(tb_AECreateAppleEvent(Int32(bitPattern: fourCC("aevt")), Int32(bitPattern: fourCC("quia")),
+                                          target, -1, 0, evt) == 0)
+            #expect(tb_AESend(evt, 0, 1 /* kAENoReply */, 0, -1, 0, 0) == 0)
+            let e = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            var got = false
+            for _ in 0..<100 where !got {
+                got = tb_GetNextEvent(0x0400, e) != 0
+                if !got { usleep(20_000) }
+            }
+            #expect(got && rd32(e + UInt32(EventRecord_where_off)) == fourCC("quit"))
+        }
+
+        /// A Finder's run gets the System Folder a Mac had: the Finder in it
+        /// (a link to the one run) and a stand-in for each file its 'oktb'
+        /// 128 lists, which Mac OS 8's Finder checks for at Shut Down.
+        @Test func theFinderInTheSystemFolder() throws {
+            bootMachine()
+            let jt = cat(be16(0), be16(0x3F3C), be16(1), be16(0xA9F0))
+            var oktb = be16(2)
+            for (t, c, f, n) in [("INIT", "appr", "extn", "Appearance Extension"),
+                                 ("shlb", "encv", "extn", "Text Encoding Converter")] {
+                oktb += Array(t.utf8) + Array(c.utf8) + Array(f.utf8) + [UInt8(n.utf8.count)] + Array(n.utf8)
+                if oktb.count % 2 == 1 { oktb.append(0) }
+            }
+            var fork = buildFork([
+                TestResource(type: "CODE", id: 0, data: cat(be32(40), be32(256), be32(8), be32(32), jt)),
+                TestResource(type: "CODE", id: 1, data: cat(be16(0), be16(1), be16(0xA9F4))),
+                TestResource(type: "oktb", id: 128, data: oktb),
+            ])
+            let dir = tempDir()
+            let path = dir.appendingPathComponent("Finder").path
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            withUnsafeMutableBytes(of: &f.finder_info) { b in
+                for (i, ch) in Array("FNDRMACS".utf8).enumerated() { b[i] = ch }
+            }
+            f.has_finder_info = true
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(path, &f, &err, err.count))
+            #expect(machine_launch(path, &err, err.count))
+            defer { g_is_finder = false }
+            #expect(machine_is_finder())
+            let sys = String(cString: fm_system_folder_host())
+            let link = try FileManager.default.destinationOfSymbolicLink(atPath: sys + "/Finder")
+            #expect(URL(fileURLWithPath: link).resolvingSymlinksInPath() == URL(fileURLWithPath: path).resolvingSymlinksInPath())
+            #expect(FileManager.default.fileExists(atPath: sys + "/._Finder"))
+            for (name, type) in [("Appearance Extension", "INITappr"), ("Text Encoding Converter", "shlbencv")] {
+                var mf = mac_file()
+                #expect(appledouble_read(sys + "/Extensions/" + name, &mf, &err, err.count))
+                let got = withUnsafeBytes(of: mf.finder_info) { Array($0.prefix(8)) }
+                #expect(got == Array(type.utf8), "\(name)")
+                mac_file_free(&mf)
+            }
+        }
+
         /// The desktop database in the catalog: new the first time it is
         /// opened, then the applications and icons programs add, kept from
         /// run to run until it is reset.
@@ -669,6 +887,10 @@ extension BlueBox {
         /// The Shutdown Manager: procedures for each stage, then the run ends.
         @Test func shutdownManager() {
             launchTestApp()
+            // a folder of runs of its own: the user's runs are never asked to quit
+            let runs = testTempRoot.path + "/" + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+            aem_set_socket_folder(runs)
+            defer { aem_set_socket_folder(nil); try? FileManager.default.removeItem(atPath: runs) }
             guestStack()
             finderStages = []
             let proc = native_register({ c, _ in finderStages.append(c!.pointee.d.0 & 0xFFFF) }, "SDProc", 0)

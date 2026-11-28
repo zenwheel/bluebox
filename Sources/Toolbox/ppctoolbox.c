@@ -109,11 +109,19 @@ static gaddr gave_start;
 
 BB_HOST static char path_of_folder[512];
 
+/* The folder of ports: one per home folder, or BLUEBOX_PPC_FOLDER's (runs
+ * of different home folders that are to meet: a test's). */
 static const char *folder(void)
 {
     char *path = path_of_folder;
     if (path[0])
         return path;
+    const char *given = getenv("BLUEBOX_PPC_FOLDER");
+    if (given && *given && strlen(given) < sizeof path_of_folder) {
+        snprintf(path, sizeof path_of_folder, "%s", given);
+        mkdir(path, 0700);
+        return path;
+    }
     const char *tmp = getenv("TMPDIR"), *home = getenv("HOME");
     if (!tmp || !*tmp)
         tmp = "/tmp/";
@@ -124,6 +132,15 @@ static const char *folder(void)
     snprintf(path, sizeof path_of_folder, "%s%sbluebox-ppc-%08x", tmp, slash ? "" : "/", h);
     mkdir(path, 0700);
     return path;
+}
+
+/* Another folder of ports from now on (NULL: the usual one), for tests
+ * that must not meet the user's own runs. */
+void ppc_toolbox_set_folder(const char *path)
+{
+    snprintf(path_of_folder, sizeof path_of_folder, "%s", path ? path : "");
+    if (path)
+        mkdir(path_of_folder, 0700);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -615,20 +632,10 @@ static int16_t try_wait(waiting *w)
     }
 }
 
-/* Interrupt time: waiting calls that can finish, then their completions
- * (the block on the stack, for Pascal routines, and in A0). */
-void ppc_toolbox_poll(void)
+/* The completions due, in the order their calls finished (the block on
+ * the stack, for Pascal routines, and in A0; the result in D0). */
+static void run_completions(void)
 {
-    for (int i = 0; i < nwaits;) {
-        int16_t r = try_wait(&waits[i]);
-        if (r == ioInProgress) {
-            i++;
-            continue;
-        }
-        waiting w = waits[i];
-        waits[i] = waits[--nwaits];
-        finish(w.pb, r, w.async);
-    }
     while (ndone > 0) {
         gaddr pb = done[0].pb;
         int16_t r = done[0].result;
@@ -646,6 +653,22 @@ void ppc_toolbox_poll(void)
         memcpy(c->a, a, sizeof a);
         c->sr = sr;
     }
+}
+
+/* Interrupt time: waiting calls that can finish, then their completions. */
+void ppc_toolbox_poll(void)
+{
+    for (int i = 0; i < nwaits;) {
+        int16_t r = try_wait(&waits[i]);
+        if (r == ioInProgress) {
+            i++;
+            continue;
+        }
+        waiting w = waits[i];
+        waits[i] = waits[--nwaits];
+        finish(w.pb, r, w.async);
+    }
+    run_completions();
 }
 
 /* Whether a call waits or a completion is due: served every few ms. */
@@ -828,15 +851,25 @@ static int16_t call(int sel, gaddr pb, bool async)
     case 7:
         wr32(pb + P_ACTUAL, 0);
         return waitable(pb, W_READ, async);
+    /* PPCEnd and PPCClose complete the calls waiting on what they end
+     * before they return, their completion routines called then: Mac OS
+     * 8.0's Finder closes the port its desktop printer code opened, an
+     * asynchronous PPCInform waiting on it, and frees that call's block
+     * at once; a completion run later read the freed block. */
     case 8: { /* PPCEnd */
         session *s = session_of(rd32(pb + P_SESS));
         if (!s)
             return noSessionErr;
         fail_waits(0, s->refnum, sessClosedErr);
         end_session(s);
+        run_completions();
         return noErr;
     }
-    case 9: return close_port(rd16(pb + P_PORT));
+    case 9: {
+        int16_t r = close_port(rd16(pb + P_PORT));
+        run_completions();
+        return r;
+    }
     case 10: return list(pb);
     case 11: return badReqErr; /* IPCKillListPorts: lists finish before they return */
     default: return badReqErr;

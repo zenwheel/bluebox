@@ -6,15 +6,19 @@
  * guest address, SHARED_BASE, as every other such run: its first page
  * holds the Gestalt selectors published there, the rest is a Memory
  * Manager zone made by the first run that maps it.  In such a run the
- * program's own NewPtrSys (its trap, or InterfaceLib's NewPtrSys; never
- * the Toolbox's own allocations) comes from that zone, a Gestalt selector
+ * program's own NewPtrSys and NewHandleSys (their traps, or InterfaceLib's
+ * names; never the Toolbox's own allocations) come from that zone, a
+ * Gestalt selector
  * whose value or procedure lies in it is published, and Gestalt for a
  * selector the run lacks looks there, so a sibling finds the block a
  * program left a pointer to.
  *
- * Every Memory Manager call on the zone holds the file's lock (flock):
- * one run at a time changes it.  Only nonrelocatable blocks go there, so
- * no run's compaction moves another's data.  The heap lasts as long as a
+ * Every Memory Manager call on the zone, or on a handle in it, holds the
+ * file's lock (flock): one run at a time changes it.  A handle's master
+ * pointer and its block's header are in the zone, so a run compacting it
+ * moves another's unlocked blocks and points their master pointers anew,
+ * as one Mac's system heap did, and a block another run locked stays put.
+ * The heap lasts as long as a
  * sharing run does: the first to map it after the last has gone finds a
  * fresh one, as a Mac's system heap was after a restart (each run holds a
  * shared lock on "shared-heap.users" for its life).
@@ -155,7 +159,7 @@ bool machine_share_system_heap(void)
     return true;
 }
 
-/* The program's NewPtrSys: in the shared zone. */
+/* The program's NewPtrSys and NewHandleSys: in the shared zone. */
 gaddr sharedheap_new_ptr(uint32_t size, bool clear)
 {
     sharedheap_lock();
@@ -165,15 +169,25 @@ gaddr sharedheap_new_ptr(uint32_t size, bool clear)
     return p;
 }
 
-/* Whether this NewPtr is the program's NewPtrSys, from its 68k trap
- * ($A51E, $A71E with the clear bit): not one the Toolbox makes for itself
- * inside another call. */
-bool sharedheap_for_program_trap(void)
+gaddr sharedheap_new_handle(uint32_t size, bool clear)
+{
+    sharedheap_lock();
+    gaddr h = mm_new_handle_in(SHARED_ZONE, size, clear);
+    sharedheap_unlock();
+    LOGF(LOG_MEM, "NewHandleSys(%u) -> %08X, shared\n", size, h);
+    return h;
+}
+
+/* Whether this call is the program's own NewPtrSys or NewHandleSys, from
+ * its 68k trap ($A51E or $A522, $A71E or $A722 with the clear bit; trap
+ * is $1E or $22): not one the Toolbox makes for itself inside another
+ * call. */
+bool sharedheap_for_program_trap(uint16_t trap)
 {
     if (!on || !g_cpu)
         return false;
     uint16_t w = rd16(g_cpu->op_pc);
-    return (w & 0xF9FF) == 0xA11E && (w & 0x0400);
+    return (w & 0xF9FF) == (0xA100 | trap) && (w & 0x0400);
 }
 
 /* ---- Gestalt ---- */
@@ -227,11 +241,24 @@ static void ppc_new_ptr_sys(ppc_cpu *c, bool clear)
 static void ppc_NewPtrSys(ppc_cpu *c) { ppc_new_ptr_sys(c, false); }
 static void ppc_NewPtrSysClear(ppc_cpu *c) { ppc_new_ptr_sys(c, true); }
 
+static void ppc_new_handle_sys(ppc_cpu *c, bool clear)
+{
+    int32_t size = (int32_t)c->gpr[3];
+    c->gpr[3] = on && size >= 0 ? sharedheap_new_handle((uint32_t)size, clear) : tb_NewHandle(size, true, clear);
+    c->pc = c->lr;
+}
+static void ppc_NewHandleSys(ppc_cpu *c) { ppc_new_handle_sys(c, false); }
+static void ppc_NewHandleSysClear(ppc_cpu *c) { ppc_new_handle_sys(c, true); }
+
 void (*sharedheap_export_fn(const char *name))(ppc_cpu *)
 {
     if (!strcmp(name, "NewPtrSys"))
         return ppc_NewPtrSys;
     if (!strcmp(name, "NewPtrSysClear"))
         return ppc_NewPtrSysClear;
+    if (!strcmp(name, "NewHandleSys"))
+        return ppc_NewHandleSys;
+    if (!strcmp(name, "NewHandleSysClear"))
+        return ppc_NewHandleSysClear;
     return NULL;
 }

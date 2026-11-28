@@ -1216,7 +1216,7 @@ gaddr tb_NewPtr(int32_t size, bool sys_p, bool clear_p)
         set_mem_err(memFullErr);
         return 0;
     }
-    if (sys_p && sharedheap_for_program_trap()) /* the program's NewPtrSys, in a run sharing its system heap */
+    if (sys_p && sharedheap_for_program_trap(0x1E)) /* the program's NewPtrSys, in a run sharing its system heap */
         return sharedheap_new_ptr((uint32_t)size, clear_p);
     gaddr p = mm_new_ptr_in(pick_zone(sys_p), (uint32_t)size, clear_p);
     LOGF(LOG_MEM, "NewPtr(%d) -> %08X\n", size, p);
@@ -1438,9 +1438,28 @@ gaddr tb_NewHandle(int32_t size, bool sys_p, bool clear_p)
         set_mem_err(memFullErr);
         return 0;
     }
+    if (sys_p && sharedheap_for_program_trap(0x22)) /* the program's NewHandleSys, likewise */
+        return sharedheap_new_handle((uint32_t)size, clear_p);
     gaddr h = mm_new_handle_in(pick_zone(sys_p), (uint32_t)size, clear_p);
     LOGF(LOG_MEM, "NewHandle(%d) -> %08X (at %08X)\n", size, h, h ? mp_ptr(h) : 0);
     return h;
+}
+
+/* A call on a handle in the shared system heap holds its lock while it
+ * looks at or changes the zone (sharedheap.c): another run may be
+ * compacting it. */
+static bool shared_begin(gaddr h)
+{
+    bool shared = h && sharedheap_contains(mem_strip(h));
+    if (shared)
+        sharedheap_lock();
+    return shared;
+}
+
+static void shared_end(bool shared)
+{
+    if (shared)
+        sharedheap_unlock();
 }
 
 gaddr tb_NewEmptyHandle(bool sys_p)
@@ -1451,7 +1470,7 @@ gaddr tb_NewEmptyHandle(bool sys_p)
     return mp;
 }
 
-void tb_DisposeHandle(gaddr h)
+static void dispose_handle(gaddr h)
 {
     if (!h) {
         set_mem_err(nilHandleErr);
@@ -1480,7 +1499,14 @@ void tb_DisposeHandle(gaddr h)
     set_mem_err(noErr);
 }
 
-int32_t tb_GetHandleSize(gaddr h)
+void tb_DisposeHandle(gaddr h)
+{
+    bool shared = shared_begin(h);
+    dispose_handle(h);
+    shared_end(shared);
+}
+
+static int32_t get_handle_size(gaddr h)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1493,7 +1519,15 @@ int32_t tb_GetHandleSize(gaddr h)
     return (int32_t)b_lsize(b);
 }
 
-void tb_SetHandleSize(gaddr h, int32_t newsize)
+int32_t tb_GetHandleSize(gaddr h)
+{
+    bool shared = shared_begin(h);
+    int32_t n = get_handle_size(h);
+    shared_end(shared);
+    return n;
+}
+
+static void set_handle_size(gaddr h, int32_t newsize)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1540,6 +1574,13 @@ void tb_SetHandleSize(gaddr h, int32_t newsize)
     set_mem_err(noErr);
 }
 
+void tb_SetHandleSize(gaddr h, int32_t newsize)
+{
+    bool shared = shared_begin(h);
+    set_handle_size(h, newsize);
+    shared_end(shared);
+}
+
 gaddr tb_HandleZone(gaddr h)
 {
     if (!h) {
@@ -1567,7 +1608,7 @@ gaddr tb_RecoverHandle(gaddr p, bool sys_p)
     return z + b_loc(b);
 }
 
-void tb_ReallocateHandle(gaddr h, int32_t size)
+static void reallocate_handle(gaddr h, int32_t size)
 {
     if (!h || size < 0) {
         set_mem_err(h ? memFullErr : nilHandleErr);
@@ -1600,7 +1641,14 @@ void tb_ReallocateHandle(gaddr h, int32_t size)
     set_mem_err(noErr);
 }
 
-void tb_EmptyHandle(gaddr h)
+void tb_ReallocateHandle(gaddr h, int32_t size)
+{
+    bool shared = shared_begin(h);
+    reallocate_handle(h, size);
+    shared_end(shared);
+}
+
+static void empty_handle(gaddr h)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1619,7 +1667,14 @@ void tb_EmptyHandle(gaddr h)
     set_mem_err(noErr);
 }
 
-static void set_state_bits(gaddr h, uint8_t set, uint8_t clear)
+void tb_EmptyHandle(gaddr h)
+{
+    bool shared = shared_begin(h);
+    empty_handle(h);
+    shared_end(shared);
+}
+
+static void set_state_bits_in(gaddr h, uint8_t set, uint8_t clear)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1629,6 +1684,13 @@ static void set_state_bits(gaddr h, uint8_t set, uint8_t clear)
     }
     h_set_state(h, b, (uint8_t)((h_state(h, b) | set) & ~clear));
     set_mem_err(noErr);
+}
+
+static void set_state_bits(gaddr h, uint8_t set, uint8_t clear)
+{
+    bool shared = shared_begin(h);
+    set_state_bits_in(h, set, clear);
+    shared_end(shared);
 }
 
 void tb_HLock(gaddr h) { set_state_bits(h, ST_LOCK, 0); }
@@ -1749,7 +1811,7 @@ int16_t mm_move_handle(gaddr h, bool high)
  * table entries and the code running in it.  (Loading segments high
  * here instead leaves them in the middle of a zone that grows as it is
  * needed, and a big pointer no longer fits: MPj Astro's printing.) */
-void tb_MoveHHi(gaddr h)
+static void move_h_hi(gaddr h)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1760,7 +1822,14 @@ void tb_MoveHHi(gaddr h)
     set_mem_err(mm_move_handle(h, true));
 }
 
-int8_t tb_HGetState(gaddr h)
+void tb_MoveHHi(gaddr h)
+{
+    bool shared = shared_begin(h);
+    move_h_hi(h);
+    shared_end(shared);
+}
+
+static int8_t h_get_state(gaddr h)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1772,7 +1841,15 @@ int8_t tb_HGetState(gaddr h)
     return (int8_t)h_state(h, b);
 }
 
-void tb_HSetState(gaddr h, int8_t flags)
+int8_t tb_HGetState(gaddr h)
+{
+    bool shared = shared_begin(h);
+    int8_t st = h_get_state(h);
+    shared_end(shared);
+    return st;
+}
+
+static void h_set_state_of(gaddr h, int8_t flags)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
@@ -1783,6 +1860,13 @@ void tb_HSetState(gaddr h, int8_t flags)
     /* In 24-bit mode the whole byte, as it was the master pointer's top. */
     h_set_state(h, b, (uint8_t)(g_mem_24bit ? flags : flags & (ST_LOCK | ST_PURGE | ST_RSRC)));
     set_mem_err(noErr);
+}
+
+void tb_HSetState(gaddr h, int8_t flags)
+{
+    bool shared = shared_begin(h);
+    h_set_state_of(h, flags);
+    shared_end(shared);
 }
 
 /* MoreMasterPointers(count): a block of count master pointers at once. */
@@ -1920,6 +2004,19 @@ void mm_clear_free(gaddr z)
     for (gaddr b = z_first(z); b < lim; b = b_next(b))
         if (b_use(b) == USE_FREE && b_psize(b) > HDR)
             gmemset(b + HDR, 0, b_psize(b) - HDR);
+}
+
+/* What the machine has left for temporary memory (process.c): the memory
+ * Gestalt reports less the system heap, the low memory under it, and what
+ * the application zone has in use.  The application zone may reach far
+ * past the reported memory, the rest of the arena free in it. */
+uint32_t mm_machine_room(uint32_t ram)
+{
+    gaddr sz = sys_zone(), az = appl_zone();
+    uint64_t used = sz ? z_lim(sz) : 0;
+    if (az && az != sz)
+        used += (uint64_t)(z_lim(az) - z_first(az)) - total_free(az);
+    return used < ram ? (uint32_t)(ram - used) : 0;
 }
 
 int32_t tb_FreeMem(bool sys_p)

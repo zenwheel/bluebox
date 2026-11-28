@@ -163,6 +163,9 @@
 
 # ResourceDispatch's private override calls (ResourcesPriv.h); ResEdit
 # turns scanning of override maps on and off around its own searches.
+# (GetScanOverride is a PowerPC name only, finder_ppc.c: selector 8 is
+# GetOverrideAttributes, a map handle its argument, as System 7.1's Finder
+# calls it.)
 - function:
     name: SetScanOverride
     args:
@@ -171,11 +174,51 @@
     dispatcher: ResourceDispatch
     selector: 0x0007
 
+# The private calls on a file's map that System 7.1's Finder makes around
+# reading a file's resources (an Apple menu item's, a desk accessory's):
+# GetMap(refNum), IsThisASystemResourceMap(map), and a map's override
+# attributes, read and put back with bit 3 cleared.  Their PowerPC names
+# are PrivateInterfaceLib's (os9rest_priv.c, finder_ppc.c).
 - function:
-    name: GetScanOverride
-    return: Boolean
+    name: GetMap
+    return: Handle
+    args:
+      - name: refNum
+        type: INTEGER
     dispatcher: ResourceDispatch
+    ppc: false
+    selector: 0x0000
+
+- function:
+    name: IsThisASystemResourceMap
+    return: Boolean
+    args:
+      - name: resourceMap
+        type: Handle
+    dispatcher: ResourceDispatch
+    ppc: false
+    selector: 0x00FF
+
+- function:
+    name: GetOverrideAttributes
+    return: SignedByte
+    args:
+      - name: resourceMap
+        type: Handle
+    dispatcher: ResourceDispatch
+    ppc: false
     selector: 0x0008
+
+- function:
+    name: SetOverrideAttributes
+    args:
+      - name: resourceMap
+        type: Handle
+      - name: attributes
+        type: SignedByte
+    dispatcher: ResourceDispatch
+    ppc: false
+    selector: 0x0009
 
 # Selectors -2 and -3, private, which Installer VISE 6.5 calls on each font
 # file it installs: -2 (an FSSpec and a permission) answers a refnum, then

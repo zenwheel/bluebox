@@ -112,6 +112,7 @@ const char *mm_damage_hint(void);
 void mm_app_name(char *out, size_t n);
 /* Cap on memory sizes reported to apps (FreeMem, MaxBlock ...). */
 extern uint32_t g_mem_report_cap;
+uint32_t mm_machine_room(uint32_t ram);
 /* Check that the zone's blocks tile it correctly; returns false and logs on damage. */
 bool mm_check_zone(gaddr zone);
 /* A zone's blocks, for the debugger: use 0 free, 1 nonrelocatable, 2
@@ -327,7 +328,8 @@ void sharedheap_lock(void);
 void sharedheap_unlock(void);
 void sharedheap_reset(void);
 gaddr sharedheap_new_ptr(uint32_t size, bool clear);
-bool sharedheap_for_program_trap(void);
+gaddr sharedheap_new_handle(uint32_t size, bool clear);
+bool sharedheap_for_program_trap(uint16_t trap);
 void sharedheap_publish_gestalt(uint32_t selector, uint32_t value, bool proc);
 bool sharedheap_gestalt(uint32_t selector, uint32_t *value, bool *proc);
 /* The shared zone, 0 when this run does not share its system heap: for
@@ -1074,6 +1076,12 @@ int ot_kernel_register(const char *name, gaddr install_info);
 void ot_kernel_poll(void);
 void gestalt_powerpc(void);
 const char *fm_system_folder_host(void);
+/* The Finder's run: the Finder and the files it checks for in the System
+ * Folder (finder.c). */
+void finder_system_folder(const char *app_path);
+/* The Finder's run: one of the System file's desk accessories opened as a
+ * run of its own (finder.c); false if it is not one. */
+bool finder_open_system_da(gaddr name);
 /* The debugger (debugger.c): MacsBug's flags as it set them installed,
  * low memory as it left it (once the system zone is there), SysError's
  * SysBreak codes (true if one was taken and the run goes on), and the

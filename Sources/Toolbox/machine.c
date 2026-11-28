@@ -1074,6 +1074,8 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
         return false;
     }
     wr16(LM_CurApRefNum, (uint16_t)rn);
+    if (g_is_finder)
+        finder_system_folder(app_path); /* the Finder in the System Folder, as it checks */
 
     /* SIZE -1 (user-modified) takes precedence over SIZE 0. */
     gaddr size = tb_Get1Resource((int32_t)fourcc("SIZE"), -1);

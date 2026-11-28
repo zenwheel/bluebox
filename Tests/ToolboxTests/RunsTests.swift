@@ -389,6 +389,201 @@ extension BlueBox {
             #expect(memErr() == 0)
         }
 
+        /// The program's NewHandleSys in a run sharing its system heap: the
+        /// handle (its master pointer and block) in the shared zone, kept
+        /// under the zone's lock as it grows and moves, and another sharing
+        /// run finds it through a published Gestalt selector and reads
+        /// through it.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func sharedSystemHeapHandles() throws {
+            let dir = launchTestApp()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            #expect(machine_share_system_heap())
+            defer { sharedheap_reset() }
+            let trap = tb_NewPtr(2, false, false)
+            wr16(trap, 0xA522) // NewHandle,SYS
+            let saved = g_cpu!.pointee.op_pc
+            g_cpu!.pointee.op_pc = trap
+            let h = tb_NewHandle(8, true, true)
+            g_cpu!.pointee.op_pc = saved
+            #expect(h >= 0xE000_1000 && h < 0xE080_0000 && rd32(h) >= 0xE000_1000 && rd32(h) < 0xE080_0000)
+            #expect(tb_NewHandle(8, true, true) < 0xE000_0000) // the Toolbox's own stay the run's
+            let other = tb_NewPtr(64, true, false)             // and so does a NewPtrSys it makes itself
+            #expect(other < 0xE000_0000)
+            tb_SetHandleSize(h, 4096)
+            #expect(memErr() == 0 && tb_GetHandleSize(h) == 4096)
+            tb_HLock(h)
+            #expect(UInt8(bitPattern: tb_HGetState(h)) & 0x80 != 0)
+            tb_HUnlock(h)
+            for (i, b) in "HELO".utf8.enumerated() { wr8(rd32(h) + UInt32(i), b) }
+            #expect(tb_SetGestaltValue(Int32(bitPattern: fourCC("ShrH")), Int32(bitPattern: h)) == 0)
+
+            let app = dir.appendingPathComponent("Handle Reader").path
+            writeProgram(app, creator: "RdrH", sizeFlags: 0x40C0, code: [ // 32-bit clean
+                0x4FEF, 0xFFF0,                 // 0   lea -16(sp),sp
+                0x244F,                         // 4   movea.l sp,a2
+                0x203C, 0x5368, 0x7248,         // 6   top: move.l #'ShrH',d0
+                0xA1AD,                         // 12  _Gestalt
+                0x4A40,                         // 14  tst.w d0
+                0x660E,                         // 16  bne.s wait            (32 - 18)
+                0x2050,                         // 18  movea.l (a0),a0       the master pointer
+                0x2010,                         // 20  move.l (a0),d0
+                0x0C80, 0x4845, 0x4C4F,         // 22  cmpi.l #'HELO',d0
+                0x6602,                         // 28  bne.s wait            (32 - 30)
+                0xA9F4,                         // 30  _ExitToShell
+                0x4267,                         // 32  wait: clr.w -(sp)
+                0x3F3C, 0xFFFF,                 // 34  move.w #everyEvent,-(sp)
+                0x2F0A,                         // 38  move.l a2,-(sp)
+                0x2F3C, 0x0000, 0x001E,         // 40  move.l #30,-(sp)
+                0x42A7,                         // 46  clr.l -(sp)
+                0xA860,                         // 48  _WaitNextEvent
+                0x301F,                         // 50  move.w (sp)+,d0
+                0x60D0,                         // 52  bra.s top             (6 - 54)
+            ])
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+            p.arguments = ["run", app, "--headless", "--realtime", "--max", "100000000000", "--shared-heap"]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = home
+            env["BLUEBOX_AE_FOLDER"] = folder
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            defer { if p.isRunning { p.terminate() } }
+            let end = Date().addingTimeInterval(20)
+            while p.isRunning && Date() < end { usleep(50_000) }
+            #expect(!p.isRunning && p.terminationStatus == 0)
+            tb_DisposeHandle(h)
+            #expect(memErr() == 0)
+        }
+
+        /// ShutDwnPower from a program other than the Finder (an installer's
+        /// restart or shut down) ends every run, as the Finder's Shut Down
+        /// does: the others asked to quit first, then this one ends.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func shutDownFromAProgramEndsEveryRun() throws {
+            let dir = launchTestApp()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let app = dir.appendingPathComponent("Waiter").path
+            writeWaiter(app)
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+            p.arguments = ["run", app, "--headless", "--realtime"]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = home
+            env["BLUEBOX_AE_FOLDER"] = folder
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            defer { if p.isRunning { p.terminate() } }
+            var seen = false
+            for _ in 0..<400 where !seen {
+                seen = listed().contains(where: { $0 == (1, UInt32(p.processIdentifier)) })
+                if !seen { usleep(50_000) }
+            }
+            #expect(seen)
+            #expect(!g_is_finder)
+            g_cpu!.pointee.halted = false
+            tb_ShutDwnPower()
+            #expect(String(cString: machine_halt_reason()).contains("ShutDwnPower"))
+            let end = Date().addingTimeInterval(5)
+            while p.isRunning && Date() < end { usleep(50_000) }
+            #expect(!p.isRunning)
+            g_cpu!.pointee.halted = false
+        }
+
+        /// The PPC Toolbox between runs: a headless run of a small 68k
+        /// program opens a port, takes a session (PPCInform, accepting it),
+        /// reads a block and writes it back; this run finds the port, starts
+        /// a session with it, writes and reads the echo.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func ppcSessionsBetweenRuns() throws {
+            let dir = launchTestApp()
+            let ports = testTempRoot.path + "/" + "bbp-" + UUID().uuidString.prefix(8).lowercased()
+            ppc_toolbox_set_folder(ports)
+            defer { ppc_toolbox_set_folder(nil); try? FileManager.default.removeItem(atPath: ports) }
+            // PPCOpen, PPCInform (autoAccept), PPCRead, PPCWrite of what was
+            // read, PPCRead until the session ends; _ExitToShell.  The
+            // parameter blocks, the port's name and the buffer follow the
+            // code (tools/asm_echo.py in the agent's scratch made it).
+            let code: [UInt16] = [
+                0x41FA, 0x0086, 0x43FA, 0x0192, 0x2149, 0x002E, 0x117C, 0x0001, 0x002C, 0x7001, 0xA0DD, 0x4A40,
+                0x6600, 0x006C, 0x43FA, 0x00AA, 0x3368, 0x0026, 0x0026, 0x137C, 0x0001, 0x002D, 0x2049, 0x7003,
+                0xA0DD, 0x4A40, 0x6600, 0x0050, 0x43FA, 0x00CE, 0x2368, 0x0028, 0x0028, 0x237C, 0x0000, 0x0040,
+                0x002C, 0x45FA, 0x0194, 0x234A, 0x0034, 0x2049, 0x7007, 0xA0DD, 0x4A40, 0x6600, 0x002A, 0x43FA,
+                0x00F0, 0x2368, 0x0028, 0x0028, 0x2368, 0x0030, 0x002C, 0x234A, 0x0034, 0x2049, 0x7006, 0xA0DD,
+                0x4A40, 0x6600, 0x000A, 0x41FA, 0x0088, 0x7007, 0xA0DD, 0xA9F4,
+            ]
+            #expect(code.count * 2 == 0x88) // the first block's offset
+            var name = [UInt8](repeating: 0, count: 72)
+            for (i, b) in [UInt8(13)] .enumerated() { name[2 + i] = b }
+            for (i, b) in "BBEcho Server".utf8.enumerated() { name[3 + i] = b }
+            name[38] = 4
+            for (i, b) in "Test".utf8.enumerated() { name[39 + i] = b }
+            var data = [UInt8](repeating: 0, count: 64 + 64 + 72 + 72) + name + [UInt8](repeating: 0, count: 64)
+            if data.count % 2 == 1 { data.append(0) }
+            let words = code + stride(from: 0, to: data.count, by: 2).map { UInt16(data[$0]) << 8 | UInt16(data[$0 + 1]) }
+            let app = dir.appendingPathComponent("Echo").path
+            writeProgram(app, creator: "Echo", code: words)
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+            p.arguments = ["run", app, "--headless", "--realtime", "--max", "100000000000"]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = home
+            env["BLUEBOX_PPC_FOLDER"] = ports
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            defer { if p.isRunning { p.terminate() } }
+
+            // Our port, then a session with the echo's once it is open.
+            let open = tb_NewPtr(64, false, true), ours = tb_NewPtr(72, false, true)
+            guestPString("BBEcho Client", at: ours + 2)
+            guestPString("Test", at: ours + 38)
+            wr8(open + 44, 1); wr32(open + 46, ours)
+            #expect(ppcErr("PPCOpenSync", [open]) == 0)
+            let start = tb_NewPtr(70, false, true), theirs = tb_NewPtr(72, false, true)
+            guestPString("BBEcho Server", at: theirs + 2)
+            guestPString("Test", at: theirs + 38)
+            wr16(start + 38, rd16(open + 38)); wr32(start + 46, theirs)
+            var err: Int16 = -906
+            for _ in 0..<200 where err == -906 { // destPortErr until it opens
+                err = ppcErr("PPCStartSync", [start])
+                if err == -906 { usleep(50_000) }
+            }
+            #expect(err == 0)
+            let sess = rd32(start + 40)
+            let text = tb_NewPtr(16, false, true), buf = tb_NewPtr(64, false, true)
+            for (i, c) in "between runs".utf8.enumerated() { wr8(text + UInt32(i), c) }
+            let w = tb_NewPtr(70, false, true), r = tb_NewPtr(70, false, true)
+            wr32(w + 40, sess); wr32(w + 44, 12); wr32(w + 52, text)
+            #expect(ppcErr("PPCWriteSync", [w]) == 0)
+            wr32(r + 40, sess); wr32(r + 44, 64); wr32(r + 52, buf)
+            #expect(ppcErr("PPCReadSync", [r]) == 0)
+            #expect(rd32(r + 48) == 12)
+            #expect(String(decoding: (0..<12).map { rd8(buf + UInt32($0)) }, as: UTF8.self) == "between runs")
+            let end = tb_NewPtr(64, false, true)
+            wr32(end + 40, sess)
+            #expect(ppcErr("PPCEndSync", [end]) == 0)
+            let close = tb_NewPtr(64, false, true)
+            wr16(close + 38, rd16(open + 38))
+            #expect(ppcErr("PPCCloseSync", [close]) == 0)
+            let until = Date().addingTimeInterval(10)
+            while p.isRunning && Date() < until { usleep(50_000) }
+            #expect(!p.isRunning && p.terminationStatus == 0) // its last read ended with the session
+        }
+
         /// A desk accessory file opened from the Finder is a run of its own
         /// (the DA host); from a program, it opens in the program's run.
         @Test func deskAccessoriesFromTheFinderAreRuns() {
@@ -420,6 +615,58 @@ extension BlueBox {
             defer { g_is_finder = false }
             #expect(tb_LaunchDeskAccessory(spec, 0) == 0)
             #expect(launchedPaths.map { ($0 as NSString).lastPathComponent } == ["Puzzle"])
+        }
+
+        /// One of the System file's desk accessories opened from the Finder:
+        /// a desk accessory file of its own (the DRVR and the resources it
+        /// owns) in Temporary Items, started as a run.
+        @Test func systemFileDeskAccessoryFromTheFinder() {
+            launchTestApp()
+            let cur = tb_CurResFile()
+            tb_UseResFile(Int16(bitPattern: rd16(UInt32(LM_SysMap))))
+            func handle(_ bytes: [UInt8]) -> UInt32 {
+                let h = tb_NewHandle(Int32(bytes.count), false, false)
+                for (i, b) in bytes.enumerated() { wr8(rd32(h) + UInt32(i), b) }
+                return h
+            }
+            let name = tb_NewPtr(256, false, true)
+            let text = [UInt8](Array("Test DA".utf8))
+            wr8(name, UInt8(text.count + 1)); wr8(name + 1, 0)
+            for (i, b) in text.enumerated() { wr8(name + 2 + UInt32(i), b) }
+            tb_AddResource(handle([0x04, 0x00, 0, 0, 0, 0, 0, 0] + [UInt8](repeating: 0, count: 32)),
+                           Int32(bitPattern: fourCC("DRVR")), 12, name)
+            tb_AddResource(handle([5] + Array("owned".utf8)), Int32(bitPattern: fourCC("STR ")), -16000, 0) // $C000 | 12 << 5
+            tb_AddResource(handle([5] + Array("other".utf8)), Int32(bitPattern: fourCC("STR ")), -15900, 0)
+            tb_UseResFile(cur)
+            launchedPaths = []
+            machine_set_launch_handler({ path, _, _, _ in
+                launchedPaths.append(String(cString: path!))
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            g_is_finder = true
+            defer { g_is_finder = false }
+            #expect(tb_OpenDeskAcc(name) == 0)
+            #expect(launchedPaths.count == 1)
+            guard let path = launchedPaths.first else { return }
+            #expect((path as NSString).lastPathComponent == "Test DA")
+            #expect(path.contains("Temporary Items"))
+            var mf = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(path, &mf, &err, err.count))
+            defer { mac_file_free(&mf) }
+            #expect(withUnsafeBytes(of: mf.finder_info) { Array($0.prefix(8)) } == Array("dfilDMOV".utf8))
+            var idx = rsrc_index()
+            #expect(rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, &err, err.count))
+            defer { rsrc_index_free(&idx) }
+            let ids = (0..<idx.count).map { (idx.entries[$0].type, idx.entries[$0].id) }
+            #expect(ids.contains(where: { $0 == (fourCC("DRVR"), 12) }))
+            #expect(ids.contains(where: { $0 == (fourCC("STR "), -16000) }))
+            #expect(!ids.contains(where: { $0.1 == -15900 })) // not its own
+            // Not one of the System file's: on as before.
+            launchedPaths = []
+            #expect(tb_OpenDeskAcc(tb_NewPtr(256, false, true)) == 0 && launchedPaths.isEmpty)
+            try? FileManager.default.removeItem(atPath: path)
         }
 
         /// Two real runs: a headless run of a small program (it waits for

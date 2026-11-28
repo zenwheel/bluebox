@@ -824,6 +824,28 @@ extension BlueBox {
             #expect(ppcErr("PPCCloseSync", [close]) == 0)
         }
 
+        /// PPCClose and PPCEnd complete the calls waiting on what they end
+        /// before they return, completion routines and all (Mac OS 8.0's
+        /// Finder frees its PPCInform's block right after its PPCClose).
+        @Test func closingCompletesTheWaitingCallsAtOnce() {
+            let a = open("Epsilon")
+            let marker = tb_NewPtr(4, false, true)
+            // the completion routine: move.w d0,marker; rts
+            let done = tb_NewPtr(8, false, true)
+            let words: [UInt16] = [0x33C0, hiWord(marker), loWord(marker), 0x4E75]
+            for (i, w) in words.enumerated() { wr16(done + UInt32(i * 2), w) }
+            let inform = tb_NewPtr(64, false, true)
+            wr32(inform + 12, done); wr16(inform + 38, a)
+            #expect(ppcErr("PPCInformAsync", [inform]) == 0 && rd16(inform + 16) == 1)
+            let close = tb_NewPtr(64, false, true)
+            wr16(close + 38, a)
+            #expect(ppcErr("PPCCloseSync", [close]) == 0)
+            // no poll: done when the close returned
+            #expect(Int16(bitPattern: rd16(inform + 16)) == -916) // portClosedErr
+            #expect(Int16(bitPattern: rd16(marker)) == -916)
+            #expect(!ppc_toolbox_in_flight())
+        }
+
         @Test func the68kTrapTakesItsAsyncBit() {
             let pb = tb_NewPtr(64, false, true)
             wr8(pb + 44, 1)
