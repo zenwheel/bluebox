@@ -366,6 +366,67 @@ bool hostimage_encode(uint32_t file_type, const uint8_t *rgba, int w, int h, dou
     return ok;
 }
 
+/* ---- Still images in (ImageIO): the Translation Manager's host translators ---- */
+
+static CFStringRef image_in_uti(uint32_t t)
+{
+    switch (t) {
+    case FOUR('B', 'M', 'P', 'p'): return CFSTR("com.microsoft.bmp");
+    }
+    return image_uti(t);
+}
+
+bool hostimage_can_decode(uint32_t file_type)
+{
+    CFStringRef uti = image_in_uti(file_type);
+    if (!uti)
+        return false;
+    static CFArrayRef types;
+    if (!types)
+        types = CGImageSourceCopyTypeIdentifiers();
+    return types && CFArrayContainsValue(types, CFRangeMake(0, CFArrayGetCount(types)), uti);
+}
+
+bool hostimage_decode(const uint8_t *data, size_t len, uint8_t **rgba, int *w, int *h)
+{
+    *rgba = NULL;
+    *w = *h = 0;
+    CFDataRef d = CFDataCreateWithBytesNoCopy(NULL, data, (CFIndex)len, kCFAllocatorNull);
+    CGImageSourceRef src = d ? CGImageSourceCreateWithData(d, NULL) : NULL;
+    CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+    bool ok = false;
+    if (img) {
+        size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
+        uint8_t *buf = iw && ih && iw <= 8192 && ih <= 8192 ? bb_host_calloc(iw * ih, 4) : NULL;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = buf ? CGBitmapContextCreate(buf, iw, ih, 8, iw * 4, cs,
+                                                       kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+                               : NULL;
+        if (ctx) {
+            /* on white, as a picture without transparency shows it */
+            CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+            CGContextFillRect(ctx, CGRectMake(0, 0, iw, ih));
+            CGContextDrawImage(ctx, CGRectMake(0, 0, iw, ih), img);
+            CGContextRelease(ctx);
+            for (size_t i = 0; i < iw * ih; i++)
+                buf[i * 4 + 3] = 255;
+            *rgba = buf;
+            *w = (int)iw;
+            *h = (int)ih;
+            ok = true;
+        } else {
+            bb_host_free(buf);
+        }
+        CGColorSpaceRelease(cs);
+        CGImageRelease(img);
+    }
+    if (src)
+        CFRelease(src);
+    if (d)
+        CFRelease(d);
+    return ok;
+}
+
 /* ---- Sound (AudioToolbox) ---- */
 
 struct hostaudio_dec {

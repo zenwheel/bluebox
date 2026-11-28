@@ -486,13 +486,27 @@ static bool ask(bool save, gaddr prompt, gaddr default_name, gaddr types, int16_
     for (char *c = rq.default_name; *c; c++)
         if (*c == '/')
             *c = ':'; /* a Mac name's '/' is ':' on the host */
+    /* With translators, the documents they make into the types are
+     * offered too (Easy Open's Standard File), and the one chosen is
+     * translated for the program. */
+    uint32_t asked[64];
+    int nasked = 0;
     if (types && ntypes > 0) {
-        rq.ntypes = ntypes > 16 ? 16 : ntypes;
+        nasked = ntypes > 64 ? 64 : ntypes;
+        for (int i = 0; i < nasked; i++)
+            asked[i] = rd32(types + (uint32_t)i * 4);
+        uint32_t offered[64];
+        int n = save ? nasked : xlat_extend_types(asked, nasked, offered, 64);
+        rq.ntypes = n > 16 ? 16 : n;
         for (int i = 0; i < rq.ntypes; i++)
-            rq.types[i] = rd32(types + (uint32_t)i * 4);
+            rq.types[i] = save ? asked[i] : offered[i];
     }
-    if (stdfile_request(&rq, path, pathsize))
+    if (stdfile_request(&rq, path, pathsize)) {
+        char converted[PATH_MAX];
+        if (!save && nasked && xlat_open_chosen(path, asked, nasked, converted, sizeof converted))
+            snprintf(path, pathsize, "%s", converted);
         return true;
+    }
     return save && file_fn == NULL && walk_saves(default_name, path, pathsize);
 }
 

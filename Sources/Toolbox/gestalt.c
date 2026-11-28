@@ -194,11 +194,14 @@ void gestalt_init(void)
     gestalt_set(fourcc("qdgx"), 0x01100000);    /* gestaltGXVersion: QuickDraw GX 1.1 (printing, shapes) */
     gestalt_set(fourcc("pmgr"), 0x01100000);    /* gestaltGXPrintingMgrVersion */
     gestalt_set(fourcc("teat"), 0x1);           /* gestaltTEAttr: TEGetHiliteRgn */
-    /* The Translation Manager (Macintosh Easy Open, carbonrest_trans.c),
-     * with GetPathFromTranslationDialog; the Dictionary Manager and the
-     * AVL trees (dictionary.c).  Programs ask before using them: the
+    /* The Translation Manager (Macintosh Easy Open, translation.c), with
+     * GetPathFromTranslationDialog, giving translators their source and
+     * destination hints the right way round (Easy Open 1.0's swapped them;
+     * a translator such as PC Clipboard Translators swaps them back unless
+     * gestaltTranslationMgrHintOrder says so); the Dictionary Manager and
+     * the AVL trees (dictionary.c).  Programs ask before using them: the
      * YA-NewsWatcher family refuses to run without 'xlat'. */
-    gestalt_set(fourcc("xlat"), 0x9);           /* gestaltTranslationMgrExists, GetPathAPIAvail */
+    gestalt_set(fourcc("xlat"), 0xB); /* gestaltTranslationMgrExists, HintOrder, GetPathAPIAvail */
     gestalt_set(fourcc("dict"), 0x1);           /* gestaltDictionaryMgrPresent */
     gestalt_set(fourcc("tree"), 0x1);           /* gestaltAVLTreeAttr: present */
     gestalt_set(fourcc("drag"), 0x1);           /* gestaltDragMgrAttr: the Drag Manager */
@@ -267,7 +270,7 @@ void gestalt_powerpc(void)
     /* The Drag Manager with its PowerPC DragLib: floating windows, drag
      * images and drags from a floating window (Thoth asks for 1.1). */
     gestalt_set(fourcc("drag"), 0x1F);
-    gestalt_set(fourcc("xlat"), 0xD);    /* and the Translation Manager's PowerPC library */
+    gestalt_set(fourcc("xlat"), 0xF);    /* and the Translation Manager's PowerPC library */
     /* QuickDraw Text as 8.5 rebuilt it (FetchFontInfo, QDTextBounds, the
      * anti-aliasing switch); no feature bits, the text being drawn from
      * the fonts' bitmaps. */

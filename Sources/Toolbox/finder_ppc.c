@@ -271,13 +271,14 @@ static void ppc_FragRelease(ppc_cpu *c)
 
 /* ---- The Translation Manager's Finder calls ----
  * Macintosh Easy Open's private half, which only the Finder calls (the
- * public half is carbonrest_trans.c): translation lists the Finder keeps
+ * public half is translation.c): translation lists the Finder keeps
  * for highlighting the applications a dragged document could open in,
  * the desktop database's translator icons, and the double-click dialog.
- * Blue Box translates nothing through extensions, so the lists are empty
- * and every question is answered "no translation" (noTranslationPathErr),
- * which the Finder takes as the documents opening only in their own
- * applications. */
+ * Their arguments aren't documented, so the lists stay empty and every
+ * question is answered "no translation", which the Finder takes as the
+ * documents opening only in their own applications; a document opened
+ * from it is still translated for the program it goes to when that
+ * doesn't open its type (an Open Documents event, translation.c). */
 enum { noTranslationPathErr = -3025 };
 
 static gaddr xlat_globals_ptr;

@@ -273,9 +273,10 @@ int32_t tb_PutScrap(int32_t len, int32_t rest, gaddr p)
     return noErr;
 }
 
-int32_t tb_GetScrap(gaddr h, int32_t rest, gaddr off)
+/* GetScrap's look at the scrap itself: the entry's length (put in h, its
+ * offset in off), or noTypeErr. */
+static int32_t scrap_lookup(gaddr h, int32_t rest, gaddr off)
 {
-    import_host();
     gaddr sh = scrap_handle();
     int32_t size = tb_GetHandleSize(sh);
     int32_t pos = 0;
@@ -297,4 +298,20 @@ int32_t tb_GetScrap(gaddr h, int32_t rest, gaddr off)
         pos += 8 + ((len + 1) & ~1);
     }
     return noTypeErr;
+}
+
+/* For the Translation Manager: an entry of the scrap as it is. */
+int32_t scrap_entry(uint32_t type, gaddr h) { return scrap_lookup(h, (int32_t)type, 0); }
+
+int32_t xlat_scrap_lookup(uint32_t type, gaddr h); /* translation.c */
+
+/* A type the scrap hasn't is what a translator makes of what it has, as
+ * with Easy Open (the offset is then 0: it is in no entry). */
+int32_t tb_GetScrap(gaddr h, int32_t rest, gaddr off)
+{
+    import_host();
+    int32_t n = scrap_lookup(h, rest, off);
+    if (n == noTypeErr && (n = xlat_scrap_lookup((uint32_t)rest, h)) >= 0 && off)
+        wr32(off, 0);
+    return n;
 }

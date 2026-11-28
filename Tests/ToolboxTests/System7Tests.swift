@@ -1046,9 +1046,13 @@ extension BlueBox {
             wr32(types, fourCC("TEXT"))
             wr32(types + 4, fourCC("ttro"))
             let reply = tb_NewPtr(Int32(StandardFileReply_SIZEOF), false, true)
+            machine_set_host_translators(true)
             tb_CustomGetFile(0, 2, types, reply, 400, 0xFFFF_FFFF, 0, 0, 0, 0, 0)
             #expect(Self.request?.save == false)
-            #expect(Self.request?.types == [fourCC("TEXT"), fourCC("ttro")])
+            // The types asked for, then those the Translation Manager makes
+            // into them (the host's translators: RTF to styled text).
+            #expect(Self.request.map { Array($0.types.prefix(2)) } == [fourCC("TEXT"), fourCC("ttro")])
+            #expect(Self.request?.types.contains(fourCC("RTF ")) == true)
             #expect(rd8(reply + UInt32(StandardFileReply_sfGood_off)) == 1)
             #expect(rd32(reply + UInt32(StandardFileReply_sfType_off)) == fourCC("TEXT"))
             #expect(pstring(at: reply + UInt32(StandardFileReply_sfFile_off + FSSpec_name_off)) == "chapter.txt")

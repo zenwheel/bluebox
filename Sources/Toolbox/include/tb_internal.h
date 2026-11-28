@@ -412,6 +412,9 @@ uint32_t fm_type_of_path(const char *path);
 /* The application (host path) that opens a document: one with the
  * document's creator, on the disk or in a granted folder. */
 bool fm_app_for_document(const char *doc, char *app, size_t appsize);
+bool fm_appl_at(int i, char *path, size_t pathsize, uint32_t *creator);
+int16_t fm_read_data(const char *host, uint8_t **out, size_t *len);
+int16_t fm_write_data(const char *host, const uint8_t *data, size_t len);
 /* The application with a creator, found the same way. */
 bool fm_app_for_creator(uint32_t creator, char *app, size_t appsize);
 /* The System Folder's working directory refnum. */
@@ -532,6 +535,18 @@ bool components_describe(uint32_t cid, uint32_t *type, uint32_t *subtype, uint32
 bool components_name(uint32_t cid, char *out, size_t n);
 uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, uint32_t manufacturer);
 uint32_t components_open_component(uint32_t cid, int16_t *err);
+uint32_t components_flags(uint32_t cid);
+int components_register_file(int16_t rn, uint32_t type);
+/* The Translation Manager (translation.c): a new run; Standard File's
+ * types with those translators make into them, and a chosen document
+ * translated for them; an Open Documents event's documents translated for
+ * this program; a document whose application is missing translated for
+ * one there is (host paths). */
+void translation_reset(void);
+int xlat_extend_types(const uint32_t *types, int ntypes, uint32_t *out, int max);
+bool xlat_open_chosen(const char *path, const uint32_t *types, int ntypes, char *out, size_t outsize);
+void xlat_open_event(gaddr evt);
+int16_t xlat_open_without_app(const char *doc_path, char *app, size_t appsize, char *out, size_t outsize);
 void qt_components_reset(void);
 void qt_callbacks_periodic(void); /* QuickTime's interrupt-time callbacks (qt_callbacks.c) */
 void components_reset(void);

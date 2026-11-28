@@ -1661,6 +1661,11 @@ static bool take_event(pending_ae *e, gaddr *event, gaddr *reply)
     *event = mm_scratch_ptr(AEDesc_SIZEOF, true);
     *reply = mm_scratch_ptr(AEDesc_SIZEOF, true);
     build_event(e, *event);
+    /* Documents from outside of a type the program doesn't open, which a
+     * translator makes into one it does: translated first, as Easy Open
+     * did when a document was dropped on an application. */
+    if (!e->self && e->cls == T("aevt") && (e->id == T("odoc") || e->id == T("pdoc")))
+        xlat_open_event(*event);
     /* The sender says in the event whether it wants the reply. */
     bool wanted = e->reply != NULL && (attr_long(*event, T("repq")) >> 24) != 0;
     make_reply(*event, *reply, wanted);
@@ -2385,9 +2390,19 @@ static int16_t finder_open(const char *path)
     if (type == T("APPL") || type == T("APPC") || type == T("APPD") || type == T("appe"))
         return process_launch(path, NULL, 0) ? noErr : -600;
     char app[1024];
-    if (!fm_app_for_document(path, app, sizeof app))
-        return -35; /* the Finder's "application not found" */
     const char *docs[1] = { path };
+    if (!fm_app_for_document(path, app, sizeof app)) {
+        /* Easy Open's: an application there is, opening the document
+         * translated (the user choosing when there are several). */
+        char converted[1024];
+        int16_t err = xlat_open_without_app(path, app, sizeof app, converted, sizeof converted);
+        if (err == -128 /* userCanceledErr */)
+            return noErr;
+        if (err)
+            return -35; /* the Finder's "application not found" */
+        docs[0] = converted;
+        return process_launch(app, docs, 1) ? noErr : -600;
+    }
     return process_launch(app, docs, 1) ? noErr : -600;
 }
 

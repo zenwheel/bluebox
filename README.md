@@ -582,6 +582,37 @@ Shared Library Manager, for 68k and PowerPC programs alike: Apple's
 "Shared Library Manager" extension isn't needed. A library is loaded into
 the run that asks for it.
 
+### Opening other programs' documents: the Translation Manager
+
+Blue Box has Macintosh Easy Open's Translation Manager. Translators
+(Easy Open's translation extensions: 'thng' files of `xlat` components,
+such as MacLinkPlus's or Apple's PC Clipboard Translators) are found in
+the System Folder's Extensions folder and the folders in it, and in the
+System Folder's own translator folders, and are used as Easy Open used
+them, 68k or PowerPC:
+
+- a program's Open dialog also lists the documents a translator makes
+  into the kinds it opens, and opening one gives the program a translated
+  copy, "Name (Converted)", beside the original (or in Temporary Items
+  when that folder can't be written);
+- a document given to a program that doesn't open its kind (`bluebox run
+  SimpleText Letter.rtf`, or a drop) is translated first;
+- a document whose own application is missing is opened, translated, in
+  one that is there;
+- pasting translates what is on the Clipboard into the kind the program
+  asks for.
+
+When there is more than one way, a dialog asks which. Programs that call
+the Translation Manager themselves get the translators' lists, paths and
+translations.
+
+The host is a translator too: RTF, and (on macOS) Word 97 to 2004, Word
+2007 and later and OpenDocument text become styled text, as SimpleText
+keeps it; text becomes RTF; JPEG, PNG, GIF, TIFF, BMP, JPEG 2000 and
+Photoshop pictures become PICT, and PICT becomes PNG, JPEG or TIFF. So
+SimpleText opens a `.rtf`, `.docx` or `.png` file. `BLUEBOX_HOST_TRANSLATORS=0`
+turns the host's translators off.
+
 ### Looking inside a program
 
 `bluebox inspect` lists a file's resources with what they hold: strings,

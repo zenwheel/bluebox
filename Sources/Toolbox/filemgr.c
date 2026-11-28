@@ -1481,6 +1481,10 @@ static int implied_type(const char *path, uint8_t finfo[16])
         { "gif", "GIFf", "ogle", false }, { "jpg", "JPEG", "ogle", false }, { "jpeg", "JPEG", "ogle", false },
         { "png", "PNGf", "ogle", false }, { "tif", "TIFF", "ogle", false }, { "tiff", "TIFF", "ogle", false },
         { "bmp", "BMPp", "ogle", false },
+        /* Word processors' documents, as Word and Easy Open's translators
+         * know them (the Translation Manager's host translators read them). */
+        { "rtf", "RTF ", "MSWD", false }, { "doc", "W8BN", "MSWD", false }, { "docx", "WXBN", "MSWD", false },
+        { "odt", "ODT ", "????", false },
         /* ICC profiles: ColorSync's (a host's .icc file in the ColorSync
          * Profiles folder is one of its profiles). */
         { "icc", "prof", "sync", false }, { "icm", "prof", "sync", false },
@@ -4583,6 +4587,21 @@ bool fm_app_for_creator(uint32_t creator, char *app, size_t appsize)
     return false;
 }
 
+/* The applications the File Manager knows of, as fm_app_for_creator looks
+ * through them (the Translation Manager's choice of an application for a
+ * document whose own is missing): the i'th one's path and creator, false
+ * past the last. */
+bool fm_appl_at(int i, char *path, size_t pathsize, uint32_t *creator)
+{
+    find_appls();
+    if (i < 0 || i >= nappls || strlen(appls[i].path) >= pathsize)
+        return false;
+    strcpy(path, appls[i].path);
+    if (creator)
+        *creator = appls[i].creator;
+    return true;
+}
+
 /* ---------------------------------------------------------------------- */
 /* PBCatSearch: the volume's files and folders matching ioSearchInfo1 (values)
  * and ioSearchInfo2 (masks and upper bounds) under ioSearchBits, up to
@@ -5607,6 +5626,47 @@ int16_t fm_set_info(const char *host, const uint8_t *finfo, const uint8_t *fxinf
 int16_t fm_open_fork(const char *host, bool rsrc, uint8_t perm, int16_t *refnum)
 {
     return open_path(host, rsrc, perm, refnum);
+}
+
+/* A file's whole data fork as a program reading it gets it (host text
+ * converted), bb_malloc'd; and a data fork replaced whole: the
+ * Translation Manager's host translators, which convert files too big for
+ * a program's heap. */
+int16_t fm_read_data(const char *host, uint8_t **out, size_t *len)
+{
+    int16_t rn;
+    *out = NULL;
+    *len = 0;
+    int16_t err = open_path(host, false, 1 /* fsRdPerm */, &rn);
+    if (err)
+        return err;
+    fcb *f = fcb_readable(rn);
+    if (f) {
+        *out = bb_malloc(f->len + 1, BB_BYTES);
+        memcpy(*out, f->buf, f->len);
+        *len = f->len;
+    }
+    fm_close_fork(rn);
+    return f ? noErr : rfNumErr;
+}
+
+int16_t fm_write_data(const char *host, const uint8_t *data, size_t len)
+{
+    int16_t rn;
+    int16_t err = open_path(host, false, 2 /* fsWrPerm */, &rn);
+    if (err)
+        return err;
+    fcb *f = fcb_for(rn);
+    if (!f || len > 0xFFFFFFF0u || !reserve(f, len)) {
+        fm_close_fork(rn);
+        return f ? dskFulErr : rfNumErr;
+    }
+    memcpy(f->buf, data, len);
+    f->len = (uint32_t)len;
+    f->pos = 0;
+    f->dirty = any_dirty = true;
+    fcb_sync(rn);
+    return fm_close_fork(rn);
 }
 
 /* The refnum of a fork open for writing on this host file, or 0: what is

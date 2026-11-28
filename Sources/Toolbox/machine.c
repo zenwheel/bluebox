@@ -684,6 +684,7 @@ bool machine_boot(bool census)
     afterdark_reset();
     sound_reset();
     components_reset();
+    translation_reset();
     icm_components_reset(); /* the Standard Image Compression component */
     osa_register();         /* AppleScript, our own, and the applet shell */
     quicktime_reset();

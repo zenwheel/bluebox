@@ -6,8 +6,10 @@ import Testing
 import Toolbox
 
 extension BlueBox {
-    /// The Translation Manager (Easy Open) with no translators installed.
+    /// The Translation Manager (Easy Open) with no translators installed
+    /// (the host's turned off).
     @Suite struct TranslationManager {
+        init() { machine_set_host_translators(false) }
         func makeDoc(_ name: String, type: String, creator: String) -> UInt32 {
             let spec = svcPtr(70)
             #expect(tb_FSMakeFSSpec(0, 0, svcPStr(name), spec) == -43 || true)
@@ -71,7 +73,8 @@ extension BlueBox {
             #expect(tb_ExtendFileTypeList(natives, 2, more, count) == 0 && rd16(count) == 2)
             // Paths, translating
             #expect(tb_GetFileTranslationPaths(text, Int32(bitPattern: fourCC("PICT")), 4, spec) == 0)
-            #expect(tb_GetPathFromTranslationDialog(text, 0, natives, how, spec) == -3030 && rd16(how) == 0)
+            #expect(tb_GetPathFromTranslationDialog(text, 0, natives, how, spec) == 0 && rd16(how) == 1) // domNative
+            #expect(tb_GetPathFromTranslationDialog(other, 0, natives, how, spec) == -3030 && rd16(how) == 0)
             #expect(tb_TranslateFile(text, other, spec) == -3031)
             let name = svcPtr(32)
             wr8(name, 9)
@@ -179,8 +182,8 @@ extension BlueBox {
             bootMachine()
             let canceled = svcPtr(1)
             wr8(canceled, 9)
-            #expect(tb_UpdateTranslationProgress(1, 50, canceled) == -3031 && rd8(canceled) == 0)
-            #expect(tb_SetTranslationAdvertisement(1, 0) == -3031)
+            #expect(tb_UpdateTranslationProgress(1, 50, canceled) == -50 && rd8(canceled) == 0) // paramErr: no translation
+            #expect(tb_SetTranslationAdvertisement(1, 0) == -50)
         }
     }
 }

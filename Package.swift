@@ -92,6 +92,8 @@ let package = Package(
                                  .linkedFramework("CoreVideo", .when(platforms: [.macOS])),
                                  .linkedFramework("AudioToolbox", .when(platforms: [.macOS])),
                                  .linkedFramework("ImageIO", .when(platforms: [.macOS])),
+                                 // Word and OpenDocument text read for the Translation Manager (hosttext_apple.m)
+                                 .linkedFramework("AppKit", .when(platforms: [.macOS])),
                                  .linkedFramework("CoreGraphics", .when(platforms: [.macOS]))]),
         // Classic files on the host, on ForkStore alone: Finder icons from bundles, Finder
         // information, labels, aliases, MacBinary and native forks, Quick Look's pages.

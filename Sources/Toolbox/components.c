@@ -843,6 +843,43 @@ uint32_t components_find_next(uint32_t after, uint32_t type, uint32_t subtype, u
 
 uint32_t components_open_component(uint32_t cid, int16_t *err) { return open_component(cid, err); }
 
+/* The component's componentFlags, for natives (the Translation Manager's
+ * kSupportsFileTranslation and kSupportsScrapTranslation); 0 for none. */
+uint32_t components_flags(uint32_t cid)
+{
+    component *k = comp_of(cid);
+    return k ? k->flags : 0;
+}
+
+/* Register the 'thng' resources of an open resource file whose component
+ * type is the one given (0: all of them) and that aren't registered from
+ * that file already: what the Translation Manager does with the
+ * translation extensions it finds.  The number registered. */
+int components_register_file(int16_t rn, uint32_t type)
+{
+    int16_t saved = tb_CurResFile();
+    char path[1024];
+    if (!rm_host_path(rn, path, sizeof path))
+        path[0] = 0;
+    tb_UseResFile(rn);
+    int n = 0;
+    int16_t count = tb_Count1Resources((int32_t)fourcc("thng"));
+    for (int16_t i = 1; i <= count; i++) {
+        gaddr h = tb_Get1IndResource((int32_t)fourcc("thng"), i);
+        if (!h || !rd32(h) || tb_GetHandleSize(h) < 44 || (type && rd32(rd32(h)) != type))
+            continue;
+        bool known = false;
+        for (unsigned k = 0; k < MAX_COMPONENTS && !known; k++)
+            known = comps[k].used && path[0] && !strcmp(comps[k].path, path) && comps[k].type == rd32(rd32(h)) &&
+                    comps[k].subtype == rd32(rd32(h) + 4) && comps[k].manufacturer == rd32(rd32(h) + 8);
+        if (!known)
+            n += register_thng(h, rn) != 0;
+    }
+    if (saved)
+        tb_UseResFile(saved);
+    return n;
+}
+
 /* ---- Internet Config ('PREF' 'ICAp') ----
  * Programs that require Internet Config open it themselves (Internet
  * Explorer).  Its preferences are the ones the host gives (the Internet

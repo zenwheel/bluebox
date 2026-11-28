@@ -1012,6 +1012,12 @@ void machine_post_suspend_resume(bool resume, bool convert_clipboard);
 /* Documents to open at launch (call before machine_launch): given to the
  * app through its launch parameters, as the Finder did. */
 void machine_set_launch_documents(const char *const *paths, int n);
+/* The Translation Manager: whether the host's own translators (RTF, Word
+ * and OpenDocument text, the host's image formats) are offered (on by
+ * default); and whether a choice among several ways of translating is
+ * made without asking (the first; for scripted runs and tests). */
+void machine_set_host_translators(bool on);
+void machine_set_translation_autopick(bool on);
 
 /* The host folder that stands in for the System Folder (Preferences and
  * the other FindFolder folders live inside it).  The default is
