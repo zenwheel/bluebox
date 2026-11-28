@@ -811,7 +811,7 @@ extension BlueBox {
             wr16(fid + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: vref))
             wr32(fid + 48, 2)
             #expect(tb_PBCreateFileIDRef(fid, false) == 0)
-            let fileID = rd32(fid + 54)
+            #expect(rd32(fid + 54) != 0) // the file ID made
             #expect(tb_FSpOpenDF(spec, 1, ref) == 0)
             let readMeRef = Int16(bitPattern: rd16(ref))
             // Folder's ID, and working directories on it and on Gone.

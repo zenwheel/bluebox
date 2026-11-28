@@ -334,6 +334,7 @@ bool sharedheap_gestalt(uint32_t selector, uint32_t *value, bool *proc);
  * ASLM, whose libraries loaded there have one address in every sharing run. */
 gaddr shared_heap_zone(void);
 void mm_add_subzone(gaddr z);
+struct ppc_cpu;
 void (*sharedheap_export_fn(const char *name))(struct ppc_cpu *); /* InterfaceLib's NewPtrSys, NewPtrSysClear */
 /* The Application menu's processes (names, Pascal strings), *front the
  * front one's position (1 on); and an item of the menu chosen. */
