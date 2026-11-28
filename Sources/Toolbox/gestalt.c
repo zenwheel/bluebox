@@ -115,7 +115,7 @@ void gestalt_init(void)
      * (machine.c): a Mac SE, II, IIci or Quadra 800. */
     gestalt_set(fourcc("mach"), (uint32_t)machine_gestalt_type());
     /* Open Transport for 68k programs, on the host's sockets: through the glue and the
-     * Shared Library Manager ot_68k.c stands in for (the same TCP/IP and AppleTalk
+     * Shared Library Manager (aslm.c, ot_68k.c; the same TCP/IP and AppleTalk
      * the PowerPC programs get) */
     gestalt_set(fourcc("otan"), 0x33 | (appletalk_enabled() ? 0x0C : 0));
     gestalt_set(fourcc("otvr"), 0x01208000);
@@ -379,7 +379,7 @@ static int16_t gestalt_lookup(int32_t selector, uint32_t *responsep)
 /* Open Transport's selectors asked from 68k code (the trap, as the glue linked
  * into 68k programs and the 68k code in PowerPC ones asks): the glue goes on
  * to find the Shared Library Manager through the Expand Memory record, which
- * ot_68k.c makes ready. */
+ * aslm.c made at startup (made again here if a program cleared it). */
 static bool asked_by_68k_code(uint32_t selector)
 {
     if (selector != fourcc("otan") && selector != fourcc("otvr"))

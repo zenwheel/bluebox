@@ -515,6 +515,18 @@ are written back into the applet, so a game's scores are there next time.
 (Run a copy if you want the original left as it was; a locked applet isn't
 written.) Quit runs the applet's quit handler; Shift-Quit quits at once.
 
+### Shared libraries
+
+A program's PowerPC shared libraries, and the libraries of the Apple Shared
+Library Manager (ASLM: files holding `libr` or `Libr` resources, such as
+IPNetRouter 68K's `OTModl$Proxy` or a FoxPro program's `FoxTools.mlb`),
+are found in Blue Box's System Folder's Extensions folder, or beside the
+program (its folder and the folders in it), where an archive usually keeps
+what its installer would have put in Extensions. Blue Box is its own
+Shared Library Manager, for 68k and PowerPC programs alike: Apple's
+"Shared Library Manager" extension isn't needed. A library is loaded into
+the run that asks for it.
+
 ### Looking inside a program
 
 `bluebox inspect` lists a file's resources with what they hold: strings,

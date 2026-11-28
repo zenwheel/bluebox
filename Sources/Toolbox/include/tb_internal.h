@@ -1680,6 +1680,19 @@ void opentransport_reset(void);
  * ready when 68k code asks Gestalt for Open Transport. */
 void ot_68k_prepare(void);
 void ot_68k_reset(void);
+/* The Apple Shared Library Manager (aslm.c, aslm_ppc.c, aslm_root.c): its 68k global made
+ * (the Expand Memory record's $10C), a run's state cleared; a 68k library's function by
+ * set and name, loading its library (Open Transport's 68k STREAMS modules); whether a 68k
+ * library exports a set; a 68k library's C routine called. */
+void aslm_prepare68(void);
+void aslm_reset(void);
+void aslm_boot(void);
+gaddr aslm_function68(const char *set, const char *name);
+bool aslm_has_set68(const char *set);
+uint32_t aslm_call68(gaddr code, int n, const uint32_t *args);
+/* The root's function or class routine at an index for PowerPC callers (a transition
+ * vector), 0 if not the root's ("!$fset", "!$dyna", "!$stdp", "!$plnt"). */
+gaddr aslm_root_routine_ppc(const char *id, int index);
 /* A routine 68k code gave Open Transport to call later is 68k code, whichever ISA the program runs. */
 bool ot_is_68k_proc(gaddr p);
 bool ot_68k_find(const char *name, char lib[64], int *index, char *conv, char sig[24], char *ret);

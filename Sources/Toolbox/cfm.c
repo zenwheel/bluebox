@@ -882,6 +882,9 @@ static const char *const native_libraries[] = {
     "OpenTptAppleTalkLib", "OTNtvUtilLib", "OTNativeClientLib", "OTConfigLib",
     /* the STREAMS kernel's, which a program's own STREAMS modules import */
     "OTKernelLib", "OTKernelUtilLib",
+    /* the Apple Shared Library Manager's global, which its PowerPC glue
+     * finds by this library's __gSLMGlobal (aslm_ppc.c) */
+    "SLMGlobal",
     /* Quinn's "OT AutoPush Support" extension's library (its INIT patched
      * Open Transport at startup; ours autopushes itself) */
     "OTAutoPushSupportLib",
@@ -2620,6 +2623,10 @@ static void ppc_FindSymbol(ppc_cpu *c)
         void (*fn)(ppc_cpu *) = library_export_fn(f->name, name);
         if (fn) {
             addr = native_tvector(fn, name);
+            ok = addr != 0;
+        } else if (ppc_data_export_known(name)) { /* a datum of ours (SLMGlobal's __gSLMGlobal) */
+            addr = data_import(name);
+            cls = kDataCFragSymbol;
             ok = addr != 0;
         }
     }

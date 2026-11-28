@@ -11,11 +11,12 @@
  * object at $10 and the dispatcher's address at $88) and has the manager
  * initialise itself and load the libraries.
  *
- * Here the manager is ours.  Gestalt's answer to 68k code sets up the
- * Expand Memory record and the global, so the glue finds a manager already
- * loaded.  The dispatcher looks the function up in the table the glue's own
- * declarations give (ot_68k_table.c), binds the stub to a native routine,
- * and jumps to it with the caller's stack as it was.  That routine takes
+ * Here the manager is ours (aslm.c), there from startup.  Its dispatcher
+ * asks this file for the classes of Open Transport's sets: the function is
+ * looked up in the table the glue's own declarations give (ot_68k_table.c,
+ * with the STREAMS kernel's set for a 68k Mac's modules), bound to a
+ * native routine, and the dispatcher jumps to it with the caller's stack
+ * as it was.  That routine takes
  * the arguments off the stack by the function's convention (the Open
  * Transport calls are Pascal, or C for the lower-case names), runs the same
  * implementation a PowerPC caller gets, and returns the result in its slot
@@ -25,20 +26,27 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "aslm.h"
 #include "machine.h"
 #include "ot_68k.h"
 #include "ot_internal.h"
 #include "ppc_bridge.h"
 #include "tb_internal.h"
 
-#define LM_EXPAND_MEM 0x02B6
-enum { kSLMGlobalOffset = 0x10C, kExpandMemMin = 0x200, kSLMGlobalSize = 0x100, kVtableSize = 0x100 };
-
-static gaddr slm_global, lib_mgr, vtable;
-static gaddr dispatch_stub, unsupported_stub;
-static gaddr stub_of[512];                 /* the native routine bound to each table entry */
+static gaddr unsupported_stub;
+/* The native routine bound to each table entry, the kernel's table's from
+ * KERNEL_ROWS on. */
+enum { KERNEL_ROWS = 512 };
+static gaddr stub_of[1024];
 static const ot68k_fn *bound[8192];        /* a native's table entry, by native index */
-static void (*impl[512])(ppc_cpu *);
+static void (*impl[1024])(ppc_cpu *);
+
+static unsigned row_of(const ot68k_fn *f)
+{
+    if (f >= ot68k_kernel_functions && f < ot68k_kernel_functions + ot68k_kernel_function_count)
+        return KERNEL_ROWS + (unsigned)(f - ot68k_kernel_functions);
+    return (unsigned)(f - ot68k_functions);
+}
 
 /* Return from a routine the 68k code called with a C stack frame: the return
  * address popped, the result in D0. */
@@ -50,44 +58,16 @@ static void return_c(cpu68k *c, uint32_t result)
     c->a[7] = sp + 4;
 }
 
-/* ---- The manager object ---- */
-
-/* A call on the manager that does nothing and says it went well (loading a
- * library, releasing the manager). */
-static void slm_ok(cpu68k *c, uint16_t tw)
-{
-    (void)tw;
-    return_c(c, 0);
-}
-
-/* InitLibraryManager(this, &gLibraryManager, ...): the manager is there. */
-static void slm_init(cpu68k *c, uint16_t tw)
-{
-    (void)tw;
-    gaddr var = rd32(c->a[7] + 8);
-    if (var)
-        wr32(var, lib_mgr);
-    return_c(c, 0);
-}
-
-/* CleanupLibraryManager(this, &gLibraryManager, flag): false, the manager
- * stays loaded. */
-static void slm_cleanup(cpu68k *c, uint16_t tw)
-{
-    (void)tw;
-    gaddr var = rd32(c->a[7] + 8);
-    if (var)
-        wr32(var, 0);
-    return_c(c, 0);
-}
-
-/* ---- The dispatcher ---- */
+/* ---- Binding ---- */
 
 static const ot68k_fn *lookup(const char *lib, int index)
 {
     for (unsigned i = 0; i < ot68k_function_count; i++)
         if (ot68k_functions[i].index == index && !strcmp(ot68k_functions[i].lib, lib))
             return &ot68k_functions[i];
+    for (unsigned i = 0; i < ot68k_kernel_function_count; i++)
+        if (ot68k_kernel_functions[i].index == index && !strcmp(ot68k_kernel_functions[i].lib, lib))
+            return &ot68k_kernel_functions[i];
     return NULL;
 }
 
@@ -95,7 +75,7 @@ static void adapter(cpu68k *c, uint16_t tw);
 
 static gaddr bind_function(const ot68k_fn *f)
 {
-    unsigned i = (unsigned)(f - ot68k_functions);
+    unsigned i = row_of(f);
     if (!stub_of[i]) {
         stub_of[i] = native_register(adapter, f->name, 0);
         int ni = native_index_for(stub_of[i]);
@@ -113,28 +93,28 @@ static void unsupported(cpu68k *c, uint16_t tw)
     return_c(c, (uint32_t)kOTNotSupportedErr);
 }
 
-/* A0 is the stub's record: +0 the cached routine, +4 the library record (its
- * class string at +16), +12 the function's index. */
-static void dispatch(cpu68k *c, uint16_t tw)
+/* The routine for a function of Open Transport's sets, for the Shared
+ * Library Manager's dispatcher (aslm.c): bound to its native the first
+ * time; a function the table doesn't describe answers kOTNotSupportedErr. */
+gaddr ot_68k_routine(const char *cls, int index)
 {
-    (void)tw;
-    gaddr rec = c->a[0], lib = rd32(rec + 4);
-    char cls[64];
-    uint32_t i = 0;
-    for (; i < sizeof cls - 1 && rd8(lib + 16 + i); i++)
-        cls[i] = (char)rd8(lib + 16 + i);
-    cls[i] = 0;
-    int index = rd16(rec + 12);
     const ot68k_fn *f = lookup(cls, index);
-    gaddr target;
-    if (f && f->conv != '?') {
-        target = bind_function(f);
-    } else {
-        LOGF(LOG_UNIMPL, "OT 68k: %s #%d%s%s not supported\n", cls, index, f ? " " : "", f ? f->name : "");
-        target = unsupported_stub;
-    }
-    wr32(rec, target);
-    c->pc = target; /* on to it with the caller's stack */
+    if (f && f->conv != '?')
+        return bind_function(f);
+    if (!f && !ot_68k_has_set(cls))
+        return 0;
+    LOGF(LOG_UNIMPL, "OT 68k: %s #%d%s%s not supported\n", cls, index, f ? " " : "", f ? f->name : "");
+    if (!unsupported_stub)
+        unsupported_stub = native_register(unsupported, "OT unsupported", 0);
+    return unsupported_stub;
+}
+
+bool ot_68k_has_set(const char *cls)
+{
+    for (unsigned i = 0; i < ot68k_function_count; i++)
+        if (!strcmp(ot68k_functions[i].lib, cls))
+            return true;
+    return !strcmp(cls, "OTKrnl$mps");
 }
 
 /* The routine for a table entry: its arguments off the stack, the
@@ -148,7 +128,7 @@ static void adapter(cpu68k *c, uint16_t tw)
         unsupported(c, 0);
         return;
     }
-    unsigned entry = (unsigned)(f - ot68k_functions);
+    unsigned entry = row_of(f);
     uint32_t sp = c->a[7], ret = rd32(sp);
     LOGF(LOG_TRAPS, "OT 68k: %s (from %08X)\n", f->name, ret);
     size_t n = strlen(f->sig);
@@ -207,48 +187,51 @@ static void adapter(cpu68k *c, uint16_t tw)
     }
 }
 
-/* ---- Setting the manager up ---- */
+/* ---- Snapshots made before ---- */
 
-/* The Expand Memory record, the manager's global in it and the manager
- * itself, made when 68k code first asks Gestalt for Open Transport (the
- * glue's start-up does, before anything else). */
-void ot_68k_prepare(void)
+/* The natives of the stand-in this file had before the manager was
+ * aslm.c's (a snapshot of a 68k Open Transport program then holds their
+ * stubs in its guest memory, and its table of natives names these
+ * routines): they go on to the manager's. */
+__attribute__((used)) static void slm_ok(cpu68k *c, uint16_t tw)
 {
-    if (!slm_global || !lib_mgr) {
-        memset(stub_of, 0, sizeof stub_of);
-        memset(bound, 0, sizeof bound);
-        memset(impl, 0, sizeof impl);
-        slm_global = tb_NewPtr(kSLMGlobalSize, true, true);
-        lib_mgr = tb_NewPtr(8, true, true);
-        vtable = tb_NewPtr(kVtableSize, true, true);
-        dispatch_stub = native_register(dispatch, "SLMFuncDispatch", 0);
-        unsupported_stub = native_register(unsupported, "OT unsupported", 0);
-        gaddr ok = native_register(slm_ok, "SLM ok", 0);
-        for (uint32_t k = 0; k < kVtableSize; k += 4)
-            wr32(vtable + k, ok);
-        wr32(vtable + 0x9C, native_register(slm_init, "SLM InitLibraryManager", 0));
-        wr32(vtable + 0xA0, native_register(slm_cleanup, "SLM CleanupLibraryManager", 0));
-        wr32(lib_mgr, vtable);
-        wr32(slm_global + 0x10, lib_mgr);
-        wr32(slm_global + 0x88, dispatch_stub);
-    }
-    gaddr em = rd32(LM_EXPAND_MEM);
-    if (!em || tb_GetPtrSize(em) < kExpandMemMin) {
-        gaddr grown = tb_NewPtr(kExpandMemMin, true, true);
-        if (grown) {
-            if (em)
-                gmemcpy(grown, em, (uint32_t)tb_GetPtrSize(em));
-            wr32(LM_EXPAND_MEM, grown);
-            em = grown;
-        }
-    }
-    if (em)
-        wr32(em + kSLMGlobalOffset, slm_global);
+    (void)tw;
+    return_c(c, 0);
 }
+
+__attribute__((used)) static void slm_init(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    gaddr var = rd32(c->a[7] + 8), g = aslm_global68();
+    if (var && g)
+        wr32(var, rd32(g + ASLM_G_ROOT));
+    return_c(c, 0);
+}
+
+__attribute__((used)) static void slm_cleanup(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    gaddr var = rd32(c->a[7] + 8);
+    if (var)
+        wr32(var, 0);
+    return_c(c, 0);
+}
+
+__attribute__((used)) static void dispatch(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    aslm_dispatch68(c, 3);
+}
+
+/* ---- Setting up ---- */
+
+/* The Shared Library Manager the glue finds (aslm.c), made when 68k code
+ * first asks Gestalt for Open Transport. */
+void ot_68k_prepare(void) { aslm_prepare68(); }
 
 void ot_68k_reset(void)
 {
-    slm_global = lib_mgr = vtable = dispatch_stub = unsupported_stub = 0;
+    unsupported_stub = 0;
     memset(stub_of, 0, sizeof stub_of);
     memset(bound, 0, sizeof bound);
     memset(impl, 0, sizeof impl);

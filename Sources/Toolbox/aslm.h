@@ -1,0 +1,155 @@
+/*
+ * The Apple Shared Library Manager (aslm.c, the 68k side and the
+ * libraries; aslm_ppc.c, the PowerPC side; aslm_root.c, the root's own
+ * classes and functions).
+ */
+#ifndef ASLM_H
+#define ASLM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mem.h"
+
+enum {
+    ASLM_MAX_LIBS = 96,
+    ASLM_MAX_SETS = 768,
+    ASLM_MAX_SEGS = 32,
+    ASLM_MAX_PARENTS = 4,
+    ASLM_ID_LEN = 80,
+    ASLM_VT_SLOTS = 96,
+};
+
+/* The global's fields (aslm.c's header comment). */
+enum {
+    ASLM_GLOBAL_SIZE = 0xD8,
+    ASLM_G_CLIENT = 0x0C,   /* the client being called for (0: the program) */
+    ASLM_G_ROOT = 0x10,     /* the root TLibraryManager */
+    ASLM_G_COUNT = 0x3C,    /* the PowerPC glue's count */
+    ASLM_G_LOADER = 0x64,   /* LoadLibraryManager's 68k routine */
+};
+/* The dispatchers' places: a class's destructors', constructors', other
+ * methods', a function set's functions'. */
+static const uint32_t aslm_dispatch_at[4] = { 0x78, 0x7C, 0x80, 0x88 };
+
+/* An ID record (a TClassID or TFunctionSetID as the glue lays it out). */
+enum { ASLM_IDREC_VERSION = 12, ASLM_IDREC_MIN = 14, ASLM_IDREC_ID = 16 };
+
+/* A TLibraryManager of ours: the vtable at 0, the client's default pool
+ * at 4 and $C (the glue's operator new reads $C, GetCurrentClient's
+ * callers 4), the client's exception frames at $20, its
+ * InitLibraryManager calls at $30. */
+enum { ASLM_MGR_SIZE = 0x40, ASLM_MGR_POOL = 0x0C, ASLM_MGR_POOL2 = 0x04, ASLM_MGR_FRAMES = 0x20, ASLM_MGR_USERS = 0x30 };
+
+/* A library's record (what its entry 1 gets): the manager at $14. */
+enum { ASLM_LIBREC_SIZE = 0x40, ASLM_LIBREC_MGR = 0x14, ASLM_LIBREC_A5 = 0x20 };
+
+/* A set's flags in its 'libr'. */
+enum { ASLM_NEWOBJECT = 0x2, ASLM_FUNCTION_SET = 0x4, ASLM_CLASS = 0x100 };
+
+/* The cookie a set's initProc gets, to give back with its table. */
+#define ASLM_COOKIE(si) ((uint32_t)(si) + 1)
+#define ASLM_COOKIE_SET(c) ((int)(c) - 1)
+
+/* Errors (LibraryManager.h's): the class or function set not there, no
+ * memory for it, the manager not loaded (the glue's own). */
+enum { ASLM_ERR_NOT_FOUND = -3120, ASLM_ERR_NO_MEMORY = -3126, ASLM_ERR_NOT_LOADED = -3132 };
+
+typedef struct {
+    char id[ASLM_ID_LEN]; /* "OTLib$Proxy,0.4" */
+    char path[1024];      /* its file */
+    int16_t rid;          /* its 'libr' */
+    uint32_t code_type;   /* its code's resource type */
+    uint16_t version, flags;
+    uint32_t heap;
+    bool ppc;             /* a 'Libr': a PowerPC fragment */
+    bool loaded, failed;
+    gaddr world, a5, record, entry, exports;
+    uint32_t below, above;
+    gaddr seg[ASLM_MAX_SEGS];
+    uint32_t seglen[ASLM_MAX_SEGS];
+    int nseg;
+    int conn;             /* a PowerPC library's connection (cfm.c) */
+} aslm_lib;
+
+typedef struct {
+    char id[ASLM_ID_LEN];
+    uint32_t flags;
+    uint16_t version, min_version;
+    int lib;              /* the library that exports it */
+    bool ppc;
+    char parents[ASLM_MAX_PARENTS][ASLM_ID_LEN];
+    int nparents;
+    gaddr init_proc;      /* the library's routine that gives the export table */
+    gaddr rec;            /* the library's ID record for it */
+    gaddr exports;        /* its table: names (or 0), then the routines */
+    uint32_t nexports;
+    gaddr counter;        /* a class's instance count block */
+    gaddr vtable;         /* a class's vtable (its virtual methods) */
+    gaddr methods;        /* its other exported methods, and how many */
+    uint32_t nmethods;
+} aslm_set;
+
+extern aslm_lib aslm_libs[ASLM_MAX_LIBS];
+extern int aslm_nlibs;
+extern aslm_set aslm_sets[ASLM_MAX_SETS];
+extern int aslm_nsets;
+extern int aslm_loading;  /* the library whose exports are being given */
+extern int aslm_clients;  /* InitLibraryManager's callers not cleaned up */
+
+/* aslm.c */
+void aslm_scan(void);
+void aslm_register_file(const char *path);
+void aslm_register_libr(const char *path, const uint8_t *r, size_t len, int16_t rid, bool ppc);
+int aslm_find_set(const char *id);
+bool aslm_load_lib(int li);
+bool aslm_set_ready(int si);
+gaddr aslm_set_routine(int si, int index);
+gaddr aslm_set_routine_named(int si, const char *name);
+gaddr aslm_new_export_list(uint32_t count);
+void aslm_add_export(gaddr init_proc, gaddr idrec);
+void aslm_set_exports(uint32_t cookie, gaddr table);
+void aslm_set_class_exports(uint32_t cookie, gaddr vtable, gaddr table, uint32_t nmethods);
+gaddr aslm_class_routine(int si, int kind, int index);
+gaddr aslm_class_counter(int si);
+gaddr aslm_resolve68(const char *id, uint16_t version, int kind, int index, int *set_out);
+/* A 68k stub's call to the dispatcher of a kind (0-3, as aslm_dispatch_at). */
+struct cpu68k;
+void aslm_dispatch68(struct cpu68k *c, int kind);
+gaddr aslm_root68(void);
+/* What a 68k library's record holds at $14: the object its code gives its exports to. */
+gaddr aslm_library_side68(void);
+gaddr aslm_global68(void);
+uint32_t aslm_call68(gaddr code, int n, const uint32_t *args);
+void aslm_cstr(gaddr p, char *out, size_t outsize);
+
+/* aslm_root.c: the root's function set ("!$fset") and classes (TDynamic
+ * "!$dyna", TStandardPool "!$stdp", TPoolNotifier "!$plnt"), for each
+ * ISA: a routine (68k code, or a PowerPC transition vector), 0 if not ours. */
+gaddr aslm_root_routine68(const char *id, int index);
+gaddr aslm_root_routine_ppc(const char *id, int index);
+bool aslm_root_has(const char *id);
+void aslm_root_reset(void);
+/* The client calls are made for: the last to call InitLibraryManager. */
+void aslm_set_current_client(gaddr lm);
+gaddr aslm_current_client(void);
+
+/* aslm_ppc.c */
+bool aslm_load_lib_ppc(int li);
+gaddr aslm_resolve_ppc(const char *id, uint16_t version, int kind, int index, int *set_out);
+gaddr aslm_ppc_global(void);
+gaddr aslm_ppc_global_var(void); /* SLMGlobal's __gSLMGlobal */
+void aslm_ppc_reset(void);
+
+bool aslm_load_set68(const char *id);
+/* Whether an address is in a 68k library's code (its routines are 68k
+ * whatever the program is). */
+bool aslm_is_code68(gaddr a);
+
+/* Open Transport's 68k sets (ot_68k.c): a function's routine, and
+ * whether a set is one of them. */
+gaddr ot_68k_routine(const char *id, int index);
+bool ot_68k_has_set(const char *id);
+
+#endif

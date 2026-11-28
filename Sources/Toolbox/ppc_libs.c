@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "aslm.h"
 #include "forks.h"
 #include "legacy.h"
 #include "machine.h"
@@ -1835,7 +1836,7 @@ bool ppc_data_export_known(const char *name)
         return true;
     if (os9rest_data_known(name))
         return true;
-    static const char *const names[] = { "CallComponentUPP", "pi", "__huge_val" };
+    static const char *const names[] = { "CallComponentUPP", "pi", "__huge_val", "__gSLMGlobal" };
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
         if (!strcmp(name, names[i]))
             return true;
@@ -1856,6 +1857,8 @@ gaddr ppc_data_export(const char *name)
         return os9rest_data_export(name);
     if (!strcmp(name, "CallComponentUPP"))
         return mm_call_component_upp();
+    if (!strcmp(name, "__gSLMGlobal")) /* the Shared Library Manager's global (aslm_ppc.c) */
+        return aslm_ppc_global_var();
     if (!strcmp(name, "pi")) {
         gaddr p = tb_NewPtr(8, true, true);
         wr_double(p, M_PI);

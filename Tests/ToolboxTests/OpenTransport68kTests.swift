@@ -132,14 +132,15 @@ extension BlueBox {
             #expect(glob != 0 && rd32(glob + 0x10) != 0 && rd32(glob + 0x88) != 0)
             let mgr = rd32(glob + 0x10), vtable = rd32(mgr)
             #expect(vtable != 0 && rd32(vtable + 0x9C) != 0 && rd32(vtable + 0xA0) != 0)
-            // InitLibraryManager(this, &gLibraryManager, ...) sets the glue's variable.
+            // InitLibraryManager(this, &gLibraryManager, ...) sets the glue's variable to the
+            // client's own TLibraryManager (the root's class: its vtable).
             let variable = block(4)
             let c = g_cpu!
             let sp = c.pointee.a.7
             for v in [0, 0, 0, 0, 0, variable, mgr] as [UInt32] { cpu_push32(c, v) }
             guest_call_regs(rd32(vtable + 0x9C))
             c.pointee.a.7 = sp
-            #expect(c.pointee.d.0 & 0xFFFF == 0 && rd32(variable) == mgr)
+            #expect(c.pointee.d.0 & 0xFFFF == 0 && rd32(variable) != 0 && rd32(rd32(variable)) == vtable)
             // Asking again keeps what's there.
             ot_68k_prepare()
             #expect(rd32(rd32(0x2B6) + 0x10C) == glob)

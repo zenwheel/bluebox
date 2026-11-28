@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "aslm.h"
 #include "machine.h"
 #include "ot_internal.h"
 #include "ppc_bridge.h"
@@ -152,6 +153,16 @@ static gaddr k_esballoc(gaddr base, uint32_t size, gaddr frtn)
     return mp;
 }
 
+/* A routine of a module's: a PowerPC one's transition vector, or 68k code
+ * (a 68k Mac's module, loaded by the Shared Library Manager), called as
+ * C. */
+static uint32_t kcall(gaddr proc, const uint32_t *args, int n)
+{
+    if (aslm_is_code68(proc))
+        return aslm_call68(proc, n, args);
+    return ppc_call(proc, args, n);
+}
+
 static void k_freeb(gaddr mp)
 {
     if (!mp)
@@ -165,7 +176,7 @@ static void k_freeb(gaddr mp)
             gaddr frtn = rd32(db + DB_FRTNP);
             if (frtn && rd32(frtn)) {
                 uint32_t arg = rd32(frtn + 4);
-                ppc_call(rd32(frtn), &arg, 1);
+                kcall(rd32(frtn), &arg, 1);
             }
             tb_DisposePtr(db);
         }
@@ -368,7 +379,7 @@ static int32_t k_pullupmsg(gaddr mp, int32_t len)
         gaddr frtn = rd32(old_db + DB_FRTNP);
         if (frtn && rd32(frtn)) {
             uint32_t arg = rd32(frtn + 4);
-            ppc_call(rd32(frtn), &arg, 1);
+            kcall(rd32(frtn), &arg, 1);
         }
         tb_DisposePtr(old_db);
     }
@@ -543,7 +554,7 @@ static void k_put(gaddr q, gaddr mp)
     }
     uint32_t args[2] = { q, mp };
     kdepth++;
-    ppc_call(put, args, 2);
+    kcall(put, args, 2);
     kdepth--;
 }
 
@@ -813,7 +824,7 @@ static void run_due(void)
         uint32_t arg = calls[i].arg;
         calls[i].id = 0;
         kdepth++;
-        ppc_call(func, &arg, 1);
+        kcall(func, &arg, 1);
         kdepth--;
     }
     for (int i = 0; i < MAX_TIMERS; i++) {
@@ -852,7 +863,7 @@ static void run_service(void)
         if (srv) {
             uint32_t arg = q;
             kdepth++;
-            ppc_call(srv, &arg, 1);
+            kcall(srv, &arg, 1);
             kdepth--;
         }
     }
@@ -1045,6 +1056,7 @@ static struct {
     uint32_t flags;
     int users;         /* queue pairs open */
     bool inited, failed;
+    bool m68k;         /* a 68k Mac's module: an ASLM library's function set OTModl$<name> */
 } kmods[MAX_KMODS];
 static int nkmods;
 
@@ -1092,13 +1104,23 @@ static int kmod_find(const char *name)
     gaddr get = conn >= 0 ? lib_symbol(conn, "GetOT%sInstallInfo", name) : 0;
     if (conn >= 0 && !get)
         get = lib_symbol(conn, "%s", "GetOTInstallInfo");
-    gaddr info = get ? ppc_call(get, NULL, 0) : 0;
+    if (conn < 0 && aslm_has_set68(lib)) {
+        /* A 68k Mac's module: a function set of an ASLM library (its
+         * 'libr' in the Extensions folder or beside the program). */
+        char fn[96];
+        snprintf(fn, sizeof fn, "GetOT%sInstallInfo", name);
+        get = aslm_function68(lib, fn);
+        if (!get)
+            get = aslm_function68(lib, "GetOTInstallInfo");
+        kmods[i].m68k = get != 0;
+        if (!get)
+            snprintf(err, sizeof err, "its ASLM library has no GetOTInstallInfo");
+    }
+    gaddr info = get ? kcall(get, NULL, 0) : 0;
     if (!info || !rd32(info + II_STR)) {
         LOGF(LOG_UNIMPL, "OT: no STREAMS module \"%s\" (%s%s)\n", name,
-             conn < 0 ? err : get ? "no install_info" : "no GetOTInstallInfo",
-             conn >= 0 ? ""
-             : ot_from_68k ? "; a 68k program's, a 68k Mac's ASLM library, isn't loaded"
-                           : "; its installer puts it in the Extensions folder");
+             conn < 0 && !get ? err : get ? "no install_info" : "no GetOTInstallInfo",
+             conn >= 0 || get ? "" : "; its installer puts it in the Extensions folder");
         kmods[i].failed = true;
         return -1;
     }
@@ -1106,23 +1128,35 @@ static int kmod_find(const char *name)
     kmods[i].info = info;
     kmods[i].stab = rd32(info + II_STR);
     kmods[i].flags = rd32(info + II_FLAGS);
-    LOGF(LOG_TRAPS, "OT: STREAMS %s \"%s\" from %s (flags %08X)\n",
-         (kmods[i].flags & kOTModIsDriver) ? "driver" : "module", name, lib, kmods[i].flags);
+    LOGF(LOG_TRAPS, "OT: STREAMS %s \"%s\" from %s%s (flags %08X)\n",
+         (kmods[i].flags & kOTModIsDriver) ? "driver" : "module", name, lib, kmods[i].m68k ? " (68k, ASLM)" : "",
+         kmods[i].flags);
     return i;
 }
 
 /* Init...StreamModule before the first stream; false if it refused. */
+/* A 68k module's routine by name (its function set's). */
+static gaddr kmod_routine68(int m, const char *fmt)
+{
+    char set[64], fn[96];
+    snprintf(set, sizeof set, "OTModl$%s", kmods[m].name);
+    snprintf(fn, sizeof fn, fmt, kmods[m].name);
+    return aslm_function68(set, fn);
+}
+
 static bool kmod_start(int m)
 {
     if (kmods[m].inited)
         return true;
-    if (kmods[m].conn >= 0) {
-        gaddr init = lib_symbol(kmods[m].conn, "Init%sStreamModule", kmods[m].name);
+    if (kmods[m].conn >= 0 || kmods[m].m68k) {
+        gaddr init = kmods[m].m68k ? kmod_routine68(m, "Init%sStreamModule")
+                                   : lib_symbol(kmods[m].conn, "Init%sStreamModule", kmods[m].name);
         if (!init)
-            init = lib_symbol(kmods[m].conn, "%s", "InitStreamModule");
+            init = kmods[m].m68k ? kmod_routine68(m, "InitStreamModule")
+                                 : lib_symbol(kmods[m].conn, "%s", "InitStreamModule");
         if (init) {
             uint32_t port = 0; /* no port: a module, not a port's driver */
-            if (!(ppc_call(init, &port, 1) & 0xFF)) {
+            if (!(kcall(init, &port, 1) & 0xFF)) {
                 LOGF(LOG_UNIMPL, "OT: STREAMS module \"%s\" refused to start\n", kmods[m].name);
                 return false;
             }
@@ -1137,13 +1171,15 @@ static void kmod_release(int m)
     if (m < 0 || m >= nkmods || --kmods[m].users > 0)
         return;
     kmods[m].users = 0;
-    if (kmods[m].conn < 0 || !kmods[m].inited)
+    if ((kmods[m].conn < 0 && !kmods[m].m68k) || !kmods[m].inited)
         return;
-    gaddr term = lib_symbol(kmods[m].conn, "Terminate%sStreamModule", kmods[m].name);
+    gaddr term = kmods[m].m68k ? kmod_routine68(m, "Terminate%sStreamModule")
+                               : lib_symbol(kmods[m].conn, "Terminate%sStreamModule", kmods[m].name);
     if (!term)
-        term = lib_symbol(kmods[m].conn, "%s", "TerminateStreamModule");
+        term = kmods[m].m68k ? kmod_routine68(m, "TerminateStreamModule")
+                             : lib_symbol(kmods[m].conn, "%s", "TerminateStreamModule");
     if (term)
-        ppc_call(term, NULL, 0);
+        kcall(term, NULL, 0);
     kmods[m].inited = false;
 }
 
@@ -1205,7 +1241,7 @@ static int32_t call_open(gaddr rq, int sflag, uint32_t *dev)
     gaddr devp = scratch_dev(*dev);
     uint32_t args[5] = { rq, devp, 3 /* FREAD|FWRITE */, (uint32_t)sflag, 0 };
     kdepth++;
-    int32_t r = (int32_t)ppc_call(open, args, 5);
+    int32_t r = (int32_t)kcall(open, args, 5);
     kdepth--;
     if (devp) {
         *dev = rd32(devp);
@@ -1221,7 +1257,7 @@ static void call_close(gaddr rq)
         return;
     uint32_t args[3] = { rq, 3, 0 };
     kdepth++;
-    ppc_call(close, args, 3);
+    kcall(close, args, 3);
     kdepth--;
 }
 

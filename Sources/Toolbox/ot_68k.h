@@ -16,5 +16,8 @@ typedef struct {
 
 extern const ot68k_fn ot68k_functions[];
 extern const unsigned ot68k_function_count;
+/* The STREAMS kernel's set ("OTKrnl$mps"), for 68k modules. */
+extern const ot68k_fn ot68k_kernel_functions[];
+extern const unsigned ot68k_kernel_function_count;
 
 #endif

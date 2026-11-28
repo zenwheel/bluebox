@@ -685,6 +685,7 @@ bool machine_boot(bool census)
     osa_register();         /* AppleScript, our own, and the applet shell */
     quicktime_reset();
     opentransport_reset();
+    aslm_reset(); /* the Shared Library Manager: its libraries are this run's */
     drivers_reset();
     video_reset();
     mactcp_reset();
@@ -706,6 +707,7 @@ bool machine_boot(bool census)
     icons_reset();
     disk_driver_reset();
     finder_reset();
+    aslm_boot(); /* the Shared Library Manager loaded at startup, as its INIT did (ExpandMem's $10C) */
     finder_ppc_reset();
     process_reset();
     shutdown_reset();
