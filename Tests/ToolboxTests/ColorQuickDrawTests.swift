@@ -471,6 +471,44 @@ extension BlueBox {
             #expect(mm_check_zone(zone))
         }
 
+        /// A PixMap of the program's own whose pmVersion has bit 1 set but
+        /// whose baseAddr is no handle is drawn into where baseAddr points:
+        /// Sargon IV builds one on its stack, pmVersion left as whatever was
+        /// there, and its first pixels were taken for a master pointer.
+        @Test func aPixMapsBaseIsAHandleOnlyWhenItIsOne() {
+            launchTestApp()
+            _ = initToolbox()
+            let zone = rd32(UInt32(LM_ApplZone))
+            let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)
+            tb_GetGWorld(screen, dev)
+            let gw = tb_NewPtr(4, false, true)
+            let bounds = rect(0, 0, 8, 8)
+            #expect(tb_NewGWorld(gw, 8, bounds, 0, 0, 0) == 0)
+            let port = rd32(gw), spm = tb_GetGWorldPixMap(port)
+            tb_SetGWorld(port, 0)
+            tb_PaintRect(bounds) // black: index 255
+            tb_SetGWorld(rd32(screen), rd32(dev))
+            // Pixels of its own whose first long is a handle's address.
+            let victim = tb_NewHandle(64, false, true)
+            let pixels = tb_NewPtr(8 * 8, false, true)
+            wr32(pixels, victim)
+            let pm = tb_NewPtr(Int32(PixMap_SIZEOF), false, true)
+            wr32(pm, pixels)
+            wr16(pm + 4, 0x8000 | 8)
+            for (i, v) in [0, 0, 8, 8].enumerated() { wr16(pm + 6 + UInt32(i) * 2, UInt16(v)) }
+            PixMap_set_pmVersion(pm, -11070) // 0xD4C2, as Sargon's stack held
+            PixMap_set_pixelSize(pm, 8)
+            PixMap_set_cmpCount(pm, 1)
+            PixMap_set_pmTable(pm, PixMap_pmTable(rd32(spm)))
+            #expect(tb_LockPixels(spm) != 0)
+            tb_CopyBits(rd32(spm), pm, bounds, bounds, 0, 0)
+            tb_UnlockPixels(spm)
+            #expect((0..<64).allSatisfy { rd8(pixels + UInt32($0)) == 0xFF })
+            #expect((0..<64).allSatisfy { rd8(rd32(victim) + UInt32($0)) == 0 })
+            #expect(mm_check_zone(zone))
+            tb_DisposeGWorld(port)
+        }
+
         /// A direct screen's device table has 256 entries all the same, for
         /// 256-colour games fading through it with SetEntries (Squish).
         @Test func directScreenTableHas256Entries() {

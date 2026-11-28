@@ -203,8 +203,13 @@ int16_t tb_DisposeIconSuite(gaddr suite, int8_t dispose_data)
     if (dispose_data)
         for (int i = 0; i < suite_count(suite); i++) {
             gaddr h = rd32(suite_entry(suite, i) + 4);
-            /* Resources are released by their owner, not disposed. */
-            if (h && !(tb_HGetState(h) & 0x20))
+            /* Resources are released by their owner, not disposed; a
+             * purged one has lost its flags but is still in its map
+             * (Eudora's bevel buttons' icons, purged and the suite then
+             * changed: their handles were disposed under the map). */
+            uint32_t type;
+            int16_t id, rn;
+            if (h && !(tb_HGetState(h) & 0x20) && !rsrc_info_of(h, &type, &id, NULL, 0, &rn))
                 tb_DisposeHandle(h);
         }
     tb_DisposeHandle(suite);

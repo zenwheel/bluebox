@@ -531,6 +531,46 @@ extension BlueBox {
             #expect(counted == walked, "counted \(counted), walked \(walked)")
         }
 
+        /// The volume's counts follow what is made and removed at once, not
+        /// a few seconds later: Disk Librarian asked at its start, again
+        /// after its Apple menu had put Apple Menu Items and Preferences
+        /// into the System Folder, and was told the first count; its table
+        /// of folders was two short and it wrote past its end.
+        @Test func theVolumesCountsFollowWhatIsMadeAndRemoved() {
+            let app = launchTestApp()
+            _ = initToolbox()
+            let pb = tb_NewPtr(Int32(HVolumeParam_SIZEOF), false, true)
+            func counts() -> (files: UInt32, dirs: UInt32) {
+                wr16(pb + UInt32(VolumeParam_ioVolIndex_off), 1)
+                #expect(tb_PBHGetVInfo(pb, false) == 0)
+                return (rd32(pb + UInt32(HVolumeParam_ioVFilCnt_off)), rd32(pb + UInt32(HVolumeParam_ioVDirCnt_off)))
+            }
+            func pname(_ s: String) -> UInt32 {
+                let p = tb_NewPtr(256, false, true)
+                guestPString(s, at: p)
+                return p
+            }
+            let before = counts()
+            let fspec = tb_NewPtr(70, false, true), dirID = tb_NewPtr(4, false, true)
+            _ = tb_FSMakeFSSpec(0, 0, pname("Counted Folder"), fspec)
+            #expect(tb_FSpDirCreate(fspec, 0, dirID) == 0)
+            #expect(counts().dirs == before.dirs + 1)
+            let file = tb_NewPtr(70, false, true)
+            _ = tb_FSMakeFSSpec(0, 0, pname("Counted File"), file)
+            #expect(tb_FSpCreate(file, Int32(bitPattern: fourCC("ttxt")), Int32(bitPattern: fourCC("TEXT")), 0) == 0)
+            #expect(counts().files == before.files + 1)
+            #expect(tb_FSpDelete(file) == 0 && tb_FSpDelete(fspec) == 0)
+            #expect(counts() == before)
+            // Made behind the File Manager by Blue Box itself.
+            let made = app.appendingPathComponent("Made Here")
+            try? FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+            fm_volume_changed()
+            #expect(counts().dirs == before.dirs + 1)
+            try? FileManager.default.removeItem(at: made)
+            fm_volume_changed()
+            #expect(counts() == before)
+        }
+
         /// The mounted volume's drive is in the drive queue, on the CD-ROM
         /// driver (Prince of Persia 2 looks for it there and checks the
         /// driver's name), and the driver reports the drive's status.

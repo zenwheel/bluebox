@@ -238,6 +238,27 @@ extension BlueBox {
             _ = tb_DisposeIconSuite(rd32(suite), 0)
         }
 
+        /// Disposing of a suite with its data leaves its resources, purged
+        /// ones too (whose flags a purge loses): Eudora's bevel buttons
+        /// changed icons whose resources had been purged, and their handles
+        /// were disposed under the resource map, which handed them out again.
+        @Test func disposingASuiteLeavesItsPurgedResources() {
+            launchTestApp()
+            let data = tb_NewHandle(256, false, true)
+            tb_AddResource(data, os("ICN#"), 30_017, 0)
+            tb_UpdateResFile(tb_CurResFile())
+            let suite = tb_NewPtr(4, true, true), icon = tb_NewPtr(4, true, true)
+            #expect(tb_GetIconSuite(suite, 30_017, 0xFFFF_FFFF) == 0)
+            #expect(tb_GetIconFromSuite(icon, rd32(suite), os("ICN#")) == 0)
+            let h = rd32(icon)
+            #expect(h == data)
+            tb_EmptyHandle(h) // as a purge leaves it
+            #expect(tb_DisposeIconSuite(rd32(suite), 1) == 0)
+            #expect(tb_GetResource(os("ICN#"), 30_017) == h)
+            #expect(rd32(h) != 0 && tb_GetHandleSize(h) == 256)
+            #expect(mm_check_zone(rd32(UInt32(LM_ApplZone))))
+        }
+
         /// CarbonLib 1.0.2's stub names that were missing (its SDK's stub
         /// library lists them): window flag accessors, the UPPs, signers,
         /// the Installer's FindFolder, the old file system path call, time

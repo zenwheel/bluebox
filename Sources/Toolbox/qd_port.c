@@ -86,11 +86,15 @@ bool qd_port_is_color(gaddr port) { return port && (rd16(port + GrafPort_portBit
 /* A PixMap's pixels.  A GWorld's whose pixels are unlocked (pmVersion 2)
  * holds their handle in baseAddr, as QuickDraw's did (programs move the
  * pixels by it: HunterDeer disposes of the handle and puts its own in);
- * drawing locks it so the pixels stay put while they are drawn into. */
+ * drawing locks it so the pixels stay put while they are drawn into.  Only
+ * a real handle is taken as one: Sargon IV copies through a PixMap of its
+ * own on its stack, pmVersion left as whatever was there, and with bit 1
+ * set the first pixels were taken for a master pointer and the copy went
+ * into the system heap. */
 gaddr qd_pixmap_base(gaddr pm, bool lock)
 {
     gaddr base = PixMap_baseAddr(pm);
-    if (!(PixMap_rowBytes(pm) & 0x8000) || !(PixMap_pmVersion(pm) & 2) || !base)
+    if (!(PixMap_rowBytes(pm) & 0x8000) || !(PixMap_pmVersion(pm) & 2) || !base || !mm_handle_valid(base))
         return base;
     if (lock && rd32(base))
         tb_HLock(base);

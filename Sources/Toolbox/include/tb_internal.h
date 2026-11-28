@@ -972,6 +972,9 @@ void tb_option_hint(const char *option, const char *value, const char *why);
 
 /* The Apple Menu Items folder (filemgr.c). */
 int fm_apple_menu_items(char (*names)[256], int max);
+/* Something on the volume was made or removed behind the File Manager's
+ * calls (filemgr.c): the volume's file and folder counts are made again. */
+void fm_volume_changed(void);
 /* Our own desk accessories (deskacc.c): reset at boot, and whether a menu
  * ID is an open one's menu. */
 void deskacc_reset(void);

@@ -218,6 +218,7 @@ bool da_write_file(const char *path, const uint8_t *data, size_t dlen, const uin
     }
     mf.has_finder_info = true;
     char err[256];
+    fm_volume_changed();
     return appledouble_write(path, &mf, err, sizeof err);
 }
 

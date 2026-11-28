@@ -1019,6 +1019,12 @@ BB_HOST static struct {
 } listings[NLISTINGS];
 BB_HOST static unsigned listings_next;
 
+/* The volume's counts (volume_counts) are to be made again: something was
+ * created or removed through the File Manager or by Blue Box itself. */
+BB_HOST static bool counts_stale;
+
+void fm_volume_changed(void) { counts_stale = true; }
+
 static void listings_forget(void)
 {
     for (int k = 0; k < NLISTINGS; k++) {
@@ -2463,6 +2469,7 @@ static int16_t create_file(const char *path)
     mf.data = &empty;
     mf.rsrc = &empty;
     mf.create_date = mf.modify_date = mac_now();
+    counts_stale = true;
     if (sidecar_redundant(path, &mf)) {
         FILE *fp = fopen(path, "wb");
         return fp && fclose(fp) == 0 ? noErr : ioErrF;
@@ -2516,6 +2523,7 @@ static int16_t delete_path(const char *path)
         as_deleted(path);
         forget_nodes(path);
         catalog_moved(path, NULL);
+        counts_stale = true;
         return noErr;
     }
     char *side = appledouble_sidecar_path(path);
@@ -2525,6 +2533,7 @@ static int16_t delete_path(const char *path)
         return ioErrF;
     as_deleted(path);
     forget_nodes(path);
+    counts_stale = true;
     return noErr;
 }
 
@@ -2558,6 +2567,7 @@ static int16_t rename_host(const char *from, const char *to)
         return wPrErr;
     if (there && rename(from, to) != 0) /* not there: only its sidecar is */
         return ioErrF;
+    counts_stale = true; /* moved out of the volume, into Host, or back */
     char *s1 = appledouble_sidecar_path(from), *s2 = appledouble_sidecar_path(to);
     rename(s1, s2);
     bb_free(s1);
@@ -2905,8 +2915,9 @@ static void volume_counts(const char *root, uint32_t *files, uint32_t *dirs)
     BB_HOST static uint32_t last_files, last_dirs;
     BB_HOST static time_t when;
     time_t now = machine_wall_clock() ? time(NULL) : (time_t)(machine_time_ns() / 1000000000u);
-    if (strcmp(last, root) || strcmp(last_app, app_root) || now - when > 5 || now < when) {
+    if (strcmp(last, root) || strcmp(last_app, app_root) || now - when > 5 || now < when || counts_stale) {
         uint32_t budget = 20000;
+        counts_stale = false;
         last_files = last_dirs = 0;
         count_tree(root, !strcmp(root, root_path), &last_files, &last_dirs, &budget);
         snprintf(last, sizeof last, "%s", root);
@@ -3299,6 +3310,7 @@ int16_t tb_PBDirCreate(gaddr pb, bool async)
     if (mkdir(path, 0755) != 0)
         return ioErrF;
     as_dir_created(path);
+    counts_stale = true;
     wr32(pb + HFileParam_ioDirID_off, (uint32_t)dir_id_for(rel_of(path)));
     return noErr;
 }
@@ -4026,6 +4038,7 @@ int16_t tb_FindFolderWithNames(int16_t vRefNum, int32_t folderType, int8_t creat
     snprintf(path, sizeof path, "%s/%s", system_folder_path(), name);
     if (!is_dir(path) && (!createFolder || mkdir(path, 0755) != 0))
         return fnfErrF;
+    counts_stale = true;
     if (!realpath(path, full))
         return fnfErrF;
     if (foundVRefNum)
@@ -5443,6 +5456,7 @@ int fm_apple_menu_items(char (*names)[256], int max)
     if (!installed) {
         installed = true;
         da_install_into(system_folder_path());
+        counts_stale = true; /* its folders and files may be new */
     }
     snprintf(given, sizeof given, "%s/Apple Menu Items", system_folder_path());
     if (!realpath(given, dir)) /* grants are by real path */
@@ -5607,6 +5621,7 @@ int16_t fm_create_dir(const char *host)
     if (mkdir(host, 0755) != 0)
         return ioErrF;
     as_dir_created(host);
+    counts_stale = true;
     return noErr;
 }
 
