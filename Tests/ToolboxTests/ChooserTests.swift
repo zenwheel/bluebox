@@ -132,6 +132,57 @@ extension BlueBox {
             tb_PrClose()
         }
 
+        /// The Printing Manager's old glue (before _PrGlue): it opens the
+        /// file 'STR ' -8192 names (OpenResFile, found in the System Folder)
+        /// and calls into the jump tables of its 'PDEF's.  With no driver
+        /// file there, ours is made: PDEF 4's PrintDefault and PrValidate,
+        /// then PDEF 0's PrOpenDoc, PrOpenPage, PrClosePage and PrCloseDoc
+        /// print a page, the stack as it was.  (CinC ran into nothing.)
+        @Test func oldPrintingGlueCallsTheDriversPDEFs() {
+            boot()
+            defer { restore() }
+            machine_set_print_handlers({ job, _ in
+                guard let job else { return false }
+                Chooser.printed = (job.pointee.destination, "", "")
+                return true
+            }, nil, nil)
+            defer { machine_set_print_handlers(nil, nil, nil) }
+            tb_PrOpen()
+            let rn = tb_OpenResFile(pstr("Printer"))
+            #expect(rn > 0)
+            let pdef = Int32(bitPattern: 0x5044_4546)
+            let h4 = tb_GetResource(pdef, 4), h0 = tb_GetResource(pdef, 0)
+            #expect(h4 != 0 && h0 != 0 && tb_GetResource(pdef, 5) != 0)
+            guard h4 != 0 && h0 != 0 else { return }
+            tb_HLock(h4); tb_HLock(h0)
+            let p4 = rd32(h4), p0 = rd32(h0)
+            let hp = tb_NewHandle(120, false, true)
+            func imm(_ op: UInt16, _ v: UInt32) -> [UInt16] { [op, UInt16(v >> 16), UInt16(v & 0xFFFF)] }
+            let a0p4 = imm(0x207C, p4), a0p0 = imm(0x207C, p0), pushH = imm(0x2F3C, hp)
+            var words: [UInt16] = [0x2A0F]                                 // MOVE.L SP,D5
+            words += a0p4 + pushH + [0x4EA8, 0]                            // PrintDefault(h): JSR 0(A0)
+            words += a0p4 + [0x4267] + pushH + [0x4EA8, 24, 0x3E1F]        // PrValidate(h): JSR 24(A0); MOVE.W (SP)+,D7
+            words += a0p0 + [0x598F] + pushH + [0x42A7, 0x42A7, 0x4EA8, 0, 0x2C1F] // port := PrOpenDoc(h, nil, nil)
+            words += a0p0 + [0x2F06, 0x42A7, 0x4EA8, 8]                    // PrOpenPage(port, nil)
+            words += a0p0 + [0x2F06, 0x4EA8, 12]                           // PrClosePage(port)
+            words += a0p0 + [0x2F06, 0x4EA8, 4]                            // PrCloseDoc(port)
+            words += [0x280F, 0xA9F4]                                      // MOVE.L SP,D4; _ExitToShell
+            let code = tb_NewPtr(Int32(words.count * 2), false, false)
+            for (i, w) in words.enumerated() { wr16(code + UInt32(i * 2), w) }
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            g_cpu!.pointee.pc = code
+            g_cpu!.pointee.halted = false
+            _ = cpu_run(g_cpu, 1_000_000)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(g_cpu!.pointee.d.4 == g_cpu!.pointee.d.5)
+            #expect(g_cpu!.pointee.d.6 != 0)                              // the printing port
+            #expect(rd16(rd32(hp)) != 0)                                   // iPrVersion, PrintDefault's
+            #expect(Chooser.printed != nil)
+            tb_CloseResFile(rn)
+            tb_PrClose()
+        }
+
         /// Every program's Apple menu has it: a DRVR named "\0Chooser" in
         /// the System file, which AppendResMenu lists.
         @Test func appleMenuListsTheChooser() {

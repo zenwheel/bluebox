@@ -99,6 +99,54 @@ extension BlueBox {
             }
         }
 
+        /// doubleBack(chan, buffer): the buffer ready again with 2205 frames, counted.
+        nonisolated(unsafe) static var refills: UInt32 = 0
+        static let refill: native_fn = { c, _ in
+            guard let c else { return }
+            let ret = cpu_pop32(c)
+            let buf = cpu_pop32(c)
+            _ = cpu_pop32(c)
+            wr32(buf, 2205)                                          // dbNumFrames
+            wr32(buf + 4, 1)                                         // dbBufferReady
+            SoundManager.refills += 1
+            cpu_push32(c, ret)
+        }
+
+        /// The double buffer header is read when SndPlayDoubleBuffer is
+        /// called: a program that passes one of its locals and returns
+        /// (Remington Top Shot Demo) has its stack reused for other things,
+        /// and the buffers still play and doubleBack is still called, not
+        /// whatever the stack holds there by then.
+        @Test func doubleBufferHeaderIsReadOnce() {
+            launchTestApp()
+            install()
+            defer { machine_set_sound_handler(nil, nil) }
+            Self.refills = 0
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            let chanp = tb_NewPtr(4, false, true)
+            #expect(tb_SndNewChannel(chanp, 5, 0, 0) == 0)
+            let chan = rd32(chanp)
+            let header = tb_NewPtr(24, false, true)
+            wr16(header, 1); wr16(header + 2, 8)
+            wr32(header + 8, 0x5622_0000)                            // 22050 Hz
+            for i in 0..<2 {
+                let buf = tb_NewPtr(16 + 2205, false, true)
+                wr32(buf, 2205); wr32(buf + 4, 1)
+                wr32(header + 12 + UInt32(i * 4), buf)
+            }
+            wr32(header + 20, native_register(Self.refill, "doubleBack read once", 0))
+            #expect(tb_SndPlayDoubleBuffer(chan, header) == 0)
+            gmemset(header, 0xA5, 24)                                // the program's stack, reused
+            for _ in 0..<10 {
+                machine_skip_time(50_000_000)
+                sound_pump()
+            }
+            #expect(Self.refills >= 4, "\(Self.refills) refills")
+            #expect(Self.played.count >= 4 && Self.played.allSatisfy { $0.frames == 2205 && $0.channels == 1 })
+            #expect(tb_SndDisposeChannel(chan, 1) == 0)
+        }
+
         /// The System file's alert sounds: named 'snd ' resources a program
         /// lists (AppendResMenu) and picks from (MacRing-A-Ling's Random
         /// divides by their count), each one that SndPlay plays.

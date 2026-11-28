@@ -607,6 +607,26 @@ extension BlueBox {
                 _ = tb_GetMenuItemIconHandle(apple, Int16(names.firstIndex(of: name)! + 1), kind, 0)
                 #expect(rd8(kind) == 5, "\(name)")
             }
+            // the icons and submenus are the system's, as Apple Menu Options'
+            // were: none of the program's heap goes to them, and another
+            // Apple menu made shares the icons
+            let icon = tb_NewPtr(4, false, true)
+            let calc = Int16(names.firstIndex(of: "Calculator")! + 1)
+            _ = tb_GetMenuItemIconHandle(apple, calc, kind, icon)
+            #expect(rd32(icon) != 0 && tb_HandleZone(rd32(icon)) == rd32(0x02A6))  // SysZone
+            #expect(tb_HandleZone(sub) == rd32(0x02A6))
+            let free = tb_FreeMem(false)
+            let title = tb_NewPtr(2, false, true)
+            wr8(title, 1); wr8(title + 1, 0x14)
+            let other = tb_NewMenu(3, title)
+            tb_AppendResMenu(other, Int32(bitPattern: 0x4452_5652))        // 'DRVR'
+            tb_DisposePtr(title)
+            #expect(tb_FreeMem(false) >= free - 1024, "the program's heap: \(free) bytes free, then \(tb_FreeMem(false))")
+            let icon2 = tb_NewPtr(4, false, true)
+            let otherCalc = try #require(items(other).firstIndex(of: "Calculator")) + 1
+            _ = tb_GetMenuItemIconHandle(other, Int16(otherCalc), kind, icon2)
+            #expect(rd32(icon2) == rd32(icon))
+            tb_DisposeMenu(other)
             // what the host's native menus are given: the submenu, and the icons
             display_sync()
             var subs = [machine_menu](repeating: machine_menu(), count: 64)

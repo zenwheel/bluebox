@@ -30,7 +30,7 @@
 #include "lw.h"
 #include "tb_internal.h"
 
-enum { kMenuIconSuiteType = 5, FIRST_SUB_ID = 235, MAX_SUBS = 32, MAX_DEPTH = 5, MAX_ITEMS = 64 };
+enum { kMenuIconSuiteType = 5, FIRST_SUB_ID = 235, MAX_SUBS = 32, MAX_DEPTH = 5, MAX_ITEMS = 64, MAX_ICONS = 96 };
 
 /* The submenus made, by menu ID, with the folders they list. */
 static struct {
@@ -40,10 +40,21 @@ static struct {
 } subs[MAX_SUBS];
 static int nsubs;
 
+/* The icon suites made, by a hash of the path they are for (or of the
+ * System file's resource ID): in the system heap, kept for the run as
+ * Apple Menu Options kept them, so each program's Apple menu reuses them. */
+static struct {
+    uint64_t key;
+    gaddr suite;
+} icons[MAX_ICONS];
+static int nicons;
+
 void amenu_reset(void)
 {
     memset(subs, 0, sizeof subs);
     nsubs = 0;
+    memset(icons, 0, sizeof icons);
+    nicons = 0;
 }
 
 uint32_t fm_type_of_path(const char *path);
@@ -54,7 +65,7 @@ bool drv68k_open_da_path(const char *path);
 
 /* A file's or folder's icons as a suite (small ones and large; Icon
  * Services' answer for it), or 0. */
-static gaddr suite_for_path(const char *path)
+static gaddr make_suite_for_path(const char *path)
 {
     gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), ref = tb_NewPtr(4, false, true),
           label = tb_NewPtr(2, false, true), fam = tb_NewPtr(4, false, true), suite = tb_NewPtr(4, false, true);
@@ -79,7 +90,7 @@ static gaddr suite_for_path(const char *path)
 }
 
 /* A desk accessory of the System file's own (the Chooser): its icon. */
-static gaddr suite_for_resource(int16_t id)
+static gaddr make_suite_for_resource(int16_t id)
 {
     gaddr p = tb_NewPtr(4, false, true);
     wr32(p, 0);
@@ -90,6 +101,26 @@ static gaddr suite_for_resource(int16_t id)
     tb_DisposePtr(p);
     return out;
 }
+
+static gaddr cached_suite(const char *path, int16_t id)
+{
+    uint64_t key = 0xcbf29ce484222325u; /* FNV-1a */
+    for (const char *p = path; *p; p++)
+        key = (key ^ (uint8_t)*p) * 0x100000001b3u;
+    key = (key ^ (uint16_t)id) * 0x100000001b3u;
+    for (int i = 0; i < nicons; i++)
+        if (icons[i].key == key)
+            return icons[i].suite;
+    gaddr suite = path[0] ? make_suite_for_path(path) : make_suite_for_resource(id);
+    if (suite && nicons < MAX_ICONS) {
+        icons[nicons].key = key;
+        icons[nicons++].suite = suite;
+    }
+    return suite;
+}
+
+static gaddr suite_for_path(const char *path) { return cached_suite(path, 0); }
+static gaddr suite_for_resource(int16_t id) { return cached_suite("", id); }
 
 /* ---- Submenus ---- */
 
@@ -159,14 +190,20 @@ static void fill_folder(gaddr mh, const char *dir, int depth)
         return;
     int n = fm_menu_folder(dir, list, MAX_ITEMS);
     if (!n) {
-        tb_AppendMenu(mh, pstr("(empty)"));
+        gaddr s = pstr("(empty)");
+        tb_AppendMenu(mh, s);
+        tb_DisposePtr(s);
         tb_DisableItem(mh, 1);
     }
     for (int i = 0; i < n; i++) {
         /* literally, as AppendResMenu inserts: no metacharacters */
-        tb_AppendMenu(mh, pstr(" "));
+        gaddr s = pstr(" ");
+        tb_AppendMenu(mh, s);
+        tb_DisposePtr(s);
         int item = tb_CountMItems(mh);
-        tb_SetMenuItemText(mh, (int16_t)item, pstr(list[i].name));
+        s = pstr(list[i].name);
+        tb_SetMenuItemText(mh, (int16_t)item, s);
+        tb_DisposePtr(s);
         gaddr suite = suite_for_path(list[i].path);
         if (suite)
             tb_SetMenuItemIconHandle(mh, (int16_t)item, kMenuIconSuiteType, suite);
@@ -176,11 +213,28 @@ static void fill_folder(gaddr mh, const char *dir, int depth)
     bb_free(list);
 }
 
+static void decorate(gaddr mh, const char *dir);
+
+/* The icons, submenus and the blocks made on the way are the system's, in
+ * the system heap as Apple Menu Options' were: none of the program's
+ * memory goes to them, so its heap is laid out as with a plain Apple menu
+ * (the icons, a dozen 'ics#'/'ics4'/'ics8' handles and the pointers made
+ * for each, took 9K of Pax Imperia's heap, which moved its code and
+ * blocks and changed what its reads through a stale handle found). */
 void amenu_decorate(gaddr mh)
 {
     char dir[PATH_MAX];
     if (!mh || !rd32(mh) || !fm_apple_menu_dir(dir, sizeof dir))
         return;
+    gaddr zone = tb_GetZone();
+    if (rd32(LM_SysZone))
+        tb_SetZone(rd32(LM_SysZone));
+    decorate(mh, dir);
+    tb_SetZone(zone);
+}
+
+static void decorate(gaddr mh, const char *dir)
+{
     fm_menu_entry *list = bb_malloc(sizeof(fm_menu_entry) * MAX_ITEMS, BB_BYTES);
     if (!list)
         return;

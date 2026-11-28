@@ -213,6 +213,8 @@ S	Toolbox/appearance.c	sound_made	-	-	1024	d4952237c72370b5	ee1f01d816621462
 S	Toolbox/appearance.c	made	-	-	1024	bda16941537922f4	2f3cdc4358cf137a
 S	Toolbox/applemenu.c	subs	-	-	33024	d4952237c72370b5	862fc796a31cc36b
 S	Toolbox/applemenu.c	nsubs	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/applemenu.c	icons	-	-	1536	9037896dbbce961d	2b5d035c6b94737a
+S	Toolbox/applemenu.c	nicons	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/applescript.c	heap	-	-	8	414ba98c3de019c5	20601003b916c22a
 S	Toolbox/applescript.c	heap_count	-	-	8	adbfac16e43876ac	003ae18bf90d2c1c
 S	Toolbox/applescript.c	allocated_since	-	-	8	adbfac16e43876ac	003ae18bf90d2c1c
@@ -2682,6 +2684,7 @@ Y	2ab7d2523b103577	S	72	type@0x00=4984645b460455b1;parent@0x04=4984645b460455b1;
 Y	2ac76fab13b696c3	A	8	4984645b460455b1
 Y	2ae67c7d711e4e08	A	32	25d1fa153e1c1ffe
 Y	2af1f39b9a399db8	E	4	P_TCP=0,P_UDP=1,P_INET_SERVICES=2,P_STREAM=3,P_DDP=4,P_ATP=5,P_ADSP=6,P_AT_SERVICES=7,P_NBP_MAPPER=8,P_PAP=9,P_ASP=10
+Y	2b5d035c6b94737a	A	96	9b2832e60e467455
 Y	2b72c6aaf6081995	S	1032	kind@0x00=4984645b460455b1;key@0x04=4984645b460455b1;path@0x08=aed46b2759dc8470
 Y	2b8bed758001f346	S	72	used@0x00=a6aba2e36699f918;refnum@0x02=7579d81a04189ef3;path@0x08=3f8fbaebd5612a91;fork@0x10=9fd7d7c6b4c5d1e4;len@0x18=4984645b460455b1;maph@0x1c=4984645b460455b1;read_only@0x20=a6aba2e36699f918;rd_perm@0x21=a6aba2e36699f918;gone@0x22=a6aba2e36699f918;disk@0x28=bb32aad8d1a1fdbc
 Y	2b8e88a2f3b16f4d	S	216	kind@0x00=b34e18f570e7c710;verb@0x04=b34e18f570e7c710;r@0x08=af71dbb3906120f5;a@0x10=7579d81a04189ef3;b@0x12=7579d81a04189ef3;h0@0x14=7579d81a04189ef3;v0@0x16=7579d81a04189ef3;h1@0x18=7579d81a04189ef3;v1@0x1a=7579d81a04189ef3;pen_w@0x1c=7579d81a04189ef3;pen_h@0x1e=7579d81a04189ef3;pattern@0x20=e4be653d0bbb6acd;mode@0x28=b34e18f570e7c710;fg_black@0x2c=a6aba2e36699f918;nclip@0x30=b34e18f570e7c710;clip@0x38=4be10f2827640c92;nrects@0x40=b34e18f570e7c710;rects@0x48=4be10f2827640c92;font_id@0x50=7579d81a04189ef3;font_name@0x52=47691214f2152784;size@0x92=7579d81a04189ef3;width@0x94=7579d81a04189ef3;face@0x96=71afa73e9abbc280;len@0x98=b34e18f570e7c710;text@0xa0=9fd7d7c6b4c5d1e4;angle@0xa8=0a8c63534ea8bcfa;rot_h@0xb0=0a8c63534ea8bcfa;rot_v@0xb8=0a8c63534ea8bcfa;flip_h@0xc0=a6aba2e36699f918;flip_v@0xc1=a6aba2e36699f918;image_w@0xc4=b34e18f570e7c710;image_h@0xc8=b34e18f570e7c710;image@0xd0=9fd7d7c6b4c5d1e4
@@ -3353,6 +3356,7 @@ Y	9ac0978ac4472882	S	4128	paths@0x00=3d2683f434882e4a;n@0x1000=b34e18f570e7c710;
 Y	9ace1fdec02e0a7d	A	3	3f8fbaebd5612a91
 Y	9acf6e378cbbf9f5	P	*asp_session
 Y	9ade9360c9a5df7c	S	56	refnum@0x00=7579d81a04189ef3;exceptions@0x02=7579d81a04189ef3;chan@0x04=4984645b460455b1;text@0x08=4984645b460455b1;rate@0x0c=b34e18f570e7c710;pitch@0x10=b34e18f570e7c710;sex@0x14=b34e18f570e7c710;robotic@0x18=b34e18f570e7c710;speaking@0x1c=a6aba2e36699f918;stopped@0x1d=a6aba2e36699f918;count@0x20=4984645b460455b1;err@0x24=7579d81a04189ef3;give_up@0x28=0a8c63534ea8bcfa;stop_word@0x30=4984645b460455b1
+Y	9b2832e60e467455	S	16	key@0x00=003ae18bf90d2c1c;suite@0x08=4984645b460455b1
 Y	9b2a156c4d73bf70	A	128	68bc9971f319aad2
 Y	9b73636a1226562f	A	16	9ade9360c9a5df7c
 Y	9b962ec9f52f0528	A	16	f2c0cf0c80862875

@@ -1165,7 +1165,8 @@ static int16_t open_path_perm(const char *path, int perm)
             return rn;
         }
         if (fm_desktop_file(path, &fork, &len) || /* System 6's, made for the volume */
-            fm_library_file(path, &fork, &len)) {  /* a library of the system's that is ours */
+            fm_library_file(path, &fork, &len) ||  /* a library of the system's that is ours */
+            print_driver_file(path, &fork, &len)) { /* the printer's driver, for old printing glue */
             int16_t rn = rm_open_host_file(path, fork, (uint32_t)len, true);
             bb_free(fork);
             return rn;
@@ -1207,7 +1208,7 @@ static void system_folder_too(int16_t vref, int32_t dirid, gaddr fn, char *path,
         if (rd8(fn + 1 + (uint32_t)i) == ':')
             return;
     char alt[1024];
-    if (fm_host_path(fm_system_vref(), 0, fn, false, alt, sizeof alt) && fm_host_exists(alt))
+    if (fm_host_path(fm_system_vref(), 0, fn, false, alt, sizeof alt) && (fm_host_exists(alt) || print_driver_path(alt)))
         snprintf(path, pathsize, "%s", alt);
 }
 

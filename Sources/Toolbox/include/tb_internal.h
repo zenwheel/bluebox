@@ -425,6 +425,9 @@ bool fm_host_exists(const char *path);
  * applications' bundles when the host has none: a resource fork (malloc'd). */
 bool fm_desktop_file(const char *path, uint8_t **fork, size_t *len);
 bool fm_library_file(const char *path, uint8_t **fork, size_t *len);
+/* The chosen printer's driver file, made when it isn't there (print.c). */
+bool print_driver_path(const char *path);
+bool print_driver_file(const char *path, uint8_t **fork, size_t *len);
 /* Classic file type of a host file (0 if unknown). */
 uint32_t fm_type_of_path(const char *path);
 /* The application (host path) that opens a document: one with the

@@ -837,6 +837,13 @@ bluebox set SimpleText printer "host:Hall Printer"
   Sheet Feeder or Manual); the pages are printed by the Mac through its
   print panel, since a real StyleWriter's serial protocol isn't known.
 
+Programs from before the Printing Manager's trap (1984-86, Inside
+Macintosh II's "PrLink" glue) print too: their glue opens the chosen
+printer's driver file in the System Folder and calls its code
+resources, and when no such file is there Blue Box gives them one of
+its own whose code goes to the same Printing Manager. CinC's Print, for
+example, prints its map through the Chooser's choice like any program's.
+
 ### Networks: AppleTalk, file servers, serial ports and the internet
 
 These can also be set per application, or for every application, in the

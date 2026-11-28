@@ -87,7 +87,7 @@ typedef struct {
     uint8_t wave[512];
     bool has_wave;
     gaddr sound_header;  /* the last sound, for freq/note commands on sampled channels */
-    gaddr db;            /* SndPlayDoubleBuffer's header while it plays */
+    gaddr db;            /* our copy of SndPlayDoubleBuffer's header while it plays */
     int db_index;        /* the buffer to play next */
     gaddr file_buffer;   /* SndStartFilePlay: the sound read from a file */
     gaddr file_completion;
@@ -713,6 +713,14 @@ static sndcmd read_cmd(gaddr p)
 
 static void call_at_interrupt(gaddr fn, uint32_t arg_bytes);
 
+/* The double buffers' playing ends: our copy of their header goes. */
+static void db_stop(channel *c)
+{
+    if (c->db)
+        tb_DisposePtr(c->db);
+    c->db = 0;
+}
+
 static void call_back(channel *c, sndcmd cmd)
 {
     gaddr proc = rd32(c->chan + SndChannel_callBack_off);
@@ -734,8 +742,8 @@ static void file_play_done(channel *c, bool call_completion);
 static void exec(channel *c, sndcmd cmd, gaddr result_cmd)
 {
     switch (cmd.cmd) {
-    case quietCmd: stop_host(c); c->db = 0; break;
-    case flushCmd: c->head = c->tail = 0; c->db = 0; break;
+    case quietCmd: stop_host(c); db_stop(c); break;
+    case flushCmd: c->head = c->tail = 0; db_stop(c); break;
     case reInitCmd: break;
     case waitCmd: {
         uint64_t start = c->busy_until > now_ns() ? c->busy_until : now_ns();
@@ -930,7 +938,7 @@ static void pump_double(channel *c)
         wr32(buf + SndDoubleBuffer_dbFlags_off, flags & ~1u);
         c->db_index ^= 1;
         if (last) {
-            c->db = 0;
+            db_stop(c);
             return;
         }
         gaddr back = rd32(h + SndDoubleBufferHeader_dbhDoubleBack_off);
@@ -950,7 +958,16 @@ int16_t tb_SndPlayDoubleBuffer(gaddr chan, gaddr params)
     int bits = (int16_t)rd16(params + SndDoubleBufferHeader_dbhSampleSize_off);
     if (rd16(params + SndDoubleBufferHeader_dbhCompressionID_off) || (bits != 8 && bits != 16))
         return badFormat;
-    c->db = params;
+    /* The header is read once, here, as the Sound Manager took it: a
+     * program may pass one of its locals and return (Remington Top Shot
+     * Demo does), and the doubleBack read from it later was whatever its
+     * stack held by then.  The buffers it names stay the program's. */
+    gaddr copy = mm_scratch_ptr(SndDoubleBufferHeader_SIZEOF, false);
+    if (!copy)
+        return memFullErr;
+    gmemcpy(copy, params, SndDoubleBufferHeader_SIZEOF);
+    db_stop(c);
+    c->db = copy;
     c->db_index = 0;
     pump_double(c);
     return noErr;
@@ -1137,6 +1154,7 @@ int16_t tb_SndDisposeChannel(gaddr chan, int8_t quitnow)
     if (!c)
         return noErr;
     bool owned = c->owned;
+    db_stop(c);
     c->chan = 0;
     if (owned)
         tb_DisposePtr(chan);

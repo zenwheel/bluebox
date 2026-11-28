@@ -13,7 +13,9 @@
  * prXInfo 46, prJob 62 (iFstPage, iLstPage, iCopies, bJDocLoop, fFromUsr,
  * pIdleProc, pFileName, iFileVol, bFileVers, bJobX), printX 82.
  */
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "chooser.h"
@@ -1113,3 +1115,210 @@ const native_driver print_driver = { ".Print", 2, NULL, print_close, print_contr
 
 /* A document being printed (PrOpenDoc, or the low-level calls' document). */
 bool print_job_in_progress(void) { return job_port || ll.port; }
+
+/* ---------------------------------------------------------------------- */
+/* The printer driver's resource file, for the Printing Manager's old glue */
+
+/* Before the _PrGlue trap (Inside Macintosh II's PrLink), a program's own
+ * glue did the Printing Manager's work: PrOpen opened the .Print driver
+ * and the resource file 'STR ' -8192 names (the chosen printer's driver,
+ * in the System Folder), and each call loaded one of its 'PDEF's and
+ * jumped into the jump table at its start, the arguments on the stack as
+ * for the trap: PDEF 0 to 3 (the draft, spool and the driver's own
+ * document loops, as the print record's bJDocLoop says) PrOpenDoc,
+ * PrCloseDoc, PrOpenPage and PrClosePage; PDEF 4 the dialogs; PDEF 5
+ * PrPicFile.  Our Printing Manager is no driver file, so when that file
+ * isn't there one is made: its 'PDEF's jump to ours.  (CinC's glue used
+ * the 'PDEF' it didn't find and ran into nothing.) */
+static uint32_t pdef_ret(cpu68k *c) { return cpu_pop32(c); }
+static void pdef_bool(cpu68k *c, uint32_t ret, int8_t r)
+{
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrOpenDoc(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr io = cpu_pop32(c), port = cpu_pop32(c), h = cpu_pop32(c);
+    gaddr r = tb_PrOpenDoc(h, port, io);
+    wr32(c->a[7], r);
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrCloseDoc(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    tb_PrCloseDoc(cpu_pop32(c));
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrOpenPage(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr frame = cpu_pop32(c), port = cpu_pop32(c);
+    tb_PrOpenPage(port, frame);
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrClosePage(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    tb_PrClosePage(cpu_pop32(c));
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrintDefault(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    tb_PrintDefault(cpu_pop32(c));
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrStlDialog(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    pdef_bool(c, ret, tb_PrStlDialog(cpu_pop32(c)));
+}
+
+static void pdef_PrJobDialog(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    pdef_bool(c, ret, tb_PrJobDialog(cpu_pop32(c)));
+}
+
+static void pdef_PrStlInit(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr r = tb_PrStlInit(cpu_pop32(c));
+    wr32(c->a[7], r);
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrJobInit(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr r = tb_PrJobInit(cpu_pop32(c));
+    wr32(c->a[7], r);
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrDlgMain(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr init = cpu_pop32(c), h = cpu_pop32(c);
+    pdef_bool(c, ret, tb_PrDlgMain(h, init));
+}
+
+static void pdef_PrValidate(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    pdef_bool(c, ret, tb_PrValidate(cpu_pop32(c)));
+}
+
+static void pdef_PrJobMerge(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr dst = cpu_pop32(c), src = cpu_pop32(c);
+    tb_PrJobMerge(src, dst);
+    cpu_push32(c, ret);
+}
+
+static void pdef_PrPicFile(cpu68k *c, uint16_t tw)
+{
+    (void)tw;
+    uint32_t ret = pdef_ret(c);
+    gaddr status = cpu_pop32(c), dev = cpu_pop32(c), io = cpu_pop32(c), port = cpu_pop32(c), h = cpu_pop32(c);
+    tb_PrPicFile(h, port, io, dev, status);
+    cpu_push32(c, ret);
+}
+
+typedef struct {
+    native_fn fn;
+    const char *name;
+} pdef_routine;
+
+static const pdef_routine doc_loop[] = {
+    { pdef_PrOpenDoc, "PDEF PrOpenDoc" },
+    { pdef_PrCloseDoc, "PDEF PrCloseDoc" },
+    { pdef_PrOpenPage, "PDEF PrOpenPage" },
+    { pdef_PrClosePage, "PDEF PrClosePage" },
+};
+static const pdef_routine dialogs[] = {
+    { pdef_PrintDefault, "PDEF PrintDefault" }, { pdef_PrStlDialog, "PDEF PrStlDialog" },
+    { pdef_PrJobDialog, "PDEF PrJobDialog" },   { pdef_PrStlInit, "PDEF PrStlInit" },
+    { pdef_PrJobInit, "PDEF PrJobInit" },       { pdef_PrDlgMain, "PDEF PrDlgMain" },
+    { pdef_PrValidate, "PDEF PrValidate" },     { pdef_PrJobMerge, "PDEF PrJobMerge" },
+};
+static const pdef_routine pic_file[] = { { pdef_PrPicFile, "PDEF PrPicFile" } };
+
+/* A 'PDEF': its jump table (a BRA.W for each routine, four bytes apart, as
+ * the glue counts them), each to a JMP to our routine. */
+static uint8_t *pdef_code(const pdef_routine *r, int n, uint32_t *len)
+{
+    *len = (uint32_t)(4 * n + 6 * n);
+    uint8_t *p = bb_malloc(*len, BB_BYTES);
+    if (!p)
+        return NULL;
+    for (int k = 0; k < n; k++) {
+        uint32_t at = (uint32_t)(4 * k), body = (uint32_t)(4 * n + 6 * k), disp = body - (at + 2);
+        gaddr stub = native_stub_for(r[k].fn, r[k].name, 0);
+        uint8_t e[4] = { 0x60, 0x00, (uint8_t)(disp >> 8), (uint8_t)disp };
+        uint8_t j[6] = { 0x4E, 0xF9, (uint8_t)(stub >> 24), (uint8_t)(stub >> 16), (uint8_t)(stub >> 8), (uint8_t)stub };
+        memcpy(p + at, e, 4);
+        memcpy(p + body, j, 6);
+    }
+    return p;
+}
+
+/* Whether path is the chosen printer's driver file in the System Folder
+ * (or its Extensions), and there is none there. */
+bool print_driver_path(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    char name[64];
+    chooser_driver_name(name, sizeof name);
+    if (!slash || strcmp(slash + 1, name) || fm_host_exists(path))
+        return false;
+    char dir[PATH_MAX], full[PATH_MAX], sys[PATH_MAX], ext[PATH_MAX], want[PATH_MAX];
+    snprintf(dir, sizeof dir, "%.*s", (int)(slash - path), path);
+    snprintf(want, sizeof want, "%s/Extensions", fm_system_folder_host());
+    if (!realpath(dir, full) || !realpath(fm_system_folder_host(), sys))
+        return false;
+    return !strcmp(full, sys) || (realpath(want, ext) && !strcmp(full, ext));
+}
+
+/* That file, made: ours, its 'PDEF's. */
+bool print_driver_file(const char *path, uint8_t **fork, size_t *len)
+{
+    if (!print_driver_path(path))
+        return false;
+    rsrc_spec specs[6];
+    uint8_t *code[6] = { 0 };
+    bool ok = true;
+    for (int id = 0; id < 6; id++) {
+        const pdef_routine *r = id < 4 ? doc_loop : id == 4 ? dialogs : pic_file;
+        int n = id < 4 ? 4 : id == 4 ? 8 : 1;
+        uint32_t n_bytes = 0;
+        code[id] = pdef_code(r, n, &n_bytes);
+        ok = ok && code[id];
+        specs[id] = (rsrc_spec){ .type = fourcc("PDEF"), .id = (int16_t)id, .data = code[id], .len = n_bytes };
+    }
+    ok = ok && rsrc_build(specs, 6, fork, len);
+    for (int id = 0; id < 6; id++)
+        bb_free(code[id]);
+    LOGF(LOG_TRAPS, "  %s: the printer's driver, ours\n", path);
+    return ok;
+}
