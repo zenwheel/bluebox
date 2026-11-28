@@ -1832,6 +1832,7 @@ void tb_SystemTask(void)
     sound_pump();
     time_pump();
     drv68k_periodic();
+    aslm_task_time(); /* the Shared Library Manager's task schedulers */
 }
 void tb_SystemClick(gaddr evp, gaddr wp)
 {

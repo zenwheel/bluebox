@@ -146,6 +146,23 @@ extension BlueBox {
             }
         }
 
+        /// GetDiskFragment of a fragment prepared already (the application's own, which
+        /// RealPlayer G2's libraries ask for from its file to call back into it) gives
+        /// that one, its globals the application's; kPrivateCFragCopy a new copy.
+        @Test func diskFragmentPreparedAlreadyIsTheSame() {
+            bootMachine()
+            let mark = tb_NewPtr(4, false, true)
+            guard launch(mark: mark) else { return }
+            let block = rd32(mark)
+            guard block != 0 else { Issue.record("no init block"); return }
+            let spec = rd32(block + 16) // the application's file, as its init block names it
+            let conn = tb_NewPtr(4, false, true), main = tb_NewPtr(4, false, true), err = tb_NewPtr(256, false, true)
+            #expect(ppcErr("GetDiskFragment", [spec, 0, 0, 0, 1, conn, main, err]) == 0) // kReferenceCFrag
+            #expect(rd32(conn) == rd32(block + 8)) // the application's connection
+            #expect(ppcErr("GetDiskFragment", [spec, 0, 0, 0, 5, conn, main, err]) == 0) // kPrivateCFragCopy
+            #expect(rd32(conn) != rd32(block + 8))
+        }
+
         /// An application package's libraries, in the folders beside its
         /// Contents/MacOS (MacInstall Editor's MoreFilesLib, in Libraries;
         /// Tape's MoreFilesCarbonLib, in Frameworks).

@@ -14,6 +14,7 @@
  * provides binds to a stub that stops with its name when called.
  */
 #include <dirent.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -829,6 +830,7 @@ unsigned machine_ppc_missing(const char **names)
 
 enum { kImportLibraryCFrag = 0, kApplicationCFrag = 1 };
 enum { kMemoryCFragLocator = 0, kDataForkCFragLocator = 1, kResourceCFragLocator = 2 };
+enum { kPrivateCFragCopy = 5 }; /* a load option: a new instance whatever is prepared */
 enum {
     cfragNoSymbolErr = -2802,
     cfragNoLibraryErr = -2804,
@@ -2518,6 +2520,24 @@ static void ppc_GetSharedLibrary(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+/* A fragment prepared from a file's data fork at an offset, or -1. */
+static int fragment_from(const char *path, uint32_t offset)
+{
+    char want[PATH_MAX], have[PATH_MAX];
+    if (!realpath(path, want))
+        snprintf(want, sizeof want, "%s", path);
+    for (int i = 0; i < nfrags; i++) {
+        const fragment *f = &frags[i];
+        if (f->native || !f->path[0] || f->offset != offset)
+            continue;
+        if (!realpath(f->path, have))
+            snprintf(have, sizeof have, "%s", f->path);
+        if (!strcmp(want, have))
+            return i;
+    }
+    return -1;
+}
+
 /* GetDiskFragment(fileSpec, offset, length, fragName, loadFlags, *connID, *mainAddr, errMessage) */
 static void ppc_GetDiskFragment(ppc_cpu *c)
 {
@@ -2532,7 +2552,15 @@ static void ppc_GetDiskFragment(ppc_cpu *c)
             uint32_t off = c->gpr[4], len = c->gpr[5];
             size_t avail = off <= mf.data_len ? mf.data_len - off : 0;
             size_t take = len && len < avail ? len : avail;
-            if (take >= 40 && !pef_libraries_present(mf.data + off, take, err, sizeof err)) {
+            int had = c->gpr[7] != kPrivateCFragCopy ? fragment_from(path, off) : -1;
+            if (had >= 0) {
+                /* Prepared already in this context (the application's own
+                 * fragment, as RealPlayer G2's libraries ask for it to call
+                 * back into it): that instance, not a copy with globals of
+                 * its own, unless a private copy is asked for. */
+                LOGF(LOG_SEG, "cfm: GetDiskFragment %s: the one prepared already (connection %d)\n", path, had + 1);
+                i = had;
+            } else if (take >= 40 && !pef_libraries_present(mf.data + off, take, err, sizeof err)) {
                 LOGF(LOG_UNIMPL, "cfm: %s not loaded: it needs library %s, not found\n", path, err);
                 no_library = true;
             } else if (take >= 40 && nfrags < MAX_FRAGMENTS) {

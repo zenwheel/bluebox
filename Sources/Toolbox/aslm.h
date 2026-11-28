@@ -29,18 +29,29 @@ enum {
     ASLM_G_COUNT = 0x3C,    /* the PowerPC glue's count */
     ASLM_G_LOADER = 0x64,   /* LoadLibraryManager's 68k routine */
 };
-/* The dispatchers' places: a class's destructors', constructors', other
- * methods', a function set's functions'. */
-static const uint32_t aslm_dispatch_at[4] = { 0x78, 0x7C, 0x80, 0x88 };
+/* A stub's kind, and the global's place of its dispatcher: a class's
+ * destructor, a constructor (its place in the export table), a virtual
+ * method (its vtable slot), a function set's function (from 1), a class's
+ * other method (its place in the export table's +0 list, from 0). */
+enum { ASLM_K_DTOR, ASLM_K_CTOR, ASLM_K_VIRTUAL, ASLM_K_FUNCTION, ASLM_K_METHOD, ASLM_KINDS };
+static const uint32_t aslm_dispatch_at[ASLM_KINDS] = { 0x78, 0x7C, 0x80, 0x88, 0x84 };
 
 /* An ID record (a TClassID or TFunctionSetID as the glue lays it out). */
 enum { ASLM_IDREC_VERSION = 12, ASLM_IDREC_MIN = 14, ASLM_IDREC_ID = 16 };
 
 /* A TLibraryManager of ours: the vtable at 0, the client's default pool
  * at 4 and $C (the glue's operator new reads $C, GetCurrentClient's
- * callers 4), the client's exception frames at $20, its
- * InitLibraryManager calls at $30. */
-enum { ASLM_MGR_SIZE = 0x40, ASLM_MGR_POOL = 0x0C, ASLM_MGR_POOL2 = 0x04, ASLM_MGR_FRAMES = 0x20, ASLM_MGR_USERS = 0x30 };
+ * callers 4), its data array at $18, its exception frames at $20, its
+ * InitLibraryManager calls at $30, whether in system mode at $34. */
+enum {
+    ASLM_MGR_SIZE = 0x40,
+    ASLM_MGR_POOL = 0x0C,
+    ASLM_MGR_POOL2 = 0x04,
+    ASLM_MGR_DATA = 0x18, /* the client's data array (SetClientData), as Apple's */
+    ASLM_MGR_FRAMES = 0x20,
+    ASLM_MGR_USERS = 0x30,
+    ASLM_MGR_MODE = 0x34, /* in system mode */
+};
 
 /* A library's record (what its entry 1 gets): the manager at $14. */
 enum { ASLM_LIBREC_SIZE = 0x40, ASLM_LIBREC_MGR = 0x14, ASLM_LIBREC_A5 = 0x20 };
@@ -153,9 +164,27 @@ gaddr aslm_new_standard_pool(bool ppc);
 gaddr aslm_client_pool(gaddr client, bool ppc);
 gaddr aslm_pool_allocate(gaddr pool, uint32_t size, bool ppc);
 
+/* aslm_coll.c: the root's other classes (collections, iterators,
+ * operations, notifiers, schedulers and the rest, by ID "!$...").
+ * aslm_root_export is either file's routine for a stub of a kind. */
+gaddr aslm_root_export(const char *id, int kind, int index, bool ppc);
+gaddr aslm_root_export_old(const char *id, int kind, int index, bool ppc);
+bool aslm_rootc_has(const char *id);
+const char *aslm_rootc_parent(const char *id);
+int32_t aslm_rootc_size(const char *id, bool ppc);
+gaddr aslm_rootc_vtable(const char *id, bool ppc);
+gaddr aslm_rootc_record(const char *id, bool ppc);
+const char *aslm_rootc_class_of(gaddr obj, bool ppc);
+gaddr aslm_rootc_routine(const char *id, int kind, int index, bool ppc);
+gaddr aslm_rootc_new(const char *id, gaddr pool, bool ppc);
+bool aslm_rootc_derived(const char *id, const char *base);
+void aslm_rootc_reset(void);
+uint32_t aslm_dynamic_method(int slot, const uint32_t *a, bool ppc);
+
 /* aslm_class.c: TLibraryManager's methods by class ID, class records,
  * clients' uses of libraries and unloading. */
 void aslm_class_reset(void);
+uint32_t aslm_class_flags(int si);
 int aslm_find_set_isa(const char *id, bool ppc);
 void aslm_class_exports(int si, gaddr vtable, gaddr table, gaddr parent, int32_t size, uint32_t flags);
 gaddr aslm_class_record(gaddr idrec, bool load, bool ppc);

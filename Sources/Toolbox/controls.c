@@ -331,7 +331,11 @@ void ctl_font_begin(gaddr ch, ctl_font_saved *s)
     }
     if (flags & 2)
         GrafPort_set_txFace(port, (uint8_t)style);
-    if (flags & 4)
+    /* A meta font has its own size: the size field only adds to it
+     * (kControlAddFontSizeMask), else it is left alone; RealPlayer G2's
+     * setup leaves it uninitialized with the small system font. */
+    bool meta = (flags & 1) && font < 0;
+    if ((flags & 4) && (!meta || (flags & 0x100)))
         GrafPort_set_txSize(port, (int16_t)((flags & 0x100) ? GrafPort_txSize(port) + size : size));
     if (flags & 0x20)
         GrafPort_set_txMode(port, (int16_t)(f[8] << 8 | f[9]));

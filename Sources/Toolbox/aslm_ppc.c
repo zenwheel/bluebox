@@ -36,7 +36,7 @@
 /* TLibraryManager's vtable, and the library side's (what a library's
  * record holds at $14), as for 68k code (aslm.c). */
 static gaddr gppc, varppc, rootppc, vtppc, libsideppc, vtlibppc;
-static gaddr disp_tv[4];
+static gaddr disp_tv[ASLM_KINDS];
 static gaddr vt_tv[2 * ASLM_VT_SLOTS];
 static gaddr missing_tv;
 
@@ -166,12 +166,18 @@ static void vt_ppc(ppc_cpu *c)
 
 static void missing_ppc(ppc_cpu *c) { RET((int32_t)ASLM_ERR_NOT_FOUND); }
 
-/* r12 the stub's record, r11 the caller's TLibraryManager; kind 0-3 the
- * dispatcher's place ($78 destructors ... $88 functions). */
+/* r12 the stub's record, r11 the caller's TLibraryManager; kind the
+ * dispatcher's (ASLM_K_*: $78 destructors ... $88 functions, $84 other
+ * methods). */
 static void dispatch_ppc(ppc_cpu *c, int kind)
 {
     gaddr rec = c->gpr[12], idrec = rd32(rec + 4);
-    int index = (int16_t)rd16(rec + 12);
+    int index = rd16(rec + 12);
+    if (kind == ASLM_K_VIRTUAL && (index & 0x8000)) { /* a second parent's method: not kept apart */
+        LOGF(LOG_UNIMPL, "aslm: a stub for a method of a class's parent #%d (multiple inheritance) taken as the class's "
+                         "(PowerPC)\n", (int16_t)rd16(rec + 14));
+        index &= 0x7FFF;
+    }
     char id[ASLM_ID_LEN];
     aslm_cstr(idrec + ASLM_IDREC_ID, id, sizeof id);
     int si = -1;
@@ -186,12 +192,12 @@ static void dispatch_ppc(ppc_cpu *c, int kind)
         LOGF(LOG_TRAPS, "aslm: %s #%d -> %08X (PowerPC)\n", id, index, tv);
         wr32(rec, tv);
         aslm_note_bound(rec, si, c->gpr[11]); /* r11 the caller's TLibraryManager */
-        if (kind == 0 || kind == 1) {
+        if (kind == ASLM_K_DTOR || kind == ASLM_K_CTOR) {
             gaddr k = aslm_class_counter(si);
             if (k) {
                 if (!rd32(idrec))
                     wr32(idrec, k);
-                if (kind == 1)
+                if (kind == ASLM_K_CTOR)
                     wr32(k + 8, rd32(k + 8) + 1);
                 else if (rd32(k + 8))
                     wr32(k + 8, rd32(k + 8) - 1);
@@ -209,6 +215,7 @@ static void dispatch_dtor(ppc_cpu *c) { dispatch_ppc(c, 0); }
 static void dispatch_ctor(ppc_cpu *c) { dispatch_ppc(c, 1); }
 static void dispatch_method(ppc_cpu *c) { dispatch_ppc(c, 2); }
 static void dispatch_function(ppc_cpu *c) { dispatch_ppc(c, 3); }
+static void dispatch_nonvirtual(ppc_cpu *c) { dispatch_ppc(c, 4); }
 
 static void prepare(void)
 {
@@ -239,10 +246,12 @@ static void prepare(void)
             wr32(vtlibppc + 4 * (uint32_t)(i - ASLM_VT_SLOTS), vt_tv[i]);
     }
     rootppc = new_manager_ppc();
-    static void (*const fns[4])(ppc_cpu *) = { dispatch_dtor, dispatch_ctor, dispatch_method, dispatch_function };
-    static const char *const names[4] = { "ASLM destructor dispatch", "ASLM constructor dispatch",
-                                          "ASLM method dispatch", "ASLM function dispatch" };
-    for (int k = 0; k < 4; k++) {
+    static void (*const fns[ASLM_KINDS])(ppc_cpu *) = { dispatch_dtor, dispatch_ctor, dispatch_method, dispatch_function,
+                                                        dispatch_nonvirtual };
+    static const char *const names[ASLM_KINDS] = { "ASLM destructor dispatch", "ASLM constructor dispatch",
+                                                   "ASLM method dispatch", "ASLM function dispatch",
+                                                   "ASLM non-virtual method dispatch" };
+    for (int k = 0; k < ASLM_KINDS; k++) {
         disp_tv[k] = cfm_native_tvector(fns[k], names[k]);
         wr32(gppc + aslm_dispatch_at[k], disp_tv[k]);
     }
@@ -256,7 +265,7 @@ static void prepare(void)
 gaddr aslm_resolve_ppc(const char *id, uint16_t version, int kind, int index, int *set_out)
 {
     (void)version;
-    gaddr t = aslm_root_routine_ppc(id, index);
+    gaddr t = aslm_root_export(id, kind, index, true);
     if (t)
         return t;
     aslm_scan();

@@ -236,6 +236,33 @@ extension BlueBox {
             #expect(tb_IsValidControlHandle(bar) != 0 && tb_IsValidControlHandle(w) == 0)
         }
 
+        /// A control font style with a meta font (the small system font) keeps the meta
+        /// font's size: the size field only adds to it with kControlAddFontSizeMask.
+        /// RealPlayer G2's setup leaves the field uninitialized, and its labels were
+        /// drawn hundreds of points high.
+        @Test func metaFontKeepsItsSize() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = window()
+            tb_SetPort(w)
+            let text = tb_NewControl(w, rect(10, 10, 30, 200), pstr(""), 1, 0, 0, 0, 288, 0) // static text
+            let style = tb_NewPtr(24, false, true)
+            func sizeWith(flags: UInt16, font: Int16, size: Int16) -> Int16 {
+                wr16(style, flags)
+                wr16(style + 2, UInt16(bitPattern: font))
+                wr16(style + 4, UInt16(bitPattern: size))
+                #expect(tb_SetControlFontStyle(text, style) == 0)
+                var saved = ctl_font_saved()
+                ctl_font_begin(text, &saved)
+                let s = GrafPort_txSize(w)
+                ctl_font_end(&saved)
+                return s
+            }
+            #expect(sizeWith(flags: 5, font: -2, size: 0x7250) == 10) // kControlFontSmallSystemFont
+            #expect(sizeWith(flags: 0x105, font: -2, size: 2) == 12)  // added to it
+            #expect(sizeWith(flags: 5, font: 4, size: 18) == 18)      // a font of its own: its size
+        }
+
         /// Appearance 1.1's GetControlRegion, which ControlsLib exports
         /// (Sound Studio calls it once Gestalt says 1.1; unresolved, it
         /// jumped to 0): the structure is the control's rectangle, the

@@ -77,18 +77,33 @@
 enum {
     MAX_USES = 512,
     MAX_BOUND = 2048,
+    MAX_KEYED = 64,
+    ERR_DUPLICATE = -3134,
     INFO_SIZE = 0x40,
-    CI_SIZE = 0xC0, /* a TClassInfo */
-    CI_ID = 0x08,
-    CI_VERSION = 0x58,
-    CI_MINVERSION = 0x5A,
-    CI_LIBRARY = 0x5C,
-    CI_SIZEFIELD = 0xAC,
-    CI_FLAGS = 0xB0,
-    CI_NPARENTS = 0xB4,
-    CI_BASE = 0xB8,  /* the set it iterates from (our index + 1) */
-    CI_AT = 0xBC,    /* where it is in the registry (index + 1) */
-    CI_SLOTS = 24,
+    /* A TClassInfo, Apple's fields: the class asked for, the current
+     * class, its library (0: no TLibrary of Apple's) and the library's
+     * ID, its version and oldest, whether NewObject may make it, the
+     * preload flag, whether it is a function set, its size, a parent's
+     * ID; then Apple's iterator and current class (here the registry's
+     * place and the current set, +1), and done. */
+    CI_BASEID = 0x008,
+    CI_CLASSID = 0x108,
+    CI_LIBRARY = 0x208,
+    CI_LIBRARYID = 0x20C,
+    CI_VERSION = 0x210,
+    CI_MINVERSION = 0x212,
+    CI_NEWOBJECT = 0x214,
+    CI_PRELOAD = 0x215,
+    CI_FUNCTIONSET = 0x216,
+    CI_SIZEFIELD = 0x218,
+    CI_PARENT = 0x21C,
+    CI_ITERATOR = 0x31C,
+    CI_CURRENT = 0x320,
+    CI_DONE = 0x324,
+    CI_SIZE = 0x328,
+    CI_IDLEN = 0x100,
+    CI_SLOTS = 14,
+    CI_STUBS = 24, /* the routines' tables (as they were saved) */
     GENERIC_SLOTS = 96,
 };
 
@@ -112,6 +127,12 @@ static struct {
     int16_t lib;
 } bound[MAX_BOUND];
 static int nbound;
+/* Blocks clients keep under keys (TLibraryManager +$80). */
+static struct {
+    gaddr client, key, block;
+} keyed[MAX_KEYED];
+static int nkeyed;
+static void client_data_gone(gaddr client);
 /* Libraries kept for the run (Open Transport's loads). */
 static bool pinned[ASLM_MAX_LIBS];
 
@@ -120,7 +141,8 @@ static bool pinned[ASLM_MAX_LIBS];
 static gaddr root_rec68[4], root_rec_ppc[4];
 static gaddr generic_vt68, generic_vt_ppc;
 static gaddr ci_vt68, ci_vt_ppc;
-static gaddr ci_stub68[CI_SLOTS], ci_tv[CI_SLOTS];
+static gaddr lib_ids[ASLM_MAX_LIBS];
+static gaddr ci_stub68[CI_STUBS], ci_tv[CI_STUBS];
 static gaddr generic_stub68[GENERIC_SLOTS], generic_tv[GENERIC_SLOTS];
 
 static const char *const root_classes[4] = { "!$dyna", "!$stdp", "!$plnt", "!$fset" };
@@ -133,10 +155,12 @@ void aslm_class_reset(void)
     memset(uses, 0, sizeof uses);
     memset(bound, 0, sizeof bound);
     memset(pinned, 0, sizeof pinned);
-    nuses = nbound = 0;
+    nuses = nbound = nkeyed = 0;
+    memset(keyed, 0, sizeof keyed);
     memset(root_rec68, 0, sizeof root_rec68);
     memset(root_rec_ppc, 0, sizeof root_rec_ppc);
     generic_vt68 = generic_vt_ppc = ci_vt68 = ci_vt_ppc = 0;
+    memset(lib_ids, 0, sizeof lib_ids);
     memset(ci_stub68, 0, sizeof ci_stub68);
     memset(ci_tv, 0, sizeof ci_tv);
     memset(generic_stub68, 0, sizeof generic_stub68);
@@ -170,9 +194,10 @@ static bool root_id(const char *id) { return id[0] == '!' && id[1] == '$' && str
 static int parents_of(const char *id, bool ppc, const char *out[ASLM_MAX_PARENTS])
 {
     if (root_id(id)) {
-        if (!strcmp(id, "!$dyna"))
+        const char *p = !strcmp(id, "!$stdp") ? "!$pool" : !strcmp(id, "!$plnt") ? "!$noti" : aslm_rootc_parent(id);
+        if (!p)
             return 0;
-        out[0] = "!$dyna";
+        out[0] = p;
         return 1;
     }
     int si = aslm_find_set_isa(id, ppc);
@@ -183,7 +208,10 @@ static int parents_of(const char *id, bool ppc, const char *out[ASLM_MAX_PARENTS
     return aslm_sets[si].nparents;
 }
 
-static bool known_class(const char *id, bool ppc) { return root_id(id) || aslm_find_set_isa(id, ppc) >= 0; }
+static bool known_class(const char *id, bool ppc)
+{
+    return (root_id(id) && aslm_root_has(id)) || aslm_find_set_isa(id, ppc) >= 0;
+}
 
 static bool derived(const char *id, const char *parent, bool ppc, int depth)
 {
@@ -239,6 +267,10 @@ void aslm_class_exports(int si, gaddr vtable, gaddr table, gaddr parent, int32_t
         wr32(aslm_sets[si].rec, k);
 }
 
+/* The flags SetClassExports gave a class (the low byte says how its
+ * vtable's entries are laid out). */
+uint32_t aslm_class_flags(int si) { return si >= 0 && si < ASLM_MAX_SETS ? class_flags[si] : 0; }
+
 static void generic68(cpu68k *c, uint16_t tw);
 static void generic_ppc(ppc_cpu *c);
 
@@ -262,10 +294,8 @@ static gaddr generic_vtable(bool ppc)
             }
             r = generic_tv[i];
         } else {
-            char nm[48];
-            snprintf(nm, sizeof nm, "ASLM root class slot %d", i);
             if (!generic_stub68[i])
-                generic_stub68[i] = native_register(generic68, nm, 0);
+                generic_stub68[i] = native_stub_for(generic68, "ASLM root class slot", (uint16_t)(0x0800 | i));
             r = generic_stub68[i];
         }
         wr32(*vt + 4 * (uint32_t)i, r);
@@ -273,11 +303,13 @@ static gaddr generic_vtable(bool ppc)
     return *vt;
 }
 
-/* A root class's record for a library's subclass of it: TDynamic's,
- * TStandardPool's and TPoolNotifier's vtables are ours, a root class we
- * don't have gets one whose entries are logged. */
+/* A root class's record for a library's subclass of it: TStandardPool's
+ * and TPoolNotifier's here, the others aslm_coll.c's; an ID the root
+ * doesn't have gets one whose entries are logged. */
 static gaddr root_record(const char *id, bool ppc)
 {
+    if (strcmp(id, "!$stdp") && strcmp(id, "!$plnt") && aslm_rootc_has(id))
+        return aslm_rootc_record(id, ppc); /* aslm_coll.c's */
     int k = root_class(id);
     gaddr *recs = ppc ? root_rec_ppc : root_rec68;
     int slot = k < 0 ? 3 : k;
@@ -462,6 +494,7 @@ int16_t aslm_client_unload(gaddr client, const char *id, bool ppc)
 /* A client cleaned up: its uses go, and the libraries nothing else holds. */
 void aslm_client_gone(gaddr client)
 {
+    client_data_gone(client);
     int libs[MAX_USES], n = 0;
     for (int i = 0; i < nuses;) {
         if (uses[i].client == client) {
@@ -499,6 +532,16 @@ gaddr aslm_new_object(gaddr client, const char *id, gaddr err, gaddr pool, bool 
         gaddr p = aslm_new_standard_pool(ppc);
         set_err(err, p ? 0 : ASLM_ERR_NO_MEMORY);
         return p;
+    }
+    if (aslm_rootc_has(id)) { /* a root class: those of a size NewObject may make */
+        if (aslm_rootc_size(id, ppc) <= 0) {
+            set_err(err, ASLM_ERR_NOT_NEWOBJECT);
+            return 0;
+        }
+        gaddr obj = aslm_rootc_new(id, pool ? pool : aslm_client_pool(client, ppc), ppc);
+        set_err(err, obj ? 0 : ASLM_ERR_NO_MEMORY);
+        LOGF(LOG_TRAPS, "aslm: NewObject(\"%s\") -> %08X\n", id, obj);
+        return obj;
     }
     int si = aslm_find_set_isa(id, ppc);
     if (si < 0) {
@@ -570,7 +613,7 @@ static const char *root_class_of(gaddr obj, bool ppc)
         return "!$stdp";
     if (vt && vt == aslm_root_vtable("!$plnt", ppc))
         return "!$plnt";
-    return NULL;
+    return aslm_rootc_class_of(obj, ppc);
 }
 
 /* CastObject(object, classID, OSErr*). */
@@ -590,8 +633,32 @@ gaddr aslm_cast_object(gaddr obj, const char *id, gaddr err, bool ppc)
 
 /* ---- TClassInfo ---- */
 
-/* The registry's next class from at, derived from the base (index + 1),
- * 0 at the end. */
+/* A library's ID as a C string in the guest's memory (a TClassInfo's
+ * +$20C leads to it). */
+static gaddr lib_id_string(int lib)
+{
+    if (lib < 0 || lib >= ASLM_MAX_LIBS)
+        return 0;
+    if (!lib_ids[lib]) {
+        size_t n = strlen(aslm_libs[lib].id) + 1;
+        lib_ids[lib] = tb_NewPtr((int32_t)n, true, true);
+        if (lib_ids[lib])
+            gput(lib_ids[lib], aslm_libs[lib].id, (uint32_t)n);
+    }
+    return lib_ids[lib];
+}
+
+static void put_id(gaddr at, const char *id)
+{
+    size_t n = strlen(id);
+    if (n > CI_IDLEN - 1)
+        n = CI_IDLEN - 1;
+    gput(at, id, (uint32_t)n);
+    wr8(at + (uint32_t)n, 0);
+}
+
+/* The registry's next class from at derived from the base (its index +
+ * 1), 0 at the end. */
 static int next_derived(int base, int at, bool ppc)
 {
     for (int i = at; i < aslm_nsets; i++)
@@ -601,124 +668,84 @@ static int next_derived(int base, int at, bool ppc)
     return 0;
 }
 
+/* The fields for a class, as Apple's TClassInfo has them. */
 static void ci_fill(gaddr ci, int si)
 {
     const aslm_set *S = &aslm_sets[si];
-    for (int i = 0; i < ASLM_ID_LEN && i < CI_VERSION - CI_ID; i++)
-        wr8(ci + CI_ID + (uint32_t)i, (uint8_t)S->id[i]);
+    put_id(ci + CI_CLASSID, S->id);
+    wr32(ci + CI_LIBRARY, 0);
+    wr32(ci + CI_LIBRARYID, lib_id_string(S->lib));
     wr16(ci + CI_VERSION, S->version);
     wr16(ci + CI_MINVERSION, S->min_version);
-    const char *lib = S->lib >= 0 ? aslm_libs[S->lib].id : "";
-    for (uint32_t i = 0; i < CI_SIZEFIELD - CI_LIBRARY; i++) {
-        wr8(ci + CI_LIBRARY + i, (uint8_t)lib[i]);
-        if (!lib[i])
-            break;
-    }
+    wr8(ci + CI_NEWOBJECT, (S->flags & ASLM_NEWOBJECT) ? 1 : 0);
+    wr8(ci + CI_PRELOAD, (S->flags & 1) ? 1 : 0);
+    wr8(ci + CI_FUNCTIONSET, (S->flags & ASLM_FUNCTION_SET) ? 1 : 0);
     wr32(ci + CI_SIZEFIELD, (uint32_t)(class_size[si] < 0 ? -class_size[si] : class_size[si]));
-    wr32(ci + CI_FLAGS, S->flags);
-    wr32(ci + CI_NPARENTS, (uint32_t)S->nparents);
-    wr32(ci + CI_AT, (uint32_t)si + 1);
+    wr32(ci + CI_CURRENT, (uint32_t)si + 1);
 }
 
-/* A TClassInfo's methods: slot (from its vtable's +$24 on: 9 the first). */
+static int ci_base(gaddr ci, bool ppc)
+{
+    char id[ASLM_ID_LEN];
+    aslm_cstr(ci + CI_BASEID, id, sizeof id);
+    return aslm_find_set_isa(id, ppc);
+}
+
+/* A TClassInfo's methods by vtable slot: 1 its destructor, TIterator's 9
+ * Reset (back to the class asked for, its fields filled), 10 Next (the
+ * next class derived from it, the class itself first: its ID, 0 at the
+ * end), 11 IterationComplete, 12 RemoveCurrent (0: not), 13 the current
+ * class's first parent's ID (0 if none). */
 static uint32_t ci_call(int slot, gaddr ci, uint32_t a1, bool ppc)
 {
-    int at = (int)rd32(ci + CI_AT) - 1, base = (int)rd32(ci + CI_BASE) - 1;
-    bool ok = at >= 0 && at < aslm_nsets;
+    int base = ci_base(ci, ppc);
     switch (slot) {
     case 1: /* the destructor (this, flags: 1 its room freed) */
         if (a1 & 1)
             tb_DisposePtr(ci);
         return 0;
-    case 9: /* GetClassID */
-        return ci + CI_ID;
-    case 10: /* GetLibraryID */
-        return ci + CI_LIBRARY;
-    case 11: /* GetVersion */
-        return rd16(ci + CI_VERSION);
-    case 12: /* GetMinVersion */
-        return rd16(ci + CI_MINVERSION);
-    case 13: /* GetSize */
-        return rd32(ci + CI_SIZEFIELD);
-    case 14: /* IsFunctionSet */
-        return (rd32(ci + CI_FLAGS) & ASLM_FUNCTION_SET) ? 1 : 0;
-    case 15: /* IsNewObjectFlagSet */
-        return (rd32(ci + CI_FLAGS) & ASLM_NEWOBJECT) ? 1 : 0;
-    case 16: /* GetParentCount */
-        return rd32(ci + CI_NPARENTS);
-    case 17: /* GetIndexedParentClassID(index), 0 past the last */
-        if (!ok || a1 >= (uint32_t)aslm_sets[at].nparents)
-            return 0;
-        {
-            /* the parent's ID kept after the class's own fields */
-            gaddr p = ci + CI_SIZE;
-            const char *s = aslm_sets[at].parents[a1];
-            for (uint32_t i = 0; i < ASLM_ID_LEN; i++) {
-                wr8(p + i, (uint8_t)s[i]);
-                if (!s[i])
-                    break;
-            }
-            return p;
-        }
-    case 18: { /* Next: the next class derived from the base, false at the end */
-        if (base < 0)
-            return 0;
-        int n = next_derived(base, at + 1, ppc);
-        if (!n)
-            return 0;
-        ci_fill(ci, n - 1);
-        return 1;
-    }
-    case 19: /* Reset: back to the class asked for */
+    case 9: /* Reset */
+        wr32(ci + CI_ITERATOR, 0);
+        wr8(ci + CI_DONE, 0);
         if (base >= 0)
             ci_fill(ci, base);
         return 0;
+    case 10: { /* Next */
+        if (base < 0 || rd8(ci + CI_DONE))
+            return 0;
+        int n = next_derived(base, (int)rd32(ci + CI_ITERATOR), ppc);
+        if (!n) {
+            wr8(ci + CI_DONE, 1);
+            return 0;
+        }
+        wr32(ci + CI_ITERATOR, (uint32_t)n);
+        ci_fill(ci, n - 1);
+        return ci + CI_CLASSID;
+    }
+    case 11: /* IterationComplete */
+        return rd8(ci + CI_DONE);
+    case 12: /* RemoveCurrent */
+        return 0;
+    case 13: { /* the current class's parent */
+        int at = (int)rd32(ci + CI_CURRENT) - 1;
+        if (at < 0 || at >= aslm_nsets || !aslm_sets[at].nparents)
+            return 0;
+        put_id(ci + CI_PARENT, aslm_sets[at].parents[0]);
+        return ci + CI_PARENT;
+    }
     default:
         LOGF(LOG_UNIMPL, "aslm: TClassInfo's vtable slot %d not supported%s\n", slot, ppc ? " (PowerPC)" : "");
         return 0;
     }
 }
 
-static void ci_native68(cpu68k *c, int slot)
+static void ci_native68(cpu68k *c, uint16_t tw)
 {
     uint32_t sp = c->a[7];
-    uint32_t r = ci_call(slot, rd32(sp + 4), rd32(sp + 8), false);
+    uint32_t r = ci_call(tw & 0xFF, rd32(sp + 4), rd32(sp + 8), false);
     c->d[0] = r;
     c->pc = rd32(sp);
     c->a[7] = sp + 4;
-}
-
-/* Each slot a native of its own, so a call that doesn't run its stub
- * (Mixed Mode's) is known. */
-#define CI_SLOT(n) \
-    static void ci_##n(cpu68k *c, uint16_t tw) \
-    { \
-        (void)tw; \
-        ci_native68(c, n); \
-    }
-CI_SLOT(1)
-CI_SLOT(9)
-CI_SLOT(10)
-CI_SLOT(11)
-CI_SLOT(12)
-CI_SLOT(13)
-CI_SLOT(14)
-CI_SLOT(15)
-CI_SLOT(16)
-CI_SLOT(17)
-CI_SLOT(18)
-CI_SLOT(19)
-static void ci_other(cpu68k *c, uint16_t tw)
-{
-    (void)tw;
-    ci_native68(c, -1);
-}
-static native_fn ci_fn(int i)
-{
-    static const native_fn fns[CI_SLOTS] = { [1] = ci_1,   [9] = ci_9,   [10] = ci_10, [11] = ci_11,
-                                             [12] = ci_12, [13] = ci_13, [14] = ci_14, [15] = ci_15,
-                                             [16] = ci_16, [17] = ci_17, [18] = ci_18, [19] = ci_19 };
-    return fns[i] ? fns[i] : ci_other;
 }
 
 static void ci_native_ppc(ppc_cpu *c)
@@ -728,13 +755,15 @@ static void ci_native_ppc(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+/* Its vtable: Apple's TClassInfo's 13 slots (a TIterator's), TDynamic's
+ * methods the root's. */
 static gaddr ci_vtable(bool ppc)
 {
     gaddr *vt = ppc ? &ci_vt_ppc : &ci_vt68;
     if (*vt)
         return *vt;
     *vt = tb_NewPtr(4 * CI_SLOTS, true, true);
-    gaddr dyna = aslm_root_vtable("!$dyna", ppc);
+    gaddr dyna = aslm_rootc_vtable("!$dyna", ppc);
     for (int i = 1; *vt && i < CI_SLOTS; i++) {
         gaddr r = 0;
         if (i >= 2 && i <= 8 && dyna) {
@@ -748,18 +777,18 @@ static gaddr ci_vtable(bool ppc)
             }
             r = ci_tv[i];
         } else {
-            char nm[40];
-            snprintf(nm, sizeof nm, "ASLM TClassInfo slot %d", i);
-            ci_stub68[i] = native_register(ci_fn(i), nm, 0);
+            /* the slot in the trap word (bit 11 so it is passed as it is) */
+            ci_stub68[i] = native_stub_for(ci_native68, "ASLM TClassInfo", (uint16_t)(0x0800 | i));
             r = ci_stub68[i];
         }
         wr32(*vt + 4 * (uint32_t)i, r);
     }
+    wr32(*vt, aslm_rootc_record("!$iter", ppc)); /* a TIterator as far as CastObject goes */
     return *vt;
 }
 
-/* GetClassInfo(classID, OSErr*): a TClassInfo at the class, iterating
- * over the classes derived from it. */
+/* GetClassInfo(classID, OSErr*): a TClassInfo at the class (Reset run),
+ * iterating over the classes derived from it. */
 gaddr aslm_get_class_info(const char *id, gaddr err, bool ppc)
 {
     set_err(err, 0);
@@ -769,14 +798,14 @@ gaddr aslm_get_class_info(const char *id, gaddr err, bool ppc)
         return 0;
     }
     gaddr vt = ci_vtable(ppc);
-    gaddr ci = vt ? tb_NewPtr(CI_SIZE + ASLM_ID_LEN, false, true) : 0;
+    gaddr ci = vt ? tb_NewPtr(CI_SIZE, false, true) : 0;
     if (!ci) {
         set_err(err, ASLM_ERR_NO_MEMORY);
         return 0;
     }
     wr32(ci, vt);
-    wr32(ci + CI_BASE, (uint32_t)si + 1);
-    ci_fill(ci, si);
+    put_id(ci + CI_BASEID, id);
+    ci_call(9, ci, 0, ppc);
     return ci;
 }
 
@@ -784,11 +813,7 @@ gaddr aslm_get_class_info(const char *id, gaddr err, bool ppc)
 
 static void generic68(cpu68k *c, uint16_t tw)
 {
-    (void)tw;
-    int slot = -1;
-    for (int i = 0; i < GENERIC_SLOTS && slot < 0; i++)
-        if (generic_stub68[i] && generic_stub68[i] == c->op_pc)
-            slot = i;
+    int slot = (tw & 0x0800) ? (int)(tw & 0x7F) : -1;
     uint32_t sp = c->a[7];
     LOGF(LOG_UNIMPL, "aslm: a root class's vtable slot %d (not ours) called on %08X (from %08X)\n", slot, rd32(sp + 4),
          rd32(sp));
@@ -803,6 +828,71 @@ static void generic_ppc(ppc_cpu *c)
          c->gpr[3], c->lr);
     c->gpr[3] = 0;
     c->pc = c->lr;
+}
+
+/* ---- A client's own data ---- */
+
+/* SetClientData(index, value): the client's array (its +$18) grown to
+ * hold it. */
+static int16_t set_client_data(gaddr client, uint32_t index, uint32_t value)
+{
+    if (index > 0xFFFF)
+        return ASLM_ERR_NO_MEMORY;
+    gaddr d = rd32(client + ASLM_MGR_DATA);
+    uint32_t have = d ? (uint32_t)tb_GetPtrSize(d) : 0, need = 4 * (index + 1);
+    if (need > have) {
+        gaddr n = tb_NewPtr((int32_t)need, true, true);
+        if (!n)
+            return ASLM_ERR_NO_MEMORY;
+        if (d) {
+            gmemcpy(n, d, have);
+            tb_DisposePtr(d);
+        }
+        wr32(client + ASLM_MGR_DATA, n);
+        d = n;
+    }
+    wr32(d + 4 * index, value);
+    return 0;
+}
+
+/* A block of size bytes (zeroed) kept for the client under a key. */
+static int16_t client_block(gaddr client, gaddr key, uint32_t size, gaddr out, bool ppc)
+{
+    for (int i = 0; i < nkeyed; i++)
+        if (keyed[i].client == client && keyed[i].key == key) {
+            if (out)
+                wr32(out, keyed[i].block);
+            return ERR_DUPLICATE;
+        }
+    if (nkeyed >= MAX_KEYED)
+        return ASLM_ERR_NO_MEMORY;
+    gaddr b = tb_NewPtr((int32_t)(size + 0x12), true, true);
+    if (!b)
+        return ASLM_ERR_NO_MEMORY;
+    (void)ppc;
+    keyed[nkeyed].client = client;
+    keyed[nkeyed].key = key;
+    keyed[nkeyed].block = b;
+    nkeyed++;
+    if (out)
+        wr32(out, b);
+    return 0;
+}
+
+static void client_data_gone(gaddr client)
+{
+    for (int i = 0; i < nkeyed;) {
+        if (keyed[i].client == client) {
+            tb_DisposePtr(keyed[i].block);
+            keyed[i] = keyed[--nkeyed];
+        } else {
+            i++;
+        }
+    }
+    gaddr d = rd32(client + ASLM_MGR_DATA);
+    if (d)
+        tb_DisposePtr(d);
+    wr32(client + ASLM_MGR_DATA, 0);
 }
 
 /* ---- The client's methods, whichever processor calls ---- */
@@ -880,6 +970,51 @@ bool aslm_client_method(int slot, const uint32_t *a, bool ppc, uint32_t *result)
         set_err(a[3], r ? 0 : ASLM_ERR_NOT_FOUND);
         break;
     }
+    case 0x5C: /* the client's hold on a library let go, by the library's ID */
+        aslm_cstr(a[1], id, sizeof id);
+        for (int i = 0; i < nuses; i++)
+            if (!strcmp(aslm_libs[uses[i].lib].id, id)) {
+                int lib = uses[i].lib;
+                if (uses[i].client == self) {
+                    uses[i] = uses[--nuses];
+                    maybe_unload(lib);
+                }
+                break;
+            }
+        break;
+    case 0x60: /* system mode entered: the old state */
+    case 0x64: /* left */
+        r = rd8(self + ASLM_MGR_MODE);
+        wr8(self + ASLM_MGR_MODE, slot == 0x60);
+        break;
+    case 0x80: /* a block of the client's for a key (key, size, &block): -3134 and the one there if made */
+        r = (uint32_t)(int32_t)client_block(self, a[1], a[2], a[3], ppc);
+        break;
+    case 0x88: /* the key's block let go */
+        for (int i = 0; i < nkeyed; i++)
+            if (keyed[i].client == self && keyed[i].key == a[1]) {
+                tb_DisposePtr(keyed[i].block);
+                keyed[i] = keyed[--nkeyed];
+                break;
+            }
+        break;
+    case 0x8C: /* SetClientData(index, value) */
+        r = (uint32_t)(int32_t)set_client_data(self, a[1], a[2]);
+        break;
+    case 0x90: { /* GetClientData(index): 0 if never set */
+        gaddr d = rd32(self + ASLM_MGR_DATA);
+        r = d && 4 * (a[1] + 1) <= (uint32_t)tb_GetPtrSize(d) ? rd32(d + 4 * a[1]) : 0;
+        break;
+    }
+    case 0x54: /* Apple's library file and catalog bookkeeping, a program's no business */
+    case 0x58:
+    case 0x68:
+    case 0x78:
+    case 0x7C:
+    case 0x84:
+        LOGF(LOG_UNIMPL, "aslm: TLibraryManager +$%02X (Apple's own bookkeeping) not supported%s\n", slot,
+             ppc ? " (PowerPC)" : "");
+        break;
     default:
         return false;
     }

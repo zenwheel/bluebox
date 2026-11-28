@@ -324,21 +324,36 @@ S	Toolbox/aslm.c	vtlib68	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm.c	loader_stub	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm.c	aslm_clients	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/aslm_class.c	class_size	-	-	3072	d4952237c72370b5	33a97cd5be4081de
+S	Toolbox/aslm_class.c	class_flags	-	-	3072	d4952237c72370b5	1724dcb6ad99ad45
 S	Toolbox/aslm_class.c	class_rec	-	-	3072	d4952237c72370b5	1724dcb6ad99ad45
 S	Toolbox/aslm_class.c	uses	-	-	4096	d4952237c72370b5	cd5601330e814678
 S	Toolbox/aslm_class.c	bound	-	-	16384	d4952237c72370b5	7669f3fb475b3445
 S	Toolbox/aslm_class.c	pinned	-	-	96	d4952237c72370b5	63ee9d922e8996ff
+S	Toolbox/aslm_class.c	nkeyed	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/aslm_class.c	nbound	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/aslm_class.c	nuses	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/aslm_class.c	keyed	-	-	768	d4952237c72370b5	53afd68b87277df4
 S	Toolbox/aslm_class.c	root_rec68	-	-	16	d4952237c72370b5	812f4d8edfa60dfc
 S	Toolbox/aslm_class.c	root_rec_ppc	-	-	16	d4952237c72370b5	812f4d8edfa60dfc
 S	Toolbox/aslm_class.c	ci_vt_ppc	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_class.c	ci_vt68	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_class.c	generic_vt_ppc	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_class.c	generic_vt68	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/aslm_class.c	lib_ids	-	-	384	d4952237c72370b5	ffc9bda22c822ad1
 S	Toolbox/aslm_class.c	ci_tv	-	-	96	d4952237c72370b5	45a8f584f1a7f143
 S	Toolbox/aslm_class.c	generic_stub68	-	-	384	d4952237c72370b5	ffc9bda22c822ad1
 S	Toolbox/aslm_class.c	generic_tv	-	-	384	d4952237c72370b5	ffc9bda22c822ad1
+S	Toolbox/aslm_coll.c	ntasks	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/aslm_coll.c	depth	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/aslm_coll.c	tasks	-	-	128	d4952237c72370b5	358775f76f0e5d1f
+S	Toolbox/aslm_coll.c	task_ppc	-	-	32	d4952237c72370b5	e0416a0cac114d09
+S	Toolbox/aslm_coll.c	vtppc	-	-	152	d4952237c72370b5	c47417b7ff23b7e1
+S	Toolbox/aslm_coll.c	vt68	-	-	152	d4952237c72370b5	c47417b7ff23b7e1
+S	Toolbox/aslm_coll.c	rec68	-	-	152	d4952237c72370b5	c47417b7ff23b7e1
+S	Toolbox/aslm_coll.c	recppc	-	-	152	d4952237c72370b5	c47417b7ff23b7e1
+S	Toolbox/aslm_coll.c	tvs	-	-	8192	d4952237c72370b5	170c2389da898b47
+S	Toolbox/aslm_coll.c	ntvs	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/aslm_coll.c	tv_code	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_ppc.c	gppc	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_ppc.c	varppc	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_ppc.c	missing_tv	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -350,8 +365,6 @@ S	Toolbox/aslm_ppc.c	vt_tv	-	-	768	d4952237c72370b5	dda92d02c22b8b50
 S	Toolbox/aslm_root.c	current_client	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_root.c	pool_vt68	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_root.c	pool_vt_ppc	-	-	4	d4952237c72370b5	4984645b460455b1
-S	Toolbox/aslm_root.c	dyna_vt_ppc	-	-	4	d4952237c72370b5	4984645b460455b1
-S	Toolbox/aslm_root.c	dyna_vt68	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_root.c	plnt_vt_ppc	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_root.c	plnt_vt68	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aslm_root.c	stubs68	-	-	1280	d4952237c72370b5	2f310fc05a3832fe
@@ -2491,6 +2504,7 @@ Y	146cd320f9eb9e1f	S	32	factory@0x00=0235eaff5a564ddf;fn@0x10=4984645b460455b1;n
 Y	148700ded7b25780	A	32	44220e25ab15ad0d
 Y	14b9f34632ba2195	P	*rband
 Y	151125324249ba18	P	*layout_t
+Y	15471f5cb5c3e14f	S	8	code@0x00=4984645b460455b1;tv@0x04=4984645b460455b1
 Y	155ce7673cc379b8	A	16	6e05144f6de12233
 Y	15e074a75a74ba41	A	2	0a8c63534ea8bcfa
 Y	15f9df5f55a52f75	A	8192	ba8455560afbca46
@@ -2499,6 +2513,7 @@ Y	163ecabc885bc353	S	8720	used@0x00=a6aba2e36699f918;signature@0x04=4984645b4604
 Y	16469fb1c171ba99	S	8	proc@0x00=4984645b460455b1;data@0x04=4984645b460455b1
 Y	1672cd24d95a6322	A	96	e66c3fe7a26762a7
 Y	16e8f0c69cbffd9c	P	*long long
+Y	170c2389da898b47	A	1024	15471f5cb5c3e14f
 Y	1711184dafdc3d58	S	28	kind@0x00=b34e18f570e7c710;r@0x04=af71dbb3906120f5;a@0x0c=b34e18f570e7c710;b@0x10=b34e18f570e7c710;poly@0x14=4984645b460455b1;rgn@0x18=4984645b460455b1
 Y	1724dcb6ad99ad45	A	768	4984645b460455b1
 Y	1732e80c7bd2666d	S	80	mv@0x00=87fd27623c6e4f65;time@0x08=b34e18f570e7c710;label@0x0c=47691214f2152784
@@ -2843,6 +2858,7 @@ Y	536fe67bd2862081	A	16384	91523d08f9a9a71e
 Y	537119adf1098da2	P	*font_rec
 Y	53893e4d7f12a9f3	A	24	34bfd8af0129313d
 Y	53ad6b2e695a7bc2	P	*pict_survey
+Y	53afd68b87277df4	A	64	715520747f553bff
 Y	54346533310132a8	S	32	ci@0x00=4984645b460455b1;desc_h@0x04=4984645b460455b1;params@0x08=4984645b460455b1;cap@0x0c=4984645b460455b1;pixels@0x10=4984645b460455b1;w@0x14=b34e18f570e7c710;h@0x18=b34e18f570e7c710;prepared@0x1c=a6aba2e36699f918
 Y	543ee946135e19cf	S	296	shown@0x00=2814ba0914fb324c;queue@0x28=0974796a4c8d2062
 Y	54535e27c5b20ed5	S	40	id_signature@0x00=4984645b460455b1;id@0x04=b34e18f570e7c710;command@0x08=4984645b460455b1;color_proc@0x0c=4984645b460455b1;drag_tracking@0x10=a6aba2e36699f918;props@0x18=e94ddcf51370257d;nprops@0x20=b34e18f570e7c710
@@ -3015,6 +3031,7 @@ Y	710437e7a546662a	A	512	0a8c63534ea8bcfa
 Y	7132fc303af74ae6	A	16	32618f9a8bd7e0fc
 Y	71357993518c8a5c	P	*r3d_vertex
 Y	71479c0e653401fe	A	14	7effd32c018d4d0e
+Y	715520747f553bff	S	12	client@0x00=4984645b460455b1;key@0x04=4984645b460455b1;block@0x08=4984645b460455b1
 Y	716338e97cdf2be3	A	2	0d073b89c39ded57
 Y	71671f80d1462d43	P	*cell
 Y	7168515c933d3865	P	*q3elem
@@ -3490,6 +3507,7 @@ Y	c419bd2f5f6b3d91	A	16	5a65d3ffa2c80920
 Y	c448c27e59a54535	S	24	off@0x00=6fce0cd82d5f48e1;kind@0x02=6fce0cd82d5f48e1;count@0x08=4e6b49877cd40551;elem@0x10=f2cbb0dabc65415e
 Y	c44e8078d704125c	A	1120	71afa73e9abbc280
 Y	c46bbc947f0805e0	S	288	v@0x00=7c436f60b3b64d2e;depth@0xcc=2f30739a97d4ec61;texture@0xd0=b34e18f570e7c710;clamp_u@0xd4=a6aba2e36699f918;clamp_v@0xd5=a6aba2e36699f918;has_state@0xd6=a6aba2e36699f918;s@0xd8=d1474266ff0b4eab
+Y	c47417b7ff23b7e1	A	38	4984645b460455b1
 Y	c4abe54042b9fc25	A	320	2f30739a97d4ec61
 Y	c51cf43bb98cfcbb	A	11	3f8fbaebd5612a91
 Y	c522e00847b6c7f8	S	48	ref@0x00=4984645b460455b1;fire@0x08=0a8c63534ea8bcfa;interval@0x10=0a8c63534ea8bcfa;upp@0x18=4984645b460455b1;data@0x1c=4984645b460455b1;busy@0x20=a6aba2e36699f918;dead@0x21=a6aba2e36699f918;next@0x28=cd5ea77d60e86b52

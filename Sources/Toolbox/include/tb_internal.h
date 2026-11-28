@@ -1773,6 +1773,12 @@ uint32_t aslm_call68(gaddr code, int n, const uint32_t *args);
 /* The root's function or class routine at an index for PowerPC callers (a transition
  * vector), 0 if not the root's ("!$fset", "!$dyna", "!$stdp", "!$plnt"). */
 gaddr aslm_root_routine_ppc(const char *id, int index);
+/* The root's routine for a stub of a kind (0 a class's destructor, 1 a constructor by its
+ * place in the export table, 2 a virtual method by its vtable slot, 3 a function, 4 a
+ * class's other method by its place in its list), 68k or PowerPC; 0 if none.  The root
+ * classes' operations of task schedulers run at task time (SystemTask). */
+gaddr aslm_root_export(const char *id, int kind, int index, bool ppc);
+void aslm_task_time(void);
 /* A routine 68k code gave Open Transport to call later is 68k code, whichever ISA the program runs. */
 bool ot_is_68k_proc(gaddr p);
 bool ot_68k_find(const char *name, char lib[64], int *index, char *conv, char sig[24], char *ret);

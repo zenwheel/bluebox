@@ -16,8 +16,8 @@
  *   $64  LoadLibraryManager (68k, D0 1 load, 2 unload): ours is there
  *        already
  *   $78  the dispatcher for a class's destructor stubs, $7C its
- *        constructors', $80 its other methods', $88 a function set's
- *        functions'
+ *        constructors', $80 its virtual methods', $84 its other
+ *        methods', $88 a function set's functions'
  *
  * A stub record (16 bytes, in the caller's globals): +0 the routine once
  * bound (the stub jumps there directly after), +4 the ID record of the
@@ -77,9 +77,11 @@
  * and flags.  A constructor stub's index is its place in the table (#1
  * NewObject's, #3 the first of the class's own: what Apple's support
  * libraries' NewObject constructors call, and the root classes' numbers
- * in RealPlayer G2's glue), a destructor stub's the destructor; a method
- * stub's is taken as its slot in a PowerPC vtable (one more in a 68k one),
- * which no library in the archive was seen to use.
+ * in RealPlayer G2's glue), a destructor stub's the destructor; a virtual
+ * method stub's (the $80 dispatcher) its vtable slot, as Apple's manager
+ * takes it for both processors (8-byte entries, the routine at +4, for a
+ * class whose flags' low byte is 1, Symantec's layout), and another
+ * method's (the $84 dispatcher) its place in the table's +0 list, from 0.
  * The library's own calls to other libraries go through stubs as a
  * program's do; its 'libi' resource lists the ID records it uses (A5
  * offsets after a 12-byte header).
@@ -569,22 +571,31 @@ gaddr aslm_set_routine(int si, int index)
     return rd32(S->exports + 4 * (uint32_t)index);
 }
 
-/* A class's routine for a stub of a kind (0 destructor, 1 constructor, 2
- * method), as the header says; 0 if none. */
+/* A class's routine for a stub of a kind (ASLM_K_*), as the header says;
+ * 0 if none. */
 gaddr aslm_class_routine(int si, int kind, int index)
 {
     if (!aslm_set_ready(si))
         return 0;
     aslm_set *S = &aslm_sets[si];
-    if (index < 0 || index > 255)
+    if (index < 0 || index > 0x7FFF)
         return 0;
-    if (kind == 0) /* the destructor's (#0 or #2) */
+    if (kind == ASLM_K_DTOR) /* the destructor's (#0 or #2) */
         return S->exports ? rd32(S->exports + 8) : 0;
-    if (kind == 1) /* a constructor's: its place in the table (#1 NewObject's, #3 on the class's own) */
+    if (kind == ASLM_K_CTOR) /* a constructor's: its place in the table (#1 NewObject's, #3 on the class's own) */
         return S->exports && index >= 1 ? rd32(S->exports + 4 * (uint32_t)index) : 0;
+    if (kind == ASLM_K_METHOD) { /* the export table's +0 list, from 0 */
+        gaddr methods = S->exports ? rd32(S->exports) : 0;
+        return methods ? rd32(methods + 4 * (uint32_t)index) : 0;
+    }
     if (!S->vtable)
         return 0;
-    return rd32(S->vtable + 4 * (uint32_t)(index + (S->ppc ? 0 : 1)));
+    /* a virtual method: its vtable slot, as Apple's manager finds it by
+     * the flags' low byte (1: Symantec's 8-byte entries, the routine at
+     * +4; else 4-byte ones) */
+    if ((aslm_class_flags(si) & 0xFF) == 1)
+        return rd32(S->vtable + 8 * (uint32_t)index + 4);
+    return rd32(S->vtable + 4 * (uint32_t)index);
 }
 
 /* A function set's routine by its name, 0 if none (GetFunctionPointer). */
@@ -661,7 +672,7 @@ void aslm_set_exports(uint32_t cookie, gaddr table)
  * gives its exports to. */
 enum { VT_MANAGER, VT_LIBRARY, VT_TABLES };
 static gaddr g68, root68, vt68, libside68, vtlib68;
-static gaddr disp68[4]; /* the dispatchers at $78, $7C, $80, $88 */
+static gaddr disp68[ASLM_KINDS]; /* the dispatchers at $78, $7C, $80, $88, $84 */
 static gaddr vt_stub[ASLM_VT_SLOTS];
 static gaddr vtlib_stub[ASLM_VT_SLOTS];
 static gaddr missing68, loader_stub;
@@ -670,14 +681,10 @@ gaddr aslm_root68(void) { return root68; }
 gaddr aslm_global68(void) { return g68; }
 gaddr aslm_library_side68(void) { return libside68; }
 
-static int vt_slot_of(cpu68k *c, int table)
-{
-    const gaddr *stubs = table == VT_LIBRARY ? vtlib_stub : vt_stub;
-    for (int i = 0; i < ASLM_VT_SLOTS; i++)
-        if (stubs[i] == c->op_pc)
-            return i * 4;
-    return -1;
-}
+/* A slot's offset, from its native's trap word (bit 11 set so the trap
+ * dispatcher passes it as it is; the slot below): known however the
+ * slot is reached (a jump, or Mixed Mode from native code). */
+static int vt_slot_of(uint16_t tw) { return (tw & 0x0800) ? (int)(tw & 0x7F) * 4 : -1; }
 
 /* A client: the program, or a library of its, that called
  * InitLibraryManager.  Its TLibraryManager is a block of ours. */
@@ -841,29 +848,20 @@ static const struct {
                { VT_MANAGER, 0x50, mgr_0x50 } };
 
 /* The others: which slot it is from the stub run (logged as not supported). */
-static void mgr_other(cpu68k *c, uint16_t tw)
-{
-    (void)tw;
-    mgr_call(c, vt_slot_of(c, VT_MANAGER));
-}
+static void mgr_other(cpu68k *c, uint16_t tw) { mgr_call(c, vt_slot_of(tw)); }
 
-static void lib_other(cpu68k *c, uint16_t tw)
-{
-    (void)tw;
-    lib_call(c, vt_slot_of(c, VT_LIBRARY));
-}
+static void lib_other(cpu68k *c, uint16_t tw) { lib_call(c, vt_slot_of(tw)); }
 
 static gaddr make_vtable68(int table, gaddr *stubs)
 {
     gaddr vt = tb_NewPtr(4 * ASLM_VT_SLOTS, true, true);
     for (int i = 0; vt && i < ASLM_VT_SLOTS; i++) {
-        char nm[48];
-        snprintf(nm, sizeof nm, "%s +$%02X", table == VT_LIBRARY ? "ASLM library call" : "TLibraryManager", i * 4);
         native_fn fn = table == VT_LIBRARY ? lib_other : mgr_other;
         for (unsigned k = 0; k < sizeof vt_fns / sizeof vt_fns[0]; k++)
             if (vt_fns[k].table == table && vt_fns[k].slot == i * 4)
                 fn = vt_fns[k].fn;
-        stubs[i] = native_register(fn, nm, 0);
+        stubs[i] = native_register(fn, table == VT_LIBRARY ? "ASLM library call" : "TLibraryManager",
+                                   (uint16_t)(0x0800 | i));
         wr32(vt + 4 * (uint32_t)i, stubs[i]);
     }
     return vt;
@@ -899,7 +897,12 @@ gaddr aslm_class_counter(int si)
 void aslm_dispatch68(cpu68k *c, int kind)
 {
     gaddr rec = c->a[0], idrec = rd32(rec + 4);
-    int index = (int16_t)rd16(rec + 12);
+    int index = rd16(rec + 12);
+    if ((kind == ASLM_K_VIRTUAL) && (index & 0x8000)) { /* a second parent's method: not kept apart */
+        LOGF(LOG_UNIMPL, "aslm: a stub for a method of a class's parent #%d (multiple inheritance) taken as the class's\n",
+             (int16_t)rd16(rec + 14));
+        index &= 0x7FFF;
+    }
     char id[ASLM_ID_LEN];
     aslm_cstr(idrec + ASLM_IDREC_ID, id, sizeof id);
     int si = -1;
@@ -912,12 +915,12 @@ void aslm_dispatch68(cpu68k *c, int kind)
     LOGF(LOG_TRAPS, "aslm: %s #%d -> %08X\n", id, index, target);
     wr32(rec, target);
     aslm_note_bound(rec, si, c->d[0]); /* D0 the caller's TLibraryManager */
-    if (kind == 0 || kind == 1) { /* a destructor's or constructor's: the count */
+    if (kind == ASLM_K_DTOR || kind == ASLM_K_CTOR) { /* a destructor's or constructor's: the count */
         gaddr k = aslm_class_counter(si);
         if (k) {
             if (!rd32(idrec))
                 wr32(idrec, k);
-            if (kind == 1)
+            if (kind == ASLM_K_CTOR)
                 wr32(k + 8, rd32(k + 8) + 1);
             else if (rd32(k + 8))
                 wr32(k + 8, rd32(k + 8) - 1);
@@ -930,13 +933,14 @@ static void dispatch_dtor68(cpu68k *c, uint16_t tw) { (void)tw, aslm_dispatch68(
 static void dispatch_ctor68(cpu68k *c, uint16_t tw) { (void)tw, aslm_dispatch68(c, 1); }
 static void dispatch_method68(cpu68k *c, uint16_t tw) { (void)tw, aslm_dispatch68(c, 2); }
 static void dispatch_function68(cpu68k *c, uint16_t tw) { (void)tw, aslm_dispatch68(c, 3); }
+static void dispatch_nonvirtual68(cpu68k *c, uint16_t tw) { (void)tw, aslm_dispatch68(c, 4); }
 
 /* The routine of a class or function set at an index for 68k code: ours
  * (the root's, Open Transport's) or a library's. */
 gaddr aslm_resolve68(const char *id, uint16_t version, int kind, int index, int *set_out)
 {
     (void)version;
-    gaddr t = aslm_root_routine68(id, index);
+    gaddr t = aslm_root_export(id, kind, index, false);
     if (t)
         return t;
     t = ot_68k_routine(id, index);
@@ -980,10 +984,12 @@ void aslm_prepare68(void)
             return;
         wr32(libside68, vtlib68);
         root68 = new_manager68(0);
-        static const char *const names[4] = { "ASLM destructor dispatch", "ASLM constructor dispatch",
-                                              "ASLM method dispatch", "ASLM function dispatch" };
-        static const native_fn fns[4] = { dispatch_dtor68, dispatch_ctor68, dispatch_method68, dispatch_function68 };
-        for (int k = 0; k < 4; k++) {
+        static const char *const names[ASLM_KINDS] = { "ASLM destructor dispatch", "ASLM constructor dispatch",
+                                                       "ASLM method dispatch", "ASLM function dispatch",
+                                                       "ASLM non-virtual method dispatch" };
+        static const native_fn fns[ASLM_KINDS] = { dispatch_dtor68, dispatch_ctor68, dispatch_method68,
+                                                   dispatch_function68, dispatch_nonvirtual68 };
+        for (int k = 0; k < ASLM_KINDS; k++) {
             disp68[k] = native_register(fns[k], names[k], 0);
             wr32(g68 + aslm_dispatch_at[k], disp68[k]);
         }
@@ -1025,6 +1031,7 @@ void aslm_reset(void)
     scanned = false;
     scan_app[0] = 0;
     aslm_root_reset();
+    aslm_rootc_reset();
     aslm_ppc_reset();
     aslm_class_reset();
 }

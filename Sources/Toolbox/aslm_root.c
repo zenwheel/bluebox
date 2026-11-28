@@ -25,7 +25,6 @@
  * index is its PowerPC vtable slot; a class's destructor stub's index 0,
  * its constructors' the indices after):
  *
- *   TDynamic "!$dyna": #1 its constructor, #2-#8 its virtual methods
  *   TStandardPool "!$stdp": #1 its constructor (on the room
  *       NewPoolMemory gave).  A pool's vtable: 1 its destructor (this,
  *       flags: 1 the pool's own room freed too), 2-8 TDynamic's, 9
@@ -36,9 +35,9 @@
  *   TPoolNotifier "!$plnt": #3 its constructor (pool, size), #9 Notify
  *       and #10 GrowBy, the defaults a subclass inherits.
  *
- * The others ASLM's root exported (the collections, iterators and
- * schedulers) are logged as not there when a program asks; a library's
- * subclass of one gets a vtable of logged entries for it (aslm_class.c).
+ * TDynamic and the others ASLM's root exported (the collections,
+ * iterators, operations, notifiers and schedulers) are aslm_coll.c's;
+ * aslm_root_export finds a stub's routine by its kind in either file.
  * A vtable's slots are at the same offsets for both processors (Apple's
  * 68k manager calls a pool's Allocate at +$24, slot 9, as PowerPC code
  * does): the head entry at 0 (the class's record), the destructor at 4.
@@ -97,7 +96,7 @@ bool aslm_root_has(const char *id)
     for (int k = 0; k < ROOT_POOLVT; k++)
         if (!strcmp(root_ids[k], id))
             return true;
-    return false;
+    return aslm_rootc_has(id);
 }
 
 static gaddr client_or_root(void) { return current_client ? current_client : aslm_root68(); }
@@ -310,12 +309,10 @@ static uint32_t root_call(root_kind kind, int index, const uint32_t *a, bool ppc
             return root_call(ROOT_DYNA, index, a, ppc, a5);
         LOGF(LOG_UNIMPL, "aslm: TPoolNotifier #%d not supported%s\n", index, ppc ? " (PowerPC)" : "");
         return 0;
-    case ROOT_DYNA:
+    case ROOT_DYNA: /* TDynamic's virtual methods, as the pools have them */
         if (index == 1)
             return a[0];
-        if (index != 0)
-            LOGF(LOG_UNIMPL, "aslm: TDynamic's virtual method #%d called%s\n", index, ppc ? " (PowerPC)" : "");
-        return 0;
+        return aslm_dynamic_method(index, a, ppc);
     default:
         return 0;
     }
@@ -335,24 +332,25 @@ static void return_c(cpu68k *c, uint32_t result)
 
 static uint32_t arg68(cpu68k *c, int i) { return rd32(c->a[7] + 4 + 4 * (uint32_t)i); }
 
-static bool which68(cpu68k *c, root_kind *kind, int *index)
+/* A stub's export: its kind and index in its trap word (bit 11 set so the
+ * trap dispatcher passes it as it is), so it is known however it is
+ * reached (a jump, or Mixed Mode from native code). */
+static uint16_t tw_of(root_kind k, int index) { return (uint16_t)(0x0800 | (unsigned)k << 6 | (unsigned)index); }
+
+static bool which68(uint16_t tw, root_kind *kind, int *index)
 {
-    for (int k = 0; k < ROOT_KINDS; k++)
-        for (int i = 0; i < ROOT_INDICES; i++)
-            if (stubs68[k][i] && stubs68[k][i] == c->op_pc) {
-                *kind = (root_kind)k;
-                *index = i;
-                return true;
-            }
-    return false;
+    if (!(tw & 0x0800) || ((tw >> 6) & 0x1F) >= ROOT_KINDS)
+        return false;
+    *kind = (root_kind)((tw >> 6) & 0x1F);
+    *index = tw & 0x3F;
+    return true;
 }
 
 static void root68(cpu68k *c, uint16_t tw)
 {
-    (void)tw;
     root_kind kind;
     int index;
-    if (!which68(c, &kind, &index)) {
+    if (!which68(tw, &kind, &index)) {
         return_c(c, 0);
         return;
     }
@@ -390,18 +388,24 @@ static void root68(cpu68k *c, uint16_t tw)
 
 static gaddr stub68(root_kind k, int index)
 {
-    if (!stubs68[k][index]) {
-        char nm[64];
-        snprintf(nm, sizeof nm, "ASLM %s #%d", root_ids[k], index);
-        stubs68[k][index] = native_register(root68, nm, 0);
-    }
+    if (!stubs68[k][index])
+        stubs68[k][index] = native_stub_for(root68, "ASLM root", tw_of(k, index));
     return stubs68[k][index];
+}
+
+/* The old numbering (a constructor #1, a TDynamic's methods by slot):
+ * TDynamic is aslm_coll.c's. */
+static gaddr dyna_legacy(int index, bool ppc)
+{
+    return aslm_rootc_routine("!$dyna", index == 1 ? ASLM_K_CTOR : index ? ASLM_K_VIRTUAL : ASLM_K_DTOR, index, ppc);
 }
 
 gaddr aslm_root_routine68(const char *id, int index)
 {
     if (index < 0 || index >= ROOT_INDICES)
         return 0;
+    if (!strcmp(id, "!$dyna"))
+        return dyna_legacy(index, false);
     for (int k = 0; k < ROOT_POOLVT; k++)
         if (!strcmp(root_ids[k], id)) {
             if (!pool_vt68) {
@@ -487,6 +491,8 @@ gaddr aslm_root_routine_ppc(const char *id, int index)
 {
     if (index < 0 || index >= ROOT_INDICES)
         return 0;
+    if (!strcmp(id, "!$dyna"))
+        return dyna_legacy(index, true);
     for (int k = 0; k < ROOT_POOLVT; k++)
         if (!strcmp(root_ids[k], id)) {
             if (!pool_vt_ppc) {
@@ -501,12 +507,12 @@ gaddr aslm_root_routine_ppc(const char *id, int index)
 
 /* ---- Vtables and pools for the class registry (aslm_class.c) ---- */
 
-static gaddr dyna_vt68, dyna_vt_ppc, plnt_vt68, plnt_vt_ppc;
+static gaddr plnt_vt68, plnt_vt_ppc;
 
 static gaddr routine(root_kind k, int index, bool ppc) { return ppc ? tv_of(k, index) : stub68(k, index); }
 
-/* A root class's vtable: TDynamic's (its destructor, then its seven
- * methods), TStandardPool's, TPoolNotifier's (Notify 9, GrowBy 10). */
+/* A root class's vtable: TStandardPool's, TPoolNotifier's (Notify 9,
+ * GrowBy 10), TDynamic's (aslm_coll.c's). */
 gaddr aslm_root_vtable(const char *id, bool ppc)
 {
     if (!strcmp(id, "!$stdp")) {
@@ -514,15 +520,16 @@ gaddr aslm_root_vtable(const char *id, bool ppc)
             ppc ? aslm_root_routine_ppc(id, 0) : aslm_root_routine68(id, 0);
         return ppc ? pool_vt_ppc : pool_vt68;
     }
-    bool dyna = !strcmp(id, "!$dyna");
-    if (!dyna && strcmp(id, "!$plnt"))
+    if (!strcmp(id, "!$dyna"))
+        return aslm_rootc_vtable(id, ppc);
+    if (strcmp(id, "!$plnt"))
         return 0;
-    gaddr *vt = dyna ? (ppc ? &dyna_vt_ppc : &dyna_vt68) : (ppc ? &plnt_vt_ppc : &plnt_vt68);
+    gaddr *vt = ppc ? &plnt_vt_ppc : &plnt_vt68;
     if (*vt)
         return *vt;
     *vt = tb_NewPtr(4 * POOL_SLOTS, true, true);
-    for (int s = 1; *vt && s < (dyna ? 9 : 11); s++) {
-        root_kind k = s >= 2 && s <= 8 ? ROOT_DYNA : dyna ? ROOT_DYNA : ROOT_PLNT;
+    for (int s = 1; *vt && s < 11; s++) {
+        root_kind k = s >= 2 && s <= 8 ? ROOT_DYNA : ROOT_PLNT;
         wr32(*vt + 4 * (uint32_t)s, routine(k, s == 1 ? 0 : s, ppc));
     }
     return *vt;
@@ -569,11 +576,44 @@ gaddr aslm_pool_allocate(gaddr pool, uint32_t size, bool ppc)
     return ppc ? ppc_call(fn, a, 2) : aslm_call68(fn, 2, a);
 }
 
+/* The function set's and the pools' routines for a stub of a kind: a
+ * function by its index; TStandardPool's and TPoolNotifier's destructor,
+ * constructors (#1, TPoolNotifier's #3) and virtual methods by slot. */
+gaddr aslm_root_export_old(const char *id, int kind, int index, bool ppc)
+{
+    bool fset = !strcmp(id, "!$fset"), stdp = !strcmp(id, "!$stdp"), plnt = !strcmp(id, "!$plnt");
+    if ((!fset && !stdp && !plnt) || index < 0 || index >= ROOT_INDICES)
+        return 0;
+    if (fset)
+        return kind == ASLM_K_FUNCTION ? (ppc ? aslm_root_routine_ppc(id, index) : aslm_root_routine68(id, index)) : 0;
+    aslm_root_vtable(id, ppc);
+    switch (kind) {
+    case ASLM_K_DTOR:
+        return routine(stdp ? ROOT_STDP : ROOT_PLNT, 0, ppc);
+    case ASLM_K_CTOR:
+        if (stdp)
+            return index == 1 ? routine(ROOT_STDP, 1, ppc) : 0;
+        return index >= 1 && index <= 3 ? routine(ROOT_PLNT, index, ppc) : 0;
+    case ASLM_K_VIRTUAL: {
+        gaddr vt = aslm_root_vtable(id, ppc);
+        return vt && index >= 1 && index < (stdp ? POOL_SLOTS : 11) ? rd32(vt + 4 * (uint32_t)index) : 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+gaddr aslm_root_export(const char *id, int kind, int index, bool ppc)
+{
+    gaddr r = aslm_root_export_old(id, kind, index, ppc);
+    return r ? r : aslm_rootc_routine(id, kind, index, ppc);
+}
+
 void aslm_root_reset(void)
 {
     memset(stubs68, 0, sizeof stubs68);
     memset(tv_ppc, 0, sizeof tv_ppc);
     pool_vt68 = pool_vt_ppc = 0;
-    dyna_vt68 = dyna_vt_ppc = plnt_vt68 = plnt_vt_ppc = 0;
+    plnt_vt68 = plnt_vt_ppc = 0;
     current_client = 0;
 }

@@ -217,8 +217,25 @@ bluebox install --standalone SimpleText
 bluebox export SimpleText --to ~/Desktop
 ```
 
+The program's folder is carried as AppleDouble files whose sidecars are
+named `.ad_` so zipping keeps them. With `--as-image` (also a checkbox in
+Export as App…) it is carried as one file instead, `Program.hfs`: an HFS
+disk holding every fork and the Finder's information of every file, which a
+zip, a file server or a copy to a non-Mac disk can't part from the file.
+The first launch opens the disk and copies its files to Application
+Support as above (the image is only read, so the signature stays valid):
+
+```sh
+bluebox export SimpleText --to ~/Desktop --as-image
+```
+
+HFS limits apply to an image: names of at most 31 characters (the export
+says which one is longer) and 2 GB. A program that came from a disk image or CD
+carries that disk's files, in either form.
+
 It prints whether the bundle refers to anything outside itself (it
-shouldn't: only macOS's own libraries). Playing QuickTime movies our
+shouldn't: only macOS's own libraries; with `--as-image` it also checks
+that the image is inside and opens). Playing QuickTime movies our
 decoders don't handle still needs VLC on that Mac, as it does here.
 
 Signing: a standalone bundle is signed ad hoc by default, which opens on
@@ -241,6 +258,18 @@ is signed from the inside out with the hardened runtime and Blue Box's
 entitlements (the translators' JIT, the microphone and camera, Apple
 events), checked with `codesign --verify --deep --strict`, zipped with
 `ditto`, sent with `notarytool submit --wait` and stapled.
+
+To check an exported application on a second Mac (one with no Blue Box and
+no developer tools): zip it on this Mac with Finder's Compress (or
+`ditto -c -k --keepParent "Name.app" Name.zip`), copy the zip over, double-click
+it to unzip, drag the application to Applications or the Desktop and open it.
+If it is ad hoc signed, Gatekeeper says it can't be checked: Control-click →
+Open → Open (or System Settings → Privacy & Security → Open Anyway); a
+notarized one opens without that. It should show its own icon and name in
+the Dock and the menu bar, open a document dropped on its icon, and keep
+what the program saves (preferences, saved files) across quitting and
+opening again. Its files are in `~/Library/Application Support/<bundle id>`
+(the id is printed by `bluebox export`); delete that folder to start fresh.
 
 The shell is a window listing the library's applications with their
 settings. Its sidebar's search field finds applications by name or folder,
@@ -445,7 +474,13 @@ Shut Down open again next time (kept in Blue Box's catalog beside
 Macintosh HD, as the Finder writes them). A Finder's run puts a link to the
 Finder in Blue Box's System Folder, and stand-ins for the extensions Mac OS
 8's Finder checks for at Shut Down (Appearance Extension, Text Encoding
-Converter), which Blue Box has built in. Get Info's Locked is the host
+Converter) and the System file, which Blue Box has built in (the empty
+`System` there stands for Blue Box's own; Mac OS 8 badges the System
+Folder from it). A disk mounted while the Finder runs (a disk image a
+program's driver serves, an AppleShare volume from the Chooser) shows on
+its desktop at once, and the Finder is asked before a volume is ejected or
+put away, so it can close what it has open there or say it is busy with
+it. Get Info's Locked is the host
 file's own lock (Locked in the macOS Finder too), the label names and
 colours set in the Labels control panel are kept, and About This Macintosh
 shows the machine and what the system uses.
@@ -455,7 +490,8 @@ those INITs (files, or names in the System Folder's Extensions folder) at
 each of its launches, and `bluebox set <app> shared-heap on` shares its
 system heap with the other runs that share theirs (blocks a program makes
 and handles with NewPtrSys and NewHandleSys, and Gestalt selectors
-pointing into them, are seen by its siblings). A desk accessory chosen from a program's Apple menu opens in
+pointing into them, are seen by its siblings, PowerPC and CFM-68K programs'
+too, and code one changes there runs changed in the others). A desk accessory chosen from a program's Apple menu opens in
 that program's run; opened from the Finder, it is a run of its own.
 
 ### Apple Events
@@ -901,21 +937,25 @@ Shared Library Manager, for 68k and PowerPC programs alike: Apple's
 the run that asks for it, and unloaded again when the last part of the
 program that used it lets it go. Programs can make a library's objects by
 their class ID (NewObject), ask which classes there are and cast objects
-between them. ASLM's own support libraries (collections, timers,
-schedulers) are Apple's, not Blue Box's: a program that needs them finds
-them when Apple's "Shared Library Manager" and "Shared Library Manager
-PPC" files (with their resource forks) are put in the Extensions folder,
-`~/Library/Application Support/Blue Box/Macintosh HD/System
-Folder/Extensions`, or beside the program. The root classes those support
-libraries build on (TCollection, TSimpleList, the schedulers) aren't Blue
-Box's yet: their methods are logged as missing when called.
-
-A plug-in that needs a library found nowhere is
-refused, as the Code Fragment Manager refused it, and the program goes on
-without it (QuarkXPress skips an XTension whose library is missing); the
-log names the library (`cfm: ... not loaded: it needs library ...`). A
-program that needs one itself still starts, and stops naming the library
-when it first calls it.
+between them. The manager's own classes are Blue Box's too: its lists,
+hash lists and their iterators, match and hash objects, semaphores,
+operations, notifiers and schedulers (a task scheduler's operations run
+at SystemTask time), laid out as Apple's so libraries built on them work.
+ASLM's support libraries (TArray, TLinkedList, timers) are Apple's, not
+Blue Box's: a program that needs them finds them when Apple's "Shared
+Library Manager" and "Shared Library Manager PPC" files (with their
+resource forks) are put in the Extensions folder, `~/Library/Application
+Support/Blue Box/Macintosh HD/System Folder/Extensions`, or beside the
+program. A library that asks for the application's own fragment from its
+file (GetDiskFragment) gets the running application, as on a Mac, so
+plug-ins that call back into their program find its state: RealPlayer
+G2's installer opens its setup wizard full size and goes through its
+pages. A plug-in that needs a library found nowhere is refused, as the
+Code Fragment Manager refused it, and the program goes on without it
+(QuarkXPress skips an XTension whose library is missing); the log names
+the library (`cfm: ... not loaded: it needs library ...`). A program that
+needs one itself still starts, and stops naming the library when it
+first calls it.
 
 Apple's own libraries are Blue Box's and need no copies: vecLib, for
 instance (Mac OS 9's vDSP FFTs and filters, BLAS, vector maths and big
@@ -1069,12 +1109,27 @@ client calls (endpoints, `OTConnect`, `OTSnd`, `OTRcv`, DNS through
 `OTInetStringToAddress`, notifiers as ordinary functions, options with
 `OTOptionManagement` in host order); the Sound Manager (`SndNewChannel`,
 `SndDoCommand` with callbacks, `SndPlay` of a `'snd '` resource,
-`SndPlayDoubleBuffer`, `SysBeep`); the Scrap Manager (`PutScrap`,
+`SndPlayDoubleBuffer`, `SysBeep`, `SndAddModifier` with a native
+modifier); the Scrap Manager (`PutScrap`,
 `GetScrap` and Carbon's `PutScrapFlavor` ...); the List Manager; and a
 program's own definition procedures: `RegisterWindowDefinition` (and its
 Control, Menu and List counterparts) makes a native function the WDEF,
 CDEF, MDEF or LDEF of that resource ID, and `SetDialogItem` takes a
-native user item. That is about 700
+native user item. Carbon's way needs no resource: `CreateCustomWindow` and
+`CreateCustomControl` take the native procedure in a spec (a control's
+settings in a `Collection`, which the SDK has too):
+
+```c
+WindowDefSpec spec = { kWindowDefProcPtr, { NewWindowDefUPP(my_wdef) } };
+CreateCustomWindow(&spec, kDocumentWindowClass, kWindowStandardDocumentAttributes, &bounds, &window);
+```
+
+Open Transport's `OTRcv` and `OTRcvUData` can hand back a chain of
+`OTBuffer` (pass `kOTNetbufDataIsOTBufferStar` as the size and the address
+of an `OTBuffer *`), read with `OTReadBuffer` and given back with
+`OTReleaseBuffer`; `PBHGetVolParms` fills a `GetVolParmsInfoBuffer`; and
+`CustomGetFile` and `CustomPutFile` take native hooks, filters and your own
+data pointer (`NewDlgHookYDUPP`, `NewFileFilterYDUPP` ...). That is about 700
 calls, most of them generated by `Generators/sdk.py` from
 `Generators/defs/sdk.yaml` (adding a call is usually one line there), with
 Open Transport and the File Manager's high-level glue written by hand on top.
