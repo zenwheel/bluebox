@@ -386,6 +386,76 @@ Native programs written with the SDK take and send them the same way, and
 `bluebox install --native` makes one's bundle scriptable (see
 [Writing new programs](#writing-new-programs-the-native-sdk)).
 
+Blue Box.app itself is scriptable too, with a dictionary of its own (Script
+Editor's File › Open Dictionary… shows it). Its objects:
+
+| Class | What it is | Properties |
+|---|---|---|
+| `program` | An application in the library or on Macintosh HD | `name`, `id` and `path` (its POSIX path), `file`, `creator type`, `file type`, `kind`, `architecture`, `place`, `folder`, `run`, `settings`, `known settings`; elements `document` |
+| `document` | A classic document of its program's creator in the program's folder | `name`, `id`, `path`, `file`, `creator type`, `file type`, `kind` |
+| `run` | A program running, suspended or hibernated | `name`, `id` and `process id`, `creator type`, `program`, `program path`, `state` (`running`, `suspended` or `hibernated`), `frontmost`, `launched by`, `started`, `snapshot path` |
+| `snapshot` | A hibernated snapshot or save point (File › Hibernated Snapshots…) | `name`, `id`, `path`, `file`, `program path`, `saved`, `save point`, `resumable`, `offered`, `size`, `details` |
+
+The application has `library` and `disk` (their folders' paths) and
+`default settings`, and elements `program`, `run` and `snapshot`; `count`,
+`exists`, `properties`, `every … whose …` and AppleScript's other reference
+forms work on all of them. Its commands do what the shell and the command
+line do:
+
+| Command | |
+|---|---|
+| `open` | A program runs (or comes forward); a document opens in its program, or the one `using` names; a folder opens in a browser window; an archive or disk image is imported. Files dropped on the Dock icon are still imported. |
+| `quit run …` | Asks the run to quit, as its own Quit does. Plain `quit` quits Blue Box. |
+| `quit all` | Asks every run to quit, as `bluebox quit-all` does; true when they all did. |
+| `suspend`, `resume` | As the shell's buttons. `resume` wakes a hibernated run from its newest snapshot, or resumes a `snapshot` in a run of its own. |
+| `hibernate run …` | Saves it to a snapshot and ends its process; returns the snapshot's path. |
+| `screenshot run … in FILE` | Writes its screen as a PNG. |
+| `import FILES` | As `bluebox import` (`with replacing` is `--force`); returns the library entries made. |
+| `install PROGRAM` | As `bluebox install`: `to FOLDER`, `named NAME`, `with standalone`, `with background`; returns the bundle's path. |
+| `export PROGRAM` | As `bluebox export`, on the Desktop unless `to FOLDER` says where: `named`, `bundle identifier`, `signing identity`, `with background`; returns the bundle's path. |
+| `send event "CLASSID" to RUN` | A raw Apple Event to a running classic program, as another program would send it (`with data`, `with parameters`, `without waiting for reply`, `giving up after`); returns the program's result, and its error is the script's. |
+
+A program's `settings` (and the application's `default settings`) are a
+record named and valued as `bluebox set` takes them. Setting it changes only
+the settings given (`"default"` unsets one), and a value `bluebox set` would
+refuse is the script's error. `known settings` are the compatibility
+matrix's values for the program (docs/OPTIONS.md).
+
+```applescript
+tell application "Blue Box"
+    open program "SimpleText"
+    open document "Read Me" of program "SimpleText"
+    open POSIX file "/Users/me/Downloads/Lemmings.sit"   -- imported
+    get name of every run whose state is suspended
+    get settings of program "Lemmings"                   -- {|depth|:"8", ...}
+    set settings of program "Lemmings" to {|depth|:"8", |timing|:"accurate"}
+    set snap to hibernate run "SimpleText"               -- the snapshot's path
+    resume program "SimpleText"
+    screenshot run "SimpleText" in POSIX file "/tmp/SimpleText.png"
+    send event "coregetd" to run "SimpleText" with data «class cwor» 1 of «class docu» 1
+    send event "aevtodoc" to run "SimpleText" with data {POSIX file "/tmp/Letter"}
+    install program "SimpleText" with standalone
+    quit run "SimpleText"
+end tell
+```
+
+`send event` names the event by its class and ID, eight characters; its data
+and `with parameters` (a record keyed by four-character codes,
+`{|rtyp|:«class TEXT»}`) go to the program as written, so object specifiers
+are in raw codes, as with `bluebox send --script`. From a terminal:
+
+```sh
+osascript -e 'tell application "Blue Box" to get name of every program'
+osascript -e 'tell application "Blue Box" to get name of every run whose state is running'
+osascript -e 'tell application "Blue Box" to get settings of program "Lemmings"'
+osascript -e 'tell application "Blue Box" to hibernate run "SimpleText"'
+osascript -e 'tell application "Blue Box" to send event "coregetd" to run "SimpleText" with data «class cwor» 1 of «class docu» 1'
+```
+
+As with a program's bundle, the first time a script (or Terminal, for
+osascript) talks to Blue Box, macOS asks whether it may control it (System
+Settings, Privacy & Security, Automation).
+
 ### Networks, file servers and serial ports
 
 These can also be set per application, or for every application, in the

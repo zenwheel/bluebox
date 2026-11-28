@@ -27,23 +27,37 @@ private let scriptSendProc: OSASendProcPtr = { event, reply, mode, _, timeout, _
     AEDuplicateDesc(event, &copy)
     let ns = NSAppleEventDescriptor(aeDescNoCopy: &copy)
     let wait = mode & AESendMode(kAEWaitReply) == AESendMode(kAEWaitReply)
-    let flat = ClassicAppleEvents.flatten(event: ns, wantsReply: wait)
-    var answer: UnsafeMutablePointer<UInt8>?
-    var len: UInt32 = 0
     let ms = timeout == kNoTimeOut ? -1 : timeout <= 0 ? 120_000 : Int32(timeout) * 1000 / 60
-    let err = flat.withUnsafeBufferPointer {
-        machine_ae_send(scriptTarget.pid, scriptTarget.signature, $0.baseAddress, UInt32($0.count),
-                        wait ? 3 : 1, ms, &answer, &len)
-    }
-    defer { if let answer { bb_free(answer) } }
-    if !wait { return OSErr(err) }
-    if answer == nil && err != 0 { return OSErr(err) }
-    let r = NSAppleEventDescriptor.appleEvent(withEventClass: fourCCValue("aevt"), eventID: fourCCValue("ansr"),
-                                              targetDescriptor: nil, returnID: ns.returnID, transactionID: 0)
-    ClassicAppleEvents.fill(reply: r, flat: answer.map { Array(UnsafeBufferPointer(start: $0, count: Int(len))) },
-                            error: err)
+    let (r, err) = exchange(ns, wait: wait) { machineSend(scriptTarget, flat: $0, wait: wait, timeoutMs: ms) }
+    guard let r else { return OSErr(err) }
     AEDisposeDesc(reply)
     return AEDuplicateDesc(r.aeDesc!, reply)
+}
+
+/// A flattened event sent to a run (machine_ae_send), and its flattened
+/// reply when one was waited for.
+func machineSend(_ target: machine_ae_process, flat: [UInt8], wait: Bool, timeoutMs: Int32) -> (reply: [UInt8]?, err: Int16) {
+    var answer: UnsafeMutablePointer<UInt8>?
+    var len: UInt32 = 0
+    let err = flat.withUnsafeBufferPointer {
+        machine_ae_send(target.pid, target.signature, $0.baseAddress, UInt32($0.count), wait ? 3 : 1, timeoutMs, &answer, &len)
+    }
+    defer { if let answer { bb_free(answer) } }
+    return (answer.map { Array(UnsafeBufferPointer(start: $0, count: Int(len))) }, err)
+}
+
+/// A host Apple event sent to a classic program as the guest takes it
+/// (ClassicAppleEvents), and the program's reply as a host reply event:
+/// nil when none was waited for, or none came and the send failed (err).
+func exchange(_ event: NSAppleEventDescriptor, wait: Bool,
+              send: ([UInt8]) -> (reply: [UInt8]?, err: Int16)) -> (reply: NSAppleEventDescriptor?, err: Int16) {
+    let flat = ClassicAppleEvents.flatten(event: event, wantsReply: wait)
+    let (answer, err) = send(flat)
+    if !wait || (answer == nil && err != 0) { return (nil, err) }
+    let r = NSAppleEventDescriptor.appleEvent(withEventClass: fourCCValue("aevt"), eventID: fourCCValue("ansr"),
+                                              targetDescriptor: nil, returnID: event.returnID, transactionID: 0)
+    ClassicAppleEvents.fill(reply: r, flat: answer, error: err)
+    return (r, err)
 }
 
 /// Run `source` with its events going to `target`; its result as text, or

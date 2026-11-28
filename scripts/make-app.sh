@@ -3,8 +3,8 @@
 # the shell.  The bundle carries everything it needs: the program (whose
 # fonts are built in), The Unarchiver's unar for archives when it is
 # installed here (Homebrew), Sparkle for software updates, the Quick Look
-# extensions for classic files (Contents/PlugIns), the icon and the
-# licences.  QuickTime movies still use VLC.app when it is installed.
+# extensions for classic files (Contents/PlugIns), the shell's scripting
+# dictionary, the icon and the licences.  QuickTime movies still use VLC.app when it is installed.
 #
 # usage: sh scripts/make-app.sh [destination folder]   (default: build)
 #
@@ -58,6 +58,10 @@ fi
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE.txt"
 cp "$root/Sources/MACE/COPYING.LGPLv2.1" "$app/Contents/Resources/MACE COPYING.LGPLv2.1.txt"
 cp "$root/Resources/Words/LICENSE.txt" "$app/Contents/Resources/Words LICENSE.txt"
+
+# The shell's scripting dictionary (Sources/BlueBoxShell/Scripting.swift's
+# classes and commands), named by OSAScriptingDefinition below.
+cp "$root/scripts/BlueBox.sdef" "$app/Contents/Resources/BlueBox.sdef"
 
 # The icon.
 iconwork=$(mktemp -d)
@@ -171,6 +175,10 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<string>Classic programs record sound through the microphone.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Classic programs digitize video from the camera, when you turn the camera setting on.</string>
+	<key>NSAppleScriptEnabled</key>
+	<true/>
+	<key>OSAScriptingDefinition</key>
+	<string>BlueBox.sdef</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>The Blue Box Browser asks the Finder to empty the Trash when macOS keeps the Trash's contents from it.</string>
 	<key>NSLocalNetworkUsageDescription</key>

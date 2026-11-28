@@ -153,6 +153,10 @@ let package = Package(
         // Runner for the SingleStepTests CPU vectors (test-only).
         .target(name: "CPUTestSupport", dependencies: ["CPU68K", "CCore"], path: "Tests/CPUTestSupport",
                 cSettings: warnings),
+        // Blue Box.app's scripting (the shell's dictionary and its commands),
+        // driven in-process with Apple events.
+        .testTarget(name: "ShellTests", dependencies: ["BlueBoxShell", "BlueBoxHost", "Toolbox", "ForkStore"],
+                    swiftSettings: [.swiftLanguageMode(.v5)]),
         // Tests touch C globals (one guest arena per process) and run serialized.
         .testTarget(name: "ToolboxTests",
                     dependencies: ["Toolbox", "ForkStore", "CPU68K", "CPUPPC", "CCore", "CPUTestSupport", "BlueBoxHost", "MACE",

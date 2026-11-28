@@ -68,6 +68,7 @@ import Toolbox
                 if on { Suspender.shared.suspend() } else { Suspender.shared.resume() }
             }
         }
+        RunRequest.listen()
     }
 
     func suspend() {
@@ -228,6 +229,7 @@ import Toolbox
     /// Why it could not be hibernated, in an alert.
     private func refused(_ why: String, goesOn: Bool = false) {
         guard !refusing else { return } // Hibernate's key pressed again over the alert
+        RunRequest.tellRefused(why) // a script that asked hears why
         refusing = true
         defer { refusing = false }
         let title = hibernateContext?.title ?? "The program"

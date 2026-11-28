@@ -1,0 +1,399 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!--
+  Blue Box.app's scripting dictionary (scripts/make-app.sh copies it into
+  Contents/Resources; Info.plist's OSAScriptingDefinition names it).  The
+  classes and commands are Sources/BlueBoxShell/Scripting.swift's.  Each
+  installed program's own bundle has a dictionary of its own, made from
+  the program's terms (bluebox sdef); this one is the shell's: the
+  library, the running programs, their snapshots and settings.
+-->
+<dictionary title="Blue Box Terminology">
+
+	<suite name="Standard Suite" code="????" description="Common classes and commands.">
+
+		<command name="open" code="aevtodoc" description="Open classic programs (they run), documents (in their programs, or the one given), folders (in a Blue Box Browser window); archives and disk images are imported into the library.">
+			<cocoa class="BBOpenCommand"/>
+			<direct-parameter description="The files, programs or documents to open.">
+				<type type="file"/>
+				<type type="file" list="yes"/>
+				<type type="specifier"/>
+			</direct-parameter>
+			<parameter name="using" code="usin" optional="yes" description="The program to open the documents with.">
+				<cocoa key="Using"/>
+				<type type="program"/>
+				<type type="file"/>
+			</parameter>
+		</command>
+
+		<command name="quit" code="aevtquit" description="Quit Blue Box, or with a run, ask that program to quit (as its own Quit does).">
+			<cocoa class="BBQuitCommand"/>
+			<direct-parameter type="specifier" optional="yes" description="The runs to quit; none quits Blue Box."/>
+		</command>
+
+		<command name="count" code="corecnte" description="Return the number of elements of a particular class within an object.">
+			<cocoa class="NSCountCommand"/>
+			<direct-parameter type="specifier" requires-access="r" description="The objects to be counted."/>
+			<parameter name="each" code="kocl" type="type" optional="yes" description="The class of objects to be counted." hidden="yes">
+				<cocoa key="ObjectClass"/>
+			</parameter>
+			<result type="integer" description="The count."/>
+		</command>
+
+		<command name="delete" code="coredelo" description="Move snapshots to the Trash (from where they can be put back).">
+			<cocoa class="NSDeleteCommand"/>
+			<direct-parameter type="specifier" description="The snapshots to delete."/>
+		</command>
+
+		<command name="exists" code="coredoex" description="Verify that an object exists.">
+			<cocoa class="NSExistsCommand"/>
+			<direct-parameter type="any" requires-access="r" description="The object(s) to check."/>
+			<result type="boolean" description="Did the object(s) exist?"/>
+		</command>
+
+		<class name="application" code="capp" description="Blue Box: its library, the programs running and their snapshots.">
+			<cocoa class="NSApplication"/>
+			<property name="name" code="pnam" type="text" access="r" description="The name of the application."/>
+			<property name="frontmost" code="pisf" type="boolean" access="r" description="Is this the active application?">
+				<cocoa key="isActive"/>
+			</property>
+			<property name="version" code="vers" type="text" access="r" description="The version of Blue Box.">
+				<cocoa key="scriptVersion"/>
+			</property>
+			<property name="library" code="BBlp" type="text" access="r" description="The library folder's POSIX path.">
+				<cocoa key="scriptLibraryPath"/>
+			</property>
+			<property name="disk" code="BBdk" type="text" access="r" description="The POSIX path of the folder that is the classic Mac's disk, Macintosh HD.">
+				<cocoa key="scriptDiskPath"/>
+			</property>
+			<property name="default settings" code="BBds" type="any" description="The settings every program gets unless its own say otherwise (bluebox set --default), named and valued as bluebox set takes them: {|depth|:&quot;8&quot;}. Setting it changes only the settings given; &quot;default&quot; unsets one.">
+				<cocoa key="scriptDefaultSettings"/>
+			</property>
+			<element type="program" access="r" description="The programs in the library and on Macintosh HD.">
+				<cocoa key="scriptPrograms"/>
+			</element>
+			<element type="run" access="r" description="The programs running, suspended or hibernated.">
+				<cocoa key="scriptRuns"/>
+			</element>
+			<element type="snapshot" description="The hibernated snapshots and save points kept.">
+				<cocoa key="scriptSnapshots"/>
+			</element>
+		</class>
+	</suite>
+
+	<suite name="Blue Box Suite" code="BBox" description="Blue Box's library, runs, snapshots and settings.">
+
+		<enumeration name="run state" code="BBrs">
+			<enumerator name="running" code="BBsR" description="Running."/>
+			<enumerator name="suspended" code="BBsS" description="Suspended: held still, its windows dimmed."/>
+			<enumerator name="hibernated" code="BBsH" description="Hibernated: saved to disk, no process."/>
+		</enumeration>
+
+		<!-- The commands an object is given to (in its responds-to) are the
+		     commands' own (ScriptCommand), which handleScriptCommand: runs. -->
+		<class name="program" code="BBpg" plural="programs" description="A classic program in the library or on Macintosh HD.">
+			<cocoa class="BBScriptProgram"/>
+			<property name="name" code="pnam" type="text" access="r" description="Its file's name."/>
+			<property name="id" code="ID  " type="text" access="r" description="Its POSIX path.">
+				<cocoa key="uniqueID"/>
+			</property>
+			<property name="path" code="BBpt" type="text" access="r" description="Its POSIX path."/>
+			<property name="file" code="file" type="file" access="r" description="Its file.">
+				<cocoa key="fileURL"/>
+			</property>
+			<property name="creator type" code="fcrt" type="text" access="r" description="Its creator code, such as &quot;ttxt&quot;.">
+				<cocoa key="creator"/>
+			</property>
+			<property name="file type" code="asty" type="text" access="r" description="Its file type (APPL, or FNDR for a Finder).">
+				<cocoa key="fileType"/>
+			</property>
+			<property name="kind" code="kind" type="text" access="r" description="What it is, in words."/>
+			<property name="architecture" code="BBar" type="text" access="r" description="68k, PPC or 68k+PPC."/>
+			<property name="place" code="BBpl" type="text" access="r" description="&quot;Library&quot; or &quot;Macintosh HD&quot;."/>
+			<property name="folder" code="BBfd" type="text" access="r" description="The folder it is in, within its place.">
+				<cocoa key="folder"/>
+			</property>
+			<property name="run" code="BBru" type="run" access="r" description="Its run, when it is running, suspended or hibernated (missing value otherwise).">
+				<cocoa key="scriptRun"/>
+			</property>
+			<property name="settings" code="BBst" type="any" description="Its own settings, named and valued as bluebox set takes them: {|depth|:&quot;8&quot;, |cpu|:&quot;68040&quot;}. Setting it changes only the settings given; &quot;default&quot; unsets one.">
+				<cocoa key="scriptSettings"/>
+			</property>
+			<property name="known settings" code="BBks" type="any" access="r" description="The values the compatibility matrix gives it where neither its settings nor the defaults choose (docs/OPTIONS.md).">
+				<cocoa key="knownSettings"/>
+			</property>
+			<element type="document" access="r" description="The classic documents of its creator in its folder.">
+				<cocoa key="scriptDocuments"/>
+			</element>
+			<responds-to command="open">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="quit">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="suspend">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="resume">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="hibernate">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="install">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="export">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="screenshot">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+		</class>
+
+		<class name="document" code="docu" plural="documents" description="A classic document in the library or on Macintosh HD.">
+			<cocoa class="BBScriptDocument"/>
+			<property name="name" code="pnam" type="text" access="r" description="Its file's name."/>
+			<property name="id" code="ID  " type="text" access="r" description="Its POSIX path.">
+				<cocoa key="uniqueID"/>
+			</property>
+			<property name="path" code="BBpt" type="text" access="r" description="Its POSIX path."/>
+			<property name="file" code="file" type="file" access="r" description="Its file.">
+				<cocoa key="fileURL"/>
+			</property>
+			<property name="creator type" code="fcrt" type="text" access="r" description="Its creator code.">
+				<cocoa key="creator"/>
+			</property>
+			<property name="file type" code="asty" type="text" access="r" description="Its file type.">
+				<cocoa key="fileType"/>
+			</property>
+			<property name="kind" code="kind" type="text" access="r" description="What it is, in words."/>
+			<responds-to command="open">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+		</class>
+
+		<class name="run" code="BBru" plural="runs" description="A program running, suspended or hibernated: an entry in Blue Box's registry of runs.">
+			<cocoa class="BBScriptRun"/>
+			<property name="name" code="pnam" type="text" access="r" description="Its title."/>
+			<property name="id" code="ID  " type="integer" access="r" description="Its process ID (the last one, for a hibernated run).">
+				<cocoa key="uniqueID"/>
+			</property>
+			<property name="process id" code="idux" type="integer" access="r" description="Its process ID (0 when hibernated).">
+				<cocoa key="processID"/>
+			</property>
+			<property name="creator type" code="fcrt" type="text" access="r" description="Its program's signature.">
+				<cocoa key="creator"/>
+			</property>
+			<property name="program path" code="BBpp" type="text" access="r" description="Its program's POSIX path.">
+				<cocoa key="programPath"/>
+			</property>
+			<property name="program" code="BBpg" type="program" access="r" description="Its program, when it is in the library or on Macintosh HD.">
+				<cocoa key="program"/>
+			</property>
+			<property name="state" code="BBsa" type="run state" access="r" description="Running, suspended or hibernated.">
+				<cocoa key="scriptState"/>
+			</property>
+			<property name="frontmost" code="pisf" type="boolean" access="r" description="Is it the active application?">
+				<cocoa key="isFrontmost"/>
+			</property>
+			<property name="launched by" code="BBlb" type="text" access="r" description="What started it: shell, commandLine (a terminal) or bundle.">
+				<cocoa key="launchedBy"/>
+			</property>
+			<property name="started" code="BBsd" type="date" access="r" description="When it started."/>
+			<property name="snapshot path" code="BBsn" type="text" access="r" description="A hibernated run's snapshot's POSIX path (missing value otherwise).">
+				<cocoa key="snapshotPath"/>
+			</property>
+			<responds-to command="open">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="quit">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="suspend">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="resume">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="hibernate">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="screenshot">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+		</class>
+
+		<class name="snapshot" code="BBsp" plural="snapshots" description="A hibernated snapshot or save point (File › Hibernated Snapshots…).">
+			<cocoa class="BBScriptSnapshot"/>
+			<property name="name" code="pnam" type="text" access="r" description="Its program's title."/>
+			<property name="id" code="ID  " type="text" access="r" description="Its file's POSIX path.">
+				<cocoa key="uniqueID"/>
+			</property>
+			<property name="path" code="BBpt" type="text" access="r" description="Its file's POSIX path."/>
+			<property name="file" code="file" type="file" access="r" description="Its file.">
+				<cocoa key="fileURL"/>
+			</property>
+			<property name="program path" code="BBpp" type="text" access="r" description="Its program's POSIX path.">
+				<cocoa key="programPath"/>
+			</property>
+			<property name="saved" code="BBsv" type="date" access="r" description="When it was saved."/>
+			<property name="save point" code="BBsP" type="boolean" access="r" description="Is it a save point (the program went on)?">
+				<cocoa key="isSavePoint"/>
+			</property>
+			<property name="resumable" code="BBrb" type="boolean" access="r" description="Can this build of Blue Box resume it?">
+				<cocoa key="isResumable"/>
+			</property>
+			<property name="offered" code="BBof" type="boolean" access="r" description="Does opening its program offer it?">
+				<cocoa key="isOffered"/>
+			</property>
+			<property name="size" code="ptsz" type="integer" access="r" description="Its file's size in bytes.">
+				<cocoa key="byteSize"/>
+			</property>
+			<property name="details" code="BBdt" type="text" access="r" description="The machine, the screen and the size, as the snapshot picker says them."/>
+			<responds-to command="open">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+			<responds-to command="resume">
+				<cocoa method="handleScriptCommand:"/>
+			</responds-to>
+		</class>
+
+		<command name="quit all" code="BBoxqall" description="Ask every run to quit, as the Finder's Quit All, Restart and Shut Down ask (bluebox quit-all).">
+			<cocoa class="BBQuitAllCommand"/>
+			<parameter name="giving up after" code="givu" type="integer" optional="yes" description="Seconds to wait for them (default 120).">
+				<cocoa key="GivingUpAfter"/>
+			</parameter>
+			<result type="boolean" description="Did every run quit? (False when one is still there, its user having cancelled.)"/>
+		</command>
+
+		<command name="suspend" code="BBoxsusp" description="Suspend runs: their machines held still, their windows dimmed (as the shell's Suspend).">
+			<cocoa class="BBSuspendCommand"/>
+			<direct-parameter type="specifier" description="The runs, or programs running."/>
+		</command>
+
+		<command name="resume" code="BBoxresu" description="Resume a suspended run, wake a hibernated one from its newest snapshot, or resume a snapshot (in a run of its own).">
+			<cocoa class="BBResumeCommand"/>
+			<direct-parameter type="specifier" description="The runs, programs or snapshots."/>
+		</command>
+
+		<command name="hibernate" code="BBoxhibr" description="Hibernate a run: it is saved to a snapshot and its process ends; opening or resuming its program goes on from there.">
+			<cocoa class="BBHibernateCommand"/>
+			<direct-parameter description="The run, or a program running.">
+				<type type="run"/>
+				<type type="program"/>
+			</direct-parameter>
+			<parameter name="giving up after" code="givu" type="integer" optional="yes" description="Seconds to wait for it (default 60).">
+				<cocoa key="GivingUpAfter"/>
+			</parameter>
+			<result type="text" description="The snapshot's POSIX path."/>
+		</command>
+
+		<command name="import" code="BBoximpt" description="Import archives, disk images and classic files into the library (bluebox import).">
+			<cocoa class="BBImportCommand"/>
+			<direct-parameter description="The files to import.">
+				<type type="file"/>
+				<type type="file" list="yes"/>
+			</direct-parameter>
+			<parameter name="replacing" code="BBrp" type="boolean" optional="yes" description="Import again over an entry of the same name (--force).">
+				<cocoa key="Replacing"/>
+			</parameter>
+			<result description="The library entries made.">
+				<type type="text" list="yes"/>
+			</result>
+		</command>
+
+		<command name="install" code="BBoxinst" description="Make a macOS application of a program (bluebox install): its own Dock icon, Finder icon, document types and scripting dictionary.">
+			<cocoa class="BBInstallCommand"/>
+			<direct-parameter description="The program, or a classic program's file.">
+				<type type="program"/>
+				<type type="file"/>
+			</direct-parameter>
+			<parameter name="to" code="BBto" optional="yes" description="The folder to make it in (default ~/Applications/Blue Box).">
+				<cocoa key="To"/>
+				<type type="file"/>
+				<type type="text"/>
+			</parameter>
+			<parameter name="named" code="BBnm" type="text" optional="yes" description="The bundle's name (default the program's).">
+				<cocoa key="Named"/>
+			</parameter>
+			<parameter name="standalone" code="BBsa" type="boolean" optional="yes" description="Carry Blue Box and the program inside, as export does (--standalone).">
+				<cocoa key="Standalone"/>
+			</parameter>
+			<parameter name="background" code="BBbg" type="boolean" optional="yes" description="Run in the background, its menu in the menu bar (--background).">
+				<cocoa key="Background"/>
+			</parameter>
+			<parameter name="replacing" code="BBrp" type="boolean" optional="yes" description="Replace a bundle there that bluebox did not make (--force).">
+				<cocoa key="Replacing"/>
+			</parameter>
+			<result type="text" description="The bundle's POSIX path."/>
+		</command>
+
+		<command name="export" code="BBoxexpt" description="Make a macOS application of a program that runs on its own, on a Mac without Blue Box (bluebox export).">
+			<cocoa class="BBExportCommand"/>
+			<direct-parameter description="The program, or a classic program's file or archive.">
+				<type type="program"/>
+				<type type="file"/>
+			</direct-parameter>
+			<parameter name="to" code="BBto" optional="yes" description="The folder to make it in (default the Desktop).">
+				<cocoa key="To"/>
+				<type type="file"/>
+				<type type="text"/>
+			</parameter>
+			<parameter name="named" code="BBnm" type="text" optional="yes" description="Its name (default the program's).">
+				<cocoa key="Named"/>
+			</parameter>
+			<parameter name="bundle identifier" code="BBid" type="text" optional="yes" description="Its bundle identifier (--bundle-id).">
+				<cocoa key="BundleID"/>
+			</parameter>
+			<parameter name="signing identity" code="BBsg" type="text" optional="yes" description="A code-signing identity (--sign; default ad hoc).">
+				<cocoa key="Sign"/>
+			</parameter>
+			<parameter name="background" code="BBbg" type="boolean" optional="yes" description="Run in the background (--background).">
+				<cocoa key="Background"/>
+			</parameter>
+			<parameter name="replacing" code="BBrp" type="boolean" optional="yes" description="Replace a bundle there that bluebox did not make (--force).">
+				<cocoa key="Replacing"/>
+			</parameter>
+			<result type="text" description="The bundle's POSIX path."/>
+		</command>
+
+		<command name="screenshot" code="BBoxshot" description="Save a running program's screen as a PNG file.">
+			<cocoa class="BBScreenshotCommand"/>
+			<direct-parameter description="The run, or a program running.">
+				<type type="run"/>
+				<type type="program"/>
+			</direct-parameter>
+			<parameter name="in" code="kfil" description="The PNG file to write.">
+				<cocoa key="In"/>
+				<type type="file"/>
+				<type type="text"/>
+			</parameter>
+			<result type="text" description="The PNG's POSIX path."/>
+		</command>
+
+		<command name="send event" code="BBoxsnde" description="Send a running classic program an Apple event, as another program on the Mac would, and return its reply's result (or its error).">
+			<cocoa class="BBSendEventCommand"/>
+			<direct-parameter type="text" description="The event's class and ID, eight characters: &quot;aevtodoc&quot;, &quot;coregetd&quot;."/>
+			<parameter name="to" code="BBto" description="The run, a program running, or a running program's creator code.">
+				<cocoa key="To"/>
+				<type type="run"/>
+				<type type="program"/>
+				<type type="text"/>
+			</parameter>
+			<parameter name="with data" code="BBdd" type="any" optional="yes" description="The event's direct parameter, passed on as it is (object specifiers in raw codes: «class cwor» 1 of «class docu» 1).">
+				<cocoa key="WithData"/>
+			</parameter>
+			<parameter name="with parameters" code="BBpm" type="any" optional="yes" description="Its other parameters, keyed by their four-character codes: {|kocl|:«class cwor»}.">
+				<cocoa key="WithParameters"/>
+			</parameter>
+			<parameter name="waiting for reply" code="BBwr" type="boolean" optional="yes" description="Wait for the program's reply (default true).">
+				<cocoa key="WaitingForReply"/>
+			</parameter>
+			<parameter name="giving up after" code="givu" type="integer" optional="yes" description="Seconds to wait for the reply (default 120).">
+				<cocoa key="GivingUpAfter"/>
+			</parameter>
+			<result type="any" description="The reply's direct parameter."/>
+		</command>
+	</suite>
+</dictionary>

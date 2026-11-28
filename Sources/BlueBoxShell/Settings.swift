@@ -373,224 +373,284 @@ func setCommand(_ args: [String]) {
     while pairs.count >= 2 {
         let (name, value) = (pairs[0], pairs[1])
         pairs.removeFirst(2)
-        switch name {
-        case "depth":
-            if value == "default" {
-                s.depth = nil
-            } else if let d = Int(value), [1, 2, 4, 8, 16, 32].contains(d) {
-                s.depth = d
-            } else {
-                fail("depth expects 1, 2, 4, 8, 16, 32 or default")
-            }
-        case "cpu":
-            if value == "default" {
-                s.cpu = nil
-            } else if value == "ppc" || value == "powerpc" {
-                s.cpu = powerPCSetting /* a fat application runs its PowerPC code */
-            } else if let m = Int(value), [68000, 68020, 68030, 68040].contains(m) {
-                s.cpu = m
-            } else {
-                fail("cpu expects 68000, 68020, 68030, 68040, ppc or default")
-            }
-        case "powerpc":
-            if value == "default" {
-                s.powerpc = nil
-            } else if ["g3", "g4"].contains(value) {
-                s.powerpc = value
-            } else {
-                fail("powerpc expects g3, g4 or default")
-            }
-        case "fpu":
-            if value == "default" {
-                s.fpu = nil
-            } else if let f = parseFPU(value) {
-                s.fpu = f
-            } else {
-                fail("fpu expects none, 68881, 68882, 68040 or default")
-            }
-        case "timing":
-            if value == "default" {
-                s.timing = nil
-            } else if ["fast", "accurate"].contains(value) {
-                s.timing = value
-            } else {
-                fail("timing expects fast, accurate or default")
-            }
-        case "addressing":
-            if value == "default" {
-                s.addressing = nil
-            } else if let b = Int(value), [24, 32].contains(b) {
-                s.addressing = b
-            } else {
-                fail("addressing expects 24, 32 or default")
-            }
-        case "scale":
-            if value == "default" {
-                s.scale = nil
-            } else if let v = Double(value), [1, 1.5, 2, 3].contains(v) {
-                s.scale = v
-            } else {
-                fail("scale expects 1, 1.5, 2, 3 or default")
-            }
-        case "appearance":
-            s.appearance = value == "default" ? nil : value
-        case "highlight":
-            if value == "default" {
-                s.highlight = nil
-            } else if value == "host" || parseHighlight(value) != nil {
-                s.highlight = value
-            } else {
-                fail("highlight expects host, #RRGGBB or default")
-            }
-        case "appletalk":
-            if value == "default" {
-                s.appletalk = nil
-            } else if value.hasPrefix("bridge:") && isWireless(String(value.dropFirst(7))) {
-                fail("appletalk: \(value.dropFirst(7)) is Wi-Fi, which drops EtherTalk; bridge onto a wired interface")
-            } else if ["local", "lan", "off"].contains(value) || (value.hasPrefix("lan:") && value.count > 4)
-                        || (value.hasPrefix("bridge:") && value.count > 7) || (value.hasPrefix("router:") && value.count > 7) {
-                s.appletalk = value
-            } else {
-                fail("appletalk expects local, lan, lan:IF (e.g. lan:en0), bridge:IF, router:HOST[:PORT], off or default")
-            }
-        case "appletalk-zone":
-            s.appletalkZone = value == "default" ? nil : String(value.prefix(32))
-        case "modem-port", "printer-port":
-            let spec: String? = value == "default" ? nil : value
-            if let spec, !validSerialSpec(spec) {
-                fail("\(name) expects modem, modem:PORT, tcp:HOST:PORT, listen:PORT, pty, a device, none or default")
-            }
-            if name == "modem-port" { s.modemPort = spec } else { s.printerPort = spec }
-        case "print-folder":
-            if value == "default" {
-                s.printFolder = nil
-            } else if value == "panel" {
-                s.printFolder = ""
-            } else {
-                var isDir: ObjCBool = false
-                let path = (value as NSString).expandingTildeInPath
-                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
-                    fail("print-folder expects an existing folder, panel or default")
-                }
-                s.printFolder = (path as NSString).standardizingPath
-            }
-        case "printer":
-            if value == "default" {
-                s.printer = nil
-            } else if validPrinter(value) {
-                s.printer = value
-            } else {
-                fail("printer expects panel, pdf, host:NAME, laserwriter:NAME@ZONE, imagewriter:modem, imagewriter:printer, driver:FILE or default")
-            }
-        case "user-name":
-            s.userName = value == "default" ? nil : String(value.prefix(31))
-        case "appleshare":
-            if value == "default" {
-                s.appleShare = nil
-            } else if value == "none" {
-                s.appleShare = ""
-            } else if value.hasPrefix("tcp:") || value.hasPrefix("atalk:"), value.contains("/") {
-                s.appleShare = value
-            } else {
-                fail("appleshare expects tcp:[user[:pass]@]host/Volume, atalk:[user[:pass]@]Server:AFPServer[@zone]/Volume, none or default")
-            }
-        case "display":
-            guard ["rootless", "screen", "default"].contains(value) else { fail("display expects rootless, screen or default") }
-            s.display = value == "default" ? nil : value
-        case "screen":
-            if value == "default" {
-                s.screen = nil
-            } else if let v = ScreenSetting(value) {
-                s.screen = v.text
-                if v.text != value.lowercased() {
-                    print("screen \(value) made \(v.text), a Mac screen's shape (a whole number of 64 wide, 2 high)")
-                }
-            } else {
-                fail("screen expects WxH (512x342 to 4096x4096, e.g. 1024x768), display or default")
-            }
-        case "jit":
-            guard ["on", "off", "default"].contains(value) else { fail("jit expects on, off or default") }
-            s.jit = value == "default" ? nil : value == "on"
-        case "debugger":
-            guard ["menu", "stop", "off", "default"].contains(value) else { fail("debugger expects menu, stop, off or default") }
-            s.debugger = value == "default" ? nil : value
-        case "keep-snapshots":
-            if value == "default" {
-                s.keepSnapshots = nil
-            } else if let n = Int(value), n >= 1 {
-                s.keepSnapshots = n
-            } else {
-                fail("keep-snapshots expects a number of snapshots (1 or more) or default")
-            }
-        case "keep-save-points":
-            if value == "default" {
-                s.keepSavePoints = nil
-            } else if let n = Int(value), n >= 1 {
-                s.keepSavePoints = n
-            } else {
-                fail("keep-save-points expects a number of save points (1 or more) or default")
-            }
-        case "rave-engine", "raveengine":
-            guard ["ati", "standard", "default"].contains(value) else { fail("rave-engine expects ati, standard or default") }
-            s.raveEngine = value == "default" ? nil : value
-        case "system":
-            guard value == "default" || systemVersionValue(value) != nil else {
-                fail("system expects a version from 6.0 to 9.2.2 (e.g. 8.6 or 9.0.4), 10.0 to 10.4.9, or default")
-            }
-            s.system = value == "default" ? nil : value
-        case "carbonlib":
-            guard value == "default" || carbonLibVersionValue(value) != nil else {
-                fail("carbonlib expects a version from 1.0 to 1.6 (e.g. 1.4 or 1.2.5) or default")
-            }
-            s.carbonLib = value == "default" ? nil : value
-        case "quicktime":
-            guard value == "default" || quickTimeVersionValue(value) != nil else {
-                fail("quicktime expects a version from 1.0 to 4.1.2 (e.g. 2.5 or 3.0) or default")
-            }
-            s.quickTime = value == "default" ? nil : value
-        case "camera":
-            guard ["on", "off", "default"].contains(value) else { fail("camera expects on, off or default") }
-            s.camera = value == "default" ? nil : value == "on"
-        case "shared-heap":
-            guard ["on", "off", "default"].contains(value) else { fail("shared-heap expects on, off or default") }
-            s.sharedHeap = value == "default" ? nil : value == "on"
-        case "extensions":
-            // INITs for this program's every run: files, or names in the
-            // System Folder's Extensions folder, separated by commas.
-            let names = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            s.extensions = value == "default" || value == "none" || names.isEmpty ? nil : names
-        case "grace-area", "gracearea":
-            if value == "default" {
-                s.graceArea = nil
-            } else if let n = Int(value), (0...128).contains(n) {
-                s.graceArea = n
-            } else {
-                fail("grace-area expects a number of bytes (0 to 128) or default")
-            }
-        case "passive-ftp":
-            guard ["on", "off", "default"].contains(value) else { fail("passive-ftp expects on, off or default") }
-            var i = s.internet ?? InternetSettings()
-            i.passiveFTP = value == "default" ? nil : value == "on"
-            s.internet = i.isEmpty ? nil : i
-        case let n where InternetSettings.fields.contains { $0.name == n }:
-            let field = InternetSettings.fields.first { $0.name == n }!
-            if InternetSettings.proxySwitches[field.key] != nil, !["default", "none"].contains(value), !validHostPort(value) {
-                fail("\(name) expects host:port, none or default")
-            }
-            var i = s.internet ?? InternetSettings()
-            i[keyPath: field.path] = value == "default" ? nil : value
-            s.internet = i.isEmpty ? nil : i
-        default:
-            fail("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
-                 + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-                 + "keep-save-points, rave-engine, system, carbonlib, quicktime, camera, grace-area, extensions, shared-heap, "
-                 + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
+        do {
+            try applySetting(name, value, to: &s) { print($0) }
+        } catch {
+            fail(error.message)
         }
     }
     if !pairs.isEmpty { usage() }
     all[key] = s.isEmpty ? nil : s
     saveSettings(all, library: library)
     print("\(key): \(s.summary)\(matrixNote())")
+}
+
+/// Why a setting's value was refused, in the words `bluebox set` says it.
+struct SettingError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+/// One setting of `bluebox set` (its name and value as the command line
+/// takes them; "default" unsets it) applied to `s`, or why the value is
+/// refused; `note` hears what was made of a value (a screen size rounded
+/// to a Mac screen's shape).  The shell's scripting sets them so too.
+func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note: (String) -> Void = { _ in }) throws(SettingError) {
+    switch name {
+    case "depth":
+        if value == "default" {
+            s.depth = nil
+        } else if let d = Int(value), [1, 2, 4, 8, 16, 32].contains(d) {
+            s.depth = d
+        } else {
+            throw SettingError("depth expects 1, 2, 4, 8, 16, 32 or default")
+        }
+    case "cpu":
+        if value == "default" {
+            s.cpu = nil
+        } else if value == "ppc" || value == "powerpc" {
+            s.cpu = powerPCSetting /* a fat application runs its PowerPC code */
+        } else if let m = Int(value), [68000, 68020, 68030, 68040].contains(m) {
+            s.cpu = m
+        } else {
+            throw SettingError("cpu expects 68000, 68020, 68030, 68040, ppc or default")
+        }
+    case "powerpc":
+        if value == "default" {
+            s.powerpc = nil
+        } else if ["g3", "g4"].contains(value) {
+            s.powerpc = value
+        } else {
+            throw SettingError("powerpc expects g3, g4 or default")
+        }
+    case "fpu":
+        if value == "default" {
+            s.fpu = nil
+        } else if let f = parseFPU(value) {
+            s.fpu = f
+        } else {
+            throw SettingError("fpu expects none, 68881, 68882, 68040 or default")
+        }
+    case "timing":
+        if value == "default" {
+            s.timing = nil
+        } else if ["fast", "accurate"].contains(value) {
+            s.timing = value
+        } else {
+            throw SettingError("timing expects fast, accurate or default")
+        }
+    case "addressing":
+        if value == "default" {
+            s.addressing = nil
+        } else if let b = Int(value), [24, 32].contains(b) {
+            s.addressing = b
+        } else {
+            throw SettingError("addressing expects 24, 32 or default")
+        }
+    case "scale":
+        if value == "default" {
+            s.scale = nil
+        } else if let v = Double(value), [1, 1.5, 2, 3].contains(v) {
+            s.scale = v
+        } else {
+            throw SettingError("scale expects 1, 1.5, 2, 3 or default")
+        }
+    case "appearance":
+        s.appearance = value == "default" ? nil : value
+    case "highlight":
+        if value == "default" {
+            s.highlight = nil
+        } else if value == "host" || parseHighlight(value) != nil {
+            s.highlight = value
+        } else {
+            throw SettingError("highlight expects host, #RRGGBB or default")
+        }
+    case "appletalk":
+        if value == "default" {
+            s.appletalk = nil
+        } else if value.hasPrefix("bridge:") && isWireless(String(value.dropFirst(7))) {
+            throw SettingError("appletalk: \(value.dropFirst(7)) is Wi-Fi, which drops EtherTalk; bridge onto a wired interface")
+        } else if ["local", "lan", "off"].contains(value) || (value.hasPrefix("lan:") && value.count > 4)
+                    || (value.hasPrefix("bridge:") && value.count > 7) || (value.hasPrefix("router:") && value.count > 7) {
+            s.appletalk = value
+        } else {
+            throw SettingError("appletalk expects local, lan, lan:IF (e.g. lan:en0), bridge:IF, router:HOST[:PORT], off or default")
+        }
+    case "appletalk-zone":
+        s.appletalkZone = value == "default" ? nil : String(value.prefix(32))
+    case "modem-port", "printer-port":
+        let spec: String? = value == "default" ? nil : value
+        if let spec, !validSerialSpec(spec) {
+            throw SettingError("\(name) expects modem, modem:PORT, tcp:HOST:PORT, listen:PORT, pty, a device, none or default")
+        }
+        if name == "modem-port" { s.modemPort = spec } else { s.printerPort = spec }
+    case "print-folder":
+        if value == "default" {
+            s.printFolder = nil
+        } else if value == "panel" {
+            s.printFolder = ""
+        } else {
+            var isDir: ObjCBool = false
+            let path = (value as NSString).expandingTildeInPath
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+                throw SettingError("print-folder expects an existing folder, panel or default")
+            }
+            s.printFolder = (path as NSString).standardizingPath
+        }
+    case "printer":
+        if value == "default" {
+            s.printer = nil
+        } else if validPrinter(value) {
+            s.printer = value
+        } else {
+            throw SettingError("printer expects panel, pdf, host:NAME, laserwriter:NAME@ZONE, imagewriter:modem, imagewriter:printer, driver:FILE or default")
+        }
+    case "user-name":
+        s.userName = value == "default" ? nil : String(value.prefix(31))
+    case "appleshare":
+        if value == "default" {
+            s.appleShare = nil
+        } else if value == "none" {
+            s.appleShare = ""
+        } else if value.hasPrefix("tcp:") || value.hasPrefix("atalk:"), value.contains("/") {
+            s.appleShare = value
+        } else {
+            throw SettingError("appleshare expects tcp:[user[:pass]@]host/Volume, atalk:[user[:pass]@]Server:AFPServer[@zone]/Volume, none or default")
+        }
+    case "display":
+        guard ["rootless", "screen", "default"].contains(value) else { throw SettingError("display expects rootless, screen or default") }
+        s.display = value == "default" ? nil : value
+    case "screen":
+        if value == "default" {
+            s.screen = nil
+        } else if let v = ScreenSetting(value) {
+            s.screen = v.text
+            if v.text != value.lowercased() {
+                note("screen \(value) made \(v.text), a Mac screen's shape (a whole number of 64 wide, 2 high)")
+            }
+        } else {
+            throw SettingError("screen expects WxH (512x342 to 4096x4096, e.g. 1024x768), display or default")
+        }
+    case "jit":
+        guard ["on", "off", "default"].contains(value) else { throw SettingError("jit expects on, off or default") }
+        s.jit = value == "default" ? nil : value == "on"
+    case "debugger":
+        guard ["menu", "stop", "off", "default"].contains(value) else { throw SettingError("debugger expects menu, stop, off or default") }
+        s.debugger = value == "default" ? nil : value
+    case "keep-snapshots":
+        if value == "default" {
+            s.keepSnapshots = nil
+        } else if let n = Int(value), n >= 1 {
+            s.keepSnapshots = n
+        } else {
+            throw SettingError("keep-snapshots expects a number of snapshots (1 or more) or default")
+        }
+    case "keep-save-points":
+        if value == "default" {
+            s.keepSavePoints = nil
+        } else if let n = Int(value), n >= 1 {
+            s.keepSavePoints = n
+        } else {
+            throw SettingError("keep-save-points expects a number of save points (1 or more) or default")
+        }
+    case "rave-engine", "raveengine":
+        guard ["ati", "standard", "default"].contains(value) else { throw SettingError("rave-engine expects ati, standard or default") }
+        s.raveEngine = value == "default" ? nil : value
+    case "system":
+        guard value == "default" || systemVersionValue(value) != nil else {
+            throw SettingError("system expects a version from 6.0 to 9.2.2 (e.g. 8.6 or 9.0.4), 10.0 to 10.4.9, or default")
+        }
+        s.system = value == "default" ? nil : value
+    case "carbonlib":
+        guard value == "default" || carbonLibVersionValue(value) != nil else {
+            throw SettingError("carbonlib expects a version from 1.0 to 1.6 (e.g. 1.4 or 1.2.5) or default")
+        }
+        s.carbonLib = value == "default" ? nil : value
+    case "quicktime":
+        guard value == "default" || quickTimeVersionValue(value) != nil else {
+            throw SettingError("quicktime expects a version from 1.0 to 4.1.2 (e.g. 2.5 or 3.0) or default")
+        }
+        s.quickTime = value == "default" ? nil : value
+    case "camera":
+        guard ["on", "off", "default"].contains(value) else { throw SettingError("camera expects on, off or default") }
+        s.camera = value == "default" ? nil : value == "on"
+    case "shared-heap":
+        guard ["on", "off", "default"].contains(value) else { throw SettingError("shared-heap expects on, off or default") }
+        s.sharedHeap = value == "default" ? nil : value == "on"
+    case "extensions":
+        // INITs for this program's every run: files, or names in the
+        // System Folder's Extensions folder, separated by commas.
+        let names = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        s.extensions = value == "default" || value == "none" || names.isEmpty ? nil : names
+    case "grace-area", "gracearea":
+        if value == "default" {
+            s.graceArea = nil
+        } else if let n = Int(value), (0...128).contains(n) {
+            s.graceArea = n
+        } else {
+            throw SettingError("grace-area expects a number of bytes (0 to 128) or default")
+        }
+    case "passive-ftp":
+        guard ["on", "off", "default"].contains(value) else { throw SettingError("passive-ftp expects on, off or default") }
+        var i = s.internet ?? InternetSettings()
+        i.passiveFTP = value == "default" ? nil : value == "on"
+        s.internet = i.isEmpty ? nil : i
+    case let n where InternetSettings.fields.contains { $0.name == n }:
+        let field = InternetSettings.fields.first { $0.name == n }!
+        if InternetSettings.proxySwitches[field.key] != nil, !["default", "none"].contains(value), !validHostPort(value) {
+            throw SettingError("\(name) expects host:port, none or default")
+        }
+        var i = s.internet ?? InternetSettings()
+        i[keyPath: field.path] = value == "default" ? nil : value
+        s.internet = i.isEmpty ? nil : i
+    default:
+        throw SettingError("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
+             + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
+             + "keep-save-points, rave-engine, system, carbonlib, quicktime, camera, grace-area, extensions, shared-heap, "
+             + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
+    }
+}
+
+/// A program's settings as `bluebox set` names them and takes their
+/// values, in its order (those set only): what applySetting reads back.
+func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
+    let onOff = { (b: Bool) in b ? "on" : "off" }
+    var out: [(name: String, value: String)] = []
+    func add(_ name: String, _ value: String?) { if let value { out.append((name, value)) } }
+    add("depth", s.depth.map(String.init))
+    add("cpu", s.cpu.map { $0 == powerPCSetting ? "ppc" : String($0) })
+    add("powerpc", s.powerpc)
+    add("fpu", s.fpu.map { $0 == 0 ? "none" : String($0) })
+    add("timing", s.timing)
+    add("addressing", s.addressing.map(String.init))
+    add("scale", s.scale.map { $0 == $0.rounded() ? String(Int($0)) : String($0) })
+    add("appearance", s.appearance)
+    add("highlight", s.highlight)
+    add("appletalk", s.appletalk)
+    add("appletalk-zone", s.appletalkZone)
+    add("modem-port", s.modemPort)
+    add("printer-port", s.printerPort)
+    add("print-folder", s.printFolder.map { $0.isEmpty ? "panel" : $0 })
+    add("printer", s.printer)
+    add("user-name", s.userName)
+    add("appleshare", s.appleShare.map { $0.isEmpty ? "none" : $0 })
+    add("display", s.display)
+    add("screen", s.screen)
+    add("jit", s.jit.map(onOff))
+    add("debugger", s.debugger)
+    add("keep-snapshots", s.keepSnapshots.map(String.init))
+    add("keep-save-points", s.keepSavePoints.map(String.init))
+    add("rave-engine", s.raveEngine)
+    add("system", s.system)
+    add("carbonlib", s.carbonLib)
+    add("quicktime", s.quickTime)
+    add("camera", s.camera.map(onOff))
+    add("shared-heap", s.sharedHeap.map(onOff))
+    add("extensions", s.extensions.map { $0.joined(separator: ", ") })
+    add("grace-area", s.graceArea.map(String.init))
+    for f in InternetSettings.fields { add(f.name, s.internet?[keyPath: f.path]) }
+    add("passive-ftp", s.internet?.passiveFTP.map(onOff))
+    return out
 }
 
 /// A printer as the Chooser chooses one (machine_set_printer's specs).

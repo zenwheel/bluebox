@@ -533,6 +533,21 @@ enum ShellItem: Hashable {
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
     }
 
+    /// A snapshot resumed in a process of its own (bluebox resume), as
+    /// Hibernated Snapshots' Resume does.
+    func resumeSnapshot(_ path: String, title: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
+        p.arguments = ["resume", path]
+        var env = ProcessInfo.processInfo.environment
+        env[RunningProgram.launchedByVariable] = "shell"
+        p.environment = env
+        do {
+            try p.run()
+            yieldActivation(toChild: p.processIdentifier)
+        } catch { messages.append("Could not resume \(title): \(error.localizedDescription)") }
+    }
+
     /// Suspend a running program, or resume a suspended one.
     func toggleSuspend(path: String) {
         guard let pid = states.pids[path] else { return }
@@ -656,7 +671,7 @@ enum ShellItem: Hashable {
     /// its own, with its own Dock icon and rootless windows.
     func launch(_ app: ShellApp) { openProgram(path: app.path) }
 
-    private func launch(path: String, extra: [String] = []) {
+    func launch(path: String, extra: [String] = []) {
         let name = (path as NSString).lastPathComponent
         let p = Process()
         p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
@@ -805,24 +820,32 @@ enum ShellItem: Hashable {
         }
     }
 
-    func importFiles(_ urls: [URL]) {
+    /// Import files into the library, each off the main thread, saying how
+    /// it went in the window; `done` hears each one's library entry, or why
+    /// it could not be imported (a script's import).
+    func importFiles(_ urls: [URL], force: Bool = false,
+                     done: (@MainActor (_ path: String, _ entry: String?, _ error: String?) -> Void)? = nil) {
         let lib = library
         for url in urls {
             let path = url.path
             importing.append((path as NSString).lastPathComponent)
             Task.detached {
                 let result: String
+                var entry: String?, failure: String?
                 do {
-                    let (entry, notes) = try ingest(path, library: lib)
-                    result = "Imported \((path as NSString).lastPathComponent) as \((entry as NSString).lastPathComponent)"
+                    let (made, notes) = try ingest(path, library: lib, force: force)
+                    entry = made
+                    result = "Imported \((path as NSString).lastPathComponent) as \((made as NSString).lastPathComponent)"
                         + (notes.isEmpty ? "" : " (\(notes.joined(separator: "; ")))")
                 } catch {
+                    failure = "\(error)"
                     result = "Could not import \((path as NSString).lastPathComponent): \(error)"
                 }
-                await MainActor.run {
+                await MainActor.run { [entry, failure] in
                     self.importing.removeAll { $0 == (path as NSString).lastPathComponent }
                     self.messages.append(result)
                     self.refresh()
+                    done?(path, entry, failure)
                 }
             }
         }
@@ -1503,6 +1526,15 @@ struct HighlightPicker: View {
     /// shell's.
     var initialBrowser: String?
 
+    /// Blue Box.app's scripting (Scripting.swift): the dictionary's
+    /// objects act on this model, and Open Documents and Quit are taken
+    /// before the event the shell was launched with arrives.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        ShellScripting.backend = ShellScriptingBackend(model: model)
+        ShellAppleEvents.shared.dropped = { [model] urls in model.importFiles(urls) }
+        ShellAppleEvents.shared.install()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
 #if canImport(Sparkle)
         updates?.startUpdater()
@@ -1637,21 +1669,7 @@ struct HighlightPicker: View {
             error.pointee = "No files were given to open in Blue Box." as NSString
             return
         }
-        BrowserWindowController.model = model
-        var reveal: [String] = []
-        for url in urls {
-            guard let item = BrowserListing.item(url.path) else { continue }
-            if item.isFolder {
-                BrowserWindowController.open(at: item.path)
-            } else if item.isApplication {
-                model.openProgram(path: item.path)
-            } else if item.isClassic, item.creator != 0,
-                      let app = BrowserCore.shared.applications.applications(creator: item.creator).first {
-                model.openDocuments([item.path], application: app)
-            } else {
-                reveal.append(item.path)
-            }
-        }
+        let reveal = model.openFiles(urls.map(\.path)).filter { FileManager.default.fileExists(atPath: $0) }
         if let first = reveal.first {
             BrowserWindowController.open(at: (first as NSString).deletingLastPathComponent,
                                          selecting: reveal.filter { ($0 as NSString).deletingLastPathComponent
@@ -1858,19 +1876,7 @@ struct SnapshotsView: View {
         return nil
     }
 
-    /// That snapshot, in a process of its own (bluebox resume).
-    private func resume(_ s: SnapshotInfo) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
-        p.arguments = ["resume", s.path]
-        var env = ProcessInfo.processInfo.environment
-        env[RunningProgram.launchedByVariable] = "shell"
-        p.environment = env
-        do {
-            try p.run()
-            yieldActivation(toChild: p.processIdentifier)
-        } catch { model.messages.append("Could not resume \(s.title): \(error.localizedDescription)") }
-    }
+    private func resume(_ s: SnapshotInfo) { model.resumeSnapshot(s.path, title: s.title) }
 
     private func reload() {
         snapshots = HibernatedSnapshots.list(folders: hibernatedFolders(), registry: model.registry)
