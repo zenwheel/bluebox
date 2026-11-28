@@ -630,7 +630,7 @@ OSErr SndManagerStatus(SInt16 theLength, SMStatusPtr theStatus)
 
 static NumVersion version_of(uint32_t v)
 {
-    NumVersion n = { (UInt8)(v >> 24), (UInt8)(v >> 16), (UInt8)(v >> 8), (UInt8)v };
+    NumVersion n = { .majorRev = (UInt8)(v >> 24), .minorAndBugRev = (UInt8)(v >> 16), .stage = (UInt8)(v >> 8), .nonRelRev = (UInt8)v };
     return n;
 }
 

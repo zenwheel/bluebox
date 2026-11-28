@@ -40,11 +40,21 @@ typedef struct extended80 {
     SInt16 exp;
     UInt16 man[4];
 } extended80;
+/* In the host's byte order as Apple's MacTypes.h has it, so a program that
+ * also sees MacTypes.h (Swift, through Darwin) finds the same struct, and
+ * the four bytes read as one number either way. */
 typedef struct NumVersion {
+#if defined(__BIG_ENDIAN__) && __BIG_ENDIAN__
     UInt8 majorRev;
     UInt8 minorAndBugRev;
     UInt8 stage;
     UInt8 nonRelRev;
+#else
+    UInt8 nonRelRev;
+    UInt8 stage;
+    UInt8 minorAndBugRev;
+    UInt8 majorRev;
+#endif
 } NumVersion;
 #endif
 
