@@ -1,4 +1,5 @@
 import CCore
+import ForkStore
 import Foundation
 import Testing
 import Toolbox
@@ -236,6 +237,132 @@ extension BlueBox {
             #expect(LaserWriterSetup.printed.first?.pages == 2)
         }
 
+        /// Layout and Color Matching on the recorded pages: four a sheet in
+        /// a grid (across, or down first; right to left), each made half
+        /// as big, a border round each, pictures made black and white or
+        /// grey; ColorSync's intent as the job's option, PostScript Color
+        /// Matching's as its PostScript.
+        @Test func layoutAndColorMatchingOnThePages() {
+            var job = machine_print_job()
+            job.page = mprect(top: 0, left: 0, bottom: 720, right: 576)
+            job.paper = mprect(top: -36, left: -18, bottom: 756, right: 594)
+            job.vres = 72; job.hres = 72
+            let clip = UnsafeMutablePointer<mprect>.allocate(capacity: 1)
+            clip.pointee = job.page
+            let px = UnsafeMutablePointer<UInt8>.allocate(capacity: 16)
+            for i in 0..<4 { px[4 * i] = 255; px[4 * i + 1] = UInt8(i * 60); px[4 * i + 2] = 0; px[4 * i + 3] = 255 }
+            var ops = [machine_print_op](repeating: machine_print_op(), count: 5)
+            for i in 0..<5 {
+                ops[i].kind = Int32(i == 4 ? MACHINE_PRINT_IMAGE : MACHINE_PRINT_RECT)
+                ops[i].verb = Int32(MACHINE_VERB_PAINT)
+                ops[i].r = mprect(top: 0, left: 0, bottom: 720, right: 576)
+                ops[i].nclip = 1; ops[i].clip = clip
+                if i == 4 { ops[i].image = px; ops[i].image_w = 2; ops[i].image_h = 2 }
+            }
+            let opsp = UnsafeMutablePointer<machine_print_op>.allocate(capacity: 5)
+            opsp.initialize(from: ops, count: 5)
+            let pages = UnsafeMutablePointer<machine_print_page>.allocate(capacity: 5)
+            for i in 0..<5 { pages[i] = machine_print_page(nops: i == 4 ? 2 : 1, ops: i == 4 ? opsp + 3 : opsp + i) }
+            func lay(_ per: Int32, down: Bool = false, rtl: Bool = false, border: Int32 = Int32(LW_BORDER_NONE),
+                     color: Int32 = Int32(LW_COLOR_COLOR)) -> [[machine_print_op]] {
+                var l = lw_layout()
+                l.per_sheet = per; l.down_first = down; l.right_to_left = rtl; l.border = border; l.color = color
+                // (kept: the ops returned point into it)
+                guard let k = print_lay_out(&job, pages, 5, &l) else { return [] }
+                var n: Int32 = 0
+                let sheets = print_laid_out_pages(k, &n)!
+                return (0..<Int(n)).map { s in (0..<Int(sheets[s].nops)).map { sheets[s].ops[$0] } }
+            }
+            let four = lay(4)
+            #expect(four.count == 2 && four[0].count == 4 && four[1].count == 2)
+            // half size, across first: the second page at the top right
+            #expect(four[0][0].r.right == 288 && four[0][0].r.bottom == 360)
+            #expect(four[0][1].r.left == 288 && four[0][1].r.top == 0)
+            #expect(four[0][2].r.left == 0 && four[0][2].r.top == 360)
+            #expect(four[0][1].nclip == 1 && four[0][1].clip[0].left == 288)
+            let down = lay(4, down: true)
+            #expect(down[0][1].r.left == 0 && down[0][1].r.top == 360)
+            let rtl = lay(4, rtl: true)
+            #expect(rtl[0][0].r.left == 288)
+            // two a sheet: along the page's longer side, half size
+            let two = lay(2)
+            #expect(two.count == 3 && two[0][1].r.top == 360 && two[0][1].r.left == 144)
+            // a border round each small page: two frames for a double line
+            let bordered = lay(4, border: Int32(LW_BORDER_DOUBLE_THIN))
+            #expect(bordered[0].count == 12)
+            #expect(bordered[0][1].kind == Int32(MACHINE_PRINT_RECT) && bordered[0][1].verb == Int32(MACHINE_VERB_FRAME))
+            #expect(bordered[0][2].r.top == bordered[0][1].r.top + 3)
+            // the picture's pixels grey, or black and white
+            let gray = lay(1, color: Int32(LW_COLOR_GRAY))
+            let g = gray[4][1]
+            #expect(g.image != px && g.image![0] == g.image![1] && g.image![1] == g.image![2])
+            let bw = lay(1, color: Int32(LW_COLOR_BW))
+            #expect((0..<4).allSatisfy { bw[4][1].image![4 * $0] == 0 || bw[4][1].image![4 * $0] == 255 })
+            var l = lw_layout()
+            l.per_sheet = 1; l.color = Int32(LW_COLOR_COLORSYNC); l.intent = Int32(LW_INTENT_SATURATION)
+            #expect(String(cString: lw_color_option(&l)) == "rendering-intent=saturation")
+            l.color = Int32(LW_COLOR_POSTSCRIPT); l.intent = Int32(LW_INTENT_PERCEPTUAL)
+            let ps = lw_color_features(&l)!
+            #expect(String(cString: ps).contains("/Perceptual findcolorrendering pop /ColorRendering findresource setcolorrendering"))
+            bb_free(ps)
+        }
+
+        /// The Print dialog's panels: it opens on the one last shown; the
+        /// Layout panel's Right to Left; the job printed four pages a sheet
+        /// through the PostScript, with PostScript Color Matching's code.
+        @Test func printDialogPanels() throws {
+            #expect(machine_set_appletalk("local"))
+            defer { machine_set_printer("panel"); lw_job_set_panel(0) }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let folder = installPPDs()
+            defer { try? FileManager.default.removeItem(atPath: folder + "/Test LW PPD") }
+            var c = lw_config()
+            withUnsafeMutableBytes(of: &c.ppd) { $0.copyBytes(from: Array("Test LW PPD".utf8) + [0]) }
+            lw_put_config("Test LW:LaserWriter@*", &c)
+            #expect(machine_set_printer("laserwriter:Test LW@*"))
+            let h = tb_NewHandle(120, false, true)
+            tb_PrintDefault(h)
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            let dl = (Int(sw) - 480) / 2, dt = max(40, (Int(sh) - 210) / 3)
+            lw_job_set_panel(1)
+            machine_post_mouse(Int32(dl + 290), Int32(dt + 112), 1) // Right to Left
+            machine_post_mouse(Int32(dl + 290), Int32(dt + 112), 0)
+            machine_post_key(13, 0x24, 0, 1, 0)
+            machine_post_key(13, 0x24, 0, 0, 0)
+            #expect(tb_PrJobDialog(h) == 1)
+            var l = lw_layout()
+            _ = lw_job_layout(&l)
+            #expect(l.right_to_left && l.per_sheet == 1)
+            lw_job_done()
+            // four a sheet and PostScript Color Matching, to a PostScript file
+            let dir = tempDir().path
+            l.per_sheet = 4; l.right_to_left = false; l.color = Int32(LW_COLOR_POSTSCRIPT); l.intent = Int32(LW_INTENT_SATURATION)
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_PS), dir + "/four.ps")
+            lw_job_choose_layout(&l)
+            tb_PrOpen()
+            let port = tb_PrOpenDoc(h, 0, 0)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 10); wr16(r + 2, 10); wr16(r + 4, 100); wr16(r + 6, 200)
+            for _ in 0..<5 {
+                tb_PrOpenPage(port, 0)
+                tb_PaintRect(r)
+                tb_PrClosePage(port)
+            }
+            tb_PrCloseDoc(port)
+            tb_PrClose()
+            let ps = try String(contentsOfFile: dir + "/four.ps", encoding: .isoLatin1)
+            #expect(ps.contains("%%Pages: 2"))
+            #expect(ps.contains("/Saturation findcolorrendering"))
+            // the dialog opens on the panel last shown
+            lw_job_set_panel(2)
+            machine_post_key(27, 0x35, 0, 1, 0)
+            machine_post_key(27, 0x35, 0, 0, 0)
+            #expect(tb_PrJobDialog(h) == 0)
+        }
+
         /// The Print dialog: copies typed, its options' defaults chosen;
         /// the Page Setup dialog: the scale as the record's resolution.
         @Test func printAndPageSetupDialogs() {
@@ -400,6 +527,240 @@ extension BlueBox {
             #expect(LaserWriterSetup.printed.count == 4 && spool_pending() == 0)
         }
 
+        /// The serial printers' own dialogs and qualities: the ImageWriter's
+        /// Page Setup (50 % Reduction a doubled resolution, Tall Adjusted 72
+        /// across) and Print (Best: twice the dots each way, two passes a
+        /// band; Draft: the text in the printer's font; Hand Feed waits for
+        /// each sheet); the LQ's Head Scan; the StyleWriter's pages through
+        /// the Mac.
+        @Test func serialPrintersQualities() throws {
+            let out = tempDir().appendingPathComponent("iwq-\(UUID().uuidString)").path
+            #expect(machine_set_serial(1, "file:" + out))
+            #expect(machine_set_printer("imagewriter:printer"))
+            defer { machine_set_serial(1, "none"); machine_set_printer("panel") }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            func click(_ x: Int, _ y: Int, height: Int) {
+                let l = (Int(sw) - 470) / 2, t = max(40, (Int(sh) - height) / 3)
+                machine_post_mouse(Int32(l + x), Int32(t + y), 1)
+                machine_post_mouse(Int32(l + x), Int32(t + y), 0)
+            }
+            func ret() { machine_post_key(13, 0x24, 0, 1, 0); machine_post_key(13, 0x24, 0, 0, 0) }
+            func printed() -> [UInt8] {
+                let b = (try? Data(contentsOf: URL(fileURLWithPath: out))).map { [UInt8]($0) } ?? []
+                try? FileManager.default.removeItem(atPath: out)
+                return b
+            }
+            func columns(_ b: [UInt8]) -> Int {
+                var most = 0
+                for i in b.indices.dropLast(6) where b[i] == 27 && b[i + 1] == 0x47 {
+                    most = max(most, Int(String(decoding: b[(i + 2)..<(i + 6)], as: UTF8.self)) ?? 0)
+                }
+                return most
+            }
+            let h = tb_NewHandle(120, false, true)
+            tb_PrintDefault(h)
+            // the driver's record: 72 down, 80 across
+            #expect(rd16(rd32(h) + 4) == 72 && rd16(rd32(h) + 6) == 80)
+            // Page Setup: 50 % Reduction
+            click(230, 97, height: 134); ret()
+            #expect(tb_PrStlDialog(h) == 1)
+            #expect(rd16(rd32(h) + 4) == 144 && rd16(rd32(h) + 6) == 160)
+            click(230, 97, height: 134); ret() // and back
+            #expect(tb_PrStlDialog(h) == 1)
+            // Print: Best
+            click(110, 32, height: 120); ret()
+            #expect(tb_PrJobDialog(h) == 1)
+            page(record: h)
+            let best = printed()
+            #expect(Array(best.prefix(8)) == [27, 0x50, 27, 0x54, 0x31, 0x36, 27, 0x3E]) // ESC P: 160 across
+            #expect(String(decoding: best, as: UTF8.self).contains("\u{1B}T01\n"))
+            #expect(columns(best) >= 370 && columns(best) <= 400) // the 190 dots of the rectangle, twice
+            // Tall Adjusted, Faster: 72 across
+            click(230, 82, height: 134); ret()
+            #expect(tb_PrStlDialog(h) == 1)
+            #expect(rd16(rd32(h) + 6) == 72)
+            click(180, 32, height: 120); ret()
+            #expect(tb_PrJobDialog(h) == 1)
+            page(record: h)
+            #expect(Array(printed().prefix(2)) == [27, 0x6E])
+            // Draft: the text in the printer's own font, no graphics
+            click(250, 32, height: 120); ret()
+            #expect(tb_PrJobDialog(h) == 1)
+            page({ _ in
+                tb_MoveTo(20, 50)
+                let s = tb_NewPtr(16, false, true)
+                guestPString("Hello", at: s)
+                tb_DrawString(s)
+            }, record: h)
+            let draft = String(decoding: printed(), as: UTF8.self)
+            #expect(draft.contains("Hello") && draft.contains("\u{1B}F") && !draft.contains("\u{1B}G"))
+            // Hand Feed: a sheet asked for before the page
+            click(110, 32, height: 120); ret()
+            #expect(tb_PrJobDialog(h) == 1)
+            click(210, 96, height: 120); ret()
+            #expect(tb_PrJobDialog(h) == 1)
+            ret() // the sheet is in
+            page(record: h)
+            let fed = printed()
+            #expect(columns(fed) > 0, "\(fed.count) bytes")
+            // the LQ: Head Scan Bidirectional is ESC <
+            #expect(machine_set_printer("lq-imagewriter:printer"))
+            tb_PrintDefault(h)
+            click(110, 96, height: 120); ret()
+            #expect(tb_PrJobDialog(h) == 1)
+            page(record: h)
+            #expect(Array(printed().prefix(8)) == [27, 0x4E, 27, 0x54, 0x31, 0x36, 27, 0x3C])
+            // the StyleWriter: its record, its pages through the Mac
+            #expect(machine_set_printer("stylewriter:printer"))
+            tb_PrintDefault(h)
+            #expect(rd16(rd32(h) + 4) == 72 && rd16(rd32(h) + 6) == 72 && rd16(rd32(h) + 24) == 0x6503)
+            capture()
+            defer { machine_set_print_handlers(nil, nil, nil) }
+            page(record: h)
+            #expect(LaserWriterSetup.printed.count == 1 && LaserWriterSetup.printed.first?.destination == Int32(MACHINE_PRINT_TO_PANEL))
+            #expect(printed().isEmpty)
+        }
+
+        /// Desktop printers: a file on the desktop for each LaserWriter set
+        /// up, 'dpcn' the default (the Chooser's) and 'dpnn' the others,
+        /// creator 'vgrd', with the PPD's icon for its state as its own
+        /// custom icon; opened (through the Finder's Open), its queue in
+        /// PrintMonitor's window, Hold postponing the job selected.
+        @Test func desktopPrinters() throws {
+            #expect(machine_set_appletalk("local"))
+            defer { machine_set_printer("panel"); machine_set_appletalk("off") }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            forgetLaserWriterPrefs()
+            defer { forgetLaserWriterPrefs() }
+            let folder = installPPDs()
+            defer { try? FileManager.default.removeItem(atPath: folder + "/Test LW PPD") }
+            // the PPD with its desktop printer icons: FREFs -7192.. and families -7189..
+            func icn(_ v: UInt8) -> [UInt8] { [UInt8](repeating: v, count: 128) + [UInt8](repeating: 0xFF, count: 128) }
+            func fref(_ t: String, _ local: Int) -> [UInt8] { Array(t.utf8) + be16(local) + [0] }
+            var fork = buildFork([
+                TestResource(type: "FREF", id: -7192, data: fref("dpnn", 0)),
+                TestResource(type: "FREF", id: -7191, data: fref("dpcn", 1)),
+                TestResource(type: "FREF", id: -7190, data: fref("dpna", 2)),
+                TestResource(type: "ICN#", id: -7189, data: icn(0x11)),
+                TestResource(type: "ICN#", id: -7188, data: icn(0x22)),
+                TestResource(type: "ICN#", id: -7187, data: icn(0x33)),
+            ])
+            var text = Array(testPPD.utf8)
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            let written = text.withUnsafeMutableBufferPointer { d in
+                fork.withUnsafeMutableBufferPointer { r -> Bool in
+                    f.data = d.baseAddress; f.data_len = d.count
+                    f.rsrc = r.baseAddress; f.rsrc_len = r.count
+                    return appledouble_write(folder + "/Test LW PPD", &f, &err, err.count)
+                }
+            }
+            #expect(written)
+            for name in ["Test LW", "Other LW"] {
+                var c = lw_config()
+                withUnsafeMutableBytes(of: &c.ppd) { $0.copyBytes(from: Array("Test LW PPD".utf8) + [0]) }
+                lw_put_config("\(name):LaserWriter@*", &c)
+            }
+            lw_reset()
+            #expect(machine_set_printer("laserwriter:Test LW@*"))
+            let vp = tb_NewPtr(8, false, true), empty = tb_NewPtr(2, false, true)
+            #expect(tb_FindFolder(-1, Int32(bitPattern: fourCC("desk")), 1, vp, vp + 2) == 0)
+            var host = [CChar](repeating: 0, count: 1024)
+            #expect(fm_host_path(Int16(bitPattern: rd16(vp)), 2, empty, false, &host, host.count))
+            let desk = String(cString: host) + "/Desktop Folder"
+            for n in ["Test LW", "Other LW"] {
+                try? FileManager.default.removeItem(atPath: desk + "/" + n)
+                try? FileManager.default.removeItem(atPath: desk + "/._" + n)
+            }
+            defer {
+                for n in ["Test LW", "Other LW"] {
+                    try? FileManager.default.removeItem(atPath: desk + "/" + n)
+                    try? FileManager.default.removeItem(atPath: desk + "/._" + n)
+                }
+            }
+            dtp_update()
+            func info(_ name: String) -> (type: String, creator: String, flags: UInt8, icon: [UInt8]) {
+                var m = mac_file()
+                var e = [CChar](repeating: 0, count: 256)
+                guard appledouble_read(desk + "/" + name, &m, &e, e.count) else { return ("", "", 0, []) }
+                defer { mac_file_free(&m) }
+                let fi = withUnsafeBytes(of: m.finder_info) { Array($0) }
+                var idx = rsrc_index()
+                var icon: [UInt8] = []
+                if rsrc_parse(m.rsrc, m.rsrc_len, &idx, &e, e.count) {
+                    for i in 0..<Int(idx.count) where idx.entries[i].type == fourCC("ICN#") && idx.entries[i].id == -16455 {
+                        var ent = idx.entries[i]
+                        let p = rsrc_data(m.rsrc, &idx, &ent)!
+                        icon = Array(UnsafeBufferPointer(start: p, count: Int(idx.entries[i].data_len)))
+                    }
+                    rsrc_index_free(&idx)
+                }
+                return (String(decoding: fi[0..<4], as: UTF8.self), String(decoding: fi[4..<8], as: UTF8.self), fi[8], icon)
+            }
+            let t = info("Test LW"), o = info("Other LW")
+            #expect(t.type == "dpcn" && t.creator == "vgrd" && t.flags & 0x04 != 0)
+            #expect(o.type == "dpnn" && o.creator == "vgrd")
+            #expect(t.icon.first == 0x22 && o.icon.first == 0x11) // the PPD's for each state
+            // the default changes: the outlines change with it
+            #expect(machine_set_printer("laserwriter:Other LW@*"))
+            dtp_update()
+            #expect(info("Test LW").type == "dpnn" && info("Other LW").type == "dpcn")
+            var spec = [CChar](repeating: 0, count: 400), name = [CChar](repeating: 0, count: 64)
+            #expect(dtp_of_file(desk + "/Test LW", &spec, spec.count, &name, name.count))
+            #expect(String(cString: spec) == "laserwriter:Test LW@*" && String(cString: name) == "Test LW")
+            // a job for each printer, spooled
+            lw_set_background(true)
+            defer { lw_set_background(false); spool_set_stopped(false) }
+            spool_drain()
+            spool_set_stopped(true)
+            page()
+            #expect(machine_set_printer("laserwriter:Test LW@*"))
+            page()
+            // opened as the Finder opens it: its own queue only
+            _ = da_install_into(testSystemFolder)
+            machine_set_script_dialog_handler(nil, nil)
+            let bytes = [UInt8]("tell application \"Finder\" to open file \"Test LW\" of desktop".data(using: .macOSRoman)!)
+            var id: UInt32 = 0
+            #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0)
+            var r: UInt32 = 0
+            #expect(as_run_script(id, &r) == 0, "\(String(cString: as_error_message()))")
+            as_dispose(id)
+            let w = tb_FrontWindow()
+            let title = tb_NewPtr(256, false, true)
+            tb_GetWTitle(w, title)
+            #expect(pstring(at: title) == "Test LW")
+            #expect(printmonitor_rows() == 1)
+            // Hold: the job selected waits
+            tb_SetPort(w)
+            func click(_ h: Int16, _ v: Int16) {
+                let pt = tb_NewPtr(4, false, true)
+                wr16(pt, UInt16(bitPattern: v)); wr16(pt + 2, UInt16(bitPattern: h))
+                tb_LocalToGlobal(pt)
+                let gv = Int32(Int16(bitPattern: rd16(pt))), gh = Int32(Int16(bitPattern: rd16(pt + 2)))
+                machine_post_mouse(gh, gv, 1)
+                machine_post_mouse(gh, gv, 0)
+                let ev = tb_NewPtr(16, false, true)
+                wr16(ev, 1)
+                wr32(ev + 10, rd32(pt))
+                _ = tb_SystemEvent(ev) // (the window is a desk accessory's)
+                tb_SystemClick(ev, w)
+                tb_FlushEvents(-1, 0)
+            }
+            click(30, 76)   // the job's row
+            click(300, 214) // Hold
+            var q = [spool_entry](repeating: spool_entry(), count: 8)
+            let n = Int(spool_list(&q, 8))
+            let held = (0..<n).filter { q[$0].print_at == 0xFFFF_FFFF }.map { withUnsafeBytes(of: q[$0].printer) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) } }
+            #expect(held == ["laserwriter:Test LW@*"])
+            for i in 0..<n { _ = withUnsafeBytes(of: q[i].path) { spool_cancel($0.bindMemory(to: CChar.self).baseAddress!) } }
+        }
+
         /// The ImageWriter on the printer port: its page as bands of
         /// graphics (ESC G), set up as the driver set it, a form feed after
         /// the page, through the port to a host file; spooled too.
@@ -413,7 +774,7 @@ extension BlueBox {
             guestStack()
             page()
             let bytes = [UInt8](try Data(contentsOf: URL(fileURLWithPath: out)))
-            #expect(Array(bytes.prefix(8)) == [27, 0x6E, 27, 0x54, 0x31, 0x36, 27, 0x3E]) // ESC n, ESC T16, ESC >
+            #expect(Array(bytes.prefix(8)) == [27, 0x4E, 27, 0x54, 0x31, 0x36, 27, 0x3E]) // ESC N (80 across), ESC T16, ESC >
             #expect(bytes.last == 12) // the form feed
             // The rectangle (10,10)-(100,200) in the page's first bands: 190 columns of dots.
             let text = String(decoding: bytes, as: UTF8.self)

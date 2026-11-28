@@ -4058,8 +4058,9 @@ static const struct {
     { "ctrb", "Control Strip Modules" },
     { "lang", "Language & Region Support" },
     { "info", "Help" },
-    { "fasf", "Scripting Additions" },
-    { "\xC4" "scr", "Scripts" }, /* 'ƒscr' */
+    { "\xC4" "scr", "Scripting Additions" }, /* 'ƒscr', kScriptingAdditionsFolderType */
+    { "scr" "\xC4", "Scripts" },             /* 'scrƒ', kScriptsFolderType */
+    { "fasf", "Scripts/Folder Action Scripts" },
     { "prof", "ColorSync Profiles" }, /* Mac OS 8.5's, ColorSync's (colorsync.c) */
 };
 

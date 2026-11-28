@@ -27,6 +27,7 @@ S	Toolbox/cfm68k.c	init68_running	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/chooser.c	ap_count	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/components.c	mod_seed	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/components.c	ic_seed	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/da_stickies.c	find_dialog.items	-	-	120	94c7345421cfca89	5fb76fca5831106a
 S	Toolbox/deskacc.c	cur	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/dmgr.c	dmgr_display_id	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/ethertalk.c	range_lo	-	-	2	d4952237c72370b5	6fce0cd82d5f48e1
@@ -45,6 +46,7 @@ S	Toolbox/idle.c	watch_after	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/idle.c	quiet_names	-	-	976	8dc90393b76c56f6	7fa29fc3fdabd1ec
 S	Toolbox/idle.c	draw_names	-	-	784	7a2f32d79a559bee	0374a985087d68c0
 S	Toolbox/inputsprocket.c	capturing	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/lwprint.c	layout	-	-	84	d4952237c72370b5	9efe1fa7c9f5e2b4
 S	Toolbox/lwsetup.c	bg_state	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/machine.c	screen_w	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/machine.c	screen_h	-	-	4	d4952237c72370b5	b34e18f570e7c710
@@ -581,12 +583,13 @@ S	Toolbox/cfm68k.c	our_tvs	-	-	53248	d4952237c72370b5	3e835966217e3f5c
 S	Toolbox/cfm68k.c	init68_queue	-	-	256	d4952237c72370b5	3cff9d174b4e70e3
 S	Toolbox/chooser.c	g_chooser	-	-	1568	d4952237c72370b5	58fdddcbdd4f46dc
 S	Toolbox/chooser.c	drvr	-	-	64	d4952237c72370b5	031284654fe43be2
-S	Toolbox/chooser.c	icns	-	-	1536	d4952237c72370b5	f510225556500b87
 S	Toolbox/chooser.c	str_driver	-	-	64	d4952237c72370b5	031284654fe43be2
 S	Toolbox/chooser.c	str_user	-	-	64	d4952237c72370b5	031284654fe43be2
 S	Toolbox/chooser.c	ch_pstr.next	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/chooser.c	g_ch	-	-	58216	d4952237c72370b5	c9c73c7dae8b7b4f
 S	Toolbox/chooser.c	ch_rect.next	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/chooser.c	icns	-	-	1536	d4952237c72370b5	f510225556500b87
+S	Toolbox/chooser.c	more_icns	-	-	512	d4952237c72370b5	2c3971b9e6e9cec2
 S	Toolbox/chooser.c	fill_zones.names	-	-	8448	d4952237c72370b5	b9ad073952ef17da
 S	Toolbox/chooser.c	ap_since	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/chooser.c	fill_printers.names	-	-	16384	d4952237c72370b5	c5622b55e0dc4c5f
@@ -653,10 +656,12 @@ S	Toolbox/da_jigsaw.c	tab_right	-	-	48	d4952237c72370b5	6116a7f66cad70bc
 S	Toolbox/da_jigsaw.c	tab_down	-	-	48	d4952237c72370b5	6116a7f66cad70bc
 S	Toolbox/da_keycaps.c	kc	-	-	280	d4952237c72370b5	200459a798b3bd7d
 S	Toolbox/da_notepad.c	np	-	-	52	d4952237c72370b5	c5855a306175eeaa
+S	Toolbox/da_printmonitor.c	desk	-	-	472	d4952237c72370b5	e9b3a04e18b692f0
 S	Toolbox/da_printmonitor.c	pm	-	-	40	7adba8774495f115	28d2ae7ac8d77420
 S	Toolbox/da_scrapbook.c	sb	-	-	92	d4952237c72370b5	995bce559a8e89ff
 S	Toolbox/da_simplesound.c	ss	-	-	3484	d4952237c72370b5	a0014eec63dc04c8
 S	Toolbox/da_stickies.c	st	-	-	528	d4952237c72370b5	bd88553781a9d547
+S	Toolbox/da_stickies.c	finding	-	-	257	d4952237c72370b5	95f5dea12409957c
 S	Toolbox/dahost.c	moose	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/dahost.c	quitting	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/dbaccess.c	inited	-	-	1	d4952237c72370b5	a6aba2e36699f918
@@ -1019,6 +1024,8 @@ S	Toolbox/inputsprocket.c	capture_stage	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/inputsprocket.c	capture_keys	-	-	16	d4952237c72370b5	0235eaff5a564ddf
 S	Toolbox/inputsprocket.c	pads	-	-	384	d4952237c72370b5	9f071ceae063f402
 S	Toolbox/lwprint.c	job	-	-	3084	d4952237c72370b5	63e7952483c88385
+S	Toolbox/lwprint.c	job_laid_out	-	-	1	d4952237c72370b5	a6aba2e36699f918
+S	Toolbox/lwprint.c	last_panel	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/lwsetup.c	kit	-	-	20	d4952237c72370b5	9bbd701a070a4bc7
 S	Toolbox/lwsetup.c	kit_icon_id	-	-	2	d4952237c72370b5	7579d81a04189ef3
 S	Toolbox/lwsetup.c	kit_rect.next	-	-	4	d4952237c72370b5	b34e18f570e7c710
@@ -1719,6 +1726,7 @@ S	Toolbox/quicktime.c	undo_movie	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/quicktime.c	temp_count	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/r3d.c	frames	-	-	2048	c44868244accf043	05b4a414537b562f
 S	Toolbox/r3d.c	texs	-	-	98304	001bb5fd66c2733c	0fe38b6126da728b
+S	Toolbox/rasterprint.c	picture	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/rave.c	ati_engine	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/rave.c	ctxs	-	-	512	bbf5c049d6ce738c	df2e2e337c4af2a7
 S	Toolbox/rave.c	texs	-	-	32768	de1cab7216209f9c	7dd32e7084cbf887
@@ -2128,6 +2136,7 @@ T	events.c	script_step	32	adbfac16e43876ac	318d0a14d3f516bd
 T	filemgr.c	char *	8	414ba98c3de019c5	3f8fbaebd5612a91
 T	filemgr.c	dt_icon	32	b018f2552fe5441d	72961b25b2eef0fd
 T	filemgr.c	struct appl_path	16	7688f36a292f6ccd	71e60187e4e921e0
+T	finder_suite.c	char *	8	414ba98c3de019c5	3f8fbaebd5612a91
 T	glm.c	glm_block	16	d4952237c72370b5	517e380b383aecb6
 T	glu.c	glu_nmap	56	da00aadb3f73e155	0354bfec85b5b94d
 T	glu.c	glu_ntrim	64	28185e462a92743d	28951204c77da682
@@ -2375,6 +2384,7 @@ Y	0412533868e3e0ad	S	32	ci@0x00=4984645b460455b1;cls@0x08=d2f065050ff63173;self@
 Y	0419414d398d8a03	A	16	84fa1078860504f4
 Y	04e47f19bd87226c	S	56	guest@0x00=4984645b460455b1;texture@0x04=b34e18f570e7c710;width@0x08=b34e18f570e7c710;height@0x0c=b34e18f570e7c710;bitmap@0x10=a6aba2e36699f918;alpha1@0x11=a6aba2e36699f918;format@0x14=b34e18f570e7c710;flags@0x18=4984645b460455b1;image@0x1c=4984645b460455b1;row_bytes@0x20=4984645b460455b1;cl_bits@0x24=b34e18f570e7c710;indices@0x28=9fd7d7c6b4c5d1e4;ctab@0x30=4984645b460455b1;owns_image@0x34=a6aba2e36699f918
 Y	04ebe279ea41f4bc	A	8	1ca9d5b25766cf06
+Y	05281febbab2901f	A	400	24fa16e46ec9be9d
 Y	0529398137071bdd	S	772	valid@0x00=a6aba2e36699f918;m@0x04=4b5c3b6243ef677a;attr@0x44=d6b6e2675dec152a;attr_size@0x0164=9a93e29ba4882434;style@0x0170=f33d64032a331b34;illum@0x02fc=4984645b460455b1;surface@0x0300=4984645b460455b1
 Y	0539abeb8850ee22	S	16	w@0x00=4984645b460455b1;redraw@0x08=4e6b49877cd40551
 Y	0572ea3ab42c5d14	S	2320	mode@0x00=b34e18f570e7c710;at@0x08=003ae18bf90d2c1c;busy@0x10=a6aba2e36699f918;r@0x14=3a52e0a4453b820d;pc@0xa4=4984645b460455b1;sp@0xa8=4984645b460455b1;hw@0xb0=003ae18bf90d2c1c;calls@0xb8=003ae18bf90d2c1c;same@0xc0=4984645b460455b1;watching@0xc4=a6aba2e36699f918;watched@0xc5=a6aba2e36699f918;nstores@0xc8=b34e18f570e7c710;overflow@0xcc=a6aba2e36699f918;stores@0xd0=7b0537f47aaeab43;drew@0x03d0=a6aba2e36699f918;ndrawn@0x03d4=b34e18f570e7c710;nprev_drawn@0x03d8=b34e18f570e7c710;drawn_overflow@0x03dc=a6aba2e36699f918;drawn@0x03e0=5cee9ec7478713fe;prev_drawn@0x0660=5cee9ec7478713fe;nports@0x08e0=b34e18f570e7c710;ports@0x08e4=2ac76fab13b696c3;look@0x0908=003ae18bf90d2c1c
@@ -2506,6 +2516,7 @@ Y	19930880c7e6aa7a	S	56	n@0x00=a3bb1ea218673811;row@0x08=b34e18f570e7c710;col@0x
 Y	19b62ce212e385fd	S	120	guest@0x00=4984645b460455b1;h@0x08=a99efcd66bc6ad7b;fmt@0x10=74725ed46a5f052b;kind@0x24=b34e18f570e7c710;port@0x28=4984645b460455b1;off_base@0x2c=4984645b460455b1;off_row_bytes@0x30=4984645b460455b1;width@0x34=b34e18f570e7c710;height@0x38=b34e18f570e7c710;buffer_rect@0x3c=d42c0ed366f07c30;swap_rect@0x4c=d42c0ed366f07c30;buffer_rect_on@0x5c=a6aba2e36699f918;swap_rect_on@0x5d=a6aba2e36699f918;rasterization@0x5e=a6aba2e36699f918;swap_interval@0x60=b34e18f570e7c710;frame@0x64=4984645b460455b1;frame_w@0x68=b34e18f570e7c710;frame_h@0x6c=b34e18f570e7c710;scratch@0x70=4984645b460455b1
 Y	19bb4dfea55586d8	S	16	type@0x00=4984645b460455b1;s@0x08=f2cbb0dabc65415e
 Y	19e3778a4e8a9c9c	P	*tab_info
+Y	1a0c43c735767646	S	24	top@0x00=7579d81a04189ef3;left@0x02=7579d81a04189ef3;bottom@0x04=7579d81a04189ef3;right@0x06=7579d81a04189ef3;type@0x08=71afa73e9abbc280;text@0x10=3f8fbaebd5612a91
 Y	1ae38510704654c7	A	32	82d53cbff463ff3b
 Y	1afaaece0b8a3f87	A	16	b34e18f570e7c710
 Y	1afb0b03662e2a0e	S	72	kind@0x00=b34e18f570e7c710;x@0x04=b34e18f570e7c710;y@0x08=b34e18f570e7c710;w@0x0c=b34e18f570e7c710;h@0x10=b34e18f570e7c710;text@0x18=3f8fbaebd5612a91;len@0x20=b34e18f570e7c710;font@0x24=b34e18f570e7c710;size@0x28=b34e18f570e7c710;face@0x2c=b34e18f570e7c710;color@0x30=9e3321ec94eae2d8;under@0x33=a6aba2e36699f918;strike@0x34=a6aba2e36699f918;link@0x38=b34e18f570e7c710;image@0x3c=b34e18f570e7c710;shape@0x40=b34e18f570e7c710
@@ -2899,6 +2910,7 @@ Y	5f44f855c242c892	A	48	b53768de1ba65025
 Y	5f49e202abaae4c5	A	32	abe1921bd0f4e0c3
 Y	5f5e03bd02ae1cf6	A	64	2b8bed758001f346
 Y	5f64e704cef8a7ee	S	84	p@0x00=3df5cd0ddb553141;a@0x0c=811e76b9fe7cf18d
+Y	5fb76fca5831106a	A	5	1a0c43c735767646
 Y	6116a7f66cad70bc	A	48	45224ee0cdc31669
 Y	6130bbc14224f829	P	*trak
 Y	61977b8a8aec46a3	A	32	7b4bcfd245169528
@@ -3208,6 +3220,7 @@ Y	9425cda84eb71710	S	8	device@0x00=4984645b460455b1;cloth@0x04=4984645b460455b1
 Y	945689f3197b57ae	S	36	waiting@0x00=a6aba2e36699f918;done@0x01=a6aba2e36699f918;stream@0x04=b34e18f570e7c710;id@0x08=4984645b460455b1;result@0x0c=b34e18f570e7c710;user@0x10=4984645b460455b1;user_len@0x14=b34e18f570e7c710;got_len@0x18=b34e18f570e7c710;transparent@0x1c=a6aba2e36699f918;arg@0x20=4984645b460455b1
 Y	955a15f43a4e672f	P	*entry
 Y	95efcc850914303a	A	64	4984645b460455b1
+Y	95f5dea12409957c	S	257	text@0x00=0974796a4c8d2062;match_case@0x0100=a6aba2e36699f918
 Y	961557a70a8c0d6e	A	15	4984645b460455b1
 Y	961d1c1b505bbd38	S	16	count@0x00=7579d81a04189ef3;type@0x04=4984645b460455b1;data@0x08=4984645b460455b1;valid@0x0c=a6aba2e36699f918
 Y	9625dcbdc7abe606	S	24	tag@0x00=4984645b460455b1;data@0x08=9fd7d7c6b4c5d1e4;len@0x10=4984645b460455b1
@@ -3257,6 +3270,7 @@ Y	9e41ea1a78775c62	P	*gworld_dev
 Y	9e5b4126fa1ea970	P	*txn_t
 Y	9e6e78799cd50684	S	20	used@0x00=a6aba2e36699f918;parent@0x04=4984645b460455b1;type@0x08=4984645b460455b1;subtype@0x0c=4984645b460455b1;refcon@0x10=4984645b460455b1
 Y	9ec28cf856092004	A	8	692a5f9e44e4ff3a
+Y	9efe1fa7c9f5e2b4	S	84	per_sheet@0x00=b34e18f570e7c710;down_first@0x04=a6aba2e36699f918;right_to_left@0x05=a6aba2e36699f918;border@0x08=b34e18f570e7c710;color@0x0c=b34e18f570e7c710;intent@0x10=b34e18f570e7c710;profile@0x14=47691214f2152784
 Y	9f071ceae063f402	A	4	fb452434f3472dea
 Y	9f0f5f3ae8fcd043	S	488	kind@0x00=b34e18f570e7c710;track@0x04=b34e18f570e7c710;t@0x08=6130bbc14224f829;layer@0x10=7579d81a04189ef3;a@0x18=0a8c63534ea8bcfa;b@0x20=0a8c63534ea8bcfa;c@0x28=0a8c63534ea8bcfa;d@0x30=0a8c63534ea8bcfa;tx@0x38=0a8c63534ea8bcfa;ty@0x40=0a8c63534ea8bcfa;tw@0x48=b34e18f570e7c710;th@0x4c=b34e18f570e7c710;text@0x50=a1f592dbab6ace0d;sprite@0x58=f9738e595f370086;shown@0x60=bfaeadbb81e358d8;key@0x68=bfaeadbb81e358d8;applied@0x70=bfaeadbb81e358d8;rgba@0x78=9fd7d7c6b4c5d1e4;drawn@0x80=a6aba2e36699f918;alt@0x88=9fd7d7c6b4c5d1e4;alt_len@0x90=4984645b460455b1;alt_for@0x98=bfaeadbb81e358d8;alt_hidden@0xa0=a6aba2e36699f918;in@0xa4=5a3aa29c6aac7f73;nin@0x0144=b34e18f570e7c710;source@0x0148=a6aba2e36699f918;base@0x0150=4da2077ce36ab26d;clipped@0x0180=a6aba2e36699f918;clip@0x0188=3b7335556c5d9fef;mode@0x01a8=b34e18f570e7c710;op@0x01ac=447e55bce6b79e8d;mod_hash@0x01b8=003ae18bf90d2c1c;dec@0x01c0=fe50020506a1dfba;dec_desc@0x01c8=b34e18f570e7c710;decoded@0x01d0=bfaeadbb81e358d8;frame@0x01d8=9fd7d7c6b4c5d1e4;fw@0x01e0=b34e18f570e7c710;fh@0x01e4=b34e18f570e7c710
 Y	9fa372c12ade6dd1	S	1096	used@0x00=a6aba2e36699f918;type@0x04=4984645b460455b1;subtype@0x08=4984645b460455b1;manufacturer@0x0c=4984645b460455b1;flags@0x10=4984645b460455b1;entry@0x14=4984645b460455b1;name@0x18=4984645b460455b1;info@0x1c=4984645b460455b1;icon@0x20=4984645b460455b1;refcon@0x24=4984645b460455b1;resfile@0x28=7579d81a04189ef3;path@0x2a=aed46b2759dc8470;opened@0x042a=7579d81a04189ef3;instances@0x042c=4984645b460455b1;captured_by@0x0430=4984645b460455b1;cfn@0x0438=4e6b49877cd40551;cookie@0x0440=d7288dc52e97bd02
@@ -3672,6 +3686,7 @@ Y	e8b2eeb429ff9400	S	56	name@0x00=b0613d3fcc579e3a;conn@0x20=b34e18f570e7c710;in
 Y	e8c5ce5f1afdc058	A	256	24b521b2804d9650
 Y	e8c60e02c0fb619d	S	16	id@0x00=4984645b460455b1;func@0x04=4984645b460455b1;arg@0x08=4984645b460455b1;due@0x0c=4984645b460455b1
 Y	e94ddcf51370257d	P	*property
+Y	e9b3a04e18b692f0	S	472	spec@0x00=05281febbab2901f;name@0x0190=47691214f2152784;on@0x01d0=a6aba2e36699f918;hold@0x01d4=4984645b460455b1
 Y	e9cf71284c71ef54	A	16	f306ad4d6a90df57
 Y	e9d863d736e9dea8	A	8	4107afc55c9ec852
 Y	e9fc35be47aba433	S	168	used@0x00=a6aba2e36699f918;kind@0x04=2af1f39b9a399db8;ref@0x08=4984645b460455b1;fd@0x0c=b34e18f570e7c710;async@0x10=a6aba2e36699f918;blocking@0x11=a6aba2e36699f918;notifier@0x14=4984645b460455b1;context@0x18=4984645b460455b1;state@0x1c=b34e18f570e7c710;qlen@0x20=b34e18f570e7c710;pending_fd@0x24=b34e18f570e7c710;pending_peer@0x28=2cbe821ed2c4356b;peer@0x38=2cbe821ed2c4356b;connecting@0x48=a6aba2e36699f918;connected@0x49=a6aba2e36699f918;told_connect@0x4a=a6aba2e36699f918;told_data@0x4b=a6aba2e36699f918;told_ordrel@0x4c=a6aba2e36699f918;told_disc@0x4d=a6aba2e36699f918;told_listen@0x4e=a6aba2e36699f918;flow@0x4f=a6aba2e36699f918;told_exdata@0x50=a6aba2e36699f918;heard_ordrel@0x51=a6aba2e36699f918;eof@0x52=a6aba2e36699f918;disconnected@0x53=a6aba2e36699f918;disc_reason@0x54=b34e18f570e7c710;at@0x58=fbe5a114336fa54d;ss@0x60=6bc242beb416e670;st@0x68=ed6d003abf627618;opts@0x70=9c147e9606908eaf;m68k@0x78=a6aba2e36699f918;cancel_err@0x7c=b34e18f570e7c710;last_err@0x80=b34e18f570e7c710;owned_by_xti@0x84=a6aba2e36699f918;local@0x88=2cbe821ed2c4356b;gave_up@0x98=a6aba2e36699f918;gave_call@0x99=71afa73e9abbc280;gave_buf@0x9c=4984645b460455b1;gave_n@0xa0=4984645b460455b1;gave_done@0xa4=4984645b460455b1

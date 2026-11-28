@@ -120,7 +120,7 @@ void chooser_driver_name(char *out, size_t size)
     else if (!strcmp(p, "pdf"))
         snprintf(out, size, "Save as PDF");
     else if (imagewriter_port(p) >= 0)
-        snprintf(out, size, "ImageWriter");
+        snprintf(out, size, "%s", imagewriter_model(p) == 2 ? "StyleWriter" : imagewriter_model(p) == 1 ? "LQ ImageWriter" : "ImageWriter");
     else if (!strncmp(p, "airprint:", 9))
         snprintf(out, size, "AirPrint");
     else if (!strncmp(p, "driver:", 7)) {
@@ -160,6 +160,7 @@ void chooser_set_printer(const char *spec)
     chooser_driver_name(name, sizeof name);
     set_system_string(-8192, name);
     chooser_changed("printer", spec);
+    dtp_update(); /* the default desktop printer outlined */
 }
 
 void chooser_set_user(const char *mac)
@@ -231,8 +232,11 @@ void chooser_job_text(char *out, size_t size)
         snprintf(out, size, "The pages are printed on the LaserWriter \xD2%s\xD3, as chosen in the Chooser.", name);
     else if (!strcmp(p, "pdf") && g_chooser.folder[0])
         snprintf(out, size, "The pages are saved as a PDF file in \xD2%s\xD3, as chosen in the Chooser.", name);
+    else if (imagewriter_model(p) == 2)
+        snprintf(out, size, "The StyleWriter\xD5s pages are printed by the Mac, through its print panel.");
     else if (imagewriter_port(p) >= 0)
-        snprintf(out, size, "The pages are printed on the ImageWriter on the %s port, as chosen in the Chooser.",
+        snprintf(out, size, "The pages are printed on the %s on the %s port, as chosen in the Chooser.",
+                 imagewriter_model(p) == 2 ? "StyleWriter" : imagewriter_model(p) == 1 ? "LQ ImageWriter" : "ImageWriter",
                  imagewriter_port(p) ? "printer" : "modem");
     else
         snprintf(out, size, "The printer, the number of copies and the pages to print are chosen in the next panel.");
@@ -257,7 +261,7 @@ bool chooser_laserwriter(char *nbp, size_t size)
 /* The System file's resources: the desk accessory, its icons, the strings */
 
 /* Our own icons, 32 by 32 (masks filled in from the outline). */
-enum { NICONS = 6 };
+enum { NICONS = 8 };
 static const char *const icon_art[NICONS][32] = {
     { /* AppleShare: a file server on the network */
       "................................", ".........##############.........", ".........#............#.........",
@@ -331,6 +335,30 @@ static const char *const icon_art[NICONS][32] = {
       ".....#..................#.......", ".....####################.......", "................................",
       "................................", "................................", "................................",
       "................................", "................................" },
+    { /* LQ ImageWriter: the wide letter-quality printer, "LQ" on its front */
+      "................................", "......#.#.#.#.#.#.#.#.#.#.......", "......#..................#......",
+      "......#.##############..#.......", "......#..................#......", "......#.###########......#......",
+      "......#..................#......", "##############################..", "#............................#..",
+      "#..########################..#..", "#..#......................#..#..", "#..########################..#..",
+      "#............................#..", "#.##...##.....###.......###..#..", "#.##..#..#...#...#......###..#..",
+      "#.##..#..#...#...........#...#..", "#.##..#.##...#...#............#..", "#.####.###....###.............#..",
+      "#............................#..", "#..#.#.#.#.#.#.#.#.#.#.#.#.#..#..", "#............................#..",
+      "##############################..", ".###......................###...", "......#..................#......",
+      "......#.#.#.#.#.#.#.#.#.#.......", "................................", "................................",
+      "................................", "................................", "................................",
+      "................................", "................................" },
+    { /* StyleWriter: a small inkjet printer, a sheet standing in its feeder */
+      "................................", "..........############..........", "..........#..........#..........",
+      "..........#.########.#..........", "..........#..........#..........", "..........#.######...#..........",
+      "..........#..........#..........", "..........#.#######..#..........", "..........#..........#..........",
+      "....######################......", "...#......................#.....", "..#........................#....",
+      ".#..........................#...", ".############################...", ".#..........................#...",
+      ".#..####################....#...", ".#..#..................#..#.#...", ".#..####################....#...",
+      ".#..........................#...", ".############################...", "..##......................##....",
+      "................................", "................................", "................................",
+      "................................", "................................", "................................",
+      "................................", "................................", "................................",
+      "................................", "................................" },
 };
 
 /* An ICN#: the icon, and its mask (everything not reachable from the
@@ -386,7 +414,9 @@ static void chooser_close_native(cpu68k *c, uint16_t tw);
  * RTS) and Close.  It needs time (the network's answers), locking and a
  * goodbye when the program quits. */
 static uint8_t drvr[64];
-static uint8_t icns[NICONS][256];
+static uint8_t icns[6][256];
+static uint8_t more_icns[NICONS - 6][256]; /* (the LQ's and the StyleWriter's, after) */
+static uint8_t *icn_of(int i) { return i < 6 ? icns[i] : more_icns[i - 6]; }
 static uint8_t str_driver[64], str_user[64];
 
 static void put_native(uint8_t *p, native_fn fn, const char *name)
@@ -427,8 +457,8 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
         return n;
     specs[n++] = (rsrc_spec){ fourcc("DRVR"), CHOOSER_DRVR, "\0Chooser", 0x40 /* resSysHeap */, drvr, close_at + 6, 8 };
     for (int i = 0; i < NICONS; i++) {
-        make_icn(i, icns[i]);
-        specs[n++] = (rsrc_spec){ fourcc("ICN#"), (int16_t)(ICON_BASE + i), NULL, 0x40, icns[i], 256 };
+        make_icn(i, icn_of(i));
+        specs[n++] = (rsrc_spec){ fourcc("ICN#"), (int16_t)(ICON_BASE + i), NULL, 0x40, icn_of(i), 256 };
     }
     char driver[64];
     chooser_driver_name(driver, sizeof driver);
@@ -445,7 +475,15 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
 /* The window */
 
 enum { WIN_W = 410, WIN_H = 252 };
-enum { DEV_APPLESHARE, DEV_LASERWRITER, DEV_PRINTER, DEV_PDF, DEV_EXTENSION, DEV_IMAGEWRITER, DEV_AIRPRINT };
+enum { DEV_APPLESHARE, DEV_LASERWRITER, DEV_PRINTER, DEV_PDF, DEV_EXTENSION, DEV_IMAGEWRITER, DEV_AIRPRINT, DEV_LQ,
+       DEV_STYLEWRITER };
+/* The serial printers' spec prefixes, by kind. */
+static const char *serial_prefix(int kind)
+{
+    return kind == DEV_LQ ? "lq-imagewriter:" : kind == DEV_STYLEWRITER ? "stylewriter:" : "imagewriter:";
+}
+static bool serial_kind(int kind) { return kind == DEV_IMAGEWRITER || kind == DEV_LQ || kind == DEV_STYLEWRITER; }
+static int kind_model(int kind) { return kind == DEV_LQ ? 1 : kind == DEV_STYLEWRITER ? 2 : 0; }
 
 int16_t chooser_airprint_icon(void) { return ICON_BASE + 5; }
 int16_t chooser_menu_icon(void) { return ICON_BASE + 2; } /* its own beside it in the Apple menu */
@@ -545,6 +583,8 @@ static void find_devices(void)
     add_device("Save as PDF", DEV_PDF, false, ICON_BASE + 3);
     add_device("ImageWriter", DEV_IMAGEWRITER, false, ICON_BASE + 4);
     add_device("AirPrint", DEV_AIRPRINT, false, ICON_BASE + 5);
+    add_device("LQ ImageWriter", DEV_LQ, false, ICON_BASE + 6);
+    add_device("StyleWriter", DEV_STYLEWRITER, false, ICON_BASE + 7);
     chooser_find_extensions();
 }
 
@@ -566,7 +606,7 @@ static int printer_device(void)
         if ((d->kind == DEV_LASERWRITER && !strncmp(p, "laserwriter:", 12)) ||
             (d->kind == DEV_PRINTER && !strncmp(p, "host:", 5)) || (d->kind == DEV_PDF && !strcmp(p, "pdf")) ||
             (d->kind == DEV_AIRPRINT && !strncmp(p, "airprint:", 9)) ||
-            (d->kind == DEV_IMAGEWRITER && imagewriter_port(p) >= 0))
+            (serial_kind(d->kind) && imagewriter_port(p) >= 0 && imagewriter_model(p) == kind_model(d->kind)))
             return i;
         if (d->kind == DEV_EXTENSION && !strncmp(p, "driver:", 7)) {
             char utf8[128];
@@ -1174,16 +1214,22 @@ static void select_device(int i)
             chooser_start_lookup("LaserWriter");
         break;
     case DEV_IMAGEWRITER:
+    case DEV_LQ:
+    case DEV_STYLEWRITER: {
         chooser_set_label("Select a printer port:");
         chooser_layout_controls(lw_rects, "", "", "On", "Off", true);
         show_background();
         chooser_add_row("Modem Port", NULL, 0);
         chooser_add_row("Printer Port", NULL, 0);
         /* chosen as its icon is clicked, on the port it had (the printer port at first) */
-        if (imagewriter_port(g_chooser.printer) < 0)
-            chooser_set_printer("imagewriter:printer");
+        if (imagewriter_port(g_chooser.printer) < 0 || imagewriter_model(g_chooser.printer) != kind_model(d->kind)) {
+            char spec[64];
+            snprintf(spec, sizeof spec, "%sprinter", serial_prefix(d->kind));
+            chooser_set_printer(spec);
+        }
         chooser_select_row(imagewriter_port(g_chooser.printer), true);
         break;
+    }
     case DEV_PRINTER:
         chooser_set_label("Select a printer:");
         fill_printers();
@@ -1259,7 +1305,10 @@ static void selection_changed(int row_was)
         }
         case DEV_PDF: chooser_set_printer(row >= 0 ? "pdf" : "panel"); break;
         case DEV_IMAGEWRITER:
-            chooser_set_printer(row == 0 ? "imagewriter:modem" : row == 1 ? "imagewriter:printer" : "panel");
+        case DEV_LQ:
+        case DEV_STYLEWRITER:
+            snprintf(spec, sizeof spec, "%s%s", serial_prefix(d->kind), row == 0 ? "modem" : "printer");
+            chooser_set_printer(row == 0 || row == 1 ? spec : "panel");
             break;
         default: break;
         }
@@ -1288,6 +1337,8 @@ static void button_hit(int which, int16_t modifiers)
         break;
     case DEV_LASERWRITER:
     case DEV_IMAGEWRITER:
+    case DEV_LQ:
+    case DEV_STYLEWRITER:
         if (which == 1 && d->kind == DEV_LASERWRITER) {
             char nbp[200];
             lw_config c;
@@ -1296,6 +1347,7 @@ static void button_hit(int which, int16_t modifiers)
                     lw_setup_dialog(nbp);
                 else
                     lw_create(nbp);
+                dtp_update(); /* its desktop printer, as LaserWriter 8.6 made one */
                 tb_SetPort(g_ch.window);
                 lw_button_title();
             }

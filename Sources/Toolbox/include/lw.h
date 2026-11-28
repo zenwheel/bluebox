@@ -34,6 +34,7 @@ int kit_popup(gaddr d, qrect r, const char *title, const char *const *choices, i
 int kit_popup_value(int k);
 void kit_popup_set(int k, int v);
 void kit_popup_enable(int k, int item, bool on);
+void kit_popup_dim(int k, bool dim);
 int kit_run(gaddr d, int default_item, int cancel_item);
 void kit_close(gaddr d, gaddr port);
 void kit_set_text(gaddr d, int item, const char *mac);
@@ -102,6 +103,39 @@ int lw_job_cover(void);
 /* As the Print dialog chooses them (scripts, tests): the cover page, and
  * Destination: File with its format (file NULL: the printer). */
 void lw_job_choose_extras(int cover, int format, const char *file);
+/* The Print dialog's Layout panel: pages per sheet (1, 2, 4, 6, 9, 16),
+ * across first or down first, left to right or right to left, and the
+ * border round each page; its Color Matching panel: what is printed in
+ * colour, the ColorSync intent and the printer profile.  As the dialog
+ * chooses them (scripts, tests), and as the job has them. */
+enum { LW_BORDER_NONE, LW_BORDER_HAIRLINE, LW_BORDER_THIN, LW_BORDER_DOUBLE_HAIRLINE, LW_BORDER_DOUBLE_THIN };
+enum { LW_COLOR_BW, LW_COLOR_GRAY, LW_COLOR_COLOR, LW_COLOR_COLORSYNC, LW_COLOR_POSTSCRIPT };
+enum { LW_INTENT_AUTO, LW_INTENT_PERCEPTUAL, LW_INTENT_RELATIVE, LW_INTENT_SATURATION, LW_INTENT_ABSOLUTE };
+typedef struct {
+    int per_sheet;       /* 1, 2, 4, 6, 9 or 16 */
+    bool down_first;     /* the small pages down before across */
+    bool right_to_left;
+    int border;          /* LW_BORDER_... */
+    int color;           /* LW_COLOR_... */
+    int intent;          /* LW_INTENT_... */
+    char profile[64];    /* the printer profile's name (MacRoman); "" the printer's default */
+} lw_layout;
+void lw_job_choose_layout(const lw_layout *l);
+/* The job's (false: one page a sheet, colour as drawn, nothing to do). */
+bool lw_job_layout(lw_layout *l);
+/* The pages laid out as the job's Layout and Color Matching say
+ * (print_layout.c): a sheet for every per_sheet pages, freed with
+ * print_layout_free; the option for the host's drawing and the PostScript
+ * for the job's colour. */
+typedef struct laid_out laid_out;
+laid_out *print_lay_out(const machine_print_job *job, const machine_print_page *pages, int n, const lw_layout *l);
+const machine_print_page *print_laid_out_pages(const laid_out *k, int *n);
+void print_layout_free(laid_out *k);
+const char *lw_color_option(const lw_layout *l);
+char *lw_color_features(const lw_layout *l);
+/* The panel the Print dialog opens on (0 General, 1 Layout, 2 Color
+ * Matching): the one last shown, as LaserWriter 8 kept it. */
+void lw_job_set_panel(int panel);
 /* Destination: File: where the job's PostScript goes. */
 bool lw_job_to_file(char *path, size_t size);
 void lwprint_reset(void);
@@ -138,13 +172,52 @@ bool spool_stopped(void);
 void spool_set_stopped(bool on);
 
 /* ---- Serial printers (imagewriter.c) ---- */
-/* "imagewriter:modem" or "imagewriter:printer": the port (0 modem, 1
- * printer), else -1. */
+/* The ImageWriter II ("imagewriter:"), the LQ ImageWriter ("lq-imagewriter:")
+ * and the StyleWriter ("stylewriter:"), then "modem" or "printer": the
+ * model (0, 1, 2) and the port (0 modem, 1 printer), else -1.  A job's
+ * spec may go on with what its dialogs chose ("/best", "/draft", "/tall",
+ * "/uni", "/hand"). */
+int imagewriter_model(const char *spec);
 int imagewriter_port(const char *spec);
-/* The pages sent to an ImageWriter on a port, as its driver sent them. */
-bool imagewriter_print(const iw_page *pages, int n, int copies, int port);
+enum { IW_BEST, IW_FASTER, IW_DRAFT };
+typedef struct {
+    int model, quality;
+    bool tall, uni, hand;
+    int hres, vres;      /* the dots an inch of the pages' bitmaps */
+} iw_mode;
+void imagewriter_mode(const char *spec, iw_mode *m);
+/* The pages sent to an ImageWriter on its port, as its driver sent them
+ * (the job's text for Draft). */
+bool imagewriter_print(const iw_page *pages, int n, const machine_print_job *job, const char *spec);
 /* The bytes an ImageWriter is sent for the pages (malloc'd; length in *len). */
-uint8_t *imagewriter_bytes(const iw_page *pages, int n, int copies, size_t *len);
+uint8_t *imagewriter_bytes(const iw_page *pages, int n, const machine_print_job *job, const iw_mode *m, size_t *len);
+
+/* ---- The serial printers' dialogs and pages (rasterprint.c) ---- */
+/* Whether the Chooser's printer is one of them (its model, else -1). */
+int raster_model(void);
+void raster_default(gaddr rec);
+bool raster_style_dialog(gaddr h);
+bool raster_job_dialog(gaddr h);
+/* The job's spec: the Chooser's printer and what the dialogs chose. */
+void raster_job_spec(gaddr rec, char *out, size_t size);
+/* A page begun and ended in the printing port: its bitmap at the
+ * printer's dots an inch (the port's own, or its picture drawn again). */
+void raster_open_page(gaddr port, gaddr rec);
+bool raster_close_page(gaddr port, gaddr rec, iw_page *out);
+/* Hand Feed's wait for the next sheet. */
+void raster_hand_feed(int page);
+void raster_reset(void);
+
+/* ---- Desktop printers (dtprint.c) ---- */
+/* Each printer set up as a file on the desktop, its type its state (the
+ * default 'dpcn', 'dpnn', not available 'dpna'), made or brought up to
+ * date; a desktop printer file's printer spec and name (false: none). */
+void dtp_update(void);
+bool dtp_of_file(const char *path, char *spec, size_t size, char *name, size_t nsize);
+/* Desktop PrintMonitor's window: PrintMonitor showing one printer's
+ * queue (da_printmonitor.c); opened as a desk accessory. */
+void printmonitor_for_printer(const char *spec, const char *name);
+bool printmonitor_open_desktop(const char *spec, const char *name);
 
 /* print.c: a job printed where a printer spec (and PDF folder) says */
 bool print_dispatch(const machine_print_job *job, const char *spec, const char *folder, const iw_page *bitmaps,

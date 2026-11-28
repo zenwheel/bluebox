@@ -1691,7 +1691,12 @@ static bool command_params(ps *p, as_node *n, const as_term *ev, bool user)
         pt = ev ? term_ahead(p, TKM(TK_PARAM), ev, &nw) : NULL;
         if (pt && !(user && !strcmp(pt->name, "of"))) {
             p->i += nw;
+            /* a parameter that is a class (make new folder): the class, not a
+             * property of the same name */
+            bool was = p->want_class;
+            p->want_class = pt->code2 == T("type");
             as_node *v = expr(p, P_OR);
+            p->want_class = was;
             if (!v)
                 return false;
             as_node_add(p->a, n, const_node(p, pt->code));

@@ -923,8 +923,15 @@ static bool is_handler_block(const as_obj *v)
 /* An object specifier as a script keeps it (a property's value, a literal
  * the compiler made of a constant reference): block 21 is a property of
  * its container, 24 an element by name (text) or index, 25 an element by
- * a key form (its ID), 20 the reference itself.  NULL if it isn't one. */
+ * a key form (its ID), 20 the reference itself.  The other forms' blocks
+ * aren't in the corpus; they are taken to follow the MakeObjectAlias
+ * instructions as those do (0x2C a property, block 21 ... 0x37 middle,
+ * 32; MakeComp's 0x38 to 0x44 the tests, 33 to 45), each holding the
+ * instruction's operands in the order they were pushed, as 21, 24 and 25
+ * do.  NULL if it isn't one. */
 static as_obj *ref_value(as_obj *v, int depth);
+
+static as_obj *script_value(as_obj *v);
 
 static as_obj *ref_part(as_obj *v, int depth)
 {
@@ -933,6 +940,9 @@ static as_obj *ref_part(as_obj *v, int depth)
         return r;
     if (v && v->kind == V_VECTOR && v->btype == 15 && v->n == 4)
         return make_script(v);
+    /* a list as a container (every item of {1, 2}): a value block */
+    if (v && v->kind == V_VECTOR && v->btype == 4 && v->n == 2 && v->items[0]->kind == V_INT)
+        return script_value(v);
     return v;
 }
 
@@ -960,6 +970,35 @@ static as_obj *ref_value(as_obj *v, int depth)
                                                                       : REF_KEY;
         r->b = v->items[1];
         r->c = v->items[2];
+    } else if ((v->btype == 22 || v->btype == 23 || v->btype == 28 || v->btype == 29 || v->btype == 32) && v->n == 2 &&
+               v->items[1]->kind == V_CONST) {
+        /* every, some, before, after, middle: the container and the class */
+        r = as_new(V_REF);
+        r->btype = v->btype == 22 ? REF_EVERY : v->btype == 23 ? REF_SOME : v->btype == 32 ? REF_MIDDLE : REF_RELATIVE;
+        r->b = v->items[1];
+        if (r->btype == REF_RELATIVE)
+            r->c = as_const(v->btype == 28 ? T("prev") : T("next"));
+    } else if ((v->btype == 30 || v->btype == 31) && v->n == 1) {
+        r = as_new(V_REF);
+        r->btype = v->btype == 30 ? REF_BEGINNING : REF_END;
+    } else if (v->btype == 27 && v->n == 4 && v->items[1]->kind == V_CONST) {
+        r = as_new(V_REF);
+        r->btype = REF_RANGE;
+        r->b = v->items[1];
+        r->c = ref_part(v->items[2], depth);
+        r->d = ref_part(v->items[3], depth);
+    } else if (v->btype == 26 && v->n == 2) {
+        r = as_new(V_REF);
+        r->btype = REF_FILTER;
+        r->c = ref_part(v->items[1], depth);
+    } else if (v->btype >= 33 && v->btype <= 45 && (v->n == 2 || (v->btype == 0x43 - 0x2C + 21 && v->n == 1))) {
+        /* a filter's test term: its instruction, its sides */
+        as_obj *t = as_new(V_REF);
+        t->i = v->btype - 21 + 0x2C;
+        t->btype = t->i == 0x41 || t->i == 0x42 || t->i == 0x43 ? REF_LOGICAL : REF_COMPARE;
+        t->a = ref_part(v->items[0], depth);
+        t->b = v->n > 1 ? ref_part(v->items[1], depth) : NULL;
+        return t;
     }
     if (r) {
         as_obj *c = v->items[0];

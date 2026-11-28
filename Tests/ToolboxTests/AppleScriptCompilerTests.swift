@@ -31,6 +31,48 @@ extension BlueBox {
             return String(data: Data(bytes: text, count: strlen(text)), encoding: .macOSRoman) ?? ""
         }
 
+        /// References of every form kept in a property: written into the
+        /// stored script, loaded back and still the same reference.
+        @Test func referencesOfEveryFormAreStored() {
+            prepare()
+            let cases: [(String, String)] = [
+                ("every word of \"one two three\"", "{\"one\", \"two\", \"three\"}"),
+                ("some item of {7, 7}", "7"),
+                ("words 2 thru 3 of \"one two three\"", "{\"two\", \"three\"}"),
+                ("every item of {1, 5, 3, 8} whose it > 2", "{5, 3, 8}"),
+                ("every item of {1, 5, 3, 8} whose it > 2 and it < 8", "{5, 3}"),
+                ("every item of {1, 5, 3, 8} whose not (it = 5)", "{1, 3, 8}"),
+                ("middle item of {1, 2, 3}", "2"),
+                ("item after item 1 of {4, 5, 6}", "5"),
+                ("item before item 3 of {4, 5, 6}", "5"),
+            ]
+            for (spec, shown) in cases {
+                let source = "property r : missing value\non run\nif r is missing value then\nset r to a reference to (\(spec))\nreturn \"set\"\nend if\nreturn contents of r\nend run"
+                let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                var id: UInt32 = 0
+                #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0, "\(spec)")
+                var r: UInt32 = 0
+                #expect(as_run_script(id, &r) == 0, "\(spec): \(String(cString: as_error_message()))")
+                as_dispose(r)
+                var p: UnsafeMutablePointer<UInt8>? = nil
+                var len = 0
+                var changed = false
+                let err = as_store_script(id, &p, &len, &changed)
+                #expect(err == 0 && changed, "\(spec): \(String(cString: as_error_message()))")
+                as_dispose(id)
+                guard err == 0, let data = p else { continue }
+                var again: UInt32 = 0
+                #expect(as_load_script(data, len, &again) == 0)
+                bb_free(p)
+                #expect(as_run_script(again, &r) == 0, "\(spec)")
+                var text = [CChar](repeating: 0, count: 1024)
+                _ = as_display(r, &text, text.count)
+                #expect(String(cString: text) == shown, "\(spec)")
+                as_dispose(r)
+                as_dispose(again)
+            }
+        }
+
         /// The language compiled from source runs: arithmetic, text, lists
         /// and records, handlers of both kinds, repeats, try, considering.
         @Test func compiledSourceRuns() {

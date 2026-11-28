@@ -593,6 +593,52 @@ OSAX_SUITES = [
 ]
 
 
+# The Finder's suite as System 7.5's Finder named it (the Apple Event
+# Registry's Finder suite), for a script's `tell application "Finder"` when
+# no Finder with its own 'aete' is on the disks: Blue Box's stand-in
+# (finder_suite.c) answers these.
+ITEM_PROPS = [
+    ("name", "pnam", "TEXT", RW, "the item's name"),
+    ("kind", "kind", "TEXT", 0, "what kind of item it is"),
+    ("size", "ptsz", "long", 0, "its size in bytes"),
+    ("physical size", "phys", "long", 0, "the space it takes on the disk"),
+    ("creation date", "ascd", "ldt ", 0, "when it was made"),
+    ("modification date", "asmo", "ldt ", 0, "when it was last changed"),
+    ("label index", "labi", "long", RW, "its label's number"),
+    ("locked", "aslk", "bool", 0, "whether it is locked"),
+    ("comment", "comt", "TEXT", 0, "its comment"),
+    ("container", "ctnr", "obj ", 0, "the folder or disk it is in"),
+    ("disk", "cdis", "obj ", 0, "the disk it is on"),
+]
+ITEM_FORMS = ["indx", "name", "test"]
+FINDER_CLASSES = [
+    cls("application", "capp", "The Finder", [
+        ("startup disk", "sdsk", "obj ", 0, "the disk the system started from"),
+        ("desktop", "desk", "obj ", 0, "the desktop"),
+        ("trash", "trsh", "obj ", 0, "the Trash"),
+    ], [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol", "cdis", "ctnr", "appf", "docf", "alia")]),
+    cls("item", "cobj", "Anything the Finder shows", ITEM_PROPS, plural="items"),
+    cls("container", "ctnr", "A disk or folder", [],
+        [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol", "ctnr", "appf", "docf", "alia")], plural="containers"),
+    cls("disk", "cdis", "A volume", [], [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol")], plural="disks"),
+    cls("folder", "cfol", "A folder", [], [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol")], plural="folders"),
+    cls("file", "file", "A file", [
+        ("file type", "asty", "TEXT", RW, "its type"),
+        ("creator type", "fcrt", "TEXT", RW, "its creator"),
+    ], plural="files"),
+    cls("application file", "appf", "An application program", [], plural="application files"),
+    cls("document file", "docf", "A document", [], plural="document files"),
+    cls("alias file", "alia", "An alias", [], plural="alias files"),
+]
+FINDER_EVENTS = [
+    ev("reveal", "miscmvis", "Bring an item into view", direct=("obj ", RW, "the item to show")),
+    ev("empty", "fndrempt", "Empty the Trash", direct=("obj ", OPT, "the Trash")),
+]
+FINDER_SUITES = [
+    ("Finder Suite", "The Finder's items and their commands", "fndr", FINDER_EVENTS, FINDER_CLASSES, [], []),
+]
+
+
 class Writer:
     def __init__(self):
         self.b = bytearray()
@@ -731,6 +777,7 @@ def main():
         + "const uint8_t *bb_standard_terminology_ptr(void) { return bb_standard_terminology; }\n\n"
         + array("bb_applescript_terminology", build(AS_SUITES))
         + array("bb_additions_terminology", build(OSAX_SUITES))
+        + array("bb_finder_terminology", build(FINDER_SUITES))
     )
     with open(OUT, "w") as f:
         f.write(text)

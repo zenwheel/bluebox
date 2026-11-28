@@ -2189,7 +2189,10 @@ struct PrinterPicker: View {
         if p.hasPrefix("host:") { return "printed on \(p.dropFirst(5).replacingOccurrences(of: "_", with: " "))" }
         if p.hasPrefix("laserwriter:") { return "printed on the LaserWriter \(p.dropFirst(12).split(separator: "@").first ?? "")" }
         if p.hasPrefix("driver:") { return "the print panel (\(p.dropFirst(7)) chosen)" }
-        if p == "imagewriter:modem" || p == "imagewriter:printer" { return "printed on the ImageWriter on the \(p.dropFirst(12)) port" }
+        for (prefix, name) in [("imagewriter:", "ImageWriter"), ("lq-imagewriter:", "LQ ImageWriter")] where p.hasPrefix(prefix) {
+            return "printed on the \(name) on the \(p.dropFirst(prefix.count)) port"
+        }
+        if p.hasPrefix("stylewriter:") { return "the print panel (StyleWriter chosen)" }
         return "the print panel"
     }
 
@@ -2210,7 +2213,7 @@ struct PrinterPicker: View {
             ForEach(hosts, id: \.self) { h in
                 Text(h.replacingOccurrences(of: "_", with: " ")).tag("host:" + h)
             }
-            if let c = current, c.hasPrefix("laserwriter:") || c.hasPrefix("driver:") || c.hasPrefix("imagewriter:") || (c.hasPrefix("host:") && !hosts.contains(String(c.dropFirst(5)))) {
+            if let c = current, c.hasPrefix("laserwriter:") || c.hasPrefix("driver:") || c.hasPrefix("imagewriter:") || c.hasPrefix("lq-imagewriter:") || c.hasPrefix("stylewriter:") || (c.hasPrefix("host:") && !hosts.contains(String(c.dropFirst(5)))) {
                 Text(Self.describe(c, folder)).tag(c)
             }
         }

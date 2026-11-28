@@ -672,6 +672,14 @@ static rnode *app_node(graph *g, as_obj *app)
         memcpy(b + 1 + 90, "alis", 4);
         if (app->n)
             memcpy(b + 1 + 94, app->bytes, app->n);
+        /* no file found for it (the Finder): its name and signature in
+         * the header, where the loader looks when the alias is missing */
+        if (app->a && app->a->kind == V_TEXT && app->a->n && app->a->n < 64) {
+            b[1 + 18] = (uint8_t)app->a->n;
+            memcpy(b + 1 + 19, app->a->bytes, app->a->n);
+        }
+        for (int k = 0; k < 4; k++)
+            b[1 + 82 + k] = (uint8_t)(app->code >> (24 - 8 * k));
     }
     b[0] = 8;
     rnode *r = n <= 65535 ? leaf(g, 15, 1, (uint16_t)n, b, 1 + n) : NULL;
@@ -682,11 +690,41 @@ static rnode *app_node(graph *g, as_obj *app)
 /* An object specifier: a property of its container (21), an element by
  * name or index (24) or by its ID (25), on a container that is itself one,
  * an application, or nothing (the script). */
+/* A filter's test term (REF_COMPARE, REF_LOGICAL): the MakeComp
+ * instruction's block (inferred, as the specifiers' are: AppleScript's
+ * block numbers follow its instructions', 0x2C a property in block 21),
+ * holding its sides (one for not). */
+static rnode *ref_node(wctx *w, as_obj *r, int depth);
+
+static rnode *term_node(wctx *w, as_obj *v, int depth)
+{
+    return v && v->kind == V_REF ? ref_node(w, v, depth + 1) : value_node(w, v, depth + 1);
+}
+
+static rnode *test_node(wctx *w, as_obj *r, int depth)
+{
+    if (r->i < 0x38 || r->i > 0x44) {
+        w->why = "a test of a form we don't write";
+        return NULL;
+    }
+    rnode *x = term_node(w, r->a, depth), *y = r->i == 0x43 ? NULL : term_node(w, r->b, depth);
+    if (!x || (r->i != 0x43 && !y))
+        return NULL;
+    rnode *n = block(w->g, (uint8_t)(r->i - 0x2C + 21));
+    kid_add(n, x, 0);
+    if (y)
+        kid_add(n, y, 0);
+    n->size = (uint16_t)n->nkids;
+    return n;
+}
+
 static rnode *ref_node(wctx *w, as_obj *r, int depth)
 {
     graph *g = w->g;
     if (depth > 64)
         return NULL;
+    if (r->btype == REF_COMPARE || r->btype == REF_LOGICAL)
+        return test_node(w, r, depth);
     rnode *c = NULL;
     as_obj *a = r->a;
     if (a && a->kind == V_REF)
@@ -723,8 +761,52 @@ static rnode *ref_node(wctx *w, as_obj *r, int depth)
         n->size = (uint16_t)n->nkids;
         return n;
     }
+    case REF_EVERY:
+    case REF_SOME:
+    case REF_MIDDLE:
+    case REF_RELATIVE:
+        /* (the container, the class) */
+        if (!r->b || r->b->kind != V_CONST)
+            break;
+        n = block(g, r->btype == REF_EVERY ? 22 : r->btype == REF_SOME ? 23 : r->btype == REF_MIDDLE ? 32
+                     : r->c && r->c->kind == V_CONST && r->c->code == T("next") ? 29 : 28);
+        kid_add(n, c, 0);
+        kid_add(n, const_node(g, r->b->code), 0);
+        n->size = 2;
+        return n;
+    case REF_BEGINNING:
+    case REF_END:
+        n = block(g, r->btype == REF_BEGINNING ? 30 : 31);
+        kid_add(n, c, 0);
+        n->size = 1;
+        return n;
+    case REF_RANGE: {
+        /* (the container, the class, the boundaries) */
+        if (!r->b || r->b->kind != V_CONST)
+            break;
+        rnode *from = value_node(w, r->c, depth + 1), *to = value_node(w, r->d, depth + 1);
+        if (!from || !to)
+            return NULL;
+        n = block(g, 27);
+        kid_add(n, c, 0);
+        kid_add(n, const_node(g, r->b->code), 0);
+        kid_add(n, from, 0);
+        kid_add(n, to, 0);
+        n->size = 4;
+        return n;
     }
-    /* every, some, ranges, positions, filters: not written */
+    case REF_FILTER: {
+        /* (the elements, the test) */
+        rnode *test = r->c && r->c->kind == V_REF ? ref_node(w, r->c, depth + 1) : NULL;
+        if (!test)
+            return NULL;
+        n = block(g, 26);
+        kid_add(n, c, 0);
+        kid_add(n, test, 0);
+        n->size = 2;
+        return n;
+    }
+    }
     w->why = "an object specifier of a form we don't write";
     return NULL;
 }

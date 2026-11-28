@@ -23,5 +23,9 @@ extern const uint8_t bb_applescript_terminology[];
 extern const uint32_t bb_applescript_terminology_size;
 extern const uint8_t bb_additions_terminology[];
 extern const uint32_t bb_additions_terminology_size;
+/* The Finder's suite, for `tell application "Finder"` with no Finder's
+ * own dictionary on the disks (finder_suite.c answers it). */
+extern const uint8_t bb_finder_terminology[];
+extern const uint32_t bb_finder_terminology_size;
 
 #endif

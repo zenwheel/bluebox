@@ -33,6 +33,17 @@
 
 #include "chooser.h"
 #include "lw.h"
+
+/* Apple's serial printers' drivers, printed as ours print them: the spec
+ * prefix for the driver's name, or NULL. */
+static const char *serial_model(const char *name)
+{
+    if (strstr(name, "StyleWriter"))
+        return "stylewriter:";
+    if (strstr(name, "ImageWriter"))
+        return strstr(name, "LQ") ? "lq-imagewriter:" : "imagewriter:";
+    return NULL;
+}
 #include "tb_internal.h"
 #include "trap.h"
 
@@ -322,10 +333,16 @@ void chooser_ext_select(ch_device *d)
         for (int i = 0; i < 2; i++)
             chooser_add_row(ports[i], NULL, 0);
         int port = imagewriter_port(g_chooser.printer);
-        bool iw = strstr(d->name, "ImageWriter") != NULL;
+        const char *model = serial_model(d->name);
+        bool iw = model != NULL;
+        if (iw && imagewriter_model(g_chooser.printer) != imagewriter_model(model))
+            port = -1;
         chooser_select_row(port >= 0 && iw ? port : 1, true); /* the printer port */
-        if (iw) /* chosen as its icon is clicked, as the Chooser chose a serial printer */
-            chooser_set_printer(port >= 0 ? g_chooser.printer : "imagewriter:printer");
+        if (iw) { /* chosen as its icon is clicked, as the Chooser chose a serial printer */
+            char spec[64];
+            snprintf(spec, sizeof spec, "%sprinter", model);
+            chooser_set_printer(port >= 0 ? g_chooser.printer : spec);
+        }
     } else if (takes(F_FILL)) {
         call(fillListMsg, 0, g_ch.list, 0);
         chooser_ext_get_selection();
@@ -379,8 +396,10 @@ void chooser_ext_selection_changed(int was, int now)
     }
     /* An ImageWriter's port chosen: printed as Blue Box's ImageWriter
      * prints, on that port. */
-    if (now >= 0 && ext.serial && strstr(ext.d->name, "ImageWriter")) {
-        chooser_set_printer(now == 0 ? "imagewriter:modem" : "imagewriter:printer");
+    if (now >= 0 && ext.serial && serial_model(ext.d->name)) {
+        char spec[64];
+        snprintf(spec, sizeof spec, "%s%s", serial_model(ext.d->name), now == 0 ? "modem" : "printer");
+        chooser_set_printer(spec);
         return;
     }
     /* A printer chosen: the driver programs see named. */

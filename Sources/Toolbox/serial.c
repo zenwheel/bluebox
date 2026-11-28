@@ -614,7 +614,8 @@ static void pump(sport *p)
             p->fd = fd;
         }
     }
-    if (p->fd < 0 || (p->kind == K_MODEM && p->mode == M_DIALING))
+    /* (a file: is written to, never read: reading it would end it) */
+    if (p->fd < 0 || p->kind == K_FILE || (p->kind == K_MODEM && p->mode == M_DIALING))
         return;
     uint8_t buf[4096];
     int room = INBUF - p->inlen;

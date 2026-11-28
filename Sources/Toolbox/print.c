@@ -43,6 +43,7 @@ static bool job_owns_port;
 static iw_page *iw_pages;
 static int iw_count, iw_cap;
 static void iw_keep(gaddr port);
+static void raster_page_begun(gaddr port);
 
 void machine_set_print_handlers(machine_print_fn print, machine_page_setup_fn page_setup, void *ctx)
 {
@@ -126,6 +127,8 @@ void tb_PrintDefault(gaddr h)
     if (ppd)
         lw_default_paper(ppd, &ps);
     print_put_setup(p, &ps, 72, 72);
+    if (raster_model() >= 0) /* an ImageWriter's or a StyleWriter's own */
+        raster_default(p);
     wr16(p + 62, 1);                   /* iFstPage */
     wr16(p + 64, 9999);                /* iLstPage */
     wr16(p + 66, 1);                   /* iCopies */
@@ -145,6 +148,11 @@ int8_t tb_PrValidate(gaddr h)
 int8_t tb_PrStlDialog(gaddr h)
 {
     tb_PrValidate(h);
+    if (raster_model() >= 0) { /* the ImageWriter's, the LQ's or the StyleWriter's */
+        bool ok = raster_style_dialog(h);
+        set_print_error(noErr);
+        return ok ? 1 : 0;
+    }
     if (lw_current_ppd(NULL)) { /* a LaserWriter: its own dialog, with its PPD's paper */
         bool ok = lw_style_dialog(h);
         set_print_error(noErr);
@@ -171,6 +179,11 @@ int8_t tb_PrStlDialog(gaddr h)
 int8_t tb_PrJobDialog(gaddr h)
 {
     tb_PrValidate(h);
+    if (raster_model() >= 0) {
+        bool ok = raster_job_dialog(h);
+        set_print_error(noErr);
+        return ok ? 1 : 0;
+    }
     if (lw_current_ppd(NULL)) { /* a LaserWriter: copies, pages and its PPD's options */
         bool ok = lw_job_dialog(h);
         set_print_error(noErr);
@@ -319,6 +332,7 @@ void print_reset(void)
 {
     job_item_stub = style_item_stub = 0;
     ll_reset();
+    raster_reset();
     iw_pages = NULL; /* (a block of the run before) */
     iw_count = iw_cap = 0;
     lw_reset();
@@ -544,12 +558,21 @@ void tb_PrOpenPage(gaddr port, gaddr pPageFrame)
         gmemset(bits, 0, n < size ? n : size);
     }
     qd_rec_open_page();
+    raster_page_begun(port);
 }
 
 void tb_PrClosePage(gaddr pPrPort)
 {
     qd_rec_close_page();
     iw_keep(pPrPort == job_port ? job_port : 0);
+}
+
+/* The serial printers' page: drawn again at their resolution when it
+ * differs from the record's (rasterprint.c). */
+static void raster_page_begun(gaddr port)
+{
+    if (port == job_port && job_print && rd32(job_print) && raster_model() >= 0)
+        raster_open_page(port, rd32(job_print));
 }
 
 
@@ -565,13 +588,8 @@ static void iw_forget(void)
 /* A page closed: its bitmap kept when an ImageWriter is to print it. */
 static void iw_keep(gaddr port)
 {
-    if (imagewriter_port(g_chooser.printer) < 0 || !port)
-        return;
-    gaddr bits = rd32(port + GrafPort_portBits_off);
-    int row = rd16(port + GrafPort_portBits_off + 4) & 0x3FFF;
-    qrect b = qrect_get(port + GrafPort_portBits_off + 6);
-    int w = b.right - b.left, h = b.bottom - b.top;
-    if (!bits || w <= 0 || h <= 0 || row <= 0)
+    int model = raster_model();
+    if (model < 0 || model == 2 || !port)
         return;
     if (iw_count == iw_cap) {
         int cap = iw_cap ? iw_cap * 2 : 8;
@@ -581,15 +599,8 @@ static void iw_keep(gaddr port)
         iw_pages = g;
         iw_cap = cap;
     }
-    iw_page *pg = &iw_pages[iw_count];
-    pg->width = w;
-    pg->height = h;
-    pg->rowbytes = row;
-    pg->bits = bb_malloc((size_t)row * (size_t)h, BB_BYTES);
-    if (!pg->bits)
-        return;
-    gget(pg->bits, bits, (uint32_t)(row * h));
-    iw_count++;
+    if (raster_close_page(port, job_print && rd32(job_print) ? rd32(job_print) : 0, &iw_pages[iw_count]))
+        iw_count++;
 }
 
 /* The next document's file (the Carbon Printing Manager's destination,
@@ -626,9 +637,9 @@ bool print_dispatch(const machine_print_job *in, const char *spec, const char *f
         airprint_options(spec + 9, job.options, sizeof job.options);
         job.destination = MACHINE_PRINT_TO_AIRPRINT;
     }
-    int iw = imagewriter_port(spec);
-    if (iw >= 0 && !job.save_pdf)
-        return imagewriter_print(bitmaps, nbitmaps, job.copies, iw);
+    /* (a StyleWriter's pages go through the Mac: its own protocol isn't known) */
+    if (imagewriter_port(spec) >= 0 && imagewriter_model(spec) != 2 && !job.save_pdf)
+        return imagewriter_print(bitmaps, nbitmaps, &job, spec);
     if (!job.save_pdf && !strncmp(spec, "laserwriter:", 12)) {
         /* NAME@ZONE as the NBP entity NAME:LaserWriter@ZONE, in MacRoman */
         const char *at = strrchr(spec + 12, '@');
@@ -724,7 +735,7 @@ static void send_pages(gaddr h)
         const iw_page *bitmaps = iw_pages;
         /* (a LaserWriter's: its Print dialog chose the range; elsewhere the
          * host's panel chooses it once the pages are drawn) */
-        bool ranged = lw_current_ppd(NULL) != NULL;
+        bool ranged = lw_current_ppd(NULL) != NULL || raster_model() >= 0;
         if (ranged && (first > 1 || (last >= first && last < n))) {
             kept = bb_malloc(sizeof *kept * (size_t)n, BB_BYTES);
             int k = 0;
@@ -759,6 +770,28 @@ static void send_pages(gaddr h)
             macroman_to_utf8((const uint8_t *)t, strlen(t), job.title, sizeof job.title);
         }
         char *features = lw_current_ppd(NULL) ? lw_job_features(h) : NULL;
+        /* the Print dialog's Layout and Color Matching: pages a sheet,
+         * borders, the pictures' colour and the intent */
+        lw_layout lay;
+        laid_out *lo = NULL;
+        if (lw_current_ppd(NULL) && lw_job_layout(&lay) && (lo = print_lay_out(&job, pages, n, &lay))) {
+            pages = print_laid_out_pages(lo, &n);
+            job.pages = pages;
+            job.npages = n;
+            snprintf(job.options, sizeof job.options, "%s", lw_color_option(&lay));
+            char *cf = lw_color_features(&lay);
+            if (cf) {
+                size_t fl = features ? strlen(features) : 0;
+                char *both = bb_malloc(fl + strlen(cf) + 1, BB_BYTES);
+                if (both) {
+                    memcpy(both, cf, strlen(cf));
+                    memcpy(both + strlen(cf), features ? features : "", fl + 1);
+                    bb_free(features);
+                    features = both;
+                }
+                bb_free(cf);
+            }
+        }
         job.features = features;
         /* the Print dialog's Cover Page, before or after the pages */
         machine_print_page *with_cover = NULL;
@@ -775,6 +808,9 @@ static void send_pages(gaddr h)
             job.pages = with_cover;
             job.npages = n + 1;
         }
+        /* the printer, and for a serial one what its dialogs chose */
+        char spec[300];
+        raster_job_spec(raster_model() >= 0 ? p : 0, spec, sizeof spec);
         char file[PATH_MAX];
         if (n <= 0) {
             /* nothing in the range */
@@ -815,14 +851,15 @@ static void send_pages(gaddr h)
                 LOGF(LOG_TRAPS, "  LaserWriter: %d page(s) written as PostScript to %s\n", n, file);
             }
             bb_free(ps);
-        } else if (spool_wanted(&job) && spool_job(&job, bitmaps, nb, g_chooser.printer, g_chooser.folder, features)) {
+        } else if (spool_wanted(&job) && spool_job(&job, bitmaps, nb, spec, g_chooser.folder, features)) {
             /* printed in the background */
         } else {
             /* Where the Chooser says: a host printer, PDF files, the panel (the
              * job dialog's Save as PDF still asks where). */
-            print_dispatch(&job, g_chooser.printer, g_chooser.folder, bitmaps, nb);
+            print_dispatch(&job, spec, g_chooser.folder, bitmaps, nb);
         }
         bb_free(features);
+        print_layout_free(lo);
         bb_free(with_cover);
         bb_free(kept);
     }

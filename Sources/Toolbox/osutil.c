@@ -337,6 +337,8 @@ static uint8_t upper_mac(uint8_t c)
     }
 }
 
+uint8_t mac_upper(uint8_t c) { return upper_mac(c); }
+
 static uint8_t strip_mark(uint8_t c)
 {
     static const char plain[] = "AACENOUaaaaaaceeeeiiiinooooouuuu";

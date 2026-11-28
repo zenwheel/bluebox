@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "as_terms.h"
 #include "stdterms.h"
@@ -428,6 +429,10 @@ as_obj *as_application_named(as_obj *name)
         }
     }
     tb_DisposePtr(spec);
+    /* The Finder is there with no file of its own on the disk: Blue Box's
+     * stand-in answers its suite (finder_suite.c) */
+    if (!app->code && name->n == 6 && !strncasecmp((const char *)name->bytes, "Finder", 6))
+        app->code = 0x4D414353; /* 'MACS' */
     return app;
 }
 
@@ -492,6 +497,8 @@ const as_terms *as_terms_for_app(as_obj *app)
     as_clear_error();
     if (found)
         add_aetes(t, spec);
+    else if (app->code == T("MACS")) /* the Finder Blue Box stands in for */
+        as_terms_add_aete(t, bb_finder_terminology, bb_finder_terminology_size);
     tb_DisposePtr(spec);
     apps = bb_host_realloc(apps, (napps + 1) * sizeof *apps);
     apps[napps].sig = (uint32_t)app->code;

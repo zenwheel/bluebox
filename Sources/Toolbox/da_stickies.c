@@ -6,7 +6,9 @@
  * and a zoom box at the right (the note shrinks to its bar and back), the
  * text below, a grow box at the bottom right corner.  The Note menu, in
  * the bar while a note is in front, makes a new note and gives the front
- * one another colour.  The notes are kept in the System Folder's
+ * one another colour, finds text in the notes (Find…, Find Again) and
+ * takes a text file in as a new note or writes the front one out as one
+ * (Import Text…, Export Text…, as Stickies' File menu did).  The notes are kept in the System Folder's
  * Preferences, "Stickies file" ('BBst', the count, then each note's
  * colour, place, size and text), written when they change and when the
  * program quits; opening Stickies again brings them all back.
@@ -60,7 +62,7 @@ static const uint16_t colors[COLORS][3] = {
     { 0xFFFF, 0xFFFF, 0x9999 }, { 0xCCCC, 0xE5E5, 0xFFFF }, { 0xCCCC, 0xFFFF, 0xCCCC },
     { 0xFFFF, 0xCCCC, 0xE5E5 }, { 0xE5E5, 0xCCCC, 0xFFFF }, { 0xE5E5, 0xE5E5, 0xE5E5 },
 };
-enum { ITEM_NEW = 1, ITEM_FIRST_COLOR = 3 };
+enum { ITEM_NEW = 1, ITEM_FIND = 3, ITEM_FIND_AGAIN = 4, ITEM_IMPORT = 6, ITEM_EXPORT = 7, ITEM_FIRST_COLOR = 9 };
 
 typedef struct {
     gaddr window, te;
@@ -76,6 +78,11 @@ static struct {
     uint32_t changed_ticks;
     int16_t next_v, next_h;
 } st;
+/* What Find… looks for (MacRoman), and Case Sensitive. */
+static struct {
+    char text[256];
+    bool match_case;
+} finding;
 
 static void file_path(char *out, size_t size) { da_system_path("Preferences", "Stickies file", out, size); }
 
@@ -520,11 +527,171 @@ static void st_edit(int cmd)
     st.changed_ticks = rd32(LM_Ticks);
 }
 
+/* ---- Find, Import and Export ---- */
+
+static bool same_char(uint8_t a, uint8_t b) { return finding.match_case ? a == b : mac_upper(a) == mac_upper(b); }
+
+/* Where `what` is in text[from..len), or -1. */
+static long find_in(const char *text, size_t len, size_t from, const char *what, size_t wl)
+{
+    for (size_t i = from; wl && i + wl <= len; i++) {
+        size_t k = 0;
+        while (k < wl && same_char((uint8_t)text[i + k], (uint8_t)what[k]))
+            k++;
+        if (k == wl)
+            return (long)i;
+    }
+    return -1;
+}
+
+/* The next place the Find text is, after the front note's selection,
+ * then in the notes after it, round to the start of the front one; that
+ * note comes forward with the text selected.  False (a beep) if nowhere. */
+static bool find_next(void)
+{
+    size_t wl = strlen(finding.text);
+    if (!wl || !st.count) {
+        tb_SysBeep(1);
+        return false;
+    }
+    int front = note_of(tb_FrontWindow());
+    if (front < 0)
+        front = st.count - 1;
+    for (int k = 0; k <= st.count; k++) {
+        int i = (front + k) % st.count;
+        note *n = &st.notes[i];
+        if (!n->te)
+            continue;
+        size_t len = 0;
+        char *text = note_text(n, &len);
+        if (!text)
+            continue;
+        /* the front note after its selection first; last, from its start */
+        size_t from = k == 0 ? (size_t)(int16_t)rd16(rd32(n->te) + TERec_selEnd_off) : 0;
+        long at = find_in(text, len, from, finding.text, wl);
+        bb_free(text);
+        if (at < 0)
+            continue;
+        if (n->zoomed_in)
+            zoom(n);
+        tb_SelectWindow(n->window);
+        tb_SetPort(n->window);
+        tb_TESetSelect((int32_t)at, (int32_t)(at + (long)wl), n->te);
+        tb_TESelView(n->te);
+        return true;
+    }
+    tb_SysBeep(1);
+    return false;
+}
+
+static void find_dialog(void)
+{
+    static kit_item items[] = {
+        { 70, 222, 90, 290, KIT_BUTTON, "Find" },
+        { 70, 140, 90, 208, KIT_BUTTON, "Cancel" },
+        { 14, 14, 30, 60, KIT_STATIC, "Find:" },
+        { 14, 64, 30, 288, KIT_EDIT, "" },
+        { 40, 62, 56, 200, KIT_CHECK, "Case Sensitive" },
+    };
+    items[3].text = finding.text;
+    gaddr port = qd_port();
+    gaddr d = kit_dialog(items, 5, 304, 102);
+    if (!d)
+        return;
+    kit_set_value(d, 5, finding.match_case);
+    tb_SelectDialogItemText(d, 4, 0, 255); /* typing replaces the last */
+    int hit;
+    while ((hit = kit_run(d, 1, 2)) != 1 && hit != 2)
+        if (hit == 5)
+            kit_set_value(d, 5, !kit_value(d, 5));
+    if (hit == 1) {
+        kit_get_text(d, 4, finding.text, sizeof finding.text);
+        finding.match_case = kit_value(d, 5) != 0;
+    }
+    kit_close(d, port);
+    if (hit == 1)
+        find_next();
+}
+
+/* Import Text…: a text file chosen becomes a new note (its first 32,000
+ * characters), in the colour of the last. */
+static void import_text(void)
+{
+    machine_file_request rq;
+    memset(&rq, 0, sizeof rq);
+    snprintf(rq.prompt, sizeof rq.prompt, "Import the text of:");
+    rq.types[0] = fourcc("TEXT");
+    rq.ntypes = 1;
+    char path[1024];
+    if (!stdfile_request(&rq, path, sizeof path))
+        return;
+    uint8_t *buf;
+    size_t len;
+    if (!da_read_fork(path, false, &buf, &len)) {
+        tb_SysBeep(1);
+        return;
+    }
+    if (len > MAX_TEXT - 1)
+        len = MAX_TEXT - 1;
+    for (size_t i = 0; i < len; i++) /* a host file's line ends as the Mac's */
+        if (buf[i] == '\n' && (i == 0 || buf[i - 1] != '\r'))
+            buf[i] = '\r';
+    size_t out = 0;
+    for (size_t i = 0; i < len; i++) /* CR LF as one */
+        if (!(buf[i] == '\n' && i && buf[i - 1] == '\r'))
+            buf[out++] = buf[i];
+    if (!st.next_v)
+        st.next_v = 60, st.next_h = 60;
+    qrect b = { st.next_v, st.next_h, (int16_t)(st.next_v + NEW_H), (int16_t)(st.next_h + NEW_W) };
+    st.next_v = (int16_t)(st.next_v + 20), st.next_h = (int16_t)(st.next_h + 20);
+    if (st.next_v > 300)
+        st.next_v = 60, st.next_h = 60;
+    note *n = new_note(b, st.count ? st.notes[st.count - 1].color : 0, (const char *)buf, out);
+    bb_free(buf);
+    if (!n) {
+        tb_SysBeep(1);
+        return;
+    }
+    tb_SelectWindow(n->window);
+    st.dirty = true;
+    save();
+}
+
+/* Export Text…: the front note's text as a text file. */
+static void export_text(void)
+{
+    int i = note_of(tb_FrontWindow());
+    if (i < 0)
+        return;
+    size_t len = 0;
+    char *text = note_text(&st.notes[i], &len);
+    if (!text)
+        return;
+    machine_file_request rq;
+    memset(&rq, 0, sizeof rq);
+    rq.save = true;
+    snprintf(rq.prompt, sizeof rq.prompt, "Export the note\xE2\x80\x99s text as:");
+    size_t nl = 0;
+    while (nl < len && nl < 31 && text[nl] != '\r')
+        nl++;
+    macroman_to_utf8((const uint8_t *)text, nl, rq.default_name, sizeof rq.default_name);
+    if (!rq.default_name[0])
+        snprintf(rq.default_name, sizeof rq.default_name, "Stickies Note");
+    char path[1024];
+    if (stdfile_request(&rq, path, sizeof path) && !st_save_text(path, text, len))
+        tb_SysBeep(1);
+    bb_free(text);
+}
+
 static void st_menu(int item)
 {
-    if (item == ITEM_NEW) {
-        make_note();
-        return;
+    switch (item) {
+    case ITEM_NEW: make_note(); return;
+    case ITEM_FIND: find_dialog(); return;
+    case ITEM_FIND_AGAIN: find_next(); return;
+    case ITEM_IMPORT: import_text(); return;
+    case ITEM_EXPORT: export_text(); return;
+    default: break;
     }
     int c = item - ITEM_FIRST_COLOR, i = note_of(tb_FrontWindow());
     if (c >= 0 && c < COLORS && i >= 0) {
@@ -555,7 +722,7 @@ static bool st_open(void)
         return false;
     gaddr m = tb_NewMenu(MENU_ID, da_pstr("Note"));
     if (m) {
-        tb_AppendMenu(m, da_pstr("New Note/N;(-"));
+        tb_AppendMenu(m, da_pstr("New Note/N;(-;Find\xC9/F;Find Again/G;(-;Import Text\xC9;Export Text\xC9;(-"));
         for (int c = 0; c < COLORS; c++)
             tb_AppendMenu(m, da_pstr(color_names[c]));
         da_set_menu(m);

@@ -1500,6 +1500,28 @@ static as_obj *app_error(as_obj *app, int16_t err, const char *what)
     return as_raise(err, app, "%s got an error: %s (%d).", name, what, err);
 }
 
+/* What an application answered: its specifiers are its own (file "a" of
+ * folder "b" of application "Finder"), so their outermost container is
+ * the application. */
+static as_obj *reroot(as_obj *v, as_obj *app, int depth)
+{
+    if (!v || depth > 32)
+        return v;
+    if (v->kind == V_LIST) {
+        for (uint32_t i = 0; i < v->n; i++)
+            v->items[i] = reroot(v->items[i], app, depth + 1);
+        return v;
+    }
+    if (v->kind != V_REF || v->btype == REF_COMPARE || v->btype == REF_LOGICAL)
+        return v;
+    as_obj *r = v;
+    for (int k = 0; r->a && r->a->kind == V_REF && k < 64; k++)
+        r = r->a;
+    if (!r->a)
+        r->a = app;
+    return v;
+}
+
 /* Send an event to an application (its signature), with a direct
  * parameter and others; the reply's direct parameter. */
 static as_obj *send_to_app(as_obj *app, uint32_t cls, uint32_t id, as_obj *direct, as_obj *params)
@@ -1548,7 +1570,7 @@ static as_obj *send_to_app(as_obj *app, uint32_t cls, uint32_t id, as_obj *direc
             }
         }
         if (tb_AEGetParamDesc(reply, (int32_t)T("----"), (int32_t)T("****"), d) == noErr) {
-            result = as_from_desc(d);
+            result = reroot(as_from_desc(d), app, 0);
             tb_AEDisposeDesc(d);
             goto done;
         }
@@ -1562,9 +1584,9 @@ done:
     return result;
 }
 
-/* The Finder isn't a process in Blue Box.  Of its commands a script may
- * send, `computer` (Gestalt) is answered here, from the guest's Gestalt;
- * the others are refused, as for an application that isn't running. */
+/* The Finder: a run of Apple's Finder takes its events, or Blue Box's
+ * stand-in carries out its suite on the guest's files (finder_suite.c);
+ * `computer` (Gestalt) is answered here, from the guest's Gestalt. */
 static bool is_finder(as_obj *app) { return app && app->code == T("MACS"); }
 
 static as_obj *gestalt(as_obj *direct)
@@ -1589,15 +1611,13 @@ as_obj *as_app_get(as_obj *ref)
         return as_raise(asErrCantGet, ref, "Can't get that.");
     if (ref == app)
         return app;
-    if (is_finder(app))
-        return app_error(app, asErrProcNotFound, "");
     return send_to_app(app, T("core"), T("getd"), ref, NULL);
 }
 
 as_obj *as_app_set(as_obj *ref, as_obj *value)
 {
     as_obj *app = root_app(ref);
-    if (!app || is_finder(app))
+    if (!app)
         return app_error(app, asErrProcNotFound, "");
     as_obj *params = as_record();
     as_record_set(params, as_const(T("data")), value);
@@ -1748,6 +1768,256 @@ static as_obj *current_date(void)
     machine_advance_ticks();
     d->r = (double)rd32(LM_Time);
     return d;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Third-party scripting additions: their code, called as AppleScript
+ * called it.  A file of type 'osax' in the Scripting Additions folder (in
+ * the System Folder from System 7.5, the Extensions folder before) has an
+ * 'osax' resource for each command, named "AEVT" and the event's class
+ * and ID ("AEVTJonsgClp"; "****" for any ID of the class): 68k code (or a
+ * routine descriptor for PowerPC code) whose entry is an Apple Event
+ * handler, pascal OSErr (const AppleEvent *, AppleEvent *reply, long
+ * refcon), the refcon the resource's handle.  The command is made into
+ * an Apple Event to the program itself, the file's resource fork open and
+ * current while the handler runs.  A native addition of Mac OS 8.5's
+ * kind (a code fragment in the data fork, with 'osiz' resources naming its
+ * events and no 'osax' of its own for this one) is loaded once by CFM,
+ * its initialization installing its handlers in the system dispatch
+ * table, and called from there. */
+
+typedef struct {
+    gaddr spec;          /* the file */
+    bool native;         /* its fragment's handler, not an 'osax' resource */
+    uint8_t name[16];    /* the resource's name (Pascal) */
+} osax_found;
+
+/* Each file in the Scripting Additions folders, f called with its spec
+ * until it says it is done. */
+static bool each_osax_file(bool (*f)(gaddr spec, gaddr pb, void *ctx), void *ctx)
+{
+    static const char *const folders[] = { "\xC4scr", "extn" };
+    gaddr vp = tb_NewPtr(8, false, true), pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true),
+          name = tb_NewPtr(256, false, true), spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    bool done = false;
+    for (int k = 0; k < 2 && !done; k++) {
+        if (tb_FindFolder(-1, (int32_t)T(folders[k]), 0, vp, vp + 2) != noErr)
+            continue;
+        int16_t vref = (int16_t)rd16(vp);
+        int32_t dir = (int32_t)rd32(vp + 2);
+        if (k == 1) { /* Extensions:Scripting Additions */
+            static const char sub[] = "\x13Scripting Additions";
+            gput(name, sub, sizeof sub - 1);
+            if (tb_FSMakeFSSpec(vref, dir, name, spec) != noErr)
+                continue;
+            gmemset(pb, 0, CInfoPBRec_SIZEOF);
+            wr32(pb + DirInfo_ioNamePtr_off, spec + FSSpec_name_off);
+            wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+            wr32(pb + DirInfo_ioDrDirID_off, (uint32_t)dir);
+            if (tb_PBGetCatInfo(pb, false) != noErr)
+                continue;
+            dir = (int32_t)rd32(pb + DirInfo_ioDrDirID_off);
+        }
+        for (int16_t i = 1; i < 512 && !done; i++) {
+            gmemset(pb, 0, CInfoPBRec_SIZEOF);
+            wr8(name, 0);
+            wr32(pb + DirInfo_ioNamePtr_off, name);
+            wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+            wr32(pb + DirInfo_ioDrDirID_off, (uint32_t)dir);
+            wr16(pb + DirInfo_ioFDirIndex_off, (uint16_t)i);
+            if (tb_PBGetCatInfo(pb, false) != noErr)
+                break;
+            if (rd8(pb + 30) & 0x10) /* a folder */
+                continue;
+            if (rd32(pb + HFileInfo_ioFlFndrInfo_off) != T("osax"))
+                continue;
+            if (tb_FSMakeFSSpec(vref, dir, name, spec) == noErr)
+                done = f(spec, pb, ctx);
+        }
+    }
+    tb_DisposePtr(vp);
+    tb_DisposePtr(pb);
+    tb_DisposePtr(name);
+    tb_DisposePtr(spec);
+    return done;
+}
+
+typedef struct {
+    uint32_t cls, id;
+    osax_found *out;
+} osax_want;
+
+static void osax_name(uint8_t out[16], uint32_t cls, uint32_t id)
+{
+    out[0] = 12;
+    memcpy(out + 1, "AEVT", 4);
+    for (int i = 0; i < 4; i++) {
+        out[5 + i] = (uint8_t)(cls >> (24 - 8 * i));
+        out[9 + i] = (uint8_t)(id >> (24 - 8 * i));
+    }
+}
+
+static bool has_named(uint32_t type, const uint8_t *pname)
+{
+    gaddr n = tb_NewPtr(16, false, true);
+    gput(n, pname, 13);
+    tb_SetResLoad(0);
+    gaddr h = tb_Get1NamedResource((int32_t)type, n);
+    tb_SetResLoad(1);
+    tb_DisposePtr(n);
+    return h != 0;
+}
+
+static bool osax_has(gaddr spec, gaddr pb, void *ctx)
+{
+    (void)pb;
+    osax_want *w = ctx;
+    int16_t saved = tb_CurResFile();
+    int16_t ref = tb_FSpOpenResFile(spec, 1 /* fsRdPerm */);
+    if (ref == -1)
+        return false;
+    bool found = false;
+    uint8_t names[2][16];
+    osax_name(names[0], w->cls, w->id);
+    osax_name(names[1], w->cls, T("****"));
+    for (int k = 0; k < 2 && !found; k++)
+        if (has_named(T("osax"), names[k])) {
+            memcpy(w->out->name, names[k], 16);
+            found = true;
+        }
+    /* a native one: its 'osiz' names the event, its 'cfrg' (ID 0) the fragment */
+    if (!found && has_named(T("osiz"), names[0])) {
+        tb_SetResLoad(0);
+        found = tb_Get1Resource((int32_t)T("cfrg"), 0) != 0;
+        tb_SetResLoad(1);
+        if (found) {
+            memcpy(w->out->name, names[0], 16);
+            w->out->native = true;
+        }
+    }
+    tb_CloseResFile(ref);
+    tb_UseResFile(saved);
+    if (found)
+        gmemcpy(w->out->spec, spec, FSSpec_SIZEOF);
+    return found;
+}
+
+enum { uppAEEventHandlerProcInfo = 0x00000FE0 };
+
+/* The command handed to a scripting addition's code: its answer, or
+ * NULL with *handled false when no addition has it. */
+static as_obj *osax_command(uint32_t cls, uint32_t id, as_obj *direct, as_obj *params, bool *handled)
+{
+    *handled = false;
+    if (!g_cpu)
+        return NULL;
+    osax_found found;
+    memset(&found, 0, sizeof found);
+    found.spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    osax_want want = { cls, id, &found };
+    if (!found.spec || !each_osax_file(osax_has, &want)) {
+        if (found.spec)
+            tb_DisposePtr(found.spec);
+        return NULL;
+    }
+    *handled = true;
+    as_obj *result = NULL;
+    gaddr addr = new_desc(), evt = new_desc(), reply = new_desc(), d = new_desc(), out = tb_NewPtr(8, false, true);
+    static const uint32_t self[2] = { 0, 0x02000000 }; /* kCurrentProcess, as stored */
+    if (!make_desc(T("psn "), self, 8, addr) ||
+        tb_AECreateAppleEvent((int32_t)cls, (int32_t)id, addr, -1, 0, evt) != noErr ||
+        tb_AECreateAppleEvent((int32_t)T("aevt"), (int32_t)T("ansr"), addr, -1, 0, reply) != noErr) {
+        result = as_raise(asErrUnsupported, NULL, "Can't make the Apple Event.");
+        goto done;
+    }
+    if (direct) {
+        if (!to_desc(direct, d) || !put_key(evt, T("----"), d)) {
+            result = as_raise(asErrCantCoerce, direct, "Can't send that in an Apple Event.");
+            goto done;
+        }
+        tb_AEDisposeDesc(d);
+    }
+    for (uint32_t i = 0; params && i < params->n; i++) {
+        if (params->keys[i]->kind != V_CONST)
+            continue;
+        if (!to_desc(params->items[i], d) || !put_key(evt, (uint32_t)params->keys[i]->code, d)) {
+            result = as_raise(asErrCantCoerce, params->items[i], "Can't send that in an Apple Event.");
+            goto done;
+        }
+        tb_AEDisposeDesc(d);
+    }
+    int16_t saved = tb_CurResFile();
+    int16_t ref = tb_FSpOpenResFile(found.spec, 1);
+    if (ref == -1) {
+        result = as_raise(-43, NULL, "The scripting addition couldn't be opened.");
+        goto done;
+    }
+    int16_t err = 0;
+    gaddr upp = 0, h = 0;
+    uint32_t refcon = 0;
+    if (found.native) {
+        /* its fragment, loaded once: its handlers go into the system table */
+        char path[1024], why[160] = "";
+        if (fm_host_path((int16_t)rd16(found.spec + FSSpec_vRefNum_off), (int32_t)rd32(found.spec + FSSpec_parID_off),
+                         found.spec + FSSpec_name_off, false, path, sizeof path) &&
+            tb_AEGetEventHandler((int32_t)cls, (int32_t)id, out, out + 4, 1) != noErr)
+            cfm_load_library_file(path, why, sizeof why);
+        if (tb_AEGetEventHandler((int32_t)cls, (int32_t)id, out, out + 4, 1) == noErr) {
+            upp = rd32(out);
+            refcon = rd32(out + 4);
+        }
+    } else {
+        gaddr n = tb_NewPtr(16, false, true);
+        gput(n, found.name, 13);
+        h = tb_Get1NamedResource((int32_t)T("osax"), n);
+        tb_DisposePtr(n);
+        if (h && rd32(h)) {
+            tb_HLock(h);
+            tb_HNoPurge(h);
+            upp = rd32(h);
+            refcon = h;
+        }
+    }
+    if (!upp) {
+        err = asErrNotHandled;
+    } else {
+        uint32_t args[3] = { evt, reply, refcon };
+        err = (int16_t)mm_call(upp, uppAEEventHandlerProcInfo, args, 3);
+    }
+    if (h)
+        tb_HUnlock(h);
+    tb_CloseResFile(ref);
+    tb_UseResFile(saved);
+    /* the answer: errn (and errs) or the reply's direct parameter */
+    int32_t errn = err;
+    if (tb_AEGetParamDesc(reply, (int32_t)T("errn"), (int32_t)T("long"), d) == noErr) {
+        as_obj *e = as_from_desc(d);
+        tb_AEDisposeDesc(d);
+        if (e && e->kind == V_INT && e->i)
+            errn = (int32_t)e->i;
+    }
+    if (errn) {
+        as_obj *msg = NULL;
+        if (tb_AEGetParamDesc(reply, (int32_t)T("errs"), (int32_t)T("TEXT"), d) == noErr) {
+            msg = as_from_desc(d);
+            tb_AEDisposeDesc(d);
+        }
+        result = msg && msg->kind == V_TEXT ? as_raise(errn, NULL, "%.*s", (int)msg->n, (const char *)msg->bytes)
+                                            : as_raise(errn, NULL, "A scripting addition's command got an error (%d).", (int)errn);
+    } else if (tb_AEGetParamDesc(reply, (int32_t)T("----"), (int32_t)T("****"), d) == noErr) {
+        result = as_from_desc(d);
+        tb_AEDisposeDesc(d);
+    } else {
+        result = as_undef();
+    }
+done:
+    free_desc(addr);
+    free_desc(evt);
+    free_desc(reply);
+    tb_DisposePtr(d);
+    tb_DisposePtr(out);
+    tb_DisposePtr(found.spec);
+    return result;
 }
 
 static as_obj *not_understood(as_obj *event, as_obj *target)
@@ -1952,11 +2222,12 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
         }
         break;
     }
-    if (app) {
-        if (is_finder(app))
-            return app_error(app, asErrProcNotFound, "");
+    if (app)
         return send_to_app(app, cls, id, direct, params);
-    }
+    bool handled;
+    as_obj *r = osax_command(cls, id, direct, params, &handled);
+    if (handled)
+        return r;
     LOGF(LOG_UNIMPL, "AppleScript: command %.4s/%.4s isn't one we have\n", (const char *)&(uint32_t){ __builtin_bswap32(cls) },
          (const char *)&(uint32_t){ __builtin_bswap32(id) });
     return not_understood(event, target ? target : as_undef());

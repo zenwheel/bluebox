@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "chooser.h"
+#include "deskacc_internal.h"
 #include "lw.h"
 #include "ppd.h"
 #include "tb_internal.h"
@@ -32,8 +33,14 @@ static struct {
     int format;           /* Save as File's Format: LW_FILE_PS, _EPS, _PDF */
     int cover;            /* Cover Page: LW_COVER_NONE, _FIRST, _LAST */
 } job;
+/* The Layout and Color Matching panels' choices are the job's. */
+static bool job_laid_out;
 
-void lwprint_reset(void) { memset(&job, 0, sizeof job); }
+void lwprint_reset(void)
+{
+    memset(&job, 0, sizeof job);
+    job_laid_out = false;
+}
 
 /* ---- The paper in the print record ---- */
 
@@ -217,76 +224,89 @@ static void add_choice(char *out, size_t size, const char *key, const char *opt)
     snprintf(out + k, size > k ? size - k : 0, "%s=%s\n", key, opt);
 }
 
-bool lw_job_dialog(gaddr h)
-{
+/* The Print dialog's panels, as LaserWriter 8.4 to 8.6 had them: a
+ * pop-up under the printer's name picks General (copies, pages, paper
+ * source, destination, cover page and the PPD's options), Layout or
+ * Color Matching; each panel is its own set of items, the choices of
+ * the others kept while it is shown. */
+enum { PANEL_GENERAL, PANEL_LAYOUT, PANEL_COLOR, PANELS };
+static const char *const panel_names[PANELS] = { "General", "Layout", "Color Matching" };
+static int last_panel;
+static lw_layout layout = { 1, false, false, LW_BORDER_NONE, LW_COLOR_COLOR, LW_INTENT_AUTO, "" };
+
+void lw_job_set_panel(int panel) { last_panel = panel >= 0 && panel < PANELS ? panel : PANEL_GENERAL; }
+
+/* What the General panel shows, kept while another panel is shown. */
+typedef struct {
+    char copies[8], from[8], to[8];
+    bool range;
+    int slot, dest, format, cover;
+    int opt[8];
+} general;
+
+typedef struct {
+    const ppd_file *p;
     lw_config cfg;
-    const ppd_file *p = lw_current_ppd(&cfg);
-    if (!p || !h || !rd32(h))
-        return false;
-    gaddr rec = rd32(h);
-    char nbp[200] = "", printer[200];
-    chooser_laserwriter(nbp, sizeof nbp);
-    char *colon = strchr(nbp, ':');
-    snprintf(printer, sizeof printer, "Printer: \xD2%.*s\xD3", colon ? (int)(colon - nbp) : 60, nbp);
-    int nopt = 0;
-    int opts[PPD_MAX_UI];
-    for (int i = 0; i < p->nui && nopt < 8; i++)
-        if (option_ui(&p->ui[i]))
-            opts[nopt++] = i;
-    int top = 190, height = top + (nopt ? 24 + nopt * 26 : 0) + 44;
+    char printer[200];
+    int opts[8], nopt;
+    const ppd_ui *slot, *manual;
+    bool has_manual;
+    const char *slots[PPD_MAX_CHOICES + 2];
+    int nslots;
+} job_ctx;
+
+/* The panel pop-up and the buttons every panel has: Print 1, Cancel 2,
+ * the printer's name 3. */
+static int panel_popup(gaddr d, int panel)
+{
+    return kit_popup(d, (qrect){ 32, 20, 51, 250 }, "", panel_names, PANELS, panel);
+}
+
+/* Each panel's dialog: Print (1), Cancel (2) or another panel (-1 - it). */
+static int general_panel(job_ctx *x, general *g)
+{
+    const ppd_file *p = x->p;
+    int top = 222, height = top + (x->nopt ? 24 + x->nopt * 26 : 0) + 44;
     kit_item items[] = {
         { (int16_t)(height - 32), 390, (int16_t)(height - 12), 460, KIT_BUTTON, "Print" },
         { (int16_t)(height - 32), 300, (int16_t)(height - 12), 370, KIT_BUTTON, "Cancel" },
-        { 12, 20, 28, 460, KIT_STATIC, printer },
-        { 40, 20, 56, 76, KIT_STATIC, "Copies:" },
-        { 40, 80, 56, 116, KIT_EDIT, "1" },
-        { 40, 140, 56, 190, KIT_STATIC, "Pages:" },
-        { 40, 192, 56, 240, KIT_RADIO, "All" },
-        { 40, 244, 56, 300, KIT_RADIO, "From:" },
-        { 40, 307, 56, 339, KIT_EDIT, "" },
-        { 40, 350, 56, 374, KIT_STATIC, "To:" },
-        { 40, 381, 56, 413, KIT_EDIT, "" },
-        { 164, 20, 180, 300, KIT_STATIC, nopt ? "Printer Specific Options:" : "" },
+        { 12, 20, 28, 460, KIT_STATIC, x->printer },
+        { 72, 20, 88, 76, KIT_STATIC, "Copies:" },
+        { 72, 80, 88, 116, KIT_EDIT, g->copies },
+        { 72, 140, 88, 190, KIT_STATIC, "Pages:" },
+        { 72, 192, 88, 240, KIT_RADIO, "All" },
+        { 72, 244, 88, 300, KIT_RADIO, "From:" },
+        { 72, 307, 88, 339, KIT_EDIT, g->from },
+        { 72, 350, 88, 374, KIT_STATIC, "To:" },
+        { 72, 381, 88, 413, KIT_EDIT, g->to },
+        { 196, 20, 212, 300, KIT_STATIC, x->nopt ? "Printer Specific Options:" : "" },
     };
     gaddr port = qd_port();
     gaddr d = kit_dialog(items, 12, 480, height);
     if (!d)
-        return false;
-    kit_set_value(d, 7, 1);
+        return 2;
+    int panel_pop = panel_popup(d, PANEL_GENERAL);
+    kit_set_value(d, 7, !g->range);
+    kit_set_value(d, 8, g->range);
     tb_SelectDialogItemText(d, 5, 0, 32767);
-    /* Paper Source: the PPD's input slots, or only automatic */
-    const ppd_ui *slot = ppd_find_ui(p, "InputSlot");
-    const ppd_ui *manual = ppd_find_ui(p, "ManualFeed");
-    const char *slots[PPD_MAX_CHOICES + 2];
-    int nslots = 0, slot_sel = 0;
-    slots[nslots++] = "Auto Select";
-    for (int i = 0; slot && i < slot->nchoices; i++) {
-        if (!offered(p, "InputSlot", slot->choices[i].name, cfg.installed))
-            continue;
-        slots[nslots++] = slot->choices[i].text;
-    }
-    bool has_manual = manual && ppd_find_choice(manual, "True") >= 0;
-    if (has_manual) /* LaserWriter 8's last: the manual feed slot, one sheet at a time */
-        slots[nslots++] = "Manual Feed";
-    int slot_pop = kit_popup(d, (qrect){ 68, 20, 87, 330 }, "Paper Source:", slots, nslots, slot_sel);
+    int slot_pop = kit_popup(d, (qrect){ 100, 20, 119, 330 }, "Paper Source:", x->slots, x->nslots, g->slot);
     static const char *const dests[2] = { "Printer", "File" };
-    int dest_pop = kit_popup(d, (qrect){ 100, 20, 119, 250 }, "Destination:", dests, 2, 0);
+    int dest_pop = kit_popup(d, (qrect){ 132, 20, 151, 250 }, "Destination:", dests, 2, g->dest);
     /* Save as File's formats, for Destination: File */
     static const char *const formats[3] = { "PostScript Job", "EPS No Preview", "PDF" };
-    int format_pop = kit_popup(d, (qrect){ 100, 262, 119, 460 }, "Format:", formats, 3, 0);
+    int format_pop = kit_popup(d, (qrect){ 132, 262, 151, 460 }, "Format:", formats, 3, g->format);
     static const char *const covers[3] = { "No", "First Page", "Last Page" };
-    int cover_pop = kit_popup(d, (qrect){ 132, 20, 151, 280 }, "Cover Page:", covers, 3, 0);
+    int cover_pop = kit_popup(d, (qrect){ 164, 20, 183, 280 }, "Cover Page:", covers, 3, g->cover);
     int pops[8];
-    for (int k = 0; k < nopt; k++) {
-        const ppd_ui *u = &p->ui[opts[k]];
+    for (int k = 0; k < x->nopt; k++) {
+        const ppd_ui *u = &p->ui[x->opts[k]];
         const char *names[PPD_MAX_CHOICES];
         for (int j = 0; j < u->nchoices; j++)
             names[j] = u->choices[j].text;
-        int def = ppd_find_choice(u, u->def);
         qrect r = { (int16_t)(top + k * 26), 30, (int16_t)(top + 19 + k * 26), 440 };
-        pops[k] = kit_popup(d, r, u->text, names, u->nchoices, def >= 0 ? def : 0);
+        pops[k] = kit_popup(d, r, u->text, names, u->nchoices, g->opt[k]);
         for (int j = 0; j < u->nchoices; j++)
-            if (!offered(p, u->key, u->choices[j].name, cfg.installed))
+            if (!offered(p, u->key, u->choices[j].name, x->cfg.installed))
                 kit_popup_enable(pops[k], j, false);
     }
     int hit;
@@ -294,6 +314,10 @@ bool lw_job_dialog(gaddr h)
         hit = kit_run(d, 1, 2);
         if (hit == 1 || hit == 2 || g_cpu->halted)
             break;
+        if (hit == 1000 + panel_pop && kit_popup_value(panel_pop) != PANEL_GENERAL) {
+            hit = -1 - kit_popup_value(panel_pop);
+            break;
+        }
         if (hit == 7 || hit == 8) {
             kit_set_value(d, 7, hit == 7);
             kit_set_value(d, 8, hit == 8);
@@ -302,56 +326,245 @@ bool lw_job_dialog(gaddr h)
             kit_set_value(d, 8, 1);
         }
     }
-    bool ok = hit == 1;
-    if (ok) {
-        char t[16];
-        kit_get_text(d, 5, t, sizeof t);
-        int copies = atoi(t);
-        if (copies < 1)
-            copies = 1;
-        if (copies > 999)
-            copies = 999;
-        int first = 1, last = 9999;
-        if (kit_value(d, 8)) {
-            kit_get_text(d, 9, t, sizeof t);
-            first = atoi(t) > 0 ? atoi(t) : 1;
-            kit_get_text(d, 11, t, sizeof t);
-            last = atoi(t) > 0 ? atoi(t) : 9999;
-            if (last < first)
-                last = first;
-        }
-        wr16(rec + 62, (uint16_t)first);
-        wr16(rec + 64, (uint16_t)last);
-        wr16(rec + 66, (uint16_t)copies);
-        job.choices[0] = 0;
-        int sv = kit_popup_value(slot_pop);
-        if (has_manual && sv == nslots - 1)
-            add_choice(job.choices, sizeof job.choices, "ManualFeed", "True");
-        else if (sv > 0 && slot) { /* the n-th offered slot */
-            int seen = 0;
-            for (int i = 0; i < slot->nchoices; i++) {
-                if (!offered(p, "InputSlot", slot->choices[i].name, cfg.installed))
-                    continue;
-                if (++seen == sv)
-                    add_choice(job.choices, sizeof job.choices, "InputSlot", slot->choices[i].name);
-            }
-        }
-        for (int k = 0; k < nopt; k++) {
-            const ppd_ui *u = &p->ui[opts[k]];
-            int v = kit_popup_value(pops[k]);
-            if (v >= 0 && v < u->nchoices)
-                add_choice(job.choices, sizeof job.choices, u->key, u->choices[v].name);
-        }
-        job.chosen = true;
-        job.to_file = kit_popup_value(dest_pop) == 1;
-        job.format = kit_popup_value(format_pop) > 0 ? kit_popup_value(format_pop) : LW_FILE_PS;
-        job.cover = kit_popup_value(cover_pop) > 0 ? kit_popup_value(cover_pop) : LW_COVER_NONE;
-        job.file[0] = 0;
-        LOGF(LOG_TRAPS, "  LaserWriter Print: %d copies, pages %d to %d, %s\n", copies, first, last,
-             job.to_file ? "to a file" : "to the printer");
-    }
+    kit_get_text(d, 5, g->copies, sizeof g->copies);
+    kit_get_text(d, 9, g->from, sizeof g->from);
+    kit_get_text(d, 11, g->to, sizeof g->to);
+    g->range = kit_value(d, 8) != 0;
+    g->slot = kit_popup_value(slot_pop);
+    g->dest = kit_popup_value(dest_pop);
+    g->format = kit_popup_value(format_pop);
+    g->cover = kit_popup_value(cover_pop);
+    for (int k = 0; k < x->nopt; k++)
+        g->opt[k] = kit_popup_value(pops[k]);
     kit_close(d, port);
-    if (ok && job.to_file) {
+    return hit;
+}
+
+static const int per_sheet_of[] = { 1, 2, 4, 6, 9, 16, 0, 4, 6, 9, 16 };
+
+static int layout_panel(job_ctx *x)
+{
+    kit_item items[] = {
+        { 178, 390, 198, 460, KIT_BUTTON, "Print" },
+        { 178, 300, 198, 370, KIT_BUTTON, "Cancel" },
+        { 12, 20, 28, 460, KIT_STATIC, x->printer },
+        { 104, 20, 120, 150, KIT_STATIC, "Layout Direction:" },
+        { 104, 152, 120, 270, KIT_RADIO, "Left to Right" },
+        { 104, 274, 120, 400, KIT_RADIO, "Right to Left" },
+    };
+    gaddr port = qd_port();
+    gaddr d = kit_dialog(items, 6, 480, 210);
+    if (!d)
+        return 2;
+    int panel_pop = panel_popup(d, PANEL_LAYOUT);
+    static const char *const sheets[11] = { "1", "2", "4", "6", "9", "16", "-", "4 (Down Before Across)",
+                                            "6 (Down Before Across)", "9 (Down Before Across)",
+                                            "16 (Down Before Across)" };
+    int sel = 0;
+    for (int i = 0; i < 11; i++)
+        if (per_sheet_of[i] == layout.per_sheet && (i > 6) == layout.down_first && (i > 0 || !layout.down_first))
+            sel = i;
+    int sheet_pop = kit_popup(d, (qrect){ 68, 20, 87, 330 }, "Pages per sheet:", sheets, 11, sel);
+    kit_popup_enable(sheet_pop, 6, false);
+    static const char *const borders[7] = { "none", "-", "Single hairline", "Single thin line", "-",
+                                            "Double hairline", "Double thin line" };
+    static const int border_item[] = { 0, 2, 3, 5, 6 };
+    int border_pop = kit_popup(d, (qrect){ 136, 20, 155, 330 }, "Border:", borders, 7, border_item[layout.border]);
+    kit_popup_enable(border_pop, 1, false);
+    kit_popup_enable(border_pop, 4, false);
+    for (;;) {
+        bool one = layout.per_sheet <= 1;
+        kit_set_value(d, 5, !layout.right_to_left);
+        kit_set_value(d, 6, layout.right_to_left);
+        kit_enable(d, 5, !one);
+        kit_enable(d, 6, !one);
+        int hit = kit_run(d, 1, 2);
+        if (hit == 1 || hit == 2 || g_cpu->halted || hit == 1000 + panel_pop) {
+            int v = kit_popup_value(sheet_pop);
+            if (v >= 0 && v < 11 && per_sheet_of[v]) {
+                layout.per_sheet = per_sheet_of[v];
+                layout.down_first = v > 6;
+            }
+            int b = kit_popup_value(border_pop);
+            layout.border = b <= 0 ? LW_BORDER_NONE : b == 2 ? LW_BORDER_HAIRLINE : b == 3 ? LW_BORDER_THIN
+                          : b == 5 ? LW_BORDER_DOUBLE_HAIRLINE : LW_BORDER_DOUBLE_THIN;
+            if (hit == 1000 + panel_pop) {
+                if (kit_popup_value(panel_pop) == PANEL_LAYOUT)
+                    continue;
+                hit = -1 - kit_popup_value(panel_pop);
+            }
+            kit_close(d, port);
+            return hit;
+        }
+        if (hit == 5 || hit == 6)
+            layout.right_to_left = hit == 6;
+        else if (hit == 1000 + sheet_pop) {
+            int v = kit_popup_value(sheet_pop);
+            if (v >= 0 && v < 11 && per_sheet_of[v])
+                layout.per_sheet = per_sheet_of[v];
+        }
+    }
+}
+
+/* The ColorSync profiles in the System Folder (ColorSync Profiles, or
+ * Preferences:ColorSync Profiles before ColorSync 2.5): their names. */
+static int profiles(char (*out)[64], int max)
+{
+    int n = 0;
+    static const char *const where[2] = { "ColorSync Profiles", "Preferences/ColorSync Profiles" };
+    for (int w = 0; w < 2 && n < max; w++) {
+        char dir[1024];
+        da_system_path(NULL, where[w], dir, sizeof dir);
+        fm_menu_entry e[32];
+        int k = fm_menu_folder(dir, e, 32);
+        for (int i = 0; i < k && n < max; i++)
+            if (!e[i].folder)
+                snprintf(out[n++], sizeof out[0], "%s", e[i].name);
+    }
+    return n;
+}
+
+static int color_panel(job_ctx *x)
+{
+    kit_item items[] = {
+        { 178, 390, 198, 460, KIT_BUTTON, "Print" },
+        { 178, 300, 198, 370, KIT_BUTTON, "Cancel" },
+        { 12, 20, 28, 460, KIT_STATIC, x->printer },
+    };
+    gaddr port = qd_port();
+    gaddr d = kit_dialog(items, 3, 480, 210);
+    if (!d)
+        return 2;
+    int panel_pop = panel_popup(d, PANEL_COLOR);
+    static const char *const modes[5] = { "Black and White", "Grayscale", "Color/Grayscale", "ColorSync Color Matching",
+                                          "PostScript Color Matching" };
+    int mode_pop = kit_popup(d, (qrect){ 68, 20, 87, 360 }, "Print:", modes, 5, layout.color);
+    /* PostScript Color Matching wants a Level 2 printer */
+    if (x->p->level < 2)
+        kit_popup_enable(mode_pop, LW_COLOR_POSTSCRIPT, false);
+    static const char *const intents[5] = { "Auto selection", "Perceptual matching", "Relative colorimetric",
+                                            "Saturation matching", "Absolute colorimetric" };
+    int intent_pop = kit_popup(d, (qrect){ 100, 20, 119, 360 }, "Intent:", intents, 5, layout.intent);
+    char names[17][64];
+    snprintf(names[0], sizeof names[0], "Printer\xD5s Default");
+    int np = 1 + profiles(names + 1, 16), psel = 0;
+    const char *pn[17];
+    for (int i = 0; i < np; i++) {
+        pn[i] = names[i];
+        if (i && !strcmp(names[i], layout.profile))
+            psel = i;
+    }
+    int profile_pop = kit_popup(d, (qrect){ 132, 20, 151, 360 }, "Printer Profile:", pn, np, psel);
+    for (;;) {
+        int m = kit_popup_value(mode_pop);
+        bool matching = m == LW_COLOR_COLORSYNC || m == LW_COLOR_POSTSCRIPT;
+        kit_popup_dim(intent_pop, !matching);
+        kit_popup_dim(profile_pop, !matching);
+        int hit = kit_run(d, 1, 2);
+        if (hit == 1000 + panel_pop && kit_popup_value(panel_pop) == PANEL_COLOR)
+            continue;
+        if (hit == 1 || hit == 2 || g_cpu->halted || hit == 1000 + panel_pop) {
+            layout.color = kit_popup_value(mode_pop);
+            layout.intent = kit_popup_value(intent_pop);
+            int pv = kit_popup_value(profile_pop);
+            snprintf(layout.profile, sizeof layout.profile, "%s", pv > 0 && pv < np ? names[pv] : "");
+            if (hit == 1000 + panel_pop)
+                hit = -1 - kit_popup_value(panel_pop);
+            kit_close(d, port);
+            return hit;
+        }
+    }
+}
+
+bool lw_job_dialog(gaddr h)
+{
+    job_ctx x;
+    memset(&x, 0, sizeof x);
+    const ppd_file *p = x.p = lw_current_ppd(&x.cfg);
+    if (!p || !h || !rd32(h))
+        return false;
+    gaddr rec = rd32(h);
+    char nbp[200] = "";
+    chooser_laserwriter(nbp, sizeof nbp);
+    char *colon = strchr(nbp, ':');
+    snprintf(x.printer, sizeof x.printer, "Printer: \xD2%.*s\xD3", colon ? (int)(colon - nbp) : 60, nbp);
+    for (int i = 0; i < p->nui && x.nopt < 8; i++)
+        if (option_ui(&p->ui[i]))
+            x.opts[x.nopt++] = i;
+    /* Paper Source: the PPD's input slots, or only automatic */
+    x.slot = ppd_find_ui(p, "InputSlot");
+    x.manual = ppd_find_ui(p, "ManualFeed");
+    x.slots[x.nslots++] = "Auto Select";
+    for (int i = 0; x.slot && i < x.slot->nchoices; i++)
+        if (offered(p, "InputSlot", x.slot->choices[i].name, x.cfg.installed))
+            x.slots[x.nslots++] = x.slot->choices[i].text;
+    x.has_manual = x.manual && ppd_find_choice(x.manual, "True") >= 0;
+    if (x.has_manual) /* LaserWriter 8's last: the manual feed slot, one sheet at a time */
+        x.slots[x.nslots++] = "Manual Feed";
+    general g;
+    memset(&g, 0, sizeof g);
+    snprintf(g.copies, sizeof g.copies, "1");
+    for (int k = 0; k < x.nopt; k++) {
+        const ppd_ui *u = &p->ui[x.opts[k]];
+        int def = ppd_find_choice(u, u->def);
+        g.opt[k] = def >= 0 ? def : 0;
+    }
+    lw_layout was = layout;
+    int panel = last_panel, hit;
+    for (;;) {
+        hit = panel == PANEL_LAYOUT ? layout_panel(&x) : panel == PANEL_COLOR ? color_panel(&x) : general_panel(&x, &g);
+        if (hit >= 0 || g_cpu->halted)
+            break;
+        panel = last_panel = -1 - hit;
+    }
+    bool ok = hit == 1;
+    if (!ok) {
+        layout = was; /* Cancel: as they were */
+        return false;
+    }
+    int copies = atoi(g.copies);
+    if (copies < 1)
+        copies = 1;
+    if (copies > 999)
+        copies = 999;
+    int first = 1, last = 9999;
+    if (g.range) {
+        first = atoi(g.from) > 0 ? atoi(g.from) : 1;
+        last = atoi(g.to) > 0 ? atoi(g.to) : 9999;
+        if (last < first)
+            last = first;
+    }
+    wr16(rec + 62, (uint16_t)first);
+    wr16(rec + 64, (uint16_t)last);
+    wr16(rec + 66, (uint16_t)copies);
+    job.choices[0] = 0;
+    int sv = g.slot;
+    if (x.has_manual && sv == x.nslots - 1)
+        add_choice(job.choices, sizeof job.choices, "ManualFeed", "True");
+    else if (sv > 0 && x.slot) { /* the n-th offered slot */
+        int seen = 0;
+        for (int i = 0; i < x.slot->nchoices; i++) {
+            if (!offered(p, "InputSlot", x.slot->choices[i].name, x.cfg.installed))
+                continue;
+            if (++seen == sv)
+                add_choice(job.choices, sizeof job.choices, "InputSlot", x.slot->choices[i].name);
+        }
+    }
+    for (int k = 0; k < x.nopt; k++) {
+        const ppd_ui *u = &p->ui[x.opts[k]];
+        int v = g.opt[k];
+        if (v >= 0 && v < u->nchoices)
+            add_choice(job.choices, sizeof job.choices, u->key, u->choices[v].name);
+    }
+    job.chosen = true;
+    job_laid_out = true;
+    job.to_file = g.dest == 1;
+    job.format = g.format > 0 ? g.format : LW_FILE_PS;
+    job.cover = g.cover > 0 ? g.cover : LW_COVER_NONE;
+    job.file[0] = 0;
+    LOGF(LOG_TRAPS, "  LaserWriter Print: %d copies, pages %d to %d, %s; %d a sheet, colour %d\n", copies, first, last,
+         job.to_file ? "to a file" : "to the printer", layout.per_sheet, layout.color);
+    if (job.to_file) {
         /* Create File: the PostScript's name and place */
         machine_file_request rq;
         memset(&rq, 0, sizeof rq);
@@ -365,6 +578,23 @@ bool lw_job_dialog(gaddr h)
         }
     }
     return ok;
+}
+
+void lw_job_choose_layout(const lw_layout *l)
+{
+    layout = *l;
+    if (layout.per_sheet != 1 && layout.per_sheet != 2 && layout.per_sheet != 4 && layout.per_sheet != 6 &&
+        layout.per_sheet != 9 && layout.per_sheet != 16)
+        layout.per_sheet = 1;
+    job_laid_out = true;
+}
+
+bool lw_job_layout(lw_layout *l)
+{
+    if (!job_laid_out)
+        return false;
+    *l = layout;
+    return layout.per_sheet > 1 || layout.border != LW_BORDER_NONE || layout.color != LW_COLOR_COLOR;
 }
 
 bool lw_job_to_file(char *path, size_t size)
@@ -390,6 +620,7 @@ int lw_job_cover(void) { return job.chosen ? job.cover : LW_COVER_NONE; }
 void lw_job_done(void)
 {
     job.chosen = job.to_file = false;
+    job_laid_out = false;
     job.choices[0] = job.file[0] = 0;
     job.format = LW_FILE_PS;
     job.cover = LW_COVER_NONE;

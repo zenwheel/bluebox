@@ -173,7 +173,10 @@ keys), Note Pad, Scrapbook, SimpleSound (the alert sound; Add… records
 one when Blue Box has a microphone, and the recording goes into the
 System file, so every program's sound lists offer it) and Stickies (its close box asks
 whether to save a note's text as a file first; Option-click throws the
-note away at once). They are files in the
+note away at once; its Note menu has Find… and Find Again, Command-F
+and Command-G, which look through all the notes, and Import Text… and
+Export Text…, which make a note from a text file and save the front
+note as one). They are files in the
 System Folder's Apple Menu Items, put there the first time a program's
 Apple menu is made; throw one away and it stays away. What they keep goes
 in the System Folder (Note Pad File, Scrapbook File, and System Additions:
@@ -698,7 +701,18 @@ LaserWriter on AppleTalk, or to an ImageWriter on a serial port.
   Cover Page adds a page saying who printed the document, from which
   program, when and where, before or after it; Destination: File saves
   the job instead, as a PostScript job, EPS (the first page) or PDF.
-  `bluebox ppd FILE` shows what a PPD holds.
+  The pop-up under the printer's name switches the Print dialog's panel,
+  as in LaserWriter 8.5: **Layout** prints 2, 4, 6, 9 or 16 pages on each
+  sheet (across or down first, left to right or right to left; the small
+  pages are not turned, so two a sheet go one above the other on a tall
+  page) with a border round each if you choose one; **Color Matching**
+  prints Black and White (pictures dithered), Grayscale, Color/Grayscale
+  (as drawn), ColorSync Color Matching (its Intent goes to the Mac's
+  colour matching as the page is made) or PostScript Color Matching (for
+  Level 2 printers: the printer's own colour rendering for the Intent).
+  The Printer Profile pop-up lists the ColorSync Profiles folder; the
+  profile chosen isn't applied yet. The dialog opens on the panel you
+  last used. `bluebox ppd FILE` shows what a PPD holds.
 - **Background Printing** (on or off in the Chooser) spools each job to
   PrintMonitor Documents and prints it while the program goes on, with
   PrintMonitor's notification when it's done. PrintMonitor in the Apple
@@ -706,8 +720,37 @@ LaserWriter on AppleTalk, or to an ImageWriter on a serial port.
   Print Time… prints it at a time of day or postpones it, and its
   PrintMonitor menu's Stop Printing holds the whole queue (even into
   later runs) until Resume Printing.
+- **Desktop printers**, as LaserWriter 8.6 had them: each LaserWriter
+  set up in the Chooser gets a file on the desktop, named for it and
+  shown with its PPD's own desktop printer icon (any Finder shows it,
+  Apple's included); the default one, the Chooser's, is the outlined
+  icon, and a printer that can't be reached (AppleTalk off) is dimmed.
+  Open one (in the Finder, or `tell application "Finder" to open file
+  "LaserWriter" of desktop`) and its queue opens, as Desktop
+  PrintMonitor's window: the documents waiting for that printer, with
+  Hold and Resume, Remove and Set Print Time…, and a Printing menu whose
+  Set Default Printer makes it the Chooser's printer.
 - **ImageWriters** print on the modem or printer port; give the port
-  `file:PATH` to keep what is sent.
+  `file:PATH` to keep what is sent. The Chooser has the ImageWriter (II)
+  and the LQ ImageWriter, and Page Setup and Print are their drivers':
+  the paper (fanfold and computer paper too), Tall or Wide, Tall
+  Adjusted (square dots: 72 an inch across instead of 80), 50 %
+  Reduction (the LQ's 66 % and 33 %) and No Gaps Between Pages; Print's
+  Quality is Best (the page drawn again at twice the dots each way, two
+  passes of the head a line), Faster, or Draft (the text alone, in the
+  printer's own font), with Hand Feed (Blue Box asks for each sheet) and
+  the LQ's Head Scan. For example, to send an ImageWriter's output to a
+  file you can look at:
+
+      bluebox set SimpleText printer imagewriter:printer
+      bluebox set SimpleText printer-port file:/tmp/imagewriter.out
+
+  (`lq-imagewriter:printer` for the LQ.)
+
+- **StyleWriter** in the Chooser gives programs the StyleWriter's own
+  Page Setup (its papers, a scale) and Print dialogs (Best or Faster,
+  Sheet Feeder or Manual); the pages are printed by the Mac through its
+  print panel, since a real StyleWriter's serial protocol isn't known.
 
 ### ColorSync
 
@@ -802,14 +845,31 @@ running in Blue Box (each program is its own run), with its dictionary
 read from its `aete`; events go across runs and answers come back.
 Recording works across runs too.
 
+**The Finder.** `tell application "Finder"` reaches Apple's Finder
+when one is running in Blue Box (it runs as its own program); otherwise
+Blue Box answers the Finder's suite itself, on the classic Mac's disks:
+items, files and folders of folders (by name, by number, every one, or
+`whose`), the startup disk, desktop and trash, an item's name, kind,
+size, dates, file type, creator type, label and container, and `make
+new folder`, `move`, `duplicate`, `delete` (to the Trash), `empty`,
+`open`, `reveal` and setting a name. For example:
+
+    tell application "Finder"
+        set f to make new folder at desktop with properties {name:"Reports"}
+        move every file of desktop whose name ends with ".txt" to f
+        name of every file of f
+    end tell
+
+**Third-party scripting additions** in the Scripting Additions folder
+(Jon's Commands, RegEx Commands and the like) work as they did: their
+terms compile and their code runs when a script uses their commands.
+
 **What it won't do.** A script stays inside the classic Mac: `do shell
 script`, `open location` and `mount volume` are refused, and `tell
-application` never reaches the Mac's own applications. Third-party
-scripting additions in the Scripting Additions folder lend their terms
-(so scripts using them compile and decompile) but their code isn't run
-yet. Two things still wait for a check by hand: Script Editor's Save and
-Save As in a window, and scripts compiled here run by a real Mac's
-AppleScript (and the other way round).
+application` never reaches the Mac's own applications. Two things still
+wait for a check by hand: Script Editor's Save and Save As in a window,
+and scripts compiled here run by a real Mac's AppleScript (and the other
+way round).
 
 **The Scripts menu.** As in System 7.5 to Mac OS 9, the Apple menu has a
 Scripts submenu: the System Folder's Scripts folder (an alias of it is in

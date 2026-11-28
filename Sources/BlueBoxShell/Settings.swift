@@ -503,7 +503,7 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         } else if validPrinter(value) {
             s.printer = value
         } else {
-            throw SettingError("printer expects panel, pdf, host:NAME, laserwriter:NAME@ZONE, imagewriter:modem, imagewriter:printer, driver:FILE or default")
+            throw SettingError("printer expects panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE, imagewriter:PORT, lq-imagewriter:PORT, stylewriter:PORT (PORT modem or printer), driver:FILE or default")
         }
     case "user-name":
         s.userName = value == "default" ? nil : String(value.prefix(31))
@@ -655,7 +655,9 @@ func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
 
 /// A printer as the Chooser chooses one (machine_set_printer's specs).
 func validPrinter(_ s: String) -> Bool {
-    ["panel", "pdf", "imagewriter:modem", "imagewriter:printer"].contains(s) || (s.hasPrefix("host:") && s.count > 5)
+    let serial = ["imagewriter:", "lq-imagewriter:", "stylewriter:"].flatMap { [$0 + "modem", $0 + "printer"] }
+    return (["panel", "pdf"] + serial).contains(s) || (s.hasPrefix("host:") && s.count > 5)
+        || (s.hasPrefix("airprint:") && s.count > 9)
         || (s.hasPrefix("driver:") && s.count > 7) || (s.hasPrefix("laserwriter:") && s.dropFirst(12).contains("@"))
 }
 

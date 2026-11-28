@@ -258,6 +258,12 @@ void kit_popup_enable(int k, int item, bool on)
         tb_DisableItem(pops[k].menu, (int16_t)(item + 1));
 }
 
+void kit_popup_dim(int k, bool dim)
+{
+    if (k >= 0 && k < KIT_POPUPS && pops[k].ctl)
+        tb_HiliteControl(pops[k].ctl, dim ? 255 : 0);
+}
+
 static gaddr item_handle(gaddr d, int item)
 {
     gaddr t = kit_long(4), h = kit_long(5), r = kit_rect((qrect){ 0, 0, 0, 0 });

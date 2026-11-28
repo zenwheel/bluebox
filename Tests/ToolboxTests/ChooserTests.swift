@@ -429,8 +429,9 @@ extension BlueBox {
             let (rn, w, h, v) = open()
             update(w)
             func messages() -> [Int16] { (0..<Int(rd16(log))).map { Int16(bitPattern: rd16(log + 2 + UInt32($0 * 2))) } }
-            click(w, (h, v), 158, 160)          // the icons scrolled down a row
-            click(w, (h, v), 9 + 35, 9 + 104 + 20) // the seventh device, after AirPrint: Gadget
+            click(w, (h, v), 158, 160)          // the icons scrolled down two rows
+            click(w, (h, v), 158, 160)
+            click(w, (h, v), 9 + 35, 9 + 104 + 20) // the ninth device, after the StyleWriter: Gadget
             #expect(messages() == [11, 13, 14]) // chooserInitMsg, fillListMsg, getSelMsg
             click(w, (h, v), 191, 27 + 8)       // its "Dev1"
             #expect(messages().last == 15)      // selectMsg
@@ -440,7 +441,7 @@ extension BlueBox {
                 update(w)
                 _ = machine_screenshot("\(shot)-chooser-extension.png")
             }
-            click(w, (h, v), 9 + 35 + 70, 9 + 20) // Save as PDF, in the top row now
+            click(w, (h, v), 9 + 35, 9 + 20)    // the ImageWriter, in the top row now
             #expect(messages().last == 17)      // terminateMsg
             tb_CloseDeskAcc(rn)
         }

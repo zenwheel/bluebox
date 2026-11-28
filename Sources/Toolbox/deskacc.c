@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 
 #include "deskacc_internal.h"
+#include "lw.h"
 #include "m68k.h"
 #include "trap.h"
 
@@ -278,6 +279,8 @@ int da_install_into(const char *sysfolder)
             written++;
         bb_free(fork);
     }
+    /* The desktop printers of the printers set up (dtprint.c). */
+    dtp_update();
     /* The Scripts folder, and its alias in Apple Menu Items (applemenu.c). */
     if (!strstr(done, "Scrp\n")) {
         amenu_install(sysfolder);

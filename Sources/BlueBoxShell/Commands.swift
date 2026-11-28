@@ -405,7 +405,7 @@ func usage() -> Never {
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
                 [modem-port S|default] [printer-port S|default] [print-folder F|panel|default]
-                [printer panel|pdf|host:NAME|laserwriter:NAME@ZONE|imagewriter:modem|imagewriter:printer|driver:FILE|default] [user-name NAME|default]
+                [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default] [user-name NAME|default]
                 [appleshare S|none|default] [display rootless|screen|default]
                 [screen WxH|display|default] [jit on|off|default]
                 [debugger menu|stop|off|default]

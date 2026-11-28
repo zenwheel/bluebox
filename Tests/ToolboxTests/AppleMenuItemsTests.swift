@@ -434,7 +434,7 @@ extension BlueBox {
             #expect(tb_MenuKey(Int16(UInt8(ascii: "n"))) == 0) // New Note, from its Note menu
             #expect(ourWindows() == 2)
             for c in "Buy milk" { key(c) }
-            tb_SystemMenu(Int32(-15801) << 16 | 4) // Blue
+            tb_SystemMenu(Int32(-15801) << 16 | 10) // Blue
             tb_CloseDeskAcc(rn)
             #expect(ourWindows() == 0)
             var f = mac_file()
@@ -499,6 +499,82 @@ extension BlueBox {
             closeBox(0x0800) // the welcome note, with Option: no question
             #expect(ourWindows() == 0)
             tb_CloseDeskAcc(rn)
+        }
+
+        nonisolated(unsafe) static var filePath = ""
+
+        /// Stickies' Find… (any case unless Case Sensitive), Find Again
+        /// round the notes, and Import Text…/Export Text… with text files.
+        @Test func stickiesFindImportAndExport() throws {
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/Stickies file")
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Stickies file")
+            _ = boot()
+            let (rn, _) = open("Stickies")
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "n"))) == 0)
+            for c in "Buy milk" { key(c) }
+            let second = tb_FrontWindow()
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "n"))) == 0)
+            for c in "Call Ada re MILK" { key(c) }
+            let third = tb_FrontWindow()
+            func post(_ text: String) {
+                for b in text.utf8 {
+                    machine_post_key(Int32(b), b == 13 ? 0x24 : 0, 0, 1, 0)
+                    machine_post_key(Int32(b), b == 13 ? 0x24 : 0, 0, 0, 0)
+                }
+            }
+            func selection() -> String {
+                _ = tb_ZeroScrap()
+                _ = tb_SystemEdit(3) // Copy
+                return scrapText()
+            }
+            func find(_ item: Int32) { tb_SystemMenu(Int32(-15801) << 16 | item) }
+            post("milk\r")
+            find(3) // Find…: from the front note's end, round to the second
+            #expect(tb_FrontWindow() == second)
+            #expect(selection() == "milk")
+            find(4) // Find Again: on into the third, any case
+            #expect(tb_FrontWindow() == third)
+            #expect(selection() == "MILK")
+            // Case Sensitive (its box clicked): "Milk" is nowhere, nothing moves
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            let dl = (Int(sw) - 304) / 2, dt = max(40, (Int(sh) - 102) / 3)
+            post("Milk")
+            machine_post_mouse(Int32(dl + 70), Int32(dt + 48), 1)
+            machine_post_mouse(Int32(dl + 70), Int32(dt + 48), 0)
+            post("\r")
+            find(3)
+            #expect(tb_FrontWindow() == third)
+            #expect(selection() == "MILK")
+            // Export Text…: the front note as a text file
+            let dir = tempDir().path
+            Self.filePath = dir + "/Exported"
+            machine_set_file_handler({ _, out, size, _ in
+                guard let out else { return false }
+                _ = AppleMenuItems.filePath.withCString { strlcpy(out, $0, size) }
+                return true
+            }, nil)
+            defer { machine_set_file_handler(nil, nil) }
+            tb_SelectWindow(second)
+            find(7)
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(Self.filePath, &f, &err, err.count))
+            #expect(String(decoding: UnsafeBufferPointer(start: f.data, count: f.data_len), as: UTF8.self) == "Buy milk")
+            #expect(mac_file_type(&f) == 0x5445_5854)
+            mac_file_free(&f)
+            // Import Text…: a host text file, its line ends the Mac's
+            Self.filePath = dir + "/notes.txt"
+            try "Line one\nLine two\n".write(toFile: Self.filePath, atomically: true, encoding: .utf8)
+            let before = ourWindows()
+            find(6)
+            #expect(ourWindows() == before + 1)
+            tb_CloseDeskAcc(rn)
+            let prefs = testSystemFolder + "/Preferences/Stickies file"
+            #expect(appledouble_read(prefs, &f, &err, err.count))
+            let data = String(decoding: UnsafeBufferPointer(start: f.data, count: f.data_len), as: UTF8.self)
+            mac_file_free(&f)
+            #expect(data.hasSuffix("Line one\rLine two\r"))
         }
 
         /// The Scripts menu: the System Folder's Scripts folder, its alias in

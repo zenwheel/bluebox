@@ -8,6 +8,11 @@
  * time again.  Its PrintMonitor menu has Stop Printing (the queue waits,
  * from run to run, until Resume Printing) and Resume Printing.
  *
+ * A desktop printer opened (dtprint.c) shows the same window as Desktop
+ * PrintMonitor's for that printer: titled with its name, its jobs only,
+ * Hold and Resume for the one selected, and a Printing menu (Stop and
+ * Start Print Queue, Set Default Printer).
+ *
  * PrintMonitor was a program of its own in the Extensions folder; Blue
  * Box prints the queue itself as programs wait for events, so this is a
  * desk accessory of ours in the Apple menu that looks at the same queue.
@@ -18,6 +23,7 @@
 #include <time.h>
 
 #include "deskacc_internal.h"
+#include "chooser.h"
 #include "lw.h"
 
 uint32_t mac_now(void); /* osutil.c */
@@ -69,6 +75,31 @@ static struct {
     uint32_t looked;
 } pm;
 
+/* The desktop printer shown, when the window is one's. */
+static struct {
+    char spec[400]; /* its printer spec (UTF-8) */
+    char name[64];  /* its name (UTF-8) */
+    bool on;
+    gaddr hold;
+} desk;
+static const qrect hold_rect = { 204, 276, 224, 368 };
+
+void printmonitor_for_printer(const char *spec, const char *name)
+{
+    snprintf(desk.spec, sizeof desk.spec, "%s", spec ? spec : "");
+    snprintf(desk.name, sizeof desk.name, "%s", name ? name : "");
+    desk.on = desk.spec[0] != 0;
+}
+
+/* A job's printer is the one shown (its spec before what its dialogs chose). */
+static bool of_desk(const spool_entry *e)
+{
+    if (!desk.on)
+        return true;
+    size_t n = strcspn(e->printer, "/"), m = strcspn(desk.spec, "/");
+    return n == m && !strncmp(e->printer, desk.spec, n);
+}
+
 static void refresh(void)
 {
     if (!pm.q)
@@ -77,6 +108,11 @@ static void refresh(void)
     if (pm.selected >= 0 && pm.selected < pm.n)
         snprintf(was, sizeof was, "%s", pm.q[pm.selected].path);
     pm.n = pm.q ? spool_list(pm.q, MAX_SHOWN) : 0;
+    int kept = 0;
+    for (int i = 0; i < pm.n; i++)
+        if (of_desk(&pm.q[i]))
+            pm.q[kept++] = pm.q[i];
+    pm.n = kept;
     pm.selected = -1;
     for (int i = 0; i < pm.n; i++)
         if (was[0] && !strcmp(was, pm.q[i].path))
@@ -160,6 +196,11 @@ static void draw(void)
     da_font(0, 12, 0);
     tb_HiliteControl(pm.cancel, (int16_t)(pm.selected >= 0 ? 0 : 255));
     tb_HiliteControl(pm.settime, (int16_t)(pm.selected >= 0 ? 0 : 255));
+    if (desk.hold) {
+        bool held = pm.selected >= 0 && pm.q[pm.selected].print_at == 0xFFFFFFFFu;
+        tb_SetControlTitle(desk.hold, da_pstr(held ? "Resume" : "Hold"));
+        tb_HiliteControl(desk.hold, (int16_t)(pm.selected >= 0 ? 0 : 255));
+    }
     tb_DrawControls(pm.window);
 }
 
@@ -238,6 +279,15 @@ static void click(gaddr evt)
     gaddr chp = da_long();
     int16_t part = tb_FindControl(where, pm.window, chp);
     gaddr ctl = rd32(chp);
+    if (part && ctl && ctl == desk.hold) {
+        /* Hold: postponed until resumed; Resume: as soon as it can */
+        if (tb_TrackControl(ctl, where, 0) && pm.selected >= 0) {
+            spool_set_print_time(pm.q[pm.selected].path, pm.q[pm.selected].print_at == 0xFFFFFFFFu ? 0 : 0xFFFFFFFFu);
+            refresh();
+            redraw();
+        }
+        return;
+    }
     if (part && (ctl == pm.cancel || ctl == pm.settime)) {
         if (tb_TrackControl(ctl, where, 0)) {
             if (ctl == pm.cancel && pm.selected >= 0) {
@@ -286,10 +336,16 @@ static void check_menu(void)
     }
 }
 
+enum { ITEM_DEFAULT = 4 };
+
 static void pm_menu(int item)
 {
     if (item == ITEM_STOP || item == ITEM_RESUME)
         spool_set_stopped(item == ITEM_STOP);
+    if (item == ITEM_DEFAULT && desk.on) { /* Set Default Printer: the Chooser's */
+        chooser_set_printer(desk.spec);
+        dtp_update();
+    }
     check_menu();
     redraw();
 }
@@ -314,15 +370,24 @@ static bool pm_open(void)
     memset(&pm, 0, sizeof pm);
     pm.selected = -1;
     qrect b = { 60, 120, 60 + WIN_H, 120 + WIN_W };
-    pm.window = da_new_window(b, "PrintMonitor", 4 /* noGrowDocProc */, true, false);
+    char title[64] = "PrintMonitor";
+    if (desk.on) {
+        uint8_t m[64];
+        size_t n = utf8_to_macroman(desk.name, m, 63);
+        memcpy(title, m, n);
+        title[n] = 0;
+    }
+    pm.window = da_new_window(b, title, 4 /* noGrowDocProc */, true, false);
     if (!pm.window)
         return false;
     tb_SetPort(pm.window);
     pm.cancel = tb_NewControl(pm.window, da_rect(cancel_rect), da_pstr("Cancel Printing"), 1, 0, 0, 1, 0, 0);
     pm.settime = tb_NewControl(pm.window, da_rect(time_rect), da_pstr("Set Print Time\xC9"), 1, 0, 0, 1, 0, 0);
-    gaddr m = tb_NewMenu(MENU_ID, da_pstr("PrintMonitor"));
+    desk.hold = desk.on ? tb_NewControl(pm.window, da_rect(hold_rect), da_pstr("Hold"), 1, 0, 0, 1, 0, 0) : 0;
+    gaddr m = tb_NewMenu(MENU_ID, da_pstr(desk.on ? "Printing" : "PrintMonitor"));
     if (m) {
-        tb_AppendMenu(m, da_pstr("Stop Printing;Resume Printing"));
+        tb_AppendMenu(m, da_pstr(desk.on ? "Stop Print Queue;Start Print Queue;(-;Set Default Printer"
+                                         : "Stop Printing;Resume Printing"));
         da_set_menu(m);
     }
     refresh();
@@ -336,9 +401,43 @@ static void pm_close(void)
 {
     da_dispose_window(pm.window);
     pm.window = 0;
+    desk.hold = 0;
+    desk.on = false;
     bb_free(pm.q);
     pm.q = NULL;
     pm.n = 0;
+}
+
+/* Opened again (another desktop printer): shown for that one. */
+static void pm_reopen(void)
+{
+    if (!pm.window)
+        return;
+    char title[64] = "PrintMonitor";
+    if (desk.on) {
+        uint8_t m[64];
+        size_t n = utf8_to_macroman(desk.name, m, 63);
+        memcpy(title, m, n);
+        title[n] = 0;
+    }
+    tb_SetWTitle(pm.window, da_pstr(title));
+    refresh();
+    tb_SelectWindow(pm.window);
+    redraw();
+}
+
+/* A desktop printer opened: its queue, in PrintMonitor's window. */
+bool printmonitor_open_desktop(const char *spec, const char *name)
+{
+    printmonitor_for_printer(spec, name);
+    gaddr s = tb_NewPtr(32, false, true);
+    if (!s)
+        return false;
+    static const char dn[] = "\x0D\0PrintMonitor";
+    gput(s, dn, sizeof dn - 1);
+    int16_t rn = tb_OpenDeskAcc(s);
+    tb_DisposePtr(s);
+    return rn < 0;
 }
 
 const da_class da_printmonitor = {
@@ -353,4 +452,5 @@ const da_class da_printmonitor = {
     .event = pm_event,
     .run = pm_run,
     .menu = pm_menu,
+    .reopen = pm_reopen,
 };

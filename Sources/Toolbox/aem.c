@@ -27,6 +27,7 @@
 #include "forks.h"
 #include "machine.h"
 #include "ppc.h"
+#include "lw.h"
 #include "tb_internal.h"
 #include "trap.h"
 
@@ -2386,6 +2387,9 @@ static int16_t finder_open(const char *path)
         return -43; /* fnfErr */
     if (S_ISDIR(st.st_mode))
         return noErr; /* a folder: there is no Finder window to open */
+    char spec[400], name[64];
+    if (dtp_of_file(path, spec, sizeof spec, name, sizeof name)) /* a desktop printer: its queue */
+        return printmonitor_open_desktop(spec, name) ? noErr : -600;
     uint32_t type = fm_type_of_path(path);
     if (type == T("APPL") || type == T("APPC") || type == T("APPD") || type == T("appe"))
         return process_launch(path, NULL, 0) ? noErr : -600;
@@ -2406,9 +2410,16 @@ static int16_t finder_open(const char *path)
     return process_launch(app, docs, 1) ? noErr : -600;
 }
 
-static int16_t finder_event(gaddr evt)
+int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const char *path)); /* finder_suite.c */
+
+/* The Finder's events when no run of the Finder takes them: Quit, Open
+ * (its own paths, or the suite's specifiers) and the Finder's suite on
+ * the guest's files (finder_suite.c); the reply, when one is wanted. */
+static int16_t finder_event(gaddr evt, gaddr reply)
 {
     uint32_t cls = attr_long(evt, T("evcl")), id = attr_long(evt, T("evid"));
+    if (reply)
+        make_reply(evt, reply, true);
     /* Quit: the Finder leaves the Process Manager's list, as a System 7
      * Finder quits (installers wait for it to go). */
     if (cls == T("aevt") && id == T("quit")) {
@@ -2417,7 +2428,7 @@ static int16_t finder_event(gaddr evt)
     }
     bool open = (cls == T("aevt") && id == T("odoc")) || (cls == T("FNDR") && id == T("sope"));
     if (!open)
-        return cls == T("aevt") && id == T("oapp") ? noErr : errAEEventNotHandled;
+        return cls == T("aevt") && id == T("oapp") ? noErr : finder_suite_event(evt, reply, finder_open);
     gaddr h = desc_handle(evt);
     /* Open Selection names the items in 'fsel' (its direct object is their
      * folder); Open Documents in the direct object. */
@@ -2428,6 +2439,8 @@ static int16_t finder_event(gaddr evt)
         return errAEDescNotFound;
     char **paths = NULL;
     int n = item_paths(h, off, &paths, 0);
+    if (!n && cls == T("aevt")) /* the suite's specifiers: items of folders, by name */
+        return finder_suite_event(evt, reply, finder_open);
     int16_t err = noErr;
     for (int i = 0; i < n; i++) {
         int16_t e = finder_open(paths[i]);
@@ -2666,7 +2679,7 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
     bool finder_run = false;
     if (to_finder(evt)) {
         if (!finder_listening() || quit)
-            return finder_event(evt);
+            return finder_event(evt, (send_mode & 3) == kAEWaitReply ? reply : 0);
         finder_run = true;
     }
     if (!finder_run && to_self(evt)) {
@@ -2726,8 +2739,9 @@ int16_t aem_script_send(gaddr evt, gaddr reply)
         set_desc(reply, T("null"), 0);
     if (desc_type(evt) != T("aevt") || shape(desc_handle(evt)) != RECORD)
         return errAENotAEDesc;
-    if (to_finder(evt))
-        return procNotFound;
+    /* the Finder: a run of it, by its signature, or Blue Box's stand-in */
+    if (to_finder(evt) && !finder_listening())
+        return finder_event(evt, reply);
     if (to_self(evt))
         return send_to_self(evt, reply, kAEWaitReply);
     gaddr h = desc_handle(evt);

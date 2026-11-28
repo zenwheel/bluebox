@@ -23,8 +23,12 @@ public enum ClassicPrint {
         var box = CGRect(origin: .zero, size: size)
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Data() }
+        // LaserWriter 8's ColorSync Color Matching: its intent, for the colour conversions
+        let options = withUnsafeBytes(of: j.options) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let intent = renderingIntent(options)
         for p in 0..<Int(j.npages) {
             ctx.beginPDFPage(nil)
+            ctx.setRenderingIntent(intent)
             // QuickDraw coordinates: y down, 0,0 at the printable area's corner.
             ctx.translateBy(x: 0, y: size.height)
             ctx.scaleBy(x: sx, y: -sy)
@@ -35,6 +39,20 @@ public enum ClassicPrint {
         }
         ctx.closePDF()
         return data as Data
+    }
+
+    /// The job's "rendering-intent=" option as Quartz's intent.
+    public static func renderingIntent(_ options: String) -> CGColorRenderingIntent {
+        for kv in options.split(separator: ";") where kv.hasPrefix("rendering-intent=") {
+            switch kv.dropFirst("rendering-intent=".count) {
+            case "perceptual": return .perceptual
+            case "relative": return .relativeColorimetric
+            case "saturation": return .saturation
+            case "absolute": return .absoluteColorimetric
+            default: return .defaultIntent
+            }
+        }
+        return .defaultIntent
     }
 
     static func rect(_ r: mprect) -> CGRect {

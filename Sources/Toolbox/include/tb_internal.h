@@ -989,6 +989,8 @@ bool depth_alert(const char *message);
  * to say when the run ends (machine_option_hint); logged now. */
 void tb_option_hint(const char *option, const char *value, const char *why);
 
+/* A MacRoman character in upper case, its marks kept (osutil.c). */
+uint8_t mac_upper(uint8_t c);
 /* The Apple Menu Items folder (filemgr.c). */
 int fm_apple_menu_items(char (*names)[256], int max);
 /* Something on the volume was made or removed behind the File Manager's
