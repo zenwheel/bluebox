@@ -580,7 +580,12 @@ program (its folder and the folders in it), where an archive usually keeps
 what its installer would have put in Extensions. Blue Box is its own
 Shared Library Manager, for 68k and PowerPC programs alike: Apple's
 "Shared Library Manager" extension isn't needed. A library is loaded into
-the run that asks for it.
+the run that asks for it. A plug-in that needs a library found nowhere is
+refused, as the Code Fragment Manager refused it, and the program goes on
+without it (QuarkXPress skips an XTension whose library is missing); the
+log names the library (`cfm: ... not loaded: it needs library ...`). A
+program that needs one itself still starts, and stops naming the library
+when it first calls it.
 
 ### Opening other programs' documents: the Translation Manager
 

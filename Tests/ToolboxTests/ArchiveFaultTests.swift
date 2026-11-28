@@ -194,6 +194,52 @@ extension BlueBox {
             #expect(ppcErr("GetIndSymbol", [rd32(conn), 2, sym, addr, cls]) == -2802) // cfragNoSymbolErr
         }
 
+        /// A PEF container with an 8-byte data section importing Foo from
+        /// library lib (weakly, when weak: the library's option bit).
+        func importContainer(_ lib: String, weak: Bool) -> (UInt32, UInt32) {
+            let strings = Array(lib.utf8) + [0] + Array("Foo".utf8) + [0]
+            let libsOff: UInt32 = 56, symsOff = libsOff + 24, stringsOff = symsOff + 4
+            let hashOff = (stringsOff + UInt32(strings.count) + 3) & ~3
+            var loader = be32(UInt32(bitPattern: -1)) + be32(0) + be32(UInt32(bitPattern: -1)) + be32(0)
+            loader += be32(UInt32(bitPattern: -1)) + be32(0)
+            loader += be32(1) + be32(1) + be32(0) + be32(hashOff) + be32(stringsOff) + be32(hashOff) + be32(0) + be32(0)
+            loader += be32(0) + be32(0) + be32(0) + be32(1) + be32(0) + [weak ? 0x40 : 0, 0, 0, 0]
+            loader += be32(2 << 24 | UInt32(lib.utf8.count + 1))   // Foo, a transition vector
+            loader += strings
+            while loader.count < Int(hashOff) { loader.append(0) }
+            loader += be32(0)                                       // one empty hash slot
+            let dataOff = UInt32(40 + 2 * 28), loaderOff = dataOff + 8
+            var pef = Array("Joy!peffpwpc".utf8) + be32(1) + be32(0) + be32(0) + be32(0) + be32(0)
+            pef += be16(2) + be16(1) + be32(0)
+            pef += be32(UInt32(bitPattern: -1)) + be32(0) + be32(8) + be32(8) + be32(8) + be32(dataOff) + [1, 1, 0, 0]
+            pef += be32(UInt32(bitPattern: -1)) + be32(0) + be32(0) + be32(0) + be32(UInt32(loader.count))
+            pef += be32(loaderOff) + [4, 1, 0, 0]
+            pef += [UInt8](repeating: 0, count: 8) + loader
+            let p = tb_NewPtr(Int32(pef.count), false, true)
+            for (i, b) in pef.enumerated() { wr8(p + UInt32(i), b) }
+            return (p, UInt32(pef.count))
+        }
+
+        /// A plug-in that needs a library not there isn't loaded: the Code
+        /// Fragment Manager answers cfragNoLibraryErr with the library's
+        /// name, and the program goes on without it (QuarkXPress 4.04
+        /// Demo's MS-Word filters, without Microsoft's OLE libraries, were
+        /// loaded and called OleInitialize).  Weakly, or from InterfaceLib,
+        /// it loads.
+        @Test func pluginNeedingAMissingLibraryIsNotLoaded() {
+            bootMachine()
+            _ = cfm_ppc_cpu()
+            let conn = tb_NewPtr(4, false, true), main = tb_NewPtr(4, false, true)
+            let name = pstr("plug"), err = tb_NewPtr(256, false, true)
+            var (pef, len) = importContainer("NoSuchLibrary", weak: false)
+            #expect(ppcErr("GetMemFragment", [pef, len, name, 1, conn, main, err]) == -2804) // cfragNoLibraryErr
+            #expect(pstring(at: err) == "NoSuchLibrary")
+            (pef, len) = importContainer("NoSuchLibrary", weak: true)
+            #expect(ppcErr("GetMemFragment", [pef, len, name, 1, conn, main, err]) == 0)
+            (pef, len) = importContainer("InterfaceLib", weak: false)
+            #expect(ppcErr("GetMemFragment", [pef, len, name, 1, conn, main, err]) == 0)
+        }
+
         /// System 7's pop-up menu CDEF and Notification Manager are in
         /// Gestalt: AgendaMaker stops at launch when either is missing.
         @Test func gestaltHasPopupAndNotification() {

@@ -1724,6 +1724,14 @@ static uint8_t *file_cfrg(const char *path, const mac_file *mf, size_t *len)
     return out;
 }
 
+static bool pef_libraries_present(const uint8_t *pef, size_t len, char *name, size_t namesize);
+
+/* Set for a GetSharedLibrary: the library it asks for is loaded only if
+ * the libraries it needs are there (pef_libraries_present); those it
+ * loads in turn bind as the application's imports do.  Only during the
+ * call: not saved. */
+BB_HOST static bool check_next_libraries;
+
 /* Load the fragment `want` (NULL: the application's) from a file into a
  * new fragment slot; returns its index or -1. */
 static int load_from_file(const char *path, const char *want, char *err, size_t errlen)
@@ -1782,6 +1790,16 @@ static int load_from_file(const char *path, const char *want, char *err, size_t 
         if (fp) {
             fwrite(pef, 1, len, fp);
             fclose(fp);
+        }
+    }
+    char missing[64];
+    if (check_next_libraries) {
+        check_next_libraries = false;
+        if (!pef_libraries_present(pef, len, missing, sizeof missing)) {
+            bb_free(pef);
+            LOGF(LOG_UNIMPL, "cfm: %s not loaded: it needs library %s, not found\n", s.found.name, missing);
+            snprintf(err, errlen, "%s", missing);
+            return -1;
         }
     }
     int i = nfrags++;
@@ -1987,12 +2005,9 @@ static bool library_directory(char *out, size_t outsize)
     return ok;
 }
 
-/* The fragment index of a library, loading it if need be: one already
- * loaded, one of ours, one in the application's file, its library
- * directory, its folder, the Extensions folder (Inside Macintosh:
- * PowerPC System Software, "Import Library Searching"), and last the
- * folders its package put it in above it. */
-static int library_named(const char *name, bool native_ok, char *err, size_t errlen)
+/* A library already loaded, by its fragment's name or (the
+ * application) the name in its 'cfrg': -1 if none. */
+static int library_loaded(const char *name)
 {
     for (int i = 0; i < nfrags; i++)
         if (!strcmp(frags[i].name, name))
@@ -2002,6 +2017,21 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
     for (int i = 0; i < nfrags; i++)
         if (frags[i].app_name[0] && !strcmp(frags[i].app_name, name))
             return i;
+    return -1;
+}
+
+static bool library_file(const char *name, char *path, size_t pathsize);
+
+/* The fragment index of a library, loading it if need be: one already
+ * loaded, one of ours, one in the application's file, its library
+ * directory, its folder, the Extensions folder (Inside Macintosh:
+ * PowerPC System Software, "Import Library Searching"), and last the
+ * folders its package put it in above it. */
+static int library_named(const char *name, bool native_ok, char *err, size_t errlen)
+{
+    int loaded = library_loaded(name);
+    if (loaded >= 0)
+        return loaded;
     if (native_ok && is_native_library(name)) {
         if (nfrags >= MAX_FRAGMENTS)
             return -1;
@@ -2015,15 +2045,28 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
         snprintf(err, errlen, "library %s left out", name);
         return -1;
     }
-    if (frags[0].path[0] && file_has_library(frags[0].path, name))
-        return load_from_file(frags[0].path, name, err, errlen);
-    char path[1024], dir[1024];
-    if (library_directory(dir, sizeof dir) && find_library_file(dir, name, 0, path, sizeof path))
+    char path[1024];
+    if (library_file(name, path, sizeof path))
         return load_from_file(path, name, err, errlen);
+    snprintf(err, errlen, "library %s not found", name);
+    return -1;
+}
+
+/* The file holding a library not loaded yet, searched for where
+ * library_named looks. */
+static bool library_file(const char *name, char *path, size_t pathsize)
+{
+    if (frags[0].path[0] && file_has_library(frags[0].path, name)) {
+        snprintf(path, pathsize, "%s", frags[0].path);
+        return true;
+    }
+    char dir[1024];
+    if (library_directory(dir, sizeof dir) && find_library_file(dir, name, 0, path, pathsize))
+        return true;
     /* The application's folder: the Code Fragment Manager looked at its
      * top level only, but folders in it are searched too, two deep. */
-    if (app_dir[0] && find_library_file(app_dir, name, 2, path, sizeof path))
-        return load_from_file(path, name, err, errlen);
+    if (app_dir[0] && find_library_file(app_dir, name, 2, path, pathsize))
+        return true;
     /* The folders of the fragments loaded from other files: an After Dark
      * 4 module (GetDiskFragment from its 68k stub) imports "adxpl510",
      * the After Dark 4.0 Shared library its installer kept beside it. */
@@ -2037,15 +2080,15 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
         *slash = 0;
         if (!strcmp(dir, app_dir))
             continue;
-        if (find_library_file(dir, name, 0, path, sizeof path))
-            return load_from_file(path, name, err, errlen);
+        if (find_library_file(dir, name, 0, path, pathsize))
+            return true;
     }
     /* Then the Extensions folder, as the Code Fragment Manager searched it
      * (with folders in it: Microsoft's "MS Library Folder"). */
     char ext[1100];
     snprintf(ext, sizeof ext, "%s/Extensions", fm_system_folder_host());
-    if (find_library_file(ext, name, 2, path, sizeof path))
-        return load_from_file(path, name, err, errlen);
+    if (find_library_file(ext, name, 2, path, pathsize))
+        return true;
     /* The two folders above the application's (the files in them; the
      * nearer one's folders too, below): a package's library that its installer or host program put in the
      * Extensions folder, where the program in a folder of its own expects
@@ -2059,9 +2102,9 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
     size_t al = strlen(app_dir);
     if (al > 15 && !strcmp(app_dir + al - 15, "/Contents/MacOS")) {
         snprintf(dir, sizeof dir, "%.*s", (int)(al - 6), app_dir);
-        if (find_library_file(dir, name, 1, path, sizeof path)) {
+        if (find_library_file(dir, name, 1, path, pathsize)) {
             LOGF(LOG_SEG, "cfm: %s from its application package, %s\n", name, path);
-            return load_from_file(path, name, err, errlen);
+            return true;
         }
     }
     /* The folders beside the application's, two deep: PatchDance's
@@ -2076,13 +2119,56 @@ static int library_named(const char *name, bool native_ok, char *err, size_t err
         if (!slash || slash == dir)
             break;
         *slash = 0;
-        if (find_library_file(dir, name, up == 0 ? 2 : 0, path, sizeof path)) {
+        if (find_library_file(dir, name, up == 0 ? 2 : 0, path, pathsize)) {
             LOGF(LOG_SEG, "cfm: %s from its package, %s\n", name, path);
-            return load_from_file(path, name, err, errlen);
+            return true;
         }
     }
-    snprintf(err, errlen, "library %s not found", name);
-    return -1;
+    return false;
+}
+
+/* Whether every library a container imports, other than weakly, is
+ * there to be had: false, with the first that isn't in name, where the
+ * Code Fragment Manager would refuse to load it (cfragNoLibraryErr).  A
+ * program loading a plug-in (GetDiskFragment and the rest) is told so and
+ * goes on without it, as on a Mac: QuarkXPress 4.04 Demo's MS-Word
+ * filters need Microsoft's OLE libraries, which that copy came without,
+ * and loaded anyway, Quark called OleInitialize in the one not there.
+ * The application itself still starts, stopping where it calls a library
+ * missing (the stop names it).  InterfaceLib, MathLib and StdCLib are
+ * always there; libraries we leave out on purpose count as there. */
+static bool pef_libraries_present(const uint8_t *pef, size_t len, char *name, size_t namesize)
+{
+    if (len < 40 || memcmp(pef, "Joy!peff", 8))
+        return true; /* XCOFF, or not a container: pef_load decides */
+    int nsect = be16(pef + 32);
+    if (40 + (size_t)nsect * 28 > len)
+        return true;
+    for (int s = 0; s < nsect; s++) {
+        const uint8_t *h = pef + 40 + s * 28;
+        uint32_t packed = be32(h + 16), off = be32(h + 20);
+        if (h[24] != kLoader || off + (size_t)packed > len || packed < 56)
+            continue;
+        const uint8_t *loader = pef + off;
+        uint32_t nlibs = be32(loader + 24), strings = be32(loader + 40);
+        if (56 + (size_t)nlibs * 24 > packed)
+            return true;
+        for (uint32_t l = 0; l < nlibs; l++) {
+            const uint8_t *lib = loader + 56 + l * 24;
+            if (lib[20] & 0x40 || strings + be32(lib) >= packed)
+                continue; /* weak */
+            const char *lname = (const char *)loader + strings + be32(lib);
+            char path[1024];
+            if (core_library(lname) || unloaded_library(lname) || library_loaded(lname) >= 0 ||
+                (native_version_ok(lname, be32(lib + 4), be32(lib + 8)) && is_native_library(lname)) ||
+                library_file(lname, path, sizeof path))
+                continue;
+            snprintf(name, namesize, "%s", lname);
+            return false;
+        }
+        return true;
+    }
+    return true;
 }
 
 /* Whether the program runs on CarbonLib (imports from it). */
@@ -2414,7 +2500,9 @@ static void ppc_GetSharedLibrary(ppc_cpu *c)
     char name[64], err[256];
     pname_to_c(gptr(c->gpr[3]), name, sizeof name);
     int before = ninit;
+    check_next_libraries = true;
     int i = library_named(name, true, err, sizeof err);
+    check_next_libraries = false;
     if (i < 0)
         LOGF(LOG_SEG, "cfm: GetSharedLibrary %s: %s\n", name, err);
     run_new_inits(before);
@@ -2428,6 +2516,7 @@ static void ppc_GetDiskFragment(ppc_cpu *c)
     gaddr spec = c->gpr[3];
     char path[1024], err[256] = "file not found";
     int i = -1;
+    bool no_library = false;
     if (fm_host_path((int16_t)rd16(spec), (int32_t)rd32(spec + 2), spec + 6, true, path, sizeof path)) {
         mac_file mf;
         if (appledouble_read(path, &mf, err, sizeof err)) {
@@ -2435,7 +2524,10 @@ static void ppc_GetDiskFragment(ppc_cpu *c)
             uint32_t off = c->gpr[4], len = c->gpr[5];
             size_t avail = off <= mf.data_len ? mf.data_len - off : 0;
             size_t take = len && len < avail ? len : avail;
-            if (take >= 40 && nfrags < MAX_FRAGMENTS) {
+            if (take >= 40 && !pef_libraries_present(mf.data + off, take, err, sizeof err)) {
+                LOGF(LOG_UNIMPL, "cfm: %s not loaded: it needs library %s, not found\n", path, err);
+                no_library = true;
+            } else if (take >= 40 && nfrags < MAX_FRAGMENTS) {
                 fragment *f = &frags[nfrags];
                 memset(f, 0, sizeof *f);
                 if (c->gpr[6])
@@ -2461,7 +2553,7 @@ static void ppc_GetDiskFragment(ppc_cpu *c)
         }
     }
     connect_result(c, i, c->gpr[8], c->gpr[9], c->gpr[10], err);
-    if (i < 0)
+    if (i < 0 && !no_library)
         c->gpr[3] = (uint32_t)(int32_t)cfragFragmentFormatErr;
     c->pc = c->lr;
 }
@@ -2496,7 +2588,10 @@ bool cfm_load_library_file(const char *path, char *err, size_t errlen)
     if (!appledouble_read(path, &mf, err, errlen))
         return false;
     bool ok = false;
-    if (mf.data_len >= 40 && nfrags < MAX_FRAGMENTS) {
+    char missing[64];
+    if (mf.data_len >= 40 && !pef_libraries_present(mf.data, mf.data_len, missing, sizeof missing)) {
+        snprintf(err, errlen, "it needs library %s, not found", missing);
+    } else if (mf.data_len >= 40 && nfrags < MAX_FRAGMENTS) {
         fragment *f = &frags[nfrags];
         memset(f, 0, sizeof *f);
         snprintf(f->name, sizeof f->name, "%s", path);
@@ -2532,10 +2627,17 @@ static void ppc_GetMemFragment(ppc_cpu *c)
 {
     char err[256] = "bad fragment";
     int i = -1;
+    bool no_library = false;
     uint32_t len = c->gpr[4];
-    if (len >= 40 && nfrags < MAX_FRAGMENTS) {
-        uint8_t *bytes = bb_malloc(len, BB_BYTES);
+    uint8_t *bytes = len >= 40 ? bb_malloc(len, BB_BYTES) : NULL;
+    if (bytes) {
         gget(bytes, c->gpr[3], len);
+        if (!pef_libraries_present(bytes, len, err, sizeof err)) {
+            LOGF(LOG_UNIMPL, "cfm: a fragment in memory not loaded: it needs library %s, not found\n", err);
+            no_library = true;
+        }
+    }
+    if (bytes && !no_library && nfrags < MAX_FRAGMENTS) {
         fragment *f = &frags[nfrags];
         memset(f, 0, sizeof *f);
         if (c->gpr[5])
@@ -2551,11 +2653,11 @@ static void ppc_GetMemFragment(ppc_cpu *c)
             if (image)
                 tb_DisposePtr(image);
         }
-        bb_free(bytes);
         run_new_inits(before);
     }
+    bb_free(bytes);
     connect_result(c, i, c->gpr[7], c->gpr[8], c->gpr[9], err);
-    if (i < 0)
+    if (i < 0 && !no_library)
         c->gpr[3] = (uint32_t)(int32_t)cfragFragmentFormatErr;
     c->pc = c->lr;
 }
