@@ -298,6 +298,7 @@ static void init_lowmem(void)
     wr32(LM_Lo3Bytes, 0x00FFFFFF);
     wr32(LM_MinusOne, 0xFFFFFFFF);
     wr32(LM_OneOne, 0x00010001);
+    boot_time = 0; /* the last boot's clock (SetDateTime) is not this one's */
     boot_time = mac_now();
     wr32(LM_Time, boot_time);
     wr32(LM_Ticks, 0);

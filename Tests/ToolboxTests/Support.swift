@@ -88,6 +88,7 @@ let testLToUDPPort = UInt16(20000 + Int(getpid()) % 20000)
 
 func bootMachine() {
     #expect(machine_set_ltoudp(":\(testLToUDPPort)"))
+    machine_reset_clock() // an earlier test's SetDateTime does not carry over
     machine_set_disk(testDiskPath)
     machine_set_system_folder(testSystemFolder)
     #expect(machine_boot(false))

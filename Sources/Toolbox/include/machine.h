@@ -1413,6 +1413,7 @@ void machine_set_resume_date_catch_up(bool on);
 /* Before machine_boot: the machine's clock starts at unix_secs (seconds
  * since 1970) instead of the host's date. */
 void machine_set_date(int64_t unix_secs);
+void machine_reset_clock(void);
 /* After a restore: the JITs on, if the run asked for them (--jit). */
 void machine_jit_resume(const char *app_path);
 /* A host monotonic time (ns) less the time spent suspended. */

@@ -80,6 +80,11 @@ uint32_t machine_random(void)
  * clock as it was when it hibernated, the seconds away taken off. */
 void osutil_clock_back(int64_t secs) { clock_set -= secs; }
 
+/* The clock back to the host's, for a process that boots more than one
+ * machine (the tests): SetDateTime in one must not date the next one's files
+ * and boot time.  (--date comes before the boot, so a boot cannot do this.) */
+void machine_reset_clock(void) { clock_set = 0; }
+
 /* --date, before machine_boot: the clock starts at that moment (a time
  * since 1970, as the host's), not at the host's date, so that a run that
  * reads the date (or seeds its random numbers from it) repeats exactly. */

@@ -1022,6 +1022,26 @@ extension BlueBox {
             #expect(bool("CFEqual", [call("CFURLCreateFromFSRef", [0, ref]), bundleURL]))
         }
 
+        /// A machine booted after a program set another machine's clock starts
+        /// at the host's date, so files it writes are dated now (the boot
+        /// took the earlier clock, and the next test's files came out hours off).
+        @Test func clockSetInOneMachineDoesNotReachTheNext() throws {
+            _ = start()
+            _ = tb_SetDateTime(3_000_000_000)
+            let dir = start()
+            let folder = call("CFBundleCopyBundleURL", [call("CFBundleGetMainBundle")])
+            let file = call("CFURLCreateCopyAppendingPathComponent", [0, folder, str("Clock File"), 0])
+            let err = buffer(4)
+            let payload = call("CFDataCreate", [0, bytes(Array("x".utf8)), 1])
+            #expect(bool("CFURLWriteDataAndPropertiesToResource", [file, payload, 0, err]))
+            let dataOut = buffer(4), props = buffer(4)
+            #expect(bool("CFURLCreateDataAndPropertiesFromResource", [0, file, dataOut, props, 0, err]))
+            let mod = call("CFDictionaryGetValue", [rd32(props), data("kCFURLFileLastModificationTime")])
+            call("CFDateGetAbsoluteTime", [mod])
+            #expect(abs(f1 - (Date().timeIntervalSince1970 - 978_307_200)) < 120)
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("Clock File"))
+        }
+
         @Test func urlAccessReadsAndWritesFiles() throws {
             let dir = start()
             let folder = call("CFBundleCopyBundleURL", [call("CFBundleGetMainBundle")])
