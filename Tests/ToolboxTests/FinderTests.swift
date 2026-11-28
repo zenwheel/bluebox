@@ -636,9 +636,9 @@ extension BlueBox {
             wr32(fi + 12, 0x55)
             #expect(tb_PBSetVInfo(vpb, false) == 0)
             func vcbInfo(_ i: UInt32) -> UInt32 { rd32(rd32(UInt32(LM_VCBQHdr) + 2) + UInt32(VCB_vcbFndrInfo_off) + 4 * i) }
-            #expect(vcbInfo(2) == 0x99 && vcbInfo(3) == 0x55 && vcbInfo(0) == 0)
+            #expect(vcbInfo(2) == 0x99 && vcbInfo(3) == 0x55 && vcbInfo(0) == blessed) // the VCB names it too
             relaunch(folder)
-            #expect(vcbInfo(2) == 0x99 && vcbInfo(0) == 0)
+            #expect(vcbInfo(2) == 0x99 && vcbInfo(0) == blessed)
             let vpb2 = tb_NewPtr(Int32(HParamBlockRec_SIZEOF), false, true)
             wr16(vpb2 + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: -1))
             #expect(tb_PBHGetVInfo(vpb2, false) == 0)

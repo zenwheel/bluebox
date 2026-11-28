@@ -23,12 +23,22 @@
  * fresh one, as a Mac's system heap was after a restart (each run holds a
  * shared lock on "shared-heap.users" for its life).
  *
+ * Code another run writes there: the region is the code map's owner
+ * CODE_SHARED in each sharing run, so every store into it (the processors'
+ * and the Toolbox's) counts a change of its 64K chunk in the first page's
+ * table; a run looking at the heap (taking its lock: a Gestalt lookup, a
+ * Memory Manager call on it, an event call) drops its translations of the
+ * chunks whose count moved since it last looked, as for self-modifying
+ * code.  (A program that changed code for a sibling told it some way, and
+ * that way goes through one of those.)
+ *
  * Snapshots: nothing saved changes.  The region is in the arena, so a
  * sharing run hibernates with it as it is, and resumed keeps it as its
  * own private memory: it no longer shares (on is a host static, false
- * after a resume).  The JIT is not told of code another run writes there.
+ * after a resume).
  */
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,10 +56,50 @@
 #define SHARED_ZONE (SHARED_BASE + 0x1000u)
 #define MAGIC 0x42427368u /* 'BBsh' */
 enum { H_MAGIC = 0, H_VERSION = 4, H_COUNT = 8, H_ENTRIES = 16, MAX_SELECTORS = 128, ENTRY = 12 };
+/* The changes counted per chunk, after the selectors. */
+enum { H_CHANGES = 0x800, CHUNK_SHIFT = 16, CHUNKS = SHARED_SIZE >> CHUNK_SHIFT };
 enum { KIND_VALUE = 1, KIND_PROC = 2 };
 
 BB_HOST static bool on;
 BB_HOST static int fd = -1, users_fd = -1, depth;
+BB_HOST static uint32_t seen[CHUNKS]; /* each chunk's count when this run last looked */
+
+static _Atomic uint32_t *changes(void) { return (_Atomic uint32_t *)gptr(SHARED_BASE + H_CHANGES); }
+
+/* The code map's CODE_SHARED owner: this run stored into [lo, hi).  Its
+ * own translations went with the store (their owners were told); the
+ * others' go when they look.  A count that moved under this run meanwhile
+ * stays unseen, so its next look still drops what it has there. */
+static void shared_written(gaddr lo, gaddr hi)
+{
+    if (!on || hi <= SHARED_ZONE || lo >= SHARED_BASE + SHARED_SIZE)
+        return;
+    if (lo < SHARED_ZONE)
+        lo = SHARED_ZONE;
+    if (hi > SHARED_BASE + SHARED_SIZE)
+        hi = SHARED_BASE + SHARED_SIZE;
+    for (uint32_t c = (lo - SHARED_BASE) >> CHUNK_SHIFT; c <= (hi - 1 - SHARED_BASE) >> CHUNK_SHIFT; c++) {
+        uint32_t was = atomic_fetch_add(&changes()[c], 1);
+        if (seen[c] == was)
+            seen[c] = was + 1;
+    }
+}
+
+/* What other runs changed since this one last looked: its translations
+ * of those chunks go (the translators' and the 68020's cache's). */
+void sharedheap_poll(void)
+{
+    if (!on)
+        return;
+    for (uint32_t c = 0; c < CHUNKS; c++) {
+        uint32_t now = atomic_load(&changes()[c]);
+        if (now != seen[c]) {
+            seen[c] = now;
+            mem_code_changed(SHARED_BASE + (c << CHUNK_SHIFT), 1u << CHUNK_SHIFT, CODE_PPC | CODE_68K | CODE_ICACHE);
+            LOGF(LOG_MEM, "shared system heap: %08X changed by another run\n", SHARED_BASE + (c << CHUNK_SHIFT));
+        }
+    }
+}
 
 const char *aem_socket_folder(void);
 
@@ -89,9 +139,11 @@ gaddr shared_heap_zone(void) { return on ? SHARED_ZONE : 0; }
 
 void sharedheap_lock(void)
 {
-    if (on && depth++ == 0)
+    if (on && depth++ == 0) {
         while (flock(fd, LOCK_EX) != 0 && errno == EINTR) {
         }
+        sharedheap_poll();
+    }
 }
 
 void sharedheap_unlock(void)
@@ -103,8 +155,11 @@ void sharedheap_unlock(void)
 /* A fresh machine: the arena was mapped again, so the region with it. */
 void sharedheap_reset(void)
 {
-    if (on) /* the region the arena's own again */
+    if (on) { /* the region the arena's own again */
         mmap(gptr(SHARED_BASE), SHARED_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        mem_code_unmark(SHARED_BASE, SHARED_BASE + SHARED_SIZE, CODE_SHARED);
+    }
+    g_code_written[5] = NULL;
     if (fd >= 0)
         close(fd);
     if (users_fd >= 0)
@@ -153,6 +208,10 @@ bool machine_share_system_heap(void)
     }
     mm_add_subzone(SHARED_ZONE);
     flock(users_fd, LOCK_SH); /* held for this run's life */
+    for (uint32_t c = 0; c < CHUNKS; c++)
+        seen[c] = atomic_load(&changes()[c]);
+    g_code_written[5] = shared_written; /* CODE_SHARED's */
+    mem_code_mark(SHARED_ZONE, SHARED_BASE + SHARED_SIZE, CODE_SHARED);
     flock(fd, LOCK_UN);
     on = true;
     LOGF(LOG_MEM, "shared system heap at %08X (%s)\n", SHARED_ZONE, path);

@@ -122,6 +122,21 @@ int16_t fm_flush_disks(void);
 /* A host name's Mac name, as the File Manager shows it (Str31). */
 void fm_mac_name(const char *host, uint8_t out[32]);
 
+/* The volume notices (finder.c): the routines the Finder asked for with
+ * RequestVolumeNotification are told of a volume coming, and of one about
+ * to go, which they may refuse (the Finder does while it copies to it);
+ * the first error a routine answers.  As System 7.1's and Mac OS 8's
+ * Finders read the notice: its length, the event, the volume and, if the
+ * going failed, why (the volume is kept).  Nothing is said after a volume
+ * has gone: the Finder's routine looks at its volumes again after each
+ * notice, and the Finder's own Put Away, still holding the volume it put
+ * away, would lose it under itself (Mac OS 8.1's, told so, crashed). */
+enum {
+    VN_LENGTH = 0, VN_EVENT = 4, VN_VREFNUM = 6, VN_REFCON = 8, VN_RESULT = 12, VN_SIZE = 16,
+    VN_MOUNTED = 0, VN_ABOUT_TO_GO_OFFLINE = 1, VN_OFFLINE = 2, VN_ABOUT_TO_UNMOUNT = 3
+};
+int16_t finder_volume_notice(int16_t event, int16_t vref, int16_t result);
+
 /* Disks on drives programs serve (drivevol.c). */
 void drivevol_reset(void);
 int16_t drivevol_mount(int16_t drive, gaddr pb);

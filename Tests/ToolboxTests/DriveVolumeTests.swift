@@ -273,3 +273,130 @@ extension BlueBox {
         }
     }
 }
+
+/// A volume notification routine of the kind the Finder gives
+/// RequestVolumeNotification (a Pascal function of the notice): each notice
+/// as (event, vRefNum, refCon, result), answered with volumeRefusal for an
+/// "about to" notice when it is set.
+nonisolated(unsafe) var volumeNotices: [(event: Int16, vref: Int16, refcon: UInt32, result: Int16)] = []
+nonisolated(unsafe) var volumeRefusal: Int16 = 0
+let volumeNoticeProc: native_fn = { c, _ in
+    guard let c else { return }
+    let ret = cpu_pop32(c)
+    let n = cpu_pop32(c)
+    #expect(rd32(n) == 16) // its length
+    let event = Int16(bitPattern: rd16(n + 4)), result = Int16(bitPattern: rd16(n + 12))
+    volumeNotices.append((event, Int16(bitPattern: rd16(n + 6)), rd32(n + 8), result))
+    wr16(c.pointee.a.7, UInt16(bitPattern: (event == 1 || event == 3) && result == 0 ? volumeRefusal : 0))
+    cpu_push32(c, ret)
+}
+
+extension BlueBox.DriveVolumes {
+    /// The Finder's volume notification routine is told of a disk coming
+    /// (its disk-inserted event mounted it), going offline (ejected with a
+    /// file open: before and after) and about to be put away; a routine
+    /// that refuses keeps the volume, and is told of the failure.
+    @Test func theFinderIsToldOfVolumesComingAndGoing() throws {
+        launchTestApp()
+        _ = initToolbox()
+        volumeNotices = []
+        volumeRefusal = 0
+        let proc = native_register(volumeNoticeProc, "VolumeNotice", 0)
+        #expect(tb_RequestVolumeNotification(proc, 0x1234) == 0)
+        defer { _ = tb_DeclineVolumeNotification(proc, 0x1234) }
+        let image = try #require(buildHFS(name: "Coming", size: 400 * 1024, files: files))
+        _ = attach(image, drive: 12)
+        #expect(tb_PostEvent(7, 12) == 0) // diskEvt
+        let evt = tb_NewPtr(16, true, true)
+        for _ in 0..<5 where !(tb_GetNextEvent(-1, evt) != 0 && rd16(evt) == 7) {}
+        let mounted = try #require(volumeNotices.first)
+        #expect(mounted.event == 0 && mounted.refcon == 0x1234 && mounted.result == 0)
+        let vref = mounted.vref
+        #expect(vinfo(vref).name == "Coming")
+        // Ejected with a file open: offline, the routine told before and after.
+        let spec = tb_NewPtr(70, true, true), name = tb_NewPtr(64, true, true), ref = tb_NewPtr(2, true, true)
+        guestPString("Read Me", at: name)
+        #expect(tb_FSMakeFSSpec(vref, 2, name, spec) == 0 && tb_FSpOpenDF(spec, 1, ref) == 0)
+        volumeNotices = []
+        #expect(volCall(tb_PBEject, vref) == 0)
+        #expect(volumeNotices.map { $0.event } == [1, 2] && volumeNotices.allSatisfy { $0.vref == vref })
+        let close = tb_NewPtr(Int32(IOParam_SIZEOF), true, true)
+        wr16(close + UInt32(IOParam_ioRefNum_off), rd16(ref))
+        #expect(tb_PBClose(close, false) == 0)
+        // Refused: kept, and told why.
+        volumeNotices = []
+        volumeRefusal = -128
+        #expect(volCall(tb_PBUnmountVol, vref) == -128)
+        #expect(volumeNotices.map { $0.event } == [3, 3] && volumeNotices.map { $0.result } == [0, -128])
+        #expect(vinfo(vref).err == 0)
+        // Put away.
+        volumeNotices = []
+        volumeRefusal = 0
+        #expect(volCall(tb_PBUnmountVol, vref) == 0)
+        #expect(volumeNotices.count == 1 && volumeNotices[0].event == 3 && volumeNotices[0].vref == vref)
+        #expect(vinfo(vref).err == -35)
+    }
+}
+
+extension BlueBox.DriveVolumes {
+    /// BLUEBOX_FINDERS (see FinderPPCTests): Apple's Finders take a disk
+    /// mounted while they run (its notice makes them look at their volumes)
+    /// and one put away under them by another call (they close what they
+    /// have open on it first), and go on.  BLUEBOX_FINDER_SNAPS=dir keeps a
+    /// picture of each desktop with the disk on it and after it went.
+    @Test func applesFindersTakeADiskComingAndGoing() throws {
+        guard let list = ProcessInfo.processInfo.environment["BLUEBOX_FINDERS"] else { return }
+        let snaps = ProcessInfo.processInfo.environment["BLUEBOX_FINDER_SNAPS"]
+        func snap(_ name: String) {
+            guard let snaps else { return }
+            var png: UnsafeMutablePointer<UInt8>?
+            var len = 0
+            if machine_screen_thumbnail(1024, &png, &len), let png {
+                FileManager.default.createFile(atPath: snaps + "/" + name, contents: Data(bytes: png, count: len))
+                free(png)
+            }
+        }
+        func settle(_ n: UInt64, _ path: String) {
+            g_cpu!.pointee.halted = false // the last limit's stop
+            g_ppc.halted = false
+            machine_set_instruction_limit(g_cpu!.pointee.icount + n)
+            _ = machine_run(n + 50_000_000)
+            machine_set_instruction_limit(0)
+            let why = String(cString: machine_halt_reason())
+            #expect(why.isEmpty || (why.contains("instruction limit") && !why.contains("call from")), "\(path): \(why)")
+        }
+        for (i, path) in list.split(separator: ":").map(String.init).enumerated() where !path.isEmpty {
+            bootMachine()
+            machine_set_prefer_ppc(true)
+            defer { machine_set_prefer_ppc(false) }
+            var err = [CChar](repeating: 0, count: 256)
+            guard machine_launch(path, &err, err.count) else {
+                Issue.record("\(path): \(String(cString: err))")
+                continue
+            }
+            settle(150_000_000, path)
+            let image = try #require(buildHFS(name: "Coming", size: 400 * 1024, files: files))
+            _ = attach(image, drive: 12)
+            #expect(tb_PostEvent(7, 12) == 0) // diskEvt
+            settle(300_000_000, path) // Mac OS 8.1's takes a while to draw it
+
+            let pb = tb_NewPtr(Int32(HParamBlockRec_SIZEOF), true, true)
+            let name = tb_NewPtr(256, true, true)
+            guestPString("Coming:", at: name)
+            wr32(pb + UInt32(IOParam_ioNamePtr_off), name)
+            wr16(pb + UInt32(VolumeParam_ioVolIndex_off), UInt16(bitPattern: -1))
+            #expect(tb_PBHGetVInfo(pb, false) == 0, "\(path)")
+            let vref = Int16(bitPattern: rd16(pb + UInt32(IOParam_ioVRefNum_off)))
+            snap("finder\(i)-mounted.png")
+            g_cpu!.pointee.halted = false // its routine runs now, as from another call
+            g_ppc.halted = false
+            let gone = volCall(tb_PBUnmountVol, vref)
+            #expect(gone == 0, "\(path): \(gone)")
+            settle(100_000_000, path)
+            #expect(vinfo(vref).err == -35, "\(path)")
+            snap("finder\(i)-gone.png")
+            let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            #expect(tb_CheckUpdate(ev) == 0, "\(path): an update left undrawn")
+        }
+    }
+}

@@ -1103,6 +1103,7 @@ static bool next_event(int16_t mask, gaddr evt, bool remove, bool os_only)
     serial_poll();
     ctb_poll();
     fm_flush_dirty();
+    sharedheap_poll(); /* code a sibling run changed in the shared heap */
     as_idle();
     appletalk_poll();
     if (!os_only)

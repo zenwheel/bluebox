@@ -48,6 +48,40 @@ int16_t tb_DeclineVolumeNotification(gaddr proc, int32_t refcon)
     return paramErr;
 }
 
+/* Each routine is called with the notice and answers an OSErr (System
+ * 7.1's Finder's: a Pascal function of the notice's address). */
+int16_t finder_volume_notice(int16_t event, int16_t vref, int16_t result)
+{
+    BB_HOST static int depth;
+    bool any = false;
+    for (int i = 0; i < MAX_VN; i++)
+        any |= vn[i].proc != 0;
+    if (!any || depth > 2)
+        return noErr;
+    gaddr n = tb_NewPtr(VN_SIZE, true, true);
+    if (!n)
+        return noErr;
+    depth++;
+    int16_t answer = noErr;
+    for (int i = 0; i < MAX_VN; i++) {
+        if (!vn[i].proc)
+            continue;
+        wr32(n + VN_LENGTH, VN_SIZE);
+        wr16(n + VN_EVENT, (uint16_t)event);
+        wr16(n + VN_VREFNUM, (uint16_t)vref);
+        wr32(n + VN_REFCON, (uint32_t)vn[i].refcon);
+        wr16(n + VN_RESULT, (uint16_t)result);
+        uint32_t arg = n;
+        int16_t r = (int16_t)aem_call_proc(vn[i].proc, 0xE0 /* pascal OSErr (Ptr) */, &arg, 1);
+        LOGF(LOG_TRAPS, "  volume notice %d for %d (result %d) to %08X: %d\n", event, vref, result, vn[i].proc, r);
+        if (r && !answer)
+            answer = r;
+    }
+    depth--;
+    tb_DisposePtr(n);
+    return answer;
+}
+
 /* ---- Whose window ----
  * The token is the process's serial number's low long: every window in
  * the machine is this run's. */
@@ -243,8 +277,8 @@ int16_t tb_GetProcessMemoryUse(gaddr psn, gaddr partition, gaddr used)
  * Blue Box has those built in, so a Finder's run gets the System Folder a
  * Mac had: the Finder in it (a symbolic link to the Finder being run, and
  * to its sidecar) and a stand-in file, typed as the list says, for each
- * listed one not there.  A Finder kept in the System Folder, or a file of
- * the user's under the name, is left alone. */
+ * listed one not there, and for the System file.  A Finder kept in the
+ * System Folder, or a file of the user's under the name, is left alone. */
 
 static void link_finder(const char *app_path)
 {
@@ -316,6 +350,13 @@ static void stand_in(uint32_t type, uint32_t creator, uint32_t folder, const uin
 void finder_system_folder(const char *app_path)
 {
     link_finder(app_path);
+    /* The System file too: Mac OS 8.0's Finder looks for it in the blessed
+     * folder before it makes the startup volume's objects, and without it
+     * left the Trash and the desktop's items with no volume to belong to
+     * (closing a window of one, it walked a nil folder's list for ever).
+     * An empty one: the Resource Manager opens Blue Box's own System file
+     * by its place (rsrcmgr.c). */
+    stand_in(fourcc("zsys"), fourcc("MACS"), fourcc("macs"), (const uint8_t *)"System", 6);
     /* 'oktb' 128, the list checked on every machine (Mac OS 9.1's 1406,
      * its Mac OS ROM, is a NewWorld machine's, which Blue Box is not). */
     gaddr h = tb_Get1Resource((int32_t)fourcc("oktb"), 128);

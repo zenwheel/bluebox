@@ -326,6 +326,8 @@ bool sharedheap_on(void);
 bool sharedheap_contains(gaddr a);
 void sharedheap_lock(void);
 void sharedheap_unlock(void);
+/* Translations of code other runs changed there dropped (sharedheap.c). */
+void sharedheap_poll(void);
 void sharedheap_reset(void);
 gaddr sharedheap_new_ptr(uint32_t size, bool clear);
 gaddr sharedheap_new_handle(uint32_t size, bool clear);

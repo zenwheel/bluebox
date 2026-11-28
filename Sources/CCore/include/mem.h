@@ -136,7 +136,13 @@ static inline bool hw_mapped(gaddr a) { return __builtin_expect(g_hw_map[a >> 20
  * through these helpers, says which rows changed.  And while the heap
  * watch is on (heapwatch.c), the regions holding a heap's structure
  * (CODE_HEAP), so the Toolbox's own writes there are seen. */
-enum { CODE_MAP_SHIFT = 8, CODE_PPC = 1, CODE_68K = 2, CODE_ICACHE = 4, CODE_SCREEN = 8, CODE_HEAP = 16, CODE_OWNERS = 5 };
+/* And the shared system heap (sharedheap.c, CODE_SHARED): a store into it
+ * is counted for the other runs mapping it, whose translations of what
+ * changed go when they next look (sharedheap_poll). */
+enum {
+    CODE_MAP_SHIFT = 8, CODE_PPC = 1, CODE_68K = 2, CODE_ICACHE = 4, CODE_SCREEN = 8, CODE_HEAP = 16, CODE_SHARED = 32,
+    CODE_OWNERS = 6
+};
 extern uint8_t *g_code_map;
 /* A translator's handler for a store of [lo, hi) touching its regions
  * (the third is the 68020's and 68030's instruction cache, which the
@@ -148,6 +154,9 @@ extern void (*g_code_written[CODE_OWNERS])(gaddr lo, gaddr hi);
  * (the map is the host's), where a translator's is dropped instead. */
 extern void (*g_code_restored[CODE_OWNERS])(void);
 void mem_code_written(gaddr a, uint32_t len);
+/* As if [a, a + len) were stored into, for these owners only (code another
+ * process changed under this one). */
+void mem_code_changed(gaddr a, uint32_t len, uint8_t owners);
 /* A snapshot put back (hibernate.c): the translators' blocks, made from
  * the code that was there, go; the instruction cache's marks come back. */
 void mem_code_after_restore(void);

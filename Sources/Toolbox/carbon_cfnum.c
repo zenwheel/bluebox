@@ -778,25 +778,40 @@ static void cf_CFUUIDCreateFromUUIDBytes(ppc_cpu *c)
 static int64_t s64(ppc_cpu *c, unsigned w) { return (int64_t)((uint64_t)cf_arg(c, w) << 32 | cf_arg(c, w + 1)); }
 static uint64_t u64(ppc_cpu *c, unsigned w) { return (uint64_t)cf_arg(c, w) << 32 | cf_arg(c, w + 1); }
 
-static void m64_S64Max(ppc_cpu *c) { cf_return64(c, (uint64_t)INT64_MAX); }
-static void m64_S64Min(ppc_cpu *c) { cf_return64(c, (uint64_t)INT64_MIN); }
-static void m64_U64Max(ppc_cpu *c) { cf_return64(c, UINT64_MAX); }
-static void m64_S64Add(ppc_cpu *c) { cf_return64(c, u64(c, 0) + u64(c, 2)); }
-static void m64_S64Subtract(ppc_cpu *c) { cf_return64(c, u64(c, 0) - u64(c, 2)); }
-static void m64_S64Negate(ppc_cpu *c) { cf_return64(c, 0 - u64(c, 0)); }
+/* Only code whose SInt64 is a struct (wide) calls these (Math64.h makes
+ * them macros where the compiler has long long), so an SInt64 result goes
+ * through a pointer in r3 and the arguments start at r4, as in Apple's own
+ * Math64Lib (Mac OS 8.0's Finder carries one: its disk window's "available"
+ * came out of r3 and r4 as nonsense). */
+static void m64_return(ppc_cpu *c, uint64_t v)
+{
+    gaddr res = R(0);
+    if (res) {
+        wr32(res, (uint32_t)(v >> 32));
+        wr32(res + 4, (uint32_t)v);
+    }
+    RETURN(res);
+}
+
+static void m64_S64Max(ppc_cpu *c) { m64_return(c, (uint64_t)INT64_MAX); }
+static void m64_S64Min(ppc_cpu *c) { m64_return(c, (uint64_t)INT64_MIN); }
+static void m64_U64Max(ppc_cpu *c) { m64_return(c, UINT64_MAX); }
+static void m64_S64Add(ppc_cpu *c) { m64_return(c, u64(c, 1) + u64(c, 3)); }
+static void m64_S64Subtract(ppc_cpu *c) { m64_return(c, u64(c, 1) - u64(c, 3)); }
+static void m64_S64Negate(ppc_cpu *c) { m64_return(c, 0 - u64(c, 1)); }
 static void m64_S64Absolute(ppc_cpu *c)
 {
-    int64_t v = s64(c, 0);
-    cf_return64(c, v < 0 ? 0 - (uint64_t)v : (uint64_t)v);
+    int64_t v = s64(c, 1);
+    m64_return(c, v < 0 ? 0 - (uint64_t)v : (uint64_t)v);
 }
-static void m64_S64Multiply(ppc_cpu *c) { cf_return64(c, u64(c, 0) * u64(c, 2)); }
+static void m64_S64Multiply(ppc_cpu *c) { m64_return(c, u64(c, 1) * u64(c, 3)); }
 
 /* S64Divide(dividend, divisor, *remainder): truncated, the remainder with
  * the dividend's sign; by zero, nothing and the dividend left over. */
 static void m64_S64Divide(ppc_cpu *c)
 {
-    int64_t a = s64(c, 0), b = s64(c, 2);
-    gaddr rem = cf_arg(c, 4);
+    int64_t a = s64(c, 1), b = s64(c, 3);
+    gaddr rem = cf_arg(c, 5);
     int64_t q = 0, r = a;
     if (b && !(a == INT64_MIN && b == -1)) {
         q = a / b;
@@ -809,17 +824,17 @@ static void m64_S64Divide(ppc_cpu *c)
         wr32(rem, (uint32_t)((uint64_t)r >> 32));
         wr32(rem + 4, (uint32_t)r);
     }
-    cf_return64(c, (uint64_t)q);
+    m64_return(c, (uint64_t)q);
 }
 
 static void m64_S64Mod(ppc_cpu *c)
 {
-    int64_t a = s64(c, 0), b = s64(c, 2);
-    cf_return64(c, (uint64_t)(b && !(a == INT64_MIN && b == -1) ? a % b : b ? 0 : a));
+    int64_t a = s64(c, 1), b = s64(c, 3);
+    m64_return(c, (uint64_t)(b && !(a == INT64_MIN && b == -1) ? a % b : b ? 0 : a));
 }
 
-static void m64_S64Set(ppc_cpu *c) { cf_return64(c, (uint64_t)(int64_t)(int32_t)R(0)); }
-static void m64_S64SetU(ppc_cpu *c) { cf_return64(c, R(0)); }
+static void m64_S64Set(ppc_cpu *c) { m64_return(c, (uint64_t)(int64_t)(int32_t)R(1)); }
+static void m64_S64SetU(ppc_cpu *c) { m64_return(c, R(1)); }
 static void m64_S32Set(ppc_cpu *c) { RETURN(R(1)); }
 static void m64_S64And(ppc_cpu *c) { RETURN(u64(c, 0) && u64(c, 2)); }
 static void m64_S64Or(ppc_cpu *c) { RETURN(u64(c, 0) || u64(c, 2)); }
@@ -830,20 +845,20 @@ static void m64_S64Compare(ppc_cpu *c)
     int64_t a = s64(c, 0), b = s64(c, 2);
     RETURN((uint32_t)(a < b ? -1 : a > b ? 1 : 0));
 }
-static void m64_BitwiseAnd(ppc_cpu *c) { cf_return64(c, u64(c, 0) & u64(c, 2)); }
-static void m64_BitwiseOr(ppc_cpu *c) { cf_return64(c, u64(c, 0) | u64(c, 2)); }
-static void m64_BitwiseEor(ppc_cpu *c) { cf_return64(c, u64(c, 0) ^ u64(c, 2)); }
-static void m64_BitwiseNot(ppc_cpu *c) { cf_return64(c, ~u64(c, 0)); }
+static void m64_BitwiseAnd(ppc_cpu *c) { m64_return(c, u64(c, 1) & u64(c, 3)); }
+static void m64_BitwiseOr(ppc_cpu *c) { m64_return(c, u64(c, 1) | u64(c, 3)); }
+static void m64_BitwiseEor(ppc_cpu *c) { m64_return(c, u64(c, 1) ^ u64(c, 3)); }
+static void m64_BitwiseNot(ppc_cpu *c) { m64_return(c, ~u64(c, 1)); }
 static void m64_S64ShiftRight(ppc_cpu *c)
 {
-    int64_t v = s64(c, 0);
-    uint32_t n = R(2);
-    cf_return64(c, (uint64_t)(n >= 64 ? (v < 0 ? -1 : 0) : v >> n));
+    int64_t v = s64(c, 1);
+    uint32_t n = R(3);
+    m64_return(c, (uint64_t)(n >= 64 ? (v < 0 ? -1 : 0) : v >> n));
 }
 static void m64_ShiftLeft(ppc_cpu *c)
 {
-    uint32_t n = R(2);
-    cf_return64(c, n >= 64 ? 0 : u64(c, 0) << n);
+    uint32_t n = R(3);
+    m64_return(c, n >= 64 ? 0 : u64(c, 1) << n);
 }
 
 /* long double: a double-double, the head in f1 and the tail in f2. */
@@ -881,39 +896,39 @@ static void m64_UInt64ToLongDouble(ppc_cpu *c) { return_long_double(c, u64(c, 0)
 static void m64_LongDoubleToSInt64(ppc_cpu *c)
 {
     __int128 v = long_double_arg(c);
-    cf_return64(c, (uint64_t)(v > INT64_MAX ? INT64_MAX : v < INT64_MIN ? INT64_MIN : (int64_t)v));
+    m64_return(c, (uint64_t)(v > INT64_MAX ? INT64_MAX : v < INT64_MIN ? INT64_MIN : (int64_t)v));
 }
 
 static void m64_LongDoubleToUInt64(ppc_cpu *c)
 {
     __int128 v = long_double_arg(c);
-    cf_return64(c, v < 0 ? 0 : v > (__int128)UINT64_MAX ? UINT64_MAX : (uint64_t)v);
+    m64_return(c, v < 0 ? 0 : v > (__int128)UINT64_MAX ? UINT64_MAX : (uint64_t)v);
 }
 
-static void m64_U64Add(ppc_cpu *c) { cf_return64(c, u64(c, 0) + u64(c, 2)); }
-static void m64_U64Subtract(ppc_cpu *c) { cf_return64(c, u64(c, 0) - u64(c, 2)); }
-static void m64_U64Multiply(ppc_cpu *c) { cf_return64(c, u64(c, 0) * u64(c, 2)); }
+static void m64_U64Add(ppc_cpu *c) { m64_return(c, u64(c, 1) + u64(c, 3)); }
+static void m64_U64Subtract(ppc_cpu *c) { m64_return(c, u64(c, 1) - u64(c, 3)); }
+static void m64_U64Multiply(ppc_cpu *c) { m64_return(c, u64(c, 1) * u64(c, 3)); }
 
 static void m64_U64Divide(ppc_cpu *c)
 {
-    uint64_t a = u64(c, 0), b = u64(c, 2);
-    gaddr rem = cf_arg(c, 4);
+    uint64_t a = u64(c, 1), b = u64(c, 3);
+    gaddr rem = cf_arg(c, 5);
     uint64_t q = b ? a / b : 0, r = b ? a % b : a;
     if (rem) {
         wr32(rem, (uint32_t)(r >> 32));
         wr32(rem + 4, (uint32_t)r);
     }
-    cf_return64(c, q);
+    m64_return(c, q);
 }
 
 static void m64_U64Mod(ppc_cpu *c)
 {
-    uint64_t a = u64(c, 0), b = u64(c, 2);
-    cf_return64(c, b ? a % b : a);
+    uint64_t a = u64(c, 1), b = u64(c, 3);
+    m64_return(c, b ? a % b : a);
 }
 
-static void m64_U64Set(ppc_cpu *c) { cf_return64(c, (uint64_t)(int64_t)(int32_t)R(0)); }
-static void m64_U64SetU(ppc_cpu *c) { cf_return64(c, R(0)); }
+static void m64_U64Set(ppc_cpu *c) { m64_return(c, (uint64_t)(int64_t)(int32_t)R(1)); }
+static void m64_U64SetU(ppc_cpu *c) { m64_return(c, R(1)); }
 static void m64_U32SetU(ppc_cpu *c) { RETURN(R(1)); }
 static void m64_U64Compare(ppc_cpu *c)
 {
@@ -922,10 +937,10 @@ static void m64_U64Compare(ppc_cpu *c)
 }
 static void m64_U64ShiftRight(ppc_cpu *c)
 {
-    uint32_t n = R(2);
-    cf_return64(c, n >= 64 ? 0 : u64(c, 0) >> n);
+    uint32_t n = R(3);
+    m64_return(c, n >= 64 ? 0 : u64(c, 1) >> n);
 }
-static void m64_Same64(ppc_cpu *c) { cf_return64(c, u64(c, 0)); }
+static void m64_Same64(ppc_cpu *c) { m64_return(c, u64(c, 1)); }
 
 /* ---------------------------------------------------------------------- */
 

@@ -461,6 +461,76 @@ extension BlueBox {
             #expect(memErr() == 0)
         }
 
+        /// Code in the shared system heap changed by another run: a sharing
+        /// run (with the JIT) calls a routine this one wrote there, found
+        /// through a published Gestalt selector, until it answers 2; this
+        /// run lets it run the routine many times (translated), then changes
+        /// its moveq #1 to moveq #2, and the other run, looking at the heap
+        /// again (its next Gestalt), runs the new code and quits.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func sharedSystemHeapCodeChangedByAnotherRun() throws {
+            let dir = launchTestApp()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            #expect(machine_share_system_heap())
+            defer { sharedheap_reset() }
+            let trap = tb_NewPtr(2, false, false)
+            wr16(trap, 0xA71E) // NewPtr,SYS,CLEAR
+            let saved = g_cpu!.pointee.op_pc
+            g_cpu!.pointee.op_pc = trap
+            let code = tb_NewPtr(1024, true, true)
+            g_cpu!.pointee.op_pc = saved
+            #expect(code >= 0xE000_1000 && code < 0xE080_0000)
+            // lea counter(pc),a1; addq.l #1,(a1); moveq #1,d0; rts, the
+            // counter in a region of its own past it.
+            for (i, w) in [0x43FA, 0x01FE, 0x5291, 0x7001, 0x4E75].enumerated() { wr16(code + UInt32(2 * i), UInt16(w)) }
+            #expect(tb_SetGestaltValue(Int32(bitPattern: fourCC("Code")), Int32(bitPattern: code)) == 0)
+
+            let app = dir.appendingPathComponent("Caller").path
+            writeProgram(app, creator: "Call", sizeFlags: 0x40C0, code: [ // 32-bit clean
+                0x4FEF, 0xFFF0,                 // 0   lea -16(sp),sp
+                0x244F,                         // 4   movea.l sp,a2
+                0x203C, 0x436F, 0x6465,         // 6   top: move.l #'Code',d0
+                0xA1AD,                         // 12  _Gestalt
+                0x4A40,                         // 14  tst.w d0
+                0x6608,                         // 16  bne.s wait            (26 - 18)
+                0x4E90,                         // 18  jsr (a0)
+                0x5580,                         // 20  subq.l #2,d0
+                0x6602,                         // 22  bne.s wait            (26 - 24)
+                0xA9F4,                         // 24  _ExitToShell
+                0x4267,                         // 26  wait: clr.w -(sp)
+                0x3F3C, 0xFFFF,                 // 28  move.w #everyEvent,-(sp)
+                0x2F0A,                         // 32  move.l a2,-(sp)
+                0x2F3C, 0x0000, 0x0001,         // 34  move.l #1,-(sp)
+                0x42A7,                         // 40  clr.l -(sp)
+                0xA860,                         // 42  _WaitNextEvent
+                0x301F,                         // 44  move.w (sp)+,d0
+                0x60D6,                         // 46  bra.s top             (6 - 48)
+            ])
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+            p.arguments = ["run", app, "--headless", "--realtime", "--max", "100000000000", "--shared-heap", "--jit",
+                           "--no-jit-cache"]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = home
+            env["BLUEBOX_AE_FOLDER"] = folder
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            defer { if p.isRunning { p.terminate() } }
+            var end = Date().addingTimeInterval(20)
+            while rd32(code + 512) < 50 && p.isRunning && Date() < end { usleep(20_000) }
+            #expect(rd32(code + 512) >= 50 && p.isRunning) // called, and translated, many times
+            wr16(code + 6, 0x7002) // moveq #2,d0
+            end = Date().addingTimeInterval(20)
+            while p.isRunning && Date() < end { usleep(50_000) }
+            #expect(!p.isRunning && p.terminationStatus == 0)
+            tb_DisposePtr(code)
+        }
+
         /// ShutDwnPower from a program other than the Finder (an installer's
         /// restart or shut down) ends every run, as the Finder's Shut Down
         /// does: the others asked to quit first, then this one ends.

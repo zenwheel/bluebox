@@ -1230,14 +1230,12 @@ static void guest_tables_init(void)
     wr32(v + VCB_vcbClpSiz_off, 32768);
     wr16(v + VCB_vcbFreeBks_off, HOST_FREE_BLOCKS);
     gput(v + VCB_vcbVN_off, vol_name, (uint32_t)vol_name[0] + 1);
-    /* System 7's Finder reads the volume's Finder information from here
-     * (the folders open at Shut Down, chained).  The blessed folder is left
-     * out, as it was: given it here, Mac OS 8.0's Finder walks a list of a
-     * folder object it never made, for ever (to look into); PBHGetVInfo
-     * answers it. */
+    /* The Finders read the volume's Finder information from here: the
+     * blessed folder (Mac OS 8's badges it, and makes the volume's objects
+     * once the System file is found in it: finder.c) and the folders open
+     * at Shut Down, chained. */
     uint8_t fi[32];
     volume_finder_info(NULL, fi);
-    memset(fi, 0, 4);
     gput(v + VCB_vcbFndrInfo_off, fi, 32);
     wr16(v + VCB_vcbDrvNum_off, BOOT_DRIVE);
     wr16(v + VCB_vcbDRefNum_off, (uint16_t)(-1 - DISK_DRIVER_UNIT));
@@ -3165,13 +3163,14 @@ int16_t fm_set_volume_finder_info(int16_t vref, const uint8_t info[32])
         return noErr;
     if (m)
         memcpy(m->info.finder_info, info, 32);
+    bool kept = m || catalog_set_volinfo(root_path, info);
+    uint8_t now[32];
+    if (!m)
+        volume_finder_info(NULL, now); /* the blessed folder stays Blue Box's System Folder */
     for (gaddr v = rd32(LM_VCBQHdr + 2); v; v = rd32(v))
-        if ((int16_t)rd16(v + VCB_vcbVRefNum_off) == (m ? m->vref : VREF)) {
-            gput(v + VCB_vcbFndrInfo_off, info, 32);
-            if (!m)
-                wr32(v + VCB_vcbFndrInfo_off, 0); /* as guest_tables_init leaves it */
-        }
-    return m || catalog_set_volinfo(root_path, info) ? noErr : ioErr;
+        if ((int16_t)rd16(v + VCB_vcbVRefNum_off) == (m ? m->vref : VREF))
+            gput(v + VCB_vcbFndrInfo_off, m ? info : now, 32);
+    return kept ? noErr : ioErr;
 }
 
 int16_t tb_PBGetVInfo(gaddr pb, bool async) { return get_vinfo(pb, false); }
@@ -4307,6 +4306,7 @@ int16_t fm_mount_disk(const char *root, const uint8_t *name, int16_t drive, int1
     add_vcb(m);
     *vref = m->vref;
     LOGF(LOG_TRAPS, "  mounted %.*s (vRefNum %d) on drive %d from %s\n", n, m->name + 1, m->vref, drive, m->root);
+    finder_volume_notice(VN_MOUNTED, *vref, noErr);
     return noErr;
 }
 
@@ -4338,6 +4338,7 @@ int16_t fm_mount_folder_now(const char *root, const char *name, int16_t *drive_o
     listings_forget();
     add_vcb(m);
     LOGF(LOG_TRAPS, "  mounted %.*s (vRefNum %d) from %s\n", (int)n, m->name + 1, m->vref, m->root);
+    finder_volume_notice(VN_MOUNTED, m->vref, noErr);
     return m->vref;
 }
 
@@ -4386,6 +4387,8 @@ int16_t fm_flush_disks(void)
  * (or ejected with files open) it stays mounted, its files all here. */
 enum { UNMOUNT, EJECT, OFFLINE };
 
+static int16_t unmount_volume(mount *m, int kind);
+
 static int16_t unmount(gaddr pb, int kind)
 {
     int16_t vref = (int16_t)rd16(pb + IOParam_ioVRefNum_off);
@@ -4418,6 +4421,22 @@ static int16_t unmount(gaddr pb, int kind)
         return nsvErr;
     if (!m)
         return kind == UNMOUNT ? fBsyErr : noErr; /* the startup disk */
+    int16_t gone = m->vref;
+    int16_t err = unmount_volume(m, kind);
+    if (err)
+        finder_volume_notice(kind == UNMOUNT ? VN_ABOUT_TO_UNMOUNT : VN_ABOUT_TO_GO_OFFLINE, gone, err);
+    return err;
+}
+
+/* The Finder is told first, as the Process Manager told it (it flushes its
+ * desktop database and, for an unmount, closes it); a routine that answers
+ * an error keeps the volume, and is told of the failure as the others are. */
+static int16_t unmount_volume(mount *m, int kind)
+{
+    int16_t notice = kind == UNMOUNT ? VN_ABOUT_TO_UNMOUNT : VN_ABOUT_TO_GO_OFFLINE;
+    int16_t refused = finder_volume_notice(notice, m->vref, noErr);
+    if (refused)
+        return refused;
     bool open = false;
     for (int i = 0; i < MAX_FCBS; i++)
         if (fcbs[i].used && under(fcbs[i].path, m->root))
@@ -4433,6 +4452,7 @@ static int16_t unmount(gaddr pb, int kind)
         if (kind == OFFLINE || (open && kind == EJECT)) {
             if (kind == EJECT)
                 drivevol_eject(drive);
+            finder_volume_notice(VN_OFFLINE, m->vref, noErr);
             return noErr;
         }
     } else if (open) {

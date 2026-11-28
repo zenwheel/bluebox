@@ -340,3 +340,40 @@ extension BlueBox {
         }
     }
 }
+
+extension BlueBox.CFM68K {
+    /// A CFM-68K program's NewPtrSys and NewHandleSys (InterfaceLib's, as
+    /// it imports them) come from the shared system heap in a run sharing
+    /// it, as the 68k traps and the PowerPC imports do; NewPtr stays the
+    /// program's.
+    @Test func systemHeapImportsComeFromTheSharedHeap() {
+        setUp()
+        let folder = testTempRoot.path + "/bbr-" + UUID().uuidString.prefix(8).lowercased()
+        aem_set_socket_folder(folder) // a heap of the test's own
+        #expect(machine_share_system_heap())
+        defer {
+            sharedheap_reset()
+            aem_set_socket_folder(nil)
+            try? FileManager.default.removeItem(atPath: folder)
+        }
+        let lib = pef68(code: words([0x4E75]), data: [UInt8](repeating: 0, count: 16),
+                        imports: [("InterfaceLib", [("NewPtrSys", 2), ("NewHandleSys", 2), ("NewPtr", 2)])],
+                        relocs: [0x6000, 0x6001, 0x6002],                 // RelocSmByImport 0, 1, 2
+                        exports: [("Data", 1, 0)], main: nil, initRoutine: nil)
+        let conn = load(lib, "Sys68").conn
+        guard let (data, _) = findSymbol(conn, "Data") else {
+            Issue.record("no Data")
+            return
+        }
+        var size: UInt32 = 16
+        let procInfo: UInt32 = 0x00F1 // C, a long result, one long argument
+        let p = cfm68k_call(rd32(data), procInfo, &size, 1)
+        #expect(p >= 0xE000_1000 && p < 0xE080_0000 && tb_GetPtrSize(p) == 16)
+        let h = cfm68k_call(rd32(data + 4), procInfo, &size, 1)
+        #expect(h >= 0xE000_1000 && h < 0xE080_0000 && rd32(h) >= 0xE000_1000 && tb_GetHandleSize(h) == 16)
+        let own = cfm68k_call(rd32(data + 8), procInfo, &size, 1)
+        #expect(own != 0 && own < 0xE000_0000)
+        tb_DisposePtr(p)
+        tb_DisposeHandle(h)
+    }
+}

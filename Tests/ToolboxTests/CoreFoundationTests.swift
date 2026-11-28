@@ -35,10 +35,9 @@ extension BlueBox {
         var r4: UInt32 { g_ppc.gpr.4 }
         var f1: Double { ppc_fpr(&g_ppc, 1) }
         var f2: Double { ppc_fpr(&g_ppc, 2) }
-        /// A 64-bit result, r3 and r4.
+        /// A 64-bit result (a wide struct), through a pointer in r3.
         func wide(_ name: String, _ args: [UInt32]) -> UInt64 {
-            let hi = call(name, args)
-            return UInt64(hi) << 32 | UInt64(r4)
+            wide(name, args, fp: [])
         }
         func words(_ v: UInt64) -> [UInt32] { [UInt32(v >> 32), UInt32(truncatingIfNeeded: v)] }
         func words(_ d: Double) -> [UInt32] { words(d.bitPattern) }
@@ -890,8 +889,9 @@ extension BlueBox {
         }
 
         func wide(_ name: String, _ args: [UInt32], fp: [Double]) -> UInt64 {
-            let hi = call(name, args, fp: fp)
-            return UInt64(hi) << 32 | UInt64(r4)
+            let res = buffer(8)
+            #expect(call(name, [res] + args, fp: fp) == res)
+            return UInt64(rd32(res)) << 32 | UInt64(rd32(res + 4))
         }
 
         // MARK: URLs

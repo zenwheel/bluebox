@@ -428,7 +428,9 @@ static void (*export_fn(const char *name))(ppc_cpu *)
         return qtstream_export_fn(name);
     if (qt_vr_export_fn(name)) /* QuickTimeVRLib */
         return qt_vr_export_fn(name);
-    if (!strncmp(name, "NewPtrSys", 9)) { /* the shared system heap's, when this run shares it */
+    /* The shared system heap's, when this run shares it (PowerPC and
+     * CFM-68K programs' imports alike). */
+    if (!strncmp(name, "NewPtrSys", 9) || !strncmp(name, "NewHandleSys", 12)) {
         void (*shared)(ppc_cpu *) = sharedheap_export_fn(name);
         if (shared)
             return shared;

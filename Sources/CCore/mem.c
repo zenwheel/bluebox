@@ -72,6 +72,23 @@ void mem_code_written(gaddr a, uint32_t len)
             g_code_written[t](a, a + len);
 }
 
+void mem_code_changed(gaddr a, uint32_t len, uint8_t owners)
+{
+    if (!g_code_map || !len)
+        return;
+    uint32_t first = a >> CODE_MAP_SHIFT, last = (gaddr)(a + len - 1) >> CODE_MAP_SHIFT;
+    uint8_t m = 0;
+    for (uint32_t r = first;; r++) {
+        m |= g_code_map[r];
+        if (r == last)
+            break;
+    }
+    m &= owners;
+    for (int t = 0; t < CODE_OWNERS; t++)
+        if ((m & (1 << t)) && g_code_written[t])
+            g_code_written[t](a, a + len);
+}
+
 void mem_code_after_restore(void)
 {
     if (g_code_map) {

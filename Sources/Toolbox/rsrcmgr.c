@@ -1140,7 +1140,12 @@ static int16_t open_path_perm(const char *path, int perm)
     mac_file mf;
     char err[256];
     as_ensure_file(path);
-    if (!appledouble_read(path, &mf, err, sizeof err)) {
+    bool found = appledouble_read(path, &mf, err, sizeof err);
+    if (found && !mf.rsrc_len && is_system_file(path)) { /* the Finder's stand-in (finder.c): ours */
+        mac_file_free(&mf);
+        found = false;
+    }
+    if (!found) {
         uint8_t *fork;
         size_t len;
         /* Blue Box's System file, which the host has no copy of (it is
