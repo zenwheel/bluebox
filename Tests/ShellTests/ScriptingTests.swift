@@ -433,6 +433,19 @@ private func userFields(_ d: NSAppleEventDescriptor?) -> [String: String] {
         #expect(userFields(send("core", "getd", defaults).result) == ["appletalk": "off"])
     }
 
+    /// The settings the "unknown setting" message lists are all ones applySetting takes.
+    @Test func theListedSettingsAreAllKnown() {
+        for name in settingNames {
+            var s = AppSettings()
+            do { try applySetting(name, "default", to: &s) } catch {
+                #expect(!error.message.hasPrefix("unknown setting"), "\(name)")
+            }
+        }
+        #expect(settingNames.contains("powerpc") && settingNames.contains("debugger"))
+        var s = AppSettings()
+        do { try applySetting("printer", "bogus", to: &s) } catch { #expect(error.message.contains("stylewriter:PORT")) }
+    }
+
     /// Every setting read back as it was set (settingPairs is applySetting's inverse).
     @Test func settingsReadBackAsTheyWereSet() throws {
         let values: [(String, String)] = [

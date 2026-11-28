@@ -144,7 +144,7 @@ the library (`~/Library/Application Support/Blue Box/Library`, or set
 `BLUEBOX_LIBRARY` to use another folder):
 
 ```sh
-bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .img .dsk .toast .iso ...
+bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .zip, disk images (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg)
 bluebox apps                        # list what's in the library
 ```
 

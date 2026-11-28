@@ -395,6 +395,18 @@ struct SettingError: Error {
 /// takes them; "default" unsets it) applied to `s`, or why the value is
 /// refused; `note` hears what was made of a value (a screen size rounded
 /// to a Mac screen's shape).  The shell's scripting sets them so too.
+/// What the Chooser's printer setting may be (for the messages that name them).
+let printerForms = "panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE, imagewriter:PORT, "
+    + "lq-imagewriter:PORT, stylewriter:PORT (PORT modem or printer) or driver:FILE"
+
+/// The settings applySetting takes (a test checks that each is accepted).
+let settingNames: [String] = [
+    "depth", "cpu", "powerpc", "fpu", "timing", "addressing", "scale", "appearance", "highlight", "appletalk",
+    "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "user-name", "appleshare", "display",
+    "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
+    "quicktime", "camera", "shared-heap", "extensions", "grace-area",
+] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
+
 func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note: (String) -> Void = { _ in }) throws(SettingError) {
     switch name {
     case "depth":
@@ -503,7 +515,7 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         } else if validPrinter(value) {
             s.printer = value
         } else {
-            throw SettingError("printer expects panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE, imagewriter:PORT, lq-imagewriter:PORT, stylewriter:PORT (PORT modem or printer), driver:FILE or default")
+            throw SettingError("printer expects \(printerForms) (default puts it back)")
         }
     case "user-name":
         s.userName = value == "default" ? nil : String(value.prefix(31))
@@ -604,10 +616,7 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         i[keyPath: field.path] = value == "default" ? nil : value
         s.internet = i.isEmpty ? nil : i
     default:
-        throw SettingError("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
-             + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-             + "keep-save-points, rave-engine, system, carbonlib, quicktime, camera, grace-area, extensions, shared-heap, "
-             + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
+        throw SettingError("unknown setting \(name) (settings: \(settingNames.joined(separator: ", ")))")
     }
 }
 

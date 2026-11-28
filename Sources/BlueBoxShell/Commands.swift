@@ -97,7 +97,7 @@ func usage() -> Never {
           --walk-avoid S  a step the walk of a program with no menu bar is not to
                  take ("X,Y" a click there, "key NAME" a key): one that ended
                  the program at an earlier run (scripts/walk-corpus.sh)
-      --realtime a headless run's clock follows real time, not the instructions
+          --realtime a headless run's clock follows real time, not the instructions
                      run (for networked programs talking to other copies)
           --new      start another copy even if the program is running already
                      (otherwise that one comes to the front, resumed if suspended,
@@ -178,7 +178,7 @@ func usage() -> Never {
                      macii (a 68020 and 68881, 24-bit, 640x480 at 8 bits on a video card in slot 9, its
                      I/O at $F00000); quadra (a 68040, 32-bit) is the default.  --cpu, --fpu and
                      --addressing change the machine's own.  Programs that address the chips by number
-                     run on them (the 68k interpreter, without the JIT)
+                     run on them (the JIT translates their code as it does a quadra's)
           --floppy F the raw floppy disk image F (a sector dump, or Disk Copy 4.2) as the disk in the Sony
                      driver's drive 1: a key disk whose sectors a program's copy protection reads
           --screensaver M  blank the screen with After Dark module M (a file of type ADgm,
@@ -299,17 +299,17 @@ func usage() -> Never {
                      after it then come as far after the savepoint step as they were
                      after the restore step); in a
                      window, wait:N is N/1000 ms
-    \(screensaverUsage)
           --date D   the machine's clock starts at D (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS
                      local time, or seconds since 1970), not the host's date: a run
                      that reads the date, or seeds its random numbers with it,
                      repeats exactly; resumed, its date goes on from where it stopped
           --hibernate-at K  after K instructions, run on to the program's event loop, save
-                 it (Application Support/Blue Box/Hibernated, or --hibernate-to FILE) and end;
-                 --then N goes on N more instead of ending, --snapshot-end FILE saves the end
+                     it (Application Support/Blue Box/Hibernated, or --hibernate-to FILE) and end;
+                     --then N goes on N more instead of ending, --snapshot-end FILE saves the end
           --savepoint-check  a restore step (--keys) compares the machine put back with
-                 its save point and says how many places differ (none but pointers to
-                 the host's memory, which it leaves out)
+                     its save point and says how many places differ (none but pointers to
+                     the host's memory, which it leaves out)
+    \(screensaverUsage)
       bluebox resume <snapshot> [run options]
           Resume a hibernated program in this process, booted as the run that saved it
           (in any build whose saved state has the same shape: bluebox fingerprint)
@@ -366,8 +366,10 @@ func usage() -> Never {
           Finder's Shut Down did: each its Quit event or its own Quit command, so it
           still asks about unsaved changes; a Finder last.  Fails if one stays.
       bluebox import <file>... [--library dir] [--force]
-          Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt) or BinHex (.hqx)
-          files to the library as AppleDouble.  Archives need unar (The Unarchiver).
+          Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt), BinHex (.hqx),
+          .zip or disk image (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg, DiskCopy
+          4.2, NDIF, raw HFS) files to the library as AppleDouble.  Archives need
+          unar (The Unarchiver); a disk image's files are copied out of it.
       bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force] [--background]
                 [--launch-for-terms] [--pretranslate] [--standalone [--bundle-id ID] [--as-image] [--sign identity]
                 [--notarize profile]]
@@ -410,7 +412,10 @@ func usage() -> Never {
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default]
                 [fpu none|68881|68882|68040|default]
-                [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
+                [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default]
+                [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
+                [keep-snapshots N|default] [keep-save-points N|default]
+                [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
                 [modem-port S|default] [printer-port S|default] [print-folder F|panel|default]
                 [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default] [user-name NAME|default]
@@ -1464,7 +1469,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let f = saved.printFolder, !f.isEmpty { machine_set_print_folder(f) }
     let printer = saved.printer ?? ((saved.printFolder ?? "").isEmpty ? "panel" : "pdf")
     if !machine_set_printer(printer) {
-        eprint("bluebox: printer \"\(printer)\" (from the settings) is not panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE or driver:FILE\n")
+        eprint("bluebox: printer \"\(printer)\" (from the settings) is not \(printerForms)\n")
     }
     installChooserHost(app: app, keep: !census, network: interactive)
     machine_set_disk(defaultDisk()) // an exported application's own
