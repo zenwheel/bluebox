@@ -32,16 +32,19 @@ brew install boost cmake gmp mpfr libmpc bison texinfo
 mkdir -p ~/Developer/classic-oracle && cd ~/Developer/classic-oracle
 git clone --depth 1 https://github.com/autc04/Retro68.git
 (cd Retro68 && git submodule update --init --depth 1)
+# your own copy of Apple's Universal Interfaces 3.x, never from this repo:
+cp -R "<somewhere>/Interfaces&Libraries" Retro68/InterfacesAndLibraries/
 mkdir Retro68-build && cd Retro68-build
 PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/texinfo/bin:$PATH" \
-	bash ../Retro68/build-toolchain.bash --no-carbon > build.log 2>&1
+	bash ../Retro68/build-toolchain.bash > build.log 2>&1
 ```
 
-68k and classic PowerPC (CFM) are built. Carbon is skipped (`--no-carbon`):
-there are no Apple Universal Interfaces here, so the build uses the
-open-source Multiversal Interfaces, which lack Carbon. The full build takes
-about 13 minutes on this machine (14 cores). Samples land in
-`Retro68-build/build-target/Samples/` (68k) and `build-target-ppc/Samples/`.
+68k, classic PowerPC (CFM) and Carbon are built, against Apple's Universal
+Interfaces put in `Retro68/InterfacesAndLibraries/` (Apple's, so kept out of
+this repo). Without them, add `--no-carbon`: the build then uses the
+open-source Multiversal Interfaces, which lack Carbon. Samples land in
+`Retro68-build/build-target/Samples/` (68k), `build-target-ppc/Samples/` and
+`build-target-carbon/Samples/`. Both pan and mneme have this build.
 
 ## 2. Probe apps
 
