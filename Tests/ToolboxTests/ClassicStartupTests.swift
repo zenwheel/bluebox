@@ -257,9 +257,27 @@ extension BlueBox {
             wr16(pb + UInt32(CntrlParam_csCode_off), 8) // SetTagBuffer
             wr32(pb + UInt32(CntrlParam_csParam_off), tags)
             #expect(tb_PBControl(pb, false) == 0)
-            let buf = tb_NewPtr(512, false, true)
+            let buf = tb_NewPtr(1536, false, true)
             #expect(readBlocks(drive: 1, offset: 7 * 512, count: 512, into: buf) == 0)
             #expect((0..<12).map { rd8(tags + UInt32($0)) } == (0..<12).map { UInt8(7 + $0) })
+            // and in low memory at TagData+2 (BufTgFNum, $2FC), where
+            // Alternate Reality checks its key disk's sector 19
+            #expect((0..<12).map { rd8(UInt32(LM_BufTgFNum) + UInt32($0)) } == (0..<12).map { UInt8(7 + $0) })
+            // a read of several sectors: their tags one after another in
+            // the buffer, the last one's in low memory
+            let many = tb_NewPtr(36, false, true)
+            wr32(pb + UInt32(CntrlParam_csParam_off), many)
+            #expect(tb_PBControl(pb, false) == 0)
+            #expect(readBlocks(drive: 1, offset: 20 * 512, count: 1536, into: buf) == 0)
+            let got: [UInt8] = (0..<36).map { (k: Int) -> UInt8 in rd8(many + UInt32(k)) }
+            let want: [UInt8] = (0..<36).map { (k: Int) -> UInt8 in UInt8((20 + k / 12 + k % 12) & 0xFF) }
+            #expect(got == want)
+            #expect(rd8(UInt32(LM_BufTgFNum)) == 22)
+            // with no buffer, low memory alone
+            wr32(pb + UInt32(CntrlParam_csParam_off), 0)
+            #expect(tb_PBControl(pb, false) == 0)
+            #expect(readBlocks(drive: 1, offset: 19 * 512, count: 512, into: buf) == 0)
+            #expect(rd8(UInt32(LM_BufTgFNum)) == 19 && rd8(many) == 20)
             // the drive's status: a disk in place, installed, two sides
             wr16(pb + UInt32(CntrlParam_csCode_off), 8)
             #expect(tb_PBStatus(pb, false) == 0)

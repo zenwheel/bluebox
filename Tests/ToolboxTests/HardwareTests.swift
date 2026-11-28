@@ -1,6 +1,7 @@
 import CCore
 import CPU68K
 import Darwin
+import Foundation
 import Testing
 import Toolbox
 
@@ -210,6 +211,66 @@ extension BlueBox {
 
         /// A program sending through the SCC's data register reaches the
         /// serial port; what arrives there is read from the receive register.
+        /// The SCC's interrupts: a character arriving on the modem port
+        /// calls the program's receive handler in Lvl2DT (A0 the channel's
+        /// control read address), and a character sent its transmit
+        /// handler until it resets the pending interrupt; RR3 says which.
+        @Test func sccInterruptsReachLevel2Handlers() {
+            #expect(machine_set_serial(0, "pty"))
+            defer { _ = machine_set_serial(0, "none") }
+            launchTestApp()
+            let ctl = rd32(UInt32(LM_SCCWr)) + 2, data = rd32(UInt32(LM_SCCWr)) + 6
+            let rctl = rd32(UInt32(LM_SCCRd)) + 2
+            func wr(_ reg: UInt32, _ v: UInt32) { hwWrite(ctl, reg); hwWrite(ctl, v) }
+            wr(9, 0xC0); wr(4, 0x44); wr(12, 10); wr(13, 0); wr(14, 1); wr(3, 0xC1); wr(5, 0xEA)
+            let got = tb_NewPtr(4, false, true)
+            // receive: MOVE.B 4(A0),D0; MOVE.B D0,got; ADDQ.B #1,got+1; RTS
+            let rx: [UInt16] = [0x1028, 4, 0x13C0, UInt16(got >> 16), UInt16(got & 0xFFFF),
+                                0x5239, UInt16((got + 1) >> 16), UInt16((got + 1) & 0xFFFF), 0x4E75]
+            // transmit: MOVE.B #$28,(A1) (Reset Tx Int Pending); ADDQ.B #1,got+2; RTS
+            let tx: [UInt16] = [0x12BC, 0x28, 0x5239, UInt16((got + 2) >> 16), UInt16((got + 2) & 0xFFFF), 0x4E75]
+            func code(_ w: [UInt16]) -> UInt32 {
+                let p = tb_NewPtr(Int32(w.count * 2), false, false)
+                for (i, x) in w.enumerated() { wr16(p + UInt32(i * 2), x) }
+                return p
+            }
+            let saved = (0..<8).map { rd32(UInt32(LM_Lvl2DT) + UInt32($0 * 4)) }
+            defer { for (i, v) in saved.enumerated() { wr32(UInt32(LM_Lvl2DT) + UInt32(i * 4), v) } }
+            wr32(UInt32(LM_Lvl2DT) + 6 * 4, code(rx)) // channel A receive
+            wr32(UInt32(LM_Lvl2DT) + 4 * 4, code(tx)) // channel A transmit
+            wr(1, 0x12)      // receive interrupts on every character, transmit interrupts
+            wr(9, 0x08)      // master interrupt enable
+            let master = serial_port_fd(0)
+            let fd = open(ptsname(master), O_RDWR | O_NOCTTY | O_NONBLOCK)
+            #expect(fd >= 0)
+            defer { close(fd) }
+            var raw = termios()
+            tcgetattr(fd, &raw)
+            cfmakeraw(&raw)
+            tcsetattr(fd, TCSANOW, &raw)
+            var c: UInt8 = 0x33
+            #expect(write(fd, &c, 1) == 1)
+            var pending: UInt32 = 0
+            for _ in 0..<200 where pending & 0x20 == 0 {
+                serial_poll()
+                hwWrite(ctl, 3)
+                pending = hwRead(rctl)
+                if pending & 0x20 == 0 { usleep(5000) }
+            }
+            #expect(pending & 0x20 != 0) // channel A receive pending
+            hw_pump()
+            #expect(rd8(got) == 0x33 && rd8(got + 1) == 1)
+            hw_pump()
+            #expect(rd8(got + 1) == 1) // read: no longer pending
+            hwWrite(data, 0x41)
+            hw_pump()
+            #expect(rd8(got + 2) == 1)
+            hw_pump()
+            #expect(rd8(got + 2) == 1) // reset by its handler
+            wr(9, 0)
+            wr(1, 0)
+        }
+
         @Test func sccPolledSerialLoopback() {
             #expect(machine_set_serial(0, "pty"))
             defer { _ = machine_set_serial(0, "none") }
@@ -258,6 +319,109 @@ extension BlueBox {
         /// The IWM's status register: with no drive enabled the sense line
         /// reads high; the internal drive, enabled, says it is there with
         /// no disk in it, and drive 2 is not there.
+        /// The floppy's tracks through the IWM: with a disk in the drive and
+        /// its motor on, the data register gives the GCR nibbles passing
+        /// under the head at the disk's speed: the address fields of track
+        /// 0's twelve sectors in their 2:1 interleave, and each sector's
+        /// data field, which decodes (the Sony driver's 3-to-4 encoding and
+        /// checksums) to its tag and data bytes.  The tachometer pulses.
+        @Test func iwmReadsTheDiskAsGCR() {
+            var d = [UInt8]()
+            for s in 0..<800 { d += (0..<512).map { UInt8((s * 7 + $0) & 0xFF) } }
+            let url = tempDir().appendingPathComponent("gcr.img")
+            try! Data(d).write(to: url)
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_set_floppy(url.path, &err, err.count))
+            launchTestApp()
+            defer { sony_reset() }
+            let base = rd32(UInt32(LM_IWM))
+            func sw(_ n: Int) { _ = hwRead(base + UInt32(n * 512)) }
+            sw(9); sw(10)                            // drive 1 enabled
+            hwWrite(via(V.dirA), hwRead(via(V.dirA)) | 0x20)
+            hwWrite(via(V.bufA), hwRead(via(V.bufA)) & ~0x20) // SEL low: side 0
+            for n in [0, 2, 4, 6] { sw(n) }
+            sw(3); sw(7); sw(6)                      // CA1 high, CA2 low: motor on, strobed
+            sw(12); sw(14)                           // Q6, Q7 low: read data
+            // a revolution and a bit, a nibble each 16 us
+            var nib = [UInt8]()
+            for _ in 0..<12000 {
+                machine_skip_time(16000)
+                let v = UInt8(hwRead(base + 12 * 512))
+                #expect(v & 0x80 != 0)
+                nib.append(v)
+                if nib.count > 1 { _ = hwRead(base + 12 * 512) } // read again at once: not ready
+            }
+            let gcr: [UInt8] = [0x96, 0x97, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F, 0xA6, 0xA7, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB2, 0xB3,
+                                0xB4, 0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xCB, 0xCD, 0xCE, 0xCF, 0xD3,
+                                0xD6, 0xD7, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE5, 0xE6, 0xE7, 0xE9, 0xEA, 0xEB, 0xEC,
+                                0xED, 0xEE, 0xEF, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF]
+            func six(_ b: UInt8) -> Int { gcr.firstIndex(of: b) ?? -1 }
+            var order = [Int](), decoded = 0
+            var i = 0
+            while i + 720 < nib.count && order.count < 12 {
+                guard nib[i] == 0xD5, nib[i + 1] == 0xAA, nib[i + 2] == 0x96 else { i += 1; continue }
+                let t = six(nib[i + 3]), s = six(nib[i + 4]), side = six(nib[i + 5]), f = six(nib[i + 6])
+                #expect(t == 0 && side == 0 && f == 2 && six(nib[i + 7]) == (t ^ s ^ side ^ f))
+                #expect(nib[i + 8] == 0xDE && nib[i + 9] == 0xAA)
+                if order.contains(s) { break }
+                order.append(s)
+                // its data field
+                var j = i + 10
+                while !(nib[j] == 0xD5 && nib[j + 1] == 0xAA && nib[j + 2] == 0xAD) { j += 1 }
+                #expect(six(nib[j + 3]) == s)
+                let w = (0..<699).map { UInt8(six(nib[j + 4 + $0])) }
+                var b1 = [UInt8](repeating: 0, count: 175), b2 = b1, b3 = b1
+                var k = 0
+                for g in 0..<175 {
+                    let w4 = w[k], w1 = w[k + 1], w2 = w[k + 2]
+                    let w3: UInt8 = g != 174 ? w[k + 3] : 0
+                    k += g != 174 ? 4 : 3
+                    b1[g] = (w1 & 0x3F) | ((w4 << 2) & 0xC0)
+                    b2[g] = (w2 & 0x3F) | ((w4 << 4) & 0xC0)
+                    b3[g] = (w3 & 0x3F) | ((w4 << 6) & 0xC0)
+                }
+                var out = [UInt8]()
+                var c1 = 0, c2 = 0, c3 = 0, g = 0
+                while true {
+                    c1 = (c1 & 0xFF) << 1
+                    if c1 & 0x100 != 0 { c1 += 1 }
+                    var v = Int(b1[g]) ^ (c1 & 0xFF)
+                    c3 += v
+                    if c1 & 0x100 != 0 { c3 += 1; c1 &= 0xFF }
+                    out.append(UInt8(v))
+                    v = Int(b2[g]) ^ (c3 & 0xFF)
+                    c2 += v
+                    if c3 > 0xFF { c2 += 1; c3 &= 0xFF }
+                    out.append(UInt8(v))
+                    if out.count == 524 { break }
+                    v = Int(b3[g]) ^ (c2 & 0xFF)
+                    c1 += v
+                    if c2 > 0xFF { c1 += 1; c2 &= 0xFF }
+                    out.append(UInt8(v))
+                    g += 1
+                }
+                let csum = (0..<4).map { six(nib[j + 4 + 699 + $0]) }
+                let c4 = ((c1 & 0xC0) >> 6) | ((c2 & 0xC0) >> 4) | ((c3 & 0xC0) >> 2)
+                #expect(csum == [c4 & 0x3F, c3 & 0x3F, c2 & 0x3F, c1 & 0x3F])
+                #expect(Array(out[12...]) == Array(d[(s * 512)..<(s * 512 + 512)]))
+                decoded += 1
+                i = j + 700
+            }
+            #expect(order == [0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11].shifted(toStartWith: order.first ?? 0))
+            #expect(decoded == 12)
+            // the tachometer: register $C toggles as the disk turns
+            sw(13)                                   // Q6 high: the status register
+            hwWrite(via(V.bufA), hwRead(via(V.bufA)) | 0x20) // SEL high
+            sw(0); sw(2); sw(5)                      // CA2 high: reg $C
+            var seen = Set<Bool>()
+            for _ in 0..<40 {
+                machine_skip_time(500_000)
+                seen.insert(hwRead(base + 14 * 512) & 0x80 != 0)
+            }
+            #expect(seen.count == 2)
+            sw(8); sw(4); sw(12)
+        }
+
         @Test func iwmSensesTheInternalDrive() {
             let base = rd32(UInt32(LM_IWM))
             func sw(_ n: Int) { _ = hwRead(base + UInt32(n * 512)) }
@@ -339,6 +503,49 @@ extension BlueBox {
                 // as a 68k program writes it: MOVE.B #$40,$EFFFFE (vBufA)
                 run68k([0x13FC, 0x0040, 0x00EF, 0xFFFE, 0xA9F4])
                 #expect(hw_via_read(15) & 0 == 0)
+            }
+        }
+
+        /// The Plus's keyboard on the VIA's shift register: a command shifted
+        /// out, the answer shifted in, as the ROM's keyboard driver and a
+        /// program of its own talked to it.
+        @Test func keyboardOnTheShiftRegister() {
+            plus {
+                func ask(_ cmd: UInt32) -> UInt32 {
+                    hwWrite(via(V.acr), 0x1C)       // shift out under CB1
+                    hwWrite(via(V.sr), cmd)
+                    #expect(hwRead(via(V.ifr)) & 0x04 != 0) // the command gone
+                    hwWrite(via(V.acr), 0x0C)       // shift in
+                    machine_skip_time(3_000_000)
+                    #expect(hwRead(via(V.ifr)) & 0x04 != 0) // the answer in
+                    return hwRead(via(V.sr))
+                }
+                var keys = [UInt8](repeating: 0, count: 16)
+                for (i, b) in keys.enumerated() { wr8(UInt32(LM_KeyMap) + UInt32(i), b) }
+                #expect(ask(0x16) == 0x0B)          // Model Number: an M0110A
+                #expect(ask(0x36) == 0x7D)          // Test: ACK
+                #expect(ask(0x14) == 0x7B)          // Instant, no key: null
+                keys[0] = 0x01                      // 'a' (key code 0) down
+                for (i, b) in keys.enumerated() { wr8(UInt32(LM_KeyMap) + UInt32(i), b) }
+                #expect(ask(0x14) == 0x01)
+                #expect(ask(0x14) == 0x7B)          // told once
+                keys[0] = 0
+                keys[0x53 >> 3] = 1 << (0x53 & 7)   // 'a' up, keypad 1 down
+                for (i, b) in keys.enumerated() { wr8(UInt32(LM_KeyMap) + UInt32(i), b) }
+                #expect(ask(0x10) == 0x81)          // Inquiry: the 'a' going up
+                #expect(ask(0x10) == 0x79)          // a keypad key
+                #expect(ask(0x14) == (0x53 & 0x3F) << 1 | 1)
+                // Inquiry with no key waits a quarter of a second for one
+                hwWrite(via(V.acr), 0x1C)
+                hwWrite(via(V.sr), 0x10)
+                hwWrite(via(V.acr), 0x0C)
+                _ = hwRead(via(V.sr))               // (clears the flag)
+                machine_skip_time(100_000_000)
+                #expect(hwRead(via(V.ifr)) & 0x04 == 0)
+                machine_skip_time(200_000_000)
+                #expect(hwRead(via(V.ifr)) & 0x04 != 0 && hwRead(via(V.sr)) == 0x7B)
+                keys = [UInt8](repeating: 0, count: 16)
+                for (i, b) in keys.enumerated() { wr8(UInt32(LM_KeyMap) + UInt32(i), b) }
             }
         }
 
@@ -482,5 +689,13 @@ extension BlueBox {
                 tb_DisposePtr(r)
             }
         }
+    }
+}
+
+extension Array where Element: Equatable {
+    /// The same cycle, from the first place it holds `x`.
+    func shifted(toStartWith x: Element) -> [Element] {
+        guard let i = firstIndex(of: x) else { return self }
+        return Array(self[i...] + self[..<i])
     }
 }

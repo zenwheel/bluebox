@@ -27512,6 +27512,16 @@ static void glue_SPBCloseDevice(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_SPBGetDefaultDevice(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_deviceName = (gaddr)cpu_pop32(c);
+    int16_t r = tb_SPBGetDefaultDevice(a_deviceName);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_SPBGetDeviceInfo(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -27614,6 +27624,16 @@ static void glue_SPBResumeRecording(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     int32_t a_refnum = (int32_t)cpu_pop32(c);
     int16_t r = tb_SPBResumeRecording(a_refnum);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
+static void glue_SPBSetDefaultDevice(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_deviceName = (gaddr)cpu_pop32(c);
+    int16_t r = tb_SPBSetDefaultDevice(a_deviceName);
     wr16(c->a[7], (uint16_t)r);
     cpu_push32(c, ret);
 }
@@ -38689,6 +38709,8 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA800, (int32_t)0x2300014u, "SPBStopRecording", CONV_STACK, 4, 2, glue_SPBStopRecording},
     {0xA800, (int32_t)0x2300018u, "SetDefaultOutputVolume", CONV_STACK, 4, 2, glue_SetDefaultOutputVolume},
     {0xA800, (int32_t)0x238000Cu, "ContinueSpeech", CONV_STACK, 4, 2, glue_ContinueSpeech},
+    {0xA800, (int32_t)0x2500014u, "SPBGetDefaultDevice", CONV_STACK, 4, 2, glue_SPBGetDefaultDevice},
+    {0xA800, (int32_t)0x2540014u, "SPBSetDefaultDevice", CONV_STACK, 4, 2, glue_SPBSetDefaultDevice},
     {0xA800, (int32_t)0x3080008u, "SndStopFilePlay", CONV_STACK, 6, 2, glue_SndStopFilePlay},
     {0xA800, (int32_t)0x30C000Cu, "GetIndVoice", CONV_STACK, 6, 2, glue_GetIndVoice},
     {0xA800, (int32_t)0x30C0014u, "SPBSignInDevice", CONV_STACK, 6, 2, glue_SPBSignInDevice},
@@ -42119,6 +42141,8 @@ const char *const dispatch_sig_args[] = {
     "P|e2|refnum=i4",
     "P|e2|level=i4",
     "P|e2|chan=p4",
+    "P|e2|deviceName=p4",
+    "P|e2|deviceName=p4",
     "P|e2|chanp=p4,async=b1",
     "P|e2|index=i2,voice=p4",
     "P|e2|refnum=i2,name=s4",

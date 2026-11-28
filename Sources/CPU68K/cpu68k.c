@@ -51,14 +51,28 @@ enum { CACR_EI = 1, CACR_FI = 2, CACR_CEI = 4, CACR_CI = 8, CACR_IBE = 0x10 };
  * under way is the CPU's own (which a 68020 or 68030 cache never saw). */
 static cpu68k *icache_cpu;
 extern bool cpu68k_own_store;
+/* While the JIT runs a 68020 or 68030 (m68k_jit.c) the cache is empty and
+ * the interpreter's instructions in its blocks fetch past it (bypass); the
+ * CPU's own stores into code the cache would hold go to the JIT's
+ * cpu68k_ic_jit_written instead, which fills the cache with what it held
+ * (cpu_icache_recall) and has the interpreter go on from there. */
+extern bool cpu68k_ic_bypass;
+extern void (*cpu68k_ic_jit_written)(gaddr lo, gaddr hi);
 #if !CPU68K_STRICT
 bool cpu68k_own_store;
+BB_HOST bool cpu68k_ic_bypass;
+BB_HOST void (*cpu68k_ic_jit_written)(gaddr lo, gaddr hi);
+BB_HOST bool cpu_cycles_counted;
 bool (*cpu_emulator_op)(cpu68k *c, uint16_t op);
 #endif
 void cpu68k_step_strict(cpu68k *c);
 
 static void icache_written(gaddr lo, gaddr hi)
 {
+    if (cpu68k_ic_bypass && cpu68k_own_store && cpu68k_ic_jit_written) {
+        cpu68k_ic_jit_written(lo, hi);
+        return;
+    }
     if (!cpu68k_own_store && icache_cpu && icache_cpu->icache)
         cpu_icache_flush(icache_cpu, lo, hi - lo);
 }
@@ -101,6 +115,71 @@ void cpu_icache_flush(cpu68k *c, uint32_t addr, uint32_t len)
         if ((ic->tag[line] & 0x00FFFFFFu) == ((a >> 8) & 0x00FFFFFFu))
             ic->valid[line] &= (uint8_t)~(1u << ic_long_of(c, a));
     }
+}
+
+/* The address of long k of line l under tag. */
+static uint32_t ic_addr(const cpu68k *c, uint32_t tag, unsigned l, unsigned k)
+{
+    return (tag & 0x00FFFFFFu) << 8 | (c->model == 68030 ? l << 4 | k << 2 : l << 2);
+}
+
+bool cpu_icache_recall(cpu68k *c, const uint32_t (*fetched)[2], int n, uint32_t lo, uint32_t hi)
+{
+    struct cpu_icache *ic = c->icache;
+    if (!ic)
+        return false;
+    uint32_t tag[64] = { 0 };
+    uint8_t valid[64] = { 0 };
+    uint32_t s = c->sr & SR_S ? 0x80000000u : 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t from = fetched[i][0] & ~3u, to = fetched[i][0] + fetched[i][1];
+        for (uint32_t a = from; a - from < to - from; a += 4) {
+            uint32_t m = a & c->addr_mask;
+            unsigned line = ic_line(c, m), k = ic_long_of(c, m);
+            uint32_t t = (m >> 8) | s;
+            if (tag[line] == t && (valid[line] >> k & 1))
+                continue;
+            if (tag[line] != t) {
+                tag[line] = t;
+                valid[line] = 0;
+            }
+            valid[line] |= c->model == 68030 && (c->cacr & CACR_IBE) ? 15 : (uint8_t)(1u << k);
+        }
+    }
+    bool held = false;
+    for (uint32_t a = lo & ~3u; a - (lo & ~3u) < hi - (lo & ~3u) && !held; a += 4) {
+        uint32_t m = a & c->addr_mask;
+        unsigned line = ic_line(c, m);
+        held = tag[line] == ((m >> 8) | s) && (valid[line] >> ic_long_of(c, m) & 1);
+    }
+    if (!held)
+        return false;
+    unsigned lines = c->model == 68030 ? 16 : 64, longs = c->model == 68030 ? 4 : 1;
+    for (unsigned l = 0; l < lines; l++) {
+        ic->tag[l] = tag[l];
+        ic->valid[l] = valid[l];
+        for (unsigned k = 0; k < longs; k++)
+            if (valid[l] >> k & 1)
+                ic->data[l][k] = rd32(ic_addr(c, tag[l], l, k));
+        if (valid[l]) {
+            uint32_t a = ic_addr(c, tag[l], l, 0) & ~15u;
+            mem_code_mark(a, a + 16, CODE_ICACHE);
+        }
+    }
+    return true;
+}
+
+/* Whether every long the cache holds is what memory holds: then it is as
+ * good as empty, and the JIT may run. */
+static bool icache_coherent(const cpu68k *c)
+{
+    const struct cpu_icache *ic = c->icache;
+    unsigned lines = c->model == 68030 ? 16 : 64, longs = c->model == 68030 ? 4 : 1;
+    for (unsigned l = 0; l < lines; l++)
+        for (unsigned k = 0; k < longs; k++)
+            if ((ic->valid[l] >> k & 1) && ic->data[l][k] != rd32(ic_addr(c, ic->tag[l], l, k) & c->addr_mask))
+                return false;
+    return true;
 }
 #endif
 
@@ -235,7 +314,7 @@ static uint16_t ifetch16_strict(cpu68k *c, uint32_t a)
         address_error(c, a, true, true);
     BUS(c, 1);
     a &= c->addr_mask;
-    if (ic_on(c))
+    if (ic_on(c) && !cpu68k_ic_bypass)
         return (uint16_t)(ic_long(c, a & ~3u) >> (a & 2 ? 0 : 16));
     return rd16(a);
 }
@@ -2773,10 +2852,55 @@ static void trace_exception(cpu68k *c, uint16_t op, int before)
     cpu_exception(c, 9, c->pc);
 }
 
+/* An instruction fetch from an odd address on the 68020 and later (a jump,
+ * branch, return or RTE there): the address error, taken before anything
+ * runs there, with the frame each chip stacks: the 68040's six-word frame
+ * (format 2, the odd address in its address field), the 68020's and
+ * 68030's long bus fault frame (format B: the SSW saying stage B's fetch
+ * faulted, in program space, the odd address as stage B's and the fault
+ * address).  The PC stacked is the instruction that went there (op_pc:
+ * the last one run). */
+static void odd_pc_fault(cpu68k *c)
+{
+    uint32_t a = c->pc, at = c->op_pc;
+    uint16_t old = c->sr;
+    c->last_vector = 3;
+    cpu_set_sr(c, (uint16_t)((old | SR_S) & ~SR_T));
+    if (c->model == 68040) {
+        cpu_push32(c, a);
+        cpu_push16(c, 0x200C);
+    } else {
+        c->a[7] -= 92;
+        for (uint32_t k = 0; k < 92; k += 4)
+            wr32((c->a[7] + k) & c->addr_mask, 0);
+        uint32_t sp = c->a[7] + 8;
+        uint16_t fc = old & SR_S ? 6 : 2;
+        wr16((sp + 2) & c->addr_mask, (uint16_t)(0x5000 | fc)); /* FB, RB, the function code */
+        wr32((sp + 8) & c->addr_mask, a);
+        wr32((sp + 28) & c->addr_mask, a);
+        c->a[7] += 8;
+        cpu_push16(c, 0xB00C);
+    }
+    cpu_push32(c, at);
+    cpu_push16(c, old);
+    uint32_t handler = rd32((c->vbr + 12) & c->addr_mask);
+    if (handler == 0)
+        cpu_halt(c, "address error: pc %08X (odd) with no handler", a);
+    else if (handler & 1) /* the handler's own fetch faults: a double fault halts the chip */
+        cpu_halt(c, "double fault: address error at %08X, its handler at %08X", a, handler);
+    else
+        c->pc = handler;
+}
+
 void cpu_step(cpu68k *c)
 {
     if (c->trace)
         c->trace(c);
+    if (__builtin_expect(c->pc & 1, 0) && c->model != 68000) {
+        c->icount++;
+        odd_pc_fault(c);
+        return;
+    }
     c->op_pc = c->pc;
     c->icount++;
     if (__builtin_expect(c->sr & SR_T, 0)) {
@@ -2796,14 +2920,32 @@ void cpu_execute_at(cpu68k *c, uint32_t pc)
     step(c);
 }
 
+/* Whether the JIT may run the processor as it stands: a 68000 unless its
+ * cycles are counted (accurate timing, which the JIT doesn't keep); a
+ * 68020 or 68030 with its cache on when the cache holds nothing memory
+ * doesn't (then it is emptied, which changes nothing the program can
+ * see), and not frozen.  A cache holding code the program has written
+ * over since is the interpreter's until it is flushed or that code is
+ * fetched again. */
+static bool jit_may_run(cpu68k *c)
+{
+    if (c->model == 68000)
+        return !cpu_cycles_counted;
+    if (ic_on(c)) {
+        if ((c->cacr & CACR_FI) || !icache_coherent(c))
+            return false;
+        memset(c->icache->valid, 0, sizeof c->icache->valid);
+    }
+    return true;
+}
+
 uint64_t cpu_run(cpu68k *c, uint64_t max)
 {
-    /* The JIT keeps code coherent, has no address errors and doesn't see
-     * devices: the 68000, the 68020's and 68030's caches and a machine
-     * with memory-mapped chips are the interpreter's. */
-    if (cpu_jit_enabled && !c->trace && c->model != 68000 && !ic_on(c) && !g_hw_jit_off)
-        return cpu_jit_run(c, max);
     uint64_t start = c->icount;
+    /* The JIT leaves early when the cache goes stale or is turned on or
+     * off; the interpreter takes the rest of the run. */
+    if (cpu_jit_enabled && !c->trace && jit_may_run(c))
+        cpu_jit_run(c, max);
     while (!c->halted && !c->stopped && c->icount - start < max)
         cpu_step(c);
     return c->icount - start;

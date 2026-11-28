@@ -119,13 +119,30 @@ static int nmounts;
 static char pending_mount[MAX_MOUNTS][PATH_MAX], pending_name[MAX_MOUNTS][64];
 static int npending;
 
+/* A mount that is the floppy in the internal drive (drive 1, the Sony
+ * driver's): the volume of a floppy's image, whose disk is in the drive. */
+static bool pending_floppy[MAX_MOUNTS];
+
 void machine_mount_folder(const char *path, const char *name)
 {
     if (npending >= MAX_MOUNTS)
         return;
     snprintf(pending_mount[npending], PATH_MAX, "%s", path);
     snprintf(pending_name[npending], 64, "%s", name ? name : "");
+    pending_floppy[npending] = false;
     npending++;
+}
+
+/* A floppy's volume, its image in the drive (machine_set_floppy): on drive
+ * 1 as it was, so a program checking that it was started from the floppy
+ * in the internal drive (Flight Simulator 1.0's "must be the startup disk
+ * using the internal drive": the default volume's vcbDrvNum) finds it so. */
+void machine_mount_floppy_folder(const char *path, const char *name)
+{
+    int n = npending;
+    machine_mount_folder(path, name);
+    if (npending > n)
+        pending_floppy[n] = true;
 }
 
 /* The volumes for the host's file panels: 0 the main one, then the mounts
@@ -1400,6 +1417,10 @@ void fm_init(const char *app_dir)
         m->vref = (int16_t)(-2 - nmounts);
         m->drive = (int16_t)(BOOT_DRIVE + 1 + nmounts);
         m->dref = (int16_t)(-1 - CD_UNIT);
+        if (pending_floppy[i]) {
+            m->drive = FLOPPY_DRIVE;
+            m->dref = -5; /* .Sony */
+        }
         m->disk = false;
         m->root_id = dir_id_for(rel_of(m->root));
         uint8_t mac[64];

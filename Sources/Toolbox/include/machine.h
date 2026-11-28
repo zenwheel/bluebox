@@ -50,6 +50,8 @@ bool machine_pretranslate(char *summary, size_t len);
 /* Before launching: a host folder becomes a volume of its own, named name
  * (UTF-8; the folder's name if empty), as the disk an application came on. */
 void machine_mount_folder(const char *path, const char *name);
+/* The same for a floppy's volume, its image in the drive: on drive 1. */
+void machine_mount_floppy_folder(const char *path, const char *name);
 /* An AppleShare volume, mirrored: "tcp:[user[:password]@]host[:port]/Volume"
  * or "atalk:[user[:password]@]Server:AFPServer[@zone]/Volume" (AppleTalk on).
  * Connected when first looked into; false if the specification is wrong. */
@@ -125,6 +127,8 @@ bool machine_set_floppy(const char *path, char *err, size_t errlen);
 bool sony_has_disk(void);
 uint32_t sony_disk_size(void);
 bool sony_sector_tags(uint32_t sector, uint8_t out[12]);
+const uint8_t *sony_sector_data(uint32_t sector, uint8_t tags[12]);
+uint32_t sony_disk_generation(void);
 /* The debugger (debugger.c), a MacsBug that is there: DEBUGGER_LOG (the
  * default) logs each Debugger, DebugStr and SysBreak and goes on, as "g"
  * in MacsBug; DEBUGGER_HALT stops the run there; DEBUGGER_QUIET only

@@ -167,6 +167,10 @@ extension BlueBox {
             let f = try #require(back.first { $0.name == "Old File" })
             #expect(f.data == (0..<1500).map { UInt8($0 % 251) })
             #expect(f.entry.parent == 2)
+            // A sector dump of it is a raw disk image (Blue Chip's Baron.dsk)
+            var off = 0, len = 0
+            #expect(d.withUnsafeBufferPointer { diskimage_locate_raw($0.baseAddress, $0.count, &off, &len) })
+            #expect(off == 0 && len == d.count)
         }
     }
 }

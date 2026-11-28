@@ -36,6 +36,10 @@ static struct {
 
 enum { DRIVE = FLOPPY_DRIVE, SUPERDRIVE = 4 };
 
+/* Moves on whenever what is in the drive may have changed (the IWM's
+ * tracks are made again). */
+BB_HOST static uint32_t generation;
+
 static uint32_t be32_at(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 bool machine_set_floppy(const char *path, char *err, size_t errlen)
@@ -81,10 +85,26 @@ bool machine_set_floppy(const char *path, char *err, size_t errlen)
         return false;
     }
     disk.present = true;
+    generation++;
     return true;
 }
 
 bool sony_has_disk(void) { return disk.data != NULL; }
+
+/* The disk as the drive's head sees it (hw68k.c's IWM): a sector's 512
+ * bytes and 12 tag bytes, while the disk is in the drive; and a count that
+ * moves on whenever what is on it may have changed. */
+const uint8_t *sony_sector_data(uint32_t sector, uint8_t tags[TAG])
+{
+    if (!disk.data || !disk.present || (size_t)(sector + 1) * SECTOR > disk.len)
+        return NULL;
+    if (disk.tags)
+        memcpy(tags, disk.tags + (size_t)sector * TAG, TAG);
+    else
+        memset(tags, 0, TAG);
+    return disk.data + (size_t)sector * SECTOR;
+}
+uint32_t sony_disk_generation(void) { return generation; }
 uint32_t sony_disk_size(void) { return (uint32_t)disk.len; }
 /* The tag bytes of a sector as the driver gives them (tests). */
 bool sony_sector_tags(uint32_t sector, uint8_t out[TAG])
@@ -148,6 +168,7 @@ int16_t sony_eject(void)
     if (!disk.data || !disk.present)
         return offLinErr;
     disk.present = false;
+    generation++;
     drive_flags();
     return noErr;
 }
@@ -181,19 +202,37 @@ static int16_t sony_rw(gaddr pb, bool write)
     } else {
         gput(buf, disk.data + off, count);
     }
-    /* the tag bytes of the last sector go to the tag buffer, and from it on a write */
-    uint32_t last = (off + count) / SECTOR - 1;
-    if (count && disk.tag_buffer) {
+    /* The tag bytes, as the Disk Driver kept them (Inside Macintosh II-211):
+     * each sector's in the low-memory tag buffer at TagData+2 ($2FC, BufTgFNum),
+     * the last one's left there, and, with a buffer given by SetTagBuffer,
+     * each in turn there too, 12 bytes a sector; a write takes them from
+     * the one or the other.  (Alternate Reality checks its key disk's
+     * sector 19 by the file number left at $2FC.) */
+    uint32_t first = off / SECTOR, n = count / SECTOR;
+    for (uint32_t k = 0; k < n; k++) {
+        gaddr from = disk.tag_buffer ? disk.tag_buffer + k * TAG : LM_BufTgFNum;
+        uint8_t *t = disk.tags ? disk.tags + (size_t)(first + k) * TAG : NULL;
         if (write) {
             if (!disk.tags)
                 disk.tags = bb_calloc(disk.len / SECTOR, TAG, BB_BYTES);
-            gget(disk.tags + (size_t)last * TAG, disk.tag_buffer, TAG);
-        } else if (disk.tags) {
-            gput(disk.tag_buffer, disk.tags + (size_t)last * TAG, TAG);
+            gget(disk.tags + (size_t)(first + k) * TAG, from, TAG);
+            if (disk.tag_buffer)
+                gput(LM_BufTgFNum, disk.tags + (size_t)(first + k) * TAG, TAG);
         } else {
-            gmemset(disk.tag_buffer, 0, TAG);
+            if (t)
+                gput(LM_BufTgFNum, t, TAG);
+            else
+                gmemset(LM_BufTgFNum, 0, TAG);
+            if (disk.tag_buffer) {
+                if (t)
+                    gput(from, t, TAG);
+                else
+                    gmemset(from, 0, TAG);
+            }
         }
     }
+    if (write)
+        generation++;
     disk.mark = off + count;
     wr32(pb + IOParam_ioActCount_off, count);
     wr32(pb + IOParam_ioPosOffset_off, disk.mark);

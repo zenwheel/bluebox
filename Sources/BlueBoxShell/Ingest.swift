@@ -132,14 +132,22 @@ private func readPrefix(_ path: String, _ n: Int = 2048) -> [UInt8] {
     return Array((try? h.read(upToCount: n)) ?? Data())
 }
 
+/// A sector dump of an MFS floppy, named as a disk image (Blue Chip's
+/// Baron.dsk): the signature alone is too weak for a file of any name.
+private func looksLikeMFS(_ b: [UInt8]) -> Bool { b.count >= 1026 && b[1024] == 0xD2 && b[1025] == 0xD7 }
+
 private let diskExtensions: Set<String> = ["img", "image", "dsk", "dc42", "iso", "toast", "hfs", "cdr", "disk"]
 
 /// An HFS signature where a raw volume or a DiskCopy 4.2 image would have one.
 private func looksLikeDiskData(_ b: [UInt8]) -> Bool {
+    // An HFS volume ('BD'), or in a Disk Copy image an MFS one ($D2D7: a
+    // 400K floppy of 1984-86).
+    let volume = { (at: Int) in
+        b.count >= at + 2 && ((b[at] == 0x42 && b[at + 1] == 0x44) || (b[at] == 0xD2 && b[at + 1] == 0xD7))
+    }
     if b.count >= 1026 && b[1024] == 0x42 && b[1025] == 0x44 { return true }
     if b.count >= 1026 && b[0] == 0x45 && b[1] == 0x52 && b[512] == 0x50 && b[513] == 0x4D { return true }
-    return b.count >= 84 + 1026 && b[0] <= 63 && b[82] == 0x01 && b[83] == 0x00 &&
-        b[84 + 1024] == 0x42 && b[84 + 1025] == 0x44
+    return b.count >= 84 + 1026 && b[0] <= 63 && b[82] == 0x01 && b[83] == 0x00 && volume(84 + 1024)
 }
 
 func fourCCString(_ code: UInt32) -> String {
@@ -174,7 +182,8 @@ func classify(_ path: String) -> InputKind {
         if appledouble_read(path, &f, &err, err.count) {
             defer { mac_file_free(&f) }
             let name = (path as NSString).lastPathComponent
-            if isMacDiskImage(type: mac_file_type(&f), creator: mac_file_creator(&f)) || looksLikeDiskData(prefix) {
+            if isMacDiskImage(type: mac_file_type(&f), creator: mac_file_creator(&f)) || looksLikeDiskData(prefix) ||
+                (diskExtensions.contains(ext) && looksLikeMFS(prefix)) {
                 return .diskImage
             }
             if isMacArchive(type: mac_file_type(&f), creator: mac_file_creator(&f), name: name, data: prefix) {
@@ -185,7 +194,7 @@ func classify(_ path: String) -> InputKind {
     }
     if archiveExtensions.contains(ext) || looksLikeArchiveData(prefix) { return .archive }
     if isUDIF(path) { return .diskImage }
-    if diskExtensions.contains(ext) && looksLikeDiskData(prefix) { return .diskImage }
+    if diskExtensions.contains(ext) && (looksLikeDiskData(prefix) || looksLikeMFS(prefix)) { return .diskImage }
     if looksLikeDiskData(prefix) { return .diskImage }
     return .plain
 }
@@ -275,7 +284,7 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
         }
     }
     guard let names2 = try? fm.contentsOfDirectory(atPath: dir) else { return }
-    for name in names2.sorted() where !name.hasPrefix("._") && name != ".classic-source" {
+    for name in names2.sorted() where !name.hasPrefix("._") && !name.hasPrefix(".classic-") {
         let path = dir + "/" + name
         var isDir: ObjCBool = false
         fm.fileExists(atPath: path, isDirectory: &isDir)
@@ -651,7 +660,35 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
     let ok = hfs_extract(v, root, keepFn, noteFn, Unmanaged.passUnretained(ctx).toOpaque(), &err, err.count)
     notes += ctx.notes
     guard ok else { throw IngestError.diskImage(path, cError(err)) }
+    keepFloppy(path, in: root)
     return root
+}
+
+/// A floppy disk's image (a sector dump of 400K, 720K, 800K or 1440K, or
+/// Disk Copy 4.2 with its tags) is kept beside the volume it was, as
+/// .classic-floppy: a program run from it then finds its disk in the
+/// floppy drive, as its key-disk check expects (`floppyFor`).
+func keepFloppy(_ path: String, in root: String) {
+    let sizes: Set<Int> = [409_600, 737_280, 819_200, 1_474_560]
+    guard let a = try? FileManager.default.attributesOfItem(atPath: path),
+          let n = (a[.size] as? NSNumber)?.intValue else { return }
+    var floppy = sizes.contains(n)
+    if !floppy, n > 84, let h = FileHandle(forReadingAtPath: path) {
+        let head = h.readData(ofLength: 84)
+        try? h.close()
+        if head.count == 84, head[82] == 1, head[83] == 0 { // Disk Copy 4.2's 0x0100
+            let be32 = { (o: Int) in head[o..<o + 4].reduce(0) { $0 << 8 | Int($1) } }
+            floppy = sizes.contains(be32(64)) && 84 + be32(64) + be32(68) == n
+        }
+    }
+    if floppy { try? FileManager.default.copyItem(atPath: path, toPath: root + "/.classic-floppy") }
+}
+
+/// The floppy image kept with the volume an application is on (keepFloppy).
+func floppyFor(app: String) -> String? {
+    guard let (root, _) = volumeRoot(containing: app) else { return nil }
+    let f = root + "/.classic-floppy"
+    return FileManager.default.fileExists(atPath: f) ? f : nil
 }
 
 

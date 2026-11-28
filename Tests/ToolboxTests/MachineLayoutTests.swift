@@ -117,11 +117,11 @@ extension BlueBox {
         }
 
         /// The default machine is unchanged by all this: a 68040 and the
-        /// flat 32-bit space, the JIT allowed; with --cpu 68000 Blue Box's
+        /// flat 32-bit space; with --cpu 68000 Blue Box's
         /// own 24-bit layout, the chips at $F00000.
         @Test func defaultMachineKeepsItsLayout() {
             launchTestApp(sizeFlags: 0x0080)
-            #expect(!g_mem_24bit && g_cpu!.pointee.model == 68040 && !g_hw_jit_off)
+            #expect(!g_mem_24bit && g_cpu!.pointee.model == 68040)
             #expect(gestalt("mach") == 35 && rd16(UInt32(LM_SCSIFlags)) == 0xFC00)
             machine_set_cpu(68000)
             defer { machine_set_cpu(68040) }

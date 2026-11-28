@@ -88,6 +88,14 @@ void cpu_set_model(cpu68k *c, int model, int fpu);
  * 0), as FlushInstructionCache, CACR's clear bits and the Toolbox's own
  * stores into code make it. */
 void cpu_icache_flush(cpu68k *c, uint32_t addr, uint32_t len);
+/* The cache as the JIT's recent fetches left it (n ranges of guest code
+ * (address, bytes), oldest first), if it holds any of [lo, hi): then it
+ * is filled so, from memory (which the store about to change it hasn't
+ * yet), and true. */
+bool cpu_icache_recall(cpu68k *c, const uint32_t (*fetched)[2], int n, uint32_t lo, uint32_t hi);
+/* A 68000's cycles are counted (accurate timing, machine.c): the
+ * interpreter runs it then, the JIT keeping no cycles. */
+extern bool cpu_cycles_counted;
 void cpu_halt(cpu68k *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 /* The 68k emulator of a PowerPC Mac took some of coprocessor 7's line-F
@@ -133,6 +141,10 @@ void cpu_jit_cache_counts(uint64_t *records, uint64_t *bytes);
  * a scratch area of memory (at `scratch`, 512 KB) compared.  Returns the
  * number of mismatches; describes the first in `why`. */
 int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen);
+/* The same for a processor model (68000, 68020, 68030 or 68040), with CACR
+ * as given (a 68020's or 68030's cache on or off). */
+int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, int model, uint32_t cacr,
+                           char *why, int whylen);
 
 /* Disassemble one instruction at addr into buf; returns its length in bytes. */
 int cpu_disasm(uint32_t addr, char *buf, int bufsize);

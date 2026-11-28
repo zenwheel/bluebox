@@ -37704,6 +37704,20 @@ static void ppcglue_SBGetDetachedIndString(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_SPBGetDefaultDevice(ppc_cpu *c)
+{
+    gaddr a_deviceName = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_SPBGetDefaultDevice(a_deviceName);
+    c->pc = c->lr;
+}
+
+static void ppcglue_SPBSetDefaultDevice(ppc_cpu *c)
+{
+    gaddr a_deviceName = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_SPBSetDefaultDevice(a_deviceName);
+    c->pc = c->lr;
+}
+
 static void ppcglue_AEManagerInfo(ppc_cpu *c)
 {
     int32_t a_keyWord = (int32_t)c->gpr[3];
@@ -44669,6 +44683,7 @@ const ppc_export ppc_exports[] = {
     {"SOffsetData", ppcglue_SOffsetData},
     {"SPBBytesToMilliseconds", ppcglue_SPBBytesToMilliseconds},
     {"SPBCloseDevice", ppcglue_SPBCloseDevice},
+    {"SPBGetDefaultDevice", ppcglue_SPBGetDefaultDevice},
     {"SPBGetDeviceInfo", ppcglue_SPBGetDeviceInfo},
     {"SPBGetIndexedDevice", ppcglue_SPBGetIndexedDevice},
     {"SPBGetRecordingStatus", ppcglue_SPBGetRecordingStatus},
@@ -44678,6 +44693,7 @@ const ppc_export ppc_exports[] = {
     {"SPBRecord", ppcglue_SPBRecord},
     {"SPBRecordToFile", ppcglue_SPBRecordToFile},
     {"SPBResumeRecording", ppcglue_SPBResumeRecording},
+    {"SPBSetDefaultDevice", ppcglue_SPBSetDefaultDevice},
     {"SPBSetDeviceInfo", ppcglue_SPBSetDeviceInfo},
     {"SPBSignInDevice", ppcglue_SPBSignInDevice},
     {"SPBSignOutDevice", ppcglue_SPBSignOutDevice},

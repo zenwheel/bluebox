@@ -18,7 +18,6 @@ BB_HOST void (*g_mem_remap_fn)(void *lo, size_t len);
 void (*g_watch_fn)(gaddr a, uint32_t len);
 
 uint8_t g_hw_map[4096];
-bool g_hw_jit_off;
 uint32_t (*g_hw_read)(gaddr a, int size);
 void (*g_hw_write)(gaddr a, int size, uint32_t v);
 
@@ -62,7 +61,8 @@ void mem_code_written(gaddr a, uint32_t len)
 {
     uint32_t first = a >> CODE_MAP_SHIFT, last = (gaddr)(a + len - 1) >> CODE_MAP_SHIFT;
     uint8_t m = 0;
-    for (uint32_t r = first;; r++) {
+    /* (A store at the top of the space wraps round to its bottom.) */
+    for (uint32_t r = first;; r = (r + 1) & (CODE_MAP_SIZE - 1)) {
         m |= g_code_map[r];
         if (r == last)
             break;

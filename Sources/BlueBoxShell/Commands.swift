@@ -1485,13 +1485,20 @@ func runCommand(_ args: [String], resume: String? = nil) {
         }
     }
     launchDocs.forEach { free($0) }
-    if let (root, name) = volumeRoot(containing: app) { machine_mount_folder(root, name) }
+    // A floppy's volume with its image in the drive is on drive 1, as the
+    // disk was in the internal drive.
+    let floppyVolume = floppyImage == nil && floppyFor(app: app) != nil
+    if let (root, name) = volumeRoot(containing: app) {
+        if floppyVolume { machine_mount_floppy_folder(root, name) } else { machine_mount_folder(root, name) }
+    }
     if appleShares.isEmpty, let s = saved.appleShare, !s.isEmpty { appleShares = [s] }
     if !appleShares.isEmpty { atexit { machine_close_appleshares() } }
     for spec in appleShares {
         var aerr = [CChar](repeating: 0, count: 256)
         guard machine_mount_appleshare(spec, &aerr, aerr.count) else { fail(str(aerr)) }
     }
+    // A program from a floppy's image has that disk in the drive.
+    if floppyImage == nil, let f = floppyFor(app: app) { floppyImage = f }
     if let floppyImage {
         var ferr = [CChar](repeating: 0, count: 256)
         guard machine_set_floppy(floppyImage, &ferr, ferr.count) else { fail(str(ferr)) }

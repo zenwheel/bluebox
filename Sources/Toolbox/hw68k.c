@@ -13,18 +13,21 @@
  *            flag and enable registers, the 60 Hz vertical retrace (CA1)
  *            and the one-second interrupt (CA2), port A's screen and sound
  *            page and volume bits, port B's sound-off, mouse button and
- *            ADB lines; its interrupts reach a program's own handler in the
- *            Lvl1DT table or at the level 1 vector.
+ *            ADB lines, the shift register with the Plus's keyboard on it;
+ *            its interrupts reach a program's own handler in the Lvl1DT
+ *            table or at the level 1 vector.
  *   SCC      the 8530's two channels with its register-pointer protocol,
- *            polled; channel A is the modem port and B the printer port,
- *            each on Blue Box's serial port (serial.c).
- *   IWM      the floppy chip, with the machine's internal drive on it
- *            and no disk in the drive.
+ *            polled or with receive and transmit interrupts to Lvl2DT or
+ *            the level 2 vector; channel A is the modem port and B the
+ *            printer port, each on Blue Box's serial port (serial.c).
+ *   IWM      the floppy chip, with the machine's internal drive on it,
+ *            empty or with the disk image sony.c has, read as the GCR
+ *            nibbles of its tracks at the drive's speed.
  *
- * The 68k JIT's loads and stores reach them as the interpreter's do, but
- * a machine chosen by name still runs interpreted: a device read inside a
- * translated block sees the instruction count of the block's start, and
- * the programs that want such a machine time themselves by the chips.
+ * The 68k JIT's loads and stores reach them as the interpreter's do, a
+ * device read inside a translated block seeing the instruction count the
+ * interpreter would (m68k_jit.c), so a machine chosen by name runs
+ * translated too.
  */
 #include <stdio.h>
 #include <string.h>
@@ -122,6 +125,8 @@ static uint16_t t1_counter(uint64_t now)
     return (uint16_t)(via.t1l - e);
 }
 
+static void kbd_update(uint64_t ns);
+
 static void via_update(void)
 {
     uint64_t ns = machine_time_ns(), now = via_clock_at(ns); /* one read a pump */
@@ -153,6 +158,7 @@ static void via_update(void)
         via.ifr |= ifCA2;
     }
     via.last_ns = ns;
+    kbd_update(ns);
 }
 
 /* A program polling the VIA in a tight loop is waiting for time to pass:
@@ -194,6 +200,114 @@ static void via_polled(void)
     if (next > ns)
         machine_skip_time(next - ns);
     machine_advance_ticks();
+}
+
+/* ------------------------------------------------------------------ */
+/* The Plus's keyboard on the VIA's shift register */
+
+/* The Macintosh Plus keyboard (M0110A) talks to the VIA's shift register,
+ * clocked by the keyboard on CB1: the Mac writes a command with the
+ * register shifting out (ACR's shift mode 7), the keyboard clocks it in
+ * (the SR interrupt flag set), and its answer comes back with the
+ * register shifting in (mode 3), the flag set again when it is there.
+ * Inquiry ($10) waits up to a quarter of a second for a key; Instant
+ * ($14) answers at once; Model Number ($16) gives the model; Test ($36)
+ * an ACK.  A key's transition is its code shifted left with bit 0 set,
+ * bit 7 set when it goes up; a keypad key comes as $79 and then (on the
+ * next Instant) its own.  The keys are the ones KeyMap holds, as the
+ * events left it; a transition is a difference from what was answered
+ * last.  Only programs that talk to the keyboard themselves see this:
+ * Blue Box's Toolbox doesn't use it.  (The SE's and later keyboards are
+ * ADB's, not modelled here.) */
+enum { kbInquiry = 0x10, kbInstant = 0x14, kbModel = 0x16, kbTest = 0x36,
+       kbNull = 0x7B, kbACK = 0x7D, kbKeypad = 0x79, kbModelM0110A = 0x0B };
+static struct {
+    uint8_t told[16];   /* the keys as last answered */
+    uint8_t cmd;
+    bool waiting;       /* a command sent, its answer not yet in SR */
+    uint64_t due_ns;    /* when the answer comes */
+    int16_t second;     /* a keypad key's code, after its $79 (-1: none) */
+    bool started;
+} kbd = { .second = -1 };
+
+static bool keypad_code(int k) { return k >= 0x41 && k <= 0x5C && k != 0x48 && k != 0x4A && k != 0x50; }
+
+/* The next transition, or kbNull. */
+static uint8_t kbd_transition(void)
+{
+    if (kbd.second >= 0) {
+        uint8_t b = (uint8_t)kbd.second;
+        kbd.second = -1;
+        return b;
+    }
+    uint8_t now[16];
+    gget(now, LM_KeyMap, sizeof now);
+    for (int k = 0; k < 128; k++) {
+        uint8_t bit = (uint8_t)(1u << (k & 7));
+        if (((now[k >> 3] ^ kbd.told[k >> 3]) & bit) == 0)
+            continue;
+        kbd.told[k >> 3] ^= bit;
+        uint8_t t = (uint8_t)((k & 0x3F) << 1 | 1 | (now[k >> 3] & bit ? 0 : 0x80));
+        if (keypad_code(k)) {
+            kbd.second = t;
+            return kbKeypad;
+        }
+        return t;
+    }
+    return kbNull;
+}
+
+static bool kbd_has_key(void)
+{
+    if (kbd.second >= 0)
+        return true;
+    uint8_t now[16];
+    gget(now, LM_KeyMap, sizeof now);
+    return memcmp(now, kbd.told, sizeof now) != 0;
+}
+
+static bool sr_shifting_out(void) { return ((via.acr >> 2) & 7) == 7; }
+static bool sr_shifting_in(void) { return ((via.acr >> 2) & 7) == 3; }
+
+/* A command written to the shift register. */
+static void kbd_command(uint8_t cmd)
+{
+    if (machine->adb || !sr_shifting_out())
+        return;
+    if (!kbd.started) { /* the keys down before the first command don't count */
+        gget(kbd.told, LM_KeyMap, sizeof kbd.told);
+        kbd.started = true;
+    }
+    kbd.cmd = cmd;
+    kbd.waiting = true;
+    uint64_t now = machine_time_ns();
+    /* clocked out in a millisecond or so; the answer a little after */
+    kbd.due_ns = now + 2000000u;
+    if (cmd == kbInquiry && !kbd_has_key())
+        kbd.due_ns = now + 250000000u;
+    via.ifr |= ifSR; /* the eight bits gone */
+}
+
+/* The keyboard's answer, once due, with the register shifting in. */
+static void kbd_update(uint64_t ns)
+{
+    if (!kbd.waiting || machine->adb || !sr_shifting_in())
+        return;
+    if (kbd.cmd == kbInquiry && ns < kbd.due_ns && kbd_has_key())
+        kbd.due_ns = ns; /* a key pressed while it waited: at once */
+    if (ns < kbd.due_ns)
+        return;
+    uint8_t r;
+    switch (kbd.cmd) {
+    case kbInquiry:
+    case kbInstant: r = kbd_transition(); break;
+    case kbModel: r = kbModelM0110A; break;
+    case kbTest: r = kbACK; break;
+    default: r = kbNull; break;
+    }
+    via.sr = r;
+    via.ifr |= ifSR;
+    kbd.waiting = false;
 }
 
 /* The mouse button, for port B bit 3 (clear while pressed). */
@@ -290,8 +404,15 @@ static void via_write(int reg, uint8_t v)
         via.t2_start = via_clock();
         via.t2_on = true;
         break;
-    case vSR: via.sr = v; via.ifr &= (uint8_t)~ifSR; break;
-    case vACR: via.acr = v; break;
+    case vSR:
+        via.sr = v;
+        via.ifr &= (uint8_t)~ifSR;
+        kbd_command(v);
+        break;
+    case vACR:
+        via.acr = v;
+        kbd_update(machine_time_ns());
+        break;
     case vPCR: via.pcr = v; break;
     case vIFR: via.ifr &= (uint8_t)~(v & 0x7F); break;
     case vIER:
@@ -362,6 +483,30 @@ static void scc_reset_channel(scc_chan *c)
     c->wr[4] = 0x04;
 }
 
+/* The SCC's interrupts: a channel's receiver with a character waiting
+ * (WR1's receive interrupt mode not 0), its transmitter emptied after a
+ * character was sent (WR1 bit 1, until WR0's Reset Tx Int Pending), with
+ * WR9's master enable; RR3's bits as the 8530 sets them (B's ext/status,
+ * transmit, receive in bits 0-2, A's in 3-5).  Ext/status changes don't
+ * happen here: the lines don't move. */
+static uint8_t scc_chan_pending(int ch)
+{
+    scc_chan *c = &scc[ch];
+    uint8_t p = 0;
+    if ((c->wr[1] & 0x02) && c->tx_pending_int)
+        p |= 2;
+    if ((c->wr[1] & 0x18) && c->opened && serial_port_available(chan_port(ch)) > 0)
+        p |= 4;
+    return p;
+}
+
+static uint8_t scc_pending(void)
+{
+    if (!(scc[0].wr[9] & 0x08)) /* MIE */
+        return 0;
+    return (uint8_t)(scc_chan_pending(0) | scc_chan_pending(1) << 3);
+}
+
 static uint8_t scc_read_reg(int ch, int r)
 {
     scc_chan *c = &scc[ch];
@@ -380,7 +525,7 @@ static uint8_t scc_read_reg(int ch, int r)
     }
     case 1: return 0x01 | 0x06; /* all sent, residue code */
     case 2: return c->wr[2];
-    case 3: return ch == 1 ? 0 : 0; /* interrupts pending: none */
+    case 3: return ch == 1 ? scc_pending() : 0; /* interrupts pending (channel A's RR3 only) */
     case 8: {
         uint8_t b = 0;
         scc_open(ch);
@@ -411,6 +556,7 @@ static void scc_write_reg(int ch, int r, uint8_t v)
         if (c->wr[5] & 0x08) { /* Tx enabled */
             serial_port_write(port, &v, 1);
         }
+        c->tx_pending_int = true; /* sent at once: the buffer empty again */
         return;
     case 9:
         if (v & 0xC0) { /* reset commands: channel B, channel A, or both */
@@ -456,6 +602,8 @@ static uint32_t scc_access(gaddr a, bool write, uint8_t v)
             int cmd = (v >> 3) & 7;
             c->ptr = (uint8_t)((v & 7) | (cmd == 1 ? 8 : 0));
             c->wr[0] = v & 0xC7;
+            if (cmd == 5) /* Reset Tx Int Pending */
+                c->tx_pending_int = false;
         } else {
             c->ptr = 0;
             scc_write_reg(ch, r, v);
@@ -467,7 +615,182 @@ static uint32_t scc_access(gaddr a, bool write, uint8_t v)
 }
 
 /* ------------------------------------------------------------------ */
-/* The IWM and the machine's internal floppy drive, with no disk in it */
+/* The IWM and the machine's internal floppy drive */
+
+/* The disk under the head, as the drive read it: GCR nibbles.  A program
+ * with its own disk routine (or a key-disk check reading the floppy
+ * through the IWM, timing it) reads the data register; the disk in the
+ * drive (sony.c's image) is laid out on each track as a 400K or 800K disk
+ * formatted by the Mac was: the zones of 12 down to 8 sectors a track,
+ * 2:1 interleaved, each sector an address field (D5 AA 96, track, sector,
+ * side, format, checksum, DE AA) and a data field (D5 AA AD, the sector
+ * number, its 12 tag bytes and 512 data bytes in the 3-to-4 encoding with
+ * its three running checksums, DE AA), sync bytes between.  The disk turns
+ * at the zone's speed (394 to 590 rpm), a nibble every 16 us passing under
+ * the head, so where a read lands follows the machine's clock, and the
+ * tachometer pulses 60 times a revolution; the latch holds a nibble once,
+ * a read before the next comes finding bit 7 clear. */
+static const uint8_t gcr6[64] = {
+    0x96, 0x97, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F, 0xA6, 0xA7, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB2, 0xB3,
+    0xB4, 0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xCB, 0xCD, 0xCE, 0xCF, 0xD3,
+    0xD6, 0xD7, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE5, 0xE6, 0xE7, 0xE9, 0xEA, 0xEB, 0xEC,
+    0xED, 0xEE, 0xEF, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
+};
+static const int zone_rpm[5] = { 394, 429, 472, 525, 590 };
+enum { NIBBLE_NS = 16000, TRACK_MAX = 12000 };
+
+static int track_sectors(int track) { return 12 - track / 16; }
+
+/* The 524 bytes of a sector (tags first) as 699 six-bit values and the 4
+ * of its checksum, the Sony driver's encoding. */
+static void nibblize(const uint8_t in[524], uint8_t out[699], uint8_t csum[4])
+{
+    uint8_t b1[175], b2[175], b3[175];
+    uint32_t c1 = 0, c2 = 0, c3 = 0;
+    int i = 0, j = 0;
+    for (;;) {
+        c1 = (c1 & 0xFF) << 1;
+        if (c1 & 0x100)
+            c1++;
+        uint8_t v = in[i++];
+        c3 += v;
+        if (c1 & 0x100) {
+            c3++;
+            c1 &= 0xFF;
+        }
+        b1[j] = (uint8_t)(v ^ c1);
+        v = in[i++];
+        c2 += v;
+        if (c3 > 0xFF) {
+            c2++;
+            c3 &= 0xFF;
+        }
+        b2[j] = (uint8_t)(v ^ c3);
+        if (i == 524)
+            break;
+        v = in[i++];
+        c1 += v;
+        if (c2 > 0xFF) {
+            c1++;
+            c2 &= 0xFF;
+        }
+        b3[j] = (uint8_t)(v ^ c2);
+        j++;
+    }
+    b3[174] = 0;
+    uint32_t c4 = ((c1 & 0xC0) >> 6) | ((c2 & 0xC0) >> 4) | ((c3 & 0xC0) >> 2);
+    int k = 0;
+    for (i = 0; i < 175; i++) {
+        out[k++] = (uint8_t)(((b1[i] & 0xC0) >> 2) | ((b2[i] & 0xC0) >> 4) | ((b3[i] & 0xC0) >> 6));
+        out[k++] = b1[i] & 0x3F;
+        out[k++] = b2[i] & 0x3F;
+        if (i != 174)
+            out[k++] = b3[i] & 0x3F;
+    }
+    csum[0] = (uint8_t)(c1 & 0x3F);
+    csum[1] = (uint8_t)(c2 & 0x3F);
+    csum[2] = (uint8_t)(c3 & 0x3F);
+    csum[3] = (uint8_t)(c4 & 0x3F);
+}
+
+/* The track under the head, made when the head, the side or the disk
+ * changes (a host cache, not machine state). */
+BB_HOST static struct {
+    uint8_t n[TRACK_MAX];
+    int len;               /* nibbles a revolution */
+    int track, side;
+    uint32_t generation;
+    bool valid;
+    uint64_t last;         /* the nibble the latch gave last */
+} head;
+
+static int track_build(int track, int side)
+{
+    uint32_t gen = sony_disk_generation();
+    if (head.valid && head.track == track && head.side == side && head.generation == gen)
+        return head.len;
+    head.valid = true;
+    head.track = track;
+    head.side = side;
+    head.generation = gen;
+    head.len = 0;
+    uint32_t size = sony_disk_size();
+    bool two = size > 409600;
+    if (!size || (side && !two))
+        return 0;
+    int spt = track_sectors(track);
+    /* the first logical sector of this track and side */
+    uint32_t first = 0;
+    for (int t = 0; t < track; t++)
+        first += (uint32_t)track_sectors(t) * (two ? 2 : 1);
+    first += (uint32_t)(side ? spt : 0);
+    /* 2:1 interleave: the physical order of the logical sectors */
+    int order[12], at = 0;
+    bool used[12] = { false };
+    for (int s = 0; s < spt; s++) {
+        while (used[at])
+            at = (at + 1) % spt;
+        order[at] = s;
+        used[at] = true;
+        at = (at + 2) % spt;
+    }
+    uint8_t *p = head.n;
+    int rev = (int)(60000000000ull / (uint64_t)zone_rpm[track / 16] / NIBBLE_NS);
+    uint8_t format = two ? 0x22 : 0x02;
+    for (int k = 0; k < spt; k++) {
+        int sec = order[k];
+        uint8_t tags[12];
+        const uint8_t *data = sony_sector_data(first + (uint32_t)sec, tags);
+        if (!data)
+            return 0;
+        for (int i = 0; i < 6; i++)
+            *p++ = 0xFF;
+        uint8_t t6 = (uint8_t)(track & 0x3F), sd = (uint8_t)((side ? 0x20 : 0) | (track >> 6));
+        *p++ = 0xD5; *p++ = 0xAA; *p++ = 0x96;
+        *p++ = gcr6[t6]; *p++ = gcr6[sec]; *p++ = gcr6[sd]; *p++ = gcr6[format & 0x3F];
+        *p++ = gcr6[(t6 ^ sec ^ sd ^ format) & 0x3F];
+        *p++ = 0xDE; *p++ = 0xAA;
+        for (int i = 0; i < 6; i++)
+            *p++ = 0xFF;
+        uint8_t in[524], nib[699], cs[4];
+        memcpy(in, tags, 12);
+        memcpy(in + 12, data, 512);
+        nibblize(in, nib, cs);
+        *p++ = 0xD5; *p++ = 0xAA; *p++ = 0xAD;
+        *p++ = gcr6[sec];
+        for (int i = 0; i < 699; i++)
+            *p++ = gcr6[nib[i]];
+        for (int i = 3; i >= 0; i--)
+            *p++ = gcr6[cs[i]];
+        *p++ = 0xDE; *p++ = 0xAA; *p++ = 0xFF;
+    }
+    int used_len = (int)(p - head.n);
+    while (used_len < rev && used_len < TRACK_MAX)
+        head.n[used_len++] = 0xFF; /* the gap at the track's end */
+    head.len = used_len;
+    return head.len;
+}
+
+/* The nibble passing under the head now (bit 7 clear: none new since the
+ * last read). */
+static uint8_t disk_nibble(int track, int side)
+{
+    int len = track_build(track, side);
+    if (!len)
+        return 0;
+    uint64_t at = machine_time_ns() / NIBBLE_NS;
+    if (at == head.last)
+        return head.n[at % (uint64_t)len] & 0x7F;
+    head.last = at;
+    return head.n[at % (uint64_t)len];
+}
+
+/* The tachometer: 60 pulses a revolution at the zone's speed. */
+static bool tach(int track)
+{
+    uint64_t half = 60000000000ull / (uint64_t)zone_rpm[track / 16] / 120u;
+    return (machine_time_ns() / half) & 1;
+}
 
 /* state: bit n of the 8 switch pairs (CA0-CA2, LSTRB, ENABLE, SELECT, Q6, Q7) */
 static struct { uint8_t state; uint8_t mode; } iwm;
@@ -475,31 +798,34 @@ static struct { int track; bool dir_out, motor; } drive; /* the internal drive *
 
 /* The drive's status line for the register CA2-CA0 and SEL (VIA port A
  * bit 5) choose, as a Sony drive answers: there, double-sided (and on a
- * SuperDrive, saying so and in GCR mode), with no disk, so not ready.
- * Nothing else is plugged in: drive 2 and a drive not enabled leave the
- * line high. */
+ * SuperDrive, saying so and in GCR mode), with the disk sony.c has in it
+ * or none.  Nothing else is plugged in: drive 2 and a drive not enabled
+ * leave the line high. */
+static bool disk_in(void) { return sony_disk_generation() && sony_sector_data(0, (uint8_t[12]){ 0 }) != NULL; }
+
 static bool drive_sense(void)
 {
     if (!(iwm.state & 0x10) || (iwm.state & 0x20))
         return true;
     int reg = (iwm.state & 7) | ((via.ora & 0x20) ? 8 : 0);
+    bool in = disk_in(), turning = in && drive.motor;
     switch (reg) {
     case 0x0: return drive.dir_out;  /* DIRTN: stepping outward */
     case 0x1: return true;           /* /STEP: no step under way */
     case 0x2: return !drive.motor;   /* /MOTORON */
     case 0x3: return false;          /* EJECT: not ejecting */
-    case 0x4: return true;           /* RDDATA0: nothing under the head */
+    case 0x4: return true;           /* RDDATA0 */
     case 0x5: return machine->superdrive; /* a 1.44 MB SuperDrive */
     case 0x6: return machine->superdrive; /* it reads MFM */
     case 0x7: return true;           /* SIDES: double-sided */
     case 0x8: return false;          /* /DRVIN: the drive is there */
-    case 0x9: return true;           /* /CSTIN: no disk in place */
-    case 0xA: return true;           /* /WRTPRT: (no disk to protect) */
+    case 0x9: return !in;            /* /CSTIN: a disk in place */
+    case 0xA: return true;           /* /WRTPRT: not write-protected */
     case 0xB: return drive.track != 0; /* /TK0 */
-    case 0xC: return true;           /* /TACH: no pulses, the motor still */
+    case 0xC: return turning ? tach(drive.track) : true; /* /TACH: pulses while it turns */
     case 0xD: return true;           /* RDDATA1 */
     case 0xE: return false;          /* MFM mode: off, in GCR */
-    default: return true;            /* /READY: not ready, no disk */
+    default: return !turning;        /* /READY: the disk turning */
     }
 }
 
@@ -521,7 +847,11 @@ static void drive_command(void)
             drive.track = 79;
         break;
     case 2: drive.motor = !ca2; break;      /* motor on, off */
-    default: break;                         /* eject: there is no disk */
+    case 3:                                 /* eject */
+        if (ca2)
+            sony_eject();
+        break;
+    default: break;
     }
 }
 
@@ -545,7 +875,10 @@ static uint32_t iwm_access(gaddr a, bool write, uint8_t v)
         return (uint32_t)((drive_sense() ? 0x80 : 0) | (iwm.mode & 0x1F) | ((iwm.state & 0x10) ? 0x20 : 0));
     if (q7 && !q6) /* write handshake: ready, underrun clear */
         return 0xC0;
-    return 0xFF; /* read data: nothing under the head */
+    /* read data: the disk under the head, while the drive turns it */
+    if ((iwm.state & 0x10) && !(iwm.state & 0x20) && drive.motor && disk_in())
+        return disk_nibble(drive.track, (via.ora & 0x20) ? 1 : 0);
+    return 0xFF;
 }
 
 /* ------------------------------------------------------------------ */
@@ -722,7 +1055,7 @@ static bool program_code(gaddr a)
 /* Call a handler that ends in RTE (a level 1 interrupt handler) from
  * interrupt-time code: the frame of the exception, the handler's RTE
  * returning to the stub that ends the call. */
-static void interrupt_to(gaddr handler)
+static void interrupt_to(gaddr handler, uint16_t vector_offset)
 {
     cpu68k *c = g_cpu;
     if (!tramp) {
@@ -734,7 +1067,7 @@ static void interrupt_to(gaddr handler)
     gaddr p = tramp;
     wr16(p, 0x2E1F); p += 2;                    /* MOVE.L (SP)+,D7 */
     if (frame_word) {
-        wr16(p, 0x3F3C); wr16(p + 2, 0x0064); p += 4; /* MOVE.W #$64,-(SP): format 0, vector 25 */
+        wr16(p, 0x3F3C); wr16(p + 2, vector_offset); p += 4; /* MOVE.W #offset,-(SP): format 0 */
     }
     wr16(p, 0x2F07); p += 2;                    /* MOVE.L D7,-(SP) */
     wr16(p, 0x40E7); p += 2;                    /* MOVE.W SR,-(SP) */
@@ -755,7 +1088,7 @@ static void via_interrupts(void)
     gaddr v1 = rd32(0x64);
     if (program_code(v1)) {
         /* a program that took the level 1 vector over handles all of it */
-        interrupt_to(v1);
+        interrupt_to(v1, 0x64); /* vector 25 */
     } else {
         for (int bit = 0; bit < 7; bit++) {
             if (!(pend & (1 << bit)))
@@ -763,6 +1096,38 @@ static void via_interrupts(void)
             gaddr h = rd32(LM_Lvl1DT + (gaddr)bit * 4);
             if (program_code(h))
                 time_interrupt_call(h, 0, 0);
+        }
+    }
+    in_hw_interrupt = false;
+}
+
+/* The SCC's: to a program's level 2 vector ($68), or its handlers in
+ * Lvl2DT (channel B's transmit, ext/status, receive and special receive
+ * entries, then channel A's), called as the ROM's dispatcher called them
+ * with A0 the channel's control read address and A1 its write address.
+ * Each pending source once a pump: a handler that leaves its condition
+ * pending is called again next time, not in a loop. */
+static void scc_interrupts(void)
+{
+    uint8_t pend = scc_pending();
+    if (!pend || in_hw_interrupt)
+        return;
+    in_hw_interrupt = true;
+    gaddr v2 = rd32(0x68);
+    if (program_code(v2)) {
+        interrupt_to(v2, 0x68); /* vector 26 */
+    } else {
+        static const int entry[3] = { 1, 0, 2 }; /* ext/status, transmit, receive */
+        for (int ch = 1; ch >= 0; ch--) { /* A first, as the 8530's priority */
+            for (int k = 0; k < 3; k++) {
+                if (!(pend & (1 << (k + (ch == 1 ? 3 : 0)))))
+                    continue;
+                gaddr h = rd32(LM_Lvl2DT + (gaddr)((ch == 1 ? 4 : 0) + entry[k]) * 4);
+                if (program_code(h)) {
+                    gaddr off = ch == 1 ? 2 : 0;
+                    time_interrupt_call(h, rd32(LM_SCCRd) + off, rd32(LM_SCCWr) + off);
+                }
+            }
         }
     }
     in_hw_interrupt = false;
@@ -782,6 +1147,7 @@ void hw_pump(void)
     via_update();
     hw_sound_pump();
     via_interrupts();
+    scc_interrupts();
 }
 
 /* ------------------------------------------------------------------ */
@@ -796,6 +1162,8 @@ void hw_boot(void)
     memset(&iwm, 0, sizeof iwm);
     memset(&drive, 0, sizeof drive);
     memset(spare_regs, 0, sizeof spare_regs);
+    memset(&kbd, 0, sizeof kbd);
+    kbd.second = -1;
     scc_reset_channel(&scc[0]);
     scc_reset_channel(&scc[1]);
     via.ora = 0x7F;       /* main pages, full volume */
@@ -809,7 +1177,6 @@ void hw_boot(void)
     default_level1 = rd32(0x64);
     g_hw_read = hw_read_cb;
     g_hw_write = hw_write_cb;
-    g_hw_jit_off = chosen;
 
     const hw_profile *m = machine;
     if (m->compact_io) {

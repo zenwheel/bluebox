@@ -455,3 +455,26 @@
         type: INTEGER
     dispatcher: ControlStripDispatch
     selector: 0x0506
+
+# The Sound Input Manager's default input device, by name: routines 0x50
+# and 0x54, which Universal Interfaces leave out between SetupAIFFHeader
+# and ParseAIFFHeader.  System 6.0.8's Sound control panel asks the first
+# for the name to highlight in its list of input devices (and couldn't
+# start without it).
+- function:
+    name: SPBGetDefaultDevice
+    return: OSErr
+    args:
+      - name: deviceName
+        type: Ptr
+    dispatcher: SoundDispatch
+    selector: 0x02500014
+
+- function:
+    name: SPBSetDefaultDevice
+    return: OSErr
+    args:
+      - name: deviceName
+        type: Ptr
+    dispatcher: SoundDispatch
+    selector: 0x02540014

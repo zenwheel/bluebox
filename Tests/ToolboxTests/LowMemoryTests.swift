@@ -453,6 +453,29 @@ extension BlueBox {
             #expect(tb_FSMakeFSSpec(-2, 65546, name, spec) == 0)
         }
 
+        /// A floppy's volume, its image in the drive, is on drive 1 with the
+        /// Sony driver, as the disk in the internal drive was (Flight
+        /// Simulator 1.0 checks the default volume's vcbDrvNum).
+        @Test func aFloppysVolumeIsOnDriveOne() {
+            let dir = tempDir()
+            FileManager.default.createFile(atPath: dir.appendingPathComponent("Readme").path, contents: Data("hi".utf8))
+            machine_mount_floppy_folder(dir.path, "Flight")
+            launchTestApp()
+            _ = initToolbox()
+            let pb = tb_NewPtr(Int32(HVolumeParam_SIZEOF), false, true)
+            wr16(pb + UInt32(VolumeParam_ioVolIndex_off), 2)
+            #expect(tb_PBHGetVInfo(pb, false) == 0)
+            #expect(rd16(pb + UInt32(HVolumeParam_ioVDrvInfo_off)) == 1)
+            #expect(Int16(bitPattern: rd16(pb + UInt32(HVolumeParam_ioVDRefNum_off))) == -5)
+            var found = false
+            var v = rd32(UInt32(LM_VCBQHdr) + 2)
+            while v != 0 {
+                if rd16(v + UInt32(VCB_vcbDrvNum_off)) == 1 { found = true }
+                v = rd32(v)
+            }
+            #expect(found)
+        }
+
         /// The volume counts its files and folders, as programs that show a
         /// search's progress against them divide by their sum (CatFinder).
         @Test func theVolumeCountsItsFilesAndFolders() {

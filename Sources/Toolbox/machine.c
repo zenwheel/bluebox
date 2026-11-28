@@ -1576,6 +1576,7 @@ run_status machine_run(uint64_t max)
      * program timing a loop by Ticks sees them change within a tick. */
     const uint64_t slice = timed_68000() ? 2000 : 20000;
     uint64_t done = 0;
+    cpu_cycles_counted = timed_68000();
     screen_dirty_machine_thread();
     while (!cpu.halted && done < max) {
         machine_pause_point(); /* suspended: no instructions, no time */

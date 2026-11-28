@@ -101,21 +101,28 @@ extension BlueBox {
             return h
         }
 
-        func run68k(_ name: String, _ code: [UInt16], _ setup: (inout cpu68k) -> Void) {
+        func run68k(_ name: String, _ code: [UInt16], model: Int32 = 68040, cacr: UInt32 = 0, jit: Bool = true,
+                    _ setup: (inout cpu68k) -> Void) {
             guard cpu_jit_available() else { return }
             for (i, w) in code.enumerated() { wr16(Self.codeAt + UInt32(i * 2), w) }
             var c = cpu68k()
             cpu_init(&c)
-            c.model = 68040
+            if model == 68040 {
+                c.model = 68040
+            } else {
+                cpu_set_model(&c, model, model == 68000 ? 0 : 68881)
+                c.cacr = cacr
+            }
             c.pc = Self.codeAt
             c.a.7 = 0x6002_0000
             setup(&c)
-            cpu_jit_enabled = true
+            cpu_jit_enabled = jit
             let t0 = Date()
-            let ran = cpu_run(&c, Self.count)
+            let ran = cpu_run(&c, jit ? Self.count : Self.count / 10)
             let dt = Date().timeIntervalSince(t0)
             cpu_jit_enabled = false
             report(name, dt, ran, m68kSum(c))
+            cpu_set_model(&c, 68040, 68040) // (let the one instruction cache go)
         }
 
         /// MOVE.L (A0)+,D1; ADD.L D1,D0; MOVE.L D0,(A1)+; CMPA.L A2,A0;
@@ -134,6 +141,28 @@ extension BlueBox {
                 c.a.2 = Self.dataAt + 0x1000
                 c.a.3 = Self.dataAt
                 c.a.4 = Self.outAt
+            }
+        }
+
+        /// The same on a 68000 and on a 68020 with its cache on, through the
+        /// JIT and (a tenth as long) the interpreter.
+        @Test(arguments: [(68000, 0), (68020, 1)] as [(Int32, UInt32)])
+        func m68kIntegerModels(model: Int32, cacr: UInt32) {
+            guard Self.on else { return }
+            bootMachine()
+            for i in 0..<1024 { wr32(Self.dataAt + UInt32(i * 4), UInt32(truncatingIfNeeded: i &* 2_654_435_761 >> 7)) }
+            let code: [UInt16] = [
+                0x2218, 0xD081, 0x22C0, 0xB1CA, 0x6604, 0x204B, 0x224C, 0x6106, 0x51CA, 0xFFEE, 0x60EA,
+                0x5283, 0xB183, 0x4E75,
+            ]
+            for jit in [true, false] {
+                run68k("\(model)\(jit ? "" : "-i")", code, model: model, cacr: cacr, jit: jit) { c in
+                    c.a.0 = Self.dataAt
+                    c.a.1 = Self.outAt
+                    c.a.2 = Self.dataAt + 0x1000
+                    c.a.3 = Self.dataAt
+                    c.a.4 = Self.outAt
+                }
             }
         }
 
@@ -176,6 +205,11 @@ extension BlueBox {
                     let bad = cpu_jit_selftest(UInt32(seed) &* 2_246_822_519, 4000, 0x5000_0000, 0x6000_0000, &why,
                                                Int32(why.count))
                     #expect(bad == 0, "68k seed \(seed): \(bad) mismatches; first: \(String(cString: why))")
+                    for (model, cacr) in [(68000, 0), (68020, 1), (68030, 0x11)] as [(Int32, UInt32)] {
+                        let bad = cpu_jit_selftest_model(UInt32(seed) &* 2_246_822_519, 2000, 0x5000_0000, 0x6000_0000,
+                                                         model, cacr, &why, Int32(why.count))
+                        #expect(bad == 0, "\(model) seed \(seed): \(bad) mismatches; first: \(String(cString: why))")
+                    }
                 }
             }
         }

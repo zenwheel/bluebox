@@ -231,14 +231,11 @@ static bool run_one(const char *name, const state *in, const state *out, char *w
     else
         cpu_step(&c);
 
-    /* A 68000 address error (an odd word or long access): counted apart,
-     * and the interpreter's alone (a 68000 never runs through the JIT). */
+    /* A 68000 address error (an odd word or long access): counted apart.
+     * Through the JIT, the translated code leaves for the interpreter at
+     * the instruction, which takes it. */
     uint32_t v3 = vec3(in);
     *addr_error = v3 != 0xFFFFFFFFu && out->pc == v3;
-    if (*addr_error && sst_jit) {
-        *skip = true;
-        goto clean;
-    }
 
     uint32_t usp = (c.sr & SR_S) ? c.usp : c.a[7];
     uint32_t ssp = (c.sr & SR_S) ? c.a[7] : c.isp;

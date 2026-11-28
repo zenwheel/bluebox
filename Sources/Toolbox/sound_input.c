@@ -243,6 +243,27 @@ int16_t tb_SPBGetIndexedDevice(int16_t count, gaddr name, gaddr iconp)
     return noErr;
 }
 
+/* The default input device (private routines 0x50 and 0x54, the Sound
+ * control panel's): the one there is. */
+int16_t tb_SPBGetDefaultDevice(gaddr name)
+{
+    if (name)
+        put_pstring(name, device_name);
+    return noErr;
+}
+
+int16_t tb_SPBSetDefaultDevice(gaddr name)
+{
+    if (!name || !rd8(name))
+        return noErr;
+    char s[256];
+    int n = rd8(name);
+    for (int i = 0; i < n; i++)
+        s[i] = (char)rd8(name + 1 + (gaddr)i);
+    s[n] = 0;
+    return strcmp(s, device_name) ? siBadSoundInDevice : noErr;
+}
+
 /* SPBOpenDevice(deviceName, permission, *inRefNum): nil or "Built-in". */
 int16_t tb_SPBOpenDevice(gaddr name, int16_t permission, gaddr refnum)
 {

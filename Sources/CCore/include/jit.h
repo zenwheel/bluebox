@@ -160,6 +160,15 @@ typedef struct jit_ctx {
     uint32_t keep[4];        /* values kept across a helper call */
     uint32_t killed;         /* a block was dropped since entry (a store
                                 into code: the running block may be stale) */
+    /* The budget as it stands at the instruction calling a helper (the
+     * block's later instructions added back), so the helper can tell the
+     * instruction count to the clock: a device or the interpreter asked
+     * mid-block sees the time the interpreter would have. */
+    int64_t budget_at;
+    /* The blocks a 68020 or 68030 entered last, (pc, bytes) each, the
+     * instruction cache's recent fetches (m68k_jit.c). */
+    uint32_t ring_at;
+    uint32_t ring[2 * 32];
     void *helper[JIT_MAX_HELPERS]; /* the translator's */
 } jit_ctx;
 

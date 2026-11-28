@@ -85,14 +85,23 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
     snprintf(why, (size_t)whylen, "no JIT on this host");
     return -1;
 }
+int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, int model, uint32_t cacr,
+                           char *why, int whylen)
+{
+    snprintf(why, (size_t)whylen, "no JIT on this host");
+    return -1;
+}
 
 #else
 
 #include "jit_a64.h"
 
+extern bool cpu68k_ic_bypass;
+extern void (*cpu68k_ic_jit_written)(gaddr lo, gaddr hi);
+
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, MAX_BYTES = 512, CODE_SIZE = 64 << 20 };
-#define TRANSLATOR_VERSION 6
+#define TRANSLATOR_VERSION 7
 
 enum { H_ST8, H_ST16, H_ST32, H_PST8, H_PST16, H_PST32, H_EXEC, H_HWLOAD, H_HWREAD, H_HWWRITE };
 
@@ -110,27 +119,75 @@ BB_HOST static int cur_model = 68020;
 BB_HOST static int cur_fpu = 0; /* the FPU blocks are translated for (0: none) */
 BB_HOST static int max_insn = MAX_INSN; /* 1 for single-instruction tests */
 
+/* The CPU a run is for, and its instruction count and budget as the run
+ * began: a helper called mid-block puts the count where the interpreter
+ * would have it (the instruction calling included) while it runs, so a
+ * device's timers and the clock read the same as interpreted. */
+BB_HOST static cpu68k *running;
+BB_HOST static uint64_t run_icount;
+BB_HOST static int64_t run_left;
+static uint64_t live_begin(void)
+{
+    uint64_t was = running->icount;
+    running->icount = run_icount + (uint64_t)(run_left - E.ctx.budget_at);
+    return was;
+}
+static void live_end(uint64_t was) { running->icount = was; }
+
+/* A 68020's or 68030's stores are the CPU's own, which its instruction
+ * cache doesn't see (cpu68k.c); with a cache on they may go to code it
+ * holds (cached_store). */
+extern bool cpu68k_own_store;
+BB_HOST static bool cached_model;
+#define OWN(store)                       \
+    do {                                 \
+        if (cached_model) {              \
+            cpu68k_own_store = true;     \
+            store;                       \
+            cpu68k_own_store = false;    \
+        } else {                         \
+            store;                       \
+        }                                \
+    } while (0)
 static void st8(uint32_t a, uint32_t v)
 {
     watch_store(a, 1);
-    wr8(a, (uint8_t)v);
+    OWN(wr8(a, (uint8_t)v));
 }
 static void st16(uint32_t a, uint32_t v)
 {
     watch_store(a, 2);
-    wr16(a, (uint16_t)v);
+    OWN(wr16(a, (uint16_t)v));
 }
 static void st32(uint32_t a, uint32_t v)
 {
     watch_store(a, 4);
-    wr32(a, v);
+    OWN(wr32(a, v));
 }
-static void pst8(uint32_t a, uint32_t v) { wr8(a, (uint8_t)v); }
-static void pst16(uint32_t a, uint32_t v) { wr16(a, (uint16_t)v); }
-static void pst32(uint32_t a, uint32_t v) { wr32(a, v); }
+static void pst8(uint32_t a, uint32_t v) { OWN(wr8(a, (uint8_t)v)); }
+static void pst16(uint32_t a, uint32_t v) { OWN(wr16(a, (uint16_t)v)); }
+static void pst32(uint32_t a, uint32_t v) { OWN(wr32(a, v)); }
 /* A device window's access (hw68k.c), as the interpreter's mrN and mwN. */
-static uint32_t hw_read(uint32_t a, uint32_t size) { return g_hw_read(a, (int)size); }
-static void hw_write(uint32_t a, uint32_t v, uint32_t size) { g_hw_write(a, (int)size, v); }
+static uint32_t hw_read(uint32_t a, uint32_t size)
+{
+    uint64_t was = live_begin();
+    uint32_t v = g_hw_read(a, (int)size);
+    live_end(was);
+    return v;
+}
+static void hw_write(uint32_t a, uint32_t v, uint32_t size)
+{
+    uint64_t was = live_begin();
+    g_hw_write(a, (int)size, v);
+    live_end(was);
+}
+/* An instruction the interpreter runs inside a block. */
+static void exec_at(cpu68k *c, uint32_t pc)
+{
+    uint64_t was = live_begin();
+    cpu_execute_at(c, pc);
+    live_end(was);
+}
 
 void cpu_jit_flush(void)
 {
@@ -178,6 +235,23 @@ typedef struct tctx {
     uint32_t last_pc;        /* for exits */
     uint16_t last_op;
     int uses[16];
+    uint32_t idx;            /* the instruction's place in the block */
+    /* A 68000's: a word or long at an odd address, or a jump to one,
+     * leaves for the interpreter, which takes the address error as the
+     * chip did, from the instruction's start: the register steps it made
+     * before are undone (undo), and the flags before it are in SR (the
+     * instruction reads them all, may_fault). */
+    bool odd_checks;
+    bool may_fault;
+    struct jundo { int8_t reg, delta; } undo[4];
+    int nundo;
+    struct jstub {
+        uint32_t at, ipc, left;
+        int nundo;
+        struct jundo undo[4];
+    } stubs[96];
+    int nstubs;
+    bool cached;             /* a 68020 or 68030: the cache's ring kept */
 } tctx;
 
 static uint16_t ext16(tctx *t)
@@ -242,6 +316,43 @@ static void add_imm(tctx *t, int wd, int wn, int32_t imm)
     }
 }
 
+/* An address register stepped by the instruction so far (a 68000's
+ * address error undoes it). */
+static void stepped(tctx *t, int reg, int delta)
+{
+    if (t->odd_checks && t->nundo < 4)
+        t->undo[t->nundo++] = (struct jundo){ (int8_t)reg, (int8_t)delta };
+}
+
+/* A 68000's word or long at the address in w, or a jump there: if it is
+ * odd, to a stub after the block (odd_stubs). */
+static void odd_check(tctx *t, int w)
+{
+    if (!t->odd_checks)
+        return;
+    t->may_fault = true;
+    if (t->scanning)
+        return;
+    if (t->nstubs == (int)(sizeof t->stubs / sizeof t->stubs[0])) {
+        t->b.full = true; /* (a block this busy is left to the interpreter) */
+        return;
+    }
+    struct jstub *s = &t->stubs[t->nstubs++];
+    s->at = a64_here(&t->b);
+    s->ipc = t->ipc;
+    s->left = t->ninsn - (t->idx + 1);
+    s->nundo = t->nundo;
+    memcpy(s->undo, t->undo, sizeof s->undo);
+    a64_tbz(&t->b, true, w, 0, 0);
+}
+
+/* The budget at this instruction (see jit_ctx's budget_at), through x`xr`. */
+static void note_budget(tctx *t, int xr)
+{
+    a64_addsub_imm(&t->b, A64_ADDI, true, xr, HB, t->scanning ? 0 : t->ninsn - (t->idx + 1));
+    a64_ldst(&t->b, A64_STRX, xr, JR_CTX, JIT_CTX(budget_at));
+}
+
 /* w1 &= the address mask (24-bit mode). */
 static void mask_addr(tctx *t)
 {
@@ -267,12 +378,15 @@ static uint32_t hw_check(tctx *t)
  * (a device's goes through H_HWLOAD, which keeps the rest and the flags). */
 static void load(tctx *t, int sz)
 {
+    if (sz > 1)
+        odd_check(t, 1);
     mask_addr(t);
     uint32_t to_hw = hw_check(t);
     jit_load(&t->b, sz, false, false);
     uint32_t to_done = a64_here(&t->b);
     a64_b(&t->b, 0);
     a64_patch_here(&t->b, to_hw);
+    note_budget(t, 17);
     a64_movz(&t->b, false, 0, (uint16_t)sz, 0);
     a64_ldst(&t->b, A64_LDRX, 30, JR_CTX, JIT_HELPER(H_HWLOAD));
     a64_blr(&t->b, 30);
@@ -290,11 +404,15 @@ static void lazy_flags(void *arg)
 }
 static void store(tctx *t, int sz, bool watched)
 {
+    if (sz > 1)
+        odd_check(t, 1);
     bool lazy = t->lazy_pending;
     t->lazy_pending = false;
     if (lazy)
         a64_emit(&t->b, 0xD53B4200u | 11); /* mrs x11, nzcv */
-    if (watched && g_jit_store_pcs) { /* which instruction stored, for the heap watch */
+    /* Which instruction stored: for the heap watch, and for a cache's
+     * stores into the code it holds (which it fetched up to there). */
+    if ((watched && g_jit_store_pcs) || t->cached) {
         a64_mov32(&t->b, 9, t->ipc);
         a64_ldst(&t->b, A64_STRW, 9, HC, FIELD(op_pc));
     }
@@ -306,6 +424,7 @@ static void store(tctx *t, int sz, bool watched)
     a64_patch_here(&t->b, to_hw);
     if (lazy)
         lazy_flags(t);
+    note_budget(t, 17);
     a64_mov(&t->b, false, 0, 1);
     a64_mov(&t->b, false, 1, 2);
     a64_movz(&t->b, false, 2, (uint16_t)sz, 0);
@@ -552,11 +671,13 @@ static bool ea(tctx *t, int mode, int reg, int sz, jea *e)
         getr(t, 1, 8 + reg);
         a64_addsub_imm(b, A64_ADDI, false, 9, 1, inc);
         setr(t, 9, 8 + reg);
+        stepped(t, 8 + reg, (int)inc);
         return true;
     case 4:
         getr(t, 1, 8 + reg);
         a64_addsub_imm(b, A64_SUBI, false, 1, 1, inc);
         setr(t, 1, 8 + reg);
+        stepped(t, 8 + reg, -(int)inc);
         return true;
     case 5:
         getr(t, 1, 8 + reg);
@@ -653,6 +774,7 @@ static void push32(tctx *t)
     getr(t, 1, 15);
     a64_addsub_imm(&t->b, A64_SUBI, false, 1, 1, 4);
     setr(t, 1, 15);
+    stepped(t, 15, -4);
     store(t, 4, false);
 }
 
@@ -1072,8 +1194,8 @@ static bool insn(tctx *t)
             return false;
         int sz = size_bits(szb);
         uint32_t imm = sz == 1 ? ext16(t) & 0xFFu : sz == 2 ? ext16(t) : ext32(t);
-        if (kind == 6 ? (mode == 1 || (mode == 7 && reg > 3)) : !data_alterable(mode, reg))
-            return false;
+        if (kind == 6 ? (mode == 1 || (mode == 7 && reg > (t->model == 68000 ? 1 : 3))) : !data_alterable(mode, reg))
+            return false; /* (CMPI to (PC) from the 68020 on) */
         if (!ea(t, mode, reg, sz, &d))
             return false;
         ea_get(t, &d, sz);
@@ -1326,7 +1448,7 @@ static bool insn(tctx *t)
     /* Line 4 */
     if ((op & 0xF1C0) == 0x41C0) { /* LEA */
         if (!control(mode, reg)) {
-            if ((op & 0xFFF8) == 0x49C0) { /* EXTB.L */
+            if ((op & 0xFFF8) == 0x49C0 && t->model != 68000) { /* EXTB.L */
                 getr(t, 0, reg);
                 a64_sxtb(b, 0, 0);
                 setr(t, 0, reg);
@@ -1461,9 +1583,14 @@ static bool insn(tctx *t)
         return false;
     int sz = size_bits(szb);
     switch (op & 0x0F00) {
-    case 0x0200: /* CLR */
+    case 0x0200: /* CLR (a 68000 reads the operand first) */
         if (!data_alterable(mode, reg) || !ea(t, mode, reg, sz, &d))
             return false;
+        if (t->model == 68000 && d.kind == EA_M) {
+            a64_mov(b, false, 3, 1);
+            load(t, sz);
+            a64_mov(b, false, 1, 3);
+        }
         a64_movz(b, false, 2, 0, 0);
         flags_logic(t, 2, sz);
         ea_put(t, &d, sz);
@@ -1484,8 +1611,12 @@ static bool insn(tctx *t)
         flags_logic(t, 2, sz);
         ea_put(t, &d, sz);
         return true;
-    case 0x0A00: /* TST */
-        if ((mode == 7 && reg > 4) || (sz == 1 && mode == 1) || !ea(t, mode, reg, sz, &s))
+    case 0x0A00: /* TST (of An, an immediate or (PC) from the 68020 on) */
+        if ((mode == 7 && reg > 4) || (sz == 1 && mode == 1))
+            return false;
+        if (t->model == 68000 && (mode == 1 || (mode == 7 && reg >= 2)))
+            return false;
+        if (!ea(t, mode, reg, sz, &s))
             return false;
         ea_get(t, &s, sz);
         flags_logic(t, 0, sz);
@@ -1502,15 +1633,14 @@ static bool is_branch(uint16_t op, int model)
         return true;
     if ((op & 0xF0F8) == 0x50C8)
         return true; /* DBcc */
-    if (op == 0x4E75 || op == 0x4E74)
-        return true; /* RTS, RTD */
+    if (op == 0x4E75 || (op == 0x4E74 && model != 68000))
+        return true; /* RTS, RTD (the 68010's on) */
     if ((op & 0xFF80) == 0x4E80) { /* JSR, JMP */
         int mode = (op >> 3) & 7, reg = op & 7;
         return control(mode, reg);
     }
     if ((op & 0xFF80) == 0xF280 && cur_fpu)
         return true; /* FBcc */
-    (void)model;
     return false;
 }
 
@@ -1527,6 +1657,8 @@ static bool branch(tctx *t)
         else if (disp == -1 && t->model != 68000)
             disp = (int32_t)ext32(t);
         uint32_t target = base + (uint32_t)disp, next = t->at;
+        if (t->odd_checks && (target & 1))
+            return false; /* a 68000's address error: the interpreter's */
         t->succ[0] = target;
         t->succ[1] = next;
         t->nsucc = cc < 2 ? 1 : 2;
@@ -1588,6 +1720,8 @@ static bool branch(tctx *t)
         int cc = (op >> 8) & 15, reg = op & 7;
         int16_t disp = (int16_t)ext16(t);
         uint32_t target = base + (uint32_t)(int32_t)disp, next = t->at;
+        if (t->odd_checks && (target & 1))
+            return false;
         t->succ[0] = target;
         t->succ[1] = next;
         t->nsucc = 2;
@@ -1628,6 +1762,7 @@ static bool branch(tctx *t)
         getr(t, 1, 15);
         a64_mov(b, false, 3, 1);
         load(t, 4);
+        odd_check(t, 0); /* returning to an odd address */
         a64_ldst(b, A64_STRW, 0, HC, FIELD(pc));
         add_imm(t, 3, 3, 4 + disp);
         setr(t, 3, 15);
@@ -1639,6 +1774,12 @@ static bool branch(tctx *t)
     jea e;
     if (!ea(t, mode, reg, 4, &e))
         return false;
+    if (t->odd_checks) {
+        if (e.constant && (e.addr & 1))
+            return false;
+        if (!e.constant)
+            odd_check(t, 1);
+    }
     bool jsr = !(op & 0x40);
     uint32_t next = t->at;
     if (jsr) {
@@ -1819,6 +1960,7 @@ static uint32_t exec_len(tctx *t)
 static void exec_insn(tctx *t, uint32_t len, uint32_t left)
 {
     a64_buf *b = &t->b;
+    note_budget(t, 17);
     a64_mov(b, true, 0, HC);
     a64_mov32(b, 1, t->ipc);
     jit_call(b, H_EXEC);
@@ -1893,8 +2035,12 @@ static bool scan_one(tctx *t, uint32_t at, scan_info *si)
     t->clobber = false;
     t->cc = -1;
     t->stored = false;
+    t->may_fault = false;
+    t->nundo = 0;
     bool br = is_branch(t->iop, t->model);
     bool ok = br ? branch(t) : insn(t);
+    if (ok && t->may_fault)
+        t->reads = FALL; /* SR exact before it: its address error stacks it */
     uint32_t elen = 0;
     if (!ok && !br && (elen = exec_len(t)) != 0) {
         ok = true;
@@ -1917,6 +2063,7 @@ static uint8_t flags_read_at(uint32_t addr, uint32_t *len)
     memset(&t, 0, sizeof t);
     t.mask = cur_mask;
     t.model = cur_model;
+    t.odd_checks = cur_model == 68000;
     t.scanning = true;
     t.live = FALL;
     uint8_t need = 0, set = 0;
@@ -1937,6 +2084,52 @@ static uint8_t flags_read_at(uint32_t addr, uint32_t *len)
     return (uint8_t)(need | (FALL & ~set));
 }
 
+/* A 68020's or 68030's block notes that it ran in the ring of recent
+ * fetches (jit_ctx's ring: pc and bytes, 32 of them). */
+static void ring_note(tctx *t, uint32_t pc, uint32_t len)
+{
+    a64_buf *b = &t->b;
+    a64_ldst(b, A64_LDRW, 16, JR_CTX, JIT_CTX(ring_at));
+    a64_addsub_imm(b, A64_ADDI, true, 17, JR_CTX, JIT_CTX(ring));
+    a64_addsub(b, A64_ADD, true, 17, 17, 16, 0, 3);
+    a64_mov32(b, 9, pc);
+    a64_mov32(b, 10, len);
+    a64_stpw(b, 9, 10, 17, 0);
+    a64_addsub_imm(b, A64_ADDI, false, 16, 16, 1);
+    a64_ubfx(b, 16, 16, 0, 5);
+    a64_ldst(b, A64_STRW, 16, JR_CTX, JIT_CTX(ring_at));
+}
+
+/* The 68000's address errors: each odd_check's branch lands on a stub that
+ * undoes the instruction's register steps, has the interpreter run it
+ * (which takes the error, its frame and side effects as the chip's) and
+ * leaves, the block's later instructions not run. */
+static void odd_stubs(tctx *t)
+{
+    a64_buf *b = &t->b;
+    for (int k = 0; k < t->nstubs; k++) {
+        const struct jstub *s = &t->stubs[k];
+        if (a64_here(b) - s->at >= 0x2000) { /* past tbnz's reach */
+            b->full = true;
+            return;
+        }
+        a64_patch_here(b, s->at);
+        for (int u = s->nundo - 1; u >= 0; u--) {
+            getr(t, 9, s->undo[u].reg);
+            add_imm(t, 9, 9, -s->undo[u].delta);
+            setr(t, 9, s->undo[u].reg);
+        }
+        a64_addsub_imm(b, A64_ADDI, true, 17, HB, s->left);
+        a64_ldst(b, A64_STRX, 17, JR_CTX, JIT_CTX(budget_at));
+        a64_mov(b, true, 0, HC);
+        a64_mov32(b, 1, s->ipc);
+        jit_call(b, H_EXEC);
+        if (s->left)
+            a64_addsub_imm(b, A64_ADDI, true, HB, HB, s->left);
+        jit_exit_plain(b);
+    }
+}
+
 static jit_block *translate(uint32_t pc)
 {
     uint64_t t0 = now_ns();
@@ -1946,6 +2139,8 @@ static jit_block *translate(uint32_t pc)
     memset(&t, 0, sizeof t);
     t.mask = cur_mask;
     t.model = cur_model;
+    t.odd_checks = cur_model == 68000;
+    t.cached = cur_model == 68020 || cur_model == 68030;
     t.pc0 = pc;
 
     /* Scan: how far the block goes, each instruction's flags. */
@@ -2041,7 +2236,11 @@ static jit_block *translate(uint32_t pc)
     a64_addsub_imm(b, A64_SUBSI, true, HB, HB, n);
     uint32_t to_over = a64_here(b);
     a64_bcond(b, A64_LT, 0);
+    if (t.cached)
+        ring_note(&t, pc, len);
     for (uint32_t i = 0; i < n; i++) {
+        t.idx = i;
+        t.nundo = 0;
         t.ipc = info[i].pc;
         t.iop = info[i].op;
         t.at = t.ipc + 2;
@@ -2075,6 +2274,7 @@ static jit_block *translate(uint32_t pc)
     if (!info[n - 1].branch) {
         exit_to(&t, at);
     }
+    odd_stubs(&t);
     a64_patch_here(b, to_over);
     a64_addsub_imm(b, A64_ADDI, true, HB, HB, n);
     uint32_t dead_at = a64_here(b);
@@ -2085,6 +2285,8 @@ static jit_block *translate(uint32_t pc)
         return jit_marker(&E, pc, 2);
 
     jit_block *blk = jit_install(&E, pc, n, len, b->p, b->n, dead_at, deps, ndeps);
+    if (blk && t.cached) /* the cache's: stores there may go to code it holds */
+        mem_code_mark(pc & cur_mask, (pc & cur_mask) + len, CODE_ICACHE);
     if (blk) {
         st.translated++;
         if (max_insn == MAX_INSN)
@@ -2119,7 +2321,7 @@ static bool setup(void)
     E.ctx.helper[H_PST8] = (void *)pst8;
     E.ctx.helper[H_PST16] = (void *)pst16;
     E.ctx.helper[H_PST32] = (void *)pst32;
-    E.ctx.helper[H_EXEC] = (void *)cpu_execute_at;
+    E.ctx.helper[H_EXEC] = (void *)exec_at;
     E.ctx.helper[H_HWREAD] = (void *)hw_read;
     E.ctx.helper[H_HWWRITE] = (void *)hw_write;
     E.ctx.hw = g_hw_map;
@@ -2193,11 +2395,14 @@ static bool run_block(cpu68k *c, uint64_t left, bool tail, bool settling)
     E.ctx.watch_len = g_watch_len;
     E.ctx.last_stub = NULL;
     E.ctx.killed = 0;
+    running = c;
+    run_icount = c->icount;
+    run_left = (int64_t)left;
     uint64_t ran = left - jit_enter(&E, c, (int64_t)left, b->entry);
     c->icount += ran;
     st.jitted += ran;
     st.blocks++;
-    if (E.ctx.last_stub) {
+    if (E.ctx.last_stub && !(c->pc & 1)) { /* (an odd address is the interpreter's: its address error) */
         uint64_t gen = E.generation;
         jit_block *n = jit_lookup(&E, c->pc);
         if (!n)
@@ -2205,6 +2410,54 @@ static bool run_block(cpu68k *c, uint64_t left, bool tail, bool settling)
         jit_chain(&E, n, gen);
     }
     return true;
+}
+
+/* A 68020's or 68030's cache, with the JIT running it: the CPU's own store
+ * into code the cache would hold now (by the ring of recent fetches, the
+ * running instruction's the last) fills the cache as that left it, before
+ * the store changes memory; the run then goes back to the interpreter,
+ * which runs what the cache holds. */
+BB_HOST static bool went_stale;
+static bool cache_on(const cpu68k *c) { return c->icache && (c->cacr & 1); }
+
+static void ring_add(uint32_t pc, uint32_t len)
+{
+    uint32_t i = E.ctx.ring_at;
+    E.ctx.ring[2 * i] = pc;
+    E.ctx.ring[2 * i + 1] = len;
+    E.ctx.ring_at = (i + 1) & 31;
+}
+
+static void cached_store(gaddr lo, gaddr hi)
+{
+    cpu68k *c = running;
+    if (!c || went_stale || !cache_on(c))
+        return;
+    uint32_t fetched[32][2];
+    int n = 0;
+    for (uint32_t k = 0; k < 32; k++) {
+        uint32_t i = (E.ctx.ring_at + k) & 31, pc = E.ctx.ring[2 * i], len = E.ctx.ring[2 * i + 1];
+        if (!pc && !len)
+            continue;
+        if (!len) { /* an instruction the interpreter ran: its length */
+            char buf[96];
+            len = (uint32_t)cpu_disasm(pc & cur_mask, buf, sizeof buf);
+        }
+        fetched[n][0] = pc;
+        fetched[n][1] = len;
+        n++;
+    }
+    /* The running block or instruction was fetched up to the end of the
+     * instruction storing. */
+    if (n) {
+        uint32_t at = c->op_pc;
+        if (at - fetched[n - 1][0] < fetched[n - 1][1]) {
+            char buf[96];
+            fetched[n - 1][1] = at - fetched[n - 1][0] + (uint32_t)cpu_disasm(at & cur_mask, buf, sizeof buf);
+        }
+    }
+    if (cpu_icache_recall(c, (const uint32_t (*)[2])fetched, n, lo, hi))
+        went_stale = true;
 }
 
 uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
@@ -2219,6 +2472,15 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
     E.ctx.mem = g_mem;
     check_mode(c);
     uint32_t settle = 0;
+    bool cached = c->icache != NULL, was_on = cache_on(c);
+    if (cached) {
+        cached_model = true;
+        cpu68k_ic_bypass = true;
+        cpu68k_ic_jit_written = cached_store;
+        went_stale = false;
+        running = c;
+        memset(E.ctx.ring, 0, sizeof E.ctx.ring);
+    }
     /* A trace hook set meanwhile (the debugger's, from a native that
      * stopped in it) sends the rest of the run to the interpreter. */
     while (!c->halted && !c->stopped && !c->trace) {
@@ -2226,15 +2488,26 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
         if (done >= max)
             break;
         /* Tracing (SR's T bit): the interpreter, which takes the trace
-         * exception after each instruction. */
+         * exception after each instruction; an odd address too, where
+         * the processor takes its address error fetching. */
         bool settling = done == settle && settle < MAX_INSN;
-        if ((c->sr & SR_T) || !run_block(c, max - done, done != 0, settling)) {
+        if ((c->sr & SR_T) || (c->pc & 1) || !run_block(c, max - done, done != 0, settling)) {
             if (settling)
                 settle++;
+            if (cached) {
+                ring_add(c->pc, 0);
+                mem_code_mark(c->pc & cur_mask, (c->pc & cur_mask) + 16, CODE_ICACHE);
+            }
             cpu_step(c);
             st.interpreted++;
             check_mode(c);
         }
+        if (cached && (went_stale || cache_on(c) != was_on))
+            break;
+    }
+    if (cached) {
+        cached_model = false;
+        cpu68k_ic_bypass = false;
     }
     return c->icount - start;
 }
@@ -2253,7 +2526,7 @@ void cpu_jit_step1(cpu68k *c)
     jit_block *b = jit_lookup(&E, c->pc);
     if (b && b->ninsn != 1)
         jit_flush(&E);
-    if (!run_block(c, 1, false, false))
+    if ((c->pc & 1) || !run_block(c, 1, false, false))
         cpu_step(c);
     max_insn = was;
 }
@@ -2304,6 +2577,7 @@ typedef struct gen {
     uint16_t w[16];
     int n;
     uint32_t scratch;
+    int model;               /* 68000: only its instructions and modes */
 } gen;
 
 static void put(gen *g, uint16_t v) { g->w[g->n++] = v; }
@@ -2319,7 +2593,13 @@ static int size_code(int sz) { return sz == 1 ? 0 : sz == 2 ? 1 : 2; }
 static uint16_t brief(gen *g)
 {
     uint32_t r = rnd(g->s);
-    return (uint16_t)((r & 0xF000) | ((r >> 4) & 0x0200) | (rnd(g->s) & 0xFF));
+    return (uint16_t)((r & 0xF000) | (g->model == 68000 ? 0 : (r >> 4) & 0x0200) | (rnd(g->s) & 0xFF));
+}
+/* A displacement or address, for a 68000 mostly even (odd ones take
+ * address errors). */
+static uint32_t even_mostly(gen *g, uint32_t v, int sz)
+{
+    return g->model == 68000 && sz > 1 && rnd(g->s) % 8 ? v & ~1u : v;
 }
 
 /* Where the self-test keeps pointers for memory-indirect operands (out of
@@ -2361,6 +2641,8 @@ static int ea_gen(gen *g, int sz, bool dest, bool allow_an)
 {
     for (;;) {
         int m = (int)(rnd(g->s) % 13), r = (int)(rnd(g->s) % 8);
+        if (m == 12 && g->model == 68000)
+            continue;
         if (m == 12) {
             full_gen(g);
             return 6 << 3 | r;
@@ -2373,13 +2655,13 @@ static int ea_gen(gen *g, int sz, bool dest, bool allow_an)
             return 1 << 3 | r;
         case 2: case 3: case 4: return m << 3 | r;
         case 5:
-            put(g, (uint16_t)((rnd(g->s) % 0x400) - 0x200));
+            put(g, (uint16_t)even_mostly(g, (rnd(g->s) % 0x400) - 0x200, sz));
             return 5 << 3 | r;
         case 6:
             put(g, brief(g));
             return 6 << 3 | r;
         case 7:
-            put32(g, g->scratch + 0x40000 + (rnd(g->s) % 0x1000));
+            put32(g, even_mostly(g, g->scratch + 0x40000 + (rnd(g->s) % 0x1000), sz));
             return 7 << 3 | 1;
         case 8:
             if (dest)
@@ -2478,7 +2760,7 @@ static void fpu_gen(gen *g)
     };
     static const int fmts[] = { 0, 1, 4, 5, 6, 5, 1 };
     int rx = (int)(rnd(s) % 8), ry = (int)(rnd(s) % 8);
-    uint16_t opmode = ops[rnd(s) % 32];
+    uint16_t opmode = ops[rnd(s) % (g->model == 68040 ? 32 : 16)]; /* (the single and double forms: the 68040's) */
     put(g, 0xF200);
     switch (rnd(s) % 8) {
     case 0: case 1: /* FPm to FPn */
@@ -2535,6 +2817,13 @@ static void random_insn(gen *g)
     int sz = (int[]){ 1, 2, 4 }[rnd(s) % 3];
     switch (rnd(s) % 26) {
     case 22: case 23: case 24: case 25:
+        if (g->model == 68000) { /* no FPU: a MOVE instead */
+            put(g, 0);
+            int src = ea_gen(g, 2, false, true);
+            int dst = ea_gen(g, 2, true, false);
+            g->w[0] = (uint16_t)(0x3000 | (dst & 7) << 9 | (dst >> 3) << 6 | src);
+            return;
+        }
         fpu_gen(g);
         return;
     case 0: { /* MOVE */
@@ -2556,13 +2845,14 @@ static void random_insn(gen *g)
         put(g, 0);
         static const uint16_t o[] = { 0x4200, 0x4400, 0x4600, 0x4A00 };
         uint16_t base = o[rnd(s) % 4];
-        int e = ea_gen(g, sz, base != 0x4A00, base == 0x4A00);
+        bool any = base == 0x4A00 && g->model != 68000; /* TST An, #, (PC): the 68020's */
+        int e = ea_gen(g, sz, !any, any);
         g->w[0] = (uint16_t)(base | size_code(sz) << 6 | e);
         return;
     }
     case 4: { /* EXT.W EXT.L EXTB.L SWAP */
         static const uint16_t o[] = { 0x4880, 0x48C0, 0x49C0, 0x4840 };
-        put(g, (uint16_t)(o[rnd(s) % 4] | dn));
+        put(g, (uint16_t)(o[rnd(s) % (g->model == 68000 ? 2 : 4)] | dn));
         return;
     }
     case 5: case 6: { /* ADD SUB AND OR CMP <ea>,Dn */
@@ -2693,6 +2983,10 @@ static void random_insn(gen *g)
                               (rnd(s) % 4) << 3 | dn));
             return;
         case 2: { /* MULU.L / MULS.L <ea>,Dl */
+            if (g->model == 68000) {
+                put(g, 0x4E71);
+                return;
+            }
             put(g, 0x4C00);
             put(g, (uint16_t)(dn << 12 | (rnd(s) & 1) << 11));
             int e = ea_gen(g, 4, false, false);
@@ -2733,9 +3027,12 @@ static uint32_t random_code(gen *g, uint32_t code_at, bool chained, int *n)
         *n = k + 1;
         uint32_t to = code_at + (rnd(s) % 4) * 0x200, other = code_at + (rnd(s) % 4) * 0x200;
         int16_t disp = (int16_t)(to - (at + 2));
-        switch (rnd(s) % (chained ? 5 : 7)) {
+        unsigned kind = rnd(s) % (chained ? 5 : 7);
+        if (g->model == 68000 && chained && kind == 4)
+            kind = 0; /* no FPU: a Bcc */
+        switch (kind) {
         case 6: case 4: /* FBcc.W */
-            if (!chained && (rnd(s) & 1)) {
+            if (g->model == 68000 || (!chained && (rnd(s) & 1))) {
                 wr16(at, 0x4E75); /* RTS */
                 at += 2;
                 break;
@@ -2780,6 +3077,12 @@ static void selftest_watch(gaddr a, uint32_t len) { (void)a, (void)len; }
 
 int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
 {
+    return cpu_jit_selftest_model(seed, blocks, code_at, scratch, 68040, 0, why, whylen);
+}
+
+int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, int model, uint32_t cacr,
+                           char *why, int whylen)
+{
     uint32_t s = seed ? seed : 1;
     int bad = 0;
     why[0] = 0;
@@ -2791,7 +3094,7 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         return -1;
     }
     bool was = cpu_jit_enabled, was_lookahead = lookahead;
-    gen g = { &s, { 0 }, 0, scratch };
+    gen g = { &s, { 0 }, 0, scratch, model };
     /* Stores into part of the area go through the store watch (a helper
      * call, the pinned registers stored and loaded around it). */
     gaddr was_lo = g_watch_lo, was_len = g_watch_len;
@@ -2821,8 +3124,20 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         uint32_t handler = base + 0x1800, vbr = scratch + 0x7F000;
         wr16(handler, 0x5287); /* ADDQ.L #1,D7 */
         wr16(handler + 2, 0x4E73); /* RTE */
-        uint16_t code[(0x1804) / 2];
-        for (uint32_t k = 0; k < 0x1804 / 2; k++)
+        /* An illegal instruction or a line F one (the 68000's 68020
+         * instructions, a processor without an FPU): counted, and the PC
+         * stepped past its first word; a 68000's address error: counted,
+         * and the run waits there (its frame's PC may be inside an
+         * instruction, and what is at absolute addresses decoded from
+         * there isn't the same from run to run). */
+        static const uint16_t skip[] = { 0x5287, 0x54AF, 0x0002, 0x4E73 }, odd[] = { 0x5287, 0x60FE, 0x4E71 };
+        for (int k = 0; k < 4; k++)
+            wr16(handler + 4 + 2 * (uint32_t)k, skip[k]);
+        for (int k = 0; k < 3; k++)
+            wr16(handler + 12 + 2 * (uint32_t)k, odd[k]);
+        enum { CODE_KEPT = 0x1820 };
+        uint16_t code[CODE_KEPT / 2];
+        for (uint32_t k = 0; k < CODE_KEPT / 2; k++)
             code[k] = rd16(base + 2 * k);
         g_watch_lo = scratch + 0x40000 + (rnd(&s) % 4) * 0x1000;
         g_watch_len = rnd(&s) % 2 ? 0x1000 : 0;
@@ -2830,8 +3145,13 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
 
         cpu68k start;
         cpu_init(&start);
-        start.model = 68040;
-        start.fpu = rnd(&s) % 3 ? 68040 : 68882;
+        if (model == 68040) {
+            start.model = 68040;
+            start.fpu = rnd(&s) % 3 ? 68040 : 68882;
+        } else {
+            cpu_set_model(&start, model, model == 68000 ? 0 : 68881);
+            start.cacr = cacr;
+        }
         for (int i = 0; i < 8; i++) {
             uint64_t v = random_double(&s);
             memcpy(&start.fp[i], &v, 8);
@@ -2855,14 +3175,19 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
             for (int k = 0; k < 4; k++)
                 before[POINTERS + 4 * i + (uint32_t)k] = (uint8_t)(p >> (24 - 8 * k));
         }
-        for (uint32_t v = 5; v <= 6; v++)
+        for (uint32_t v = 3; v <= 11; v++) {
+            if (model == 68040 && v != 5 && v != 6)
+                continue; /* (the 68040's random code runs on from them out of the area) */
+            uint32_t h = v == 3 ? handler + 12 : v == 4 || v == 11 ? handler + 4 : handler;
             for (int k = 0; k < 4; k++)
-                before[vbr - scratch + 4 * v + (uint32_t)k] = (uint8_t)(handler >> (24 - 8 * k));
+                before[vbr - scratch + 4 * v + (uint32_t)k] = (uint8_t)(h >> (24 - 8 * k));
+        }
 
         gput(scratch, before, AREA);
-        for (uint32_t k = 0; k < 0x1804 / 2; k++)
+        for (uint32_t k = 0; k < CODE_KEPT / 2; k++)
             wr16(base + 2 * k, code[k]);
         cpu68k ci = start;
+        cpu_icache_flush(&ci, 0, 0); /* (the one cache, the runs' in turn) */
         cpu_jit_enabled = false;
         cpu_run(&ci, count);
         memcpy(after_i, g_mem + scratch, AREA);
@@ -2873,9 +3198,10 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         jit_flush(&E);
         for (int pass = 0; pass < (chained ? 2 : 1); pass++) {
             gput(scratch, before, AREA);
-            for (uint32_t k = 0; k < 0x1804 / 2; k++)
+            for (uint32_t k = 0; k < CODE_KEPT / 2; k++)
                 wr16(base + 2 * k, code[k]);
             cj = start;
+            cpu_icache_flush(&cj, 0, 0);
             cpu_run(&cj, count);
         }
         lookahead = was_lookahead;
@@ -2937,6 +3263,11 @@ int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
             bad++;
         }
     }
+    /* (the cache's CPU was this function's: the one cache let go) */
+    cpu68k gone;
+    cpu_init(&gone);
+    cpu_set_model(&gone, 68020, 68881);
+    cpu_set_model(&gone, 68040, 68040);
     cpu_jit_enabled = was;
     g_watch_lo = was_lo;
     g_watch_len = was_len;

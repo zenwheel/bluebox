@@ -39,6 +39,7 @@ S	Toolbox/glm.c	mode	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/glm.c	page_size	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/help.c	dialog_res_id	-	-	2	d4952237c72370b5	7579d81a04189ef3
 S	Toolbox/hw68k.c	machine	-	-	8	414ba98c3de019c5	124cfaf727563c0c
+S	Toolbox/hw68k.c	kbd	-	-	40	3f58b30259b52e14	719e5413b96895f6
 S	Toolbox/iconservices.c	custom_icons	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/idle.c	watch_after	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/idle.c	quiet_names	-	-	976	8dc90393b76c56f6	7fa29fc3fdabd1ec
@@ -130,7 +131,6 @@ S	CCore/mem.c	g_watch_lo	-	-	4	d4952237c72370b5	4984645b460455b1
 S	CCore/mem.c	g_watch_len	-	-	4	d4952237c72370b5	4984645b460455b1
 S	CCore/mem.c	g_watch_fn	-	-	8	5a2673a569f99b13	4e6b49877cd40551
 S	CCore/mem.c	g_hw_map	-	-	4096	d4952237c72370b5	8eff6bffaed19bba
-S	CCore/mem.c	g_hw_jit_off	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	CCore/mem.c	g_hw_read	-	-	8	5a2673a569f99b13	4e6b49877cd40551
 S	CCore/mem.c	g_hw_write	-	-	8	5a2673a569f99b13	4e6b49877cd40551
 S	ForkStore/hfsbuild.c	sort_compare	-	-	8	5a2673a569f99b13	4e6b49877cd40551
@@ -867,6 +867,7 @@ S	Toolbox/events.c	in_gne_patch	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/filemgr.c	npending	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/filemgr.c	pending_mount	-	-	16384	d4952237c72370b5	c5622b55e0dc4c5f
 S	Toolbox/filemgr.c	pending_name	-	-	1024	d4952237c72370b5	aed46b2759dc8470
+S	Toolbox/filemgr.c	pending_floppy	-	-	16	d4952237c72370b5	c88e0a462c63de85
 S	Toolbox/filemgr.c	nmounts	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/filemgr.c	vol_name	-	-	32	d4952237c72370b5	b0613d3fcc579e3a
 S	Toolbox/filemgr.c	root_path	-	-	1024	d4952237c72370b5	aed46b2759dc8470
@@ -2980,6 +2981,7 @@ Y	71479c0e653401fe	A	14	7effd32c018d4d0e
 Y	716338e97cdf2be3	A	2	0d073b89c39ded57
 Y	71671f80d1462d43	P	*cell
 Y	7168515c933d3865	P	*q3elem
+Y	719e5413b96895f6	S	40	told@0x00=0235eaff5a564ddf;cmd@0x10=71afa73e9abbc280;waiting@0x11=a6aba2e36699f918;due_ns@0x18=003ae18bf90d2c1c;second@0x20=7579d81a04189ef3;started@0x22=a6aba2e36699f918
 Y	71afa73e9abbc280	B	unsigned char	1	DW_ATE_unsigned_char
 Y	71d97dde0aadb3a1	P	*prop
 Y	71e60187e4e921e0	S	16	creator@0x00=4984645b460455b1;path@0x08=3f8fbaebd5612a91

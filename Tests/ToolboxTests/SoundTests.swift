@@ -560,6 +560,12 @@ extension BlueBox {
             // Past the last, siBadSoundInDevice (-221): MovieWorks' Sound counts
             // the devices until it.
             #expect(tb_SPBGetIndexedDevice(2, name, icon) == -221)
+            // The default device, by name (System 6.0.8's Sound control panel)
+            wr8(name, 0)
+            #expect(tb_SPBGetDefaultDevice(name) == 0 && pstring(at: name) == "Built-in")
+            #expect(tb_SPBSetDefaultDevice(name) == 0)
+            wr8(name, 3)
+            #expect(tb_SPBSetDefaultDevice(name) == -221)
             let refnum = open()
             let info = tb_NewPtr(16, false, true)
             #expect(tb_SPBGetDeviceInfo(Int32(bitPattern: refnum), Int32(bitPattern: fourCC("srat")), info) == 0)

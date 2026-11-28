@@ -139,6 +139,20 @@ extension BlueBox {
             cpu_jit_get_stats(&after)
             #expect(after.translated > before.translated && after.jitted > before.jitted)
         }
+
+        /// The same for the other processors: a 68000 (its address errors
+        /// taken from translated code as the interpreter takes them, its
+        /// 68020 instructions illegal), and a 68020 and 68030 with their
+        /// instruction caches on (code stored over among the stores runs
+        /// what the cache held) and off.
+        @Test(arguments: [(68000, 0), (68020, 1), (68030, 0x11), (68030, 1), (68020, 0)] as [(Int32, UInt32)])
+        func jitMatchesInterpreterOnEachModel(model: Int32, cacr: UInt32) {
+            guard cpu_jit_available() else { return }
+            bootMachine()
+            var why = [CChar](repeating: 0, count: 1024)
+            let bad = cpu_jit_selftest_model(0x1357_9BDF, 2000, 0x5000_0000, 0x6000_0000, model, cacr, &why, Int32(why.count))
+            #expect(bad == 0, "\(model) CACR \(cacr): \(bad) mismatches; first: \(String(cString: why))")
+        }
     }
 }
 

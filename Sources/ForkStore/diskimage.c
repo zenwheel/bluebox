@@ -69,11 +69,11 @@ static const uint8_t *find_resource(const mac_file *f, uint32_t type, size_t *le
 
 static bool hfs_sig_at(const uint8_t *d, size_t len, size_t off)
 {
-    /* 'BD' = HFS, 'H+' = HFS+, 'HX' = HFSX; 0xD2D7 = MFS (recognised, not yet readable) */
+    /* 'BD' = HFS, 'H+' = HFS+, 'HX' = HFSX, 0xD2D7 = MFS (hfs.c reads them all) */
     if (len < off + 1024 + 2)
         return false;
     uint16_t sig = be16(d + off + 1024);
-    return sig == 0x4244 || sig == 0x482B || sig == 0x4858;
+    return sig == 0x4244 || sig == 0x482B || sig == 0x4858 || sig == 0xD2D7;
 }
 
 static bool apm_at(const uint8_t *d, size_t len)
