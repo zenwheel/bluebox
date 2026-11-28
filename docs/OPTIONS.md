@@ -48,6 +48,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Glypha II | `sD09` | any | depth | 4 (when not at 4) | refuses other depths ("set your monitor to 256 colors") and quits |
 | IPNetMonitor 68K 2.3a (1999) | `MIPR` | 2.3 | addressing | 24 | its Monitor window's StNewResource is a byte bigger than the room its FinishCreateSelf leaves, and its flag byte lands on the saved frame pointer's high byte; in 32-bit mode the window's FinishCreate then ran through 0x01xxxxxx and jumped to 0 |
 | LAZlife 2.0c (1987) | `LAZH` | any | machine | plus | on the big colour screen its Go writes past its blocks and runs into an F-line word |
+| Leisure Suit Larry 1 (Sierra AGI) | `EMOL` | any | screen | 512x342 | on a bigger screen its close-ups ("speak to girl") draw past its globals into its jump table, and it jumped into the pixels; on 640x480 it stopped at its start |
 | Live Channel Lite | `CHAn` | any | carbonlib | 1.4 | "Version 1.1 to 1.4 required" of CarbonLib; it then wants an ATI Rage card |
 | Lunar Rescue | `LUNR` | any | machine | plus | its offscreen bitmap is NewPtr(21888), the Plus's screen, drawn into with the screen's row bytes and rows |
 | MacPaint 1.x (1984-85) | `MPNT` named "MacPaint" | any | machine | plus | on the default Mac it runs into its stack after ShieldCursor, its first stroke; MacPaint 2.0 (named so) runs on either |

@@ -77,10 +77,13 @@ static uint32_t r32(reader *r)
     uint32_t hi = (uint16_t)r16(r);
     return hi << 16 | (uint16_t)r16(r);
 }
+/* (A length past the end stops there: one that wrapped the address went
+ * back, and a damaged picture, or what is not a picture at all, played
+ * for ever: OrgaNicer draws a system resource for a picture.) */
 static void skip(reader *r, uint32_t n)
 {
     need(r, n);
-    r->p = r->p + n < r->end ? r->p + n : r->end;
+    r->p = r->p < r->end && n < r->end - r->p ? r->p + n : r->end;
 }
 static qrect rrect(reader *r)
 {

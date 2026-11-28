@@ -86,6 +86,63 @@ extension BlueBox {
             #expect(tb_EventAvail(8, ev) != 0) // the walk's Return, its first step
         }
 
+        /// A program peeking at the same event again and again, leaving it
+        /// in the queue while it waits for others (Co-motion's start, its
+        /// 'oapp' pending), gives the walk its turn as an empty poll does.
+        @Test func aPeekAtAnEventLeftThereTakesAWalkStep() throws {
+            let dir = try launch(cat(be16(0xA9F4))) // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = dialog([50, 50, 150, 250])
+            tb_FlushEvents(-1, 0)
+            machine_set_instruction_limit(0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            #expect(tb_PostEvent(15, 0x6F61_7070) == 0) // app4Evt, left there
+            #expect(tb_EventAvail(Int16(bitPattern: 0x8000), ev) != 0) // seen first
+            #expect(tb_EventAvail(Int16(bitPattern: 0x8000), ev) != 0) // the same again: a step
+            machine_set_menu_walk(false) // (an empty poll below would be one too)
+            #expect(tb_EventAvail(8, ev) != 0) // the walk's Return
+            tb_FlushEvents(-1, 0)
+        }
+
+        /// A null event a program's GetNextEvent patch gives WaitNextEvent
+        /// as an event, call after call (BeSpecific's), is a turn for the
+        /// walk as no event is.
+        @Test func aPatchsNullEventTakesAWalkStep() throws {
+            let dir = try launch(cat(be16(0xA9F4))) // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            _ = dialog([50, 50, 150, 250])
+            tb_FlushEvents(-1, 0)
+            machine_set_instruction_limit(0)
+            let patch: [UInt16] = [
+                0x206F, 0x0004, // MOVEA.L 4(SP),A0: the event record
+                0x4250,         // CLR.W (A0): a null event
+                0x1F7C, 0x0001, 0x000A, // MOVE.B #1,10(SP): "an event"
+                0x205F,         // MOVEA.L (SP)+,A0
+                0x5C4F,         // ADDQ.W #6,SP
+                0x4ED0,         // JMP (A0)
+            ]
+            let code = tb_NewPtr(Int32(patch.count * 2), true, false)
+            for (i, w) in patch.enumerated() { wr16(code + UInt32(i * 2), w) }
+            let slot = UInt32(TB_TRAP_TABLE) + 0x170 * 4
+            let was = rd32(slot)
+            wr32(slot, code)
+            defer { wr32(slot, was) }
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            let ev = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            #expect(tb_WaitNextEvent(-1, ev, 0, 0) != 0 && rd16(ev) == 0)
+            machine_set_menu_walk(false)
+            wr32(slot, was)
+            #expect(tb_EventAvail(8, ev) != 0) // the walk's Return
+            tb_FlushEvents(-1, 0)
+        }
+
         /// A scripted snapshot is no input: a program asleep in
         /// WaitNextEvent sleeps on past it, its clock going no further
         /// than the sleep asked for, so the snapshot shows what the program

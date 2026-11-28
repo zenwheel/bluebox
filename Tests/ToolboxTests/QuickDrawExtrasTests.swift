@@ -160,6 +160,22 @@ extension BlueBox {
             tb_DisposeGWorld(rd32(gw))
         }
 
+        /// A picture whose opcode's length is past the end of it (what is
+        /// not a picture at all: OrgaNicer draws a system resource with
+        /// one) stops at its end, rather than wrapping the address back
+        /// and playing for ever.
+        @Test func drawPictureStopsAtALengthPastItsEnd() {
+            let world = offscreen()
+            let bytes: [UInt8] = [0, 32, 0, 0, 0, 0, 0, 20, 0, 20, 0x11, 0x01,
+                                  0xD0, 0xFF, 0xFF, 0xFF, 0xFB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+            let pic = tb_NewHandle(Int32(bytes.count), false, false)
+            for (i, b) in bytes.enumerated() { wr8(rd32(pic) + UInt32(i), b) }
+            tb_DrawPicture(pic, rect(0, 0, 20, 20))
+            tb_DisposeHandle(pic)
+            tb_SetGWorld(world, 0)
+        }
+
         /// DrawPicture with no port (a program's SetPort(FrontWindow()) with
         /// its windows closed, Cutout's) draws nothing: low memory is not
         /// taken for a port and written over.

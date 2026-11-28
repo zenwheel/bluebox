@@ -332,6 +332,11 @@ public let knownScreenRequirements: [ProgramKey: Known<String>] = [
                        why: "its table of the screen's rows, kept in its code, has room for 480; a taller screen's "
                            + "ran over the code after it and the program jumped into the wreck (an F-line stop)"),
     ProgramKey(0x3F3F_3F3F, name: "ToyBox 1.01"): Known("640x480", program: "ToyBox 1.01", why: toyBoxBuffer), /* ???? */
+    /* EMOL: Sierra's AGI interpreter for the Mac, made for the compact
+     * Mac's screen. */
+    0x454D_4F4C: Known("512x342", program: "Leisure Suit Larry 1 (Sierra AGI)",
+                       why: "on a bigger screen its close-ups (\"speak to girl\") draw past its globals into its "
+                           + "jump table, and it jumped into the pixels; on 640x480 it stopped at its start"),
 ]
 
 /// Programs that want an ATI RAVE engine, by creator: they ask the

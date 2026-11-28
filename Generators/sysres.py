@@ -787,6 +787,9 @@ def main():
             sym = f"{typ.replace('#', 'H')}_m{-rid}"
             parts.append(c_array(sym, data))
             table.append((typ, rid, sym))
+    # The machine's icon as an 'ICON' too, for GetIcon (its ICN#'s image).
+    parts.append(c_array(f"icon_m{-MACHINE_ICON}", icon_family(macintosh)["ICN#"][:128]))
+    table.append(("ICON", MACHINE_ICON, f"icon_m{-MACHINE_ICON}"))
     for rid, (rect, items) in DIALOGS.items():
         n = -rid
         parts.append(f"/* DLOG/DITL {rid}: Standard File */\n" + c_array(f"dlog_m{n}", dlog(rect, rid)))

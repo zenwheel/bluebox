@@ -790,8 +790,18 @@ void trap_native(cpu68k *c, uint16_t index)
         note_entry(c, &er);
         gget(args, sp0, sizeof args);
     }
+    gaddr pb = c->a[0];
     n->fn(c, tw);
     last_trapword = saved;
+    /* A File or Device Manager routine called at its address (its trap
+     * word in D1), not through the trap: it sets ioResult itself, as the
+     * dispatcher's call does (Final Draft 4.1's updater calls GetFileInfo
+     * so, indexing a folder until ioResult says fnfErr).  Only when D1
+     * names this routine's trap: a caller that left D1 as it was (After
+     * Dark's installer) may have no parameter block in A0. */
+    if (n->trapword && !(n->trapword & 0x0800) && (tw & 0x08FF) == (n->trapword & 0x08FF) && param_block_trap(tw) &&
+        pb && !c->halted)
+        c->d[0] = (uint32_t)(int32_t)pb_call_done(pb, (int16_t)c->d[0], (tw & 0x0400) != 0);
     if (level && !c->halted && drain_take_rewind_named(c, n->name)) {
         gput(sp0, args, sizeof args);
         memcpy(c->d, er.d, sizeof er.d);

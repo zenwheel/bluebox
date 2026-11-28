@@ -27,6 +27,39 @@ extension BlueBox {
         func hi(_ v: UInt32) -> UInt16 { UInt16(v >> 16) }
         func lo(_ v: UInt32) -> UInt16 { UInt16(v & 0xFFFF) }
 
+        /// A File Manager routine called at its address with its trap word
+        /// in D1, not through the trap, sets ioResult as the trap does
+        /// (Final Draft 4.1's updater indexes a folder with GetFileInfo so,
+        /// until ioResult says fnfErr; with no volume here, nsvErr).
+        @Test func fileManagerRoutineCalledAtItsAddressSetsIOResult() {
+            let entry = tb_GetTrapAddress(0xA00C, true, false)
+            let pb = tb_NewPtr(108, false, true), name = tb_NewPtr(64, false, true)
+            wr32(pb + 18, name)
+            wr16(pb + 28, 30000) // ioFDirIndex: past the last file of the default volume
+            wr16(pb + 16, 0x7777)
+            let reason = run([
+                0x41F9, hi(pb), lo(pb),         // LEA pb,A0
+                0x323C, 0xA00C,                 // MOVE.W #$A00C,D1
+                0x4EB9, hi(entry), lo(entry),   // JSR GetFileInfo's address
+                0x3E00,                         // MOVE.W D0,D7
+                0xA9F4,                         // _ExitToShell
+            ])
+            #expect(reason == "ExitToShell")
+            let ioResult = Int16(bitPattern: rd16(pb + 16)), d0 = Int16(truncatingIfNeeded: cpu.pointee.d.7)
+            #expect(ioResult == d0 && d0 < 0, "ioResult \(ioResult), D0 \(d0)") // the error, in ioResult too
+            // With D1 naming another trap (a caller that left it as it
+            // was: After Dark's installer), its A0 is no parameter block
+            // of this routine's, and is left alone.
+            wr16(pb + 16, 0x7777)
+            _ = run([
+                0x41F9, hi(pb), lo(pb),         // LEA pb,A0
+                0x323C, 0x0402,                 // MOVE.W #$0402,D1
+                0x4EB9, hi(entry), lo(entry),   // JSR GetFileInfo's address
+                0xA9F4,                         // _ExitToShell
+            ])
+            #expect(rd16(pb + 16) == 0x7777)
+        }
+
         @Test func toolboxTrapWithPascalArguments() {
             var fork = buildFork([TestResource(type: "TEST", id: 128, data: [1, 2, 3])])
             #expect(rm_open_host_file(nil, &fork, UInt32(fork.count), true) > 0)

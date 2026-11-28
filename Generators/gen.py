@@ -551,7 +551,13 @@ def gen_ppc_glue(name, fn, sig, variant):
         else:
             asy = "a_" + async_arg
         call = f"pb_call_done(a_{pb_arg}, {call}, {asy})"
-    if rt == "void":
+    if rt == "void" and sig["memerr"]:
+        # The Memory Manager's own calls leave its result code in r3, as
+        # they leave it in D0 for 68k code: PowerFantasm's example game
+        # takes a nonzero r3 after HLock for a failure.
+        lines.append(f"    {call};\n")
+        lines.append("    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);\n")
+    elif rt == "void":
         lines.append(f"    {call};\n")
     elif struct_result:
         lines.append(f"    gaddr result = c->gpr[3];\n    {rt} r = {call};\n")

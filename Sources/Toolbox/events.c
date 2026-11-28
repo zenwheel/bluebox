@@ -1322,11 +1322,27 @@ static bool polled(bool got)
     return got;
 }
 
+/* A peek seeing the same event as the last one: the program leaves it in
+ * the queue while it waits for others (Co-motion's start waits for a
+ * click or a key with its 'oapp' Apple event pending), so the menu walk
+ * takes its turn as at an empty poll. */
+static bool peeked_again(bool got, gaddr evt)
+{
+    static uint32_t last[3];
+    uint32_t now[3] = { got ? rd16(evt) + 1u : 0, got ? rd32(evt + 2) : 0, got ? rd32(evt + 6) : 0 };
+    bool same = got && !memcmp(now, last, sizeof now);
+    memcpy(last, now, sizeof now);
+    return same;
+}
+
 int8_t tb_EventAvail(int16_t em, gaddr evt)
 {
     pace_poll(PACE_EVENT);
     display_sync();
-    return polled(next_event(em, evt, false, false));
+    bool got = next_event(em, evt, false, false);
+    if (peeked_again(got, evt) && !host_attached && g_cpu)
+        walker_idle(g_cpu->icount);
+    return polled(got);
 }
 
 /* A program's patch on GetNextEvent, if it has one.  System 7's
@@ -1432,6 +1448,11 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
         LOGF(LOG_TRAPS, "  event %d message %08X when %u where %08X modifiers %04X\n", (int16_t)rd16(evp), rd32(evp + 2), rd32(evp + 6), rd32(evp + 10), rd16(evp + 14));
         note_repeated_update(evp);
         idle_work();
+        /* A null event a program's GetNextEvent patch says is one
+         * (BeSpecific's, call after call): no input, a turn for the walk
+         * as at no event. */
+        if (rd16(evp) == nullEvent && !host_attached && g_cpu)
+            walker_idle(g_cpu->icount);
         return 1;
     }
     if (mouse_outside(mask, mousergn))

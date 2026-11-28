@@ -8230,6 +8230,7 @@ static void ppcglue_ReserveMem(ppc_cpu *c)
 {
     int32_t a_needed = (int32_t)c->gpr[3];
     tb_ReserveMem(a_needed, false);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8237,6 +8238,7 @@ static void ppcglue_ReserveMemSys(ppc_cpu *c)
 {
     int32_t a_needed = (int32_t)c->gpr[3];
     tb_ReserveMem(a_needed, true);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8244,6 +8246,7 @@ static void ppcglue_PurgeMem(ppc_cpu *c)
 {
     int32_t a_needed = (int32_t)c->gpr[3];
     tb_PurgeMem(a_needed, false);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8251,6 +8254,7 @@ static void ppcglue_PurgeMemSys(ppc_cpu *c)
 {
     int32_t a_needed = (int32_t)c->gpr[3];
     tb_PurgeMem(a_needed, true);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8278,6 +8282,7 @@ static void ppcglue_HSetState(ppc_cpu *c)
     gaddr a_h = (gaddr)c->gpr[3];
     int8_t a_flags = (int8_t)c->gpr[4];
     tb_HSetState(a_h, a_flags);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8285,6 +8290,7 @@ static void ppcglue_HLock(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_HLock(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8292,6 +8298,7 @@ static void ppcglue_HUnlock(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_HUnlock(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8299,6 +8306,7 @@ static void ppcglue_HPurge(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_HPurge(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8306,6 +8314,7 @@ static void ppcglue_HNoPurge(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_HNoPurge(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8313,6 +8322,7 @@ static void ppcglue_HSetRBit(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_HSetRBit(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8320,6 +8330,7 @@ static void ppcglue_HClrRBit(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_HClrRBit(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8327,12 +8338,14 @@ static void ppcglue_SetApplBase(ppc_cpu *c)
 {
     gaddr a_newbase = (gaddr)c->gpr[3];
     tb_SetApplBase(a_newbase);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
 static void ppcglue_MoreMasters(ppc_cpu *c)
 {
     tb_MoreMasters();
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8346,6 +8359,7 @@ static void ppcglue_SetZone(ppc_cpu *c)
 {
     gaddr a_hz = (gaddr)c->gpr[3];
     tb_SetZone(a_hz);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8353,6 +8367,7 @@ static void ppcglue_DisposeHandle(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_DisposeHandle(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8368,6 +8383,7 @@ static void ppcglue_SetHandleSize(ppc_cpu *c)
     gaddr a_h = (gaddr)c->gpr[3];
     int32_t a_newsize = (int32_t)c->gpr[4];
     tb_SetHandleSize(a_h, a_newsize);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8383,6 +8399,7 @@ static void ppcglue_ReallocateHandle(ppc_cpu *c)
     gaddr a_h = (gaddr)c->gpr[3];
     int32_t a_size = (int32_t)c->gpr[4];
     tb_ReallocateHandle(a_h, a_size);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8390,6 +8407,7 @@ static void ppcglue_DisposePtr(ppc_cpu *c)
 {
     gaddr a_p = (gaddr)c->gpr[3];
     tb_DisposePtr(a_p);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8405,6 +8423,7 @@ static void ppcglue_SetPtrSize(ppc_cpu *c)
     gaddr a_p = (gaddr)c->gpr[3];
     int32_t a_newsize = (int32_t)c->gpr[4];
     tb_SetPtrSize(a_p, a_newsize);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8421,6 +8440,7 @@ static void ppcglue_BlockMove(ppc_cpu *c)
     gaddr a_dst = (gaddr)c->gpr[4];
     int32_t a_cnt = (int32_t)c->gpr[5];
     tb_BlockMove(a_src, a_dst, a_cnt, false);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8430,12 +8450,14 @@ static void ppcglue_BlockMoveData(ppc_cpu *c)
     gaddr a_dst = (gaddr)c->gpr[4];
     int32_t a_cnt = (int32_t)c->gpr[5];
     tb_BlockMove(a_src, a_dst, a_cnt, false);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
 static void ppcglue_MaxApplZone(ppc_cpu *c)
 {
     tb_MaxApplZone();
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8443,6 +8465,7 @@ static void ppcglue_MoveHHi(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_MoveHHi(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8450,6 +8473,7 @@ static void ppcglue_SetApplLimit(ppc_cpu *c)
 {
     gaddr a_newlimit = (gaddr)c->gpr[3];
     tb_SetApplLimit(a_newlimit);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8457,6 +8481,7 @@ static void ppcglue_SetGrowZone(ppc_cpu *c)
 {
     gaddr a_newgz = (gaddr)c->gpr[3];
     tb_SetGrowZone(a_newgz);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 
@@ -8464,6 +8489,7 @@ static void ppcglue_EmptyHandle(ppc_cpu *c)
 {
     gaddr a_h = (gaddr)c->gpr[3];
     tb_EmptyHandle(a_h);
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)rd16(LM_MemErr);
     c->pc = c->lr;
 }
 

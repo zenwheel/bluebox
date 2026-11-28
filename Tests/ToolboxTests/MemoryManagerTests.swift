@@ -206,8 +206,9 @@ extension BlueBox {
         /// A master pointer the program pointed elsewhere on purpose is
         /// left to it, as the Memory Manager left it: two handles' swapped
         /// (WordHunter swaps its buffers so), one emptied (Plug Master
-        /// empties a resource's handle itself), one at another block.  Any
-        /// other value is damage.
+        /// empties a resource's handle itself), one at another block, one
+        /// at a buffer on the stack (Helpdesk Pro writes a resource out of
+        /// one so).  Any other value is damage.
         @Test func zoneCheckLetsAProgramRepointAHandle() {
             let a = tb_NewHandle(40, false, false), b = tb_NewHandle(60, false, false)
             let pa = rd32(a), pb = rd32(b), p = tb_NewPtr(30, false, false)
@@ -224,12 +225,49 @@ extension BlueBox {
             #expect(!mm_check_zone(appZone))
             wr32(a, 0x1234) // outside the heaps
             #expect(!mm_check_zone(appZone))
+            let base = rd32(UInt32(LM_CurStackBase))
+            defer { wr32(UInt32(LM_CurStackBase), base) }
+            if base == 0 { wr32(UInt32(LM_CurStackBase), 0x7FEF_F000) }
+            let stackBuffer = rd32(UInt32(LM_CurStackBase)) - 0x100
+            wr32(a, stackBuffer) // a buffer on the stack
+            #expect(mm_check_zone(appZone))
+            wr32(a, stackBuffer + 1) // odd: a stray store
+            #expect(!mm_check_zone(appZone))
             wr32(a, pa)
             wr32(b, pb)
             #expect(mm_check_zone(appZone))
             tb_DisposeHandle(a)
             tb_DisposeHandle(b)
             tb_DisposePtr(p)
+        }
+
+        /// PowerPC code gets the Memory Manager's result code in r3 from
+        /// its calls with no result, as 68k code gets it in D0
+        /// (PowerFantasm's example game takes a nonzero r3 after HLock for
+        /// a failure, and drew into address 0).
+        @Test func powerPCMemoryCallsLeaveTheResultCodeInR3() {
+            let h = tb_NewHandle(32, false, false)
+            #expect(svcCall("HLock", h) == 0)
+            #expect(svcCall("HUnlock", h) == 0)
+            #expect(svcCall("SetHandleSize", h, 64) == 0)
+            #expect(svcStatus(svcCall("HLock", 0)) == -109) // nilHandleErr
+            #expect(svcCall("DisposeHandle", h) == 0)
+        }
+
+        /// A handle the program pointed into another block stays its own
+        /// once that block is disposed of, while it holds that value
+        /// (MicroWorld's Demo-Viewer points a picture handle into the
+        /// file it read, then disposes of the file's block).
+        @Test func zoneCheckKeepsARepointedHandleAfterItsTargetGoes() {
+            let pic = tb_NewHandle(40, false, false), file = tb_NewHandle(200, false, false)
+            let pp = rd32(pic)
+            wr32(pic, rd32(file) + 0x22)
+            #expect(mm_check_zone(appZone))
+            tb_DisposeHandle(file)
+            #expect(mm_check_zone(appZone))
+            wr32(pic, pp)
+            #expect(mm_check_zone(appZone))
+            tb_DisposeHandle(pic)
         }
 
         /// A locked handle's master pointer stepped into its own block is

@@ -873,7 +873,9 @@ options find the culprit:
   for every one) and stops the program with "heap damaged by X", the call
   after which the damage was found. With 1, it also checks on the way into
   each call, so damage the program's own code did between two calls is
-  told from damage a call did.
+  told from damage a call did. A handle the program points elsewhere on
+  purpose is not damage: at another of its blocks, at a buffer on its
+  stack, emptied, or still at a block it has since disposed of.
 - `BLUEBOX_HEAPWATCH=1` stops the program at the very instruction that
   writes into a heap's structure: a block's header, a zone header's
   `bkLim` or `hFstFree`, or a master pointer (changing a master pointer's

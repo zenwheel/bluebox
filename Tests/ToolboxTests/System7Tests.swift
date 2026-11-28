@@ -27,6 +27,19 @@ extension BlueBox {
             #expect(rd16(UInt32(LM_ApFontID)) == 3)
         }
 
+        /// Gestalt's gestaltMachineIcon names an icon family the System
+        /// file has, with an 'ICON' of the same ID (About 1.0.2 gave up its
+        /// window when the selector failed).
+        @Test func machineIconIsInTheSystem() {
+            launchTestApp()
+            let id = Int16(truncatingIfNeeded: Int32(bitPattern: gestalt_value(fourCC("micn"), 0)))
+            #expect(id < 0)
+            for type in ["ICN#", "icl8", "ics#", "ICON"] {
+                let h = tb_GetResource(Int32(bitPattern: fourCC(type)), id)
+                #expect(h != 0 && tb_GetHandleSize(h) > 0, "\(type) \(id)")
+            }
+        }
+
         /// MacRoman characters beyond ASCII have glyphs in the built-in fonts.
         @Test(arguments: [(0, 12), (0, 9), (3, 9), (3, 12), (2, 12), (4, 9)])
         func macRomanGlyphs(family: Int, size: Int) {

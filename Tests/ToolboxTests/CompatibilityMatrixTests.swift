@@ -131,6 +131,8 @@ import Testing
         #expect(knownRows(for: ProgramIdentity(creator: 0x3F3F_3F3F, name: "Other")).isEmpty)
         #expect(requiredDepth(program: ProgramIdentity(creator: 0x506F_C450), over: nil) == 8)
         #expect(requiredDepth(program: ProgramIdentity(creator: 0x506F_C450), over: 4) == nil)
+        // Sierra's AGI interpreter (Leisure Suit Larry 1): the compact Mac's screen
+        #expect(knownRows(for: ProgramIdentity(creator: 0x454D_4F4C)).map { "\($0.option) \($0.value)" } == ["screen 512x342"])
         // Chrystar Demo: 256 colours, and a screen no taller than its table of rows
         let chrystar = knownRows(for: ProgramIdentity(creator: 0x4352_5953))
         #expect(Set(chrystar.map { "\($0.option) \($0.value)" }) == ["depth 8", "screen 640x480"])

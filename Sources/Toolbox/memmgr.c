@@ -2243,13 +2243,26 @@ int16_t tb_HandAndHand(gaddr h1, gaddr h2)
  * pointers to swap their buffers, New Venus points a handle at another
  * block, MicroWorld's Demo-Viewer points one at a picture inside the file
  * it read into another handle, Plug Master empties a resource's handle
- * itself.  The block is left where it is, as it was; a stray store
- * leaves the pointer anywhere else (in free space, outside the heaps, at
- * an odd place in its own block). */
+ * itself, Helpdesk Pro points a resource's handle at a string buffer on
+ * its stack to write that out (its own bug, which a Mac let pass).  The
+ * block is left where it is, as it was; a stray store leaves the pointer
+ * anywhere else (in free space, outside the heaps and the stack, at an
+ * odd place in its own block). */
 static unsigned repointed_told;
+/* Master pointers seen so, with what they held: one stays the program's
+ * while it holds that, wherever it then points (MicroWorld's picture
+ * handle still points into the file's block after it disposes of it, and
+ * is never used again). */
+static struct {
+    gaddr mp, v;
+} repointed[32];
+static unsigned repointed_next;
 static bool mp_repointed(gaddr b, gaddr mp)
 {
     gaddr v = mp_ptr(mp);
+    for (unsigned i = 0; i < sizeof repointed / sizeof repointed[0]; i++)
+        if (repointed[i].mp == mp && repointed[i].v == v && v)
+            return true;
     bool ok = v == 0;
     gaddr z = v >= HDR ? zone_of(v - HDR) : 0;
     if (!ok && z && v - HDR != b) {
@@ -2260,8 +2273,18 @@ static bool mp_repointed(gaddr b, gaddr mp)
                 break;
             }
     }
+    /* Into the 68k stack, below its base: a buffer of the program's. */
+    gaddr base = rd32(LM_CurStackBase);
+    bool stack = !ok && !z && v && !(v & 1) && v < base && base - v <= 0x100000;
+    ok = ok || stack;
+    if (ok && v) {
+        repointed[repointed_next].mp = mp;
+        repointed[repointed_next].v = v;
+        repointed_next = (repointed_next + 1) % (sizeof repointed / sizeof repointed[0]);
+    }
     if (ok && repointed_told++ < 10)
-        log_printf("mm: the program pointed the handle %08X of the block at %08X at %08X, a block of its own\n", mp, b, v);
+        log_printf("mm: the program pointed the handle %08X of the block at %08X at %08X, %s\n", mp, b, v,
+                   stack ? "a buffer on its stack" : "a block of its own");
     return ok;
 }
 
