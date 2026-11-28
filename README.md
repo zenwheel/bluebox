@@ -306,6 +306,32 @@ row goes into its table in `Sources/BlueBoxHost/Compatibility.swift`; then
 `.build/release/bluebox compat-matrix --markdown > docs/OPTIONS.md` (a test
 fails while the doc is out of date).
 
+### Programs side by side
+
+Every program, the Finder included, is its own Blue Box run, a host
+process of its own; what classic programs did to each other goes through
+the host. The Process Manager lists the other runs (GetNextProcess,
+GetProcessInformation with who launched each), brings one forward through
+the host (SetFrontProcess, with suspend and resume events as the host's
+activation moves), and LaunchApplication starts a run with its whole
+interface (launch-and-continue, launchDontSwitch, the launch parameters'
+first Apple event). A run on the whole screen (the Finder's desktop) has
+System 7's Application menu at the right of its menu bar. The clipboard
+goes to the host whole when a program changes it (text, styled text as
+RTF, pictures, and the program's own types, which another run takes back
+as they were), and drags between runs carry every classic flavor. The
+Finder's Restart, Shut Down and Quit All ask each other run to quit, the
+Finder last (each still asks about unsaved changes); `bluebox quit-all`
+does the same from a terminal.
+
+Per program: `bluebox set <app> extensions "Some INIT,Other INIT"` runs
+those INITs (files, or names in the System Folder's Extensions folder) at
+each of its launches, and `bluebox set <app> shared-heap on` shares its
+system heap with the other runs that share theirs (blocks a program makes
+with NewPtrSys, and Gestalt selectors pointing into them, are seen by its
+siblings). A desk accessory chosen from a program's Apple menu opens in
+that program's run; opened from the Finder, it is a run of its own.
+
 ### Apple Events
 
 A running application takes Apple Events as it would from the Finder or

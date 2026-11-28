@@ -166,7 +166,6 @@ S	Toolbox/aem.c	suspending	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/aem.c	examined_gone	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/aem.c	outbox	-	-	1664	4af4227e49847a3a	1138e8b5be0a4d13
 S	Toolbox/aem.c	return_68k	-	-	4	d4952237c72370b5	4984645b460455b1
-S	Toolbox/aem_remote.c	folder.path	-	-	512	d4952237c72370b5	59d94649bfd3972e
 S	Toolbox/afterdark.c	monitors	-	-	132	d4952237c72370b5	aa2664222f81734d
 S	Toolbox/afterdark.c	backdrop	-	-	8	414ba98c3de019c5	9fd7d7c6b4c5d1e4
 S	Toolbox/afterdark.c	backdrop_w	-	-	4	d4952237c72370b5	b34e18f570e7c710
@@ -665,11 +664,17 @@ S	Toolbox/drag.c	hidden_for_scroll	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/drag.c	pending_files	-	-	8	414ba98c3de019c5	92b3648d1c63f332
 S	Toolbox/drag.c	npending_files	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/drag.c	pending_text	-	-	8	414ba98c3de019c5	3f8fbaebd5612a91
+S	Toolbox/drag.c	pending_blobs	-	-	8	414ba98c3de019c5	92b3648d1c63f332
+S	Toolbox/drag.c	pending_blob_lens	-	-	8	414ba98c3de019c5	cc53cdd8a5bff0ee
+S	Toolbox/drag.c	npending_blobs	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/drag.c	nhost_msgs	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/drag.c	host_msgs	-	-	768	d4952237c72370b5	467a029f38c8effe
 S	Toolbox/drag.c	host_files	-	-	8	414ba98c3de019c5	92b3648d1c63f332
 S	Toolbox/drag.c	nhost_files	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/drag.c	host_text	-	-	8	414ba98c3de019c5	3f8fbaebd5612a91
+S	Toolbox/drag.c	host_blobs	-	-	8	414ba98c3de019c5	92b3648d1c63f332
+S	Toolbox/drag.c	host_blob_lens	-	-	8	414ba98c3de019c5	cc53cdd8a5bff0ee
+S	Toolbox/drag.c	nhost_blobs	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/drag.c	out_tracking	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/drag.c	out_outside	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/drag.c	out_ref	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -983,6 +988,8 @@ S	Toolbox/mactcp.c	early	-	-	96	73128dabf002927c	e5beb8e02a78f7b9
 S	Toolbox/mactcp.c	mactcp_reset.booted	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/mactcp.c	stub	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/mactcp.c	answers	-	-	256	d4952237c72370b5	46bc1fef184fb50a
+S	Toolbox/memmgr.c	nsubzones	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/memmgr.c	subzones	-	-	512	d4952237c72370b5	aabea96803077610
 S	Toolbox/memmgr.c	scratch_zone	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/memmgr.c	scratch_lim	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/memmgr.c	appl_max_limit	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -992,8 +999,6 @@ S	Toolbox/memmgr.c	damage_after	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/memmgr.c	mm_damage_hint.hint	-	-	96	d4952237c72370b5	339b453bff76813b
 S	Toolbox/memmgr.c	mm_debug_after_call.calls	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/memmgr.c	checked_after	-	-	8	414ba98c3de019c5	3f8fbaebd5612a91
-S	Toolbox/memmgr.c	nsubzones	-	-	4	d4952237c72370b5	b34e18f570e7c710
-S	Toolbox/memmgr.c	subzones	-	-	512	d4952237c72370b5	aabea96803077610
 S	Toolbox/memmgr.c	low_hint	-	-	80	d4952237c72370b5	d81f8895a8388bef
 S	Toolbox/memmgr.c	rovers	-	-	640	d4952237c72370b5	a237740535bf2870
 S	Toolbox/memmgr.c	next_rover	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -1400,11 +1405,15 @@ S	Toolbox/process.c	nquit_runs	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/process.c	proc_hidden	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/process.c	proc_nhidden	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/process.c	finder_in_front	-	-	1	d4952237c72370b5	a6aba2e36699f918
+S	Toolbox/process.c	front_run	-	-	4	d4952237c72370b5	b34e18f570e7c710
+S	Toolbox/process.c	sent_behind	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/process.c	quit_runs	-	-	128	d4952237c72370b5	3489b01dba6d8690
 S	Toolbox/process.c	last_launched	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/process.c	nlaunched	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/process.c	launched	-	-	128	d4952237c72370b5	3489b01dba6d8690
 S	Toolbox/process.c	proc_hidden_windows	-	-	256	d4952237c72370b5	95efcc850914303a
+S	Toolbox/process.c	app_menu_psn	-	-	256	d4952237c72370b5	95efcc850914303a
+S	Toolbox/process.c	app_menu_n	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/process.c	g_app_size_flags	-	-	2	d4952237c72370b5	6fce0cd82d5f48e1
 S	Toolbox/q3_controller.c	nctls	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/q3_controller.c	ctls	-	-	512	bbf5c049d6ce738c	2714f856ff4a7112
@@ -1631,6 +1640,7 @@ S	Toolbox/sane.c	big_div.d	-	-	2564	d4952237c72370b5	00d6a5c21d874a08
 S	Toolbox/sane.c	dec_scaled.num	-	-	2564	d4952237c72370b5	00d6a5c21d874a08
 S	Toolbox/sane.c	dec_scaled.den	-	-	2564	d4952237c72370b5	00d6a5c21d874a08
 S	Toolbox/scrap.c	incoming	-	-	8	414ba98c3de019c5	3f8fbaebd5612a91
+S	Toolbox/scrap.c	scrap_changed	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/scrap.c	importing	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/scriptmgr.c	kchr_cache	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/scriptmgr.c	sm	-	-	24	d4952237c72370b5	e4bcb3096aa710a6
@@ -1994,6 +2004,7 @@ T	drag.c	item	24	7adba8774495f115	0fda4e1d5a406db3
 T	drag.c	machine_drag_data	24	38e2363de3a4ebb4	5c52625b3db9ed3a
 T	drag.c	machine_drag_item	16	7688f36a292f6ccd	b4fb5b5a43443df8
 T	drag.c	machine_drag_rep	32	b5ecd4f6703004c4	dfc11d73cb4887e5
+T	drag.c	uint8_t *	8	414ba98c3de019c5	5ba8b216eba3f8a0
 T	drivevol.c	hfs_build_entry	112	daff20410b3fc0cd	6bda2573b9ef1d6b
 T	drivevol.c	mac_file	344	22935d5310640475	028510e9a3709910
 T	events.c	char *	8	414ba98c3de019c5	3f8fbaebd5612a91
@@ -3325,6 +3336,7 @@ Y	cb6de23f7e56573e	A	256	9fa372c12ade6dd1
 Y	cb9f2f186624e2e2	S	8	map@0x00=4984645b460455b1;attrs@0x04=4984645b460455b1
 Y	cbba2b9eeacbac6e	S	324	used@0x00=a6aba2e36699f918;id@0x04=b34e18f570e7c710;type@0x08=4984645b460455b1;name@0x0c=1f6077b3c5ece236;link@0x2c=b34e18f570e7c710;addr@0x30=fcdedce37919fd58;addrlen@0x0140=4984645b460455b1
 Y	cc057ff680c9835c	A	256	681aaca7067d3556
+Y	cc53cdd8a5bff0ee	P	*unsigned long
 Y	cc55d29de0c4cecb	A	64	43ff2de1d9ec8660
 Y	cc57a07a364062c1	P	*array_type
 Y	cca1435cbd064cf8	S	8	q@0x00=4984645b460455b1;stream@0x04=7579d81a04189ef3;role@0x06=45224ee0cdc31669;mod@0x07=45224ee0cdc31669

@@ -1,0 +1,582 @@
+import CCore
+import ForkStore
+import Foundation
+import Testing
+import Toolbox
+
+// The Process Manager between runs (PLAN.md M21 phase 2): each program its
+// own host process, the Process Manager's list made from the folder of
+// runs listening for Apple events.  Stand-ins (a sleeping process with an
+// entry in the folder) and, when the bluebox executable is built, real
+// headless runs.  Every test here uses a folder of runs of its own, so the
+// user's own runs are never seen, brought forward or asked to quit.
+
+private func code(_ s: String) -> Int32 { Int32(bitPattern: fourCC(s)) }
+
+/// A folder of runs of the test's own (short: a socket's path is at most
+/// 104 bytes), used until the returned closure is called.
+private func privateRunsFolder() -> (String, () -> Void) {
+    let path = NSTemporaryDirectory() + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+    aem_set_socket_folder(path)
+    return (path, {
+        aem_set_socket_folder(nil)
+        try? FileManager.default.removeItem(atPath: path)
+    })
+}
+
+/// A process standing in for a run: listed under a signature, with what it
+/// says of itself.
+private final class StandIn {
+    let process = Process()
+    let entry: String
+    var pid: Int32 { process.processIdentifier }
+
+    init(folder: String, signature: String, name: String, type: String = "APPL", path: String = "",
+         launcher: Int32 = 0, started: Int = Int(Date().timeIntervalSince1970), sizeFlags: UInt16 = 0) throws {
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        entry = folder + "/\(process.processIdentifier)." + String(format: "%08X", fourCC(signature))
+        let n = Array(name.utf8)
+        var info = [UInt8(n.count)] + n + Array(type.utf8) + Array(path.utf8) + [0]
+        info += be32(UInt32(bitPattern: launcher)) + be32(UInt32(started)) + be16(Int(sizeFlags))
+        FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
+        FileManager.default.createFile(atPath: entry, contents: nil)
+    }
+
+    func end() {
+        unlink(entry)
+        unlink(entry + ".info")
+        process.terminate()
+        process.waitUntilExit()
+    }
+}
+
+/// The processes the Process Manager lists, by serial number.
+private func listed() -> [(UInt32, UInt32)] {
+    let psn = tb_NewPtr(8, false, true)
+    var out: [(UInt32, UInt32)] = []
+    while tb_GetNextProcess(psn) == 0 { out.append((rd32(psn), rd32(psn + 4))) }
+    tb_DisposePtr(psn)
+    return out
+}
+
+private func psn(_ hi: UInt32, _ lo: UInt32) -> UInt32 {
+    let p = tb_NewPtr(8, false, true)
+    wr32(p, hi)
+    wr32(p + 4, lo)
+    return p
+}
+
+private func info(of p: UInt32) -> (Int16, UInt32, String) {
+    let info = tb_NewPtr(Int32(ProcessInfoRec_SIZEOF), false, true), name = tb_NewPtr(32, false, true)
+    wr32(info + UInt32(ProcessInfoRec_processInfoLength_off), UInt32(ProcessInfoRec_SIZEOF))
+    wr32(info + UInt32(ProcessInfoRec_processName_off), name)
+    wr32(info + UInt32(ProcessInfoRec_processAppSpec_off), 0)
+    let err = tb_GetProcessInformation(p, info)
+    return (err, info, pstring(at: name))
+}
+
+private func same(_ a: UInt32, _ b: UInt32) -> Bool {
+    let out = tb_NewPtr(2, false, true)
+    #expect(tb_SameProcess(a, b, out) == 0)
+    return rd8(out) != 0
+}
+
+private func front() -> (UInt32, UInt32) {
+    let p = tb_NewPtr(8, false, true)
+    #expect(tb_GetFrontProcess(p, 0) == 0)
+    return (rd32(p), rd32(p + 4))
+}
+
+/// The suspend and resume events waiting (osEvt with message $01: 1 resume, 0 suspend).
+private func switchEvents() -> [Bool] {
+    let e = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+    var out: [Bool] = []
+    while tb_GetNextEvent(Int16(bitPattern: 0x8000), e) != 0 {
+        if rd8(e + 2) == 1 { out.append(rd32(e + 2) & 1 != 0) }
+    }
+    return out
+}
+
+/// An AppParameters record holding an Apple event's data, as AECoerceDesc
+/// to 'appa' makes it.
+private func appParameters(_ cls: String, _ id: String) -> UInt32 {
+    let evt = tb_NewPtr(8, false, true), appa = tb_NewPtr(8, false, true)
+    _ = tb_AECreateAppleEvent(code(cls), code(id), 0, -1, 0, evt)
+    #expect(tb_AECoerceDesc(evt, code("appa"), appa) == 0)
+    return rd32(rd32(appa + 4))
+}
+
+private nonisolated(unsafe) var seenFlags: UInt16 = 0
+private nonisolated(unsafe) var seenEvent: [UInt8] = []
+private nonisolated(unsafe) var startedPID: Int32 = 0
+
+extension BlueBox {
+    @Suite struct Runs {
+        /// Another run's details: who launched it, when, its SIZE flags;
+        /// this run under the number the others know it by; a Finder run
+        /// listed as the Finder.
+        @Test func otherRunsAndTheFinderRun() throws {
+            launchTestApp(sizeFlags: 0x0040)
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let other = try StandIn(folder: folder, signature: "OTHR", name: "Other", launcher: getpid(),
+                                    started: Int(Date().timeIntervalSince1970) - 1, sizeFlags: 0x5800)
+            defer { other.end() }
+            let finder = try StandIn(folder: folder, signature: "MACS", name: "Finder", type: "FNDR")
+            defer { finder.end() }
+
+            let all = listed()
+            #expect(all.first! == (0, 0x1000))
+            #expect(all.contains { $0 == (1, UInt32(other.pid)) })
+            #expect(all.filter { $0 == (0, 0x1001) }.count == 1) // the Finder run, once
+            #expect(!all.contains { $0 == (1, UInt32(finder.pid)) })
+
+            let (err, rec, name) = info(of: psn(1, UInt32(other.pid)))
+            #expect(err == 0 && name == "Other")
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processLauncher_off)) == 0)
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processLauncher_off) + 4) == 0x1000) // launched by us
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processMode_off)) == 0x5840)
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processLaunchDate_off)) <= rd32(UInt32(LM_Ticks)))
+
+            let (ferr, frec, fname) = info(of: psn(0, 0x1001))
+            #expect(ferr == 0 && fname == "Finder")
+            #expect(rd32(frec + UInt32(ProcessInfoRec_processType_off)) == fourCC("FNDR"))
+            #expect(same(psn(1, UInt32(finder.pid)), psn(0, 0x1001)))
+            #expect(same(psn(1, UInt32(getpid())), psn(0, 2))) // us, however named
+            #expect(!same(psn(1, UInt32(other.pid)), psn(0, 2)))
+        }
+
+        /// Headless, SetFrontProcess tells the other run to come forward
+        /// ('actv' on its socket); this run takes its suspend event, and
+        /// GetFrontProcess names the other until this one is told to come
+        /// forward again (a resume).
+        @Test func setFrontProcessTellsTheOtherRun() throws {
+            launchTestApp(sizeFlags: 0x4040)
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let other = try StandIn(folder: folder, signature: "OTHR", name: "Other")
+            defer { other.end() }
+            // Its socket, answering one control message.
+            unlink(other.entry)
+            let sock = socket(AF_UNIX, SOCK_STREAM, 0)
+            defer { close(sock) }
+            var sa = sockaddr_un()
+            sa.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &sa.sun_path) { dst in
+                _ = other.entry.utf8CString.withUnsafeBytes { memcpy(dst.baseAddress, $0.baseAddress, $0.count) }
+            }
+            let bound = withUnsafePointer(to: &sa) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            #expect(bound == 0 && listen(sock, 1) == 0)
+            nonisolated(unsafe) var received: [UInt8] = []
+            let got = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                let fd = accept(sock, nil, nil)
+                var buf = [UInt8](repeating: 0, count: 16)
+                var n = 0
+                while n < 16 {
+                    let k = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress! + n, 16 - n) }
+                    if k <= 0 { break }
+                    n += k
+                }
+                received = Array(buf.prefix(n))
+                let ok: [UInt8] = [0, 0, 0, 4, 0, 0, 0, 0]
+                _ = ok.withUnsafeBytes { write(fd, $0.baseAddress, 8) }
+                close(fd)
+                got.signal()
+            }
+            _ = switchEvents()
+            #expect(tb_SetFrontProcess(psn(1, UInt32(other.pid))) == 0)
+            #expect(got.wait(timeout: .now() + 5) == .success)
+            #expect(Array(received.prefix(4)) == be32(12))
+            #expect(Array(received[4..<8]) == be32(fourCC("BBct")))
+            #expect(Array(received[8..<12]) == be32(fourCC("actv")))
+            #expect(front() == (1, UInt32(other.pid)))
+            #expect(switchEvents() == [false]) // suspended
+            // Brought forward again (another run's SetFrontProcess on us).
+            #expect(process_control(fourCC("actv"), other.pid) == 0)
+            #expect(front() == (0, 0x1000))
+            #expect(switchEvents() == [true]) // resumed
+            // A run that is not there cannot be brought forward.
+            #expect(tb_SetFrontProcess(psn(1, 999_999)) == -600)
+        }
+
+        /// LaunchApplication's whole interface: the handler sees the control
+        /// flags (launchDontSwitch) and the first event when it is not Open
+        /// Documents; without launchDontSwitch the new run is in front and
+        /// this one takes a suspend event.
+        @Test func launchFlagsAndFirstEvent() throws {
+            let dir = launchTestApp(sizeFlags: 0x4040)
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let started = try StandIn(folder: folder, signature: "OTHR", name: "Other App")
+            defer { started.end() }
+            let app = dir.appendingPathComponent("Other App")
+            try Data().write(to: app)
+            startedPID = started.pid
+            machine_set_launch_handler({ _, _, _, _ in
+                seenFlags = machine_launch_flags()
+                var len: UInt32 = 0
+                seenEvent = machine_launch_first_event(&len).map { Array(UnsafeBufferPointer(start: $0, count: Int(len))) } ?? []
+                machine_launched_process(startedPID)
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
+            fm_spec_for_path(app.path, spec)
+            let pb = tb_NewPtr(Int32(LaunchParamBlockRec_SIZEOF), false, true)
+            wr16(pb + UInt32(LaunchParamBlockRec_launchBlockID_off), 0x4C43)
+            wr32(pb + UInt32(LaunchParamBlockRec_launchAppSpec_off), spec)
+            wr32(pb + UInt32(LaunchParamBlockRec_launchAppParameters_off), appParameters("Blue", "Ping"))
+
+            _ = switchEvents()
+            wr16(pb + UInt32(LaunchParamBlockRec_launchControlFlags_off), 0x4200) // launchContinue + launchDontSwitch
+            #expect(tb_LaunchApplication(pb) == 0)
+            #expect(seenFlags == 0x4200)
+            #expect(Array(seenEvent.prefix(4)) == be32(fourCC("BRec")))
+            let text = seenEvent.withUnsafeBufferPointer { String(decoding: $0, as: UTF8.self) }
+            #expect(text.contains("Blue") && text.contains("Ping"))
+            #expect(switchEvents().isEmpty) // it stays behind
+            #expect(front() == (0, 0x1000))
+
+            wr16(pb + UInt32(LaunchParamBlockRec_launchControlFlags_off), 0x4000) // launchContinue
+            #expect(tb_LaunchApplication(pb) == 0)
+            #expect(switchEvents() == [false])
+            #expect(front() == (1, UInt32(started.pid)))
+            // Open Documents still goes as documents, with no first event.
+            wr32(pb + UInt32(LaunchParamBlockRec_launchAppParameters_off), 0)
+            #expect(tb_LaunchApplication(pb) == 0)
+            #expect(seenEvent.isEmpty)
+        }
+
+        /// The Application menu at the right of a drawn menu bar lists the
+        /// processes, the front one checked; its choices are the Process
+        /// Manager's (MenuSelect answers 0): Hide hides this program's
+        /// windows, Show All shows them again.
+        @Test func applicationMenu() throws {
+            launchTestApp()
+            _ = initToolbox()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let other = try StandIn(folder: folder, signature: "OTHR", name: "Other")
+            defer { other.end() }
+            let file = tb_NewMenu(2, pstr("File"))
+            tb_AppendMenu(file, pstr("Quit"))
+            tb_InsertMenu(file, 0)
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [100, 100, 300, 400].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            _ = tb_NewWindow(0, r, tb_NewPtr(2, false, true), 1, 0, 0xFFFF_FFFF, 0, 0)
+            machine_set_application_menu(true)
+            defer { machine_set_application_menu(false) }
+            tb_DrawMenuBar()
+
+            let flat = UnsafeMutableRawPointer.allocate(byteCount: 8 * 32, alignment: 1)
+            defer { flat.deallocate() }
+            var front: Int32 = 0
+            let n = process_app_menu(flat.assumingMemoryBound(to: Name32.self), 8, &front)
+            let names = (0..<Int(n)).map { i -> [UInt8] in
+                let p = flat.assumingMemoryBound(to: UInt8.self) + i * 32
+                return Array(UnsafeBufferPointer(start: p, count: 32))
+            }
+            let listedNames = names.map { String(decoding: $0[1..<(1 + Int($0[0]))], as: UTF8.self) }
+            #expect(listedNames == ["Test App", "Finder", "Other"])
+            #expect(front == 1)
+
+            var w: Int32 = 0, h: Int32 = 0
+            machine_screen_size(&w, &h)
+            func select(_ item: Int32) -> Int32 {
+                defer { machine_script_clear() }
+                let x = w - 18
+                var t = machine_instruction_count()
+                machine_post_mouse(x, 5, 1)
+                tb_FlushEvents(-1, 0)
+                for s in [(x - 20, 20 + (item - 1) * 16 + 8, Int32(-1)), (x - 20, 20 + (item - 1) * 16 + 8, 0)] {
+                    t += 100_000
+                    machine_script_add(t, 1, s.0, s.1, s.2)
+                }
+                return tb_MenuSelect(UInt32(5) << 16 | UInt32(x))
+            }
+            let us = psn(0, 2)
+            #expect(tb_IsProcessVisible(us) != 0)
+            #expect(select(1) == 0) // Hide Test App
+            #expect(tb_IsProcessVisible(us) == 0)
+            #expect(select(3) == 0) // Show All
+            #expect(tb_IsProcessVisible(us) != 0)
+        }
+
+        /// The shared system heap: the program's NewPtrSys (its trap) comes
+        /// from host shared memory at one guest address, a Gestalt selector
+        /// pointing there is published, and a real run sharing its heap
+        /// finds the selector and reads the block (it quits when it reads
+        /// 'HELO'); one that does not share finds nothing.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func sharedSystemHeap() throws {
+            let dir = launchTestApp()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            #expect(machine_share_system_heap())
+            defer { sharedheap_reset() }
+            // The Toolbox's own system heap blocks stay the run's.
+            let own = tb_NewPtr(16, true, false)
+            #expect(own < 0xE000_0000)
+            // The program's NewPtrSys, from its trap.
+            let trap = tb_NewPtr(2, false, false)
+            wr16(trap, 0xA51E)
+            let saved = g_cpu!.pointee.op_pc
+            g_cpu!.pointee.op_pc = trap
+            let p = tb_NewPtr(16, true, true)
+            g_cpu!.pointee.op_pc = saved
+            #expect(p >= 0xE000_1000 && p < 0xE080_0000)
+            #expect(tb_GetPtrSize(p) == 16)
+            for (i, b) in "HELO".utf8.enumerated() { wr8(p + UInt32(i), b) }
+            #expect(tb_SetGestaltValue(Int32(bitPattern: fourCC("Shrd")), Int32(bitPattern: p)) == 0)
+
+            let app = dir.appendingPathComponent("Reader").path
+            writeProgram(app, creator: "Read", sizeFlags: 0x40C0, code: [ // 32-bit clean
+                0x4FEF, 0xFFF0,                 // 0   lea -16(sp),sp
+                0x244F,                         // 4   movea.l sp,a2
+                0x203C, 0x5368, 0x7264,         // 6   top: move.l #'Shrd',d0
+                0xA1AD,                         // 12  _Gestalt
+                0x4A40,                         // 14  tst.w d0
+                0x660C,                         // 16  bne.s wait            (30 - 18)
+                0x2010,                         // 18  move.l (a0),d0
+                0x0C80, 0x4845, 0x4C4F,         // 20  cmpi.l #'HELO',d0
+                0x6602,                         // 26  bne.s wait            (30 - 28)
+                0xA9F4,                         // 28  _ExitToShell
+                0x4267,                         // 30  wait: clr.w -(sp)
+                0x3F3C, 0xFFFF,                 // 32  move.w #everyEvent,-(sp)
+                0x2F0A,                         // 36  move.l a2,-(sp)
+                0x2F3C, 0x0000, 0x001E,         // 38  move.l #30,-(sp)
+                0x42A7,                         // 44  clr.l -(sp)
+                0xA860,                         // 46  _WaitNextEvent
+                0x301F,                         // 48  move.w (sp)+,d0
+                0x60D2,                         // 50  bra.s top             (6 - 52)
+            ])
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            func start(_ extra: [String]) throws -> Process {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+                p.arguments = ["run", app, "--headless", "--realtime", "--max", "100000000000"] + extra
+                var env = ProcessInfo.processInfo.environment
+                env["HOME"] = home
+                env["BLUEBOX_AE_FOLDER"] = folder
+                p.environment = env
+                let log = home + "/run-\(extra.count).log"
+                FileManager.default.createFile(atPath: log, contents: nil)
+                p.standardOutput = FileHandle(forWritingAtPath: log)
+                p.standardError = p.standardOutput
+                try p.run()
+                return p
+            }
+            let sharing = try start(["--shared-heap"])
+            defer { if sharing.isRunning { sharing.terminate() } }
+            let alone = try start([])
+            defer { if alone.isRunning { alone.terminate() } }
+            let end = Date().addingTimeInterval(20)
+            while sharing.isRunning && Date() < end { usleep(50_000) }
+            #expect(!sharing.isRunning && sharing.terminationStatus == 0)
+            #expect(alone.isRunning) // still looking
+            if alone.isRunning == false || sharing.terminationStatus != 0 {
+                for f in ["run-1.log", "run-0.log"] {
+                    print(f, (try? String(contentsOfFile: home + "/" + f, encoding: .utf8))?.suffix(1500) ?? "")
+                }
+            }
+            tb_DisposePtr(p)
+            #expect(memErr() == 0)
+        }
+
+        /// A desk accessory file opened from the Finder is a run of its own
+        /// (the DA host); from a program, it opens in the program's run.
+        @Test func deskAccessoriesFromTheFinderAreRuns() {
+            let dir = launchTestApp()
+            let da = dir.appendingPathComponent("Puzzle").path
+            var fork = buildFork([TestResource(type: "STR ", id: 128, data: [0])])
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+            withUnsafeMutableBytes(of: &f.finder_info) { raw in
+                for (i, b) in Array("dfilDMOV".utf8).enumerated() { raw[i] = b }
+            }
+            f.has_finder_info = true
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(da, &f, &err, err.count))
+            launchedPaths = []
+            machine_set_launch_handler({ path, _, _, _ in
+                launchedPaths.append(String(cString: path!))
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
+            fm_spec_for_path(da, spec)
+            // From a program: in its run (this file has no DRVR to open).
+            #expect(tb_LaunchDeskAccessory(spec, 0) != 0)
+            #expect(launchedPaths.isEmpty)
+            g_is_finder = true
+            defer { g_is_finder = false }
+            #expect(tb_LaunchDeskAccessory(spec, 0) == 0)
+            #expect(launchedPaths.map { ($0 as NSString).lastPathComponent } == ["Puzzle"])
+        }
+
+        /// Two real runs: a headless run of a small program (it waits for
+        /// events and quits at Quit Application) is listed with its name
+        /// and its launcher, brought forward, and asked to quit with the
+        /// others (Restart, Shut Down, Quit All); a run started by
+        /// LaunchApplication gets the launch parameters' event first.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func twoRealRuns() throws {
+            let dir = launchTestApp(sizeFlags: 0x4040)
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let app = dir.appendingPathComponent("Waiter").path
+            writeWaiter(app)
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+
+            func start(_ extra: [String] = []) throws -> Process {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+                p.arguments = ["run", app, "--headless", "--realtime"] + extra
+                var env = ProcessInfo.processInfo.environment
+                env["HOME"] = home
+                env["BLUEBOX_AE_FOLDER"] = folder
+                env["BLUEBOX_LAUNCHER"] = String(getpid())
+                p.environment = env
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                try p.run()
+                return p
+            }
+            func waitListed(_ pid: Int32) -> Bool {
+                for _ in 0..<400 {
+                    if listed().contains(where: { $0 == (1, UInt32(pid)) }) { return true }
+                    usleep(50_000)
+                }
+                return false
+            }
+            func waitGone(_ p: Process, seconds: Double) -> Bool {
+                let end = Date().addingTimeInterval(seconds)
+                while p.isRunning && Date() < end { usleep(50_000) }
+                return !p.isRunning
+            }
+
+            let run = try start()
+            defer { if run.isRunning { run.terminate() } }
+            #expect(waitListed(run.processIdentifier))
+            let (err, rec, name) = info(of: psn(1, UInt32(run.processIdentifier)))
+            #expect(err == 0 && name == "Waiter")
+            #expect(rd32(rec + UInt32(ProcessInfoRec_processLauncher_off) + 4) == 0x1000)
+            #expect(tb_SetFrontProcess(psn(1, UInt32(run.processIdentifier))) == 0)
+            #expect(front() == (1, UInt32(run.processIdentifier)))
+            #expect(machine_quit_other_runs(20_000))
+            #expect(waitGone(run, seconds: 5))
+
+            // Started by LaunchApplication with Quit Application as its
+            // launch parameters' event: it quits on its own.
+            startedPID = 0
+            machine_set_launch_handler({ path, _, _, _ in
+                var len: UInt32 = 0
+                guard let event = machine_launch_first_event(&len) else { return false }
+                let file = NSTemporaryDirectory() + "bbr-first-\(UUID().uuidString.prefix(8)).aevt"
+                FileManager.default.createFile(atPath: file, contents: Data(bytes: event, count: Int(len)))
+                launchArgs = ["--first-event", file]
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
+            fm_spec_for_path(app, spec)
+            let pb = tb_NewPtr(Int32(LaunchParamBlockRec_SIZEOF), false, true)
+            wr16(pb + UInt32(LaunchParamBlockRec_launchBlockID_off), 0x4C43)
+            wr16(pb + UInt32(LaunchParamBlockRec_launchControlFlags_off), 0x4000)
+            wr32(pb + UInt32(LaunchParamBlockRec_launchAppSpec_off), spec)
+            wr32(pb + UInt32(LaunchParamBlockRec_launchAppParameters_off), appParameters("aevt", "quit"))
+            launchArgs = []
+            #expect(tb_LaunchApplication(pb) == 0)
+            #expect(launchArgs.count == 2)
+            let second = try start(launchArgs)
+            defer { if second.isRunning { second.terminate() } }
+            #expect(waitGone(second, seconds: 20))
+            #expect(second.terminationStatus == 0)
+            // Without it, the program goes on waiting.
+            let third = try start()
+            defer { if third.isRunning { third.terminate() } }
+            #expect(waitListed(third.processIdentifier))
+            #expect(third.isRunning)
+        }
+    }
+}
+
+private nonisolated(unsafe) var launchArgs: [String] = []
+private nonisolated(unsafe) var launchedPaths: [String] = []
+
+private typealias Name32 = (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+
+private func pstr(_ s: String) -> UInt32 {
+    let p = tb_NewPtr(256, false, true)
+    guestPString(s, at: p)
+    return p
+}
+
+/// A small 68k program: it installs a Quit Application handler (which
+/// ends it), then waits for events, passing high-level ones to
+/// AEProcessAppleEvent and quitting at a key.
+private func writeWaiter(_ path: String) {
+    writeProgram(path, creator: "Wait", code: [
+        0x4267,                         // 0   clr.w -(sp)
+        0x2F3C, 0x6165, 0x7674,         // 2   move.l #'aevt',-(sp)
+        0x2F3C, 0x7175, 0x6974,         // 8   move.l #'quit',-(sp)
+        0x487A, 0x0042,                 // 14  pea handler(pc)        (82 - 16)
+        0x42A7,                         // 18  clr.l -(sp)
+        0x4227,                         // 20  clr.b -(sp)
+        0x303C, 0x091F, 0xA816,         // 22  AEInstallEventHandler
+        0x544F,                         // 28  addq.w #2,sp
+        0x4FEF, 0xFFF0,                 // 30  lea -16(sp),sp
+        0x244F,                         // 34  movea.l sp,a2
+        0x4267,                         // 36  loop: clr.w -(sp)
+        0x3F3C, 0xFFFF,                 // 38  move.w #everyEvent,-(sp)
+        0x2F0A,                         // 42  move.l a2,-(sp)
+        0x2F3C, 0x0000, 0x001E,         // 44  move.l #30,-(sp)
+        0x42A7,                         // 50  clr.l -(sp)
+        0xA860,                         // 52  _WaitNextEvent
+        0x301F,                         // 54  move.w (sp)+,d0
+        0x0C52, 0x0003,                 // 56  cmpi.w #keyDown,(a2)
+        0x6714,                         // 60  beq.s handler          (82 - 62)
+        0x0C52, 0x0017,                 // 62  cmpi.w #kHighLevelEvent,(a2)
+        0x66E0,                         // 66  bne.s loop             (36 - 68)
+        0x4267,                         // 68  clr.w -(sp)
+        0x2F0A,                         // 70  move.l a2,-(sp)
+        0x303C, 0x021B, 0xA816,         // 72  AEProcessAppleEvent
+        0x544F,                         // 78  addq.w #2,sp
+        0x60D2,                         // 80  bra.s loop             (36 - 82)
+        0xA9F4,                         // 82  handler: _ExitToShell
+    ])
+}
+
+/// A 68k program of one code segment, its code at the jump table's entry.
+private func writeProgram(_ path: String, creator: String, sizeFlags: Int = 0x4040, code: [UInt16]) {
+    let jt = cat(be16(0), be16(0x3F3C), be16(1), be16(0xA9F0))
+    let code0 = cat(be32(40), be32(256), be32(8), be32(32), jt)
+    let code1 = cat(be16(0), be16(1), code.flatMap { be16(Int($0)) })
+    let size = cat(be16(sizeFlags), be32(0x80000), be32(0x80000))
+    var fork = buildFork([
+        TestResource(type: "CODE", id: 0, data: code0),
+        TestResource(type: "CODE", id: 1, data: code1),
+        TestResource(type: "SIZE", id: -1, data: size),
+    ])
+    var f = mac_file()
+    var empty: [UInt8] = []
+    empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+    fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
+    withUnsafeMutableBytes(of: &f.finder_info) { raw in
+        for (i, b) in Array(("APPL" + creator).utf8).enumerated() { raw[i] = b }
+    }
+    f.has_finder_info = true
+    var err = [CChar](repeating: 0, count: 256)
+    #expect(appledouble_write(path, &f, &err, err.count))
+}

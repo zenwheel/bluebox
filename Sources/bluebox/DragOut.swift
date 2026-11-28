@@ -53,6 +53,9 @@ struct PromiseInfo {
     static let shared = DragOut()
     /// On every item we put out: our own drags coming back are told apart.
     nonisolated static let marker = NSPasteboard.PasteboardType("com.bluebox.classic-drag")
+    /// Every classic flavor of an item whole (MACHINE_FLAVOR_CLASSIC), for
+    /// another run's Drag Manager.
+    nonisolated static let classicFlavors = NSPasteboard.PasteboardType("com.bluebox.classic-flavors")
 
     private var lastEvent: NSEvent?
     private weak var lastView: MacScreenView?
@@ -160,6 +163,7 @@ struct PromiseInfo {
         func rep(_ kind: Int32) -> ExportedRep? { reps.first { $0.kind == kind } }
         let text = rep(Int32(MACHINE_FLAVOR_TEXT)), rtf = rep(Int32(MACHINE_FLAVOR_RTF))
         let file = rep(Int32(MACHINE_FLAVOR_FILE)), image = rep(Int32(MACHINE_FLAVOR_IMAGE))
+        let classic = rep(Int32(MACHINE_FLAVOR_CLASSIC))
         if rep(Int32(MACHINE_FLAVOR_PROMISED_FILE)) != nil {
             let p = ClassicFilePromise(fileType: UTType.data.identifier, delegate: self)
             p.userInfo = PromiseInfo(item: index, clipping: nil)
@@ -170,6 +174,7 @@ struct PromiseInfo {
             p.userInfo = PromiseInfo(item: index, clipping: string)
             p.extra[.string] = data
             if let rtf = rtf?.data { p.extra[.rtf] = rtf }
+            if let flavors = classic?.data { p.extra[Self.classicFlavors] = flavors }
             return p
         }
         let item = NSPasteboardItem()
@@ -189,6 +194,9 @@ struct PromiseInfo {
             if let data = text.data { item.setData(data, forType: .string) } else { lazy.append(.string) }
         }
         if image != nil { lazy += [.png, .tiff] }
+        if let classic {
+            if let data = classic.data { item.setData(data, forType: Self.classicFlavors) } else { lazy.append(Self.classicFlavors) }
+        }
         if !lazy.isEmpty {
             item.setDataProvider(self, forTypes: lazy)
             providedItems[ObjectIdentifier(item)] = index
@@ -247,7 +255,8 @@ struct PromiseInfo {
             let data = type == .png ? rep.representation(using: .png, properties: [:]) : rep.tiffRepresentation
             if let data { item.setData(data, forType: type) }
         default:
-            let kind = type == .fileURL ? MACHINE_FLAVOR_FILE : type == .rtf ? MACHINE_FLAVOR_RTF : MACHINE_FLAVOR_TEXT
+            let kind = type == .fileURL ? MACHINE_FLAVOR_FILE : type == .rtf ? MACHINE_FLAVOR_RTF
+                : type == Self.classicFlavors ? MACHINE_FLAVOR_CLASSIC : MACHINE_FLAVOR_TEXT
             guard let d = Self.fetch(index, Int32(kind)), let base = d.data else { return }
             defer { bb_free(base) }
             let data = Data(bytes: base, count: d.size)

@@ -449,6 +449,19 @@ static bool in_zone(gaddr z, gaddr addr) { return z && addr >= z && addr < z_lim
 static gaddr scratch_zone, scratch_lim;
 static gaddr scratch_ok(void);
 
+/* A zone made elsewhere (the shared system heap's, sharedheap.c), known
+ * by its address from now on. */
+void mm_add_subzone(gaddr z)
+{
+    for (int i = 0; i < nsubzones; i++)
+        if (subzones[i].z == z)
+            return;
+    if (nsubzones < MAX_SUBZONES) {
+        subzones[nsubzones].z = z;
+        subzones[nsubzones++].lim = z_lim(z);
+    }
+}
+
 /* Which zone owns this address?  The innermost one that holds it. */
 static gaddr zone_of(gaddr addr)
 {
@@ -1203,6 +1216,8 @@ gaddr tb_NewPtr(int32_t size, bool sys_p, bool clear_p)
         set_mem_err(memFullErr);
         return 0;
     }
+    if (sys_p && sharedheap_for_program_trap()) /* the program's NewPtrSys, in a run sharing its system heap */
+        return sharedheap_new_ptr((uint32_t)size, clear_p);
     gaddr p = mm_new_ptr_in(pick_zone(sys_p), (uint32_t)size, clear_p);
     LOGF(LOG_MEM, "NewPtr(%d) -> %08X\n", size, p);
     return p;
@@ -1221,9 +1236,14 @@ void tb_DisposePtr(gaddr p)
         set_mem_err(memWZErr);
         return;
     }
+    bool shared = sharedheap_contains(p);
+    if (shared) /* another run may be changing the shared zone */
+        sharedheap_lock();
     forget_subzones(b, b + b_psize(b));
     check_tail(b, "as it was disposed of");
     b_free(b_loc(b), b);
+    if (shared)
+        sharedheap_unlock();
     alloctrace_free(p);
     set_mem_err(noErr);
 }
@@ -1334,7 +1354,19 @@ static bool clear_after(gaddr z, gaddr b, uint32_t need)
     return true;
 }
 
+static void set_ptr_size(gaddr p, int32_t newsize);
+
 void tb_SetPtrSize(gaddr p, int32_t newsize)
+{
+    bool shared = sharedheap_contains(mem_strip(p));
+    if (shared) /* another run may be changing the shared zone */
+        sharedheap_lock();
+    set_ptr_size(p, newsize);
+    if (shared)
+        sharedheap_unlock();
+}
+
+static void set_ptr_size(gaddr p, int32_t newsize)
 {
     LOGF(LOG_MEM, "SetPtrSize(%08X, %d)\n", p, newsize);
     p = mem_strip(p);

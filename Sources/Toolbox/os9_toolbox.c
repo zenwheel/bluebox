@@ -920,7 +920,8 @@ void os9tbx_draw_clock(void)
     gaddr s = tb_NewPtr(256, false, false);
     pstr_put(s, text);
     int width = tb_StringWidth(s);
-    int right = g_screen_width - 10, left = right - width - 6;
+    int menu_bar_right(void);
+    int right = menu_bar_right() - 10, left = right - width - 6; /* left of the Application menu */
     if (left < menu_bar_titles_end()) {
         tb_DisposePtr(s);
         tb_SetPort(saved);

@@ -805,6 +805,42 @@ void machine_set_main_thread_pump(void (*fn)(void));
 /* Start another application (with the documents it is to open). */
 typedef bool (*machine_launch_fn)(const char *path, const char *const *documents, int ndocuments, void *ctx);
 void machine_set_launch_handler(machine_launch_fn fn, void *ctx);
+/* While the handler runs for LaunchApplication: its launchControlFlags
+ * (launchContinue $4000, launchDontSwitch $0200: the new run is not to
+ * come forward), and the event the new run is to get first when it is
+ * not Open Documents (flattened, as machine_send_flat_apple_event takes;
+ * NULL for none). */
+uint16_t machine_launch_flags(void);
+const uint8_t *machine_launch_first_event(uint32_t *len);
+/* The host's side of the Process Manager between runs (macOS: AppKit's
+ * activation).  front: the process ID of the host's frontmost application;
+ * activate: bring a process forward (false if it could not); hide: hide or
+ * show a process's windows; hidden: whether they are hidden.  Without one
+ * (headless) runs are brought forward by telling them. */
+typedef struct {
+    int (*front)(void *ctx);
+    bool (*activate)(int pid, void *ctx);
+    void (*hide)(int pid, bool hide, void *ctx);
+    bool (*hidden)(int pid, void *ctx);
+    void *ctx;
+} machine_process_host;
+void machine_set_process_host(const machine_process_host *host);
+/* The Application menu at the right of a menu bar the Menu Manager draws
+ * (a run on the whole screen: its processes, Hide, Hide Others, Show
+ * All); off by default, as for rootless runs, whose host's own menus and
+ * Dock are the switcher. */
+void machine_set_application_menu(bool on);
+/* Share the system heap with the other runs that do (the shared-heap
+ * setting): host shared memory at one guest address in each, the
+ * program's NewPtrSys blocks and the Gestalt selectors pointing into them
+ * seen by all.  After machine_launch; not for a resumed run or a 24-bit
+ * one.  False if it could not be. */
+bool machine_share_system_heap(void);
+/* Restart, Shut Down and Quit All: every other run (with this home folder)
+ * asked to quit as the Finder asked, the Finder's runs last; true once all
+ * have gone, false if one is still there after timeout_ms.  Needs no
+ * machine (`bluebox quit-all`). */
+bool machine_quit_other_runs(int timeout_ms);
 /* Called by the handler with the process ID of the run it started (none
  * if it only reported the launch): LaunchApplication answers with that
  * run's serial number, and events sent to it wait for it to listen. */
@@ -937,6 +973,32 @@ typedef void (*machine_clipboard_fn)(const char *utf8, void *ctx);
 void machine_set_clipboard_handler(machine_clipboard_fn fn, void *ctx);
 /* The host clipboard changed: this text becomes the app's clipboard. */
 void machine_set_clipboard_text(const char *utf8);
+/* The whole desk scrap for the host, after a program changed it (at its
+ * next event call, on the emulator's thread): the scrap as it is (entries
+ * of type, length and data padded to even: private types too), its 'TEXT'
+ * as UTF-8 with LF line ends, 'TEXT' with 'styl' as RTF, and its 'PICT' as
+ * it is and drawn (RGBA, opaque); NULL for what it does not hold.  The
+ * host's pasteboard keeps all of these (another run takes the whole scrap
+ * back with machine_set_scrap). */
+typedef struct {
+    const uint8_t *scrap;
+    uint32_t scrap_len;
+    const char *text;
+    const char *rtf;
+    size_t rtf_len;
+    const uint8_t *pict;
+    uint32_t pict_len;
+    const uint8_t *rgba;
+    int width, height;
+} machine_scrap_export;
+typedef void (*machine_scrap_fn)(const machine_scrap_export *scrap, void *ctx);
+void machine_set_scrap_handler(machine_scrap_fn fn, void *ctx);
+/* A whole scrap (as machine_scrap_export's) becomes the program's, at its
+ * next look at the scrap, as host text does. */
+void machine_set_scrap(const uint8_t *scrap, uint32_t len);
+/* A picture for the scrap from the host's image: a version 2 'PICT' of the
+ * pixels (RGBA, w by h) as direct bits; *pict bb_malloc'd. */
+bool machine_pict_from_rgba(const uint8_t *rgba, int w, int h, uint8_t **pict, size_t *len);
 /* The app went to the background or came back (suspend/resume events);
  * convert_clipboard tells it to read the clipboard again. */
 void machine_post_suspend_resume(bool resume, bool convert_clipboard);
@@ -950,6 +1012,8 @@ void machine_set_launch_documents(const char *const *paths, int n);
  * ~/Library/Application Support/Blue Box/System Folder on macOS and
  * $XDG_DATA_HOME/classic/System Folder elsewhere. */
 void machine_set_system_folder(const char *path);
+/* The System Folder's host path (the one set, or the disk's). */
+const char *machine_system_folder(void);
 /* The host folder shown as "~" at the volume's root (the user's home
  * folder): NULL or "" for $HOME, read at each launch. */
 void machine_set_home_folder(const char *path);
@@ -1075,6 +1139,9 @@ void machine_open_documents(const char *const *paths, int n, bool print);
  * Manager handlers see it at its next event call. */
 enum { MACHINE_DRAG_ENTER, MACHINE_DRAG_MOVE, MACHINE_DRAG_LEAVE, MACHINE_DRAG_DROP };
 void machine_host_drag(int kind, int x, int y, const char *const *files, int nfiles, const char *text);
+/* The same for a drag from another run: its items' flavors whole, each
+ * item as MACHINE_FLAVOR_CLASSIC gives it. */
+void machine_host_drag_flavors(int kind, int x, int y, const uint8_t *const *items, const size_t *lens, int nitems);
 
 /* Drags out of the machine: a program's TrackDrag that leaves its windows
  * for the host.  While a TrackDrag follows the mouse (machine_drag_out_
@@ -1090,7 +1157,12 @@ void machine_host_drag(int kind, int x, int y, const char *const *files, int nfi
  * procedure.  The host reports the pointer back over the machine's windows
  * (machine_drag_out_over) and how the drag ended (machine_drag_out_end):
  * TrackDrag then returns, with the drop location the program asks for. */
-enum { MACHINE_FLAVOR_TEXT, MACHINE_FLAVOR_RTF, MACHINE_FLAVOR_FILE, MACHINE_FLAVOR_IMAGE, MACHINE_FLAVOR_PROMISED_FILE };
+enum { MACHINE_FLAVOR_TEXT, MACHINE_FLAVOR_RTF, MACHINE_FLAVOR_FILE, MACHINE_FLAVOR_IMAGE, MACHINE_FLAVOR_PROMISED_FILE,
+       /* Every flavor of the item whole, for another run: a count, then
+        * each flavor's type, flags and size (4 bytes each, big-endian)
+        * and its data padded to even (machine_host_drag_flavors takes
+        * them back). */
+       MACHINE_FLAVOR_CLASSIC };
 typedef struct {
     int kind;                    /* MACHINE_FLAVOR_* */
     uint32_t type;               /* the classic flavor it comes from */
@@ -1160,6 +1232,15 @@ int machine_ae_processes(machine_ae_process *out, int max);
  * ('APPL', or 'FNDR' for a Finder) and its application's host path; false
  * if it says nothing. */
 bool machine_ae_process_info(int pid, uint32_t sig, uint8_t name[32], uint32_t *type, char *path, size_t size);
+/* And the details a run gives after those: the process ID of the run that
+ * launched it (0 if none did), when it started (seconds since 1970) and
+ * its SIZE flags; false if it gives none (an older run). */
+typedef struct {
+    int launcher;
+    int64_t started;
+    uint16_t size_flags;
+} machine_ae_run_detail;
+bool machine_ae_run_details(int pid, uint32_t sig, machine_ae_run_detail *out);
 /* Send a run an event as machine_send_apple_event builds them; with wait,
  * its result (the reply's direct object as text, or the error's message)
  * and keyErrorNumber come back.  The handler's result, or procNotFound,

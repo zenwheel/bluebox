@@ -548,7 +548,7 @@ final class TransientView: NSView {
         if background {
             installStatusItem()
             watchAway()
-        } else {
+        } else if !launchedBehind { // launchDontSwitch: its launcher stays in front
             activateFromShell()
         }
         PickerStandIn.closeWhenAnotherShows()

@@ -1163,3 +1163,45 @@ bool machine_picture_rgba(const uint8_t *pict, size_t len, uint8_t **rgba, int *
     *h = height;
     return ok;
 }
+
+/* The host's image as a picture for the scrap: version 2 (the extended
+ * header, 72 dpi), a clip region of its frame, and its pixels as one
+ * DirectBitsRect, 32-bit and unpacked (packType 1), copied in. */
+bool machine_pict_from_rgba(const uint8_t *rgba, int w, int h, uint8_t **pict, size_t *len)
+{
+    *pict = NULL;
+    *len = 0;
+    if (!rgba || w <= 0 || h <= 0 || w > 8192 || h > 8192)
+        return false;
+    size_t row = (size_t)w * 4, n = 10 + 4 + 26 + 12 + 2 + 50 + 18 + row * (size_t)h + 2;
+    uint8_t *p = bb_calloc(1, n, BB_BYTES), *q = p;
+#define W16(v) (q[0] = (uint8_t)((v) >> 8), q[1] = (uint8_t)(v), q += 2)
+#define W32(v) (W16((uint32_t)(v) >> 16), W16((uint32_t)(v)&0xFFFF))
+#define RECT() (W16(0), W16(0), W16(h), W16(w))
+    W16(n & 0xFFFF); /* picSize: the low word, as for any large picture */
+    RECT();
+    W16(0x0011), W16(0x02FF);                 /* version 2 */
+    W16(0x0C00), W16(0xFFFE), W16(0);         /* the extended header */
+    W32(0x00480000), W32(0x00480000), RECT(), W32(0);
+    W16(0x0001), W16(10), RECT();             /* ClipRgn */
+    W16(0x009A), W32(0x000000FF);             /* DirectBitsRect */
+    W16((uint16_t)(row | 0x8000)), RECT();
+    W16(0), W16(1), W32(0);                   /* pmVersion, packType 1, packSize */
+    W32(0x00480000), W32(0x00480000);
+    W16(16), W16(32), W16(3), W16(8);         /* RGBDirect, 32 bits, 3 components of 8 */
+    W32(0), W32(0), W32(0);
+    RECT(), RECT(), W16(0);                   /* srcRect, dstRect, srcCopy */
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const uint8_t *s = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            q[0] = 0, q[1] = s[0], q[2] = s[1], q[3] = s[2];
+            q += 4;
+        }
+    W16(0x00FF);
+#undef W16
+#undef W32
+#undef RECT
+    *pict = p;
+    *len = (size_t)(q - p);
+    return true;
+}

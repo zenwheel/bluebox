@@ -278,6 +278,24 @@ static void queue_quit_all_answer(void)
     bb_free(flat);
 }
 
+/* The Finder's Quit All: the other runs asked to quit and waited for on
+ * a thread of its own (the Finder goes on meanwhile, as it waited for
+ * the Process Manager), then the Finder told to quit. */
+static void *quit_all_thread(void *arg)
+{
+    (void)arg;
+    if (machine_quit_other_runs(60000))
+        machine_send_quit();
+    return NULL;
+}
+
+static void quit_all_then_finder(void)
+{
+    pthread_t t;
+    if (pthread_create(&t, NULL, quit_all_thread, NULL) == 0)
+        pthread_detach(t);
+}
+
 /* A raw high-level event between processes: a header, then the message.
  *   'BHLE', class, ID, refCon, posting options, the sender's process ID
  *   and signature (4 bytes each), a receipt's result (2), 0 (2), the
@@ -1052,6 +1070,31 @@ int aem_launch_documents(gaddr params, char ***paths_out)
     tb_DisposeHandle(h);
     *paths_out = paths;
     return count;
+}
+
+/* LaunchApplication's parameters (an AppParameters: a high-level event's
+ * record, its refCon, the message's length and the message, an Apple
+ * event's data) as the flattened event the new run is to get first; NULL
+ * if they hold no Apple event. */
+static uint8_t *flatten_data(gaddr h, uint32_t *len_out);
+uint8_t *aem_launch_event_flat(gaddr params, uint32_t *len)
+{
+    *len = 0;
+    if (!params || rd16(params) != 23)
+        return NULL;
+    uint32_t n = rd32(params + 20);
+    if (n < 12 || n > (16u << 20))
+        return NULL;
+    gaddr h = handle_from_guest(params + 24, n);
+    if (!h)
+        return NULL;
+    uint8_t *flat = NULL;
+    if (shape(h) == RECORD) {
+        tb_HLock(h);
+        flat = flatten_data(h, len);
+    }
+    tb_DisposeHandle(h);
+    return flat;
 }
 
 /* AEGetDescData and AEGetDescDataSize (Carbon's accessors for what a
@@ -3173,14 +3216,16 @@ int16_t tb_PostHighLevelEvent(gaddr evt, gaddr receiver_id, int32_t refcon, gadd
     }
     /* To the system process ({0, kSystemProcess}): Quit All Applications,
      * which the Finder's Shut Down and Restart post.  The Process Manager
-     * sends each application but the sender Quit; here the other programs
-     * are runs of their own, so the Finder is told to quit (it then shuts
-     * down).  Another program (an installer or updater making way: At Ease
-     * 2.0.3 Updater) goes on, and is answered when all have quit. */
+     * sends each application but the sender Quit: here each other run is
+     * asked to quit, and once all have gone the Finder is told to quit (it
+     * then shuts down); one whose user cancelled leaves the Finder going.
+     * Another program (an installer or updater making way: At Ease 2.0.3
+     * Updater) goes on, and is answered when all have quit: the runs are
+     * the user's own programs. */
     if (atype == T("psn ") && a0 == 0 && a1 == 1) {
         if (e.cls == T("aevt") && e.id == T("quia")) {
             if (g_is_finder)
-                machine_send_quit();
+                quit_all_then_finder();
             else
                 queue_quit_all_answer();
         }

@@ -5453,8 +5453,11 @@ bool fm_open_apple_menu_item(const uint8_t *name, int n)
     snprintf(full, sizeof full, "%s/%s", dir, path);
     if (!exists(full))
         return false;
-    if (fm_type_of_path(full) == 0x6466696Cu) /* dfil: a desk accessory file */
-        return drv68k_open_da_path(full);
+    /* dfil: a desk accessory file, opened in this program's run (as
+     * before System 7's DA Handler, so it can work on the program's
+     * windows); from the Finder, a run of its own (the DA host). */
+    if (fm_type_of_path(full) == 0x6466696Cu)
+        return g_is_finder ? process_launch(full, NULL, 0) : drv68k_open_da_path(full);
     if (fm_type_of_path(full) != 0x4150504Cu) /* APPL */
         return false;
     return process_launch(full, NULL, 0);
@@ -5463,6 +5466,7 @@ bool fm_open_apple_menu_item(const uint8_t *name, int n)
 /* The host folder of the System Folder (for the Code Fragment Manager's
  * search of its Extensions). */
 const char *fm_system_folder_host(void) { return system_folder_path(); }
+const char *machine_system_folder(void) { return system_folder_path(); }
 
 /* ---------------------------------------------------------------------- */
 /* The host side of the HFS Plus calls (hfsplus.c) */

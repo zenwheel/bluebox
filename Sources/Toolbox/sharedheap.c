@@ -1,0 +1,207 @@
+/*
+ * The shared system heap (PLAN.md M21 phase 2): memory programs shared
+ * through the system heap on one Mac, now that each program is its own
+ * run.  A run whose shared-heap setting is on maps a host shared memory
+ * object (a file beside the runs' sockets, SHARED_SIZE bytes) at the same
+ * guest address, SHARED_BASE, as every other such run: its first page
+ * holds the Gestalt selectors published there, the rest is a Memory
+ * Manager zone made by the first run that maps it.  In such a run the
+ * program's own NewPtrSys (its trap, or InterfaceLib's NewPtrSys; never
+ * the Toolbox's own allocations) comes from that zone, a Gestalt selector
+ * whose value or procedure lies in it is published, and Gestalt for a
+ * selector the run lacks looks there, so a sibling finds the block a
+ * program left a pointer to.
+ *
+ * Every Memory Manager call on the zone holds the file's lock (flock):
+ * one run at a time changes it.  Only nonrelocatable blocks go there, so
+ * no run's compaction moves another's data.  The heap lasts as long as a
+ * sharing run does: the first to map it after the last has gone finds a
+ * fresh one, as a Mac's system heap was after a restart (each run holds a
+ * shared lock on "shared-heap.users" for its life).
+ *
+ * Snapshots: nothing saved changes.  The region is in the arena, so a
+ * sharing run hibernates with it as it is, and resumed keeps it as its
+ * own private memory: it no longer shares (on is a host static, false
+ * after a resume).  The JIT is not told of code another run writes there.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "machine.h"
+#include "ppc.h"
+#include "tb_internal.h"
+
+#define SHARED_BASE 0xE0000000u
+#define SHARED_SIZE (8u << 20)
+#define SHARED_ZONE (SHARED_BASE + 0x1000u)
+#define MAGIC 0x42427368u /* 'BBsh' */
+enum { H_MAGIC = 0, H_VERSION = 4, H_COUNT = 8, H_ENTRIES = 16, MAX_SELECTORS = 128, ENTRY = 12 };
+enum { KIND_VALUE = 1, KIND_PROC = 2 };
+
+BB_HOST static bool on;
+BB_HOST static int fd = -1, users_fd = -1, depth;
+
+const char *aem_socket_folder(void);
+
+bool sharedheap_on(void) { return on; }
+bool sharedheap_contains(gaddr a) { return on && a >= SHARED_ZONE && a < SHARED_BASE + SHARED_SIZE; }
+gaddr shared_heap_zone(void) { return on ? SHARED_ZONE : 0; }
+
+void sharedheap_lock(void)
+{
+    if (on && depth++ == 0)
+        while (flock(fd, LOCK_EX) != 0 && errno == EINTR) {
+        }
+}
+
+void sharedheap_unlock(void)
+{
+    if (on && depth > 0 && --depth == 0)
+        flock(fd, LOCK_UN);
+}
+
+/* A fresh machine: the arena was mapped again, so the region with it. */
+void sharedheap_reset(void)
+{
+    if (on) /* the region the arena's own again */
+        mmap(gptr(SHARED_BASE), SHARED_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    if (fd >= 0)
+        close(fd);
+    if (users_fd >= 0)
+        close(users_fd);
+    fd = users_fd = -1;
+    on = false;
+    depth = 0;
+}
+
+bool machine_share_system_heap(void)
+{
+    if (on)
+        return true;
+    if (g_mem_24bit) /* no room in a 24-bit space */
+        return false;
+    char path[600], users[620];
+    snprintf(path, sizeof path, "%s/shared-heap", aem_socket_folder());
+    snprintf(users, sizeof users, "%s.users", path);
+    users_fd = open(users, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0 || users_fd < 0) {
+        sharedheap_reset();
+        return false;
+    }
+    flock(fd, LOCK_EX);
+    /* No other run has it: a fresh heap, as after a restart. */
+    bool alone = flock(users_fd, LOCK_EX | LOCK_NB) == 0;
+    struct stat st;
+    if (alone || fstat(fd, &st) != 0 || st.st_size < (off_t)SHARED_SIZE) {
+        if (ftruncate(fd, 0) != 0 || ftruncate(fd, SHARED_SIZE) != 0) {
+            flock(fd, LOCK_UN);
+            sharedheap_reset();
+            return false;
+        }
+    }
+    if (mmap(gptr(SHARED_BASE), SHARED_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) {
+        flock(fd, LOCK_UN);
+        sharedheap_reset();
+        return false;
+    }
+    if (rd32(SHARED_BASE + H_MAGIC) != MAGIC) {
+        gmemset(SHARED_BASE, 0, 0x1000);
+        mm_init_zone(SHARED_ZONE, SHARED_BASE + SHARED_SIZE - 16, 0);
+        wr32(SHARED_BASE + H_VERSION, 1);
+        wr32(SHARED_BASE + H_MAGIC, MAGIC);
+    }
+    mm_add_subzone(SHARED_ZONE);
+    flock(users_fd, LOCK_SH); /* held for this run's life */
+    flock(fd, LOCK_UN);
+    on = true;
+    LOGF(LOG_MEM, "shared system heap at %08X (%s)\n", SHARED_ZONE, path);
+    return true;
+}
+
+/* The program's NewPtrSys: in the shared zone. */
+gaddr sharedheap_new_ptr(uint32_t size, bool clear)
+{
+    sharedheap_lock();
+    gaddr p = mm_new_ptr_in(SHARED_ZONE, size, clear);
+    sharedheap_unlock();
+    LOGF(LOG_MEM, "NewPtrSys(%u) -> %08X, shared\n", size, p);
+    return p;
+}
+
+/* Whether this NewPtr is the program's NewPtrSys, from its 68k trap
+ * ($A51E, $A71E with the clear bit): not one the Toolbox makes for itself
+ * inside another call. */
+bool sharedheap_for_program_trap(void)
+{
+    if (!on || !g_cpu)
+        return false;
+    uint16_t w = rd16(g_cpu->op_pc);
+    return (w & 0xF9FF) == 0xA11E && (w & 0x0400);
+}
+
+/* ---- Gestalt ---- */
+
+static gaddr entry_at(uint32_t i) { return SHARED_BASE + H_ENTRIES + i * ENTRY; }
+
+void sharedheap_publish_gestalt(uint32_t selector, uint32_t value, bool proc)
+{
+    if (!sharedheap_contains(value))
+        return;
+    sharedheap_lock();
+    uint32_t n = rd32(SHARED_BASE + H_COUNT), i = 0;
+    while (i < n && rd32(entry_at(i)) != selector)
+        i++;
+    if (i < MAX_SELECTORS) {
+        wr32(entry_at(i), selector);
+        wr32(entry_at(i) + 4, proc ? KIND_PROC : KIND_VALUE);
+        wr32(entry_at(i) + 8, value);
+        if (i == n)
+            wr32(SHARED_BASE + H_COUNT, n + 1);
+    }
+    sharedheap_unlock();
+}
+
+/* A selector another sharing run published: its value, or its procedure. */
+bool sharedheap_gestalt(uint32_t selector, uint32_t *value, bool *proc)
+{
+    if (!on)
+        return false;
+    sharedheap_lock();
+    uint32_t n = rd32(SHARED_BASE + H_COUNT);
+    bool found = false;
+    for (uint32_t i = 0; i < n && i < MAX_SELECTORS && !found; i++)
+        if (rd32(entry_at(i)) == selector) {
+            *proc = rd32(entry_at(i) + 4) == KIND_PROC;
+            *value = rd32(entry_at(i) + 8);
+            found = true;
+        }
+    sharedheap_unlock();
+    return found;
+}
+
+/* InterfaceLib's NewPtrSys and NewPtrSysClear: the program's own, so in
+ * the shared zone when this run shares (else as the Memory Manager's). */
+static void ppc_new_ptr_sys(ppc_cpu *c, bool clear)
+{
+    int32_t size = (int32_t)c->gpr[3];
+    c->gpr[3] = on && size >= 0 ? sharedheap_new_ptr((uint32_t)size, clear) : tb_NewPtr(size, true, clear);
+    c->pc = c->lr;
+}
+static void ppc_NewPtrSys(ppc_cpu *c) { ppc_new_ptr_sys(c, false); }
+static void ppc_NewPtrSysClear(ppc_cpu *c) { ppc_new_ptr_sys(c, true); }
+
+void (*sharedheap_export_fn(const char *name))(ppc_cpu *)
+{
+    if (!strcmp(name, "NewPtrSys"))
+        return ppc_NewPtrSys;
+    if (!strcmp(name, "NewPtrSysClear"))
+        return ppc_NewPtrSysClear;
+    return NULL;
+}

@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "forks.h"
@@ -37,6 +38,10 @@ enum { procNotFound = -600, errAETimeout = -1712, errAEEventNotHandled = -1708 }
 enum { MAX_MESSAGE = 16 << 20 };
 
 extern uint32_t g_app_creator;
+extern uint16_t g_app_size_flags;
+
+/* The send mode of a control message between runs (process_control). */
+#define CONTROL_MODE 0x42426374u /* 'BBct' */
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
@@ -45,12 +50,22 @@ static void put32(uint8_t *p, uint32_t v)
     p[0] = (uint8_t)(v >> 24), p[1] = (uint8_t)(v >> 16), p[2] = (uint8_t)(v >> 8), p[3] = (uint8_t)v;
 }
 
-/* The folder of sockets, made if need be. */
+/* The folder of sockets, made if need be.  BLUEBOX_AE_FOLDER names
+ * another (a run that is to meet others with another home folder: a
+ * test's). */
+BB_HOST static char folder_path[512];
+
 static const char *folder(void)
 {
-    static char path[512];
+    char *path = folder_path;
     if (path[0])
         return path;
+    const char *given = getenv("BLUEBOX_AE_FOLDER");
+    if (given && *given && strlen(given) < sizeof folder_path) {
+        snprintf(folder_path, sizeof folder_path, "%s", given);
+        mkdir(path, 0700);
+        return path;
+    }
     const char *tmp = getenv("TMPDIR"), *home = getenv("HOME");
     if (!tmp || !*tmp)
         tmp = "/tmp/";
@@ -58,13 +73,23 @@ static const char *folder(void)
     for (const char *p = home ? home : ""; *p; p++)
         h = (h ^ (uint8_t)*p) * 16777619u;
     bool slash = tmp[strlen(tmp) - 1] == '/';
-    snprintf(path, sizeof path, "%s%sbluebox-ae-%08x", tmp, slash ? "" : "/", h);
+    snprintf(path, sizeof folder_path, "%s%sbluebox-ae-%08x", tmp, slash ? "" : "/", h);
     mkdir(path, 0700);
     return path;
 }
 
 /* The folder of sockets, for tests that stand in for another run. */
 const char *aem_socket_folder(void) { return folder(); }
+
+/* Another folder of runs from now on (NULL: the usual one), for tests
+ * that must not meet the user's own runs; a socket this run made stays
+ * where it is. */
+void aem_set_socket_folder(const char *path)
+{
+    snprintf(folder_path, sizeof folder_path, "%s", path ? path : "");
+    if (path)
+        mkdir(folder_path, 0700);
+}
 
 static bool write_all(int fd, const uint8_t *p, size_t n)
 {
@@ -136,7 +161,8 @@ BB_HOST static char socket_path[600]; /* this process's listener */
 /* Beside each socket, "<pid>.<signature>.info": what the run tells the
  * others of itself for GetProcessInformation: its name (a Pascal string),
  * its type ('APPL', or 'FNDR' for a Finder) and its application's host
- * path. */
+ * path; then a NUL and its details (machine_ae_run_details), which a
+ * reader taking the path as a C string never sees. */
 static void info_path(char *out, size_t size, const char *socket)
 {
     snprintf(out, size, "%s.info", socket);
@@ -173,6 +199,14 @@ static void write_info(void)
     fwrite(type, 1, 4, f);
     char full[PATH_MAX]; /* the others' current folder is not ours */
     fputs(g_app_path[0] && realpath(g_app_path, full) ? full : g_app_path, f);
+    /* The details: who launched it (BLUEBOX_LAUNCHER, a process ID), when
+     * (seconds since 1970) and its SIZE flags. */
+    uint8_t more[1 + 4 + 4 + 2] = { 0 };
+    const char *launcher = getenv("BLUEBOX_LAUNCHER");
+    put32(more + 1, launcher ? (uint32_t)atoi(launcher) : 0);
+    put32(more + 5, (uint32_t)time(NULL));
+    more[9] = (uint8_t)(g_app_size_flags >> 8), more[10] = (uint8_t)g_app_size_flags;
+    fwrite(more, 1, sizeof more, f);
     if (fclose(f) != 0 || rename(tmp, info) != 0)
         unlink(tmp);
 }
@@ -200,7 +234,11 @@ static void *listener(void *arg)
             close(fd);
             continue;
         }
-        if ((mode & 3) == kAENoReply) {
+        if (mode == CONTROL_MODE) { /* from another run's Process Manager */
+            int16_t err = len >= 4 ? process_control(be32(data), len >= 8 ? (int)be32(data + 4) : 0) : paramErr;
+            send_message(fd, (uint32_t)(int32_t)err, NULL, 0);
+            close(fd);
+        } else if ((mode & 3) == kAENoReply) {
             aem_queue_flat(data, len, NULL, NULL);
             close(fd);
         } else
@@ -291,6 +329,31 @@ bool machine_ae_process_info(int pid, uint32_t sig, uint8_t name[32], uint32_t *
     return true;
 }
 
+bool machine_ae_run_details(int pid, uint32_t sig, machine_ae_run_detail *out)
+{
+    char sock[600], info[620];
+    snprintf(sock, sizeof sock, "%s/%d.%08X", folder(), pid, sig);
+    info_path(info, sizeof info, sock);
+    memset(out, 0, sizeof *out);
+    FILE *f = fopen(info, "rb");
+    if (!f)
+        return false;
+    uint8_t buf[1200];
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    if (n < 1 || n < 1u + buf[0] + 4)
+        return false;
+    size_t at = 1 + (size_t)buf[0] + 4;
+    const uint8_t *nul = memchr(buf + at, 0, n - at);
+    if (!nul || (size_t)(nul - buf) + 11 > n) /* an older run's: no details */
+        return false;
+    const uint8_t *d = nul + 1;
+    out->launcher = (int)be32(d);
+    out->started = (int64_t)be32(d + 4);
+    out->size_flags = (uint16_t)(d[8] << 8 | d[9]);
+    return true;
+}
+
 static int connect_to(int pid, uint32_t sig)
 {
     struct sockaddr_un sa = { .sun_family = AF_UNIX };
@@ -331,6 +394,24 @@ int16_t machine_ae_send(int pid, uint32_t sig, const uint8_t *event, uint32_t le
         bb_free(*reply);
         *reply = NULL;
     }
+    return (int16_t)err;
+}
+
+int16_t aem_remote_control(int pid, uint32_t sig, uint32_t command, int arg)
+{
+    int fd = connect_to(pid, sig);
+    if (fd < 0)
+        return procNotFound;
+    signal(SIGPIPE, SIG_IGN);
+    uint8_t msg[8];
+    put32(msg, command);
+    put32(msg + 4, (uint32_t)arg);
+    uint32_t err = (uint32_t)procNotFound, len;
+    uint8_t *data = NULL;
+    if (!send_message(fd, CONTROL_MODE, msg, sizeof msg) || !read_message(fd, 5000, &err, &data, &len))
+        err = (uint32_t)(int32_t)procNotFound;
+    bb_free(data);
+    close(fd);
     return (int16_t)err;
 }
 

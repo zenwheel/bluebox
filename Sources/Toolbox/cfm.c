@@ -419,6 +419,11 @@ static void (*export_fn(const char *name))(ppc_cpu *)
         return qtstream_export_fn(name);
     if (qt_vr_export_fn(name)) /* QuickTimeVRLib */
         return qt_vr_export_fn(name);
+    if (!strncmp(name, "NewPtrSys", 9)) { /* the shared system heap's, when this run shares it */
+        void (*shared)(ppc_cpu *) = sharedheap_export_fn(name);
+        if (shared)
+            return shared;
+    }
     unsigned lo = 0, hi = ppc_export_count;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;

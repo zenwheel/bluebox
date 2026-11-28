@@ -450,6 +450,38 @@ extension BlueBox {
             #expect(!opened())
         }
 
+        /// A drag from another run comes with its items' flavors whole
+        /// (MACHINE_FLAVOR_CLASSIC), private types too, as its program gave them.
+        @Test func dragsFromAnotherRun() {
+            launchTestApp(sizeFlags: 0x0040)
+            _ = initToolbox()
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [100, 100, 300, 400].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            _ = tb_NewWindow(0, r, tb_NewPtr(2, false, true), 1, 0, 0xFFFF_FFFF, 0, 0)
+            let blob: [UInt8] = be32(2) + Array("TEXT".utf8) + be32(0) + be32(3) + Array("abc".utf8) + [0]
+                + Array("Mine".utf8) + be32(0x0200) + be32(2) + [9, 8] // flavorSystemTranslated
+            let copy = UnsafeMutablePointer<UInt8>.allocate(capacity: blob.count)
+            defer { copy.deallocate() }
+            copy.initialize(from: blob, count: blob.count)
+            var items: [UnsafePointer<UInt8>?] = [UnsafePointer(copy)]
+            var lens = [blob.count]
+            machine_host_drag_flavors(Int32(MACHINE_DRAG_ENTER), 200, 200, &items, &lens, 1)
+            drag_host_pump()
+            let drag: UInt32 = 0x4452_0001, n = tb_NewPtr(2, false, true), size = tb_NewPtr(4, false, true)
+            #expect(tb_CountDragItems(drag, n) == 0 && rd16(n) == 1)
+            #expect(tb_CountDragItemFlavors(drag, 1, n) == 0 && rd16(n) == 2)
+            let data = tb_NewPtr(8, false, true), flags = tb_NewPtr(4, false, true)
+            wr32(size, 8)
+            #expect(tb_GetFlavorData(drag, 1, Int32(bitPattern: fourCC("Mine")), data, size, 0) == 0)
+            #expect(rd32(size) == 2 && rd8(data) == 9 && rd8(data + 1) == 8)
+            #expect(tb_GetFlavorFlags(drag, 1, Int32(bitPattern: fourCC("Mine")), flags) == 0 && rd32(flags) == 0x0200)
+            wr32(size, 8)
+            #expect(tb_GetFlavorData(drag, 1, Int32(bitPattern: fourCC("TEXT")), data, size, 0) == 0 && rd32(size) == 3)
+            machine_host_drag(Int32(MACHINE_DRAG_LEAVE), 0, 0, nil, 0, nil)
+            drag_host_pump()
+            #expect(tb_CountDragItems(drag, n) == -1850)
+        }
+
         /// What the host was given, as it would copy it.
         struct Exported {
             var reps: [[(kind: Int32, type: UInt32, data: Data?)]] = []
@@ -551,6 +583,13 @@ extension BlueBox {
                     Self.fetched.append("\(image.width)x\(image.height) \(image.data[0]) \(image.data[9 * 48])")
                     bb_free(image.data)
                 }
+                // The promised text whole too, from the send procedure.
+                var whole = machine_drag_data()
+                if machine_drag_out_data(2, Int32(MACHINE_FLAVOR_CLASSIC), nil, &whole) {
+                    let b = Array(UnsafeBufferPointer(start: whole.data, count: whole.size))
+                    Self.fetched.append(String(decoding: b.suffix(from: 16).prefix(4), as: UTF8.self))
+                    bb_free(whole.data)
+                }
                 machine_drag_out_end(Int32(MACHINE_DRAG_OUT_DROPPED), 0, 0, dir.path)
             }
             machine_set_drag_out_handler(Self.dragOutHandler, nil)
@@ -575,12 +614,17 @@ extension BlueBox {
             #expect(rtf.contains("{\\f0\\fs24\\cf2\\b \\'8e!\\par\n\\{}"))
             let text = e.reps[0].first { $0.kind == Int32(MACHINE_FLAVOR_TEXT) }?.data
             #expect(text == Data("café!\n{".utf8))
-            #expect(e.reps[1].map(\.kind) == [Int32(MACHINE_FLAVOR_FILE)])
+            let classic = Int32(MACHINE_FLAVOR_CLASSIC) // every flavor whole, for another run (below)
+            #expect(e.reps[1].map(\.kind) == [Int32(MACHINE_FLAVOR_FILE), classic])
             let path = e.reps[1][0].data.map { String(decoding: $0, as: UTF8.self) } ?? ""
             #expect(URL(fileURLWithPath: path).resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
-            #expect(e.reps[2].count == 1 && e.reps[2][0].data == nil) // promised: on request
-            #expect(e.reps[3].map(\.kind) == [Int32(MACHINE_FLAVOR_IMAGE)])
-            #expect(Self.fetched == ["late", "12x10 0 255"]) // black above, white below
+            #expect(e.reps[2].count == 2 && e.reps[2].allSatisfy { $0.data == nil }) // promised: on request
+            #expect(e.reps[3].map(\.kind) == [Int32(MACHINE_FLAVOR_IMAGE), classic])
+            #expect(Self.fetched == ["late", "12x10 0 255", "late"]) // black above, white below
+            // The whole flavors: there at once when none is promised.
+            let whole = e.reps[0].first { $0.kind == classic }?.data.map { [UInt8]($0) } ?? []
+            #expect(Array(whole.prefix(4)) == [0, 0, 0, 2]) // TEXT and styl
+            #expect(Array(whole[4..<16]) == Array("TEXT".utf8) + [0, 0, 0, 0, 0, 0, 0, 7])
             // Dropped in a host folder: an alias to it.
             let loc = tb_NewPtr(8, false, true)
             #expect(tb_GetDropLocation(drag, loc) == 0 && rd32(loc) == fourCC("alis") && rd32(loc + 4) != 0)

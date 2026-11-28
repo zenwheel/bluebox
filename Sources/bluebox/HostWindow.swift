@@ -509,7 +509,12 @@ func sendOpenDocuments(_ urls: [URL]) -> Bool {
 /// on a program's did.
 @MainActor enum FileDrops {
     static let browserPaths = NSPasteboard.PasteboardType(BrowserPaths.pasteboardType)
-    static let types: [NSPasteboard.PasteboardType] = [.fileURL, .string, DragOut.marker, browserPaths]
+    static let types: [NSPasteboard.PasteboardType] = [.fileURL, .string, DragOut.marker, browserPaths, DragOut.classicFlavors]
+
+    /// Another run's drag: its items' classic flavors whole.
+    static func classicItems(_ info: NSDraggingInfo) -> [Data] {
+        (info.draggingPasteboard.pasteboardItems ?? []).compactMap { $0.data(forType: DragOut.classicFlavors) }
+    }
 
     static func urls(_ info: NSDraggingInfo) -> [URL] {
         let pb = info.draggingPasteboard
@@ -526,8 +531,27 @@ func sendOpenDocuments(_ urls: [URL]) -> Bool {
     /// The drag at Mac screen coordinates `at`.
     static func send(_ kind: Int32, _ info: NSDraggingInfo, at: (Int32, Int32)) -> NSDragOperation {
         if DragOut.isOurs(info) { return DragOut.shared.over(kind, at: at) }
+        // From another run: its flavors as its program gave them (the
+        // messages after the first are the same for any drag).
+        if kind == Int32(MACHINE_DRAG_ENTER), case let items = classicItems(info), !items.isEmpty {
+            let copies = items.map { d -> UnsafeMutablePointer<UInt8> in
+                let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(d.count, 1))
+                d.copyBytes(to: p, count: d.count)
+                return p
+            }
+            defer { copies.forEach { $0.deallocate() } }
+            let ptrs: [UnsafePointer<UInt8>?] = copies.map { UnsafePointer($0) }
+            let lens = items.map(\.count)
+            ptrs.withUnsafeBufferPointer { p in
+                lens.withUnsafeBufferPointer { l in
+                    machine_host_drag_flavors(kind, at.0, at.1, p.baseAddress, l.baseAddress, Int32(items.count))
+                }
+            }
+            return .copy
+        }
         let paths = urls(info).map(\.path), text = self.text(info)
-        guard !paths.isEmpty || text != nil else { return [] }
+        let classic = info.draggingPasteboard.types?.contains(DragOut.classicFlavors) ?? false
+        guard !paths.isEmpty || text != nil || classic else { return [] }
         if kind == Int32(MACHINE_DRAG_ENTER) {
             var cpaths = paths.map { strdup($0) }
             cpaths.withUnsafeMutableBufferPointer { buf in
@@ -831,7 +855,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             Vsync.shared.cpuDraw = { [weak view] in view?.drawAtRefresh() ?? false }
         }
         Vsync.shared.follow(view) // the presenter's refreshes, from the window's display
-        activateFromShell()
+        if !launchedBehind { activateFromShell() } // launchDontSwitch: its launcher stays in front
         PickerStandIn.closeWhenAnotherShows()
         DragOut.shared.refresh = { [weak view] in view?.refreshIfChanged() }
         if !hostFullScreen {
@@ -995,6 +1019,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     installAlertHandler()
     installFileHandler()
     installLaunchHandler()
+    machine_set_application_menu(true) // the menu bar is the machine's here: the runs in its Application menu
     installColorPicker()
     installPrintHandlers()
     ClipboardSync.shared.install()
@@ -1255,9 +1280,32 @@ final class ClassicTypeFilter: NSObject, NSOpenSavePanelDelegate {
     }
 }
 
+/// What a run LaunchApplication starts is told in its environment: which
+/// run launched it (for GetProcessInformation's processLauncher), and
+/// whether it is to stay behind (launchDontSwitch).
+func launchEnvironment() -> [String: String] {
+    var env = ["BLUEBOX_LAUNCHER": String(getpid())]
+    env["BLUEBOX_LAUNCH_BEHIND"] = machine_launch_flags() & 0x0200 != 0 ? "1" : nil
+    return env.compactMapValues { $0 }
+}
+
+/// LaunchApplication's first event for the new run (not Open Documents),
+/// written to a file the run reads and removes (--first-event).
+func firstEventFile() -> String? {
+    var len: UInt32 = 0
+    guard let event = machine_launch_first_event(&len), len > 0 else { return nil }
+    let path = NSTemporaryDirectory() + "bluebox-first-event-\(getpid())-\(UUID().uuidString.prefix(8)).aevt"
+    guard FileManager.default.createFile(atPath: path, contents: Data(bytes: event, count: Int(len))) else { return nil }
+    return path
+}
+
+/// Whether this run was launched to stay behind its launcher.
+let launchedBehind = ProcessInfo.processInfo.environment["BLUEBOX_LAUNCH_BEHIND"] == "1"
+
 /// LaunchApplication starts the other classic application as its own run of
 /// this program, with the same appearance.
 func installLaunchHandler() {
+    installProcessHost()
     machine_set_launch_handler({ pathPtr, docsPtr, ndocs, _ in
         guard let pathPtr else { return false }
         let path = String(cString: pathPtr)
@@ -1277,11 +1325,14 @@ func installLaunchHandler() {
         // one program to the next (Dark Castle's loader, at 1 bit, launches
         // its game); at the default, the next program may still ask for its own.
         if machine_screen_depth() != 32 { args += ["--depth", String(machine_screen_depth())] }
+        // LaunchApplication's first event other than Open Documents.
+        if let first = firstEventFile() { args += ["--first-event", first] }
         let p = Process()
         p.executableURL = exe
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["__CFBundleIdentifier"] = nil // its own name, not its launcher's
+        env.merge(launchEnvironment()) { $1 }
         p.environment = env
         do { try p.run() } catch { return false }
         // Its serial number for the launcher's events to it.
@@ -1697,26 +1748,22 @@ final class ClassicItemsView: NSView {
 
 #if canImport(AppKit)
 /// The classic clipboard and the host's, kept in step at the moments
-/// System 7 apps expect: suspend (export) and resume (import).
+/// System 7 apps expect: the scrap goes out whole when the program changes
+/// it, and the host's comes in at resume (ScrapPasteboard).
 @MainActor final class ClipboardSync {
     static let shared = ClipboardSync()
     private var seenChange = NSPasteboard.general.changeCount
     private var launched = false
 
     func install() {
-        // Start with whatever text the host clipboard holds.
-        if let text = NSPasteboard.general.string(forType: .string) {
-            text.withCString { machine_set_clipboard_text($0) }
-        }
-        machine_set_clipboard_handler({ utf8, _ in
-            guard let utf8 else { return }
-            let text = String(cString: utf8)
+        // Start with whatever the host's pasteboard holds.
+        if let found = ScrapPasteboard.read(NSPasteboard.general) { ScrapPasteboard.give(found) }
+        machine_set_scrap_handler({ x, _ in
+            guard let x else { return }
+            let export = ScrapPasteboard.Export(x.pointee) // copied here, on the emulator thread
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(text, forType: .string)
-                    ClipboardSync.shared.seenChange = pb.changeCount
+                    ClipboardSync.shared.seenChange = ScrapPasteboard.write(export, to: NSPasteboard.general)
                 }
             }
         }, nil)
@@ -1728,8 +1775,8 @@ final class ClassicItemsView: NSView {
         var changed = false
         if pb.changeCount != seenChange {
             seenChange = pb.changeCount
-            if let text = pb.string(forType: .string) {
-                text.withCString { machine_set_clipboard_text($0) }
+            if let found = ScrapPasteboard.read(pb) {
+                ScrapPasteboard.give(found)
                 changed = true
             }
         }

@@ -1218,6 +1218,86 @@ static void dim_rect(qrect r)
 static int skip_draws;
 void menu_skip_draws(int n) { skip_draws = n > 0 ? n : 0; }
 
+/* ---- The Application menu (PLAN.md M21 phase 2) ----
+ * In a menu bar the Menu Manager draws (the host asks for it: a run on
+ * the whole screen), System 7's Application menu at the bar's right: a
+ * small application icon; Hide, Hide Others, Show All and the processes,
+ * each run its own host process (process.c).  It is not in the menu list:
+ * programs walking theirs never see it, and its choices are the Process
+ * Manager's, never the program's. */
+enum { APP_MENU_ID = -16489, APP_W = 28 };
+BB_HOST static bool app_menu_on;
+
+void machine_set_application_menu(bool on) { app_menu_on = on; }
+bool menu_application_menu_shown(void) { return app_menu_on && mbar_height() > 0; }
+
+static qrect app_title_rect(void)
+{
+    return (qrect){ 0, (int16_t)(g_screen_width - APP_W - 4), (int16_t)(mbar_height() - 1), (int16_t)(g_screen_width - 4) };
+}
+
+/* Where the bar's titles must stop (a clock goes left of the menu). */
+int menu_bar_right(void) { return menu_application_menu_shown() ? app_title_rect().left : g_screen_width; }
+
+/* Its title: a small application icon (a diamond, the generic one), or
+ * inverted while the menu is down. */
+static void draw_app_title(bool selected)
+{
+    if (!menu_application_menu_shown())
+        return;
+    qrect r = app_title_rect();
+    gaddr saved;
+    with_wmgr_port(&saved);
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    tb_PenNormal();
+    tb_MoveTo((int16_t)(cx - 7), (int16_t)cy);
+    tb_LineTo((int16_t)cx, (int16_t)(cy - 7));
+    tb_LineTo((int16_t)(cx + 7), (int16_t)cy);
+    tb_LineTo((int16_t)cx, (int16_t)(cy + 7));
+    tb_LineTo((int16_t)(cx - 7), (int16_t)cy);
+    tb_MoveTo((int16_t)(cx - 3), (int16_t)cy);
+    tb_LineTo((int16_t)(cx + 3), (int16_t)cy);
+    if (selected) {
+        hrgn t;
+        hrgn_init(&t);
+        hrgn_rect(&t, r);
+        qd_fill_region(qd_port(), &t, qd_pat_black, patXor);
+        hrgn_free(&t);
+    }
+    tb_SetPort(saved);
+}
+
+/* The menu, made when it is pulled down. */
+static gaddr app_menu_make(void)
+{
+    uint8_t names[32][32];
+    int front = 0;
+    int n = process_app_menu(names, 32, &front);
+    gaddr title = tb_NewPtr(2, false, true), item = tb_NewPtr(256, false, true);
+    wr8(title, 1);
+    wr8(title + 1, 0x14); /* the Apple menu's mark, never shown */
+    gaddr mh = tb_NewMenu(APP_MENU_ID, title);
+    pstr_from_c(item, "x;Hide Others;Show All;(-");
+    tb_AppendMenu(mh, item);
+    uint8_t hide[64] = "\005Hide ";
+    uint8_t len = n ? names[0][0] : 0;
+    memcpy(hide + 6, names[0] + 1, len);
+    hide[0] = (uint8_t)(5 + len);
+    gput(item, hide, (uint32_t)hide[0] + 1);
+    tb_SetMenuItemText(mh, 1, item);
+    for (int i = 0; i < n; i++) {
+        pstr_from_c(item, "x");
+        tb_AppendMenu(mh, item);
+        gput(item, names[i], (uint32_t)names[i][0] + 1);
+        tb_SetMenuItemText(mh, (int16_t)(5 + i), item);
+        if (front == i + 1)
+            tb_CheckItem(mh, (int16_t)(5 + i), 1);
+    }
+    tb_DisposePtr(title);
+    tb_DisposePtr(item);
+    return mh;
+}
+
 void tb_DrawMenuBar(void)
 {
     display_menus_changed();
@@ -1243,6 +1323,7 @@ void tb_DrawMenuBar(void)
         int16_t hil = (int16_t)rd16(LM_TheMenu);
         for (int i = 0; i < n; i++)
             themed_title(i, hil && MenuInfo_menuID(menu_ptr(menu_at(i))) == hil);
+        draw_app_title(false);
         os9tbx_draw_clock();
         tb_SetPort(saved);
         return;
@@ -1254,6 +1335,7 @@ void tb_DrawMenuBar(void)
         int16_t hil = (int16_t)rd16(LM_TheMenu);
         for (int i = 0; i < n; i++)
             scheme_title(i, hil && MenuInfo_menuID(menu_ptr(menu_at(i))) == hil);
+        draw_app_title(false);
         os9tbx_draw_clock();
         tb_SetPort(saved);
         return;
@@ -1277,6 +1359,7 @@ void tb_DrawMenuBar(void)
         if (!(MenuInfo_enableFlags(menu_ptr(mh)) & 1))
             dim_rect(r);
     }
+    draw_app_title(false);
     os9tbx_draw_clock();
     int16_t hil = (int16_t)rd16(LM_TheMenu);
     if (hil) {
@@ -1923,6 +2006,7 @@ int32_t tb_MenuSelect(uint32_t p)
     layout_titles();
     int n = nmenus();
     int open = -1;
+    gaddr app_mh = 0; /* the Application menu, while it is pulled down */
     menu_level lv[MAX_LEVELS];
     int depth = 0;
     int32_t result = 0;
@@ -1936,20 +2020,37 @@ int32_t tb_MenuSelect(uint32_t p)
                 if (h >= t.left && h < t.right)
                     title = i;
             }
+        if (v >= 0 && v < mbar_height() && menu_application_menu_shown() && h >= app_title_rect().left &&
+            h < app_title_rect().right)
+            title = n; /* the Application menu */
         if (title >= 0 && title != open) {
             if (open >= 0) {
                 levels_close(lv, &depth, 0); /* nothing was saved under a disabled menu's title */
-                tb_HiliteMenu(0);
+                if (open == n)
+                    draw_app_title(false);
+                else
+                    tb_HiliteMenu(0);
+            }
+            if (app_mh) {
+                tb_DisposeMenu(app_mh);
+                app_mh = 0;
             }
             open = title;
-            gaddr mh = menu_at(open);
+            gaddr mh = open == n ? (app_mh = app_menu_make()) : menu_at(open);
             size_for_showing(mh);
-            tb_HiliteMenu(MenuInfo_menuID(menu_ptr(mh)));
+            if (open == n)
+                draw_app_title(true);
+            else
+                tb_HiliteMenu(MenuInfo_menuID(menu_ptr(mh)));
             if (MenuInfo_enableFlags(menu_ptr(mh)) & 1) {
                 gaddr mp = menu_ptr(mh);
-                qrect t = title_rect(open);
+                qrect t = open == n ? app_title_rect() : title_rect(open);
                 qrect box = { (int16_t)mbar_height(), t.left, (int16_t)(mbar_height() + MenuInfo_menuHeight(mp)),
                               (int16_t)(t.left + MenuInfo_menuWidth(mp)) };
+                if (open == n) { /* right-aligned with its title, on the screen */
+                    box.right = t.right;
+                    box.left = (int16_t)(t.right - MenuInfo_menuWidth(mp));
+                }
                 /* A theme's frame wider than the classic pixel starts under
                  * the title's left edge, as the classic one does, the menu
                  * inside it (Hi-Tech's and Gizmo's, four pixels in). */
@@ -1999,7 +2100,18 @@ int32_t tb_MenuSelect(uint32_t p)
             appearance_sound(fourcc("mnuc"));
         }
     }
+    if (open == n)
+        draw_app_title(false);
+    if (app_mh) {
+        tb_DisposeMenu(app_mh);
+        app_mh = 0;
+    }
     tb_SetPort(saved);
+    /* The Application menu's choice is the Process Manager's. */
+    if ((int16_t)(result >> 16) == APP_MENU_ID) {
+        process_app_menu_choose(result & 0xFFFF);
+        result = 0;
+    }
     last_choice = result;
     return result;
 }

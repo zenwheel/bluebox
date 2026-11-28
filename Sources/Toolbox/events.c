@@ -1107,6 +1107,7 @@ static bool next_event(int16_t mask, gaddr evt, bool remove, bool os_only)
     appletalk_poll();
     if (!os_only)
         drag_host_pump();
+    scrap_pump(); /* a scrap the program changed, to the host */
     appearance_poll(); /* the host's highlight and accent colours */
     if (!os_only)
         mount_inserted();

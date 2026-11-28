@@ -505,8 +505,11 @@ int16_t tb_LaunchDeskAccessory(gaddr pFileSpec, gaddr pDAName)
         return paramErr;
     char path[1024];
     if (pFileSpec && fm_host_path((int16_t)rd16(pFileSpec), (int32_t)rd32(pFileSpec + 2), pFileSpec + 6, true, path, sizeof path) &&
-        fm_type_of_path(path) == 0x6466696Cu) /* dfil */
+        fm_type_of_path(path) == 0x6466696Cu) { /* dfil: from the Finder, a run of its own */
+        if (g_is_finder)
+            return process_launch(path, NULL, 0) ? noErr : -600;
         return drv68k_open_da_path(path) ? noErr : resNotFound;
+    }
     uint8_t s[256];
     int n = rd8(name);
     gget(s, name + 1, (uint32_t)n);

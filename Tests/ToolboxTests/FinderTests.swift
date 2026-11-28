@@ -637,9 +637,13 @@ extension BlueBox {
         }
 
         /// Quit All Applications to the system process from the Finder
-        /// quits it (it then shuts down).
+        /// asks the other runs to quit (none here: a folder of runs of the
+        /// test's own), then quits it (it then shuts down).
         @Test func quitAllToTheSystemProcess() {
             launchTestApp(sizeFlags: 0x0040) // takes high-level events
+            let runs = NSTemporaryDirectory() + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+            aem_set_socket_folder(runs)
+            defer { aem_set_socket_folder(nil); try? FileManager.default.removeItem(atPath: runs) }
             g_is_finder = true
             defer { g_is_finder = false }
             let evt = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
@@ -648,7 +652,12 @@ extension BlueBox {
             wr32(evt + UInt32(EventRecord_where_off), fourCC("quia"))
             #expect(tb_PostHighLevelEvent(evt, psn(0, 1), 0, 0, 0, 0x8000) == 0) // receiverIDisPSN
             let e = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
-            #expect(tb_GetNextEvent(0x0400, e) != 0 && rd16(e) == 23)
+            var got = false
+            for _ in 0..<100 where !got { // the others asked on a thread of its own first
+                got = tb_GetNextEvent(0x0400, e) != 0
+                if !got { usleep(20_000) }
+            }
+            #expect(got && rd16(e) == 23)
             #expect(rd32(e + UInt32(EventRecord_message_off)) == fourCC("aevt"))
             #expect(rd32(e + UInt32(EventRecord_where_off)) == fourCC("quit"))
             // An event to the Finder's own serial number is its own.

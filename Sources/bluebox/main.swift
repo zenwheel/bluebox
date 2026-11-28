@@ -183,6 +183,9 @@ func usage() -> Never {
                      the modules take turns at random, a minute each (--every N seconds)
           --init F   run the INIT resources of file F (an INIT or extension) before the program starts, as the
                      Start Manager would; may be repeated
+          --shared-heap  share the system heap with the other runs that share theirs: the program's
+                     NewPtrSys blocks and Gestalt selectors pointing into them, seen by all
+                     (as the shared-heap setting)
           --cpu M    processor: 68040 (the default, as a Quadra 800), 68030 (a Mac IIci),
                      68020 (a Mac II) or 68000 (a Mac SE: 24-bit addressing, odd-address
                      errors, no 68020 instructions); a fat application then runs its 68k code
@@ -344,6 +347,10 @@ func usage() -> Never {
           application as its bundle passes them on, without installing it: `tell current
           application` is the program, and terms are written as raw codes, e.g.
           'tell current application to «event coregetd» «class cwor» 1 of «class docu» 1'.
+      bluebox quit-all
+          Ask every running classic program (with this home folder) to quit, as the
+          Finder's Shut Down did: each its Quit event or its own Quit command, so it
+          still asks about unsaved changes; a Finder last.  Fails if one stays.
       bluebox import <file>... [--library dir] [--force]
           Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt) or BinHex (.hqx)
           files to the library as AppleDouble.  Archives need unar (The Unarchiver).
@@ -380,7 +387,8 @@ func usage() -> Never {
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
                 [rave-engine ati|standard|default] [system V|default] [carbonlib V|default]
                 [quicktime V|default] [camera on|off|default]
-                [grace-area N|default]
+                [grace-area N|default] [extensions "FILE,..."|none|default]
+                [shared-heap on|off|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
@@ -863,6 +871,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var timingOption: String?
     var machineName: String?
     var initFiles: [String] = []
+    var firstEventPath: String?
+    var sharedHeapGiven = false
     var idleModules: [String] = []
     var idleEvery = 60.0
     var idleMinutes = 5.0
@@ -1029,6 +1039,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
             i += 1
             guard i < args.count else { usage() }
             initFiles.append(args[i])
+        case "--shared-heap": sharedHeapGiven = true
+        case "--first-event":
+            // The event LaunchApplication's parameters held for this run
+            // (flattened, in a file its launcher wrote): its first.
+            i += 1
+            guard i < args.count else { usage() }
+            firstEventPath = args[i]
         case "--cpu":
             i += 1
             guard i < args.count, let m = Int32(args[i]), [68000, 68020, 68030, 68040].contains(m) else {
@@ -1466,6 +1483,22 @@ func runCommand(_ args: [String], resume: String? = nil) {
         machine_screensaver_set_rotation(idleEvery, true)
         machine_screensaver_set_settings_dir(defaultScreensaverSettings())
     }
+    // The program's extensions setting, when no --init names others: each
+    // a file, or a name in the System Folder's Extensions folder.
+    if initFiles.isEmpty, resume == nil, let names = saved.extensions {
+        let folder = (String(cString: machine_system_folder()) as NSString).appendingPathComponent("Extensions")
+        for name in names {
+            let inFolder = (folder as NSString).appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: inFolder) && !name.contains("/") {
+                initFiles.append(inFolder)
+            } else if FileManager.default.fileExists(atPath: name) {
+                initFiles.append(name)
+            } else { // the program runs without it, as a Mac with the extension removed
+                eprint("bluebox: the extension \(name) (the program's extensions setting) is not there; "
+                       + "it runs without it\n")
+            }
+        }
+    }
     for f in initFiles {
         guard machine_add_init(resolveFile(f, kinds: ["INIT", "appe", "ZSYS", "dfil"])) else { fail("too many --init files") }
     }
@@ -1529,6 +1562,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
         #endif
     } else {
         guard machine_launch(app, &err, err.count) else { fail(str(err)) }
+        // Its system heap shared with the other runs that share theirs.
+        if (sharedHeapGiven || saved.sharedHeap == true) && !machine_share_system_heap() {
+            eprint("bluebox: the system heap cannot be shared (a 24-bit run, or no shared memory); it is the run's own\n")
+        }
         if pretranslate {
             if jitCache == "" { fail("pretranslate: --no-jit-cache leaves nowhere to keep the translations") }
             var summary = [CChar](repeating: 0, count: 1024)
@@ -1566,8 +1603,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
             return true
         }, nil)
     }
-    launchDocumentsSent = !documents.isEmpty || resume != nil
-    if !interactive && documents.isEmpty && resume == nil { machine_send_open_application() }
+    // The launcher's first event for it, in place of Open Application.
+    if let firstEventPath, resume == nil, let event = FileManager.default.contents(atPath: firstEventPath) {
+        try? FileManager.default.removeItem(atPath: firstEventPath)
+        event.withUnsafeBytes { machine_send_flat_apple_event($0.bindMemory(to: UInt8.self).baseAddress, UInt32(event.count), nil, nil) }
+        launchDocumentsSent = true
+    }
+    launchDocumentsSent = launchDocumentsSent || !documents.isEmpty || resume != nil
+    if !interactive && !launchDocumentsSent { machine_send_open_application() }
     if let getTerminology { askForTerminology(into: getTerminology) }
     #else
     if documents.isEmpty && resume == nil { machine_send_open_application() }
@@ -1643,12 +1686,15 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     #endif
 
-    // Headless, another application is not started: the launch is reported.
+    // Headless, another application is not started: the launch is reported
+    // (unless BLUEBOX_HEADLESS_LAUNCH=1: then it is a headless run of its
+    // own, as tests of runs talking to each other want).
     machine_set_launch_handler({ pathPtr, docsPtr, ndocs, _ in
         guard let pathPtr else { return false }
         let docs = (0..<Int(ndocs)).compactMap { i in docsPtr?[i].map { String(cString: $0) } }
         print("launch: \(String(cString: pathPtr))" + docs.map { " \($0)" }.joined())
-        return true
+        guard ProcessInfo.processInfo.environment["BLUEBOX_HEADLESS_LAUNCH"] == "1" else { return true }
+        return startHeadlessRun(String(cString: pathPtr), documents: docs)
     }, nil)
     // and a URL is not opened, only reported.
     machine_set_url_handler({ urlPtr, _ in
@@ -1869,6 +1915,29 @@ func reportUnexpectedStop() {
         }
     }
     #endif
+}
+
+/// A run LaunchApplication starts from a headless run that asked for real
+/// launches: headless too, on the real clock, its output its own.
+func startHeadlessRun(_ path: String, documents: [String]) -> Bool {
+    let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    var args = ["run", path] + documents + ["--headless", "--realtime"]
+    #if canImport(AppKit)
+    if let first = firstEventFile() { args += ["--first-event", first] }
+    #endif
+    let p = Process()
+    p.executableURL = exe
+    p.arguments = args
+    var env = ProcessInfo.processInfo.environment
+    #if canImport(AppKit)
+    env.merge(launchEnvironment()) { $1 }
+    #else
+    env["BLUEBOX_LAUNCHER"] = String(getpid())
+    #endif
+    p.environment = env
+    do { try p.run() } catch { return false }
+    machine_launched_process(p.processIdentifier)
+    return true
 }
 
 func relaunchAtWantedDepth() {
@@ -2550,6 +2619,13 @@ case "fingerprint": fingerprintCommand(rest)
 case "screensaver": screensaverCommand(rest)
 case "import": importCommand(rest)
 case "send": sendCommand(rest)
+case "quit-all":
+    // bluebox quit-all: every run (with this home folder) asked to quit,
+    // as the Finder's Quit All, Restart and Shut Down ask, the Finder last.
+    guard rest.isEmpty else { usage() }
+    let gone = machine_quit_other_runs(120_000)
+    if !gone { eprint("bluebox: a program is still running (its user cancelled)\n") }
+    exit(gone ? 0 : 1)
 case "apps": appsCommand(rest)
 #if canImport(AppKit)
 case "shell": shellCommand(rest)

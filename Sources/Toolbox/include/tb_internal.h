@@ -316,6 +316,32 @@ uint32_t process_our_psn(void);               /* this run's serial number (its l
  * or ends; false at once for any other process. */
 bool process_await_launched(int pid);
 bool process_launched_by_us(int pid); /* a run LaunchApplication started here */
+/* A control message from another run's Process Manager (aem_remote.c):
+ * 'actv' this run comes forward, 'quit' it is asked to quit, 'hide' and
+ * 'show' its windows; arg the sender's process ID. */
+int16_t process_control(uint32_t command, int arg);
+/* The shared system heap (sharedheap.c). */
+bool sharedheap_on(void);
+bool sharedheap_contains(gaddr a);
+void sharedheap_lock(void);
+void sharedheap_unlock(void);
+void sharedheap_reset(void);
+gaddr sharedheap_new_ptr(uint32_t size, bool clear);
+bool sharedheap_for_program_trap(void);
+void sharedheap_publish_gestalt(uint32_t selector, uint32_t value, bool proc);
+bool sharedheap_gestalt(uint32_t selector, uint32_t *value, bool *proc);
+/* The shared zone, 0 when this run does not share its system heap: for
+ * ASLM, whose libraries loaded there have one address in every sharing run. */
+gaddr shared_heap_zone(void);
+void mm_add_subzone(gaddr z);
+void (*sharedheap_export_fn(const char *name))(struct ppc_cpu *); /* InterfaceLib's NewPtrSys, NewPtrSysClear */
+/* The Application menu's processes (names, Pascal strings), *front the
+ * front one's position (1 on); and an item of the menu chosen. */
+int process_app_menu(uint8_t names[][32], int max, int *front);
+void process_app_menu_choose(int item);
+int16_t process_name(gaddr psn, uint8_t *name);
+/* Send one to a run: its result, or procNotFound if it is not there. */
+int16_t aem_remote_control(int pid, uint32_t sig, uint32_t command, int arg);
 bool process_open_url(const char *url);
 /* Internet Config's ICLaunchURL: the URL in data[a..b) (all len bytes when
  * the selection is empty) opened by the host; an Internet Config error. */
@@ -1106,6 +1132,7 @@ void display_want_screen(const char *why);
 void display_note_screen_draw(qrect r);
 void display_sync(void); /* the host's snapshots, at a safe point */
 void drag_host_pump(void); /* drags from the host, at the program's event calls */
+void scrap_pump(void);      /* a scrap the program changed, to the host, at its event calls */
 uint32_t qd_screen_row_bytes(void);
 void qd_screen_set_brightness(int level); /* 0-255, the screen as shown */
 void qd_screen_set_display_base(gaddr base); /* the page the video shows (a compact Mac's alternate) */
@@ -1422,6 +1449,7 @@ bool aem_remote_quit(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len,
 /* A flattened event to process pid (with signature sig), waiting at most
  * timeout_ms (negative: for ever) for its reply; the handler's result. */
 const char *aem_socket_folder(void);
+void aem_set_socket_folder(const char *path); /* tests: another folder of runs (NULL: the usual) */
 int aem_remote_start(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len, const uint8_t *event, uint32_t len,
                      int mode, int16_t *err);
 int aem_remote_await(int fd, int ms, uint8_t **reply, uint32_t *reply_len, int16_t *err);

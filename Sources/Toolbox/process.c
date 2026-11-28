@@ -1,19 +1,29 @@
 /*
- * Process Manager: one process per host process, so the app is the front
- * process.  The Finder follows it in the process list (programs find it by
- * its type and creator to send it events, which aem.c carries out), then
- * the other runs that take Apple Events, as serial numbers {1, their
- * process ID}, so programs can find each other by signature and send
- * events; one the program told to quit leaves its list without being told
- * (quit_runs).  When the run is the Finder itself (bluebox run on a 'FNDR'
- * file), it is that Finder process, first in the list.  Temporary memory
- * comes from the growable application heap.
+ * Process Manager: one program per host process (PLAN.md M21 phase 2), and
+ * the Process Manager's list made from the runs listening for Apple events
+ * (aem_remote.c's folder of sockets, every run's, headless ones too).
+ * This program is first; the Finder follows it in the list (programs find
+ * it by its type and creator to send it events): a run of Apple's Finder
+ * when there is one, otherwise a name only, whose events aem.c carries
+ * out; then the other runs, as serial numbers {1, their process ID}, so
+ * programs can find each other by signature and send events.  One the
+ * program told to quit leaves its list without being told (quit_runs).
+ * When the run is the Finder itself (bluebox run on a 'FNDR' file), it is
+ * that Finder process, first in the list.
+ *
+ * Bringing a process forward goes through the host (machine_set_process_
+ * host: AppKit's activation, whose suspend and resume events the host
+ * posts); headless, by a control message to the run ('actv'), this run
+ * taking its suspend event itself.  Restart, Shut Down and Quit All from
+ * the Finder ask every other run to quit, the Finder last.  Temporary
+ * memory comes from the growable application heap.
  */
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "carbon_hi.h"
 #include "machine.h"
@@ -51,6 +61,24 @@ static bool finder_in_front;
 static bool proc_hidden;
 static int proc_nhidden;
 
+/* The host's side (machine_set_process_host); none headless. */
+BB_HOST static machine_process_host phost;
+
+void machine_set_process_host(const machine_process_host *host)
+{
+    if (host)
+        phost = *host;
+    else
+        memset(&phost, 0, sizeof phost);
+}
+
+/* Headless (no host activation): the run SetFrontProcess brought forward,
+ * in front until this one is again; and whether this one was sent behind,
+ * so that coming forward again is a resume event. */
+static int front_run;
+static bool sent_behind;
+static void go_behind(void);
+
 void process_reset(void)
 {
     finder_quit = false;
@@ -58,6 +86,12 @@ void process_reset(void)
     proc_hidden = false;
     proc_nhidden = 0;
     finder_in_front = false;
+    front_run = 0;
+    sharedheap_reset();
+    /* Launched behind its launcher (launchDontSwitch): a resume when it
+     * comes forward. */
+    const char *behind = getenv("BLUEBOX_LAUNCH_BEHIND");
+    sent_behind = behind && *behind == '1';
 }
 
 void process_finder_quit(void) { finder_quit = true; }
@@ -79,13 +113,68 @@ void process_other_run_quit(int pid)
     quit_runs[nquit_runs++] = pid;
 }
 
-/* The Finder's serial number; when the run is the Finder, that is us. */
-bool process_is_finder(uint32_t hi, uint32_t lo) { return hi == 0 && lo == FINDER_PSN; }
+static bool listed(int pid, machine_ae_process *found);
+
+/* A run of Apple's Finder (type 'FNDR', or the Finder's signature) other
+ * than this one: its listing entry. */
+static bool finder_run(machine_ae_process *found)
+{
+    if (g_is_finder || finder_quit)
+        return false;
+    machine_ae_process procs[64];
+    int n = machine_ae_processes(procs, 64);
+    for (int i = 0; i < n; i++) {
+        if (procs[i].pid == getpid() || process_other_run_quit_by_us(procs[i].pid))
+            continue;
+        uint8_t name[32];
+        uint32_t type = 0;
+        char path[8];
+        if (procs[i].signature == fourcc("MACS") ||
+            (machine_ae_process_info(procs[i].pid, procs[i].signature, name, &type, path, sizeof path) &&
+             type == fourcc("FNDR"))) {
+            *found = procs[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The Finder's serial number, {0, $1001}, the number a Finder run is
+ * listed under ({1, its process ID} names it too); when the run is the
+ * Finder, that is us. */
+bool process_is_finder(uint32_t hi, uint32_t lo)
+{
+    if (hi == 0 && lo == FINDER_PSN)
+        return true;
+    machine_ae_process f;
+    return hi == 1 && finder_run(&f) && (uint32_t)f.pid == lo;
+}
 static bool is_finder(gaddr psn) { return !g_is_finder && !finder_quit && process_is_finder(rd32(psn), rd32(psn + 4)); }
 
 uint32_t process_our_psn(void) { return our_psn(); }
-bool process_is_us(uint32_t hi, uint32_t lo) { return hi == 0 && (lo == our_psn() || lo == kCurrentProcess); }
+/* Ours: our serial number, kCurrentProcess, or the number the other runs
+ * know us by. */
+bool process_is_us(uint32_t hi, uint32_t lo)
+{
+    return (hi == 0 && (lo == our_psn() || lo == kCurrentProcess)) || (hi == 1 && lo == (uint32_t)getpid());
+}
 static bool is_us(gaddr psn) { return process_is_us(rd32(psn), rd32(psn + 4)); }
+
+/* A run's serial number as this program sees it. */
+static void put_psn_of(gaddr psn, int pid)
+{
+    machine_ae_process f;
+    if (pid == getpid()) {
+        wr32(psn, 0);
+        wr32(psn + 4, our_psn());
+    } else if (finder_run(&f) && f.pid == pid) {
+        wr32(psn, 0);
+        wr32(psn + 4, FINDER_PSN);
+    } else {
+        wr32(psn, 1);
+        wr32(psn + 4, (uint32_t)pid);
+    }
+}
 
 static void put_us(gaddr psn)
 {
@@ -142,9 +231,14 @@ bool process_await_launched(int pid)
     return false;
 }
 
-/* Another run, by its serial number: its listing entry. */
+/* Another run, by its serial number: its listing entry.  The Finder's
+ * number is a Finder run's, when one listens. */
 static bool other_run(gaddr psn, machine_ae_process *found)
 {
+    if (is_us(psn))
+        return false;
+    if (rd32(psn) == 0 && rd32(psn + 4) == FINDER_PSN)
+        return finder_run(found);
     if (rd32(psn) != 1)
         return false;
     int pid = (int)rd32(psn + 4);
@@ -162,13 +256,15 @@ int16_t tb_GetNextProcess(gaddr psn)
         wr32(psn + 4, FINDER_PSN);
         return noErr;
     }
-    /* Then the other runs, in process ID order. */
+    /* Then the other runs, in process ID order (a Finder run is listed
+     * as the Finder, above). */
     uint32_t after = is_finder(psn) || is_us(psn) ? 0 : rd32(psn) == 1 ? rd32(psn + 4) : UINT32_MAX;
-    machine_ae_process procs[64];
+    machine_ae_process procs[64], finder;
+    int finder_pid = finder_run(&finder) ? finder.pid : 0;
     int n = machine_ae_processes(procs, 64);
     uint32_t next = UINT32_MAX;
     for (int i = 0; i < n; i++)
-        if (procs[i].pid != getpid() && !process_other_run_quit_by_us(procs[i].pid) &&
+        if (procs[i].pid != getpid() && procs[i].pid != finder_pid && !process_other_run_quit_by_us(procs[i].pid) &&
             (uint32_t)procs[i].pid > after && (uint32_t)procs[i].pid < next)
             next = (uint32_t)procs[i].pid;
     if (next != UINT32_MAX) {
@@ -185,6 +281,12 @@ uint16_t g_app_size_flags;
 
 extern char g_app_path[];
 extern uint32_t g_app_creator;
+
+static bool listed_or_us(int pid)
+{
+    machine_ae_process p;
+    return pid == getpid() || listed(pid, &p);
+}
 
 /* The partition reported for the Finder and other runs, whose memory is
  * not ours to see: about a System 7.5 Finder's. */
@@ -204,10 +306,14 @@ static int16_t process_info(gaddr psn, gaddr info)
         gaddr name = ProcessInfoRec_processName(info);
         if (name)
             gput(name, other_name, 1 + (uint32_t)other_name[0]);
-        gmemcpy(info + ProcessInfoRec_processNumber_off, psn, 8);
+        put_psn_of(info + ProcessInfoRec_processNumber_off, other.pid);
         ProcessInfoRec_set_processType(info, other_type);
         ProcessInfoRec_set_processSignature(info, (int32_t)other.signature);
-        ProcessInfoRec_set_processMode(info, 0x0040); /* takes high-level events */
+        /* What it says of itself: its SIZE flags, who launched it, when
+         * (as Ticks here, which it would have been on one Mac). */
+        machine_ae_run_detail d;
+        bool detailed = machine_ae_run_details(other.pid, other.signature, &d);
+        ProcessInfoRec_set_processMode(info, (detailed ? d.size_flags : 0) | 0x0040); /* takes high-level events */
         ProcessInfoRec_set_processLocation(info, 0);
         /* A partition of its own, as a Finder's or an application's:
          * memory monitors divide by it (Monitor showed each one's use). */
@@ -215,7 +321,15 @@ static int16_t process_info(gaddr psn, gaddr info)
         ProcessInfoRec_set_processFreeMem(info, OTHER_PARTITION / 4);
         wr32(info + ProcessInfoRec_processLauncher_off, 0);
         wr32(info + ProcessInfoRec_processLauncher_off + 4, 0);
-        ProcessInfoRec_set_processLaunchDate(info, 0);
+        if (detailed && d.launcher > 0 && listed_or_us(d.launcher))
+            put_psn_of(info + ProcessInfoRec_processLauncher_off, d.launcher);
+        uint32_t launched_at = 0;
+        if (detailed && d.started > 0) {
+            int64_t ago = (int64_t)time(NULL) - d.started;
+            uint32_t ticks = rd32(LM_Ticks);
+            launched_at = ago > 0 && (uint64_t)ago * 60 < ticks ? ticks - (uint32_t)ago * 60 : 0;
+        }
+        ProcessInfoRec_set_processLaunchDate(info, launched_at);
         ProcessInfoRec_set_processActiveTime(info, 0);
         gaddr spec = ProcessInfoRec_processAppSpec(info);
         if (spec) {
@@ -259,6 +373,11 @@ static int16_t process_info(gaddr psn, gaddr info)
     ProcessInfoRec_set_processFreeMem(info, (uint32_t)tb_FreeMem(false));
     wr32(info + ProcessInfoRec_processLauncher_off, 0);
     wr32(info + ProcessInfoRec_processLauncher_off + 4, 0);
+    /* The run that launched this one, if it is still there. */
+    const char *launcher = getenv("BLUEBOX_LAUNCHER");
+    int lpid = launcher ? atoi(launcher) : 0;
+    if (lpid > 0 && lpid != getpid() && listed_or_us(lpid))
+        put_psn_of(info + ProcessInfoRec_processLauncher_off, lpid);
     ProcessInfoRec_set_processLaunchDate(info, 0);
     ProcessInfoRec_set_processActiveTime(info, rd32(LM_Ticks));
     gaddr spec = ProcessInfoRec_processAppSpec(info);
@@ -345,18 +464,78 @@ int16_t process_name(gaddr psn, uint8_t *name)
     return noErr;
 }
 
+/* Two serial numbers for one process: ours however written, the Finder's
+ * and a Finder run's {1, pid}. */
 int16_t tb_SameProcess(gaddr a, gaddr b, gaddr same_out)
 {
-    wr8(same_out, is_us(a) && is_us(b) ? 1 : (rd32(a) == rd32(b) && rd32(a + 4) == rd32(b + 4)));
+    bool same = (is_us(a) && is_us(b)) || (is_finder(a) && is_finder(b)) ||
+                (rd32(a) == rd32(b) && rd32(a + 4) == rd32(b + 4));
+    wr8(same_out, same);
     return noErr;
+}
+
+/* This run sent behind (headless): its suspend event, as the Process
+ * Manager gave it at the switch. */
+static void go_behind(void)
+{
+    if (!sent_behind)
+        machine_post_suspend_resume(false, false);
+    sent_behind = true;
+}
+
+/* This run in front again (headless): its resume event. */
+static void come_forward(void)
+{
+    front_run = 0;
+    finder_in_front = false;
+    if (sent_behind)
+        machine_post_suspend_resume(true, false);
+    sent_behind = false;
 }
 
 int16_t tb_SetFrontProcess(gaddr psn)
 {
-    if (!is_us(psn) && !is_finder(psn))
+    machine_ae_process other;
+    if (is_us(psn)) {
+        if (phost.activate)
+            phost.activate(getpid(), phost.ctx);
+        else
+            come_forward();
+        return noErr;
+    }
+    if (other_run(psn, &other)) {
+        /* Another run: the host brings its process forward, and the
+         * activation gives both their events; headless, it is told. */
+        finder_in_front = false;
+        if (phost.activate)
+            return phost.activate(other.pid, phost.ctx) ? noErr : procNotFound;
+        if (aem_remote_control(other.pid, other.signature, fourcc("actv"), getpid()) != noErr)
+            return procNotFound;
+        front_run = other.pid;
+        go_behind();
+        return noErr;
+    }
+    if (!is_finder(psn))
         return procNotFound;
-    finder_in_front = is_finder(psn);
+    finder_in_front = true; /* the Finder that is only a name */
     return noErr;
+}
+
+int16_t process_control(uint32_t command, int arg)
+{
+    (void)arg;
+    if (command == fourcc("actv")) {
+        if (phost.activate)
+            phost.activate(getpid(), phost.ctx);
+        else
+            come_forward();
+        return noErr;
+    }
+    if (command == fourcc("quit")) {
+        machine_request_quit();
+        return noErr;
+    }
+    return paramErr;
 }
 
 /* This process hidden (ShowHideProcess, proc_hidden above), and the
@@ -372,19 +551,27 @@ int8_t tb_IsProcessVisible(gaddr psn)
     if (is_us(psn))
         return !proc_hidden;
     machine_ae_process other;
-    return is_finder(psn) || other_run(psn, &other);
+    if (other_run(psn, &other))
+        return !phost.hidden || !phost.hidden(other.pid, phost.ctx);
+    return is_finder(psn);
 }
 
 /* ShowHideProcess(psn, visible): this process's shown windows hidden, or
  * shown again, as the Application menu's Hide does it; another run's
- * aren't this one's to change. */
+ * through the host, which hides its process. */
 int16_t tb_ShowHideProcess(gaddr psn, int8_t visible)
 {
     machine_ae_process other;
     if (!psn)
         return paramErr;
-    if (!is_us(psn))
-        return is_finder(psn) || other_run(psn, &other) ? noErr : procNotFound;
+    if (!is_us(psn)) {
+        if (other_run(psn, &other)) {
+            if (phost.hide)
+                phost.hide(other.pid, !visible, phost.ctx);
+            return noErr;
+        }
+        return is_finder(psn) ? noErr : procNotFound;
+    }
     if (!visible && !proc_hidden) {
         proc_nhidden = 0;
         for (gaddr w = rd32(LM_WindowList); w && proc_nhidden < 64; w = WindowRecord_nextWindow(w))
@@ -412,7 +599,8 @@ int16_t tb_WakeUpProcess(gaddr psn)
         ev_wake_process();
         return noErr;
     }
-    return is_finder(psn) ? noErr : procNotFound;
+    machine_ae_process other; /* another run sleeps on its own host's terms */
+    return is_finder(psn) || other_run(psn, &other) ? noErr : procNotFound;
 }
 int16_t tb_GetProcessSerialNumberFromPortName(gaddr port_name, gaddr psn) { return procNotFound; }
 
@@ -519,15 +707,131 @@ void tb_TempDisposeHandle(gaddr h, gaddr result_code)
         wr16(result_code, rd16(LM_MemErr));
 }
 
+/* The front process: the host's frontmost application when it is a run
+ * (another host application in front leaves this one the front process,
+ * as it was the Mac's last); headless, the run this one brought forward. */
 int16_t tb_GetFrontProcess(gaddr psn, int32_t dummy)
 {
-    if (finder_in_front && !g_is_finder && !finder_quit) {
+    machine_ae_process p;
+    if (finder_in_front && !g_is_finder && !finder_quit && !finder_run(&p)) {
         wr32(psn, 0);
         wr32(psn + 4, FINDER_PSN);
         return noErr;
     }
+    int front = phost.front ? phost.front(phost.ctx) : front_run;
+    if (front > 0 && front != getpid() && listed(front, &p)) {
+        put_psn_of(psn, front);
+        return noErr;
+    }
     put_us(psn);
     return noErr;
+}
+
+/* ---- The Application menu (menu.c draws and tracks it) ----
+ * Hide this program, Hide Others, Show All, then the processes as the
+ * list has them, the front one checked; choosing one brings it forward. */
+
+static uint32_t app_menu_psn[2 * 32];
+static int app_menu_n;
+
+int process_app_menu(uint8_t names[][32], int max, int *front)
+{
+    gaddr psn = tb_NewPtr(8, false, true), fr = tb_NewPtr(8, false, true), same = tb_NewPtr(2, false, true);
+    tb_GetFrontProcess(fr, 0);
+    int n = 0;
+    *front = 0;
+    while (n < max && n < 32 && tb_GetNextProcess(psn) == noErr) {
+        uint8_t name[256];
+        if (process_name(psn, name) != noErr || !name[0])
+            continue;
+        memcpy(names[n], name, name[0] > 31 ? 32 : (size_t)name[0] + 1);
+        if (name[0] > 31)
+            names[n][0] = 31;
+        app_menu_psn[2 * n] = rd32(psn);
+        app_menu_psn[2 * n + 1] = rd32(psn + 4);
+        tb_SameProcess(psn, fr, same);
+        if (rd8(same))
+            *front = n + 1;
+        n++;
+    }
+    app_menu_n = n;
+    tb_DisposePtr(psn);
+    tb_DisposePtr(fr);
+    tb_DisposePtr(same);
+    return n;
+}
+
+void process_app_menu_choose(int item)
+{
+    enum { HIDE = 1, HIDE_OTHERS = 2, SHOW_ALL = 3, FIRST = 5 };
+    gaddr psn = tb_NewPtr(8, false, true);
+    if (item == HIDE) {
+        /* Hidden, the next process comes forward, as the Process
+         * Manager switched away from a hidden application. */
+        for (int i = 0; i < app_menu_n; i++) {
+            wr32(psn, app_menu_psn[2 * i]);
+            wr32(psn + 4, app_menu_psn[2 * i + 1]);
+            if (!is_us(psn)) {
+                tb_SetFrontProcess(psn);
+                break;
+            }
+        }
+        put_us(psn);
+        tb_ShowHideProcess(psn, false);
+    } else if (item == HIDE_OTHERS || item == SHOW_ALL) {
+        for (int i = 0; i < app_menu_n; i++) {
+            wr32(psn, app_menu_psn[2 * i]);
+            wr32(psn + 4, app_menu_psn[2 * i + 1]);
+            if (item == SHOW_ALL || !is_us(psn))
+                tb_ShowHideProcess(psn, item == SHOW_ALL);
+        }
+    } else if (item >= FIRST && item - FIRST < app_menu_n) {
+        wr32(psn, app_menu_psn[2 * (item - FIRST)]);
+        wr32(psn + 4, app_menu_psn[2 * (item - FIRST) + 1]);
+        if (is_us(psn) && proc_hidden)
+            tb_ShowHideProcess(psn, true);
+        tb_SetFrontProcess(psn);
+    }
+    tb_DisposePtr(psn);
+}
+
+/* Restart, Shut Down and Quit All: every other run asked to quit (as the
+ * Finder asked: its Quit Application event, or its own Quit command), the
+ * Finder's runs after the rest; true once all have gone, false if one is
+ * still there after timeout_ms (its user cancelled). */
+bool machine_quit_other_runs(int timeout_ms)
+{
+    for (int finders = 0; finders < 2; finders++) {
+        machine_ae_process procs[64];
+        int n = machine_ae_processes(procs, 64), asked[64], nasked = 0;
+        for (int i = 0; i < n; i++) {
+            if (procs[i].pid == getpid())
+                continue;
+            uint8_t name[32];
+            uint32_t type = 0;
+            char path[8];
+            bool finder = procs[i].signature == fourcc("MACS") ||
+                          (machine_ae_process_info(procs[i].pid, procs[i].signature, name, &type, path, sizeof path) &&
+                           type == fourcc("FNDR"));
+            if (finder != (finders == 1))
+                continue;
+            if (aem_remote_control(procs[i].pid, procs[i].signature, fourcc("quit"), getpid()) == noErr)
+                asked[nasked++] = procs[i].pid;
+        }
+        for (int waited = 0; nasked; waited += 50) {
+            for (int k = 0; k < nasked;)
+                if (kill(asked[k], 0) != 0 && errno == ESRCH)
+                    asked[k] = asked[--nasked];
+                else
+                    k++;
+            if (!nasked)
+                break;
+            if (waited >= timeout_ms)
+                return false;
+            usleep(50000);
+        }
+    }
+    return true;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -536,6 +840,7 @@ int16_t tb_GetFrontProcess(gaddr psn, int32_t dummy)
  * unless the caller is the Finder, which goes on beside it. */
 
 int aem_launch_documents(gaddr params, char ***paths_out);
+uint8_t *aem_launch_event_flat(gaddr params, uint32_t *len);
 BB_HOST static machine_launch_fn launch_fn;
 BB_HOST static void *launch_ctx;
 
@@ -543,6 +848,21 @@ void machine_set_launch_handler(machine_launch_fn fn, void *ctx)
 {
     launch_fn = fn;
     launch_ctx = ctx;
+}
+
+/* What LaunchApplication asks of the run it starts, for the handler to
+ * read while it starts it: its control flags, and its first event when
+ * that is not Open Documents (or Open Application). */
+BB_HOST static uint16_t launch_flags;
+BB_HOST static const uint8_t *launch_event;
+BB_HOST static uint32_t launch_event_len;
+
+uint16_t machine_launch_flags(void) { return launch_flags; }
+
+const uint8_t *machine_launch_first_event(uint32_t *len)
+{
+    *len = launch_event_len;
+    return launch_event;
 }
 
 bool process_launch(const char *app, const char *const *docs, int ndocs)
@@ -592,15 +912,34 @@ int16_t tb_LaunchApplication(gaddr pb)
     uint16_t flags = rd16(pb + LaunchParamBlockRec_launchControlFlags_off);
     if (!spec || !fm_host_path((int16_t)rd16(spec), (int32_t)rd32(spec + 2), spec + 6, true, path, sizeof path))
         return fnfErr;
-    /* Documents to open come as an Open Documents event in the parameters. */
+    /* Documents to open come as an Open Documents event in the parameters;
+     * any other high-level event there goes to the new run as its first
+     * (in place of Open Application). */
     char **docs = NULL;
-    int ndocs = aem_launch_documents(LaunchParamBlockRec_launchAppParameters(pb), &docs);
+    gaddr params = LaunchParamBlockRec_launchAppParameters(pb);
+    int ndocs = aem_launch_documents(params, &docs);
+    uint32_t elen = 0;
+    uint8_t *event = ndocs ? NULL : aem_launch_event_flat(params, &elen);
+    launch_flags = flags;
+    launch_event = event;
+    launch_event_len = elen;
     bool ok = process_launch(path, (const char *const *)docs, ndocs);
+    launch_flags = 0;
+    launch_event = NULL;
+    launch_event_len = 0;
+    bb_free(event);
     for (int i = 0; i < ndocs; i++)
         bb_free(docs[i]);
     bb_free(docs);
     if (!ok)
         return -600; /* procNotFound: nothing could be started */
+    /* It comes forward unless launchDontSwitch says not (its host does
+     * not activate it; BLUEBOX_LAUNCH_BEHIND); headless, this run takes
+     * its suspend event, as at a switch. */
+    if (last_launched > 0 && !(flags & 0x0200) && !phost.activate && ((flags & 0x4000) || g_is_finder)) {
+        front_run = last_launched;
+        go_behind();
+    }
     /* The new run's serial number, as the other runs are listed ({1, its
      * process ID}), for the events the caller sends it (Cumulus's Slide
      * Show asks the Cumulus it launched for its catalog's records); none

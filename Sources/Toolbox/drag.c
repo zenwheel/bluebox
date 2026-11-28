@@ -814,6 +814,22 @@ static char **pending_files, *pending_text; /* the next drag's items */
 static int npending_files;
 static char **host_files, *host_text;        /* the drag being tracked */
 static int nhost_files;
+/* A drag from another run: its items' classic flavors whole (each item a
+ * blob as MACHINE_FLAVOR_CLASSIC gives it), pending and tracked. */
+static uint8_t **pending_blobs, **host_blobs;
+static size_t *pending_blob_lens, *host_blob_lens;
+static int npending_blobs, nhost_blobs;
+
+static void free_blobs(uint8_t ***blobs, size_t **lens, int *n)
+{
+    for (int i = 0; i < *n; i++)
+        bb_free((*blobs)[i]);
+    bb_free(*blobs);
+    bb_free(*lens);
+    *blobs = NULL;
+    *lens = NULL;
+    *n = 0;
+}
 static void free_items(char ***files, int *n, char **text)
 {
     for (int i = 0; i < *n; i++)
@@ -825,10 +841,34 @@ static void free_items(char ***files, int *n, char **text)
     *text = NULL;
 }
 
+void machine_host_drag_flavors(int kind, int x, int y, const uint8_t *const *items, const size_t *lens, int nitems)
+{
+    pthread_mutex_lock(&host_lock);
+    if (kind == MACHINE_DRAG_ENTER) {
+        free_items(&pending_files, &npending_files, &pending_text);
+        free_blobs(&pending_blobs, &pending_blob_lens, &npending_blobs);
+        pending_blobs = bb_calloc((size_t)nitems + 1, sizeof *pending_blobs, BB_TAG(uint8_t *));
+        pending_blob_lens = bb_calloc((size_t)nitems + 1, sizeof *pending_blob_lens, BB_BYTES);
+        for (int i = 0; i < nitems; i++) {
+            pending_blobs[i] = bb_malloc(lens[i] ? lens[i] : 1, BB_BYTES);
+            memcpy(pending_blobs[i], items[i], lens[i]);
+            pending_blob_lens[i] = lens[i];
+        }
+        npending_blobs = nitems;
+    }
+    if (nhost_msgs < MAX_HOST_MSGS) {
+        host_msgs[nhost_msgs].kind = kind;
+        host_msgs[nhost_msgs].h = x;
+        host_msgs[nhost_msgs++].v = y;
+    }
+    pthread_mutex_unlock(&host_lock);
+}
+
 void machine_host_drag(int kind, int x, int y, const char *const *files, int nfiles, const char *text)
 {
     pthread_mutex_lock(&host_lock);
     if (kind == MACHINE_DRAG_ENTER) {
+        free_blobs(&pending_blobs, &pending_blob_lens, &npending_blobs);
         free_items(&pending_files, &npending_files, &pending_text);
         pending_files = nfiles ? bb_calloc((size_t)nfiles, sizeof *pending_files, BB_TAG(char *)) : NULL;
         for (int i = 0; i < nfiles; i++)
@@ -843,6 +883,8 @@ void machine_host_drag(int kind, int x, int y, const char *const *files, int nfi
     }
     pthread_mutex_unlock(&host_lock);
 }
+
+static uint32_t be32_at(const uint8_t *p);
 
 static void add_flavor(drag *d, uint32_t item_ref, uint32_t type, const uint8_t *data, int32_t size)
 {
@@ -873,6 +915,22 @@ static uint32_t host_drag_new(void)
     drag *d = err ? NULL : get_drag(ref);
     if (!d)
         return 0;
+    /* Another run's: each item's flavors as its sender gave them. */
+    for (int i = 0; i < nhost_blobs; i++) {
+        const uint8_t *b = host_blobs[i];
+        size_t n = host_blob_lens[i], at = 4;
+        uint32_t count = n >= 4 ? be32_at(b) : 0;
+        for (uint32_t k = 0; k < count && at + 12 <= n; k++) {
+            uint32_t type = be32_at(b + at), flags = be32_at(b + at + 4), size = be32_at(b + at + 8);
+            if (size > n - at - 12)
+                break;
+            add_flavor(d, (uint32_t)i + 1, type, b + at + 12, (int32_t)size);
+            get_flavor(get_item(d, (uint32_t)i + 1), type)->flags = flags;
+            at += 12 + ((size + 1) & ~(size_t)1);
+        }
+    }
+    if (nhost_blobs)
+        return ref;
     gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), info = tb_NewPtr(16, false, true);
     for (int i = 0; i < nhost_files; i++) {
         uint8_t hfs[10 + FSSpec_SIZEOF];
@@ -916,6 +974,13 @@ void drag_host_pump(void)
         memmove(host_msgs, host_msgs + 1, sizeof host_msgs[0] * (size_t)--nhost_msgs);
         if (kind == MACHINE_DRAG_ENTER) {
             free_items(&host_files, &nhost_files, &host_text);
+            free_blobs(&host_blobs, &host_blob_lens, &nhost_blobs);
+            host_blobs = pending_blobs;
+            host_blob_lens = pending_blob_lens;
+            nhost_blobs = npending_blobs;
+            pending_blobs = NULL;
+            pending_blob_lens = NULL;
+            npending_blobs = 0;
             host_files = pending_files;
             nhost_files = npending_files;
             host_text = pending_text;
@@ -958,6 +1023,7 @@ void drag_host_pump(void)
             host_ref = 0;
             host_window = 0;
             free_items(&host_files, &nhost_files, &host_text);
+            free_blobs(&host_blobs, &host_blob_lens, &nhost_blobs);
         }
     }
 }
@@ -1193,6 +1259,12 @@ static char *text_rtf(const uint8_t *text, size_t n, const uint8_t *styl, size_t
 }
 
 /* MacRoman text as UTF-8, with the host's line ends. */
+/* For the scrap's export to the host (scrap.c). */
+char *drag_text_rtf(const uint8_t *text, size_t n, const uint8_t *styl, size_t sn, size_t *len)
+{
+    return text_rtf(text, n, styl, sn, len);
+}
+
 static char *text_utf8(const uint8_t *text, size_t n, size_t *len)
 {
     char *out = bb_malloc(n * 3 + 1, BB_BYTES);
@@ -1260,6 +1332,50 @@ static bool convert(uint32_t ref, int i, int kind, const char *folder, machine_d
         if (!(f = fetch_at(ref, i, fourcc("PICT"))))
             return false;
         return machine_picture_rgba(f->data, (size_t)f->size, &out->data, &out->width, &out->height);
+    case MACHINE_FLAVOR_CLASSIC: {
+        /* The count, then each flavor: type, flags, size, data padded to
+         * even; promised ones asked of the sender. */
+        drag *d = get_drag(ref);
+        if (!d || i < 0 || i >= d->nitems)
+            return false;
+        int nf = d->items[i].nflavors;
+        uint32_t *types = bb_calloc((size_t)nf + 1, sizeof *types, BB_BYTES);
+        for (int k = 0; k < nf; k++)
+            types[k] = d->items[i].flavors[k].type;
+        size_t cap = 4, len = 4;
+        uint8_t *buf = bb_malloc(cap, BB_BYTES);
+        uint32_t count = 0;
+        for (int k = 0; k < nf; k++) {
+            /* A promised file is the sender's to write, on the host; a
+             * sender-only flavor (flavorSenderOnly) never leaves it. */
+            flavor *f0 = find(get_drag(ref), i, types[k]); /* the send procedure may have changed the drag */
+            if (types[k] == fourcc("phfs") || !f0 || (f0->flags & 1))
+                continue;
+            flavor *g = fetch_at(ref, i, types[k]);
+            if (!g || !g->data)
+                continue;
+            size_t need = len + 12 + (size_t)((g->size + 1) & ~1);
+            if (need > cap) {
+                cap = need * 2;
+                buf = bb_realloc(buf, cap, BB_BYTES);
+            }
+            uint8_t *q = buf + len;
+            q[0] = (uint8_t)(g->type >> 24), q[1] = (uint8_t)(g->type >> 16), q[2] = (uint8_t)(g->type >> 8), q[3] = (uint8_t)g->type;
+            q[4] = (uint8_t)(g->flags >> 24), q[5] = (uint8_t)(g->flags >> 16), q[6] = (uint8_t)(g->flags >> 8), q[7] = (uint8_t)g->flags;
+            uint32_t sz = (uint32_t)g->size;
+            q[8] = (uint8_t)(sz >> 24), q[9] = (uint8_t)(sz >> 16), q[10] = (uint8_t)(sz >> 8), q[11] = (uint8_t)sz;
+            memcpy(q + 12, g->data, sz);
+            if (sz & 1)
+                q[12 + sz] = 0;
+            len = need;
+            count++;
+        }
+        bb_free(types);
+        buf[0] = (uint8_t)(count >> 24), buf[1] = (uint8_t)(count >> 16), buf[2] = (uint8_t)(count >> 8), buf[3] = (uint8_t)count;
+        out->data = buf;
+        out->size = len;
+        return count > 0;
+    }
     case MACHINE_FLAVOR_PROMISED_FILE: {
         /* The sender writes the file in the drop location's folder and
          * says where in the promised flavor (an FSSpec, or an HFSFlavor). */
@@ -1316,7 +1432,7 @@ static void export_build(out_export *e, uint32_t ref)
     memset(e, 0, sizeof *e);
     int max = 0;
     for (int i = 0; i < d->nitems; i++)
-        max += 5;
+        max += 6;
     e->items = bb_calloc((size_t)d->nitems + 1, sizeof *e->items, BB_TAG(machine_drag_item));
     e->reps = bb_calloc((size_t)max + 1, sizeof *e->reps, BB_TAG(machine_drag_rep));
     e->data = bb_calloc((size_t)max + 1, sizeof *e->data, BB_TAG(machine_drag_data));
@@ -1341,6 +1457,12 @@ static void export_build(out_export *e, uint32_t ref)
             export_add(e, i, MACHINE_FLAVOR_TEXT, fourcc("TEXT"), text_now, 0, 0, ref);
         if (pict)
             export_add(e, i, MACHINE_FLAVOR_IMAGE, fourcc("PICT"), false, 0, 0, ref);
+        /* Every flavor whole, for another run: now when none is promised. */
+        bool all_here = true;
+        for (int k = 0; k < d->items[i].nflavors; k++)
+            all_here = all_here && !d->items[i].flavors[k].promised;
+        if (d->items[i].nflavors)
+            export_add(e, i, MACHINE_FLAVOR_CLASSIC, 0, all_here, 0, 0, ref);
     }
     e->x.nitems = d->nitems;
     e->x.items = e->items;

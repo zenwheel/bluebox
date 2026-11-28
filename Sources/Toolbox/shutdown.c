@@ -6,6 +6,7 @@
  * files are written out.
  */
 #include "tb_internal.h"
+#include "machine.h"
 #include "trap.h"
 
 enum { sdOnPowerOff = 1, sdOnRestart = 2, sdOnUnmount = 4, sdOnDrivers = 8, sdOnBootVolUnmount = 16 };
@@ -48,6 +49,11 @@ static void run_stage(int16_t stage)
 
 static void shut_down(bool restart)
 {
+    /* The Finder's Restart or Shut Down: the other runs asked to quit
+     * first (a minute each at most), as the Process Manager quit every
+     * application; nothing more happens to the host. */
+    if (g_is_finder)
+        machine_quit_other_runs(60000);
     run_stage(sdOnDrivers);
     run_stage(sdOnUnmount);
     run_stage(sdOnBootVolUnmount);

@@ -57,6 +57,8 @@ struct AppSettings: Codable {
     var graceArea: Int? /* bytes hidden after every heap block (0: none); unset: knownGraceAreas, else 16 */
     var quickTime: String? /* the QuickTime version programs see, e.g. 2.5; unset: 4.1.2, or what a known program wants */
     var camera: Bool? /* the host's camera as a video digitizer for QuickTime (windowed runs only); unset: off, the test pattern alone */
+    var sharedHeap: Bool? /* share the system heap with the other runs that do (NewPtrSys blocks, Gestalt selectors pointing into them); unset: off */
+    var extensions: [String]? /* INITs run at each launch, as --init: files, or names in the System Folder's Extensions; unset: none */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
@@ -65,6 +67,7 @@ struct AppSettings: Codable {
             && (internet?.isEmpty ?? true)
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
             && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil && camera == nil
+            && extensions == nil && sharedHeap == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -93,7 +96,9 @@ struct AppSettings: Codable {
             + "carbonlib \(carbonLib ?? "default (1.6)"), "
             + "quicktime \(quickTime ?? "default (4.1.2)"), "
             + "camera \(camera.map { $0 ? "on" : "off" } ?? "default (off: the test pattern)"), "
-            + "grace-area \(graceArea.map(String.init) ?? "default (\(defaultGraceArea), or what the program is known to need)")"
+            + "grace-area \(graceArea.map(String.init) ?? "default (\(defaultGraceArea), or what the program is known to need)"), "
+            + "shared-heap \(sharedHeap.map { $0 ? "on" : "off" } ?? "default (off)"), "
+            + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -116,7 +121,8 @@ struct AppSettings: Codable {
                            raveEngine: raveEngine ?? f.raveEngine,
                            system: system ?? f.system, carbonLib: carbonLib ?? f.carbonLib,
                            graceArea: graceArea ?? f.graceArea, quickTime: quickTime ?? f.quickTime,
-                           camera: camera ?? f.camera)
+                           camera: camera ?? f.camera, sharedHeap: sharedHeap ?? f.sharedHeap,
+                           extensions: extensions ?? f.extensions)
     }
 }
 
@@ -545,6 +551,14 @@ func setCommand(_ args: [String]) {
         case "camera":
             guard ["on", "off", "default"].contains(value) else { fail("camera expects on, off or default") }
             s.camera = value == "default" ? nil : value == "on"
+        case "shared-heap":
+            guard ["on", "off", "default"].contains(value) else { fail("shared-heap expects on, off or default") }
+            s.sharedHeap = value == "default" ? nil : value == "on"
+        case "extensions":
+            // INITs for this program's every run: files, or names in the
+            // System Folder's Extensions folder, separated by commas.
+            let names = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            s.extensions = value == "default" || value == "none" || names.isEmpty ? nil : names
         case "grace-area", "gracearea":
             if value == "default" {
                 s.graceArea = nil
@@ -569,7 +583,7 @@ func setCommand(_ args: [String]) {
         default:
             fail("unknown setting \(name) (settings: depth, cpu, scale, appearance, highlight, appletalk, appletalk-zone, "
                  + "modem-port, printer-port, print-folder, printer, user-name, appleshare, display, screen, jit, keep-snapshots, "
-                 + "keep-save-points, rave-engine, system, carbonlib, quicktime, camera, grace-area, "
+                 + "keep-save-points, rave-engine, system, carbonlib, quicktime, camera, grace-area, extensions, shared-heap, "
                  + InternetSettings.fields.map(\.name).joined(separator: ", ") + ", passive-ftp)")
         }
     }

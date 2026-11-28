@@ -1,7 +1,13 @@
 /*
  * Scrap Manager: the desk scrap, kept in memory as a list of
  * (type, length, data padded to even) entries described by the ScrapStuff
- * record in low memory.  The host shell syncs it with the host clipboard.
+ * record in low memory.  The host keeps it in step with its pasteboard:
+ * the whole scrap goes out after a program changes it (at its next event
+ * call, so a ZeroScrap and its PutScraps go together), with its text, its
+ * styled text as RTF and its picture drawn, for the host's programs; the
+ * host's comes in at the next look at the scrap after it changed (a
+ * resume): another run's whole scrap, or the host's text or picture.
+ * (The older text-only bridge, machine_set_clipboard_handler, is kept.)
  */
 #include <pthread.h>
 #include <stdlib.h>
@@ -19,6 +25,32 @@ BB_HOST static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char *incoming;
 BB_HOST static machine_clipboard_fn clipboard_fn;
 BB_HOST static void *clipboard_ctx;
+/* The whole scrap from the host, waiting like the text; and the handler
+ * the scrap goes out to, once changed (scrap_changed). */
+BB_HOST static uint8_t *incoming_scrap;
+BB_HOST static uint32_t incoming_scrap_len;
+BB_HOST static machine_scrap_fn scrap_fn;
+BB_HOST static void *scrap_ctx;
+static bool scrap_changed;
+
+void machine_set_scrap_handler(machine_scrap_fn fn, void *ctx)
+{
+    scrap_fn = fn;
+    scrap_ctx = ctx;
+}
+
+void machine_set_scrap(const uint8_t *scrap, uint32_t len)
+{
+    pthread_mutex_lock(&lock);
+    bb_free(incoming_scrap);
+    incoming_scrap = bb_malloc(len ? len : 1, BB_BYTES);
+    if (len)
+        memcpy(incoming_scrap, scrap, len);
+    incoming_scrap_len = len;
+    bb_free(incoming);
+    incoming = NULL;
+    pthread_mutex_unlock(&lock);
+}
 
 void machine_set_clipboard_handler(machine_clipboard_fn fn, void *ctx)
 {
@@ -31,6 +63,8 @@ void machine_set_clipboard_text(const char *utf8)
     pthread_mutex_lock(&lock);
     bb_free(incoming);
     incoming = bb_strdup(utf8 ? utf8 : "");
+    bb_free(incoming_scrap);
+    incoming_scrap = NULL;
     pthread_mutex_unlock(&lock);
 }
 
@@ -54,13 +88,47 @@ int32_t tb_ZeroScrap(void);
 int32_t tb_PutScrap(int32_t len, int32_t rest, gaddr p);
 static bool importing;
 
+static gaddr scrap_handle(void);
+
+/* A whole scrap from the host: its entries checked, then made the desk
+ * scrap. */
+static void import_scrap(const uint8_t *data, uint32_t len)
+{
+    uint32_t pos = 0;
+    while (pos + 8 <= len) {
+        uint32_t n = (uint32_t)data[pos + 4] << 24 | (uint32_t)data[pos + 5] << 16 | (uint32_t)data[pos + 6] << 8 |
+                     data[pos + 7];
+        if (n > len - pos - 8)
+            return; /* not a scrap */
+        pos += 8 + ((n + 1) & ~1u);
+    }
+    if (pos != len)
+        return;
+    importing = true;
+    tb_ZeroScrap();
+    gaddr h = scrap_handle();
+    tb_SetHandleSize(h, (int32_t)len);
+    if (!rd16(LM_MemErr)) {
+        gput(rd32(h), data, len);
+        wr32(LM_ScrapSize, len);
+    }
+    importing = false;
+}
+
 /* Bring in host text, if any arrived: it replaces the desk scrap. */
 static void import_host(void)
 {
     pthread_mutex_lock(&lock);
     char *text = incoming;
     incoming = NULL;
+    uint8_t *scrap = incoming_scrap;
+    uint32_t scrap_len = incoming_scrap_len;
+    incoming_scrap = NULL;
     pthread_mutex_unlock(&lock);
+    if (scrap) {
+        import_scrap(scrap, scrap_len);
+        bb_free(scrap);
+    }
     if (!text)
         return;
     size_t n = strlen(text);
@@ -81,6 +149,72 @@ static void import_host(void)
 }
 
 void scrap_sync(void) { import_host(); }
+
+char *drag_text_rtf(const uint8_t *text, size_t n, const uint8_t *styl, size_t sn, size_t *len);
+
+/* The scrap's entry of a type: its data in the copy, and its length. */
+static const uint8_t *entry_of(const uint8_t *scrap, uint32_t len, uint32_t type, uint32_t *n)
+{
+    uint32_t pos = 0;
+    while (pos + 8 <= len) {
+        uint32_t t = (uint32_t)scrap[pos] << 24 | (uint32_t)scrap[pos + 1] << 16 | (uint32_t)scrap[pos + 2] << 8 |
+                     scrap[pos + 3];
+        uint32_t k = (uint32_t)scrap[pos + 4] << 24 | (uint32_t)scrap[pos + 5] << 16 |
+                     (uint32_t)scrap[pos + 6] << 8 | scrap[pos + 7];
+        if (k > len - pos - 8)
+            return NULL;
+        if (t == type) {
+            *n = k;
+            return scrap + pos + 8;
+        }
+        pos += 8 + ((k + 1) & ~1u);
+    }
+    return NULL;
+}
+
+/* At the program's event calls: a scrap it changed goes out to the host,
+ * whole, with what the host's programs read made from it. */
+void scrap_pump(void)
+{
+    if (!scrap_changed)
+        return;
+    scrap_changed = false;
+    if (!scrap_fn)
+        return;
+    gaddr h = rd32(LM_ScrapHandle);
+    uint32_t len = h ? (uint32_t)rd32(LM_ScrapSize) : 0;
+    if (!len || !h || !rd32(h) || (int32_t)len > tb_GetHandleSize(h))
+        return; /* emptied: the host's pasteboard keeps what it had */
+    uint8_t *scrap = bb_malloc(len, BB_BYTES);
+    gget(scrap, rd32(h), len);
+    machine_scrap_export x = { .scrap = scrap, .scrap_len = len };
+    uint32_t tn = 0, sn = 0, pn = 0;
+    const uint8_t *text = entry_of(scrap, len, fourcc("TEXT"), &tn), *styl = entry_of(scrap, len, fourcc("styl"), &sn);
+    const uint8_t *pict = entry_of(scrap, len, fourcc("PICT"), &pn);
+    char *utf8 = NULL, *rtf = NULL;
+    if (text) {
+        utf8 = bb_malloc((size_t)tn * 3 + 1, BB_BYTES);
+        size_t n = macroman_to_utf8(text, tn, utf8, (size_t)tn * 3 + 1);
+        for (size_t i = 0; i < n; i++)
+            if (utf8[i] == '\r')
+                utf8[i] = '\n';
+        x.text = utf8;
+        if (styl && sn >= 2)
+            x.rtf = rtf = drag_text_rtf(text, tn, styl, sn, &x.rtf_len);
+    }
+    uint8_t *rgba = NULL;
+    if (pict && pn >= 10) {
+        x.pict = pict;
+        x.pict_len = pn;
+        if (machine_picture_rgba(pict, pn, &rgba, &x.width, &x.height))
+            x.rgba = rgba;
+    }
+    scrap_fn(&x, scrap_ctx);
+    bb_free(rgba);
+    bb_free(rtf);
+    bb_free(utf8);
+    bb_free(scrap);
+}
 
 static gaddr scrap_handle(void)
 {
@@ -110,6 +244,8 @@ int32_t tb_ZeroScrap(void)
     tb_SetHandleSize(h, 0);
     wr32(LM_ScrapSize, 0);
     wr16(LM_ScrapCount, (uint16_t)(rd16(LM_ScrapCount) + 1));
+    if (!importing)
+        scrap_changed = true;
     return noErr;
 }
 
@@ -132,6 +268,8 @@ int32_t tb_PutScrap(int32_t len, int32_t rest, gaddr p)
     wr32(LM_ScrapSize, (uint32_t)(size + 8 + padded));
     if (rest == (int32_t)fourcc("TEXT") && !importing)
         export_text(p, len);
+    if (!importing)
+        scrap_changed = true;
     return noErr;
 }
 

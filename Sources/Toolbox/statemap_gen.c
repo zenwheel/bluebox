@@ -2062,7 +2062,6 @@ const hb_static hb_statics[] = {
     { "Toolbox/aem.c", "specials", 256, 7, 0x6780599683482ba3 },
     { "Toolbox/aem.c", "suspended", 384, 8, 0x50fece97b085f20e },
     { "Toolbox/aem.c", "suspending", 4, 1, 0x4984645b460455b1 },
-    { "Toolbox/aem_remote.c", "folder.path", 512, 0, 0x59d94649bfd3972e },
     { "Toolbox/afp.c", "login.versions", 24, 9, 0x9ace1fdec02e0a7d },
     { "Toolbox/afterdark.c", "ad", 128, 10, 0x0c93dd4b30167a75 },
     { "Toolbox/afterdark.c", "ad_info", 4, 1, 0x4984645b460455b1 },
@@ -2573,14 +2572,18 @@ const hb_static hb_statics[] = {
     { "Toolbox/dmgr.c", "notify", 128, 51, 0xc89d922c0af6426c },
     { "Toolbox/drag.c", "drags", 768, 95, 0xef4c7821681d49e7 },
     { "Toolbox/drag.c", "hidden_for_scroll", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/drag.c", "host_blob_lens", 8, 3, 0xcc53cdd8a5bff0ee },
+    { "Toolbox/drag.c", "host_blobs", 8, 3, 0x92b3648d1c63f332 },
     { "Toolbox/drag.c", "host_files", 8, 3, 0x92b3648d1c63f332 },
     { "Toolbox/drag.c", "host_msgs", 768, 0, 0x467a029f38c8effe },
     { "Toolbox/drag.c", "host_ref", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/drag.c", "host_text", 8, 3, 0x3f8fbaebd5612a91 },
     { "Toolbox/drag.c", "host_window", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/drag.c", "nhost_blobs", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/drag.c", "nhost_files", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/drag.c", "nhost_msgs", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/drag.c", "nout_msgs", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/drag.c", "npending_blobs", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/drag.c", "npending_files", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/drag.c", "nreceiving", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/drag.c", "ntracking", 4, 0, 0xb34e18f570e7c710 },
@@ -2590,6 +2593,8 @@ const hb_static hb_statics[] = {
     { "Toolbox/drag.c", "out_refused", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/drag.c", "out_req", 48, 97, 0x8ca6658b77bce6f6 },
     { "Toolbox/drag.c", "out_tracking", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/drag.c", "pending_blob_lens", 8, 3, 0xcc53cdd8a5bff0ee },
+    { "Toolbox/drag.c", "pending_blobs", 8, 3, 0x92b3648d1c63f332 },
     { "Toolbox/drag.c", "pending_files", 8, 3, 0x92b3648d1c63f332 },
     { "Toolbox/drag.c", "pending_text", 8, 3, 0x3f8fbaebd5612a91 },
     { "Toolbox/drag.c", "receiving", 512, 98, 0x1ae38510704654c7 },
@@ -3365,8 +3370,11 @@ const hb_static hb_statics[] = {
     { "Toolbox/print_spool.c", "printing", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/print_spool.c", "spooled_at", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/private_os9.c", "switch_disabled", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/process.c", "app_menu_n", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/process.c", "app_menu_psn", 256, 0, 0x95efcc850914303a },
     { "Toolbox/process.c", "finder_in_front", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/process.c", "finder_quit", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/process.c", "front_run", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/process.c", "g_app_size_flags", 2, 0, 0x6fce0cd82d5f48e1 },
     { "Toolbox/process.c", "last_launched", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/process.c", "launched", 128, 0, 0x3489b01dba6d8690 },
@@ -3376,6 +3384,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/process.c", "proc_hidden_windows", 256, 19, 0x95efcc850914303a },
     { "Toolbox/process.c", "proc_nhidden", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/process.c", "quit_runs", 128, 0, 0x3489b01dba6d8690 },
+    { "Toolbox/process.c", "sent_behind", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/q3_controller.c", "ctls", 512, 17, 0x2714f856ff4a7112 },
     { "Toolbox/q3_controller.c", "cursor_deltas", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/q3_controller.c", "cursor_depth", 4, 0, 0x2f30739a97d4ec61 },
@@ -3624,6 +3633,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/sane.c", "raised", 2, 0, 0x6fce0cd82d5f48e1 },
     { "Toolbox/scrap.c", "importing", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/scrap.c", "incoming", 8, 3, 0x3f8fbaebd5612a91 },
+    { "Toolbox/scrap.c", "scrap_changed", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/scriptmgr.c", "kchr_cache", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/scriptmgr.c", "sm", 24, 0, 0xe4bcb3096aa710a6 },
     { "Toolbox/scsi.c", "arbitrated", 1, 0, 0xa6aba2e36699f918 },
@@ -3882,7 +3892,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1881;
+const unsigned hb_nstatics = 1891;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -3984,6 +3994,7 @@ const hb_typemap hb_types[] = {
     { "drag.c", "machine_drag_data", 24, 316, 0x5c52625b3db9ed3a },
     { "drag.c", "machine_drag_item", 16, 277, 0xb4fb5b5a43443df8 },
     { "drag.c", "machine_drag_rep", 32, 317, 0xdfc11d73cb4887e5 },
+    { "drag.c", "uint8_t *", 8, 3, 0x5ba8b216eba3f8a0 },
     { "drivevol.c", "hfs_build_entry", 112, 318, 0x6bda2573b9ef1d6b },
     { "drivevol.c", "mac_file", 344, 319, 0x028510e9a3709910 },
     { "events.c", "char *", 8, 3, 0x3f8fbaebd5612a91 },
@@ -4171,7 +4182,7 @@ const hb_typemap hb_types[] = {
     { "threadmgr.c", "exec_ctx", 3864, 394, 0x8c38da99b6f9fec6 },
     { "wm.c", "window_property", 24, 288, 0xe66ae5c53b0ee4bf },
 };
-const unsigned hb_ntypes = 284;
+const unsigned hb_ntypes = 285;
 
 /* Each shape, by its hash: what a build resuming another's snapshot reads
  * to carry a saved value across a change to its type. */
@@ -5290,6 +5301,7 @@ const char *const hb_shape_lines[] = {
     "cb9f2f186624e2e2\tS\t8\tmap@0x00=4984645b460455b1;attrs@0x04=4984645b460455b1",
     "cbba2b9eeacbac6e\tS\t324\tused@0x00=a6aba2e36699f918;id@0x04=b34e18f570e7c710;type@0x08=4984645b460455b1;name@0x0c=1f6077b3c5ece236;link@0x2c=b34e18f570e7c710;addr@0x30=fcdedce37919fd58;addrlen@0x0140=4984645b460455b1",
     "cc057ff680c9835c\tA\t256\t681aaca7067d3556",
+    "cc53cdd8a5bff0ee\tP\t*unsigned long",
     "cc55d29de0c4cecb\tA\t64\t43ff2de1d9ec8660",
     "cc57a07a364062c1\tP\t*array_type",
     "cca1435cbd064cf8\tS\t8\tq@0x00=4984645b460455b1;stream@0x04=7579d81a04189ef3;role@0x06=45224ee0cdc31669;mod@0x07=45224ee0cdc31669",
@@ -5585,4 +5597,4 @@ const char *const hb_shape_lines[] = {
     "ff7dce9536b1fd7c\tA\t20\t63c023cfa9f822bf",
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
 };
-const unsigned hb_nshape_lines = 1408;
+const unsigned hb_nshape_lines = 1409;

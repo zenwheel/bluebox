@@ -69,6 +69,44 @@ private func bringForward(_ other: RunningProgram, documents: [String]) {
     MainActor.assumeIsolated { bringToFront(pid: other.pid) }
 }
 
+/// The Process Manager's host side (machine_set_process_host): the
+/// frontmost application as AppKit last said (the emulator thread asks, so
+/// it is kept as it changes), and bringing forward or hiding another run's
+/// process through AppKit, whose activation then gives the runs their
+/// suspend and resume events.
+nonisolated(unsafe) private var frontPID: Int32 = 0
+
+func installProcessHost() {
+    MainActor.assumeIsolated {
+        frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? getpid()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                frontPID = app.processIdentifier
+            }
+        }
+    }
+    var host = machine_process_host()
+    host.front = { _ in frontPID }
+    host.activate = { pid, _ in
+        guard NSRunningApplication(processIdentifier: pid) != nil else { return false }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if pid == getpid() { NSApp.activate(ignoringOtherApps: true) } else { bringToFront(pid: pid) }
+            }
+        }
+        return true
+    }
+    host.hide = { pid, hide, _ in
+        DispatchQueue.main.async {
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+            _ = hide ? app.hide() : app.unhide()
+        }
+    }
+    host.hidden = { pid, _ in NSRunningApplication(processIdentifier: pid)?.isHidden ?? false }
+    machine_set_process_host(&host)
+}
+
 /// Bring a program's process to the front.  The shell, when it is the
 /// active application, yields to it; otherwise (the shell's status menu, a
 /// run from a terminal, which is no application) Launch Services is also

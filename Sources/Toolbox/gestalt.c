@@ -352,6 +352,26 @@ static int16_t gestalt_lookup(int32_t selector, uint32_t *responsep)
             return noErr;
         }
     }
+    /* One another run sharing its system heap published (sharedheap.c). */
+    uint32_t value;
+    bool proc;
+    if (sharedheap_gestalt((uint32_t)selector, &value, &proc)) {
+        if (!proc) {
+            *responsep = value;
+            return noErr;
+        }
+        cpu68k *c = g_cpu;
+        gaddr resp = tb_NewPtr(4, false, true);
+        gaddr sp0 = c->a[7];
+        cpu_push16(c, 0);
+        cpu_push32(c, (uint32_t)selector);
+        cpu_push32(c, resp);
+        guest_call(value);
+        int16_t err = (int16_t)guest_result(sp0, 2);
+        *responsep = rd32(resp);
+        tb_DisposePtr(resp);
+        return err;
+    }
     *responsep = 0;
     return gestaltUnknownErr;
 }
@@ -389,6 +409,7 @@ int16_t tb_NewGestalt(int32_t selector, gaddr selFunc)
     if (count >= MAX_GESTALT)
         return memFullErr;
     table[count++] = (gestalt_entry){ (uint32_t)selector, 0, selFunc };
+    sharedheap_publish_gestalt((uint32_t)selector, selFunc, true);
     return noErr;
 }
 
@@ -402,6 +423,7 @@ int16_t tb_NewGestaltValue(int32_t selector, int32_t newValue)
     if (count >= MAX_GESTALT)
         return memFullErr;
     gestalt_set((uint32_t)selector, (uint32_t)newValue);
+    sharedheap_publish_gestalt((uint32_t)selector, (uint32_t)newValue, false);
     return noErr;
 }
 
@@ -410,6 +432,7 @@ int16_t tb_ReplaceGestaltValue(int32_t selector, int32_t replacementValue)
     if (!gestalt_exists((uint32_t)selector))
         return -5551; /* gestaltUndefSelectorErr */
     gestalt_set((uint32_t)selector, (uint32_t)replacementValue);
+    sharedheap_publish_gestalt((uint32_t)selector, (uint32_t)replacementValue, false);
     return noErr;
 }
 
@@ -418,6 +441,7 @@ int16_t tb_SetGestaltValue(int32_t selector, int32_t newValue)
     if (!gestalt_exists((uint32_t)selector) && count >= MAX_GESTALT)
         return memFullErr;
     gestalt_set((uint32_t)selector, (uint32_t)newValue);
+    sharedheap_publish_gestalt((uint32_t)selector, (uint32_t)newValue, false);
     return noErr;
 }
 
@@ -435,6 +459,7 @@ int16_t tb_ReplaceGestalt(int32_t selector, gaddr selFunc, uint32_t *oldSelFuncp
         if (table[i].selector == (uint32_t)selector) {
             *oldSelFuncp = table[i].proc;
             table[i].proc = selFunc;
+            sharedheap_publish_gestalt((uint32_t)selector, selFunc, true);
             return noErr;
         }
     }
