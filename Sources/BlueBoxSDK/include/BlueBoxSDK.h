@@ -369,6 +369,36 @@ enum { lPrReset = 0x00010000, lPrLineFeed = 0x00030000, lPrLFStd = 0x0003FFFF, l
 TPPrPort PrOpenDoc(THPrint hPrint, TPPrPort pPrPort, Ptr pIOBuf);
 /* The pages drawn since PrOpenDoc printed. */
 void PrCloseDoc(TPPrPort pPrPort);
+/* The classic dialogs, for a program that adds to them: PrJobInit and
+ * PrStlInit make the dialog (a dialog reference: AppendDITL and the other
+ * dialog calls take it), the program puts its own item procedure (and
+ * filter) in it through the accessors, calling the one it replaced with
+ * InvokePItemUPP, and PrDlgMain runs it, with the program's init procedure
+ * (given the program's THPrint) or PrJobInit.  The record is the
+ * program's handle throughout. */
+typedef DialogRef TPPrDlg;
+typedef TPPrDlg (*PDlgInitProcPtr)(THPrint hPrint);
+typedef struct OpaquePDlgInitUPP *PDlgInitUPP;
+PDlgInitUPP NewPDlgInitUPP(PDlgInitProcPtr proc);
+void DisposePDlgInitUPP(PDlgInitUPP upp);
+TPPrDlg PrJobInit(THPrint hPrint);
+TPPrDlg PrStlInit(THPrint hPrint);
+/* pDlgInit NULL: PrJobInit's dialog.  True if the user said Print (or OK). */
+Boolean PrDlgMain(THPrint hPrint, PDlgInitUPP pDlgInit);
+/* The TPrDlg's fields (pItemProc, pFltrProc, hPrintUsr, fDoIt, fDone). */
+PItemUPP GetPrDlgItemProc(TPPrDlg dialog);
+void SetPrDlgItemProc(TPPrDlg dialog, PItemUPP itemProc);
+ModalFilterUPP GetPrDlgFilterProc(TPPrDlg dialog);
+void SetPrDlgFilterProc(TPPrDlg dialog, ModalFilterUPP filterProc);
+THPrint GetPrDlgPrintRecord(TPPrDlg dialog);
+Boolean GetPrDlgDoIt(TPPrDlg dialog);
+void SetPrDlgDoIt(TPPrDlg dialog, Boolean doIt);
+Boolean GetPrDlgDone(TPPrDlg dialog);
+void SetPrDlgDone(TPPrDlg dialog, Boolean done);
+void InvokePItemUPP(DialogRef theDialog, SInt16 item, PItemUPP userUPP);
+/* AppendDITL's methods */
+enum { overlayDITL = 0, appendDITLRight = 1, appendDITLBottom = 2 };
+
 /* PrGeneral's blocks: the resolutions, choosing one, the draft bits and
  * the orientation. */
 enum { getRslDataOp = 4, setRslOp = 5, draftBitsOp = 6, noDraftBitsOp = 7, getRotnOp = 8 };
@@ -616,6 +646,16 @@ void EnableMenuItem(MenuRef menu, SInt16 item);
 void DisableMenuItem(MenuRef menu, SInt16 item);
 void CheckMenuItem(MenuRef menu, SInt16 item, Boolean checked);
 
+/* ---- Procedures' contexts ----
+ * A procedure the Toolbox calls (a UPP from New...UPP) can carry a context
+ * of the program's: set it with BBSetCallbackContext; while the procedure
+ * is called, BBCallbackContext gives it (read it first: a procedure called
+ * from within takes its place).  For languages whose functions carry their
+ * own state (BlueBoxSDKSwift's closures). */
+void BBSetCallbackContext(const void *upp, void *context);
+void *BBGetCallbackContext(const void *upp);
+void *BBCallbackContext(void);
+
 /* ---- Strings ---- */
 
 void CopyCStringToPascal(const char *src, Str255 dst);
@@ -740,6 +780,239 @@ OSErr AEGetDescData(const AEDesc *desc, void *dst, Size max);
 /* Its data replaced with a copy of len bytes, its type with type. */
 OSErr AEReplaceDescData(DescType type, const void *data, Size len, AEDesc *desc);
 
+/* ---- The List Manager ----
+ * The calls are in BlueBoxSDK_gen.h (LGetCell here: its data comes back by
+ * pointer).  A list is the Toolbox's; a cell's data is the program's
+ * bytes, copied. */
+typedef Point Cell;
+typedef Cell *CellPtr;
+enum { lDoVAutoscroll = 2, lDoHAutoscroll = 1, lOnlyOne = -128, lExtendDrag = 64, lNoDisjoint = 32,
+       lNoExtend = 16, lNoRect = 8, lUseSense = 4, lNoNilHilite = 2 };
+/* Up to *dataLen bytes of the cell's data; *dataLen becomes how many. */
+void LGetCell(void *dataPtr, SInt16 *dataLen, Cell theCell, ListHandle lHandle);
+
+/* ---- Definition procedures of the program's own ----
+ * A native WDEF, CDEF, MDEF or LDEF: Register...Definition puts a
+ * definition of that resource ID in the program's resource file, so the
+ * managers find it where they find any (NewWindow's procID / 16, a
+ * control's, a MENU's MDEF, LNew's proc) and call the procedure.  A
+ * message's param, when it points at a record (wGrow's Rect,
+ * kWindowMsgGetFeatures' UInt32, kWindowMsgGetRegion's GetWindowRegionRec,
+ * thumbCntl's IndicatorDragConstraint, kControlMsgCalcBestRect's
+ * ControlCalcSizeRec, kControlMsgGetData's ControlDataAccessRec ...),
+ * points at a host copy, given back after; param is otherwise the value
+ * the manager passed (a part code, a packed Point, a region: a reference,
+ * cast it).  param is pointer-wide in both, so it can carry a host
+ * pointer. */
+typedef long (*WindowDefProcPtr)(SInt16 varCode, WindowRef window, SInt16 message, long param);
+typedef struct OpaqueWindowDefUPP *WindowDefUPP;
+WindowDefUPP NewWindowDefUPP(WindowDefProcPtr proc);
+void DisposeWindowDefUPP(WindowDefUPP upp);
+typedef long (*ControlDefProcPtr)(SInt16 varCode, ControlRef theControl, SInt16 message, long param);
+typedef struct OpaqueControlDefUPP *ControlDefUPP;
+ControlDefUPP NewControlDefUPP(ControlDefProcPtr proc);
+void DisposeControlDefUPP(ControlDefUPP upp);
+typedef void (*MenuDefProcPtr)(SInt16 message, MenuRef theMenu, Rect *menuRect, Point hitPt, SInt16 *whichItem);
+typedef struct OpaqueMenuDefUPP *MenuDefUPP;
+MenuDefUPP NewMenuDefUPP(MenuDefProcPtr proc);
+void DisposeMenuDefUPP(MenuDefUPP upp);
+typedef void (*ListDefProcPtr)(SInt16 lMessage, Boolean lSelect, Rect *lRect, Cell lCell, SInt16 lDataOffset,
+                               SInt16 lDataLen, ListHandle lHandle);
+typedef struct OpaqueListDefUPP *ListDefUPP;
+ListDefUPP NewListDefUPP(ListDefProcPtr proc);
+void DisposeListDefUPP(ListDefUPP upp);
+
+enum { kWindowDefProcPtr = 0 };
+typedef struct WindowDefSpec {
+    UInt32 defType; /* kWindowDefProcPtr */
+    union {
+        WindowDefUPP defProc;
+    } u;
+} WindowDefSpec;
+enum { kControlDefProcPtr = 0 };
+typedef struct ControlDefSpec {
+    UInt32 defType;
+    union {
+        ControlDefUPP defProc;
+    } u;
+} ControlDefSpec;
+enum { kMenuDefProcPtr = 0 };
+typedef struct MenuDefSpec {
+    UInt32 defType;
+    union {
+        MenuDefUPP defProc;
+    } u;
+} MenuDefSpec;
+enum { kListDefUserProcType = 0, kListDefProcPtr = 0, kListDefStandardTextType = 1, kListDefStandardIconType = 2 };
+typedef struct ListDefSpec {
+    UInt32 defType;
+    union {
+        ListDefUPP userProc;
+    } u;
+} ListDefSpec;
+
+/* spec NULL: the definition removed. */
+OSStatus RegisterWindowDefinition(SInt16 inResID, const WindowDefSpec *inDefSpec);
+OSStatus RegisterControlDefinition(SInt16 inCDEFResID, const ControlDefSpec *inControlDef, void *inConversionProc);
+OSStatus RegisterMenuDefinition(SInt16 inResID, const MenuDefSpec *inDefSpec);
+OSStatus RegisterListDefinition(SInt16 inResID, const ListDefSpec *inDefSpec);
+/* A menu drawn by the program's definition from now on. */
+OSStatus SetMenuDefinition(MenuRef menu, const MenuDefSpec *defSpec);
+/* LNew with a definition of the program's (or the standard text one). */
+OSStatus CreateCustomList(const Rect *rView, const Rect *dataBounds, Point cellSize, const ListDefSpec *theSpec,
+                          WindowRef theWindow, Boolean drawIt, Boolean hasGrow, Boolean scrollHoriz,
+                          Boolean scrollVert, ListHandle *outList);
+
+/* The messages */
+enum { wDraw = 0, wHit = 1, wCalcRgns = 2, wNew = 3, wDispose = 4, wGrow = 5, wDrawGIcon = 6,
+       kWindowMsgGetFeatures = 7, kWindowMsgGetRegion = 8, kWindowMsgDragHilite = 9, kWindowMsgModified = 10,
+       kWindowMsgDrawInCurrentPort = 11, kWindowMsgSetupProxyDragImage = 12, kWindowMsgStateChanged = 13,
+       kWindowMsgMeasureTitle = 14, kWindowMsgGetGrowImageRegion = 19 };
+enum { wNoHit = 0, wInContent = 1, wInDrag = 2, wInGrow = 3, wInGoAway = 4, wInZoomIn = 5, wInZoomOut = 6,
+       wInCollapseBox = 9, wInProxyIcon = 10 };
+enum { kWindowStructureRgn = 32, kWindowContentRgn = 33, kWindowTitleBarRgn = 0, kWindowTitleTextRgn = 1,
+       kWindowCloseBoxRgn = 2, kWindowZoomBoxRgn = 3, kWindowDragRgn = 5, kWindowGrowRgn = 6,
+       kWindowCollapseBoxRgn = 7, kWindowTitleProxyIconRgn = 8, kWindowUpdateRgn = 34, kWindowOpaqueRgn = 35 };
+enum { drawCntl = 0, testCntl = 1, calcCRgns = 2, initCntl = 3, dispCntl = 4, posCntl = 5, thumbCntl = 6,
+       dragCntl = 7, autoTrack = 8, calcCntlRgn = 10, calcThumbRgn = 11, drawThumbOutline = 12,
+       kControlMsgDrawGhost = 13, kControlMsgCalcBestRect = 14, kControlMsgHandleTracking = 15,
+       kControlMsgFocus = 16, kControlMsgKeyDown = 17, kControlMsgIdle = 18, kControlMsgGetFeatures = 19,
+       kControlMsgSetData = 20, kControlMsgGetData = 21, kControlMsgActivate = 22,
+       kControlMsgSetUpBackground = 23, kControlMsgSubValueChanged = 25, kControlMsgCalcValueFromPos = 26,
+       kControlMsgTestNewMsgSupport = 27, kControlMsgSubControlAdded = 28, kControlMsgSubControlRemoved = 29,
+       kControlMsgApplyTextColor = 30, kControlMsgGetRegion = 31 };
+enum { kControlSupportsNewMessages = 0x206F6B20 /* ' ok ' */ };
+/* kControlMsgGetFeatures' answer, and kWindowMsgGetFeatures' */
+enum { kControlSupportsEmbedding = 1 << 1, kControlSupportsFocus = 1 << 2, kControlWantsIdle = 1 << 3,
+       kControlWantsActivate = 1 << 4, kControlHandlesTracking = 1 << 5, kControlSupportsDataAccess = 1 << 6,
+       kControlHasSpecialBackground = 1 << 7, kControlGetsFocusOnClick = 1 << 8,
+       kControlSupportsCalcBestRect = 1 << 9, kControlSupportsLiveFeedback = 1 << 10,
+       kControlHasRadioBehavior = 1 << 11, kControlAutoToggles = 1 << 14, kControlSupportsGetRegion = 1 << 17 };
+enum { kWindowCanGrow = 1 << 0, kWindowCanZoom = 1 << 1, kWindowCanCollapse = 1 << 2, kWindowIsModal = 1 << 3,
+       kWindowCanGetWindowRegion = 1 << 4, kWindowIsAlert = 1 << 5, kWindowHasTitleBar = 1 << 6 };
+enum { mDrawMsg = 0, mChooseMsg = 1, mSizeMsg = 2, mPopUpMsg = 3, mDrawItemMsg = 4, mCalcItemMsg = 5,
+       mThemeSavvyMsg = 7, kThemeSavvyMenuResponse = 0x7473 };
+enum { lInitMsg = 0, lDrawMsg = 1, lHiliteMsg = 2, lCloseMsg = 3 };
+/* The records some messages point at (host copies) */
+typedef UInt16 WindowRegionCode;
+typedef struct GetWindowRegionRec {
+    RgnHandle winRgn;
+    WindowRegionCode regionCode;
+} GetWindowRegionRec;
+typedef GetWindowRegionRec *GetWindowRegionPtr;
+typedef struct GetGrowImageRegionRec {
+    Rect growRect;
+    RgnHandle growImageRegion;
+} GetGrowImageRegionRec;
+typedef UInt16 DragConstraint;
+enum { kNoConstraint = 0, kVerticalConstraint = 1, kHorizontalConstraint = 2 };
+typedef struct IndicatorDragConstraint {
+    Rect limitRect;
+    Rect slopRect;
+    DragConstraint axis;
+} IndicatorDragConstraint;
+typedef IndicatorDragConstraint *IndicatorDragConstraintPtr;
+typedef struct ControlCalcSizeRec {
+    SInt16 height;
+    SInt16 width;
+    SInt16 baseLine;
+} ControlCalcSizeRec;
+typedef UInt16 EventModifiers;
+typedef struct ControlTrackingRec {
+    Point startPt;
+    EventModifiers modifiers;
+    ControlActionUPP action;
+} ControlTrackingRec;
+typedef struct ControlKeyDownRec {
+    EventModifiers modifiers;
+    SInt16 keyCode;
+    SInt16 charCode;
+} ControlKeyDownRec;
+typedef struct ControlDataAccessRec {
+    ResType tag;
+    ResType part;
+    Size size;
+    Ptr dataPtr; /* a host buffer for the call */
+} ControlDataAccessRec;
+typedef struct ControlBackgroundRec {
+    SInt16 depth;
+    Boolean colorDevice;
+} ControlBackgroundRec;
+typedef struct ControlApplyTextColorRec {
+    SInt16 depth;
+    Boolean colorDevice;
+    Boolean active;
+} ControlApplyTextColorRec;
+typedef struct ControlGetRegionRec {
+    RgnHandle region;
+    SInt16 part;
+} ControlGetRegionRec;
+
+/* ---- The Scrap Manager ----
+ * The desk scrap, bridged to the host's pasteboard as for any program.
+ * Data is bytes, as a Mac keeps it ('TEXT' MacRoman, 'PICT' a picture's
+ * bytes); a destination handle is the program's own.  TEFromScrap and
+ * TEToScrap (BlueBoxSDK_gen.h) move TextEdit's scrap. */
+enum { noScrapErr = -100, noTypeErr = -102, unimpErr = -4 };
+typedef struct ScrapStuff {
+    SInt32 scrapSize;
+    TBHandle scrapHandle; /* the Toolbox's: TBHandleCopy reads it */
+    SInt16 scrapCount;
+    SInt16 scrapState;
+    StringPtr scrapName;
+} ScrapStuff;
+typedef ScrapStuff *PScrapStuff;
+typedef ScrapStuff *ScrapStuffPtr;
+typedef FourCharCode ScrapFlavorType;
+OSStatus LoadScrap(void);
+OSStatus UnloadScrap(void);
+OSStatus ZeroScrap(void);
+/* The scrap's state, valid until the next call. */
+ScrapStuffPtr InfoScrap(void);
+OSStatus PutScrap(SInt32 sourceBufferByteCount, ScrapFlavorType flavorType, const void *sourceBuffer);
+/* destination (NULL: only the length) is set to the entry's size and
+ * given its data; the entry's length, or noTypeErr. */
+long GetScrap(Handle destination, ScrapFlavorType flavorType, SInt32 *offset);
+
+/* Carbon's Scrap Manager: the scrap between two clears behind a
+ * ScrapRef; flavours with flags, promises kept by a native procedure. */
+typedef struct OpaqueScrapRef *ScrapRef;
+typedef UInt32 ScrapFlavorFlags;
+#define kScrapRefNone ((ScrapRef)NULL)
+enum { kScrapFlavorMaskNone = 0, kScrapFlavorMaskSenderOnly = 1, kScrapFlavorMaskTranslated = 2 };
+enum { kScrapFlavorSizeUnknown = -1 };
+enum { kScrapFlavorTypePicture = 'PICT', kScrapFlavorTypeText = 'TEXT', kScrapFlavorTypeTextStyle = 'styl',
+       kScrapFlavorTypeMovie = 'moov', kScrapFlavorTypeSound = 'snd ', kScrapFlavorTypeUnicode = 'utxt',
+       kScrapFlavorTypeUnicodeStyle = 'ustl' };
+enum { internalScrapErr = -4988, duplicateScrapFlavorErr = -4989, badScrapRefErr = -4990,
+       processStateIncorrectErr = -4991, scrapPromiseNotKeptErr = -4992, noScrapPromiseKeeperErr = -4993,
+       nilScrapFlavorDataErr = -4994, scrapFlavorFlagsMismatchErr = -4995, scrapFlavorSizeMismatchErr = -4996,
+       illegalScrapFlavorFlagsErr = -4997, illegalScrapFlavorTypeErr = -4998, illegalScrapFlavorSizeErr = -4999,
+       scrapFlavorNotFoundErr = -102 };
+typedef struct ScrapFlavorInfo {
+    ScrapFlavorType flavorType;
+    ScrapFlavorFlags flavorFlags;
+} ScrapFlavorInfo;
+typedef OSStatus (*ScrapPromiseKeeperProcPtr)(ScrapRef scrap, ScrapFlavorType flavorType, void *userData);
+typedef struct OpaqueScrapPromiseKeeperUPP *ScrapPromiseKeeperUPP;
+ScrapPromiseKeeperUPP NewScrapPromiseKeeperUPP(ScrapPromiseKeeperProcPtr proc);
+void DisposeScrapPromiseKeeperUPP(ScrapPromiseKeeperUPP upp);
+OSStatus GetCurrentScrap(ScrapRef *scrap);
+OSStatus ClearCurrentScrap(void);
+OSStatus GetScrapFlavorFlags(ScrapRef scrap, ScrapFlavorType flavorType, ScrapFlavorFlags *flavorFlags);
+OSStatus GetScrapFlavorSize(ScrapRef scrap, ScrapFlavorType flavorType, Size *byteCount);
+/* At most *byteCount bytes into destination; *byteCount becomes the
+ * flavour's size. */
+OSStatus GetScrapFlavorData(ScrapRef scrap, ScrapFlavorType flavorType, Size *byteCount, void *destination);
+/* flavorData NULL: a promise of flavorSize bytes (or
+ * kScrapFlavorSizeUnknown), kept when someone asks for it. */
+OSStatus PutScrapFlavor(ScrapRef scrap, ScrapFlavorType flavorType, ScrapFlavorFlags flavorFlags, Size flavorSize,
+                        const void *flavorData);
+OSStatus SetScrapPromiseKeeper(ScrapRef scrap, ScrapPromiseKeeperUPP upp, const void *userData);
+OSStatus GetScrapFlavorCount(ScrapRef scrap, UInt32 *infoCount);
+OSStatus GetScrapFlavorInfoList(ScrapRef scrap, UInt32 *infoCount, ScrapFlavorInfo info[]);
+OSStatus CallInScrapPromises(void);
+
 /* ---- Resources ---- */
 
 /* A copy of the resource's data, as a native handle (dispose of it with
@@ -751,6 +1024,7 @@ void ReleaseResource(Handle h);
 OSErr ResError(void);
 
 #include "BlueBoxSDK_OT.h"
+#include "BlueBoxSDK_Sound.h"
 
 #ifdef __cplusplus
 }

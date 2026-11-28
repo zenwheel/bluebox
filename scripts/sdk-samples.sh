@@ -2,8 +2,10 @@
 # Build the native SDK's samples (docs/SDK.md) and run each headless with a
 # script, saving screenshots on the way: SDKTextEdit (C: typing, selecting,
 # Copy and Paste, Speak Selection, the About box; then printing a file it
-# is sent in Print Documents to a PDF), SDKSketch (Swift: drawing in
-# colours, printed to a PDF) and SDKFetch (C: HTTP downloads from a web server
+# is sent in Print Documents to a PDF), SDKSketch (Swift, on the overlay:
+# drawing in colours, a note for each stroke, a stroke undone, the drawing
+# described aloud, printed to a PDF, and its history in a handle of 5 GB,
+# the last stroke's entry past 4 GB) and SDKFetch (C: HTTP downloads from a web server
 # started here on 127.0.0.1, saved through Standard File and compared with
 # what was served).  Speech is logged, not spoken.
 #
@@ -49,13 +51,28 @@ keys="wait:1500000,down:120/160,move:180/200,move:260/230,move:340/210,up:400/17
 keys="$keys,click:174/59,down:150/300,move:250/330,move:330/360,up:420/380"
 keys="$keys,click:208/59,text:6,down:470/110,move:480/220,move:520/300,up:560/330"
 keys="$keys,click:242/59,text:2,down:60/420,move:120/380,move:200/430,move:280/380,move:360/430,up:440/390"
+keys="$keys,click:276/59,down:300/400,move:320/420,up:340/440,cmd-z,wait:300000,cmd-j,wait:300000"
 keys="$keys,wait:300000,snap:$out/sketch.png,cmd-p,wait:300000,menu:128/1,wait:300000"
 rm -f "$out/sketch.pdf"
-"$bin/SDKSketch" --headless --instructions 40000000 --print-to "$out/sketch.pdf" --keys "$keys" >"$out/sketch.txt"
+"$bin/SDKSketch" --headless --instructions 40000000 --print-to "$out/sketch.pdf" --speech-record "$out/sketch-speech.txt" \
+	--keys "$keys" >"$out/sketch.txt"
 if [ -s "$out/sketch.pdf" ]; then
 	echo "SDKSketch: printed the drawing to sketch.pdf (the Carbon Printing Manager's session calls)"
 else
 	echo "SDKSketch: nothing printed (see $out/sketch.txt)" >&2
+	exit 1
+fi
+grep -q "sketch: 4 strokes" "$out/sketch.txt" || { echo "SDKSketch: Undo did not take the fifth stroke back" >&2; exit 1; }
+grep -q "The sketch has 4 strokes" "$out/sketch-speech.txt" || { echo "SDKSketch: the drawing was not spoken" >&2; exit 1; }
+grep -q "notes: 5 heard" "$out/sketch.txt" || { echo "SDKSketch: a stroke's note was not heard" >&2; exit 1; }
+# More than 4 GB of host memory: where the machine could not give a 5 GB
+# handle the sketch says so and keeps a small history; that is a skip.
+if grep -q "beyond 4 GB" "$out/sketch.txt"; then
+	echo "SDKSketch: its history is a 5 GB handle, the last stroke's entry past 4 GB"
+elif grep -q "no room for a history" "$out/sketch.txt"; then
+	echo "SDKSketch: skipped the 5 GB history: $(grep 'no room' "$out/sketch.txt")"
+else
+	echo "SDKSketch: no history beyond 4 GB (see $out/sketch.txt)" >&2
 	exit 1
 fi
 

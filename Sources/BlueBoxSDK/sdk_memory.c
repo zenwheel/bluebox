@@ -85,12 +85,42 @@ void SetPtrSize(Ptr p, Size n)
 
 /* ---- Handles ---- */
 
-typedef struct {
+typedef struct master {
     Ptr data;  /* the master pointer: a Handle points here */
     Size size, cap;
     uint64_t magic;
     SInt8 state; /* HGetState's bits: 0x80 locked, 0x40 purgeable, 0x20 resource */
+    struct master *prev, *next; /* every handle, for sdk_handle_holding */
 } master;
+static master *masters;
+
+static void link_master(master *m)
+{
+    m->next = masters;
+    if (masters)
+        masters->prev = m;
+    masters = m;
+}
+
+static void unlink_master(master *m)
+{
+    if (m->prev)
+        m->prev->next = m->next;
+    else
+        masters = m->next;
+    if (m->next)
+        m->next->prev = m->prev;
+}
+
+/* The handle whose data holds p (a pointer the program made into a
+ * handle's data: a sound header in a 'snd '), or NULL. */
+Handle sdk_handle_holding(const void *p)
+{
+    for (master *m = masters; m; m = m->next)
+        if (m->data && (const char *)p >= m->data && (const char *)p < m->data + m->size)
+            return &m->data;
+    return NULL;
+}
 enum { HANDLE_MAGIC = 0x424248444cull, LOCKED = 0x80, PURGEABLE = 0x40 };
 
 static master *master_of(Handle h)
@@ -120,6 +150,7 @@ static Handle new_handle(Size n, bool clear)
         mem_err = memFullErr;
         return NULL;
     }
+    link_master(m);
     mem_err = noErr;
     return &m->data;
 }
@@ -135,6 +166,7 @@ Handle NewEmptyHandle(void)
         return NULL;
     }
     m->magic = HANDLE_MAGIC;
+    link_master(m);
     mem_err = noErr;
     return &m->data;
 }
@@ -147,6 +179,7 @@ void DisposeHandle(Handle h)
         return;
     free(m->data);
     m->magic = 0;
+    unlink_master(m);
     free(m);
 }
 

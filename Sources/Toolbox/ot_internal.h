@@ -233,6 +233,9 @@ void ot_options_apply(provider *p, gaddr nb);
 void ot_options_reapply(provider *p);
 /* AppleTalk's endpoints read the long or bytes negotiated for an option. */
 bool ot_option_long(provider *p, uint32_t level, uint32_t name, uint32_t *out);
+/* Whether an option's value is longs rather than bytes (the native SDK's
+ * conversion, sdk_ot.c). */
+bool ot_option_value_is_longs(uint32_t level, uint32_t name);
 uint32_t ot_option_bytes(provider *p, uint32_t level, uint32_t name, uint8_t *out, uint32_t max);
 
 /* ot_inet.c */

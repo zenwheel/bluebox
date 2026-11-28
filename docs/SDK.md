@@ -6,7 +6,9 @@ already implements for 68k and PowerPC programs in front of host code, in
 host byte order and with 64-bit pointers.  This note is the design; the
 first slices of it are built (see "What the slices have"), and native
 programs run headless or in windows ("Windowed runs"), print, take Apple
-events and launch other programs.
+events, launch other programs, play sound, use the scrap and supply their
+own definition procedures; Swift programs have an overlay ("The Swift
+overlay").
 
 ## The shape of it
 
@@ -59,8 +61,8 @@ check can say so.
 
 ## Callbacks into native code
 
-Event filters, control action procedures and (later) definition
-procedures are called by the Toolbox the way it calls a 68k program's: a
+Event filters, control action procedures and definition procedures
+are called by the Toolbox the way it calls a 68k program's: a
 guest address it calls with Pascal arguments on the 68k stack
 (`guest_call`, `mm_call`).  The native side is reached through 68k code
 of our own:
@@ -92,6 +94,27 @@ of our own:
 A file filter (`NewFileFilterUPP`, for `StandardGetFile`) is one of
 these too: its native gets a copy of the parameter block, with the file's
 name in a string of its own.
+
+The hand-written parts add kinds of their own (`sdk_callback_kind_add`:
+the Sound Manager's callbacks, the scrap's promise keeper, the print
+dialog's init procedure, the definition procedures), with the same slots
+and stubs.  Every slot can carry a context of the program's
+(`BBSetCallbackContext`), current while its procedure is called
+(`BBCallbackContext`): the Swift overlay's closures are kept there.  A
+Carbon call that keeps a UPP (`SetScrapPromiseKeeper`) is given a routine
+descriptor of the stub (`svc_upp_for_68k`), as Mixed Mode wants.
+
+A definition procedure (`RegisterWindowDefinition` and its Control, Menu
+and List counterparts) becomes a definition resource of its ID in the
+program's resource file, whose code is `JMP` to the procedure's stub: the
+managers find it where they find any definition and call it as 68k code.
+Its native gives the program host copies of the records a message points
+at (`wGrow`'s rectangle, `kWindowMsgGetFeatures`' long,
+`kWindowMsgGetRegion`'s record, `thumbCntl`'s constraint,
+`kControlMsgCalcBestRect`'s sizes, `kControlMsgGetData`'s data through a
+host buffer, the MDEF's rectangle and item, the LDEF's rectangle and
+cell) and copies them back; `param` is pointer-wide in
+`WindowDefProcPtr` and `ControlDefProcPtr` so it can carry them.
 
 Two kinds of callback need no stub, as the Toolbox never calls them as
 code:
@@ -249,7 +272,7 @@ async)`) and the parameter block records and their unions (`pb_records`,
 
 Hand-written (`sdk_runtime.c`, `sdk_memory.c`, `sdk_toolbox.c`,
 `sdk_files.c`, `sdk_ot.c`, `sdk_ae.c`, `sdk_print.c`, `sdk_nav.c`,
-`sdk_process.c`): the runtime (boot, the stub application, the
+`sdk_process.c`, `sdk_sound.c`, `sdk_scrap.c`, `sdk_defs.c`): the runtime (boot, the stub application, the
 script, `--file-answer`), the Memory Manager, resources, the widened
 `refCon`s, string helpers, the File Manager's high-level calls (`FSOpen`,
 `FSRead`, `HCreate` ..., written on the parameter block calls as the glue
@@ -466,9 +489,63 @@ The fourth slice (2026-11-27): native programs are whole applications.
   printed, `AESend` to itself with the reply and a queued Quit, to an
   absent run, `LaunchApplication`'s path and command).
 
-Not yet: `OTOptionManagement`
-and options converted by field, the volume calls that fill a buffer of the
-program's (`PBHGetVolParms`), and the custom Standard File calls
+The fifth slice (2026-11-28): the rest of the planned surface.
+
+- Open Transport's options: `OTOptionManagement` (asynchronous, its reply
+  back with `T_OPTMGMTCOMPLETE`), `OTNextOption` and `OTFindOption` on the
+  program's own buffer, `OTCreateOptions` and `OTCreateOptionString`.
+  Options are host order on the program's side: each option's header and,
+  for a value made of longs (as `ot_options.c`'s table says:
+  `ot_option_value_is_longs`), each long; a value of bytes (`IP_TTL`) as it
+  is.  A `TCall`'s and a `TUnitData`'s options are converted the same way.
+- The Sound Manager (`sdk_sound.c`, `BlueBoxSDK_Sound.h`): channels,
+  `SndDoCommand`, `SndDoImmediate`, `SndControl`, `SndPlay`,
+  `SndPlayDoubleBuffer`, the file-play calls, `GetSoundHeaderOffset`,
+  `SetupSndHeader`, the status calls, `SndGetInfo`/`SndSetInfo` and the
+  output device's settings, the beep's state and volume.  A command's
+  `param2` is pointer-wide; its pointers are host ones (a getter's result,
+  a wave table, a sound header).  A sound header is either inside a
+  `'snd '` resource's data (found through the native handle that holds it,
+  `sdk_handle_holding`: the Mac's bytes) or one of the program's host
+  records (`SoundHeader`, `ExtSoundHeader`, `CmpSoundHeader`; a record's
+  16-bit samples in host order, a compressed header's as its format says).
+  The samples are copied when the command is given; a queued buffer's copy
+  is freed by a `callBackCmd` of the SDK's that follows it (the channel's
+  `callBack` is always the SDK's, which passes the program's own
+  `callBackCmd`s on).  Double buffers are host records mirrored in guest
+  buffers that the native `doubleBack` refills from the program's.
+  Channels' `userInfo` is pointer-wide.
+- The Scrap Manager (`sdk_scrap.c`): `PutScrap`, `GetScrap` into a native
+  handle, `InfoScrap`, `LoadScrap`, `UnloadScrap`, `ZeroScrap`, and Carbon's
+  `ScrapRef` calls on `carbon_scrap.c` with a native promise keeper.
+- The classic print dialogs' hooks: `PrJobInit`, `PrStlInit`, `PrDlgMain`
+  with a native `PDlgInitUPP` (given the program's `THPrint`; the dialog's
+  guest record is kept from the init to `PrDlgMain`'s end), the `TPrDlg`'s
+  fields through accessors, `InvokePItemUPP`, `AppendDITL`, `CountDITL`,
+  `ShortenDITL`.
+- Definition procedures (`sdk_defs.c`, above), `SetMenuDefinition`,
+  `CreateCustomList`; the List Manager (generated, `LGetCell` by hand, the
+  `ListRec`'s accessors); a dialog's user item (`SetDialogItem` with a
+  `UserItemUPP`); a window's own regions and a menu's size as accessors;
+  `TestControl`, `GetBestControlRect`.
+- The Swift overlay (below).
+- The exit sample: `SDKSketch` keeps every stroke in a history in one
+  handle of 5 GB (`--history-gb N`), its points from the bottom and each
+  stroke's entry from the top down, so the last stroke's entry is past
+  4 GB; Undo takes strokes back off it.  It also speaks a description of
+  the drawing (Speak Drawing) and plays a note for each stroke, its
+  callback a Swift closure.  A machine that cannot give 5 GB (`NewHandle`
+  fails) gets a message and a 64 MB history; `scripts/sdk-samples.sh`
+  counts that as a skip.
+- Tests: `openTransportOptions`, `soundManager`, `scrapManager`,
+  `printDialogHooks`, `definitionProcedures`, and `NativeSDKSwift`'s
+  `valuesAndErrors` and `closuresAsProcedures`.
+
+Not yet: the volume calls that fill a buffer of the program's
+(`PBHGetVolParms`), `SndAddModifier` (a modifier is a Sound Manager 2
+routine), Open Transport's no-copy receive, `CreateCustomWindow` and
+`CreateCustomControl` (Carbon's window classes and Collections), and the
+custom Standard File calls
 (`CustomPutFile`, `CustomGetFile`: their dialog hooks take `yourDataPtr`,
 a pointer the generator has no marshalling for yet).
 
@@ -478,6 +555,35 @@ sees the system's header has one definition of each.  A Swift program
 that imports Carbon or AppKit sees Apple's deprecated `NewPtr`,
 `EventRecord` and the rest under the same C names, and cannot use both;
 Foundation alone is fine.
+
+## The Swift overlay
+
+`BlueBoxSDKSwift` (`Sources/BlueBoxSDKSwift`, a library product) re-exports
+the C API unchanged and adds what makes it pleasant from Swift:
+
+- Pascal strings: `pascal("Title")` (256 bytes, MacRoman, for a
+  `ConstStr255Param` or a `StringPtr`), `str255(_:)` for a record's field,
+  `withPascalString`, `String(pascal:)`; `fourCC("TEXT")` and
+  `fourCCString`.
+- Errors as throws: `try check(err)` for an `OSErr` or `OSStatus`
+  (`MacOSError`, its `code` and a name for the common ones),
+  `try checkMemory(NewHandle(n))` for the calls that answer through
+  `MemError`.
+- `Rect` and `Point`: `Rect(left:top:width:height:)`, `Rect(p1, p2)`,
+  `width`, `height`, `isEmpty`, `center`, `contains`, `offsetBy`,
+  `insetBy`, `union`, `intersection`, `==`; `Point(h:v:)`, `+`, `-`.
+- Closures for procedures: `makeModalFilterUPP { dialog, event, item in
+  ... }` and one for every procedure type the SDK takes (control actions,
+  user items, print dialog items and inits, file filters, Apple event
+  handlers, idle and filter procedures, Navigation's, the Sound Manager's,
+  the scrap's promise keeper, the definition procedures).  Each kind has
+  one C thunk; the closure is the slot's context.  `releaseClosure(of:)`
+  lets it go before the UPP is disposed of as in C.
+
+It does not import Foundation: on macOS that would bring Carbon's
+classic names in beside the SDK's.  For the same reason its tests are
+Swift in `Tests/SDKSwiftTestSupport` called as C functions from
+`ToolboxTests`.
 
 ## Windowed runs
 
@@ -541,16 +647,10 @@ executable) wants.
 
 ## Next
 
-- The Scrap Manager's own calls, sound, the classic print dialogs' hooks
-  (`PrJobInit`, `PrStlInit`, `PrDlgMain`), a native program's first event
-  other than Open Documents when another program launches it.
+- A native program's first event other than Open Documents when another
+  program launches it.
 - More of the generated surface: every manager whose `tb_*` routines
-  take only types the generator marshals is a list entry in `sdk.yaml`;
-  definition procedures (`WDEF`, `CDEF`, `LDEF`, `MDEF`) and user items as
-  callbacks.
-- A Swift overlay (Pascal strings from `String`, `Rect` conveniences).
-- The exit test: a text editor and a drawing app with the classic UI,
-  speech and printing, allocating more than 4 GB, windowed.
+  take only types the generator marshals is a list entry in `sdk.yaml`.
 - **Native code inside the environment** (later): native code compiled for
   the host's architecture loaded *in* a Blue Box session beside 68k and
   PowerPC code, as a fragment architecture of its own next to `CODE` and

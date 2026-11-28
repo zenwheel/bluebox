@@ -21,6 +21,8 @@ typedef struct OpaqueTEHandle *TEHandle;
 typedef struct OpaqueRgnHandle *RgnHandle;
 typedef struct OpaquePicHandle *PicHandle;
 typedef struct OpaquePolyHandle *PolyHandle;
+typedef struct OpaqueListHandle *ListHandle;
+typedef ListHandle ListRef;
 typedef struct OpaqueTBHandle *TBHandle;
 
 /* ---- Records, in host byte order ---- */
@@ -591,6 +593,16 @@ typedef struct OpaqueNavObjectFilterUPP *NavObjectFilterUPP;
 NavObjectFilterUPP NewNavObjectFilterUPP(NavObjectFilterProcPtr proc);
 void DisposeNavObjectFilterUPP(NavObjectFilterUPP upp);
 
+typedef void (*PItemProcPtr)(DialogPtr theDialog, SInt16 item);
+typedef struct OpaquePItemUPP *PItemUPP;
+PItemUPP NewPItemUPP(PItemProcPtr proc);
+void DisposePItemUPP(PItemUPP upp);
+
+typedef void (*UserItemProcPtr)(DialogPtr theDialog, SInt16 itemNo);
+typedef struct OpaqueUserItemUPP *UserItemUPP;
+UserItemUPP NewUserItemUPP(UserItemProcPtr proc);
+void DisposeUserItemUPP(UserItemUPP upp);
+
 /* ---- QuickDraw ---- */
 
 void SetPort(GrafPtr p);
@@ -788,6 +800,10 @@ void ShowDialogItem(DialogPtr dp, SInt16 item);
 OSErr SetDialogDefaultItem(DialogPtr dialog, SInt16 new_item);
 OSErr SetDialogCancelItem(DialogPtr dialog, SInt16 new_item);
 OSErr GetDialogItemAsControl(DialogPtr dialog, SInt16 item, ControlHandle *control);
+void SetDialogItem(DialogPtr dp, SInt16 itemno, SInt16 itype, TBHandle item, const Rect *r);
+void AppendDITL(DialogPtr arg0, TBHandle arg1, SInt16 arg2);
+SInt16 CountDITL(DialogPtr arg0);
+void ShortenDITL(DialogPtr arg0, SInt16 arg1);
 
 /* ---- Controls ---- */
 
@@ -808,6 +824,8 @@ void SetControlMaximum(ControlHandle c, SInt16 v);
 SInt16 GetControlMaximum(ControlHandle c);
 void MoveControl(ControlHandle c, SInt16 h, SInt16 v);
 void SizeControl(ControlHandle c, SInt16 width, SInt16 height);
+SInt16 TestControl(ControlHandle c, Point p);
+OSErr GetBestControlRect(ControlHandle control, Rect *rect, SInt16 *baseLineOffset);
 
 /* ---- TextEdit ---- */
 
@@ -833,10 +851,6 @@ void TECalText(TEHandle teh);
 SInt32 TEGetHeight(SInt32 endLine, SInt32 startLine, TEHandle teh);
 OSErr TEFromScrap(void);
 OSErr TEToScrap(void);
-
-/* ---- Scrap ---- */
-
-SInt32 ZeroScrap(void);
 
 /* ---- Files ---- */
 
@@ -865,6 +879,34 @@ void StandardPutFile(ConstStr255Param prompt, ConstStr255Param defaultname, Stan
 void StandardGetFile(FileFilterUPP filef, SInt16 numt, const OSType *tl, StandardFileReply *replyp);
 void SFPutFile(Point p, ConstStr255Param prompt, ConstStr255Param name, void *dh, SFReply *rep);
 void SFGetFile(Point p, ConstStr255Param prompt, FileFilterUPP filef, SInt16 numt, const OSType *tl, void *dh, SFReply *rep);
+
+/* ---- Lists ---- */
+
+ListHandle LNew(const Rect *rview, const Rect *bounds, Point csize, SInt16 proc, WindowPtr wind, Boolean draw, Boolean grow, Boolean scrollh, Boolean scrollv);
+void LDispose(ListHandle list);
+SInt16 LAddRow(SInt16 count, SInt16 rown, ListHandle list);
+void LDelRow(SInt16 count, SInt16 rown, ListHandle list);
+SInt16 LAddColumn(SInt16 count, SInt16 coln, ListHandle list);
+void LDelColumn(SInt16 count, SInt16 coln, ListHandle list);
+void LSetCell(const void * dp, SInt16 dl, Point cell, ListHandle list);
+void LAddToCell(const void * dp, SInt16 dl, Point cell, ListHandle list);
+void LClrCell(Point cell, ListHandle list);
+void LGetCellDataLocation(SInt16 *offsetp, SInt16 *lenp, Point cell, ListHandle list);
+void LSetSelect(Boolean setit, Point cell, ListHandle list);
+Boolean LGetSelect(Boolean next, Point *cellp, ListHandle list);
+Boolean LNextCell(Boolean hnext, Boolean vnext, Point *cellp, ListHandle list);
+Boolean LSearch(const void * dp, SInt16 dl, void *proc, Point *cellp, ListHandle list);
+void LRect(Rect *cellrect, Point cell, ListHandle list);
+void LSize(SInt16 width, SInt16 height, ListHandle list);
+void LCellSize(Point csize, ListHandle list);
+void LDraw(Point cell, ListHandle list);
+void LSetDrawingMode(Boolean draw, ListHandle list);
+void LScroll(SInt16 ncol, SInt16 nrow, ListHandle list);
+void LAutoScroll(ListHandle list);
+void LUpdate(RgnHandle rgn, ListHandle list);
+void LActivate(Boolean act, ListHandle list);
+Boolean LClick(Point pt, SInt16 mods, ListHandle list);
+SInt32 LLastClick(ListHandle list);
 
 /* ---- Speech ---- */
 
@@ -1098,6 +1140,15 @@ void SetWindowKind(GrafPtr o, SInt16 v);
 Boolean IsWindowVisible(GrafPtr o);
 Boolean IsWindowHilited(GrafPtr o);
 GrafPtr GetNextWindow(GrafPtr o);
+RgnHandle GetWindowStructureRegion(GrafPtr o);
+RgnHandle GetWindowContentRegion(GrafPtr o);
+RgnHandle GetWindowUpdateRegion(GrafPtr o);
+SInt16 GetMenuID(MenuHandle o);
+SInt16 GetMenuWidth(MenuHandle o);
+void SetMenuWidth(MenuHandle o, SInt16 v);
+SInt16 GetMenuHeight(MenuHandle o);
+void SetMenuHeight(MenuHandle o, SInt16 v);
+TBHandle GetMenuDefinitionHandle(MenuHandle o);
 ControlHandle GetWindowControlList(GrafPtr o);
 Rect *GetRegionBounds(RgnHandle o, Rect *out);
 Rect *GetControlBounds(ControlHandle o, Rect *out);
@@ -1115,5 +1166,25 @@ Rect *TEGetDestRect(TEHandle o, Rect *out);
 void TESetDestRect(TEHandle o, const Rect *v);
 SInt16 TEIsActive(TEHandle o);
 TEHandle GetDialogTextEditHandle(GrafPtr o);
+Rect *GetListViewBounds(ListHandle o, Rect *out);
+GrafPtr GetListPort(ListHandle o);
+Point *GetListCellIndent(ListHandle o, Point *out);
+Point *GetListCellSize(ListHandle o, Point *out);
+Rect *GetListVisibleCells(ListHandle o, Rect *out);
+ControlHandle GetListVerticalScrollBar(ListHandle o);
+ControlHandle GetListHorizontalScrollBar(ListHandle o);
+Boolean GetListActive(ListHandle o);
+SInt32 GetListClickTime(ListHandle o);
+Point *GetListClickLocation(ListHandle o, Point *out);
+Point *GetListMouseLocation(ListHandle o, Point *out);
+SInt8 GetListFlags(ListHandle o);
+void SetListFlags(ListHandle o, SInt8 v);
+SInt8 GetListSelectionFlags(ListHandle o);
+void SetListSelectionFlags(ListHandle o, SInt8 v);
+Rect *GetListDataBounds(ListHandle o, Rect *out);
+TBHandle GetListDataHandle(ListHandle o);
+TBHandle GetListUserHandle(ListHandle o);
+void SetListUserHandle(ListHandle o, TBHandle v);
+TBHandle GetListDefinition(ListHandle o);
 
 #endif

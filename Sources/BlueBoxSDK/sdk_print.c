@@ -26,6 +26,12 @@ enum { GUEST_TPRINT = 120 };
 /* The open document's record: the program's handle and its guest copy. */
 static Handle job_native;
 static gaddr job_guest;
+/* A print dialog's record (PrJobInit's or PrStlInit's, until PrDlgMain is
+ * done with it): the dialog keeps the guest copy, so the program's calls
+ * with that handle meanwhile are given it. */
+static Handle dlg_native;
+static gaddr dlg_guest;
+static bool in_dlg_main;
 
 /* A native THPrint big enough for the host's record (a program may have
  * made it with the classic size). */
@@ -47,7 +53,11 @@ gaddr sdk_TPrint_handle_in(Handle h)
 {
     if (!room(h))
         return 0;
-    gaddr g = h == job_native && job_guest ? job_guest : tb_NewHandle(GUEST_TPRINT, false, true);
+    if (h == dlg_native && dlg_guest && in_dlg_main)
+        return dlg_guest; /* the dialog's, as PrDlgMain has it */
+    gaddr g = h == job_native && job_guest ? job_guest
+              : h == dlg_native && dlg_guest ? dlg_guest
+                                             : tb_NewHandle(GUEST_TPRINT, false, true);
     if (!g)
         return 0;
     sdk_put_TPrint(rd32(g), (const TPrint *)*h);
@@ -60,7 +70,7 @@ void sdk_TPrint_handle_out(Handle h, gaddr g)
         return;
     if (h && *h)
         sdk_get_TPrint(rd32(g), (TPrint *)*h);
-    if (g != job_guest)
+    if (g != job_guest && g != dlg_guest)
         tb_DisposeHandle(g);
 }
 
@@ -99,6 +109,149 @@ void PrCloseDoc(TPPrPort pPrPort)
     }
     job_native = NULL;
     job_guest = 0;
+    sdk_leave(&f);
+}
+
+/* ---------------------------------------------------------------------- */
+/* The classic dialogs' hooks */
+
+/* TPrDlg: a DialogRecord, then the filter at 170, the item procedure at
+ * 174, the record at 178, fDoIt at 182 and fDone at 183 (print.c). */
+enum { PrDlg_pFltrProc = 170, PrDlg_pItemProc = 174, PrDlg_hPrintUsr = 178, PrDlg_fDoIt = 182, PrDlg_fDone = 183 };
+
+/* The dialog's record kept for h: a guest copy made (or brought up to
+ * date) unless PrDlgMain is running the dialog already. */
+static gaddr dlg_record(THPrint h)
+{
+    if (in_dlg_main && (Handle)h == dlg_native)
+        return dlg_guest;
+    if ((Handle)h != dlg_native && dlg_guest && !in_dlg_main) {
+        tb_DisposeHandle(dlg_guest); /* a dialog made and never run */
+        dlg_guest = 0;
+    }
+    if (!room((Handle)h))
+        return 0;
+    dlg_native = (Handle)h;
+    if (!dlg_guest)
+        dlg_guest = tb_NewHandle(GUEST_TPRINT, false, true);
+    if (dlg_guest)
+        sdk_put_TPrint(rd32(dlg_guest), (const TPrint *)*h);
+    return dlg_guest;
+}
+
+static TPPrDlg dlg_init(const char *name, gaddr (*init)(gaddr), THPrint hPrint)
+{
+    sdk_frame f;
+    sdk_enter(&f, name);
+    gaddr g = dlg_record(hPrint);
+    gaddr d = g ? init(g) : 0;
+    if (g && hPrint && *hPrint)
+        sdk_get_TPrint(rd32(g), *hPrint);
+    sdk_leave(&f);
+    return (TPPrDlg)SDK_N(d);
+}
+
+TPPrDlg PrJobInit(THPrint hPrint) { return dlg_init("PrJobInit", tb_PrJobInit, hPrint); }
+TPPrDlg PrStlInit(THPrint hPrint) { return dlg_init("PrStlInit", tb_PrStlInit, hPrint); }
+
+/* The program's init procedure: Pascal FUNCTION (hPrint): TPPrDlg, given
+ * the program's THPrint for the dialog's record. */
+static int kind_dlg_init = -1;
+
+static void dlg_init_native(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    PDlgInitProcPtr proc = (PDlgInitProcPtr)sdk_callback_proc(kind_dlg_init, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    gaddr h = cpu_pop32(c);
+    TPPrDlg d = NULL;
+    if (proc) {
+        sdk_owner saved = sdk_callback_enter();
+        d = proc(h == dlg_guest ? (THPrint)dlg_native : NULL);
+        sdk_callback_leave(saved);
+    }
+    wr32(c->a[7], SDK_G(d));
+    cpu_push32(c, ret);
+}
+
+PDlgInitUPP NewPDlgInitUPP(PDlgInitProcPtr proc)
+{
+    if (kind_dlg_init < 0)
+        kind_dlg_init = sdk_callback_kind_add("native PDlgInitUPP", dlg_init_native);
+    return (PDlgInitUPP)SDK_N(sdk_callback_new(kind_dlg_init, (void (*)(void))proc));
+}
+
+void DisposePDlgInitUPP(PDlgInitUPP upp) { sdk_callback_dispose(kind_dlg_init, SDK_G(upp)); }
+
+Boolean PrDlgMain(THPrint hPrint, PDlgInitUPP pDlgInit)
+{
+    sdk_frame f;
+    sdk_enter(&f, "PrDlgMain");
+    gaddr g = dlg_record(hPrint);
+    Boolean r = false;
+    if (g) {
+        in_dlg_main = true;
+        r = tb_PrDlgMain(g, SDK_G(pDlgInit)) != 0;
+        in_dlg_main = false;
+        if (hPrint && *hPrint)
+            sdk_get_TPrint(rd32(g), *hPrint);
+        tb_DisposeHandle(g);
+    }
+    dlg_native = NULL;
+    dlg_guest = 0;
+    sdk_leave(&f);
+    return r;
+}
+
+PItemUPP GetPrDlgItemProc(TPPrDlg dialog) { return dialog ? (PItemUPP)SDK_N(rd32(SDK_G(dialog) + PrDlg_pItemProc)) : NULL; }
+
+void SetPrDlgItemProc(TPPrDlg dialog, PItemUPP itemProc)
+{
+    if (dialog)
+        wr32(SDK_G(dialog) + PrDlg_pItemProc, SDK_G(itemProc));
+}
+
+ModalFilterUPP GetPrDlgFilterProc(TPPrDlg dialog)
+{
+    return dialog ? (ModalFilterUPP)SDK_N(rd32(SDK_G(dialog) + PrDlg_pFltrProc)) : NULL;
+}
+
+void SetPrDlgFilterProc(TPPrDlg dialog, ModalFilterUPP filterProc)
+{
+    if (dialog)
+        wr32(SDK_G(dialog) + PrDlg_pFltrProc, SDK_G(filterProc));
+}
+
+THPrint GetPrDlgPrintRecord(TPPrDlg dialog)
+{
+    return dialog && dlg_guest && rd32(SDK_G(dialog) + PrDlg_hPrintUsr) == dlg_guest ? (THPrint)dlg_native : NULL;
+}
+
+Boolean GetPrDlgDoIt(TPPrDlg dialog) { return dialog && rd8(SDK_G(dialog) + PrDlg_fDoIt); }
+void SetPrDlgDoIt(TPPrDlg dialog, Boolean doIt)
+{
+    if (dialog)
+        wr8(SDK_G(dialog) + PrDlg_fDoIt, doIt ? 1 : 0);
+}
+
+Boolean GetPrDlgDone(TPPrDlg dialog) { return dialog && rd8(SDK_G(dialog) + PrDlg_fDone); }
+void SetPrDlgDone(TPPrDlg dialog, Boolean done)
+{
+    if (dialog)
+        wr8(SDK_G(dialog) + PrDlg_fDone, done ? 1 : 0);
+}
+
+/* The item procedure the program replaced (the Printing Manager's own, a
+ * 68k native, or another program procedure): Pascal (dialog, item). */
+void InvokePItemUPP(DialogRef theDialog, SInt16 item, PItemUPP userUPP)
+{
+    if (!userUPP)
+        return;
+    sdk_frame f;
+    sdk_enter(&f, "InvokePItemUPP");
+    cpu_push32(g_cpu, SDK_G(theDialog));
+    cpu_push16(g_cpu, (uint16_t)item);
+    guest_call(SDK_G(userUPP));
     sdk_leave(&f);
 }
 

@@ -1,24 +1,26 @@
 // SDKSketch: a drawing program written in Swift against Blue Box's native
-// SDK (docs/SDK.md): a window to draw in with the mouse, a palette of
-// colours, menus, an About alert from the program's own resources, and
-// printing through the Carbon Printing Manager's session calls.
+// SDK (docs/SDK.md) and its Swift overlay: a window to draw in with the
+// mouse, a palette of colours, menus, an About alert from the program's own
+// resources, printing through the Carbon Printing Manager's session calls,
+// the drawing described aloud (the Speech Manager), a note for each stroke
+// (the Sound Manager, its callback a closure), and every stroke kept in a
+// history in one handle of more than 4 GB (host memory), its index at the
+// top end: Undo takes strokes back off it.
 //
 //   swift run SDKSketch --headless --keys "drag:100/150/300/250,snap:/tmp/s.png"
+//   --history-gb N   the history's size (default 5; 0 for a small one)
 
-import BlueBoxSDK
+import BlueBoxSDKSwift
 #if canImport(Darwin)
 import Darwin
 #else
 import Glibc
 #endif
 
-let appleMenu: Int16 = 128, fileMenu: Int16 = 129, colourMenu: Int16 = 130
+let appleMenu: Int16 = 128, fileMenu: Int16 = 129, editMenu: Int16 = 131, colourMenu: Int16 = 130
 
-/// A Pascal string's bytes (MacRoman for ASCII).
-func pstr(_ s: String) -> [UInt8] {
-    let bytes = Array(s.utf8.prefix(255))
-    return [UInt8(bytes.count)] + bytes + [UInt8](repeating: 0, count: 256 - bytes.count - 1)
-}
+/// A Pascal string's bytes (the overlay's: MacRoman).
+func pstr(_ s: String) -> [UInt8] { pascal(s) }
 
 func rect(_ top: Int16, _ left: Int16, _ bottom: Int16, _ right: Int16) -> Rect {
     Rect(top: top, left: left, bottom: bottom, right: right)
@@ -49,7 +51,6 @@ struct Stroke {
 }
 
 var window: WindowRef?
-var strokes: [Stroke] = []
 var current = 1
 var penWidth: Int16 = 3
 var quitting = false
@@ -59,6 +60,123 @@ let paletteHeight: Int16 = 28
 func swatchRect(_ i: Int) -> Rect {
     let left = Int16(8 + i * 34)
     return rect(6, left, 6 + 18, left + 28)
+}
+
+// MARK: - The history: one handle, the points from the bottom up, each
+// stroke's entry from the top down (past 4 GB when the handle is that big)
+
+/// A stroke's entry: where its points start, how many, its colour and pen.
+struct Entry {
+    var start: Int
+    var count: Int32
+    var swatch: UInt8
+    var width: UInt8
+    var unused: UInt16 = 0
+}
+
+final class History {
+    private(set) var handle: Handle?
+    private(set) var size = 0
+    private(set) var count = 0      // strokes
+    private var pointsTop = 0       // bytes of points from the bottom
+
+    init(bytes: Int) {
+        do {
+            handle = try checkMemory(NewHandle(bytes))
+            size = bytes
+        } catch {
+            let small = 64 << 20
+            print("SDKSketch: no room for a history of \(gb(bytes)) (\(error)); keeping one of \(gb(small))")
+            handle = NewHandle(small)
+            size = handle == nil ? 0 : small
+        }
+    }
+
+    private var base: UnsafeMutableRawPointer { UnsafeMutableRawPointer(handle!.pointee!) }
+    static let entrySize = MemoryLayout<Entry>.stride
+
+    /// The offset of stroke i's entry: from the handle's top down.
+    func entryOffset(_ i: Int) -> Int { size - (i + 1) * History.entrySize }
+
+    func entry(_ i: Int) -> Entry { base.load(fromByteOffset: entryOffset(i), as: Entry.self) }
+
+    func append(_ s: Stroke) -> Bool {
+        let bytes = s.points.count * MemoryLayout<Point>.stride
+        guard handle != nil, pointsTop + bytes <= entryOffset(count) else { return false }
+        s.points.withUnsafeBytes { base.advanced(by: pointsTop).copyMemory(from: $0.baseAddress!, byteCount: bytes) }
+        let e = Entry(start: pointsTop, count: Int32(s.points.count), swatch: UInt8(s.swatch), width: UInt8(s.width))
+        base.storeBytes(of: e, toByteOffset: entryOffset(count), as: Entry.self)
+        pointsTop += bytes
+        count += 1
+        return true
+    }
+
+    func stroke(_ i: Int) -> Stroke {
+        let e = entry(i)
+        let p = base.advanced(by: e.start).assumingMemoryBound(to: Point.self)
+        return Stroke(swatch: Int(e.swatch), width: Int16(e.width),
+                      points: Array(UnsafeBufferPointer(start: p, count: Int(e.count))))
+    }
+
+    var strokes: [Stroke] { (0 ..< count).map(stroke) }
+    var points: Int { pointsTop / MemoryLayout<Point>.stride }
+
+    func undo() {
+        guard count > 0 else { return }
+        count -= 1
+        pointsTop = entry(count).start
+    }
+
+    func clear() { count = 0; pointsTop = 0 }
+}
+
+func gb(_ bytes: Int) -> String {
+    bytes >= 1 << 30 ? "\(Double(bytes) / Double(1 << 30)) GB" : "\(bytes >> 20) MB"
+}
+
+var history: History!
+
+// MARK: - Sound: a note for each stroke, its pitch the colour's
+
+var channel: SndChannelPtr?
+var notesHeard = 0
+
+func openSound() {
+    // The channel's callback is a closure (the overlay's makeSndCallBackUPP).
+    let callback = makeSndCallBackUPP { _, cmd in
+        if cmd?.pointee.param1 == 1 { notesHeard += 1 }
+    }
+    do {
+        try check(SndNewChannel(&channel, Int16(squareWaveSynth), 0, callback))
+    } catch {
+        print("SDKSketch: no sound channel (\(error))")
+    }
+}
+
+func playNote(for swatch: Int) {
+    guard let channel else { return }
+    var note = SndCommand(cmd: UInt16(freqDurationCmd), param1: 200, param2: 60 + 2 * swatch) // a tenth of a second
+    var done = SndCommand(cmd: UInt16(callBackCmd), param1: 1, param2: 0)
+    _ = SndDoCommand(channel, &note, true)
+    _ = SndDoCommand(channel, &done, true)
+}
+
+// MARK: - Speech
+
+func describe() -> String {
+    let strokes = history.strokes
+    if strokes.isEmpty { return "The sketch is empty." }
+    var used: [String] = []
+    for s in strokes where !used.contains(swatches[s.swatch].name) { used.append(swatches[s.swatch].name) }
+    let n = strokes.count
+    return "The sketch has \(n) stroke\(n == 1 ? "" : "s") in \(used.joined(separator: ", ")), " +
+        "\(history.points) points in all."
+}
+
+func speakDrawing() {
+    let text = describe()
+    _ = SpeakString(pstr(text))
+    print("spoken: \(text)")
 }
 
 func drawPalette() {
@@ -85,7 +203,7 @@ func drawPalette() {
     MoveTo(Int16(8 + swatches.count * 34 + 8), 20)
     TextFont(Int16(kFontIDGeneva))
     TextSize(10)
-    DrawString(pstr("Drag to draw. \(strokes.count) stroke\(strokes.count == 1 ? "" : "s")."))
+    DrawString(pstr("Drag to draw. \(history.count) stroke\(history.count == 1 ? "" : "s")."))
 }
 
 func drawStroke(_ s: Stroke) {
@@ -110,7 +228,7 @@ func redraw() {
     GetQDGlobalsLightGray(&grey)
     FillOval(&oval, &grey)
     FrameOval(&oval)
-    for s in strokes { drawStroke(s) }
+    for s in history.strokes { drawStroke(s) }
     drawPalette()
 }
 
@@ -152,7 +270,8 @@ func track(from start: Point) {
     if stroke.points.count == 1 { Line(0, 0) }
     PenNormal()
     ForeColor(Int32(blackColor))
-    strokes.append(stroke)
+    if !history.append(stroke) { SysBeep(1) } // full
+    playNote(for: stroke.swatch)
     drawPalette()
 }
 
@@ -194,17 +313,17 @@ func printSketch() {
             var context: UnsafeMutableRawPointer?
             if PMSessionGetGraphicsContext(session, nil, &context) == noErr, let context {
                 SetPort(OpaquePointer(context))
-                for s in strokes { drawStroke(s) }
+                for s in history.strokes { drawStroke(s) }
                 MoveTo(8, 16)
                 TextFont(Int16(kFontIDGeneva))
                 TextSize(10)
-                DrawString(pstr("Sketch: \(strokes.count) stroke\(strokes.count == 1 ? "" : "s"), printed natively."))
+                DrawString(pstr("Sketch: \(history.count) stroke\(history.count == 1 ? "" : "s"), printed natively."))
             }
             _ = PMSessionEndPage(session)
         }
         _ = PMSessionEndDocument(session)
         SetPort(saved)
-        print("printed: \(strokes.count) strokes, error \(PMSessionError(session))")
+        print("printed: \(history.count) strokes, error \(PMSessionError(session))")
     }
 }
 
@@ -216,14 +335,20 @@ func doMenu(_ choice: Int32) {
     case fileMenu:
         switch item {
         case 1:
-            strokes.removeAll()
+            history.clear()
             SetPort(window)
             redraw()
         case 3: pageSetup()
         case 4: printSketch()
-        case 6: quitting = true
+        case 6: speakDrawing()
+        case 8: quitting = true
         default: break
         }
+    case editMenu where item == 1: // Undo: the last stroke off the history
+        history.undo()
+        SetPort(window)
+        var all = bounds(window)
+        InvalRect(&all)
     case colourMenu:
         choose(Int(item) - 1)
     default:
@@ -261,6 +386,12 @@ func mouseDown(_ ev: inout EventRecord) {
     }
 }
 
+func bounds(_ w: WindowRef?) -> Rect {
+    var r = Rect()
+    GetPortBounds(w, &r)
+    return r
+}
+
 func addMenu(_ id: Int16, _ title: String, _ items: String) -> MenuRef? {
     let m = NewMenu(id, pstr(title))
     AppendMenu(m, pstr(items))
@@ -268,9 +399,22 @@ func addMenu(_ id: Int16, _ title: String, _ items: String) -> MenuRef? {
     return m
 }
 
-let appMain: BBMainProc = { _, _ in
+let appMain: BBMainProc = { argc, argv in
+    var historyBytes = 5 << 30
+    var i = 1
+    while i < Int(argc) {
+        if let a = argv?[i], String(cString: a) == "--history-gb", i + 1 < Int(argc), let v = argv?[i + 1],
+           let n = Double(String(cString: v)) {
+            historyBytes = n > 0 ? Int(n * Double(1 << 30)) : 1 << 20
+            i += 1
+        }
+        i += 1
+    }
+    history = History(bytes: historyBytes)
+    openSound()
     _ = addMenu(appleMenu, "\u{14}", "About SDKSketch...")
-    _ = addMenu(fileMenu, "File", "Clear/K;-;Page Setup...;Print.../P;-;Quit/Q")
+    _ = addMenu(fileMenu, "File", "Clear/K;-;Page Setup...;Print.../P;-;Speak Drawing/J;-;Quit/Q")
+    _ = addMenu(editMenu, "Edit", "Undo/Z")
     let colours = addMenu(colourMenu, "Colour", swatches.map { $0.name }.joined(separator: ";"))
     CheckItem(colours, Int16(current + 1), true)
     DrawMenuBar()
@@ -304,8 +448,17 @@ let appMain: BBMainProc = { _, _ in
             break
         }
     }
-    let points = strokes.reduce(0) { $0 + $1.points.count }
-    print("sketch: \(strokes.count) strokes, \(points) points")
+    print("sketch: \(history.count) strokes, \(history.points) points")
+    if history.count > 0 {
+        let top = history.entryOffset(history.count - 1)
+        print("history: a handle of \(gb(history.size)), the last stroke's entry at offset \(top)" +
+              (top >= 1 << 32 ? ", beyond 4 GB" : ""))
+    }
+    if let channel {
+        for _ in 0 ..< 1000 where notesHeard < history.count { _ = TickCount() } // the last notes' callbacks
+        _ = SndDisposeChannel(channel, true)
+    }
+    print("notes: \(notesHeard) heard")
     DisposeWindow(window)
     return 0
 }

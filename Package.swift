@@ -46,6 +46,9 @@ let package = Package(
         .library(name: "BlueBoxSDK", targets: ["BlueBoxSDK"]),
         // A native program linking this runs in windows on the shell's host.
         .library(name: "BlueBoxSDKWindowed", targets: ["BlueBoxSDKWindowed"]),
+        // Swift conveniences over the SDK's C (Pascal strings, errors as
+        // throws, Rect and Point, closures for UPPs).
+        .library(name: "BlueBoxSDKSwift", targets: ["BlueBoxSDKSwift"]),
         .executable(name: "SDKTextEdit", targets: ["SDKTextEdit"]),
         .executable(name: "SDKSketch", targets: ["SDKSketch"]),
         .executable(name: "SDKFetch", targets: ["SDKFetch"]),
@@ -139,12 +142,15 @@ let package = Package(
         // Windowed runs: the shell's host handed to BBRun before main
         // (BlueBoxShell's NativeRun.swift).
         .target(name: "BlueBoxSDKWindowed", dependencies: ["BlueBoxSDK", "BlueBoxShell"], cSettings: sdkWarnings),
+        // The Swift overlay (docs/SDK.md): the C API re-exported, with
+        // Swift's conveniences beside it.
+        .target(name: "BlueBoxSDKSwift", dependencies: ["BlueBoxSDK"], swiftSettings: [.swiftLanguageMode(.v5)]),
         // Its samples: a text editor in C, a drawing program in Swift, an
         // HTTP downloader in C (Open Transport, Standard File, the File
         // Manager), each windowed or headless.
         .executableTarget(name: "SDKTextEdit", dependencies: ["BlueBoxSDK", "BlueBoxSDKWindowed"], path: "Samples/SDKTextEdit",
                           cSettings: sdkWarnings),
-        .executableTarget(name: "SDKSketch", dependencies: ["BlueBoxSDK", "BlueBoxSDKWindowed"], path: "Samples/SDKSketch",
+        .executableTarget(name: "SDKSketch", dependencies: ["BlueBoxSDKSwift", "BlueBoxSDKWindowed"], path: "Samples/SDKSketch",
                           swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "SDKFetch", dependencies: ["BlueBoxSDK", "BlueBoxSDKWindowed"], path: "Samples/SDKFetch",
                           cSettings: sdkWarnings + [.unsafeFlags(["-Wno-four-char-constants"])]),
@@ -152,6 +158,10 @@ let package = Package(
         // classic names too).
         .target(name: "SDKTestSupport", dependencies: ["BlueBoxSDK", "Toolbox"], path: "Tests/SDKTestSupport",
                 cSettings: sdkWarnings + [.unsafeFlags(["-fno-modules", "-Wno-four-char-constants"])]),
+        // The Swift overlay's checks, its import kept internal (the test
+        // target's Swift sees Carbon).
+        .target(name: "SDKSwiftTestSupport", dependencies: ["BlueBoxSDKSwift", "SDKTestSupport"],
+                path: "Tests/SDKSwiftTestSupport", swiftSettings: [.swiftLanguageMode(.v5)]),
         // Runner for the SingleStepTests CPU vectors (test-only).
         .target(name: "CPUTestSupport", dependencies: ["CPU68K", "CCore"], path: "Tests/CPUTestSupport",
                 cSettings: warnings),
@@ -163,7 +173,7 @@ let package = Package(
         .testTarget(name: "ToolboxTests",
                     dependencies: ["Toolbox", "ForkStore", "CPU68K", "CPUPPC", "CCore", "CPUTestSupport", "BlueBoxHost", "MACE",
                                    "ClassicFiles",
-                                   "BlueBoxSaver", "SDKTestSupport"],
+                                   "BlueBoxSaver", "SDKTestSupport", "SDKSwiftTestSupport"],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
     ],
     cLanguageStandard: .c17

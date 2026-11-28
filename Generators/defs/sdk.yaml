@@ -47,10 +47,11 @@
       - [RgnHandle]
       - [PicHandle]
       - [PolyHandle]
+      - [ListHandle, ListRef]
       # Any other handle the Toolbox made (a dialog item's, TEGetText's):
       # a native Handle is the program's own, in host memory.
       - [TBHandle]
-      - {ref: TBHandle, from: [Handle, CharsHandle, StringHandle]}
+      - {ref: TBHandle, from: [Handle, CharsHandle, StringHandle, DataHandle]}
 
     # The File Manager's parameter blocks: host records with host pointers
     # (a name is copied in and back; ioBuffer, ioMisc and ioCompletion are
@@ -119,7 +120,7 @@
 
     # Procedure types native code can supply (New<X>UPP / Dispose<X>UPP).
     callbacks: [ModalFilterUPP, ControlActionUPP, FileFilterUPP, AEEventHandlerUPP, AEIdleUPP, AEFilterUPP,
-                NavEventUPP, NavPreviewUPP, NavObjectFilterUPP]
+                NavEventUPP, NavPreviewUPP, NavObjectFilterUPP, PItemUPP, UserItemUPP]
 
     # Values the Toolbox keeps for the program and hands back without
     # reading (an Apple event handler's refcon, Navigation's callBackUD):
@@ -184,21 +185,29 @@
         [Alert, StopAlert, NoteAlert, CautionAlert, StandardAlert, NewDialog, GetNewDialog, DisposeDialog,
          ModalDialog, IsDialogEvent, DialogSelect, DrawDialog, ParamText, GetDialogItem,
          GetDialogItemText, SetDialogItemText, SelectDialogItemText, HideDialogItem, ShowDialogItem,
-         SetDialogDefaultItem, SetDialogCancelItem, GetDialogItemAsControl]
+         SetDialogDefaultItem, SetDialogCancelItem, GetDialogItemAsControl, SetDialogItem, AppendDITL, CountDITL,
+         ShortenDITL]
       Controls:
         [NewControl, DisposeControl, KillControls, ShowControl, HideControl, HiliteControl, DrawControls,
          FindControl, TrackControl, SetControlValue, GetControlValue, SetControlMinimum, GetControlMinimum,
-         SetControlMaximum, GetControlMaximum, MoveControl, SizeControl]
+         SetControlMaximum, GetControlMaximum, MoveControl, SizeControl, TestControl, GetBestControlRect]
       TextEdit:
         [TENew, TEDispose, TESetText, TEGetText, TEIdle, TEClick, TESetSelect, TEActivate, TEDeactivate,
          TEKey, TECut, TECopy, TEPaste, TEDelete, TEInsert, TESetAlignment, TEUpdate, TEScroll, TECalText,
          TEGetHeight, TEFromScrap, TEToScrap]
-      Scrap: [ZeroScrap]
       Files:
         [FSMakeFSSpec, FSpOpenDF, FSpOpenRF, FSpCreate, FSpDirCreate, FSpDelete, FSpGetFInfo, FSpSetFInfo,
          FSpRename, FSpCatMove, FSpExchangeFiles, FSpOpenResFile, FSpCreateResFile,
          FindFolder, CloseResFile, UseResFile, CurResFile, UpdateResFile]
       Standard File: [StandardPutFile, StandardGetFile, SFPutFile, SFGetFile]
+      # The List Manager (listmgr.c): a list is the Toolbox's, its cells'
+      # data the program's bytes, copied (LGetCell is sdk_defs.c's).  A
+      # list definition of the program's own is an LDEF registered with
+      # RegisterListDefinition (BlueBoxSDK.h).
+      Lists:
+        [LNew, LDispose, LAddRow, LDelRow, LAddColumn, LDelColumn, LSetCell, LAddToCell, LClrCell,
+         LGetCellDataLocation, LSetSelect, LGetSelect, LNextCell, LSearch, LRect, LSize, LCellSize, LDraw,
+         LSetDrawingMode, LScroll, LAutoScroll, LUpdate, LActivate, LClick, LLastClick]
       Speech: [SpeakString, SpeechBusy]
       # The Apple Event Manager's descriptors, lists and records (an
       # AEDesc's dataHandle is the Toolbox's handle: a TBHandle).  The calls
@@ -240,6 +249,9 @@
       TEInsert: {p: "ln > 0 ? (size_t)ln : 0"}
       TESetText: {p: "ln > 0 ? (size_t)ln : 0"}
       AECreateList: {list_elt_prefix: "list_elt_prefix_size > 0 ? (size_t)list_elt_prefix_size : 0"}
+      LSetCell: {dp: "dl > 0 ? (size_t)dl : 0"}
+      LAddToCell: {dp: "dl > 0 ? (size_t)dl : 0"}
+      LSearch: {dp: "dl > 0 ? (size_t)dl : 0"}
 
     # Byte counts the classic interfaces spell Size, which the definitions
     # spell as 32-bit integers: Size (a long) in the header, so classic code
@@ -282,6 +294,8 @@
       SFPutFile: [dh]
       SFGetFile: [dh]
       PrPicFile: [pIOBuf, pDevBuf]
+      # (the List Manager's own comparison, IUMagIDString's)
+      LSearch: [proc]
 
     # The item list NewDialog takes is a handle the dialog keeps: a TBHandle
     # (BBNewDialogItems makes one from a host copy of a DITL).
@@ -336,6 +350,7 @@
       SetFrontProcess: [serial_number]
       WakeUpProcess: [serial_number]
       PrOpenPage: [pPageFrame]
+      LNew: [rview, bounds]
 
     # Accessors to fields of the Toolbox's records (Carbon's, mostly):
     # `of` is the reference, `field` the record and field; deref when the
@@ -352,6 +367,14 @@
       - {get: IsWindowVisible, of: GrafPtr, field: WindowRecord.visible}
       - {get: IsWindowHilited, of: GrafPtr, field: WindowRecord.hilited}
       - {get: GetNextWindow, of: GrafPtr, field: WindowRecord.nextWindow}
+      # (the window's own regions, as a WDEF's wCalcRgns sets them)
+      - {get: GetWindowStructureRegion, of: GrafPtr, field: WindowRecord.strucRgn}
+      - {get: GetWindowContentRegion, of: GrafPtr, field: WindowRecord.contRgn}
+      - {get: GetWindowUpdateRegion, of: GrafPtr, field: WindowRecord.updateRgn}
+      - {get: GetMenuID, of: MenuHandle, deref: true, field: MenuInfo.menuID}
+      - {get: GetMenuWidth, set: SetMenuWidth, of: MenuHandle, deref: true, field: MenuInfo.menuWidth}
+      - {get: GetMenuHeight, set: SetMenuHeight, of: MenuHandle, deref: true, field: MenuInfo.menuHeight}
+      - {get: GetMenuDefinitionHandle, of: MenuHandle, deref: true, field: MenuInfo.menuProc}
       - {get: GetWindowControlList, of: GrafPtr, field: WindowRecord.controlList}
       - {get: GetRegionBounds, of: RgnHandle, deref: true, field: Region.rgnBBox}
       - {get: GetControlBounds, set: SetControlBounds, of: ControlHandle, deref: true, field: ControlRecord.contrlRect}
@@ -366,6 +389,23 @@
       - {get: TEGetDestRect, set: TESetDestRect, of: TEHandle, deref: true, field: TERec.destRect}
       - {get: TEIsActive, of: TEHandle, deref: true, field: TERec.active}
       - {get: GetDialogTextEditHandle, of: GrafPtr, field: DialogRecord.textH}
+      - {get: GetListViewBounds, of: ListHandle, deref: true, field: ListRec.rView}
+      - {get: GetListPort, of: ListHandle, deref: true, field: ListRec.port}
+      - {get: GetListCellIndent, of: ListHandle, deref: true, field: ListRec.indent}
+      - {get: GetListCellSize, of: ListHandle, deref: true, field: ListRec.cellSize}
+      - {get: GetListVisibleCells, of: ListHandle, deref: true, field: ListRec.visible}
+      - {get: GetListVerticalScrollBar, of: ListHandle, deref: true, field: ListRec.vScroll}
+      - {get: GetListHorizontalScrollBar, of: ListHandle, deref: true, field: ListRec.hScroll}
+      - {get: GetListActive, of: ListHandle, deref: true, field: ListRec.lActive}
+      - {get: GetListClickTime, of: ListHandle, deref: true, field: ListRec.clikTime}
+      - {get: GetListClickLocation, of: ListHandle, deref: true, field: ListRec.clikLoc}
+      - {get: GetListMouseLocation, of: ListHandle, deref: true, field: ListRec.mouseLoc}
+      - {get: GetListFlags, set: SetListFlags, of: ListHandle, deref: true, field: ListRec.listFlags}
+      - {get: GetListSelectionFlags, set: SetListSelectionFlags, of: ListHandle, deref: true, field: ListRec.selFlags}
+      - {get: GetListDataBounds, of: ListHandle, deref: true, field: ListRec.dataBounds}
+      - {get: GetListDataHandle, of: ListHandle, deref: true, field: ListRec.cells}
+      - {get: GetListUserHandle, set: SetListUserHandle, of: ListHandle, deref: true, field: ListRec.userHandle}
+      - {get: GetListDefinition, of: ListHandle, deref: true, field: ListRec.listDefProc}
 
 # A file filter says true to hide a file: a Boolean, in the high byte of the
 # result's word, as Standard File reads it (the definitions say INTEGER).
@@ -426,3 +466,13 @@
         type: void*
       - name: filterMode
         type: int16_t  # (NavFilterModes is an SInt16, passed as a word: the definitions' typedef is wider)
+
+# A print dialog's item procedure (PrJobInit's and PrStlInit's dialogs,
+# extended by the program): the dialog and the item hit.
+- funptr:
+    name: PItemUPP
+    args:
+      - name: theDialog
+        type: DialogPtr
+      - name: item
+        type: INTEGER

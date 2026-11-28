@@ -151,6 +151,18 @@ static const optdef *def_for(uint32_t kinds, uint32_t level, uint32_t name)
     return NULL;
 }
 
+/* Whether an option's value is made of longs (a boolean, a count, a host,
+ * linger and keep-alive pairs, a multicast request) rather than bytes: the
+ * native SDK converts each long of those between its host order and the
+ * guest's (sdk_ot.c).  An option not in the table is bytes. */
+bool ot_option_value_is_longs(uint32_t level, uint32_t name)
+{
+    for (unsigned i = 0; i < NOPTDEFS; i++)
+        if (optdefs[i].level == level && optdefs[i].name == name)
+            return optdefs[i].type != V_BYTE && optdefs[i].type != V_BYTES;
+    return false;
+}
+
 /* ---- The stored values ---- */
 
 static stored *store_find(provider *p, uint32_t level, uint32_t name)

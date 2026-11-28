@@ -18,6 +18,7 @@
 #include "sdk_internal.h"
 
 extern bool ot_from_68k; /* ot_util.c: the call comes from 68k code (notifiers are 68k) */
+bool ot_option_value_is_longs(uint32_t level, uint32_t name); /* ot_options.c */
 uint32_t mm_call(gaddr upp, uint32_t pi, const uint32_t *args, int nargs);
 
 /* ---------------------------------------------------------------------- */
@@ -118,8 +119,54 @@ static void addr_out(UInt8 *h, gaddr g, uint32_t len)
     }
 }
 
+/* Options, host order to guest: each option's header and, when its value
+ * is longs (ot_options.c's table says), each long of the value; bytes
+ * otherwise, and whatever follows a malformed option. */
+enum { OPT_HEADER = 16 };
+
+static void opts_in(gaddr g, const UInt8 *h, uint32_t len)
+{
+    gput(g, h, len);
+    for (uint32_t at = 0; at + OPT_HEADER <= len;) {
+        UInt32 w[4];
+        memcpy(w, h + at, sizeof w);
+        for (int i = 0; i < 4; i++)
+            wr32(g + at + 4 * (uint32_t)i, w[i]);
+        uint32_t olen = w[0];
+        if (olen < OPT_HEADER || olen > len - at)
+            break;
+        if (ot_option_value_is_longs(w[1], w[2]))
+            for (uint32_t v = OPT_HEADER; v + 4 <= olen; v += 4) {
+                UInt32 x;
+                memcpy(&x, h + at + v, 4);
+                wr32(g + at + v, x);
+            }
+        at += T_ALIGN(olen);
+    }
+}
+
+static void opts_out(UInt8 *h, gaddr g, uint32_t len)
+{
+    gget(h, g, len);
+    for (uint32_t at = 0; at + OPT_HEADER <= len;) {
+        UInt32 w[4];
+        for (int i = 0; i < 4; i++)
+            w[i] = rd32(g + at + 4 * (uint32_t)i);
+        memcpy(h + at, w, sizeof w);
+        uint32_t olen = w[0];
+        if (olen < OPT_HEADER || olen > len - at)
+            break;
+        if (ot_option_value_is_longs(w[1], w[2]))
+            for (uint32_t v = OPT_HEADER; v + 4 <= olen; v += 4) {
+                UInt32 x = rd32(g + at + v);
+                memcpy(h + at + v, &x, 4);
+            }
+        at += T_ALIGN(olen);
+    }
+}
+
 /* TNetbuf: maxlen, len, buf (12 bytes). */
-enum { NB_BYTES, NB_ADDR };
+enum { NB_BYTES, NB_ADDR, NB_OPTS };
 
 static void netbuf_in(ot_mem *m, gaddr g, const TNetbuf *h, int kind)
 {
@@ -128,6 +175,8 @@ static void netbuf_in(ot_mem *m, gaddr g, const TNetbuf *h, int kind)
     if (b && h->len) {
         if (kind == NB_ADDR)
             addr_in(b, h->buf, h->len);
+        else if (kind == NB_OPTS)
+            opts_in(b, h->buf, h->len);
         else
             gput(b, h->buf, h->len);
     }
@@ -143,6 +192,8 @@ static void netbuf_out(TNetbuf *h, gaddr g, int kind)
     if (h->buf && b && n) {
         if (kind == NB_ADDR)
             addr_out(h->buf, b, n);
+        else if (kind == NB_OPTS)
+            opts_out(h->buf, b, n);
         else
             gget(h->buf, b, n);
     }
@@ -173,7 +224,7 @@ static gaddr call_in(ot_mem *m, const TCall *h)
         return 0;
     gaddr g = mem_alloc(m, 40);
     netbuf_in(m, g, &h->addr, NB_ADDR);
-    netbuf_in(m, g + 12, &h->opt, NB_BYTES);
+    netbuf_in(m, g + 12, &h->opt, NB_OPTS);
     netbuf_in(m, g + 24, &h->udata, NB_BYTES);
     wr32(g + 36, (uint32_t)h->sequence);
     return g;
@@ -184,7 +235,7 @@ static void call_out(TCall *h, gaddr g)
     if (!h || !g)
         return;
     netbuf_out(&h->addr, g, NB_ADDR);
-    netbuf_out(&h->opt, g + 12, NB_BYTES);
+    netbuf_out(&h->opt, g + 12, NB_OPTS);
     netbuf_out(&h->udata, g + 24, NB_BYTES);
     h->sequence = (OTSequence)rd32(g + 36);
 }
@@ -195,7 +246,7 @@ static gaddr udata_in(ot_mem *m, const TUnitData *h)
         return 0;
     gaddr g = mem_alloc(m, 36);
     netbuf_in(m, g, &h->addr, NB_ADDR);
-    netbuf_in(m, g + 12, &h->opt, NB_BYTES);
+    netbuf_in(m, g + 12, &h->opt, NB_OPTS);
     netbuf_in(m, g + 24, &h->udata, NB_BYTES);
     return g;
 }
@@ -205,7 +256,7 @@ static void udata_out(TUnitData *h, gaddr g)
     if (!h || !g)
         return;
     netbuf_out(&h->addr, g, NB_ADDR);
-    netbuf_out(&h->opt, g + 12, NB_BYTES);
+    netbuf_out(&h->opt, g + 12, NB_OPTS);
     netbuf_out(&h->udata, g + 24, NB_BYTES);
 }
 
@@ -260,6 +311,25 @@ static void mx_out(InetMailExchange *h, gaddr g, int n)
     }
 }
 
+/* TOptMgmt: the options' netbuf, then flags (16 bytes). */
+static gaddr optmgmt_in(ot_mem *m, const TOptMgmt *h)
+{
+    if (!h)
+        return 0;
+    gaddr g = mem_alloc(m, 16);
+    netbuf_in(m, g, &h->opt, NB_OPTS);
+    wr32(g + 12, h->flags);
+    return g;
+}
+
+static void optmgmt_out(TOptMgmt *h, gaddr g)
+{
+    if (!h || !g)
+        return;
+    netbuf_out(&h->opt, g, NB_OPTS);
+    h->flags = rd32(g + 12);
+}
+
 static gaddr cstr_in(ot_mem *m, const char *s)
 {
     if (!s)
@@ -284,7 +354,7 @@ static struct {
     gaddr open_info_g;
 } notifiers[MAX_NOTIFIERS];
 
-typedef enum { PEND_BIND, PEND_CALL, PEND_DISCON, PEND_UDATA, PEND_HOSTINFO, PEND_NAME, PEND_SYSINFO } pend_kind;
+typedef enum { PEND_BIND, PEND_CALL, PEND_DISCON, PEND_UDATA, PEND_HOSTINFO, PEND_NAME, PEND_SYSINFO, PEND_OPTMGMT } pend_kind;
 static struct {
     bool used;
     gaddr ref, cookie;
@@ -313,6 +383,7 @@ static void complete_pending(int i)
     case PEND_HOSTINFO: hostinfo_out(h, g); break;
     case PEND_NAME: name_out(h, g); break;
     case PEND_SYSINFO: sysinfo_out(h, g); break;
+    case PEND_OPTMGMT: optmgmt_out(h, g); break;
     }
     mem_free(&pending[i].mem);
     pending[i].used = false;
@@ -886,6 +957,102 @@ Boolean OTIsAckingSends(EndpointRef ref)
 {
     (void)ref;
     return false; /* the data is copied at the call: nothing waits to be acknowledged */
+}
+
+/* ---------------------------------------------------------------------- */
+/* Options */
+
+OSStatus OTOptionManagement(EndpointRef ref, TOptMgmt *req, TOptMgmt *ret)
+{
+    ot_call_ctx x;
+    ot_mem *m = begin(&x, "OTOptionManagement", SDK_G(ref), ret != NULL);
+    gaddr greq = optmgmt_in(m, req), gret = optmgmt_in(m, ret);
+    OSStatus r = (OSStatus)CALL("OTOptionManagement", SDK_G(ref), greq, gret);
+    if (!pended(&x))
+        optmgmt_out(ret, gret);
+    end(&x, r, gret, PEND_OPTMGMT, ret);
+    return r;
+}
+
+/* The buffer's options are the program's, in host order: walked here as
+ * Open Transport walks them. */
+OSStatus OTNextOption(UInt8 *buffer, UInt32 buflen, TOption **prevOptPtr)
+{
+    if (!buffer || !prevOptPtr)
+        return kOTBadOptionErr;
+    UInt8 *at = (UInt8 *)*prevOptPtr, *end = buffer + buflen;
+    if (at && (at < buffer || at + OPT_HEADER > end))
+        return kOTNoDataErr;
+    UInt8 *next = at ? at + T_ALIGN(((TOption *)at)->len) : buffer;
+    if (next >= end)
+        return kOTNoDataErr;
+    if (next + OPT_HEADER > end || ((TOption *)next)->len < OPT_HEADER ||
+        ((TOption *)next)->len > (UInt32)(end - next))
+        return kOTBadOptionErr;
+    *prevOptPtr = (TOption *)next;
+    return kOTNoError;
+}
+
+TOption *OTFindOption(UInt8 *buffer, UInt32 buflen, OTXTILevel level, OTXTIName name)
+{
+    TOption *opt = NULL;
+    while (OTNextOption(buffer, buflen, &opt) == kOTNoError)
+        if (opt->level == level && opt->name == name)
+            return opt;
+    return NULL;
+}
+
+OSStatus OTCreateOptions(const char *endPtName, char **strPtr, TNetbuf *buf)
+{
+    if (!strPtr || !*strPtr || !buf)
+        return kOTBadOptionErr;
+    sdk_frame f;
+    sdk_enter(&f, "OTCreateOptions");
+    ot_mem m = { .f = &f };
+    gaddr gn = cstr_in(&m, endPtName ? endPtName : ""), gs = cstr_in(&m, *strPtr), gp = mem_alloc(&m, 4);
+    wr32(gp, gs);
+    gaddr gb = mem_alloc(&m, 12);
+    netbuf_in(&m, gb, buf, NB_OPTS);
+    OSStatus r = (OSStatus)CALL("OTCreateOptions", gn, gp, gb);
+    netbuf_out(buf, gb, NB_OPTS);
+    gaddr stop = rd32(gp);
+    if (stop >= gs)
+        *strPtr += stop - gs;
+    sdk_leave(&f);
+    return r;
+}
+
+OSStatus OTCreateOptionString(const char *endPtName, TOption **opt, void *bufEnd, char *str, OTByteCount stringSize)
+{
+    if (!opt || !*opt || !bufEnd || (UInt8 *)bufEnd < (UInt8 *)*opt + OPT_HEADER)
+        return kOTNoDataErr;
+    if (!str || !stringSize)
+        return kOTNoDataErr;
+    sdk_frame f;
+    sdk_enter(&f, "OTCreateOptionString");
+    ot_mem m = { .f = &f };
+    UInt8 *start = (UInt8 *)*opt;
+    uint32_t n = (uint32_t)((UInt8 *)bufEnd - start);
+    uint32_t len = (*opt)->len;
+    if (len < OPT_HEADER || len > n) {
+        sdk_leave(&f);
+        return kOTBadOptionErr;
+    }
+    /* This option alone, converted; where the next one would start is
+     * kept so the guest says whether there is one. */
+    gaddr gn = cstr_in(&m, endPtName ? endPtName : ""), go = mem_alloc(&m, n), gp = mem_alloc(&m, 4);
+    opts_in(go, start, len);
+    wr32(gp, go);
+    gaddr gstr = mem_alloc(&m, stringSize);
+    OSStatus r = (OSStatus)CALL("OTCreateOptionString", gn, gp, go + n, gstr, stringSize);
+    if (r == kOTNoError) {
+        gget(str, gstr, stringSize);
+        str[stringSize - 1] = 0;
+        gaddr next = rd32(gp);
+        *opt = next ? (TOption *)(start + (next - go)) : NULL;
+    }
+    sdk_leave(&f);
+    return r;
 }
 
 /* ---------------------------------------------------------------------- */

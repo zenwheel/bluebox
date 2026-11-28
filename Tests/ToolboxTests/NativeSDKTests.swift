@@ -111,6 +111,49 @@ extension BlueBox {
             #expect(passes(sdk_test_open_transport()))
         }
 
+        /// Open Transport's options from native code: negotiated and read
+        /// back in host order (longs converted, a byte as it is), walked
+        /// and found in the program's buffer, made from text and back.
+        @Test func openTransportOptions() {
+            launch()
+            #expect(passes(sdk_test_ot_options()))
+        }
+
+        /// The Sound Manager from native code: a host sound header's
+        /// samples heard as they were, a callBackCmd's pointer back in the
+        /// callback, getters' answers, a 'snd ' resource played and pointed
+        /// into, a double buffer refilled by a native doubleBack.
+        @Test func soundManager() {
+            launch()
+            #expect(passes(sdk_test_sound()))
+        }
+
+        /// The Scrap Manager from native code: PutScrap and GetScrap into a
+        /// native handle, InfoScrap, and Carbon's flavours on the same
+        /// scrap with a promise kept by a native procedure.
+        @Test func scrapManager() {
+            launch()
+            #expect(passes(sdk_test_scrap()))
+        }
+
+        /// The classic print dialogs' hooks: PrDlgMain calls a native init
+        /// procedure with the program's THPrint, which extends PrJobInit's
+        /// dialog with an item and puts in its own item procedure (calling
+        /// the Printing Manager's) and filter.
+        @Test func printDialogHooks() {
+            launch()
+            #expect(passes(sdk_test_print_hooks()))
+        }
+
+        /// Definition procedures as native callbacks: a window, a control,
+        /// a menu and a list drawn and hit-tested by the program's own
+        /// WDEF, CDEF, MDEF and LDEF, records a message points at given as
+        /// host copies; a dialog's user item drawn by a native procedure.
+        @Test func definitionProcedures() {
+            launch()
+            #expect(passes(sdk_test_definitions()))
+        }
+
         /// The Printing Manager from native code: a THPrint of the program's
         /// own made valid and kept in step, the dialogs, PrGeneral's
         /// resolutions and orientation, PrJobMerge, a document of two pages

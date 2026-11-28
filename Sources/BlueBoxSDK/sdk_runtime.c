@@ -149,30 +149,58 @@ gaddr sdk_qd_globals(void) { return qd_globals; }
  * translation of it stays good): a freed slot is taken again only for
  * the same kind. */
 
-enum { MAX_SLOTS = 1024 };
+enum { MAX_SLOTS = 1024, MAX_KINDS = 48 };
 static struct {
     int kind;
     void (*proc)(void);
+    void *context; /* BBSetCallbackContext's */
     gaddr stub;
     bool used;
 } slots[MAX_SLOTS];
 static int nslots;
-static gaddr kind_natives[16];
+static gaddr kind_natives[MAX_KINDS];
+/* The kinds the hand-written parts add (sdk_sound.c's, sdk_defs.c's ...),
+ * numbered after the generated ones. */
+static sdk_callback_kind hand_kinds[MAX_KINDS];
+static int nhand_kinds;
+static void *current_context;
+
+int sdk_callback_kind_add(const char *name, native_fn fn)
+{
+    for (int i = 0; i < nhand_kinds; i++)
+        if (hand_kinds[i].fn == fn)
+            return sdk_callback_kind_count + i;
+    if (sdk_callback_kind_count + nhand_kinds >= MAX_KINDS)
+        return -1;
+    hand_kinds[nhand_kinds] = (sdk_callback_kind){ name, fn };
+    return sdk_callback_kind_count + nhand_kinds++;
+}
+
+static const sdk_callback_kind *kind_of(int kind)
+{
+    if (kind >= 0 && kind < sdk_callback_kind_count)
+        return &sdk_callback_kinds[kind];
+    if (kind >= sdk_callback_kind_count && kind < sdk_callback_kind_count + nhand_kinds)
+        return &hand_kinds[kind - sdk_callback_kind_count];
+    return NULL;
+}
 
 gaddr sdk_callback_new(int kind, void (*proc)(void))
 {
-    if (!running || kind < 0 || kind >= sdk_callback_kind_count || kind >= 16)
+    const sdk_callback_kind *k = kind_of(kind);
+    if (!running || !k)
         return 0;
     for (int i = 0; i < nslots; i++)
         if (!slots[i].used && slots[i].kind == kind) {
             slots[i].used = true;
             slots[i].proc = proc;
+            slots[i].context = NULL;
             return slots[i].stub;
         }
     if (nslots == MAX_SLOTS)
         return 0;
     if (!kind_natives[kind])
-        kind_natives[kind] = native_register(sdk_callback_kinds[kind].fn, sdk_callback_kinds[kind].name, 0);
+        kind_natives[kind] = native_register(k->fn, k->name, 0);
     gaddr stub = tb_NewPtr(12, true, false);
     if (!stub)
         return 0;
@@ -184,6 +212,7 @@ gaddr sdk_callback_new(int kind, void (*proc)(void))
     wr16(stub + 10, 0x4E71); /* NOP */
     slots[i].kind = kind;
     slots[i].proc = proc;
+    slots[i].context = NULL;
     slots[i].stub = stub;
     slots[i].used = true;
     return stub;
@@ -195,6 +224,7 @@ void sdk_callback_dispose(int kind, gaddr stub)
         if (slots[i].stub == stub && slots[i].kind == kind) {
             slots[i].used = false;
             slots[i].proc = NULL;
+            slots[i].context = NULL;
         }
 }
 
@@ -202,8 +232,34 @@ void (*sdk_callback_proc(int kind, int slot))(void)
 {
     if (slot < 0 || slot >= nslots || slots[slot].kind != kind || !slots[slot].used)
         return NULL;
+    current_context = slots[slot].context;
     return slots[slot].proc;
 }
+
+int sdk_callback_slot_of(gaddr stub)
+{
+    for (int i = 0; i < nslots; i++)
+        if (slots[i].stub == stub && slots[i].used)
+            return i;
+    return -1;
+}
+
+/* A procedure's context, for a language whose functions carry their own
+ * (a Swift closure): kept with the slot, and current while it is called. */
+void BBSetCallbackContext(const void *upp, void *context)
+{
+    int i = sdk_callback_slot_of(SDK_G(upp));
+    if (i >= 0)
+        slots[i].context = context;
+}
+
+void *BBGetCallbackContext(const void *upp)
+{
+    int i = sdk_callback_slot_of(SDK_G(upp));
+    return i >= 0 ? slots[i].context : NULL;
+}
+
+void *BBCallbackContext(void) { return current_context; }
 
 sdk_owner sdk_callback_enter(void)
 {

@@ -63,8 +63,14 @@ extern const int sdk_callback_kind_count;
 /* A slot for proc: its stub's guest address (0 when none is left). */
 gaddr sdk_callback_new(int kind, void (*proc)(void));
 void sdk_callback_dispose(int kind, gaddr stub);
-/* The host procedure in a slot, if it is of that kind. */
+/* The host procedure in a slot, if it is of that kind (its context is
+ * BBCallbackContext's from then until the next is called). */
 void (*sdk_callback_proc(int kind, int slot))(void);
+/* A kind of the hand-written parts' own: its number (the same for the same
+ * native). */
+int sdk_callback_kind_add(const char *name, native_fn fn);
+/* The slot whose stub is at stub, or -1. */
+int sdk_callback_slot_of(gaddr stub);
 
 /* A callback runs on whichever thread the Toolbox calls it from (a host
  * panel asks for a file filter's answer on AppKit's thread while the
@@ -104,6 +110,9 @@ void put_NavCBRec(gaddr g, const NavCBRec *n);
 void get_NavCBRec(gaddr g, NavCBRec *n);
 void put_NavFileOrFolderInfo(gaddr g, const NavFileOrFolderInfo *n);
 void get_NavFileOrFolderInfo(gaddr g, NavFileOrFolderInfo *n);
+
+/* The native handle whose data holds p, or NULL (sdk_memory.c). */
+Handle sdk_handle_holding(const void *p);
 
 /* LaunchApplication's handler for a headless run (sdk_process.c). */
 void sdk_install_launcher(bool headless);

@@ -45,4 +45,29 @@ const char *sdk_test_bbrun_windowed(void);
  * pdf: the host's renderer), LaunchApplication's handler and command. */
 const char *sdk_test_application(const char *dir, unsigned char (*pdf)(const void *job, const char *path));
 
+/* M11's last slice (sdk_tests_m11.c). */
+/* Open Transport's options in host order: OTOptionManagement, the
+ * buffer's walk, the text forms. */
+const char *sdk_test_ot_options(void);
+/* The Sound Manager: commands with host records, callbacks, 'snd '
+ * resources, double buffers, settings (a sound handler of the test's own
+ * hears what plays). */
+const char *sdk_test_sound(void);
+/* The Scrap Manager's classic and Carbon calls, a promise kept natively. */
+const char *sdk_test_scrap(void);
+/* PrDlgMain with a native init procedure extending PrJobInit's dialog,
+ * its item procedure and filter. */
+const char *sdk_test_print_hooks(void);
+/* A native WDEF, CDEF, MDEF and LDEF, and a dialog's user item. */
+const char *sdk_test_definitions(void);
+/* ModalDialog with a filter and a sound channel with a callback, both
+ * made by the Swift overlay from closures (attached by the caller); *heard is set by the
+ * callback's closure (to the command's param1). */
+const char *sdk_test_swift_closures(void *filter, void *sound_callback, int *heard);
+
+/* The Swift overlay's checks, written in Swift (Tests/SDKSwiftTestSupport):
+ * its values and errors, and (with a machine launched) its closures. */
+const char *sdk_swift_value_checks(void);
+const char *sdk_swift_closure_checks(void);
+
 #endif

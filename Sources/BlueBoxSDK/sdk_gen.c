@@ -1344,6 +1344,54 @@ void DisposeNavObjectFilterUPP(NavObjectFilterUPP upp)
     sdk_callback_dispose(8, SDK_G(upp));
 }
 
+static void cbnative_PItemUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    PItemProcPtr proc = (PItemProcPtr)sdk_callback_proc(9, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_item = cpu_pop16(c);
+    uint32_t a_theDialog = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    if (proc)
+        proc((DialogPtr)SDK_N(a_theDialog), (SInt16)a_item);
+    sdk_callback_leave(saved);
+    cpu_push32(c, ret);
+}
+
+PItemUPP NewPItemUPP(PItemProcPtr proc)
+{
+    return (PItemUPP)SDK_N(sdk_callback_new(9, (void (*)(void))proc));
+}
+
+void DisposePItemUPP(PItemUPP upp)
+{
+    sdk_callback_dispose(9, SDK_G(upp));
+}
+
+static void cbnative_UserItemUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    UserItemProcPtr proc = (UserItemProcPtr)sdk_callback_proc(10, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a_itemNo = cpu_pop16(c);
+    uint32_t a_theDialog = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    if (proc)
+        proc((DialogPtr)SDK_N(a_theDialog), (SInt16)a_itemNo);
+    sdk_callback_leave(saved);
+    cpu_push32(c, ret);
+}
+
+UserItemUPP NewUserItemUPP(UserItemProcPtr proc)
+{
+    return (UserItemUPP)SDK_N(sdk_callback_new(10, (void (*)(void))proc));
+}
+
+void DisposeUserItemUPP(UserItemUPP upp)
+{
+    sdk_callback_dispose(10, SDK_G(upp));
+}
+
 const sdk_callback_kind sdk_callback_kinds[] = {
     { "native ModalFilterUPP", cbnative_ModalFilterUPP },
     { "native ControlActionUPP", cbnative_ControlActionUPP },
@@ -1354,8 +1402,10 @@ const sdk_callback_kind sdk_callback_kinds[] = {
     { "native NavEventUPP", cbnative_NavEventUPP },
     { "native NavPreviewUPP", cbnative_NavPreviewUPP },
     { "native NavObjectFilterUPP", cbnative_NavObjectFilterUPP },
+    { "native PItemUPP", cbnative_PItemUPP },
+    { "native UserItemUPP", cbnative_UserItemUPP },
 };
-const int sdk_callback_kind_count = 9;
+const int sdk_callback_kind_count = 11;
 
 void SetPort(GrafPtr p)
 {
@@ -3238,6 +3288,42 @@ OSErr GetDialogItemAsControl(DialogPtr dialog, SInt16 item, ControlHandle *contr
     return (OSErr)tbres;
 }
 
+void SetDialogItem(DialogPtr dp, SInt16 itemno, SInt16 itype, TBHandle item, const Rect *r)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "SetDialogItem");
+    gaddr g_r = r ? sdk_alloc(&sdk_fr, Rect_guest_size) : 0;
+    if (r)
+        put_Rect(g_r, r);
+    tb_SetDialogItem(SDK_G(dp), (int16_t)itemno, (int16_t)itype, SDK_G(item), g_r);
+    sdk_leave(&sdk_fr);
+}
+
+void AppendDITL(DialogPtr arg0, TBHandle arg1, SInt16 arg2)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "AppendDITL");
+    tb_AppendDITL(SDK_G(arg0), SDK_G(arg1), (int16_t)arg2);
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 CountDITL(DialogPtr arg0)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "CountDITL");
+    int16_t tbres = tb_CountDITL(SDK_G(arg0));
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+void ShortenDITL(DialogPtr arg0, SInt16 arg1)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "ShortenDITL");
+    tb_ShortenDITL(SDK_G(arg0), (int16_t)arg1);
+    sdk_leave(&sdk_fr);
+}
+
 ControlHandle NewControl(WindowPtr wst, const Rect *r, ConstStr255Param title, Boolean vis, SInt16 value, SInt16 min, SInt16 max, SInt16 procid, SInt32 rc)
 {
     sdk_frame sdk_fr;
@@ -3391,6 +3477,36 @@ void SizeControl(ControlHandle c, SInt16 width, SInt16 height)
     sdk_enter(&sdk_fr, "SizeControl");
     tb_SizeControl(SDK_G(c), (int16_t)width, (int16_t)height);
     sdk_leave(&sdk_fr);
+}
+
+SInt16 TestControl(ControlHandle c, Point p)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "TestControl");
+    gaddr g_p = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_p, &p);
+    int16_t tbres = tb_TestControl(SDK_G(c), rd32(g_p));
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+OSErr GetBestControlRect(ControlHandle control, Rect *rect, SInt16 *baseLineOffset)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "GetBestControlRect");
+    gaddr g_rect = rect ? sdk_alloc(&sdk_fr, Rect_guest_size) : 0;
+    if (rect)
+        put_Rect(g_rect, rect);
+    gaddr g_baseLineOffset = baseLineOffset ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (baseLineOffset)
+        wr16(g_baseLineOffset, (uint16_t)*baseLineOffset);
+    int16_t tbres = tb_GetBestControlRect(SDK_G(control), g_rect, g_baseLineOffset);
+    if (rect)
+        get_Rect(g_rect, rect);
+    if (baseLineOffset)
+        *baseLineOffset = (SInt16)rd16(g_baseLineOffset);
+    sdk_leave(&sdk_fr);
+    return (OSErr)tbres;
 }
 
 TEHandle TENew(const Rect *dst, const Rect *view)
@@ -3585,15 +3701,6 @@ OSErr TEToScrap(void)
     int16_t tbres = tb_TEToScrap();
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
-}
-
-SInt32 ZeroScrap(void)
-{
-    sdk_frame sdk_fr;
-    sdk_enter(&sdk_fr, "ZeroScrap");
-    int32_t tbres = tb_ZeroScrap();
-    sdk_leave(&sdk_fr);
-    return (SInt32)tbres;
 }
 
 OSErr FSMakeFSSpec(SInt16 vRefNum, SInt32 dir_id, ConstStr255Param file_name, FSSpec *spec)
@@ -3905,6 +4012,274 @@ void SFGetFile(Point p, ConstStr255Param prompt, FileFilterUPP filef, SInt16 num
     if (rep)
         get_SFReply(g_rep, rep);
     sdk_leave(&sdk_fr);
+}
+
+ListHandle LNew(const Rect *rview, const Rect *bounds, Point csize, SInt16 proc, WindowPtr wind, Boolean draw, Boolean grow, Boolean scrollh, Boolean scrollv)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LNew");
+    gaddr g_rview = rview ? sdk_alloc(&sdk_fr, Rect_guest_size) : 0;
+    if (rview)
+        put_Rect(g_rview, rview);
+    gaddr g_bounds = bounds ? sdk_alloc(&sdk_fr, Rect_guest_size) : 0;
+    if (bounds)
+        put_Rect(g_bounds, bounds);
+    gaddr g_csize = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_csize, &csize);
+    gaddr tbres = tb_LNew(g_rview, g_bounds, rd32(g_csize), (int16_t)proc, SDK_G(wind), (int8_t)draw, (int8_t)grow, (int8_t)scrollh, (int8_t)scrollv);
+    sdk_leave(&sdk_fr);
+    return (ListHandle)SDK_N(tbres);
+}
+
+void LDispose(ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LDispose");
+    tb_LDispose(SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 LAddRow(SInt16 count, SInt16 rown, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LAddRow");
+    int16_t tbres = tb_LAddRow((int16_t)count, (int16_t)rown, SDK_G(list));
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+void LDelRow(SInt16 count, SInt16 rown, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LDelRow");
+    tb_LDelRow((int16_t)count, (int16_t)rown, SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 LAddColumn(SInt16 count, SInt16 coln, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LAddColumn");
+    int16_t tbres = tb_LAddColumn((int16_t)count, (int16_t)coln, SDK_G(list));
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+void LDelColumn(SInt16 count, SInt16 coln, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LDelColumn");
+    tb_LDelColumn((int16_t)count, (int16_t)coln, SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LSetCell(const void * dp, SInt16 dl, Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LSetCell");
+    gaddr g_dp = sdk_buf_in(&sdk_fr, dp, dl > 0 ? (size_t)dl : 0);
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LSetCell(g_dp, (int16_t)dl, rd32(g_cell), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LAddToCell(const void * dp, SInt16 dl, Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LAddToCell");
+    gaddr g_dp = sdk_buf_in(&sdk_fr, dp, dl > 0 ? (size_t)dl : 0);
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LAddToCell(g_dp, (int16_t)dl, rd32(g_cell), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LClrCell(Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LClrCell");
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LClrCell(rd32(g_cell), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LGetCellDataLocation(SInt16 *offsetp, SInt16 *lenp, Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LGetCellDataLocation");
+    gaddr g_offsetp = offsetp ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (offsetp)
+        wr16(g_offsetp, (uint16_t)*offsetp);
+    gaddr g_lenp = lenp ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (lenp)
+        wr16(g_lenp, (uint16_t)*lenp);
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LGetCellDataLocation(g_offsetp, g_lenp, rd32(g_cell), SDK_G(list));
+    if (offsetp)
+        *offsetp = (SInt16)rd16(g_offsetp);
+    if (lenp)
+        *lenp = (SInt16)rd16(g_lenp);
+    sdk_leave(&sdk_fr);
+}
+
+void LSetSelect(Boolean setit, Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LSetSelect");
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LSetSelect((int8_t)setit, rd32(g_cell), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+Boolean LGetSelect(Boolean next, Point *cellp, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LGetSelect");
+    gaddr g_cellp = cellp ? sdk_alloc(&sdk_fr, Point_guest_size) : 0;
+    if (cellp)
+        put_Point(g_cellp, cellp);
+    int8_t tbres = tb_LGetSelect((int8_t)next, g_cellp, SDK_G(list));
+    if (cellp)
+        get_Point(g_cellp, cellp);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+Boolean LNextCell(Boolean hnext, Boolean vnext, Point *cellp, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LNextCell");
+    gaddr g_cellp = cellp ? sdk_alloc(&sdk_fr, Point_guest_size) : 0;
+    if (cellp)
+        put_Point(g_cellp, cellp);
+    int8_t tbres = tb_LNextCell((int8_t)hnext, (int8_t)vnext, g_cellp, SDK_G(list));
+    if (cellp)
+        get_Point(g_cellp, cellp);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+Boolean LSearch(const void * dp, SInt16 dl, void *proc, Point *cellp, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LSearch");
+    gaddr g_dp = sdk_buf_in(&sdk_fr, dp, dl > 0 ? (size_t)dl : 0);
+    (void)proc;
+    gaddr g_cellp = cellp ? sdk_alloc(&sdk_fr, Point_guest_size) : 0;
+    if (cellp)
+        put_Point(g_cellp, cellp);
+    int8_t tbres = tb_LSearch(g_dp, (int16_t)dl, 0, g_cellp, SDK_G(list));
+    if (cellp)
+        get_Point(g_cellp, cellp);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+void LRect(Rect *cellrect, Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LRect");
+    gaddr g_cellrect = cellrect ? sdk_alloc(&sdk_fr, Rect_guest_size) : 0;
+    if (cellrect)
+        put_Rect(g_cellrect, cellrect);
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LRect(g_cellrect, rd32(g_cell), SDK_G(list));
+    if (cellrect)
+        get_Rect(g_cellrect, cellrect);
+    sdk_leave(&sdk_fr);
+}
+
+void LSize(SInt16 width, SInt16 height, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LSize");
+    tb_LSize((int16_t)width, (int16_t)height, SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LCellSize(Point csize, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LCellSize");
+    gaddr g_csize = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_csize, &csize);
+    tb_LCellSize(rd32(g_csize), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LDraw(Point cell, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LDraw");
+    gaddr g_cell = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_cell, &cell);
+    tb_LDraw(rd32(g_cell), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LSetDrawingMode(Boolean draw, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LSetDrawingMode");
+    tb_LSetDrawingMode((int8_t)draw, SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LScroll(SInt16 ncol, SInt16 nrow, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LScroll");
+    tb_LScroll((int16_t)ncol, (int16_t)nrow, SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LAutoScroll(ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LAutoScroll");
+    tb_LAutoScroll(SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LUpdate(RgnHandle rgn, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LUpdate");
+    tb_LUpdate(SDK_G(rgn), SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+void LActivate(Boolean act, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LActivate");
+    tb_LActivate((int8_t)act, SDK_G(list));
+    sdk_leave(&sdk_fr);
+}
+
+Boolean LClick(Point pt, SInt16 mods, ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LClick");
+    gaddr g_pt = sdk_alloc(&sdk_fr, Point_guest_size);
+    put_Point(g_pt, &pt);
+    int8_t tbres = tb_LClick(rd32(g_pt), (int16_t)mods, SDK_G(list));
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
+SInt32 LLastClick(ListHandle list)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "LLastClick");
+    int32_t tbres = tb_LLastClick(SDK_G(list));
+    sdk_leave(&sdk_fr);
+    return (SInt32)tbres;
 }
 
 OSErr SpeakString(ConstStr255Param textToBeSpoken)
@@ -5928,6 +6303,68 @@ GrafPtr GetNextWindow(GrafPtr o)
     return p ? (GrafPtr)SDK_N(rd32(p + 144u)) : 0;
 }
 
+RgnHandle GetWindowStructureRegion(GrafPtr o)
+{
+    gaddr p = SDK_G(o);
+    return p ? (RgnHandle)SDK_N(rd32(p + 114u)) : 0;
+}
+
+RgnHandle GetWindowContentRegion(GrafPtr o)
+{
+    gaddr p = SDK_G(o);
+    return p ? (RgnHandle)SDK_N(rd32(p + 118u)) : 0;
+}
+
+RgnHandle GetWindowUpdateRegion(GrafPtr o)
+{
+    gaddr p = SDK_G(o);
+    return p ? (RgnHandle)SDK_N(rd32(p + 122u)) : 0;
+}
+
+SInt16 GetMenuID(MenuHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (SInt16)rd16(p + 0u) : 0;
+}
+
+SInt16 GetMenuWidth(MenuHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (SInt16)rd16(p + 2u) : 0;
+}
+
+void SetMenuWidth(MenuHandle o, SInt16 v)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p)
+        wr16(p + 2u, (uint16_t)v);
+}
+
+SInt16 GetMenuHeight(MenuHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (SInt16)rd16(p + 4u) : 0;
+}
+
+void SetMenuHeight(MenuHandle o, SInt16 v)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p)
+        wr16(p + 4u, (uint16_t)v);
+}
+
+TBHandle GetMenuDefinitionHandle(MenuHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (TBHandle)SDK_N(rd32(p + 6u)) : 0;
+}
+
 ControlHandle GetWindowControlList(GrafPtr o)
 {
     gaddr p = SDK_G(o);
@@ -6054,5 +6491,162 @@ TEHandle GetDialogTextEditHandle(GrafPtr o)
 {
     gaddr p = SDK_G(o);
     return p ? (TEHandle)SDK_N(rd32(p + 160u)) : 0;
+}
+
+Rect *GetListViewBounds(ListHandle o, Rect *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Rect(p + 0u, out);
+    return out;
+}
+
+GrafPtr GetListPort(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (GrafPtr)SDK_N(rd32(p + 8u)) : 0;
+}
+
+Point *GetListCellIndent(ListHandle o, Point *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Point(p + 12u, out);
+    return out;
+}
+
+Point *GetListCellSize(ListHandle o, Point *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Point(p + 16u, out);
+    return out;
+}
+
+Rect *GetListVisibleCells(ListHandle o, Rect *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Rect(p + 20u, out);
+    return out;
+}
+
+ControlHandle GetListVerticalScrollBar(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (ControlHandle)SDK_N(rd32(p + 28u)) : 0;
+}
+
+ControlHandle GetListHorizontalScrollBar(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (ControlHandle)SDK_N(rd32(p + 32u)) : 0;
+}
+
+Boolean GetListActive(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (Boolean)rd8(p + 37u) : 0;
+}
+
+SInt32 GetListClickTime(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (SInt32)rd32(p + 40u) : 0;
+}
+
+Point *GetListClickLocation(ListHandle o, Point *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Point(p + 44u, out);
+    return out;
+}
+
+Point *GetListMouseLocation(ListHandle o, Point *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Point(p + 48u, out);
+    return out;
+}
+
+SInt8 GetListFlags(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (SInt8)rd8(p + 39u) : 0;
+}
+
+void SetListFlags(ListHandle o, SInt8 v)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p)
+        wr8(p + 39u, (uint8_t)v);
+}
+
+SInt8 GetListSelectionFlags(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (SInt8)rd8(p + 36u) : 0;
+}
+
+void SetListSelectionFlags(ListHandle o, SInt8 v)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p)
+        wr8(p + 36u, (uint8_t)v);
+}
+
+Rect *GetListDataBounds(ListHandle o, Rect *out)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p && out)
+        get_Rect(p + 72u, out);
+    return out;
+}
+
+TBHandle GetListDataHandle(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (TBHandle)SDK_N(rd32(p + 80u)) : 0;
+}
+
+TBHandle GetListUserHandle(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (TBHandle)SDK_N(rd32(p + 68u)) : 0;
+}
+
+void SetListUserHandle(ListHandle o, TBHandle v)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    if (p)
+        wr32(p + 68u, SDK_G(v));
+}
+
+TBHandle GetListDefinition(ListHandle o)
+{
+    gaddr p = SDK_G(o);
+    p = p ? rd32(p) : 0;
+    return p ? (TBHandle)SDK_N(rd32(p + 64u)) : 0;
 }
 
