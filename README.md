@@ -300,6 +300,7 @@ Some useful options for `run`:
 | `--depth 1\|2\|4\|8\|16\|32` | Screen depth. Older games often want 8. |
 | `--scale 1\|1.5\|2\|3` | Make classic windows bigger on modern displays. |
 | `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
+| `--powerpc g4\|g3` | The PowerPC processor: a G4 by default, with AltiVec (the vector unit), whose instructions the JIT translates to the host's own vector instructions, so G4 code (G4TimeDemo, SoundJam MP, PlayerPRO G4) takes its fast paths at speed; or a G3, without, for a program whose G4 path goes wrong (`bluebox set <app> powerpc g3`). |
 | `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT, as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
 | `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
 | `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. A program that reads the input hardware itself finds the Plus's keyboard on the VIA's shift register and its mouse's quadrature lines on the SCC and VIA, and the SE's, Classic's and Mac II's keyboard and mouse on the Apple Desktop Bus through the VIA's ADB transceiver; on a Mac II, a program that sets the screen's colours or depth on the video card's own registers (the Bt453 colour table and the TFB's mode register in slot 9) changes them as the card's driver would. |
@@ -311,6 +312,12 @@ Some useful options for `run`:
 `bluebox set <app> depth 8` (or `cpu`, `fpu`, `addressing`, `timing`, `scale`)
 remembers a setting for one application. `bluebox --help` lists everything.
 
+3D is drawn by the Mac's GPU through Metal: QuickDraw 3D, RAVE and OpenGL
+(Apple's OpenGL 1.2 for Mac OS 9 and Conix's that X-Plane 4 carries, with
+GLU) are Blue Box's own, so nothing needs macOS's deprecated OpenGL. A
+program's OpenGL errors can be watched with `BLUEBOX_GL_ERRORS=1 bluebox run
+...`, which says each on stderr with the call it came from.
+
 Some 3D games (Bugdom, Nanosaur) look for ATI's 3D engine and, without
 one, use a smaller view and no fog. `bluebox set Bugdom rave-engine ati`
 gives such a game Blue Box's engine answering as ATI's (`--rave-engine
@@ -318,6 +325,16 @@ ati` for one run). It is off by default, since a game that finds it may
 take a path that draws wrongly, but the games known to want it have it
 already: Bugdom, Nanosaur, Tomb Raider I and II, and BS's Flying Circus
 (whose trees and smoke are blended only on ATI's engine).
+
+A 3D game runs at its own pace headless too: on a headless run's clock
+(ten million instructions a second) a 3D frame costs the game nothing, so a
+game timed by its frames drew thousands a second; now each drawable puts at
+most one 3D frame on the screen a tick, sixty a second, as a swap waiting
+for the display did. Weekend Warrior's intro and attract mode go by at
+their real speed (`bluebox run "Weekend Warrior™ " --headless --keys
+"wait:60000000,click:512/384,return,wait:100000000,snap:ww.png"` is in a
+game), as with `--realtime`. `BLUEBOX_PACE=0` turns it off, with the
+wall clock's frame pacing.
 
 Games' 3D sound (SoundSprocket) is placed by Blue Box: a sound source to
 the listener's left is heard on the left, quieter with distance and outside

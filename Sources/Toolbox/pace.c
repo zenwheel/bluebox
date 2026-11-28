@@ -30,7 +30,7 @@
  * input ends it at once.  A key or a click that came while the frame was
  * drawn skips it, and so does a frame drawn the same again and again that
  * idle.c found the program waiting through and slept for.  The instruction clock (headless runs, the corpus walk)
- * never waits, so those runs stay the same.  While a window is shown and
+ * never waits, so those runs stay the same (but for 3D frames, below).  While a window is shown and
  * the display's refreshes come (present.h's present_live), they are the
  * ticks instead of the wall clock's: a frame waiting goes on once the
  * refresh has read the screen (the GPU's read of it done), so the read
@@ -39,8 +39,22 @@
  * pacing goes back to it.  BLUEBOX_PACE=0 turns it off;
  * the frames are still counted (--log idle says every five seconds how
  * many were drawn and how many refreshes showed a new one).
+ *
+ * On the instruction clock a 3D frame is the one kind of frame that costs
+ * the program nothing: QuickDraw 3D, RAVE and OpenGL are the host's code
+ * (a call is one instruction however much it draws) and the GPU's, where
+ * on a Mac the library's transforms and the card's drawing took their
+ * time, and a double-buffered swap waited for the refresh.  A game timed
+ * by its frames (Weekend Warrior's intro, its frame 1,500 instructions)
+ * drew thousands of them a second of its own time, each read back from
+ * the GPU, and crawled.  So there a second 3D frame from one drawable
+ * within a tick moves the clock on to the next tick, as the swap's wait
+ * would have: at most sixty a second, the same at the same instruction
+ * counts, as the wall clock's pacing gives a window.  QuickDraw's drawing
+ * is charged by its pixels instead (machine_charge_pixels).
  */
 #include <stdlib.h>
+#include <string.h>
 
 #include "lowmem_gen.h"
 #include "m68k.h"
@@ -203,8 +217,46 @@ void pace_poll(int rank)
     shown++;
 }
 
+/* The drawables that put 3D frames on the screen lately, and the tick
+ * each last did. */
+enum { GPU_KEYS = 4 };
+BB_HOST static struct {
+    uintptr_t key;
+    uint64_t tick;
+} gpu[GPU_KEYS];
+BB_HOST static uint64_t gpu_waits;
+
+void pace_gpu_frame(uintptr_t key, gaddr base)
+{
+    if (machine_wall_clock() || !g_cpu || g_cpu->halted || idle_in_interrupt() || !pacing() ||
+        (base && !qd_on_screen(base)))
+        return;
+    uint64_t now = machine_time_ns(), tick = now * 60 / 1000000000u;
+    int k = -1, old = 0;
+    for (int i = 0; i < GPU_KEYS; i++) {
+        if (gpu[i].key == key)
+            k = i;
+        if (gpu[i].tick < gpu[old].tick)
+            old = i;
+    }
+    if (k < 0) {
+        k = old;
+        gpu[k].key = key;
+    } else if (gpu[k].tick == tick + 1) { /* a second in this tick: the next */
+        uint64_t next = (tick + 1) * 1000000000u / 60 + 1;
+        machine_skip_time(next - now);
+        machine_advance_ticks();
+        tick++;
+        if (++gpu_waits % 10000 == 1)
+            LOGF(LOG_IDLE, "pace: %llu 3D frames moved on to the next tick (the instruction clock)\n",
+                 (unsigned long long)gpu_waits);
+    }
+    gpu[k].tick = tick + 1;
+}
+
 void pace_reset(void)
 {
+    memset(gpu, 0, sizeof gpu);
     drew = false;
     site = 0;
     site_rank = 0;

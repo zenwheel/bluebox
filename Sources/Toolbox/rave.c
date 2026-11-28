@@ -433,6 +433,14 @@ static void present(rctx *x)
 {
     if (x->external)
         return;
+    if (x->rendering && x->devtype != kQADeviceMemory) {
+        pixdst d;
+        hrgn clip;
+        if (device_dest(x, &d, &clip)) {
+            pace_gpu_frame((uintptr_t)x, d.base);
+            hrgn_free(&clip);
+        }
+    }
     if (x->rendering) {
         x->rendering = false;
         if (present_late(x))

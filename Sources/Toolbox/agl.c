@@ -858,6 +858,8 @@ static void swap(actx *a)
     if (a->kind != DRAW_OFFSCREEN && a->kind != DRAW_NONE) { /* a frame shown: it may wait for the refresh */
         pace_drew();
         pace_poll(PACE_PRESENT);
+        if (a->fmt.dbl)
+            pace_gpu_frame((uintptr_t)a, a->kind == DRAW_PORT && a->port ? qd_port_pixels(a->port).base : 0);
     }
     if (!present_late(a))
         present(a);

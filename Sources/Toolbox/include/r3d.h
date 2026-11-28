@@ -75,6 +75,9 @@ bool r3d_available(void);
 
 r3d_frame *r3d_frame_new(int width, int height);
 void r3d_frame_free(r3d_frame *f);
+/* A frame's slot, and the frame in a slot (NULL: none). */
+int r3d_frame_slot(const r3d_frame *f);
+r3d_frame *r3d_frame_at(int slot);
 int r3d_frame_width(const r3d_frame *f);
 int r3d_frame_height(const r3d_frame *f);
 /* Start a frame: its colour buffer from pixels (width * height 32-bit
@@ -125,6 +128,85 @@ void r3d_after_hibernate(void);
 void r3d_after_resume(void);
 size_t r3d_saved_bytes(void);
 
+/* ---- OpenGL's draws (bbgl.c) ----
+ *
+ * Blue Box's OpenGL transforms and lights on the CPU and gives the GPU
+ * vertices in clip space (OpenGL's: z from -w to w), which it clips,
+ * divides and maps by the draw's viewport, with the fixed-function
+ * fragment state of OpenGL 1.2 per draw: two texture units with their
+ * environments, the colour sum, fog, the alpha, stencil and depth tests,
+ * blending, masks, the scissor box and the polygon stipple. */
+enum { R3D_GL_UNITS = 2, R3D_GL_CLIPS = 6 };
+
+typedef struct {
+    float pos[4];             /* clip space */
+    float col[4], bcol[4];    /* the front and back colours */
+    float spec[4], bspec[4];  /* the secondary colours; spec[3] the fog distance */
+    float tex[R3D_GL_UNITS][4];
+    float clip[R3D_GL_CLIPS]; /* the user clip planes' distances (inside: >= 0) */
+} r3d_glvertex;
+
+/* What a fragment is: drawn (textured by the units), a pixel rectangle's
+ * (unit 0's texel is the colour), a bitmap's (the colour where unit 0's
+ * texel has alpha), or a clear's (the colour as given, nothing else). */
+enum { R3D_GL_DRAW, R3D_GL_IMAGE, R3D_GL_BITMAP, R3D_GL_CLEAR };
+/* A unit's texture's base format, and its environment. */
+enum { R3D_GL_ALPHA, R3D_GL_LUMINANCE, R3D_GL_LUMINANCE_ALPHA, R3D_GL_INTENSITY, R3D_GL_RGB, R3D_GL_RGBA };
+enum { R3D_GL_MODULATE, R3D_GL_REPLACE, R3D_GL_DECAL, R3D_GL_BLEND, R3D_GL_ADD };
+
+typedef struct {
+    int32_t texture;           /* r3d_texture_new_gl's, or 0: the unit off */
+    uint8_t dims;              /* 2 or 3 */
+    uint8_t base, env;         /* R3D_GL_ALPHA ..., R3D_GL_MODULATE ... */
+    uint8_t min, mag;          /* OpenGL's filters: 0 nearest, 1 linear, 2-5 the mipmap ones in OpenGL's order */
+    uint8_t wrap[3];           /* s, t, r: 0 repeat, 1 to the edge */
+    float env_color[4];
+} r3d_glunit;
+
+typedef struct {
+    int32_t vx, vy, vw, vh;    /* the viewport, OpenGL's (from the bottom left) */
+    float near, far;           /* the depth range */
+    int32_t sx, sy, sw, sh;    /* the scissor box, when scissor */
+    uint8_t scissor, mode;
+    uint8_t depth_test, depth_func, depth_write; /* functions: OpenGL's less 0x0200 ... always 0x0207, less 0x200 */
+    uint8_t stencil_test, stencil_func, stencil_ref, stencil_mask, stencil_write;
+    uint8_t stencil_ops[3];    /* fail, depth fail, pass: 0 keep, 1 zero, 2 replace, 3 incr, 4 decr, 5 invert */
+    uint8_t blend;
+    uint16_t blend_src, blend_dst, blend_eq; /* OpenGL's factors and equation */
+    float blend_color[4];
+    uint8_t color_mask;        /* bits 0-3: red, green, blue, alpha written */
+    uint8_t alpha_func;        /* 0 none, else OpenGL's never 0x200 ... always 0x207, less 0x1FF */
+    float alpha_ref;
+    uint8_t cull;              /* 0 none, 1 front, 2 back, 3 both */
+    uint8_t front_ccw, two_side, color_sum;
+    uint8_t fog;               /* 0 none, 1 linear, 2 exp, 3 exp2 */
+    float fog_color[4], fog_start, fog_end, fog_density;
+    uint8_t stipple, point_smooth, clips, offset;
+    float offset_factor, offset_units, point_size;
+    r3d_glunit unit[R3D_GL_UNITS];
+    uint32_t stipple_bits[32]; /* rows from the bottom, bit 31 the leftmost */
+} r3d_glstate;
+
+/* A frame for OpenGL: as r3d_frame_new, with a stencil buffer if asked;
+ * begun at once (cleared to 0 and depth 1) and never ended: it goes on
+ * from frame to frame, read with r3d_read and r3d_flush_late. */
+r3d_frame *r3d_frame_new_gl(int width, int height, bool stencil);
+void r3d_gl_draw(r3d_frame *f, const r3d_glstate *s, int primitive, const r3d_glvertex *v, int count);
+/* The frame so far drawn and read back while the caller goes on, the frame
+ * going on (as r3d_end_late, collected with r3d_collect). */
+bool r3d_flush_late(r3d_frame *f);
+/* The stencil buffer read back mid-frame (a byte a pixel, top row first),
+ * or replaced for what is drawn after. */
+void r3d_read_stencil(r3d_frame *f, uint8_t *stencil);
+void r3d_write_stencil(r3d_frame *f, const uint8_t *stencil);
+/* An OpenGL texture: 2D (depth 1) or 3D, its levels (each half the one
+ * before, at least 1) filled by r3d_texture_upload: pixels as
+ * r3d_texture_new's, width * height * depth of them, rows top first.
+ * Its maker keeps the pixels (r3d_texture_derived). */
+int r3d_texture_new_gl(int dims, int width, int height, int depth, int levels);
+void r3d_texture_upload(int texture, int level, int x, int y, int z, int width, int height, int depth,
+                        const uint32_t *pixels);
+
 /* ---- The host's side (r3d_metal.m), by the frame's or texture's slot ---- */
 
 enum { R3D_MAX_FRAMES = 256, R3D_MAX_TEXTURES = 4096, R3D_LATE_FRAMES = 2 };
@@ -148,5 +230,14 @@ bool r3dh_texture_live(int slot);
 void r3dh_texture_read(int slot, uint32_t *pixels);
 /* Every frame and texture the host has, let go of. */
 void r3dh_drop_all(void);
+/* OpenGL's (see above). */
+bool r3dh_frame_make_gl(int slot, int width, int height, bool stencil);
+void r3dh_gl_draw(int slot, const r3d_glstate *s, int primitive, const r3d_glvertex *v, int count);
+void r3dh_flush_late(int slot);
+void r3dh_read_stencil(int slot, uint8_t *stencil);
+void r3dh_write_stencil(int slot, const uint8_t *stencil);
+bool r3dh_texture_make_gl(int slot, int dims, int width, int height, int depth, int levels);
+void r3dh_texture_upload(int slot, int level, int x, int y, int z, int width, int height, int depth,
+                         const uint32_t *pixels);
 
 #endif

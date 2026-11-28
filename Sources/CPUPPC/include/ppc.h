@@ -107,6 +107,10 @@ void ppc_jit_cache_counts(uint64_t *records, uint64_t *bytes);
  * a scratch area of memory (at `scratch`, 64 KB) compared.  Returns the
  * number of mismatches; describes the first in `why`. */
 int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen);
+/* The same with mostly vector instructions (on a G4), the vector registers
+ * (often edge cases: NaNs, denormals, saturation's limits) and VSCR among
+ * what is compared. */
+int ppc_jit_selftest_vec(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen);
 
 /* The vector unit (ppc_vec.c), for ppc_execute: an opcode 4 instruction,
  * and the AltiVec ones of opcode 31 (vector loads and stores, data stream

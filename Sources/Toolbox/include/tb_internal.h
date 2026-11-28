@@ -250,6 +250,11 @@ void pace_poll(int rank);
 void pace_port(gaddr port);
 void pace_dest(gaddr base);
 void pace_drew(void);
+/* A 3D frame (drawn by the GPU: an OpenGL swap, a QuickDraw 3D view's or
+ * a RAVE context's end of frame) put on the screen at base (0: the
+ * screen), `key` its drawable: on the instruction clock a second one from
+ * it within a tick waits for the next (pace.c). */
+void pace_gpu_frame(uintptr_t key, gaddr base);
 void pace_reset(void);
 void display_pace_watch(void);       /* the program's next store into the screen told to pace.c */
 uint64_t machine_pace_wait(uint64_t ns); /* the machine's thread waits up to ns of real time, or for input */

@@ -1,9 +1,9 @@
 /*
  * Apple's OpenGL for Mac OS 9 (OpenGLLibrary 1.2, with OpenGLUtility's
- * glu calls), on the host's OpenGL: macOS's OpenGL.framework, a legacy
- * (2.1, fixed-function) context per AGL context, current on the emulator
- * thread.  Each gl call goes straight to the host's; what differs is the
- * guest's byte order and its memory:
+ * glu calls), on Blue Box's own OpenGL (bbgl.h: OpenGL 1.2 drawn by the
+ * Metal renderer, no OpenGL.framework), a context per AGL context,
+ * current on the emulator thread.  Each gl call goes straight to it; what
+ * differs is the guest's byte order and its memory:
  *
  *  - Arguments come as the PowerPC calling convention passes them: integers
  *    and pointers in r3 on, floating point in f1 on, each float taking a
@@ -19,25 +19,28 @@
  *    calls.  Selection and feedback buffers are the host's, copied back by
  *    glRenderMode.
  *
- * A context renders into a framebuffer object (a colour renderbuffer, and
- * a depth and stencil one when its pixel format has them) the size of its
- * drawable: front and back are the one colour buffer, which AGL copies to
- * the drawable on aglSwapBuffers (and on glFlush when single-buffered).
- * Without a host OpenGL (Linux) there are no gl exports and no
- * OpenGLLibrary.
+ * A context renders into its frame (colour, and depth and stencil when
+ * its pixel format has them) the size of its drawable: front and back are
+ * the one colour buffer, which AGL copies to the drawable on
+ * aglSwapBuffers (and on glFlush when single-buffered).  Without Metal
+ * (Linux, for now) there are no gl exports and no OpenGLLibrary.
  *
- * Hibernating: a context's state is the host's, read back into the
- * machine before a snapshot (opengl_hib.c); its display lists the host
- * cannot give back, so each call compiled into one is recorded as it is
- * compiled, and compiled again from the record.  A resumed program's
- * contexts are made again at their first use (rebuild): sharing as they
- * did, their textures and lists, their framebuffers' contents, then their
- * state.  GLU's quadrics are made again with their settings.
+ * Display lists: each call compiled into one is recorded (as it was given
+ * to bbgl, the guest memory it read copied), and glCallList runs the
+ * record again (glh_list_run).
+ *
+ * Hibernating: a context's state is read back through the gets into the
+ * machine before a snapshot (opengl_hib.c), the display lists are already
+ * there.  A resumed program's contexts are made again at their first use
+ * (rebuild): sharing as they did, their textures, their framebuffers'
+ * contents, then their state.  GLU's quadrics are made again with their
+ * settings.
  */
 #include <stdlib.h>
 #include <string.h>
 
 #include "hostgl.h"
+#include "r3d.h"
 #include "tb_protos_gen.h"
 
 #ifdef __APPLE__
@@ -49,62 +52,34 @@
 
 static hostgl_ctx *cur;
 enum { MAX_CONTEXTS = 64 };
+
+/* A context's frame kept as its slot + 1 (the field the framebuffer
+ * object's name was in). */
+static GLuint frame_slot(r3d_frame *f) { return f ? (GLuint)r3d_frame_slot(f) + 1 : 0; }
 static hostgl_ctx *contexts[MAX_CONTEXTS]; /* every one made and not destroyed */
-BB_HOST static CGLPixelFormatObj pixel_format;
-BB_HOST static int available = -1; /* with pixel_format: this process's */
 
-static CGLPixelFormatObj choose_format(bool accelerated)
-{
-    CGLPixelFormatAttribute attrs[] = {
-        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_Legacy,
-        kCGLPFAColorSize, (CGLPixelFormatAttribute)24,
-        kCGLPFAAlphaSize, (CGLPixelFormatAttribute)8,
-        kCGLPFAAllowOfflineRenderers,
-        accelerated ? kCGLPFAAccelerated : (CGLPixelFormatAttribute)0,
-        (CGLPixelFormatAttribute)0,
-    };
-    CGLPixelFormatObj pf = NULL;
-    GLint n = 0;
-    if (CGLChoosePixelFormat(attrs, &pf, &n) != kCGLNoError)
-        return NULL;
-    return pf;
-}
-
-bool hostgl_available(void)
-{
-    if (available < 0) {
-        pixel_format = choose_format(true);
-        if (!pixel_format)
-            pixel_format = choose_format(false); /* a software renderer, in a virtual machine */
-        available = pixel_format != NULL;
-    }
-    return available;
-}
+bool hostgl_available(void) { return bbgl_available(); }
 
 static bool rebuild(hostgl_ctx *h);
 static void lates_drop(hostgl_ctx *h);
 
 /* Make h current for a while (AGL works on contexts that aren't), then
- * put the program's back.  False when h has no host context and none can
- * be made (resumed where the host has no OpenGL). */
+ * put the program's back.  False when h has no context and none can be
+ * made (resumed where the host has no Metal). */
 static bool use(hostgl_ctx *h)
 {
-    if (!h->cgl && !rebuild(h))
+    if (!h->ctx && !rebuild(h))
         return false;
-    if (CGLGetCurrentContext() != h->cgl)
-        CGLSetCurrentContext(h->cgl);
+    if (bbgl_current() != h->ctx)
+        bbgl_make_current(h->ctx);
     return true;
 }
-static void unuse(void) { CGLSetCurrentContext(cur ? cur->cgl : NULL); }
+static void unuse(void) { bbgl_make_current(cur ? cur->ctx : NULL); }
 
-/* The framebuffer object and its renderbuffers, in h's new host context. */
+/* A new context's pixel store: the guest's bytes are the other way round. */
 static void make_framebuffer(hostgl_ctx *h)
 {
-    glGenFramebuffersEXT(1, &h->fbo);
-    glGenRenderbuffersEXT(1, &h->color);
-    h->depth = 0;
-    if (h->depth_bits || h->stencil_bits)
-        glGenRenderbuffersEXT(1, &h->depth);
+    (void)h;
     glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_TRUE);
     glPixelStorei(GL_PACK_SWAP_BYTES, GL_TRUE);
 }
@@ -122,14 +97,16 @@ hostgl_ctx *hostgl_create(hostgl_ctx *share, int depth_bits, int stencil_bits)
     hostgl_ctx *h = bb_calloc(1, sizeof *h, BB_TAG(hostgl_ctx));
     if (!h)
         return NULL;
-    if (CGLCreateContext(pixel_format, share ? share->cgl : NULL, &h->cgl) != kCGLNoError) {
+    h->ctx = bbgl_create(share ? share->ctx : NULL, depth_bits, stencil_bits, NULL);
+    if (!h->ctx) {
         bb_free(h);
         unuse();
         return NULL;
     }
+    h->frame = frame_slot(bbgl_frame(h->ctx));
     h->group = share ? share->group : bb_calloc(1, sizeof *h->group, BB_TAG(glgroup));
     if (!h->group) {
-        CGLDestroyContext(h->cgl);
+        bbgl_destroy(h->ctx);
         bb_free(h);
         unuse();
         return NULL;
@@ -175,8 +152,8 @@ void hostgl_destroy(hostgl_ctx *h)
         return;
     /* Resumed contexts sharing with it and not made again yet would lose
      * the textures and lists it holds for them: made again now. */
-    for (int i = 0; h->cgl && i < MAX_CONTEXTS; i++)
-        if (contexts[i] && contexts[i]->group == h->group && !contexts[i]->cgl)
+    for (int i = 0; h->ctx && i < MAX_CONTEXTS; i++)
+        if (contexts[i] && contexts[i]->group == h->group && !contexts[i]->ctx)
             rebuild(contexts[i]);
     for (int i = 0; i < MAX_CONTEXTS; i++)
         if (contexts[i] == h)
@@ -184,14 +161,14 @@ void hostgl_destroy(hostgl_ctx *h)
     if (cur == h)
         cur = NULL;
     lates_drop(h);
-    if (h->cgl) {
-        use(h);
-        glDeleteFramebuffersEXT(1, &h->fbo);
-        glDeleteRenderbuffersEXT(1, &h->color);
-        if (h->depth)
-            glDeleteRenderbuffersEXT(1, &h->depth);
-        unuse();
-        CGLDestroyContext(h->cgl);
+    if (h->ctx) {
+        if (bbgl_current() == h->ctx)
+            bbgl_make_current(NULL);
+        bbgl_destroy(h->ctx); /* its frame with it */
+        h->frame = 0;
+    } else if (h->frame) {
+        r3d_frame_free(r3d_frame_at((int)h->frame - 1)); /* resumed and never used */
+        h->frame = 0;
     }
     if (--h->group->refs <= 0)
         free_group(h->group);
@@ -206,7 +183,7 @@ void hostgl_destroy(hostgl_ctx *h)
 void hostgl_set_current(hostgl_ctx *h)
 {
     cur = h;
-    CGLSetCurrentContext(h ? h->cgl : NULL); /* made again (resumed) at its first call */
+    bbgl_make_current(h ? h->ctx : NULL); /* made again (resumed) at its first call */
 }
 
 void hostgl_resize(hostgl_ctx *h, int width, int height)
@@ -223,24 +200,9 @@ void hostgl_resize(hostgl_ctx *h, int width, int height)
         return;
     if (!use(h))
         return;
-    GLint rb = 0;
-    glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT, &rb);
-    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, h->fbo);
-    glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, h->color);
-    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, width, height);
-    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_RENDERBUFFER_EXT, h->color);
-    if (h->depth) {
-        glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, h->depth);
-        glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, h->stencil_bits ? GL_DEPTH24_STENCIL8_EXT : GL_DEPTH_COMPONENT24,
-                                 width, height);
-        if (h->depth_bits)
-            glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_DEPTH_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, h->depth);
-        if (h->stencil_bits)
-            glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_STENCIL_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, h->depth);
-    }
-    glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, (GLuint)rb);
-    glDrawBuffer(h->draw_buffer == GL_NONE ? GL_NONE : GL_COLOR_ATTACHMENT0_EXT);
-    glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    lates_drop(h); /* (frames read back from the frame before) */
+    bbgl_resize(h->ctx, width, height);
+    h->frame = frame_slot(bbgl_frame(h->ctx));
     if (!h->sized) {
         glViewport(0, 0, width, height);
         glScissor(0, 0, width, height);
@@ -251,52 +213,60 @@ void hostgl_resize(hostgl_ctx *h, int width, int height)
     unuse();
 }
 
-static uint8_t *frame;
-static size_t frame_cap;
+/* Pixels of the frame (rows top first, 0xAARRGGBB) into guest memory at
+ * dst: the rectangle x, y (from the frame's bottom left), w by h, top row
+ * first, as 32-bit pixels A, R, G, B. */
+static void frame_to_guest(const uint32_t *px, int fw, int fh, int x, int y, int w, int h, gaddr dst,
+                           uint32_t row_bytes)
+{
+    for (int r = 0; r < h; r++) {
+        int row = fh - (y + h) + r; /* the frame's rows from the top */
+        if (row < 0 || row >= fh)
+            continue;
+        const uint32_t *from = px + (size_t)row * (size_t)fw;
+        uint8_t *to = gptr(dst + (uint32_t)r * row_bytes);
+        for (int k = 0; k < w; k++) {
+            int col = x + k;
+            uint32_t v = col >= 0 && col < fw ? __builtin_bswap32(from[col]) : 0;
+            memcpy(to + 4 * k, &v, 4);
+        }
+        mem_wrote(dst + (uint32_t)r * row_bytes, (uint32_t)w * 4); /* the screen's rows, often */
+    }
+}
 
-static void frame_to_guest(const uint8_t *px, int width, int height, gaddr dst, uint32_t row_bytes);
-static void pack_defaults(void);
+static uint32_t *frame_px;
+static size_t frame_cap;
 
 void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr dst, uint32_t row_bytes)
 {
-    if (width <= 0 || height <= 0)
+    if (width <= 0 || height <= 0 || !use(h))
         return;
-    size_t need = (size_t)width * (size_t)height * 4;
+    r3d_frame *f = bbgl_frame(h->ctx);
+    int fw = r3d_frame_width(f), fh = r3d_frame_height(f);
+    size_t need = (size_t)fw * (size_t)fh * 4;
     if (need > frame_cap) {
-        uint8_t *n = bb_realloc(frame, need, BB_BYTES);
-        if (!n)
+        uint32_t *n = bb_realloc(frame_px, need, BB_BYTES);
+        if (!n) {
+            unuse();
             return;
-        frame = n;
+        }
+        frame_px = n;
         frame_cap = need;
     }
-    if (!use(h))
-        return;
-    GLint was = 0;
-    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &was);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-    pack_defaults();
-    /* R, G, B, A bytes, the framebuffer's own order (no conversion by the
-     * driver), each pixel turned to the guest's A, R, G, B here. */
-    glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, frame);
-    glPopClientAttrib();
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)was);
+    glFlush();
+    r3d_read(f, frame_px, NULL);
     unuse();
-    frame_to_guest(frame, width, height, dst, row_bytes);
+    frame_to_guest(frame_px, fw, fh, x, y, width, height, dst, row_bytes);
 }
 
-/* Frames read back late (aglSwapBuffers, lateframe.c): a context's pixel
- * buffer objects, the oldest first, and the rectangle each holds.  The
- * host's alone (made again with the context after resuming: cgl says
- * whose names they are). */
+/* Frames read back late (aglSwapBuffers, lateframe.c): a context's, the
+ * oldest first, and the rectangle each was for (the frame's own late
+ * buffers hold the pixels: r3d_flush_late, r3d_collect). */
 typedef struct {
     hostgl_ctx *h;
-    CGLContextObj cgl;
-    GLuint pbo[2];
-    GLsizeiptr size[2];
+    bbgl_ctx *g;
     int rect[2][4];
     int first, n;
-    CGLContextObj reader; /* sharing the buffers: for a frame wanted mid glBegin */
 } late_reads;
 BB_HOST static late_reads lates[MAX_CONTEXTS];
 
@@ -305,13 +275,9 @@ static late_reads *lates_of(hostgl_ctx *h, bool make)
     late_reads *free_one = NULL;
     for (int i = 0; i < MAX_CONTEXTS; i++) {
         if (lates[i].h == h) {
-            if (lates[i].cgl != h->cgl) { /* made again since: its names went with the old context */
-                if (lates[i].reader)
-                    CGLDestroyContext(lates[i].reader);
-                memset(&lates[i], 0, sizeof lates[i]);
-            }
-            else
+            if (lates[i].g == h->ctx)
                 return &lates[i];
+            memset(&lates[i], 0, sizeof lates[i]); /* made again since */
             free_one = &lates[i];
             break;
         }
@@ -322,33 +288,8 @@ static late_reads *lates_of(hostgl_ctx *h, bool make)
         return NULL;
     memset(free_one, 0, sizeof *free_one);
     free_one->h = h;
-    free_one->cgl = h->cgl;
-    glGenBuffers(2, free_one->pbo);
+    free_one->g = h->ctx;
     return free_one;
-}
-
-/* The rows into guest memory, top row first, from R, G, B, A bytes. */
-static void frame_to_guest(const uint8_t *px, int width, int height, gaddr dst, uint32_t row_bytes)
-{
-    for (int r = 0; r < height; r++) {
-        const uint32_t *from = (const uint32_t *)(const void *)(px + (size_t)(height - 1 - r) * (size_t)width * 4);
-        uint8_t *to = gptr(dst + (uint32_t)r * row_bytes);
-        for (int k = 0; k < width; k++) {
-            uint32_t v = from[k] << 8 | from[k] >> 24; /* host order: A to the first byte */
-            memcpy(to + 4 * k, &v, 4);
-        }
-        mem_wrote(dst + (uint32_t)r * row_bytes, (uint32_t)width * 4); /* the screen's rows, often */
-    }
-}
-
-static void pack_defaults(void)
-{
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-    glPixelStorei(GL_PACK_SWAP_BYTES, GL_FALSE);
-    glPixelStorei(GL_PACK_LSB_FIRST, GL_FALSE);
 }
 
 bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height)
@@ -356,29 +297,15 @@ bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height)
     if (!h || width <= 0 || height <= 0 || !use(h))
         return false;
     late_reads *l = lates_of(h, true);
-    if (!l) {
+    if (!l || !bbgl_flush_late(h->ctx)) {
         unuse();
         return false;
     }
-    if (l->n == 2) { /* bounded: the oldest let go of */
+    if (l->n == R3D_LATE_FRAMES) { /* bounded: the frame let the oldest go */
         l->first ^= 1;
         l->n--;
     }
     int k = (l->first + l->n) & 1;
-    GLint was = 0;
-    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &was);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, l->pbo[k]);
-    GLsizeiptr need = (GLsizeiptr)width * height * 4;
-    if (l->size[k] != need) {
-        glBufferData(GL_PIXEL_PACK_BUFFER, need, NULL, GL_STREAM_READ);
-        l->size[k] = need;
-    }
-    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-    pack_defaults();
-    glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL); /* into the buffer, not waited for */
-    glPopClientAttrib();
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)was);
-    glFlush(); /* sent: the reader context may be the one to map it */
     l->rect[k][0] = x, l->rect[k][1] = y, l->rect[k][2] = width, l->rect[k][3] = height;
     l->n++;
     unuse();
@@ -387,7 +314,7 @@ bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height)
 
 bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes)
 {
-    if (!h || !h->cgl)
+    if (!h || !h->ctx)
         return false;
     late_reads *l = lates_of(h, false);
     if (!l || !l->n)
@@ -395,46 +322,22 @@ bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes)
     int k = l->first;
     l->first ^= 1;
     l->n--;
-    if (!dst)
+    r3d_frame *f = bbgl_frame(h->ctx);
+    const uint32_t *px = r3d_collect(f); /* waits only if not done yet */
+    if (!dst || !px)
         return false;
-    /* Between the program's glBegin and glEnd (a screenshot comes at any
-     * instruction) the context takes no such calls: a context of its own,
-     * sharing the buffers, maps it instead. */
-    bool aside = h->in_begin;
-    if (aside) {
-        if (!l->reader && CGLCreateContext(pixel_format, h->cgl, &l->reader) != kCGLNoError)
-            l->reader = NULL;
-        if (!l->reader)
-            return false;
-        CGLSetCurrentContext(l->reader);
-    } else if (!use(h)) {
-        return false;
-    }
-    bool ok = false;
-    GLint was = 0;
-    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &was);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, l->pbo[k]);
-    const uint8_t *px = glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY); /* waits only if not done yet */
-    if (px) {
-        frame_to_guest(px, l->rect[k][2], l->rect[k][3], dst, row_bytes);
-        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-        ok = true;
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)was);
-    unuse();
-    return ok;
+    frame_to_guest(px, r3d_frame_width(f), r3d_frame_height(f), l->rect[k][0], l->rect[k][1], l->rect[k][2],
+                   l->rect[k][3], dst, row_bytes);
+    return true;
 }
 
 static void lates_drop(hostgl_ctx *h)
 {
     for (int i = 0; i < MAX_CONTEXTS; i++)
         if (lates[i].h == h) {
-            if (h->cgl && lates[i].cgl == h->cgl && use(h)) {
-                glDeleteBuffers(2, lates[i].pbo);
-                unuse();
-            }
-            if (lates[i].reader)
-                CGLDestroyContext(lates[i].reader);
+            if (h->ctx && lates[i].g == h->ctx)
+                while (lates[i].n--)
+                    r3d_collect(bbgl_frame(h->ctx));
             memset(&lates[i], 0, sizeof lates[i]);
         }
 }
@@ -442,7 +345,7 @@ static void lates_drop(hostgl_ctx *h)
 void hostgl_copy_state(hostgl_ctx *src, hostgl_ctx *dst, uint32_t mask)
 {
     if (src && dst && use(src) && use(dst))
-        CGLCopyContext(src->cgl, dst->cgl, mask);
+        bbgl_copy(src->ctx, dst->ctx, mask);
     unuse();
 }
 
@@ -2745,7 +2648,16 @@ typedef void (*replay_fn)(const uint8_t *p, uint32_t len);
         (void)blob;                                                                                                   \
         call;                                                                                                         \
     }
-#define REPLAY_RESULT(name, sig, expr) REPLAY(name, sig, (void)(expr))
+/* (not by REPLAY: a name passed on would be bbgl_api.h's define) */
+#define REPLAY_RESULT(name, sig, expr)                                                                                \
+    static void r_##name(const uint8_t *p, uint32_t len)                                                              \
+    {                                                                                                                 \
+        uint32_t iv[16] = { 0 };                                                                                      \
+        double fv[16] = { 0 };                                                                                        \
+        const void *blob = replay_extra(p, len, unpack_args(sig, p, len, iv, fv));                                    \
+        (void)blob;                                                                                                   \
+        (void)(expr);                                                                                                 \
+    }
 #define REPLAY_V(name, n, T)                                                                                          \
     static void r_##name(const uint8_t *p, uint32_t len)                                                              \
     {                                                                                                                 \
@@ -2933,29 +2845,43 @@ static const replay_fn replays[OP_COUNT] = {
 #undef RP
 #undef RP_NO
 
-/* Each of the group's lists compiled again, in its new context. */
-static void replay_lists(const glgroup *g)
+static const gllist *list_find(const glgroup *g, uint32_t name)
 {
-    for (int i = 0; i < g->nlists; i++) {
-        const gllist *l = &g->lists[i];
-        glNewList(l->name, GL_COMPILE);
-        for (uint32_t at = 0; l->ops && at + 8 <= l->len;) {
-            uint16_t op;
-            uint32_t len;
-            memcpy(&op, l->ops + at, 2);
-            memcpy(&len, l->ops + at + 4, 4);
-            if (at + 8 + len > l->len)
-                break;
-            if (op < OP_COUNT && replays[op])
-                replays[op](l->ops + at + 8, len);
-            at += 8 + ((len + 7) & ~7u);
-        }
-        glEndList();
+    bool found;
+    int at = list_at(g, name, &found);
+    return found ? &g->lists[at] : NULL;
+}
+
+bool glh_list_exists(GLuint name) { return cur && name && list_find(cur->group, name) != NULL; }
+
+/* glCallList: the list's record run again, its calls straight to bbgl
+ * (none recorded again), the unpacking state as the program had it after. */
+void glh_list_run(GLuint name)
+{
+    const gllist *l = cur ? list_find(cur->group, name) : NULL;
+    if (!l)
+        return;
+    GLint u[8];
+    for (int k = 0; k < 8; k++)
+        glGetIntegerv(unpack_names[k], &u[k]);
+    GLUquadric *was_q = replay_q;
+    replay_q = NULL;
+    for (uint32_t at = 0; l->ops && at + 8 <= l->len;) {
+        uint16_t op;
+        uint32_t len;
+        memcpy(&op, l->ops + at, 2);
+        memcpy(&len, l->ops + at + 4, 4);
+        if (at + 8 + len > l->len)
+            break;
+        if (op < OP_COUNT && replays[op])
+            replays[op](l->ops + at + 8, len);
+        at += 8 + ((len + 7) & ~7u);
     }
-    if (replay_q) {
+    if (replay_q)
         gluDeleteQuadric(replay_q);
-        replay_q = NULL;
-    }
+    replay_q = was_q;
+    for (int k = 0; k < 8; k++)
+        glPixelStorei(unpack_names[k], u[k]);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -2964,34 +2890,33 @@ static void replay_lists(const glgroup *g)
 static hostgl_ctx *live_mate(const hostgl_ctx *h)
 {
     for (int i = 0; i < MAX_CONTEXTS; i++)
-        if (contexts[i] && contexts[i] != h && contexts[i]->group == h->group && contexts[i]->cgl)
+        if (contexts[i] && contexts[i] != h && contexts[i]->group == h->group && contexts[i]->ctx)
             return contexts[i];
     return NULL;
 }
 
-/* A resumed program's context, made again at its first use: a host
- * context sharing with any of its group made again already (else the
- * group's textures and lists given to this one), its framebuffer, then
- * its state. */
+/* A resumed program's context, made again at its first use: a context
+ * sharing with any of its group made again already (else the group's
+ * textures given to this one), going on with its frame, then its state.
+ * The display lists are the group's records already. */
 static bool rebuild(hostgl_ctx *h)
 {
     if (!hostgl_available())
         return false;
     hostgl_ctx *mate = live_mate(h);
-    if (CGLCreateContext(pixel_format, mate ? mate->cgl : NULL, &h->cgl) != kCGLNoError) {
-        h->cgl = NULL;
+    h->ctx = bbgl_create(mate ? mate->ctx : NULL, h->depth_bits, h->stencil_bits,
+                         h->frame ? r3d_frame_at((int)h->frame - 1) : NULL);
+    if (!h->ctx)
         return false;
-    }
-    CGLSetCurrentContext(h->cgl);
+    h->frame = frame_slot(bbgl_frame(h->ctx));
+    bbgl_make_current(h->ctx);
     make_framebuffer(h);
     h->sized = false;
     hostgl_resize(h, h->width, h->height);
-    CGLSetCurrentContext(h->cgl);
+    bbgl_make_current(h->ctx);
     size_t tex = glh_saved_texture_bytes(h->group), state = glh_saved_bytes(h);
-    if (!mate) {
+    if (!mate)
         glh_restore_textures(h->group);
-        replay_lists(h->group);
-    }
     glh_restore(h);
     if (h->select)
         glSelectBuffer(h->select_n, h->select);
@@ -3009,10 +2934,10 @@ static bool rebuild(hostgl_ctx *h)
 const char *hostgl_blocker(void)
 {
     const char *why = NULL;
-    CGLContextObj was = CGLGetCurrentContext();
+    bbgl_ctx *was = bbgl_current();
     for (int i = 0; i < MAX_CONTEXTS && !why; i++) {
         hostgl_ctx *h = contexts[i];
-        if (!h || !h->cgl)
+        if (!h || !h->ctx)
             continue; /* resumed and not used yet: as the snapshot had it */
         if (h->in_begin)
             why = "is between glBegin and glEnd (OpenGL)";
@@ -3025,12 +2950,12 @@ const char *hostgl_blocker(void)
         if (why)
             break;
         GLint depth = 0;
-        CGLSetCurrentContext(h->cgl);
+        bbgl_make_current(h->ctx);
         glGetIntegerv(GL_ATTRIB_STACK_DEPTH, &depth);
         if (depth > 0)
             why = "has OpenGL attributes pushed (glPushAttrib)";
     }
-    CGLSetCurrentContext(was);
+    bbgl_make_current(was);
     return why;
 }
 
@@ -3038,18 +2963,19 @@ const char *hostgl_blocker(void)
  * into the machine.  From any thread, the machine standing still. */
 void hostgl_before_hibernate(void)
 {
-    CGLContextObj was = CGLGetCurrentContext();
+    bbgl_ctx *was = bbgl_current();
     for (int i = 0; i < MAX_CONTEXTS; i++) {
         hostgl_ctx *h = contexts[i];
-        if (!h || !h->cgl || h->hib)
+        if (!h || !h->ctx || h->hib)
             continue;
-        CGLLockContext(h->cgl);
-        CGLSetCurrentContext(h->cgl);
+        bbgl_make_current(h->ctx);
         glh_capture(h);
         glh_capture_textures(h->group);
-        CGLUnlockContext(h->cgl);
+        /* the GPU's textures let go of (made again when next drawn with), so
+         * that a resumed program's renderer has none of them */
+        bbgl_release_textures(h->ctx);
     }
-    CGLSetCurrentContext(was);
+    bbgl_make_current(was);
 }
 
 /* Saved, and going on: what was read back let go of where the host still has it. */
@@ -3057,7 +2983,7 @@ void hostgl_after_hibernate(void)
 {
     for (int i = 0; i < MAX_CONTEXTS; i++) {
         hostgl_ctx *h = contexts[i];
-        if (h && h->cgl) {
+        if (h && h->ctx) {
             glh_free(h);
             glh_free_textures(h->group);
         }
@@ -3072,13 +2998,12 @@ void hostgl_after_resume(void)
     int n = 0;
     for (int i = 0; i < MAX_CONTEXTS; i++)
         if (contexts[i]) {
-            contexts[i]->cgl = NULL;
+            contexts[i]->ctx = NULL;
             n++;
         }
     for (int i = 0; i < MAX_QUADRICS; i++)
         quadrics[i] = NULL;
-    if (available > 0)
-        CGLSetCurrentContext(NULL);
+    bbgl_make_current(NULL);
     if (n)
         LOGF(LOG_IDLE, "resume: OpenGL: %d context%s to make again\n", n, n == 1 ? "" : "s");
 }
@@ -3251,10 +3176,7 @@ void hostgl_reset(void)
         quadrics[i] = NULL; /* their contexts are gone */
     }
     cur = NULL;
-    CGLSetCurrentContext(NULL);
-    for (int i = 0; i < MAX_CONTEXTS; i++)
-        if (lates[i].reader)
-            CGLDestroyContext(lates[i].reader);
+    bbgl_make_current(NULL);
     memset(lates, 0, sizeof lates); /* the contexts are gone */
 }
 

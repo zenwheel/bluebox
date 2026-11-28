@@ -5,8 +5,8 @@
  * first branch (or 64 instructions, or an instruction left to the
  * interpreter: sc, the NATIVE opcode, traps, the time base, anything
  * illegal).  The common integer, compare, rotate, load, store (lmw and
- * stmw too), branch, floating-point and condition register instructions
- * become host code; the rest of the user instruction set (string loads
+ * stmw too), branch, floating-point and condition register instructions,
+ * and on a G4 AltiVec's (ppc_jit_vec.h), become host code; the rest of the user instruction set (string loads
  * and stores, lwarx/stwcx., dcbz, divw, the OE forms, other SPRs) is run
  * inside the block by calling the interpreter's ppc_execute for that one
  * instruction.
@@ -95,6 +95,10 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
     snprintf(why, (size_t)whylen, "no JIT on this host");
     return -1;
 }
+int ppc_jit_selftest_vec(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
+{
+    return ppc_jit_selftest(seed, blocks, code_at, scratch, why, whylen);
+}
 
 #else
 
@@ -103,7 +107,7 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, CODE_SIZE = 64 << 20 };
 /* Bumped whenever translated code changes shape (the cache's build). */
-#define TRANSLATOR_VERSION 7
+#define TRANSLATOR_VERSION 8
 
 /* The translator's helpers in the engine's context. */
 enum { H_EXECUTE, H_ST8, H_ST16, H_ST32, H_ICBI };
@@ -483,6 +487,8 @@ static enum kind classify(uint32_t op)
         return K_NATIVE;
     case 16: case 18:
         return K_BRANCH;
+    case 4: /* AltiVec (ppc_jit_vec.h), on a G4 */
+        return ppc_altivec && ppc_vec_insn(op) ? K_NATIVE : K_STOP;
     case 19:
         switch (XO10(op)) {
         case 16: case 528: return K_BRANCH;
@@ -512,6 +518,9 @@ static enum kind classify(uint32_t op)
         }
         case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: case 983:
             return K_NATIVE; /* floating-point loads and stores */
+        case 6: case 38: case 7: case 39: case 71: case 103: case 359: case 135: case 167: case 199:
+        case 231: case 487: case 342: case 374: case 822:
+            return ppc_altivec ? K_NATIVE : K_STOP; /* AltiVec's loads, stores and stream touches */
         case 83: /* mfmsr: the processor's (ppc_msr), which a cached translation can't know */
         case 512: case 595: case 659: case 20: case 150: case 533: case 597: case 661: case 725: case 1014:
             return K_EXEC;
@@ -618,6 +627,11 @@ static void cr_use(uint32_t op, enum kind k, uint8_t *reads, uint8_t *writes)
         }
         return;
     }
+    if (o == 4) { /* a vector compare's Rc form: CR6 */
+        if (!(op & 0x20) && (op & 0x400) && (op & 0xF) == 6)
+            *writes = 0x02;
+        return;
+    }
     if (o == 31 && XO10(op) == 19) { /* mfcr */
         *reads = 0xFF;
         return;
@@ -666,6 +680,7 @@ static bool may_store(uint32_t op, enum kind k)
         switch (XO10(op)) {
         case 151: case 183: case 215: case 247: case 407: case 439: case 662: case 918:
         case 663: case 695: case 727: case 759: case 983:
+        case 135: case 167: case 199: case 231: case 487: /* stvebx ... stvxl */
             return true;
         default:
             return false;
@@ -674,6 +689,8 @@ static bool may_store(uint32_t op, enum kind k)
         return false;
     }
 }
+
+#include "ppc_jit_vec.h"
 
 /* ------------------------------------------------------------------ */
 /* Translation of one instruction */
@@ -1335,11 +1352,21 @@ static bool emit(tctx *t, uint32_t op, uint32_t pc)
         return emit_fp(t, op);
     case 16: case 18:
         return false; /* branches: emit_branch */
+    case 4:
+        return emit_vec4(t, op);
     case 31:
         break;
     default:
         return false;
     }
+    if (classify(op) == K_NATIVE && !arith_xo9(XO9(op)))
+        switch (XO10(op)) {
+        case 6: case 38: case 7: case 39: case 71: case 103: case 359: case 135: case 167: case 199:
+        case 231: case 487: case 342: case 374: case 822:
+            return emit_vec31(t, op);
+        default:
+            break;
+        }
 
     /* Opcode 31 */
     if (arith_xo9(XO9(op))) {
@@ -1669,11 +1696,15 @@ static uint64_t now_ns(void)
     return bb_clock_ns();
 }
 
+/* Whether the translations are a G4's (vector instructions translated)
+ * or a G3's (illegal: left to the interpreter, which says so). */
+BB_HOST static bool jit_g4;
+
 static uint64_t build_id(void)
 {
     char id[256];
-    snprintf(id, sizeof id, "ppc %d %s %s %zu %zu %zu", TRANSLATOR_VERSION, __DATE__, __TIME__, sizeof(ppc_cpu),
-             sizeof(jit_ctx), offsetof(ppc_cpu, cr));
+    snprintf(id, sizeof id, "ppc %d %s %s %zu %zu %zu %s", TRANSLATOR_VERSION, __DATE__, __TIME__, sizeof(ppc_cpu),
+             sizeof(jit_ctx), offsetof(ppc_cpu, cr), jit_g4 ? "g4" : "g3");
     return jit_hash(id, strlen(id), 0);
 }
 
@@ -1862,6 +1893,7 @@ static bool setup(void)
         }
     if (!jit_engine_init(&E, CODE_PPC, 2, CODE_SIZE))
         return false;
+    jit_g4 = ppc_altivec;
     E.build = build_id();
     E.translate = translate;
     E.ctx.helper[H_EXECUTE] = (void *)ppc_execute;
@@ -1888,6 +1920,15 @@ uint64_t ppc_jit_run(ppc_cpu *c, uint64_t max)
         while (!c->halted && !c->stop && c->icount - start < max)
             ppc_step(c);
         return c->icount - start;
+    }
+    if (jit_g4 != ppc_altivec) { /* the processor changed (a test, a new machine) */
+        jit_g4 = ppc_altivec;
+        jit_flush(&E);
+        E.build = build_id();
+        char dir[sizeof E.cache_dir], name[sizeof E.cache_name];
+        memcpy(dir, E.cache_dir, sizeof dir);
+        memcpy(name, E.cache_name, sizeof name);
+        jit_engine_cache(&E, dir, name);
     }
     E.ctx.mem = g_mem;
     /* A trace hook set meanwhile (the debugger's, from a native that
@@ -1979,8 +2020,31 @@ static uint32_t rnd(uint32_t *s)
 /* A random instruction of the kinds translated, writing none of r29-r31
  * (the scratch area's bases and index), its memory operands inside the
  * scratch area. */
+/* A vector instruction (any of opcode 4's, the loads and stores off r31
+ * and r30). */
+static uint32_t random_vec_op(uint32_t *s)
+{
+    if (rnd(s) % 8 == 0) {
+        static const uint32_t x[] = { 6, 38, 7, 39, 71, 103, 359, 135, 167, 199, 231, 487, 342, 822 };
+        uint32_t xo = x[rnd(s) % 14];
+        return 31u << 26 | (rnd(s) % 32) << 21 | 31u << 16 | 30u << 11 | xo << 1;
+    }
+    for (;;) {
+        uint32_t op = 4u << 26 | (rnd(s) & 0x03FFFFFFu);
+        if ((op & 0x7FF) == 1604 && rnd(s) % 4) /* mtvscr, now and then */
+            continue;
+        if (ppc_vec_insn(op))
+            return op;
+    }
+}
+
+/* Vector instructions are among those random_op makes (most of them). */
+BB_HOST static bool selftest_vec;
+
 static uint32_t random_op(uint32_t *s)
 {
+    if (selftest_vec && rnd(s) % 4)
+        return random_vec_op(s);
     for (;;) {
         uint32_t r = rnd(s);
         uint32_t d = rnd(s) % 29, a = rnd(s) % 32, b = rnd(s) % 32, imm = rnd(s) & 0xFFFF;
@@ -2162,7 +2226,45 @@ static int random_chain(uint32_t *s, uint32_t *code, int cap, bool loop)
     return n;
 }
 
+/* A word of a vector register: often a float at an edge (zeros, the
+ * least normal and denormals, infinities, NaNs quiet and signalling with
+ * payloads, the conversions' limits), or an integer at saturation's. */
+static uint32_t random_vword(uint32_t *s)
+{
+    static const uint32_t edge[] = {
+        0x00000000, 0x80000000, 0x00800000, 0x80800000, 0x007FFFFF, 0x807FFFFF, 0x00000001, 0x80000001,
+        0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00000, 0x7F800001, 0x7FA00000, 0xFFBFFFFF, 0x3F800000,
+        0xBF800000, 0x3F000000, 0x3FC00000, 0x40200000, 0xC0200000, 0x4F000000, 0xCF000000, 0x4F800000,
+        0x4EFFFFFF, 0x7F7FFFFF, 0x00FFFFFF, 0x7FFFFFFF, 0x7FFF8000, 0x80007FFF, 0xFFFF0001, 0x00010000,
+    };
+    uint32_t r = rnd(s);
+    switch (rnd(s) % 6) {
+    case 0: return edge[r % (sizeof edge / sizeof edge[0])];
+    case 1: return edge[r % 32] ^ (rnd(s) & 0x0000000F); /* near one */
+    case 2: { /* an ordinary float */
+        float f = (float)(int32_t)r / (float)(1u << (rnd(s) % 24));
+        uint32_t u;
+        memcpy(&u, &f, 4);
+        return u;
+    }
+    case 3: return (r & 0x007FFFFFu) | (rnd(s) & 1 ? 0x80000000u : 0); /* a denormal */
+    case 4: return (uint32_t)(int32_t)(int8_t)r * 0x01010101u ^ (rnd(s) & 0x03030303u); /* small bytes */
+    default: return r;
+    }
+}
+
 static void selftest_watch(gaddr a, uint32_t len) { (void)a, (void)len; }
+
+int ppc_jit_selftest_vec(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
+{
+    bool was = ppc_altivec;
+    ppc_altivec = true;
+    selftest_vec = true;
+    int bad = ppc_jit_selftest(seed, blocks, code_at, scratch, why, whylen);
+    selftest_vec = false;
+    ppc_altivec = was;
+    return bad;
+}
 
 int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
 {
@@ -2252,6 +2354,13 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
             start.ctr = 1 + rnd(&s) % 6;
         start.pc = base;
         start.op_pc = base - 4;
+        for (int v = 0; v < 32; v++)
+            for (int i = 0; i < 4; i++) {
+                uint32_t w = random_vword(&s);
+                for (int k = 0; k < 4; k++)
+                    start.vr[v][4 * i + k] = (uint8_t)(w >> (24 - 8 * k));
+            }
+        start.vscr = (rnd(&s) % 4 ? PPC_VSCR_NJ : 0) | (rnd(&s) % 4 == 0 ? PPC_VSCR_SAT : 0);
         for (uint32_t i = 0; i < AREA; i++)
             before[i] = (uint8_t)rnd(&s);
         for (uint32_t i = 0; i + 8 <= AREA; i += 8) /* some doubles worth loading */
@@ -2298,12 +2407,18 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
                 what = "fpr";
                 which = i;
             }
+        for (int i = 0; i < 32 && !what; i++)
+            if (memcmp(ci.vr[i], cj.vr[i], 16)) {
+                what = "vr";
+                which = i;
+            }
         /* A run the count stops at a block's entry may leave CR fields and
          * FPRF stale where the code there sets them before reading them
          * (what the lookahead leaves out), as it may op_pc and prev_pc;
          * only a run that reached the NATIVE opcode has them all exact. */
         if (!what) {
             if (ci.halted && ci.cr != cj.cr) what = "cr";
+            else if (ci.vscr != cj.vscr) what = "vscr";
             else if (ci.xer != cj.xer) what = "xer";
             else if (ci.lr != cj.lr) what = "lr";
             else if (ci.ctr != cj.ctr) what = "ctr";
@@ -2324,7 +2439,14 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
                 int at = snprintf(why, (size_t)whylen, "block %d (%s%s%s, %d words, %llu of %llu run): %s", iter,
                                   chained ? "chained" : "one block", loop ? ", a loop" : "", base != code_at ? ", among the stores" : "", words,
                                   (unsigned long long)ci.icount, (unsigned long long)count, what);
-                if (which >= 0)
+                if (which >= 0 && what[0] == 'v') {
+                    at += snprintf(why + at, (size_t)(whylen - at), "%d ", which);
+                    for (int k = 0; k < 16; k++)
+                        at += snprintf(why + at, (size_t)(whylen - at), "%02X", ci.vr[which][k]);
+                    at += snprintf(why + at, (size_t)(whylen - at), " vs ");
+                    for (int k = 0; k < 16; k++)
+                        at += snprintf(why + at, (size_t)(whylen - at), "%02X", cj.vr[which][k]);
+                } else if (which >= 0)
                     at += snprintf(why + at, (size_t)(whylen - at), "%d %016llX vs %016llX", which,
                                    (unsigned long long)(what[0] == 'g' ? ci.gpr[which] : ci.fpr[which]),
                                    (unsigned long long)(what[0] == 'g' ? cj.gpr[which] : cj.fpr[which]));
@@ -2332,6 +2454,8 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
                     at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.cr, cj.cr);
                 else if (!strcmp(what, "xer"))
                     at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.xer, cj.xer);
+                else if (!strcmp(what, "vscr"))
+                    at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.vscr, cj.vscr);
                 else if (!strcmp(what, "fpscr"))
                     at += snprintf(why + at, (size_t)(whylen - at), " %08X vs %08X", ci.fpscr, cj.fpscr);
                 for (int i = 0; i < words && at < whylen - 10; i++)

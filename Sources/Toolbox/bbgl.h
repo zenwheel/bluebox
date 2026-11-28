@@ -1,0 +1,78 @@
+/*
+ * Blue Box's own OpenGL 1.2 (with the extensions Apple's OpenGL for Mac OS
+ * 9 had) and GLU's drawing calls, drawn through the Metal renderer (r3d.h):
+ * what Apple's OpenGLLibrary, Conix's aglShdLib and OpenGLUtility give a
+ * program (opengl.c turns the guest's calls into these), with no host
+ * OpenGL.  The calls have OpenGL's own names (bbgl_api.h makes each a
+ * bbgl_ function) and its semantics; a context is an r3d frame (colour,
+ * depth and stencil) and the state of the specification's tables.
+ *
+ * The vertices are transformed, lit, given their texture coordinates and
+ * fog distance on the CPU and drawn by the GPU in clip space (which clips
+ * them); the fragment state goes with each draw (r3d_glstate).  Selection,
+ * feedback, polygon modes other than fill, wide and stippled lines are
+ * clipped on the CPU.  Display lists are opengl.c's records, run again.
+ */
+#ifndef BBGL_H
+#define BBGL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef unsigned int GLenum;
+typedef unsigned char GLboolean;
+typedef unsigned int GLbitfield;
+typedef signed char GLbyte;
+typedef short GLshort;
+typedef int GLint;
+typedef int GLsizei;
+typedef unsigned char GLubyte;
+typedef unsigned short GLushort;
+typedef unsigned int GLuint;
+typedef float GLfloat;
+typedef float GLclampf;
+typedef double GLdouble;
+typedef double GLclampd;
+typedef void GLvoid;
+typedef long GLintptr;
+typedef long GLsizeiptr;
+
+#include "bbgl_enums.h"
+
+/* (named as GLU's own, which opengl.c's saved statics point to) */
+typedef struct GLUquadric GLUquadric;
+typedef struct GLUquadric GLUquadricObj;
+
+#include "bbgl_api.h"
+
+/* A context: its framebuffer (an r3d frame of the drawable's size), with
+ * depth and stencil when asked for, sharing texture objects with `share`
+ * (display lists are opengl.c's). */
+typedef struct bbgl_ctx bbgl_ctx;
+typedef struct r3d_frame r3d_frame;
+
+bool bbgl_available(void);
+/* frame: one kept from before (a resumed program's), or NULL for a new one. */
+bbgl_ctx *bbgl_create(bbgl_ctx *share, int depth_bits, int stencil_bits, r3d_frame *frame);
+void bbgl_destroy(bbgl_ctx *c);
+void bbgl_make_current(bbgl_ctx *c);
+bbgl_ctx *bbgl_current(void);
+/* The framebuffer's size (a new frame when it changes); the frame. */
+void bbgl_resize(bbgl_ctx *c, int width, int height);
+r3d_frame *bbgl_frame(bbgl_ctx *c);
+/* Everything drawn so far sent to the GPU, and read back late into the
+ * frame's buffers (r3d_flush_late): false if it can't be. */
+bool bbgl_flush_late(bbgl_ctx *c);
+/* The GPU's textures let go of (before a snapshot: made again from the
+ * texture objects when next drawn with). */
+void bbgl_release_textures(bbgl_ctx *c);
+/* aglCopyContext: the state groups in mask (glPushAttrib's bits). */
+void bbgl_copy(bbgl_ctx *src, bbgl_ctx *dst, GLbitfield mask);
+
+/* opengl.c's display lists, which bbgl runs: whether list `name` exists in
+ * the current context's group, and running it (its calls made again). */
+bool glh_list_exists(GLuint name);
+void glh_list_run(GLuint name);
+
+#endif

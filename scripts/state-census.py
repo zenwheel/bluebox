@@ -77,7 +77,7 @@ HOST_NAMES = re.compile(
     r'sqlite3|objc_object|^id$|NSObject|MTL|CGContext|CGImage|CGColor|CGPath|CVPixel|CVBuffer|'
     r'VTDecompression|CMFormat|CMSample|CMBlock|mach_port|io_object|IONotification|'
     r'z_stream|internal_state|UConverter|UBreak|ifaddrs|addrinfo|xpc_|NSWindow|NSView|_IO_FILE|'
-    r'CGL\w+Obj|_CGLContext|_CGLPixel|_CGLPBuffer|SecTrust|SSL|regex_t|iconv_t|_xmlDoc)')
+    r'CGL\w+Obj|_CGLContext|_CGLPixel|_CGLPBuffer|^bbgl_ctx$|SecTrust|SSL|regex_t|iconv_t|_xmlDoc)')
 SYNC_NAMES = re.compile(r'(pthread_mutex|pthread_cond|pthread_once|pthread_rwlock|os_unfair_lock|'
                         r'_opaque_pthread_mutex_t|_opaque_pthread_cond_t|dispatch_once|semaphore_t|'
                         r'_opaque_pthread_once|_opaque_pthread_rwlock)')

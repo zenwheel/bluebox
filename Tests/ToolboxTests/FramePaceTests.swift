@@ -164,5 +164,41 @@ extension BlueBox {
             #expect(r.waits == 0)
             #expect(r.drawn == 0)
         }
+
+        /// But a 3D frame put on the screen costs nothing on it (the library's
+        /// and the GPU's work are the host's), so a second one from the same
+        /// drawable within a tick moves the clock on to the next tick, as a
+        /// swap waiting for the refresh would: at most sixty a second.  Other
+        /// drawables' frames, frames elsewhere and the wall clock don't.
+        @Test func threeDFramesTakeATickOnTheInstructionClock() throws {
+            let loop = button
+            _ = try run(drawSetup + loop + [back(loop.count)], seconds: 0.01, realtime: false)
+            let tick = { machine_time_ns() * 60 / 1_000_000_000 }
+            pace_reset()
+            let t0 = tick()
+            pace_gpu_frame(1, 0)
+            pace_gpu_frame(2, 0)       // another drawable
+            #expect(tick() == t0)
+            pace_gpu_frame(1, 0)       // the same one again: the next tick
+            #expect(tick() == t0 + 1)
+            pace_gpu_frame(2, 0)       // its first in this tick
+            #expect(tick() == t0 + 1)
+            pace_gpu_frame(1, 0x6000_0000) // not on the screen
+            pace_gpu_frame(1, 0x6000_0000)
+            #expect(tick() == t0 + 1)
+            for _ in 0..<10 { pace_gpu_frame(3, 0) }
+            #expect(tick() == t0 + 10, "\(tick() - t0)")
+            machine_set_frame_pacing(false)
+            pace_gpu_frame(3, 0)
+            pace_gpu_frame(3, 0)
+            machine_set_frame_pacing(true)
+            #expect(tick() == t0 + 10)
+            machine_set_realtime(true)
+            let w0 = tick()
+            pace_gpu_frame(4, 0)
+            pace_gpu_frame(4, 0)
+            #expect(tick() - w0 <= 1)
+            machine_set_realtime(false)
+        }
     }
 }

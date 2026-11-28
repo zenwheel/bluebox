@@ -82,8 +82,6 @@ let package = Package(
                                  // EtherTalk: an interface's own Ethernet address
                                  .linkedFramework("IOKit", .when(platforms: [.macOS])),
                                  .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
-                                 // Apple's OpenGL for Mac OS 9, on the host's (opengl.c)
-                                 .linkedFramework("OpenGL", .when(platforms: [.macOS])),
                                  // QuickDraw 3D and RAVE, drawn with Metal (r3d_metal.m)
                                  .linkedFramework("Metal", .when(platforms: [.macOS])),
                                  // The screen shown by the GPU (present_metal.m)

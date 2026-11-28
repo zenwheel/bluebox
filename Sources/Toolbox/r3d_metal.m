@@ -70,7 +70,120 @@ static const char *shader_source =
     "    c.rgb = mix(u.fog_color.rgb, c.rgb, clamp(f, 0.0, 1.0));\n"
     "  }\n"
     "  return c;\n"
+    "}\n"
+    /* OpenGL's (r3d_gl_draw) */
+    "struct GV { float pos[4]; float col[4]; float bcol[4]; float spec[4]; float bspec[4]; float t0[4]; float t1[4];\n"
+    "            float clip[6]; };\n"
+    "struct GOut { float4 pos [[position]]; float4 col; float4 bcol; float4 spec; float4 bspec; float4 t0; float4 t1;\n"
+    "              float clip [[clip_distance]] [6]; float psize [[point_size]]; };\n"
+    "struct GIn { float4 pos [[position]]; float4 col; float4 bcol; float4 spec; float4 bspec; float4 t0; float4 t1; };\n"
+    "struct GU { float2 frame; float psize; int clips; int mode; int two_side; int color_sum; int fog;\n"
+    "            float fog_start; float fog_end; float fog_density; int alpha_func; float alpha_ref; int stipple;\n"
+    "            int point_smooth; int pad; float4 fog_color; int4 dims; int4 base; int4 env; float4 env0; float4 env1;\n"
+    "            uint stipple_bits[32]; };\n"
+    "static float4 f4(const device float *a) { return float4(a[0], a[1], a[2], a[3]); }\n"
+    "vertex GOut gvs(uint i [[vertex_id]], const device GV *v [[buffer(0)]], constant GU &u [[buffer(1)]]) {\n"
+    "  const device GV &a = v[i]; GOut o;\n"
+    "  float4 p = f4(a.pos);\n"
+    "  o.pos = float4(p.x, p.y, (p.z + p.w) * 0.5, p.w);\n"
+    "  o.col = f4(a.col); o.bcol = f4(a.bcol); o.spec = f4(a.spec); o.bspec = f4(a.bspec);\n"
+    "  o.t0 = f4(a.t0); o.t1 = f4(a.t1);\n"
+    "  for (int k = 0; k < 6; k++) o.clip[k] = k < u.clips ? a.clip[k] : 1.0;\n"
+    "  o.psize = u.psize;\n"
+    "  return o;\n"
+    "}\n"
+    "static float4 genv(float4 c, float4 t, int base, int env, float4 cc) {\n"
+    "  float3 rgb = c.rgb, tc = t.rgb; float a = c.a, ta = t.a, l = t.r;\n"
+    "  if (env == 1) {\n" /* replace */
+    "    if (base == 0) a = ta;\n"
+    "    else if (base == 1) rgb = float3(l);\n"
+    "    else if (base == 2) { rgb = float3(l); a = ta; }\n"
+    "    else if (base == 3) { rgb = float3(l); a = l; }\n"
+    "    else if (base == 4) rgb = tc;\n"
+    "    else { rgb = tc; a = ta; }\n"
+    "  } else if (env == 2) {\n" /* decal */
+    "    if (base == 4) rgb = tc;\n"
+    "    else if (base == 5) rgb = mix(c.rgb, tc, ta);\n"
+    "  } else if (env == 3) {\n" /* blend */
+    "    if (base == 0) a = c.a * ta;\n"
+    "    else if (base == 1 || base == 2) { rgb = mix(c.rgb, cc.rgb, float3(l)); if (base == 2) a = c.a * ta; }\n"
+    "    else if (base == 3) { rgb = mix(c.rgb, cc.rgb, float3(l)); a = mix(c.a, cc.a, l); }\n"
+    "    else { rgb = mix(c.rgb, cc.rgb, tc); if (base == 5) a = c.a * ta; }\n"
+    "  } else if (env == 4) {\n" /* add */
+    "    if (base == 0) a = c.a * ta;\n"
+    "    else if (base == 1 || base == 2) { rgb = c.rgb + l; if (base == 2) a = c.a * ta; }\n"
+    "    else if (base == 3) { rgb = c.rgb + l; a = c.a + l; }\n"
+    "    else { rgb = c.rgb + tc; if (base == 5) a = c.a * ta; }\n"
+    "  } else {\n" /* modulate */
+    "    if (base == 0) a = c.a * ta;\n"
+    "    else if (base == 1 || base == 2) { rgb = c.rgb * l; if (base == 2) a = c.a * ta; }\n"
+    "    else if (base == 3) { rgb = c.rgb * l; a = c.a * l; }\n"
+    "    else { rgb = c.rgb * tc; if (base == 5) a = c.a * ta; }\n"
+    "  }\n"
+    "  return clamp(float4(rgb, a), 0.0, 1.0);\n"
+    "}\n"
+    "fragment float4 gfs(GIn in [[stage_in]], bool front [[front_facing]], float2 pc [[point_coord]],\n"
+    "                    constant GU &u [[buffer(1)]], texture2d<float> t0 [[texture(0)]],\n"
+    "                    texture2d<float> t1 [[texture(1)]], texture3d<float> v0 [[texture(2)]],\n"
+    "                    texture3d<float> v1 [[texture(3)]], sampler s0 [[sampler(0)]], sampler s1 [[sampler(1)]]) {\n"
+    "  if (u.stipple) {\n"
+    "    uint x = uint(in.pos.x), y = uint(max(u.frame.y - in.pos.y, 0.0));\n"
+    "    if (!((u.stipple_bits[y & 31] >> (31 - (x & 31))) & 1)) discard_fragment();\n"
+    "  }\n"
+    "  if (u.point_smooth && length(pc - 0.5) > 0.5) discard_fragment();\n"
+    "  bool back = u.two_side && !front;\n"
+    "  float4 c = back ? in.bcol : in.col;\n"
+    "  if (u.mode == 3) return c;\n"
+    "  if (u.mode == 1) c = t0.sample(s0, in.t0.xy);\n"
+    "  else if (u.mode == 2) { if (t0.sample(s0, in.t0.xy).a < 0.5) discard_fragment(); }\n"
+    "  else {\n"
+    "    if (u.dims.x) {\n"
+    "      float4 t = u.dims.x == 3 ? v0.sample(s0, in.t0.xyz / in.t0.w) : t0.sample(s0, in.t0.xy / in.t0.w);\n"
+    "      c = genv(c, t, u.base.x, u.env.x, u.env0);\n"
+    "    }\n"
+    "    if (u.dims.y) {\n"
+    "      float4 t = u.dims.y == 3 ? v1.sample(s1, in.t1.xyz / in.t1.w) : t1.sample(s1, in.t1.xy / in.t1.w);\n"
+    "      c = genv(c, t, u.base.y, u.env.y, u.env1);\n"
+    "    }\n"
+    "    if (u.color_sum) c.rgb = clamp(c.rgb + (back ? in.bspec.rgb : in.spec.rgb), 0.0, 1.0);\n"
+    "  }\n"
+    "  if (u.fog) {\n"
+    "    float d = abs(in.spec.w), f = 1.0;\n"
+    "    if (u.fog == 1) f = u.fog_end != u.fog_start ? (u.fog_end - d) / (u.fog_end - u.fog_start) : 1.0;\n"
+    "    else if (u.fog == 2) f = exp(-u.fog_density * d);\n"
+    "    else f = exp(-(u.fog_density * d) * (u.fog_density * d));\n"
+    "    c.rgb = mix(u.fog_color.rgb, c.rgb, clamp(f, 0.0, 1.0));\n"
+    "  }\n"
+    "  bool pass = true;\n"
+    "  switch (u.alpha_func) {\n"
+    "  case 1: pass = false; break;\n"
+    "  case 2: pass = c.a < u.alpha_ref; break;\n"
+    "  case 3: pass = c.a == u.alpha_ref; break;\n"
+    "  case 4: pass = c.a <= u.alpha_ref; break;\n"
+    "  case 5: pass = c.a > u.alpha_ref; break;\n"
+    "  case 6: pass = c.a != u.alpha_ref; break;\n"
+    "  case 7: pass = c.a >= u.alpha_ref; break;\n"
+    "  default: break;\n"
+    "  }\n"
+    "  if (!pass) discard_fragment();\n"
+    "  return c;\n"
     "}\n";
+
+/* OpenGL's uniforms, as the shader's GU. */
+typedef struct {
+    float frame[2], psize;
+    int32_t clips, mode, two_side, color_sum, fog;
+    float fog_start, fog_end, fog_density;
+    int32_t alpha_func;
+    float alpha_ref;
+    int32_t stipple, point_smooth, pad;
+    float fog_color[4];
+    int32_t dims[4], base[4], env[4];
+    float env_color[2][4];
+    uint32_t stipple_bits[32];
+} gl_uniforms;
+_Static_assert(sizeof(gl_uniforms) == 288, "the shader's GU");
+_Static_assert(sizeof(r3d_glvertex) == 34 * 4, "the shader's GV");
 
 typedef struct {
     float view[2];
@@ -84,10 +197,11 @@ typedef struct {
     float fog_color[4];
 } uniforms;
 
-enum { CMD_DRAW, CMD_CLEAR };
+enum { CMD_DRAW, CMD_CLEAR, CMD_GL };
 
 typedef struct {
     int kind;
+    int glstate; /* CMD_GL: its state, in the frame's glstates */
     r3d_state s;
     int primitive, first, count;
     int x0, y0, x1, y1;
@@ -121,6 +235,15 @@ typedef struct {
      * one buffer for each late slot (free again once its frame is
      * collected) and one for the frames waited for. */
     id<MTLBuffer> vbuf[R3D_LATE_FRAMES + 1];
+    /* OpenGL's: a stencil buffer (with the depth's), its draws' vertices
+     * and states, their buffers as vbuf's. */
+    bool gl, stencil;
+    id<MTLBuffer> stencilback;
+    r3d_glvertex *glverts;
+    int nglverts, capglverts;
+    r3d_glstate *glstates;
+    int nglstates, capglstates;
+    id<MTLBuffer> glvbuf[R3D_LATE_FRAMES + 1];
 }
 @end
 @implementation R3DFrame
@@ -129,6 +252,8 @@ enum { SRC_CLEAR, SRC_BUFFER, SRC_TEXTURE };
 {
     bb_host_free(verts);
     bb_host_free(cmds);
+    bb_host_free(glverts);
+    bb_host_free(glstates);
 }
 @end
 
@@ -143,6 +268,13 @@ static id<MTLRenderPipelineState> gl_pipelines[GL_FACTORS][GL_FACTORS];
 static id<MTLDepthStencilState> depth_states[9][2];
 static id<MTLSamplerState> samplers[2][2][2];
 static id<MTLTexture> white; /* bound when nothing is textured */
+/* OpenGL's: its shaders, and its pipelines, depth and stencil states and
+ * samplers as first wanted, by their settings. */
+static id<MTLFunction> gl_vs, gl_fs;
+static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *gl_pipes;
+static NSMutableDictionary<NSNumber *, id<MTLDepthStencilState>> *gl_depths;
+static NSMutableDictionary<NSNumber *, id<MTLSamplerState>> *gl_samplers;
+static id<MTLTexture> white3d;
 static int available = -1;
 
 enum { MAX_TEXTURES = R3D_MAX_TEXTURES, MAX_FRAMES = R3D_MAX_FRAMES };
@@ -262,7 +394,21 @@ bool r3dh_available(void)
                     d.tAddressMode = cv ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
                     samplers[lin][cu][cv] = [device newSamplerStateWithDescriptor:d];
                 }
+        gl_vs = [lib newFunctionWithName:@"gvs"];
+        gl_fs = [lib newFunctionWithName:@"gfs"];
+        if (!gl_vs || !gl_fs)
+            return false;
+        gl_pipes = [NSMutableDictionary new];
+        gl_depths = [NSMutableDictionary new];
+        gl_samplers = [NSMutableDictionary new];
         uint32_t px = 0xFFFFFFFF;
+        MTLTextureDescriptor *td3 = [MTLTextureDescriptor new];
+        td3.textureType = MTLTextureType3D;
+        td3.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        td3.width = td3.height = td3.depth = 1;
+        white3d = [device newTextureWithDescriptor:td3];
+        [white3d replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1) mipmapLevel:0 slice:0 withBytes:&px bytesPerRow:4
+                 bytesPerImage:4];
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                       width:1
                                                                                      height:1
@@ -309,6 +455,32 @@ void r3dh_frame_drop(int slot)
 {
     if (slot >= 0 && slot < MAX_FRAMES)
         frames[slot] = nil;
+}
+
+bool r3dh_frame_make_gl(int slot, int width, int height, bool stencil)
+{
+    if (!r3dh_frame_make(slot, width, height))
+        return false;
+    R3DFrame *f = frames[slot];
+    f->gl = true;
+    f->stencil = stencil;
+    if (stencil) {
+        MTLTextureDescriptor *dd =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                               width:(NSUInteger)width
+                                                              height:(NSUInteger)height
+                                                           mipmapped:NO];
+        dd.usage = MTLTextureUsageRenderTarget;
+        dd.storageMode = MTLStorageModePrivate;
+        f->depth = [device newTextureWithDescriptor:dd];
+        f->stencilback = [device newBufferWithLength:(NSUInteger)width * (NSUInteger)height
+                                             options:MTLResourceStorageModeShared];
+        if (!f->depth || !f->stencilback) {
+            frames[slot] = nil;
+            return false;
+        }
+    }
+    return true;
 }
 
 bool r3dh_frame_live(int slot) { return slot >= 0 && slot < MAX_FRAMES && frames[slot] != nil; }
@@ -401,6 +573,54 @@ void r3dh_draw(int slot, const r3d_state *s, int primitive, const r3d_vertex *v,
     o->nverts += count;
 }
 
+void r3dh_gl_draw(int slot, const r3d_glstate *s, int primitive, const r3d_glvertex *v, int count)
+{
+    R3DFrame *o = frame(slot);
+    if (!o || count <= 0)
+        return;
+    if (o->nglverts + count > o->capglverts) {
+        int cap = o->capglverts ? o->capglverts : 1024;
+        while (cap < o->nglverts + count)
+            cap *= 2;
+        r3d_glvertex *n = bb_host_realloc(o->glverts, (size_t)cap * sizeof *n);
+        if (!n)
+            return;
+        o->glverts = n;
+        o->capglverts = cap;
+    }
+    /* A state like the last draw's is that one's; runs of one state and
+     * primitive, one draw. */
+    int st = o->nglstates - 1;
+    if (st < 0 || memcmp(&o->glstates[st], s, sizeof *s)) {
+        if (o->nglstates == o->capglstates) {
+            int cap = o->capglstates ? o->capglstates * 2 : 64;
+            r3d_glstate *n = bb_host_realloc(o->glstates, (size_t)cap * sizeof *n);
+            if (!n)
+                return;
+            o->glstates = n;
+            o->capglstates = cap;
+        }
+        st = o->nglstates++;
+        o->glstates[st] = *s;
+    }
+    command *last = o->ncmds ? &o->cmds[o->ncmds - 1] : NULL;
+    if (last && last->kind == CMD_GL && last->glstate == st && last->primitive == primitive &&
+        last->first + last->count == o->nglverts) {
+        last->count += count;
+    } else {
+        command *c = new_command(o);
+        if (!c)
+            return;
+        c->kind = CMD_GL;
+        c->glstate = st;
+        c->primitive = primitive;
+        c->first = o->nglverts;
+        c->count = count;
+    }
+    memcpy(o->glverts + o->nglverts, v, (size_t)count * sizeof *v);
+    o->nglverts += count;
+}
+
 static MTLClearColor clear_color(uint32_t argb)
 {
     return MTLClearColorMake(((argb >> 16) & 0xFF) / 255.0, ((argb >> 8) & 0xFF) / 255.0, (argb & 0xFF) / 255.0,
@@ -429,6 +649,230 @@ static void encode_clear(R3DFrame *o, id<MTLRenderCommandEncoder> e, const comma
     if (!c->color) /* depth alone */
         [e setRenderPipelineState:depth_only];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+}
+
+/* ---- OpenGL's draws ---- */
+
+
+/* OpenGL's blend factors: GL_ZERO, GL_ONE, 0x300-0x308, the constant
+ * colour's 0x8001-0x8004. */
+static MTLBlendFactor gl_blend_factor(int f)
+{
+    switch (f) {
+    case 0: return MTLBlendFactorZero;
+    case 0x300: return MTLBlendFactorSourceColor;
+    case 0x301: return MTLBlendFactorOneMinusSourceColor;
+    case 0x302: return MTLBlendFactorSourceAlpha;
+    case 0x303: return MTLBlendFactorOneMinusSourceAlpha;
+    case 0x304: return MTLBlendFactorDestinationAlpha;
+    case 0x305: return MTLBlendFactorOneMinusDestinationAlpha;
+    case 0x306: return MTLBlendFactorDestinationColor;
+    case 0x307: return MTLBlendFactorOneMinusDestinationColor;
+    case 0x308: return MTLBlendFactorSourceAlphaSaturated;
+    case 0x8001: return MTLBlendFactorBlendColor;
+    case 0x8002: return MTLBlendFactorOneMinusBlendColor;
+    case 0x8003: return MTLBlendFactorBlendAlpha;
+    case 0x8004: return MTLBlendFactorOneMinusBlendAlpha;
+    default: return MTLBlendFactorOne;
+    }
+}
+
+static MTLBlendOperation gl_blend_op(int e)
+{
+    switch (e) {
+    case 0x8007: return MTLBlendOperationMin;
+    case 0x8008: return MTLBlendOperationMax;
+    case 0x800A: return MTLBlendOperationSubtract;
+    case 0x800B: return MTLBlendOperationReverseSubtract;
+    default: return MTLBlendOperationAdd;
+    }
+}
+
+static id<MTLRenderPipelineState> gl_pipeline(const r3d_glstate *s, bool stencil)
+{
+    uint64_t key = (uint64_t)(s->color_mask & 15) | (uint64_t)stencil << 4;
+    if (s->blend)
+        key |= 1u << 5 | (uint64_t)s->blend_src << 8 | (uint64_t)s->blend_dst << 24 | (uint64_t)s->blend_eq << 40;
+    NSNumber *k = @(key);
+    id<MTLRenderPipelineState> p = gl_pipes[k];
+    if (p)
+        return p;
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = gl_vs;
+    d.fragmentFunction = gl_fs;
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.depthAttachmentPixelFormat = stencil ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float;
+    if (stencil)
+        d.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
+    c.writeMask = ((s->color_mask & 1) ? MTLColorWriteMaskRed : 0) | ((s->color_mask & 2) ? MTLColorWriteMaskGreen : 0) |
+                  ((s->color_mask & 4) ? MTLColorWriteMaskBlue : 0) | ((s->color_mask & 8) ? MTLColorWriteMaskAlpha : 0);
+    if (s->blend) {
+        c.blendingEnabled = YES;
+        c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = gl_blend_factor(s->blend_src);
+        c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = gl_blend_factor(s->blend_dst);
+        c.rgbBlendOperation = c.alphaBlendOperation = gl_blend_op(s->blend_eq);
+    }
+    NSError *err = nil;
+    p = [device newRenderPipelineStateWithDescriptor:d error:&err];
+    if (p)
+        gl_pipes[k] = p;
+    return p;
+}
+
+static MTLCompareFunction gl_compare(int f)
+{
+    static const MTLCompareFunction fns[8] = {
+        MTLCompareFunctionNever,   MTLCompareFunctionLess,     MTLCompareFunctionEqual,
+        MTLCompareFunctionLessEqual, MTLCompareFunctionGreater, MTLCompareFunctionNotEqual,
+        MTLCompareFunctionGreaterEqual, MTLCompareFunctionAlways,
+    };
+    return fns[f & 7];
+}
+
+static MTLStencilOperation gl_stencil_op(int o)
+{
+    static const MTLStencilOperation ops[6] = {
+        MTLStencilOperationKeep, MTLStencilOperationZero, MTLStencilOperationReplace,
+        MTLStencilOperationIncrementClamp, MTLStencilOperationDecrementClamp, MTLStencilOperationInvert,
+    };
+    return ops[o < 6 ? o : 0];
+}
+
+static id<MTLDepthStencilState> gl_depth(const r3d_glstate *s, bool stencil)
+{
+    uint64_t key = 0;
+    if (s->depth_test)
+        key = 1 | (uint64_t)(s->depth_func & 7) << 1 | (uint64_t)(s->depth_write != 0) << 4;
+    if (stencil && s->stencil_test)
+        key |= 1u << 5 | (uint64_t)(s->stencil_func & 7) << 6 | (uint64_t)s->stencil_ops[0] << 9 |
+               (uint64_t)s->stencil_ops[1] << 12 | (uint64_t)s->stencil_ops[2] << 15 | (uint64_t)s->stencil_mask << 18 |
+               (uint64_t)s->stencil_write << 26;
+    NSNumber *k = @(key);
+    id<MTLDepthStencilState> d = gl_depths[k];
+    if (d)
+        return d;
+    MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
+    /* No depth test: neither tested nor written, as OpenGL has it. */
+    dd.depthCompareFunction = s->depth_test ? gl_compare(s->depth_func) : MTLCompareFunctionAlways;
+    dd.depthWriteEnabled = s->depth_test && s->depth_write;
+    if (stencil && s->stencil_test) {
+        MTLStencilDescriptor *st = [MTLStencilDescriptor new];
+        st.stencilCompareFunction = gl_compare(s->stencil_func);
+        st.stencilFailureOperation = gl_stencil_op(s->stencil_ops[0]);
+        st.depthFailureOperation = gl_stencil_op(s->stencil_ops[1]);
+        st.depthStencilPassOperation = gl_stencil_op(s->stencil_ops[2]);
+        st.readMask = s->stencil_mask;
+        st.writeMask = s->stencil_write;
+        dd.frontFaceStencil = st;
+        dd.backFaceStencil = st;
+    }
+    d = [device newDepthStencilStateWithDescriptor:dd];
+    if (d)
+        gl_depths[k] = d;
+    return d;
+}
+
+static id<MTLSamplerState> gl_sampler(const r3d_glunit *u)
+{
+    uint64_t key = (uint64_t)u->min | (uint64_t)u->mag << 4 | (uint64_t)u->wrap[0] << 8 | (uint64_t)u->wrap[1] << 10 |
+                   (uint64_t)u->wrap[2] << 12;
+    NSNumber *k = @(key);
+    id<MTLSamplerState> sm = gl_samplers[k];
+    if (sm)
+        return sm;
+    MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+    d.magFilter = u->mag ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    /* nearest, linear, then nearest/linear by mipmap nearest/linear */
+    static const int minf[6] = { 0, 1, 0, 1, 0, 1 }, mipf[6] = { -1, -1, 0, 0, 1, 1 };
+    int m = u->min < 6 ? u->min : 1;
+    d.minFilter = minf[m] ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    d.mipFilter = mipf[m] < 0 ? MTLSamplerMipFilterNotMipmapped : mipf[m] ? MTLSamplerMipFilterLinear
+                                                                         : MTLSamplerMipFilterNearest;
+    MTLSamplerAddressMode modes[3];
+    for (int i = 0; i < 3; i++)
+        modes[i] = u->wrap[i] ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
+    d.sAddressMode = modes[0];
+    d.tAddressMode = modes[1];
+    d.rAddressMode = modes[2];
+    sm = [device newSamplerStateWithDescriptor:d];
+    if (sm)
+        gl_samplers[k] = sm;
+    return sm;
+}
+
+/* A GL draw encoded; false if it draws nothing (an empty scissor box,
+ * both faces culled). */
+static void encode_gl(R3DFrame *o, id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, const command *c)
+{
+    const r3d_glstate *s = &o->glstates[c->glstate];
+    if (c->primitive == R3D_TRIANGLES && s->cull == 3)
+        return;
+    id<MTLRenderPipelineState> p = gl_pipeline(s, o->stencil);
+    id<MTLDepthStencilState> ds = gl_depth(s, o->stencil);
+    if (!p || !ds || !vb)
+        return;
+    int W = o->width, H = o->height;
+    if (s->scissor) {
+        int x0 = s->sx < 0 ? 0 : s->sx, y0 = s->sy < 0 ? 0 : s->sy;
+        int x1 = s->sx + s->sw > W ? W : s->sx + s->sw, y1 = s->sy + s->sh > H ? H : s->sy + s->sh;
+        if (x1 <= x0 || y1 <= y0)
+            return;
+        [e setScissorRect:(MTLScissorRect){ (NSUInteger)x0, (NSUInteger)(H - y1), (NSUInteger)(x1 - x0),
+                                            (NSUInteger)(y1 - y0) }];
+    } else {
+        [e setScissorRect:(MTLScissorRect){ 0, 0, (NSUInteger)W, (NSUInteger)H }];
+    }
+    [e setViewport:(MTLViewport){ s->vx, (double)H - s->vy - s->vh, s->vw, s->vh, s->near, s->far }];
+    [e setRenderPipelineState:p];
+    [e setDepthStencilState:ds];
+    if (o->stencil)
+        [e setStencilReferenceValue:s->stencil_ref];
+    [e setCullMode:s->cull == 1 ? MTLCullModeFront : s->cull == 2 ? MTLCullModeBack : MTLCullModeNone];
+    [e setFrontFacingWinding:s->front_ccw ? MTLWindingCounterClockwise : MTLWindingClockwise];
+    [e setDepthBias:s->offset ? s->offset_units : 0 slopeScale:s->offset ? s->offset_factor : 0 clamp:0];
+    [e setBlendColorRed:s->blend_color[0] green:s->blend_color[1] blue:s->blend_color[2] alpha:s->blend_color[3]];
+    gl_uniforms u;
+    memset(&u, 0, sizeof u);
+    u.frame[0] = (float)W;
+    u.frame[1] = (float)H;
+    u.psize = s->point_size > 0 ? s->point_size : 1;
+    u.clips = s->clips;
+    u.mode = s->mode;
+    u.two_side = s->two_side;
+    u.color_sum = s->color_sum;
+    u.fog = s->fog;
+    u.fog_start = s->fog_start;
+    u.fog_end = s->fog_end;
+    u.fog_density = s->fog_density;
+    memcpy(u.fog_color, s->fog_color, sizeof u.fog_color);
+    u.alpha_func = s->alpha_func;
+    u.alpha_ref = s->alpha_ref;
+    u.stipple = s->stipple;
+    u.point_smooth = s->point_smooth && c->primitive == R3D_POINTS;
+    if (s->stipple)
+        memcpy(u.stipple_bits, s->stipple_bits, sizeof u.stipple_bits);
+    for (int k = 0; k < R3D_GL_UNITS; k++) {
+        const r3d_glunit *t = &s->unit[k];
+        id<MTLTexture> tex = t->texture > 0 && t->texture < MAX_TEXTURES ? textures[t->texture] : nil;
+        bool three = tex && tex.textureType == MTLTextureType3D;
+        u.dims[k] = tex ? (three ? 3 : 2) : 0;
+        u.base[k] = t->base;
+        u.env[k] = t->env;
+        memcpy(u.env_color[k], t->env_color, sizeof u.env_color[k]);
+        [e setFragmentTexture:tex && !three ? tex : white atIndex:(NSUInteger)k];
+        [e setFragmentTexture:three ? tex : white3d atIndex:(NSUInteger)(2 + k)];
+        id<MTLSamplerState> sm = gl_sampler(t);
+        if (sm)
+            [e setFragmentSamplerState:sm atIndex:(NSUInteger)k];
+    }
+    [e setVertexBuffer:vb offset:(NSUInteger)c->first * sizeof(r3d_glvertex) atIndex:0];
+    [e setVertexBytes:&u length:sizeof u atIndex:1];
+    [e setFragmentBytes:&u length:sizeof u atIndex:1];
+    MTLPrimitiveType pt = c->primitive == R3D_LINES    ? MTLPrimitiveTypeLine
+                          : c->primitive == R3D_POINTS ? MTLPrimitiveTypePoint
+                                                       : MTLPrimitiveTypeTriangle;
+    [e drawPrimitives:pt vertexStart:0 vertexCount:(NSUInteger)c->count];
 }
 
 static const uint32_t *collect(R3DFrame *o);
@@ -465,7 +909,8 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
                           toTexture:o->depth
                    destinationSlice:0
                    destinationLevel:0
-                  destinationOrigin:MTLOriginMake(0, 0, 0)];
+                  destinationOrigin:MTLOriginMake(0, 0, 0)
+                            options:o->stencil ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone];
             [b endEncoding];
         }
         if (o->color_src == SRC_BUFFER) {
@@ -490,7 +935,26 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
         rp.depthAttachment.loadAction = o->depth_src == SRC_CLEAR ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.depthAttachment.clearDepth = o->clear_z;
         rp.depthAttachment.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
+        if (o->stencil) {
+            rp.stencilAttachment.texture = o->depth;
+            rp.stencilAttachment.loadAction = o->depth_src == SRC_TEXTURE ? MTLLoadActionLoad : MTLLoadActionClear;
+            rp.stencilAttachment.clearStencil = 0;
+            rp.stencilAttachment.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
+        }
         id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+        id<MTLBuffer> glvb = nil;
+        if (o->nglverts) {
+            NSUInteger len = (NSUInteger)o->nglverts * sizeof(r3d_glvertex);
+            if (o->glvbuf[vslot].length < len) {
+                NSUInteger cap = 64 * sizeof(r3d_glvertex);
+                while (cap < len)
+                    cap *= 2;
+                o->glvbuf[vslot] = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
+            }
+            glvb = o->glvbuf[vslot];
+            if (glvb)
+                memcpy([glvb contents], o->glverts, len);
+        }
         id<MTLBuffer> vb = nil;
         if (o->nverts) {
             NSUInteger len = (NSUInteger)o->nverts * sizeof(r3d_vertex);
@@ -509,6 +973,10 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
             const command *c = &o->cmds[i];
             if (c->kind == CMD_CLEAR) {
                 encode_clear(o, e, c);
+                continue;
+            }
+            if (c->kind == CMD_GL) {
+                encode_gl(o, e, glvb, c);
                 continue;
             }
             const r3d_state *s = &c->s;
@@ -561,14 +1029,17 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
                             toBuffer:o->depthback
                    destinationOffset:0
               destinationBytesPerRow:w * 4
-            destinationBytesPerImage:w * h * 4];
+            destinationBytesPerImage:w * h * 4
+                             options:o->stencil ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone];
         [b endEncoding];
         [cb commit];
         if (late) {
             int k = (o->late_first + o->nlate) % R3D_LATE_FRAMES;
             o->late_cb[k] = cb;
             o->nlate++;
-            o->nverts = o->ncmds = 0;
+            o->nverts = o->ncmds = o->nglverts = o->nglstates = 0;
+            if (keep)
+                o->color_src = o->depth_src = SRC_TEXTURE;
             return;
         }
         [cb waitUntilCompleted];
@@ -576,7 +1047,7 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
             memcpy(pixels, [o->readback contents], w * h * 4);
         if (depth_out)
             memcpy(depth_out, [o->depthback contents], w * h * 4);
-        o->nverts = o->ncmds = 0;
+        o->nverts = o->ncmds = o->nglverts = o->nglstates = 0;
         if (keep)
             o->color_src = o->depth_src = SRC_TEXTURE;
     }
@@ -594,6 +1065,75 @@ void r3dh_end_late(int slot)
     R3DFrame *o = frame(slot);
     if (o)
         run(o, false, NULL, NULL, true);
+}
+
+void r3dh_flush_late(int slot)
+{
+    R3DFrame *o = frame(slot);
+    if (o)
+        run(o, true, NULL, NULL, true);
+}
+
+void r3dh_read_stencil(int slot, uint8_t *stencil)
+{
+    R3DFrame *o = frame(slot);
+    if (!o)
+        return;
+    size_t n = (size_t)o->width * (size_t)o->height;
+    if (!o->stencil) {
+        memset(stencil, 0, n);
+        return;
+    }
+    run(o, true, NULL, NULL, false);
+    @autoreleasepool {
+        NSUInteger w = (NSUInteger)o->width, h = (NSUInteger)o->height;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        [b copyFromTexture:o->depth
+                     sourceSlice:0
+                     sourceLevel:0
+                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                      sourceSize:MTLSizeMake(w, h, 1)
+                        toBuffer:o->stencilback
+               destinationOffset:0
+          destinationBytesPerRow:w
+        destinationBytesPerImage:w * h
+                         options:MTLBlitOptionStencilFromDepthStencil];
+        [b endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        memcpy(stencil, [o->stencilback contents], n);
+    }
+}
+
+/* The stencil replaced: what was drawn before sent first (and the buffers
+ * cleared, if nothing had been), then the bytes copied in. */
+void r3dh_write_stencil(int slot, const uint8_t *stencil)
+{
+    R3DFrame *o = frame(slot);
+    if (!o || !o->stencil)
+        return;
+    if (o->ncmds || o->depth_src != SRC_TEXTURE || o->color_src != SRC_TEXTURE)
+        run(o, true, NULL, NULL, false);
+    @autoreleasepool {
+        NSUInteger w = (NSUInteger)o->width, h = (NSUInteger)o->height;
+        memcpy([o->stencilback contents], stencil, w * h);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        [b copyFromBuffer:o->stencilback
+                   sourceOffset:0
+              sourceBytesPerRow:w
+            sourceBytesPerImage:w * h
+                     sourceSize:MTLSizeMake(w, h, 1)
+                      toTexture:o->depth
+               destinationSlice:0
+               destinationLevel:0
+              destinationOrigin:MTLOriginMake(0, 0, 0)
+                        options:MTLBlitOptionStencilFromDepthStencil];
+        [b endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
 }
 
 /* The oldest frame ended late, waited for (by now the GPU has usually
@@ -671,10 +1211,76 @@ bool r3dh_texture_make(int slot, int width, int height, const uint32_t *pixels, 
     return true;
 }
 
+/* Frames with draws not yet sent that use texture slot: sent now, so
+ * that what they drew with is what they get (before it changes or goes). */
+static void flush_users(int slot)
+{
+    for (int i = 0; i < MAX_FRAMES; i++) {
+        R3DFrame *o = frames[i];
+        if (!o || !o->ncmds)
+            continue;
+        bool uses = false;
+        for (int k = 0; k < o->ncmds && !uses; k++) {
+            const command *c = &o->cmds[k];
+            if (c->kind == CMD_DRAW)
+                uses = c->s.texture == slot;
+            else if (c->kind == CMD_GL)
+                for (int u = 0; u < R3D_GL_UNITS; u++)
+                    uses = uses || o->glstates[c->glstate].unit[u].texture == slot;
+        }
+        if (uses)
+            run(o, true, NULL, NULL, false);
+    }
+}
+
 void r3dh_texture_drop(int slot)
 {
-    if (slot > 0 && slot < MAX_TEXTURES)
+    if (slot > 0 && slot < MAX_TEXTURES && textures[slot]) {
+        flush_users(slot);
         textures[slot] = nil;
+    }
+}
+
+bool r3dh_texture_make_gl(int slot, int dims, int width, int height, int depth, int levels)
+{
+    if (slot <= 0 || slot >= MAX_TEXTURES || !r3dh_available())
+        return false;
+    @autoreleasepool {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+        td.textureType = dims == 3 ? MTLTextureType3D : MTLTextureType2D;
+        td.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        td.width = (NSUInteger)width;
+        td.height = (NSUInteger)height;
+        td.depth = dims == 3 ? (NSUInteger)depth : 1;
+        td.mipmapLevelCount = (NSUInteger)(levels < 1 ? 1 : levels);
+        td.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> t = [device newTextureWithDescriptor:td];
+        if (!t)
+            return false;
+        textures[slot] = t;
+    }
+    return true;
+}
+
+void r3dh_texture_upload(int slot, int level, int x, int y, int z, int width, int height, int depth,
+                         const uint32_t *pixels)
+{
+    id<MTLTexture> t = r3dh_texture_live(slot) ? textures[slot] : nil;
+    if (!t || level < 0 || (NSUInteger)level >= t.mipmapLevelCount)
+        return;
+    flush_users(slot);
+    NSUInteger lw = t.width >> level, lh = t.height >> level, ld = t.textureType == MTLTextureType3D ? t.depth >> level : 1;
+    lw = lw ? lw : 1, lh = lh ? lh : 1, ld = ld ? ld : 1;
+    if (x < 0 || y < 0 || z < 0 || (NSUInteger)(x + width) > lw || (NSUInteger)(y + height) > lh ||
+        (NSUInteger)(z + depth) > ld)
+        return;
+    [t replaceRegion:MTLRegionMake3D((NSUInteger)x, (NSUInteger)y, (NSUInteger)z, (NSUInteger)width,
+                                     (NSUInteger)height, (NSUInteger)depth)
+         mipmapLevel:(NSUInteger)level
+               slice:0
+           withBytes:pixels
+         bytesPerRow:(NSUInteger)width * 4
+       bytesPerImage:(NSUInteger)width * (NSUInteger)height * 4];
 }
 
 bool r3dh_texture_live(int slot) { return slot > 0 && slot < MAX_TEXTURES && textures[slot] != nil; }

@@ -684,6 +684,18 @@ static void present(q3view *v)
     q3_put_port(v->pixels, v->fw, v->fh, port, v->px, v->py);
 }
 
+/* Where a view's frame goes when it is a window's or the screen's port;
+ * otherwise 1 (never the screen: a pixel map). */
+static gaddr screen_base(q3view *v)
+{
+    q3obj *o = q3_get(v->dctx);
+    if (!o || !o->data || !v->pixels || o->type == DC_PIXMAP)
+        return 1;
+    const uint32_t *d = ((q3node *)o->data)->w;
+    gaddr port = d[20] ? d[20] : d[17];
+    return port ? qd_port_pixels(port).base : 1;
+}
+
 /* A frame for the screen shown a frame late (lateframe.c), not waited for:
  * a window's or the screen's port, without a mask.  False: end it and
  * show it now (a pixel map or a GWorld the program may read). */
@@ -1881,6 +1893,7 @@ static void Q3View_EndRendering(ppc_cpu *c)
         }
         v->ndefer = 0;
     }
+    pace_gpu_frame((uintptr_t)v, screen_base(v));
     if (!present_late(v)) {
         r3d_end(v->frame, v->pixels);
         present(v);

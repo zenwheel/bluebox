@@ -1,18 +1,13 @@
 /*
- * The host's OpenGL contexts as opengl.c keeps them, and what hibernating
- * one needs (opengl_hib.c).  macOS only (a host OpenGL).
+ * The OpenGL contexts as opengl.c keeps them, each a context of Blue Box's
+ * own OpenGL (bbgl.h, on the Metal renderer), and what hibernating one
+ * needs (opengl_hib.c).  macOS only for now (Metal).
  */
 #ifndef HOSTGL_INTERNAL_H
 #define HOSTGL_INTERNAL_H
 
 #ifdef __APPLE__
-/* Deprecated since macOS 10.14, and still there. */
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#include <OpenGL/OpenGL.h>
-#include <OpenGL/gl.h>
-#include <OpenGL/glext.h>
-#include <OpenGL/glu.h>
-
+#include "bbgl.h"
 #include "hostgl.h"
 
 /* A vertex array as the program described it. */
@@ -54,8 +49,10 @@ typedef struct glgroup {
 } glgroup;
 
 struct hostgl_ctx {
-    CGLContextObj cgl; /* NULL after resuming, until made again (opengl_hib.c) */
-    GLuint fbo, color, depth;
+    struct _CGLContextObject *cgl; /* (the host OpenGL's context: no longer used) */
+    GLuint fbo, color, depth;      /* (its framebuffer's: no longer used) */
+    bbgl_ctx *ctx; /* NULL after resuming, until made again (opengl_hib.c) */
+    uint32_t frame; /* its frame's r3d slot + 1, which a resumed context goes on with (0: none) */
     int depth_bits, stencil_bits;
     int width, height;
     bool sized;

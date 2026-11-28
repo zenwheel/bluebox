@@ -1,7 +1,8 @@
 /*
- * The host's OpenGL, as Apple's OpenGL for Mac OS 9 (OpenGLLibrary and
- * OpenGLUtility) uses it: opengl.c has the gl and glu calls and the host
- * contexts, agl.c the AGL calls that make them and show their frames.
+ * OpenGL as Apple's OpenGL for Mac OS 9 (OpenGLLibrary and OpenGLUtility)
+ * uses it: opengl.c has the gl and glu calls and the contexts (Blue Box's
+ * own OpenGL, bbgl.c, drawn by the Metal renderer), agl.c the AGL calls
+ * that make them and show their frames.
  */
 #ifndef HOSTGL_H
 #define HOSTGL_H
@@ -17,7 +18,7 @@
  * for, a depth and stencil buffer) of the drawable's size. */
 typedef struct hostgl_ctx hostgl_ctx;
 
-/* Whether this host has an OpenGL to render with (macOS; not Linux yet). */
+/* Whether this host can render OpenGL (Metal on macOS; not Linux yet). */
 bool hostgl_available(void);
 /* A context with depth_bits of depth and stencil_bits of stencil (0: none),
  * sharing textures and display lists with `share`; NULL when it can't be. */

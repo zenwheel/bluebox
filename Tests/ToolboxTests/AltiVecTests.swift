@@ -510,7 +510,94 @@ extension BlueBox {
             }
         }
 
-        // ---- The JIT leaves vector code to the interpreter
+        // ---- The JIT translates vector code (ppc_jit_vec.h)
+
+        /// Every case of the reference model again, each instruction run as a
+        /// translated block (the instruction, then a NATIVE opcode that stops
+        /// the run): the same vD, VSCR and CR6 as the interpreter's.
+        @Test func everyInstructionMatchesTheReferenceModelUnderTheJIT() throws {
+            guard ppc_jit_available() else { return }
+            bootMachine()
+            ppc_altivec = true
+            ppc_jit_enable(true, nil, nil)
+            defer { ppc_jit_enable(false, nil, nil) }
+            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("PPC/altivec_vectors.txt")
+            let text = try String(contentsOf: url, encoding: .utf8)
+            var before = ppc_jit_stats()
+            ppc_jit_get_stats(&before)
+            var cases = 0, bad: [String] = []
+            for line in text.split(separator: "\n") where !line.hasPrefix("#") {
+                let f = line.split(separator: " ").map(String.init)
+                guard f.count == 10 else { continue }
+                // A fresh place for each block (no translation of an earlier one).
+                let at = Self.codeAt + UInt32(cases % 4096) * 16
+                wr32(at, UInt32(f[1], radix: 16)!)
+                wr32(at + 4, PPC_NATIVE_OP)
+                if cases % 4096 == 4095 { ppc_jit_flush() }
+                var c = Self.cpu()
+                c.native = { c, _ in c?.pointee.halted = true }
+                c.pc = at
+                c.cr = 0x1234_5678
+                Self.setV(&c, 2, Self.bytes(f[2]))
+                Self.setV(&c, 3, Self.bytes(f[3]))
+                Self.setV(&c, 4, Self.bytes(f[4]))
+                c.vscr = UInt32(f[5], radix: 16)!
+                _ = ppc_run(&c, 2)
+                cases += 1
+                let got = Self.getV(c, 1).map { String(format: "%02X", $0) }.joined()
+                let cr6 = String(format: "%X", (c.cr >> 4) & 0xF)
+                let crOK = f[9] == "-" ? c.cr == 0x1234_5678 : cr6 == f[9] && c.cr & ~0xF0 == 0x1234_5608
+                if c.icount != 2 || got != f[7] || String(format: "%X", c.vscr) != f[8] || !crOK {
+                    bad.append("\(f[0]) \(f[2]) \(f[3]) \(f[4]) vscr \(f[5]): got \(got) vscr \(String(format: "%X", c.vscr)) cr6 \(cr6), want \(f[7]) \(f[8]) \(f[9])")
+                }
+            }
+            var after = ppc_jit_stats()
+            ppc_jit_get_stats(&after)
+            #expect(cases > 2000)
+            #expect(after.jitted - before.jitted >= UInt64(cases), "the blocks ran translated")
+            #expect(bad.isEmpty, "\(bad.count) of \(cases) differ:\n\(bad.prefix(25).joined(separator: "\n"))")
+        }
+
+        /// Random blocks mostly of vector instructions (and the integer, load
+        /// and branch ones around them), with registers often at the edges:
+        /// the JIT and the interpreter end with the same registers, VSCR,
+        /// CR and memory.
+        @Test func jitMatchesInterpreterOnRandomVectorBlocks() {
+            guard ppc_jit_available() else { return }
+            bootMachine()
+            var why = [CChar](repeating: 0, count: 2048)
+            let bad = ppc_jit_selftest_vec(0x5EED_0A17, 20000, Self.codeAt, 0x6000_0000, &why, Int32(why.count))
+            #expect(bad == 0, "\(bad) mismatches; first: \(String(cString: why))")
+        }
+
+        /// On a G3 the vector instructions are illegal under the JIT too, and
+        /// translations made for a G4 aren't used.
+        @Test func jitOnAG3LeavesThemIllegal() {
+            guard ppc_jit_available() else { return }
+            bootMachine()
+            ppc_jit_enable(true, nil, nil)
+            defer {
+                ppc_jit_enable(false, nil, nil)
+                ppc_altivec = true
+            }
+            let code: [UInt32] = [Self.vx(780, 2, 1, 0), Self.vx(0, 1, 2, 2), PPC_NATIVE_OP]
+            for (i, w) in code.enumerated() { wr32(Self.codeAt + UInt32(i * 4), w) }
+            for g4 in [true, false, true] {
+                ppc_altivec = g4
+                var c = Self.cpu()
+                c.native = { c, _ in c?.pointee.halted = true }
+                c.pc = Self.codeAt
+                _ = ppc_run(&c, 10)
+                if g4 {
+                    #expect(c.halted && c.pc == Self.codeAt + 12 && Self.getV(c, 1) == Array(repeating: 2, count: 16))
+                } else {
+                    #expect(c.halted && c.op_pc == Self.codeAt, "illegal at the first: \(String(format: "%08X", c.op_pc))")
+                }
+            }
+        }
+
+        // ---- Vector code under the JIT and the interpreter
 
         /// A loop of vector loads, adds and stores runs the same with the JIT.
         @Test(arguments: [false, true])

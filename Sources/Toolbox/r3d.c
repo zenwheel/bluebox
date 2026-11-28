@@ -32,6 +32,7 @@ struct r3d_frame {
     float clear_z;
     uint32_t *color;     /* hibernated mid-frame: what it had drawn */
     float *depth;
+    bool gl, stencil;    /* OpenGL's (r3d_frame_new_gl), with a stencil buffer */
 };
 
 typedef struct {
@@ -52,7 +53,8 @@ static bool host_frame(r3d_frame *f)
         return false;
     if (r3dh_frame_live(f->slot))
         return true;
-    if (!r3dh_frame_make(f->slot, f->width, f->height))
+    if (!(f->gl ? r3dh_frame_make_gl(f->slot, f->width, f->height, f->stencil)
+                : r3dh_frame_make(f->slot, f->width, f->height)))
         return false;
     if (f->begun) {
         r3dh_begin(f->slot, f->color, f->clear_argb, f->clear_z);
@@ -111,6 +113,64 @@ void r3d_frame_free(r3d_frame *f)
     bb_free(f->depth);
     bb_free(f);
 }
+
+r3d_frame *r3d_frame_new_gl(int width, int height, bool stencil)
+{
+    if (!r3dh_available() || width <= 0 || height <= 0 || width > 16384 || height > 16384)
+        return NULL;
+    int slot = -1;
+    for (int i = 0; i < MAX_FRAMES && slot < 0; i++)
+        if (!frames[i])
+            slot = i;
+    if (slot < 0)
+        return NULL;
+    r3d_frame *f = bb_calloc(1, sizeof *f, BB_TAG(r3d_frame));
+    if (!f)
+        return NULL;
+    f->slot = slot;
+    f->width = width;
+    f->height = height;
+    f->gl = true;
+    f->stencil = stencil;
+    if (!r3dh_frame_make_gl(slot, width, height, stencil)) {
+        bb_free(f);
+        return NULL;
+    }
+    frames[slot] = f;
+    f->begun = true;
+    f->clear_z = 1;
+    r3dh_begin(slot, NULL, 0, 1);
+    return f;
+}
+
+void r3d_gl_draw(r3d_frame *f, const r3d_glstate *s, int primitive, const r3d_glvertex *v, int count)
+{
+    if (count > 0 && host_frame(f))
+        r3dh_gl_draw(f->slot, s, primitive, v, count);
+}
+
+bool r3d_flush_late(r3d_frame *f)
+{
+    if (!host_frame(f))
+        return false;
+    r3dh_flush_late(f->slot);
+    return true;
+}
+
+void r3d_read_stencil(r3d_frame *f, uint8_t *stencil)
+{
+    if (host_frame(f))
+        r3dh_read_stencil(f->slot, stencil);
+}
+
+void r3d_write_stencil(r3d_frame *f, const uint8_t *stencil)
+{
+    if (host_frame(f))
+        r3dh_write_stencil(f->slot, stencil);
+}
+
+int r3d_frame_slot(const r3d_frame *f) { return f ? f->slot : -1; }
+r3d_frame *r3d_frame_at(int slot) { return slot >= 0 && slot < MAX_FRAMES ? frames[slot] : NULL; }
 
 int r3d_frame_width(const r3d_frame *f) { return f ? f->width : 0; }
 int r3d_frame_height(const r3d_frame *f) { return f ? f->height : 0; }
@@ -182,6 +242,28 @@ int r3d_texture_new(int width, int height, const uint32_t *pixels, bool mipmap)
             return t;
         }
     return 0;
+}
+
+int r3d_texture_new_gl(int dims, int width, int height, int depth, int levels)
+{
+    if (!r3dh_available() || width <= 0 || height <= 0 || depth <= 0 || width > 16384 || height > 16384 ||
+        depth > 2048)
+        return 0;
+    for (int t = 1; t < MAX_TEXTURES; t++)
+        if (!texs[t].live) {
+            if (!r3dh_texture_make_gl(t, dims, width, height, depth, levels))
+                return 0;
+            texs[t] = (r3d_tex){ true, levels > 1, true, width, height, NULL };
+            return t;
+        }
+    return 0;
+}
+
+void r3d_texture_upload(int texture, int level, int x, int y, int z, int width, int height, int depth,
+                        const uint32_t *pixels)
+{
+    if (texture > 0 && texture < MAX_TEXTURES && texs[texture].live && width > 0 && height > 0 && depth > 0)
+        r3dh_texture_upload(texture, level, x, y, z, width, height, depth, pixels);
 }
 
 void r3d_texture_free(int texture)
