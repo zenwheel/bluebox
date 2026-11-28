@@ -497,6 +497,8 @@ static bool open_system_file(void)
     n = chooser_system_resources(specs, n, 512);
     /* Where our desk accessories' files go on into (deskacc.c). */
     n = da_system_resources(specs, n, 512);
+    /* What was added to it since (SimpleSound's recordings). */
+    n = da_system_additions(specs, n, 512);
     /* A theme's own Finder and system icons replace ours. */
     theme_system_icons(specs, &n, 512);
     uint8_t *fork;

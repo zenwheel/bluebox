@@ -227,48 +227,105 @@ static void copy_pstr(char *dst, size_t n, gaddr s)
     dst[len] = 0;
 }
 
+/* The hierarchical menus (InsertMenu(menu, -1)) and the items' icons,
+ * beside the menu bar's: for the host's submenus and item images. */
+enum { MAX_SUBMENUS = 64, MAX_MENU_ICONS = 256 };
+static BB_HOST machine_menu submenus[MAX_SUBMENUS], fresh_subs[MAX_SUBMENUS];
+static BB_HOST int nsubmenus_snap;
+typedef struct {
+    int16_t id, item;
+    uint8_t rgba[16 * 16 * 4];
+} menu_icon;
+static BB_HOST menu_icon icons[MAX_MENU_ICONS], fresh_icons[MAX_MENU_ICONS];
+static BB_HOST int nicons_snap;
+
+int menu_hier_list(gaddr *out, int max);                              /* menu.c */
+bool menu_item_icon_rgba(gaddr mh, int i, uint8_t rgba[16 * 16 * 4]); /* menu.c */
+
+static void describe_menu(gaddr mh, machine_menu *m, int *nicons)
+{
+    gaddr p = rd32(mh);
+    memset(m, 0, sizeof *m);
+    m->id = MenuInfo_menuID(p);
+    uint32_t flags = (uint32_t)MenuInfo_enableFlags(p);
+    m->enabled = flags & 1;
+    gaddr t = p + MenuInfo_menuData_off;
+    copy_pstr(m->title, sizeof m->title, t);
+    gaddr it = t + rd8(t) + 1;
+    int k = 0;
+    while (rd8(it) && k < 64) {
+        machine_menu_item *mi = &m->items[k];
+        int nl = rd8(it);
+        copy_pstr(mi->text, sizeof mi->text, it);
+        mi->separator = nl > 0 && rd8(it + 1) == '-';
+        mi->key = rd8(it + 1 + nl + 1);
+        mi->mark = rd8(it + 1 + nl + 2);
+        mi->style = rd8(it + 1 + nl + 3);
+        mi->modifiers = menu_item_modifiers(mh, k + 1);
+        mi->enabled = (flags & 1) && ((k + 1) > 31 || (flags & (1u << (k + 1))));
+        if (!mi->separator && *nicons < MAX_MENU_ICONS &&
+            menu_item_icon_rgba(mh, k + 1, fresh_icons[*nicons].rgba)) {
+            fresh_icons[*nicons].id = m->id;
+            fresh_icons[*nicons].item = (int16_t)(k + 1);
+            (*nicons)++;
+            mi->has_icon = true;
+        }
+        k++;
+        it += (uint32_t)nl + 5;
+    }
+    m->nitems = k;
+}
+
 static void publish_menus(void)
 {
     gaddr l = rd32(LM_MenuList);
-    machine_menu fresh[32];
-    int n = 0;
+    static BB_HOST machine_menu fresh[32];
+    int n = 0, ni = 0;
     if (l && rd32(l)) {
         int count = (int16_t)rd16(rd32(l)) / 6;
         for (int i = 0; i < count && n < 32; i++) {
             gaddr mh = rd32(rd32(l) + 6 + (uint32_t)i * 6);
             if (!mh || !rd32(mh))
                 continue;
-            gaddr p = rd32(mh);
-            machine_menu *m = &fresh[n++];
-            memset(m, 0, sizeof *m);
-            m->id = MenuInfo_menuID(p);
-            uint32_t flags = (uint32_t)MenuInfo_enableFlags(p);
-            m->enabled = flags & 1;
-            gaddr t = p + MenuInfo_menuData_off;
-            copy_pstr(m->title, sizeof m->title, t);
-            gaddr it = t + rd8(t) + 1;
-            int k = 0;
-            while (rd8(it) && k < 64) {
-                machine_menu_item *mi = &m->items[k];
-                int nl = rd8(it);
-                copy_pstr(mi->text, sizeof mi->text, it);
-                mi->separator = nl > 0 && rd8(it + 1) == '-';
-                mi->key = rd8(it + 1 + nl + 1);
-                mi->mark = rd8(it + 1 + nl + 2);
-                mi->style = rd8(it + 1 + nl + 3);
-                mi->modifiers = menu_item_modifiers(mh, k + 1);
-                mi->enabled = (flags & 1) && ((k + 1) > 31 || (flags & (1u << (k + 1))));
-                k++;
-                it += (uint32_t)nl + 5;
-            }
-            m->nitems = k;
+            describe_menu(mh, &fresh[n++], &ni);
         }
     }
+    gaddr hl[MAX_SUBMENUS];
+    int nh = menu_hier_list(hl, MAX_SUBMENUS), ns = 0;
+    for (int i = 0; i < nh; i++)
+        if (hl[i] && rd32(hl[i]))
+            describe_menu(hl[i], &fresh_subs[ns++], &ni);
     pthread_mutex_lock(&lock);
     memcpy(menus, fresh, (size_t)n * sizeof *fresh);
     nmenus_snap = n;
+    memcpy(submenus, fresh_subs, (size_t)ns * sizeof *fresh_subs);
+    nsubmenus_snap = ns;
+    memcpy(icons, fresh_icons, (size_t)ni * sizeof *fresh_icons);
+    nicons_snap = ni;
     menu_version++;
     pthread_mutex_unlock(&lock);
+}
+
+int machine_submenus(machine_menu *out, int max)
+{
+    pthread_mutex_lock(&lock);
+    int n = nsubmenus_snap < max ? nsubmenus_snap : max;
+    memcpy(out, submenus, (size_t)n * sizeof *out);
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
+bool machine_menu_icon(int16_t menu_id, int item, uint8_t *rgba)
+{
+    bool found = false;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < nicons_snap && !found; i++)
+        if (icons[i].id == menu_id && icons[i].item == item) {
+            memcpy(rgba, icons[i].rgba, sizeof icons[i].rgba);
+            found = true;
+        }
+    pthread_mutex_unlock(&lock);
+    return found;
 }
 
 uint32_t machine_menus_version(void)

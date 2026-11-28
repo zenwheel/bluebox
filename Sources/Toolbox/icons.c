@@ -399,6 +399,42 @@ static bool suite_image(gaddr suite, int size, icon_img *img)
     return false;
 }
 
+void icon_rgba16(const icon_img *img, uint8_t out[16 * 16 * 4])
+{
+    memset(out, 0, 16 * 16 * 4);
+    int side = img->w > img->h ? img->w : img->h;
+    if (side <= 0)
+        return;
+    int ox = (side - img->w) / 2, oy = (side - img->h) / 2;
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+            /* the source pixel nearest, a darker one of a 2x2 block
+             * winning, so thin lines of a large icon stay */
+            int sx = x * side / 16 - ox, sy = y * side / 16 - oy, step = side / 16;
+            const uint8_t *best = NULL;
+            for (int dy = 0; dy < (step > 1 ? 2 : 1); dy++)
+                for (int dx = 0; dx < (step > 1 ? 2 : 1); dx++) {
+                    int px = sx + dx, py = sy + dy;
+                    if (px < 0 || py < 0 || px >= img->w || py >= img->h)
+                        continue;
+                    const uint8_t *p = img->px + ((size_t)py * (size_t)img->w + (size_t)px) * 4;
+                    if (p[3] && (!best || p[0] + p[1] + p[2] < best[0] + best[1] + best[2]))
+                        best = p;
+                }
+            if (best)
+                memcpy(out + (y * 16 + x) * 4, best, 4);
+        }
+}
+
+bool icon_suite_rgba16(gaddr suite, uint8_t out[16 * 16 * 4])
+{
+    static BB_HOST icon_img img;
+    if (!suite || !suite_image(suite, 16, &img))
+        return false;
+    icon_rgba16(&img, out);
+    return true;
+}
+
 /* Alignment within the rectangle and the transform.  The icon keeps its
  * size in a rectangle of a standard size it fits, and is otherwise scaled
  * to fit, keeping its shape.  Alignment: the low two bits place it

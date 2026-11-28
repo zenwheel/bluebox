@@ -6,11 +6,17 @@
  * day, year) selects it and the arrows at the right change it.  Setting
  * the time or the date sets the machine's clock for this run
  * (SetDateTime), not the host's.  A click on the alarm clock's icon while
- * it is chosen turns the alarm on or off (it rings when on).  When the
- * alarm's time comes while the Alarm Clock is open, a notice says so with
- * the alert sound (the Notification Manager), and the alarm turns off.
- * The alarm and whether the window was open are kept in the System
- * Folder's Preferences, "Alarm Clock Prefs".
+ * it is chosen turns the alarm on or off (it rings when on).
+ *
+ * The alarm is the System's, as it was: parameter RAM's SPAlarm (the
+ * moment it goes off) and AlarmState's enable bit, which any program may
+ * set (WriteParam).  The system looks at it as programs wait for events
+ * (alarm_pump), whether or not the Alarm Clock is open: when its moment
+ * comes, a notice says so with the alert sound (the Notification
+ * Manager), and the alarm turns off.  Parameter RAM lasts only the run
+ * here, so the alarm (its time of day and whether it is on) is kept in
+ * the System Folder's Preferences, "Alarm Clock Prefs", with whether the
+ * window was open below, and put back into parameter RAM as a run starts.
  */
 #include <stdio.h>
 #include <string.h>
@@ -69,41 +75,132 @@ static struct {
     uint32_t last_check;  /* the second the alarm was last looked at */
 } ac;
 
+uint32_t mac_now(void); /* osutil.c */
+
+static uint32_t now(void) { return mac_now(); }
+
+/* ---- The System's alarm, in parameter RAM ---- */
+
+enum { LM_AlarmState = 0x21F, ALARM_ENABLED = 0x01, ALARM_BEEPED = 0x40 };
+
+static BB_HOST bool alarm_loaded; /* this process put the kept alarm into parameter RAM */
+static uint32_t alarm_seen;       /* SPAlarm as last kept */
+static uint8_t alarm_seen_state;
+
+/* A machine booted: its parameter RAM to be given the kept alarm. */
+void alarm_reset(void)
+{
+    alarm_loaded = false;
+    alarm_seen = 0;
+    alarm_seen_state = 0;
+}
+
+/* The next moment a time of day comes. */
+static uint32_t next_moment(int32_t secs_of_day)
+{
+    uint32_t t = now();
+    uint32_t at = t - t % 86400 + (uint32_t)secs_of_day;
+    return at <= t ? at + 86400 : at;
+}
+
+static void alarm_put(bool on, int32_t secs_of_day)
+{
+    uint32_t at = next_moment(secs_of_day);
+    uint8_t st = (uint8_t)((rd8(LM_AlarmState) & ~(ALARM_ENABLED | ALARM_BEEPED)) | (on ? ALARM_ENABLED : 0));
+    wr32(LM_SPAlarm, at);
+    wr8(LM_AlarmState, st);
+    xpram_set(0x14, (uint8_t)(at >> 24)); /* parameter RAM's copy of SPAlarm */
+    xpram_set(0x15, (uint8_t)(at >> 16));
+    xpram_set(0x16, (uint8_t)(at >> 8));
+    xpram_set(0x17, (uint8_t)at);
+    alarm_seen = at;
+    alarm_seen_state = st;
+}
+
+static bool alarm_on(void) { return rd8(LM_AlarmState) & ALARM_ENABLED; }
+static int32_t alarm_time(void) { return (int32_t)(rd32(LM_SPAlarm) % 86400); }
+
 static void prefs_path(char *out, size_t size) { da_system_path("Preferences", "Alarm Clock Prefs", out, size); }
 
-static void save(void)
+static void save_alarm(bool on, int32_t alarm, bool open_below)
 {
-    uint8_t b[12] = { 'B', 'B', 'a', 'c', ac.alarm_on, ac.open_below, 0, 0 };
+    uint8_t b[12] = { 'B', 'B', 'a', 'c', on, open_below, 0, 0 };
     for (int i = 0; i < 4; i++)
-        b[8 + i] = (uint8_t)((uint32_t)ac.alarm >> (24 - 8 * i));
+        b[8 + i] = (uint8_t)((uint32_t)alarm >> (24 - 8 * i));
     char path[1024];
     prefs_path(path, sizeof path);
     da_write_file(path, b, sizeof b, NULL, 0, fourcc("pref"), fourcc("bbAC"));
 }
 
-static void load(void)
+static bool load_alarm(bool *on, int32_t *alarm, bool *open_below)
 {
     char path[1024];
     prefs_path(path, sizeof path);
     uint8_t *b;
     size_t n;
-    ac.alarm = 7 * 3600; /* seven in the morning */
+    *on = false;
+    *open_below = false;
+    *alarm = 7 * 3600; /* seven in the morning */
     if (!da_read_fork(path, false, &b, &n))
-        return;
-    if (n >= 12 && !memcmp(b, "BBac", 4)) {
-        ac.alarm_on = b[4];
-        ac.open_below = b[5];
-        ac.alarm = (int32_t)((uint32_t)b[8] << 24 | (uint32_t)b[9] << 16 | (uint32_t)b[10] << 8 | b[11]) % 86400;
+        return false;
+    bool ok = n >= 12 && !memcmp(b, "BBac", 4);
+    if (ok) {
+        *on = b[4];
+        *open_below = b[5];
+        *alarm = (int32_t)((uint32_t)b[8] << 24 | (uint32_t)b[9] << 16 | (uint32_t)b[10] << 8 | b[11]) % 86400;
     }
     bb_free(b);
+    return ok;
 }
 
-static uint32_t now(void)
+/* The window's part kept, the alarm as parameter RAM has it. */
+static void save(void) { save_alarm(alarm_on(), alarm_time(), ac.open_below); }
+
+static void load(void)
 {
-    gaddr p = da_long();
-    tb_GetDateTime(p);
-    return rd32(p);
+    bool on;
+    int32_t alarm;
+    load_alarm(&on, &alarm, &ac.open_below);
 }
+
+static void ring(void);
+
+/* As programs wait for events: the kept alarm put into parameter RAM at
+ * the first; then, once a second, the alarm rung when its moment has
+ * come (and turned off), and one a program set (WriteParam) kept. */
+void alarm_pump(void)
+{
+    static uint32_t last;
+    uint32_t t = now();
+    if (!alarm_loaded) {
+        alarm_loaded = true;
+        last = t;
+        bool on, open_below;
+        int32_t alarm;
+        load_alarm(&on, &alarm, &open_below);
+        alarm_put(on, alarm);
+        return;
+    }
+    if (t == last)
+        return;
+    last = t;
+    uint8_t st = rd8(LM_AlarmState);
+    if ((st & ALARM_ENABLED) && !(st & ALARM_BEEPED) && rd32(LM_SPAlarm) <= t) {
+        ring();
+        wr8(LM_AlarmState, (uint8_t)((st | ALARM_BEEPED) & ~ALARM_ENABLED));
+        LOGF(LOG_TRAPS, "  the alarm went off\n");
+    }
+    st = rd8(LM_AlarmState);
+    if (rd32(LM_SPAlarm) != alarm_seen || (st & ALARM_ENABLED) != (alarm_seen_state & ALARM_ENABLED)) {
+        alarm_seen = rd32(LM_SPAlarm);
+        alarm_seen_state = st;
+        bool on, open_below;
+        int32_t alarm;
+        load_alarm(&on, &alarm, &open_below);
+        save_alarm(st & ALARM_ENABLED, alarm_time(), open_below);
+    }
+}
+
 
 /* The parts of the line being set, as text with where each part is. */
 typedef struct {
@@ -144,7 +241,7 @@ static void current_parts(parts *p)
     if (ac.mode == MODE_DATE)
         date_parts(now(), p);
     else if (ac.mode == MODE_ALARM)
-        time_parts((uint32_t)ac.alarm, p);
+        time_parts((uint32_t)alarm_time(), p);
     else
         time_parts(now(), p);
 }
@@ -308,13 +405,13 @@ static void step(int by)
         tb_DateToSeconds(d, &secs);
         tb_SetDateTime(secs);
     } else {
-        uint32_t base = ac.mode == MODE_ALARM ? (uint32_t)ac.alarm : now();
+        uint32_t base = ac.mode == MODE_ALARM ? (uint32_t)alarm_time() : now();
         int32_t day = (int32_t)(base % 86400);
         static const int32_t unit[4] = { 3600, 60, 1, 12 * 3600 };
         int32_t delta = ac.field == 3 ? (day < 12 * 3600 ? unit[3] : -unit[3]) : by * unit[ac.field];
         int32_t nd = ((day + delta) % 86400 + 86400) % 86400;
         if (ac.mode == MODE_ALARM) {
-            ac.alarm = nd;
+            alarm_put(alarm_on(), nd);
             save();
         } else {
             tb_SetDateTime(base - (uint32_t)day + (uint32_t)nd);
@@ -338,8 +435,7 @@ static void click(gaddr evt)
         qrect r = icon_rect(i);
         if (v >= r.top && v < r.bottom && h >= r.left && h < r.right) {
             if (i == MODE_ALARM && ac.mode == MODE_ALARM) {
-                ac.alarm_on = !ac.alarm_on;
-                ac.last_check = now();
+                alarm_put(!alarm_on(), alarm_time());
                 save();
             }
             ac.mode = i;
@@ -405,25 +501,15 @@ static void ac_run(void)
         if (ac.open_below && ac.mode != MODE_ALARM)
             draw_line();
     }
-    if (ac.alarm_on) {
-        /* the alarm's moment passed since it was last looked at */
-        uint32_t from = ac.last_check ? ac.last_check : t;
-        uint32_t day = t - t % 86400, at = day + (uint32_t)ac.alarm;
-        if (at > t)
-            at -= 86400;
-        if (at > from && at <= t) {
-            ac.alarm_on = false;
-            save();
-            ring();
-            if (ac.open_below) {
-                tb_SetPort(ac.window);
-                draw_icon(MODE_ALARM);
-                if (ac.mode == MODE_ALARM)
-                    draw_line();
-            }
+    if (alarm_on() != ac.alarm_on) { /* the system rang it, or a program set it */
+        ac.alarm_on = alarm_on();
+        if (ac.open_below) {
+            tb_SetPort(ac.window);
+            draw_icon(MODE_ALARM);
+            if (ac.mode == MODE_ALARM)
+                draw_line();
         }
     }
-    ac.last_check = t;
 }
 
 static void ac_event(gaddr evt)
@@ -468,11 +554,13 @@ static bool ac_open(void)
     ac.notice = notice, ac.notice_text = notice_text;
     ac.field = -1;
     load();
+    if (!alarm_loaded)
+        alarm_pump();
+    ac.alarm_on = alarm_on();
     qrect b = { 40, 400, (int16_t)(40 + (ac.open_below ? FULL_H : TOP_H)), 400 + WIN_W };
     ac.window = da_new_window(b, "Alarm Clock", 4 /* noGrowDocProc */, true, true);
     if (!ac.window)
         return false;
-    ac.last_check = now();
     tb_ShowWindow(ac.window);
     tb_SelectWindow(ac.window);
     return true;

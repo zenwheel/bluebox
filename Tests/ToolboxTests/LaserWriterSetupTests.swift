@@ -196,6 +196,46 @@ extension BlueBox {
             #expect(!ps.contains("/setpagedevice where {pop << /PageSize"))
         }
 
+        /// The Print dialog's Cover Page (a page of its own saying who
+        /// printed what), and Save as File's formats: PostScript, EPS (the
+        /// first page, as Encapsulated PostScript) and PDF.
+        @Test func coverPageAndFileFormats() throws {
+            #expect(machine_set_appletalk("local"))
+            defer { machine_set_printer("panel") }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let folder = installPPDs()
+            defer { try? FileManager.default.removeItem(atPath: folder + "/Test LW PPD") }
+            var c = lw_config()
+            withUnsafeMutableBytes(of: &c.ppd) { $0.copyBytes(from: Array("Test LW PPD".utf8) + [0]) }
+            lw_put_config("Test LW:LaserWriter@*", &c)
+            #expect(machine_set_printer("laserwriter:Test LW@*"))
+            let dir = tempDir().path
+            let h = tb_NewHandle(120, false, true)
+            tb_PrintDefault(h)
+            lw_job_choose_extras(Int32(LW_COVER_FIRST), Int32(LW_FILE_PS), dir + "/job.ps")
+            page(record: h)
+            let ps = try String(contentsOfFile: dir + "/job.ps", encoding: .isoLatin1)
+            #expect(ps.hasPrefix("%!PS-Adobe-3.0\n") && ps.contains("%%Pages: 2"))
+            #expect(ps.contains("User: ") && ps.contains("Application: "))
+            if let cover = ps.range(of: "User: "), let second = ps.range(of: "%%Page: 2 2") {
+                #expect(cover.lowerBound < second.lowerBound) // the first page
+            }
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_EPS), dir + "/job.eps")
+            page(record: h)
+            let eps = try String(contentsOfFile: dir + "/job.eps", encoding: .isoLatin1)
+            #expect(eps.hasPrefix("%!PS-Adobe-3.0 EPSF-3.0\n") && eps.contains("%%Pages: 1"))
+            capture()
+            defer { machine_set_print_handlers(nil, nil, nil) }
+            lw_job_choose_extras(Int32(LW_COVER_LAST), Int32(LW_FILE_PDF), dir + "/job.pdf")
+            page(record: h)
+            #expect(LaserWriterSetup.printed.count == 1)
+            #expect(LaserWriterSetup.printed.first?.destination == Int32(MACHINE_PRINT_TO_PDF))
+            #expect(LaserWriterSetup.printed.first?.folder == dir + "/job.pdf")
+            #expect(LaserWriterSetup.printed.first?.pages == 2)
+        }
+
         /// The Print dialog: copies typed, its options' defaults chosen;
         /// the Page Setup dialog: the scale as the record's resolution.
         @Test func printAndPageSetupDialogs() {
@@ -248,6 +288,70 @@ extension BlueBox {
         /// a spool file, the program goes on, and the background step prints
         /// it where it was to go, deletes it and says so through the
         /// Notification Manager.
+        /// PrintMonitor: the queue listed, Stop Printing holding it (into a
+        /// later run), a job postponed or put off to a time, one
+        /// cancelled; its window lists what waits.
+        @Test func printMonitorControlsTheQueue() throws {
+            let pdfs = tempDir().appendingPathComponent("pdfs-\(UUID().uuidString)").path
+            try FileManager.default.createDirectory(atPath: pdfs, withIntermediateDirectories: true)
+            #expect(machine_set_printer("pdf"))
+            machine_set_print_folder(pdfs)
+            defer { machine_set_printer("panel"); machine_set_print_folder("") }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            capture()
+            defer { machine_set_print_handlers(nil, nil, nil) }
+            lw_set_background(true)
+            defer { lw_set_background(false); spool_set_stopped(false) }
+            spool_drain() // none left from another test
+            LaserWriterSetup.printed = []
+            spool_set_stopped(true)
+            page()
+            page()
+            page()
+            wr32(UInt32(LM_Ticks), rd32(UInt32(LM_Ticks)) &+ 60)
+            spool_idle()
+            spool_drain()
+            #expect(LaserWriterSetup.printed.isEmpty && spool_pending() == 3) // stopped
+            spool_reset()
+            #expect(spool_stopped()) // kept, for the next run
+            spool_set_stopped(false)
+            var q = [spool_entry](repeating: spool_entry(), count: 8)
+            #expect(spool_list(&q, 8) == 3)
+            func path(_ e: spool_entry) -> String { withUnsafeBytes(of: e.path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) } }
+            spool_set_print_time(path(q[0]), 0xFFFF_FFFF) // postponed
+            let now = tb_NewPtr(4, false, true)
+            tb_GetDateTime(now)
+            spool_set_print_time(path(q[1]), rd32(now) + 3600) // in an hour
+            #expect(spool_cancel(path(q[2])))
+            spool_drain()
+            #expect(LaserWriterSetup.printed.isEmpty && spool_pending() == 2)
+            #expect(spool_list(&q, 8) == 2 && q[0].print_at == 0xFFFF_FFFF)
+            // its window lists them (its file put into Apple Menu Items, as the
+            // first Apple menu does)
+            _ = da_install_into(testSystemFolder)
+            let s = tb_NewPtr(32, false, true)
+            guestPString("\0PrintMonitor", at: s)
+            let rn = tb_OpenDeskAcc(s)
+            #expect(printmonitor_rows() == 2)
+            if let shot = ProcessInfo.processInfo.environment["BLUEBOX_TEST_SHOT"] {
+                let w = tb_FrontWindow()
+                let ev = tb_NewPtr(16, false, true)
+                wr16(ev, 6)
+                wr32(ev + 2, w)
+                _ = tb_SystemEvent(ev)
+                _ = machine_screenshot("\(shot)-printmonitor.png")
+            }
+            tb_CloseDeskAcc(rn)
+            spool_set_print_time(path(q[1]), 0) // now
+            spool_drain()
+            #expect(LaserWriterSetup.printed.count == 1 && spool_pending() == 1)
+            spool_set_print_time(path(q[0]), 0)
+            spool_drain()
+            #expect(LaserWriterSetup.printed.count == 2 && spool_pending() == 0)
+        }
+
         @Test func backgroundPrintingSpoolsAndPrints() throws {
             let pdfs = tempDir().appendingPathComponent("pdfs-\(UUID().uuidString)").path
             try FileManager.default.createDirectory(atPath: pdfs, withIntermediateDirectories: true)

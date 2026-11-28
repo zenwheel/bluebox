@@ -118,7 +118,8 @@ bool spool_wanted(const machine_print_job *job)
         return false;
     /* Not for the print panel: its choices are made now. */
     const char *p = g_chooser.printer;
-    return !strncmp(p, "laserwriter:", 12) || !strncmp(p, "host:", 5) || imagewriter_port(p) >= 0 ||
+    return !strncmp(p, "laserwriter:", 12) || !strncmp(p, "host:", 5) || !strncmp(p, "airprint:", 9) ||
+           imagewriter_port(p) >= 0 ||
            (!strcmp(p, "pdf") && g_chooser.folder[0]);
 }
 
@@ -428,8 +429,128 @@ static void post_notice(const char *mac)
     tb_NMInstall(notice);
 }
 
-/* The oldest spool file, or false.  (The folder isn't made just to look:
- * every program looks once, at its first event.) */
+/* ---- The queue as PrintMonitor shows it ---- */
+
+/* PrintMonitor's choices, in its preferences ("PrintMonitor Prefs"):
+ * printing stopped ('stop' 0, a byte), and each spool file's print time
+ * ('ptim' named by the file's name: a Mac time, or 0xFFFFFFFF postponed). */
+static const char PM_PREFS[] = "PrintMonitor Prefs";
+static int stopped = -1;
+
+bool spool_stopped(void)
+{
+    if (stopped < 0) {
+        size_t n = 0;
+        uint8_t *b = kit_prefs_get(PM_PREFS, fourcc("stop"), 0, NULL, &n);
+        stopped = b && n >= 1 && b[0];
+        bb_free(b);
+    }
+    return stopped == 1;
+}
+
+void spool_set_stopped(bool on)
+{
+    stopped = on;
+    uint8_t b = on;
+    kit_prefs_put(PM_PREFS, fourcc("stop"), 0, NULL, &b, 1);
+    LOGF(LOG_TRAPS, "  PrintMonitor: printing %s\n", on ? "stopped" : "resumed");
+}
+
+static const char *base_name(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+uint32_t spool_print_time(const char *path)
+{
+    uint8_t m[256];
+    size_t n = utf8_to_macroman(base_name(path), m, 255);
+    m[n] = 0;
+    size_t len = 0;
+    uint8_t *b = kit_prefs_get(PM_PREFS, fourcc("ptim"), 0, (const char *)m, &len);
+    uint32_t at = b && len >= 4 ? (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3] : 0;
+    bb_free(b);
+    return at;
+}
+
+void spool_set_print_time(const char *path, uint32_t at)
+{
+    uint8_t m[256];
+    size_t n = utf8_to_macroman(base_name(path), m, 255);
+    m[n] = 0;
+    uint8_t b[4] = { (uint8_t)(at >> 24), (uint8_t)(at >> 16), (uint8_t)(at >> 8), (uint8_t)at };
+    kit_prefs_put(PM_PREFS, fourcc("ptim"), 0, (const char *)m, b, 4);
+    pending = -1;
+}
+
+uint32_t mac_now(void); /* osutil.c */
+
+/* Whether a spool file's time has come (not postponed, not later). */
+static bool due(const char *path)
+{
+    uint32_t at = spool_print_time(path);
+    return at != 0xFFFFFFFFu && at <= mac_now();
+}
+
+static int by_age(const void *a, const void *b)
+{
+    const spool_entry *x = a, *y = b;
+    return x->spooled < y->spooled ? -1 : x->spooled > y->spooled ? 1 : strcmp(x->path, y->path);
+}
+
+static bool read_spool(const char *path, spooled *s);
+static void free_spooled(spooled *s);
+
+int spool_list(spool_entry *out, int max)
+{
+    const char *sys = fm_system_folder_host();
+    char where[PATH_MAX], dir[PATH_MAX];
+    snprintf(where, sizeof where, "%s/PrintMonitor Documents", sys ? sys : "");
+    DIR *d = sys && realpath(where, dir) ? opendir(dir) : NULL;
+    if (!d)
+        return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < max) {
+        if (e->d_name[0] == '.')
+            continue;
+        spool_entry *x = &out[n];
+        memset(x, 0, sizeof *x);
+        snprintf(x->path, sizeof x->path, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(x->path, &st) != 0 || !S_ISREG(st.st_mode) || fm_type_of_path(x->path) != fourcc("BBsp"))
+            continue;
+        x->spooled = (int64_t)st.st_mtime;
+        x->print_at = spool_print_time(x->path);
+        spooled sp;
+        if (read_spool(x->path, &sp)) {
+            snprintf(x->title, sizeof x->title, "%s", sp.job.title[0] ? sp.job.title : "Untitled");
+            snprintf(x->printer, sizeof x->printer, "%s", sp.spec);
+            x->pages = sp.job.npages;
+            free_spooled(&sp);
+        } else {
+            snprintf(x->title, sizeof x->title, "%s", e->d_name);
+        }
+        n++;
+    }
+    closedir(d);
+    qsort(out, (size_t)n, sizeof *out, by_age);
+    return n;
+}
+
+bool spool_cancel(const char *path)
+{
+    bool ok = fm_delete(path) == noErr;
+    if (spool_print_time(path))
+        spool_set_print_time(path, 0);
+    pending = -1;
+    LOGF(LOG_TRAPS, "  PrintMonitor: %s cancelled\n", path);
+    return ok;
+}
+
+/* The oldest spool file whose time has come, or false.  (The folder isn't
+ * made just to look: every program looks once, at its first event.) */
 static bool oldest(char *path, size_t size)
 {
     const char *sys = fm_system_folder_host();
@@ -454,6 +575,8 @@ static bool oldest(char *path, size_t size)
         if (stat(p, &st) != 0 || !S_ISREG(st.st_mode) || fm_type_of_path(p) != fourcc("BBsp"))
             continue;
         count++;
+        if (!due(p))
+            continue; /* Set Print Time: later, or postponed */
         if (!path[0] || st.st_mtime < best || (st.st_mtime == best && strcmp(p, path) < 0)) {
             best = st.st_mtime;
             snprintf(path, size, "%s", p);
@@ -479,6 +602,8 @@ static void print_one(const char *path)
         return;
     }
     snprintf(title, sizeof title, "%s", s.job.title[0] ? s.job.title : "Untitled");
+    if (spool_print_time(path))
+        spool_set_print_time(path, 0); /* its time forgotten */
     printing = true;
     bool ok = print_dispatch(&s.job, s.spec, s.folder, s.bitmaps, s.nbitmaps);
     printing = false;
@@ -500,7 +625,7 @@ static void print_one(const char *path)
 
 void spool_idle(void)
 {
-    if (!pending || printing || print_job_in_progress() || g_cpu->halted)
+    if (!pending || printing || print_job_in_progress() || g_cpu->halted || spool_stopped())
         return;
     if (pending > 0 && rd32(LM_Ticks) - spooled_at < SPOOL_DELAY_TICKS)
         return; /* the program has its event loop back first */
@@ -511,8 +636,8 @@ void spool_idle(void)
 
 void spool_drain(void)
 {
-    if (!pending || printing)
-        return;
+    if (!pending || printing || spool_stopped())
+        return; /* (stopped: they wait for a later run) */
     char path[PATH_MAX * 2];
     for (int guard = 0; guard < 1000 && oldest(path, sizeof path); guard++)
         print_one(path);
@@ -528,6 +653,7 @@ int spool_pending(void)
 void spool_reset(void)
 {
     pending = -1;
+    stopped = -1;
     spooled_at = 0;
     printing = false;
     notice = notice_str = 0;

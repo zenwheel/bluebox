@@ -6,9 +6,13 @@
  * Manager's own dialog (SndRecord) and asks its name; it is enabled only
  * when there is a microphone to record from, which is known without
  * opening it.  Remove takes away a sound the user added.  The added sounds
- * and the choice are kept in the System Folder's Preferences, "Alert
- * Sounds" (a resource file: the sounds as named 'snd ' resources, and
- * 'STR ' 128 the name of the one chosen, empty for the simple beep).
+ * go into the System file as named 'snd ' resources (IDs from 8192), as
+ * they did: kept in the System Folder's "System Additions", which the
+ * System file is given each time the machine boots (deskacc.c), and read
+ * from there until then.  The choice is kept in Preferences:"Alert
+ * Sounds" ('STR ' 128 the name of the one chosen, empty for the simple
+ * beep); sounds an earlier Blue Box kept there are moved to the System
+ * file.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,56 +105,128 @@ static uint8_t *read_prefs(size_t *len, char *chosen, size_t size)
     return fork;
 }
 
-/* The preferences written: the user's sounds kept (less one removed, and
- * one more added) and the choice. */
-static bool write_prefs(const char *chosen, int16_t drop, const char *add_name, const uint8_t *add, uint32_t add_len)
+/* The System file's additions' fork (malloc'd; NULL if none). */
+static uint8_t *read_additions(size_t *len)
+{
+    char path[1024];
+    da_additions_path(path, sizeof path);
+    uint8_t *fork = NULL;
+    if (!da_read_fork(path, true, &fork, len))
+        return NULL;
+    return fork;
+}
+
+/* A resource file rewritten: its resources kept, less those of type
+ * drop_type (all, or the one drop_id when it is not -32768), and those
+ * given added. */
+static bool rewrite(const char *path, uint32_t ftype, uint32_t creator, uint32_t drop_type, int16_t drop_id,
+                    const rsrc_spec *add, size_t nadd)
 {
     size_t len = 0;
-    uint8_t *fork = read_prefs(&len, NULL, 0);
+    uint8_t *fork = NULL;
+    if (!da_read_fork(path, true, &fork, &len))
+        fork = NULL;
     rsrc_index idx = { 0 };
     char err[128];
     if (fork && !rsrc_parse(fork, len, &idx, err, sizeof err)) {
         bb_free(fork);
         fork = NULL;
     }
-    rsrc_spec *specs = bb_malloc((idx.count + 2) * sizeof *specs, BB_BYTES);
+    rsrc_spec *specs = bb_malloc((idx.count + nadd + 1) * sizeof *specs, BB_BYTES);
     if (!specs) {
         rsrc_index_free(&idx);
         bb_free(fork);
         return false;
     }
     size_t n = 0;
-    int16_t next = USER_BASE;
     for (size_t i = 0; i < idx.count; i++) {
         rsrc_entry *e = &idx.entries[i];
-        if (e->type != SND || e->id == drop)
+        if (e->type == drop_type && (drop_id == -32768 || e->id == drop_id))
             continue;
-        specs[n++] = (rsrc_spec){ e->type, e->id, e->name, 0, rsrc_data(fork, &idx, e), e->data_len, 0 };
-        if (e->id >= next)
-            next = (int16_t)(e->id + 1);
+        bool replaced = false;
+        for (size_t k = 0; k < nadd && !replaced; k++)
+            replaced = add[k].type == e->type && add[k].id == e->id;
+        if (!replaced)
+            specs[n++] = (rsrc_spec){ e->type, e->id, e->name, e->attrs, rsrc_data(fork, &idx, e), e->data_len, 0 };
     }
-    if (add)
-        specs[n++] = (rsrc_spec){ SND, next, add_name, 0, add, add_len, 0 };
-    uint8_t str[256];
-    size_t sl = strlen(chosen);
-    if (sl > 255)
-        sl = 255;
-    str[0] = (uint8_t)sl;
-    memcpy(str + 1, chosen, sl);
-    specs[n++] = (rsrc_spec){ STR, 128, NULL, 0, str, (uint32_t)sl + 1, 0 };
+    for (size_t k = 0; k < nadd; k++)
+        specs[n++] = add[k];
     uint8_t *out;
     size_t olen;
     bool ok = rsrc_build(specs, n, &out, &olen);
     if (ok) {
-        char path[1024];
-        prefs_path(path, sizeof path);
-        ok = da_write_file(path, NULL, 0, out, olen, fourcc("pref"), fourcc("bbSS"));
+        ok = da_write_file(path, NULL, 0, out, olen, ftype, creator);
         bb_free(out);
     }
     bb_free(specs);
     rsrc_index_free(&idx);
     bb_free(fork);
     return ok;
+}
+
+/* The choice kept in the preferences ('STR ' 128). */
+static bool write_choice(const char *chosen)
+{
+    uint8_t str[256];
+    size_t sl = strlen(chosen);
+    if (sl > 255)
+        sl = 255;
+    str[0] = (uint8_t)sl;
+    memcpy(str + 1, chosen, sl);
+    rsrc_spec spec = { STR, 128, NULL, 0, str, (uint32_t)sl + 1, 0 };
+    char path[1024];
+    prefs_path(path, sizeof path);
+    return rewrite(path, fourcc("pref"), fourcc("bbSS"), 0, 0, &spec, 1);
+}
+
+/* A recording added to the System file (one taken away when drop is not
+ * -32768): its System Additions, put into it at each boot. */
+static bool write_sounds(int16_t drop, const char *add_name, const uint8_t *add, uint32_t add_len)
+{
+    char path[1024];
+    da_additions_path(path, sizeof path);
+    int16_t next = USER_BASE;
+    size_t len = 0;
+    uint8_t *fork = NULL;
+    rsrc_index idx;
+    char err[128];
+    if (da_read_fork(path, true, &fork, &len) && fork && rsrc_parse(fork, len, &idx, err, sizeof err)) {
+        for (size_t i = 0; i < idx.count; i++)
+            if (idx.entries[i].type == SND && idx.entries[i].id >= next)
+                next = (int16_t)(idx.entries[i].id + 1);
+        rsrc_index_free(&idx);
+    }
+    bb_free(fork);
+    rsrc_spec spec = { SND, next, add_name, 0x20 /* resPurgeable */, add, add_len, 0 };
+    return rewrite(path, fourcc("rsrc"), fourcc("BBox"), SND, add ? (int16_t)-32767 : drop, add ? &spec : NULL,
+                   add ? 1 : 0);
+}
+
+/* Sounds an earlier Blue Box kept in the preferences, moved into the
+ * System file's additions. */
+static void move_old_sounds(void)
+{
+    size_t len = 0;
+    uint8_t *fork = read_prefs(&len, NULL, 0);
+    rsrc_index idx;
+    char err[128];
+    if (!fork || !rsrc_parse(fork, len, &idx, err, sizeof err)) {
+        bb_free(fork);
+        return;
+    }
+    bool any = false;
+    for (size_t i = 0; i < idx.count; i++)
+        if (idx.entries[i].type == SND) {
+            write_sounds(-32768, idx.entries[i].name, rsrc_data(fork, &idx, &idx.entries[i]), idx.entries[i].data_len);
+            any = true;
+        }
+    rsrc_index_free(&idx);
+    bb_free(fork);
+    if (any) {
+        char path[1024];
+        prefs_path(path, sizeof path);
+        rewrite(path, fourcc("pref"), fourcc("bbSS"), SND, -32768, NULL, 0);
+    }
 }
 
 /* A sound's 'snd ' as a handle (in the system heap when sys). */
@@ -172,7 +248,7 @@ static gaddr sound_handle(const ss_sound *s, bool sys)
     if (s->kind != KIND_USER)
         return 0;
     size_t len;
-    uint8_t *fork = read_prefs(&len, NULL, 0);
+    uint8_t *fork = read_additions(&len);
     gaddr copy = 0;
     rsrc_index idx;
     char err[128];
@@ -192,6 +268,7 @@ static gaddr sound_handle(const ss_sound *s, bool sys)
 /* The sounds there are: the simple beep, the System file's, the user's. */
 static void find_sounds(void)
 {
+    move_old_sounds();
     ss.count = 0;
     ss_sound *s = &ss.sounds[ss.count++];
     snprintf(s->name, sizeof s->name, "Simple Beep");
@@ -208,7 +285,7 @@ static void find_sounds(void)
             continue;
         tb_GetResInfo(h, id, type, name);
         int nl = rd8(name);
-        if (!nl)
+        if (!nl || (int16_t)rd16(id) >= USER_BASE) /* the user's: listed from the additions below */
             continue;
         s = &ss.sounds[ss.count++];
         gget(s->name, name + 1, (uint32_t)nl);
@@ -220,7 +297,8 @@ static void find_sounds(void)
     tb_UseResFile(cur);
     size_t len;
     char chosen[256];
-    uint8_t *fork = read_prefs(&len, chosen, sizeof chosen);
+    bb_free(read_prefs(&len, chosen, sizeof chosen));
+    uint8_t *fork = read_additions(&len);
     rsrc_index idx;
     char err[128];
     if (fork && rsrc_parse(fork, len, &idx, err, sizeof err)) {
@@ -267,7 +345,7 @@ void simplesound_load_alert(void)
     }
     tb_UseResFile(cur);
     if (!h) {
-        fork = read_prefs(&len, NULL, 0);
+        fork = read_additions(&len);
         rsrc_index idx;
         char err[128];
         s.kind = -1;
@@ -319,7 +397,7 @@ static void choose(int i, bool play)
     const ss_sound *s = &ss.sounds[i];
     gaddr snd = sound_handle(s, true);
     sound_set_alert(snd);
-    write_prefs(s->kind == KIND_SIMPLE ? "" : s->name, -32768, NULL, NULL, 0);
+    write_choice(s->kind == KIND_SIMPLE ? "" : s->name);
     if (play)
         tb_SysBeep(1);
     update_buttons();
@@ -397,7 +475,8 @@ static void add_sound(void)
         uint8_t *data = bb_malloc((size_t)n, BB_BYTES);
         if (data) {
             gget(data, rd32(h), (uint32_t)n);
-            write_prefs(name, -32768, name, data, (uint32_t)n);
+            write_sounds(-32768, name, data, (uint32_t)n);
+            write_choice(name);
             bb_free(data);
         }
     }
@@ -413,7 +492,8 @@ static void remove_sound(void)
     const ss_sound *s = &ss.sounds[ss.chosen];
     if (s->kind != KIND_USER)
         return;
-    write_prefs("", s->id, NULL, NULL, 0);
+    write_sounds(s->id, NULL, NULL, 0);
+    write_choice("");
     sound_set_alert(0);
     find_sounds();
     fill_list();

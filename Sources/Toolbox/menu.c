@@ -15,6 +15,7 @@
 
 #include "carbon_hi.h"
 #include "qd_internal.h"
+#include "icons_internal.h"
 #include "tb_internal.h"
 #include "thme.h"
 
@@ -325,7 +326,123 @@ static bool is_divider(gaddr mh, int i)
     return it && rd8(it) > 0 && rd8(it + 1) == '-';
 }
 
-static int item_h(gaddr mh, int i, const item_layout *L) { return is_divider(mh, i) ? L->sep_h : L->item_h; }
+/* An item's icon: SetMenuItemIconHandle's (kMenuIconType 1 an 'ICON',
+ * kMenuShrinkIconType 2 one shrunk to 16, kMenuSmallIconType 3 a 'SICN',
+ * kMenuColorIconType 4 a 'cicn', kMenuIconSuiteType 5 a suite, small;
+ * kMenuIconRefType 6 an IconRef, small), else the item's icon number as
+ * System 7 read it (the resource 256 + number - 1: a 'cicn', else an
+ * 'ICON', 'SICN' when the key is $1E and the 'ICON' shrunk when $1D).
+ * Its type, handle and size (0: none). */
+enum { mIconNone, mIconICON, mIconShrink, mIconSICN, mIconCicn, mIconSuite, mIconRef };
+
+static int item_icon(gaddr mh, int i, gaddr *h)
+{
+    *h = 0;
+    menu_extra *m = menu_extras(mh, false);
+    if (m && i >= 1 && i <= m->n && m->items[i - 1].icon && m->items[i - 1].icon_type) {
+        *h = m->items[i - 1].icon;
+        return m->items[i - 1].icon_type;
+    }
+    gaddr it = item_addr(mh, i);
+    if (!it)
+        return mIconNone;
+    int nl = rd8(it);
+    uint8_t num = rd8(it + 1 + nl), key = rd8(it + 1 + nl + 1);
+    if (!num || key == 0x1B || key == 0x1C)
+        return mIconNone; /* a submenu's mark, a script code */
+    int16_t id = (int16_t)(256 + num - 1);
+    uint8_t load = rd8(LM_ResLoad);
+    wr8(LM_ResLoad, 1);
+    int type = mIconNone;
+    if (key == 0x1E && (*h = tb_GetResource((int32_t)fourcc("SICN"), id)))
+        type = mIconSICN;
+    else if (key != 0x1D && (*h = tb_GetResource((int32_t)fourcc("cicn"), id)))
+        type = mIconCicn;
+    else if ((*h = tb_GetResource((int32_t)fourcc("ICON"), id)))
+        type = key == 0x1D ? mIconShrink : mIconICON;
+    wr8(LM_ResLoad, load);
+    return type;
+}
+
+static int icon_size(int type) { return type == mIconICON || type == mIconCicn ? 32 : type ? 16 : 0; }
+
+static int item_h(gaddr mh, int i, const item_layout *L)
+{
+    if (is_divider(mh, i))
+        return L->sep_h;
+    gaddr h;
+    int sz = icon_size(item_icon(mh, i, &h));
+    return sz && sz + 2 > L->item_h ? sz + 2 : L->item_h;
+}
+
+/* The icon drawn at left, top in the item (dimmed with it). */
+static void draw_item_icon(gaddr mh, int i, int left, int top, int height, bool on)
+{
+    gaddr h;
+    int type = item_icon(mh, i, &h), sz = icon_size(type);
+    if (!sz || !h)
+        return;
+    int v = top + (height - sz) / 2;
+    gaddr r = tb_NewPtr(8, false, false);
+    qrect_put(r, (qrect){ (int16_t)v, (int16_t)left, (int16_t)(v + sz), (int16_t)(left + sz) });
+    int16_t transform = on ? 0 : 1; /* kTransformDisabled */
+    switch (type) {
+    case mIconICON:
+    case mIconShrink: tb_PlotIconHandle(r, 0, transform, h); break;
+    case mIconSICN: tb_PlotSICNHandle(r, 0, transform, h); break;
+    case mIconCicn: tb_PlotCIcon(r, h); break;
+    case mIconSuite: tb_PlotIconSuite(r, 0, transform, h); break;
+    case mIconRef: tb_PlotIconRef(r, 0, transform, 0, h); break;
+    default: break;
+    }
+    tb_DisposePtr(r);
+}
+
+/* The room an item's icon takes before its text. */
+static int icon_room(gaddr mh, int i)
+{
+    gaddr h;
+    int sz = icon_size(item_icon(mh, i, &h));
+    return sz ? sz + 4 : 0;
+}
+
+/* For the host's menus (display.c): an item's icon as 16 by 16 RGBA, from
+ * its suite's small icons, an 'ICON' or 'SICN' (black on clear); false
+ * when it has none that can be (a 'cicn', an IconRef). */
+bool menu_item_icon_rgba(gaddr mh, int i, uint8_t rgba[16 * 16 * 4])
+{
+    gaddr h;
+    int type = item_icon(mh, i, &h);
+    if (!h || !rd32(h))
+        return false;
+    if (type == mIconSuite)
+        return icon_suite_rgba16(h, rgba);
+    if (type != mIconICON && type != mIconShrink && type != mIconSICN)
+        return false;
+    static BB_HOST icon_img img;
+    int side = type == mIconSICN ? 16 : 32, row = side / 8;
+    if ((int)tb_GetHandleSize(h) < row * side)
+        return false;
+    uint8_t bits[128], mask[128];
+    gget(bits, rd32(h), (uint32_t)(row * side));
+    memset(mask, 0xFF, sizeof mask);
+    icon_render(&img, side, side, 1, bits, mask);
+    for (int p = 0; p < side * side; p++)
+        if (img.px[p * 4] > 128) /* white is clear, as the MDEF's patterns drew it */
+            img.px[p * 4 + 3] = 0;
+    icon_rgba16(&img, rgba);
+    return true;
+}
+
+/* The hierarchical menus (display.c). */
+int menu_hier_list(gaddr *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < nhier && n < max; i++)
+        if (hier[i] && rd32(hier[i]))
+            out[n++] = hier[i];
+    return n;
+}
 
 /* Item i's top, from the menu's top. */
 static int item_top(gaddr mh, int i, const item_layout *L)
@@ -381,9 +498,9 @@ static void standard_size(gaddr mh)
         uint8_t buf[256];
         int n = rd8(it);
         gget(buf, it + 1, (uint32_t)n);
-        int iw = system_font_width(buf, n) + L.text_x + L.right_pad;
-        if (rd8(it + 1 + n + 1))
-            iw += 30; /* command key */
+        int iw = system_font_width(buf, n) + L.text_x + L.right_pad + icon_room(mh, i);
+        if (rd8(it + 1 + n + 1) >= 0x1B)
+            iw += 30; /* command key, or the submenu's arrow */
         if (iw > w)
             w = iw;
         h += item_h(mh, i, &L);
@@ -668,6 +785,8 @@ static void res_menu(gaddr mh, int32_t restype, int after)
             MenuInfo_set_enableFlags(p, MenuInfo_enableFlags(p) | (int32_t)(1u << index));
     }
     items_changed(mh);
+    if ((uint32_t)restype == fourcc("DRVR"))
+        amenu_decorate(mh); /* icons, folders as submenus */
 }
 
 void tb_AppendResMenu(gaddr mh, int32_t restype) { res_menu(mh, restype, -1); }
@@ -1492,18 +1611,20 @@ static void mdef_draw(gaddr mh, qrect r, int hilite_item)
             bool sel = i == hilite_item, on = item_enabled(mh, i);
             thme_menu_item(ir, sel, on, key == 0x1B);
             int color = !on ? 36 : sel ? 35 : 34;
+            int ih = ir.bottom - ir.top, room = icon_room(mh, i), dv = (ih - L.item_h) / 2;
+            draw_item_icon(mh, i, r.left + L.text_x, top, ih, on);
             GrafPort_set_txFace(port, style);
-            draw_text_colored(r.left + L.text_x, top + L.base, it, color);
+            draw_text_colored(r.left + L.text_x + room, top + dv + L.base, it, color);
             GrafPort_set_txFace(port, 0);
             uint16_t c[3] = { 0, 0, 0 };
             ap_text_rgb(color, c);
             qd_set_fg_override(c);
             if (mark && key != 0x1B) {
-                tb_MoveTo((int16_t)(r.left + L.text_x - 8 - qd_text_width(port, &mark, 1)), (int16_t)(top + L.base));
+                tb_MoveTo((int16_t)(r.left + L.text_x - 8 - qd_text_width(port, &mark, 1)), (int16_t)(top + dv + L.base));
                 tb_DrawChar(mark);
             }
-            if (key && key != 0x1B) {
-                tb_MoveTo((int16_t)(r.right - L.key_x), (int16_t)(top + L.base));
+            if (key >= 0x20) {
+                tb_MoveTo((int16_t)(r.right - L.key_x), (int16_t)(top + dv + L.base));
                 tb_DrawChar(0x11); /* command symbol */
                 tb_DrawChar(key);
             }
@@ -1528,19 +1649,21 @@ static void mdef_draw(gaddr mh, qrect r, int hilite_item)
                 theme_menu_item(ir, true);
             qd_set_fg_override(kc);
         }
+        int ih = ir.bottom - ir.top, dv = (ih - L.item_h) / 2;
+        draw_item_icon(mh, i, r.left + 15, top, ih, true); /* dimmed below with the rest */
         GrafPort_set_txFace(port, style);
-        draw_text_at(r.left + 15, top + 12, it);
+        draw_text_at(r.left + 15 + icon_room(mh, i), top + dv + 12, it);
         GrafPort_set_txFace(port, 0);
         /* A submenu's item has the key $1B and the submenu's ID for a
          * mark, and the arrow at its right. */
         if (mark && key != 0x1B) {
-            tb_MoveTo((int16_t)(r.left + 2), (int16_t)(top + 12));
+            tb_MoveTo((int16_t)(r.left + 2), (int16_t)(top + dv + 12));
             tb_DrawChar(mark);
         }
         if (key == 0x1B)
-            submenu_arrow(r.right - 14, top + 8);
-        else if (key) {
-            tb_MoveTo((int16_t)(r.right - 24), (int16_t)(top + 12));
+            submenu_arrow(r.right - 14, top + ih / 2);
+        else if (key >= 0x20) {
+            tb_MoveTo((int16_t)(r.right - 24), (int16_t)(top + dv + 12));
             tb_DrawChar(0x11); /* command symbol */
             tb_DrawChar(key);
         }
@@ -1998,6 +2121,8 @@ static void levels_close(menu_level *lv, int *depth, int from)
  * programs of its time never pass them on with SystemEdit. */
 static int32_t da_menu_choice(int32_t r)
 {
+    if (r && !amenu_choice(r))
+        return 0; /* an Apple menu folder's item, opened */
     int16_t id = (int16_t)(r >> 16);
     if (r && da_front_edit(r))
         return 0;
@@ -2703,7 +2828,7 @@ int16_t tb_SetMenuItemIconHandle(gaddr mh, int16_t item, uint8_t type, gaddr ico
         return memFullErr;
     e->icon_type = type;
     e->icon = icon;
-    display_menus_changed();
+    items_changed(mh); /* its height and width */
     return noErr;
 }
 

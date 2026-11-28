@@ -994,6 +994,22 @@ int fm_apple_menu_items(char (*names)[256], int max);
 /* Something on the volume was made or removed behind the File Manager's
  * calls (filemgr.c): the volume's file and folder counts are made again. */
 void fm_volume_changed(void);
+typedef struct {
+    char name[64];       /* MacRoman */
+    char path[1024];
+    bool folder;
+} fm_menu_entry;
+int fm_menu_folder(const char *dir, fm_menu_entry *out, int max);
+bool fm_apple_menu_dir(char *out, size_t size);
+/* The Apple menu as Apple Menu Options made it (applemenu.c): small icons
+ * beside its items, its folders as submenus, their items opened (scripts
+ * run) when chosen; the choice taken (0 for the program) or kept. */
+void amenu_decorate(gaddr mh);
+int32_t amenu_choice(int32_t r);
+void amenu_install(const char *sysfolder);
+void amenu_reset(void);
+int32_t amenu_run_script(const char *path);
+int16_t chooser_menu_icon(void);
 /* Our own desk accessories (deskacc.c): reset at boot, and whether a menu
  * ID is an open one's menu. */
 void deskacc_reset(void);
@@ -1680,6 +1696,7 @@ void print_set_file_destination(const char *path, bool pdf);
 /* Background Printing (print_spool.c): the next spool file printed when
  * the program is idle; every one left, as the program quits. */
 void spool_idle(void);
+void alarm_pump(void); /* the System's alarm (da_alarmclock.c) */
 void spool_drain(void);
 bool qt_streams_open(void);
 /* Hibernating and resuming (reattach.c): the open files stamped as they

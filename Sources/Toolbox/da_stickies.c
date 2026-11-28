@@ -1,7 +1,8 @@
 /*
  * Stickies: notes in colours that stay where they are put.  Each note is a
  * window of its own: a narrow bar along its top in a deeper shade of its
- * colour, with a close box at the left (closing a note throws it away)
+ * colour, with a close box at the left (closing a note with text in it
+ * asks first whether to save the text as a file; Option skips asking)
  * and a zoom box at the right (the note shrinks to its bar and back), the
  * text below, a grow box at the bottom right corner.  The Note menu, in
  * the bar while a note is in front, makes a new note and gives the front
@@ -15,6 +16,7 @@
 #include <string.h>
 
 #include "deskacc_internal.h"
+#include "lw.h"
 
 static const char *const icon[32] = {
     "                                ",
@@ -256,6 +258,78 @@ static void remove_note(int i)
         wr32(dce + DCtlEntry_dCtlWindow_off, st.notes[0].window);
 }
 
+/* A note's text (MacRoman, malloc'd; its length in *len). */
+static char *note_text(const note *n, size_t *len)
+{
+    gaddr te = rd32(n->te);
+    int32_t tl = (int16_t)rd16(te + TERec_teLength_off);
+    gaddr th = rd32(te + TERec_hText_off);
+    char *out = bb_malloc((size_t)(tl > 0 ? tl : 0) + 1, BB_BYTES);
+    if (!out)
+        return NULL;
+    if (tl > 0 && th && rd32(th))
+        gget(out, rd32(th), (uint32_t)tl);
+    out[tl > 0 ? tl : 0] = 0;
+    *len = (size_t)(tl > 0 ? tl : 0);
+    return out;
+}
+
+static bool st_save_text(const char *path, const char *text, size_t len)
+{
+    return da_write_file(path, (const uint8_t *)text, len, NULL, 0, fourcc("TEXT"), fourcc("ttxt"));
+}
+
+/* Closing a note with text in it, as Stickies asked: Save… (a text file
+ * chosen now), Cancel, or Don't Save.  True if it may be thrown away. */
+static bool confirm_close(note *n)
+{
+    size_t len = 0;
+    char *text = note_text(n, &len);
+    if (!text)
+        return true;
+    bool blank = true;
+    for (size_t i = 0; i < len && blank; i++)
+        blank = text[i] == ' ' || text[i] == '\r' || text[i] == '\t';
+    if (blank) {
+        bb_free(text);
+        return true;
+    }
+    static const kit_item items[] = {
+        { 92, 268, 112, 338, KIT_BUTTON, "Save\xC9" },
+        { 92, 186, 112, 256, KIT_BUTTON, "Cancel" },
+        { 92, 20, 112, 110, KIT_BUTTON, "Don\xD5t Save" },
+        { 10, 60, 82, 340, KIT_STATIC, "Save the text of this note in a file before closing it?" },
+        { 10, 14, 42, 46, KIT_USER, "" },
+    };
+    gaddr port = qd_port();
+    kit_set_icon(2); /* the caution icon */
+    gaddr d = kit_dialog(items, 5, 356, 124);
+    int hit = 2;
+    if (d) {
+        hit = kit_run(d, 1, 2);
+        kit_close(d, port);
+    }
+    kit_set_icon(0);
+    bool ok = hit == 3;
+    if (hit == 1) {
+        machine_file_request rq;
+        memset(&rq, 0, sizeof rq);
+        rq.save = true;
+        snprintf(rq.prompt, sizeof rq.prompt, "Save the note\xE2\x80\x99s text as:");
+        /* the first line, as the name */
+        size_t nl = 0;
+        while (nl < len && nl < 31 && text[nl] != '\r')
+            nl++;
+        macroman_to_utf8((const uint8_t *)text, nl, rq.default_name, sizeof rq.default_name);
+        if (!rq.default_name[0])
+            snprintf(rq.default_name, sizeof rq.default_name, "Stickies Note");
+        char path[1024];
+        ok = stdfile_request(&rq, path, sizeof path) && st_save_text(path, text, len);
+    }
+    bb_free(text);
+    return ok;
+}
+
 static void make_note(void)
 {
     /* each new one a little below and right of the last */
@@ -314,7 +388,9 @@ static void click(gaddr evt)
     qrect r = content_size(w);
     int16_t mods = (int16_t)rd16(evt + EventRecord_modifiers_off);
     if (v < BAR) {
-        if (h < 11) { /* the close box: the note thrown away */
+        if (h < 11) { /* the close box: the note thrown away, once it may be */
+            if (!(mods & da_optionKey) && !confirm_close(n))
+                return;
             remove_note(i);
             st.dirty = true;
             save();
@@ -468,7 +544,8 @@ static bool st_open(void)
     if (!st.count) {
         static const char welcome[] = "Stickies: notes that stay where you put them.\r\r"
                                       "Choose New Note from the Note menu for another; its colour is in the same "
-                                      "menu. The box at the top left throws a note away.";
+                                      "menu. The box at the top left throws a note away (asking first, unless you hold "
+                                      "down Option).";
         qrect b = { 60, 60, 60 + NEW_H, 60 + NEW_W };
         new_note(b, 0, welcome, sizeof welcome - 1);
         st.next_v = 80, st.next_h = 80;

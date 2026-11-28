@@ -665,12 +665,30 @@ static void nbp_receive(const uint8_t *pkt, int n, at_peer from)
         parse_entity(&want, t + 5, left - 5);
         if (!zone_ours(want.zone))
             return;
+        /* A lookup a router forwards names the zone: on LocalTalk, where
+         * a node isn't told its zone, that is this network's, and learnt;
+         * the names answer in it rather than "*", which to the asker in
+         * another zone would mean its own (Inside AppleTalk 7-12). */
+        if (!zone_match(want.zone) && !zone_known && mode != 3) {
+            char z[33];
+            snprintf(z, sizeof z, "%.*s", want.zone[0], (const char *)want.zone + 1);
+            at_set_known_zone(z);
+            LOGF(LOG_TRAPS, "  AppleTalk: this network's zone is %s, as a router's lookup says\n", z);
+        }
         uint8_t reply[MAX_DATA];
         int len = 0, k = 0;
         for (int i = 0; i < nnames && k < 15; i++) {
             entity got;
             if (!table_match(names[i], &want, &got))
                 continue;
+            if (!zone_match(want.zone) && zone_match(got.zone)) {
+                if (zone_known) {
+                    got.zone[0] = (uint8_t)strlen(zone_mine);
+                    memcpy(got.zone + 1, zone_mine, got.zone[0]);
+                } else {
+                    memcpy(got.zone, want.zone, (size_t)want.zone[0] + 1);
+                }
+            }
             uint8_t tup[5 + 99];
             int tl = tuple_of(tup, names[i], &got);
             if (len + tl > MAX_DATA - 2)

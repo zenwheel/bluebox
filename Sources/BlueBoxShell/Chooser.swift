@@ -17,9 +17,9 @@ func hostFullUserName() -> String {
     return String((full.isEmpty ? NSUserName() : full).prefix(31))
 }
 
-/// The host's printers, by queue name: those set up, and those CUPS finds
-/// on the network (AirPrint), which it prints to without setting them up.
-/// Read afresh each time.  It waits for lpstat without running the
+/// The host's printers, by queue name: those set up on the host (AirPrint
+/// printers that aren't are the Chooser's AirPrint device's, found by
+/// Bonjour and printed to over IPP).  Read afresh each time.  It waits for lpstat without running the
 /// caller's run loop (waitUntilExit does, and on the main thread inside a
 /// SwiftUI update that broke the shell's light and dark mode); still, the
 /// shell calls it only off the main thread (ShellModel.refreshHostPrinters).
@@ -30,7 +30,7 @@ func hostPrinterNames() -> [String] {
     #endif
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/lpstat")
-    p.arguments = ["-e"]
+    p.arguments = ["-a"]
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
@@ -39,7 +39,9 @@ func hostPrinterNames() -> [String] {
     if (try? p.run()) != nil {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         exited.wait()
-        for n in String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init) where !names.contains(n) {
+        // "QUEUE accepting requests since ..."
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            guard let n = line.split(separator: " ").first.map(String.init), !names.contains(n) else { continue }
             names.append(n)
         }
     }
@@ -65,9 +67,39 @@ func printWithLP(_ pdf: Data, printer: String, title: String, copies: Int) -> Bo
 nonisolated(unsafe) var chooserApp = ""
 nonisolated(unsafe) var chooserKeeps = true
 
-func installChooserHost(app: String, keep: Bool) {
+/// What `lpstat -v` says (the host's queues' device URIs).
+func lpstatDevices() -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/lpstat")
+    p.arguments = ["-v"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    let exited = DispatchSemaphore(value: 0)
+    p.terminationHandler = { _ in exited.signal() }
+    guard (try? p.run()) != nil else { return "" }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    exited.wait()
+    return String(decoding: data, as: UTF8.self)
+}
+
+/// network: whether the run may look on the network for AirPrint printers
+/// (windowed runs; BLUEBOX_AIRPRINT_FAKE's list stands in anywhere).
+func installChooserHost(app: String, keep: Bool, network: Bool = false) {
     chooserApp = app
     chooserKeeps = keep
+    let discovery = AirPrint.systemDiscovery(network: network)
+    if discovery?.isFake == false {
+        // read when the Chooser first lists them, then kept for a while
+        nonisolated(unsafe) var cached: (Date, Set<String>)?
+        AirPrint.configured = {
+            if let c = cached, Date().timeIntervalSince(c.0) < 30 { return c.1 }
+            let set = configuredBonjourPrinters(lpstatV: lpstatDevices())
+            cached = (Date(), set)
+            return set
+        }
+    }
+    AirPrint.install(discovery)
     machine_set_chooser_host({ names, max, _ in
         guard let names else { return 0 }
         let list = hostPrinterNames().prefix(Int(max))
@@ -92,6 +124,11 @@ func installHeadlessPrinting() {
         guard let job else { return false }
         let folder = withUnsafeBytes(of: job.pointee.folder) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let title = withUnsafeBytes(of: job.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        #if canImport(AppKit)
+        if Int(job.pointee.destination) == Int(MACHINE_PRINT_TO_AIRPRINT), !job.pointee.save_pdf {
+            return AirPrint.print(job, headless: true) // only to a stand-in printer on this machine
+        }
+        #endif
         guard Int(job.pointee.destination) == Int(MACHINE_PRINT_TO_PDF), !job.pointee.save_pdf else {
             eprint("bluebox: \(job.pointee.npages) page(s) not printed: a headless run prints only to PDF files "
                    + "(the Chooser's Save as PDF, or --print-to)\n")

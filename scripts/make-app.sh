@@ -182,7 +182,17 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<key>NSAppleEventsUsageDescription</key>
 	<string>The Blue Box Browser asks the Finder to empty the Trash when macOS keeps the Trash's contents from it.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Classic programs use AppleTalk and file sharing to find and reach other Macs, printers, file servers and AppleTalk routers on the local network.</string>
+	<string>Classic programs use AppleTalk and file sharing to find and reach other Macs, printers, file servers and AppleTalk routers on the local network, and the Chooser finds AirPrint printers there to print to.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ipp._tcp</string>
+		<string>_ipps._tcp</string>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSServices</key>
 	<array>
 		<dict>

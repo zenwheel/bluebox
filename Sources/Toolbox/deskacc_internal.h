@@ -21,6 +21,9 @@ enum { da_cmdKey = 0x0100, da_shiftKey = 0x0200, da_alphaLock = 0x0400, da_optio
 
 /* The System file's 'bbDA' 0, where their files' glue goes on into. */
 size_t da_system_resources(rsrc_spec *specs, size_t n, size_t max);
+/* The resources added to the System file (System Additions), after ours. */
+size_t da_system_additions(rsrc_spec *specs, size_t n, size_t max);
+void da_additions_path(char *out, size_t size);
 
 /* One desk accessory: what its DRVR says and its routines. */
 typedef struct {
@@ -41,7 +44,7 @@ typedef struct {
 } da_class;
 
 extern const da_class da_calculator, da_notepad, da_scrapbook, da_keycaps, da_stickies, da_jigsaw,
-    da_simplesound, da_alarmclock;
+    da_simplesound, da_alarmclock, da_printmonitor;
 
 /* Inside a desk accessory's routine: its driver refnum, its entry. */
 int16_t da_refnum(void);

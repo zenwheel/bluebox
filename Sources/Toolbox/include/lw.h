@@ -42,6 +42,11 @@ int kit_value(gaddr d, int item);
 void kit_set_value(gaddr d, int item, int v);
 void kit_enable(gaddr d, int item, bool on);
 void kit_message(const char *mac);
+void kit_set_icon(int16_t id); /* the ICN# the 32-pixel user items show (0: none) */
+/* A resource of a file in the Preferences folder (made when written):
+ * by name, or by ID when name is NULL; read back malloc'd, or NULL. */
+void kit_prefs_put(const char *file, uint32_t type, int16_t id, const char *name, const void *data, size_t len);
+uint8_t *kit_prefs_get(const char *file, uint32_t type, int16_t id, const char *name, size_t *len);
 gaddr kit_pstr(const char *mac);
 gaddr kit_rect(qrect r);
 
@@ -89,6 +94,14 @@ int lw_resolutions(int16_t *out, int max);
  * defaults, in the PPD's order. */
 char *lw_job_features(gaddr hprint);
 void lw_job_done(void);
+/* Save as File's Format and the Cover Page the Print dialog chose. */
+enum { LW_FILE_PS, LW_FILE_EPS, LW_FILE_PDF };
+enum { LW_COVER_NONE, LW_COVER_FIRST, LW_COVER_LAST };
+int lw_job_file_format(void);
+int lw_job_cover(void);
+/* As the Print dialog chooses them (scripts, tests): the cover page, and
+ * Destination: File with its format (file NULL: the printer). */
+void lw_job_choose_extras(int cover, int format, const char *file);
 /* Destination: File: where the job's PostScript goes. */
 bool lw_job_to_file(char *path, size_t size);
 void lwprint_reset(void);
@@ -105,6 +118,24 @@ void spool_idle(void);
 void spool_drain(void);
 int spool_pending(void);
 void spool_reset(void);
+/* PrintMonitor's view of the queue: each spool file, oldest first, with
+ * its document's title (UTF-8), the printer spec, its pages, when it was
+ * spooled (the host's time) and its print time (0 as soon as it can,
+ * 0xFFFFFFFF postponed, else a Mac time). */
+typedef struct {
+    char path[1024];
+    char title[256];
+    char printer[256];
+    int pages;
+    int64_t spooled;
+    uint32_t print_at;
+} spool_entry;
+int spool_list(spool_entry *out, int max);
+bool spool_cancel(const char *path);
+uint32_t spool_print_time(const char *path);
+void spool_set_print_time(const char *path, uint32_t at);
+bool spool_stopped(void);
+void spool_set_stopped(bool on);
 
 /* ---- Serial printers (imagewriter.c) ---- */
 /* "imagewriter:modem" or "imagewriter:printer": the port (0 modem, 1

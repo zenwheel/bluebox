@@ -326,6 +326,12 @@ func usage() -> Never {
           the AppleShare servers, LaserWriters and host printers to choose from,
           Save as PDF and its folder, the user name and AppleTalk on or off, kept
           as the default settings (printer, print-folder, user-name, appletalk).
+      bluebox airprint [info NAME | print NAME FILE.pdf]
+          The AirPrint printers the Chooser finds on the local network by Bonjour
+          (the first time, macOS asks for Local Network permission); info asks one
+          what it can do (IPP Get-Printer-Attributes); print sends it a PDF over
+          IPP, as the Chooser's AirPrint device does, without setting up a queue.
+          BLUEBOX_AIRPRINT_FAKE=FILE.json stands a list of printers in for Bonjour.
       bluebox ppd [file...]
           What PostScript Printer Description files say (LaserWriter 8's PPDs):
           the printer's names, paper sizes, resolutions and options; without a
@@ -1437,9 +1443,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let f = saved.printFolder, !f.isEmpty { machine_set_print_folder(f) }
     let printer = saved.printer ?? ((saved.printFolder ?? "").isEmpty ? "panel" : "pdf")
     if !machine_set_printer(printer) {
-        eprint("bluebox: printer \"\(printer)\" (from the settings) is not panel, pdf, host:NAME, laserwriter:NAME@ZONE or driver:FILE\n")
+        eprint("bluebox: printer \"\(printer)\" (from the settings) is not panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE or driver:FILE\n")
     }
-    installChooserHost(app: app, keep: !census)
+    installChooserHost(app: app, keep: !census, network: interactive)
     machine_set_disk(defaultDisk()) // an exported application's own
     guard machine_boot(census) else { fail("could not set up guest memory") }
     var bootWidth: Int32 = 0, bootHeight: Int32 = 0
@@ -2612,6 +2618,53 @@ func ppdCommand(_ args: [String]) {
     exit(bad ? 1 : 0)
 }
 
+/// `bluebox airprint`: what the Chooser's AirPrint device sees, for
+/// checking a printer by hand.
+func airprintCommand(_ args: [String]) {
+    guard let d = AirPrint.systemDiscovery(network: true) else { fail("Bonjour is not available here") }
+    AirPrint.discovery = d
+    if !d.isFake { AirPrint.configured = { configuredBonjourPrinters(lpstatV: lpstatDevices()) } }
+    func find(_ name: String) -> NetworkPrinter {
+        guard let p = AirPrint.printer(named: name) else { fail("no AirPrint printer \"\(name)\" was found") }
+        return p
+    }
+    switch args.first {
+    case nil:
+        _ = d.printers()
+        if !d.isFake { Thread.sleep(forTimeInterval: 4) } // a few seconds for Bonjour's answers
+        let list = AirPrint.listed()
+        if list.isEmpty { print("No AirPrint printers were found (those set up on this Mac are the Chooser's Printer device's).") }
+        for p in list {
+            print("\(p.name)\n    \(p.uri)\n    \(p.make)\(p.location.isEmpty ? "" : ", " + p.location)"
+                  + "\(p.color ? ", colour" : "")\(p.duplex ? ", two-sided" : "")")
+        }
+    case "info" where args.count == 2:
+        let p = find(args[1])
+        do {
+            let c = try IPPClient(uri: p.uri).printerAttributes()
+            print("\(p.name): \(c.makeAndModel)\nstate: \(c.state)\nformats: \(c.formats.joined(separator: ", "))")
+            print("papers: \(c.media.joined(separator: ", "))\ndefault paper: \(c.mediaDefault)")
+            print("sides: \(c.sides.joined(separator: ", "))\ncolour: \(c.color ? "yes" : "no")")
+        } catch { fail("\(p.name): \(error)") }
+    case "print" where args.count == 3:
+        let p = find(args[1])
+        guard let pdf = FileManager.default.contents(atPath: args[2]) else { fail("could not read \(args[2])") }
+        #if canImport(CoreGraphics)
+        let size = CGPDFDocument(CGDataProvider(data: pdf as CFData)!)?.page(at: 1)?.getBoxRect(.mediaBox).size
+            ?? CGSize(width: 612, height: 792)
+        #else
+        let size = CGSize(width: 612, height: 792)
+        #endif
+        do {
+            let id = try AirPrint.print(pdf: pdf, to: p, title: (args[2] as NSString).lastPathComponent, copies: 1,
+                                        options: "", paper: size)
+            print("sent to \(p.name) (job \(id))")
+        } catch { fail("\(p.name): \(error)") }
+    default: usage()
+    }
+    exit(0)
+}
+
 // MARK: - Main
 
 /// The command line (the `bluebox` executable's main: Sources/bluebox).
@@ -2666,6 +2719,7 @@ package func blueboxMain() -> Never {
     case "report": reportCommand(rest)
     case "chooser": chooserCommand(rest)
     case "appletalk": appletalkCommand(rest)
+    case "airprint": airprintCommand(rest)
     case "ppd": ppdCommand(rest)
     case "rsrc": rsrcCommand(rest)
     case "inspect": inspectCommand(rest)

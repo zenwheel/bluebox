@@ -105,6 +105,16 @@ void chooser_ext_run(void);
 void chooser_ext_forget(void);
 void chooser_ext_reset(void);
 
+/* airprint.c: the AirPrint device's host side and what each printer is set to */
+bool airprint_available(void);
+int airprint_list(machine_net_printer *out, int max);
+bool airprint_info(const char *name, machine_net_printer_info *out);
+void airprint_options(const char *name, char *out, size_t size);
+void airprint_set_options(const char *name, const char *opts);
+void airprint_option(const char *opts, const char *attr, char *out, size_t size);
+bool airprint_setup_dialog(const char *name, const char *shown);
+int16_t chooser_airprint_icon(void);
+
 /* pap.c: a job printed on a LaserWriter (its NBP name) as PostScript */
 bool pap_print(const machine_print_job *job, const char *nbp);
 

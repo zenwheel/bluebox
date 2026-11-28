@@ -335,6 +335,22 @@ extension BlueBox {
             let mine = lookup(mpp, ["=", "Thing", "Router Zone"])
             #expect(mine.count == 1 && mine.first?.net == 7 && mine.first?.node == node && mine.first?.skt == 0x81)
 
+            // A lookup from another zone the router forwards: our name
+            // answers in our zone by name, not "*" (the asker's own).
+            let ask: [UInt8] = [0, 9, 42, 200, 0] + pascalBytes("=") + pascalBytes("Thing") + pascalBytes("Router Zone")
+            router.send(FakeDDP(dnet: 0, snet: 7, dnode: 255, snode: 254, dskt: 2, sskt: 2, type: 2,
+                                data: [0x21, 0x77] + ask, long: false))
+            #expect(pollUntil { router.heard().contains { $0.type == 2 && $0.dnet == 9 && $0.data.first == 0x31 } })
+            if let r = router.heard().first(where: { $0.type == 2 && $0.dnet == 9 && $0.data.first == 0x31 }) {
+                let reply = Array(r.data.dropFirst(2 + 5))
+                var k = 0, parts = [String]()
+                for _ in 0..<3 where k < reply.count {
+                    parts.append(String(decoding: reply[(k + 1)..<min(reply.count, k + 1 + Int(reply[k]))], as: UTF8.self))
+                    k += 1 + Int(reply[k])
+                }
+                #expect(parts == ["Me", "Thing", "Router Zone"])
+            }
+
             // An echo request from another network: the reply goes back
             // through the router, with a long header and its checksum.
             router.send(FakeDDP(dnet: 7, snet: 9, dnode: node, snode: 42, dskt: 4, sskt: 0x80, type: 4, data: [1, 0x55]))

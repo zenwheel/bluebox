@@ -29,6 +29,8 @@ static struct {
     bool chosen;          /* the dialog ran for this job */
     bool to_file;         /* Destination: File */
     char file[PATH_MAX];  /* where */
+    int format;           /* Save as File's Format: LW_FILE_PS, _EPS, _PDF */
+    int cover;            /* Cover Page: LW_COVER_NONE, _FIRST, _LAST */
 } job;
 
 void lwprint_reset(void) { memset(&job, 0, sizeof job); }
@@ -231,7 +233,7 @@ bool lw_job_dialog(gaddr h)
     for (int i = 0; i < p->nui && nopt < 8; i++)
         if (option_ui(&p->ui[i]))
             opts[nopt++] = i;
-    int top = 160, height = top + (nopt ? 24 + nopt * 26 : 0) + 44;
+    int top = 190, height = top + (nopt ? 24 + nopt * 26 : 0) + 44;
     kit_item items[] = {
         { (int16_t)(height - 32), 390, (int16_t)(height - 12), 460, KIT_BUTTON, "Print" },
         { (int16_t)(height - 32), 300, (int16_t)(height - 12), 370, KIT_BUTTON, "Cancel" },
@@ -244,7 +246,7 @@ bool lw_job_dialog(gaddr h)
         { 40, 307, 56, 339, KIT_EDIT, "" },
         { 40, 350, 56, 374, KIT_STATIC, "To:" },
         { 40, 381, 56, 413, KIT_EDIT, "" },
-        { 134, 20, 150, 300, KIT_STATIC, nopt ? "Printer Specific Options:" : "" },
+        { 164, 20, 180, 300, KIT_STATIC, nopt ? "Printer Specific Options:" : "" },
     };
     gaddr port = qd_port();
     gaddr d = kit_dialog(items, 12, 480, height);
@@ -254,7 +256,8 @@ bool lw_job_dialog(gaddr h)
     tb_SelectDialogItemText(d, 5, 0, 32767);
     /* Paper Source: the PPD's input slots, or only automatic */
     const ppd_ui *slot = ppd_find_ui(p, "InputSlot");
-    const char *slots[PPD_MAX_CHOICES + 1];
+    const ppd_ui *manual = ppd_find_ui(p, "ManualFeed");
+    const char *slots[PPD_MAX_CHOICES + 2];
     int nslots = 0, slot_sel = 0;
     slots[nslots++] = "Auto Select";
     for (int i = 0; slot && i < slot->nchoices; i++) {
@@ -262,9 +265,17 @@ bool lw_job_dialog(gaddr h)
             continue;
         slots[nslots++] = slot->choices[i].text;
     }
+    bool has_manual = manual && ppd_find_choice(manual, "True") >= 0;
+    if (has_manual) /* LaserWriter 8's last: the manual feed slot, one sheet at a time */
+        slots[nslots++] = "Manual Feed";
     int slot_pop = kit_popup(d, (qrect){ 68, 20, 87, 330 }, "Paper Source:", slots, nslots, slot_sel);
     static const char *const dests[2] = { "Printer", "File" };
     int dest_pop = kit_popup(d, (qrect){ 100, 20, 119, 250 }, "Destination:", dests, 2, 0);
+    /* Save as File's formats, for Destination: File */
+    static const char *const formats[3] = { "PostScript Job", "EPS No Preview", "PDF" };
+    int format_pop = kit_popup(d, (qrect){ 100, 262, 119, 460 }, "Format:", formats, 3, 0);
+    static const char *const covers[3] = { "No", "First Page", "Last Page" };
+    int cover_pop = kit_popup(d, (qrect){ 132, 20, 151, 280 }, "Cover Page:", covers, 3, 0);
     int pops[8];
     for (int k = 0; k < nopt; k++) {
         const ppd_ui *u = &p->ui[opts[k]];
@@ -314,7 +325,9 @@ bool lw_job_dialog(gaddr h)
         wr16(rec + 66, (uint16_t)copies);
         job.choices[0] = 0;
         int sv = kit_popup_value(slot_pop);
-        if (sv > 0 && slot) { /* the n-th offered slot */
+        if (has_manual && sv == nslots - 1)
+            add_choice(job.choices, sizeof job.choices, "ManualFeed", "True");
+        else if (sv > 0 && slot) { /* the n-th offered slot */
             int seen = 0;
             for (int i = 0; i < slot->nchoices; i++) {
                 if (!offered(p, "InputSlot", slot->choices[i].name, cfg.installed))
@@ -331,6 +344,8 @@ bool lw_job_dialog(gaddr h)
         }
         job.chosen = true;
         job.to_file = kit_popup_value(dest_pop) == 1;
+        job.format = kit_popup_value(format_pop) > 0 ? kit_popup_value(format_pop) : LW_FILE_PS;
+        job.cover = kit_popup_value(cover_pop) > 0 ? kit_popup_value(cover_pop) : LW_COVER_NONE;
         job.file[0] = 0;
         LOGF(LOG_TRAPS, "  LaserWriter Print: %d copies, pages %d to %d, %s\n", copies, first, last,
              job.to_file ? "to a file" : "to the printer");
@@ -342,7 +357,8 @@ bool lw_job_dialog(gaddr h)
         memset(&rq, 0, sizeof rq);
         rq.save = true;
         snprintf(rq.prompt, sizeof rq.prompt, "Create File:");
-        snprintf(rq.default_name, sizeof rq.default_name, "PostScript\xE2\x84\xA2 File");
+        snprintf(rq.default_name, sizeof rq.default_name, "%s",
+                 job.format == LW_FILE_PDF ? "Print.pdf" : job.format == LW_FILE_EPS ? "Print.eps" : "PostScript\xE2\x84\xA2 File");
         if (!stdfile_request(&rq, job.file, sizeof job.file)) {
             job.to_file = false;
             ok = false;
@@ -359,10 +375,24 @@ bool lw_job_to_file(char *path, size_t size)
     return true;
 }
 
+int lw_job_file_format(void) { return job.to_file ? job.format : LW_FILE_PS; }
+
+void lw_job_choose_extras(int cover, int format, const char *file)
+{
+    job.chosen = true;
+    job.cover = cover;
+    job.format = format;
+    job.to_file = file && file[0];
+    snprintf(job.file, sizeof job.file, "%s", file ? file : "");
+}
+int lw_job_cover(void) { return job.chosen ? job.cover : LW_COVER_NONE; }
+
 void lw_job_done(void)
 {
     job.chosen = job.to_file = false;
     job.choices[0] = job.file[0] = 0;
+    job.format = LW_FILE_PS;
+    job.cover = LW_COVER_NONE;
 }
 
 /* ---- Resolutions and the job's features ---- */

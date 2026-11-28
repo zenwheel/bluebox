@@ -5606,6 +5606,42 @@ int fm_apple_menu_items(char (*names)[256], int max)
     return count;
 }
 
+/* A folder's visible items for a menu (Apple Menu Options' submenus):
+ * their Mac names (MacRoman), host paths and whether each is a folder,
+ * in the order the host lists them; the count. */
+int fm_menu_folder(const char *dir, fm_menu_entry *out, int max)
+{
+    char **entries = NULL;
+    int n = list_entries(dir, false, &entries), count = 0;
+    for (int i = 0; i < n; i++) {
+        if (count < max) {
+            fm_menu_entry *e = &out[count];
+            uint8_t mac[64];
+            int len = host_to_mac(entries[i], mac);
+            memcpy(e->name, mac, (size_t)len);
+            e->name[len] = 0;
+            entry_path(dir, entries[i], e->path, sizeof e->path);
+            e->folder = is_dir(e->path);
+            if (e->name[0])
+                count++;
+        }
+        bb_free(entries[i]);
+    }
+    bb_free(entries);
+    return count;
+}
+
+/* The Apple Menu Items folder's real path. */
+bool fm_apple_menu_dir(char *out, size_t size)
+{
+    char given[PATH_MAX], real[PATH_MAX];
+    snprintf(given, sizeof given, "%s/Apple Menu Items", system_folder_path());
+    if (!realpath(given, real))
+        return false;
+    snprintf(out, size, "%s", real);
+    return true;
+}
+
 uint32_t fm_type_of_path(const char *path);
 bool process_launch(const char *app, const char *const *docs, int ndocs);
 

@@ -153,12 +153,23 @@ own window layer as desk accessories did: Alarm Clock, Calculator, the
 Chooser, Jigsaw Puzzle (the world map, or the picture on the Clipboard),
 Key Caps (the font and keyboard layout in use, with Option and the dead
 keys), Note Pad, Scrapbook, SimpleSound (the alert sound; Add… records
-only when Blue Box has a microphone) and Stickies. They are files in the
+one when Blue Box has a microphone, and the recording goes into the
+System file, so every program's sound lists offer it) and Stickies (its close box asks
+whether to save a note's text as a file first; Option-click throws the
+note away at once). They are files in the
 System Folder's Apple Menu Items, put there the first time a program's
 Apple menu is made; throw one away and it stays away. What they keep goes
-in the System Folder (Note Pad File, Scrapbook File) and its Preferences
+in the System Folder (Note Pad File, Scrapbook File, and System Additions:
+what has been added to the System file) and its Preferences
 folder (Stickies file, Alert Sounds, Alarm Clock Prefs). The program's
-Edit menu and Close work on the one in front.
+Edit menu and Close work on the one in front. As with System 7.5's Apple
+Menu Options, each item has its small icon beside it, and a folder in
+Apple Menu Items is a submenu of what is in it (the Scripts submenu,
+under [AppleScript](#applescript), is one); choosing an item there opens
+it. The alarm set in the Alarm
+Clock is the System's (parameter RAM's, which programs can set too): it
+goes off in whatever program is running when its time comes, with the
+alert sound and a notice, whether or not the Alarm Clock is open.
 
 The bundle `install` makes leans on Blue Box and the library staying where
 they are. `install --standalone` (in `~/Applications/Blue Box`, or `--to`
@@ -575,7 +586,10 @@ reaches the networks beyond it: the Chooser lists the router's zones, NBP
 lookups search other zones, and every protocol (ATP, ADSP, ASP, PAP, Open
 Transport) talks across. On EtherTalk, `--appletalk-zone Z` chooses the
 zone to be in when the router has several, as the AppleTalk control panel
-did.
+did. Names a program registers answer lookups from other
+zones in this network's zone by name, so a Mac in another zone sees them
+there (on LocalTalk the zone is learnt from the router, or from the first
+lookup it forwards; `bluebox appletalk info` shows it as `zone:`).
 
 **Across the internet or a tailnet.** Multicast doesn't cross the internet
 or most VPNs, so `router:HOST[:PORT]` sends LToUDP straight to a router's
@@ -630,19 +644,44 @@ when there are any.
 ### Printing
 
 A program prints through the Chooser's choice, as on a Mac: to the macOS
-print panel (the default), straight to a Mac printer, to a PDF file in the
-print folder, to a LaserWriter on AppleTalk, or to an ImageWriter on a
-serial port.
+print panel (the default), straight to a Mac printer, to an AirPrint
+printer on the network, to a PDF file in the print folder, to a
+LaserWriter on AppleTalk, or to an ImageWriter on a serial port.
+
+- **Printer** lists the printers set up on the Mac (System Settings >
+  Printers & Scanners). Choose one and programs print to it without the
+  print panel.
+- **AirPrint** lists the AirPrint printers on your network that the Mac
+  has *not* set up, found by Bonjour while the Chooser shows them.
+  Choose one and programs print to it directly over IPP (as PDF, or as
+  Apple or PWG raster for printers that don't take PDF); nothing is
+  added to the Mac's printers. Setup… shows what the printer says about
+  itself (model, state, papers, colour, two-sided) and sets two-sided
+  and black-and-white printing for it. The first time the Chooser looks,
+  macOS asks whether Blue Box may find devices on your local network:
+  allow it, or the list stays empty (System Settings > Privacy & Security
+  > Local Network turns it on later). The same from the command line:
+
+      bluebox airprint                         # the printers found
+      bluebox airprint info "Hall Printer"     # what one can do
+      bluebox airprint print "Hall Printer" letter.pdf
 
 - **LaserWriters** are set up as LaserWriter 8 did it: Create (or Setup…)
   in the Chooser asks the printer what it is and picks its PostScript
   Printer Description (PPD) from the Printer Descriptions folder, or you
   choose one, or the generic one. Page Setup and Print then offer that
-  printer's paper sizes, trays and options. `bluebox ppd FILE` shows what
-  a PPD holds.
+  printer's paper sizes, trays (and Manual Feed) and options. Print's
+  Cover Page adds a page saying who printed the document, from which
+  program, when and where, before or after it; Destination: File saves
+  the job instead, as a PostScript job, EPS (the first page) or PDF.
+  `bluebox ppd FILE` shows what a PPD holds.
 - **Background Printing** (on or off in the Chooser) spools each job to
   PrintMonitor Documents and prints it while the program goes on, with
-  PrintMonitor's notification when it's done.
+  PrintMonitor's notification when it's done. PrintMonitor in the Apple
+  menu shows the documents waiting: Cancel Printing takes one out, Set
+  Print Time… prints it at a time of day or postpones it, and its
+  PrintMonitor menu's Stop Printing holds the whole queue (even into
+  later runs) until Resume Printing.
 - **ImageWriters** print on the modem or printer port; give the port
   `file:PATH` to keep what is sent.
 
@@ -717,6 +756,23 @@ scripting additions in the Scripting Additions folder lend their terms
 yet. Two things still wait for a check by hand: Script Editor's Save and
 Save As in a window, and scripts compiled here run by a real Mac's
 AppleScript (and the other way round).
+
+**The Scripts menu.** As in System 7.5 to Mac OS 9, the Apple menu has a
+Scripts submenu: the System Folder's Scripts folder (an alias of it is in
+Apple Menu Items). Choose a script there and it runs in the program you
+are using. Put compiled scripts (Script Editor's), script text files or
+applets in the folder; a host text file ending in `.applescript` works
+too. It is in the library's System Folder:
+
+    ~/Library/Application Support/Blue Box/Macintosh HD/System Folder/Scripts
+
+For example, save this as `Copy the Date.applescript` there, and choosing
+it from the Apple menu's Scripts puts today's date on the Clipboard:
+
+    set the clipboard to ((current date) as string)
+
+Blue Box puts one script of its own there, Show the Date and Time. A
+script that stops with an error says so in an alert.
 
 ### Shared libraries
 

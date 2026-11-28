@@ -1,7 +1,7 @@
 /*
  * Blue Box's own Apple menu items: desk accessories written in C (the
  * Calculator, Note Pad, Scrapbook, Key Caps, Stickies, the Jigsaw Puzzle,
- * SimpleSound and the Alarm Clock, da_*.c), each a desk accessory file
+ * SimpleSound, the Alarm Clock and PrintMonitor, da_*.c), each a desk accessory file
  * (type 'dfil') in the System Folder's Apple Menu Items, so that every
  * program's Apple menu lists them and opens them in the program's own run,
  * as System 7 opened desk accessories.  They are put there the first time
@@ -32,6 +32,7 @@ enum { dNeedLock = 0x4000, dNeedTime = 0x2000, dNeedGoodBye = 0x1000, dCtlEnable
 
 static const da_class *const classes[] = {
     &da_alarmclock, &da_calculator, &da_jigsaw, &da_keycaps, &da_notepad, &da_scrapbook, &da_simplesound, &da_stickies,
+    &da_printmonitor,
 };
 enum { NCLASSES = sizeof classes / sizeof classes[0] };
 
@@ -277,6 +278,11 @@ int da_install_into(const char *sysfolder)
             written++;
         bb_free(fork);
     }
+    /* The Scripts folder, and its alias in Apple Menu Items (applemenu.c). */
+    if (!strstr(done, "Scrp\n")) {
+        amenu_install(sysfolder);
+        strncat(added, "Scrp\n", sizeof added - strlen(added) - 1);
+    }
     if (added[0]) {
         f = fopen(marker, "a");
         if (f) {
@@ -294,6 +300,48 @@ void da_system_path(const char *sub, const char *name, char *out, size_t size)
         snprintf(out, size, "%s/%s/%s", sys, sub, name);
     else
         snprintf(out, size, "%s/%s", sys, name);
+}
+
+/* ---------------------------------------------------------------------- */
+/* What has been added to the System file: kept in the System Folder's
+ * "System Additions" (a resource file), since the System file itself is
+ * made afresh as the machine boots, and put into it then.  SimpleSound's
+ * recordings go there, as they went into the System file. */
+
+static BB_HOST uint8_t *additions;
+static BB_HOST rsrc_index additions_idx;
+
+void da_additions_path(char *out, size_t size) { da_system_path(NULL, "System Additions", out, size); }
+
+size_t da_system_additions(rsrc_spec *specs, size_t n, size_t max)
+{
+    if (additions) {
+        rsrc_index_free(&additions_idx);
+        bb_free(additions);
+        additions = NULL;
+    }
+    if (!fm_system_folder_host())
+        return n;
+    char path[1024];
+    da_additions_path(path, sizeof path);
+    size_t len = 0;
+    char err[128];
+    if (!da_read_fork(path, true, &additions, &len) || !additions ||
+        !rsrc_parse(additions, len, &additions_idx, err, sizeof err)) {
+        bb_free(additions);
+        additions = NULL;
+        return n;
+    }
+    for (size_t i = 0; i < additions_idx.count && n < max; i++) {
+        rsrc_entry *e = &additions_idx.entries[i];
+        bool taken = false; /* ours stay ours */
+        for (size_t k = 0; k < n && !taken; k++)
+            taken = specs[k].type == e->type && specs[k].id == e->id;
+        if (!taken)
+            specs[n++] = (rsrc_spec){ e->type, e->id, e->name, 0x40 | 0x20 /* resSysHeap, resPurgeable */,
+                                      rsrc_data(additions, &additions_idx, e), e->data_len, 0 };
+    }
+    return n;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -676,8 +724,12 @@ bool da_front_edit(int32_t choice)
     return false;
 }
 
+void alarm_reset(void); /* da_alarmclock.c */
+
 void deskacc_reset(void)
 {
+    alarm_reset();
+    amenu_reset();
     memset(rt, 0, sizeof rt);
     cur = -1;
     scratch = 0;

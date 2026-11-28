@@ -455,6 +455,7 @@ typedef struct {
     bool enabled, separator;
     uint8_t key, mark, style;
     uint8_t modifiers;           /* Mac OS 8's: 1 Shift, 2 Option, 4 Control, 8 no Command */
+    bool has_icon;               /* machine_menu_icon has its image */
 } machine_menu_item;
 
 typedef struct {
@@ -464,6 +465,12 @@ typedef struct {
     int nitems;
     machine_menu_item items[64];
 } machine_menu;
+
+/* The hierarchical menus (an item whose key is $1B opens the one whose
+ * ID is its mark), as machine_menus gives the menu bar's. */
+int machine_submenus(machine_menu *out, int max);
+/* An item's icon as 16 by 16 RGBA (rows top first); false if none. */
+bool machine_menu_icon(int16_t menu_id, int item, uint8_t *rgba);
 
 /* The cursor as the host should show it: hidden (HideCursor, or the mouse
  * in a ShieldCursor rectangle), the arrow or a 16x16 image (data and mask
@@ -684,8 +691,14 @@ typedef struct {
     char folder[1024];           /* MACHINE_PRINT_TO_PDF: the folder */
     char title[256];             /* the document: the front window's title (UTF-8), or empty */
     const char *features;        /* a LaserWriter's: its PPD's PostScript for the job's choices, or NULL */
+    /* MACHINE_PRINT_TO_AIRPRINT: the job's IPP attributes as the AirPrint
+     * printer's Setup chose them, "name=keyword" pairs joined by ';'
+     * (sides, print-color-mode, media), or empty for its defaults. */
+    char options[256];
 } machine_print_job;
-enum { MACHINE_PRINT_TO_PANEL, MACHINE_PRINT_TO_HOST, MACHINE_PRINT_TO_PDF };
+/* AIRPRINT: a printer found by Bonjour, printed to over IPP without a
+ * host print queue; its service name in printer. */
+enum { MACHINE_PRINT_TO_PANEL, MACHINE_PRINT_TO_HOST, MACHINE_PRINT_TO_PDF, MACHINE_PRINT_TO_AIRPRINT };
 
 /* Page setup as the host's page layout panel describes it, in points. */
 typedef struct {
@@ -705,6 +718,7 @@ void machine_set_print_handlers(machine_print_fn print, machine_page_setup_fn pa
  * A printer is "panel" (the host's print panel, the default), "pdf" (a PDF
  * file in the print folder), "host:NAME" (the host's printer NAME, without
  * a panel), "laserwriter:NAME@ZONE" (a LaserWriter on AppleTalk, over PAP),
+ * "airprint:NAME" (an AirPrint printer Bonjour found, its service NAME),
  * "imagewriter:modem" or "imagewriter:printer" (an ImageWriter on that
  * serial port) or "driver:FILE" (a Chooser extension's printer in the System Folder,
  * printed through the panel); false if the spec is none of these. */
@@ -717,6 +731,35 @@ void machine_set_print_folder(const char *path);
 typedef int (*machine_printers_fn)(char (*names)[256], int max, void *ctx);
 typedef void (*machine_setting_fn)(const char *key, const char *value, void *ctx);
 void machine_set_chooser_host(machine_printers_fn printers, machine_setting_fn changed, void *ctx);
+/* AirPrint (IPP Everywhere) printers on the local network, for the
+ * Chooser's AirPrint device: the host browses Bonjour for _ipp._tcp and
+ * _ipps._tcp from the first call of list (the Chooser calls it while the
+ * device is selected, every second or so) and gives what it has found so
+ * far, leaving out printers the host has set up already (those are the
+ * Printer device's).  info asks one printer what it can do (IPP
+ * Get-Printer-Attributes); false, with error set, when it can't be. */
+typedef struct {
+    char name[128];              /* the service's name (UTF-8): shown, and kept in the spec */
+    char make[128];              /* TXT "ty": make and model */
+    char location[128];          /* TXT "note" */
+    char uri[256];               /* ipp:// or ipps:// */
+    bool color, duplex;          /* TXT Color=T and Duplex=T, or URF's W8/SRGB24 and DM */
+} machine_net_printer;
+typedef struct {
+    char make_model[128];
+    char state[128];             /* printer-state and its reasons */
+    char formats[256];           /* document-format-supported, comma separated */
+    int npapers;
+    char papers[32][48];         /* media-supported (PWG names) */
+    char paper_default[48];
+    bool color, duplex;
+    char error[128];
+} machine_net_printer_info;
+typedef int (*machine_net_printers_fn)(machine_net_printer *out, int max, void *ctx);
+typedef bool (*machine_net_printer_info_fn)(const char *name, machine_net_printer_info *out, void *ctx);
+void machine_set_airprint_host(machine_net_printers_fn list, machine_net_printer_info_fn info, void *ctx);
+/* What the Chooser's AirPrint device lists now (through the host's list). */
+int machine_airprint_printers(machine_net_printer *out, int max);
 /* Open the Chooser now, as its Apple menu item does; its refnum, or 0.
  * (A desk accessory file whose DRVR is empty stands for the System's desk
  * accessory of that name: `bluebox chooser` runs one with the desk

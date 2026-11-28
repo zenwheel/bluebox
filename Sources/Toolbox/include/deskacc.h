@@ -80,6 +80,8 @@ bool scrapbook_remove(const uint8_t *fork, size_t len, int at, uint8_t **out, si
 
 /* ---- The Jigsaw Puzzle (da_jigsaw.c), for the tests ---- */
 int jigsaw_groups(int *pieces);
+/* PrintMonitor's rows (the documents waiting); -1 while it is shut. */
+int printmonitor_rows(void);
 bool jigsaw_drop(int col, int row, int dh, int dv);
 bool jigsaw_offset_to_fit(int col, int row, int dir, int *dh, int *dv);
 

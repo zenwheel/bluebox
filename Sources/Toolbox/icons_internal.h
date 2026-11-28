@@ -25,5 +25,9 @@ void icon_render(icon_img *img, int w, int h, int depth, const uint8_t *d, const
 qrect icon_place(icon_img *img, qrect r, int16_t align);
 /* Draw it there in the current port, with a transform. */
 void icon_plot(icon_img *img, qrect r, int16_t align, int16_t transform);
+/* An icon scaled into 16 by 16 RGBA (the host's menu item images). */
+void icon_rgba16(const icon_img *img, uint8_t out[16 * 16 * 4]);
+/* A suite's small icon (or its large, halved) as 16 by 16 RGBA. */
+bool icon_suite_rgba16(gaddr suite, uint8_t out[16 * 16 * 4]);
 
 #endif

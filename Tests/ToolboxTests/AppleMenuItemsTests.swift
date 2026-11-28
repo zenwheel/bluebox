@@ -393,7 +393,7 @@ extension BlueBox {
                 wr16(ev, 3)
                 wr32(ev + 2, UInt32(code) << 8)
                 wr16(ev + 14, mods)
-                _ = tb_SystemEvent(ev)
+                tb_SystemClick(ev, w)
             }
             type(0x04, 0x0200) // H
             type(0x0E, 0x0800) // Option-E, waiting
@@ -454,6 +454,128 @@ extension BlueBox {
             #expect(ourWindows() == 2)
             tb_CloseDeskAcc(rn2)
         }
+        /// A note with text in it asks before it is thrown away: Cancel
+        /// keeps it, Don't Save throws it away; with Option it goes at once.
+        @Test func stickiesAskBeforeThrowingANoteAway() {
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/Stickies file")
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Stickies file")
+            _ = boot()
+            let (rn, _) = open("Stickies")
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "n"))) == 0)
+            for c in "Call Ada" { key(c) }
+            #expect(ourWindows() == 2)
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            let dl = (Int(sw) - 356) / 2, dt = max(40, (Int(sh) - 124) / 3)
+            /// A click in the front note's close box, then what the dialog gets.
+            func closeBox(_ mods: UInt16 = 0, then answer: () -> Void = {}) {
+                let w = tb_FrontWindow()
+                tb_SetPort(w)
+                let pt = tb_NewPtr(4, false, true)
+                wr16(pt, 5); wr16(pt + 2, 5)
+                tb_LocalToGlobal(pt)
+                let v = Int32(Int16(bitPattern: rd16(pt))), h = Int32(Int16(bitPattern: rd16(pt + 2)))
+                machine_post_mouse(h, v, 1)
+                machine_post_mouse(h, v, 0)
+                answer()
+                let ev = tb_NewPtr(16, false, true)
+                wr16(ev, 1)
+                wr32(ev + 2, 0)
+                wr32(ev + 10, rd32(pt))
+                wr16(ev + 14, mods)
+                tb_SystemClick(ev, w)
+                tb_FlushEvents(-1, 0)
+            }
+            closeBox {
+                machine_post_key(27, 0x35, 0, 1, 0) // Cancel
+                machine_post_key(27, 0x35, 0, 0, 0)
+            }
+            #expect(ourWindows() == 2)
+            closeBox {
+                machine_post_mouse(Int32(dl + 60), Int32(dt + 100), 1) // Don't Save
+                machine_post_mouse(Int32(dl + 60), Int32(dt + 100), 0)
+            }
+            #expect(ourWindows() == 1)
+            closeBox(0x0800) // the welcome note, with Option: no question
+            #expect(ourWindows() == 0)
+            tb_CloseDeskAcc(rn)
+        }
+
+        /// The Scripts menu: the System Folder's Scripts folder, its alias in
+        /// Apple Menu Items a submenu of the Apple menu (with our own
+        /// script in it); a script chosen there runs in the program's run,
+        /// the program's MenuSelect answered 0.  Items have small icons.
+        @Test func scriptsMenuRunsScripts() throws {
+            let scripts = testSystemFolder + "/Scripts"
+            try FileManager.default.createDirectory(atPath: scripts, withIntermediateDirectories: true)
+            let mine = scripts + "/Clip It.applescript"
+            try "set the clipboard to \"from the Scripts menu\"\n".write(toFile: mine, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(atPath: mine) }
+            let apple = boot()
+            let names = items(apple)
+            let at = try #require(names.firstIndex(of: "Scripts")) + 1
+            let cmd = tb_NewPtr(2, false, true), mark = tb_NewPtr(2, false, true)
+            tb_GetItemCmd(apple, Int16(at), cmd)
+            tb_GetItemMark(apple, Int16(at), mark)
+            #expect(rd16(cmd) == 0x1B)
+            let subID = Int16(bitPattern: rd16(mark))
+            let sub = tb_GetMenuHandle(subID)
+            #expect(sub != 0)
+            let subItems = items(sub)
+            #expect(subItems.contains("Show the Date and Time"))
+            let clip = try #require(subItems.firstIndex(of: "Clip It.applescript")) + 1
+            // small icons beside the items
+            let kind = tb_NewPtr(2, false, true)
+            for name in ["Calculator", "Chooser", "Scripts"] {
+                wr8(kind, 0)
+                _ = tb_GetMenuItemIconHandle(apple, Int16(names.firstIndex(of: name)! + 1), kind, 0)
+                #expect(rd8(kind) == 5, "\(name)")
+            }
+            // what the host's native menus are given: the submenu, and the icons
+            display_sync()
+            var subs = [machine_menu](repeating: machine_menu(), count: 64)
+            let ns = Int(machine_submenus(&subs, 64))
+            #expect(subs.prefix(ns).contains { $0.id == subID && $0.nitems == Int32(subItems.count) })
+            var rgba = [UInt8](repeating: 0, count: 1024)
+            #expect(machine_menu_icon(1, Int32(names.firstIndex(of: "Calculator")! + 1), &rgba))
+            #expect(stride(from: 3, to: 1024, by: 4).contains { rgba[$0] != 0 })
+            _ = tb_ZeroScrap()
+            machine_choose_menu(subID, Int16(clip))
+            #expect(tb_MenuSelect(0) == 0)
+            #expect(scrapText() == "from the Scripts menu")
+            // the Apple menu drawn with its icons and the submenu's arrow
+            if let shot = ProcessInfo.processInfo.environment["BLUEBOX_TEST_SHOT"] {
+                tb_InsertMenu(sub, -1)
+                _ = machine_screenshot("\(shot)-apple-menu.png")
+            }
+        }
+
+        /// Items' icons in the standard MDEF: the item as tall as its icon
+        /// needs (a 'SICN' 18, an 'ICON' 34), the text after it.
+        @Test func menuItemsShowTheirIcons() {
+            _ = boot()
+            let m = tb_NewMenu(140, pstr("Icons"))
+            tb_AppendMenu(m, pstr("Plain;Small;Large"))
+            tb_CalcMenuSize(m)
+            let plainH = Int16(bitPattern: rd16(rd32(m) + 4)), plainW = Int16(bitPattern: rd16(rd32(m) + 2))
+            let sicn = tb_NewHandle(32, false, true)
+            for i in 0..<16 { wr16(rd32(sicn) + UInt32(i * 2), 0xFFFF) }
+            let icon = tb_NewHandle(128, false, true)
+            for i in 0..<32 { wr32(rd32(icon) + UInt32(i * 4), 0xFFFF_FFFF) }
+            #expect(tb_SetMenuItemIconHandle(m, 2, 3, sicn) == 0) // kMenuSmallIconType
+            #expect(tb_SetMenuItemIconHandle(m, 3, 1, icon) == 0) // kMenuIconType
+            let h = Int16(bitPattern: rd16(rd32(m) + 4)), w = Int16(bitPattern: rd16(rd32(m) + 2))
+            let ih = plainH / 3
+            #expect(h == ih + max(ih, 18) + max(ih, 34))
+            #expect(w >= plainW + 36)
+            var rgba = [UInt8](repeating: 0, count: 1024)
+            tb_InsertMenu(m, 0)
+            display_sync()
+            #expect(machine_menu_icon(140, 2, &rgba))
+            #expect(rgba[3] == 255 && rgba[0] < 64) // black, drawn
+            tb_DeleteMenu(140)
+        }
+
         @Test func jigsawPiecesLockTogetherUntilDone() {
             _ = boot()
             let (rn, w) = open("Jigsaw Puzzle")
@@ -533,6 +655,113 @@ extension BlueBox {
             _ = boot()
             simplesound_load_alert()
         }
+        /// The user's sounds go into the System file: kept in System
+        /// Additions, given to the System file as the machine boots (ones
+        /// an earlier Blue Box kept in Alert Sounds moved there).
+        @Test func simpleSoundsRecordingsAreInTheSystemFile() {
+            let prefs = testSystemFolder + "/Preferences/Alert Sounds"
+            let adds = testSystemFolder + "/System Additions"
+            for p in [prefs, adds] {
+                try? FileManager.default.removeItem(atPath: p)
+                let u = URL(fileURLWithPath: p)
+                try? FileManager.default.removeItem(at: u.deletingLastPathComponent().appendingPathComponent("._" + u.lastPathComponent))
+            }
+            defer {
+                try? FileManager.default.removeItem(atPath: adds)
+                try? FileManager.default.removeItem(atPath: testSystemFolder + "/._System Additions")
+            }
+            // a format 1 'snd ': one square-wave note
+            let snd: [UInt8] = [0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0x80, 0x2C, 0, 60, 0, 0, 0, 0]
+            let str: [UInt8] = [4] + Array("Toot".utf8)
+            let toot = strdup("Toot")
+            defer { free(toot) }
+            let ok = snd.withUnsafeBufferPointer { sp in str.withUnsafeBufferPointer { tp -> Bool in
+                var specs = [rsrc_spec(type: fourcc("snd "), id: 8192, name: toot, attrs: 0, data: sp.baseAddress,
+                                       len: UInt32(snd.count), name_len: 0),
+                             rsrc_spec(type: fourcc("STR "), id: 128, name: nil, attrs: 0, data: tp.baseAddress,
+                                       len: UInt32(str.count), name_len: 0)]
+                var fork: UnsafeMutablePointer<UInt8>?
+                var len = 0
+                guard rsrc_build(&specs, 2, &fork, &len), let fork else { return false }
+                defer { bb_free(fork) }
+                var f = mac_file()
+                f.rsrc = fork
+                f.rsrc_len = len
+                let info: [UInt8] = Array("prefbbSS".utf8) + [UInt8](repeating: 0, count: 24)
+                withUnsafeMutableBytes(of: &f.finder_info) { $0.copyBytes(from: info) }
+                f.has_finder_info = true
+                var err = [CChar](repeating: 0, count: 256)
+                return appledouble_write(prefs, &f, &err, err.count)
+            } }
+            #expect(ok)
+            machine_set_sound_input_handler(nil, nil)
+            _ = boot()
+            let (rn, _) = open("SimpleSound")
+            tb_CloseDeskAcc(rn)
+            func resources(_ path: String) -> [(UInt32, Int16, String)] {
+                var f = mac_file()
+                var err = [CChar](repeating: 0, count: 256)
+                guard appledouble_read(path, &f, &err, err.count) else { return [] }
+                defer { mac_file_free(&f) }
+                var idx = rsrc_index()
+                guard rsrc_parse(f.rsrc, f.rsrc_len, &idx, &err, err.count) else { return [] }
+                defer { rsrc_index_free(&idx) }
+                return (0..<idx.count).map { i in
+                    let e = idx.entries[i]
+                    let name = withUnsafeBytes(of: e.name) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+                    return (e.type, e.id, name)
+                }
+            }
+            #expect(resources(adds).contains { $0.0 == fourcc("snd ") && $0.2 == "Toot" })
+            #expect(!resources(prefs).contains { $0.0 == fourcc("snd ") })
+            #expect(resources(prefs).contains { $0.0 == fourcc("STR ") && $0.1 == 128 })
+            // the next boot's System file has it, by name
+            _ = boot()
+            let cur = tb_CurResFile()
+            tb_UseResFile(Int16(bitPattern: rd16(0xA58)))
+            let h = tb_Get1NamedResource(Int32(bitPattern: fourcc("snd ")), pstr("Toot"))
+            tb_UseResFile(cur)
+            #expect(h != 0)
+            if h != 0 { #expect(tb_GetHandleSize(h) == Int32(snd.count)) }
+        }
+
+        /// The alarm is the System's: parameter RAM's SPAlarm and
+        /// AlarmState, put there from the kept alarm as a run starts, rung
+        /// as programs wait for events without the Alarm Clock open, and
+        /// one a program sets kept for the next run.
+        @Test func theAlarmRingsWithoutTheAlarmClock() {
+            let prefs = testSystemFolder + "/Preferences/Alarm Clock Prefs"
+            try? FileManager.default.removeItem(atPath: prefs)
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Alarm Clock Prefs")
+            // on, at 6:30 PM
+            let kept: [UInt8] = Array("BBac".utf8) + [1, 0, 0, 0] + [0, 1, 4, 0x28]
+            try? FileManager.default.createDirectory(atPath: testSystemFolder + "/Preferences", withIntermediateDirectories: true)
+            #expect(FileManager.default.createFile(atPath: prefs, contents: Data(kept)))
+            _ = boot()
+            alarm_pump()
+            let at = rd32(0x200)
+            #expect(at % 86400 == 66600)
+            #expect(rd8(0x21F) & 1 == 1)
+            let p = tb_NewPtr(4, false, true)
+            tb_GetDateTime(p)
+            #expect(at > rd32(p) && at - rd32(p) <= 86400)
+            tb_SetDateTime(at + 2) // the moment passes
+            alarm_pump()
+            #expect(rd8(0x21F) & 1 == 0)     // rung, and off
+            #expect(rd8(0x21F) & 0x40 != 0)  // beeped
+            var d = FileManager.default.contents(atPath: prefs).map { [UInt8]($0) } ?? []
+            #expect(d.count == 12 && d[4] == 0)
+            // a program sets it (WriteParam): kept
+            wr32(0x200, at + 3600)
+            wr8(0x21F, 1)
+            _ = tb_WriteParam()
+            tb_SetDateTime(at + 4)
+            alarm_pump()
+            d = FileManager.default.contents(atPath: prefs).map { [UInt8]($0) } ?? []
+            #expect(d.count == 12 && d[4] == 1)
+            #expect(Int(d[8]) << 24 | Int(d[9]) << 16 | Int(d[10]) << 8 | Int(d[11]) == 70200)
+        }
+
         @Test func alarmClockShowsTheTimeAndKeepsItsAlarm() {
             let prefs = testSystemFolder + "/Preferences/Alarm Clock Prefs"
             try? FileManager.default.removeItem(atPath: prefs)

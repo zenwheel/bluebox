@@ -3,6 +3,7 @@ import ForkStore
 import Foundation
 import Testing
 import Toolbox
+import BlueBoxHost
 
 extension BlueBox {
     /// The Chooser: our desk accessory in the System file, its devices,
@@ -241,6 +242,66 @@ extension BlueBox {
             #expect(Chooser.printed?.printer == "Other_One")
         }
 
+        /// The AirPrint device lists the printers Bonjour found (a list
+        /// standing for the network); choosing one keeps "airprint:NAME",
+        /// its Setup sets two-sided, and the Printing Manager's pages go to
+        /// it over IPP (a printer of our own on 127.0.0.1).
+        @Test func choosingAnAirPrintPrinter() throws {
+            let server = IPPTestServer()
+            defer { server.stop() }
+            let air = ["URF": "W8,SRGB24,RS300,DM1", "ty": "Test Jet", "rp": "ipp/print", "pdl": "application/pdf"]
+            AirPrint.install(FakePrinterDiscovery([
+                NetworkPrinter(name: "Hall Printer", host: "127.0.0.1", port: server.port, txt: air),
+                NetworkPrinter(name: "Attic", host: "127.0.0.1", port: server.port, txt: air),
+            ]))
+            defer { AirPrint.install(nil) }
+            boot()
+            defer { restore() }
+            let (rn, w, h, v) = open()
+            update(w)
+            click(w, (h, v), 9 + 35 + 70, 9 + 104 + 20) // AirPrint: the third row's second icon
+            click(w, (h, v), 191, 27 + 8 + 16)          // the second, "Hall Printer"
+            #expect(Chooser.changes.contains { $0 == ("printer", "airprint:Hall Printer") })
+            #expect(string(-8192) == "AirPrint")
+            if let path = ProcessInfo.processInfo.environment["BLUEBOX_TEST_SHOT"] {
+                update(w)
+                _ = machine_screenshot("\(path)-chooser-airprint.png")
+            }
+            // Setup…: what the printer says; "Print on both sides" checked, OK
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            let dl = (Int(sw) - 454) / 2, dt = max(40, (Int(sh) - 270) / 3)
+            machine_post_mouse(Int32(dl + 34), Int32(dt + 181), 1)
+            machine_post_mouse(Int32(dl + 34), Int32(dt + 181), 0)
+            machine_post_key(13, 0x24, 0, 1, 0)
+            machine_post_key(13, 0x24, 0, 0, 0)
+            key("\r") // Setup…, the default button
+            tb_FlushEvents(-1, 0)
+            #expect(server.requests.contains { $0.code == IPPOperation.getPrinterAttributes })
+            tb_CloseDeskAcc(rn)
+            machine_set_print_handlers({ job, _ in
+                guard let job else { return false }
+                return AirPrint.print(job, headless: true)
+            }, nil, nil)
+            defer { machine_set_print_handlers(nil, nil, nil) }
+            tb_PrOpen()
+            let hp = tb_NewHandle(120, false, true)
+            tb_PrintDefault(hp)
+            let port = tb_PrOpenDoc(hp, 0, 0)
+            tb_PrOpenPage(port, 0)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 10); wr16(r + 2, 10); wr16(r + 4, 100); wr16(r + 6, 200)
+            tb_PaintRect(r)
+            tb_PrClosePage(port)
+            tb_PrCloseDoc(port)
+            tb_PrClose()
+            let job = try #require(server.jobs.first)
+            #expect(job["document-format"]?.values.first?.string == "application/pdf")
+            #expect(job["media"]?.values.first?.string == "na_letter_8.5x11in")
+            #expect(job.data.starts(with: Data("%PDF".utf8)))
+            #expect(job["sides"]?.values.first?.string == "two-sided-long-edge")
+        }
+
         /// Save as PDF: the pages go to the PDF folder the settings name.
         @Test func savingAsPDF() {
             let folder = tempDir().path
@@ -368,7 +429,8 @@ extension BlueBox {
             let (rn, w, h, v) = open()
             update(w)
             func messages() -> [Int16] { (0..<Int(rd16(log))).map { Int16(bitPattern: rd16(log + 2 + UInt32($0 * 2))) } }
-            click(w, (h, v), 9 + 35 + 70, 9 + 104 + 20) // the sixth device, after ImageWriter: Gadget
+            click(w, (h, v), 158, 160)          // the icons scrolled down a row
+            click(w, (h, v), 9 + 35, 9 + 104 + 20) // the seventh device, after AirPrint: Gadget
             #expect(messages() == [11, 13, 14]) // chooserInitMsg, fillListMsg, getSelMsg
             click(w, (h, v), 191, 27 + 8)       // its "Dev1"
             #expect(messages().last == 15)      // selectMsg
@@ -378,7 +440,7 @@ extension BlueBox {
                 update(w)
                 _ = machine_screenshot("\(shot)-chooser-extension.png")
             }
-            click(w, (h, v), 9 + 35 + 70, 9 + 52 + 20) // Save as PDF
+            click(w, (h, v), 9 + 35 + 70, 9 + 20) // Save as PDF, in the top row now
             #expect(messages().last == 17)      // terminateMsg
             tb_CloseDeskAcc(rn)
         }

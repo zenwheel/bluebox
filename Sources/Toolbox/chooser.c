@@ -13,6 +13,10 @@
  *                chosen as PostScript over PAP (pap.c).
  *   Printer      the host's printers; printing goes to the one chosen,
  *                without the host's print panel.
+ *   AirPrint     the AirPrint printers Bonjour finds on the network that
+ *                the host has not set up; printing goes to the one chosen
+ *                over IPP, by the host, with no print queue made for it
+ *                (airprint.c).
  *   Save as PDF  printing makes a PDF file in a host folder, chosen here.
  * Chooser extensions in the System Folder (files of type 'PRES', 'PRER'
  * and 'RDEV') are listed after them and called as the Chooser called
@@ -82,6 +86,7 @@ void machine_set_user_name(const char *utf8)
 static bool valid_printer(const char *spec)
 {
     return !spec[0] || !strcmp(spec, "panel") || !strcmp(spec, "pdf") || (!strncmp(spec, "host:", 5) && spec[5]) ||
+           (!strncmp(spec, "airprint:", 9) && spec[9]) ||
            (!strncmp(spec, "laserwriter:", 12) && strchr(spec + 12, '@')) || (!strncmp(spec, "driver:", 7) && spec[7]) ||
            imagewriter_port(spec) >= 0;
 }
@@ -116,6 +121,8 @@ void chooser_driver_name(char *out, size_t size)
         snprintf(out, size, "Save as PDF");
     else if (imagewriter_port(p) >= 0)
         snprintf(out, size, "ImageWriter");
+    else if (!strncmp(p, "airprint:", 9))
+        snprintf(out, size, "AirPrint");
     else if (!strncmp(p, "driver:", 7)) {
         uint8_t mac[64];
         size_t n = utf8_to_macroman(p + 7, mac, 31);
@@ -192,6 +199,11 @@ int chooser_print_destination(machine_print_job *job)
         snprintf(job->printer, sizeof job->printer, "%s", p + 5);
         return job->destination = MACHINE_PRINT_TO_HOST;
     }
+    if (!strncmp(p, "airprint:", 9)) {
+        snprintf(job->printer, sizeof job->printer, "%s", p + 9);
+        airprint_options(p + 9, job->options, sizeof job->options);
+        return job->destination = MACHINE_PRINT_TO_AIRPRINT;
+    }
     return job->destination = MACHINE_PRINT_TO_PANEL;
 }
 
@@ -200,7 +212,9 @@ void chooser_job_text(char *out, size_t size)
 {
     const char *p = g_chooser.printer;
     char name[300] = "";
-    const char *from = !strncmp(p, "host:", 5) ? p + 5 : !strncmp(p, "laserwriter:", 12) ? p + 12 : g_chooser.folder;
+    const char *from = !strncmp(p, "host:", 5) ? p + 5 : !strncmp(p, "laserwriter:", 12) ? p + 12
+                     : !strncmp(p, "airprint:", 9)                                     ? p + 9
+                                                                                       : g_chooser.folder;
     uint8_t m[300];
     size_t n = utf8_to_macroman(from, m, sizeof m - 1);
     for (size_t i = 0; i < n; i++)
@@ -211,6 +225,8 @@ void chooser_job_text(char *out, size_t size)
         *at = 0;
     if (!strncmp(p, "host:", 5))
         snprintf(out, size, "The pages are printed on \xD2%s\xD3, as chosen in the Chooser.", name);
+    else if (!strncmp(p, "airprint:", 9))
+        snprintf(out, size, "The pages are printed on the AirPrint printer \xD2%s\xD3, as chosen in the Chooser.", name);
     else if (!strncmp(p, "laserwriter:", 12))
         snprintf(out, size, "The pages are printed on the LaserWriter \xD2%s\xD3, as chosen in the Chooser.", name);
     else if (!strcmp(p, "pdf") && g_chooser.folder[0])
@@ -241,7 +257,8 @@ bool chooser_laserwriter(char *nbp, size_t size)
 /* The System file's resources: the desk accessory, its icons, the strings */
 
 /* Our own icons, 32 by 32 (masks filled in from the outline). */
-static const char *const icon_art[5][32] = {
+enum { NICONS = 6 };
+static const char *const icon_art[NICONS][32] = {
     { /* AppleShare: a file server on the network */
       "................................", ".........##############.........", ".........#............#.........",
       ".........#.##########.#.........", ".........#.#........#.#.........", ".........#.##########.#.........",
@@ -302,6 +319,18 @@ static const char *const icon_art[5][32] = {
       "................................", "................................", "................................",
       "................................", "................................", "................................",
       "................................", "................................" },
+    { /* AirPrint: a printer on the network, the waves of its signal above it */
+      "..........##########............", "........##..........##..........", "......##....######....##........",
+      ".....#....##......##....#.......", "..........#..####..#.............", "............#....#...............",
+      "..............##................", "..............##................", "....########################....",
+      "...#........................#...", "..#..........................#..", ".#............................#.",
+      ".##############################.", ".#............................#.", ".#.......................##...#.",
+      ".#.......................##...#.", ".#............................#.", ".#....##################......#.",
+      ".##..#..................#....##.", "..##.#..................#...##..", "...###..................#####...",
+      ".....#..#############...#.......", ".....#..................#.......", ".....#..##########......#.......",
+      ".....#..................#.......", ".....####################.......", "................................",
+      "................................", "................................", "................................",
+      "................................", "................................" },
 };
 
 /* An ICN#: the icon, and its mask (everything not reachable from the
@@ -357,7 +386,7 @@ static void chooser_close_native(cpu68k *c, uint16_t tw);
  * RTS) and Close.  It needs time (the network's answers), locking and a
  * goodbye when the program quits. */
 static uint8_t drvr[64];
-static uint8_t icns[5][256];
+static uint8_t icns[NICONS][256];
 static uint8_t str_driver[64], str_user[64];
 
 static void put_native(uint8_t *p, native_fn fn, const char *name)
@@ -394,10 +423,10 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
     drvr[close_at + 4] = 0x4E;
     drvr[close_at + 5] = 0x75;
 
-    if (n + 8 > max)
+    if (n + 3 + NICONS > max)
         return n;
     specs[n++] = (rsrc_spec){ fourcc("DRVR"), CHOOSER_DRVR, "\0Chooser", 0x40 /* resSysHeap */, drvr, close_at + 6, 8 };
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < NICONS; i++) {
         make_icn(i, icns[i]);
         specs[n++] = (rsrc_spec){ fourcc("ICN#"), (int16_t)(ICON_BASE + i), NULL, 0x40, icns[i], 256 };
     }
@@ -416,7 +445,10 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
 /* The window */
 
 enum { WIN_W = 410, WIN_H = 252 };
-enum { DEV_APPLESHARE, DEV_LASERWRITER, DEV_PRINTER, DEV_PDF, DEV_EXTENSION, DEV_IMAGEWRITER };
+enum { DEV_APPLESHARE, DEV_LASERWRITER, DEV_PRINTER, DEV_PDF, DEV_EXTENSION, DEV_IMAGEWRITER, DEV_AIRPRINT };
+
+int16_t chooser_airprint_icon(void) { return ICON_BASE + 5; }
+int16_t chooser_menu_icon(void) { return ICON_BASE + 2; } /* its own beside it in the Apple menu */
 
 static const qrect icons_frame = { 8, 8, 168, 151 }, icons_area = { 9, 9, 167, 150 };
 static const qrect icons_bar = { 8, 150, 168, 166 };
@@ -512,6 +544,7 @@ static void find_devices(void)
     add_device("Printer", DEV_PRINTER, false, ICON_BASE + 2);
     add_device("Save as PDF", DEV_PDF, false, ICON_BASE + 3);
     add_device("ImageWriter", DEV_IMAGEWRITER, false, ICON_BASE + 4);
+    add_device("AirPrint", DEV_AIRPRINT, false, ICON_BASE + 5);
     chooser_find_extensions();
 }
 
@@ -532,6 +565,7 @@ static int printer_device(void)
         ch_device *d = &g_ch.devices[i];
         if ((d->kind == DEV_LASERWRITER && !strncmp(p, "laserwriter:", 12)) ||
             (d->kind == DEV_PRINTER && !strncmp(p, "host:", 5)) || (d->kind == DEV_PDF && !strcmp(p, "pdf")) ||
+            (d->kind == DEV_AIRPRINT && !strncmp(p, "airprint:", 9)) ||
             (d->kind == DEV_IMAGEWRITER && imagewriter_port(p) >= 0))
             return i;
         if (d->kind == DEV_EXTENSION && !strncmp(p, "driver:", 7)) {
@@ -859,6 +893,61 @@ static void fill_printers(void)
         chooser_set_label("No printers are set up.");
 }
 
+/* The AirPrint printers the host has found so far: asked again every
+ * second while the device is selected (the host browses meanwhile), the
+ * list made again only when they changed, the selection kept. */
+enum { AP_MAX = 32 };
+static machine_net_printer ap_found[AP_MAX];
+static int ap_count = -1;
+static uint32_t ap_ticks, ap_since;
+
+static int sort_net(const void *a, const void *b)
+{
+    return strcasecmp(((const machine_net_printer *)a)->name, ((const machine_net_printer *)b)->name);
+}
+
+static void fill_airprint(void)
+{
+    static machine_net_printer now[AP_MAX];
+    int n = airprint_list(now, AP_MAX);
+    ap_ticks = rd32(LM_Ticks);
+    qsort(now, (size_t)n, sizeof now[0], sort_net);
+    const char *label = n                       ? "Select an AirPrint printer:"
+                      : !airprint_available()   ? "AirPrint printers are looked for in a windowed run."
+                      : ap_ticks - ap_since < 5 * 60 ? "Looking for AirPrint printers\xC9"
+                                                    : "No AirPrint printers were found.";
+    if (strcmp(label, g_ch.label))
+        chooser_set_label(label);
+    if (n == ap_count && !memcmp(now, ap_found, sizeof now[0] * (size_t)n))
+        return;
+    bool first = ap_count < 0;
+    memcpy(ap_found, now, sizeof now[0] * (size_t)n);
+    ap_count = n;
+    char selected[256] = "";
+    int row = chooser_selected_row();
+    if (row >= 0)
+        chooser_cell_text(row, 1, selected, sizeof selected);
+    else if (first && !strncmp(g_chooser.printer, "airprint:", 9))
+        snprintf(selected, sizeof selected, "%s", g_chooser.printer + 9);
+    tb_LSetDrawingMode(0, g_ch.list);
+    chooser_clear_rows();
+    use_font(0, 0, 0);
+    for (int i = 0; i < n; i++) {
+        uint8_t m[200];
+        size_t len = utf8_to_macroman(ap_found[i].name, m, sizeof m - 1);
+        m[len] = 0;
+        char fitted[200];
+        fit_text((const char *)m, list_view.right - list_view.left - 8, fitted, sizeof fitted);
+        int r = chooser_add_row(fitted, ap_found[i].name, (int)strlen(ap_found[i].name));
+        if (selected[0] && !strcmp(selected, ap_found[i].name))
+            chooser_select_row(r, true);
+    }
+    tb_LSetDrawingMode(1, g_ch.list);
+    tb_EraseRect(ch_rect(list_view));
+    tb_LUpdate(vis_rgn(), g_ch.list);
+    chooser_update_buttons();
+}
+
 /* The PDF folder: its name in the list, chosen when selected. */
 static void fill_pdf(void)
 {
@@ -1099,6 +1188,15 @@ static void select_device(int i)
         chooser_set_label("Select a printer:");
         fill_printers();
         break;
+    case DEV_AIRPRINT:
+        chooser_layout_controls(lw_rects, "Setup\xC9", "", "On", "Off", true);
+        chooser_show_button(1, true);
+        show_background();
+        ap_count = -1;
+        ap_since = rd32(LM_Ticks);
+        g_ch.label[0] = 0;
+        fill_airprint();
+        break;
     case DEV_PDF:
         chooser_set_label("Save PDF files in:");
         {
@@ -1151,6 +1249,14 @@ static void selection_changed(int row_was)
             chooser_set_printer(row >= 0 && queue[0] ? spec : "panel");
             break;
         }
+        case DEV_AIRPRINT: {
+            char service[256] = "";
+            if (row >= 0)
+                chooser_cell_text(row, 1, service, sizeof service);
+            snprintf(spec, sizeof spec, "airprint:%s", service);
+            chooser_set_printer(row >= 0 && service[0] ? spec : "panel");
+            break;
+        }
         case DEV_PDF: chooser_set_printer(row >= 0 ? "pdf" : "panel"); break;
         case DEV_IMAGEWRITER:
             chooser_set_printer(row == 0 ? "imagewriter:modem" : row == 1 ? "imagewriter:printer" : "panel");
@@ -1192,6 +1298,22 @@ static void button_hit(int which, int16_t modifiers)
                     lw_create(nbp);
                 tb_SetPort(g_ch.window);
                 lw_button_title();
+            }
+        } else if (which == 3 || which == 4) {
+            lw_set_background(which == 3);
+            tb_SetControlValue(g_ch.radio_on, which == 3);
+            tb_SetControlValue(g_ch.radio_off, which == 4);
+        }
+        break;
+    case DEV_AIRPRINT:
+        if (which == 1) {
+            int row = chooser_selected_row();
+            char service[256] = "", shown[64] = "";
+            if (row >= 0) {
+                chooser_cell_text(row, 1, service, sizeof service);
+                chooser_cell_text(row, 0, shown, sizeof shown);
+                airprint_setup_dialog(service, shown);
+                tb_SetPort(g_ch.window);
             }
         } else if (which == 3 || which == 4) {
             lw_set_background(which == 3);
@@ -1609,6 +1731,8 @@ static void run(void)
             g_ch.found_changed = false;
         }
     }
+    if (g_ch.current >= 0 && g_ch.devices[g_ch.current].kind == DEV_AIRPRINT && rd32(LM_Ticks) - ap_ticks >= 60)
+        fill_airprint();
     chooser_ext_run();
 }
 

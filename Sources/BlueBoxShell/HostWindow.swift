@@ -1554,6 +1554,9 @@ func installPrintHandlers() {
         let folder = withUnsafeBytes(of: job.pointee.folder) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let docTitle = withUnsafeBytes(of: job.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let copies = Int(job.pointee.copies)
+        if destination == Int(MACHINE_PRINT_TO_AIRPRINT), !saveAsPDF { // over IPP, from this thread
+            return AirPrint.print(job)
+        }
         var ok = false
         onMain {
             MainActor.assumeIsolated {

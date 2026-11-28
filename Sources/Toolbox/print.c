@@ -606,7 +606,8 @@ void print_set_file_destination(const char *path, bool pdf)
 
 /* A job printed where a printer spec says (the Chooser's choice now, or
  * a spool file's): a LaserWriter over PAP, an ImageWriter on its port, a
- * host printer, PDF files in a folder or the print panel. */
+ * host printer, an AirPrint printer (the host's IPP), PDF files in a
+ * folder or the print panel. */
 bool print_dispatch(const machine_print_job *in, const char *spec, const char *folder, const iw_page *bitmaps,
                     int nbitmaps)
 {
@@ -619,6 +620,11 @@ bool print_dispatch(const machine_print_job *in, const char *spec, const char *f
     } else if (!strncmp(spec, "host:", 5)) {
         snprintf(job.printer, sizeof job.printer, "%s", spec + 5);
         job.destination = MACHINE_PRINT_TO_HOST;
+    } else if (!strncmp(spec, "airprint:", 9)) {
+        /* what its Setup chose, as it is now (a spool file's job too) */
+        snprintf(job.printer, sizeof job.printer, "%s", spec + 9);
+        airprint_options(spec + 9, job.options, sizeof job.options);
+        job.destination = MACHINE_PRINT_TO_AIRPRINT;
     }
     int iw = imagewriter_port(spec);
     if (iw >= 0 && !job.save_pdf)
@@ -638,6 +644,66 @@ bool print_dispatch(const machine_print_job *in, const char *spec, const char *f
         return print_fn(&job, print_ctx);
     LOGF(LOG_UNIMPL, "Printing Manager: no host, %d page(s) not printed\n", job.npages);
     return false;
+}
+
+/* LaserWriter 8's cover page: who printed what, when, from which program
+ * and to which printer, as text ops on a page of its own. */
+uint32_t mac_now(void); /* osutil.c */
+enum { COVER_LINES = 6 };
+static machine_print_op cover_ops[COVER_LINES];
+static uint8_t cover_text[COVER_LINES][120];
+static mprect cover_clip;
+
+static machine_print_page cover_page(const machine_print_job *job)
+{
+    char lines[COVER_LINES][120];
+    char app[64] = "", user[64], when[64] = "", printer[80] = "";
+    pstr_to_c(LM_CurApName, app, sizeof app);
+    snprintf(user, sizeof user, "%s", g_chooser.user);
+    uint32_t t = mac_now();
+    gaddr dt = tb_NewPtr(16, false, true);
+    tb_SecondsToDate(t, dt);
+    snprintf(when, sizeof when, "%d/%d/%d %d:%02d", rd16(dt + 2), rd16(dt + 4), rd16(dt), rd16(dt + 6), rd16(dt + 8));
+    tb_DisposePtr(dt);
+    char nbp[200] = "";
+    if (chooser_laserwriter(nbp, sizeof nbp)) {
+        char *colon = strchr(nbp, ':');
+        snprintf(printer, sizeof printer, "%.*s", colon ? (int)(colon - nbp) : 60, nbp);
+    }
+    uint8_t title[256];
+    size_t tn = utf8_to_macroman(job->title, title, 100);
+    title[tn] = 0;
+    snprintf(lines[0], sizeof lines[0], "User: %s", user);
+    snprintf(lines[1], sizeof lines[1], "Application: %s", app);
+    snprintf(lines[2], sizeof lines[2], "Document: %s", tn ? (const char *)title : "Untitled");
+    snprintf(lines[3], sizeof lines[3], "Date: %s", when);
+    snprintf(lines[4], sizeof lines[4], "Printer: %s", printer);
+    snprintf(lines[5], sizeof lines[5], "Pages: %d", job->npages);
+    int left = job->page.left + 72 * (job->hres > 0 ? job->hres : 72) / 72;
+    int top = job->page.top + 72 * (job->vres > 0 ? job->vres : 72) / 72;
+    int lh = 18 * (job->vres > 0 ? job->vres : 72) / 72, size = 12 * (job->vres > 0 ? job->vres : 72) / 72;
+    cover_clip = job->paper;
+    memset(cover_ops, 0, sizeof cover_ops);
+    for (int i = 0; i < COVER_LINES; i++) {
+        machine_print_op *op = &cover_ops[i];
+        size_t n = strlen(lines[i]);
+        memcpy(cover_text[i], lines[i], n);
+        op->kind = MACHINE_PRINT_TEXT;
+        op->h0 = (int16_t)left;
+        op->v0 = (int16_t)(top + lh * (i + 1));
+        op->r = (mprect){ (int16_t)(op->v0 - size), (int16_t)left, (int16_t)(op->v0 + size / 4), job->page.right };
+        snprintf(op->font_name, sizeof op->font_name, "Helvetica");
+        op->font_id = 21;
+        op->size = (int16_t)size;
+        op->face = i == 2 ? 1 : 0; /* the document in bold */
+        op->fg_black = true;
+        op->mode = 1; /* srcOr */
+        op->len = (int)n;
+        op->text = cover_text[i];
+        op->nclip = 1;
+        op->clip = &cover_clip;
+    }
+    return (machine_print_page){ COVER_LINES, cover_ops };
 }
 
 /* The recorded pages, printed where the Chooser says on the paper the
@@ -694,6 +760,21 @@ static void send_pages(gaddr h)
         }
         char *features = lw_current_ppd(NULL) ? lw_job_features(h) : NULL;
         job.features = features;
+        /* the Print dialog's Cover Page, before or after the pages */
+        machine_print_page *with_cover = NULL;
+        int cover = lw_current_ppd(NULL) ? lw_job_cover() : LW_COVER_NONE;
+        if (cover != LW_COVER_NONE && n > 0 && (with_cover = bb_malloc(sizeof *with_cover * (size_t)(n + 1), BB_BYTES))) {
+            machine_print_page c = cover_page(&job);
+            int k = 0;
+            if (cover == LW_COVER_FIRST)
+                with_cover[k++] = c;
+            for (int i = 0; i < n; i++)
+                with_cover[k++] = pages[i];
+            if (cover == LW_COVER_LAST)
+                with_cover[k++] = c;
+            job.pages = with_cover;
+            job.npages = n + 1;
+        }
         char file[PATH_MAX];
         if (n <= 0) {
             /* nothing in the range */
@@ -701,12 +782,30 @@ static void send_pages(gaddr h)
             /* the program's destination: a PDF file (print_dispatch's
              * folder, when not a folder, is the file) */
             print_dispatch(&job, "pdf", file_dest, bitmaps, nb);
+        } else if (!file_dest[0] && !save_pdf && lw_job_to_file(file, sizeof file) &&
+                   lw_job_file_format() == LW_FILE_PDF) {
+            /* Destination: File, its Format PDF */
+            print_dispatch(&job, "pdf", file, bitmaps, nb);
         } else if (file_dest[0] || (!save_pdf && lw_job_to_file(file, sizeof file))) {
             if (file_dest[0])
                 snprintf(file, sizeof file, "%s", file_dest);
-            /* Destination: File, the PostScript written there */
+            /* Destination: File, the PostScript written there (EPS: the
+             * first page alone, as Encapsulated PostScript) */
+            bool eps = !file_dest[0] && lw_job_file_format() == LW_FILE_EPS;
+            if (eps)
+                job.npages = 1;
             size_t len = 0;
             char *ps = machine_postscript(&job, &len);
+            if (ps && eps && len > 15 && !strncmp(ps, "%!PS-Adobe-3.0\n", 15)) {
+                char *e = bb_malloc(len + 10, BB_BYTES);
+                if (e) {
+                    memcpy(e, "%!PS-Adobe-3.0 EPSF-3.0\n", 24);
+                    memcpy(e + 24, ps + 15, len - 15);
+                    len += 9;
+                    bb_free(ps);
+                    ps = e;
+                }
+            }
             FILE *f = ps ? fopen(file, "wb") : NULL;
             if (f) {
                 fwrite(ps, 1, len, f);
@@ -724,6 +823,7 @@ static void send_pages(gaddr h)
             print_dispatch(&job, g_chooser.printer, g_chooser.folder, bitmaps, nb);
         }
         bb_free(features);
+        bb_free(with_cover);
         bb_free(kept);
     }
     lw_job_done();

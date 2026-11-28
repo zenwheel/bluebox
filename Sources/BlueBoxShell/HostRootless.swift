@@ -972,7 +972,31 @@ final class TransientView: NSView {
     }
 
     /// A classic menu's items as host menu items, which choose them.
-    func hostItems(_ m: inout machine_menu, keys: Bool = true) -> [NSMenuItem] {
+    /// The program's hierarchical menus by ID, read with the menu bar's.
+    static func submenus() -> [Int16: machine_menu] {
+        var subs = [machine_menu](repeating: machine_menu(), count: 64)
+        let n = Int(machine_submenus(&subs, 64))
+        var out: [Int16: machine_menu] = [:]
+        for i in 0..<n { out[subs[i].id] = subs[i] }
+        return out
+    }
+
+    /// An item's icon (Apple Menu Options' small icons, an item's 'ICON').
+    static func itemImage(_ menu: Int16, _ item: Int) -> NSImage? {
+        var rgba = [UInt8](repeating: 0, count: 16 * 16 * 4)
+        guard machine_menu_icon(menu, Int32(item), &rgba),
+              let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let cg = CGImage(width: 16, height: 16, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 64,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 16, height: 16))
+    }
+
+    func hostItems(_ m: inout machine_menu, keys: Bool = true, subs: [Int16: machine_menu]? = nil,
+                   depth: Int = 0) -> [NSMenuItem] {
+        let subs = subs ?? Self.submenus()
         var out: [NSMenuItem] = []
         let id = Int(m.id), menuEnabled = m.enabled
         withUnsafeBytes(of: &m.items) { raw in
@@ -984,9 +1008,20 @@ final class TransientView: NSView {
                     continue
                 }
                 let text = withUnsafeBytes(of: &it.text) { Self.string($0.baseAddress!, 64) }
-                let key = keys && it.key != 0 ? String(UnicodeScalar(it.key)).lowercased() : ""
-                let ni = NSMenuItem(title: text, action: #selector(chooseMenu(_:)), keyEquivalent: key)
+                let hier = it.key == 0x1B
+                // below $20: a submenu, an icon's kind or a script, not a key
+                let key = keys && it.key >= 0x20 ? String(UnicodeScalar(it.key)).lowercased() : ""
+                let ni = NSMenuItem(title: text, action: hier ? nil : #selector(chooseMenu(_:)), keyEquivalent: key)
                 ni.target = self
+                if it.has_icon { ni.image = Self.itemImage(m.id, k + 1) }
+                if hier, depth < 5, var sub = subs[Int16(it.mark)] {
+                    let title = withUnsafeBytes(of: &sub.title) { Self.string($0.baseAddress!, 64) }
+                    let menu = NSMenu(title: title)
+                    menu.autoenablesItems = false
+                    menu.delegate = self
+                    for si in hostItems(&sub, keys: keys, subs: subs, depth: depth + 1) { menu.addItem(si) }
+                    ni.submenu = menu
+                }
                 if keys && it.modifiers != 0 { // Mac OS 8's item modifiers (SetMenuItemModifiers, 'xmnu')
                     var mask: NSEvent.ModifierFlags = it.modifiers & 8 != 0 ? [] : [.command]
                     if it.modifiers & 1 != 0 { mask.insert(.shift) }
@@ -995,7 +1030,7 @@ final class TransientView: NSView {
                     ni.keyEquivalentModifierMask = mask
                 }
                 ni.isEnabled = it.enabled && menuEnabled
-                ni.state = it.mark == 0x12 ? .on : .off
+                ni.state = !hier && it.mark == 0x12 ? .on : .off
                 ni.representedObject = [id, k + 1]
                 if it.style & 1 != 0 { ni.attributedTitle = NSAttributedString(string: text, attributes: [.font: NSFont.boldSystemFont(ofSize: 0)]) }
                 out.append(ni)
@@ -1090,16 +1125,17 @@ final class TransientView: NSView {
     func refreshItems(of menu: NSMenu) {
         var menus = [machine_menu](repeating: machine_menu(), count: 32)
         let n = Int(machine_menus(&menus, 32))
+        let subs = Self.submenus()
         for item in menu.items {
             guard let pair = item.representedObject as? [Int], pair.count == 2 else { continue }
-            guard var m = menus[0..<n].first(where: { Int($0.id) == pair[0] }) else { continue }
+            guard var m = menus[0..<n].first(where: { Int($0.id) == pair[0] }) ?? subs[Int16(pair[0])] else { continue }
             let k = pair[1] - 1
             guard k >= 0, k < Int(m.nitems) else { continue }
             withUnsafeBytes(of: &m.items) { raw in
                 var it = raw.bindMemory(to: machine_menu_item.self)[k]
                 let text = withUnsafeBytes(of: &it.text) { Self.string($0.baseAddress!, 64) }
                 item.isEnabled = it.enabled && m.enabled
-                item.state = it.mark == 0x12 ? .on : .off
+                item.state = it.key != 0x1B && it.mark == 0x12 ? .on : .off
                 if item.title != text { item.title = text }
             }
         }

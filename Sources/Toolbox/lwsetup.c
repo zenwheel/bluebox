@@ -69,6 +69,8 @@ gaddr kit_pstr(const char *mac)
     return p;
 }
 
+void kit_set_icon(int16_t id) { kit_icon_id = id; }
+
 gaddr kit_rect(qrect r)
 {
     static int next;
@@ -375,27 +377,29 @@ static const uint32_t TYPE_BGND = 0x62676E64; /* 'bgnd' */
 
 static int bg_state = -1; /* Background Printing: -1 not read yet */
 
-static bool prefs_path(char *out, size_t size)
+static const char LW_PREFS[] = "LaserWriter 8 Prefs";
+
+static bool prefs_path(const char *file, char *out, size_t size)
 {
     char dir[PATH_MAX];
     if (fm_find_folder(fourcc("pref"), true, dir, sizeof dir) != noErr)
         return false;
-    snprintf(out, size, "%s/LaserWriter 8 Prefs", dir);
+    snprintf(out, size, "%s/%s", dir, file);
     return true;
 }
 
 /* The prefs file open (made when write is asked and it is missing); its
  * refnum, or -1.  The current resource file is left as it was. */
-static int16_t open_prefs(bool write)
+static int16_t open_prefs(const char *file, bool write)
 {
     char path[PATH_MAX];
-    if (!prefs_path(path, sizeof path))
+    if (!prefs_path(file, path, sizeof path))
         return -1;
     struct stat st;
     if (stat(path, &st) != 0) {
         if (!write)
             return -1;
-        rm_create_path(path, fourcc("pref"), fourcc("vgrd"));
+        rm_create_path(path, fourcc("pref"), fourcc(strcmp(file, LW_PREFS) ? "BBox" : "vgrd"));
     }
     int16_t cur = tb_CurResFile();
     int16_t rn = rm_open_path(path, write ? 3 /* fsRdWrPerm */ : 1);
@@ -415,10 +419,30 @@ static void close_prefs(int16_t rn, bool changed)
         tb_UseResFile(cur);
 }
 
-/* Write a resource of the prefs file: by name, or by ID when name is NULL. */
-static void put_resource(uint32_t type, int16_t id, const char *name, const void *data, size_t len)
+/* Write a resource of a prefs file: by name, or by ID when name is NULL. */
+static void prefs_put(const char *file, uint32_t type, int16_t id, const char *name, const void *data, size_t len);
+static uint8_t *prefs_get(const char *file, uint32_t type, int16_t id, const char *name, size_t *len);
+
+/* The program's ResError left as it was: these are the system's own
+ * doings (the background step, the alarm), between the program's calls. */
+void kit_prefs_put(const char *file, uint32_t type, int16_t id, const char *name, const void *data, size_t len)
 {
-    int16_t rn = open_prefs(true);
+    uint16_t err = rd16(LM_ResErr);
+    prefs_put(file, type, id, name, data, len);
+    wr16(LM_ResErr, err);
+}
+
+uint8_t *kit_prefs_get(const char *file, uint32_t type, int16_t id, const char *name, size_t *len)
+{
+    uint16_t err = rd16(LM_ResErr);
+    uint8_t *out = prefs_get(file, type, id, name, len);
+    wr16(LM_ResErr, err);
+    return out;
+}
+
+static void prefs_put(const char *file, uint32_t type, int16_t id, const char *name, const void *data, size_t len)
+{
+    int16_t rn = open_prefs(file, true);
     if (rn < 0)
         return;
     int16_t cur = tb_CurResFile();
@@ -453,10 +477,10 @@ static void put_resource(uint32_t type, int16_t id, const char *name, const void
     close_prefs(rn, true);
 }
 
-/* A resource's bytes from the prefs file (malloc'd), or NULL. */
-static uint8_t *get_resource(uint32_t type, int16_t id, const char *name, size_t *len)
+/* A resource's bytes from a prefs file (malloc'd), or NULL. */
+static uint8_t *prefs_get(const char *file, uint32_t type, int16_t id, const char *name, size_t *len)
 {
-    int16_t rn = open_prefs(false);
+    int16_t rn = open_prefs(file, false);
     if (rn < 0)
         return NULL;
     int16_t cur = tb_CurResFile();
@@ -483,6 +507,16 @@ static uint8_t *get_resource(uint32_t type, int16_t id, const char *name, size_t
     tb_UseResFile(cur);
     close_prefs(rn, false);
     return out;
+}
+
+static void put_resource(uint32_t type, int16_t id, const char *name, const void *data, size_t len)
+{
+    kit_prefs_put(LW_PREFS, type, id, name, data, len);
+}
+
+static uint8_t *get_resource(uint32_t type, int16_t id, const char *name, size_t *len)
+{
+    return kit_prefs_get(LW_PREFS, type, id, name, len);
 }
 
 bool lw_background(void)
