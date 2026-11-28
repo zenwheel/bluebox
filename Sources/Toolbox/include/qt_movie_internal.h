@@ -17,6 +17,8 @@ gaddr qt_movie_handle(const qtm_movie *mv);
 /* The file a movie's own references name, and a new one (CreateMovieFile, flattening). */
 const char *qt_movie_path(const qtm_movie *mv);
 void qt_movie_set_path(qtm_movie *mv, const char *path);
+/* The file the movie was opened from (an imported file too), else its data's. */
+const char *qt_movie_file(const qtm_movie *mv);
 /* The records changed: durations again, and the movie played from them. */
 void qt_movie_touch(qtm_movie *mv);
 int16_t qt_set_error(int16_t err);

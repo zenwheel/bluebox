@@ -22,6 +22,7 @@
  * other than Motion JPEG's.
  */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -967,6 +968,23 @@ static bool invert3(const double a[3][3], double o[3][3])
     return true;
 }
 
+bool icm_quad_map(const double s[4][2], const double d[4][2], double m[3][3])
+{
+    double a[3][3], b[3][3], ai[3][3];
+    square_to_quad(s, a);
+    square_to_quad(d, b);
+    if (!invert3(a, ai))
+        return false;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            m[i][j] = ai[i][0] * b[0][j] + ai[i][1] * b[1][j] + ai[i][2] * b[2][j];
+    double norm = m[2][2] != 0 ? m[2][2] : 1;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            m[i][j] /= norm;
+    return true;
+}
+
 int16_t tb_QuadToQuadMatrix(gaddr source, gaddr dest, gaddr map)
 {
     if (!source || !dest || !map)
@@ -977,20 +995,12 @@ int16_t tb_QuadToQuadMatrix(gaddr source, gaddr dest, gaddr map)
             s[i][k] = (int32_t)rd32(source + (uint32_t)(i * 8 + k * 4)) / 65536.0;
             d[i][k] = (int32_t)rd32(dest + (uint32_t)(i * 8 + k * 4)) / 65536.0;
         }
-    double a[3][3], b[3][3], ai[3][3], m[3][3];
-    square_to_quad(s, a);
-    square_to_quad(d, b);
-    if (!invert3(a, ai))
+    double m[3][3];
+    if (!icm_quad_map(s, d, m))
         return paramErr;
     for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++)
-            m[i][j] = ai[i][0] * b[0][j] + ai[i][1] * b[1][j] + ai[i][2] * b[2][j];
-    double norm = m[2][2] != 0 ? m[2][2] : 1;
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) {
-            double v = m[i][j] / norm; /* the last column is Fract (2.30), the rest Fixed */
-            wr32(map + (uint32_t)(i * 12 + j * 4), (uint32_t)(int32_t)lround(v * (j == 2 ? 1073741824.0 : 65536.0)));
-        }
+        for (int j = 0; j < 3; j++) /* the last column is Fract (2.30), the rest Fixed */
+            wr32(map + (uint32_t)(i * 12 + j * 4), (uint32_t)(int32_t)lround(m[i][j] * (j == 2 ? 1073741824.0 : 65536.0)));
     return noErr;
 }
 
@@ -1245,231 +1255,9 @@ void icm_sources_drop(int32_t seq)
         }
 }
 
-/* ---- The standard parameter dialog: the effect to use, from a list ---- */
-
-enum { featureUnsupportedErr = -2053, codecParameterDialogConfirm = -8986, userCanceled = -128, MAX_PD_EFFECTS = 24 };
-
-typedef struct {
-    gaddr dialog;
-    int32_t parameters;
-    uint32_t types[MAX_PD_EFFECTS];
-    int n, chosen;
-} pdialog;
-
-#define MAX_PDIALOGS 4
-static pdialog pdialogs[MAX_PDIALOGS];
-
-static pdialog *pdialog_of(int32_t id)
-{
-    for (int i = 0; i < MAX_PDIALOGS; i++)
-        if (pdialogs[i].dialog && (int32_t)pdialogs[i].dialog == id)
-            return &pdialogs[i];
-    return NULL;
-}
-
-/* A dialog item list: OK, Cancel, a title, then a radio button per effect. */
-static gaddr pd_items(const char names[][32], int n, int *height)
-{
-    int rows = (n + 1) / 2;
-    *height = 50 + rows * 20 + 40;
-    uint8_t buf[4096];
-    size_t at = 2;
-    int count = 0;
-#define ITEM(t, l, b, r, kind, text)                                                                                   \
-    do {                                                                                                               \
-        size_t len = strlen(text);                                                                                     \
-        memset(buf + at, 0, 4);                                                                                        \
-        int16_t rc[4] = { (int16_t)(t), (int16_t)(l), (int16_t)(b), (int16_t)(r) };                                    \
-        for (int q = 0; q < 4; q++) {                                                                                  \
-            buf[at + 4 + q * 2] = (uint8_t)((uint16_t)rc[q] >> 8);                                                     \
-            buf[at + 5 + q * 2] = (uint8_t)rc[q];                                                                      \
-        }                                                                                                              \
-        buf[at + 12] = (uint8_t)(kind);                                                                                \
-        buf[at + 13] = (uint8_t)len;                                                                                   \
-        memcpy(buf + at + 14, text, len);                                                                              \
-        at += 14 + len + (len & 1);                                                                                    \
-        count++;                                                                                                       \
-    } while (0)
-    ITEM(*height - 30, 280, *height - 10, 350, 4, "OK");
-    ITEM(*height - 30, 190, *height - 10, 260, 4, "Cancel");
-    ITEM(10, 15, 30, 350, 8, "Choose an effect:");
-    for (int i = 0; i < n; i++) {
-        int col = i % 2, row = i / 2;
-        ITEM(40 + row * 20, 20 + col * 170, 58 + row * 20, 185 + col * 170, 6, names[i]);
-    }
-#undef ITEM
-    buf[0] = (uint8_t)((count - 1) >> 8);
-    buf[1] = (uint8_t)(count - 1);
-    gaddr h = tb_NewHandle((int32_t)at, false, false);
-    if (h)
-        gput(rd32(h), buf, (uint32_t)at);
-    return h;
-}
-
-static void pd_select(pdialog *d, int k)
-{
-    d->chosen = k;
-    gaddr t = mm_scratch_ptr(16, true);
-    for (int i = 0; i < d->n; i++) {
-        tb_GetDialogItem(d->dialog, (int16_t)(4 + i), t, t + 4, t + 8);
-        if (rd32(t + 4))
-            tb_SetControlValue(rd32(t + 4), i == k);
-    }
-    tb_DisposePtr(t);
-}
-
-/* The chosen effect into the parameters: their 'what' atom. */
-static int16_t pd_store(pdialog *d, int32_t container)
-{
-    if (!container || d->chosen < 0)
-        return noErr;
-    gaddr v = tb_NewPtr(4, false, true);
-    wr32(v, d->types[d->chosen]);
-    int32_t atom = tb_QTFindChildByID(container, 0, (int32_t)fourcc("what"), 1, 0);
-    int16_t err = atom ? tb_QTSetAtomData(container, atom, 4, v)
-                       : tb_QTInsertChild(container, 0, (int32_t)fourcc("what"), 1, 0, 4, v, 0);
-    tb_DisposePtr(v);
-    return err;
-}
-
-int16_t tb_QTCreateStandardParameterDialog(int32_t effectList, int32_t parameters, int32_t dialogOptions,
-                                           gaddr createdDialog)
-{
-    if (!createdDialog)
-        return paramErr;
-    wr32(createdDialog, 0);
-    pdialog *d = NULL;
-    for (int i = 0; i < MAX_PDIALOGS && !d; i++)
-        if (!pdialogs[i].dialog)
-            d = &pdialogs[i];
-    if (!d)
-        return memFullErr;
-    memset(d, 0, sizeof *d);
-    gaddr list = (gaddr)effectList;
-    gaddr own = 0;
-    if (!list) { /* every effect */
-        gaddr out = tb_NewPtr(4, false, true);
-        tb_QTGetEffectsList(out, 0, 2, 0);
-        own = list = rd32(out);
-        tb_DisposePtr(out);
-    }
-    char names[MAX_PD_EFFECTS][32];
-    int n = tb_QTCountChildrenOfType((int32_t)list, 0, (int32_t)fourcc("type"));
-    gaddr tmp = mm_scratch_ptr(40, true);
-    for (int i = 0; i < n && d->n < MAX_PD_EFFECTS; i++) {
-        int32_t ta = tb_QTFindChildByIndex((int32_t)list, 0, (int32_t)fourcc("type"), (int16_t)(i + 1), tmp);
-        uint32_t id = rd32(tmp);
-        int32_t na = tb_QTFindChildByID((int32_t)list, 0, (int32_t)fourcc("name"), (int32_t)id, 0);
-        if (!ta || tb_QTCopyAtomDataToPtr((int32_t)list, ta, 1, 4, tmp, tmp + 36))
-            continue;
-        d->types[d->n] = rd32(tmp);
-        memset(names[d->n], 0, 32);
-        gmemset(tmp, 0, 32);
-        if (na)
-            tb_QTCopyAtomDataToPtr((int32_t)list, na, 1, 31, tmp, tmp + 36);
-        gget(names[d->n], tmp, 31);
-        if (!names[d->n][0]) {
-            uint32_t t = d->types[d->n];
-            char c[5] = { (char)(t >> 24), (char)(t >> 16), (char)(t >> 8), (char)t, 0 };
-            strcpy(names[d->n], c);
-        }
-        d->n++;
-    }
-    tb_DisposePtr(tmp);
-    if (own)
-        tb_DisposeHandle(own);
-    if (!d->n)
-        return paramErr;
-    int height;
-    gaddr items = pd_items(names, d->n, &height);
-    gaddr r = mm_scratch_ptr(8, true), title = mm_scratch_ptr(32, true);
-    qrect_put(r, (qrect){ 80, 80, (int16_t)(80 + height), 80 + 370 });
-    gput(title, "\x07" "Effects", 8);
-    d->dialog = items ? tb_NewDialog(0, r, title, 1, 5 /* movableDBoxProc */, (gaddr)-1, 0, 0, items) : 0;
-    tb_DisposePtr(r);
-    tb_DisposePtr(title);
-    if (!d->dialog)
-        return memFullErr;
-    d->parameters = parameters;
-    d->chosen = -1;
-    /* the parameters' effect, chosen already, else the first */
-    int start = 0;
-    int32_t what = parameters ? tb_QTFindChildByID(parameters, 0, (int32_t)fourcc("what"), 1, 0) : 0;
-    if (what) {
-        gaddr v = tb_NewPtr(8, false, true);
-        if (!tb_QTCopyAtomDataToPtr(parameters, what, 1, 4, v, v + 4))
-            for (int i = 0; i < d->n; i++)
-                if (d->types[i] == rd32(v))
-                    start = i;
-        tb_DisposePtr(v);
-    }
-    pd_select(d, start);
-    wr32(createdDialog, d->dialog);
-    return noErr;
-}
-
-int16_t tb_QTIsStandardParameterDialogEvent(gaddr pEvent, int32_t createdDialog)
-{
-    pdialog *d = pdialog_of(createdDialog);
-    if (!d || !pEvent)
-        return paramErr;
-    if (!tb_IsDialogEvent(pEvent))
-        return featureUnsupportedErr;
-    gaddr out = mm_scratch_ptr(8, true);
-    int16_t r = featureUnsupportedErr;
-    if (tb_DialogSelect(pEvent, out, out + 4) && rd32(out) == d->dialog) {
-        int16_t item = (int16_t)rd16(out + 4);
-        if (item == 1)
-            r = pd_store(d, d->parameters) ? paramErr : codecParameterDialogConfirm;
-        else if (item == 2)
-            r = userCanceled;
-        else {
-            if (item >= 4 && item < 4 + d->n)
-                pd_select(d, item - 4);
-            r = noErr;
-        }
-    } else if (rd32(out) == d->dialog || rd32(out) == 0) {
-        r = noErr; /* the dialog's own (an update, a drag) */
-    }
-    tb_DisposePtr(out);
-    return r;
-}
-
-int16_t tb_QTDismissStandardParameterDialog(int32_t createdDialog)
-{
-    pdialog *d = pdialog_of(createdDialog);
-    if (!d)
-        return paramErr;
-    tb_DisposeDialog(d->dialog);
-    memset(d, 0, sizeof *d);
-    return noErr;
-}
-
-int16_t tb_QTStandardParameterDialogDoAction(int32_t createdDialog, int32_t action, gaddr params)
-{
-    pdialog *d = pdialog_of(createdDialog);
-    if (!d)
-        return paramErr;
-    switch (action) {
-    case 1: /* pdActionConfirmDialog */
-        return pd_store(d, d->parameters);
-    case 4: /* pdActionGetDialogValues: into the container given */
-        return pd_store(d, (int32_t)params);
-    case 8: /* pdActionSetDialogTitle */
-        if (params)
-            tb_SetWTitle(d->dialog, params);
-        return noErr;
-    case 9: /* pdActionGetSubPanelMenu: none */
-        if (params)
-            wr32(params, 0);
-        return noErr;
-    }
-    return noErr; /* menus, previews, the colour picker: nothing of ours needs them */
-}
-
 void icm_more_reset(void)
 {
-    memset(pdialogs, 0, sizeof pdialogs);
+    qt_effect_dialogs_reset();
     memset(sources, 0, sizeof sources);
     memset(transcoders, 0, sizeof transcoders);
     memset(cpix, 0, sizeof cpix);
@@ -1510,6 +1298,7 @@ static const struct {
     { 0x6D706C6F, "Implode", 2 },       /* 'mplo' */
     { 0x78706C6F, "Explode", 2 },       /* 'xplo' */
     { 0x6D617474, "Gradient Wipe", 2 }, /* 'matt' */
+    { 0x74726176, "Travelling Matte", 3 }, /* 'trav' */
 };
 #define NEFFECTS (sizeof effects / sizeof effects[0])
 
@@ -1522,6 +1311,15 @@ static int effect_index(uint32_t type)
 }
 
 bool icm_is_effect(uint32_t type) { return effect_index(type) >= 0; }
+
+bool icm_effect_name(uint32_t type, char *out, size_t n)
+{
+    int k = effect_index(type);
+    if (k < 0 || !n)
+        return false;
+    snprintf(out, n, "%s", effects[k].name);
+    return true;
+}
 
 int16_t tb_MakeImageDescriptionForEffect(int32_t effectType, gaddr idh)
 {
@@ -1569,6 +1367,20 @@ int16_t tb_QTGetEffectsList(gaddr returnedList, int32_t minSources, int32_t maxS
             qt_atoms_insert(c, 0, fourcc("type"), id, 0, t, 4, &err);
         id++;
     }
+    /* other effects: 'eff ' components not ours, which take their sources (two, say, unknown) */
+    for (uint32_t cid = 0; !err && (cid = components_find_next(cid, 0x65666620 /* 'eff ' */, 0, 0)) != 0;) {
+        uint32_t ty, sub, man;
+        char name[64];
+        if (!components_describe(cid, &ty, &sub, &man) || effect_index(sub) >= 0 || minSources > 2)
+            continue;
+        if (!components_name(cid, name, sizeof name) || !name[0])
+            snprintf(name, sizeof name, "%c%c%c%c", (char)(sub >> 24), (char)(sub >> 16), (char)(sub >> 8), (char)sub);
+        qt_atoms_insert(c, 0, fourcc("name"), id, 0, name, (uint32_t)strlen(name) + 1, &err);
+        uint8_t t[4] = { (uint8_t)(sub >> 24), (uint8_t)(sub >> 16), (uint8_t)(sub >> 8), (uint8_t)sub };
+        if (!err)
+            qt_atoms_insert(c, 0, fourcc("type"), id, 0, t, 4, &err);
+        id++;
+    }
     wr32(returnedList, err ? 0 : c);
     if (err)
         tb_DisposeHandle(c);
@@ -1585,8 +1397,8 @@ int16_t tb_QTGetEffectsListExtended(gaddr returnedList, int32_t minSources, int3
  *
  * QuickTime 3 found its effects as components of type 'eff ', the
  * effect's type the subtype, which programs list and open for their
- * names and parameter descriptions.  Ours describe no parameters (the
- * defaults are used), and render through the decompression sequences. */
+ * names and parameter descriptions (qt_effect_params.c), and render
+ * through the decompression sequences. */
 
 static int32_t eff_call(qtc_call *k)
 {
@@ -1612,14 +1424,16 @@ static int32_t eff_call(qtc_call *k)
         wr16(info + 62, 1);
         return noErr;
     }
-    case 0x001B: /* ImageCodecGetParameterListHandle(Handle *) */
-    case 0x001C: { /* ImageCodecGetParameterList(QTAtomContainer *): none described */
-        if (!k->a[0])
-            return paramErr;
-        gaddr c = qt_atoms_new();
-        wr32(k->a[0], c);
-        return c ? noErr : memFullErr;
-    }
+    case 0x001B: /* ImageCodecGetParameterListHandle(Handle *): the description as an 'atms' resource */
+        return qt_effect_parameter_list(k->cls->subtype, k->a[0], true);
+    case 0x001C: /* ImageCodecGetParameterList(QTAtomContainer *) */
+        return qt_effect_parameter_list(k->cls->subtype, k->a[0], false);
+    case 0x001D: case 0x001E: case 0x001F: case 0x0020: /* the standard parameter dialog */
+        return qt_effect_codec_dialog(k->cls->subtype, (uint32_t)k->what, k->a);
+    case 0x0024: /* ImageCodecValidateParameters(parameters, flags, *valid) */
+        if (k->a[2])
+            wr8(k->a[2], 1);
+        return noErr;
     }
     return qtcBadSelector;
 }
@@ -1745,12 +1559,18 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
         else if (dur > 0)
             t = (double)value / dur;
     }
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    uint8_t *a = effects[k].sources ? source_image(seq, fourcc("srcA"), w, h)
-                 : *w > 0 && *h > 0     ? bb_calloc((size_t)*w * (size_t)*h, 4, BB_BYTES)
-                                        : NULL;
-    if (!a)
+    uint8_t *a = effects[k].sources ? source_image(seq, fourcc("srcA"), w, h) : NULL;
+    if ((effects[k].sources && !a) || *w <= 0 || *h <= 0) {
+        bb_free(a);
         return NULL;
+    }
+    uint8_t *b = effects[k].sources > 1 ? source_image(seq, fourcc("srcB"), w, h) : NULL;
+    int mw = *w, mh = *h;
+    uint8_t *c = source_image(seq, fourcc("srcC"), &mw, &mh);
+    if (c && (mw != *w || mh != *h)) {
+        bb_free(c);
+        c = NULL;
+    }
     /* the parameters, as host bytes */
     uint8_t *pc = NULL;
     size_t pn = params && size > 0 && size < (1 << 20) ? (size_t)size : 0;
@@ -1758,64 +1578,111 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
         pc = bb_malloc(pn, BB_BYTES);
         gget(pc, params, (uint32_t)pn);
     }
-    uint8_t *b = effects[k].sources > 1 ? source_image(seq, fourcc("srcB"), w, h) : NULL;
-    int W = *w, H = *h;
+    const uint8_t *src[3] = { a, b, c };
+    uint8_t *o = icm_effect_apply(type, pc, pn, t, src, *w, *h);
+    bb_free(a);
+    bb_free(b);
+    bb_free(c);
+    bb_free(pc);
+    return o;
+}
+
+int icm_effect_sources(uint32_t type)
+{
+    int k = effect_index(type);
+    return k < 0 ? -1 : effects[k].sources;
+}
+
+uint8_t *icm_effect_apply(uint32_t type, const uint8_t *pc, size_t pn, double t, const uint8_t *const src[3], int W, int H)
+{
+    int k = effect_index(type);
+    if (k < 0 || W <= 0 || H <= 0 || (effects[k].sources && !src[0]) || (effects[k].sources > 1 && !src[1]))
+        return NULL;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
     size_t n = (size_t)W * (size_t)H;
+    const uint8_t *a = src[0], *b = src[1];
+    uint8_t *blank = a ? NULL : bb_calloc(n, 4, BB_BYTES);
+    if (!a)
+        a = blank;
     uint8_t *o = bb_malloc(n * 4, BB_BYTES);
-    if (!o || (effects[k].sources > 1 && !b)) {
-        bb_free(a);
-        bb_free(b);
+    if (!o || !a) {
+        bb_free(blank);
         bb_free(o);
         return NULL;
     }
     memcpy(o, a, n * 4);
     double cx = W / 2.0, cy = H / 2.0;
+#define NUM(t4, d) qt_effect_number(pc, pn, fourcc(t4), t, d, false)
+#define FIX(t4, d) qt_effect_number(pc, pn, fourcc(t4), t, d, true)
     switch (type) {
     case 0x64736C76: /* cross fade */
     case 0x626C6E64: /* the compositor: B over A, as far as the effect has gone */
         for (size_t i = 0; i < n * 4; i++)
             o[i] = (uint8_t)(a[i] + (b[i] - a[i]) * t + 0.5);
         break;
-    case 0x736D7074: /* wipe: B from the left */
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < (int)(W * t) && x < W; x++)
-                memcpy(o + ((size_t)y * W + x) * 4, b + ((size_t)y * W + x) * 4, 4);
-        break;
-    case 0x736D7032: { /* iris: B in a circle growing from the centre */
-        double r = t * sqrt(cx * cx + cy * cy);
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++)
-                if ((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy) <= r * r)
-                    memcpy(o + ((size_t)y * W + x) * 4, b + ((size_t)y * W + x) * 4, 4);
-        break;
-    }
-    case 0x736D7033: /* radial: B swept clockwise from twelve o'clock */
+    case 0x736D7074: /* the SMPTE wipes, iris, radial and matrix: B where the shape has reached */
+    case 0x736D7032:
+    case 0x736D7033:
+    case 0x736D7034: {
+        int code = (int)NUM("wpID", type == 0x736D7074 ? 1 : type == 0x736D7032 ? 119 : type == 0x736D7033 ? 201 : 301);
+        double soft = NUM("soft", 0) / 100.0 * 0.25, border = NUM("bord", 0);
+        uint16_t bc[3] = { 0, 0, 0 };
+        qt_effect_color(pc, pn, fourcc("bclr"), t, bc);
+        double maxr = sqrt(cx * cx + cy * cy);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
-                double ang = atan2(x + 0.5 - cx, cy - (y + 0.5));
-                if (ang < 0)
-                    ang += 2 * M_PI;
-                if (ang <= t * 2 * M_PI)
-                    memcpy(o + ((size_t)y * W + x) * 4, b + ((size_t)y * W + x) * 4, 4);
+                double fx = (x + 0.5) / W, fy = (y + 0.5) / H, v; /* v: where in the effect B reaches here, 0-1 */
+                switch (code) {
+                case 2: v = fy; break;
+                case 3: v = fmax(fx, fy); break;
+                case 4: v = fmax(1 - fx, fy); break;
+                case 5: v = fmax(1 - fx, 1 - fy); break;
+                case 6: v = fmax(fx, 1 - fy); break;
+                case 21: v = fabs(fx - 0.5) * 2; break;
+                case 22: v = fabs(fy - 0.5) * 2; break;
+                case 101: v = fmax(fabs(fx - 0.5), fabs(fy - 0.5)) * 2; break;
+                case 102: v = fabs(fx - 0.5) + fabs(fy - 0.5); break;
+                case 119: v = sqrt((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy)) / maxr; break;
+                case 201: case 202: {
+                    double ang = atan2(x + 0.5 - cx, cy - (y + 0.5));
+                    if (code == 202)
+                        ang = -ang;
+                    v = (ang < 0 ? ang + 2 * M_PI : ang) / (2 * M_PI);
+                    break;
+                }
+                case 301: v = ((y * 8 / H) * 8 + x * 8 / W + 0.5) / 64; break;
+                case 302: v = ((x * 8 / W) * 8 + y * 8 / H + 0.5) / 64; break;
+                default: v = fx;
+                }
+                double reach = t * (1 + soft) - v; /* past the edge by */
+                uint8_t *d = o + ((size_t)y * W + x) * 4;
+                const uint8_t *sb = b + ((size_t)y * W + x) * 4;
+                double k = soft > 0 ? reach / soft : reach >= 0;
+                k = k < 0 ? 0 : k > 1 ? 1 : k;
+                for (int c = 0; c < 4; c++)
+                    d[c] = (uint8_t)(d[c] + (sb[c] - d[c]) * k + 0.5);
+                if (border > 0 && t > 0 && t < 1 && reach < 0 && reach >= -border / (W > H ? W : H)) /* the border ahead of B */
+                    for (int c = 0; c < 3; c++)
+                        d[c] = (uint8_t)(bc[c] >> 8);
             }
         break;
-    case 0x736D7034: /* matrix: B in an 8 by 8 grid of tiles, row by row */
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++)
-                if ((y * 8 / H) * 8 + x * 8 / W < (int)(t * 64 + 0.5))
-                    memcpy(o + ((size_t)y * W + x) * 4, b + ((size_t)y * W + x) * 4, 4);
-        break;
-    case 0x70757368: /* push: B pushes A out to the left */
+    }
+    case 0x70757368: /* push: B pushes A out */
     case 0x736C6964: { /* slide: B slides in over A */
-        int off = (int)(W * t);
+        int from = (int)NUM("from", 1); /* 0 left, 1 right, 2 top, 3 bottom */
+        bool horiz = from < 2;
+        int size = horiz ? W : H, off = (int)(size * t);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
                 uint8_t *d = o + ((size_t)y * W + x) * 4;
-                int bx = x - (W - off);
-                if (bx >= 0)
-                    memcpy(d, b + ((size_t)y * W + bx) * 4, 4);
-                else if (type == 0x70757368)
-                    memcpy(d, a + ((size_t)y * W + x + off) * 4, 4);
+                int p = horiz ? x : y, bp = from == 1 || from == 3 ? p - (size - off) : p + (size - off);
+                if (bp >= 0 && bp < size)
+                    memcpy(d, b + (horiz ? (size_t)y * W + bp : (size_t)bp * W + x) * 4, 4);
+                else if (type == 0x70757368) {
+                    int ap = from == 1 || from == 3 ? p + off : p - off;
+                    if (ap >= 0 && ap < size)
+                        memcpy(d, a + (horiz ? (size_t)y * W + ap : (size_t)ap * W + x) * 4, 4);
+                }
             }
         break;
     }
@@ -1827,14 +1694,16 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
                 memcpy(o + ((size_t)(y0 + y) * W + x0 + x) * 4, px(b, W, H, x * W / zw, y * H / zh), 4);
         break;
     }
-    case 0x626C7572: { /* blur */
-        static const int kb[9] = { 1, 2, 1, 2, 4, 2, 1, 2, 1 };
-        convolve(a, o, W, H, kb, 16, 0);
-        break;
-    }
-    case 0x73687270: { /* sharpen */
-        static const int ks[9] = { 0, -1, 0, -1, 5, -1, 0, -1, 0 };
-        convolve(a, o, W, H, ks, 1, 0);
+    case 0x626C7572: /* blur, sharpen: passes of a kernel */
+    case 0x73687270: {
+        static const int kb[9] = { 1, 2, 1, 2, 4, 2, 1, 2, 1 }, ks[9] = { 0, -1, 0, -1, 5, -1, 0, -1, 0 };
+        int passes = clampi((int)NUM(type == 0x626C7572 ? "blur" : "shrp", 1), 1, 10);
+        uint8_t *tmp = bb_malloc(n * 4, BB_BYTES);
+        for (int k2 = 0; k2 < passes && tmp; k2++) {
+            memcpy(tmp, o, n * 4);
+            convolve(tmp, o, W, H, type == 0x626C7572 ? kb : ks, type == 0x626C7572 ? 16 : 1, 0);
+        }
+        bb_free(tmp);
         break;
     }
     case 0x65646765: { /* edges: light lines on black */
@@ -1851,44 +1720,113 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
         }
         break;
     }
-    case 0x74696E74: /* tint: sepia, the default's colours */
+    case 0x74696E74: { /* tint: the brightness from the dark colour to the light */
+        uint16_t lt[3] = { 65535, 60395, 55255 }, dk[3] = { 10280, 5140, 0 };
+        qt_effect_color(pc, pn, fourcc("fore"), t, lt);
+        qt_effect_color(pc, pn, fourcc("back"), t, dk);
         for (size_t i = 0; i < n; i++) {
-            int g = (a[i * 4] * 30 + a[i * 4 + 1] * 59 + a[i * 4 + 2] * 11) / 100;
-            o[i * 4] = (uint8_t)clampi(g + 40, 0, 255);
-            o[i * 4 + 1] = (uint8_t)clampi(g + 20, 0, 255);
-            o[i * 4 + 2] = (uint8_t)g;
+            double g = (a[i * 4] * 30 + a[i * 4 + 1] * 59 + a[i * 4 + 2] * 11) / 25500.0;
+            for (int c = 0; c < 3; c++)
+                o[i * 4 + (size_t)c] = (uint8_t)((dk[c] + (lt[c] - dk[c]) * g) / 257);
         }
         break;
-    case 0x736F6C72: /* solarize: the bright half inverted */
+    }
+    case 0x736F6C72: { /* solarize: what is brighter than the threshold inverted */
+        int th = (int)NUM("solr", 128);
         for (size_t i = 0; i < n * 4; i++)
-            if ((i & 3) != 3 && a[i] > 127)
+            if ((i & 3) != 3 && a[i] > th)
                 o[i] = (uint8_t)(255 - a[i]);
         break;
-    case 0x666D6E73: { /* film noise: dust */
+    }
+    case 0x666D6E73: { /* film noise: dust, hairs, and fading to sepia */
         uint32_t seed = (uint32_t)(t * 1000) * 2654435761u + 1;
+        int dust = (int)NUM("dust", 20), hairs = (int)NUM("hair", 0);
+        double fade = NUM("fade", 0) / 100.0;
         for (size_t i = 0; i < n; i++) {
             seed = seed * 1103515245u + 12345u;
-            if ((seed >> 16) % 500 == 0)
+            if (fade > 0) {
+                int g = (o[i * 4] * 30 + o[i * 4 + 1] * 59 + o[i * 4 + 2] * 11) / 100;
+                int sep[3] = { clampi(g + 40, 0, 255), clampi(g + 20, 0, 255), g };
+                for (int c = 0; c < 3; c++)
+                    o[i * 4 + (size_t)c] = (uint8_t)(o[i * 4 + (size_t)c] + (sep[c] - o[i * 4 + (size_t)c]) * fade);
+            }
+            if (dust > 0 && (seed >> 16) % (uint32_t)(10000 / dust) == 0)
                 o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = (uint8_t)((seed >> 8) & 1 ? 0 : 255);
+        }
+        for (int k2 = 0; k2 < hairs / 10 && H > 4; k2++) { /* a few short dark curls */
+            seed = seed * 1103515245u + 12345u;
+            int hx = (int)((seed >> 8) % (uint32_t)W), hy = (int)((seed >> 4) % (uint32_t)H);
+            for (int j = 0; j < H / 4 && hy + j < H; j++) {
+                int xx = clampi(hx + (int)(3 * sin(j / 3.0)), 0, W - 1);
+                memset(o + ((size_t)(hy + j) * W + xx) * 4, 0, 3);
+            }
+        }
+        break;
+    }
+    case 0x6272636F: { /* brightness and contrast */
+        double br = NUM("brig", 0), ct = NUM("cont", 0), k = (128 + ct) / 128;
+        for (size_t i = 0; i < n * 4; i++)
+            if ((i & 3) != 3)
+                o[i] = (uint8_t)clampi((int)lround((a[i] - 128) * k + 128 + br), 0, 255);
+        break;
+    }
+    case 0x6761696E: { /* alpha gain: alpha times the gain, plus the offset */
+        double g = FIX("gain", 1), off = FIX("offs", 0);
+        for (size_t i = 0; i < n; i++)
+            o[i * 4 + 3] = (uint8_t)clampi((int)lround(a[i * 4 + 3] * g + off * 255), 0, 255);
+        break;
+    }
+    case 0x72676262: { /* RGB balance: each channel in percent */
+        double k[3] = { NUM("rbal", 100) / 100, NUM("gbal", 100) / 100, NUM("bbal", 100) / 100 };
+        for (size_t i = 0; i < n; i++)
+            for (int c = 0; c < 3; c++)
+                o[i * 4 + (size_t)c] = (uint8_t)clampi((int)lround(a[i * 4 + (size_t)c] * k[c]), 0, 255);
+        break;
+    }
+    case 0x68736C62: { /* HSL balance: the hue turned, saturation and lightness in percent */
+        double hs = NUM("hmul", 0) / 360.0, sm = NUM("smul", 100) / 100, lm = NUM("vmul", 100) / 100;
+        for (size_t i = 0; i < n; i++) {
+            double r = a[i * 4] / 255.0, g = a[i * 4 + 1] / 255.0, bl = a[i * 4 + 2] / 255.0;
+            double mx = fmax(r, fmax(g, bl)), mn = fmin(r, fmin(g, bl)), l = (mx + mn) / 2, h = 0, s = 0;
+            if (mx > mn) {
+                double dd = mx - mn;
+                s = l > 0.5 ? dd / (2 - mx - mn) : dd / (mx + mn);
+                h = mx == r ? (g - bl) / dd + (g < bl ? 6 : 0) : mx == g ? (bl - r) / dd + 2 : (r - g) / dd + 4;
+                h /= 6;
+            }
+            h = fmod(h + hs + 1, 1);
+            s = fmin(1, s * sm);
+            l = fmin(1, l * lm);
+            double q = l < 0.5 ? l * (1 + s) : l + s - l * s, p2 = 2 * l - q, rgb[3];
+            for (int c = 0; c < 3; c++) {
+                double tc = fmod(h + (1 - c) / 3.0 + 1, 1);
+                rgb[c] = tc < 1 / 6.0 ? p2 + (q - p2) * 6 * tc : tc < 0.5 ? q : tc < 2 / 3.0 ? p2 + (q - p2) * (2 / 3.0 - tc) * 6 : p2;
+                o[i * 4 + (size_t)c] = (uint8_t)clampi((int)lround(rgb[c] * 255), 0, 255);
+            }
         }
         break;
     }
     case 0x7269706C: { /* ripple: rings from the centre, moving out with the time */
-        double maxr = sqrt(cx * cx + cy * cy);
+        double maxr = sqrt(cx * cx + cy * cy), amp0 = NUM("ampl", 4);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
                 double dx = x + 0.5 - cx, dy = y + 0.5 - cy, r = sqrt(dx * dx + dy * dy);
-                double amp = 4 * (1 - r / (maxr + 1)), d = amp * sin(r / 6 - t * 4 * M_PI);
+                double amp = amp0 * (1 - r / (maxr + 1)), d = amp * sin(r / 6 - t * 4 * M_PI);
                 int sx = (int)lround(x + (r > 0 ? dx / r * d : 0)), sy = (int)lround(y + (r > 0 ? dy / r * d : 0));
                 memcpy(o + ((size_t)y * W + x) * 4, px(a, W, H, sx, sy), 4);
             }
         break;
     }
-    case 0x66697265: /* fire: rising flames, hottest at the bottom */
+    case 0x66697265: { /* fire: flames rising (the direction), hottest at their base */
+        double spread = NUM("sprd", 128) / 128.0, decay = NUM("decy", 8) / 8.0, water = NUM("watr", 0) / 255.0;
+        double dir = NUM("rotc", 90) * M_PI / 180, ux = cos(dir), uy = sin(dir);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
-                double up = (double)(H - y) / H;
-                double v = fractal(x / 24.0, y / 24.0 + t * 12, 7) * 1.4 - up * 1.1;
+                /* the distance from the base, along the flames */
+                double along = ((x + 0.5 - cx) * ux - (y + 0.5 - cy) * uy) / (fabs(ux) * W + fabs(uy) * H) + 0.5;
+                double across = ((x + 0.5 - cx) * uy + (y + 0.5 - cy) * ux) / (24.0 * (spread > 0.1 ? spread : 0.1));
+                double v = fractal(across, along * H / 24.0 - t * 12, 7) * 1.4 - along * 1.1 * decay;
+                v -= water * fractal(across * 2, along * 4, 13);
                 v = v < 0 ? 0 : v > 1 ? 1 : v;
                 uint8_t *d = o + ((size_t)y * W + x) * 4;
                 d[0] = (uint8_t)clampi((int)(v * 3 * 255), 0, 255);
@@ -1897,22 +1835,27 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
                 d[3] = 255;
             }
         break;
-    case 0x636C6F75: /* clouds: white on blue, drifting */
+    }
+    case 0x636C6F75: { /* clouds: the cloud colour on the sky's, drifting the direction */
+        uint16_t fg[3] = { 65535, 65535, 65535 }, bg[3] = { 17920, 30720, 56320 };
+        qt_effect_color(pc, pn, fourcc("fgdc"), t, fg);
+        qt_effect_color(pc, pn, fourcc("bckc"), t, bg);
+        double dir = NUM("rotc", 0) * M_PI / 180;
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
-                double v = fractal(x / 48.0 + t * 3, y / 48.0, 11);
+                double v = fractal(x / 48.0 + t * 3 * cos(dir), y / 48.0 - t * 3 * sin(dir), 11);
                 v = v < 0.45 ? 0 : (v - 0.45) / 0.55;
                 uint8_t *d = o + ((size_t)y * W + x) * 4;
-                d[0] = (uint8_t)(70 + v * 185);
-                d[1] = (uint8_t)(120 + v * 135);
-                d[2] = (uint8_t)(220 + v * 35);
+                for (int c = 0; c < 3; c++)
+                    d[c] = (uint8_t)((bg[c] + (fg[c] - bg[c]) * v) / 257);
                 d[3] = 255;
             }
         break;
-    case 0x636B6579: { /* chroma key: A's pixels of the key colour show B (its 'colr', else blue) */
-        uint32_t cl;
-        const uint8_t *col = effect_param(pc, pn, fourcc("colr"), &cl);
-        int kr = col && cl >= 6 ? col[0] : 0, kg = col && cl >= 6 ? col[2] : 0, kb = col && cl >= 6 ? col[4] : 255;
+    }
+    case 0x636B6579: { /* chroma key: A's pixels of the key colour show B (blue unless 'colr' says) */
+        uint16_t key[3] = { 0, 0, 65535 };
+        qt_effect_color(pc, pn, fourcc("colr"), t, key);
+        int kr = key[0] >> 8, kg = key[1] >> 8, kb = key[2] >> 8;
         for (size_t i = 0; i < n; i++) {
             int dr = a[i * 4] - kr, dg = a[i * 4 + 1] - kg, db = a[i * 4 + 2] - kb;
             if (dr * dr + dg * dg + db * db < 48 * 48)
@@ -1940,27 +1883,36 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
         break;
     }
     case 0x6D617474: { /* gradient wipe: B where the matte (srcC, else left to right) is darker than the time */
-        int mw = W, mh = H;
-        uint8_t *m = source_image(seq, fourcc("srcC"), &mw, &mh);
+        const uint8_t *m = src[2];
+        double soft = NUM("soft", 10) / 100.0;
+        soft = soft < 0.001 ? 0.001 : soft;
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
                 const uint8_t *mp = m ? m + ((size_t)y * W + x) * 4 : NULL;
                 double g = mp ? (mp[0] * 30 + mp[1] * 59 + mp[2] * 11) / 25500.0 : (x + 0.5) / W;
-                double v = (t * 1.1 - g) / 0.1; /* a soft edge a tenth wide */
+                double v = (t * (1 + soft) - g) / soft; /* a soft edge */
                 v = v < 0 ? 0 : v > 1 ? 1 : v;
                 uint8_t *d = o + ((size_t)y * W + x) * 4;
                 const uint8_t *sb = b + ((size_t)y * W + x) * 4;
                 for (int c = 0; c < 4; c++)
                     d[c] = (uint8_t)(d[c] + (sb[c] - d[c]) * v + 0.5);
             }
-        bb_free(m);
         break;
     }
-    default: /* brightness and contrast, gain, balances: at their defaults, the image as it is */
+    case 0x74726176: { /* travelling matte: B through the matte's light, A through its dark */
+        const uint8_t *m = src[2];
+        for (size_t i = 0; m && i < n; i++) {
+            double g = (m[i * 4] * 30 + m[i * 4 + 1] * 59 + m[i * 4 + 2] * 11) / 25500.0;
+            for (int c = 0; c < 4; c++)
+                o[i * 4 + (size_t)c] = (uint8_t)(a[i * 4 + (size_t)c] + (b[i * 4 + (size_t)c] - a[i * 4 + (size_t)c]) * g + 0.5);
+        }
         break;
     }
-    bb_free(a);
-    bb_free(b);
-    bb_free(pc);
+    default:
+        break;
+    }
+#undef NUM
+#undef FIX
+    bb_free(blank);
     return o;
 }

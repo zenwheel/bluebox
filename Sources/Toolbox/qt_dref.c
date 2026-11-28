@@ -195,11 +195,23 @@ void qt_src_close(qt_src *s)
     memset(s, 0, sizeof *s);
 }
 
-/* A guest scratch buffer for the File Manager's transfers. */
+/* A guest scratch buffer for the File Manager's transfers: this run's
+ * (one kept from an earlier run's heap was written over whatever is there
+ * now: a sequence grabber recording after a data handler had written a
+ * file damaged the system heap). */
+static gaddr scratch_buf;
+static uint32_t scratch_size;
+
+void qt_dref_reset(void)
+{
+    scratch_buf = 0;
+    scratch_size = 0;
+}
+
 static gaddr scratch(uint32_t n)
 {
-    static gaddr buf;
-    static uint32_t size;
+    gaddr buf = scratch_buf;
+    uint32_t size = scratch_size;
     if (n > size || !buf) {
         if (buf)
             tb_DisposePtr(buf);
@@ -207,6 +219,8 @@ static gaddr scratch(uint32_t n)
         buf = tb_NewPtr((int32_t)size, true, false);
         if (!buf)
             size = 0;
+        scratch_buf = buf;
+        scratch_size = size;
     }
     return buf;
 }

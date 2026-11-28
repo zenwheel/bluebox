@@ -45,6 +45,8 @@ private func bytes(of h: UInt32) -> [UInt8] {
     return out
 }
 
+nonisolated(unsafe) private var wiredMIDI: [UInt8] = []
+
 /// qtMachine's machine, and the test application's folder.
 private func qtMachineDir() -> URL {
     let dir = launchTestApp()
@@ -372,11 +374,97 @@ extension BlueBox {
             #expect(tc != 0)
             #expect(qtCall("TweenerInitialize", [tc, c, tw, 0]) == 0)
             components_close(tc)
-            // a 3D tween isn't ours
+            // a type no tweener has
             let q = qt_atoms_insert(c, 0, fourCC("twen"), 3, 0, nil, 0, &err)
-            var t3 = be32(fourCC("3rot"))
+            var t3 = be32(fourCC("zzzz"))
             _ = qt_atoms_insert(c, q, fourCC("twnt"), 1, 0, &t3, 4, &err)
             #expect(tb_QTNewTween(out, Int32(bitPattern: c), Int32(bitPattern: q), 100) == -2053)
+        }
+
+        private func fx(_ v: Double) -> [UInt8] { be32(UInt32(bitPattern: Int32(v * 65536))) }
+        private func fl(_ v: Float) -> [UInt8] { be32(v.bitPattern) }
+        private func fixed(_ p: UInt32) -> Double { Double(Int32(bitPattern: rd32(p))) / 65536 }
+        private func float(_ p: UInt32) -> Float { Float(bitPattern: rd32(p)) }
+
+        /// A tween of a type, its data, at a time of 100: its value in a handle.
+        private func tween(_ type: UInt32, _ data: [UInt8], at time: Int32, extra: ((UInt32, UInt32) -> Void)? = nil)
+            -> UInt32? {
+            let c = qt_atoms_new()
+            var err: Int16 = 0
+            var d = data, t = be32(type)
+            let tw = qt_atoms_insert(c, 0, fourCC("twen"), 1, 0, nil, 0, &err)
+            _ = qt_atoms_insert(c, tw, fourCC("twnt"), 1, 0, &t, 4, &err)
+            if !d.isEmpty { _ = qt_atoms_insert(c, tw, fourCC("data"), 1, 0, &d, UInt32(d.count), &err) }
+            extra?(c, tw)
+            let out = tb_NewPtr(4, false, true)
+            guard tb_QTNewTween(out, Int32(bitPattern: c), Int32(bitPattern: tw), 100) == 0 else { return nil }
+            let h = tb_NewHandle(0, false, false)
+            let r = tb_QTDoTween(Int32(bitPattern: rd32(out)), time, Int32(bitPattern: h), out, 0, 0)
+            return r == 0 ? rd32(h) : nil
+        }
+
+        /// A GX path: one contour of points, those given off the curve.
+        private func path(_ pts: [(Double, Double)], off: Set<Int> = []) -> [UInt8] {
+            var bits = [UInt8](repeating: 0, count: 4)
+            for i in off { bits[i / 8] |= UInt8(0x80 >> (i % 8)) }
+            return be32(1) + be32(UInt32(pts.count)) + bits + pts.flatMap { fx($0.0) + fx($0.1) }
+        }
+
+        /// Path tweens: a point and matrices along a GX path's length, and
+        /// y for x; polygons as perspective matrices; QuickDraw 3D's
+        /// transforms as 4x4 matrices; an atom list; non-linear time.
+        @Test func pathsPolygonsThreeDAndLists() throws {
+            qtMachine()
+            // a curve from (0, 0) through the control (50, 100) to (100, 0): half way along is (50, 50)
+            let curve = path([(0, 0), (50, 100), (100, 0)], off: [1])
+            let p = try #require(tween(fourCC("gxfp"), curve, at: 50))
+            #expect(abs(fixed(p) - 50) < 0.5 && abs(fixed(p + 4) - 50) < 0.5)
+            let m = try #require(tween(fourCC("gxmr"), curve, at: 50))
+            #expect(abs(fixed(m) - 1) < 0.01 && abs(fixed(m + 4)) < 0.02) // level at the top of the curve
+            #expect(abs(fixed(m + 24) - 50) < 0.5 && abs(fixed(m + 28) - 50) < 0.5)
+            let r = try #require(tween(fourCC("gxpr"), path([(0, 0), (0, 10)]), at: 30)) // straight down: 90 degrees
+            #expect(abs(fixed(r)) < 0.01 && abs(fixed(r + 4) - 1) < 0.01 && fixed(r + 24) == 0)
+            let t = try #require(tween(fourCC("gxmt"), path([(0, 0), (40, 0)]), at: 25))
+            #expect(fixed(t) == 1 && fixed(t + 24) == 10)
+            let y = try #require(tween(fourCC("gxxy"), path([(0, 0), (100, 200)]), at: 25))
+            #expect(abs(fixed(y) - 50) < 0.01)
+            // a 10-square to itself and to a 20-square: half way, scaled by 1.5
+            let sq = { (s: Double) -> [UInt8] in be32(4) + [(0, 0), (s, 0), (s, s), (0, s)].flatMap { self.fx($0.0) + self.fx($0.1) } }
+            let pm = try #require(tween(fourCC("poly"), sq(10) + sq(10) + sq(20), at: 50))
+            #expect(abs(fixed(pm) - 1.5) < 0.01 && abs(fixed(pm + 16) - 1.5) < 0.01 && abs(fixed(pm + 24)) < 0.01)
+            // QuickDraw 3D: a translation half way, a quaternion a quarter turn about z half way (45 degrees)
+            let tr = try #require(tween(fourCC("3tra"), fl(0) + fl(0) + fl(0) + fl(10) + fl(20) + fl(30), at: 50))
+            #expect(float(tr + 48) == 5 && float(tr + 52) == 10 && float(tr + 56) == 15 && float(tr) == 1)
+            let s = Float(0.5).squareRoot()
+            let qu = try #require(tween(fourCC("3qua"), fl(1) + fl(0) + fl(0) + fl(0) + fl(s) + fl(0) + fl(0) + fl(s), at: 50))
+            #expect(abs(float(qu) - s) < 0.001 && abs(float(qu + 4) - s) < 0.001)
+            let ro = try #require(tween(fourCC("3rot"), be32(2) + fl(0) + be32(2) + fl(.pi), at: 50)) // about z
+            #expect(abs(float(ro)) < 0.001 && abs(float(ro + 4) - 1) < 0.001)
+            let cam = try #require(tween(fourCC("3cam"), (0..<17).flatMap { _ in fl(0) } + (0..<17).flatMap { fl(Float($0)) }, at: 50))
+            #expect(float(cam + 64) == 8)
+            // an atom list: three elements, the second half way
+            let el = try #require(tween(fourCC("atom"), [], at: 50) { c, tw in
+                var err: Int16 = 0
+                let d = qt_atoms_insert(c, tw, fourCC("data"), 1, 0, nil, 0, &err)
+                for (i, v) in ["one", "two", "six"].enumerated() {
+                    var b = Array(v.utf8)
+                    _ = qt_atoms_insert(c, d, fourCC("elem"), UInt32(i + 1), 0, &b, 3, &err)
+                }
+            })
+            #expect(rd8(el) == UInt8(ascii: "t") && rd8(el + 1) == UInt8(ascii: "w"))
+            // a Fixed tween 0 to 100 bent by an interpolation path: flat to the middle, then up
+            let bent = { (at: Int32) in self.tween(3, self.fx(0) + self.fx(100), at: at) { c, tw in
+                var err: Int16 = 0
+                var id = be32(7), ty = be32(fourCC("gxxy")), d = self.path([(0, 0), (50, 0), (100, 100)])
+                _ = qt_atoms_insert(c, tw, fourCC("intr"), 1, 0, &id, 4, &err)
+                let it = qt_atoms_insert(c, 0, fourCC("twen"), 7, 0, nil, 0, &err)
+                _ = qt_atoms_insert(c, it, fourCC("twnt"), 1, 0, &ty, 4, &err)
+                _ = qt_atoms_insert(c, it, fourCC("data"), 1, 0, &d, UInt32(d.count), &err)
+            } }
+            #expect(abs(fixed(try #require(bent(40)))) < 0.01)
+            #expect(abs(fixed(try #require(bent(75))) - 50) < 0.01)
+            // a path tweener component through TweenerDoTween
+            #expect(components_open_default(fourCC("twen"), fourCC("gxfp")) != 0)
         }
     }
 }
@@ -441,6 +529,66 @@ extension BlueBox {
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("qtim")), &v) == 0 && UInt32(bitPattern: v) == 0x0412_8000)
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("qtvr")), &v) == 0 && v & 0x7 == 0x7)
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("qtst")), &v) == 0 && v >> 16 == 0x0412)
+        }
+    }
+}
+
+extension BlueBox {
+    @Suite struct QTWiredController {
+        private func qa(_ type: String, _ id: Int, _ kids: [[UInt8]]? = nil, data: [UInt8] = []) -> [UInt8] {
+            let body = kids?.flatMap { $0 } ?? data
+            return be32(UInt32(20 + body.count)) + Array(type.utf8) + be32(UInt32(id)) + be16(0) + be16(kids?.count ?? 0)
+                + be32(0) + body
+        }
+        private func action(_ which: Int, _ parms: [[UInt8]]) -> [UInt8] {
+            qa("actn", 1, [qa("whic", 1, data: be32(UInt32(which)))] + parms.enumerated().map { qa("parm", $0.offset + 1, data: $0.element) })
+        }
+        private func execute(_ movie: Int32, _ a: [UInt8]) {
+            let bytes = [UInt8](repeating: 0, count: 12) + qa("sean", 1, [a])
+            var vars = [Float](repeating: 0, count: 4), ids = [UInt32](repeating: 0, count: 4)
+            var n: Int32 = 0
+            _ = qt_wired_execute(qt_movie_model(UInt32(bitPattern: movie)), UInt32(bitPattern: movie), nil, 0, bytes,
+                                 UInt32(bytes.count), 32, &vars, &ids, &n, 4)
+        }
+
+        /// GoToURL: a movie beside this one takes its place in the
+        /// controller; a URL on the network is never fetched (and with no
+        /// host handler in the tests, goes nowhere).
+        @Test func goToURLOpensALocalMovie() throws {
+            let dir = qtMachineDir()
+            let first = try movieOf(aiff((0..<800).map { Int16($0) }), named: "First.aif", in: dir)
+            let second = try movieOf(aiff((0..<1600).map { Int16($0) }), named: "Second.aif", in: dir)
+            let flat = export(second, "MooV")
+            try Data(flat).write(to: dir.appendingPathComponent("Next Movie.mov"))
+            let rect = tb_NewPtr(8, false, true)
+            wr16(rect + 4, 40); wr16(rect + 6, 40)
+            let mc = tb_NewMovieController(UInt32(bitPattern: first), rect, 0)
+            #expect(mc != 0)
+            #expect(qtCall("MCGetIndMovie", [mc, 0]) == UInt32(bitPattern: first))
+            #expect(!qt_movie_go_to_url(UInt32(bitPattern: first), "<http://example.invalid/movie.mov> T<myself>"))
+            execute(first, action(6146, [Array("<Next%20Movie.mov> T<myself>".utf8) + [0]]))
+            let now = Int32(bitPattern: qtCall("MCGetIndMovie", [mc, 0]))
+            #expect(now != first && now != 0)
+            #expect(tb_GetMovieDuration(now) == tb_GetMovieDuration(second))
+        }
+
+        /// Music actions play on the movie's synthesizer; a script the
+        /// program doesn't take that's AppleScript runs here.
+        @Test func musicNotesAndScripts() throws {
+            let dir = qtMachineDir()
+            let movie = try movieOf(aiff([0, 1, 2, 3]), named: "Tune.aif", in: dir)
+            wiredMIDI = []
+            machine_set_midi_handler({ _, events, n, _ in
+                for i in 0..<Int(n) { let e = events![i]; wiredMIDI += [e.status, e.data1, e.data2] }
+            }, nil)
+            defer { machine_set_midi_handler(nil, nil) }
+            execute(movie, action(5120, [be32(1), be32(1), be32(0), be32(60), be32(100), be32(30)]))
+            #expect(Array(wiredMIDI.prefix(6)) == [0x90, 60, 100, 0x80, 60, 0])
+            wiredMIDI = []
+            execute(movie, action(5121, [be32(1), be32(2), be32(0), be32(7), be32(100 << 8)]))
+            #expect(wiredMIDI.first == 0xB1)
+            // AppleScript: a script that sets a property is compiled and run
+            execute(movie, action(6158, [be32(32), Array("set x to 3 + 4".utf8) + [0], [0]]))
         }
     }
 }

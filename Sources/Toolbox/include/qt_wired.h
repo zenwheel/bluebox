@@ -29,4 +29,16 @@ bool qt_wired_sprite_event(qtm_movie *mv, gaddr movie, struct qt_native *native,
 bool qt_wired_execute(qtm_movie *mv, gaddr movie, struct qt_native *native, int track, const uint8_t *atoms,
                       uint32_t len, uint32_t action, float *vars, uint32_t *ids, int *nvars, int maxvars);
 
+/* What wired actions ask of the movie's controller (quicktime.c): an
+ * action for the program's filter (true if it took it); MIDI for the
+ * movie's synthesizer; GoToURL (the filter, then a local movie in this
+ * one's place, else the host's handler for the URL). */
+bool qt_movie_mc_action(gaddr movie, int16_t action, gaddr params);
+bool qt_movie_go_to_url(gaddr movie, const char *url);
+#include "machine.h"
+void qt_movie_midi(gaddr movie, const machine_midi_event *events, int n);
+/* The strings, lists and states wired actions kept for a movie, gone with
+ * it (NULL: every movie's, at a run's start). */
+void qt_wired_forget(const qtm_movie *mv);
+
 #endif

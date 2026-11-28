@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <zlib.h>
 
 #include "qd_internal.h"
 #include "qt_atoms.h"
@@ -97,6 +99,24 @@ typedef struct {
     float variables_value[64];
     uint32_t variables_id[64];
     int nvariables;
+    /* Flash: the view, the movie's frames and labels, its variables */
+    int16_t flash_pan[2], flash_zoom;
+    int32_t flash_zoom_rect[4];
+    bool flash_read;
+    double flash_rate;            /* frames a second */
+    int32_t flash_frames;
+    struct {
+        char label[32];
+        int32_t frame;
+    } flash_labels[32];
+    int nflash_labels;
+    struct {
+        char name[64], value[64];
+    } flash_vars[16];
+    int nflash_vars;
+    /* text: the sample showing as changed (its number, 1 on) */
+    uint8_t *text_alt;
+    uint32_t text_alt_len, text_alt_sample;
 } mhlr;
 
 /* ---- The media behind the handler ---- */
@@ -298,6 +318,12 @@ static uint8_t *text_at(mhlr *h, int64_t mtime, uint32_t *num, uint32_t *len, in
         return NULL;
     if (num)
         *num = s;
+    if (h->text_alt && h->text_alt_sample == s) { /* as changed */
+        uint8_t *b = bb_malloc(h->text_alt_len ? h->text_alt_len : 1, BB_BYTES);
+        if (b)
+            memcpy(b, h->text_alt, h->text_alt_len), *len = h->text_alt_len;
+        return b;
+    }
     return sample_bytes(mv, md, s, len, NULL);
 }
 
@@ -362,6 +388,104 @@ static void first_style(const uint8_t *b, uint32_t n, uint8_t e[20])
     }
 }
 
+/* A sample atom's body (8-byte headers after the text), NULL if none. */
+static const uint8_t *sample_atom(const uint8_t *b, uint32_t n, const char *type, uint32_t *len)
+{
+    uint32_t tl = n >= 2 ? be16(b) : 0;
+    for (uint32_t p = 2 + tl; p + 8 <= n;) {
+        uint32_t an = be32(b + p);
+        if (an < 8 || p + an > n)
+            break;
+        if (!memcmp(b + p + 4, type, 4)) {
+            *len = an - 8;
+            return b + p + 8;
+        }
+        p += an;
+    }
+    return NULL;
+}
+
+/* The range of a sample's hypertext link (its 'htxt' atoms' 'wtxt' of an
+ * index, 1 on): its 'strt' and 'end '. */
+static bool link_range(const uint8_t *b, uint32_t n, int index, int32_t *s0, int32_t *s1)
+{
+    uint32_t hl;
+    const uint8_t *h = sample_atom(b, n, "htxt", &hl);
+    if (!h)
+        return false;
+    /* the atoms, in a container or bare */
+    const uint8_t *c = h;
+    uint32_t cn = hl, root = qta_root(h, hl);
+    int k = 0;
+    for (uint32_t at = root ? QTA_HEADER + QTA_ATOM : 0; at + QTA_ATOM <= cn;) {
+        uint32_t an = be32(c + at);
+        if (an < QTA_ATOM || an > cn - at)
+            break;
+        if (!memcmp(c + at + 4, "wtxt", 4) && ++k == index) {
+            bool a = false, z = false;
+            for (uint32_t q = at + QTA_ATOM; q + QTA_ATOM <= at + an;) {
+                uint32_t qn = be32(c + q);
+                if (qn < QTA_ATOM || q + qn > at + an)
+                    break;
+                if (qn >= QTA_ATOM + 4 && !memcmp(c + q + 4, "strt", 4))
+                    *s0 = (int32_t)be32(c + q + QTA_ATOM), a = true;
+                if (qn >= QTA_ATOM + 4 && !memcmp(c + q + 4, "end ", 4))
+                    *s1 = (int32_t)be32(c + q + QTA_ATOM), z = true;
+                q += qn;
+            }
+            return a && z;
+        }
+        at += an;
+    }
+    return false;
+}
+
+/* The sample's style runs with a range's face or colour changed. */
+static uint8_t *restyled(const uint8_t *b, uint32_t n, int32_t s0, int32_t s1, int face, const uint16_t *rgb,
+                         uint32_t *out)
+{
+    uint32_t sl;
+    const uint8_t *st = sample_atom(b, n, "styl", &sl);
+    uint8_t runs[64][20];
+    int nr = 0;
+    if (st && sl >= 2) {
+        int k = (int)be16(st);
+        for (int i = 0; i < k && i < 62 && 2 + (uint32_t)(i + 1) * 20 <= sl; i++)
+            memcpy(runs[nr++], st + 2 + i * 20, 20);
+    }
+    if (!nr) {
+        first_style(b, n, runs[0]);
+        nr = 1;
+    }
+    /* runs split at the range's ends */
+    for (int e = 0; e < 2; e++) {
+        int32_t at = e ? s1 : s0;
+        for (int i = 0; i < nr; i++) {
+            int32_t start = (int32_t)be32(runs[i]), next = i + 1 < nr ? (int32_t)be32(runs[i + 1]) : 0x7FFFFFFF;
+            if (at > start && at < next && nr < 64) {
+                memmove(runs[i + 2], runs[i + 1], (size_t)(nr - i - 1) * 20);
+                memcpy(runs[i + 1], runs[i], 20);
+                put32(runs[i + 1], (uint32_t)at);
+                nr++;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < nr; i++) {
+        int32_t start = (int32_t)be32(runs[i]);
+        if (start < s0 || start >= s1)
+            continue;
+        if (face >= 0)
+            runs[i][10] = (uint8_t)face;
+        for (int k = 0; rgb && k < 3; k++)
+            put16(runs[i] + 14 + k * 2, rgb[k]);
+    }
+    uint8_t buf[2 + 64 * 20];
+    put16(buf, (uint32_t)nr);
+    memcpy(buf + 2, runs, (size_t)nr * 20);
+    return with_atom(b, n, "styl", buf, 2 + (uint32_t)nr * 20, out);
+}
+
 /* Show a changed sample in place of the one at a media time. */
 static void show_text(mhlr *h, int64_t mtime, const uint8_t *b, uint32_t n)
 {
@@ -371,6 +495,14 @@ static void show_text(mhlr *h, int64_t mtime, const uint8_t *b, uint32_t n)
     if (!md)
         return;
     uint32_t s = qtm_sample_at(md, mtime, NULL, NULL);
+    if (s) { /* kept for what reads it back */
+        bb_free(h->text_alt);
+        h->text_alt = bb_malloc(n ? n : 1, BB_BYTES);
+        if (h->text_alt)
+            memcpy(h->text_alt, b, n);
+        h->text_alt_len = h->text_alt ? n : 0;
+        h->text_alt_sample = s;
+    }
     qt_native *nat = qt_movie_native(mv);
     if (s && nat) {
         qt_native_text_override(nat, qt_track_index(mv, t), (int64_t)s - 1, b, n, false);
@@ -515,10 +647,19 @@ static int32_t set_text_property(mhlr *h, int32_t mtime, int32_t prop, gaddr dat
         bb_free(b);
         return noErr;
     }
+    case 16: /* kTextHyperTextFace: (short index, long face) */
+    case 17: { /* kTextHyperTextColor: (short index, RGBColor) */
+        int32_t s0, s1;
+        if (!data || !link_range(b, n, (int16_t)rd16(data), &s0, &s1))
+            break;
+        uint16_t c[3];
+        for (int k = 0; k < 3; k++)
+            c[k] = rd16(data + 2 + 2 * (uint32_t)k);
+        r = restyled(b, n, s0, s1, prop == 16 ? (int)(rd32(data + 2) & 0xFF) : -1, prop == 17 ? c : NULL, &rn);
+        break;
+    }
     case 14: /* kTextScroll, kTextRelativeScroll: (we don't scroll text) */
     case 15:
-    case 16: /* hypertext face and colour */
-    case 17:
     case 18: /* kTextKeyEntry, kTextMouseDown, kTextEditState: no text editing in a movie here */
     case 19:
     case 21:
@@ -1987,6 +2128,216 @@ static int32_t base_call(mhlr *h, qtc_call *k)
     return qtcBadSelector;
 }
 
+/* ---- Flash ---- */
+
+/* The movie time of a moment of a track's media, through its edits. */
+static int64_t movie_time_of(const qtm_track *t, int64_t mt, int32_t movie_scale)
+{
+    int32_t ms = t->media && t->media->scale > 0 ? t->media->scale : 600;
+    if (!t->nedits)
+        return mt * movie_scale / ms;
+    int64_t at = 0;
+    for (int i = 0; i < t->nedits; i++) {
+        const qtm_edit *e = &t->edits[i];
+        int64_t len = e->duration * ms / movie_scale;
+        if (e->media_time >= 0 && mt >= e->media_time && mt < e->media_time + len)
+            return at + (mt - e->media_time) * movie_scale / ms;
+        at += e->duration;
+    }
+    return at;
+}
+
+/* The SWF's frame rate, frame count and labels (its FrameLabel tags),
+ * from the media's first sample (compressed 'CWS' too). */
+static void flash_read(mhlr *h)
+{
+    if (h->flash_read)
+        return;
+    h->flash_read = true;
+    h->flash_rate = 12;
+    qtm_track *t;
+    qtm_movie *mv;
+    qtm_media *md = media_of(h, &t, &mv);
+    uint32_t len;
+    uint8_t *b = md ? sample_bytes(mv, md, 1, &len, NULL) : NULL;
+    if (!b || len < 8 || (memcmp(b, "FWS", 3) && memcmp(b, "CWS", 3))) {
+        bb_free(b);
+        return;
+    }
+    if (b[0] == 'C') {
+        uLongf size = (uLongf)(b[4] | b[5] << 8 | b[6] << 16 | (uint32_t)b[7] << 24);
+        uint8_t *u = size > 8 && size < (64u << 20) ? bb_malloc(size, BB_BYTES) : NULL;
+        uLongf got = size - 8;
+        if (!u || uncompress(u + 8, &got, b + 8, len - 8) != Z_OK) {
+            bb_free(u);
+            bb_free(b);
+            return;
+        }
+        memcpy(u, b, 8);
+        bb_free(b);
+        b = u;
+        len = (uint32_t)(got + 8);
+    }
+    uint32_t at = 8, bits = len > 8 ? (uint32_t)(b[8] >> 3) : 0;
+    at += (5 + 4 * bits + 7) / 8; /* the frame's RECT */
+    if (at + 4 <= len) {
+        h->flash_rate = (b[at + 1] + b[at] / 256.0) > 0 ? b[at + 1] + b[at] / 256.0 : 12;
+        h->flash_frames = b[at + 2] | b[at + 3] << 8;
+        at += 4;
+    }
+    int32_t frame = 1;
+    while (at + 2 <= len) {
+        uint32_t code = (uint32_t)(b[at] | b[at + 1] << 8), tag = code >> 6, n = code & 0x3F;
+        at += 2;
+        if (n == 0x3F && at + 4 <= len) {
+            n = b[at] | b[at + 1] << 8 | b[at + 2] << 16 | (uint32_t)b[at + 3] << 24;
+            at += 4;
+        }
+        if (tag == 0 || n > len - at)
+            break;
+        if (tag == 1) /* ShowFrame */
+            frame++;
+        else if (tag == 43 && h->nflash_labels < 32) { /* FrameLabel */
+            size_t k = strnlen((const char *)b + at, n);
+            snprintf(h->flash_labels[h->nflash_labels].label, 32, "%.*s", (int)k, b + at);
+            h->flash_labels[h->nflash_labels++].frame = frame;
+        }
+        at += n;
+    }
+    bb_free(b);
+}
+
+static int32_t flash_frame_time(mhlr *h, int32_t frame, gaddr out)
+{
+    qtm_track *t;
+    qtm_movie *mv;
+    if (!media_of(h, &t, &mv) || !out)
+        return paramErr;
+    flash_read(h);
+    if (frame < 1 || (h->flash_frames && frame > h->flash_frames))
+        return paramErr;
+    int32_t ms = t->media->scale > 0 ? t->media->scale : 600;
+    wr32(out, (uint32_t)movie_time_of(t, (int64_t)lround((frame - 1) * ms / h->flash_rate), mv->scale));
+    return noErr;
+}
+
+static int flash_var(mhlr *h, const char *name, bool make)
+{
+    for (int i = 0; i < h->nflash_vars; i++)
+        if (!strcmp(h->flash_vars[i].name, name))
+            return i;
+    if (!make || h->nflash_vars >= 16)
+        return -1;
+    snprintf(h->flash_vars[h->nflash_vars].name, 64, "%s", name);
+    h->flash_vars[h->nflash_vars].value[0] = 0;
+    return h->nflash_vars++;
+}
+
+/* A C string from the guest, "path" "/" "name" for variables. */
+static void guest_cstr(gaddr p, char *out, size_t n)
+{
+    size_t k = 0;
+    for (; p && k + 1 < n; k++)
+        if (!(out[k] = (char)rd8(p + (uint32_t)k)))
+            break;
+    out[k < n ? k : n - 1] = 0;
+}
+
+static void var_key(gaddr path, gaddr name, char *out, size_t n)
+{
+    char a[64], b[64];
+    guest_cstr(path, a, sizeof a);
+    guest_cstr(name, b, sizeof b);
+    snprintf(out, n, "%s%s%s", a, a[0] ? "/" : "", b);
+}
+
+/* The Flash media's calls.  Flash's pictures aren't drawn (the movie
+ * plays through VLC), so the view and buttons are kept as set; frames map
+ * to the movie's time by the SWF's rate. */
+static int32_t flash_call(mhlr *h, qtc_call *k)
+{
+    uint32_t *a = k->a;
+    switch (k->what) {
+    case 0x0101: /* SetPan(xPercent, yPercent) */
+        h->flash_pan[0] = (int16_t)a[0], h->flash_pan[1] = (int16_t)a[1];
+        return noErr;
+    case 0x0102: /* SetZoom(factor) */
+        h->flash_zoom = (int16_t)a[0];
+        return noErr;
+    case 0x0103: /* SetZoomRect(left, top, right, bottom) */
+        for (int i = 0; i < 4; i++)
+            h->flash_zoom_rect[i] = (int32_t)a[i];
+        return noErr;
+    case 0x0104: /* GetRefConBounds(refCon, *left, *top, *right, *bottom): buttons aren't laid out here */
+        for (int i = 1; i <= 4; i++)
+            if (a[i])
+                wr32(a[i], 0);
+        return noErr;
+    case 0x0105: /* GetRefConID(refCon, *id): a button's refcon is its ID */
+        if (a[1])
+            wr32(a[1], a[0]);
+        return noErr;
+    case 0x0106: /* IDToRefCon(id, *refCon) */
+        if (a[1])
+            wr32(a[1], a[0]);
+        return noErr;
+    case 0x0107: { /* GetDisplayedFrameNumber(*frame) */
+        qtm_track *t;
+        qtm_movie *mv;
+        if (!media_of(h, &t, &mv) || !a[0])
+            return paramErr;
+        flash_read(h);
+        int64_t mt = media_now(mv, t);
+        int32_t ms = t->media->scale > 0 ? t->media->scale : 600;
+        int32_t f = mt < 0 ? 1 : (int32_t)(mt * h->flash_rate / ms) + 1;
+        wr32(a[0], (uint32_t)(h->flash_frames && f > h->flash_frames ? h->flash_frames : f));
+        return noErr;
+    }
+    case 0x0108: /* FrameNumberToMovieTime(frame, *movieTime) */
+        return flash_frame_time(h, (int32_t)a[0], a[1]);
+    case 0x0109: { /* FrameLabelToMovieTime(label, *movieTime) */
+        char label[64];
+        guest_cstr(a[0], label, sizeof label);
+        flash_read(h);
+        for (int i = 0; i < h->nflash_labels; i++)
+            if (!strcasecmp(h->flash_labels[i].label, label))
+                return flash_frame_time(h, h->flash_labels[i].frame, a[1]);
+        return paramErr;
+    }
+    case 0x010A: { /* GetFlashVariable(path, name, *value (Handle)) */
+        char key[128];
+        var_key(a[0], a[1], key, sizeof key);
+        int i = flash_var(h, key, false);
+        if (!a[2])
+            return paramErr;
+        const char *v = i >= 0 ? h->flash_vars[i].value : "";
+        size_t n = strlen(v) + 1;
+        gaddr hd = tb_NewHandle((int32_t)n, false, false);
+        if (hd && rd32(hd))
+            gput(rd32(hd), v, (uint32_t)n);
+        wr32(a[2], hd);
+        return i >= 0 ? noErr : paramErr;
+    }
+    case 0x010B: { /* SetFlashVariable(path, name, value, updateFocus) */
+        char key[128];
+        var_key(a[0], a[1], key, sizeof key);
+        int i = flash_var(h, key, true);
+        if (i < 0)
+            return memFullErr;
+        guest_cstr(a[2], h->flash_vars[i].value, sizeof h->flash_vars[i].value);
+        return noErr;
+    }
+    case 0x010C: /* DoButtonActions(path, buttonID, transition): Flash's own actions aren't run here */
+        LOGF(LOG_UNIMPL, "Flash: button %u's actions passed by\n", a[1]);
+        return noErr;
+    case 0x010D: /* GetSupportedSwfVersion(*version): QuickTime 5's */
+        if (a[0])
+            wr8(a[0], 5);
+        return noErr;
+    }
+    return qtcBadSelector;
+}
+
 /* The sound media's own calls, QuickTime 2's names for MediaGetSoundBalance
  * and MediaSetSoundBalance. */
 static int32_t sound_call(mhlr *h, qtc_call *k)
@@ -2017,6 +2368,7 @@ static int32_t mh_call(qtc_call *k)
         h->active_start = -1;
         return noErr;
     case kQTCClose:
+        bb_free(h->text_alt);
         bb_free(h->pending);
         bb_free(h->raw);
         if (h->raw_desc)
@@ -2051,6 +2403,8 @@ static int32_t mh_call(qtc_call *k)
         return music_call(h, k);
     if (!strcmp(fam, "MovieMedia"))
         return movie_media_call(h, k);
+    if (!strcmp(fam, "FlashMedia"))
+        return flash_call(h, k);
     return qtcBadSelector;
 }
 
@@ -2064,6 +2418,7 @@ static qtc_class handlers[] = {
     MH(0x746D6364, "Apple Timecode Media Handler", "TC"),        /* 'tmcd' */
     MH(0x6D6F6F76, "Apple Movie Media Handler", "MovieMedia"),   /* 'moov' */
     MH(0x676E7263, "Apple Base Media Handler", NULL),            /* 'gnrc' */
+    MH(0x666C7368, "Apple Flash Media Handler", "FlashMedia"),   /* 'flsh' */
 };
 
 void qt_mhlr_register(void)

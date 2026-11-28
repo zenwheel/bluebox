@@ -720,6 +720,36 @@ scripting library work on JPEG and TIFF files: the profile embedded in one
 read, replaced or taken out, and an image matched, proofed or linked through
 profiles into a new file with the destination's profile in it.
 
+### QuickTime movies
+
+Programs see QuickTime 4.1 (`Gestalt('qtim')`), and Blue Box plays most
+movies itself (VLC, above, for the codecs it hasn't got). Beyond video,
+sound, music, text and sprite tracks, a movie's tracks can feed each other
+as QuickTime 3 and 4 had them: a tween track moving, clipping or fading
+another track or a sprite (path, polygon and QuickDraw 3D tweens
+included), and effects tracks (the cross fade, wipes, blur, fire, clouds,
+HSL balance, the travelling matte and the rest) drawing from the tracks
+they take as their sources. iBuild Lite's Fire and Clouds movies and
+iShell's BarrelWalk.mov, for example:
+
+```sh
+bluebox run SimpleText "Fire"
+bluebox movie-speed BarrelWalk.mov   # how fast our decoders play a movie
+```
+
+Wired movies run their actions as QuickTime 5 did: on sprites, text
+tracks (and their hypertext links), Flash tracks' frames and variables
+(Flash's own pictures still play through VLC),
+QuickTime VR panoramas and objects, music tracks' notes, the movie's
+lists (filled from XML), and strings. A GoToURL goes to the program
+first; a movie beside this one then opens in its place, and other URLs go
+to the Mac's handler for them (nothing is fetched by Blue Box itself). An
+AppleScript a movie runs (DoScript) runs if the program doesn't take it.
+
+The effects dialog (QuickTime's standard parameter dialog) lists the
+effects with their parameters, each edited as the effect describes it,
+and effects components of other makers with their own descriptions.
+
 ### Carbon programs made for Mac OS X
 
 Some Carbon programs of the time came in a copy for Mac OS 9 and one for

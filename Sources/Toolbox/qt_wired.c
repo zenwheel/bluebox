@@ -14,12 +14,28 @@
  * over operands; kActionCase and kActionWhile run 'list's of actions on
  * 'test's.  Values are floats, as QuickTime's were.
  *
- * Not done here: actions on text, Flash, QTVR, music, list and movie
- * tracks, custom handlers, scripts and URLs (logged and passed by).
+ * QuickTime 4 and 5's actions beyond the sprites': on text tracks (the
+ * text media's properties: pasting, the box, styles, colours, highlight,
+ * drop shadow, finding, hypertext faces and colours; their links,
+ * 'htxt' samples' 'wtxt' ranges, take clicks and the mouse coming and
+ * going), Flash tracks (their media handler: the view, frames and labels,
+ * variables), QuickTime VR (angles, nodes, the default view, hot spots),
+ * music tracks (notes and controllers on the movie's synthesizer, a part
+ * to the channel it gets in turn; delay and duration in ticks, our
+ * reading), wired lists (qt_wired_list.c; from XML, and from local files:
+ * nothing is fetched or sent over the network), strings (string
+ * variables and operands), GoToURL (the program's filter, then a movie on
+ * this machine in this one's place, else the host's handler), status
+ * strings, app messages, pushed and popped times, and scripts (the
+ * program's mcActionDoScript, else an AppleScript run here).  Custom
+ * action handlers, child movies and Flash's own button actions are passed
+ * by, logged.
  */
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "qd_internal.h"
@@ -29,6 +45,13 @@
 #include "qt_native.h"
 #include "qt_sprite.h"
 #include "qt_wired.h"
+#include "qt_wired_list.h"
+#include "qt_text.h"
+#include "qt_comp.h"
+#include "qt_music.h"
+#include "qt_vr_internal.h"
+#include "applescript.h"
+#include "machine.h"
 #include "tb_internal.h"
 
 static uint32_t four(const char *s) { return (uint32_t)s[0] << 24 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 8 | (uint8_t)s[3]; }
@@ -53,6 +76,7 @@ typedef struct {
     float *vv;
     uint32_t *vid;
     int *nv, maxv;
+    uint32_t handlers;    /* the atom whose 'evnt's run (a text link), 0: the sprite's or the root's */
 } wctx;
 
 static double get_var(const wctx *x, uint32_t id)
@@ -289,6 +313,9 @@ static double flagged(wctx *x, uint32_t a, double v, double current)
 
 static double movie_time(const wctx *x) { return tb_GetMovieTime((int32_t)x->movie, 0); }
 
+static char *operand_str(wctx *x, uint32_t oprn);
+static bool more_operand(wctx *x, uint32_t o, uint32_t type, double *v);
+
 static double operand(wctx *x, uint32_t oprn)
 {
     uint32_t o = qta_index(x->c, x->n, oprn, 0, 1, NULL);
@@ -363,7 +390,7 @@ static double operand(wctx *x, uint32_t oprn)
     case 3076: return sprite_short(x, target_sprite(x, o), 100);
     case 3077: return sprite_short(x, target_sprite(x, o), 4);
     case 3078: return sprite_short(x, target_sprite(x, o), 5);
-    case 3079: return get_var(x, (uint32_t)param(x, o, 1, 'l'));
+    case 3079: return get_var(x, (uint32_t)param(x, o, 1, 'l')); /* a string's number is kept with it */
     case 3080: return qt_sprite_count(x->s);
     case 3081: return qt_sprite_image_count(x->s);
     case 3082: return target_sprite(x, o);
@@ -407,6 +434,15 @@ static double operand(wctx *x, uint32_t oprn)
     case 8199: return sqrt(param(x, o, 1, 'F'));
     case 8200: return exp(param(x, o, 1, 'F'));
     case 8201: return log(param(x, o, 1, 'F'));
+    }
+    double v;
+    if (more_operand(x, o, type, &v))
+        return v;
+    char *str = operand_str(x, oprn); /* a string operand, as a number */
+    if (str) {
+        v = atof(str);
+        bb_free(str);
+        return v;
     }
     LOGF(LOG_UNIMPL, "wired sprites: operand %u not evaluated\n", type);
     return 0;
@@ -454,6 +490,836 @@ static double eval_expr(wctx *x, uint32_t expr)
     x->depth--;
     return v;
 }
+
+/* ---- Strings (QuickTime 5): string variables, string operands ---- */
+
+#define MAX_SVARS 128
+typedef struct {
+    const qtm_movie *mv;
+    int track;
+    uint32_t id;
+    char *s;
+} svar_t;
+static svar_t svars[MAX_SVARS];
+
+static char *sdup(const char *s)
+{
+    size_t n = strlen(s);
+    char *d = bb_malloc(n + 1, BB_BYTES);
+    if (d)
+        memcpy(d, s, n + 1);
+    return d;
+}
+
+static char *num_str(double v)
+{
+    char b[64];
+    if (v == floor(v) && fabs(v) < 1e15)
+        snprintf(b, sizeof b, "%.0f", v);
+    else
+        snprintf(b, sizeof b, "%g", v);
+    return sdup(b);
+}
+
+static int svar_slot(const wctx *x, uint32_t id)
+{
+    for (int i = 0; i < MAX_SVARS; i++)
+        if (svars[i].s && svars[i].mv == x->mv && svars[i].track == x->track && svars[i].id == id)
+            return i;
+    return -1;
+}
+
+static const char *svar(const wctx *x, uint32_t id)
+{
+    int i = svar_slot(x, id);
+    return i >= 0 ? svars[i].s : NULL;
+}
+
+static void clear_svar(const wctx *x, uint32_t id)
+{
+    int i = svar_slot(x, id);
+    if (i >= 0) {
+        bb_free(svars[i].s);
+        memset(&svars[i], 0, sizeof svars[i]);
+    }
+}
+
+static void set_svar(wctx *x, uint32_t id, const char *s)
+{
+    int i = svar_slot(x, id);
+    for (int k = 0; i < 0 && k < MAX_SVARS; k++)
+        if (!svars[k].s)
+            i = k;
+    if (i < 0)
+        return;
+    bb_free(svars[i].s);
+    svars[i] = (svar_t){ x->mv, x->track, id, sdup(s) };
+    set_var(x, id, atof(s)); /* its number too, for expressions */
+}
+
+static char *operand_str(wctx *x, uint32_t oprn);
+
+/* An expression as a string: a string operand's, else its number. */
+static char *expr_str(wctx *x, uint32_t expr)
+{
+    uint32_t o = qta_index(x->c, x->n, expr, 0, 1, NULL);
+    char *s = o && qta_type(x->c, o) == four("oprn") ? operand_str(x, o) : NULL;
+    return s ? s : num_str(eval_expr(x, expr));
+}
+
+/* A parameter as a string: an expression's, or its data as a C string. */
+static char *param_str(wctx *x, uint32_t a, uint32_t index)
+{
+    uint32_t p = child(x, a, four("parm"), index);
+    if (!p)
+        return sdup("");
+    uint32_t e = child(x, p, four("expr"), 0);
+    if (e)
+        return expr_str(x, e);
+    uint32_t len;
+    const uint8_t *d = leaf(x, p, &len);
+    size_t n = d ? strnlen((const char *)d, len) : 0;
+    char *s = bb_malloc(n + 1, BB_BYTES);
+    if (s) {
+        if (n)
+            memcpy(s, d, n);
+        s[n] = 0;
+    }
+    return s;
+}
+
+/* A Str255 parameter (a C string where the length byte doesn't fit). */
+static char *param_pstr(wctx *x, uint32_t a, uint32_t index)
+{
+    uint32_t len;
+    const uint8_t *d = param_data(x, a, index, &len);
+    if (d && len && d[0] < len && (d[0] + 1u == len || !d[d[0] + 1u])) {
+        char *s = bb_malloc((size_t)d[0] + 1, BB_BYTES);
+        if (s) {
+            memcpy(s, d + 1, d[0]);
+            s[d[0]] = 0;
+        }
+        return s;
+    }
+    return param_str(x, a, index);
+}
+
+/* ---- Other tracks' and the movie's state for wired actions ---- */
+
+#define MAX_TSTATE 16
+typedef struct {
+    const qtm_movie *mv;
+    int track;
+    bool used, editable;
+    int32_t sel[2];
+    uint32_t hover;                 /* the hypertext link the mouse is over (1 on), 0 none */
+    float vv[32];                   /* the track's variables */
+    uint32_t vid[32];
+    int nv;
+} tstate_t;
+static tstate_t tstate[MAX_TSTATE];
+
+static tstate_t *text_state(const qtm_movie *mv, int track)
+{
+    for (int i = 0; i < MAX_TSTATE; i++)
+        if (tstate[i].used && tstate[i].mv == mv && tstate[i].track == track)
+            return &tstate[i];
+    for (int i = 0; i < MAX_TSTATE; i++)
+        if (!tstate[i].used) {
+            memset(&tstate[i], 0, sizeof tstate[i]);
+            tstate[i].used = true, tstate[i].mv = mv, tstate[i].track = track;
+            return &tstate[i];
+        }
+    return &tstate[0];
+}
+
+/* The times kActionPushCurrentTime keeps, with their labels. */
+#define MAX_TIMES 32
+static struct {
+    const qtm_movie *mv;
+    int32_t time;
+    char label[64];
+} times[MAX_TIMES];
+static int ntimes;
+
+static void qt_wired_more_forget(const qtm_movie *mv)
+{
+    for (int i = 0; i < MAX_TSTATE; i++)
+        if (tstate[i].used && (!mv || tstate[i].mv == mv))
+            tstate[i].used = false;
+    int k = 0;
+    for (int i = 0; i < ntimes; i++)
+        if (mv && times[i].mv != mv)
+            times[k++] = times[i];
+    ntimes = k;
+}
+
+static int track_place(const wctx *x, const qtm_track *t)
+{
+    for (int i = 0; t && i < x->mv->ntracks; i++)
+        if (x->mv->tracks[i] == t)
+            return i;
+    return -1;
+}
+
+/* A track's media handler (its instance). */
+static uint32_t handler_of(const qtm_track *t)
+{
+    return t && t->media ? (uint32_t)tb_GetMediaHandler((int32_t)t->media->token) : 0;
+}
+
+static int32_t media_time_now(const wctx *x, const qtm_track *t)
+{
+    return tb_TrackTimeToMediaTime((int32_t)movie_time(x), (int32_t)t->token);
+}
+
+/* TextMediaSetTextProperty / GetTextProperty on a text track, now. */
+static int32_t text_property(const wctx *x, qtm_track *t, bool set, int32_t prop, gaddr data, int32_t size)
+{
+    uint32_t mh = handler_of(t);
+    if (!mh)
+        return paramErr;
+    uint32_t args[4] = { (uint32_t)media_time_now(x, t), (uint32_t)prop, data, (uint32_t)size };
+    return qtc_call_named(mh, set ? "TextMediaSetTextProperty" : "TextMediaGetTextProperty", args);
+}
+
+/* The text showing now on a text track (malloc'd C string). */
+static char *text_now(const wctx *x, qtm_track *t)
+{
+    gaddr h = tb_NewHandle(0, false, false);
+    char *s = NULL;
+    if (h && text_property(x, t, false, 1 /* kTextTextHandle */, h, 4) == noErr) {
+        int32_t n = tb_GetHandleSize(h);
+        s = bb_malloc((size_t)(n > 0 ? n : 0) + 1, BB_BYTES);
+        if (s) {
+            if (n > 0)
+                gget(s, rd32(h), (uint32_t)n);
+            s[n > 0 ? n : 0] = 0;
+        }
+    }
+    if (h)
+        tb_DisposeHandle(h);
+    return s ? s : sdup("");
+}
+
+static qt_text *text_drawing(const wctx *x, const qtm_track *t)
+{
+    int place = track_place(x, t);
+    return place >= 0 ? qt_native_text(x->native, place) : NULL;
+}
+
+static gaddr guest_bytes(const void *p, uint32_t n)
+{
+    gaddr g = tb_NewPtr((int32_t)(n ? n : 1), false, true);
+    if (g && n)
+        gput(g, p, n);
+    return g;
+}
+
+static void set_text_prop_bytes(const wctx *x, qtm_track *t, int32_t prop, const void *b, uint32_t n)
+{
+    gaddr g = guest_bytes(b, n);
+    text_property(x, t, true, prop, g, (int32_t)n);
+    tb_DisposePtr(g);
+}
+
+static void text_action(wctx *x, uint32_t which, uint32_t a)
+{
+    qtm_track *t = target_track(x, a);
+    if (!t || !t->media || t->media->type != four("text"))
+        return;
+    uint8_t b[16];
+    uint32_t len;
+    const uint8_t *d;
+    tstate_t *st = text_state(x->mv, track_place(x, t));
+    switch (which) {
+    case 12288: { /* PasteText(C string, start, end): the range replaced */
+        char *add = param_str(x, a, 1), *now = text_now(x, t);
+        size_t n = strlen(now);
+        long s0 = (long)param(x, a, 2, 'l'), s1 = (long)param(x, a, 3, 'l');
+        s0 = s0 < 0 ? 0 : (size_t)s0 > n ? (long)n : s0;
+        s1 = s1 < s0 ? s0 : (size_t)s1 > n ? (long)n : s1;
+        size_t an = strlen(add), out = (size_t)s0 + an + (n - (size_t)s1);
+        char *nt = bb_malloc(out + 1, BB_BYTES);
+        if (nt) {
+            memcpy(nt, now, (size_t)s0);
+            memcpy(nt + s0, add, an);
+            memcpy(nt + s0 + an, now + s1, n - (size_t)s1);
+            set_text_prop_bytes(x, t, 2, nt, (uint32_t)out);
+            st->sel[0] = st->sel[1] = (int32_t)(s0 + (long)an);
+        }
+        bb_free(nt);
+        bb_free(add);
+        bb_free(now);
+        break;
+    }
+    case 12291: /* SetTextBox(left, top, right, bottom) */
+        put16(b, (uint16_t)(int16_t)param(x, a, 2, 'h')), put16(b + 2, (uint16_t)(int16_t)param(x, a, 1, 'h'));
+        put16(b + 4, (uint16_t)(int16_t)param(x, a, 4, 'h')), put16(b + 6, (uint16_t)(int16_t)param(x, a, 3, 'h'));
+        set_text_prop_bytes(x, t, 20, b, 8);
+        break;
+    case 12292: /* SetTextStyle(TextStyle) */
+        if ((d = param_data(x, a, 1, &len)) && len >= 12)
+            set_text_prop_bytes(x, t, 3, d, 12);
+        break;
+    case 12293: /* SetSelection(start, end) */
+        st->sel[0] = (int32_t)param(x, a, 1, 'l'), st->sel[1] = (int32_t)param(x, a, 2, 'l');
+        put32(b, (uint32_t)st->sel[0]), put32(b + 4, (uint32_t)st->sel[1]);
+        set_text_prop_bytes(x, t, 4, b, 8);
+        break;
+    case 12294: /* SetBackgroundColor(ModifierTrackGraphicsModeRecord) */
+    case 12295: /* SetForegroundColor */
+        if ((d = param_data(x, a, 1, &len)) && len >= 10)
+            set_text_prop_bytes(x, t, which == 12294 ? 5 : 6, d + 4, 6);
+        break;
+    case 12296: text_property(x, t, true, 7, (gaddr)(uint32_t)param(x, a, 1, 'l'), 4); break; /* SetFace */
+    case 12297: text_property(x, t, true, 8, (gaddr)(uint32_t)param(x, a, 1, 'l'), 4); break; /* SetFont */
+    case 12298: text_property(x, t, true, 9, (gaddr)(uint32_t)param(x, a, 1, 'l'), 4); break; /* SetSize */
+    case 12299: /* SetAlignment(short) */
+        put16(b, (uint16_t)(int16_t)param(x, a, 1, 'h'));
+        set_text_prop_bytes(x, t, 10, b, 2);
+        break;
+    case 12300: /* SetHilite(start, end, graphics mode record) */
+        put32(b, (uint32_t)(int32_t)param(x, a, 1, 'l')), put32(b + 4, (uint32_t)(int32_t)param(x, a, 2, 'l'));
+        memset(b + 8, 0, 6);
+        if ((d = param_data(x, a, 3, &len)) && len >= 10)
+            memcpy(b + 8, d + 4, 6);
+        set_text_prop_bytes(x, t, 11, b, 14);
+        break;
+    case 12301: /* SetDropShadow(Point, short translucency) */
+        if ((d = param_data(x, a, 1, &len)) && len >= 4) {
+            memcpy(b, d, 4);
+            put16(b + 4, (uint16_t)(int16_t)param(x, a, 2, 'h'));
+            set_text_prop_bytes(x, t, 12, b, 6);
+        }
+        break;
+    case 12302: text_property(x, t, true, 13, (gaddr)(uint32_t)param(x, a, 1, 'l'), 4); break; /* SetDisplayFlags */
+    case 12304: { /* RelativeScroll(dx, dy): the text box moved */
+        qt_text *tx = text_drawing(x, t);
+        if (tx) {
+            int16_t r[4];
+            qt_text_box(tx, r);
+            int dx = (int)param(x, a, 1, 'h'), dy = (int)param(x, a, 2, 'h');
+            r[0] = (int16_t)(r[0] + dy), r[2] = (int16_t)(r[2] + dy), r[1] = (int16_t)(r[1] + dx), r[3] = (int16_t)(r[3] + dx);
+            for (int k = 0; k < 4; k++)
+                put16(b + k * 2, (uint16_t)r[k]);
+            set_text_prop_bytes(x, t, 20, b, 8);
+        }
+        break;
+    }
+    case 12305: { /* FindText(flags, Str255, colour): the next match highlighted */
+        int32_t flags = (int32_t)param(x, a, 1, 'l');
+        char *want = param_pstr(x, a, 2), *now = text_now(x, t);
+        size_t wl = strlen(want);
+        const char *hit = NULL;
+        for (const char *p = now + (st->sel[1] > 0 && (size_t)st->sel[1] <= strlen(now) ? st->sel[1] : 0); wl && *p; p++)
+            if (flags & 4 /* findTextCaseSensitive */ ? !strncmp(p, want, wl) : !strncasecmp(p, want, wl)) {
+                hit = p;
+                break;
+            }
+        if (hit) {
+            st->sel[0] = (int32_t)(hit - now), st->sel[1] = st->sel[0] + (int32_t)wl;
+            put32(b, (uint32_t)st->sel[0]), put32(b + 4, (uint32_t)st->sel[1]);
+            memset(b + 8, 0, 6);
+            if ((d = param_data(x, a, 3, &len)) && len >= 10)
+                memcpy(b + 8, d + 4, 6);
+            set_text_prop_bytes(x, t, 11, b, 14);
+        }
+        bb_free(want);
+        bb_free(now);
+        break;
+    }
+    case 12306: /* SetHyperTextFace(index, face) */
+    case 12307: /* SetHyperTextColor(index, graphics mode record) */
+        put16(b, (uint16_t)(int16_t)param(x, a, 1, 'h'));
+        if (which == 12306)
+            put32(b + 2, (uint32_t)(int32_t)param(x, a, 2, 'l'));
+        else if ((d = param_data(x, a, 2, &len)) && len >= 10)
+            memcpy(b + 2, d + 4, 6);
+        set_text_prop_bytes(x, t, which == 12306 ? 16 : 17, b, which == 12306 ? 6 : 8);
+        break;
+    case 12310: /* SetEditable(short) */
+        st->editable = param(x, a, 1, 'h') != 0;
+        break;
+    case 12303: /* SetScroll(delay), KeyEntered, MouseDown: no scrolling or typing in a movie here */
+    case 12308:
+    case 12309:
+        LOGF(LOG_UNIMPL, "wired text: action %u passed by\n", which);
+        break;
+    }
+    qt_movie_redraw(x->mv);
+}
+
+static double text_operand(wctx *x, uint32_t type, uint32_t o)
+{
+    qtm_track *t = target_track(x, o);
+    if (!t || !t->media || t->media->type != four("text"))
+        return 0;
+    tstate_t *st = text_state(x->mv, track_place(x, t));
+    qt_text *tx = text_drawing(x, t);
+    int16_t r[4] = { 0, 0, 0, 0 };
+    if (tx)
+        qt_text_box(tx, r);
+    switch (type) {
+    case 6144: return st->editable;
+    case 6146: return st->sel[0];
+    case 6147: return st->sel[1];
+    case 6148: return r[1];
+    case 6149: return r[0];
+    case 6150: return r[3];
+    case 6151: return r[2];
+    case 6152: {
+        char *s = text_now(x, t);
+        double n = (double)strlen(s);
+        bb_free(s);
+        return n;
+    }
+    }
+    return 0;
+}
+
+/* ---- QuickTime VR ---- */
+
+static void vr_action(wctx *x, uint32_t which, uint32_t a)
+{
+    vr *v = vr_for_movie(x->movie, false);
+    if (!v)
+        return;
+    switch (which) {
+    case 4096: vr_set_angle(v, VR_PAN, (float)flagged(x, a, param(x, a, 1, 'F'), v->pan)); break;
+    case 4097: vr_set_angle(v, VR_TILT, (float)flagged(x, a, param(x, a, 1, 'F'), v->tilt)); break;
+    case 4098: vr_set_angle(v, VR_FOV, (float)flagged(x, a, param(x, a, 1, 'F'), v->fov)); break;
+    case 4099: vr_show_default(v); break;
+    case 4100: vr_go_to_node(v, (int32_t)param(x, a, 1, 'l')); break;
+    case 4101: { /* EnableHotSpot(ID, enable) */
+        uint32_t id = (uint32_t)param(x, a, 1, 'l');
+        bool on = param(x, a, 2, 'b') != 0;
+        int k = 0;
+        while (k < v->noff_ids && v->off_ids[k] != id)
+            k++;
+        if (on && k < v->noff_ids)
+            v->off_ids[k] = v->off_ids[--v->noff_ids];
+        else if (!on && k == v->noff_ids && v->noff_ids < VR_MAX_DISABLED)
+            v->off_ids[v->noff_ids++] = id;
+        break;
+    }
+    case 4102: v->hots_visible = param(x, a, 1, 'b') != 0; break; /* ShowHotSpots */
+    case 4103: { /* TranslateObject(x, y): the view centre moved */
+        vr_set_center(v, v->vch + (float)param(x, a, 1, 'F'), v->vcv + (float)param(x, a, 2, 'F'));
+        break;
+    }
+    case 4109: /* SetViewState(type, state) */
+        if ((int32_t)param(x, a, 1, 'l') == 1 /* kQTVRCurrentState */)
+            v->cur_state = (uint32_t)param(x, a, 2, 'h');
+        break;
+    default:
+        LOGF(LOG_UNIMPL, "wired QuickTime VR: action %u passed by\n", which);
+        return;
+    }
+    vr_update(v, true);
+}
+
+static double vr_operand(wctx *x, uint32_t type)
+{
+    vr *v = vr_for_movie(x->movie, false);
+    if (!v)
+        return 0;
+    switch (type) {
+    case 4096: return v->pan;
+    case 4097: return v->tilt;
+    case 4098: return v->fov;
+    case 4099: return v->cur >= 0 ? v->nodes[v->cur].id : 0;
+    case 4100: return v->hots_visible;
+    case 4101: return v->vch;
+    case 4102: return v->vcv;
+    case 4103: return v->view_states;
+    case 4104: return v->cur_state;
+    }
+    return 0;
+}
+
+/* ---- Music: notes and controllers on the movie's synthesizer ---- */
+
+static int part_channel(int part)
+{
+    /* the parts in turn, drums on channel 10 */
+    int c = part - 1;
+    return c < 9 ? (c < 0 ? 0 : c) : c + 1 > 15 ? 15 : c + 1;
+}
+
+static void music_action(wctx *x, uint32_t which, uint32_t a)
+{
+    int ch = part_channel((int)param(x, a, 2, 'l'));
+    int32_t delay = (int32_t)(param(x, a, 3, 'l') * 1000 / 60); /* ticks */
+    machine_midi_event e[2];
+    if (which == 5120) { /* PlayNote(desc, part, delay, pitch, velocity, duration) */
+        int pitch = (int)param(x, a, 4, 'l') & 127, vel = (int)param(x, a, 5, 'l');
+        int32_t dur = (int32_t)(param(x, a, 6, 'l') * 1000 / 60);
+        e[0] = (machine_midi_event){ delay, (uint8_t)(0x90 | ch), (uint8_t)pitch, (uint8_t)(vel < 1 ? 1 : vel > 127 ? 127 : vel) };
+        e[1] = (machine_midi_event){ delay + (dur > 0 ? dur : 1), (uint8_t)(0x80 | ch), (uint8_t)pitch, 0 };
+        qt_movie_midi(x->movie, e, 2);
+    } else if (which == 5121) { /* SetController(desc, part, delay, controller, value 8.8) */
+        uint8_t m[3];
+        if (qt_music_controller(ch, (uint32_t)param(x, a, 4, 'l'), (int16_t)param(x, a, 5, 'l'), m)) {
+            e[0] = (machine_midi_event){ delay, m[0], m[1], m[2] };
+            qt_movie_midi(x->movie, e, 1);
+        }
+    }
+}
+
+/* ---- Flash: through its media handler ---- */
+
+static void flash_action(wctx *x, uint32_t which, uint32_t a)
+{
+    qtm_track *t = target_track(x, a);
+    uint32_t mh = t && t->media && t->media->type == four("flsh") ? handler_of(t) : 0;
+    if (!mh)
+        return;
+    switch (which) {
+    case 10240: { /* SetPan(x%, y%) */
+        uint32_t args[2] = { (uint32_t)(int16_t)param(x, a, 1, 'h'), (uint32_t)(int16_t)param(x, a, 2, 'h') };
+        qtc_call_named(mh, "FlashMediaSetPan", args);
+        break;
+    }
+    case 10241: { /* SetZoom(factor) */
+        uint32_t args[1] = { (uint32_t)(int16_t)param(x, a, 1, 'h') };
+        qtc_call_named(mh, "FlashMediaSetZoom", args);
+        break;
+    }
+    case 10242: { /* SetZoomRect(l, t, r, b) */
+        uint32_t args[4];
+        for (int i = 0; i < 4; i++)
+            args[i] = (uint32_t)(int32_t)param(x, a, (uint32_t)i + 1, 'l');
+        qtc_call_named(mh, "FlashMediaSetZoomRect", args);
+        break;
+    }
+    case 10243: /* GotoFrameNumber(frame) */
+    case 10244: { /* GotoFrameLabel(label) */
+        gaddr out = tb_NewPtr(4, false, true), label = 0;
+        uint32_t args[2] = { (uint32_t)(int32_t)param(x, a, 1, 'l'), out };
+        if (which == 10244) {
+            char *s = param_str(x, a, 1);
+            args[0] = label = guest_bytes(s, (uint32_t)strlen(s) + 1);
+            bb_free(s);
+        }
+        if (qtc_call_named(mh, which == 10243 ? "FlashMediaFrameNumberToMovieTime" : "FlashMediaFrameLabelToMovieTime",
+                           args) == noErr)
+            tb_SetMovieTimeValue((int32_t)x->movie, (int32_t)rd32(out));
+        tb_DisposePtr(out);
+        if (label)
+            tb_DisposePtr(label);
+        break;
+    }
+    case 10245: { /* SetFlashVariable(path, name, value, updateFocus) */
+        char *p = param_str(x, a, 1), *n = param_str(x, a, 2), *v = param_str(x, a, 3);
+        gaddr gp = guest_bytes(p, (uint32_t)strlen(p) + 1), gn = guest_bytes(n, (uint32_t)strlen(n) + 1),
+              gv = guest_bytes(v, (uint32_t)strlen(v) + 1);
+        uint32_t args[4] = { gp, gn, gv, (uint32_t)param(x, a, 4, 'b') };
+        qtc_call_named(mh, "FlashMediaSetFlashVariable", args);
+        tb_DisposePtr(gp), tb_DisposePtr(gn), tb_DisposePtr(gv);
+        bb_free(p), bb_free(n), bb_free(v);
+        break;
+    }
+    case 10246: { /* DoButtonActions(path, buttonID, transition) */
+        char *p = param_str(x, a, 1);
+        gaddr gp = guest_bytes(p, (uint32_t)strlen(p) + 1);
+        uint32_t args[3] = { gp, (uint32_t)(int32_t)param(x, a, 2, 'l'), (uint32_t)(int32_t)param(x, a, 3, 'l') };
+        qtc_call_named(mh, "FlashMediaDoButtonActions", args);
+        tb_DisposePtr(gp);
+        bb_free(p);
+        break;
+    }
+    }
+}
+
+static char *flash_variable(wctx *x, uint32_t o)
+{
+    qtm_track *t = target_track(x, o);
+    uint32_t mh = t && t->media && t->media->type == four("flsh") ? handler_of(t) : 0;
+    if (!mh)
+        return sdup("");
+    char *p = param_str(x, o, 1), *n = param_str(x, o, 2);
+    gaddr gp = guest_bytes(p, (uint32_t)strlen(p) + 1), gn = guest_bytes(n, (uint32_t)strlen(n) + 1);
+    gaddr out = tb_NewPtr(4, false, true);
+    uint32_t args[3] = { gp, gn, out };
+    char *s = NULL;
+    if (qtc_call_named(mh, "FlashMediaGetFlashVariable", args) == noErr && rd32(out) && rd32(rd32(out))) {
+        int32_t len = tb_GetHandleSize(rd32(out));
+        s = bb_malloc((size_t)len + 1, BB_BYTES);
+        if (s) {
+            gget(s, rd32(rd32(out)), (uint32_t)len);
+            s[len] = 0;
+        }
+    }
+    if (rd32(out))
+        tb_DisposeHandle(rd32(out));
+    tb_DisposePtr(out), tb_DisposePtr(gp), tb_DisposePtr(gn);
+    bb_free(p), bb_free(n);
+    return s ? s : sdup("");
+}
+
+/* ---- Lists (QuickTime 5): the movie's, or a track's ---- */
+
+static qlnode *list_of(wctx *x, uint32_t a, bool make)
+{
+    uint32_t t = child(x, a, four("targ"), 0);
+    bool track = t && (child(x, t, four("trid"), 0) || child(x, t, four("trin"), 0) || child(x, t, four("trty"), 0) ||
+                       child(x, t, four("trna"), 0));
+    return ql_list(x->mv, track ? track_place(x, target_track(x, a)) : -1, make);
+}
+
+/* XML from a local file (a path beside the movie, or file:); nothing from the network. */
+static char *local_xml(wctx *x, const char *url)
+{
+    if (strstr(url, "://") && strncmp(url, "file://", 7)) {
+        LOGF(LOG_UNIMPL, "wired lists: %s not fetched (no network here)\n", url);
+        return NULL;
+    }
+    const char *u = !strncmp(url, "file://", 7) ? url + 7 : !strncmp(url, "file:", 5) ? url + 5 : url;
+    char path[2048];
+    const char *here = qt_movie_file(x->mv);
+    const char *slash = here ? strrchr(here, '/') : NULL;
+    if (*u == '/' || !slash)
+        snprintf(path, sizeof path, "%s", u);
+    else
+        snprintf(path, sizeof path, "%.*s/%s", (int)(slash - here), here, u);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    char *s = bb_malloc(1 << 20, BB_BYTES);
+    size_t n = s ? fread(s, 1, (1 << 20) - 1, f) : 0;
+    fclose(f);
+    if (s)
+        s[n] = 0;
+    return s;
+}
+
+static void list_action(wctx *x, uint32_t which, uint32_t a)
+{
+    qlnode *l = list_of(x, a, true);
+    if (!l)
+        return;
+    char *p1 = param_str(x, a, 1), *p2 = NULL, *p3 = NULL;
+    switch (which) {
+    case 13312: /* AddElement(parent, index, name) */
+        p3 = param_str(x, a, 3);
+        ql_add(l, p1, (int)param(x, a, 2, 'l'), p3);
+        break;
+    case 13313: ql_remove(l, p1, (int)param(x, a, 2, 'l'), (int)param(x, a, 3, 'l')); break;
+    case 13314: p2 = param_str(x, a, 2), ql_set(l, p1, p2); break;                 /* SetElementValue */
+    case 13315: p2 = param_str(x, a, 2), ql_paste_xml(l, p1, p2, (int)param(x, a, 3, 'l')); break; /* PasteFromXML */
+    case 13316: p2 = param_str(x, a, 2), ql_match_xml(l, p1, p2); break;           /* SetMatchingFromXML */
+    case 13317: { /* SetFromURL(url, parent): the parent's children are the file's */
+        p2 = param_str(x, a, 2);
+        char *xml = local_xml(x, p1);
+        if (xml) {
+            ql_remove(l, p2, 1, -1);
+            ql_paste_xml(l, xml, p2, -1);
+        }
+        bb_free(xml);
+        break;
+    }
+    case 13318: /* ExchangeLists, ServerQuery: a server's; nothing is sent from here */
+    case 13319:
+        LOGF(LOG_UNIMPL, "wired lists: %s to %s not sent (no network here)\n", which == 13318 ? "exchange" : "query", p1);
+        break;
+    }
+    bb_free(p1), bb_free(p2), bb_free(p3);
+}
+
+/* ---- The movie's controller: URLs, status, scripts, messages ---- */
+
+static void system_action(wctx *x, uint32_t which, uint32_t a)
+{
+    switch (which) {
+    case 6146: { /* GoToURL(C string) */
+        char *u = param_str(x, a, 1);
+        if (!qt_movie_go_to_url(x->movie, u))
+            LOGF(LOG_UNIMPL, "wired: GoToURL %s went nowhere\n", u);
+        bb_free(u);
+        break;
+    }
+    case 6148: { /* DebugStr(Str255) */
+        char *s = param_pstr(x, a, 1);
+        LOGF(LOG_DEBUGGER, "wired DebugStr: %s\n", s);
+        bb_free(s);
+        break;
+    }
+    case 6149: /* PushCurrentTime, with a label */
+    case 6150:
+        if (ntimes < MAX_TIMES) {
+            char *s = which == 6150 ? param_pstr(x, a, 1) : sdup("");
+            times[ntimes].mv = x->mv;
+            times[ntimes].time = (int32_t)movie_time(x);
+            snprintf(times[ntimes].label, sizeof times[ntimes].label, "%s", s ? s : "");
+            ntimes++;
+            bb_free(s);
+        }
+        break;
+    case 6151: /* PopAndGotoTopTime */
+    case 6152: { /* PopAndGotoLabeledTime(label) */
+        char *s = which == 6152 ? param_pstr(x, a, 1) : NULL;
+        for (int i = ntimes - 1; i >= 0; i--)
+            if (times[i].mv == x->mv && (!s || !strcmp(times[i].label, s))) {
+                tb_SetMovieTimeValue((int32_t)x->movie, times[i].time);
+                memmove(&times[i], &times[i + 1], (size_t)(ntimes - i - 1) * sizeof times[0]);
+                ntimes--;
+                break;
+            }
+        bb_free(s);
+        break;
+    }
+    case 6153: { /* StatusString(C string, flags): mcActionShowStatusString */
+        char *s = param_str(x, a, 1);
+        gaddr str = guest_bytes(s, (uint32_t)strlen(s) + 1), rec = tb_NewPtr(8, false, true);
+        wr32(rec, (uint32_t)(int32_t)param(x, a, 2, 'l'));
+        wr32(rec + 4, str);
+        qt_movie_mc_action(x->movie, 69, rec);
+        tb_DisposePtr(rec), tb_DisposePtr(str);
+        bb_free(s);
+        break;
+    }
+    case 6158: { /* DoScript(flags, command, arguments): mcActionDoScript, else AppleScript run here */
+        int32_t flags = (int32_t)param(x, a, 1, 'l');
+        char *cmd = param_str(x, a, 2), *args = param_str(x, a, 3);
+        gaddr gc = guest_bytes(cmd, (uint32_t)strlen(cmd) + 1), ga = guest_bytes(args, (uint32_t)strlen(args) + 1);
+        gaddr rec = tb_NewPtr(12, false, true);
+        wr32(rec, (uint32_t)flags), wr32(rec + 4, gc), wr32(rec + 8, ga);
+        bool taken = qt_movie_mc_action(x->movie, 78, rec);
+        if (!taken && (flags & 32)) { /* kScriptIsAppleScript */
+            uint32_t id = 0, result = 0;
+            size_t n = strlen(cmd);
+            if (as_compile_script((const uint8_t *)cmd, n, &id) == noErr) {
+                as_run_script(id, &result);
+                as_dispose(id);
+                if (result)
+                    as_dispose(result);
+            }
+        } else if (!taken) {
+            LOGF(LOG_UNIMPL, "wired: script \"%s\" (flags %d) for the program, which didn't take it\n", cmd, flags);
+        }
+        tb_DisposePtr(rec), tb_DisposePtr(gc), tb_DisposePtr(ga);
+        bb_free(cmd), bb_free(args);
+        break;
+    }
+    case 6160: /* SendAppMessage(long): mcActionAppMessageReceived */
+        qt_movie_mc_action(x->movie, 85, (gaddr)(uint32_t)param(x, a, 1, 'l'));
+        break;
+    case 8192: { /* ApplicationNumberAndString(long, Str255): for the program, as an app message */
+        qt_movie_mc_action(x->movie, 85, (gaddr)(uint32_t)param(x, a, 1, 'l'));
+        break;
+    }
+    default:
+        LOGF(LOG_UNIMPL, "wired: action %u passed by\n", which);
+    }
+}
+
+/* ---- String operands ---- */
+
+static char *operand_str(wctx *x, uint32_t oprn)
+{
+    uint32_t o = qta_index(x->c, x->n, oprn, 0, 1, NULL);
+    if (!o)
+        return NULL;
+    uint32_t type = qta_type(x->c, o);
+    switch (type) {
+    case 3079: { /* a variable: its string, if it holds one */
+        const char *s = svar(x, (uint32_t)param(x, o, 1, 'l'));
+        return s ? sdup(s) : NULL;
+    }
+    case 6145: { /* the text track's text */
+        qtm_track *t = target_track(x, o);
+        return t && t->media && t->media->type == four("text") ? text_now(x, t) : sdup("");
+    }
+    case 7169: case 7170: case 7171: { /* a list's element path by index, value, XML */
+        qlnode *l = list_of(x, o, false);
+        char *p = param_str(x, o, 1), *s;
+        if (!l)
+            s = sdup("");
+        else if (type == 7169)
+            s = ql_path_by_index(l, p, (int)param(x, o, 2, 'l'));
+        else if (type == 7170)
+            s = sdup(ql_value(ql_find(l, p)));
+        else
+            s = ql_xml(l, p);
+        bb_free(p);
+        return s;
+    }
+    case 9216: return flash_variable(x, o);
+    case 10242: { /* SubString(s, offset (1 on), length) */
+        char *s = param_str(x, o, 1);
+        long off = (long)param(x, o, 2, 'l') - 1, n = (long)param(x, o, 3, 'l'), l = (long)strlen(s);
+        off = off < 0 ? 0 : off > l ? l : off;
+        n = n < 0 ? 0 : off + n > l ? l - off : n;
+        memmove(s, s + off, (size_t)n);
+        s[n] = 0;
+        return s;
+    }
+    case 10243: { /* StringConcat(a, b) */
+        char *a = param_str(x, o, 1), *b = param_str(x, o, 2);
+        size_t an = strlen(a), bn = strlen(b);
+        char *s = bb_malloc(an + bn + 1, BB_BYTES);
+        if (s) {
+            memcpy(s, a, an);
+            memcpy(s + an, b, bn + 1);
+        }
+        bb_free(a), bb_free(b);
+        return s;
+    }
+    case 1036: { /* the movie's name */
+        const char *path = qt_movie_file(x->mv);
+        const char *slash = path ? strrchr(path, '/') : NULL;
+        return sdup(slash ? slash + 1 : path ? path : "");
+    }
+    }
+    return NULL;
+}
+
+/* Numbers from the string operands, and the newer operands' numbers. */
+static bool more_operand(wctx *x, uint32_t o, uint32_t type, double *v)
+{
+    if ((type >= 4096 && type <= 4104)) {
+        *v = vr_operand(x, type);
+        return true;
+    }
+    if (type >= 6144 && type <= 6152 && type != 6145) {
+        *v = text_operand(x, type, o);
+        return true;
+    }
+    if (type == 7168) { /* the count of a list element's children */
+        qlnode *l = list_of(x, o, false);
+        char *p = param_str(x, o, 1);
+        *v = l ? ql_count(ql_find(l, p)) : 0;
+        bb_free(p);
+        return true;
+    }
+    if (type == 10240) { /* StringLength */
+        char *s = param_str(x, o, 1);
+        *v = (double)strlen(s);
+        bb_free(s);
+        return true;
+    }
+    if (type == 10241) { /* StringCompare(a, b, case sensitive, diacritical sensitive): equal */
+        char *a = param_str(x, o, 1), *b = param_str(x, o, 2);
+        *v = param(x, o, 3, 'b') ? !strcmp(a, b) : !strcasecmp(a, b);
+        bb_free(a), bb_free(b);
+        return true;
+    }
+    return false;
+}
+
+/* The strings a movie held, gone with it (and every one at a run's start). */
+void qt_wired_forget(const qtm_movie *mv)
+{
+    for (int i = 0; i < MAX_SVARS; i++)
+        if (svars[i].s && (!mv || svars[i].mv == mv)) {
+            bb_free(svars[i].s);
+            memset(&svars[i], 0, sizeof svars[i]);
+        }
+    ql_forget(mv);
+    qt_wired_more_forget(mv);
+}
+
 
 /* ---- Actions ---- */
 
@@ -648,9 +1514,38 @@ static void run_action(wctx *x, uint32_t a)
         run_case(x, a);
     else if (which == 6145)
         run_while(x, a);
-    else if (which == 7168) /* SetVariable (ID, value) */
-        set_var(x, (uint32_t)param(x, a, 1, 'l'),
-                flagged(x, a, param(x, a, 2, 'F'), get_var(x, (uint32_t)param(x, a, 1, 'l'))));
+    else if (which == 7168) { /* SetVariable (ID, value) */
+        uint32_t id = (uint32_t)param(x, a, 1, 'l');
+        double v = flagged(x, a, param(x, a, 2, 'F'), get_var(x, id));
+        clear_svar(x, id);
+        set_var(x, id, v);
+    } else if (which == 7171) { /* SetVariableToString (ID, C string) */
+        char *str = param_str(x, a, 2);
+        set_svar(x, (uint32_t)param(x, a, 1, 'l'), str);
+        bb_free(str);
+    } else if (which == 7172) { /* ConcatVariables (first, second, result) */
+        uint32_t i1 = (uint32_t)param(x, a, 1, 'l'), i2 = (uint32_t)param(x, a, 2, 'l');
+        const char *s1 = svar(x, i1), *s2 = svar(x, i2);
+        char *a1 = s1 ? sdup(s1) : num_str(get_var(x, i1)), *a2 = s2 ? sdup(s2) : num_str(get_var(x, i2));
+        size_t n1 = strlen(a1), n2 = strlen(a2);
+        char *cat = bb_malloc(n1 + n2 + 1, BB_BYTES);
+        if (cat) {
+            memcpy(cat, a1, n1);
+            memcpy(cat + n1, a2, n2 + 1);
+            set_svar(x, (uint32_t)param(x, a, 3, 'l'), cat);
+        }
+        bb_free(cat), bb_free(a1), bb_free(a2);
+    } else if (which == 7173 || which == 7174) { /* SetVariableToMovieURL, ...BaseURL */
+        const char *path = qt_movie_file(x->mv);
+        char url[2048];
+        snprintf(url, sizeof url, "file://%s", path ? path : "");
+        if (which == 7174) {
+            char *slash = strrchr(url, '/');
+            if (slash)
+                slash[1] = 0;
+        }
+        set_svar(x, (uint32_t)param(x, a, 1, 'l'), url);
+    }
     else if (which == 6147) { /* SendQTEventToSprite: the target sprite's handlers for an event */
         uint32_t ev = (uint32_t)param(x, a, 2, 'l');
         const uint8_t *d = param_data(x, a, 2, &len);
@@ -659,10 +1554,18 @@ static void run_action(wctx *x, uint32_t a)
         uint32_t target = target_sprite(x, a);
         if (x->s)
             qt_wired_sprite_event(x->mv, x->movie, x->native, x->track, x->s, target, ev ? ev : four("clik"));
-    } else if (which == 6148 || which == 6153 || which == 6146) {
-        const uint8_t *d = param_data(x, a, 1, &len);
-        LOGF(LOG_UNIMPL, "wired sprites: %s %.*s\n", which == 6146 ? "URL" : "message", d ? (int)len : 0,
-             d ? (const char *)d : "");
+    } else if (which >= 4096 && which < 5120) {
+        vr_action(x, which, a);
+    } else if (which == 5120 || which == 5121) {
+        music_action(x, which, a);
+    } else if ((which >= 6146 && which < 7168) || which == 8192) {
+        system_action(x, which, a);
+    } else if (which >= 10240 && which < 11264) {
+        flash_action(x, which, a);
+    } else if (which >= 12288 && which < 13312) {
+        text_action(x, which, a);
+    } else if (which >= 13312 && which < 14336) {
+        list_action(x, which, a);
     } else {
         LOGF(LOG_UNIMPL, "wired sprites: action %u passed by\n", which);
     }
@@ -687,6 +1590,12 @@ static bool run_event(wctx *x, uint32_t event)
     uint32_t root = qta_root(x->c, x->n), at = 0;
     if (!root)
         return false;
+    if (x->handlers) {
+        at = qta_find(x->c, x->n, x->handlers, four("evnt"), event);
+        if (at)
+            run_list(x, at);
+        return at != 0;
+    }
     if (x->sprite) {
         uint32_t sp = qta_find(x->c, x->n, 0, four("sprt"), x->sprite);
         at = sp ? qta_find(x->c, x->n, sp, four("evnt"), event) : 0;
@@ -757,6 +1666,105 @@ static bool track_point(qtm_movie *mv, qtm_track *t, qrect box, int h, int v, do
     return true;
 }
 
+/* ---- Hypertext: a text sample's links ('htxt': 'wtxt' atoms, each its
+ * range, 'strt' and 'end ', and its event handlers) ---- */
+
+/* The sample's 'htxt' atom container (malloc'd), NULL without one. */
+static uint8_t *links_of(const uint8_t *d, uint32_t len, uint32_t *cn)
+{
+    if (len < 2)
+        return NULL;
+    uint32_t at = 2 + (uint32_t)be16(d);
+    while (at + 8 <= len) {
+        uint32_t n = be32(d + at);
+        if (n < 8 || n > len - at)
+            break;
+        if (!memcmp(d + at + 4, "htxt", 4)) {
+            const uint8_t *b = d + at + 8;
+            uint32_t bn = n - 8;
+            uint8_t *c;
+            if (qta_root(b, bn)) {
+                c = bb_malloc(bn, BB_BYTES);
+                if (c)
+                    memcpy(c, b, bn), *cn = bn;
+                return c;
+            }
+            /* atoms without the container's header and root */
+            c = bb_calloc(1, bn + 32, BB_BYTES);
+            if (!c)
+                return NULL;
+            int kids = 0;
+            for (uint32_t k = 0; k + 20 <= bn;) {
+                uint32_t an = be32(b + k);
+                if (an < 20 || an > bn - k)
+                    break;
+                kids++, k += an;
+            }
+            put32(c + 12, bn + 20);
+            memcpy(c + 16, "sean", 4);
+            c[23] = 1;
+            put16(c + 26, (uint32_t)kids);
+            memcpy(c + 32, b, bn);
+            *cn = bn + 32;
+            return c;
+        }
+        at += n;
+    }
+    return NULL;
+}
+
+/* The link whose range holds a character: its atom, and its index (1 on). */
+static uint32_t link_at(const uint8_t *c, uint32_t cn, int off, uint32_t *index)
+{
+    int n = qta_count(c, cn, 0, four("wtxt"));
+    for (int i = 1; off >= 0 && i <= n; i++) {
+        uint32_t w = qta_index(c, cn, 0, four("wtxt"), i, NULL), l1, l2;
+        const uint8_t *s0 = qta_data(c, cn, qta_index(c, cn, w, four("strt"), 1, NULL), &l1);
+        const uint8_t *s1 = qta_data(c, cn, qta_index(c, cn, w, four("end "), 1, NULL), &l2);
+        if (s0 && s1 && l1 >= 4 && l2 >= 4 && off >= (int32_t)be32(s0) && off < (int32_t)be32(s1)) {
+            *index = (uint32_t)i;
+            return w;
+        }
+    }
+    *index = 0;
+    return 0;
+}
+
+static bool track_point(qtm_movie *mv, qtm_track *t, qrect box, int h, int v, double *tx, double *ty);
+
+/* The link of a text track under a point of the movie's box: its sample's
+ * links (*links, malloc'd) and the link's atom and index; false if none. */
+static bool text_link(qtm_movie *mv, qt_native *native, int track, qrect box, int h, int v, uint8_t **links,
+                      uint32_t *ln, uint32_t *atom, uint32_t *index)
+{
+    *links = NULL;
+    qtm_track *t = mv->tracks[track];
+    qt_text *tx = t->media && t->media->type == four("text") && (t->flags & 1) ? qt_native_text(native, track) : NULL;
+    double x, y;
+    if (!tx || !track_point(mv, t, box, h, v, &x, &y))
+        return false;
+    uint32_t len;
+    uint8_t *sample = qt_native_text_sample(native, track, &len);
+    if (!sample)
+        return false;
+    *links = links_of(sample, len, ln);
+    int off = *links ? qt_text_offset_at(tx, sample, len, (int)x, (int)y) : -1;
+    bb_free(sample);
+    *atom = *links ? link_at(*links, *ln, off, index) : 0;
+    if (!*atom) {
+        bb_free(*links);
+        *links = NULL;
+    }
+    return *atom != 0;
+}
+
+static wctx text_ctx(qtm_movie *mv, gaddr movie, qt_native *native, int track, const uint8_t *c, uint32_t n)
+{
+    tstate_t *st = text_state(mv, track);
+    wctx w = { mv, movie, native, track, NULL, 0, c, n, 0, 0, 0, false, st->vv, st->vid, &st->nv, 32 };
+    return w;
+}
+
 bool qt_wired_click(qtm_movie *mv, gaddr movie, qt_native *native, qrect box, int h, int v)
 {
     if (!native)
@@ -783,6 +1791,21 @@ bool qt_wired_click(qtm_movie *mv, gaddr movie, qt_native *native, qrect box, in
             if (ran)
                 return true;
         }
+    /* a text track's link */
+    for (int i = 0; i < mv->ntracks; i++) {
+        uint8_t *links;
+        uint32_t ln, atom, index;
+        if (!text_link(mv, native, i, box, h, v, &links, &ln, &atom, &index))
+            continue;
+        wctx w = text_ctx(mv, movie, native, i, links, ln);
+        w.handlers = atom;
+        bool ran = run_event(&w, four("clik"));
+        ran |= run_event(&w, four("cend"));
+        finish(&w);
+        bb_free(links);
+        if (ran)
+            return true;
+    }
     return false;
 }
 
@@ -859,6 +1882,50 @@ void qt_wired_task(qtm_movie *mv, gaddr movie, qt_native *native, gaddr port, qr
             }
         }
         finish(&w);
+    }
+    /* the mouse coming to and leaving text tracks' links */
+    for (int i = 0; port && i < mv->ntracks; i++) {
+        qtm_track *t = mv->tracks[i];
+        if (!t->media || t->media->type != four("text") || !qt_native_text(native, i))
+            continue;
+        if (!pt)
+            pt = tb_NewPtr(8, false, true);
+        gaddr saved = pt + 4;
+        tb_GetPort(saved);
+        tb_SetPort(port);
+        tb_GetMouse(pt);
+        tb_SetPort(rd32(saved));
+        int mh = (int16_t)rd16(pt + 2), mvv = (int16_t)rd16(pt);
+        uint8_t *links = NULL;
+        uint32_t ln = 0, atom = 0, index = 0;
+        bool in = mh >= box.left && mh < box.right && mvv >= box.top && mvv < box.bottom;
+        if (in)
+            text_link(mv, native, i, box, mh, mvv, &links, &ln, &atom, &index);
+        tstate_t *st = text_state(mv, i);
+        if (index != st->hover) {
+            if (st->hover) { /* the link left: its sample's links again */
+                uint32_t len, cn, k;
+                uint8_t *sample = qt_native_text_sample(native, i, &len), *c = sample ? links_of(sample, len, &cn) : NULL;
+                uint32_t old = c ? qta_index(c, cn, 0, four("wtxt"), (int)st->hover, &k) : 0;
+                if (old) {
+                    wctx w = text_ctx(mv, movie, native, i, c, cn);
+                    w.handlers = old;
+                    run_event(&w, four("exit"));
+                    finish(&w);
+                }
+                bb_free(c);
+                bb_free(sample);
+            }
+            st = text_state(mv, i);
+            st->hover = index;
+            if (atom) {
+                wctx w = text_ctx(mv, movie, native, i, links, ln);
+                w.handlers = atom;
+                run_event(&w, four("entr"));
+                finish(&w);
+            }
+        }
+        bb_free(links);
     }
     if (pt)
         tb_DisposePtr(pt);

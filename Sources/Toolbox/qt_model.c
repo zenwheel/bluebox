@@ -412,6 +412,11 @@ static qtm_media *read_mdia(qtm_track *t, const uint8_t *p, uint32_t len)
             if (md->udata)
                 qt_udata_dispose(md->udata);
             md->udata = qt_udata_from(b, n);
+        } else if (type == four("imap") && !md->input_map) {
+            /* the input map: an atom container (what tracks feeding this one send) */
+            md->input_map = tb_NewHandle((int32_t)n, false, false);
+            if (md->input_map && n)
+                gput(rd32(md->input_map), b, n);
         } else {
             keep(&md->extra, &md->extra_len, whole, (uint32_t)(w.p - whole));
         }
@@ -1234,6 +1239,17 @@ static void write_mdia(wbuf *w, const qtm_media *md, int virtual_track)
     write_stbl(w, md, virtual_track);
     wbytes(w, md->extra, md->extra_len);
     end(w, minf);
+    if (md->input_map && rd32(md->input_map) && tb_GetHandleSize(md->input_map) > 0) {
+        a = begin(w, "imap");
+        uint32_t n = (uint32_t)tb_GetHandleSize(md->input_map);
+        uint8_t *buf = bb_malloc(n, BB_BYTES);
+        if (buf) {
+            gget(buf, rd32(md->input_map), n);
+            wbytes(w, buf, n);
+            bb_free(buf);
+        }
+        end(w, a);
+    }
     write_udta(w, md->udata);
     end(w, mdia);
 }

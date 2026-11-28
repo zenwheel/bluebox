@@ -24,6 +24,7 @@
 #include "qt_errors.h"
 #include "qt_model.h"
 #include "qt_movie_internal.h"
+#include "qt_wired.h"
 #include "tb_internal.h"
 
 uint32_t mac_now(void);
@@ -3344,6 +3345,7 @@ bool qt_chapter_time(qtm_movie *mv, gaddr name, gaddr record)
 
 void qt_movie_forget(qtm_movie *mv)
 {
+    qt_wired_forget(mv);
     for (int i = 0; i < mv->ntracks; i++) {
         qtm_track *t = mv->tracks[i];
         if (t->media && t->media->handler)

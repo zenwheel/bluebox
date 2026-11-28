@@ -49,6 +49,8 @@ struct qt_text;
 struct qt_text *qt_native_text(qt_native *p, int track);
 void qt_native_redraw(qt_native *p, int track);
 int64_t qt_native_showing(qt_native *p, int track);
+/* The text sample a text track shows (malloc'd, as changed), NULL if none. */
+uint8_t *qt_native_text_sample(qt_native *p, int track, uint32_t *len);
 void qt_native_text_override(qt_native *p, int track, int64_t sample, const uint8_t *bytes, uint32_t len, bool hidden);
 
 #endif

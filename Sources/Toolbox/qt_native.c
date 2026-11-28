@@ -13,6 +13,18 @@
  * their own, which are composited with the video frame in the movie's
  * frame: each track's box (its tkhd size) through its matrix, the higher
  * layers behind.  A movie with them is as big as its tracks reach.
+ * Video tracks past the first decode with decoders of their own.
+ *
+ * Tracks feed others (a track's 'ssrc' references, each input described
+ * by its media's input map, 'imap'): a tween track's values set the
+ * receiving track's matrix, clip and graphics mode, a sprite's matrix,
+ * graphics mode, image, layer and visibility, or the sound's volume and
+ * balance, as the tween stands at the time; an effects track (a video
+ * track of effect descriptions, its samples their parameters) draws its
+ * effect from the tracks it takes as srcA, srcB and a matte, through the
+ * same effects as decompression sequences (qt_icm_more.c), the point in
+ * the effect its time within the sample.  A track feeding another isn't
+ * drawn itself.
  *
  * Sample tables: stsd (descriptions), stts (durations), stss (key frames),
  * stsc (samples per chunk), stsz (sizes), stco/co64 (chunk offsets), and
@@ -27,15 +39,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "qt_atoms.h"
 #include "qt_codec.h"
 #include "qt_music.h"
 #include "qt_native.h"
 #include "qt_sprite.h"
 #include "qt_text.h"
+#include "qt_tween.h"
 
 #define MAX_DESCS 8
 #define PIC_CACHE 4
 #define MAX_VISUAL 8
+#define MAX_TWEEN 8
+#define MAX_INPUTS 8
+#define MAX_PLACES 32
 
 typedef struct {
     int64_t movie_start, movie_len; /* in the movie's time scale */
@@ -82,9 +99,17 @@ typedef struct {
     uint8_t *vdesc[MAX_DESCS];
 } trak;
 
+/* What another track feeds one (MediaHandlers' input map): from the track
+ * of an ID, a modifier type (' ty '), the sprite it is for ('obid'), the
+ * tween of the sender's samples ('subi', 0 the first) and the source an
+ * effect takes it as ('dtst': 'srcA', 'srcB'...). */
+typedef struct {
+    uint32_t type, from, obid, subi, dtst;
+} input;
+
 /* A track that draws: where its picture goes in the movie's frame. */
 typedef struct {
-    int kind;                       /* VIDEO, TEXT or SPRITE */
+    int kind;                       /* VIDEO, TEXT, SPRITE, EFFECT or VIDEO2 */
     int track;                      /* its track's place in the movie (0-based) */
     trak *t;
     int16_t layer;
@@ -100,6 +125,22 @@ typedef struct {
     uint32_t alt_len;
     int64_t alt_for;                /* for this sample (-1 none) */
     bool alt_hidden;                /* or the sample not to be shown */
+    /* what other tracks feed it: tween values, an effect's sources */
+    input in[MAX_INPUTS];
+    int nin;
+    bool source;                    /* it feeds another track, so isn't drawn itself */
+    double base[6];                 /* its matrix from its header */
+    bool clipped;
+    double clip[4];                 /* a modifier's clip: top, left, bottom, right in the track */
+    int32_t mode;                   /* a modifier's graphics mode (0 copy), and its colour */
+    uint16_t op[3];
+    uint64_t mod_hash;              /* the modifiers' values last applied */
+    /* a second video track's (or an effect's) own decoding */
+    qt_vdec *dec;
+    int dec_desc;
+    int64_t decoded;
+    uint8_t *frame;
+    int fw, fh;
 } visual;
 
 struct qt_native {
@@ -133,6 +174,19 @@ struct qt_native {
      * none): a picture shown from the cache leaves it where it was */
     int64_t fed1;
     uint32_t decodes;               /* samples given the decoder */
+    /* tween tracks, which feed others their values */
+    trak tween[MAX_TWEEN];
+    int ntween;
+    int tween_place[MAX_TWEEN];
+    uint8_t *tween_data[MAX_TWEEN]; /* the sample last read, as an atom container */
+    uint32_t tween_len[MAX_TWEEN];
+    int64_t tween_k[MAX_TWEEN];
+    /* each track's ID by its place */
+    uint32_t place_id[MAX_PLACES];
+    int nplaces;
+    /* the sound track's inputs (volume, balance) */
+    input sound_in[MAX_INPUTS];
+    int nsound_in;
 };
 
 static uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
@@ -289,7 +343,7 @@ static int32_t mdhd_scale(const uint8_t *mdhd, uint32_t len, int64_t *duration)
 }
 
 /* The track's tables; false if anything needed is missing or damaged. */
-enum { SOUND, VIDEO, MUSIC, TEXT, SPRITE };
+enum { SOUND, VIDEO, MUSIC, TEXT, SPRITE, EFFECT, VIDEO2, TWEEN };
 
 /* The first sample description, whole (from its size field). */
 static bool raw_desc(trak *t, const uint8_t *stsd, uint32_t len)
@@ -396,7 +450,7 @@ static bool read_trak(trak *t, const uint8_t *tr, uint32_t len, int kind)
     }
     if (!stsd || !stts || !stsc || !stco || tl < 8 || cl < 8 || ol < 8)
         return false;
-    bool described = kind == VIDEO   ? video_descs(t, stsd, dl)
+    bool described = kind == VIDEO || kind == VIDEO2 || kind == EFFECT ? video_descs(t, stsd, dl)
                      : kind == MUSIC ? music_desc(t, stsd, dl)
                      : kind == SOUND ? sound_desc(t, stsd, dl)
                                      : raw_desc(t, stsd, dl);
@@ -603,10 +657,12 @@ static bool set_up_composite(qt_native *p)
     for (int i = 0; i < p->nvis; i++) {
         visual *v = &p->vis[i];
         v->shown = v->key = v->applied = -1;
-        if (v->kind == VIDEO && (v->tw <= 0 || v->th <= 0)) {
-            v->tw = p->video.vf[0].width;
-            v->th = p->video.vf[0].height;
+        if ((v->kind == VIDEO || v->kind == VIDEO2 || v->kind == EFFECT) && (v->tw <= 0 || v->th <= 0)) {
+            v->tw = v->t->vf[0].width;
+            v->th = v->t->vf[0].height;
         }
+        double base[6] = { v->a, v->b, v->c, v->d, v->tx, v->ty };
+        memcpy(v->base, base, sizeof base);
         if (v->kind == TEXT && (v->tw <= 0 || v->th <= 0) && v->t->raw_desc_len >= 38) {
             v->tw = (int16_t)be16(v->t->raw_desc + 36); /* the default text box's right and bottom */
             v->th = (int16_t)be16(v->t->raw_desc + 34);
@@ -634,6 +690,46 @@ static bool set_up_composite(qt_native *p)
 
 static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *data_path, qt_native_reader reader,
                               void *ctx, int32_t movie_scale, const uint32_t *screen_palette, int screen_depth);
+
+/* A video track of effects (its first description an effect's type). */
+static bool effect_track(const uint8_t *tr, uint32_t len)
+{
+    static const char *const stsd_path[] = { "mdia", "minf", "stbl", "stsd" };
+    uint32_t n;
+    const uint8_t *stsd = path(tr, len, stsd_path, 4, &n);
+    return stsd && n >= 16 && be32(stsd + 4) >= 1 && icm_is_effect(be32(stsd + 12));
+}
+
+/* What other tracks feed a track: its 'ssrc' references, each as its
+ * media's input map ('imap', an atom container) describes the input of
+ * its index. */
+static void read_inputs(const uint8_t *tr, uint32_t len, input *in, int *nin)
+{
+    *nin = 0;
+    uint32_t rn, n, mn, il = 0;
+    const uint8_t *tref = child(tr, tr + len, "tref", &rn);
+    const uint8_t *ssrc = tref ? child(tref, tref + rn, "ssrc", &n) : NULL;
+    if (!ssrc)
+        return;
+    const uint8_t *mdia = child(tr, tr + len, "mdia", &mn);
+    const uint8_t *imap = mdia ? child(mdia, mdia + mn, "imap", &il) : NULL;
+    if (imap && !qta_root(imap, il))
+        imap = NULL;
+    for (uint32_t r = 1; r <= n / 4 && *nin < MAX_INPUTS; r++) {
+        input x = { 0, be32(ssrc + (r - 1) * 4), 0, 0, 0 };
+        uint32_t a = imap ? qta_find(imap, il, 0, 0x696E /* ' in' */, r) : 0;
+        static const uint32_t kinds[4] = { 0x7479 /* ' ty ' */, 0x6F626964 /* 'obid' */, 0x73756269 /* 'subi' */,
+                                           0x64747374 /* 'dtst' */ };
+        uint32_t *field[4] = { &x.type, &x.obid, &x.subi, &x.dtst };
+        for (int k = 0; a && k < 4; k++) {
+            uint32_t dl;
+            const uint8_t *d = qta_data(imap, il, qta_index(imap, il, a, kinds[k], 1, NULL), &dl);
+            if (d && dl >= 4)
+                *field[k] = be32(d);
+        }
+        in[(*nin)++] = x;
+    }
+}
 
 qt_native *qt_native_open(const uint8_t *moov, uint32_t len, const char *data_path, int32_t movie_scale,
                           const uint32_t *screen_palette, int screen_depth)
@@ -673,7 +769,13 @@ static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *dat
             const uint8_t *tkhd = child(t + 8, t + tn, "tkhd", &kn);
             bool enabled = !tkhd || kn < 4 || (tkhd[3] & 1);
             uint32_t type = hdlr && hn >= 12 ? be32(hdlr + 8) : 0;
-            if (enabled && type == four("vide") && !p->video.present) {
+            uint32_t id = tkhd && kn >= 24 ? be32(tkhd + (tkhd[0] == 1 ? 20 : 12)) : 0;
+            if (track < MAX_PLACES) {
+                p->place_id[track] = id;
+                p->nplaces = track + 1;
+            }
+            bool effect = type == four("vide") && effect_track(t + 8, tn - 8);
+            if (enabled && type == four("vide") && !effect && !p->video.present) {
                 self_contained_check(t + 8, tn - 8, &ok);
                 if (!read_trak(&p->video, t + 8, tn - 8, VIDEO))
                     ok = false;
@@ -682,33 +784,56 @@ static qt_native *open_native(const uint8_t *moov, uint32_t len, const char *dat
                 v->kind = VIDEO;
                 v->t = &p->video;
                 place(v, tkhd, kn);
+                read_inputs(t + 8, tn - 8, v->in, &v->nin);
             } else if (enabled && type == four("soun") && !p->sound.present) {
                 self_contained_check(t + 8, tn - 8, &ok);
                 if (!read_trak(&p->sound, t + 8, tn - 8, SOUND))
                     ok = false;
+                read_inputs(t + 8, tn - 8, p->sound_in, &p->nsound_in);
             } else if (enabled && type == four("musi") && !p->music.present) {
                 self_contained_check(t + 8, tn - 8, &ok);
                 if (!read_trak(&p->music, t + 8, tn - 8, MUSIC))
                     ok = false;
-            } else if (enabled && (type == four("text") || type == four("sprt")) && p->nextra < MAX_VISUAL) {
+            } else if (enabled && (type == four("text") || type == four("sprt") || type == four("vide")) &&
+                       p->nextra < MAX_VISUAL) {
+                /* text, sprites, effects and video tracks past the first */
                 self_contained_check(t + 8, tn - 8, &ok);
                 trak *x = &p->extra[p->nextra++];
-                int kind = type == four("text") ? TEXT : SPRITE;
+                int kind = type == four("text") ? TEXT : type == four("sprt") ? SPRITE : effect ? EFFECT : VIDEO2;
                 if (!read_trak(x, t + 8, tn - 8, kind))
                     ok = false;
+                for (int i = 0; ok && kind == VIDEO2 && i < x->ndescs; i++)
+                    ok = qt_vdec_supported(x->vf[i].format, x->vf[i].depth);
                 visual *v = &p->vis[p->nvis++];
                 v->track = track;
                 v->alt_for = -1;
                 v->kind = kind;
                 v->t = x;
+                v->decoded = -1;
                 place(v, tkhd, kn);
+                read_inputs(t + 8, tn - 8, v->in, &v->nin);
                 p->composite = true;
+            } else if (enabled && type == four("twen") && p->ntween < MAX_TWEEN) {
+                self_contained_check(t + 8, tn - 8, &ok);
+                int k = p->ntween++;
+                p->tween_place[k] = track;
+                p->tween_k[k] = -1;
+                if (!read_trak(&p->tween[k], t + 8, tn - 8, TWEEN))
+                    ok = false;
             } else if (enabled && type != four("tmcd") && type != 0) {
-                ok = false; /* text, sprites, MPEG: not ours */
+                ok = false; /* MPEG, QuickDraw 3D, Flash: not ours */
             }
         }
         t += tn;
     }
+    /* tracks feeding others aren't drawn themselves; a track fed is composited */
+    for (int i = 0; i < p->nvis; i++)
+        for (int k = 0; k < p->vis[i].nin; k++) {
+            p->composite = true;
+            for (int j = 0; j < p->nvis; j++)
+                if (j != i && p->vis[j].track < MAX_PLACES && p->place_id[p->vis[j].track] == p->vis[i].in[k].from)
+                    p->vis[j].source = true;
+        }
     for (int i = 0; ok && i < p->video.ndescs; i++) {
         qt_video_format *f = &p->video.vf[i];
         if (!qt_vdec_supported(f->format, f->depth))
@@ -780,7 +905,13 @@ void qt_native_close(qt_native *p)
     free_trak(&p->video);
     free_trak(&p->sound);
     free_trak(&p->music);
+    for (int i = 0; i < p->ntween; i++) {
+        free_trak(&p->tween[i]);
+        bb_free(p->tween_data[i]);
+    }
     for (int i = 0; i < p->nvis; i++) {
+        qt_vdec_free(p->vis[i].dec);
+        bb_free(p->vis[i].frame);
         qt_text_free(p->vis[i].text);
         bb_free(p->vis[i].alt);
         qt_sprite_free(p->vis[i].sprite);
@@ -1033,12 +1164,15 @@ static void sprite_to(qt_native *p, visual *v, int64_t want)
 }
 
 /* A picture (sw x sh) into box (x0, y0)-(x1, y1) of the frame, nearest
- * pixel, leaving the frame where the picture's alpha is 0. */
-static void blit(qt_native *p, const uint8_t *src, int sw, int sh, double x0, double y0, double x1, double y1)
+ * pixel, leaving the frame where the picture's alpha is 0; within a
+ * modifier's clip (in the track's tw x th) and in its graphics mode. */
+static void blit(qt_native *p, const visual *v, const uint8_t *src, int sw, int sh, double x0, double y0, double x1,
+                 double y1)
 {
     if (x1 - x0 < 0.5 || y1 - y0 < 0.5)
         return;
     int c0 = (int)(x0 + 0.5), c1 = (int)(x1 + 0.5), r0 = (int)(y0 + 0.5), r1 = (int)(y1 + 0.5);
+    int32_t mode = v ? v->mode : 0;
     for (int row = r0 < 0 ? 0 : r0; row < r1 && row < p->ch; row++) {
         int sy = (int)((row + 0.5 - y0) * sh / (y1 - y0));
         if (sy < 0 || sy >= sh)
@@ -1047,9 +1181,27 @@ static void blit(qt_native *p, const uint8_t *src, int sw, int sh, double x0, do
             int sx = (int)((col + 0.5 - x0) * sw / (x1 - x0));
             if (sx < 0 || sx >= sw)
                 continue;
+            if (v && v->clipped) {
+                double tx = (sx + 0.5) * v->tw / sw, ty = (sy + 0.5) * v->th / sh;
+                if (ty < v->clip[0] || tx < v->clip[1] || ty >= v->clip[2] || tx >= v->clip[3])
+                    continue;
+            }
             const uint8_t *s = src + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
-            if (s[3])
-                memcpy(p->canvas + ((size_t)row * (size_t)p->cw + (size_t)col) * 4, s, 4);
+            uint8_t *d = p->canvas + ((size_t)row * (size_t)p->cw + (size_t)col) * 4;
+            if (!s[3])
+                continue;
+            if (mode == 32) { /* blend: the colour's weights */
+                for (int k = 0; k < 3; k++)
+                    d[k] = (uint8_t)((d[k] * (65535u - v->op[k]) + s[k] * (uint32_t)v->op[k]) / 65535u);
+            } else if (mode == 36) { /* transparent: the colour shows what is behind */
+                if (s[0] != v->op[0] >> 8 || s[1] != v->op[1] >> 8 || s[2] != v->op[2] >> 8)
+                    memcpy(d, s, 3);
+            } else if (mode >= 256 && mode <= 260 && s[3] < 255) { /* the alpha modes */
+                for (int k = 0; k < 3; k++)
+                    d[k] = (uint8_t)((d[k] * (255u - s[3]) + s[k] * (uint32_t)s[3]) / 255u);
+            } else {
+                memcpy(d, s, 4);
+            }
         }
     }
 }
@@ -1072,11 +1224,298 @@ static void compose(qt_native *p)
         visual *v = &p->vis[order[i]];
         double x0, y0, x1, y1;
         box_of(v, &x0, &y0, &x1, &y1);
+        if (v->source)
+            continue;
         if (v->kind == VIDEO && p->frame && p->decoded >= 0)
-            blit(p, p->frame, p->fw, p->fh, x0, y0, x1, y1);
-        else if (v->kind != VIDEO && v->drawn)
-            blit(p, v->rgba, v->tw, v->th, x0, y0, x1, y1);
+            blit(p, v, p->frame, p->fw, p->fh, x0, y0, x1, y1);
+        else if (v->kind == VIDEO2 && v->frame && v->decoded >= 0)
+            blit(p, v, v->frame, v->fw, v->fh, x0, y0, x1, y1);
+        else if (v->kind != VIDEO && v->kind != VIDEO2 && v->drawn)
+            blit(p, v, v->rgba, v->tw, v->th, x0, y0, x1, y1);
     }
+}
+
+/* ---- A second video track, with a decoder of its own ---- */
+
+static bool decode2(qt_native *p, visual *v, int64_t k)
+{
+    trak *t = v->t;
+    int d = t->desc[k] < t->ndescs ? t->desc[k] : 0;
+    if (!v->dec || v->dec_desc != d) {
+        qt_vdec_free(v->dec);
+        v->dec = qt_vdec_new(&t->vf[d]);
+        v->dec_desc = d;
+        int w = t->vf[d].width, h = t->vf[d].height;
+        if (!v->dec || w <= 0 || h <= 0)
+            return false;
+        if (w != v->fw || h != v->fh) {
+            bb_free(v->frame);
+            v->frame = bb_calloc((size_t)w * (size_t)h, 4, BB_BYTES);
+            v->fw = w;
+            v->fh = h;
+        }
+    }
+    uint8_t *data = read_at(p, t->offset[k], t->size[k]);
+    bool ok = data && v->frame && qt_vdec_decode(v->dec, data, t->size[k], v->frame);
+    bb_free(data);
+    return ok;
+}
+
+static void video2_to(qt_native *p, visual *v, int64_t want)
+{
+    trak *t = v->t;
+    int64_t from = want;
+    while (from > 0 && !t->key[from])
+        from--;
+    if (v->decoded >= from && v->decoded < want)
+        from = v->decoded + 1;
+    for (int64_t k = from; k <= want; k++)
+        decode2(p, v, k);
+    v->decoded = want;
+}
+
+/* ---- Tween tracks: the values they send ---- */
+
+static int tween_of_id(const qt_native *p, uint32_t id)
+{
+    for (int i = 0; i < p->ntween; i++)
+        if (p->tween_place[i] < MAX_PLACES && p->place_id[p->tween_place[i]] == id)
+            return i;
+    return -1;
+}
+
+static visual *visual_of_id(qt_native *p, uint32_t id)
+{
+    for (int i = 0; i < p->nvis; i++)
+        if (p->vis[i].track < MAX_PLACES && p->place_id[p->vis[i].track] == id)
+            return &p->vis[i];
+    return NULL;
+}
+
+/* A sample's bytes as an atom container (some writers leave out its header). */
+static uint8_t *as_container(uint8_t *data, uint32_t *len)
+{
+    if (qta_root(data, *len))
+        return data;
+    uint8_t *c = bb_calloc(1, *len + 32, BB_BYTES);
+    if (!c) {
+        bb_free(data);
+        return NULL;
+    }
+    uint32_t n = *len + 20;
+    c[12] = (uint8_t)(n >> 24), c[13] = (uint8_t)(n >> 16), c[14] = (uint8_t)(n >> 8), c[15] = (uint8_t)n;
+    memcpy(c + 16, "sean", 4);
+    c[23] = 1;
+    int kids = 0;
+    for (uint32_t at = 0; at + 20 <= *len && kids < 0xFFFF;) {
+        uint32_t k = be32(data + at);
+        if (k < 20 || k > *len - at)
+            break;
+        kids++;
+        at += k;
+    }
+    c[26] = (uint8_t)(kids >> 8), c[27] = (uint8_t)kids;
+    memcpy(c + 32, data, *len);
+    bb_free(data);
+    *len += 32;
+    return c;
+}
+
+/* The value an input's tween track sends at ms (malloc'd), or false. */
+static bool tween_now(qt_native *p, const input *in, int64_t ms, uint8_t **v, size_t *len, uint32_t *type)
+{
+    int i = tween_of_id(p, in->from);
+    if (i < 0)
+        return false;
+    trak *t = &p->tween[i];
+    int64_t mt = media_time(t, p->scale, ms);
+    if (mt < 0 || !t->nsamples)
+        return false;
+    int64_t k = sample_at(t, mt);
+    if (k != p->tween_k[i]) {
+        bb_free(p->tween_data[i]);
+        uint32_t n = t->size[k];
+        uint8_t *d = read_at(p, t->offset[k], n);
+        p->tween_data[i] = d ? as_container(d, &n) : NULL;
+        p->tween_len[i] = p->tween_data[i] ? n : 0;
+        p->tween_k[i] = k;
+    }
+    const uint8_t *c = p->tween_data[i];
+    if (!c)
+        return false;
+    uint32_t tw = in->subi ? qta_find(c, p->tween_len[i], 0, four("twen"), in->subi)
+                           : qta_index(c, p->tween_len[i], 0, four("twen"), 1, NULL);
+    if (!tw)
+        return false;
+    int64_t end = k + 1 < t->nsamples ? t->time[k + 1] : t->media_duration;
+    double pc = qt_tween_percent(c, p->tween_len[i], tw, (double)(mt - t->time[k]), (double)(end - t->time[k]));
+    return qt_tween_value(c, p->tween_len[i], tw, 0, pc, v, len, type) == 0;
+}
+
+static uint64_t fnv(uint64_t h, const uint8_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 1099511628211u;
+    return h;
+}
+
+static double fixed_at(const uint8_t *b) { return (int32_t)be32(b) / 65536.0; }
+
+/* The tween values a track is fed, applied: its matrix, clip and graphics
+ * mode, or its sprites' properties.  True if they changed. */
+static bool apply_modifiers(qt_native *p, visual *v, int64_t ms)
+{
+    uint64_t h = 14695981039346656037u;
+    double m[6];
+    memcpy(m, v->base, sizeof m);
+    bool clipped = false;
+    double clip[4] = { 0 };
+    int32_t mode = 0;
+    uint16_t op[3] = { 0 };
+    bool sprites = false;
+    for (int i = 0; i < v->nin; i++) {
+        const input *in = &v->in[i];
+        uint8_t *d = NULL;
+        size_t n;
+        uint32_t ty;
+        if (!tween_now(p, in, ms, &d, &n, &ty)) {
+            bb_free(d);
+            continue;
+        }
+        h = fnv(h, d, n);
+        h = fnv(h, (const uint8_t *)&in->type, sizeof in->type);
+        switch (in->type) {
+        case 1: /* kTrackModifierTypeMatrix */
+            if (n >= 36)
+                m[0] = fixed_at(d), m[1] = fixed_at(d + 4), m[2] = fixed_at(d + 12), m[3] = fixed_at(d + 16),
+                m[4] = fixed_at(d + 24), m[5] = fixed_at(d + 28);
+            break;
+        case 2: /* kTrackModifierTypeClip: a rectangle */
+            if (n >= 8) {
+                clipped = true;
+                for (int k = 0; k < 4; k++)
+                    clip[k] = (int16_t)be16(d + k * 2);
+            }
+            break;
+        case 5: /* kTrackModifierTypeGraphicsMode: mode and colour */
+            if (n >= 10) {
+                mode = (int32_t)be32(d);
+                for (int k = 0; k < 3; k++)
+                    op[k] = (uint16_t)be16(d + 4 + k * 2);
+            }
+            break;
+        case 6: case 7: case 11: case 12: case 13: /* a sprite's matrix, mode, image, layer, visibility */
+            if (v->sprite) {
+                static const uint32_t props[14] = { [6] = 1, [7] = 6, [11] = 100, [12] = 5, [13] = 4 };
+                uint8_t val[36];
+                uint32_t vl = in->type == 6 ? 36 : in->type == 7 ? 10 : 2;
+                memset(val, 0, sizeof val);
+                if (in->type == 6 || in->type == 7)
+                    memcpy(val, d, n < vl ? n : vl);
+                else /* a short from whatever number type sends it */
+                    val[0] = (uint8_t)((n >= 4 && ty != 1 ? (int32_t)be32(d) >> (ty == 3 ? 16 : 0) : (int16_t)be16(d)) >> 8),
+                    val[1] = (uint8_t)(n >= 4 && ty != 1 ? (int32_t)be32(d) >> (ty == 3 ? 16 : 0) : (int16_t)be16(d));
+                qt_sprite_set(v->sprite, in->obid, props[in->type], val, vl);
+                sprites = true;
+            }
+            break;
+        }
+        bb_free(d);
+    }
+    if (h == v->mod_hash)
+        return false;
+    v->mod_hash = h;
+    v->a = m[0], v->b = m[1], v->c = m[2], v->d = m[3], v->tx = m[4], v->ty = m[5];
+    v->clipped = clipped;
+    memcpy(v->clip, clip, sizeof clip);
+    v->mode = mode;
+    memcpy(v->op, op, sizeof op);
+    if (sprites && v->rgba)
+        v->drawn = qt_sprite_draw(v->sprite, v->rgba);
+    return true;
+}
+
+/* A visual's picture now, for an effect: RGBA, its size. */
+static const uint8_t *picture_of(const qt_native *p, const visual *u, int *w, int *h)
+{
+    if (u->kind == VIDEO) {
+        *w = p->fw, *h = p->fh;
+        return p->frame && p->decoded >= 0 ? p->frame : NULL;
+    }
+    if (u->kind == VIDEO2) {
+        *w = u->fw, *h = u->fh;
+        return u->frame && u->decoded >= 0 ? u->frame : NULL;
+    }
+    *w = u->tw, *h = u->th;
+    return u->drawn ? u->rgba : NULL;
+}
+
+static uint8_t *scaled(const uint8_t *src, int sw, int sh, int w, int h)
+{
+    uint8_t *o = bb_malloc((size_t)w * (size_t)h * 4, BB_BYTES);
+    for (int y = 0; o && y < h; y++)
+        for (int x = 0; x < w; x++)
+            memcpy(o + ((size_t)y * (size_t)w + (size_t)x) * 4,
+                   src + ((size_t)(y * sh / h) * (size_t)sw + (size_t)(x * sw / w)) * 4, 4);
+    return o;
+}
+
+/* An effect track's frame: its sample's parameters, the point in the
+ * sample, its sources (the tracks its inputs name srcA, srcB, srcC, in
+ * the order of its references where they don't say). */
+static bool effect_to(qt_native *p, visual *v, int64_t ms, bool sources_changed)
+{
+    trak *t = v->t;
+    int64_t mt = media_time(t, p->scale, ms);
+    int64_t k = mt >= 0 && t->nsamples && (t->media_duration <= 0 || mt < t->media_duration) ? sample_at(t, mt) : -1;
+    if (k < 0) {
+        bool was = v->drawn;
+        v->drawn = false;
+        v->shown = -1;
+        return was;
+    }
+    int64_t end = k + 1 < t->nsamples ? t->time[k + 1] : t->media_duration;
+    double at = end > t->time[k] ? (double)(mt - t->time[k]) / (double)(end - t->time[k]) : 0;
+    uint64_t h = fnv(fnv(14695981039346656037u, (const uint8_t *)&k, sizeof k), (const uint8_t *)&at, sizeof at);
+    if (!sources_changed && v->drawn && h == v->mod_hash && v->shown == k)
+        return false;
+    v->mod_hash = h;
+    v->shown = k;
+    uint32_t type = t->vf[t->desc[k] < t->ndescs ? t->desc[k] : 0].format;
+    const uint8_t *src[3] = { NULL, NULL, NULL };
+    uint8_t *own[3] = { NULL, NULL, NULL };
+    int next = 0;
+    for (int i = 0; i < v->nin; i++) {
+        const visual *u = visual_of_id(p, v->in[i].from);
+        uint32_t ds = v->in[i].dtst; /* 'srcA' (or 'srca', as iShell's movies have it), 'srcB', 'srcC' */
+        int letter = (int)((ds & 0xFF) | 0x20) - 'a';
+        int slot = (ds & 0xFFFFFF00u) == 0x73726300u && letter >= 0 && letter < 3 ? letter : next;
+        next = slot + 1;
+        int w, hh;
+        const uint8_t *pic = u ? picture_of(p, u, &w, &hh) : NULL;
+        if (!pic || slot > 2 || w <= 0 || hh <= 0)
+            continue;
+        if (w == v->tw && hh == v->th) {
+            src[slot] = pic;
+        } else {
+            bb_free(own[slot]);
+            src[slot] = own[slot] = scaled(pic, w, hh, v->tw, v->th);
+        }
+    }
+    uint8_t *params = read_at(p, t->offset[k], t->size[k]);
+    uint32_t pn = params ? t->size[k] : 0;
+    if (params)
+        params = as_container(params, &pn);
+    uint8_t *o = icm_effect_apply(type, params, params ? pn : 0, at, src, v->tw, v->th);
+    bb_free(params);
+    for (int i = 0; i < 3; i++)
+        bb_free(own[i]);
+    v->drawn = o != NULL;
+    if (o) {
+        memcpy(v->rgba, o, (size_t)v->tw * (size_t)v->th * 4);
+        bb_free(o);
+    }
+    return true;
 }
 
 static bool composite_frame(qt_native *p, int64_t ms)
@@ -1085,27 +1524,47 @@ static bool composite_frame(qt_native *p, int64_t ms)
     p->dirty = false;
     for (int i = 0; i < p->nvis; i++) {
         visual *v = &p->vis[i];
-        if (v->kind == VIDEO) {
+        if (v->kind == EFFECT)
+            continue;
+        bool now = false;
+        if (v->kind == VIDEO || v->kind == VIDEO2) {
             int64_t mt = media_time(v->t, p->scale, ms);
-            if (mt < 0) /* an empty edit keeps the last picture */
-                continue;
-            int64_t want = picture_at(v->t, mt);
-            if (want != p->decoded) {
-                video_to(p, want);
-                changed = true;
+            int64_t want = mt >= 0 ? picture_at(v->t, mt) : -1; /* an empty edit keeps the last picture */
+            if (want >= 0 && want != (v->kind == VIDEO ? p->decoded : v->decoded)) {
+                if (v->kind == VIDEO)
+                    video_to(p, want);
+                else
+                    video2_to(p, v, want);
+                now = true;
             }
-            continue;
+        } else {
+            int64_t want = showing(p, v->t, ms);
+            if (want != v->shown || !p->composed) {
+                if (v->kind == TEXT)
+                    text_to(p, v, want);
+                else
+                    sprite_to(p, v, want);
+                v->shown = want;
+                v->mod_hash = 0; /* a sprite's modifiers again on the sample's state */
+                now = true;
+            }
         }
-        int64_t want = showing(p, v->t, ms);
-        if (want == v->shown && p->composed)
-            continue;
-        if (v->kind == TEXT)
-            text_to(p, v, want);
-        else
-            sprite_to(p, v, want);
-        v->shown = want;
-        changed = true;
+        if (v->nin && apply_modifiers(p, v, ms))
+            now = true;
+        changed |= now;
     }
+    /* effects after their sources, twice for an effect of an effect */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < p->nvis; i++) {
+            visual *v = &p->vis[i];
+            bool chained = false;
+            for (int k = 0; k < v->nin && !chained; k++) {
+                const visual *u = visual_of_id(p, v->in[k].from);
+                chained = u && u->kind == EFFECT;
+            }
+            if (v->kind == EFFECT && (!pass || chained) && effect_to(p, v, ms, changed))
+                changed = true;
+        }
     if (changed) {
         compose(p);
         p->composed = true;
@@ -1201,6 +1660,29 @@ uint32_t qt_native_sound(qt_native *p, int64_t from_ms, int64_t to_ms, int16_t *
             memcpy(out + (f - fa) * nch, dec + (f - c0) * nch, nch * sizeof *out);
         bb_free(dec);
     }
+    /* tween tracks' volume (8.8) and balance (-128 to 128) */
+    double vol = 1, bal = 0;
+    for (int i = 0; i < p->nsound_in; i++) {
+        uint8_t *d = NULL;
+        size_t n;
+        uint32_t ty;
+        if ((p->sound_in[i].type == 3 || p->sound_in[i].type == 4) && tween_now(p, &p->sound_in[i], from_ms, &d, &n, &ty) &&
+            n >= 2) {
+            double v = ty == 3 && n >= 4 ? fixed_at(d) * 256 : ty == 2 && n >= 4 ? (int32_t)be32(d) : (int16_t)be16(d);
+            if (p->sound_in[i].type == 3)
+                vol = v / 256;
+            else
+                bal = v < -128 ? -1 : v > 128 ? 1 : v / 128;
+        }
+        bb_free(d);
+    }
+    if (vol != 1 || bal != 0)
+        for (uint64_t f = 0; f < fb - fa; f++)
+            for (size_t c = 0; c < nch; c++) {
+                double g = vol * (nch == 2 ? (c == 0 ? (bal > 0 ? 1 - bal : 1) : (bal < 0 ? 1 + bal : 1)) : 1);
+                double x = out[f * nch + c] * g;
+                out[f * nch + c] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+            }
     *pcm = out;
     return (uint32_t)(fb - fa);
 }
@@ -1259,6 +1741,27 @@ void qt_native_text_override(qt_native *p, int track, int64_t sample, const uint
         v->shown = -2;
         p->dirty = true;
     }
+}
+
+uint8_t *qt_native_text_sample(qt_native *p, int track, uint32_t *len)
+{
+    *len = 0;
+    for (int i = 0; p && i < p->nvis; i++) {
+        visual *v = &p->vis[i];
+        if (v->track != track || v->kind != TEXT || v->shown < 0)
+            continue;
+        if (v->alt_for == v->shown && v->alt) {
+            uint8_t *b = bb_malloc(v->alt_len ? v->alt_len : 1, BB_BYTES);
+            if (b)
+                memcpy(b, v->alt, v->alt_len), *len = v->alt_len;
+            return b;
+        }
+        uint8_t *b = read_at(p, v->t->offset[v->shown], v->t->size[v->shown]);
+        if (b)
+            *len = v->t->size[v->shown];
+        return b;
+    }
+    return NULL;
 }
 
 /* The sample of a track showing at ms, and its size (text and sprites). */

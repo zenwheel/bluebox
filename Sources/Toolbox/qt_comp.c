@@ -15,6 +15,8 @@
 
 #include "qt_atoms.h"
 #include "qt_comp.h"
+#include "qt_dref.h"
+#include "qt_wired.h"
 #include "qt_import.h"
 #include "qt_stream.h"
 #include "tb_internal.h"
@@ -227,11 +229,13 @@ void qt_components_reset(void)
         bb_free(slots[i].self);
     memset(slots, 0, sizeof slots);
     qt_udata_reset();
+    qt_dref_reset();
     qt_dhlr_register();
     qt_mhlr_register();
     qt_import_register();
     qt_spriteworld_reset();
     qt_tween_register();
+    qt_wired_forget(NULL);
     qt_movie_controls_reset();
     qt_export_register();
     qt_idh_register();

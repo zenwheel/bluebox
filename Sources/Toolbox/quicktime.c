@@ -30,6 +30,7 @@
  * The movie controller is a component of our own: a play/pause button and a
  * time slider under the movie, with the standard actions and action filters.
  */
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,7 @@ typedef struct {
     gaddr handle;        /* the Movie the application holds */
     qtm_movie *mv;       /* its description */
     char *data_path;     /* the file it came from (its own data's), or NULL */
+    char *file_path;     /* the file NewMovieFromFile opened (an imported one's too), or NULL */
     char *play_path;     /* what VLC plays */
     bool temp_file;      /* play_path is ours to delete */
     qrect box;
@@ -225,6 +227,12 @@ const char *qt_movie_path(const qtm_movie *mv)
 {
     movie *m = movie_of_model(mv);
     return m ? m->data_path : NULL;
+}
+
+const char *qt_movie_file(const qtm_movie *mv)
+{
+    movie *m = movie_of_model(mv);
+    return !m ? NULL : m->file_path ? m->file_path : m->data_path;
 }
 
 void qt_movie_set_path(qtm_movie *mv, const char *path)
@@ -618,6 +626,7 @@ static void free_movie(movie *m)
     qtm_free(m->mv);
     bb_free(m->moov);
     bb_free(m->data_path);
+    bb_free(m->file_path);
     if (m->player)
         qt_vlc_close(m->player);
     if (m->temp_file && m->play_path)
@@ -1332,8 +1341,12 @@ int16_t tb_NewMovieFromFile(gaddr moviep, int16_t refnum, gaddr resid, gaddr res
     /* QuickTime 3 opens files that aren't movies (pictures, sounds, MIDI)
      * through a movie importer, when one of ours takes the file */
     int16_t err = open_movie(path, &id, 0, false, moviep);
-    if (err == noMovieFound && qt_import_file_as_movie(path, moviep, flags) == noErr)
+    if (err == noMovieFound && qt_import_file_as_movie(path, moviep, flags) == noErr) {
+        movie *m = movie_of(rd32(moviep)); /* where it came from, for what's beside it (wired URLs) */
+        if (m && !m->file_path)
+            m->file_path = bb_strdup(path);
         return set_error(noErr);
+    }
     if (!err && (flags & newMovieActive))
         movie_of(rd32(moviep))->active = true;
     if (!err && resid)
@@ -2938,6 +2951,114 @@ static void place(controller *c, qrect r)
     c->bounds = (qrect){ r.top, r.left, (int16_t)(r.top + h + bar), (int16_t)(r.left + bw) };
 }
 
+/* ---- What wired actions ask of a movie's controller (qt_wired.c) ---- */
+
+static controller *controller_of_movie(gaddr mh)
+{
+    for (int i = 0; mh && i < MAX_CONTROLLERS; i++)
+        if (controllers[i].used && controllers[i].movie == mh)
+            return &controllers[i];
+    return NULL;
+}
+
+bool qt_movie_mc_action(gaddr mh, int16_t action, gaddr params)
+{
+    controller *c = controller_of_movie(mh);
+    return c && filter(c, action, params);
+}
+
+void qt_movie_midi(gaddr mh, const machine_midi_event *events, int n)
+{
+    movie *m = movie_of(mh);
+    if (m && n > 0)
+        sound_host_midi(sound_id(m), events, n);
+}
+
+/* A wired GoToURL: "<url>" or "url", with " T<target>" after it.  The
+ * program's action filter sees it first (mcActionLinkToURL); a movie on
+ * this machine for the target "myself" (or "quicktimeplayer") takes the
+ * movie's place in its controller; anything else goes to the host's
+ * handler for it, as QuickTime's Internet Config did.  Nothing is fetched
+ * from the network here. */
+bool qt_movie_go_to_url(gaddr mh, const char *text)
+{
+    char url[1024], target[64] = "";
+    const char *p = text;
+    while (*p == ' ')
+        p++;
+    size_t n = 0;
+    if (*p == '<') {
+        for (p++; *p && *p != '>' && n < sizeof url - 1; p++)
+            url[n++] = *p;
+        if (*p == '>')
+            p++;
+    } else {
+        for (; *p && *p != ' ' && n < sizeof url - 1; p++)
+            url[n++] = *p;
+    }
+    url[n] = 0;
+    const char *t = strstr(p, "T<");
+    if (t) {
+        size_t k = 0;
+        for (t += 2; *t && *t != '>' && k < sizeof target - 1; t++)
+            target[k++] = (char)tolower((unsigned char)*t);
+        target[k] = 0;
+    }
+    if (!n)
+        return false;
+    controller *c = controller_of_movie(mh);
+    gaddr h = tb_NewHandle((int32_t)n + 1, false, false);
+    if (h && rd32(h))
+        gput(rd32(h), url, (uint32_t)n + 1);
+    bool handled = c && filter(c, 59 /* mcActionLinkToURL */, h);
+    /* a local file: an absolute path, file:, or a path beside the movie */
+    char path[2048] = "";
+    bool remote = strstr(url, "://") && strncmp(url, "file://", 7);
+    if (!handled && !remote && strncmp(url, "mailto:", 7)) {
+        const char *u = !strncmp(url, "file://", 7) ? url + 7 : !strncmp(url, "file:", 5) ? url + 5 : url;
+        movie *m = movie_of(mh);
+        const char *here = m ? qt_movie_file(m->mv) : NULL;
+        if (*u == '/' || !here || !*here) {
+            snprintf(path, sizeof path, "%s", u);
+        } else {
+            const char *slash = strrchr(here, '/');
+            snprintf(path, sizeof path, "%.*s/%s", slash ? (int)(slash - here) : 0, here, u);
+        }
+        for (char *q = path; *q; q++) /* %20 and the like */
+            if (q[0] == '%' && isxdigit((unsigned char)q[1]) && isxdigit((unsigned char)q[2])) {
+                char hex[3] = { q[1], q[2], 0 };
+                *q = (char)strtol(hex, NULL, 16);
+                memmove(q + 1, q + 3, strlen(q + 3) + 1);
+            }
+    }
+    if (!handled && path[0] && c && (!strcmp(target, "myself") || !strcmp(target, "quicktimeplayer") || !target[0])) {
+        uint32_t len = 0;
+        int16_t id = 0;
+        uint8_t *moov = moov_resource(path, &id, &len);
+        if (!moov)
+            moov = moov_in_data(path, 0, &len);
+        if (moov)
+            moov = uncompress_moov(moov, &len);
+        gaddr out = tb_NewPtr(4, false, true);
+        if (moov && qt_movie_from_bytes(moov, len, path, out, 1 /* newMovieActive */) == noErr && rd32(out)) {
+            qrect at = c->bounds;
+            c->movie = rd32(out);
+            place(c, at);
+            if (movie_of(c->movie))
+                tb_SetMovieGWorld((int32_t)c->movie, (int32_t)c->port, 0);
+            handled = true;
+            LOGF(LOG_UNIMPL, "wired: GoToURL %s in the movie's place\n", path);
+        }
+        bb_free(moov);
+        tb_DisposePtr(out);
+    }
+    if (!handled && h && rd32(h)) /* the host's, as Internet Config's launching */
+        handled = ic_launch_url(rd32(h), (int32_t)n, 0, (int32_t)n) == noErr;
+    if (h)
+        tb_DisposeHandle(h);
+    return handled;
+}
+
 /* ComponentResult (params, storage): params are flags, size, what, then the
  * arguments last first, then the controller. */
 static void mc_entry(cpu68k *cpu, uint16_t tw)
@@ -3149,7 +3270,7 @@ static void mc_entry(cpu68k *cpu, uint16_t tw)
             case 92: if (p) wr8(p, m && m->active); break;         /* mcActionGetMovieActive */
             case 62: case 66: case 85: break;                      /* internal ones and app messages */
             case 63: case 64: case 72: case 73: case 74: case 75: case 76: case 78: case 79: case 81: case 89:
-            case 70: /* wired actions, expressions and scripts: none in our movies' playing */
+            case 70: /* wired actions, expressions and scripts: ours run in the movie itself (qt_wired.c) */
                 result = 0;
                 break;
             default: break;

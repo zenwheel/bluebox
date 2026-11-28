@@ -275,6 +275,45 @@ static void read_pixels(gaddr gw, int w, int h, uint32_t *out)
             out[(size_t)y * (size_t)w + (size_t)x] = rd32(base + (uint32_t)y * row + (uint32_t)x * 4) & 0xFFFFFF;
 }
 
+int qt_text_offset_at(qt_text *t, const uint8_t *data, uint32_t len, int x, int y)
+{
+    sample s;
+    if (!g_mem || !parse_sample(data, len, &s) || x < 0 || y < 0 || x >= t->w || y >= t->h)
+        return -1;
+    qrect box = s.has_box ? s.box : t->box;
+    if (qrect_empty(box))
+        box = (qrect){ 0, 0, (int16_t)t->h, (int16_t)t->w };
+    if (y < box.top || y >= box.bottom || x < box.left || x >= box.right)
+        return -1;
+    gaddr saved = tb_NewPtr(8, false, true), gwp = tb_NewPtr(4, false, true), r = tb_NewPtr(16, false, true);
+    qrect_put(r, (qrect){ 0, 0, (int16_t)t->h, (int16_t)t->w });
+    tb_GetGWorld(saved, saved + 4);
+    int off = -1;
+    if (!tb_NewGWorld(gwp, 32, r, 0, 0, 0) && rd32(gwp)) {
+        tb_SetGWorld(rd32(gwp), 0);
+        qrect_put(r, box);
+        qrect_put(r + 8, box);
+        gaddr teh = tb_TEStyleNew(r, r + 8);
+        gaddr scrap = style_scrap(t, &s, false);
+        gaddr text = tb_NewPtr(s.len > 0 ? s.len : 1, false, false);
+        if (s.len > 0)
+            gput(text, s.text, (uint32_t)s.len);
+        tb_TESetAlignment(t->just, teh);
+        tb_TEStyleInsert(text, s.len, scrap, teh);
+        off = tb_TEGetOffset((uint32_t)(uint16_t)y << 16 | (uint16_t)x, teh);
+        if (scrap)
+            tb_DisposeHandle(scrap);
+        tb_TEDispose(teh);
+        tb_DisposePtr(text);
+        tb_SetGWorld(rd32(saved), rd32(saved + 4));
+        tb_DisposeGWorld(rd32(gwp));
+    }
+    tb_DisposePtr(saved);
+    tb_DisposePtr(gwp);
+    tb_DisposePtr(r);
+    return off;
+}
+
 bool qt_text_draw(qt_text *t, const uint8_t *data, uint32_t len, uint8_t *rgba)
 {
     sample s;

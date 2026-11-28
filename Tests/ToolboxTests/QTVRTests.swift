@@ -707,5 +707,39 @@ extension BlueBox {
             #expect(rd32(sizes + 8) == UInt32(W * H * 4))
             tb_DisposeMovie(movie)
         }
+
+        /// Wired actions on a panorama: its pan angle set and read back,
+        /// the default view, hot spots shown.
+        @Test func wiredActions() {
+            qtMachine()
+            let movie = makePanorama()
+            let track = vrCall("QTVRGetQTVRTrack", [movie, 1]).r
+            let out = tb_NewPtr(16, false, true)
+            #expect(vrCall("QTVRGetQTVRInstance", [out, track, 0]).r == 0)
+            func a(_ id: UInt32, _ which: UInt32, _ parms: [[UInt8]]) -> [UInt8] {
+                atom("actn", id, atom("whic", 1, be32(which)) + parms.enumerated().map { atom("parm", UInt32($0.offset + 1), $0.element) }.flatMap { $0 },
+                     children: 1 + parms.count)
+            }
+            func operand(_ type: UInt32) -> [UInt8] {
+                atom("expr", 1, atom("oprn", 1, be32(20) + be32(type) + be32(1) + [0, 0, 0, 0] + be32(0), children: 1), children: 1)
+            }
+            func setVar(_ id: UInt32, _ v: [UInt8]) -> [UInt8] {
+                atom("actn", id, atom("whic", 1, be32(7168)) + atom("parm", 1, be32(id)) + atom("parm", 2, v, children: 1), children: 3)
+            }
+            let actions = [a(1, 4096, [bef(120)]), setVar(2, operand(4096)), a(3, 4102, [[1]]), setVar(4, operand(4100)),
+                           a(5, 4099, []), setVar(6, operand(4096))]
+            let bytes = container(actions)
+            let mv = qt_movie_model(movie)
+            var vars = [Float](repeating: 0, count: 8), ids = [UInt32](repeating: 0, count: 8)
+            var n: Int32 = 0
+            var at = 32
+            for x in actions {
+                _ = qt_wired_execute(mv, movie, nil, 0, bytes, UInt32(bytes.count), UInt32(at), &vars, &ids, &n, 8)
+                at += x.count
+            }
+            let v = Dictionary(uniqueKeysWithValues: (0..<Int(n)).map { (ids[$0], vars[$0]) })
+            #expect(abs((v[2] ?? 0) - 120) < 0.01 && v[4] == 1 && abs((v[6] ?? 0) - 90) < 0.01)
+            tb_DisposeMovie(movie)
+        }
     }
 }

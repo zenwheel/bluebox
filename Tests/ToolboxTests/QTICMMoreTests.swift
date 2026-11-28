@@ -269,5 +269,115 @@ extension BlueBox {
             #expect(tb_QTDismissStandardParameterDialog(d) == 0)
             #expect(tb_QTDismissStandardParameterDialog(d) != 0)
         }
+
+        private func atomBytes(_ type: String, _ id: Int, _ children: [[UInt8]]? = nil, data: [UInt8] = []) -> [UInt8] {
+            let body = children?.flatMap { $0 } ?? data
+            return be32(UInt32(20 + body.count)) + Array(type.utf8) + be32(UInt32(id)) + be16(0)
+                + be16(children?.count ?? 0) + be32(0) + body
+        }
+        private func params(_ kids: [[UInt8]]) -> [UInt8] { [UInt8](repeating: 0, count: 12) + atomBytes("sean", 1, kids) }
+
+        /// Effects' parameter descriptions: an 'atms' resource as an atom
+        /// container (a tween in a default among them), ours as components
+        /// give them, and the parameters' values, a tween's taken at the
+        /// point the effect has reached.
+        @Test func parameterDescriptionsAndValues() throws {
+            machine()
+            // an 'atms' of two atoms: 'type' with four items, 'dflt' with a tween in it
+            func item(_ t: String, _ v: String) -> [UInt8] { Array(t.utf8) + [UInt8(v.utf8.count)] + Array(v.utf8) }
+            let r = be32(2) + Array("type".utf8) + be32(3) + be32(0) + be32(4) + item("osty", "CtrX") + item("long", "3")
+                + item("long", "0") + item("str ", "Center X")
+                + Array("dflt".utf8) + be32(3) + be32(2) + be32(0)
+                + Array("twnt".utf8) + be32(1) + be32(0) + be32(1) + item("long", "11")
+                + Array("data".utf8) + be32(1) + be32(0) + be32(2) + item("doub", "1.0") + item("doub", "2.5")
+            var n = 0
+            let c = try #require(r.withUnsafeBufferPointer { qt_atms_container($0.baseAddress, $0.count, &n) })
+            defer { bb_free(c) }
+            let bytes = Array(UnsafeBufferPointer(start: c, count: n))
+            let type = qta_find(c, n, 0, fourCC("type"), 3)
+            var len: UInt32 = 0
+            let td = try #require(qta_data(c, n, type, &len))
+            #expect(len == 4 + 4 + 4 + 9 && td[0] == UInt8(ascii: "C") && td[12] == 8 && td[13] == UInt8(ascii: "C"))
+            let dflt = qta_find(c, n, 0, fourCC("dflt"), 3)
+            #expect(qta_count(c, n, dflt, 0) == 2)
+            // the tween, half way: 1.75
+            #expect(abs(qt_effect_number(c, n, fourCC("dflt"), 0.5, 0, false) - 1.75) < 1e-9)
+            #expect(bytes.count == n)
+            // fire's description, from its component
+            let eff = components_find_next(0, fourCC("eff "), fourCC("fire"), 0)
+            let ci = components_open(eff)
+            let out = tb_NewPtr(4, false, true)
+            #expect(qtCall("ImageCodecGetParameterList", [ci, out]) == 0)
+            let h = rd32(out)
+            let size = Int(tb_GetHandleSize(h))
+            var d = [UInt8](repeating: 0, count: size)
+            gget(&d, rd32(h), UInt32(size))
+            let what = qta_find(d, size, 0, fourCC("what"), 1)
+            #expect(Array(UnsafeBufferPointer(start: qta_data(d, size, what, &len), count: 4)) == Array("fire".utf8))
+            #expect(qta_count(d, size, 0, fourCC("type")) == 5)
+            #expect(qtCall("ImageCodecGetParameterListHandle", [ci, out]) == 0 && tb_GetHandleSize(rd32(out)) > 100)
+            components_close(ci)
+            // values: a long, a colour, and a long tweened 0 to 100
+            let ps = params([atomBytes("sprd", 1, data: be32(200)), atomBytes("colr", 1, data: be16(0xFFFF) + be16(0) + be16(0)),
+                             atomBytes("solr", 1, [atomBytes("twnt", 1, data: be32(2)), atomBytes("data", 1, data: be32(0) + be32(100))])])
+            #expect(qt_effect_number(ps, ps.count, fourCC("sprd"), 0, 0, false) == 200)
+            #expect(qt_effect_number(ps, ps.count, fourCC("solr"), 0.25, 0, false) == 25)
+            #expect(qt_effect_number(ps, ps.count, fourCC("none"), 0.25, 7, false) == 7)
+            var rgb: [UInt16] = [0, 0, 0]
+            #expect(qt_effect_color(ps, ps.count, fourCC("colr"), 0, &rgb) && rgb == [0xFFFF, 0, 0])
+            // parameters change what an effect draws: a red key shows B over A's red
+            let red: UInt32 = 0xFFFF_0000, green: UInt32 = 0xFF00_FF00
+            #expect(effectFrame("ckey", 50, [("srcA", red), ("srcB", green)], params: ps) == (0, 255, 0))
+            #expect(effectFrame("ckey", 50, [("srcA", red), ("srcB", green)]) == (255, 0, 0))
+            // a wipe from top to bottom: half way, the top rows are B
+            let down = params([atomBytes("wpID", 1, data: be32(2))])
+            #expect(effectFrame("smpt", 50, [("srcA", red), ("srcB", green)], params: down) == (0, 255, 0))
+            // brightness down
+            let dim = params([atomBytes("brig", 1, data: be32(UInt32(bitPattern: -100)))])
+            #expect(effectFrame("brco", 50, [("srcA", 0xFFFF_FFFF)], params: dim) == (155, 155, 155))
+        }
+
+        /// The travelling matte: B where the matte (srcC) is white, A where it is black.
+        @Test func travellingMatte() {
+            machine()
+            let red: UInt32 = 0xFFFF_0000, blue: UInt32 = 0xFF00_00FF
+            #expect(effectFrame("trav", 50, [("srcA", red), ("srcB", blue), ("srcC", 0xFFFF_FFFF)]) == (0, 0, 255))
+            #expect(effectFrame("trav", 50, [("srcA", red), ("srcB", blue), ("srcC", 0xFF00_0000)]) == (255, 0, 0))
+            let grey = effectFrame("trav", 50, [("srcA", red), ("srcB", blue), ("srcC", 0xFF80_8080)])
+            #expect(abs(grey.0 - 127) < 3 && abs(grey.2 - 128) < 3)
+            let list = tb_NewPtr(4, false, true)
+            #expect(tb_QTGetEffectsList(list, 3, 3, 0) == 0)
+            #expect(qtCall("QTCountChildrenOfType", [rd32(list), 0, fourCC("type")]) == 1)
+        }
+
+        /// The dialog shows the chosen effect's parameters and gives back
+        /// what was typed: fire alone, its spread rate changed.
+        @Test func parameterDialogEditsParameters() {
+            machine()
+            let list = tb_NewPtr(4, false, true), params = tb_NewPtr(4, false, true)
+            #expect(tb_QTNewAtomContainer(list) == 0 && tb_QTNewAtomContainer(params) == 0)
+            let t = tb_NewPtr(4, false, true)
+            wr32(t, fourCC("fire"))
+            #expect(tb_QTInsertChild(Int32(bitPattern: rd32(list)), 0, Int32(bitPattern: fourCC("type")), 1, 0, 4, t, 0) == 0)
+            let dlg = tb_NewPtr(4, false, true)
+            #expect(tb_QTCreateStandardParameterDialog(Int32(bitPattern: rd32(list)), Int32(bitPattern: rd32(params)), 0, dlg) == 0)
+            let d = rd32(dlg)
+            #expect(tb_CountDITL(d) == 3 + 10) // OK, Cancel, the title; five parameters, a label and a field each
+            // the first parameter's field: "Spread Rate", 128 by default; typed over with 200
+            let it = tb_NewPtr(16, false, true), s = tb_NewPtr(256, false, true)
+            tb_GetDialogItem(d, 5, it, it + 4, it + 8)
+            tb_GetDialogItemText(rd32(it + 4), s)
+            #expect(pstring(at: s) == "128")
+            wr8(s, 3); wr8(s + 1, UInt8(ascii: "2")); wr8(s + 2, UInt8(ascii: "0")); wr8(s + 3, UInt8(ascii: "0"))
+            tb_SetDialogItemText(rd32(it + 4), s)
+            #expect(tb_QTStandardParameterDialogDoAction(Int32(bitPattern: d), 1, 0) == 0)
+            let p = Int32(bitPattern: rd32(params))
+            let sprd = tb_QTFindChildByID(p, 0, Int32(bitPattern: fourCC("sprd")), 1, 0)
+            let v = tb_NewPtr(8, false, true)
+            #expect(sprd != 0 && tb_QTCopyAtomDataToPtr(p, sprd, 1, 4, v, v + 4) == 0 && rd32(v) == 200)
+            let rotc = tb_QTFindChildByID(p, 0, Int32(bitPattern: fourCC("rotc")), 5, 0)
+            #expect(rotc != 0 && tb_QTCopyAtomDataToPtr(p, rotc, 1, 8, v, v + 4) == 0 && rd32(v + 4) == 8)
+            #expect(tb_QTDismissStandardParameterDialog(Int32(bitPattern: d)) == 0)
+        }
     }
 }

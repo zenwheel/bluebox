@@ -116,7 +116,31 @@ bool icm_is_effect(uint32_t type);
 /* The effects as 'eff ' components, registered at each run's start. */
 void icm_effect_components_register(void);
 uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t size, gaddr frameTime, int *w, int *h);
+/* An effect's frame from host images: its sources (RGBA, W x H; srcA,
+ * srcB and a matte, NULL where there is none) and parameters (an atom
+ * container's bytes) t of the way through it; malloc'd, NULL if it isn't
+ * an effect or lacks a source.  How many sources an effect takes, -1 if
+ * the type isn't one. */
+uint8_t *icm_effect_apply(uint32_t type, const uint8_t *params, size_t pn, double t, const uint8_t *const src[3], int W,
+                          int H);
+int icm_effect_sources(uint32_t type);
+bool icm_effect_name(uint32_t type, char *out, size_t n);
+/* Effects' parameters (qt_effect_params.c): an 'atms' resource as an atom
+ * container (malloc'd); one of our effects' description in that form; a
+ * description into a new handle (*out), as an 'atms' or a container; a
+ * parameter's number or colour at the point t (a tween over the effect,
+ * or its value), the default without one; an effect component's
+ * standard dialog calls; the dialogs gone at a run's start. */
+uint8_t *qt_atms_container(const uint8_t *r, size_t n, size_t *len);
+uint8_t *qt_effect_atms(uint32_t type, size_t *len);
+int32_t qt_effect_parameter_list(uint32_t type, gaddr out, bool as_atms);
+double qt_effect_number(const uint8_t *c, size_t n, uint32_t type, double t, double dflt, bool fixed);
+bool qt_effect_color(const uint8_t *c, size_t n, uint32_t type, double t, uint16_t rgb[3]);
+int32_t qt_effect_codec_dialog(uint32_t type, uint32_t what, const uint32_t *a);
+void qt_effect_dialogs_reset(void);
 void icm_sources_drop(int32_t seq);
+/* The projective map (row vectors) of one quadrilateral onto another. */
+bool icm_quad_map(const double s[4][2], const double d[4][2], double m[3][3]);
 void icm_more_reset(void);
 /* A picture drawn at w by h on white (RGBA, malloc'd). */
 uint8_t *icm_picture_rgba(gaddr pic, int w, int h);

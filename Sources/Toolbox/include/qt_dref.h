@@ -45,4 +45,7 @@ gaddr qt_dref_for_path(const char *path);
 /* Its file's host path, if it names one. */
 bool qt_dref_path(uint32_t type, const uint8_t *data, uint32_t len, const char *self_path, char *out, size_t outsize);
 
+/* A new run: the File Manager transfers' buffer went with the old heap. */
+void qt_dref_reset(void);
+
 #endif

@@ -17,6 +17,10 @@ void qt_text_free(qt_text *t);
  * displayed.  Draws with QuickDraw in guest memory: call from the Toolbox. */
 bool qt_text_draw(qt_text *t, const uint8_t *sample, uint32_t len, uint8_t *rgba);
 
+/* The character offset at a point of the track (its sample's text laid
+ * out as drawn), -1 outside the text box. */
+int qt_text_offset_at(qt_text *t, const uint8_t *sample, uint32_t len, int x, int y);
+
 /* The description's display flags, justification, background and text
  * box, as changed at run time. */
 uint32_t qt_text_flags(const qt_text *t);
