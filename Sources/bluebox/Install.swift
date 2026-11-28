@@ -96,7 +96,7 @@ func programTerminology(app: String, launch: Bool? = nil) -> Terminology? {
 /// run headless for a moment; nil if it has no handler for it.
 private func runningTerminology(app: String) -> Terminology? {
     guard let me = Bundle.main.executableURL?.resolvingSymlinksInPath().path else { return nil }
-    let out = NSTemporaryDirectory() + "bluebox-aete-\(getpid()).bin"
+    let out = HostTemp.path("aete") + ".bin"
     defer { try? FileManager.default.removeItem(atPath: out) }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: me)

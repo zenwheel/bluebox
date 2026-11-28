@@ -8,7 +8,7 @@ extension BlueBox {
     @Suite(.serialized) struct Registry {
         /// A registry of its own in a temporary folder, removed after.
         func withRegistry(_ body: (ProgramRegistry) throws -> Void) rethrows {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-registry-\(UUID().uuidString)").path
+            let root = testTempRoot.appendingPathComponent("bluebox-registry-\(UUID().uuidString)").path
             defer { try? FileManager.default.removeItem(atPath: root) }
             try body(ProgramRegistry(library: root + "/Blue Box/Library"))
         }

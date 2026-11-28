@@ -14,7 +14,7 @@ extension BlueBox {
     /// snapshots.
     @Suite(.serialized) struct Hibernation {
         func withFolder(_ body: (String) throws -> Void) rethrows {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-hibernation-\(UUID().uuidString)").path
+            let root = testTempRoot.appendingPathComponent("bluebox-hibernation-\(UUID().uuidString)").path
             try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(atPath: root) }
             try body(root)

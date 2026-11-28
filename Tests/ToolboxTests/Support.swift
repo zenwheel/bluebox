@@ -103,10 +103,70 @@ func guestPString(_ s: String, at addr: UInt32) {
 func memErr() -> Int16 { Int16(bitPattern: rd16(UInt32(LM_MemErr))) }
 func resErr() -> Int16 { Int16(bitPattern: rd16(UInt32(LM_ResErr))) }
 
+/// Where this test process keeps its temporary files and folders:
+/// $TMPDIR/bbt-PID for files, and $TMPDIR/bbt-PID-XXXXXXXX for each
+/// `tempDir()` (as shallow as the Toolbox's host folder chain needs: a
+/// deeper one changes what a volume shows).  All are removed when the
+/// process ends (at exit, or on a signal), and those of test processes
+/// that died without doing so are removed by the next one, so a test run
+/// leaves nothing behind.  TMPDIR points at the first for the process, so
+/// the Toolbox's own temporary files (movie copies, share caches, sockets)
+/// land there too.
+enum TestTemp {
+    static let root: URL = {
+        let fm = FileManager.default
+        // (not the TMPDIR variable: some tests care whether the path is the
+        // per-user folder under /var, as before)
+        let tmp = FileManager.default.temporaryDirectory
+        // Folders of test processes that are gone.
+        for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? [] where name.hasPrefix("bbt-") {
+            if let pid = pid_t(name.dropFirst(4).prefix { $0 != "-" }), kill(pid, 0) != 0, errno == ESRCH {
+                try? fm.removeItem(at: tmp.appendingPathComponent(name))
+            }
+        }
+        let url = tmp.appendingPathComponent("bbt-\(getpid())")
+        try? fm.createDirectory(at: url, withIntermediateDirectories: true)
+        testTempBase = strdup(tmp.path)
+        atexit { removeAllTestTemp() }
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal(sig) { s in
+                removeAllTestTemp()
+                signal(s, SIG_DFL)
+                raise(s)
+            }
+        }
+        setenv("TMPDIR", url.path, 1)
+        return url
+    }()
+}
+
+nonisolated(unsafe) private var testTempBase: UnsafeMutablePointer<CChar>?
+
+/// Every folder this process made: the root and each tempDir().
+private func removeAllTestTemp() {
+    guard let base = testTempBase else { return }
+    let prefix = "bbt-\(getpid())"
+    if let d = opendir(base) {
+        while let e = readdir(d) {
+            let name = withUnsafePointer(to: &e.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: 1024) { String(cString: $0) } }
+            if name == prefix || name.hasPrefix(prefix + "-") {
+                nftw(String(cString: base) + "/" + name, { p, _, _, _ in remove(p) }, 32, FTW_DEPTH | FTW_PHYS)
+            }
+        }
+        closedir(d)
+    }
+}
+
+/// The folder for this process's temporary files (see TestTemp).
+var testTempRoot: URL { TestTemp.root }
+
+/// A fresh, empty folder, removed when the test process ends.
 func tempDir() -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-tests-\(UUID().uuidString)")
-    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return url
+    _ = TestTemp.root
+    let dir = URL(fileURLWithPath: String(cString: testTempBase!))
+        .appendingPathComponent("bbt-\(getpid())-\(UUID().uuidString.prefix(8))")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
 }
 
 /// Launch a minimal application (it never needs to run) with extra resources,
@@ -170,4 +230,13 @@ func initToolbox() -> UInt32 {
     let port = tb_NewPtr(Int32(GrafPort_SIZEOF), false, true)
     tb_OpenPort(port)
     return port
+}
+
+/// This process's folder of Apple event sockets (the one `aem_socket_folder`
+/// names), if it has an entry for this process: found by its known path, not
+/// by listing the temporary folder.
+func ownSocketFolder() -> String? {
+    let folder = String(cString: aem_socket_folder())
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+    return names.contains { $0.hasPrefix("\(getpid()).") } ? folder : nil
 }

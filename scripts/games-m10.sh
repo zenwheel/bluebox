@@ -22,8 +22,10 @@ mkdir -p "$work"
 # One run: prints "<stop> <seconds>".
 run() {
 	home=$(mktemp -d "$work/home.XXXXXX")
+	trap 'rm -rf "$home"' EXIT INT TERM
 	out=$(HOME="$home" /usr/bin/time -p "$bin" run "$1" "$2" ${3:+"$3"} --headless --census --max "$max" 2>&1) || true
 	rm -rf "$home"
+	trap - EXIT INT TERM
 	secs=$(printf '%s\n' "$out" | sed -n 's/^real \([0-9.]*\)$/\1/p' | tail -n 1)
 	if printf '%s\n' "$out" | grep -q 'waiting for input'; then
 		stop=input

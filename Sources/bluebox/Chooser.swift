@@ -49,7 +49,7 @@ func hostPrinterNames() -> [String] {
 /// A PDF printed on a host printer CUPS knows but AppKit doesn't (one on
 /// the network not set up): lp, without a panel.
 func printWithLP(_ pdf: Data, printer: String, title: String, copies: Int) -> Bool {
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-print-\(getpid()).pdf")
+    let tmp = URL(fileURLWithPath: HostTemp.path("print") + ".pdf")
     guard (try? pdf.write(to: tmp)) != nil else { return false }
     defer { try? FileManager.default.removeItem(at: tmp) }
     let p = Process()

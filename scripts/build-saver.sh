@@ -68,6 +68,7 @@ EOF
 
 # System Settings' thumbnail: Blue Box's icon on black.
 icons=$(mktemp -d)
+trap 'rm -rf "$icons"' EXIT INT TERM
 "$icontool" make-iconset "$icons/Blue Box.iconset" >/dev/null
 sips -Z 50 "$icons/Blue Box.iconset/icon_128x128.png" --out "$icons/small.png" >/dev/null
 sips -p 58 90 --padColor 000000 "$icons/small.png" --out "$saver/Contents/Resources/thumbnail.png" >/dev/null

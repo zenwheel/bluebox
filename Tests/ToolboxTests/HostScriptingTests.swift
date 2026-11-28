@@ -94,7 +94,7 @@ private func validates(_ sdef: String) -> Bool? {
     guard FileManager.default.fileExists(atPath: dtd), FileManager.default.isExecutableFile(atPath: lint) else {
         return nil
     }
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-test-\(UUID().uuidString).sdef")
+    let file = testTempRoot.appendingPathComponent("bluebox-test-\(UUID().uuidString).sdef")
     try? Data(sdef.utf8).write(to: file)
     defer { try? FileManager.default.removeItem(at: file) }
     let p = Process()
@@ -407,7 +407,7 @@ extension BlueBox {
         @Test func filesArriveAsFSSpecs() throws {
             launchTestApp(sizeFlags: 0x0040)
             guestStack()
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-ae-\(UUID().uuidString)")
+            let dir = testTempRoot.appendingPathComponent("bluebox-ae-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: dir) }
             let file = dir.appendingPathComponent("Letter")

@@ -556,7 +556,8 @@ func isUDIF(_ path: String) -> Bool {
 
 /// Convert a UDIF image to a raw one (hdiutil on macOS, dmg2img elsewhere).
 private func rawFromUDIF(_ path: String) throws -> String {
-    let out = NSTemporaryDirectory() + "bluebox-udif-\(UUID().uuidString).img"
+    let out = HostTemp.path("udif") + ".img"
+    HostTemp.adopt(out + ".cdr")
     let p = Process()
     #if os(macOS)
     p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")

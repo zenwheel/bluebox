@@ -254,7 +254,7 @@ import Testing
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = home
         env["BLUEBOX_LIBRARY"] = nil
-        env["TMPDIR"] = NSTemporaryDirectory()
+        env["TMPDIR"] = testTempRoot.path
         p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe

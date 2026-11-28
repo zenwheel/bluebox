@@ -203,7 +203,7 @@ import Testing
             ["number": 8, "title": "c", "body": body("### Option\n\ndepth\n\n### Value\n\n4\n\n")],
             ["number": 9, "title": "d", "body": "no report here"],
         ]
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("compat-reports-\(getpid())")
+        let dir = testTempRoot.appendingPathComponent("compat-reports-\(getpid())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let sample = dir.appendingPathComponent("issues.json")

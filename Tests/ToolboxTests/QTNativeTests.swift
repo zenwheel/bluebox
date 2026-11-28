@@ -29,7 +29,7 @@ import Toolbox
     @Test func editsReorderTheMedia() throws {
         let red: [UInt8] = [255, 255, 0, 0], blue: [UInt8] = [255, 0, 0, 255]
         let data = Array(repeating: red, count: 4).flatMap { $0 } + Array(repeating: blue, count: 4).flatMap { $0 }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-qtedit-\(getpid()).mov")
+        let url = testTempRoot.appendingPathComponent("bluebox-qtedit-\(getpid()).mov")
         try Data(data).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let video = trak(handler: "vide", scale: 600, duration: 1200,
@@ -73,7 +73,7 @@ import Toolbox
     @Test func displayOffsetsReorderFrames() throws {
         let red: [UInt8] = [255, 255, 0, 0], green: [UInt8] = [255, 0, 255, 0], blue: [UInt8] = [255, 0, 0, 255]
         let data = [red, blue, green].flatMap { c in Array(repeating: c, count: 4).flatMap { $0 } }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-qtctts-\(getpid()).mov")
+        let url = testTempRoot.appendingPathComponent("bluebox-qtctts-\(getpid()).mov")
         try Data(data).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let ctts = full("ctts", be32(3) + be32(1) + be32(0) + be32(1) + be32(600) + be32(1) + be32(-600 & 0xFFFF_FFFF))
@@ -110,7 +110,7 @@ import Toolbox
         var data = Array(repeating: red, count: 4).flatMap { $0 } + Array(repeating: blue, count: 4).flatMap { $0 }
         let soundAt = data.count
         for i in 0..<8000 { data += be16(i & 0x7FFF) }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-qtnative-\(getpid()).mov")
+        let url = testTempRoot.appendingPathComponent("bluebox-qtnative-\(getpid()).mov")
         try Data(data).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
 

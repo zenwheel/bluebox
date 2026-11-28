@@ -23,7 +23,7 @@ private let fontTypes: [UInt32] = [0x464F_4E44 /* FOND */, 0x4E46_4E54 /* NFNT *
 /// Returns the names of the files added.
 func importFonts(fromImage path: String) throws -> [String] {
     let fm = FileManager.default
-    let work = NSTemporaryDirectory() + "bluebox-fonts-\(UUID().uuidString)"
+    let work = HostTemp.path("fonts")
     try fm.createDirectory(atPath: work, withIntermediateDirectories: true)
     defer { try? fm.removeItem(atPath: work) }
     var image = path

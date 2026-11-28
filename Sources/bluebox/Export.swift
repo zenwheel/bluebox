@@ -336,7 +336,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
     }
 
     // Signed from the inside out, then checked.
-    let entitlements = NSTemporaryDirectory() + "bluebox-export-\(UUID().uuidString).entitlements"
+    let entitlements = HostTemp.path("export") + ".entitlements"
     defer { try? fm.removeItem(atPath: entitlements) }
     do { try Data(ExportSigning.entitlements.utf8).write(to: URL(fileURLWithPath: entitlements)) } catch {
         try? fm.removeItem(atPath: work)
@@ -375,7 +375,7 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
     if !types.isEmpty && !background && !isModule { print("  documents: \(types)") }
 
     if let profile, let notary {
-        let zip = NSTemporaryDirectory() + "bluebox-export-\(UUID().uuidString)/" + (bundlePath as NSString).lastPathComponent + ".zip"
+        let zip = HostTemp.path("export") + "/" + (bundlePath as NSString).lastPathComponent + ".zip"
         try? fm.createDirectory(atPath: (zip as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         defer { try? fm.removeItem(atPath: (zip as NSString).deletingLastPathComponent) }
         print("  notarizing (this waits for Apple's notary service)...")

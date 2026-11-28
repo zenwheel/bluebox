@@ -34,7 +34,7 @@ extension BlueBox {
 
         /// Open a movie from a 'moov' and its samples (the data file).
         private func open(_ moov: [UInt8], data: [UInt8]) throws -> (OpaquePointer, URL) {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-qttext-\(UUID().uuidString).mov")
+            let url = testTempRoot.appendingPathComponent("bluebox-qttext-\(UUID().uuidString).mov")
             try Data(data).write(to: url)
             let p = try #require(moov.withUnsafeBufferPointer {
                 qt_native_open($0.baseAddress, UInt32($0.count), url.path, 600, nil, 0)

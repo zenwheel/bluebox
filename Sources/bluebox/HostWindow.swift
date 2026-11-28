@@ -1294,6 +1294,7 @@ func launchEnvironment() -> [String: String] {
 func firstEventFile() -> String? {
     var len: UInt32 = 0
     guard let event = machine_launch_first_event(&len), len > 0 else { return nil }
+    // Not removed at exit: the new run reads it after this one may have gone.
     let path = NSTemporaryDirectory() + "bluebox-first-event-\(getpid())-\(UUID().uuidString.prefix(8)).aevt"
     guard FileManager.default.createFile(atPath: path, contents: Data(bytes: event, count: Int(len))) else { return nil }
     return path
@@ -1334,7 +1335,10 @@ func installLaunchHandler() {
         env["__CFBundleIdentifier"] = nil // its own name, not its launcher's
         env.merge(launchEnvironment()) { $1 }
         p.environment = env
-        do { try p.run() } catch { return false }
+        do { try p.run() } catch {
+            if let first = args.firstIndex(of: "--first-event") { try? FileManager.default.removeItem(atPath: args[first + 1]) }
+            return false
+        }
         // Its serial number for the launcher's events to it.
         machine_launched_process(p.processIdentifier)
         return true

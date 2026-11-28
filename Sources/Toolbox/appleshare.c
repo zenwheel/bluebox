@@ -139,6 +139,7 @@ static bool path_under(const char *path, const char *top)
 /* ---- mounting ---- */
 
 static bool mount_share(const char *spec, bool now, char *err, size_t errlen);
+static void remove_cache_folder(share *sh);
 static bool connected(share *sh);
 
 bool machine_mount_appleshare(const char *spec, char *err, size_t errlen) { return mount_share(spec, false, err, errlen); }
@@ -207,9 +208,15 @@ static bool mount_share(const char *spec, bool now, char *err, size_t errlen)
     snprintf(sh->root, sizeof sh->root, "%s/%s", base, vh);
     if (mkdir(sh->root, 0700) != 0 && errno != EEXIST) {
         snprintf(err, errlen, "%s: %s", sh->root, strerror(errno));
+        rmdir(base);
         return false;
     }
     sh->used = true;
+    BB_HOST static bool registered; /* this process's atexit */
+    if (!registered) {
+        atexit(machine_close_appleshares); /* the cache folders go with the run */
+        registered = true;
+    }
     char real[1024];
     if (realpath(sh->root, real))
         snprintf(sh->root, sizeof sh->root, "%s", real);
@@ -219,12 +226,15 @@ static bool mount_share(const char *spec, bool now, char *err, size_t errlen)
     }
     if (!connected(sh)) {
         snprintf(err, errlen, "the server did not answer");
+        remove_cache_folder(sh);
         sh->used = false;
         return false;
     }
     int16_t drive = 0;
     if (!fm_mount_folder_now(sh->root, vh, &drive)) {
         snprintf(err, errlen, "too many volumes");
+        remove_cache_folder(sh);
+        sh->used = false;
         return false;
     }
     tb_PostEvent(7 /* diskEvt */, drive); /* the volume is there, no error */
@@ -1099,6 +1109,18 @@ void as_moved(const char *from, const char *to)
     paths_moved(sh, from, to);
 }
 
+/* The bluebox-appleshare-PID-N folder above the volume's, with what is in it. */
+static void remove_cache_folder(share *sh)
+{
+    char base[1024];
+    snprintf(base, sizeof base, "%s", sh->root);
+    char *slash = strrchr(base, '/');
+    if (slash) {
+        *slash = 0;
+        nftw(base, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+    }
+}
+
 /* The sessions closed, the cache folders removed and the volumes forgotten
  * (at exit, or between tests). */
 void machine_close_appleshares(void)
@@ -1106,14 +1128,8 @@ void machine_close_appleshares(void)
     for (int i = 0; i < MAX_SHARES; i++) {
         if (shares[i].s)
             afp_close(shares[i].s);
-        if (shares[i].used && shares[i].root[0]) {
-            char base[1024];
-            snprintf(base, sizeof base, "%s", shares[i].root);
-            char *slash = strrchr(base, '/'); /* the bluebox-appleshare-PID-N folder above the volume */
-            if (slash)
-                *slash = 0;
-            nftw(base, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
-        }
+        if (shares[i].used && shares[i].root[0])
+            remove_cache_folder(&shares[i]);
         bb_free(shares[i].dirs);
         for (int k = 0; k < shares[i].npending; k++)
             bb_free(shares[i].pending[k]);

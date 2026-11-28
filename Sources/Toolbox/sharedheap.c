@@ -49,6 +49,36 @@ BB_HOST static int fd = -1, users_fd = -1, depth;
 
 const char *aem_socket_folder(void);
 
+/* At exit: this run lets go of the heap's files, so a run that is the last
+ * can remove them (sharedheap_unused_unlink). */
+void sharedheap_release(void)
+{
+    if (users_fd >= 0)
+        close(users_fd); /* its shared lock goes with it */
+    if (fd >= 0)
+        close(fd);
+    fd = users_fd = -1;
+}
+
+/* Remove the heap's files in the folder when no run holds a lock on them;
+ * true if they are gone (or never were). */
+bool sharedheap_unused_unlink(const char *folder)
+{
+    char path[600], users[620];
+    snprintf(path, sizeof path, "%s/shared-heap", folder);
+    snprintf(users, sizeof users, "%s.users", path);
+    int u = open(users, O_RDWR | O_CLOEXEC);
+    if (u < 0)
+        return errno == ENOENT;
+    bool alone = flock(u, LOCK_EX | LOCK_NB) == 0;
+    if (alone) {
+        unlink(path);
+        unlink(users);
+    }
+    close(u);
+    return alone;
+}
+
 bool sharedheap_on(void) { return on; }
 bool sharedheap_contains(gaddr a) { return on && a >= SHARED_ZONE && a < SHARED_BASE + SHARED_SIZE; }
 gaddr shared_heap_zone(void) { return on ? SHARED_ZONE : 0; }

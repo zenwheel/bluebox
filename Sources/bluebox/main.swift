@@ -1605,8 +1605,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
         }, nil)
     }
     // The launcher's first event for it, in place of Open Application.
-    if let firstEventPath, resume == nil, let event = FileManager.default.contents(atPath: firstEventPath) {
-        try? FileManager.default.removeItem(atPath: firstEventPath)
+    // (the file goes whether or not it is used: a resumed run has its own)
+    let firstEvent = firstEventPath.flatMap { FileManager.default.contents(atPath: $0) }
+    if let firstEventPath { try? FileManager.default.removeItem(atPath: firstEventPath) }
+    if resume == nil, let event = firstEvent {
         event.withUnsafeBytes { machine_send_flat_apple_event($0.bindMemory(to: UInt8.self).baseAddress, UInt32(event.count), nil, nil) }
         launchDocumentsSent = true
     }
@@ -1936,7 +1938,10 @@ func startHeadlessRun(_ path: String, documents: [String]) -> Bool {
     env["BLUEBOX_LAUNCHER"] = String(getpid())
     #endif
     p.environment = env
-    do { try p.run() } catch { return false }
+    do { try p.run() } catch {
+        if let first = args.firstIndex(of: "--first-event") { try? FileManager.default.removeItem(atPath: args[first + 1]) }
+        return false
+    }
     machine_launched_process(p.processIdentifier)
     return true
 }
@@ -2553,6 +2558,7 @@ func withCStringArray<R>(_ strings: [String], _ body: (UnsafePointer<UnsafePoint
 
 if currentExport == nil { migrateDataFolder() }
 // Launch Services once added a process serial number argument.
+exitOnSignals() // a signal ends the run through exit: its temporary files and sockets go
 let argv = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
 // An exported application opened (bluebox export): the program it carries.
 runExported(argv)

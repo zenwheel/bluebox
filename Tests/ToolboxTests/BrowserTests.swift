@@ -26,7 +26,7 @@ extension BlueBox {
             let ops: ClassicFileOps
 
             init() throws {
-                root = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-browser-\(UUID().uuidString)")
+                root = testTempRoot.appendingPathComponent("bluebox-browser-\(UUID().uuidString)")
                     .path
                 disk = root + "/Macintosh HD"
                 library = root + "/Library"

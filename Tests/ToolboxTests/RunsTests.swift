@@ -16,7 +16,7 @@ private func code(_ s: String) -> Int32 { Int32(bitPattern: fourCC(s)) }
 /// A folder of runs of the test's own (short: a socket's path is at most
 /// 104 bytes), used until the returned closure is called.
 private func privateRunsFolder() -> (String, () -> Void) {
-    let path = NSTemporaryDirectory() + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+    let path = testTempRoot.path + "/" + "bbr-" + UUID().uuidString.prefix(8).lowercased()
     aem_set_socket_folder(path)
     return (path, {
         aem_set_socket_folder(nil)
@@ -481,7 +481,7 @@ extension BlueBox {
             machine_set_launch_handler({ path, _, _, _ in
                 var len: UInt32 = 0
                 guard let event = machine_launch_first_event(&len) else { return false }
-                let file = NSTemporaryDirectory() + "bbr-first-\(UUID().uuidString.prefix(8)).aevt"
+                let file = testTempRoot.path + "/" + "bbr-first-\(UUID().uuidString.prefix(8)).aevt"
                 FileManager.default.createFile(atPath: file, contents: Data(bytes: event, count: Int(len)))
                 launchArgs = ["--first-event", file]
                 return true

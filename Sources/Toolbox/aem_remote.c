@@ -55,6 +55,49 @@ static void put32(uint8_t *p, uint32_t v)
  * test's). */
 BB_HOST static char folder_path[512];
 
+/* The usual folder, when this run made it: removed at exit if no run is
+ * left in it (the folder is per home folder, so scratch homes left one each). */
+BB_HOST static char usual_path[512];
+bool sharedheap_unused_unlink(const char *folder);
+void sharedheap_release(void);
+
+static void remove_usual_folder(void)
+{
+    if (!usual_path[0])
+        return;
+    sharedheap_release();
+    DIR *d = opendir(usual_path);
+    if (!d)
+        return;
+    char names[64][64];
+    int n = 0;
+    bool busy = false;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2])))
+            continue;
+        int pid = atoi(e->d_name);
+        if (!strncmp(e->d_name, "shared-heap", 11))
+            pid = 0;
+        else if (pid <= 0 || pid == (int)getpid() || (kill(pid, 0) != 0 && errno == ESRCH))
+            pid = 0; /* ours, or left by a run that ended badly */
+        else
+            busy = true; /* another run's */
+        if (!pid && n < 64 && strlen(e->d_name) < 64)
+            strcpy(names[n++], e->d_name);
+    }
+    closedir(d);
+    /* Another run in the folder, or sharing the system heap: it stays. */
+    if (busy || !sharedheap_unused_unlink(usual_path))
+        return;
+    for (int i = 0; i < n; i++) {
+        char path[600];
+        snprintf(path, sizeof path, "%s/%s", usual_path, names[i]);
+        unlink(path);
+    }
+    rmdir(usual_path); /* not if something is left */
+}
+
 static const char *folder(void)
 {
     char *path = folder_path;
@@ -75,6 +118,10 @@ static const char *folder(void)
     bool slash = tmp[strlen(tmp) - 1] == '/';
     snprintf(path, sizeof folder_path, "%s%sbluebox-ae-%08x", tmp, slash ? "" : "/", h);
     mkdir(path, 0700);
+    if (!usual_path[0]) {
+        snprintf(usual_path, sizeof usual_path, "%s", path);
+        atexit(remove_usual_folder);
+    }
     return path;
 }
 
@@ -259,6 +306,7 @@ bool machine_listen_for_apple_events(void)
     }
     strcpy(sa.sun_path, socket_path);
     unlink(socket_path);
+    mkdir(folder(), 0700); /* another run's exit may have removed it */
     write_info();
     int sock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sock < 0 || bind(sock, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(sock, 8) != 0) {

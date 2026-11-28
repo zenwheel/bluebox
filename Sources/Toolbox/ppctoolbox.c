@@ -107,9 +107,11 @@ static int ndone;
 /* A synchronous PPCStart that gave up waiting for a drain (waitable). */
 static gaddr gave_start;
 
+BB_HOST static char path_of_folder[512];
+
 static const char *folder(void)
 {
-    static char path[512];
+    char *path = path_of_folder;
     if (path[0])
         return path;
     const char *tmp = getenv("TMPDIR"), *home = getenv("HOME");
@@ -119,7 +121,7 @@ static const char *folder(void)
     for (const char *p = home ? home : ""; *p; p++)
         h = (h ^ (uint8_t)*p) * 16777619u;
     bool slash = tmp[strlen(tmp) - 1] == '/';
-    snprintf(path, sizeof path, "%s%sbluebox-ppc-%08x", tmp, slash ? "" : "/", h);
+    snprintf(path, sizeof path_of_folder, "%s%sbluebox-ppc-%08x", tmp, slash ? "" : "/", h);
     mkdir(path, 0700);
     return path;
 }
@@ -314,6 +316,7 @@ static bool listen_port(int i)
 {
     port *p = &ports[i];
     struct sockaddr_un sa = { .sun_family = AF_UNIX };
+    mkdir(folder(), 0700); /* another run's exit may have removed it */
     snprintf(p->path, sizeof p->path, "%s/p%d.%u", folder(), (int)getpid(), p->refnum);
     if (strlen(p->path) >= sizeof sa.sun_path)
         return false;
@@ -419,6 +422,9 @@ static void unlink_all(void)
             unlink(npath);
             unlink(ports[i].path);
         }
+    /* The folder is per home folder: gone when nothing else is in it. */
+    if (path_of_folder[0])
+        rmdir(path_of_folder);
 }
 
 void ppc_toolbox_reset(void)

@@ -93,9 +93,7 @@ func appletalkCommand(_ args: [String]) {
     if actions.isEmpty { actions = [("info", ""), ("zones", "")] }
 
     // A machine with nothing in it: AppleTalk needs its memory and its CPU.
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-appletalk-\(getpid())")
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: dir) }
+    let dir = URL(fileURLWithPath: HostTemp.folder("appletalk"))
     machine_set_disk(dir.appendingPathComponent("Macintosh HD").path)
     machine_set_system_folder(dir.appendingPathComponent("System Folder").path)
     guard machine_boot(false) else { fail("the machine did not start") }

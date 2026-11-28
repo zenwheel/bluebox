@@ -821,11 +821,7 @@ extension BlueBox {
 
             // The Process Manager lists the other runs after us: here a
             // stand-in (a live process with an entry in the folder).
-            let folder = FileManager.default.temporaryDirectory.path
-            let ours = (try? FileManager.default.contentsOfDirectory(atPath: folder))?
-                .filter { $0.hasPrefix("bluebox-ae-") }
-                .map { folder + "/" + $0 }
-                .first { ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).contains { $0.hasPrefix("\(getpid()).") } }
+            let ours = ownSocketFolder()
             let sleeper = Process()
             sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
             sleeper.arguments = ["10"]
@@ -866,11 +862,7 @@ extension BlueBox {
             let dir = launchTestApp()
             guestStack()
             #expect(machine_listen_for_apple_events())
-            let folder = FileManager.default.temporaryDirectory.path
-            guard let ours = (try? FileManager.default.contentsOfDirectory(atPath: folder))?
-                .filter({ $0.hasPrefix("bluebox-ae-") })
-                .map({ folder + "/" + $0 })
-                .first(where: { ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).contains { $0.hasPrefix("\(getpid()).") } })
+            guard let ours = ownSocketFolder()
             else {
                 Issue.record("no socket folder")
                 return
@@ -1175,11 +1167,7 @@ extension BlueBox {
         @Test func toAnotherRun() throws {
             launchTestApp(sizeFlags: 0x0040)
             #expect(machine_listen_for_apple_events())
-            let folder = FileManager.default.temporaryDirectory.path
-            guard let ours = (try? FileManager.default.contentsOfDirectory(atPath: folder))?
-                .filter({ $0.hasPrefix("bluebox-ae-") })
-                .map({ folder + "/" + $0 })
-                .first(where: { ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).contains { $0.hasPrefix("\(getpid()).") } })
+            guard let ours = ownSocketFolder()
             else { Issue.record("no socket folder"); return }
             let sleeper = Process()
             sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -1237,11 +1225,7 @@ extension BlueBox {
         @Test func quitToAnotherRunIsNotDelivered() throws {
             launchTestApp(sizeFlags: 0x0040)
             #expect(machine_listen_for_apple_events())
-            let folder = FileManager.default.temporaryDirectory.path
-            guard let ours = (try? FileManager.default.contentsOfDirectory(atPath: folder))?
-                .filter({ $0.hasPrefix("bluebox-ae-") })
-                .map({ folder + "/" + $0 })
-                .first(where: { ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).contains { $0.hasPrefix("\(getpid()).") } })
+            guard let ours = ownSocketFolder()
             else { Issue.record("no socket folder"); return }
             let sleeper = Process()
             sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")

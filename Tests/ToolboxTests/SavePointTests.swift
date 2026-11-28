@@ -287,7 +287,7 @@ extension BlueBox {
         // MARK: The host's side
 
         func withFolder(_ body: (String) throws -> Void) rethrows {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-savepoints-\(UUID().uuidString)").path
+            let root = testTempRoot.appendingPathComponent("bluebox-savepoints-\(UUID().uuidString)").path
             try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(atPath: root) }
             try body(root)

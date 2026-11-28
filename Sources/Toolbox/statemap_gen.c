@@ -3410,7 +3410,6 @@ const hb_static hb_statics[] = {
     { "Toolbox/ppc_libs.c", "alert_beep_id", 2, 0, 0x7579d81a04189ef3 },
     { "Toolbox/ppc_libs.c", "location", 12, 0, 0x9a93e29ba4882434 },
     { "Toolbox/ppctoolbox.c", "done", 512, 196, 0xf03928df16e362af },
-    { "Toolbox/ppctoolbox.c", "folder.path", 512, 0, 0x59d94649bfd3972e },
     { "Toolbox/ppctoolbox.c", "gave_start", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/ppctoolbox.c", "list.all", 43008, 0, 0xd03b823cf360a77e },
     { "Toolbox/ppctoolbox.c", "ndone", 4, 0, 0xb34e18f570e7c710 },
@@ -3969,7 +3968,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1931;
+const unsigned hb_nstatics = 1930;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

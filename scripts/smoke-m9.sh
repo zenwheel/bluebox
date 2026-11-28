@@ -18,6 +18,7 @@ set -eu
 if [ "${1:-}" = --one ]; then
 	# One application: $2 the binary, $3 the work dir, $4 the path.
 	home=$(mktemp -d "$3/home.XXXXXX")
+	trap 'rm -rf "$home"' EXIT INT TERM
 	out=$(HOME="$home" timeout 1800 "$2" run "$4" --ppc --headless --census --max 2000000000 2>&1) || true
 	rm -rf "$home"
 	missing=$(printf '%s\n' "$out" | LC_ALL=C sed -n 's/^PowerPC imports missing: //p' | tail -n 1)

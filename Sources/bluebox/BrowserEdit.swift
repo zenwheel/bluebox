@@ -221,8 +221,7 @@ final class BrowserPreviewItem: NSObject, QLPreviewItem, @unchecked Sendable {
 
     private func place() -> URL {
         if let folder { return folder }
-        let f = FileManager.default.temporaryDirectory.appendingPathComponent("Blue Box Previews-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
+        let f = URL(fileURLWithPath: HostTemp.folder("previews"))
         folder = f
         return f
     }
@@ -260,7 +259,7 @@ final class BrowserPreviewItem: NSObject, QLPreviewItem, @unchecked Sendable {
 
     /// The pages made, gone.
     func clear() {
-        if let folder { try? FileManager.default.removeItem(at: folder) }
+        if let folder { HostTemp.release(folder.path) }
         folder = nil
         made = [:]
     }

@@ -641,7 +641,7 @@ extension BlueBox {
         /// test's own), then quits it (it then shuts down).
         @Test func quitAllToTheSystemProcess() {
             launchTestApp(sizeFlags: 0x0040) // takes high-level events
-            let runs = NSTemporaryDirectory() + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+            let runs = testTempRoot.path + "/" + "bbr-" + UUID().uuidString.prefix(8).lowercased()
             aem_set_socket_folder(runs)
             defer { aem_set_socket_folder(nil); try? FileManager.default.removeItem(atPath: runs) }
             g_is_finder = true

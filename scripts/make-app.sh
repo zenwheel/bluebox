@@ -60,10 +60,12 @@ cp "$root/Sources/MACE/COPYING.LGPLv2.1" "$app/Contents/Resources/MACE COPYING.L
 cp "$root/Resources/Words/LICENSE.txt" "$app/Contents/Resources/Words LICENSE.txt"
 
 # The icon.
-iconset=$(mktemp -d)/BlueBox.iconset
+iconwork=$(mktemp -d)
+trap 'rm -rf "$iconwork"' EXIT INT TERM
+iconset=$iconwork/BlueBox.iconset
 "$bin" make-iconset "$iconset"
 iconutil -c icns -o "$app/Contents/Resources/BlueBox.icns" "$iconset"
-rm -rf "$(dirname "$iconset")"
+rm -rf "$iconwork"
 
 # The Quick Look extensions, which the macOS Finder uses for classic files
 # (a data fork with a "._" sidecar, or forks of its own, and MacBinary):
