@@ -45,6 +45,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Glypha 3.0 (1990) | `sd09` | any | machine | se | Fastest, its default speed, is as fast as it draws |
 | Glypha 3.0 (1990) | `sd09` | any | timing | accurate | Fastest, its default speed, waits for nothing and ran far too fast |
 | Glypha II | `sD09` | any | depth | 4 (when not at 4) | refuses other depths ("set your monitor to 256 colors") and quits |
+| IPNetMonitor 68K 2.3a (1999) | `MIPR` | 2.3 | addressing | 24 | its Monitor window's StNewResource is a byte bigger than the room its FinishCreateSelf leaves, and its flag byte lands on the saved frame pointer's high byte; in 32-bit mode the window's FinishCreate then ran through 0x01xxxxxx and jumped to 0 |
 | LAZlife 2.0c (1987) | `LAZH` | any | machine | plus | on the big colour screen its Go writes past its blocks and runs into an F-line word |
 | Live Channel Lite | `CHAn` | any | carbonlib | 1.4 | "Version 1.1 to 1.4 required" of CarbonLib; it then wants an ATI Rage card |
 | Lunar Rescue | `LUNR` | any | machine | plus | its offscreen bitmap is NewPtr(21888), the Plus's screen, drawn into with the screen's row bytes and rows |

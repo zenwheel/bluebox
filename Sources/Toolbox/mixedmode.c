@@ -818,6 +818,8 @@ static void mixed_mode_native(cpu68k *c, uint16_t tw)
 /* PowerPC code calling 68k code */
 
 enum { SPECIAL_ARGS = 9 };
+/* The bytes call_68k leaves on the 68k stack above a routine's arguments. */
+enum { MM_SWITCH_FRAME = 32 };
 
 /* A special case's arguments as special_set_up and special_result take
  * them. */
@@ -935,6 +937,13 @@ static uint32_t call_68k(gaddr code, uint32_t pi, const uint32_t *args, int narg
          nargs > 0 ? args[0] : 0, nargs > 1 ? args[1] : 0);
     ppc_trap_begin();
     running_68k++;
+    /* A switch frame of ours above the arguments, as Mixed Mode left on
+     * the 68k stack: a routine that writes a result its procInfo doesn't
+     * declare writes it there, not over the caller's stack.  TimeCache's
+     * PowerPC code calls a 68k Pascal function as a procedure (procInfo
+     * $C0) from a callback its other 68k code called, and the result
+     * went over that code's return address. */
+    g_cpu->a[7] -= MM_SWITCH_FRAME;
     gaddr sp = g_cpu->a[7];
     if (set_up_68k(pi, args, nargs)) {
         macsbug_switch_push(false, g_cpu->a[7]);

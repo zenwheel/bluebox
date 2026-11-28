@@ -141,6 +141,21 @@ extension BlueBox {
             #expect(mmCall(tst, pi, [5]) == 0)
         }
 
+        /// A Pascal function called as a procedure (TimeCache's XCMD, procInfo
+        /// $C0): the result it writes above its argument lands in Mixed
+        /// Mode's switch frame, not on the caller's stack.
+        @Test func undeclaredResultMissesTheCaller() {
+            setUp()
+            // CLR.W 8(A7); MOVE.L (A7)+,(A7); RTS
+            let fn = code68k([0x426F, 0x0008, 0x2E9F, 0x4E75])
+            let sp = g_cpu!.pointee.a.7
+            wr32(sp, 0x0086_30DC) // the caller's return address
+            _ = mmCall(fn, 0xC0, [0x1234_5678])
+            #expect(rd32(sp) == 0x0086_30DC)
+            #expect(g_cpu!.pointee.a.7 == sp)
+            #expect(!g_cpu!.pointee.halted)
+        }
+
         // MARK: 68k code calling PowerPC code
 
         /// EOLHook as a PowerPC routine: its Boolean result sets the Z flag.

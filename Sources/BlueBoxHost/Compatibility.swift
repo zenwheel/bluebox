@@ -360,6 +360,11 @@ public let knownAddressing: [ProgramKey: Known<Int>] = [
                        why: "its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high "
                            + "byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its "
                            + "stack"),
+    ProgramKey(0x4D49_5052, versions: "2.3"): Known(24, program: "IPNetMonitor 68K 2.3a (1999)", /* MIPR */
+                       why: "its Monitor window's StNewResource is a byte bigger than the room its "
+                           + "FinishCreateSelf leaves, and its flag byte lands on the saved frame "
+                           + "pointer's high byte; in 32-bit mode the window's FinishCreate then "
+                           + "ran through 0x01xxxxxx and jumped to 0"),
 ]
 
 /// Programs that refuse the system version Blue Box says (7.1 to 68k

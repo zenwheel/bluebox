@@ -166,6 +166,12 @@ void gestalt_init(void)
     gestalt_set(fourcc("evnt"), 0x7);
     /* What else System 7.1 answered, for the managers we provide. */
     gestalt_set(fourcc("vers"), 1);           /* Gestalt itself */
+    /* The trap tables' bases (gestaltOSTable, gestaltToolboxTable and
+     * gestaltExtToolboxTable, the toolbox table's second 512): Cascade
+     * Light's trap glue calls its traps' routines through them. */
+    gestalt_set(fourcc("ostt"), OS_TRAP_TABLE);
+    gestalt_set(fourcc("tbtt"), TB_TRAP_TABLE);
+    gestalt_set(fourcc("xttt"), TB_TRAP_TABLE + 512 * 4);
     gestalt_set(fourcc("scri"), 0x0710);      /* Script Manager */
     gestalt_set(fourcc("scr#"), 1);           /* one script system: Roman */
     gestalt_set(fourcc("te  "), 5);           /* TextEdit (gestaltTE5) */

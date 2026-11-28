@@ -408,6 +408,19 @@ extension BlueBox {
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("blbx")), &v) == 0 && v >> 16 == 0x0100)
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("bbox")), &v) != 0) // not Classic's
         }
+
+        /// The trap tables' bases, as Gestalt gives them (Cascade Light
+        /// calls its traps' routines through them).
+        @Test func trapTables() {
+            launchTestApp()
+            var os: Int32 = 0, tb: Int32 = 0, xt: Int32 = 0
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("ostt")), &os) == 0 && os == 0x400)
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("tbtt")), &tb) == 0 && tb == 0xE00)
+            #expect(tb_Gestalt(Int32(bitPattern: fourCC("xttt")), &xt) == 0 && xt == 0xE00 + 0x800)
+            // NewPtr's routine, and GetResource's, where the dispatcher finds them.
+            #expect(rd32(UInt32(os) + 0x1E * 4) == tb_GetTrapAddress(0xA11E, true, false))
+            #expect(rd32(UInt32(tb) + 0x1A0 * 4) == tb_GetTrapAddress(0xA9A0, true, true))
+        }
     }
 
     /// A folder mounted as a volume of its own, as an application's CD.
