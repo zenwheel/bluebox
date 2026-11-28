@@ -122,6 +122,54 @@ extension BlueBox {
             }
         }
 
+        /// A click in the cdev's item is hitDev with that item, and numItems
+        /// is the Control Panel's own items before the cdev's: none, since
+        /// the dialog holds the cdev's alone (System 6.0.8's Sound cdev finds
+        /// its lists' rectangles at numItems + n, and a click in the window's
+        /// content is not its close box).
+        @Test func cdevHitsItsItems() {
+            bootMachine()
+            let log = tb_NewPtr(512, false, true)
+            let main: [UInt16] = [
+                0x0C6F, 0x0003, 0x0016,                            // CMPI.W #3,22(SP): nulDev, not logged
+                0x672C,                                            // BEQ.S to the return
+                0x207C, UInt16(log >> 16), UInt16(log & 0xFFFF),   // MOVEA.L #log,A0
+                0x3210,                                            // MOVE.W (A0),D1     the count
+                0x43E8, 0x0002,                                    // LEA 2(A0),A1
+                0xD2C1, 0xD2C1, 0xD2C1, 0xD2C1, 0xD2C1, 0xD2C1,    // ADDA.W D1,A1 six times: 6 bytes an entry
+                0x32EF, 0x0016,                                    // MOVE.W 22(SP),(A1)+ the message
+                0x32EF, 0x0014,                                    // MOVE.W 20(SP),(A1)+ the item
+                0x32EF, 0x0012,                                    // MOVE.W 18(SP),(A1)+ numItems
+                0x0C41, 0x0050,                                    // CMPI.W #80,D1
+                0x6702,                                            // BEQ.S +2: the log full
+                0x5250,                                            // ADDQ.W #1,(A0)
+                0x2F6F, 0x0008, 0x0018,                            // MOVE.L 8(SP),24(SP)
+                0x225F, 0xDEFC, 0x0014, 0x4ED1,                    // MOVEA.L (SP)+,A1; ADDA #20,SP; JMP (A1)
+            ]
+            let ditl = cat(be16(0), be32(0), be16(10), be16(10), be16(30), be16(80), [4, 2], Array("OK".utf8))
+            let path = writeResourceFile([
+                TestResource(type: "cdev", id: -4064, data: code68k(main)),
+                TestResource(type: "DITL", id: -4064, data: ditl),
+                TestResource(type: "mach", id: -4064, data: cat(be16(0xFFFF), be16(0))),
+            ], name: "Hit cdev", in: tempDir())
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_launch(path, &err, err.count))
+            // The window at (40, 60), its items 8 in from its corner: a
+            // click in the button's middle, waiting for the cdev to start.
+            let t = g_cpu!.pointee.icount
+            machine_script_add(t + 200_000, 1, 40 + 8 + 35, 60 + 8 + 10, 1)
+            machine_script_add(t + 250_000, 1, 40 + 8 + 35, 60 + 8 + 10, 0)
+            defer { machine_script_clear() }
+            machine_set_instruction_limit(t + 1_000_000)
+            _ = machine_run(2_000_000)
+            machine_set_instruction_limit(0)
+            let n = Int(rd16(log))
+            let calls = (0..<n).map { i in (0..<3).map { Int16(bitPattern: rd16(log + 2 + UInt32(i * 6 + $0 * 2))) } }
+            #expect(calls.allSatisfy { $0[2] == 0 })            // numItems
+            #expect(calls.contains { $0[0] == 1 && $0[1] == 1 }) // hitDev, item 1
+            #expect(!String(cString: machine_halt_reason()).contains("ExitToShell")) // not closed
+        }
+
         /// A 'mach' whose masks the machine doesn't meet: the cdev isn't run.
         @Test func cdevForAnotherMachineIsNot() {
             withMachine("plus") {

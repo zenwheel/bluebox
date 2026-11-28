@@ -141,7 +141,10 @@ floppy drive and its volume on the internal drive (drive 1), as when the
 Mac started from it, so a key-disk check that reads the disk's sectors and their
 tags through the Sony driver, or the disk's GCR tracks through the floppy
 chip (the IWM) at the drive's speed, passes as it did with the original
-in the drive (`--floppy IMAGE` puts another image there):
+in the drive (`--floppy IMAGE` puts another image there). A program that
+writes the disk through the IWM itself (its own disk routines, a copy
+program) has the sectors it writes put into the image, as the Sony
+driver's writes are (in memory, for the run):
 
 ```sh
 bluebox run "Alternate Reality.image" --machine plus
@@ -150,6 +153,16 @@ bluebox run Baron.dsk --app Baron --machine plus
 
 A copy that only kept the sectors can't pass a check that reads the
 original's track layout itself (Alternate Reality's second one does).
+
+A control panel file (a cdev, such as System 6.0.8's General, Mouse or
+Sound) runs on its own in a window, as the Control Panel showed it: its
+buttons, lists and sliders work. The Sound control panel lists the alert
+sounds and the microphone; the sound chosen there is the alert sound,
+the same one SimpleSound chooses:
+
+```sh
+bluebox run "System Folder/Sound" --machine plus
+```
 
 To make a macOS application for it in `~/Applications/Blue Box`, with its
 Finder icon and with document drag and drop:
@@ -287,9 +300,9 @@ Some useful options for `run`:
 | `--depth 1\|2\|4\|8\|16\|32` | Screen depth. Older games often want 8. |
 | `--scale 1\|1.5\|2\|3` | Make classic windows bigger on modern displays. |
 | `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
-| `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT, as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
+| `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT, as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
 | `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
-| `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. |
+| `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. A program that reads the input hardware itself finds the Plus's keyboard on the VIA's shift register and its mouse's quadrature lines on the SCC and VIA, and the SE's, Classic's and Mac II's keyboard and mouse on the Apple Desktop Bus through the VIA's ADB transceiver; on a Mac II, a program that sets the screen's colours or depth on the video card's own registers (the Bt453 colour table and the TFB's mode register in slot 9) changes them as the card's driver would. |
 | `--timing fast\|accurate` | How fast a 68000 runs. Fast, the default, runs it at this Mac's speed (it is still a 68000: 24-bit, address errors, no 68020 instructions). Accurate gives it a compact Mac's speed: its clock cycles counted at 7.8336 MHz, QuickDraw's drawing taking ROM QuickDraw's time, and in a window no faster than that, for games that time themselves by the Plus (Down Hill Racer and Glypha 3.0 get it unless a timing is chosen). Other processors have no cycle model yet, so accurate changes nothing for them. An accurately timed 68000 is interpreted (the JIT counts no cycles); it runs no faster than a Plus then anyway. |
 | `--appearance native` | Use macOS window frames. A Kaleidoscope scheme can be given instead. |
 | `--headless --screenshot out.png` | Run without a window and save the screen at the end. |

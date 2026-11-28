@@ -136,6 +136,11 @@ enum { cdevGenErr = -1, cdevMemErr = 0, cdevResErr = 1, cdevUnset = 3 };
 /* CPanelID: the Control Panel's own resources' base (it is DRVR 15, its
  * DLOG and PAT are -15904); cdevs find the Control Panel's pattern by it. */
 enum { CPANEL_ID = -15904 };
+/* numItems: the Control Panel's own items, which came before the cdev's
+ * in its dialog.  Here the dialog holds the cdev's alone, so none: a cdev
+ * finds its items at numItems + n (Sound's list rectangles) and takes a
+ * hit item less numItems as its own. */
+enum { CP_ITEMS = 0 };
 /* A value a call answered that says the cdev failed: the Control Panel
  * stops calling it. */
 static bool cdev_failed(int32_t v) { return v == cdevGenErr || v == cdevMemErr || v == cdevResErr; }
@@ -264,9 +269,16 @@ static void cdev_host_native(cpu68k *c, uint16_t tw)
     int16_t margin = 8;
     gaddr bounds = tb_NewPtr(8, false, true);
     int16_t w = (int16_t)(ir - il + 2 * margin), h = (int16_t)(ib - it + 2 * margin);
-    wr16(bounds, 60);
+    /* below the menu bar, higher on a small screen so all of it shows
+     * (the Sound cdev's microphones on a Plus) */
+    int sw, sh;
+    machine_screen_size(&sw, &sh);
+    int16_t top = 60;
+    if (top + h > sh - 4)
+        top = (int16_t)(sh - 4 - h < 40 ? 40 : sh - 4 - h);
+    wr16(bounds, (uint16_t)top);
     wr16(bounds + 2, 40);
-    wr16(bounds + 4, (uint16_t)(60 + h));
+    wr16(bounds + 4, (uint16_t)(top + h));
     wr16(bounds + 6, (uint16_t)(40 + w));
     const char *name = (const char *)gptr(LM_CurApName + 1);
     snprintf(title, sizeof title, "%.*s", rd8(LM_CurApName), name);
@@ -280,14 +292,14 @@ static void cdev_host_native(cpu68k *c, uint16_t tw)
     tb_SetPort(dlg);
     tb_SetOrigin((int16_t)(il - margin), (int16_t)(it - margin));
 
-    int32_t value = cdev_call(entry, rn, initDev, 1, (int16_t)nitems, 0, cdevUnset, dlg);
+    int32_t value = cdev_call(entry, rn, initDev, 1, CP_ITEMS, 0, cdevUnset, dlg);
     if (cdev_failed(value)) {
         cpu_halt(c, "ExitToShell (the cdev could not start: %d)", (int)value);
         return;
     }
     gaddr evt = tb_NewPtr(EventRecord_SIZEOF, false, true);
     gaddr dp = tb_NewPtr(4, false, true), itemp = tb_NewPtr(2, false, true);
-    value = cdev_call(entry, rn, activDev, 0, (int16_t)nitems, evt, value, dlg);
+    value = cdev_call(entry, rn, activDev, 0, CP_ITEMS, evt, value, dlg);
     tb_DrawDialog(dlg);
     cdev_native_running = true;
     while (!c->halted) {
@@ -301,19 +313,19 @@ static void cdev_host_native(cpu68k *c, uint16_t tw)
         bool got = tb_WaitNextEvent(0xFFFF & ~0x0400, evt, 6, 0) != 0;
         int what = got ? (int16_t)rd16(evt) : nullEvent;
         if (what == nullEvent) {
-            value = cdev_call(entry, rn, nulDev, 0, (int16_t)nitems, evt, value, dlg);
+            value = cdev_call(entry, rn, nulDev, 0, CP_ITEMS, evt, value, dlg);
             continue;
         }
         if (what == updateEvt && rd32(evt + EventRecord_message_off) == dlg) {
             tb_BeginUpdate(dlg);
             tb_DrawDialog(dlg);
             tb_EndUpdate(dlg);
-            value = cdev_call(entry, rn, updateDev, 0, (int16_t)nitems, evt, value, dlg);
+            value = cdev_call(entry, rn, updateDev, 0, CP_ITEMS, evt, value, dlg);
             continue;
         }
         if (what == activateEvt && rd32(evt + EventRecord_message_off) == dlg) {
             bool on = rd16(evt + EventRecord_modifiers_off) & 1;
-            value = cdev_call(entry, rn, on ? activDev : deactivDev, 0, (int16_t)nitems, evt, value, dlg);
+            value = cdev_call(entry, rn, on ? activDev : deactivDev, 0, CP_ITEMS, evt, value, dlg);
             continue;
         }
         if (what == mouseDown) {
@@ -321,25 +333,29 @@ static void cdev_host_native(cpu68k *c, uint16_t tw)
             int16_t part = tb_FindWindow(rd32(evt + EventRecord_where_off), wp);
             gaddr win = rd32(wp);
             tb_DisposePtr(wp);
-            if (win == dlg && part == 3 /* inGoAway */) {
+            if (win == dlg && part == 6 /* inGoAway */) {
                 if (tb_TrackGoAway(dlg, rd32(evt + EventRecord_where_off)))
                     break;
                 continue;
             }
             if (win == dlg && part == 4 /* inDrag */) {
+                gaddr lim = tb_NewPtr(8, false, true);
+                qrect_put(lim, (qrect){ 24, 4, (int16_t)(sh - 4), (int16_t)(sw - 4) });
+                tb_DragWindow(dlg, rd32(evt + EventRecord_where_off), lim);
+                tb_DisposePtr(lim);
                 continue;
             }
         }
         if (what == keyDown || what == autoKey)
-            value = cdev_call(entry, rn, keyEvtDev, 0, (int16_t)nitems, evt, value, dlg);
+            value = cdev_call(entry, rn, keyEvtDev, 0, CP_ITEMS, evt, value, dlg);
         if (tb_IsDialogEvent(evt) && tb_DialogSelect(evt, dp, itemp) && rd32(dp) == dlg) {
             int16_t item = (int16_t)rd16(itemp);
-            value = cdev_call(entry, rn, hitDev, item, (int16_t)nitems, evt, value, dlg);
+            value = cdev_call(entry, rn, hitDev, item, CP_ITEMS, evt, value, dlg);
         }
     }
     if (!c->halted) {
-        value = cdev_call(entry, rn, deactivDev, 0, (int16_t)nitems, evt, value, dlg);
-        value = cdev_call(entry, rn, closeDev, 0, (int16_t)nitems, evt, value, dlg);
+        value = cdev_call(entry, rn, deactivDev, 0, CP_ITEMS, evt, value, dlg);
+        value = cdev_call(entry, rn, closeDev, 0, CP_ITEMS, evt, value, dlg);
         tb_DisposeDialog(dlg);
         cpu_halt(c, "ExitToShell");
     }

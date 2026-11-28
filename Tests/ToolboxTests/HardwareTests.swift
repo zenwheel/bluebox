@@ -422,6 +422,107 @@ extension BlueBox {
             sw(8); sw(4); sw(12)
         }
 
+        /// Writing through the IWM: with the drive turning, Q6 and Q7 high,
+        /// each nibble written to the data register goes onto the track at
+        /// the drive's speed (the handshake register saying when the next
+        /// may come); a data field written after a sector's address field,
+        /// the Sony driver's encoding, is that sector in the image when Q7
+        /// goes low again, its tags too.  A program too slow for the drive
+        /// finds the underrun bit clear.
+        @Test func iwmWritesASectorAsGCR() {
+            var d = [UInt8]()
+            for s in 0..<800 { d += (0..<512).map { UInt8((s * 7 + $0) & 0xFF) } }
+            let url = tempDir().appendingPathComponent("gcrw.img")
+            try! Data(d).write(to: url)
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_set_floppy(url.path, &err, err.count))
+            launchTestApp()
+            defer { sony_reset() }
+            let base = rd32(UInt32(LM_IWM))
+            func sw(_ n: Int) { _ = hwRead(base + UInt32(n * 512)) }
+            sw(9); sw(10)
+            hwWrite(via(V.dirA), hwRead(via(V.dirA)) | 0x20)
+            hwWrite(via(V.bufA), hwRead(via(V.bufA)) & ~0x20)
+            for n in [0, 2, 4, 6] { sw(n) }
+            sw(3); sw(7); sw(6)                      // motor on
+            sw(12); sw(14)                           // read mode
+            let gcr: [UInt8] = [0x96, 0x97, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F, 0xA6, 0xA7, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB2, 0xB3,
+                                0xB4, 0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xCB, 0xCD, 0xCE, 0xCF, 0xD3,
+                                0xD6, 0xD7, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE5, 0xE6, 0xE7, 0xE9, 0xEA, 0xEB, 0xEC,
+                                0xED, 0xEE, 0xEF, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF]
+            // the sector's new contents: 12 tag bytes and 512 of data
+            let sector = 4
+            let tags: [UInt8] = Array(1...12)
+            let data: [UInt8] = (0..<512).map { UInt8(255 - ($0 & 0xFF)) }
+            // the Sony driver's encoding: three running checksums, 3 bytes to 4 nibbles
+            let inp = tags + data
+            var b1 = [UInt8](repeating: 0, count: 175), b2 = b1, b3 = b1
+            var c1 = 0, c2 = 0, c3 = 0, i = 0, j = 0
+            while true {
+                c1 = (c1 & 0xFF) << 1
+                if c1 & 0x100 != 0 { c1 += 1 }
+                var v = Int(inp[i]); i += 1
+                c3 += v
+                if c1 & 0x100 != 0 { c3 += 1; c1 &= 0xFF }
+                b1[j] = UInt8((v ^ c1) & 0xFF)
+                v = Int(inp[i]); i += 1
+                c2 += v
+                if c3 > 0xFF { c2 += 1; c3 &= 0xFF }
+                b2[j] = UInt8((v ^ c3) & 0xFF)
+                if i == 524 { break }
+                v = Int(inp[i]); i += 1
+                c1 += v
+                if c2 > 0xFF { c1 += 1; c2 &= 0xFF }
+                b3[j] = UInt8((v ^ c2) & 0xFF)
+                j += 1
+            }
+            b3[174] = 0
+            var nib = [UInt8]()
+            for g in 0..<175 {
+                nib.append(((b1[g] & 0xC0) >> 2) | ((b2[g] & 0xC0) >> 4) | ((b3[g] & 0xC0) >> 6))
+                nib += [b1[g] & 0x3F, b2[g] & 0x3F]
+                if g != 174 { nib.append(b3[g] & 0x3F) }
+            }
+            let c4 = ((c1 & 0xC0) >> 6) | ((c2 & 0xC0) >> 4) | ((c3 & 0xC0) >> 2)
+            let field: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xD5, 0xAA, 0xAD, gcr[sector]] + nib.map { gcr[Int($0)] }
+                + [c4, c3, c2, c1].map { gcr[$0 & 0x3F] } + [0xDE, 0xAA, 0xFF]
+            // wait for the sector's address field to pass under the head
+            var last = [UInt8]()
+            for _ in 0..<12000 {
+                machine_skip_time(16000)
+                last.append(UInt8(hwRead(base + 12 * 512)))
+                let n = last.count
+                if n >= 10 && last[n - 10] == 0xD5 && last[n - 9] == 0xAA && last[n - 8] == 0x96
+                    && last[n - 6] == gcr[sector] && last[n - 1] == 0xAA { break }
+            }
+            #expect(last.count < 12000)
+            // write it: Q6 and Q7 high, each nibble when the handshake says
+            sw(13); sw(15)
+            var underruns = 0
+            for b in field {
+                machine_skip_time(16000)
+                sw(12)                               // Q6 low: the handshake register
+                let hs = hwRead(base + 15 * 512)     // read at Q7 high
+                if hs & 0x40 == 0 { underruns += 1 }
+                #expect(hs & 0x80 != 0)
+                hwWrite(base + 13 * 512, UInt32(b))  // Q6 high: the data register
+            }
+            #expect(underruns == 0)
+            machine_skip_time(16000 * 3)
+            sw(12)
+            #expect(hwRead(base + 15 * 512) & 0x40 == 0) // nothing written for three nibbles: an underrun
+            sw(14)                                   // Q7 low: done
+            var t = [UInt8](repeating: 0, count: 12)
+            let p = sony_sector_data(UInt32(sector), &t)!
+            #expect(Array(UnsafeBufferPointer(start: p, count: 512)) == data)
+            #expect(t == tags)
+            let q = sony_sector_data(UInt32(sector + 1), &t)!   // the next sector as it was
+            #expect(Array(UnsafeBufferPointer(start: q, count: 512)) == Array(d[(sector + 1) * 512..<(sector + 2) * 512]))
+            sw(12)
+            for n in [2] { sw(n) }
+            sw(8)
+        }
+
         @Test func iwmSensesTheInternalDrive() {
             let base = rd32(UInt32(LM_IWM))
             func sw(_ n: Int) { _ = hwRead(base + UInt32(n * 512)) }
@@ -464,6 +565,124 @@ extension BlueBox {
             events_sync_lowmem()
             #expect(rd8(UInt32(LM_MBState)) == 0x80)
             tb_FlushEvents(-1, 0)
+        }
+    }
+
+    /// The Mac II's video card's own registers in slot 9 (Toby: the TFB
+    /// chip, the Bt453 RAMDAC, the VBL), as a program that sets colours
+    /// or the depth without the Color Manager pokes them.
+    @Suite struct MacIIVideoCard {
+        @Test func clutAndModeRegisters() {
+            withMachine("macii") {
+                machine_set_screen_depth(8)
+                launchTestApp()
+                #expect(qd_screen_depth() == 8)
+                var before = [UInt16](repeating: 0, count: 3)
+                qd_screen_get_hw_entry(6, &before)
+                // the RAMDAC: address 5, then red, green, blue, all inverted on the bus
+                let ramdac: UInt32 = 0x99_0000
+                hwWrite(ramdac + 4, ~5 & 0xFF)
+                for c: UInt32 in [0xFF, 0x80, 0x00] { hwWrite(ramdac + 8, ~c & 0xFF) }
+                var rgb = [UInt16](repeating: 0, count: 3)
+                qd_screen_get_hw_entry(5, &rgb)
+                #expect(rgb == [0xFFFF, 0x8080, 0])
+                // the address moved on: the next colour is entry 6's
+                for c: UInt32 in [0x11, 0x22, 0x33] { hwWrite(ramdac + 8, ~c & 0xFF) }
+                qd_screen_get_hw_entry(6, &rgb)
+                #expect(rgb == [0x1111, 0x2222, 0x3333])
+                // read back, as a 68k program's MOVE.B from the top byte
+                hwWrite(ramdac + 12, ~5 & 0xFF)
+                #expect((0..<3).map { _ in ~hwRead(ramdac + 8) & 0xFF } == [0xFF, 0x80, 0x00])
+                // the device's colour table is left alone
+                let pm = rd32(rd32(rd32(rd32(UInt32(LM_MainDevice))) + UInt32(GDevice_gdPMap_off)))
+                let ctab = rd32(rd32(pm + UInt32(PixMap_pmTable_off)))
+                #expect(rd16(ctab + 8 + 6 * 8 + 2) == before[0])
+                // MISC2's depth bits: 4 bits a pixel
+                run68k([0x23FC, 0xFFFF, 0xFFDF, 0x0098, 0x003C, 0xA9F4]) // MOVE.L #~$20,$98003C
+                hw_pump()
+                #expect(qd_screen_depth() == 4)
+                // the VBL status: 0 in the blank, $FF otherwise
+                var seen = Set<UInt32>()
+                for _ in 0..<64 {
+                    machine_skip_time(1_000_000)
+                    seen.insert(hwRead(0x9D_0000))
+                }
+                #expect(seen == [0, 0xFF])
+            }
+        }
+    }
+
+    /// The Apple Desktop Bus on the VIA's shift register (SE, Mac II).
+    @Suite struct DesktopBus {
+        /// One transaction as the ROM's ADB Manager drove the transceiver:
+        /// the command shifted out in state 0, then each data byte in state
+        /// 1 and 2 by turns (shifted in for Talk, out for Listen), idle in
+        /// state 3; returns the bytes a Talk gave before /ADB.INT said
+        /// there were no more.
+        func transaction(_ cmd: UInt8, listen: [UInt8] = []) -> [UInt8] {
+            hwWrite(via(V.dirB), hwRead(via(V.dirB)) | 0x30)
+            func state(_ s: UInt32) { hwWrite(via(V.bufB), (hwRead(via(V.bufB)) & ~0x30) | s << 4) }
+            hwWrite(via(V.acr), 0x1C)                 // shift out under CB1
+            state(0)
+            hwWrite(via(V.sr), UInt32(cmd))
+            #expect(hwRead(via(V.ifr)) & 0x04 != 0)
+            var got = [UInt8](), st: UInt32 = 1
+            if listen.isEmpty {
+                hwWrite(via(V.acr), 0x0C)             // shift in
+                for _ in 0..<9 {
+                    state(st); st ^= 3
+                    #expect(hwRead(via(V.ifr)) & 0x04 != 0)
+                    let b = UInt8(hwRead(via(V.sr)))
+                    if hwRead(via(V.bufB)) & 0x08 == 0 { // /ADB.INT: the end
+                        #expect(b == 0xFF)
+                        break
+                    }
+                    got.append(b)
+                }
+            } else {
+                for b in listen {
+                    state(st); st ^= 3
+                    hwWrite(via(V.sr), UInt32(b))
+                    #expect(hwRead(via(V.ifr)) & 0x04 != 0)
+                }
+            }
+            state(3)
+            return got
+        }
+
+        @Test func keyboardAndMouseOnTheBus() {
+            withMachine("se") {
+                launchTestApp()
+                for i in 0..<16 { wr8(UInt32(LM_KeyMap) + UInt32(i), 0) }
+                machine_post_mouse(100, 100, 0)
+                #expect(transaction(0x00).isEmpty)            // SendReset
+                #expect(transaction(0x2F) == [0x62, 0x02])    // keyboard: Talk register 3
+                #expect(transaction(0x3F) == [0x63, 0x01])    // mouse
+                #expect(transaction(0x4F).isEmpty)            // nothing at 4: timed out
+                #expect(transaction(0x2C).isEmpty)            // no keys
+                #expect(hwRead(via(V.bufB)) & 0x08 != 0)      // idle, no service request
+                wr8(UInt32(LM_KeyMap), 0x01)                  // 'a' (0) down
+                #expect(hwRead(via(V.bufB)) & 0x08 == 0)      // a service request
+                #expect(transaction(0x2C) == [0x00, 0xFF])
+                #expect(transaction(0x2C).isEmpty)            // told once
+                wr8(UInt32(LM_KeyMap), 0)
+                wr8(UInt32(LM_KeyMap) + 6, 0x80)              // 'a' up, Command (0x37) down
+                #expect(transaction(0x2C) == [0x80, 0x37])
+                #expect(transaction(0x2E) == [0xFE, 0xFF])    // register 2: Command, active low
+                wr8(UInt32(LM_KeyMap) + 6, 0)
+                _ = transaction(0x2C)
+                machine_post_mouse(110, 95, 1)                // 10 right, 5 up, the button down
+                #expect(transaction(0x3C) == [0x7B, 0x8A])
+                machine_post_mouse(110, 95, 0)
+                #expect(transaction(0x3C) == [0x80, 0x80])    // the button up
+                #expect(transaction(0x3C).isEmpty)
+                // Listen register 3: the mouse to address 5
+                #expect(transaction(0x3B, listen: [0x05, 0xFE]).isEmpty)
+                #expect(transaction(0x3F).isEmpty)
+                #expect(transaction(0x5F) == [0x65, 0x01])
+                #expect(transaction(0x00).isEmpty)            // reset: back at 3
+                #expect(transaction(0x3F) == [0x63, 0x01])
+            }
         }
     }
 
@@ -607,6 +826,50 @@ extension BlueBox {
                 hwWrite(0xBFFFF9 + 2, 0x33)
                 hwWrite(0xBFFFF9 + 2, 12)
                 #expect(hwRead(0x9FFFF8 + 2) == 0x33)
+            }
+        }
+
+        /// The Plus's mouse as its hardware gave it: each step a change of
+        /// the SCC's DCD (X1 on channel A, Y1 on B), with X2 and Y2 on VIA
+        /// port B saying which way (X2 equal to X1 right, Y2 unlike Y1
+        /// down), one a pixel of the mouse's own motion; with WR15's DCD
+        /// interrupt enabled, each step calls the program's external/status
+        /// handler in Lvl2DT.
+        @Test func mouseQuadrature() {
+            plus {
+                let ctlA = UInt32(0xBFFFF9 + 2), ctlB = UInt32(0xBFFFF9)
+                let rdA = UInt32(0x9FFFF8 + 2), rdB = UInt32(0x9FFFF8)
+                machine_post_mouse(100, 100, 0)
+                _ = hwRead(rdA)                       // the lines start where the mouse is
+                var x1 = hwRead(rdA) & 0x08 != 0, y1 = hwRead(rdB) & 0x08 != 0
+                machine_post_mouse(105, 97, 0)        // 5 right, 3 up
+                var steps = (h: 0, v: 0)
+                for _ in 0..<40 {
+                    machine_skip_time(50_000)
+                    let a = hwRead(rdA) & 0x08 != 0, b = hwRead(rdB) & 0x08 != 0
+                    let pb = hwRead(via(V.bufB))
+                    let x2 = pb & 0x10 != 0, y2 = pb & 0x20 != 0
+                    if a != x1 { steps.h += x2 == a ? 1 : -1; x1 = a }
+                    if b != y1 { steps.v += y2 != b ? 1 : -1; y1 = b }
+                }
+                #expect(steps.h == 5 && steps.v == -3)
+                // interrupts: DCD IE in WR15, Ext Int Enable in WR1, MIE
+                let n = tb_NewPtr(4, false, true)
+                // ADDQ.B #1,n; MOVE.B #$10,(A1) (Reset Ext/Status Interrupts); RTS
+                let handler: [UInt16] = [0x5239, UInt16(n >> 16), UInt16(n & 0xFFFF), 0x12BC, 0x10, 0x4E75]
+                let code = tb_NewPtr(Int32(handler.count * 2), false, false)
+                for (i, w) in handler.enumerated() { wr16(code + UInt32(i * 2), w) }
+                let saved = rd32(UInt32(LM_Lvl2DT) + 5 * 4)
+                defer { wr32(UInt32(LM_Lvl2DT) + 5 * 4, saved) }
+                wr32(UInt32(LM_Lvl2DT) + 5 * 4, code) // channel A external/status
+                for (reg, v) in [(15, 0x08), (1, 0x01)] as [(UInt32, UInt32)] { hwWrite(ctlA, reg); hwWrite(ctlA, v) }
+                hwWrite(ctlA, 0x10)                   // the changes seen so far reset
+                hwWrite(ctlB, 9); hwWrite(ctlB, 0x08)
+                machine_post_mouse(112, 97, 0)        // 7 more right
+                hw_pump()
+                #expect(rd8(n) == 7)
+                hwWrite(ctlB, 9); hwWrite(ctlB, 0)
+                hwWrite(ctlA, 1); hwWrite(ctlA, 0)
             }
         }
 

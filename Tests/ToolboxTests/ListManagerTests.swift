@@ -227,5 +227,40 @@ extension BlueBox {
             #expect(!shown(1) && !shown(2))
             tb_LDispose(list)
         }
+            /// LDEF -15904, the Control Panel's icon list, as System 6.0.8's
+        /// Sound cdev fills it for its microphones: a record of the icon's
+        /// handle and, at 10, its name, drawn as the icon over the name,
+        /// both inverted when selected.
+        @Test func controlPanelIconList() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = tb_NewWindow(0, rect(50, 50, 300, 300), 0, 1, 0, 0xFFFF_FFFF, 1, 0)
+            tb_SetPort(w)
+            let list = tb_LNew(rect(10, 10, 73, 76), rect(0, 0, 0, 1), pt(63, 66), -15904, w, 1, 0, 0, 0)
+            #expect(list != 0)
+            #expect(tb_LAddRow(1, 0, list) == 0)
+            let icon = tb_NewHandle(256, false, true)
+            gmemset(rd32(icon), 0xFF, 256)                      // a black square
+            let rec = tb_NewPtr(78, false, true)
+            wr32(rec, icon)
+            guestPString("Mic", at: rec + 10)
+            tb_LSetCell(rec, 78, pt(0, 0), list)
+            tb_LDraw(pt(0, 0), list)
+            func black(_ x: Int32, _ y: Int32) -> Bool {
+                var px = [UInt8](repeating: 0, count: 4)
+                machine_screen_rgba(x, y, 1, 1, &px)
+                return px[0] < 128
+            }
+            // the window's content at (50,50), the view 10 in, the icon
+            // 3 down and centred in the 66-wide cell
+            #expect(black(60 + 17 + 16, 60 + 3 + 16))
+            #expect(!black(60 + 2, 60 + 20))                    // beside it: white
+            let nameRow = (60 + 36..<60 + 52).contains { y in (60 + 20..<60 + 46).contains { black(Int32($0), Int32(y)) } }
+            #expect(nameRow)                                    // the name under it
+            tb_LSetSelect(1, pt(0, 0), list)
+            #expect(!black(60 + 17 + 16, 60 + 3 + 16))          // selected: inverted
+            tb_LDispose(list)
+            tb_DisposeWindow(w)
+        }
     }
 }

@@ -310,15 +310,332 @@ static void kbd_update(uint64_t ns)
     kbd.waiting = false;
 }
 
+/* ------------------------------------------------------------------ */
+/* ADB on the VIA's shift register (the SE, Classic and Mac II) */
+
+/* From the SE on, the keyboard and mouse are on the Apple Desktop Bus,
+ * reached through a transceiver on the VIA: its state is ST0 and ST1 (port
+ * B bits 4 and 5, outputs), it clocks the shift register on CB1, and it
+ * pulls /ADB.INT (port B bit 3) low to say something.  The states: 0
+ * starts a command (the byte the Mac shifts out is the command: SendReset,
+ * Flush, Listen or Talk to a device's register), 1 and 2 move a data byte
+ * each in turn (shifted out for Listen, in for Talk), 3 is idle.  A Talk
+ * whose device doesn't answer, or whose data is all given, gives $FF with
+ * /ADB.INT low; in the idle state /ADB.INT low is a service request: a
+ * device has data.  Each byte moved sets the SR interrupt flag.  On the
+ * bus: an extended keyboard at address 2 (handler 2) and a mouse at 3
+ * (handler 1), with registers 0 (key transitions, the mouse's motion and
+ * button), 2 (the keyboard's modifiers) and 3 (address, service request
+ * enable, handler), as the ROM's ADB Manager and a program of its own
+ * drove them.  Their data is the keys KeyMap holds and the mouse's own
+ * motion (the host's, not the cursor's), each told once.  Blue Box's own
+ * ADB Manager (osutil.c) doesn't come this way. */
+enum { ADB_KBD, ADB_MOUSE, ADB_NDEV };
+static struct {
+    int state;              /* ST1:ST0 as last written */
+    uint8_t cmd;
+    bool cmd_pending;       /* a byte shifted out while idle, the command when state 0 comes */
+    bool cmd_taken;         /* this state 0's command is in: a byte more is data */
+    uint8_t reply[8];       /* a Talk's data */
+    int nreply, at;         /* its length; the next byte to give */
+    uint8_t listen[8];      /* a Listen's data */
+    int nlisten;
+    bool interrupt;         /* /ADB.INT low */
+    struct { uint8_t addr, handler; bool srq; } dev[ADB_NDEV];
+    uint8_t keys_told[16];  /* the keyboard's keys as last told */
+    int32_t mouse_h, mouse_v; /* the mouse's motion as last told */
+    bool mouse_down;
+    bool started;
+} adb;
+
+static void adb_reset_devices(void)
+{
+    adb.dev[ADB_KBD].addr = 2;
+    adb.dev[ADB_KBD].handler = 2;
+    adb.dev[ADB_MOUSE].addr = 3;
+    adb.dev[ADB_MOUSE].handler = 1;
+    for (int i = 0; i < ADB_NDEV; i++)
+        adb.dev[i].srq = true;
+}
+
+static void adb_start(void)
+{
+    if (adb.started)
+        return;
+    adb.started = true;
+    adb.state = 3;
+    adb_reset_devices();
+    gget(adb.keys_told, LM_KeyMap, sizeof adb.keys_told);
+    ev_mouse_raw(&adb.mouse_h, &adb.mouse_v, &adb.mouse_down, false);
+}
+
+/* Register 0's data, if the device has any (told: taken as said). */
+static int adb_reg0(int d, uint8_t out[2], bool take)
+{
+    if (d == ADB_KBD) {
+        uint8_t now[16], told[16];
+        gget(now, LM_KeyMap, sizeof now);
+        memcpy(told, adb.keys_told, sizeof told);
+        int n = 0;
+        for (int k = 0; k < 128 && n < 2; k++) {
+            uint8_t bit = (uint8_t)(1u << (k & 7));
+            if (((now[k >> 3] ^ told[k >> 3]) & bit) == 0)
+                continue;
+            told[k >> 3] ^= bit;
+            out[n++] = (uint8_t)(k | (now[k >> 3] & bit ? 0 : 0x80));
+        }
+        if (!n)
+            return 0;
+        if (n == 1)
+            out[1] = 0xFF;
+        if (take)
+            memcpy(adb.keys_told, told, sizeof told);
+        return 2;
+    }
+    int32_t h, v;
+    bool down;
+    ev_mouse_raw(&h, &v, &down, false);
+    int32_t dh = h - adb.mouse_h, dv = v - adb.mouse_v;
+    if (!dh && !dv && down == adb.mouse_down)
+        return 0;
+    dh = dh < -64 ? -64 : dh > 63 ? 63 : dh;
+    dv = dv < -64 ? -64 : dv > 63 ? 63 : dv;
+    out[0] = (uint8_t)((down ? 0 : 0x80) | (dv & 0x7F));
+    out[1] = (uint8_t)(0x80 | (dh & 0x7F));
+    if (take) {
+        adb.mouse_h += dh;
+        adb.mouse_v += dv;
+        adb.mouse_down = down;
+    }
+    return 2;
+}
+
+static int adb_device_at(int addr)
+{
+    for (int i = 0; i < ADB_NDEV; i++)
+        if (adb.dev[i].addr == addr)
+            return i;
+    return -1;
+}
+
+/* Whether a device with its service requests enabled has data. */
+static bool adb_service_request(void)
+{
+    uint8_t b[2];
+    for (int i = 0; i < ADB_NDEV; i++)
+        if (adb.dev[i].srq && adb_reg0(i, b, false))
+            return true;
+    return false;
+}
+
+/* A command shifted out: a Talk's answer made ready. */
+static void adb_command(uint8_t cmd)
+{
+    adb.cmd = cmd;
+    adb.nreply = adb.at = adb.nlisten = 0;
+    int d = adb_device_at(cmd >> 4), reg = cmd & 3;
+    switch ((cmd >> 2) & 3) {
+    case 0:
+        if ((cmd & 0x0F) == 0) { /* SendReset: every device as it started */
+            adb_reset_devices();
+            gget(adb.keys_told, LM_KeyMap, sizeof adb.keys_told);
+        } else if (d == ADB_KBD && (cmd & 0x0F) == 1) { /* Flush */
+            gget(adb.keys_told, LM_KeyMap, sizeof adb.keys_told);
+        }
+        break;
+    case 3: /* Talk */
+        if (d < 0)
+            break;
+        if (reg == 0) {
+            adb.nreply = adb_reg0(d, adb.reply, true);
+        } else if (reg == 3) {
+            adb.reply[0] = (uint8_t)(0x40 | (adb.dev[d].srq ? 0x20 : 0) | adb.dev[d].addr);
+            adb.reply[1] = adb.dev[d].handler;
+            adb.nreply = 2;
+        } else if (reg == 2 && d == ADB_KBD) {
+            /* the modifiers and keys of register 2, active low */
+            uint8_t km[16];
+            gget(km, LM_KeyMap, sizeof km);
+            #define KEY(k) ((km[(k) >> 3] >> ((k) & 7)) & 1)
+            adb.reply[0] = (uint8_t)~(KEY(0x33) << 6 | KEY(0x39) << 5 | KEY(0x3B) << 3 | KEY(0x38) << 2 |
+                                      KEY(0x3A) << 1 | KEY(0x37));
+            adb.reply[1] = 0xFF;
+            #undef KEY
+            adb.nreply = 2;
+        }
+        break;
+    default: break; /* Listen: the data follows */
+    }
+    adb.interrupt = false;
+}
+
+/* A Listen's data, when the transaction ends. */
+static void adb_listened(void)
+{
+    if (((adb.cmd >> 2) & 3) != 2 || adb.nlisten < 2 || (adb.cmd & 3) != 3)
+        return;
+    int d = adb_device_at(adb.cmd >> 4);
+    if (d < 0)
+        return;
+    uint8_t h = adb.listen[1];
+    if (h == 0x00 || h == 0xFE) { /* a new address (and, with 0, the SRQ enable) */
+        adb.dev[d].addr = adb.listen[0] & 0x0F;
+        if (h == 0x00)
+            adb.dev[d].srq = (adb.listen[0] & 0x20) != 0;
+    } else if (h != 0xFD && h != 0xFF) {
+        if (d == ADB_KBD ? h == 1 || h == 2 || h == 3 : h == 1 || h == 2 || h == 4)
+            adb.dev[d].handler = h;
+    }
+}
+
+/* ST0 and ST1 changed, or a byte written to the shift register. */
+static void adb_update(bool sr_written)
+{
+    if (!machine->adb)
+        return;
+    adb_start();
+    /* ST0 is port B bit 4, ST1 bit 5: the state ST1 ST0, idle while the
+     * lines aren't outputs */
+    int newstate = (via.ddrb & 0x30) == 0x30 ? (via.orb >> 4) & 3 : 3;
+    bool changed = newstate != adb.state;
+    adb.state = newstate;
+    if (sr_written && sr_shifting_out()) {
+        if (newstate == 0 && !adb.cmd_taken) {
+            adb_command(via.sr);
+            adb.cmd_taken = true;
+            via.ifr |= ifSR;
+            return;
+        }
+        if (newstate != 3) { /* a Listen's data, before or in states 1 and 2 */
+            if (adb.nlisten < (int)sizeof adb.listen)
+                adb.listen[adb.nlisten++] = via.sr;
+            via.ifr |= ifSR;
+            return;
+        }
+        adb.cmd_pending = true;
+        return;
+    }
+    if (!changed)
+        return;
+    switch (newstate) {
+    case 0:
+        adb.cmd_taken = false;
+        if (adb.cmd_pending) {
+            adb.cmd_pending = false;
+            adb_command(via.sr);
+            adb.cmd_taken = true;
+            via.ifr |= ifSR;
+        }
+        break;
+    case 1:
+    case 2:
+        if (((adb.cmd >> 2) & 3) == 3 || !sr_shifting_out()) {
+            /* the next byte of a Talk, or $FF and /ADB.INT at its end */
+            if (adb.at < adb.nreply) {
+                via.sr = adb.reply[adb.at++];
+                adb.interrupt = false;
+            } else {
+                via.sr = 0xFF;
+                adb.interrupt = true;
+            }
+            via.ifr |= ifSR;
+        }
+        break;
+    default:
+        adb_listened();
+        adb.interrupt = false;
+        break;
+    }
+}
+
+/* Port B's inputs on an ADB Mac: /ADB.INT. */
+static uint8_t adb_in_b(void)
+{
+    if (!machine->adb)
+        return 0x08;
+    adb_start();
+    bool low = adb.state == 3 ? adb_service_request() : adb.interrupt;
+    return low ? 0 : 0x08;
+}
+
+/* ------------------------------------------------------------------ */
+/* The Plus's mouse: quadrature on the SCC's DCD inputs and VIA port B */
+
+/* Before ADB the mouse was two pairs of quadrature lines: X1 on the SCC's
+ * DCDA and Y1 on DCDB, so each step of the mouse is a change of DCD (an
+ * external/status interrupt, when WR15's DCD IE and WR1's Ext Int Enable
+ * allow it), and X2 and Y2 on VIA port B bits 4 and 5, read then for the
+ * direction.  As the ROM's interrupt handler took them (and MAME's Plus,
+ * which runs that ROM, makes them): X2 equal to DCDA after the step is a
+ * step right, different a step left; Y2 different from DCDB is a step
+ * down, equal a step up.  The steps are the mouse's own motion (the
+ * host's, as InputSprocket reads it: not the cursor's), one a pixel, at
+ * most one every 40 us of the machine's time, and delivered whenever the
+ * lines are read or the interrupts served.  Blue Box's Toolbox doesn't
+ * read them: only a program that reads the mouse hardware itself does. */
+enum { QUAD_STEP_NS = 40000 };
+static struct {
+    int32_t h, v;          /* the steps the lines have made */
+    bool started;
+    bool x1, x2, y1, y2;   /* the lines, as software reads them */
+    uint64_t last_ns;      /* the last step's time */
+    bool stepped;          /* since the lines started */
+    bool ext[2];           /* an external/status change pending (0: B, 1: A) */
+} quad;
+
+static bool quad_mouse(void) { return machine->compact_io && !machine->adb; }
+
+/* One step toward the mouse, if it has moved and a step is due (now, when
+ * forced: the interrupts' own pace). */
+static bool quad_step(bool force)
+{
+    int32_t th, tv;
+    bool down;
+    ev_mouse_raw(&th, &tv, &down, false);
+    if (!quad.started) {
+        quad.started = true;
+        quad.h = th;
+        quad.v = tv;
+        return false;
+    }
+    if (th == quad.h && tv == quad.v)
+        return false;
+    uint64_t ns = machine_time_ns();
+    if (!force && quad.stepped && ns - quad.last_ns < QUAD_STEP_NS)
+        return false;
+    quad.last_ns = ns;
+    quad.stepped = true;
+    if (th != quad.h) {
+        bool right = th > quad.h;
+        quad.h += right ? 1 : -1;
+        quad.x1 = !quad.x1;
+        quad.x2 = right ? quad.x1 : !quad.x1;
+        quad.ext[1] = true;
+    }
+    if (tv != quad.v) {
+        bool down_step = tv > quad.v;
+        quad.v += down_step ? 1 : -1;
+        quad.y1 = !quad.y1;
+        quad.y2 = down_step ? !quad.y1 : quad.y1;
+        quad.ext[0] = true;
+    }
+    return true;
+}
+
 /* The mouse button, for port B bit 3 (clear while pressed). */
 static bool mouse_up(void) { return (rd8(LM_MBState) & 0x80) != 0; }
 
 static uint8_t via_in_b(void)
 {
     if (machine->adb)
-        return 0x08; /* ADB INT idle; ST0 and ST1 are outputs */
+        return adb_in_b();
     uint8_t v = mouse_up() ? 0x08 : 0;
-    v |= 0x30; /* mouse quadrature lines idle */
+    if (quad_mouse()) {
+        quad_step(false);
+        v |= (quad.x2 ? 0x10 : 0) | (quad.y2 ? 0x20 : 0);
+    } else {
+        v |= 0x30;
+    }
     v |= (machine_time_ns() / 32600u) & 1 ? 0x40 : 0; /* H4: horizontal blanking */
     return v;
 }
@@ -373,6 +690,7 @@ static void via_write(int reg, uint8_t v)
     case vBufB:
         via.orb = v;
         sound_regs_changed();
+        adb_update(false);
         break;
     case vBufA:
     case vBufA_hs: {
@@ -383,7 +701,10 @@ static void via_write(int reg, uint8_t v)
         sound_regs_changed();
         break;
     }
-    case vDirB: via.ddrb = v; break;
+    case vDirB:
+        via.ddrb = v;
+        adb_update(false);
+        break;
     case vDirA: via.ddra = v; break;
     case vT1C:
     case vT1L: via.t1l = (uint16_t)((via.t1l & 0xFF00) | v); break;
@@ -408,6 +729,7 @@ static void via_write(int reg, uint8_t v)
         via.sr = v;
         via.ifr &= (uint8_t)~ifSR;
         kbd_command(v);
+        adb_update(true);
         break;
     case vACR:
         via.acr = v;
@@ -489,10 +811,14 @@ static void scc_reset_channel(scc_chan *c)
  * WR9's master enable; RR3's bits as the 8530 sets them (B's ext/status,
  * transmit, receive in bits 0-2, A's in 3-5).  Ext/status changes don't
  * happen here: the lines don't move. */
+static bool scc_ext_enabled(int ch) { return (scc[ch].wr[1] & 0x01) && (scc[ch].wr[15] & 0x08); }
+
 static uint8_t scc_chan_pending(int ch)
 {
     scc_chan *c = &scc[ch];
     uint8_t p = 0;
+    if (scc_ext_enabled(ch) && quad.ext[ch]) /* DCD changed */
+        p |= 1;
     if ((c->wr[1] & 0x02) && c->tx_pending_int)
         p |= 2;
     if ((c->wr[1] & 0x18) && c->opened && serial_port_available(chan_port(ch)) > 0)
@@ -516,6 +842,11 @@ static uint8_t scc_read_reg(int ch, int r)
         uint8_t v = 0x04 | 0x40; /* Tx buffer empty, Tx underrun/EOM */
         if (c->opened && serial_port_available(port) > 0)
             v |= 0x01;
+        /* On the Plus DCD is the mouse's X1 (A) or Y1 (B) */
+        if (quad_mouse()) {
+            quad_step(false);
+            return (uint8_t)(v | 0x20 | ((ch == 1 ? quad.x1 : quad.y1) ? 0x08 : 0));
+        }
         /* DCD and CTS follow the line when something is on it */
         if (serial_port_online(port))
             v |= 0x08 | 0x20;
@@ -604,6 +935,8 @@ static uint32_t scc_access(gaddr a, bool write, uint8_t v)
             c->wr[0] = v & 0xC7;
             if (cmd == 5) /* Reset Tx Int Pending */
                 c->tx_pending_int = false;
+            if (cmd == 2) /* Reset Ext/Status Interrupts */
+                quad.ext[ch] = false;
         } else {
             c->ptr = 0;
             scc_write_reg(ch, r, v);
@@ -785,6 +1118,118 @@ static uint8_t disk_nibble(int track, int side)
     return head.n[at % (uint64_t)len];
 }
 
+/* The 524 bytes of a sector back from its 699 six-bit values, if its
+ * checksum (the 4 after them) agrees: the Sony driver's decoding. */
+static bool denibblize(const uint8_t in[699], const uint8_t csum[4], uint8_t out[524])
+{
+    uint8_t b1[175], b2[175], b3[175];
+    int k = 0;
+    for (int i = 0; i < 175; i++) {
+        uint8_t w4 = in[k], w1 = in[k + 1], w2 = in[k + 2], w3 = i != 174 ? in[k + 3] : 0;
+        k += i != 174 ? 4 : 3;
+        b1[i] = (uint8_t)((w1 & 0x3F) | ((w4 << 2) & 0xC0));
+        b2[i] = (uint8_t)((w2 & 0x3F) | ((w4 << 4) & 0xC0));
+        b3[i] = (uint8_t)((w3 & 0x3F) | ((w4 << 6) & 0xC0));
+    }
+    uint32_t c1 = 0, c2 = 0, c3 = 0;
+    int n = 0, j = 0;
+    for (;;) {
+        c1 = (c1 & 0xFF) << 1;
+        if (c1 & 0x100)
+            c1++;
+        uint8_t v = (uint8_t)(b1[j] ^ c1);
+        c3 += v;
+        if (c1 & 0x100) {
+            c3++;
+            c1 &= 0xFF;
+        }
+        out[n++] = v;
+        v = (uint8_t)(b2[j] ^ c3);
+        c2 += v;
+        if (c3 > 0xFF) {
+            c2++;
+            c3 &= 0xFF;
+        }
+        out[n++] = v;
+        if (n == 524)
+            break;
+        v = (uint8_t)(b3[j] ^ c2);
+        c1 += v;
+        if (c2 > 0xFF) {
+            c1++;
+            c2 &= 0xFF;
+        }
+        out[n++] = v;
+        j++;
+    }
+    uint32_t c4 = ((c1 & 0xC0) >> 6) | ((c2 & 0xC0) >> 4) | ((c3 & 0xC0) >> 2);
+    return csum[0] == (c4 & 0x3F) && csum[1] == (c3 & 0x3F) && csum[2] == (c2 & 0x3F) && csum[3] == (c1 & 0x3F);
+}
+
+static int gcr_value(uint8_t b)
+{
+    for (int i = 0; i < 64; i++)
+        if (gcr6[i] == b)
+            return i;
+    return -1;
+}
+
+/* After a write: the sectors on the track under the head, as the Disk
+ * Driver would read them back (an address field for this track and side,
+ * then its data field with a good checksum), into the image.  What else
+ * was written stays on the track while the head is there; the image keeps
+ * sectors only. */
+static int track_decode(int track, int side)
+{
+    int len = head.len, saved = 0;
+    if (!len || !head.valid || head.track != track || head.side != side)
+        return 0;
+    bool two = sony_disk_size() > 409600;
+    int spt = track_sectors(track);
+    uint32_t first = 0;
+    for (int t = 0; t < track; t++)
+        first += (uint32_t)track_sectors(t) * (two ? 2 : 1);
+    first += (uint32_t)(side ? spt : 0);
+#define NIB(i) head.n[(i) % len]
+    for (int i = 0; i < len; i++) {
+        if (NIB(i) != 0xD5 || NIB(i + 1) != 0xAA || NIB(i + 2) != 0x96)
+            continue;
+        int f[5];
+        for (int k = 0; k < 5; k++)
+            f[k] = gcr_value(NIB(i + 3 + k));
+        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[3] < 0 || f[4] != ((f[0] ^ f[1] ^ f[2] ^ f[3]) & 0x3F))
+            continue;
+        int t = f[0] | (f[2] & 0x1F) << 6, sec = f[1], sd = (f[2] & 0x20) ? 1 : 0;
+        if (t != track || sd != side || sec >= spt)
+            continue;
+        /* its data field, within a few dozen nibbles */
+        for (int j = i + 10; j < i + 10 + 64; j++) {
+            if (NIB(j) != 0xD5 || NIB(j + 1) != 0xAA || NIB(j + 2) != 0xAD)
+                continue;
+            if (gcr_value(NIB(j + 3)) != sec)
+                break;
+            uint8_t w[699], cs[4], out[524];
+            bool ok = true;
+            for (int k = 0; k < 699 && ok; k++) {
+                int v = gcr_value(NIB(j + 4 + k));
+                ok = v >= 0;
+                w[k] = (uint8_t)v;
+            }
+            for (int k = 0; k < 4 && ok; k++) {
+                int v = gcr_value(NIB(j + 4 + 699 + k));
+                ok = v >= 0;
+                cs[k] = (uint8_t)v;
+            }
+            if (ok && denibblize(w, cs, out) && sony_write_sector(first + (uint32_t)sec, out + 12, out))
+                saved++;
+            break;
+        }
+    }
+#undef NIB
+    head.generation = sony_disk_generation(); /* the track as written stays */
+    return saved;
+}
+
 /* The tachometer: 60 pulses a revolution at the zone's speed. */
 static bool tach(int track)
 {
@@ -794,6 +1239,10 @@ static bool tach(int track)
 
 /* state: bit n of the 8 switch pairs (CA0-CA2, LSTRB, ENABLE, SELECT, Q6, Q7) */
 static struct { uint8_t state; uint8_t mode; } iwm;
+/* Writing: the nibble slot the next written nibble goes to (a nibble
+ * every 16 us under the head, as reading), and whether the shift register
+ * ran dry waiting for one. */
+static struct { bool on, underrun; uint64_t pos; int track, side; } wr;
 static struct { int track; bool dir_out, motor; } drive; /* the internal drive */
 
 /* The drive's status line for the register CA2-CA0 and SEL (VIA port A
@@ -829,6 +1278,8 @@ static bool drive_sense(void)
     }
 }
 
+static void iwm_write_end(void);
+
 /* LSTRB raised: the drive acts on the command CA0-CA2 and SEL select,
  * with CA2 the value. */
 static void drive_command(void)
@@ -839,6 +1290,7 @@ static void drive_command(void)
     switch ((iwm.state & 3) | ((via.ora & 0x20) ? 4 : 0)) {
     case 0: drive.dir_out = ca2; break;     /* direction */
     case 1:                                 /* step */
+        iwm_write_end();
         if (!ca2)
             drive.track += drive.dir_out ? -1 : 1;
         if (drive.track < 0)
@@ -846,7 +1298,11 @@ static void drive_command(void)
         if (drive.track > 79)
             drive.track = 79;
         break;
-    case 2: drive.motor = !ca2; break;      /* motor on, off */
+    case 2:                                 /* motor on, off */
+        if (ca2)
+            iwm_write_end();
+        drive.motor = !ca2;
+        break;
     case 3:                                 /* eject */
         if (ca2)
             sony_eject();
@@ -855,9 +1311,52 @@ static void drive_command(void)
     }
 }
 
+static bool drive_turning(void)
+{
+    return (iwm.state & 0x10) && !(iwm.state & 0x20) && drive.motor && disk_in();
+}
+
+/* A nibble written to the data register while writing: onto the track at
+ * the slot passing under the head, the next after the last unless the
+ * program was late (an underrun: it goes where the head is then). */
+static void iwm_write_nibble(uint8_t v)
+{
+    if (!drive_turning() || sony_disk_locked())
+        return;
+    int side = (via.ora & 0x20) ? 1 : 0;
+    int len = track_build(drive.track, side);
+    if (!len)
+        return;
+    uint64_t now = machine_time_ns() / NIBBLE_NS;
+    if (!wr.on) {
+        wr.on = true;
+        wr.underrun = false;
+        wr.pos = now;
+        wr.track = drive.track;
+        wr.side = side;
+    } else if (now > wr.pos) {
+        wr.underrun = true;
+        wr.pos = now;
+    }
+    head.n[wr.pos % (uint64_t)len] = v;
+    wr.pos++;
+}
+
+/* Q7 low again, the head moved or the drive stopped: what was written goes
+ * into the image. */
+static void iwm_write_end(void)
+{
+    if (!wr.on)
+        return;
+    wr.on = false;
+    track_decode(wr.track, wr.side);
+}
+
 static uint32_t iwm_access(gaddr a, bool write, uint8_t v)
 {
     int sw = (int)((a >> 9) & 15);
+    if (sw == 14 || sw == 8)
+        iwm_write_end(); /* Q7 low (read), or the drive disabled */
     bool strobe = sw == 7 && !(iwm.state & 0x08);
     if (sw & 1)
         iwm.state |= (uint8_t)(1 << (sw >> 1));
@@ -867,18 +1366,127 @@ static uint32_t iwm_access(gaddr a, bool write, uint8_t v)
         drive_command();
     bool q6 = iwm.state & 0x40 ? 1 : 0, q7 = iwm.state & 0x80 ? 1 : 0;
     if (write) {
-        if (q6 && q7)
-            iwm.mode = v & 0x1F;
+        if (q6 && q7) {
+            if (iwm.state & 0x10)
+                iwm_write_nibble(v); /* the drive enabled: the data register */
+            else
+                iwm.mode = v & 0x1F;
+        }
         return 0;
     }
     if (!q7 && q6) /* status register: the sense line, mode, drive enabled */
         return (uint32_t)((drive_sense() ? 0x80 : 0) | (iwm.mode & 0x1F) | ((iwm.state & 0x10) ? 0x20 : 0));
-    if (q7 && !q6) /* write handshake: ready, underrun clear */
-        return 0xC0;
+    if (q7 && !q6) { /* write handshake: bit 7 the register empty, bit 6 clear after an underrun */
+        uint64_t now = machine_time_ns() / NIBBLE_NS;
+        bool ready = !wr.on || now + 1 >= wr.pos;
+        bool under = wr.underrun || (wr.on && now > wr.pos);
+        return (uint32_t)((ready ? 0x80 : 0) | (under ? 0 : 0x40) | 0x3F);
+    }
     /* read data: the disk under the head, while the drive turns it */
     if ((iwm.state & 0x10) && !(iwm.state & 0x20) && drive.motor && disk_in())
         return disk_nibble(drive.track, (via.ora & 0x20) ? 1 : 0);
     return 0xFF;
+}
+
+/* ------------------------------------------------------------------ */
+/* The Mac II's video card */
+
+/* The Macintosh II Video Card (Toby, 630-0153) in slot 9, whose frame
+ * buffer is the screen at the slot's base ($900000 in 24-bit mode).  Its
+ * own registers, for programs that set colours or the depth without the
+ * Color Manager or the card's driver: the TFB chip's control registers
+ * at +$80000 (write-only, a long each; the data inverted on the bus; bits
+ * 4 and 5 of the last, MISC2, the depth: 1, 2, 4 or 8 bits), the Bt453
+ * RAMDAC at +$90000 (the address register at the second and fourth long,
+ * the colour data at the third: red, green, blue in turn, inverted, the
+ * address moving on after blue; read back the same way), the VBL control
+ * at +$A0000 (a write with address bit 2 set disables the interrupt, one
+ * with it clear enables and acknowledges it) and the VBL status at
+ * +$D0000 (0 during the vertical blank, $FF otherwise).  The layout is
+ * MAME's nubus_m2video's.  A colour set here is the screen's at once, as
+ * SetEntries makes it, the device's colour table left alone; a depth set
+ * here is taken as the card's driver would take cscSetMode, so QuickDraw
+ * draws at the depth the screen shows.  The slot interrupt isn't raised. */
+enum { TOBY_BASE = 0x00980000u, TOBY_LEN = 0x60000u };
+static struct {
+    uint32_t tfb[16];
+    uint8_t addr, comp;     /* the RAMDAC's address, and which of r, g, b is next */
+    uint8_t rgb[3];         /* a colour being written */
+    uint8_t raddr, rcomp;   /* the read side */
+    bool vbl_enabled;
+    int pending_depth;      /* the depth a program set, for the pump (0: none) */
+} toby;
+
+static bool toby_in_blank(void)
+{
+    double frames = (double)machine_time_ns() * VBL_HZ / 1e9;
+    return frames - (double)(uint64_t)frames >= 480.0 / 525.0;
+}
+
+static uint32_t toby_access(gaddr a, bool write, uint32_t v)
+{
+    gaddr off = a - (TOBY_BASE - 0x80000u);
+    if (off < 0x90000u) { /* the TFB's registers */
+        if (write) {
+            int r = (int)((off >> 2) & 15);
+            toby.tfb[r] = ~v;
+            if (r == 15) {
+                static const int depths[4] = { 1, 2, 4, 8 };
+                toby.pending_depth = depths[(toby.tfb[15] >> 4) & 3];
+            }
+        }
+        return 0xFFFFFFFFu;
+    }
+    if (off < 0xA0000u) { /* the RAMDAC */
+        int r = (int)((off >> 2) & 3);
+        uint8_t b = (uint8_t)(~v >> 24); /* the top byte lane */
+        if (r == 2) {
+            if (write) {
+                toby.rgb[toby.comp++] = b;
+                if (toby.comp == 3) {
+                    uint16_t c[3] = { (uint16_t)(toby.rgb[0] * 0x101), (uint16_t)(toby.rgb[1] * 0x101),
+                                      (uint16_t)(toby.rgb[2] * 0x101) };
+                    qd_screen_set_hw_entry(toby.addr++, c);
+                    toby.comp = 0;
+                }
+                return 0;
+            }
+            uint16_t c[3];
+            qd_screen_get_hw_entry(toby.raddr, c);
+            uint8_t out = (uint8_t)(c[toby.rcomp] >> 8);
+            if (++toby.rcomp == 3) {
+                toby.rcomp = 0;
+                toby.raddr++;
+            }
+            return (uint32_t)(uint8_t)~out << 24;
+        }
+        if (r & 1) {
+            if (write) {
+                toby.addr = toby.raddr = b;
+                toby.comp = toby.rcomp = 0;
+                return 0;
+            }
+            return (uint32_t)(uint8_t)~toby.addr << 24;
+        }
+        return 0xFFFFFFFFu;
+    }
+    if (off < 0xD0000u) { /* VBL control */
+        if (write)
+            toby.vbl_enabled = !(off & 4);
+        return 0xFFFFFFFFu;
+    }
+    if (off < 0xE0000u)   /* VBL status */
+        return toby_in_blank() ? 0 : 0xFFFFFFFFu;
+    return 0xFFFFFFFFu;
+}
+
+/* A depth the card was set to, taken outside the instruction. */
+static void toby_pump(void)
+{
+    int d = toby.pending_depth;
+    toby.pending_depth = 0;
+    if (d && d != qd_screen_depth())
+        qd_screen_set_depth(d);
 }
 
 /* ------------------------------------------------------------------ */
@@ -891,7 +1499,7 @@ static uint8_t spare_regs[2][8192];
 
 typedef struct {
     gaddr lo, len;
-    int dev; /* 0 VIA, 1 SCC read, 2 SCC write (compact) or SCC (II), 3 IWM, 4 VIA 2, 5 ASC */
+    int dev; /* 0 VIA, 1 SCC read, 2 SCC write (compact) or SCC (II), 3 IWM, 4 VIA 2, 5 ASC, 6 the video card */
 } window;
 static window windows[12];
 static int nwindows;
@@ -950,6 +1558,11 @@ static uint32_t hw_read_cb(gaddr a, int size)
     const window *w = window_at(a);
     if (!w)
         return size == 1 ? rd8(a) : size == 2 ? rd16(a) : rd32(a);
+    if (w->dev == 6) { /* a NuBus card: all 32 bits, the lane the address names */
+        uint32_t l = toby_access(a & ~3u, false, 0);
+        int shift = (int)(8 * (4 - size - (int)(a & 3)));
+        return shift < 0 ? l : size == 4 ? l : (l >> shift) & (size == 1 ? 0xFFu : 0xFFFFu);
+    }
     /* A word or long access reaches the chip once, on the byte lane of
      * its even address; the other lanes float, here repeating it. */
     uint32_t b = dev_access(w, a, false, 0) & 0xFF;
@@ -964,6 +1577,13 @@ static void hw_write_cb(gaddr a, int size, uint32_t v)
         if (size == 1) wr8(a, (uint8_t)v);
         else if (size == 2) wr16(a, (uint16_t)v);
         else wr32(a, v);
+        return;
+    }
+    if (w->dev == 6) {
+        /* a byte or word on its lanes of the long: the RAMDAC's on the top
+         * byte, the TFB's anywhere */
+        uint32_t l = size == 4 ? v : size == 2 ? (v & 0xFFFF) << (16 - 8 * (a & 2)) : (v & 0xFF) << (24 - 8 * (a & 3));
+        toby_access(a & ~3u, true, l);
         return;
     }
     uint8_t b = size == 1 ? (uint8_t)v : size == 2 ? (uint8_t)(v >> 8) : (uint8_t)(v >> 24);
@@ -1146,8 +1766,17 @@ void hw_pump(void)
         return;
     via_update();
     hw_sound_pump();
+    toby_pump();
     via_interrupts();
     scc_interrupts();
+    /* the mouse's steps, each an interrupt when the program takes them so
+     * (a few dozen a pump: a quick move of the mouse) */
+    if (quad_mouse() && (scc[0].wr[9] & 0x08) && (scc_ext_enabled(0) || scc_ext_enabled(1)))
+        for (int i = 0; i < 48 && !(quad.ext[0] && scc_ext_enabled(0)) && !(quad.ext[1] && scc_ext_enabled(1)); i++) {
+            if (!quad_step(true))
+                break;
+            scc_interrupts();
+        }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1161,9 +1790,13 @@ void hw_boot(void)
     memset(scc, 0, sizeof scc);
     memset(&iwm, 0, sizeof iwm);
     memset(&drive, 0, sizeof drive);
+    memset(&wr, 0, sizeof wr);
     memset(spare_regs, 0, sizeof spare_regs);
     memset(&kbd, 0, sizeof kbd);
     kbd.second = -1;
+    memset(&quad, 0, sizeof quad);
+    memset(&adb, 0, sizeof adb);
+    memset(&toby, 0, sizeof toby);
     scc_reset_channel(&scc[0]);
     scc_reset_channel(&scc[1]);
     via.ora = 0x7F;       /* main pages, full volume */
@@ -1196,6 +1829,9 @@ void hw_boot(void)
             map_window(io + ((m->iwm & ~0x1FFFu) - (m->via & ~0x1FFFu)), 0x2000, 3);    /* IWM */
             map_window(io + 0x14000, 0x2000, 5);                 /* the Apple Sound Chip */
         }
+        /* the Mac II's video card's registers in slot 9, beside the screen */
+        if (!strcmp(m->name, "macii") && g_mem_24bit && GA_SCREEN == 0x00900000u)
+            map_window(TOBY_BASE, TOBY_LEN, 6);
     }
     wr32(LM_VIA, m->via);
     wr32(LM_SCCRd, m->scc_rd);

@@ -129,6 +129,8 @@ uint32_t sony_disk_size(void);
 bool sony_sector_tags(uint32_t sector, uint8_t out[12]);
 const uint8_t *sony_sector_data(uint32_t sector, uint8_t tags[12]);
 uint32_t sony_disk_generation(void);
+bool sony_write_sector(uint32_t sector, const uint8_t data[512], const uint8_t tags[12]);
+bool sony_disk_locked(void);
 /* The debugger (debugger.c), a MacsBug that is there: DEBUGGER_LOG (the
  * default) logs each Debugger, DebugStr and SysBreak and goes on, as "g"
  * in MacsBug; DEBUGGER_HALT stops the run there; DEBUGGER_QUIET only

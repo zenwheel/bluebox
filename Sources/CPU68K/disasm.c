@@ -411,7 +411,22 @@ static bool line0(D *d, uint16_t op)
             put(d, "D%d,D%d,", ext & 7, (ext >> 6) & 7);
             return ea_op(d, op, SZ_NONE);
         }
-        return false;   /* CALLM/RTM: 68020 only */
+        if (kind == 3) { /* the 68020's CALLM and RTM */
+            if ((op & 0x30) == 0) {
+                name(d, "RTM", SZ_NONE);
+                put(d, "%c%d", op & 8 ? 'A' : 'D', op & 7);
+                return true;
+            }
+            if (!ea_ok(op, EA_CTRL))
+                return false;
+            uint16_t ext = next16(d);
+            if (ext & 0xFF00)
+                return false;
+            name(d, "CALLM", SZ_NONE);
+            put(d, "#%d,", ext & 0xFF);
+            return ea_op(d, op, SZ_NONE);
+        }
+        return false;
     }
     if (kind == 7) {
         if (!ea_ok(op, EA_MALT))

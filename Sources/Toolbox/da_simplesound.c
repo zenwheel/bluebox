@@ -71,6 +71,11 @@ typedef struct {
     int16_t id;
 } ss_sound;
 
+/* The System's alert sound chosen, by its 'snd ' ID (0: the simple beep or
+ * one of the user's), as parameter RAM's $7C keeps it for System 6's and
+ * 7's Sound control panel. */
+static int16_t alert_system_id;
+
 static struct {
     gaddr window, list, add, remove;
     ss_sound sounds[MAX_SOUNDS];
@@ -362,6 +367,39 @@ void simplesound_load_alert(void)
     gaddr snd = s.kind >= 0 ? sound_handle(&s, true) : 0;
     if (snd)
         sound_set_alert(snd);
+    alert_system_id = snd && s.kind == KIND_SYSTEM ? s.id : 0;
+}
+
+/* Parameter RAM's alert sound ($7C, a word): the System's 'snd ' chosen,
+ * read as the Sound control panel read it to show the choice. */
+int16_t simplesound_alert_id(void)
+{
+    sound_alert_known();
+    return alert_system_id;
+}
+
+/* ... and written as it wrote it: that sound becomes the alert sound, as
+ * SimpleSound would have chosen it (kept in its preferences); an ID the
+ * System hasn't is the simple beep. */
+void simplesound_choose_id(int16_t id)
+{
+    ss_sound s = { .kind = KIND_SYSTEM, .id = id };
+    int16_t cur = tb_CurResFile();
+    tb_UseResFile((int16_t)rd16(LM_SysMap));
+    gaddr h = id ? tb_Get1Resource((int32_t)SND, id) : 0;
+    if (h) {
+        gaddr rid = da_long(), type = da_long(), name = da_pstr("");
+        tb_GetResInfo(h, rid, type, name);
+        int n = rd8(name);
+        for (int i = 0; i < n && i < 63; i++)
+            s.name[i] = (char)rd8(name + 1 + (gaddr)i);
+        s.name[n < 63 ? n : 63] = 0;
+    }
+    tb_UseResFile(cur);
+    gaddr snd = h ? sound_handle(&s, true) : 0;
+    sound_set_alert(snd);
+    alert_system_id = snd ? id : 0;
+    write_choice(snd ? s.name : "");
 }
 
 /* ---- The window ---- */
@@ -397,6 +435,7 @@ static void choose(int i, bool play)
     const ss_sound *s = &ss.sounds[i];
     gaddr snd = sound_handle(s, true);
     sound_set_alert(snd);
+    alert_system_id = snd && s->kind == KIND_SYSTEM ? s->id : 0;
     write_choice(s->kind == KIND_SIMPLE ? "" : s->name);
     if (play)
         tb_SysBeep(1);
@@ -495,6 +534,7 @@ static void remove_sound(void)
     write_sounds(s->id, NULL, NULL, 0);
     write_choice("");
     sound_set_alert(0);
+    alert_system_id = 0;
     find_sounds();
     fill_list();
     update_buttons();

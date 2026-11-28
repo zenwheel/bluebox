@@ -1118,6 +1118,8 @@ static void op_divl(cpu68k *c, uint16_t op)
 /* ---------------------------------------------------------------------- */
 /* Line 0: immediates, bit ops, MOVEP */
 
+static void callm_rtm(cpu68k *c, uint16_t op, int mode, int reg);
+
 static void op_line0(cpu68k *c, uint16_t op)
 {
     int mode = (op >> 3) & 7, reg = op & 7;
@@ -1242,6 +1244,10 @@ static void op_line0(cpu68k *c, uint16_t op)
                 ea_put(c, &e, sz, c->d[du]);
             else
                 c->d[dc] = (c->d[dc] & ~szmask(sz)) | dst;
+            return;
+        }
+        if (kind == 3 && c->model == 68020) { /* CALLM, RTM */
+            callm_rtm(c, op, mode, reg);
             return;
         }
         illegal(c);
@@ -2460,6 +2466,87 @@ static void move16(cpu68k *c, uint32_t from, uint32_t to)
         v[i] = mr32(c, from + (uint32_t)i * 4);
     for (int i = 0; i < 4; i++)
         mw32(c, to + (uint32_t)i * 4, v[i]);
+}
+
+/* CALLM and RTM, the 68020's module call and return (the 68030 dropped
+ * them).  As the MC68020 User's Manual (section 9.7) has them: CALLM
+ * #count,<ea> reads the module descriptor at <ea>: its first long the
+ * option (bits 31-29: 000 the arguments on the stack below the frame, 100
+ * reached through the saved stack pointer) and type (bits 28-24: $00 no
+ * change of access rights; $01 asks the access control hardware, a
+ * 68851's, which these Macs haven't: the CPU space access faults, a
+ * format error), then the entry word's pointer (+4), the module data
+ * area pointer (+8) and, for type $01, a stack pointer (+12).  The frame
+ * it builds, 24 bytes:
+ *   +$00  opt (15-13), type (12-8), saved access level (7-0)
+ *   +$02  condition codes (7-0)
+ *   +$04  argument count (7-0)
+ *   +$06  reserved
+ *   +$08  the module descriptor's address
+ *   +$0C  the PC after the CALLM
+ *   +$10  the saved module data area pointer register
+ *   +$14  the saved stack pointer (option 100)
+ * The entry word (D/A and register in bits 15-12, the rest zero) names
+ * the register saved there and loaded with the data area pointer; the
+ * module starts at the word after it (A7 named: the stack pointer it is
+ * left).  RTM Rn takes the frame back: the condition codes, the PC, Rn
+ * from +$10, and the frame and the argument count off the stack.  Other
+ * options and types are format errors (vector 14). */
+static void callm_rtm(cpu68k *c, uint16_t op, int mode, int reg)
+{
+    (void)op;
+    if (mode <= 1) { /* RTM Rn */
+        uint32_t sp = c->a[7];
+        uint16_t w0 = mr16(c, sp);
+        int opt = w0 >> 13, type = (w0 >> 8) & 0x1F;
+        if ((opt != 0 && opt != 4) || type != 0) {
+            cpu_exception(c, 14, c->op_pc);
+            return;
+        }
+        uint16_t ccr = mr16(c, sp + 2) & 0x1F;
+        uint32_t count = mr16(c, sp + 4) & 0xFF;
+        uint32_t pc = mr32(c, sp + 12), saved = mr32(c, sp + 16);
+        c->sr = (uint16_t)((c->sr & 0xFF00) | ccr);
+        c->a[7] = sp + 24 + count;
+        if (mode)
+            c->a[reg] = reg == 7 ? c->a[7] : saved;
+        else
+            c->d[reg] = saved;
+        c->pc = pc;
+        return;
+    }
+    uint32_t count = fetch16(c) & 0xFF, desc;
+    if (!ea_control(c, mode, reg, &desc)) {
+        illegal(c);
+        return;
+    }
+    uint32_t d0 = mr32(c, desc);
+    int opt = (int)(d0 >> 29), type = (int)(d0 >> 24) & 0x1F;
+    if ((opt != 0 && opt != 4) || type != 0) {
+        /* type $01's access change: no access control hardware answers */
+        cpu_exception(c, 14, c->op_pc);
+        return;
+    }
+    uint32_t entry = mr32(c, desc + 4), data = mr32(c, desc + 8);
+    uint16_t ew = mr16(c, entry);
+    int rn = (ew >> 12) & 7;
+    bool an = ew & 0x8000;
+    uint32_t old_sp = c->a[7], sp = old_sp - 24;
+    mw16(c, sp, (uint16_t)(opt << 13 | type << 8));
+    mw16(c, sp + 2, c->sr & 0x1F);
+    mw16(c, sp + 4, (uint16_t)count);
+    mw16(c, sp + 6, 0);
+    mw32(c, sp + 8, desc);
+    mw32(c, sp + 12, c->pc);
+    mw32(c, sp + 16, an ? c->a[rn] : c->d[rn]);
+    if (opt == 4)
+        mw32(c, sp + 20, old_sp);
+    c->a[7] = sp;
+    if (an)
+        c->a[rn] = rn == 7 ? sp : data;
+    else
+        c->d[rn] = data;
+    c->pc = entry + 2;
 }
 
 /* The 68040's own line-F instructions: CINV/CPUSH and PFLUSH/PTEST (no

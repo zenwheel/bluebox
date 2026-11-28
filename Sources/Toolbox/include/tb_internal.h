@@ -1025,6 +1025,9 @@ bool da_front_edit(int32_t choice);
  * beep; SimpleSound's choice read from its preferences (da_simplesound.c). */
 void sound_set_alert(gaddr sndh);
 void simplesound_load_alert(void);
+void sound_alert_known(void);
+int16_t simplesound_alert_id(void);       /* parameter RAM's $7C */
+void simplesound_choose_id(int16_t id);
 bool sound_input_available(void); /* sound_input.c */
 bool fm_open_apple_menu_item(const uint8_t *name, int n);
 

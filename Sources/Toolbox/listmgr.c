@@ -388,6 +388,80 @@ void ldef0_native(cpu68k *c, uint16_t tw)
 }
 
 /* ---------------------------------------------------------------------- */
+/* LDEF -15904: the Control Panel's icons */
+
+/* A cell of the Control Panel's own list definition, which cdevs use by
+ * its ID (System 6.0.8's Sound cdev, for its microphones): a record with
+ * an icon's handle first (an ICN#, as SPBGetIndexedDevice gives) and its
+ * name as a Pascal string at 10, drawn as the Control Panel drew its
+ * icons: the icon at the top, centred, the name centred under it, both
+ * inverted when the cell is selected.  A record too short for a name at
+ * 10 has it at 4. */
+static void ldef_cpanel_draw(gaddr list, bool sel, gaddr rect, uint32_t off, uint32_t len)
+{
+    tb_EraseRect(rect);
+    qrect r = qrect_get(rect);
+    gaddr cells = rd32(lp(list) + ListRec_cells_off);
+    if (len < 4 || !cells || !rd32(cells))
+        return;
+    tb_HLock(cells);
+    gaddr p = rd32(cells) + off;
+    gaddr icon = rd32(p);
+    uint32_t at = len >= 11 && rd8(p + 10) <= len - 11 ? 10 : len >= 5 && rd8(p + 4) <= len - 5 ? 4 : 0;
+    int16_t w = (int16_t)(r.right - r.left);
+    qrect ir = { (int16_t)(r.top + 3), (int16_t)(r.left + (w - 32) / 2), (int16_t)(r.top + 35),
+                 (int16_t)(r.left + (w - 32) / 2 + 32) };
+    gaddr tmp = mm_scratch_ptr(8, false);
+    if (icon && rd32(icon)) {
+        qrect_put(tmp, ir);
+        tb_PlotIcon(tmp, icon);
+        if (sel)
+            tb_InvertRect(tmp);
+    }
+    if (at) {
+        gaddr name = p + at;
+        gaddr fi = mm_scratch_ptr(8, false);
+        tb_GetFontInfo(fi);
+        int16_t asc = (int16_t)rd16(fi), desc = (int16_t)rd16(fi + 2);
+        tb_DisposePtr(fi);
+        int16_t tw = tb_TextWidth(name + 1, 0, rd8(name));
+        if (tw > w - 2)
+            tw = (int16_t)(w - 2);
+        int16_t x = (int16_t)(r.left + (w - tw) / 2), y = (int16_t)(ir.bottom + 2 + asc);
+        tb_MoveTo(x, y);
+        tb_DrawText(name + 1, 0, rd8(name));
+        if (sel) {
+            qrect_put(tmp, (qrect){ (int16_t)(y - asc), (int16_t)(x - 1), (int16_t)(y + desc), (int16_t)(x + tw + 1) });
+            tb_InvertRect(tmp);
+        }
+    }
+    tb_DisposePtr(tmp);
+    tb_HUnlock(cells);
+}
+
+void ldef_cpanel_native(cpu68k *c, uint16_t tw)
+{
+    uint32_t ret = cpu_pop32(c);
+    gaddr list = cpu_pop32(c);
+    uint32_t len = cpu_pop16(c), off = cpu_pop16(c);
+    cpu_pop32(c); /* cell */
+    gaddr rect = cpu_pop32(c);
+    bool sel = cpu_pop16(c) >> 8;
+    int16_t msg = (int16_t)cpu_pop16(c);
+    switch (msg) {
+    case lDrawMsg:
+        ldef_cpanel_draw(list, sel, rect, off, len);
+        break;
+    case lHiliteMsg:
+        ldef_cpanel_draw(list, sel, rect, off, len);
+        break;
+    default:
+        break;
+    }
+    cpu_push32(c, ret);
+}
+
+/* ---------------------------------------------------------------------- */
 /* Creating and disposing */
 
 /* Where the scroll bars go: beside and below rView, leaving the grow box's

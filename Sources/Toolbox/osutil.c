@@ -444,9 +444,19 @@ static uint8_t xpram[256];
 
 void xpram_set(int at, uint8_t v) { xpram[at & 0xFF] = v; }
 
+/* $7C, a word: the alert sound's 'snd ' ID, which the Sound control
+ * panel reads and writes; it is the alert sound SimpleSound keeps. */
+enum { XP_ALERT = 0x7C };
+static bool covers_alert(uint32_t at, uint32_t n) { return at <= XP_ALERT + 1 && at + n > XP_ALERT; }
+
 void raw_ReadXPRam(cpu68k *c, uint16_t tw)
 {
     uint32_t n = c->d[0] >> 16, at = c->d[0] & 0xFFFF;
+    if (covers_alert(at, n)) {
+        int16_t id = simplesound_alert_id();
+        xpram[XP_ALERT] = (uint8_t)(id >> 8);
+        xpram[XP_ALERT + 1] = (uint8_t)id;
+    }
     for (uint32_t i = 0; i < n; i++)
         wr8(c->a[0] + i, xpram[(at + i) & 0xFF]);
     c->d[0] = 0;
@@ -458,6 +468,8 @@ void raw_WriteXPRam(cpu68k *c, uint16_t tw)
     for (uint32_t i = 0; i < n; i++)
         xpram[(at + i) & 0xFF] = rd8(c->a[0] + i);
     c->d[0] = 0;
+    if (covers_alert(at, n))
+        simplesound_choose_id((int16_t)(xpram[XP_ALERT] << 8 | xpram[XP_ALERT + 1]));
 }
 
 /* SysError: on a real Mac, the bomb box. */

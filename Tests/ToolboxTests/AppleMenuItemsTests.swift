@@ -731,6 +731,39 @@ extension BlueBox {
             _ = boot()
             simplesound_load_alert()
         }
+        /// Parameter RAM's $7C is the alert sound's 'snd ' ID, as System 6's
+        /// Sound control panel reads it to show the choice and writes it to
+        /// make one: written, that sound beeps and is kept as SimpleSound
+        /// keeps its choice; read, it is the choice SimpleSound made.
+        @Test func parameterRAMHoldsTheAlertSound() {
+            let prefs = testSystemFolder + "/Preferences/Alert Sounds"
+            try? FileManager.default.removeItem(atPath: prefs)
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Alert Sounds")
+            _ = boot()
+            let buf = tb_NewPtr(4, false, true)
+            func xpram(_ trap: UInt16) {
+                run68k([0x203C, 0x0002, 0x007C,                    // MOVE.L #$0002007C,D0
+                        0x41F9, hiWord(buf), loWord(buf),          // LEA buf,A0
+                        trap, 0xA9F4])
+            }
+            wr16(buf, 0)
+            xpram(0xA052)                                          // _WriteXPRam: the simple beep
+            xpram(0xA051)                                          // _ReadXPRam
+            #expect(rd16(buf) == 0)
+            wr16(buf, 3)
+            xpram(0xA052)                                          // _WriteXPRam: Pop
+            wr16(buf, 0)
+            _ = boot()                                             // the next run
+            xpram(0xA051)
+            #expect(rd16(buf) == 3)
+            wr16(buf, 99)                                          // none such: the simple beep
+            xpram(0xA052)
+            xpram(0xA051)
+            #expect(rd16(buf) == 0)
+            try? FileManager.default.removeItem(atPath: prefs)
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Preferences/._Alert Sounds")
+        }
+
         /// The user's sounds go into the System file: kept in System
         /// Additions, given to the System file as the machine boots (ones
         /// an earlier Blue Box kept in Alert Sounds moved there).

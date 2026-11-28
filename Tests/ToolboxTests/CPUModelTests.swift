@@ -265,6 +265,60 @@ extension BlueBox {
             }
         }
 
+        /// The 68020's module call: CALLM builds the module stack frame
+        /// (opt and type, the condition codes, the argument count, the
+        /// descriptor, the return PC, the saved data area pointer register)
+        /// and enters the module after its entry word with that register
+        /// holding the data area pointer; RTM takes it all back and the
+        /// arguments off the stack.  A type $01 descriptor (an access change,
+        /// for a 68851 these Macs haven't) is a format error; the 68030 has
+        /// neither instruction.  The same through the JIT.
+        @Test func moduleCallAndReturn() {
+            for jit in [false, true] where !jit || cpu_jit_available() {
+                cpu_jit_enable(jit, nil, nil)
+                defer { cpu_jit_enable(false, nil, nil) }
+                withModel(68020) {
+                    let mod = tb_NewPtr(64, false, true)
+                    let desc = mod, entry = mod + 16, data: UInt32 = 0x0012_3450
+                    wr32(desc, 0x0000_0000)                  // opt 000, type $00
+                    wr32(desc + 4, entry)
+                    wr32(desc + 8, data)
+                    let body: [UInt16] = [0xD000,            // entry word: A5
+                                          0x260D,            // MOVE.L A5,D3
+                                          0x282F, 0x0018,    // MOVE.L 24(SP),D4: the argument
+                                          0x2A2F, 0x0004,    // MOVE.L 4(SP),D5: the count, reserved
+                                          0x06CD]            // RTM A5
+                    for (i, w) in body.enumerated() { wr16(entry + UInt32(i * 2), w) }
+                    var sp0: UInt32 = 0
+                    let reason = runAt { _ in
+                        [0x2A7C, 0x1111, 0x1111,             // MOVEA.L #$11111111,A5
+                         0x2C0F,                             // MOVE.L SP,D6
+                         0x2F3C, 0xCAFE, 0xBABE,             // MOVE.L #$CAFEBABE,-(SP)
+                         0x44FC, 0x0004,                     // MOVE #4,CCR: Z
+                         0x06F9, 0x0004, hi(desc), lo(desc), // CALLM #4,desc
+                         0x57C7,                             // SEQ D7: Z as it was
+                         0x200F,                             // MOVE.L SP,D0
+                         0xA9F4]
+                    }
+                    let c = g_cpu!.pointee
+                    sp0 = c.d.6
+                    #expect(reason == "ExitToShell")
+                    #expect(c.d.3 == data && c.d.4 == 0xCAFE_BABE && c.d.5 == 0x0004_0000)
+                    #expect(c.a.5 == 0x1111_1111 && c.d.7 & 0xFF == 0xFF && c.d.0 == sp0)
+                    // a type $01 descriptor: a format error before anything changes
+                    wr32(desc, 0x0100_0000)
+                    catchVector(14)
+                    _ = runAt { _ in [0x06F9, 0x0000, hi(desc), lo(desc), 0xA9F4] }
+                    #expect(g_cpu!.pointee.last_vector == 14)
+                }
+                withModel(68030) {
+                    catchVector(4)
+                    _ = runAt { _ in [0x06CD, 0xA9F4] }       // RTM: illegal on the 68030
+                    #expect(g_cpu!.pointee.last_vector == 4)
+                }
+            }
+        }
+
         /// The PowerPC Mac's 68k emulator's own line-F words: the time
         /// base and the nanokernel's VMDispatch (Gauge PRO, Connectix VGS),
         /// on the default 68040; F-line exceptions on the older models.

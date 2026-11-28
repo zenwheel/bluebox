@@ -105,6 +105,24 @@ const uint8_t *sony_sector_data(uint32_t sector, uint8_t tags[TAG])
     return disk.data + (size_t)sector * SECTOR;
 }
 uint32_t sony_disk_generation(void) { return generation; }
+
+/* A sector as the drive's head wrote it (the IWM, hw68k.c): its data and
+ * tags into the image in memory, as the driver's writes go.  False if the
+ * disk isn't there, the sector is past its end, or it is locked. */
+bool sony_write_sector(uint32_t sector, const uint8_t data[SECTOR], const uint8_t tags[TAG])
+{
+    if (!disk.data || !disk.present || disk.locked || (size_t)(sector + 1) * SECTOR > disk.len)
+        return false;
+    memcpy(disk.data + (size_t)sector * SECTOR, data, SECTOR);
+    static const uint8_t zero[TAG];
+    if (!disk.tags && memcmp(tags, zero, TAG))
+        disk.tags = bb_calloc(disk.len / SECTOR, TAG, BB_BYTES);
+    if (disk.tags)
+        memcpy(disk.tags + (size_t)sector * TAG, tags, TAG);
+    generation++;
+    return true;
+}
+bool sony_disk_locked(void) { return disk.locked; }
 uint32_t sony_disk_size(void) { return (uint32_t)disk.len; }
 /* The tag bytes of a sector as the driver gives them (tests). */
 bool sony_sector_tags(uint32_t sector, uint8_t out[TAG])

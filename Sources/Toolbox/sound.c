@@ -1855,14 +1855,20 @@ static bool beep_with(gaddr sndh)
     return false;
 }
 
-void sound_beep(void)
+/* The alert sound read from SimpleSound's preferences, once. */
+void sound_alert_known(void)
 {
-    if (!(beep_state & 1))
-        return;
     if (!alert_known) {
         alert_known = true;
         simplesound_load_alert();
     }
+}
+
+void sound_beep(void)
+{
+    if (!(beep_state & 1))
+        return;
+    sound_alert_known();
     if (alert_snd && beep_with(alert_snd))
         return;
     channel *c = add(0xFFFFFFFEu, true);
