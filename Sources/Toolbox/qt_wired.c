@@ -49,7 +49,38 @@ typedef struct {
     double mx, my;        /* the mouse, in the track */
     int depth;
     bool changed;         /* sprites changed: the track is drawn again */
+    /* a track that isn't a sprite track keeps its variables here (s NULL) */
+    float *vv;
+    uint32_t *vid;
+    int *nv, maxv;
 } wctx;
+
+static double get_var(const wctx *x, uint32_t id)
+{
+    if (x->s)
+        return qt_sprite_var(x->s, id);
+    for (int i = 0; x->nv && i < *x->nv; i++)
+        if (x->vid[i] == id)
+            return x->vv[i];
+    return 0;
+}
+
+static void set_var(wctx *x, uint32_t id, double v)
+{
+    if (x->s) {
+        qt_sprite_set_var(x->s, id, v);
+        return;
+    }
+    if (!x->nv)
+        return;
+    for (int i = 0; i < *x->nv; i++)
+        if (x->vid[i] == id) {
+            x->vv[i] = (float)v;
+            return;
+        }
+    if (*x->nv < x->maxv)
+        x->vid[*x->nv] = id, x->vv[(*x->nv)++] = (float)v;
+}
 
 static void run_list(wctx *x, uint32_t parent);
 static double eval_expr(wctx *x, uint32_t expr);
@@ -121,6 +152,8 @@ static const uint8_t *param_data(wctx *x, uint32_t a, uint32_t index, uint32_t *
 /* The sprite an action or operand is for: its target's, else the handler's. */
 static uint32_t target_sprite(wctx *x, uint32_t a)
 {
+    if (!x->s)
+        return 0;
     uint32_t t = child(x, a, four("targ"), 0);
     if (!t)
         return x->sprite;
@@ -266,6 +299,8 @@ static double operand(wctx *x, uint32_t oprn)
     qtm_track *t;
     uint32_t sp;
     int r[4];
+    if (!x->s && type >= 3072 && type < 4096 && type != 3079 && type != 3082)
+        return 0; /* a sprite's, in a track without sprites */
     switch (type) {
     case 1: { uint32_t e = child(x, o, four("expr"), 0); return e ? eval_expr(x, e) : 0; } /* kOperandExpression */
     case 2: d = leaf(x, o, &len); return num(d, len, 'F');                                  /* kOperandConstant */
@@ -319,7 +354,7 @@ static double operand(wctx *x, uint32_t oprn)
     case 2053: t = target_track(x, o); return t ? t->height / 65536.0 : 0;
     case 2054: t = target_track(x, o); return t ? (double)qtm_track_duration(t) : 0;
     case 2056: t = target_track(x, o); return t ? t->id : 0;
-    case 2057: { uint32_t *m; return *qt_sprite_idle(x->s, &m); }
+    case 2057: { uint32_t *m; return x->s ? *qt_sprite_idle(x->s, &m) : 0; }
     case 3072: case 3073: case 3074: case 3075:   /* bounds */
         sp = target_sprite(x, o);
         if (!qt_sprite_bounds(x->s, sp, r))
@@ -328,7 +363,7 @@ static double operand(wctx *x, uint32_t oprn)
     case 3076: return sprite_short(x, target_sprite(x, o), 100);
     case 3077: return sprite_short(x, target_sprite(x, o), 4);
     case 3078: return sprite_short(x, target_sprite(x, o), 5);
-    case 3079: return qt_sprite_var(x->s, (uint32_t)param(x, o, 1, 'l'));
+    case 3079: return get_var(x, (uint32_t)param(x, o, 1, 'l'));
     case 3080: return qt_sprite_count(x->s);
     case 3081: return qt_sprite_image_count(x->s);
     case 3082: return target_sprite(x, o);
@@ -493,7 +528,7 @@ static void track_action(wctx *x, uint32_t which, uint32_t a)
     case 2052: tb_SetTrackLayer(tt, (int16_t)flagged(x, a, param(x, a, 1, 'h'), t->layer)); break;
     case 2056: {
         uint32_t *mark;
-        if (x->track >= 0 && t == x->mv->tracks[x->track])
+        if (x->s && x->track >= 0 && t == x->mv->tracks[x->track])
             *qt_sprite_idle(x->s, &mark) = (int32_t)param(x, a, 1, 'l');
         break;
     }
@@ -505,7 +540,7 @@ static void track_action(wctx *x, uint32_t which, uint32_t a)
 
 static void sprite_action(wctx *x, uint32_t which, uint32_t a)
 {
-    uint32_t id = target_sprite(x, a), len;
+    uint32_t id = x->s ? target_sprite(x, a) : 0, len;
     if (!id || !qt_sprite_index(x->s, id))
         return;
     double m[6];
@@ -614,15 +649,16 @@ static void run_action(wctx *x, uint32_t a)
     else if (which == 6145)
         run_while(x, a);
     else if (which == 7168) /* SetVariable (ID, value) */
-        qt_sprite_set_var(x->s, (uint32_t)param(x, a, 1, 'l'),
-                          flagged(x, a, param(x, a, 2, 'F'), qt_sprite_var(x->s, (uint32_t)param(x, a, 1, 'l'))));
+        set_var(x, (uint32_t)param(x, a, 1, 'l'),
+                flagged(x, a, param(x, a, 2, 'F'), get_var(x, (uint32_t)param(x, a, 1, 'l'))));
     else if (which == 6147) { /* SendQTEventToSprite: the target sprite's handlers for an event */
         uint32_t ev = (uint32_t)param(x, a, 2, 'l');
         const uint8_t *d = param_data(x, a, 2, &len);
         if (d && len >= 4)
             ev = be32(d);
         uint32_t target = target_sprite(x, a);
-        qt_wired_sprite_event(x->mv, x->movie, x->native, x->track, x->s, target, ev ? ev : four("clik"));
+        if (x->s)
+            qt_wired_sprite_event(x->mv, x->movie, x->native, x->track, x->s, target, ev ? ev : four("clik"));
     } else if (which == 6148 || which == 6153 || which == 6146) {
         const uint8_t *d = param_data(x, a, 1, &len);
         LOGF(LOG_UNIMPL, "wired sprites: %s %.*s\n", which == 6146 ? "URL" : "message", d ? (int)len : 0,
@@ -682,6 +718,19 @@ bool qt_wired_sprite_event(qtm_movie *mv, gaddr movie, qt_native *native, int tr
     bool ran = run_event(&x, event);
     finish(&x);
     return ran;
+}
+
+bool qt_wired_execute(qtm_movie *mv, gaddr movie, qt_native *native, int track, const uint8_t *atoms, uint32_t len,
+                      uint32_t action, float *vars, uint32_t *ids, int *nvars, int maxvars)
+{
+    if (!mv || !atoms || !action || track < 0 || track >= mv->ntracks)
+        return false;
+    qtm_track *t = mv->tracks[track];
+    qt_sprite *s = native && t->media && t->media->type == four("sprt") ? qt_native_sprite(native, track) : NULL;
+    wctx x = { mv, movie, native, track, s, 0, atoms, len, 0, 0, 0, false, vars, ids, nvars, maxvars };
+    run_action(&x, action);
+    finish(&x);
+    return true;
 }
 
 /* ---- What the movie gives: clicks, the mouse, idle time ---- */

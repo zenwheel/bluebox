@@ -113,6 +113,8 @@ int16_t icm_dseq_replace(int32_t id, gaddr desc);
  * sources at frameTime's point, RGBA malloc'd), the sources gone with
  * their sequence. */
 bool icm_is_effect(uint32_t type);
+/* The effects as 'eff ' components, registered at each run's start. */
+void icm_effect_components_register(void);
 uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t size, gaddr frameTime, int *w, int *h);
 void icm_sources_drop(int32_t seq);
 void icm_more_reset(void);

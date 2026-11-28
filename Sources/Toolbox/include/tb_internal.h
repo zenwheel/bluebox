@@ -1011,6 +1011,8 @@ uint32_t thread_stack_space(void);
 /* The bottom of the running thread's PowerPC stack, if sp is in it. */
 gaddr thread_ppc_stack_bottom(gaddr sp);
 extern bool g_ppc_mode;
+/* icons.c: whether an icon suite holds no icons (GetIconSuite makes one for an ID with none). */
+bool icon_suite_empty(gaddr suite);
 bool cfm_has_ppc(void);
 /* Its cfrg 0 names only a CFM-68K application fragment, which needs the
  * CFM-68K runtime Blue Box doesn't have. */

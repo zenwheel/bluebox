@@ -287,6 +287,9 @@ static void wm_IsWindowLatentVisible(ppc_cpu *c)
     RETURN(R(0) && WindowRecord_visible(R(0)));
 }
 static void wm_IsWindowHilited(ppc_cpu *c) { RETURN(R(0) && WindowRecord_hilited(R(0))); }
+/* CarbonLib 1.0's accessors for the record's flags (GetWindowAttributes since). */
+static void wm_GetWindowGoAwayFlag(ppc_cpu *c) { RETURN(R(0) && WindowRecord_goAwayFlag(R(0))); }
+static void wm_GetWindowSpareFlag(ppc_cpu *c) { RETURN(R(0) && WindowRecord_spareFlag(R(0))); }
 static void wm_IsWindowUpdatePending(ppc_cpu *c) { RETURN(R(0) && !tb_EmptyRgn(WindowRecord_updateRgn(R(0)))); }
 static void wm_GetWindowList(ppc_cpu *c) { RETURN(rd32(LM_WindowList)); }
 static void wm_GetNextWindow(ppc_cpu *c) { RETURN(R(0) ? WindowRecord_nextWindow(R(0)) : 0); }
@@ -1753,6 +1756,8 @@ const ppc_export carbonwm_exports[] = {
     { "IsValidWindowClass", wm_IsValidWindowClass },
     { "IsWindowActive", wm_IsWindowActive },
     { "IsWindowHilited", wm_IsWindowHilited },
+    { "GetWindowGoAwayFlag", wm_GetWindowGoAwayFlag },
+    { "GetWindowSpareFlag", wm_GetWindowSpareFlag },
     { "IsWindowInStandardState", wm_IsWindowInStandardState },
     { "IsWindowLatentVisible", wm_IsWindowLatentVisible },
     { "IsWindowPathSelectClick", wm_false },

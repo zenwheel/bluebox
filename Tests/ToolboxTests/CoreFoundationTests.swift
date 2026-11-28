@@ -774,6 +774,54 @@ extension BlueBox {
             #expect(bool("CFEqual", [d1, call("CFDateCreate", [0], fp: [100])]))
         }
 
+        /// CFTimeZone over the host's zone files: offsets by the transitions
+        /// and, past them, the file's rule; the calendar calls in a zone.
+        @Test func timeZones() {
+            _ = start()
+            let ny = call("CFTimeZoneCreateWithName", [0, str("America/New_York"), 0])
+            #expect(ny != 0 && call("CFGetTypeID", [ny]) == call("CFTimeZoneGetTypeID"))
+            #expect(text(call("CFTimeZoneGetName", [ny])) == "America/New_York")
+            let winter = 97_072_215.5, summer = 110_332_800.0, later = 1_246_406_400.0 // 2004-01-29, 2004-07-01, 2040-07-01
+            call("CFTimeZoneGetSecondsFromGMT", [ny], fp: [winter])
+            #expect(f1 == -18000)
+            call("CFTimeZoneGetSecondsFromGMT", [ny], fp: [summer])
+            #expect(f1 == -14400)
+            call("CFTimeZoneGetSecondsFromGMT", [ny], fp: [later])
+            #expect(f1 == -14400)
+            #expect(call("CFTimeZoneIsDaylightSavingTime", [ny], fp: [summer]) & 0xFF == 1)
+            #expect(call("CFTimeZoneIsDaylightSavingTime", [ny], fp: [winter]) & 0xFF == 0)
+            #expect(text(call("CFTimeZoneCopyAbbreviation", [ny], fp: [winter])) == "EST")
+            #expect(text(call("CFTimeZoneCopyAbbreviation", [ny], fp: [summer])) == "EDT")
+            // Its data is the zone file; a zone made from it is the same zone.
+            let data = call("CFTimeZoneGetData", [ny])
+            #expect(call("CFDataGetLength", [data]) > 44)
+            let copy = call("CFTimeZoneCreate", [0, str("America/New_York"), data])
+            #expect(copy != 0 && bool("CFEqual", [ny, copy]))
+            // By abbreviation, and by an offset alone.
+            let est = call("CFTimeZoneCreateWithName", [0, str("EST"), 1])
+            #expect(text(call("CFTimeZoneGetName", [est])) == "America/New_York")
+            let plus1 = call("CFTimeZoneCreateWithTimeIntervalFromGMT", [0, 0, 0], fp: [3600])
+            #expect(text(call("CFTimeZoneGetName", [plus1])) == "GMT+0100")
+            call("CFTimeZoneGetSecondsFromGMT", [plus1], fp: [summer])
+            #expect(f1 == 3600)
+            #expect(call("CFTimeZoneCreateWithName", [0, str("Nowhere/Atlantis"), 0]) == 0)
+            let names = call("CFTimeZoneCopyKnownNames")
+            #expect(call("CFArrayGetCount", [names]) > 100)
+            #expect(call("CFTimeZoneCopySystem") != 0 && call("CFTimeZoneCopyDefault") != 0)
+            call("CFTimeZoneSetDefault", [plus1])
+            #expect(call("CFTimeZoneCopyDefault") == plus1)
+
+            // The calendar in New York: 12:30 UTC is 7:30 there in January.
+            let res = buffer(32)
+            call("CFAbsoluteTimeGetGregorianDate", [res, 0, 0, ny], fp: [winter])
+            #expect(Int32(bitPattern: rd32(res)) == 2004 && rd8(res + 5) == 29 && rd8(res + 6) == 7 && rd8(res + 7) == 30)
+            call("CFGregorianDateGetAbsoluteTime", [2004, UInt32(1 << 24 | 29 << 16 | 7 << 8 | 30)] + words(15.5) + [ny])
+            #expect(f1 == winter)
+            // 23:30 on 31 December 2000 in New York is a Sunday, 4:30 on 1 January UTC a Monday.
+            #expect(call("CFAbsoluteTimeGetDayOfWeek", [0, 0, ny], fp: [4.5 * 3600]) == 7)
+            #expect(call("CFAbsoluteTimeGetDayOfWeek", [0, 0, 0], fp: [4.5 * 3600]) == 1)
+        }
+
         @Test func uuids() {
             _ = start()
             let s = "68753A44-4D6F-1226-9C60-0050E4C00067"

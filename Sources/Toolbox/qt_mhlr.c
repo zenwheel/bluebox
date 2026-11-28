@@ -31,6 +31,7 @@
 #include "qt_native.h"
 #include "qt_sprite.h"
 #include "qt_text.h"
+#include "qt_wired.h"
 #include "tb_internal.h"
 
 static uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
@@ -1906,6 +1907,19 @@ static int32_t base_call(mhlr *h, qtc_call *k)
         return noErr;
     case 0x054D: /* PrePrerollCancel */
         return noErr;
+    case 0x054E: { /* ExecuteOneAction(container, actionAtom): run here, on this track */
+        qtm_track *t;
+        qtm_movie *mv;
+        if (!a[0] || !rd32(a[0]) || !media_of(h, &t, &mv))
+            return paramErr;
+        uint32_t n = (uint32_t)tb_GetHandleSize(a[0]);
+        uint8_t *bytes = bb_malloc(n ? n : 1, BB_BYTES);
+        gget(bytes, rd32(a[0]), n);
+        qt_wired_execute(mv, qt_movie_handle(mv), qt_movie_native(mv), qt_track_index(mv, t), bytes, n, a[1],
+                         h->variables_value, h->variables_id, &h->nvariables, 64);
+        bb_free(bytes);
+        return noErr;
+    }
     case 0x0550: /* CurrentMediaQueuedData(*ms) */
         if (a[0])
             wr32(a[0], 0);

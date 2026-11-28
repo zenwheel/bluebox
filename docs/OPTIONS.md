@@ -25,6 +25,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Program | Creator | Version | Option | Value | Why |
 | --- | --- | --- | --- | --- | --- |
 | 3D Molecules 0.1 | `MOL∆` | any | machine | plus | its offscreen bitmaps are NewPtr(21888), the Plus's screen, and the one it draws into is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen: EraseRect went over the heap |
+| BBEdit Lite 6.1 for OS X | `R*ch` named "BBEdit Lite 6.1 for OS X" | any | system | 10.1 | a Carbon program that "requires Mac OS X" and quits below it; as 10.1 it runs on CarbonLib's calls (its Mac OS 9 copy beside it is another program) |
 | Beyond The Wall (1996) | `PJ93` named "Wall4" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
 | Beyond The Wall (1996) | `PJ93` named "Wall5" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
 | Beyond The Wall (1996) | `PJ93` named "Wall8" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
@@ -38,6 +39,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
 | File List+ 1.0b1 (1991) | `FILI` | any | addressing | 24 | its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its stack |
 | Firefall Demo 1.0b (1995) | `FirE` | any | grace-area | 32 | its demo's 'snd ' resources are empty, and it writes a sample rate 28 bytes into each |
+| GestLabXCapt 1.0 | `gLaß` | any | system | 10.1 | "GestLabXCapt requires Mac OS X" and quits; as 10.1 it captures the screen and asks where to save it |
 | Giffer 1.1.2 | `Bozo` | 1.1.2 | depth | 8 (when not at 1, 2, 4, 8) | its about box's animation takes Random() modulo 1 << pixel size, which is 0 in 16-bit arithmetic at 32 bits (divide by zero) |
 | Glider 4 Room Editor | `GLed` | any | depth | 4 (when not at 1, 4) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Glypha 3.0 (1990) | `sd09` | any | machine | se | Fastest, its default speed, is as fast as it draws |
@@ -55,6 +57,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |
 | Orion 1.82 (1988) | `RPM*` | any | machine | se | takes the port InitWindows leaves current for a GrafPort; with Color QuickDraw that is the colour port, and the bitmap it builds from the pixel map's handle sent it clearing all of memory |
 | PaintScroll 1.0 (1986) | `SP  ` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |
+| PcConverter X 2.1.0 | `PcCo` named "PcConverter X" | any | system | 10.1 | "this version of PcConverter requires MacOS X"; as 10.1 its menus walk (the PcConverter beside it, the same creator, is the Mac OS 9 one) |
 | Prince of Persia | `PoƒP` | any | depth | 8 (when not at 1, 2, 4, 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | RobotArm | `RARM` | any | machine | plus | its offscreen bitmap's size is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen |
 | Russian Spell Check 6.65 (1997) | `CASP` | any | addressing | 32 | stores past a 64-byte block of its globals, over the next block's header: harmless in a 32-bit heap, over the block's size in a 24-bit one |

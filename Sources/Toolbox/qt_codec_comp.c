@@ -523,6 +523,7 @@ void qt_codec_components_register(void)
             ours[nclasses++] = qtc_register(k);
         }
     qt_gexport_register(); /* and the graphics exporters (qt_gexport.c) */
+    icm_effect_components_register(); /* and the effects (qt_icm_more.c) */
 }
 
 /* ---- A program's own decompressor ---- */

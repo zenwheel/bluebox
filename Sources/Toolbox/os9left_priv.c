@@ -370,6 +370,8 @@ const ppc_export os9left_priv_exports[] = {
     { "EndDrawingOffscreen", pv_EndDrawingOffscreen },
     { "EnoughSystemHeapSlop", pv_EnoughSystemHeapSlop },
     { "FindFolderInternalExtended", pv_FindFolderInternalExtended },
+    /* the Installer's entry, with FindFolderExtended's arguments */
+    { "FindFolderNewInstallerEntryExtended", pv_FindFolderInternalExtended },
     { "GetCurrentAppRefNum", pv_GetCurrentAppRefNum },
     { "GetDeskPort", pv_GetDeskPort },
     { "GetNextBlockInHeap", pv_GetNextBlockInHeap },

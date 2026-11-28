@@ -6,6 +6,10 @@
  * time (MoviesTask) and, for those asked for at interrupt time, as events
  * are fetched, which is as near as a run gets to QuickTime's interrupts.
  * A callback goes off once and is armed again by CallMeWhen.
+ *
+ * QuickTime 2.0's sync tasks (QueueSyncTask) are a program's routines run
+ * once, at the next MoviesTask, as the deferred half of an interrupt
+ * routine.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +42,10 @@ typedef struct {
 } callback;
 
 static callback cbs[MAX_CALLBACKS];
+
+#define MAX_SYNC_TASKS 32
+static gaddr sync_tasks[MAX_SYNC_TASKS]; /* QTSyncTaskRecords: qLink, then the routine */
+static int nsync_tasks;
 BB_HOST static scan_top cbs_top; /* the slots that may hold one */
 
 static callback *cb_of(gaddr token)
@@ -238,7 +246,55 @@ static void poll(bool interrupt_only)
     scan_top_trim(&cbs_top, top);
 }
 
-void qt_callbacks_poll(void) { poll(false); }
+int16_t tb_QueueSyncTask(gaddr task)
+{
+    if (!task)
+        return paramErr;
+    for (int i = 0; i < nsync_tasks; i++)
+        if (sync_tasks[i] == task)
+            return noErr; /* queued already */
+    if (nsync_tasks == MAX_SYNC_TASKS)
+        return -1; /* qErr */
+    sync_tasks[nsync_tasks++] = task;
+    return noErr;
+}
+
+int16_t tb_DequeueSyncTask(gaddr task)
+{
+    for (int i = 0; i < nsync_tasks; i++)
+        if (sync_tasks[i] == task) {
+            memmove(&sync_tasks[i], &sync_tasks[i + 1], (size_t)(nsync_tasks - i - 1) * sizeof sync_tasks[0]);
+            nsync_tasks--;
+            return noErr;
+        }
+    return -1; /* qErr */
+}
+
+/* The queued tasks, each once (one may queue itself again). */
+static void run_sync_tasks(void)
+{
+    int n = nsync_tasks;
+    gaddr run[MAX_SYNC_TASKS];
+    memcpy(run, sync_tasks, (size_t)n * sizeof run[0]);
+    nsync_tasks = 0;
+    for (int i = 0; i < n; i++) {
+        gaddr proc = rd32(run[i] + 4);
+        if (!proc)
+            continue;
+        cpu68k *cpu = g_cpu;
+        gaddr sp0 = cpu->a[7];
+        cpu_push32(cpu, run[i]); /* pascal void (void *task) */
+        guest_call(proc);
+        guest_result(sp0, 0);
+    }
+}
+
+void qt_callbacks_poll(void)
+{
+    if (nsync_tasks)
+        run_sync_tasks();
+    poll(false);
+}
 void qt_callbacks_periodic(void) { poll(true); }
 
 /* Whether an interrupt-time callback is armed: looked at every few ms. */
@@ -280,4 +336,8 @@ void qt_callbacks_timebase_gone(gaddr tb)
     }
 }
 
-void qt_callbacks_reset(void) { memset(cbs, 0, sizeof cbs); }
+void qt_callbacks_reset(void)
+{
+    memset(cbs, 0, sizeof cbs);
+    nsync_tasks = 0;
+}

@@ -143,6 +143,43 @@ OLD_NAMES = {
     "SetVideoMediaGraphicsMode": (0x0102, "44", "VideoMedia"),
     "GetSoundMediaBalance": (0x0101, "4", "SoundMedia"),
     "SetSoundMediaBalance": (0x0102, "2", "SoundMedia"),
+    # QuickTime 2's calls that Universal Interfaces 3.4 dropped but CarbonLib
+    # still exports (their declarations from Universal Interfaces 3.3.1).
+    "InstrumentGetInst": (0x0001, "444", "Instrument"),
+    "InstrumentGetInfo": (0x0002, "44", "Instrument"),
+    "InstrumentInitialize": (0x0003, "44", "Instrument"),
+    "InstrumentOpenComponentResFile": (0x0004, "4", "Instrument"),
+    "InstrumentCloseComponentResFile": (0x0005, "2", "Instrument"),
+    "InstrumentGetComponentRefCon": (0x0006, "4", "Instrument"),
+    "InstrumentSetComponentRefCon": (0x0007, "4", "Instrument"),
+    "InstrumentGetSynthesizerType": (0x0008, "4", "Instrument"),
+    "MusicGetInstrumentKnobDescriptionObsolete": (0x000D, "44", "Music"),
+    "MusicGetDrumKnobDescriptionObsolete": (0x000E, "44", "Music"),
+    "MusicGetKnobDescriptionObsolete": (0x000F, "44", "Music"),
+    "MusicReceiveMIDI": (0x0028, "44", "Music"),
+    "QTMIDIUseReceivePort": (0x0004, "444", "QTMIDI"),
+    "MediaExecuteOneAction": (0x054E, "44", "Media"),
+    # QuickTime 2.0's QuickTimeLib names, from its own interfaces (their
+    # selectors as then; the music component's were renumbered in 2.5, so
+    # their family is set apart: a component of ours finds a selector's
+    # arguments by its family, and these must not stand for today's).
+    "GetClockTime": "ClockGetTime",
+    "MusicSetInstrumentNumber": (0x0004, "44", "Music2"),
+    "MusicGetInstrumentNumber": (0x0005, "4", "Music2"),
+    "MusicStoreInstrument": (0x0006, "44", "Music2"),
+    "MusicGetInstrument": (0x0007, "44", "Music2"),
+    "MusicSetInstrument": (0x0008, "44", "Music2"),
+    "MusicSetController": (0x0017, "444", "Music2"),
+    "MusicGetController": (0x0018, "44", "Music2"),
+    "MusicSetFlatInstrument": (0x001F, "44", "Music2"),
+    "NAEngageNoteChannel": (0x0009, "4", "NA2"),
+    "NADisengageNoteChannel": (0x000A, "44", "NA2"),
+    "NAGetStatusBlock": (0x0014, "4", "NA2"),
+    "NAGetNoteChannelState": (0x0017, "444", "NA2"),
+    "NASetNoteChannelState": (0x0018, "444", "NA2"),
+    "NASetFlatInstrument": (0x001D, "44", "NA2"),
+    "TuneResume": (0x000E, "", "Tune2"),
+    "TuneFlush": (0x000F, "", "Tune2"),
 }
 
 

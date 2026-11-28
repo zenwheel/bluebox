@@ -113,5 +113,25 @@ extension BlueBox {
             #expect(qt_sprite_get(s, 1, 1, &m, &n) && Array(m[24..<28]) == b32(12 << 16))
             #expect(qt_sprite_get(s, 1, 4, &m, &n) && m[1] == 0)
         }
+
+        /// MediaExecuteOneAction runs one action atom on the handler's own
+        /// track; a track without sprites keeps its variables in its handler.
+        @Test func executeOneActionOnATextTrack() {
+            qtMachine()
+            let movie = tb_NewMovie(1)
+            let track = tb_NewMovieTrack(movie, 100 << 16, 20 << 16, 0)
+            let media = tb_NewTrackMedia(track, Int32(bitPattern: fourCC("text")), 600, 0, 0)
+            let mh = UInt32(bitPattern: tb_GetMediaHandler(media))
+            let set = action(1, 7168, [b32(5), float(6)])
+            let layer = action(2, 2052, [expr("add ", variable(5), constant(1))])
+            let bytes = [UInt8](repeating: 0, count: 12) + qtAtom(t("sean"), 1, [set, layer])
+            let h = tb_NewHandle(Int32(bytes.count), false, false)
+            gput(rd32(h), bytes, UInt32(bytes.count))
+            #expect(qtCall("MediaExecuteOneAction", [mh, h, 32]) == 0)
+            #expect(qtCall("MediaExecuteOneAction", [mh, h, UInt32(32 + set.count)]) == 0)
+            #expect(tb_GetTrackLayer(track) == 7)
+            #expect(qtCallErr("MediaExecuteOneAction", [mh, 0, 32]) == -50)
+            tb_DisposeMovie(UInt32(bitPattern: movie))
+        }
     }
 }

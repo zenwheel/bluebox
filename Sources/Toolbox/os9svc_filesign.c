@@ -179,7 +179,19 @@ static void fs_GetDefaultPolicyOIDs(ppc_cpu *c) { RETURN(0); }
  * no signer to show; the verification's result stands. */
 static void fs_DisplaySigner(ppc_cpu *c) { RETURN((int32_t)R(0)); }
 
+/* Signer objects: no call here makes one (there is no certificate
+ * module to verify with), so a signer's status is that, and retaining or
+ * releasing a Sec object leaves it as it is. */
+static void fs_SignerGetStatus(ppc_cpu *c) { RETURN(R(0) ? errKCNoCertificateModule : paramErr); }
+static void fs_Retain(ppc_cpu *c) { RETURN(R(0)); }
+static void fs_Release(ppc_cpu *c) { c->pc = c->lr; }
+static void fs_RetainCount(ppc_cpu *c) { RETURN(R(0) ? 1 : 0); }
+
 const ppc_export os9_filesign_exports[] = {
+    { "SecSignerGetStatus", fs_SignerGetStatus },
+    { "SecRetain", fs_Retain },
+    { "SecRelease", fs_Release },
+    { "SecRetainCount", fs_RetainCount },
     { "SecMacHasSignature", fs_HasSignature },
     { "SecMacFindSignatureToVerify", fs_FindSignatureToVerify },
     { "SecMacLoadSigPound", fs_LoadSigPound },

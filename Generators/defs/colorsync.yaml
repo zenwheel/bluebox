@@ -1433,3 +1433,148 @@
         type: Handle
     dispatcher: ColorSyncDispatch
     selector: 0x0013
+
+# CSScriptingLib's image calls (CarbonLib has them too): the profiles in
+# JPEG and TIFF files, and images matched through profiles
+# (colorsync_image.c).  C calls, PowerPC only.
+- function:
+    name: CMValidImage
+    return: CMError
+    args:
+      - name: spec
+        type: FSSpec*
+    cfm: CSScriptingLib
+
+- function:
+    name: CMGetImageSpace
+    return: CMError
+    args:
+      - name: spec
+        type: FSSpec*
+      - name: space
+        type: OSType*
+    cfm: CSScriptingLib
+
+- function:
+    name: CMEmbedImage
+    return: CMError
+    args:
+      - name: specFrom
+        type: FSSpec*
+      - name: specInto
+        type: FSSpec*
+      - name: repl
+        type: Boolean
+      - name: embProf
+        type: CMProfileRef
+    cfm: CSScriptingLib
+
+- function:
+    name: CMUnembedImage
+    return: CMError
+    args:
+      - name: specFrom
+        type: FSSpec*
+      - name: specInto
+        type: FSSpec*
+      - name: repl
+        type: Boolean
+    cfm: CSScriptingLib
+
+- function:
+    name: CMMatchImage
+    return: CMError
+    args:
+      - name: specFrom
+        type: FSSpec*
+      - name: specInto
+        type: FSSpec*
+      - name: repl
+        type: Boolean
+      - name: qual
+        type: UInt32
+      - name: srcProf
+        type: CMProfileRef
+      - name: srcIntent
+        type: UInt32
+      - name: dstProf
+        type: CMProfileRef
+    cfm: CSScriptingLib
+
+- function:
+    name: CMProofImage
+    return: CMError
+    args:
+      - name: specFrom
+        type: FSSpec*
+      - name: specInto
+        type: FSSpec*
+      - name: repl
+        type: Boolean
+      - name: qual
+        type: UInt32
+      - name: srcProf
+        type: CMProfileRef
+      - name: srcIntent
+        type: UInt32
+      - name: dstProf
+        type: CMProfileRef
+      - name: prfProf
+        type: CMProfileRef
+    cfm: CSScriptingLib
+
+- function:
+    name: CMLinkImage
+    return: CMError
+    args:
+      - name: specFrom
+        type: FSSpec*
+      - name: specInto
+        type: FSSpec*
+      - name: repl
+        type: Boolean
+      - name: qual
+        type: UInt32
+      - name: lnkProf
+        type: CMProfileRef
+      - name: lnkIntent
+        type: UInt32
+    cfm: CSScriptingLib
+
+- function:
+    name: CMCountImageProfiles
+    return: CMError
+    args:
+      - name: spec
+        type: FSSpec*
+      - name: count
+        type: UInt32*
+    cfm: CSScriptingLib
+
+- function:
+    name: CMGetIndImageProfile
+    return: CMError
+    args:
+      - name: spec
+        type: FSSpec*
+      - name: index
+        type: UInt32
+      - name: prof
+        type: CMProfileRef*
+    cfm: CSScriptingLib
+
+- function:
+    name: CMSetIndImageProfile
+    return: CMError
+    args:
+      - name: specFrom
+        type: FSSpec*
+      - name: specInto
+        type: FSSpec*
+      - name: repl
+        type: Boolean
+      - name: index
+        type: UInt32
+      - name: prof
+        type: CMProfileRef
+    cfm: CSScriptingLib

@@ -5,8 +5,8 @@
  *
  * A CFNumber keeps the canonical type it was made with (kCFNumberIntType
  * is kCFNumberSInt32Type ...).  Absolute time is seconds since 1 January
- * 2001 GMT; there are no CFTimeZone objects in CarbonLib, so the calendar
- * calls work in GMT whatever zone they are given.  UUIDs are unique by
+ * 2001 GMT; the calendar calls work in the zone they are given (GMT for
+ * none), with carbon_cftz.c's offsets.  UUIDs are unique by
  * their bytes, as CF made them.
  *
  * PowerPC passes a 64-bit integer in two GPRs (high word first), a double
@@ -468,14 +468,16 @@ static void cf_CFGregorianDateIsValid(ppc_cpu *c)
 static void cf_CFGregorianDateGetAbsoluteTime(ppc_cpu *c)
 {
     gdate g = gdate_of_words(R(0), R(1), R(2), R(3));
-    cf_return_double(c, absolute(g.year, g.month, g.day, g.hour * 3600.0 + g.minute * 60.0 + g.second));
+    cf_return_double(c, cftz_local_to_absolute(R(4), absolute(g.year, g.month, g.day,
+                                                              g.hour * 3600.0 + g.minute * 60.0 + g.second)));
 }
 
 /* CFAbsoluteTimeGetGregorianDate(at, tz): through r3, at in f1. */
 static void cf_CFAbsoluteTimeGetGregorianDate(ppc_cpu *c)
 {
     gaddr res = R(0);
-    gdate g = gregorian(ppc_fpr(c, 1));
+    double at = ppc_fpr(c, 1);
+    gdate g = gregorian(at + cftz_seconds_from_gmt(R(3), at));
     if (res) {
         wr32(res, (uint32_t)(int32_t)g.year);
         wr8(res + 4, (uint8_t)g.month);
@@ -508,7 +510,8 @@ static void cf_CFAbsoluteTimeAddGregorianUnits(ppc_cpu *c)
     for (int i = 0; i < 5; i++)
         g.u[i] = (int32_t)cf_arg(c, 3 + (unsigned)i);
     g.seconds = words_double(cf_arg(c, 8), cf_arg(c, 9));
-    cf_return_double(c, add_units(ppc_fpr(c, 1), &g));
+    double at = ppc_fpr(c, 1);
+    cf_return_double(c, cftz_local_to_absolute(R(2), add_units(at + cftz_seconds_from_gmt(R(2), at), &g)));
 }
 
 /* CFAbsoluteTimeGetDifferenceAsGregorianUnits(at1, at2, tz, unitFlags):
@@ -519,6 +522,8 @@ static void cf_CFAbsoluteTimeGetDifferenceAsGregorianUnits(ppc_cpu *c)
     gaddr res = R(0);
     double at1 = ppc_fpr(c, 1), at2 = ppc_fpr(c, 2);
     uint32_t flags = cf_arg(c, 6);
+    at1 += cftz_seconds_from_gmt(cf_arg(c, 5), at1);
+    at2 += cftz_seconds_from_gmt(cf_arg(c, 5), at2);
     static const double secs[] = { 366 * 86400.0, 31 * 86400.0, 86400.0, 3600.0, 60.0 };
     gunits g = { { 0 }, 0 };
     double atnew = at2, atold;
@@ -556,13 +561,20 @@ static int day_of_year(double at)
     return (int)(day_number(at) - days_from_civil(g.year, 1, 1)) + 1;
 }
 
-static void cf_CFAbsoluteTimeGetDayOfWeek(ppc_cpu *c) { RETURN(day_of_week(ppc_fpr(c, 1))); }
-static void cf_CFAbsoluteTimeGetDayOfYear(ppc_cpu *c) { RETURN(day_of_year(ppc_fpr(c, 1))); }
+/* The local time of an (at, tz) pair: at in f1, tz word 2. */
+static double local_at(ppc_cpu *c)
+{
+    double at = ppc_fpr(c, 1);
+    return at + cftz_seconds_from_gmt(R(2), at);
+}
+
+static void cf_CFAbsoluteTimeGetDayOfWeek(ppc_cpu *c) { RETURN(day_of_week(local_at(c))); }
+static void cf_CFAbsoluteTimeGetDayOfYear(ppc_cpu *c) { RETURN(day_of_year(local_at(c))); }
 
 /* ISO 8601: the week with the year's first Thursday is 1. */
 static void cf_CFAbsoluteTimeGetWeekOfYear(ppc_cpu *c)
 {
-    double at = ppc_fpr(c, 1);
+    double at = local_at(c);
     int64_t day = day_number(at);
     int64_t thursday = day - day_of_week(at) + 4;
     int64_t y;

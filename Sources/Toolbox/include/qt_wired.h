@@ -23,4 +23,10 @@ void qt_wired_task(qtm_movie *mv, gaddr movie, struct qt_native *native, gaddr p
 bool qt_wired_sprite_event(qtm_movie *mv, gaddr movie, struct qt_native *native, int track, struct qt_sprite *s,
                            uint32_t sprite, uint32_t event);
 
+/* One action atom of a container, as a track's media handler runs it
+ * (MediaExecuteOneAction): a sprite track's sprites are its targets, other
+ * tracks keep their variables in the arrays given. */
+bool qt_wired_execute(qtm_movie *mv, gaddr movie, struct qt_native *native, int track, const uint8_t *atoms,
+                      uint32_t len, uint32_t action, float *vars, uint32_t *ids, int *nvars, int maxvars);
+
 #endif

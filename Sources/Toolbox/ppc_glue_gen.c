@@ -24518,6 +24518,107 @@ static void ppcglue_DeleteDeviceProfile(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_CMValidImage(ppc_cpu *c)
+{
+    gaddr a_spec = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_CMValidImage(a_spec);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetImageSpace(ppc_cpu *c)
+{
+    gaddr a_spec = (gaddr)c->gpr[3];
+    gaddr a_space = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMGetImageSpace(a_spec, a_space);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMEmbedImage(ppc_cpu *c)
+{
+    gaddr a_specFrom = (gaddr)c->gpr[3];
+    gaddr a_specInto = (gaddr)c->gpr[4];
+    int8_t a_repl = (int8_t)c->gpr[5];
+    gaddr a_embProf = (gaddr)c->gpr[6];
+    c->gpr[3] = (uint32_t)tb_CMEmbedImage(a_specFrom, a_specInto, a_repl, a_embProf);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMUnembedImage(ppc_cpu *c)
+{
+    gaddr a_specFrom = (gaddr)c->gpr[3];
+    gaddr a_specInto = (gaddr)c->gpr[4];
+    int8_t a_repl = (int8_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMUnembedImage(a_specFrom, a_specInto, a_repl);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMMatchImage(ppc_cpu *c)
+{
+    gaddr a_specFrom = (gaddr)c->gpr[3];
+    gaddr a_specInto = (gaddr)c->gpr[4];
+    int8_t a_repl = (int8_t)c->gpr[5];
+    uint32_t a_qual = (uint32_t)c->gpr[6];
+    gaddr a_srcProf = (gaddr)c->gpr[7];
+    uint32_t a_srcIntent = (uint32_t)c->gpr[8];
+    gaddr a_dstProf = (gaddr)c->gpr[9];
+    c->gpr[3] = (uint32_t)tb_CMMatchImage(a_specFrom, a_specInto, a_repl, a_qual, a_srcProf, a_srcIntent, a_dstProf);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMProofImage(ppc_cpu *c)
+{
+    gaddr a_specFrom = (gaddr)c->gpr[3];
+    gaddr a_specInto = (gaddr)c->gpr[4];
+    int8_t a_repl = (int8_t)c->gpr[5];
+    uint32_t a_qual = (uint32_t)c->gpr[6];
+    gaddr a_srcProf = (gaddr)c->gpr[7];
+    uint32_t a_srcIntent = (uint32_t)c->gpr[8];
+    gaddr a_dstProf = (gaddr)c->gpr[9];
+    gaddr a_prfProf = (gaddr)c->gpr[10];
+    c->gpr[3] = (uint32_t)tb_CMProofImage(a_specFrom, a_specInto, a_repl, a_qual, a_srcProf, a_srcIntent, a_dstProf, a_prfProf);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMLinkImage(ppc_cpu *c)
+{
+    gaddr a_specFrom = (gaddr)c->gpr[3];
+    gaddr a_specInto = (gaddr)c->gpr[4];
+    int8_t a_repl = (int8_t)c->gpr[5];
+    uint32_t a_qual = (uint32_t)c->gpr[6];
+    gaddr a_lnkProf = (gaddr)c->gpr[7];
+    uint32_t a_lnkIntent = (uint32_t)c->gpr[8];
+    c->gpr[3] = (uint32_t)tb_CMLinkImage(a_specFrom, a_specInto, a_repl, a_qual, a_lnkProf, a_lnkIntent);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMCountImageProfiles(ppc_cpu *c)
+{
+    gaddr a_spec = (gaddr)c->gpr[3];
+    gaddr a_count = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)tb_CMCountImageProfiles(a_spec, a_count);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMGetIndImageProfile(ppc_cpu *c)
+{
+    gaddr a_spec = (gaddr)c->gpr[3];
+    uint32_t a_index = (uint32_t)c->gpr[4];
+    gaddr a_prof = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)tb_CMGetIndImageProfile(a_spec, a_index, a_prof);
+    c->pc = c->lr;
+}
+
+static void ppcglue_CMSetIndImageProfile(ppc_cpu *c)
+{
+    gaddr a_specFrom = (gaddr)c->gpr[3];
+    gaddr a_specInto = (gaddr)c->gpr[4];
+    int8_t a_repl = (int8_t)c->gpr[5];
+    uint32_t a_index = (uint32_t)c->gpr[6];
+    gaddr a_prof = (gaddr)c->gpr[7];
+    c->gpr[3] = (uint32_t)tb_CMSetIndImageProfile(a_specFrom, a_specInto, a_repl, a_index, a_prof);
+    c->pc = c->lr;
+}
+
 static void ppcglue_GetFrontProcess(ppc_cpu *c)
 {
     gaddr a_serial_number = (gaddr)c->gpr[3];
@@ -35862,6 +35963,20 @@ static void ppcglue_ExecuteCallBack(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_QueueSyncTask(ppc_cpu *c)
+{
+    gaddr a_task = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_QueueSyncTask(a_task);
+    c->pc = c->lr;
+}
+
+static void ppcglue_DequeueSyncTask(ppc_cpu *c)
+{
+    gaddr a_qElem = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_DequeueSyncTask(a_qElem);
+    c->pc = c->lr;
+}
+
 static void ppcglue_CodecManagerVersion(ppc_cpu *c)
 {
     gaddr a_version = (gaddr)c->gpr[3];
@@ -36358,6 +36473,15 @@ static void ppcglue_GetImageDescriptionExtension(ppc_cpu *c)
 }
 
 static void ppcglue_AddImageDescriptionExtension(ppc_cpu *c)
+{
+    int32_t a_desc = (int32_t)c->gpr[3];
+    int32_t a_extension = (int32_t)c->gpr[4];
+    int32_t a_idType = (int32_t)c->gpr[5];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_AddImageDescriptionExtension(a_desc, a_extension, a_idType);
+    c->pc = c->lr;
+}
+
+static void ppcglue_SetImageDescriptionExtension(ppc_cpu *c)
 {
     int32_t a_desc = (int32_t)c->gpr[3];
     int32_t a_extension = (int32_t)c->gpr[4];
@@ -41277,10 +41401,12 @@ const ppc_export ppc_exports[] = {
     {"CMConvertXYZToYxy", ppcglue_CMConvertXYZToYxy},
     {"CMConvertYxyToXYZ", ppcglue_CMConvertYxyToXYZ},
     {"CMCopyProfile", ppcglue_CMCopyProfile},
+    {"CMCountImageProfiles", ppcglue_CMCountImageProfiles},
     {"CMCountProfileElements", ppcglue_CMCountProfileElements},
     {"CMCreateProfileIdentifier", ppcglue_CMCreateProfileIdentifier},
     {"CMDisposeProfileSearch", ppcglue_CMDisposeProfileSearch},
     {"CMDrawMatchedPicture", ppcglue_CMDrawMatchedPicture},
+    {"CMEmbedImage", ppcglue_CMEmbedImage},
     {"CMEnableMatchingComment", ppcglue_CMEnableMatchingComment},
     {"CMEndMatching", ppcglue_CMEndMatching},
     {"CMFlattenProfile", ppcglue_CMFlattenProfile},
@@ -41290,6 +41416,8 @@ const ppc_export ppc_exports[] = {
     {"CMGetColorSyncVersion", ppcglue_CMGetColorSyncVersion},
     {"CMGetDefaultProfileBySpace", ppcglue_CMGetDefaultProfileBySpace},
     {"CMGetDefaultProfileByUse", ppcglue_CMGetDefaultProfileByUse},
+    {"CMGetImageSpace", ppcglue_CMGetImageSpace},
+    {"CMGetIndImageProfile", ppcglue_CMGetIndImageProfile},
     {"CMGetIndNamedColorValue", ppcglue_CMGetIndNamedColorValue},
     {"CMGetIndProfileElement", ppcglue_CMGetIndProfileElement},
     {"CMGetIndProfileElementInfo", ppcglue_CMGetIndProfileElementInfo},
@@ -41316,6 +41444,8 @@ const ppc_export ppc_exports[] = {
     {"CMIterateCMMInfo", ppcglue_CMIterateCMMInfo},
     {"CMIterateColorSyncFolder", ppcglue_CMIterateColorSyncFolder},
     {"CMLaunchControlPanel", ppcglue_CMLaunchControlPanel},
+    {"CMLinkImage", ppcglue_CMLinkImage},
+    {"CMMatchImage", ppcglue_CMMatchImage},
     {"CMNewProfile", ppcglue_CMNewProfile},
     {"CMNewProfileSearch", ppcglue_CMNewProfileSearch},
     {"CMOpenProfile", ppcglue_CMOpenProfile},
@@ -41323,11 +41453,13 @@ const ppc_export ppc_exports[] = {
     {"CMProfileIdentifierFolderSearch", ppcglue_CMProfileIdentifierFolderSearch},
     {"CMProfileIdentifierListSearch", ppcglue_CMProfileIdentifierListSearch},
     {"CMProfileModified", ppcglue_CMProfileModified},
+    {"CMProofImage", ppcglue_CMProofImage},
     {"CMRemoveProfileElement", ppcglue_CMRemoveProfileElement},
     {"CMSearchGetIndProfile", ppcglue_CMSearchGetIndProfile},
     {"CMSearchGetIndProfileFileSpec", ppcglue_CMSearchGetIndProfileFileSpec},
     {"CMSetDefaultProfileBySpace", ppcglue_CMSetDefaultProfileBySpace},
     {"CMSetDefaultProfileByUse", ppcglue_CMSetDefaultProfileByUse},
+    {"CMSetIndImageProfile", ppcglue_CMSetIndImageProfile},
     {"CMSetPartialProfileElement", ppcglue_CMSetPartialProfileElement},
     {"CMSetProfileByAVID", ppcglue_CMSetProfileByAVID},
     {"CMSetProfileDescriptions", ppcglue_CMSetProfileDescriptions},
@@ -41336,10 +41468,12 @@ const ppc_export ppc_exports[] = {
     {"CMSetProfileElementSize", ppcglue_CMSetProfileElementSize},
     {"CMSetProfileHeader", ppcglue_CMSetProfileHeader},
     {"CMSetSystemProfile", ppcglue_CMSetSystemProfile},
+    {"CMUnembedImage", ppcglue_CMUnembedImage},
     {"CMUnflattenProfile", ppcglue_CMUnflattenProfile},
     {"CMUpdateProfile", ppcglue_CMUpdateProfile},
     {"CMUpdateProfileSearch", ppcglue_CMUpdateProfileSearch},
     {"CMUseProfileComment", ppcglue_CMUseProfileComment},
+    {"CMValidImage", ppcglue_CMValidImage},
     {"CMValidateProfile", ppcglue_CMValidateProfile},
     {"CMY2RGB", ppcglue_CMY2RGB},
     {"CTab2Palette", ppcglue_CTab2Palette},
@@ -41684,6 +41818,7 @@ const ppc_export ppc_exports[] = {
     {"DeleteUserIdentity", ppcglue_DeleteUserIdentity},
     {"DeltaPoint", ppcglue_DeltaPoint},
     {"Dequeue", ppcglue_Dequeue},
+    {"DequeueSyncTask", ppcglue_DequeueSyncTask},
     {"DetachResource", ppcglue_DetachResource},
     {"DeviceLoop", ppcglue_DeviceLoop},
     {"DialogSelect", ppcglue_DialogSelect},
@@ -44305,6 +44440,7 @@ const ppc_export ppc_exports[] = {
     {"QTUnregisterAccessKey", ppcglue_QTUnregisterAccessKey},
     {"QTUpdateGWorld", ppcglue_QTUpdateGWorld},
     {"QuadToQuadMatrix", ppcglue_QuadToQuadMatrix},
+    {"QueueSyncTask", ppcglue_QueueSyncTask},
     {"RGB2CMY", ppcglue_RGB2CMY},
     {"RGB2HSL", ppcglue_RGB2HSL},
     {"RGB2HSV", ppcglue_RGB2HSV},
@@ -44759,6 +44895,7 @@ const ppc_export ppc_exports[] = {
     {"SetIconFamilyData", ppcglue_SetIconFamilyData},
     {"SetIdentityMatrix", ppcglue_SetIdentityMatrix},
     {"SetImageDescriptionCTable", ppcglue_SetImageDescriptionCTable},
+    {"SetImageDescriptionExtension", ppcglue_SetImageDescriptionExtension},
     {"SetImageWellContentInfo", ppcglue_SetImageWellContentInfo},
     {"SetImageWellTransform", ppcglue_SetImageWellTransform},
     {"SetIndexedCollectionItemInfo", ppctrap_SetIndexedCollectionItemInfo},

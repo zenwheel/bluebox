@@ -129,6 +129,8 @@ INVOKE(DMExtendedNotification, 0x00000EC0)
 NEW(DMExtendedNotification, 0x00000EC0)
 INVOKE(DMNotification, 0x000000C0)
 NEW(DMNotification, 0x000000C0)
+INVOKE(DataBrowserGetHelpContent, 0x0003FFC0)
+NEW(DataBrowserGetHelpContent, 0x0003FFC0)
 INVOKE(DataBrowserItemNotificationWithItem, 0x00003FC0)
 NEW(DataBrowserItemNotificationWithItem, 0x00003FC0)
 INVOKE(DMProfileListIterator, 0x00000FC0)
@@ -237,6 +239,14 @@ INVOKE(MovieRgnCover, 0x00000FE0)
 NEW(MovieRgnCover, 0x00000FE0)
 INVOKE(MoviesError, 0x00000380)
 NEW(MoviesError, 0x00000380)
+INVOKE(MusicMIDIReadHook, 0x000003F0)
+NEW(MusicMIDIReadHook, 0x000003F0)
+INVOKE(SecProgressCallback, 0x000003F0)
+NEW(SecProgressCallback, 0x000003F0)
+/* GetNextEventFilter: SPECIAL_CASE_PROCINFO(11) for a 68k routine (A1 the
+ * event, the result word on the stack); a PowerPC one takes (event, &result). */
+NEW(GetNextEventFilter, 0x000000BF)
+INVOKE(GetNextEventFilter, 0x000003C0)
 INVOKE(MusicMIDISend, 0x00000FF0)
 NEW(MusicMIDISend, 0x00000FF0)
 INVOKE(MusicOfflineData, 0x00000FF0)
@@ -513,6 +523,9 @@ const ppc_export carbonupps_exports[] = {
     { "DisposeDMNotificationUPP", dispose_upp },
     { "InvokeDMNotificationUPP", invoke_DMNotification },
     { "NewDMNotificationUPP", new_DMNotification },
+    { "DisposeDataBrowserGetHelpContentUPP", dispose_upp },
+    { "InvokeDataBrowserGetHelpContentUPP", invoke_DataBrowserGetHelpContent },
+    { "NewDataBrowserGetHelpContentUPP", new_DataBrowserGetHelpContent },
     { "DisposeDataBrowserItemNotificationWithItemUPP", dispose_upp },
     { "InvokeDataBrowserItemNotificationWithItemUPP", invoke_DataBrowserItemNotificationWithItem },
     { "NewDataBrowserItemNotificationWithItemUPP", new_DataBrowserItemNotificationWithItem },
@@ -675,6 +688,15 @@ const ppc_export carbonupps_exports[] = {
     { "DisposeMoviesErrorUPP", dispose_upp },
     { "InvokeMoviesErrorUPP", invoke_MoviesError },
     { "NewMoviesErrorUPP", new_MoviesError },
+    { "DisposeMusicMIDIReadHookUPP", dispose_upp },
+    { "InvokeMusicMIDIReadHookUPP", invoke_MusicMIDIReadHook },
+    { "NewMusicMIDIReadHookUPP", new_MusicMIDIReadHook },
+    { "DisposeSecProgressCallbackUPP", dispose_upp },
+    { "InvokeSecProgressCallbackUPP", invoke_SecProgressCallback },
+    { "NewSecProgressCallbackUPP", new_SecProgressCallback },
+    { "DisposeGetNextEventFilterUPP", dispose_upp },
+    { "InvokeGetNextEventFilterUPP", invoke_GetNextEventFilter },
+    { "NewGetNextEventFilterUPP", new_GetNextEventFilter },
     { "DisposeMusicMIDISendUPP", dispose_upp },
     { "InvokeMusicMIDISendUPP", invoke_MusicMIDISend },
     { "NewMusicMIDISendUPP", new_MusicMIDISend },

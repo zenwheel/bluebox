@@ -15,7 +15,11 @@
  * layers behind.  A movie with them is as big as its tracks reach.
  *
  * Sample tables: stsd (descriptions), stts (durations), stss (key frames),
- * stsc (samples per chunk), stsz (sizes), stco/co64 (chunk offsets).  Sound
+ * stsc (samples per chunk), stsz (sizes), stco/co64 (chunk offsets), and
+ * ctts (display offsets: a video track whose samples are shown in another
+ * order than they are decoded, H.264's B-frames, shows the one whose
+ * display time has come, decoded in order from its key frame, the last
+ * few pictures kept so stepping back among them decodes nothing).  Sound
  * samples are frames, and a chunk's bytes follow from its frame count and
  * the format, as QuickTime 2 wrote them.
  */
@@ -30,6 +34,7 @@
 #include "qt_text.h"
 
 #define MAX_DESCS 8
+#define PIC_CACHE 4
 #define MAX_VISUAL 8
 
 typedef struct {
@@ -50,6 +55,9 @@ typedef struct {
     int64_t *time;                  /* each sample's start in media time */
     uint8_t *desc;                  /* each sample's description (0-based) */
     bool *key;
+    /* video shown in another order (ctts): display times sorted, and whose */
+    int64_t *disp_time;
+    uint32_t *disp_order;
     /* video */
     qt_video_format vf[MAX_DESCS];
     uint32_t palettes[MAX_DESCS][256];
@@ -117,6 +125,10 @@ struct qt_native {
     uint8_t *frame;
     int fw, fh;
     uint32_t serial;
+    /* the last pictures decoded, for a track shown out of decoding order */
+    uint8_t *pic[PIC_CACHE];
+    int64_t pic_for[PIC_CACHE];
+    size_t pic_n[PIC_CACHE];
 };
 
 static uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
@@ -156,6 +168,8 @@ static void free_trak(trak *t)
     bb_free(t->time);
     bb_free(t->desc);
     bb_free(t->key);
+    bb_free(t->disp_time);
+    bb_free(t->disp_order);
     bb_free(t->chunk_offset);
     bb_free(t->chunk_first);
     bb_free(t->chunk_frames);
@@ -289,6 +303,54 @@ static bool raw_desc(trak *t, const uint8_t *stsd, uint32_t len)
     return true;
 }
 
+/* Samples by display time (each sample's start plus its ctts offset), when
+ * that order differs from the decoding order. */
+static void display_order(trak *t, const uint8_t *entries, uint32_t nentries)
+{
+    uint32_t n = t->nsamples, k = 0;
+    if (!n)
+        return;
+    int64_t *disp = bb_malloc(n * sizeof *disp, BB_BYTES);
+    bool reordered = false;
+    for (uint32_t i = 0; i < nentries && k < n; i++) {
+        uint32_t count = be32(entries + i * 8);
+        int32_t off = (int32_t)be32(entries + i * 8 + 4);
+        for (uint32_t j = 0; j < count && k < n; j++, k++)
+            disp[k] = t->time[k] + off;
+    }
+    for (; k < n; k++)
+        disp[k] = t->time[k];
+    for (k = 1; k < n && !reordered; k++)
+        reordered = disp[k] < disp[k - 1];
+    if (!reordered) {
+        bb_free(disp);
+        return;
+    }
+    /* a stable merge sort of the sample numbers by display time */
+    uint32_t *order = bb_malloc(n * sizeof *order, BB_BYTES), *tmp = bb_malloc(n * sizeof *tmp, BB_BYTES);
+    for (k = 0; k < n; k++)
+        order[k] = k;
+    for (uint32_t width = 1; width < n; width *= 2) {
+        for (uint32_t lo = 0; lo < n; lo += 2 * width) {
+            uint32_t mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+            uint32_t a = lo, b = mid, o = lo;
+            while (a < mid && b < hi)
+                tmp[o++] = disp[order[b]] < disp[order[a]] ? order[b++] : order[a++];
+            while (a < mid)
+                tmp[o++] = order[a++];
+            while (b < hi)
+                tmp[o++] = order[b++];
+        }
+        memcpy(order, tmp, n * sizeof *order);
+    }
+    bb_free(tmp);
+    t->disp_time = bb_malloc(n * sizeof *t->disp_time, BB_BYTES);
+    for (k = 0; k < n; k++)
+        t->disp_time[k] = disp[order[k]];
+    t->disp_order = order;
+    bb_free(disp);
+}
+
 static bool read_trak(trak *t, const uint8_t *tr, uint32_t len, int kind)
 {
     bool video = kind != SOUND; /* video and music: tables of whole samples */
@@ -402,6 +464,10 @@ static bool read_trak(trak *t, const uint8_t *tr, uint32_t len, int kind)
             }
             if (t->nsamples)
                 t->key[0] = true;
+            uint32_t cn;
+            const uint8_t *ctts = child(stbl, se, "ctts", &cn);
+            if (ctts && cn >= 8)
+                display_order(t, ctts + 8, be32(ctts + 4) < (cn - 8) / 8 ? be32(ctts + 4) : (cn - 8) / 8);
             ok = t->nsamples > 0;
         }
     } else if (qt_adec_host(&t->sf) && stsz && zl >= 12 && be32(stsz + 4) != 1) {
@@ -721,6 +787,8 @@ void qt_native_close(qt_native *p)
     bb_free(p->canvas);
     bb_free(p->midi);
     bb_free(p->frame);
+    for (int i = 0; i < PIC_CACHE; i++)
+        bb_free(p->pic[i]);
     bb_free(p);
 }
 
@@ -781,6 +849,23 @@ static int64_t sample_at(const trak *t, int64_t mt)
     return lo;
 }
 
+/* The video sample to show at media time mt: by display time when the
+ * track has its own display order. */
+static int64_t picture_at(const trak *t, int64_t mt)
+{
+    if (!t->disp_order)
+        return sample_at(t, mt);
+    uint32_t lo = 0, hi = t->nsamples;
+    while (hi - lo > 1) {
+        uint32_t mid = (lo + hi) / 2;
+        if (t->disp_time[mid] <= mt)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return t->disp_order[lo];
+}
+
 static uint8_t *read_at(const qt_native *p, uint64_t off, uint32_t size)
 {
     if (size > 64u << 20)
@@ -832,13 +917,33 @@ static void video_to(qt_native *p, int64_t want)
     trak *t = &p->video;
     /* From the last key frame at or before it, unless decoding on from
      * the current picture gets there without passing one. */
+    size_t n = (size_t)p->fw * (size_t)p->fh * 4;
+    if (t->disp_order && p->frame) /* a picture decoded already */
+        for (int i = 0; i < PIC_CACHE; i++)
+            if (p->pic[i] && p->pic_for[i] == want && p->pic_n[i] == n) {
+                memcpy(p->frame, p->pic[i], n);
+                p->decoded = want;
+                return;
+            }
     int64_t from = want;
     while (from > 0 && !t->key[from])
         from--;
     if (p->decoded >= 0 && p->decoded < want && p->decoded >= from)
         from = p->decoded + 1;
-    for (int64_t k = from; k <= want; k++)
+    for (int64_t k = from; k <= want; k++) {
         decode_sample(p, k);
+        if (t->disp_order && p->frame) { /* kept, in the slot of the oldest */
+            int slot = (int)(k % PIC_CACHE);
+            size_t fn = (size_t)p->fw * (size_t)p->fh * 4;
+            if (p->pic_n[slot] != fn) {
+                bb_free(p->pic[slot]);
+                p->pic[slot] = bb_malloc(fn, BB_BYTES);
+                p->pic_n[slot] = fn;
+            }
+            memcpy(p->pic[slot], p->frame, fn);
+            p->pic_for[slot] = k;
+        }
+    }
     p->decoded = want;
 }
 
@@ -971,7 +1076,7 @@ static bool composite_frame(qt_native *p, int64_t ms)
             int64_t mt = media_time(v->t, p->scale, ms);
             if (mt < 0) /* an empty edit keeps the last picture */
                 continue;
-            int64_t want = sample_at(v->t, mt);
+            int64_t want = picture_at(v->t, mt);
             if (want != p->decoded) {
                 video_to(p, want);
                 changed = true;
@@ -1012,7 +1117,7 @@ bool qt_native_frame(qt_native *p, int64_t ms, uint32_t *serial, uint8_t **rgba,
         int64_t mt = media_time(t, p->scale, ms);
         if (mt < 0) /* an empty edit keeps the last picture */
             return false;
-        int64_t want = sample_at(t, mt);
+        int64_t want = picture_at(t, mt);
         if (want != p->decoded) {
             video_to(p, want);
             p->serial++;

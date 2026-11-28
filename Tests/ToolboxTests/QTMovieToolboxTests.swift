@@ -224,6 +224,30 @@ extension BlueBox {
             cpu_push32(c, ret)
         }
 
+        /// QTSyncTask(task), pascal: records the task.
+        static let syncTask: native_fn = { c, _ in
+            guard let c else { return }
+            let ret = cpu_pop32(c)
+            QTMovieToolbox.called.append(cpu_pop32(c))
+            cpu_push32(c, ret)
+        }
+
+        /// QuickTime 2.0's sync tasks run once, at the next MoviesTask; one
+        /// taken off the queue first doesn't.
+        @Test func syncTasksRunAtMoviesTask() {
+            qtMachine()
+            Self.called = []
+            let proc = native_register(Self.syncTask, "test sync task", 0)
+            let a = tb_NewPtr(8, true, true), b = tb_NewPtr(8, true, true)
+            wr32(a + 4, proc); wr32(b + 4, proc)
+            #expect(tb_QueueSyncTask(a) == 0 && tb_QueueSyncTask(b) == 0)
+            #expect(tb_DequeueSyncTask(b) == 0 && tb_DequeueSyncTask(b) == -1)
+            tb_MoviesTask(0, 0)
+            #expect(Self.called == [a])
+            tb_MoviesTask(0, 0)
+            #expect(Self.called == [a])
+        }
+
         /// A time base's callbacks go off when its time passes the one asked
         /// for, and when its rate changes; each once until armed again.
         @Test func callbacksGoOffOnce() {

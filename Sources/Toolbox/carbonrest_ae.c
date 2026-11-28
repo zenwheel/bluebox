@@ -9,8 +9,8 @@
  *     number   = 42, -7 (a 'long'), 1.5 or 2e3 (a 'doub')
  *     string   = "text" (TEXT)
  *     'type'   = four characters in quotes (a descriptor of type 'type')
- *     type(..) = data coerced to the type: a number, a string, a 'type',
- *                «hex», nothing, or a substitution
+ *     type(..) = data coerced to the type: a number, a string, a 'type'
+ *                (or a bare one: type(cwin)), «hex», nothing, or a substitution
  *     list     = [desc, desc ...]
  *     record   = {key: desc, key: desc ...}; with a type before it, a record of that type
  * A type or keyword is four characters, quoted, or bare when made of
@@ -386,7 +386,8 @@ static int parse_coerced(bld *b, uint32_t type, gaddr out)
     } else if (c == '"' || c == MAC_LDQUO) {
         if (!read_string(b, &data))
             rc = b->err;
-    } else if (c == '\'') {
+    } else if (c == '\'' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+        /* a code, quoted or bare: type(cwin) */
         uint32_t code;
         if (!read_code(b, &code))
             rc = b->err;

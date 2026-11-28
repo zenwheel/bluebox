@@ -761,6 +761,82 @@ extension BlueBox {
         }
 
         /// 68k programs call _CMDispatch, the selector in D0's low word.
+        /// A TIFF of 2 by 1 RGB pixels, 8 bits a sample, uncompressed.
+        func smallTIFF() -> [UInt8] {
+            func e(_ tag: Int, _ type: Int, _ count: Int, _ value: UInt32) -> [UInt8] {
+                be16(tag) + be16(type) + be32(UInt32(count)) + be32(value)
+            }
+            let entries = 9, ifdEnd = 8 + 2 + 12 * entries + 4
+            let bpsAt = UInt32(ifdEnd), dataAt = UInt32(ifdEnd + 6)
+            var b: [UInt8] = Array("MM".utf8) + be16(42) + be32(8) + be16(entries)
+            b += e(256, 3, 1, 2 << 16) + e(257, 3, 1, 1 << 16) + e(258, 3, 3, bpsAt) + e(259, 3, 1, 1 << 16)
+            b += e(262, 3, 1, 2 << 16) + e(273, 4, 1, dataAt) + e(277, 3, 1, 3 << 16) + e(278, 3, 1, 1 << 16)
+            b += e(279, 4, 1, 6) + be32(0)
+            b += be16(8) + be16(8) + be16(8) + [255, 0, 0, 0, 0, 255]
+            return b
+        }
+
+        /// A JPEG's segments without a decodable scan: SOI, JFIF, a frame of three components, the scan's header, EOI.
+        func shellJPEG() -> [UInt8] {
+            var b: [UInt8] = [0xFF, 0xD8]
+            b += [0xFF, 0xE0, 0, 16] + Array("JFIF".utf8) + [0, 1, 1, 0, 0, 1, 0, 1, 0, 0]
+            b += [0xFF, 0xC0, 0, 17, 8, 0, 1, 0, 2, 3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1]
+            b += [0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0, 0x12, 0x34]
+            b += [0xFF, 0xD9]
+            return b
+        }
+
+        /// The image calls: profiles embedded in TIFF and JPEG files, taken
+        /// out, read back; a TIFF matched to gray.
+        @Test func imagesCarryProfiles() throws {
+            let dir = launchTestApp()
+            let tif = dir.appendingPathComponent("In.tif"), jpg = dir.appendingPathComponent("In.jpg")
+            try Data(smallTIFF()).write(to: tif)
+            try Data(shellJPEG()).write(to: jpg)
+            let tspec = svcPtr(Int(FSSpec_SIZEOF)), jspec = svcPtr(Int(FSSpec_SIZEOF)), out = svcPtr(Int(FSSpec_SIZEOF))
+            fm_spec_for_path(tif.path, tspec)
+            fm_spec_for_path(jpg.path, jspec)
+            let space = svcPtr(4), count = svcPtr(4)
+            #expect(svcCall("CMValidImage", tspec) == 0 && svcCall("CMValidImage", jspec) == 0)
+            #expect(svcCall("CMGetImageSpace", tspec, space) == 0 && sig(space) == "RGB ")
+            #expect(svcCall("CMGetImageSpace", jspec, space) == 0 && sig(space) == "RGB ")
+            #expect(svcCall("CMCountImageProfiles", tspec, count) == 0 && rd32(count) == 0)
+            let sys = profile("CMGetSystemProfile")
+            let gray = profile("CMGetDefaultProfileBySpace", fourCC("GRAY"))
+            // Embedded in place, then read back whole.
+            for spec in [tspec, jspec] {
+                #expect(svcCall("CMEmbedImage", spec, 0, 0, sys) == 0)
+                #expect(svcCall("CMCountImageProfiles", spec, count) == 0 && rd32(count) == 1)
+                let got = profile("CMGetIndImageProfile", spec, 1)
+                #expect(description(got) == "sRGB Profile")
+                #expect(svcStatus(svcCall("CMGetIndImageProfile", spec, 2, svcPtr(4))) == -4201) // cmIndexRangeErr
+                // A gray profile doesn't fit an RGB image.
+                #expect(svcStatus(svcCall("CMEmbedImage", spec, 0, 0, gray)) == -4222)
+            }
+            // The TIFF is still a TIFF its readers can use: the same pixels after the new IFD.
+            #expect(svcCall("CMGetImageSpace", tspec, space) == 0 && sig(space) == "RGB ")
+            // Taken out into another file, which then has none; that file isn't replaced unasked.
+            gmemcpy(out, tspec, 6)
+            guestPString("Out.tif", at: out + 6)
+            #expect(svcCall("CMUnembedImage", tspec, out, 0) == 0)
+            #expect(svcCall("CMCountImageProfiles", out, count) == 0 && rd32(count) == 0)
+            #expect(svcCall("CMCountImageProfiles", tspec, count) == 0 && rd32(count) == 1)
+            #expect(svcStatus(svcCall("CMUnembedImage", tspec, out, 0)) == -48)
+            #expect(svcCall("CMSetIndImageProfile", out, 0, 0, 1, sys) == 0)
+            #expect(svcCall("CMCountImageProfiles", out, count) == 0 && rd32(count) == 1)
+            // Matched to gray: a gray TIFF with the gray profile in it; sRGB's red is lighter than its blue.
+            gmemcpy(out, tspec, 6)
+            guestPString("Gray.tif", at: out + 6)
+            #expect(svcCall("CMMatchImage", tspec, out, 0, 0, 0, 0, gray) == 0)
+            #expect(svcCall("CMGetImageSpace", out, space) == 0 && sig(space) == "GRAY")
+            let got = profile("CMGetIndImageProfile", out, 1)
+            #expect(description(got) == "Generic Gray Profile")
+            let bytes = [UInt8](try Data(contentsOf: dir.appendingPathComponent("Gray.tif")))
+            let red = Int(bytes[bytes.count - 2]), blue = Int(bytes[bytes.count - 1])
+            #expect(red > blue && blue > 0 && red < 255)
+            #expect(svcCall("CMValidImage", svcPtr(Int(FSSpec_SIZEOF))) != 0)
+        }
+
         @Test func fromA68kProgram() {
             launchTestApp()
             let version = svcPtr(4)

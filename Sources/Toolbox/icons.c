@@ -154,13 +154,17 @@ static const uint8_t *theme_icns_member(int16_t id, uint32_t type, uint32_t *n)
     return NULL;
 }
 
+bool icon_suite_empty(gaddr suite) { return !suite || !rd32(suite) || suite_count(suite) == 0; }
+
 int16_t tb_GetIconSuite(gaddr suitep, int16_t res_id, uint32_t selector)
 {
     gaddr tmp = mm_scratch_ptr(4, true);
     tb_NewIconSuite(tmp);
     gaddr suite = rd32(tmp);
     tb_DisposePtr(tmp);
-    int found = 0;
+    /* A suite with none of the icons asked for is still a suite, and no
+     * error: MP3 Rage X's PowerPlant panes ask for ID 1000, which it hasn't
+     * got, and throw on an error (uncaught: it quit at start-up). */
     /* A theme file's icon in place of the System's (its 'tic#' lists the
      * ID): the theme's resources, copied. */
     bool themed = thme_in_use() && thme_icon_listed(res_id);
@@ -176,20 +180,17 @@ int16_t tb_GetIconSuite(gaddr suitep, int16_t res_id, uint32_t selector)
             if (h) {
                 gput(rd32(h), d, n);
                 suite_put(suite, fourcc(members[i]), h);
-                found++;
             }
             continue;
         }
         if (themed)
             continue; /* not the System's other sizes beside the theme's */
         gaddr h = tb_GetResource((int32_t)fourcc(members[i]), res_id);
-        if (h) {
+        if (h)
             suite_put(suite, fourcc(members[i]), h);
-            found++;
-        }
     }
     wr32(suitep, suite);
-    return found ? noErr : resNotFound;
+    return noErr;
 }
 
 int16_t tb_DisposeIconSuite(gaddr suite, int8_t dispose_data)

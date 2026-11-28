@@ -10,10 +10,12 @@
  * ('srcA', 'srcB': an image description and data each) at the point the
  * frame time gives in the effect (its virtual start and duration), as
  * QuickTime 3's effects components did.  Filters take one source,
- * transitions two.  Their parameters (the frame's atom container) are
- * taken at their defaults.  Not done: the generators (fire, clouds,
- * ripple), chroma key, implode, explode, gradient wipes and travelling
- * mattes; their sequences fail with noCodecErr as on a Mac without them.
+ * transitions two, generators (fire, clouds) none: they are the size of
+ * the sequence's image description.  Their parameters (the frame's atom
+ * container) are taken at their defaults, but chroma key's colour and a
+ * gradient wipe's matte (a source 'srcC' or the default gradient).  The
+ * generators are drawn from fractal noise moving with the effect's time,
+ * so a frame depends on its time alone.
  *
  * Image fields (ImageFieldSequence*) need a codec that splits fields, which
  * none of ours does: they answer noCodecErr, as QuickTime did for codecs
@@ -26,6 +28,7 @@
 #include "qd_internal.h"
 #include "qt_atoms.h"
 #include "qt_codec.h"
+#include "qt_comp.h"
 #include "qt_errors.h"
 #include "qt_movie_internal.h"
 #include "tb_internal.h"
@@ -1500,6 +1503,13 @@ static const struct {
     { 0x6761696E, "Alpha Gain", 1 },    /* 'gain' */
     { 0x72676262, "RGB Balance", 1 },   /* 'rgbb' */
     { 0x68736C62, "HSL Balance", 1 },   /* 'hslb' */
+    { 0x7269706C, "Ripple", 1 },        /* 'ripl' */
+    { 0x66697265, "Fire", 0 },          /* 'fire' */
+    { 0x636C6F75, "Clouds", 0 },        /* 'clou' */
+    { 0x636B6579, "Chroma Key", 2 },    /* 'ckey' */
+    { 0x6D706C6F, "Implode", 2 },       /* 'mplo' */
+    { 0x78706C6F, "Explode", 2 },       /* 'xplo' */
+    { 0x6D617474, "Gradient Wipe", 2 }, /* 'matt' */
 };
 #define NEFFECTS (sizeof effects / sizeof effects[0])
 
@@ -1571,6 +1581,60 @@ int16_t tb_QTGetEffectsListExtended(gaddr returnedList, int32_t minSources, int3
     return tb_QTGetEffectsList(returnedList, minSources, maxSources, getOptions);
 }
 
+/* ---- The effects as 'eff ' components ----
+ *
+ * QuickTime 3 found its effects as components of type 'eff ', the
+ * effect's type the subtype, which programs list and open for their
+ * names and parameter descriptions.  Ours describe no parameters (the
+ * defaults are used), and render through the decompression sequences. */
+
+static int32_t eff_call(qtc_call *k)
+{
+    if (!k->call)
+        return qtcBadSelector;
+    int e = effect_index(k->cls->subtype);
+    switch (k->what) {
+    case 0x0000: { /* ImageCodecGetCodecInfo(info) */
+        gaddr info = k->a[0];
+        if (!info || e < 0)
+            return paramErr;
+        gmemset(info, 0, 72);
+        size_t n = strlen(effects[e].name);
+        wr8(info, (uint8_t)n);
+        gput(info + 1, effects[e].name, (uint32_t)n);
+        wr16(info + 32, 1);              /* version */
+        wr16(info + 34, 1);              /* revision level */
+        wr32(info + 36, 0x6170706C);     /* 'appl' */
+        wr32(info + 40, 0x20);           /* codecInfoDoes32 */
+        wr32(info + 48, 0x60);           /* codecInfoDepth24 | codecInfoDepth32 */
+        wr8(info + 53, 128);             /* decompress speed */
+        wr16(info + 60, 1);
+        wr16(info + 62, 1);
+        return noErr;
+    }
+    case 0x001B: /* ImageCodecGetParameterListHandle(Handle *) */
+    case 0x001C: { /* ImageCodecGetParameterList(QTAtomContainer *): none described */
+        if (!k->a[0])
+            return paramErr;
+        gaddr c = qt_atoms_new();
+        wr32(k->a[0], c);
+        return c ? noErr : memFullErr;
+    }
+    }
+    return qtcBadSelector;
+}
+
+static qtc_class eff_classes[NEFFECTS];
+
+void icm_effect_components_register(void)
+{
+    for (size_t i = 0; i < NEFFECTS; i++) {
+        eff_classes[i] = (qtc_class){ 0x65666620 /* 'eff ' */, effects[i].type, 0x6170706C, 0, effects[i].name,
+                                      effects[i].name, 0x00010001, { "ImageCodec" }, 4, eff_call, 0 };
+        qtc_register(&eff_classes[i]);
+    }
+}
+
 /* Our effects all render in real time. */
 int16_t tb_QTGetEffectSpeed(int32_t parameters, gaddr pFPS)
 {
@@ -1629,6 +1693,41 @@ static void convolve(const uint8_t *a, uint8_t *o, int w, int h, const int k[9],
         }
 }
 
+/* Value noise: a lattice of hashed values, smoothly interpolated, in [0, 1]. */
+static double lattice(int x, int y, uint32_t seed)
+{
+    uint32_t v = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + seed * 2246822519u;
+    v = (v ^ (v >> 13)) * 1274126177u;
+    return (double)((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
+}
+
+static double noise(double x, double y, uint32_t seed)
+{
+    int x0 = (int)floor(x), y0 = (int)floor(y);
+    double fx = x - x0, fy = y - y0;
+    fx = fx * fx * (3 - 2 * fx), fy = fy * fy * (3 - 2 * fy);
+    double a = lattice(x0, y0, seed), b = lattice(x0 + 1, y0, seed);
+    double c = lattice(x0, y0 + 1, seed), d = lattice(x0 + 1, y0 + 1, seed);
+    return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+}
+
+/* Four octaves of it. */
+static double fractal(double x, double y, uint32_t seed)
+{
+    double v = 0, amp = 0.5, f = 1;
+    for (int i = 0; i < 4; i++, amp /= 2, f *= 2)
+        v += amp * noise(x * f, y * f, seed + (uint32_t)i);
+    return v / 0.9375;
+}
+
+/* An effect parameter's data (ID 1) in the frame's atom container. */
+static const uint8_t *effect_param(const uint8_t *c, size_t n, uint32_t name, uint32_t *len)
+{
+    *len = 0;
+    uint32_t a = c ? qta_find(c, n, 0, name, 1) : 0;
+    return a ? qta_data(c, n, a, len) : NULL;
+}
+
 uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t size, gaddr frameTime, int *w, int *h)
 {
     int k = effect_index(type);
@@ -1647,9 +1746,18 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
             t = (double)value / dur;
     }
     t = t < 0 ? 0 : t > 1 ? 1 : t;
-    uint8_t *a = source_image(seq, fourcc("srcA"), w, h);
+    uint8_t *a = effects[k].sources ? source_image(seq, fourcc("srcA"), w, h)
+                 : *w > 0 && *h > 0     ? bb_calloc((size_t)*w * (size_t)*h, 4, BB_BYTES)
+                                        : NULL;
     if (!a)
         return NULL;
+    /* the parameters, as host bytes */
+    uint8_t *pc = NULL;
+    size_t pn = params && size > 0 && size < (1 << 20) ? (size_t)size : 0;
+    if (pn) {
+        pc = bb_malloc(pn, BB_BYTES);
+        gget(pc, params, (uint32_t)pn);
+    }
     uint8_t *b = effects[k].sources > 1 ? source_image(seq, fourcc("srcB"), w, h) : NULL;
     int W = *w, H = *h;
     size_t n = (size_t)W * (size_t)H;
@@ -1765,11 +1873,94 @@ uint8_t *icm_effect_render(int32_t seq, uint32_t type, gaddr params, int32_t siz
         }
         break;
     }
+    case 0x7269706C: { /* ripple: rings from the centre, moving out with the time */
+        double maxr = sqrt(cx * cx + cy * cy);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                double dx = x + 0.5 - cx, dy = y + 0.5 - cy, r = sqrt(dx * dx + dy * dy);
+                double amp = 4 * (1 - r / (maxr + 1)), d = amp * sin(r / 6 - t * 4 * M_PI);
+                int sx = (int)lround(x + (r > 0 ? dx / r * d : 0)), sy = (int)lround(y + (r > 0 ? dy / r * d : 0));
+                memcpy(o + ((size_t)y * W + x) * 4, px(a, W, H, sx, sy), 4);
+            }
+        break;
+    }
+    case 0x66697265: /* fire: rising flames, hottest at the bottom */
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                double up = (double)(H - y) / H;
+                double v = fractal(x / 24.0, y / 24.0 + t * 12, 7) * 1.4 - up * 1.1;
+                v = v < 0 ? 0 : v > 1 ? 1 : v;
+                uint8_t *d = o + ((size_t)y * W + x) * 4;
+                d[0] = (uint8_t)clampi((int)(v * 3 * 255), 0, 255);
+                d[1] = (uint8_t)clampi((int)((v * 3 - 1) * 255), 0, 255);
+                d[2] = (uint8_t)clampi((int)((v * 3 - 2) * 255), 0, 255);
+                d[3] = 255;
+            }
+        break;
+    case 0x636C6F75: /* clouds: white on blue, drifting */
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                double v = fractal(x / 48.0 + t * 3, y / 48.0, 11);
+                v = v < 0.45 ? 0 : (v - 0.45) / 0.55;
+                uint8_t *d = o + ((size_t)y * W + x) * 4;
+                d[0] = (uint8_t)(70 + v * 185);
+                d[1] = (uint8_t)(120 + v * 135);
+                d[2] = (uint8_t)(220 + v * 35);
+                d[3] = 255;
+            }
+        break;
+    case 0x636B6579: { /* chroma key: A's pixels of the key colour show B (its 'colr', else blue) */
+        uint32_t cl;
+        const uint8_t *col = effect_param(pc, pn, fourcc("colr"), &cl);
+        int kr = col && cl >= 6 ? col[0] : 0, kg = col && cl >= 6 ? col[2] : 0, kb = col && cl >= 6 ? col[4] : 255;
+        for (size_t i = 0; i < n; i++) {
+            int dr = a[i * 4] - kr, dg = a[i * 4 + 1] - kg, db = a[i * 4 + 2] - kb;
+            if (dr * dr + dg * dg + db * db < 48 * 48)
+                memcpy(o + i * 4, b + i * 4, 4);
+        }
+        break;
+    }
+    case 0x6D706C6F: /* implode: A drawn in to the centre, B behind it */
+    case 0x78706C6F: { /* explode: A blown out from the centre, fading, B behind it */
+        bool in = type == 0x6D706C6F;
+        double scale = in ? 1 - t : 1 + 3 * t, fade = in ? 1 : 1 - t;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                uint8_t *d = o + ((size_t)y * W + x) * 4;
+                memcpy(d, b + ((size_t)y * W + x) * 4, 4);
+                if (scale <= 0.001)
+                    continue;
+                double sx = cx + (x + 0.5 - cx) / scale, sy = cy + (y + 0.5 - cy) / scale;
+                if (sx < 0 || sy < 0 || sx >= W || sy >= H)
+                    continue;
+                const uint8_t *s = px(a, W, H, (int)sx, (int)sy);
+                for (int c = 0; c < 4; c++)
+                    d[c] = (uint8_t)(d[c] + (s[c] - d[c]) * fade + 0.5);
+            }
+        break;
+    }
+    case 0x6D617474: { /* gradient wipe: B where the matte (srcC, else left to right) is darker than the time */
+        int mw = W, mh = H;
+        uint8_t *m = source_image(seq, fourcc("srcC"), &mw, &mh);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const uint8_t *mp = m ? m + ((size_t)y * W + x) * 4 : NULL;
+                double g = mp ? (mp[0] * 30 + mp[1] * 59 + mp[2] * 11) / 25500.0 : (x + 0.5) / W;
+                double v = (t * 1.1 - g) / 0.1; /* a soft edge a tenth wide */
+                v = v < 0 ? 0 : v > 1 ? 1 : v;
+                uint8_t *d = o + ((size_t)y * W + x) * 4;
+                const uint8_t *sb = b + ((size_t)y * W + x) * 4;
+                for (int c = 0; c < 4; c++)
+                    d[c] = (uint8_t)(d[c] + (sb[c] - d[c]) * v + 0.5);
+            }
+        bb_free(m);
+        break;
+    }
     default: /* brightness and contrast, gain, balances: at their defaults, the image as it is */
         break;
     }
     bb_free(a);
     bb_free(b);
-    (void)params, (void)size;
+    bb_free(pc);
     return o;
 }

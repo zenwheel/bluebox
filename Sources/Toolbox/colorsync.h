@@ -44,6 +44,11 @@ enum {
 
 #define CS_SIG(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
 
+/* colorsync.c for colorsync_image.c: a profile reference's bytes (a
+ * handle; 0 if it isn't one), and a new reference holding a copy of these. */
+gaddr cs_profile_handle(gaddr prof);
+gaddr cs_profile_from_bytes(const uint8_t *p, uint32_t n);
+
 /* A profile's bytes (an ICC profile, big-endian), read in place. */
 typedef struct {
     const uint8_t *p;

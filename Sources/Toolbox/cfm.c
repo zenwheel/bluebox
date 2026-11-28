@@ -906,8 +906,9 @@ static const char *const native_libraries[] = {
     /* The Telephone Manager's, in the System file since 7.5 (telephone.c). */
     "TelephoneLib",
     /* ColorSync 2's (colorsync.c): Photoshop 6's and Illustrator 9's
-     * ACELib, GraphicConverter, Cumulus, the LaserWriter 8 driver. */
-    "ColorSync",
+     * ACELib, GraphicConverter, Cumulus, the LaserWriter 8 driver; and
+     * its scripting library's image calls (colorsync_image.c). */
+    "ColorSync", "CSScriptingLib",
     /* 8.5's HTML Rendering Library (os9left_html.c): iArchive, NetSmith's
      * HTML plug-in, PowerMail 3, Thoth, Ptah. */
     "HTMLRenderingLib",

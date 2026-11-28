@@ -473,8 +473,9 @@ static bool tune_can_do(int16_t sel)
 {
     switch (sel) {
     case -1: case -2: case -3: case -4:
-    case 4: case 5: case 6: case 7: case 8: case 10: case 11: case 12: case 13: case 16: case 17: case 18:
-    case 19: case 20: case 21: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30:
+    case 4: case 5: case 6: case 7: case 8: case 10: case 11: case 12: case 13: case 14: case 15: case 16:
+    case 17: case 18: case 19: case 20: case 21: case 23: case 24: case 25: case 26: case 27: case 28: case 29:
+    case 30:
         return true;
     default:
         return false;
@@ -553,6 +554,10 @@ static void tune_entry(cpu68k *c, uint16_t tw)
                 fill_status(p, arg(params, 0), machine_time_ns());
                 break;
             case 13: tune_stop(p); break;
+            /* QuickTime 2's TuneFlush, what is queued thrown away, and TuneResume after a
+             * TuneStop, which has nothing left to go on with */
+            case 15: tune_stop(p); break;
+            case 14: break;
             case 16: p->volume = (int32_t)arg(params, 0) < 0 ? 0 : (int32_t)arg(params, 0); break;
             case 17: r = p->volume; break;
             case 24: p->softer = (int32_t)arg(params, 0); break;
@@ -721,9 +726,10 @@ static bool na_can_do(int16_t sel)
 {
     switch (sel) {
     case -1: case -2: case -3: case -4:
-    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 11: case 12: case 13: case 14:
-    case 15: case 16: case 17: case 18: case 19: case 21: case 22: case 25: case 26: case 27: case 28: case 31:
-    case 33: case 34: case 35: case 36: case 37: case 38: case 40: case 41: case 42: case 43: case 44: case 45:
+    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12:
+    case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24:
+    case 25: case 26: case 27: case 28: case 29: case 31: case 33: case 34: case 35: case 36: case 37: case 38:
+    case 40: case 41: case 42: case 43: case 44: case 45:
         return true;
     default:
         return false;
@@ -755,8 +761,8 @@ static void na_entry(cpu68k *c, uint16_t tw)
         /* the calls on a note channel name it first */
         note_channel *n = NULL;
         switch (what) {
-        case 5: case 6: case 7: case 8: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 34:
-        case 35: case 38: case 40: case 42: case 43: case 44: case 45:
+        case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 16:
+        case 17: case 23: case 24: case 29: case 34: case 35: case 38: case 40: case 42: case 43: case 44: case 45:
             n = channel_of(arg(params, 0));
             if (!n) {
                 r = illegalNoteChannelErr;
@@ -848,6 +854,61 @@ static void na_entry(cpu68k *c, uint16_t tw)
             break;
         }
         case 22: if (arg(params, 0)) gmemset(arg(params, 0), 0, 32); break; /* NAGetDefaultMIDIInput */
+        /* QuickTime 2's calls, still in its QuickTimeLib (their selectors unused since) */
+        case 9: break; /* NAEngageNoteChannel(nc): ours are always engaged */
+        case 10: /* NADisengageNoteChannel(nc, silenceNotes) */
+            if (arg(params, 1))
+                na_send((uint8_t)(0xB0 | n->channel), 123, 0);
+            break;
+        case 20: { /* NAGetStatusBlock(NAStat *): the pieces, a note channel each */
+            gaddr st = arg(params, 0);
+            if (!st)
+                break;
+            static const char synth[] = "QuickTime Music Synthesizer";
+            uint32_t k = 0;
+            for (int i = 0; i < MAX_NOTE_CHANNELS && k < 64; i++) {
+                if (!channels[i].used)
+                    continue;
+                gaddr pc = st + 4 + 80 * k++;
+                gmemset(pc, 0, 80);
+                wr8(pc + 32, sizeof synth - 1);
+                gput(pc + 33, synth, sizeof synth - 1);
+                wr32(pc + 64, (uint32_t)i + 1);                 /* part */
+                wr32(pc + 68, (uint32_t)channels[i].channel + 1); /* MIDI channel */
+                wr32(pc + 72, 16);                               /* polyphony */
+                wr32(pc + 76, 1);                                /* valid */
+            }
+            wr32(st, k);
+            break;
+        }
+        case 23: { /* NAGetNoteChannelState(nc, instrumentNumber, &state): its instrument, a handle */
+            gaddr h = tb_NewHandle(4, false, false);
+            if (!h) {
+                r = memFullErr;
+                break;
+            }
+            wr32(rd32(h), (uint32_t)n->instrument);
+            if (arg(params, 2))
+                wr32(arg(params, 2), h);
+            break;
+        }
+        case 24: { /* NASetNoteChannelState(nc, instrumentNumber, state) */
+            gaddr h = arg(params, 2);
+            int32_t inst = h && rd32(h) && tb_GetHandleSize(h) >= 4 ? (int32_t)rd32(rd32(h)) : (int32_t)arg(params, 1);
+            if (inst >= 1)
+                set_instrument(n, inst);
+            break;
+        }
+        case 29: { /* NASetFlatInstrument(nc, FlatInstrument *): its tone's General MIDI number */
+            gaddr fi = arg(params, 1);
+            int32_t gm = fi ? (int32_t)rd32(fi + 72) : 0, ti = fi ? (int32_t)rd32(fi + 68) : 0;
+            int32_t inst = (gm >= 1 && gm <= 128) || is_drum_kit(gm) ? gm : ti;
+            if (inst < 1)
+                r = illegalInstrumentErr;
+            else
+                set_instrument(n, inst);
+            break;
+        }
         case 33: { /* NAGetMIDIPorts(&in, &out): none */
             for (int k = 0; k < 2; k++) {
                 if (arg(params, k)) {

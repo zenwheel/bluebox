@@ -52,6 +52,13 @@ import Testing
     /// The QuickTime version a program sees, as Gestalt's 'qtim' says it
     /// (1.0 to Blue Box's 4.1.2), and Beyond The Wall's projectors, whose
     /// check refuses a version with a bug-fix digit, get 2.5.
+    /// System versions: 6.0 to 9.2.2, and Mac OS X's in BCD (10.1 is 0x1010).
+    @Test func systemVersions() {
+        #expect(systemVersionValue("9.2.2") == 0x0922 && systemVersionValue("7.5") == 0x0750)
+        #expect(systemVersionValue("10.1") == 0x1010 && systemVersionValue("10.4.9") == 0x1049)
+        #expect(systemVersionValue("10.5") == nil && systemVersionValue("9.3") == nil && systemVersionValue("5.0") == nil)
+    }
+
     @Test func quickTimeVersions() {
         #expect(quickTimeVersionValue("2.5") == 0x0250_8000)
         #expect(quickTimeVersionValue("4.1.2") == 0x0412_8000)

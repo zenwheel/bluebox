@@ -412,8 +412,9 @@ func usage() -> Never {
           QuickDraw 3D an ATI engine as well (Blue Box's, answering as ATI's 3D
           Rage Pro engine), for a game that wants ATI's (Bugdom, Nanosaur and
           Tomb Raider I and II have it unless set otherwise).  system 8.6 (6.0 to
-          9.2.2) is the system version the program sees, for one that refuses
-          Blue Box's (7.1 for 68k programs, 9.2.2 for PowerPC ones); carbonlib 1.4
+          9.2.2, or 10.0 to 10.4.9 for a Carbon program made for Mac OS X alone)
+          is the system version the program sees, for one that refuses Blue
+          Box's (7.1 for 68k programs, 9.2.2 for PowerPC ones); carbonlib 1.4
           (1.0 to 1.6) the CarbonLib version, for a Carbon program that wants an
           older one than 1.6; quicktime 2.5 (1.0 to 4.1.2) the QuickTime version,
           for a program whose check refuses Blue Box's 4.1.2.  A program that

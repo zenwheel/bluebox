@@ -36,6 +36,8 @@ enum {
     CFT_BOOLEAN, CFT_DATE, CFT_URL, CFT_UUID, CFT_CHARSET, CFT_TREE, CFT_BUNDLE, CFT_PLUGIN_INSTANCE,
     CFT_XML_NODE, CFT_XML_PARSER, CFT_COUNT
 };
+/* Types added since: beyond CFT_COUNT, which the layout fingerprint keeps. */
+enum { CFT_TIMEZONE = CFT_COUNT, CFT_ALL };
 
 /* A growing UTF-16 buffer (host). */
 typedef struct {
@@ -168,6 +170,12 @@ bool cfuuid_parse(gaddr str, uint8_t out[16]);
 gaddr cfuuid_new(gaddr alloc, const uint8_t b[16], bool constant);
 void cfnum_reset(void);
 
+/* Time zones (carbon_cftz.c): a zone's offset from GMT at an absolute
+ * time (0, GMT, for no zone), and the absolute time of a zone's local one. */
+double cftz_seconds_from_gmt(gaddr tz, double at);
+double cftz_local_to_absolute(gaddr tz, double local);
+void cftz_reset(void);
+
 /* URLs, bundles, plug-ins (carbon_cfurl.c). */
 enum { kCFURLPOSIXPathStyle = 0, kCFURLHFSPathStyle = 1, kCFURLWindowsPathStyle = 2 };
 gaddr cfurl_new_string(gaddr alloc, gaddr string, gaddr base);
@@ -192,9 +200,9 @@ void cfplist_reset(void);
 
 /* Each file's exports. */
 extern const ppc_export cfbase_exports[], cfstr_exports[], cfcoll_exports[], cfnum_exports[], cfurl_exports[],
-    cfplist_exports[];
+    cfplist_exports[], cftz_exports[];
 extern const unsigned cfbase_export_count, cfstr_export_count, cfcoll_export_count, cfnum_export_count,
-    cfurl_export_count, cfplist_export_count;
+    cfurl_export_count, cfplist_export_count, cftz_export_count;
 
 /* Whether a collection's callback is CF's own (run here, not as guest code). */
 bool cf_is_type_retain(gaddr fn);

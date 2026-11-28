@@ -8,8 +8,8 @@
  * an RGBA or S16 appsink out).
  *
  * Decoders take samples in decoding order, a key frame first, and give
- * the picture each sample makes (no reordering of B-frames: QuickTime 6
- * era movies that use them show frames in decoding order).
+ * the picture each sample makes; the player (qt_native.c) shows them in
+ * display order (ctts), as B-frames need.
  */
 #ifndef HOSTVIDEO_H
 #define HOSTVIDEO_H

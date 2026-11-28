@@ -70,6 +70,15 @@ extension BlueBox {
             gestalt_override(fourCC("sysv"), 0x0922)
             _ = tb_StandardAlert(0, pstr("Sorry, this needs CarbonLib 1.1 to 1.4."), 0, 0, item)
             #expect(hint() == ("carbonlib", "1.4"))
+            // A Carbon program for Mac OS X alone is pointed at 10.1; one that
+            // won't run under X is not.
+            let wasPPC = g_ppc_mode
+            g_ppc_mode = true
+            _ = tb_StandardAlert(0, pstr("This program can't run under Mac OS X."), 0, 0, item)
+            #expect(hint() == ("carbonlib", "1.4"))
+            _ = tb_StandardAlert(0, pstr("This version of BBEdit Lite requires Mac OS X."), 0, 0, item)
+            #expect(hint() == ("system", "10.1"))
+            g_ppc_mode = wasPPC
             gestalt_init()
         }
 
@@ -216,6 +225,92 @@ extension BlueBox {
             #expect(tb_GetIconFromSuite(icon, rd32(suite), os("il32")) == 0 && rd32(icon) == 0)
             #expect(tb_GetIconFromSuite(icon, rd32(suite), os("t8mk")) == 0)
             #expect(tb_GetIconFromSuite(icon, rd32(suite), os("zzzz")) == -50)
+        }
+
+        /// An ID with none of a suite's icons gives an empty suite and no
+        /// error (MP3 Rage X asks for one and throws on an error).
+        @Test func iconSuiteOfAMissingIDIsEmpty() {
+            launchTestApp()
+            let suite = tb_NewPtr(4, true, true), icon = tb_NewPtr(4, true, true)
+            #expect(tb_GetIconSuite(suite, 31_999, 0xFFFF_FFFF) == 0 && rd32(suite) != 0)
+            #expect(icon_suite_empty(rd32(suite)))
+            #expect(tb_GetIconFromSuite(icon, rd32(suite), os("ICN#")) == 0 && rd32(icon) == 0)
+            _ = tb_DisposeIconSuite(rd32(suite), 0)
+        }
+
+        /// CarbonLib 1.0.2's stub names that were missing (its SDK's stub
+        /// library lists them): window flag accessors, the UPPs, signers,
+        /// the Installer's FindFolder, the old file system path call, time
+        /// zones (CoreFoundationTests) and QuickTime 2's music calls.
+        @Test func carbonLib102Names() {
+            launchTestApp()
+            for name in ["GetWindowGoAwayFlag", "GetWindowSpareFlag", "NewGetNextEventFilterUPP", "InvokeGetNextEventFilterUPP",
+                         "DisposeGetNextEventFilterUPP", "NewMusicMIDIReadHookUPP", "InvokeMusicMIDIReadHookUPP",
+                         "DisposeMusicMIDIReadHookUPP", "NewSecProgressCallbackUPP", "InvokeSecProgressCallbackUPP",
+                         "DisposeSecProgressCallbackUPP", "SecRetain", "SecRelease", "SecRetainCount", "SecSignerGetStatus",
+                         "FindFolderNewInstallerEntryExtended", "CFURLCreateStringWithFileSystemPath", "CFTimeZoneCreate",
+                         "InstrumentGetInfo", "InstrumentGetInst", "InstrumentInitialize", "InstrumentOpenComponentResFile",
+                         "InstrumentCloseComponentResFile", "InstrumentGetComponentRefCon", "InstrumentSetComponentRefCon",
+                         "InstrumentGetSynthesizerType", "MusicGetKnobDescriptionObsolete",
+                         "MusicGetInstrumentKnobDescriptionObsolete", "MusicGetDrumKnobDescriptionObsolete",
+                         "MusicReceiveMIDI", "QTMIDIUseReceivePort", "MediaExecuteOneAction",
+                         // QuickTime 2.0's QuickTimeLib
+                         "QueueSyncTask", "DequeueSyncTask", "SetImageDescriptionExtension", "GetClockTime",
+                         "MusicSetController", "NAGetStatusBlock", "TuneFlush", "TuneResume"] {
+                #expect(cfm_export_fn(name) != nil, "\(name)")
+            }
+            let w = tb_NewCWindow(0, rect(60, 40, 160, 200), pstr("A"), 1, 4 /* noGrowDocProc */, 0xFFFF_FFFF, 1, 0)
+            #expect(ilCall("GetWindowGoAwayFlag", [w]) & 0xFF == 1)
+            tb_DisposeWindow(w)
+            #expect(status(ilCall("SecSignerGetStatus", [0])) == -50 && ilCall("SecRetainCount", [0x1234]) == 1)
+            #expect(ilCall("SecRetain", [0x1234]) == 0x1234)
+            let vref = tb_NewPtr(2, true, true), dir = tb_NewPtr(4, true, true)
+            #expect(status(ilCall("FindFolderNewInstallerEntryExtended", [0xFFFF_8000, UInt32(bitPattern: os("pref")), 1, 0, 0,
+                                                                            vref, dir])) == 0 && rd32(dir) != 0)
+            let url = ilCall("CFURLCreateWithString", [0, cfString("file:///Folder/File.txt"), 0])
+            let path = ilCall("CFURLCreateStringWithFileSystemPath", [0, url, 0, 0])
+            #expect(path != 0 && ilCall("CFStringGetLength", [path]) == 16)
+            // A PowerPC GetNextEventFilter routine is called with (event, &result).
+            let code = tb_NewPtr(8, false, true)
+            wr32(code, 0x3860_0001); wr32(code + 4, 0x4E80_0020) // li r3,1; blr
+            let tv = tb_NewPtr(8, false, true)
+            wr32(tv, code)
+            let upp = ilCall("NewGetNextEventFilterUPP", [tv])
+            #expect(upp != 0)
+            ilCall("DisposeGetNextEventFilterUPP", [upp])
+        }
+
+        /// CarbonLib 1.1's QDGlobalToLocal/LocalToGlobal calls in a port,
+        /// and an event's attributes and priority.
+        @Test func carbonLib11Names() {
+            launchTestApp()
+            let w = tb_NewCWindow(0, rect(60, 40, 160, 200), pstr("A"), 1, 0, 0xFFFF_FFFF, 0, 0)
+            let port = ilCall("GetWindowPort", [w])
+            // where the window's (0, 0) is on the screen, by LocalToGlobal in it
+            let origin = tb_NewPtr(4, true, true)
+            tb_SetPort(port)
+            tb_LocalToGlobal(origin)
+            let top = Int(Int16(bitPattern: rd16(origin))), left = Int(Int16(bitPattern: rd16(origin + 2)))
+            #expect(top != 0 || left != 0)
+            let pt = tb_NewPtr(4, true, true)
+            wr16(pt, 10); wr16(pt + 2, 20)
+            #expect(ilCall("QDLocalToGlobalPoint", [port, pt]) == pt)
+            #expect(Int(rd16(pt)) == top + 10 && Int(rd16(pt + 2)) == left + 20)
+            _ = ilCall("QDGlobalToLocalPoint", [port, pt])
+            #expect(rd16(pt) == 10 && rd16(pt + 2) == 20)
+            let r = rect(0, 0, 10, 10)
+            _ = ilCall("QDLocalToGlobalRect", [port, r])
+            #expect(Int(rd16(r)) == top && Int(rd16(r + 2)) == left && Int(rd16(r + 6)) == left + 10)
+            let rgn = tb_NewRgn()
+            tb_SetRectRgn(rgn, 0, 0, 5, 5)
+            _ = ilCall("QDLocalToGlobalRegion", [port, rgn])
+            #expect(Int(rd16(rd32(rgn) + 2)) == top && Int(rd16(rd32(rgn) + 4)) == left)
+            tb_DisposeRgn(rgn)
+            tb_DisposeWindow(w)
+            let ev = tb_NewPtr(4, true, true)
+            #expect(ilCall("CreateEvent", [0, fourCC("cust"), 1, 0, 0, 1 /* kEventAttributeUserEvent */, ev]) == 0)
+            #expect(ilCall("GetEventAttributes", [rd32(ev)]) == 1 && ilCall("GetEventPriority", [rd32(ev)]) == 1)
+            #expect(ilCall("NewDataBrowserGetHelpContentUPP", [0x1234]) != 0)
         }
 
         @Test func controlKinds() {

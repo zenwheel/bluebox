@@ -153,8 +153,70 @@ extension BlueBox {
             let list = tb_NewPtr(4, false, true)
             #expect(tb_QTGetEffectsList(list, 2, 2, 0) == 0)
             let n = qtCall("QTCountChildrenOfType", [rd32(list), 0, fourCC("type")])
-            #expect(n == 9)
+            #expect(n == 13)
             tb_DisposeGWorld(rd32(gw))
+        }
+
+        /// One effect frame at t of 100 into a 4 by 4 GWorld, from these sources; the pixel at (1, 1).
+        func effectFrame(_ type: String, _ t: Int, _ sources: [(String, UInt32)], params: [UInt8] = []) -> (Int, Int, Int) {
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 32, rect(0, 0, 4, 4), 0, 0, 0) == 0)
+            tb_SetGWorld(rd32(gw), 0)
+            let ed = tb_NewPtr(4, false, true)
+            #expect(tb_MakeImageDescriptionForEffect(Int32(bitPattern: fourCC(type)), ed) == 0)
+            wr16(rd32(rd32(ed)) + 32, 4); wr16(rd32(rd32(ed)) + 34, 4)
+            let seq = tb_NewPtr(4, false, true)
+            #expect(tb_DecompressSequenceBegin(seq, Int32(bitPattern: rd32(ed)), Int32(bitPattern: rd32(gw)), 0, 0,
+                                               0, 0, 0, 0, 0, 0) == 0)
+            let s = Int32(bitPattern: rd32(seq))
+            for (name, argb) in sources {
+                let img = raw(4, 4, argb), src = tb_NewPtr(4, false, true)
+                #expect(tb_CDSequenceNewDataSource(s, src, Int32(bitPattern: fourCC(name)), 1, Int32(bitPattern: img.desc), 0, 0) == 0)
+                #expect(tb_CDSequenceSetSourceData(Int32(bitPattern: rd32(src)), img.data, 64) == 0)
+            }
+            let ft = tb_NewPtr(48, false, true)
+            wr32(ft + 4, UInt32(t)); wr32(ft + 8, 600); wr32(ft + 20, 48); wr32(ft + 44, 100)
+            let p = tb_NewPtr(Int32(max(params.count, 16)), false, true)
+            for (i, b) in params.enumerated() { wr8(p + UInt32(i), b) }
+            #expect(tb_DecompressSequenceFrameWhen(s, Int32(bitPattern: p), Int32(max(params.count, 16)), 0, 0, 0, ft) == 0)
+            let c = tb_NewPtr(6, false, true)
+            tb_GetCPixel(1, 1, c)
+            _ = tb_CDSequenceEnd(s)
+            tb_DisposeGWorld(rd32(gw))
+            return (Int(rd16(c) >> 8), Int(rd16(c + 2) >> 8), Int(rd16(c + 4) >> 8))
+        }
+
+        /// The effects QuickTime 3 added beyond the wipes and filters, and
+        /// the effects as 'eff ' components.
+        @Test func generatorsKeysAndWipes() {
+            machine()
+            let red: UInt32 = 0xFFFF_0000, blue: UInt32 = 0xFF00_00FF
+            // chroma key: A's blue (the default key) shows B
+            #expect(effectFrame("ckey", 50, [("srcA", blue), ("srcB", red)]) == (255, 0, 0))
+            #expect(effectFrame("ckey", 50, [("srcA", red), ("srcB", blue)]) == (255, 0, 0))
+            // implode: all B at the end, all A at the start
+            #expect(effectFrame("mplo", 100, [("srcA", red), ("srcB", blue)]) == (0, 0, 255))
+            #expect(effectFrame("mplo", 0, [("srcA", red), ("srcB", blue)]) == (255, 0, 0))
+            #expect(effectFrame("xplo", 100, [("srcA", red), ("srcB", blue)]) == (0, 0, 255))
+            // the gradient wipe goes left to right: half way, the left column is B
+            #expect(effectFrame("matt", 50, [("srcA", red), ("srcB", blue)]) == (0, 0, 255))
+            #expect(effectFrame("matt", 0, [("srcA", red), ("srcB", blue)]) == (255, 0, 0))
+            // a ripple of one colour is that colour
+            #expect(effectFrame("ripl", 30, [("srcA", red)]) == (255, 0, 0))
+            // the generators need no source: clouds are bluish, fire warm or black
+            let sky = effectFrame("clou", 10, [])
+            #expect(sky.2 >= sky.0 && sky.2 > 200)
+            let fire = effectFrame("fire", 10, [])
+            #expect(fire.0 >= fire.1 && fire.1 >= fire.2)
+            // the components
+            let eff = components_find_next(0, fourCC("eff "), fourCC("fire"), 0)
+            #expect(eff != 0 && components_find_next(0, fourCC("eff "), fourCC("dslv"), 0) != 0)
+            let ci = components_open(eff)
+            let info = tb_NewPtr(72, false, true)
+            #expect(qtCall("ImageCodecGetCodecInfo", [ci, info]) == 0 && pstring(at: info) == "Fire")
+            let plist = tb_NewPtr(4, false, true)
+            #expect(qtCall("ImageCodecGetParameterList", [ci, plist]) == 0 && rd32(plist) != 0)
+            components_close(ci)
         }
 
         @Test func pixelFormatsAndMatrices() {

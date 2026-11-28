@@ -836,8 +836,10 @@ static int16_t open_icon(const ppd_file *p)
     if (id) {
         gaddr sp = kit_long(11);
         wr32(sp, 0);
-        if (tb_GetIconSuite(sp, id, 0xFFFFFFFFu /* svAllAvailableData */) == noErr && rd32(sp))
+        if (tb_GetIconSuite(sp, id, 0xFFFFFFFFu /* svAllAvailableData */) == noErr && !icon_suite_empty(rd32(sp)))
             kit_icon_suite = rd32(sp);
+        else if (rd32(sp))
+            tb_DisposeIconSuite(rd32(sp), false);
     }
     tb_UseResFile(cur);
     return rn;

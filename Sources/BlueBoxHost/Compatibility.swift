@@ -366,6 +366,15 @@ public let knownAddressing: [ProgramKey: Known<Int>] = [
 /// programs, Mac OS 9.2.2 to PowerPC ones) and take another, by creator.
 /// An alert refusing the version names the setting to try.
 public let knownSystemVersions: [ProgramKey: Known<String>] = [
+    ProgramKey(0x522A_6368, name: "BBEdit Lite 6.1 for OS X"): Known("10.1", program: "BBEdit Lite 6.1 for OS X", /* R*ch */
+                       why: "a Carbon program that \"requires Mac OS X\" and quits below it; as 10.1 it runs on "
+                           + "CarbonLib's calls (its Mac OS 9 copy beside it is another program)"),
+    0x674C_61A7: Known("10.1", program: "GestLabXCapt 1.0", /* gLa§ */
+                       why: "\"GestLabXCapt requires Mac OS X\" and quits; as 10.1 it captures the screen and asks "
+                           + "where to save it"),
+    ProgramKey(0x5063_436F, name: "PcConverter X"): Known("10.1", program: "PcConverter X 2.1.0", /* PcCo */
+                       why: "\"this version of PcConverter requires MacOS X\"; as 10.1 its menus walk (the PcConverter "
+                           + "beside it, the same creator, is the Mac OS 9 one)"),
     0x4833_6A44: Known("7.5", program: "T-Minus Ten 2.0", /* H3jD */
                        why: "below System 7.5 ('sysv' $0711) it throws its \"requires System 7.5\" error at "
                            + "start-up, and its error report calls through a bad callback (CHK at $4038)"),
@@ -692,13 +701,17 @@ public func gestaltVersion(_ s: String) -> UInt32? {
     let parts = s.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
     guard (1...3).contains(parts.count), parts.allSatisfy({ $0 != nil }) else { return nil }
     let n = parts.map { $0! }
-    guard n[0] >= 0 && n[0] <= 15, n.dropFirst().allSatisfy({ (0...9).contains($0) }) else { return nil }
-    return UInt32(n[0]) << 8 | UInt32(n.count > 1 ? n[1] : 0) << 4 | UInt32(n.count > 2 ? n[2] : 0)
+    guard n[0] >= 0 && n[0] <= 99, n.dropFirst().allSatisfy({ (0...9).contains($0) }) else { return nil }
+    // The major version in BCD: Mac OS X 10.1 is 0x1010.
+    let major = n[0] < 10 ? UInt32(n[0]) : UInt32(n[0] / 10) << 4 | UInt32(n[0] % 10)
+    return major << 8 | UInt32(n.count > 1 ? n[1] : 0) << 4 | UInt32(n.count > 2 ? n[2] : 0)
 }
 
-/// The system versions a run can say (sysv): System 6.0 to Mac OS 9.2.2.
+/// The system versions a run can say (sysv): System 6.0 to Mac OS 9.2.2,
+/// and Mac OS X 10.0 to 10.4.9 for Carbon programs made for it alone (whose
+/// calls CarbonLib has; the X-only ones they weak-link stay missing).
 public func systemVersionValue(_ s: String) -> UInt32? {
-    guard let v = gestaltVersion(s), v >= 0x0600 && v <= 0x0922 else { return nil }
+    guard let v = gestaltVersion(s), (v >= 0x0600 && v <= 0x0922) || (v >= 0x1000 && v <= 0x1049) else { return nil }
     return v
 }
 

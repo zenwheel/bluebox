@@ -218,11 +218,35 @@ static bool asks_version(const char *m, const char *const *names, int32_t *least
     return false;
 }
 
+/* Whether a refusal asks for Mac OS X itself ("requires Mac OS X"), not
+ * refusing to run on it ("cannot run under Mac OS X"). */
+static bool wants_os_x(const char *m)
+{
+    static const char *const names[] = { "mac os x", "macos x", "mac osx", "macosx", NULL };
+    for (int k = 0; names[k]; k++)
+        for (const char *p = strstr(m, names[k]); p; p = strstr(p + 1, names[k])) {
+            const char *q = p + strlen(names[k]);
+            if (isalnum((unsigned char)*q) && !isdigit((unsigned char)*q))
+                continue;
+            size_t back = (size_t)(p - m) < 40 ? (size_t)(p - m) : 40;
+            char before[48];
+            memcpy(before, p - back, back);
+            before[back] = 0;
+            if (strstr(before, "not ") || strstr(before, "n't") || strstr(before, "classic"))
+                continue;
+            if (strstr(before, "requir") || strstr(before, "need") || strstr(before, "only") ||
+                strstr(before, "must"))
+                return true;
+        }
+    return false;
+}
+
 /* An alert that refuses the system or CarbonLib version the run says
  * (FontBook 3.9's "requires MacOS 9 or later", Live Channel's "Version 1.1
  * to 1.4 required"): the setting that gives a version it takes is the
- * option hint (tb_option_hint), said when the run ends.  Mac OS X's requirements can't be
- * met and are left alone. */
+ * option hint (tb_option_hint), said when the run ends.  A Carbon
+ * program that "requires Mac OS X" is pointed at system 10.1, which
+ * CarbonLib's calls can stand for. */
 static void version_alert(const char *message)
 {
     char m[1024];
@@ -238,6 +262,11 @@ static void version_alert(const char *message)
         refuses = strstr(m, refusing[i]) != NULL;
     if (!refuses)
         return;
+    uint32_t sys_now;
+    if (g_ppc_mode && wants_os_x(m) && !tb_Gestalt(0x73797376 /* 'sysv' */, &sys_now) && sys_now < 0x1000) {
+        tb_option_hint("system", "10.1", "an alert refused the system version: it wants Mac OS X");
+        return;
+    }
     static const char *const carbon[] = { "carbonlib", "carbon", NULL };
     static const char *const sys[] = { "mac os", "macos", "system software", "system", "os", NULL };
     struct { const char *const *names; uint32_t sel; const char *option, *what; int32_t lo, hi; } kinds[] = {

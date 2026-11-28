@@ -12,7 +12,7 @@ import Toolbox
     private func full(_ type: String, _ body: [UInt8]) -> [UInt8] { atom(type, [0, 0, 0, 0] + body) }
 
     private func trak(handler: String, scale: Int, duration: Int, stsd: [UInt8], stts: [(Int, Int)],
-                      stsc: [(Int, Int)], stsz: [UInt8], chunks: [Int]) -> [UInt8] {
+                      stsc: [(Int, Int)], stsz: [UInt8], chunks: [Int], extra: [UInt8] = []) -> [UInt8] {
         let tkhd = atom("tkhd", [0, 0, 0, 1] + [UInt8](repeating: 0, count: 80))
         let mdhd = full("mdhd", be32(0) + be32(0) + be32(scale) + be32(duration) + be32(0))
         let hdlr = full("hdlr", Array("mhlr".utf8) + Array(handler.utf8) + [UInt8](repeating: 0, count: 13))
@@ -20,7 +20,7 @@ import Toolbox
             + full("stts", be32(stts.count) + stts.flatMap { be32($0.0) + be32($0.1) })
             + full("stsc", be32(stsc.count) + stsc.flatMap { be32($0.0) + be32($0.1) + be32(1) })
             + full("stsz", stsz)
-            + full("stco", be32(chunks.count) + chunks.flatMap { be32($0) }))
+            + full("stco", be32(chunks.count) + chunks.flatMap { be32($0) }) + extra)
         return atom("trak", tkhd + atom("mdia", mdhd + hdlr + atom("minf", stbl)))
     }
 
@@ -65,6 +65,43 @@ import Toolbox
         #expect(moov.withUnsafeBufferPointer { qt_edits_read($0.baseAddress, UInt32($0.count), &again) })
         #expect(qt_edits_duration(&again) == 1200)                  // the durations were rewritten
         qt_edits_free(&again)
+    }
+
+    /// Samples shown in another order than they are decoded (ctts, as
+    /// H.264's B-frames are): red, then the third sample's green, then the
+    /// second's blue.
+    @Test func displayOffsetsReorderFrames() throws {
+        let red: [UInt8] = [255, 255, 0, 0], green: [UInt8] = [255, 0, 255, 0], blue: [UInt8] = [255, 0, 0, 255]
+        let data = [red, blue, green].flatMap { c in Array(repeating: c, count: 4).flatMap { $0 } }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-qtctts-\(getpid()).mov")
+        try Data(data).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let ctts = full("ctts", be32(3) + be32(1) + be32(0) + be32(1) + be32(600) + be32(1) + be32(-600 & 0xFFFF_FFFF))
+        let stss = full("stss", be32(1) + be32(1))
+        let video = trak(handler: "vide", scale: 600, duration: 1800,
+                         stsd: be32(86) + Array("raw ".utf8) + [0, 0, 0, 0, 0, 0] + be16(1) + [UInt8](repeating: 0, count: 16)
+                             + be16(2) + be16(2) + be32(72 << 16) + be32(72 << 16) + be32(0) + be16(1)
+                             + [UInt8](repeating: 0, count: 32) + be16(32) + be16(0xFFFF),
+                         stts: [(3, 600)], stsc: [(1, 1)], stsz: be32(16) + be32(3), chunks: [0, 16, 32],
+                         extra: ctts + stss)
+        let mvhd = full("mvhd", be32(0) + be32(0) + be32(600) + be32(1800) + [UInt8](repeating: 0, count: 80))
+        let moov = atom("moov", mvhd + video)
+        let p = try #require(moov.withUnsafeBufferPointer {
+            qt_native_open($0.baseAddress, UInt32($0.count), url.path, 600, nil, 0)
+        })
+        defer { qt_native_close(p) }
+        var serial: UInt32 = 0, w: Int32 = 0, h: Int32 = 0
+        var rgba: UnsafeMutablePointer<UInt8>?
+        defer { bb_free(rgba) }
+        func color(_ ms: Int64) -> [UInt8] {
+            _ = qt_native_frame(p, ms, &serial, &rgba, &w, &h)
+            return rgba.map { Array(UnsafeBufferPointer(start: $0, count: 3)) } ?? []
+        }
+        #expect(color(300) == [255, 0, 0])
+        #expect(color(1300) == [0, 255, 0])   // green, decoded third
+        #expect(color(2300) == [0, 0, 255])   // blue, decoded second
+        #expect(color(1500) == [0, 255, 0])   // back again: green, from the pictures kept
+        #expect(color(400) == [255, 0, 0])
     }
 
     @Test func framesAndSoundFollowTheClock() throws {

@@ -98,14 +98,14 @@ void text_free(cf_text *t)
 /* ---------------------------------------------------------------------- */
 /* Objects */
 
-static const cf_class *classes[CFT_COUNT];
+static const cf_class *classes[CFT_ALL];
 static cf_obj **slots;
 static uint32_t nslots, slot_cap;
 static uint32_t free_slot; /* a chain through the empty slots, by index */
 
 void cf_register_class(uint32_t type, const cf_class *cls)
 {
-    if (type < CFT_COUNT)
+    if (type < CFT_ALL)
         classes[type] = cls;
 }
 
@@ -253,7 +253,7 @@ uint32_t cf_hash(gaddr ref)
 
 static const char *type_name(uint32_t type)
 {
-    const cf_class *cls = type < CFT_COUNT ? classes[type] : NULL;
+    const cf_class *cls = type < CFT_ALL ? classes[type] : NULL;
     return cls ? cls->name : type == CFT_TYPE ? "CFType" : NULL;
 }
 
@@ -875,6 +875,7 @@ void carbon_cf_reset(void)
     cfnum_reset();
     cfurl_reset();
     cfplist_reset();
+    cftz_reset();
 }
 
 const ppc_export cfbase_exports[] = {
@@ -909,6 +910,7 @@ void (*carbon_cf_export_fn(const char *name))(ppc_cpu *)
         { cfbase_exports, &cfbase_export_count }, { cfstr_exports, &cfstr_export_count },
         { cfcoll_exports, &cfcoll_export_count }, { cfnum_exports, &cfnum_export_count },
         { cfurl_exports, &cfurl_export_count },   { cfplist_exports, &cfplist_export_count },
+        { cftz_exports, &cftz_export_count },
     };
     /* CF's names, and Math64's (S64..., U64..., ...). */
     if (strncmp(name, "CF", 2) && strncmp(name, "__CF", 4) && !strchr("SUL", name[0]))

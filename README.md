@@ -491,7 +491,21 @@ Programs have ColorSync 2.6 (2.5 for 68k programs): ICC profiles,
 colour worlds that really convert colours, and QuickDraw's drawing matched
 when a program asks for it, pictures with embedded profiles included. The ColorSync Profiles
 folder holds an sRGB system profile and a generic gray one, made by Blue
-Box, and any `.icc` or `.icm` files you add.
+Box, and any `.icc` or `.icm` files you add. The image calls of ColorSync's
+scripting library work on JPEG and TIFF files: the profile embedded in one
+read, replaced or taken out, and an image matched, proofed or linked through
+profiles into a new file with the destination's profile in it.
+
+### Carbon programs made for Mac OS X
+
+Some Carbon programs of the time came in a copy for Mac OS 9 and one for
+Mac OS X, and the Mac OS X one refuses anything older ("requires Mac OS X").
+Many of them use only calls CarbonLib has, and run when told they are on
+Mac OS X: `bluebox set <app> system 10.1` (10.0 to 10.4.9 can be said).
+The matrix does it for those known to run (BBEdit Lite 6.1 for OS X,
+GestLabXCapt, PcConverter X), and one that refuses names the setting when
+it stops. Those that load Mac OS X's own frameworks (Mach-O code, through
+the system's Frameworks folder) still can't run.
 
 ### AppleScript applets
 

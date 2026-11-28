@@ -330,8 +330,10 @@ static void load_content(ap_ctl *a, int16_t type, int16_t res)
     a->content_type = type;
     if (type == kControlContentIconSuiteRes) {
         gaddr h = mm_scratch_ptr(4, true);
-        if (tb_GetIconSuite(h, res, 0xFFFFFFFFu) == 0)
+        if (tb_GetIconSuite(h, res, 0xFFFFFFFFu) == 0 && !icon_suite_empty(rd32(h)))
             a->content = rd32(h);
+        else if (rd32(h))
+            tb_DisposeIconSuite(rd32(h), false);
         tb_DisposePtr(h);
     } else if (type == kControlContentCIconRes) {
         a->content = tb_GetCIcon(res);
@@ -344,9 +346,11 @@ static void load_content(ap_ctl *a, int16_t type, int16_t res)
             if (thme_in_use())
                 thme_icon_id(fourcc(kinds[res]), &id);
             gaddr h = mm_scratch_ptr(4, true);
-            if (tb_GetIconSuite(h, id, 0xFFFFFFFFu) == 0 && rd32(h)) {
+            if (tb_GetIconSuite(h, id, 0xFFFFFFFFu) == 0 && !icon_suite_empty(rd32(h))) {
                 a->content = rd32(h);
                 a->content_type = kControlContentIconSuiteRes;
+            } else if (rd32(h)) {
+                tb_DisposeIconSuite(rd32(h), false);
             }
             tb_DisposePtr(h);
         }

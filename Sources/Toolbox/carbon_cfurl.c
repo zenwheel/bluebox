@@ -1023,6 +1023,26 @@ static void cf_CFURLCopyFileSystemPath(ppc_cpu *c)
     RETURN(u ? file_system_path(u, R(1)) : 0);
 }
 
+/* CFURLCreateStringWithFileSystemPath(allocator, anURL, pathStyle, resolveAgainstBase):
+ * CarbonLib 1.0's form of CFURLCopyFileSystemPath, the URL first made
+ * absolute when asked. */
+static void cf_CFURLCreateStringWithFileSystemPath(ppc_cpu *c)
+{
+    cf_url *u = url_of(R(1));
+    if (!u)
+        RETURN(0);
+    if (!(R(3) & 0xFF) || !u->base)
+        RETURN(file_system_path(u, R(2)));
+    char *s = resolve(u);
+    gaddr abs = s ? url_from_utf8(u->o.alloc, s, 0) : 0;
+    bb_free(s);
+    cf_url *a = abs ? url_of(abs) : NULL;
+    gaddr r = a ? file_system_path(a, R(2)) : 0;
+    if (abs)
+        cf_release(abs);
+    RETURN(r);
+}
+
 static void cf_CFURLHasDirectoryPath(ppc_cpu *c)
 {
     cf_url *u = url_of(R(0));
@@ -2849,6 +2869,7 @@ const ppc_export cfurl_exports[] = {
     { "CFURLCopyPath", cf_CFURLCopyPath },
     { "CFURLCopyStrictPath", cf_CFURLCopyStrictPath },
     { "CFURLCopyFileSystemPath", cf_CFURLCopyFileSystemPath },
+    { "CFURLCreateStringWithFileSystemPath", cf_CFURLCreateStringWithFileSystemPath },
     { "CFURLHasDirectoryPath", cf_CFURLHasDirectoryPath },
     { "CFURLCopyResourceSpecifier", cf_CFURLCopyResourceSpecifier },
     { "CFURLCopyHostName", cf_CFURLCopyHostName },

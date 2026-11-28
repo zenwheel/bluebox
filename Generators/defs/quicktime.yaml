@@ -5228,6 +5228,25 @@
     dispatcher: QuickTime
     selector: 0x12D
 
+# QuickTime 2.0's sync tasks: run at the next MoviesTask (qt_callbacks.c).
+- function:
+    name: QueueSyncTask
+    return: OSErr
+    args:
+      - name: task
+        type: Ptr
+    dispatcher: QuickTime
+    selector: 0x203
+
+- function:
+    name: DequeueSyncTask
+    return: OSErr
+    args:
+      - name: qElem
+        type: Ptr
+    dispatcher: QuickTime
+    selector: 0x204
+
 - function:
     name: CodecManagerVersion
     return: OSErr
@@ -5990,6 +6009,8 @@
         type: LONGINT
     dispatcher: ImageCompressionDispatch
     selector: 0x21
+    # QuickTime 2.0's name for it
+    variants: [AddImageDescriptionExtension, SetImageDescriptionExtension]
 
 - function:
     name: RemoveImageDescriptionExtension

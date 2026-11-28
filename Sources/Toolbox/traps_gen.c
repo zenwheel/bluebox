@@ -7501,6 +7501,16 @@ static void glue_Dequeue(cpu68k *c, uint16_t trapword)
     c->d[0] = (uint32_t)(int32_t)(int16_t)r;
 }
 
+static void glue_DequeueSyncTask(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_qElem = (gaddr)cpu_pop32(c);
+    int16_t r = tb_DequeueSyncTask(a_qElem);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_DetachResource(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -25970,6 +25980,16 @@ static void glue_QuadToQuadMatrix(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_QueueSyncTask(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_task = (gaddr)cpu_pop32(c);
+    int16_t r = tb_QueueSyncTask(a_task);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_QuickTime2E2(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38280,6 +38300,8 @@ const dispatch_sig dispatch_sigs[] = {
     {0xAAAA, (int32_t)0x1FFu, "QTSwapAtoms", CONV_STACK, 12, 2, glue_QTSwapAtoms},
     {0xAAAA, (int32_t)0x200u, "QTNextChildAnyType", CONV_STACK, 16, 2, glue_QTNextChildAnyType},
     {0xAAAA, (int32_t)0x201u, "QTNewAlias", CONV_STACK, 10, 2, glue_QTNewAlias},
+    {0xAAAA, (int32_t)0x203u, "QueueSyncTask", CONV_STACK, 4, 2, glue_QueueSyncTask},
+    {0xAAAA, (int32_t)0x204u, "DequeueSyncTask", CONV_STACK, 4, 2, glue_DequeueSyncTask},
     {0xAAAA, (int32_t)0x205u, "SetMovieColorTable", CONV_STACK, 8, 2, glue_SetMovieColorTable},
     {0xAAAA, (int32_t)0x206u, "GetMovieColorTable", CONV_STACK, 8, 2, glue_GetMovieColorTable},
     {0xAAAA, (int32_t)0x207u, "MovieSearchText", CONV_STACK, 28, 2, glue_MovieSearchText},
@@ -41704,6 +41726,8 @@ const char *const dispatch_sig_args[] = {
     "P|e2|container=i4,atom1=i4,atom2=i4",
     "P|e2|container=i4,parentAtom=i4,currentChild=i4,nextChild=p4",
     "P|e2|fss=p4,alias=p4,minimal=b1",
+    "P|e2|task=p4",
+    "P|e2|qElem=p4",
     "P|e2|theMovie=i4,ctab=i4",
     "P|e2|theMovie=i4,ctab=p4",
     "P|e2|theMovie=i4,text=i4,size=i4,searchFlags=i4,searchTrack=p4,searchTime=p4,searchOffset=p4",

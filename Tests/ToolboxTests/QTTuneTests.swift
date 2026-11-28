@@ -150,6 +150,18 @@ extension BlueBox {
             let td = tb_NewPtr(76, false, true)
             #expect(component(na, 27, [41, td]) == 0)
             #expect(rd8(td + 36) == 6 && rd32(td + 72) == 41)    // "Violin"
+            // QuickTime 2's calls: the status block, a channel's state, a flat instrument.
+            let stat = tb_NewPtr(4 + 80 * 64, true, true)
+            #expect(component(na, 20, [stat]) == 0 && rd32(stat) == 1)   // NAGetStatusBlock
+            #expect(rd32(stat + 4 + 68) == UInt32(channel) + 1 && rd32(stat + 4 + 76) == 1)
+            let state = tb_NewPtr(4, true, true)
+            #expect(component(na, 23, [nc, 0, state]) == 0 && rd32(rd32(rd32(state))) == 41) // NAGetNoteChannelState
+            let flat = tb_NewPtr(96, true, true)
+            wr32(flat + 72, 1)                                            // a piano
+            #expect(component(na, 29, [nc, flat]) == 0)                   // NASetFlatInstrument
+            #expect(component(na, 24, [nc, 0, rd32(state)]) == 0)         // NASetNoteChannelState: the violin again
+            #expect(sent(id).filter { $0.status & 0xF0 == 0xC0 }.map { $0.data1 }.suffix(2) == [0, 40])
+            #expect(component(na, 9, [nc]) == 0 && component(na, 10, [nc, 1]) == 0) // engage, disengage
             #expect(component(na, 5, [nc]) == 0)                  // NADisposeNoteChannel
             #expect(component(na, 13, [nc, 60, 80]) != 0)         // gone
         }

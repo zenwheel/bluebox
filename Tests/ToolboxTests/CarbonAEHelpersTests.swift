@@ -50,6 +50,11 @@ extension BlueBox {
             #expect(e == 0 && p == "TEXT(\"x y\")")
             (e, d, p, _) = build("true")
             #expect(e == 0 && rd32(d) == fourCC("true") && tb_AEGetDescDataSize(d) == 0)
+            // A bare code in parentheses is the code (BBEdit's "kocl:type(TxtW)").
+            (e, d, p, _) = build("type(TxtW)")
+            #expect(e == 0 && rd32(d) == fourCC("type") && p == "type('TxtW')")
+            (e, d, p, _) = build("enum(obj)")
+            #expect(e == 0 && rd32(d) == fourCC("enum") && p == "enum('obj ')")
             // Hex is « » in Mac OS Roman.
             let hex = svcPtr(32), desc = svcPtr(8), err = svcPtr(8)
             for (i, b) in ([UInt8]("xyzw(".utf8) + [0xC7] + [UInt8]("0A0b ff".utf8) + [0xC8, UInt8(ascii: ")")]).enumerated() {

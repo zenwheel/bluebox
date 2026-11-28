@@ -148,6 +148,49 @@ static void qd_GetPortBounds(ppc_cpu *c)
     RETURN(R(1));
 }
 
+/* The offset from a port's local coordinates to global ones (the port
+ * NULL: the current one), as GlobalToLocal sees it in that port. */
+static void port_offset(gaddr port, int16_t *dh, int16_t *dv)
+{
+    gaddr save = mm_scratch_ptr(4, true), pt = mm_scratch_ptr(4, true);
+    tb_GetPort(save);
+    if (port)
+        tb_SetPort(port);
+    wr32(pt, 0);
+    tb_LocalToGlobal(pt);
+    *dv = (int16_t)rd16(pt), *dh = (int16_t)rd16(pt + 2);
+    tb_SetPort(rd32(save));
+    tb_DisposePtr(pt);
+    tb_DisposePtr(save);
+}
+
+/* QDGlobalToLocalPoint(port, point) and the rest (CarbonLib 1.1): a
+ * point, rectangle or region moved between a port's coordinates and the
+ * screen's, in place; each returns what it was given. */
+static void qd_convert(ppc_cpu *c, int kind, int sign)
+{
+    gaddr p = R(1);
+    int16_t dh, dv;
+    port_offset(R(0), &dh, &dv);
+    dh = (int16_t)(dh * sign), dv = (int16_t)(dv * sign);
+    if (p && kind == 0) {
+        wr16(p, (uint16_t)((int16_t)rd16(p) + dv));
+        wr16(p + 2, (uint16_t)((int16_t)rd16(p + 2) + dh));
+    } else if (p && kind == 1) {
+        tb_OffsetRect(p, dh, dv);
+    } else if (p && kind == 2) {
+        tb_OffsetRgn(p, dh, dv);
+    }
+    RETURN(p);
+}
+
+static void qd_QDLocalToGlobalPoint(ppc_cpu *c) { qd_convert(c, 0, 1); }
+static void qd_QDLocalToGlobalRect(ppc_cpu *c) { qd_convert(c, 1, 1); }
+static void qd_QDLocalToGlobalRegion(ppc_cpu *c) { qd_convert(c, 2, 1); }
+static void qd_QDGlobalToLocalPoint(ppc_cpu *c) { qd_convert(c, 0, -1); }
+static void qd_QDGlobalToLocalRect(ppc_cpu *c) { qd_convert(c, 1, -1); }
+static void qd_QDGlobalToLocalRegion(ppc_cpu *c) { qd_convert(c, 2, -1); }
+
 static void qd_SetPortBounds(ppc_cpu *c)
 {
     if (R(0) && R(1))
@@ -734,6 +777,12 @@ const ppc_export carbonqd_exports[] = {
     { "GetPortBackPixPat", qd_GetPortBackPixPat },
     { "GetPortBitMapForCopyBits", qd_GetPortBitMapForCopyBits },
     { "GetPortBounds", qd_GetPortBounds },
+    { "QDLocalToGlobalPoint", qd_QDLocalToGlobalPoint },
+    { "QDLocalToGlobalRect", qd_QDLocalToGlobalRect },
+    { "QDLocalToGlobalRegion", qd_QDLocalToGlobalRegion },
+    { "QDGlobalToLocalPoint", qd_QDGlobalToLocalPoint },
+    { "QDGlobalToLocalRect", qd_QDGlobalToLocalRect },
+    { "QDGlobalToLocalRegion", qd_QDGlobalToLocalRegion },
     { "GetPortChExtra", qd_GetPortChExtra },
     { "GetPortClipRegion", qd_GetPortClipRegion },
     { "GetPortFillPixPat", qd_GetPortFillPixPat },

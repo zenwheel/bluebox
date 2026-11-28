@@ -535,7 +535,7 @@ func setCommand(_ args: [String]) {
             s.raveEngine = value == "default" ? nil : value
         case "system":
             guard value == "default" || systemVersionValue(value) != nil else {
-                fail("system expects a version from 6.0 to 9.2.2 (e.g. 8.6 or 9.0.4) or default")
+                fail("system expects a version from 6.0 to 9.2.2 (e.g. 8.6 or 9.0.4), 10.0 to 10.4.9, or default")
             }
             s.system = value == "default" ? nil : value
         case "carbonlib":

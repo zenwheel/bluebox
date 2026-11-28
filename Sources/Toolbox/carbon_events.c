@@ -257,6 +257,7 @@ static cevent *event_new(uint32_t cls, uint32_t kind, double when)
     cevent *e = bb_calloc(1, sizeof *e, BB_TAG(cevent));
     if (!e)
         return NULL;
+    e->priority = 1; /* kEventPriorityStandard, until posted */
     e->ref = ref_new(REF_EVENT, e);
     if (!e->ref) {
         bb_free(e);
@@ -1914,6 +1915,20 @@ static void ce_GetEventKind(ppc_cpu *c)
     RETURN(e ? e->kind : 0);
 }
 
+/* GetEventAttributes(event): CreateEvent's flags (kEventAttributeUserEvent ...). */
+static void ce_GetEventAttributes(ppc_cpu *c)
+{
+    cevent *e = ref_get(R(0), REF_EVENT);
+    RETURN(e ? e->attrs : 0);
+}
+
+/* GetEventPriority(event): the priority it was posted with (kEventPriorityStandard, 1, until then). */
+static void ce_GetEventPriority(ppc_cpu *c)
+{
+    cevent *e = ref_get(R(0), REF_EVENT);
+    RETURN(e ? (int32_t)e->priority : 1);
+}
+
 static void ce_GetEventTime(ppc_cpu *c)
 {
     cevent *e = ref_get(R(0), REF_EVENT);
@@ -2860,6 +2875,8 @@ const ppc_export ce_exports[] = {
     { "GetEventParameter", ce_GetEventParameter },
     { "GetEventRetainCount", ce_GetEventRetainCount },
     { "GetEventTime", ce_GetEventTime },
+    { "GetEventAttributes", ce_GetEventAttributes },
+    { "GetEventPriority", ce_GetEventPriority },
     { "GetGlobalMouse", ce_GetGlobalMouse },
     { "GetLastUserEventTime", ce_GetLastUserEventTime },
     { "GetMainEventLoop", ce_GetMainEventLoop },

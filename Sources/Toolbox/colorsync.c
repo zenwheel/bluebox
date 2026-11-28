@@ -313,6 +313,14 @@ static gaddr profile_new(gaddr data, gaddr loc)
     return prof;
 }
 
+gaddr cs_profile_handle(gaddr prof) { return profile_data(prof); }
+
+gaddr cs_profile_from_bytes(const uint8_t *p, uint32_t n)
+{
+    gaddr h = new_handle_with(p, n);
+    return h ? profile_new(h, 0) : 0;
+}
+
 static void profile_dispose(gaddr prof)
 {
     tb_DisposeHandle(rd32(prof + PR_DATA));
