@@ -192,7 +192,7 @@ static rnode *rd_body(reader *r, int index, int ref, int size)
         rd_register(r, n);
         return n;
     case 1:
-        rd_skip(r, size ? 8 : 0);
+        rd_skip(r, (size_t)size); /* 8 bytes, or 4 in AppleScript 1.0 */
         break;
     case 3:
     case 9:
@@ -641,10 +641,15 @@ static rnode *handler_node(wctx *w, as_obj *h, int depth)
     locals->size = (uint16_t)locals->nkids;
     lits->size = (uint16_t)lits->nkids;
     rnode *code = leaf(g, 17, -1, (uint16_t)h->d->n, h->d->bytes, h->d->n);
+    /* its labelled parameters: their keys to their names */
+    rnode *labelled = h->e && h->e->kind == V_RECORD && h->e->n ? value_node(w, h->e, depth + 1)
+                                                                 : leaf(g, 2, -1, 0, NULL, 0);
+    if (!labelled)
+        return NULL;
     kid_add(blk, name, 0);
     kid_add(blk, leaf(g, 1, -1, 0, NULL, 0), 0);
     kid_add(blk, args, 0);
-    kid_add(blk, leaf(g, 2, -1, 0, NULL, 0), 0);
+    kid_add(blk, labelled, 0);
     kid_add(blk, locals, 0);
     kid_add(blk, lits, 0);
     kid_add(blk, code, 0);

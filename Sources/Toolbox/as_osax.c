@@ -324,6 +324,12 @@ static bool file_spec(as_obj *v, gaddr spec)
         gput(spec, v->bytes, FSSpec_SIZEOF);
         return true;
     }
+    if (v->kind == V_DESC && (v->code == T("fss ") || v->code == T("alis"))) {
+        /* a file specification too short to be one (its text would be
+         * this again) */
+        as_raise(-43, v, "A file that can't be found.");
+        return false;
+    }
     as_obj *t = as_to_text(v);
     if (!t)
         return false;
@@ -836,12 +842,41 @@ static as_obj *path_to(as_obj *direct, as_obj *params)
     return r;
 }
 
+/* choose folder: a folder the user picks (Navigation Services' folder
+ * chooser), as an alias; with a prompt. */
+static as_obj *choose_folder(as_obj *direct, as_obj *params)
+{
+    gaddr reply = tb_NewPtr(NavReplyRecord_SIZEOF, false, true);
+    int16_t err = tb_NavChooseFolder(0, reply, 0, 0, 0, 0);
+    as_obj *r = NULL;
+    if (!err && rd8(reply + NavReplyRecord_validRecord_off)) {
+        gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), type = tb_NewPtr(4, false, true),
+              size = tb_NewPtr(4, false, true), key = tb_NewPtr(4, false, true);
+        if (tb_AEGetNthPtr(reply + NavReplyRecord_selection_off, 1, (int32_t)T("fss "), key, type, spec, FSSpec_SIZEOF,
+                           size) == noErr)
+            r = alias_of_spec(spec);
+        tb_DisposePtr(spec);
+        tb_DisposePtr(type);
+        tb_DisposePtr(size);
+        tb_DisposePtr(key);
+        tb_NavDisposeReply(reply);
+    }
+    if (!r && !as_error_pending())
+        r = as_raise(asErrUserCanceled, NULL, "User canceled.");
+    tb_DisposePtr(reply);
+    (void)direct;
+    (void)params;
+    return r;
+}
+
 static as_obj *choose_file(as_obj *params)
 {
     gaddr reply = tb_NewPtr(StandardFileReply_SIZEOF, false, true);
     gaddr types = tb_NewPtr(16, false, true);
     int16_t ntypes = -1;
-    as_obj *ft = param(params, "fltp");
+    as_obj *ft = param(params, "ftyp"); /* of type */
+    if (!ft)
+        ft = param(params, "fltp");
     if (ft) {
         ft = as_deref(ft);
         if (ft && ft->kind != V_LIST)
@@ -1085,13 +1120,58 @@ static bool put_key(gaddr rec, uint32_t key, gaddr d)
     return err == noErr;
 }
 
+/* A filter's test as a comparison ('cmpd') or logical ('logi') record. */
+static bool test_desc(as_obj *t, gaddr out)
+{
+    if (t->btype == REF_LOGICAL) {
+        gaddr op = new_desc(), terms = new_desc(), d = new_desc();
+        bool ok = be32_desc(T("enum"), t->i == 0x41 ? T("AND ") : t->i == 0x42 ? T("OR  ") : T("NOT "), op) &&
+                  tb_AECreateList(0, 0, 0, terms) == noErr;
+        for (int k = 0; ok && k < (t->i == 0x43 ? 1 : 2); k++) {
+            ok = to_desc(k ? t->b : t->a, d) && tb_AEPutDesc(terms, 0, d) == noErr;
+            free_desc(d);
+            d = new_desc();
+        }
+        ok = ok && tb_AECreateList(0, 0, 1, out) == noErr && put_key(out, T("logc"), op) && put_key(out, T("term"), terms);
+        if (ok)
+            wr32(out, T("logi"));
+        free_desc(op);
+        free_desc(terms);
+        free_desc(d);
+        return ok;
+    }
+    if (t->i == 0x39) { /* not equal: not (a = b) */
+        as_obj eq = *t, nt = { .kind = V_REF, .btype = REF_LOGICAL, .i = 0x43, .a = &eq };
+        eq.i = 0x38;
+        return test_desc(&nt, out);
+    }
+    static const char *const ops[] = { "=   ", "", ">   ", ">=  ", "<   ", "<=  ", "bgwt", "ends", "cont" };
+    bool in = t->i == 0x44; /* is in: contains, the other way round */
+    const char *rel = in ? "cont" : t->i >= 0x38 && t->i <= 0x40 ? ops[t->i - 0x38] : "=   ";
+    gaddr op = new_desc(), o1 = new_desc(), o2 = new_desc();
+    bool ok = be32_desc(T("enum"), T(rel), op) && to_desc(in ? t->b : t->a, o1) && to_desc(in ? t->a : t->b, o2) &&
+              tb_AECreateList(0, 0, 1, out) == noErr && put_key(out, T("relo"), op) && put_key(out, T("obj1"), o1) &&
+              put_key(out, T("obj2"), o2);
+    if (ok)
+        wr32(out, T("cmpd"));
+    free_desc(op);
+    free_desc(o1);
+    free_desc(o2);
+    return ok;
+}
+
 static bool obj_spec(as_obj *ref, gaddr out)
 {
     static const char *const forms[] = { "prop", "indx", "indx", "indx", "ID  ", "name", "rang", "rele", "test" };
-    if (ref->btype == REF_BEGINNING || ref->btype == REF_END) {
+    if (ref->btype == REF_COMPARE || ref->btype == REF_LOGICAL)
+        return test_desc(ref, out);
+    if (ref->btype == REF_BEGINNING || ref->btype == REF_END ||
+        (ref->btype == REF_RELATIVE && ref->b && ref->b->kind == V_CONST && ref->b->code == T("insl"))) {
         /* an insertion location */
         gaddr from = new_desc(), pos = new_desc();
-        bool ok = to_desc(ref->a, from) && be32_desc(T("enum"), ref->btype == REF_END ? T("end ") : T("bgng"), pos) &&
+        uint32_t where = ref->btype == REF_END ? T("end ") : ref->btype == REF_BEGINNING ? T("bgng")
+                         : ref->c && ref->c->kind == V_CONST && ref->c->code == T("prev") ? T("befo") : T("aftr");
+        bool ok = to_desc(ref->a, from) && be32_desc(T("enum"), where, pos) &&
                   tb_AECreateList(0, 0, 1, out) == noErr && put_key(out, T("kobj"), from) && put_key(out, T("kpos"), pos);
         free_desc(from);
         free_desc(pos);
@@ -1099,12 +1179,34 @@ static bool obj_spec(as_obj *ref, gaddr out)
             wr32(out, T("insl"));
         return ok;
     }
-    if (ref->btype > REF_FILTER)
+    if (ref->btype == REF_FILTER) {
+        /* every x of c whose t: the elements of c, by test */
+        as_obj *of = ref->a;
+        uint32_t cls = T("cobj");
+        if (of && of->kind == V_REF && of->btype == REF_EVERY) {
+            if (of->b && of->b->kind == V_CONST)
+                cls = (uint32_t)of->b->code;
+            of = of->a;
+        }
+        gaddr want = new_desc(), form = new_desc(), seld = new_desc(), from = new_desc();
+        bool ok = be32_desc(T("type"), cls, want) && be32_desc(T("enum"), T("test"), form) && to_desc(ref->c, seld) &&
+                  to_desc(of, from) && tb_AECreateList(0, 0, 1, out) == noErr && put_key(out, T("want"), want) &&
+                  put_key(out, T("form"), form) && put_key(out, T("seld"), seld) && put_key(out, T("from"), from);
+        if (ok)
+            wr32(out, T("obj "));
+        free_desc(want);
+        free_desc(form);
+        free_desc(seld);
+        free_desc(from);
+        return ok;
+    }
+    if (ref->btype > REF_FILTER && ref->btype != REF_MIDDLE)
         return false;
     gaddr want = new_desc(), form = new_desc(), seld = new_desc(), from = new_desc();
     uint32_t cls = ref->btype == REF_PROPERTY ? T("prop") : ref->b && ref->b->kind == V_CONST ? (uint32_t)ref->b->code
                                                                                               : T("cobj");
-    bool ok = be32_desc(T("type"), cls, want) && be32_desc(T("enum"), T(forms[ref->btype]), form);
+    bool ok = be32_desc(T("type"), cls, want) &&
+              be32_desc(T("enum"), T(ref->btype == REF_MIDDLE ? "indx" : forms[ref->btype]), form);
     if (ok) {
         switch (ref->btype) {
         case REF_PROPERTY:
@@ -1118,6 +1220,9 @@ static bool obj_spec(as_obj *ref, gaddr out)
             break;
         case REF_MIDDLE:
             ok = be32_desc(T("abso"), T("midd"), seld);
+            break;
+        case REF_RELATIVE:
+            ok = be32_desc(T("enum"), ref->c && ref->c->kind == V_CONST ? (uint32_t)ref->c->code : T("next"), seld);
             break;
         case REF_RANGE: {
             /* a range record of two specifiers on the container */
@@ -1205,9 +1310,89 @@ static bool to_desc(as_obj *v, gaddr out)
     case V_UNDEF:
     case V_MISSING:
         return make_desc(T("null"), NULL, 0, out);
+    case V_VECTOR:
+        if (as_is_examined(v)) /* a filter's examined object */
+            return make_desc(T("exmn"), NULL, 0, out);
+        return false;
     default:
         return false;
     }
+}
+
+/* An object specifier or insertion location descriptor as a reference
+ * (rooted at the application that sent it: no container); NULL when it
+ * isn't one we read. */
+static as_obj *spec_from_desc(gaddr desc, int depth)
+{
+    if (depth > 32)
+        return NULL;
+    gaddr rec = new_desc();
+    if (tb_AECoerceDesc(desc, (int32_t)T("reco"), rec) != noErr) {
+        free_desc(rec);
+        return NULL;
+    }
+    uint32_t type = (uint32_t)rd32(desc + AEDesc_descriptorType_off);
+    gaddr d = new_desc();
+    as_obj *r = as_new(V_REF), *from = NULL;
+    bool ok = true;
+    if (type == T("insl")) {
+        if (tb_AEGetParamDesc(rec, (int32_t)T("kobj"), (int32_t)T("****"), d) == noErr) {
+            from = (uint32_t)rd32(d + AEDesc_descriptorType_off) == T("null") ? NULL : as_from_desc(d);
+            tb_AEDisposeDesc(d);
+        }
+        as_obj *pos = NULL;
+        if (tb_AEGetParamDesc(rec, (int32_t)T("kpos"), (int32_t)T("****"), d) == noErr) {
+            pos = as_from_desc(d);
+            tb_AEDisposeDesc(d);
+        }
+        uint32_t where = pos && pos->kind == V_CONST ? (uint32_t)pos->code : 0;
+        if (where == T("bgng") || where == T("end ")) {
+            r->btype = where == T("end ") ? REF_END : REF_BEGINNING;
+        } else {
+            r->btype = REF_RELATIVE;
+            r->b = as_const(T("insl"));
+            r->c = as_const(where == T("befo") ? T("prev") : T("next"));
+        }
+        r->a = from;
+    } else {
+        as_obj *want = NULL, *form = NULL, *seld = NULL;
+        if (tb_AEGetParamDesc(rec, (int32_t)T("want"), (int32_t)T("****"), d) == noErr)
+            want = as_from_desc(d), tb_AEDisposeDesc(d);
+        if (tb_AEGetParamDesc(rec, (int32_t)T("form"), (int32_t)T("****"), d) == noErr)
+            form = as_from_desc(d), tb_AEDisposeDesc(d);
+        if (tb_AEGetParamDesc(rec, (int32_t)T("seld"), (int32_t)T("****"), d) == noErr)
+            seld = as_from_desc(d), tb_AEDisposeDesc(d);
+        if (tb_AEGetParamDesc(rec, (int32_t)T("from"), (int32_t)T("****"), d) == noErr) {
+            from = (uint32_t)rd32(d + AEDesc_descriptorType_off) == T("null") ? NULL : as_from_desc(d);
+            tb_AEDisposeDesc(d);
+        }
+        uint32_t f = form && form->kind == V_CONST ? (uint32_t)form->code : 0;
+        r->a = from;
+        r->b = want && want->kind == V_CONST ? as_const((uint32_t)want->code) : as_const(T("cobj"));
+        if (f == T("prop")) {
+            r->btype = REF_PROPERTY;
+            r->b = seld && seld->kind == V_CONST ? as_const((uint32_t)seld->code) : NULL;
+            ok = r->b != NULL;
+        } else if (f == T("indx") && seld && seld->kind == V_CONST) {
+            uint32_t a = (uint32_t)seld->code;
+            r->btype = a == T("all ") ? REF_EVERY : a == T("any ") ? REF_SOME : a == T("midd") ? REF_MIDDLE : REF_INDEX;
+            if (r->btype == REF_INDEX)
+                r->c = as_int(a == T("last") ? -1 : 1);
+        } else if (f == T("indx") || f == T("name") || f == T("ID  ")) {
+            r->btype = f == T("indx") ? REF_INDEX : f == T("name") ? REF_NAME : REF_KEY;
+            r->c = seld;
+            ok = seld != NULL;
+        } else if (f == T("rele")) {
+            r->btype = REF_RELATIVE;
+            r->c = seld;
+        } else {
+            ok = false;
+        }
+    }
+    free_desc(d);
+    tb_AEDisposeDesc(rec);
+    free_desc(rec);
+    return ok ? r : NULL;
 }
 
 as_obj *as_from_desc(gaddr desc)
@@ -1277,6 +1462,15 @@ as_obj *as_from_desc(gaddr desc)
         break;
     case 0x6E756C6C: /* 'null' */
         v = as_missing();
+        break;
+    case 0x69747874: /* 'itxt': international text, its script and language first */
+        v = as_text(n >= 4 ? b + 4 : b, n >= 4 ? n - 4 : 0);
+        break;
+    case 0x6F626A20: /* 'obj ' */
+    case 0x696E736C: /* 'insl' */
+        v = spec_from_desc(desc, 0);
+        if (!v)
+            v = as_desc(type, b, n);
         break;
     default:
         v = as_desc(type, b, n);
@@ -1618,6 +1812,8 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
             return current_date();
         case 0x73746466: /* 'stdf' */
             return choose_file(params);
+        case 0x7374666C: /* 'stfl': choose folder */
+            return choose_folder(direct, params);
         case 0x63686C74: /* 'chlt' */
             return choose_from_list(direct, params);
         case 0x6C6F6164: /* 'load': load script */

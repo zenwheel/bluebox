@@ -43,10 +43,18 @@ typedef enum {
     V_DATE,    /* seconds since 1904 */
 } as_kind;
 
-/* Object specifier forms, the MakeObjectAlias instructions in order. */
+/* Object specifier forms.  The MakeObjectAlias instructions (0x2C-0x37)
+ * make: a property (2C), every (2D), some (2E), an index or a name by the
+ * key's kind (2F), a key form (30: ID, name or index), a filter (31: whose),
+ * a range (32), before and after (33, 34: an element relative to one, or
+ * a location when the class is 'insl'), beginning (35), end (36), middle
+ * (37).  A filter's test is made of comparisons and logical terms (the
+ * MakeComp instructions 38-44) on the examined object. */
 enum {
     REF_PROPERTY, REF_EVERY, REF_SOME, REF_INDEX, REF_KEY, REF_NAME, REF_RANGE, REF_RELATIVE, REF_FILTER,
     REF_BEGINNING, REF_END, REF_MIDDLE,
+    REF_COMPARE = 20, /* i: the instruction (38-40, 44); a, b: the sides */
+    REF_LOGICAL,      /* i: 41 and, 42 or, 43 not; a, b: the terms */
 };
 
 typedef struct as_obj as_obj;
@@ -79,7 +87,14 @@ struct as_obj {
  * (V_LIST of V_IDENT; NULL for an event handler without a direct
  * parameter), c = literals (V_VECTOR), d = bytecode (V_BYTES); n = the
  * number of local variables, items = their names (V_IDENT); i: 1 when the
- * parameters are positional, 2 for an event handler's direct parameter. */
+ * parameters are positional, 2 for a direct parameter (an event handler's,
+ * or `on h of x`); e = labelled parameters (a V_RECORD: each key, a
+ * preposition, an event's parameter or a `given` label, to the name it
+ * takes), or NULL. */
+
+/* The examined object a filter's test is built on: the compiler's literal
+ * for it (a value block of type 19, empty). */
+bool as_is_examined(const as_obj *v);
 
 as_obj *as_new(as_kind k);
 as_obj *as_undef(void);

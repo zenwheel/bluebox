@@ -513,6 +513,8 @@ int16_t fm_mount_folder_now(const char *root, const char *name, int16_t *drive);
 void notify_host(int id, const char *text); /* a host notification of ours (notify.c) */
 /* Components of our own (components.c). */
 uint32_t components_register_native(uint32_t type, uint32_t subtype, uint32_t manufacturer, gaddr entry);
+uint32_t components_register_native_flags(uint32_t type, uint32_t subtype, uint32_t manufacturer, uint32_t flags,
+                                          gaddr entry);
 /* AppleScript's components and the applet shell (osa.c), each run. */
 void osa_register(void);
 uint32_t components_open(uint32_t component);
@@ -1452,6 +1454,9 @@ bool aem_remote_quit(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len,
  * timeout_ms (negative: for ever) for its reply; the handler's result. */
 const char *aem_socket_folder(void);
 void aem_set_socket_folder(const char *path); /* tests: another folder of runs (NULL: the usual) */
+/* An event a program sends itself, copied to the runs recording Apple
+ * Events (as_record.c, M14's Script Editor recording). */
+void as_record_sent(gaddr evt, int32_t send_mode);
 int aem_remote_start(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len, const uint8_t *event, uint32_t len,
                      int mode, int16_t *err);
 int aem_remote_await(int fd, int ms, uint8_t **reply, uint32_t *reply_len, int16_t *err);

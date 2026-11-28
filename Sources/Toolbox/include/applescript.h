@@ -30,6 +30,15 @@ void as_reset(void);
 
 /* Load a compiled script; 0 or an error (errOSACorruptData ...). */
 int32_t as_load_script(const uint8_t *data, size_t len, uint32_t *id_out);
+/* Source (MacRoman) compiled into a script (OSACompile): into the script
+ * *id_inout names, or a new one; 0 or AppleScript's syntax error (-2741
+ * ...), its range in as_error_range. */
+int32_t as_compile_script(const uint8_t *src, size_t n, uint32_t *id_inout);
+/* The source range of the last compile error; false when there's none. */
+bool as_error_range(uint32_t *start, uint32_t *end);
+/* A script decompiled to source (OSAGetSource), or a value as source:
+ * MacRoman with CR line ends, bb_host_malloc'd; NULL when it can't be. */
+char *as_source_text(uint32_t id, size_t *len);
 /* The data a script was loaded from, or last stored, or NULL. */
 const uint8_t *as_script_data(uint32_t id, size_t *len);
 /* OSAStore: a script written as AppleScript writes it, with its
@@ -48,6 +57,17 @@ bool as_fasdump_check(const uint8_t *data, size_t len);
 /* Whether a script written with all its objects made anew (as one made at
  * run time is) reads back as the same values (tests). */
 bool as_fasdump_rebuild_check(const uint8_t *data, size_t len);
+/* Whether every handler of compiled script data decompiles and compiles
+ * back to the same bytecode and literals (tests): the handlers counted,
+ * those that came back the same, and the first difference in why. */
+bool as_roundtrip_check(const uint8_t *data, size_t len, int *handlers, int *same, char *why, size_t whylen);
+/* The same through source: decompiled to text (*source, bb_host_malloc'd,
+ * for the caller to free) and compiled again (tests). */
+bool as_source_roundtrip_check(const uint8_t *data, size_t len, int *handlers, int *same, char *why, size_t whylen,
+                               char **source);
+int as_roundtrip_event_flag_diffs(void);
+/* Source compiled, and what came of it as text (tests; bb_host_malloc'd). */
+char *as_compile_report(const uint8_t *src, size_t n);
 /* Run a script's run handler, or the handler for an event (class and ID)
  * with an optional direct parameter (a value ID, or 0).  0 or the script's
  * error (as_error_number, as_error_message); the result's ID in *result

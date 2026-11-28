@@ -724,6 +724,13 @@ uint32_t components_register_native(uint32_t type, uint32_t subtype, uint32_t ma
     return register_component(type, subtype, manufacturer, 0, entry, 0, 0, 0, -1);
 }
 
+/* The same with its componentFlags (what it can do, for GetComponentInfo). */
+uint32_t components_register_native_flags(uint32_t type, uint32_t subtype, uint32_t manufacturer, uint32_t flags,
+                                          gaddr entry)
+{
+    return register_component(type, subtype, manufacturer, flags, entry, 0, 0, 0, -1);
+}
+
 uint32_t components_open(uint32_t component)
 {
     int16_t err;

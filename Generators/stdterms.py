@@ -13,7 +13,14 @@ fills a program's empty suites from them; osa.c's sys_terminology could
 answer OSAGetSysTerminology with them when the AppleScript extension
 isn't installed.
 
-Written as a byte array to Sources/Toolbox/stdterms_gen.c.
+Two more terminologies in the same format, for Blue Box's own AppleScript
+(M14), whose compiler reads names and whose decompiler writes them: the
+language's own terms (the AppleScript suite: its classes, its constants
+and properties, the subroutine prepositions) and the Standard Additions
+it implements natively (as_osax.c), named and coded as AppleScript 1.1-1.3
+named them.
+
+Written as byte arrays to Sources/Toolbox/stdterms_gen.c.
 
     python3 Generators/stdterms.py
 """
@@ -332,6 +339,260 @@ SUITES = [
 ]
 
 
+# ---- AppleScript's own terms (the 'ascr' suite) ----
+
+PREPOSITIONS = [
+    ("at", "at  "), ("from", "from"), ("for", "for "), ("to", "to  "), ("thru", "thru"), ("through", "thgh"),
+    ("by", "by  "), ("on", "on  "), ("into", "into"), ("onto", "onto"), ("between", "btwn"),
+    ("against", "agst"), ("out of", "outo"), ("instead of", "isto"), ("aside from", "asdf"),
+    ("around", "arnd"), ("beside", "bsid"), ("beneath", "bnth"), ("under", "undr"), ("over", "over"),
+    ("above", "abve"), ("below", "belw"), ("apart from", "aprt"), ("given", "givn"), ("with", "with"),
+    ("without", "wout"), ("about", "abou"), ("since", "snce"), ("until", "till"),
+]
+
+AS_EVENTS = [
+    ev("error", "ascrerr ", "Raise an error", ("****", 0, ""), ("****", OPT | RW, "the error's message"),
+       [("number", "errn", "shor", OPT, "the error's number"),
+        ("partial result", "ptlr", "list", OPT, "what was done before the error"),
+        ("from", "erob", "****", OPT, "the object that caused it"),
+        ("to", "errt", "type", OPT, "the class it was being made into")]),
+    ev("launch", "ascrnoop", "Start an application without its run handler", ("****", 0, ""),
+       ("****", OPT | RW, "")),
+    ev("log", "ascrcmnt", "Write to the event log", ("****", 0, ""), ("****", OPT | RW, "what to write")),
+    ev("idle", "miscidle", "Sent to a stay-open script application when it is idle",
+       ("long", 0, "the seconds until the next idle"), NO_DIRECT),
+    ev("Call•subroutine", "ascrpsbr", "A subroutine call", ("****", 0, ""), ("****", OPT | RW, ""),
+       [(n, c, "****", OPT, "a preposition") for n, c in PREPOSITIONS]),
+]
+
+def plural(name, code, desc, props=(), many=None):
+    return cls(name, code, desc, props, plural=many or name + "s")
+
+AS_CLASSES = [
+    plural("item", "cobj", "An item of any type"),
+    plural("text item", "citm", "A piece of text between the text item delimiters"),
+    plural("date", "ldt ", "A date and time", [
+        ("weekday", "wkdy", "wkdy", 0, "the day of the week"),
+        ("month", "mnth", "mnth", 0, "the month"),
+        ("day", "day ", "long", RW, "the day of the month"),
+        ("year", "year", "long", RW, "the year"),
+        ("time", "time", "long", RW, "the seconds since midnight"),
+        ("date string", "dstr", "TEXT", 0, "the date as text"),
+        ("time string", "tstr", "TEXT", 0, "the time as text"),
+    ]),
+    plural("integer", "long", "A whole number"),
+    plural("boolean", "bool", "True or false"),
+    plural("real", "doub", "A number with a fraction"),
+    plural("list", "list", "An ordered collection of items", [("length", "leng", "long", 0, "how many items"),
+                                                                ("reverse", "rvse", "list", 0, "the items backwards"),
+                                                                ("rest", "rest", "list", 0, "all but the first")]),
+    plural("record", "reco", "A collection of labelled items"),
+    plural("script", "scpt", "A script", [("parent", "pare", "scpt", 0, "the script it inherits from"),
+                                         ("name", "pnam", "TEXT", 0, "its name")]),
+    plural("string", "TEXT", "A sequence of characters"),
+    cls("styled text", "STXT", "Text with styles"),
+    plural("number", "nmbr", "An integer or a real"),
+    plural("class", "pcls", "The type of a value", many="classes"),
+    plural("event", "evnt", "An Apple event"),
+    plural("property", "prop", "A property", many="properties"),
+    plural("constant", "enum", "A constant value"),
+    plural("preposition", "prep", "A preposition"),
+    plural("key", "keyf", "A key form"),
+    plural("reference", "obj ", "A reference to an object"),
+    cls("data", "data", "Raw data"),
+    plural("handler", "hand", "A handler"),
+    plural("alias", "alis", "A file that exists", many="aliases"),
+    plural("file", "file", "A file, which may not exist yet"),
+    cls("file specification", "fss ", "A file system specification"),
+    plural("application", "capp", "An application", [
+        ("result", "rslt", "****", RW, "the result of the last statement"),
+        ("space", "spac", "TEXT", 0, "a space"),
+        ("return", "ret ", "TEXT", 0, "a return"),
+        ("tab", "tab ", "TEXT", 0, "a tab"),
+        ("quote", "quot", "TEXT", 0, "a double quote"),
+        ("pi", "pi  ", "doub", 0, "pi"),
+        ("text item delimiters", "txdl", "list", RW, "what text items are separated by"),
+        ("AppleScript", "ascr", "scpt", 0, "AppleScript, the script all others inherit from"),
+        ("version", "vers", "vers", 0, "AppleScript's version"),
+        ("name", "pnam", "TEXT", 0, "the name"),
+        ("minutes", "min ", "long", 0, "seconds in a minute"),
+        ("hours", "hour", "long", 0, "seconds in an hour"),
+        ("days", "days", "long", 0, "seconds in a day"),
+        ("weeks", "week", "long", 0, "seconds in a week"),
+    ]),
+    cls("app", "capp", "An application"),
+    cls("missing value", "msng", "Nothing there"),
+    plural("RGB color", "cRGB", "A red, green and blue colour"),
+    plural("machine", "mach", "A computer"),
+    plural("zone", "zone", "An AppleTalk zone"),
+    cls("seconds", "scnd", "Seconds"),
+    cls("upper case", "case", "Text in capitals"),
+    cls("list or record", "lr  ", "A list or a record"),
+    cls("list or string", "ls  ", "A list or text"),
+    cls("list, record or text", "lrs ", "A list, a record or text"),
+    cls("number or string", "ns  ", "A number or text"),
+    cls("number, date or text", "nds ", "A number, a date or text"),
+] + [cls(n, c, "") for n, c in [
+    ("January", "jan "), ("February", "feb "), ("March", "mar "), ("April", "apr "), ("May", "may "),
+    ("June", "jun "), ("July", "jul "), ("August", "aug "), ("September", "sep "), ("October", "oct "),
+    ("November", "nov "), ("December", "dec "), ("Monday", "mon "), ("Tuesday", "tue "),
+    ("Wednesday", "wed "), ("Thursday", "thu "), ("Friday", "fri "), ("Saturday", "sat "), ("Sunday", "sun "),
+]]
+
+AS_ENUMS = [
+    ("cons", [("case", "case", ""), ("diacriticals", "diac", ""), ("white space", "whit", ""),
+              ("hyphens", "hyph", ""), ("expansion", "expa", ""), ("punctuation", "punc", ""),
+              ("application responses", "rmte", "")]),
+    ("misc", [("current application", "cura", "the application the script runs in")]),
+]
+
+# ---- The Standard Additions (as_osax.c) ----
+
+FOLDERS = [
+    ("apple menu", "amnu"), ("apple menu items", "amnu"), ("application support", "asup"),
+    ("control panels", "ctrl"), ("control strip modules", "sdev"), ("desktop", "desk"),
+    ("extensions", "extn"), ("fonts", "font"), ("launcher items", "laun"), ("preferences", "pref"),
+    ("printer descriptions", "ppdf"), ("printer drivers", "ƒprd"), ("printmonitor", "prnt"),
+    ("scripting additions", "\u0192scr"), ("shared libraries", "ƒlib"), ("shutdown items", "shdf"),
+    ("startup items", "strt"), ("startup disk", "boot"), ("system folder", "macs"),
+    ("temporary items", "temp"), ("trash", "trsh"), ("voices", "fvoc"), ("stationery", "odst"),
+    ("frontmost application", "egfp"), ("help", "ƒhlp"), ("modem scripts", "ƒmod"),
+    ("internet plugins", "ƒnet"), ("apple extras", "aex "), ("applications", "apps"),
+    ("documents", "docs"), ("scripts", "scrƒ"),
+]
+
+OSAX_EVENTS = [
+    ev("display dialog", "sysodlog", "Show a dialog", ("askr", 0, "the button pressed and the answer typed"),
+       ("TEXT", 0, "the message"),
+       [("default answer", "dtxt", "TEXT", OPT, "text to edit"),
+        ("buttons", "btns", "list", OPT, "up to three button names"),
+        ("default button", "dflt", "****", OPT, "the button Return presses"),
+        ("with icon", "disp", "****", OPT, "stop, note, caution, or an icon's ID or name"),
+        ("giving up after", "givu", "long", OPT, "seconds to wait before giving up")]),
+    ev("beep", "sysobeep", "Sound the system beep", direct=("long", OPT, "how many times")),
+    ev("choose file", "sysostdf", "Ask for a file", ("alis", 0, "the file chosen"), NO_DIRECT,
+       [("with prompt", "prmp", "TEXT", OPT, "the prompt"),
+        ("of type", "ftyp", "list", OPT, "the file types to show")]),
+    ev("choose folder", "sysostfl", "Ask for a folder", ("alis", 0, "the folder chosen"), NO_DIRECT,
+       [("with prompt", "prmp", "TEXT", OPT, "the prompt")]),
+    ev("choose application", "sysoppcb", "Ask for an application", ("capp", 0, "the application"), NO_DIRECT,
+       [("with title", "appr", "TEXT", OPT, "the dialog's title"),
+        ("with prompt", "prmp", "TEXT", OPT, "the prompt"),
+        ("as", "rtyp", "type", OPT, "application or alias")]),
+    ev("choose from list", "gtqpchlt", "Ask for items from a list", ("list", 0, "the items chosen, or false"),
+       ("list", 0, "the items to choose from"),
+       [("with prompt", "prmp", "TEXT", OPT, "the prompt"),
+        ("default items", "inSL", "list", OPT, "the items chosen at first"),
+        ("OK button name", "okbt", "TEXT", OPT, "the OK button's name"),
+        ("cancel button name", "cnbt", "TEXT", OPT, "the Cancel button's name"),
+        ("multiple selections allowed", "mlsl", "bool", OPT, "whether several can be chosen"),
+        ("empty selection allowed", "empL", "bool", OPT, "whether none can be chosen")]),
+    ev("current date", "misccurd", "The date and time now", ("ldt ", 0, "now")),
+    ev("delay", "sysodela", "Wait", direct=("long", OPT, "the seconds to wait")),
+    ev("random number", "sysorand", "A random number", ("nmbr", 0, "the number"),
+       ("nmbr", OPT, "the upper limit"),
+       [("from", "from", "nmbr", OPT, "the lowest"), ("to", "to  ", "nmbr", OPT, "the highest"),
+        ("with seed", "seed", "long", OPT, "a seed to start from")]),
+    ev("round", "sysorond", "Round a number", ("long", 0, "the rounded number"), ("doub", 0, "the number"),
+       [("rounding", "dire", "rdir", OPT | ENUM, "which way")]),
+    ev("ASCII character", "sysontoc", "The character for a code", ("TEXT", 0, "the character"),
+       ("shor", 0, "the code")),
+    ev("ASCII number", "sysocton", "The code of a character", ("shor", 0, "the code"),
+       ("TEXT", 0, "the character")),
+    ev("offset", "sysooffs", "Where one text is in another", ("long", 0, "the position, or 0"), NO_DIRECT,
+       [("of", "psof", "TEXT", 0, "the text to find"), ("in", "psin", "TEXT", 0, "the text to look in")]),
+    ev("time to GMT", "sysoGMT ", "The difference from Greenwich", ("long", 0, "seconds")),
+    ev("info for", "sysonfo4", "Information about a file", ("asfe", 0, "the file's information"),
+       ("fss ", 0, "the file")),
+    ev("list folder", "earslfdr", "The names of a folder's items", ("list", 0, "the names"),
+       ("alis", 0, "the folder"), [("invisibles", "lfiv", "bool", OPT, "whether to list invisible items")]),
+    ev("path to", "earsffdr", "Where a folder or the script is", ("alis", 0, "the folder"),
+       ("type", 0, "the folder"), [("from", "from", "fldm", OPT | ENUM, "the domain"),
+                                   ("as", "rtyp", "type", OPT, "alias or string")]),
+    ev("load script", "sysoload", "Load a compiled script", ("scpt", 0, "the script"), ("alis", 0, "the file")),
+    ev("store script", "sysostor", "Store a script object in a file", direct=("scpt", 0, "the script"),
+       params=[("in", "fpth", "fss ", OPT, "the file"),
+               ("replacing", "savo", "savo", OPT | ENUM, "whether to replace a file there")]),
+    ev("run script", "sysodsct", "Run a script", ("****", 0, "its result"), ("scpt", 0, "the script"),
+       [("with parameters", "plst", "list", OPT, "its run handler's parameters"),
+        ("in", "scsy", "TEXT", OPT, "the scripting component")]),
+    ev("open for access", "rdwropen", "Open a file for reading and writing", ("shor", 0, "its reference number"),
+       ("fss ", 0, "the file"), [("write permission", "perm", "bool", OPT, "whether it can be written")]),
+    ev("close access", "rdwrclos", "Close a file", direct=("****", 0, "the file or its reference number")),
+    ev("read", "rdwrread", "Read from a file", ("****", 0, "what was read"), ("****", 0, "the file"),
+       [("from", "rdfm", "long", OPT, "where to start"), ("for", "nmwr", "long", OPT, "how many bytes"),
+        ("to", "rdto", "long", OPT, "where to stop"), ("before", "rdbf", "TEXT", OPT, "a character to stop before"),
+        ("until", "rdut", "TEXT", OPT, "a character to stop after"),
+        ("using delimiter", "deli", "TEXT", OPT, "what separates the items"),
+        ("as", "as  ", "type", OPT, "the kind of data")]),
+    ev("write", "rdwrwrit", "Write to a file", direct=("****", 0, "the data"),
+       params=[("to", "refn", "****", 0, "the file"), ("starting at", "wrat", "long", OPT, "where"),
+               ("for", "nmwr", "long", OPT, "how many bytes"), ("as", "as  ", "type", OPT, "the kind of data")]),
+    ev("get eof", "rdwrgeof", "A file's length", ("long", 0, "the length"), ("****", 0, "the file")),
+    ev("set eof", "rdwrseof", "Set a file's length", direct=("****", 0, "the file"),
+       params=[("to", "set2", "long", 0, "the new length")]),
+    ev("new file", "sysonwfl", "Ask for a new file's name and place", ("fss ", 0, "the file"), NO_DIRECT,
+       [("with prompt", "prmt", "TEXT", OPT, "the prompt"),
+        ("default name", "dfnm", "TEXT", OPT, "the name at first")]),
+    ev("mount volume", "aevtmvol", "Mount a file server volume", direct=("TEXT", 0, "the volume"),
+       params=[("on server", "SRVR", "TEXT", OPT, "the server"),
+               ("in AppleTalk zone", "ZONE", "TEXT", OPT, "its zone"),
+               ("as user name", "USER", "TEXT", OPT, "the user"),
+               ("with password", "PASS", "TEXT", OPT, "the password")]),
+    ev("open location", "GURLGURL", "Open a URL", direct=("TEXT", OPT, "the URL"),
+       params=[("error reporting", "errr", "bool", OPT, "whether to report errors")]),
+    ev("the clipboard", "JonsgClp", "What is on the clipboard", ("****", 0, "the clipboard's contents")),
+    ev("set the clipboard to", "JonspClp", "Put something on the clipboard",
+       direct=("****", 0, "what to put there")),
+    ev("say", "sysottos", "Speak text", direct=("TEXT", 0, "the text"),
+       params=[("displaying", "DISP", "TEXT", OPT, "text to show"),
+               ("using", "VOIC", "TEXT", OPT, "the voice"),
+               ("waiting until completion", "wfsp", "bool", OPT, "whether to wait")]),
+    ev("set volume", "aevtstvl", "Set the sound volume", direct=("nmbr", 0, "0 to 7")),
+    ev("scripting components", "sysocpls", "The scripting components", ("list", 0, "their names")),
+]
+
+OSAX_CLASSES = [
+    cls("dialog reply", "askr", "What display dialog answers", [
+        ("button returned", "bhit", "TEXT", 0, "the button pressed"),
+        ("text returned", "ttxt", "TEXT", 0, "the text typed"),
+        ("gave up", "gavu", "bool", 0, "whether it gave up"),
+    ]),
+    cls("file information", "asfe", "What info for answers", [
+        ("name", "pnam", "TEXT", 0, "the name"),
+        ("creation date", "ascd", "ldt ", 0, "when it was made"),
+        ("modification date", "asmo", "ldt ", 0, "when it was changed"),
+        ("icon position", "iloc", "QDpt", 0, "where its icon is"),
+        ("visible", "pvis", "bool", 0, "whether it can be seen"),
+        ("size", "ptsz", "long", 0, "its size in bytes"),
+        ("folder", "asdr", "bool", 0, "whether it is a folder"),
+        ("alias", "alis", "bool", 0, "whether it is an alias"),
+        ("locked", "aslk", "bool", 0, "whether it is locked"),
+        ("file creator", "asct", "TEXT", 0, "its creator"),
+        ("file type", "asty", "TEXT", 0, "its type"),
+        ("short version", "assv", "TEXT", 0, "its short version"),
+        ("long version", "aslv", "TEXT", 0, "its long version"),
+        ("default application", "asda", "alis", 0, "what opens it"),
+    ]),
+]
+
+OSAX_ENUMS = [
+    ("rdir", [("up", "rdup", ""), ("down", "rddn", ""), ("toward zero", "rd2z", ""),
+              ("to nearest", "rdtn", ""), ("as taught in school", "rdas", "")]),
+    ("afdr", [(n, c, "") for n, c in FOLDERS]),
+    ("stic", [("stop", "\0\0\0\0", ""), ("note", "\0\0\0\1", ""), ("caution", "\0\0\0\2", "")]),
+]
+
+AS_SUITES = [
+    ("AppleScript Suite", "AppleScript's own terms", "ascr", AS_EVENTS, AS_CLASSES, [], AS_ENUMS),
+]
+
+OSAX_SUITES = [
+    ("Standard Additions", "The scripting additions Blue Box has built in", "syso", OSAX_EVENTS, OSAX_CLASSES,
+     [], OSAX_ENUMS),
+]
+
+
 class Writer:
     def __init__(self):
         self.b = bytearray()
@@ -343,7 +604,7 @@ class Writer:
         self.b += (v & 0xFFFF).to_bytes(2, "big")
 
     def code(self, s):
-        b = s.encode("mac_roman")
+        b = s.encode("mac_roman") if not all(ord(ch) < 4 for ch in s) else bytes(ord(ch) for ch in s)
         assert len(b) == 4, s
         self.b += b
 
@@ -440,30 +701,36 @@ def write_suite(w, name, desc, code, events, classes, comps, enums):
             w.align()
 
 
-def build():
+def build(suites):
     w = Writer()
     w.u8(1)  # version 1.0
     w.u8(0)
     w.i16(0)  # English
     w.i16(0)  # Roman
-    w.i16(len(SUITES))
-    for s in SUITES:
+    w.i16(len(suites))
+    for s in suites:
         write_suite(w, *s)
     return bytes(w.b)
 
 
-def main():
-    data = build()
+def array(name, data):
     lines = []
     for i in range(0, len(data), 16):
         lines.append("    " + " ".join("0x%02X," % b for b in data[i:i + 16]))
+    return ("const uint8_t %s[] = {\n" % name + "\n".join(lines) + "\n};\n\n"
+            "const uint32_t %s_size = sizeof %s;\n\n" % (name, name))
+
+
+def main():
+    data = build(SUITES)
     text = (
         "/* Generated by Generators/stdterms.py: do not edit.\n"
         " * Blue Box's standard terminology, in the 'aeut' format (stdterms.h). */\n"
         "#include \"stdterms.h\"\n\n"
-        "const uint8_t bb_standard_terminology[] = {\n" + "\n".join(lines) + "\n};\n\n"
-        "const uint32_t bb_standard_terminology_size = sizeof bb_standard_terminology;\n\n"
-        "const uint8_t *bb_standard_terminology_ptr(void) { return bb_standard_terminology; }\n"
+        + array("bb_standard_terminology", data)
+        + "const uint8_t *bb_standard_terminology_ptr(void) { return bb_standard_terminology; }\n\n"
+        + array("bb_applescript_terminology", build(AS_SUITES))
+        + array("bb_additions_terminology", build(OSAX_SUITES))
     )
     with open(OUT, "w") as f:
         f.write(text)

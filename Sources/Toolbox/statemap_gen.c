@@ -2148,6 +2148,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/applescript.c", "blocks_cap", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/applescript.c", "caught_offending", 8, 3, 0x20601003b916c22a },
     { "Toolbox/applescript.c", "caught_partial", 8, 3, 0x20601003b916c22a },
+    { "Toolbox/applescript.c", "compile_range", 12, 0, 0xd1646a12303e92d5 },
     { "Toolbox/applescript.c", "delimiters", 8, 3, 0x20601003b916c22a },
     { "Toolbox/applescript.c", "error_abort", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/applescript.c", "error_pending", 1, 0, 0xa6aba2e36699f918 },
@@ -2236,6 +2237,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/appletalk_atp.c", "seens", 1536, 39, 0xcc55d29de0c4cecb },
     { "Toolbox/appletalk_atp.c", "send_response.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/appletalk_atp.c", "zip_ask.r", 4696, 0, 0xb189eec4adf625fe },
+    { "Toolbox/as_decomp.c", "event_flag_diffs", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/as_parse.c", "parse_date.months", 96, 26, 0x7395f71a743dfe83 },
+    { "Toolbox/as_source.c", "put_date.days", 56, 25, 0x28f7ee56361ba546 },
+    { "Toolbox/as_source.c", "put_date.months", 96, 26, 0x7395f71a743dfe83 },
     { "Toolbox/aslm.c", "aslm_clients", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/aslm.c", "aslm_libs", 135936, 40, 0x1672cd24d95a6322 },
     { "Toolbox/aslm.c", "aslm_loading", 4, 0, 0xb34e18f570e7c710 },
@@ -3220,6 +3225,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/osa.c", "active_refcon", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/osa.c", "applet", 8, 0, 0xc525dee6cda0329a },
     { "Toolbox/osa.c", "applet_main.handler", 4, 0, 0x4984645b460455b1 },
+    { "Toolbox/osa.c", "ascr_ci", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/osa.c", "ascr_component", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/osa.c", "create_proc", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/osa.c", "create_refcon", 4, 0, 0x4984645b460455b1 },
@@ -3963,7 +3969,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 1925;
+const unsigned hb_nstatics = 1931;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -3984,7 +3990,9 @@ const hb_typemap hb_types[] = {
     { "appleshare.c", "char *", 8, 3, 0x3f8fbaebd5612a91 },
     { "appleshare.c", "share_dir", 1048, 290, 0x310a9a7207a2ab28 },
     { "appleshare.c", "share_node", 92, 0, 0xb3be39f6d5dc1de4 },
+    { "as_codegen.c", "as_obj *", 8, 3, 0x20601003b916c22a },
     { "as_osax.c", "char *", 8, 3, 0x3f8fbaebd5612a91 },
+    { "as_parse.c", "as_obj *", 8, 3, 0x20601003b916c22a },
     { "asp.c", "asp_session", 80, 291, 0x02e7836f691b1831 },
     { "carbon_atsui.c", "attr", 16, 283, 0xb10d4e41c2a0da2d },
     { "carbon_atsui.c", "layout_t", 96, 292, 0x05eec0bb30b566a7 },
@@ -4253,7 +4261,7 @@ const hb_typemap hb_types[] = {
     { "threadmgr.c", "exec_ctx", 3864, 400, 0x8c38da99b6f9fec6 },
     { "wm.c", "window_property", 24, 294, 0xe66ae5c53b0ee4bf },
 };
-const unsigned hb_ntypes = 285;
+const unsigned hb_ntypes = 287;
 
 /* Each shape, by its hash: what a build resuming another's snapshot reads
  * to carry a saved value across a change to its type. */
@@ -5405,6 +5413,7 @@ const char *const hb_shape_lines[] = {
     "d04b2eecb7774ffd\tS\t8\tzone@0x00=4984645b460455b1;flags@0x04=4984645b460455b1",
     "d133dec9c6cc1723\tS\t10\tnet@0x00=6fce0cd82d5f48e1;node@0x02=71afa73e9abbc280;mac@0x03=a9e1ae21743d8dbf",
     "d1474266ff0b4eab\tS\t72\tzfunc@0x00=b34e18f570e7c710;zwrite@0x04=a6aba2e36699f918;blend@0x08=b34e18f570e7c710;texture@0x0c=b34e18f570e7c710;texop@0x10=b34e18f570e7c710;linear@0x14=a6aba2e36699f918;clamp_u@0x15=a6aba2e36699f918;clamp_v@0x16=a6aba2e36699f918;size@0x18=2f30739a97d4ec61;blend_src@0x1c=b34e18f570e7c710;blend_dst@0x20=b34e18f570e7c710;fog@0x24=b34e18f570e7c710;fog_start@0x28=2f30739a97d4ec61;fog_end@0x2c=2f30739a97d4ec61;fog_density@0x30=2f30739a97d4ec61;fog_rgb@0x34=3df5cd0ddb553141;alpha_test@0x40=b34e18f570e7c710;alpha_ref@0x44=2f30739a97d4ec61",
+    "d1646a12303e92d5\tS\t12\tset@0x00=a6aba2e36699f918;start@0x04=4984645b460455b1;end@0x08=4984645b460455b1",
     "d16fa0d6df658cab\tS\t48\ttree@0x00=4984645b460455b1;compare@0x04=4984645b460455b1;size_proc@0x08=4984645b460455b1;dispose_proc@0x0c=4984645b460455b1;refcon@0x10=4984645b460455b1;zone@0x14=4984645b460455b1;root@0x18=64a086dd09772014;count@0x20=4984645b460455b1;walking@0x24=b34e18f570e7c710;has_dead@0x28=a6aba2e36699f918",
     "d1b4ccc966ab276d\tA\t160\t2f30739a97d4ec61",
     "d1dd117002772a2a\tA\t16\tdf94638fd51b2299",
@@ -5679,4 +5688,4 @@ const char *const hb_shape_lines[] = {
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
-const unsigned hb_nshape_lines = 1420;
+const unsigned hb_nshape_lines = 1421;

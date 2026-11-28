@@ -507,13 +507,22 @@ GestLabXCapt, PcConverter X), and one that refuses names the setting when
 it stops. Those that load Mac OS X's own frameworks (Mach-O code, through
 the system's Frameworks folder) still can't run.
 
-### AppleScript applets
+### AppleScript
 
-AppleScript applets run on Blue Box's own AppleScript, and keep their
-properties as AppleScript did: when an applet quits, the changed values
-are written back into the applet, so a game's scores are there next time.
-(Run a copy if you want the original left as it was; a locked applet isn't
-written.) Quit runs the applet's quit handler; Shift-Quit quits at once.
+Blue Box has its own AppleScript (1.1), nothing of the Mac's: it compiles
+source, runs compiled scripts (AppleScript 1.0's to 1.4's) and shows them
+as source again, with the Standard Additions built in.  Script Editor
+compiles, checks syntax, runs and saves scripts, opens the ones you have,
+and records: press Record, use a recordable program (Scriptable Text
+Editor, say) running beside it, and the steps appear as AppleScript.  A
+`tell application "X"` reaches X when it is running in Blue Box; nothing a
+script does reaches the Mac's own programs.
+
+AppleScript applets run on it too, and keep their properties as
+AppleScript did: when an applet quits, the changed values are written
+back into the applet, so a game's scores are there next time. (Run a copy
+if you want the original left as it was; a locked applet isn't written.)
+Quit runs the applet's quit handler; Shift-Quit quits at once.
 
 ### Shared libraries
 

@@ -1,0 +1,221 @@
+import CCore
+import CPU68K
+import Foundation
+import Testing
+import Toolbox
+
+/// Our own AppleScript's compiler and decompiler (M14): compiled scripts
+/// decompiled and compiled again give their own bytecode back, and source
+/// compiled here runs.
+extension BlueBox {
+    @Suite struct AppleScriptCompiler {
+        func prepare() {
+            launchTestApp()
+            machine_set_script_dialog_handler(nil, nil)
+        }
+
+        /// Source compiled and run: the result as AppleScript shows it, or
+        /// the error.
+        func run(_ source: String) -> String {
+            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            var id: UInt32 = 0
+            let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
+            if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
+            defer { as_dispose(id) }
+            var r: UInt32 = 0
+            let rerr = as_run_script(id, &r)
+            if rerr != 0 { return "error \(rerr): " + String(cString: as_error_message()) }
+            defer { as_dispose(r) }
+            var text = [CChar](repeating: 0, count: 1024)
+            _ = as_display(r, &text, text.count)
+            return String(data: Data(bytes: text, count: strlen(text)), encoding: .macOSRoman) ?? ""
+        }
+
+        /// The language compiled from source runs: arithmetic, text, lists
+        /// and records, handlers of both kinds, repeats, try, considering.
+        @Test func compiledSourceRuns() {
+            prepare()
+            #expect(run("1 + 2 * 3") == "7")
+            #expect(run("set x to {1, 2, 3}\nset y to 0\nrepeat with i in x\nset y to y + i\nend repeat\ny") == "6")
+            #expect(run("on sq(n)\nreturn n * n\nend sq\nsq(7)") == "49")
+            #expect(run("on pick of x from a thru b\nreturn (a + b) * x\nend pick\npick of 2 from 3 thru 4") == "14")
+            #expect(run("set r to {name:\"x\", size:3}\nsize of r") == "3")
+            #expect(run("try\nerror \"bad\" number 42\non error m number n\nm & n\nend try") == "\"bad42\"")
+            #expect(run("considering case\n\"A\" = \"a\"\nend considering") == "false")
+            #expect(run("ignoring case\n\"A\" = \"a\"\nend ignoring") == "true")
+            #expect(run("every item of {1, 5, 3, 8} whose it > 2") == "{5, 3, 8}")
+            #expect(run("set t to \"one two three\"\nword 2 of t") == "\"two\"")
+            #expect(run("items 2 thru 3 of {1, 2, 3, 4}") == "{2, 3}")
+            #expect(run("set {a, b} to {1, 2}\nb - a") == "1")
+            #expect(run("property p : 10\non run\nset p to p + 1\np\nend run") == "11")
+            #expect(run("script s\nproperty v : 5\non get_v()\nreturn v\nend get_v\nend script\ns's get_v()") == "5")
+            #expect(run("set x to 0\nrepeat 5 times\nset x to x + 2\nend repeat\nx") == "10")
+            #expect(run("if 3 > 2 then\n\"yes\"\nelse\n\"no\"\nend if") == "\"yes\"")
+            #expect(run("run script \"6 * 7\"") == "42")
+            #expect(run("set x to ") .hasPrefix("compile error -27"))
+        }
+
+        /// A script compiled from source is stored (OSAStore's data) and
+        /// loaded back, and runs the same; BLUEBOX_AS_KIT: a folder to
+        /// write each as a compiled script's data (.scpt), for trying them
+        /// in the Mac's own AppleScript.
+        @Test func compiledSourceStoresAndLoads() throws {
+            prepare()
+            let kit = ProcessInfo.processInfo.environment["BLUEBOX_AS_KIT"]
+            let sources: [(String, String, String)] = [
+                ("Arithmetic", "set x to 6\nx * 7", "42"),
+                ("Handlers", "on sq(n)\nreturn n * n\nend sq\non pick of x from a thru b\nreturn (a + b) * x\nend pick\nsq(3) + (pick of 2 from 3 thru 4)", "23"),
+                ("Lists and whose", "set l to {1, 5, 3, 8}\nset c to 0\nrepeat with i in (every item of l whose it > 2)\nset c to c + i\nend repeat\nc", "16"),
+                ("Text", "set AppleScript's text item delimiters to {\",\"}\nset t to text items of \"a,b,c\"\nset AppleScript's text item delimiters to {\"\"}\n(count t) & (item 2 of t)", "{3, \"b\"}"),
+                ("Script object", "script counter\nproperty n : 0\non bump()\nset n to n + 1\nreturn n\nend bump\nend script\ncounter's bump()\ncounter's bump()", "2"),
+                ("Try", "try\nerror \"no\" number 7\non error m number e\nreturn m & e\nend try", "\"no7\""),
+            ]
+            for (name, src, want) in sources {
+                let bytes = [UInt8](src.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                var id: UInt32 = 0
+                #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0, "\(name)")
+                var data: UnsafeMutablePointer<UInt8>? = nil
+                var len = 0
+                var changed = false
+                #expect(as_store_script(id, &data, &len, &changed) == 0, "\(name)")
+                let stored = Array(UnsafeBufferPointer(start: data, count: len))
+                bb_free(data)
+                as_dispose(id)
+                if let kit {
+                    try Data(stored).write(to: URL(fileURLWithPath: kit).appendingPathComponent(name + ".scpt"))
+                }
+                var back: UInt32 = 0
+                #expect(stored.withUnsafeBufferPointer { as_load_script($0.baseAddress, $0.count, &back) } == 0, "\(name)")
+                var r: UInt32 = 0
+                let rerr = as_run_script(back, &r)
+                if rerr != 0 { print("stored \(name): error \(rerr) " + String(cString: as_error_message())) }
+                #expect(rerr == 0, "\(name)")
+                var text = [CChar](repeating: 0, count: 256)
+                _ = as_display(r, &text, text.count)
+                #expect(String(cString: text) == want, "\(name)")
+                as_dispose(r)
+                as_dispose(back)
+            }
+        }
+
+        /// A compiled script decompiles to source that compiles to the
+        /// same bytecode.
+        @Test func compiledSourceDecompiles() {
+            prepare()
+            let src = "property count_ : 0\non bump(n)\nset count_ to count_ + n\nreturn count_\nend bump\nbump(3)\n"
+            let bytes = [UInt8](src.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            var id: UInt32 = 0
+            #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0)
+            defer { as_dispose(id) }
+            var n = 0
+            let text = as_source_text(id, &n)
+            #expect(text != nil)
+            let s = String(data: Data(bytes: text!, count: n), encoding: .macOSRoman) ?? ""
+            bb_host_free(text)
+            #expect(s.contains("on bump(n)"))
+            #expect(s.contains("property count_ : 0"))
+            var id2: UInt32 = 0
+            let b2 = [UInt8](s.data(using: .macOSRoman)!)
+            #expect(b2.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id2) } == 0)
+            as_dispose(id2)
+        }
+
+        /// BLUEBOX_SCPT_DIR: a folder of compiled scripts (the corpus's
+        /// 'scpt' resources): every handler of each decompiles and
+        /// compiles back to the same bytecode and literals.
+        @Test func corpusScriptsDecompileAndCompileBack() throws {
+            guard let dir = ProcessInfo.processInfo.environment["BLUEBOX_SCPT_DIR"] else { return }
+            prepare()
+            var scripts = 0, good = 0, handlers = 0, same = 0
+            var reasons: [String: [String]] = [:]
+            for name in try FileManager.default.contentsOfDirectory(atPath: dir).sorted() where name.hasSuffix(".scpt") {
+                let data = [UInt8](try Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent(name)))
+                var h: Int32 = 0, s: Int32 = 0
+                var why = [CChar](repeating: 0, count: 256)
+                let ok = data.withUnsafeBufferPointer { as_roundtrip_check($0.baseAddress, $0.count, &h, &s, &why, why.count) }
+                scripts += 1
+                handlers += Int(h)
+                same += Int(s)
+                if ok {
+                    good += 1
+                } else {
+                    let w = String(cString: why)
+                    let key = w.replacingOccurrences(of: #"^[^:]*: "#, with: "", options: .regularExpression)
+                        .replacingOccurrences(of: #"[0-9A-F]{4}"#, with: "#", options: .regularExpression)
+                        .replacingOccurrences(of: #"[0-9]+"#, with: "#", options: .regularExpression)
+                    reasons[key, default: []].append("\(name.prefix(12)) \(w)")
+                }
+            }
+            print("roundtrip: \(good)/\(scripts) scripts, \(same)/\(handlers) handlers")
+            for (k, v) in reasons.sorted(by: { $0.value.count > $1.value.count }) {
+                print("roundtrip: \(v.count) \(k)")
+                for e in v.prefix(3) { print("roundtrip:    \(e)") }
+            }
+        }
+
+        /// BLUEBOX_SCPT_DIR: the same through source: each script
+        /// decompiled to text and compiled again gives its handlers'
+        /// bytecode and literals back (BLUEBOX_SRC_DIR: where to write the
+        /// text of those that don't).
+        @Test func corpusScriptsDecompileToSourceAndCompileBack() throws {
+            guard let dir = ProcessInfo.processInfo.environment["BLUEBOX_SCPT_DIR"] else { return }
+            let out = ProcessInfo.processInfo.environment["BLUEBOX_SRC_DIR"]
+            prepare()
+            var scripts = 0, good = 0, handlers = 0, same = 0
+            var reasons: [String: [String]] = [:]
+            for name in try FileManager.default.contentsOfDirectory(atPath: dir).sorted() where name.hasSuffix(".scpt") {
+                let data = [UInt8](try Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent(name)))
+                var h: Int32 = 0, s: Int32 = 0
+                var why = [CChar](repeating: 0, count: 256)
+                var src: UnsafeMutablePointer<CChar>? = nil
+                if ProcessInfo.processInfo.environment["BLUEBOX_SRC_TRACE"] != nil {
+                    FileHandle.standardError.write(("source: at " + name + "\n").data(using: .utf8)!)
+                }
+                let ok = data.withUnsafeBufferPointer {
+                    as_source_roundtrip_check($0.baseAddress, $0.count, &h, &s, &why, why.count, &src)
+                }
+                scripts += 1
+                handlers += Int(h)
+                same += Int(s)
+                if ok, let out, let src, ProcessInfo.processInfo.environment["BLUEBOX_SRC_ALL"] != nil {
+                    let text = String(data: Data(bytes: src, count: strlen(src)), encoding: .macOSRoman) ?? ""
+                    try? text.replacingOccurrences(of: "\r", with: "\n")
+                        .write(toFile: out + "/" + name.prefix(12) + ".txt", atomically: false, encoding: .utf8)
+                }
+                if ok {
+                    good += 1
+                } else {
+                    let w = String(cString: why)
+                    if w == "not read" { scripts -= 1 }
+                    let key = w.replacingOccurrences(of: #"^[^:]*: "#, with: "", options: .regularExpression)
+                        .replacingOccurrences(of: #"[0-9A-F]{4}"#, with: "#", options: .regularExpression)
+                        .replacingOccurrences(of: #"[0-9]+"#, with: "#", options: .regularExpression)
+                    if w != "not read" { reasons[key, default: []].append("\(name.prefix(12)) \(w)") }
+                    if let out, let src {
+                        let text = String(data: Data(bytes: src, count: strlen(src)), encoding: .macOSRoman) ?? ""
+                        try? (text.replacingOccurrences(of: "\r", with: "\n") + "\n-- " + w + "\n")
+                            .write(toFile: out + "/" + name.prefix(12) + ".txt", atomically: false, encoding: .utf8)
+                    }
+                }
+                bb_host_free(src)
+            }
+            print("source: \(good)/\(scripts) scripts, \(same)/\(handlers) handlers, events with other flags \(as_roundtrip_event_flag_diffs())")
+            for (k, v) in reasons.sorted(by: { $0.value.count > $1.value.count }).prefix(40) {
+                print("source: \(v.count) \(k)")
+                for e in v.prefix(3) { print("source:    \(e)") }
+            }
+        }
+    
+        /// BLUEBOX_AS_SOURCE: a file of AppleScript source (UTF-8), compiled
+        /// and reported (for working on the compiler).
+        @Test func compileSourceFile() throws {
+            guard let path = ProcessInfo.processInfo.environment["BLUEBOX_AS_SOURCE"] else { return }
+            prepare()
+            let text = try String(contentsOfFile: path, encoding: .utf8).replacingOccurrences(of: "\n", with: "\r")
+            let bytes = [UInt8](text.data(using: .macOSRoman, allowLossyConversion: true)!)
+            let r = bytes.withUnsafeBufferPointer { as_compile_report($0.baseAddress, $0.count) }
+            print("compile:\n" + (String(data: Data(bytes: r!, count: strlen(r!)), encoding: .macOSRoman) ?? ""))
+            bb_host_free(r)
+        }
+    }
+}

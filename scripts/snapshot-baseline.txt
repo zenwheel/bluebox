@@ -233,6 +233,9 @@ S	Toolbox/applescript.c	nids	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/applescript.c	ids	-	-	8	414ba98c3de019c5	5ab3951d306dc162
 S	Toolbox/applescript.c	as_quit_requested	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/applescript.c	instructions	-	-	8	adbfac16e43876ac	003ae18bf90d2c1c
+S	Toolbox/applescript.c	compile_range.0	-	-	4	d4952237c72370b5	d1646a12303e92d5
+S	Toolbox/applescript.c	compile_range.1	-	-	4	d4952237c72370b5	d1646a12303e92d5
+S	Toolbox/applescript.c	compile_range.2	-	-	4	d4952237c72370b5	d1646a12303e92d5
 S	Toolbox/applescript.c	frames_cap	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/applescript.c	stack_cap	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/applescript.c	blocks_cap	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -1223,6 +1226,7 @@ S	Toolbox/osa.c	send_refcon	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/osa.c	send_proc	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/osa.c	active_refcon	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/osa.c	active_proc	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/osa.c	ascr_ci	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/osa.c	ascr_component	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/osa.c	applet	-	-	8	d4952237c72370b5	c525dee6cda0329a
 S	Toolbox/osa.c	applet_main.handler	-	-	4	d4952237c72370b5	4984645b460455b1
@@ -1955,7 +1959,9 @@ T	applescript.c	id_slot	24	c0e2a36e16871f14	b5c89064ed7f7d6a
 T	appleshare.c	char *	8	414ba98c3de019c5	3f8fbaebd5612a91
 T	appleshare.c	share_dir	1048	e88d293bf5bb1ac8	310a9a7207a2ab28
 T	appleshare.c	share_node	92	d4952237c72370b5	b3be39f6d5dc1de4
+T	as_codegen.c	as_obj *	8	414ba98c3de019c5	20601003b916c22a
 T	as_osax.c	char *	8	414ba98c3de019c5	3f8fbaebd5612a91
+T	as_parse.c	as_obj *	8	414ba98c3de019c5	20601003b916c22a
 T	asp.c	asp_session	80	163ae6ce3c05aa53	02e7836f691b1831
 T	carbon_atsui.c	attr	16	7688f36a292f6ccd	b10d4e41c2a0da2d
 T	carbon_atsui.c	layout_t	96	45fcdacbf30ba06d	05eec0bb30b566a7
@@ -3402,6 +3408,7 @@ Y	d0437d4f617abb4b	A	16	8fb54cca73e97a9b
 Y	d04b2eecb7774ffd	S	8	zone@0x00=4984645b460455b1;flags@0x04=4984645b460455b1
 Y	d133dec9c6cc1723	S	10	net@0x00=6fce0cd82d5f48e1;node@0x02=71afa73e9abbc280;mac@0x03=a9e1ae21743d8dbf
 Y	d1474266ff0b4eab	S	72	zfunc@0x00=b34e18f570e7c710;zwrite@0x04=a6aba2e36699f918;blend@0x08=b34e18f570e7c710;texture@0x0c=b34e18f570e7c710;texop@0x10=b34e18f570e7c710;linear@0x14=a6aba2e36699f918;clamp_u@0x15=a6aba2e36699f918;clamp_v@0x16=a6aba2e36699f918;size@0x18=2f30739a97d4ec61;blend_src@0x1c=b34e18f570e7c710;blend_dst@0x20=b34e18f570e7c710;fog@0x24=b34e18f570e7c710;fog_start@0x28=2f30739a97d4ec61;fog_end@0x2c=2f30739a97d4ec61;fog_density@0x30=2f30739a97d4ec61;fog_rgb@0x34=3df5cd0ddb553141;alpha_test@0x40=b34e18f570e7c710;alpha_ref@0x44=2f30739a97d4ec61
+Y	d1646a12303e92d5	S	12	set@0x00=a6aba2e36699f918;start@0x04=4984645b460455b1;end@0x08=4984645b460455b1
 Y	d16fa0d6df658cab	S	48	tree@0x00=4984645b460455b1;compare@0x04=4984645b460455b1;size_proc@0x08=4984645b460455b1;dispose_proc@0x0c=4984645b460455b1;refcon@0x10=4984645b460455b1;zone@0x14=4984645b460455b1;root@0x18=64a086dd09772014;count@0x20=4984645b460455b1;walking@0x24=b34e18f570e7c710;has_dead@0x28=a6aba2e36699f918
 Y	d1b4ccc966ab276d	A	160	2f30739a97d4ec61
 Y	d1dd117002772a2a	A	16	df94638fd51b2299

@@ -16,5 +16,12 @@ extern const uint8_t bb_standard_terminology[];
 extern const uint32_t bb_standard_terminology_size;
 /* The same, for Swift. */
 const uint8_t *bb_standard_terminology_ptr(void);
+/* AppleScript's own terms (its suite: the language's classes, constants,
+ * properties and subroutine prepositions) and the Standard Additions our
+ * AppleScript has built in, in the same format (M14's compiler). */
+extern const uint8_t bb_applescript_terminology[];
+extern const uint32_t bb_applescript_terminology_size;
+extern const uint8_t bb_additions_terminology[];
+extern const uint32_t bb_additions_terminology_size;
 
 #endif

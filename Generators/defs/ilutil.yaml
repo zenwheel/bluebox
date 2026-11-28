@@ -1145,6 +1145,18 @@
     dispatcher: ScriptUtil
     selector: 0x8204FFFA
 
+# IsCmdChar (Script Manager 7.1): Script Editor asks it of each Command key.
+- function:
+    name: IsCmdChar
+    return: Boolean
+    args:
+      - name: event
+        type: void*
+      - name: test
+        type: int16_t
+    dispatcher: ScriptUtil
+    selector: 0x8206FFD0
+
 - function:
     name: NFindWord
     args:

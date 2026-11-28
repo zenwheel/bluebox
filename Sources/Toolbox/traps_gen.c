@@ -19369,6 +19369,17 @@ static void glue_IsAutomaticControlDragTrackingEnabledForWindow(cpu68k *c, uint1
     cpu_push32(c, ret);
 }
 
+static void glue_IsCmdChar(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_test = (int16_t)cpu_pop16(c);
+    gaddr a_event = (gaddr)cpu_pop32(c);
+    int8_t r = tb_IsCmdChar(a_event, a_test);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
 static void glue_IsControlActive(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38513,6 +38524,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA8B5, (int32_t)0x8206000Au, "SetScriptManagerVariable", CONV_STACK, 6, 2, glue_SetScriptManagerVariable},
     {0xA8B5, (int32_t)0x82060010u, "CharByte", CONV_STACK, 6, 2, glue_CharByte},
     {0xA8B5, (int32_t)0x82060012u, "CharType", CONV_STACK, 6, 2, glue_CharType},
+    {0xA8B5, (int32_t)0x8206FFD0u, "IsCmdChar", CONV_STACK, 6, 2, glue_IsCmdChar},
     {0xA8B5, (int32_t)0x8208000Eu, "SetScriptVariable", CONV_STACK, 8, 2, glue_SetScriptVariable},
     {0xA8B5, (int32_t)0x8208FFE0u, "TruncString", CONV_STACK, 8, 2, glue_TruncString},
     {0xA8B5, (int32_t)0x820C0016u, "Char2Pixel", CONV_STACK, 12, 2, glue_Char2Pixel},
@@ -41939,6 +41951,7 @@ const char *const dispatch_sig_args[] = {
     "P|e2|verb=i2,param=i4",
     "P|i2|textBuf=p4,textOffset=i2",
     "P|i2|textbufp=p4,offset=i2",
+    "P|b1|event=p4,test=i2",
     "P|e2|script=i2,verb=i2,param=i4",
     "P|i2|width=i2,string=s4,code=i2",
     "P|i2|textbufp=p4,len=i2,slop=i2,offset=i2,dir=i1",

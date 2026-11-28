@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "as_internal.h"
+#include "as_parse.h"
 #include "tb_internal.h"
 
 #define T(s) fourcc(s)
@@ -577,12 +578,51 @@ static as_obj *fas_lookup(fas *f, int ref)
 
 static void fas_header(fas *f, int *index, int *ref, int *size)
 {
+    size_t at = f->pos;
     *index = (int)fas_u8(f);
     *ref = fas_s16(f);
     *size = (int)fas_u16(f);
+    if (getenv("BLUEBOX_FAS_TRACE"))
+        fprintf(stderr, "FAS %zu: index %d ref %d size %d\n", at, *index, *ref, *size);
 }
 
 static as_obj *fas_body(fas *f, int ref, int index, int size);
+
+/* AppleScript 1.0 kept its own terms as numbers into its table of them
+ * (eight apart): the classes, properties and constants its scripts use,
+ * worked out from the System 7 Pro sample scripts and the corpus's 1.0
+ * scripts.  One we don't know stays a number (decompiled as «symbol n»). */
+static as_obj *as10_symbol(uint32_t n)
+{
+    static const struct {
+        uint16_t n;
+        char code[5];
+    } map[] = {
+        { 17, "list" },  { 25, "long" },  { 73, "bool" },  { 113, "TEXT" }, { 393, "cha " }, { 401, "citm" }, { 409, "file" },
+        { 417, "alis" }, { 425, "cins" }, { 433, "nmbr" }, { 761, "leng" }, { 769, "mnth" }, { 857, "rslt" },
+        { 865, "spac" }, { 873, "ret " }, { 929, "rvse" }, { 1057, "ctxt" }, { 1065, "txdl" }, { 1081, "ascr" },
+    };
+    if (n == 969 || n == 977) /* false, true */
+        return as_bool(n == 977);
+    if (n == 1097) /* no (saving no) */
+        return as_const((uint64_t)T("savo") << 32 | T("no  "));
+    if (n == 985) /* me (path to me) */
+        return as_const(T("me  "));
+    if (n == 465 || n == 1017) { /* run and open, handlers' names */
+        as_obj *e = as_new(V_EVENT);
+        e->ev[0] = T("aevt");
+        e->ev[1] = n == 465 ? T("oapp") : T("odoc");
+        e->ev[2] = T("null");
+        e->ev[3] = 0x8000;
+        e->ev[4] = n == 465 ? 0x9000 : 0x1000;
+        e->ev[5] = n == 465 ? T("****") : T("alis");
+        return e;
+    }
+    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (map[i].n == n)
+            return as_const(T(map[i].code));
+    return as_const(n);
+}
 
 static as_obj *fas_load(fas *f, int num)
 {
@@ -656,6 +696,15 @@ static as_obj *fas_application(const uint8_t *d, size_t n)
             app->i = (int32_t)((uint32_t)alias[122] << 24 | (uint32_t)alias[123] << 16 | (uint32_t)alias[124] << 8 | alias[125]);
         }
     }
+    /* the header's own signature (after its FSSpec), where the alias
+     * has none */
+    if (n >= 86) {
+        uint32_t sig = (uint32_t)d[82] << 24 | (uint32_t)d[83] << 16 | (uint32_t)d[84] << 8 | d[85];
+        if (sig && (!app->code || app->code == 0x3F3F3F3F))
+            app->code = sig;
+        if (!app->a && d[18] && d[18] < 64)
+            app->a = as_text(d + 19, d[18]);
+    }
     if (!app->a)
         app->a = as_cstr("");
     return app;
@@ -665,11 +714,14 @@ static as_obj *fas_body(fas *f, int ref, int index, int size)
 {
     switch (index) {
     case 1: /* a symbol */
+        if (size == 4) /* AppleScript 1.0's: one of its own symbols, by number */
+            return as10_symbol(fas_u32(f));
         if (size) {
             uint64_t hi = fas_u32(f);
             return as_const(hi << 32 | fas_u32(f));
         }
-        return as_null();
+        /* nil: each its own (the compiler's literals share none) */
+        return as_new(V_NULL);
     case 2: { /* a list, as a chain of pairs */
         as_obj *l = as_list(0);
         if (size != 2)
@@ -677,7 +729,9 @@ static as_obj *fas_body(fas *f, int ref, int index, int size)
         for (;;) {
             int a = fas_s16(f), b = fas_s16(f);
             as_list_push(l, fas_find(f, a));
-            if (f->bad || fas_lookup(f, b))
+            /* the rest: none (AppleScript 1.0 ends a list with nil), one read
+             * already, or the next cell */
+            if (f->bad || b == 0 || fas_lookup(f, b))
                 break;
             int idx, r, sz;
             fas_header(f, &idx, &r, &sz);
@@ -802,9 +856,12 @@ static as_obj *fas_body(fas *f, int ref, int index, int size)
         fas_u16(f);
         fas_u16(f);
         fas_u16(f);
-        fas_register(f, ref, as_null());
+        /* a nothing of its own, so the compiler's literals tell it from nil */
+        as_obj *st = as_new(V_NULL);
+        st->btype = 13;
+        fas_register(f, ref, st);
         fas_vector(f, 0, size);
-        return as_null();
+        return st;
     }
     case 15: { /* a typed data block */
         int type = (int)fas_u8(f);
@@ -946,7 +1003,7 @@ static as_obj *script_value(as_obj *v)
  * handlers that make the script objects it defines (block 17's). */
 static as_obj *make_handler(as_obj *blk)
 {
-    as_obj *name = item_at(blk, 0), *args = item_at(blk, 2), *locals = item_at(blk, 4);
+    as_obj *name = item_at(blk, 0), *args = item_at(blk, 2), *labelled = item_at(blk, 3), *locals = item_at(blk, 4);
     as_obj *lits = item_at(blk, 5), *code = item_at(blk, 6);
     if (!name || !lits || !code || code->kind != V_BYTES || (lits->kind != V_VECTOR && lits->kind != V_LIST))
         return NULL;
@@ -971,9 +1028,17 @@ static as_obj *make_handler(as_obj *blk)
         for (uint32_t k = 0; names && k < names->n; k++)
             as_list_push(h->b, names->items[k]);
     } else if (args && args->kind == V_LIST) {
+        /* positional parameters as a list of names (AppleScript 1.0), or none */
         h->i = 1;
         h->b = as_list(0);
+        for (uint32_t k = 0; k < args->n; k++)
+            if (args->items[k]->kind == V_IDENT)
+                as_list_push(h->b, args->items[k]);
     }
+    /* labelled parameters: their keys (prepositions, an event's
+     * parameters, `given` labels) and the names they take */
+    if (labelled && labelled->kind == V_RECORD && labelled->n)
+        h->e = labelled;
     uint32_t nl = locals && (locals->kind == V_VECTOR || locals->kind == V_LIST) ? locals->n : 0;
     h->items = bb_calloc(nl ? nl : 1, sizeof *h->items, BB_TAG(as_obj *));
     for (uint32_t k = 0; k < nl; k++)
@@ -2105,6 +2170,83 @@ static as_obj *get_property(as_obj *ref, as_obj *c, as_obj *key)
     return cant_get(ref);
 }
 
+/* A filter's term with the examined object put in. */
+static as_obj *examine(as_obj *v, as_obj *x, int depth)
+{
+    if (as_is_examined(v))
+        return x;
+    if (!v || v->kind != V_REF || depth > 64)
+        return v;
+    as_obj *r = as_new(V_REF);
+    as_obj *keep = r->gc_next;
+    *r = *v;
+    r->gc_next = keep;
+    r->mark = 0;
+    r->a = examine(v->a, x, depth + 1);
+    return r;
+}
+
+/* Whether an element passes a filter's test (false with an error raised
+ * when it can't be told). */
+static bool passes(as_obj *t, as_obj *x, bool *out, int depth)
+{
+    if (!t || t->kind != V_REF || depth > 64) {
+        as_raise(asErrCantCoerce, t, "A filter's test isn't one.");
+        return false;
+    }
+    if (t->btype == REF_LOGICAL) {
+        bool a, b = false;
+        if (!passes(t->a, x, &a, depth + 1))
+            return false;
+        if (t->i == 0x43) {
+            *out = !a;
+            return true;
+        }
+        if ((t->i == 0x41 && !a) || (t->i == 0x42 && a)) {
+            *out = a;
+            return true;
+        }
+        if (!passes(t->b, x, &b, depth + 1))
+            return false;
+        *out = b;
+        return true;
+    }
+    as_obj *a = as_deref(examine(t->a, x, 0)), *b = as_deref(examine(t->b, x, 0));
+    if (!a || !b) {
+        /* an element without the property doesn't pass */
+        as_clear_error();
+        *out = false;
+        return true;
+    }
+    int c;
+    as_obj *r;
+    switch (t->i) {
+    case 0x38:
+    case 0x39:
+        *out = as_equal(a, b) == (t->i == 0x38);
+        return true;
+    case 0x3A: case 0x3B: case 0x3C: case 0x3D:
+        if (!compare(a, b, &c)) {
+            as_clear_error();
+            *out = false;
+            return true;
+        }
+        *out = t->i == 0x3A ? c > 0 : t->i == 0x3B ? c >= 0 : t->i == 0x3C ? c < 0 : c <= 0;
+        return true;
+    case 0x3E: case 0x3F: case 0x40: case 0x44:
+        r = t->i == 0x44 ? containment(b, a, 0) : containment(a, b, t->i == 0x40 ? 0 : t->i == 0x3E ? 1 : 2);
+        if (!r) {
+            as_clear_error();
+            *out = false;
+            return true;
+        }
+        *out = r->kind == V_BOOL && r->i;
+        return true;
+    }
+    as_raise(asErrUnsupported, t, "A filter's comparison we don't know.");
+    return false;
+}
+
 /* The value an object specifier on the script's own values names. */
 static as_obj *get_ref(as_obj *ref)
 {
@@ -2127,6 +2269,39 @@ static as_obj *get_ref(as_obj *ref)
         return as_app_get(ref);
     if (ref->btype == REF_PROPERTY)
         return get_property(ref, c, ref->b);
+    if (ref->btype == REF_FILTER) {
+        /* every x of c whose t, on the script's own values: those that pass */
+        as_obj *l = c->kind == V_LIST ? c : as_coerce(c, T("list"));
+        if (!l)
+            return NULL;
+        as_obj *r = as_list(l->n);
+        for (uint32_t i = 0; i < l->n; i++) {
+            bool keep;
+            if (!passes(ref->c, l->items[i], &keep, 0))
+                return NULL;
+            if (keep)
+                as_list_push(r, l->items[i]);
+        }
+        return r;
+    }
+    if (ref->btype == REF_RELATIVE) {
+        /* the element before or after one, by its index */
+        as_obj *base = ref->a;
+        uint32_t cls = ref->b && ref->b->kind == V_CONST ? (uint32_t)ref->b->code : T("cobj");
+        if (base && base->kind == V_REF && base->btype == REF_INDEX && cls != T("insl")) {
+            as_obj *bc = base->a ? as_deref(base->a) : NULL, *k = base->c ? as_deref(base->c) : NULL;
+            as_obj *els = bc ? elements(bc, cls == T("TEXT") || cls == T("ctxt") ? T("cha ") : cls) : NULL;
+            uint32_t i;
+            double d;
+            bool is_int;
+            if (els && k && k->kind != V_CONST && as_to_number(k, &d, &is_int) && index_of(k, els->n, &i)) {
+                bool prev = ref->c && ref->c->kind == V_CONST && ref->c->code == T("prev");
+                if (prev ? i > 0 : i + 1 < els->n)
+                    return els->items[prev ? i - 1 : i + 1];
+            }
+        }
+        return cant_get(ref);
+    }
     uint32_t cls = ref->b && ref->b->kind == V_CONST ? (uint32_t)ref->b->code : T("cobj");
     if (c->kind == V_TEXT && is_text_class(cls) && ref->btype == REF_RANGE) {
         /* text a thru b: characters a to b as one text */
@@ -2581,6 +2756,35 @@ static bool enter_as(as_obj *script, as_obj *me, as_obj *h, as_obj **args, uint3
     return true;
 }
 
+/* A handler entered by a command: its direct parameter and the labelled
+ * ones it names, each into its local (those not given stay undefined). */
+static bool enter_labelled(as_obj *owner, as_obj *me, as_obj *h, as_obj *direct, as_obj *params)
+{
+    if (h->i == 1)
+        return enter_as(owner, me, h, NULL, 0);
+    uint32_t n = h->n > 1 ? h->n : 1;
+    as_obj **args = bb_calloc(n, sizeof *args, BB_TAG(as_obj *));
+    uint32_t nargs = 0;
+    if (h->i == 2) {
+        args[0] = direct ? direct : as_undef();
+        nargs = 1;
+    }
+    for (uint32_t k = 0; h->e && k < h->e->n; k++) {
+        as_obj *v = params ? as_record_get(params, h->e->keys[k]) : NULL;
+        as_obj *nm = h->e->items[k];
+        for (uint32_t i = 0; v && nm && i < h->n; i++)
+            if (h->items[i] && key_eq(h->items[i], nm)) {
+                args[i] = v;
+                if (i + 1 > nargs)
+                    nargs = i + 1;
+                break;
+            }
+    }
+    bool ok = enter_as(owner, me, h, args, nargs);
+    bb_free(args);
+    return ok;
+}
+
 static bool enter(as_obj *script, as_obj *h, as_obj **args, uint32_t nargs)
 {
     return enter_as(script, script, h, args, nargs);
@@ -2639,49 +2843,120 @@ static uint32_t jump_target(frame *f)
     return (uint32_t)((int32_t)at + off);
 }
 
-static as_obj *make_ref(int form)
+bool as_is_examined(const as_obj *v) { return v && v->kind == V_VECTOR && v->btype == 19 && v->n == 0; }
+
+/* A range's boundary: an element of the container (word 2, end) as its
+ * index, else the value. */
+static as_obj *boundary(as_obj *v)
+{
+    if (v && v->kind == V_REF && !as_app_rooted(v)) {
+        if (v->btype == REF_INDEX && v->c)
+            return as_deref(v->c);
+        if (v->btype == REF_BEGINNING)
+            return as_int(1);
+        if (v->btype == REF_END)
+            return as_int(-1);
+        return as_deref(v);
+    }
+    return v;
+}
+
+static bool examined_in(const as_obj *v)
+{
+    for (int depth = 0; v && depth < 64; depth++) {
+        if (as_is_examined(v))
+            return true;
+        if (v->kind != V_REF)
+            return false;
+        v = v->a;
+    }
+    return false;
+}
+
+static as_obj *make_ref(int op)
 {
     as_obj *r = as_new(V_REF);
-    r->btype = (int16_t)form;
-    switch (form) {
-    case REF_PROPERTY:
+    switch (op) {
+    case 0x2C: /* a property */
+    case 0x2D: /* every */
+    case 0x2E: /* some */
+    case 0x37: /* middle */
+        r->btype = op == 0x2C ? REF_PROPERTY : op == 0x2D ? REF_EVERY : op == 0x2E ? REF_SOME : REF_MIDDLE;
         r->b = pop();
         r->a = pop();
         break;
-    case REF_EVERY:
-    case REF_SOME:
-    case REF_MIDDLE:
-        r->b = pop();
-        r->a = pop();
-        break;
-    case REF_INDEX:
-    case REF_KEY:
-    case REF_NAME:
-    case REF_RELATIVE:
+    case 0x2F: /* an index, or a name when the key is text */
         r->c = pop();
         r->b = pop();
         r->a = pop();
+        r->btype = r->c->kind == V_TEXT ? REF_NAME : REF_INDEX;
         break;
-    case REF_RANGE:
-        r->d = pop();
+    case 0x30: { /* a key form: ID, name or index */
+        as_obj *form = pop();
         r->c = pop();
         r->b = pop();
         r->a = pop();
+        uint32_t f = form->kind == V_CONST ? (uint32_t)form->code : 0;
+        r->btype = f == T("name") ? REF_NAME : f == T("indx") ? REF_INDEX : REF_KEY;
         break;
-    case REF_BEGINNING:
-    case REF_END:
+    }
+    case 0x31: /* a filter: whose */
+        r->btype = REF_FILTER;
+        r->c = pop();
         r->a = pop();
         break;
-    default:
-        return as_raise(asErrUnsupported, NULL, "Filtered references (whose) aren't supported yet.");
+    case 0x32: /* a range */
+        r->btype = REF_RANGE;
+        r->d = boundary(pop());
+        r->c = boundary(pop());
+        r->b = pop();
+        r->a = pop();
+        if (!r->c || !r->d)
+            return NULL;
+        return r;
+    case 0x33: /* before, after: an element next to one, or a location */
+    case 0x34:
+        r->btype = REF_RELATIVE;
+        r->b = pop();
+        r->a = pop();
+        r->c = as_const(op == 0x33 ? T("prev") : T("next"));
+        return r;
+    case 0x35:
+    case 0x36:
+        r->btype = op == 0x35 ? REF_BEGINNING : REF_END;
+        r->a = pop();
+        return r;
     }
     /* A key that is a specifier itself (item (count of x) of y) is
      * evaluated now, as AppleScript does. */
-    if (r->c && r->c->kind == V_REF && !as_app_rooted(r->c))
+    if (r->c && r->c->kind == V_REF && !as_app_rooted(r->c) && r->btype != REF_FILTER && !examined_in(r->c))
         r->c = as_deref(r->c);
-    if (r->d && r->d->kind == V_REF && !as_app_rooted(r->d))
-        r->d = as_deref(r->d);
+    if (r->btype != REF_FILTER && r->c == NULL && (op == 0x2F || op == 0x30))
+        return NULL;
     return r;
+}
+
+/* A filter's comparison or logical term (MakeComp). */
+static as_obj *make_test(uint8_t op)
+{
+    as_obj *t = as_new(V_REF);
+    t->i = op;
+    if (op == 0x43) {
+        t->btype = REF_LOGICAL;
+        t->a = pop();
+        return t;
+    }
+    t->b = pop();
+    t->a = pop();
+    if (op == 0x41 || op == 0x42) {
+        t->btype = REF_LOGICAL;
+        return t;
+    }
+    t->btype = REF_COMPARE;
+    /* the right side is a value, unless it is in the application too */
+    if (t->b->kind == V_REF && !as_app_rooted(t->b) && !examined_in(t->b))
+        t->b = as_deref(t->b);
+    return t->b ? t : NULL;
 }
 
 static as_obj *param_of(as_obj *params, uint32_t code)
@@ -2704,9 +2979,14 @@ static bool run_object(as_obj *direct, as_obj *params)
         if (!v)
             return false;
     }
-    if (v->kind == V_TEXT || (v->kind == V_DESC && v->code == T("TEXT")))
-        return as_raise(asErrCantCompile, v,
-                        "Blue Box's AppleScript runs compiled scripts but can't compile them yet.") != NULL;
+    if (v->kind == V_TEXT || (v->kind == V_DESC && v->code == T("TEXT"))) {
+        /* source: compiled, then run */
+        as_parse_error pe;
+        as_obj *c = as_compile(v->bytes, v->n, &pe);
+        if (!c)
+            return as_raise(pe.number, v, "%s", pe.message) != NULL;
+        v = c;
+    }
     if (v->kind != V_SCRIPT) {
         char sh[128];
         as_show(v, sh, sizeof sh);
@@ -2746,10 +3026,8 @@ static bool send_event(as_obj *event, as_obj *direct, as_obj *params, as_obj *ta
     if (target && target->kind == V_SCRIPT) {
         as_obj *owner = NULL;
         as_obj *h = find_event_handler_in(target, event->ev[0], event->ev[1], &owner);
-        if (h) {
-            as_obj *args[1] = { direct ? direct : as_undef() };
-            return enter_as(owner, target, h, args, h->i == 2 ? 1 : 0);
-        }
+        if (h)
+            return enter_labelled(owner, target, h, direct, params);
     }
     as_obj *r = as_command(event, direct, params, target);
     if (!r)
@@ -2801,7 +3079,7 @@ static bool message_send(frame *f, uint32_t li)
     as_obj *h = find_handler_in(script, name, &owner);
     if (!h)
         return not_understood(script, name);
-    return enter_as(owner, script, h, NULL, 0);
+    return enter_labelled(owner, script, h, direct, params);
 }
 
 static bool pop_args(frame *f, as_obj **args, int32_t *count)
@@ -2891,14 +3169,12 @@ static bool continue_op(frame *f, uint8_t op, uint32_t li)
         as_obj *owner = NULL, *h;
         if (name->kind == V_EVENT) {
             h = find_event_handler_in(parent, name->ev[0], name->ev[1], &owner);
-            if (h) {
-                as_obj *args[1] = { direct ? direct : as_undef() };
-                return enter_as(owner, f->me, h, args, h->i == 2 ? 1 : 0);
-            }
+            if (h)
+                return enter_labelled(owner, f->me, h, direct, params);
         } else {
             h = find_handler_in(parent, name, &owner);
             if (h)
-                return enter_as(owner, f->me, h, NULL, 0);
+                return enter_labelled(owner, f->me, h, direct, params);
         }
     }
     if (name->kind == V_EVENT && (name->ev[0] == T("aevt") || (name->ev[0] == T("misc") && name->ev[1] == T("idle")))) {
@@ -3354,13 +3630,14 @@ static bool step(frame *f)
     }
     case 0x13: { /* Consider: considering, then ignoring */
         operand(f);
-        as_obj *cons = pop();
-        pop();
+        as_obj *ign = pop(), *cons = pop();
         bool cs = considering_case();
-        if (cons->kind == V_LIST)
-            for (uint32_t i = 0; i < cons->n; i++)
-                if (cons->items[i]->kind == V_CONST && (uint32_t)cons->items[i]->code == T("case"))
-                    cs = true;
+        for (int k = 0; k < 2; k++) {
+            as_obj *l = k ? ign : cons;
+            for (uint32_t i = 0; l->kind == V_LIST && i < l->n; i++)
+                if (l->items[i]->kind == V_CONST && (uint32_t)l->items[i]->code == T("case"))
+                    cs = k == 0;
+        }
         block *bl = push_block(BLK_CONSIDER);
         bl->case_sensitive = cs;
         return true;
@@ -3471,7 +3748,14 @@ static bool step(frame *f)
         return positional_send(f, operand(f));
     case 0x2C: case 0x2D: case 0x2E: case 0x2F: case 0x30: case 0x31:
     case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37: /* MakeObjectAlias */
-        v = make_ref(op - 0x2C);
+        v = make_ref(op);
+        if (!v)
+            return false;
+        push(v);
+        return true;
+    case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E: case 0x3F:
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: /* MakeComp: a filter's terms */
+        v = make_test(op);
         if (!v)
             return false;
         push(v);
@@ -3854,6 +4138,73 @@ int32_t as_load_script(const uint8_t *data, size_t len, uint32_t *id_out)
     memcpy(ids[*id_out - 1].data, data, len);
     ids[*id_out - 1].len = len;
     return 0;
+}
+
+/* The source range of the last compile error (OSAScriptError's
+ * kOSAErrorRange): none after a run. */
+static struct {
+    bool set;
+    uint32_t start, end;
+} compile_range;
+
+bool as_error_range(uint32_t *start, uint32_t *end)
+{
+    *start = compile_range.start;
+    *end = compile_range.end;
+    return compile_range.set;
+}
+
+int32_t as_compile_script(const uint8_t *src, size_t n, uint32_t *id_inout)
+{
+    as_clear_error();
+    compile_range.set = false;
+    as_parse_error pe;
+    as_obj *s = as_compile(src, n, &pe);
+    if (!s) {
+        as_raise(pe.number, NULL, "%s", pe.message);
+        compile_range.set = true;
+        compile_range.start = pe.start;
+        compile_range.end = pe.end;
+        return pe.number;
+    }
+    /* Written as AppleScript writes it and read back: what runs is what is
+     * stored, and OSAStore has its data. */
+    char err[160];
+    size_t len;
+    uint8_t *data = as_fasdump(s, NULL, 0, &len, err, sizeof err);
+    as_obj *loaded = data ? as_fasload(data, len, err, sizeof err) : NULL;
+    if (!loaded) {
+        bb_free(data);
+        as_raise(asErrUnsupported, NULL, "The compiled script can't be written (%s).", err);
+        return asErrUnsupported;
+    }
+    uint32_t id = *id_inout && *id_inout <= nids && ids[*id_inout - 1].v ? *id_inout : 0;
+    if (id) {
+        /* compiled into an existing script ID: it is replaced */
+        as_unpin(ids[id - 1].v);
+        bb_free(ids[id - 1].data);
+        ids[id - 1].v = loaded;
+        as_pin(loaded);
+    } else {
+        id = new_id(loaded);
+    }
+    ids[id - 1].data = data;
+    ids[id - 1].len = len;
+    *id_inout = id;
+    return 0;
+}
+
+/* A script's source (decompiled), or a value as source; bb_host_malloc'd. */
+char *as_source_text(uint32_t id, size_t *len)
+{
+    as_obj *v = of_id(id);
+    if (!v)
+        return NULL;
+    char why[160];
+    char *s = as_source_of(v, len, why, sizeof why, false);
+    if (!s)
+        LOGF(LOG_UNIMPL, "AppleScript: can't decompile the script: %s\n", why);
+    return s;
 }
 
 const uint8_t *as_script_data(uint32_t id, size_t *len)

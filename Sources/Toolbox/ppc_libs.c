@@ -1502,32 +1502,6 @@ static void g_IsAntiAliasedTextEnabled(ppc_cpu *c)
     RETURN(aa_enabled);
 }
 
-/* IsCmdChar(event, test): a key-down or auto-key with the Command key,
- * whose key makes test with Shift up or down. */
-static void g_IsCmdChar(ppc_cpu *c)
-{
-    gaddr ev = R(0);
-    uint8_t want = (uint8_t)R(1);
-    int16_t what = ev ? (int16_t)rd16(ev) : 0;
-    uint16_t mods = ev ? rd16(ev + 14) : 0;
-    if ((what != 3 && what != 5) || !(mods & 0x0100)) {
-        RETURN(0);
-        return;
-    }
-    uint32_t msg = rd32(ev + 2);
-    if ((uint8_t)msg == want) {
-        RETURN(1);
-        return;
-    }
-    uint16_t key = (uint16_t)((msg >> 8) & 0x7F), hi = (uint16_t)((mods >> 8) & ~0x03); /* without Command and Shift */
-    for (int shift = 0; shift < 2; shift++)
-        if ((uint8_t)tb_KeyTranslate(0, (uint16_t)(key | (hi | (shift ? 2 : 0)) << 8), 0) == want) {
-            RETURN(1);
-            return;
-        }
-    RETURN(0);
-}
-
 /* getfnum(name, *num) and getfontname(num, name): C strings. */
 static void cs_getfnum(ppc_cpu *c) { with_pascals(c, "GetFNum", 1); }
 static void cs_getfontname(ppc_cpu *c) { with_pascal(c, "GetFontName", -1, 1); }
@@ -1605,7 +1579,7 @@ const ppc_export lib_exports[] = {
     { "DebuggerLockMemory", g_noErr }, { "DebuggerUnlockMemory", g_noErr },
     { "SleepQInstall", g_SleepQInstall }, { "SleepQRemove", g_SleepQRemove },
     { "SetAntiAliasedTextEnabled", g_SetAntiAliasedTextEnabled },
-    { "IsAntiAliasedTextEnabled", g_IsAntiAliasedTextEnabled }, { "IsCmdChar", g_IsCmdChar },
+    { "IsAntiAliasedTextEnabled", g_IsAntiAliasedTextEnabled },
     { "getfnum", cs_getfnum }, { "getfontname", cs_getfontname },
     { "LMGetHWCfgFlags", g_LMGetHWCfgFlags }, { "LMSetHWCfgFlags", g_LMSetHWCfgFlags },
     /* AppleScriptLib */

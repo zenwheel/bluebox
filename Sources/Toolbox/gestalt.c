@@ -160,7 +160,10 @@ void gestalt_init(void)
      * tracked); no PPC Toolbox or debugger support.  Solitaire Till Dawn
      * took the old lone bit for an older System. */
     gestalt_set(fourcc("os  "), 0x7F);
-    gestalt_set(fourcc("evnt"), 0x1);         /* Apple Event Manager present */
+    /* the Apple Event Manager present, with recording (Script Editor's Record
+     * button: the runs record each other, as_record.c) and the Object
+     * Support Library in the system */
+    gestalt_set(fourcc("evnt"), 0x7);
     /* What else System 7.1 answered, for the managers we provide. */
     gestalt_set(fourcc("vers"), 1);           /* Gestalt itself */
     gestalt_set(fourcc("scri"), 0x0710);      /* Script Manager */

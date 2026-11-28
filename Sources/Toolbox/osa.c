@@ -12,11 +12,14 @@
  * handlers, and stays open when the applet says so ('pref' 128), calling
  * the idle handler and running the quit handler at the end.
  */
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "as_internal.h"
+#include "as_parse.h"
 #include "tb_internal.h"
 
 #define T(s) fourcc(s)
@@ -83,7 +86,12 @@ static int32_t load_desc(gaddr desc, uint32_t *id)
     return err ? (err == asErrCorruptData ? -1702 : err) : noErr;
 }
 
-static int32_t script_error(int32_t err) { return err ? errOSAScriptError : noErr; }
+static int32_t script_error(int32_t err)
+{
+    if (err)
+        LOGF(LOG_UNIMPL, "AppleScript: the script stopped with error %d: %s\n", (int)err, as_error_message());
+    return err ? errOSAScriptError : noErr;
+}
 
 /* The handler for an Apple Event in a script (OSAExecuteEvent, OSADoEvent):
  * its direct parameter passed on. */
@@ -110,11 +118,134 @@ static int32_t execute_event(uint32_t context, gaddr evt, uint32_t *result)
     return script_error(err);
 }
 
-static int32_t cant_compile(void)
+/* Source text from a descriptor (TEXT, or styled text and the like
+ * coerced to it): bb_malloc'd. */
+static uint8_t *source_of_desc(gaddr desc, size_t *n)
 {
-    as_clear_error();
-    as_raise(asErrCantCompile, NULL, "Blue Box's AppleScript runs compiled scripts but can't compile them yet.");
-    return errOSAScriptError;
+    *n = 0;
+    gaddr text = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    gaddr src = desc;
+    bool coerced = false;
+    if (rd32(desc + AEDesc_descriptorType_off) != T("TEXT") && tb_AECoerceDesc(desc, (int32_t)T("TEXT"), text) == noErr) {
+        src = text;
+        coerced = true;
+    }
+    gaddr h = rd32(src + AEDesc_dataHandle_off);
+    uint8_t *b = NULL;
+    if (h && rd32(h)) {
+        int32_t len = tb_GetHandleSize(h);
+        b = bb_malloc((size_t)(len > 0 ? len : 1), BB_BYTES);
+        gget(b, rd32(h), (uint32_t)len);
+        *n = (size_t)len;
+    }
+    if (coerced)
+        tb_AEDisposeDesc(text);
+    tb_DisposePtr(text);
+    return b;
+}
+
+/* Source as styled text ('STXT': its text and a scrap style table), in
+ * AppleScript's styles: the language's keywords bold, the rest plain. */
+static bool keyword_word(const char *w, size_t n)
+{
+    static const char *const k[] = {
+        "after", "and", "as", "before", "beginning", "but", "by", "considering", "contains", "continue", "copy",
+        "div", "does", "else", "end", "equal", "equals", "error", "every", "exit", "false", "first", "from",
+        "get", "given", "global", "if", "ignoring", "in", "is", "it", "its", "last", "local", "me", "middle",
+        "mod", "my", "not", "of", "on", "or", "property", "prop", "reference", "repeat", "return", "script",
+        "set", "some", "tell", "the", "then", "thru", "through", "timeout", "times", "to", "transaction", "true",
+        "try", "until", "where", "while", "whose", "with", "without", NULL,
+    };
+    for (int i = 0; k[i]; i++)
+        if (strlen(k[i]) == n && !strncasecmp(k[i], w, n))
+            return true;
+    return false;
+}
+
+static int32_t styled_source(const char *src, size_t n, gaddr out)
+{
+    /* the runs: where each starts and whether it is bold */
+    uint32_t starts[4096];
+    uint8_t bold[4096];
+    uint32_t nruns = 0;
+    starts[0] = 0;
+    bold[0] = 0;
+    nruns = 1;
+    size_t i = 0;
+    bool in_str = false, in_comment = false;
+    while (i < n && nruns < 4094) {
+        unsigned char c = (unsigned char)src[i];
+        if (in_comment) {
+            if (c == '\r')
+                in_comment = false;
+            i++;
+            continue;
+        }
+        if (c == '"') {
+            in_str = !in_str;
+            i++;
+            continue;
+        }
+        if (!in_str && c == '-' && i + 1 < n && src[i + 1] == '-') {
+            in_comment = true;
+            continue;
+        }
+        if (!in_str && (isalpha(c) || c == '_')) {
+            size_t j = i;
+            while (j < n && (isalnum((unsigned char)src[j]) || src[j] == '_'))
+                j++;
+            uint8_t b = keyword_word(src + i, j - i);
+            if (b != bold[nruns - 1]) {
+                starts[nruns] = (uint32_t)i;
+                bold[nruns++] = b;
+            }
+            if (j < n && bold[nruns - 1]) {
+                starts[nruns] = (uint32_t)j;
+                bold[nruns++] = 0;
+            }
+            i = j;
+            continue;
+        }
+        i++;
+    }
+    uint32_t len = 2 + 20 * nruns;
+    uint8_t *styl = bb_malloc(len, BB_BYTES);
+    memset(styl, 0, len);
+    styl[0] = (uint8_t)(nruns >> 8);
+    styl[1] = (uint8_t)nruns;
+    for (uint32_t r = 0; r < nruns; r++) {
+        uint8_t *e = styl + 2 + 20 * r;
+        e[0] = (uint8_t)(starts[r] >> 24), e[1] = (uint8_t)(starts[r] >> 16);
+        e[2] = (uint8_t)(starts[r] >> 8), e[3] = (uint8_t)starts[r];
+        e[5] = 12;          /* scrpHeight */
+        e[7] = 10;          /* scrpAscent */
+        e[9] = 3;           /* scrpFont: Geneva */
+        e[10] = bold[r];    /* scrpFace */
+        e[13] = 10;         /* scrpSize */
+    }
+    int32_t err = tb_AECreateList(0, 0, 1, out);
+    gaddr item = tb_NewPtr(AEDesc_SIZEOF, false, true);
+    if (!err && !(err = put_desc(T("TEXT"), src, (uint32_t)n, item)))
+        err = tb_AEPutParamDesc(out, (int32_t)T("ktxt"), item), tb_AEDisposeDesc(item);
+    if (!err && !(err = put_desc(T("styl"), styl, len, item)))
+        err = tb_AEPutParamDesc(out, (int32_t)T("ksty"), item), tb_AEDisposeDesc(item);
+    tb_DisposePtr(item);
+    bb_free(styl);
+    if (!err)
+        wr32(out, T("STXT"));
+    return err;
+}
+
+/* OSACompile: source into a script ID (a new one, or the one given). */
+static int32_t compile_desc(gaddr desc, uint32_t *id)
+{
+    size_t n;
+    uint8_t *src = source_of_desc(desc, &n);
+    if (!src)
+        return errOSABadStorageType;
+    int32_t err = as_compile_script(src, n, id);
+    bb_free(src);
+    return err ? errOSAScriptError : noErr;
 }
 
 #define ARG(k) rd32(params + 4 + 4 * (k)) /* the arguments, the last one first */
@@ -461,9 +592,22 @@ static int32_t osa_call(int16_t what, gaddr params)
             const char *m = as_error_message();
             return put_desc(T("TEXT"), m, (uint32_t)strlen(m), out);
         }
-        if (sel == T("erng")) { /* the source range: we have no source */
-            uint8_t z[4] = { 0 };
-            return put_desc(T("null"), z, 0, out);
+        if (sel == T("erng")) { /* the source range of a compile error */
+            uint32_t start, end;
+            if (!as_error_range(&start, &end)) {
+                uint8_t z[4] = { 0 };
+                return put_desc(T("null"), z, 0, out);
+            }
+            int32_t err = tb_AECreateList(0, 0, 1, out);
+            gaddr item = tb_NewPtr(AEDesc_SIZEOF, false, true);
+            if (!err && !(err = put_short((int16_t)start, item)))
+                err = tb_AEPutParamDesc(out, (int32_t)T("srcs"), item), tb_AEDisposeDesc(item);
+            if (!err && !(err = put_short((int16_t)end, item)))
+                err = tb_AEPutParamDesc(out, (int32_t)T("srce"), item), tb_AEDisposeDesc(item);
+            tb_DisposePtr(item);
+            if (!err)
+                wr32(out, T("erng"));
+            return err;
         }
         return errOSABadSelector;
     }
@@ -484,6 +628,8 @@ static int32_t osa_call(int16_t what, gaddr params)
             v = !as_is_script(sid);
         else if (sel == T("best")) /* kOSAScriptBestType */
             v = T("scpt");
+        else if (sel == T("gsrc")) /* kOSACanGetSource: decompiled */
+            v = 1;
         /* the rest (kOSACanGetSource: we keep no source) are 0 */
         wr32(ARG(0), v);
         return noErr;
@@ -498,12 +644,62 @@ static int32_t osa_call(int16_t what, gaddr params)
         return noErr;
     case kOSASelectScriptingComponentName:
         return put_desc(T("TEXT"), "AppleScript", 11, ARG(0));
-    case kOSASelectGetSource:
-        return errOSASourceNotAvailable;
+    case kOSASelectGetSource: { /* (scriptID, desiredType, *resultingSourceData) */
+        size_t n;
+        char *src = as_source_text(ARG(2), &n);
+        if (!src)
+            return as_is_script(ARG(2)) ? errOSASourceNotAvailable : errOSAInvalidID;
+        uint32_t type = ARG(1);
+        if (type == T("STXT")) {
+            err = styled_source(src, n, ARG(0));
+            bb_host_free(src);
+            return err;
+        }
+        err = put_desc(T("TEXT"), src, (uint32_t)n, ARG(0));
+        bb_host_free(src);
+        if (!err && type && type != T("TEXT") && type != T("****") && type != T("null")) {
+            /* styled text and the like: AppleScript's text coerced */
+            gaddr c = tb_NewPtr(AEDesc_SIZEOF, false, true);
+            if (tb_AECoerceDesc(ARG(0), (int32_t)type, c) == noErr) {
+                tb_AEDisposeDesc(ARG(0));
+                for (uint32_t k = 0; k < AEDesc_SIZEOF; k++)
+                    wr8(ARG(0) + k, rd8(c + k));
+            }
+            tb_DisposePtr(c);
+        }
+        return err;
+    }
     case kOSASelectCompile: /* (sourceData, modeFlags, *previousAndResultingScriptID) */
-    case kOSASelectCompileExecute:
-    case kOSASelectDoScript:
-        return cant_compile();
+        id = rd32(ARG(0));
+        err = compile_desc(ARG(2), &id);
+        if (!err)
+            wr32(ARG(0), id);
+        return err;
+    case kOSASelectCompileExecute: { /* (sourceData, contextID, modeFlags, *resultingScriptValueID) */
+        err = compile_desc(ARG(3), &id);
+        if (err)
+            return err;
+        uint32_t r = 0;
+        err = as_run_script(id, &r);
+        as_dispose(id);
+        wr32(ARG(0), r);
+        return script_error(err);
+    }
+    case kOSASelectDoScript: { /* (sourceData, contextID, desiredType, modeFlags, *resultingText) */
+        err = compile_desc(ARG(4), &id);
+        if (err)
+            return err;
+        uint32_t r = 0;
+        err = as_run_script(id, &r);
+        as_dispose(id);
+        if (err)
+            return script_error(err);
+        text[0] = 0;
+        if (r)
+            as_display(r, text, sizeof text);
+        as_dispose(r);
+        return put_desc(T("TEXT"), text, (uint32_t)strlen(text), ARG(0));
+    }
     case kOSASelectCopyID: /* (fromID, *toID) */
         id = as_copy_id(ARG(1));
         wr32(ARG(0), id);
@@ -545,9 +741,39 @@ static int32_t osa_call(int16_t what, gaddr params)
         wr32(ARG(0), resume_refcon);
         return noErr;
     case kOSASelectSetDefaultTarget:
-    case kOSASelectStartRecording:
-    case kOSASelectStopRecording:
         return noErr;
+    case kOSASelectStartRecording: /* (*compiledScriptToModifyID) */
+        /* none given: a new (empty) script to record into */
+        id = ARG(0) ? rd32(ARG(0)) : 0;
+        if (!id || !as_is_script(id)) {
+            id = 0;
+            if (as_compile_script((const uint8_t *)"", 0, &id))
+                return errOSAScriptError;
+            if (ARG(0))
+                wr32(ARG(0), id);
+        }
+        return as_start_recording();
+    case kOSASelectStopRecording: { /* (compiledScriptID): what was recorded, compiled into it */
+        size_t n;
+        char *rec = as_stop_recording(&n);
+        if (!rec)
+            return noErr;
+        id = ARG(0);
+        /* added to the script's own statements */
+        size_t sn = 0;
+        char *src = as_is_script(id) ? as_source_text(id, &sn) : NULL;
+        uint8_t *all = bb_malloc(sn + n + 2, BB_BYTES);
+        if (src && sn) {
+            memcpy(all, src, sn);
+            all[sn++] = '\r';
+        }
+        memcpy(all + sn, rec, n);
+        bb_host_free(src);
+        bb_host_free(rec);
+        err = as_compile_script(all, sn + n, &id);
+        bb_free(all);
+        return err ? errOSAScriptError : noErr;
+    }
     case kOSASelectLoadExecute: { /* (scriptData, contextID, modeFlags, *resultingScriptValueID) */
         err = load_desc(ARG(3), &id);
         if (err)
@@ -946,6 +1172,17 @@ static void applet_component(cpu68k *c, uint16_t tw)
 enum { errOSAComponentMismatch = -1761 };
 static uint32_t ascr_component;
 
+/* The AppleScript component instance the generic component hands out
+ * (one, opened when first asked for). */
+static uint32_t ascr_ci;
+
+static uint32_t ascr_instance(void)
+{
+    if (!ascr_ci && ascr_component)
+        ascr_ci = components_open(ascr_component);
+    return ascr_ci;
+}
+
 static int32_t generic_call(int16_t what, gaddr params)
 {
     switch ((uint16_t)what) {
@@ -956,13 +1193,19 @@ static int32_t generic_call(int16_t what, gaddr params)
     case 0x1002: /* GSSSetDefaultScriptingComponent (scriptingSubType) */
         return ARG(0) == T("ascr") ? noErr : errOSAComponentMismatch;
     case 0x1003: { /* GSSGetScriptingComponent (scriptingSubType, *scriptingInstance) */
-        uint32_t ci = ARG(1) == T("ascr") && ascr_component ? components_open(ascr_component) : 0;
+        uint32_t ci = ARG(1) == T("ascr") ? ascr_instance() : 0;
         wr32(ARG(0), ci);
         return ci ? noErr : errOSAComponentMismatch;
     }
-    case 0x1005: /* GSSGenericToRealID (*theScriptID, *theExactComponent) */
+    case 0x1005: { /* GSSGenericToRealID (*theScriptID, *theExactComponent) */
+        /* one component: the IDs are the same, the component AppleScript */
+        uint32_t ci = ascr_instance();
+        if (ARG(0))
+            wr32(ARG(0), ci);
+        return ci ? noErr : errOSAComponentMismatch;
+    }
     case 0x1006: /* GSSRealToGenericID (theScriptID, theExactComponent) */
-        return noErr; /* one component: the IDs are the same */
+        return noErr;
     }
     return osa_call(what, params);
 }
@@ -985,9 +1228,15 @@ void osa_register(void)
 {
     as_reset();
     active_proc = active_refcon = send_proc = send_refcon = create_proc = create_refcon = resume_proc = resume_refcon = 0;
+    ascr_ci = 0;
     uint32_t osa = native_register(osa_component, "AppleScript", 0);
-    ascr_component = components_register_native(T("osa "), T("ascr"), T("appl"), osa);
-    components_register_native(T("osa "), T("scpt"), T("appl"), native_register(generic_component, "GenericScripting", 0));
+    /* what AppleScript says it can do (OSA.h's kOSASupports...): compiling,
+     * getting source, coercion, sending, recording, the convenience calls,
+     * dialects and event handling */
+    enum { kOSAComponentAll = 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0100 };
+    ascr_component = components_register_native_flags(T("osa "), T("ascr"), T("appl"), kOSAComponentAll, osa);
+    components_register_native_flags(T("osa "), T("scpt"), T("appl"), kOSAComponentAll,
+                                     native_register(generic_component, "GenericScripting", 0));
     components_register_native(T("aplt"), T("scpt"), T("appl"), native_register(applet_component, "AppletShell", 0));
     /* AppleScript 1.1 is here (gestaltAppleScriptVersion, gestaltAppleScriptAttr). */
     gestalt_set(T("ascv"), 0x01108000);

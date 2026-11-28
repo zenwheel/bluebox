@@ -28822,6 +28822,14 @@ static void ppcglue_IntlTokenize(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_IsCmdChar(ppc_cpu *c)
+{
+    gaddr a_event = (gaddr)c->gpr[3];
+    int16_t a_test = (int16_t)c->gpr[4];
+    c->gpr[3] = (uint32_t)(int32_t)(int8_t)tb_IsCmdChar(a_event, a_test);
+    c->pc = c->lr;
+}
+
 static void ppcglue_NFindWord(ppc_cpu *c)
 {
     gaddr a_textPtr = (gaddr)c->gpr[3];
@@ -43051,6 +43059,7 @@ const ppc_export ppc_exports[] = {
     {"IsAppearanceClient", ppcglue_IsAppearanceClient},
     {"IsAutoSlpControlDisabled", ppcglue_IsAutoSlpControlDisabled},
     {"IsAutomaticControlDragTrackingEnabledForWindow", ppcglue_IsAutomaticControlDragTrackingEnabledForWindow},
+    {"IsCmdChar", ppcglue_IsCmdChar},
     {"IsControlActive", ppcglue_IsControlActive},
     {"IsControlDragTrackingEnabled", ppcglue_IsControlDragTrackingEnabled},
     {"IsControlHilited", ppcglue_IsControlHilited},

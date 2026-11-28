@@ -318,11 +318,11 @@ extension BlueBox {
             b.op(AS.ret)
             #expect(run(b.done(), lits).error == -48)
 
-            // run script "return 1": source text, and no compiler.
+            // run script "return 1": source text, compiled and run.
             let c = AS.Asm()
             c.op(AS.pushLit | 10, AS.push0, AS.messageSend); c.word(9)
             c.op(AS.ret)
-            #expect(run(c.done(), lits).error == -2741)
+            #expect(run(c.done(), lits).error == 0)
 
             // run script file "Counter Script": loaded and run (n was 2 when stored).
             let d = AS.Asm()

@@ -140,6 +140,25 @@ static void emit(tokenizer *t, int16_t token, uint32_t at, uint32_t n)
     wr32(tb + 16, count + 1);
 }
 
+/* IsCmdChar(event, test): a key-down or auto-key with the Command key,
+ * whose key makes test with Shift up or down. */
+int8_t tb_IsCmdChar(gaddr ev, int16_t test)
+{
+    uint8_t want = (uint8_t)test;
+    int16_t what = ev ? (int16_t)rd16(ev) : 0;
+    uint16_t mods = ev ? rd16(ev + 14) : 0;
+    if ((what != 3 && what != 5) || !(mods & 0x0100))
+        return false;
+    uint32_t msg = rd32(ev + 2);
+    if ((uint8_t)msg == want)
+        return true;
+    uint16_t key = (uint16_t)((msg >> 8) & 0x7F), hi = (uint16_t)((mods >> 8) & ~0x03); /* without Command and Shift */
+    for (int shift = 0; shift < 2; shift++)
+        if ((uint8_t)tb_KeyTranslate(0, (uint16_t)(key | (hi | (shift ? 2 : 0)) << 8), 0) == want)
+            return true;
+    return false;
+}
+
 int16_t tb_IntlTokenize(gaddr tb)
 {
     if (!tb)

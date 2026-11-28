@@ -1745,6 +1745,7 @@ int16_t tb_IsAliasFile(gaddr fileFSSpec, gaddr aliasFileFlag, gaddr folderFlag);
 int8_t tb_IsAppearanceClient(gaddr process);
 int8_t tb_IsAutoSlpControlDisabled(void);
 int32_t tb_IsAutomaticControlDragTrackingEnabledForWindow(gaddr theWindow, gaddr tracks);
+int8_t tb_IsCmdChar(gaddr event, int16_t test);
 int8_t tb_IsControlActive(gaddr control);
 int32_t tb_IsControlDragTrackingEnabled(gaddr theControl, gaddr tracks);
 int8_t tb_IsControlHilited(gaddr control);

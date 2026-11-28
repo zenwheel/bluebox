@@ -2612,6 +2612,9 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
         set_desc(reply, T("null"), 0);
     if (desc_type(evt) != T("aevt") || shape(desc_handle(evt)) != RECORD)
         return errAENotAEDesc;
+    /* A program's own events go to the runs recording them too. */
+    if (to_self(evt))
+        as_record_sent(evt, send_mode);
     /* Sent for a recording process only: nothing records here, and it is
      * never executed.  PowerPlant's windows send Close this way and then
      * delete themselves; executing it deleted them twice. */

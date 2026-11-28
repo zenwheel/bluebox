@@ -2668,6 +2668,7 @@ const cfm68k_arg_count cfm68k_arg_counts[] = {
     {"IsAppearanceClient", 1},
     {"IsAutoSlpControlDisabled", 0},
     {"IsAutomaticControlDragTrackingEnabledForWindow", 2},
+    {"IsCmdChar", 2},
     {"IsControlActive", 1},
     {"IsControlDragTrackingEnabled", 2},
     {"IsControlHilited", 1},
