@@ -1120,6 +1120,7 @@ bool cfm_ppc_cpu(void); /* the PowerPC processor, set up when first needed */
 int ot_kernel_register(const char *name, gaddr install_info);
 void ot_kernel_poll(void);
 void gestalt_powerpc(void);
+void system_vers_refresh(void);
 const char *fm_system_folder_host(void);
 /* The Finder's run: the Finder and the files it checks for in the System
  * Folder (finder.c). */

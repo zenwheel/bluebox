@@ -40,8 +40,10 @@ void gestalt_set(uint32_t selector, uint32_t value)
 void gestalt_override(uint32_t selector, uint32_t value)
 {
     gestalt_set(selector, value);
-    if (selector == fourcc("sysv"))
+    if (selector == fourcc("sysv")) {
         wr16(LM_SysVersion, (uint16_t)value);
+        system_vers_refresh();
+    }
     for (unsigned i = 0; i < noverrides; i++)
         if (overrides[i].selector == selector) {
             overrides[i].value = value;
@@ -349,6 +351,7 @@ void gestalt_powerpc(void)
     }
     for (unsigned i = 0; i < noverrides; i++)
         gestalt_override(overrides[i].selector, overrides[i].value);
+    system_vers_refresh();
 }
 
 static int16_t gestalt_lookup(int32_t selector, uint32_t *responsep)

@@ -435,6 +435,55 @@ static void defproc_stub(uint8_t out[8], native_fn fn, const char *name)
     memcpy(out, s, 8);
 }
 
+/* A 'vers' resource for a system version in Gestalt's BCD ($0922 is
+ * 9.2.2): what a System file's 'vers' 1 said, which About This Computer
+ * shows after "Mac OS". */
+static size_t system_vers(uint16_t v, uint8_t out[64])
+{
+    char ver[16];
+    unsigned major = (v >> 8) & 0xFF, minor = (v >> 4) & 0xF, bug = v & 0xF;
+    major = (major >> 4) * 10 + (major & 0xF);
+    if (bug)
+        snprintf(ver, sizeof ver, "%u.%u.%u", major, minor, bug);
+    else
+        snprintf(ver, sizeof ver, "%u.%u", major, minor);
+    char longv[48];
+    snprintf(longv, sizeof longv, "%s, Blue Box", ver);
+    size_t n = 0;
+    out[n++] = (uint8_t)(v >> 8);   /* major revision (BCD) */
+    out[n++] = (uint8_t)v;          /* minor and bug-fix revisions */
+    out[n++] = 0x80;                /* final */
+    out[n++] = 0;                   /* prerelease */
+    out[n++] = 0;                   /* region: U.S. */
+    out[n++] = 0;
+    out[n++] = (uint8_t)strlen(ver);
+    memcpy(out + n, ver, strlen(ver));
+    n += strlen(ver);
+    out[n++] = (uint8_t)strlen(longv);
+    memcpy(out + n, longv, strlen(longv));
+    n += strlen(longv);
+    return n;
+}
+
+/* The System file's 'vers' 1 follows Gestalt's 'sysv', which changes
+ * after the file is made (a PowerPC program's run answers 9.2.2). */
+void system_vers_refresh(void)
+{
+    if (!rd32(LM_SysMapHndl))
+        return;
+    int16_t cur = tb_CurResFile();
+    tb_UseResFile((int16_t)rd16(LM_SysMap));
+    gaddr h = tb_Get1Resource((int32_t)fourcc("vers"), 1);
+    tb_UseResFile(cur);
+    if (!h)
+        return;
+    uint8_t v[64];
+    size_t n = system_vers((uint16_t)gestalt_value(fourcc("sysv"), 0x0710), v);
+    tb_SetHandleSize(h, (int32_t)n);
+    if (rd32(h) && tb_GetHandleSize(h) == (int32_t)n)
+        gput(rd32(h), v, (uint32_t)n);
+}
+
 static bool open_system_file(void)
 {
     uint8_t wdef0[8], wdef124[8], mdef0[8], cdef0[8], cdef1[8], cdef63[8], ldef0[8], ldefcp[8], mbdf0[8];
@@ -505,6 +554,11 @@ static bool open_system_file(void)
     n = da_system_resources(specs, n, 512);
     /* What was added to it since (SimpleSound's recordings). */
     n = da_system_additions(specs, n, 512);
+    /* Which system this is ('vers' 1, kept as Gestalt's 'sysv' changes). */
+    uint8_t vers1[64];
+    size_t vers1_len = system_vers((uint16_t)gestalt_value(fourcc("sysv"), 0x0710), vers1);
+    if (n < 512)
+        specs[n++] = (rsrc_spec){ fourcc("vers"), 1, NULL, RES_SYS_HEAP, vers1, (uint32_t)vers1_len };
     /* A theme's own Finder and system icons replace ours. */
     theme_system_icons(specs, &n, 512);
     uint8_t *fork;

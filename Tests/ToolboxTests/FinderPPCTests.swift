@@ -179,6 +179,32 @@ extension BlueBox {
             #expect(gestalt_value(fourCC("rram"), 0) == ram) // Built-in Memory
         }
 
+        /// About This Computer's "Mac OS 9.2.2": Mac OS 8.1's Finder sets
+        /// CurMap to 0 with LMSetCurMap and calls Get1Resource for the
+        /// System file's 'vers' 1, which says the version Gestalt does.
+        @Test func theSystemsVersion() {
+            launchTestApp()
+            let saved = tb_CurResFile()
+            defer { tb_UseResFile(saved) }
+            wr16(UInt32(LM_CurMap), 0)
+            let h = tb_Get1Resource(Int32(bitPattern: fourCC("vers")), 1)
+            #expect(h != 0)
+            guard h != 0 else { return }
+            let sysv = gestalt_value(fourCC("sysv"), 0)
+            #expect(UInt32(rd16(rd32(h))) == sysv)
+            let short = (0..<Int(rd8(rd32(h) + 6))).map { Character(UnicodeScalar(rd8(rd32(h) + 7 + UInt32($0)))) }
+            let want = sysv & 0xF != 0
+                ? "\(sysv >> 8 & 0xF).\(sysv >> 4 & 0xF).\(sysv & 0xF)" : "\(sysv >> 8 & 0xF).\(sysv >> 4 & 0xF)"
+            #expect(String(short) == want)
+            // and it follows a change of 'sysv'
+            gestalt_set(fourCC("sysv"), 0x0810)
+            system_vers_refresh()
+            #expect(rd16(rd32(h)) == 0x0810)
+            #expect(rd8(rd32(h) + 6) == 3) // "8.1"
+            gestalt_set(fourCC("sysv"), sysv)
+            system_vers_refresh()
+        }
+
         @Test func theDesktopsPrivateTrapCalls() {
             launchTestApp()
             #expect(tb_DMDesktopClick(0) == 0)

@@ -248,10 +248,14 @@ static bool name_matches(gaddr maph, uint32_t r, gaddr pname)
     return true;
 }
 
-/* The map to start a search from: CurMap, or the top if CurMap is unknown. */
+/* The map to start a search from: CurMap, or the top if CurMap is unknown.
+ * CurMap 0 is the System file, as a refnum of 0 is everywhere else (Mac OS
+ * 8.1's Finder sets it with LMSetCurMap(0) for the System's 'vers' 1). */
 static gaddr cur_map(void)
 {
     int16_t cur = (int16_t)rd16(LM_CurMap);
+    if (cur == 0)
+        cur = sys_refnum;
     for (gaddr h = rd32(LM_TopMapHndl); h; h = map_next(h))
         if (map_refnum(h) == cur)
             return h;

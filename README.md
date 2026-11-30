@@ -651,7 +651,8 @@ put away, so it can close what it has open there or say it is busy with
 it. Get Info's Locked is the host
 file's own lock (Locked in the macOS Finder too), the label names and
 colours set in the Labels control panel are kept, and About This Macintosh
-(About This Computer in Mac OS 8 and 9) shows the machine, the largest
+(About This Computer in Mac OS 8 and 9) shows the machine, the system's
+version (the one Gestalt gives, Mac OS 9.2.2 with a PowerPC Finder), the largest
 unused block, what the system uses and a bar for each other running
 program, with the partition and memory in use it reports. Get Info on a
 PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
@@ -659,9 +660,11 @@ the note on how much less it would need with virtual memory on.
 Control-click in Mac OS 8's and 9's Finders (and in programs that offer
 them) brings up the contextual menu, kept on the screen; Contextual Menu
 Items plug-ins are SOM objects, which Blue Box can't load, so they add
-nothing. Folders spring open under a drag held over them, Duplicate copies
-(in 8.1 the copy isn't selected afterwards yet), and Find needs Apple's
-Find File or Sherlock, as on a Mac without them. The Finder answers scripts
+nothing. Folders spring open under a drag held over them, a document
+dropped on an application's icon opens in it (the application starts as a
+run of its own with the document), Duplicate copies and leaves the original
+selected (Mac OS 8's and 9's Finders do; System 7's selects the copy), and
+Find needs Apple's Find File or Sherlock, as on a Mac without them. The Finder answers scripts
 too (see [Apple events](#scripting-classic-programs-from-macos)).
 
 Every program, the Finder included, is its own Blue Box run, a host
@@ -1795,10 +1798,8 @@ The things a user might expect that aren't there yet, one line each;
   half is built but untried.
 - **Mac OS X programs** that load Mac OS X's own frameworks (Mach-O code)
   don't run; Carbon programs that use only CarbonLib do (M20).
-- **The Finder:** Contextual Menu Items plug-ins (SOM objects) add nothing;
-  Mac OS 8.1's Duplicate doesn't select the copy; dropping a document on an
-  application's icon in Finder 8.1 opens nothing yet (double-clicking
-  works) (M16, M21).
+- **The Finder:** Contextual Menu Items plug-ins (SOM objects) add nothing
+  (M21).
 - **Hand checks still wanted** for the interactive parts of programs side by
   side (activation, the Application menu with a real Finder, drags between
   two runs' windows), for scripting bundles and Blue Box.app from macOS,
