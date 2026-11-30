@@ -90,11 +90,21 @@ static void nl(pctx *p)
 /* ---------------------------------------------------------------------- */
 /* Names */
 
-static void code4(char out[5], uint32_t c)
+/* A four-character code as raw forms write it; one with bytes that
+ * can't be written as text (a nul, a control character, «, ») as $ and
+ * eight hex digits, which the compiler reads back. */
+static void code4(char out[10], uint32_t c)
 {
-    for (int i = 0; i < 4; i++)
-        out[i] = (char)(c >> (24 - 8 * i));
+    bool plain = true;
+    for (int i = 0; i < 4; i++) {
+        uint8_t b = (uint8_t)(c >> (24 - 8 * i));
+        if (b < 0x20 || b == 0x7F || b == 0xC7 || b == 0xC8 || (i == 0 && b == '$'))
+            plain = false;
+        out[i] = (char)b;
+    }
     out[4] = 0;
+    if (!plain)
+        snprintf(out, 10, "$%08X", (unsigned)c);
 }
 
 static const char *const reserved[] = {
@@ -116,8 +126,15 @@ static bool ident_char(unsigned char c, bool first)
 
 /* A user identifier, in bars when it isn't one AppleScript would read
  * as such. */
+static void put_code(pctx *p, uint64_t code, int kinds);
+
 static void put_ident(pctx *p, const as_obj *id)
 {
+    if (id && id->kind == V_CONST && !(id->code >> 32)) {
+        /* a parameter named as a term is (on f(name)): the term */
+        put_code(p, id->code, TKM(TK_PROP) | TKM(TK_CLASS));
+        return;
+    }
     if (!id || (id->kind != V_IDENT && id->kind != V_TEXT)) {
         char m[64];
         snprintf(m, sizeof m, "a name that isn't one (%d)", id ? id->kind : -1);
@@ -156,7 +173,7 @@ static void put_code(pctx *p, uint64_t code, int kinds)
             puts_(p->out, e->shown);
             return;
         }
-        char a[5], b[5];
+        char a[10], b[10];
         code4(a, (uint32_t)(code >> 32));
         code4(b, (uint32_t)code);
         putf(p->out, "\xC7" "constant %s%s\xC8", a, b);
@@ -173,7 +190,7 @@ static void put_code(pctx *p, uint64_t code, int kinds)
         puts_(p->out, e->shown);
         return;
     }
-    char a[5];
+    char a[10];
     code4(a, (uint32_t)code);
     putf(p->out, "\xC7" "class %s\xC8", a);
 }
@@ -248,7 +265,7 @@ static void put_value(pctx *p, as_obj *v, int depth)
         pfail(p, "a value nested too deeply");
         return;
     }
-    char c[5];
+    char c[10];
     switch (v->kind) {
     case V_INT:
         putf(p->out, "%d", v->i);
@@ -495,7 +512,7 @@ static void property_ref(pctx *p, as_node *prop, int depth)
         } else if (prop->v->code < 0x10000) {
             putf(p->out, "\xC7" "symbol %u\xC8", (unsigned)prop->v->code);
         } else {
-            char c[5];
+            char c[10];
             code4(c, (uint32_t)prop->v->code);
             putf(p->out, "\xC7" "property %s\xC8", c);
         }
@@ -561,7 +578,7 @@ static void send_params(pctx *p, as_node *n, uint32_t first, const as_term *ev, 
             if (pt) {
                 puts_(p->out, pt->shown);
             } else {
-                char c[5];
+                char c[10];
                 code4(c, (uint32_t)k->v->code);
                 putf(p->out, "\xC7" "class %s\xC8", c);
             }
@@ -586,7 +603,7 @@ static void command(pctx *p, as_node *n, int depth)
     if (t) {
         puts_(p->out, t->shown);
     } else {
-        char a[5], b[5];
+        char a[10], b[10];
         code4(a, ev->ev[0]);
         code4(b, ev->ev[1]);
         putf(p->out, "\xC7" "event %s%s\xC8", a, b);
@@ -594,7 +611,21 @@ static void command(pctx *p, as_node *n, int depth)
     as_node *direct = n->kids[0];
     if (!is_op(direct, 0x2A)) {
         puts_(p->out, " ");
+        size_t at = p->out->n;
         sub(p, direct, P_CAT, depth);
+        /* «class x» 1 of y after an event taking no direct parameter
+         * would read as a parameter's label and its value */
+        bool bare = is_op(direct, 0xE0);
+        if (!bare && (!t || t->ev[3] == T("null")) && p->out->n - at > 7 && !memcmp(p->out->b + at, "\xC7" "class ", 7)) {
+            size_t len = p->out->n - at;
+            char *tmp = bb_host_malloc(len);
+            memcpy(tmp, p->out->b + at, len);
+            p->out->n = at;
+            puts_(p->out, "(");
+            put(p->out, tmp, len);
+            puts_(p->out, ")");
+            bb_host_free(tmp);
+        }
     }
     send_params(p, n, 1, t, depth);
 }
@@ -1285,7 +1316,7 @@ static void handler_name(pctx *p, as_obj *name)
     if (t)
         puts_(p->out, t->shown);
     else {
-        char a[5], b[5];
+        char a[10], b[10];
         code4(a, name->ev[0]);
         code4(b, name->ev[1]);
         putf(p->out, "\xC7" "event %s%s\xC8", a, b);
@@ -1352,7 +1383,7 @@ static void handler_def(pctx *p, as_obj *h, int depth)
                 if (pt)
                     puts_(o, pt->shown);
                 else {
-                    char c[5];
+                    char c[10];
                     code4(c, (uint32_t)key->code);
                     putf(o, "given \xC7" "class %s\xC8:", c);
                 }
@@ -1373,8 +1404,11 @@ static void handler_def(pctx *p, as_obj *h, int depth)
     for (uint32_t i = nparams; i < h->n; i++) {
         bool labelled = false;
         for (uint32_t k = 0; h->e && k < h->e->n; k++)
-            if (h->items[i] && h->e->items[k]->n == h->items[i]->n &&
-                !strncasecmp((const char *)h->e->items[k]->bytes, (const char *)h->items[i]->bytes, h->items[i]->n))
+            if (h->items[i] && h->e->items[k]->kind == h->items[i]->kind &&
+                (h->items[i]->kind == V_CONST ? h->e->items[k]->code == h->items[i]->code
+                                              : h->e->items[k]->n == h->items[i]->n &&
+                                                    !strncasecmp((const char *)h->e->items[k]->bytes,
+                                                                 (const char *)h->items[i]->bytes, h->items[i]->n)))
                 labelled = true;
         if (labelled)
             continue;

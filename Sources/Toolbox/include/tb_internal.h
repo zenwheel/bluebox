@@ -1512,6 +1512,10 @@ gaddr ctl_drag_receive_handler(void);
 bool cfm_launch(const char *app_path, char *err, size_t errlen);
 bool cfm_app_fragment_loadable(const char *path);
 bool cfm_load_library_file(const char *path, char *err, size_t errlen);
+/* Third-party scripting additions' handlers, for what nothing else
+ * handles: an event, a coercion (as_osax.c; *found says one had it). */
+int16_t osax_dispatch_event(gaddr evt, gaddr reply, uint32_t cls, uint32_t id, bool *found);
+int16_t osax_coerce_desc(gaddr desc, uint32_t to, gaddr out, bool *found);
 int cfm_library_load(const char *name, char *err, size_t errlen);
 /* A plug-in's file loaded as its host loads it (GetDiskFragment): the
  * library its 'cfrg' names, its init routine run, refused when a library

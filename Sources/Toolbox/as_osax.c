@@ -1225,11 +1225,20 @@ static bool obj_spec(as_obj *ref, gaddr out)
             ok = be32_desc(T("enum"), ref->c && ref->c->kind == V_CONST ? (uint32_t)ref->c->code : T("next"), seld);
             break;
         case REF_RANGE: {
-            /* a range record of two specifiers on the container */
-            as_obj s1 = { .kind = V_REF, .btype = REF_INDEX, .a = as_null(), .b = ref->b, .c = ref->c };
-            as_obj s2 = { .kind = V_REF, .btype = REF_INDEX, .a = as_null(), .b = ref->b, .c = ref->d };
+            /* a range record of two specifiers in the current container
+             * (typeCurrentContainer, as Inside Macintosh: Interapplication
+             * Communication has formRange's boundaries): elements by
+             * index or name, or an element of its own (from word 2 to
+             * paragraph 3) */
+            as_obj ccnt = { .kind = V_DESC, .code = T("ccnt") };
+            as_obj s1 = { .kind = V_REF, .btype = ref->c && ref->c->kind == V_TEXT ? REF_NAME : REF_INDEX, .a = &ccnt,
+                          .b = ref->b, .c = ref->c };
+            as_obj s2 = { .kind = V_REF, .btype = ref->d && ref->d->kind == V_TEXT ? REF_NAME : REF_INDEX, .a = &ccnt,
+                          .b = ref->b, .c = ref->d };
             gaddr d1 = new_desc(), d2 = new_desc();
-            ok = to_desc(&s1, d1) && to_desc(&s2, d2) && tb_AECreateList(0, 0, 1, seld) == noErr &&
+            ok = (ref->c && ref->c->kind == V_REF ? to_desc(ref->c, d1) : to_desc(&s1, d1)) &&
+                 (ref->d && ref->d->kind == V_REF ? to_desc(ref->d, d2) : to_desc(&s2, d2)) &&
+                 tb_AECreateList(0, 0, 1, seld) == noErr &&
                  put_key(seld, T("star"), d1) && put_key(seld, T("stop"), d2);
             if (ok)
                 wr32(seld, T("rang"));
@@ -1271,6 +1280,12 @@ static bool to_desc(as_obj *v, gaddr out)
     case V_BOOL:
         b[0] = v->i ? 1 : 0;
         return make_desc(T("bool"), b, 1, out);
+    case V_DATE: { /* a long date time: seconds since 1904 */
+        int64_t secs = (int64_t)floor(v->r);
+        for (int i = 0; i < 8; i++)
+            b[i] = (uint8_t)((uint64_t)secs >> (56 - 8 * i));
+        return make_desc(T("ldt "), b, 8, out);
+    }
     case V_CONST:
         if (v->code >> 32)
             return be32_desc(T("enum"), (uint32_t)v->code, out);
@@ -1317,6 +1332,115 @@ static bool to_desc(as_obj *v, gaddr out)
     default:
         return false;
     }
+}
+
+bool as_to_desc(as_obj *v, gaddr out) { return v && to_desc(v, out); }
+
+static as_obj *record_get(as_obj *rec, uint32_t key)
+{
+    for (uint32_t i = 0; rec && rec->kind == V_RECORD && i < rec->n; i++)
+        if (rec->keys[i]->kind == V_CONST && rec->keys[i]->code == key)
+            return rec->items[i];
+    return NULL;
+}
+
+static bool is_current_container(as_obj *v)
+{
+    return !v || v->kind == V_NULL || v->kind == V_MISSING || (v->kind == V_DESC && v->code == T("ccnt"));
+}
+
+/* A range's boundary read back: an element of the range's class in the
+ * current container is its key, another element stays a reference. */
+static as_obj *range_boundary(as_obj *b, as_obj *cls)
+{
+    if (b && b->kind == V_REF && (b->btype == REF_INDEX || b->btype == REF_NAME) && is_current_container(b->a) &&
+        b->b && cls && b->b->kind == V_CONST && cls->kind == V_CONST && b->b->code == cls->code)
+        return b->c;
+    if (b && b->kind == V_REF && is_current_container(b->a))
+        b->a = NULL;
+    return b;
+}
+
+/* Whether a value is the examined object or one of its elements or
+ * properties (name of it). */
+static bool of_examined(as_obj *v)
+{
+    for (int depth = 0; v && depth < 64; depth++, v = v->a) {
+        if (as_is_examined(v))
+            return true;
+        if (v->kind != V_REF)
+            return false;
+    }
+    return false;
+}
+
+/* A comparison or logical descriptor (read as a record of its class) as
+ * a filter's test: REF_COMPARE and REF_LOGICAL as the writer makes them. */
+static as_obj *test_from(as_obj *v, int depth)
+{
+    if (!v || v->kind != V_RECORD || depth > 32)
+        return NULL;
+    as_obj *cls = record_get(v, T("pcls"));
+    uint32_t c = cls && cls->kind == V_CONST ? (uint32_t)cls->code : 0;
+    as_obj *t = as_new(V_REF);
+    if (c == T("logi")) {
+        as_obj *op = record_get(v, T("logc")), *terms = record_get(v, T("term"));
+        uint32_t o = op && op->kind == V_CONST ? (uint32_t)op->code : 0;
+        if (!terms || terms->kind != V_LIST || !terms->n)
+            return NULL;
+        t->btype = REF_LOGICAL;
+        t->i = o == T("AND ") ? 0x41 : o == T("OR  ") ? 0x42 : o == T("NOT ") ? 0x43 : 0;
+        if (!t->i)
+            return NULL;
+        t->a = test_from(terms->items[0], depth + 1);
+        /* and, or of more than two terms: nested, as AppleScript reads them */
+        as_obj *rest = NULL;
+        for (uint32_t i = terms->n; t->i != 0x43 && i-- > 1;) {
+            as_obj *term = test_from(terms->items[i], depth + 1);
+            if (!term)
+                return NULL;
+            if (!rest) {
+                rest = term;
+            } else {
+                as_obj *n = as_new(V_REF);
+                n->btype = REF_LOGICAL;
+                n->i = t->i;
+                n->a = term;
+                n->b = rest;
+                rest = n;
+            }
+        }
+        t->b = rest;
+        if (!t->a || (t->i != 0x43 && !t->b))
+            return NULL;
+        /* not (a = b) is a ≠ b */
+        if (t->i == 0x43 && t->a->btype == REF_COMPARE && t->a->i == 0x38) {
+            t->a->i = 0x39;
+            return t->a;
+        }
+        return t;
+    }
+    if (c != T("cmpd"))
+        return NULL;
+    static const char *const ops[] = { "=   ", "", ">   ", ">=  ", "<   ", "<=  ", "bgwt", "ends", "cont" };
+    as_obj *op = record_get(v, T("relo"));
+    uint32_t o = op && op->kind == V_CONST ? (uint32_t)op->code : 0;
+    t->btype = REF_COMPARE;
+    for (int k = 0; k < 9; k++)
+        if (ops[k][0] && o == T(ops[k]))
+            t->i = 0x38 + k;
+    if (!t->i)
+        return NULL;
+    t->a = record_get(v, T("obj1"));
+    t->b = record_get(v, T("obj2"));
+    /* "abc" contains name of it: name of it is in "abc", as written */
+    if (t->i == 0x40 && of_examined(t->b) && !of_examined(t->a)) {
+        as_obj *x = t->a;
+        t->a = t->b;
+        t->b = x;
+        t->i = 0x44;
+    }
+    return t->a && t->b ? t : NULL;
 }
 
 /* An object specifier or insertion location descriptor as a reference
@@ -1384,7 +1508,27 @@ static as_obj *spec_from_desc(gaddr desc, int depth)
             ok = seld != NULL;
         } else if (f == T("rele")) {
             r->btype = REF_RELATIVE;
-            r->c = seld;
+            r->c = seld && seld->kind == V_CONST ? as_const((uint32_t)seld->code) : seld; /* prev, next */
+        } else if (f == T("rang") && seld && seld->kind == V_RECORD) {
+            /* formRange: its boundaries, a key when one is an element of the
+             * class in the current container */
+            r->btype = REF_RANGE;
+            r->c = range_boundary(record_get(seld, T("star")), r->b);
+            r->d = range_boundary(record_get(seld, T("stop")), r->b);
+            ok = r->c && r->d;
+        } else if (f == T("test") && seld) {
+            /* formTest: every element of the class that passes */
+            as_obj *t = test_from(seld, 0);
+            as_obj *every = as_new(V_REF);
+            every->btype = REF_EVERY;
+            every->b = r->b;
+            every->a = from;
+            r->btype = REF_FILTER;
+            r->a = every;
+            r->b = NULL;
+            r->c = t;
+            from = every;
+            ok = t != NULL;
         } else {
             ok = false;
         }
@@ -1399,8 +1543,11 @@ as_obj *as_from_desc(gaddr desc)
 {
     uint32_t type = (uint32_t)rd32(desc + AEDesc_descriptorType_off);
     gaddr h = rd32(desc + AEDesc_dataHandle_off);
-    if (type == T("list") || type == T("reco")) {
-        gaddr cnt = tb_NewPtr(8, false, true);
+    gaddr cnt = tb_NewPtr(8, false, true);
+    /* a record of a class of its own (Regular Expressions' match is an
+     * 'MRpl'): the record, with its class as AppleScript shows one */
+    bool classed = type != T("list") && type != T("reco") && type != T("aevt") && type != T("obj ") && type != T("insl") && h && tb_AECountItems(desc, cnt) == noErr;
+    if (type == T("list") || type == T("reco") || classed) {
         tb_AECountItems(desc, cnt);
         int32_t n = (int32_t)rd32(cnt);
         as_obj *r = type == T("list") ? as_list((uint32_t)n) : as_record();
@@ -1417,8 +1564,11 @@ as_obj *as_from_desc(gaddr desc)
         }
         tb_DisposePtr(d);
         tb_DisposePtr(cnt);
+        if (classed)
+            as_record_set(r, as_const(T("pcls")), as_const(type));
         return r;
     }
+    tb_DisposePtr(cnt);
     uint32_t n = h && rd32(h) ? (uint32_t)tb_GetHandleSize(h) : 0;
     uint8_t *b = bb_malloc(n + 1, BB_BYTES);
     if (n)
@@ -1455,13 +1605,49 @@ as_obj *as_from_desc(gaddr desc)
         v = as_bool(false);
         break;
     case 0x74797065: /* 'type' */
+    case 0x6162736F: /* 'abso': an absolute ordinal (first, last, middle, any, all) */
         v = as_const(be);
         break;
+    case 0x65786D6E: { /* 'exmn': a filter's examined object */
+        v = as_new(V_VECTOR);
+        v->btype = 19;
+        break;
+    }
     case 0x656E756D: /* 'enum' */
         v = as_const((uint64_t)T("enum") << 32 | be);
         break;
     case 0x6E756C6C: /* 'null' */
         v = as_missing();
+        break;
+    case 0x73696E67: { /* 'sing' */
+        float f;
+        memcpy(&f, &be, 4);
+        v = as_real(f);
+        break;
+    }
+    case 0x6C647420: { /* 'ldt ': a long date time */
+        uint64_t secs = 0;
+        for (uint32_t i = 0; i < 8 && i < n; i++)
+            secs = secs << 8 | b[i];
+        v = as_new(V_DATE);
+        v->r = (double)(int64_t)secs;
+        break;
+    }
+    case 0x51447074: /* 'QDpt': a point, {h, v} as AppleScript shows one */
+        if (n < 4)
+            goto raw;
+        v = as_list(2);
+        as_list_push(v, as_int((int16_t)(b[2] << 8 | b[3])));
+        as_list_push(v, as_int((int16_t)(b[0] << 8 | b[1])));
+        break;
+    case 0x71647274: /* 'qdrt': a rectangle, {left, top, right, bottom} */
+        if (n < 8)
+            goto raw;
+        v = as_list(4);
+        as_list_push(v, as_int((int16_t)(b[2] << 8 | b[3])));
+        as_list_push(v, as_int((int16_t)(b[0] << 8 | b[1])));
+        as_list_push(v, as_int((int16_t)(b[6] << 8 | b[7])));
+        as_list_push(v, as_int((int16_t)(b[4] << 8 | b[5])));
         break;
     case 0x69747874: /* 'itxt': international text, its script and language first */
         v = as_text(n >= 4 ? b + 4 : b, n >= 4 ? n - 4 : 0);
@@ -1473,6 +1659,7 @@ as_obj *as_from_desc(gaddr desc)
             v = as_desc(type, b, n);
         break;
     default:
+    raw:
         v = as_desc(type, b, n);
         break;
     }
@@ -1772,23 +1959,44 @@ static as_obj *current_date(void)
 
 /* ---------------------------------------------------------------------- */
 /* Third-party scripting additions: their code, called as AppleScript
- * called it.  A file of type 'osax' in the Scripting Additions folder (in
- * the System Folder from System 7.5, the Extensions folder before) has an
- * 'osax' resource for each command, named "AEVT" and the event's class
- * and ID ("AEVTJonsgClp"; "****" for any ID of the class): 68k code (or a
- * routine descriptor for PowerPC code) whose entry is an Apple Event
- * handler, pascal OSErr (const AppleEvent *, AppleEvent *reply, long
- * refcon), the refcon the resource's handle.  The command is made into
- * an Apple Event to the program itself, the file's resource fork open and
- * current while the handler runs.  A native addition of Mac OS 8.5's
- * kind (a code fragment in the data fork, with 'osiz' resources naming its
- * events and no 'osax' of its own for this one) is loaded once by CFM,
- * its initialization installing its handlers in the system dispatch
- * table, and called from there. */
+ * 1.x called it.  A file of type 'osax' in the Scripting Additions folder
+ * (in the System Folder from System 7.5, the Extensions folder before)
+ * has an 'osax' resource for each handler, named for what it handles:
+ * "AEVT" and an event's class and ID ("AEVTJonsgClp"; "****" for any ID
+ * of the class), an Apple Event handler, pascal OSErr (const AppleEvent *,
+ * AppleEvent *reply, long refcon); "CSDS" or "CSPT" and two types, a
+ * coercion handler from a descriptor or from data ("CSDSrecoldt ").  Each
+ * is 68k code or a routine descriptor (a fat one's PowerPC code a PEF
+ * container in the resource, prepared by Mixed Mode), its refcon the
+ * resource's handle.  The handlers aren't installed: as the AppleScript
+ * extension made the Apple Event Manager do, a command a script sends, an
+ * event a program gets that nothing handles, or a coercion nothing does
+ * is looked for in the additions and handed to the one that has it.  The
+ * file's 'osiz' resource (ID 0, or one named as the handler, AppleScript
+ * 1.1's addition info) holds flags in its high word: don't open the
+ * resource file (bit 15; else it is open and current while the code runs,
+ * with write permission unless bit 13 asks for read only), don't accept
+ * remote events (14; nothing remote reaches them here) and code in shared
+ * libraries (11).  A native addition of Mac OS 8.5's kind (a fragment in
+ * the data fork, its 'cfrg', 'osiz' resources naming its events) is
+ * loaded once by CFM, its initialization installing its handlers in the
+ * system dispatch table, and called from there: on a PowerPC machine when
+ * the 'osiz' says its code is in shared libraries, else when it has no
+ * 'osax' resource for the event. */
+
+enum { errAECoercionFail = -1700, errAEEventNotHandled = -1708 };
+
+enum {
+    kOSIZDontOpenResourceFile = 0x8000,
+    kOSIZdontAcceptRemoteEvents = 0x4000,
+    kOSIZOpenWithReadPermission = 0x2000,
+    kOSIZCodeInSharedLibraries = 0x0800,
+};
 
 typedef struct {
     gaddr spec;          /* the file */
     bool native;         /* its fragment's handler, not an 'osax' resource */
+    uint16_t flags;      /* its 'osiz' flags */
     uint8_t name[16];    /* the resource's name (Pascal) */
 } osax_found;
 
@@ -1843,17 +2051,17 @@ static bool each_osax_file(bool (*f)(gaddr spec, gaddr pb, void *ctx), void *ctx
 }
 
 typedef struct {
-    uint32_t cls, id;
+    uint32_t kind, a, b; /* 'AEVT' class ID, 'CSDS'/'CSPT' from to */
     osax_found *out;
 } osax_want;
 
-static void osax_name(uint8_t out[16], uint32_t cls, uint32_t id)
+static void osax_name(uint8_t out[16], uint32_t kind, uint32_t a, uint32_t b)
 {
     out[0] = 12;
-    memcpy(out + 1, "AEVT", 4);
     for (int i = 0; i < 4; i++) {
-        out[5 + i] = (uint8_t)(cls >> (24 - 8 * i));
-        out[9 + i] = (uint8_t)(id >> (24 - 8 * i));
+        out[1 + i] = (uint8_t)(kind >> (24 - 8 * i));
+        out[5 + i] = (uint8_t)(a >> (24 - 8 * i));
+        out[9 + i] = (uint8_t)(b >> (24 - 8 * i));
     }
 }
 
@@ -1868,6 +2076,23 @@ static bool has_named(uint32_t type, const uint8_t *pname)
     return h != 0;
 }
 
+/* An 'osiz' resource's flags (its first word), by name or ID 0. */
+static uint16_t osiz_flags(const uint8_t *pname)
+{
+    gaddr h = 0;
+    if (pname) {
+        gaddr n = tb_NewPtr(16, false, true);
+        gput(n, pname, 13);
+        h = tb_Get1NamedResource((int32_t)T("osiz"), n);
+        tb_DisposePtr(n);
+    }
+    if (!h)
+        h = tb_Get1Resource((int32_t)T("osiz"), 0);
+    if (!h || !rd32(h) || tb_GetHandleSize(h) < 2)
+        return 0;
+    return rd16(rd32(h));
+}
+
 static bool osax_has(gaddr spec, gaddr pb, void *ctx)
 {
     (void)pb;
@@ -1878,23 +2103,32 @@ static bool osax_has(gaddr spec, gaddr pb, void *ctx)
         return false;
     bool found = false;
     uint8_t names[2][16];
-    osax_name(names[0], w->cls, w->id);
-    osax_name(names[1], w->cls, T("****"));
-    for (int k = 0; k < 2 && !found; k++)
+    osax_name(names[0], w->kind, w->a, w->b);
+    osax_name(names[1], w->kind, w->a, T("****"));
+    int nnames = w->kind == T("AEVT") ? 2 : 1;
+    for (int k = 0; k < nnames && !found; k++)
         if (has_named(T("osax"), names[k])) {
             memcpy(w->out->name, names[k], 16);
             found = true;
         }
-    /* a native one: its 'osiz' names the event, its 'cfrg' (ID 0) the fragment */
-    if (!found && has_named(T("osiz"), names[0])) {
-        tb_SetResLoad(0);
-        found = tb_Get1Resource((int32_t)T("cfrg"), 0) != 0;
-        tb_SetResLoad(1);
-        if (found) {
-            memcpy(w->out->name, names[0], 16);
-            w->out->native = true;
+    /* a native one: its 'osiz' names the event, its 'cfrg' (ID 0) the
+     * fragment; taken over the 'osax' resource on a PowerPC machine when
+     * the 'osiz' says the code is in shared libraries */
+    if (w->kind == T("AEVT") && has_named(T("osiz"), names[0])) {
+        bool shared = (osiz_flags(names[0]) & kOSIZCodeInSharedLibraries) && g_ppc_mode;
+        if (!found || shared) {
+            tb_SetResLoad(0);
+            bool frag = tb_Get1Resource((int32_t)T("cfrg"), 0) != 0;
+            tb_SetResLoad(1);
+            if (frag) {
+                memcpy(w->out->name, names[0], 16);
+                w->out->native = true;
+                found = true;
+            }
         }
     }
+    if (found)
+        w->out->flags = osiz_flags(w->out->name);
     tb_CloseResFile(ref);
     tb_UseResFile(saved);
     if (found)
@@ -1904,68 +2138,51 @@ static bool osax_has(gaddr spec, gaddr pb, void *ctx)
 
 enum { uppAEEventHandlerProcInfo = 0x00000FE0 };
 
-/* The command handed to a scripting addition's code: its answer, or
- * NULL with *handled false when no addition has it. */
-static as_obj *osax_command(uint32_t cls, uint32_t id, as_obj *direct, as_obj *params, bool *handled)
+/* Call the additions' handler for (kind, a, b) with args (args[refarg]
+ * set to its refcon): its result, or *found false when none has one. */
+static int16_t osax_call(uint32_t kind, uint32_t a, uint32_t b, uint32_t procinfo, uint32_t *args, int nargs, int refarg,
+                         bool *found_out)
 {
-    *handled = false;
+    *found_out = false;
     if (!g_cpu)
-        return NULL;
+        return errAEEventNotHandled;
     osax_found found;
     memset(&found, 0, sizeof found);
     found.spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
-    osax_want want = { cls, id, &found };
+    osax_want want = { kind, a, b, &found };
     if (!found.spec || !each_osax_file(osax_has, &want)) {
         if (found.spec)
             tb_DisposePtr(found.spec);
-        return NULL;
+        return errAEEventNotHandled;
     }
-    *handled = true;
-    as_obj *result = NULL;
-    gaddr addr = new_desc(), evt = new_desc(), reply = new_desc(), d = new_desc(), out = tb_NewPtr(8, false, true);
-    static const uint32_t self[2] = { 0, 0x02000000 }; /* kCurrentProcess, as stored */
-    if (!make_desc(T("psn "), self, 8, addr) ||
-        tb_AECreateAppleEvent((int32_t)cls, (int32_t)id, addr, -1, 0, evt) != noErr ||
-        tb_AECreateAppleEvent((int32_t)T("aevt"), (int32_t)T("ansr"), addr, -1, 0, reply) != noErr) {
-        result = as_raise(asErrUnsupported, NULL, "Can't make the Apple Event.");
-        goto done;
-    }
-    if (direct) {
-        if (!to_desc(direct, d) || !put_key(evt, T("----"), d)) {
-            result = as_raise(asErrCantCoerce, direct, "Can't send that in an Apple Event.");
-            goto done;
-        }
-        tb_AEDisposeDesc(d);
-    }
-    for (uint32_t i = 0; params && i < params->n; i++) {
-        if (params->keys[i]->kind != V_CONST)
-            continue;
-        if (!to_desc(params->items[i], d) || !put_key(evt, (uint32_t)params->keys[i]->code, d)) {
-            result = as_raise(asErrCantCoerce, params->items[i], "Can't send that in an Apple Event.");
-            goto done;
-        }
-        tb_AEDisposeDesc(d);
-    }
+    *found_out = true;
     int16_t saved = tb_CurResFile();
-    int16_t ref = tb_FSpOpenResFile(found.spec, 1);
+    /* read and write unless it asks for read only, as AppleScript opened it */
+    int16_t ref = -1;
+    if (!(found.flags & kOSIZOpenWithReadPermission))
+        ref = tb_FSpOpenResFile(found.spec, 3 /* fsRdWrPerm */);
+    if (ref == -1)
+        ref = tb_FSpOpenResFile(found.spec, 1);
     if (ref == -1) {
-        result = as_raise(-43, NULL, "The scripting addition couldn't be opened.");
-        goto done;
+        tb_DisposePtr(found.spec);
+        return -43;
     }
-    int16_t err = 0;
+    int16_t err = errAEEventNotHandled;
     gaddr upp = 0, h = 0;
     uint32_t refcon = 0;
     if (found.native) {
         /* its fragment, loaded once: its handlers go into the system table */
+        gaddr out = tb_NewPtr(8, false, true);
         char path[1024], why[160] = "";
         if (fm_host_path((int16_t)rd16(found.spec + FSSpec_vRefNum_off), (int32_t)rd32(found.spec + FSSpec_parID_off),
                          found.spec + FSSpec_name_off, false, path, sizeof path) &&
-            tb_AEGetEventHandler((int32_t)cls, (int32_t)id, out, out + 4, 1) != noErr)
+            tb_AEGetEventHandler((int32_t)a, (int32_t)b, out, out + 4, 1) != noErr)
             cfm_load_library_file(path, why, sizeof why);
-        if (tb_AEGetEventHandler((int32_t)cls, (int32_t)id, out, out + 4, 1) == noErr) {
+        if (tb_AEGetEventHandler((int32_t)a, (int32_t)b, out, out + 4, 1) == noErr) {
             upp = rd32(out);
             refcon = rd32(out + 4);
         }
+        tb_DisposePtr(out);
     } else {
         gaddr n = tb_NewPtr(16, false, true);
         gput(n, found.name, 13);
@@ -1978,16 +2195,102 @@ static as_obj *osax_command(uint32_t cls, uint32_t id, as_obj *direct, as_obj *p
             refcon = h;
         }
     }
-    if (!upp) {
-        err = asErrNotHandled;
-    } else {
-        uint32_t args[3] = { evt, reply, refcon };
-        err = (int16_t)mm_call(upp, uppAEEventHandlerProcInfo, args, 3);
+    /* the code loaded, the file closed first when the 'osiz' says so */
+    bool closed = false;
+    if (upp && h && (found.flags & kOSIZDontOpenResourceFile)) {
+        tb_DetachResource(h);
+        tb_CloseResFile(ref);
+        tb_UseResFile(saved);
+        closed = true;
     }
-    if (h)
-        tb_HUnlock(h);
-    tb_CloseResFile(ref);
-    tb_UseResFile(saved);
+    if (upp) {
+        args[refarg] = refcon;
+        err = (int16_t)mm_call(upp, procinfo, args, nargs);
+    }
+    if (closed) {
+        tb_DisposeHandle(h);
+    } else {
+        if (h)
+            tb_HUnlock(h);
+        tb_CloseResFile(ref);
+        tb_UseResFile(saved);
+    }
+    tb_DisposePtr(found.spec);
+    return err;
+}
+
+/* An Apple Event no handler took, given to the additions (aem.c's
+ * dispatch, for events a program gets or sends itself). */
+int16_t osax_dispatch_event(gaddr evt, gaddr reply, uint32_t cls, uint32_t id, bool *found)
+{
+    uint32_t args[3] = { evt, reply, 0 };
+    return osax_call(T("AEVT"), cls, id, uppAEEventHandlerProcInfo, args, 3, 2, found);
+}
+
+/* A coercion no handler did: the additions' from a descriptor, else from
+ * its data (aem.c's coerce_desc). */
+int16_t osax_coerce_desc(gaddr desc, uint32_t to, gaddr out, bool *found)
+{
+    uint32_t from = rd32(desc + AEDesc_descriptorType_off);
+    uint32_t args[6] = { desc, to, 0, out };
+    int16_t err = osax_call(T("CSDS"), from, to, 0x00003FE0, args, 4, 2, found);
+    if (*found)
+        return err;
+    gaddr h = rd32(desc + AEDesc_dataHandle_off);
+    if (!h || !rd32(h))
+        return errAECoercionFail;
+    int8_t state = tb_HGetState(h);
+    tb_HLock(h);
+    uint32_t pargs[6] = { from, rd32(h), (uint32_t)tb_GetHandleSize(h), to, 0, out };
+    err = osax_call(T("CSPT"), from, to, 0x0003FFE0, pargs, 6, 4, found);
+    tb_HSetState(h, state);
+    return *found ? err : errAECoercionFail;
+}
+
+/* The command handed to a scripting addition's code: its answer, or
+ * NULL with *handled false when no addition has it. */
+static as_obj *osax_command(uint32_t cls, uint32_t id, as_obj *direct, as_obj *params, bool *handled)
+{
+    *handled = false;
+    if (!g_cpu)
+        return NULL;
+    as_obj *result = NULL;
+    gaddr addr = new_desc(), evt = new_desc(), reply = new_desc(), d = new_desc();
+    static const uint32_t self[2] = { 0, 0x02000000 }; /* kCurrentProcess, as stored */
+    if (!make_desc(T("psn "), self, 8, addr) ||
+        tb_AECreateAppleEvent((int32_t)cls, (int32_t)id, addr, -1, 0, evt) != noErr ||
+        tb_AECreateAppleEvent((int32_t)T("aevt"), (int32_t)T("ansr"), addr, -1, 0, reply) != noErr) {
+        result = as_raise(asErrUnsupported, NULL, "Can't make the Apple Event.");
+        *handled = true;
+        goto done;
+    }
+    if (direct) {
+        if (!to_desc(direct, d) || !put_key(evt, T("----"), d)) {
+            result = as_raise(asErrCantCoerce, direct, "Can't send that in an Apple Event.");
+            *handled = true;
+            goto done;
+        }
+        tb_AEDisposeDesc(d);
+    }
+    for (uint32_t i = 0; params && i < params->n; i++) {
+        if (params->keys[i]->kind != V_CONST)
+            continue;
+        if (!to_desc(params->items[i], d) || !put_key(evt, (uint32_t)params->keys[i]->code, d)) {
+            result = as_raise(asErrCantCoerce, params->items[i], "Can't send that in an Apple Event.");
+            *handled = true;
+            goto done;
+        }
+        tb_AEDisposeDesc(d);
+    }
+    bool found;
+    int16_t err = osax_dispatch_event(evt, reply, cls, id, &found);
+    if (!found)
+        goto done;
+    *handled = true;
+    if (err == -43) {
+        result = as_raise(-43, NULL, "The scripting addition couldn't be opened.");
+        goto done;
+    }
     /* the answer: errn (and errs) or the reply's direct parameter */
     int32_t errn = err;
     if (tb_AEGetParamDesc(reply, (int32_t)T("errn"), (int32_t)T("long"), d) == noErr) {
@@ -2015,8 +2318,6 @@ done:
     free_desc(evt);
     free_desc(reply);
     tb_DisposePtr(d);
-    tb_DisposePtr(out);
-    tb_DisposePtr(found.spec);
     return result;
 }
 

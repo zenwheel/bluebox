@@ -1228,8 +1228,17 @@ new folder`, `move`, `duplicate`, `delete` (to the Trash), `empty`,
     end tell
 
 **Third-party scripting additions** in the Scripting Additions folder
-(Jon's Commands, RegEx Commands and the like) work as they did: their
-terms compile and their code runs when a script uses their commands.
+work as they did: their terms compile and their code runs when a script
+uses their commands, inside a `tell` block too (the program told runs
+the addition, as on a Mac), and their coercions are there for every
+program; 68k code and PowerPC alike. Checked with Jon's Commands, ACME
+Script Widgets, Akua Sweets, Satimage, Tanaka's osax, Text X, Regular
+Expressions and RegEx Commands:
+
+    set the clipboard to (change case of "hello" to upper)
+    tokenize "a,b,c" with delimiters {","}
+    REReplace "abcabc" pattern "b" with "X"
+    basic info for (path to system folder)
 
 **What it won't do.** A script stays inside the classic Mac: `do shell
 script`, `open location` and `mount volume` are refused, and `tell

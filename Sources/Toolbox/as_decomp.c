@@ -983,8 +983,12 @@ static bool lit_equal(as_obj *a, as_obj *b, int depth)
     case V_EVENT:
         if (a->ev[0] != b->ev[0] || a->ev[1] != b->ev[1])
             return false;
-        if (memcmp(a->ev, b->ev, sizeof a->ev))
+        if (memcmp(a->ev, b->ev, sizeof a->ev)) {
             event_flag_diffs++;
+            if (getenv("BLUEBOX_RT_FLAGS"))
+                fprintf(stderr, "FLAGS %08x%08x %08x %08x %08x %08x | %08x %08x %08x %08x\n", a->ev[0], a->ev[1], a->ev[2],
+                        a->ev[3], a->ev[4], a->ev[5], b->ev[2], b->ev[3], b->ev[4], b->ev[5]);
+        }
         return true;
     case V_APP:
         return a->a && b->a && a->a->n == b->a->n && !strncasecmp((const char *)a->a->bytes, (const char *)b->a->bytes, a->a->n);

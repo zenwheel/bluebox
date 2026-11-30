@@ -27,6 +27,7 @@
 
 #include "as_internal.h"
 #include "as_parse.h"
+#include "as_terms.h"
 #include "tb_internal.h"
 
 #define T(s) fourcc(s)
@@ -589,19 +590,35 @@ static void fas_header(fas *f, int *index, int *ref, int *size)
 static as_obj *fas_body(fas *f, int ref, int index, int size);
 
 /* AppleScript 1.0 kept its own terms as numbers into its table of them
- * (eight apart): the classes, properties and constants its scripts use,
- * worked out from the System 7 Pro sample scripts and the corpus's 1.0
- * scripts.  One we don't know stays a number (decompiled as «symbol n»). */
+ * (eight apart): the classes, properties, constants, commands and labels
+ * its scripts use, worked out from the System 7 Pro sample scripts and the
+ * corpus's 1.0 scripts (393 is item, not character: `character 2 of r`
+ * of a list of numbers; 769 contents, FinderLib's `contents of fileIn`;
+ * 497 and 505 the Core suite's count and make).  One we don't know stays
+ * a number (decompiled as «symbol n», which compiles back to it). */
 static as_obj *as10_symbol(uint32_t n)
 {
     static const struct {
         uint16_t n;
         char code[5];
     } map[] = {
-        { 17, "list" },  { 25, "long" },  { 73, "bool" },  { 113, "TEXT" }, { 393, "cha " }, { 401, "citm" }, { 409, "file" },
-        { 417, "alis" }, { 425, "cins" }, { 433, "nmbr" }, { 761, "leng" }, { 769, "mnth" }, { 857, "rslt" },
-        { 865, "spac" }, { 873, "ret " }, { 929, "rvse" }, { 1057, "ctxt" }, { 1065, "txdl" }, { 1081, "ascr" },
+        { 17, "list" },  { 25, "long" },  { 65, "capp" },  { 73, "bool" },  { 81, "pcls" },  { 113, "TEXT" },
+        { 121, "scpt" }, { 161, "obj " }, { 393, "cobj" }, { 401, "citm" }, { 409, "file" }, { 417, "alis" },
+        { 425, "cins" }, { 433, "nmbr" }, { 713, "rtyp" }, { 729, "insh" }, { 737, "kocl" }, { 753, "pnam" },
+        { 761, "leng" }, { 769, "pcnt" }, { 825, "errn" }, { 857, "rslt" }, { 865, "spac" }, { 873, "ret " },
+        { 929, "rvse" }, { 1057, "ctxt" }, { 1065, "txdl" }, { 1081, "ascr" },
     };
+    /* the Core suite's commands, called by their symbols: count, make */
+    if (n == 497 || n == 505) {
+        uint32_t id = n == 497 ? T("cnte") : T("crel");
+        const as_term *t = as_terms_by_code(as_terms_builtin(), TKM(TK_EVENT), T("core"), id);
+        as_obj *e = as_new(V_EVENT);
+        e->ev[0] = T("core");
+        e->ev[1] = id;
+        for (int i = 0; t && i < 4; i++)
+            e->ev[2 + i] = t->ev[i];
+        return e;
+    }
     if (n == 969 || n == 977) /* false, true */
         return as_bool(n == 977);
     if (n == 1097) /* no (saving no) */
@@ -647,9 +664,11 @@ static as_obj *fas_load(fas *f, int num)
     as_obj *v = fas_body(f, num, index, f->size);
     f->depth--;
     /* Objects are known by their reference from then on (a string the
-     * source's statements and a handler's literals share), except the
+     * source's statements and a handler's literals share; a list too:
+     * `ignoring application responses` keeps its {application responses}
+     * in both, and the handler's literals after it were lost), except the
      * kinds whose reference AppleScript doesn't use. */
-    if (v && num > 0 && index != 2 && index != 7 && index != 10 && index != 11 && !fas_lookup(f, num))
+    if (v && num > 0 && index != 7 && index != 10 && index != 11 && !fas_lookup(f, num))
         fas_register(f, num, v);
     return v ? v : as_null();
 }
@@ -1524,6 +1543,40 @@ static void show_into(sbuf *b, as_obj *v, int depth)
     }
     case V_REF: {
         static const char *forms[] = { "", "every ", "some ", "", "", "", "", "", "", "beginning", "end", "middle " };
+        if (v->btype == REF_FILTER) { /* every file of x whose t */
+            show_into(b, v->a, depth + 1);
+            sb_str(b, " whose ");
+            show_into(b, v->c, depth + 1);
+            return;
+        }
+        if (v->btype == REF_COMPARE) {
+            static const char *const ops[] = { "=", "\xAD", ">", "\xB3", "<", "\xB2", "starts with", "ends with",
+                                               "contains", "", "", "", "is in" };
+            show_into(b, v->a, depth + 1);
+            sb_str(b, " ");
+            sb_str(b, v->i >= 0x38 && v->i <= 0x44 ? ops[v->i - 0x38] : "?");
+            sb_str(b, " ");
+            show_into(b, v->b, depth + 1);
+            return;
+        }
+        if (v->btype == REF_LOGICAL) {
+            sb_str(b, v->i == 0x43 ? "not (" : "(");
+            show_into(b, v->a, depth + 1);
+            if (v->i != 0x43) {
+                sb_str(b, v->i == 0x41 ? ") and (" : ") or (");
+                show_into(b, v->b, depth + 1);
+            }
+            sb_str(b, ")");
+            return;
+        }
+        if (v->btype == REF_RELATIVE && !(v->b && v->b->kind == V_CONST && v->b->code == T("insl"))) {
+            /* file after file 1 of x */
+            if (v->b && v->b->kind == V_CONST)
+                show_code(b, v->b->code, false);
+            sb_str(b, v->c && v->c->kind == V_CONST && v->c->code == T("prev") ? " before " : " after ");
+            show_into(b, v->a, depth + 1);
+            return;
+        }
         if (v->btype == REF_PROPERTY) {
             if (v->b && v->b->kind == V_CONST)
                 show_code(b, v->b->code, false);
@@ -1537,7 +1590,7 @@ static void show_into(sbuf *b, as_obj *v, int depth)
             if (v->b && v->b->kind == V_CONST)
                 show_code(b, v->b->code, false);
             if (v->btype == REF_INDEX || v->btype == REF_NAME || v->btype == REF_KEY) {
-                sb_str(b, " ");
+                sb_str(b, v->btype == REF_KEY ? " id " : " ");
                 show_into(b, v->c, depth + 1);
             } else if (v->btype == REF_RANGE) {
                 sb_str(b, " ");
@@ -1552,6 +1605,13 @@ static void show_into(sbuf *b, as_obj *v, int depth)
         }
         return;
     }
+    case V_VECTOR:
+        if (as_is_examined(v)) { /* a filter's examined object */
+            sb_str(b, "it");
+            return;
+        }
+        sb_str(b, "\xC7" "data\xC8");
+        return;
     case V_DESC: {
         char c[8];
         if (v->code == T("alis") || v->code == T("fss ")) {
@@ -4411,6 +4471,23 @@ uint32_t as_copy_id(uint32_t id)
 uint32_t as_new_text(const char *s) { return new_id(as_cstr(s)); }
 uint32_t as_new_int(int32_t v) { return new_id(as_int(v)); }
 uint32_t as_new_from_desc(uint32_t desc) { return new_id(as_from_desc(desc)); }
+
+int16_t as_coerce_to_desc(uint32_t id, uint32_t type, uint32_t out)
+{
+    as_obj *v = of_id(id);
+    if (!v)
+        return -1751; /* errOSAInvalidID */
+    if (!as_to_desc(v, out))
+        return -1700; /* errAECoercionFail */
+    if (type == T("****") || type == rd32(out))
+        return 0;
+    gaddr tmp = tb_NewPtr(8, false, true);
+    gmemcpy(tmp, out, 8);
+    int16_t err = tb_AECoerceDesc(tmp, (int32_t)type, out);
+    tb_AEDisposeDesc(tmp);
+    tb_DisposePtr(tmp);
+    return err;
+}
 int32_t as_error_number(void) { return as_last_error.number; }
 const char *as_error_message(void) { return as_last_error.message; }
 uint64_t as_instructions(void) { return instructions; }

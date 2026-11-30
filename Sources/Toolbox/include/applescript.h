@@ -88,6 +88,9 @@ uint32_t as_copy_script(uint32_t id);
 uint32_t as_new_text(const char *s);
 uint32_t as_new_int(int32_t v);
 uint32_t as_new_from_desc(uint32_t desc);
+/* A value as an Apple Event descriptor (OSACoerceToDesc): its own type
+ * for '****', else coerced to type; into the descriptor at out. */
+int16_t as_coerce_to_desc(uint32_t id, uint32_t type, uint32_t out);
 /* A script's properties and handlers by name (ASDebugging.h): the names
  * as a list of text, and one by name (MacRoman), got or set (a name the
  * context lacks is defined unless dont_define); value IDs. */

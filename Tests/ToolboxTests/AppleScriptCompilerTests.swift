@@ -140,6 +140,97 @@ extension BlueBox {
             }
         }
 
+        /// Source compiled, decompiled, compiled and decompiled again: the
+        /// second source (the same as the first when the round trip holds).
+        func throughSource(_ source: String) -> (String, String) {
+            func decompile(_ text: String) -> String {
+                let bytes = [UInt8](text.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                var id: UInt32 = 0
+                let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
+                if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
+                defer { as_dispose(id) }
+                var n = 0
+                guard let t = as_source_text(id, &n) else { return "no source" }
+                defer { bb_host_free(t) }
+                return (String(data: Data(bytes: t, count: n), encoding: .macOSRoman) ?? "").replacingOccurrences(of: "\r", with: "\n")
+            }
+            let once = decompile(source)
+            return (once, decompile(once))
+        }
+
+        /// Forms the decompiler writes that the compiler has to read back:
+        /// labelled calls of handlers another script has, a raw class as a
+        /// command's direct parameter, end transaction as a command, a
+        /// parameter named as a term, codes that aren't text.
+        @Test func decompiledFormsCompileBack() {
+            prepare()
+            let cases: [(String, String)] = [
+                ("wait for 5000", "wait for 5000"),
+                ("set n to nameFromPath of \"a:b\" given isFolder:true", "nameFromPath of \"a:b\" given isFolder:true"),
+                ("getFront from \"abc\" at \"b\"", "getFront from \"abc\" at \"b\""),
+                ("tell application \"Finder\"\nmake «class cfol» at «property macs»\nend tell", "make «class cfol» at «property macs»"),
+                ("«event TXEDPSND» («class MOOV» 1 of window \"x\")", "«event TXEDPSND» («class MOOV» 1 of window \"x\")"),
+                ("«event AkusPrcQ» «class as  » «class prcs»", "«event AkusPrcQ» «class as  » «class prcs»"),
+                ("begin transaction\nend transaction", "end transaction"),
+                ("on f(name)\nreturn name\nend f\nf(3)", "on f(name)"),
+                ("set c to «constant Altp$00000001»", "«constant Altp$00000001»"),
+                ("set x to «class cfol» my g()", "«class cfol» my g()"),
+                ("set n to |long name| of {|long name|:2}", "|long name| of"),
+            ]
+            for (src, part) in cases {
+                let (once, twice) = throughSource(src)
+                #expect(once.contains(part), "\(src): \(once)")
+                #expect(once == twice, "\(src): \(once) / \(twice)")
+            }
+            #expect(run("on f(name)\nreturn name + 1\nend f\nf(3)") == "4")
+        }
+
+        /// Object specifiers of every form as Apple Event descriptors
+        /// (OSACoerceToDesc, as sent to an application) and read back
+        /// (OSACoerceFromDesc, as an application's answer): the documented
+        /// formats of formRange (boundaries in the current container),
+        /// formRelativePosition, formTest (comparison and logical
+        /// descriptors on the examined object) and formAbsolutePosition.
+        @Test func specifiersOfEveryFormGoThroughDescriptors() {
+            prepare()
+            let cases = [
+                "every file of startup disk",
+                "files 2 thru 3 of startup disk",
+                "items \"a\" thru \"c\" of startup disk",
+                "some file of startup disk",
+                "middle file of startup disk",
+                "file after file 1 of startup disk",
+                "file before file 3 of startup disk",
+                "every file of startup disk whose name contains \"a\"",
+                "every file of startup disk whose name starts with \"S\" and size > 3",
+                "every file of startup disk whose name is not \"x\" or size < 2",
+                "every file of startup disk whose name is in \"abc\"",
+                "name of file 1 of startup disk",
+            ]
+            for spec in cases {
+                let src = "tell application \"Finder\" to a reference to (\(spec))"
+                let bytes = [UInt8](src.data(using: .macOSRoman)!)
+                var id: UInt32 = 0
+                #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0, "\(spec)")
+                var r: UInt32 = 0
+                #expect(as_run_script(id, &r) == 0, "\(spec): \(String(cString: as_error_message()))")
+                as_dispose(id)
+                var shown = [CChar](repeating: 0, count: 512)
+                _ = as_display(r, &shown, shown.count)
+                let desc = tb_NewPtr(8, false, true)
+                #expect(as_coerce_to_desc(r, 0x2A2A_2A2A, desc) == 0, "\(spec)")
+                let back = as_new_from_desc(desc)
+                var again = [CChar](repeating: 0, count: 512)
+                _ = as_display(back, &again, again.count)
+                let want = String(cString: shown).replacingOccurrences(of: " of application \"Finder\"", with: "")
+                #expect(String(cString: again) == want, "\(spec): \(String(cString: shown)) came back \(String(cString: again))")
+                tb_AEDisposeDesc(desc)
+                tb_DisposePtr(desc)
+                as_dispose(back)
+                as_dispose(r)
+            }
+        }
+
         /// A compiled script decompiles to source that compiles to the
         /// same bytecode.
         @Test func compiledSourceDecompiles() {

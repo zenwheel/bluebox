@@ -713,9 +713,7 @@ static int32_t osa_call(int16_t what, gaddr params)
         wr32(ARG(0), id);
         return noErr;
     case kOSASelectCoerceToDesc: /* (scriptID, desiredType, modeFlags, *result) */
-        if (as_display(ARG(3), text, sizeof text))
-            return errOSAInvalidID;
-        return put_desc(T("TEXT"), text, (uint32_t)strlen(text), ARG(0));
+        return as_coerce_to_desc(ARG(3), ARG(2), ARG(0));
     case kOSASelectSetSendProc:
         send_proc = ARG(1);
         send_refcon = ARG(0);

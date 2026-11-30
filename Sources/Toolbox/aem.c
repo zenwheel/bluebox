@@ -827,6 +827,39 @@ static int16_t builtin_coercion(gaddr desc, uint32_t to, gaddr out)
         set_desc(out, to, l);
         return noErr;
     }
+    if (from == T("list") && h && shape(h) == LIST) {
+        /* AppleScript's own coercions, installed for every process: a
+         * list to text joins its items (ACME Script Widgets coerces its
+         * direct parameter so), a list of one item is that item */
+        uint32_t count;
+        first_entry(h, &count, false);
+        gaddr item = tb_NewPtr(AEDesc_SIZEOF, false, true);
+        int16_t err = errAECoercionFail;
+        if (to == T("TEXT")) {
+            gaddr text = tb_NewHandle(0, false, true);
+            err = noErr;
+            for (uint32_t i = 1; i <= count && !err; i++) {
+                err = tb_AEGetNthDesc(desc, (int32_t)i, (int32_t)T("TEXT"), 0, item);
+                if (!err) {
+                    gaddr ih = desc_handle(item);
+                    int32_t n = ih ? tb_GetHandleSize(ih) : 0, at = tb_GetHandleSize(text);
+                    tb_SetHandleSize(text, at + n);
+                    if (n)
+                        gmemcpy(rd32(text) + (gaddr)at, rd32(ih), (uint32_t)n);
+                    tb_AEDisposeDesc(item);
+                }
+            }
+            if (err)
+                tb_DisposeHandle(text);
+            else
+                set_desc(out, to, text);
+        } else if (count == 1 && tb_AEGetNthDesc(desc, 1, (int32_t)to, 0, item) == noErr) {
+            err = tb_AEDuplicateDesc(item, out);
+            tb_AEDisposeDesc(item);
+        }
+        tb_DisposePtr(item);
+        return err ? errAECoercionFail : noErr;
+    }
     if (shape(h) == RECORD) { /* any record is any record type */
         gaddr nh = handle_from_guest(rd32(h), (uint32_t)tb_GetHandleSize(h));
         set_desc(out, to, nh);
@@ -905,7 +938,19 @@ static int16_t coerce_desc(gaddr desc, uint32_t to, gaddr out)
         }
         return err;
     }
-    return builtin_coercion(desc, to, out);
+    int16_t err = builtin_coercion(desc, to, out);
+    /* then the scripting additions' coercions (Akua Sweets' 'CSDSrecoldt ');
+     * not from inside one, which may ask for others it hasn't */
+    BB_HOST static int in_addition;
+    if (err == errAECoercionFail && !in_addition) {
+        bool found;
+        in_addition++;
+        int16_t e = osax_coerce_desc(desc, to, out, &found);
+        in_addition--;
+        if (found)
+            err = e;
+    }
+    return err;
 }
 
 /* Copy an entry's data out to (data, max), or into a new descriptor,
@@ -1513,9 +1558,19 @@ static int16_t call_handler(gaddr upp, gaddr evt, gaddr reply, int32_t refcon)
     return (int16_t)aem_call_proc(upp, 0x00000FE0 /* pascal OSErr (ptr, ptr, long) */, args, 3);
 }
 
+/* An event nothing handled: the scripting additions', as the Apple Event
+ * Manager did with the AppleScript extension in (any program gets an
+ * addition's command a script tells it). */
+static int16_t addition_fallback(gaddr evt, gaddr reply, uint32_t cls, uint32_t id)
+{
+    bool found;
+    int16_t r = osax_dispatch_event(evt, reply, cls, id, &found);
+    return found ? r : errAEEventNotHandled;
+}
+
 /* As the Apple Event Manager does: the predispatch handler, then the
  * application's handler, then the system's (also when the application's
- * declines with errAEEventNotHandled). */
+ * declines with errAEEventNotHandled), then the scripting additions'. */
 static int16_t dispatch(gaddr evt, gaddr reply)
 {
     gaddr saved = current_event_desc;
@@ -1530,6 +1585,8 @@ static int16_t dispatch(gaddr evt, gaddr reply)
         if (hd)
             result = call_handler(hd->handler, evt, reply, hd->refcon);
     }
+    if (result == errAEEventNotHandled)
+        result = addition_fallback(evt, reply, cls, id);
     current_event_desc = saved;
     return result;
 }
@@ -1867,6 +1924,8 @@ static bool go_on(gaddr f, int isa)
         }
         return true;
     }
+    if ((int16_t)rd16(f + AF_RESULT) == errAEEventNotHandled)
+        wr16(f + AF_RESULT, (uint16_t)addition_fallback(evt, reply, rd32(f + AF_CLASS), rd32(f + AF_ID)));
     return false;
 }
 
@@ -2471,13 +2530,19 @@ static int16_t send_to_self(gaddr evt, gaddr reply, int32_t send_mode)
     make_reply(evt, r, mode != kAENoReply);
     uint16_t source = kAEDirectCall;
     put_keyed(evt, true, T("esrc"), T("shor"), 0, 2, &(uint16_t){ __builtin_bswap16(source) });
-    if (!find_handler_in(0, attr_long(evt, T("evcl")), attr_long(evt, T("evid"))) &&
-        !find_handler_in(1, attr_long(evt, T("evcl")), attr_long(evt, T("evid"))) && !aem_special_handler(T("phac"))) {
-        tb_AEDisposeDesc(r);
-        tb_DisposePtr(r);
-        return errAEEventNotHandled;
+    uint32_t cls = attr_long(evt, T("evcl")), id = attr_long(evt, T("evid"));
+    int16_t result;
+    if (!find_handler_in(0, cls, id) && !find_handler_in(1, cls, id) && !aem_special_handler(T("phac"))) {
+        /* no handler of the program's: a scripting addition's, or none */
+        result = addition_fallback(evt, r, cls, id);
+        if (result == errAEEventNotHandled) {
+            tb_AEDisposeDesc(r);
+            tb_DisposePtr(r);
+            return errAEEventNotHandled;
+        }
+    } else {
+        result = dispatch(evt, r);
     }
-    int16_t result = dispatch(evt, r);
     note_error(r, result);
     if (mode == kAEWaitReply && reply)
         gmemcpy(reply, r, AEDesc_SIZEOF);

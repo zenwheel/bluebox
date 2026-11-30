@@ -153,8 +153,10 @@ bool as_app_rooted(as_obj *v);
 /* A file's path (an alias or FSSpec value): "Disk:Folder:File", from the
  * guest's Alias Manager, else as the alias recorded it; NULL if neither. */
 as_obj *as_file_path(as_obj *file);
-/* A descriptor in guest memory as a value (lists and records too). */
+/* A descriptor in guest memory as a value (lists and records too), and
+ * a value as one (into a new descriptor at out; false if it can't be). */
 as_obj *as_from_desc(uint32_t desc);
+bool as_to_desc(as_obj *v, uint32_t out);
 /* A dialog shown by the host (display dialog, the applet's startup
  * screen and errors); answered at once without one (as_osax.c). */
 #include "machine.h"

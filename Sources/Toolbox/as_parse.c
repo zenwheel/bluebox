@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "as_ast.h"
@@ -99,6 +100,7 @@ struct ps {
     as_term rawterm;        /* a raw class, as a term */
     as_obj *try_nil, *try_empty; /* a try's literals when it names no variables */
     bool key;               /* reading an element's key: `i of x` is item i of x */
+    int trans;              /* with transaction blocks being read */
     int no_whose;           /* reading a container: whose is the whole reference's */
     bool want_class;        /* after `as`: a class, not a property of the same name */
     size_t ends[12];
@@ -549,8 +551,16 @@ static as_node *got(ps *p, as_node *n) { return is_ref(n) ? op1(p, 0x45, n) : n;
 
 static as_obj *ident(const tok *t) { return as_ident(t->orig[0] ? t->orig : t->w); }
 
+/* The terms in force, for names that are terms' codes (a parameter
+ * AppleScript keeps as the property it names: on f(name)). */
+BB_HOST static const as_terms *name_terms;
+
 static bool same_name(const as_obj *a, const char *w)
 {
+    if (a && a->kind == V_CONST && !(a->code >> 32)) {
+        const as_term *t = as_terms_by_code(name_terms, TKM(TK_PROP) | TKM(TK_CLASS), (uint32_t)a->code, 0);
+        return t && !strcasecmp(t->name, w);
+    }
     if (!a || (a->kind != V_IDENT && a->kind != V_TEXT))
         return false;
     size_t n = strlen(w);
@@ -569,6 +579,15 @@ static int find_local(scope *s, const char *w)
 {
     for (uint32_t i = 0; s && s->h && i < s->h->n; i++)
         if (same_name(s->h->items[i], w))
+            return (int)i;
+    return -1;
+}
+
+/* A local named by a code (a parameter written «class x»). */
+static int find_local_code(scope *s, uint32_t code)
+{
+    for (uint32_t i = 0; s && s->h && i < s->h->n; i++)
+        if (s->h->items[i] && s->h->items[i]->kind == V_CONST && s->h->items[i]->code == code)
             return (int)i;
     return -1;
 }
@@ -670,6 +689,7 @@ enum {
 static as_node *expr(ps *p, int min);
 static as_node *reference(ps *p);
 static as_node *primary(ps *p);
+static bool command_params(ps *p, as_node *n, const as_term *ev, bool user);
 
 /* Words that end an expression (a statement's keywords). */
 /* The language's own words, never a variable. */
@@ -839,12 +859,44 @@ static bool hexbyte(const char *s, uint8_t *out)
     return true;
 }
 
+/* A raw form's four-character code: its characters, or $ and eight hex
+ * digits (as the decompiler writes a code that isn't text). */
+static bool hex_code(const char *s, uint32_t *out)
+{
+    if (s[0] != '$')
+        return false;
+    uint32_t c = 0;
+    for (int i = 1; i <= 8; i++) {
+        if (!isxdigit((uint8_t)s[i]))
+            return false;
+        c = c << 4 | (uint32_t)(isdigit((uint8_t)s[i]) ? s[i] - '0' : tolower((uint8_t)s[i]) - 'a' + 10);
+    }
+    *out = c;
+    return true;
+}
+
 static uint32_t code_of(const char *s)
 {
     uint32_t c = 0;
-    for (int i = 0; i < 4; i++)
-        c = c << 8 | (uint8_t)(s[i] ? s[i] : ' ');
+    if (hex_code(s, &c))
+        return c;
+    for (int i = 0; i < 4; i++) {
+        c = c << 8 | (uint8_t)(*s ? *s : ' ');
+        if (*s)
+            s++;
+    }
     return c;
+}
+
+/* Past the first code of a raw form's two (an event's, a constant's). */
+static const char *code_after(const char *s)
+{
+    uint32_t c;
+    if (hex_code(s, &c))
+        return s + 9;
+    for (int i = 0; i < 4 && *s; i++)
+        s++;
+    return s;
 }
 
 /* A raw form: «class xxxx», «event xxxxyyyy», «constant xxxxyyyy», «data ...». */
@@ -852,6 +904,13 @@ static bool raw(const tok *t, const char *kw, const char **rest)
 {
     const char *w = t->str ? (const char *)t->str : t->w;
     size_t n = strlen(kw);
+    if ((!strcmp(kw, "class") || !strcmp(kw, "property")) && !strncmp(w, "symbol ", 7) && isdigit((uint8_t)w[7])) {
+        /* «symbol n»: an AppleScript 1.0 term we don't know, by its number */
+        BB_HOST static char code[10];
+        snprintf(code, sizeof code, "$%08X", (unsigned)strtoul(w + 7, NULL, 10));
+        *rest = code;
+        return true;
+    }
     if (strncmp(w, kw, n) || w[n] != ' ')
         return false;
     *rest = w + n + 1;
@@ -938,8 +997,8 @@ static bool key_starts(ps *p, const tok *t)
     if (t->kind == K_WORD && (t->barred || (!stop_word(t) && !binop_ahead(p, &(uint32_t){ 0 })))) {
         /* a variable, not a term or a keyword */
         static const char *const kw[] = { "named", "id", "index", "before", "after", "thru", "through", "whose",
-                                          "where", "of", "in", "then", "and", "or", "as", "is", "it", "me", "my",
-                                          "its", "every", "some", "first", "last", "middle", "end", "beginning",
+                                          "where", "of", "in", "then", "and", "or", "as", "is", "it", "me",
+                                          "every", "some", "first", "last", "middle", "end", "beginning",
                                           "true", "false", "not", "returning", NULL };
         if (t->barred)
             return true;
@@ -1097,6 +1156,44 @@ static as_node *handler_call(ps *p, const tok *name);
 static as_node *list_or_record(ps *p);
 static as_node *filter_test(ps *p);
 
+/* Whether a labelled parameter follows an identifier that isn't a
+ * variable: a call of a handler defined in another script (a library's,
+ * a parent's), as `nameFromPath of x given isFolder:true` or `wait for
+ * 5000` are.  Not in a command's parameters, an element's key or after a
+ * known variable (`to n by 2`). */
+static bool labelled_call_ahead(ps *p, const tok *name)
+{
+    if (p->key || p->event || p->hole > 0)
+        return false;
+    int lv, ix;
+    if (name && (name->barred || find_local(p->sc, name->w) >= 0 || is_global(p->sc, name->w)))
+        return false;
+    if (name && find_property(p->sc, name->w, &lv, &ix)) {
+        /* a handler of the script's may be called so; a property not */
+        sctx *c = p->sc->script;
+        for (int k = 1; c && k < lv; k++)
+            c = c->up;
+        as_obj *v = c && c->values && (uint32_t)ix < c->values->n ? c->values->items[ix] : NULL;
+        if (!v || v->kind != V_HANDLER)
+            return false;
+    }
+    tok *t = cur(p);
+    const char *rest;
+    if (t->kind == K_RAW)
+        return raw(t, "class", &rest) || raw(t, "property", &rest);
+    if (t->kind != K_WORD || t->barred)
+        return false;
+    if (is_word(t, "given"))
+        return true;
+    static const char *const not_labels[] = { "of", "in", "to", "thru", "through", "with", "without", "until", NULL };
+    for (int i = 0; not_labels[i]; i++)
+        if (is_word(t, not_labels[i]))
+            return false;
+    uint32_t nw;
+    const as_term *psbr = as_terms_by_code(as_terms_builtin(), TKM(TK_EVENT), T("ascr"), T("psbr"));
+    return psbr && term_ahead(p, TKM(TK_PARAM), psbr, &nw) != NULL;
+}
+
 static as_obj *event_literal(const as_term *t)
 {
     as_obj *e = as_new(V_EVENT);
@@ -1165,6 +1262,11 @@ static as_node *primary(ps *p)
     case K_RAW: {
         const char *rest;
         p->i++;
+        if ((raw(t, "class", &rest) || raw(t, "property", &rest)) && find_local_code(p->sc, code_of(rest)) >= 0) {
+            as_node *n = op0(p, 0xA0); /* a parameter named so */
+            n->n1 = find_local_code(p->sc, code_of(rest));
+            return n;
+        }
         if (raw(t, "property", &rest))
             return op2(p, 0x2C, implicit_container(p), const_node(p, code_of(rest)));
         if (raw(t, "class", &rest)) {
@@ -1177,9 +1279,9 @@ static as_node *primary(ps *p)
             return const_node(p, code);
         }
         if (raw(t, "constant", &rest))
-            return const_node(p, (uint64_t)code_of(rest) << 32 | code_of(rest + 4));
+            return const_node(p, (uint64_t)code_of(rest) << 32 | code_of(code_after(rest)));
         if (raw(t, "event", &rest))
-            return command(p, NULL, raw_event(code_of(rest), code_of(rest + 4)));
+            return command(p, NULL, raw_event(code_of(rest), code_of(code_after(rest))));
         if (raw(t, "data", &rest)) {
             uint32_t type = code_of(rest);
             const char *hex = rest + 4;
@@ -1203,14 +1305,17 @@ static as_node *primary(ps *p)
     case K_SYM:
         if (accept_sym(p, "(")) {
             int was = p->hole, nw = p->no_whose;
+            bool key = p->key;
             const as_term *ev = p->event;
             p->hole = 0;
             p->no_whose = 0;
             p->event = NULL;
+            p->key = false;
             as_node *e = expr(p, P_LOW);
             p->hole = was;
             p->no_whose = nw;
             p->event = ev;
+            p->key = key;
             if (!e || !expect_sym(p, ")"))
                 return NULL;
             return e;
@@ -1253,6 +1358,8 @@ static as_node *primary(ps *p)
         p->i++;
         if (at_sym(p, "("))
             return handler_call(p, t);
+        if (at_word(p, "of") && !p->key)
+            return op2(p, 0x2C, implicit_container(p), lit(p, ident(t)));
         return var_get(p, t);
     }
     /* a command of several words (get eof, open for access) before the keywords */
@@ -1428,13 +1535,25 @@ static as_node *primary(ps *p)
             }
             return const_node(p, term->code);
         }
-        case TK_PROP:
+        case TK_PROP: {
+            /* a property named as a class is (disk of x, disk id 3): the
+             * element when a key follows */
+            uint32_t save = p->i, nw2;
+            p->i -= nw;
+            const as_term *cl = term_ahead(p, TKM(TK_CLASS) | TKM(TK_PLURAL), NULL, &nw2);
+            p->i = save;
+            if (cl && nw2 == nw && (at_word(p, "named") || at_word(p, "id") || at_word(p, "index") || key_starts(p, cur(p)))) {
+                as_node *e = element(p, cl->code, cl->kind == TK_PLURAL);
+                if (e || p->bad)
+                    return e;
+            }
             if (builtin_value(term->code)) {
                 as_node *n = op0(p, 0xC0);
                 n->v = as_const(term->code);
                 return n;
             }
             return op2(p, 0x2C, implicit_container(p), const_node(p, term->code));
+        }
         case TK_ENUM:
             return const_node(p, (uint64_t)term->code2 << 32 | term->code);
         }
@@ -1443,7 +1562,9 @@ static as_node *primary(ps *p)
     p->i++;
     if (at_sym(p, "("))
         return handler_call(p, t);
-    if (at_word(p, "of") && !p->key && find_local(p->sc, t->w) < 0) {
+    if (labelled_call_ahead(p, t))
+        return handler_call(p, t);
+    if (at_word(p, "of") && !p->key) {
         /* a property of a script object by name */
         return op2(p, 0x2C, implicit_container(p), lit(p, ident(t)));
     }
@@ -1503,6 +1624,29 @@ static as_node *reference(ps *p)
         }
         break;
     }
+    /* handler of x given ...: a labelled call, x its direct parameter */
+    if (r && !p->bad && is_op(r, 0x2C) && r->nkids == 2 && is_op(r->kids[1], 0xE0) && r->kids[1]->v &&
+        r->kids[1]->v->kind == V_IDENT && !is_op(r->kids[0], 0x2A)) {
+        as_obj *nm = r->kids[1]->v;
+        char w[256];
+        size_t n = nm->n < sizeof w - 1 ? nm->n : sizeof w - 1;
+        for (size_t k = 0; k < n; k++)
+            w[k] = (char)tolower(nm->bytes[k]);
+        w[n] = 0;
+        tok fake = { .kind = K_WORD };
+        snprintf(fake.w, sizeof fake.w, "%s", w);
+        if (labelled_call_ahead(p, &fake)) {
+            as_node *call = op0(p, 0x0C);
+            call->v = nm;
+            as_node_add(p->a, call, r->kids[0]);
+            const as_term *was = p->event;
+            const as_term *psbr = as_terms_by_code(as_terms_builtin(), TKM(TK_EVENT), T("ascr"), T("psbr"));
+            p->event = psbr;
+            command_params(p, call, psbr, true);
+            p->event = was;
+            return p->bad ? NULL : call;
+        }
+    }
     if (r && !p->no_whose && (at_word(p, "whose") || at_word(p, "where")) && !p->bad) {
         p->i++;
         as_node *f = node(p, N_FILTER);
@@ -1522,8 +1666,19 @@ static as_node *reference(ps *p)
         p->filter = wf;
         if (!t)
             return NULL;
-        as_node_add(p->a, f, r);
+        /* name of every process whose ...: the elements are filtered, then
+         * their property taken */
+        as_node *owner = NULL, *target = r;
+        while (is_op(target, 0x2C) && target->nkids == 2 && is_spec(target->kids[0])) {
+            owner = target;
+            target = target->kids[0];
+        }
+        as_node_add(p->a, f, target);
         as_node_add(p->a, f, t);
+        if (owner) {
+            owner->kids[0] = f;
+            return r;
+        }
         return f;
     }
     return r;
@@ -1681,6 +1836,22 @@ static as_node *list_or_record(ps *p)
 }
 
 /* A command's parameters (after its name and direct parameter). */
+/* Whether the statement ends, or another parameter starts, k tokens on. */
+static bool at_line_end_after(ps *p, uint32_t k)
+{
+    tok *t = peek(p, k);
+    return t->kind == K_NL || t->kind == K_END || is_sym(t, ")");
+}
+
+static bool at_param_after(ps *p, uint32_t k)
+{
+    uint32_t save = p->i;
+    p->i += k;
+    bool r = at_param(p);
+    p->i = save;
+    return r;
+}
+
 static bool command_params(ps *p, as_node *n, const as_term *ev, bool user)
 {
     for (;;) {
@@ -1689,6 +1860,18 @@ static bool command_params(ps *p, as_node *n, const as_term *ev, bool user)
         uint32_t nw;
         const as_term *pt = NULL;
         pt = ev ? term_ahead(p, TKM(TK_PARAM), ev, &nw) : NULL;
+        if (pt && user && (!strcmp(pt->name, "given") || !strcmp(pt->name, "with") || !strcmp(pt->name, "without")))
+            pt = NULL; /* a labelled call's own forms, below */
+        if (pt && !user && (!strcmp(pt->name, "with") || !strcmp(pt->name, "without"))) {
+            /* a parameter named with (ACME replace's), unless a boolean
+             * parameter's name follows: with all occurrences */
+            uint32_t save = p->i, nw2;
+            p->i += nw;
+            if (term_ahead(p, TKM(TK_PARAM), ev, &nw2) && (at_line_end_after(p, nw2) || is_sym(peek(p, nw2), ",") ||
+                                                          is_word(peek(p, nw2), "and") || at_param_after(p, nw2)))
+                pt = NULL;
+            p->i = save;
+        }
         if (pt && !(user && !strcmp(pt->name, "of"))) {
             p->i += nw;
             /* a parameter that is a class (make new folder): the class, not a
@@ -1794,17 +1977,32 @@ static bool direct_starts(ps *p)
         if (at_param(p))
             return false;
         if (stop_word(t) || at_word(p, "and") || at_word(p, "or") || at_word(p, "as") || at_word(p, "is") ||
-            at_word(p, "contains") || at_word(p, "div") || at_word(p, "mod") || at_word(p, "end"))
+            at_word(p, "contains") || at_word(p, "div") || at_word(p, "mod") ||
+            (at_word(p, "end") && !is_word(peek(p, 1), "of")))
             return false;
     }
     if (t->kind == K_SYM && !is_sym(t, "(") && !is_sym(t, "{") && !is_sym(t, "[") && !is_sym(t, "-"))
         return false;
     if (t->kind == K_RAW) {
-        /* «class x» after a raw event is a parameter's label; after a
-         * named one that takes a direct parameter, the parameter */
+        /* «class x» first: the direct parameter when nothing follows that
+         * could be a value (make «class cfol» at ...), or a key does after
+         * a named event that takes one; otherwise a parameter's label (a
+         * raw event's, or one taking no direct parameter) */
         const char *rest;
-        if (raw(t, "class", &rest) && p->event && (!p->event->name[0] || p->event->ev[3] == T("null")))
-            return false;
+        if (raw(t, "class", &rest) && p->event) {
+            p->i++;
+            tok *nx = cur(p);
+            bool alone = at_line_end(p) || is_sym(nx, ")") || is_sym(nx, "}") || is_sym(nx, "]") || is_sym(nx, ",") ||
+                         at_param(p) || at_word(p, "of") || at_word(p, "in") || nx->kind == K_POSS;
+            bool element = at_word(p, "named") || at_word(p, "id") || at_word(p, "index") || at_word(p, "from") ||
+                           at_word(p, "before") || at_word(p, "after") || key_starts(p, nx);
+            p->i--;
+            if (alone)
+                return true;
+            if (!p->event->name[0] || p->event->ev[3] == T("null"))
+                return false;
+            return element;
+        }
     }
     return true;
 }
@@ -2288,6 +2486,7 @@ static bool tell_statement(ps *p, as_node *blk)
     const as_terms *was = p->terms;
     if (is_op(t, 0xE0) && t->v->kind == V_APP)
         p->terms = as_terms_for_app(t->v);
+    name_terms = p->terms;
     as_node *body;
     if (accept_word(p, "to")) {
         body = node(p, N_BLOCK);
@@ -2300,6 +2499,7 @@ static bool tell_statement(ps *p, as_node *blk)
         accept_word(p, "tell");
     }
     p->terms = was;
+    name_terms = was;
     as_node_add(p->a, n, body);
     as_node_add(p->a, blk, n);
     return true;
@@ -2318,7 +2518,7 @@ static as_node *attributes(ps *p)
             const char *rest;
             if (!raw(cur(p), "constant", &rest))
                 return perr(p, -2741, "Expected an attribute."), NULL;
-            as_list_push(l, as_const((uint64_t)code_of(rest) << 32 | code_of(rest + 4)));
+            as_list_push(l, as_const((uint64_t)code_of(rest) << 32 | code_of(code_after(rest))));
             p->i++;
         } else {
             return perr(p, -2741, "Expected an attribute."), NULL;
@@ -2375,7 +2575,9 @@ static bool with_statement(ps *p, as_node *blk)
     }
     if (accept_word(p, "transaction")) {
         as_node *n = node(p, N_TRANSACTION);
+        p->trans++;
         as_node *body = block_until(p, end_words, false);
+        p->trans--;
         if (!body || !expect_word(p, "end"))
             return false;
         accept_word(p, "transaction");
@@ -2424,6 +2626,16 @@ static bool names_list(ps *p, bool global)
 {
     for (;;) {
         tok *t = cur(p);
+        const char *rest;
+        if (!global && t->kind == K_RAW && (raw(t, "class", &rest) || raw(t, "property", &rest))) {
+            /* a local named as a term is, kept as its code */
+            p->i++;
+            if (find_local_code(p->sc, code_of(rest)) < 0)
+                add_local(p->sc, as_const(code_of(rest)));
+            if (!accept_sym(p, ","))
+                return true;
+            continue;
+        }
         if (t->kind != K_WORD)
             return perr(p, -2741, "Expected a variable name.");
         p->i++;
@@ -2616,6 +2828,10 @@ static as_node *block_until(ps *p, const char *const *ends, bool loop)
         for (int i = 0; ends[i]; i++)
             if (is_word(t, ends[i]) && !(strcmp(ends[i], "on") == 0 && !is_word(peek(p, 1), "error")))
                 stop = true;
+        /* end transaction outside a with transaction block: the command */
+        if (stop && is_word(t, "end") && is_word(peek(p, 1), "transaction") && !p->trans &&
+            as_terms_by_code(p->terms, TKM(TK_EVENT), T("misc"), T("endt")))
+            stop = false;
         if (stop)
             break;
         if (!statement(p, b))
@@ -2688,6 +2904,26 @@ static bool handler_body(ps *p, as_obj *h, sctx *script, const char *const *ends
 }
 
 /* on name(params) / on name of x label y / on event ... */
+/* A parameter's name: an identifier, or a term's code as AppleScript
+ * keeps a parameter named as a property or class is (name, «class x»). */
+static as_obj *param_name(ps *p)
+{
+    tok *t = cur(p);
+    const char *rest;
+    p->i++;
+    if (t->kind == K_RAW && (raw(t, "class", &rest) || raw(t, "property", &rest)))
+        return as_const(code_of(rest));
+    if (t->kind == K_WORD && !t->barred) {
+        uint32_t nw;
+        p->i--;
+        const as_term *term = term_ahead(p, TKM(TK_PROP) | TKM(TK_CLASS), NULL, &nw);
+        p->i++;
+        if (term && nw == 1)
+            return as_const(term->code);
+    }
+    return ident(t);
+}
+
 static as_obj *handler_def(ps *p, sctx *script, as_obj **name_out)
 {
     tok *t = cur(p);
@@ -2700,7 +2936,7 @@ static as_obj *handler_def(ps *p, sctx *script, as_obj **name_out)
         if (!raw(t, "event", &rest))
             return perr(p, -2741, "Expected a handler name."), NULL;
         p->i++;
-        name = handler_event(code_of(rest), code_of(rest + 4), NULL);
+        name = handler_event(code_of(rest), code_of(code_after(rest)), NULL);
     } else if (t->kind == K_WORD && !t->barred && (ev = term_ahead(p, TKM(TK_EVENT), NULL, &nw)) != NULL) {
         p->i += nw;
         name = handler_event(ev->code, ev->code2, ev);
@@ -2720,11 +2956,11 @@ static as_obj *handler_def(ps *p, sctx *script, as_obj **name_out)
         if (!accept_sym(p, ")")) {
             for (;;) {
                 tok *pt = cur(p);
-                if (pt->kind != K_WORD)
+                if (pt->kind != K_WORD && pt->kind != K_RAW)
                     return perr(p, -2741, "Expected a parameter name."), NULL;
-                p->i++;
-                as_list_push(h->b, ident(pt));
-                add_local(&sc, ident(pt));
+                as_obj *pn = param_name(p);
+                as_list_push(h->b, pn);
+                add_local(&sc, pn);
                 if (accept_sym(p, ")"))
                     break;
                 if (!expect_sym(p, ","))
@@ -2738,13 +2974,13 @@ static as_obj *handler_def(ps *p, sctx *script, as_obj **name_out)
                                   : (cur(p)->kind == K_WORD && !at_line_end(p) && !(pev && term_ahead(p, TKM(TK_PARAM), pev, &nw)) &&
                                      !at_word(p, "given"))) {
             tok *dt = cur(p);
-            if (dt->kind != K_WORD)
+            if (dt->kind != K_WORD && dt->kind != K_RAW)
                 return perr(p, -2741, "Expected a parameter name."), NULL;
-            p->i++;
+            as_obj *pn = param_name(p);
             h->i = 2;
             h->b = as_list(1);
-            as_list_push(h->b, ident(dt));
-            add_local(&sc, ident(dt));
+            as_list_push(h->b, pn);
+            add_local(&sc, pn);
         }
         while (!at_line_end(p) && !p->bad) {
             as_obj *key;
@@ -2768,13 +3004,13 @@ static as_obj *handler_def(ps *p, sctx *script, as_obj **name_out)
                 key = as_const(pt->code);
             }
             tok *vt = cur(p);
-            if (vt->kind != K_WORD)
+            if (vt->kind != K_WORD && vt->kind != K_RAW)
                 return perr(p, -2741, "Expected a parameter name."), NULL;
-            p->i++;
+            as_obj *pn = param_name(p);
             if (!h->e)
                 h->e = as_record();
-            as_record_set(h->e, key, ident(vt));
-            add_local(&sc, ident(vt));
+            as_record_set(h->e, key, pn);
+            add_local(&sc, pn);
             accept_sym(p, ",");
         }
     }
@@ -3174,6 +3410,7 @@ static void find_labelled(ps *p)
 as_obj *as_compile(const uint8_t *src, size_t n, as_parse_error *err)
 {
     ps p = { .src = src, .n = n, .a = as_arena_new(), .terms = as_terms_builtin() };
+    name_terms = p.terms;
     memset(err, 0, sizeof *err);
     as_obj *result = NULL;
     if (lex(&p)) {

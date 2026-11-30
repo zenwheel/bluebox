@@ -271,6 +271,10 @@ uint32_t ppc_call(gaddr tvector, const uint32_t *args, int nargs)
      * NetSprocket's handlers): its 68k routine. */
     if (!g_ppc_mode && cfm68k_is_tvector(tvector))
         return cfm68k_call(tvector, 0, args, nargs);
+    /* the processor set up first: a 68k program's first PowerPC code may
+     * be called from here (a fat scripting addition's handler) */
+    if (!cfm_ppc_cpu())
+        return 0;
     static gaddr return_code;
     gaddr rtv = cfm_native_tvector(ppc_return_native, "Mixed Mode return");
     return_code = rtv ? rd32(rtv) : 0;
