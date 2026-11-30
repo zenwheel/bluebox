@@ -1047,7 +1047,7 @@ Folder/Extensions`), as their installers did, and the Monitor counts the
 frames on the simulated Ethernet:
 
 ```sh
-cp "IPNetMonitor ƒ/OTModl\$Proxy" ~/Library/Application\ Support/Blue\ Box/Macintosh\ HD/System\ Folder/Extensions/
+cp "IPNetMonitor ƒ/OTModl\$Proxy" "IPNetMonitor ƒ/._OTModl\$Proxy" ~/Library/Application\ Support/Blue\ Box/Macintosh\ HD/System\ Folder/Extensions/
 bluebox run "IPNetMonitor ƒ/IPNetMonitor.PPC"
 ```
 
