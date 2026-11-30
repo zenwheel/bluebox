@@ -60,13 +60,34 @@ public enum NativeControls {
             "\(Int(rq.position * 1000)) \(Int(rq.proportion * 1000)) \(rq.pressed_part) \(title(rq))"
     }
 
+    /// A push button in a classic button's rectangle.  Classic buttons were
+    /// sized for 12-point Chicago with little room at the ends; macOS's push
+    /// bezel and 13-point system font are wider, so a 59-pixel Cancel showed
+    /// "Canc…".  A title that doesn't fit takes the next smaller control
+    /// size, then smaller type, until it does.
+    @MainActor public static func pushButton(_ title: String, _ bounds: NSRect) -> NSButton {
+        let b = NSButton(title: title, target: nil, action: nil)
+        b.bezelStyle = .push
+        b.frame = bounds
+        func fits() -> Bool { b.cell.map { $0.cellSize.width <= bounds.width } ?? true }
+        let sizes: [NSControl.ControlSize] = bounds.height < 18 ? [.small, .mini] : [.regular, .small, .mini]
+        for size in sizes {
+            b.controlSize = size
+            b.font = .systemFont(ofSize: NSFont.systemFontSize(for: size))
+            if fits() { return b }
+        }
+        var points = NSFont.systemFontSize(for: .mini)
+        while !fits() && points > 7 {
+            points -= 0.5
+            b.font = .systemFont(ofSize: points)
+        }
+        return b
+    }
+
     @MainActor private static func control(_ rq: machine_control_request, _ bounds: NSRect) -> NSView {
         switch Int(rq.kind) {
         case Int(MACHINE_CONTROL_BUTTON):
-            let b = NSButton(title: title(rq), target: nil, action: nil)
-            b.bezelStyle = .push
-            b.controlSize = rq.height < 18 ? .small : .regular
-            b.frame = bounds
+            let b = pushButton(title(rq), bounds)
             b.isEnabled = !rq.disabled
             b.highlight(rq.pressed)
             return b

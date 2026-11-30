@@ -487,6 +487,27 @@ void tb_ShortenDITL(gaddr d, int16_t count)
     if (count > n)
         count = (int16_t)n;
     int keep = n - count;
+    /* As the Dialog Manager did, the items going are erased and their
+     * places invalidated: StuffIt Expander's Preferences change pages by
+     * ShortenDITL and AppendDITL and draw only the new page's items, so the
+     * old page's text stayed under them. */
+    if (WindowRecord_visible(d)) {
+        gaddr saved = qd_port();
+        tb_SetPort(d);
+        gaddr rp = mm_scratch_ptr(8, false);
+        for (int i = keep + 1; i <= n; i++) {
+            qrect r = item_rect(d, i);
+            if (r.left >= 8192) /* hidden (HideDialogItem) */
+                continue;
+            int out = (item_type(d, i) & 0x7F) == editText ? 4 : 0; /* with its frame */
+            qrect_put(rp, (qrect){ (int16_t)(r.top - out), (int16_t)(r.left - out), (int16_t)(r.bottom + out),
+                                   (int16_t)(r.right + out) });
+            tb_EraseRect(rp);
+            tb_InvalRect(rp);
+        }
+        tb_DisposePtr(rp);
+        tb_SetPort(saved);
+    }
     for (int i = keep + 1; i <= n; i++) {
         int type = item_type(d, i) & 0x7F;
         gaddr h = item_handle(d, i);

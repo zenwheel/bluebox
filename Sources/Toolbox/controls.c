@@ -364,10 +364,35 @@ bool ctl_font_color(gaddr ch, uint16_t rgb[3])
 /* ---------------------------------------------------------------------- */
 /* CDEF 0: push button, check box, radio button */
 
+static void cdef0_draw_clipped(gaddr ch);
+
+/* Check boxes and radio buttons are drawn within the control's rectangle,
+ * clipping a title too long for it.  StuffIt Expander 5.5's Preferences
+ * keep a 1-by-1 radio button out of the way; drawn whole, its circle and
+ * title ("Always") showed in the corner of every page. */
 static void cdef0_draw(gaddr ch)
 {
     if (!ControlRecord_contrlVis(cp(ch)))
         return;
+    if ((cvariant(ch) & 3) == 0) { /* a push button: Appearance's default ring is outside it */
+        cdef0_draw_clipped(ch);
+        return;
+    }
+    gaddr saved = tb_NewRgn(), mine = tb_NewRgn();
+    gaddr rr = tmp_rect(crect(ch));
+    tb_GetClip(saved);
+    tb_RectRgn(mine, rr);
+    tb_DisposePtr(rr);
+    tb_SectRgn(mine, saved, mine);
+    tb_SetClip(mine);
+    cdef0_draw_clipped(ch);
+    tb_SetClip(saved);
+    tb_DisposeRgn(mine);
+    tb_DisposeRgn(saved);
+}
+
+static void cdef0_draw_clipped(gaddr ch)
+{
     qrect r = crect(ch);
     int kind = cvariant(ch) & 3;
     uint8_t hil = chilite(ch);

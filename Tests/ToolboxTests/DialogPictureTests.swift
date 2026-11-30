@@ -970,3 +970,93 @@ extension BlueBox {
         }
     }
 }
+
+#if canImport(AppKit)
+import AppKit
+import BlueBoxHost
+#endif
+
+extension BlueBox {
+    /// Dialogs that change their items in place, as preference panes do.
+    @Suite struct DialogPages {
+        func pixel(_ h: Int, _ v: Int) -> (UInt16, UInt16, UInt16) {
+            let c = tb_NewPtr(6, false, true)
+            defer { tb_DisposePtr(c) }
+            tb_GetCPixel(Int16(h), Int16(v), c)
+            return (rd16(c), rd16(c + 2), rd16(c + 4))
+        }
+
+        func blackIn(_ top: Int, _ left: Int, _ bottom: Int, _ right: Int) -> Int {
+            var n = 0
+            for v in top..<bottom {
+                for h in left..<right where pixel(h, v) == (0, 0, 0) { n += 1 }
+            }
+            return n
+        }
+
+        /// ShortenDITL erases the items it takes away: StuffIt Expander 5.5's
+        /// Preferences change pages with ShortenDITL and AppendDITL and draw
+        /// only the new page, so the old page's text stayed under it.
+        @Test func shortenDITLErasesTheItemsItRemoves() {
+            let items = ditl([ditlItem(4, (160, 220, 180, 290), Array("OK".utf8)),
+                              ditlItem(8, (50, 20, 66, 280), Array("Hello there".utf8))])
+            launchTestApp([TestResource(type: "DLOG", id: 200, data: dlog(items: 200)),
+                           TestResource(type: "DITL", id: 200, data: items)])
+            _ = initToolbox()
+            let d = tb_GetNewDialog(200, 0, 0xFFFF_FFFF)
+            tb_SetPort(d)
+            tb_DrawDialog(d)
+            #expect(blackIn(50, 20, 66, 120) > 0)
+            tb_ShortenDITL(d, 1)
+            #expect(blackIn(50, 20, 66, 120) == 0)
+            tb_DisposeDialog(d)
+        }
+
+        /// A Mac OS 8 dialog with the theme's background is erased in it
+        /// all over, its 'dctb' white notwithstanding: StuffIt Expander's
+        /// Preferences showed white with grey bands where items had been
+        /// erased in the port's (theme) background.
+        @Test func aThemeBackgroundDialogIsErasedInIt() {
+            let items = ditl([ditlItem(4, (160, 220, 180, 290), Array("OK".utf8))])
+            let white = cat(be32(0), be16(0), be16(0), be16(0), be16(0xFFFF), be16(0xFFFF), be16(0xFFFF))
+            launchTestApp([TestResource(type: "DLOG", id: 200, data: dlog(items: 200)),
+                           TestResource(type: "DITL", id: 200, data: items),
+                           TestResource(type: "dctb", id: 200, data: white),
+                           TestResource(type: "dlgx", id: 200, data: cat(be16(0), be32(0x01)))]) // kDialogFlagsUseThemeBackground
+            _ = initToolbox()
+            let d = tb_GetNewDialog(200, 0, 0xFFFF_FFFF)
+            tb_SetPort(d)
+            let p = pixel(100, 100)
+            #expect(p == (0xDDDD, 0xDDDD, 0xDDDD), "\(p)")
+            tb_DisposeDialog(d)
+        }
+
+        /// A check box or radio button draws within its rectangle: StuffIt
+        /// Expander keeps a 1-by-1 radio button out of the way, and drawn
+        /// whole its circle and title showed in the corner of every page.
+        @Test func aRadioButtonDrawsWithinItsRectangle() {
+            let items = ditl([ditlItem(4, (160, 220, 180, 290), Array("OK".utf8)),
+                              ditlItem(6, (10, 150, 11, 151), Array("Always".utf8))])
+            launchTestApp([TestResource(type: "DLOG", id: 200, data: dlog(items: 200)),
+                           TestResource(type: "DITL", id: 200, data: items)])
+            _ = initToolbox()
+            let d = tb_GetNewDialog(200, 0, 0xFFFF_FFFF)
+            tb_SetPort(d)
+            tb_DrawDialog(d)
+            #expect(blackIn(0, 140, 30, 220) <= 1)
+            tb_DisposeDialog(d)
+        }
+
+        #if canImport(AppKit)
+        /// macOS's push button in a classic button's place keeps its title
+        /// whole: a 59-pixel Cancel showed "Canc…" in the regular size.
+        @Test @MainActor func aNativePushButtonTitleFits() {
+            launchTestApp()
+            for (title, w, h) in [("Cancel", 59, 20), ("OK", 58, 20), ("Don't Save", 70, 20), ("Cancel", 50, 16)] {
+                let b = NativeControls.pushButton(title, NSRect(x: 0, y: 0, width: w, height: h))
+                #expect((b.cell?.cellSize.width ?? 999) <= CGFloat(w), "\(title) in \(w)")
+            }
+        }
+        #endif
+    }
+}

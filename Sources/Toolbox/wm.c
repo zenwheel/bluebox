@@ -997,6 +997,8 @@ static gaddr desk_window;
 static void calc_all_vis(void);
 static void repaint(const hrgn *clobbered);
 static bool own_content_color(gaddr w, gaddr rgb);
+static bool has_content_color(gaddr w);
+static void forget_content_color(gaddr w);
 void display_windows_changed(void);
 
 static qrect rgn_bbox(gaddr rgn) { return qrect_get(rd32(rgn) + 2); }
@@ -1328,7 +1330,7 @@ static void repaint(const hrgn *clobbered)
                  * the erasing); others in the port's background, as
                  * before. */
                 gaddr rgb = mm_scratch_ptr(12, false), saved_bk = rgb + 6;
-                bool own = qd_port_is_color(w) && own_content_color(w, rgb);
+                bool own = qd_port_is_color(w) && !has_content_color(w) && own_content_color(w, rgb);
                 if (own) {
                     tb_GetBackColor(saved_bk);
                     tb_RGBBackColor(rgb);
@@ -1733,6 +1735,7 @@ static void close_window(gaddr w, bool keep_parts)
     late_frames_finish(); /* a 3D frame waiting for it, shown while it is there */
     bool was_visible = wvisible(w);
     wmhold_forget(w);
+    forget_content_color(w);
     /* Only the front window closing makes the one behind it active: one
      * further back changes no highlighting.  Photoshop 6 makes a window at
      * the back and disposes of it as it zooms, and keeps its document
@@ -3513,19 +3516,48 @@ static struct {
     uint16_t rgb[3];
 } content_colors[32];
 
-int16_t tb_SetWindowContentColor(gaddr w, gaddr color)
+/* A content colour set for the window (SetWindowContentColor, or the
+ * Appearance Manager's SetThemeWindowBackground): the window is erased in
+ * its port's background from then on, not its colour table's. */
+void wm_note_content_color(gaddr w, const uint16_t rgb[3])
 {
-    if (!is_window(w) || !color)
-        return errInvalidWindowPtr;
     int slot = -1;
+    for (int i = 0; i < 32; i++)
+        if (content_colors[i].w == w) {
+            slot = i;
+            break;
+        }
     for (int i = 0; i < 32 && slot < 0; i++)
-        if (content_colors[i].w == w || !content_colors[i].w || !is_window(content_colors[i].w))
+        if (!content_colors[i].w || !is_window(content_colors[i].w))
             slot = i;
     if (slot >= 0) {
         content_colors[slot].w = w;
         for (int k = 0; k < 3; k++)
-            content_colors[slot].rgb[k] = rd16(color + (uint32_t)k * 2);
+            content_colors[slot].rgb[k] = rgb[k];
     }
+}
+
+static void forget_content_color(gaddr w)
+{
+    for (int i = 0; i < 32; i++)
+        if (content_colors[i].w == w)
+            content_colors[i].w = 0;
+}
+
+static bool has_content_color(gaddr w)
+{
+    for (int i = 0; i < 32; i++)
+        if (content_colors[i].w == w)
+            return true;
+    return false;
+}
+
+int16_t tb_SetWindowContentColor(gaddr w, gaddr color)
+{
+    if (!is_window(w) || !color)
+        return errInvalidWindowPtr;
+    uint16_t rgb[3] = { rd16(color), rd16(color + 2), rd16(color + 4) };
+    wm_note_content_color(w, rgb);
     gaddr saved = qd_port();
     tb_SetPort(w);
     tb_RGBBackColor(color);

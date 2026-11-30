@@ -554,6 +554,7 @@ int32_t tb_SetThemeWindowBackground(gaddr w, int16_t brush, int8_t update)
     tb_BackPat(white);
     tb_DisposePtr(white);
     set_rgb(false, rgb);
+    wm_note_content_color(w, rgb); /* the Window Manager erases in it (StuffIt Expander's Preferences) */
     if (update) {
         gaddr r = tb_NewPtr(8, false, false);
         gmemcpy(r, w + GrafPort_portRect_off, 8);
