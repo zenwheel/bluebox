@@ -774,6 +774,123 @@ static as_obj *list_folder(as_obj *direct, as_obj *params)
     return r;
 }
 
+/* A folder's size: what it holds, data and resource forks, folders
+ * within it too (as AppleScript 1.3's info for added them up). */
+static uint32_t folder_size(int16_t vref, int32_t dir, int depth)
+{
+    if (depth > 32)
+        return 0;
+    gaddr pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true), name = tb_NewPtr(256, false, true);
+    uint32_t total = 0;
+    for (int16_t i = 1; i < 32000; i++) {
+        for (uint32_t k = 0; k < CInfoPBRec_SIZEOF; k++)
+            wr8(pb + k, 0);
+        wr32(pb + DirInfo_ioNamePtr_off, name);
+        wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+        wr16(pb + DirInfo_ioFDirIndex_off, (uint16_t)i);
+        wr32(pb + DirInfo_ioDrDirID_off, (uint32_t)dir);
+        if (tb_PBGetCatInfo(pb, false))
+            break;
+        if (rd8(pb + DirInfo_ioFlAttrib_off) & 0x10)
+            total += folder_size(vref, (int32_t)rd32(pb + DirInfo_ioDrDirID_off), depth + 1);
+        else
+            total += rd32(pb + HFileInfo_ioFlLgLen_off) + rd32(pb + HFileInfo_ioFlRLgLen_off);
+    }
+    tb_DisposePtr(pb);
+    tb_DisposePtr(name);
+    return total;
+}
+
+/* A file's 'vers' 1: its short and long version strings. */
+static void file_versions(gaddr spec, as_obj *r)
+{
+    int16_t saved = tb_CurResFile();
+    int16_t rn = tb_FSpOpenResFile(spec, 1); /* fsRdPerm */
+    if (rn == -1)
+        return;
+    tb_UseResFile(rn);
+    gaddr h = tb_Get1Resource((int32_t)T("vers"), 1);
+    if (h && rd32(h) && tb_GetHandleSize(h) >= 8) {
+        gaddr p = rd32(h);
+        int32_t size = tb_GetHandleSize(h);
+        uint8_t n = rd8(p + 6);
+        char buf[256];
+        if (7 + n <= size) {
+            gget(buf, p + 7, n);
+            as_record_set(r, as_const(T("assv")), as_text(buf, n));
+            uint8_t m = 7 + n < size ? rd8(p + 7 + n) : 0;
+            if (8 + n + m <= size) {
+                gget(buf, p + 8 + n, m);
+                as_record_set(r, as_const(T("aslv")), as_text(buf, m));
+            }
+        }
+    }
+    tb_CloseResFile(rn);
+    tb_UseResFile(saved);
+}
+
+/* info for: a file's or folder's name, dates, icon position, size, kind
+ * and version, as a file information record ('asfe'). */
+static as_obj *info_for(as_obj *direct)
+{
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    if (!direct || !file_spec(direct, spec)) {
+        tb_DisposePtr(spec);
+        return direct ? NULL : as_raise(-50, NULL, "info for needs a file.");
+    }
+    gaddr pb = tb_NewPtr(CInfoPBRec_SIZEOF, false, true);
+    int16_t vref = (int16_t)rd16(spec + FSSpec_vRefNum_off);
+    wr32(pb + DirInfo_ioNamePtr_off, spec + FSSpec_name_off);
+    wr16(pb + DirInfo_ioVRefNum_off, (uint16_t)vref);
+    wr32(pb + DirInfo_ioDrDirID_off, rd32(spec + FSSpec_parID_off));
+    if (rd32(spec + FSSpec_parID_off) == 1) { /* a disk: its root folder, by its ID */
+        wr32(pb + DirInfo_ioNamePtr_off, 0);
+        wr16(pb + DirInfo_ioFDirIndex_off, (uint16_t)-1);
+        wr32(pb + DirInfo_ioDrDirID_off, 2);
+    }
+    int16_t err = tb_PBGetCatInfo(pb, false);
+    as_obj *r;
+    if (err) {
+        r = as_raise(err, direct, "Can't get information about the file (error %d).", err);
+    } else {
+        bool folder = (rd8(pb + DirInfo_ioFlAttrib_off) & 0x10) != 0;
+        r = as_record();
+        uint8_t len = rd8(spec + FSSpec_name_off);
+        char buf[64];
+        gget(buf, spec + FSSpec_name_off + 1, len);
+        as_record_set(r, as_const(T("pnam")), as_text(buf, len));
+        as_obj *cd = as_new(V_DATE), *md = as_new(V_DATE);
+        cd->r = (double)rd32(pb + (folder ? DirInfo_ioDrCrDat_off : HFileInfo_ioFlCrDat_off));
+        md->r = (double)rd32(pb + (folder ? DirInfo_ioDrMdDat_off : HFileInfo_ioFlMdDat_off));
+        as_record_set(r, as_const(T("ascd")), cd);
+        as_record_set(r, as_const(T("asmo")), md);
+        /* Finder information: the flags at 8, the icon's place at 10
+         * (a file's FInfo and a folder's DInfo alike) */
+        gaddr fi = pb + (folder ? DirInfo_ioDrUsrWds_off : HFileInfo_ioFlFndrInfo_off);
+        uint16_t flags = rd16(fi + 8);
+        uint8_t pt[4] = { rd8(fi + 10), rd8(fi + 11), rd8(fi + 12), rd8(fi + 13) };
+        as_record_set(r, as_const(T("iloc")), as_desc(T("QDpt"), pt, 4));
+        as_record_set(r, as_const(T("pvis")), as_bool(!(flags & 0x4000)));
+        uint32_t size = folder ? folder_size(vref, (int32_t)rd32(pb + DirInfo_ioDrDirID_off), 0)
+                               : rd32(pb + HFileInfo_ioFlLgLen_off) + rd32(pb + HFileInfo_ioFlRLgLen_off);
+        as_record_set(r, as_const(T("ptsz")), as_number((double)size));
+        as_record_set(r, as_const(T("asdr")), as_bool(folder));
+        as_record_set(r, as_const(T("alis")), as_bool(!folder && (flags & 0x8000)));
+        as_record_set(r, as_const(T("aslk")), as_bool((rd8(pb + DirInfo_ioFlAttrib_off) & 0x01) != 0));
+        if (!folder) {
+            char code[4];
+            gget(code, fi, 4);
+            as_record_set(r, as_const(T("asty")), as_text(code, 4));
+            gget(code, fi + 4, 4);
+            as_record_set(r, as_const(T("asct")), as_text(code, 4));
+            file_versions(spec, r);
+        }
+    }
+    tb_DisposePtr(pb);
+    tb_DisposePtr(spec);
+    return r;
+}
+
 /* path to: the applet's own file (me, the current application), the
  * startup disk, or one of the System's folders (FindFolder's types);
  * as text when `as string` asks. */
@@ -920,6 +1037,10 @@ static int16_t open_file(as_obj *file, bool write, int16_t *refnum)
 {
     gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), rp = tb_NewPtr(2, false, true);
     int16_t err = file_spec(file, spec) ? tb_FSpOpenDF(spec, write ? 3 : 1, rp) : 1;
+    /* With write permission a file that isn't there is made, as the
+     * Standard Additions did: a text file SimpleText opens. */
+    if (err == fnfErr && write && !tb_FSpCreate(spec, (int32_t)T("ttxt"), (int32_t)T("TEXT"), 0))
+        err = tb_FSpOpenDF(spec, 3, rp);
     *refnum = (int16_t)rd16(rp);
     tb_DisposePtr(spec);
     tb_DisposePtr(rp);
@@ -2377,6 +2498,8 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
         }
         case 0x6F666673: /* 'offs' */
             return offset_of(params);
+        case 0x6E666F34: /* 'nfo4' */
+            return info_for(direct);
         case 0x74746F73: /* 'ttos' */
             return say(direct);
         case 0x63757264: /* 'curd' */

@@ -31,6 +31,24 @@ extension BlueBox {
             return String(data: Data(bytes: text, count: strlen(text)), encoding: .macOSRoman) ?? ""
         }
 
+        /// info for: a file's name, size, kind and dates, and a folder's
+        /// (the README listed it among the Standard Additions; it answered
+        /// nothing).
+        @Test func infoForDescribesAFile() {
+            prepare()
+            let made = """
+            set p to (path to startup disk as string) & "info test"
+            set f to open for access file p with write permission
+            write "hello" to f
+            close access f
+            set i to info for file p
+            {name of i, size of i, folder of i, alias of i, locked of i, visible of i}
+            """
+            #expect(run(made) == "{\"info test\", 5, false, false, false, true}")
+            #expect(run("folder of (info for (path to startup disk))") == "true")
+            #expect(run("class of (modification date of (info for (path to startup disk)))") == "date")
+        }
+
         /// References of every form kept in a property: written into the
         /// stored script, loaded back and still the same reference.
         @Test func referencesOfEveryFormAreStored() {

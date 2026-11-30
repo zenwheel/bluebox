@@ -1489,6 +1489,11 @@ void fm_spec_for_path(const char *path, gaddr spec)
     wr16(spec + FSSpec_vRefNum_off, (uint16_t)vref_of_path(full));
     wr32(spec + FSSpec_parID_off, (uint32_t)out_id(parent_id_of(full))); /* ~'s is the root */
     put_name_fwd(spec + FSSpec_name_off, full);
+    /* A volume is named in the root's parent, fsRtParID, as FSMakeFSSpec
+     * gives it: an alias to the startup disk resolved to a file of the
+     * disk's name in its own root (AppleScript's path to startup disk). */
+    if (fm_is_volume_root(full))
+        wr32(spec + FSSpec_parID_off, 1);
 }
 
 /* Host path for an (vRefNum, dirID, name) triple; used by the Resource Manager. */
