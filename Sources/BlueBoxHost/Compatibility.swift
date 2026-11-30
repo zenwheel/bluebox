@@ -237,6 +237,16 @@ public let knownDeskAccessoryCPUs: [String: Known<Int>] = [
                                + "interrupt stack (a 68020's has a format word after the PC)"),
 ]
 
+/// Fat applications whose PowerPC code fails where their 68k code runs, by
+/// creator: they get a 68040, which runs the 68k code, unless a processor
+/// is chosen.
+public let knownCPUs: [ProgramKey: Known<Int>] = [
+    ProgramKey(0x4870_4A50, versions: "1.0"): Known(68040, program: "WWWStat4Mac 1.0b3 (1995)", /* HpJP */
+                       why: "its PowerPC prefs reader, at the end of the file, returns the last character "
+                           + "read again from its stack; the trailing blank lines of the prefs it writes "
+                           + "itself then never end the loop (its 68k code reads them)"),
+]
+
 /// Programs that need a compact Mac, by creator (PLAN M22): written for
 /// the Plus, they draw on its 512×342 one-bit screen themselves, rows of
 /// 64 bytes from ScrnBase, and on a bigger, deeper screen showed garbage,
@@ -472,7 +482,7 @@ public let compatOptions: [CompatOption] = [
                  applies: "unless a machine or processor is chosen (--machine, --cpu, or a cpu setting)",
                  table: "knownMachineRequirements", row: knownRow(quoted: true)),
     CompatOption(name: "cpu", isSetting: true, applies: "unless a processor is chosen (--cpu or a cpu setting)",
-                 table: "knownDeskAccessoryCPUs", row: knownRow(quoted: false)),
+                 table: "knownCPUs", row: knownRow(quoted: false)),
     CompatOption(name: "timing", isSetting: true,
                  applies: "unless the program's own setting or --timing chooses one (over the defaults')",
                  table: "knownAccurateTiming", row: knownRow(quoted: true)),
@@ -572,6 +582,9 @@ public let compatibilityTables: [CompatTable] = [
     CompatTable(name: "knownDeskAccessoryDepths", rows: knownDeskAccessoryDepths.map { n, r in
         CompatRow(program: r.program, deskAccessory: n, option: "depth", value: String(r.preferred),
                   accepts: r.allowed.map(String.init), why: r.why)
+    }),
+    CompatTable(name: "knownCPUs", rows: knownCPUs.map { key, k in
+        CompatRow(program: k.program, key: key, option: "cpu", value: String(k.value), why: k.why)
     }),
     CompatTable(name: "knownDeskAccessoryCPUs", rows: knownDeskAccessoryCPUs.map { n, k in
         CompatRow(program: k.program, deskAccessory: n, option: "cpu", value: String(k.value), why: k.why)
@@ -684,9 +697,11 @@ public func requiredDepth(application path: String, over depth: Int?) -> Int? {
     ProgramIdentity(path: path).flatMap { requiredDepth(program: $0, over: depth) }
 }
 
-/// The processor a desk accessory in the file needs, or nil.
+/// The processor the program needs (its 68k code's, knownCPUs), or a desk
+/// accessory in the file, or nil.
 public func requiredCPU(application path: String) -> Int? {
-    ProgramIdentity(path: path)?.deskAccessories.lazy.compactMap { knownDeskAccessoryCPUs[$0]?.value }.first
+    guard let p = ProgramIdentity(path: path) else { return nil }
+    return lookup(knownCPUs, p)?.value ?? p.deskAccessories.lazy.compactMap { knownDeskAccessoryCPUs[$0]?.value }.first
 }
 
 public func requiresAccurateTiming(application path: String) -> Bool {

@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "chooser.h"
 #include "forks.h"
@@ -417,7 +418,7 @@ static uint8_t drvr[64];
 static uint8_t icns[6][256];
 static uint8_t more_icns[NICONS - 6][256]; /* (the LQ's and the StyleWriter's, after) */
 static uint8_t *icn_of(int i) { return i < 6 ? icns[i] : more_icns[i - 6]; }
-static uint8_t str_driver[64], str_user[64];
+static uint8_t str_driver[64], str_user[64], str_machine[64];
 
 static void put_native(uint8_t *p, native_fn fn, const char *name)
 {
@@ -453,7 +454,7 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
     drvr[close_at + 4] = 0x4E;
     drvr[close_at + 5] = 0x75;
 
-    if (n + 3 + NICONS > max)
+    if (n + 4 + NICONS > max)
         return n;
     specs[n++] = (rsrc_spec){ fourcc("DRVR"), CHOOSER_DRVR, "\0Chooser", 0x40 /* resSysHeap */, drvr, close_at + 6, 8 };
     for (int i = 0; i < NICONS; i++) {
@@ -468,6 +469,20 @@ size_t chooser_system_resources(rsrc_spec *specs, size_t n, size_t max)
     str_user[0] = (uint8_t)strlen(g_chooser.user);
     memcpy(str_user + 1, g_chooser.user, str_user[0]);
     specs[n++] = (rsrc_spec){ fourcc("STR "), -16096, NULL, 0x40, str_user, (uint32_t)str_user[0] + 1 };
+    /* -16413, Sharing Setup's computer name beside its owner's: the host's
+     * name without its domain, as CSCopyMachineName gives it.  Every
+     * System had one; Norton's System Info copies it without a look at
+     * the handle, and through a nil one read the nil target's address as
+     * a 127-byte name, and went on with no processor or display known. */
+    char host[256] = "Macintosh";
+    if (gethostname(host, sizeof host - 1) != 0 || !host[0])
+        strcpy(host, "Macintosh");
+    host[sizeof host - 1] = 0;
+    char *dot = strchr(host, '.');
+    if (dot && dot != host)
+        *dot = 0;
+    str_machine[0] = (uint8_t)utf8_to_macroman(host, str_machine + 1, 31);
+    specs[n++] = (rsrc_spec){ fourcc("STR "), -16413, NULL, 0x40, str_machine, (uint32_t)str_machine[0] + 1 };
     return n;
 }
 

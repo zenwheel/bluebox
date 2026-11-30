@@ -2750,6 +2750,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/chooser.c", "icns", 1536, 0, 0xf510225556500b87 },
     { "Toolbox/chooser.c", "more_icns", 512, 0, 0x2c3971b9e6e9cec2 },
     { "Toolbox/chooser.c", "str_driver", 64, 0, 0x031284654fe43be2 },
+    { "Toolbox/chooser.c", "str_machine", 64, 0, 0x031284654fe43be2 },
     { "Toolbox/chooser.c", "str_user", 64, 0, 0x031284654fe43be2 },
     { "Toolbox/chooser_afp.c", "cancel_item", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/chooser_afp.c", "filter_stub", 4, 1, 0x4984645b460455b1 },
@@ -4324,7 +4325,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2094;
+const unsigned hb_nstatics = 2095;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

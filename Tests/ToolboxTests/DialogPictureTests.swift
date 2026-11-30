@@ -796,6 +796,48 @@ extension BlueBox {
             #expect(table() == first)
         }
 
+        /// ScrollRect moves what stays in the rectangle and erases what it
+        /// uncovers, reporting that as the update region, at 8 bits and
+        /// at 1 (a row at a time), and takes the machine's time headless.
+        @Test func scrollRectMovesAndErases() {
+            for depth: Int32 in [8, 1] {
+                machine_set_screen_depth(depth)
+                defer { machine_set_screen_depth(1) }
+                launchTestApp()
+                _ = initToolbox()
+                let r = tb_NewPtr(8, false, true), box = tb_NewPtr(8, false, true)
+                func set(_ p: UInt32, _ v: [Int]) { for (i, x) in v.enumerated() { wr16(p + UInt32(i * 2), UInt16(x)) } }
+                set(box, [100, 100, 200, 300])
+                tb_EraseRect(box)
+                set(r, [110, 110, 120, 130]) // a black block in the box
+                tb_PaintRect(r)
+                let update = tb_NewRgn()
+                let before = machine_time_ns()
+                tb_ScrollRect(box, 50, 20, update)
+                #expect(machine_time_ns() - before >= 100 * 80 * 10) // the moved area's pixels
+                #expect(rgba(165, 135) == [0, 0, 0])       // moved by (50, 20)
+                #expect(rgba(115, 115) == [255, 255, 255]) // uncovered, erased
+                #expect(rgba(185, 145) == [255, 255, 255]) // beside the block, still white
+                let ub = (0..<4).map { Int16(bitPattern: rd16(rd32(update) + 2 + UInt32($0 * 2))) }
+                #expect(ub == [100, 100, 200, 300]) // the uncovered L's bounds
+            }
+        }
+
+        /// Making an inverse table takes the machine's time headless, as
+        /// searching its cells did on a Mac, kept table or not: FarOut!'s
+        /// About box makes one at every frame.
+        @Test func anInverseTableTakesItsTime() {
+            launchTestApp()
+            _ = initToolbox()
+            let a = tb_GetCTable(8)
+            let itab = tb_NewHandle(6, false, true)
+            for res: Int16 in [4, 4, 5] {
+                let before = machine_time_ns()
+                tb_MakeITable(a, itab, res)
+                #expect(machine_time_ns() - before >= UInt64(1 << (3 * Int(res))) * 1000)
+            }
+        }
+
         /// A tolerant palette's colours go where the Palette Manager's
         /// arbitration put them: with none near enough, the indexes come
         /// from black down to white with their nibbles swapped, once one

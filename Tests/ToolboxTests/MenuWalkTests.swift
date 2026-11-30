@@ -46,6 +46,37 @@ extension BlueBox {
             #expect(String(cString: machine_halt_reason()) == "ExitToShell")
         }
 
+        /// An animation that waits for the button in low memory, making no
+        /// event call, is given a turn after half a minute of the machine's
+        /// time, which its drawing moves on faster than its instructions do
+        /// (FarOut!'s About box, an inverse table each frame): here 32 ms
+        /// a frame of seven instructions, so the walk's turns, and its click,
+        /// come long before the 300 million instructions that would give
+        /// each one otherwise.
+        @Test func aButtonWaitDrawingOnIsGivenATurnByTheClock() throws {
+            let dir = try launch(cat(
+                be16(0x2F2D), be16(0xFFC0),   // loop: MOVE.L ctab(A5),-(SP)
+                be16(0x2F2D), be16(0xFFBC),   // MOVE.L itab(A5),-(SP)
+                be16(0x3F3C), be16(5),        // MOVE.W #5,-(SP)
+                be16(0xAA39),                 // _MakeITable
+                be16(0x526D), be16(0xFFD0),   // ADDQ.W #1,frames(A5)
+                be16(0x4A38), be16(0x0172),   // TST.B MBState
+                be16(0x6BE8),                 // BMI loop (the button up)
+                be16(0xA9F4)))                // _ExitToShell
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            wr32(a5 - 0x40, tb_GetCTable(8))
+            wr32(a5 - 0x44, tb_NewHandle(6, false, true))
+            wr16(a5 - 0x30, 0)
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            defer { machine_script_clear() } // the click's release, still to come, is not the next test's
+            #expect(machine_run(200_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(g_cpu!.pointee.icount < 10_000_000) // turns by the clock, a few hundred thousand
+        }
+
         /// Asleep in WaitNextEvent, a program wakes at the walk's next step
         /// (input, as a user's would be) rather than at the end of a long
         /// sleep, so the walk's steps come as often whatever it asks.
@@ -888,6 +919,61 @@ extension BlueBox {
             #expect(String(cString: machine_halt_reason()) == "ExitToShell")
             #expect(rd16(a5 - 0x38) >= 30) // it was undimmed by then
             #expect(rd16(a5 - 0x30) == 0)  // Enter Code never pressed
+        }
+
+        /// A nag's dimmed Not Yet showing the seconds left in place of its
+        /// title (ImageMapper's counts 9 to 1) is still waited for: the
+        /// program here sets its title to "9" at its filter's 3rd call,
+        /// and puts "Not Yet" back and undims it at the 300th.
+        @Test func aNagsCountdownInItsNotYetIsWaitedFor() throws {
+            let dir = try launch(cat(
+                be16(0x487A), be16(0x0018),   // loop: PEA filter(PC)
+                be16(0x486D), be16(0xFFDE),   // PEA itemHit(A5)
+                be16(0xA991),                 // _ModalDialog
+                be16(0x0C6D), be16(2), be16(0xFFDE), // CMPI.W #2,itemHit(A5)
+                be16(0x6706),                 // BEQ quit
+                be16(0x526D), be16(0xFFD0),   // ADDQ.W #1,flag(A5)
+                be16(0x60E8),                 // BRA loop
+                be16(0xA9F4),                 // quit: _ExitToShell
+                be16(0x526D), be16(0xFFC8),   // filter: ADDQ.W #1,calls(A5)
+                be16(0x0C6D), be16(3), be16(0xFFC8), // CMPI.W #3,calls(A5)
+                be16(0x660A),                 // BNE.S check
+                be16(0x2F2D), be16(0xFFC0),   // MOVE.L notYet(A5),-(SP)
+                be16(0x486D), be16(0xFFB0),   // PEA nine(A5)
+                be16(0xA95F),                 // _SetControlTitle
+                be16(0x0C6D), be16(300), be16(0xFFC8), // check: CMPI.W #300,calls(A5)
+                be16(0x6612),                 // BNE.S skip
+                be16(0x2F2D), be16(0xFFC0),   // MOVE.L notYet(A5),-(SP)
+                be16(0x486D), be16(0xFFA0),   // PEA notYetTitle(A5)
+                be16(0xA95F),                 // _SetControlTitle
+                be16(0x2F2D), be16(0xFFC0),   // MOVE.L notYet(A5),-(SP)
+                be16(0x4267),                 // CLR.W -(SP)
+                be16(0xA95D),                 // _HiliteControl
+                be16(0x205F),                 // skip: MOVE.L (SP)+,A0
+                be16(0x4FEF), be16(12),       // LEA 12(SP),SP
+                be16(0x4257),                 // CLR.W (SP): not handled
+                be16(0x4ED0)))                // JMP (A0)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            _ = initToolbox()
+            tb_InitDialogs(0)
+            let d = tb_NewDialog(0, rect([100, 100, 200, 400]), title(""), 1, 1, 0xFFFF_FFFF, 0, 0,
+                                 itemList([([70, 200, 90, 290], 4, "Enter code..."), ([70, 100, 90, 190], 4, "Not Yet"),
+                                           ([10, 10, 50, 290], 0x88, "This product is not free.")]))
+            let kind = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true), box = tb_NewPtr(8, false, true)
+            tb_GetDialogItem(d, 2, kind, h, box)
+            tb_HiliteControl(rd32(h), 255)
+            let a5 = rd32(UInt32(LM_CurrentA5))
+            wr32(a5 - 0x40, rd32(h))
+            wr16(a5 - 0x38, 0)
+            wr16(a5 - 0x30, 0)
+            for (i, b) in [UInt8(1), 0x39].enumerated() { wr8(a5 - 0x50 + UInt32(i), b) }
+            for (i, b) in ([UInt8(7)] + Array("Not Yet".utf8)).enumerated() { wr8(a5 - 0x60 + UInt32(i), b) }
+            machine_set_menu_walk(true)
+            defer { machine_set_menu_walk(false) }
+            #expect(machine_run(400_000_000) == RUN_HALTED)
+            #expect(String(cString: machine_halt_reason()) == "ExitToShell")
+            #expect(rd16(a5 - 0x38) >= 300) // it was undimmed by then
+            #expect(rd16(a5 - 0x30) == 0)   // Enter Code never pressed
         }
 
         /// A form at the start asking for a serial number with a check box

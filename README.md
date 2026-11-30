@@ -274,7 +274,9 @@ bluebox set "Star Chaos"                   # show them
 #### Known programs' options and compatibility reports
 
 Some programs need a value of an option other than the default: a game that
-refuses millions of colours, one written for a Mac Plus's screen or speed.
+refuses millions of colours, one written for a Mac Plus's screen or speed,
+a fat application whose PowerPC code fails where its 68k code runs (it gets
+a 68040, as `bluebox set <app> cpu 68040` gives).
 Blue Box keeps a compatibility matrix of the ones it knows, by creator and
 version (the `'vers' 1` resource's; "any" for every version), and they get
 that value with no setting; their own setting or the run's option still wins.

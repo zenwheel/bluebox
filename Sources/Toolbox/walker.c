@@ -153,6 +153,10 @@ static bool spot_moved[NSPOTS];
 
 static void screen_walk_reset(void);
 
+/* The instruction count and the machine's time at the walk's last turn,
+ * for walker_slice. */
+static uint64_t turn_icount, turn_ns;
+
 bool walker_walking(void) { return walking; }
 
 void machine_set_menu_walk(bool on)
@@ -168,6 +172,8 @@ void machine_set_menu_walk(bool on)
     field_window = 0;
     return_next = false;
     next_at = menus_at = started_at = 0;
+    turn_icount = g_cpu ? g_cpu->icount : 0; /* the walk's turns counted from now */
+    turn_ns = machine_time_ns();
     chosen = dialogs = left = pressed = pictured = 0;
     to_form = false;
     left_open = 0;
@@ -2009,7 +2015,10 @@ static bool nag_answered(gaddr d, int at)
     dialog_text(d, said, sizeof said);
     bool destructive = destroys(said);
     for (int i = 1; i <= 64 && (b = dialog_button(d, i, text, sizeof text, &x, &y)) >= 0; i++) {
-        if (b == 1 && button_rank(text, false) == 0)
+        /* (Once waited for, a dimmed button showing the seconds left in
+         * place of its title, ImageMapper's "Not Yet" counting 9 to 1,
+         * is still that button.) */
+        if (b == 1 && (button_rank(text, false) == 0 || (open_dialogs[at].waited && strpbrk(text, "0123456789"))))
             dimmed_later = true;
         if (b == 2 && !cancel && HAS_WORD(text, "cancel") && !(open_dialogs[at].clicked & 1ull << (i - 1)))
             cancel = i;
@@ -2282,17 +2291,21 @@ uint64_t walker_next_in(void)
     return next_at - now;
 }
 
-/* The instruction count at the walk's last turn, for walker_slice. */
-static uint64_t turn_icount;
-
 /* At each slice: a program that has given the walk no turn for a long
- * while is waiting in a loop of its own with no calls at all, reading the
+ * while is waiting in a loop of its own with no event calls, reading the
  * button or the keyboard from low memory (Puzzle Panic's About waits for
- * MBState), and is given one. */
+ * MBState, FarOut!'s draws its animation meanwhile), and is given one:
+ * after so many instructions, or as long of the machine's time, which
+ * drawing moves on faster. */
 void walker_slice(uint64_t icount)
 {
     enum { NO_TURN = 300000000 }; /* instructions */
-    if (walking && icount - turn_icount > NO_TURN)
+    static const uint64_t NO_TURN_NS = 30000000000u; /* as long at 100 ns an instruction */
+    /* (A turn taken in an earlier machine of the process, the tests',
+     * can be later than this one's clock.) */
+    uint64_t now = machine_time_ns();
+    if (walking && ((icount >= turn_icount && icount - turn_icount > NO_TURN) ||
+                    (now >= turn_ns && now - turn_ns > NO_TURN_NS)))
         walker_idle(icount);
 }
 
@@ -2300,6 +2313,7 @@ void walker_idle(uint64_t icount)
 {
     turn_icount = icount;
     uint64_t now = machine_time_ns();
+    turn_ns = now;
     if (!walking || !g_cpu || g_cpu->halted || now < next_at)
         return;
     next_at = now + SETTLE;

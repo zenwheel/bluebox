@@ -1770,6 +1770,13 @@ void tb_MakeITable(gaddr ctab, gaddr itab, int16_t res)
     gaddr t = rd32(itab);
     wr32(t, rd32(rd32(ctab)));
     wr16(t + 4, (uint16_t)res);
+    /* On a Mac each table was searched for again, about a microsecond a
+     * cell on a 68040 (4 ms at 4 bits, 32 ms at 5): on the instruction
+     * clock the call was otherwise one instruction, and FarOut!'s About
+     * box, which makes one at every frame of its animation and waits for
+     * the button in low memory, drew 130,000 frames before the walk's
+     * click came. */
+    machine_charge_work((uint64_t)cells * 1000u);
     /* The tables made last, kept by the colours they were made from: a
      * table for the same colours is copied, not searched for again
      * (SuperCard's FarOut! makes one for its window at every idle, 32768

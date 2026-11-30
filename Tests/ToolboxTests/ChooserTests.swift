@@ -200,12 +200,14 @@ extension BlueBox {
         }
 
         /// The user name is 'STR ' -16096 and the printer's driver name
-        /// 'STR ' -8192, as programs read them.
+        /// 'STR ' -8192, as programs read them; beside the owner, the
+        /// computer's name, -16413, is the host's without its domain.
         @Test func systemStringsSayTheChoices() {
             boot(printer: "laserwriter:Office@*", user: "Ada Lovelace")
             defer { restore() }
             #expect(string(-16096) == "Ada Lovelace")
             #expect(string(-8192) == "LaserWriter")
+            #expect(!string(-16413).isEmpty && !string(-16413).contains("."))
         }
 
         /// It opens as a desk accessory: its window's kind is its refnum,

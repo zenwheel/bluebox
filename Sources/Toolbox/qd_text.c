@@ -677,6 +677,7 @@ void qd_draw_text(gaddr port, const uint8_t *text, int len)
          * UAE's, drawn again at each line added) was drawn glyph by
          * glyph, all of them clipped away. */
         qrect cb = hrgn_bbox(&clip);
+        uint64_t drawn = 0; /* the glyphs' cells, in pixels */
         for (int i = 0; i < len; i++) {
             int off, w;
             int idx = glyph_index(&s, text[i], &off, &w);
@@ -693,9 +694,16 @@ void qd_draw_text(gaddr port, const uint8_t *text, int len)
                 if ((mode & 3) == 0 && adv > 0)
                     paint_cell(&s, x, adv, base, &d, &clip, mode, fg, bk);
                 draw_glyph(&s, idx, x + off, base - s.ascent, &d, &clip, mode, fg, bk);
+                drawn += (uint64_t)(adv > 0 ? adv : 0) * (uint64_t)(s.ascent + s.descent);
             }
             x += adv;
         }
+        /* The time the glyphs took, headless, as other drawing's: a
+         * benchmark drawing text for so many ticks (System Info's Display
+         * test) otherwise drew it a hundred thousand times a tick.  (Not
+         * in a 68000's own cycles, whose accurate timing has text in its
+         * calls' instructions.) */
+        machine_charge_drawing(drawn, 0);
         if ((s.face & underline) && x > start) {
             hrgn line;
             hrgn_init(&line);

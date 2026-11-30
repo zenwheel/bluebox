@@ -2053,18 +2053,27 @@ void tb_ScrollRect(gaddr rp, int16_t dh, int16_t dv, gaddr updatergn)
     qrect bb = hrgn_bbox(&moved);
     int w = bb.right - bb.left, h = bb.bottom - bb.top;
     if (w > 0 && h > 0) {
+        /* A row at a time (System Info's Display benchmark scrolls its
+         * window for so many ticks), taking the time it took on a Mac. */
+        machine_charge_pixels(region_area(&moved));
         uint32_t *buf = bb_malloc((size_t)w * (size_t)h * sizeof *buf, BB_BYTES);
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-                buf[(size_t)y * (size_t)w + (size_t)x] = get_px(
-                    &d, bb.left + x - dh - d.bounds.left, bb.top + y - dv - d.bounds.top);
+        int c0 = bb.left - dh - d.bounds.left, cols = d.bounds.right - d.bounds.left;
+        int rows = d.bounds.bottom - d.bounds.top;
+        for (int y = 0; y < h; y++) {
+            int row = bb.top + y - dv - d.bounds.top;
+            uint32_t *v = buf + (size_t)y * (size_t)w;
+            if (c0 >= 0 && c0 + w <= cols && row >= 0 && row < rows)
+                qd_get_row(&d, c0, c0 + w, row, v);
+            else
+                for (int x = 0; x < w; x++)
+                    v[x] = get_px(&d, c0 + x, row);
+        }
         for (int i = 0; i < moved.nbands; i++) {
             const rband *b = &moved.bands[i];
             for (int y = b->top; y < b->bottom; y++)
                 for (int k = 0; k < b->n; k += 2)
-                    for (int x = b->x[k]; x < b->x[k + 1]; x++)
-                        put_px(&d, x - d.bounds.left, y - d.bounds.top,
-                               buf[(size_t)(y - bb.top) * (size_t)w + (size_t)(x - bb.left)]);
+                    qd_put_row(&d, b->x[k] - d.bounds.left, b->x[k + 1] - d.bounds.left, y - d.bounds.top,
+                               buf + (size_t)(y - bb.top) * (size_t)w + (size_t)(b->x[k] - bb.left));
         }
         bb_free(buf);
     }

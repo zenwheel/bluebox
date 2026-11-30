@@ -601,6 +601,7 @@ S	Toolbox/chooser.c	g_chooser	-	-	1568	d4952237c72370b5	58fdddcbdd4f46dc
 S	Toolbox/chooser.c	drvr	-	-	64	d4952237c72370b5	031284654fe43be2
 S	Toolbox/chooser.c	str_driver	-	-	64	d4952237c72370b5	031284654fe43be2
 S	Toolbox/chooser.c	str_user	-	-	64	d4952237c72370b5	031284654fe43be2
+S	Toolbox/chooser.c	str_machine	-	-	64	d4952237c72370b5	031284654fe43be2
 S	Toolbox/chooser.c	ch_pstr.next	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/chooser.c	g_ch	-	-	58216	d4952237c72370b5	c9c73c7dae8b7b4f
 S	Toolbox/chooser.c	ch_rect.next	-	-	4	d4952237c72370b5	b34e18f570e7c710

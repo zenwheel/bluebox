@@ -1570,6 +1570,12 @@ void machine_charge_drawing(uint64_t pixels, uint64_t cycles)
         skipped_ns += pixels * 10u;
 }
 
+void machine_charge_work(uint64_t ns)
+{
+    if (!events_host_attached() && !realtime)
+        skipped_ns += ns;
+}
+
 /* Bring the 60 Hz tick counter up to the machine's time. */
 void machine_advance_ticks(void)
 {
