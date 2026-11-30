@@ -633,6 +633,16 @@ void qd_set_fg_override(const uint16_t *rgb)
 /* Colours given by index (PmForeColor and PmBackColor for a palette entry
  * that owns a slot of the screen's table): the index, while the port's
  * colour is still the one it was set with. */
+/* The RGB an old port's RGBForeColor or RGBBackColor asked for, while
+ * its fgColor or bkColor is still the old colour it gave: a printer
+ * draws the colour asked for (LaserWriter 8 printed in full colour),
+ * the screen the eight old ones. */
+static struct {
+    gaddr port;
+    int32_t old;
+    uint16_t rgb[3];
+} asked[2];
+
 #define MAX_INDEXED 64
 static struct {
     gaddr port;
@@ -673,6 +683,9 @@ void qd_port_forget(gaddr port)
     for (int i = 0; i < MAX_INDEXED; i++)
         if (indexed[i].port == port)
             indexed[i].port = 0;
+    for (int i = 0; i < 2; i++)
+        if (asked[i].port == port)
+            asked[i].port = 0;
 }
 
 static bool index_for(gaddr port, bool fore, const uint16_t rgb[3], uint32_t *index)
@@ -687,9 +700,15 @@ static bool index_for(gaddr port, bool fore, const uint16_t rgb[3], uint32_t *in
     return false;
 }
 
-void qd_port_bits(gaddr port, uint32_t *fg, uint32_t *bk)
+static void remember_asked(gaddr port, bool fore, const uint16_t rgb[3], int32_t old)
 {
-    uint16_t f[3], b[3];
+    asked[!fore].port = port;
+    asked[!fore].old = old;
+    memcpy(asked[!fore].rgb, rgb, sizeof asked[0].rgb);
+}
+
+void qd_port_rgb(gaddr port, uint16_t f[3], uint16_t b[3])
+{
     if (qd_port_is_color(port)) {
         gaddr fa = port + CGrafPort_rgbFgColor_off, ba = port + CGrafPort_rgbBkColor_off;
         f[0] = rd16(fa); f[1] = rd16(fa + 2); f[2] = rd16(fa + 4);
@@ -699,11 +718,28 @@ void qd_port_bits(gaddr port, uint32_t *fg, uint32_t *bk)
         old_color_rgb(GrafPort_bkColor(port), b);
     }
     if (fg_override)
-        memcpy(f, fg_override_rgb, sizeof f);
+        memcpy(f, fg_override_rgb, sizeof fg_override_rgb);
     if (qd_cs_match && cs_qd_matching(port)) { /* ColorSync's matching session */
         cs_qd_match(port, f);
         cs_qd_match(port, b);
     }
+}
+
+void qd_port_rgb_asked(gaddr port, uint16_t f[3], uint16_t b[3])
+{
+    qd_port_rgb(port, f, b);
+    if (qd_port_is_color(port))
+        return;
+    if (!fg_override && asked[0].port == port && asked[0].old == GrafPort_fgColor(port))
+        memcpy(f, asked[0].rgb, sizeof asked[0].rgb);
+    if (asked[1].port == port && asked[1].old == GrafPort_bkColor(port))
+        memcpy(b, asked[1].rgb, sizeof asked[1].rgb);
+}
+
+void qd_port_bits(gaddr port, uint32_t *fg, uint32_t *bk)
+{
+    uint16_t f[3], b[3];
+    qd_port_rgb(port, f, b);
     pixdst d = qd_port_pixels(port);
     if (d.depth == 1) {
         *fg = (uint32_t)rgb_dark(f[0], f[1], f[2]);
@@ -783,20 +819,24 @@ void tb_RGBForeColor(gaddr c)
 {
     gaddr p = qd_port();
     uint16_t rgb[3] = { rd16(c), rd16(c + 2), rd16(c + 4) };
-    if (qd_port_is_color(p))
+    if (qd_port_is_color(p)) {
         set_fore(p, rgb);
-    else
+    } else {
         GrafPort_set_fgColor(p, nearest_old_color(rgb));
+        remember_asked(p, true, rgb, GrafPort_fgColor(p));
+    }
 }
 
 void tb_RGBBackColor(gaddr c)
 {
     gaddr p = qd_port();
     uint16_t rgb[3] = { rd16(c), rd16(c + 2), rd16(c + 4) };
-    if (qd_port_is_color(p))
+    if (qd_port_is_color(p)) {
         set_back(p, rgb);
-    else
+    } else {
         GrafPort_set_bkColor(p, nearest_old_color(rgb));
+        remember_asked(p, false, rgb, GrafPort_bkColor(p));
+    }
 }
 
 void tb_GetForeColor(gaddr c)

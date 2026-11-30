@@ -128,6 +128,30 @@ static gaddr sfnt_resource(int family)
     return 0;
 }
 
+/* The 'sfnt' of a family for a style (bold 1, italic 2): the size-0
+ * entry of that style, else the plain one; *styled says which (for
+ * printing: the outline a PostScript printer is sent). */
+gaddr qd_sfnt_for(int family, int style, bool *styled)
+{
+    *styled = false;
+    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+    if (!fond || !rd32(fond))
+        return 0;
+    gaddr assoc = rd32(fond) + FamRec_SIZEOF;
+    int n = (int)rd16(assoc) + 1;
+    for (int i = 0; style && i < n; i++) {
+        gaddr e = assoc + 2 + (uint32_t)i * 6;
+        if (rd16s(e) == 0 && rd16s(e + 2) == style) {
+            gaddr h = family_font(fond, fourcc("sfnt"), rd16s(e + 4));
+            if (h && rd32(h)) {
+                *styled = true;
+                return h;
+            }
+        }
+    }
+    return sfnt_resource(family);
+}
+
 /* Whether the family has a plain bitmap strike of exactly this size. */
 static bool has_strike(int family, int size)
 {

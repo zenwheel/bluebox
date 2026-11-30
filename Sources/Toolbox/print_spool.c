@@ -33,12 +33,16 @@
 #include "lw.h"
 #include "tb_internal.h"
 
-static const char MAGIC[8] = { 'B', 'B', 'S', 'P', 'O', 'O', 'L', '1' };
+/* Version 2 has the colours, device colours, pages' own setup and the
+ * job's PostScript choices too; version 1's are still read. */
+static const char MAGIC[8] = { 'B', 'B', 'S', 'P', 'O', 'O', 'L', '2' };
+static const char MAGIC1[8] = { 'B', 'B', 'S', 'P', 'O', 'O', 'L', '1' };
 enum { SPOOL_DELAY_TICKS = 30 };
 
 static int pending = -1;       /* spool files waiting: -1 not looked yet */
 static uint32_t spooled_at;    /* when the last was written (ticks) */
 static bool printing;          /* the background step is printing */
+static char last[PATH_MAX];    /* the spool file written last */
 static gaddr notice, notice_str;
 
 /* ---- Writing ---- */
@@ -108,13 +112,24 @@ static void wop(out *o, const machine_print_op *op)
     w32(o, (uint32_t)op->image_w);
     w32(o, (uint32_t)op->image_h);
     wbytes(o, op->image, op->image ? (size_t)op->image_w * (size_t)op->image_h * 4 : 0);
+    /* version 2 */
+    w32(o, op->has_rgb);
+    for (int i = 0; i < 3; i++)
+        w32(o, (uint32_t)op->fg_rgb[i] << 16 | op->bk_rgb[i]);
+    w32(o, op->dev_space);
+    for (int i = 0; i < 4; i++)
+        w32(o, (uint32_t)op->fg_dev[i] << 16 | op->bk_dev[i]);
+    int ch = op->dev_space == fourcc("CMYK") ? 4 : op->dev_space == fourcc("GRAY") ? 1 : 3;
+    wbytes(o, op->image_dev, op->image_dev ? (size_t)op->image_w * (size_t)op->image_h * (size_t)ch : 0);
 }
 
 static bool spool_folder(char *outp, size_t size) { return fm_find_folder(fourcc("prnt"), true, outp, size) == noErr; }
 
 bool spool_wanted(const machine_print_job *job)
 {
-    if (!lw_background() || job->save_pdf)
+    /* the Print dialog's Background Printing panel, else the Chooser's */
+    int in = lw_job_print_in();
+    if (job->save_pdf || in == LW_PRINT_IN_FOREGROUND || (in == LW_PRINT_IN_CHOOSER && !lw_background()))
         return false;
     /* Not for the print panel: its choices are made now. */
     const char *p = g_chooser.printer;
@@ -169,7 +184,18 @@ bool spool_job(const machine_print_job *job, const iw_page *bitmaps, int nbitmap
         w32(&o, (uint32_t)job->pages[p].nops);
         for (int i = 0; i < job->pages[p].nops; i++)
             wop(&o, &job->pages[p].ops[i]);
+        wstr(&o, job->pages[p].setup);
     }
+    /* the job's PostScript and colour choices */
+    wstr(&o, job->options);
+    wstr(&o, job->profile);
+    w32(&o, (uint32_t)(job->color_ps | job->ps_binary << 1 | job->fonts_per_page << 2 | job->flip_h << 3 |
+                       job->flip_v << 4 | job->invert << 5 | job->precision << 6));
+    w32(&o, (uint32_t)job->ps_level);
+    wstr(&o, job->ps_color_space);
+    wstr(&o, job->font_setup);
+    wstr(&o, job->font_map);
+    wstr(&o, job->prolog);
     w32(&o, (uint32_t)nbitmaps);
     for (int i = 0; i < nbitmaps; i++) {
         w32(&o, (uint32_t)bitmaps[i].width);
@@ -187,6 +213,7 @@ bool spool_job(const machine_print_job *job, const iw_page *bitmaps, int nbitmap
         pending = 0;
     pending++;
     spooled_at = rd32(LM_Ticks);
+    snprintf(last, sizeof last, "%s", path);
     LOGF(LOG_TRAPS, "  Background Printing: %d page(s) of \"%s\" spooled to %s\n", job->npages, job->title, path);
     return true;
 }
@@ -263,6 +290,7 @@ typedef struct {
     int nbitmaps;
     char spec[512], folder[1024];
     char *features;
+    char *csa, *font_setup, *font_map, *prolog;
 } spooled;
 
 static void free_spooled(spooled *s)
@@ -274,9 +302,15 @@ static void free_spooled(spooled *s)
             bb_free(op->rects);
             bb_free(op->text);
             bb_free(op->image);
+            bb_free(op->image_dev);
         }
         bb_free(s->pages[p].ops);
+        bb_free((char *)s->pages[p].setup);
     }
+    bb_free(s->csa);
+    bb_free(s->font_setup);
+    bb_free(s->font_map);
+    bb_free(s->prolog);
     bb_free(s->pages);
     for (int i = 0; s->bitmaps && i < s->nbitmaps; i++)
         bb_free(s->bitmaps[i].bits);
@@ -285,7 +319,7 @@ static void free_spooled(spooled *s)
     memset(s, 0, sizeof *s);
 }
 
-static bool read_op(in *i, machine_print_op *op)
+static bool read_op(in *i, machine_print_op *op, int version)
 {
     memset(op, 0, sizeof *op);
     op->kind = (int)r32(i);
@@ -331,6 +365,22 @@ static bool read_op(in *i, machine_print_op *op)
     op->image = rbytes(i, &n, 1u << 30);
     if (op->image && n != (size_t)op->image_w * (size_t)op->image_h * 4)
         return false;
+    if (version >= 2) {
+        op->has_rgb = r32(i) != 0;
+        for (int k = 0; k < 3; k++) {
+            uint32_t v = r32(i);
+            op->fg_rgb[k] = (uint16_t)(v >> 16), op->bk_rgb[k] = (uint16_t)v;
+        }
+        op->dev_space = r32(i);
+        for (int k = 0; k < 4; k++) {
+            uint32_t v = r32(i);
+            op->fg_dev[k] = (uint16_t)(v >> 16), op->bk_dev[k] = (uint16_t)v;
+        }
+        op->image_dev = rbytes(i, &n, 1u << 30);
+        int ch = op->dev_space == fourcc("CMYK") ? 4 : op->dev_space == fourcc("GRAY") ? 1 : 3;
+        if (op->image_dev && n != (size_t)op->image_w * (size_t)op->image_h * (size_t)ch)
+            return false;
+    }
     return i->ok && (!op->nclip || op->clip) && (!op->nrects || op->rects);
 }
 
@@ -344,7 +394,8 @@ static bool read_spool(const char *path, spooled *s)
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
     uint8_t *data = len > 8 ? bb_malloc((size_t)len, BB_BYTES) : NULL;
-    bool ok = data && fread(data, 1, (size_t)len, f) == (size_t)len && !memcmp(data, MAGIC, 8);
+    bool ok = data && fread(data, 1, (size_t)len, f) == (size_t)len && (!memcmp(data, MAGIC, 8) || !memcmp(data, MAGIC1, 8));
+    int version = ok && !memcmp(data, MAGIC1, 8) ? 1 : 2;
     fclose(f);
     if (!ok) {
         bb_free(data);
@@ -378,9 +429,34 @@ static bool read_spool(const char *path, spooled *s)
         s->pages[p].ops = nops ? bb_calloc((size_t)nops, sizeof(machine_print_op), BB_BYTES) : NULL;
         for (int k = 0; k < nops && s->pages[p].ops && i.ok; k++) {
             s->pages[p].nops = k + 1;
-            if (!read_op(&i, &s->pages[p].ops[k]))
+            if (!read_op(&i, &s->pages[p].ops[k], version))
                 i.ok = false;
         }
+        if (version >= 2 && i.ok)
+            s->pages[p].setup = (char *)rbytes(&i, &n, 1 << 24);
+    }
+    if (version >= 2 && i.ok) {
+        rstr(&i, s->job.options, sizeof s->job.options);
+        rstr(&i, s->job.profile, sizeof s->job.profile);
+        uint32_t fl = r32(&i);
+        s->job.color_ps = fl & 1;
+        s->job.ps_binary = (fl & 2) != 0;
+        s->job.fonts_per_page = (fl & 4) != 0;
+        s->job.flip_h = (fl & 8) != 0;
+        s->job.flip_v = (fl & 16) != 0;
+        s->job.invert = (fl & 32) != 0;
+        s->job.precision = (fl & 64) != 0;
+        s->job.ps_level = (int)r32(&i);
+        s->csa = (char *)rbytes(&i, &n, 1 << 24);
+        s->font_setup = (char *)rbytes(&i, &n, 1 << 28);
+        s->font_map = (char *)rbytes(&i, &n, 1 << 20);
+        s->prolog = (char *)rbytes(&i, &n, 1 << 20);
+        s->job.ps_color_space = s->csa;
+        s->job.font_setup = s->font_setup;
+        s->job.font_map = s->font_map;
+        s->job.prolog = s->prolog;
+    } else if (version < 2) {
+        s->job.color_ps = false; /* (grey, as version 1 printed) */
     }
     int nb = i.ok ? (int)r32(&i) : 0;
     if (i.ok && nb > 0 && nb < 100000) {
@@ -496,8 +572,13 @@ static bool due(const char *path)
 static int by_age(const void *a, const void *b)
 {
     const spool_entry *x = a, *y = b;
+    bool ux = x->print_at == SPOOL_URGENT, uy = y->print_at == SPOOL_URGENT;
+    if (ux != uy) /* urgent ones first */
+        return ux ? -1 : 1;
     return x->spooled < y->spooled ? -1 : x->spooled > y->spooled ? 1 : strcmp(x->path, y->path);
 }
+
+const char *spool_last(void) { return last; }
 
 static bool read_spool(const char *path, spooled *s);
 static void free_spooled(spooled *s);
@@ -564,6 +645,7 @@ static bool oldest(char *path, size_t size)
     }
     struct dirent *e;
     time_t best = 0;
+    bool best_urgent = false;
     int count = 0;
     path[0] = 0;
     while ((e = readdir(d))) {
@@ -577,8 +659,11 @@ static bool oldest(char *path, size_t size)
         count++;
         if (!due(p))
             continue; /* Set Print Time: later, or postponed */
-        if (!path[0] || st.st_mtime < best || (st.st_mtime == best && strcmp(p, path) < 0)) {
+        bool urgent = spool_print_time(p) == SPOOL_URGENT;
+        if (!path[0] || urgent > best_urgent ||
+            (urgent == best_urgent && (st.st_mtime < best || (st.st_mtime == best && strcmp(p, path) < 0)))) {
             best = st.st_mtime;
+            best_urgent = urgent;
             snprintf(path, size, "%s", p);
         }
     }
@@ -657,4 +742,5 @@ void spool_reset(void)
     spooled_at = 0;
     printing = false;
     notice = notice_str = 0;
+    last[0] = 0;
 }

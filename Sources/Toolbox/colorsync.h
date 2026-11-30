@@ -145,6 +145,10 @@ uint8_t *cs_icc_of_cs1(const uint8_t *p, uint32_t n, uint32_t *size);
 bool cs_named_info(cs_blob t, uint32_t *count, uint32_t *channels);
 const uint8_t *cs_named_entry(cs_blob t, uint32_t index);
 
+/* A profile file's bytes as an ICC profile, or the system profile's
+ * for NULL; the caller's to free (bb_host_free), NULL if none. */
+uint8_t *cs_profile_bytes(const char *path, uint32_t *size);
+
 /* PostScript for a profile (CMGetPS2ColorSpace and the rest), as text the
  * caller frees (bb_host_free); NULL where the profile has no form for it. */
 char *cs_ps_color_space(cs_blob b);

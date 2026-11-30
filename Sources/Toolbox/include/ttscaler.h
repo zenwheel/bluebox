@@ -42,4 +42,12 @@ bool tt_render(const tt_font *f, int glyph, int ppem, uint8_t **bits, int *w, in
  * in a block the caller frees with bb_free. */
 bool tt_make_nfnt(const tt_font *f, int ppem, uint8_t **nfnt, uint32_t *len);
 
+/* A glyph's outline as a PostScript path in font units ("x y m", "l",
+ * "c" with cubic control points made from TrueType's quadratic ones,
+ * "h" closing each contour), malloc'd (bb_free); NULL if it can't be
+ * read.  Its bounding box, and the font's, in font units. */
+char *tt_glyph_path(const tt_font *f, int glyph);
+bool tt_glyph_box(const tt_font *f, int glyph, int box[4]);
+void tt_font_box(const tt_font *f, int box[4]);
+
 #endif

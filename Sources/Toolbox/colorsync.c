@@ -3196,6 +3196,34 @@ int32_t tb_CMIterateColorSyncFolder(gaddr proc, gaddr seed, gaddr count, gaddr r
 
 /* ---- The system profile and the defaults ---- */
 
+/* For printing (print_layout.c): a profile file's bytes as an ICC
+ * profile (a ColorSync 1.0 one made one), or the system profile's for
+ * NULL (Blue Box's sRGB when none is set); NULL when it isn't one. */
+uint8_t *cs_profile_bytes(const char *path, uint32_t *size)
+{
+    char own[CS_PATH];
+    if (!path) {
+        path = cs_system_path[0] ? cs_system_path : own_profile(OWN_SRGB, own, sizeof own) ? own : NULL;
+        if (!path) /* no folder for it: made in code */
+            return cs_make_srgb(size);
+    }
+    uint32_t n = 0;
+    uint8_t *data = read_host_file(path, &n);
+    if (data && cs_is_cs1(data, n)) {
+        uint32_t m = 0;
+        uint8_t *icc = cs_icc_of_cs1(data, n, &m);
+        bb_host_free(data);
+        data = icc;
+        n = m;
+    }
+    if (data && !cs_blob_valid((cs_blob){ data, n })) {
+        bb_host_free(data);
+        data = NULL;
+    }
+    *size = data ? n : 0;
+    return data;
+}
+
 int32_t tb_CMGetSystemProfile(gaddr prof)
 {
     if (!prof)

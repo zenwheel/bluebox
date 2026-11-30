@@ -49,6 +49,7 @@ static void free_op(machine_print_op *op)
     bb_free(op->rects);
     bb_free(op->text);
     bb_free(op->image);
+    bb_free(op->image_dev);
 }
 
 void qd_rec_end(void)
@@ -138,6 +139,9 @@ static machine_print_op *new_op(gaddr port, int kind)
     uint16_t rgb[3];
     qd_px_rgb(pd.depth, pd.ctab, fg, rgb);
     op->fg_black = (rgb[0] * 30u + rgb[1] * 59u + rgb[2] * 11u) / 100u < 0x8000u;
+    /* the colours themselves, as asked for, for a colour printer */
+    qd_port_rgb_asked(port, op->fg_rgb, op->bk_rgb);
+    op->has_rgb = true;
     return op;
 }
 

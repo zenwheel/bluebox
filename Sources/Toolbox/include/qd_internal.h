@@ -205,6 +205,10 @@ void wmhold_will_cover(const hrgn *area, gaddr unshown);
 void qd_set_fg_override(const uint16_t *rgb);
 /* The port's foreground and background as pixel values for its depth. */
 void qd_port_bits(gaddr port, uint32_t *fg, uint32_t *bk);
+/* The port's foreground and background colours as RGB; _asked: an old
+ * port's as RGBForeColor and RGBBackColor asked for them (for printing). */
+void qd_port_rgb(gaddr port, uint16_t f[3], uint16_t b[3]);
+void qd_port_rgb_asked(gaddr port, uint16_t f[3], uint16_t b[3]);
 /* PmForeColor/PmBackColor: draw with this index of the screen's table. */
 void qd_port_set_index(gaddr port, bool fore, uint32_t index);
 void qd_port_forget(gaddr port);
@@ -255,6 +259,9 @@ void qd_rec_comment(gaddr port, int kind, int size, gaddr data);
 void qd_rec_image(gaddr port, int w, int h, const uint8_t *rgba, qrect src, qrect dst);
 /* CopyBits does not record while suppressed (the caller recorded already). */
 void qd_rec_suppress(bool on);
+/* A family's 'sfnt' for a style, the plain one when it has none of that
+ * style (*styled false); 0 for none. */
+gaddr qd_sfnt_for(int family, int style, bool *styled);
 bool qd_rec_suppressed(void);
 
 /* A PixPat handle for a black-and-white pattern. */

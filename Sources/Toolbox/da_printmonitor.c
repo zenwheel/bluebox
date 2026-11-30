@@ -127,6 +127,8 @@ static void when_text(uint32_t at, char *out, size_t size)
 {
     if (!at)
         snprintf(out, size, "next");
+    else if (at == SPOOL_URGENT)
+        snprintf(out, size, "urgent");
     else if (at == 0xFFFFFFFFu)
         snprintf(out, size, "postponed");
     else {

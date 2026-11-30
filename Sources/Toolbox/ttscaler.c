@@ -282,6 +282,122 @@ static bool load_glyph(const tt_font *f, int g, xform t, int depth, toutline *o)
     return true;
 }
 
+/* ---- Outlines as PostScript ---- */
+
+typedef struct {
+    char *b;
+    size_t len, cap;
+} pbuf;
+
+static void pput(pbuf *o, const char *fmt, double a, double b, double c, double d, double e, double f, int n)
+{
+    if (o->len + 128 > o->cap) {
+        size_t cap = o->cap ? o->cap * 2 : 1024;
+        char *g = bb_realloc(o->b, cap, BB_BYTES);
+        if (!g)
+            return;
+        o->b = g;
+        o->cap = cap;
+    }
+    double v[6] = { a, b, c, d, e, f };
+    size_t at = o->len;
+    for (int i = 0; i < n; i++)
+        at += (size_t)snprintf(o->b + at, o->cap - at, "%d ", (int)lround(v[i]));
+    at += (size_t)snprintf(o->b + at, o->cap - at, "%s\n", fmt);
+    o->len = at;
+}
+
+char *tt_glyph_path(const tt_font *f, int glyph)
+{
+    toutline o = { 0 };
+    xform id = { 1, 0, 0, 1, 0, 0 };
+    if (!load_glyph(f, glyph, id, 0, &o)) {
+        bb_free(o.pts);
+        bb_free(o.ends);
+        return NULL;
+    }
+    pbuf out = { bb_malloc(1024, BB_BYTES), 0, 1024 };
+    if (!out.b) {
+        bb_free(o.pts);
+        bb_free(o.ends);
+        return NULL;
+    }
+    out.b[0] = 0;
+    int start = 0;
+    for (int c = 0; c < o.ncont; c++) {
+        int end = o.ends[c], n = end - start + 1;
+        if (n < 2) {
+            start = end + 1;
+            continue;
+        }
+        const tpoint *p = o.pts + start;
+        /* start at an on-curve point, or between two off-curve ones */
+        int first = -1;
+        for (int i = 0; i < n && first < 0; i++)
+            if (p[i].on)
+                first = i;
+        float sx, sy;
+        if (first >= 0) {
+            sx = p[first].x, sy = p[first].y;
+        } else {
+            first = 0;
+            sx = (p[0].x + p[1].x) / 2, sy = (p[0].y + p[1].y) / 2;
+        }
+        pput(&out, "m", sx, sy, 0, 0, 0, 0, 2);
+        float cx = sx, cy = sy; /* the current point */
+        bool have_ctl = false;
+        float qx = 0, qy = 0;
+        for (int k = 1; k <= n; k++) {
+            const tpoint *t = &p[(first + k) % n];
+            float x = t->x, y = t->y;
+            if (t->on) {
+                if (have_ctl) {
+                    pput(&out, "c", cx + 2.0 / 3 * (qx - cx), cy + 2.0 / 3 * (qy - cy), x + 2.0 / 3 * (qx - x),
+                         y + 2.0 / 3 * (qy - y), x, y, 6);
+                    have_ctl = false;
+                } else {
+                    pput(&out, "l", x, y, 0, 0, 0, 0, 2);
+                }
+                cx = x, cy = y;
+            } else if (have_ctl) {
+                float mx = (qx + x) / 2, my = (qy + y) / 2;
+                pput(&out, "c", cx + 2.0 / 3 * (qx - cx), cy + 2.0 / 3 * (qy - cy), mx + 2.0 / 3 * (qx - mx),
+                     my + 2.0 / 3 * (qy - my), mx, my, 6);
+                cx = mx, cy = my;
+                qx = x, qy = y;
+            } else {
+                qx = x, qy = y;
+                have_ctl = true;
+            }
+        }
+        if (have_ctl)
+            pput(&out, "c", cx + 2.0 / 3 * (qx - cx), cy + 2.0 / 3 * (qy - cy), sx + 2.0 / 3 * (qx - sx),
+                 sy + 2.0 / 3 * (qy - sy), sx, sy, 6);
+        pput(&out, "h", 0, 0, 0, 0, 0, 0, 0);
+        start = end + 1;
+    }
+    bb_free(o.pts);
+    bb_free(o.ends);
+    return out.b;
+}
+
+bool tt_glyph_box(const tt_font *f, int glyph, int box[4])
+{
+    uint32_t from, to;
+    box[0] = box[1] = box[2] = box[3] = 0;
+    if (!glyph_range(f, glyph, &from, &to))
+        return false;
+    for (int i = 0; i < 4; i++)
+        box[i] = s16(f, f->glyf + from + 2 + (uint32_t)i * 2);
+    return true;
+}
+
+void tt_font_box(const tt_font *f, int box[4])
+{
+    for (int i = 0; i < 4; i++)
+        box[i] = s16(f, f->head + 36 + (uint32_t)i * 2);
+}
+
 /* ---- Filling ---- */
 
 typedef struct {

@@ -677,11 +677,26 @@ typedef struct {
     bool flip_h, flip_v;         /* text: mirrored about the same point */
     int image_w, image_h;        /* images: RGBA pixels shown in r */
     uint8_t *image;
+    /* The colours drawn with (has_rgb; else black or white by fg_black,
+     * on white), 16 bits a channel, in the system profile's space. */
+    bool has_rgb;
+    uint16_t fg_rgb[3], bk_rgb[3];
+    /* After colour matching to a printer profile (LaserWriter 8's
+     * ColorSync Color Matching): the profile's device space ('RGB ',
+     * 'CMYK' or 'GRAY'; 0 none), the colours in it, and the image's
+     * pixels (image_dev: the space's channels a pixel, 8 bits each, not
+     * premultiplied; the coverage is image's alpha). */
+    uint32_t dev_space;
+    uint16_t fg_dev[4], bk_dev[4];
+    uint8_t *image_dev;
 } machine_print_op;
 
 typedef struct {
     int nops;
     machine_print_op *ops;
+    /* PostScript for this page alone (its paper source: a cover page's,
+     * the first page's), at its %%BeginPageSetup, or NULL. */
+    const char *setup;
 } machine_print_page;
 
 typedef struct {
@@ -703,7 +718,49 @@ typedef struct {
      * printer's Setup chose them, "name=keyword" pairs joined by ';'
      * (sides, print-color-mode, media), or empty for its defaults. */
     char options[256];
+    /* The printer profile the operations' device colours are in (a host
+     * path; LaserWriter 8's ColorSync Color Matching), or empty. */
+    char profile[1024];
+    /* The job's PostScript (print_ps.c): in colour (a colour printer's,
+     * colour asked for) rather than grey; its language level (0 or 1:
+     * Level 1, as Save as File's Level 1 Compatible; 2: Level 2 and 3);
+     * images as binary data rather than hex; and the colour space
+     * (PostScript Color Matching: the system profile's CIE-based space)
+     * its RGB colours are given in, or NULL. */
+    bool color_ps;
+    int ps_level;
+    bool ps_binary;
+    const char *ps_color_space;
+    /* The fonts the job carries (LaserWriter 8's font downloading): the
+     * PostScript defining them, sent before the pages (or with each page,
+     * Unlimited Downloadable Fonts), and the classic family and style each
+     * is the printer's font for ("family face name" lines), or NULL. */
+    const char *font_setup;
+    const char *font_map;
+    bool fonts_per_page;
+    /* PostScript the job starts with (Job Logging's error handler), or
+     * NULL. */
+    const char *prolog;
+    /* Page Setup's PostScript Options: the page mirrored, upside down,
+     * or inverted (black for white), and Precision Bitmap Alignment's 4%
+     * reduction (72 dpi bitmaps onto a 300 dpi printer's dots). */
+    bool flip_h, flip_v, invert, precision;
 } machine_print_job;
+/* What an operation paints (print_layout.c), for the renderers: a
+ * shape's pattern, its foreground over its background as the transfer
+ * mode lays them (false: nothing paper can show, as inverting); text's
+ * ink.  In the operation's device space when it has one (n channels,
+ * 0..1), else RGB; alpha is how much of it covers what is under it, and
+ * over_paper gives the colour laid on white paper by it. */
+typedef struct {
+    uint32_t space;
+    int n;
+    double v[4];
+    double alpha;
+} machine_print_color;
+bool machine_print_paint(const machine_print_op *op, machine_print_color *c);
+void machine_print_ink(const machine_print_op *op, machine_print_color *c);
+void machine_print_over_paper(const machine_print_color *c, double *out);
 /* AIRPRINT: a printer found by Bonjour, printed to over IPP without a
  * host print queue; its service name in printer. */
 enum { MACHINE_PRINT_TO_PANEL, MACHINE_PRINT_TO_HOST, MACHINE_PRINT_TO_PDF, MACHINE_PRINT_TO_AIRPRINT };

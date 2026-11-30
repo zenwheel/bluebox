@@ -96,7 +96,7 @@ int lw_resolutions(int16_t *out, int max);
 char *lw_job_features(gaddr hprint);
 void lw_job_done(void);
 /* Save as File's Format and the Cover Page the Print dialog chose. */
-enum { LW_FILE_PS, LW_FILE_EPS, LW_FILE_PDF };
+enum { LW_FILE_PS, LW_FILE_EPS, LW_FILE_PDF, LW_FILE_EPS_STANDARD, LW_FILE_EPS_ENHANCED };
 enum { LW_COVER_NONE, LW_COVER_FIRST, LW_COVER_LAST };
 int lw_job_file_format(void);
 int lw_job_cover(void);
@@ -128,17 +128,102 @@ bool lw_job_layout(lw_layout *l);
  * print_layout_free; the option for the host's drawing and the PostScript
  * for the job's colour. */
 typedef struct laid_out laid_out;
-laid_out *print_lay_out(const machine_print_job *job, const machine_print_page *pages, int n, const lw_layout *l);
+laid_out *print_lay_out(machine_print_job *job, const machine_print_page *pages, int n, const lw_layout *l);
 const machine_print_page *print_laid_out_pages(const laid_out *k, int *n);
 void print_layout_free(laid_out *k);
 const char *lw_color_option(const lw_layout *l);
 char *lw_color_features(const lw_layout *l);
-/* The panel the Print dialog opens on (0 General, 1 Layout, 2 Color
- * Matching): the one last shown, as LaserWriter 8 kept it. */
+char *lw_color_space(const lw_layout *l);
+/* A ColorSync profile in the System Folder by its name (MacRoman), as
+ * the Color Matching panel lists them: its host path. */
+bool lw_profile_path(const char *name, char *out, size_t size);
+/* The panel the Print dialog opens on: the one last shown, as
+ * LaserWriter 8 kept it. */
+enum { LW_PANEL_GENERAL, LW_PANEL_BACKGROUND, LW_PANEL_COLOR, LW_PANEL_COVER, LW_PANEL_FONTS, LW_PANEL_IMAGING,
+       LW_PANEL_LOGGING, LW_PANEL_LAYOUT, LW_PANEL_FILE, LW_PANEL_OPTIONS, LW_PANELS };
 void lw_job_set_panel(int panel);
+/* The other panels' choices: Background Printing's (where and when),
+ * Cover Page's paper source, General's first page's paper source and
+ * Collated, Save as File's level, data format and fonts, Font Settings',
+ * Job Logging's.  As the dialog chooses them (scripts, tests), and as the
+ * job has them. */
+enum { LW_PRINT_IN_CHOOSER, LW_PRINT_IN_FOREGROUND, LW_PRINT_IN_BACKGROUND };
+enum { LW_TIME_NORMAL, LW_TIME_URGENT, LW_TIME_AT, LW_TIME_HOLD };
+enum { LW_ERRORS_NONE, LW_ERRORS_SUMMARY, LW_ERRORS_DETAIL };
+enum { LW_FONTS_NONE, LW_FONTS_ALL, LW_FONTS_ALL_BUT_13, LW_FONTS_ALL_BUT_PPD };
+typedef struct {
+    int print_in;              /* LW_PRINT_IN_...: as the Chooser says, or chosen */
+    int print_time;            /* LW_TIME_... */
+    uint32_t print_at;         /* LW_TIME_AT: when (a Mac time) */
+    char cover_slot[PPD_NAME]; /* the cover page's paper source ("" the document's) */
+    char first_slot[PPD_NAME]; /* the first page's ("" as the rest) */
+    int ps_level;              /* Save as File: 1 Level 1 Compatible, 2 Level 2 and 3; 0 the printer's */
+    bool binary;               /* Data Format: Binary */
+    int font_inclusion;        /* LW_FONTS_...: the fonts a file carries */
+    bool truetype_preferred, always_download, never_type42, annotate_fonts;
+    int errors;                /* LW_ERRORS_...: what a PostScript error does */
+    bool job_log, job_copy;    /* Job Documentation */
+    char log_folder[PATH_MAX]; /* its folder ("" the default) */
+    bool collate;              /* copies collated */
+} lw_options;
+void lw_job_get_options(lw_options *o);
+void lw_job_set_options(const lw_options *o);
+/* Job Documentation's folder. */
+void lw_job_log_folder(char *out, size_t size);
 /* Destination: File: where the job's PostScript goes. */
 bool lw_job_to_file(char *path, size_t size);
 void lwprint_reset(void);
+
+/* ---- The jobs' PostScript (print_ps.c) and fonts (print_fonts.c) ---- */
+/* The printer's font the LaserWriter puts a classic family's text in
+ * (static): kind says whether the family is one it substitutes (New
+ * York, Geneva, Monaco, Chicago), one of the printer's own, or another
+ * (Helvetica standing in). */
+enum { PS_FONT_CLASSIC, PS_FONT_PRINTER, PS_FONT_OTHER };
+const char *print_ps_font(const machine_print_op *op, bool *mac_encoded, int *kind);
+/* The fonts a job carries, made from the families' TrueType outlines
+ * (Type 42, or Type 3 for a Level 1 printer or Never generate Type 42):
+ * for the printer, those it hasn't (all, Always download needed fonts;
+ * with the Mac's TrueType rather than its own, TrueType preferred); for
+ * a file, as Font Inclusion says; New York, Geneva, Monaco and Chicago
+ * the printer's Times, Helvetica and Courier when Substitute Fonts is
+ * on.  The PostScript for them and the job's font_map (malloc'd, NULL
+ * when none). */
+typedef struct {
+    bool to_file;
+    int inclusion;      /* LW_FONTS_..., for a file */
+    bool always, truetype, never42, substitute, annotate;
+    int level;
+    const ppd_file *ppd;
+} print_font_rules;
+void print_fonts(const machine_print_job *job, const print_font_rules *r, char **setup, char **map);
+
+/* What the LaserWriter's dialogs chose, put on a job (print.c's): its
+ * features, Layout and Color Matching's sheets and colours, the paper
+ * sources, Save as File's PostScript, the fonts, Page Setup's PostScript
+ * Options, Job Logging's error handler; freed with lw_job_release.  The
+ * cover page's paper source, and the document's again after it; whether
+ * copies are collated. */
+typedef struct lw_prepared lw_prepared;
+lw_prepared *lw_job_prepare(machine_print_job *job, gaddr hprint);
+void lw_job_release(lw_prepared *x);
+const char *lw_job_cover_setup(const lw_prepared *x);
+const char *lw_job_rest_setup(const lw_prepared *x);
+bool lw_job_collated(void);
+/* Background Printing's Print in (LW_PRINT_IN_...), and its Print Time
+ * given to the spool file written. */
+int lw_job_print_in(void);
+void lw_job_spooled(const char *path);
+/* Job Logging: the job's documentation (its PostScript when made, else
+ * NULL; result in words), and a PostScript error the printer reported. */
+void lw_job_document(const lw_prepared *x, const machine_print_job *job, const char *ps, size_t len, const char *result);
+void lw_job_ps_error(const char *said);
+/* Save as File's EPS previews: the first page recorded as a picture while
+ * it is drawn, then put in the EPS file as its 'PICT' 256 (the picture,
+ * or a 72 dpi black-and-white bitmap of it). */
+void lw_page_opened(gaddr port, int page);
+void lw_page_closed(gaddr port);
+void lw_eps_preview(const char *file, bool enhanced, const machine_print_job *job);
 
 /* ---- Background Printing (print_spool.c) ---- */
 /* Whether a job goes to PrintMonitor Documents rather than out now. */
@@ -168,6 +253,10 @@ int spool_list(spool_entry *out, int max);
 bool spool_cancel(const char *path);
 uint32_t spool_print_time(const char *path);
 void spool_set_print_time(const char *path, uint32_t at);
+/* Print times of their own: urgent (before the others) and on hold. */
+enum { SPOOL_URGENT = 1, SPOOL_HELD = 0xFFFFFFFFu };
+/* The spool file spool_job wrote last. */
+const char *spool_last(void);
 bool spool_stopped(void);
 void spool_set_stopped(bool on);
 

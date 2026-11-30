@@ -561,10 +561,13 @@ void tb_PrOpenPage(gaddr port, gaddr pPageFrame)
     }
     qd_rec_open_page();
     raster_page_begun(port);
+    const machine_print_page *pages;
+    lw_page_opened(port, qd_rec_pages(&pages)); /* (an EPS preview's first page) */
 }
 
 void tb_PrClosePage(gaddr pPrPort)
 {
+    lw_page_closed(pPrPort);
     qd_rec_close_page();
     iw_keep(pPrPort == job_port ? job_port : 0);
 }
@@ -771,65 +774,62 @@ static void send_pages(gaddr h)
             pstr_to_c(rd32(th), t, sizeof t);
             macroman_to_utf8((const uint8_t *)t, strlen(t), job.title, sizeof job.title);
         }
-        char *features = lw_current_ppd(NULL) ? lw_job_features(h) : NULL;
-        /* the Print dialog's Layout and Color Matching: pages a sheet,
-         * borders, the pictures' colour and the intent */
-        lw_layout lay;
-        laid_out *lo = NULL;
-        if (lw_current_ppd(NULL) && lw_job_layout(&lay) && (lo = print_lay_out(&job, pages, n, &lay))) {
-            pages = print_laid_out_pages(lo, &n);
-            job.pages = pages;
-            job.npages = n;
-            snprintf(job.options, sizeof job.options, "%s", lw_color_option(&lay));
-            char *cf = lw_color_features(&lay);
-            if (cf) {
-                size_t fl = features ? strlen(features) : 0;
-                char *both = bb_malloc(fl + strlen(cf) + 1, BB_BYTES);
-                if (both) {
-                    memcpy(both, cf, strlen(cf));
-                    memcpy(both + strlen(cf), features ? features : "", fl + 1);
-                    bb_free(features);
-                    features = both;
-                }
-                bb_free(cf);
-            }
-        }
-        job.features = features;
-        /* the Print dialog's Cover Page, before or after the pages */
+        /* a LaserWriter's: what its dialogs chose, on the job */
+        lw_prepared *lw = lw_current_ppd(NULL) ? lw_job_prepare(&job, h) : NULL;
+        n = job.npages;
+        /* the Print dialog's Cover Page, before or after the pages, from
+         * its own paper source */
         machine_print_page *with_cover = NULL;
-        int cover = lw_current_ppd(NULL) ? lw_job_cover() : LW_COVER_NONE;
+        int cover = lw ? lw_job_cover() : LW_COVER_NONE;
         if (cover != LW_COVER_NONE && n > 0 && (with_cover = bb_malloc(sizeof *with_cover * (size_t)(n + 1), BB_BYTES))) {
             machine_print_page c = cover_page(&job);
+            c.setup = lw_job_cover_setup(lw);
             int k = 0;
             if (cover == LW_COVER_FIRST)
                 with_cover[k++] = c;
             for (int i = 0; i < n; i++)
-                with_cover[k++] = pages[i];
+                with_cover[k++] = job.pages[i];
+            /* after a cover page of its own source, the document's own */
+            if (cover == LW_COVER_FIRST && c.setup && !with_cover[1].setup)
+                with_cover[1].setup = lw_job_rest_setup(lw);
             if (cover == LW_COVER_LAST)
                 with_cover[k++] = c;
             job.pages = with_cover;
             job.npages = n + 1;
         }
+        /* copies collated: the document again for each */
+        machine_print_page *collated = NULL;
+        if (lw && lw_job_collated() && job.copies > 1 && job.npages > 0 &&
+            (collated = bb_malloc(sizeof *collated * (size_t)job.npages * (size_t)job.copies, BB_BYTES))) {
+            for (int c = 0; c < job.copies; c++)
+                memcpy(collated + c * job.npages, job.pages, sizeof *collated * (size_t)job.npages);
+            job.pages = collated;
+            job.npages *= job.copies;
+            job.copies = 1;
+        }
         /* the printer, and for a serial one what its dialogs chose */
         char spec[300];
         raster_job_spec(raster_model() >= 0 ? p : 0, spec, sizeof spec);
         char file[PATH_MAX];
+        bool sent = false, documented = false;
         if (n <= 0) {
             /* nothing in the range */
         } else if (file_dest[0] && file_dest_pdf) {
             /* the program's destination: a PDF file (print_dispatch's
              * folder, when not a folder, is the file) */
-            print_dispatch(&job, "pdf", file_dest, bitmaps, nb);
+            sent = print_dispatch(&job, "pdf", file_dest, bitmaps, nb);
         } else if (!file_dest[0] && !save_pdf && lw_job_to_file(file, sizeof file) &&
                    lw_job_file_format() == LW_FILE_PDF) {
             /* Destination: File, its Format PDF */
-            print_dispatch(&job, "pdf", file, bitmaps, nb);
+            sent = print_dispatch(&job, "pdf", file, bitmaps, nb);
         } else if (file_dest[0] || (!save_pdf && lw_job_to_file(file, sizeof file))) {
             if (file_dest[0])
                 snprintf(file, sizeof file, "%s", file_dest);
             /* Destination: File, the PostScript written there (EPS: the
-             * first page alone, as Encapsulated PostScript) */
-            bool eps = !file_dest[0] && lw_job_file_format() == LW_FILE_EPS;
+             * first page alone, as Encapsulated PostScript, with its Mac
+             * preview) */
+            int format = file_dest[0] ? LW_FILE_PS : lw_job_file_format();
+            bool eps = format == LW_FILE_EPS || format == LW_FILE_EPS_STANDARD || format == LW_FILE_EPS_ENHANCED;
             if (eps)
                 job.npages = 1;
             size_t len = 0;
@@ -849,20 +849,32 @@ static void send_pages(gaddr h)
                 fwrite(ps, 1, len, f);
                 fclose(f);
                 uint8_t finfo[16] = { 'T', 'E', 'X', 'T', 'v', 'g', 'r', 'd' };
+                if (eps)
+                    memcpy(finfo, "EPSF", 4);
                 fm_set_info(file, finfo, NULL, 0, 0);
-                LOGF(LOG_TRAPS, "  LaserWriter: %d page(s) written as PostScript to %s\n", n, file);
+                if (eps && format != LW_FILE_EPS)
+                    lw_eps_preview(file, format == LW_FILE_EPS_ENHANCED, &job);
+                LOGF(LOG_TRAPS, "  LaserWriter: %d page(s) written as %s to %s\n", n, eps ? "EPS" : "PostScript", file);
+                sent = true;
             }
+            lw_job_document(lw, &job, ps, len, sent ? "saved" : "not saved");
+            documented = true;
             bb_free(ps);
-        } else if (spool_wanted(&job) && spool_job(&job, bitmaps, nb, spec, g_chooser.folder, features)) {
-            /* printed in the background */
+        } else if (spool_wanted(&job) && spool_job(&job, bitmaps, nb, spec, g_chooser.folder, job.features)) {
+            /* printed in the background, at the time chosen */
+            lw_job_spooled(spool_last());
+            lw_job_document(lw, &job, NULL, 0, "spooled for background printing");
+            documented = true;
         } else {
             /* Where the Chooser says: a host printer, PDF files, the panel (the
              * job dialog's Save as PDF still asks where). */
-            print_dispatch(&job, spec, g_chooser.folder, bitmaps, nb);
+            sent = print_dispatch(&job, spec, g_chooser.folder, bitmaps, nb);
         }
-        bb_free(features);
-        print_layout_free(lo);
+        if (n > 0 && !documented)
+            lw_job_document(lw, &job, NULL, 0, sent ? "printed" : "not printed");
+        lw_job_release(lw);
         bb_free(with_cover);
+        bb_free(collated);
         bb_free(kept);
     }
     lw_job_done();

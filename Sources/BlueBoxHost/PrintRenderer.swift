@@ -26,15 +26,32 @@ public enum ClassicPrint {
         // LaserWriter 8's ColorSync Color Matching: its intent, for the colour conversions
         let options = withUnsafeBytes(of: j.options) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let intent = renderingIntent(options)
+        // ColorSync Color Matching's printer profile: the device colours are in it
+        let profile = withUnsafeBytes(of: j.profile) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let spaces = Spaces(profile: profile)
         for p in 0..<Int(j.npages) {
             ctx.beginPDFPage(nil)
             ctx.setRenderingIntent(intent)
+            ctx.saveGState()
+            // Page Setup's PostScript Options: mirrored, upside down, 96%
+            if j.flip_h { ctx.translateBy(x: size.width, y: 0); ctx.scaleBy(x: -1, y: 1) }
+            if j.flip_v { ctx.translateBy(x: 0, y: size.height); ctx.scaleBy(x: 1, y: -1) }
+            if j.precision {
+                ctx.translateBy(x: 0, y: size.height); ctx.scaleBy(x: 0.96, y: 0.96); ctx.translateBy(x: 0, y: -size.height)
+            }
             // QuickDraw coordinates: y down, 0,0 at the printable area's corner.
             ctx.translateBy(x: 0, y: size.height)
             ctx.scaleBy(x: sx, y: -sy)
             ctx.translateBy(x: CGFloat(-paper.left), y: CGFloat(-paper.top))
             let page = j.pages[p]
-            for i in 0..<Int(page.nops) { draw(page.ops[i], in: ctx) }
+            for i in 0..<Int(page.nops) { draw(page.ops[i], in: ctx, spaces: spaces) }
+            ctx.restoreGState()
+            if j.invert { // black for white: the whole sheet turned over
+                ctx.setBlendMode(.difference)
+                ctx.setFillColor(gray: 1, alpha: 1)
+                ctx.fill(CGRect(origin: .zero, size: size))
+                ctx.setBlendMode(.normal)
+            }
             ctx.endPDFPage()
         }
         ctx.closePDF()
@@ -55,25 +72,52 @@ public enum ClassicPrint {
         return .defaultIntent
     }
 
+    /// The colour spaces the operations' colours are in: the QuickDraw
+    /// colours' (sRGB, Blue Box's system profile), and the printer
+    /// profile's for colours matched to it.
+    struct Spaces {
+        let rgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let device: CGColorSpace?
+        init(profile: String) {
+            device = profile.isEmpty ? nil : (try? Data(contentsOf: URL(fileURLWithPath: profile)))
+                .flatMap { CGColorSpace(iccData: $0 as CFData) }
+        }
+        func space(_ sig: UInt32, channels: Int) -> CGColorSpace {
+            if let d = device, sig != 0, d.numberOfComponents == channels { return d }
+            switch channels {
+            case 4: return CGColorSpaceCreateDeviceCMYK()
+            case 1: return CGColorSpace(name: CGColorSpace.genericGrayGamma2_2) ?? CGColorSpaceCreateDeviceGray()
+            default: return rgb
+            }
+        }
+        func color(_ c: machine_print_color) -> CGColor {
+            let n = Int(c.n)
+            let v = withUnsafeBytes(of: c.v) { Array($0.bindMemory(to: Double.self).prefix(n)) }
+            let space = self.space(c.space == UInt32(0x5247_4220) ? 0 : c.space, channels: n)
+            let comps = v.map { CGFloat($0) } + [CGFloat(c.alpha)]
+            return CGColor(colorSpace: space, components: comps) ?? CGColor(gray: 0, alpha: 1)
+        }
+    }
+
     static func rect(_ r: mprect) -> CGRect {
         CGRect(x: CGFloat(r.left), y: CGFloat(r.top), width: CGFloat(r.right - r.left), height: CGFloat(r.bottom - r.top))
     }
 
-    static func draw(_ op: machine_print_op, in ctx: CGContext) {
+    static func draw(_ op: machine_print_op, in ctx: CGContext, spaces: Spaces = Spaces(profile: "")) {
         guard op.nclip > 0 else { return } // clipped away entirely
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: (0..<Int(op.nclip)).map { rect(op.clip[$0]) })
         if Int(op.kind) == Int(MACHINE_PRINT_TEXT) {
-            text(op, in: ctx)
+            text(op, in: ctx, spaces: spaces)
             return
         }
         if Int(op.kind) == Int(MACHINE_PRINT_IMAGE) {
-            image(op, in: ctx)
+            image(op, in: ctx, spaces: spaces)
             return
         }
         guard let (path, evenOdd) = shape(op) else { return }
-        paint(path, evenOdd: evenOdd, op: op, in: ctx)
+        paint(path, evenOdd: evenOdd, op: op, in: ctx, spaces: spaces)
     }
 
     // MARK: Shapes
@@ -172,46 +216,67 @@ public enum ClassicPrint {
         return CGFloat(bytes.reduce(0) { $0 + $1.nonzeroBitCount }) / 64
     }
 
-    static func paint(_ path: CGPath, evenOdd: Bool, op: machine_print_op, in ctx: CGContext) {
-        var cov = coverage(op.pattern)
-        if op.mode & 4 != 0 { cov = 1 - cov }      // notPat / notSrc modes
-        let ink: CGFloat = op.fg_black ? 0 : 1      // grey level of the foreground
+    static func paint(_ path: CGPath, evenOdd: Bool, op: machine_print_op, in ctx: CGContext,
+                      spaces: Spaces = Spaces(profile: "")) {
+        var o = op
+        var c = machine_print_color()
         ctx.addPath(path)
-        switch op.mode & 3 {
-        case 0:                                      // copy: pattern over the background
-            ctx.setFillColor(gray: 1 - cov * (1 - ink), alpha: 1)
-        case 1:                                      // or: only the set pixels
-            guard cov > 0 else { ctx.beginPath(); return }
-            ctx.setFillColor(gray: ink, alpha: cov)
-        case 2:                                      // xor: invert under the set pixels
+        if machine_print_paint(&o, &c) {
+            // the pattern's foreground over its background, or one of them where it is set
+            ctx.setFillColor(spaces.color(c))
+        } else if op.mode & 3 == 2 {
+            // xor: invert under the set pixels
+            var cov = coverage(op.pattern)
+            if op.mode & 4 != 0 { cov = 1 - cov }
             guard cov > 0 else { ctx.beginPath(); return }
             ctx.setBlendMode(.difference)
             ctx.setFillColor(gray: 1, alpha: cov)
-        default:                                     // bic: clear under the set pixels
-            guard cov > 0 else { ctx.beginPath(); return }
-            ctx.setFillColor(gray: 1, alpha: cov)
+        } else {
+            ctx.beginPath()
+            return
         }
         ctx.fillPath(using: evenOdd ? .evenOdd : .winding)
     }
 
     // MARK: Images
 
-    static func image(_ op: machine_print_op, in ctx: CGContext) {
+    static func image(_ op: machine_print_op, in ctx: CGContext, spaces: Spaces = Spaces(profile: "")) {
         let w = Int(op.image_w), h = Int(op.image_h)
         guard w > 0, h > 0, let px = op.image else { return }
-        let data = Data(bytes: px, count: w * h * 4)
-        guard let provider = CGDataProvider(data: data as CFData),
-              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                                space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { return }
         let r = rect(op.r)
         // Enlarged bitmaps keep their pixels crisp, as on a LaserWriter.
         ctx.interpolationQuality = r.width >= CGFloat(w) ? .none : .high
         ctx.translateBy(x: r.minX, y: r.maxY)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(img, in: CGRect(origin: .zero, size: r.size))
+        let box = CGRect(origin: .zero, size: r.size)
+        if let dev = op.image_dev {
+            // matched to the printer profile: its device's values, the coverage as a mask
+            let n = op.dev_space == 0x434D_594B ? 4 : op.dev_space == 0x4752_4159 ? 1 : 3
+            let data = Data(bytes: dev, count: w * h * n)
+            let alpha = Data((0..<(w * h)).map { px[4 * $0 + 3] })
+            guard let provider = CGDataProvider(data: data as CFData),
+                  let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8 * n, bytesPerRow: w * n,
+                                    space: spaces.space(op.dev_space, channels: n),
+                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+            else { return }
+            if alpha.contains(where: { $0 != 255 }), let ap = CGDataProvider(data: alpha as CFData),
+               let mask = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                  provider: ap, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
+                ctx.clip(to: box, mask: mask)
+            }
+            ctx.draw(img, in: box)
+            return
+        }
+        let data = Data(bytes: px, count: w * h * 4)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                space: spaces.rgb,
+                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return }
+        ctx.draw(img, in: box)
     }
 
     // MARK: Text
@@ -237,15 +302,18 @@ public enum ClassicPrint {
         return f
     }
 
-    static func text(_ op: machine_print_op, in ctx: CGContext) {
+    static func text(_ op: machine_print_op, in ctx: CGContext, spaces: Spaces = Spaces(profile: "")) {
         guard op.len > 0, let raw = op.text else { return }
         let bytes = Data(bytes: raw, count: Int(op.len))
         guard var s = String(data: bytes, encoding: .macOSRoman) else { return }
         s = s.replacingOccurrences(of: "\r", with: " ")
-        let white = !op.fg_black || (op.mode & 3) == 3   // srcBic or a light foreground
+        var o = op
+        var c = machine_print_color()
+        machine_print_ink(&o, &c)   // the foreground, or for srcBic the background
+        let ink = spaces.color(c)
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font(op),
-            .foregroundColor: white ? NSColor.white.cgColor : NSColor.black.cgColor,
+            .foregroundColor: ink,
         ]
         if op.face & 8 != 0 { attrs[.strokeWidth] = 3.0 }  // outline
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attrs))
@@ -266,7 +334,7 @@ public enum ClassicPrint {
         CTLineDraw(line, ctx)
         ctx.restoreGState()
         if op.face & 4 != 0 {                            // underline, as QuickDraw draws it
-            ctx.setFillColor(gray: white ? 1 : 0, alpha: 1)
+            ctx.setFillColor(ink)
             ctx.fill(CGRect(x: CGFloat(op.h0), y: CGFloat(op.v0) + 1, width: CGFloat(op.width), height: 1))
         }
     }

@@ -231,9 +231,10 @@ bool pap_print(const machine_print_job *job, const char *nbp)
 {
     char *ps = NULL;
     size_t len = print_postscript(job, &ps);
-    char err[256] = "";
-    bool ok = len && pap_send(nbp, ps, len, err, sizeof err);
+    char err[256] = "", said[2048] = "";
+    bool ok = len && pap_send_reply(nbp, ps, len, said, sizeof said, err, sizeof err);
     bb_free(ps);
+    lw_job_ps_error(said); /* Job Logging's: a PostScript error the printer reported */
     if (!ok) {
         LOGF(LOG_UNIMPL, "PAP: %d page(s) not printed: %s\n", job->npages, err);
         char text[400];

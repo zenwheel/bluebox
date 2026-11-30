@@ -3,6 +3,9 @@ import ForkStore
 import Foundation
 import Testing
 import Toolbox
+#if canImport(AppKit)
+import BlueBoxHost
+#endif
 
 /// A small PPD of our own (not one of Apple's), with Mac line endings: a
 /// product to find it by, three papers (Legal ruled out by the smaller
@@ -262,7 +265,7 @@ extension BlueBox {
             let opsp = UnsafeMutablePointer<machine_print_op>.allocate(capacity: 5)
             opsp.initialize(from: ops, count: 5)
             let pages = UnsafeMutablePointer<machine_print_page>.allocate(capacity: 5)
-            for i in 0..<5 { pages[i] = machine_print_page(nops: i == 4 ? 2 : 1, ops: i == 4 ? opsp + 3 : opsp + i) }
+            for i in 0..<5 { pages[i] = machine_print_page(nops: i == 4 ? 2 : 1, ops: i == 4 ? opsp + 3 : opsp + i, setup: nil) }
             func lay(_ per: Int32, down: Bool = false, rtl: Bool = false, border: Int32 = Int32(LW_BORDER_NONE),
                      color: Int32 = Int32(LW_COLOR_COLOR)) -> [[machine_print_op]] {
                 var l = lw_layout()
@@ -284,9 +287,12 @@ extension BlueBox {
             #expect(down[0][1].r.left == 0 && down[0][1].r.top == 360)
             let rtl = lay(4, rtl: true)
             #expect(rtl[0][0].r.left == 288)
-            // two a sheet: along the page's longer side, half size
+            // two a sheet: turned a quarter (bigger so: 62.5%, not half), one
+            // above the other, the page's top to the sheet's right
             let two = lay(2)
-            #expect(two.count == 3 && two[0][1].r.top == 360 && two[0][1].r.left == 144)
+            #expect(two.count == 3 && two[0][0].r.top == 0 && two[0][0].r.left == 63)
+            #expect(two[0][0].r.right - two[0][0].r.left == 450 && two[0][0].r.bottom - two[0][0].r.top == 360)
+            #expect(two[0][1].r.top == 360 && two[0][1].r.left == 63)
             // a border round each small page: two frames for a double line
             let bordered = lay(4, border: Int32(LW_BORDER_DOUBLE_THIN))
             #expect(bordered[0].count == 12)
@@ -327,7 +333,7 @@ extension BlueBox {
             var sw: Int32 = 0, sh: Int32 = 0
             machine_screen_size(&sw, &sh)
             let dl = (Int(sw) - 480) / 2, dt = max(40, (Int(sh) - 210) / 3)
-            lw_job_set_panel(1)
+            lw_job_set_panel(Int32(LW_PANEL_LAYOUT))
             machine_post_mouse(Int32(dl + 290), Int32(dt + 112), 1) // Right to Left
             machine_post_mouse(Int32(dl + 290), Int32(dt + 112), 0)
             machine_post_key(13, 0x24, 0, 1, 0)
@@ -357,10 +363,321 @@ extension BlueBox {
             #expect(ps.contains("%%Pages: 2"))
             #expect(ps.contains("/Saturation findcolorrendering"))
             // the dialog opens on the panel last shown
-            lw_job_set_panel(2)
+            lw_job_set_panel(Int32(LW_PANEL_COLOR))
             machine_post_key(27, 0x35, 0, 1, 0)
             machine_post_key(27, 0x35, 0, 0, 0)
             #expect(tb_PrJobDialog(h) == 0)
+        }
+
+        /// The PostScript a test made, kept where BLUEBOX_TEST_PS says (to
+        /// check it with a PostScript interpreter by hand).
+        func keep(_ path: String) {
+            guard let to = ProcessInfo.processInfo.environment["BLUEBOX_TEST_PS"] else { return }
+            let dest = to + "/" + URL(fileURLWithPath: path).lastPathComponent
+            try? FileManager.default.removeItem(atPath: dest)
+            try? FileManager.default.copyItem(atPath: path, toPath: dest)
+        }
+
+        /// A LaserWriter set up with the test PPD (in colour, or not), the
+        /// Print dialog's other choices back to their defaults.
+        func colorLaserWriter(color: Bool = true) -> String {
+            let folder = installPPDs()
+            let ppd = testPPD.replacingOccurrences(of: "*ColorDevice: False", with: "*ColorDevice: \(color ? "True" : "False")")
+            FileManager.default.createFile(atPath: folder + "/Color LW PPD", contents: Data(ppd.utf8))
+            var c = lw_config()
+            withUnsafeMutableBytes(of: &c.ppd) { $0.copyBytes(from: Array("Color LW PPD".utf8) + [0]) }
+            lw_put_config("Color LW:LaserWriter@*", &c)
+            #expect(machine_set_printer("laserwriter:Color LW@*"))
+            var o = lw_options()
+            lw_job_set_options(&o)
+            return folder
+        }
+
+        /// ColorSync Color Matching to a printer profile chosen in the Color
+        /// Matching panel: the colours drawn and the pictures' pixels are
+        /// matched from the system profile to the printer's (CMYK here: the
+        /// host's Generic CMYK Profile copied into ColorSync Profiles), the
+        /// PostScript sends the device's colours, the PDF says they are in
+        /// the profile; PostScript Color Matching with it sends a colour
+        /// rendering made from it and the colours in the system profile's
+        /// CIE-based space.
+        @Test func colorMatchingToAPrinterProfile() throws {
+            let cmyk = "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc"
+            guard FileManager.default.fileExists(atPath: cmyk) else { return }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let profiles = URL(fileURLWithPath: String(cString: fm_system_folder_host())).appendingPathComponent("ColorSync Profiles")
+            try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
+            let mine = profiles.appendingPathComponent("Test CMYK")
+            try? FileManager.default.removeItem(at: mine)
+            try FileManager.default.copyItem(atPath: cmyk, toPath: mine.path)
+            defer { try? FileManager.default.removeItem(at: mine) }
+            var path = [CChar](repeating: 0, count: 1024)
+            #expect(lw_profile_path("Test CMYK", &path, path.count))
+
+            var job = machine_print_job()
+            job.page = mprect(top: 0, left: 0, bottom: 720, right: 576)
+            job.paper = mprect(top: -36, left: -18, bottom: 756, right: 594)
+            job.vres = 72; job.hres = 72
+            withUnsafeMutableBytes(of: &job.profile) { $0.copyBytes(from: path.map { UInt8(bitPattern: $0) }.prefix(1023)) }
+            let clip = UnsafeMutablePointer<mprect>.allocate(capacity: 1)
+            clip.pointee = job.page
+            let px = UnsafeMutablePointer<UInt8>.allocate(capacity: 16)
+            for i in 0..<4 { px[4 * i] = 255; px[4 * i + 1] = 0; px[4 * i + 2] = 0; px[4 * i + 3] = 255 }
+            let ops = UnsafeMutablePointer<machine_print_op>.allocate(capacity: 2)
+            ops.initialize(repeating: machine_print_op(), count: 2)
+            ops[0].kind = Int32(MACHINE_PRINT_RECT); ops[0].verb = Int32(MACHINE_VERB_PAINT)
+            ops[0].r = mprect(top: 10, left: 10, bottom: 100, right: 100)
+            ops[0].mode = 8; ops[0].pattern = (255, 255, 255, 255, 255, 255, 255, 255)
+            ops[0].has_rgb = true; ops[0].fg_rgb = (0xFFFF, 0, 0); ops[0].bk_rgb = (0xFFFF, 0xFFFF, 0xFFFF)
+            ops[1].kind = Int32(MACHINE_PRINT_IMAGE); ops[1].r = mprect(top: 200, left: 10, bottom: 300, right: 110)
+            ops[1].image = px; ops[1].image_w = 2; ops[1].image_h = 2
+            for i in 0..<2 { ops[i].nclip = 1; ops[i].clip = clip }
+            let pages = UnsafeMutablePointer<machine_print_page>.allocate(capacity: 1)
+            pages[0] = machine_print_page(nops: 2, ops: ops, setup: nil)
+            var l = lw_layout()
+            l.per_sheet = 1; l.color = Int32(LW_COLOR_COLORSYNC); l.intent = Int32(LW_INTENT_RELATIVE)
+            withUnsafeMutableBytes(of: &l.profile) { $0.copyBytes(from: Array("Test CMYK".utf8) + [0]) }
+            guard let k = print_lay_out(&job, pages, 1, &l) else { Issue.record("not laid out"); return }
+            defer { print_layout_free(k) }
+            var n: Int32 = 0
+            let sheet = print_laid_out_pages(k, &n)!
+            let red = sheet[0].ops[0], pic = sheet[0].ops[1]
+            #expect(red.dev_space == fourCC("CMYK") && pic.dev_space == fourCC("CMYK"))
+            // red on a CMYK press: magenta and yellow, little cyan
+            #expect(red.fg_dev.1 > 0xA000 && red.fg_dev.2 > 0xA000 && red.fg_dev.0 < 0x4000)
+            #expect(pic.image_dev != nil && pic.image_dev![1] > 0xA0 && pic.image_dev![0] < 0x40)
+            #expect(cstr(job.profile) == String(cString: path))
+            // the PostScript: the device's colours
+            var laid = job
+            laid.pages = UnsafePointer(sheet)
+            laid.npages = n
+            laid.color_ps = true
+            var len = 0
+            let ps = String(cString: machine_postscript(&laid, &len)!)
+            #expect(ps.contains("setcmykcolor") && ps.contains("false 4 colorimage"))
+            let out = tempDir().path
+            try? ps.write(toFile: out + "/cmyk.ps", atomically: true, encoding: .isoLatin1)
+            keep(out + "/cmyk.ps")
+            // a printer without colour: grey
+            laid.color_ps = false
+            let grey = String(cString: machine_postscript(&laid, &len)!)
+            #expect(!grey.contains("setcmykcolor") && grey.contains("setgray"))
+            // the PDF: the device's colours in the profile's space
+            let pdf = ClassicPrint.pdf(&laid)
+            #expect(pdf.count > 200)
+            // PostScript Color Matching: a rendering made from the profile, the colours CIE-based
+            l.color = Int32(LW_COLOR_POSTSCRIPT)
+            let crd = String(cString: lw_color_features(&l)!)
+            #expect(crd.contains("/RenderTable [17 17 17") && crd.contains("/ProfileCRD exch /ColorRendering defineresource"))
+            let csa = lw_color_space(&l)
+            #expect(csa != nil && String(cString: csa!).contains("CIEBasedABC"))
+            // the whole of it in a job
+            laid.color_ps = true
+            laid.ps_level = 2
+            laid.ps_color_space = UnsafePointer(csa)
+            laid.features = UnsafePointer(lw_color_features(&l))
+            for i in 0..<Int(n) { for k in 0..<Int(sheet[i].nops) { sheet[i].ops[k].dev_space = 0; sheet[i].ops[k].image_dev = nil } }
+            let pscm = String(cString: machine_postscript(&laid, &len)!)
+            #expect(pscm.contains("bbCS setcolorspace"))
+            try? pscm.write(toFile: out + "/pscm.ps", atomically: true, encoding: .isoLatin1)
+            keep(out + "/pscm.ps")
+        }
+
+        /// The colours a program draws in are recorded for the printer: an
+        /// old port's RGBForeColor as asked (not the nearest of the eight old
+        /// colours), so a colour LaserWriter prints them, a black and white
+        /// one their greys.
+        @Test func colorsReachThePrinter() throws {
+            #expect(machine_set_appletalk("local"))
+            defer { machine_set_printer("panel") }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let folder = colorLaserWriter()
+            defer { try? FileManager.default.removeItem(atPath: folder + "/Color LW PPD") }
+            let dir = tempDir().path
+            let h = tb_NewHandle(120, false, true)
+            tb_PrintDefault(h)
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_PS), dir + "/color.ps")
+            page({ r in
+                let c = tb_NewPtr(6, false, true)
+                wr16(c, 0x2000); wr16(c + 2, 0x8000); wr16(c + 4, 0xC000)
+                tb_RGBForeColor(c)
+                tb_PaintRect(r)
+            }, record: h)
+            keep(dir + "/color.ps")
+            let ps = try String(contentsOfFile: dir + "/color.ps", encoding: .isoLatin1)
+            #expect(ps.contains("0.125 0.500 0.750 setrgbcolor"))
+            _ = colorLaserWriter(color: false)
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_PS), dir + "/grey.ps")
+            page({ r in
+                let c = tb_NewPtr(6, false, true)
+                wr16(c, 0x2000); wr16(c + 2, 0x8000); wr16(c + 4, 0xC000)
+                tb_RGBForeColor(c)
+                tb_PaintRect(r)
+            }, record: h)
+            let grey = try String(contentsOfFile: dir + "/grey.ps", encoding: .isoLatin1)
+            #expect(!grey.contains("setrgbcolor") && grey.contains("0.416 setgray"))
+        }
+
+        /// The Print dialog's other panels applied: Background Printing's
+        /// foreground and print times, Cover Page's paper source, General's
+        /// first page from another tray and Collated, Save as File's level,
+        /// binary data and EPS previews, Job Logging's error report and job
+        /// documentation, Page Setup's PostScript Options.
+        @Test func printDialogPanelsApplied() throws {
+            #expect(machine_set_appletalk("local"))
+            defer { machine_set_printer("panel"); var o = lw_options(); lw_job_set_options(&o) }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let folder = colorLaserWriter()
+            defer { try? FileManager.default.removeItem(atPath: folder + "/Color LW PPD") }
+            let dir = tempDir().appendingPathComponent("panels-\(UUID().uuidString)").resolvingSymlinksInPath().path
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let h = tb_NewHandle(120, false, true)
+            tb_PrintDefault(h)
+            func pages(_ n: Int, copies: Int = 1) {
+                wr16(rd32(h) + 66, UInt16(copies))
+                tb_PrOpen()
+                let port = tb_PrOpenDoc(h, 0, 0)
+                let r = tb_NewPtr(8, false, true)
+                wr16(r, 10); wr16(r + 2, 10); wr16(r + 4, 100); wr16(r + 6, 200)
+                for _ in 0..<n {
+                    tb_PrOpenPage(port, 0)
+                    tb_PaintRect(r)
+                    tb_PrClosePage(port)
+                }
+                tb_PrCloseDoc(port)
+                tb_PrClose()
+            }
+            // the cover page and the first page from the lower tray, the rest
+            // from the upper (the PPD's default); two copies collated; an
+            // error report and the job's documentation
+            var o = lw_options()
+            withUnsafeMutableBytes(of: &o.cover_slot) { $0.copyBytes(from: Array("Lower".utf8) + [0]) }
+            withUnsafeMutableBytes(of: &o.first_slot) { $0.copyBytes(from: Array("Lower".utf8) + [0]) }
+            o.collate = true
+            o.errors = Int32(LW_ERRORS_DETAIL)
+            o.job_log = true
+            o.job_copy = true
+            withUnsafeMutableBytes(of: &o.log_folder) { $0.copyBytes(from: Array((dir + "/docs").utf8) + [0]) }
+            lw_job_set_options(&o)
+            lw_job_choose_extras(Int32(LW_COVER_FIRST), Int32(LW_FILE_PS), dir + "/job.ps")
+            pages(2, copies: 2)
+            keep(dir + "/job.ps")
+            let ps = try String(contentsOfFile: dir + "/job.ps", encoding: .isoLatin1)
+            #expect(ps.contains("%%Pages: 6") && !ps.contains("/#copies")) // (cover and two pages) twice
+            #expect(ps.contains("BlueBoxErrorHandler") && ps.contains("/handleerror"))
+            let setups = ps.components(separatedBy: "%%BeginPageSetup").dropFirst().map { String($0.prefix(200)) }
+            #expect(setups.count == 6 && setups[0].contains("slot-lower") && setups[1].contains("slot-lower") &&
+                    setups[2].contains("slot-upper"))
+            let log = try String(contentsOfFile: dir + "/docs/Untitled Log", encoding: .utf8)
+            #expect(log.contains("Document: Untitled") && log.contains("Result: saved"))
+            #expect(FileManager.default.fileExists(atPath: dir + "/docs/Untitled.ps"))
+            // Save as File: Level 1, binary
+            o = lw_options()
+            o.ps_level = 1
+            o.binary = true
+            lw_job_set_options(&o)
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_PS), dir + "/l1.ps")
+            page({ _ in
+                // a picture's pixels, for the binary data
+                let bits = tb_NewPtr(8, true, true)
+                let bm = tb_NewPtr(14, true, true)
+                wr32(bm, bits); wr16(bm + 4, 2); wr16(bm + 6, 0); wr16(bm + 8, 0); wr16(bm + 10, 4); wr16(bm + 12, 16)
+                let src = tb_NewPtr(8, false, true), dst = tb_NewPtr(8, false, true)
+                wr16(src, 0); wr16(src + 2, 0); wr16(src + 4, 4); wr16(src + 6, 16)
+                wr16(dst, 300); wr16(dst + 2, 10); wr16(dst + 4, 340); wr16(dst + 6, 170)
+                tb_CopyBits(bm, qd_port() + UInt32(GrafPort_portBits_off), src, dst, 0, 0)
+            }, record: h)
+            keep(dir + "/l1.ps")
+            let l1 = try String(contentsOfFile: dir + "/l1.ps", encoding: .isoLatin1)
+            #expect(l1.contains("%%LanguageLevel: 1") && l1.contains("%%DocumentData: Binary"))
+            #expect(l1.contains("%%BeginBinary:") && l1.contains("readstring"))
+            // EPS with a Mac Standard Preview: 'PICT' 256 in its resource fork
+            lw_job_set_options(&o)
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_EPS_STANDARD), dir + "/p.eps")
+            page(record: h)
+            let eps = try String(contentsOfFile: dir + "/p.eps", encoding: .isoLatin1)
+            #expect(eps.hasPrefix("%!PS-Adobe-3.0 EPSF-3.0"))
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(dir + "/p.eps", &f, &err, err.count))
+            var idx = rsrc_index()
+            #expect(f.rsrc != nil && rsrc_parse(f.rsrc, f.rsrc_len, &idx, &err, err.count))
+            #expect((0..<idx.count).contains { idx.entries[$0].type == fourCC("PICT") && idx.entries[$0].id == 256 })
+            rsrc_index_free(&idx)
+            mac_file_free(&f)
+            // Background Printing: the foreground though the Chooser's is on;
+            // on hold, urgent
+            lw_set_background(true)
+            defer { lw_set_background(false) }
+            spool_drain()
+            o = lw_options()
+            o.print_in = Int32(LW_PRINT_IN_FOREGROUND)
+            lw_job_set_options(&o)
+            var job = machine_print_job()
+            #expect(!spool_wanted(&job))
+            o.print_in = Int32(LW_PRINT_IN_CHOOSER)
+            lw_job_set_options(&o)
+            #expect(spool_wanted(&job))
+            // Page Setup's PostScript Options: mirrored, inverted
+            wr32(rd32(h) + 82, fourCC("bbLW"))
+            wr16(rd32(h) + 116, 0x8000 | 1 | 4)
+            o = lw_options()
+            o.print_in = Int32(LW_PRINT_IN_FOREGROUND)
+            lw_job_set_options(&o)
+            lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_PS), dir + "/flip.ps")
+            page(record: h)
+            keep(dir + "/flip.ps")
+            let flip = try String(contentsOfFile: dir + "/flip.ps", encoding: .isoLatin1)
+            #expect(flip.contains("-1 1 scale") && flip.contains("{1 exch sub} settransfer"))
+        }
+
+        /// Fonts the printer hasn't go with the job: Geneva's outline, with
+        /// Substitute Fonts off, as Type 42 for a Level 2 printer and as a
+        /// Type 3 font with Never generate Type 42; with it on, Helvetica.
+        @Test func fontsAreDownloaded() throws {
+            #expect(machine_set_appletalk("local"))
+            defer { machine_set_printer("panel"); var o = lw_options(); lw_job_set_options(&o) }
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let folder = colorLaserWriter()
+            defer { try? FileManager.default.removeItem(atPath: folder + "/Color LW PPD") }
+            let dir = tempDir().path
+            let h = tb_NewHandle(120, false, true)
+            tb_PrintDefault(h)
+            func text(_ to: String) throws -> String {
+                lw_job_choose_extras(Int32(LW_COVER_NONE), Int32(LW_FILE_PS), dir + "/" + to)
+                page({ _ in
+                    tb_TextFont(3) // Geneva
+                    tb_TextSize(12)
+                    tb_MoveTo(20, 300)
+                    let s = tb_NewPtr(16, false, true)
+                    guestPString("Geneva", at: s)
+                    tb_DrawString(s)
+                }, record: h)
+                keep(dir + "/" + to)
+                return try String(contentsOfFile: dir + "/" + to, encoding: .isoLatin1)
+            }
+            let substituted = try text("sub.ps")
+            #expect(substituted.contains("/Helvetica-Mac") && !substituted.contains("FontType 42"))
+            wr32(rd32(h) + 82, fourCC("bbLW"))
+            wr16(rd32(h) + 116, 0x8000 | 8) // Substitute Fonts off
+            var o = lw_options()
+            o.font_inclusion = Int32(LW_FONTS_ALL)
+            lw_job_set_options(&o)
+            let t42 = try text("t42.ps")
+            #expect(t42.contains("/FontType 42 def") && t42.contains("/sfnts [") && t42.contains("/FontName /Geneva def"))
+            #expect(t42.contains("/Geneva 12 F")) // the text in it, not re-encoded
+            o.never_type42 = true
+            lw_job_set_options(&o)
+            let t3 = try text("t3.ps")
+            #expect(t3.contains("/FontType 3 def") && t3.contains("setcachedevice") && t3.contains(" c\n"))
         }
 
         /// The Print dialog: copies typed, its options' defaults chosen;

@@ -16,6 +16,9 @@
 #include <string.h>
 
 #include "chooser.h"
+#include "lw.h"
+
+enum { CS_CMYK = 0x434D594B /* 'CMYK' */, CS_GRAY = 0x47524159 /* 'GRAY' */ };
 
 typedef struct {
     char *b;
@@ -63,13 +66,35 @@ static const char *const mac_upper[128] = {
 /* The printer's font for a classic family and style, as the LaserWriter
  * substituted Times for New York, Helvetica for Geneva and Courier for
  * Monaco. */
-static const char *ps_font(const machine_print_op *op, bool *mac_encoded)
+/* A font the job carries for the op's family and style, from its map. */
+static bool carried(const machine_print_job *job, const machine_print_op *op, char *name, size_t size)
+{
+    char key[32];
+    int n = snprintf(key, sizeof key, "%d %d ", op->font_id, op->face & 3);
+    for (const char *s = job ? job->font_map : NULL; s && *s;) {
+        const char *e = strchr(s, '\n');
+        size_t len = e ? (size_t)(e - s) : strlen(s);
+        if (len > (size_t)n && !strncmp(s, key, (size_t)n)) {
+            snprintf(name, size, "%.*s", (int)(len - (size_t)n), s + n);
+            return true;
+        }
+        s = e ? e + 1 : s + len;
+    }
+    return false;
+}
+
+const char *print_ps_font(const machine_print_op *op, bool *mac_encoded, int *kind)
 {
     static char name[80];
     const char *fam = op->font_name;
     bool bold = op->face & 1, italic = op->face & 2;
     int id = op->font_id;
     const char *base = "Helvetica";
+    /* the classic families the LaserWriter substitutes, then the printer's */
+    *kind = id == 2 || id == 3 || id == 4 || id == 0 || strstr(fam, "New York") || strstr(fam, "Geneva") ||
+                    strstr(fam, "Monaco") || strstr(fam, "Chicago")
+              ? PS_FONT_CLASSIC
+              : PS_FONT_PRINTER;
     if (id == 2 || id == 20 || strstr(fam, "Times") || strstr(fam, "New York"))
         base = "Times";
     else if (id == 4 || id == 22 || strstr(fam, "Courier") || strstr(fam, "Monaco"))
@@ -92,6 +117,8 @@ static const char *ps_font(const machine_print_op *op, bool *mac_encoded)
         base = "Helvetica-Narrow";
     else if (id == 0 || strstr(fam, "Chicago"))
         bold = true; /* Chicago: Helvetica Bold */
+    else if (id != 3 && id != 21 && !strstr(fam, "Helvetica") && !strstr(fam, "Geneva"))
+        *kind = PS_FONT_OTHER; /* none of the printer's: Helvetica stands in */
     *mac_encoded = strcmp(base, "Symbol") && strcmp(base, "ZapfDingbats");
     static const char *const roman[4] = { "-Roman", "-Bold", "-Italic", "-BoldItalic" };
     static const char *const sans[4] = { "", "-Bold", "-Oblique", "-BoldOblique" };
@@ -113,28 +140,36 @@ static const char *ps_font(const machine_print_op *op, bool *mac_encoded)
     return name;
 }
 
-static double coverage(const uint8_t pat[8])
+static const char *ps_font(const machine_print_job *job, const machine_print_op *op, bool *mac_encoded)
 {
-    int n = 0;
-    for (int i = 0; i < 8; i++)
-        for (int b = 0; b < 8; b++)
-            n += (pat[i] >> b) & 1;
-    return n / 64.0;
+    static char name[80];
+    if (carried(job, op, name, sizeof name)) {
+        *mac_encoded = false; /* (its encoding is the Mac's already) */
+        return name;
+    }
+    int kind;
+    return print_ps_font(op, mac_encoded, &kind);
 }
 
-/* The grey an operation paints, or -1 for nothing (PostScript paints
- * opaquely: "or" and "bic" with a pattern lay its grey down). */
-static double grey_of(const machine_print_op *op)
+/* The colour an operation lays on the paper: in its device space, or
+ * RGB (in the job's CIE-based space for PostScript Color Matching); grey
+ * for a printer without colour. */
+static void set_color(buf *o, const machine_print_job *job, const machine_print_color *c)
 {
-    double cov = coverage(op->pattern);
-    if (op->mode & 4)
-        cov = 1 - cov;
-    double ink = op->fg_black ? 0 : 1;
-    switch (op->mode & 3) {
-    case 0: return 1 - cov * (1 - ink);
-    case 1: return cov > 0 ? 1 - cov * (1 - ink) : -1;
-    case 2: return -1; /* inverting: paper can't */
-    default: return cov > 0 ? 1 : -1;
+    double v[4];
+    machine_print_over_paper(c, v);
+    bool cmyk = c->space == CS_CMYK, gray = c->space == CS_GRAY;
+    if (gray || !job->color_ps) {
+        double g = gray ? v[0]
+                 : cmyk ? 1 - fmin(1, 0.3 * v[0] + 0.59 * v[1] + 0.11 * v[2] + v[3])
+                        : 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2];
+        put(o, "%.3f setgray ", g);
+    } else if (cmyk) {
+        put(o, "%.3f %.3f %.3f %.3f setcmykcolor ", v[0], v[1], v[2], v[3]);
+    } else if (job->ps_color_space && job->ps_level >= 2) {
+        put(o, "bbCS setcolorspace %.3f %.3f %.3f setcolor ", v[0], v[1], v[2]);
+    } else {
+        put(o, "%.3f %.3f %.3f setrgbcolor ", v[0], v[1], v[2]);
     }
 }
 
@@ -221,14 +256,16 @@ static void ps_string(buf *o, const uint8_t *s, int n)
     put(o, ")");
 }
 
-static void text(buf *o, const machine_print_op *op)
+static void text(buf *o, const machine_print_job *job, const machine_print_op *op)
 {
     if (op->len <= 0 || !op->text)
         return;
-    bool white = !op->fg_black || (op->mode & 3) == 3;
+    machine_print_color ink;
+    machine_print_ink(op, &ink);
     bool mac;
-    const char *font = ps_font(op, &mac);
-    put(o, "gsave %d setgray ", white ? 1 : 0);
+    const char *font = ps_font(job, op, &mac);
+    put(o, "gsave ");
+    set_color(o, job, &ink);
     if (op->angle != 0 || op->flip_h || op->flip_v)
         put(o, "%.2f %.2f translate %.3f rotate %d %d scale %.2f %.2f translate ", op->rot_h, op->rot_v, op->angle,
             op->flip_h ? -1 : 1, op->flip_v ? -1 : 1, -op->rot_h, -op->rot_v);
@@ -236,40 +273,93 @@ static void text(buf *o, const machine_print_op *op)
     ps_string(o, op->text, op->len);
     put(o, " %d T", op->width);
     if (op->face & 4) /* underline, as QuickDraw draws it */
-        put(o, " grestore gsave %d setgray newpath %d %d %d 1 R fill", white ? 1 : 0, op->h0, op->v0 + 1, op->width);
+        put(o, " grestore gsave newpath %d %d %d 1 R fill", op->h0, op->v0 + 1, op->width);
     put(o, " grestore\n");
 }
 
-static void image(buf *o, const machine_print_op *op)
+/* An image's samples: hex (readhexstring), or binary (Save as File's
+ * Binary data format: readstring, the bytes counted for %%BeginBinary). */
+static void samples(buf *o, const machine_print_job *job, const uint8_t *row, int n)
+{
+    if (job->ps_binary) {
+        for (int i = 0; i < n; i++)
+            put(o, "%c", row[i]);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        put(o, "%02x", row[i]);
+        if ((i & 63) == 63)
+            put(o, "\n");
+    }
+    put(o, "\n");
+}
+
+static void image(buf *o, const machine_print_job *job, const machine_print_op *op)
 {
     int w = op->image_w, h = op->image_h;
     if (w <= 0 || h <= 0 || !op->image)
         return;
-    put(o, "gsave %d %d translate %d %d scale /pix %d string def %d %d 8 [%d 0 0 %d 0 0] "
-           "{currentfile pix readhexstring pop} image\n",
-        op->r.left, op->r.top, op->r.right - op->r.left, op->r.bottom - op->r.top, w, w, h, w, h);
-    for (int y = 0; y < h; y++) {
+    /* the samples: matched to the printer profile (its device's), or as
+     * drawn; colour for a colour printer, else grey */
+    int dev = op->image_dev ? (op->dev_space == CS_CMYK ? 4 : op->dev_space == CS_GRAY ? 1 : 3) : 0;
+    int nc = !job->color_ps || dev == 1 ? 1 : dev == 4 ? 4 : 3;
+    bool cie = nc == 3 && !dev && job->ps_color_space && job->ps_level >= 2;
+    const char *read = job->ps_binary ? "readstring" : "readhexstring";
+    put(o, "gsave %d %d translate %d %d scale /pix %d string def\n", op->r.left, op->r.top, op->r.right - op->r.left,
+        op->r.bottom - op->r.top, w * nc);
+    char op_line[400];
+    if (cie)
+        snprintf(op_line, sizeof op_line,
+                 "bbCS setcolorspace << /ImageType 1 /Width %d /Height %d /BitsPerComponent 8 /Decode [0 1 0 1 0 1] "
+                 "/ImageMatrix [%d 0 0 %d 0 0] /DataSource {currentfile pix %s pop} >> image\n",
+                 w, h, w, h, read);
+    else if (nc == 1)
+        snprintf(op_line, sizeof op_line, "%d %d 8 [%d 0 0 %d 0 0] {currentfile pix %s pop} image\n", w, h, w, h, read);
+    else
+        snprintf(op_line, sizeof op_line, "%d %d 8 [%d 0 0 %d 0 0] {currentfile pix %s pop} false %d colorimage\n", w, h,
+                 w, h, read, nc);
+    if (job->ps_binary) /* (the operator and its bytes) */
+        put(o, "%%%%BeginBinary: %ld\n", (long)strlen(op_line) + (long)w * h * nc);
+    put(o, "%s", op_line);
+    uint8_t *row = bb_malloc((size_t)w * (size_t)nc, BB_BYTES);
+    for (int y = 0; row && y < h; y++) {
         for (int x = 0; x < w; x++) {
-            const uint8_t *p = op->image + ((size_t)y * (size_t)w + (size_t)x) * 4;
-            /* premultiplied, over white paper */
-            int g = (p[0] * 77 + p[1] * 151 + p[2] * 28) >> 8;
-            g += 255 - p[3];
-            if (g > 255)
-                g = 255;
-            put(o, "%02x", g);
-            if ((x & 31) == 31)
-                put(o, "\n");
+            size_t i = (size_t)y * (size_t)w + (size_t)x;
+            const uint8_t *p = op->image + i * 4;
+            int a = p[3];
+            double v[4];
+            if (dev) { /* device values over the paper by the pixel's coverage */
+                for (int k = 0; k < dev; k++) {
+                    double d = op->image_dev[i * (size_t)dev + (size_t)k] / 255.0, paper = dev == 4 ? 0 : 1;
+                    v[k] = d * a / 255.0 + paper * (1 - a / 255.0);
+                }
+            } else { /* premultiplied, over white paper */
+                for (int k = 0; k < 3; k++)
+                    v[k] = (p[k] + 255 - a) / 255.0;
+            }
+            uint8_t *out = row + (size_t)x * (size_t)nc;
+            if (nc == 1) {
+                double g = dev == 1 ? v[0] : dev == 4 ? 1 - fmin(1, 0.3 * v[0] + 0.59 * v[1] + 0.11 * v[2] + v[3])
+                                                        : (v[0] * 77 + v[1] * 151 + v[2] * 28) / 256;
+                out[0] = (uint8_t)lround(fmin(1, fmax(0, g)) * 255);
+            } else {
+                for (int k = 0; k < nc; k++)
+                    out[k] = (uint8_t)lround(fmin(1, fmax(0, v[k])) * 255);
+            }
         }
-        put(o, "\n");
+        samples(o, job, row, w * nc);
     }
+    bb_free(row);
+    if (job->ps_binary)
+        put(o, "\n%%%%EndBinary\n");
     put(o, "grestore\n");
 }
 
-static void shape(buf *o, const machine_print_op *op)
+static void shape(buf *o, const machine_print_job *job, const machine_print_op *op)
 {
-    double grey = grey_of(op);
-    if (grey < 0)
-        return;
+    machine_print_color c;
+    if (!machine_print_paint(op, &c))
+        return; /* inverting: paper can't */
     bool frame = op->verb == MACHINE_VERB_FRAME;
     double pw = op->pen_w, ph = op->pen_h;
     mprect r = op->r;
@@ -314,7 +404,8 @@ static void shape(buf *o, const machine_print_op *op)
         break;
     default: return;
     }
-    put(o, "%.3f setgray %s\n", grey, frame ? "eofill" : "fill");
+    set_color(o, job, &c);
+    put(o, "%s\n", frame ? "eofill" : "fill");
 }
 
 static void collect_fonts(const machine_print_job *job, char (*fonts)[80], int *n, int max)
@@ -325,7 +416,7 @@ static void collect_fonts(const machine_print_job *job, char (*fonts)[80], int *
             if (op->kind != MACHINE_PRINT_TEXT)
                 continue;
             bool mac;
-            const char *f = ps_font(op, &mac);
+            const char *f = ps_font(job, op, &mac);
             if (!mac)
                 continue;
             bool seen = false;
@@ -347,8 +438,13 @@ size_t print_postscript(const machine_print_job *job, char **out)
     put(&o, "%%!PS-Adobe-3.0\n%%%%Creator: Blue Box\n%%%%Title: ");
     for (const char *t = job->title; *t; t++)
         put(&o, "%c", *t >= 32 && *t < 127 ? *t : '?');
-    put(&o, "\n%%%%Pages: %d\n%%%%BoundingBox: 0 0 %d %d\n%%%%LanguageLevel: 1\n%%%%EndComments\n", job->npages,
-        (int)ceil(pw), (int)ceil(ph));
+    put(&o, "\n%%%%Pages: %d\n%%%%BoundingBox: 0 0 %d %d\n%%%%LanguageLevel: %d\n", job->npages, (int)ceil(pw),
+        (int)ceil(ph), job->ps_level >= 2 ? 2 : 1);
+    if (job->ps_binary)
+        put(&o, "%%%%DocumentData: Binary\n");
+    put(&o, "%%%%EndComments\n");
+    if (job->prolog)
+        put(&o, "%s", job->prolog);
     put(&o, "%%%%BeginProlog\n/bd {bind def} bind def\n"
             "/R {4 2 roll moveto 1 index 0 rlineto 0 exch rlineto neg 0 rlineto closepath} bd\n"
             "/O {matrix currentmatrix 5 1 roll 4 2 roll translate scale 0 0 1 0 360 arc closepath setmatrix} bd\n"
@@ -357,7 +453,7 @@ size_t print_postscript(const machine_print_job *job, char **out)
             " r b l b rx ry add 2 div arcto 4 {pop} repeat l b l t rx ry add 2 div arcto 4 {pop} repeat\n"
             " l t r t rx ry add 2 div arcto 4 {pop} repeat closepath} bd\n"
             "/F {exch findfont exch scalefont setfont} bd\n"
-            "/T {1 index stringwidth pop dup 0 gt {div} {pop pop 1} ifelse -1 scale 0 0 moveto show} bd\n"
+            "/T {dup 0 le {pop 1} {1 index stringwidth pop dup 0 gt {div} {pop pop 1} ifelse} ifelse -1 scale 0 0 moveto show} bd\n"
             "/MacEncoding StandardEncoding 256 array copy def\n"
             "MacEncoding 39 /quotesingle put MacEncoding 96 /grave put\nMacEncoding 128 [");
     for (int i = 0; i < 128; i++)
@@ -376,6 +472,10 @@ size_t print_postscript(const machine_print_job *job, char **out)
     }
     if (job->copies > 1)
         put(&o, "/#copies %d def\n", job->copies);
+    if (job->ps_color_space && job->ps_level >= 2) /* PostScript Color Matching: the colours' own space */
+        put(&o, "/bbCS %s def\n", job->ps_color_space);
+    if (job->font_setup && !job->fonts_per_page)
+        put(&o, "%s", job->font_setup);
     char fonts[32][80];
     int nf = 0;
     collect_fonts(job, fonts, &nf, 32);
@@ -383,9 +483,24 @@ size_t print_postscript(const machine_print_job *job, char **out)
         put(&o, "/%s-Mac /%s RF\n", fonts[i], fonts[i]);
     put(&o, "%%%%EndSetup\n");
     for (int p = 0; p < job->npages; p++) {
-        put(&o, "%%%%Page: %d %d\nsave\n0 %.2f translate %.5f %.5f scale %d %d translate\n", p + 1, p + 1, ph, sx, -sy,
-            -job->paper.left, -job->paper.top);
         const machine_print_page *page = &job->pages[p];
+        put(&o, "%%%%Page: %d %d\n", p + 1, p + 1);
+        if (page->setup) /* this page's own paper source */
+            put(&o, "%%%%BeginPageSetup\n%s%%%%EndPageSetup\n", page->setup);
+        put(&o, "save\n");
+        if (job->font_setup && job->fonts_per_page)
+            put(&o, "%s", job->font_setup);
+        /* Page Setup's PostScript Options: mirrored, upside down, inverted, 96% */
+        if (job->flip_h)
+            put(&o, "%.2f 0 translate -1 1 scale\n", pw);
+        if (job->flip_v)
+            put(&o, "0 %.2f translate 1 -1 scale\n", ph);
+        if (job->invert)
+            put(&o, "{1 exch sub} settransfer /setcolortransfer where {pop {1 exch sub} dup dup dup setcolortransfer} if\n"
+                    "gsave 1 setgray clippath fill grestore\n");
+        if (job->precision)
+            put(&o, "0 %.2f translate 0.96 0.96 scale 0 %.2f translate\n", ph, -ph);
+        put(&o, "0 %.2f translate %.5f %.5f scale %d %d translate\n", ph, sx, -sy, -job->paper.left, -job->paper.top);
         for (int i = 0; i < page->nops; i++) {
             const machine_print_op *op = &page->ops[i];
             if (op->nclip <= 0)
@@ -395,11 +510,11 @@ size_t print_postscript(const machine_print_job *job, char **out)
                 rect_path(&o, op->clip[k]);
             put(&o, "clip newpath\n");
             if (op->kind == MACHINE_PRINT_TEXT)
-                text(&o, op);
+                text(&o, job, op);
             else if (op->kind == MACHINE_PRINT_IMAGE)
-                image(&o, op);
+                image(&o, job, op);
             else
-                shape(&o, op);
+                shape(&o, job, op);
             put(&o, "grestore\n");
         }
         put(&o, "restore\nshowpage\n");
