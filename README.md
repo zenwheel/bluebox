@@ -157,6 +157,14 @@ bluebox run "Prince of Persia" --depth 8
 
 `run` also accepts an archive directly; it imports it first.
 
+An installer (Apple's Installer, Installer VISE, StuffIt InstallerMaker)
+installs into Blue Box's Macintosh HD, `~/Library/Application
+Support/Blue Box/Macintosh HD`, and is told it runs on a Power Mac, so a
+fat installer installs the PowerPC build: `bluebox run "Clarisworks 5.0
+Install"` installs ClarisWorks 5 and its translators, and `bluebox run
+"WebBuddy 2.002 PPC"` DataViz's Web Buddy. A disk image whose partition
+map has no driver descriptor block (some CD images) imports too.
+
 A desk accessory file (a Font/DA Mover suitcase) runs too, in a small host
 of Blue Box's own with the file's desk accessories in its Apple menu. One
 that lives in the background can become a menu bar application with
@@ -658,9 +666,18 @@ program, with the partition and memory in use it reports. Get Info on a
 PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
 the note on how much less it would need with virtual memory on.
 Control-click in Mac OS 8's and 9's Finders (and in programs that offer
-them) brings up the contextual menu, kept on the screen; Contextual Menu
-Items plug-ins are SOM objects, which Blue Box can't load, so they add
-nothing. Folders spring open under a drag held over them, a document
+them) brings up the contextual menu, kept on the screen, with the commands
+of the Contextual Menu Items plug-ins (Blue Box has the SOM runtime they
+are built on): put them (with any library that came beside them, such as
+AbstractFilePlugin.lib) in the Contextual Menu Items folder of Blue Box's
+System Folder,
+
+```sh
+cp -c "Touch" "._Touch" ~/Library/Application\ Support/Blue\ Box/Macintosh\ HD/System\ Folder/Contextual\ Menu\ Items/
+```
+
+and their items follow the program's own the next time a program is
+started. Folders spring open under a drag held over them, a document
 dropped on an application's icon opens in it (the application starts as a
 run of its own with the document), Duplicate copies and leaves the original
 selected (Mac OS 8's and 9's Finders do; System 7's selects the copy), and
@@ -790,17 +807,69 @@ bluebox set SimpleText printer "host:Hall Printer"
   program, when and where, before or after it; Destination: File saves
   the job instead, as a PostScript job, EPS (the first page) or PDF.
   The pop-up under the printer's name switches the Print dialog's panel,
-  as in LaserWriter 8.5: **Layout** prints 2, 4, 6, 9 or 16 pages on each
-  sheet (across or down first, left to right or right to left; the small
-  pages are not turned, so two a sheet go one above the other on a tall
-  page) with a border round each if you choose one; **Color Matching**
-  prints Black and White (pictures dithered), Grayscale, Color/Grayscale
-  (as drawn), ColorSync Color Matching (its Intent goes to the Mac's
-  colour matching as the page is made) or PostScript Color Matching (for
-  Level 2 printers: the printer's own colour rendering for the Intent).
-  The Printer Profile pop-up lists the ColorSync Profiles folder; the
-  profile chosen isn't applied yet. The dialog opens on the panel you
-  last used. `bluebox ppd FILE` shows what a PPD holds.
+  as in LaserWriter 8.6, and every panel's choices are carried out:
+  - **General**: copies (Collated prints the whole document again for
+    each copy), the pages, the paper source (all pages from one tray, or
+    the first page from one and the rest from another) and the
+    destination (File makes the Print button Save).
+  - **Background Printing**: Foreground (no spool file) or Background,
+    whatever the Chooser says, and the Print Time: Urgent (ahead of the
+    others waiting), Normal, Print at a time and date, or Put Document on
+    Hold (PrintMonitor's Resume prints it).
+  - **Color Matching**: Black and White (every colour but white prints
+    black, pictures dithered), Grayscale, Color/Grayscale (as drawn: in
+    colour on a colour printer, as greys on another), ColorSync Color
+    Matching or PostScript Color Matching (Level 2 printers). With
+    ColorSync Color Matching and a **Printer Profile** chosen (the
+    profiles in the System Folder's ColorSync Profiles), the colours and
+    pictures are matched from the system profile to that profile with
+    the Intent chosen (Auto selection: perceptual for pictures,
+    saturation for graphics and text), and the printer is sent the
+    profile's own device colours (CMYK for a CMYK profile); a PDF made
+    of the job keeps them in that profile's colour space. With
+    PostScript Color Matching the colours are sent in the system
+    profile's CIE-based colour space, and a printer profile chosen
+    becomes the colour rendering the printer uses, made from it.
+  - **Cover Page**: none, before or after the document, from its own
+    paper source.
+  - **Font Settings**: fonts the printer hasn't (by its PPD) are sent
+    with the job, made from the family's TrueType outline: as Type 42
+    for a Level 2 printer, or drawn from the outlines (a Type 3 font)
+    for a Level 1 printer or with Never generate Type 42 format; Always
+    download needed fonts sends every font, TrueType preferred sends the
+    Mac's TrueType even for a font the printer has, Annotate Font Keys
+    notes each font in the PostScript.
+  - **Imaging Options**: the PPD's resolution and imaging choices
+    (FinePrint, PhotoGrade, toner darkness).
+  - **Job Logging**: on a PostScript error, nothing more, a summary on
+    the screen, or a page printed saying the error, the offending
+    command and the stack; Generate Job Copy keeps the job's PostScript
+    and Generate Job Log a text log of it (document, program, user,
+    printer, date, pages, fonts, result) in the folder chosen
+    (Preferences:LaserWriter 8 Job Documentation unless changed).
+  - **Layout**: 2, 4, 6, 9 or 16 pages on each sheet (across or down
+    first, left to right or right to left; two or six a sheet are turned
+    a quarter so they come out bigger) with a border round each if you
+    choose one.
+  - **Save as File**: PostScript Job, EPS Mac Standard Preview (a 72 dpi
+    black-and-white 'PICT' preview in the file), EPS Mac Enhanced
+    Preview (the page's own QuickDraw picture as the preview), EPS No
+    Preview, or Acrobat PDF; Level 1 Compatible or Level 2 and 3; ASCII
+    or Binary data; Font Inclusion None, All, All But Standard 13 or All
+    But Fonts in PPD file.
+  - **Printer Specific Options**: the PPD's other options.
+  Save Settings keeps the panels' choices for later runs (in
+  LaserWriter 8 Prefs). The dialog opens on the panel you last used.
+  Page Setup has LaserWriter 8's **PostScript Options** panel too: Flip
+  Horizontal, Flip Vertical, Invert Image, Substitute Fonts (New York,
+  Geneva and Monaco print as Times, Helvetica and Courier; off, their own
+  outlines are sent), Precision Bitmap Alignment (4% smaller, so 72 dpi
+  bitmaps meet a 300 dpi printer's dots) and Unlimited Downloadable Fonts
+  (the fonts sent with each page); Smooth Text and Smooth Graphics are
+  kept but change nothing, since text prints from outlines. Colours a
+  program draws in print as it asked for them (a colour printer gets the
+  exact RGB, not the eight old QuickDraw colours). `bluebox ppd FILE`
+  shows what a PPD holds.
 - **Background Printing** (on or off in the Chooser) spools each job to
   PrintMonitor Documents and prints it while the program goes on, with
   PrintMonitor's notification when it's done. PrintMonitor in the Apple
@@ -838,7 +907,10 @@ bluebox set SimpleText printer "host:Hall Printer"
 - **StyleWriter** in the Chooser gives programs the StyleWriter's own
   Page Setup (its papers, a scale) and Print dialogs (Best or Faster,
   Sheet Feeder or Manual); the pages are printed by the Mac through its
-  print panel, since a real StyleWriter's serial protocol isn't known.
+  print panel. Apple never published the StyleWriter's serial protocol;
+  the lpstyl driver's reverse-engineered description (57600 baud, no
+  handshake, its status queries and run-length raster blocks) would let
+  Blue Box drive one on a serial port, but that isn't done yet.
 
 Programs from before the Printing Manager's trap (1984-86, Inside
 Macintosh II's "PrLink" glue) print too: their glue opens the chosen
@@ -944,6 +1016,38 @@ Config opens in the Mac's default browser.
 MacTCP and Open Transport programs (Fetch, Eudora, IRC and Telnet
 clients, web browsers) use the Mac's own network with no setup, over Wi-Fi
 and VPNs too.
+
+#### TCP/IP settings and Ethernet
+
+Open Transport's TCP/IP configuration (the Network Setup library that
+Mac OS 8.5 and 9 programs read and change it through) is the Mac's own:
+programs asking for the TCP/IP settings see its address, subnet mask,
+router, name servers, domain and search domains, and whether it came by
+DHCP. These are only read: a program that sets them is told it worked and
+the Mac's network is left alone. The rest of what programs keep there (the
+modules to load below IP, AppleTalk's and Remote Access's settings, new
+configurations and locations) is kept in Blue Box's System Folder, in
+`Preferences/Blue Box Network Setup`, for the next program.
+
+The Ethernet port ("enet") works for programs that use it directly
+(link-level frames through DLPI, Ethernet endpoints) without touching the
+Mac's real network: it is a simulated Ethernet shared by the copies of
+Blue Box running on this Mac, so frames one sends another receives, and
+each copy answers pings and ARP for its address on it. Set
+`BLUEBOX_ENET_PORT` to a number to give a group of copies an Ethernet of
+their own.
+
+IPNetMonitor's Monitor window and IPNetRouter's statistics count what
+passes through their `OTModl$Proxy` module, which they put below IP:
+put `OTModl$Proxy` in Blue Box's Extensions folder
+(`~/Library/Application Support/Blue Box/Macintosh HD/System
+Folder/Extensions`), as their installers did, and the Monitor counts the
+frames on the simulated Ethernet:
+
+```sh
+cp "IPNetMonitor ƒ/OTModl\$Proxy" ~/Library/Application\ Support/Blue\ Box/Macintosh\ HD/System\ Folder/Extensions/
+bluebox run "IPNetMonitor ƒ/IPNetMonitor.PPC"
+```
 
 ### Apple events and AppleScript
 
@@ -1176,8 +1280,12 @@ QuickTime played them: their shapes, gradients, bitmaps, texts, buttons and
 movie clips drawn into the track, their ActionScript run (Flash 4's
 actions and Flash 5's objects and functions), their buttons answering the
 mouse, and their stop, play and go-to-frame actions stopping, playing and
-moving the movie. iScreensaver Designer's sample movies, for example; a
-Flash movie's sounds stay silent:
+moving the movie. Their sounds play with the movie, at its volume: the
+sounds frames start (uncompressed, ADPCM or MP3, with their loops, in and
+out points and envelopes), streamed sound kept with the frames, buttons'
+sounds, and Flash 5's Sound objects with their volume and pan.
+iScreensaver Designer's sample movies, for example (demo-normal.mov's
+music starts at 17 seconds):
 
 ```sh
 bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops
@@ -1348,6 +1456,18 @@ many DOS and Windows formats, and names them in the choice dialog
 ("WordStar 3, 4 document"); it is older than ClarisWorks 5 and says it
 can't read that format. The first translation shows its one-time "First
 Use" screen (Continue Translation).
+
+ClarisWorks 5.0's installer puts in "MacLinkPlus for ClarisWorks", an
+Easy Open translator of MacLinkPlus 9.7, with its DataViz libraries in
+the System Folder's "Claris" folder. It translates Word, WordPerfect and
+MS Works documents into ClarisWorks 4 documents and ClarisWorks 4
+documents into those, so ClarisWorks 5 opens a Word 6 document given to
+it (`bluebox run ClarisWorks "Manual (Word 6)"`, choosing the way in the
+dialog). It doesn't read ClarisWorks 5's own format either.
+
+DataViz FileView (on Mac OS 8's and 8.1's CDs, in "Apple Extras") is
+not among the programs checked yet; to try it, copy its folder from
+your own CD and run it with MacLinkPlus installed as above.
 
 When no one translator makes a document what is wanted, two do it one
 after the other (Word 5 to text by one, text to another kind by the
@@ -1801,23 +1921,28 @@ The things a user might expect that aren't there yet, one line each;
   half is built but untried.
 - **Mac OS X programs** that load Mac OS X's own frameworks (Mach-O code)
   don't run; Carbon programs that use only CarbonLib do (M20).
-- **The Finder:** Contextual Menu Items plug-ins (SOM objects) add nothing
-  (M21).
 - **Hand checks still wanted** for the interactive parts of programs side by
   side (activation, the Application menu with a real Finder, drags between
   two runs' windows), for scripting bundles and Blue Box.app from macOS,
   for Script Editor's Save and Save As, and for scripts compiled here run by
   a real Mac's AppleScript (M14, M21).
 - **QuickTime:** Sorenson Video and QDesign Music play only through VLC;
-  Flash tracks' sounds are silent (M4, M20).
-- **Printing:** the LaserWriter Print dialog's Printer Profile is listed but
-  not applied; a StyleWriter prints through the print panel, its own
-  serial protocol being unknown (M13).
+  Flash tracks' MP3 sounds need macOS's decoder (other hosts leave them
+  silent), a Flash sound starts up to a sixth of a second after its frame
+  shows, and Flash 6's Nellymoser sounds (which QuickTime never played) stay
+  silent (M4, M20).
+- **Printing:** a StyleWriter prints through the print panel, not over its
+  serial port (Apple's protocol is known only from lpstyl's reverse
+  engineering); LaserWriter fonts are sent from TrueType outlines only
+  (Type 1 'LWFN' fonts aren't downloaded); Page Setup's Smooth Text and
+  Smooth Graphics change nothing (M13).
 - **Accurate timing** is for a 68000 only; other processors have no cycle
   model (M22).
-- **Open Transport:** its TCP/IP configuration (the Network Setup library)
-  and link-level frames (DLPI), which IPNetRouter and IPNetMonitor need,
-  aren't there (PLAN.md's backlog).
+- **Open Transport:** link-level frames go only between copies of Blue
+  Box on this Mac (a simulated Ethernet), never onto the real network, so
+  IPNetRouter can't route or translate the Mac's own traffic; TCP/IP's
+  settings are the Mac's and can't be changed from a program (PLAN.md's
+  backlog).
 - **OpenGL:** colour-index mode, accumulation buffers, the imaging subset
   and aglSetFullScreen changing the display's resolution (the backlog).
 

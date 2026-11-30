@@ -1658,6 +1658,23 @@ qt_flash *qt_native_flash(qt_native *p, int track)
     return NULL;
 }
 
+bool qt_native_has_flash(const qt_native *p)
+{
+    for (int i = 0; p && i < p->nvis; i++)
+        if (p->vis[i].kind == FLASH && !p->vis[i].flash_failed)
+            return true;
+    return false;
+}
+
+bool qt_native_flash_sound(qt_native *p, float *mix, int frames, int lead, bool playing)
+{
+    bool any = false;
+    for (int i = 0; p && i < p->nvis; i++)
+        if (p->vis[i].kind == FLASH && p->vis[i].flash)
+            any |= qt_flash_sound(p->vis[i].flash, mix, frames, lead, playing);
+    return any;
+}
+
 bool qt_native_flash_point(qt_native *p, int track, double x, double y, double *sx, double *sy)
 {
     for (int i = 0; p && i < p->nvis; i++) {

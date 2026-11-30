@@ -140,6 +140,7 @@ typedef struct {
     int nacts;
     bool menu;
     fl_cxform cx;           /* DefineButtonCxform's, for a first button */
+    uint32_t snd_at, snd_len; /* DefineButtonSound's records (after the button's ID), 0 none */
 } fl_button;
 
 typedef struct {
@@ -155,6 +156,7 @@ typedef struct {
     fl_label *labels;
     int nlabels;
     uint32_t end;
+    int32_t stream1;        /* its sound stream in f->sounds, plus one (0 none) */
 } fl_timeline;
 
 enum { CH_NONE, CH_SHAPE, CH_MORPH, CH_BITMAP, CH_FONT, CH_TEXT, CH_EDIT, CH_BUTTON, CH_SPRITE, CH_SOUND };
@@ -163,6 +165,53 @@ typedef struct {
     uint8_t kind;
     int32_t index;
 } fl_char;
+
+/* ---- Sound (qt_flash_sound.c) ---- */
+
+/* A DefineSound's sound, or a timeline's stream (SoundStreamHead and its
+ * SoundStreamBlocks), decoded when first played. */
+typedef struct {
+    uint16_t id;
+    uint8_t format;         /* 0 and 3 uncompressed, 1 ADPCM, 2 MP3, 4-6 Nellymoser */
+    uint8_t nch, bits;
+    double rate;
+    uint32_t count;         /* the frames it says it has */
+    uint32_t off, len;      /* a DefineSound's data in the SWF */
+    int32_t tl;             /* a stream's timeline, -1 a DefineSound's */
+    /* a stream's blocks: their data, frames (1-based), sample counts
+     * (MP3's) and, once decoded, the first of their frames in pcm */
+    uint32_t *blk_off, *blk_len, *blk_count, *blk_start;
+    int32_t *blk_frame;
+    int nblocks;
+    int16_t *pcm;           /* interleaved when stereo */
+    uint32_t frames;
+    bool decoded, failed;
+} fl_sound;
+
+/* A sound playing. */
+typedef struct {
+    int32_t snd;            /* in f->sounds */
+    int32_t clip;           /* the timeline it belongs to (whose transform it takes), -1 none */
+    uint32_t gen;
+    double pos;             /* in the sound's frames */
+    double in, out;         /* each time round: from, to */
+    int loops;              /* times round left after this one */
+    uint32_t env_at;        /* its envelope's points in the SWF, and how many */
+    int nenv;
+    double heard;           /* 44.1 kHz frames played, the envelope's time */
+    bool stream;
+    bool held;              /* started while the movie stood still: waits for it to play on from held_frame */
+    int held_frame;
+    double want;            /* a stream's: where its frame puts it, -1 nowhere new */
+    double until;           /* a stream's: the end of the last frame its timeline reached */
+} fl_voice;
+
+/* A Sound object's transform of a timeline's sounds (or every sound):
+ * volume and pan (percent) and the channels' mix (ll, lr, rr, rl percent). */
+typedef struct {
+    bool set;               /* false: as made, 100 and no pan */
+    float vol, pan, ll, lr, rr, rl;
+} fl_sndtr;
 
 /* onClipEvent: the events (Flash 5's bits) and the code. */
 enum {
@@ -205,6 +254,7 @@ typedef struct {
     bool playing;
     int32_t vars;           /* its ActionScript object */
     char name[48];
+    fl_sndtr snd;           /* Sound objects' transform of its sounds */
 } fl_clip;
 
 /* ---- ActionScript ---- */
@@ -246,7 +296,8 @@ typedef struct {
     int32_t clip;           /* the timeline it was made on, and its generation */
     uint32_t clip_gen;
     int native;
-    as_val prim;            /* a boxed value, a Date's time, a Color's clip */
+    as_val prim;            /* a boxed value, a Date's time, a Color's or Sound's clip */
+    int32_t sound1;         /* a Sound's attached sound in f->sounds, plus one (0 none) */
 } as_obj;
 
 /* An action list to run, after the frame's placements. */
@@ -318,6 +369,15 @@ struct qt_flash {
     char *trace;
     uint32_t trace_len;
     int depth;
+    /* sound: what the SWF defines, what is playing, every sound's transform */
+    fl_sound *sounds;
+    int nsounds;
+    fl_voice *voices;
+    int nvoices;
+    fl_sndtr gsnd;
+    bool snd_live;          /* the movie playing: its frames' sounds start */
+    int snd_event;          /* in the mouse's or a key's handling: sounds start */
+    int snd_frame;          /* the main timeline's frame being shown, 0 none (it isn't its frame yet) */
 };
 
 /* qt_flash.c */
@@ -350,6 +410,19 @@ void fl_draw_shape(qt_flash *f, fl_canvas *cv, const fl_shape *s, fl_matrix m, c
 bool fl_shape_hit(const fl_shape *s, double x, double y);
 void fl_draw_device_text(fl_canvas *cv, const char *text, const char *font, double height, const uint8_t rgba[4],
                          fl_matrix m, const float box[4], int align);
+
+/* qt_flash_sound.c */
+int32_t fls_define(qt_flash *f, uint32_t at, uint32_t len);
+void fls_stream_head(qt_flash *f, int tl, uint32_t at, uint32_t len);
+void fls_stream_block(qt_flash *f, int tl, int frame, uint32_t at, uint32_t len);
+void fls_start_tag(qt_flash *f, int32_t clip, uint32_t at, uint32_t len);
+void fls_stream_frame(qt_flash *f, int32_t clip, int frame);
+void fls_button(qt_flash *f, int32_t clip, const fl_button *bt, uint32_t cond);
+int32_t fls_export(qt_flash *f, const char *name);
+void fls_play(qt_flash *f, int32_t snd, int32_t clip, double offset_s, int loops);
+void fls_stop(qt_flash *f, int32_t snd, int32_t clip, bool any_clip);
+fl_sndtr *fls_transform(qt_flash *f, int32_t clip);
+void fls_free(qt_flash *f);
 
 /* qt_flash_as.c */
 void fla_init(qt_flash *f);

@@ -65,4 +65,16 @@ bool qt_flash_button_actions(qt_flash *f, const char *path, uint32_t button, uin
 /* The trace() output so far (for the log and the tests); cleared. */
 void qt_flash_trace(qt_flash *f, char *out, int n);
 
+/* Sound (qt_flash_sound.c).  Whether the SWF has any sounds or streams. */
+bool qt_flash_has_sound(const qt_flash *f);
+/* The sounds playing, mixed into mix: frames of 44.1 kHz stereo (-1 to 1,
+ * added to what is there).  lead is how many frames the host has queued
+ * ahead of what is being heard (a stream starts that far in, to stay with
+ * its frames); playing whether the movie plays (its frames' sounds start
+ * and its streams play only then; a button's sounds start whenever).
+ * Returns whether anything sounded. */
+bool qt_flash_sound(qt_flash *f, float *mix, int frames, int lead, bool playing);
+/* Every sound stopped. */
+void qt_flash_stop_sounds(qt_flash *f);
+
 #endif

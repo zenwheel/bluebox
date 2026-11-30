@@ -60,6 +60,11 @@ struct qt_flash;
 struct qt_flash *qt_native_flash(qt_native *p, int track);
 bool qt_native_flash_point(qt_native *p, int track, double x, double y, double *sx, double *sy);
 void qt_native_flash_view(qt_native *p, int track, const double view[4]);
+/* The Flash tracks' sounds: whether there is a Flash track, and their
+ * sounds mixed into frames of 44.1 kHz stereo (qt_flash_sound's lead and
+ * playing); whether any sounded. */
+bool qt_native_has_flash(const qt_native *p);
+bool qt_native_flash_sound(qt_native *p, float *mix, int frames, int lead, bool playing);
 
 /* A movie track's child movie (track -1: the first): its file and length;
  * the data reference of an ID (0 the default, or the index-th), *ref

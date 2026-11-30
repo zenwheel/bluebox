@@ -20,7 +20,8 @@
  * What asks the movie to stop, play or go to a frame on the main timeline
  * becomes a request (qt_flash.c) the QuickTime movie carries out; URLs
  * likewise (nothing is fetched here).  loadMovie, loadVariables, XML and
- * sockets find no network, and sounds stay silent.
+ * sockets find no network.  Sound objects attach, start, stop and mix
+ * the SWF's sounds (qt_flash_sound.c).
  */
 #include <ctype.h>
 #include <math.h>
@@ -1283,7 +1284,9 @@ static void exec(qt_flash *f, ctx *x, uint32_t off, uint32_t len)
         case 0x06: clip_play(f, tgt, true); break;
         case 0x07: clip_play(f, tgt, false); break;
         case 0x08: /* ToggleQuality */
+            break;
         case 0x09: /* StopSounds */
+            fls_stop(f, -1, -1, true);
             break;
         case 0x81: /* GotoFrame */
             if (dl >= 2)
@@ -1888,6 +1891,9 @@ enum {
     N_SETRGB, N_GETRGB, N_SETTRANSFORM, N_GETTRANSFORM,
     /* Key, Mouse */
     N_ISDOWN, N_GETCODE, N_GETASCII,
+    /* Sound */
+    N_SND_ATTACH, N_SND_START, N_SND_STOP, N_SND_SETVOL, N_SND_GETVOL, N_SND_SETPAN, N_SND_GETPAN, N_SND_SETTR,
+    N_SND_GETTR,
 };
 
 static as_val arg(const as_val *a, int n, int i) { return i < n ? a[i] : undef(); }
@@ -2699,6 +2705,74 @@ static as_val native(qt_flash *f, int id, as_val self, const as_val *a, int n, b
             fla_obj_set(f, r, keys[i], num(i < 4 ? p->cx.mul[i] * 100 : p->cx.add[i - 4]));
         return objv(r);
     }
+    case N_SND_ATTACH:
+    case N_SND_START:
+    case N_SND_STOP:
+    case N_SND_SETVOL:
+    case N_SND_GETVOL:
+    case N_SND_SETPAN:
+    case N_SND_GETPAN:
+    case N_SND_SETTR:
+    case N_SND_GETTR: {
+        /* a Sound: its clip's sounds (none: every sound) */
+        as_obj *o = self.t == AV_OBJ ? obj(f, self.r) : NULL;
+        if (!o || o->kind != OB_SOUND)
+            return undef();
+        int32_t k = clip_of_val(f, o->prim);
+        if (id == N_SND_ATTACH) {
+            char *name = fla_to_cstr(f, a0);
+            int32_t snd = fls_export(f, name);
+            bb_free(name);
+            o = obj(f, self.r);
+            if (o && snd >= 0)
+                o->sound1 = snd + 1;
+            return undef();
+        }
+        if (id == N_SND_START) {
+            if (o->sound1)
+                fls_play(f, o->sound1 - 1, k, n > 0 ? to_num(f, a0) : 0, n > 1 ? (int)to_num(f, a1) : 1);
+            return undef();
+        }
+        if (id == N_SND_STOP) {
+            int32_t snd = -1;
+            if (n > 0) {
+                char *name = fla_to_cstr(f, a0);
+                snd = fls_export(f, name);
+                bb_free(name);
+                if (snd < 0)
+                    return undef();
+            }
+            fls_stop(f, snd, k, k < 0);
+            return undef();
+        }
+        fl_sndtr *t = fls_transform(f, k);
+        switch (id) {
+        case N_SND_SETVOL: t->vol = (float)to_num(f, a0); return undef();
+        case N_SND_GETVOL: return num(t->vol);
+        case N_SND_SETPAN: t->pan = (float)fmax(-100, fmin(100, to_num(f, a0))); return undef();
+        case N_SND_GETPAN: return num(t->pan);
+        case N_SND_SETTR: {
+            if (a0.t != AV_OBJ)
+                return undef();
+            static const char *const keys[4] = { "ll", "lr", "rr", "rl" };
+            float *dst[4] = { &t->ll, &t->lr, &t->rr, &t->rl };
+            for (int i = 0; i < 4; i++) {
+                as_val v = fla_obj_get(f, a0.r, keys[i]);
+                if (v.t != AV_UNDEF)
+                    *dst[i] = (float)to_num(f, v);
+            }
+            return undef();
+        }
+        default: {
+            float vals[4] = { t->ll, t->lr, t->rr, t->rl };
+            int32_t r = fla_new_object(f, f->proto_object);
+            static const char *const keys[4] = { "ll", "lr", "rr", "rl" };
+            for (int i = 0; i < 4; i++)
+                fla_obj_set(f, r, keys[i], num(vals[i]));
+            return objv(r);
+        }
+        }
+    }
     case N_ISDOWN: return boolean(f->last_key && (int)to_num(f, a0) == f->last_key);
     case N_GETCODE:
     case N_GETASCII: return num(f->last_key);
@@ -2799,9 +2873,9 @@ void fla_init(qt_flash *f)
                                    { "getTransform", N_GETTRANSFORM } };
     methods(f, f->proto_color, color_m, 4);
     static const nat sound_m[] = {
-        { "attachSound", N_NOOP }, { "start", N_NOOP }, { "stop", N_NOOP }, { "setVolume", N_NOOP },
-        { "getVolume", N_NULL }, { "setPan", N_NOOP }, { "getPan", N_NULL }, { "setTransform", N_NOOP },
-        { "getTransform", N_NULL },
+        { "attachSound", N_SND_ATTACH }, { "start", N_SND_START },     { "stop", N_SND_STOP },
+        { "setVolume", N_SND_SETVOL },   { "getVolume", N_SND_GETVOL }, { "setPan", N_SND_SETPAN },
+        { "getPan", N_SND_GETPAN },      { "setTransform", N_SND_SETTR }, { "getTransform", N_SND_GETTR },
     };
     methods(f, f->proto_sound, sound_m, (int)(sizeof sound_m / sizeof sound_m[0]));
     ctor(f, "Object", N_OBJECT, f->proto_object);

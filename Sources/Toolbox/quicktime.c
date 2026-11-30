@@ -133,6 +133,8 @@ typedef struct {
     bool sound_on;
     int64_t music_ms;    /* and the music track's MIDI */
     bool music_on;
+    int64_t flash_ns;    /* Flash tracks' sound sent to the host up to here (machine time) */
+    bool flash_on;
     uint8_t *frame;
     int fw, fh;
     bool frame_indexed;
@@ -608,6 +610,7 @@ static movie *new_movie(qtm_movie *mv, const char *path)
 }
 
 static void stop_sound(movie *m);
+static void stop_flash(movie *m);
 static void release_slaves(gaddr tb);
 
 static void close_sources(movie *m)
@@ -623,6 +626,7 @@ static void free_movie(movie *m)
     qt_vr_movie_gone(m->handle);
     qt_callbacks_timebase_gone(m->timebase);
     stop_sound(m);
+    stop_flash(m);
     release_slaves(m->handle);
     release_slaves(m->timebase);
     if (m->timebase)
@@ -751,6 +755,7 @@ static void refresh(movie *m)
         return;
     qtm_update_duration(m->mv);
     stop_sound(m);
+    stop_flash(m);
     open_native(m);
     m->serial = 0;
     if (m->base_ms > duration_ms(m))
@@ -978,6 +983,54 @@ static void feed_music(movie *m)
     m->music_ms = to;
 }
 
+/* Flash tracks' sounds: a channel of their own, kept a little ahead of
+ * the clock (their sounds start as frames show and buttons are pressed,
+ * so not a second ahead as the sound track's); nothing is sent while
+ * nothing sounds.  Muted, they play on unheard. */
+static int flash_sound_id(const movie *m) { return 0x4D460000 + (int)(m - movies); }
+
+static void stop_flash(movie *m)
+{
+    if (m->flash_on)
+        sound_host_stop(flash_sound_id(m));
+    m->flash_on = false;
+}
+
+static void feed_flash(movie *m)
+{
+    if (!m->native || !qt_native_has_flash(m->native))
+        return;
+    const int64_t lead = 150000000, least = 20000000; /* ns */
+    int64_t now = (int64_t)machine_time_ns();
+    if (!m->flash_on || m->flash_ns < now) /* starting, or the host ran dry */
+        m->flash_ns = now;
+    int64_t ahead = m->flash_ns - now;
+    if (lead - ahead < least)
+        return;
+    int frames = (int)((lead - ahead) * 441 / 10000000);
+    float *mix = bb_calloc((size_t)frames * 2, sizeof *mix, BB_BYTES);
+    if (!mix)
+        return;
+    bool playing = m->playing && movie_effective_rate(m) != 0 && plays(m, "flsh");
+    bool any = qt_native_flash_sound(m->native, mix, frames, (int)(ahead * 441 / 10000000), playing);
+    if (any) {
+        int16_t *pcm = m->volume > 0 && plays(m, "flsh") ? bb_malloc((size_t)frames * 2 * sizeof *pcm, BB_BYTES) : NULL;
+        for (int i = 0; pcm && i < frames * 2; i++) {
+            float x = mix[i] * 32767.0f;
+            pcm[i] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+        }
+        if (pcm)
+            sound_host_pcm(flash_sound_id(m), pcm, frames, 2, 44100, (float)m->volume / 256.0f);
+        bb_free(pcm);
+        m->flash_on = true; /* sent (or, muted, as good as) up to here */
+        m->flash_ns = now + lead;
+    } else {
+        m->flash_on = false; /* what was sent plays out; the next sound starts from then */
+        m->flash_ns = now;
+    }
+    bb_free(mix);
+}
+
 /* Keep a second of sound queued ahead of the clock (normal speed only). */
 static void feed_sound(movie *m)
 {
@@ -1075,6 +1128,7 @@ static void start(movie *m, int32_t rate)
     m->playing = true;
     feed_sound(m);
     feed_music(m);
+    feed_flash(m);
     if (!was)
         qt_task_needed_sooner();
 }
@@ -1276,8 +1330,10 @@ static void reopen(movie *m)
 static void task(movie *m)
 {
     qt_vr_movie_idle(m->handle);
-    if (!m->playing)
+    if (!m->playing) {
+        feed_flash(m); /* a button's sound, the movie stopped */
         return;
+    }
     if (m->reopen && !m->player)
         reopen(m);
     follow_master(m);
@@ -1288,6 +1344,7 @@ static void task(movie *m)
         stop_sound(m);
     feed_sound(m);
     feed_music(m);
+    feed_flash(m);
     /* A slaved movie goes where its master takes it, back again included. */
     if (!m->master && movie_done(m)) {
         idle_work(); /* playing on, the frames it draws show; the end, or going round again, is news */

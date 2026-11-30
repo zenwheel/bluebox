@@ -19,7 +19,7 @@
  * at the frame rate by qt_flash_tick whether the QuickTime movie plays
  * or not.  Buttons take the mouse (their up, over, down and hit states,
  * their condition actions), and clips their onClipEvent handlers.
- * Drawing is qt_flash_draw.c's.  Sounds aren't played.
+ * Drawing is qt_flash_draw.c's, sound qt_flash_sound.c's.
  */
 #include <math.h>
 #include <stdio.h>
@@ -929,6 +929,10 @@ static void read_timeline(qt_flash *f, int k, uint32_t at, uint32_t end, int dec
                          (const char *)f->swf + at);
                 g[tl->nlabels++].frame = frames + 1;
             }
+        } else if (code == 18 || code == 45) {
+            fls_stream_head(f, k, at, len);
+        } else if (code == 19) {
+            fls_stream_block(f, k, frames + 1, at, len);
         } else if (defs) {
             br b = { f->swf, at, at + len, 0 };
             read_definition(f, &b, (int)code, len);
@@ -996,13 +1000,18 @@ static void read_definition(qt_flash *f, br *b, int tag, uint32_t len)
         }
         break;
     }
-    case 14:
-    case 18:
-    case 45:
-    case 17: {
-        uint16_t id = tag == 14 ? u16(b) : 0;
-        if (id)
-            define(f, id, CH_SOUND, 0);
+    case 14: { /* DefineSound */
+        int32_t k = fls_define(f, b->at, len);
+        if (k >= 0)
+            define(f, f->sounds[k].id, CH_SOUND, k);
+        break;
+    }
+    case 17: { /* DefineButtonSound: the button's four transitions' sounds */
+        const fl_char *c = lookup(f, u16(b));
+        if (c->kind == CH_BUTTON && len > 2) {
+            f->buttons[c->index].snd_at = b->at;
+            f->buttons[c->index].snd_len = len - 2;
+        }
         break;
     }
     default: break;
@@ -1363,6 +1372,10 @@ static void frame_tags(qt_flash *f, int32_t clip, int frame, bool actions, kept_
             remove_object(f, clip, (int32_t)u16(&b) - 16384);
         else if (code == 12 && actions)
             fl_queue(f, clip, at, len);
+        else if (code == 15 && actions)
+            fls_start_tag(f, clip, at, len);
+        else if (code == 19 && actions)
+            fls_stream_frame(f, clip, frame);
         if (!f->clips[clip].used)
             return;
         at += len;
@@ -1383,8 +1396,11 @@ void fl_clip_goto(qt_flash *f, int32_t clip, int frame, bool play)
     if (frame == c->frame)
         return;
     if (frame > c->frame) {
-        for (int k = c->frame + 1; k <= frame && f->clips[clip].used; k++)
+        for (int k = c->frame + 1; k <= frame && f->clips[clip].used; k++) {
+            if (clip == 0)
+                f->snd_frame = k;
             frame_tags(f, clip, k, k == frame, NULL);
+        }
     } else {
         /* back: the timeline's places taken off and the frames from the
          * first done again, the clips of the same characters kept */
@@ -1406,8 +1422,11 @@ void fl_clip_goto(qt_flash *f, int32_t clip, int frame, bool play)
                 i++;
             }
         }
-        for (int k = 1; k <= frame && f->clips[clip].used; k++)
+        for (int k = 1; k <= frame && f->clips[clip].used; k++) {
+            if (clip == 0)
+                f->snd_frame = k;
             frame_tags(f, clip, k, k == frame, &kept);
+        }
         for (int i = 0; i < kept.n; i++) {
             if (kept.p[i].clip >= 0)
                 drop_clip(f, kept.p[i].clip);
@@ -1418,6 +1437,8 @@ void fl_clip_goto(qt_flash *f, int32_t clip, int frame, bool play)
     }
     if (f->clips[clip].used)
         f->clips[clip].frame = frame;
+    if (clip == 0)
+        f->snd_frame = 0;
     f->changed = true;
 }
 
@@ -1655,6 +1676,7 @@ static void button_event(qt_flash *f, int32_t clip, int32_t depth, uint32_t cond
         f->changed = true;
     }
     const fl_button *bt = &f->buttons[ch->index];
+    fls_button(f, clip, bt, cond);
     for (int i = 0; i < bt->nacts; i++)
         if (bt->acts[i].cond & cond & 0x1FF)
             fl_queue(f, clip, bt->acts[i].off, bt->acts[i].len);
@@ -1682,6 +1704,7 @@ bool qt_flash_mouse(qt_flash *f, double px, double py, bool down)
         return false;
     double x = px * 20 + f->stage[0], y = py * 20 + f->stage[2];
     bool moved = x != f->mx || y != f->my;
+    f->snd_event++; /* what the mouse does sounds, the movie playing or not */
     bool pressed = down && !f->down, released = !down && f->down;
     f->mx = x;
     f->my = y;
@@ -1749,6 +1772,7 @@ bool qt_flash_mouse(qt_flash *f, double px, double py, bool down)
     if (released)
         clip_events_all(f, 0, CE_MOUSE_UP);
     fl_run_queue(f);
+    f->snd_event--;
     return hit;
 }
 
@@ -1757,6 +1781,7 @@ void qt_flash_key(qt_flash *f, int ch)
     if (!f)
         return;
     f->last_key = ch;
+    f->snd_event++;
     /* buttons' key presses: on the main timeline and in clips */
     for (int32_t k = 0; k < f->nclips; k++) {
         if (!f->clips[k].used)
@@ -1774,6 +1799,7 @@ void qt_flash_key(qt_flash *f, int ch)
     clip_events_all(f, 0, CE_KEY_DOWN);
     clip_events_all(f, 0, CE_KEY_UP);
     fl_run_queue(f);
+    f->snd_event--;
 }
 
 /* ---- Actions ---- */
@@ -1951,6 +1977,7 @@ void qt_flash_free(qt_flash *f)
     bb_free(f->queue);
     bb_free(f->reqs);
     fla_free(f);
+    fls_free(f);
     bb_free(f->swf);
     bb_free(f);
 }
@@ -2076,6 +2103,7 @@ bool qt_flash_button_actions(qt_flash *f, const char *path, uint32_t button, uin
         return false;
     const fl_char *ch = lookup(f, (uint16_t)button);
     bool any = false;
+    f->snd_event++;
     if (ch->kind == CH_BUTTON) {
         const fl_button *bt = &f->buttons[ch->index];
         for (int i = 0; i < bt->nacts; i++)
@@ -2085,6 +2113,7 @@ bool qt_flash_button_actions(qt_flash *f, const char *path, uint32_t button, uin
             }
     }
     fl_run_queue(f);
+    f->snd_event--;
     return any;
 }
 

@@ -555,6 +555,243 @@ extension BlueBox {
             #expect(openedHandlers == before + 1)
         }
 
+        // ---- Sound ----
+
+        /// DefineSound: 16-bit samples, little-endian (format 3), at 44.1 kHz.
+        private func defineSound(_ id: Int, _ samples: [Int16], stereo: Bool = false) -> [UInt8] {
+            let data = samples.flatMap { le16(Int(UInt16(bitPattern: $0))) }
+            return defineSound(id, format: 3, rate: 3, stereo: stereo, count: samples.count / (stereo ? 2 : 1), data)
+        }
+        private func defineSound(_ id: Int, format: Int, rate: Int, stereo: Bool = false, count: Int, _ data: [UInt8]) -> [UInt8] {
+            tag(14, le16(id) + [UInt8(format << 4 | rate << 2 | 2 | (stereo ? 1 : 0))] + le32(count) + data)
+        }
+        private func soundInfo(stop: Bool = false, noMultiple: Bool = false, inPoint: Int? = nil, outPoint: Int? = nil,
+                               loops: Int? = nil, envelope: [(Int, Int, Int)] = []) -> [UInt8] {
+            var flags = 0
+            if stop { flags |= 0x20 }
+            if noMultiple { flags |= 0x10 }
+            if !envelope.isEmpty { flags |= 0x08 }
+            if loops != nil { flags |= 0x04 }
+            if outPoint != nil { flags |= 0x02 }
+            if inPoint != nil { flags |= 0x01 }
+            var d: [UInt8] = [UInt8(flags)]
+            if let inPoint { d += le32(inPoint) }
+            if let outPoint { d += le32(outPoint) }
+            if let loops { d += le16(loops) }
+            if !envelope.isEmpty {
+                d += [UInt8(envelope.count)]
+                for (pos, l, r) in envelope { d += le32(pos) + le16(l) + le16(r) }
+            }
+            return d
+        }
+        private func startSound(_ id: Int, _ info: [UInt8] = [0]) -> [UInt8] { tag(15, le16(id) + info) }
+        /// The mix of frames (44.1 kHz stereo) and whether anything sounded.
+        private func mix(_ f: OpaquePointer, _ frames: Int, lead: Int32 = 0, playing: Bool = true) -> (Bool, [Float]) {
+            var out = [Float](repeating: 0, count: max(frames, 1) * 2)
+            let any = qt_flash_sound(f, &out, Int32(frames), lead, playing)
+            return (any, Array(out.prefix(frames * 2)))
+        }
+        private func near(_ x: Float, _ v: Float) -> Bool { abs(x - v) < 0.002 }
+
+        @Test func eventSoundsAndTheirInfo() throws {
+            qtMachine()
+            let half = [Int16](repeating: 16384, count: 1000)
+            // frame 1 starts it; the movie isn't playing yet: it waits for it
+            let f = try open(swf([defineSound(1, half), startSound(1), showFrame, showFrame]))
+            defer { qt_flash_free(f) }
+            #expect(qt_flash_has_sound(f))
+            qt_flash_seek(f, 1)
+            #expect(!mix(f, 100, playing: false).0)
+            var (any, out) = mix(f, 500)
+            #expect(any && out.allSatisfy { near($0, 0.5) })
+            (any, out) = mix(f, 1000)
+            #expect(any && near(out[2 * 499], 0.5) && out[2 * 500] == 0 && out[1999] == 0)
+            #expect(!mix(f, 100).0) // finished
+
+            // in and out points (44.1 kHz frames), three times round; an
+            // envelope leaving only the right
+            let g = try open(swf([defineSound(1, half), startSound(1, soundInfo(inPoint: 10, outPoint: 60, loops: 3)),
+                                  showFrame]))
+            defer { qt_flash_free(g) }
+            _ = mix(g, 0)
+            qt_flash_seek(g, 1)
+            (any, out) = mix(g, 200)
+            #expect(near(out[2 * 149], 0.5) && out[2 * 150] == 0)
+            let e = try open(swf([defineSound(1, half), startSound(1, soundInfo(envelope: [(0, 0, 32768)])), showFrame]))
+            defer { qt_flash_free(e) }
+            _ = mix(e, 0)
+            qt_flash_seek(e, 1)
+            (any, out) = mix(e, 10)
+            #expect(out[0] == 0 && near(out[1], 0.5))
+
+            // no second copy while one plays; a stop
+            let n = try open(swf([defineSound(1, half), startSound(1), showFrame, startSound(1, soundInfo(noMultiple: true)),
+                                  showFrame, startSound(1, soundInfo(stop: true)), showFrame]))
+            defer { qt_flash_free(n) }
+            _ = mix(n, 0)
+            qt_flash_seek(n, 1)
+            _ = mix(n, 10)
+            qt_flash_seek(n, 2)
+            (any, out) = mix(n, 10)
+            #expect(near(out[0], 0.5))
+            qt_flash_seek(n, 3)
+            #expect(!mix(n, 10).0)
+        }
+
+        @Test func adpcmAndMP3() throws {
+            qtMachine()
+            // ADPCM, 4-bit codes: 1000, then three 7s climbing as the step grows
+            var b = Bits()
+            b.put(2, 2); b.put(1000, 16); b.put(0, 6)
+            for _ in 0..<3 { b.put(7, 4) }
+            for _ in 0..<4 { b.put(0, 4) }
+            let f = try open(swf([defineSound(1, format: 1, rate: 3, count: 8, b.bytes), startSound(1), showFrame]))
+            defer { qt_flash_free(f) }
+            _ = mix(f, 0)
+            qt_flash_seek(f, 1)
+            let (any, out) = mix(f, 4)
+            let got = (0..<4).map { Int((out[2 * $0] * 32768).rounded()) }
+            #expect(any && got == [1000, 1011, 1041, 1104])
+
+            // MP3 (silent MPEG-1 layer III frames, 128 kbit/s mono) through the host's decoder
+            #if os(macOS)
+            let frame: [UInt8] = [0xFF, 0xFB, 0x90, 0xC0] + [UInt8](repeating: 0, count: 413)
+            let mp3 = le16(0) + (0..<10).flatMap { _ in frame }
+            let g = try open(swf([defineSound(1, format: 2, rate: 3, count: 11520, mp3), startSound(1), showFrame]))
+            defer { qt_flash_free(g) }
+            _ = mix(g, 0)
+            qt_flash_seek(g, 1)
+            #expect(mix(g, 1000).0)
+            #expect(mix(g, 5000).0)
+            #endif
+        }
+
+        @Test func streamsKeepToTheirFrames() throws {
+            qtMachine()
+            // a stream of 4410 frames a frame (10 frames a second), frame k's all k * 1000
+            var tags: [[UInt8]] = [tag(45, [0x3E, 0x3E] + le16(4410))]
+            for k in 1...12 {
+                tags.append(tag(19, [Int16](repeating: Int16(k * 1000), count: 4410).flatMap { le16(Int($0)) }))
+                tags.append(showFrame)
+            }
+            let f = try open(swf(rate: 10, tags))
+            defer { qt_flash_free(f) }
+            #expect(qt_flash_has_sound(f))
+            func level(_ x: Float) -> Int { Int((x * 32768).rounded()) }
+            _ = mix(f, 0)
+            qt_flash_seek(f, 1)
+            var (any, out) = mix(f, 4410)
+            #expect(any && level(out[0]) == 1000 && level(out[2 * 4409]) == 1000)
+            qt_flash_seek(f, 2)
+            (any, out) = mix(f, 4410)
+            #expect(level(out[0]) == 2000 && level(out[2 * 4409]) == 2000)
+            qt_flash_seek(f, 3)
+            (any, out) = mix(f, 4410)
+            #expect(level(out[0]) == 3000)
+            // no more frames shown: a little further, then it waits
+            (any, out) = mix(f, 4410)
+            #expect(any && level(out[0]) == 4000)
+            #expect(!mix(f, 4410).0)
+            // a jump: it goes where the frame is
+            qt_flash_seek(f, 10)
+            (any, out) = mix(f, 100)
+            #expect(any && level(out[0]) == 10000)
+            // ahead by the host's queue: that far into the frame's block
+            qt_flash_seek(f, 1)
+            (any, out) = mix(f, 10, lead: 4410)
+            #expect(level(out[0]) == 2000)
+            // the movie stopped: the stream stops
+            #expect(!mix(f, 10, playing: false).0)
+            #expect(!mix(f, 10).0)
+        }
+
+        @Test func buttonSoundsAndSoundObjects() throws {
+            qtMachine()
+            let quarter = [Int16](repeating: 8192, count: 500), half = [Int16](repeating: 16384, count: 500)
+            let records: [UInt8] = [0x0F] + le16(1) + le16(1) + matrix() + [0x00] + [0]
+            let button = tag(34, le16(3) + [0] + le16(0) + records)
+            // idle to over up: sound 2
+            let buttonSound = tag(17, le16(3) + le16(0) + le16(2) + [0] + le16(0) + le16(0))
+            // s = new Sound(); s.attachSound("beep"); s.setVolume(50); s.start(); v = s.getVolume()
+            func call(_ method: String, _ args: [Any]) -> [UInt8] {
+                push(args.reversed() + [args.count]) + getVar("s") + push([method]) + op(0x52)
+            }
+            let code = setVar("s", push([0, "Sound"]) + op(0x40)) + call("attachSound", ["beep"]) + op(0x17)
+                + call("setVolume", [50]) + op(0x17) + call("start", []) + op(0x17) + setVar("v", call("getVolume", []))
+            let f = try open(swf(w: 200, h: 200, [shape(1, [255, 0, 0], 0, 0, 2000, 2000), button, buttonSound,
+                                                  defineSound(2, quarter), defineSound(4, half),
+                                                  tag(56, le16(1) + le16(4) + c("beep")), place(3, depth: 1, 1000, 1000),
+                                                  doAction(code), showFrame, doAction(call("stop", []) + op(0x17)), showFrame]))
+            defer { qt_flash_free(f) }
+            qt_flash_seek(f, 1)
+            #expect(variable(f, "/", "v") == "50")
+            // the mouse over the button: its sound, the movie standing still
+            // (at half volume: a Sound with no clip sets every sound's)
+            #expect(qt_flash_mouse(f, 100, 100, false))
+            var (any, out) = mix(f, 10, playing: false)
+            #expect(any && near(out[0], 0.125) && near(out[1], 0.125))
+            // playing: the frame's Sound joins in
+            (any, out) = mix(f, 10)
+            #expect(near(out[0], 0.375))
+            // the next frame stops every sound (Sound() has no clip)
+            qt_flash_seek(f, 2)
+            #expect(!mix(f, 10).0)
+
+            // a transform taking the left to the right
+            let swap = setVar("s", push([0, "Sound"]) + op(0x40)) + call("attachSound", ["beep"]) + op(0x17)
+                + push(["ll", 0, "lr", 100, "rr", 0, "rl", 0, 4]) + op(0x43) + push([1]) + getVar("s")
+                + push(["setTransform"]) + op(0x52) + op(0x17) + call("start", []) + op(0x17)
+            let g = try open(swf([defineSound(4, [16384, 0, 16384, 0], stereo: true), tag(56, le16(1) + le16(4) + c("beep")),
+                                  doAction(swap), showFrame]))
+            defer { qt_flash_free(g) }
+            _ = mix(g, 0)
+            qt_flash_seek(g, 1)
+            (any, out) = mix(g, 1)
+            #expect(any && out[0] == 0 && near(out[1], 0.5))
+        }
+
+        nonisolated(unsafe) static var heard: [(id: Int32, peak: Int16, volume: Float)] = []
+
+        /// Through the Movie Toolbox: a Flash track's sound reaches the host
+        /// on a channel of its own, at the movie's volume.
+        @Test func aFlashTracksSoundReachesTheHost() throws {
+            qtMachine()
+            Self.heard = []
+            machine_set_sound_handler({ id, pcm, frames, nch, _, volume, _ in
+                guard let pcm else { return }
+                var peak: Int16 = 0
+                for i in 0..<Int(frames * nch) { peak = max(peak, pcm[i]) }
+                QTFlash.heard.append((id, peak, volume))
+            }, nil)
+            defer { machine_set_sound_handler(nil, nil) }
+            let movie = tb_NewMovie(1)
+            defer { tb_DisposeMovie(UInt32(bitPattern: movie)) }
+            let track = tb_NewMovieTrack(movie, 100 << 16, 100 << 16, 0)
+            let media = tb_NewTrackMedia(track, Int32(bitPattern: fourCC("flsh")), 600, 0, 0)
+            let bytes = swf([defineSound(1, [Int16](repeating: 16384, count: 44100)), startSound(1), showFrame, showFrame])
+            let h = tb_NewHandle(Int32(bytes.count), false, false)
+            gput(rd32(h), bytes, UInt32(bytes.count))
+            let desc = tb_NewHandle(16, false, true)
+            wr32(rd32(desc), 16); wr32(rd32(desc) + 4, fourCC("flsh"))
+            #expect(tb_BeginMediaEdits(media) == 0)
+            #expect(tb_AddMediaSample(media, Int32(bitPattern: h), 0, Int32(bytes.count), 600, Int32(bitPattern: desc), 1, 0, 0) == 0)
+            #expect(tb_EndMediaEdits(media) == 0)
+            #expect(tb_InsertMediaIntoTrack(track, 0, 0, 600, 0x10000) == 0)
+            tb_MoviesTask(UInt32(bitPattern: movie), 0) // frame 1 shown, stopped: nothing heard
+            #expect(Self.heard.isEmpty)
+            tb_SetMovieVolume(movie, 0x80)
+            tb_StartMovie(UInt32(bitPattern: movie))
+            for _ in 0..<3 { tb_MoviesTask(UInt32(bitPattern: movie), 0) }
+            let flash = Self.heard.filter { UInt32(bitPattern: $0.id) & 0xFFFF_0000 == 0x4D46_0000 }
+            #expect(!flash.isEmpty && flash.allSatisfy { $0.peak >= 16380 && $0.peak <= 16384 && near($0.volume, 0.5) })
+            // muted: nothing more is sent
+            tb_SetMovieVolume(movie, 0)
+            let before = Self.heard.count
+            usleep(200_000)
+            for _ in 0..<3 { tb_MoviesTask(UInt32(bitPattern: movie), 0) }
+            #expect(Self.heard.count == before)
+        }
+
         // ---- Effects in the Extensions folder ----
 
         @Test func extensionEffectsAreListed() throws {
