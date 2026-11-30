@@ -990,6 +990,63 @@
     selector: 0x0001
     returnreg: D0
 
+# The trap's own forms of the rest, as the glue compilers put in programs
+# called it (the UDF Switcher plug-ins' MW glue): GetFSInfo with the
+# selector in D4 and the key in D3, the size wanted the record's fsdLength
+# and the size given back in D4; SetFSInfo with the FSID in D4 and the size
+# in D3; InformFSM with the message in D3; the record or parameter block in
+# A0.  PowerPC programs call InterfaceLib's GetFSInfo and the rest.
+- function:
+    name: FSMGetFSInfo
+    return: OSErr
+    args:
+      - name: selectorSize
+        type: int32_t
+        register: InOut<D4>
+      - name: key
+        type: int16_t
+        register: D3
+      - name: fsdPtr
+        type: void*
+        register: A0
+    dispatcher: FSMDispatch
+    selector: 0x0002
+    returnreg: D0
+    ppc: false
+
+- function:
+    name: FSMSetFSInfo
+    return: OSErr
+    args:
+      - name: fsid
+        type: int16_t
+        register: D4
+      - name: bufSize
+        type: int16_t
+        register: D3
+      - name: fsdPtr
+        type: void*
+        register: A0
+    dispatcher: FSMDispatch
+    selector: 0x0005
+    returnreg: D0
+    ppc: false
+
+- function:
+    name: FSMInformFSM
+    return: OSErr
+    args:
+      - name: theMessage
+        type: int16_t
+        register: D3
+      - name: paramBlock
+        type: void*
+        register: A0
+    dispatcher: FSMDispatch
+    selector: 0x0006
+    returnreg: D0
+    ppc: false
+
 - function:
     name: GetFSInfo
     return: OSErr

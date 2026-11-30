@@ -9673,6 +9673,36 @@ static void glue_FSIterateForks(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_FSMGetFSInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t a_selectorSize = c->d[4];
+    int16_t a_key = (int16_t)c->d[3];
+    gaddr a_fsdPtr = (gaddr)c->a[0];
+    int16_t r = tb_FSMGetFSInfo(&a_selectorSize, a_key, a_fsdPtr);
+    c->d[4] = a_selectorSize;
+    c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+}
+
+static void glue_FSMInformFSM(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    int16_t a_theMessage = (int16_t)c->d[3];
+    gaddr a_paramBlock = (gaddr)c->a[0];
+    int16_t r = tb_FSMInformFSM(a_theMessage, a_paramBlock);
+    c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+}
+
+static void glue_FSMSetFSInfo(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    int16_t a_fsid = (int16_t)c->d[4];
+    int16_t a_bufSize = (int16_t)c->d[3];
+    gaddr a_fsdPtr = (gaddr)c->a[0];
+    int16_t r = tb_FSMSetFSInfo(a_fsid, a_bufSize, a_fsdPtr);
+    c->d[0] = (uint32_t)(int32_t)(int16_t)r;
+}
+
 static void glue_FSMakeFSRefUnicode(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -36879,6 +36909,9 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA0A8, (int32_t)0x52u, "PBWriteFork", CONV_REG, 0, 0, glue_PBWriteFork},
     {0xA0AC, (int32_t)0x0u, "InstallFS", CONV_REG, 0, 0, glue_InstallFS},
     {0xA0AC, (int32_t)0x1u, "RemoveFS", CONV_REG, 0, 0, glue_RemoveFS},
+    {0xA0AC, (int32_t)0x2u, "FSMGetFSInfo", CONV_REG, 0, 0, glue_FSMGetFSInfo},
+    {0xA0AC, (int32_t)0x5u, "FSMSetFSInfo", CONV_REG, 0, 0, glue_FSMSetFSInfo},
+    {0xA0AC, (int32_t)0x6u, "FSMInformFSM", CONV_REG, 0, 0, glue_FSMInformFSM},
     {0xAA81, (int32_t)0x0u, "OpenMappedFile", CONV_STACK, 20, 2, glue_OpenMappedFile},
     {0xAA81, (int32_t)0x1u, "FSpOpenMappedFile", CONV_STACK, 14, 2, glue_FSpOpenMappedFile},
     {0xAA81, (int32_t)0x2u, "OpenMappedScratchFile", CONV_STACK, 14, 2, glue_OpenMappedScratchFile},
@@ -40325,6 +40358,9 @@ const char *const dispatch_sig_args[] = {
     "R|e2@D0|pb=p4@A0,async=b1@TrapBit<0x400>",
     "R|e2@D0|fsdPtr=p4@A0",
     "R|e2@D0|fsid=i2@A0",
+    "R|e2@D0|selectorSize=i4@InOut<D4>,key=i2@D3,fsdPtr=p4@A0",
+    "R|e2@D0|fsid=i2@D4,bufSize=i2@D3,fsdPtr=p4@A0",
+    "R|e2@D0|theMessage=i2@D3,paramBlock=p4@A0",
     "P|e2|ref=p4,forkNameLength=u4,forkName=p4,privileges=u4,backingFile=p4",
     "P|e2|spec=p4,mapResFork=b1,privileges=u4,backingFile=p4",
     "P|e2|volume=i2,fileSize=u4,privileges=u4,backingFile=p4",

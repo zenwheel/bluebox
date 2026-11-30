@@ -365,8 +365,8 @@ def signature(fn):
                 movea1="MoveA1ToA0" in str(fn.get("executor_extras", "")))
 
 
-REGS = {"D0": "c->d[0]", "D1": "c->d[1]", "D2": "c->d[2]", "A0": "c->a[0]",
-        "A1": "c->a[1]", "A2": "c->a[2]"}
+REGS = {"D0": "c->d[0]", "D1": "c->d[1]", "D2": "c->d[2]", "D3": "c->d[3]", "D4": "c->d[4]",
+        "A0": "c->a[0]", "A1": "c->a[1]", "A2": "c->a[2]"}
 
 
 def c_params(sig):
@@ -574,7 +574,7 @@ def gen_ppc_glue(name, fn, sig, variant):
     return cname, "".join(lines)
 
 
-REG_INDEX = {"D0": 0, "D1": 1, "D2": 2, "A0": 8, "A1": 9, "A2": 10}
+REG_INDEX = {"D0": 0, "D1": 1, "D2": 2, "D3": 3, "D4": 4, "A0": 8, "A1": 9, "A2": 10}
 
 # Results that are structs in C though the definitions call them longs; a
 # PowerPC caller passes a pointer for them in r3.

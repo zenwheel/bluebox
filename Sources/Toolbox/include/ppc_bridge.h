@@ -36,6 +36,12 @@ void (*cfm_export_fn(const char *name))(ppc_cpu *);
  * versions old_imp to cur. */
 void (*cfm_library_export_fn(const char *lib, const char *name))(ppc_cpu *);
 bool cfm_answers_library(const char *lib, uint32_t old_imp, uint32_t cur);
+/* SOMobjects for Mac OS and the AbstractCMPlugin class (som.c): the SOM
+ * library's routines and its data (the classes' ClassData, its
+ * variables). */
+void (*som_export_fn(const char *name))(ppc_cpu *);
+bool som_data_known(const char *name);
+gaddr som_data_export(const char *name);
 /* The address of an exported data symbol (allocated on first use), or 0. */
 gaddr ppc_data_export(const char *name);
 bool ppc_data_export_known(const char *name);

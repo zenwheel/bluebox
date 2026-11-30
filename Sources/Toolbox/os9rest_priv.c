@@ -13,6 +13,7 @@
 #include "os9rest.h"
 #include "ppc.h"
 #include "ppc_bridge.h"
+#include "som.h"
 #include "tb_internal.h"
 
 #define R(n) (c->gpr[3 + (n)])
@@ -189,6 +190,14 @@ static void p_Unimplemented(ppc_cpu *c) { RETURN(unimpErr); }
 static void p_NoPagingDone(ppc_cpu *c) { RETURN(noErr); }
 static void p_Nothing(ppc_cpu *c) { DONE(); }
 
+/* ReloadContextualMenuPlugins(): the Contextual Menu Items folder looked
+ * at again at the next contextual menu, its new plug-ins loaded. */
+static void p_ReloadContextualMenuPlugins(ppc_cpu *c)
+{
+    cm_plugins_rescan();
+    RETURN(0);
+}
+
 /* PMScaledBattery(whichBattery): the BatteryInfo GetScaledBatteryInfo
  * stores, returned (a Mac with no battery installed says zero). */
 static void p_PMScaledBattery(ppc_cpu *c)
@@ -285,7 +294,7 @@ const ppc_export os9rest_priv_exports[] = {
     { "InitializeFolderManager", p_AlreadyDone }, { "InitKeybdMenu", p_AlreadyDone },
     { "InitApplication", p_AlreadyDone }, { "CleanupApplication", p_AlreadyDone },
     { "IUClearCacheSys", p_AlreadyDone },
-    { "DragInitProc", p_AlreadyDone }, { "ReloadContextualMenuPlugins", p_Nothing },
+    { "DragInitProc", p_AlreadyDone }, { "ReloadContextualMenuPlugins", p_ReloadContextualMenuPlugins },
     { "PrintCopyright", p_PrintCopyright }, { "MoveHLow", p_MoveHLow },
     { "GetMBARRect", p_GetMBARRect }, { "GetMenuTitleRect", p_GetMenuTitleRect },
     { "GetProcessFromLayer", p_GetProcessFromLayer }, { "KillProcess", p_KillProcess },

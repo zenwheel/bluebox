@@ -1512,6 +1512,23 @@ int16_t tb_SetFSInfo(int16_t fsid, int16_t bufSize, gaddr fsdPtr)
     return noErr;
 }
 
+/* The trap's forms (hfsplus.yaml says the registers). */
+int16_t tb_FSMGetFSInfo(uint32_t *selectorSize, int16_t key, gaddr fsdPtr)
+{
+    gaddr size = tb_NewPtr(2, false, true);
+    if (!size || !fsdPtr)
+        return size ? paramErr : memFullErr;
+    wr16(size, rd16(fsdPtr + FSD_fsdLength));
+    int16_t err = tb_GetFSInfo((int16_t)*selectorSize, key, size, fsdPtr);
+    if (!err)
+        *selectorSize = rd16(size);
+    tb_DisposePtr(size);
+    return err;
+}
+
+int16_t tb_FSMSetFSInfo(int16_t fsid, int16_t bufSize, gaddr fsdPtr) { return tb_SetFSInfo(fsid, bufSize, fsdPtr); }
+int16_t tb_FSMInformFSM(int16_t theMessage, gaddr paramBlock) { return tb_InformFSM(theMessage, paramBlock); }
+
 /* fsmNopMessage and fsmDrvQElChangedMessage need nothing done; the icon
  * of a foreign file system's disk there is none of. */
 int16_t tb_InformFSM(int16_t theMessage, gaddr paramBlock)

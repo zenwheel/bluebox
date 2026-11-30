@@ -1513,6 +1513,11 @@ bool cfm_launch(const char *app_path, char *err, size_t errlen);
 bool cfm_app_fragment_loadable(const char *path);
 bool cfm_load_library_file(const char *path, char *err, size_t errlen);
 int cfm_library_load(const char *name, char *err, size_t errlen);
+/* A plug-in's file loaded as its host loads it (GetDiskFragment): the
+ * library its 'cfrg' names, its init routine run, refused when a library
+ * it needs isn't there.  Its connection, the fragment's name in name; -1
+ * with err. */
+int cfm_load_plugin_file(const char *path, char *name, size_t namesize, char *err, size_t errlen);
 /* StdCLib's printf formatting for other libraries (stdclib_stdio.c). */
 char *stdclib_format(const struct ppc_cpu *c, gaddr fmt, unsigned first, gaddr va, size_t *len);
 gaddr cfm_library_symbol(int conn, const char *name);

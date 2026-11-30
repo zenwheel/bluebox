@@ -34,6 +34,7 @@
 #include "qt_calls.h"
 #include "qt_stream.h"
 #include "qt_vr.h"
+#include "som.h"
 #include "qd3d.h"
 #include "tb_internal.h"
 #include "veclib.h"
@@ -346,6 +347,9 @@ static void (*export_fn(const char *name))(ppc_cpu *)
     void (*rest)(ppc_cpu *) = carbonrest_export_fn(name); /* the remaining Carbon managers */
     if (rest)
         return rest;
+    void (*som)(ppc_cpu *) = som_export_fn(name); /* SOMobjects (som.c) */
+    if (som)
+        return som;
     void (*left)(ppc_cpu *) = os9left_export_fn(name); /* Mac OS 9's libraries' leftovers */
     if (left)
         return left;
@@ -940,6 +944,9 @@ static const char *const native_libraries[] = {
     /* Mac OS 9's private libraries its Finder imports: font files
      * activated, the Toolbox's notifications, and packages (finder_ppc.c). */
     "FontObjects", "ToolboxUtils", "DesktopItemsLib",
+    /* SOMobjects for Mac OS, and the class the Contextual Menu Manager's
+     * plug-ins derive from (som.c). */
+    "SOM", "AbstractCMPlugin",
 };
 
 /* Apple libraries left unloaded even where an installer put them: the
@@ -2367,6 +2374,8 @@ void cfm_reset(void)
     cfm_ppc_appl_limit = 0;
     code_check_reset(); /* the last program's code */
     cfm68k_reset();
+    som_reset(); /* its classes were in its fragments */
+    cm_plugins_reset();
 }
 
 /* The PowerPC processor, set up once per launch: a stack of its own (1 MB,
@@ -2603,6 +2612,41 @@ int cfm_library_load(const char *name, char *err, size_t errlen)
 {
     int before = ninit;
     int i = library_named(name, false, err, errlen);
+    run_new_inits(before);
+    return i;
+}
+
+static bool first_library(const cfrg_member *m, void *ctx)
+{
+    member_search *s = ctx;
+    if (m->usage != kImportLibraryCFrag)
+        return false;
+    s->found = *m;
+    s->ok = true;
+    return true;
+}
+
+int cfm_load_plugin_file(const char *path, char *name, size_t namesize, char *err, size_t errlen)
+{
+    mac_file mf;
+    if (!appledouble_read(path, &mf, err, errlen))
+        return -1;
+    size_t clen;
+    uint8_t *cfrg = file_cfrg(path, &mf, &clen);
+    member_search s = { .want = NULL };
+    if (cfrg)
+        cfrg_each(cfrg, clen, first_library, &s);
+    bb_free(cfrg);
+    mac_file_free(&mf);
+    if (!s.ok) {
+        snprintf(err, errlen, "no PowerPC library in its 'cfrg'");
+        return -1;
+    }
+    snprintf(name, namesize, "%s", s.found.name);
+    int before = ninit;
+    check_next_libraries = true;
+    int i = load_from_file(path, s.found.name, err, errlen);
+    check_next_libraries = false;
     run_new_inits(before);
     return i;
 }

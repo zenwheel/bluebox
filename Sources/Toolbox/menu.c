@@ -16,6 +16,7 @@
 #include "carbon_hi.h"
 #include "qd_internal.h"
 #include "icons_internal.h"
+#include "som.h"
 #include "tb_internal.h"
 #include "thme.h"
 
@@ -2605,9 +2606,8 @@ void tb_SetMenuItemText(gaddr mh, int16_t item, gaddr str)
 /* ---------------------------------------------------------------------- */
 /* The Contextual Menu Manager (Mac OS 8): the program's menu as a pop-up
  * where it asks, Control-click the gesture, with the help item the program
- * asks for at its top.  Plug-ins (Contextual Menu Items' 'cmnu' files)
- * are SOM objects, and Blue Box has no SOM runtime to load them in, so
- * none adds items. */
+ * asks for at its top and the plug-ins' commands (Contextual Menu Items'
+ * SOM objects, cmplugins.c) at its end. */
 
 enum { kCMNothingSelected = 0, kCMMenuItemSelected = 1, kCMShowHelpSelected = 3 };
 enum { kCMHelpItemNoHelp = 0, kCMHelpItemAppleGuide = 1, kCMHelpItemOtherHelp = 2, kCMHelpItemRemoveHelp = 3 };
@@ -2660,8 +2660,13 @@ int32_t tb_ContextualMenuSelect(gaddr inMenu, uint32_t inGlobalLocation, int8_t 
             added++;
         }
     }
+    cm_plugins_add(inMenu, inSelection);
     tb_CalcMenuSize(inMenu);
     int32_t r = tb_PopUpMenuSelect(inMenu, pt_v(inGlobalLocation), pt_h(inGlobalLocation), 0);
+    /* A plug-in's item is the plug-in's to carry out; the program is told
+     * nothing was chosen. */
+    if (cm_plugins_done(inMenu, (uint32_t)r, inSelection))
+        r = 0;
     for (int i = 0; i < added; i++)
         tb_DeleteMenuItem(inMenu, 1);
     if (added)
@@ -2684,7 +2689,20 @@ int32_t tb_ContextualMenuSelect(gaddr inMenu, uint32_t inGlobalLocation, int8_t 
     return type != kCMNothingSelected ? noErr : userCanceled;
 }
 
-int8_t tb_ProcessIsContextualMenuClient(gaddr inPSN) { return cm_client; }
+/* ProcessIsContextualMenuClient(psn): this program's answer (each runs on
+ * its own), false for another's. */
+int8_t tb_ProcessIsContextualMenuClient(gaddr inPSN)
+{
+    if (!inPSN)
+        return false;
+    if (!rd32(inPSN) && rd32(inPSN + 4) == 2 /* kCurrentProcess */)
+        return cm_client;
+    gaddr me = tb_NewPtr(8, false, true);
+    bool mine = me && !tb_GetCurrentProcess(me) && rd32(me) == rd32(inPSN) && rd32(me + 4) == rd32(inPSN + 4);
+    if (me)
+        tb_DisposePtr(me);
+    return mine && cm_client;
+}
 
 /* Mac OS 8: command IDs, modifiers, glyphs, icons and fonts of items */
 
