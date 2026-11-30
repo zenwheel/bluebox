@@ -147,6 +147,10 @@ private func looksLikeDiskData(_ b: [UInt8]) -> Bool {
     }
     if b.count >= 1026 && b[1024] == 0x42 && b[1025] == 0x44 { return true }
     if b.count >= 1026 && b[0] == 0x45 && b[1] == 0x52 && b[512] == 0x50 && b[513] == 0x4D { return true }
+    // A partition map whose driver descriptor block is zeroed (CD7 4.0's):
+    // its first entry still names itself.
+    if b.count >= 1026 && b[512] == 0x50 && b[513] == 0x4D
+        && b[560..<579].elementsEqual("Apple_partition_map".utf8) { return true }
     return b.count >= 84 + 1026 && b[0] <= 63 && b[82] == 0x01 && b[83] == 0x00 && volume(84 + 1024)
 }
 

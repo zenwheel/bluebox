@@ -337,7 +337,17 @@ extension BlueBox {
             #expect(io(first + 5, 512) == 0)
             #expect((0..<440).map { rd8(buf + UInt32($0)) } == Array(content[2560..<3000]))
             #expect((440..<512).allSatisfy { rd8(buf + UInt32($0)) == 0 })
-            #expect(io(0, 512) == -36) // ioErr: no file there
+            #expect(io(10, 512) == -36) // ioErr: no file there
+            // The volume's own first blocks: boot blocks naming the System
+            // file (installers look it up so), and the master directory block.
+            #expect(io(0, 1024) == 0)
+            #expect(rd16(buf) == 0x4C4B && rd8(buf + 10) == 6)
+            #expect((0..<6).map { rd8(buf + 11 + UInt32($0)) } == Array("System".utf8))
+            #expect(io(2, 512) == 0)
+            let vcb = rd32(UInt32(LM_VCBQHdr) + 2)
+            #expect(rd16(buf) == 0x4244 && rd32(buf + 20) == rd32(vcb + UInt32(VCB_vcbAlBlkSiz_off)))
+            #expect(rd8(buf + 36) == rd8(vcb + UInt32(VCB_vcbVN_off)))
+            #expect(io(2, 1024) == -36 && io(0, 512, write: true) == -36)
             // A block written reaches the file.
             for i in 0..<512 { wr8(buf + UInt32(i), 0xEE) }
             #expect(io(first + 2, 512, write: true) == 0)

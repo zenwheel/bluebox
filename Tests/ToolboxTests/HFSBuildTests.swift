@@ -127,6 +127,57 @@ extension BlueBox {
             #expect(Array(image[(image.count - 1024)..<(image.count - 512)]) == mdb)
         }
 
+        /// A catalog that goes on in the extents overflow file (a CD's,
+        /// Bolo's): its later leaves are read from there.
+        @Test func aCatalogContinuedInTheOverflowFileIsRead() throws {
+            var files: [HFSTestFile] = []
+            for i in 0..<300 { files.append(HFSTestFile(id: UInt32(16 + i), name: "Entry \(i)", data: [UInt8(i & 0xFF)])) }
+            var image = try #require(buildHFS(name: "Split", size: 4 * 1024 * 1024, files: files, blockSize: 512))
+            func be16(_ p: Int) -> Int { Int(image[p]) << 8 | Int(image[p + 1]) }
+            func put16(_ p: Int, _ v: Int) { image[p] = UInt8(v >> 8 & 0xFF); image[p + 1] = UInt8(v & 0xFF) }
+            func put32(_ p: Int, _ v: Int) { put16(p, v >> 16); put16(p + 2, v & 0xFFFF) }
+            let first = be16(1024 + 28) * 512
+            let catStart = be16(1024 + 150), catBlocks = be16(1024 + 152)
+            let extStart = be16(1024 + 134)
+            #expect(be16(1024 + 154) == 0 && catBlocks >= 8)
+            // Move the catalog's second half near the end of the volume.
+            let keep = catBlocks / 2, moved = catBlocks - keep
+            let to = be16(1024 + 18) - moved - 8
+            let from = first + (catStart + keep) * 512
+            image.replaceSubrange((first + to * 512)..<(first + (to + moved) * 512), with: image[from..<(from + moved * 512)])
+            image.replaceSubrange(from..<(from + moved * 512), with: [UInt8](repeating: 0, count: moved * 512))
+            put16(1024 + 152, keep)
+            // The extents tree: one leaf (node 1), its record for file 4 from block `keep`.
+            let ext = first + extStart * 512
+            put16(ext + 14, 1); put32(ext + 16, 1); put32(ext + 20, 1); put32(ext + 24, 1); put32(ext + 28, 1)
+            let leaf = ext + 512
+            image.replaceSubrange(leaf..<(leaf + 512), with: [UInt8](repeating: 0, count: 512))
+            image[leaf + 8] = 0xFF; image[leaf + 9] = 1; put16(leaf + 10, 1)
+            image[leaf + 14] = 7; image[leaf + 15] = 0; put32(leaf + 16, 4); put16(leaf + 20, keep)
+            put16(leaf + 22, to); put16(leaf + 24, moved)
+            put16(leaf + 510, 14); put16(leaf + 508, 34)
+            let back = try #require(readHFS(image))
+            #expect(back.count == 301)
+            #expect(back.first { $0.name == "Entry 299" }?.data == [UInt8(299 & 0xFF)])
+        }
+
+        /// A partition map whose driver descriptor block is zeroed (CD7
+        /// 4.0's) still has its HFS partition found.
+        @Test func aPartitionMapWithoutADriverDescriptorIsRead() throws {
+            let vol = try #require(buildHFS(name: "Part", size: 512 * 1024, files: [HFSTestFile(id: 16, name: "A")]))
+            var disk = [UInt8](repeating: 0, count: 8 * 512 + vol.count)
+            func put(_ p: Int, _ s: String) { for (k, c) in s.utf8.enumerated() { disk[p + k] = c } }
+            func put32(_ p: Int, _ v: Int) { for k in 0..<4 { disk[p + k] = UInt8(v >> (24 - 8 * k) & 0xFF) } }
+            for (i, (start, count, type)) in [(1, 2, "Apple_partition_map"), (8, vol.count / 512, "Apple_HFS")].enumerated() {
+                let e = 512 * (i + 1)
+                put(e, "PM"); put32(e + 4, 2); put32(e + 8, start); put32(e + 12, count); put(e + 48, type)
+            }
+            disk.replaceSubrange((8 * 512)..<disk.count, with: vol)
+            var off = 0, len = 0
+            #expect(disk.withUnsafeBufferPointer { diskimage_locate_raw($0.baseAddress, $0.count, &off, &len) })
+            #expect(off == 8 * 512 && len == vol.count)
+        }
+
         @Test func filesThatDontFitAreRefused() {
             let big = HFSTestFile(id: 16, name: "Huge", data: [UInt8](repeating: 1, count: 500 * 1024))
             #expect(buildHFS(name: "Small", size: 400 * 1024, files: [big]) == nil)

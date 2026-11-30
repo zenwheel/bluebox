@@ -11102,6 +11102,17 @@ static void glue_GXConvertPICTToShape(cpu68k *c, uint16_t trapword)
     c->d[0] = (uint32_t)r;
 }
 
+static void glue_GXConvertPrintRecord(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_hPrint = (gaddr)cpu_pop32(c);
+    int32_t a_aJob = (int32_t)cpu_pop32(c);
+    int16_t r = tb_GXConvertPrintRecord(a_aJob, a_hPrint);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GXDisposeGraphicsClient(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -37349,6 +37360,7 @@ const dispatch_sig dispatch_sigs[] = {
     {0xABFE, (int32_t)0x23u, "GXForEachJobFormatDo", CONV_STACK, 12, 0, 0},
     {0xABFE, (int32_t)0x24u, "GXCountJobFormats", CONV_STACK, 4, 4, 0},
     {0xABFE, (int32_t)0x25u, "GXUpdateJob", CONV_STACK, 4, 2, glue_GXUpdateJob},
+    {0xABFE, (int32_t)0x26u, "GXConvertPrintRecord", CONV_STACK, 8, 2, glue_GXConvertPrintRecord},
     {0xABFE, (int32_t)0x27u, "GXGetJobFormattingPrinter", CONV_STACK, 4, 4, 0},
     {0xABFE, (int32_t)0x28u, "GXGetJobOutputPrinter", CONV_STACK, 4, 4, 0},
     {0xABFE, (int32_t)0x29u, "GXGetJobPrinter", CONV_STACK, 4, 4, glue_GXGetJobPrinter},
@@ -40794,6 +40806,7 @@ const char *const dispatch_sig_args[] = {
     "P||aJob=i4,formatProc=p4,refCon=p4",
     "P|i4|aJob=i4",
     "P|b1|aJob=i4",
+    "P|e2|aJob=i4,hPrint=p4",
     "P|i4|aJob=i4",
     "P|i4|aJob=i4",
     "P|i4|aJob=i4",

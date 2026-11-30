@@ -1150,6 +1150,7 @@ const cfm68k_arg_count cfm68k_arg_counts[] = {
     {"GXContainsShape", 2},
     {"GXConvertColor", 4},
     {"GXConvertPICTToShape", 7},
+    {"GXConvertPrintRecord", 2},
     {"GXConvertQDFont", 3},
     {"GXConvertQDPoint", 3},
     {"GXCopyDeepToShape", 2},

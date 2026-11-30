@@ -105,13 +105,35 @@ static bool walk_leaves(const uint8_t *tree, size_t len, leaf_fn fn, void *ctx)
     return true;
 }
 
-/* Read a special file (catalog/extents) from its MDB extent record. */
-static uint8_t *read_special(hfs_volume *v, uint32_t size, const uint8_t *rec, size_t *outlen)
+typedef struct {
+    uint8_t fork; /* 0x00 data, 0xFF resource */
+    uint32_t cnid;
+    uint32_t start; /* first allocation block number of the wanted record */
+    const uint8_t *found;
+} ext_ctx;
+
+static bool find_ext(void *vctx, const uint8_t *rec, size_t reclen);
+
+/* Read a special file (catalog/extents) from its MDB extent record.  A big
+ * catalog (a CD's) goes on in the extents overflow file, as file 4. */
+static uint8_t *read_special(hfs_volume *v, uint32_t size, const uint8_t *rec, uint32_t cnid, size_t *outlen)
 {
     uint8_t *buf = bb_calloc(1, size ? size : 1, BB_BYTES);
     if (!buf)
         return NULL;
-    *outlen = copy_extents(v, rec, buf, size, 0);
+    size_t done = copy_extents(v, rec, buf, size, 0);
+    uint32_t blocks = extent_blocks(rec);
+    while (cnid == 4 && done < size && v->extents) {
+        ext_ctx ctx = { 0x00, cnid, blocks, NULL };
+        if (!walk_leaves(v->extents, v->extents_len, find_ext, &ctx) || !ctx.found)
+            break;
+        size_t before = done;
+        done = copy_extents(v, ctx.found, buf, size, done);
+        blocks += extent_blocks(ctx.found);
+        if (done == before)
+            break;
+    }
+    *outlen = done;
     return buf;
 }
 
@@ -179,8 +201,8 @@ hfs_volume *hfs_open(const uint8_t *d, size_t len, char *err, size_t errlen)
     in->file_count = be32(mdb + 84);
     in->dir_count = be32(mdb + 88);
     memcpy(in->finder_info, mdb + 92, 32);
-    v->extents = read_special(v, be32(mdb + 130), mdb + 134, &v->extents_len);
-    v->catalog = read_special(v, be32(mdb + 146), mdb + 150, &v->catalog_len);
+    v->extents = read_special(v, be32(mdb + 130), mdb + 134, 3, &v->extents_len);
+    v->catalog = read_special(v, be32(mdb + 146), mdb + 150, 4, &v->catalog_len);
     if (!v->catalog || v->catalog_len < 512) {
         snprintf(err, errlen, "cannot read the catalog");
         hfs_close(v);
@@ -286,13 +308,6 @@ bool hfs_list(hfs_volume *v, hfs_entry **entries, size_t *count, char *err, size
 }
 
 /* ---- Fork reading ---- */
-
-typedef struct {
-    uint8_t fork; /* 0x00 data, 0xFF resource */
-    uint32_t cnid;
-    uint32_t start; /* first allocation block number of the wanted record */
-    const uint8_t *found;
-} ext_ctx;
 
 static bool find_ext(void *vctx, const uint8_t *rec, size_t reclen)
 {

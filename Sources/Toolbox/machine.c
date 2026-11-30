@@ -1067,14 +1067,24 @@ static void open_user_fonts(void)
     }
 }
 
-/* An installer: by its name, or by the installer builders' creators
- * (Installer VISE, Apple's Installer, StuffIt InstallerMaker). */
-static bool is_installer(const char *name, uint32_t creator)
+/* An installer: by its name, by the installer builders' creators
+ * (Installer VISE, Apple's Installer, StuffIt InstallerMaker), or by a
+ * VISE archive in its data fork ('SVCT'), which installers given their
+ * product's creator have (DataViz's Web Buddy 2.0's, 'WBIN'). */
+static bool is_installer(const char *name, uint32_t creator, const char *app_path)
 {
     static const char *const creators[] = { "VIS3", "VISE", "bjbc", "STi0", "STi3", "STi5" };
     for (size_t i = 0; i < sizeof creators / sizeof *creators; i++)
         if (creator == fourcc(creators[i]))
             return true;
+    FILE *f = fopen(app_path, "rb");
+    if (f) {
+        uint8_t sig[4] = { 0 };
+        bool vise = fread(sig, 1, 4, f) == 4 && !memcmp(sig, "SVCT", 4);
+        fclose(f);
+        if (vise)
+            return true;
+    }
     for (const char *p = name; *p; p++)
         if (!strncasecmp(p, "install", 7))
             return true;
@@ -1177,6 +1187,8 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
     wr16(LM_CurApRefNum, (uint16_t)rn);
     if (g_is_finder)
         finder_system_folder(app_path); /* the Finder in the System Folder, as it checks */
+    else
+        finder_system_file(); /* the System file in it, as installers look for it */
 
     /* SIZE -1 (user-modified) takes precedence over SIZE 0. */
     gaddr size = tb_Get1Resource((int32_t)fourcc("SIZE"), -1);
@@ -1263,7 +1275,7 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
      * for the PowerPC one.  Other 68k programs keep seeing a Quadra. */
     char name[32];
     snprintf(name, sizeof name, "%.*s", rd8(LM_CurApName), (const char *)gptr(LM_CurApName + 1));
-    if (is_installer(name, g_app_creator))
+    if (is_installer(name, g_app_creator, app_path))
         gestalt_powerpc();
     cfm_reset();
     uint32_t a5;

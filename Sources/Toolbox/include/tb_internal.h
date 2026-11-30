@@ -1125,6 +1125,7 @@ const char *fm_system_folder_host(void);
 /* The Finder's run: the Finder and the files it checks for in the System
  * Folder (finder.c). */
 void finder_system_folder(const char *app_path);
+void finder_system_file(void);
 /* The Finder's run: one of the System file's desk accessories opened as a
  * run of its own (finder.c); false if it is not one. */
 bool finder_open_system_da(gaddr name);

@@ -1175,7 +1175,47 @@ static int ask_choice(const char *docname, const choice *c, int n)
     uint8_t buf[16384];
     size_t at = 2;
     int count = 0;
-    int colw = cols == 3 ? 330 : 390, width = 10 + cols * colw, height = 80 + rows * 20 + 40;
+    /* one translator for every way: named once, above */
+    bool one_by = n > 1 && !c[0].app[0] && c[0].p.x >= 0;
+    for (int i = 1; i < n && one_by; i++)
+        one_by = c[i].p.x2 == c[0].p.x2 && c[i].p.x == c[0].p.x;
+    /* The ways' lines first: a single column is as wide as its longest
+     * (MacLinkPlus for ClarisWorks's "Microsoft Word Mac 6.0 document, by
+     * MacLinkPlus ClarisWorks" ran past a fixed width). */
+    char lines[60][256];
+    size_t longest = 0;
+    for (int i = 0; i < n; i++) {
+        char *line = lines[i];
+        if (c[i].p.x < 0) { /* the application opens it as it is */
+            snprintf(line, 256, "%s", c[i].app);
+        } else {
+            char kind[64];
+            uint32_t t = dst_type(&c[i].p.dst);
+            if (!format_kind(last_xlator(&c[i].p), &c[i].p.dst, kind, sizeof kind))
+                kind_of(0, t, c[i].p.dst.creator, kind, sizeof kind);
+            if (!strcmp(kind, "document")) {
+                snprintf(kind, sizeof kind, "\xD4%.4s\xD5 document", (char *)&(uint32_t){ __builtin_bswap32(t) });
+                for (size_t k = 0; k < sizeof known_kinds / sizeof known_kinds[0]; k++)
+                    if (T(known_kinds[k].type) == t)
+                        snprintf(kind, sizeof kind, "%s", known_kinds[k].kind);
+            }
+            char via[140];
+            way_by(&c[i].p, via, sizeof via);
+            char first = kind[0] >= 'a' && kind[0] <= 'z' ? (char)(kind[0] - 32) : kind[0];
+            if (one_by)
+                snprintf(line, 256, "%c%s", first, kind + 1);
+            else if (c[i].app[0])
+                snprintf(line, 256, "%s: %s, by %s", c[i].app, kind, via);
+            else
+                snprintf(line, 256, "%c%s, by %s", first, kind + 1, via);
+        }
+        if (strlen(line) > longest)
+            longest = strlen(line);
+    }
+    int colw = cols == 3 ? 330 : 390;
+    if (cols == 1 && (int)longest * 7 + 50 > colw)
+        colw = (int)longest * 7 + 50 > 620 ? 620 : (int)longest * 7 + 50;
+    int width = 10 + cols * colw, height = 80 + rows * 20 + 40;
     #define ITEM(t, l, b, r, kind, text)                                                                               \
         do {                                                                                                           \
             size_t len = strlen(text) > 200 ? 200 : strlen(text);                                                      \
@@ -1193,10 +1233,6 @@ static int ask_choice(const char *docname, const choice *c, int n)
         } while (0)
     ITEM(height - 30, width - 80, height - 10, width - 10, 4, "Open");
     ITEM(height - 30, width - 160, height - 10, width - 90, 4, "Cancel");
-    /* one translator for every way, in columns: named once, above */
-    bool one_by = cols > 1 && !c[0].app[0] && c[0].p.x >= 0;
-    for (int i = 1; i < n && one_by; i++)
-        one_by = c[i].p.x2 == c[0].p.x2 && c[i].p.x == c[0].p.x;
     char prompt[256];
     if (one_by) {
         char via[140];
@@ -1209,30 +1245,8 @@ static int ask_choice(const char *docname, const choice *c, int n)
         snprintf(prompt, sizeof prompt, "Choose what to translate \xD2%s\xD3 into:", docname);
     ITEM(10, 10, 58, width - 10, 8 | 0x80, prompt);
     for (int i = 0; i < n; i++) {
-        char line[256], kind[64];
         int top = 66 + (i % rows) * 20, left = 20 + (i / rows) * colw, right = left + colw - 20;
-        if (c[i].p.x < 0) { /* the application opens it as it is */
-            ITEM(top, left, top + 18, right, 6, c[i].app);
-            continue;
-        }
-        uint32_t t = dst_type(&c[i].p.dst);
-        if (!format_kind(last_xlator(&c[i].p), &c[i].p.dst, kind, sizeof kind))
-            kind_of(0, t, c[i].p.dst.creator, kind, sizeof kind);
-        if (!strcmp(kind, "document")) {
-            snprintf(kind, sizeof kind, "\xD4%.4s\xD5 document", (char *)&(uint32_t){ __builtin_bswap32(t) });
-            for (size_t k = 0; k < sizeof known_kinds / sizeof known_kinds[0]; k++)
-                if (T(known_kinds[k].type) == t)
-                    snprintf(kind, sizeof kind, "%s", known_kinds[k].kind);
-        }
-        char via[140];
-        way_by(&c[i].p, via, sizeof via);
-        if (one_by)
-            snprintf(line, sizeof line, "%c%s", kind[0] >= 'a' && kind[0] <= 'z' ? kind[0] - 32 : kind[0], kind + 1);
-        else if (c[i].app[0])
-            snprintf(line, sizeof line, "%s: %s, by %s", c[i].app, kind, via);
-        else
-            snprintf(line, sizeof line, "%c%s, by %s", kind[0] >= 'a' && kind[0] <= 'z' ? kind[0] - 32 : kind[0], kind + 1, via);
-        ITEM(top, left, top + 18, right, 6 /* ctrlItem + radCtrl */, line);
+        ITEM(top, left, top + 18, right, 6 /* ctrlItem + radCtrl */, lines[i]);
     }
     #undef ITEM
     buf[0] = (uint8_t)((count - 1) >> 8);

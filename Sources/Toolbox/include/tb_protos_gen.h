@@ -949,6 +949,7 @@ int16_t tb_GDHasScale(int32_t gdh, int16_t depth, gaddr scale);
 int16_t tb_GDSetScale(int32_t gdh, int32_t scale, int16_t flags);
 void tb_GDeviceChanged(gaddr arg0);
 int32_t tb_GXConvertPICTToShape(gaddr pict, int32_t options, gaddr srcRect, gaddr dstRect, uint32_t styleStretch, int32_t destination, gaddr stats);
+int16_t tb_GXConvertPrintRecord(int32_t aJob, gaddr hPrint);
 void tb_GXDisposeGraphicsClient(int32_t client);
 int16_t tb_GXDisposeJob(int32_t aJob);
 void tb_GXDisposeShape(int32_t target);

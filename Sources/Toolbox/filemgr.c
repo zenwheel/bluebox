@@ -2142,6 +2142,49 @@ static void block_maps_reset(void)
     block_mark = 0;
 }
 
+/* The volume's first blocks as an HFS disk has them: boot blocks (0 and 1,
+ * their header: what a System 7 disk's names and sizes are) and the master
+ * directory block (2, from the volume's VCB).  Installers read them to
+ * look the disk over (ClarisWorks 5's VISE installer reads block 0 and
+ * stops with "An error occurred" when it can't).  The VCB is the one on
+ * the drive the read names, else the startup volume's. */
+static bool volume_head_read(gaddr pb, gaddr buf, uint32_t block, uint32_t n)
+{
+    int16_t drive = (int16_t)rd16(pb + IOParam_ioVRefNum_off);
+    int16_t dref = (int16_t)rd16(pb + IOParam_ioRefNum_off);
+    gaddr v = 0;
+    for (gaddr q = rd32(LM_VCBQHdr + 2); q && !v; q = rd32(q))
+        if ((int16_t)rd16(q + VCB_vcbDrvNum_off) == drive && (int16_t)rd16(q + VCB_vcbDRefNum_off) == dref)
+            v = q;
+    if (!v && dref == -1 - DISK_DRIVER_UNIT)
+        v = the_vcb;
+    if (!v)
+        return false;
+    uint8_t head[3 * 512];
+    memset(head, 0, sizeof head);
+    static const uint8_t boot[] = {
+        'L', 'K', 0x60, 0x00, 0x00, 0x86, 0x44, 0x18, 0x00, 0x00, /* bbID, bbEntry, bbVersion, bbPageFlags */
+    };
+    memcpy(head, boot, sizeof boot);
+    static const char *const names[] = { "System", "Finder", "MacsBug", "Disassembler", "StartUpScreen", "Finder",
+                                         "Clipboard File" };
+    for (int i = 0; i < 7; i++) {
+        size_t len = strlen(names[i]);
+        head[10 + 16 * i] = (uint8_t)len;
+        memcpy(head + 11 + 16 * i, names[i], len);
+    }
+    static const uint8_t sizes[] = { 0x00, 0x0A, 0x00, 0x14, 0x00, 0x00, 0x43, 0x00, /* FCBs, events, 128K heap */
+                                     0x00, 0x00, 0x80, 0x00, 0x00, 0x02, 0x00, 0x00 }; /* 256K heap, system heap */
+    memcpy(head + 122, sizes, sizeof sizes);
+    /* The MDB's fields are the VCB's from vcbSigWord to vcbVN, and from
+     * vcbVolBkUp to vcbFndrInfo. */
+    gget(head + 1024, v + VCB_vcbSigWord_off, 64);
+    gget(head + 1024 + 64, v + VCB_vcbVolBkUp_off, 60);
+    gput(buf, head + block * 512, n * 512);
+    LOGF(LOG_TRAPS, "  block read %u bytes at block %u: the volume's boot blocks and MDB\n", n * 512, block);
+    return true;
+}
+
 int16_t fm_block_io(gaddr pb, bool write)
 {
     gaddr buf = rd32(pb + IOParam_ioBuffer_off);
@@ -2158,8 +2201,16 @@ int16_t fm_block_io(gaddr pb, bool write)
     for (int i = 0; i < nblock_maps; i++)
         if (block >= block_maps[i].first && block + n <= block_maps[i].first + block_maps[i].count)
             m = i;
-    if (m < 0)
+    if (m < 0 && !write && block + n <= 3 && volume_head_read(pb, buf, block, n)) {
+        block_mark = off + count;
+        wr32(pb + IOParam_ioActCount_off, count);
+        wr32(pb + IOParam_ioPosOffset_off, block_mark);
+        return noErr;
+    }
+    if (m < 0) {
+        LOGF(LOG_TRAPS, "  block %s %u bytes at block %u: no file there\n", write ? "write" : "read", count, block);
         return ioErrF;
+    }
     uint32_t at = (block - block_maps[m].first) * 512;
     fcb *f = NULL, tmp;
     for (int i = 0; i < MAX_FCBS && !f; i++)

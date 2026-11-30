@@ -65,6 +65,28 @@ extension BlueBox {
             #expect(tb_GXDisposeJob(job) == 0)
         }
 
+        /// An old print record given to a job (ClarisWorks 5 does it when
+        /// it opens a document): its page setup becomes the job's format.
+        @Test func aPrintRecordConvertsIntoAJob() {
+            launchTestApp()
+            _ = initToolbox()
+            #expect(tb_GXInitPrinting() == 0)
+            let jp = tb_NewPtr(4, false, true)
+            #expect(tb_GXNewJob(jp) == 0)
+            let job = Int32(bitPattern: rd32(jp))
+            let rec = tb_NewHandle(120, false, true)
+            tb_PrintDefault(rec)
+            // A legal-size sheet (8.5 by 14 inches at 72 dpi).
+            let p = rd32(rec)
+            for (i, v) in [-18, -18, 1008 - 18, 612 - 18].enumerated() { wr16(p + 16 + UInt32(2 * i), UInt16(bitPattern: Int16(v))) }
+            #expect(tb_GXConvertPrintRecord(job, rec) == 0)
+            let page = tb_NewPtr(16, false, true), paper = tb_NewPtr(16, false, true)
+            tb_GXGetFormatDimensions(tb_GXGetJobFormat(job, 1), page, paper)
+            #expect(Int32(bitPattern: rd32(paper + 8)) >> 16 == 612 && Int32(bitPattern: rd32(paper + 12)) >> 16 == 1008)
+            #expect(tb_GXConvertPrintRecord(job, 0) == -50 && tb_GXConvertPrintRecord(0, rec) == -50)
+            #expect(tb_GXDisposeJob(job) == 0)
+        }
+
         @Test func collectionsKeepItems() {
             launchTestApp()
             _ = initToolbox()

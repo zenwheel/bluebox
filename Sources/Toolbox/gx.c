@@ -801,6 +801,22 @@ int32_t tb_GXGetPrinterDriverType(int32_t aPrinter) { return 0x706F7374; /* 'pos
 void tb_GXInstallApplicationOverride(int32_t aJob, int16_t messageID, gaddr override) {}
 int8_t tb_GXUpdateJob(int32_t aJob) { return 0; }
 
+/* GXConvertPrintRecord(job, hPrint): an old print record's settings become
+ * the job's (its page setup is the job's own print record here).
+ * ClarisWorks 5 calls it when it opens a document on a Mac with GX. */
+int16_t tb_GXConvertPrintRecord(int32_t aJob, gaddr hPrint)
+{
+    object *j = obj((uint32_t)aJob, K_JOB);
+    if (!j || !hPrint || !rd32(hPrint))
+        return paramErr;
+    int32_t n = tb_GetHandleSize(hPrint);
+    if (n > 120)
+        n = 120;
+    if (n > 0 && j->print && rd32(j->print))
+        gmemcpy(rd32(j->print), rd32(hPrint), (uint32_t)n);
+    return noErr;
+}
+
 /* A job flattened: 'GXjb' and its print record (the page setup). */
 gaddr tb_GXFlattenJobToHdl(int32_t aJob, gaddr aHdl)
 {

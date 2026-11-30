@@ -26330,6 +26330,14 @@ static void ppcglue_GXUpdateJob(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_GXConvertPrintRecord(ppc_cpu *c)
+{
+    int32_t a_aJob = (int32_t)c->gpr[3];
+    gaddr a_hPrint = (gaddr)c->gpr[4];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_GXConvertPrintRecord(a_aJob, a_hPrint);
+    c->pc = c->lr;
+}
+
 static void ppcglue_GXIdleJob(ppc_cpu *c)
 {
     int32_t a_aJob = (int32_t)c->gpr[3];
@@ -42337,6 +42345,7 @@ const ppc_export ppc_exports[] = {
     {"GXCloneFormat", ppctrap_GXCloneFormat},
     {"GXClosePrintFile", ppctrap_GXClosePrintFile},
     {"GXConvertPICTToShape", ppcglue_GXConvertPICTToShape},
+    {"GXConvertPrintRecord", ppcglue_GXConvertPrintRecord},
     {"GXCopyFormat", ppctrap_GXCopyFormat},
     {"GXCopyJob", ppctrap_GXCopyJob},
     {"GXCopyPaperType", ppctrap_GXCopyPaperType},

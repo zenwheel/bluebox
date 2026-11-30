@@ -78,7 +78,11 @@ static bool hfs_sig_at(const uint8_t *d, size_t len, size_t off)
 
 static bool apm_at(const uint8_t *d, size_t len)
 {
-    return len >= 1024 && be16(d) == 0x4552 /* 'ER' */ && be16(d + 512) == 0x504D /* 'PM' */;
+    if (len < 1024 || be16(d + 512) != 0x504D /* 'PM' */)
+        return false;
+    /* Some CD images (CD7 4.0) have a zeroed driver descriptor block; the
+     * map's own first entry still names itself. */
+    return be16(d) == 0x4552 /* 'ER' */ || !strncmp((const char *)d + 512 + 48, "Apple_partition_map", 32);
 }
 
 disk_kind diskimage_detect(const mac_file *f)

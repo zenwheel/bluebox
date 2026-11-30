@@ -356,16 +356,23 @@ static void stand_in(uint32_t type, uint32_t creator, uint32_t folder, const uin
     bb_free(mf.data);
 }
 
+/* The System file in the System Folder, for every program: Mac OS 8.0's
+ * Finder looks for it in the blessed folder before it makes the startup
+ * volume's objects, and without it left the Trash and the desktop's items
+ * with no volume to belong to (closing a window of one, it walked a nil
+ * folder's list for ever); VISE installers (ClarisWorks 5's) look it up by
+ * the boot blocks' name and stop with "An error occurred" when it isn't
+ * there.  An empty one: the Resource Manager opens Blue Box's own System
+ * file by its place (rsrcmgr.c). */
+void finder_system_file(void)
+{
+    stand_in(fourcc("zsys"), fourcc("MACS"), fourcc("macs"), (const uint8_t *)"System", 6);
+}
+
 void finder_system_folder(const char *app_path)
 {
     link_finder(app_path);
-    /* The System file too: Mac OS 8.0's Finder looks for it in the blessed
-     * folder before it makes the startup volume's objects, and without it
-     * left the Trash and the desktop's items with no volume to belong to
-     * (closing a window of one, it walked a nil folder's list for ever).
-     * An empty one: the Resource Manager opens Blue Box's own System file
-     * by its place (rsrcmgr.c). */
-    stand_in(fourcc("zsys"), fourcc("MACS"), fourcc("macs"), (const uint8_t *)"System", 6);
+    finder_system_file();
     /* 'oktb' 128, the list checked on every machine (Mac OS 9.1's 1406,
      * its Mac OS ROM, is a NewWorld machine's, which Blue Box is not). */
     gaddr h = tb_Get1Resource((int32_t)fourcc("oktb"), 128);
