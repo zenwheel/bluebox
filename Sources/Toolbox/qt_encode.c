@@ -1,7 +1,8 @@
 /*
- * QuickTime's compressors: None ('raw '), Animation ('rle ') and Photo-JPEG
- * ('jpeg', through the host's image encoder), writing what qt_codec_apple.c
- * and a real Mac's QuickTime read.
+ * QuickTime's compressors: None ('raw '), Animation ('rle '), Photo-JPEG
+ * ('jpeg', through the host's image encoder) and Motion JPEG B ('mjpb', the
+ * same JPEG as one field without its markers, qt_codec_mjpb.c), writing
+ * what qt_codec_apple.c and a real Mac's QuickTime read.
  *
  * Input is a frame of pixel values at the codec depth: colour indices at
  * 1-8 bits and 33-40 (grey), xRGB 1-5-5-5 at 16, 0x00RRGGBB at 24 and 32.
@@ -29,7 +30,7 @@
 #include "machine.h"
 #include "qt_codec.h"
 
-enum { RAW = 0x72617720, RLE = 0x726C6520, JPEG = 0x6A706567 };
+enum { RAW = 0x72617720, RLE = 0x726C6520, JPEG = 0x6A706567, MJPB = 0x6D6A7062 };
 
 BB_HOST static machine_image_encode_fn encode_fn;
 BB_HOST static void *encode_ctx;
@@ -56,7 +57,7 @@ bool qt_venc_supported(uint32_t format, int depth)
 {
     if (format == RAW || format == RLE)
         return plain_depth(depth);
-    if (format == JPEG)
+    if (format == JPEG || format == MJPB)
         return encode_fn && (depth == 24 || depth == 40);
     return false;
 }
@@ -412,7 +413,7 @@ size_t qt_venc_max_size(const qt_venc_format *f)
         /* every unit copied, a code per 127 of them, and the moves of a line */
         return 32 + h * (nu * ub + nu / 64 + 16);
     }
-    if (f->format == JPEG)
+    if (f->format == JPEG || f->format == MJPB)
         return 65536 + w * h * 4;
     return 0;
 }
@@ -432,6 +433,14 @@ size_t qt_venc_encode(const qt_venc_format *f, const uint32_t *px, const uint32_
         ok = rle_encode(f, px, prev, &b);
     } else {
         ok = jpeg_encode(f, px, &b);
+        if (ok && f->format == MJPB) { /* a progressive frame: one field of its height */
+            size_t n = 0;
+            uint8_t *field = qt_mjpb_from_jpeg(b.p, b.n, &n);
+            bb_free(b.p);
+            b.p = field;
+            b.n = b.cap = n;
+            ok = field != NULL;
+        }
     }
     if (!ok || !b.n) {
         bb_free(b.p);

@@ -5,8 +5,9 @@
  * JPEG 2000), AudioToolbox's converters for MP3, AAC, Apple Lossless and
  * whatever else of QuickTime's sound formats the system still decodes.
  *
- * Sorenson Video (SVQ1, SVQ3), Motion JPEG B and QDesign Music are not in
- * macOS any more: those movies stay with libvlc (qt_vlc.c).
+ * Sorenson Video (SVQ1, SVQ3) and QDesign Music are not in macOS any more:
+ * those movies stay with libvlc (qt_vlc.c).  Motion JPEG B is ours
+ * (qt_codec_mjpb.c), on the JPEG decoder Photo-JPEG uses.
  */
 #ifdef __APPLE__
 #import <AudioToolbox/AudioToolbox.h>

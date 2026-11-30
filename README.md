@@ -85,7 +85,7 @@ and `Generators/defs/`.
 These are optional and found at run time:
 
 - **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
-- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video, QDesign Music and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG and their sounds need nothing extra.
+- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video, QDesign Music and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B and their sounds need nothing extra.
 
 #### Cleaning
 
@@ -1154,7 +1154,10 @@ script that stops with an error says so in an alert.
 ### QuickTime
 
 Programs see QuickTime 4.1.2 (`Gestalt('qtim')`), and Blue Box plays most
-movies itself (VLC, above, for the codecs it hasn't got). Beyond video,
+movies itself (VLC, above, for the codecs it hasn't got: Sorenson Video
+and QDesign Music). Motion JPEG B movies play and can be made (it is one
+of the Image Compression Manager's compressors, beside None, Animation
+and Photo-JPEG). Beyond video,
 sound, music, text and sprite tracks, a movie's tracks can feed each other
 as QuickTime 3 and 4 had them: a tween track moving, clipping or fading
 another track or a sprite (path, polygon and QuickDraw 3D tweens
@@ -1805,8 +1808,8 @@ The things a user might expect that aren't there yet, one line each;
   two runs' windows), for scripting bundles and Blue Box.app from macOS,
   for Script Editor's Save and Save As, and for scripts compiled here run by
   a real Mac's AppleScript (M14, M21).
-- **QuickTime:** Sorenson Video, QDesign Music and Motion JPEG B play only
-  through VLC; Flash tracks' sounds are silent (M4, M20).
+- **QuickTime:** Sorenson Video and QDesign Music play only through VLC;
+  Flash tracks' sounds are silent (M4, M20).
 - **Printing:** the LaserWriter Print dialog's Printer Profile is listed but
   not applied; a StyleWriter prints through the print panel, its own
   serial protocol being unknown (M13).

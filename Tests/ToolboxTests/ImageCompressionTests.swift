@@ -118,7 +118,7 @@ extension BlueBox {
 
         // ---- Compression ----
 
-        let raw: UInt32 = 0x7261_7720, rle: UInt32 = 0x726C_6520, jpeg: UInt32 = 0x6A70_6567
+        let raw: UInt32 = 0x7261_7720, rle: UInt32 = 0x726C_6520, jpeg: UInt32 = 0x6A70_6567, mjpb: UInt32 = 0x6D6A_7062
 
         func gworld(depth: Int16, _ w: Int = 20, _ h: Int = 20) -> UInt32 {
             let gw = tb_NewPtr(4, false, true)
@@ -210,6 +210,8 @@ extension BlueBox {
             let r = roundTrip(jpeg, depth: 32, quality: 0x300, smooth: true)
             #expect(same(r.sent, r.back, within: 24))
             #expect(rd16(r.desc + 82) == 24)
+            let b = roundTrip(mjpb, depth: 32, quality: 0x300, smooth: true) // Motion JPEG B: the same as one field
+            #expect(same(b.sent, b.back, within: 24))
             let info = tb_NewPtr(80, false, true)
             #expect(tb_GetCodecInfo(info, Int32(bitPattern: jpeg), 0) == 0 && rd32(info + 44) != 0) // a compressor
             let comp = tb_NewPtr(8, false, true)
@@ -217,7 +219,7 @@ extension BlueBox {
             var t: UInt32 = 0, st: UInt32 = 0, m: UInt32 = 0
             #expect(components_describe(rd32(comp), &t, &st, &m) && t == 0x696D_636F && st == rle)
             let list = tb_NewPtr(4, false, true)
-            #expect(tb_GetCodecNameList(list, 0) == 0 && rd16(rd32(list)) == 3)
+            #expect(tb_GetCodecNameList(list, 0) == 0 && rd16(rd32(list)) == 4) // None, Animation, Photo-JPEG, Motion JPEG B
             #expect(tb_DisposeCodecNameList(Int32(bitPattern: rd32(list))) == 0)
         }
 

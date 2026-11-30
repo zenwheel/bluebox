@@ -24,7 +24,7 @@
 
 enum {
     codecErr = -8960, noCodecErr = -8961,
-    RAW = 0x72617720, RLE = 0x726C6520, JPEG = 0x6A706567,
+    RAW = 0x72617720, RLE = 0x726C6520, JPEG = 0x6A706567, MJPB = 0x6D6A7062,
     codecFlagForceKeyFrame = 1 << 7,
     CSEQ_BASE = 0x43530001, /* 'CS' and the slot */
 };
@@ -108,7 +108,7 @@ static uint32_t *read_values(const source *s, int depth, gaddr ctab)
 static int pick_depth(uint32_t type, int req, int src)
 {
     int d = req ? req : src;
-    if (type == JPEG)
+    if (type == JPEG || type == MJPB)
         d = d == 40 ? 40 : 24;
     return qt_venc_supported(type, d) ? d : 0;
 }
@@ -126,7 +126,11 @@ static gaddr pick_ctab(int depth, const source *s, gaddr ctable)
 
 static const char *compressor_name(uint32_t type)
 {
-    return type == RAW ? "None" : type == RLE ? "Animation" : type == JPEG ? "Photo - JPEG" : "";
+    return type == RAW    ? "None"
+           : type == RLE  ? "Animation"
+           : type == JPEG ? "Photo - JPEG"
+           : type == MJPB ? "Motion JPEG B"
+                          : "";
 }
 
 /* Fill (or make, when h is 0) an ImageDescriptionHandle. */

@@ -60,6 +60,12 @@ extern const qt_video_codec qt_codec_smc;   /* Graphics */
 extern const qt_video_codec qt_codec_rpza;  /* Apple Video (Road Pizza) */
 extern const qt_video_codec qt_codec_raw;   /* None */
 extern const qt_video_codec qt_codec_8bps;  /* Planar RGB (Photoshop's) */
+extern const qt_video_codec qt_codec_mjpb;  /* Motion JPEG B, on the host's JPEG decoder (qt_codec_mjpb.c) */
+/* Motion JPEG B fields: one (len bytes from f) as a JPEG (*jpeg
+ * malloc'd), *next the offset of the field after it (0: none); a JPEG of
+ * the host's encoder as a field (malloc'd). */
+bool qt_mjpb_field_jpeg(const uint8_t *f, size_t len, uint8_t **jpeg, size_t *jpeg_len, size_t *next);
+uint8_t *qt_mjpb_from_jpeg(const uint8_t *jpeg, size_t len, size_t *field_len);
 extern const qt_video_codec qt_codec_program; /* a program's own 'imdc' (qt_codec_comp.c) */
 bool qt_codec_program_supports(uint32_t format);
 
@@ -161,7 +167,9 @@ bool icm_csequence_exists(int32_t seqID);
 /* The Standard Image Compression dialog component ('scdi', qt_scdi.c),
  * registered again after the Component Manager is reset. */
 void icm_components_reset(void);
-/* A still image through the host's decoder (qt_codec.c): RGBA, malloc'd. */
+/* A still image through the host's decoder (qt_codec.c): RGBA, malloc'd;
+ * whether there is one. */
+bool qt_has_image_decoder(void);
 bool qt_decode_image(const uint8_t *data, size_t len, uint8_t **rgba, int *w, int *h);
 /* The graphics importer component (qt_gimport.c): a new run. */
 void qt_gimport_register(void);

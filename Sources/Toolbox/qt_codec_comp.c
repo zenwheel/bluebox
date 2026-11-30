@@ -511,9 +511,9 @@ void qt_codec_components_register(void)
     for (size_t i = 0; i < NKNOWN; i++)
         for (int comp = 0; comp < 2; comp++) {
             uint32_t type = known[i].type;
-            /* Photo-JPEG goes through the host's image codecs, which the
+            /* Photo-JPEG and Motion JPEG B go through the host's image codecs, which the
              * host may install after the components are registered. */
-            bool host_jpeg = type == 0x6A706567;
+            bool host_jpeg = type == 0x6A706567 || type == 0x6D6A7062; /* and Motion JPEG B */
             if (comp ? !qt_codec_encodes(type) && !host_jpeg : !qt_codec_decodes(type) && !host_jpeg)
                 continue;
             qtc_class *k = &classes[nclasses];

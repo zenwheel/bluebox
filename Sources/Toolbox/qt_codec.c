@@ -33,6 +33,8 @@ void machine_set_image_decoder(machine_image_fn fn, void *ctx)
     image_ctx = ctx;
 }
 
+bool qt_has_image_decoder(void) { return image_fn != NULL; }
+
 /* A still image through the host's decoder: RGBA (malloc'd) and its size. */
 bool qt_decode_image(const uint8_t *data, size_t len, uint8_t **rgba, int *w, int *h)
 {
@@ -61,7 +63,7 @@ static bool jpeg_decode(void *s, const qt_video_format *f, const uint32_t *palet
 static const qt_video_codec qt_codec_jpeg = { 0x6A706567, jpeg_supports, jpeg_open, jpeg_decode, jpeg_close };
 
 static const qt_video_codec *const codecs[] = { &qt_codec_cvid, &qt_codec_rle, &qt_codec_smc, &qt_codec_rpza,
-                                               &qt_codec_raw, &qt_codec_jpeg, &qt_codec_8bps };
+                                               &qt_codec_raw, &qt_codec_jpeg, &qt_codec_8bps, &qt_codec_mjpb };
 
 /* The host's decoders (hostvideo.h), for codecs we have none of our own for. */
 static bool host_supports(int depth) { return depth > 0; }
