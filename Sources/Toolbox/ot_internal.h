@@ -49,8 +49,11 @@ enum { T_MORE = 0x0001, T_EXPEDITED = 0x0002, T_ACKNOWLEDGED = 0x0004, T_TIMEDOU
 
 #define MAX_PROVIDERS 64
 
-typedef enum { P_TCP, P_UDP, P_INET_SERVICES, P_STREAM, P_DDP, P_ATP, P_ADSP, P_AT_SERVICES, P_NBP_MAPPER, P_PAP, P_ASP } provider_kind;
-#define OT_ATALK(p) ((p)->kind >= P_DDP)
+typedef enum {
+    P_TCP, P_UDP, P_INET_SERVICES, P_STREAM, P_DDP, P_ATP, P_ADSP, P_AT_SERVICES, P_NBP_MAPPER, P_PAP, P_ASP,
+    P_ENET, /* an Ethernet endpoint (ot_link.c) */
+} provider_kind;
+#define OT_ATALK(p) ((p)->kind >= P_DDP && (p)->kind <= P_ASP)
 
 struct ot_atalk;   /* ot_appletalk.c's own state */
 struct ot_session; /* and ot_session.c's, for PAP and ASP */
@@ -325,5 +328,48 @@ extern const ppc_export otf_exports[];
 extern const unsigned otf_export_count;
 gaddr ot_config_new(const char *path);
 void ot_config_reset(void);
+
+/* ot_netsetup.c: the Network Setup library (CfgOpenTpt), the
+ * configuration database.  The modules TCP/IP's active configuration
+ * pushes below IP ('blip', 'crpt'); a commit that changed it tells the
+ * link layer (ot_link.c). */
+extern const ppc_export otn_exports[];
+extern const unsigned otn_export_count;
+int ot_netsetup_below_ip(char (*names)[32], int max);
+void ot_netsetup_reset(void);
+void ot_netsetup_changed(void);
+
+/* ot_link.c: the Ethernet ports' DLPI drivers on a simulated segment
+ * shared by this host's Blue Box runs, Ethernet endpoints, and TCP/IP's
+ * link stream below IP.  A raw stream on a link device is known by its
+ * provider index. */
+bool ot_link_device(const char *name);
+void ot_link_open(int s, const char *driver);
+void ot_link_close(int s);
+void ot_link_put(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen);
+int32_t ot_link_ioctl(int s, uint32_t cmd, gaddr buf, int32_t room, int32_t *len);
+bool ot_link_head_take(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen);
+void ot_link_poll(void);
+void ot_link_reset(void);
+void ot_link_close_socket(void);
+gaddr ot_link_port_by_dev(uint32_t dev);
+bool ot_link_endpoint_config(const char *config);
+int32_t ot_link_ep_open(provider *p, const char *config);
+void ot_link_info(gaddr info);
+void ot_link_call(ppc_cpu *c, provider *p, const char *fn);
+bool ot_link_option(provider *p, uint32_t name, const uint8_t *v, uint32_t len);
+/* ot_streams.c's side: a message up a raw stream (through its modules)
+ * or down it from the head, a stream opened on a device for Open
+ * Transport itself, and a module pushed on it. */
+void ots_up(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, bool hipri);
+int32_t ots_send_down(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen);
+int ots_open_link(const char *driver);
+int32_t ots_push(int s, const char *name);
+/* ot_ports.c: a port's record in guest memory (OTFindPortByDev's). */
+gaddr ot_port_record_named(const char *name);
+
+/* ot_inet.c: one of the DHCP lease's options on a host interface (tag,
+ * its value and length), false if it has none. */
+bool ot_dhcp_option(const char *ifname, uint8_t tag, uint8_t *val, int *len);
 
 #endif

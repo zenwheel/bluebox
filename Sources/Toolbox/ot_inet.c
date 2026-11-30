@@ -567,6 +567,11 @@ static bool dhcp_fetch(const char *ifname, uint8_t tag, uint8_t *val, int *len)
     return false;
 }
 
+bool ot_dhcp_option(const char *ifname, uint8_t tag, uint8_t *val, int *len)
+{
+    return dhcp_fetch(ifname, tag, val, len);
+}
+
 /* OTInetGetDHCPConfigInfo(buf, bufSize, index, option): the DHCP options the
  * interface's lease holds, as tag, length and value one after the other
  * (kAllDHCPOptions), or the one asked for.  An interface that isn't leased

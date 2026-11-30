@@ -217,7 +217,11 @@ static void stream_free(provider *p)
     p->st = NULL;
 }
 
-void ot_stream_close(provider *p) { stream_free(p); }
+void ot_stream_close(provider *p)
+{
+    ot_link_close((int)(p - ot_providers));
+    stream_free(p);
+}
 
 /* ---- Autopush (the "sad" driver): modules pushed on every stream opened
  * on a device, by the device's name as Open Transport keeps them. ---- */
@@ -684,6 +688,8 @@ static int open_stream(const char *name, int32_t *err)
             return -1;
         }
     }
+    if (kind == D_OTHER && ot_link_device(name))
+        ot_link_open(i, name);
     int ap = autopush_of(name);
     if (ap >= 0) { /* the modules set up for the device, the last pushed first under the head */
         for (int k = 0; k < autopush[ap].npush && s->nmods < MAX_MODS; k++) {
@@ -697,6 +703,35 @@ static int open_stream(const char *name, int32_t *err)
     }
     *err = kOTNoError;
     return i;
+}
+
+/* A stream Open Transport opens for itself (TCP/IP's link stream). */
+int ots_open_link(const char *driver)
+{
+    int32_t err;
+    return open_stream(driver, &err);
+}
+
+/* A module pushed on stream i, as I_PUSH does it. */
+int32_t ots_push(int i, const char *name)
+{
+    if (i < 0 || i >= MAX_PROVIDERS || !ot_providers[i].used || !ot_providers[i].st)
+        return kEBADFErr;
+    struct ot_stream *s = ot_providers[i].st;
+    if (s->nmods >= MAX_MODS || !name[0])
+        return kEINVALErr;
+    if (!in_list(known_modules, name)) {
+        bool driver = false;
+        if (!ot_kernel_module(name, &driver) || driver)
+            return kEINVALErr;
+        int32_t r = ot_kernel_push(i, name);
+        if (r)
+            return r;
+    }
+    memmove(s->mods[1], s->mods[0], sizeof s->mods[0] * (size_t)s->nmods);
+    snprintf(s->mods[0], NAMESZ, "%s", name);
+    s->nmods++;
+    return 0;
 }
 
 /* ---- The read queue ---- */
@@ -726,6 +761,8 @@ static void deliver(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t
                     bool hipri)
 {
     struct ot_stream *s = p->st;
+    if (ot_link_head_take((int)(p - ot_providers), ctl, clen, data, dlen))
+        return; /* TCP/IP's link stream: IP's */
     if (!s || s->nq >= MAX_QUEUE)
         return;
     smsg m = { NULL, NULL, clen, dlen, band, hipri };
@@ -778,6 +815,12 @@ static void up(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *dat
         ot_kernel_up(i, ctl, clen, data, dlen, band, hipri);
     else
         deliver(p, ctl, clen, data, dlen, band, hipri);
+}
+
+void ots_up(int i, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, bool hipri)
+{
+    if (i >= 0 && i < MAX_PROVIDERS && ot_providers[i].used && ot_providers[i].st)
+        up(&ot_providers[i], ctl, clen, data, dlen, 0, hipri);
 }
 
 static void drop_first(struct ot_stream *s)
@@ -935,104 +978,6 @@ static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
     up(p, err, sizeof err, NULL, -1, 0, true);
 }
 
-/* ---- DLPI: the link-level devices (enet, enet1 ...) ---- */
-
-enum {
-    DL_INFO_REQ = 0x00, DL_BIND_REQ = 0x01, DL_UNBIND_REQ = 0x02, DL_INFO_ACK = 0x03, DL_ERROR_ACK = 0x05,
-    DL_OK_ACK = 0x06, DL_UNITDATA_REQ = 0x07, DL_UDERROR_IND = 0x09, DL_ATTACH_REQ = 0x0B, DL_DETACH_REQ = 0x0C,
-    DL_PHYS_ADDR_REQ = 0x31, DL_PHYS_ADDR_ACK = 0x32,
-    DL_ACCESS = 0x02, DL_OUTSTATE = 0x03, DL_SYSERR = 0x04, DL_BADPRIM = 0x09, DL_NOTSUPPORTED = 0x12,
-    DL_ETHER = 0x04, DL_UNBOUND = 0x00, DL_CLDLS = 0x02, DL_STYLE1 = 0x0500, DL_VERSION_2 = 0x02,
-    UNIX_EACCES = 13,
-};
-
-/* The host adapter a link device stands for, by its port's name. */
-static bool link_interface(const char *name, ot_ifinfo *out)
-{
-    char names[16][36];
-    ot_ifinfo ifs[16];
-    int n = ot_port_interfaces(names, ifs, 16);
-    for (int i = 0; i < n; i++)
-        if (!strcmp(names[i], name)) {
-            *out = ifs[i];
-            return true;
-        }
-    return false;
-}
-
-static void dlpi_error(provider *p, uint32_t prim, uint32_t err, uint32_t unix_err)
-{
-    uint8_t a[16];
-    be32put(a, DL_ERROR_ACK);
-    be32put(a + 4, prim);
-    be32put(a + 8, err);
-    be32put(a + 12, unix_err);
-    up(p, a, sizeof a, NULL, -1, 0, true);
-}
-
-/* A DLPI request to a link device.  Its information and hardware address
- * are the host adapter's; frames can't be had without the privileges a
- * raw socket needs, so binding to a SAP (which would send and receive
- * them) is refused with DL_SYSERR, EACCES, and said so in the log. */
-static void dlpi_request(provider *p, const uint8_t *ctl, int32_t clen)
-{
-    struct ot_stream *s = p->st;
-    bool link = !strncmp(s->driver, "enet", 4) || !strncmp(s->driver, "fenet", 5) || !strncmp(s->driver, "tokn", 4) ||
-                !strncmp(s->driver, "fddi", 4);
-    if (!link)
-        return;
-    uint32_t prim = be32get(ctl);
-    ot_ifinfo inf;
-    memset(&inf, 0, sizeof inf);
-    bool have = link_interface(s->driver, &inf);
-    switch (prim) {
-    case DL_INFO_REQ: {
-        /* dl_info_ack_t: 19 longs, then the address (MAC and a 2-byte SAP)
-         * and the broadcast address */
-        uint8_t a[76 + 8 + 6];
-        memset(a, 0, sizeof a);
-        be32put(a, DL_INFO_ACK);
-        be32put(a + 4, inf.mtu ? inf.mtu : 1500); /* dl_max_sdu */
-        be32put(a + 8, 1);                          /* dl_min_sdu */
-        be32put(a + 12, 8);                         /* dl_addr_length */
-        be32put(a + 16, DL_ETHER);                  /* dl_mac_type */
-        be32put(a + 24, DL_UNBOUND);                /* dl_current_state */
-        be32put(a + 28, (uint32_t)-2);              /* dl_sap_length: after the address */
-        be32put(a + 32, DL_CLDLS);                  /* dl_service_mode */
-        be32put(a + 52, DL_STYLE1);                 /* dl_provider_style */
-        be32put(a + 56, 76);                        /* dl_addr_offset */
-        be32put(a + 60, DL_VERSION_2);              /* dl_version */
-        be32put(a + 64, 6);                         /* dl_brdcst_addr_length */
-        be32put(a + 68, 84);                        /* dl_brdcst_addr_offset */
-        memcpy(a + 76, inf.mac, 6);
-        memset(a + 84, 0xFF, 6);
-        up(p, a, sizeof a, NULL, -1, 0, true);
-        break;
-    }
-    case DL_PHYS_ADDR_REQ: {
-        uint8_t a[12 + 6];
-        be32put(a, DL_PHYS_ADDR_ACK);
-        be32put(a + 4, 6);
-        be32put(a + 8, 12);
-        memcpy(a + 12, inf.mac, 6);
-        up(p, a, sizeof a, NULL, -1, 0, true);
-        break;
-    }
-    case DL_BIND_REQ:
-        LOGF(LOG_UNIMPL,
-             "OT: the program asked for the frames on \"%s\" (%s; DLPI bind): link-level access needs the "
-             "host's raw network, which Blue Box doesn't take; refused\n",
-             s->driver, have ? inf.name : "no such adapter");
-        dlpi_error(p, prim, have ? DL_SYSERR : DL_NOTSUPPORTED, have ? UNIX_EACCES : 0);
-        break;
-    case DL_UNBIND_REQ:
-    case DL_ATTACH_REQ:
-    case DL_DETACH_REQ: dlpi_error(p, prim, DL_OUTSTATE, 0); break;
-    case DL_UNITDATA_REQ: break; /* not bound: nowhere to send */
-    default: dlpi_error(p, prim, DL_NOTSUPPORTED, 0); break;
-    }
-}
-
 /* A message reaching the driver, as Open Transport's driver takes it. */
 static int32_t driver_put(provider *p, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen, uint8_t band,
                           bool hipri)
@@ -1050,8 +995,8 @@ static int32_t driver_put(provider *p, const uint8_t *ctl, int32_t clen, const u
             tpi_request(p, ctl, clen);
         break;
     case D_OTHER:
-        if (clen >= 4)
-            dlpi_request(p, ctl, clen);
+        if (ot_link_device(s->driver))
+            ot_link_put((int)(p - ot_providers), ctl, clen, data, dlen);
         break;
     case D_NULS:
     case D_SAD:
@@ -1081,6 +1026,13 @@ static int32_t send_down(provider *p, const uint8_t *ctl, int32_t clen, const ui
     if (ot_kernel_has_chain(i))
         return ot_kernel_send(i, ctl, clen, data, dlen, band, hipri);
     return driver_put(p, ctl, clen, data, dlen, band, hipri);
+}
+
+int32_t ots_send_down(int i, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen)
+{
+    if (i < 0 || i >= MAX_PROVIDERS || !ot_providers[i].used || !ot_providers[i].st)
+        return kEBADFErr;
+    return send_down(&ot_providers[i], ctl, clen, data, dlen, 0, false);
 }
 
 /* ---- Opening and closing ---- */
@@ -1684,6 +1636,11 @@ static void flush(struct ot_stream *s, int32_t how, int band, bool by_band)
 static int32_t driver_ioctl(provider *p, uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
 {
     struct ot_stream *s = p->st;
+    if (s->drv == D_OTHER && ot_link_device(s->driver)) {
+        int32_t r = ot_link_ioctl((int)(p - ot_providers), cmd, buf, room, len);
+        if (r != kEINVALErr)
+            return r;
+    }
     if (s->drv == D_SAD && (cmd >> 8) == 'g')
         return sad_ioctl(cmd, buf);
     if (room >= 0 && (cmd == ND_GET || cmd == ND_SET))
@@ -1938,6 +1895,10 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
         /* not the head's: a transparent ioctl for the modules and driver */
         if (ot_kernel_has_chain(pi) && !ot_kernel_is_linked(pi) && (cmd >> 8) != 'A')
             return ot_kernel_ioctl(pi, cmd, data);
+        if ((cmd >> 8) != 'A' && s->drv == D_OTHER && ot_link_device(s->driver)) {
+            int32_t len = -1; /* the link driver's own (framing, raw mode) */
+            return driver_ioctl(p, cmd, data, -1, &len);
+        }
         return kEINVALErr;
     }
 }

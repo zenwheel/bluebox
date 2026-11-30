@@ -2879,9 +2879,9 @@ static void k_strqset(ppc_cpu *c)
     RETURN(0);
 }
 
-/* OTFindPortByDev(dev): the port a driver's device number is; none are
- * Open Transport's ports' drivers here. */
-static void k_OTFindPortByDev(ppc_cpu *c) { RETURN(0); }
+/* OTFindPortByDev(dev): the port of the link stream a module was opened
+ * on (a module below IP asks which port it is on). */
+static void k_OTFindPortByDev(ppc_cpu *c) { RETURN(ot_link_port_by_dev(R(0))); }
 
 /* OTDebugStr(str), OTDebugBreak(str): the module's message to the log. */
 static void k_debugstr(ppc_cpu *c)

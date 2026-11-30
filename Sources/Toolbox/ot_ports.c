@@ -230,6 +230,24 @@ static void guest_cstr(char *out, size_t size, gaddr a)
         get_str(out, size, a, size - 1);
 }
 
+/* A port's record kept in guest memory for the kernel's calls that hand
+ * one back (OTFindPortByDev): made once, kept up to date. */
+static gaddr port_recs[MAX_PORTS];
+
+gaddr ot_port_record_named(const char *name)
+{
+    ensure_scanned();
+    port_t *p = port_by_name(name);
+    if (!p)
+        return 0;
+    int i = (int)(p - ports);
+    if (!port_recs[i])
+        port_recs[i] = tb_NewPtr(kPortRecordSize, true, true);
+    if (port_recs[i])
+        put_port(port_recs[i], p);
+    return port_recs[i];
+}
+
 uint32_t ot_default_port_ref(void)
 {
     ensure_scanned();

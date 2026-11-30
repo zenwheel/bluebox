@@ -359,7 +359,7 @@ extension BlueBox {
             #expect(err(ot("OTStreamIoctl", echo, I_LINK, lower)) == -3221)
         }
 
-        @Test func linkDevicesAreHonest() {
+        @Test func linkDevicesAnswerDLPI() {
             setUp()
             let s = open("enet")
             let ctl = strbuf(room: 128), flags = block(4)
@@ -368,11 +368,13 @@ extension BlueBox {
             #expect(ot("OTStreamGetMessage", s, ctl, 0, flags) == 0)
             let ack = bytes(of: ctl) ?? []
             #expect(ack.count >= 76 && ack[3] == 0x03 && ack[19] == 0x04 && ack[63] == 0x02)
-            // DL_BIND_REQ for frames of a type: refused, as the host's raw network isn't to be had.
-            #expect(ot("OTStreamPutMessage", s, strbuf(long(1) + long(0x0800) + long(0) + long(0) + long(0)), 0, 1) == 0)
+            // DL_BIND_REQ for frames of a type: bound, on the simulated segment
+            // (OpenTransportNetworkTests has the rest).
+            #expect(ot("OTStreamPutMessage", s, strbuf(long(1) + long(0x0800) + long(0) + long(2) + long(0) + long(0)), 0, 1) == 0)
             #expect(ot("OTStreamGetMessage", s, ctl, 0, flags) == 0)
-            let nak = bytes(of: ctl) ?? []
-            #expect(nak.count == 16 && nak[3] == 0x05 && nak[7] == 0x01 && nak[11] == 0x04 && nak[15] == 13)
+            let bound = bytes(of: ctl) ?? []
+            #expect(bound.count == 32 && bound[3] == 0x04 && bound[6] == 0x08 && bound[30] == 0x08)
+            ot("OTStreamClose", s)
         }
 
         @Test func modulesOnEndpoints() {

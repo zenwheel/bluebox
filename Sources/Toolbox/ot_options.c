@@ -34,6 +34,7 @@
 enum {
     XTI_GENERIC = 0xFFFF, INET_IP = 0, INET_TCP = 6, INET_UDP = 0x11,
     ATK_DDP = 0x44445020, ATK_ATP = 0x41545020, ATK_ADSP = 0x41445350, ATK_ASP = 0x41535020, ATK_PAP = 0x50415020,
+    LNK_ENET = 0x454E4554,
 };
 enum {
     T_NEGOTIATE = 0x0004, T_CHECK = 0x0008, T_DEFAULT = 0x0010, T_CURRENT = 0x0080, T_ABSREQ = 0x8000,
@@ -43,7 +44,8 @@ enum {
 enum { OPT_HEADER = 16, MAX_OPT_VALUE = 40, MAX_STORED = 32 };
 
 /* Which providers an option applies to. */
-enum { K_TCP = 1, K_UDP = 2, K_DDP = 4, K_ATP = 8, K_ADSP = 16, K_PAP = 32, K_ASP = 64, K_ATALK = 124, K_INET = 3 };
+enum { K_TCP = 1, K_UDP = 2, K_DDP = 4, K_ATP = 8, K_ADSP = 16, K_PAP = 32, K_ASP = 64, K_ATALK = 124, K_INET = 3,
+       K_ENET = 128 };
 
 /* How a value reads and prints. */
 typedef enum { V_BOOL, V_BYTE, V_LONG, V_HOST, V_LINGER, V_KPALIVE, V_MCAST, V_BYTES } vtype;
@@ -115,6 +117,14 @@ static const optdef optdefs[] = {
     { ATK_ATP, 0x2112, "ATP_OPT_RELTIMER", "RelTimer", V_LONG, 4, K_ATP, false, false, Y(0, 0) },
     { ATK_ATP, 0x2113, "ATP_OPT_TRANID", "TranID", V_LONG, 4, K_ATP, false, false, Y(0, 0) },
     { ATK_PAP, 0x2120, "PAP_OPT_OPENRETRY", "OpenRetry", V_BOOL, 4, K_PAP, false, false, Y(0, 0) },
+    /* Ethernet endpoints (LNK_ENET): multicast addresses, what a datagram
+     * says of itself, raw frames, promiscuous mode (ot_link.c) */
+    { LNK_ENET, 0x1000, "OPT_ADDMCAST", "AddMulticast", V_BYTES, 6, K_ENET, false, true, Y(0, 0) },
+    { LNK_ENET, 0x1001, "OPT_DELMCAST", "DelMulticast", V_BYTES, 6, K_ENET, false, true, Y(0, 0) },
+    { LNK_ENET, 0x1002, "OPT_RCVPACKETTYPE", "RcvPacketType", V_BOOL, 4, K_ENET, false, false, Y(0, 0) },
+    { LNK_ENET, 0x1003, "OPT_RCVDESTADDR", "RcvDestAddr", V_BOOL, 4, K_ENET, false, false, Y(0, 0) },
+    { LNK_ENET, 0x1004, "OPT_SETRAWMODE", "SetRawMode", V_LONG, 4, K_ENET, false, false, Y(1, 0) },
+    { LNK_ENET, 0x1005, "OPT_SETPROMISCUOUS", "SetPromiscuous", V_LONG, 4, K_ENET, false, false, Y(0, 0) },
 };
 #define NOPTDEFS (sizeof optdefs / sizeof optdefs[0])
 
@@ -139,6 +149,7 @@ static uint32_t kind_mask(provider_kind k)
     case P_ADSP: return K_ADSP;
     case P_PAP: return K_PAP;
     case P_ASP: return K_ASP;
+    case P_ENET: return K_ENET;
     default: return 0;
     }
 }
@@ -231,6 +242,8 @@ static void default_value(const optdef *d, uint8_t *v)
  * lives only in the store). */
 static bool host_set(provider *p, const optdef *d, const uint8_t *v)
 {
+    if (p->kind == P_ENET) /* the link's own (ot_link.c) */
+        return d->level != LNK_ENET || ot_link_option(p, d->name, v, d->size);
     int fd = p->fd;
     if (fd < 0 || OT_ATALK(p))
         return true;

@@ -898,6 +898,9 @@ static const char *const native_libraries[] = {
     "OpenTptAppleTalkLib", "OTNtvUtilLib", "OTNativeClientLib", "OTConfigLib",
     /* the STREAMS kernel's, which a program's own STREAMS modules import */
     "OTKernelLib", "OTKernelUtilLib",
+    /* the Network Setup library (Mac OS 8.5 and 9's), the configuration
+     * database IPNetRouter and IPNetMonitor change (ot_netsetup.c) */
+    "CfgOpenTpt",
     /* the Apple Shared Library Manager's global, which its PowerPC glue
      * finds by this library's __gSLMGlobal (aslm_ppc.c) */
     "SLMGlobal",

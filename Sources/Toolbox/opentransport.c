@@ -110,6 +110,8 @@ static void close_provider(provider *p)
         ot_stream_close(p);
     else
         ot_kernel_close(i, true); /* the modules on an endpoint's stream */
+    if (p->kind == P_ENET)
+        ot_link_close(i);
     if (p->fd >= 0)
         close(p->fd);
     if (p->pending_fd >= 0)
@@ -151,6 +153,8 @@ void opentransport_reset(void)
     ot_68k_reset();
     ot_streams_reset();
     ot_config_reset();
+    ot_netsetup_reset();
+    ot_link_reset();
 }
 
 /* ---- Notifiers ---- */
@@ -201,6 +205,7 @@ void opentransport_poll(void)
     delivering = true;
     ot_ports_poll();
     ot_kernel_poll(); /* STREAMS modules' timers and service routines */
+    ot_link_poll();   /* frames from the other runs on the segment */
     for (int i = 0; i < providers_in_use(); i++)
         if (providers[i].used)
             poll_provider(&providers[i]);
@@ -471,6 +476,8 @@ static provider_kind kind_of(gaddr cfg)
     provider_kind k;
     if (ota_kind(s, &k))
         return k;
+    if (ot_link_endpoint_config(s))
+        return P_ENET;
     return strstr(s, "udp") ? P_UDP : P_TCP;
 }
 
@@ -481,6 +488,10 @@ void ot_put_info(gaddr info, provider_kind kind)
 {
     if (!info)
         return;
+    if (kind == P_ENET) {
+        ot_link_info(info);
+        return;
+    }
     if (kind >= P_DDP) {
         ota_info(info, kind);
         return;
@@ -510,15 +521,20 @@ static int open_endpoint(gaddr cfg, gaddr info, int32_t *err)
         *err = kOTOutOfMemoryErr;
         return -1;
     }
-    if (kind >= P_DDP) {
+    bool own = kind >= P_DDP; /* not a host socket */
+    if (kind == P_ENET) {
+        char s[256];
+        config_string(cfg, s);
+        *err = ot_link_ep_open(&providers[i], s);
+    } else if (own) {
         char s[256];
         config_string(cfg, s);
         *err = ota_open(&providers[i], s);
     } else
         providers[i].fd = make_socket(kind);
-    if (kind >= P_DDP ? *err != kOTNoError : providers[i].fd < 0) {
+    if (own ? *err != kOTNoError : providers[i].fd < 0) {
         close_provider(&providers[i]);
-        if (kind < P_DDP)
+        if (!own)
             *err = kOTOutOfMemoryErr;
         return -1;
     }
@@ -601,6 +617,10 @@ static void ot_AsyncOpenInternetServices(ppc_cpu *c)
     }                                                  \
     if (ot_tpi_endpoint(p)) {                          \
         ot_tpi_call(c, p, __func__);                   \
+        return;                                        \
+    }                                                  \
+    if (p->kind == P_ENET) {                           \
+        ot_link_call(c, p, __func__);                  \
         return;                                        \
     }
 
@@ -1934,6 +1954,7 @@ void ot_before_hibernate(void)
  * a process that hibernated); the state is left as it was. */
 void ot_close_sockets(void)
 {
+    ot_link_close_socket();
     for (int i = 0; i < MAX_PROVIDERS; i++) {
         provider *p = &providers[i];
         if (!p->used || OT_ATALK(p))
