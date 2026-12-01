@@ -198,6 +198,7 @@ typedef struct {
     int32_t result[2]; /* the file and scrap lists' answers (1: not asked) */
     uint8_t *list[2];
     uint32_t len[2];
+    bool power_mac; /* asked on a Power Mac: a safe-fat translator ran its PowerPC half */
 } kept_list;
 BB_HOST static char cache_dir[1024];
 BB_HOST static kept_list *kept;
@@ -301,8 +302,9 @@ static uint8_t *hex_in(const char *s, uint32_t *len)
 
 /* Lines of: "xlat1", type, subtype, manufacturer, the four stamps, then
  * for the file list and the scrap list its answer and its bytes in hex
- * ("-" for none), a field kept empty, and the file's path, separated by
- * tabs. */
+ * ("-" for none), "ppc" when asked on a Power Mac (a safe-fat translator
+ * answers from its PowerPC half there, with hints of its own) or empty,
+ * and the file's path, separated by tabs. */
 static void kept_load(void)
 {
     if (kept_loaded)
@@ -357,6 +359,7 @@ static void kept_load(void)
             k->result[i] = (int32_t)strtol(field[8 + 2 * i], NULL, 10);
             k->list[i] = hex_in(field[9 + 2 * i], &k->len[i]);
         }
+        k->power_mac = !strcmp(field[12], "ppc");
         snprintf(k->path, sizeof k->path, "%s", field[13]);
     }
     bb_host_free(text);
@@ -398,11 +401,15 @@ static void kept_save(void)
             for (uint32_t b = 0; b < k->len[j]; b++)
                 fprintf(f, "%02X", k->list[j][b]);
         }
-        fprintf(f, "\t\t%s\n", k->path);
+        fprintf(f, "\t%s\t%s\n", k->power_mac ? "ppc" : "", k->path);
     }
     if (fclose(f) || rename(tmp, path))
         remove(tmp);
 }
+
+/* Whether the run is a Power Mac's, where a safe-fat translator (MacLinkPlus
+ * 9's) runs its PowerPC code. */
+static bool power_mac(void) { return gestalt_value(fourcc("sysa"), 1) == 2; }
 
 /* The kept lists of a translator, if its file hasn't changed since. */
 static kept_list *kept_find(const char *path, uint32_t type, uint32_t sub, uint32_t manu, const int64_t stamp[4])
@@ -411,7 +418,8 @@ static kept_list *kept_find(const char *path, uint32_t type, uint32_t sub, uint3
         return NULL;
     kept_load();
     for (int i = 0; i < nkept; i++)
-        if (!strcmp(kept[i].path, path) && kept[i].type == type && kept[i].sub == sub && kept[i].manu == manu)
+        if (!strcmp(kept[i].path, path) && kept[i].type == type && kept[i].sub == sub && kept[i].manu == manu &&
+            kept[i].power_mac == power_mac())
             return memcmp(kept[i].stamp, stamp, sizeof kept[i].stamp) ? NULL : &kept[i];
     return NULL;
 }
@@ -426,7 +434,8 @@ static void kept_store(const char *path, uint32_t type, uint32_t sub, uint32_t m
         kept = bb_host_calloc(MAX_KEPT, sizeof *kept);
     kept_list *k = NULL;
     for (int i = 0; i < nkept && !k; i++)
-        if (!strcmp(kept[i].path, path) && kept[i].type == type && kept[i].sub == sub && kept[i].manu == manu)
+        if (!strcmp(kept[i].path, path) && kept[i].type == type && kept[i].sub == sub && kept[i].manu == manu &&
+            kept[i].power_mac == power_mac())
             k = &kept[i];
     if (!k) {
         if (nkept >= MAX_KEPT)
@@ -440,6 +449,7 @@ static void kept_store(const char *path, uint32_t type, uint32_t sub, uint32_t m
     k->type = type;
     k->sub = sub;
     k->manu = manu;
+    k->power_mac = power_mac();
     memcpy(k->stamp, stamp, sizeof k->stamp);
     for (int j = 0; j < 2; j++) {
         k->result[j] = result[j];

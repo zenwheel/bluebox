@@ -2029,11 +2029,14 @@ static const char *mode_name(void)
 /* Inactive: the programs' transition queue told, the link closed and
  * everything on it forgotten; Active: the mode it had, the link opened
  * again when .MPP is. */
+enum { ATALK_VERSION = 0x3A138000 };
+
 const char *appletalk_set_active(bool on)
 {
     if (on && !mode) {
         mode = mode_on ? mode_on : 1;
         gestalt_set(fourcc("atlk"), 58);
+        gestalt_set(fourcc("atkv"), ATALK_VERSION);
     } else if (!on && mode) {
         if (opened)
             at_transition_event(2 /* ATTransClose */, 0, false, 0);
@@ -2061,6 +2064,7 @@ const char *appletalk_set_active(bool on)
         mode_on = mode;
         mode = 0;
         gestalt_set(fourcc("atlk"), 0);
+        gestalt_delete(fourcc("atkv"));
     }
     return mode_name();
 }
@@ -2105,8 +2109,12 @@ void appletalk_reset(void)
     wr16(readers + 12, 0x4EF9); /* JMP rr */
     wr32(readers + 14, rr);
     wr8(LM_PortBUse, 0xFF);
-    if (mode)
-        gestalt_set(fourcc("atlk"), 58); /* AppleTalk 58, as System 7.5 had */
+    /* AppleTalk 58, as System 7.5 had; 'atkv' its version as a NumVersion
+     * (58.1.3), which the Remote Access client asks before it starts */
+    if (mode) {
+        gestalt_set(fourcc("atlk"), 58);
+        gestalt_set(fourcc("atkv"), ATALK_VERSION);
+    }
     ntransition = 0;
     gaddr lap = tb_NewPtr(8, true, true);
     wr16(lap, 0x4E75);      /* RTS: the manager's own entry */

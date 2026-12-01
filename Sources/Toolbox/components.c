@@ -252,8 +252,11 @@ static gaddr thng_platform_entry(gaddr h)
     uint32_t n = rd32(rd32(h) + thng_count);
     if (n > 16 || tb_GetHandleSize(h) < (int32_t)(thng_platforms + n * thng_platform_size))
         return 0;
+    /* A Power Mac's Component Manager took a component's PowerPC code
+     * whoever called it (a 68k program's run on one too: power-mac). */
+    bool ppc_first = g_ppc_mode || gestalt_value(fourcc("sysa"), 1) == 2;
     for (int pass = 0; pass < 2; pass++) {
-        bool want_ppc = g_ppc_mode != (pass == 1);
+        bool want_ppc = ppc_first != (pass == 1);
         for (uint32_t i = 0; i < n; i++) {
             gaddr pi = rd32(h) + thng_platforms + i * thng_platform_size;
             int16_t platform = (int16_t)rd16(pi + 10);
@@ -276,10 +279,36 @@ static gaddr thng_platform_entry(gaddr h)
 /* A 'thng' resource: ComponentDescription, then ResourceSpecs (type, id)
  * for the code, name, info string and icon; an extended one, the code for
  * each platform after them. */
+/* Whether a component's code has PowerPC code a Power Mac would run: a
+ * PowerPC platform entry, or 68k code with a fragment in it (safe-fat,
+ * MacLinkPlus 9's Easy Open translator, which runs its 68k half on a 68k
+ * Mac and wants its 68k translators there). */
+static bool thng_has_powerpc(gaddr h)
+{
+    gaddr p = rd32(h);
+    uint32_t n = tb_GetHandleSize(h) >= thng_platforms && (rd32(p + thng_regflags) & componentHasMultiplePlatforms)
+                     ? rd32(p + thng_count) : 0;
+    for (uint32_t i = 0; i < n && i < 16; i++)
+        if ((int16_t)rd16(rd32(h) + thng_platforms + i * thng_platform_size + 10) == gestaltPowerPC)
+            return true;
+    gaddr code = tb_GetResource((int32_t)rd32(rd32(h) + 20), (int16_t)rd16(rd32(h) + 24));
+    if (!code || !rd32(code))
+        return false;
+    int32_t len = tb_GetHandleSize(code);
+    for (int32_t i = 0; i + 8 <= len; i += 2)
+        if (rd32(rd32(code) + (uint32_t)i) == 0x4A6F7921u && rd32(rd32(code) + (uint32_t)i + 4) == 0x70656666u)
+            return true; /* "Joy!peff" */
+    return false;
+}
+
 static uint32_t register_thng(gaddr h, int16_t resfile)
 {
     if (!h || !rd32(h))
         return 0;
+    /* A 68k program's run on a 68k Mac: what a Power Mac would run of the
+     * component is said, with the setting that gives it */
+    if (!g_ppc_mode && gestalt_value(fourcc("sysa"), 1) != 2 && thng_has_powerpc(h))
+        tb_option_hint("power-mac", "on", "a component installed has PowerPC code, which a Power Mac runs");
     gaddr entry = thng_platform_entry(h);
     if (!entry) {
         gaddr p = rd32(h);

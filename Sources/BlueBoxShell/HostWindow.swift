@@ -1710,6 +1710,11 @@ final class ClassicItemsView: NSView {
         withUnsafeBytes(of: it.title) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
+    static func choices(_ it: machine_file_item) -> [String] {
+        withUnsafeBytes(of: it.choices) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
     static func icon(_ it: machine_file_item) -> NSImage {
         // A plain ICON has no mask: its inside is white, found by filling
         // the clear pixels reachable from the edge (those stay transparent).
@@ -1750,6 +1755,22 @@ final class ClassicItemsView: NSView {
             f.target = self
             f.action = #selector(edited(_:))
             view = f
+        case Int(MACHINE_ITEM_POPUP):
+            // the label, then the menu, in the control's rectangle
+            let p = NSPopUpButton(frame: .zero, pullsDown: false)
+            p.addItems(withTitles: Self.choices(it))
+            p.target = self
+            p.action = #selector(chose(_:))
+            if title.isEmpty {
+                view = p
+            } else {
+                let label = NSTextField(labelWithString: title)
+                let row = NSStackView(views: [label, p])
+                row.orientation = .horizontal
+                row.spacing = 6
+                p.tag = Int(it.item)
+                view = row
+            }
         case Int(MACHINE_ITEM_ICON):
             let iv = NSImageView(image: Self.icon(it))
             iv.imageScaling = .scaleNone
@@ -1788,7 +1809,10 @@ final class ClassicItemsView: NSView {
             if it.kind == Int32(MACHINE_ITEM_IMAGE), let iv = v as? NSImageView, let img = Self.image(it) {
                 iv.image = img
             }
-            if let b = v as? NSButton {
+            if let p = (v as? NSPopUpButton) ?? (v as? NSStackView)?.views.compactMap({ $0 as? NSPopUpButton }).first {
+                if Int(it.value) >= 1, Int(it.value) <= p.numberOfItems { p.selectItem(at: Int(it.value) - 1) }
+                p.isEnabled = it.enabled
+            } else if let b = v as? NSButton {
                 b.state = it.value != 0 ? .on : .off
                 b.isEnabled = it.enabled
                 if b.title != Self.title(it) { b.title = Self.title(it) }
@@ -1808,6 +1832,14 @@ final class ClassicItemsView: NSView {
     }
 
     @objc func clicked(_ sender: NSButton) { hit(Int16(sender.tag), text: nil) }
+    @objc func chose(_ sender: NSPopUpButton) {
+        let result = machine_file_item_choose(Int16(sender.tag), Int32(sender.indexOfSelectedItem + 1))
+        var states = [machine_file_item](repeating: machine_file_item(), count: 16)
+        let n = Int(machine_file_items(&states, 16))
+        refresh(Array(states.prefix(n)))
+        if result == 1 { panel?.ok(nil) }
+        if result == 2 { panel?.cancel(nil) }
+    }
     @objc func edited(_ sender: NSTextField) { hit(Int16(sender.tag), text: sender.stringValue) }
 }
 #endif

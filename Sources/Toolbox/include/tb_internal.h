@@ -410,6 +410,8 @@ uint32_t gestalt_value(uint32_t selector, uint32_t fallback);
  * a request answered with a host path, and a filter of its own for the
  * files an open panel offers (true hides; NULL for none). */
 bool stdfile_request(machine_file_request *rq, char *path, size_t pathsize);
+bool stdfile_save_with_popup(const char *prompt, const char *default_name, const char *label, const char *choices,
+                             int *choice, char *path, size_t pathsize);
 void stdfile_set_filter(bool (*fn)(const char *path));
 
 /* ---- File Manager ---- */

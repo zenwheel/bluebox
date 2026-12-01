@@ -181,7 +181,15 @@ and every run uses them from then on:
 ```sh
 bluebox fonts                                   # the fonts every run has
 bluebox fonts import "System 7.5.3 Disk.img"    # raw, Disk Copy or .dmg, gzipped too
+bluebox fonts import "Mac OS 8.1.iso"           # a CD image of Mac OS 8 or 8.1
 ```
+
+Mac OS 8's Chicago and Charcoal are TrueType alone, their bitmaps (Chicago
+12, Geneva 9 and 12, Monaco 9) in the System file: the import puts each
+of those strikes into its family's suitcase, so Chicago 12 is Apple's
+bitmap; other sizes, and Charcoal, are drawn from the outlines (without
+their hinting instructions, so small sizes are a little softer than on a
+Mac).
 
 ### The shell
 
@@ -218,6 +226,7 @@ Some useful options for `run`:
 | `--depth 1\|2\|4\|8\|16\|32` | Screen depth. Older games often want 8. |
 | `--scale 1\|1.5\|2\|3` | Make classic windows bigger on modern displays. |
 | `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
+| `--power-mac` | Run a 68k program on a Power Mac: Gestalt says PowerPC, Mixed Mode and the Code Fragment Manager are there, and the PowerPC code of what it uses (components such as MacLinkPlus 9's Easy Open translator, fat extensions, code fragments) runs beside its 68k code, both processors in one run, as on a Power Mac; it sees what PowerPC programs see (Mac OS 9.2.2). `bluebox set <app> power-mac on` keeps it; a 68k Mac (a Quadra) otherwise. |
 | `--powerpc g4\|g3` | The PowerPC processor: a G4 by default, with AltiVec (the vector unit), whose instructions the JIT translates to the host's own vector instructions, so G4 code (G4TimeDemo, SoundJam MP, PlayerPRO G4) takes its fast paths at speed; or a G3, without, for a program whose G4 path goes wrong (`bluebox set <app> powerpc g3`). |
 | `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT (on Apple silicon), as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
 | `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
@@ -260,7 +269,7 @@ bluebox set "Star Chaos"                   # show them
 | Settings | What they are |
 |---|---|
 | `depth`, `scale`, `appearance`, `highlight`, `display`, `screen` | [The screen and windows](#the-screen-and-windows) |
-| `cpu`, `powerpc`, `fpu`, `addressing`, `timing`, `jit` | The processor ([run options](#run-options), [speed](#speed)) |
+| `cpu`, `powerpc`, `power-mac`, `fpu`, `addressing`, `timing`, `jit` | The processor ([run options](#run-options), [speed](#speed)) |
 | `system`, `carbonlib`, `quicktime` | [The versions a program sees](#the-versions-a-program-sees) |
 | `extensions`, `shared-heap` | [Programs side by side](#apples-finder-and-programs-side-by-side) |
 | `grace-area` | [Finding what damages a heap](#finding-what-damages-a-heap) |
@@ -1385,6 +1394,29 @@ comes round to that page, about every 2 minutes 50):
 bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops
 ```
 
+Apple's MoviePlayer 2.5 (Mac OS 8.1's, in its CD's Installation Tome, with
+sample movies in "CD Extras/MoviePlayer Extras") plays, edits and saves
+movies: its controller has the speaker (click for the volume slider,
+shift- or option-click to mute), play, the time slider and the step
+buttons, and the keys QuickTime gave it (space plays and pauses, the
+left and right arrows step, option with them goes to the start or the
+end, up and down change the volume); Edit's Copy and Paste move a
+selection (Select All, Copy, New, Paste makes a new movie of it); Save
+keeps the changes in the movie's own file, Save As makes a new one
+(self-contained or not); Export's dialog has an "Export:" pop-up of
+what the movie can be made into (a QuickTime movie, AIFF, Wave, a
+picture, text, MIDI), and a file name ending in one's extension
+(`.aif`, `.wav`, `.pct`, `.txt`, `.mid`) picks it:
+
+```sh
+bluebox run MoviePlayer "QT Clock - 30fps"
+bluebox run MoviePlayer BACH1.MOV --headless --file-answer ~/Desktop/bach.mid \
+    --keys "wait:60000000,return,wait:30000000,menu:129/8,wait:50000000"
+```
+
+Pop-up menus a program puts in its Standard File dialogs show beside the
+host's panel too.
+
 A movie track (QuickTime 5's movie in a movie) shows its child movie, a
 file beside the parent named by a URL or an alias, looped or clipped as
 the track says.
@@ -1604,9 +1636,19 @@ screen (Continue Translation); Next goes on to the next document.
 
 MacLinkPlus's Easy Open translations into other programs work as
 MacLinkPlus 8.1's do (above). Blue Box runs a 68k program as a 68k Mac,
-where MacLinkPlus for Easy Open needs its 68k translators: for 68k programs
-(SimpleText, say) choose Custom Install and "MacLinkPlus for 68k
-Macintosh". FileView
+where MacLinkPlus for Easy Open takes its 68k half and needs its 68k
+translators. Either choose Custom Install and "MacLinkPlus for 68k
+Macintosh", or keep the Power Mac install and run the 68k program on a
+Power Mac (the `power-mac` setting), where the same component runs its
+PowerPC half with the Power Mac translators, beside the program's 68k
+code, as on a Power Mac:
+
+```sh
+bluebox set SimpleText power-mac on      # or bluebox run SimpleText "Planet List" --power-mac
+```
+
+A 68k program's run that finds such a component installed says so when
+it ends (`try bluebox set SimpleText power-mac on`). FileView
 opens any kind of document, and is given each as it is, never translated
 first (its `translate-documents` setting is off; `bluebox set <app>
 translate-documents off` does the same for another viewer that opens

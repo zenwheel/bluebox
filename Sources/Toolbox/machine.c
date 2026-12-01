@@ -848,11 +848,13 @@ bool machine_add_resource_file(const char *path, char *err, size_t errlen)
     mac_file mf;
     if (!appledouble_read(path, &mf, err, errlen))
         return false;
-    /* Only fonts: a System file's code resources must not shadow ours. */
-    static const uint32_t font_types[] = { 0x464F4E44 /* FOND */, 0x4E464E54 /* NFNT */, 0x464F4E54 /* FONT */ };
+    /* Only fonts: a System file's code resources must not shadow ours.
+     * Outlines too: Mac OS 8's Chicago and Charcoal are TrueType alone. */
+    static const uint32_t font_types[] = { 0x464F4E44 /* FOND */, 0x4E464E54 /* NFNT */, 0x464F4E54 /* FONT */,
+                                           0x73666E74 /* sfnt */ };
     uint8_t *fonts;
     size_t flen;
-    bool ok = rsrc_filter(mf.rsrc, mf.rsrc_len, font_types, 3, &fonts, &flen, err, errlen);
+    bool ok = rsrc_filter(mf.rsrc, mf.rsrc_len, font_types, 4, &fonts, &flen, err, errlen);
     mac_file_free(&mf);
     if (!ok)
         return false;
@@ -962,6 +964,9 @@ static void run_converter(cpu68k *c, uint16_t tw)
 
 static bool prefer_ppc;
 void machine_set_prefer_ppc(bool on) { prefer_ppc = on; }
+BB_HOST static bool power_mac_68k; /* a setting, given again at each launch */
+void machine_set_power_mac(bool on) { power_mac_68k = on; }
+bool machine_power_mac(void) { return power_mac_68k; }
 bool machine_prefers_ppc(void) { return prefer_ppc; }
 
 BB_HOST static bool jit_on;
@@ -1320,7 +1325,7 @@ bool machine_launch(const char *app_path, char *err, size_t errlen)
      * for the PowerPC one.  Other 68k programs keep seeing a Quadra. */
     char name[32];
     snprintf(name, sizeof name, "%.*s", rd8(LM_CurApName), (const char *)gptr(LM_CurApName + 1));
-    if (is_installer(name, g_app_creator, app_path))
+    if (is_installer(name, g_app_creator, app_path) || power_mac_68k)
         gestalt_powerpc();
     cfm_reset();
     uint32_t a5;

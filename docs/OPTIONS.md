@@ -21,12 +21,14 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
 | quicktime | `bluebox set <app> quicktime <value>` | unless a quicktime setting or --gestalt qtim= chooses one (4.1.2) |
 | translate-documents | `bluebox set <app> translate-documents <value>` | unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first) |
+| power-mac | `bluebox set <app> power-mac <value>` | unless a power-mac setting or --power-mac chooses (on: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own) |
 
 ## Programs
 
 | Program | Creator | Version | Option | Value | Why |
 | --- | --- | --- | --- | --- | --- |
 | 3D Molecules 0.1 | `MOL∆` | any | machine | plus | its offscreen bitmaps are NewPtr(21888), the Plus's screen, and the one it draws into is the screen's row bytes times its rows in 16 bits, NewPtr(0) on a 1024 by 768 screen: EraseRect went over the heap |
+| Apple System Profiler 1.2.1 (Mac OS 8.1's) | `prfc` | any | system | 8.1 | "requires Mac OS version 7.5.2 or later" and quits |
 | BBEdit Lite 6.1 for OS X | `R*ch` named "BBEdit Lite 6.1 for OS X" | any | system | 10.1 | a Carbon program that "requires Mac OS X" and quits below it; as 10.1 it runs on CarbonLib's calls (its Mac OS 9 copy beside it is another program) |
 | Beyond The Wall (1996) | `PJ93` named "Wall4" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
 | Beyond The Wall (1996) | `PJ93` named "Wall5" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
@@ -42,6 +44,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |
 | File List+ 1.0b1 (1991) | `FILI` | any | addressing | 24 | its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its stack |
+| Find File 1.1.3 (Mac OS 8.1's) | `fndf` | any | system | 8.1 | below 7.5 it warns it "was not designed to work on earlier systems" and then reports error -5550 |
 | Finder 8.0 to 9.2 | `MACS` type `FNDR` | 8.0- | appearance | platinum | Mac OS 8's and 9's Finders were drawn in the Appearance Manager's Platinum, which their windows, list views and About This Computer are laid out for |
 | Firefall Demo 1.0b (1995) | `FirE` | any | grace-area | 32 | its demo's 'snd ' resources are empty, and it writes a sample rate 28 bytes into each |
 | GestLabXCapt 1.0 | `gLaß` | any | system | 10.1 | "GestLabXCapt requires Mac OS X" and quits; as 10.1 it captures the screen and asks where to save it |
@@ -61,6 +64,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | MazeWars (1986) | `????` named "MazeWars" | any | machine | plus | its AppleTalk calls return through MOVE SR,-(SP) and RTE, a 68000's frame; a later processor's RTE takes a format word more, and it jumped to an address in a register it had just popped wrongly |
 | Mille Bornes | `&Mil` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Nanosaur | `NanO` | any | rave-engine | ati | fog only with ATI's engine, else its terrain ends at a hard edge, and alert 401 |
+| Note Pad 7.5 (Mac OS 8.1's) | `npdt` | 7.5- | system | 8.1 | Mac OS 8.1's Note Pad stops with "requires System 7.5" below it |
 | Oh No! More Lemmings | `Psod` | any | depth | 8 (when not at 1, 2, 4, 8) | takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel into 32-bit buffers, past their ends |
 | Orion 1.82 (1988) | `RPM*` | any | machine | se | takes the port InitWindows leaves current for a GrafPort; with Color QuickDraw that is the colour port, and the bitmap it builds from the pixel map's handle sent it clearing all of memory |
 | PaintScroll 1.0 (1986) | `SP  ` | any | machine | plus | draws on the Plus's 512×342 one-bit screen itself, rows of 64 bytes from ScrnBase |
@@ -70,6 +74,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Russian Spell Check 6.65 (1997) | `CASP` | any | addressing | 32 | stores past a 64-byte block of its globals, over the next block's header: harmless in a 32-bit heap, over the block's size in a 24-bit one |
 | S.C. Out | `KIRI` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Sail Away | `SAIL` | any | depth | 8 (when not at 1, 2, 4, 8) | depth × 3600 in 16-bit arithmetic overflows (TRAPV) above 8 bits |
+| Scrapbook 7.5 (Mac OS 8.1's) | `sbkt` | 7.5- | system | 8.1 | Mac OS 8.1's Scrapbook stops with "requires System 7.5" below it |
 | Slider | `RWπ=` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Solarian II | `ßø¬¢` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Space Gypsy | `∆nL∫` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |

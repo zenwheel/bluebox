@@ -162,6 +162,11 @@ func usage() -> Never {
           --ppc      run a fat application's PowerPC code (the default; PowerPC-only ones
                      always run it)
           --68k      run a fat application's 68k code (as a cpu setting of 68020 or 68040 does)
+          --power-mac  a 68k program runs on a Power Mac: Mixed Mode and the Code Fragment
+                     Manager are there, and the PowerPC code of what it uses (components,
+                     fat extensions such as MacLinkPlus 9's Easy Open translator) runs beside
+                     its own; it sees what PowerPC programs see (Mac OS 9.2.2). --no-power-mac
+                     a 68k Mac (the default)
           --jit      translate 68k and PowerPC code to host code (the default on arm64),
                      keeping translations in ~/Library/Caches/Blue Box/JIT between runs;
                      --no-jit: interpret it.  Without either, BLUEBOX_JIT=1 or 0, else
@@ -415,6 +420,7 @@ func usage() -> Never {
                 [quicktime V|default] [camera on|off|default]
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default] [translate-documents on|off|default]
+                [power-mac on|off|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default]
                 [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
@@ -464,6 +470,7 @@ func usage() -> Never {
           translate-documents off gives a program that opens any kind of document
           each one as it is rather than translated first by Easy Open's
           translators (DataViz FileView has it off unless set otherwise).
+          power-mac on runs a 68k program on a Power Mac (as --power-mac does).
           --default sets them for every application without its own (bluebox set
           --default scale 2 doubles every classic window).  The Internet settings
           are Internet Config's preferences, which programs that use it read: bluebox
@@ -892,6 +899,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var screenshot: String?
     var screenDepth: Int32?
     var preferPPC: Bool? /* nil: the application's setting */
+    var powerMacOption: Bool? /* --power-mac, --no-power-mac; nil: the settings' */
     var useJIT: Bool? /* nil: BLUEBOX_JIT, else the settings, else jitByDefault */
     var jitCache: String? /* nil: the default folder, "": none */
     var pretranslate = false /* bluebox pretranslate: translate the program ahead of time, don't run it */
@@ -1049,6 +1057,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
             headless = true
         case "--ppc": preferPPC = true
         case "--68k": preferPPC = false
+        case "--power-mac": powerMacOption = true
+        case "--no-power-mac": powerMacOption = false
         case "--depth":
             i += 1
             guard i < args.count, let d = Int32(args[i]), [1, 2, 4, 8, 16, 32].contains(d) else {
@@ -1438,6 +1448,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
     } else {
         machine_set_translate_documents(true, false)
     }
+    // A 68k program on a Power Mac: as asked, else set, else known to want it.
+    machine_set_power_mac(powerMacOption ?? saved.powerMac ?? (requiredPowerMac(application: app) == "on"))
     // Grace areas: as chosen, else what the program is known to need, else the default.
     if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
         machine_set_heap_grace(Int32(g), true)

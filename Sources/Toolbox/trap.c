@@ -414,6 +414,19 @@ static void dispatch_native(cpu68k *c, uint16_t tw)
         c->d[0] = (uint32_t)(int32_t)paramErr;
         return;
     }
+    if (!s && d->trap == 0xABED && (c->d[0] & 0xFF00)) {
+        /* A Drag Manager selector it hasn't (a private one: Mac OS 8.1's
+         * File Assistant calls $C301 at start-up): the arguments' words in
+         * D0's high byte's low six bits, as the public selectors' glue has
+         * them, taken off the stack, and paramErr for the OSErr result. */
+        LOGF(LOG_UNIMPL, "DragDispatch: selector $%04X at %08X not there: paramErr\n", c->d[0] & 0xFFFF, c->op_pc);
+        uint32_t ret = cpu_pop32(c);
+        c->a[7] += ((c->d[0] >> 8) & 0x3F) * 2;
+        wr16(c->a[7], (uint16_t)(int16_t)paramErr);
+        cpu_push32(c, ret);
+        c->d[0] = (uint32_t)(int32_t)paramErr;
+        return;
+    }
     if (!s) {
         cpu_halt(c, "%s: unknown selector %d (0x%X) at %08X", d->name, sel, (unsigned)sel, c->op_pc);
         return;

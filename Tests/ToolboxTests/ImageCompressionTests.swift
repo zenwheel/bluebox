@@ -116,6 +116,38 @@ extension BlueBox {
             tb_DisposeGWorld(port)
         }
 
+        /// A compressed picture's bitmap version after its image (MoviePlayer
+        /// 2.5's About picture: Photo-JPEG, then a 1-bit copy over the same
+        /// rectangle for Macs without QuickTime) isn't drawn over it.
+        @Test func aCompressedPicturesBitmapVersionIsLeftOut() {
+            launchTestApp()
+            _ = initToolbox()
+            let port = gworld()
+            var bytes: [UInt8] = [0, 0] + [0, 0, 0, 0, 0, 20, 0, 20] + [0x00, 0x11, 0x02, 0xFF]
+                + [0x0C, 0x00] + [UInt8](repeating: 0, count: 24) + [0x82, 0x00]
+            func be32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8(v >> (24 - 8 * UInt32($0)) & 0xFF) } }
+            var body: [UInt8] = [0, 0] + be32(0x10000) + be32(0) + be32(0) + be32(0) + be32(0x10000) + be32(0)
+                + be32(2 << 16) + be32(2 << 16) + be32(0x4000_0000)
+            body += be32(0) + [UInt8](repeating: 0, count: 8) + [0, 0]
+            body += [0, 0, 0, 0, 0, 2, 0, 2] + be32(0) + be32(0)
+            let d = tb_NewPtr(86, false, true)
+            describe(d)
+            body += (0..<86).map { rd8(d + UInt32($0)) } + pixels.flatMap(be32)
+            bytes += be32(UInt32(body.count)) + body
+            if bytes.count % 2 == 1 { bytes.append(0) }
+            // BitsRect: a black bitmap the size of the picture, copied over it
+            bytes += [0x00, 0x90, 0x00, 0x04] + [0, 0, 0, 0, 0, 20, 0, 32]
+                + [0, 0, 0, 0, 0, 20, 0, 20] + [0, 0, 0, 0, 0, 20, 0, 20] + [0, 0]
+                + [UInt8](repeating: 0xFF, count: 4 * 20)
+            bytes += [0x00, 0xFF]
+            let pic = tb_NewHandle(Int32(bytes.count), false, true)
+            for (i, b) in bytes.enumerated() { wr8(rd32(pic) + UInt32(i), b) }
+            tb_DrawPicture(pic, rect(0, 0, 20, 20))
+            #expect(pixel(2, 2) == (0xFFFF, 0, 0))
+            #expect(pixel(10, 10) == (0xFFFF, 0xFFFF, 0xFFFF))
+            tb_DisposeGWorld(port)
+        }
+
         // ---- Compression ----
 
         let raw: UInt32 = 0x7261_7720, rle: UInt32 = 0x726C_6520, jpeg: UInt32 = 0x6A70_6567, mjpb: UInt32 = 0x6D6A_7062

@@ -31,6 +31,15 @@ static struct {
     gaddr filter_proc; /* the dialog's event filter: ModalFilterYDProc */
 } session;
 
+/* A pop-up of our own beside the panel (no classic dialog): QuickTime's
+ * export dialog's choice of exporter.  Its item is 1. */
+static struct {
+    bool on;
+    int value, count;
+    char label[64];
+    char choices[1024];
+} own_popup;
+
 /* The application's file filter for an open panel: FileFilterProc(pb), or
  * with yourDataPtr for CustomGetFile.  True hides the file. */
 static struct {
@@ -190,8 +199,36 @@ static uint8_t *cutout(int slot, qrect q, qrect port)
     return c;
 }
 
+/* A menu's items, UTF-8, one a line. */
+static void menu_choices(gaddr menu, char *out, size_t size)
+{
+    out[0] = 0;
+    gaddr text = mm_scratch_ptr(256, true);
+    int n = menu && rd32(menu) ? tb_CountMItems(menu) : 0;
+    size_t at = 0;
+    for (int i = 1; i <= n && at + 2 < size; i++) {
+        tb_GetMenuItemText(menu, (int16_t)i, text);
+        char item[256];
+        utf8_from_pstr(text, item, sizeof item);
+        at += (size_t)snprintf(out + at, size - at, "%s%s", i > 1 ? "\n" : "", item);
+    }
+    tb_DisposePtr(text);
+}
+
 static int session_items(machine_file_item *out, int max)
 {
+    if (own_popup.on && max > 0) {
+        machine_file_item *it = &out[0];
+        memset(it, 0, sizeof *it);
+        it->item = 1;
+        it->kind = MACHINE_ITEM_POPUP;
+        it->enabled = it->visible = true;
+        it->rect = (mprect){ 0, 0, 20, 300 };
+        it->value = (int16_t)own_popup.value;
+        snprintf(it->title, sizeof it->title, "%s", own_popup.label);
+        snprintf(it->choices, sizeof it->choices, "%s", own_popup.choices);
+        return 1;
+    }
     if (!session.dialog)
         return 0;
     gaddr d = session.dialog;
@@ -221,9 +258,15 @@ static int session_items(machine_file_item *out, int max)
         gaddr hh = rd32(h);
         if (base & ctrlItem) {
             int kind = base & 3;
-            if (kind == 3)
-                continue; /* resource controls (pop-ups): not shown */
-            it->kind = kind == 0 ? MACHINE_ITEM_BUTTON : kind == 1 ? MACHINE_ITEM_CHECKBOX : MACHINE_ITEM_RADIO;
+            ctl_info *ci = kind == 3 ? ctl_find(hh) : NULL;
+            if (kind == 3 && !(ci && (ci->cdef == 63 || ci->cdef == 25) && tb_GetControlPopupMenuHandle(hh)))
+                continue; /* other resource controls: not shown */
+            if (kind == 3) { /* a pop-up menu: its items, the chosen one */
+                it->kind = MACHINE_ITEM_POPUP;
+                menu_choices(tb_GetControlPopupMenuHandle(hh), it->choices, sizeof it->choices);
+            } else {
+                it->kind = kind == 0 ? MACHINE_ITEM_BUTTON : kind == 1 ? MACHINE_ITEM_CHECKBOX : MACHINE_ITEM_RADIO;
+            }
             it->value = tb_GetControlValue(hh);
             tb_GetControlTitle(hh, text);
             gaddr cp = rd32(hh);
@@ -300,6 +343,58 @@ void machine_file_idle(void)
         }
     }
     call_hook(sfHookNullEvent);
+}
+
+int machine_file_item_choose(int16_t item, int value)
+{
+    if (own_popup.on && item == 1) {
+        if (value >= 1 && value <= own_popup.count)
+            own_popup.value = value;
+        return 0;
+    }
+    if (!session.dialog)
+        return 0;
+    gaddr h = tb_NewPtr(4, false, true), type = tb_NewPtr(2, false, true), r = tb_NewPtr(8, false, true);
+    tb_GetDialogItem(session.dialog, item, type, h, r);
+    if ((rd16(type) & 0x7F) == (ctrlItem | 3) && rd32(h)) {
+        gaddr saved = qd_port();
+        tb_SetPort(session.dialog);
+        tb_SetControlValue(rd32(h), (int16_t)value);
+        tb_SetPort(saved);
+    }
+    tb_DisposePtr(r);
+    tb_DisposePtr(type);
+    tb_DisposePtr(h);
+    return machine_file_item_hit(item, NULL);
+}
+
+/* A save panel with a pop-up of our own (label, choices one a line, the
+ * one chosen first): true with the path and the choice (from 1) unless
+ * cancelled. */
+bool stdfile_save_with_popup(const char *prompt, const char *default_name, const char *label, const char *choices,
+                             int *choice, char *path, size_t pathsize)
+{
+    machine_file_request rq;
+    memset(&rq, 0, sizeof rq);
+    rq.save = true;
+    snprintf(rq.prompt, sizeof rq.prompt, "%s", prompt);
+    snprintf(rq.default_name, sizeof rq.default_name, "%s", default_name);
+    for (char *c = rq.default_name; *c; c++)
+        if (*c == '/')
+            *c = ':';
+    memset(&own_popup, 0, sizeof own_popup);
+    own_popup.on = true;
+    own_popup.value = *choice;
+    own_popup.count = 1;
+    for (const char *c = choices; *c; c++)
+        own_popup.count += *c == '\n';
+    snprintf(own_popup.label, sizeof own_popup.label, "%s", label);
+    snprintf(own_popup.choices, sizeof own_popup.choices, "%s", choices);
+    rq.nitems = session_items(rq.items, 16);
+    bool ok = stdfile_request(&rq, path, pathsize);
+    *choice = own_popup.value;
+    memset(&own_popup, 0, sizeof own_popup);
+    return ok;
 }
 
 int machine_file_item_hit(int16_t item, const char *text)

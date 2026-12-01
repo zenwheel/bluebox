@@ -689,7 +689,7 @@ static void show_image(image *img, qrect src, qrect dst, int mode, const hrgn *m
 }
 
 /* BitsRect, BitsRgn, PackBitsRect, PackBitsRgn, DirectBitsRect, DirectBitsRgn. */
-static void bits_op(reader *r, const mapping *m, int op)
+static void bits_op(reader *r, const mapping *m, int op, bool draw)
 {
     bool direct = op == 0x9A || op == 0x9B, rgn = op & 1, packed = op != 0x90 && op != 0x91;
     pixinfo pi;
@@ -714,8 +714,9 @@ static void bits_op(reader *r, const mapping *m, int op)
         read_region(r, m, &mask);
     image img;
     decode_pixels_kept(r, &pi, packed || direct, &img);
-    if (qd_survey) {
-        survey_image(qd_survey, pi.is_pixmap, pi.is_pixmap ? pi.pixel_size : 1, image_rgba(&img), img.w, img.h);
+    if (qd_survey || !draw) {
+        if (qd_survey)
+            survey_image(qd_survey, pi.is_pixmap, pi.is_pixmap ? pi.pixel_size : 1, image_rgba(&img), img.w, img.h);
         bb_free(img.rgba);
         bb_free(img.index);
         hrgn_free(&mask);
@@ -956,6 +957,14 @@ static void play(reader *r, mapping *m, gaddr port, const hrgn *base_clip)
                     skip(r, 1);
                 continue;
             }
+            /* or the picture's bitmap version, after it (MoviePlayer 2.5's
+             * About picture: Photo-JPEG, then a 1-bit copy over the same
+             * rectangle), which QuickTime skipped as well */
+            if (op == 0x90 || op == 0x91 || (op >= 0x98 && op <= 0x9B)) {
+                bits_op(r, m, op, false);
+                fallback = false;
+                continue;
+            }
             if (!state)
                 fallback = false;
         }
@@ -1111,7 +1120,7 @@ static void play(reader *r, mapping *m, gaddr port, const hrgn *base_clip)
             region_verb(op - 0x88, &ls.rgn, &ls);
             break;
         case 0x90: case 0x91: case 0x98: case 0x99: case 0x9A: case 0x9B:
-            bits_op(r, m, op);
+            bits_op(r, m, op, true);
             break;
         case 0xA0: {
             int kind = r16(r);

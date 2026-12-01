@@ -219,6 +219,37 @@ extension BlueBox {
             #expect(fontHandle(3, 11) == tb_GetResource(Int32(bitPattern: fourCC("NFNT")), 3 * 128 + 10))
         }
 
+        /// A suitcase of the user's with an outline alone (Mac OS 8's Chicago
+        /// and Charcoal: a FOND listing only its 'sfnt'), opened as the Fonts
+        /// folder's files are, keeps its outline: its family draws at any
+        /// size (it drew nothing when only FOND, NFNT and FONT were kept).
+        @Test func aSuitcaseOfOutlinesAloneDraws() {
+            launchTestApp()
+            _ = initToolbox()
+            guard let (_, sfnt) = builtinSfnts().first(where: { $0.0 == 3 }) else {
+                Issue.record("no built-in outline")
+                return
+            }
+            var fond = [UInt8](repeating: 0, count: Int(FamRec_SIZEOF))
+            fond[2] = 0x03; fond[3] = 0x84 // family 900
+            fond += [0, 0] + [0, 0, 0, 0, 0x24, 0x01] // one entry: size 0, plain, 'sfnt' 9217
+            let dir = tempDir()
+            let path = writeResourceFile([TestResource(type: "FOND", id: 900, name: "Probe Outline", data: fond),
+                                          TestResource(type: "sfnt", id: 9217, data: sfnt)],
+                                         name: "Probe Outline", in: dir)
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_add_resource_file(path, &err, err.count))
+            for size: Int16 in [9, 12, 24] {
+                let h = fontHandle(900, size)
+                #expect(h != 0 && rd16(rd32(h)) == 0x9000, "size \(size)")
+            }
+            tb_TextFont(900)
+            tb_TextSize(12)
+            let s = tb_NewPtr(8, false, true)
+            guestPString("Hamburg", at: s)
+            #expect(tb_StringWidth(s) > 20)
+        }
+
         /// Text at a size with no strike is drawn from the outline: its
         /// width is the outline's advances, and it is not the scaled strike.
         @Test func otherSizesAreDrawnFromTheOutline() {

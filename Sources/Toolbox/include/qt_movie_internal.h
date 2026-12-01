@@ -28,6 +28,8 @@ int16_t qt_open_movie_path(const char *path, int16_t *resid, uint64_t offset, bo
                            int16_t flags);
 int16_t qt_movie_from_bytes(const uint8_t *bytes, uint32_t len, const char *path, gaddr moviep, int16_t flags);
 gaddr qt_new_movie_for(qtm_movie *mv, const char *path);
+/* qt_mfile.c: UpdateMovieResource's description written into an open data fork. */
+int16_t qt_update_movie_in_data_fork(qtm_movie *mv, int16_t refnum);
 qtm_movie *qt_copy_model(const qtm_movie *mv);
 uint8_t *qt_moov_uncompress(uint8_t *moov, uint32_t *len);
 /* A movie file's 'moov' atom (its resource, else its data fork's), uncompressed; NULL none. */

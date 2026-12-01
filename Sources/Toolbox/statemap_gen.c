@@ -4188,6 +4188,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/stdfile.c", "filter", 12, 299, 0x8317206d5737ab5c },
     { "Toolbox/stdfile.c", "filter_fn", 8, 2, 0x4e6b49877cd40551 },
     { "Toolbox/stdfile.c", "last_dir", 1024, 0, 0xaed46b2759dc8470 },
+    { "Toolbox/stdfile.c", "own_popup", 1100, 0, 0x62569095708c7d2b },
     { "Toolbox/stdfile.c", "session", 24, 300, 0x792783f87c2c1b08 },
     { "Toolbox/stdfile.c", "standard_user_items.stub", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/stdfile.c", "walk_saves.asked", 4, 0, 0x4984645b460455b1 },
@@ -4352,7 +4353,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2111;
+const unsigned hb_nstatics = 2112;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -5298,6 +5299,7 @@ const char *const hb_shape_lines[] = {
     "61a266a5ff0761f4\tA\t48\tde800ad1771994b5",
     "61d1126af9e703e9\tS\t304\tname@0x00=4984645b460455b1;in_curve@0x04=b34e18f570e7c710;in_surface@0x08=b34e18f570e7c710;in_trim@0x0c=b34e18f570e7c710;valid@0x10=b34e18f570e7c710;loop@0x14=b34e18f570e7c710;auto_load@0x18=4984645b460455b1;mode@0x1c=4984645b460455b1;loaded@0x20=a6aba2e36699f918;props@0x24=6dcbcda08829c115;cb@0xd4=21199e1ae362fbef;cb_error@0x0104=4984645b460455b1;user_data@0x0108=4984645b460455b1;maps@0x0110=5547f3e9ce1fa1b9;nmaps@0x0118=b34e18f570e7c710;trims@0x0120=f007287fd6fb729f;ntrims@0x0128=b34e18f570e7c710",
     "6245a1d29973766d\tS\t272\tid@0x00=b34e18f570e7c710;s@0x04=078d2f2df9f075d7;len@0x0104=b34e18f570e7c710;seven@0x0108=a6aba2e36699f918;callback@0x010c=4984645b460455b1",
+    "62569095708c7d2b\tS\t1100\ton@0x00=a6aba2e36699f918;value@0x04=b34e18f570e7c710;count@0x08=b34e18f570e7c710;label@0x0c=47691214f2152784;choices@0x4c=aed46b2759dc8470",
     "6293c40ea891e6f7\tS\t20\tid@0x00=4984645b460455b1;picture@0x04=4984645b460455b1;rect@0x08=a10b84363f37463a;active@0x10=a6aba2e36699f918",
     "629731e998df4515\tS\t24\tt@0x00=71afa73e9abbc280;n@0x08=0a8c63534ea8bcfa;r@0x10=b34e18f570e7c710",
     "62ae971302e5ee63\tS\t64\tbase@0x00=4984645b460455b1;size@0x04=4984645b460455b1;copy@0x08=9fd7d7c6b4c5d1e4;what@0x10=5cbc0f27e6684d32",
@@ -6311,4 +6313,4 @@ const char *const hb_shape_lines[] = {
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
-const unsigned hb_nshape_lines = 1625;
+const unsigned hb_nshape_lines = 1626;

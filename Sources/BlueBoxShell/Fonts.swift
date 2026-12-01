@@ -70,6 +70,12 @@ func importFonts(fromImage path: String) throws -> [String] {
             }
             added.append(name)
         }
+        // System 7.1 on: the System file keeps the bitmap strikes of the
+        // families whose suitcases hold only outlines (Mac OS 8's Chicago
+        // 12, Geneva 9 and 12, Monaco 9); the Font Manager took a family
+        // from both by its name, so each strike goes into its family's
+        // suitcase here.
+        mergeSystemStrikes(system + "/System", into: added.map { dest + "/" + $0 })
     } else if let fork = fontResources(system + "/System") {
         // Before System 7.1: the fonts are in the System file.
         var mf = mac_file()
@@ -96,6 +102,140 @@ func importFonts(fromImage path: String) throws -> [String] {
     }
     guard !added.isEmpty else { throw IngestError.diskImage(path, "no fonts in its System Folder") }
     return added
+}
+
+
+/// A resource of a fork, its data copied.
+private struct FontRes {
+    var type: UInt32, id: Int16, name: [UInt8], attrs: UInt8, data: [UInt8]
+}
+
+private func readResources(_ path: String) -> (mac_file, [FontRes])? {
+    var mf = mac_file()
+    var err = [CChar](repeating: 0, count: 256)
+    guard appledouble_read(path, &mf, &err, err.count) else { return nil }
+    var idx = rsrc_index()
+    guard mf.rsrc_len > 0, rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, &err, err.count) else {
+        mac_file_free(&mf)
+        return nil
+    }
+    defer { rsrc_index_free(&idx) }
+    var out: [FontRes] = []
+    for i in 0..<idx.count {
+        var e = idx.entries[i]
+        let d = rsrc_data(mf.rsrc, &idx, &e)!
+        let name = withUnsafeBytes(of: e.name) { Array($0.prefix { $0 != 0 }) }
+        out.append(FontRes(type: e.type, id: e.id, name: name, attrs: e.attrs,
+                           data: Array(UnsafeBufferPointer(start: d, count: Int(e.data_len)))))
+    }
+    return (mf, out)
+}
+
+private func writeResources(_ mf: inout mac_file, _ res: [FontRes], to path: String) throws {
+    var specs: [rsrc_spec] = []
+    var keep: [UnsafeMutablePointer<UInt8>] = []
+    var names: [UnsafeMutablePointer<CChar>] = []
+    defer {
+        keep.forEach { $0.deallocate() }
+        names.forEach { free($0) }
+    }
+    for r in res {
+        let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(r.data.count, 1))
+        p.initialize(from: r.data, count: r.data.count)
+        keep.append(p)
+        var spec = rsrc_spec()
+        spec.type = r.type
+        spec.id = r.id
+        spec.attrs = r.attrs
+        spec.data = UnsafePointer(p)
+        spec.len = UInt32(r.data.count)
+        if !r.name.isEmpty, let n = strdup(r.name.map { CChar(bitPattern: $0) } + [0]) {
+            names.append(n)
+            spec.name = UnsafePointer(n)
+        }
+        specs.append(spec)
+    }
+    var out: UnsafeMutablePointer<UInt8>?
+    var len = 0
+    guard rsrc_build(specs, specs.count, &out, &len), let out else { throw IngestError.unreadable(path) }
+    defer { bb_free(out) }
+    let saved = (mf.rsrc, mf.rsrc_len)
+    mf.rsrc = out
+    mf.rsrc_len = len
+    defer { mf.rsrc = saved.0; mf.rsrc_len = saved.1 }
+    try writeAppleDouble(&mf, to: path)
+}
+
+private let FOND: UInt32 = 0x464F_4E44, NFNT: UInt32 = 0x4E46_4E54, FONT: UInt32 = 0x464F_4E54
+
+private func be16(_ d: [UInt8], _ at: Int) -> Int { at + 2 <= d.count ? Int(d[at]) << 8 | Int(d[at + 1]) : 0 }
+
+/// A FOND's name (the resource's), lowercased.
+private func familyName(_ r: FontRes) -> String { String(decoding: r.name, as: UTF8.self).lowercased() }
+
+/// A FOND's font association table: (size, style, id).
+private func associations(_ fond: [UInt8]) -> [(Int, Int, Int16)] {
+    guard fond.count >= 54 else { return [] }
+    let n = be16(fond, 52) + 1
+    return (0..<n).compactMap { i in
+        let at = 54 + i * 6
+        guard at + 6 <= fond.count else { return nil }
+        return (be16(fond, at), be16(fond, at + 2), Int16(truncatingIfNeeded: be16(fond, at + 4)))
+    }
+}
+
+/// The strikes of the System file's families put into the suitcases with
+/// families of the same names (their FONDs given the entries, each strike
+/// an NFNT of an ID the suitcase doesn't use), unless a suitcase has that
+/// size and style already.
+private func mergeSystemStrikes(_ systemFile: String, into suitcases: [String]) {
+    guard let (sysFile, sys) = readResources(systemFile) else { return }
+    var sysMF = sysFile
+    mac_file_free(&sysMF)
+    for fond in sys where fond.type == FOND {
+        let strikes = associations(fond.data).filter { $0.0 != 0 }
+        guard !strikes.isEmpty else { continue }
+        for path in suitcases {
+            guard var (mf, res) = readResources(path) else { continue }
+            defer { mac_file_free(&mf) }
+            guard let fi = res.firstIndex(where: { $0.type == FOND && familyName($0) == familyName(fond) }) else { continue }
+            var assoc = associations(res[fi].data)
+            var used = Set(res.filter { $0.type == NFNT || $0.type == FONT || $0.type == 0x7366_6E74 }.map { $0.id })
+            var changed = false
+            for (size, style, id) in strikes where !assoc.contains(where: { $0.0 == size && $0.1 == style }) {
+                guard let font = sys.first(where: { ($0.type == NFNT || $0.type == FONT) && $0.id == id }) else { continue }
+                var newID = id
+                while used.contains(newID) { newID = newID == Int16.max ? 1024 : newID + 1 }
+                used.insert(newID)
+                res.append(FontRes(type: NFNT, id: newID, name: [], attrs: font.attrs, data: font.data))
+                assoc.append((size, style, newID))
+                changed = true
+            }
+            guard changed else { break }
+            assoc.sort { ($0.0, $0.1) < ($1.0, $1.1) }
+            // the table grows: the offsets past it (widths, kerning, styles) move with it
+            var d = res[fi].data
+            let oldLen = 2 + associations(d).count * 6
+            var table: [UInt8] = [UInt8((assoc.count - 1) >> 8), UInt8((assoc.count - 1) & 0xFF)]
+            for (size, style, id) in assoc {
+                table += [UInt8(size >> 8), UInt8(size & 0xFF), UInt8(style >> 8), UInt8(style & 0xFF),
+                          UInt8(UInt16(bitPattern: id) >> 8), UInt8(UInt16(bitPattern: id) & 0xFF)]
+            }
+            let delta = table.count - oldLen
+            for off in [16, 20, 24] where d.count >= off + 4 {
+                let v = Int(d[off]) << 24 | Int(d[off + 1]) << 16 | Int(d[off + 2]) << 8 | Int(d[off + 3])
+                if v > 52 {
+                    let nv = v + delta
+                    d[off] = UInt8(nv >> 24 & 0xFF); d[off + 1] = UInt8(nv >> 16 & 0xFF)
+                    d[off + 2] = UInt8(nv >> 8 & 0xFF); d[off + 3] = UInt8(nv & 0xFF)
+                }
+            }
+            d = Array(d[0..<52]) + table + Array(d[(52 + oldLen)...])
+            res[fi].data = d
+            try? writeResources(&mf, res, to: path)
+            break
+        }
+    }
 }
 
 /// A file's font resources (FOND, NFNT, FONT) as a resource fork, or nil

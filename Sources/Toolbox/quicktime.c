@@ -770,6 +770,14 @@ void qt_movie_touch(qtm_movie *mv)
     qtm_update_duration(mv);
     m->stale = true;
     m->changed = true;
+    /* A movie with no picture yet takes the size of the tracks it was
+     * given (MoviePlayer's New, then Paste, sizes its window by it). */
+    if (m->box.bottom <= m->box.top || m->box.right <= m->box.left) {
+        qrect n = natural_rect(m);
+        if (n.bottom > n.top && n.right > n.left)
+            m->box = (qrect){ m->box.top, m->box.left, (int16_t)(m->box.top + n.bottom - n.top),
+                              (int16_t)(m->box.left + n.right - n.left) };
+    }
 }
 
 /* A movie from a description (taken) and the file it came from. */
@@ -831,7 +839,7 @@ static int16_t open_movie(const char *path, int16_t *resid, uint64_t data_offset
         return set_error(noMovieFound);
     int16_t err = take_description(moov, len, path, flattened, moviep);
     if (!err && resid)
-        *resid = id;
+        *resid = flattened ? -1 /* movieInDataForkResID */ : id;
     return err;
 }
 
@@ -1380,8 +1388,33 @@ int16_t tb_GetMoviesError(void) { return movies_error; }
 int16_t tb_GetMoviesStickyError(void) { return sticky_error; }
 void tb_ClearMoviesStickyError(void) { sticky_error = 0; }
 
+static bool has_sidecar(const char *path)
+{
+    char ad[1100];
+    const char *slash = strrchr(path, '/');
+    if (!slash)
+        return false;
+    snprintf(ad, sizeof ad, "%.*s/._%s", (int)(slash - path), path, slash + 1);
+    return access(ad, F_OK) == 0;
+}
+
+/* A movie file's reference number is its resource file's when it has a
+ * resource fork, as QuickTime gave it (MoviePlayer saves into it with
+ * UpdateMovieResource and AddMovieResource), else its data fork's (a
+ * flattened movie, saved with movieInDataForkResID). */
 int16_t tb_OpenMovieFile(gaddr spec, gaddr refnum, uint8_t perm)
 {
+    char path[1024];
+    mac_file_summary sum;
+    memset(&sum, 0, sizeof sum);
+    if (fm_host_path((int16_t)rd16(spec), (int32_t)rd32(spec + 2), spec + 6, true, path, sizeof path) &&
+        appledouble_read_summary(path, has_sidecar(path), &sum) && (mac_file_summary_free(&sum), sum.rsrc_len > 0)) {
+        int16_t rn = tb_FSpOpenResFile(spec, (int8_t)perm);
+        if (rn > 0) {
+            wr16(refnum, (uint16_t)rn);
+            return set_error(noErr);
+        }
+    }
     int16_t err = tb_FSpOpenDF(spec, perm ? perm : 1, refnum);
     if (err != noErr)
         wr16(refnum, 0);
@@ -1442,7 +1475,9 @@ int16_t tb_NewMovieFromDataFork(gaddr moviep, int16_t refnum, int32_t offset, in
     char path[1024];
     if (changed)
         wr8(changed, 0);
-    if (!fm_refnum_host_path(refnum, path, sizeof path)) {
+    /* OpenMovieFile's reference number: a data fork's, or a resource
+     * file's (a flattened movie with a preview in its resource fork) */
+    if (!fm_refnum_host_path(refnum, path, sizeof path) && !rm_host_path(refnum, path, sizeof path)) {
         wr32(moviep, 0);
         return set_error(-51);
     }
@@ -1820,6 +1855,30 @@ static int16_t save_moov(movie *m, int16_t resRefNum, int16_t id, gaddr name)
 {
     if (!m)
         return set_error(invalidMovie);
+    if (id == -1 /* movieInDataForkResID */) {
+        /* the data fork of the file whose resource file was given, opened
+         * for it (a flattened movie with a resource fork) */
+        char path[1024];
+        int16_t df = resRefNum, opened = 0;
+        if (!fm_refnum_host_path(resRefNum, path, sizeof path) && rm_host_path(resRefNum, path, sizeof path)) {
+            gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), rn = tb_NewPtr(2, false, true);
+            fm_spec_for_path(path, spec);
+            if (tb_FSpOpenDF(spec, 3 /* fsRdWrPerm */, rn) == noErr)
+                df = opened = (int16_t)rd16(rn);
+            tb_DisposePtr(rn);
+            tb_DisposePtr(spec);
+        }
+        int16_t err = qt_update_movie_in_data_fork(m->mv, df);
+        if (opened) {
+            gaddr pb = mm_scratch_ptr(IOParam_SIZEOF, true);
+            wr16(pb + IOParam_ioRefNum_off, (uint16_t)opened);
+            tb_PBClose(pb, false);
+            tb_DisposePtr(pb);
+        }
+        if (!err)
+            m->changed = false;
+        return set_error(err);
+    }
     int16_t saved = tb_CurResFile();
     tb_UseResFile(resRefNum);
     if (tb_CurResFile() != resRefNum) {
@@ -2831,14 +2890,38 @@ static bool filter(controller *c, int16_t action, gaddr params)
 
 /* mcFlagsUseCustomButton: a button at the bar's right end, for the
  * program's mcActionCustomButtonClick. */
-enum { mcFlagsUseCustomButton = 1 << 5, CUSTOM_W = 16 };
-static int slider_right(const controller *c, qrect b) { return b.right - 6 - (c->flags & mcFlagsUseCustomButton ? CUSTOM_W : 0); }
+enum { mcFlagSuppressStepButtons = 1 << 1, mcFlagSuppressSpeakerButton = 1 << 2, mcFlagsUseCustomButton = 1 << 5,
+       CUSTOM_W = 16, SPEAKER_W = 16, STEP_W = 14 };
+
+/* QuickTime 2's standard controller, left to right: the speaker (a movie
+ * with sound), play and pause, the time slider, step back and forward,
+ * the custom button. */
+static bool has_speaker(const controller *c)
+{
+    movie *m = movie_of(c->movie);
+    if (!m || (c->flags & mcFlagSuppressSpeakerButton))
+        return false;
+    for (int k = 0; k < m->mv->ntracks; k++) {
+        const qtm_track *t = m->mv->tracks[k];
+        if (t->media && (t->media->type == fourcc("soun") || t->media->type == fourcc("musi")))
+            return true;
+    }
+    return false;
+}
+static bool has_steps(const controller *c) { return !(c->flags & mcFlagSuppressStepButtons); }
+static int play_left(const controller *c, qrect b) { return b.left + (has_speaker(c) ? SPEAKER_W : 0); }
+static int slider_left(const controller *c, qrect b) { return play_left(c, b) + 18; }
+static int steps_left(const controller *c, qrect b)
+{
+    return b.right - (c->flags & mcFlagsUseCustomButton ? CUSTOM_W : 0) - (has_steps(c) ? 2 * STEP_W : 0);
+}
+static int slider_right(const controller *c, qrect b) { return steps_left(c, b) - 6; }
 
 /* The slider thumb's centre for the movie's time, or -1 without one. */
 static int thumb_x(const controller *c, movie *m)
 {
     qrect b = bar_rect(c);
-    int left = b.left + 18, right = slider_right(c, b);
+    int left = slider_left(c, b), right = slider_right(c, b);
     if (!m || m->mv->duration <= 0 || right <= left)
         return -1;
     return left + (int)((right - left) * movie_ms(m) / (duration_ms(m) ? duration_ms(m) : 1));
@@ -2865,8 +2948,24 @@ static void draw_bar(controller *c)
     tb_PenNormal();
     tb_EraseRect(r);
     tb_FrameRect(r);
+    /* The speaker: a box and a cone, crossed out when muted. */
+    if (has_speaker(c)) {
+        int sx = b.left + 4, sy = b.top + 5;
+        qrect_put(r, (qrect){ (int16_t)sy, (int16_t)sx, (int16_t)(sy + 5), (int16_t)(sx + 3) });
+        tb_PaintRect(r);
+        for (int i = 0; i < 4; i++) {
+            tb_MoveTo((int16_t)(sx + 3 + i), (int16_t)(sy - i));
+            tb_LineTo((int16_t)(sx + 3 + i), (int16_t)(sy + 4 + i));
+        }
+        if (m && m->volume <= 0) {
+            tb_MoveTo((int16_t)(sx - 1), (int16_t)(b.top + 2));
+            tb_LineTo((int16_t)(sx + 8), (int16_t)(b.top + 13));
+        }
+        tb_MoveTo((int16_t)(b.left + SPEAKER_W), (int16_t)(b.top + 1));
+        tb_LineTo((int16_t)(b.left + SPEAKER_W), (int16_t)(b.bottom - 2));
+    }
     /* The play/pause button. */
-    int bx = b.left + 4, by = b.top + 3;
+    int bx = play_left(c, b) + 4, by = b.top + 3;
     if (m && m->playing) {
         qrect_put(r, (qrect){ (int16_t)by, (int16_t)bx, (int16_t)(by + 10), (int16_t)(bx + 3) });
         tb_PaintRect(r);
@@ -2881,8 +2980,27 @@ static void draw_bar(controller *c)
         }
     }
     c->drawn_playing = m && m->playing;
+    /* Step back and step forward: a triangle and a bar each. */
+    if (has_steps(c)) {
+        int sl = steps_left(c, b);
+        tb_MoveTo((int16_t)sl, (int16_t)(b.top + 1));
+        tb_LineTo((int16_t)sl, (int16_t)(b.bottom - 2));
+        tb_MoveTo((int16_t)(sl + STEP_W), (int16_t)(b.top + 1));
+        tb_LineTo((int16_t)(sl + STEP_W), (int16_t)(b.bottom - 2));
+        for (int k = 0; k < 2; k++) {
+            int x0 = sl + k * STEP_W + 4, cy = b.top + 8;
+            for (int i = 0; i < 4; i++) { /* back points left, forward right */
+                int x = k == 0 ? x0 + i : x0 + 5 - i;
+                tb_MoveTo((int16_t)x, (int16_t)(cy - i));
+                tb_LineTo((int16_t)x, (int16_t)(cy + i));
+            }
+            int bar_x = k == 0 ? x0 + 5 : x0;
+            tb_MoveTo((int16_t)bar_x, (int16_t)(cy - 3));
+            tb_LineTo((int16_t)bar_x, (int16_t)(cy + 3));
+        }
+    }
     /* The time slider, the selection a thick stretch of it. */
-    int left = b.left + 18, right = slider_right(c, b);
+    int left = slider_left(c, b), right = slider_right(c, b);
     tb_MoveTo((int16_t)left, (int16_t)(b.top + 8));
     tb_LineTo((int16_t)right, (int16_t)(b.top + 8));
     if (m && m->mv->sel_duration > 0 && m->mv->duration > 0 && right > left) {
@@ -2930,7 +3048,7 @@ static void update_bar(controller *c)
     gaddr r = tb_NewPtr(8, false, false);
     qrect_put(r, old);
     tb_EraseRect(r);
-    int left = b.left + 18, right = slider_right(c, b); /* the slider's line where the thumb was */
+    int left = slider_left(c, b), right = slider_right(c, b); /* the slider's line where the thumb was */
     int from = old.left > left ? old.left : left, to = old.right - 1 < right ? old.right - 1 : right;
     if (to >= from) {
         tb_MoveTo((int16_t)from, (int16_t)(b.top + 8));
@@ -2983,6 +3101,113 @@ static void mc_play(controller *c, int32_t rate)
 static bool mc_click_with(controller *c, uint32_t pt, bool shift);
 static bool mc_click(controller *c, uint32_t pt) { return mc_click_with(c, pt, false); }
 
+/* A step of frames (mcActionStep): to the next sample boundaries, before
+ * or after; the movie stops. */
+static void mc_step(controller *c, movie *m, int steps)
+{
+    if (!m)
+        return;
+    int32_t t = (int32_t)(movie_ms(m) * m->mv->scale / 1000);
+    gaddr it = tb_NewPtr(8, false, true);
+    for (int i = 0; i < (steps < 0 ? -steps : steps); i++) {
+        tb_GetMovieNextInterestingTime((int32_t)m->handle, 1, 0, 0, t, steps < 0 ? -0x10000 : 0x10000, it, it + 4);
+        if ((int32_t)rd32(it) < 0)
+            break;
+        t = (int32_t)rd32(it);
+    }
+    tb_DisposePtr(it);
+    if (m->playing)
+        start(m, 0);
+    seek(m, (int64_t)(t < 0 ? 0 : t) * 1000 / m->mv->scale);
+    draw_frame(m, true);
+    draw_bar(c);
+}
+
+/* The movie's volume up or down by the controller's step (the arrow keys),
+ * from 0 to full (256); a muted movie's sound comes back. */
+static void mc_volume_by(controller *c, movie *m, int delta)
+{
+    if (!m)
+        return;
+    int v = m->volume < 0 ? -m->volume : m->volume;
+    v += delta;
+    v = v < 0 ? 0 : v > 256 ? 256 : v;
+    tb_SetMovieVolume((int32_t)m->handle, (int16_t)v);
+    draw_bar(c);
+}
+
+/* The speaker: a click shows the volume slider above it, which follows the
+ * mouse while the button is held; a shift-click (or option-click) mutes
+ * the sound or brings it back. */
+static void mc_volume_click(controller *c, movie *m, bool shift)
+{
+    if (!m)
+        return;
+    uint16_t mods = ev_modifiers() & 0x0800; /* option held */
+    if (shift || mods) {
+        tb_SetMovieVolume((int32_t)m->handle, (int16_t)-m->volume);
+        draw_bar(c);
+        return;
+    }
+    qrect b = bar_rect(c);
+    const int H = 60;
+    qrect pop = { (int16_t)(b.top - H), b.left, b.top, (int16_t)(b.left + SPEAKER_W) };
+    gaddr saved = qd_port();
+    tb_SetPort(c->port);
+    gaddr r = tb_NewPtr(8, false, false), pt = tb_NewPtr(4, false, false);
+    tb_PenNormal();
+    for (int guard = 0; guard < 100000 && !g_cpu->halted; guard++) {
+        int v = m->volume < 0 ? 0 : m->volume;
+        qrect_put(r, pop);
+        tb_EraseRect(r);
+        tb_FrameRect(r);
+        int track_top = pop.top + 4, track_bottom = pop.bottom - 4;
+        tb_MoveTo((int16_t)(pop.left + 7), (int16_t)track_top);
+        tb_LineTo((int16_t)(pop.left + 7), (int16_t)track_bottom);
+        int y = track_bottom - (track_bottom - track_top) * (v > 256 ? 256 : v) / 256;
+        qrect_put(r, (qrect){ (int16_t)(y - 2), (int16_t)(pop.left + 3), (int16_t)(y + 3), (int16_t)(pop.left + 12) });
+        tb_PaintRect(r);
+        if (!tb_StillDown())
+            break;
+        ev_wait_tick();
+        tb_GetMouse(pt);
+        int my = (int16_t)rd16(pt);
+        int nv = (track_bottom - my) * 256 / (track_bottom - track_top);
+        nv = nv < 0 ? 0 : nv > 256 ? 256 : nv;
+        if (nv != v)
+            tb_SetMovieVolume((int32_t)m->handle, (int16_t)nv);
+    }
+    tb_DisposePtr(pt);
+    tb_DisposePtr(r);
+    tb_SetPort(saved);
+    draw_frame(m, true); /* the slider's place shows the movie again */
+    draw_bar(c);
+}
+
+/* The controller's keys: space plays and pauses, the left and right
+ * arrows step a frame (with option, to the start or the end), up and
+ * down turn the volume up and down. */
+static bool mc_key_takes(uint32_t ch) { return ch == ' ' || (ch >= 0x1C && ch <= 0x1F); }
+
+static void mc_key(controller *c, movie *m, uint8_t ch, uint16_t modifiers)
+{
+    if (!m)
+        return;
+    if (ch == ' ') {
+        mc_play(c, m->playing ? 0 : m->mv->pref_rate);
+    } else if ((ch == 0x1C || ch == 0x1D) && (modifiers & 0x0800)) {
+        if (m->playing)
+            start(m, 0);
+        seek(m, ch == 0x1C ? 0 : duration_ms(m));
+        draw_frame(m, true);
+        draw_bar(c);
+    } else if (ch == 0x1C || ch == 0x1D) {
+        mc_step(c, m, ch == 0x1C ? -1 : 1);
+    } else {
+        mc_volume_by(c, m, ch == 0x1E ? c->volume_step : -c->volume_step);
+    }
+}
+
 static bool mc_click_with(controller *c, uint32_t pt, bool shift)
 {
     movie *m = movie_of(c->movie);
@@ -3014,8 +3239,23 @@ static bool mc_click_with(controller *c, uint32_t pt, bool shift)
         tb_DisposePtr(ev);
         return true;
     }
-    if (in_bar && h >= b.left + 18) {
-        int left = b.left + 18, right = slider_right(c, b);
+    if (in_bar && has_speaker(c) && h < b.left + SPEAKER_W) {
+        mc_volume_click(c, m, shift);
+        return true;
+    }
+    if (in_bar && has_steps(c) && h >= steps_left(c, b) && h < steps_left(c, b) + 2 * STEP_W) {
+        /* a frame back or forward, again while the button is held */
+        int dir = h < steps_left(c, b) + STEP_W ? -1 : 1;
+        mc_step(c, m, dir);
+        for (int guard = 0; guard < 100000 && tb_StillDown() && !g_cpu->halted; guard++) {
+            for (int t = 0; t < 4 && tb_StillDown(); t++)
+                ev_wait_tick();
+            mc_step(c, m, dir);
+        }
+        return true;
+    }
+    if (in_bar && h >= slider_left(c, b)) {
+        int left = slider_left(c, b), right = slider_right(c, b);
         if (right > left) {
             int64_t ms = duration_ms(m) * (h < left ? 0 : h > right ? right - left : h - left) / (right - left);
             if (shift && c->editing) { /* the selection from the current time (or its far end) to here */
@@ -3061,8 +3301,24 @@ static void place(controller *c, qrect r)
     if (h < 0)
         h = 0;
     m->box = (qrect){ r.top, r.left, (int16_t)(r.top + h), (int16_t)(r.left + w) };
-    int bw = w > 64 ? w : 64;
+    /* at least the buttons and a little slider */
+    int least = (has_speaker(c) ? SPEAKER_W : 0) + 18 + (has_steps(c) ? 2 * STEP_W : 0) +
+                (c->flags & mcFlagsUseCustomButton ? CUSTOM_W : 0) + 6 + 24;
+    int bw = w > least ? w : least;
     c->bounds = (qrect){ r.top, r.left, (int16_t)(r.top + h + bar), (int16_t)(r.left + bw) };
+}
+
+/* After an edit: a movie whose picture changed size (pasted into an empty
+ * one) has its controller placed again, and the program told
+ * (mcActionControllerSizeChanged), as QuickTime's controller did. */
+static void mc_resized(controller *c, qrect was)
+{
+    movie *m = movie_of(c->movie);
+    if (!m || (m->box.top == was.top && m->box.left == was.left && m->box.bottom == was.bottom &&
+               m->box.right == was.right))
+        return;
+    place(c, (qrect){ c->bounds.top, c->bounds.left, 0, 0 });
+    filter(c, 26 /* mcActionControllerSizeChanged */, 0);
 }
 
 /* ---- What wired actions ask of a movie's controller (qt_wired.c) ---- */
@@ -3235,9 +3491,9 @@ static void mc_entry(cpu68k *cpu, uint16_t tw)
             } else if ((ew == 3 || ew == 5) && c->active && m && qt_vr_movie(m->handle)) { /* QuickTime VR's keys */
                 if (!filter(c, mcActionKey, e) && qt_vr_movie_key(m->handle, (uint8_t)rd32(e + 2), rd16(e + 14)))
                     result = 1;
-            } else if ((ew == 3 || ew == 5) && c->active && (rd32(e + 2) & 0xFF) == ' ') { /* space */
-                if (!filter(c, mcActionKey, e) && m)
-                    mc_play(c, m->playing ? 0 : m->mv->pref_rate);
+            } else if ((ew == 3 || ew == 5) && c->active && mc_key_takes(rd32(e + 2) & 0xFF)) {
+                if (!filter(c, mcActionKey, e))
+                    mc_key(c, m, (uint8_t)rd32(e + 2), rd16(e + 14));
                 result = 1;
             } else if (ew == 8 && rd32(e + 2) == c->port) { /* activate */
                 c->active = (rd16(e + 14) & 1) != 0;
@@ -3270,24 +3526,7 @@ static void mc_entry(cpu68k *cpu, uint16_t tw)
             case mcActionGetFlags: if (p) wr32(p, (uint32_t)c->flags); break;
             case mcActionGetPlayRate: if (p) wr32(p, (uint32_t)(m && m->playing ? m->rate : 0)); break;
             case mcActionStep: /* frames: to the next sample boundaries */
-                if (m) {
-                    int16_t steps = (int16_t)(int32_t)p;
-                    int32_t t = (int32_t)(movie_ms(m) * m->mv->scale / 1000);
-                    gaddr it = tb_NewPtr(8, false, true);
-                    for (int i = 0; i < (steps < 0 ? -steps : steps); i++) { /* sample starts, before or after */
-                        tb_GetMovieNextInterestingTime((int32_t)m->handle, 1, 0, 0, t, steps < 0 ? -0x10000 : 0x10000,
-                                                       it, it + 4);
-                        if ((int32_t)rd32(it) < 0)
-                            break;
-                        t = (int32_t)rd32(it);
-                    }
-                    tb_DisposePtr(it);
-                    if (m->playing)
-                        start(m, 0);
-                    seek(m, (int64_t)(t < 0 ? 0 : t) * 1000 / m->mv->scale);
-                    draw_frame(m, true);
-                    draw_bar(c);
-                }
+                mc_step(c, m, (int16_t)(int32_t)p);
                 break;
             case 23: /* mcActionSetLoopIsPalindrome */
                 c->palindrome = ((uint32_t)p & 0xFF) || ((uint32_t)p >> 8 & 0xFF);
@@ -3424,43 +3663,61 @@ static void mc_entry(cpu68k *cpu, uint16_t tw)
         case 25: c->active = (rd16(a) >> 8) != 0; break; /* MCActivate(w, activate) */
         case 26: mc_idle(c); break;                       /* MCIdle */
         case 27:                                          /* MCKey(key, modifiers) */
-            if (c->active && (rd16(a + 4) & 0xFF) == ' ' && m) {
-                mc_play(c, m->playing ? 0 : m->mv->pref_rate);
+        {
+            /* a char parameter: a word on the stack, the char in its high
+             * byte (Pascal's); its low byte from callers that put it there */
+            uint8_t key = rd16(a + 4) >> 8 ? (uint8_t)(rd16(a + 4) >> 8) : (uint8_t)rd16(a + 4);
+            if (c->active && m && mc_key_takes(key)) {
+                mc_key(c, m, key, (uint16_t)rd32(a));
                 result = 1;
             }
             break;
+        }
         case 28: result = mc_click_with(c, rd32(a + 8), rd32(a) & 0x0200); break; /* MCClick(w, where, when, mods) */
         case 29: c->editing = (rd16(a) >> 8) != 0; break; /* MCEnableEditing */
         case 30: result = c->editing; break;               /* MCIsEditingEnabled */
         case 31: result = c->editing ? tb_CopyMovieSelection((int32_t)c->movie) : 0; break; /* MCCopy */
         case 32:                                           /* MCCut */
-            result = c->editing ? tb_CutMovieSelection((int32_t)c->movie) : 0;
+            {
+                qrect was = m ? m->box : (qrect){ 0, 0, 0, 0 };
+                result = c->editing ? tb_CutMovieSelection((int32_t)c->movie) : 0;
+                mc_resized(c, was);
+            }
             draw_bar(c);
             break;
         case 33: {                                         /* MCPaste(srcMovie): nil, the scrap's */
             if (!c->editing)
                 break;
             int32_t src = (int32_t)rd32(a), temp = 0;
+            qrect was = m ? m->box : (qrect){ 0, 0, 0, 0 };
             if (!src)
                 src = temp = tb_NewMovieFromScrap(0);
             if (src)
                 tb_PasteMovieSelection((int32_t)c->movie, src);
             if (temp)
                 tb_DisposeMovie((gaddr)temp);
+            mc_resized(c, was);
             if (m)
                 draw_frame(m, true);
             draw_bar(c);
             break;
         }
         case 34:                                           /* MCClear */
-            if (c->editing)
+            if (c->editing) {
+                qrect was = m ? m->box : (qrect){ 0, 0, 0, 0 };
                 tb_ClearMovieSelection((int32_t)c->movie);
+                mc_resized(c, was);
+            }
             if (m)
                 draw_frame(m, true);
             draw_bar(c);
             break;
         case 35:                                           /* MCUndo */
-            if (c->editing && undo_edit(m)) {
+            if (c->editing && m) {
+                qrect was = m->box;
+                if (!undo_edit(m))
+                    break;
+                mc_resized(c, was);
                 draw_frame(m, true);
                 draw_bar(c);
             }

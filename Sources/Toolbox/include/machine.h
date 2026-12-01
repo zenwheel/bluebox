@@ -604,7 +604,7 @@ typedef struct {
 /* An item the app added to its Standard File dialog (shown by the host
  * next to its panel).  Rectangles are the app's own dialog coordinates. */
 enum { MACHINE_ITEM_BUTTON, MACHINE_ITEM_CHECKBOX, MACHINE_ITEM_RADIO, MACHINE_ITEM_TEXT, MACHINE_ITEM_EDIT,
-       MACHINE_ITEM_ICON, MACHINE_ITEM_IMAGE };
+       MACHINE_ITEM_ICON, MACHINE_ITEM_IMAGE, MACHINE_ITEM_POPUP };
 typedef struct {
     int16_t item;
     int kind;
@@ -618,6 +618,9 @@ typedef struct {
      * RGBA, the dialog's white made clear; valid until the next request. */
     const uint8_t *image;
     int image_width, image_height;
+    /* POPUP: its items (UTF-8, one a line), value the chosen one from 1;
+     * title is its label */
+    char choices[1024];
 } machine_file_item;
 
 typedef struct {
@@ -647,6 +650,8 @@ void machine_set_file_handler(machine_file_fn fn, void *ctx);
  * app's dialog hook; returns 0, or 1 / 2 if the app asks to save (open) or
  * cancel.  machine_file_items then gives the items' new states. */
 int machine_file_item_hit(int16_t item, const char *text);
+/* A pop-up item's choice (from 1), then as machine_file_item_hit. */
+int machine_file_item_choose(int16_t item, int value);
 int machine_file_items(machine_file_item *out, int max);
 /* Classic file type of a host file (for filtering open panels). */
 uint32_t machine_file_type(const char *path);
@@ -1250,6 +1255,13 @@ int machine_heap_grace(void);
  * chosen: the program's setting or the table of programs known to need it
  * off (else a translation for such a program names the setting in the log). */
 void machine_set_translate_documents(bool on, bool chosen);
+/* A 68k program's run is a Power Mac's (the power-mac setting): Gestalt
+ * says PowerPC, Mixed Mode and the Code Fragment Manager are there, and
+ * the PowerPC code of what it uses (components, fat extensions, scripting
+ * additions, code fragments) runs beside its 68k code, as on a Power Mac;
+ * the run sees what PowerPC programs do (Mac OS 9.2.2). */
+void machine_set_power_mac(bool on);
+bool machine_power_mac(void);
 /* The program's loaded PowerPC code sections compared with a copy after
  * every nth Toolbox call (0: never; BLUEBOX_CODECHECK=n sets it too): a
  * call that changes them halts the run with its name. */

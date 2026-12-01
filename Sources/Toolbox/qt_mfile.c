@@ -16,6 +16,7 @@
 #include <strings.h>
 
 #include "filemgr_internal.h"
+#include "forks.h"
 #include "qd_internal.h"
 #include "qt_atoms.h"
 #include "qt_comp.h"
@@ -566,6 +567,55 @@ static int16_t into_fork(qtm_movie *mv, int16_t refnum, uint64_t offset, int32_t
     tb_DisposePtr(g);
     fm_fork_seek(refnum, fsFromStart, pos);
     return err;
+}
+
+/* UpdateMovieResource with movieInDataForkResID: the description in the
+ * open data fork again, where the old one was when it fits (the rest
+ * marked free), else at the end, the old one marked free (MoviePlayer's
+ * Save of a flattened movie). */
+int16_t qt_update_movie_in_data_fork(qtm_movie *mv, int16_t refnum)
+{
+    char path[PATH_MAX];
+    bool rsrc, w;
+    uint32_t pos, flen;
+    if (!fm_fork_state(refnum, path, sizeof path, &rsrc, &w, &pos, &flen) || rsrc)
+        return -51 /* rfNumErr */;
+    if (!w)
+        return -61 /* wrPermErr */;
+    /* the old description: a top-level 'moov' atom */
+    uint64_t at = 0, old_at = 0, old_len = 0;
+    FILE *fp = fopen(path, "rb");
+    uint8_t h[16];
+    while (fp && at + 8 <= flen && fseeko(fp, (off_t)at, SEEK_SET) == 0 && fread(h, 1, 8, fp) == 8) {
+        uint64_t n = be32(h);
+        if (n == 1 && fread(h + 8, 1, 8, fp) == 8)
+            n = (uint64_t)be32(h + 8) << 32 | be32(h + 12);
+        if (n < 8)
+            break;
+        if (!memcmp(h + 4, "moov", 4)) {
+            old_at = at;
+            old_len = n;
+        }
+        at += n;
+    }
+    if (fp)
+        fclose(fp);
+    qtm_update_duration(mv);
+    uint32_t n;
+    uint8_t *b = description_for(mv, path, &n);
+    if (!b)
+        return memFullErr;
+    bb_free(b);
+    if (old_len && (n == old_len || (n + 8 <= old_len && old_len < 0x80000000u)))
+        return into_fork(mv, refnum, old_at, (int32_t)old_len);
+    if (old_len) { /* the old one marked free */
+        gaddr g = tb_NewPtr(4, false, false);
+        uint32_t actual;
+        wr32(g, fourcc("free"));
+        fm_fork_io(refnum, true, fsFromStart, (int64_t)old_at + 4, 4, g, &actual);
+        tb_DisposePtr(g);
+    }
+    return into_fork(mv, refnum, at > flen ? at : flen, 0);
 }
 
 int16_t tb_PutMovieIntoDataFork(int32_t theMovie, int16_t fRefNum, int32_t offset, int32_t maxSize)
@@ -1227,11 +1277,109 @@ int16_t tb_ConvertFileToMovieFile(gaddr inputFile, gaddr outputFile, int32_t cre
     return qt_set_error((int16_t)r);
 }
 
+enum { showUserSettingsDialog = 2, movieToFileOnlyExport = 4, movieFileSpecValid = 8 };
+
+/* ConvertMovieToFile's dialog (MoviePlayer's Export): a save panel with
+ * an "Export:" pop-up of the exporters that can make something of the
+ * movie ("Movie to AIFF" ...).  A file name ending as one of them makes
+ * (".aif", ".wav", ".txt", ".pct", ".mid" ...) picks it when the pop-up is
+ * left alone (a headless run's --file-answer).  0 when cancelled. */
+static uint32_t export_dialog(int32_t theMovie, int32_t onlyTrack, gaddr outputFile, int32_t fileType, int32_t flags,
+                              gaddr spec_out)
+{
+    uint32_t found[24];
+    char choices[1024] = "";
+    size_t at = 0;
+    int n = 0, choice = 1;
+    for (uint32_t c = 0; n < 24 && (c = components_find_next(c, fourcc("spit"), 0, 0)) != 0;) {
+        if (!(components_flags(c) & (1 << 4) /* canExportFiles */))
+            continue;
+        int16_t err;
+        uint32_t ci = components_open_component(c, &err);
+        if (!ci)
+            continue;
+        gaddr valid = tb_NewPtr(2, false, true);
+        wr8(valid, 1);
+        uint32_t args[] = { (uint32_t)theMovie, (uint32_t)onlyTrack, valid };
+        if (components_flags(c) & (1 << 16) /* canExportValidateMovie */)
+            qtc_call_named(ci, "MovieExportValidate", args);
+        bool ok = rd8(valid) != 0;
+        tb_DisposePtr(valid);
+        components_close(ci);
+        char name[64];
+        if (!ok || !components_name(c, name, sizeof name))
+            continue;
+        uint32_t t, sub, man;
+        if (components_describe(c, &t, &sub, &man) && fileType && sub == (uint32_t)fileType)
+            choice = n + 1;
+        found[n++] = c;
+        at += (size_t)snprintf(choices + at, sizeof choices - at, "%sMovie to %s", at ? "\n" : "", name);
+    }
+    if (!n)
+        return 0;
+    char def[256] = "Untitled";
+    if ((flags & movieFileSpecValid) && outputFile && rd8(outputFile + 6)) {
+        uint8_t mac[64];
+        int len = rd8(outputFile + 6);
+        gget(mac, outputFile + 7, (uint32_t)len);
+        macroman_to_utf8(mac, (size_t)len, def, sizeof def);
+    }
+    int chosen = choice;
+    char path[PATH_MAX];
+    if (!stdfile_save_with_popup("Save exported file as:", def, "Export:", choices, &chosen, path, sizeof path))
+        return 0;
+    if (chosen == choice) { /* left alone: the name's extension, if it is one an exporter makes */
+        const char *dot = strrchr(path, '.');
+        for (int i = 0; dot && i < n; i++) {
+            int16_t err;
+            uint32_t ci = components_open_component(found[i], &err);
+            if (!ci)
+                continue;
+            gaddr ext = tb_NewPtr(4, false, true);
+            uint32_t args[] = { ext };
+            qtc_call_named(ci, "MovieExportGetFileNameExtension", args);
+            components_close(ci);
+            char e[5];
+            uint32_t v = rd32(ext);
+            tb_DisposePtr(ext);
+            e[0] = (char)(v >> 24), e[1] = (char)(v >> 16), e[2] = (char)(v >> 8), e[3] = (char)v, e[4] = 0;
+            for (int k = 3; k >= 0 && e[k] == ' '; k--)
+                e[k] = 0;
+            if (e[0] && (!strcasecmp(dot + 1, e) || (!strcasecmp(e, "pct") && !strcasecmp(dot + 1, "pict")) ||
+                         (!strcasecmp(e, "aif") && !strcasecmp(dot + 1, "aiff")))) {
+                chosen = i + 1;
+                break;
+            }
+        }
+    }
+    fm_grant(path, false); /* the user chose it */
+    fm_spec_for_path(path, spec_out);
+    return found[chosen >= 1 && chosen <= n ? chosen - 1 : 0];
+}
+
 int16_t tb_ConvertMovieToFile(int32_t theMovie, int32_t onlyTrack, gaddr outputFile, int32_t fileType, int32_t creator,
                               int16_t scriptTag, gaddr resID, int32_t flags, int32_t userComp)
 {
     if (!qt_movie_model((gaddr)theMovie))
         return qt_set_error(invalidMovie);
+    if (flags & showUserSettingsDialog) {
+        gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+        uint32_t c = export_dialog(theMovie, onlyTrack, outputFile, fileType, flags, spec);
+        int16_t err = -128; /* userCanceledErr */
+        if (c) {
+            int16_t oerr;
+            uint32_t ci = components_open_component(c, &oerr);
+            err = ci ? noErr : cantOpenHandler;
+            if (ci) {
+                uint32_t args[] = { spec, (uint32_t)theMovie, (uint32_t)onlyTrack, 0,
+                                    (uint32_t)tb_GetMovieDuration(theMovie) };
+                err = (int16_t)qtc_call_named(ci, "MovieExportToFile", args);
+                components_close(ci);
+            }
+        }
+        tb_DisposePtr(spec);
+        return qt_set_error(err);
+    }
     if (!fileType || (uint32_t)fileType == fourcc("MooV")) {
         tb_FlattenMovie(theMovie, 0, outputFile, creator, scriptTag, (int32_t)createMovieFileDeleteCurFile, resID, 0);
         return tb_GetMoviesError();

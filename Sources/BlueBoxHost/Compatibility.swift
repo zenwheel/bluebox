@@ -398,6 +398,15 @@ public let knownSystemVersions: [ProgramKey: Known<String>] = [
     ProgramKey(0x5063_436F, name: "PcConverter X"): Known("10.1", program: "PcConverter X 2.1.0", /* PcCo */
                        why: "\"this version of PcConverter requires MacOS X\"; as 10.1 its menus walk (the PcConverter "
                            + "beside it, the same creator, is the Mac OS 9 one)"),
+    ProgramKey(0x6E70_6474, versions: "7.5-"): Known("8.1", program: "Note Pad 7.5 (Mac OS 8.1's)", /* npdt */
+                       why: "Mac OS 8.1's Note Pad stops with \"requires System 7.5\" below it"),
+    ProgramKey(0x7362_6B74, versions: "7.5-"): Known("8.1", program: "Scrapbook 7.5 (Mac OS 8.1's)", /* sbkt */
+                       why: "Mac OS 8.1's Scrapbook stops with \"requires System 7.5\" below it"),
+    0x666E_6466: Known("8.1", program: "Find File 1.1.3 (Mac OS 8.1's)", /* fndf */
+                       why: "below 7.5 it warns it \"was not designed to work on earlier systems\" and then "
+                           + "reports error -5550"),
+    0x7072_6663: Known("8.1", program: "Apple System Profiler 1.2.1 (Mac OS 8.1's)", /* prfc */
+                       why: "\"requires Mac OS version 7.5.2 or later\" and quits"),
     0x4833_6A44: Known("7.5", program: "T-Minus Ten 2.0", /* H3jD */
                        why: "below System 7.5 ('sysv' $0711) it throws its \"requires System 7.5\" error at "
                            + "start-up, and its error report calls through a bad callback (CHK at $4038)"),
@@ -440,6 +449,12 @@ public let knownTranslateDocuments: [ProgramKey: Known<String>] = [
                        why: "a viewer of any file: it shows a document's own text, kind and creator and what "
                            + "MacLinkPlus makes of it, which a translated copy (a GIF made a Windows metafile) hides"),
 ]
+
+/// 68k programs that want a Power Mac under them (power-mac on: Mixed Mode,
+/// the Code Fragment Manager, the PowerPC code of what they use), by
+/// creator.  A 68k program not here whose run registers a component with
+/// PowerPC code is told of the setting.
+public let knownPowerMac: [ProgramKey: Known<String>] = [:]
 
 /// The grace area every heap block gets after its data when nothing says
 /// otherwise (memmgr.c's GRACE_DEFAULT).
@@ -521,6 +536,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "translate-documents", isSetting: true,
                  applies: "unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first)",
                  table: "knownTranslateDocuments", row: knownRow(quoted: true)),
+    CompatOption(name: "power-mac", isSetting: true,
+                 applies: "unless a power-mac setting or --power-mac chooses (on: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own)",
+                 table: "knownPowerMac", row: knownRow(quoted: true)),
 ]
 
 /// A string as a Swift literal.
@@ -627,6 +645,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownTranslateDocuments", rows: knownTranslateDocuments.map { key, k in
         CompatRow(program: k.program, key: key, option: "translate-documents", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownPowerMac", rows: knownPowerMac.map { key, k in
+        CompatRow(program: k.program, key: key, option: "power-mac", value: k.value, why: k.why)
     }),
     CompatTable(name: "knownRAVEEngines", rows: knownRAVEEngines.map { key, k in
         CompatRow(program: k.program, key: key, option: "rave-engine", value: k.value, why: k.why)
@@ -760,6 +781,11 @@ public func requiredQuickTimeVersion(application path: String) -> String? {
 /// ("on", "off"), or nil.
 public func requiredTranslateDocuments(application path: String) -> String? {
     ProgramIdentity(path: path).flatMap { lookup(knownTranslateDocuments, $0)?.value }
+}
+
+/// Whether a known 68k program runs on a Power Mac ("on", "off"), or nil.
+public func requiredPowerMac(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownPowerMac, $0)?.value }
 }
 
 /// A version as Gestalt gives it ('sysv', 'cbon'): "9.0.4" is 0x0904, "8.6"
