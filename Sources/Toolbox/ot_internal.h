@@ -265,6 +265,7 @@ extern const ppc_export otst_exports[];
 extern const unsigned otst_export_count;
 void ot_stream_close(provider *p);
 int32_t ot_stream_ioctl(provider *p, uint32_t cmd, gaddr data);
+int32_t ot_nd_param(const char *name);
 void ot_streams_reset(void);
 void ot_streams_resetting(bool on);
 
@@ -343,6 +344,7 @@ void ot_mib_udp(bool out, const struct sockaddr_in *local, const struct sockaddr
 void ot_mib_icmp(bool out, uint32_t peer, const uint8_t *msg, uint32_t n);
 void ot_mib_raw(bool out, uint8_t proto, uint32_t peer, const uint8_t *data, uint32_t n);
 void ot_mib_link_ip(bool out, const uint8_t *ip, int n);
+void ot_mib_forwarded(void);
 void ot_mib_tap(provider *p, bool down, uint32_t prim, const struct sockaddr_in *sa, uint32_t word,
                 const uint8_t *data, int32_t dlen);
 void ot_mib_accepted(provider *w, const struct sockaddr_in *peer);
@@ -367,12 +369,14 @@ void ot_config_reset(void);
 /* ot_netsetup.c: the Network Setup library (CfgOpenTpt), the
  * configuration database.  The modules TCP/IP's active configuration
  * pushes below IP ('blip', 'crpt'); a commit that changed it tells the
- * link layer (ot_link.c). */
+ * link layer (ot_link.c).  ot_netsetup_started: Open Transport initialized
+ * by a program (OT 1's TCP/IP Preferences file made if missing). */
 extern const ppc_export otn_exports[];
 extern const unsigned otn_export_count;
 int ot_netsetup_below_ip(char (*names)[32], int max);
 void ot_netsetup_reset(void);
 void ot_netsetup_changed(void);
+void ot_netsetup_started(void);
 
 /* ot_link.c: the Ethernet ports' DLPI drivers on a simulated segment
  * shared by this host's Blue Box runs, Ethernet endpoints, and TCP/IP's
@@ -446,6 +450,13 @@ void ot_ipif_plumb(int stream, int port, const char *device, uint32_t mtu, const
 void ot_ipif_unplumb(int stream);
 bool ot_ipif_answers(int port, uint32_t addr, bool arp, uint8_t mac[6]);
 bool ot_ipif_port_changed(int port);
+/* Forwarding (ot_link.c's): the interface on a port a datagram belongs
+ * to (its stream, -1 the host's side), the route to an address, and the
+ * ARP entries the run learns and looks up. */
+int ot_ipif_taker(int port, uint32_t src, uint32_t dst);
+bool ot_ipif_route(uint32_t dst, int *port, int *stream, uint32_t *src, uint32_t *hop);
+void ot_ipif_arp_learn(uint32_t addr, const uint8_t mac[6]);
+bool ot_ipif_arp_lookup(uint32_t addr, uint8_t mac[6]);
 /* ot_link.c: ip's module (ipm) or arp's (arpm) pushed on a link stream or
  * popped from it. */
 void ot_link_ip_module(int s, bool arp, bool pushed);

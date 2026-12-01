@@ -23,7 +23,13 @@
  * TCP/IP the programs use stays on the host's sockets; it is not routed
  * over the segment.  The same goes for the addresses of the interfaces
  * programs make or change (ot_ipif.c): a link stream with ip's module
- * ("ipm") pushed is one, and IP's answers go back down it.
+ * ("ipm") pushed is one, and IP's answers go back down it.  Every one of
+ * IP's streams on a port hears a datagram; the interface it belongs to
+ * takes it (ot_ipif_taker).  With ip_forwarding set, a datagram for
+ * another station is routed between the run's interfaces on the segment
+ * (ARP for the next hop, ICMP time exceeded and unreachable back), so
+ * IPNetRouter's masquerading module on one of them translates what goes
+ * through it.
  *
  * "loop" is a loopback Ethernet: never on the segment, every frame sent on
  * it comes back to each stream on it, the sender's too.
@@ -434,18 +440,6 @@ static void ok_ack(int s, uint32_t prim)
 static void ip_input(int port, const uint8_t *f, int n);
 static void ep_queue(int s, const uint8_t *f, int n);
 
-/* Whether IP's datagrams on port go up a stream of IP's (TCP/IP's link
- * stream, or one with ipm pushed) rather than straight to this run's IP. */
-static bool ip_reader(int port)
-{
-    if (port == 0 && ip_stream >= 0 && ot_providers[ip_stream].used)
-        return true;
-    for (int i = 0; i < MAX_PROVIDERS; i++)
-        if (links[i].used && links[i].ipm && links[i].port == port && links[i].state == DL_IDLE)
-            return true;
-    return false;
-}
-
 /* Whether stream l takes a frame for its SAPs. */
 static bool sap_matches(const lnk *l, const frame_info *fi)
 {
@@ -560,7 +554,8 @@ static void dispatch(int port, const uint8_t *f, int n, int from)
             to_stream(i, l, f, n, &fi);
     }
     bool for_us = fi.bcast || !memcmp(fi.dst, station(port), 6);
-    if (from != -2 && for_us && fi.dix && (fi.type == 0x0806 || (fi.type == 0x0800 && !ip_reader(port)))) {
+    bool ip_straight = !(port == 0 && ip_stream >= 0 && ot_providers[ip_stream].used);
+    if (from != -2 && for_us && fi.dix && (fi.type == 0x0806 || (fi.type == 0x0800 && ip_straight))) {
         ip_input(port, f, n);
         taken = true;
     }
@@ -658,14 +653,162 @@ static void ip_output(int port, const uint8_t *mac, const uint8_t *pkt, int n, i
     transmit(port, f, len, -2);
 }
 
+/* ---- Forwarding between the run's interfaces ---- */
+
+/* Datagrams waiting for their next hop's station (an ARP request out for
+ * it): the host's memory, as a Mac's ARP queue was its own; a snapshot
+ * drops them, as a lost frame. */
+enum { MAX_PENDING = 8 };
+BB_HOST static struct {
+    bool used;
+    int8_t port;
+    int16_t stream;
+    uint32_t hop;
+    time_t at;
+    uint16_t n;
+    uint8_t pkt[ETH_MTU];
+} pending[MAX_PENDING];
+
+static void arp_request(int port, uint32_t src, uint32_t target)
+{
+    uint8_t r[28];
+    be16put(r, 1);
+    be16put(r + 2, 0x0800);
+    r[4] = 6;
+    r[5] = 4;
+    be16put(r + 6, 1); /* request */
+    memcpy(r + 8, station(port), 6);
+    be32put(r + 14, src);
+    memset(r + 18, 0, 6);
+    be32put(r + 24, target);
+    uint8_t out[ETH_MIN];
+    int len = build(out, port, broadcast, 0x0806, 0x0806, NULL, 0, r, sizeof r);
+    transmit(port, out, len, -2);
+}
+
+/* A datagram of IP's to its destination: the route's interface, to the
+ * next hop's station when the run knows it, else once an ARP request on
+ * the interface's port has found it.  False if there is no route. */
+static bool ip_route_out(const uint8_t *pkt, int n)
+{
+    int port, stream;
+    uint32_t src, hop;
+    if (!ot_ipif_route(be32get(pkt + 16), &port, &stream, &src, &hop) || port < 0 || port > LOOP_PORT)
+        return false;
+    uint8_t mac[6];
+    if (ot_ipif_arp_lookup(hop, mac)) {
+        ip_output(port, mac, pkt, n, stream);
+        return true;
+    }
+    time_t now = time(NULL);
+    int slot = -1;
+    for (int i = 0; i < MAX_PENDING && slot < 0; i++)
+        if (!pending[i].used || now - pending[i].at > 3)
+            slot = i;
+    if (slot < 0) {
+        lports[port].out_discards++;
+        return true; /* the queue's full: dropped, as a busy router would */
+    }
+    pending[slot].used = true;
+    pending[slot].port = (int8_t)port;
+    pending[slot].stream = (int16_t)stream;
+    pending[slot].hop = hop;
+    pending[slot].at = now;
+    pending[slot].n = (uint16_t)n;
+    memcpy(pending[slot].pkt, pkt, (size_t)n);
+    arp_request(port, src, hop);
+    return true;
+}
+
+/* A station found: the datagrams waiting for it go. */
+static void ip_hop_found(uint32_t addr, const uint8_t mac[6])
+{
+    for (int i = 0; i < MAX_PENDING; i++)
+        if (pending[i].used && pending[i].hop == addr) {
+            pending[i].used = false;
+            ip_output(pending[i].port, mac, pending[i].pkt, pending[i].n, pending[i].stream);
+        }
+}
+
+/* An ICMP error about a datagram (time exceeded, unreachable) back to its
+ * sender, from the address of the interface towards it: its header and
+ * the first 8 bytes of its data. */
+static void icmp_error(const uint8_t *ip, int tot, uint8_t type, uint8_t code)
+{
+    int hl = (ip[0] & 15) * 4, quoted = hl + 8 < tot ? hl + 8 : tot;
+    int port, stream;
+    uint32_t me, hop;
+    if (ip[9] == 1 && tot > hl && ip[hl] != 0 && ip[hl] != 8)
+        return; /* never about an ICMP error */
+    if (!ot_ipif_route(be32get(ip + 12), &port, &stream, &me, &hop))
+        return;
+    uint8_t r[20 + 8 + 60 + 8];
+    int len = 20 + 8 + quoted;
+    memset(r, 0, (size_t)len);
+    r[0] = 0x45;
+    be16put(r + 2, (uint32_t)len);
+    r[8] = 64;
+    r[9] = 1;
+    be32put(r + 12, me);
+    memcpy(r + 16, ip + 12, 4);
+    be16put(r + 10, inet_sum(r, 20));
+    r[20] = type;
+    r[21] = code;
+    memcpy(r + 28, ip, (size_t)quoted);
+    be16put(r + 22, inet_sum(r + 20, len - 20));
+    ot_mib_link_ip(true, r, len);
+    ip_route_out(r, len);
+}
+
+/* A datagram not for this run that came in on one of its interfaces:
+ * forwarded, when ip_forwarding is set (1, or Mentat's 2, "when there is
+ * more than one interface", which IPNetRouter sets: forwarding needs two
+ * anyway), out of the interface its route says, with its time to live one
+ * less, through that interface's stream, so a module there (IPNetRouter's
+ * masquerading) sees it on the way.  All on the simulated segment: never
+ * onto the host's network. */
+static void ip_forward(int port, int via, const uint8_t *ip, int tot)
+{
+    uint32_t dst = be32get(ip + 16);
+    if (!ot_nd_param("ip_forwarding") || (dst >> 28) == 14 || dst == 0xFFFFFFFFu || !be32get(ip + 12))
+        return;
+    int out_port, out_stream;
+    uint32_t src, hop;
+    if (!ot_ipif_route(dst, &out_port, &out_stream, &src, &hop)) {
+        icmp_error(ip, tot, 3, 0); /* net unreachable */
+        return;
+    }
+    if (out_port == port && out_stream == via)
+        return; /* back where it came from: not a router's to send */
+    if (ip[8] <= 1) {
+        icmp_error(ip, tot, 11, 0); /* time to live exceeded in transit */
+        return;
+    }
+    uint8_t f[ETH_MTU];
+    memcpy(f, ip, (size_t)tot);
+    int hl = (ip[0] & 15) * 4;
+    f[8]--;
+    f[10] = f[11] = 0;
+    be16put(f + 10, inet_sum(f, hl));
+    ot_mib_forwarded();
+    ip_route_out(f, tot);
+}
+
 static void ip_packet(int port, const uint8_t *src_mac, const uint8_t *ip, int n, int via)
 {
     uint8_t mine[6];
     if (n < 20 || (ip[0] >> 4) != 4)
         return;
     int hl = (ip[0] & 15) * 4, tot = (int)be16get(ip + 2);
-    if (hl < 20 || tot < hl || tot > n || !answers(port, be32get(ip + 16), false, mine))
+    if (hl < 20 || tot < hl || tot > n || tot > ETH_MTU)
         return;
+    /* each of the port's interfaces hears it: one takes it */
+    if (ot_ipif_taker(port, be32get(ip + 12), be32get(ip + 16)) != via)
+        return;
+    if (!answers(port, be32get(ip + 16), false, mine)) {
+        ip_forward(port, via, ip, tot);
+        return;
+    }
     if (ip[9] != 1 || tot - hl < 8 || ip[hl] != 8 /* echo request */)
         return;
     uint8_t r[ETH_MTU];
@@ -691,8 +834,16 @@ static void ip_input(int port, const uint8_t *f, int n)
     const uint8_t *p = f + fi.payload;
     if (fi.type == 0x0806) {
         uint8_t mac[6];
-        if (fi.plen < 28 || be16get(p) != 1 || be16get(p + 2) != 0x0800 || be16get(p + 6) != 1 ||
-            !answers(port, be32get(p + 24), true, mac))
+        if (fi.plen < 28 || be16get(p) != 1 || be16get(p + 2) != 0x0800)
+            return;
+        bool to_me = answers(port, be32get(p + 24), true, mac);
+        if (be16get(p + 6) == 2 || to_me) { /* a reply to this run, or a request to it: who the sender is */
+            if (be16get(p + 6) == 1 || !memcmp(fi.dst, station(port), 6)) {
+                ot_ipif_arp_learn(be32get(p + 14), p + 8);
+                ip_hop_found(be32get(p + 14), p + 8);
+            }
+        }
+        if (be16get(p + 6) != 1 || !to_me)
             return;
         uint8_t r[28];
         be16put(r, 1);

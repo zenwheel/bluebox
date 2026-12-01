@@ -413,6 +413,16 @@ static int32_t nd_value(int i)
     return nd_params[i].value;
 }
 
+/* A tunable's value as the run's programs set it (ip_forwarding, for
+ * ot_link.c), 0 for a name there isn't. */
+int32_t ot_nd_param(const char *name)
+{
+    for (int i = 0; i < (int)(sizeof nd_params / sizeof nd_params[0]); i++)
+        if (!strcmp(nd_params[i].name, name))
+            return nd_value(i);
+    return 0;
+}
+
 /* ---- Mentat's named-dispatch reports: lines of text, each ending in a
  * NUL, as ip and arp made them (the layouts are Mentat's as Solaris kept
  * them, the columns checked against IPNetRouter's reading of them; the
@@ -600,6 +610,7 @@ static int32_t nd_ioctl(struct ot_stream *s, uint32_t cmd, gaddr buf, int32_t le
                 cstr_at(buf + (uint32_t)at, val, sizeof val);
                 nd_value(i);
                 nd_params[i].value = (int32_t)strtol(val, NULL, 0);
+                LOGF(LOG_TRAPS, "OT: %s set to %d (this run's)\n", name, nd_params[i].value);
                 *outlen = 0;
                 return 0;
             }

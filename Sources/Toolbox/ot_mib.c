@@ -416,8 +416,15 @@ void ot_mib_link_ip(bool out, const uint8_t *ip, int n)
             c[out ? ICMP_OUT_ECHOS : ICMP_IN_ECHOS]++;
         else if (t == 0)
             c[out ? ICMP_OUT_ECHO_REPS : ICMP_IN_ECHO_REPS]++;
+        else if (t == 3 && out)
+            c[ICMP_OUT_DEST_UNREACHS]++;
+        else if (t == 11 && out)
+            c[ICMP_OUT_TIME_EXCDS]++;
     }
 }
+
+/* A datagram this run's IP forwarded between its interfaces. */
+void ot_mib_forwarded(void) { mib.ip[IP_FORW_DATAGRAMS]++; }
 
 /* ---- The endpoints' side (opentransport.c's tap) ---- */
 
@@ -750,7 +757,7 @@ void ot_mib_report(bool ip, bool tcp, bool udp, uint32_t room, ot_mib_emit emit,
     if (ip) {
         uint32_t v[IP_LONGS];
         memcpy(v, mib.ip, sizeof v);
-        v[IP_FORWARDING] = 2; /* a host, not a router */
+        v[IP_FORWARDING] = ot_nd_param("ip_forwarding") ? 1 : 2; /* a router once a program says so */
         v[IP_DEFAULT_TTL] = 64;
         v[IP_REASM_TIMEOUT] = 60;
         v[IP_ADDR_ENTRY_SIZE] = IP_ADDR_ENTRY;

@@ -16,7 +16,9 @@
  * named for its device ("enet0", "loop0", and "enet0:1" ... when the name
  * is taken).  The simulated Ethernet (ot_link.c) answers ARP and ICMP echo
  * for the addresses of the interfaces that are up on its port, and ARP
- * for published ARP entries.  ip's reports (ip_ipif_status, ip_ire_status,
+ * for published ARP entries, and routes datagrams between interfaces
+ * when ip_forwarding is set (the routes and ARP entries here: the ones a
+ * program set, and those learned on the segment).  ip's reports (ip_ipif_status, ip_ire_status,
  * arp_cache_report) and the MIB's address and route tables come from here.
  *
  * Layouts (Mentat's, as IPNetRouter fills them): ifreq is 52 bytes, the
@@ -472,6 +474,109 @@ static run_arp *arp_find(uint32_t addr)
         if (arps[i].used && arps[i].addr == addr)
             return &arps[i];
     return NULL;
+}
+
+/* An address another station on a port said is its (an ARP reply to this
+ * run, or a request for one of its addresses): kept as a dynamic entry
+ * (ATF_COM alone), never over one a program set. */
+void ot_ipif_arp_learn(uint32_t addr, const uint8_t mac[6])
+{
+    if (!addr || addr == 0xFFFFFFFFu)
+        return;
+    run_arp *e = arp_find(addr);
+    if (e && !e->deleted && (e->flags & (ATF_PERM | ATF_PUBL)))
+        return;
+    if (!e)
+        for (int i = 0; i < MAX_ARPS && !e; i++)
+            if (!arps[i].used)
+                e = &arps[i];
+    if (!e) /* full: the first dynamic one makes room */
+        for (int i = 0; i < MAX_ARPS && !e; i++)
+            if (!arps[i].deleted && !(arps[i].flags & (ATF_PERM | ATF_PUBL)))
+                e = &arps[i];
+    if (!e)
+        return;
+    e->used = true;
+    e->deleted = false;
+    e->addr = addr;
+    e->flags = 0;
+    memcpy(e->mac, mac, 6);
+}
+
+/* The station an address has, from the run's ARP entries. */
+bool ot_ipif_arp_lookup(uint32_t addr, uint8_t mac[6])
+{
+    run_arp *e = arp_find(addr);
+    if (!e || e->deleted)
+        return false;
+    memcpy(mac, e->mac, 6);
+    return true;
+}
+
+/* ---- Forwarding ---- */
+
+/* Which of a port's interfaces a datagram on it belongs to, from src to
+ * dst: every stream of IP's on the port hears it (each interface a
+ * program plumbed has its own, besides the host's side), and only one
+ * may take it.  The interface with dst's address, else the one on src's
+ * network, else the host's on the port, else the port's first that is
+ * up: its stream, or -1 for the host's side (TCP/IP's link stream or
+ * none). */
+int ot_ipif_taker(int port, uint32_t src, uint32_t dst)
+{
+    ot_ipif all[OT_MAX_IPIFS];
+    int n = ot_ipif_list(all, OT_MAX_IPIFS);
+    for (int i = 0; i < n; i++)
+        if (all[i].port == port && (all[i].flags & OT_IFF_UP) && all[i].addr && all[i].addr == dst)
+            return all[i].stream;
+    for (int i = 0; i < n; i++)
+        if (all[i].port == port && (all[i].flags & OT_IFF_UP) && all[i].addr &&
+            (src & all[i].mask) == (all[i].addr & all[i].mask))
+            return all[i].stream;
+    for (int i = 0; i < n; i++)
+        if (all[i].port == port && all[i].host)
+            return -1;
+    for (int i = 0; i < n; i++)
+        if (all[i].port == port && (all[i].flags & OT_IFF_UP))
+            return all[i].stream;
+    return -1;
+}
+
+/* Where IP sends a datagram for dst: the route with the longest mask
+ * (an interface's network, a point-to-point far end, a route a program
+ * added, the host's default), its interface's port, stream and address,
+ * and the next hop (the gateway, or dst itself).  False when there is
+ * none, or it is the loopback's or an address of the run's own. */
+bool ot_ipif_route(uint32_t dst, int *port, int *stream, uint32_t *src, uint32_t *hop)
+{
+    ot_iproute rt[48];
+    int nr = ot_ipif_routes(rt, 48);
+    const ot_iproute *best = NULL;
+    for (int i = 0; i < nr; i++) {
+        const ot_iproute *r = &rt[i];
+        if ((dst & r->mask) != r->dst || !r->ifname[0])
+            continue;
+        if (!strcmp(r->type, "IRE_LOCAL") || !strcmp(r->type, "IRE_LOOPBACK") ||
+            !strcmp(r->type, "IRE_BROADCAST") || !strcmp(r->type, "IRE_MULTICAST"))
+            return false; /* the run's own, or not one station's */
+        if (!best || r->mask > best->mask)
+            best = r;
+    }
+    if (!best)
+        return false;
+    ot_ipif all[OT_MAX_IPIFS];
+    int n = ot_ipif_list(all, OT_MAX_IPIFS);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(all[i].name, best->ifname)) {
+            if (all[i].port < 0 || !(all[i].flags & OT_IFF_UP))
+                return false;
+            *port = all[i].port;
+            *stream = all[i].stream;
+            *src = all[i].addr;
+            *hop = best->gw ? best->gw : dst;
+            return true;
+        }
+    return false;
 }
 
 /* ---- The ioctls ---- */

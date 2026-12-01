@@ -348,6 +348,142 @@ extension BlueBox {
             for s in [probe, link, ip] { ot("OTStreamClose", s) }
         }
 
+        @Test func tcpipPreferencesAreThereOnceOpenTransportStarts() {
+            setUp {
+                unlink(testSystemFolder + "/Preferences/Blue Box Network Setup")
+                unlink(testSystemFolder + "/Preferences/TCP:IP Preferences")
+                unlink(testSystemFolder + "/Preferences/._TCP:IP Preferences")
+            }
+            #expect(access(testSystemFolder + "/Preferences/TCP:IP Preferences", F_OK) != 0)
+            // IPNetRouter 1.5.4 looks for it by type and creator as it starts.
+            #expect(ot("InitOpenTransport") == 0)
+            #expect(access(testSystemFolder + "/Preferences/TCP:IP Preferences", F_OK) == 0)
+        }
+
+        // ---- Forwarding between the run's interfaces ----
+
+        var segmentPort: UInt16 { UInt16(19960 + getpid() % 400) }
+
+        /// A socket on the simulated segment, as another run's.
+        func segmentSocket() -> Int32 {
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            var one: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+            var sa = sockaddr_in()
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_port = segmentPort.bigEndian
+            sa.sin_addr.s_addr = INADDR_ANY
+            let bound = withUnsafePointer(to: &sa) {
+                $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            #expect(bound == 0)
+            var mr = ip_mreq()
+            mr.imr_multiaddr.s_addr = inet_addr("239.192.76.86")
+            mr.imr_interface.s_addr = inet_addr("127.0.0.1")
+            #expect(setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, socklen_t(MemoryLayout<ip_mreq>.size)) == 0)
+            var lo = in_addr(s_addr: inet_addr("127.0.0.1"))
+            setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &lo, socklen_t(MemoryLayout<in_addr>.size))
+            var loop: UInt8 = 1
+            setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, 1)
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+            return fd
+        }
+
+        func segmentSend(_ fd: Int32, _ frame: [UInt8]) {
+            var to = sockaddr_in()
+            to.sin_family = sa_family_t(AF_INET)
+            to.sin_port = segmentPort.bigEndian
+            to.sin_addr.s_addr = inet_addr("239.192.76.86")
+            let dgram: [UInt8] = Array("TEST".utf8) + [0] + frame + [UInt8](repeating: 0, count: max(0, 60 - frame.count))
+            _ = withUnsafePointer(to: &to) {
+                $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) {
+                    sendto(fd, dgram, dgram.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+
+        /// The first frame the other run hears that until likes (Blue Box polled meanwhile).
+        func segmentHear(_ fd: Int32, tries: Int = 200, until: ([UInt8]) -> Bool) -> [UInt8]? {
+            for _ in 0..<tries {
+                opentransport_poll()
+                var buf = [UInt8](repeating: 0, count: 2048)
+                let n = recv(fd, &buf, buf.count, 0)
+                if n > 5, Array(buf[0..<4]) != Array("TEST".utf8) {
+                    let f = Array(buf[5..<n])
+                    if until(f) { return f }
+                    continue
+                }
+                usleep(5000)
+            }
+            return nil
+        }
+
+        @Test func datagramsAreForwardedBetweenInterfaces() {
+            setUp()
+            let fd = segmentSocket()
+            defer { close(fd) }
+            let ip = open("ip")
+            // Two interfaces of the program's on the Ethernet port, on networks of their own.
+            func plumb() -> (UInt32, String) {
+                let before = Set(names(ip))
+                let s = open("enet")
+                #expect(ot("OTStreamIoctl", s, I_PUSH, cstr("ipm")) == 0)
+                return (s, Set(names(ip)).subtracting(before).first ?? "")
+            }
+            let (sa, na) = plumb(), (sb, nb) = plumb()
+            let ra = addr("192.0.2.1"), rb = addr("198.51.100.1")
+            for (n, a) in [(na, ra), (nb, rb)] {
+                #expect(strioctl(ip, SIOCSIFNETMASK, ifreq(n, addr: 0xFFFF_FF00)).0 == 0)
+                #expect(strioctl(ip, SIOCSIFADDR, ifreq(n, addr: a)).0 == 0)
+                #expect(strioctl(ip, SIOCSIFFLAGS, ifreq(n, short: IFF_UP | IFF_BROADCAST)).0 == 0)
+            }
+            // Two stations on the segment, one on each network.
+            let macA: [UInt8] = [0x02, 0x42, 0xC0, 0, 2, 9], macB: [UInt8] = [0x02, 0x42, 0xC6, 0x33, 100, 9]
+            let hostA = addr("192.0.2.9"), hostB = addr("198.51.100.9")
+            let bcast: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+            let arpA = short(1) + short(0x0800) + [6, 4] + short(1) + macA + long(hostA) + [0, 0, 0, 0, 0, 0] + long(ra)
+            segmentSend(fd, bcast + macA + [0x08, 0x06] + arpA)
+            let reply = segmentHear(fd) { $0.count >= 42 && $0[12] == 8 && $0[13] == 6 && $0[21] == 2 }
+            guard let station = reply.map({ Array($0[22..<28]) }) else {
+                Issue.record("no ARP reply for \(na)")
+                return
+            }
+            func datagram(ttl: UInt8) -> [UInt8] {
+                let payload = Array("forward me".utf8)
+                var h: [UInt8] = [0x45, 0] + short(UInt32(28 + payload.count)) + [0, 7, 0, 0, ttl, 17, 0, 0] + long(hostA) + long(hostB)
+                h.replaceSubrange(10..<12, with: checksum(h))
+                return h + short(1234) + short(5678) + short(UInt32(8 + payload.count)) + short(0) + payload
+            }
+            func isIP(_ f: [UInt8]) -> Bool { f.count >= 34 && f[12] == 8 && f[13] == 0 }
+            // Not a router: nothing goes on.
+            #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("0".utf8) + [0]).0 == 0)
+            segmentSend(fd, station + macA + [0x08, 0x00] + datagram(ttl: 64))
+            #expect(segmentHear(fd, tries: 60) { isIP($0) && be($0, 30) == hostB } == nil)
+            // ip_forwarding set: IP asks for B's station, then sends it on with one less to live.
+            #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("1".utf8) + [0]).0 == 0)
+            segmentSend(fd, station + macA + [0x08, 0x00] + datagram(ttl: 64))
+            let ask = segmentHear(fd) { $0.count >= 42 && $0[12] == 8 && $0[13] == 6 && $0[21] == 1 && self.be($0, 38) == hostB }
+            #expect(ask.map { be($0, 28) } == rb && ask.map { Array($0[22..<28]) } == station)
+            let arpB = short(1) + short(0x0800) + [6, 4] + short(2) + macB + long(hostB) + station + long(rb)
+            segmentSend(fd, station + macB + [0x08, 0x06] + arpB)
+            let fwd = segmentHear(fd) { isIP($0) && self.be($0, 30) == hostB }
+            #expect(fwd.map { Array($0[0..<6]) } == macB && fwd.map { Array($0[6..<12]) } == station)
+            #expect(fwd.map { $0[22] } == 63 && fwd.map { be($0, 26) } == hostA)
+            #expect(fwd.map { checksum(Array($0[14..<34])) } == [0, 0])
+            #expect(fwd.map { Array($0[42..<52]) } == Array("forward me".utf8))
+            // B's station is in the ARP cache now.
+            let arpd = open("arp")
+            #expect(report(arpd, "arp_cache_report").contains("02:42:c6:33:64:09"))
+            ot("OTStreamClose", arpd)
+            // Its last hop: time exceeded, back to A from A's side's address.
+            segmentSend(fd, station + macA + [0x08, 0x00] + datagram(ttl: 1))
+            let icmp = segmentHear(fd) { isIP($0) && $0[23] == 1 && self.be($0, 30) == hostA }
+            #expect(icmp.map { Array($0[0..<6]) } == macA && icmp.map { be($0, 26) } == ra)
+            #expect(icmp.map { $0[34] } == 11 && icmp.map { be($0, 42 + 16) } == hostB)
+            for s in [sa, sb, ip] { ot("OTStreamClose", s) }
+        }
+
         // ---- OTSessionWatcher: a program's TCP watched by another's module ----
 
         /// A TCP connection of the test's (the other program) to a listener

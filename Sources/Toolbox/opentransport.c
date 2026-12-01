@@ -495,6 +495,14 @@ static void poll_provider(provider *p)
 static void ot_noErr(ppc_cpu *c) { RETURN(kOTNoError); }
 static void ot_void(ppc_cpu *c) { c->pc = c->lr; }
 
+/* InitOpenTransport and its kin: the TCP/IP preferences in place, as
+ * Open Transport had them from startup. */
+static void ot_Init(ppc_cpu *c)
+{
+    ot_netsetup_started();
+    RETURN(kOTNoError);
+}
+
 static void config_string(gaddr cfg, char s[256])
 {
     memset(s, 0, 256);
@@ -1963,8 +1971,8 @@ static void ot_Ioctl(ppc_cpu *c)
 
 const ppc_export ot_exports[] = {
     /* OTClientUtilLib */
-    { "InitOpenTransport", ot_noErr }, { "InitOpenTransportPriv", ot_noErr },
-    { "InitOpenTransportInContext", ot_noErr }, { "CloseOpenTransport", ot_void },
+    { "InitOpenTransport", ot_Init }, { "InitOpenTransportPriv", ot_Init },
+    { "InitOpenTransportInContext", ot_Init }, { "CloseOpenTransport", ot_void },
     { "CloseOpenTransportPriv", ot_void }, { "CloseOpenTransportInContext", ot_void },
     { "OTExitPatchPriv", ot_void },
     /* OTClientLib */

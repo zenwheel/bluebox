@@ -2142,6 +2142,20 @@ int ot_netsetup_below_ip(char (*names)[32], int max)
     return n;
 }
 
+/* Open Transport started by a program: OT 1's "TCP/IP Preferences" made
+ * if the Preferences folder doesn't have it, as a Mac with Open Transport
+ * always had it there (IPNetRouter 1.5.4 looks it up by type and creator
+ * as it starts, and with no file there went on with a pointer it never
+ * set). */
+void ot_netsetup_started(void)
+{
+    int64_t t, size;
+    if (legacy_stat(&t, &size))
+        return;
+    ensure_loaded();
+    legacy_sync();
+}
+
 static int below_ip(char (*names)[32], int max)
 {
     ns_entity *e = active_entity(current_area, C_CONN, T_TCP);
