@@ -16158,6 +16158,24 @@ static void ppcglue_GetCompressionInfo(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_SetSoundPreference(ppc_cpu *c)
+{
+    int32_t a_theType = (int32_t)c->gpr[3];
+    gaddr a_name = (gaddr)c->gpr[4];
+    gaddr a_settings = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_SetSoundPreference(a_theType, a_name, a_settings);
+    c->pc = c->lr;
+}
+
+static void ppcglue_GetSoundPreference(ppc_cpu *c)
+{
+    int32_t a_theType = (int32_t)c->gpr[3];
+    gaddr a_name = (gaddr)c->gpr[4];
+    gaddr a_settings = (gaddr)c->gpr[5];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_GetSoundPreference(a_theType, a_name, a_settings);
+    c->pc = c->lr;
+}
+
 static void ppcglue_SndGetInfo(ppc_cpu *c)
 {
     gaddr a_chan = (gaddr)c->gpr[3];
@@ -39387,36 +39405,6 @@ static void ppctrap_UnloadSeg(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_SetSoundPreference(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(2, 0);
-    ppc_trap_set(0, 0x6340018u);
-    ppc_trap_push(4, c->gpr[3]);
-    ppc_trap_push(4, c->gpr[4]);
-    ppc_trap_push(4, c->gpr[5]);
-    ppc_trap((uint16_t)(0xA800));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_result(2)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
-static void ppctrap_GetSoundPreference(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(2, 0);
-    ppc_trap_set(0, 0x6380018u);
-    ppc_trap_push(4, c->gpr[3]);
-    ppc_trap_push(4, c->gpr[4]);
-    ppc_trap_push(4, c->gpr[5]);
-    ppc_trap((uint16_t)(0xA800));
-    uint32_t r = (uint32_t)((int32_t)(int16_t)(ppc_trap_result(2)));
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
 static void ppctrap_DragTheRgn(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -42914,7 +42902,7 @@ const ppc_export ppc_exports[] = {
     {"GetSoundHeaderOffset", ppcglue_GetSoundHeaderOffset},
     {"GetSoundMixerState", ppcglue_GetSoundMixerState},
     {"GetSoundOutputInfo", ppcglue_GetSoundOutputInfo},
-    {"GetSoundPreference", ppctrap_GetSoundPreference},
+    {"GetSoundPreference", ppcglue_GetSoundPreference},
     {"GetSpecificFreeThreadCount", ppcglue_GetSpecificFreeThreadCount},
     {"GetSpecificHighLevelEvent", ppcglue_GetSpecificHighLevelEvent},
     {"GetSpeechInfo", ppcglue_GetSpeechInfo},
@@ -45206,7 +45194,7 @@ const ppc_export ppc_exports[] = {
     {"SetSleepTimeout", ppcglue_SetSleepTimeout},
     {"SetSoundMixerState", ppcglue_SetSoundMixerState},
     {"SetSoundOutputInfo", ppcglue_SetSoundOutputInfo},
-    {"SetSoundPreference", ppctrap_SetSoundPreference},
+    {"SetSoundPreference", ppcglue_SetSoundPreference},
     {"SetSpeechInfo", ppcglue_SetSpeechInfo},
     {"SetSpeechPitch", ppcglue_SetSpeechPitch},
     {"SetSpeechRate", ppcglue_SetSpeechRate},

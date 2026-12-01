@@ -757,6 +757,9 @@ void sound_reset(void);
  * sound pump; busy while one is asynchronous. */
 void sound_input_pump(void);
 bool sound_input_busy(void);
+/* The bytes the recording under way (or the last) has taken so far: what
+ * an interrupt routine is being given is the part since its last call. */
+uint32_t sound_input_recorded(void);
 void sound_input_reset(void);
 /* The sequence grabber's sound channels on the device (sound_input.c). */
 void sound_input_grab_begin(double hz);
@@ -1470,6 +1473,17 @@ uint32_t ctb_call(uint16_t selector, const uint32_t *args, int nargs);
 void ppc_glue_reset(void); /* ppc_glue.c */
 void ppc_libs_reset(void); /* ppc_libs.c */
 void sound_converters_reset(void); /* sndconvert.c */
+/* The Sound Converter's calls on guest records and buffers (sndconvert.c;
+ * SoundLib's exports and the native SDK call them), and ParseSndHeader. */
+int16_t sndconv_open(gaddr in, gaddr out, gaddr scp);
+int16_t sndconv_close(uint32_t sc);
+int16_t sndconv_buffer_sizes(uint32_t sc, uint32_t target, gaddr framesp, gaddr bytesp, gaddr outp);
+int16_t sndconv_begin(uint32_t sc);
+int16_t sndconv_convert(uint32_t sc, gaddr inp, uint32_t frames, gaddr outp, gaddr framesp, gaddr bytesp);
+int16_t sndconv_end(uint32_t sc, gaddr framesp, gaddr bytesp);
+uint32_t sndconv_frame_bytes(uint32_t sc, bool output);
+uint32_t sndconv_out_frames(uint32_t sc, uint32_t in_frames);
+int16_t snd_parse_header(gaddr h, gaddr info, gaddr framesp, gaddr offsetp);
 void carbon_reset(void); /* carbon.c */
 void ilutil_reset(void); /* InterfaceLib's utilities (ilutil.c) */
 /* Whether every Pascal form InterfaceLib's C forms call is there; the

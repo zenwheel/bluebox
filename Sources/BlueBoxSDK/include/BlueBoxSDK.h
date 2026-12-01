@@ -78,6 +78,10 @@ typedef UInt32 NavAskSaveChangesResult;
 typedef UInt32 NavAskDiscardChangesResult;
 typedef UInt32 NavTranslationOptions;
 
+/* A print job's idle procedure, named by the job's record (TPrJob's
+ * pIdleProc) before its other declarations below. */
+typedef struct OpaquePrIdleUPP *PrIdleUPP;
+
 #include "BlueBoxSDK_gen.h"
 
 /* An AEDesc's other names (the record is in BlueBoxSDK_gen.h: its
@@ -390,6 +394,11 @@ enum { lPrReset = 0x00010000, lPrLineFeed = 0x00030000, lPrLFStd = 0x0003FFFF, l
 TPPrPort PrOpenDoc(THPrint hPrint, TPPrPort pPrPort, Ptr pIOBuf);
 /* The pages drawn since PrOpenDoc printed. */
 void PrCloseDoc(TPPrPort pPrPort);
+/* The page ends; then the job's idle procedure (pIdleProc, made with
+ * NewPrIdleUPP) is called, as a driver calls it while it spools: it may
+ * stop the job with PrSetError(iPrAbort). */
+void PrClosePage(TPPrPort pPrPort);
+void InvokePrIdleUPP(PrIdleUPP userUPP);
 /* The classic dialogs, for a program that adds to them: PrJobInit and
  * PrStlInit make the dialog (a dialog reference: AppendDITL and the other
  * dialog calls take it), the program puts its own item procedure (and
@@ -417,6 +426,9 @@ void SetPrDlgDoIt(TPPrDlg dialog, Boolean doIt);
 Boolean GetPrDlgDone(TPPrDlg dialog);
 void SetPrDlgDone(TPPrDlg dialog, Boolean done);
 void InvokePItemUPP(DialogRef theDialog, SInt16 item, PItemUPP userUPP);
+/* An init procedure called as PrDlgMain calls it (the program's own, or
+ * one it was given): the dialog it made. */
+TPPrDlg InvokePDlgInitUPP(THPrint hPrint, PDlgInitUPP userUPP);
 /* AppendDITL's methods */
 enum { overlayDITL = 0, appendDITLRight = 1, appendDITLBottom = 2 };
 
@@ -1124,6 +1136,9 @@ typedef OSStatus (*ScrapPromiseKeeperProcPtr)(ScrapRef scrap, ScrapFlavorType fl
 typedef struct OpaqueScrapPromiseKeeperUPP *ScrapPromiseKeeperUPP;
 ScrapPromiseKeeperUPP NewScrapPromiseKeeperUPP(ScrapPromiseKeeperProcPtr proc);
 void DisposeScrapPromiseKeeperUPP(ScrapPromiseKeeperUPP upp);
+/* The keeper called as the Scrap Manager calls it (userData as given). */
+OSStatus InvokeScrapPromiseKeeperUPP(ScrapRef scrap, ScrapFlavorType flavorType, void *userData,
+                                     ScrapPromiseKeeperUPP userUPP);
 OSStatus GetCurrentScrap(ScrapRef *scrap);
 OSStatus ClearCurrentScrap(void);
 OSStatus GetScrapFlavorFlags(ScrapRef scrap, ScrapFlavorType flavorType, ScrapFlavorFlags *flavorFlags);

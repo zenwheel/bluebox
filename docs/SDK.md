@@ -645,6 +645,99 @@ Left: nothing from M11's list.  The Toolbox's `collectionItemNotFoundErr` and
 `collectionIndexRangeErr` are -5752 and -5753; Apple's headers have -5751
 and -5752, which would be worth checking against Inside Macintosh.
 
+## The eighth slice: the four families against their headers
+
+The four families M11's later status paragraphs named (option management,
+sound, the Scrap Manager, the print dialogs' hooks) checked call by call
+against Universal Interfaces 3.4 (`OpenTransport.h`, `Sound.h`, `Scrap.h`,
+`Printing.h`), and what was missing added (2026-11-30):
+
+- Open Transport: `OTAlloc`, `OTAllocInContext` and `OTFree` make host
+  records (`TBind`, `TOptMgmt`, `TCall`, `TDiscon`, `TUnitData`, `TUDErr`,
+  `TEndpointInfo` and the transaction records `TRequest`, `TReply`,
+  `TUnitRequest`, `TUnitReply`, now in the header) with host buffers for
+  the fields asked for (`T_ADDR`, `T_OPT`, `T_UDATA`, `T_ALL`), sized from
+  the endpoint's `TEndpointInfo` as `opentransport.c` sizes a classic
+  program's (an address 16 bytes, options and data 1 KB when there is no
+  endpoint to ask; data 4 KB for a stream; 64 KB at most), `maxlen` set.
+  `OTRcvUDErr` with a host `TUDErr` (Blue Box's UDP has no datagram errors
+  to give: `kOTNoUDErrErr`), `OTSubtractTimeStamps` and
+  `OTTimeStampInMicroseconds`.  Test `openTransportAlloc`.
+- The Sound Manager (`sdk_sndconv.c`, `sdk_sndin.c`):
+  - `InvokeSndCallBackUPP`, `InvokeSndDoubleBackUPP`,
+    `InvokeFilePlayCompletionUPP` (the program's procedure, called
+    directly).
+  - `UnsignedFixedMulDiv`, `GetCompressionInfo` (a host
+    `CompressionInfo`), `GetCompressionName`, `MACEVersion`, and MACE's
+    `Comp3to1`, `Exp1to3`, `Comp6to1`, `Exp1to6` on host buffers with host
+    `StateBlock`s (the other channels' bytes in the output kept).
+  - `ParseSndHeader` (the `SoundComponentData`'s `buffer` pointing into the
+    program's handle), `ParseAIFFHeader`, `SetupAIFFHeader`.
+  - The Sound Converter: `SoundConverterOpen` to `SoundConverterClose`,
+    `GetInfo`, `SetInfo` (the roll-off as the pointer; a `'wave'` atom's
+    bytes), `GetBufferSizes`, `ConvertBuffer`, `EndConversion`, and
+    `SoundConverterFillBuffer` with a native
+    `SoundConverterFillBufferDataUPP`, whose host `SoundComponentData` and
+    samples are copied for the converter each time it is called.  The
+    converter is `sndconvert.c`'s: its PowerPC exports now call plain
+    functions (`sndconv_open` ...) that the SDK calls too.  Samples are the
+    format's bytes (`'twos'` big-endian, `'sowt'` little-endian).
+  - `SoundManagerGetInfo` and `SoundManagerSetInfo` (no settings of the
+    Sound Manager's own: `siUnknownInfoType`, as the Toolbox's).
+  - `SetSoundPreference` and `GetSoundPreference`, new in the Toolbox too
+    (`os9svc_sound.c`, for 68k and PowerPC programs as well): a sound
+    component's settings kept as a resource of its type, named, in "Sound
+    Preferences" in the Preferences folder.
+  - The Sound Input Manager: `SPBVersion`, `SPBGetIndexedDevice` (the icon
+    a native handle), `SPBOpenDevice`, `SPBCloseDevice`,
+    `SPBSignInDevice`, `SPBSignOutDevice`, `SPBRecord` and
+    `SPBRecordToFile` (synchronous and asynchronous), pause, resume, stop,
+    `SPBGetRecordingStatus`, `SPBGetDeviceInfo` and `SPBSetDeviceInfo` by
+    selector (lists as `SoundInfoList`s with native handles, as
+    `SndGetInfo`'s), the millisecond and byte conversions, `SndRecord`
+    (into a new native handle or the program's) and `SndRecordToFile`.
+    The SPB is a host record (`bufferPtr` and `userLong` pointer-wide);
+    its completion and interrupt routines are plain host functions
+    (`New...UPP` is a cast, like Open Transport's notifiers).  A recording
+    is made into a guest buffer of the SPB's; a native of ours as its
+    interrupt routine copies each piece into the program's buffer as it
+    comes (and calls the program's interrupt routine on it there, then
+    copies back what it changed); the piece's length is what
+    `sound_input_recorded()` says was added since the last.  An
+    asynchronous recording's completion copies the SPB's results back and
+    calls the program's.  The device is the host's microphone in a
+    windowed run (macOS asks the user once); headless it records silence.
+  - Tests `soundFormatsAndConverter`, `soundRecording` (headless: a
+    recording with an interrupt routine, an asynchronous one, one into an
+    AIFF file, `SndRecord`'s dialog driven by a filter).
+- The Scrap Manager: `InvokeScrapPromiseKeeperUPP`.  Test
+  `scrapPromiseKeeperInvoked`.
+- The Printing Manager: `PrIdleUPP` (`NewPrIdleUPP`, `DisposePrIdleUPP`,
+  `InvokePrIdleUPP`; `TPrJob`'s `pIdleProc` is one now).  `PrClosePage` is
+  hand-written: after the page it calls the job's idle procedure, as a
+  driver calls it while it spools, so a program can show progress or stop
+  with `PrSetError(iPrAbort)`; anything in `pIdleProc` that is not one of
+  the SDK's stubs (a host pointer the record kept) is not called.
+  `InvokePDlgInitUPP`, and `PrLoadDriver`, `PrPurge`, `PrNoPurge`
+  (generated).  Test `printIdleProcedure`.
+
+Not in, and why:
+
+- The sound component and audio component calls (`SoundComponent...`,
+  `Audio...`, `OpenMixerSoundComponent`, `SoundParamUPP`): calls on a
+  `ComponentInstance`, for writing or driving sound components; the SDK
+  has no Component Manager yet, and Blue Box has no mixer or output
+  component of its own to give.
+- The low-level Sound Input driver calls (`SndInput...`), which are a
+  sound input device driver's own interface, not a program's.
+- Open Transport beyond option management: the mapper calls
+  (`OTOpenMapper`, `OTRegisterName`, `OTLookupName`, `OTDeleteName`) and
+  the transaction calls (`OTSndRequest` ... `OTCancelUReply`), which are
+  AppleTalk's NBP and ATP; port and provider calls (`OTGetIndexedPort`,
+  `OTFindPort`, `OTIoctl` ...); and the utilities a native program has
+  from the host (lists, LIFOs, atomic operations, deferred and system
+  tasks).
+
 On macOS the basic types and `Point` and `Rect` are spelt exactly as the
 host's `MacTypes.h` spells them, so a program (or Swift module) that also
 sees the system's header has one definition of each.  A Swift program

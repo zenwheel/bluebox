@@ -537,6 +537,35 @@ SndModifierUPP NewSndModifierUPP(SndModifierProcPtr proc)
 
 void DisposeSndModifierUPP(SndModifierUPP upp) { sdk_callback_dispose(kind_modifier, SDK_G(upp)); }
 
+/* The program's procedure behind a UPP of ours, called as the Sound
+ * Manager would call it (these UPPs are only ever the program's). */
+static void (*proc_of(int kind, const void *upp))(void)
+{
+    int slot = kind >= 0 && upp ? sdk_callback_slot_of(SDK_G(upp)) : -1;
+    return slot >= 0 ? sdk_callback_proc(kind, slot) : NULL;
+}
+
+void InvokeSndCallBackUPP(SndChannelPtr chan, SndCommand *cmd, SndCallBackUPP userUPP)
+{
+    SndCallBackProcPtr proc = (SndCallBackProcPtr)proc_of(kind_callback, userUPP);
+    if (proc)
+        proc(chan, cmd);
+}
+
+void InvokeSndDoubleBackUPP(SndChannelPtr channel, SndDoubleBufferPtr doubleBufferPtr, SndDoubleBackUPP userUPP)
+{
+    SndDoubleBackProcPtr proc = (SndDoubleBackProcPtr)proc_of(kind_doubleback, userUPP);
+    if (proc)
+        proc(channel, doubleBufferPtr);
+}
+
+void InvokeFilePlayCompletionUPP(SndChannelPtr chan, FilePlayCompletionUPP userUPP)
+{
+    FilePlayCompletionProcPtr proc = (FilePlayCompletionProcPtr)proc_of(kind_fileplay, userUPP);
+    if (proc)
+        proc(chan);
+}
+
 /* ---------------------------------------------------------------------- */
 /* Channels */
 

@@ -16305,6 +16305,18 @@ static void glue_GetSoundOutputInfo(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_GetSoundPreference(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_settings = (gaddr)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    int32_t a_theType = (int32_t)cpu_pop32(c);
+    int16_t r = tb_GetSoundPreference(a_theType, a_name, a_settings);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_GetSpecificFreeThreadCount(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -31457,6 +31469,18 @@ static void glue_SetSoundOutputInfo(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_SetSoundPreference(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_settings = (gaddr)cpu_pop32(c);
+    gaddr a_name = (gaddr)cpu_pop32(c);
+    int32_t a_theType = (int32_t)cpu_pop32(c);
+    int16_t r = tb_SetSoundPreference(a_theType, a_name, a_settings);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_SetSpeechInfo(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38934,9 +38958,9 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA800, (int32_t)0x614000Cu, "GetVoiceInfo", CONV_STACK, 12, 2, glue_GetVoiceInfo},
     {0xA800, (int32_t)0x6140018u, "OpenMixerSoundComponent", CONV_STACK, 12, 2, glue_OpenMixerSoundComponent},
     {0xA800, (int32_t)0x624000Cu, "SpeakText", CONV_STACK, 12, 2, glue_SpeakText},
-    {0xA800, (int32_t)0x6340018u, "SetSoundPreference", CONV_STACK, 12, 2, 0},
+    {0xA800, (int32_t)0x6340018u, "SetSoundPreference", CONV_STACK, 12, 2, glue_SetSoundPreference},
     {0xA800, (int32_t)0x6380014u, "SPBGetDeviceInfo", CONV_STACK, 12, 2, glue_SPBGetDeviceInfo},
-    {0xA800, (int32_t)0x6380018u, "GetSoundPreference", CONV_STACK, 12, 2, 0},
+    {0xA800, (int32_t)0x6380018u, "GetSoundPreference", CONV_STACK, 12, 2, glue_GetSoundPreference},
     {0xA800, (int32_t)0x63C0014u, "SPBSetDeviceInfo", CONV_STACK, 12, 2, glue_SPBSetDeviceInfo},
     {0xA800, (int32_t)0x63C0018u, "SndGetInfo", CONV_STACK, 12, 2, glue_SndGetInfo},
     {0xA800, (int32_t)0x6400018u, "SndSetInfo", CONV_STACK, 12, 2, glue_SndSetInfo},

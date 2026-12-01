@@ -1080,12 +1080,132 @@ OSStatus OTRcvUData(EndpointRef ref, TUnitData *udata, OTFlags *flags)
     return r;
 }
 
+OSStatus OTRcvUDErr(EndpointRef ref, TUDErr *uderr)
+{
+    sdk_frame f;
+    sdk_enter(&f, "OTRcvUDErr");
+    ot_mem m = { .f = &f };
+    gaddr g = 0;
+    if (uderr) {
+        g = mem_alloc(&m, 28);
+        netbuf_in(&m, g, &uderr->addr, NB_ADDR);
+        netbuf_in(&m, g + 12, &uderr->opt, NB_OPTS);
+    }
+    OSStatus r = (OSStatus)CALL("OTRcvUDErr", SDK_G(ref), g);
+    if (uderr && r == kOTNoError) {
+        netbuf_out(&uderr->addr, g, NB_ADDR);
+        netbuf_out(&uderr->opt, g + 12, NB_OPTS);
+        uderr->error = (SInt32)rd32(g + 24);
+    }
+    sdk_leave(&f);
+    return r;
+}
+
 OSStatus OTAckSends(EndpointRef ref) { return (OSStatus)simple("OTAckSends", ref); }
 OSStatus OTDontAckSends(EndpointRef ref) { return (OSStatus)simple("OTDontAckSends", ref); }
 Boolean OTIsAckingSends(EndpointRef ref)
 {
     (void)ref;
     return false; /* the data is copied at the call: nothing waits to be acknowledged */
+}
+
+/* ---------------------------------------------------------------------- */
+/* OTAlloc: host records with host buffers, sized as opentransport.c's
+ * OTAlloc sizes a guest program's */
+
+/* A record's size and where its TNetbufs are, each with the field that
+ * asks for it. */
+typedef struct {
+    size_t size;
+    struct {
+        size_t at;
+        OTFieldsType field;
+    } bufs[3];
+} alloc_def;
+
+static const alloc_def *alloc_def_of(OTStructType type)
+{
+#define NB(rec, f, fld) { offsetof(rec, f), fld }
+    static const alloc_def defs[] = {
+        [T_BIND] = { sizeof(TBind), { NB(TBind, addr, T_ADDR) } },
+        [T_OPTMGMT] = { sizeof(TOptMgmt), { NB(TOptMgmt, opt, T_OPT) } },
+        [T_CALL] = { sizeof(TCall), { NB(TCall, addr, T_ADDR), NB(TCall, opt, T_OPT), NB(TCall, udata, T_UDATA) } },
+        [T_DIS] = { sizeof(TDiscon), { NB(TDiscon, udata, T_UDATA) } },
+        [T_UNITDATA] = { sizeof(TUnitData),
+                         { NB(TUnitData, addr, T_ADDR), NB(TUnitData, opt, T_OPT), NB(TUnitData, udata, T_UDATA) } },
+        [T_UDERROR] = { sizeof(TUDErr), { NB(TUDErr, addr, T_ADDR), NB(TUDErr, opt, T_OPT) } },
+        [T_INFO] = { sizeof(TEndpointInfo), { { 0, 0 } } },
+        [T_REPLYDATA] = { sizeof(TReply), { NB(TReply, data, T_UDATA), NB(TReply, opt, T_OPT) } },
+        [T_REQUESTDATA] = { sizeof(TRequest), { NB(TRequest, data, T_UDATA), NB(TRequest, opt, T_OPT) } },
+        [T_UNITREQUEST] = { sizeof(TUnitRequest), { NB(TUnitRequest, addr, T_ADDR), NB(TUnitRequest, opt, T_OPT),
+                                                    NB(TUnitRequest, udata, T_UDATA) } },
+        [T_UNITREPLY] = { sizeof(TUnitReply), { NB(TUnitReply, opt, T_OPT), NB(TUnitReply, udata, T_UDATA) } },
+    };
+#undef NB
+    return type >= T_BIND && type <= T_UNITREPLY ? &defs[type] : NULL;
+}
+
+/* A field's buffer size from the endpoint's limits (an address 16 bytes,
+ * options 1 KB, data 1 KB, when it has none to say). */
+static OTByteCount alloc_size(const TEndpointInfo *info, OTFieldsType field)
+{
+    OTDataSize v = !info ? 0 : field == T_ADDR ? info->addr : field == T_OPT ? info->options : info->tsdu;
+    OTByteCount size = field == T_ADDR ? 16 : 1024;
+    if (info && field == T_UDATA && v <= 0) /* a stream or no limit: a page's worth */
+        v = 4096;
+    if (info && v > 0)
+        size = v > 65536 ? 65536 : (OTByteCount)v;
+    return size;
+}
+
+void *OTAlloc(EndpointRef ref, OTStructType structType, OTFieldsType fields, OSStatus *err)
+{
+    const alloc_def *d = alloc_def_of(structType);
+    if (!d) {
+        if (err)
+            *err = kOTNoStructureTypeErr;
+        return NULL;
+    }
+    TEndpointInfo info, *ip = NULL;
+    if (ref && (fields & (T_ADDR | T_OPT | T_UDATA)) && OTGetEndpointInfo(ref, &info) == kOTNoError)
+        ip = &info;
+    UInt8 *rec = calloc(1, d->size);
+    for (int i = 0; rec && i < 3 && d->bufs[i].field; i++) {
+        if (!(fields & d->bufs[i].field))
+            continue;
+        TNetbuf *nb = (TNetbuf *)(rec + d->bufs[i].at);
+        OTByteCount n = alloc_size(ip, d->bufs[i].field);
+        nb->buf = calloc(1, n);
+        if (!nb->buf) {
+            OTFree(rec, structType);
+            rec = NULL;
+            break;
+        }
+        nb->maxlen = n;
+    }
+    if (err)
+        *err = rec ? kOTNoError : kOTOutOfMemoryErr;
+    return rec;
+}
+
+void *OTAllocInContext(EndpointRef ref, OTStructType structType, UInt32 fields, OSStatus *err,
+                       OTClientContextPtr clientContext)
+{
+    (void)clientContext;
+    return OTAlloc(ref, structType, fields, err);
+}
+
+OTResult OTFree(void *ptr, OTStructType structType)
+{
+    const alloc_def *d = alloc_def_of(structType);
+    if (!d)
+        return kOTNoStructureTypeErr;
+    if (!ptr)
+        return kOTNoError;
+    for (int i = 0; i < 3 && d->bufs[i].field; i++)
+        free(((TNetbuf *)((UInt8 *)ptr + d->bufs[i].at))->buf);
+    free(ptr);
+    return kOTNoError;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1323,3 +1443,11 @@ UInt32 OTElapsedMicroseconds(OTTimeStamp *startTime) { return startTime ? (UInt3
 UInt32 OTElapsedMilliseconds(OTTimeStamp *startTime) { return OTElapsedMicroseconds(startTime) / 1000; }
 UInt32 OTTimeStampInMilliseconds(OTTimeStamp *delta) { return delta ? (UInt32)(*delta / 1000) : 0; }
 UInt32 OTGetClockTimeInSecs(void) { return (UInt32)(micros() / 1000000u); }
+UInt32 OTTimeStampInMicroseconds(OTTimeStamp *delta) { return delta ? (UInt32)*delta : 0; }
+
+OTTimeStamp *OTSubtractTimeStamps(OTTimeStamp *result, OTTimeStamp *startTime, OTTimeStamp *endEnd)
+{
+    if (result && startTime && endEnd)
+        *result = *startTime - *endEnd;
+    return result;
+}

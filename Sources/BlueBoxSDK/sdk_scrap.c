@@ -284,6 +284,31 @@ ScrapPromiseKeeperUPP NewScrapPromiseKeeperUPP(ScrapPromiseKeeperProcPtr proc)
 
 void DisposeScrapPromiseKeeperUPP(ScrapPromiseKeeperUPP upp) { sdk_callback_dispose(kind_keeper, SDK_G(upp)); }
 
+/* The program's own keeper directly; 68k code as the Scrap Manager would
+ * call it, userData kept as a token. */
+OSStatus InvokeScrapPromiseKeeperUPP(ScrapRef scrap, ScrapFlavorType flavorType, void *userData,
+                                     ScrapPromiseKeeperUPP userUPP)
+{
+    if (!userUPP)
+        return paramErr;
+    int slot = kind_keeper >= 0 ? sdk_callback_slot_of(SDK_G(userUPP)) : -1;
+    ScrapPromiseKeeperProcPtr proc = slot >= 0 ? (ScrapPromiseKeeperProcPtr)sdk_callback_proc(kind_keeper, slot) : NULL;
+    if (proc)
+        return proc(scrap, flavorType, userData);
+    if ((uintptr_t)userUPP > UINT32_MAX) /* not a guest address */
+        return paramErr;
+    sdk_frame f;
+    sdk_enter(&f, "InvokeScrapPromiseKeeperUPP");
+    cpu_push32(g_cpu, 0);
+    cpu_push32(g_cpu, SDK_G(scrap));
+    cpu_push32(g_cpu, flavorType);
+    cpu_push32(g_cpu, sdk_refcon_in(userData));
+    guest_call(SDK_G(userUPP));
+    OSStatus r = (OSStatus)cpu_pop32(g_cpu);
+    sdk_leave(&f);
+    return r;
+}
+
 OSStatus SetScrapPromiseKeeper(ScrapRef scrap, ScrapPromiseKeeperUPP upp, const void *userData)
 {
     sdk_frame f;

@@ -206,7 +206,7 @@ typedef struct TPrJob {
     SInt16 iCopies;
     SInt8 bJDocLoop;
     Boolean fFromUsr;
-    void * pIdleProc;
+    PrIdleUPP pIdleProc;
     StringPtr pFileName;
     SInt16 iFileVol;
     SInt8 bFileVers;
@@ -603,6 +603,11 @@ typedef struct OpaqueUserItemUPP *UserItemUPP;
 UserItemUPP NewUserItemUPP(UserItemProcPtr proc);
 void DisposeUserItemUPP(UserItemUPP upp);
 
+typedef void (*PrIdleProcPtr)(void);
+typedef struct OpaquePrIdleUPP *PrIdleUPP;
+PrIdleUPP NewPrIdleUPP(PrIdleProcPtr proc);
+void DisposePrIdleUPP(PrIdleUPP upp);
+
 /* ---- QuickDraw ---- */
 
 void SetPort(GrafPtr p);
@@ -981,8 +986,10 @@ Boolean PrStlDialog(THPrint hPrint);
 Boolean PrJobDialog(THPrint hPrint);
 void PrJobMerge(THPrint hPrintSrc, THPrint hPrintDst);
 void PrOpenPage(TPPrPort port, const Rect *pPageFrame);
-void PrClosePage(TPPrPort pPrPort);
 void PrPicFile(THPrint hPrint, TPPrPort pPrPort, void *pIOBuf, void *pDevBuf, TPrStatus *prStatus);
+SInt16 PrLoadDriver(void);
+void PrPurge(void);
+void PrNoPurge(void);
 
 /* ---- Navigation Services ---- */
 

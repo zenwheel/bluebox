@@ -6,8 +6,12 @@
  * registered: Blue Box has no mixer or sound output device component of its
  * own, so with none registered the Component Manager's error comes back.
  */
+#include <limits.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
+#include "filemgr_internal.h"
 #include "os9svc.h"
 #include "ppc_bridge.h"
 #include "qt_codec.h"
@@ -190,4 +194,103 @@ int16_t tb_SetDefaultSoundOutput(int32_t sc)
 {
     default_output = (uint32_t)sc;
     return noErr;
+}
+
+/* ---- Sound preferences ---- */
+
+/* SetSoundPreference and GetSoundPreference: a sound component's settings,
+ * kept as a resource of the component's type (one of each), named as the
+ * component names it, in "Sound Preferences" in the Preferences folder.
+ * The current resource file is left as it was. */
+static int16_t sound_prefs_open(bool write)
+{
+    char dir[PATH_MAX], path[PATH_MAX];
+    if (fm_find_folder(fourcc("pref"), true, dir, sizeof dir) != noErr)
+        return -1;
+    snprintf(path, sizeof path, "%s/Sound Preferences", dir);
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (!write)
+            return -1;
+        rm_create_path(path, fourcc("pref"), fourcc("soun"));
+    }
+    int16_t cur = tb_CurResFile();
+    int16_t rn = rm_open_path(path, write ? 3 /* fsRdWrPerm */ : 1);
+    tb_UseResFile(cur);
+    return rn;
+}
+
+static void sound_prefs_close(int16_t rn, int16_t cur, bool changed)
+{
+    if (changed)
+        tb_UpdateResFile(rn);
+    tb_CloseResFile(rn);
+    if (cur != rn)
+        tb_UseResFile(cur);
+}
+
+int16_t tb_SetSoundPreference(int32_t theType, gaddr name, gaddr settings)
+{
+    if (!settings || !rd32(settings))
+        return paramErr;
+    int16_t rn = sound_prefs_open(true);
+    if (rn < 0)
+        return fnfErr;
+    int16_t cur = tb_CurResFile();
+    tb_UseResFile(rn);
+    gaddr old = tb_Get1IndResource(theType, 1);
+    if (old) {
+        tb_RemoveResource(old);
+        tb_DisposeHandle(old);
+    }
+    int32_t n = tb_GetHandleSize(settings);
+    gaddr h = tb_NewHandle(n, false, false);
+    int16_t err = h ? noErr : memFullErr;
+    if (h) {
+        gmemcpy(rd32(h), rd32(settings), (uint32_t)n);
+        gaddr pname = name;
+        if (!pname) { /* no name: an empty one */
+            pname = tb_NewPtr(1, false, true);
+            if (pname)
+                wr8(pname, 0);
+        }
+        tb_AddResource(h, theType, tb_Unique1ID(theType), pname);
+        err = (int16_t)rd16(LM_ResErr);
+        if (pname && pname != name)
+            tb_DisposePtr(pname);
+        if (err)
+            tb_DisposeHandle(h);
+    }
+    sound_prefs_close(rn, cur, err == noErr);
+    return err;
+}
+
+int16_t tb_GetSoundPreference(int32_t theType, gaddr name, gaddr settings)
+{
+    if (!settings)
+        return paramErr;
+    int16_t rn = sound_prefs_open(false);
+    if (rn < 0)
+        return resNotFound;
+    int16_t cur = tb_CurResFile();
+    tb_UseResFile(rn);
+    gaddr h = tb_Get1IndResource(theType, 1);
+    int16_t err = h && rd32(h) ? noErr : resNotFound;
+    if (!err) {
+        if (name) {
+            gaddr idp = tb_NewPtr(8, false, true);
+            if (idp) {
+                tb_GetResInfo(h, idp, idp + 2, name);
+                tb_DisposePtr(idp);
+            }
+        }
+        int32_t n = tb_GetHandleSize(h);
+        tb_SetHandleSize(settings, n);
+        if (tb_GetHandleSize(settings) == n && rd32(settings))
+            gmemcpy(rd32(settings), rd32(h), (uint32_t)n);
+        else
+            err = memFullErr;
+    }
+    sound_prefs_close(rn, cur, false);
+    return err;
 }

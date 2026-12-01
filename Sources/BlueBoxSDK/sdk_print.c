@@ -112,6 +112,34 @@ void PrCloseDoc(TPPrPort pPrPort)
     sdk_leave(&f);
 }
 
+void PrClosePage(TPPrPort pPrPort)
+{
+    sdk_frame f;
+    sdk_enter(&f, "PrClosePage");
+    tb_PrClosePage(SDK_G(pPrPort));
+    sdk_leave(&f);
+    /* the job's idle procedure, as the driver calls it while spooling;
+     * the open document's record is the program's */
+    if (job_native && *job_native && pPrPort) {
+        PrIdleUPP idle = ((TPrint *)*job_native)->prJob.pIdleProc;
+        if (idle)
+            InvokePrIdleUPP(idle);
+    }
+}
+
+/* A Pascal procedure with no arguments: the program's own, through its
+ * stub.  Anything else in pIdleProc (a host pointer the record kept) is
+ * not called. */
+void InvokePrIdleUPP(PrIdleUPP userUPP)
+{
+    if (!userUPP || (uintptr_t)userUPP > UINT32_MAX || sdk_callback_slot_of(SDK_G(userUPP)) < 0)
+        return;
+    sdk_frame f;
+    sdk_enter(&f, "InvokePrIdleUPP");
+    guest_call(SDK_G(userUPP));
+    sdk_leave(&f);
+}
+
 /* ---------------------------------------------------------------------- */
 /* The classic dialogs' hooks */
 
@@ -182,6 +210,31 @@ PDlgInitUPP NewPDlgInitUPP(PDlgInitProcPtr proc)
 }
 
 void DisposePDlgInitUPP(PDlgInitUPP upp) { sdk_callback_dispose(kind_dlg_init, SDK_G(upp)); }
+
+/* The program's own procedure is called directly; another (68k code) is
+ * given the dialog's record as PrDlgMain would give it. */
+TPPrDlg InvokePDlgInitUPP(THPrint hPrint, PDlgInitUPP userUPP)
+{
+    if (!userUPP)
+        return NULL;
+    int slot = kind_dlg_init >= 0 ? sdk_callback_slot_of(SDK_G(userUPP)) : -1;
+    PDlgInitProcPtr proc = slot >= 0 ? (PDlgInitProcPtr)sdk_callback_proc(kind_dlg_init, slot) : NULL;
+    if (proc)
+        return proc(hPrint);
+    if ((uintptr_t)userUPP > UINT32_MAX) /* not a guest address */
+        return NULL;
+    sdk_frame f;
+    sdk_enter(&f, "InvokePDlgInitUPP");
+    gaddr g = dlg_record(hPrint);
+    cpu_push32(g_cpu, 0);
+    cpu_push32(g_cpu, g);
+    guest_call(SDK_G(userUPP));
+    gaddr d = cpu_pop32(g_cpu);
+    if (g && hPrint && *hPrint)
+        sdk_get_TPrint(rd32(g), *hPrint);
+    sdk_leave(&f);
+    return (TPPrDlg)SDK_N(d);
+}
 
 Boolean PrDlgMain(THPrint hPrint, PDlgInitUPP pDlgInit)
 {

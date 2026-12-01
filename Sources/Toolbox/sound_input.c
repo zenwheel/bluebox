@@ -463,6 +463,8 @@ static void stop_recording(int16_t result)
 
 bool sound_input_busy(void) { return rec.active && rec.async; }
 
+uint32_t sound_input_recorded(void) { return rec.done; }
+
 void sound_input_pump(void) { record_pump(); }
 
 static void start_recording(gaddr pb, int16_t file, bool async)

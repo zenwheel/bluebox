@@ -1406,6 +1406,28 @@ void DisposeUserItemUPP(UserItemUPP upp)
     sdk_callback_dispose(10, SDK_G(upp));
 }
 
+static void cbnative_PrIdleUPP(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    PrIdleProcPtr proc = (PrIdleProcPtr)sdk_callback_proc(11, (int)(c->d[0] & 0xFFFF));
+    uint32_t ret = cpu_pop32(c);
+    sdk_owner saved = sdk_callback_enter();
+    if (proc)
+        proc();
+    sdk_callback_leave(saved);
+    cpu_push32(c, ret);
+}
+
+PrIdleUPP NewPrIdleUPP(PrIdleProcPtr proc)
+{
+    return (PrIdleUPP)SDK_N(sdk_callback_new(11, (void (*)(void))proc));
+}
+
+void DisposePrIdleUPP(PrIdleUPP upp)
+{
+    sdk_callback_dispose(11, SDK_G(upp));
+}
+
 const sdk_callback_kind sdk_callback_kinds[] = {
     { "native ModalFilterUPP", cbnative_ModalFilterUPP },
     { "native ControlActionUPP", cbnative_ControlActionUPP },
@@ -1418,8 +1440,9 @@ const sdk_callback_kind sdk_callback_kinds[] = {
     { "native NavObjectFilterUPP", cbnative_NavObjectFilterUPP },
     { "native PItemUPP", cbnative_PItemUPP },
     { "native UserItemUPP", cbnative_UserItemUPP },
+    { "native PrIdleUPP", cbnative_PrIdleUPP },
 };
-const int sdk_callback_kind_count = 11;
+const int sdk_callback_kind_count = 12;
 
 void SetPort(GrafPtr p)
 {
@@ -5021,14 +5044,6 @@ void PrOpenPage(TPPrPort port, const Rect *pPageFrame)
     sdk_leave(&sdk_fr);
 }
 
-void PrClosePage(TPPrPort pPrPort)
-{
-    sdk_frame sdk_fr;
-    sdk_enter(&sdk_fr, "PrClosePage");
-    tb_PrClosePage(SDK_G(pPrPort));
-    sdk_leave(&sdk_fr);
-}
-
 void PrPicFile(THPrint hPrint, TPPrPort pPrPort, void *pIOBuf, void *pDevBuf, TPrStatus *prStatus)
 {
     sdk_frame sdk_fr;
@@ -5043,6 +5058,31 @@ void PrPicFile(THPrint hPrint, TPPrPort pPrPort, void *pIOBuf, void *pDevBuf, TP
     sdk_TPrint_handle_out((Handle)hPrint, g_hPrint);
     if (prStatus)
         get_TPrStatus(g_prStatus, prStatus);
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 PrLoadDriver(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrLoadDriver");
+    int16_t tbres = tb_PrLoadDriver();
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+void PrPurge(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrPurge");
+    tb_PrPurge();
+    sdk_leave(&sdk_fr);
+}
+
+void PrNoPurge(void)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "PrNoPurge");
+    tb_PrNoPurge();
     sdk_leave(&sdk_fr);
 }
 

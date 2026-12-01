@@ -94,7 +94,7 @@ static uint32_t frame_samples(const qt_sound_format *f)
 static double fixed_rate(uint32_t r) { return r / 65536.0; }
 
 /* SoundConverterOpen(inputFormat, outputFormat, *sc) */
-static int16_t sc_open(gaddr in, gaddr out, gaddr scp)
+int16_t sndconv_open(gaddr in, gaddr out, gaddr scp)
 {
     if (scp)
         wr32(scp, 0);
@@ -305,37 +305,33 @@ static void out32(gaddr p, uint32_t v)
         wr32(p, v);
 }
 
-static void s_SoundConverterOpen(ppc_cpu *c) { RETURN(sc_open(R(0), R(1), R(2))); }
-
-static void s_SoundConverterClose(ppc_cpu *c)
+int16_t sndconv_close(uint32_t sc)
 {
-    converter *k = conv_of(R(0));
+    converter *k = conv_of(sc);
     if (k) {
         converter_free(k);
         k->used = false;
     }
-    RETURN(k ? noErr : paramErr);
+    return k ? noErr : paramErr;
 }
 
 /* SoundConverterGetBufferSizes(sc, inputBytesTarget, *inputFrames,
  * *inputBytes, *outputBytes): whole input frames within the target. */
-static void s_SoundConverterGetBufferSizes(ppc_cpu *c)
+int16_t sndconv_buffer_sizes(uint32_t sc, uint32_t target, gaddr framesp, gaddr bytesp, gaddr outp)
 {
-    converter *k = conv_of(R(0));
-    if (!k) {
-        RETURN(paramErr);
-        return;
-    }
-    uint32_t fb = frame_bytes(&k->in), frames = R(1) / fb;
-    out32(R(2), frames);
-    out32(R(3), frames * fb);
-    out32(R(4), out_frames_for(k, frames) * out_frame_bytes(k));
-    RETURN(noErr);
+    converter *k = conv_of(sc);
+    if (!k)
+        return paramErr;
+    uint32_t fb = frame_bytes(&k->in), frames = target / fb;
+    out32(framesp, frames);
+    out32(bytesp, frames * fb);
+    out32(outp, out_frames_for(k, frames) * out_frame_bytes(k));
+    return noErr;
 }
 
-static void s_SoundConverterBeginConversion(ppc_cpu *c)
+int16_t sndconv_begin(uint32_t sc)
 {
-    converter *k = conv_of(R(0));
+    converter *k = conv_of(sc);
     if (k) {
         k->pos = 0, k->have_last = false;
         bb_free(k->pending);
@@ -344,42 +340,62 @@ static void s_SoundConverterBeginConversion(ppc_cpu *c)
         k->run = NULL;
         k->buffers = 0;
     }
-    RETURN(k ? noErr : paramErr);
+    return k ? noErr : paramErr;
+}
+
+/* An input frame's bytes (a packet's, compressed) or an output frame's,
+ * and the most output frames so many input frames make: 0 for no such
+ * converter.  (The native SDK sizes its copies with them.) */
+uint32_t sndconv_frame_bytes(uint32_t sc, bool output)
+{
+    converter *k = conv_of(sc);
+    return !k ? 0 : output ? out_frame_bytes(k) : frame_bytes(&k->in);
+}
+
+uint32_t sndconv_out_frames(uint32_t sc, uint32_t in_frames)
+{
+    converter *k = conv_of(sc);
+    return k ? out_frames_for(k, in_frames) : 0;
 }
 
 /* SoundConverterConvertBuffer(sc, input, inputFrames, output,
  * *outputFrames, *outputBytes) */
-static void s_SoundConverterConvertBuffer(ppc_cpu *c)
+int16_t sndconv_convert(uint32_t sc, gaddr inp, uint32_t frames, gaddr outp, gaddr framesp, gaddr bytesp)
 {
-    converter *k = conv_of(R(0));
-    if (!k || !R(1) || !R(3)) {
-        RETURN(paramErr);
-        return;
-    }
-    uint32_t len = R(2) * frame_bytes(&k->in);
+    converter *k = conv_of(sc);
+    if (!k || !inp || !outp)
+        return paramErr;
+    uint32_t len = frames * frame_bytes(&k->in);
     uint8_t *in = bb_malloc(len ? len : 1, BB_BYTES);
-    uint8_t *out = bb_malloc((size_t)out_frames_for(k, R(2)) * out_frame_bytes(k) + 4, BB_BYTES);
-    gget(in, R(1), len);
+    uint8_t *out = bb_malloc((size_t)out_frames_for(k, frames) * out_frame_bytes(k) + 4, BB_BYTES);
+    gget(in, inp, len);
     uint32_t n = convert(k, in, len, out);
-    gput(R(3), out, n * out_frame_bytes(k));
+    gput(outp, out, n * out_frame_bytes(k));
     bb_free(in);
     bb_free(out);
-    out32(R(4), n);
-    out32(R(5), n * out_frame_bytes(k));
-    RETURN(noErr);
+    out32(framesp, n);
+    out32(bytesp, n * out_frame_bytes(k));
+    return noErr;
 }
 
 /* SoundConverterEndConversion(sc, output, *outputFrames, *outputBytes):
  * nothing is held back. */
-static void s_SoundConverterEndConversion(ppc_cpu *c)
+int16_t sndconv_end(uint32_t sc, gaddr framesp, gaddr bytesp)
 {
-    converter *k = conv_of(R(0));
-    out32(R(2), 0);
-    out32(R(3), 0);
+    converter *k = conv_of(sc);
+    out32(framesp, 0);
+    out32(bytesp, 0);
     if (k)
         k->have_last = false;
-    RETURN(k ? noErr : paramErr);
+    return k ? noErr : paramErr;
 }
+
+static void s_SoundConverterOpen(ppc_cpu *c) { RETURN(sndconv_open(R(0), R(1), R(2))); }
+static void s_SoundConverterClose(ppc_cpu *c) { RETURN(sndconv_close(R(0))); }
+static void s_SoundConverterGetBufferSizes(ppc_cpu *c) { RETURN(sndconv_buffer_sizes(R(0), R(1), R(2), R(3), R(4))); }
+static void s_SoundConverterBeginConversion(ppc_cpu *c) { RETURN(sndconv_begin(R(0))); }
+static void s_SoundConverterConvertBuffer(ppc_cpu *c) { RETURN(sndconv_convert(R(0), R(1), R(2), R(3), R(4), R(5))); }
+static void s_SoundConverterEndConversion(ppc_cpu *c) { RETURN(sndconv_end(R(0), R(2), R(3))); }
 
 /* SoundConverterFillBuffer(sc, fillBufferDataUPP, refCon, outputBuffer,
  * outputBufferByteSize, *bytesWritten, *framesWritten, *outputFlags): the
@@ -456,17 +472,15 @@ static void s_SoundConverterFillBuffer(ppc_cpu *c)
 /* ParseSndHeader(sndHandle, *sndInfo, *numFrames, *dataOffset): the first
  * sound's format, its frames (packets, when compressed), and where its
  * samples start in the handle. */
-static void s_ParseSndHeader(ppc_cpu *c)
+int16_t snd_parse_header(gaddr h, gaddr info, gaddr framesp, gaddr offsetp)
 {
-    gaddr h = R(0), info = R(1), offp = tb_NewPtr(4, false, true);
+    gaddr offp = tb_NewPtr(4, false, true);
     int16_t err = h && rd32(h) && offp ? tb_GetSoundHeaderOffset(h, offp) : paramErr;
     uint32_t off = offp ? rd32(offp) : 0;
     if (offp)
         tb_DisposePtr(offp);
-    if (err) {
-        RETURN(err);
-        return;
-    }
+    if (err)
+        return err;
     gaddr p = rd32(h) + off, samples = rd32(p);
     uint8_t encode = rd8(p + 20);
     uint32_t format, frames, data;
@@ -492,8 +506,7 @@ static void s_ParseSndHeader(ppc_cpu *c)
                 format = fourcc(bits == 16 ? "twos" : "raw ");
         }
     } else {
-        RETURN(badFormat);
-        return;
+        return badFormat;
     }
     if (info) {
         wr32(info, 0);
@@ -505,10 +518,12 @@ static void s_ParseSndHeader(ppc_cpu *c)
         wr32(info + 20, samples ? samples : rd32(h) + data);
         wr32(info + 24, 0);
     }
-    out32(R(2), frames);
-    out32(R(3), data);
-    RETURN(noErr);
+    out32(framesp, frames);
+    out32(offsetp, data);
+    return noErr;
 }
+
+static void s_ParseSndHeader(ppc_cpu *c) { RETURN(snd_parse_header(R(0), R(1), R(2), R(3))); }
 
 const ppc_export snd_exports[] = {
     { "ParseSndHeader", s_ParseSndHeader },

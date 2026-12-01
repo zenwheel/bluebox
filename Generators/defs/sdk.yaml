@@ -26,7 +26,7 @@
     # 0 in the guest's copy, the program's value kept (a print job's idle
     # procedure and spool file, which the host's printing does without).
     opaque_fields:
-      TPrJob: {pIdleProc: "void *", pFileName: StringPtr}
+      TPrJob: {pIdleProc: PrIdleUPP, pFileName: StringPtr}
       TPrStatus: {hPrint: THPrint}
     # Records the host's MacTypes.h defines on macOS: spelt as it spells
     # them (fields of short), and left to it when it came first.
@@ -121,7 +121,7 @@
 
     # Procedure types native code can supply (New<X>UPP / Dispose<X>UPP).
     callbacks: [ModalFilterUPP, ControlActionUPP, FileFilterUPP, AEEventHandlerUPP, AEIdleUPP, AEFilterUPP,
-                NavEventUPP, NavPreviewUPP, NavObjectFilterUPP, PItemUPP, UserItemUPP]
+                NavEventUPP, NavPreviewUPP, NavObjectFilterUPP, PItemUPP, UserItemUPP, PrIdleUPP]
 
     # Values the Toolbox keeps for the program and hands back without
     # reading (an Apple event handler's refcon, Navigation's callBackUD):
@@ -230,10 +230,12 @@
       # The Printing Manager (print.c: where the Chooser says; headless,
       # --print-to's PDF).  A THPrint is the program's handle (host memory),
       # copied to a guest one for each call; PrOpenDoc, PrCloseDoc and
-      # PrGeneral are sdk_print.c's (the document keeps its record).
+      # PrGeneral are sdk_print.c's (the document keeps its record), and
+      # PrClosePage (the job's idle procedure is called after each page).
       Printing:
         [PrOpen, PrClose, PrError, PrSetError, PrDrvrOpen, PrDrvrClose, PrDrvrVers, PrDrvrDCE, PrCtlCall,
-         PrintDefault, PrValidate, PrStlDialog, PrJobDialog, PrJobMerge, PrOpenPage, PrClosePage, PrPicFile]
+         PrintDefault, PrValidate, PrStlDialog, PrJobDialog, PrJobMerge, PrOpenPage, PrPicFile,
+         PrLoadDriver, PrPurge, PrNoPurge]
       # Navigation Services on the host's panels (navigation.c): the event
       # procedure hears the panel's start, accept or cancel, and end; the
       # object filter decides what an open panel offers; a preview
@@ -479,3 +481,9 @@
         type: DialogPtr
       - name: item
         type: INTEGER
+
+# A print job's idle procedure (TPrJob's pIdleProc): no arguments; the
+# SDK calls it after each page (sdk_print.c's PrClosePage), where the
+# driver would while it spools.
+- funptr:
+    name: PrIdleUPP

@@ -102,6 +102,37 @@ typedef struct TUnitData {
     TNetbuf udata;
 } TUnitData;
 
+/* OTRcvUDErr's: a datagram that could not be sent, its address and
+ * options, and why. */
+typedef struct TUDErr {
+    TNetbuf addr;
+    TNetbuf opt;
+    SInt32 error;
+} TUDErr;
+
+/* The transaction records (AppleTalk's ATP and ADSP), for OTAlloc. */
+typedef struct TRequest {
+    TNetbuf data;
+    TNetbuf opt;
+    OTSequence sequence;
+} TRequest;
+typedef struct TReply {
+    TNetbuf data;
+    TNetbuf opt;
+    OTSequence sequence;
+} TReply;
+typedef struct TUnitRequest {
+    TNetbuf addr;
+    TNetbuf opt;
+    TNetbuf udata;
+    OTSequence sequence;
+} TUnitRequest;
+typedef struct TUnitReply {
+    TNetbuf opt;
+    TNetbuf udata;
+    OTSequence sequence;
+} TUnitReply;
+
 typedef struct TEndpointInfo {
     OTDataSize addr;
     OTDataSize options;
@@ -310,6 +341,28 @@ TOption *OTFindOption(UInt8 *buffer, UInt32 buflen, OTXTILevel level, OTXTIName 
 OSStatus OTCreateOptions(const char *endPtName, char **strPtr, TNetbuf *buf);
 OSStatus OTCreateOptionString(const char *endPtName, TOption **opt, void *bufEnd, char *str, OTByteCount stringSize);
 
+/* ---- OTAlloc ---- */
+
+/* The records OTAlloc makes, and the buffers it gives them. */
+typedef UInt32 OTStructType;
+typedef UInt32 OTFieldsType;
+enum {
+    T_BIND = 1, T_OPTMGMT = 2, T_CALL = 3, T_DIS = 4, T_UNITDATA = 5, T_UDERROR = 6, T_INFO = 7,
+    T_REPLYDATA = 8, T_REQUESTDATA = 9, T_UNITREQUEST = 10, T_UNITREPLY = 11,
+};
+enum { T_ADDR = 0x01, T_OPT = 0x02, T_UDATA = 0x04, T_ALL = 0xFFFF };
+/* A host record of structType (TBind, TOptMgmt, TCall, TDiscon, TUnitData,
+ * TUDErr, TEndpointInfo, TReply, TRequest, TUnitRequest, TUnitReply),
+ * zeroed, its TNetbufs that fields names given host buffers of the sizes
+ * the endpoint's TEndpointInfo says (an address's, the options', a
+ * datagram's or, for a stream or no limit, 4 KB; 64 KB at most), maxlen
+ * set.  NULL and *err set (kOTNoStructureTypeErr, kOTOutOfMemoryErr) when
+ * it cannot.  OTFree gives it and its buffers back. */
+void *OTAlloc(EndpointRef ref, OTStructType structType, OTFieldsType fields, OSStatus *err);
+void *OTAllocInContext(EndpointRef ref, OTStructType structType, UInt32 fields, OSStatus *err,
+                       OTClientContextPtr clientContext);
+OTResult OTFree(void *ptr, OTStructType structType);
+
 /* ---- Starting ---- */
 
 OSStatus InitOpenTransport(void);
@@ -419,6 +472,10 @@ void OTInitBufferInfo(OTBufferInfo *info, OTBuffer *buffer);
  * has been read. */
 Boolean OTReadBuffer(OTBufferInfo *info, void *dest, OTByteCount *len);
 
+/* A datagram error (T_UDERR): Blue Box's UDP sends what the host's sends,
+ * so there is none to take (kOTNoUDErrErr). */
+OSStatus OTRcvUDErr(EndpointRef ref, TUDErr *uderr);
+
 OSStatus OTAckSends(EndpointRef ref);
 OSStatus OTDontAckSends(EndpointRef ref);
 Boolean OTIsAckingSends(EndpointRef ref);
@@ -452,6 +509,9 @@ void OTGetTimeStamp(OTTimeStamp *currentTime);
 UInt32 OTElapsedMilliseconds(OTTimeStamp *startTime);
 UInt32 OTElapsedMicroseconds(OTTimeStamp *startTime);
 UInt32 OTTimeStampInMilliseconds(OTTimeStamp *delta);
+UInt32 OTTimeStampInMicroseconds(OTTimeStamp *delta);
+/* *result = *startTime - *endEnd (the later stamp first); result back. */
+OTTimeStamp *OTSubtractTimeStamps(OTTimeStamp *result, OTTimeStamp *startTime, OTTimeStamp *endEnd);
 UInt32 OTGetClockTimeInSecs(void);
 
 #endif
