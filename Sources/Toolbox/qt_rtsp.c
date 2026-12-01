@@ -7,8 +7,9 @@
  * into sound and pictures are the audio/video profile's linear, mu-law,
  * A-law and DVI formats, JPEG (RFC 2435), and QuickTime's own payload
  * (X-QT), which carries a track's sample description and its samples for
- * our classic codecs.  The rest (H.263, MPEG, Sorenson, QDesign) have no
- * decoder here: their streams are received but not shown.
+ * our codecs.  The rest (H.263, MPEG, Sorenson's and QDesign's own
+ * payloads) have no reassembler here: their streams are received but not
+ * shown.
  */
 #include <errno.h>
 #include <fcntl.h>

@@ -69,10 +69,14 @@ let package = Package(
         // Trap dispatch and the Toolbox managers.
         // MACE 3:1 and 6:1 decoding, from FFmpeg: this target alone is LGPL 2.1+.
         .target(name: "MACE"),
+        // Sorenson Video 1 and QDesign Music 1 and 2 decoding, from FFmpeg: this target alone is LGPL 2.1+.
+        // (Its decoders read their tables and pictures through other types, as FFmpeg does.)
+        .target(name: "FFDecoders", exclude: ["README.md", "COPYING.LGPLv2.1"],
+                cSettings: [.unsafeFlags(["-fno-strict-aliasing"])]),
         // SGI's polygon tessellator, for GLU (glu.c): this target alone is SGI Free Software License B 2.0.
         .target(name: "GLUTess", exclude: ["README.md", "LICENSE.FreeB", "priorityq-heap.c"],
                 cSettings: [.headerSearchPath(".")]),
-        .target(name: "Toolbox", dependencies: ["CCore", "CPU68K", "CPUPPC", "ForkStore", "MACE", "GLUTess"], cSettings: warnings,
+        .target(name: "Toolbox", dependencies: ["CCore", "CPU68K", "CPUPPC", "ForkStore", "MACE", "FFDecoders", "GLUTess"], cSettings: warnings,
                 linkerSettings: [.linkedLibrary("resolv"), // the resolver: Open Transport's DNS queries
                                  // Unicode character properties (os9left_text.c): the host's ICU
                                  .linkedLibrary("icucore", .when(platforms: [.macOS])),

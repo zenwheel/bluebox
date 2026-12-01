@@ -4,9 +4,11 @@
  *
  * Host frameworks have dropped most of these codecs (macOS no longer
  * decodes Cinepak), so they are ours: Cinepak in qt_codec_cvid.c, Apple's
- * Animation, Graphics, Video and None in qt_codec_apple.c.  Photo-JPEG goes
+ * Animation, Graphics, Video and None in qt_codec_apple.c, Sorenson Video 1
+ * in qt_codec_ff.c (FFmpeg's, through the FFDecoders target).  Photo-JPEG goes
  * to the host's image decoder, which reads baseline JPEG everywhere.  Sound tracks are
- * uncompressed, IMA 4:1 or MACE (through the MACE target).
+ * uncompressed, IMA 4:1, MACE (through the MACE target) or QDesign Music 1
+ * and 2 (FFDecoders, qt_codec_ff.c).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +65,8 @@ static bool jpeg_decode(void *s, const qt_video_format *f, const uint32_t *palet
 static const qt_video_codec qt_codec_jpeg = { 0x6A706567, jpeg_supports, jpeg_open, jpeg_decode, jpeg_close };
 
 static const qt_video_codec *const codecs[] = { &qt_codec_cvid, &qt_codec_rle, &qt_codec_smc, &qt_codec_rpza,
-                                               &qt_codec_raw, &qt_codec_jpeg, &qt_codec_8bps, &qt_codec_mjpb };
+                                               &qt_codec_raw, &qt_codec_jpeg, &qt_codec_8bps, &qt_codec_mjpb,
+                                               &qt_codec_svq1 };
 
 /* The host's decoders (hostvideo.h), for codecs we have none of our own for. */
 static bool host_supports(int depth) { return depth > 0; }
@@ -212,11 +215,17 @@ static int pcm_bytes(uint32_t format)
     return is(format, "fl64") ? 8 : 0;
 }
 
+/* QDesign Music with its parameters, decoded here (qt_codec_ff.c). */
+static bool qdesign(const qt_sound_format *f)
+{
+    return qt_qdesign_format(f->format) && f->cookie && f->frames_per_packet && f->bytes_per_packet;
+}
+
 bool qt_adec_host(const qt_sound_format *f)
 {
     return !pcm_bytes(f->format) && !is(f->format, "ima4") && !is(f->format, "MAC3") && !is(f->format, "MAC6") &&
            !is(f->format, "raw ") && !is(f->format, "twos") && !is(f->format, "sowt") && !is(f->format, "NONE") &&
-           hostaudio_supported(f->format);
+           !qdesign(f) && hostaudio_supported(f->format);
 }
 
 bool qt_adec_supported(const qt_sound_format *f)
@@ -226,7 +235,7 @@ bool qt_adec_supported(const qt_sound_format *f)
     if (is(f->format, "raw ") || is(f->format, "twos") || is(f->format, "sowt") || is(f->format, "NONE"))
         return f->bits == 8 || f->bits == 16;
     return is(f->format, "ima4") || is(f->format, "MAC3") || is(f->format, "MAC6") || pcm_bytes(f->format) ||
-           qt_adec_host(f);
+           qdesign(f) || qt_adec_host(f);
 }
 
 size_t qt_adec_bytes(const qt_sound_format *f, uint32_t frames)
@@ -240,7 +249,7 @@ size_t qt_adec_bytes(const qt_sound_format *f, uint32_t frames)
         return (frames + 5) / 6 * ch;
     if (pcm_bytes(f->format))
         return (size_t)frames * ch * (size_t)pcm_bytes(f->format);
-    if (qt_adec_host(f)) /* a constant rate: whole packets */
+    if (qt_adec_host(f) || qdesign(f)) /* a constant rate: whole packets */
         return f->frames_per_packet && f->bytes_per_packet
                    ? (frames + f->frames_per_packet - 1) / f->frames_per_packet * (size_t)f->bytes_per_packet
                    : 0;
@@ -321,6 +330,20 @@ void qt_sound_desc_extras(const uint8_t *e, uint32_t len, qt_sound_format *f)
         }
         if (!wave)
             break;
+        if (qt_qdesign_format(be32(e + 4)) && pass == 0) {
+            /* QDesign's parameters are the whole atom's contents ('frma', 'QDCA', 'QDCP') */
+            uint32_t wsz = be32(e + wave);
+            int channels, rate;
+            if (qt_qdesign_params(e + wave + 8, wsz - 8, &channels, &rate, &f->frames_per_packet,
+                                  &f->bytes_per_packet)) {
+                f->cookie = e + wave + 8;
+                f->cookie_len = wsz - 8;
+                f->channels = channels;
+                if (rate >= 1000)
+                    f->rate = rate;
+            }
+            break;
+        }
         uint32_t wsz = (uint32_t)e[wave] << 24 | (uint32_t)e[wave + 1] << 16 | (uint32_t)e[wave + 2] << 8 | e[wave + 3];
         at = wave + 8;
         len = wave + wsz;
@@ -331,6 +354,8 @@ uint32_t qt_adec_decode_packets(const qt_sound_format *f, const uint8_t *data, s
                                 int npackets, int16_t **pcm)
 {
     *pcm = NULL;
+    if (qdesign(f))
+        return qt_qdesign_decode(f, data, len, sizes, npackets, pcm);
     hostaudio_dec *d = hostaudio_open(f->format, f->channels, f->rate, f->cookie, f->cookie_len);
     if (!d)
         return 0;
@@ -387,7 +412,7 @@ uint32_t qt_adec_decode(const qt_sound_format *f, const uint8_t *data, size_t le
         return 0;
     size_t nch = (size_t)f->channels;
     size_t frames;
-    if (qt_adec_host(f))
+    if (qt_adec_host(f) || qdesign(f))
         return qt_adec_decode_packets(f, data, len, NULL, 0, pcm);
     if (is(f->format, "ima4"))
         frames = len / (34 * nch) * 64;

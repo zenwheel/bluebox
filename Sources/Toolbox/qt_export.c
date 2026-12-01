@@ -160,6 +160,7 @@ static int16_t *decode_media(qtm_movie *mv, qtm_media *md, int *channels, double
         f.rate = md->scale;
     if ((f.format == fourcc("raw ") || f.format == fourcc("twos") || f.format == fourcc("sowt")) && f.bits != 16)
         f.bits = 8;
+    qt_sound_desc_extras(d, md->desc_len[0], &f);
     if (!qt_adec_supported(&f))
         return NULL;
     uint64_t total = 0;
@@ -169,6 +170,7 @@ static int16_t *decode_media(qtm_movie *mv, qtm_media *md, int *channels, double
     if (!pcm)
         return NULL;
     uint64_t at = 0;
+    qt_adec_run *state = NULL; /* QDesign's decoder, going on from run to run */
     for (int r = 0; r < md->nruns; r++) {
         const qtm_run *run = &md->runs[r];
         int16_t di = qtm_desc_dref(md, run->desc);
@@ -183,7 +185,9 @@ static int16_t *decode_media(qtm_movie *mv, qtm_media *md, int *channels, double
         if (data && qt_src_open(dr->type, dr->flags, dr->data, dr->len, qt_movie_path(mv), false, &src)) {
             if (qt_src_read(&src, run->offset, data, (uint32_t)bytes)) {
                 int16_t *out;
-                uint32_t got = qt_adec_decode(&f, data, bytes, &out);
+                uint32_t got = qt_adec_stateful(&f)
+                                   ? qt_adec_run_decode(&state, &f, (uint32_t)r, NULL, 0, data, bytes, NULL, 0, &out)
+                                   : qt_adec_decode(&f, data, bytes, &out);
                 if (got > run->count)
                     got = run->count;
                 if (out)
@@ -195,6 +199,7 @@ static int16_t *decode_media(qtm_movie *mv, qtm_media *md, int *channels, double
         bb_free(data);
         at += run->count;
     }
+    qt_adec_run_free(state);
     *channels = f.channels;
     *rate = f.rate;
     *frames = total;

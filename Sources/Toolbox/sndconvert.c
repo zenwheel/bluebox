@@ -1,7 +1,9 @@
 /*
  * The Sound Manager 3.2 Sound Converter (SoundLib): sound from one format
  * to another, buffer by buffer.  The input is decoded by QuickTime's sound
- * decoders (uncompressed 8- and 16-bit, IMA 4:1, MACE 3:1 and 6:1), mixed
+ * decoders (uncompressed 8- and 16-bit, IMA 4:1, MACE 3:1 and 6:1, and
+ * QDesign Music 1 and 2 once SoundConverterSetInfo has given the 'wave'
+ * atom's parameters, decoded on from one buffer to the next), mixed
  * to the output's channels, taken to its rate by linear interpolation (the
  * last input frame kept for the next buffer), and written uncompressed.
  * ParseSndHeader describes a 'snd ' resource's sound the same way.
@@ -33,15 +35,28 @@ typedef struct {
     int32_t roll_off;  /* the rate converter's filter slope, dB (siRateConverterRollOffSlope) */
     uint8_t *pending;  /* input a FillBuffer call fetched and had no room to convert */
     uint32_t pending_len;
+    uint8_t *params;   /* QDesign's: the decompression parameters ('wave' atom's contents), in.cookie */
+    qt_adec_run *run;  /* and its decoder, going on from buffer to buffer */
+    uint32_t buffers;
 } converter;
 
 enum { MAX_CONVERTERS = 16, CONVERTER_TAG = 0x53430000 };
 static converter converters[MAX_CONVERTERS];
 
+static void converter_free(converter *c)
+{
+    bb_free(c->pending);
+    bb_free(c->params);
+    qt_adec_run_free(c->run);
+    c->pending = c->params = NULL;
+    c->run = NULL;
+    c->pending_len = 0;
+}
+
 void sound_converters_reset(void)
 {
     for (int i = 0; i < MAX_CONVERTERS; i++)
-        bb_free(converters[i].pending);
+        converter_free(&converters[i]);
     memset(converters, 0, sizeof converters);
     os9svc_reset();
 }
@@ -71,6 +86,8 @@ static uint32_t frame_bytes(const qt_sound_format *f) { return (uint32_t)qt_adec
 
 static uint32_t frame_samples(const qt_sound_format *f)
 {
+    if (qt_qdesign_format(f->format))
+        return f->frames_per_packet ? f->frames_per_packet : 1;
     return is(f->format, "ima4") ? 64 : is(f->format, "MAC3") || is(f->format, "MAC6") ? 6 : 1;
 }
 
@@ -91,8 +108,10 @@ static int16_t sc_open(gaddr in, gaddr out, gaddr scp)
     uint32_t of = real_format(rd32(out + 4), out_bits);
     int och = (int16_t)rd16(out + 8);
     double orate = fixed_rate(rd32(out + 12));
-    /* the host's formats come in packets, not the frames converters take */
-    if (!qt_adec_supported(&f) || qt_adec_host(&f) || !uncompressed(of) || (out_bits != 8 && out_bits != 16) || och < 1 || och > 2)
+    /* the host's formats come in packets, not the frames converters take;
+     * QDesign's wait for their parameters (SoundConverterSetInfo) */
+    if ((!qt_qdesign_format(f.format) && (!qt_adec_supported(&f) || qt_adec_host(&f))) || !uncompressed(of) ||
+        (out_bits != 8 && out_bits != 16) || och < 1 || och > 2)
         return badFormat;
     for (int i = 0; i < MAX_CONVERTERS; i++)
         if (!converters[i].used) {
@@ -136,7 +155,10 @@ static void put_sample(const converter *c, uint8_t *p, int16_t v)
 static uint32_t convert(converter *c, const uint8_t *data, size_t len, uint8_t *out)
 {
     int16_t *pcm = NULL;
-    uint32_t frames = len ? qt_adec_decode(&c->in, data, len, &pcm) : 0;
+    uint32_t frames = !len ? 0
+                      : qt_adec_stateful(&c->in)
+                          ? qt_adec_run_decode(&c->run, &c->in, c->buffers++, NULL, 0, data, len, NULL, 0, &pcm)
+                          : qt_adec_decode(&c->in, data, len, &pcm);
     if (!frames) {
         bb_free(pcm);
         return 0;
@@ -210,14 +232,60 @@ int16_t tb_SoundConverterGetInfo(int32_t sc, int32_t selector, gaddr infoPtr)
     return noErr;
 }
 
+/* QDesign's parameters (siDecompressionParams): the 'wave' atom, or the
+ * atoms in it ('frma', 'QDCA', 'QDCP', to a terminator). */
+static int16_t set_params(converter *k, gaddr p)
+{
+    if (!p || !qt_qdesign_format(k->in.format))
+        return paramErr;
+    uint32_t len = 0;
+    if (rd32(p + 4) == fourcc("wave")) {
+        len = rd32(p) - 8;
+        p += 8;
+    } else {
+        for (uint32_t sz; len < 4096 && (sz = rd32(p + len)) >= 8 && rd32(p + len + 4); len += sz)
+            ;
+        if (rd32(p + len) == 8) /* the terminator, as the atom holds it */
+            len += 8;
+    }
+    if (len < 12 || len > 4096)
+        return paramErr;
+    uint8_t *params = bb_malloc(len, BB_BYTES);
+    if (!params)
+        return memFullErr;
+    gget(params, p, len);
+    qt_sound_format f = k->in;
+    int channels, rate;
+    if (!qt_qdesign_params(params, len, &channels, &rate, &f.frames_per_packet, &f.bytes_per_packet)) {
+        bb_free(params);
+        return badFormat;
+    }
+    bb_free(k->params);
+    qt_adec_run_free(k->run);
+    k->run = NULL;
+    k->params = params;
+    f.cookie = params;
+    f.cookie_len = len;
+    f.channels = channels;
+    if (!k->resample && fabs(rate - f.rate) > 0.5) /* the converter's output rate is the input's */
+        k->out_rate = rate;
+    f.rate = rate;
+    k->resample = k->resample || fabs(k->out_rate - f.rate) > 0.5;
+    k->in = f;
+    return noErr;
+}
+
 /* SoundConverterSetInfo(sc, selector, infoPtr): the rate converter's
- * roll-off, a long passed as the pointer, 20 (fast) to 90 (best); the
- * output format is fixed when the converter opens. */
+ * roll-off, a long passed as the pointer, 20 (fast) to 90 (best), and a
+ * compressed format's decompression parameters ('wave'); the output format
+ * is fixed when the converter opens. */
 int16_t tb_SoundConverterSetInfo(int32_t sc, int32_t selector, gaddr infoPtr)
 {
     converter *k = conv_of((uint32_t)sc);
     if (!k)
         return paramErr;
+    if ((uint32_t)selector == fourcc("wave"))
+        return set_params(k, infoPtr);
     if ((uint32_t)selector != fourcc("rcdb"))
         return siUnknownInfoType;
     if ((int32_t)infoPtr < 20 || (int32_t)infoPtr > 90)
@@ -243,7 +311,7 @@ static void s_SoundConverterClose(ppc_cpu *c)
 {
     converter *k = conv_of(R(0));
     if (k) {
-        bb_free(k->pending);
+        converter_free(k);
         k->used = false;
     }
     RETURN(k ? noErr : paramErr);
@@ -272,6 +340,9 @@ static void s_SoundConverterBeginConversion(ppc_cpu *c)
         k->pos = 0, k->have_last = false;
         bb_free(k->pending);
         k->pending = NULL, k->pending_len = 0;
+        qt_adec_run_free(k->run); /* QDesign's decoder starts afresh */
+        k->run = NULL;
+        k->buffers = 0;
     }
     RETURN(k ? noErr : paramErr);
 }

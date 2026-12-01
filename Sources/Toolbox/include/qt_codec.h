@@ -61,6 +61,7 @@ extern const qt_video_codec qt_codec_rpza;  /* Apple Video (Road Pizza) */
 extern const qt_video_codec qt_codec_raw;   /* None */
 extern const qt_video_codec qt_codec_8bps;  /* Planar RGB (Photoshop's) */
 extern const qt_video_codec qt_codec_mjpb;  /* Motion JPEG B, on the host's JPEG decoder (qt_codec_mjpb.c) */
+extern const qt_video_codec qt_codec_svq1;  /* Sorenson Video 1, FFmpeg's (qt_codec_ff.c, the FFDecoders target) */
 /* Motion JPEG B fields: one (len bytes from f) as a JPEG (*jpeg
  * malloc'd), *next the offset of the field after it (0: none); a JPEG of
  * the host's encoder as a field (malloc'd). */
@@ -189,7 +190,7 @@ uint32_t qt_clock_open(void); /* a ComponentInstance */
  */
 typedef struct {
     uint32_t format;       /* 'raw ' (8-bit offset), 'twos', 'sowt', 'ima4', 'MAC3', 'MAC6', 'ulaw', 'alaw',
-                              'in24', 'in32', 'fl32', 'fl64', and the host's ('.mp3', 'mp4a', ...) */
+                              'in24', 'in32', 'fl32', 'fl64', 'QDMC', 'QDM2', and the host's ('.mp3', 'mp4a', ...) */
     int channels;          /* 1 or 2 */
     int bits;              /* 8 or 16 for the uncompressed formats */
     double rate;           /* frames per second */
@@ -197,7 +198,8 @@ typedef struct {
      * in one for all channels (0: not known) */
     uint32_t frames_per_packet, bytes_per_packet;
     bool little;           /* 'in24'...'fl64' little-endian (an 'enda' atom) */
-    const uint8_t *cookie; /* the decoder's magic cookie (an 'esds'), owned by the caller */
+    const uint8_t *cookie; /* the decoder's magic cookie (an 'esds'; QDesign's: the 'wave' atom's contents), */
+                           /* owned by the caller */
     uint32_t cookie_len;
 } qt_sound_format;
 
@@ -212,7 +214,29 @@ uint32_t qt_adec_decode(const qt_sound_format *f, const uint8_t *data, size_t le
 uint32_t qt_adec_decode_packets(const qt_sound_format *f, const uint8_t *data, size_t len, const uint32_t *sizes,
                                 int npackets, int16_t **pcm);
 /* A sound description's packet fields, endianness and cookie: the entry
- * (from its size field) of len bytes. */
+ * (from its size field) of len bytes.  For QDesign's formats the packets,
+ * channels and rate are the parameters' in the 'wave' atom. */
 void qt_sound_desc_extras(const uint8_t *entry, uint32_t len, qt_sound_format *f);
+
+/* Formats whose decoder keeps state from packet to packet (QDesign's):
+ * decoded a chunk at a time, in order, through a run kept for the track,
+ * so that chunks played one after another sound as one stream.  A chunk
+ * that doesn't follow the one decoded last is decoded after the end of
+ * the chunk before it (pre: qt_adec_run_preroll's bytes, NULL at the
+ * start).  The PCM is a copy (malloc'd); sizes as for qt_adec_decode_packets. */
+typedef struct qt_adec_run qt_adec_run;
+bool qt_adec_stateful(const qt_sound_format *f);
+size_t qt_adec_run_preroll(const qt_adec_run *r, const qt_sound_format *f, uint32_t chunk);
+uint32_t qt_adec_run_decode(qt_adec_run **r, const qt_sound_format *f, uint32_t chunk, const uint8_t *pre,
+                            size_t pre_len, const uint8_t *data, size_t len, const uint32_t *sizes, int npackets,
+                            int16_t **pcm);
+void qt_adec_run_free(qt_adec_run *r);
+/* QDesign Music 1 and 2 (qt_codec_ff.c): the format; the parameters in a
+ * 'wave' atom's contents; packets decoded through a decoder of their own. */
+bool qt_qdesign_format(uint32_t format);
+bool qt_qdesign_params(const uint8_t *wave, size_t len, int *channels, int *rate, uint32_t *frames_per_packet,
+                       uint32_t *bytes_per_packet);
+uint32_t qt_qdesign_decode(const qt_sound_format *f, const uint8_t *data, size_t len, const uint32_t *sizes,
+                           int npackets, int16_t **pcm);
 
 #endif

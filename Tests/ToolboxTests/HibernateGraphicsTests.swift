@@ -543,12 +543,12 @@ extension BlueBox {
 
         func atom(_ type: String, _ body: [UInt8]) -> [UInt8] { cat(be32(UInt32(8 + body.count)), Array(type.utf8), body) }
 
-        /// A movie VLC would play (Sorenson Video, which our decoders do
+        /// A movie VLC would play (Sorenson Video 3, which our decoders do
         /// not have) with its description in the resource fork: played from
         /// a flattened copy in the temporary folder.
         func sorensonMovie(_ dir: URL) -> String {
             func full(_ type: String, _ body: [UInt8]) -> [UInt8] { atom(type, cat([0, 0, 0, 0], body)) }
-            let stsd = cat(be32(86), Array("SVQ1".utf8), [0, 0, 0, 0, 0, 0], be16(1), [UInt8](repeating: 0, count: 16),
+            let stsd = cat(be32(86), Array("SVQ3".utf8), [0, 0, 0, 0, 0, 0], be16(1), [UInt8](repeating: 0, count: 16),
                            be16(2), be16(2), be32(72 << 16), be32(72 << 16), be32(0), be16(1),
                            [UInt8](repeating: 0, count: 32), be16(24), be16(0xFFFF))
             let stbl = atom("stbl", cat(full("stsd", cat(be32(1), stsd)), full("stts", cat(be32(1), be32(2), be32(600))),

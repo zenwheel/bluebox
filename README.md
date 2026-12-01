@@ -85,7 +85,7 @@ and `Generators/defs/`.
 These are optional and found at run time:
 
 - **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
-- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video, QDesign Music and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B and their sounds need nothing extra.
+- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video 3 and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B, Sorenson Video 1, and their sounds (QDesign Music 1 and 2 among them) need nothing extra.
 
 #### Cleaning
 
@@ -1287,10 +1287,13 @@ script that stops with an error says so in an alert.
 ### QuickTime
 
 Programs see QuickTime 4.1.2 (`Gestalt('qtim')`), and Blue Box plays most
-movies itself (VLC, above, for the codecs it hasn't got: Sorenson Video
-and QDesign Music). Motion JPEG B movies play and can be made (it is one
-of the Image Compression Manager's compressors, beside None, Animation
-and Photo-JPEG). Beyond video,
+movies itself (VLC, above, for the few codecs it hasn't got, such as
+Sorenson Video 3). Sorenson Video 1 and QDesign Music 1 and 2, the codecs
+of many late-1990s movies (Mac OS 9's help movies, Apple's ads, game
+trailers), play with FFmpeg's decoders built in, compressed movie headers
+included: open one in SimpleText and press Play. Motion JPEG B movies play
+and can be made (it is one of the Image Compression Manager's compressors,
+beside None, Animation and Photo-JPEG). Beyond video,
 sound, music, text and sprite tracks, a movie's tracks can feed each other
 as QuickTime 3 and 4 had them: a tween track moving, clipping or fading
 another track or a sprite (path, polygon and QuickDraw 3D tweens
@@ -1957,8 +1960,8 @@ The things a user might expect that aren't there yet, one line each;
   two runs' windows), for scripting bundles and Blue Box.app from macOS,
   for Script Editor's Save and Save As, and for scripts compiled here run by
   a real Mac's AppleScript (M14, M21).
-- **QuickTime:** Sorenson Video and QDesign Music play only through VLC;
-  Flash tracks' MP3 sounds need macOS's decoder (other hosts leave them
+- **QuickTime:** Sorenson Video 3 plays only through VLC (no movie in the
+  corpus uses it); Flash tracks' MP3 sounds need macOS's decoder (other hosts leave them
   silent), a Flash sound starts up to a sixth of a second after its frame
   shows, and Flash 6's Nellymoser sounds (which QuickTime never played) stay
   silent (M4, M20).
@@ -2033,6 +2036,7 @@ git ignores.
 
 ## Licence
 
-MIT, except `Sources/MACE` (LGPL 2.1 or later), `Sources/GLUTess` (SGI Free
-Software License B 2.0) and the fonts and definitions listed in
-[LICENSE](LICENSE).
+MIT, except `Sources/MACE` and `Sources/FFDecoders` (FFmpeg's MACE,
+Sorenson Video 1 and QDesign Music decoders: LGPL 2.1 or later),
+`Sources/GLUTess` (SGI Free Software License B 2.0) and the fonts and
+definitions listed in [LICENSE](LICENSE).

@@ -1,0 +1,68 @@
+/*
+ * Sorenson Video 1 and QDesign Music 1 and 2 decoding, from FFmpeg
+ * (LGPL 2.1 or later: see ../COPYING.LGPLv2.1 and ../README.md).
+ */
+#ifndef FF_DECODERS_H
+#define FF_DECODERS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ---- Sorenson Video 1 ('SVQ1') ----
+ *
+ * The decoder's state lives in memory the caller provides: it holds no
+ * pointers (two YUV 4:1:0 pictures and the header's fields), so it may
+ * be moved, saved and reloaded as plain bytes.  It must be 16-byte
+ * aligned. */
+
+/* Bytes of state for pictures up to width by height (0 if too big). */
+size_t svq1_state_size(int width, int height);
+/* Make size bytes at state a decoder for pictures up to width by height
+ * (no reference picture yet). */
+void svq1_state_init(void *state, size_t size, int width, int height);
+
+typedef struct {
+    int width, height;        /* the picture's size, from its key frame */
+    const uint8_t *plane[3];  /* Y, then U and V at a quarter of each dimension */
+    int stride[3];
+    bool key;                 /* a key frame */
+} svq1_picture;
+
+enum {
+    SVQ1_OK = 0,
+    SVQ1_ERROR = -1,     /* damaged, or a delta frame with no picture before it */
+    SVQ1_TOO_BIG = -2,   /* a key frame larger than the state was made for: */
+                         /* pic->width and height say how large */
+};
+
+/* Decode one frame (a sample's bytes).  On SVQ1_OK pic shows the picture
+ * decoded, which stays in the state until the next call. */
+int svq1_decode(void *state, const uint8_t *data, size_t len, svq1_picture *pic);
+
+/* ---- QDesign Music 1 ('QDMC') and 2 ('QDM2') ----
+ *
+ * A decoder is set up from the sound description's 'wave' atom (its
+ * contents: 'frma' naming the format, then 'QDCA' with the parameters).
+ * Its state is the host's own memory (malloc'd). */
+typedef struct qdesign_decoder qdesign_decoder;
+
+typedef struct {
+    bool qdm2;              /* QDesign Music 2, else 1 */
+    int channels;           /* 1 or 2 */
+    int rate;               /* frames per second */
+    int frames_per_packet;  /* each packet decodes to this many frames */
+    int bytes_per_packet;   /* and takes this many bytes (all channels) */
+} qdesign_info;
+
+/* NULL if the parameters can't be read or aren't ones the decoder knows. */
+qdesign_decoder *qdesign_open(const uint8_t *wave, size_t len, qdesign_info *info);
+/* One packet (at least bytes_per_packet bytes) into out (frames_per_packet
+ * frames, interleaved); returns the frames written, or -1 if damaged (out
+ * then holds silence and the decoder starts again). */
+int qdesign_decode(qdesign_decoder *d, const uint8_t *packet, size_t len, int16_t *out);
+/* Forget the sound before: the next packet starts afresh. */
+void qdesign_reset(qdesign_decoder *d);
+void qdesign_close(qdesign_decoder *d);
+
+#endif

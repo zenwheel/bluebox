@@ -26,6 +26,10 @@ Parts of this repository are under their own licences, given beside them:
 
 - Sources/MACE: the MACE 3:1 and 6:1 decoder from FFmpeg, GNU Lesser General
   Public License 2.1 or later (Sources/MACE/COPYING.LGPLv2.1).
+- Sources/FFDecoders: the Sorenson Video 1 and QDesign Music 1 and 2
+  decoders from FFmpeg, GNU Lesser General Public License 2.1 or later
+  (Sources/FFDecoders/COPYING.LGPLv2.1; what came from where in its
+  README.md).
 - Sources/GLUTess: SGI's polygon tessellator (libtess) from the OpenGL Sample
   Implementation's GLU, SGI Free Software License B 2.0
   (Sources/GLUTess/LICENSE.FreeB).

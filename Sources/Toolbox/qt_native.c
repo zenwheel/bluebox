@@ -114,6 +114,8 @@ typedef struct {
     uint32_t *chunk_pkt_first, *chunk_pkts;
     /* video: each description whole, for the host's and programs' codecs */
     uint8_t *vdesc[MAX_DESCS];
+    /* sound whose decoder goes on from chunk to chunk (QDesign's) */
+    qt_adec_run *run;
 } trak;
 
 /* What another track feeds one (MediaHandlers' input map): from the track
@@ -276,6 +278,7 @@ static void free_trak(trak *t)
     bb_free(t->chunk_pkts);
     for (int i = 0; i < MAX_DESCS; i++)
         bb_free(t->vdesc[i]);
+    qt_adec_run_free(t->run);
     memset(t, 0, sizeof *t);
 }
 
@@ -565,7 +568,7 @@ static bool read_trak(trak *t, const uint8_t *tr, uint32_t len, int kind)
                 display_order(t, ctts + 8, be32(ctts + 4) < (cn - 8) / 8 ? be32(ctts + 4) : (cn - 8) / 8);
             ok = t->nsamples > 0;
         }
-    } else if (qt_adec_host(&t->sf) && stsz && zl >= 12 && be32(stsz + 4) != 1) {
+    } else if ((qt_adec_host(&t->sf) || qt_adec_stateful(&t->sf)) && stsz && zl >= 12 && be32(stsz + 4) != 1) {
         /* packets: a sample each, of its own size, lasting its stts time */
         uint32_t fixed = be32(stsz + 4), count = be32(stsz + 8);
         if (!fixed && count > (zl - 12) / 4)
@@ -2092,8 +2095,28 @@ uint32_t qt_native_sound(qt_native *p, int64_t from_ms, int64_t to_ms, int16_t *
         if (!data)
             continue;
         int16_t *dec = NULL;
-        uint32_t got = sizes ? qt_adec_decode_packets(&t->sf, data, bytes, sizes, (int)t->chunk_pkts[c], &dec)
-                             : qt_adec_decode(&t->sf, data, bytes, &dec);
+        uint32_t got;
+        if (qt_adec_stateful(&t->sf)) {
+            /* in order through the track's run; else after the end of the chunk before */
+            size_t pre = qt_adec_run_preroll(t->run, &t->sf, c), before = 0;
+            uint8_t *pd = NULL;
+            if (pre) {
+                if (t->pkt_size)
+                    for (uint32_t j = 0; j < t->chunk_pkts[c - 1]; j++)
+                        before += t->pkt_size[t->chunk_pkt_first[c - 1] + j];
+                else
+                    before = qt_adec_bytes(&t->sf, t->chunk_frames[c - 1]);
+                if (pre > before)
+                    pre = before;
+                pd = pre ? read_at(p, t->chunk_offset[c - 1] + before - pre, (uint32_t)pre) : NULL;
+            }
+            got = qt_adec_run_decode(&t->run, &t->sf, c, pd, pd ? pre : 0, data, bytes, sizes,
+                                     sizes ? (int)t->chunk_pkts[c] : 0, &dec);
+            bb_free(pd);
+        } else {
+            got = sizes ? qt_adec_decode_packets(&t->sf, data, bytes, sizes, (int)t->chunk_pkts[c], &dec)
+                        : qt_adec_decode(&t->sf, data, bytes, &dec);
+        }
         bb_free(data);
         for (uint64_t f = c0 > fa ? c0 : fa; f < c1 && f < fb && f - c0 < got; f++)
             memcpy(out + (f - fa) * nch, dec + (f - c0) * nch, nch * sizeof *out);

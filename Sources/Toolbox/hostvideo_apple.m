@@ -6,8 +6,10 @@
  * whatever else of QuickTime's sound formats the system still decodes.
  *
  * Sorenson Video (SVQ1, SVQ3) and QDesign Music are not in macOS any more:
- * those movies stay with libvlc (qt_vlc.c).  Motion JPEG B is ours
- * (qt_codec_mjpb.c), on the JPEG decoder Photo-JPEG uses.
+ * Sorenson Video 1 and QDesign Music 1 and 2 are FFmpeg's (qt_codec_ff.c,
+ * the FFDecoders target), Sorenson Video 3 stays with libvlc (qt_vlc.c).
+ * Motion JPEG B is ours (qt_codec_mjpb.c), on the JPEG decoder Photo-JPEG
+ * uses.
  */
 #ifdef __APPLE__
 #import <AudioToolbox/AudioToolbox.h>
