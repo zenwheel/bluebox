@@ -17,6 +17,9 @@ typedef struct {
 /* MacRoman source compiled into a script of its own (V_SCRIPT); NULL with
  * the error. */
 as_obj *as_compile(const uint8_t *src, size_t n, as_parse_error *err);
+/* The same, the bytecode as AppleScript 1.0 wrote it (as10): its scripts'
+ * round trip. */
+as_obj *as_compile_as(const uint8_t *src, size_t n, as_parse_error *err, bool as10);
 /* A script (or a value) as source (bb_host_malloc'd, CR line ends); NULL
  * with why (or, partial, what could be written, with why set). */
 char *as_source_of(as_obj *v, size_t *len, char *why, size_t whylen, bool partial);

@@ -2175,6 +2175,28 @@ static as_obj *elements(as_obj *container, uint32_t cls)
 
 static as_obj *owner_of(as_obj *s, const as_obj *key, int *slot);
 
+/* A text range's boundary as a character's index: a character number, or
+ * an element of another class (word 2: its first character, or its last
+ * at the range's end). */
+static bool text_boundary(as_obj *t, as_obj *k, bool end, uint32_t *out)
+{
+    if (k && k->kind == V_REF && k->btype == REF_INDEX && k->b && k->b->kind == V_CONST) {
+        as_obj *ix = as_deref(k->c);
+        if (!ix)
+            return false;
+        uint32_t cls = (uint32_t)k->b->code, *st, *ln, i;
+        uint32_t n = text_elements(t, cls, &st, &ln);
+        bool ok = index_of(ix, n, &i);
+        if (ok)
+            *out = end ? st[i] + (ln[i] ? ln[i] - 1 : 0) : st[i];
+        bb_free(st);
+        bb_free(ln);
+        return ok;
+    }
+    as_obj *v = as_deref(k);
+    return v && index_of(v, t->n, out);
+}
+
 static as_obj *get_property(as_obj *ref, as_obj *c, as_obj *key)
 {
     uint32_t code = key->kind == V_CONST && !(key->code >> 32) ? (uint32_t)key->code : 0;
@@ -2405,11 +2427,8 @@ static as_obj *get_ref(as_obj *ref)
     if (c->kind == V_TEXT && is_text_class(cls) && ref->btype == REF_RANGE) {
         /* text a thru b: characters a to b as one text */
         uint32_t a, b;
-        as_obj *ka = as_deref(ref->c), *kb = as_deref(ref->d);
-        if (!ka || !kb)
-            return NULL;
-        if (!index_of(ka, c->n, &a) || !index_of(kb, c->n, &b))
-            return cant_get(ref);
+        if (!text_boundary(c, ref->c, false, &a) || !text_boundary(c, ref->d, true, &b))
+            return as_error_pending() ? NULL : cant_get(ref);
         if (a > b) {
             uint32_t t = a;
             a = b;
@@ -2816,6 +2835,35 @@ static void set_global(frame *f, as_obj *name, as_obj *v)
     as_record_set(outer->c, name, v);
 }
 
+/* A parameter's value into its local, or a pattern's (on f({a, b})): a
+ * list taken apart into the locals its names have, in order. */
+static bool bind_param(as_obj **locals, uint32_t nlocals, as_obj *name, as_obj *v, uint32_t *at, int depth)
+{
+    if (name && name->kind == V_VECTOR && name->btype == 4 && name->n == 2 && name->items[1] &&
+        name->items[1]->kind == V_VECTOR && depth < 16) {
+        as_obj *names = name->items[1];
+        if (v && v->kind == V_REF)
+            v = as_deref(v);
+        if (!v)
+            return false;
+        as_obj *l = v->kind == V_LIST ? v : as_coerce(v, T("list"));
+        if (!l)
+            return false;
+        if (l->n < names->n) {
+            as_raise(-1728, NULL, "Can't get item %u of the list given.", l->n + 1);
+            return false;
+        }
+        for (uint32_t i = 0; i < names->n; i++)
+            if (!bind_param(locals, nlocals, names->items[i], l->items[i], at, depth + 1))
+                return false;
+        return true;
+    }
+    if (*at < nlocals)
+        locals[*at] = v;
+    (*at)++;
+    return true;
+}
+
 /* Enter a handler of script (the one that has it) sent to me: a new
  * frame with its arguments in the first locals. */
 static bool enter_as(as_obj *script, as_obj *me, as_obj *h, as_obj **args, uint32_t nargs)
@@ -2843,8 +2891,11 @@ static bool enter_as(as_obj *script, as_obj *me, as_obj *h, as_obj **args, uint3
     f->locals = bb_calloc(f->nlocals ? f->nlocals : 1, sizeof *f->locals, BB_TAG(as_obj *));
     for (uint32_t i = 0; i < f->nlocals; i++)
         f->locals[i] = NULL;
-    for (uint32_t i = 0; i < nargs && i < f->nlocals; i++)
-        f->locals[i] = args[i];
+    for (uint32_t i = 0, at = 0; i < nargs; i++)
+        if (!bind_param(f->locals, f->nlocals, h->b && i < h->b->n ? h->b->items[i] : NULL, args[i], &at, 0)) {
+            bb_free(f->locals);
+            return false;
+        }
     f->code = h->d->bytes;
     f->len = h->d->n;
     f->sp = sp;
@@ -2857,6 +2908,37 @@ static bool enter_as(as_obj *script, as_obj *me, as_obj *h, as_obj **args, uint3
 
 /* A handler entered by a command: its direct parameter and the labelled
  * ones it names, each into its local (those not given stay undefined). */
+/* A labelled parameter's value into the argument of the local it names,
+ * or a pattern's items into theirs (given «class Kat »:{h, v}). */
+static bool bind_named(as_obj *h, as_obj **args, uint32_t n, uint32_t *nargs, as_obj *nm, as_obj *v, int depth)
+{
+    if (nm && nm->kind == V_VECTOR && nm->btype == 4 && nm->n == 2 && nm->items[1] && nm->items[1]->kind == V_VECTOR &&
+        depth < 16) {
+        as_obj *names = nm->items[1];
+        if (v->kind == V_REF)
+            v = as_deref(v);
+        as_obj *l = !v ? NULL : v->kind == V_LIST ? v : as_coerce(v, T("list"));
+        if (!l)
+            return false;
+        if (l->n < names->n) {
+            as_raise(-1728, NULL, "Can't get item %u of the list given.", l->n + 1);
+            return false;
+        }
+        for (uint32_t i = 0; i < names->n; i++)
+            if (!bind_named(h, args, n, nargs, names->items[i], l->items[i], depth + 1))
+                return false;
+        return true;
+    }
+    for (uint32_t i = 0; nm && i < h->n && i < n; i++)
+        if (h->items[i] && key_eq(h->items[i], nm)) {
+            args[i] = v;
+            if (i + 1 > *nargs)
+                *nargs = i + 1;
+            break;
+        }
+    return true;
+}
+
 static bool enter_labelled(as_obj *owner, as_obj *me, as_obj *h, as_obj *direct, as_obj *params)
 {
     if (h->i == 1)
@@ -2868,18 +2950,17 @@ static bool enter_labelled(as_obj *owner, as_obj *me, as_obj *h, as_obj *direct,
         args[0] = direct ? direct : as_undef();
         nargs = 1;
     }
-    for (uint32_t k = 0; h->e && k < h->e->n; k++) {
+    bool ok = true;
+    for (uint32_t k = 0; h->e && k < h->e->n && ok; k++) {
         as_obj *v = params ? as_record_get(params, h->e->keys[k]) : NULL;
-        as_obj *nm = h->e->items[k];
-        for (uint32_t i = 0; v && nm && i < h->n; i++)
-            if (h->items[i] && key_eq(h->items[i], nm)) {
-                args[i] = v;
-                if (i + 1 > nargs)
-                    nargs = i + 1;
-                break;
-            }
+        if (v)
+            ok = bind_named(h, args, n, &nargs, h->e->items[k], v, 0);
     }
-    bool ok = enter_as(owner, me, h, args, nargs);
+    if (!ok) {
+        bb_free(args);
+        return false;
+    }
+    ok = enter_as(owner, me, h, args, nargs);
     bb_free(args);
     return ok;
 }
@@ -2960,6 +3041,15 @@ static as_obj *boundary(as_obj *v)
     return v;
 }
 
+/* text from word 2 to character -3 of t: a boundary of another class of
+ * text, kept to be found as characters when the range is got. */
+static bool kept_boundary(as_obj *v, const as_obj *cls)
+{
+    return v && v->kind == V_REF && v->btype == REF_INDEX && !as_app_rooted(v) && v->b && v->b->kind == V_CONST &&
+           cls && cls->kind == V_CONST && is_text_class((uint32_t)cls->code) && v->b->code != cls->code &&
+           !is_text_class((uint32_t)v->b->code);
+}
+
 static bool examined_in(const as_obj *v)
 {
     for (int depth = 0; v && depth < 64; depth++) {
@@ -3004,15 +3094,17 @@ static as_obj *make_ref(int op)
         r->c = pop();
         r->a = pop();
         break;
-    case 0x32: /* a range */
+    case 0x32: { /* a range */
         r->btype = REF_RANGE;
-        r->d = boundary(pop());
-        r->c = boundary(pop());
+        as_obj *d = pop(), *c = pop();
         r->b = pop();
         r->a = pop();
+        r->c = kept_boundary(c, r->b) ? c : boundary(c);
+        r->d = kept_boundary(d, r->b) ? d : boundary(d);
         if (!r->c || !r->d)
             return NULL;
         return r;
+    }
     case 0x33: /* before, after: an element next to one, or a location */
     case 0x34:
         r->btype = REF_RELATIVE;

@@ -916,6 +916,39 @@ static int event_flag_diffs;
 
 static bool lit_equal(as_obj *a, as_obj *b, int depth);
 
+/* BLUEBOX_RT_DUMP: a file the round trip writes each differing handler's
+ * bytecode and literals to (tests). */
+static void rt_dump(as_obj *a, as_obj *b)
+{
+    FILE *df = getenv("BLUEBOX_RT_DUMP") && a->d && b->d ? fopen(getenv("BLUEBOX_RT_DUMP"), "a") : NULL;
+    if (df) {
+        char nm[64];
+        as_show(a->a, nm, sizeof nm);
+        fprintf(df, "RT handler %s\n", nm);
+        fprintf(df, "RT orig ");
+        for (uint32_t j = 0; j < a->d->n; j++)
+            fprintf(df, "%02x", a->d->bytes[j]);
+        fprintf(df, "\nRT mine ");
+        for (uint32_t j = 0; j < b->d->n; j++)
+            fprintf(df, "%02x", b->d->bytes[j]);
+        fprintf(df, "\n");
+        for (int w = 0; w < 2; w++) {
+            as_obj *c = w ? b->c : a->c;
+            fprintf(df, "RT lits %s", w ? "mine" : "orig");
+            for (uint32_t j = 0; c && j < c->n; j++) {
+                char x[96];
+                as_show(c->items[j], x, sizeof x);
+                for (char *q = x; *q; q++)
+                    if (*q == '\t' || *q == '\r' || *q == '\n')
+                        *q = ' ';
+                fprintf(df, "\t%s", x);
+            }
+            fprintf(df, "\n");
+        }
+        fclose(df);
+    }
+}
+
 static bool handler_equal(as_obj *a, as_obj *b, int depth, char *why, size_t whylen)
 {
     if (!a->d || !b->d || a->d->n != b->d->n || memcmp(a->d->bytes, b->d->bytes, a->d->n)) {
@@ -923,15 +956,7 @@ static bool handler_equal(as_obj *a, as_obj *b, int depth, char *why, size_t why
         while (a->d && b->d && k < a->d->n && k < b->d->n && a->d->bytes[k] == b->d->bytes[k])
             k++;
         snprintf(why, whylen, "code differs at %04X (%u vs %u bytes)", k, b->d ? b->d->n : 0, a->d ? a->d->n : 0);
-        if (getenv("BLUEBOX_RT_DUMP") && a->d && b->d) {
-            fprintf(stderr, "RT orig ");
-            for (uint32_t j = 0; j < a->d->n; j++)
-                fprintf(stderr, "%02x", a->d->bytes[j]);
-            fprintf(stderr, "\nRT mine ");
-            for (uint32_t j = 0; j < b->d->n; j++)
-                fprintf(stderr, "%02x", b->d->bytes[j]);
-            fprintf(stderr, "\n");
-        }
+        rt_dump(a, b);
         return false;
     }
     if (!a->c || !b->c || a->c->n != b->c->n) {
@@ -944,6 +969,7 @@ static bool handler_equal(as_obj *a, as_obj *b, int depth, char *why, size_t why
             as_show(a->c->items[i], x, sizeof x);
             as_show(b->c->items[i], y, sizeof y);
             snprintf(why, whylen, "literal %u: %s, not %s", i, y, x);
+            rt_dump(a, b);
             return false;
         }
     if (a->n != b->n) {
@@ -983,6 +1009,9 @@ static bool lit_equal(as_obj *a, as_obj *b, int depth)
     case V_EVENT:
         if (a->ev[0] != b->ev[0] || a->ev[1] != b->ev[1])
             return false;
+        if (!memcmp(a->ev, b->ev, sizeof a->ev) && getenv("BLUEBOX_RT_FLAGS"))
+            fprintf(stderr, "FLAGSOK %08x%08x %08x %08x %08x %08x\n", a->ev[0], a->ev[1], a->ev[2], a->ev[3], a->ev[4],
+                    a->ev[5]);
         if (memcmp(a->ev, b->ev, sizeof a->ev)) {
             event_flag_diffs++;
             if (getenv("BLUEBOX_RT_FLAGS"))
@@ -1038,7 +1067,7 @@ bool as_source_roundtrip_check(const uint8_t *data, size_t len, int *handlers, i
         return false;
     }
     as_parse_error pe;
-    as_obj *c = as_compile((const uint8_t *)src, n, &pe);
+    as_obj *c = as_compile_as((const uint8_t *)src, n, &pe, len >= 12 && !memcmp(data, "FasdUAS 1.00", 12));
     if (!c) {
         snprintf(why, whylen, "compile: %s (at %u)", pe.message, pe.start);
         return false;
@@ -1054,7 +1083,10 @@ bool as_source_roundtrip_check(const uint8_t *data, size_t len, int *handlers, i
     for (uint32_t i = 0; i < nslots && ok; i++) {
         as_obj *x = s->b->items[i], *y = c->b->items[i];
         if (!lit_equal(s->a->items[i], c->a->items[i], 0)) {
-            snprintf(why, whylen, "slot %u's name differs", i);
+            char x[64], y[64];
+            as_show(s->a->items[i], x, sizeof x);
+            as_show(c->a->items[i], y, sizeof y);
+            snprintf(why, whylen, "slot %u's name differs (%s %d, not %s %d)", i, y, c->a->items[i]->kind, x, s->a->items[i]->kind);
             ok = false;
         } else if (x->kind == V_HANDLER) {
             (*handlers)++;

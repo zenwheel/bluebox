@@ -1254,11 +1254,16 @@ recordable program running beside it (Scriptable Text Editor, say), and
 the steps appear as AppleScript. Compiled scripts are shown as source
 again from their compiled form, so even run-only scripts can be read.
 
-**The language.** Handlers with positional and labelled parameters,
-script objects (properties, handlers, parents), `tell`, `if`, `repeat` in
-all its forms, `try`/`on error`, `considering` and `ignoring`, lists,
-records, coercions, `whose` filters, ranges, `every`, `before`/`after`,
-and the object specifier forms of AppleScript 1.x.
+**The language.** Handlers with positional and labelled parameters
+(patterns too: `on drawLine({h1, v1}, {h2, v2})` takes the lists given
+apart), script objects (properties, handlers, parents), `tell`, `using
+terms from`, `if`, `repeat` in all its forms, `try`/`on error`,
+`considering` and `ignoring`, lists, records, coercions, `whose` filters,
+ranges (`text from word 2 to character -3 of t`), `every`,
+`before`/`after`, `application "Finder" of machine m`, and the object
+specifier forms of AppleScript 1.x. A compiled script shown as source
+compiles back to the same code: 1,844 of the 1,876 scripts in the corpus
+do, to the byte.
 
 **The Standard Additions** are built in: display dialog, choose file,
 choose folder, choose application, choose from list, beep, delay, say,

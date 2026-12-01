@@ -79,6 +79,20 @@ extension BlueBox {
                 #expect(err == 0 && changed, "\(spec): \(String(cString: as_error_message()))")
                 as_dispose(id)
                 guard err == 0, let data = p else { continue }
+                if let kit = ProcessInfo.processInfo.environment["BLUEBOX_REF_KIT"] {
+                    /* for the hand check on a real AppleScript: each stored
+                     * script, and what running it again shows */
+                    let n = String(format: "%02d", (cases.firstIndex { $0.0 == spec } ?? 0) + 1)
+                    try? Data(bytes: data, count: len).write(to: URL(fileURLWithPath: "\(kit)/ref\(n).scpt"))
+                    let line = "ref\(n): set r to a reference to (\(spec)); run again: \(shown)\n"
+                    if let h = FileHandle(forWritingAtPath: "\(kit)/README.txt") {
+                        h.seekToEndOfFile()
+                        h.write(line.data(using: .utf8)!)
+                        h.closeFile()
+                    } else {
+                        try? line.write(toFile: "\(kit)/README.txt", atomically: false, encoding: .utf8)
+                    }
+                }
                 var again: UInt32 = 0
                 #expect(as_load_script(data, len, &again) == 0)
                 bb_free(p)
@@ -203,6 +217,49 @@ extension BlueBox {
             #expect(run("on f(name)\nreturn name + 1\nend f\nf(3)") == "4")
         }
 
+        /// Forms the corpus's scripts were compiled from that read back as
+        /// they were (the source round trip of 2026-11-30): pattern
+        /// parameters, a label a command has had already as a container's
+        /// `of`, read's `from`, ranges whose boundaries are values or
+        /// elements followed by the range's container, a negative index as
+        /// a boundary, a whose on a parenthesized reference, a slot named
+        /// by a term's code, an application as an element, a raw label
+        /// with given.
+        @Test func corpusFormsCompileBack() {
+            prepare()
+            #expect(run("on f({a, b, {c, d}}, e)\nreturn a + b + c + d + e\nend f\nf({1, 2, {3, 4}}, 5)") == "15")
+            #expect(run("on f({a, b})\nreturn b\nend f\nf({1})").hasPrefix("error -1728"))
+            #expect(run("on g given pair:{a, b} given k:c\nreturn a * b + c\nend g\ng given pair:{3, 4}, k:1") == "13")
+            #expect(run("offset of item 2 of {\"a\", \"b\"} in \"xyb\"") == "3")
+            #expect(run("set f to \"abcdef\"\ncharacters 2 thru (length of f) of f as string") == "\"bcdef\"")
+            #expect(run("set h to \"ab cd efg\"\ntext from word 2 to character -3 of h") == "\"cd e\"")
+            #expect(run("set l to {}\nrepeat with x in {1, 2}\nset l to l & x\nend repeat\nl") == "{1, 2}")
+            #expect(run("set s to {1, 2, 3}\nitem from 2 to length of s") == "{2, 3}")
+            let cases: [(String, String)] = [
+                ("on f({a, b}, c)\nreturn a\nend f", "on f({a, b}, c)"),
+                ("set f to \"abcdef\"\nset x to characters 2 thru (length of f) of f", "thru (length of f) of f"),
+                ("tell application \"Finder\"\nset x to (name of every file of «class cfol» 1) whose «property fitp» = \"x\"\nend tell",
+                 "(name of every file of «class cfol» 1) whose"),
+                ("tell application \"Finder\"\nset x to name of every file of «class cfol» 1 whose «property fitp» = \"x\"\nend tell",
+                 "set x to name of every file"),
+                ("tell application \"Scriptable Text Editor\"\nselect text from paragraph 1 to paragraph 2 of window 1\nend tell",
+                 "from paragraph 1 to paragraph 2 of window 1"),
+                ("property «property rslt» : 4\nreturn 1", "property «property rslt» : 4"),
+                ("set m to application \"Finder\" of machine \"Mac\"", "application \"Finder\" of machine \"Mac\""),
+                ("tell application \"Finder\"\nprint given «class NCOP»:2\nend tell", "print given «class NCOP»:2"),
+                ("tell application \"Finder\"\nselect (startup disk of application \"Finder\")\nend tell",
+                 "select (startup disk of application \"Finder\")"),
+                ("tell application \"Finder\"\nmake («class alis») «class to  » x\nend tell", "make («class alis») «class to  » x"),
+                ("set f to choose file with prompt p of type {\"TEXT\"}", "with prompt p of type"),
+                ("using terms from application \"Finder\"\nbeep\nend using terms from", "using terms from application \"Finder\"\n\tbeep\nend using terms from"),
+            ]
+            for (src, part) in cases {
+                let (once, twice) = throughSource(src)
+                #expect(once.contains(part), "\(src): \(once)")
+                #expect(once == twice, "\(src): \(once) / \(twice)")
+            }
+        }
+
         /// Object specifiers of every form as Apple Event descriptors
         /// (OSACoerceToDesc, as sent to an application) and read back
         /// (OSACoerceFromDesc, as an application's answer): the documented
@@ -321,6 +378,12 @@ extension BlueBox {
                 var src: UnsafeMutablePointer<CChar>? = nil
                 if ProcessInfo.processInfo.environment["BLUEBOX_SRC_TRACE"] != nil {
                     FileHandle.standardError.write(("source: at " + name + "\n").data(using: .utf8)!)
+                }
+                if let dump = ProcessInfo.processInfo.environment["BLUEBOX_RT_DUMP"],
+                   let fh = FileHandle(forWritingAtPath: dump) ?? (FileManager.default.createFile(atPath: dump, contents: nil) ? FileHandle(forWritingAtPath: dump) : nil) {
+                    fh.seekToEndOfFile()
+                    fh.write(("source: at " + name + "\n").data(using: .utf8)!)
+                    fh.closeFile()
                 }
                 let ok = data.withUnsafeBufferPointer {
                     as_source_roundtrip_check($0.baseAddress, $0.count, &h, &s, &why, why.count, &src)

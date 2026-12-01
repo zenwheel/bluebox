@@ -113,6 +113,17 @@ static bool shared_literal(const as_obj *a, const as_obj *b)
                !strncasecmp((const char *)a->a->bytes, (const char *)b->a->bytes, a->a->n);
     case V_MISSING:
         return true;
+    case V_REF: /* a literal reference (a recorded event's), the same again */
+        if (a->btype != b->btype || !a->b || !b->b || !shared_literal(a->b, b->b) || !a->a != !b->a ||
+            (a->a && !shared_literal(a->a, b->a)) || !a->c != !b->c)
+            return false;
+        if (!a->c)
+            return true;
+        if (a->c->kind == V_TEXT && b->c->kind == V_TEXT)
+            return a->c->n == b->c->n && !memcmp(a->c->bytes, b->c->bytes, a->c->n);
+        return shared_literal(a->c, b->c);
+    case V_VECTOR: /* the examined object of a whose: one for the handler */
+        return a->btype == 19 && b->btype == 19 && !a->n && !b->n;
     default:
         return false;
     }
@@ -526,8 +537,21 @@ static void emit_h(gctx *g, as_node *n, int depth, int holes)
     }
     case N_TELL:
     case N_CONSIDER: {
-        for (uint32_t i = 0; i + 1 < n->nkids; i++)
-            emit_h(g, n->kids[i], depth + 1, holes);
+        for (uint32_t i = 0; i + 1 < n->nkids; i++) {
+            as_node *k = n->kids[i];
+            if (n->k == N_CONSIDER && k->k == N_OP && k->op == 0xE0 && k->v && k->v->kind == V_LIST) {
+                /* the attributes: one literal for the same list again */
+                uint32_t li = try_literal(g, k->v);
+                if (li < 16)
+                    put8(g, 0xE0 | li);
+                else {
+                    put8(g, 0x61);
+                    put16(g, li);
+                }
+                continue;
+            }
+            emit_h(g, k, depth + 1, holes);
+        }
         uint32_t at = jump(g, n->k == N_TELL ? 0x12 : 0x13);
         emit_block(g, n->kids[n->nkids - 1], depth);
         if (n->k == N_TELL) {

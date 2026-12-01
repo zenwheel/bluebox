@@ -128,8 +128,53 @@ static bool ident_char(unsigned char c, bool first)
  * as such. */
 static void put_code(pctx *p, uint64_t code, int kinds);
 
+/* A pattern parameter (on f({a, b})): a count and the names, block 4. */
+static bool is_pattern(const as_obj *v)
+{
+    return v && v->kind == V_VECTOR && v->btype == 4 && v->n == 2 && v->items[1] && v->items[1]->kind == V_VECTOR;
+}
+
+/* The locals a handler's parameter takes: one, or a pattern's names. */
+static uint32_t param_locals(const as_obj *v, int depth)
+{
+    if (!is_pattern(v) || depth > 16)
+        return 1;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < v->items[1]->n; i++)
+        n += param_locals(v->items[1]->items[i], depth + 1);
+    return n;
+}
+
+/* Whether a parameter's name (or a pattern's) is the local's. */
+static bool names_local(const as_obj *pn, const as_obj *local, int depth)
+{
+    if (!pn || !local || depth > 16)
+        return false;
+    if (is_pattern(pn)) {
+        for (uint32_t i = 0; i < pn->items[1]->n; i++)
+            if (names_local(pn->items[1]->items[i], local, depth + 1))
+                return true;
+        return false;
+    }
+    if (pn->kind != local->kind)
+        return false;
+    if (pn->kind == V_CONST)
+        return pn->code == local->code;
+    return pn->n == local->n && !strncasecmp((const char *)pn->bytes, (const char *)local->bytes, local->n);
+}
+
 static void put_ident(pctx *p, const as_obj *id)
 {
+    if (is_pattern(id)) {
+        puts_(p->out, "{");
+        for (uint32_t i = 0; i < id->items[1]->n && !p->bad; i++) {
+            if (i)
+                puts_(p->out, ", ");
+            put_ident(p, id->items[1]->items[i]);
+        }
+        puts_(p->out, "}");
+        return;
+    }
     if (id && id->kind == V_CONST && !(id->code >> 32)) {
         /* a parameter named as a term is (on f(name)): the term */
         put_code(p, id->code, TKM(TK_PROP) | TKM(TK_CLASS));
@@ -170,8 +215,15 @@ static void put_code(pctx *p, uint64_t code, int kinds)
     if (code >> 32) {
         const as_term *e = as_terms_by_code(p->terms, TKM(TK_ENUM), (uint32_t)code, (uint32_t)(code >> 32));
         if (e) {
-            puts_(p->out, e->shown);
-            return;
+            /* a name that reads back as another term (path to desktop
+             * inside a tell of the Finder: its desktop) is written raw */
+            size_t len;
+            const as_term *q = as_terms_by_name(p->terms, TKM(TK_ENUM) | TKM(TK_PROP) | TKM(TK_CLASS) | TKM(TK_PLURAL),
+                                                e->name, &len, NULL);
+            if (!q || q == e || len != strlen(e->name) || (q->kind == TK_ENUM && q->code == e->code && q->code2 == e->code2)) {
+                puts_(p->out, e->shown);
+                return;
+            }
         }
         char a[10], b[10];
         code4(a, (uint32_t)(code >> 32));
@@ -186,6 +238,14 @@ static void put_code(pctx *p, uint64_t code, int kinds)
     const as_term *e = as_terms_by_code(p->terms, kinds, (uint32_t)code, 0);
     if (!e && kinds != (TKM(TK_CLASS) | TKM(TK_PROP)))
         e = as_terms_by_code(p->terms, TKM(TK_CLASS) | TKM(TK_PROP), (uint32_t)code, 0);
+    if (e && e->kind == TK_CLASS) {
+        /* a name another class has first (string: TEXT, and the Type
+         * Names suite's international text) reads back as that one */
+        size_t len;
+        const as_term *q = as_terms_by_name(p->terms, TKM(TK_CLASS) | TKM(TK_PLURAL), e->name, &len, NULL);
+        if (q && q->code != (uint32_t)code && len == strlen(e->name))
+            e = NULL;
+    }
     if (e) {
         puts_(p->out, e->shown);
         return;
@@ -554,7 +614,20 @@ static void test(pctx *p, as_node *t, int depth)
 }
 
 /* A range's boundary: a value, or an element of the container. */
-static bool boundary_is_ref(as_node *b) { return b && b->nkids && b->k == N_OP && b->op >= 0x2C && b->op <= 0x37; }
+static bool boundary_is_ref(as_node *b)
+{
+    if (!b || !b->nkids || b->k != N_OP || b->op < 0x2C || b->op > 0x37)
+        return false;
+    /* an element of the range's container, not a value such as `length of x` */
+    for (int i = 0; b && i < 64; i++) {
+        if (b->k == N_HOLE)
+            return true;
+        if (!b->nkids || !((b->k == N_OP && b->op >= 0x2C && b->op <= 0x37) || b->k == N_FILTER || b->k == N_RANGE))
+            return false;
+        b = b->kids[0];
+    }
+    return false;
+}
 
 static void boundary(pctx *p, as_node *b, int depth)
 {
@@ -562,8 +635,15 @@ static void boundary(pctx *p, as_node *b, int depth)
         puts_(p->out, "beginning");
     else if (is_op(b, 0x36) && b->kids[0]->k == N_HOLE)
         puts_(p->out, "end");
-    else
+    else if (boundary_is_ref(b) || (is_op(b, 0xE0) && b->v && (b->v->kind == V_INT || b->v->kind == V_TEXT)) ||
+             (b->k == N_OP && b->op >= 0x69 && b->op <= 0x6D))
         sub(p, b, boundary_is_ref(b) ? P_OF : P_PRIM, depth);
+    else {
+        /* a value: in parentheses, or `to x of t` would read as x's */
+        puts_(p->out, "(");
+        sub(p, b, P_LOW, depth);
+        puts_(p->out, ")");
+    }
 }
 
 static void send_params(pctx *p, as_node *n, uint32_t first, const as_term *ev, int depth)
@@ -580,6 +660,13 @@ static void send_params(pctx *p, as_node *n, uint32_t first, const as_term *ev, 
             } else {
                 char c[10];
                 code4(c, (uint32_t)k->v->code);
+                if (i == 1 && is_op(n->kids[0], 0x2A) && ev && ev->ev[3] != T("null")) {
+                    /* first, after a command that takes a direct parameter
+                     * it hasn't: «class NCOP» 1 would read as that */
+                    putf(p->out, "given \xC7" "class %s\xC8:", c);
+                    sub(p, v, P_CAT, depth);
+                    continue;
+                }
                 putf(p->out, "\xC7" "class %s\xC8", c);
             }
             puts_(p->out, " ");
@@ -616,7 +703,12 @@ static void command(pctx *p, as_node *n, int depth)
         /* «class x» 1 of y after an event taking no direct parameter
          * would read as a parameter's label and its value */
         bool bare = is_op(direct, 0xE0);
-        if (!bare && (!t || t->ev[3] == T("null")) && p->out->n - at > 7 && !memcmp(p->out->b + at, "\xC7" "class ", 7)) {
+        /* a raw class alone before a raw label (make «class alis» «class
+         * to » x) would read as a label and an element */
+        bool raw_label = n->nkids > 2 && is_op(n->kids[1], 0xE0) && n->kids[1]->v && n->kids[1]->v->kind == V_CONST &&
+                         !(t ? as_terms_param(p->terms, t->code, t->code2, (uint32_t)n->kids[1]->v->code) : NULL);
+        if (((!bare && (!t || t->ev[3] == T("null"))) || (bare && raw_label)) && p->out->n - at > 7 &&
+            !memcmp(p->out->b + at, "\xC7" "class ", 7)) {
             size_t len = p->out->n - at;
             char *tmp = bb_host_malloc(len);
             memcpy(tmp, p->out->b + at, len);
@@ -628,6 +720,11 @@ static void command(pctx *p, as_node *n, int depth)
         }
     }
     send_params(p, n, 1, t, depth);
+}
+
+static bool is_spec(const as_node *n)
+{
+    return n && ((n->k == N_OP && n->op >= 0x2C && n->op <= 0x37) || n->k == N_FILTER || n->k == N_RANGE);
 }
 
 static int expr(pctx *p, as_node *n, int need, int depth)
@@ -645,7 +742,14 @@ static int expr(pctx *p, as_node *n, int need, int depth)
             puts_(o, "it");
         return P_PRIM;
     case N_FILTER:
-        sub(p, n->kids[0], P_OF, depth);
+        if (n->kids[0]->k == N_OP && n->kids[0]->op == 0x2C && n->kids[0]->nkids == 2 && is_spec(n->kids[0]->kids[0])) {
+            /* the whole of name of every x filtered, not the x's */
+            puts_(o, "(");
+            sub(p, n->kids[0], P_LOW, depth);
+            puts_(o, ")");
+        } else {
+            sub(p, n->kids[0], P_OF, depth);
+        }
         puts_(o, " whose ");
         test(p, n->kids[1], 0);
         return P_OF;
@@ -692,9 +796,21 @@ static int expr(pctx *p, as_node *n, int need, int depth)
     uint8_t op = n->op;
     as_node **k = n->kids;
     switch (op) {
-    case 0xE0:
+    case 0xE0: {
+        /* a literal reference to an application's object (a recorded
+         * event's): in parentheses, which the compiler makes a literal */
+        as_obj *root = n->v;
+        for (int i = 0; root && root->kind == V_REF && i < 64; i++)
+            root = root->a;
+        if (n->v->kind == V_REF && root && root->kind == V_APP) {
+            puts_(o, "(");
+            put_value(p, n->v, depth);
+            puts_(o, ")");
+            return P_PRIM;
+        }
         put_value(p, n->v, depth);
         return n->v->kind == V_INT && n->v->i < 0 ? P_NEG : P_PRIM;
+    }
     case 0xA0:
         local_name(p, n->n1);
         return P_PRIM;
@@ -1275,6 +1391,36 @@ static void statement(pctx *p, as_node *s, int depth)
 }
 
 /* A block's statements, each on its line; nothing for an empty one. */
+/* A block's statements, each on a line of its own (the first after a
+ * line end too when nl_first). */
+static void statements(pctx *p, as_node **kids, uint32_t n, bool nl_first, int depth)
+{
+    for (uint32_t i = 0; i < n && !p->bad; i++) {
+        if (i || nl_first)
+            nl(p);
+        if (is_op(kids[i], 0x29) && kids[i]->term == TERM_POP && i + 1 < n) {
+            /* my command: `me` got and dropped before it */
+            puts_(p->out, "my ");
+            i++;
+        } else if (is_op(kids[i], 0xE0) && kids[i]->term == TERM_POP && kids[i]->v && kids[i]->v->kind == V_APP) {
+            /* using terms from: the application got and dropped, all its
+             * code has of it; the rest of the block in its terms */
+            puts_(p->out, "using terms from ");
+            put_value(p, kids[i]->v, depth);
+            const as_terms *was = p->terms;
+            p->terms = as_terms_for_app(kids[i]->v);
+            p->indent++;
+            statements(p, kids + i + 1, n - i - 1, true, depth + 1);
+            p->indent--;
+            p->terms = was;
+            nl(p);
+            puts_(p->out, "end using terms from");
+            return;
+        }
+        statement(p, kids[i], depth + 1);
+    }
+}
+
 static void block(pctx *p, as_node *b, int depth)
 {
     if (!b) {
@@ -1283,15 +1429,7 @@ static void block(pctx *p, as_node *b, int depth)
     }
     if (b->nkids == 1 && is_op(b->kids[0], 0x68) && b->kids[0]->term != TERM_STORE)
         return; /* nothing: AppleScript's value of an empty block */
-    for (uint32_t i = 0; i < b->nkids && !p->bad; i++) {
-        nl(p);
-        if (is_op(b->kids[i], 0x29) && b->kids[i]->term == TERM_POP && i + 1 < b->nkids) {
-            /* my command: `me` got and dropped before it */
-            puts_(p->out, "my ");
-            i++;
-        }
-        statement(p, b->kids[i], depth + 1);
-    }
+    statements(p, b->kids, b->nkids, true, depth);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1323,13 +1461,31 @@ static void handler_name(pctx *p, as_obj *name)
     }
 }
 
-/* Globals a handler sets (its PopGlobal names), declared so the parser
- * makes them globals again. */
-static void collect_globals(as_node *n, as_obj **out, uint32_t *nout, uint32_t cap, int depth)
+static bool same_ident(const as_obj *a, const as_obj *b)
+{
+    return a && b && a->kind == V_IDENT && b->kind == V_IDENT && a->n == b->n &&
+           !strncasecmp((const char *)a->bytes, (const char *)b->bytes, a->n);
+}
+
+/* Whether a name is a property of a script the handler is in. */
+static bool property_named(pctx *p, const as_obj *name)
+{
+    for (int l = 0; l < p->nlevels; l++)
+        for (uint32_t i = 0; p->levels[l] && i < p->levels[l]->n; i++)
+            if (same_ident(p->levels[l]->items[i], name))
+                return true;
+    return false;
+}
+
+/* Globals a handler sets (its PopGlobal names), and those it gets that a
+ * property has the name of, declared so the parser makes them globals
+ * again. */
+static void collect_globals(pctx *p, as_node *n, as_obj **out, uint32_t *nout, uint32_t cap, bool props_only, int depth)
 {
     if (!n || depth > 300 || n->k == N_HOLE)
         return;
-    if (n->k == N_OP && n->op == 0xD0 && n->v && n->v->kind == V_IDENT) {
+    if (n->k == N_OP && ((n->op == 0xD0 && !props_only) || ((n->op == 0xC0 || n->op == 0xD0) && property_named(p, n->v))) &&
+        n->v && n->v->kind == V_IDENT) {
         for (uint32_t i = 0; i < *nout; i++)
             if (out[i]->n == n->v->n && !strncasecmp((const char *)out[i]->bytes, (const char *)n->v->bytes, n->v->n))
                 goto kids;
@@ -1338,7 +1494,7 @@ static void collect_globals(as_node *n, as_obj **out, uint32_t *nout, uint32_t c
     }
 kids:
     for (uint32_t i = 0; i < n->nkids; i++)
-        collect_globals(n->kids[i], out, nout, cap, depth + 1);
+        collect_globals(p, n->kids[i], out, nout, cap, props_only, depth + 1);
 }
 
 static void handler_def(pctx *p, as_obj *h, int depth)
@@ -1356,13 +1512,14 @@ static void handler_def(pctx *p, as_obj *h, int depth)
     uint32_t nparams = 0;
     as_obj *was_h = p->h;
     p->h = h;
-    if (h->i == 1) {
+    if (h->i == 1 && !(h->e && (!h->b || !h->b->n))) { /* (a labelled handler's empty list of positional ones) */
         puts_(o, "(");
-        nparams = h->b ? h->b->n : 0;
-        for (uint32_t i = 0; i < nparams; i++) {
+        uint32_t np = h->b ? h->b->n : 0;
+        for (uint32_t i = 0; i < np; i++) {
             if (i)
                 puts_(o, ", ");
             put_ident(p, h->b->items[i]);
+            nparams += param_locals(h->b->items[i], 0);
         }
         puts_(o, ")");
     } else {
@@ -1404,11 +1561,7 @@ static void handler_def(pctx *p, as_obj *h, int depth)
     for (uint32_t i = nparams; i < h->n; i++) {
         bool labelled = false;
         for (uint32_t k = 0; h->e && k < h->e->n; k++)
-            if (h->items[i] && h->e->items[k]->kind == h->items[i]->kind &&
-                (h->items[i]->kind == V_CONST ? h->e->items[k]->code == h->items[i]->code
-                                              : h->e->items[k]->n == h->items[i]->n &&
-                                                    !strncasecmp((const char *)h->e->items[k]->bytes,
-                                                                 (const char *)h->items[i]->bytes, h->items[i]->n)))
+            if (names_local(h->e->items[k], h->items[i], 0))
                 labelled = true;
         if (labelled)
             continue;
@@ -1423,7 +1576,7 @@ static void handler_def(pctx *p, as_obj *h, int depth)
     }
     as_obj *globals[256];
     uint32_t ng = 0;
-    collect_globals(t, globals, &ng, 256, 0);
+    collect_globals(p, t, globals, &ng, 256, false, 0);
     for (uint32_t i = 0; i < ng; i++) {
         nl(p);
         puts_(o, "global ");
@@ -1468,9 +1621,21 @@ static void implicit_locals(as_node *n, int32_t *order, uint32_t *count, uint32_
         implicit_locals(n->kids[i], order, count, cap, depth + 1);
 }
 
+static bool sets_local(const as_node *n, int depth)
+{
+    if (!n || depth > 300 || n->k == N_HOLE)
+        return false;
+    if (n->k == N_OP && n->op == 0xB0)
+        return true;
+    for (uint32_t i = 0; i < n->nkids; i++)
+        if (sets_local(n->kids[i], depth + 1))
+            return true;
+    return false;
+}
+
 /* Whether a run handler can be written as the script's top level: its
- * locals are all repeat variables, met in their order, and it takes no
- * parameters. */
+ * locals are all repeat variables, met in their order, never set (there
+ * `set x to 0` would make a global x), and it takes no parameters. */
 static bool implicit_run(pctx *p, as_obj *h)
 {
     if (h->i || h->e || h->n > 64)
@@ -1482,7 +1647,7 @@ static bool implicit_run(pctx *p, as_obj *h)
     int32_t order[64];
     uint32_t count = 0;
     implicit_locals(t, order, &count, 64, 0);
-    if (count != h->n)
+    if (count != h->n || sets_local(t, 0))
         return false;
     for (uint32_t i = 0; i < count; i++)
         if (order[i] != (int32_t)i)
@@ -1505,12 +1670,17 @@ static void top_level(pctx *p, as_obj *h, int depth)
     if (body->nkids && is_op(body->kids[body->nkids - 1], 0x0F) && body->kids[body->nkids - 1]->term == TERM_NONE) {
         as_node *last = body->kids[body->nkids - 1];
         body->kids[body->nkids - 1] = last->kids[0];
-        /* written at the left margin: nl() indents by p->indent */
-        for (uint32_t i = 0; i < body->nkids && !p->bad; i++) {
-            if (i)
-                nl(p);
-            statement(p, body->kids[i], depth + 1);
+        /* written at the left margin: nl() indents by p->indent; the
+         * globals a property has the name of declared first */
+        as_obj *globals[256];
+        uint32_t ng = 0;
+        collect_globals(p, t, globals, &ng, 256, true, 0);
+        for (uint32_t i = 0; i < ng; i++) {
+            puts_(p->out, "global ");
+            put_ident(p, globals[i]);
+            nl(p);
         }
+        statements(p, body->kids, body->nkids, false, depth);
         body->kids[body->nkids - 1] = last;
     } else {
         pfail(p, "a run handler that doesn't end in a return");
@@ -1612,9 +1782,15 @@ static void script_body(pctx *p, as_obj *s, int depth)
             puts_(o, "end script");
         } else {
             puts_(o, "property ");
-            if (nm->kind == V_CONST)
+            if (nm->kind == V_CONST && (nm->code == T("pare") || nm->code < 0x10000)) {
                 put_code(p, nm->code, TKM(TK_PROP));
-            else
+            } else if (nm->kind == V_CONST) {
+                /* a slot named as a term (a global result or tab the
+                 * script set): by its code, or it would be a name */
+                char c[10];
+                code4(c, (uint32_t)nm->code);
+                putf(o, "\xC7" "property %s\xC8", c);
+            } else
                 put_ident(p, nm);
             puts_(o, " : ");
             put_value(p, v, depth);

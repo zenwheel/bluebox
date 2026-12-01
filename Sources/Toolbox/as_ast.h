@@ -49,6 +49,7 @@ typedef struct as_node as_node;
 struct as_node {
     uint8_t k, op, term;
     bool valued;      /* a structure that leaves its last statement's value */
+    bool paren;       /* (the compiler's) read in parentheses */
     int32_t n1, n2;
     as_obj *v, *w;
     as_node **kids;
