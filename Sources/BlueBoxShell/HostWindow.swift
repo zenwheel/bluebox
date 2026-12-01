@@ -373,17 +373,18 @@ final class ScreenView: NSView, MacScreenView {
         CGAssociateMouseAndMouseCursorPosition(captured ? 0 : 1)
     }
 
-    private func post(_ event: NSEvent, button: Int32) {
+    private func post(_ event: NSEvent, button: Int32, secondary: Bool = false) {
         guard !Suspender.shared.suspended else { return }
+        let send = secondary ? machine_post_mouse_secondary : machine_post_mouse
         if captured { /* the pointer is still: the button only, where the Mac's mouse is */
             guard button >= 0 else { return }
             var x: Int32 = 0, y: Int32 = 0, relative = false
             _ = machine_mouse_state(&x, &y, &relative)
-            machine_post_mouse(x, y, button)
+            send(x, y, button)
             return
         }
         let (x, y) = mac(convert(event.locationInWindow, from: nil))
-        machine_post_mouse(x, y, button)
+        send(x, y, button)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -397,6 +398,11 @@ final class ScreenView: NSView, MacScreenView {
         DragOut.shared.note(event, in: self)
     }
     override func mouseMoved(with event: NSEvent) { post(event, button: -1) }
+    // The secondary button (a right-click, a two-finger click): a
+    // Control-click, as a two-button mouse's driver gave it on Mac OS 8.
+    override func rightMouseDown(with event: NSEvent) { post(event, button: 1, secondary: true) }
+    override func rightMouseUp(with event: NSEvent) { post(event, button: 0, secondary: true) }
+    override func rightMouseDragged(with event: NSEvent) { post(event, button: -1, secondary: true) }
 
     // MARK: Keyboard
 

@@ -572,6 +572,13 @@ static bool queue_script(const char *script, uint64_t start, char *err, size_t e
             ADD(1, v[0], v[1], step[0] == 'd' ? 1 : -1, 200000);
         } else if (!strncmp(step, "up:", 3) && parse_ints(step + 3, v, 2)) {
             ADD(1, v[0], v[1], 0, 200000);
+        } else if (!strncmp(step, "rclick:", 7) && parse_ints(step + 7, v, 2)) {
+            /* the secondary button, a Control-click */
+            ADD(15, v[0], v[1], 1, 100000);
+            ADD(15, v[0], v[1], 0, 0);
+            at += 100000;
+        } else if ((!strncmp(step, "rdown:", 6) || !strncmp(step, "rup:", 4)) && parse_ints(strchr(step, ':') + 1, v, 2)) {
+            ADD(15, v[0], v[1], step[1] == 'd' ? 1 : 0, 200000);
         } else if (!strncmp(step, "wheel:", 6) && parse_ints(step + 6, v, 3)) {
             ADD(7, v[0], v[1], v[2], 200000);
         } else if (!strncmp(step, "keydown:", 8) || !strncmp(step, "keyup:", 6)) {

@@ -161,6 +161,20 @@ var classicMenuBarHeight: CGFloat { CGFloat(machine_menu_bar_height()) }
     machine_post_mouse(x, y, button)
 }
 
+/// The secondary button (a right-click, a two-finger click): a Control-click
+/// to the program, as a two-button mouse's driver gave it on Mac OS 8, so a
+/// program with contextual menus (the Finder's too) shows its menu.
+@MainActor func postHostSecondaryMouse(button: Int32) {
+    var x: Int32 = 0, y: Int32 = 0
+    if mouseCaptured {
+        var relative = false
+        _ = machine_mouse_state(&x, &y, &relative)
+    } else {
+        (x, y) = hostToMac(NSEvent.mouseLocation)
+    }
+    machine_post_mouse_secondary(x, y, button)
+}
+
 /// The same, the point kept on a Mac screen of the size given.
 @MainActor func postHostMouse(button: Int32, clampedTo size: (Int32, Int32)) {
     if mouseCaptured { return postHostMouse(button: button) }
@@ -315,6 +329,11 @@ final class MacWindowView: NSView, MacScreenView {
         post(event, button: -1)
         DragOut.shared.note(event, in: self)
     }
+    // The secondary button is a Control-click; its release comes here
+    // even when the pointer is over a pop-up menu's window by then.
+    override func rightMouseDown(with event: NSEvent) { postHostSecondaryMouse(button: 1) }
+    override func rightMouseUp(with event: NSEvent) { postHostSecondaryMouse(button: 0) }
+    override func rightMouseDragged(with event: NSEvent) { postHostSecondaryMouse(button: -1) }
 }
 
 /// While a pop-up menu is up: a window over the whole screen showing the
@@ -376,6 +395,9 @@ final class TransientView: NSView {
     override func mouseDown(with event: NSEvent) { post(1) }
     override func mouseUp(with event: NSEvent) { post(0) }
     override func mouseDragged(with event: NSEvent) { post(-1) }
+    override func rightMouseDown(with event: NSEvent) { postHostSecondaryMouse(button: 1) }
+    override func rightMouseUp(with event: NSEvent) { postHostSecondaryMouse(button: 0) }
+    override func rightMouseDragged(with event: NSEvent) { postHostSecondaryMouse(button: -1) }
 }
 
 @MainActor final class RootlessHost: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
@@ -1214,13 +1236,16 @@ func postScriptLive(_ script: [String]) {
             }
             continue
         }
-        if let colon = step.firstIndex(of: ":"), let button = ["click": 2, "down": 1, "up": 0, "move": -1][step[..<colon]] {
+        // rclick, rdown, rup: the secondary button, a Control-click.
+        if let colon = step.firstIndex(of: ":"),
+           let button = ["click": 2, "down": 1, "up": 0, "move": -1, "rclick": 2, "rdown": 1, "rup": 0][step[..<colon]] {
             let xy = step[step.index(after: colon)...].split(separator: "/").compactMap { Int32($0) }
             guard xy.count == 2 else { continue }
-            machine_post_mouse(xy[0], xy[1], button == 2 ? 1 : Int32(button))
+            let send = step.hasPrefix("r") ? machine_post_mouse_secondary : machine_post_mouse
+            send(xy[0], xy[1], button == 2 ? 1 : Int32(button))
             if button == 2 {
                 usleep(100_000)
-                machine_post_mouse(xy[0], xy[1], 0)
+                send(xy[0], xy[1], 0)
             }
             continue
         }

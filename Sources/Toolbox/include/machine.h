@@ -381,6 +381,10 @@ void machine_set_log(unsigned mask);
 /* Host input (thread-safe).  Coordinates are global screen pixels;
  * button: 1 down, 0 up, -1 unchanged. */
 void machine_post_mouse(int x, int y, int button);
+/* The host's secondary button (a right-click): a Control-click, the
+ * Control key down from its press to its release, as Mac OS 8's two-button
+ * mouse drivers gave it to the Contextual Menu Manager. */
+void machine_post_mouse_secondary(int x, int y, int button);
 /* Mouse motion while the host has captured the mouse, in Mac pixels. */
 void machine_post_mouse_delta(double dx, double dy);
 /* The host's scroll wheel at (x, y), in steps (lines): dy > 0 up, dx > 0

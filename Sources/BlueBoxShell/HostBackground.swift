@@ -56,6 +56,9 @@ final class OverlayView: NSView {
     override func mouseDown(with event: NSEvent) { postHostMouse(button: 1) }
     override func mouseUp(with event: NSEvent) { postHostMouse(button: 0) }
     override func mouseDragged(with event: NSEvent) { postHostMouse(button: -1) }
+    override func rightMouseDown(with event: NSEvent) { postHostSecondaryMouse(button: 1) }
+    override func rightMouseUp(with event: NSEvent) { postHostSecondaryMouse(button: 0) }
+    override func rightMouseDragged(with event: NSEvent) { postHostSecondaryMouse(button: -1) }
 }
 
 extension RootlessHost {

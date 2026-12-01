@@ -2364,6 +2364,8 @@ static void levels_transient(menu_level *lv, int depth)
     display_set_transient(true, u.top, u.left, u.bottom, u.right);
 }
 
+enum { kMouseDownMask = 1 << 1, kMouseUpMask = 1 << 2 };
+
 static void popup_track(menu_level *lv, int *depth)
 {
     levels_track(lv, depth, ev_mouse_global());
@@ -2396,18 +2398,24 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     level_show(&lv[0], 1);
     levels_transient(lv, depth);
     /* At least once: a quick click chooses the item under the mouse. */
-    uint32_t start = rd32(LM_Ticks);
+    uint32_t start = rd32(LM_Ticks), opened_at = ev_mouse_global();
     do {
         popup_track(lv, &depth);
         if (!ev_still_down())
             break;
         ev_wait_tick();
     } while (true);
-    /* With a person at the mouse, a click that let go at once leaves the
-     * menu open, as Mac OS 8's did: the next click chooses (or, outside the
-     * menu, cancels). */
+    /* With a person at the mouse, a click that let go at once, where it
+     * pressed, leaves the menu open, as Mac OS 8's did: the next click
+     * chooses (or, outside the menu, cancels).  A quick drag let go of
+     * over an item chooses it. */
+    uint32_t at = ev_mouse_global();
+    bool still = abs(pt_h(at) - pt_h(opened_at)) <= 3 && abs(pt_v(at) - pt_v(opened_at)) <= 3;
     bool cancelled = false;
-    if (events_host_attached() && rd32(LM_Ticks) - start < 30) {
+    if (events_host_attached() && rd32(LM_Ticks) - start < 30 && still) {
+        /* The release of the click that opened it is the menu's: left in
+         * the queue, it would end the next click's tracking at its press. */
+        tb_FlushEvents(kMouseUpMask, 0);
         /* Presses are counted, as a quick click can fall between two looks
          * at the button; a key cancels. */
         uint32_t p0 = ev_press_count(), k0 = ev_key_count();
@@ -2419,16 +2427,25 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
             popup_track(lv, &depth);
             ev_wait_tick();
         }
-        while (!cancelled && ev_still_down()) {
+        if (!cancelled) {
+            /* The click that chooses is the menu's too: its press is taken
+             * from the queue (the program never sees it, so it reaches
+             * nothing under the menu) and it is tracked until let go of,
+             * the choice where it is let go of. */
+            tb_FlushEvents(kMouseDownMask, 0);
+            while (ev_still_down()) {
+                popup_track(lv, &depth);
+                ev_wait_tick();
+            }
             popup_track(lv, &depth);
-            ev_wait_tick();
         }
-        if (!cancelled)
-            popup_track(lv, &depth);
     }
     int32_t chosen = cancelled ? 0 : levels_choice(lv, depth);
     levels_close(lv, &depth, 0);
     display_set_transient(false, 0, 0, 0, 0);
+    /* The release that ended the tracking was the menu's (a right-click's
+     * too): no mouse-up from it reaches the program. */
+    tb_FlushEvents(kMouseUpMask, 0);
     tb_SetPort(saved);
     return chosen;
 }

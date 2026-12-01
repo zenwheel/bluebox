@@ -572,6 +572,7 @@ typedef int (*BBMainProc)(int argc, char **argv);
  *                          host takes this thread (AppKit's) and main runs on
  *                          its emulator thread; BBRun does not return
  *   --keys S               scripted input, comma separated (wait:N, click:x/y,
+ *                          rclick:x/y (a right-click: Control-click),
  *                          drag:x1/y1/x2/y2, text:abc, cmd-x, menu:ID/item,
  *                          return, tab, a key's name, keydown:K, keyup:K,
  *                          snap:F.png ...: bluebox help run)

@@ -80,6 +80,17 @@ static bool keys_polled; /* the program has called GetKeys */
  * called: a program that polled the keyboard once and now waits on Button
  * alone (Fusion's About box) would otherwise stop the clock for good. */
 static unsigned button_holds;
+/* The host's secondary button (a right-click, a two-finger click) held:
+ * a Control-click, as Mac OS 8's two-button mouse drivers gave it, so the
+ * Control key reads as down with it (events, KeyMap, GetKeys). */
+BB_HOST static bool secondary_down;
+enum { kControlKeyCode = 0x3B };
+
+/* The modifiers an event has now; the lock is held. */
+static uint16_t mods_now(void)
+{
+    return (uint16_t)(key_mods | (secondary_down ? controlKey : 0) | (button_down ? 0 : btnState));
+}
 
 /* The keyboard as the program sees it through one of them: what is down,
  * and what was tapped since it last looked; then forget those taps.  The
@@ -90,7 +101,11 @@ static void keys_seen(uint8_t out[16], int via)
         out[i] = keymap[i] | keys_tapped[via][i];
         keys_tapped[via][i] = 0;
     }
+    if (secondary_down)
+        out[kControlKeyCode / 8] |= (uint8_t)(1u << (kControlKeyCode % 8));
 }
+
+static void keys_seen(uint8_t out[16], int via);
 BB_HOST static bool host_attached;
 /* For low memory: the last key down (key code and character) and whether
  * a key or the button changed since it was last written. */
@@ -115,7 +130,7 @@ static void enqueue(int16_t what, uint32_t message)
     if (next == qhead) /* full: drop the oldest */
         qhead = (qhead + 1) % QSIZE;
     queue[qtail] = (event){ .what = what, .message = message, .when = rd32(LM_Ticks), .where = make_pt(mouse_v, mouse_h),
-                            .modifiers = (uint16_t)(key_mods | (button_down ? 0 : btnState)) };
+                            .modifiers = mods_now() };
     qtail = next;
     qversion++;
     pthread_cond_broadcast(&arrived);
@@ -385,6 +400,7 @@ void events_after_savepoint_restore(void)
     memset(keys_tapped, 0, sizeof keys_tapped);
     key_mods = 0;
     button_down = false;
+    secondary_down = false;
     pthread_mutex_unlock(&lock);
 }
 
@@ -427,6 +443,7 @@ void events_script_pump(uint64_t now)
         case 3: machine_post_key(s.a, s.c, (unsigned)s.b, 1, 0); break; /* held down */
         case 4: machine_post_key(s.a, s.c, (unsigned)s.b, 0, 0); break; /* released */
         case 1: machine_post_mouse(s.a, s.b, s.c); break;
+        case 15: machine_post_mouse_secondary(s.a, s.b, s.c); break; /* the secondary button */
         case 2: machine_choose_menu((int16_t)s.a, (int16_t)s.b); break;
         case 5: machine_screenshot(snap_paths[s.a]); break;
         case 6: machine_post_suspend_resume(s.a != 0, false); break; /* a: resume */
@@ -604,9 +621,8 @@ BB_HOST static volatile uint32_t press_serial;
 uint32_t ev_press_serial(void) { return press_serial; }
 uint32_t ev_queue_polls(void) { return queue_polls; }
 
-void machine_post_mouse(int x, int y, int button)
+static void post_mouse(int x, int y, int button)
 {
-    pthread_mutex_lock(&lock);
     if (x != mouse_h || y != mouse_v || (button >= 0 && (button != 0) != button_down))
         input_serial++;
     if (button >= 0 && (button != 0) != button_down)
@@ -625,6 +641,30 @@ void machine_post_mouse(int x, int y, int button)
         enqueue(button_down ? mouseDown : mouseUp, 0);
     }
     pthread_cond_broadcast(&arrived);
+}
+
+void machine_post_mouse(int x, int y, int button)
+{
+    pthread_mutex_lock(&lock);
+    post_mouse(x, y, button);
+    pthread_mutex_unlock(&lock);
+}
+
+/* The host's secondary button: the press a Control-mouseDown (unless the
+ * main button is down already), its release a mouseUp with Control still
+ * in it, and then Control is up again unless the key itself is held. */
+void machine_post_mouse_secondary(int x, int y, int button)
+{
+    pthread_mutex_lock(&lock);
+    if (button > 0 && !button_down) {
+        secondary_down = true;
+        post_mouse(x, y, 1);
+    } else if (button == 0 && secondary_down) {
+        post_mouse(x, y, 0);
+        secondary_down = false;
+    } else {
+        post_mouse(x, y, -1);
+    }
     pthread_mutex_unlock(&lock);
 }
 
@@ -834,7 +874,7 @@ bool ev_still_down(void)
 uint16_t ev_modifiers(void)
 {
     pthread_mutex_lock(&lock);
-    uint16_t m = (uint16_t)(key_mods | (button_down ? 0 : btnState));
+    uint16_t m = mods_now();
     pthread_mutex_unlock(&lock);
     return m;
 }
@@ -1041,7 +1081,7 @@ static void write_event(gaddr evt, const event *e)
 static event null_event(void)
 {
     event e = { .what = nullEvent, .when = rd32(LM_Ticks), .where = make_pt(mouse_v, mouse_h),
-                .modifiers = (uint16_t)(key_mods | (button_down ? 0 : btnState)) };
+                .modifiers = mods_now() };
     return e;
 }
 
@@ -1863,6 +1903,7 @@ void events_reset(void)
     qhead = qtail = 0;
     qversion++;
     button_down = false;
+    secondary_down = false;
     relative_read = false;
     key_mods = 0;
     memset(keymap, 0, sizeof keymap);

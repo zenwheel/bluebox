@@ -286,6 +286,8 @@ func usage() -> Never {
                      option, control, command or capslock, held for what follows),
                      K alone (b, escape, f5 ...) pressed and let go, and
                      the mouse: click:x/y, down:x/y, move:x/y, up:x/y, drag:x1/y1/x2/y2;
+                     the secondary button (a right-click, Control-click to the
+                     program): rclick:x/y, rdown:x/y, rup:x/y;
                      the scroll wheel: wheel:x/y/n (n lines up, down when negative),
                      hwheel:x/y/n (n columns left);
                      pause:N suspends the program (as Suspend in its menu) for N ms
@@ -719,15 +721,17 @@ func queueScript(_ script: [String], start: UInt64) {
             continue
         }
         if let colon = step.firstIndex(of: ":"),
-           ["down", "move", "up", "click"].contains(String(step[..<colon])) {
+           ["down", "move", "up", "click", "rdown", "rup", "rclick"].contains(String(step[..<colon])) {
             let xy = step[step.index(after: colon)...].split(separator: "/").compactMap { Int32($0) }
             guard xy.count == 2 else { fail("mouse steps take x/y: \(step)") }
-            let kind = String(step[..<colon])
+            // rdown, rup, rclick: the host's secondary button, a Control-click.
+            let secondary = step.hasPrefix("r")
+            let kind = String(step[(secondary ? step.index(after: step.startIndex) : step.startIndex)..<colon])
             // A click's release comes a little after its press (10 ms at
             // the headless clock's rate), as a hand's does: a program
             // polling Button between them sees the button down.
             let presses: [Int32] = kind == "click" ? [1, 0] : kind == "down" ? [1] : kind == "up" ? [0] : [-1]
-            for b in presses { add(1, xy[0], xy[1], b, after: kind == "click" && b == 1 ? 100_000 : 0) }
+            for b in presses { add(secondary ? 15 : 1, xy[0], xy[1], b, after: kind == "click" && b == 1 ? 100_000 : 0) }
             at += kind == "click" ? 100_000 : 200_000
             continue
         }

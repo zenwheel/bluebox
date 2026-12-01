@@ -497,6 +497,7 @@ input, comma separated:
 | `keydown:K`, `keyup:K` | Press or let go of a key; `shift`, `option`, `control`, `command` or `capslock` held for what follows. |
 | `menu:ID/item` | Choose a menu item, e.g. `menu:128/1`. |
 | `click:x/y`, `down:x/y`, `move:x/y`, `up:x/y`, `drag:x1/y1/x2/y2`, `wheel:x/y/n`, `hwheel:x/y/n` | The mouse and the scroll wheel. |
+| `rclick:x/y`, `rdown:x/y`, `rup:x/y` | The right (secondary) button: a Control-click, e.g. `rclick:978/110` for the Finder's contextual menu. |
 | `snap:F.png` | Save the screen. |
 | `sync`, `pace:N` | Wake a program sleeping until the next input; `pace:N` does so every N instructions in the waits after it. |
 | `pause:N` | Suspend the program for N ms of real time. |
@@ -668,7 +669,12 @@ program, with the partition and memory in use it reports. Get Info on a
 PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
 the note on how much less it would need with virtual memory on.
 Control-click in Mac OS 8's and 9's Finders (and in programs that offer
-them) brings up the contextual menu, kept on the screen, with the commands
+them) brings up the contextual menu, and so does a right-click (a
+two-finger click on a trackpad), which the program gets as a Control-click,
+as Mac OS 8 got one from a two-button mouse's driver. Hold the button and
+let go on an item, or click and let go at once: the menu stays up, and the
+next click chooses (outside the menu, or a key, cancels). The clicks that
+work the menu go no further than the menu. It is kept on the screen, with the commands
 of the Contextual Menu Items plug-ins (Blue Box has the SOM runtime they
 are built on): put them (with any library that came beside them, such as
 AbstractFilePlugin.lib) in the Contextual Menu Items folder of Blue Box's
