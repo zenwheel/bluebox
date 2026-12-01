@@ -330,6 +330,93 @@ void bbgl_light_vertex(const float eye[4], const float normal[3], const float co
     }
 }
 
+/* Colour index lighting (OpenGL 1.2, 2.13.5): the material's ambient,
+ * diffuse and specular indexes mixed by the lights' diffuse and specular
+ * luminances. */
+static float lum(const float *c) { return 0.30f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+
+static float light_index_side(const float *v, const float *n, const bbgl_material *m)
+{
+    bbgl_server *s = &CTX->s;
+    float d = 0, sp = 0;
+    for (int li = 0; li < LIGHTS; li++) {
+        if (!s->e.light[li])
+            continue;
+        const bbgl_light *l = &s->light[li];
+        float L[3], att = 1;
+        if (l->position[3] != 0) {
+            for (int i = 0; i < 3; i++)
+                L[i] = l->position[i] / l->position[3] - v[i];
+            float dist = sqrtf(dot3(L, L));
+            if (dist > 0)
+                L[0] /= dist, L[1] /= dist, L[2] /= dist;
+            float k = l->att[0] + l->att[1] * dist + l->att[2] * dist * dist;
+            att = k > 0 ? 1 / k : 1;
+        } else {
+            memcpy(L, l->position, 12);
+            normalize3(L);
+        }
+        if (l->spot_cutoff != 180) {
+            float sd[3] = { l->spot_dir[0], l->spot_dir[1], l->spot_dir[2] };
+            normalize3(sd);
+            float dd = -dot3(L, sd);
+            if (dd < cosf(l->spot_cutoff * (float)M_PI / 180))
+                att = 0;
+            else
+                att *= l->spot_exp != 0 ? powf(dd > 0 ? dd : 0, l->spot_exp) : 1;
+        }
+        float nl = dot3(n, L);
+        if (att == 0 || nl <= 0)
+            continue;
+        d += att * nl * lum(l->diffuse);
+        float H[3];
+        if (s->local_viewer) {
+            float e[3] = { -v[0], -v[1], -v[2] };
+            normalize3(e);
+            for (int i = 0; i < 3; i++)
+                H[i] = L[i] + e[i];
+        } else {
+            H[0] = L[0], H[1] = L[1], H[2] = L[2] + 1;
+        }
+        normalize3(H);
+        float nh = dot3(n, H);
+        if (nh > 0)
+            sp += att * (m->shininess != 0 ? powf(nh, m->shininess) : 1) * lum(l->specular);
+    }
+    float am = m->indexes[0], dm = m->indexes[1], sm = m->indexes[2];
+    float s1 = sp < 1 ? sp : 1;
+    float idx = am + d * (1 - s1) * (dm - am) + s1 * (sm - am);
+    return idx > sm ? sm : idx;
+}
+
+/* An index as the frame keeps it in colour index mode: its low 8 bits in
+ * each colour channel (what is shown is the colour table's, agl.c). */
+void bbgl_index_color(float index, float out[4])
+{
+    float i = fmodf(floorf(index + 0.5f), 256);
+    if (i < 0)
+        i += 256;
+    out[0] = out[1] = out[2] = i / 255;
+    out[3] = 1;
+}
+
+/* Fog in colour index mode, at the vertex: the fog index added as the fog
+ * factor falls, I + (1 - f) * fog index. */
+static float fog_index(float index, float z)
+{
+    bbgl_server *s = &CTX->s;
+    if (!s->e.fog)
+        return index;
+    float f;
+    switch (s->fog_mode) {
+    case GL_LINEAR: f = s->fog_end != s->fog_start ? (s->fog_end - z) / (s->fog_end - s->fog_start) : 1; break;
+    case GL_EXP: f = expf(-s->fog_density * z); break;
+    default: f = expf(-(s->fog_density * z) * (s->fog_density * z)); break;
+    }
+    f = clampf(f, 0, 1);
+    return index + (1 - f) * s->fog_index;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Vertices */
 
@@ -429,6 +516,23 @@ static void make_vertex(const float obj[4], r3d_glvertex *o)
         memset(o->bspec, 0, sizeof o->bspec);
     }
     o->spec[3] = fabsf(eye[3] != 0 ? eye[2] / eye[3] : eye[2]);
+    if (c->index_mode) {
+        float fi = s->cur.index, bi;
+        if (s->e.lighting) {
+            float v[3] = { eye[0], eye[1], eye[2] };
+            if (eye[3] != 0 && eye[3] != 1)
+                v[0] /= eye[3], v[1] /= eye[3], v[2] /= eye[3];
+            fi = light_index_side(v, n, &s->mat[0]);
+            float nb[3] = { -n[0], -n[1], -n[2] };
+            bi = s->two_side ? light_index_side(v, nb, &s->mat[1]) : fi;
+        } else {
+            bi = fi;
+        }
+        bbgl_index_color(fog_index(fi, o->spec[3]), o->col);
+        bbgl_index_color(fog_index(bi, o->spec[3]), o->bcol);
+        memset(o->spec, 0, 12);
+        memset(o->bspec, 0, sizeof o->bspec);
+    }
     for (int u = 0; u < UNITS; u++) {
         if (tex_unit_on(u))
             tex_coords(u, obj, eye, n, o->tex[u]);
@@ -537,6 +641,8 @@ static void units_state(r3d_glstate *g)
     for (int u = 0; u < UNITS; u++) {
         r3d_glunit *t = &g->unit[u];
         memset(t, 0, sizeof *t);
+        if (CTX->index_mode)
+            continue; /* (no texturing in colour index mode) */
         int dims = s->e.tex3d[u] ? 3 : s->e.tex2d[u] ? 2 : s->e.tex1d[u] ? 1 : 0;
         if (!dims)
             continue;
@@ -607,6 +713,15 @@ const r3d_glstate *bbgl_gpu_state(void)
         g->offset_factor = s->offset_factor;
         g->offset_units = s->offset_units;
         memcpy(g->stipple_bits, s->poly_stipple, sizeof g->stipple_bits);
+        if (c->index_mode) {
+            /* Indexes aren't blended, alpha tested or fogged here (fog is
+             * the vertices'); the index mask's low 8 bits are the frame's. */
+            g->blend = 0;
+            g->alpha_func = 0;
+            g->color_sum = 0;
+            g->fog = 0;
+            g->color_mask = (uint8_t)(draws && (s->index_mask & 0xFF) ? 0xF : 0);
+        }
         c->gpu_dirty = false;
     }
     units_state(g);
@@ -1281,9 +1396,10 @@ void bbgl_Clear(GLbitfield mask)
     g.scissor = s->e.scissor_test;
     g.sx = s->scissor[0], g.sy = s->scissor[1], g.sw = s->scissor[2], g.sh = s->scissor[3];
     bool color = (mask & GL_COLOR_BUFFER_BIT) && s->draw_buffer != GL_NONE;
-    g.color_mask = (uint8_t)(color ? (s->color_mask[0] | s->color_mask[1] << 1 | s->color_mask[2] << 2 |
-                                      s->color_mask[3] << 3)
-                                   : 0);
+    g.color_mask = (uint8_t)(!color ? 0
+                             : c->index_mode ? ((s->index_mask & 0xFF) ? 0xF : 0)
+                                             : (s->color_mask[0] | s->color_mask[1] << 1 | s->color_mask[2] << 2 |
+                                                s->color_mask[3] << 3));
     bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->depth_bits > 0 && s->depth_mask;
     g.depth_test = depth;
     g.depth_func = GL_ALWAYS - GL_NEVER;
@@ -1296,6 +1412,8 @@ void bbgl_Clear(GLbitfield mask)
     g.stencil_mask = 0xFF;
     g.stencil_write = (uint8_t)s->stencil_writemask;
     g.point_size = 1;
+    if (mask & GL_ACCUM_BUFFER_BIT)
+        bbgl_accum_clear();
     if (!g.color_mask && !depth && !stencil)
         return;
     float z = s->clear_depth * 2 - 1;
@@ -1304,8 +1422,13 @@ void bbgl_Clear(GLbitfield mask)
     for (int i = 0; i < 6; i++) {
         memset(&q[i], 0, sizeof q[i]);
         q[i].pos[0] = xs[i], q[i].pos[1] = ys[i], q[i].pos[2] = z, q[i].pos[3] = 1;
-        memcpy(q[i].col, s->clear_color, 16);
-        memcpy(q[i].bcol, s->clear_color, 16);
+        if (c->index_mode) {
+            bbgl_index_color(s->clear_index, q[i].col);
+            memcpy(q[i].bcol, q[i].col, 16);
+        } else {
+            memcpy(q[i].col, s->clear_color, 16);
+            memcpy(q[i].bcol, s->clear_color, 16);
+        }
         for (int k = 0; k < CLIPS; k++)
             q[i].clip[k] = 1;
     }

@@ -111,6 +111,8 @@ typedef struct {
     bool normalize, rescale_normal, point_smooth, offset_fill, offset_line, offset_point;
     bool polygon_smooth, polygon_stipple, scissor_test, stencil_test;
     bool tex1d[UNITS], tex2d[UNITS], tex3d[UNITS], texgen[UNITS][4];
+    /* the imaging subset's */
+    bool color_table, post_conv_table, post_cm_table, conv1d, conv2d, separable, histogram, minmax;
 } bbgl_enables;
 
 typedef struct {
@@ -130,6 +132,8 @@ typedef struct {
     bool map_color, map_stencil;
     int index_shift, index_offset;
     float scale[5], bias[5]; /* red, green, blue, alpha, depth */
+    float pc_scale[4], pc_bias[4];   /* after convolution */
+    float pcm_scale[4], pcm_bias[4]; /* after the colour matrix */
     float zoom_x, zoom_y;
     GLenum read_buffer;
     int pixmap_size[PIXEL_MAPS];
@@ -196,6 +200,40 @@ typedef struct {
     bbgl_server s;
     bbgl_texparams tp[UNITS][3];
 } bbgl_attrib;
+
+/* ---- The imaging subset (bbgl_img.c) ---- */
+
+enum { TABLE_MAX = 256, CONV_MAX = 11 }; /* GL_MAX_COLOR_TABLE_WIDTH, GL_MAX_CONVOLUTION_WIDTH and HEIGHT */
+
+/* A colour table: its entries as RGBA (the components its format lacks
+ * unused), scaled and biased as loaded. */
+typedef struct {
+    int width;
+    GLenum format; /* its internal format; 0: none */
+    float scale[4], bias[4];
+    float *t;      /* width * 4 */
+} bbgl_ctable;
+
+/* A convolution filter: 1D, 2D, or separable (its row then its column). */
+typedef struct {
+    int w, h;
+    GLenum format;
+    GLenum border_mode;
+    float border_color[4], scale[4], bias[4];
+    float *f;      /* w * h * 4, rows from the bottom; separable: w * 4 then h * 4 */
+} bbgl_filter;
+
+typedef struct {
+    bbgl_ctable table[3], proxy[3];   /* COLOR_TABLE, POST_CONVOLUTION, POST_COLOR_MATRIX */
+    bbgl_filter filter[3];            /* CONVOLUTION_1D, CONVOLUTION_2D, SEPARABLE_2D */
+    int hist_width, proxy_hist_width;
+    GLenum hist_format, proxy_hist_format;
+    bool hist_sink, proxy_hist_sink;
+    uint32_t *hist;                   /* hist_width * 4 counts */
+    GLenum minmax_format;
+    bool minmax_sink;
+    float min[4], max[4];
+} bbgl_imaging;
 
 /* ---- The client's ---- */
 
@@ -284,6 +322,13 @@ struct bbgl_ctx {
     /* bitmaps' textures, by their bits */
     struct bbgl_bitmap *bitmaps;
     int nbitmaps;
+    /* the pixel format's: accumulation buffer bits (0: none), colour
+     * index mode (the index in each colour channel of the frame) */
+    int accum_bits;
+    bool index_mode;
+    float *accum; /* accum_w * accum_h * 4, rows from the bottom; made at first use */
+    int accum_w, accum_h;
+    bbgl_imaging img;
 };
 
 extern bbgl_ctx *bbgl_cur;
@@ -340,8 +385,35 @@ bool bbgl_unpack_rgba(int w, int h, int d, GLenum format, GLenum type, const voi
 bool bbgl_format_ok(GLenum format, GLenum type);
 /* RGBA floats packed into the program's memory by the packing state. */
 void bbgl_pack_image(int w, int h, int d, GLenum format, GLenum type, const float *rgba, void *data);
+/* The same for counts (the histogram's: not normalized). */
+void bbgl_pack_counts(int w, GLenum format, GLenum type, const float *counts, void *data);
+/* A table's, filter's or minmax's values packed: luminance their red
+ * (not the sum of the three, as glReadPixels has it). */
+void bbgl_pack_table(int w, int h, GLenum format, GLenum type, const float *rgba, void *data);
+/* An image unpacked with no transfer (colour tables, filters). */
+bool bbgl_unpack_plain(int w, int h, GLenum format, GLenum type, const void *data, float *out);
+/* The colour buffer's pixels read as RGBA floats (rows from the bottom). */
+bool bbgl_read_rgba(int x, int y, int w, int h, float *rgba);
 int bbgl_base_of(GLint internal);
 void bbgl_bitmaps_free(bbgl_ctx *c);
+
+/* the imaging subset (bbgl_img.c): the colour table's stage of the
+ * pixel transfer, and those after it a pixel at a time (when no
+ * convolution is on: else bbgl_convolve does them); a whole image
+ * convolved (the size it has after it into *w, *h; dims the image's: 1
+ * or 2), the rest of the stages done; whether the histogram or minmax
+ * keeps the pixels (nothing drawn or stored) */
+void bbgl_img_table(float c[4]);
+void bbgl_img_post(float c[4]);
+bool bbgl_img_convolving(int dims);
+float *bbgl_convolve(float *rgba, int *w, int *h, int dims);
+bool bbgl_img_sinks(void);
+bool bbgl_img_any(void); /* any of its stages on (no fast paths) */
+void bbgl_img_free(bbgl_ctx *c);
+/* colour index mode (bbgl_vtx.c): an index as the frame keeps it */
+void bbgl_index_color(float index, float out[4]);
+/* the accumulation buffer cleared (bbgl_pix.c) */
+void bbgl_accum_clear(void);
 
 /* evaluators (bbgl_eval.c) */
 void bbgl_maps_free(bbgl_ctx *c);

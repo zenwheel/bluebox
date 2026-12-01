@@ -24,6 +24,9 @@ bool hostgl_available(void);
  * sharing textures and display lists with `share`; NULL when it can't be. */
 hostgl_ctx *hostgl_create(hostgl_ctx *share, int depth_bits, int stencil_bits);
 void hostgl_destroy(hostgl_ctx *h);
+/* Its pixel format's other buffers: an accumulation buffer of accum_bits
+ * a component (0: none), colour index mode instead of RGBA. */
+void hostgl_set_modes(hostgl_ctx *h, int accum_bits, bool index_mode);
 /* The context the program's gl calls go to (NULL: none, and they do nothing). */
 void hostgl_set_current(hostgl_ctx *h);
 /* The framebuffer's size; the first time, the viewport and scissor box

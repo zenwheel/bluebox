@@ -425,7 +425,7 @@ static void defaults(bbgl_ctx *c)
     s->poly_mode[0] = s->poly_mode[1] = GL_FILL;
     memset(s->poly_stipple, 0xFF, sizeof s->poly_stipple);
     for (int i = 0; i < 4; i++)
-        s->scale[i] = 1;
+        s->scale[i] = s->pc_scale[i] = s->pcm_scale[i] = 1;
     s->scale[4] = 1;
     s->zoom_x = s->zoom_y = 1;
     s->read_buffer = GL_BACK;
@@ -512,6 +512,20 @@ static void defaults(bbgl_ctx *c)
         c->map1[i].u2 = c->map2[i].u2 = c->map2[i].v2 = 1;
     }
     c->gpu_dirty = true;
+    bbgl_imaging *im = &c->img;
+    for (int i = 0; i < 3; i++) {
+        bbgl_filter *f = &im->filter[i];
+        f->border_mode = GL_REDUCE;
+        for (int k = 0; k < 4; k++) {
+            f->scale[k] = 1;
+            im->table[i].scale[k] = im->proxy[i].scale[k] = 1;
+        }
+    }
+    for (int k = 0; k < 4; k++) {
+        im->min[k] = 3.402823466e38f;
+        im->max[k] = -3.402823466e38f;
+    }
+    im->minmax_format = GL_RGBA;
 }
 
 bbgl_ctx *bbgl_create(bbgl_ctx *share, int depth_bits, int stencil_bits, r3d_frame *frame)
@@ -564,10 +578,25 @@ void bbgl_destroy(bbgl_ctx *c)
     }
     bbgl_maps_free(c);
     bbgl_bitmaps_free(c);
+    bbgl_img_free(c);
+    bb_host_free(c->accum);
     r3d_frame_free(c->frame);
     bb_host_free(c->verts);
     bb_host_free(c->temp_tex);
     bb_host_free(c);
+}
+
+void bbgl_set_modes(bbgl_ctx *c, int accum_bits, bool index_mode)
+{
+    if (!c)
+        return;
+    c->accum_bits = accum_bits > 0 ? accum_bits : 0;
+    if (!c->accum_bits) {
+        bb_host_free(c->accum);
+        c->accum = NULL;
+    }
+    c->index_mode = index_mode;
+    c->gpu_dirty = true;
 }
 
 void bbgl_make_current(bbgl_ctx *c) { CTX = c; }
@@ -585,6 +614,8 @@ void bbgl_resize(bbgl_ctx *c, int width, int height)
     CTX = was;
     r3d_frame_free(c->frame);
     c->frame = r3d_frame_new_gl(width, height, c->stencil_bits > 0);
+    bb_host_free(c->accum); /* (its contents undefined after, as a new buffer's) */
+    c->accum = NULL;
     c->width = width;
     c->height = height;
     c->gpu_dirty = true;
@@ -649,6 +680,14 @@ static bool *enable_of(GLenum cap)
     case GL_TEXTURE_GEN_T: return &e->texgen[u][1];
     case GL_TEXTURE_GEN_R: return &e->texgen[u][2];
     case GL_TEXTURE_GEN_Q: return &e->texgen[u][3];
+    case GL_COLOR_TABLE: return &e->color_table;
+    case GL_POST_CONVOLUTION_COLOR_TABLE: return &e->post_conv_table;
+    case GL_POST_COLOR_MATRIX_COLOR_TABLE: return &e->post_cm_table;
+    case GL_CONVOLUTION_1D: return &e->conv1d;
+    case GL_CONVOLUTION_2D: return &e->conv2d;
+    case GL_SEPARABLE_2D: return &e->separable;
+    case GL_HISTOGRAM: return &e->histogram;
+    case GL_MINMAX: return &e->minmax;
     default: return NULL;
     }
 }
@@ -657,11 +696,9 @@ void bbgl_set_enable(GLenum cap, bool on)
 {
     bool *e = enable_of(cap);
     if (!e) {
-        /* The imaging subset's and others Blue Box hasn't: accepted, as
-         * Apple's software renderer did for the ones it lacked. */
-        if (cap == GL_COLOR_TABLE || cap == GL_CONVOLUTION_1D || cap == GL_CONVOLUTION_2D || cap == GL_HISTOGRAM ||
-            cap == GL_MINMAX || cap == GL_SEPARABLE_2D || cap == GL_POST_CONVOLUTION_COLOR_TABLE ||
-            cap == GL_POST_COLOR_MATRIX_COLOR_TABLE || cap == GL_MULTISAMPLE || cap == GL_INDEX_LOGIC_OP)
+        /* Multisampling, which Blue Box hasn't: accepted, as Apple's
+         * software renderer did. */
+        if (cap == GL_MULTISAMPLE)
             return;
         bbgl_error(GL_INVALID_ENUM);
         return;
@@ -855,20 +892,6 @@ void bbgl_ClearAccum(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
     NO_BEGIN();
     float c[4] = { clampf(r, -1, 1), clampf(g, -1, 1), clampf(b, -1, 1), clampf(a, -1, 1) };
     memcpy(CTX->s.clear_accum, c, sizeof c);
-}
-
-/* No accumulation buffer, as the pixel formats Blue Box gives have none. */
-void bbgl_Accum(GLenum op, GLfloat value)
-{
-    (void)value;
-    if (LISTED())
-        return;
-    NO_BEGIN();
-    if (op != GL_ACCUM && op != GL_LOAD && op != GL_RETURN && op != GL_MULT && op != GL_ADD) {
-        bbgl_error(GL_INVALID_ENUM);
-        return;
-    }
-    bbgl_error(GL_INVALID_OPERATION);
 }
 
 void bbgl_ColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a)
@@ -2214,7 +2237,7 @@ const GLubyte *bbgl_GetString(GLenum name)
                                 "GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_subtract "
                                 "GL_EXT_compiled_vertex_array GL_EXT_packed_pixels GL_APPLE_packed_pixels "
                                 "GL_EXT_rescale_normal GL_EXT_texture_env_add GL_SGIS_texture_edge_clamp "
-                                "GL_EXT_texture3D GL_SGIS_generate_mipmap";
+                                "GL_EXT_texture3D GL_SGIS_generate_mipmap GL_ARB_imaging";
     default: bbgl_error(GL_INVALID_ENUM); return NULL;
     }
 }

@@ -74,6 +74,8 @@ struct hostgl_ctx {
     gllist compiling;      /* what it records */
     GLenum pending_error;  /* the host's, taken by hibernating: glGetError's next */
     struct glsaved *hib;   /* hibernated: the state and the framebuffer */
+    int accum_bits;        /* the pixel format's (hostgl_set_modes) */
+    bool index_mode;
 };
 
 /* ---- opengl_hib.c ---- */

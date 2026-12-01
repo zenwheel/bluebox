@@ -827,4 +827,70 @@ GLint bbglu_UnProject(GLdouble winX, GLdouble winY, GLdouble winZ, const GLdoubl
 GLint bbglu_UnProject4(GLdouble winX, GLdouble winY, GLdouble winZ, GLdouble clipW, const GLdouble *model, const GLdouble *proj, const GLint *view, GLdouble nearPlane, GLdouble farPlane, GLdouble* objX, GLdouble* objY, GLdouble* objZ, GLdouble* objW);
 #define gluUnProject4 bbglu_UnProject4
 
+/* the imaging subset (bbgl_img.c) */
+void bbgl_ColorTable(GLenum target, GLenum internalformat, GLsizei width, GLenum format, GLenum type, const GLvoid *table);
+#define glColorTable bbgl_ColorTable
+void bbgl_ColorSubTable(GLenum target, GLsizei start, GLsizei count, GLenum format, GLenum type, const GLvoid *data);
+#define glColorSubTable bbgl_ColorSubTable
+void bbgl_ColorTableParameterfv(GLenum target, GLenum pname, const GLfloat *params);
+#define glColorTableParameterfv bbgl_ColorTableParameterfv
+void bbgl_ColorTableParameteriv(GLenum target, GLenum pname, const GLint *params);
+#define glColorTableParameteriv bbgl_ColorTableParameteriv
+void bbgl_CopyColorTable(GLenum target, GLenum internalformat, GLint x, GLint y, GLsizei width);
+#define glCopyColorTable bbgl_CopyColorTable
+void bbgl_CopyColorSubTable(GLenum target, GLsizei start, GLint x, GLint y, GLsizei width);
+#define glCopyColorSubTable bbgl_CopyColorSubTable
+void bbgl_GetColorTable(GLenum target, GLenum format, GLenum type, GLvoid *table);
+#define glGetColorTable bbgl_GetColorTable
+void bbgl_GetColorTableParameterfv(GLenum target, GLenum pname, GLfloat *params);
+#define glGetColorTableParameterfv bbgl_GetColorTableParameterfv
+void bbgl_GetColorTableParameteriv(GLenum target, GLenum pname, GLint *params);
+#define glGetColorTableParameteriv bbgl_GetColorTableParameteriv
+void bbgl_ConvolutionFilter1D(GLenum target, GLenum internalformat, GLsizei width, GLenum format, GLenum type, const GLvoid *image);
+#define glConvolutionFilter1D bbgl_ConvolutionFilter1D
+void bbgl_ConvolutionFilter2D(GLenum target, GLenum internalformat, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *image);
+#define glConvolutionFilter2D bbgl_ConvolutionFilter2D
+void bbgl_SeparableFilter2D(GLenum target, GLenum internalformat, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *row, const GLvoid *column);
+#define glSeparableFilter2D bbgl_SeparableFilter2D
+void bbgl_CopyConvolutionFilter1D(GLenum target, GLenum internalformat, GLint x, GLint y, GLsizei width);
+#define glCopyConvolutionFilter1D bbgl_CopyConvolutionFilter1D
+void bbgl_CopyConvolutionFilter2D(GLenum target, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height);
+#define glCopyConvolutionFilter2D bbgl_CopyConvolutionFilter2D
+void bbgl_ConvolutionParameterf(GLenum target, GLenum pname, GLfloat params);
+#define glConvolutionParameterf bbgl_ConvolutionParameterf
+void bbgl_ConvolutionParameterfv(GLenum target, GLenum pname, const GLfloat *params);
+#define glConvolutionParameterfv bbgl_ConvolutionParameterfv
+void bbgl_ConvolutionParameteri(GLenum target, GLenum pname, GLint params);
+#define glConvolutionParameteri bbgl_ConvolutionParameteri
+void bbgl_ConvolutionParameteriv(GLenum target, GLenum pname, const GLint *params);
+#define glConvolutionParameteriv bbgl_ConvolutionParameteriv
+void bbgl_GetConvolutionFilter(GLenum target, GLenum format, GLenum type, GLvoid *image);
+#define glGetConvolutionFilter bbgl_GetConvolutionFilter
+void bbgl_GetSeparableFilter(GLenum target, GLenum format, GLenum type, GLvoid *row, GLvoid *column, GLvoid *span);
+#define glGetSeparableFilter bbgl_GetSeparableFilter
+void bbgl_GetConvolutionParameterfv(GLenum target, GLenum pname, GLfloat *params);
+#define glGetConvolutionParameterfv bbgl_GetConvolutionParameterfv
+void bbgl_GetConvolutionParameteriv(GLenum target, GLenum pname, GLint *params);
+#define glGetConvolutionParameteriv bbgl_GetConvolutionParameteriv
+void bbgl_Histogram(GLenum target, GLsizei width, GLenum internalformat, GLboolean sink);
+#define glHistogram bbgl_Histogram
+void bbgl_ResetHistogram(GLenum target);
+#define glResetHistogram bbgl_ResetHistogram
+void bbgl_GetHistogram(GLenum target, GLboolean reset, GLenum format, GLenum type, GLvoid *values);
+#define glGetHistogram bbgl_GetHistogram
+void bbgl_GetHistogramParameterfv(GLenum target, GLenum pname, GLfloat *params);
+#define glGetHistogramParameterfv bbgl_GetHistogramParameterfv
+void bbgl_GetHistogramParameteriv(GLenum target, GLenum pname, GLint *params);
+#define glGetHistogramParameteriv bbgl_GetHistogramParameteriv
+void bbgl_Minmax(GLenum target, GLenum internalformat, GLboolean sink);
+#define glMinmax bbgl_Minmax
+void bbgl_ResetMinmax(GLenum target);
+#define glResetMinmax bbgl_ResetMinmax
+void bbgl_GetMinmax(GLenum target, GLboolean reset, GLenum format, GLenum type, GLvoid *values);
+#define glGetMinmax bbgl_GetMinmax
+void bbgl_GetMinmaxParameterfv(GLenum target, GLenum pname, GLfloat *params);
+#define glGetMinmaxParameterfv bbgl_GetMinmaxParameterfv
+void bbgl_GetMinmaxParameteriv(GLenum target, GLenum pname, GLint *params);
+#define glGetMinmaxParameteriv bbgl_GetMinmaxParameteriv
+
 #endif

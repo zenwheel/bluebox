@@ -202,15 +202,28 @@ static int get(GLenum pname, double *v, bool *norm)
     case GL_ALIASED_LINE_WIDTH_RANGE: case GL_SMOOTH_LINE_WIDTH_RANGE: v[0] = 1, v[1] = 64; return 2;
     case GL_SMOOTH_LINE_WIDTH_GRANULARITY: ONE(0.125);
     case GL_AUX_BUFFERS: ONE(0);
-    case GL_RGBA_MODE: ONE(1);
-    case GL_INDEX_MODE: ONE(0);
+    case GL_RGBA_MODE: ONE(!c->index_mode);
+    case GL_INDEX_MODE: ONE(c->index_mode);
     case GL_DOUBLEBUFFER: ONE(1);
     case GL_STEREO: ONE(0);
-    case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: ONE(8);
-    case GL_INDEX_BITS: ONE(0);
+    case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: ONE(c->index_mode ? 0 : 8);
+    case GL_INDEX_BITS: ONE(c->index_mode ? 8 : 0);
     case GL_DEPTH_BITS: ONE(c->depth_bits > 0 ? 24 : 0);
     case GL_STENCIL_BITS: ONE(c->stencil_bits > 0 ? 8 : 0);
-    case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS: ONE(0);
+    case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS:
+        ONE(c->index_mode ? 0 : c->accum_bits);
+    case GL_POST_CONVOLUTION_RED_SCALE: case GL_POST_CONVOLUTION_GREEN_SCALE: case GL_POST_CONVOLUTION_BLUE_SCALE:
+    case GL_POST_CONVOLUTION_ALPHA_SCALE:
+        ONE(s->pc_scale[pname - GL_POST_CONVOLUTION_RED_SCALE]);
+    case GL_POST_CONVOLUTION_RED_BIAS: case GL_POST_CONVOLUTION_GREEN_BIAS: case GL_POST_CONVOLUTION_BLUE_BIAS:
+    case GL_POST_CONVOLUTION_ALPHA_BIAS:
+        ONE(s->pc_bias[pname - GL_POST_CONVOLUTION_RED_BIAS]);
+    case GL_POST_COLOR_MATRIX_RED_SCALE: case GL_POST_COLOR_MATRIX_GREEN_SCALE: case GL_POST_COLOR_MATRIX_BLUE_SCALE:
+    case GL_POST_COLOR_MATRIX_ALPHA_SCALE:
+        ONE(s->pcm_scale[pname - GL_POST_COLOR_MATRIX_RED_SCALE]);
+    case GL_POST_COLOR_MATRIX_RED_BIAS: case GL_POST_COLOR_MATRIX_GREEN_BIAS: case GL_POST_COLOR_MATRIX_BLUE_BIAS:
+    case GL_POST_COLOR_MATRIX_ALPHA_BIAS:
+        ONE(s->pcm_bias[pname - GL_POST_COLOR_MATRIX_RED_BIAS]);
     /* the stacks and the rest */
     case GL_LIST_BASE: ONE(s->list_base);
     case GL_LIST_INDEX: ONE(c->list_mode ? c->list_name : 0);

@@ -207,6 +207,10 @@ void machine_fit_screen(int *width, int *height);
  * display and scale it now runs on); false, and the screen as it was, when
  * it cannot change: machine_screen_fixed says why. */
 bool machine_resize_screen(int width, int height);
+/* The program itself setting the screen's resolution (aglSetFullScreen):
+ * exactly that size, unless the Mac's screen is built in or the video
+ * memory can't hold it at the depth; the host's display is never changed. */
+bool machine_set_screen_mode(int width, int height);
 const char *machine_screen_fixed(void);
 const char *machine_screen_fixed_at(int width, int height);
 /* From the host while the program runs: the screen made that size at its

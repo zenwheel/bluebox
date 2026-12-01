@@ -73,6 +73,22 @@ void bbgl_PixelTransferf(GLenum pname, GLfloat v)
     case GL_BLUE_BIAS: s->bias[2] = v; break;
     case GL_ALPHA_BIAS: s->bias[3] = v; break;
     case GL_DEPTH_BIAS: s->bias[4] = v; break;
+    case GL_POST_CONVOLUTION_RED_SCALE: case GL_POST_CONVOLUTION_GREEN_SCALE: case GL_POST_CONVOLUTION_BLUE_SCALE:
+    case GL_POST_CONVOLUTION_ALPHA_SCALE:
+        s->pc_scale[pname - GL_POST_CONVOLUTION_RED_SCALE] = v;
+        break;
+    case GL_POST_CONVOLUTION_RED_BIAS: case GL_POST_CONVOLUTION_GREEN_BIAS: case GL_POST_CONVOLUTION_BLUE_BIAS:
+    case GL_POST_CONVOLUTION_ALPHA_BIAS:
+        s->pc_bias[pname - GL_POST_CONVOLUTION_RED_BIAS] = v;
+        break;
+    case GL_POST_COLOR_MATRIX_RED_SCALE: case GL_POST_COLOR_MATRIX_GREEN_SCALE: case GL_POST_COLOR_MATRIX_BLUE_SCALE:
+    case GL_POST_COLOR_MATRIX_ALPHA_SCALE:
+        s->pcm_scale[pname - GL_POST_COLOR_MATRIX_RED_SCALE] = v;
+        break;
+    case GL_POST_COLOR_MATRIX_RED_BIAS: case GL_POST_COLOR_MATRIX_GREEN_BIAS: case GL_POST_COLOR_MATRIX_BLUE_BIAS:
+    case GL_POST_COLOR_MATRIX_ALPHA_BIAS:
+        s->pcm_bias[pname - GL_POST_COLOR_MATRIX_RED_BIAS] = v;
+        break;
     default: bbgl_error(GL_INVALID_ENUM); break;
     }
 }
@@ -344,12 +360,31 @@ static uint32_t pack_packed(const float c[4], GLenum type)
 
 /* A colour index through the transfer state's shift and offset, then the
  * I_TO_R/G/B/A maps. */
-static void index_to_rgba(float index, float out[4])
+static int index_shifted(float index)
 {
     bbgl_server *s = &CTX->s;
     int i = (int)index;
     i = s->index_shift >= 0 ? i << s->index_shift : i >> -s->index_shift;
-    i += s->index_offset;
+    return i + s->index_offset;
+}
+
+/* In colour index mode, an index stays one: shifted, offset and through
+ * the I_TO_I map when MAP_COLOR is on. */
+static float index_to_index(float index)
+{
+    bbgl_server *s = &CTX->s;
+    int i = index_shifted(index), n = s->pixmap_size[0];
+    return s->map_color && n > 0 ? s->pixmap[0][i & (n - 1)] : (float)i;
+}
+
+static void index_to_rgba(float index, float out[4])
+{
+    bbgl_server *s = &CTX->s;
+    if (CTX->index_mode) {
+        bbgl_index_color(index_to_index(index), out);
+        return;
+    }
+    int i = index_shifted(index);
     for (int k = 0; k < 4; k++) {
         int m = 2 + k; /* I_TO_R ... I_TO_A */
         int n = s->pixmap_size[m];
@@ -357,9 +392,22 @@ static void index_to_rgba(float index, float out[4])
     }
 }
 
-/* Scale and bias, then the colour maps if asked. */
+/* The dimensions of the image the pixel transfer is for (a convolution
+ * filter of the same applies to it): 2 for pixel rectangles, the
+ * texture's for its images, 3 none. */
+BB_HOST static int xfer_dims = 2;
+/* Images the transfer leaves alone (colour tables', filters' images:
+ * taken "stopping after the final expansion to RGBA"), and packed as
+ * counts, not normalized (the histogram's). */
+BB_HOST static bool no_transfer, pack_counts, lum_red;
+
+/* Scale and bias, then the colour maps if asked; then the imaging
+ * subset's colour table, and (with no convolution to wait for) the stages
+ * after it. */
 static void transfer(float c[4])
 {
+    if (no_transfer)
+        return;
     bbgl_server *s = &CTX->s;
     for (int k = 0; k < 4; k++) {
         c[k] = c[k] * s->scale[k] + s->bias[k];
@@ -371,6 +419,26 @@ static void transfer(float c[4])
         }
         c[k] = clampf(c[k], 0, 1);
     }
+    if (bbgl_img_any()) {
+        bbgl_img_table(c);
+        if (!bbgl_img_convolving(xfer_dims))
+            bbgl_img_post(c);
+    }
+}
+
+/* The imaging subset's convolution (and the stages after it) for a colour
+ * image of dims dimensions, w by h: the image to use after, its size
+ * into *w and *h; NULL (the image freed) when there is nothing to draw or
+ * store: the histogram or minmax keeps it, or no memory. */
+static float *imaging(float *rgba, int *w, int *h, int dims)
+{
+    if (rgba && bbgl_img_convolving(dims))
+        rgba = bbgl_convolve(rgba, w, h, dims);
+    if (rgba && bbgl_img_sinks()) {
+        bb_host_free(rgba);
+        rgba = NULL;
+    }
+    return rgba;
 }
 
 /* An image unpacked into RGBA floats (w * h * d * 4), rows as given (the
@@ -449,15 +517,17 @@ static void pack_rgba(int w, int h, int d, GLenum format, GLenum type, const flo
                 case GL_GREEN: c[n++] = i[1]; break;
                 case GL_BLUE: c[n++] = i[2]; break;
                 case GL_ALPHA: c[n++] = i[3]; break;
-                case GL_LUMINANCE: c[n++] = clampf(i[0] + i[1] + i[2], 0, 1); break;
-                case GL_LUMINANCE_ALPHA: c[n++] = clampf(i[0] + i[1] + i[2], 0, 1), c[n++] = i[3]; break;
+                case GL_LUMINANCE: c[n++] = lum_red ? i[0] : clampf(i[0] + i[1] + i[2], 0, 1); break;
+                case GL_LUMINANCE_ALPHA:
+                    c[n++] = lum_red ? i[0] : clampf(i[0] + i[1] + i[2], 0, 1), c[n++] = i[3];
+                    break;
                 case GL_RGB: c[n++] = i[0], c[n++] = i[1], c[n++] = i[2]; break;
                 case GL_BGR: c[n++] = i[2], c[n++] = i[1], c[n++] = i[0]; break;
                 case GL_BGRA: c[n++] = i[2], c[n++] = i[1], c[n++] = i[0], c[n++] = i[3]; break;
                 case GL_DEPTH_COMPONENT: case GL_STENCIL_INDEX: case GL_COLOR_INDEX: c[n++] = i[0]; break;
                 default: c[n++] = i[0], c[n++] = i[1], c[n++] = i[2], c[n++] = i[3]; break;
                 }
-                bool norm = format != GL_STENCIL_INDEX && format != GL_COLOR_INDEX;
+                bool norm = format != GL_STENCIL_INDEX && format != GL_COLOR_INDEX && !pack_counts;
                 if (type == GL_BITMAP) {
                     size_t at = (size_t)(st->skip_images + z) * l.image + (size_t)(st->skip_rows + y) * l.row;
                     int px = st->skip_pixels + x;
@@ -497,6 +567,28 @@ void bbgl_pack_image(int w, int h, int d, GLenum format, GLenum type, const floa
     pack_rgba(w, h, d, format, type, rgba, data);
 }
 
+void bbgl_pack_counts(int w, GLenum format, GLenum type, const float *counts, void *data)
+{
+    pack_counts = lum_red = true;
+    pack_rgba(w, 1, 1, format, type, counts, data);
+    pack_counts = lum_red = false;
+}
+
+void bbgl_pack_table(int w, int h, GLenum format, GLenum type, const float *rgba, void *data)
+{
+    lum_red = true;
+    pack_rgba(w, h, 1, format, type, rgba, data);
+    lum_red = false;
+}
+
+bool bbgl_unpack_plain(int w, int h, GLenum format, GLenum type, const void *data, float *out)
+{
+    no_transfer = true;
+    bool ok = bbgl_unpack_rgba(w, h, 1, format, type, data, out);
+    no_transfer = false;
+    return ok;
+}
+
 static uint32_t to_argb(const float c[4])
 {
     return (uint32_t)lrintf(clampf(c[3], 0, 1) * 255) << 24 | (uint32_t)lrintf(clampf(c[0], 0, 1) * 255) << 16 |
@@ -520,7 +612,7 @@ static bool unpack_fast(int w, int h, int d, GLenum format, GLenum type, const v
     for (int k = 0; k < 4; k++)
         if (s->scale[k] != 1 || s->bias[k] != 0)
             return false;
-    if (s->map_color || !data)
+    if (s->map_color || !data || bbgl_img_any())
         return false;
     int n;
     if (type == GL_UNSIGNED_BYTE) {
@@ -1205,8 +1297,16 @@ static void tex_image(GLenum target, GLint level, GLint internal, int w, int h, 
             bbgl_error(GL_OUT_OF_MEMORY);
             return;
         }
+        xfer_dims = dims;
         bbgl_unpack_rgba(w, dims > 1 ? h : 1, dims > 2 ? d : 1, format, type, pixels, all);
+        xfer_dims = 2;
         rgba = all;
+        if (dims < 3 && !border && format != GL_COLOR_INDEX && bbgl_img_any()) {
+            /* convolved, the texture the size it comes out (REDUCE makes it smaller) */
+            rgba = all = imaging(all, &iw, &ih, dims);
+            if (!rgba)
+                return;
+        }
         if (border) {
             for (int z = 0; z < id; z++)
                 for (int y = 0; y < ih; y++)
@@ -1335,7 +1435,14 @@ static void tex_sub(GLenum target, GLint level, int x, int y, int z, int w, int 
         bbgl_error(GL_OUT_OF_MEMORY);
         return;
     }
+    xfer_dims = dims;
     bbgl_unpack_rgba(w, h, d, format, type, pixels, rgba);
+    xfer_dims = 2;
+    if (dims < 3 && format != GL_COLOR_INDEX && bbgl_img_any()) {
+        rgba = imaging(rgba, &w, &h, dims);
+        if (!rgba)
+            return;
+    }
     level_update(t, level, x, y, z, w, h, d, rgba);
     bb_host_free(rgba);
 }
@@ -1512,7 +1619,7 @@ void bbgl_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLen
         bbgl_error(GL_INVALID_VALUE);
         return;
     }
-    if (!bbgl_format_ok(format, type) || format == GL_COLOR_INDEX) {
+    if (!bbgl_format_ok(format, type) || (format == GL_COLOR_INDEX && !c->index_mode)) {
         bbgl_error(format == GL_COLOR_INDEX ? GL_INVALID_OPERATION : GL_INVALID_ENUM);
         return;
     }
@@ -1536,7 +1643,19 @@ void bbgl_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLen
                         o[0] = clampf(dz[k] * c->s.scale[4] + c->s.bias[4], 0, 1);
                     else if (st)
                         o[0] = st[k];
-                    else {
+                    else if (c->index_mode) {
+                        /* the frame's index: one, or a colour by the I_TO_R ... maps */
+                        float idx = floorf(part[4 * k] * 255 + 0.5f);
+                        if (format == GL_COLOR_INDEX) {
+                            o[0] = index_to_index(idx);
+                        } else {
+                            int i = index_shifted(idx);
+                            for (int m = 0; m < 4; m++) {
+                                int n = c->s.pixmap_size[2 + m];
+                                o[m] = n > 0 ? clampf(c->s.pixmap[2 + m][i & (n - 1)], 0, 1) : 0;
+                            }
+                        }
+                    } else {
                         memcpy(o, part + 4 * k, 16);
                         transfer(o);
                     }
@@ -1546,7 +1665,15 @@ void bbgl_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLen
         bb_host_free(dz);
         bb_host_free(st);
     }
-    pack_rgba(w, h, 1, format, type, rgba, pixels);
+    int pw = w, ph = h;
+    bool color = format != GL_DEPTH_COMPONENT && format != GL_STENCIL_INDEX && format != GL_COLOR_INDEX;
+    if (color && !c->index_mode && bbgl_img_convolving(2)) {
+        rgba = bbgl_convolve(rgba, &pw, &ph, 2);
+        if (!rgba)
+            return;
+    }
+    if (!(color && bbgl_img_sinks()))
+        pack_rgba(pw, ph, 1, format, type, rgba, pixels);
     bb_host_free(rgba);
 }
 
@@ -1721,7 +1848,9 @@ void bbgl_DrawPixels(GLsizei w, GLsizei h, GLenum format, GLenum type, const GLv
         draw_depth(w, h, rgba);
     else if (format == GL_STENCIL_INDEX)
         draw_stencil(w, h, rgba);
-    else
+    else if (format == GL_COLOR_INDEX || c->index_mode)
+        draw_image(w, h, rgba);
+    else if ((rgba = imaging(rgba, &w, &h, 2)) != NULL)
         draw_image(w, h, rgba);
     bb_host_free(rgba);
 }
@@ -1780,7 +1909,9 @@ void bbgl_CopyPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum type)
         draw_depth(w, h, rgba);
     else if (type == GL_STENCIL)
         draw_stencil(w, h, rgba);
-    else
+    else if (c->index_mode)
+        draw_image(w, h, rgba);
+    else if ((rgba = imaging(rgba, &w, &h, 2)) != NULL)
         draw_image(w, h, rgba);
     bb_host_free(rgba);
 }
@@ -1935,6 +2066,7 @@ static void copy_tex(GLenum target, GLint level, GLint internal, int tx, int ty,
     int rx = x, ry = y, rw = w, rh = h, dx, dy;
     if (w && h && clip_rect(&rx, &ry, &rw, &rh, &dx, &dy)) {
         float *part = bb_host_malloc((size_t)rw * (size_t)rh * 16);
+        xfer_dims = dims;
         if (part && read_frame(rx, ry, rw, rh, part, NULL, NULL))
             for (int j = 0; j < rh; j++)
                 for (int i = 0; i < rw; i++) {
@@ -1942,7 +2074,13 @@ static void copy_tex(GLenum target, GLint level, GLint internal, int tx, int ty,
                     memcpy(o, part + 4 * ((size_t)j * (size_t)rw + (size_t)i), 16);
                     transfer(o);
                 }
+        xfer_dims = 2;
         bb_host_free(part);
+    }
+    if (w && h && dims < 3 && !border && bbgl_img_any()) {
+        rgba = imaging(rgba, &w, &h, dims);
+        if (!rgba)
+            return;
     }
     if (sub) {
         bbgl_tex *t = target_tex(target);
@@ -1989,4 +2127,146 @@ void bbgl_CopyTexSubImage3D(GLenum target, GLint level, GLint xoff, GLint yoff, 
                             GLsizei h)
 {
     copy_tex(target, level, 0, xoff, yoff, zoff, x, y, w, h, 0, true, 3);
+}
+
+/* ---------------------------------------------------------------------- */
+/* The accumulation buffer */
+
+/* The Metal frame has none, so it is Blue Box's own, in the host's memory:
+ * a float a component (the range the specification keeps, [-1, 1], more
+ * finely than the 16 bits a component the pixel format says), rows from
+ * the bottom.  Made at its first use, for the frame's size. */
+static float *accum_buf(void)
+{
+    bbgl_ctx *c = CTX;
+    if (!c->accum_bits || c->index_mode)
+        return NULL;
+    if (c->accum && c->accum_w == c->width && c->accum_h == c->height)
+        return c->accum;
+    bb_host_free(c->accum);
+    c->accum = bb_host_calloc((size_t)c->width * (size_t)c->height, 16);
+    c->accum_w = c->width;
+    c->accum_h = c->height;
+    return c->accum;
+}
+
+/* What glAccum and its clear touch: the scissor box within the frame. */
+static bool accum_box(int *x0, int *y0, int *x1, int *y1)
+{
+    bbgl_ctx *c = CTX;
+    bbgl_server *s = &c->s;
+    *x0 = 0, *y0 = 0, *x1 = c->width, *y1 = c->height;
+    if (s->e.scissor_test) {
+        if (s->scissor[0] > *x0)
+            *x0 = s->scissor[0];
+        if (s->scissor[1] > *y0)
+            *y0 = s->scissor[1];
+        if (s->scissor[0] + s->scissor[2] < *x1)
+            *x1 = s->scissor[0] + s->scissor[2];
+        if (s->scissor[1] + s->scissor[3] < *y1)
+            *y1 = s->scissor[1] + s->scissor[3];
+    }
+    return *x0 < *x1 && *y0 < *y1;
+}
+
+void bbgl_accum_clear(void)
+{
+    float *a = accum_buf();
+    int x0, y0, x1, y1;
+    if (!a || !accum_box(&x0, &y0, &x1, &y1))
+        return;
+    const float *v = CTX->s.clear_accum;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+            memcpy(a + ((size_t)y * (size_t)CTX->width + (size_t)x) * 4, v, 16);
+}
+
+/* glAccum: the colour buffer's pixels (as glReadPixels reads them, no
+ * transfer) into the buffer, and back (with the colour mask, nothing else
+ * of the fragment operations, as the specification has it). */
+void bbgl_Accum(GLenum op, GLfloat value)
+{
+    bbgl_ctx *c = CTX;
+    if (LISTED())
+        return;
+    if (c->in_begin) {
+        bbgl_error(GL_INVALID_OPERATION);
+        return;
+    }
+    if (op != GL_ACCUM && op != GL_LOAD && op != GL_RETURN && op != GL_MULT && op != GL_ADD) {
+        bbgl_error(GL_INVALID_ENUM);
+        return;
+    }
+    if (!c->accum_bits || c->index_mode) {
+        bbgl_error(GL_INVALID_OPERATION);
+        return;
+    }
+    float *a = accum_buf();
+    if (!a) {
+        bbgl_error(GL_OUT_OF_MEMORY);
+        return;
+    }
+    int x0, y0, x1, y1;
+    if (c->render_mode != GL_RENDER || !c->frame || !accum_box(&x0, &y0, &x1, &y1))
+        return;
+    int W = c->width, H = c->height;
+    bool reads = op == GL_ACCUM || op == GL_LOAD, writes = op == GL_RETURN;
+    bbgl_server *s = &c->s;
+    if (writes && (s->draw_buffer == GL_NONE ||
+                   !(s->color_mask[0] || s->color_mask[1] || s->color_mask[2] || s->color_mask[3])))
+        return;
+    uint32_t *px = NULL;
+    if (reads || writes) {
+        px = bb_host_malloc((size_t)W * (size_t)H * 4);
+        if (!px) {
+            bbgl_error(GL_OUT_OF_MEMORY);
+            return;
+        }
+        r3d_read(c->frame, px, NULL);
+        bbgl_free_temps();
+    }
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            float *A = a + ((size_t)y * (size_t)W + (size_t)x) * 4, col[4];
+            uint32_t *p = px ? &px[(size_t)(H - 1 - y) * (size_t)W + (size_t)x] : NULL;
+            if (p)
+                from_argb(*p, col);
+            for (int k = 0; k < 4; k++) {
+                switch (op) {
+                case GL_ACCUM: A[k] = clampf(A[k] + value * col[k], -1, 1); break;
+                case GL_LOAD: A[k] = clampf(value * col[k], -1, 1); break;
+                case GL_ADD: A[k] = clampf(A[k] + value, -1, 1); break;
+                case GL_MULT: A[k] = clampf(A[k] * value, -1, 1); break;
+                default:
+                    if (s->color_mask[k])
+                        col[k] = clampf(value * A[k], 0, 1);
+                    break;
+                }
+            }
+            if (writes)
+                *p = to_argb(col);
+        }
+    if (writes)
+        r3d_write(c->frame, px, NULL);
+    bb_host_free(px);
+}
+
+/* The colour buffer's pixels x, y, w, h (from the bottom left) as RGBA
+ * floats, those off the frame 0 (the imaging subset's copies). */
+bool bbgl_read_rgba(int x, int y, int w, int h, float *rgba)
+{
+    memset(rgba, 0, (size_t)w * (size_t)h * 16);
+    int rx = x, ry = y, rw = w, rh = h, dx, dy;
+    if (!clip_rect(&rx, &ry, &rw, &rh, &dx, &dy))
+        return true;
+    float *part = bb_host_malloc((size_t)rw * (size_t)rh * 16);
+    if (!part || !read_frame(rx, ry, rw, rh, part, NULL, NULL)) {
+        bb_host_free(part);
+        return false;
+    }
+    for (int j = 0; j < rh; j++)
+        memcpy(rgba + (((size_t)(dy + j)) * (size_t)w + (size_t)dx) * 4, part + (size_t)j * (size_t)rw * 4,
+               (size_t)rw * 16);
+    bb_host_free(part);
+    return true;
 }

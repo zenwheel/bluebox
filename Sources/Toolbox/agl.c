@@ -10,8 +10,9 @@
  * Drawables: a window or other colour port (aglSetDrawable), the part of
  * it AGL_BUFFER_RECT gives (x, y from its bottom left), memory
  * (aglSetOffScreen: 32-bit pixels at the program's row bytes), or the
- * whole screen (aglSetFullScreen: a black window covering it, the frame
- * scaled to fill it as the display would have changed to its size).
+ * whole screen (aglSetFullScreen: the Mac's screen changed to the size
+ * asked for, as the display's resolution was, and a black window covering
+ * it; the frame scaled to fill it where the screen can't change).
  *
  * The program's objects are system-heap blocks: a tag and an index here.
  * Errors are kept for aglGetError, which clears them.  Without a host
@@ -56,7 +57,8 @@ enum {
 };
 /* Buffer, colour and depth mode bits. */
 enum { AGL_SINGLEBUFFER_BIT = 4, AGL_DOUBLEBUFFER_BIT = 8, AGL_MONOSCOPIC_BIT = 1 };
-enum { AGL_RGB888_BIT = 0x4000, AGL_ARGB8888_BIT = 0x8000, AGL_RGB565_BIT = 0x1000, AGL_ARGB1555_BIT = 0x400 };
+enum { AGL_RGB888_BIT = 0x4000, AGL_ARGB8888_BIT = 0x8000, AGL_RGB565_BIT = 0x1000, AGL_ARGB1555_BIT = 0x400,
+       AGL_ARGB16161616_BIT = 0x00800000, AGL_INDEX8_BIT = 0x20000000 };
 enum { AGL_0_BIT = 1, AGL_8_BIT = 0x80, AGL_16_BIT = 0x400, AGL_24_BIT = 0x800, AGL_32_BIT = 0x1000 };
 /* Our one renderer: accelerated, its ID among the ATI ones Mac OS 9's
  * accelerated renderers had. */
@@ -69,6 +71,8 @@ typedef struct {
     gaddr guest;
     bool dbl, fullscreen, offscreen;
     int depth, stencil, alpha;
+    int accum;  /* bits a component of the accumulation buffer, 0: none */
+    bool index; /* colour index (8 bits), not RGBA */
 } apix;
 
 enum { DRAW_NONE, DRAW_PORT, DRAW_OFFSCREEN, DRAW_FULLSCREEN };
@@ -172,7 +176,8 @@ static void agl_ChoosePixelFormat(ppc_cpu *c)
 {
     gaddr attribs = R(2);
     apix f = { .depth = 0 };
-    bool ok = true;
+    bool ok = true, rgba = false;
+    int buffer_size = 0;
     for (int n = 0; attribs && n < 256; n++) {
         uint32_t a = rd32(attribs + 4 * (uint32_t)n);
         if (a == AGL_NONE)
@@ -183,12 +188,23 @@ static void agl_ChoosePixelFormat(ppc_cpu *c)
         case AGL_DEPTH_SIZE: f.depth = v ? (v > 24 ? 24 : (int)v) : 0; break;
         case AGL_STENCIL_SIZE: f.stencil = v ? 8 : 0; break;
         case AGL_ALPHA_SIZE: f.alpha = v ? 8 : 0; break;
+        case AGL_RGBA: rgba = true; break;
+        case AGL_BUFFER_SIZE: buffer_size = (int)v; break;
+        case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE:
+            if (v)
+                f.accum = 16;
+            break;
         case AGL_FULLSCREEN: f.fullscreen = true; break;
         case AGL_OFFSCREEN: f.offscreen = true; break;
         case AGL_RENDERER_ID: ok = v == RENDERER_ID || v == 0x00020200u /* generic */; break;
         case AGL_STEREO: ok = false; break;
         }
     }
+    /* Colour index: no AGL_RGBA, and an index buffer's size asked for (a
+     * list with neither, sloppy, had RGBA on the accelerated renderers). */
+    f.index = !rgba && buffer_size > 0 && buffer_size <= 8;
+    if (f.index)
+        f.accum = f.alpha = 0;
     int slot = -1;
     for (int i = 0; i < MAX_OBJECTS && slot < 0; i++)
         if (!pixs[i])
@@ -235,27 +251,32 @@ static void agl_NextPixelFormat(ppc_cpu *c)
 static bool describe(const apix *f, uint32_t a, int32_t *v)
 {
     switch (a) {
-    case AGL_RGBA: case AGL_ACCELERATED: case AGL_WINDOW: case AGL_FULLSCREEN: case AGL_OFFSCREEN:
+    case AGL_RGBA: *v = !f || !f->index; return true;
+    case AGL_ACCELERATED: case AGL_WINDOW: case AGL_FULLSCREEN: case AGL_OFFSCREEN:
     case AGL_COMPLIANT: case AGL_SINGLE_RENDERER: case AGL_NO_RECOVERY: case AGL_ROBUST: case AGL_MP_SAFE:
     case AGL_MULTISCREEN:
         *v = 1;
         return true;
     case AGL_DOUBLEBUFFER: *v = f && f->dbl; return true;
     case AGL_STEREO: case AGL_LEVEL: case AGL_AUX_BUFFERS: case AGL_VIRTUAL_SCREEN: case AGL_BACKING_STORE:
-    case AGL_SAMPLE_BUFFERS_ARB: case AGL_SAMPLES_ARB: case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE:
-    case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE: case AGL_MIN_LEVEL: case AGL_MAX_LEVEL:
+    case AGL_SAMPLE_BUFFERS_ARB: case AGL_SAMPLES_ARB: case AGL_MIN_LEVEL: case AGL_MAX_LEVEL:
     case AGL_MAX_AUX_BUFFERS:
         *v = 0;
         return true;
-    case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: *v = 8; return true;
+    case AGL_ACCUM_RED_SIZE: case AGL_ACCUM_GREEN_SIZE: case AGL_ACCUM_BLUE_SIZE: case AGL_ACCUM_ALPHA_SIZE:
+        *v = f ? f->accum : 16;
+        return true;
+    case AGL_RED_SIZE: case AGL_GREEN_SIZE: case AGL_BLUE_SIZE: *v = f && f->index ? 0 : 8; return true;
     case AGL_ALPHA_SIZE: *v = f ? f->alpha : 8; return true;
-    case AGL_BUFFER_SIZE: case AGL_PIXEL_SIZE: *v = 32; return true;
+    case AGL_BUFFER_SIZE: case AGL_PIXEL_SIZE: *v = f && f->index ? 8 : 32; return true;
     case AGL_DEPTH_SIZE: *v = f ? f->depth : 24; return true;
     case AGL_STENCIL_SIZE: *v = f ? f->stencil : 8; return true;
     case AGL_RENDERER_ID: *v = (int32_t)RENDERER_ID; return true;
     case AGL_BUFFER_MODES: *v = AGL_MONOSCOPIC_BIT | AGL_SINGLEBUFFER_BIT | AGL_DOUBLEBUFFER_BIT; return true;
-    case AGL_COLOR_MODES: *v = AGL_RGB888_BIT | AGL_ARGB8888_BIT | AGL_RGB565_BIT | AGL_ARGB1555_BIT; return true;
-    case AGL_ACCUM_MODES: *v = AGL_0_BIT; return true;
+    case AGL_COLOR_MODES:
+        *v = (int32_t)(AGL_RGB888_BIT | AGL_ARGB8888_BIT | AGL_RGB565_BIT | AGL_ARGB1555_BIT | AGL_INDEX8_BIT);
+        return true;
+    case AGL_ACCUM_MODES: *v = AGL_ARGB16161616_BIT; return true;
     case AGL_DEPTH_MODES: *v = AGL_0_BIT | AGL_16_BIT | AGL_24_BIT; return true;
     case AGL_STENCIL_MODES: *v = AGL_0_BIT | AGL_8_BIT; return true;
     case AGL_VIDEO_MEMORY: *v = 32 << 20; return true;
@@ -388,13 +409,47 @@ static void free_frame(actx *a)
     }
 }
 
+/* The screen's size before a full-screen context changed it (0: it
+ * hasn't), put back when the last one leaves the screen. */
+static int mode_w, mode_h;
+
+/* aglSetFullScreen's width and height: the display's resolution, which the
+ * Mac's screen takes (machine_set_screen_mode: the host's display stays as
+ * it is, showing the smaller screen scaled or in a smaller window).  Where
+ * the screen can't change, it keeps its size and the frame is scaled. */
+static void set_mode(int w, int h)
+{
+    if (w <= 0 || h <= 0 || (w == g_screen_width && h == g_screen_height))
+        return;
+    int was_w = g_screen_width, was_h = g_screen_height;
+    if (!machine_set_screen_mode(w, h)) {
+        LOGF(LOG_UNIMPL, "aglSetFullScreen: the screen stays %dx%d (not %dx%d), the frame scaled\n", was_w, was_h,
+             w, h);
+        return;
+    }
+    LOGF(LOG_UNIMPL, "aglSetFullScreen: the screen made %dx%d (was %dx%d)\n", w, h, was_w, was_h);
+    if (!mode_w) {
+        mode_w = was_w;
+        mode_h = was_h;
+    }
+}
+
 static void close_fullscreen(actx *a)
 {
     settle(a);
-    if (a->kind == DRAW_FULLSCREEN && a->port)
+    bool was = a->kind == DRAW_FULLSCREEN;
+    if (was && a->port)
         tb_DisposeWindow(a->port);
     a->kind = DRAW_NONE;
     a->port = 0;
+    if (!was || !mode_w)
+        return;
+    for (int i = 0; i < MAX_OBJECTS; i++)
+        if (ctxs[i] && ctxs[i] != a && ctxs[i]->kind == DRAW_FULLSCREEN)
+            return;
+    if (machine_set_screen_mode(mode_w, mode_h))
+        LOGF(LOG_UNIMPL, "aglSetFullScreen: the screen back to %dx%d\n", mode_w, mode_h);
+    mode_w = mode_h = 0;
 }
 
 /* aglCreateContext(pix, share) */
@@ -412,6 +467,7 @@ static void agl_CreateContext(ppc_cpu *c)
         if (!ctxs[i])
             slot = i;
     hostgl_ctx *h = slot >= 0 ? hostgl_create(share ? share->h : NULL, f->depth, f->stencil) : NULL;
+    hostgl_set_modes(h, f->accum, f->index);
     gaddr g = h ? new_context_object(slot) : 0;
     gaddr s = g ? tb_NewPtr(64, true, true) : 0;
     if (!s) {
@@ -570,9 +626,10 @@ static void agl_SetOffScreen(ppc_cpu *c)
 
 static void fullscreen_redraw(gaddr w);
 
-/* aglSetFullScreen(ctx, width, height, freq, device): a black window over
- * the whole screen, which the program gets no update events for (it drew
- * on the display, with no window). */
+/* aglSetFullScreen(ctx, width, height, freq, device): the screen at that
+ * resolution (set_mode; 0 keeps it) and a black window over the whole of
+ * it, which the program gets no update events for (it drew on the display,
+ * with no window).  The frequency is the screen's to keep. */
 static void agl_SetFullScreen(ppc_cpu *c)
 {
     actx *a = ctx_of(R(0));
@@ -587,6 +644,12 @@ static void agl_SetFullScreen(ppc_cpu *c)
      * frame, never a null event. */
     if (a->kind == DRAW_FULLSCREEN && a->port) {
         settle(a);
+        set_mode((int32_t)R(1), (int32_t)R(2));
+        qrect pr = qrect_get(a->port + GrafPort_portRect_off);
+        if (pr.right - pr.left != g_screen_width || pr.bottom - pr.top != g_screen_height) {
+            tb_MoveWindow(a->port, 0, 0, false);
+            tb_SizeWindow(a->port, (int16_t)g_screen_width, (int16_t)g_screen_height, true);
+        }
         a->width = (int32_t)R(1) > 0 ? (int)R(1) : g_screen_width;
         a->height = (int32_t)R(2) > 0 ? (int)R(2) : g_screen_height;
         size_to_drawable(a);
@@ -594,6 +657,8 @@ static void agl_SetFullScreen(ppc_cpu *c)
         return;
     }
     close_fullscreen(a);
+    display_want_screen("it takes the whole screen with OpenGL");
+    set_mode((int32_t)R(1), (int32_t)R(2));
     gaddr r = a->scratch;
     qrect_put(r, (qrect){ 0, 0, (int16_t)g_screen_height, (int16_t)g_screen_width });
     wr16(r + 8, 0); /* an empty title */
@@ -782,6 +847,40 @@ static bool frame_place(actx *a, int *xo, int *yo, int *wo, int *ho, int *topo, 
     return true;
 }
 
+/* A colour index context's frame keeps its index in each colour channel:
+ * shown through the screen's colour table (the main device's when it has
+ * one, else the standard 256 colours), as the display's CLUT showed it. */
+static void index_colors(gaddr base, int w, int h, uint32_t rb)
+{
+    gaddr gd = rd32(LM_MainDevice), pm = gd && rd32(gd) ? rd32(rd32(gd) + GDevice_gdPMap_off) : 0;
+    gaddr ct = pm && rd32(pm) && rd16(rd32(pm) + PixMap_pixelSize_off) <= 8 ? PixMap_pmTable(rd32(pm)) : 0;
+    bool own = !ct || !rd32(ct);
+    if (own)
+        ct = tb_GetCTable(8);
+    if (!ct || !rd32(ct))
+        return;
+    uint32_t pal[256];
+    gaddr t = rd32(ct);
+    int n = (int16_t)rd16(t + 6) + 1;
+    for (int i = 0; i < 256; i++) {
+        gaddr e = t + 8 + 8 * (uint32_t)(i < n ? i : 0);
+        pal[i] = (uint32_t)rd8(e + 2) << 16 | (uint32_t)rd8(e + 4) << 8 | rd8(e + 6);
+    }
+    if (own)
+        tb_DisposeHandle(ct);
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = gptr(base + (uint32_t)y * rb);
+        for (int x = 0; x < w; x++) {
+            uint32_t v = pal[row[4 * x + 1]]; /* (xRGB: red's byte is the index) */
+            row[4 * x] = 0;
+            row[4 * x + 1] = (uint8_t)(v >> 16);
+            row[4 * x + 2] = (uint8_t)(v >> 8);
+            row[4 * x + 3] = (uint8_t)v;
+        }
+    }
+    mem_wrote(base, rb * (uint32_t)h);
+}
+
 /* The frame (or the swap rectangle of it) to the drawable, now. */
 static void present(actx *a)
 {
@@ -800,7 +899,10 @@ static void present(actx *a)
     if (!a->port || !frame_for(a))
         return;
     uint32_t rb = (uint32_t)a->width * 4;
-    hostgl_read_frame(a->h, x, y, w, h, PixMap_baseAddr(a->frame) + (uint32_t)top * rb + (uint32_t)x * 4, rb);
+    gaddr at = PixMap_baseAddr(a->frame) + (uint32_t)top * rb + (uint32_t)x * 4;
+    hostgl_read_frame(a->h, x, y, w, h, at, rb);
+    if (a->fmt.index)
+        index_colors(at, w, h, rb);
     show_frame(a, s, d);
 }
 
@@ -809,7 +911,8 @@ static void present(actx *a)
  * on.  False: show it now. */
 static bool present_late(actx *a)
 {
-    if (!late_frames_on() || !a->fmt.dbl || !a->port || (a->kind != DRAW_PORT && a->kind != DRAW_FULLSCREEN))
+    if (!late_frames_on() || !a->fmt.dbl || a->fmt.index || !a->port ||
+        (a->kind != DRAW_PORT && a->kind != DRAW_FULLSCREEN))
         return false;
     if (a->kind == DRAW_PORT && !qd_on_screen(qd_port_pixels(a->port).base))
         return false; /* a GWorld: the program may read it */

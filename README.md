@@ -1413,7 +1413,24 @@ macOS asks once whether Blue Box may use it.
 (Apple's OpenGL 1.2 for Mac OS 9 and Conix's that X-Plane 4 carries, with
 GLU) are Blue Box's own, so nothing needs macOS's deprecated OpenGL. A
 program's OpenGL errors can be watched with `BLUEBOX_GL_ERRORS=1 bluebox run
-...`, which says each on stderr with the call it came from.
+...`, which says each on stderr with the call it came from. OpenGL has its
+accumulation buffer (for pixel formats that ask for one), colour index mode
+(an 8-bit pixel format without AGL_RGBA, shown through the screen's colour
+table) and OpenGL 1.2's imaging subset (colour tables, convolution, the
+colour matrix, histogram and minmax).
+
+A game that goes full screen with OpenGL at a resolution of its own
+(`aglSetFullScreen` with a width and height, as X-Plane 5 and TACS do) gets
+the Mac's screen at that size, as a monitor of the time switched modes:
+in a window, the window takes the new size; full screen, the smaller screen
+is scaled up to fill the display. Your Mac's own display resolution is
+never changed. The screen goes back to its size when the game leaves full
+screen. A size smaller than a Mac screen (below 512×342), or a named Mac
+with a built-in screen (`--machine plus`), keeps the screen as it is and
+scales the game's frame to fill it instead. `bluebox run ... --log unimpl`
+says which happened:
+
+    aglSetFullScreen: the screen made 640x442 (was 1024x768)
 
 Some 3D games (Bugdom, Nanosaur) look for ATI's 3D engine and, without
 one, use a smaller view and no fog. `bluebox set Bugdom rave-engine ati`
@@ -2093,8 +2110,9 @@ The things a user might expect that aren't there yet, one line each;
   settings are the Mac's and can't be changed from a program, and the
   interfaces, routes and ARP entries a program sets are that copy's own
   (PLAN.md's backlog).
-- **OpenGL:** colour-index mode, accumulation buffers, the imaging subset
-  and aglSetFullScreen changing the display's resolution (the backlog).
+- **OpenGL:** logic ops, and colour index mode's partial index masks and
+  logic ops; a hibernated program's accumulation buffer, colour tables,
+  filters and histogram aren't kept (the backlog).
 
 ## For maintainers
 

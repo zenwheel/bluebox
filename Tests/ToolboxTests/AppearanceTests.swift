@@ -555,6 +555,41 @@ extension BlueBox {
             tb_DisposeDialog(d)
         }
 
+        /// sixtyforce's Video Settings: shown, then its filter takes the
+        /// update with BeginUpdate and EndUpdate and draws nothing.  The
+        /// activate event before it has drawn the items already.
+        @Test func activateDrawsTheControlsBeforeTheUpdate() {
+            launchTestApp([TestResource(type: "DLOG", id: 210, data: dlog(items: 210, visible: false)),
+                           TestResource(type: "DITL", id: 210, data: Self.items),
+                           TestResource(type: "dlgx", id: 210, data: cat(be16(0), be32(0x0F)))])
+            _ = initToolbox()
+            let d = tb_GetNewDialog(210, 0, 0xFFFF_FFFF)
+            tb_ShowWindow(d)
+            tb_SetPort(d)
+            func okButtonInk() -> Int {
+                // Dark pixels along the OK button's middle row (its label
+                // and frame) against the theme's light grey.
+                let c = tb_NewPtr(6, false, true)
+                var n = 0
+                for h in 220..<290 {
+                    tb_GetCPixel(Int16(h), 170, c)
+                    if rd16(c) < 0x8000 { n += 1 }
+                }
+                return n
+            }
+            tb_BeginUpdate(d) // the program's filter
+            tb_EndUpdate(d)
+            #expect(okButtonInk() == 0)
+            let evt = tb_NewPtr(16, false, true)
+            wr16(evt, 8) // activateEvt
+            wr32(evt + 2, d)
+            wr16(evt + 14, 1) // activeFlag
+            let dp = tb_NewPtr(4, false, true), hit = tb_NewPtr(2, false, true)
+            _ = tb_DialogSelect(evt, dp, hit)
+            #expect(okButtonInk() > 0)
+            tb_DisposeDialog(d)
+        }
+
         @Test func newFeaturesDialogMakesARoot() {
             launchTestApp([TestResource(type: "DITL", id: 211, data: Self.items)])
             _ = initToolbox()

@@ -1308,9 +1308,18 @@ int8_t tb_DialogSelect(gaddr evt, gaddr dpp, gaddr itemp)
             edit_bk_end(&bk);
             focus_ring(d, edit_item(d), on);
         }
-        gaddr root = ctl_window_root(d); /* Mac OS 8's dialogs dim their controls when inactive */
+        /* Mac OS 8's dialogs dim their controls when inactive, and draw
+         * them in their new state at once, not at the next update: a
+         * dialog just shown has them all by its activate event, before
+         * the update.  sixtyforce's Video Settings filter takes the update
+         * with BeginUpdate and EndUpdate and draws nothing; the items are
+         * there from the activate. */
+        gaddr root = ctl_window_root(d);
         if (root) {
-            if (on)
+            if (on && tb_IsControlActive(root)) {
+                if (ControlRecord_contrlVis(rd32(root)) && WindowRecord_visible(d))
+                    tb_Draw1Control(root);
+            } else if (on)
                 tb_ActivateControl(root);
             else
                 tb_DeactivateControl(root);

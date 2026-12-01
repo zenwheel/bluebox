@@ -84,23 +84,29 @@ const char *machine_screen_fixed_at(int width, int height)
  * another scale): QuickDraw's screen and ports, the Window Manager's
  * desk, ports and windows, the cursor's pin rectangle, the video card's
  * parameters, and a Display Notice for a program that takes one. */
-bool machine_resize_screen(int width, int height)
+static bool resize_screen(int width, int height, bool asked)
 {
-    machine_fit_screen(&width, &height);
-    /* Its depth stays: a screen too large for the video memory at that
-     * depth (a 24-bit program's megabyte) is made smaller, its shape
-     * kept, as large as fits. */
-    for (int w = width; w >= 512 && !qd_screen_size_fits(width, height); w -= 64) {
-        int h = (int)((int64_t)height * w / width) / 2 * 2;
-        if (qd_screen_size_fits(w, h)) {
-            width = w;
-            height = h;
+    if (!asked) {
+        machine_fit_screen(&width, &height);
+        /* Its depth stays: a screen too large for the video memory at
+         * that depth (a 24-bit program's megabyte) is made smaller, its
+         * shape kept, as large as fits. */
+        for (int w = width; w >= 512 && !qd_screen_size_fits(width, height); w -= 64) {
+            int h = (int)((int64_t)height * w / width) / 2 * 2;
+            if (qd_screen_size_fits(w, h)) {
+                width = w;
+                height = h;
+            }
         }
     }
     if (width == g_screen_width && height == g_screen_height)
         return true;
     int old_w = g_screen_width, old_h = g_screen_height;
-    if (machine_screen_fixed_at(width, height) || !qd_screen_set_size(width, height))
+    /* The program asking for the size itself knows the screen changes:
+     * only a named Mac's built-in screen keeps its size then. */
+    const char *fixed = asked ? (hw_machine_chosen() && hw_machine()->screen_w ? "built in" : NULL)
+                              : machine_screen_fixed_at(width, height);
+    if (fixed || !qd_screen_set_size(width, height))
         return false;
     machine_set_screen(width, height);
     qrect_put(LM_CrsrPin, (qrect){ 0, 0, (int16_t)height, (int16_t)width });
@@ -119,6 +125,14 @@ bool machine_resize_screen(int width, int height)
     aem_display_notice();
     return true;
 }
+
+bool machine_resize_screen(int width, int height) { return resize_screen(width, height, false); }
+
+/* The program changing the display's resolution itself (aglSetFullScreen):
+ * the Mac's screen takes the size it asks for exactly, as a monitor did,
+ * and the host shows it as it shows any screen (its window following,
+ * or scaled to fit the display).  The host's own display never changes. */
+bool machine_set_screen_mode(int width, int height) { return resize_screen(width, height, true); }
 
 /* The host's window or display changed size while the program runs: the
  * screen follows at the program's next event call, where its state is

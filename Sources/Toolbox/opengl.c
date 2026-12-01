@@ -180,6 +180,16 @@ void hostgl_destroy(hostgl_ctx *h)
     bb_free(h);
 }
 
+void hostgl_set_modes(hostgl_ctx *h, int accum_bits, bool index_mode)
+{
+    if (!h)
+        return;
+    h->accum_bits = accum_bits;
+    h->index_mode = index_mode;
+    if (h->ctx)
+        bbgl_set_modes(h->ctx, accum_bits, index_mode);
+}
+
 void hostgl_set_current(hostgl_ctx *h)
 {
     cur = h;
@@ -931,7 +941,38 @@ static gaddr guest_string(gaddr *slot_, const char *s)
     X(gluBuild3DMipmapLevels, "iiiiiiiiiii", \
       gluBuild3DMipmapLevels(U(0), I(1), I(2), I(3), I(4), U(5), U(6), I(7), I(8), I(9), P(10)))
 
+/* The imaging subset (OpenGL 1.2's ARB_imaging, bbgl_img.c): its calls,
+ * and its parameters from and to vectors in guest memory. */
+#define GL_IMAGING(X) \
+    X(glColorTable, "iiiiii", glColorTable(U(0), U(1), I(2), U(3), U(4), P(5))) \
+    X(glColorSubTable, "iiiiii", glColorSubTable(U(0), I(1), I(2), U(3), U(4), P(5))) \
+    X(glCopyColorTable, "iiiii", glCopyColorTable(U(0), U(1), I(2), I(3), I(4))) \
+    X(glCopyColorSubTable, "iiiii", glCopyColorSubTable(U(0), I(1), I(2), I(3), I(4))) \
+    X(glGetColorTable, "iiii", glGetColorTable(U(0), U(1), U(2), P(3))) \
+    X(glConvolutionFilter1D, "iiiiii", glConvolutionFilter1D(U(0), U(1), I(2), U(3), U(4), P(5))) \
+    X(glConvolutionFilter2D, "iiiiiii", glConvolutionFilter2D(U(0), U(1), I(2), I(3), U(4), U(5), P(6))) \
+    X(glCopyConvolutionFilter1D, "iiiii", glCopyConvolutionFilter1D(U(0), U(1), I(2), I(3), I(4))) \
+    X(glCopyConvolutionFilter2D, "iiiiii", glCopyConvolutionFilter2D(U(0), U(1), I(2), I(3), I(4), I(5))) \
+    X(glConvolutionParameterf, "iif", glConvolutionParameterf(U(0), U(1), F(2))) \
+    X(glConvolutionParameteri, "iii", glConvolutionParameteri(U(0), U(1), I(2))) \
+    X(glGetConvolutionFilter, "iiii", glGetConvolutionFilter(U(0), U(1), U(2), P(3))) \
+    X(glGetSeparableFilter, "iiiiii", glGetSeparableFilter(U(0), U(1), U(2), P(3), P(4), P(5))) \
+    X(glHistogram, "iiii", glHistogram(U(0), I(1), U(2), (GLboolean)U(3))) \
+    X(glResetHistogram, "i", glResetHistogram(U(0))) \
+    X(glGetHistogram, "iiiii", glGetHistogram(U(0), (GLboolean)U(1), U(2), U(3), P(4))) \
+    X(glMinmax, "iii", glMinmax(U(0), U(1), (GLboolean)U(2))) \
+    X(glResetMinmax, "i", glResetMinmax(U(0))) \
+    X(glGetMinmax, "iiiii", glGetMinmax(U(0), (GLboolean)U(1), U(2), U(3), P(4)))
+#define GL_IMAGING_PARAMS(X, XG) \
+    X(glColorTableParameterfv, GLfloat) X(glColorTableParameteriv, GLint) \
+    X(glConvolutionParameterfv, GLfloat) X(glConvolutionParameteriv, GLint) \
+    XG(glGetColorTableParameterfv, GLfloat) XG(glGetColorTableParameteriv, GLint) \
+    XG(glGetConvolutionParameterfv, GLfloat) XG(glGetConvolutionParameteriv, GLint) \
+    XG(glGetHistogramParameterfv, GLfloat) XG(glGetHistogramParameteriv, GLint) \
+    XG(glGetMinmaxParameterfv, GLfloat) XG(glGetMinmaxParameteriv, GLint)
+
 /* Every call a display list can record, by its name. */
+#define OP_NO_(...)
 enum {
     OP_NONE,
 #define OP_ENUM(name, ...) OP_##name,
@@ -946,6 +987,8 @@ enum {
     OP_element, /* glArrayElement: the element's values */
 #define OP_ENUM(name, ...) OP_##name,
     GLU13_RESULTS(OP_ENUM) /* after the rest: a saved display list's numbers stay */
+    GL_IMAGING(OP_ENUM) GL_IMAGING_PARAMS(OP_ENUM, OP_NO_)
+    OP_glSeparableFilter2D,
 #undef OP_ENUM
     OP_COUNT
 };
@@ -1002,6 +1045,7 @@ GL_IMMEDIATE_V(DEFINE_V, DEFINE_T, DEFINE_R)
 GL_STATE(DEFINE)
 GL_RESULTS(DEFINE_RESULT)
 GLU13_RESULTS(DEFINE_RESULT)
+GL_IMAGING(DEFINE)
 
 /* ---- Flushing: AGL shows the frame of a context with one buffer ---- */
 
@@ -1053,7 +1097,9 @@ static int param_count(GLenum pname)
     switch (pname) {
     case GL_AMBIENT: case GL_DIFFUSE: case GL_SPECULAR: case GL_EMISSION: case GL_POSITION:
     case GL_AMBIENT_AND_DIFFUSE: case GL_TEXTURE_BORDER_COLOR: case GL_TEXTURE_ENV_COLOR: case GL_FOG_COLOR:
-    case GL_LIGHT_MODEL_AMBIENT: case GL_OBJECT_PLANE: case GL_EYE_PLANE:
+    case GL_LIGHT_MODEL_AMBIENT: case GL_OBJECT_PLANE: case GL_EYE_PLANE: case GL_COLOR_TABLE_SCALE:
+    case GL_COLOR_TABLE_BIAS: case GL_CONVOLUTION_BORDER_COLOR: case GL_CONVOLUTION_FILTER_SCALE:
+    case GL_CONVOLUTION_FILTER_BIAS:
         return 4;
     case GL_SPOT_DIRECTION: case GL_COLOR_INDEXES:
         return 3;
@@ -1097,6 +1143,8 @@ static int param_count(GLenum pname)
         DONE();                                                                                                       \
     }
 GL_PARAMS(DEFINE_PV, DEFINE_PV1, DEFINE_GETPV)
+GL_IMAGING_PARAMS(DEFINE_PV, DEFINE_GETPV)
+
 
 #define DEFINE_MATRIX(name, host, T)                                                                                  \
     static void w_##name(ppc_cpu *c)                                                                                  \
@@ -1443,6 +1491,10 @@ static bool image_args(int op, const uint32_t *iv, gaddr *ptr, int *w, int *h, i
         *ptr = iv[10], *w = I(5), *h = I(6), *d = I(7), *f = U(8), *t = U(9);
         return true;
     case OP_glDrawPixels: *ptr = iv[4], *w = I(0), *h = I(1), *f = U(2), *t = U(3); return true;
+    case OP_glColorTable: case OP_glColorSubTable: case OP_glConvolutionFilter1D:
+        *ptr = iv[5], *w = I(2), *f = U(3), *t = U(4);
+        return true;
+    case OP_glConvolutionFilter2D: *ptr = iv[6], *w = I(2), *h = I(3), *f = U(4), *t = U(5); return true;
     case OP_glBitmap: *ptr = iv[6], *w = I(0), *h = I(1), *f = GL_COLOR_INDEX, *t = GL_BITMAP; return true;
     case OP_glPolygonStipple: *ptr = iv[0], *w = *h = 32, *f = GL_COLOR_INDEX, *t = GL_BITMAP; return true;
     case OP_gluBuild1DMipmaps: *ptr = iv[5], *w = I(2), *f = U(3), *t = U(4); return true;
@@ -1463,6 +1515,29 @@ static void rec_pixels(gllist *l, const GLint *unpack, const void *data, size_t 
     rec_put(l, unpack, 32);
     rec_u32(l, (uint32_t)n);
     rec_put(l, data, (uint32_t)n);
+}
+
+/* glSeparableFilter2D: two images, its row's and its column's. */
+static void w_glSeparableFilter2D(ppc_cpu *c)
+{
+    uint32_t iv[16];
+    double fv[16];
+    ENTER();
+    static const char sig[] = "iiiiiiii";
+    args_get(c, sig, iv, fv);
+    if (cur->recording) {
+        gllist *l = &cur->compiling;
+        uint32_t at = rec_open(l, OP_glSeparableFilter2D);
+        rec_args(l, sig, iv, fv);
+        GLint u[8];
+        for (int k = 0; k < 8; k++)
+            glGetIntegerv(unpack_names[k], &u[k]);
+        rec_pixels(l, u, iv[6] ? gptr(iv[6]) : NULL, iv[6] ? image_bytes(I(2), 1, 1, U(4), U(5), u) : 0);
+        rec_pixels(l, u, iv[7] ? gptr(iv[7]) : NULL, iv[7] ? image_bytes(I(3), 1, 1, U(4), U(5), u) : 0);
+        rec_close(l, at);
+    }
+    glSeparableFilter2D(U(0), U(1), I(2), I(3), U(4), U(5), P(6), P(7));
+    DONE();
 }
 
 /* GLU's quadrics: their settings (draw style, normals, orientation,
@@ -1504,7 +1579,8 @@ static bool compiled(int op)
     case OP_glLockArraysEXT: case OP_glUnlockArraysEXT: case OP_glIsEnabled: case OP_glIsList: case OP_glIsTexture:
     case OP_glIsTextureEXT: case OP_glGenLists: case OP_glGetError: case OP_gluScaleImage:
     case OP_gluQuadricDrawStyle: case OP_gluQuadricNormals: case OP_gluQuadricOrientation:
-    case OP_gluQuadricTexture:
+    case OP_gluQuadricTexture: case OP_glGetColorTable: case OP_glGetConvolutionFilter:
+    case OP_glGetSeparableFilter: case OP_glGetHistogram: case OP_glGetMinmax:
         return false;
     default: return true;
     }
@@ -1534,6 +1610,11 @@ static void hook(int op, const char *sig, const uint32_t *iv, const double *fv)
         break;
     }
     if (!cur->recording || !compiled(op))
+        return;
+    /* proxies are only asked about, not compiled */
+    if ((op == OP_glColorTable && (U(0) == GL_PROXY_COLOR_TABLE || U(0) == GL_PROXY_POST_CONVOLUTION_COLOR_TABLE ||
+                                   U(0) == GL_PROXY_POST_COLOR_MATRIX_COLOR_TABLE)) ||
+        (op == OP_glHistogram && U(0) == GL_PROXY_HISTOGRAM))
         return;
     gllist *l = &cur->compiling;
     uint32_t at = rec_open(l, op);
@@ -2712,11 +2793,30 @@ GL_IMMEDIATE_V(REPLAY_V, REPLAY_T, REPLAY_R)
 GL_STATE(REPLAY)
 GL_RESULTS(REPLAY_RESULT)
 GLU13_RESULTS(REPLAY_RESULT)
+GL_IMAGING(REPLAY)
+GL_IMAGING_PARAMS(REPLAY_PV, REPLAY_NO)
 GL_PARAMS(REPLAY_PV, REPLAY_PV1, REPLAY_NO)
 GL_MATRICES(REPLAY_MATRIX)
 GLU_QUADRICS(REPLAY)
 #undef P
 #define P(k) host_ptr(iv[k])
+
+/* glSeparableFilter2D's: its arguments, then its row's pixels and its
+ * column's, each after its unpacking state and length. */
+static void r_glSeparableFilter2D(const uint8_t *p, uint32_t len)
+{
+    uint32_t iv[16] = { 0 };
+    double fv[16] = { 0 };
+    uint32_t at = unpack_args("iiiiiiii", p, len, iv, fv);
+    const void *row = replay_extra(p, len, at), *col = NULL;
+    uint32_t n = 0;
+    if (row && at + 40 <= len) {
+        memcpy(&n, p + at + 36, 4);
+        if (at + 40 + n <= len)
+            col = replay_extra(p, len, at + 40 + n);
+    }
+    glSeparableFilter2D(U(0), U(1), I(2), I(3), U(4), U(5), iv[6] ? row : NULL, iv[7] ? col : NULL);
+}
 
 static void r_glClipPlane(const uint8_t *p, uint32_t len)
 {
@@ -2841,6 +2941,8 @@ static const replay_fn replays[OP_COUNT] = {
     [OP_glPixelMapfv] = r_glPixelMapfv, [OP_glPixelMapuiv] = r_glPixelMapuiv, [OP_glPixelMapusv] = r_glPixelMapusv,
     [OP_glMap1d] = r_glMap1d, [OP_glMap1f] = r_glMap1f, [OP_glMap2d] = r_glMap2d, [OP_glMap2f] = r_glMap2f,
     [OP_arrays] = r_arrays, [OP_element] = r_element,
+    GL_IMAGING(RP) GL_IMAGING_PARAMS(RP, RP_NO)
+    [OP_glSeparableFilter2D] = r_glSeparableFilter2D,
 };
 #undef RP
 #undef RP_NO
@@ -2909,6 +3011,7 @@ static bool rebuild(hostgl_ctx *h)
     if (!h->ctx)
         return false;
     h->frame = frame_slot(bbgl_frame(h->ctx));
+    bbgl_set_modes(h->ctx, h->accum_bits, h->index_mode);
     bbgl_make_current(h->ctx);
     make_framebuffer(h);
     h->sized = false;
@@ -3094,6 +3197,9 @@ const ppc_export gl_exports[] = {
     GL_STATE(EXPORT)
     GL_RESULTS(EXPORT)
     GLU13_RESULTS(EXPORT)
+    GL_IMAGING(EXPORT)
+    GL_IMAGING_PARAMS(EXPORT_V, EXPORT_V)
+    { "glSeparableFilter2D", w_glSeparableFilter2D },
     GL_PARAMS(EXPORT_V, EXPORT_V, EXPORT_V)
     GL_MATRICES(EXPORT_V)
     GLU_QUADRICS(EXPORT)
@@ -3205,6 +3311,7 @@ hostgl_ctx *hostgl_create(hostgl_ctx *share, int depth_bits, int stencil_bits)
     return NULL;
 }
 void hostgl_destroy(hostgl_ctx *h) { (void)h; }
+void hostgl_set_modes(hostgl_ctx *h, int accum_bits, bool index_mode) { (void)h, (void)accum_bits, (void)index_mode; }
 void hostgl_set_current(hostgl_ctx *h) { (void)h; }
 void hostgl_resize(hostgl_ctx *h, int width, int height) { (void)h, (void)width, (void)height; }
 void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr dst, uint32_t row_bytes)
