@@ -17,8 +17,9 @@
  * Open Transport's own modules (timod, tirdwr ...) pass messages as they
  * are; a module or driver a program brings along (OTModl$<name>) runs in
  * the STREAMS kernel (ot_kernel.c), which a stream then goes through.
- * "sad" keeps the modules to push on a device's streams (autopush), and ip
- * answers the named-parameter ioctls for its tunables from the host's.
+ * "sad" keeps the modules to push on a device's streams (autopush), ip
+ * answers the named-parameter ioctls for its tunables from the host's, and
+ * ip, tcp, udp and arp the socket ioctls on IP's interfaces (ot_ipif.c).
  * Endpoints for a stream's transport come from OTOpenEndpointOnStream.
  */
 #include <stdarg.h>
@@ -125,7 +126,8 @@ static provider *stream_of(gaddr ref)
 static const char *const tpi_names[] = { "tcp", "udp", "rawip", "ip", "ddp", "atp", "adsp", "pap", "asp", "nbp", "zip",
                                          "aarp", "arp", "dnr", "atlk", "ltlk", NULL };
 /* The modules Open Transport shipped that a stream may have pushed. */
-static const char *const known_modules[] = { "timod", "tirdwr", "pipemod", "tilisten", "sockmod", "tmod", "arpm", "tcpm", "udpm", NULL };
+static const char *const known_modules[] = { "timod", "tirdwr", "pipemod", "tilisten", "sockmod", "tmod", "arpm", "tcpm", "udpm", "ipm",
+                                             NULL };
 
 static bool in_list(const char *const *list, const char *s)
 {
@@ -182,7 +184,7 @@ static bool driver_known(const char *name, drv_kind *kind)
         *kind = D_TPI;
     else if (!strcmp(name, "sad"))
         *kind = D_SAD;
-    else if (!strcmp(name, "log") || !strcmp(name, "sc") ||
+    else if (!strcmp(name, "log") || !strcmp(name, "sc") || !strcmp(name, "loop") ||
              !strncmp(name, "enet", 4) || !strncmp(name, "fenet", 5) || !strncmp(name, "tokn", 4) ||
              !strncmp(name, "fddi", 4) || !strncmp(name, "ppp", 3) || !strncmp(name, "slip", 4))
         *kind = D_OTHER;
@@ -448,45 +450,43 @@ static const char *dotted(uint32_t a, char out[16])
     return out;
 }
 
-/* IP's interfaces: the host's adapters that have an address (the ports
- * TCP/IP is configured on), named as Open Transport named them (and
- * IPNetRouter names them in turn): the port's name, with a unit 0 if it
- * doesn't end in a digit ("enet0", "enet1"). */
-static int ip_interfaces(char (*names)[36], ot_ifinfo *ifs, int max)
+/* The flags as ip_ipif_status names them. */
+static void flag_names(uint32_t f, char *out, size_t size)
 {
-    int n = ot_port_interfaces(names, ifs, max), k = 0;
-    for (int i = 0; i < n; i++) {
-        if (!ifs[i].addr)
-            continue;
-        char port[36];
-        snprintf(port, sizeof port, "%.34s", names[i]);
-        size_t l = strlen(port);
-        bool unit = l && port[l - 1] >= '0' && port[l - 1] <= '9';
-        snprintf(names[k], 36, "%s%s", port, unit ? "" : "0");
-        ifs[k++] = ifs[i];
-    }
-    return k;
+    static const struct {
+        uint32_t bit;
+        const char *name;
+    } names[] = { { OT_IFF_UP, "UP" }, { OT_IFF_BROADCAST, "BROADCAST" }, { OT_IFF_DEBUG, "DEBUG" },
+                  { OT_IFF_LOOPBACK, "LOOPBACK" }, { OT_IFF_POINTOPOINT, "POINTOPOINT" },
+                  { OT_IFF_NOTRAILERS, "NOTRAILERS" }, { OT_IFF_RUNNING, "RUNNING" }, { OT_IFF_NOARP, "NOARP" },
+                  { OT_IFF_PROMISC, "PROMISC" }, { OT_IFF_ALLMULTI, "ALLMULTI" },
+                  { OT_IFF_INTELLIGENT, "INTELLIGENT" }, { OT_IFF_MULTICAST, "MULTICAST" },
+                  { OT_IFF_MULTI_BCAST, "MULTI_BCAST" }, { OT_IFF_UNNUMBERED, "UNNUMBERED" },
+                  { OT_IFF_PRIVATE, "PRIVATE" } };
+    out[0] = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (f & names[i].bit) {
+            size_t l = strlen(out);
+            snprintf(out + l, size - l, "%s%s", l ? " " : "", names[i].name);
+        }
 }
 
+/* IP's interfaces (ot_ipif.c): the host's that TCP/IP is on, named as Open
+ * Transport named them ("enet0", "enet1"), with what the run's programs
+ * set, and the programs' own. */
 static void ipif_report(ndtext *t)
 {
-    char a[16], m[16], b[16], sn[16], pp[16];
-    char names[16][36];
-    ot_ifinfo ifs[16];
-    int n = ip_interfaces(names, ifs, 16);
+    char a[16], m[16], b[16], sn[16], pp[16], flags[128];
+    ot_ipif ifs[OT_MAX_IPIFS];
+    int n = ot_ipif_list(ifs, OT_MAX_IPIFS);
     nd_line(t, "IPIF     addr            mask            broadcast       subnet          p-p-dst         mtu   "
                "metric name    flags");
-    nd_line(t, "%08x %-15s %-15s %-15s %-15s %-15s %05u %04u %-7s %s", 0x00100000u, dotted(0x7F000001u, a),
-            dotted(0xFF000000u, m), dotted(0x7FFFFFFFu, b), dotted(0x7F000000u, sn), dotted(0, pp), 8232u, 0u, "lo0",
-            "UP LOOPBACK RUNNING");
     for (int i = 0; i < n; i++) {
-        const ot_ifinfo *f = &ifs[i];
-        char flags[96];
-        snprintf(flags, sizeof flags, "%s%s%s%s", f->up ? "UP " : "", f->bcast ? "BROADCAST " : "",
-                 f->running ? "RUNNING " : "", "MULTICAST");
-        nd_line(t, "%08x %-15s %-15s %-15s %-15s %-15s %05u %04u %-7s %s", 0x00100100u + 0x100u * (uint32_t)i,
+        const ot_ipif *f = &ifs[i];
+        flag_names(f->flags, flags, sizeof flags);
+        nd_line(t, "%08x %-15s %-15s %-15s %-15s %-15s %05u %04u %-7s %s", 0x00100000u + 0x100u * (uint32_t)i,
                 dotted(f->addr, a), dotted(f->mask, m), dotted(f->bcast, b), dotted(f->addr & f->mask, sn),
-                dotted(0, pp), f->mtu ? f->mtu : 1500, 0u, names[i], flags);
+                dotted(f->dst, pp), f->mtu, f->metric, f->name, flags);
     }
 }
 
@@ -499,60 +499,32 @@ static void ire_line(ndtext *t, uint32_t id, uint32_t addr, uint32_t mask, uint3
 }
 
 /* The routes IP has: each interface's own address, its network and
- * broadcast address, loopback, multicast, and the host's default route. */
+ * broadcast address, loopback, multicast, the host's default route and
+ * the routes programs added (ot_ipif.c). */
 static void ire_report(ndtext *t)
 {
-    char names[16][36];
-    ot_ifinfo ifs[16];
-    int n = ip_interfaces(names, ifs, 16);
-    uint32_t id = 0;
+    ot_iproute r[64];
+    int n = ot_ipif_routes(r, 64);
     nd_line(t, "IRE      rfq      stq      addr            mask     src             gateway         mxfrg rtt    ref  "
                "in/out/forward type");
-    ire_line(t, id++, 0x7F000001u, 0xFFFFFFFFu, 0x7F000001u, 0, 8232, "IRE_LOOPBACK");
-    for (int i = 0; i < n; i++) {
-        const ot_ifinfo *f = &ifs[i];
-        if (!f->addr)
-            continue;
-        uint32_t mtu = f->mtu ? f->mtu : 1500;
-        ire_line(t, id++, f->addr, 0xFFFFFFFFu, f->addr, 0, mtu, "IRE_LOCAL");
-        ire_line(t, id++, f->addr & f->mask, f->mask, f->addr, 0, mtu, "IRE_RESOLVER");
-        if (f->bcast)
-            ire_line(t, id++, f->bcast, 0xFFFFFFFFu, f->addr, 0, mtu, "IRE_BROADCAST");
-        ire_line(t, id++, 0xE0000000u, 0xF0000000u, f->addr, 0, mtu, "IRE_MULTICAST");
-        if (f->gateway)
-            ire_line(t, id++, 0, 0, f->addr, f->gateway, mtu, "IRE_GATEWAY");
-    }
+    for (int i = 0; i < n; i++)
+        ire_line(t, (uint32_t)i, r[i].dst, r[i].mask, r[i].src, r[i].gw, r[i].mtu, r[i].type);
 }
 
-/* ARP's cache: the interfaces' own addresses (published) and the host's. */
+/* ARP's cache: the interfaces' own addresses (published), the entries
+ * programs set, and the host's. */
 static void arp_report(ndtext *t)
 {
     char a[16], mac[20];
-    char names[16][36];
-    ot_ifinfo ifs[16];
-    int n = ip_interfaces(names, ifs, 16);
-    ot_arpent arp[64];
-    int na = ot_host_arp(arp, 64);
+    ot_iparp e[96];
+    int n = ot_ipif_arp(e, 96);
     nd_line(t, "ifname   proto addr      proto mask      hardware addr     flags");
     for (int i = 0; i < n; i++) {
-        if (!ifs[i].addr)
-            continue;
-        const uint8_t *m = ifs[i].mac;
+        const uint8_t *m = e[i].mac;
         snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
-        nd_line(t, "%-8s %-15s %-15s %-17s %s", names[i], dotted(ifs[i].addr, a), "255.255.255.255", mac,
-                "PERM PUBLISH");
-    }
-    for (int k = 0; k < na; k++) {
-        const char *ifn = NULL;
-        for (int i = 0; i < n && !ifn; i++)
-            if (!strcmp(ifs[i].name, arp[k].ifname))
-                ifn = names[i];
-        if (!ifn)
-            continue;
-        const uint8_t *m = arp[k].mac;
-        snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
-        nd_line(t, "%-8s %-15s %-15s %-17s %s", ifn, dotted(arp[k].addr, a), "255.255.255.255", mac,
-                arp[k].perm ? "PERM" : "");
+        const char *fl = (e[i].flags & 0xC) == 0xC ? "PERM PUBLISH" : (e[i].flags & 0x4) ? "PERM"
+                                                                       : (e[i].flags & 0x8) ? "PUBLISH" : "";
+        nd_line(t, "%-8s %-15s %-15s %-17s %s", e[i].ifname, dotted(e[i].addr, a), "255.255.255.255", mac, fl);
     }
 }
 
@@ -1681,6 +1653,13 @@ static void flush(struct ot_stream *s, int32_t how, int band, bool by_band)
     }
 }
 
+/* TCP/IP's drivers, which take the socket ioctls for IP. */
+static bool inet_driver(const char *name)
+{
+    return !strcmp(name, "ip") || !strcmp(name, "tcp") || !strcmp(name, "udp") || !strcmp(name, "rawip") ||
+           !strcmp(name, "arp");
+}
+
 /* The driver's answer to an ioctl sent down to it (as I_STR's ic_cmd with
  * its data at buf, room bytes of it; or, room -1, a transparent one whose
  * argument is buf): the ioctl's result or an error, *len what the data
@@ -1697,6 +1676,11 @@ static int32_t driver_ioctl(provider *p, uint32_t cmd, gaddr buf, int32_t room, 
         return sad_ioctl(cmd, buf);
     if (room >= 0 && (cmd == ND_GET || cmd == ND_SET))
         return nd_ioctl(s, cmd, buf, room, len);
+    if (ot_ipif_sioc(cmd) && (inet_driver(s->driver) || (s->drv == D_OTHER && find_module(s, "ipm") >= 0))) {
+        int32_t r = ot_ipif_ioctl(cmd, buf, room, len);
+        LOGF(LOG_TRAPS, "OT: socket ioctl %04X on \"%s\" -> %d\n", cmd, s->driver, r);
+        return r;
+    }
     return kEINVALErr; /* no module or driver here takes it */
 }
 
@@ -1704,6 +1688,8 @@ static int32_t driver_ioctl(provider *p, uint32_t cmd, gaddr buf, int32_t room, 
  * ND_SET through OTIoctl): tcp's or udp's, as on a stream of the driver. */
 static int32_t endpoint_nd(const provider *p, uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
 {
+    if ((p->kind == P_TCP || p->kind == P_UDP) && ot_ipif_sioc(cmd))
+        return ot_ipif_ioctl(cmd, buf, room, len); /* IP's, through the transport */
     if ((p->kind != P_TCP && p->kind != P_UDP) || room < 0 || (cmd != ND_GET && cmd != ND_SET))
         return kEINVALErr;
     struct ot_stream t;
@@ -1752,6 +1738,16 @@ void ots_head_event(int i, int what, int32_t arg)
     }
 }
 
+/* ip's or arp's module pushed on a link stream (or popped): an interface
+ * of IP's there, as ifconfig's plumbing made one (IPNetRouter's). */
+static void ip_module(int pi, const char *name, bool pushed)
+{
+    struct ot_stream *s = ot_providers[pi].st;
+    bool arp = !strcmp(name, "arpm");
+    if (s && s->drv == D_OTHER && ot_link_device(s->driver) && (arp || !strcmp(name, "ipm")))
+        ot_link_ip_module(pi, arp, pushed);
+}
+
 /* One STREAMS head ioctl: its result, or a negative error. */
 static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
 {
@@ -1779,10 +1775,12 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
         memmove(s->mods[1], s->mods[0], sizeof s->mods[0] * (size_t)s->nmods);
         snprintf(s->mods[0], NAMESZ, "%s", name);
         s->nmods++;
+        ip_module(pi, name, true);
         return 0;
     case I_POP:
         if (!s->nmods)
             return kEINVALErr;
+        ip_module(pi, s->mods[0], false);
         if (!in_list(known_modules, s->mods[0]))
             ot_kernel_pop(pi);
         memmove(s->mods[0], s->mods[1], sizeof s->mods[0] * (size_t)--s->nmods);
@@ -1920,7 +1918,7 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
             return ot_kernel_strioctl(pi, data);
         int32_t len = (int32_t)rd32(data + 8);
         int32_t r = driver_ioctl(p, sub, rd32(data + 12), len, &len);
-        if (r >= 0 && len >= 0 && (sub == ND_GET || sub == ND_SET))
+        if (r >= 0 && len >= 0 && (sub == ND_GET || sub == ND_SET || ot_ipif_sioc(sub)))
             wr32(data + 8, (uint32_t)len);
         return r;
     }
@@ -1949,6 +1947,10 @@ static int32_t stream_ioctl(provider *p, uint32_t cmd, gaddr data)
             return ot_kernel_ioctl(pi, cmd, data);
         if ((cmd >> 8) != 'A' && s->drv == D_OTHER && ot_link_device(s->driver)) {
             int32_t len = -1; /* the link driver's own (framing, raw mode) */
+            return driver_ioctl(p, cmd, data, -1, &len);
+        }
+        if (ot_ipif_sioc(cmd)) { /* a socket ioctl for IP, its argument the ifreq */
+            int32_t len = -1;
             return driver_ioctl(p, cmd, data, -1, &len);
         }
         return kEINVALErr;
@@ -2139,7 +2141,7 @@ bool ot_endpoint_ioctl(provider *p, uint32_t cmd, gaddr data, int32_t *result)
         } else {
             uint32_t sub = rd32(data);
             int32_t len = (int32_t)rd32(data + 8);
-            if (sub != ND_GET && sub != ND_SET)
+            if (sub != ND_GET && sub != ND_SET && !ot_ipif_sioc(sub))
                 return false;
             *result = endpoint_nd(p, sub, rd32(data + 12), len, &len);
             if (*result >= 0)
@@ -2147,6 +2149,11 @@ bool ot_endpoint_ioctl(provider *p, uint32_t cmd, gaddr data, int32_t *result)
             return true;
         }
     default:
+        if (!ot_kernel_has_chain(i) && ot_ipif_sioc(cmd) && (p->kind == P_TCP || p->kind == P_UDP)) {
+            int32_t len = -1; /* transparent: data points to the ifreq (or rtentry, arpreq) */
+            *result = ot_ipif_ioctl(cmd, data, -1, &len);
+            return true;
+        }
         if (!ot_kernel_has_chain(i) || (cmd >> 8) == 'A')
             return false;
         *result = ot_kernel_ioctl(i, cmd, data);

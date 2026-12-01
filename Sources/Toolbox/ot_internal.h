@@ -404,6 +404,52 @@ int32_t ots_push(int s, const char *name);
  * OTFindPortByDev's. */
 gaddr ot_port_record_named(const char *name);
 
+/* ot_ipif.c: IP's interfaces, routes and ARP entries as this run has
+ * them (the host's, with what programs set over them, and the program's
+ * own: "ipm" pushed on a link stream), and Mentat's socket ioctls ('j')
+ * on them. */
+enum {
+    OT_IFF_UP = 0x1, OT_IFF_BROADCAST = 0x2, OT_IFF_DEBUG = 0x4, OT_IFF_LOOPBACK = 0x8, OT_IFF_POINTOPOINT = 0x10,
+    OT_IFF_NOTRAILERS = 0x20, OT_IFF_RUNNING = 0x40, OT_IFF_NOARP = 0x80, OT_IFF_PROMISC = 0x100,
+    OT_IFF_ALLMULTI = 0x200, OT_IFF_INTELLIGENT = 0x400, OT_IFF_MULTICAST = 0x800, OT_IFF_MULTI_BCAST = 0x1000,
+    OT_IFF_UNNUMBERED = 0x2000, OT_IFF_PRIVATE = 0x8000,
+};
+enum { OT_MAX_IPIFS = 32 }; /* lo0, the host's 16 at most, the programs' own */
+typedef struct {
+    char name[36];
+    uint32_t addr, mask, bcast, dst, flags, mtu, metric, gateway;
+    uint32_t muxid[2];
+    uint8_t mac[6];
+    int port;       /* its link port (ot_link.c), -1 for lo0 */
+    int stream;     /* the link stream ipm is on, -1 for the host's */
+    uint32_t index;
+    bool host;      /* one of the host's adapters */
+    bool changed;   /* a program set something on it */
+} ot_ipif;
+typedef struct {
+    uint32_t dst, mask, src, gw, mtu;
+    const char *type; /* Mentat's IRE type */
+    char ifname[36];
+} ot_iproute;
+typedef struct {
+    char ifname[36];
+    uint32_t addr, flags; /* ATF_* */
+    uint8_t mac[6];
+} ot_iparp;
+void ot_ipif_reset(void);
+int ot_ipif_list(ot_ipif *out, int max);
+int ot_ipif_routes(ot_iproute *out, int max);
+int ot_ipif_arp(ot_iparp *out, int max);
+bool ot_ipif_sioc(uint32_t cmd);
+int32_t ot_ipif_ioctl(uint32_t cmd, gaddr buf, int32_t room, int32_t *len);
+void ot_ipif_plumb(int stream, int port, const char *device, uint32_t mtu, const uint8_t mac[6]);
+void ot_ipif_unplumb(int stream);
+bool ot_ipif_answers(int port, uint32_t addr, bool arp, uint8_t mac[6]);
+bool ot_ipif_port_changed(int port);
+/* ot_link.c: ip's module (ipm) or arp's (arpm) pushed on a link stream or
+ * popped from it. */
+void ot_link_ip_module(int s, bool arp, bool pushed);
+
 /* ot_inet.c: one of the DHCP lease's options on a host interface (tag,
  * its value and length), false if it has none. */
 bool ot_dhcp_option(const char *ifname, uint8_t tag, uint8_t *val, int *len);

@@ -625,63 +625,61 @@ static uint8_t *udp_entries(uint32_t *n_out)
     return t;
 }
 
+/* The interfaces' addresses, as IP has them (ot_ipif.c). */
 static uint8_t *ip_addrs(uint32_t *n_out)
 {
-    ot_ifinfo ifs[8];
-    int nif = ot_host_interfaces(ifs, 8);
-    uint8_t *t = bb_malloc(9 * IP_ADDR_ENTRY, BB_BYTES);
+    ot_ipif ifs[OT_MAX_IPIFS];
+    int nif = ot_ipif_list(ifs, OT_MAX_IPIFS);
+    uint8_t *t = bb_malloc((size_t)(nif > 0 ? nif : 1) * IP_ADDR_ENTRY, BB_BYTES);
     uint32_t n = 0;
-    for (int i = -1; t && i < nif; i++) {
+    for (int i = 0; t && i < nif; i++) {
+        const ot_ipif *f = &ifs[i];
+        if (!f->addr)
+            continue;
         uint8_t *e = t + n * IP_ADDR_ENTRY;
         memset(e, 0, IP_ADDR_ENTRY);
-        uint32_t addr = i < 0 ? 0x7F000001 : ifs[i].addr, mask = i < 0 ? 0xFF000000 : ifs[i].mask;
-        if (i >= 0 && !addr)
-            continue;
-        char name[16];
-        snprintf(name, sizeof name, i < 0 ? "lo0" : "enet%d", i < 0 ? 0 : (int)n - 1);
-        octet(e, name);
-        be32(e + 36, addr);
-        be32(e + 40, mask);
+        octet(e, f->name);
+        be32(e + 36, f->addr);
+        be32(e + 40, f->mask);
         be32(e + 44, 1);
         be32(e + 48, 65535);
-        be32(e + 52, i < 0 ? 8232 : (ifs[i].mtu ? ifs[i].mtu : 1500)); /* ae_mtu */
-        be32(e + 60, i < 0 ? 0 : (ifs[i].bcast ? ifs[i].bcast : (addr | ~mask)));
-        be32(e + 68, i < 0 ? 0x8 /* loopback */ : 0x2 /* broadcast */ | 0x1 /* up */);
-        be32(e + 84, addr & mask);
-        be32(e + 88, (uint32_t)__builtin_popcount(mask));
-        be32(e + 92, addr);
+        be32(e + 52, f->mtu); /* ae_mtu */
+        be32(e + 60, (f->flags & OT_IFF_BROADCAST) ? f->bcast : 0);
+        be32(e + 64, f->dst);
+        be32(e + 68, f->flags);
+        be32(e + 84, f->addr & f->mask);
+        be32(e + 88, (uint32_t)__builtin_popcount(f->mask));
+        be32(e + 92, f->addr);
         n++;
     }
     *n_out = n;
     return t;
 }
 
+/* IP's routes (ot_ipif.c): the networks it is on directly, and the routes
+ * through a gateway (the host's default, the ones programs added). */
 static uint8_t *ip_routes(uint32_t *n_out)
 {
-    ot_ifinfo e0;
-    uint8_t *t = bb_malloc(3 * IP_ROUTE_ENTRY, BB_BYTES);
+    ot_iproute r[64];
+    int nr = ot_ipif_routes(r, 64);
+    uint8_t *t = bb_malloc((size_t)(nr > 0 ? nr : 1) * IP_ROUTE_ENTRY, BB_BYTES);
     uint32_t n = 0;
-    if (t && ot_primary_interface(&e0) && e0.addr) {
-        struct { uint32_t dest, mask, hop; int type; } r[2] = {
-            { e0.addr & e0.mask, e0.mask, e0.addr, 3 /* direct */ },
-            { 0, 0, e0.gateway, 4 /* indirect */ },
-        };
-        for (int k = 0; k < 2; k++) {
-            if (k == 1 && !e0.gateway)
-                continue;
-            uint8_t *e = t + n * IP_ROUTE_ENTRY;
-            memset(e, 0, IP_ROUTE_ENTRY);
-            be32(e, r[k].dest);
-            octet(e + 4, "enet0");
-            be32(e + 40, 1);
-            be32(e + 56, r[k].hop);
-            be32(e + 60, (uint32_t)r[k].type);
-            be32(e + 64, 2 /* local */);
-            be32(e + 72, r[k].mask);
-            be32(e + 80, e0.mtu ? e0.mtu : 1500);
-            be32(e + 96, e0.addr);
-            n++;
-        }
+    for (int k = 0; t && k < nr; k++) {
+        bool net = !strcmp(r[k].type, "IRE_RESOLVER"), via = r[k].gw != 0;
+        if (!net && !via)
+            continue; /* local, broadcast, multicast and loopback entries aren't the MIB's routes */
+        uint8_t *e = t + n * IP_ROUTE_ENTRY;
+        memset(e, 0, IP_ROUTE_ENTRY);
+        be32(e, r[k].dst);
+        octet(e + 4, r[k].ifname);
+        be32(e + 40, 1);
+        be32(e + 56, via ? r[k].gw : r[k].src);
+        be32(e + 60, via ? 4 /* indirect */ : 3 /* direct */);
+        be32(e + 64, 2 /* local */);
+        be32(e + 72, r[k].mask);
+        be32(e + 80, r[k].mtu);
+        be32(e + 96, r[k].src);
+        n++;
     }
     *n_out = n;
     return t;

@@ -21,7 +21,12 @@
  * host's): it answers ARP for it and ICMP echo requests to it, so a
  * program that sends frames can ping another run ("loopback IP").  The
  * TCP/IP the programs use stays on the host's sockets; it is not routed
- * over the segment.
+ * over the segment.  The same goes for the addresses of the interfaces
+ * programs make or change (ot_ipif.c): a link stream with ip's module
+ * ("ipm") pushed is one, and IP's answers go back down it.
+ *
+ * "loop" is a loopback Ethernet: never on the segment, every frame sent on
+ * it comes back to each stream on it, the sender's too.
  *
  * DLPI as Mentat's (OpenTransportProtocol.h): style 1, connectionless,
  * addresses the station's 6 bytes and a 2-byte SAP (dl_sap_length -2), a
@@ -90,6 +95,8 @@ enum { AF_8022 = 8200 };
 enum { T_CLTS = 3 };
 
 enum { MAX_LPORTS = 4, MAX_MULTI = 16, MAX_SUBS = 8, MAX_RXQ = 32, MAX_IPMODS = 4 };
+/* The loopback device's port: after the host's adapters' */
+enum { LOOP_PORT = MAX_LPORTS };
 
 typedef struct {
     uint8_t len; /* 2: an Ethernet type (a peer SAP), 5: a SNAP (802.2's 0xAA) */
@@ -118,6 +125,7 @@ typedef struct {
     uint32_t framing;
     uint8_t nrx;      /* an endpoint's frames waiting */
     rxframe rx[MAX_RXQ];
+    bool ipm, arpm;   /* ip's or arp's module pushed: an interface of IP's (ot_ipif.c) */
 } lnk;
 
 typedef struct {
@@ -128,7 +136,7 @@ typedef struct {
 } lport;
 
 static lnk links[MAX_PROVIDERS];
-static lport lports[MAX_LPORTS];
+static lport lports[MAX_LPORTS + 1];
 static int ip_stream = -1;              /* TCP/IP's link stream, a provider index */
 static char ip_mods[MAX_IPMODS][32];    /* the modules it was built with, or last tried */
 static int nip_mods;
@@ -161,6 +169,8 @@ static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
  * adapters (enet 0, enet1 ...), -1 for none. */
 static int port_of(const char *name)
 {
+    if (!strcmp(name, "loop"))
+        return LOOP_PORT;
     char names[16][36];
     ot_ifinfo infos[16];
     int n = ot_port_interfaces(names, infos, 16);
@@ -172,6 +182,13 @@ static int port_of(const char *name)
 
 static bool port_info(int port, ot_ifinfo *out)
 {
+    if (port == LOOP_PORT) { /* the loopback device: an Ethernet that hears only itself */
+        memset(out, 0, sizeof *out);
+        snprintf(out->name, sizeof out->name, "loop");
+        out->mtu = ETH_MTU;
+        out->up = out->running = true;
+        return true;
+    }
     char names[16][36];
     ot_ifinfo infos[16];
     int n = ot_port_interfaces(names, infos, 16);
@@ -183,7 +200,7 @@ static bool port_info(int port, ot_ifinfo *out)
 
 bool ot_link_device(const char *name)
 {
-    return !strncmp(name, "enet", 4) || !strncmp(name, "fenet", 5);
+    return !strncmp(name, "enet", 4) || !strncmp(name, "fenet", 5) || !strcmp(name, "loop");
 }
 
 static uint32_t make_sender(void)
@@ -260,6 +277,14 @@ static bool seg_open(void)
     return true;
 }
 
+/* The segment joined for a stream on port that now listens (the loopback
+ * device's never need it). */
+static void seg_want(int port)
+{
+    if (port != LOOP_PORT)
+        seg_open();
+}
+
 static void seg_send(int port, const uint8_t *frame, int n)
 {
     if (!seg_open())
@@ -281,7 +306,7 @@ static void seg_send(int port, const uint8_t *frame, int n)
 static bool listening(void)
 {
     for (int i = 0; i < MAX_PROVIDERS; i++)
-        if (links[i].used && (links[i].state == DL_IDLE || links[i].promisc))
+        if (links[i].used && links[i].port != LOOP_PORT && (links[i].state == DL_IDLE || links[i].promisc))
             return true;
     return false;
 }
@@ -409,6 +434,18 @@ static void ok_ack(int s, uint32_t prim)
 static void ip_input(int port, const uint8_t *f, int n);
 static void ep_queue(int s, const uint8_t *f, int n);
 
+/* Whether IP's datagrams on port go up a stream of IP's (TCP/IP's link
+ * stream, or one with ipm pushed) rather than straight to this run's IP. */
+static bool ip_reader(int port)
+{
+    if (port == 0 && ip_stream >= 0 && ot_providers[ip_stream].used)
+        return true;
+    for (int i = 0; i < MAX_PROVIDERS; i++)
+        if (links[i].used && links[i].ipm && links[i].port == port && links[i].state == DL_IDLE)
+            return true;
+    return false;
+}
+
 /* Whether stream l takes a frame for its SAPs. */
 static bool sap_matches(const lnk *l, const frame_info *fi)
 {
@@ -523,7 +560,7 @@ static void dispatch(int port, const uint8_t *f, int n, int from)
             to_stream(i, l, f, n, &fi);
     }
     bool for_us = fi.bcast || !memcmp(fi.dst, station(port), 6);
-    if (from != -2 && for_us && port == 0 && fi.dix && (fi.type == 0x0806 || (fi.type == 0x0800 && ip_stream < 0))) {
+    if (from != -2 && for_us && fi.dix && (fi.type == 0x0806 || (fi.type == 0x0800 && !ip_reader(port)))) {
         ip_input(port, f, n);
         taken = true;
     }
@@ -545,6 +582,15 @@ static void transmit(int port, const uint8_t *f, int n, int from)
         lp->out_ucast++;
     if (!memcmp(f, mirror_mac, 6))
         return; /* a mirrored datagram of the host's sockets' (ot_link_mirror): it has gone */
+    if (port == LOOP_PORT) { /* back in, to every stream on the device, the sender's too */
+        lp->in_octets += (uint32_t)n;
+        if (f[0] & 1)
+            lp->in_nucast++;
+        else
+            lp->in_ucast++;
+        dispatch(port, f, n, from == -2 ? -2 : -1);
+        return;
+    }
     dispatch(port, f, n, from);
     if (memcmp(f, station(port), 6))
         seg_send(port, f, n);
@@ -566,6 +612,18 @@ static uint32_t my_ip(void)
     return addr;
 }
 
+/* Whether this run's IP answers for addr on port (ARP, ICMP echo): an
+ * interface of its that is up there has it (ot_ipif.c), or on the first
+ * port the host's address, unless a program changed that interface;
+ * mac, for ARP, the station address to give. */
+static bool answers(int port, uint32_t addr, bool arp, uint8_t mac[6])
+{
+    memcpy(mac, station(port), 6);
+    if (ot_ipif_answers(port, addr, arp, mac))
+        return true;
+    return port == 0 && addr && addr == my_ip() && !ot_ipif_port_changed(0);
+}
+
 static uint16_t inet_sum(const uint8_t *p, int n)
 {
     uint32_t s = 0;
@@ -578,11 +636,13 @@ static uint16_t inet_sum(const uint8_t *p, int n)
     return (uint16_t)~s;
 }
 
-/* An IP datagram from this run to mac: down TCP/IP's link stream when it
- * has one (its modules see it), else straight out. */
-static void ip_output(int port, const uint8_t *mac, const uint8_t *pkt, int n)
+/* An IP datagram from this run to mac: down the stream of IP's it came up
+ * (via), or TCP/IP's link stream when the port has one (its modules see
+ * it), else straight out. */
+static void ip_output(int port, const uint8_t *mac, const uint8_t *pkt, int n, int via)
 {
-    if (ip_stream >= 0 && ot_providers[ip_stream].used) {
+    int down = via >= 0 ? via : port == 0 ? ip_stream : -1;
+    if (down >= 0 && ot_providers[down].used) {
         uint8_t req[20 + 8];
         be32put(req, DL_UNITDATA_REQ);
         be32put(req + 4, 8);
@@ -590,7 +650,7 @@ static void ip_output(int port, const uint8_t *mac, const uint8_t *pkt, int n)
         be32put(req + 12, 0);
         be32put(req + 16, 0);
         put_addr(req + 20, mac, 0x0800);
-        ots_send_down(ip_stream, req, sizeof req, pkt, n);
+        ots_send_down(down, req, sizeof req, pkt, n);
         return;
     }
     uint8_t f[ETH_MAX];
@@ -598,13 +658,13 @@ static void ip_output(int port, const uint8_t *mac, const uint8_t *pkt, int n)
     transmit(port, f, len, -2);
 }
 
-static void ip_packet(int port, const uint8_t *src_mac, const uint8_t *ip, int n)
+static void ip_packet(int port, const uint8_t *src_mac, const uint8_t *ip, int n, int via)
 {
-    uint32_t me = my_ip();
-    if (n < 20 || (ip[0] >> 4) != 4 || !me)
+    uint8_t mine[6];
+    if (n < 20 || (ip[0] >> 4) != 4)
         return;
     int hl = (ip[0] & 15) * 4, tot = (int)be16get(ip + 2);
-    if (hl < 20 || tot < hl || tot > n || be32get(ip + 16) != me)
+    if (hl < 20 || tot < hl || tot > n || !answers(port, be32get(ip + 16), false, mine))
         return;
     if (ip[9] != 1 || tot - hl < 8 || ip[hl] != 8 /* echo request */)
         return;
@@ -620,7 +680,7 @@ static void ip_packet(int port, const uint8_t *src_mac, const uint8_t *ip, int n
     be16put(r + hl + 2, inet_sum(r + hl, tot - hl));
     ot_mib_link_ip(false, ip, tot);
     ot_mib_link_ip(true, r, tot);
-    ip_output(port, src_mac, r, tot);
+    ip_output(port, src_mac, r, tot, via);
 }
 
 static void ip_input(int port, const uint8_t *f, int n)
@@ -630,9 +690,9 @@ static void ip_input(int port, const uint8_t *f, int n)
         return;
     const uint8_t *p = f + fi.payload;
     if (fi.type == 0x0806) {
-        uint32_t me = my_ip();
-        if (fi.plen < 28 || be16get(p) != 1 || be16get(p + 2) != 0x0800 || be16get(p + 6) != 1 || !me ||
-            be32get(p + 24) != me)
+        uint8_t mac[6];
+        if (fi.plen < 28 || be16get(p) != 1 || be16get(p + 2) != 0x0800 || be16get(p + 6) != 1 ||
+            !answers(port, be32get(p + 24), true, mac))
             return;
         uint8_t r[28];
         be16put(r, 1);
@@ -640,15 +700,15 @@ static void ip_input(int port, const uint8_t *f, int n)
         r[4] = 6;
         r[5] = 4;
         be16put(r + 6, 2); /* reply */
-        memcpy(r + 8, station(port), 6);
-        be32put(r + 14, me);
+        memcpy(r + 8, mac, 6);
+        memcpy(r + 14, p + 24, 4);
         memcpy(r + 18, p + 8, 10);
         uint8_t out[ETH_MIN];
         int len = build(out, port, fi.src, 0x0806, 0x0806, NULL, 0, r, sizeof r);
         transmit(port, out, len, -2);
         return;
     }
-    ip_packet(port, fi.src, p, fi.plen);
+    ip_packet(port, fi.src, p, fi.plen, -1);
 }
 
 /* ---- DLPI requests ---- */
@@ -817,7 +877,7 @@ static void bind_req(int s, lnk *l, const uint8_t *ctl, int32_t clen)
     be32put(a + 20, 0); /* dl_xidtest_flg: TEST and XID go to the user */
     put_addr(a + 24, station(l->port), (uint16_t)sap);
     send_up(s, a, sizeof a, NULL, -1, true);
-    seg_open();
+    seg_want(l->port);
 }
 
 static void subs_bind(int s, lnk *l, const uint8_t *ctl, int32_t clen, bool bind)
@@ -954,7 +1014,7 @@ void ot_link_put(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, i
         else
             error_ack(s, prim, prim == DL_ENABMULTI_REQ ? DL_TOOMANY : DL_NOTENAB, 0);
         if (ok && prim == DL_ENABMULTI_REQ)
-            seg_open();
+            seg_want(l->port);
         break;
     }
     case DL_PROMISCON_REQ:
@@ -975,7 +1035,7 @@ void ot_link_put(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, i
         else
             l->promisc &= (uint8_t)~bit;
         ok_ack(s, prim);
-        seg_open();
+        seg_want(l->port);
         break;
     }
     case DL_UNITDATA_REQ: unitdata(s, l, ctl, clen, data, dlen); break;
@@ -1098,11 +1158,58 @@ void ot_link_close(int s)
     if (s < 0 || s >= MAX_PROVIDERS || !links[s].used)
         return;
     lnk *l = &links[s];
+    if (l->ipm)
+        ot_ipif_unplumb(s);
     for (int k = 0; k < l->nrx; k++)
         bb_free(l->rx[k].frame);
     memset(l, 0, sizeof *l);
     if (s == ip_stream)
         ip_stream = -1;
+}
+
+/* ip's module (ipm) or arp's (arpm) pushed on a raw stream of a link
+ * device, as an interface is plumbed: bound to IP's (or ARP's) type if it
+ * isn't yet, and for ipm an interface of IP's (ot_ipif.c) until it is
+ * popped or the stream closes. */
+void ot_link_ip_module(int s, bool arp, bool pushed)
+{
+    if (s < 0 || s >= MAX_PROVIDERS || !links[s].used || links[s].ep)
+        return;
+    lnk *l = &links[s];
+    if (!pushed) {
+        if (!arp && l->ipm)
+            ot_ipif_unplumb(s);
+        if (arp)
+            l->arpm = false;
+        else
+            l->ipm = false;
+        return;
+    }
+    if (arp)
+        l->arpm = true;
+    else
+        l->ipm = true;
+    if (l->state == DL_UNBOUND) {
+        uint8_t bind[24];
+        memset(bind, 0, sizeof bind);
+        be32put(bind, DL_BIND_REQ);
+        be32put(bind + 4, arp ? 0x0806 : 0x0800);
+        be32put(bind + 12, DL_CLDLS);
+        ots_send_down(s, bind, sizeof bind, NULL, -1);
+    }
+    if (arp)
+        return;
+    ot_ifinfo inf;
+    memset(&inf, 0, sizeof inf);
+    port_info(l->port, &inf);
+    char device[36] = "loop";
+    if (l->port != LOOP_PORT) {
+        char names[16][36];
+        ot_ifinfo infos[16];
+        int n = ot_port_interfaces(names, infos, 16);
+        snprintf(device, sizeof device, "%s", l->port < n ? names[l->port] : "enet");
+    }
+    ot_ipif_plumb(s, l->port, device, inf.mtu, station(l->port));
 }
 
 /* ---- TCP/IP's link stream ---- */
@@ -1111,16 +1218,32 @@ void ot_link_close(int s)
  * is IP's (true: taken). */
 bool ot_link_head_take(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen)
 {
+    if (s >= 0 && s < MAX_PROVIDERS && s != ip_stream && links[s].used && (links[s].ipm || links[s].arpm)) {
+        /* a stream of the program's with ip's module on top: IP's datagrams
+         * to this run's IP, the rest (ARP, acknowledgements) its own */
+        if (!links[s].ipm)
+            return true;
+        if (clen >= 24 && be32get(ctl) == DL_UNITDATA_IND && dlen > 0) {
+            uint32_t soff = be32get(ctl + 16), slen = be32get(ctl + 12);
+            if (soff + 6 <= (uint32_t)clen && slen >= 6)
+                ip_packet(links[s].port, ctl + soff, data, dlen, s);
+        } else if (clen < 0 && dlen > ETH_HDR) {
+            frame_info fi;
+            if (parse(data, dlen, &fi) && fi.dix && fi.type == 0x0800)
+                ip_packet(links[s].port, fi.src, data + fi.payload, fi.plen, s);
+        }
+        return true;
+    }
     if (s != ip_stream || s < 0)
         return false;
     if (clen >= 4 && be32get(ctl) == DL_UNITDATA_IND && dlen > 0 && clen >= 24) {
         uint32_t soff = be32get(ctl + 16), slen = be32get(ctl + 12);
         if (soff + 6 <= (uint32_t)clen && slen >= 6 && memcmp(ctl + soff, mirror_mac, 6))
-            ip_packet(links[s].port, ctl + soff, data, dlen);
+            ip_packet(links[s].port, ctl + soff, data, dlen, -1);
     } else if (clen < 0 && dlen > ETH_HDR) {
         frame_info fi;
         if (parse(data, dlen, &fi) && fi.dix && fi.type == 0x0800 && memcmp(fi.src, mirror_mac, 6))
-            ip_packet(links[s].port, fi.src, data + fi.payload, fi.plen);
+            ip_packet(links[s].port, fi.src, data + fi.payload, fi.plen, -1);
     }
     return true; /* acknowledgements and the rest: IP's own */
 }
@@ -1355,7 +1478,7 @@ bool ot_link_option(provider *p, uint32_t name, const uint8_t *v, uint32_t len)
         l->promisc = x == DL_PROMISC_PHYS ? (PR_PHYS | PR_SAP | PR_MULTI) : x == DL_PROMISC_SAP ? PR_SAP
                    : x == DL_PROMISC_MULTI ? PR_MULTI : 0;
         if (l->promisc)
-            seg_open();
+            seg_want(l->port);
         return true;
     }
     default: return true; /* OPT_RCVPACKETTYPE, OPT_RCVDESTADDR: kept, read when receiving */
@@ -1394,7 +1517,7 @@ static void ep_bind(ppc_cpu *c, provider *p, lnk *l)
         put_8022(ret, station(l->port), sap, l->nsubs ? l->subs[0].b : NULL);
         wr32(ret + 12, 0);
     }
-    seg_open();
+    seg_want(l->port);
     ot_complete(c, p, T_BINDCOMPLETE, kOTNoError, ret);
 }
 
@@ -1626,6 +1749,7 @@ void ot_link_reset(void)
     nip_mods = 0;
     ip_tried = false;
     memset(lports, 0, sizeof lports);
+    ot_ipif_reset();
 }
 
 /* The port record for a module's device number (OTFindPortByDev): the

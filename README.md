@@ -1067,7 +1067,19 @@ Mac's real network: it is a simulated Ethernet shared by the copies of
 Blue Box running on this Mac, so frames one sends another receives, and
 each copy answers pings and ARP for its address on it. Set
 `BLUEBOX_ENET_PORT` to a number to give a group of copies an Ethernet of
-their own.
+their own. A loopback Ethernet, the device "loop", hears only itself:
+every frame a stream sends on it comes back to the streams on it, the
+sender's too, which is handy for trying out a program that speaks DLPI.
+
+Programs that configure IP's interfaces (IPNetRouter's Interfaces and
+Routes windows) work on the copy's own view of the network: an address,
+mask or flags set on an interface, a second interface added on a port
+("enet0:1"), routes and ARP entries are what that program and TCP/IP's
+reports see from then on, and the copy answers pings and ARP for the new
+addresses on the simulated Ethernet, but the Mac's own interfaces and
+routing table are never changed. In IPNetRouter, select the port's row in
+the Interfaces window, click the arrows to make a new interface name,
+type the address and mask and click Add.
 
 IPNetMonitor's Monitor window and IPNetRouter's statistics count what
 passes through their `OTModl$Proxy` module, which they put below IP:
@@ -2064,8 +2076,9 @@ The things a user might expect that aren't there yet, one line each;
 - **Open Transport:** link-level frames go only between copies of Blue
   Box on this Mac (a simulated Ethernet), never onto the real network, so
   IPNetRouter can't route or translate the Mac's own traffic; TCP/IP's
-  settings are the Mac's and can't be changed from a program (PLAN.md's
-  backlog).
+  settings are the Mac's and can't be changed from a program, and the
+  interfaces, routes and ARP entries a program sets are that copy's own
+  (PLAN.md's backlog).
 - **OpenGL:** colour-index mode, accumulation buffers, the imaging subset
   and aglSetFullScreen changing the display's resolution (the backlog).
 

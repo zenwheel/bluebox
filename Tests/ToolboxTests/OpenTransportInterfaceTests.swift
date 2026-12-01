@@ -1,0 +1,491 @@
+import CCore
+import Darwin
+import Foundation
+import Testing
+import Toolbox
+
+extension BlueBox {
+    /// IP's interfaces as the run has them: Mentat's socket ioctls ('j':
+    /// IPNetRouter's for an interface's address, mask and flags, routes and
+    /// ARP entries), the interface a program plumbs by pushing ip's module
+    /// on a link stream, the loopback DLPI device ("loop") the run's IP
+    /// answers ARP and ping on, and OTSessionWatcher's module watching the
+    /// TCP traffic of another program's endpoint.  The host's interfaces are
+    /// never changed.
+    @Suite(.serialized) struct OpenTransportInterfaces {
+        @discardableResult
+        func ot(_ name: String, _ args: UInt32...) -> UInt32 {
+            withUnsafeMutableBytes(of: &g_ppc.gpr) { raw in
+                for (i, a) in args.enumerated() { raw.storeBytes(of: a, toByteOffset: (3 + i) * 4, as: UInt32.self) }
+            }
+            guard let fn = cfm_export_fn(name) else {
+                Issue.record("\(name) is not exported")
+                return 0xFFFF_FFFF
+            }
+            fn(&g_ppc)
+            return g_ppc.gpr.3
+        }
+
+        func err(_ v: UInt32) -> Int32 { Int32(bitPattern: v) }
+        func block(_ n: Int) -> UInt32 {
+            let p = tb_NewPtr(Int32(n), false, true)
+            let q = p != 0 ? p : tb_NewPtr(Int32(n), true, true)
+            #expect(q != 0, "no room for \(n) bytes")
+            return q
+        }
+        func long(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 255), UInt8((v >> 8) & 255), UInt8(v & 255)] }
+        func short(_ v: UInt32) -> [UInt8] { [UInt8((v >> 8) & 255), UInt8(v & 255)] }
+        func cstr(_ s: String) -> UInt32 {
+            let bytes = Array(s.utf8)
+            let p = block(bytes.count + 1)
+            for (i, b) in bytes.enumerated() { wr8(p + UInt32(i), b) }
+            wr8(p + UInt32(bytes.count), 0)
+            return p
+        }
+        func put(_ bytes: [UInt8], at p: UInt32) { for (i, b) in bytes.enumerated() { wr8(p + UInt32(i), b) } }
+        func get(_ p: UInt32, _ n: Int) -> [UInt8] { (0..<UInt32(n)).map { rd8(p + $0) } }
+        func be(_ b: [UInt8], _ at: Int) -> UInt32 {
+            at + 4 <= b.count ? UInt32(b[at]) << 24 | UInt32(b[at + 1]) << 16 | UInt32(b[at + 2]) << 8 | UInt32(b[at + 3]) : 0
+        }
+        func addr(_ s: String) -> UInt32 { UInt32(bigEndian: inet_addr(s)) }
+
+        func setUp(prepare: (() -> Void)? = nil) {
+            setenv("BLUEBOX_ENET_PORT", "\(19960 + getpid() % 400)", 1)
+            launchTestApp(prepare: prepare)
+            _ = initToolbox()
+            #expect(cfm_ppc_cpu())
+        }
+
+        let I_PUSH: UInt32 = 0x4102, I_POP: UInt32 = 0x4103, I_STR: UInt32 = 0x4108, I_NREAD: UInt32 = 0x4101
+        let SIOCADDRT: UInt32 = 0x6A0A, SIOCDELRT: UInt32 = 0x6A0B, SIOCSIFADDR: UInt32 = 0x6A0C
+        let SIOCGIFADDR: UInt32 = 0x6A0D, SIOCSIFFLAGS: UInt32 = 0x6A10, SIOCGIFFLAGS: UInt32 = 0x6A11
+        let SIOCGIFCONF: UInt32 = 0x6A14, SIOCSIFMTU: UInt32 = 0x6A15, SIOCGIFMTU: UInt32 = 0x6A16
+        let SIOCGIFBRDADDR: UInt32 = 0x6A17, SIOCGIFNETMASK: UInt32 = 0x6A19, SIOCSIFNETMASK: UInt32 = 0x6A1A
+        let SIOCSARP: UInt32 = 0x6A1E, SIOCGARP: UInt32 = 0x6A1F, SIOCDARP: UInt32 = 0x6A20, SIOCGIFNUM: UInt32 = 0x6A57
+        let IFF_UP: UInt32 = 0x1, IFF_BROADCAST: UInt32 = 0x2, IFF_LOOPBACK: UInt32 = 0x8, IFF_RUNNING: UInt32 = 0x40
+
+        func open(_ name: String) -> UInt32 {
+            let e = block(4)
+            let s = ot("OTStreamOpen", cstr(name), 0, e)
+            #expect(rd32(e) == 0 && s != 0, "\(name)")
+            return s
+        }
+
+        /// I_STR on a stream: the result, and the data with ic_len as it came back.
+        func strioctl(_ s: UInt32, _ cmd: UInt32, _ data: [UInt8], room: Int = 0) -> (Int32, [UInt8]) {
+            let buf = block(max(room, data.count, 1)), sio = block(16)
+            put(data, at: buf)
+            wr32(sio, cmd); wr32(sio + 4, 0); wr32(sio + 8, UInt32(max(room, data.count))); wr32(sio + 12, buf)
+            let r = err(ot("OTStreamIoctl", s, I_STR, sio))
+            let n = Int(Int32(bitPattern: rd32(sio + 8)))
+            return (r, n > 0 ? get(buf, n) : [])
+        }
+
+        /// An ifreq: the name in 36 bytes, then a sockaddr or a short or long.
+        func ifreq(_ name: String, addr: UInt32? = nil, word: UInt32? = nil, short flags: UInt32? = nil) -> [UInt8] {
+            var r = Array(name.utf8) + [UInt8](repeating: 0, count: 36 - name.utf8.count)
+            if let a = addr { r += short(2) + short(0) + long(a) + [UInt8](repeating: 0, count: 8) }
+            else if let w = word { r += long(w) + [UInt8](repeating: 0, count: 12) }
+            else if let f = flags { r += short(f) + [UInt8](repeating: 0, count: 14) }
+            else { r += [UInt8](repeating: 0, count: 16) }
+            return r
+        }
+
+        func flags(_ s: UInt32, _ name: String) -> UInt32? {
+            let (r, b) = strioctl(s, SIOCGIFFLAGS, ifreq(name))
+            return r == 0 && b.count >= 38 ? UInt32(b[36]) << 8 | UInt32(b[37]) : nil
+        }
+
+        func sockaddr(_ s: UInt32, _ cmd: UInt32, _ name: String) -> UInt32? {
+            let (r, b) = strioctl(s, cmd, ifreq(name))
+            return r == 0 ? be(b, 40) : nil
+        }
+
+        /// The interfaces' names, as SIOCGIFCONF gives them.
+        func names(_ s: UInt32) -> [String] {
+            let (r, b) = strioctl(s, SIOCGIFCONF, [UInt8](repeating: 0, count: 52 * 24), room: 52 * 24)
+            #expect(r == 0 && b.count % 52 == 0)
+            return stride(from: 0, to: b.count, by: 52).map {
+                String(decoding: b[$0..<$0 + 36].prefix { $0 != 0 }, as: UTF8.self)
+            }
+        }
+
+        /// One of ip's named-dispatch reports.
+        func report(_ s: UInt32, _ name: String) -> String {
+            let (r, b) = strioctl(s, 0x6300, Array(name.utf8) + [0], room: 16384)
+            #expect(r == 0, "\(name)")
+            return String(decoding: b.map { $0 == 0 ? 10 : $0 }, as: UTF8.self)
+        }
+
+        // ---- DLPI on a link stream ----
+
+        func strbuf(_ bytes: [UInt8]? = nil, room: Int = 1600) -> UInt32 {
+            let sb = block(12), buf = block(max(room, bytes?.count ?? 0, 1))
+            wr32(sb, UInt32(room))
+            wr32(sb + 4, bytes.map { UInt32($0.count) } ?? 0xFFFF_FFFF)
+            wr32(sb + 8, buf)
+            put(bytes ?? [], at: buf)
+            return sb
+        }
+        func bytes(of sb: UInt32) -> [UInt8]? {
+            let len = Int32(bitPattern: rd32(sb + 4))
+            return len < 0 ? nil : get(rd32(sb + 8), Int(len))
+        }
+        func send(_ s: UInt32, _ ctl: [UInt8]?, _ data: [UInt8]? = nil) {
+            #expect(ot("OTStreamPutMessage", s, ctl.map { strbuf($0) } ?? 0, data.map { strbuf($0) } ?? 0, 0) == 0)
+        }
+        func waiting(_ s: UInt32) -> UInt32 { ot("OTStreamIoctl", s, I_NREAD, block(4)) }
+        func receive(_ s: UInt32) -> (ctl: [UInt8]?, data: [UInt8]?) {
+            guard waiting(s) > 0 else { return (nil, nil) }
+            let c = strbuf(), d = strbuf()
+            #expect(ot("OTStreamGetMessage", s, c, d, block(4)) == 0)
+            return (bytes(of: c), bytes(of: d))
+        }
+        func bind(_ s: UInt32, _ sap: UInt32) -> [UInt8] {
+            send(s, long(0x01) + long(sap) + long(0) + long(2) + long(0) + long(0))
+            let ack = receive(s).ctl ?? []
+            #expect(ack.count == 32 && ack[3] == 0x04, "bind \(sap)")
+            return ack.count == 32 ? Array(ack[24..<30]) : []
+        }
+        func unitdata(_ to: [UInt8]) -> [UInt8] { long(0x07) + long(UInt32(to.count)) + long(20) + long(0) + long(0) + to }
+
+        func checksum(_ b: [UInt8]) -> [UInt8] {
+            var s: UInt32 = 0
+            for i in stride(from: 0, to: b.count - 1, by: 2) { s += UInt32(b[i]) << 8 | UInt32(b[i + 1]) }
+            if b.count & 1 == 1 { s += UInt32(b[b.count - 1]) << 8 }
+            while s >> 16 != 0 { s = (s & 0xFFFF) + (s >> 16) }
+            return short(~s & 0xFFFF)
+        }
+
+        /// An ARP request for target from (mac, ip); the reply's sender's station, if one came.
+        func arp(_ s: UInt32, from mac: [UInt8], _ ip: UInt32, for target: UInt32) -> [UInt8]? {
+            let req = short(1) + short(0x0800) + [6, 4] + short(1) + mac + long(ip) + [UInt8](repeating: 0, count: 6) + long(target)
+            send(s, unitdata([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x08, 0x06]), req)
+            while waiting(s) > 0 {
+                let m = receive(s)
+                if let d = m.data, d.count >= 28, d[7] == 2, be(d, 14) == target { return Array(d[8..<14]) }
+            }
+            return nil
+        }
+
+        /// An ICMP echo request to ip at mac; whether its reply came.
+        func ping(_ s: UInt32, to mac: [UInt8], _ ip: UInt32, from me: UInt32) -> Bool {
+            var icmp: [UInt8] = [8, 0, 0, 0, 0x12, 0x34, 0, 1] + Array("loopback".utf8)
+            icmp.replaceSubrange(2..<4, with: checksum(icmp))
+            var hdr: [UInt8] = [0x45, 0] + short(UInt32(20 + icmp.count)) + [0, 1, 0, 0, 64, 1, 0, 0] + long(me) + long(ip)
+            hdr.replaceSubrange(10..<12, with: checksum(hdr))
+            send(s, unitdata(mac + [0x08, 0x00]), hdr + icmp)
+            while waiting(s) > 0 {
+                let m = receive(s)
+                if let d = m.data, d.count >= 28, d[9] == 1, d[20] == 0, be(d, 12) == ip { return true }
+            }
+            return false
+        }
+
+        // ---- The tests ----
+
+        @Test func socketIoctlsOnIP() {
+            setUp()
+            let ip = open("ip")
+            let all = names(ip)
+            #expect(all.first == "lo0")
+            let (rn, num) = strioctl(ip, SIOCGIFNUM, long(0))
+            #expect(rn == 0 && be(num, 0) == UInt32(all.count))
+            // The loopback: up, its address and mask.
+            #expect(flags(ip, "lo0").map { $0 & (IFF_UP | IFF_LOOPBACK) } == IFF_UP | IFF_LOOPBACK)
+            #expect(sockaddr(ip, SIOCGIFADDR, "lo0") == 0x7F00_0001)
+            #expect(sockaddr(ip, SIOCGIFNETMASK, "lo0") == 0xFF00_0000)
+            // Its MTU, set for the run.
+            #expect(strioctl(ip, SIOCSIFMTU, ifreq("lo0", word: 1500)).0 == 0)
+            let (rm, mtu) = strioctl(ip, SIOCGIFMTU, ifreq("lo0"))
+            #expect(rm == 0 && be(mtu, 36) == 1500)
+            #expect(strioctl(ip, SIOCSIFMTU, ifreq("lo0", word: 20)).0 == -3221)
+            // An interface IP doesn't have: EINVAL (IPNetRouter plumbs one then).
+            #expect(flags(ip, "enet9:3") == nil)
+            #expect(strioctl(ip, SIOCGIFFLAGS, ifreq("enet9:3")).0 == -3221)
+            // The same through a TCP endpoint, transparent (the argument the ifreq).
+            let e = block(4)
+            let ep = ot("OTOpenEndpoint", ot("OTCreateConfiguration", cstr("tcp")), 0, 0, e)
+            #expect(rd32(e) == 0 && ep != 0)
+            let req = block(52)
+            put(ifreq("lo0"), at: req)
+            #expect(ot("OTIoctl", ep, SIOCGIFFLAGS, req) == 0 && rd16(req + 36) & UInt16(IFF_LOOPBACK) != 0)
+            ot("OTCloseProvider", ep)
+            ot("OTStreamClose", ip)
+        }
+
+        @Test func theHostsInterfacesAreOnlyChangedForTheRun() {
+            setUp()
+            let ip = open("ip")
+            guard let name = names(ip).first(where: { $0 != "lo0" }), let was = sockaddr(ip, SIOCGIFNETMASK, name) else {
+                ot("OTStreamClose", ip)
+                return // a host without an adapter TCP/IP is on
+            }
+            // The mask set: the run's IP has it, its report says so, the host's adapter doesn't.
+            #expect(strioctl(ip, SIOCSIFNETMASK, ifreq(name, addr: 0xFFFF_FFF0)).0 == 0)
+            #expect(sockaddr(ip, SIOCGIFNETMASK, name) == 0xFFFF_FFF0)
+            #expect(report(ip, "ip_ipif_status").contains("255.255.255.240"))
+            var hostMasks = [UInt32]()
+            var list: UnsafeMutablePointer<ifaddrs>?
+            if getifaddrs(&list) == 0 {
+                var p = list
+                while let i = p {
+                    if let m = i.pointee.ifa_netmask, i.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_INET) {
+                        hostMasks.append(m.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) })
+                    }
+                    p = i.pointee.ifa_next
+                }
+                freeifaddrs(list)
+            }
+            #expect(hostMasks.contains(was))
+            ot("OTStreamClose", ip)
+        }
+
+        @Test func anInterfacePlumbedOnTheLoopbackDevice() {
+            setUp()
+            let ip = open("ip")
+            // ip's module pushed on a stream of the loopback device: an interface, down.
+            let link = open("loop")
+            #expect(ot("OTStreamIoctl", link, I_PUSH, cstr("ipm")) == 0)
+            #expect(names(ip).contains("loop0"))
+            #expect(flags(ip, "loop0").map { $0 & (IFF_UP | IFF_BROADCAST | IFF_RUNNING) } == IFF_BROADCAST | IFF_RUNNING)
+            // Configured as IPNetRouter does it: flags, mask, address, then up.
+            let me = addr("10.9.8.7"), peer = addr("10.9.8.1")
+            #expect(strioctl(ip, SIOCSIFNETMASK, ifreq("loop0", addr: 0xFFFF_FF00)).0 == 0)
+            #expect(strioctl(ip, SIOCSIFADDR, ifreq("loop0", addr: me)).0 == 0)
+            #expect(sockaddr(ip, SIOCGIFADDR, "loop0") == me)
+            #expect(sockaddr(ip, SIOCGIFBRDADDR, "loop0") == addr("10.9.8.255"))
+            #expect(strioctl(ip, SIOCSIFFLAGS, ifreq("loop0", short: IFF_UP | IFF_BROADCAST)).0 == 0)
+            #expect(flags(ip, "loop0").map { $0 & (IFF_UP | IFF_RUNNING) } == IFF_UP | IFF_RUNNING)
+            let ipif = report(ip, "ip_ipif_status")
+            #expect(ipif.contains("10.9.8.7") && ipif.contains("loop0"))
+            #expect(report(ip, "ip_ire_status").contains("10.9.8.0"))
+            // Another stream on the device: the run's IP answers ARP and ping for the address.
+            let probe = open("loop")
+            let station = bind(probe, 0x0806)
+            #expect(station.count == 6)
+            let mac = arp(probe, from: station, peer, for: me)
+            #expect(mac == station) // the device's one station
+            let pinger = open("loop")
+            _ = bind(pinger, 0x0800)
+            #expect(ping(pinger, to: mac ?? station, me, from: peer))
+            // Down, it answers neither.
+            #expect(strioctl(ip, SIOCSIFFLAGS, ifreq("loop0", short: IFF_BROADCAST)).0 == 0)
+            #expect(arp(probe, from: station, peer, for: me) == nil)
+            #expect(!ping(pinger, to: station, me, from: peer))
+            // A second interface on the device has a name of its own.
+            let link2 = open("loop")
+            #expect(ot("OTStreamIoctl", link2, I_PUSH, cstr("ipm")) == 0)
+            #expect(names(ip).contains("loop0:1"))
+            // Popped, or the stream closed: gone.
+            #expect(ot("OTStreamIoctl", link2, I_POP, 0) == 0)
+            #expect(!names(ip).contains("loop0:1"))
+            ot("OTStreamClose", link)
+            #expect(flags(ip, "loop0") == nil)
+            for s in [link2, probe, pinger, ip] { ot("OTStreamClose", s) }
+        }
+
+        @Test func theLoopbackDeviceHearsItself() {
+            setUp()
+            let a = open("loop"), b = open("loop")
+            send(a, long(0)) // DL_INFO_REQ: an Ethernet, style 1
+            let info = receive(a).ctl ?? []
+            #expect(info.count >= 90 && info[3] == 0x03 && info[19] == 0x04)
+            let station = bind(a, 0x88B5)
+            _ = bind(b, 0x88B5)
+            send(a, unitdata(station + [0x88, 0xB5]), Array("echo".utf8))
+            // Both streams have it, the sender's too: it went nowhere else.
+            #expect(receive(a).data.map { Array($0.prefix(4)) } == Array("echo".utf8))
+            #expect(receive(b).data.map { Array($0.prefix(4)) } == Array("echo".utf8))
+            // Counted both ways.
+            send(a, long(0x34))
+            let stats = receive(a).ctl ?? []
+            #expect(stats.count == 56 && be(stats, 12) > 0 && be(stats, 12 + 24) > 0)
+            for s in [a, b] { ot("OTStreamClose", s) }
+        }
+
+        @Test func routesAndARPEntries() {
+            setUp()
+            let ip = open("ip")
+            let link = open("loop")
+            #expect(ot("OTStreamIoctl", link, I_PUSH, cstr("ipm")) == 0)
+            #expect(strioctl(ip, SIOCSIFADDR, ifreq("loop0", addr: addr("10.9.8.7"))).0 == 0)
+            #expect(strioctl(ip, SIOCSIFNETMASK, ifreq("loop0", addr: 0xFFFF_FF00)).0 == 0)
+            #expect(strioctl(ip, SIOCSIFFLAGS, ifreq("loop0", short: IFF_UP | IFF_BROADCAST)).0 == 0)
+            // A route to a network through a gateway on the interface's (rtentry: Mentat's, the mask at 52).
+            func rtentry(_ dst: String, _ gw: String, _ mask: UInt32, flags: UInt32) -> [UInt8] {
+                var r = [UInt8](repeating: 0, count: 56)
+                r.replaceSubrange(4..<12, with: short(2) + short(0) + long(addr(dst)))
+                r.replaceSubrange(20..<28, with: short(2) + short(0) + long(addr(gw)))
+                r.replaceSubrange(36..<38, with: short(flags))
+                r.replaceSubrange(52..<56, with: long(mask))
+                return r
+            }
+            let route = rtentry("192.168.77.0", "10.9.8.1", 0xFFFF_FF00, flags: 0x3)
+            #expect(strioctl(ip, SIOCADDRT, route).0 == 0)
+            #expect(strioctl(ip, SIOCADDRT, route).0 == -3216) // EEXIST
+            let ire = report(ip, "ip_ire_status")
+            #expect(ire.split(separator: "\n").contains { $0.contains("192.168.77.0") && $0.contains("10.9.8.1") })
+            #expect(strioctl(ip, SIOCDELRT, route).0 == 0)
+            #expect(!report(ip, "ip_ire_status").contains("192.168.77.0"))
+            #expect(strioctl(ip, SIOCDELRT, route).0 == -3202) // ESRCH
+            // A published ARP entry: kept, reported, and answered for on the interface's device.
+            let mac: [UInt8] = [0x02, 0x42, 0x11, 0x22, 0x33, 0x44]
+            var arpreq = short(2) + short(0) + long(addr("10.9.8.50")) + [UInt8](repeating: 0, count: 8)
+            arpreq += short(0) + mac + [UInt8](repeating: 0, count: 8) + long(0x4 | 0x8)
+            #expect(strioctl(ip, SIOCSARP, arpreq).0 == 0)
+            let (rg, got) = strioctl(ip, SIOCGARP, Array(arpreq[0..<16]) + [UInt8](repeating: 0, count: 20))
+            #expect(rg == 0 && got.count == 36 && Array(got[18..<24]) == mac && be(got, 32) & 0xC == 0xC)
+            let arpd = open("arp")
+            #expect(report(arpd, "arp_cache_report").contains("02:42:11:22:33:44"))
+            ot("OTStreamClose", arpd)
+            let probe = open("loop")
+            let station = bind(probe, 0x0806)
+            #expect(arp(probe, from: station, addr("10.9.8.1"), for: addr("10.9.8.50")) == mac)
+            #expect(strioctl(ip, SIOCDARP, arpreq).0 == 0)
+            #expect(strioctl(ip, SIOCGARP, arpreq).0 == -3205) // ENXIO
+            #expect(arp(probe, from: station, addr("10.9.8.1"), for: addr("10.9.8.50")) == nil)
+            for s in [probe, link, ip] { ot("OTStreamClose", s) }
+        }
+
+        // ---- OTSessionWatcher: a program's TCP watched by another's module ----
+
+        /// A TCP connection of the test's (the other program) to a listener
+        /// here: "hello" out, "world" back, then an orderly release.  The
+        /// endpoint is opened after the caller set up what watches it.
+        func talk() {
+            let lfd = socket(AF_INET, SOCK_STREAM, 0)
+            defer { close(lfd) }
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var slen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutablePointer(to: &sa) {
+                $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) {
+                    _ = Darwin.bind(lfd, $0, slen)
+                    _ = listen(lfd, 1)
+                    _ = getsockname(lfd, $0, &slen)
+                }
+            }
+            let port = UInt16(bigEndian: sa.sin_port)
+            let e = block(4)
+            let ep = ot("OTOpenEndpoint", ot("OTCreateConfiguration", cstr("tcp")), 0, 0, e)
+            #expect(rd32(e) == 0 && ep != 0)
+            ot("OTSetBlocking", ep)
+            #expect(ot("OTBind", ep, 0, 0) == 0)
+            let dns = block(260)
+            let alen = ot("OTInitDNSAddress", dns, cstr("127.0.0.1:\(port)"))
+            let call = block(40)
+            wr32(call, alen); wr32(call + 4, alen); wr32(call + 8, dns)
+            #expect(ot("OTConnect", ep, call, 0) == 0)
+            let conn = accept(lfd, nil, nil)
+            #expect(conn >= 0)
+            defer { close(conn) }
+            #expect(ot("OTSnd", ep, cstr("hello"), 5, 0) == 5)
+            var heard = [UInt8](repeating: 0, count: 16)
+            #expect(recv(conn, &heard, 16, 0) == 5)
+            _ = Array("world".utf8).withUnsafeBytes { Darwin.send(conn, $0.baseAddress, 5, 0) }
+            let inb = block(64), flags = block(4)
+            var got: UInt32 = 0
+            for _ in 0..<100 where got < 5 {
+                let n = ot("OTRcv", ep, inb + got, 64 - got, flags)
+                if Int32(bitPattern: n) > 0 { got += n } else { usleep(10_000) }
+            }
+            #expect(got == 5 && get(inb, 5) == Array("world".utf8))
+            #expect(ot("OTSndOrderlyDisconnect", ep) == 0)
+            ot("OTCloseProvider", ep)
+        }
+
+        @Test func modulesOnTCPSeeItsTraffic() {
+            setUp()
+            // A module of the program's that counts what goes each way, autopushed on TCP.
+            let counters = block(16), writes = block(4), reads = block(4)
+            func code(_ words: [UInt32]) -> UInt32 {
+                let c = block(words.count * 4), tv = block(8)
+                for (i, w) in words.enumerated() { wr32(c + UInt32(i * 4), w) }
+                wr32(tv, c)
+                return tv
+            }
+            func native(_ name: String) -> UInt32 { cfm_export_fn(name).map { cfm_native_tvector($0, name) } ?? 0 }
+            func load12(_ a: UInt32) -> [UInt32] { [0x3D80_0000 | (a >> 16), 0x618C_0000 | (a & 0xFFFF)] }
+            func tail(_ name: String) -> [UInt32] { load12(native(name)) + [0x800C_0000, 0x7C09_03A6, 0x4E80_0420] }
+            func count(_ a: UInt32) -> [UInt32] { [0x3D60_0000 | (a >> 16), 0x616B_0000 | (a & 0xFFFF), 0x814B_0000, 0x394A_0001, 0x914B_0000] }
+            let opener = code(count(counters) + [0x3860_0000, 0x4E80_0020]), closer = code(count(counters + 4) + [0x3860_0000, 0x4E80_0020])
+            let mi = block(24)
+            wr16(mi, 9998); wr32(mi + 4, cstr("tally")); wr32(mi + 12, 0xFFFF_FFFF); wr32(mi + 16, 0x10000); wr32(mi + 20, 0x400)
+            let rinit = block(28), winit = block(28)
+            wr32(rinit, code(count(reads) + tail("putnext"))); wr32(rinit + 8, opener); wr32(rinit + 12, closer); wr32(rinit + 20, mi)
+            wr32(winit, code(count(writes) + tail("putnext"))); wr32(winit + 20, mi)
+            let st = block(16), info = block(24)
+            wr32(st, rinit); wr32(st + 4, winit)
+            wr32(info, st); wr32(info + 4, 0x2); wr32(info + 8, 3)
+            #expect(ot_kernel_register("tally", info) >= 0)
+            #expect(ot("OTAPRegisterAutoPushOnTCP", cstr("tally")) == 0)
+            talk()
+            #expect(ot("OTAPUnregisterAutoPushOnTCP", cstr("tally")) == 0)
+            // opened and closed with the endpoint; bind, connect, data and release down, their answers and data up
+            #expect(rd32(counters) == 1 && rd32(counters + 4) == 1)
+            #expect(rd32(writes) >= 4 && rd32(reads) >= 3)
+        }
+
+        /// OTSessionWatcher's own module (its 1.0.1 in the archive) when it is
+        /// there: BLUEBOX_OTSW names the file, else the corpus's copy.
+        static var sessionWatcherModule: String? {
+            let env = ProcessInfo.processInfo.environment["BLUEBOX_OTSW"]
+            let corpus = NSHomeDirectory() + "/VAM/corpus/shareware_apps_o.zip/shareware_apps_o.zip/shareware_apps_o/"
+                + "OTSessionWatcher 1.0.1.sit \u{0192}/OTSessionWatcher 1.0.1/OTSessionWatcher Module"
+            let path = env ?? corpus
+            return FileManager.default.fileExists(atPath: path) ? path : nil
+        }
+
+        /// The watcher (a stream on "nuls" with the module pushed, made the
+        /// watcher by its ioctl, as OTSessionWatcher's window does) gets a
+        /// copy of what goes through the module on another program's TCP
+        /// endpoint it is autopushed on: 'WTCR', the stream, its direction,
+        /// then the copy.
+        @Test(.enabled(if: sessionWatcherModule != nil)) func otSessionWatcherSeesAnotherProgramsTCP() {
+            // the module in the Extensions folder, where its installer put it
+            let ext = testSystemFolder + "/Extensions"
+            defer {
+                for name in ["OTSessionWatcher Module", "._OTSessionWatcher Module"] { unlink(ext + "/" + name) }
+            }
+            setUp {
+                let src = Self.sessionWatcherModule!
+                try? FileManager.default.createDirectory(atPath: ext, withIntermediateDirectories: true)
+                for name in ["OTSessionWatcher Module", "._OTSessionWatcher Module"] {
+                    let from = (src as NSString).deletingLastPathComponent + "/" + name
+                    let to = ext + "/" + name
+                    try? FileManager.default.removeItem(atPath: to)
+                    if FileManager.default.fileExists(atPath: from) { try? FileManager.default.copyItem(atPath: from, toPath: to) }
+                }
+            }
+            let watcher = open("nuls")
+            #expect(ot("OTStreamIoctl", watcher, I_PUSH, cstr("OTSessionWatcher")) == 0)
+            #expect(strioctl(watcher, 0x3600, []).0 >= 0)
+            #expect(ot("OTAPRegisterAutoPushOnTCP", cstr("OTSessionWatcher")) == 0)
+            talk()
+            #expect(ot("OTAPUnregisterAutoPushOnTCP", cstr("OTSessionWatcher")) == 0)
+            // 'WTCR', the watched stream, 1 for a message going down; then a copy of the message
+            var seen = [(stream: UInt32, down: Bool, data: [UInt8])]()
+            while waiting(watcher) > 0 {
+                let m = receive(watcher)
+                guard let c = m.ctl, c.count == 12, be(c, 0) == 0x5754_4352 else { continue }
+                seen.append((be(c, 4), be(c, 8) != 0, m.data ?? []))
+            }
+            // The data each way (1.0.1 copies the data; 2.0 every message, the
+            // primitive first, data as T_DATA_REQ or T_DATA_IND).
+            func carries(_ d: [UInt8], _ text: String, _ prim: UInt32) -> Bool {
+                d == Array(text.utf8) || (be(d, 0) == prim && d.count >= 13 && Array(d.suffix(5)) == Array(text.utf8))
+            }
+            #expect(seen.contains { $0.down && carries($0.data, "hello", 104) })
+            #expect(seen.contains { !$0.down && carries($0.data, "world", 125) })
+            #expect(Set(seen.map { $0.stream }).count == 1)
+            if seen.count > 2 { // 2.0: the connection's primitives too
+                let prims = seen.map { be($0.data, 0) }
+                #expect(prims.contains(101) && prims.contains(102) && prims.contains(123) && prims.contains(109))
+            }
+            ot("OTStreamClose", watcher)
+        }
+    }
+}
