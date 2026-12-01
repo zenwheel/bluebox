@@ -69,7 +69,7 @@ enum { /* q_flag */
 enum { QI_PUTP = 0, QI_SRVP = 4, QI_QOPEN = 8, QI_QCLOSE = 12, QI_QADMIN = 16, QI_MINFO = 20, QINIT_SIZE = 28 };
 enum { MI_IDNUM = 0, MI_IDNAME = 4, MI_MINPSZ = 8, MI_MAXPSZ = 12, MI_HIWAT = 16, MI_LOWAT = 20, MINFO_SIZE = 24 };
 enum { ST_RDINIT = 0, ST_WRINIT = 4, ST_MUXRINIT = 8, ST_MUXWINIT = 12 };
-enum { II_STR = 0, II_FLAGS = 4, II_SQLVL = 8 };
+enum { II_STR = 0, II_FLAGS = 4, II_SQLVL = 8, II_BUDDY = 12, II_REF_LOAD = 16, II_REF_COUNT = 20 };
 enum { kOTModIsDriver = 0x1, kOTModIsModule = 0x2 };
 enum { /* iocblk, copyreq, copyresp */
     IOC_CMD = 0, IOC_CR = 4, IOC_ID = 8, IOC_COUNT = 12, IOC_ERROR = 16, IOC_RVAL = 20, IOCBLK_SIZE = 40,
@@ -1166,9 +1166,25 @@ static bool kmod_start(int m)
     return true;
 }
 
+/* The install_info's ref_count: Open Transport counts the module's open
+ * instances there, and a module may read it (IPNetMonitor's Proxy driver
+ * tells whether its Proxym is below IP by it) or hold a reference of its
+ * own. */
+static void kmod_count(int m, int delta)
+{
+    gaddr info = kmods[m].info;
+    if (!info)
+        return;
+    uint32_t n = rd32(info + II_REF_COUNT);
+    wr32(info + II_REF_COUNT, delta < 0 && n == 0 ? 0 : n + (uint32_t)delta);
+}
+
 static void kmod_release(int m)
 {
-    if (m < 0 || m >= nkmods || --kmods[m].users > 0)
+    if (m < 0 || m >= nkmods)
+        return;
+    kmod_count(m, -1);
+    if (--kmods[m].users > 0)
         return;
     kmods[m].users = 0;
     if ((kmods[m].conn < 0 && !kmods[m].m68k) || !kmods[m].inited)
@@ -1284,6 +1300,7 @@ int32_t ot_kernel_push(int s, const char *name)
     if (below_r)
         wr32(below_r + Q_NEXT, q);
     kmods[m].users++;
+    kmod_count(m, 1);
     uint32_t dev = (uint32_t)s;
     int32_t r = call_open(q, MODOPEN, &dev);
     if (r) {
@@ -1353,6 +1370,7 @@ int32_t ot_kernel_open_driver(int s, const char *name)
     qpairs[pi].mod = (int8_t)m;
     chains[s].drv_mod = (int8_t)m;
     kmods[m].users++;
+    kmod_count(m, 1);
     uint32_t dev = 0;
     int32_t r = call_open(d, CLONEOPEN, &dev);
     if (r) {
@@ -2052,39 +2070,48 @@ static void k_mi_close_detached(ppc_cpu *c)
 static void k_mi_next_ptr(ppc_cpu *c) { RETURN(R(0) ? rd32(R(0) - MIO_SIZE + MIO_NEXT) : 0); }
 static void k_mi_prev_ptr(ppc_cpu *c) { RETURN(R(0) ? rd32(R(0) - MIO_SIZE + MIO_PREV) : 0); }
 
-/* mi_timer_alloc(size): an M_PCSIG message with room for size bytes of
- * the caller's after the timer's header. */
+/* mi_timer_alloc(q, size): an M_PCSIG message with room for size bytes
+ * of the caller's after the timer's header, for q.  (Open Transport's
+ * Mentat took the queue here and mi_timer(mp, msec) without it, as
+ * IPNetMonitor's Proxy calls them; Solaris's later Mentat moved it.) */
 static void k_mi_timer_alloc(ppc_cpu *c)
 {
-    gaddr mp = k_allocb(MTB_SIZE + R(0));
+    gaddr q = R(0);
+    uint32_t size = R(1);
+    gaddr mp = size < 0x10000 ? k_allocb(MTB_SIZE + size) : 0;
     if (mp) {
         set_mtype(mp, M_PCSIG);
         gaddr base = rd32(mp + B_RPTR);
+        wr32(base + MTB_Q, q);
+        wr32(base + MTB_DUE, 0);
+        wr32(base + MTB_STATE, TB_IDLE);
         wr32(mp + B_RPTR, base + MTB_SIZE);
-        wr32(mp + B_WPTR, base + MTB_SIZE + R(0));
+        wr32(mp + B_WPTR, base + MTB_SIZE + size);
     }
     RETURN(mp);
 }
 
-/* mi_timer(q, mp, msec): mp put to q when msec have passed; -1 stops it. */
-static void k_mi_timer(ppc_cpu *c)
+/* mi_timer(mp, msec): mp put to its queue when msec have passed; -1 stops
+ * it. */
+static void timer_set(ppc_cpu *c, gaddr q, gaddr mp, int32_t ms);
+static void k_mi_timer(ppc_cpu *c) { timer_set(c, 0, R(0), (int32_t)R(1)); }
+
+static void timer_set(ppc_cpu *c, gaddr q, gaddr mp, int32_t ms)
 {
-    gaddr q = R(0), mp = R(1);
-    int32_t ms = (int32_t)R(2);
     if (!mp) {
         c->pc = c->lr;
         return;
     }
     gaddr mtb = mtb_of(mp);
     uint32_t st = rd32(mtb + MTB_STATE);
-    if (ms == -1) {
+    if (ms == -1) { /* stopped: whether it was running (mi_timer_cancel's answer) */
         if (st == TB_RUNNING) {
             timer_list(mp, false);
             wr32(mtb + MTB_STATE, TB_IDLE);
         } else if (st == TB_FIRED) {
             wr32(mtb + MTB_STATE, TB_RESCHEDULED); /* in a queue: dropped when it comes */
         }
-        c->pc = c->lr;
+        RETURN(st == TB_RUNNING);
         return;
     }
     if (q)
@@ -2144,13 +2171,7 @@ static void k_mi_timer_free(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void k_mi_timer_stop(ppc_cpu *c)
-{
-    c->gpr[5] = 0xFFFFFFFFu;
-    c->gpr[4] = c->gpr[3];
-    c->gpr[3] = 0;
-    k_mi_timer(c);
-}
+static void k_mi_timer_stop(ppc_cpu *c) { timer_set(c, 0, R(0), -1); }
 
 /* mi_timer_move(q, mp): the timer's expiry goes to q instead. */
 static void k_mi_timer_move(ppc_cpu *c)
@@ -2158,6 +2179,15 @@ static void k_mi_timer_move(ppc_cpu *c)
     if (R(1))
         wr32(mtb_of(R(1)) + MTB_Q, R(0));
     c->pc = c->lr;
+}
+
+/* mi_timer_q_switch(mp, q, new_mp): the timer's expiry goes to q; the
+ * timer, which stays mp here (new_mp is the caller's to free). */
+static void k_mi_timer_q_switch(ppc_cpu *c)
+{
+    if (R(0))
+        wr32(mtb_of(R(0)) + MTB_Q, R(1));
+    RETURN(R(0));
 }
 
 /* mi_mpprintf(mp, fmt, ...): a line appended to the message as Mentat's
@@ -2879,8 +2909,9 @@ static void k_strqset(ppc_cpu *c)
     RETURN(0);
 }
 
-/* OTFindPortByDev(dev): the port of the link stream a module was opened
- * on (a module below IP asks which port it is on). */
+/* OTFindPortByDev(dev): the kernel's record (TPortRecord) of the port of
+ * the link stream a module was opened on (a module below IP asks which
+ * port it is on). */
 static void k_OTFindPortByDev(ppc_cpu *c) { RETURN(ot_link_port_by_dev(R(0))); }
 
 /* OTDebugStr(str), OTDebugBreak(str): the module's message to the log. */
@@ -2914,7 +2945,7 @@ const ppc_export otk_exports[] = {
     { "mi_close_detached", k_mi_close_detached }, { "mi_next_ptr", k_mi_next_ptr }, { "mi_prev_ptr", k_mi_prev_ptr },
     { "mi_timer_alloc", k_mi_timer_alloc }, { "mi_timer", k_mi_timer }, { "mi_timer_valid", k_mi_timer_valid },
     { "mi_timer_free", k_mi_timer_free }, { "mi_timer_stop", k_mi_timer_stop }, { "mi_timer_cancel", k_mi_timer_stop },
-    { "mi_timer_move", k_mi_timer_move }, { "mi_timer_q_switch", k_mi_timer_move },
+    { "mi_timer_move", k_mi_timer_move }, { "mi_timer_q_switch", k_mi_timer_q_switch },
     { "mi_mpprintf", k_mi_mpprintf }, { "mi_mpprintf_nr", k_mi_mpprintf_nr }, { "mi_sprintf", k_mi_sprintf },
     { "mi_strlen", k_mi_strlen }, { "mi_strcmp", k_mi_strcmp }, { "mi_strtol", k_mi_strtol },
     { "mi_offset_param", k_mi_offset_param }, { "mi_offset_paramc", k_mi_offset_paramc },

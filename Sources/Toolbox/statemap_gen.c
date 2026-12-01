@@ -3299,6 +3299,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/mactcp.c", "answers", 256, 158, 0x46bc1fef184fb50a },
     { "Toolbox/mactcp.c", "early", 96, 162, 0xe5beb8e02a78f7b9 },
     { "Toolbox/mactcp.c", "mactcp_reset.booted", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/mactcp.c", "mib_conn", 2048, 0, 0x8966443990a2643c },
     { "Toolbox/mactcp.c", "nanswers", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/mactcp.c", "ops", 8192, 163, 0xcc057ff680c9835c },
     { "Toolbox/mactcp.c", "polling", 1, 0, 0xa6aba2e36699f918 },
@@ -3432,6 +3433,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/opentransport.c", "ot_RcvUData.nocopy_bytes", 65536, 0, 0x55f5b01fe3410cd5 },
     { "Toolbox/opentransport.c", "ot_SndUData.data", 65536, 0, 0x55f5b01fe3410cd5 },
     { "Toolbox/opentransport.c", "ot_providers", 10752, 184, 0xbbba2898ef5425e9 },
+    { "Toolbox/opentransport.c", "raw_ip", 128, 0, 0xbe4250ab90916df6 },
     { "Toolbox/os9_toolbox.c", "bit_saving", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/os9_toolbox.c", "clock_state", 24, 0, 0x7de264eafc6b865d },
     { "Toolbox/os9_toolbox.c", "desk_pixpat", 4, 1, 0x4984645b460455b1 },
@@ -3590,6 +3592,9 @@ const hb_static hb_statics[] = {
     { "Toolbox/ot_link.c", "links", 43520, 211, 0x2d4bf90b7b69f06c },
     { "Toolbox/ot_link.c", "lports", 208, 0, 0xfa4a0186e8c1a8b5 },
     { "Toolbox/ot_link.c", "nip_mods", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/ot_mib.c", "ep_conn", 2048, 0, 0x8966443990a2643c },
+    { "Toolbox/ot_mib.c", "mib", 480, 0, 0xf3703cb67f2bc071 },
+    { "Toolbox/ot_mib.c", "mirror.ident", 2, 0, 0x6fce0cd82d5f48e1 },
     { "Toolbox/ot_netsetup.c", "access_ids", 768, 0, 0xbb002d37e4b8422f },
     { "Toolbox/ot_netsetup.c", "areas", 2240, 0, 0xb2c144581e90d586 },
     { "Toolbox/ot_netsetup.c", "current_area", 4, 0, 0x4984645b460455b1 },
@@ -4336,7 +4341,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2095;
+const unsigned hb_nstatics = 2100;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -4763,6 +4768,7 @@ const char *const hb_shape_lines[] = {
     "0d0fa7f82656c239\tA\t32\tf15456808c897fba",
     "0d25e7863a3741b0\tS\t28\tset@0x00=a6aba2e36699f918;vol@0x04=2f30739a97d4ec61;pan@0x08=2f30739a97d4ec61;ll@0x0c=2f30739a97d4ec61;lr@0x10=2f30739a97d4ec61;rr@0x14=2f30739a97d4ec61;rl@0x18=2f30739a97d4ec61",
     "0d488e10f9ebe7d7\tS\t16\tname@0x00=3f8fbaebd5612a91;addr@0x08=4984645b460455b1;cls@0x0c=71afa73e9abbc280",
+    "0d8b0280193eee31\tA\t51\t4984645b460455b1",
     "0d9f2db0022b7bca\tA\t64\t2f6b0d8065fb2925",
     "0de5f3f48af13be0\tS\t28\tentry@0x00=0235eaff5a564ddf;handler@0x10=4984645b460455b1;refcon@0x14=4984645b460455b1;level@0x18=71afa73e9abbc280;used@0x19=a6aba2e36699f918",
     "0ea09361901e85fd\tS\t16\tu@0x00=55c8c4f595cf5d37;n@0x08=4984645b460455b1;cap@0x0c=4984645b460455b1",
@@ -5524,6 +5530,7 @@ const char *const hb_shape_lines[] = {
     "88def8640f2db5f1\tS\t80\tpts@0x00=cc57a07a364062c1;vsets@0x08=85452c6a71dea21e;fsets@0x10=85452c6a71dea21e;nverts@0x18=4984645b460455b1;nfaces@0x1c=4984645b460455b1;nidx@0x20=4984645b460455b1;fcount@0x28=85452c6a71dea21e;fidx@0x30=85452c6a71dea21e;set@0x38=4984645b460455b1;parts@0x40=cc57a07a364062c1;nparts@0x48=4984645b460455b1",
     "88fbadaafd19510d\tP\t*ctl_info",
     "891808bf164a4ffd\tP\t*cpu68k",
+    "8966443990a2643c\tA\t64\t9c1c325b361bb262",
     "896ed3154e2f4302\tS\t68\tname@0x00=47691214f2152784;init@0x40=4984645b460455b1",
     "899e9f63fbdf6edf\tA\t64\t543ee946135e19cf",
     "89a81acf31f79253\tS\t12\tcid@0x00=4984645b460455b1;sig@0x04=4984645b460455b1;cflags@0x08=4984645b460455b1",
@@ -5648,6 +5655,7 @@ const char *const hb_shape_lines[] = {
     "9bce77671a25d79c\tP\t*registration",
     "9bea29f401e8f6c6\tA\t8\td04b2eecb7774ffd",
     "9c147e9606908eaf\tP\t*ot_optstore",
+    "9c1c325b361bb262\tS\t32\tiss@0x00=4984645b460455b1;irs@0x04=4984645b460455b1;snd@0x08=4984645b460455b1;rcv@0x0c=4984645b460455b1;laddr@0x10=4984645b460455b1;raddr@0x14=4984645b460455b1;lport@0x18=6fce0cd82d5f48e1;rport@0x1a=6fce0cd82d5f48e1;estab@0x1c=a6aba2e36699f918",
     "9c83b2489103a2e9\tA\t32\tb5263a3fcc18d56f",
     "9c8812c374e6100f\tS\t220\tused@0x00=a6aba2e36699f918;addr@0x04=4984645b460455b1;name@0x08=b0613d3fcc579e3a;opts@0x28=4dba40748874f193;parent@0xa8=b34e18f570e7c710;kid@0xac=02c74d839bf96c28;nkids@0xcc=b34e18f570e7c710;above@0xd0=a6aba2e36699f918;port@0xd4=4984645b460455b1;flags@0xd8=4984645b460455b1",
     "9c8b38ce289aff1b\tA\t64\te8c60e02c0fb619d",
@@ -5695,6 +5703,7 @@ const char *const hb_shape_lines[] = {
     "a3bb1ea218673811\tP\t*node",
     "a3e0b1650aecd6f1\tA\t9\ta32155925cb48cb9",
     "a411ec5d31aa401b\tA\t64\t8fe61f38e6f66e0a",
+    "a4323128a342b6d7\tA\t33\t4984645b460455b1",
     "a4bb1b865bfff367\tB\tlong\t8\tDW_ATE_signed",
     "a4cd6c4f2d78b6e3\tS\t16\ttop@0x00=7579d81a04189ef3;bottom@0x02=7579d81a04189ef3;n@0x04=b34e18f570e7c710;x@0x08=54fd91d05f1ba302",
     "a4e8762a2d05f276\tA\t20\t4984645b460455b1",
@@ -6194,6 +6203,7 @@ const char *const hb_shape_lines[] = {
     "f315e8befedd766b\tP\t*constant",
     "f326b8788fc3296b\tS\t16\tprotocol@0x00=4984645b460455b1;port@0x04=b34e18f570e7c710;flags@0x08=4984645b460455b1;seed@0x0c=4984645b460455b1",
     "f33d64032a331b34\tA\t99\t4984645b460455b1",
+    "f3703cb67f2bc071\tS\t480\tip@0x00=358775f76f0e5d1f;icmp@0x80=a4323128a342b6d7;tcp@0x0104=0d8b0280193eee31;udp@0x01d0=812f4d8edfa60dfc",
     "f3a2c8839ab8f815\tA\t16\te469e57d5800835b",
     "f3aa2e96cfd2e47e\tP\t*channel",
     "f3d7fa7168c07b85\tA\t8\t2e7b0e5718de4ff0",
@@ -6282,4 +6292,4 @@ const char *const hb_shape_lines[] = {
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
-const unsigned hb_nshape_lines = 1612;
+const unsigned hb_nshape_lines = 1617;

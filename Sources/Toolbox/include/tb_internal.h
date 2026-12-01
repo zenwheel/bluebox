@@ -1126,6 +1126,10 @@ bool cfm_ppc_cpu(void); /* the PowerPC processor, set up when first needed */
  * library, as the tests' modules are; the index, or -1. */
 int ot_kernel_register(const char *name, gaddr install_info);
 void ot_kernel_poll(void);
+/* TCP/IP's counters (ot_mib.c), for the tests: a UDP datagram of the run's
+ * to or from a peer (host order), counted, and mirrored through the
+ * modules below IP as a host socket's datagram is. */
+void ot_mib_test_udp(bool out, uint32_t peer, uint16_t port, const uint8_t *data, uint32_t n);
 void gestalt_powerpc(void);
 void system_vers_refresh(void);
 const char *fm_system_folder_host(void);

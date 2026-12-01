@@ -1049,7 +1049,17 @@ DHCP. These are only read: a program that sets them is told it worked and
 the Mac's network is left alone. The rest of what programs keep there (the
 modules to load below IP, AppleTalk's and Remote Access's settings, new
 configurations and locations) is kept in Blue Box's System Folder, in
-`Preferences/Blue Box Network Setup`, for the next program.
+`Preferences/Blue Box Network Setup`, for the next program. Open Transport
+1's own file, `Preferences/TCP/IP Preferences`, is kept beside it as Mac
+OS 8.5 kept it, for programs that read or change that file instead.
+
+Programs that ping and trace routes (IPNetMonitor's Ping and Trace Route,
+WhatRoute) send ICMP through Open Transport's raw IP ("rawip") on the
+Mac's own network, with no privileges asked for. Programs that show
+TCP/IP's statistics (IPNetMonitor's TCP Info and Connection List) see
+what Blue Box's TCP/IP has carried for the program: datagrams and
+segments in and out, connections opened and reset, and the connections
+open now.
 
 The Ethernet port ("enet") works for programs that use it directly
 (link-level frames through DLPI, Ethernet endpoints) without touching the
@@ -1064,7 +1074,11 @@ passes through their `OTModl$Proxy` module, which they put below IP:
 put `OTModl$Proxy` in Blue Box's Extensions folder
 (`~/Library/Application Support/Blue Box/Macintosh HD/System
 Folder/Extensions`), as their installers did, and the Monitor counts the
-frames on the simulated Ethernet:
+program's traffic on the Mac's network as it goes through, and the frames
+on the simulated Ethernet. Choose the Ethernet port marked "built-in" in
+the Monitor (the one TCP/IP runs on); traffic to the Mac itself
+(127.0.0.1, its own address) is not counted, as it never reached a Mac's
+Ethernet either:
 
 ```sh
 cp "IPNetMonitor ƒ/OTModl\$Proxy" "IPNetMonitor ƒ/._OTModl\$Proxy" ~/Library/Application\ Support/Blue\ Box/Macintosh\ HD/System\ Folder/Extensions/

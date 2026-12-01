@@ -30,6 +30,7 @@
 
 #include "forks.h"
 #include "machine.h"
+#include "ot_internal.h"
 #include "tb_internal.h"
 #include "trap.h"
 
@@ -122,6 +123,9 @@ typedef struct {
 
 static mstream streams[MAX_STREAMS];
 static op ops[MAX_OPS];
+/* Each stream's connection as Open Transport's TCP/IP counters see it:
+ * MacTCP's traffic is the Mac's TCP/IP's (ot_mib.c). */
+static ot_mib_conn mib_conn[MAX_STREAMS];
 /* Resolver answers whose result procedures are still to be called. */
 static struct {
     gaddr proc, info, userdata;
@@ -390,10 +394,12 @@ static int16_t step_open(op *o, mstream *m)
             m->rport = port;
             m->state = stSynSent;
             int cr = connect(m->fd, (struct sockaddr *)&sa, sizeof sa);
+            ot_mib_tcp(&mib_conn[m - streams], MIB_TCP_CONNECT, NULL, &sa, NULL, 0);
             if (cr < 0 && errno != EINPROGRESS) {
                 int16_t r = errno_result(errno);
                 close_fd(&m->fd);
                 m->state = stClosed;
+                ot_mib_tcp(&mib_conn[m - streams], MIB_TCP_FAILED, NULL, NULL, NULL, 0);
                 return r == connectionDoesntExist ? openFailed : r;
             }
             /* Our end's address is known from the start, as MacTCP had it
@@ -414,6 +420,7 @@ static int16_t step_open(op *o, mstream *m)
         if (err) {
             close_fd(&m->fd);
             m->state = stClosed;
+            ot_mib_tcp(&mib_conn[m - streams], MIB_TCP_FAILED, NULL, NULL, NULL, 0);
             int16_t r = errno_result(err);
             return r == connectionDoesntExist ? openFailed : r;
         }
@@ -472,6 +479,16 @@ static int16_t step_open(op *o, mstream *m)
     m->lport = ntohs(la.sin_port);
     m->state = stEstablished;
     m->told_data = m->told_closing = m->told_term = m->eof = m->reset = false;
+    {
+        struct sockaddr_in ra = inet(m->rhost, m->rport), ours = inet(m->lhost, m->lport);
+        ot_mib_conn *q = &mib_conn[m - streams];
+        if (o->code == TCPActiveOpen) {
+            ot_mib_tcp(q, MIB_TCP_CONNECTED, &ours, &ra, NULL, 0);
+        } else {
+            ot_mib_tcp(q, MIB_TCP_INCOMING, &ours, &ra, NULL, 0);
+            ot_mib_tcp(q, MIB_TCP_ACCEPTED, NULL, NULL, NULL, 0);
+        }
+    }
     wr32(p + TCPOpenPB_remoteHost_off, m->rhost);
     wr16(p + TCPOpenPB_remotePort_off, m->rport);
     wr32(p + TCPOpenPB_localHost_off, m->lhost);
@@ -493,6 +510,8 @@ static int pending_bytes(mstream *m)
             m->eof = true;
         else if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
             m->eof = m->reset = true;
+        if (m->eof)
+            ot_mib_tcp(&mib_conn[m - streams], m->reset ? MIB_TCP_RESET_IN : MIB_TCP_CLOSE_IN, NULL, NULL, NULL, 0);
     }
     return n;
 }
@@ -516,6 +535,7 @@ static int16_t step_receive(op *o, mstream *m)
         if (r <= 0)
             return r == 0 ? connectionClosing : connectionTerminated;
         gput(buf, tmp, (uint32_t)r);
+        ot_mib_tcp(&mib_conn[m - streams], MIB_TCP_RECV, NULL, NULL, tmp, (uint32_t)r);
         wr16(p + TCPReceivePB_rcvBuffLen_off, (uint16_t)r);
         wr8(p + TCPReceivePB_markFlag_off, 0);
         wr8(p + TCPReceivePB_urgentFlag_off, 0);
@@ -534,6 +554,7 @@ static int16_t step_receive(op *o, mstream *m)
         return r == 0 ? connectionClosing : connectionTerminated;
     }
     gput(m->rcvbuf, tmp, (uint32_t)r);
+    ot_mib_tcp(&mib_conn[m - streams], MIB_TCP_RECV, NULL, NULL, tmp, (uint32_t)r);
     bb_free(tmp);
     wr16(rds, (uint16_t)r);
     wr32(rds + 2, m->rcvbuf);
@@ -556,6 +577,7 @@ static int16_t step_send(op *o, mstream *m)
     while (o->sent < total) {
         ssize_t r = send(m->fd, buf + o->sent, total - o->sent, 0);
         if (r > 0) {
+            ot_mib_tcp(&mib_conn[m - streams], MIB_TCP_SEND, NULL, NULL, buf + o->sent, (uint32_t)r);
             o->sent += (uint32_t)r;
             continue;
         }
@@ -584,6 +606,8 @@ static int16_t step_udp_read(op *o, mstream *m)
     }
     m->told_data = false;
     gput(m->rcvbuf, tmp, (uint32_t)r);
+    struct sockaddr_in ours = inet(m->lhost, m->lport);
+    ot_mib_udp(false, &ours, &from, tmp, (uint32_t)r);
     bb_free(tmp);
     wr32(p + UDPR_REMOTEHOST, ntohl(from.sin_addr.s_addr));
     wr16(p + UDPR_REMOTEPORT, ntohs(from.sin_port));
@@ -793,9 +817,12 @@ static int16_t ipp_control(gaddr pb, bool async)
         if (m->fd < 0)
             return connectionDoesntExist;
         shutdown(m->fd, SHUT_WR);
+        ot_mib_tcp(&mib_conn[s], MIB_TCP_CLOSE_OUT, NULL, NULL, NULL, 0);
         m->state = m->eof ? stClosed : stFinWait1;
         return noErr;
     case TCPAbort:
+        if (m->fd >= 0)
+            ot_mib_tcp(&mib_conn[s], MIB_TCP_RESET_OUT, NULL, NULL, NULL, 0);
         fail_ops(s, connectionTerminated);
         close_fd(&m->fd);
         close_fd(&m->lfd);
@@ -810,6 +837,10 @@ static int16_t ipp_control(gaddr pb, bool async)
         uint8_t *buf = wds_gather(rd32(p + UDPS_WDS), &total);
         struct sockaddr_in to = inet(rd32(p + UDPS_REMOTEHOST), rd16(p + UDPS_REMOTEPORT));
         ssize_t r = sendto(m->fd, buf, total, 0, (struct sockaddr *)&to, sizeof to);
+        if (r >= 0) {
+            struct sockaddr_in ours = inet(m->lhost, m->lport);
+            ot_mib_udp(true, &ours, &to, buf, (uint32_t)r);
+        }
         bb_free(buf);
         return r < 0 ? errno_result(errno) : noErr;
     }

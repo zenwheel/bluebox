@@ -55,6 +55,22 @@ extension BlueBox {
             #expect(mm_check_zone(appZone))
         }
 
+        /// A block grown over its grace area, and memory that held a freed
+        /// block's, read as zeros there, not as the fill (IPNetMonitor grew
+        /// a preference over it and showed 0xA5A5A5A5 as a date).
+        @Test func theFillDoesNotOutliveTheGraceArea() {
+            launchTestApp()
+            let p = tb_NewPtr(10, false, false)
+            tb_SetPtrSize(p, 24)
+            #expect(tb_GetPtrSize(p) == 24 && rd8(p + 24) == 0xA5)
+            #expect((10..<24).allSatisfy { rd8(p + UInt32($0)) == 0 })
+            let q = tb_NewPtr(20, false, false)
+            let end = mm_block_end(q)
+            tb_DisposePtr(q)
+            #expect((20..<(end - q)).allSatisfy { rd8(q + $0) != 0xA5 })
+            #expect(mm_check_zone(appZone))
+        }
+
         /// MaxBlock's answer can be had: the header and the grace area are
         /// not counted in it.
         @Test func maxBlockCanBeHad() {

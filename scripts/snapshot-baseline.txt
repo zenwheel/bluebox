@@ -871,10 +871,10 @@ S	Toolbox/events.c	motion_h	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/events.c	motion_v	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/events.c	total_h	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/events.c	total_v	-	-	4	d4952237c72370b5	b34e18f570e7c710
-S	Toolbox/events.c	presses	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/events.c	relative_read	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/events.c	last_relative_ns	-	-	8	adbfac16e43876ac	003ae18bf90d2c1c
 S	Toolbox/events.c	key_presses	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/events.c	presses	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/events.c	qhead	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/events.c	qtail	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/events.c	queue	-	-	1536	d4952237c72370b5	12cf599859bfd615
@@ -1118,6 +1118,7 @@ S	Toolbox/mactcp.c	ops	-	-	8192	575dd7a0b4b7b5f6	cc057ff680c9835c
 S	Toolbox/mactcp.c	early	-	-	96	73128dabf002927c	e5beb8e02a78f7b9
 S	Toolbox/mactcp.c	mactcp_reset.booted	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/mactcp.c	stub	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/mactcp.c	mib_conn	-	-	2048	d4952237c72370b5	8966443990a2643c
 S	Toolbox/mactcp.c	answers	-	-	256	d4952237c72370b5	46bc1fef184fb50a
 S	Toolbox/memmgr.c	nsubzones	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/memmgr.c	subzones	-	-	512	d4952237c72370b5	aabea96803077610
@@ -1235,6 +1236,7 @@ S	Toolbox/opengl.c	scratch.cap	-	-	8	adbfac16e43876ac	abcd60c15ef2d649
 S	Toolbox/opentransport.c	delivering	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/opentransport.c	notifier_depth	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/opentransport.c	ot_providers	-	-	10752	95916fe7c7dfc55d	bbba2898ef5425e9
+S	Toolbox/opentransport.c	raw_ip	-	-	128	d4952237c72370b5	be4250ab90916df6
 S	Toolbox/opentransport.c	nevents	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/opentransport.c	events	-	-	4096	d4952237c72370b5	65a6958b3515793b
 S	Toolbox/opentransport.c	ot_Rcv.nocopy_bytes	-	-	65536	d4952237c72370b5	55f5b01fe3410cd5
@@ -1385,7 +1387,9 @@ S	Toolbox/ot_link.c	lports	-	-	208	d4952237c72370b5	fa4a0186e8c1a8b5
 S	Toolbox/ot_link.c	ip_tried	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/ot_link.c	nip_mods	-	-	4	d4952237c72370b5	b34e18f570e7c710
 S	Toolbox/ot_link.c	ip_mods	-	-	128	d4952237c72370b5	4dba40748874f193
-S	Toolbox/ot_netsetup.c	current_area	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/ot_mib.c	mib	-	-	480	d4952237c72370b5	f3703cb67f2bc071
+S	Toolbox/ot_mib.c	ep_conn	-	-	2048	d4952237c72370b5	8966443990a2643c
+S	Toolbox/ot_mib.c	mirror.ident	-	-	2	d4952237c72370b5	6fce0cd82d5f48e1
 S	Toolbox/ot_netsetup.c	ents	-	-	75264	b0f5e7f6eca058d3	adba2b702ccbb3f7
 S	Toolbox/ot_netsetup.c	areas	-	-	2240	d4952237c72370b5	b2c144581e90d586
 S	Toolbox/ot_netsetup.c	db_open	-	-	16	d4952237c72370b5	c88e0a462c63de85
@@ -1393,6 +1397,7 @@ S	Toolbox/ot_netsetup.c	notifiers	-	-	384	d4952237c72370b5	3bb7477cc0100983
 S	Toolbox/ot_netsetup.c	access_ids	-	-	768	d4952237c72370b5	bb002d37e4b8422f
 S	Toolbox/ot_netsetup.c	loaded	-	-	1	d4952237c72370b5	a6aba2e36699f918
 S	Toolbox/ot_netsetup.c	next_id	-	-	4	d4952237c72370b5	4984645b460455b1
+S	Toolbox/ot_netsetup.c	current_area	-	-	4	d4952237c72370b5	4984645b460455b1
 S	Toolbox/ot_netsetup.c	set_vector.v	-	-	9604	d4952237c72370b5	160ec7c1b95984b5
 S	Toolbox/ot_ports.c	ports	-	-	6912	d4952237c72370b5	c60ff5afab9d8923
 S	Toolbox/ot_ports.c	port_recs	-	-	128	d4952237c72370b5	358775f76f0e5d1f
@@ -2554,6 +2559,7 @@ Y	0d073b89c39ded57	P	*handler_entry
 Y	0d0fa7f82656c239	A	32	f15456808c897fba
 Y	0d25e7863a3741b0	S	28	set@0x00=a6aba2e36699f918;vol@0x04=2f30739a97d4ec61;pan@0x08=2f30739a97d4ec61;ll@0x0c=2f30739a97d4ec61;lr@0x10=2f30739a97d4ec61;rr@0x14=2f30739a97d4ec61;rl@0x18=2f30739a97d4ec61
 Y	0d488e10f9ebe7d7	S	16	name@0x00=3f8fbaebd5612a91;addr@0x08=4984645b460455b1;cls@0x0c=71afa73e9abbc280
+Y	0d8b0280193eee31	A	51	4984645b460455b1
 Y	0d9f2db0022b7bca	A	64	2f6b0d8065fb2925
 Y	0de5f3f48af13be0	S	28	entry@0x00=0235eaff5a564ddf;handler@0x10=4984645b460455b1;refcon@0x14=4984645b460455b1;level@0x18=71afa73e9abbc280;used@0x19=a6aba2e36699f918
 Y	0ea09361901e85fd	S	16	u@0x00=55c8c4f595cf5d37;n@0x08=4984645b460455b1;cap@0x0c=4984645b460455b1
@@ -3315,6 +3321,7 @@ Y	88d2715663e42ce8	P	*qt_vlc_player
 Y	88def8640f2db5f1	S	80	pts@0x00=cc57a07a364062c1;vsets@0x08=85452c6a71dea21e;fsets@0x10=85452c6a71dea21e;nverts@0x18=4984645b460455b1;nfaces@0x1c=4984645b460455b1;nidx@0x20=4984645b460455b1;fcount@0x28=85452c6a71dea21e;fidx@0x30=85452c6a71dea21e;set@0x38=4984645b460455b1;parts@0x40=cc57a07a364062c1;nparts@0x48=4984645b460455b1
 Y	88fbadaafd19510d	P	*ctl_info
 Y	891808bf164a4ffd	P	*cpu68k
+Y	8966443990a2643c	A	64	9c1c325b361bb262
 Y	896ed3154e2f4302	S	68	name@0x00=47691214f2152784;init@0x40=4984645b460455b1
 Y	899e9f63fbdf6edf	A	64	543ee946135e19cf
 Y	89a81acf31f79253	S	12	cid@0x00=4984645b460455b1;sig@0x04=4984645b460455b1;cflags@0x08=4984645b460455b1
@@ -3439,6 +3446,7 @@ Y	9bbd701a070a4bc7	S	20	scratch@0x00=4984645b460455b1;next@0x04=b34e18f570e7c710
 Y	9bce77671a25d79c	P	*registration
 Y	9bea29f401e8f6c6	A	8	d04b2eecb7774ffd
 Y	9c147e9606908eaf	P	*ot_optstore
+Y	9c1c325b361bb262	S	32	iss@0x00=4984645b460455b1;irs@0x04=4984645b460455b1;snd@0x08=4984645b460455b1;rcv@0x0c=4984645b460455b1;laddr@0x10=4984645b460455b1;raddr@0x14=4984645b460455b1;lport@0x18=6fce0cd82d5f48e1;rport@0x1a=6fce0cd82d5f48e1;estab@0x1c=a6aba2e36699f918
 Y	9c83b2489103a2e9	A	32	b5263a3fcc18d56f
 Y	9c8812c374e6100f	S	220	used@0x00=a6aba2e36699f918;addr@0x04=4984645b460455b1;name@0x08=b0613d3fcc579e3a;opts@0x28=4dba40748874f193;parent@0xa8=b34e18f570e7c710;kid@0xac=02c74d839bf96c28;nkids@0xcc=b34e18f570e7c710;above@0xd0=a6aba2e36699f918;port@0xd4=4984645b460455b1;flags@0xd8=4984645b460455b1
 Y	9c8b38ce289aff1b	A	64	e8c60e02c0fb619d
@@ -3486,6 +3494,7 @@ Y	a3a7012d8d651747	S	16	provider@0x00=b34e18f570e7c710;code@0x04=4984645b460455b
 Y	a3bb1ea218673811	P	*node
 Y	a3e0b1650aecd6f1	A	9	a32155925cb48cb9
 Y	a411ec5d31aa401b	A	64	8fe61f38e6f66e0a
+Y	a4323128a342b6d7	A	33	4984645b460455b1
 Y	a4bb1b865bfff367	B	long	8	DW_ATE_signed
 Y	a4cd6c4f2d78b6e3	S	16	top@0x00=7579d81a04189ef3;bottom@0x02=7579d81a04189ef3;n@0x04=b34e18f570e7c710;x@0x08=54fd91d05f1ba302
 Y	a4e8762a2d05f276	A	20	4984645b460455b1
@@ -3985,6 +3994,7 @@ Y	f306ad4d6a90df57	S	8	creator@0x00=4984645b460455b1;id@0x04=b34e18f570e7c710
 Y	f315e8befedd766b	P	*constant
 Y	f326b8788fc3296b	S	16	protocol@0x00=4984645b460455b1;port@0x04=b34e18f570e7c710;flags@0x08=4984645b460455b1;seed@0x0c=4984645b460455b1
 Y	f33d64032a331b34	A	99	4984645b460455b1
+Y	f3703cb67f2bc071	S	480	ip@0x00=358775f76f0e5d1f;icmp@0x80=a4323128a342b6d7;tcp@0x0104=0d8b0280193eee31;udp@0x01d0=812f4d8edfa60dfc
 Y	f3a2c8839ab8f815	A	16	e469e57d5800835b
 Y	f3aa2e96cfd2e47e	P	*channel
 Y	f3d7fa7168c07b85	A	8	2e7b0e5718de4ff0

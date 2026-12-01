@@ -323,6 +323,41 @@ int32_t ots_driver_ioctl(int s, uint32_t cmd, gaddr buf, int32_t room, int32_t *
 void ots_head_flush(int s, int how, int band);
 void ots_head_event(int s, int what, int32_t arg);
 
+/* ot_mib.c: TCP/IP's MIB-II counters, kept for the run's traffic, and
+ * the report a T_OPTMGMT_REQ for them gets.  A connection's numbering and
+ * addresses (host order), for its counts and the frames mirrored. */
+typedef struct {
+    uint32_t iss, irs, snd, rcv, laddr, raddr;
+    uint16_t lport, rport;
+    bool estab;
+} ot_mib_conn;
+enum {
+    MIB_TCP_CONNECT, MIB_TCP_CONNECTED, MIB_TCP_FAILED, MIB_TCP_INCOMING, MIB_TCP_ACCEPTED, MIB_TCP_SEND,
+    MIB_TCP_RECV, MIB_TCP_CLOSE_OUT, MIB_TCP_CLOSE_IN, MIB_TCP_RESET_OUT, MIB_TCP_RESET_IN,
+};
+void ot_mib_reset(void);
+void ot_mib_tcp(ot_mib_conn *q, int what, const struct sockaddr_in *local, const struct sockaddr_in *peer,
+                const uint8_t *data, uint32_t n);
+void ot_mib_udp(bool out, const struct sockaddr_in *local, const struct sockaddr_in *peer, const uint8_t *data,
+                uint32_t n);
+void ot_mib_icmp(bool out, uint32_t peer, const uint8_t *msg, uint32_t n);
+void ot_mib_raw(bool out, uint8_t proto, uint32_t peer, const uint8_t *data, uint32_t n);
+void ot_mib_link_ip(bool out, const uint8_t *ip, int n);
+void ot_mib_tap(provider *p, bool down, uint32_t prim, const struct sockaddr_in *sa, uint32_t word,
+                const uint8_t *data, int32_t dlen);
+void ot_mib_accepted(provider *w, const struct sockaddr_in *peer);
+void ot_mib_forget(provider *p);
+typedef void (*ot_mib_emit)(void *ctx, uint32_t level, uint32_t name, const uint8_t *data, uint32_t len);
+void ot_mib_report(bool ip, bool tcp, bool udp, uint32_t room, ot_mib_emit emit, void *ctx);
+bool ot_mib_level(uint32_t level);
+/* opentransport.c: a raw IP endpoint's protocol ("rawip"), -1 for others. */
+int ot_raw_proto(const provider *p);
+/* ot_link.c: the host's address as this run's IP has it, and a datagram
+ * of the run's TCP/IP (on host sockets) through the modules below IP as a
+ * frame would go, then dropped (out: sent, else received). */
+uint32_t ot_link_my_ip(void);
+void ot_link_mirror(bool out, const uint8_t *ip, int n);
+
 /* ot_config.c: configurations, configurators, control streams. */
 extern const ppc_export otf_exports[];
 extern const unsigned otf_export_count;
@@ -365,7 +400,8 @@ void ots_up(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_
 int32_t ots_send_down(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, int32_t dlen);
 int ots_open_link(const char *driver);
 int32_t ots_push(int s, const char *name);
-/* ot_ports.c: a port's record in guest memory (OTFindPortByDev's). */
+/* ot_ports.c: a port's kernel record (TPortRecord) in guest memory,
+ * OTFindPortByDev's. */
 gaddr ot_port_record_named(const char *name);
 
 /* ot_inet.c: one of the DHCP lease's options on a host interface (tag,

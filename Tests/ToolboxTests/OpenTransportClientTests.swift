@@ -115,11 +115,14 @@ extension BlueBox {
             ot("OTGetTimeStamp", t0)
             machine_skip_time(20_000_000) // headless, the stamps follow the machine's clock
             ot("OTGetTimeStamp", t1)
-            // result = first minus second: the later stamp is named first.
+            // the time between them, the later stamp named first (Apple's samples)...
             #expect(ot("OTSubtractTimeStamps", delta, t1, t0) == delta)
             let us = ot("OTTimeStampInMicroseconds", delta), ms = ot("OTTimeStampInMilliseconds", delta)
             #expect(us >= 20_000 && us < 5_000_000)
             #expect(ms >= 20 && ms < 5_000)
+            // ...or the earlier (IPNetMonitor's Ping)
+            #expect(ot("OTSubtractTimeStamps", delta, t0, t1) == delta)
+            #expect(ot("OTTimeStampInMicroseconds", delta) == us)
             #expect(ot("OTGetClockTimeInSecs") < 60)
             #expect(ot("OTGetTimerTicks") <= tb_TickCount() + 1)
         }

@@ -133,11 +133,14 @@ static void put_stamp(gaddr p, uint64_t t)
     }
 }
 
-/* OTSubtractTimeStamps(result, start, end): result = start - end (the
- * caller names the later stamp first, as Apple's samples do); the result. */
+/* OTSubtractTimeStamps(result, start, end): the time between the two
+ * stamps; the result.  Apple's samples name the later stamp first,
+ * IPNetMonitor's Ping the earlier (its times came out as 1271310 ms, a
+ * negative difference): either way it is the time between them. */
 static void u_SubtractTimeStamps(ppc_cpu *c)
 {
-    put_stamp(R(0), stamp_at(R(1)) - stamp_at(R(2)));
+    uint64_t a = stamp_at(R(1)), b = stamp_at(R(2));
+    put_stamp(R(0), a > b ? a - b : b - a);
     RETURN(R(0));
 }
 

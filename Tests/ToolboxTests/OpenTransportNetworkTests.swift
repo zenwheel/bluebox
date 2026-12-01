@@ -1,5 +1,6 @@
 import CCore
 import Darwin
+import ForkStore
 import Foundation
 import Testing
 import Toolbox
@@ -52,6 +53,8 @@ extension BlueBox {
         func setUp() {
             setenv("BLUEBOX_ENET_PORT", "\(Self.segmentPort)", 1)
             unlink(testSystemFolder + "/Preferences/Blue Box Network Setup")
+            unlink(testSystemFolder + "/Preferences/TCP:IP Preferences")
+            unlink(testSystemFolder + "/Preferences/._TCP:IP Preferences")
             launchTestApp()
             _ = initToolbox()
             #expect(cfm_ppc_cpu())
@@ -586,7 +589,7 @@ extension BlueBox {
             wr32(wq, routine(count(downs) + tail("putnext"))); wr32(wq + 20, mi)
             let stab = block(16)
             wr32(stab, rq); wr32(stab + 4, wq)
-            let ii = block(12)
+            let ii = block(24)
             wr32(ii, stab); wr32(ii + 4, 0x2); wr32(ii + 8, 3)
             #expect(ot_kernel_register("spy", ii) >= 0)
             // TCP/IP's configuration pushes it below IP: the link stream is made with it.
@@ -597,6 +600,7 @@ extension BlueBox {
             ot("OTCfgClosePrefs", acc)
             #expect(ot("OTCfgCommitAreaModifications", db.ref, db.area, rd32(w)) == 0)
             #expect(rd32(counters) == 1 && rd32(downs) >= 1 && rd32(ups) >= 1) // opened; the bind and its ack through it
+            #expect(rd32(ii + 20) == 1) // the install_info's ref_count: one instance open
             // Ping this run over the segment: the request and the reply go through the module.
             let info = block(512)
             if ot("OTInetGetInterfaceInfo", info, 0) == 0, rd32(info) != 0 {
@@ -619,6 +623,297 @@ extension BlueBox {
             ot("OTCfgClosePrefs", acc2)
             #expect(ot("OTCfgCommitAreaModifications", db.ref, db.area, rd32(w)) == 0)
             #expect(rd32(counters + 4) == 1)
+            #expect(rd32(ii + 20) == 0)
+        }
+
+        /// The traffic of the run's TCP/IP on the host's sockets goes
+        /// through the modules below IP as its frames would (a monitor there,
+        /// IPNetMonitor's Proxym, counts it), and no further: nothing of it
+        /// reaches the segment.  Traffic to this host's own addresses doesn't.
+        @Test func hostTrafficGoesThroughTheModulesBelowIP() {
+            setUp()
+            let ups = block(4), downs = block(4)
+            let mi = block(24)
+            wr16(mi, 9997); wr32(mi + 4, cstr("tap")); wr32(mi + 12, 0xFFFF_FFFF); wr32(mi + 16, 0x10000); wr32(mi + 20, 0x400)
+            // each put routine counts the messages it passes on
+            func keeping(_ n: UInt32) -> [UInt32] { count(n) + tail("putnext") }
+            let rq = block(28), wq = block(28)
+            wr32(rq, routine(keeping(ups))); wr32(rq + 8, routine([0x3860_0000, 0x4E80_0020])); wr32(rq + 20, mi)
+            wr32(wq, routine(keeping(downs))); wr32(wq + 20, mi)
+            let stab = block(16), ii = block(24)
+            wr32(stab, rq); wr32(stab + 4, wq)
+            wr32(ii, stab); wr32(ii + 4, 0x2); wr32(ii + 8, 3)
+            #expect(ot_kernel_register("tap", ii) >= 0)
+            let db = openDB(), w = block(4)
+            #expect(ot("OTCfgBeginAreaModifications", db.ref, db.area, w) == 0)
+            let acc = prefs(db, entities(db, rd32(w), "otnc", "tcp4")[0], write: true)
+            #expect(writePref(acc, "crpt", pstr("tap")) == 0)
+            ot("OTCfgClosePrefs", acc)
+            #expect(ot("OTCfgCommitAreaModifications", db.ref, db.area, rd32(w)) == 0)
+            let fd = segmentSocket()
+            defer { close(fd) }
+            let (u, d) = (rd32(ups), rd32(downs))
+            let payload = Array("query".utf8)
+            ot_mib_test_udp(true, 0x0A01_0203, 53, payload, UInt32(payload.count)) // to 10.1.2.3, a DNS query
+            #expect(rd32(downs) == d + 1)
+            ot_mib_test_udp(false, 0x0A01_0203, 53, payload, UInt32(payload.count)) // the answer comes up
+            #expect(rd32(ups) == u + 1)
+            // to this host itself: not through the link
+            ot_mib_test_udp(true, 0x7F00_0001, 53, payload, UInt32(payload.count))
+            #expect(rd32(downs) == d + 1 && rd32(ups) == u + 1)
+            // and none of it on the segment
+            #expect(segmentHear(fd) { $0.count > 14 + 9 && $0[14 + 9] == 17 } == nil)
+            #expect(ot("OTCfgBeginAreaModifications", db.ref, db.area, w) == 0)
+            let acc2 = prefs(db, entities(db, rd32(w), "otnc", "tcp4")[0], write: true)
+            #expect(ot("OTCfgDeletePrefs", acc2, fcc("crpt")) == 0)
+            ot("OTCfgClosePrefs", acc2)
+            #expect(ot("OTCfgCommitAreaModifications", db.ref, db.area, rd32(w)) == 0)
+        }
+
+        // ---- Open Transport 1's TCP/IP Preferences file ----
+
+        typealias Resource = (type: String, id: Int16, name: String, data: [UInt8])
+        var legacyPath: String { testSystemFolder + "/Preferences/TCP:IP Preferences" }
+
+        func legacyFile() -> [Resource]? {
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            guard appledouble_read(legacyPath, &f, &err, err.count) else { return nil }
+            defer { mac_file_free(&f) }
+            #expect(mac_file_type(&f) == fcc("pref") && mac_file_creator(&f) == fcc("ztcp"))
+            var idx = rsrc_index()
+            guard rsrc_parse(f.rsrc, f.rsrc_len, &idx, &err, err.count) else { return nil }
+            defer { rsrc_index_free(&idx) }
+            return (0..<idx.count).map { i in
+                var e = idx.entries[i]
+                let type = String(decoding: long(e.type), as: UTF8.self)
+                let name = withUnsafeBytes(of: &e.name) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+                let p = rsrc_data(f.rsrc, &idx, &e)!
+                return (type, e.id, name, Array(UnsafeBufferPointer(start: p, count: Int(e.data_len))))
+            }
+        }
+
+        /// The file written again with resources a program changed, as the
+        /// Resource Manager would leave it.
+        func writeLegacy(_ res: [Resource]) {
+            var specs: [rsrc_spec] = []
+            var keep: [UnsafeMutableRawPointer] = []
+            for r in res {
+                let n = strdup(r.name)!, d = malloc(max(r.data.count, 1))!
+                d.copyMemory(from: r.data, byteCount: r.data.count)
+                keep += [UnsafeMutableRawPointer(n), d]
+                specs.append(rsrc_spec(type: fcc(r.type), id: r.id, name: n, attrs: 0,
+                                       data: d.assumingMemoryBound(to: UInt8.self), len: UInt32(r.data.count),
+                                       name_len: 0))
+            }
+            defer { keep.forEach { free($0) } }
+            var fork: UnsafeMutablePointer<UInt8>?
+            var len = 0
+            #expect(rsrc_build(specs, specs.count, &fork, &len))
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(legacyPath, &f, &err, err.count))
+            bb_free(f.rsrc)
+            f.rsrc = fork
+            f.rsrc_len = len
+            #expect(appledouble_write(legacyPath, &f, &err, err.count))
+            mac_file_free(&f)
+        }
+
+        func activeTCP(_ db: DB) -> UInt32 {
+            prefs(db, entities(db, db.area, "otnc", "tcp4")[0])
+        }
+
+        /// Open Transport 1's "TCP/IP Preferences" is kept with the database,
+        /// as Mac OS 8.5's Network Setup kept it: written as the database
+        /// changes, and a change a program makes to it taken in.  (IPNetMonitor
+        /// looks there for its module below IP before asking Network Setup;
+        /// not finding it, it said the preferences were "in use".)
+        @Test func tcpipPreferencesFileKeptWithTheDatabase() {
+            setUp()
+            let db = openDB()
+            guard var res = legacyFile() else {
+                Issue.record("no TCP/IP Preferences")
+                return
+            }
+            func find(_ r: [Resource], _ type: String, _ id: Int16) -> Resource? { r.first { $0.type == type && $0.id == id } }
+            #expect(find(res, "ccfg", 1)?.data == [0, 128])
+            #expect(find(res, "cnam", 128)?.name == "Default" && find(res, "cnam", 128)?.data == [])
+            #expect(find(res, "iitf", 128) != nil && find(res, "port", 128) != nil && find(res, "ulvl", 128) != nil)
+            #expect(find(res, "wpos", 128)?.name == "Default window position" && find(res, "pnam", 128) == nil)
+            #expect(find(res, "crpt", 128) == nil)
+            // a module put below IP through Network Setup: in the file too
+            let w = block(4)
+            #expect(ot("OTCfgBeginAreaModifications", db.ref, db.area, w) == 0)
+            let acc = prefs(db, entities(db, rd32(w), "otnc", "tcp4")[0], write: true)
+            #expect(writePref(acc, "crpt", pstr("Proxym") + [0]) == 0)
+            ot("OTCfgClosePrefs", acc)
+            #expect(ot("OTCfgCommitAreaModifications", db.ref, db.area, rd32(w)) == 0)
+            res = legacyFile() ?? []
+            #expect(find(res, "crpt", 128)?.data == pstr("Proxym") + [0])
+            // a program changing the file (OT 1's control panel, or a module's
+            // installer without Network Setup): Network Setup has it next
+            usleep(10_000)
+            writeLegacy(res.map { $0.type == "crpt" ? ($0.type, $0.id, $0.name, pstr("Other")) : $0 })
+            let db2 = openDB()
+            #expect(readPref(activeTCP(db2), "crpt") == pstr("Other"))
+            // ... and one it removes is removed
+            usleep(10_000)
+            writeLegacy((legacyFile() ?? []).filter { $0.type != "crpt" })
+            let db3 = openDB()
+            #expect(readPref(activeTCP(db3), "crpt") == nil)
+            #expect(find(legacyFile() ?? [], "crpt", 128) == nil)
+            // the host's addresses stay the host's whatever the file says
+            #expect(readPref(activeTCP(db3), "iitf") == find(legacyFile() ?? [], "iitf", 128)?.data)
+        }
+
+        // ---- TCP/IP's MIB ----
+
+        func be(_ b: [UInt8], _ at: Int) -> UInt32 {
+            UInt32(b[at]) << 24 | UInt32(b[at + 1]) << 16 | UInt32(b[at + 2]) << 8 | UInt32(b[at + 3])
+        }
+
+        /// The MIB-II groups and tables a T_OPTMGMT_REQ (T_CURRENT, level
+        /// MIB2_IP, name 0) gets from the stream, by level and name.
+        func mib(_ s: UInt32) -> [UInt64: [UInt8]] {
+            send(s, long(108) + long(16) + long(16) + long(0x80) + long(16) + long(0x104) + long(0) + long(0))
+            var out: [UInt64: [UInt8]] = [:]
+            for _ in 0..<64 {
+                guard waiting(s) > 0 else {
+                    Issue.record("no final T_OPTMGMT_ACK")
+                    break
+                }
+                let c = strbuf(room: 64), d = strbuf(room: 8192)
+                #expect(ot("OTStreamGetMessage", s, c, d, block(4)) == 0)
+                let ctl = bytes(of: c) ?? []
+                #expect(ctl.count == 32 && be(ctl, 0) == 131 && be(ctl, 12) == 0x20) // T_OPTMGMT_ACK, T_SUCCESS
+                guard ctl.count == 32, be(ctl, 16) != 0 else { break }
+                let data = bytes(of: d) ?? []
+                #expect(data.count == Int(be(ctl, 16)))
+                out[UInt64(be(ctl, 20)) << 32 | UInt64(be(ctl, 24)), default: []] += data
+            }
+            return out
+        }
+
+        func long(_ b: [UInt8]?, _ at: Int) -> UInt32 { b.map { be($0, at) } ?? 0 }
+
+        /// IP's, ICMP's, TCP's and UDP's counters (ip with tcpm and udpm
+        /// pushed, as IPNetMonitor's TCP Info asks them) count the run's
+        /// traffic, and TCP's connection table has its connections; before,
+        /// the request got T_ERROR_ACK TNOTSUPPORT.
+        @Test func mibCountsTheRunsTraffic() {
+            setUp()
+            let s = open("ip")
+            #expect(ot("OTStreamIoctl", s, 0x4102, cstr("tcpm")) == 0)
+            #expect(ot("OTStreamIoctl", s, 0x4102, cstr("udpm")) == 0)
+            let before = mib(s)
+            let (ip, icmp, tcp, udp): (UInt64, UInt64, UInt64, UInt64) = (0x104 << 32, 0x105 << 32, 0x106 << 32, 0x107 << 32)
+            #expect(before[ip]?.count == 32 * 4 && before[icmp]?.count == 33 * 4)
+            #expect(before[tcp]?.count == 51 * 4 && before[udp]?.count == 4 * 4)
+            #expect(long(before[tcp], 0x30) == 56 && long(before[ip], 0) == 2) // the connection entry's size; not a router
+
+            // a connection to a listener here: 3000 bytes each way
+            let lfd = socket(AF_INET, SOCK_STREAM, 0)
+            defer { close(lfd) }
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var slen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutablePointer(to: &sa) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    _ = Darwin.bind(lfd, $0, slen)
+                    _ = listen(lfd, 1)
+                    _ = getsockname(lfd, $0, &slen)
+                }
+            }
+            let port = UInt16(bigEndian: sa.sin_port)
+            let e = block(4)
+            let ep = ot("OTOpenEndpoint", ot("OTCreateConfiguration", cstr("tcp")), 0, 0, e)
+            #expect(rd32(e) == 0 && ep != 0)
+            ot("OTSetBlocking", ep)
+            #expect(ot("OTBind", ep, 0, 0) == 0)
+            let dns = block(260)
+            let alen = ot("OTInitDNSAddress", dns, cstr("127.0.0.1:\(port)"))
+            let call = block(40)
+            wr32(call, alen); wr32(call + 4, alen); wr32(call + 8, dns)
+            #expect(ot("OTConnect", ep, call, 0) == 0)
+            let conn = accept(lfd, nil, nil)
+            #expect(conn >= 0)
+            defer { close(conn) }
+            let out = block(3000)
+            #expect(ot("OTSnd", ep, out, 3000, 0) == 3000)
+            let reply = [UInt8](repeating: 0x42, count: 3000)
+            _ = reply.withUnsafeBytes { Darwin.send(conn, $0.baseAddress, 3000, 0) }
+            let inb = block(4096), flags = block(4)
+            var got: UInt32 = 0
+            for _ in 0..<50 where got < 3000 {
+                let n = ot("OTRcv", ep, inb, 4096, flags)
+                if Int32(bitPattern: n) > 0 { got += n } else { usleep(10_000) }
+            }
+            #expect(got == 3000)
+            let during = mib(s)
+            #expect(long(during[tcp], 0x10) == long(before[tcp], 0x10) + 1) // tcpActiveOpens
+            #expect(long(during[tcp], 0x20) >= 1)                           // tcpCurrEstab
+            #expect(long(during[tcp], 0x3C) == long(before[tcp], 0x3C) + 3000) // tcpOutDataBytes
+            #expect(long(during[tcp], 0x74) == long(before[tcp], 0x74) + 3000) // tcpInDataInorderBytes
+            #expect(long(during[tcp], 0x24) >= long(before[tcp], 0x24) + 3)    // tcpInSegs: SYN-ACK, data
+            #expect(long(during[ip], 0x08) > long(before[ip], 0x08))           // ipInReceives
+            #expect(long(during[ip], 0x24) > long(before[ip], 0x24))           // ipOutRequests
+            // the connection, established, in TCP's table
+            let table = during[tcp | 13] ?? []
+            let entries = stride(from: 0, to: table.count, by: 56).map { Array(table[$0..<$0 + 56]) }
+            #expect(entries.contains { be($0, 16) == UInt32(port) && be($0, 0) == 5 && be($0, 12) == 0x7F00_0001 })
+            // ip's tables: an address of its own (loopback at least), its interfaces' size
+            #expect((during[ip | 20]?.count ?? 0) >= 96 && (during[ip | 20]?.count ?? 0) % 96 == 0)
+            // an abort: a reset of an established connection
+            #expect(ot("OTSndDisconnect", ep, 0) == 0)
+            let after = mib(s)
+            #expect(long(after[tcp], 0x1C) == long(during[tcp], 0x1C) + 1) // tcpEstabResets
+            #expect(long(after[tcp], 0x34) == long(during[tcp], 0x34) + 1) // tcpOutRsts
+            ot("OTCloseProvider", ep)
+            ot("OTCloseProvider", s)
+        }
+
+        /// Raw IP ("rawip"): ICMP echo to this host and its reply, with the
+        /// IP header as Open Transport gave it (IPNetMonitor's Ping; before,
+        /// a TCP socket stood in and nothing came back), counted by ICMP.
+        @Test func rawIPPingsThisHost() {
+            setUp()
+            let s = open("ip")
+            let before = mib(s)
+            let e = block(4)
+            let ep = ot("OTOpenEndpoint", ot("OTCreateConfiguration", cstr("rawip")), 0, block(40), e)
+            #expect(rd32(e) == 0 && ep != 0)
+            guard ep != 0 else { return }
+            ot("OTSetBlocking", ep)
+            #expect(ot("OTBind", ep, 0, 0) == 0)
+            var icmp: [UInt8] = [8, 0, 0, 0, 0x12, 0x34, 0, 1] + Array("blue box".utf8)
+            icmp.replaceSubrange(2..<4, with: checksum(icmp))
+            let addr = block(16), msg = block(icmp.count)
+            wr16(addr, 2); wr16(addr + 2, 0); wr32(addr + 4, 0x7F00_0001)
+            put(icmp, at: msg)
+            let ud = block(36)
+            wr32(ud, 16); wr32(ud + 4, 16); wr32(ud + 8, addr)
+            wr32(ud + 28, UInt32(icmp.count)); wr32(ud + 32, msg)
+            #expect(ot("OTSndUData", ep, ud) == 0)
+            let rud = block(36), raddr = block(16), rbuf = block(256)
+            wr32(rud, 16); wr32(rud + 8, raddr); wr32(rud + 24, 256); wr32(rud + 32, rbuf)
+            var reply: [UInt8] = []
+            for _ in 0..<20 where reply.isEmpty {
+                if ot("OTRcvUData", ep, rud, block(4)) == 0 { reply = get(rbuf, Int(rd32(rud + 28))) } else { usleep(20_000) }
+            }
+            #expect(reply.count == 20 + icmp.count)
+            if reply.count == 20 + icmp.count {
+                #expect(reply[0] == 0x45 && reply[9] == 1 && be(reply, 0) & 0xFFFF == UInt32(reply.count)) // its length, whole
+                #expect(reply[20] == 0 && Array(reply[24..<26]) == [0x12, 0x34] && Array(reply[28...]) == Array(icmp[8...]))
+                #expect(rd32(raddr + 4) == 0x7F00_0001)
+            }
+            let after = mib(s), icmpGroup: UInt64 = 0x105 << 32
+            #expect(long(after[icmpGroup], 20 * 4) == long(before[icmpGroup], 20 * 4) + 1) // icmpOutEchos
+            #expect(long(after[icmpGroup], 8 * 4) == long(before[icmpGroup], 8 * 4) + 1)   // icmpInEchoReps
+            ot("OTCloseProvider", ep)
+            ot("OTCloseProvider", s)
         }
     }
 }

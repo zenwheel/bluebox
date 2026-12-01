@@ -533,6 +533,8 @@ static void dispatch(int port, const uint8_t *f, int n, int from)
 
 /* A frame sent on port by stream from (-2: this run's IP): to the others
  * here, and onto the segment unless it was for this station alone. */
+static const uint8_t mirror_mac[6] = { 0x06, 0xBB, 'g', 'a', 't', 'e' };
+
 static void transmit(int port, const uint8_t *f, int n, int from)
 {
     lport *lp = &lports[port];
@@ -541,6 +543,8 @@ static void transmit(int port, const uint8_t *f, int n, int from)
         lp->out_nucast++;
     else
         lp->out_ucast++;
+    if (!memcmp(f, mirror_mac, 6))
+        return; /* a mirrored datagram of the host's sockets' (ot_link_mirror): it has gone */
     dispatch(port, f, n, from);
     if (memcmp(f, station(port), 6))
         seg_send(port, f, n);
@@ -614,6 +618,8 @@ static void ip_packet(int port, const uint8_t *src_mac, const uint8_t *ip, int n
     r[hl] = 0;          /* echo reply */
     r[hl + 2] = r[hl + 3] = 0;
     be16put(r + hl + 2, inet_sum(r + hl, tot - hl));
+    ot_mib_link_ip(false, ip, tot);
+    ot_mib_link_ip(true, r, tot);
     ip_output(port, src_mac, r, tot);
 }
 
@@ -1109,14 +1115,61 @@ bool ot_link_head_take(int s, const uint8_t *ctl, int32_t clen, const uint8_t *d
         return false;
     if (clen >= 4 && be32get(ctl) == DL_UNITDATA_IND && dlen > 0 && clen >= 24) {
         uint32_t soff = be32get(ctl + 16), slen = be32get(ctl + 12);
-        if (soff + 6 <= (uint32_t)clen && slen >= 6)
+        if (soff + 6 <= (uint32_t)clen && slen >= 6 && memcmp(ctl + soff, mirror_mac, 6))
             ip_packet(links[s].port, ctl + soff, data, dlen);
     } else if (clen < 0 && dlen > ETH_HDR) {
         frame_info fi;
-        if (parse(data, dlen, &fi) && fi.dix && fi.type == 0x0800)
+        if (parse(data, dlen, &fi) && fi.dix && fi.type == 0x0800 && memcmp(fi.src, mirror_mac, 6))
             ip_packet(links[s].port, fi.src, data + fi.payload, fi.plen);
     }
     return true; /* acknowledgements and the rest: IP's own */
+}
+
+uint32_t ot_link_my_ip(void) { return my_ip(); }
+
+/* The datagrams TCP/IP carries on the host's sockets go through the
+ * modules below IP as their frames would have: down from IP to the
+ * driver, which drops a frame for mirror_mac (the router a Mac would have
+ * sent it to), or up from the driver as one from mirror_mac, which IP at
+ * the top drops.  The port counts them as its traffic either way. */
+void ot_link_mirror(bool out, const uint8_t *ip, int n)
+{
+    if (n <= 0 || n > ETH_MTU)
+        return;
+    int port = ip_stream >= 0 && ot_providers[ip_stream].used ? links[ip_stream].port : 0;
+    lport *lp = &lports[port];
+    if (ip_stream < 0 || !ot_providers[ip_stream].used) {
+        if (out) {
+            lp->out_octets += (uint32_t)(n + ETH_HDR);
+            lp->out_ucast++;
+        } else {
+            lp->in_octets += (uint32_t)(n + ETH_HDR);
+            lp->in_ucast++;
+        }
+        return;
+    }
+    if (out) {
+        uint8_t req[20 + 8];
+        be32put(req, DL_UNITDATA_REQ);
+        be32put(req + 4, 8);
+        be32put(req + 8, 20);
+        be32put(req + 12, 0);
+        be32put(req + 16, 0);
+        put_addr(req + 20, mirror_mac, 0x0800);
+        ots_send_down(ip_stream, req, sizeof req, ip, n);
+        return;
+    }
+    uint8_t f[ETH_MAX];
+    memcpy(f, station(port), 6);
+    memcpy(f + 6, mirror_mac, 6);
+    be16put(f + 12, 0x0800);
+    memcpy(f + ETH_HDR, ip, (size_t)n);
+    frame_info fi;
+    if (!parse(f, n + ETH_HDR, &fi))
+        return;
+    lp->in_octets += (uint32_t)(n + ETH_HDR);
+    lp->in_ucast++;
+    to_stream(ip_stream, &links[ip_stream], f, n + ETH_HDR, &fi);
 }
 
 static void ip_stream_close(void)

@@ -231,8 +231,34 @@ static void guest_cstr(char *out, size_t size, gaddr a)
 }
 
 /* A port's record kept in guest memory for the kernel's calls that hand
- * one back (OTFindPortByDev): made once, kept up to date. */
+ * one back (OTFindPortByDev): the kernel's TPortRecord
+ * (OpenTransportKernel.h: fLink, then pointers to the names, the flags and
+ * the reference, its strings after it), not the client's OTPortRecord.
+ * IPNetMonitor's Proxym hashes fPortName to tell which port it is on.
+ * Made once, kept up to date. */
+enum {
+    TPR_NAME = 4, TPR_MODULE = 8, TPR_RESINFO = 12, TPR_SLOT = 16, TPR_FLAGS = 32, TPR_INFOFLAGS = 36, TPR_CAPS = 40,
+    TPR_REF = 44, TPR_SIZE = 60,
+};
 static gaddr port_recs[MAX_PORTS];
+
+static void put_kernel_port(gaddr rec, const port_t *p)
+{
+    gmemset(rec, 0, kPortRecordSize);
+    gaddr str = rec + TPR_SIZE;
+    gput(str, p->name, (uint32_t)strnlen(p->name, 35));
+    gput(str + 36, p->module, (uint32_t)strnlen(p->module, 31));
+    gput(str + 68, p->resinfo, (uint32_t)strnlen(p->resinfo, 31));
+    gput(str + 100, p->slot, (uint32_t)strnlen(p->slot, 7));
+    wr32(rec + TPR_NAME, str);
+    wr32(rec + TPR_MODULE, str + 36);
+    wr32(rec + TPR_RESINFO, str + 68);
+    wr32(rec + TPR_SLOT, str + 100);
+    wr32(rec + TPR_FLAGS, p->portflags);
+    wr32(rec + TPR_INFOFLAGS, p->infoflags);
+    wr32(rec + TPR_CAPS, p->caps);
+    wr32(rec + TPR_REF, p->ref);
+}
 
 gaddr ot_port_record_named(const char *name)
 {
@@ -244,7 +270,7 @@ gaddr ot_port_record_named(const char *name)
     if (!port_recs[i])
         port_recs[i] = tb_NewPtr(kPortRecordSize, true, true);
     if (port_recs[i])
-        put_port(port_recs[i], p);
+        put_kernel_port(port_recs[i], p);
     return port_recs[i];
 }
 

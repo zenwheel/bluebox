@@ -67,6 +67,7 @@ enum {
     POLLRDNORM = 0x040, POLLRDBAND = 0x080, POLLWRBAND = 0x100,
 };
 enum { T_INFO_REQ = 107, T_ERROR_ACK = 127, T_INFO_ACK = 129, TNOTSUPPORT = 18, T_DATA_REQ = 104, T_EXDATA_REQ = 106 };
+enum { T_OPTMGMT_REQ = 108, T_OPTMGMT_ACK = 131, T_SUCCESS = 0x20, T_CURRENT = 0x80 };
 enum { MAX_QUEUE = 128, MAX_MODS = 8, NAMESZ = 32 };
 
 typedef enum { D_ECHO, D_NULS, D_PIPE, D_TPI, D_SAD, D_OTHER, D_GUEST } drv_kind;
@@ -940,6 +941,55 @@ static uint32_t be32get(const uint8_t *b)
     return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
 }
 
+/* TCP/IP's MIB (ot_mib.c): a T_OPTMGMT_REQ for the current values of
+ * a MIB-II level on ip (with tcpm and udpm pushed for TCP's and UDP's), tcp
+ * or udp is answered with a T_OPTMGMT_ACK a group or table, each module's
+ * after the one above it, then one with an empty option. */
+typedef struct {
+    provider *p;
+} mib_ctx;
+
+static void mib_ack(provider *p, uint32_t level, uint32_t name, const uint8_t *data, uint32_t len)
+{
+    uint8_t ack[32];
+    be32put(ack, T_OPTMGMT_ACK);
+    be32put(ack + 4, 16);
+    be32put(ack + 8, 16);
+    be32put(ack + 12, T_SUCCESS);
+    be32put(ack + 16, len); /* the option: its data's length, level, name, status */
+    be32put(ack + 20, level);
+    be32put(ack + 24, name);
+    be32put(ack + 28, 0);
+    up(p, ack, sizeof ack, data, data && len ? (int32_t)len : -1, 0, false);
+}
+
+static void mib_emit(void *ctx, uint32_t level, uint32_t name, const uint8_t *data, uint32_t len)
+{
+    mib_ack(((mib_ctx *)ctx)->p, level, name, data, len);
+}
+
+static bool mib_request(provider *p, const uint8_t *ctl, int32_t clen)
+{
+    if (clen < 16)
+        return false;
+    uint32_t olen = be32get(ctl + 4), ooff = be32get(ctl + 8), flags = be32get(ctl + 12);
+    if (olen < 12 || ooff > (uint32_t)clen || (uint32_t)clen - ooff < 12 || !(flags & T_CURRENT))
+        return false;
+    uint32_t level = be32get(ctl + ooff + 4), name = be32get(ctl + ooff + 8);
+    if (!ot_mib_level(level))
+        return false;
+    struct ot_stream *s = p->st;
+    bool ip = !strcmp(s->driver, "ip");
+    bool tcp = !strcmp(s->driver, "tcp") || (ip && find_module(s, "tcpm") >= 0);
+    bool udp = !strcmp(s->driver, "udp") || (ip && find_module(s, "udpm") >= 0);
+    if (!ip && !tcp && !udp)
+        return false;
+    mib_ctx ctx = { p };
+    ot_mib_report(ip, tcp, udp, 4096, mib_emit, &ctx);
+    mib_ack(p, level, name, NULL, 0);
+    return true;
+}
+
 /* A transport driver's answer to a TPI request. */
 static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
 {
@@ -970,6 +1020,8 @@ static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
         up(p, ack, sizeof ack, NULL, -1, 0, true);
         return;
     }
+    if (prim == T_OPTMGMT_REQ && mib_request(p, ctl, clen))
+        return;
     uint8_t err[16];
     be32put(err, T_ERROR_ACK);
     be32put(err + 4, prim);

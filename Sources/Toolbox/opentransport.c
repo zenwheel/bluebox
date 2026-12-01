@@ -56,6 +56,7 @@ provider ot_providers[MAX_PROVIDERS];
 BB_HOST static scan_top providers_top; /* the slots that may hold one (tb_internal.h) */
 static int providers_in_use(void) { return scan_top_of(&providers_top, MAX_PROVIDERS); }
 #define providers ot_providers
+static uint16_t raw_ip[MAX_PROVIDERS]; /* a raw IP endpoint's protocol + 1, else 0 (endpoint_socket) */
 static ot_event events[MAX_EVENTS];
 static int nevents;
 static bool delivering;
@@ -88,6 +89,7 @@ int ot_new_provider(provider_kind kind)
             providers[i] = (provider){ .used = true, .kind = kind, .fd = -1, .pending_fd = -1, .state = T_UNBND,
                                        .m68k = ot_from_68k };
             scan_top_use(&providers_top, i, MAX_PROVIDERS);
+            raw_ip[i] = 0;
             if (kind == P_TCP || kind == P_UDP || kind == P_INET_SERVICES)
                 ot_stack_loading(); /* the first use loads TCP/IP, and the registered clients hear of it */
             providers[i].ref = new_ref(i);
@@ -112,6 +114,7 @@ static void close_provider(provider *p)
         ot_kernel_close(i, true); /* the modules on an endpoint's stream */
     if (p->kind == P_ENET)
         ot_link_close(i);
+    ot_mib_forget(p);
     if (p->fd >= 0)
         close(p->fd);
     if (p->pending_fd >= 0)
@@ -155,6 +158,7 @@ void opentransport_reset(void)
     ot_config_reset();
     ot_netsetup_reset();
     ot_link_reset();
+    ot_mib_reset();
 }
 
 /* ---- Notifiers ---- */
@@ -298,6 +302,18 @@ static int32_t errno_result(int e)
     }
 }
 
+/* Raw IP endpoints ("rawip", raw_ip above): datagrams of one IP protocol, the
+ * program's own header after IP's.  ICMP's (ping, traceroute) go through
+ * the host's unprivileged ICMP datagram socket; other protocols would need
+ * a raw socket and root, and fail to open.  What arrives carries its IP
+ * header, as Open Transport's raw IP gave it. */
+
+int ot_raw_proto(const provider *p)
+{
+    int i = (int)(p - providers);
+    return i >= 0 && i < MAX_PROVIDERS && raw_ip[i] ? raw_ip[i] - 1 : -1;
+}
+
 static int make_socket(provider_kind kind)
 {
     int fd = socket(AF_INET, kind == P_UDP ? SOCK_DGRAM : SOCK_STREAM, 0);
@@ -308,6 +324,22 @@ static int make_socket(provider_kind kind)
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+    return fd;
+}
+
+/* The endpoint's host socket, a raw endpoint's for its protocol. */
+static int endpoint_socket(provider *p)
+{
+    int proto = ot_raw_proto(p);
+    if (proto < 0)
+        return make_socket(p->kind);
+    int fd = socket(AF_INET, proto == IPPROTO_ICMP ? SOCK_DGRAM : SOCK_RAW, proto);
+    if (fd < 0) {
+        LOGF(LOG_UNIMPL, "OT: raw IP for protocol %d needs a raw socket the host won't give (%s)\n", proto,
+             strerror(errno));
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     return fd;
 }
 
@@ -360,6 +392,7 @@ static bool wait_fd(provider *p, int fd, short what)
 static void tap(provider *p, bool down, uint32_t prim, const struct sockaddr_in *sa, uint32_t word, const uint8_t *data,
                 int32_t dlen)
 {
+    ot_mib_tap(p, down, prim, sa, word, data, dlen); /* TCP/IP's counters, and the frames below IP */
     if (ot_kernel_has_chain((int)(p - providers)))
         ot_endpoint_tap(p, down, prim, sa, word, data, dlen);
 }
@@ -530,8 +563,15 @@ static int open_endpoint(gaddr cfg, gaddr info, int32_t *err)
         char s[256];
         config_string(cfg, s);
         *err = ota_open(&providers[i], s);
-    } else
-        providers[i].fd = make_socket(kind);
+    } else {
+        char s[256];
+        config_string(cfg, s);
+        bool raw = !strncmp(s, "rawip", 5) && (!s[5] || s[5] == '(' || s[5] == ',' || s[5] == ':');
+        raw_ip[i] = raw ? IPPROTO_ICMP + 1 : 0;
+        if (raw)
+            providers[i].kind = kind = P_UDP;
+        providers[i].fd = endpoint_socket(&providers[i]);
+    }
     if (own ? *err != kOTNoError : providers[i].fd < 0) {
         close_provider(&providers[i]);
         if (!own)
@@ -675,7 +715,23 @@ static void ot_Bind(ppc_cpu *c)
     bool have = req && get_inet(rd32(req + 8), rd32(req + 4), &sa);
     int32_t result = kOTNoError;
     int qlen = req ? (int)rd32(req + 12) : 0;
-    if (have && (sa.sin_port || sa.sin_addr.s_addr)) {
+    int proto = ot_raw_proto(p);
+    if (proto >= 0 && have) { /* a raw endpoint's port is its protocol */
+        int want = ntohs(sa.sin_port);
+        if (want && want < 256 && want != proto) {
+            raw_ip[p - providers] = (uint16_t)(want + 1);
+            int fd = endpoint_socket(p);
+            if (fd >= 0) {
+                close(p->fd);
+                p->fd = fd;
+            } else {
+                raw_ip[p - providers] = (uint16_t)(proto + 1);
+                result = kOTBadAddressErr;
+            }
+        }
+        sa.sin_port = 0;
+    }
+    if (result == kOTNoError && have && (sa.sin_port || sa.sin_addr.s_addr)) {
         int one = 1;
         setsockopt(p->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
         if (bind(p->fd, (struct sockaddr *)&sa, sizeof sa) < 0)
@@ -764,7 +820,7 @@ static void ot_Connect(ppc_cpu *c)
             int32_t ce = p->used ? take_cancel(p) : 0;
             if (ce) { /* the attempt is given up: a fresh socket */
                 close(p->fd);
-                p->fd = make_socket(p->kind);
+                p->fd = endpoint_socket(p);
                 p->state = T_IDLE;
                 p->connecting = p->connected = false;
             }
@@ -878,6 +934,7 @@ static void ot_Accept(ppc_cpu *c)
         if (R(2))
             ot_options_apply(w, R(2) + 12);
     }
+    ot_mib_accepted(w, &w->peer);
     tap(p, true, TPI_CONN_RES, NULL, 1, NULL, -1);
     tap(p, false, TPI_OK_ACK, NULL, TPI_CONN_RES, NULL, -1);
     if (w != p)
@@ -998,6 +1055,9 @@ static void ot_Snd(ppc_cpu *c)
         tap(p, true, sendflags ? TPI_EXDATA_REQ : TPI_DATA_REQ, NULL, (R(3) & T_MORE) ? 1 : 0, sent, (int32_t)done);
         if (sent != gathered)
             bb_free(sent);
+    } else if (done) { /* no modules: TCP/IP's counters alone */
+        ot_mib_tap(p, true, sendflags ? TPI_EXDATA_REQ : TPI_DATA_REQ, NULL, 0, gathered ? gathered : gptr(buf),
+                   (int32_t)done);
     }
     bb_free(gathered);
     if (sendflags)
@@ -1047,6 +1107,9 @@ static void ot_Rcv(ppc_cpu *c)
             tap(p, false, rflags ? TPI_EXDATA_IND : TPI_DATA_IND, NULL, 0, got, (int32_t)r);
             if (got != bounce)
                 bb_free(got);
+        } else if (r > 0) {
+            ot_mib_tap(p, false, rflags ? TPI_EXDATA_IND : TPI_DATA_IND, NULL, 0, bounce ? bounce : gptr(buf),
+                       (int32_t)r);
         }
         if (r > 0 && bounce) { /* the bytes as a chain of OTBuffer */
             gaddr head = ot_buffer_new(bounce, (uint32_t)r);
@@ -1163,7 +1226,7 @@ static void ot_SndDisconnect(ppc_cpu *c)
         setsockopt(p->fd, SOL_SOCKET, SO_LINGER, &l, sizeof l);
         close(p->fd);
     }
-    p->fd = make_socket(p->kind);
+    p->fd = endpoint_socket(p);
     p->state = T_IDLE;
     p->connecting = p->connected = p->eof = p->disconnected = false;
     p->told_connect = p->told_data = p->told_ordrel = p->told_disc = p->heard_ordrel = false;
@@ -1182,7 +1245,7 @@ static void ot_RcvDisconnect(ppc_cpu *c)
         wr32(R(1) + 12, (uint32_t)p->disc_reason);
     if (p->fd >= 0)
         close(p->fd);
-    p->fd = make_socket(p->kind);
+    p->fd = endpoint_socket(p);
     p->state = T_IDLE;
     p->connecting = p->connected = p->eof = p->disconnected = false;
     p->told_connect = p->told_data = p->told_ordrel = p->told_disc = p->heard_ordrel = false;
@@ -1245,8 +1308,13 @@ static void ot_SndUData(ppc_cpu *c)
     ot_options_apply(p, ud + 12); /* per-datagram options (TTL, TOS, broadcast ...) */
     static uint8_t data[65536];
     uint32_t n = ot_data_get(data, rd32(ud + 32), rd32(ud + 28), sizeof data);
+    int proto = ot_raw_proto(p);
+    if (proto >= 0)
+        sa.sin_port = 0;
     ssize_t r = sendto(p->fd, data, n, 0, (struct sockaddr *)&sa, sizeof sa);
-    if (r >= 0)
+    if (r >= 0 && proto >= 0)
+        ot_mib_raw(true, (uint8_t)proto, ntohl(sa.sin_addr.s_addr), data, (uint32_t)r);
+    else if (r >= 0)
         tap(p, true, TPI_UNITDATA_REQ, &sa, 0, data, (int32_t)r);
     RETURN(r < 0 ? (uint32_t)(errno == EAGAIN ? kOTFlowErr : errno_result(errno)) : kOTNoError);
 }
@@ -1267,6 +1335,23 @@ static void ot_RcvUData(ppc_cpu *c)
         ssize_t r = recvfrom(p->fd, nocopy ? (void *)nocopy_bytes : gptr(rd32(ud + 32)),
                              nocopy ? sizeof nocopy_bytes : rd32(ud + 24), 0, (struct sockaddr *)&sa, &len);
         if (r >= 0) {
+            int proto = ot_raw_proto(p);
+            uint8_t *ipb = nocopy ? nocopy_bytes : gptr(rd32(ud + 32));
+            if (proto >= 0 && r >= 20) {
+#ifdef __APPLE__
+                /* the host's raw sockets give the header's length and
+                 * offset in its own order, the length without the header */
+                uint16_t off;
+                memcpy(&off, ipb + 6, 2);
+                ipb[6] = (uint8_t)(off >> 8);
+                ipb[7] = (uint8_t)off;
+#endif
+                ipb[2] = (uint8_t)((uint32_t)r >> 8);
+                ipb[3] = (uint8_t)r;
+                int hl = (ipb[0] & 15) * 4;
+                if (hl <= r)
+                    ot_mib_raw(false, (uint8_t)proto, ntohl(sa.sin_addr.s_addr), ipb + hl, (uint32_t)(r - hl));
+            }
             if (nocopy) {
                 gaddr head = ot_buffer_new(nocopy_bytes, (uint32_t)r);
                 wr32(rd32(ud + 32), head);
@@ -1275,7 +1360,9 @@ static void ot_RcvUData(ppc_cpu *c)
                 wr32(ud + 28, (uint32_t)r);
             }
             netbuf_put_inet(ud, &sa);
-            if (ot_kernel_has_chain((int)(p - providers))) {
+            if (proto < 0 && !ot_kernel_has_chain((int)(p - providers)))
+                ot_mib_tap(p, false, TPI_UNITDATA_IND, &sa, 0, ipb, (int32_t)r);
+            else if (proto < 0) {
                 uint8_t *got = nocopy ? nocopy_bytes : bb_malloc(r ? (size_t)r : 1, BB_BYTES);
                 if (got && !nocopy && r)
                     gget(got, rd32(ud + 32), (uint32_t)r);
@@ -2002,7 +2089,7 @@ void ot_after_resume(void)
         if (p->kind != P_TCP && p->kind != P_UDP)
             continue;
         p->told_listen = p->told_data = p->told_exdata = false;
-        p->fd = make_socket(p->kind);
+        p->fd = endpoint_socket(p);
         if (p->fd < 0) {
             lose_connection(p);
             continue;

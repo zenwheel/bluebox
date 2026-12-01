@@ -26,6 +26,19 @@
  * makes) is kept, in the System Folder's Preferences ("Blue Box Network
  * Setup"), so the next program sees it.
  *
+ * Open Transport 1's own file for TCP/IP, "TCP/IP Preferences" in the
+ * Preferences folder, is kept too, as Mac OS 8.5's Network Setup kept it
+ * beside the database: programs written for OT 1 read it and change it
+ * with the Resource Manager (IPNetMonitor looks there for its module below
+ * IP before it asks Network Setup).  Each TCP/IP configuration of the
+ * current area is its preferences as resources of the same types with the
+ * configuration's ID (128 on), its name the name of an empty 'cnam' of
+ * that ID; 'ccfg' 1 holds the active one's ID and the control panel's
+ * own settings ('ulvl', 'wpos' ...) are ID 128, as Open Transport 1.1's
+ * installer wrote it.  The file is written whenever the database is kept;
+ * a program's change to it (other than the host's addresses) is read back
+ * into the database when Open Transport next looks.
+ *
  * Guessed where Apple never said: the entities' ID strings, the area's
  * name, 'iitf''s port path and module as Pascal strings, its framing
  * value, and OTCfgEncrypt's scrambling (a reversible one keyed by the
@@ -39,6 +52,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include "forks.h"
 #include "machine.h"
 #include "ot_internal.h"
 #include "ppc_bridge.h"
@@ -225,7 +239,11 @@ static void host_resolver(uint32_t *dns, int *ndns, int maxdns, char (*search)[2
     for (int i = 0; i < MAXDNSRCH && st.dnsrch[i] && *nsearch < maxsearch; i++)
         snprintf(search[(*nsearch)++], 256, "%s", st.dnsrch[i]);
     snprintf(domain, domsize, "%s", st.defdname[0] ? st.defdname : (*nsearch ? search[0] : ""));
+#ifdef __APPLE__
+    res_ndestroy(&st); /* res_nclose leaves the state's memory allocated here */
+#else
     res_nclose(&st);
+#endif
 }
 
 /* Seconds since 1904, as the Mac counts them, from a host time. */
@@ -776,6 +794,9 @@ static bool get32(FILE *f, uint32_t *v)
     return true;
 }
 
+static void legacy_write(void);
+static void notify(uint32_t area, uint32_t cls, uint32_t type);
+
 /* Areas being modified (temporary copies) aren't kept; nor are the host's
  * preferences, read afresh. */
 static void save(void)
@@ -829,6 +850,7 @@ static void save(void)
         }
     }
     fclose(f);
+    legacy_write();
 }
 
 static bool load_file(void)
@@ -874,6 +896,291 @@ static bool load_file(void)
         return false;
     }
     return true;
+}
+
+/* ---- OT 1's "TCP/IP Preferences" file ---- */
+
+enum { LEGACY_FIRST_ID = 128, MAX_LEGACY = MAX_ENTS * MAX_PREFS + 8 };
+
+static void legacy_path(char *out, size_t size)
+{
+    snprintf(out, size, "%s/Preferences/TCP:IP Preferences", fm_system_folder_host());
+}
+
+/* The file as last looked at (its sidecar's change time and size), so
+ * Open Transport's polling reads it again only when something wrote it. */
+BB_HOST static int64_t legacy_seen_time, legacy_seen_size;
+
+static bool legacy_stat(int64_t *t, int64_t *size)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/Preferences/._TCP:IP Preferences", fm_system_folder_host());
+    struct stat st;
+    if (stat(path, &st) != 0) { /* forks kept in the file itself */
+        legacy_path(path, sizeof path);
+        if (stat(path, &st) != 0)
+            return false;
+    }
+#ifdef __APPLE__
+    *t = (int64_t)st.st_mtimespec.tv_sec * 1000000000 + st.st_mtimespec.tv_nsec;
+#else
+    *t = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+#endif
+    *size = (int64_t)st.st_size;
+    return true;
+}
+
+static void legacy_note_seen(void)
+{
+    if (!legacy_stat(&legacy_seen_time, &legacy_seen_size))
+        legacy_seen_time = legacy_seen_size = -1;
+}
+
+/* Whether the file is to be looked at again from Open Transport's polling:
+ * at most every two seconds of the host's time, so that runs that poll all
+ * the time don't pay for a stat each time. */
+static BB_HOST bool legacy_polled;
+static BB_HOST struct timespec legacy_polled_at;
+
+static bool legacy_poll_due(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (legacy_polled && now.tv_sec - legacy_polled_at.tv_sec < 2)
+        return false;
+    legacy_polled_at = now;
+    return true;
+}
+
+static bool legacy_unchanged(void)
+{
+    int64_t t, size;
+    if (!legacy_stat(&t, &size))
+        t = size = -1;
+    return t == legacy_seen_time && size == legacy_seen_size;
+}
+
+/* The control panel's own settings the file holds (the global 'opts'
+ * isn't one: a configuration has an 'opts' of its own). */
+static bool tcp_global_type(uint32_t t) { return t == P("ulvl") || t == P("wpos"); }
+
+/* The current area's TCP/IP configurations in the order the file numbers
+ * them. */
+static int legacy_configs(ns_entity **out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_ENTS && n < max; i++)
+        if (ents[i].used && ents[i].area == current_area && ents[i].cls == C_CONN && ents[i].type == T_TCP)
+            out[n++] = &ents[i];
+    return n;
+}
+
+static ns_entity *tcp_global_entity(void)
+{
+    for (int i = 0; i < MAX_ENTS; i++)
+        if (ents[i].used && ents[i].area == current_area && ents[i].cls == C_GLOBAL && ents[i].type == T_TCP)
+            return &ents[i];
+    return NULL;
+}
+
+/* The file's resource fork as the database stands (malloc'd). */
+static bool legacy_build(uint8_t **fork, size_t *len)
+{
+    static BB_HOST rsrc_spec specs[MAX_LEGACY]; /* scratch */
+    static BB_HOST buf_t hb; /* a host preference, read now */
+    static BB_HOST uint8_t *hostdata[MAX_ENTS * 8];
+    int nspec = 0, nhost = 0;
+    ns_entity *cfg[MAX_ENTS];
+    int ncfg = legacy_configs(cfg, MAX_ENTS);
+    ns_entity *active = active_entity(current_area, C_CONN, T_TCP);
+    uint8_t ccfg[2] = { 0, LEGACY_FIRST_ID };
+    static BB_HOST char names[MAX_ENTS][256];
+    bool ok = true;
+    for (int k = 0; k < ncfg && ok; k++) {
+        int16_t id = (int16_t)(LEGACY_FIRST_ID + k);
+        if (cfg[k] == active) {
+            ccfg[0] = (uint8_t)((uint16_t)id >> 8);
+            ccfg[1] = (uint8_t)id;
+        }
+        memcpy(names[k], cfg[k]->name + 1, cfg[k]->name[0]);
+        names[k][cfg[k]->name[0]] = 0;
+        specs[nspec++] = (rsrc_spec){ P("cnam"), id, names[k], 0, NULL, 0, 0 };
+        for (int i = 0; i < cfg[k]->npref && nspec < MAX_LEGACY - 4; i++) {
+            ns_pref *pr = &cfg[k]->pref[i];
+            if (pr->type == P("pnam"))
+                continue;
+            specs[nspec++] = (rsrc_spec){ pr->type, id, NULL, 0, pr->data, pr->size, 0 };
+        }
+        if (cfg[k]->host) /* the host's addresses, as they are now */
+            for (const char *const *t = tcp_prefs; *t && nspec < MAX_LEGACY - 4; t++) {
+                uint32_t pt = P(*t);
+                if (!host_type(pt) || pref_of(cfg[k], pt) || !host_pref(pt, &hb))
+                    continue;
+                uint8_t *d = bb_malloc(hb.n ? hb.n : 1, BB_BYTES);
+                if (!d) {
+                    ok = false;
+                    break;
+                }
+                memcpy(d, hb.b, hb.n);
+                hostdata[nhost++] = d;
+                specs[nspec++] = (rsrc_spec){ pt, id, NULL, 0, d, hb.n, 0 };
+            }
+    }
+    specs[nspec++] = (rsrc_spec){ P("ccfg"), 1, NULL, 0, ccfg, 2, 0 };
+    ns_entity *g = tcp_global_entity();
+    for (int i = 0; g && i < g->npref && nspec < MAX_LEGACY; i++) {
+        ns_pref *pr = &g->pref[i];
+        if (!tcp_global_type(pr->type))
+            continue;
+        specs[nspec++] = (rsrc_spec){ pr->type, LEGACY_FIRST_ID,
+                                      pr->type == P("wpos") ? "Default window position" : NULL, 0, pr->data,
+                                      pr->size, 0 };
+    }
+    ok = ok && rsrc_build(specs, (size_t)nspec, fork, len);
+    for (int i = 0; i < nhost; i++)
+        bb_free(hostdata[i]);
+    /* nothing of the heap's left behind in the scratch (a snapshot's scan
+     * of the host's memory would find it) */
+    memset(hostdata, 0, sizeof hostdata);
+    memset(specs, 0, sizeof specs);
+    return ok;
+}
+
+static void legacy_write(void)
+{
+    char path[1024], err[256];
+    uint8_t *fork;
+    size_t len;
+    if (!legacy_build(&fork, &len))
+        return;
+    snprintf(path, sizeof path, "%s/Preferences", fm_system_folder_host());
+    mkdir(path, 0755); /* a fresh System Folder may not have it yet */
+    legacy_path(path, sizeof path);
+    mac_file old;
+    if (appledouble_read(path, &old, err, sizeof err)) {
+        bool same = old.rsrc_len == len && !memcmp(old.rsrc, fork, len) &&
+                    !memcmp(old.finder_info, "prefztcp", 8);
+        mac_file_free(&old);
+        if (same) {
+            bb_free(fork);
+            return;
+        }
+    }
+    mac_file mf;
+    memset(&mf, 0, sizeof mf);
+    mf.data = bb_malloc(1, BB_BYTES);
+    mf.rsrc = fork;
+    mf.rsrc_len = len;
+    memcpy(mf.finder_info, "prefztcp", 8);
+    mf.has_finder_info = true;
+    strcpy(mf.name, "TCP/IP Preferences");
+    if (!appledouble_write(path, &mf, err, sizeof err))
+        LOGF(LOG_UNIMPL, "OT: Network Setup: can't write TCP/IP Preferences: %s\n", err);
+    mac_file_free(&mf);
+    legacy_note_seen();
+}
+
+/* A preference read from the file into an entity: true if it changed. */
+static bool legacy_take(ns_entity *e, uint32_t type, const uint8_t *data, uint32_t size)
+{
+    ns_pref *p = pref_of(e, type);
+    if (p && p->size == size && !memcmp(p->data, data, size))
+        return false;
+    pref_set(e, type, data, size);
+    return true;
+}
+
+/* What a program changed in the file, into the database: the preferences
+ * of the configurations it names (by name; a new name is a new one) other
+ * than the host's addresses, those it removed, and the control panel's.
+ * True if anything changed. */
+static bool legacy_read(void)
+{
+    char path[1024], err[256];
+    legacy_path(path, sizeof path);
+    mac_file mf;
+    if (!appledouble_read(path, &mf, err, sizeof err))
+        return false;
+    rsrc_index idx;
+    bool changed = false;
+    if (!mf.rsrc_len || !rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, err, sizeof err)) {
+        mac_file_free(&mf);
+        return false;
+    }
+    for (size_t c = 0; c < idx.count; c++) {
+        const rsrc_entry *cn = &idx.entries[c];
+        if (cn->type != P("cnam") || !cn->name[0])
+            continue;
+        uint8_t name[256];
+        pstr_set(name, cn->name);
+        ns_entity *e = NULL;
+        for (int i = 0; i < MAX_ENTS && !e; i++)
+            if (ents[i].used && ents[i].area == current_area && ents[i].cls == C_CONN && ents[i].type == T_TCP &&
+                pstr_eq(ents[i].name, name))
+                e = &ents[i];
+        if (!e) {
+            e = entity_make(current_area, C_CONN, T_TCP, name);
+            if (!e)
+                continue;
+            changed = true;
+            for (int i = 0; i < MAX_ENTS; i++)
+                if (ents[i].used && ents[i].area == current_area && ents[i].cls == C_SETS)
+                    set_vector(&ents[i]);
+        }
+        bool seen[MAX_PREFS] = { false };
+        for (size_t r = 0; r < idx.count; r++) {
+            const rsrc_entry *re = &idx.entries[r];
+            if (re->id != cn->id || re->type == P("cnam") || re->type == P("ccfg") || tcp_global_type(re->type))
+                continue;
+            ns_pref *p = pref_of(e, re->type);
+            if (p)
+                seen[p - e->pref] = true;
+            if (e->host && host_type(re->type))
+                continue;
+            if (legacy_take(e, re->type, rsrc_data(mf.rsrc, &idx, re), re->data_len)) {
+                changed = true;
+                p = pref_of(e, re->type);
+                if (p)
+                    seen[p - e->pref] = true;
+            }
+        }
+        for (int i = e->npref - 1; i >= 0; i--) {
+            uint32_t t = e->pref[i].type;
+            if (seen[i] || t == P("pnam") || (e->host && host_type(t)))
+                continue;
+            pref_delete(e, t);
+            changed = true;
+        }
+    }
+    ns_entity *g = tcp_global_entity();
+    for (size_t r = 0; g && r < idx.count; r++) {
+        const rsrc_entry *re = &idx.entries[r];
+        if (re->id == LEGACY_FIRST_ID && tcp_global_type(re->type))
+            changed |= legacy_take(g, re->type, rsrc_data(mf.rsrc, &idx, re), re->data_len);
+    }
+    rsrc_index_free(&idx);
+    mac_file_free(&mf);
+    return changed;
+}
+
+/* The file and the database made the same: a program's change to the
+ * file taken in (and kept), then the file written if it differs.  True if
+ * the database changed. */
+static BB_HOST bool legacy_synced; /* in this run */
+
+static bool legacy_sync(void)
+{
+    legacy_synced = true;
+    bool changed = legacy_read();
+    legacy_note_seen();
+    if (changed) {
+        LOGF(LOG_UNIMPL, "OT: Network Setup: TCP/IP Preferences changed by a program; taken in\n");
+        save(); /* writes the file too */
+        notify(current_area, C_CONN, T_TCP);
+    } else {
+        legacy_write();
+    }
+    return changed;
 }
 
 /* The database as a Mac with Open Transport 2 starts: one area, its
@@ -945,6 +1252,8 @@ static bool db_ok(uint32_t db)
 static void ns_OpenDatabase(ppc_cpu *c)
 {
     ensure_loaded();
+    if ((!legacy_synced || !legacy_unchanged()) && legacy_sync())
+        ot_netsetup_changed();
     for (uint32_t i = 0; i < MAX_DBS; i++)
         if (!db_open[i]) {
             db_open[i] = true;
@@ -1804,10 +2113,37 @@ static void ns_Decrypt(ppc_cpu *c) { scramble(c, false); }
 /* ---- What the rest of Open Transport reads ---- */
 
 /* The modules TCP/IP's active configuration pushes below IP ('blip', a
- * 'STR#' list, else 'crpt', one name): up to max of them. */
+ * 'STR#' list, else 'crpt', one name): up to max of them.  Asked at every
+ * poll of Open Transport's. */
+static int below_ip(char (*names)[32], int max);
+
 int ot_netsetup_below_ip(char (*names)[32], int max)
 {
     ensure_loaded();
+    int n = below_ip(names, max);
+    if (!legacy_poll_due())
+        return n;
+    if (!legacy_polled) {
+        /* the run's first look: the file is made the database's when there
+         * are modules below IP (a program that looks for its own there, as
+         * IPNetMonitor does, finds it); otherwise it is only noted, and
+         * kept when the database is opened or kept */
+        legacy_polled = true;
+        if (n) {
+            legacy_sync();
+            n = below_ip(names, max);
+        } else {
+            legacy_note_seen();
+        }
+    } else if (!legacy_unchanged()) { /* a program wrote the file since */
+        legacy_sync();
+        n = below_ip(names, max);
+    }
+    return n;
+}
+
+static int below_ip(char (*names)[32], int max)
+{
     ns_entity *e = active_entity(current_area, C_CONN, T_TCP);
     if (!e)
         return 0;
@@ -1848,6 +2184,7 @@ void ot_netsetup_reset(void)
     loaded = false;
     next_id = 0;
     current_area = 0;
+    legacy_polled = legacy_synced = false;
 }
 
 const ppc_export otn_exports[] = {

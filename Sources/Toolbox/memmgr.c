@@ -310,6 +310,18 @@ static void zone_free_add(gaddr z, int64_t delta)
 static void b_free(gaddr z, gaddr b)
 {
     uint32_t ps = b_psize(b);
+    /* The grace area's fill goes with the block: memory a program gets
+     * again without clearing it holds what was there, as on a Mac, not
+     * 0xA5s (IPNetMonitor kept them in its preferences, shown as a byte
+     * count and a date). */
+    if (!g_mem_24bit && rd8(b + 2) == GRACE_MARK && b_use(b) != USE_FREE) {
+        uint32_t sc = b_sizec(b);
+        if (sc && ps >= HDR + sc) {
+            g_mm_own++;
+            gmemset(b + ps - sc, 0, sc);
+            g_mm_own--;
+        }
+    }
     b_set(z, b, USE_FREE, 0, 0, ps, 0);
     zone_free_add(z, ps);
 }
@@ -1264,6 +1276,8 @@ int32_t tb_GetPtrSize(gaddr p)
 static bool resize_in_place(gaddr z, gaddr b, uint32_t newsize)
 {
     uint32_t ps = b_psize(b), was = ps;
+    /* the grace area's fill, where the block grows over it */
+    uint32_t was_len = b_lsize(b), was_fill = !g_mem_24bit && rd8(b + 2) == GRACE_MARK ? b_sizec(b) : 0;
     uint32_t need = phys_for(newsize);
     if (!need)
         return false;
@@ -1300,6 +1314,14 @@ static bool resize_in_place(gaddr z, gaddr b, uint32_t newsize)
     if (sizec > MAX_SIZEC)
         return false;
     b_set_sizec(b, (uint8_t)sizec);
+    /* ...reads as zeros, as a fresh heap's slack mostly did, not as 0xA5
+     * (IPNetMonitor grows a preference over it and shows what it finds
+     * there as a byte count and a date) */
+    if (newsize > was_len && was_fill) {
+        g_mm_own++;
+        gmemset(b + HDR + was_len, 0, newsize - was_len < was_fill ? newsize - was_len : was_fill);
+        g_mm_own--;
+    }
     return true;
 }
 
