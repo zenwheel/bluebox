@@ -233,8 +233,9 @@ void chooser_job_text(char *out, size_t size)
         snprintf(out, size, "The pages are printed on the LaserWriter \xD2%s\xD3, as chosen in the Chooser.", name);
     else if (!strcmp(p, "pdf") && g_chooser.folder[0])
         snprintf(out, size, "The pages are saved as a PDF file in \xD2%s\xD3, as chosen in the Chooser.", name);
-    else if (imagewriter_model(p) == 2)
-        snprintf(out, size, "The StyleWriter\xD5s pages are printed by the Mac, through its print panel.");
+    else if (imagewriter_model(p) == 2 && !stylewriter_on_port(p))
+        snprintf(out, size, "The StyleWriter\xD5s pages are printed by the Mac, through its print panel "
+                            "(its port connects to nothing).");
     else if (imagewriter_port(p) >= 0)
         snprintf(out, size, "The pages are printed on the %s on the %s port, as chosen in the Chooser.",
                  imagewriter_model(p) == 2 ? "StyleWriter" : imagewriter_model(p) == 1 ? "LQ ImageWriter" : "ImageWriter",

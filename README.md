@@ -806,7 +806,8 @@ It works as the macOS Finder does:
 A program prints through the Chooser's choice, as on a Mac: to the macOS
 print panel (the default), straight to a Mac printer, to an AirPrint
 printer on the network, to a PDF file in the print folder, to a
-LaserWriter on AppleTalk, or to an ImageWriter on a serial port.
+LaserWriter on AppleTalk, or to an ImageWriter or StyleWriter on a serial
+port.
 
 The Chooser is in every program's Apple menu, and opens on its own with
 `bluebox chooser`. What is chosen there (the printer, the PDF folder, the
@@ -877,12 +878,19 @@ bluebox set SimpleText printer "host:Hall Printer"
   - **Cover Page**: none, before or after the document, from its own
     paper source.
   - **Font Settings**: fonts the printer hasn't (by its PPD) are sent
-    with the job, made from the family's TrueType outline: as Type 42
+    with the job. A PostScript Type 1 font the Mac has for the style
+    (its 'LWFN' printer font file in the Fonts folder, the System Folder
+    or Extensions, found by the family's FOND as LaserWriter 8 found it)
+    is sent as itself; otherwise the font is made from the family's
+    TrueType outline: as Type 42
     for a Level 2 printer, or drawn from the outlines (a Type 3 font)
     for a Level 1 printer or with Never generate Type 42 format; Always
     download needed fonts sends every font, TrueType preferred sends the
     Mac's TrueType even for a font the printer has, Annotate Font Keys
-    notes each font in the PostScript.
+    notes each font in the PostScript. The pages printed by the Mac (the
+    print panel, a PDF) draw text in a Type 1 font from that font's own
+    outlines too, so a document set in, say, a shareware Type 1 font
+    prints in it rather than in a Mac font standing in for it.
   - **Imaging Options**: the PPD's resolution and imaging choices
     (FinePrint, PhotoGrade, toner darkness).
   - **Job Logging**: on a PostScript error, nothing more, a summary on
@@ -950,11 +958,23 @@ bluebox set SimpleText printer "host:Hall Printer"
 
 - **StyleWriter** in the Chooser gives programs the StyleWriter's own
   Page Setup (its papers, a scale) and Print dialogs (Best or Faster,
-  Sheet Feeder or Manual); the pages are printed by the Mac through its
-  print panel. Apple never published the StyleWriter's serial protocol;
-  the lpstyl driver's reverse-engineered description (57600 baud, no
-  handshake, its status queries and run-length raster blocks) would let
-  Blue Box drive one on a serial port, but that isn't done yet.
+  Sheet Feeder or Manual). When its port connects to something, the pages
+  go over it as a StyleWriter is sent them (the protocol Monroe Williams
+  worked out for the lpstyl driver: 57600 baud, the printer asked for its
+  model and its buffer, run-length coded blocks of rows at 360 dots an
+  inch; Best draws the page at 360, Faster at 180), so a real StyleWriter
+  on a USB serial adapter prints them; when it connects to nothing they
+  are printed by the Mac through its print panel. A port can also *be* a
+  StyleWriter: `stylewriter` (a StyleWriter II) or `stylewriter:MODEL`
+  (`1`, `1200`, or the Color StyleWriters `1500`, `2200`, `2400`,
+  `2500`) answers the driver, decodes the rows it is sent and prints the
+  page as the Mac's other pages are printed (the print panel, or
+  `--print-to`), which shows what a StyleWriter would have put on paper:
+
+      bluebox set SimpleText printer stylewriter:printer
+      bluebox set SimpleText printer-port stylewriter
+
+  (`printer-port file:/tmp/stylewriter.out` keeps the bytes instead.)
 
 Programs from before the Printing Manager's trap (1984-86, Inside
 Macintosh II's "PrLink" glue) print too: their glue opens the chosen
@@ -978,7 +998,7 @@ shell's settings window or with `bluebox set` (`appletalk`, `modem-port`,
 | `--appletalk off` | No AppleTalk. |
 | `--appleshare tcp:host/Volume` | Mount a file server's volume as a disk while the program runs (AFP over TCP, e.g. netatalk or Mac OS 9 file sharing). |
 | `--appleshare atalk:Server:AFPServer@*/Volume` | The same over AppleTalk (with `--appletalk` on). Put `user:password@` before the server to log in; without it you are a guest. Repeatable. |
-| `--modem-port S`, `--printer-port S` | What a serial port connects to: `modem` (the modem port's default: a Hayes modem whose `ATDT host:port` dials over TCP), `modem:PORT` (one that also answers calls to PORT), `tcp:HOST:PORT`, `listen:PORT`, `pty`, a device such as `/dev/cu.usbserial`, `file:PATH` (what is sent is added to the file, such as an ImageWriter's output), or `none` (the printer port's default). |
+| `--modem-port S`, `--printer-port S` | What a serial port connects to: `modem` (the modem port's default: a Hayes modem whose `ATDT host:port` dials over TCP), `modem:PORT` (one that also answers calls to PORT), `tcp:HOST:PORT`, `listen:PORT`, `pty`, a device such as `/dev/cu.usbserial`, `file:PATH` (what is sent is added to the file, such as an ImageWriter's output), `stylewriter[:MODEL]` (a StyleWriter that prints what it is sent, above), or `none` (the printer port's default). |
 | `--realtime` | Headless runs follow real time, so networked copies agree on it. |
 
 #### AppleTalk
@@ -2157,10 +2177,12 @@ The things a user might expect that aren't there yet, one line each;
   silent), a Flash sound starts up to a sixth of a second after its frame
   shows, and Flash 6's Nellymoser sounds (which QuickTime never played) stay
   silent (M4, M20).
-- **Printing:** a StyleWriter prints through the print panel, not over its
-  serial port (Apple's protocol is known only from lpstyl's reverse
-  engineering); LaserWriter fonts are sent from TrueType outlines only
-  (Type 1 'LWFN' fonts aren't downloaded); Page Setup's Smooth Text and
+- **Printing:** Apple's own StyleWriter drivers' code isn't run (the
+  Chooser's StyleWriter is Blue Box's, speaking lpstyl's reverse-engineered
+  protocol, checked only against lpstyl's own coding and Blue Box's
+  stand-in printer, not a real StyleWriter); Type 1 fonts print from their outlines but
+  the screen still shows their bitmaps (no Adobe Type Manager), and
+  Multiple Master and CID fonts aren't read; Page Setup's Smooth Text and
   Smooth Graphics change nothing (M13).
 - **Accurate timing** is for a 68000 only; other processors have no cycle
   model (M22).

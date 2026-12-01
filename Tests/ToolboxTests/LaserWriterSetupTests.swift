@@ -931,7 +931,9 @@ extension BlueBox {
             #expect(tb_PrJobDialog(h) == 1)
             page(record: h)
             #expect(Array(printed().prefix(8)) == [27, 0x4E, 27, 0x54, 0x31, 0x36, 27, 0x3C])
-            // the StyleWriter: its record, its pages through the Mac
+            // the StyleWriter: its record, its pages through the Mac (its
+            // port connecting to nothing)
+            #expect(machine_set_serial(1, "none"))
             #expect(machine_set_printer("stylewriter:printer"))
             tb_PrintDefault(h)
             #expect(rd16(rd32(h) + 4) == 72 && rd16(rd32(h) + 6) == 72 && rd16(rd32(h) + 24) == 0x6503)

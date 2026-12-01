@@ -22,8 +22,10 @@
  * is drawn again into bands of a bitmap at the printer's resolution, as
  * the drivers' own spooling drew their pictures band by band.  A wide
  * page is turned to go through the printer the long way.  The
- * StyleWriter's pages print through the Mac (the print panel, or its
- * printer), the StyleWriter's serial protocol not being known.
+ * StyleWriter's pages are drawn again at 360 dots an inch (Best) or 180
+ * (Faster) when its port connects to something (stylewriter.c sends
+ * them); otherwise they print through the Mac (the print panel, or its
+ * printer).
  */
 #include <math.h>
 #include <stdio.h>
@@ -348,10 +350,16 @@ void raster_job_spec(gaddr rec, char *out, size_t size)
  * Mac, not as bitmaps). */
 static bool device_res(gaddr rec, int *v, int *h)
 {
-    if (!ours(rec) || rd8(rec + MODEL) == 2)
+    if (!ours(rec))
         return false;
     char spec[300];
     raster_job_spec(rec, spec, sizeof spec);
+    if (rd8(rec + MODEL) == 2) {
+        if (!stylewriter_on_port(spec))
+            return false;
+        *v = *h = stylewriter_res(rd8(rec + QUALITY));
+        return true;
+    }
     iw_mode m;
     imagewriter_mode(spec, &m);
     *v = m.vres;

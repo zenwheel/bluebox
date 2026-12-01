@@ -720,6 +720,8 @@ func validHostPort(_ s: String) -> Bool {
 func validSerialSpec(_ s: String) -> Bool {
     let num = { (t: Substring) in Int(t).map { $0 > 0 && $0 < 65536 } ?? false }
     if ["modem", "pty", "none"].contains(s) || s.hasPrefix("/") || (s.hasPrefix("file:") && s.count > 5) { return true }
+    if s == "stylewriter" { return true }
+    if s.hasPrefix("stylewriter:") { return ["1", "2", "1200", "1500", "2200", "2400", "2500"].contains(String(s.dropFirst(12))) }
     if s.hasPrefix("modem:") { return num(s.dropFirst(6)) }
     if s.hasPrefix("listen:") { return num(s.dropFirst(7)) }
     if s.hasPrefix("tcp:") {

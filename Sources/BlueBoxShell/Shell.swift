@@ -2063,7 +2063,7 @@ struct PortPicker: View {
     let inherited: String
     @State private var devices: [String] = []
 
-    enum Kind: String, CaseIterable { case modem, answer, tcp, listen, pty, device, none }
+    enum Kind: String, CaseIterable { case modem, answer, tcp, listen, pty, device, stylewriter, none }
 
     private var kind: Kind? {
         guard let s = spec else { return nil }
@@ -2073,6 +2073,7 @@ struct PortPicker: View {
         if s.hasPrefix("listen:") { return .listen }
         if s == "pty" { return .pty }
         if s.hasPrefix("/") { return .device }
+        if s == "stylewriter" || s.hasPrefix("stylewriter:") { return .stylewriter }
         return Kind.none /* "nothing", not unset */
     }
 
@@ -2083,6 +2084,7 @@ struct PortPicker: View {
         case .tcp: return String(s.dropFirst(4))
         case .listen: return String(s.dropFirst(7))
         case .device: return s
+        case .stylewriter: return s.hasPrefix("stylewriter:") ? String(s.dropFirst(12)) : "2"
         default: return ""
         }
     }
@@ -2096,6 +2098,7 @@ struct PortPicker: View {
         case .listen: spec = "listen:" + (v.isEmpty ? "2323" : v)
         case .pty: spec = "pty"
         case .device: spec = v.hasPrefix("/") ? v : (devices.first ?? "/dev/cu.usbserial")
+        case .stylewriter: spec = v.isEmpty || v == "2" ? "stylewriter" : "stylewriter:" + v
         case .none: spec = "none"
         }
     }
@@ -2108,6 +2111,7 @@ struct PortPicker: View {
         case .listen: return "TCP connection from a host"
         case .pty: return "Pseudo-terminal"
         case .device: return "Serial device"
+        case .stylewriter: return "StyleWriter (prints what it is sent)"
         case .none: return "Nothing"
         }
     }
@@ -2133,6 +2137,14 @@ struct PortPicker: View {
         case .device?:
             Picker("Device", selection: Binding(get: { value }, set: { set(.device, $0) })) {
                 ForEach(Array(Set(devices + [value])).sorted(), id: \.self) { d in Text(d).tag(d) }
+            }
+        case .stylewriter?:
+            Picker("Model", selection: Binding(get: { value }, set: { set(.stylewriter, $0) })) {
+                ForEach([("1", "StyleWriter"), ("2", "StyleWriter II"), ("1200", "StyleWriter 1200"),
+                         ("1500", "Color StyleWriter 1500"), ("2200", "Color StyleWriter 2200"),
+                         ("2400", "Color StyleWriter 2400"), ("2500", "Color StyleWriter 2500")], id: \.0) { m in
+                    Text(m.1).tag(m.0)
+                }
             }
         default:
             EmptyView()

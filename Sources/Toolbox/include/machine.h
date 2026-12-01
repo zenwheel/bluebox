@@ -778,6 +778,21 @@ void machine_print_over_paper(const machine_print_color *c, double *out);
  * host print queue; its service name in printer. */
 enum { MACHINE_PRINT_TO_PANEL, MACHINE_PRINT_TO_HOST, MACHINE_PRINT_TO_PDF, MACHINE_PRINT_TO_AIRPRINT };
 
+/* A text operation in its font's own outlines, when the font is a Type 1
+ * font the Mac has in an 'LWFN' file (type1.c): the run's glyphs as a
+ * path in points from its start on the baseline, y up, and its advance;
+ * the count of segments (malloc'd: machine_print_outline_free), or -1
+ * when the host's font is to draw it.  For the job print_fn is called
+ * with. */
+enum { MACHINE_PATH_MOVE, MACHINE_PATH_LINE, MACHINE_PATH_CURVE, MACHINE_PATH_CLOSE };
+typedef struct {
+    int op;
+    double x1, y1, x2, y2; /* a curve's control points */
+    double x, y;           /* where the segment ends */
+} machine_path_seg;
+int machine_print_text_outline(const machine_print_op *op, machine_path_seg **segs, double *advance);
+void machine_print_outline_free(machine_path_seg *segs);
+
 /* Page setup as the host's page layout panel describes it, in points. */
 typedef struct {
     double paper_width, paper_height;

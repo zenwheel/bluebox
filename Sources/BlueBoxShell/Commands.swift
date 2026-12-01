@@ -248,7 +248,10 @@ func usage() -> Never {
                      TCP), modem:PORT (one that also answers calls to PORT),
                      tcp:HOST:PORT, listen:PORT, pty, a device such as
                      /dev/cu.usbserial, file:PATH (what is sent is added to the
-                     file: an ImageWriter's output), or none (the printer port's default)
+                     file: an ImageWriter's output), stylewriter[:MODEL] (a StyleWriter,
+                     the II or MODEL 1, 1200, 1500, 2200, 2400 or 2500, printing what
+                     it is sent as the Mac's pages are printed), or none (the printer
+                     port's default)
           --scale S  host points per Mac pixel: 1, 1.5, 2 or 3 (default 1, or the app's or the
                      default setting), so classic interfaces are bigger on modern displays
           --screenshot P  write the screen to PNG file P when the run ends

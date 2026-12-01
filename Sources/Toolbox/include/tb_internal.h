@@ -1470,6 +1470,7 @@ int serial_port_fd(int port);
 bool serial_port_online(int port);
 bool serial_port_in_use(int port);
 bool serial_port_connected(int port); /* set up to connect to anything */
+bool serial_port_answers(int port);   /* what it connects to can send back (not a file) */
 void xpram_set(int at, uint8_t v);    /* extended parameter RAM (osutil.c) */
 /* The Communications Toolbox (ctb.c): _CommToolboxDispatch and the
  * managers' routines by selector, for 68k and PowerPC programs alike. */

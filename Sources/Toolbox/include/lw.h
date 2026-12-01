@@ -281,6 +281,60 @@ bool imagewriter_print(const iw_page *pages, int n, const machine_print_job *job
 /* The bytes an ImageWriter is sent for the pages (malloc'd; length in *len). */
 uint8_t *imagewriter_bytes(const iw_page *pages, int n, const machine_print_job *job, const iw_mode *m, size_t *len);
 
+/* ---- The StyleWriter on a serial port (stylewriter.c) ---- */
+/* Whether the spec is a StyleWriter whose port connects to something
+ * (its pages then go over the port; otherwise through the Mac). */
+bool stylewriter_on_port(const char *spec);
+/* The dots an inch its pages are drawn at for a quality (IW_BEST 360,
+ * else 180). */
+int stylewriter_res(int quality);
+/* The pages sent to it, as lpstyl's protocol has them. */
+bool stylewriter_print(const iw_page *pages, int n, const machine_print_job *job, const char *spec);
+/* A row coded as the StyleWriters take them (dst: room for 2 * pad + 2). */
+size_t stylewriter_encode_row(const uint8_t *src, int len, int pad, uint8_t *dst);
+/* The printer's end, a serial port's "stylewriter[:MODEL]": the spec is
+ * one; the port opened, written to (its answers read back), idle and
+ * closed (the job's pages printed then). */
+bool stylewriter_device_spec(const char *spec);
+void stylewriter_device_open(const char *spec);
+void stylewriter_device_write(const uint8_t *b, size_t n);
+int stylewriter_device_reply(uint8_t *b, int max);
+void stylewriter_device_idle(void);
+void stylewriter_device_close(void);
+void stylewriter_reset(void);
+/* The first page such a printer would print from the bytes, 1 bit a dot
+ * (malloc'd; NULL: none). */
+uint8_t *stylewriter_decode(const uint8_t *b, size_t n, const char *model, int *width, int *rows, int *rowbytes);
+
+/* ---- Type 1 fonts (type1.c) ---- */
+typedef struct t1_font t1_font;
+typedef struct {
+    machine_path_seg *segs;
+    int n, cap;
+} t1_path;
+/* A font from its parts: the text before the encrypted part, the
+ * encrypted part (binary; or none, the text holding it as hex after
+ * eexec) and the text after; NULL if it isn't one. */
+t1_font *t1_parse(const uint8_t *clear, size_t clen, const uint8_t *bin, size_t blen, const uint8_t *trailer,
+                  size_t tlen);
+t1_font *t1_load_lwfn(const char *path); /* an LWFN file's 'POST' resources */
+void t1_free(t1_font *f);
+const char *t1_name(const t1_font *f);
+bool t1_standard_encoding(const t1_font *f);
+const char *t1_postscript(const t1_font *f, size_t *len); /* the font as PostScript text (PFA) */
+const char *t1_char_name(const t1_font *f, uint8_t c);  /* a MacRoman character's glyph */
+bool t1_glyph(const t1_font *f, const char *name, double x0, t1_path *out, double *advance);
+bool t1_text_path(const t1_font *f, const uint8_t *text, int len, t1_path *out, double *advance);
+void t1_file_name(const char *ps, char *out, size_t size); /* the 5-3-3 file name */
+/* The font by PostScript name in the Fonts folder (System Folder,
+ * Extensions), or a family's style (by its FOND); read once a run. */
+t1_font *t1_find(const char *ps);
+t1_font *t1_for_family(int family, const char *family_name, int face);
+void t1_prepare_job(const machine_print_job *job);
+void t1_reset(void);
+/* print_ps.c: the Mac's glyph name for a MacRoman character from 128 */
+const char *print_ps_mac_glyph(int c);
+
 /* ---- The serial printers' dialogs and pages (rasterprint.c) ---- */
 /* Whether the Chooser's printer is one of them (its model, else -1). */
 int raster_model(void);

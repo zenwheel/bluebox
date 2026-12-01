@@ -340,6 +340,7 @@ void print_reset(void)
     lw_reset();
     lwprint_reset();
     spool_reset();
+    t1_reset();
 }
 
 gaddr tb_PrJobInit(gaddr h)
@@ -594,7 +595,7 @@ static void iw_forget(void)
 static void iw_keep(gaddr port)
 {
     int model = raster_model();
-    if (model < 0 || model == 2 || !port)
+    if (model < 0 || (model == 2 && !stylewriter_on_port(g_chooser.printer)) || !port)
         return;
     if (iw_count == iw_cap) {
         int cap = iw_cap ? iw_cap * 2 : 8;
@@ -642,9 +643,11 @@ bool print_dispatch(const machine_print_job *in, const char *spec, const char *f
         airprint_options(spec + 9, job.options, sizeof job.options);
         job.destination = MACHINE_PRINT_TO_AIRPRINT;
     }
-    /* (a StyleWriter's pages go through the Mac: its own protocol isn't known) */
+    /* (a StyleWriter's pages go through the Mac when its port connects to nothing) */
     if (imagewriter_port(spec) >= 0 && imagewriter_model(spec) != 2 && !job.save_pdf)
         return imagewriter_print(bitmaps, nbitmaps, &job, spec);
+    if (stylewriter_on_port(spec) && !job.save_pdf)
+        return stylewriter_print(bitmaps, nbitmaps, &job, spec);
     if (!job.save_pdf && !strncmp(spec, "laserwriter:", 12)) {
         /* NAME@ZONE as the NBP entity NAME:LaserWriter@ZONE, in MacRoman */
         const char *at = strrchr(spec + 12, '@');
@@ -656,8 +659,10 @@ bool print_dispatch(const machine_print_job *in, const char *spec, const char *f
         snprintf(nbp, sizeof nbp, "%.*s:LaserWriter@%.*s", (int)no, (const char *)mo, (int)nz, (const char *)mz);
         return pap_print(&job, nbp);
     }
-    if (print_fn)
+    if (print_fn) {
+        t1_prepare_job(&job); /* (the text in its Type 1 fonts, where the Mac has them) */
         return print_fn(&job, print_ctx);
+    }
     LOGF(LOG_UNIMPL, "Printing Manager: no host, %d page(s) not printed\n", job.npages);
     return false;
 }

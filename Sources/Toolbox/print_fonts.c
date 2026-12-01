@@ -7,7 +7,11 @@
  * or, for a Level 1 printer or with Font Settings' Never generate Type
  * 42 format, as a Type 3 font whose glyphs are the outlines as paths
  * (LaserWriter 8 made Type 1 fonts there; a Type 3 font of the same
- * outlines prints the same, without hints).
+ * outlines prints the same, without hints).  A PostScript Type 1 font
+ * the Mac has for the family's style (an 'LWFN' file, type1.c) goes
+ * first, as itself: the font as its 'POST' resources hold it, sent as
+ * text, re-encoded for the Mac's characters (as "NAME-Mac") when it has
+ * StandardEncoding.
  *
  * Which fonts: for the printer, those the PPD doesn't list (all of
  * them with Always download needed fonts; with TrueType preferred, the
@@ -236,6 +240,41 @@ static void type3(sbuf *o, const tt_font *f, const char *name)
          name);
 }
 
+/* The family's style as a Type 1 font the Mac has: sent (or named, when
+ * the printer has it) as the rules say; false if there is none. */
+static bool type1(sbuf *fonts, sbuf *names, const machine_print_op *op, int face, int kind, const print_font_rules *r)
+{
+    if (kind == PS_FONT_CLASSIC && r->substitute)
+        return false;
+    t1_font *f = t1_for_family(op->font_id, op->font_name, face);
+    if (!f)
+        return false;
+    const char *name = t1_name(f);
+    bool send;
+    if (r->to_file)
+        send = r->inclusion == LW_FONTS_ALL || (r->inclusion == LW_FONTS_ALL_BUT_13 && !standard13(name)) ||
+               (r->inclusion == LW_FONTS_ALL_BUT_PPD && !in_printer(r->ppd, name));
+    else
+        send = r->always || !in_printer(r->ppd, name);
+    if (send) {
+        size_t len;
+        const char *ps = t1_postscript(f, &len);
+        sput(fonts, "%%%%BeginResource: font %s\n", name);
+        sput(fonts, "%.*s", (int)len, ps);
+        sput(fonts, "%s%%%%EndResource\n", len && ps[len - 1] != '\n' ? "\n" : "");
+    }
+    bool std = t1_standard_encoding(f);
+    if (std) /* the Mac's characters by the Mac's names */
+        sput(fonts, "/%s-Mac /%s RF\n", name, name);
+    sput(names, "%d %d %s%s\n", op->font_id, face, name, std ? "-Mac" : "");
+    if (r->annotate)
+        sput(fonts, "%% Font key: \"%s\" (family %d), style %d: %s (Type 1)%s\n", op->font_name, op->font_id, face,
+             name, send ? ", sent" : "");
+    LOGF(LOG_TRAPS, "  LaserWriter: \"%s\" style %d as the Type 1 font %s%s\n", op->font_name, face, name,
+         send ? ", sent" : "");
+    return true;
+}
+
 void print_fonts(const machine_print_job *job, const print_font_rules *r, char **setup, char **map)
 {
     *setup = *map = NULL;
@@ -257,6 +296,8 @@ void print_fonts(const machine_print_job *job, const print_font_rules *r, char *
             bool mac;
             int kind;
             print_ps_font(op, &mac, &kind);
+            if (type1(&fonts, &names, op, face, kind, r))
+                continue;
             if (kind == PS_FONT_CLASSIC && r->substitute)
                 continue; /* the printer's Times, Helvetica, Courier */
             bool styled;

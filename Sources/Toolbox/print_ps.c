@@ -63,6 +63,8 @@ static const char *const mac_upper[128] = {
     "ring", "cedilla", "hungarumlaut", "ogonek", "caron",
 };
 
+const char *print_ps_mac_glyph(int c) { return c >= 128 && c < 256 ? mac_upper[c - 128] : NULL; }
+
 /* The printer's font for a classic family and style, as the LaserWriter
  * substituted Times for New York, Helvetica for Geneva and Courier for
  * Monaco. */

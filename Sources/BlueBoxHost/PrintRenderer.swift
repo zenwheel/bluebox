@@ -302,6 +302,30 @@ public enum ClassicPrint {
         return f
     }
 
+    /// The run in its font's own outlines, y up from the baseline, and its
+    /// advance, when the Mac has the font as Type 1.
+    static func outline(_ op: machine_print_op) -> (CGPath, CGFloat)? {
+        var o = op
+        var segs: UnsafeMutablePointer<machine_path_seg>?
+        var advance = 0.0
+        let n = Int(machine_print_text_outline(&o, &segs, &advance))
+        defer { machine_print_outline_free(segs) }
+        guard n >= 0, let segs else { return n >= 0 ? (CGMutablePath(), CGFloat(advance)) : nil }
+        let path = CGMutablePath()
+        for i in 0..<n {
+            let s = segs[i]
+            switch Int(s.op) {
+            case Int(MACHINE_PATH_MOVE): path.move(to: CGPoint(x: s.x, y: s.y))
+            case Int(MACHINE_PATH_LINE): path.addLine(to: CGPoint(x: s.x, y: s.y))
+            case Int(MACHINE_PATH_CURVE):
+                path.addCurve(to: CGPoint(x: s.x, y: s.y), control1: CGPoint(x: s.x1, y: s.y1),
+                              control2: CGPoint(x: s.x2, y: s.y2))
+            default: path.closeSubpath()
+            }
+        }
+        return (path, CGFloat(advance))
+    }
+
     static func text(_ op: machine_print_op, in ctx: CGContext, spaces: Spaces = Spaces(profile: "")) {
         guard op.len > 0, let raw = op.text else { return }
         let bytes = Data(bytes: raw, count: Int(op.len))
@@ -329,9 +353,24 @@ public enum ClassicPrint {
         }
         ctx.saveGState()
         ctx.translateBy(x: CGFloat(op.h0), y: CGFloat(op.v0))
-        ctx.scaleBy(x: sx, y: -1)                        // undo the page flip for glyphs
-        ctx.textPosition = .zero
-        CTLineDraw(line, ctx)
+        if let (path, advance) = outline(op) {
+            // the font's own outlines (a Type 1 font the Mac has), to the run's width
+            let ox = advance > 0 && op.width > 0 ? CGFloat(op.width) / advance : 1
+            ctx.scaleBy(x: ox, y: -1)
+            ctx.addPath(path)
+            if op.face & 8 != 0 {
+                ctx.setStrokeColor(ink)
+                ctx.setLineWidth(CGFloat(op.size > 0 ? op.size : 12) / 30)
+                ctx.strokePath()
+            } else {
+                ctx.setFillColor(ink)
+                ctx.fillPath()
+            }
+        } else {
+            ctx.scaleBy(x: sx, y: -1)                    // undo the page flip for glyphs
+            ctx.textPosition = .zero
+            CTLineDraw(line, ctx)
+        }
         ctx.restoreGState()
         if op.face & 4 != 0 {                            // underline, as QuickDraw draws it
             ctx.setFillColor(ink)

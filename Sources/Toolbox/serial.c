@@ -12,6 +12,8 @@
  *   pty              a pseudo-terminal; its name goes to stderr
  *   file:path        a host file what is written is added to (a printer's
  *                    output, for one); nothing is read
+ *   stylewriter[:M]  a StyleWriter (stylewriter.c: the II, or model M) that
+ *                    answers its driver and prints the pages it is sent
  *   /dev/...         a host serial device, with the Mac's baud rate, data
  *                    bits, parity and stop bits
  *   none             present but unplugged
@@ -37,12 +39,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "lw.h"
 #include "machine.h"
 #include "tb_internal.h"
 #include "trap.h"
 
 enum { PORT_A, PORT_B, NPORTS };
-enum { K_NONE, K_MODEM, K_TCP, K_LISTEN, K_PTY, K_DEVICE, K_FILE };
+enum { K_NONE, K_MODEM, K_TCP, K_LISTEN, K_PTY, K_DEVICE, K_FILE, K_STYLEWRITER };
 enum { M_COMMAND, M_DIALING, M_ONLINE };
 enum { INBUF = 16384 };
 enum { abortErr = -27, notOpenErr = -28 };
@@ -267,7 +270,17 @@ static void connect_port(sport *p)
         if (p->fd < 0)
             fprintf(stderr, "bluebox: can't open %s: %s\n", p->spec + 5, strerror(errno));
         break;
+    case K_STYLEWRITER: stylewriter_device_open(p->spec); break;
     }
+}
+
+/* A StyleWriter's answers, for the Mac to read. */
+static void printer_answers(sport *p)
+{
+    uint8_t b[64];
+    int n;
+    while ((n = stylewriter_device_reply(b, INBUF - p->inlen < (int)sizeof b ? INBUF - p->inlen : (int)sizeof b)) > 0)
+        to_mac(p, b, n);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -576,6 +589,11 @@ static void telnet_in(sport *p, const uint8_t *b, int n)
 static void pump(sport *p)
 {
     uint64_t t = now_ms();
+    if (p->kind == K_STYLEWRITER) {
+        printer_answers(p);
+        stylewriter_device_idle();
+        return;
+    }
     if (p->kind == K_MODEM) {
         if (p->mode == M_DIALING) {
             struct pollfd pf = { p->fd, POLLOUT, 0 };
@@ -752,6 +770,8 @@ static void close_port(sport *p)
         hang_up(p, false);
     else if (p->kind == K_TCP || p->kind == K_FILE)
         close_fd(&p->fd);
+    else if (p->kind == K_STYLEWRITER) /* the job is over: its pages printed */
+        stylewriter_device_close();
 }
 
 static int16_t ser_open(gaddr pb)
@@ -889,7 +909,10 @@ static int16_t ser_write(gaddr pb, bool async)
     gget(b, rd32(pb + IOParam_ioBuffer_off), n);
     if (p->kind == K_MODEM)
         modem_write(p, b, n);
-    else
+    else if (p->kind == K_STYLEWRITER) {
+        stylewriter_device_write(b, n);
+        printer_answers(p);
+    } else
         to_host(p, b, n);
     bb_free(b);
     wr32(pb + IOParam_ioActCount_off, n);
@@ -952,7 +975,10 @@ void serial_port_write(int port, const uint8_t *b, int n)
         return;
     if (p->kind == K_MODEM)
         modem_write(p, b, (size_t)n);
-    else
+    else if (p->kind == K_STYLEWRITER) {
+        stylewriter_device_write(b, (size_t)n);
+        printer_answers(p);
+    } else
         to_host(p, b, (size_t)n);
 }
 
@@ -1003,7 +1029,15 @@ int serial_port_fd(int port)
 bool serial_port_online(int port)
 {
     sport *p = port_n(port);
-    return p->fd >= 0 && (p->kind != K_MODEM || p->mode == M_ONLINE);
+    return p->kind == K_STYLEWRITER || (p->fd >= 0 && (p->kind != K_MODEM || p->mode == M_ONLINE));
+}
+
+/* Whether what the port connects to can answer (a printer asked for its
+ * status): not a file, nor a modem taking commands. */
+bool serial_port_answers(int port)
+{
+    int k = port_n(port)->kind;
+    return k != K_NONE && k != K_FILE && k != K_MODEM;
 }
 
 /* Whether the port is open, by a driver or a tool. */
@@ -1021,7 +1055,7 @@ void serial_after_resume(void)
     for (int i = 0; i < NPORTS; i++) {
         sport *p = &ports[i];
         p->fd = p->lfd = -1;
-        if (!p->opened)
+        if (!p->opened || p->kind == K_STYLEWRITER) /* (the printer's state came back with the rest) */
             continue;
         p->ringing = false;
         p->rings = 0;
@@ -1053,7 +1087,7 @@ bool machine_set_serial(int port, const char *spec)
     bool ok = !strcmp(spec, "none") || !strcmp(spec, "pty") || !strcmp(spec, "modem") ||
               (!strncmp(spec, "modem:", 6) && atoi(spec + 6) > 0) || (!strncmp(spec, "tcp:", 4) && strchr(spec + 4, ':')) ||
               (!strncmp(spec, "listen:", 7) && atoi(spec + 7) > 0) || spec[0] == '/' ||
-              (!strncmp(spec, "file:", 5) && spec[5]);
+              (!strncmp(spec, "file:", 5) && spec[5]) || stylewriter_device_spec(spec);
     if (ok)
         snprintf(specs[port], sizeof specs[port], "%s", spec);
     return ok;
@@ -1077,6 +1111,8 @@ static int kind_of(const char *spec)
         return K_DEVICE;
     if (!strncmp(spec, "file:", 5))
         return K_FILE;
+    if (stylewriter_device_spec(spec))
+        return K_STYLEWRITER;
     return K_NONE;
 }
 
@@ -1124,6 +1160,7 @@ void serial_reset(void)
         reset_modem(p);
     }
     polling = false;
+    stylewriter_reset();
     wr8(LM_PortAUse, portFree);
     wr8(LM_PortBUse, portFree);
     wr8(LM_SPConfig, 0); /* neither port set aside for AppleTalk */
