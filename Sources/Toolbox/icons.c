@@ -507,6 +507,26 @@ void icon_plot(icon_img *img, qrect r, int16_t align, int16_t transform)
     int label = (transform >> 8) & 7;
     if (label && !labels_set)
         labels_init();
+    /* An open icon is its shape filled with a 50% grey pattern (black
+     * and white dots, aligned to the screen), outlined in black, as the
+     * Finder shows a disk or folder whose window is open; it was a flat
+     * grey slab. */
+    if (t == ttOpen) {
+        uint8_t *open = bb_malloc((size_t)(img->w * img->h), BB_BYTES);
+        for (int y = 0; y < img->h; y++)
+            for (int x = 0; x < img->w; x++) {
+                int i = y * img->w + x;
+                bool in = img->px[i * 4 + 3];
+                bool edge = in && (x == 0 || y == 0 || x == img->w - 1 || y == img->h - 1 ||
+                                   !img->px[(i - 1) * 4 + 3] || !img->px[(i + 1) * 4 + 3] ||
+                                   !img->px[(i - img->w) * 4 + 3] || !img->px[(i + img->w) * 4 + 3]);
+                open[i] = !in ? 1 : edge || ((dst.left + x + dst.top + y) & 1) ? 0 : 0xFF;
+            }
+        for (int i = 0; i < img->w * img->h; i++)
+            if (open[i] != 1)
+                img->px[i * 4] = img->px[i * 4 + 1] = img->px[i * 4 + 2] = open[i];
+        bb_free(open);
+    }
     for (int i = 0; i < img->w * img->h; i++) {
         uint8_t *p = img->px + i * 4;
         /* A label tints the icon on a colour screen: its colours are
@@ -520,8 +540,6 @@ void icon_plot(icon_img *img, qrect r, int16_t align, int16_t transform)
             if (sel)
                 p[c] = (uint8_t)(p[c] / 2);
         }
-        if (t == ttOpen && p[3])
-            p[0] = p[1] = p[2] = 0x88;
     }
     qd_draw_rgba(img->px, img->w, img->h, dst);
     walker_note_drawn(qd_port(), dst.top, dst.left, dst.bottom, dst.right);

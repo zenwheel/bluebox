@@ -258,7 +258,9 @@ static void ic_GetIconRefFromFolderInfo(ppc_cpu *c)
     uint32_t type = R(3);
     if (!out)
         RETURN(paramErr);
-    if (!(R(4) & 0xFF) && type && type != 0x666C6472 /* 'fldr' */ &&
+    /* (A kind the system has no icon for, as the Scripts folder's 'scrƒ',
+     * is a plain folder, not the generic document's.) */
+    if (!(R(4) & 0xFF) && type && type != 0x666C6472 /* 'fldr' */ && iconservices_knows_type(type) &&
         tb_GetIconRef(0, SYSTEM_CREATOR, (int32_t)type, out) == noErr)
         RETURN(0);
     RETURN(tb_GetIconRefFromFolder((int16_t)R(0), 0, (int32_t)R(1), 0, 0, out));

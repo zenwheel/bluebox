@@ -369,10 +369,50 @@ void finder_system_file(void)
     stand_in(fourcc("zsys"), fourcc("MACS"), fourcc("macs"), (const uint8_t *)"System", 6);
 }
 
+/* Mac OS 8's and 9's Finders keep their views font ('fvl8' 128: the
+ * family at 24, the size at 28) in Finder Preferences.  Their defaults say
+ * applFont, which they take by name (GetFontName, then GetFNum); Blue Box's
+ * GetFontName once answered nothing for applFont, so a Finder that ran then
+ * saved family 0, the system font, and drew its icons' names in Charcoal 10
+ * scaled from 12.  Such a saved setting (family 0 at the default size 10,
+ * in the layout of this Finder's own defaults) goes back to applFont. */
+static void views_font_repair(void)
+{
+    gaddr own = tb_Get1Resource((int32_t)fourcc("fvl8"), 128);
+    if (!own || !rd32(own) || tb_GetHandleSize(own) < 32)
+        return;
+    uint32_t layout = rd32(rd32(own));
+    char dir[PATH_MAX], path[PATH_MAX + 64];
+    if (fm_find_folder(fourcc("pref"), false, dir, sizeof dir) != noErr)
+        return;
+    snprintf(path, sizeof path, "%s/Finder Preferences", dir);
+    if (!fm_host_exists(path))
+        return;
+    int16_t cur = tb_CurResFile();
+    uint16_t err = rd16(LM_ResErr);
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    fm_spec_for_path(path, spec);
+    int16_t rn = tb_FSpOpenResFile(spec, 3 /* fsRdWrPerm */);
+    if (rn > 0) {
+        tb_UseResFile(rn);
+        gaddr h = tb_Get1Resource((int32_t)fourcc("fvl8"), 128);
+        gaddr p = h ? rd32(h) : 0;
+        if (p && tb_GetHandleSize(h) >= 32 && rd32(p) == layout && rd32(p + 24) == 0 && rd32(p + 28) == 10) {
+            wr32(p + 24, 1);
+            tb_ChangedResource(h);
+        }
+        tb_CloseResFile(rn);
+    }
+    tb_DisposePtr(spec);
+    tb_UseResFile(cur);
+    wr16(LM_ResErr, err);
+}
+
 void finder_system_folder(const char *app_path)
 {
     link_finder(app_path);
     finder_system_file();
+    views_font_repair();
     /* 'oktb' 128, the list checked on every machine (Mac OS 9.1's 1406,
      * its Mac OS ROM, is a NewWorld machine's, which Blue Box is not). */
     gaddr h = tb_Get1Resource((int32_t)fourcc("oktb"), 128);

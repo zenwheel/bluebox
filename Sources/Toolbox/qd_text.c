@@ -838,6 +838,13 @@ void tb_InitFonts(void)
 void tb_GetFontName(int16_t fnum, gaddr fnam)
 {
     wr8(fnam, 0);
+    /* systemFont and applFont name the families they stand for: Mac OS
+     * 8's Finder takes its views font, applFont in its defaults, by name,
+     * and an empty name made it the system font (Charcoal 10, scaled). */
+    if (fnum == 0 && rd16s(LM_SysFontFam))
+        fnum = rd16s(LM_SysFontFam);
+    else if (fnum == 1)
+        fnum = rd16s(LM_ApFontID);
     int k = classic_index(fnum);
     if (k >= 0) {
         size_t n = strlen(classic_fonts[k].name);

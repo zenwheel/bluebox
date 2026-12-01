@@ -740,6 +740,8 @@ void finder_reset(void); /* the Finder's Process Manager calls (finder.c) */
 void finder_ppc_reset(void); /* the PowerPC Finders' own imports (finder_ppc.c) */
 void shutdown_reset(void); /* the Shutdown Manager's procedures (shutdown.c) */
 int finder_apple_menu_items(void); /* the items the Finder last gave the Apple menu */
+/* Whether the system has an icon of its own for a type (creator 'macs'). */
+bool iconservices_knows_type(uint32_t type);
 void iconservices_reset(void); /* Icon Services (iconservices.c) */
 
 /* ---- Sound Manager ---- */

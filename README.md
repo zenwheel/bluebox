@@ -673,6 +673,13 @@ unused block, what the system uses and a bar for each other running
 program, with the partition and memory in use it reports. Get Info on a
 PowerPC program in Mac OS 8's and 9's Finders shows its memory sizes with
 the note on how much less it would need with virtual memory on.
+Icons' names and window headers are in Geneva 10, Mac OS 8's views font
+(Preferences in the Finder's Edit menu changes it); a Finder Preferences
+file an older Blue Box left with the system font in it is put back to
+Geneva when the Finder starts. The System file's icons (disks, folders,
+the System Folder and its special folders, the Trash, documents and
+programs) are Blue Box's own designs, shaded in Mac OS 8's manner, and a
+disk or folder whose window is open shows as a dotted outline of itself.
 Control-click in Mac OS 8's and 9's Finders (and in programs that offer
 them) brings up the contextual menu, and so does a right-click (a
 two-finger click on a trackpad), which the program gets as a Control-click,
