@@ -614,6 +614,24 @@ const char *sdk_test_definitions(void)
     SInt16 base = 0;
     CHECK(GetBestControlRect(ctl, &best, &base) == noErr);
     CHECK(best.right - best.left == 77 && best.bottom - best.top == 22 && base == 5);
+    /* Drawn by itself; a pointer-wide refCon (a host pointer past 4 GB on
+     * 64-bit hosts) kept as a window's is; the variant and title. */
+    cd.msgs &= ~(1u << drawCntl);
+    Draw1Control(ctl);
+    CHECK(cd.msgs & (1u << drawCntl));
+    static int state;
+    SRefCon wide = sizeof(void *) > 4 ? (SRefCon)((uintptr_t)&state | (uintptr_t)1 << 40) : (SRefCon)&state;
+    SetControlReference(ctl, wide);
+    CHECK(GetControlReference(ctl) == wide && GetCRefCon(ctl) == wide);
+    SetCRefCon(ctl, (SRefCon)7);
+    CHECK(GetControlReference(ctl) == (SRefCon)7);
+    Str255 ctitle;
+    SetControlTitle(ctl, P("\x05" "Press"));
+    GetControlTitle(ctl, ctitle);
+    CHECK(ctitle[0] == 5 && !memcmp(ctitle + 1, "Press", 5));
+    ControlRef var3 = NewControl(w, &cr, P("\x00"), true, 0, 0, 1, 201 * 16 + 3, 0);
+    CHECK(var3 != NULL && GetControlVariant(var3) == 3);
+    DisposeControl(var3);
     DisposeControl(ctl);
     CHECK(cd.msgs & (1u << dispCntl));
 
@@ -624,6 +642,16 @@ const char *sdk_test_definitions(void)
     CHECK(SetMenuDefinition(menu, &ms) == noErr);
     CHECK(md.sizes >= 1 && md.host_rect);
     CHECK(GetMenuWidth(menu) == 123 && GetMenuHeight(menu) == 45);
+    int sizes = md.sizes;
+    CalcMenuSize(menu); /* measured by the MDEF again */
+    CHECK(md.sizes == sizes + 1);
+    SetItemCmd(menu, 1, 'F');
+    SInt16 key = 0;
+    GetItemCmd(menu, 1, &key);
+    CHECK(key == 'F');
+    CHECK(IsMenuItemEnabled(menu, 1));
+    DisableItem(menu, 1);
+    CHECK(!IsMenuItemEnabled(menu, 1));
     CHECK(RegisterMenuDefinition(202, &ms) == noErr);
 
     /* A list drawn by a native LDEF, its cells' data read back. */

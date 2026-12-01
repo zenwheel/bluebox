@@ -1,7 +1,9 @@
 // SDKSketch: a drawing program written in Swift against Blue Box's native
 // SDK (docs/SDK.md) and its Swift overlay: a window to draw in with the
-// mouse, a palette of colours, menus, an About alert from the program's own
-// resources, printing through the Carbon Printing Manager's session calls,
+// mouse, a palette of colour swatches that are controls of the program's
+// own CDEF, a Colour menu drawn by its own MDEF (both native Swift, called
+// by the Control and Menu Managers), menus, an About alert from the
+// program's own resources, printing through the Carbon Printing Manager's session calls,
 // the drawing described aloud (the Speech Manager), a note for each stroke
 // (the Sound Manager, its callback a closure), and every stroke kept in a
 // history in one handle of more than 4 GB (host memory), its index at the
@@ -11,16 +13,17 @@
 //   --history-gb N   the history's size (default 5; 0 for a small one)
 
 import BlueBoxSDKSwift
+// Only exit from the C library: all of Darwin would bring MacTypes.h's own
+// Rect and Point in beside the SDK's, and the overlay's conveniences are
+// on the SDK's.
 #if canImport(Darwin)
-import Darwin
+import func Darwin.exit
+import struct Darwin.DarwinBoolean
 #else
-import Glibc
+import func Glibc.exit
 #endif
 
 let appleMenu: Int16 = 128, fileMenu: Int16 = 129, editMenu: Int16 = 131, colourMenu: Int16 = 130
-
-/// A Pascal string's bytes (the overlay's: MacRoman).
-func pstr(_ s: String) -> [UInt8] { pascal(s) }
 
 func rect(_ top: Int16, _ left: Int16, _ bottom: Int16, _ right: Int16) -> Rect {
     Rect(top: top, left: left, bottom: bottom, right: right)
@@ -60,6 +63,115 @@ let paletteHeight: Int16 = 28
 func swatchRect(_ i: Int) -> Rect {
     let left = Int16(8 + i * 34)
     return rect(6, left, 6 + 18, left + 28)
+}
+
+// MARK: - The palette's swatches: controls of a CDEF of the program's own
+
+let swatchCDEF: Int16 = 300
+
+/// What a swatch control keeps in its refCon (pointer-wide in the SDK).
+final class SwatchInfo {
+    let index: Int
+    init(_ index: Int) { self.index = index }
+}
+
+func swatchIndex(_ c: ControlRef?) -> Int? {
+    guard let ref = GetControlReference(c) else { return nil }
+    return Unmanaged<SwatchInfo>.fromOpaque(ref).takeUnretainedValue().index
+}
+
+var swatchControls: [ControlRef?] = []
+
+/// The swatch's colour in a frame; the chosen one (value 1) ringed, a
+/// pressed one (highlighted) outlined in grey.
+func drawSwatch(_ c: ControlRef?) {
+    guard let i = swatchIndex(c) else { return }
+    var bounds = Rect()
+    GetControlBounds(c, &bounds)
+    withPenState {
+        var outer = bounds
+        EraseRect(&outer)
+        var r = bounds.insetBy(dh: 3, dv: 3)
+        withForeColor(swatches[i].colour) { PaintRect(&r) }
+        ForeColor(Int32(blackColor))
+        FrameRect(&r)
+        if GetControlValue(c) == 1 {
+            PenSize(2, 2)
+            FrameRect(&outer)
+        } else if GetControlHilite(c) == 1 {
+            var grey = Pattern()
+            GetQDGlobalsGray(&grey)
+            PenPat(&grey)
+            FrameRect(&outer)
+        }
+    }
+}
+
+func swatchDefinition() -> ControlDefinition {
+    var d = ControlDefinition()
+    d.draw = { c, _ in drawSwatch(c) }
+    d.dispose = { c in
+        if let ref = GetControlReference(c) { Unmanaged<SwatchInfo>.fromOpaque(ref).release() }
+    }
+    return d
+}
+
+func makeSwatchControls() {
+    for i in swatches.indices {
+        var r = swatchRect(i).insetBy(dh: -3, dv: -3)
+        let c = NewControl(window, &r, pascal(swatches[i].name), true, i == current ? 1 : 0, 0, 1,
+                           swatchCDEF * 16, 0)
+        SetControlReference(c, Unmanaged.passRetained(SwatchInfo(i)).toOpaque())
+        Draw1Control(c)
+        swatchControls.append(c)
+    }
+}
+
+// MARK: - The Colour menu: an MDEF of the program's own, a chip per colour
+
+let chipItemHeight = 18
+
+func colourItemRect(_ menuRect: Rect, _ item: Int16) -> Rect {
+    Rect(left: Int(menuRect.left), top: Int(menuRect.top) + (Int(item) - 1) * chipItemHeight,
+         width: menuRect.width, height: chipItemHeight)
+}
+
+/// An item: its mark, its colour's chip and its name; the item under the
+/// mouse in white on black, its chip as it is.
+func drawColourItem(_ menu: MenuRef?, _ menuRect: Rect, _ item: Int16, hilited: Bool) {
+    var row = colourItemRect(menuRect, item)
+    let ink = hilited ? RGBColor(red: 0xFFFF, green: 0xFFFF, blue: 0xFFFF) : RGBColor(red: 0, green: 0, blue: 0)
+    withPenState {
+        if hilited { PaintRect(&row) } else { EraseRect(&row) }
+        withForeColor(ink) {
+            var mark: Int16 = 0
+            GetItemMark(menu, item, &mark)
+            if mark != 0 {
+                MoveTo(row.left + 3, row.bottom - 5)
+                DrawChar(mark)
+            }
+            var chip = Rect(left: Int(row.left) + 16, top: Int(row.top) + 3, width: 24, height: chipItemHeight - 6)
+            withForeColor(swatches[Int(item) - 1].colour) { PaintRect(&chip) }
+            FrameRect(&chip)
+            MoveTo(row.left + 48, row.bottom - 5)
+            DrawString(pascal(menuItemText(menu, item)))
+        }
+    }
+}
+
+func colourMenuDefinition() -> MenuDefinition {
+    var d = MenuDefinition()
+    d.size = { menu in
+        var widest = 0
+        for i in 1 ... CountMItems(menu) { widest = max(widest, Int(StringWidth(pascal(menuItemText(menu, i))))) }
+        return (width: 48 + widest + 12, height: Int(CountMItems(menu)) * chipItemHeight)
+    }
+    d.draw = { menu, r in
+        for i in 1 ... CountMItems(menu) { drawColourItem(menu, r, i, hilited: false) }
+    }
+    d.itemAt = { _, r, p in Int16((Int(p.v) - Int(r.top)) / chipItemHeight + 1) }
+    d.hilite = { menu, r, item, on in drawColourItem(menu, r, item, hilited: on) }
+    return d
 }
 
 // MARK: - The history: one handle, the points from the bottom up, each
@@ -175,7 +287,7 @@ func describe() -> String {
 
 func speakDrawing() {
     let text = describe()
-    _ = SpeakString(pstr(text))
+    _ = SpeakString(pascal(text))
     print("spoken: \(text)")
 }
 
@@ -184,26 +296,15 @@ func drawPalette() {
     GetPortBounds(window, &bounds)
     var strip = rect(0, 0, paletteHeight, bounds.right)
     EraseRect(&strip)
-    for (i, s) in swatches.enumerated() {
-        var r = swatchRect(i)
-        var c = s.colour
-        RGBForeColor(&c)
-        PaintRect(&r)
-        ForeColor(Int32(blackColor))
-        FrameRect(&r)
-        if i == current {
-            InsetRect(&r, -3, -3)
-            PenSize(2, 2)
-            FrameRect(&r)
-            PenNormal()
-        }
-    }
+    DrawControls(window) // the swatches, by the CDEF
     MoveTo(0, paletteHeight - 1)
     LineTo(bounds.right, paletteHeight - 1)
+    var label = rect(4, Int16(8 + swatches.count * 34 + 4), paletteHeight - 2, bounds.right)
+    EraseRect(&label)
     MoveTo(Int16(8 + swatches.count * 34 + 8), 20)
     TextFont(Int16(kFontIDGeneva))
     TextSize(10)
-    DrawString(pstr("Drag to draw. \(history.count) stroke\(history.count == 1 ? "" : "s")."))
+    DrawString(pascal("Drag to draw. \(history.count) stroke\(history.count == 1 ? "" : "s")."))
 }
 
 func drawStroke(_ s: Stroke) {
@@ -232,13 +333,15 @@ func redraw() {
     drawPalette()
 }
 
-func choose(_ i: Int) {
+func choose(_ i: Int, from source: String) {
     let menu = GetMenuHandle(colourMenu)
     CheckItem(menu, Int16(current + 1), false)
     current = i
     CheckItem(menu, Int16(current + 1), true)
-    SetPort(window)
-    drawPalette()
+    withPort(window) {
+        for c in swatchControls { SetControlValue(c, swatchIndex(c) == i ? 1 : 0) } // drawn by the CDEF
+    }
+    print("colour: \(swatches[i].name) (\(source))")
 }
 
 /// Drawing with the mouse held down: the stroke follows it until let go.
@@ -317,7 +420,7 @@ func printSketch() {
                 MoveTo(8, 16)
                 TextFont(Int16(kFontIDGeneva))
                 TextSize(10)
-                DrawString(pstr("Sketch: \(history.count) stroke\(history.count == 1 ? "" : "s"), printed natively."))
+                DrawString(pascal("Sketch: \(history.count) stroke\(history.count == 1 ? "" : "s"), printed natively."))
             }
             _ = PMSessionEndPage(session)
         }
@@ -327,17 +430,16 @@ func printSketch() {
     }
 }
 
-func doMenu(_ choice: Int32) {
-    let menu = Int16(truncatingIfNeeded: choice >> 16), item = Int16(truncatingIfNeeded: choice)
-    switch menu {
+func doMenu(_ choice: MenuChoice) {
+    let item = choice.item
+    switch choice.menu {
     case appleMenu where item == 1:
         _ = NoteAlert(128, nil) // ALRT and DITL 128: the program's own resources
     case fileMenu:
         switch item {
         case 1:
             history.clear()
-            SetPort(window)
-            redraw()
+            withPort(window) { redraw() }
         case 3: pageSetup()
         case 4: printSketch()
         case 6: speakDrawing()
@@ -346,11 +448,12 @@ func doMenu(_ choice: Int32) {
         }
     case editMenu where item == 1: // Undo: the last stroke off the history
         history.undo()
-        SetPort(window)
-        var all = bounds(window)
-        InvalRect(&all)
+        withPort(window) {
+            var all = bounds(window)
+            InvalRect(&all)
+        }
     case colourMenu:
-        choose(Int(item) - 1)
+        choose(Int(item) - 1, from: "menu")
     default:
         break
     }
@@ -362,7 +465,7 @@ func mouseDown(_ ev: inout EventRecord) {
     let part = FindWindow(ev.where, &w)
     switch Int(part) {
     case Int(inMenuBar):
-        doMenu(MenuSelect(ev.where))
+        doMenu(MenuChoice(MenuSelect(ev.where)))
     case Int(inDrag):
         var bounds = Rect()
         GetQDGlobalsScreenBounds(&bounds)
@@ -374,9 +477,9 @@ func mouseDown(_ ev: inout EventRecord) {
         var p = ev.where
         GlobalToLocal(&p)
         if p.v < paletteHeight {
-            for i in swatches.indices {
-                var r = swatchRect(i)
-                if PtInRect(p, &r) { choose(i) }
+            var c: ControlRef?
+            if FindControl(p, w, &c) != 0, TrackControl(c, p, nil) != 0, let i = swatchIndex(c) {
+                choose(i, from: "palette")
             }
         } else {
             track(from: p)
@@ -390,13 +493,6 @@ func bounds(_ w: WindowRef?) -> Rect {
     var r = Rect()
     GetPortBounds(w, &r)
     return r
-}
-
-func addMenu(_ id: Int16, _ title: String, _ items: String) -> MenuRef? {
-    let m = NewMenu(id, pstr(title))
-    AppendMenu(m, pstr(items))
-    InsertMenu(m, 0)
-    return m
 }
 
 let appMain: BBMainProc = { argc, argv in
@@ -417,12 +513,19 @@ let appMain: BBMainProc = { argc, argv in
     _ = addMenu(editMenu, "Edit", "Undo/Z")
     let colours = addMenu(colourMenu, "Colour", swatches.map { $0.name }.joined(separator: ";"))
     CheckItem(colours, Int16(current + 1), true)
+    do {
+        try setMenuDefinition(colours, colourMenuDefinition())
+        try registerControlDefinition(id: swatchCDEF, swatchDefinition())
+    } catch {
+        print("SDKSketch: no definition procedures (\(error))")
+    }
     DrawMenuBar()
 
     var r = rect(44, 16, 464, 624)
-    window = NewCWindow(nil, &r, pstr("Sketch (native Swift)"), true, Int16(documentProc),
+    window = NewCWindow(nil, &r, pascal("Sketch (native Swift)"), true, Int16(documentProc),
                         WindowRef(bitPattern: -1), true, 0)
     SetPort(window)
+    makeSwatchControls()
     redraw()
 
     var ev = EventRecord()
@@ -432,14 +535,14 @@ let appMain: BBMainProc = { argc, argv in
         case Int(mouseDown):
             mouseDown(&ev)
         case Int(keyDown):
-            let c = Int16(ev.message & Int32(charCodeMask))
-            if Int(ev.modifiers) & Int(cmdKey) != 0 {
-                doMenu(MenuKey(c))
+            let c = Int16(ev.character)
+            if ev.commandDown {
+                doMenu(MenuChoice(MenuKey(c)))
             } else if let d = Int16(exactly: c - 48), d >= 1, d <= 9 {
                 penWidth = d // 1 to 9: the pen's width
             }
         case Int(updateEvt):
-            let w = BBEventWindow(&ev)
+            let w = ev.window
             SetPort(w)
             BeginUpdate(w)
             redraw()

@@ -1,11 +1,13 @@
 #!/bin/sh
 # Build the native SDK's samples (docs/SDK.md) and run each headless with a
 # script, saving screenshots on the way: SDKTextEdit (C: typing, selecting,
-# Copy and Paste, Speak Selection, the About box; then printing a file it
-# is sent in Print Documents to a PDF), SDKSketch (Swift, on the overlay:
-# drawing in colours, a note for each stroke, a stroke undone, the drawing
-# described aloud, printed to a PDF, and its history in a handle of 5 GB,
-# the last stroke's entry past 4 GB) and SDKFetch (C: HTTP downloads from a web server
+# Copy and Paste, Speak Selection, the About box; Undo and Redo through its
+# history in a handle of 5 GB, the last state's entry past 4 GB; then
+# printing a file it is sent in Print Documents to a PDF), SDKSketch (Swift,
+# on the overlay: drawing in colours chosen from swatches of its own CDEF
+# and a Colour menu of its own MDEF, a note for each stroke, a stroke
+# undone, the drawing described aloud, printed to a PDF, and its history in
+# a handle of 5 GB, the last stroke's entry past 4 GB) and SDKFetch (C: HTTP downloads from a web server
 # started here on 127.0.0.1, saved through Standard File and compared with
 # what was served).  Speech is logged, not spoken.
 #
@@ -33,6 +35,28 @@ keys="$keys,menu:128/1,wait:1000000,snap:$out/textedit-about.png,return,wait:300
 "$bin/SDKTextEdit" --headless --instructions 60000000 --speech-record "$out/speech.txt" --keys "$keys" \
 	>"$out/textedit.txt"
 
+# Undo and Redo: a line typed, everything cut, a word typed; two Undos go
+# back to the line, a Redo forward to the empty text and an Undo back.  Every state is in a
+# handle of 5 GB, the last one's entry past 4 GB (a machine refusing 5 GB
+# gets a small history: a skip).
+keys="wait:2000000,click:500/330,return,text:A line to undo.,wait:300000,cmd-a,cmd-x,wait:300000"
+keys="$keys,text:Gone,wait:300000,cmd-z,wait:300000,cmd-z,wait:300000,snap:$out/textedit-undone.png"
+keys="$keys,cmd-y,wait:300000,cmd-z,wait:300000"
+"$bin/SDKTextEdit" --headless --instructions 40000000 --keys "$keys" >"$out/textedit-undo.txt"
+if ! grep -q "A line to undo" "$out/textedit-undo.txt" || grep -q "^Gone" "$out/textedit-undo.txt" ||
+	! grep -q "history: 4 states (showing 2)" "$out/textedit-undo.txt"; then
+	echo "SDKTextEdit: Undo and Redo did not go through the states (see $out/textedit-undo.txt)" >&2
+	exit 1
+fi
+if grep -q "beyond 4 GB" "$out/textedit-undo.txt"; then
+	echo "SDKTextEdit: Undo and Redo through a history in a 5 GB handle, the last state's entry past 4 GB"
+elif grep -q "no room for a history" "$out/textedit-undo.txt"; then
+	echo "SDKTextEdit: skipped the 5 GB history: $(grep 'no room' "$out/textedit-undo.txt")"
+else
+	echo "SDKTextEdit: no history beyond 4 GB (see $out/textedit-undo.txt)" >&2
+	exit 1
+fi
+
 # Print Documents at launch (as the Finder's Print): the file opened,
 # printed through the Printing Manager to a PDF file, and the editor quits.
 printf 'Printed by a native program\nthrough the classic Printing Manager.\n' >"$out/notes.txt"
@@ -46,12 +70,15 @@ else
 	exit 1
 fi
 
-# The sketch's window is at 16,44; its palette's swatches 34 wide from 24,50.
+# The sketch's window is at 16,44; its palette's swatches (controls of its
+# CDEF) 34 wide from 24,50.  Its Colour menu (its MDEF's) is pulled down
+# with the mouse and Orange chosen from it.
 keys="wait:1500000,down:120/160,move:180/200,move:260/230,move:340/210,up:400/170"
 keys="$keys,click:174/59,down:150/300,move:250/330,move:330/360,up:420/380"
 keys="$keys,click:208/59,text:6,down:470/110,move:480/220,move:520/300,up:560/330"
 keys="$keys,click:242/59,text:2,down:60/420,move:120/380,move:200/430,move:280/380,move:360/430,up:440/390"
 keys="$keys,click:276/59,down:300/400,move:320/420,up:340/440,cmd-z,wait:300000,cmd-j,wait:300000"
+keys="$keys,down:125/10,move:140/40,move:140/66,wait:300000,snap:$out/sketch-menu.png,up:140/66,wait:300000"
 keys="$keys,wait:300000,snap:$out/sketch.png,cmd-p,wait:300000,menu:128/1,wait:300000"
 rm -f "$out/sketch.pdf"
 "$bin/SDKSketch" --headless --instructions 40000000 --print-to "$out/sketch.pdf" --speech-record "$out/sketch-speech.txt" \
@@ -65,6 +92,10 @@ fi
 grep -q "sketch: 4 strokes" "$out/sketch.txt" || { echo "SDKSketch: Undo did not take the fifth stroke back" >&2; exit 1; }
 grep -q "The sketch has 4 strokes" "$out/sketch-speech.txt" || { echo "SDKSketch: the drawing was not spoken" >&2; exit 1; }
 grep -q "notes: 5 heard" "$out/sketch.txt" || { echo "SDKSketch: a stroke's note was not heard" >&2; exit 1; }
+grep -q "colour: Purple (palette)" "$out/sketch.txt" ||
+	{ echo "SDKSketch: a swatch (its CDEF's control) was not chosen" >&2; exit 1; }
+grep -q "colour: Orange (menu)" "$out/sketch.txt" ||
+	{ echo "SDKSketch: the Colour menu (its MDEF) did not choose Orange" >&2; exit 1; }
 # More than 4 GB of host memory: where the machine could not give a 5 GB
 # handle the sketch says so and keeps a small history; that is a skip.
 if grep -q "beyond 4 GB" "$out/sketch.txt"; then
@@ -127,6 +158,6 @@ fetch chunked /chunked/data.bin data.bin
 	"https://127.0.0.1:$port/data.bin" >"$out/fetch-https.txt" || :
 grep -q "https needs TLS" "$out/fetch-https.txt" || { echo "SDKFetch: https was not refused" >&2; exit 1; }
 
-for f in textedit-typed textedit-selection textedit-pasted textedit-about sketch fetch-done fetch-about fetch-https; do
+for f in textedit-typed textedit-selection textedit-pasted textedit-about textedit-undone sketch sketch-menu fetch-done fetch-about fetch-https; do
 	echo "$out/$f.png"
 done

@@ -74,5 +74,8 @@ const char *sdk_test_swift_closures(void *filter, void *sound_callback, int *hea
  * its values and errors, and (with a machine launched) its closures. */
 const char *sdk_swift_value_checks(void);
 const char *sdk_swift_closure_checks(void);
+/* Definition procedures by message, and the overlay's scoped calls,
+ * handles, menu choices and events (a machine launched). */
+const char *sdk_swift_definition_checks(void);
 
 #endif

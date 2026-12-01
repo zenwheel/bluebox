@@ -660,6 +660,13 @@ DialogRef GetDialogFromWindow(WindowRef window);
 void SetPortWindowPort(WindowRef window);
 void SetWRefCon(WindowRef window, SRefCon refCon);
 SRefCon GetWRefCon(WindowRef window);
+/* A control's refCon, pointer-wide as a window's is (NewControl's own
+ * argument is the record's 32 bits); SetCRefCon and GetCRefCon are the
+ * classic names. */
+void SetControlReference(ControlRef control, SRefCon refCon);
+SRefCon GetControlReference(ControlRef control);
+void SetCRefCon(ControlRef control, SRefCon refCon);
+SRefCon GetCRefCon(ControlRef control);
 /* An update or activate event's window. */
 WindowRef BBEventWindow(const EventRecord *event);
 

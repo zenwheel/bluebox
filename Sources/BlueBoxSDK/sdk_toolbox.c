@@ -95,11 +95,36 @@ WindowRef BBEventWindow(const EventRecord *event)
 /* ---- refCons: the record keeps the low half, a host table the whole ---- */
 
 typedef struct {
-    gaddr window;
+    gaddr object; /* a window or a control */
     SRefCon value;
 } refcon_entry;
 static refcon_entry *refcons;
 static int nrefcons;
+
+static void refcon_keep(gaddr object, SRefCon value)
+{
+    int i = 0;
+    while (i < nrefcons && refcons[i].object != object)
+        i++;
+    if (i == nrefcons) {
+        refcon_entry *n = realloc(refcons, (size_t)(nrefcons + 1) * sizeof *refcons);
+        if (!n)
+            return;
+        refcons = n;
+        nrefcons++;
+    }
+    refcons[i] = (refcon_entry){ object, value };
+}
+
+/* The table's value while the record still holds its low half (an object
+ * disposed of and another made at its address has its own). */
+static SRefCon refcon_find(gaddr object, uint32_t low)
+{
+    for (int i = 0; i < nrefcons; i++)
+        if (refcons[i].object == object && (uint32_t)(uintptr_t)refcons[i].value == low)
+            return refcons[i].value;
+    return (SRefCon)(uintptr_t)low;
+}
 
 void SetWRefCon(WindowRef window, SRefCon value)
 {
@@ -107,20 +132,7 @@ void SetWRefCon(WindowRef window, SRefCon value)
     sdk_enter(&f, "SetWRefCon");
     gaddr w = SDK_G(window);
     tb_SetWRefCon(w, (int32_t)(uintptr_t)value);
-    int i = 0;
-    while (i < nrefcons && refcons[i].window != w)
-        i++;
-    if (i == nrefcons) {
-        refcon_entry *n = realloc(refcons, (size_t)(nrefcons + 1) * sizeof *refcons);
-        if (n) {
-            refcons = n;
-            nrefcons++;
-        } else {
-            i = -1;
-        }
-    }
-    if (i >= 0)
-        refcons[i] = (refcon_entry){ w, value };
+    refcon_keep(w, value);
     sdk_leave(&f);
 }
 
@@ -129,16 +141,35 @@ SRefCon GetWRefCon(WindowRef window)
     sdk_frame f;
     sdk_enter(&f, "GetWRefCon");
     gaddr w = SDK_G(window);
-    uint32_t low = (uint32_t)tb_GetWRefCon(w);
-    SRefCon v = (SRefCon)(uintptr_t)low;
-    /* The table's value while the record still holds its low half (a
-     * window disposed of and another made at its address has its own). */
-    for (int i = 0; i < nrefcons; i++)
-        if (refcons[i].window == w && (uint32_t)(uintptr_t)refcons[i].value == low)
-            v = refcons[i].value;
+    SRefCon v = refcon_find(w, (uint32_t)tb_GetWRefCon(w));
     sdk_leave(&f);
     return v;
 }
+
+/* A control's contrlRfCon, pointer-wide the same way (a CDEF of the
+ * program's own keeps its state there). */
+void SetControlReference(ControlRef control, SRefCon value)
+{
+    sdk_frame f;
+    sdk_enter(&f, "SetControlReference");
+    gaddr c = SDK_G(control);
+    tb_SetControlReference(c, (int32_t)(uintptr_t)value);
+    refcon_keep(c, value);
+    sdk_leave(&f);
+}
+
+SRefCon GetControlReference(ControlRef control)
+{
+    sdk_frame f;
+    sdk_enter(&f, "GetControlReference");
+    gaddr c = SDK_G(control);
+    SRefCon v = refcon_find(c, (uint32_t)tb_GetControlReference(c));
+    sdk_leave(&f);
+    return v;
+}
+
+void SetCRefCon(ControlRef control, SRefCon value) { SetControlReference(control, value); }
+SRefCon GetCRefCon(ControlRef control) { return GetControlReference(control); }
 
 /* ---- Strings ---- */
 

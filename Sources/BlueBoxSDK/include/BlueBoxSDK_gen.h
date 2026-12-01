@@ -760,6 +760,10 @@ void GetItemMark(MenuHandle mh, SInt16 item, SInt16 *markp);
 void SetItemStyle(MenuHandle mh, SInt16 item, SInt16 style);
 SInt16 CountMItems(MenuHandle mh);
 MenuHandle GetMenuHandle(SInt16 mid);
+void GetItemCmd(MenuHandle mh, SInt16 item, SInt16 *cmdp);
+void SetItemCmd(MenuHandle mh, SInt16 item, SInt16 cmd);
+void CalcMenuSize(MenuHandle mh);
+Boolean IsMenuItemEnabled(MenuHandle menu, UInt16 item);
 
 /* ---- Events ---- */
 
@@ -826,6 +830,11 @@ void MoveControl(ControlHandle c, SInt16 h, SInt16 v);
 void SizeControl(ControlHandle c, SInt16 width, SInt16 height);
 SInt16 TestControl(ControlHandle c, Point p);
 OSErr GetBestControlRect(ControlHandle control, Rect *rect, SInt16 *baseLineOffset);
+void Draw1Control(ControlHandle c);
+void UpdateControls(WindowPtr wp, RgnHandle rh);
+SInt16 GetControlVariant(ControlHandle c);
+void SetControlTitle(ControlHandle c, ConstStr255Param t);
+void GetControlTitle(ControlHandle c, StringPtr t);
 
 /* ---- TextEdit ---- */
 

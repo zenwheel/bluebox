@@ -7,12 +7,18 @@
  * filter), prints with the Printing Manager (Page Setup and Print), and
  * takes the required Apple events: Open Documents (a file dropped on it,
  * --open FILE), Print Documents (--print FILE: printed, then it quits, as
- * when the Finder prints), Open Application and Quit.
+ * when the Finder prints), Open Application and Quit.  Undo and Redo go
+ * back and forward through every state the text has had, kept in one
+ * handle of more than 4 GB of host memory (the states' entries at its top
+ * end, past 4 GB).
  *
  *   swift run SDKTextEdit --headless --keys "text:Hello,cmd-a,snap:/tmp/t.png"
  *   swift run SDKTextEdit --headless --print notes.txt --print-to notes.pdf
+ *   --history-gb N   the undo history's size (default 5; 0 for a small one)
  */
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "BlueBoxSDK.h"
@@ -20,7 +26,7 @@
 enum { mApple = 128, mFile = 129, mEdit = 130, mSpeech = 131 };
 enum { iAbout = 1 };
 enum { iOpen = 1, iPageSetup = 3, iPrint = 4, iQuit = 6 };
-enum { iUndo = 1, iCut = 3, iCopy = 4, iPaste = 5, iClear = 6, iSelectAll = 8 };
+enum { iUndo = 1, iRedo = 2, iCut = 4, iCopy = 5, iPaste = 6, iClear = 7, iSelectAll = 9 };
 enum { iSpeak = 1 };
 
 static WindowRef window;
@@ -39,6 +45,133 @@ static const char welcome[] =
     "Speak Selection from the Speech menu.";
 
 static void pstr(Str255 out, const char *s) { CopyCStringToPascal(s, out); }
+
+/* ---- Undo: every state of the text, in one handle of host memory ----
+ * The states' texts from the bottom up, each state's entry (where its text
+ * is, how long, the selection) from the top down, so in a handle of 5 GB
+ * the entries are past 4 GB.  Undo steps back a state and Redo forward; a
+ * change after an Undo drops the states after it.  A run of typing is one
+ * state, grown in place (its text is the topmost). */
+
+typedef struct {
+    uint64_t start;
+    uint32_t length;
+    int32_t sel_start, sel_end;
+    uint32_t unused;
+} undo_entry;
+
+static Handle history;
+static Size history_size;
+static long states, now;    /* how many states; the one shown */
+static Boolean typing_run;  /* the top state is a run of typing still going */
+static MenuRef edit_menu;
+
+static size_t entry_offset(long i) { return (size_t)history_size - (size_t)(i + 1) * sizeof(undo_entry); }
+
+static undo_entry *entry_at(long i) { return (undo_entry *)(*history + entry_offset(i)); }
+
+static size_t texts_top(void)
+{
+    if (!states)
+        return 0;
+    undo_entry *e = entry_at(states - 1);
+    return (size_t)e->start + e->length;
+}
+
+static void open_history(Size bytes)
+{
+    history = NewHandle(bytes);
+    history_size = history ? bytes : 0;
+    if (!history) {
+        Size small = 64L << 20;
+        printf("SDKTextEdit: no room for a history of %.1f GB (error %d); keeping one of 64 MB\n",
+               (double)bytes / (1 << 30), MemError());
+        history = NewHandle(small);
+        history_size = history ? small : 0;
+    }
+    if (history)
+        HLock(history); /* the entries are read through its pointer */
+}
+
+static void adjust_undo_items(void)
+{
+    if (now > 0)
+        EnableItem(edit_menu, iUndo);
+    else
+        DisableItem(edit_menu, iUndo);
+    if (now < states - 1)
+        EnableItem(edit_menu, iRedo);
+    else
+        DisableItem(edit_menu, iRedo);
+}
+
+/* The text as it is now, recorded after a change: a new state, or the top
+ * one grown when typing goes on.  fresh: forget the states before (a file
+ * opened). */
+static void record_state(Boolean typed, Boolean fresh)
+{
+    if (!history)
+        return;
+    static char text[32768];
+    Size n = TBHandleCopy(TEGetText(te), text, sizeof text);
+    if (fresh)
+        states = now = 0;
+    if (states > now + 1) { /* a change after an Undo: the states after it go */
+        states = now + 1;
+        typing_run = false;
+    }
+    undo_entry e = { 0, (uint32_t)n, TEGetSelStart(te), TEGetSelEnd(te), 0 };
+    long at = states;
+    if (typed && typing_run && states > 0) { /* the run's own state, grown */
+        at = states - 1;
+        e.start = entry_at(at)->start;
+    } else if (states > 0) {
+        undo_entry *top = entry_at(states - 1);
+        if (top->length == (uint32_t)n && !memcmp(*history + top->start, text, (size_t)n)) {
+            top->sel_start = e.sel_start, top->sel_end = e.sel_end; /* (an arrow key: no change) */
+            return;
+        }
+        e.start = texts_top();
+    }
+    if (at == states && (size_t)e.start + (size_t)n > entry_offset(states)) {
+        SysBeep(1); /* full */
+        return;
+    }
+    memcpy(*history + e.start, text, (size_t)n);
+    *entry_at(at) = e;
+    states = at + 1;
+    now = at;
+    typing_run = typed;
+    adjust_undo_items();
+}
+
+static void adjust_scroll(void);
+
+static void show_state(long i)
+{
+    undo_entry *e = entry_at(i);
+    TESetText(*history + e->start, (SInt32)e->length, te);
+    TESetSelect(e->sel_start, e->sel_end, te);
+    now = i;
+    typing_run = false;
+    Rect r;
+    GetPortBounds(window, &r);
+    InvalRect(&r);
+    adjust_scroll();
+    adjust_undo_items();
+}
+
+static void undo(void)
+{
+    if (now > 0)
+        show_state(now - 1);
+}
+
+static void redo(void)
+{
+    if (now < states - 1)
+        show_state(now + 1);
+}
 
 static MenuRef add_menu(SInt16 id, const char *title, const char *items)
 {
@@ -204,6 +337,7 @@ static OSErr open_file(const FSSpec *spec)
             text[i] = '\r';
     TESetText(text, (SInt32)n, te);
     TESetSelect(0, 0, te);
+    record_state(false, true);
     set_title(spec->name);
     Rect r;
     GetPortBounds(window, &r);
@@ -407,10 +541,13 @@ static void do_menu(SInt32 choice)
         break;
     case mEdit:
         switch (item) {
+        case iUndo: undo(); break;
+        case iRedo: redo(); break;
         case iCut:
             TECut(te);
             ZeroScrap();
             TEToScrap();
+            record_state(false, false);
             break;
         case iCopy:
             TECopy(te);
@@ -420,10 +557,15 @@ static void do_menu(SInt32 choice)
         case iPaste:
             TEFromScrap();
             TEPaste(te);
+            record_state(false, false);
             break;
-        case iClear: TEDelete(te); break;
+        case iClear:
+            TEDelete(te);
+            record_state(false, false);
+            break;
         case iSelectAll: TESetSelect(0, 32767, te); break;
         }
+        typing_run = false;
         adjust_scroll();
         break;
     case mSpeech:
@@ -471,6 +613,7 @@ static void mouse_down(EventRecord *ev)
             }
         } else {
             TEClick(p, (ev->modifiers & shiftKey) != 0, te);
+            typing_run = false; /* typing after a click is a change of its own */
         }
         break;
     }
@@ -494,8 +637,7 @@ static int app_main(int argc, char **argv)
 {
     add_menu(mApple, "\x14", "About SDKTextEdit\xC9");
     add_menu(mFile, "File", "Open\xC9/O;-;Page Setup\xC9;Print\xC9/P;-;Quit/Q");
-    MenuRef edit = add_menu(mEdit, "Edit", "Undo/Z;-;Cut/X;Copy/C;Paste/V;Clear;-;Select All/A");
-    DisableItem(edit, iUndo);
+    edit_menu = add_menu(mEdit, "Edit", "Undo/Z;Redo/Y;-;Cut/X;Copy/C;Paste/V;Clear;-;Select All/A");
     add_menu(mSpeech, "Speech", "Speak Selection/J");
     DrawMenuBar();
 
@@ -520,6 +662,14 @@ static int app_main(int argc, char **argv)
     adjust_scroll();
     TEActivate(te);
     print_record = (THPrint)NewHandleClear(sizeof(TPrint));
+    Size history_bytes = 5L << 30;
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--history-gb")) {
+            double gb = atof(argv[i + 1]);
+            history_bytes = gb > 0 ? (Size)(gb * (1 << 30)) : 1L << 20;
+        }
+    open_history(history_bytes);
+    record_state(false, true);
     install_handlers();
 
     while (!quitting && !BBQuitRequested()) {
@@ -542,6 +692,7 @@ static int app_main(int argc, char **argv)
                     do_menu(MenuKey(c));
             } else {
                 TEKey(c, te);
+                record_state(true, false);
                 adjust_scroll();
             }
             break;
@@ -565,9 +716,16 @@ static int app_main(int argc, char **argv)
         if (text[i] == '\r')
             text[i] = '\n';
     printf("text (%ld bytes):\n%s\n", (long)n, text);
+    if (states > 0) {
+        size_t top = entry_offset(states - 1);
+        printf("history: %ld states (showing %ld) in a handle of %.1f %s, the last state's entry at offset %zu%s\n",
+               states, now + 1, (double)history_size / (history_size >= 1L << 30 ? 1 << 30 : 1 << 20),
+               history_size >= 1L << 30 ? "GB" : "MB", top, top >= (size_t)1 << 32 ? ", beyond 4 GB" : "");
+    }
     TEDispose(te);
     DisposeWindow(window);
     DisposeHandle((Handle)print_record);
+    DisposeHandle(history);
     return 0;
 }
 

@@ -600,6 +600,47 @@ The fifth slice (2026-11-28): the rest of the planned surface.
   panel handler calls the filter, idle and item hooks as the host does) and
   the Swift overlay's closures for all four.
 
+## The seventh slice: definition procedures in the samples, the overlay's idioms
+
+(2026-11-30.)  The three items the fourth slice left and the fifth put in
+(definition procedures, the overlay, more than 4 GB) are now used by the
+samples as a program would use them, with what that showed was missing:
+
+- A control's refCon is pointer-wide: `SetControlReference` and
+  `GetControlReference` (and the classic `SetCRefCon`, `GetCRefCon`) keep the
+  whole value in the table a window's refCon uses (`sdk_toolbox.c`), the
+  record its low half, so a CDEF can find a host object of its own from the
+  control.  NewControl's own `refCon` argument stays the record's 32 bits.
+- Generated: `Draw1Control`, `UpdateControls`, `GetControlVariant`,
+  `SetControlTitle`, `GetControlTitle`, `GetItemCmd`, `SetItemCmd`,
+  `CalcMenuSize` (an MDEF's menu measured again), `IsMenuItemEnabled`.
+- Menus are drawn in the Window Manager's colour port when the machine has
+  Color QuickDraw (`menu.c`'s `with_wmgr_port`, as the Color Menu Manager
+  does), with its colours black on white for each menu: before, an MDEF's
+  `RGBForeColor` met the old port's eight colours (orange came out red).
+  This is the Toolbox's, so classic programs' colour MDEFs gain it too.
+- `SDKSketch`'s palette swatches are controls of its own CDEF (300, written
+  in Swift with `ControlDefinition`: the colour, a ring round the chosen
+  one, a grey outline while pressed; `FindControl` and `TrackControl` find
+  and track them; each control's refCon is a retained Swift object, let go
+  at `dispCntl`), and its Colour menu is drawn by its own MDEF (a chip and
+  the name per item, the mark, the item under the mouse white on black).
+  `scripts/sdk-samples.sh` chooses Purple from the palette and Orange from
+  the menu with the mouse (the MDEF's `mDrawMsg` and `mChooseMsg`).
+- `SDKTextEdit` has Undo and Redo through every state its text has had,
+  kept in one handle of 5 GB (`--history-gb N`): the texts from the bottom,
+  each state's entry from the top down, so the entries are past 4 GB; a
+  run of typing is one state grown in place, a change after an Undo drops
+  the states after it.  So both exit samples, the editor and the drawing
+  program, allocate more than 4 GB and use it past 4 GB.
+  `scripts/sdk-samples.sh` types, cuts, types, undoes twice and redoes, and
+  checks the text and the entry's offset (a 5 GB refusal is a skip).
+- The overlay's definitions by message and idioms (below).
+- Tests: `definitionProcedures` (now also the refCon past 4 GB,
+  `Draw1Control`, a variant, a title, `CalcMenuSize` reaching the MDEF,
+  item command keys and `IsMenuItemEnabled`) and `NativeSDKSwift`'s
+  `definitionsAndIdioms`.
+
 Left: nothing from M11's list.  The Toolbox's `collectionItemNotFoundErr` and
 `collectionIndexRangeErr` are -5752 and -5753; Apple's headers have -5751
 and -5752, which would be worth checking against Inside Macintosh.
@@ -634,9 +675,31 @@ the C API unchanged and adds what makes it pleasant from Swift:
   the scrap's promise keeper, the definition procedures).  Each kind has
   one C thunk; the closure is the slot's context.  `releaseClosure(of:)`
   lets it go before the UPP is disposed of as in C.
+- Definition procedures by message (`Definitions.swift`):
+  `WindowDefinition` (`new`, `dispose`, `calcRegions`, `draw`, `hit` with
+  the point unpacked, `grow` with the rectangle, `drawGrowIcon`),
+  `ControlDefinition` (`initialize`, `dispose`, `draw` with the part,
+  `test`, `region`; without `test` a hit in the bounds is part 1, without
+  `region` the region is the bounds), `MenuDefinition` (`size` set on the
+  menu for you, `draw`, `itemAt` and `hilite`, from which `mChooseMsg` is
+  done: a disabled item is not chosen, the old item unhilited and the new
+  one hilited; `popUp`) and `ListDefinition` (`draw` given the cell's bytes,
+  read with `LGetCell`; `hilite`, inverted without it), each with `other`
+  for the messages it does not name.  `registerWindowDefinition(id:_:)`
+  and its Control, Menu and List counterparts, `setMenuDefinition`,
+  `makeCustomList`.
+- Idioms (`Idioms.swift`): `withPort`, `withPenState` (the pen and both
+  colours put back), `withForeColor`, `withLockedHandle` (the bytes as a
+  buffer, the handle's state put back), `newHandle`, `handleBytes` (a native
+  handle or a Toolbox one), `MenuChoice`, `menuItemText`, `addMenu`, and an
+  `EventRecord`'s `character`, `keyCode`, `commandDown` ... and `window`.
 
 It does not import Foundation: on macOS that would bring Carbon's
-classic names in beside the SDK's.  For the same reason its tests are
+classic names in beside the SDK's.  A program should not import the whole
+of `Darwin` either: its `MacTypes` has a `Rect` and a `Point` of its own,
+which Swift takes as other types than the SDK's (the overlay's
+conveniences are on the SDK's).  `SDKSketch` imports only `exit`
+(`import func Darwin.exit`) and `DarwinBoolean`.  For the same reason its tests are
 Swift in `Tests/SDKSwiftTestSupport` called as C functions from
 `ToolboxTests`.
 

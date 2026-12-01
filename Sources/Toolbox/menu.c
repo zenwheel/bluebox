@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "carbon_hi.h"
+#include "hw68k.h"
 #include "qd_internal.h"
 #include "icons_internal.h"
 #include "som.h"
@@ -1152,13 +1153,22 @@ static qrect title_rect(int i)
     return (qrect){ 0, (int16_t)(left - 1), (int16_t)(mbar_height() - 1), (int16_t)(right - 1) };
 }
 
+/* Menus are drawn in the Window Manager's port: with Color QuickDraw the
+ * colour one, as the Color Menu Manager has it, so an MDEF of a program's
+ * own draws in colour (SDKSketch's colour chips) rather than in the eight
+ * colours of the old port. */
 static void with_wmgr_port(gaddr *saved)
 {
     *saved = qd_port();
     gaddr wp = rd32(LM_WMgrPort);
+    gaddr cp = rd32(LM_WMgrCPort);
+    if (cp && hw_machine()->color_qd)
+        wp = cp;
     tb_SetPort(wp);
     tb_SetRectRgn(GrafPort_clipRgn(wp), -32767, -32767, 32767, 32767);
     tb_PenNormal();
+    tb_ForeColor(33); /* blackColor */
+    tb_BackColor(30); /* whiteColor */
     GrafPort_set_txFont(wp, 0);
     GrafPort_set_txSize(wp, 12);
     GrafPort_set_txFace(wp, 0);

@@ -22,5 +22,13 @@ extension BlueBox {
             NativeSDK().launch()
             #expect(passes(sdk_swift_closure_checks()))
         }
+
+        /// A WDEF, CDEF, MDEF and LDEF as values with a closure per
+        /// message; withPort, withPenState, withLockedHandle, MenuChoice and
+        /// an EventRecord's character and modifiers.
+        @Test func definitionsAndIdioms() {
+            NativeSDK().launch()
+            #expect(passes(sdk_swift_definition_checks()))
+        }
     }
 }

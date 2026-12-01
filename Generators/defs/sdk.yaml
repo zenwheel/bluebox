@@ -178,7 +178,8 @@
         [NewMenu, GetMenu, AppendMenu, AppendResMenu, InsertMenuItem, DeleteMenuItem, InsertMenu, DeleteMenu,
          DrawMenuBar, ClearMenuBar, HiliteMenu, FlashMenuBar, MenuSelect, MenuKey, SetMenuItemText,
          GetMenuItemText, EnableItem, DisableItem, CheckItem,
-         SetItemMark, GetItemMark, SetItemStyle, CountMItems, GetMenuHandle]
+         SetItemMark, GetItemMark, SetItemStyle, CountMItems, GetMenuHandle,
+         GetItemCmd, SetItemCmd, CalcMenuSize, IsMenuItemEnabled]
       Events:
         [GetNextEvent, WaitNextEvent, EventAvail, PostEvent, GetMouse, Button, StillDown, WaitMouseUp,
          TickCount, SystemClick, SystemTask, SysBeep]
@@ -191,7 +192,8 @@
       Controls:
         [NewControl, DisposeControl, KillControls, ShowControl, HideControl, HiliteControl, DrawControls,
          FindControl, TrackControl, SetControlValue, GetControlValue, SetControlMinimum, GetControlMinimum,
-         SetControlMaximum, GetControlMaximum, MoveControl, SizeControl, TestControl, GetBestControlRect]
+         SetControlMaximum, GetControlMaximum, MoveControl, SizeControl, TestControl, GetBestControlRect,
+         Draw1Control, UpdateControls, GetControlVariant, SetControlTitle, GetControlTitle]
       TextEdit:
         [TENew, TEDispose, TESetText, TEGetText, TEIdle, TEClick, TESetSelect, TEActivate, TEDeactivate,
          TEKey, TECut, TECopy, TEPaste, TEDelete, TEInsert, TESetAlignment, TEUpdate, TEScroll, TECalText,

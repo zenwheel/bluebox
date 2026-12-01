@@ -2923,6 +2923,44 @@ MenuHandle GetMenuHandle(SInt16 mid)
     return (MenuHandle)SDK_N(tbres);
 }
 
+void GetItemCmd(MenuHandle mh, SInt16 item, SInt16 *cmdp)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "GetItemCmd");
+    gaddr g_cmdp = cmdp ? sdk_alloc(&sdk_fr, 4) : 0;
+    if (cmdp)
+        wr16(g_cmdp, (uint16_t)*cmdp);
+    tb_GetItemCmd(SDK_G(mh), (int16_t)item, g_cmdp);
+    if (cmdp)
+        *cmdp = (SInt16)rd16(g_cmdp);
+    sdk_leave(&sdk_fr);
+}
+
+void SetItemCmd(MenuHandle mh, SInt16 item, SInt16 cmd)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "SetItemCmd");
+    tb_SetItemCmd(SDK_G(mh), (int16_t)item, (int16_t)cmd);
+    sdk_leave(&sdk_fr);
+}
+
+void CalcMenuSize(MenuHandle mh)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "CalcMenuSize");
+    tb_CalcMenuSize(SDK_G(mh));
+    sdk_leave(&sdk_fr);
+}
+
+Boolean IsMenuItemEnabled(MenuHandle menu, UInt16 item)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "IsMenuItemEnabled");
+    int8_t tbres = tb_IsMenuItemEnabled(SDK_G(menu), (uint16_t)item);
+    sdk_leave(&sdk_fr);
+    return (Boolean)tbres;
+}
+
 Boolean GetNextEvent(SInt16 em, EventRecord *evt)
 {
     sdk_frame sdk_fr;
@@ -3521,6 +3559,50 @@ OSErr GetBestControlRect(ControlHandle control, Rect *rect, SInt16 *baseLineOffs
         *baseLineOffset = (SInt16)rd16(g_baseLineOffset);
     sdk_leave(&sdk_fr);
     return (OSErr)tbres;
+}
+
+void Draw1Control(ControlHandle c)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "Draw1Control");
+    tb_Draw1Control(SDK_G(c));
+    sdk_leave(&sdk_fr);
+}
+
+void UpdateControls(WindowPtr wp, RgnHandle rh)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "UpdateControls");
+    tb_UpdateControls(SDK_G(wp), SDK_G(rh));
+    sdk_leave(&sdk_fr);
+}
+
+SInt16 GetControlVariant(ControlHandle c)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "GetControlVariant");
+    int16_t tbres = tb_GetControlVariant(SDK_G(c));
+    sdk_leave(&sdk_fr);
+    return (SInt16)tbres;
+}
+
+void SetControlTitle(ControlHandle c, ConstStr255Param t)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "SetControlTitle");
+    gaddr g_t = sdk_pstr_in(&sdk_fr, t);
+    tb_SetControlTitle(SDK_G(c), g_t);
+    sdk_leave(&sdk_fr);
+}
+
+void GetControlTitle(ControlHandle c, StringPtr t)
+{
+    sdk_frame sdk_fr;
+    sdk_enter(&sdk_fr, "GetControlTitle");
+    gaddr g_t = sdk_pstr_in(&sdk_fr, t);
+    tb_GetControlTitle(SDK_G(c), g_t);
+    sdk_pstr_out(g_t, t);
+    sdk_leave(&sdk_fr);
 }
 
 TEHandle TENew(const Rect *dst, const Rect *view)

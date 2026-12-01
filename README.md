@@ -1681,7 +1681,12 @@ From Swift, `import BlueBoxSDKSwift` (a library beside `BlueBoxSDK`) gives
 the same C calls with Swift's conveniences next to them: `pascal("Title")`
 for a Pascal string, `try check(FSpCreate(...))` turning an `OSErr` into a
 thrown `MacOSError`, `Rect(left:top:width:height:)` and `r.contains(p)`, and
-closures where the Toolbox wants a procedure:
+closures where the Toolbox wants a procedure. A definition procedure is a
+value with a closure for each message (`WindowDefinition`,
+`ControlDefinition`, `MenuDefinition`, `ListDefinition`); the Toolbox's
+save-and-restore habits are scoped calls (`withPort`, `withPenState`,
+`withForeColor`, `withLockedHandle`); `MenuChoice(MenuSelect(where))` splits
+a choice, and an `EventRecord` has `character` and `commandDown`:
 
 ```swift
 import BlueBoxSDKSwift
@@ -1692,14 +1697,28 @@ let filter = makeModalFilterUPP { dialog, event, item in
 }
 SetWTitle(window, pascal("Sketch"))
 try check(SndNewChannel(&channel, Int16(sampledSynth), 0, makeSndCallBackUPP { _, cmd in print("done") }))
+
+var chips = MenuDefinition()                 // a Colour menu of colour chips
+chips.size = { m in (width: 120, height: Int(CountMItems(m)) * 18) }
+chips.draw = { m, r in /* each item's chip and name */ }
+chips.itemAt = { _, r, p in Int16((Int(p.v) - Int(r.top)) / 18 + 1) }
+chips.hilite = { m, r, item, on in /* the item drawn hilited or not */ }
+try setMenuDefinition(colourMenu, chips)
 ```
+
+(A Swift program that imports all of `Darwin` or `Foundation` sees macOS's
+own `Rect` and `Point` beside the SDK's, and the overlay's conveniences
+are on the SDK's: import only what it needs, `import func Darwin.exit`.)
 
 Three samples are built with the package: `SDKTextEdit` (C, a text
 editor that opens, prints, speaks a selection and takes the required Apple
-events), `SDKSketch` (Swift on the overlay: drawing in colours, a note for
-each stroke, Undo, Speak Drawing, printing with the Carbon session calls,
-and every stroke kept in a history in one 5 GB handle of host memory,
-`--history-gb N` to choose its size) and `SDKFetch` (C, an
+events, with Undo and Redo through every state of the text kept in one
+5 GB handle of host memory), `SDKSketch` (Swift on the overlay: drawing in
+colours chosen from a palette of swatches drawn by its own CDEF or from a
+Colour menu of chips drawn by its own MDEF, a note for each stroke, Undo,
+Speak Drawing, printing with the Carbon session calls, and every stroke
+kept in a history in one 5 GB handle; `--history-gb N` chooses either
+program's history size) and `SDKFetch` (C, an
 HTTP downloader in the manner of Fetch: Open Transport for DNS and TCP, a
 progress bar, Standard File to save).
 
