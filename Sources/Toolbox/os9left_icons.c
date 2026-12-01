@@ -258,10 +258,15 @@ static void ic_GetIconRefFromFolderInfo(ppc_cpu *c)
     uint32_t type = R(3);
     if (!out)
         RETURN(paramErr);
-    /* (A kind the system has no icon for, as the Scripts folder's 'scrƒ',
-     * is a plain folder, not the generic document's.) */
-    if (!(R(4) & 0xFF) && type && type != 0x666C6472 /* 'fldr' */ && iconservices_knows_type(type) &&
-        tb_GetIconRef(0, SYSTEM_CREATOR, (int32_t)type, out) == noErr)
+    /* A special folder FindFolder finds there is that folder whatever the
+     * kind says; else the kind, Mac OS 8.1's Finder's own codes ('apsƒ'
+     * Application Support, 'dexƒ' Extensions (Disabled) ...) as Icon
+     * Services' types.  (A kind with no icon here, as 'netƒ', is a plain
+     * folder, not the generic document's.) */
+    uint32_t icon = iconservices_folder_icon_type((int16_t)R(0), (int32_t)R(1));
+    if (!icon && type != 0x666C6472 /* 'fldr' */)
+        icon = iconservices_finder_kind_icon(type);
+    if (!(R(4) & 0xFF) && icon && tb_GetIconRef(0, SYSTEM_CREATOR, (int32_t)icon, out) == noErr)
         RETURN(0);
     RETURN(tb_GetIconRefFromFolder((int16_t)R(0), 0, (int32_t)R(1), 0, 0, out));
 }

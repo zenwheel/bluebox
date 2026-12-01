@@ -442,6 +442,12 @@ bool fm_app_for_creator(uint32_t creator, char *app, size_t appsize);
 int16_t fm_system_vref(void);
 /* A folder's standard folder type ('macs', 'ctrl' ...), or 0. */
 uint32_t fm_standard_folder_type(int16_t vref, int32_t dirid);
+/* A special folder's icon type, by where it is (0 for another folder), and
+ * the icon type of one of Mac OS 8.1's Finder's folder kinds (iconservices.c). */
+uint32_t iconservices_folder_icon_type(int16_t vref, int32_t dirid);
+uint32_t iconservices_finder_kind_icon(uint32_t kind);
+/* The process a layer belongs to (vam.c): false for none. */
+bool layer_process(gaddr layer, gaddr psn);
 /* The guest FCB table: an access path opened, closed, or resized. */
 void fm_fcb_record(int16_t rn, const char *path, bool rsrc, bool write, uint32_t eof, uint32_t pos);
 void fm_fcb_forget(int16_t rn);

@@ -90,6 +90,25 @@ extension BlueBox {
             #expect(noMouseEventsLeft())
         }
 
+        /// Pressed, held still past half a second and let go of where it
+        /// was pressed: nothing chosen (the menu opens a pixel below and
+        /// right of the click, as Mac OS 8's did; with its corner under
+        /// the mouse the first item was chosen).
+        @Test func aLongPressLetGoOfWhereItWasChoosesNothing() {
+            var result: (Int32, UInt16) = (0, 0)
+            withHost([
+                (0.70, { machine_post_mouse(100, 100, 0) }),
+            ]) {
+                machine_post_key(-1, 0x3B, UInt32(Self.controlKey), 1, 0)
+                machine_post_mouse(100, 100, 1)
+                machine_post_key(-1, 0x3B, 0, 0, 0)
+                _ = takePress()
+                result = select(menu(319))
+            }
+            #expect(result.0 == -128 && result.1 == 0)
+            #expect(noMouseEventsLeft())
+        }
+
         /// A quick click on an item of the open menu chooses it.
         @Test func aQuickClickOnAnItemChooses() {
             var result: (Int32, UInt16) = (0, 0)

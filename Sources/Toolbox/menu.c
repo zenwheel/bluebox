@@ -2689,7 +2689,19 @@ int32_t tb_ContextualMenuSelect(gaddr inMenu, uint32_t inGlobalLocation, int8_t 
     }
     cm_plugins_add(inMenu, inSelection);
     tb_CalcMenuSize(inMenu);
-    int32_t r = tb_PopUpMenuSelect(inMenu, pt_v(inGlobalLocation), pt_h(inGlobalLocation), 0);
+    /* Where Mac OS 8's Contextual Menu Extension put it: its first item's
+     * top-left corner a pixel below and right of the click, or its right
+     * edge a pixel left of the click when it would pass the screen's right
+     * edge (for a right-to-left system script it tried the left first;
+     * Blue Box has none).  The mouse is then over no item: a click held
+     * still and let go of chooses nothing (it had chosen the first item,
+     * the menu's corner under the mouse). */
+    int16_t h = pt_h(inGlobalLocation), v = pt_v(inGlobalLocation);
+    int16_t width = MenuInfo_menuWidth(menu_ptr(inMenu));
+    int16_t left = (int16_t)(h + 1);
+    if (left + width > g_screen_width)
+        left = (int16_t)(h - width - 1);
+    int32_t r = tb_PopUpMenuSelect(inMenu, (int16_t)(v + 1), left, 1);
     /* A plug-in's item is the plug-in's to carry out; the program is told
      * nothing was chosen. */
     if (cm_plugins_done(inMenu, (uint32_t)r, inSelection))

@@ -2891,6 +2891,17 @@ void tb_ZoomWindow(gaddr wp, int16_t part, int8_t front)
     }
     tb_MoveWindow(wp, to.left, to.top, front);
     tb_SizeWindow(wp, (int16_t)(to.right - to.left), (int16_t)(to.bottom - to.top), 1);
+    /* Then the whole content erased and to be updated, as the ROM's
+     * ZoomWindow did: a program draws its zoomed window again from its
+     * update (Finder 8.1's and 9.1's icon views kept their old picture
+     * where the window had been, a band left white). */
+    if (wvisible(wp)) {
+        hrgn cont;
+        hrgn_init(&cont);
+        rgn_read(WindowRecord_contRgn(wp), &cont);
+        repaint(&cont);
+        hrgn_free(&cont);
+    }
 }
 
 /* ---------------------------------------------------------------------- */

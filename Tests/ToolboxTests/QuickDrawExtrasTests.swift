@@ -922,7 +922,8 @@ extension BlueBox {
 
         /// A zoomable window's dataHandle holds its user and standard states
         /// (Shards opens its puzzle window at another window's user state);
-        /// ZoomWindow goes between them, keeping where the window was.
+        /// ZoomWindow goes between them, keeping where the window was, and
+        /// leaves its whole content to be updated.
         @Test func zoomStatesAreInTheDataHandle() {
             launchTestApp()
             _ = initToolbox()
@@ -940,6 +941,12 @@ extension BlueBox {
             #expect(find(std[3] - 20, std[0] - 10) == 7) // inZoomIn
             tb_ZoomWindow(w, 7, 0)
             #expect(content() == [140, 120, 240, 320])
+            // the whole content is to be drawn again, not only what is new
+            // (Finder 8.1's icon view kept a white band where it had been)
+            tb_BeginUpdate(w)
+            tb_EndUpdate(w)
+            tb_ZoomWindow(w, 8, 0)
+            #expect(bbox(WindowRecord_updateRgn(w)) == std)
             tb_DisposeWindow(w)
         }
 

@@ -578,7 +578,7 @@ static bool open_system_file(void)
      * reads them to place what a script sends to special-extn: or
      * special-ctrl: (without them it put MacLinkPlus's extension in the
      * System Folder itself). */
-    uint8_t fld[1024];
+    uint8_t fld[2048];
     size_t fld_len = 0;
     uint32_t ftype;
     const char *fname;

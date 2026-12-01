@@ -680,14 +680,24 @@ Geneva when the Finder starts. The System file's icons (disks, folders,
 the System Folder and its special folders, the Trash, documents and
 programs) are Blue Box's own designs, shaded in Mac OS 8's manner, with
 the special folders' badges in both 8.1's and 9.1's Finders (and in any
-program that asks Icon Services for a folder's icon), and a disk or folder
-whose window is open shows as a dotted outline of itself.
+program that asks Icon Services for a folder's icon): Apple Menu Items,
+Control Panels, Extensions, Fonts, Preferences, Startup and Shutdown
+Items, Help, Scripts, Scripting Additions, Contextual Menu Items, Control
+Strip Modules, Application Support, Printer Descriptions, Launcher Items,
+and the Extensions Manager's "(Disabled)" folders (greyed, struck through
+in red); a disk or folder whose window is open shows as a dotted outline
+of itself. A text file you drop into the Desktop Folder from the Mac is
+placed by the Finder under the disk, as any new desktop item is, and
+stays where you move it (its place is kept in Blue Box's catalog, as it
+has no sidecar).
 Control-click in Mac OS 8's and 9's Finders (and in programs that offer
 them) brings up the contextual menu, and so does a right-click (a
 two-finger click on a trackpad), which the program gets as a Control-click,
-as Mac OS 8 got one from a two-button mouse's driver. Hold the button and
+as Mac OS 8 got one from a two-button mouse's driver. The menu opens just
+below and right of the pointer, as Mac OS 8's did. Hold the button and
 let go on an item, or click and let go at once: the menu stays up, and the
-next click chooses (outside the menu, or a key, cancels). The clicks that
+next click chooses (outside the menu, or a key, cancels); held still and
+let go of where it was pressed, it chooses nothing. The clicks that
 work the menu go no further than the menu. It is kept on the screen, with the commands
 of the Contextual Menu Items plug-ins (Blue Box has the SOM runtime they
 are built on): put them (with any library that came beside them, such as
@@ -704,7 +714,10 @@ dropped on an application's icon opens in it (the application starts as a
 run of its own with the document), Duplicate copies and leaves the original
 selected (Mac OS 8's and 9's Finders do; System 7's selects the copy), and
 Find needs Apple's Find File or Sherlock, as on a Mac without them. The Finder answers scripts
-too (see [Apple events](#scripting-classic-programs-from-macos)).
+too (see [Apple events](#scripting-classic-programs-from-macos)), its
+processes among them: the other programs running, each its own run (the
+Finder leaves itself out, as it did), with their names, files, creators,
+partitions and whether they are visible.
 
 Every program, the Finder included, is its own Blue Box run, a host
 process of its own; what classic programs did to each other goes through
@@ -1132,6 +1145,7 @@ from a terminal:
 ```sh
 bluebox send --to MACS --script 'get «class pnam» of every «class cobj» of «class cdis» 1'
 bluebox send --to MACS --script 'make new «class cfol» at «property desk» with properties {«class pnam»:"Made"}'
+bluebox send --to MACS --script 'get «class pnam» of every «class prcs»'   # the other programs running
 ```
 
 Their bundles are scriptable too. A program's bundle (`bluebox install`)

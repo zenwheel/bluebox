@@ -1565,6 +1565,30 @@ static bool sidecar_redundant(const char *path, const mac_file *mf)
     return (untyped || !memcmp(mf->finder_info, implied, 4)) && !(flags & ~0x0100u);
 }
 
+/* Where a Finder put plain host text (a file kept without a sidecar): its
+ * icon's place, its Finder flags (has been inited) and folder, and its
+ * extended Finder information, in the catalog by its path.  Dropped with
+ * the sidecar, the place was lost, and Mac OS 8.1's Finder, finding the
+ * file unplaced again each time it looked, placed it again and again;
+ * meanwhile its icon was drawn at (-1, -1), under the menu bar. */
+static void keep_host_text_layout(const char *path, const uint8_t finder_info[32])
+{
+    uint8_t none[32] = { 0 };
+    if (memcmp(finder_info + 8, none, 8) || memcmp(finder_info + 16, none, 16))
+        catalog_set_dirinfo(path, finder_info, finder_info + 16);
+    else
+        catalog_moved(path, NULL);
+}
+
+static void host_text_layout(const char *path, uint8_t finder_info[32])
+{
+    uint8_t fi[16], fx[16];
+    if (!catalog_get_dirinfo(path, fi, fx))
+        return;
+    memcpy(finder_info + 8, fi + 8, 8);
+    memcpy(finder_info + 16, fx, 16);
+}
+
 /* Classic type and creator for a host file without a meaningful sidecar,
  * from its extension (or from its sidecar's Finder info).  Returns true for
  * text kept as host text (UTF-8, host line ends): a text extension, no
@@ -2821,6 +2845,8 @@ bool fm_info_of(const char *path, fm_info *o)
             memcpy(o->finder_info, mf.finder_info, 16);
         }
         memcpy(o->finder_info + 16, mf.finder_info + 16, 16);
+        if (host_text && !mf.has_finder_info)
+            host_text_layout(path, o->finder_info);
         if (mf.create_date)
             o->created = mf.create_date;
         if (mf.modify_date)
@@ -2927,7 +2953,9 @@ static int16_t set_file_info(const char *path, const uint8_t *finfo, const uint8
     if (modified)
         mf.modify_date = *modified;
     if (sidecar_redundant(path, &mf)) {
-        /* Plain host text: the extension says it all; drop any sidecar. */
+        /* Plain host text: the extension says it all; drop any sidecar,
+         * keeping where the Finder put it. */
+        keep_host_text_layout(path, mf.finder_info);
         mac_file_free(&mf);
         char *side = appledouble_sidecar_path(path);
         if (side)
@@ -4127,9 +4155,19 @@ static const struct {
     { "asup", "Application Support" },
     { "appr", "Appearance" },
     { "cmnu", "Contextual Menu Items" },
+    { "sdev", "Control Strip Modules" }, /* kControlStripModulesFolderType */
     { "ctrb", "Control Strip Modules" },
     { "lang", "Language & Region Support" },
+    { "\xC4hlp", "Help" }, /* kHelpFolderType */
     { "info", "Help" },
+    { "laun", "Launcher Items" },
+    { "\xC4tex", "Text Encodings" },
+    /* the Extensions Manager's, for what it turns off */
+    { "extD", "Extensions (Disabled)" },
+    { "ctrD", "Control Panels (Disabled)" },
+    { "macD", "System Extensions (Disabled)" },
+    { "strD", "Startup Items (Disabled)" },
+    { "shdD", "Shutdown Items (Disabled)" },
     { "\xC4" "scr", "Scripting Additions" }, /* 'ƒscr', kScriptingAdditionsFolderType */
     { "scr" "\xC4", "Scripts" },             /* 'scrƒ', kScriptsFolderType */
     { "fasf", "Scripts/Folder Action Scripts" },

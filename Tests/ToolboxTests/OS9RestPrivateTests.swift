@@ -98,9 +98,10 @@ extension BlueBox {
             launchTestApp()
             let psn = Rest.ptr(8)
             let layer = tb_GetCurLayer()
-            #expect(Rest.signed("GetProcessFromLayer", [layer, psn]) == 0 && rd32(psn) == 0 && rd32(psn + 4) == 0x1000)
-            #expect(Rest.signed("GetProcessFromLayer", [0, psn]) == -600)
-            #expect(Rest.signed("GetProcessFromLayer", [layer, 0]) == -50)
+            // (psn, layer), as Mac OS 8's and 9's Finders call it
+            #expect(Rest.signed("GetProcessFromLayer", [psn, layer]) == 0 && rd32(psn) == 0 && rd32(psn + 4) == 0x1000)
+            #expect(Rest.signed("GetProcessFromLayer", [psn, 0]) == -600)
+            #expect(Rest.signed("GetProcessFromLayer", [0, layer]) == -50)
             wr32(psn, 0); wr32(psn + 4, 0x1001) // the Finder is not ours to kill
             #expect(Rest.signed("KillProcess", [psn]) == -600)
             #expect(Rest.signed("KillProcess", [0]) == -50)

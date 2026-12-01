@@ -936,6 +936,16 @@ static int16_t coerce_desc(gaddr desc, uint32_t to, gaddr out)
             if (h)
                 tb_HSetState(h, state);
         }
+        /* A list a handler taken for a wildcard can't make is the Apple
+         * Event Manager's own (the one descriptor in a list): Mac OS 9.1's
+         * Finder's from 'obj ' to anything makes only aliases, enumerations
+         * and text, and coerces its 'every' answers to lists ('get every
+         * disk' answered -1700). */
+        if (err == errAECoercionFail && to == T("list") && (c->to != to || c->from != from)) {
+            tb_AEDisposeDesc(out);
+            set_desc(out, T("null"), 0);
+            err = builtin_coercion(desc, to, out);
+        }
         return err;
     }
     int16_t err = builtin_coercion(desc, to, out);

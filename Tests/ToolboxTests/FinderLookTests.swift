@@ -63,7 +63,26 @@ extension BlueBox {
             #expect(tb_GetIconRef(0, os("macs"), os("font"), fonts) == 0)
             #expect(rd32(folder) != rd32(fonts))
             #expect(iconservices_knows_type(UInt32(0x7072_66C4)))  // 'prfƒ', Preferences
-            #expect(!iconservices_knows_type(UInt32(0x7363_72C4)))  // 'scrƒ': a plain folder
+            #expect(!iconservices_knows_type(UInt32(0x6E65_74C4)))  // 'netƒ': a plain folder
+            // Mac OS 8's others have pictures of their own: Help, Scripts,
+            // Scripting Additions, Contextual Menu Items, Control Strip
+            // Modules, Application Support, Printer Descriptions, Launcher
+            // Items and the disabled folders, each different
+            let kinds: [UInt32] = [0xC468_6C70, 0x7363_72C4, 0xC473_6372, fourCC("cmnu"), 0x7364_76C4, fourCC("asup"),
+                                   fourCC("ppdf"), fourCC("laun"), fourCC("extD"), fourCC("ctrD"), fourCC("macD"),
+                                   fourCC("strD"), fourCC("shdD"), fourCC("extn"), fourCC("ctrl"), fourCC("fldr")]
+            var refs = Set<UInt32>()
+            for k in kinds {
+                let r = tb_NewPtr(4, false, true)
+                #expect(tb_GetIconRef(0, os("macs"), Int32(bitPattern: k), r) == 0)
+                refs.insert(rd32(r))
+            }
+            #expect(refs.count == kinds.count)
+            // Mac OS 8.1's Finder's own kinds, as Icon Services' types
+            #expect(iconservices_finder_kind_icon(0x6170_73C4) == fourCC("asup"))  // 'apsƒ'
+            #expect(iconservices_finder_kind_icon(0x7363_72C4) == 0xC473_6372)     // its 'scrƒ': Scripting Additions
+            #expect(iconservices_finder_kind_icon(0x6465_78C4) == fourCC("extD"))  // 'dexƒ'
+            #expect(iconservices_finder_kind_icon(0x6E65_74C4) == 0)               // 'netƒ'
         }
 
         /// An open icon (a disk or folder whose window is open) is its
@@ -108,6 +127,10 @@ extension BlueBox {
             #expect(fromFolder(found("ctrl")) == system("ctrl"))
             #expect(fromFolder(found("pref")) == system(Int32(bitPattern: 0x7072_66C4)))  // 'prfƒ'
             #expect(fromFolder(found("font")) == system("font"))
+            #expect(fromFolder(found("extD")) == system("extD"))  // Extensions (Disabled)
+            #expect(fromFolder(found("laun")) == system("laun"))  // Launcher Items
+            #expect(fromFolder(found("sdev")) == system(Int32(bitPattern: 0x7364_76C4)))  // 'sdvƒ'
+            #expect(fromFolder(found("asup")) == system("asup"))
             #expect(system("macs") != system("fldr"))
             // a folder of the user's own in the System Folder: plain
             let spec = tb_NewPtr(80, false, true), name = tb_NewPtr(64, false, true), id = tb_NewPtr(4, false, true)
@@ -124,6 +147,52 @@ extension BlueBox {
             // FindFolder with nothing made: the standard folder types
             #expect(fm_standard_folder_type(sys.0, sys.1) == fourCC("macs"))
             #expect(fm_standard_folder_type(sys.0, 2) == 0)
+        }
+
+        /// Plain host text keeps where the Finder put it, without a sidecar:
+        /// in the catalog by its path.  It was lost with the sidecar, and
+        /// Mac OS 8.1's Finder placed a desktop file again each time it
+        /// looked, drawing it at (-1, -1) under the menu bar meanwhile.
+        @Test func hostTextKeepsItsPlace() {
+            launchTestApp()
+            let vp = tb_NewPtr(8, false, true)
+            #expect(tb_FindFolder(-1, os("desk"), 1, vp, vp + 2) == 0)
+            let vref = Int16(bitPattern: rd16(vp)), dir = Int32(bitPattern: rd32(vp + 2))
+            let spec = tb_NewPtr(80, false, true), name = tb_NewPtr(64, false, true)
+            guestPString("Placed.txt", at: name)
+            var host = [CChar](repeating: 0, count: 1024)
+            #expect(fm_host_path(vref, dir, name, true, &host, host.count))
+            let path = String(cString: host), side = (path as NSString).deletingLastPathComponent + "/._Placed.txt"
+            try? "text".write(toFile: path, atomically: true, encoding: .utf8)
+            fm_volume_changed()
+            defer {
+                _ = tb_FSMakeFSSpec(vref, dir, name, spec)
+                _ = tb_FSpDelete(spec)
+            }
+            _ = tb_FSMakeFSSpec(vref, dir, name, spec)
+            let fi = tb_NewPtr(16, false, true)
+            #expect(tb_FSpGetFInfo(spec, fi) == 0)
+            #expect(rd32(fi) == fourCC("TEXT") && rd16(fi + 8) == 0 && rd32(fi + 10) == 0)
+            wr16(fi + 8, 0x0100)       // has been inited
+            wr16(fi + 10, 92)          // v
+            wr16(fi + 12, 960)         // h
+            #expect(tb_FSpSetFInfo(spec, fi) == 0)
+            #expect(!FileManager.default.fileExists(atPath: side))
+            let back = tb_NewPtr(16, false, true)
+            #expect(tb_FSpGetFInfo(spec, back) == 0)
+            #expect(rd32(back) == fourCC("TEXT") && rd16(back + 8) == 0x0100)
+            #expect(rd16(back + 10) == 92 && rd16(back + 12) == 960)
+            // renamed, it keeps it; deleted, it is forgotten
+            let movedName = tb_NewPtr(64, false, true)
+            guestPString("Moved.txt", at: movedName)
+            #expect(tb_FSpRename(spec, movedName) == 0)
+            let moved = tb_NewPtr(80, false, true)
+            _ = tb_FSMakeFSSpec(vref, dir, movedName, moved)
+            #expect(tb_FSpGetFInfo(moved, back) == 0 && rd16(back + 12) == 960)
+            #expect(tb_FSpDelete(moved) == 0)
+            try? "again".write(toFile: path, atomically: true, encoding: .utf8)
+            fm_volume_changed()
+            #expect(tb_FSpGetFInfo(spec, back) == 0 && rd32(back + 10) == 0)
         }
 
         /// DMDrawDesktopRegion inside an update leaves the window's visRgn

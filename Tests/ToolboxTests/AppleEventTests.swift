@@ -183,6 +183,7 @@ extension BlueBox {
         /// An object specifier is an AERecord to 'reco' whatever handler
         /// takes 'obj ' to anything: Mac OS 8's Finder installs one that
         /// resolves the object, and reads its specifiers' keys as records.
+        /// A list the handler can't make is the built-in coercion's.
         @Test func objectSpecifiersAreRecords() {
             launchTestApp()
             guestStack()
@@ -197,6 +198,12 @@ extension BlueBox {
             #expect(called == 0)
             // to another type it is the handler's
             #expect(tb_AECoerceDesc(obj, code("cdis"), back) == -1700 && called == 1)
+            // to a list the handler can't make, the Apple Event Manager's
+            // own: Mac OS 9.1's Finder's makes only aliases, enumerations
+            // and text, and coerces its 'every' answers to lists
+            #expect(tb_AECoerceDesc(obj, code("list"), back) == 0 && called == 2)
+            let n = tb_NewPtr(4, false, true)
+            #expect(descType(back) == fourCC("list") && tb_AECountItems(back, n) == 0 && rd32(n) == 1)
             #expect(tb_AERemoveCoercionHandler(code("obj "), code("****"), resolve, 0) == 0)
         }
 

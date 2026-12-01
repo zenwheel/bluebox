@@ -367,9 +367,12 @@ static const struct {
     { "mntd", -3977 }, { "ctrl", -3976 }, { "prnt", -3975 }, { "prff", -3974 }, { "extn", -3973 },
     { "font", -3968 }, { "shdf", -3967 }, { "sdoc", -3985 }, { "dfil", -3991 }, { "suit", -3970 },
     { "FFIL", -3970 }, { "DFIL", -3970 }, { "ZSYS", -3970 },
-    /* Mac OS 8's folder kinds (the 'ƒ' is $C4), disabled ones as the others */
-    { "prf\xC4", -3974 }, { "shd\xC4", -3967 }, { "prn\xC4", -3975 }, { "ctrD", -3976 }, { "extD", -3973 },
-    { "shdD", -3967 }, { "strD", -3981 }, { "macD", -3983 },
+    /* Mac OS 8's folder kinds (the 'ƒ' is $C4) */
+    { "prf\xC4", -3974 }, { "shd\xC4", -3967 }, { "prn\xC4", -3975 },
+    { "\xC4hlp", -3950 }, { "scr\xC4", -3949 }, { "\xC4scr", -3948 }, { "cmnu", -3947 }, { "sdv\xC4", -3946 },
+    { "asup", -3945 }, { "ppdf", -3944 }, { "laun", -3943 },
+    /* the Extensions Manager's disabled folders */
+    { "extD", -3942 }, { "ctrD", -3941 }, { "macD", -3940 }, { "strD", -3939 }, { "shdD", -3938 },
     /* No icons of their own here: like the nearest that is. */
     { "APPC", -3996 }, { "APPD", -3996 }, { "appe", -3996 }, { "cdev", -3996 },
     { "cddr", -3995 }, { "ramd", -3995 }, { "srvr", -3995 }, { "shrd", -3995 },
@@ -611,13 +614,21 @@ static const struct {
     { "strt", "strt" },
     { "shdf", "shd\xC4" },
     { "prnt", "prn\xC4" },
-    { "asup", "fasp" },
+    { "asup", "asup" },
     { "cmnu", "cmnu" },
+    { "sdev", "sdv\xC4" },
     { "ctrb", "sdv\xC4" },
+    { "\xC4hlp", "\xC4hlp" },
     { "info", "\xC4hlp" },
     { "\xC4scr", "\xC4scr" },
     { "scr\xC4", "scr\xC4" },
     { "ppdf", "ppdf" },
+    { "laun", "laun" },
+    { "extD", "extD" },
+    { "ctrD", "ctrD" },
+    { "macD", "macD" },
+    { "strD", "strD" },
+    { "shdD", "shdD" },
 };
 
 /* The icon type of a special folder (0 for any other folder). */
@@ -632,6 +643,31 @@ static uint32_t special_folder_icon(int16_t vref, int32_t dirid)
         return iconservices_knows_type(icon) ? icon : 0;
     }
     return 0;
+}
+
+uint32_t iconservices_folder_icon_type(int16_t vref, int32_t dirid)
+{
+    return dirid > 2 ? special_folder_icon(vref, dirid) : 0;
+}
+
+/* Mac OS 8.1's Finder's own folder kinds, from the FindFolder types it
+ * looks for (a table in its code), as Icon Services' icon types; it asks
+ * for a folder's icon by its kind (GetIconRefFromFolderInfo).  Its
+ * 'scrƒ' is Scripting Additions, Icon Services' the Scripts folder. */
+static const struct {
+    char kind[5], icon[5];
+} finder81_kinds[] = {
+    { "prf\xC4", "prf\xC4" }, { "cst\xC4", "sdv\xC4" }, { "hlp\xC4", "\xC4hlp" }, { "scr\xC4", "\xC4scr" },
+    { "cmu\xC4", "cmnu" },     { "aps\xC4", "asup" },     { "pde\xC4", "ppdf" },     { "dex\xC4", "extD" },
+    { "dcp\xC4", "ctrD" },     { "dsx\xC4", "macD" },     { "dst\xC4", "strD" },     { "dsd\xC4", "shdD" },
+};
+
+uint32_t iconservices_finder_kind_icon(uint32_t kind)
+{
+    for (unsigned i = 0; i < sizeof finder81_kinds / sizeof finder81_kinds[0]; i++)
+        if (fourcc(finder81_kinds[i].kind) == kind)
+            return fourcc(finder81_kinds[i].icon);
+    return iconservices_knows_type(kind) ? kind : 0;
 }
 
 /* A folder's icon: its custom icon, the disk's for the root, a special

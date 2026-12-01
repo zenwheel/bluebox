@@ -214,16 +214,25 @@ extension BlueBox {
             #expect(pstring(at: text) == "Cut")
         }
 
-        /// At the screen's right edge the menu is moved onto the screen, as
-        /// the MDEF placed a pop-up: the mouse there is over its first item.
+        /// The menu opens a pixel below and right of the click, as Mac OS
+        /// 8's Contextual Menu Extension placed it, so the mouse where it
+        /// clicked is over no item; at the screen's right edge it opens to
+        /// the click's left instead, its right edge a pixel short of it.
         @Test func keptOnTheScreen() {
             launchTestApp()
             _ = initToolbox()
             let m = tb_NewMenu(302, pstr("Ctx"))
             tb_AppendMenu(m, pstr("Cut;Copy;Paste"))
             let type = tb_NewPtr(4, false, true), id = tb_NewPtr(2, false, true), item = tb_NewPtr(2, false, true)
+            machine_post_mouse(100, 100, -1) // where it was clicked
+            #expect(tb_ContextualMenuSelect(m, 100 << 16 | 100, 0, 0, 0, 0, type, id, item) == -128)
+            machine_post_mouse(101, 101, -1) // its corner
+            #expect(tb_ContextualMenuSelect(m, 100 << 16 | 100, 0, 0, 0, 0, type, id, item) == 0)
+            #expect(rd32(type) == 1 && rd16(item) == 1)
             let right = Int32(g_screen_width) - 4
             machine_post_mouse(right, 100 + 8, -1)
+            #expect(tb_ContextualMenuSelect(m, 100 << 16 | UInt32(right), 0, 0, 0, 0, type, id, item) == -128)
+            machine_post_mouse(right - 10, 100 + 8, -1)
             #expect(tb_ContextualMenuSelect(m, 100 << 16 | UInt32(right), 0, 0, 0, 0, type, id, item) == 0)
             #expect(rd32(type) == 1 && rd16(item) == 1)
         }

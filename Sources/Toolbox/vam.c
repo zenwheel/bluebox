@@ -6,6 +6,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "m68k.h"
 #include "machine.h"
@@ -23,7 +24,8 @@
  * (a window record whose children are its windows) under the desk's root
  * layer.  One program runs here, so there is the root and the program's
  * layer, whose windows are the window list; a layer NewLayer makes is a
- * record of its own, the program's windows staying in the window list. */
+ * record of its own, the program's windows staying in the window list.
+ * A Finder's run also has a layer for each other run (below). */
 
 #define MAX_LAYERS 16
 static gaddr layers[MAX_LAYERS]; /* [0] the root, [1] the program's */
@@ -53,6 +55,117 @@ static gaddr new_layer(gaddr parent, bool visible, int32_t refcon)
     return l;
 }
 
+static void layers_init(void);
+
+/* The other runs, as a Mac OS 8 or 9 Finder's run sees them: a layer each under the
+ * root (System 7's Process Manager gave every process one), its refCon a
+ * Process Manager entry with the run's serial number {1, process ID} at
+ * $24, shown unless the run is hidden.  Mac OS 8's and 9's Finders find a
+ * process's layer with GetProcessFromLayer and answer its visible
+ * property from it ("visible of process 1" was false for every run).
+ * The listing is looked at again after half a second; a slot keeps its
+ * record for the next run.  Only with Mac OS 8's layer of processes
+ * (System 7.1's Finder walks the root's children to the last). */
+#define MAX_RUN_LAYERS 16
+static gaddr run_layers[MAX_RUN_LAYERS];
+static int32_t run_layer_pid[MAX_RUN_LAYERS]; /* 0: unused */
+static bool runs_in_front; /* the front process is another run's */
+static gaddr procs_layer;  /* Mac OS 8's: the layer the processes' layers are in */
+BB_HOST static bool run_layers_seen;
+BB_HOST static uint32_t run_layers_when;
+
+static int run_layer_index(gaddr w)
+{
+    for (int i = 0; w && i < MAX_RUN_LAYERS; i++)
+        if (run_layer_pid[i] && run_layers[i] == w)
+            return i;
+    return -1;
+}
+
+static void run_layers_sync(void)
+{
+    if (!procs_layer)
+        return;
+    uint32_t now = rd32(LM_Ticks);
+    if (run_layers_seen && now - run_layers_when < 30)
+        return;
+    run_layers_seen = true;
+    run_layers_when = now;
+    machine_ae_process procs[64];
+    int n = machine_ae_processes(procs, 64);
+    for (int i = 0; i < MAX_RUN_LAYERS; i++) {
+        bool still = false;
+        for (int k = 0; k < n && !still; k++)
+            still = procs[k].pid == run_layer_pid[i];
+        if (!still)
+            run_layer_pid[i] = 0;
+    }
+    for (int k = 0; k < n; k++) {
+        if (procs[k].pid == getpid())
+            continue;
+        int i, free_slot = -1;
+        for (i = 0; i < MAX_RUN_LAYERS && run_layer_pid[i] != procs[k].pid; i++)
+            if (free_slot < 0 && !run_layer_pid[i])
+                free_slot = i;
+        if (i < MAX_RUN_LAYERS || free_slot < 0)
+            continue;
+        if (!run_layers[free_slot]) {
+            gaddr l = mm_new_ptr_in(rd32(LM_SysZone), WindowRecord_SIZEOF, true);
+            gaddr entry = l ? mm_new_ptr_in(rd32(LM_SysZone), 0x40, true) : 0;
+            if (!entry)
+                continue;
+            wr32(l + WindowRecord_refCon_off, entry);
+            run_layers[free_slot] = l;
+        }
+        gaddr entry = rd32(run_layers[free_slot] + WindowRecord_refCon_off);
+        wr32(entry + 0x24, 1);
+        wr32(entry + 0x28, (uint32_t)procs[k].pid);
+        run_layer_pid[free_slot] = procs[k].pid;
+    }
+    /* Shown as the run is; the front process's layer first. */
+    gaddr front = mm_scratch_ptr(8, true);
+    runs_in_front = false;
+    for (int i = 0; i < MAX_RUN_LAYERS; i++) {
+        if (!run_layer_pid[i])
+            continue;
+        gaddr entry = rd32(run_layers[i] + WindowRecord_refCon_off);
+        wr8(run_layers[i] + WindowRecord_visible_off, tb_IsProcessVisible(entry + 0x24) ? 0xFF : 0);
+    }
+    if (front) {
+        tb_GetFrontProcess(front, 0);
+        runs_in_front = rd32(front) == 1 && rd32(front + 4) != (uint32_t)getpid();
+        tb_DisposePtr(front);
+    }
+}
+
+/* A layer's children in order: under the root, the program's layer and
+ * those it made, and the other runs' (in front when one of them is the
+ * front process); the program's layer's are its windows. */
+static int layer_children(gaddr parent, gaddr *out, int max)
+{
+    int n = 0;
+    if (!parent)
+        return 0;
+    if (nlayers > 1 && parent == layers[1]) {
+        for (gaddr w = rd32(LM_WindowList); w && n < max; w = rd32(w + WindowRecord_nextWindow_off))
+            out[n++] = w;
+        return n;
+    }
+    bool root = nlayers && parent == (procs_layer ? procs_layer : layers[0]);
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass == 1) {
+            for (int k = 0; k < nlayers && n < max; k++)
+                if (layer_parent[k] == parent)
+                    out[n++] = layers[k];
+        } else if (root && (pass == 0) == runs_in_front) {
+            for (int i = 0; i < MAX_RUN_LAYERS && n < max; i++)
+                if (run_layer_pid[i])
+                    out[n++] = run_layers[i];
+        }
+    }
+    return n;
+}
+
 /* The links a layer's record keeps, as System 7's Window Manager kept
  * them in the record's window fields: its next sibling in nextWindow
  * ($90) and its first child in windowPic ($94), the program's layer's
@@ -63,19 +176,43 @@ static gaddr new_layer(gaddr parent, bool visible, int32_t refcon)
  * between them. */
 static void layer_links(void)
 {
+    run_layers_sync();
+    gaddr kids[MAX_LAYERS + MAX_RUN_LAYERS];
     for (int i = 0; i < nlayers; i++) {
-        gaddr next = 0, child = 0;
-        for (int k = i + 1; k < nlayers && !next; k++)
-            if (layer_parent[k] == layer_parent[i])
-                next = layers[k];
-        for (int k = 0; k < nlayers && !child; k++)
-            if (layer_parent[k] == layers[i])
-                child = layers[k];
-        if (i == 1)
-            child = rd32(LM_WindowList);
-        wr32(layers[i] + WindowRecord_nextWindow_off, next);
-        wr32(layers[i] + WindowRecord_windowPic_off, child);
+        int n = layer_children(layers[i], kids, MAX_LAYERS + MAX_RUN_LAYERS);
+        wr32(layers[i] + WindowRecord_windowPic_off, n ? kids[0] : 0);
+        if (i == 1) { /* windows, linked by the Window Manager; then the layers it made */
+            n = 0;
+            for (int k = 0; k < nlayers; k++)
+                if (layer_parent[k] == layers[1])
+                    kids[n++] = layers[k];
+        }
+        for (int k = 0; k < n; k++)
+            wr32(kids[k] + WindowRecord_nextWindow_off, k + 1 < n ? kids[k + 1] : 0);
     }
+    if (nlayers)
+        wr32(layers[0] + WindowRecord_nextWindow_off, 0);
+    for (int i = 0; i < MAX_RUN_LAYERS; i++)
+        if (run_layer_pid[i])
+            wr32(run_layers[i] + WindowRecord_windowPic_off, 0);
+}
+
+/* The process a layer belongs to (GetProcessFromLayer): the program's
+ * own and those it made are this process's, another run's that run's. */
+bool layer_process(gaddr layer, gaddr psn)
+{
+    layers_init();
+    int r = run_layer_index(layer);
+    if (r >= 0) {
+        wr32(psn, 1);
+        wr32(psn + 4, (uint32_t)run_layer_pid[r]);
+        return true;
+    }
+    int i = layer_index(layer);
+    if (i < 1)
+        return false;
+    tb_GetCurrentProcess(psn);
+    return true;
 }
 
 /* The root and the program's layer, made when first asked for. */
@@ -95,6 +232,13 @@ static void layers_init(void)
         tb_GetCurrentProcess(entry + 0x24);
     gaddr app = new_layer(root, true, (int32_t)entry);
     cur_layer = app;
+    /* Mac OS 8's Window Manager keeps the processes' layers in a layer of
+     * their own under the root, behind those of the system's floating
+     * windows: the Mac OS 8 and 9 Finders look there for a process's
+     * layer (its visible property) as the root's first child that is not
+     * one of those, then along its children. */
+    if (g_is_finder && g_ppc_mode && (procs_layer = new_layer(root, true, 0)))
+        layer_parent[1] = procs_layer;
     layer_links();
 }
 
@@ -138,18 +282,15 @@ gaddr tb_SwapCurLayer(gaddr layer)
     return old;
 }
 
-/* A layer's first child: the root's is the program's layer, the
+/* A layer's first child: the root's is the front process's layer, the
  * program's the front window. */
 gaddr tb_GetSubWindows(gaddr layer)
 {
     layers_init();
-    int i = layer_index(layer);
-    if (i == 1)
-        return rd32(LM_WindowList);
-    for (int k = 0; k < nlayers; k++)
-        if (i >= 0 && layer_parent[k] == layer)
-            return layers[k];
-    return 0;
+    gaddr kids[MAX_LAYERS + MAX_RUN_LAYERS];
+    if (layer_index(layer) < 0)
+        return 0;
+    return layer_children(layer, kids, MAX_LAYERS + MAX_RUN_LAYERS) ? kids[0] : 0;
 }
 
 /* The layer a window or layer is in. */
@@ -159,6 +300,8 @@ gaddr tb_GetParent(gaddr window)
     int i = layer_index(window);
     if (i >= 0)
         return layer_parent[i];
+    if (run_layer_index(window) >= 0)
+        return procs_layer ? procs_layer : layers[0];
     for (gaddr w = rd32(LM_WindowList); w; w = rd32(w + WindowRecord_nextWindow_off))
         if (w == window)
             return layers[1];
@@ -168,7 +311,7 @@ gaddr tb_GetParent(gaddr window)
 int8_t tb_IsLayer(gaddr window)
 {
     layers_init();
-    return layer_index(window) >= 0;
+    return layer_index(window) >= 0 || run_layer_index(window) >= 0;
 }
 
 /* What an EachWindow routine answers, as EntryPoint's does: 0 to go into
@@ -180,16 +323,7 @@ enum { kEachGoOn = 700, kEachStop = 701 };
 static bool each_window(gaddr parent, gaddr stop, gaddr start, gaddr action, gaddr parms, int depth)
 {
     gaddr items[64];
-    int n = 0;
-    int i = layer_index(parent);
-    if (i == 1) {
-        for (gaddr w = rd32(LM_WindowList); w && n < 64; w = rd32(w + WindowRecord_nextWindow_off))
-            items[n++] = w;
-    } else if (i >= 0) {
-        for (int k = 0; k < nlayers && n < 64; k++)
-            if (layer_parent[k] == parent)
-                items[n++] = layers[k];
-    }
+    int n = layer_index(parent) >= 0 ? layer_children(parent, items, 64) : 0;
     bool started = !start;
     for (int k = 0; k < n; k++) {
         if (!started && items[k] != start)
@@ -907,6 +1041,11 @@ void vam_reset(void)
 {
     nlayers = 0;
     cur_layer = 0;
+    procs_layer = 0;
+    memset(run_layers, 0, sizeof run_layers);
+    memset(run_layer_pid, 0, sizeof run_layer_pid);
+    runs_in_front = false;
+    run_layers_seen = false;
     strip_visible = false;
     memset(ot_tasks, 0, sizeof ot_tasks);
 }

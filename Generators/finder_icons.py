@@ -497,6 +497,210 @@ def fonts_folder(n):
     ], BADGE_COLOURS, at32=(11, 13), at16=(6, 7))
 
 
+def help_folder(n):
+    """A question mark."""
+    return badge(n, [
+        "...#####...",
+        "..##...##..",
+        "..##...##..",
+        ".......##..",
+        "......##...",
+        ".....##....",
+        ".....##....",
+        "...........",
+        ".....##....",
+        ".....##....",
+    ], [
+        ".###.",
+        "#...#",
+        "..##.",
+        "..#..",
+        ".....",
+        "..#..",
+    ], BADGE_COLOURS, at32=(10, 13), at16=(6, 6))
+
+
+SCROLL32 = [
+    ".#########.",
+    "#ttttttttt#",
+    ".#########.",
+    ".#wwwwwww#.",
+    ".#w#####w#.",
+    ".#wwwwwww#.",
+    ".#w####ww#.",
+    ".#wwwwwww#.",
+    ".#w#####w#.",
+    ".#########.",
+    "#ttttttttt#",
+    ".#########.",
+]
+SCROLL16 = [
+    ".####.",
+    "#tttt#",
+    ".#ww#.",
+    ".#w##.",
+    ".####.",
+    "#tttt#",
+]
+
+
+def scripts_folder(n):
+    """A scroll."""
+    return badge(n, SCROLL32, SCROLL16, BADGE_COLOURS, at32=(10, 12), at16=(5, 5))
+
+
+def scripting_additions_folder(n):
+    """A scroll with something added: a green plus."""
+    def plus(rows, at, size):
+        rows = [list(r + "." * 4) for r in rows]
+        x0, y0 = at
+        arm = size // 2
+        for k in range(size):
+            for (x, y) in ((x0 + k, y0 + arm), (x0 + arm, y0 + k)):
+                rows[y][x] = "G"
+        # an outline round the plus
+        for y in range(len(rows)):
+            for x in range(len(rows[y])):
+                if rows[y][x] != "G":
+                    near = any(0 <= y + dy < len(rows) and 0 <= x + dx < len(rows[y]) and rows[y + dy][x + dx] == "G"
+                               for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+                    if near and rows[y][x] in ".twd":
+                        rows[y][x] = "#"
+        return ["".join(r) for r in rows]
+    return badge(n, plus(SCROLL32[:-1], (8, 5), 5), plus(SCROLL16, (5, 2), 3), BADGE_COLOURS,
+                 at32=(9, 12), at16=(4, 5))
+
+
+def contextual_menu_items_folder(n):
+    """The pointer on a menu that came up where it clicked."""
+    return badge(n, [
+        "#...........",
+        "##..........",
+        "#w#.........",
+        "#ww########.",
+        "#www#wwwww#d",
+        "#wwww#bbbb#d",
+        "#ww###bbbb#d",
+        "##.#wwwwww#d",
+        "#..#w#w##w#d",
+        "...#wwwwww#d",
+        "...########d",
+        "....ddddddddd",
+    ], [
+        "#.....",
+        "##....",
+        "#w####",
+        "##bbb#",
+        "..#ww#",
+        "..####",
+    ], BADGE_COLOURS, at32=(10, 12), at16=(5, 5))
+
+
+def control_strip_modules_folder(n):
+    """A strip of modules with its tab."""
+    return badge(n, [
+        "############.",
+        "#GG#yy#ss#dd#",
+        "#GG#yy#ss#dd##",
+        "#GG#yy#ss#dd##",
+        "#GG#yy#ss#dd#",
+        "############.",
+    ], [
+        "######",
+        "#G#y##",
+        "######",
+    ], BADGE_COLOURS, at32=(9, 15), at16=(5, 8))
+
+
+def application_support_folder(n):
+    """An application's diamond."""
+    return badge(n, [
+        ".....#.....",
+        "....#w#....",
+        "...#www#...",
+        "..#wwbww#..",
+        ".#wwbbbww#.",
+        "#wwbbbbbww#",
+        ".#wwbbbww#.",
+        "..#wwbww#..",
+        "...#www#...",
+        "....#w#....",
+        ".....#.....",
+    ], [
+        "..#..",
+        ".#w#.",
+        "#wbw#",
+        ".#w#.",
+        "..#..",
+    ], BADGE_COLOURS, at32=(10, 12), at16=(6, 6))
+
+
+def printer_descriptions_folder(n):
+    """A printer with its page."""
+    return badge(n, [
+        "...######...",
+        "...#wwww#...",
+        "...#w##w#...",
+        ".##########.",
+        "#gggggggggg#",
+        "#ggggggggGg#",
+        "#dddddddddd#",
+        "############",
+        "...#wwww#...",
+        "...#w##w#...",
+        "...######...",
+    ], [
+        ".####.",
+        "######",
+        "#gggG#",
+        "######",
+        ".#ww#.",
+    ], BADGE_COLOURS, at32=(10, 12), at16=(5, 6))
+
+
+def launcher_items_folder(n):
+    """A window of big buttons."""
+    return badge(n, [
+        "###########",
+        "#ddddddddd#",
+        "###########",
+        "#wwwwwwwww#",
+        "#w###w###w#",
+        "#w#b#w#G#w#",
+        "#w###w###w#",
+        "#wwwwwwwww#",
+        "###########",
+    ], [
+        "######",
+        "#b##G#",
+        "######",
+    ], BADGE_COLOURS, at32=(10, 14), at16=(5, 7))
+
+
+def disabled(design):
+    """A special folder turned off (the Extensions Manager's "Disabled"
+    folders): its picture greyed, a red stroke across it."""
+    def draw(n):
+        on = design(n)
+        plain = folder(n)
+        c = Canvas(n)
+        lo, hi = None, None
+        for y in range(n):
+            for x in range(n):
+                px = on.px[y][x]
+                c.px[y][x] = px
+                if px != plain.px[y][x]:
+                    lo = (min(lo[0], x), min(lo[1], y)) if lo else (x, y)
+                    hi = (max(hi[0], x), max(hi[1], y)) if hi else (x, y)
+                    c.px[y][x] = G6 if px is not None and dark(px) else G3
+        if lo:
+            c.line(lo[0] - 1, hi[1] + 1, hi[0] + 1, lo[1] - 1, RED)
+            if n == 32:
+                c.line(lo[0], hi[1] + 1, hi[0] + 1, lo[1], RED)
+        return c
+    return draw
+
+
 # ---------------------------------------------------------------------------
 # Disks and the Trash
 
@@ -694,6 +898,13 @@ FAMILIES = {
     -3982: apple_menu_folder, -3981: startup_folder, -3976: control_panels_folder,
     -3974: preferences_folder, -3973: extensions_folder, -3970: suitcase,
     -3968: fonts_folder, -3967: shutdown_folder,
+    # Mac OS 8's special folders (Icon Services' kinds; IDs of our own)
+    -3950: help_folder, -3949: scripts_folder, -3948: scripting_additions_folder,
+    -3947: contextual_menu_items_folder, -3946: control_strip_modules_folder,
+    -3945: application_support_folder, -3944: printer_descriptions_folder,
+    -3943: launcher_items_folder,
+    -3942: disabled(extensions_folder), -3941: disabled(control_panels_folder),
+    -3940: disabled(system_folder), -3939: disabled(startup_folder), -3938: disabled(shutdown_folder),
 }
 # The other special folders (owned, drop box, shared, mounted, Print
 # Monitor ...) look like plain folders here.

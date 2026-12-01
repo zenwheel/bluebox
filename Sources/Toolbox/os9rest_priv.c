@@ -143,17 +143,14 @@ static void p_GetMenuTitleRect(ppc_cpu *c)
 
 enum { OUR_PSN = 0x1000 };
 
-/* GetProcessFromLayer(layer, *psn): the program that owns a layer; there
- * is the one (the application's layer), and the others are nobody's. */
+/* GetProcessFromLayer(*psn, layer): the process that owns a layer: this
+ * program's own layer and those it made, or (in a Finder's run) another
+ * run's.  Mac OS 8's and 9's Finders pass the serial number first. */
 static void p_GetProcessFromLayer(ppc_cpu *c)
 {
-    if (!R(1))
+    if (!R(0))
         RETURN(paramErr);
-    if (!R(0) || R(0) != tb_GetCurLayer())
-        RETURN(procNotFound);
-    wr32(R(1), 0);
-    wr32(R(1) + 4, OUR_PSN);
-    RETURN(noErr);
+    RETURN(layer_process(R(1), R(0)) ? noErr : procNotFound);
 }
 
 /* KillProcess(psn): this program ends as ExitToShell ends it; the Finder

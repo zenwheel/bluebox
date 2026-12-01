@@ -1,4 +1,5 @@
 import CCore
+import Foundation
 import CPU68K
 import CPUPPC
 import Testing
@@ -125,6 +126,49 @@ extension BlueBox {
             _ = tb_GetCurLayer()
             #expect(rd32(app + UInt32(WindowRecord_nextWindow_off)) == 0)
             #expect(tb_GetParent(rd32(mine)) == app)
+        }
+
+        /// A Mac OS 8 or 9 Finder's run keeps the processes' layers in a
+        /// layer of their own under the root, as Mac OS 8's Window Manager
+        /// did, with one for each other run: the Finders find a process's
+        /// layer there (GetProcessFromLayer, the serial number first) for
+        /// its visible property, which was false for every run.
+        @Test func aFindersRunHasALayerForEachRun() throws {
+            bootMachine()
+            let wasFinder = g_is_finder, wasPPC = g_ppc_mode
+            g_is_finder = true
+            g_ppc_mode = true
+            defer {
+                g_is_finder = wasFinder
+                g_ppc_mode = wasPPC
+                bootMachine()
+            }
+            #expect(machine_listen_for_apple_events())
+            guard let ours = ownSocketFolder() else { Issue.record("no socket folder"); return }
+            let sleeper = Process()
+            sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            sleeper.arguments = ["20"]
+            try sleeper.run()
+            defer { sleeper.terminate() }
+            let other = UInt32(sleeper.processIdentifier)
+            let listing = ours + "/\(other).4F746852" // 'OthR'
+            #expect(FileManager.default.createFile(atPath: listing, contents: nil))
+            defer { unlink(listing) }
+
+            let app = tb_GetAppLayer(), procs = tb_GetParent(app), root = tb_GetParent(procs)
+            #expect(procs != 0 && root != 0 && tb_GetParent(root) == 0)
+            #expect(tb_GetSubWindows(root) == procs && tb_GetSubWindows(procs) == app)  // this run in front
+            let run = rd32(app + UInt32(WindowRecord_nextWindow_off))
+            #expect(run != 0 && tb_IsLayer(run) != 0 && tb_GetParent(run) == procs)
+            #expect(rd8(run + UInt32(WindowRecord_visible_off)) != 0)
+            let psn = tb_NewPtr(8, false, true)
+            #expect(call("GetProcessFromLayer", [psn, run]) == 0)
+            #expect(rd32(psn) == 1 && rd32(psn + 4) == other)
+            let ours8 = tb_NewPtr(8, false, true), same = tb_NewPtr(1, false, true)
+            _ = tb_GetCurrentProcess(ours8)
+            #expect(call("GetProcessFromLayer", [psn, app]) == 0)
+            #expect(tb_SameProcess(psn, ours8, same) == 0 && rd8(same) != 0)
+            #expect(call("GetProcessFromLayer", [psn, root]) != 0)
         }
 
         /// Open Transport's timer and deferred tasks run their procedure,
