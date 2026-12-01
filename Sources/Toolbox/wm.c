@@ -2905,7 +2905,10 @@ void tb_CalcVisBehind(gaddr w, gaddr clobbered) { calc_all_vis(); }
  * it to draw them again, for ever, and Mac OS 9's never got a null event. */
 void wm_draw_desktop(gaddr global_rgn)
 {
-    calc_all_vis();
+    /* Nothing here recomputes the windows' visRgns: the Finder calls this
+     * between BeginUpdate and EndUpdate, and a visRgn made whole again let
+     * the rest of its drawing out of the update (Mac OS 9.1's selected disk
+     * label repainted black without its name). */
     hrgn area, gray, s;
     hrgn_init(&area);
     hrgn_init(&gray);

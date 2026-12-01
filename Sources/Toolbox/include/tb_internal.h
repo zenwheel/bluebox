@@ -440,6 +440,8 @@ int16_t fm_write_data(const char *host, const uint8_t *data, size_t len);
 bool fm_app_for_creator(uint32_t creator, char *app, size_t appsize);
 /* The System Folder's working directory refnum. */
 int16_t fm_system_vref(void);
+/* A folder's standard folder type ('macs', 'ctrl' ...), or 0. */
+uint32_t fm_standard_folder_type(int16_t vref, int32_t dirid);
 /* The guest FCB table: an access path opened, closed, or resized. */
 void fm_fcb_record(int16_t rn, const char *path, bool rsrc, bool write, uint32_t eof, uint32_t pos);
 void fm_fcb_forget(int16_t rn);

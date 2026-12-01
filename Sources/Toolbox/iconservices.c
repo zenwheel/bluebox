@@ -595,8 +595,48 @@ static gaddr cat_info(int16_t vref, int32_t dir, gaddr name, int16_t index, int1
     return pb;
 }
 
-/* A folder's icon: its custom icon, the disk's for the root, or the
- * generic folder's. */
+/* The special folders Icon Services knows by FindFolder type, with the
+ * icon each shows (Icons.h's kSystemFolderIcon and the rest).  Mac OS 8.5
+ * and later Finders ask GetIconRefFromFolder for every folder and leave
+ * the badge to Icon Services; 8.1's Finder works the kind out itself. */
+static const struct {
+    char folder[5], icon[5];
+} special_folders[] = {
+    { "macs", "macs" },
+    { "amnu", "amnu" },
+    { "ctrl", "ctrl" },
+    { "extn", "extn" },
+    { "font", "font" },
+    { "pref", "prf\xC4" },
+    { "strt", "strt" },
+    { "shdf", "shd\xC4" },
+    { "prnt", "prn\xC4" },
+    { "asup", "fasp" },
+    { "cmnu", "cmnu" },
+    { "ctrb", "sdv\xC4" },
+    { "info", "\xC4hlp" },
+    { "\xC4scr", "\xC4scr" },
+    { "scr\xC4", "scr\xC4" },
+    { "ppdf", "ppdf" },
+};
+
+/* The icon type of a special folder (0 for any other folder). */
+static uint32_t special_folder_icon(int16_t vref, int32_t dirid)
+{
+    uint32_t kind = fm_standard_folder_type(vref, dirid);
+    for (unsigned i = 0; kind && i < sizeof special_folders / sizeof special_folders[0]; i++) {
+        if (fourcc(special_folders[i].folder) != kind)
+            continue;
+        uint32_t icon = fourcc(special_folders[i].icon);
+        /* A kind with no icon here shows as a folder. */
+        return iconservices_knows_type(icon) ? icon : 0;
+    }
+    return 0;
+}
+
+/* A folder's icon: its custom icon, the disk's for the root, a special
+ * folder's (the System Folder, Control Panels ...), or the generic
+ * folder's. */
 static isref *folder_icon(int16_t vref, int32_t dirid, uint16_t flags)
 {
     if (custom_icons && (flags & kHasCustomIcon)) {
@@ -610,7 +650,10 @@ static isref *folder_icon(int16_t vref, int32_t dirid, uint16_t flags)
         if (e)
             return e;
     }
-    return icon_for(SYSTEM_CREATOR, fourcc(dirid == 2 ? "hdsk" : "fldr"));
+    if (dirid == 2)
+        return icon_for(SYSTEM_CREATOR, fourcc("hdsk"));
+    uint32_t special = dirid > 2 ? special_folder_icon(vref, dirid) : 0;
+    return icon_for(SYSTEM_CREATOR, special ? special : fourcc("fldr"));
 }
 
 int16_t tb_GetIconRefFromFile(gaddr theFile, gaddr theIconRef, gaddr theLabel)

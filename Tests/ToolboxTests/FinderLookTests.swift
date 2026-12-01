@@ -80,6 +80,81 @@ extension BlueBox {
             #expect(pixel(25, 3) == (0xFFFF, 0xFFFF, 0xFFFF))
         }
 
+        /// Mac OS 9.1's Finder asks GetIconRefFromFolder for every folder
+        /// and leaves the special folders' badges to Icon Services (8.1's
+        /// works out the kind itself): the System Folder is the System
+        /// Folder's icon, Control Panels and Preferences theirs, and any
+        /// other folder the plain one.  It had been the plain one for all.
+        @Test func specialFoldersFromIconServices() {
+            launchTestApp()
+            func found(_ type: String) -> (Int16, Int32) {
+                let vp = tb_NewPtr(8, false, true)
+                #expect(tb_FindFolder(-1, os(type), 1, vp, vp + 2) == 0)
+                return (Int16(bitPattern: rd16(vp)), Int32(bitPattern: rd32(vp + 2)))
+            }
+            func fromFolder(_ f: (Int16, Int32)) -> UInt32 {
+                let out = tb_NewPtr(4, false, true)
+                #expect(tb_GetIconRefFromFolder(f.0, 0, f.1, 0, 0, out) == 0)
+                return rd32(out)
+            }
+            func system(_ type: String) -> UInt32 { system(os(type)) }
+            func system(_ type: Int32) -> UInt32 {
+                let out = tb_NewPtr(4, false, true)
+                #expect(tb_GetIconRef(0, os("macs"), type, out) == 0)
+                return rd32(out)
+            }
+            let sys = found("macs")
+            #expect(fromFolder(sys) == system("macs"))
+            #expect(fromFolder(found("ctrl")) == system("ctrl"))
+            #expect(fromFolder(found("pref")) == system(Int32(bitPattern: 0x7072_66C4)))  // 'prfƒ'
+            #expect(fromFolder(found("font")) == system("font"))
+            #expect(system("macs") != system("fldr"))
+            // a folder of the user's own in the System Folder: plain
+            let spec = tb_NewPtr(80, false, true), name = tb_NewPtr(64, false, true), id = tb_NewPtr(4, false, true)
+            guestPString("Plain Folder", at: name)
+            var host = [CChar](repeating: 0, count: 1024)
+            #expect(fm_host_path(sys.0, sys.1, name, true, &host, host.count))
+            let path = String(cString: host)
+            try? FileManager.default.removeItem(atPath: path)
+            fm_volume_changed()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            _ = tb_FSMakeFSSpec(sys.0, sys.1, name, spec)
+            #expect(tb_FSpDirCreate(spec, 0, id) == 0)
+            #expect(fromFolder((sys.0, Int32(bitPattern: rd32(id)))) == system("fldr"))
+            // FindFolder with nothing made: the standard folder types
+            #expect(fm_standard_folder_type(sys.0, sys.1) == fourCC("macs"))
+            #expect(fm_standard_folder_type(sys.0, 2) == 0)
+        }
+
+        /// DMDrawDesktopRegion inside an update leaves the window's visRgn
+        /// as BeginUpdate made it.  It recomputed every window's visRgn, so
+        /// Mac OS 9.1's Finder, which draws the desktop under an icon in
+        /// its desktop window's update, then painted a selected disk's
+        /// label box outside the update (only the icon had changed) and
+        /// skipped its name: a black box with no name.
+        @Test func desktopDrawnInAnUpdateKeepsTheUpdatesVisRgn() {
+            launchTestApp()
+            _ = initToolbox()
+            let title = tb_NewPtr(256, false, true)
+            guestPString("Desk", at: title)
+            let w = tb_NewCWindow(0, rect(60, 60, 260, 360), title, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            tb_BeginUpdate(w)
+            tb_EndUpdate(w)
+            tb_InvalRect(rect(10, 10, 20, 20))
+            tb_BeginUpdate(w)
+            let vis = rd32(w + 24)  // visRgn
+            func bbox() -> [Int16] { (0..<4).map { Int16(bitPattern: rd16(rd32(vis) + 2 + UInt32($0 * 2))) } }
+            #expect(bbox() == [10, 10, 20, 20])
+            let area = tb_NewRgn()
+            tb_RectRgn(area, rect(70, 70, 80, 80))
+            tb_DMDrawDesktopRegion(area)
+            #expect(bbox() == [10, 10, 20, 20])
+            tb_EndUpdate(w)
+            #expect(bbox() != [10, 10, 20, 20])
+            tb_DisposeWindow(w)
+        }
+
         /// The dark pixels of a string drawn at the pen, as rows.
         func drawn(_ s: String, font: Int16, size: Int16) -> [String] {
             tb_EraseRect(rect(0, 0, 64, 128))

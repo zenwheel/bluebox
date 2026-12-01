@@ -678,8 +678,10 @@ Icons' names and window headers are in Geneva 10, Mac OS 8's views font
 file an older Blue Box left with the system font in it is put back to
 Geneva when the Finder starts. The System file's icons (disks, folders,
 the System Folder and its special folders, the Trash, documents and
-programs) are Blue Box's own designs, shaded in Mac OS 8's manner, and a
-disk or folder whose window is open shows as a dotted outline of itself.
+programs) are Blue Box's own designs, shaded in Mac OS 8's manner, with
+the special folders' badges in both 8.1's and 9.1's Finders (and in any
+program that asks Icon Services for a folder's icon), and a disk or folder
+whose window is open shows as a dotted outline of itself.
 Control-click in Mac OS 8's and 9's Finders (and in programs that offer
 them) brings up the contextual menu, and so does a right-click (a
 two-finger click on a trackpad), which the program gets as a Control-click,

@@ -4136,6 +4136,27 @@ bool fm_standard_folder(int i, uint32_t *type, const char **name)
     return true;
 }
 
+/* The standard folder type of a folder (vRefNum and dirID), or 0: the
+ * System Folder ('macs') or one of the folders in it, as FindFolder would
+ * find them, but nothing is made. */
+uint32_t fm_standard_folder_type(int16_t vref, int32_t dirid)
+{
+    char path[PATH_MAX], full[PATH_MAX], want[PATH_MAX], wfull[PATH_MAX];
+    if (!fm_host_path(vref, dirid, 0, true, path, sizeof path) || !realpath(path, full))
+        return 0;
+    for (size_t i = 0; i < sizeof folders / sizeof folders[0]; i++) {
+        if (folders[i].name)
+            snprintf(want, sizeof want, "%s/%s", system_folder_path(), folders[i].name);
+        else
+            snprintf(want, sizeof want, "%s", system_folder_path());
+        if (!realpath(want, wfull) || strcmp(full, wfull))
+            continue;
+        const uint8_t *t = (const uint8_t *)folders[i].type;
+        return (uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3];
+    }
+    return 0;
+}
+
 /* A volume's own folders, at its root as System 7 has them: the Desktop
  * Folder and the Trash (where to empty it, too), each volume's own. */
 static const char *volume_folder(uint32_t type)
