@@ -12,7 +12,7 @@ extension BlueBox {
     /// new, is given what its old self had queued and not played, and its
     /// synthesizers what they had been told; an utterance is over; a
     /// recording stops.
-    @Suite(.serialized) struct HibernateSound {
+    @Suite(.serialized, .snapshots) struct HibernateSound {
         nonisolated(unsafe) static var played: [(id: Int32, frames: Int32)] = []
         nonisolated(unsafe) static var stops: [Int32] = []
 

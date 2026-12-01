@@ -241,6 +241,14 @@ uint32_t qt_adec_run_decode(qt_adec_run **rp, const qt_sound_format *f, uint32_t
     return r->frames;
 }
 
+void qt_adec_run_forget_host(qt_adec_run *r)
+{
+    if (!r)
+        return;
+    qdesign_close(r->dec);
+    r->dec = NULL;
+}
+
 void qt_adec_run_free(qt_adec_run *r)
 {
     if (!r)

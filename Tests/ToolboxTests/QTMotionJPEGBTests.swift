@@ -7,7 +7,7 @@ import Toolbox
 /// JPEG decoder, one field or two interleaved, in the order the 'fiel' atom
 /// says, with JPEG's standard Huffman tables when a field has none; and the
 /// compressor's fields read back.
-@Suite struct QTMotionJPEGB {
+@Suite(.trackedBlocks) struct QTMotionJPEGB {
     static let mjpb: UInt32 = 0x6D6A_7062
     static let width = 64, height = 32
 
@@ -151,7 +151,7 @@ import Toolbox
 /// BLUEBOX_MOVIE_FRAMES set to "movie:dir:fps:count", the movie's frames
 /// (count of them, at fps) written to dir as raw RGBA, frame-NNNN.rgba, for
 /// comparing by PSNR.
-@Suite struct QTMovieFrames {
+@Suite(.trackedBlocks) struct QTMovieFrames {
     @Test func dumpFrames() throws {
         guard let spec = ProcessInfo.processInfo.environment["BLUEBOX_MOVIE_FRAMES"] else { return }
         ClassicImages.install()

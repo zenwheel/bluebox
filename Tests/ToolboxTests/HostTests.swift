@@ -6,7 +6,7 @@ import AppKit
 import Carbon
 #endif
 
-@Suite struct FinderIcons {
+@Suite(.trackedBlocks) struct FinderIcons {
     /// An application bundle: BNDL maps local 0 to ICN# 128; FREF 128 is APPL, 129 is TEXT.
     static func fork() -> [UInt8] {
         let bndl = cat(Array("TEST".utf8), be16(0), be16(1),

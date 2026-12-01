@@ -6,7 +6,7 @@ import Testing
 /// bluebox export: the bundle's layout and Info.plist, the settings baked
 /// in, where an exported program's files go, its run from the bundle with
 /// no Blue Box library, and the signing choices and commands.
-@Suite struct ExportTests {
+@Suite(.trackedBlocks) struct ExportTests {
     // MARK: - Bundle identifiers
 
     @Test func bundleIdentifierFromCreatorAndName() {

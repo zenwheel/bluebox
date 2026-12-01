@@ -998,6 +998,15 @@ void qt_native_close(qt_native *p)
     bb_free(p);
 }
 
+void qt_native_before_restore(qt_native *p)
+{
+    if (!p)
+        return;
+    qt_adec_run_forget_host(p->sound.run);
+    for (int i = 0; i < p->nvis; i++)
+        qt_native_before_restore(p->vis[i].child);
+}
+
 uint32_t qt_native_decoder_calls(const qt_native *p) { return p ? p->decodes : 0; }
 bool qt_native_has_video(const qt_native *p) { return p && (p->video.present || p->composite); }
 bool qt_native_has_sound(const qt_native *p) { return p && p->sound.present; }

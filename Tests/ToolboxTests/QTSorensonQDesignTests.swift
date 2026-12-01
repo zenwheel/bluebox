@@ -23,7 +23,7 @@ struct BitWriter {
 /// Sorenson Video 1 through our video decoders (qt_codec_ff.c over the
 /// FFDecoders target), with frames written here: a 16 by 16 picture is one
 /// block of luma and one of each chroma, each block a mean alone.
-@Suite struct QTSorensonVideo {
+@Suite(.trackedBlocks) struct QTSorensonVideo {
     static let svq1: UInt32 = 0x5356_5131
 
     init() { ClassicImages.install() }
@@ -163,7 +163,7 @@ struct BitWriter {
 
 /// QDesign Music 1 and 2: parameters from the 'wave' atom, packets decoded
 /// through our sound formats (qt_codec.c, qt_codec_ff.c).
-@Suite struct QTQDesignMusic {
+@Suite(.trackedBlocks) struct QTQDesignMusic {
     init() { ClassicImages.install() }
 
     static func atom(_ type: String, _ body: [UInt8]) -> [UInt8] {
@@ -226,6 +226,31 @@ struct BitWriter {
         if let pcm { #expect((0..<Int(n)).allSatisfy { pcm[$0] == 0 }) }
     }
 
+    /// A run goes on from chunk to chunk; a save point put back over it
+    /// closes its decoder (the host's), and the next chunk starts afresh.
+    @Test func aRunForgetsItsDecoder() {
+        let fmt = Format(Self.description("QDM2", channels: 1, wave: Self.wave("QDM2", channels: 1, rate: 44100,
+                                                                                bitRate: 12000, block: 4096, fft: 256,
+                                                                                packet: 138)))
+        let data = [UInt8](repeating: 0, count: 138 * 2)
+        var run: OpaquePointer?
+        defer { qt_adec_run_free(run) }
+        var pcm: UnsafeMutablePointer<Int16>?
+        let n = data.withUnsafeBufferPointer {
+            qt_adec_run_decode(&run, &fmt.f, 0, nil, 0, $0.baseAddress, $0.count, nil, 0, &pcm)
+        }
+        bb_free(pcm)
+        #expect(n == 4096 * 2)
+        #expect(qt_adec_run_preroll(run, &fmt.f, 1) == 0) // the next chunk follows on
+        qt_adec_run_forget_host(run)
+        #expect(qt_adec_run_preroll(run, &fmt.f, 1) == 138 * 2)
+        let again = data.withUnsafeBufferPointer {
+            qt_adec_run_decode(&run, &fmt.f, 1, $0.baseAddress, $0.count, $0.baseAddress, $0.count, nil, 0, &pcm)
+        }
+        bb_free(pcm)
+        #expect(again == 4096 * 2)
+    }
+
     @Test func qdmcParametersComeFromTheAtom() {
         // the description says mono; the parameters, stereo at 22050
         let desc = Self.description("QDMC", channels: 1, wave: Self.wave("QDMC", channels: 2, rate: 22050, bitRate: 48000,
@@ -253,7 +278,7 @@ struct BitWriter {
 /// sample), and Sorenson with QDesign Music 1 (MACup's iMac spot), played
 /// by the native player.  Their frames and sound were checked against
 /// FFmpeg 7.1's: the pictures' YUV the same, the sound within one step.
-@Suite struct QTSorensonQDesignCorpus {
+@Suite(.trackedBlocks) struct QTSorensonQDesignCorpus {
     static let corpus = NSHomeDirectory() + "/VAM/corpus/"
     static let helpSample = corpus + "batch-0013/Mac OS 9.1 Update/Mac OS 9.1 Update/Mac OS 9.1 Update/Software Installers/"
         + "System Software/Help/Mac Help/System Folder/Help/Mac Help/mm/shrd/Sample Movie"
@@ -338,7 +363,7 @@ struct BitWriter {
 /// movie and BLUEBOX_SVQDM_DIR to a folder, the native player's frames at
 /// each step of BLUEBOX_SVQDM_FPS (15 if not set; dir/frame-NNNN.rgba) and
 /// its sound (dir/sound.pcm, 16-bit native-endian) written out.
-@Suite struct QTSorensonQDesignDump {
+@Suite(.trackedBlocks) struct QTSorensonQDesignDump {
     @Test func dump() throws {
         let env = ProcessInfo.processInfo.environment
         guard let movie = env["BLUEBOX_SVQDM_DUMP"], let out = env["BLUEBOX_SVQDM_DIR"] else { return }

@@ -6,7 +6,7 @@ import Toolbox
 /// QuickTime music events to MIDI, on a hand-made tune: a header naming
 /// two parts' instruments (piano, and a drum kit), then a rest, notes, a
 /// controller and the end marker.
-@Suite struct QTMusic {
+@Suite(.trackedBlocks) struct QTMusic {
     private func be32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8(v >> (24 - 8 * UInt32($0)) & 0xFF) } }
 
     /// A general NoteRequest event for a part: head, NoteRequest (84 bytes), tail.

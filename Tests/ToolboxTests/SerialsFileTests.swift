@@ -5,7 +5,7 @@ import Testing
 /// The user's serials file (Serials.swift): its rows, the one a program
 /// gets, and where it is looked for.  Only made-up values, in files of
 /// the tests' own.
-@Suite struct SerialsFile {
+@Suite(.trackedBlocks) struct SerialsFile {
     @Test func rowsAreRead() {
         var skipped: [Int] = []
         let rows = parseSerials("""

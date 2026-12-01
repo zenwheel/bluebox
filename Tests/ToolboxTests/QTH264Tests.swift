@@ -9,7 +9,7 @@ import Toolbox
 /// AVFoundation writes one, played by our decoders through VideoToolbox:
 /// every frame in display order the one written for that time, each
 /// sample given the decoder once, faster than the movie plays.
-@Suite struct QTH264 {
+@Suite(.trackedBlocks) struct QTH264 {
     static let frames = 90, width = 320, height = 240
 
     /// Frame i a flat grey of 20 + 2i.

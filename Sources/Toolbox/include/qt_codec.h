@@ -231,6 +231,9 @@ uint32_t qt_adec_run_decode(qt_adec_run **r, const qt_sound_format *f, uint32_t 
                             size_t pre_len, const uint8_t *data, size_t len, const uint32_t *sizes, int npackets,
                             int16_t **pcm);
 void qt_adec_run_free(qt_adec_run *r);
+/* A save point about to be put back over the run: its decoder (the
+ * host's, which the save point's copy no longer points to) closed. */
+void qt_adec_run_forget_host(qt_adec_run *r);
 /* QDesign Music 1 and 2 (qt_codec_ff.c): the format; the parameters in a
  * 'wave' atom's contents; packets decoded through a decoder of their own. */
 bool qt_qdesign_format(uint32_t format);

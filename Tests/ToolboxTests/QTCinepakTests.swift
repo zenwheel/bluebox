@@ -3,7 +3,7 @@ import Toolbox
 
 /// Cinepak, on a hand-made 8x4 movie of one strip: a key frame with a V1
 /// and a V4 block, then an inter frame that skips the first block.
-@Suite struct QTCinepak {
+@Suite(.trackedBlocks) struct QTCinepak {
     private func chunk(_ id: UInt8, _ body: [UInt8]) -> [UInt8] {
         let n = body.count + 4
         return [id, UInt8(n >> 16), UInt8((n >> 8) & 0xFF), UInt8(n & 0xFF)] + body

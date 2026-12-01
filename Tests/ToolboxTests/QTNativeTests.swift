@@ -5,7 +5,7 @@ import Toolbox
 
 /// Movies played by our own decoders: a hand-made movie with two raw
 /// 32-bit frames and a second of 16-bit 'twos' sound in two chunks.
-@Suite struct QTNative {
+@Suite(.trackedBlocks) struct QTNative {
     private func be16(_ v: Int) -> [UInt8] { [UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
     private func be32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8(v >> (24 - 8 * $0) & 0xFF) } }
     private func atom(_ type: String, _ body: [UInt8]) -> [UInt8] { be32(body.count + 8) + Array(type.utf8) + body }

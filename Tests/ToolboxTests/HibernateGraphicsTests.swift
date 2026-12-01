@@ -14,7 +14,7 @@ extension BlueBox {
     /// the machine for the snapshot, and made again from it the first time
     /// it is used after resuming; the resumed program then draws as the one
     /// that hibernated does.
-    @Suite(.serialized) struct HibernateGraphics {
+    @Suite(.serialized, .snapshots) struct HibernateGraphics {
         typealias Q = Q3Call
 
         /// The program's event loop (_SystemTask; BRA.S), with a stack.

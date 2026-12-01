@@ -5,7 +5,7 @@ import Testing
 /// SIGINT, SIGTERM and SIGHUP end a run through exit, its atexit work done,
 /// even while the emulator thread is busy: the exit is made on a queue of
 /// its own (Temp.swift's exitOnSignals), not in the signal handler.
-@Suite struct SignalExitTests {
+@Suite(.trackedBlocks) struct SignalExitTests {
     /// A 68k program that loops for ever (BRA.S to itself).
     private func loopingProgram(in dir: String) -> String {
         let code0 = cat(be32(40), be32(256), be32(8), be32(32), be16(0), be16(0x3F3C), be16(1), be16(0xA9F0))

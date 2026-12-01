@@ -304,7 +304,7 @@ extension BlueBox {
 
 #if canImport(CoreMIDI)
 /// MIDI 1.0 bytes to Universal MIDI Packets for CoreMIDI and back.
-@Suite struct HostMIDIPackets {
+@Suite(.trackedBlocks) struct HostMIDIPackets {
     @Test func channelAndSystemExclusiveRoundTrip() {
         let messages: [[UInt8]] = [[0x90, 60, 100], [0xC3, 41], [0xF8], [0xF2, 1, 2],
                                    [0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7], Array([0xF0] + (1...13) + [0xF7])]

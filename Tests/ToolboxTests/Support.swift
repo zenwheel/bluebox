@@ -9,6 +9,75 @@ import Toolbox
 /// suite, one at a time: there is a single address space per process.
 @Suite(.serialized) enum BlueBox {}
 
+/// The suites outside BlueBox run beside it, and the C they call keeps its
+/// memory in tracked blocks (bb_malloc), of which the process has one list.
+/// A snapshot takes in every block on it, and putting one back frees every
+/// block it did not save: a movie decoding beside HibernateSound had its
+/// frames freed under it (QTSorensonQDesignCorpus, a bad free).  So each
+/// suite outside BlueBox is marked `.trackedBlocks` (its tests share the
+/// list), and each that takes or puts back snapshots `.snapshots` (its
+/// tests have the list alone); TrackedBlocksGateTests checks the marks.
+struct TrackedBlocksTrait: SuiteTrait, TestTrait, TestScoping {
+    let alone: Bool
+
+    var isRecursive: Bool { true }
+
+    /// Each test (each case of one with arguments), not the suite around them.
+    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { testCase == nil ? nil : self }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void)
+        async throws {
+        await TrackedBlocksGate.shared.enter(alone: alone)
+        do {
+            try await function()
+        } catch {
+            await TrackedBlocksGate.shared.leave(alone: alone)
+            throw error
+        }
+        await TrackedBlocksGate.shared.leave(alone: alone)
+    }
+}
+
+extension Trait where Self == TrackedBlocksTrait {
+    static var trackedBlocks: Self { TrackedBlocksTrait(alone: false) }
+    static var snapshots: Self { TrackedBlocksTrait(alone: true) }
+}
+
+/// Shared by any number, or held alone; taken in the order asked for (a
+/// snapshot's test waits for those sharing to end, and later ones wait
+/// for it).  Waiting suspends the task, so no thread is held.
+actor TrackedBlocksGate {
+    static let shared = TrackedBlocksGate()
+
+    private(set) var sharing = 0
+    private(set) var held = false
+    private var waiting: [(alone: Bool, go: CheckedContinuation<Void, Never>)] = []
+    var queued: Int { waiting.count }
+
+    private func fits(_ alone: Bool) -> Bool { !held && (!alone || sharing == 0) }
+
+    private func take(_ alone: Bool) {
+        if alone { held = true } else { sharing += 1 }
+    }
+
+    func enter(alone: Bool) async {
+        if waiting.isEmpty && fits(alone) {
+            take(alone)
+            return
+        }
+        await withCheckedContinuation { waiting.append((alone, $0)) }
+    }
+
+    func leave(alone: Bool) {
+        if alone { held = false } else { sharing -= 1 }
+        while let next = waiting.first, fits(next.alone) {
+            waiting.removeFirst()
+            take(next.alone)
+            next.go.resume()
+        }
+    }
+}
+
 func fourCC(_ s: String) -> UInt32 {
     Array(s.utf8).reduce(0) { ($0 << 8) | UInt32($1) }
 }

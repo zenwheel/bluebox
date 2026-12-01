@@ -3,7 +3,7 @@ import Toolbox
 
 /// Apple's Animation, Graphics, Video, Planar RGB and None codecs, on small hand-made
 /// samples.
-@Suite struct QTAppleCodec {
+@Suite(.trackedBlocks) struct QTAppleCodec {
     private static let rle: UInt32 = 0x726C_6520, smc: UInt32 = 0x736D_6320
     private static let rpza: UInt32 = 0x7270_7A61, raw: UInt32 = 0x7261_7720
 

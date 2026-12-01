@@ -2,7 +2,7 @@ import BlueBoxHost
 import Testing
 
 /// run --app: which of an archive's applications a name picks.
-@Suite struct AppMatch {
+@Suite(.trackedBlocks) struct AppMatch {
     let paths = [
         "JChecker 2.0.2/JChecker2",
         "JChecker 2.0.2/JChecker2.0 Manual",

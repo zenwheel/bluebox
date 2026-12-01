@@ -16,7 +16,7 @@ extension BlueBox {
     /// call under a host frame is not the program's level, and a thread
     /// waiting in a Thread Manager call is saved and goes on after a restore
     /// with its call answered.
-    @Suite(.serialized) struct DrainPPC {
+    @Suite(.serialized, .snapshots) struct DrainPPC {
         func ptr(_ n: UInt32) -> UInt32 { tb_NewPtr(Int32(n), false, true) }
 
         /// PowerPC code from its words.

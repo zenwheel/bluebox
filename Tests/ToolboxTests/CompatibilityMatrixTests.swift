@@ -4,7 +4,7 @@ import Testing
 
 /// The compatibility matrix (Compatibility.swift): its tables, the rows a
 /// program gets, the doc made from it, hints, and compatibility reports.
-@Suite struct CompatibilityMatrix {
+@Suite(.trackedBlocks) struct CompatibilityMatrix {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
 

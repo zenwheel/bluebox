@@ -8,7 +8,7 @@ extension BlueBox {
     /// Snapshots of the Toolbox's state (hibernate.c): the state sections,
     /// the tracked blocks and the guest's memory, put back elsewhere with
     /// every pointer rewritten.
-    @Suite(.serialized) struct Hibernate {
+    @Suite(.serialized, .snapshots) struct Hibernate {
         /// A program counting in D7 for ever, with a VBL task and a Time
         /// Manager task counting their runs at out and out+4, after the
         /// Toolbox's managers are set up, Apple Event handlers installed, a

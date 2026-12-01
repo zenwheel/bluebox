@@ -2,7 +2,7 @@ import BlueBoxHost
 import Testing
 
 /// Which Mac files bluebox import expands as archives.
-@Suite struct ArchiveKinds {
+@Suite(.trackedBlocks) struct ArchiveKinds {
     func code(_ s: String) -> UInt32 { s.utf8.reduce(0) { ($0 << 8) | UInt32($1) } }
     let zip: [UInt8] = [0x50, 0x4B, 0x03, 0x04, 0x14, 0x00]
     // A StuffIt archive's header: its signature, then "rLau" at 10.

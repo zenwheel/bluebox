@@ -22,6 +22,10 @@ typedef bool (*qt_native_reader)(void *ctx, uint64_t offset, void *buf, uint32_t
 qt_native *qt_native_open_reader(const uint8_t *moov, uint32_t len, qt_native_reader reader, void *ctx,
                                  int32_t movie_scale, const uint32_t *screen_palette, int screen_depth);
 void qt_native_close(qt_native *p);
+/* A save point about to be put back in this process: what the player
+ * holds of the host's that the save point's copy forgets, let go (its
+ * tracked blocks go with the restore). */
+void qt_native_before_restore(qt_native *p);
 bool qt_native_has_video(const qt_native *p);
 /* How many video samples the decoders have been given (each once, played
  * forward, B-frames too). */

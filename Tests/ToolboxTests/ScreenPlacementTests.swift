@@ -3,7 +3,7 @@ import Testing
 
 /// A program's period screen: the setting, its place on the display
 /// rootless and with the whole display, and the size remembered for it.
-@Suite struct ScreenPlacement {
+@Suite(.trackedBlocks) struct ScreenPlacement {
     @Test func setting() {
         #expect(ScreenSetting("1024x768") == .size(1024, 768))
         #expect(ScreenSetting("640X480") == .size(640, 480))

@@ -3903,11 +3903,14 @@ void qt_movies_after_hibernate(void)
  * where its clock has them, as after resuming). */
 void qt_movies_before_restore(void)
 {
-    for (int i = 0; i < MAX_MOVIES; i++)
+    for (int i = 0; i < MAX_MOVIES; i++) {
         if (movies[i].used && movies[i].player) {
             qt_vlc_close(movies[i].player);
             movies[i].player = NULL;
         }
+        if (movies[i].used)
+            qt_native_before_restore(movies[i].native); /* QDesign's decoders would be lost */
+    }
 }
 
 /* Resumed: VLC's players are gone (opened again as each movie is next

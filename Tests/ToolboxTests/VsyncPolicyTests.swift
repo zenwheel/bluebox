@@ -3,7 +3,7 @@ import Testing
 
 /// Rootless mode's refreshes: the window whose display link they follow,
 /// and the host tick standing in for a quiet link.
-@Suite struct VsyncPolicy {
+@Suite(.trackedBlocks) struct VsyncPolicy {
     typealias C = VsyncCandidate<String>
 
     static func w(_ name: String, ordered: Bool = true, seen: Bool = true, key: Bool = false) -> C {

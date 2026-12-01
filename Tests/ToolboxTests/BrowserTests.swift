@@ -481,7 +481,7 @@ extension BlueBox {
     }
 }
 
-@Suite("Browser type-select") struct BrowserTypeSelectTests {
+@Suite("Browser type-select", .trackedBlocks) struct BrowserTypeSelectTests {
     @Test func matchesAsTheFinderDoes() {
         let names = ["Zork", "apple", "Dropbox", "drawings", "File 10", "File 9", "Émile"]
         #expect(TypeSelect.match("d", in: names) == 3) // "drawings" sorts before "Dropbox"
@@ -512,7 +512,7 @@ extension BlueBox {
     }
 }
 
-@Suite("Browser icon places and spring-loading") struct BrowserArrangementTests {
+@Suite("Browser icon places and spring-loading", .trackedBlocks) struct BrowserArrangementTests {
     @Test func iconsPutSomewhereStayAndTheRestFillTheGrid() {
         // 4 columns in 470 points: 12 + 4 * 104 + 3 * 8 + 12 = 464.
         #expect(IconGrid.columns(width: 470) == 4)
@@ -588,7 +588,7 @@ extension BlueBox {
     }
 }
 
-@Suite("Browser names and previews") struct BrowserSupportTests {
+@Suite("Browser names and previews", .trackedBlocks) struct BrowserSupportTests {
     @Test func renameSelectsTheNameBeforeItsExtension() {
         func selected(_ name: String, folder: Bool = false) -> String {
             (name as NSString).substring(with: BrowserNames.editableRange(name, isFolder: folder))
