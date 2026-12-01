@@ -509,10 +509,15 @@ without showing a panel (repeatable, in order), `--print-to out.pdf` prints
 to a file, and `--date` fixes the date. `--sound record:FILE` writes a line
 to FILE for each sound the program plays (its time, channel and the
 samples' hash) and `--speech record:FILE` one for each thing it asks to
-say, with nothing heard; `--sound offline` renders a headless run's sound
-through the host's engines with no output device.
+say, with nothing heard; `--sound wav:FILE` mixes the sampled sound the
+program plays (not its music) into a WAV file, 44.1 kHz stereo from the
+start of the run, written as it ends, to listen to or compare; `--sound
+offline` renders a headless run's sound through the host's engines with no
+output device.
 
 ```sh
+bluebox run SimpleText demo-normal.mov --headless --max 600000000 \
+    --keys "wait:30000000,click:48/527" --sound wav:/tmp/demo.wav   # Play, 57 s of the movie's sound
 bluebox run SimpleText --headless --keys "wait:20000000,text:Hello,cmd-s,wait:5000000,snap:hello.png" \
     --file-answer /tmp/Hello
 ```
@@ -1301,8 +1306,10 @@ moving the movie. Their sounds play with the movie, at its volume: the
 sounds frames start (uncompressed, ADPCM or MP3, with their loops, in and
 out points and envelopes), streamed sound kept with the frames, buttons'
 sounds, and Flash 5's Sound objects with their volume and pan.
-iScreensaver Designer's sample movies, for example (demo-normal.mov's
-music starts at 17 seconds):
+iScreensaver Designer's sample movies, for example (demo-normal.mov has
+no music: its one sound is a quiet chime struck twice, 12 seconds long,
+that its Flash track starts at 17 seconds and again each time the movie
+comes round to that page, about every 2 minutes 50):
 
 ```sh
 bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops

@@ -1011,6 +1011,14 @@ void machine_set_sound_handler(machine_sound_fn fn, void *ctx);
  * path ("-" for stderr) a line each, played nowhere (sound_record.c).
  * For tests and comparing runs. */
 bool machine_set_sound_record(const char *path);
+/* The wav backend: the sampled sound the host would get mixed into a
+ * 44.1 kHz stereo WAV file at path as the process exits, from the
+ * machine's time 0, played nowhere (music isn't in it); NULL turns it
+ * off. */
+bool machine_set_sound_wav(const char *path);
+/* The WAV file written now with what has been mixed so far (it's
+ * written again at exit). */
+bool machine_sound_wav_write(void);
 
 /* MIDI for the host's General MIDI synthesizer (QuickTime music tracks):
  * each message to be played delay_ms from now, on a synthesizer of the

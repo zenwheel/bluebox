@@ -792,6 +792,67 @@ extension BlueBox {
             #expect(Self.heard.count == before)
         }
 
+        /// iScreensaver Designer's demo-normal.mov: one event sound a later
+        /// frame starts, in a movie's Flash track.  Rendered through the
+        /// Movie Toolbox by the WAV backend (--sound wav:), it is heard
+        /// from that frame's time (and a sixth of a second's lead at
+        /// most), whole, at the movie's volume, and only once.
+        @Test func aLaterFramesSoundIsHeardWholeInTheWav() throws {
+            qtMachine()
+            let dir = testTempRoot.appendingPathComponent("bluebox-flashwav-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let wavPath = dir.appendingPathComponent("flash.wav").path
+            #expect(machine_set_sound_wav(wavPath))
+            defer {
+                _ = machine_set_sound_wav(nil)
+                machine_set_sound_handler(nil, nil)
+            }
+            // 20 frames a second for two seconds; frame 11 (half a second
+            // in) starts a quarter second of a 441 Hz sine
+            let sine = (0..<11025).map { Int16(16384 * sin(Double($0) * 2 * .pi / 100)) }
+            var tags = [defineSound(1, sine)]
+            for i in 1...40 {
+                if i == 11 { tags.append(startSound(1)) }
+                tags.append(showFrame)
+            }
+            let bytes = swf(rate: 20, tags)
+            let movie = tb_NewMovie(1)
+            defer { tb_DisposeMovie(UInt32(bitPattern: movie)) }
+            let track = tb_NewMovieTrack(movie, 100 << 16, 100 << 16, 0)
+            let media = tb_NewTrackMedia(track, Int32(bitPattern: fourCC("flsh")), 600, 0, 0)
+            let h = tb_NewHandle(Int32(bytes.count), false, false)
+            gput(rd32(h), bytes, UInt32(bytes.count))
+            let desc = tb_NewHandle(16, false, true)
+            wr32(rd32(desc), 16); wr32(rd32(desc) + 4, fourCC("flsh"))
+            #expect(tb_BeginMediaEdits(media) == 0)
+            #expect(tb_AddMediaSample(media, Int32(bitPattern: h), 0, Int32(bytes.count), 1200, Int32(bitPattern: desc), 1, 0, 0) == 0)
+            #expect(tb_EndMediaEdits(media) == 0)
+            #expect(tb_InsertMediaIntoTrack(track, 0, 0, 1200, 0x10000) == 0)
+            tb_SetMovieVolume(movie, 0x80)
+            tb_MoviesTask(UInt32(bitPattern: movie), 0)
+            let start = Double(machine_time_ns()) / 1e9
+            tb_StartMovie(UInt32(bitPattern: movie))
+            for _ in 0..<300 { // three seconds of the machine's clock
+                tb_MoviesTask(UInt32(bitPattern: movie), 0)
+                machine_skip_time(10_000_000)
+            }
+            #expect(machine_sound_wav_write())
+
+            let wav = [UInt8](try Data(contentsOf: URL(fileURLWithPath: wavPath)))
+            #expect(wav.count > 44 && Array(wav[0..<4]) == t("RIFF") && Array(wav[36..<40]) == t("data"))
+            let left = stride(from: 44, to: wav.count - 3, by: 4).map {
+                Float(Int16(bitPattern: UInt16(wav[$0]) | UInt16(wav[$0 + 1]) << 8)) / 32768
+            }
+            let loud = left.indices.filter { abs(left[$0]) > 0.01 }
+            let first = try #require(loud.first), last = try #require(loud.last)
+            let onset = Double(first) / 44100 - start
+            #expect(onset >= 0.49 && onset <= 0.5 + 1.0 / 6 + 0.02, "the sound starts \(onset) s after Play")
+            #expect(abs(Double(last - first) / 44100 - 0.25) < 0.005, "heard for \((last - first)) frames")
+            let peak = left.map { abs($0) }.max() ?? 0
+            #expect(abs(peak - 0.25) < 0.01) // half of half: the movie's volume
+        }
+
         // ---- Effects in the Extensions folder ----
 
         @Test func extensionEffectsAreListed() throws {

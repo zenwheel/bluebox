@@ -261,6 +261,8 @@ func usage() -> Never {
                      to a headless run, system and avspeech speak there too
           --sound record:FILE  the sound and music the host would play written to FILE
                      a line each (machine time, channel, samples' hash), played nowhere;
+                     --sound wav:FILE: the sampled sound mixed into a WAV file (44.1 kHz stereo,
+                     from the machine's time 0) written at exit, played nowhere;
                      --sound offline: a headless run's through the host's engines, rendered
                      to nowhere without an output device, the seconds rendered said at the end
           --appleshare S  mount an AppleShare volume (repeatable): tcp:[user[:pass]@]host/Volume
@@ -1006,8 +1008,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
             guard i < args.count else { usage() }
             if args[i] == "offline" {
                 soundOffline = true
+            } else if args[i].hasPrefix("wav:") {
+                soundRecord = String(args[i].dropFirst(4))
+                guard machine_set_sound_wav(soundRecord!) else { fail("--sound: can't write \(soundRecord!)") }
             } else {
-                guard args[i].hasPrefix("record:") else { fail("--sound expects record:FILE or offline") }
+                guard args[i].hasPrefix("record:") else { fail("--sound expects record:FILE, wav:FILE or offline") }
                 soundRecord = String(args[i].dropFirst(7))
                 guard machine_set_sound_record(soundRecord!) else { fail("--sound: can't write \(soundRecord!)") }
             }
