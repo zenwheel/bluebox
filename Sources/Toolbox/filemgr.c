@@ -3063,22 +3063,39 @@ static void volume_counts(const char *root, uint32_t *files, uint32_t *dirs)
     /* A cache of the host's folders for a few seconds, by the machine's
      * clock: headless, the counts a program reads after its own changes
      * are the same each run, however fast the host ran it.  (A clock
-     * that went back, a host attaching, counts again.) */
-    BB_HOST static char last[PATH_MAX], last_app[PATH_MAX];
-    BB_HOST static uint32_t last_files, last_dirs;
-    BB_HOST static time_t when;
+     * that went back, a host attaching, counts again.)  One for each of
+     * a few volumes: Apple's Installer asks of the startup disk and its
+     * own disk in turn, many times a second, while it waits. */
+    enum { KEPT = 4 };
+    BB_HOST static struct {
+        char root[PATH_MAX], app[PATH_MAX];
+        uint32_t files, dirs;
+        time_t when;
+    } kept[KEPT];
+    BB_HOST static unsigned next_slot;
     time_t now = machine_wall_clock() ? time(NULL) : (time_t)(machine_time_ns() / 1000000000u);
-    if (strcmp(last, root) || strcmp(last_app, app_root) || now - when > 5 || now < when || counts_stale) {
-        uint32_t budget = 20000;
+    if (counts_stale) {
+        for (int i = 0; i < KEPT; i++)
+            kept[i].root[0] = 0;
         counts_stale = false;
-        last_files = last_dirs = 0;
-        count_tree(root, !strcmp(root, root_path), &last_files, &last_dirs, &budget);
-        snprintf(last, sizeof last, "%s", root);
-        snprintf(last_app, sizeof last_app, "%s", app_root); /* another application's folder: count again */
-        when = now;
     }
-    *files = last_files;
-    *dirs = last_dirs;
+    int k = -1;
+    for (int i = 0; i < KEPT && k < 0; i++)
+        if (kept[i].root[0] && !strcmp(kept[i].root, root))
+            k = i;
+    /* another application's folder: count again */
+    if (k < 0 || strcmp(kept[k].app, app_root) || now - kept[k].when > 5 || now < kept[k].when) {
+        if (k < 0)
+            k = (int)(next_slot++ % KEPT);
+        uint32_t budget = 20000;
+        kept[k].files = kept[k].dirs = 0;
+        count_tree(root, !strcmp(root, root_path), &kept[k].files, &kept[k].dirs, &budget);
+        snprintf(kept[k].root, sizeof kept[k].root, "%s", root);
+        snprintf(kept[k].app, sizeof kept[k].app, "%s", app_root);
+        kept[k].when = now;
+    }
+    *files = kept[k].files;
+    *dirs = kept[k].dirs;
 }
 
 /* A disk's volume information, from its master directory block as it was

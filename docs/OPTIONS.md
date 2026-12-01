@@ -20,6 +20,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | appearance | `bluebox set <app> appearance <value>` | unless an appearance setting or --appearance chooses one (bw on the whole screen, native rootless) |
 | carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
 | quicktime | `bluebox set <app> quicktime <value>` | unless a quicktime setting or --gestalt qtim= chooses one (4.1.2) |
+| translate-documents | `bluebox set <app> translate-documents <value>` | unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first) |
 
 ## Programs
 
@@ -36,6 +37,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Bugdom | `BalZ` | any | rave-engine | ati | its whole 640x358 view, normal textures and fog only with ATI's engine |
 | Chrystar Demo | `CRYS` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Chrystar Demo | `CRYS` | any | screen | 640x480 | its table of the screen's rows, kept in its code, has room for 480; a taller screen's ran over the code after it and the program jumped into the wreck (an F-line stop) |
+| DataViz FileView 9.0 (1997) | `DVFV` | any | translate-documents | off | a viewer of any file: it shows a document's own text, kind and creator and what MacLinkPlus makes of it, which a translated copy (a GIF made a Windows metafile) hides |
 | Diamonds | `DIA2` | any | depth | 8 (when not at 8) | refuses other depths ("set your monitor to 256 colors") and quits |
 | Down Hill Racer (1986) | `SHAP` | any | machine | plus | times itself by the Plus: divides by the ticks a frame takes |
 | Down Hill Racer (1986) | `SHAP` | any | timing | accurate | divides by the ticks a frame takes, zero at the host's speed |

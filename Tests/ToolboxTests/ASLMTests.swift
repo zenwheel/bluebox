@@ -412,6 +412,49 @@ extension BlueBox {
             cleanup68(client)
         }
 
+        /// A library unregistered and registered again is found again however
+        /// many libraries there are: MacLinkPlus 9.0's 68k translators (more
+        /// than a hundred libraries) filled the table, and its "kas" library,
+        /// registered again when its translator registered its folder a second
+        /// time, stayed hidden ("KAS Error(11002): A DataViz component is
+        /// corrupt or maybe missing").
+        @Test func aLibraryRegisteredAgainWhenTheTableIsFull() {
+            launchTestApp()
+            let libs = tempDir().appendingPathComponent("Libraries")
+            let many = tempDir().appendingPathComponent("Many")
+            for d in [libs, many] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+            writeLibrary(in: libs)
+            for i in 0..<300 { // more than the table holds, none with a set
+                let libr = cat(cstr("test$Filler\(i)Lib"), Array("tcod".utf8), be16(0x0110), be16(0x0100), be16(0x8000),
+                               be16(1), be32(0), be32(0), be16(0), be16(0))
+                _ = writeResourceFile([TestResource(type: "libr", id: 1, data: libr)], name: "Filler \(i)", in: many)
+            }
+            fm_grant(libs.path, true)
+            fm_grant(many.path, true)
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            ot_68k_prepare()
+            let client = newClient68()
+            let arith = cString("test$Arith")
+            let register = stubRecord("!$fset", 23), unregister = stubRecord("!$fset", 24)
+            func spec(_ url: URL) -> UInt32 {
+                let fs = svcPtr(70), s = block(72)
+                fm_spec_for_path(url.path, fs)
+                _ = call68(stubRecord("!$fset", 35), [s, UInt32(rd16(fs)), rd32(fs + 2), fs + 6])
+                return s
+            }
+            let lib = spec(libs.appendingPathComponent("Arith Library")), filler = spec(many)
+            #expect(call68(register, [lib]) == 0)
+            #expect(call68(register, [filler]) == 0)
+            #expect(method68(client, 0x40, [arith, 0]) == 0)
+            _ = method68(client, 0x44, [arith])
+            #expect(call68(unregister, [lib, 0]) == 0)
+            #expect(Int32(bitPattern: method68(client, 0x40, [arith, 0])) == -3120)
+            #expect(call68(register, [lib]) == 0)
+            #expect(method68(client, 0x40, [arith, 0]) == 0)
+            cleanup68(client)
+        }
+
         /// The PowerPC glue's global through SLMGlobal's __gSLMGlobal: the root
         /// TLibraryManager's InitLibraryManager (vtable $74) makes the client's, and a
         /// function stub through the dispatcher at $88 binds the root's GetCurrentA5.

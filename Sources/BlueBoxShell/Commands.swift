@@ -414,7 +414,7 @@ func usage() -> Never {
                 [rave-engine ati|standard|default] [system V|default] [carbonlib V|default]
                 [quicktime V|default] [camera on|off|default]
                 [grace-area N|default] [extensions "FILE,..."|none|default]
-                [shared-heap on|off|default]
+                [shared-heap on|off|default] [translate-documents on|off|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default]
                 [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
@@ -461,6 +461,9 @@ func usage() -> Never {
           breaks in) in the program's application menu even without the developer
           tools (with them it is there unless off); stop also opens it at the
           program's own Debugger and DebugStr calls.
+          translate-documents off gives a program that opens any kind of document
+          each one as it is rather than translated first by Easy Open's
+          translators (DataViz FileView has it off unless set otherwise).
           --default sets them for every application without its own (bluebox set
           --default scale 2 doubles every classic window).  The Internet settings
           are Internet Config's preferences, which programs that use it read: bluebox
@@ -1428,6 +1431,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // same frames each run).
     cameraWanted = (cameraOption || saved.camera == true) && interactive
     machine_set_camera(cameraWanted)
+    // Easy Open's translation of the documents it is given: as set, else
+    // off for a viewer known to want them as they are, else on.
+    if let on = saved.translateDocuments ?? requiredTranslateDocuments(application: app).map({ $0 == "on" }) {
+        machine_set_translate_documents(on, true)
+    } else {
+        machine_set_translate_documents(true, false)
+    }
     // Grace areas: as chosen, else what the program is known to need, else the default.
     if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
         machine_set_heap_grace(Int32(g), true)

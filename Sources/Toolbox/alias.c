@@ -80,7 +80,28 @@ static size_t build_record(const uint8_t *path, size_t plen, const char *host_pa
         gaddr spec = mm_scratch_ptr(FSSpec_SIZEOF, true);
         fm_spec_for_path(host, spec);
         be32(rec + 46, rd32(spec + FSSpec_parID_off));
+        /* The volume the File Manager has the target on (a mounted disk
+         * or folder of its own, not the main volume's Host folder), whose
+         * name goes with that directory ID: Apple's Installer opens its
+         * script by the record's volume name, directory and name. */
+        int16_t vref_out, drive, driver;
+        char root[PATH_MAX];
+        uint8_t vname[32];
+        if (fm_volume(0, (int16_t)rd16(spec + FSSpec_vRefNum_off), &vref_out, root, sizeof root, vname, &drive,
+                      &driver))
+            put_pstr(rec + 10, 27, vname + 1, vname[0]);
         tb_DisposePtr(spec);
+        /* The target's number, date, type and creator, as the Alias
+         * Manager kept them: Apple's Installer takes the script given to
+         * it in an Open Documents event as damaged unless the alias says
+         * it is of a type the Installer opens. */
+        fm_info in;
+        if (fm_info_of(host, &in)) {
+            be32(rec + 114, fm_cat_id(host));
+            be32(rec + 118, in.created);
+            if (!in.dir)
+                memcpy(rec + 122, in.finder_info, 8);
+        }
     }
     put_pstr(rec + 50, 63, path + nstart, end - nstart);
     be16(rec + 130, 0xFFFF);

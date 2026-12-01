@@ -13,8 +13,10 @@
 #include "mem.h"
 
 enum {
-    ASLM_MAX_LIBS = 96,
-    ASLM_MAX_SETS = 768,
+    /* MacLinkPlus 9.0's 68k translators: 83 files of more than 100
+     * libraries (the DataViz Translation Mgr. alone has a dozen). */
+    ASLM_MAX_LIBS = 256,
+    ASLM_MAX_SETS = 1536,
     ASLM_MAX_SEGS = 32,
     ASLM_MAX_PARENTS = 4,
     ASLM_ID_LEN = 80,

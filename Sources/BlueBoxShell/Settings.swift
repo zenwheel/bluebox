@@ -59,6 +59,7 @@ struct AppSettings: Codable {
     var camera: Bool? /* the host's camera as a video digitizer for QuickTime (windowed runs only); unset: off, the test pattern alone */
     var sharedHeap: Bool? /* share the system heap with the other runs that do (NewPtrSys blocks, Gestalt selectors pointing into them); unset: off */
     var extensions: [String]? /* INITs run at each launch, as --init: files, or names in the System Folder's Extensions; unset: none */
+    var translateDocuments: Bool? /* documents given to it of kinds it doesn't open translated first (Easy Open); unset: on, or off for a known viewer */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
@@ -67,7 +68,7 @@ struct AppSettings: Codable {
             && (internet?.isEmpty ?? true)
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
             && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil && camera == nil
-            && extensions == nil && sharedHeap == nil
+            && extensions == nil && sharedHeap == nil && translateDocuments == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -98,7 +99,8 @@ struct AppSettings: Codable {
             + "camera \(camera.map { $0 ? "on" : "off" } ?? "default (off: the test pattern)"), "
             + "grace-area \(graceArea.map(String.init) ?? "default (\(defaultGraceArea), or what the program is known to need)"), "
             + "shared-heap \(sharedHeap.map { $0 ? "on" : "off" } ?? "default (off)"), "
-            + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)")"
+            + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)"), "
+            + "translate-documents \(translateDocuments.map { $0 ? "on" : "off" } ?? "default (on, or off for a known viewer)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -122,7 +124,8 @@ struct AppSettings: Codable {
                            system: system ?? f.system, carbonLib: carbonLib ?? f.carbonLib,
                            graceArea: graceArea ?? f.graceArea, quickTime: quickTime ?? f.quickTime,
                            camera: camera ?? f.camera, sharedHeap: sharedHeap ?? f.sharedHeap,
-                           extensions: extensions ?? f.extensions)
+                           extensions: extensions ?? f.extensions,
+                           translateDocuments: translateDocuments ?? f.translateDocuments)
     }
 }
 
@@ -247,6 +250,7 @@ func matrixValues(rows: [CompatRow], own: AppSettings?, defaults: AppSettings?) 
         case "carbonlib": applies = saved.carbonLib == nil
         case "quicktime": applies = saved.quickTime == nil
         case "grace-area": applies = saved.graceArea == nil
+        case "translate-documents": applies = saved.translateDocuments == nil
         default: applies = true
         }
         if applies { out[r.option] = r }
@@ -344,7 +348,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [print-folder <folder>|panel|default] [printer <spec>|default] [user-name <name>|default]
 ///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
-///     [grace-area N|default] [camera on|off|default]
+///     [grace-area N|default] [camera on|off|default] [translate-documents on|off|default]
 ///     [real-name|email|organization|mail-account|smtp-host|news-host|home-page|search-page <text>|default]
 ///     [http-proxy|ftp-proxy|gopher-proxy|socks <host:port>|none|default] [no-proxy <domains>|default]
 ///     [passive-ftp on|off|default]
@@ -404,7 +408,7 @@ let settingNames: [String] = [
     "depth", "cpu", "powerpc", "fpu", "timing", "addressing", "scale", "appearance", "highlight", "appletalk",
     "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "user-name", "appleshare", "display",
     "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
-    "quicktime", "camera", "shared-heap", "extensions", "grace-area",
+    "quicktime", "camera", "shared-heap", "extensions", "grace-area", "translate-documents",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
 
 func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note: (String) -> Void = { _ in }) throws(SettingError) {
@@ -602,6 +606,9 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         } else {
             throw SettingError("grace-area expects a number of bytes (0 to 128) or default")
         }
+    case "translate-documents":
+        guard ["on", "off", "default"].contains(value) else { throw SettingError("translate-documents expects on, off or default") }
+        s.translateDocuments = value == "default" ? nil : value == "on"
     case "passive-ftp":
         guard ["on", "off", "default"].contains(value) else { throw SettingError("passive-ftp expects on, off or default") }
         var i = s.internet ?? InternetSettings()
@@ -657,6 +664,7 @@ func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
     add("shared-heap", s.sharedHeap.map(onOff))
     add("extensions", s.extensions.map { $0.joined(separator: ", ") })
     add("grace-area", s.graceArea.map(String.init))
+    add("translate-documents", s.translateDocuments.map(onOff))
     for f in InternetSettings.fields { add(f.name, s.internet?[keyPath: f.path]) }
     add("passive-ftp", s.internet?.passiveFTP.map(onOff))
     return out

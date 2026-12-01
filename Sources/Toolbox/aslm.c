@@ -187,8 +187,22 @@ static void show_lib(int li, bool show)
  * program's folder's). */
 void aslm_register_libr(const char *path, const uint8_t *r, size_t len, int16_t rid, bool ppc)
 {
-    if (aslm_nlibs >= ASLM_MAX_LIBS || len < 0x20)
+    if (len < 0x20)
         return;
+    /* Unregistered and registered again: shown again, however full the
+     * table is (when it was full, DataViz's "kas" library stayed hidden
+     * after its translator registered its folder a second time). */
+    for (int i = 0; i < aslm_nlibs; i++) {
+        aslm_lib *O = &aslm_libs[i];
+        if (O->ppc == ppc && O->rid == rid && hidden(O->id) && !strcmp(O->path, path)) {
+            show_lib(i, true);
+            return;
+        }
+    }
+    if (aslm_nlibs >= ASLM_MAX_LIBS) {
+        LOGF(LOG_UNIMPL, "aslm: no room for another library (%s): more than %d\n", path, ASLM_MAX_LIBS);
+        return;
+    }
     aslm_lib *L = &aslm_libs[aslm_nlibs];
     memset(L, 0, sizeof *L);
     size_t at = cstr_at(r, 0, len, L->id, sizeof L->id);
@@ -196,10 +210,6 @@ void aslm_register_libr(const char *path, const uint8_t *r, size_t len, int16_t 
         return;
     for (int i = 0; i < aslm_nlibs; i++) {
         aslm_lib *O = &aslm_libs[i];
-        if (O->ppc == ppc && O->rid == rid && hidden(O->id) && !strcmp(O->path, path)) {
-            show_lib(i, true); /* unregistered, registered again */
-            return;
-        }
         if (!strcmp(O->id, L->id) && O->ppc == ppc)
             return; /* the same library in another file: the first found is it */
     }

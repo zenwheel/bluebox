@@ -1239,6 +1239,13 @@ void machine_set_heap_watch(int on);
  * (else a heap damaged says which setting to try). */
 void machine_set_heap_grace(int bytes, bool chosen);
 int machine_heap_grace(void);
+/* Easy Open's translation of the documents a program is given (an Open
+ * Documents event, or its AppFiles at launch) when they are of a kind it
+ * doesn't open (translation.c): on by default; off gives a program that
+ * opens any kind ('****') each document as it is, as a file viewer wants.
+ * chosen: the program's setting or the table of programs known to need it
+ * off (else a translation for such a program names the setting in the log). */
+void machine_set_translate_documents(bool on, bool chosen);
 /* The program's loaded PowerPC code sections compared with a copy after
  * every nth Toolbox call (0: never; BLUEBOX_CODECHECK=n sets it too): a
  * call that changes them halts the run with its name. */

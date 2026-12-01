@@ -559,6 +559,37 @@ static bool open_system_file(void)
     size_t vers1_len = system_vers((uint16_t)gestalt_value(fourcc("sysv"), 0x0710), vers1);
     if (n < 512)
         specs[n++] = (rsrc_spec){ fourcc("vers"), 1, NULL, RES_SYS_HEAP, vers1, (uint32_t)vers1_len };
+    /* The special folders' names ('fld#' 0: type, version 0, name, to a
+     * word), the folders directly in the System Folder: Apple's Installer
+     * reads them to place what a script sends to special-extn: or
+     * special-ctrl: (without them it put MacLinkPlus's extension in the
+     * System Folder itself). */
+    uint8_t fld[1024];
+    size_t fld_len = 0;
+    uint32_t ftype;
+    const char *fname;
+    for (int i = 0; fm_standard_folder(i, &ftype, &fname); i++) {
+        size_t nl = fname ? strlen(fname) : 0;
+        bool dup = !nl || strchr(fname, '/') || nl > 31;
+        for (int j = 0; j < i && !dup; j++) {
+            uint32_t t2;
+            const char *n2;
+            dup = fm_standard_folder(j, &t2, &n2) && n2 && !strcmp(n2, fname);
+        }
+        if (dup || fld_len + 6 + 1 + nl + 1 > sizeof fld)
+            continue;
+        for (int k = 0; k < 4; k++)
+            fld[fld_len++] = (uint8_t)(ftype >> (24 - 8 * k));
+        fld[fld_len++] = 0;
+        fld[fld_len++] = 0;
+        fld[fld_len++] = (uint8_t)nl;
+        memcpy(fld + fld_len, fname, nl);
+        fld_len += nl;
+        if (fld_len & 1)
+            fld[fld_len++] = 0;
+    }
+    if (n < 512 && fld_len)
+        specs[n++] = (rsrc_spec){ fourcc("fld#"), 0, NULL, RES_SYS_HEAP, fld, (uint32_t)fld_len };
     /* A theme's own Finder and system icons replace ours. */
     theme_system_icons(specs, &n, 512);
     uint8_t *fork;

@@ -1128,6 +1128,19 @@ static bool is_system_file(const char *path)
     return folder && realpath(dir, a) && realpath(folder, b) && !strcmp(a, b);
 }
 
+/* A resource fork that is empty, or holds a map of no types (the stand-in
+ * System file's, finder.c). */
+static bool fork_has_no_types(const uint8_t *fork, size_t len)
+{
+    if (len < 16)
+        return true;
+    uint32_t map = (uint32_t)fork[4] << 24 | (uint32_t)fork[5] << 16 | (uint32_t)fork[6] << 8 | fork[7];
+    if ((size_t)map + 28 > len)
+        return false;
+    uint32_t types = map + ((uint32_t)fork[map + 24] << 8 | fork[map + 25]);
+    return (size_t)types + 2 <= len && fork[types] == 0xFF && fork[types + 1] == 0xFF;
+}
+
 static int16_t open_path_perm(const char *path, int perm)
 {
     bool open_already = false;
@@ -1145,7 +1158,7 @@ static int16_t open_path_perm(const char *path, int perm)
     char err[256];
     as_ensure_file(path);
     bool found = appledouble_read(path, &mf, err, sizeof err);
-    if (found && !mf.rsrc_len && is_system_file(path)) { /* the Finder's stand-in (finder.c): ours */
+    if (found && is_system_file(path) && fork_has_no_types(mf.rsrc, mf.rsrc_len)) { /* the stand-in (finder.c): ours */
         mac_file_free(&mf);
         found = false;
     }

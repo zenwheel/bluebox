@@ -203,6 +203,26 @@ BB_HOST static char cache_dir[1024];
 BB_HOST static kept_list *kept;
 BB_HOST static int nkept;
 BB_HOST static bool kept_loaded, kept_dirty, kept_bypass;
+/* Documents given to a program translated for it (the translate-documents
+ * setting; machine_set_translate_documents). */
+BB_HOST static bool translate_given = true, translate_chosen;
+
+void machine_set_translate_documents(bool on, bool chosen)
+{
+    translate_given = on;
+    translate_chosen = chosen;
+}
+
+/* A program that opens any kind of document ('****') beside kinds of its
+ * own, given a translated copy: what SimpleText wants, but a viewer may
+ * want the file as it is (DataViz FileView), which the setting gives it.
+ * Said in the log only, the translation being no fault. */
+static void translated_for_wildcard(bool wildcard)
+{
+    if (wildcard && !translate_chosen)
+        LOGF(LOG_TRAPS, "  it opens any kind of document ('****') and was given a translated copy: "
+                        "bluebox set <app> translate-documents off gives it the file as it is\n");
+}
 
 static void kept_free(void)
 {
@@ -1769,13 +1789,15 @@ void xlat_open_event(gaddr evt)
     set_res_err(noErr);
     /* '****' alone: it opens anything.  Beside types of its own (SimpleText's
      * FREFs, so the Finder lets any document be dropped on it), only those
-     * are what it opens. */
+     * are what it opens, unless the program is to have every document as
+     * it is (translate-documents off: DataViz FileView). */
     int own = 0;
     for (int i = 0; i < ntypes; i++)
         if (types[i] != T("****"))
             types[own++] = types[i];
+    bool wildcard = own < ntypes;
     ntypes = own;
-    if (!ntypes)
+    if (!ntypes || (wildcard && !translate_given))
         return;
     gaddr list = tb_NewPtr(AEDesc_SIZEOF, false, true), count = tb_NewPtr(4, false, true),
           spec = tb_NewPtr(FSSpec_SIZEOF, false, true), conv = tb_NewPtr(FSSpec_SIZEOF, false, true),
@@ -1792,6 +1814,7 @@ void xlat_open_event(gaddr evt)
                     open_as(spec, types, ntypes, name, 0, conv, &err)) {
                     tb_AEPutPtr(list, i, (int32_t)T("fss "), conv, FSSpec_SIZEOF);
                     changed = true;
+                    translated_for_wildcard(wildcard);
                 }
             }
         if (changed)
@@ -1872,7 +1895,8 @@ bool xlat_launch_document(const char *path, char *out, size_t outsize)
     for (int i = 0; i < ntypes; i++)
         if (types[i] != T("****"))
             types[own++] = types[i];
-    if (!own)
+    bool wildcard = own < ntypes;
+    if (!own || (wildcard && !translate_given))
         return false;
     gaddr doc = tb_NewPtr(FSSpec_SIZEOF, false, true), conv = tb_NewPtr(FSSpec_SIZEOF, false, true);
     bool done = false;
@@ -1882,6 +1906,8 @@ bool xlat_launch_document(const char *path, char *out, size_t outsize)
         int16_t err;
         fm_spec_for_path(path, doc);
         done = open_as(doc, types, own, name, 0, conv, &err) && host_path_of(conv, out, outsize);
+        if (done)
+            translated_for_wildcard(wildcard);
     }
     if (doc)
         tb_DisposePtr(doc);

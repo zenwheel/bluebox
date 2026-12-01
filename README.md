@@ -1515,9 +1515,41 @@ documents into those, so ClarisWorks 5 opens a Word 6 document given to
 it (`bluebox run ClarisWorks "Manual (Word 6)"`, choosing the way in the
 dialog). It doesn't read ClarisWorks 5's own format either.
 
-DataViz FileView (on Mac OS 8's and 8.1's CDs, in "Apple Extras") is
-not among the programs checked yet; to try it, copy its folder from
-your own CD and run it with MacLinkPlus installed as above.
+MacLinkPlus 9.0.2 and DataViz FileView come on Mac OS 8.1's CD (and
+Mac OS 8's), in "Software Installers/MacLink Plus", an Apple Installer
+script with six archives. Import your CD's image and run its Installer:
+
+```sh
+bluebox import "Mac OS 8.1.iso"
+M="$HOME/Library/Application Support/Blue Box/Library/Mac OS 8.1/Mac OS 8.1/Full Install Pieces/Software Installers/MacLink Plus"
+bluebox run "$M/Installer" "$M/MacLinkPlus Installer"
+```
+
+Easy Install (Install, then Restart, which ends the run) puts the Power
+Mac translators in the System Folder's "DataViz" folder, "MacLinkPlus for
+Easy Open" in Extensions, MacLinkPlus Setup in Control Panels and the
+programs in "MacLinkPlus 9.0" on Macintosh HD; Custom Install picks parts
+(FileView alone, say). FileView shows any file as text, says what kind it
+is, which program made it and whether MacLinkPlus translates it, gives
+Translation Tips, and changes a file's type and creator (Edit menu):
+
+```sh
+bluebox run "$HOME/Library/Application Support/Blue Box/Macintosh HD/MacLinkPlus 9.0/DataViz FileView™" \
+    "Copy Cat Docs (MS Word 5)" "Planet List" SAMPLE.RTF
+```
+
+Its first look at a document shows MacLinkPlus's one-time "First Use"
+screen (Continue Translation); Next goes on to the next document.
+
+MacLinkPlus's Easy Open translations into other programs work as
+MacLinkPlus 8.1's do (above). Blue Box runs a 68k program as a 68k Mac,
+where MacLinkPlus for Easy Open needs its 68k translators: for 68k programs
+(SimpleText, say) choose Custom Install and "MacLinkPlus for 68k
+Macintosh". FileView
+opens any kind of document, and is given each as it is, never translated
+first (its `translate-documents` setting is off; `bluebox set <app>
+translate-documents off` does the same for another viewer that opens
+anything).
 
 When no one translator makes a document what is wanted, two do it one
 after the other (Word 5 to text by one, text to another kind by the

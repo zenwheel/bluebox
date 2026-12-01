@@ -432,6 +432,15 @@ public let knownQuickTimeVersions: [ProgramKey: Known<String>] = [
                                                    + "(4.1.2, 3.0.2): \"Your computer needs QuickTime 2.0 (or greater)\""),
 ]
 
+/// Programs that open any kind of document ('****') and want each as it
+/// is, not translated by Easy Open first, by creator.  For a program not
+/// here given a translated copy, the log names the setting.
+public let knownTranslateDocuments: [ProgramKey: Known<String>] = [
+    0x4456_4656: Known("off", program: "DataViz FileView 9.0 (1997)", /* DVFV */
+                       why: "a viewer of any file: it shows a document's own text, kind and creator and what "
+                           + "MacLinkPlus makes of it, which a translated copy (a GIF made a Windows metafile) hides"),
+]
+
 /// The grace area every heap block gets after its data when nothing says
 /// otherwise (memmgr.c's GRACE_DEFAULT).
 public let defaultGraceArea = 16
@@ -509,6 +518,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "quicktime", isSetting: true,
                  applies: "unless a quicktime setting or --gestalt qtim= chooses one (4.1.2)",
                  table: "knownQuickTimeVersions", row: knownRow(quoted: true)),
+    CompatOption(name: "translate-documents", isSetting: true,
+                 applies: "unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first)",
+                 table: "knownTranslateDocuments", row: knownRow(quoted: true)),
 ]
 
 /// A string as a Swift literal.
@@ -612,6 +624,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownQuickTimeVersions", rows: knownQuickTimeVersions.map { key, k in
         CompatRow(program: k.program, key: key, option: "quicktime", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownTranslateDocuments", rows: knownTranslateDocuments.map { key, k in
+        CompatRow(program: k.program, key: key, option: "translate-documents", value: k.value, why: k.why)
     }),
     CompatTable(name: "knownRAVEEngines", rows: knownRAVEEngines.map { key, k in
         CompatRow(program: k.program, key: key, option: "rave-engine", value: k.value, why: k.why)
@@ -739,6 +754,12 @@ public func requiredCarbonLibVersion(application path: String) -> String? {
 
 public func requiredQuickTimeVersion(application path: String) -> String? {
     ProgramIdentity(path: path).flatMap { lookup(knownQuickTimeVersions, $0)?.value }
+}
+
+/// Whether a known program has the documents it is given translated
+/// ("on", "off"), or nil.
+public func requiredTranslateDocuments(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownTranslateDocuments, $0)?.value }
 }
 
 /// A version as Gestalt gives it ('sysv', 'cbon'): "9.0.4" is 0x0904, "8.6"

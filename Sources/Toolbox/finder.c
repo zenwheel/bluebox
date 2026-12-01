@@ -330,22 +330,60 @@ static void link_finder(const char *app_path)
     bb_free(side_link);
 }
 
+/* An empty resource fork: its header, the 240 bytes after it and a map of
+ * no types. */
+static void empty_resource_fork(uint8_t out[286])
+{
+    memset(out, 0, 286);
+    static const uint8_t header[16] = { 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 30 };
+    memcpy(out, header, 16);
+    memcpy(out + 256, header, 16);
+    out[256 + 25] = 28;                      /* the type list's offset */
+    out[256 + 27] = 30;                      /* the name list's offset */
+    out[256 + 28] = out[256 + 29] = 0xFF;    /* no types */
+}
+
 /* One 'oktb' entry: type, creator, the folder's FindFolder type, the name
- * (a Pascal string, the next entry at an even offset). */
-static void stand_in(uint32_t type, uint32_t creator, uint32_t folder, const uint8_t *mac, uint8_t n)
+ * (a Pascal string, the next entry at an even offset), and whether it
+ * has a resource fork. */
+static void stand_in(uint32_t type, uint32_t creator, uint32_t folder, const uint8_t *mac, uint8_t n, bool rsrc)
 {
     char dir[PATH_MAX], name[256], path[PATH_MAX + 256];
     if (!n || fm_find_folder(folder, true, dir, sizeof dir) != noErr)
         return;
     macroman_to_utf8(mac, n, name, sizeof name);
     snprintf(path, sizeof path, "%s/%s", dir, name);
-    if (fm_host_exists(path))
-        return;
+    uint8_t fork[286];
+    empty_resource_fork(fork);
     mac_file mf;
     memset(&mf, 0, sizeof mf);
+    if (fm_host_exists(path)) {
+        /* One an earlier Blue Box made without its resource fork gets it. */
+        mac_file_summary sum;
+        if (rsrc && appledouble_read_summary(path, true, &sum)) {
+            bool bare = sum.rsrc_len == 0 && sum.has_finder_info &&
+                        !memcmp(sum.finder_info, "zsysMACS", 8);
+            mac_file_summary_free(&sum);
+            struct stat st;
+            char err[256];
+            if (bare && stat(path, &st) == 0 && st.st_size == 0 && appledouble_read(path, &mf, err, sizeof err)) {
+                bb_free(mf.rsrc);
+                mf.rsrc = fork;
+                mf.rsrc_len = sizeof fork;
+                appledouble_write(path, &mf, err, sizeof err);
+                mf.rsrc = NULL;
+                mac_file_free(&mf);
+            }
+        }
+        return;
+    }
     mf.data = bb_malloc(1, BB_BYTES);
     if (!mf.data)
         return;
+    if (rsrc) {
+        mf.rsrc = fork;
+        mf.rsrc_len = sizeof fork;
+    }
     for (int i = 0; i < 4; i++) {
         mf.finder_info[i] = (uint8_t)(type >> (24 - 8 * i));
         mf.finder_info[4 + i] = (uint8_t)(creator >> (24 - 8 * i));
@@ -363,10 +401,13 @@ static void stand_in(uint32_t type, uint32_t creator, uint32_t folder, const uin
  * folder's list for ever); VISE installers (ClarisWorks 5's) look it up by
  * the boot blocks' name and stop with "An error occurred" when it isn't
  * there.  An empty one: the Resource Manager opens Blue Box's own System
- * file by its place (rsrcmgr.c). */
+ * file by its place (rsrcmgr.c).  It has an empty resource fork, as a
+ * System file has one: Apple's Installer (MacLinkPlus 9's, on Mac OS 8.1's
+ * CD) takes a volume whose System file has none for one without an active
+ * System Folder. */
 void finder_system_file(void)
 {
-    stand_in(fourcc("zsys"), fourcc("MACS"), fourcc("macs"), (const uint8_t *)"System", 6);
+    stand_in(fourcc("zsys"), fourcc("MACS"), fourcc("macs"), (const uint8_t *)"System", 6, true);
 }
 
 /* Mac OS 8's and 9's Finders keep their views font ('fvl8' 128: the
@@ -426,7 +467,7 @@ void finder_system_folder(const char *app_path)
                 break;
             uint8_t mac[256];
             gget(mac, p + off + 13, n);
-            stand_in(rd32(p + off), rd32(p + off + 4), rd32(p + off + 8), mac, n);
+            stand_in(rd32(p + off), rd32(p + off + 4), rd32(p + off + 8), mac, n, false);
             off = (off + 13 + n + 1) & ~1u;
         }
     }
