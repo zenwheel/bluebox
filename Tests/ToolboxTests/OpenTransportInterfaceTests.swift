@@ -277,6 +277,16 @@ extension BlueBox {
             let link2 = open("loop")
             #expect(ot("OTStreamIoctl", link2, I_PUSH, cstr("ipm")) == 0)
             #expect(names(ip).contains("loop0:1"))
+            // One no program has named yet takes the name a program first asks for on its device
+            // (IPNetRouter's "loop0:5"); once named, it keeps it.
+            #expect(flags(ip, "loop0:1") != nil)
+            let link3 = open("loop")
+            #expect(ot("OTStreamIoctl", link3, I_PUSH, cstr("ipm")) == 0)
+            #expect(flags(ip, "enet9:5") == nil)
+            #expect(flags(ip, "loop0:5") != nil)
+            #expect(names(ip).contains("loop0:5") && !names(ip).contains("loop0:2"))
+            #expect(flags(ip, "loop0:6") == nil)
+            ot("OTStreamClose", link3)
             // Popped, or the stream closed: gone.
             #expect(ot("OTStreamIoctl", link2, I_POP, 0) == 0)
             #expect(!names(ip).contains("loop0:1"))
@@ -482,6 +492,190 @@ extension BlueBox {
             #expect(icmp.map { Array($0[0..<6]) } == macA && icmp.map { be($0, 26) } == ra)
             #expect(icmp.map { $0[34] } == 11 && icmp.map { be($0, 42 + 16) } == hostB)
             for s in [sa, sb, ip] { ot("OTStreamClose", s) }
+        }
+
+        // ---- Out through the host's sockets ----
+
+        /// A socket of the test's own on 127.0.0.1 (a server on the host), and its port.
+        func localServer(_ type: Int32) -> (Int32, UInt16) {
+            let fd = socket(AF_INET, type, 0)
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var slen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutablePointer(to: &sa) {
+                $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) {
+                    _ = Darwin.bind(fd, $0, slen)
+                    if type == SOCK_STREAM { _ = listen(fd, 4) }
+                    _ = getsockname(fd, $0, &slen)
+                }
+            }
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+            return (fd, UInt16(bigEndian: sa.sin_port))
+        }
+
+        /// What a host socket got (a while allowed, the run polled meanwhile), and who from.
+        func hostHeard(_ fd: Int32, tries: Int = 200) -> ([UInt8], sockaddr_in)? {
+            var from = sockaddr_in()
+            var flen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            var buf = [UInt8](repeating: 0, count: 2048)
+            for _ in 0..<tries {
+                opentransport_poll()
+                let n = withUnsafeMutablePointer(to: &from) {
+                    $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) { recvfrom(fd, &buf, buf.count, 0, $0, &flen) }
+                }
+                if n >= 0 { return (Array(buf[0..<n]), from) }
+                usleep(5000)
+            }
+            return nil
+        }
+
+        func answer(_ fd: Int32, _ text: String, to: sockaddr_in) {
+            var to = to
+            _ = withUnsafePointer(to: &to) {
+                $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) {
+                    sendto(fd, text, text.utf8.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+
+        @Test func stationsReachTheHostThroughTheRun() {
+            setUp()
+            let ip = open("ip")
+            // The run a router: an interface on the loopback device.
+            let link = open("loop")
+            #expect(ot("OTStreamIoctl", link, I_PUSH, cstr("ipm")) == 0)
+            let router = addr("10.9.8.1"), me = addr("10.9.8.2"), localhost = addr("127.0.0.1")
+            #expect(strioctl(ip, SIOCSIFNETMASK, ifreq("loop0", addr: 0xFFFF_FF00)).0 == 0)
+            #expect(strioctl(ip, SIOCSIFADDR, ifreq("loop0", addr: router)).0 == 0)
+            #expect(strioctl(ip, SIOCSIFFLAGS, ifreq("loop0", short: IFF_UP | IFF_BROADCAST)).0 == 0)
+            // A station on it (a program speaking IP through DLPI), known to the run by its ARP request.
+            let st = open("loop")
+            let mac = bind(st, 0x0800)
+            let arper = open("loop")
+            _ = bind(arper, 0x0806)
+            #expect(arp(arper, from: mac, me, for: router) == mac)
+            // ARP's cache gives the host's interface the station address the run answers with on the port.
+            let arpd = open("arp")
+            for line in report(arpd, "arp_cache_report").split(separator: "\n") where line.hasPrefix("enet0 ") {
+                #expect(line.contains(" 02:bb:"), "\(line)")
+            }
+            ot("OTStreamClose", arpd)
+
+            func header(_ proto: UInt8, _ dst: UInt32, _ len: Int) -> [UInt8] {
+                var h: [UInt8] = [0x45, 0] + short(UInt32(20 + len)) + [0, 9, 0, 0, 64, proto, 0, 0] + long(me) + long(dst)
+                h.replaceSubrange(10..<12, with: checksum(h))
+                return h
+            }
+            func pseudo(_ d: [UInt8]) -> [UInt8] { Array(d[12..<20]) + [0, d[9]] + short(UInt32(d.count - 20)) }
+            func udp(_ dst: UInt32, _ dport: UInt16, from sport: UInt16, _ data: String) -> [UInt8] {
+                var u = short(UInt32(sport)) + short(UInt32(dport)) + short(UInt32(8 + data.utf8.count)) + short(0)
+                u += Array(data.utf8)
+                let h = header(17, dst, u.count)
+                u.replaceSubrange(6..<8, with: checksum(pseudo(h + u)))
+                return h + u
+            }
+            func tcp(_ dport: UInt16, seq: UInt32, ack: UInt32, _ flags: UInt8, _ data: String = "") -> [UInt8] {
+                var t = short(5000) + short(UInt32(dport)) + long(seq) + long(ack) + [0x50, flags] + short(8192)
+                t += short(0) + short(0) + Array(data.utf8)
+                let h = header(6, localhost, t.count)
+                t.replaceSubrange(16..<18, with: checksum(pseudo(h + t)))
+                return h + t
+            }
+            func out(_ d: [UInt8]) { send(st, unitdata(mac + [0x08, 0x00]), d) }
+            /// The next datagram to the station that suits (the run polled meanwhile).
+            func heard(_ proto: UInt8, _ suits: ([UInt8]) -> Bool = { _ in true }) -> [UInt8]? {
+                for _ in 0..<300 {
+                    opentransport_poll()
+                    while waiting(st) > 0 {
+                        if let d = receive(st).data, d.count >= 28, d[9] == proto, be(d, 16) == me, suits(d) { return d }
+                    }
+                    usleep(5000)
+                }
+                return nil
+            }
+            func payload(_ d: [UInt8]) -> String {
+                let at = d[9] == 6 ? 20 + Int(d[32] >> 4) * 4 : 28
+                let end = min(d.count, Int(be(d, 0) & 0xFFFF))
+                return at <= end ? String(decoding: d[at..<end], as: UTF8.self) : ""
+            }
+            func valid(_ d: [UInt8]?) -> Bool {
+                guard let d else { return false }
+                let end = min(d.count, Int(be(d, 0) & 0xFFFF))
+                let body = Array(d[20..<end])
+                return checksum(Array(d[0..<20])) == [0, 0] && checksum(d[9] == 1 ? body : pseudo(Array(d[0..<end])) + body) == [0, 0]
+            }
+
+            // UDP to a server on the host's 127.0.0.1: not while the run isn't a router.
+            let (ufd, uport) = localServer(SOCK_DGRAM)
+            defer { close(ufd) }
+            #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("0".utf8) + [0]).0 == 0)
+            out(udp(localhost, uport, from: 4000, "not routed"))
+            #expect(hostHeard(ufd, tries: 40) == nil)
+            #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("1".utf8) + [0]).0 == 0)
+            out(udp(localhost, uport, from: 4000, "hello"))
+            let first = hostHeard(ufd)
+            #expect(first.map { $0.0 } == Array("hello".utf8))
+            if let from = first?.1 { answer(ufd, "world", to: from) }
+            let back = heard(17)
+            #expect(back.map { be($0, 12) } == localhost && back.map { be($0, 20) } == UInt32(uport) << 16 | 4000)
+            #expect(back.map { payload($0) } == "world" && back.map { $0[8] } == 63 && valid(back))
+            // UDP to the router's own address: the host's services answer, from that address.
+            out(udp(router, uport, from: 4001, "local"))
+            let second = hostHeard(ufd)
+            #expect(second.map { $0.0 } == Array("local".utf8))
+            if let from = second?.1 { answer(ufd, "again", to: from) }
+            let local = heard(17) { self.be($0, 20) & 0xFFFF == 4001 }
+            #expect(local.map { be($0, 12) } == router && local.map { payload($0) } == "again" && valid(local))
+
+            // An echo request to 127.0.0.1: the host's reply comes back.
+            var icmp: [UInt8] = [8, 0, 0, 0, 0x42, 0x42, 0, 7] + Array("through".utf8)
+            icmp.replaceSubrange(2..<4, with: checksum(icmp))
+            out(header(1, localhost, icmp.count) + icmp)
+            let echo = heard(1) { $0[20] == 0 }
+            #expect(echo.map { Array($0[24..<28]) } == [0x42, 0x42, 0, 7] && echo.map { payload($0) } == "through")
+            #expect(valid(echo))
+
+            // TCP: the station's connection is the host's to the server.
+            let (tfd, tport) = localServer(SOCK_STREAM)
+            defer { close(tfd) }
+            out(tcp(tport, seq: 1000, ack: 0, 0x02))
+            let synack = heard(6) { $0[33] & 0x12 == 0x12 }
+            #expect(synack.map { be($0, 28) } == 1001 && valid(synack))
+            let iss = synack.map { be($0, 24) } ?? 0
+            var conn: Int32 = -1
+            for _ in 0..<200 where conn < 0 {
+                conn = accept(tfd, nil, nil)
+                if conn < 0 { usleep(5000) }
+            }
+            #expect(conn >= 0)
+            out(tcp(tport, seq: 1001, ack: iss &+ 1, 0x18, "ping"))
+            #expect(heard(6) { self.be($0, 28) == 1005 } != nil)
+            var buf = [UInt8](repeating: 0, count: 16)
+            var n = -1
+            for _ in 0..<200 where n < 0 {
+                n = recv(conn, &buf, 16, 0)
+                if n < 0 { usleep(5000) }
+            }
+            #expect(n == 4 && Array(buf[0..<max(n, 0)]) == Array("ping".utf8))
+            _ = Darwin.send(conn, "pong", 4, 0)
+            let pong = heard(6) { payload($0) == "pong" }
+            #expect(pong.map { be($0, 24) } == iss &+ 1 && valid(pong))
+            out(tcp(tport, seq: 1005, ack: iss &+ 5, 0x10))
+            // The server closes: a FIN to the station; the station's own FIN is acknowledged.
+            close(conn)
+            let fin = heard(6) { $0[33] & 0x01 != 0 }
+            #expect(fin.map { be($0, 24) } == iss &+ 5)
+            out(tcp(tport, seq: 1005, ack: iss &+ 6, 0x11))
+            #expect(heard(6) { self.be($0, 28) == 1006 } != nil)
+            // A port nothing listens on: reset.
+            let (cfd, cport) = localServer(SOCK_STREAM)
+            close(cfd)
+            out(tcp(cport, seq: 77, ack: 0, 0x02))
+            let rst = heard(6) { $0[33] & 0x04 != 0 }
+            #expect(rst.map { be($0, 28) } == 78)
+            for s in [st, arper, link, ip] { ot("OTStreamClose", s) }
         }
 
         // ---- OTSessionWatcher: a program's TCP watched by another's module ----

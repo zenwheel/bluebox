@@ -29,7 +29,9 @@
  * another station is routed between the run's interfaces on the segment
  * (ARP for the next hop, ICMP time exceeded and unreachable back), so
  * IPNetRouter's masquerading module on one of them translates what goes
- * through it.
+ * through it; one for the host's side (its network, its own addresses,
+ * 127/8) goes down TCP/IP's link stream to host_mac and out through the
+ * host's sockets (ot_egress.c), its answers back up as frames from there.
  *
  * "loop" is a loopback Ethernet: never on the segment, every frame sent on
  * it comes back to each stream on it, the sender's too.
@@ -229,6 +231,8 @@ static const uint8_t *station(int port)
     }
     return lp->station;
 }
+
+const uint8_t *ot_link_station(int port) { return port >= 0 && port <= LOOP_PORT ? station(port) : NULL; }
 
 /* ---- The segment ---- */
 
@@ -566,6 +570,10 @@ static void dispatch(int port, const uint8_t *f, int n, int from)
 /* A frame sent on port by stream from (-2: this run's IP): to the others
  * here, and onto the segment unless it was for this station alone. */
 static const uint8_t mirror_mac[6] = { 0x06, 0xBB, 'g', 'a', 't', 'e' };
+/* The host's side of TCP/IP's link stream: a frame sent to host_mac goes
+ * out through the host's sockets (ot_egress.c); what comes back comes up
+ * as frames from it. */
+static const uint8_t host_mac[6] = { 0x06, 0xBB, 'h', 'o', 's', 't' };
 
 static void transmit(int port, const uint8_t *f, int n, int from)
 {
@@ -577,6 +585,12 @@ static void transmit(int port, const uint8_t *f, int n, int from)
         lp->out_ucast++;
     if (!memcmp(f, mirror_mac, 6))
         return; /* a mirrored datagram of the host's sockets' (ot_link_mirror): it has gone */
+    if (!memcmp(f, host_mac, 6)) {
+        frame_info fi;
+        if (parse(f, n, &fi) && fi.dix && fi.type == 0x0800)
+            ot_egress_out(f + fi.payload, fi.plen, OT_EGRESS_UP, 0);
+        return;
+    }
     if (port == LOOP_PORT) { /* back in, to every stream on the device, the sender's too */
         lp->in_octets += (uint32_t)n;
         if (f[0] & 1)
@@ -686,15 +700,55 @@ static void arp_request(int port, uint32_t src, uint32_t target)
     transmit(port, out, len, -2);
 }
 
+/* A datagram for the host's side: down TCP/IP's link stream when the
+ * port has it (its modules see it, IPNetRouter's masquerading translates
+ * it), to host_mac, else straight to the host's sockets. */
+static void host_out(int port, const uint8_t *pkt, int n)
+{
+    if (port == 0 && ip_stream >= 0 && ot_providers[ip_stream].used) {
+        ip_output(0, host_mac, pkt, n, ip_stream);
+        return;
+    }
+    ot_egress_out(pkt, n, OT_EGRESS_FWD, 0);
+}
+
+/* Where a datagram for dst goes: its route (ot_ipif_route), and whether
+ * that is the host's side: the loopback network (the host's own: a
+ * station of the run reaches the Mac's 127.0.0.1 through it), or one of
+ * the host's interfaces with a next hop that isn't a station the run
+ * knows on the segment (the host's network, out through its sockets). */
+static bool route_of(uint32_t dst, int *port, int *stream, uint32_t *src, uint32_t *hop, bool *host)
+{
+    uint8_t mac[6];
+    if ((dst >> 24) == 127) {
+        *port = 0;
+        *stream = -1;
+        *src = my_ip();
+        *hop = dst;
+        *host = true;
+        return true;
+    }
+    if (!ot_ipif_route(dst, port, stream, src, hop) || *port < 0 || *port > LOOP_PORT)
+        return false;
+    *host = *stream < 0 && *port != LOOP_PORT && !ot_ipif_arp_lookup(*hop, mac);
+    return true;
+}
+
 /* A datagram of IP's to its destination: the route's interface, to the
  * next hop's station when the run knows it, else once an ARP request on
- * the interface's port has found it.  False if there is no route. */
+ * the interface's port has found it; the host's side through its sockets.
+ * False if there is no route. */
 static bool ip_route_out(const uint8_t *pkt, int n)
 {
     int port, stream;
     uint32_t src, hop;
-    if (!ot_ipif_route(be32get(pkt + 16), &port, &stream, &src, &hop) || port < 0 || port > LOOP_PORT)
+    bool host;
+    if (!route_of(be32get(pkt + 16), &port, &stream, &src, &hop, &host))
         return false;
+    if (host) {
+        host_out(port, pkt, n);
+        return true;
+    }
     uint8_t mac[6];
     if (ot_ipif_arp_lookup(hop, mac)) {
         ip_output(port, mac, pkt, n, stream);
@@ -760,25 +814,30 @@ static void icmp_error(const uint8_t *ip, int tot, uint8_t type, uint8_t code)
     ip_route_out(r, len);
 }
 
-/* A datagram not for this run that came in on one of its interfaces:
- * forwarded, when ip_forwarding is set (1, or Mentat's 2, "when there is
- * more than one interface", which IPNetRouter sets: forwarding needs two
- * anyway), out of the interface its route says, with its time to live one
- * less, through that interface's stream, so a module there (IPNetRouter's
- * masquerading) sees it on the way.  All on the simulated segment: never
- * onto the host's network. */
-static void ip_forward(int port, int via, const uint8_t *ip, int tot)
+/* A datagram not for this run that came in on one of its interfaces (or
+ * back from the host's side, from_host): forwarded, when ip_forwarding is
+ * set (1, or Mentat's 2, "when there is more than one interface", which
+ * IPNetRouter sets: forwarding needs two anyway), out of the interface its
+ * route says, with its time to live one less, through that interface's
+ * stream, so a module there (IPNetRouter's masquerading) sees it on the
+ * way.  Between the run's interfaces it stays on the simulated segment;
+ * for the host's side (route_of) it goes through the host's sockets
+ * (ot_egress.c), never as frames onto the host's network. */
+static void ip_forward(int port, int via, const uint8_t *ip, int tot, bool from_host)
 {
     uint32_t dst = be32get(ip + 16);
     if (!ot_nd_param("ip_forwarding") || (dst >> 28) == 14 || dst == 0xFFFFFFFFu || !be32get(ip + 12))
         return;
     int out_port, out_stream;
     uint32_t src, hop;
-    if (!ot_ipif_route(dst, &out_port, &out_stream, &src, &hop)) {
+    bool host;
+    if (!route_of(dst, &out_port, &out_stream, &src, &hop, &host)) {
         icmp_error(ip, tot, 3, 0); /* net unreachable */
         return;
     }
-    if (out_port == port && out_stream == via)
+    if (from_host && host)
+        return; /* from the host's side and back to it */
+    if (out_port == port && out_stream == via && !host && !from_host)
         return; /* back where it came from: not a router's to send */
     if (ip[8] <= 1) {
         icmp_error(ip, tot, 11, 0); /* time to live exceeded in transit */
@@ -802,11 +861,22 @@ static void ip_packet(int port, const uint8_t *src_mac, const uint8_t *ip, int n
     int hl = (ip[0] & 15) * 4, tot = (int)be16get(ip + 2);
     if (hl < 20 || tot < hl || tot > n || tot > ETH_MTU)
         return;
+    bool from_host = !memcmp(src_mac, host_mac, 6);
     /* each of the port's interfaces hears it: one takes it */
-    if (ot_ipif_taker(port, be32get(ip + 12), be32get(ip + 16)) != via)
+    if (!from_host && ot_ipif_taker(port, be32get(ip + 12), be32get(ip + 16)) != via)
         return;
     if (!answers(port, be32get(ip + 16), false, mine)) {
-        ip_forward(port, via, ip, tot);
+        ip_forward(port, via, ip, tot, from_host);
+        return;
+    }
+    if (from_host)
+        return; /* the host's side answers its own */
+    if (ip[9] == 6 || ip[9] == 17) {
+        /* TCP or UDP to an address of the run's: the host's own services
+         * answer (at its address, or 127.0.0.1 for one only the run has) */
+        uint32_t dst = be32get(ip + 16);
+        ot_mib_link_ip(false, ip, tot);
+        ot_egress_out(ip, tot, OT_EGRESS_LOCAL, dst == my_ip() ? dst : 0x7F000001u);
         return;
     }
     if (ip[9] != 1 || tot - hl < 8 || ip[hl] != 8 /* echo request */)
@@ -1401,6 +1471,37 @@ bool ot_link_head_take(int s, const uint8_t *ctl, int32_t clen, const uint8_t *d
 
 uint32_t ot_link_my_ip(void) { return my_ip(); }
 
+/* A datagram back from the host's side (ot_egress.c): up TCP/IP's link
+ * stream as a frame from host_mac, so its modules see it before IP
+ * forwards it; into IP's forwarding when there is no such stream; or, an
+ * answer of the run's own IP, routed out. */
+void ot_link_from_host(const uint8_t *ip, int n, int how)
+{
+    if (n < 20 || n > ETH_MTU)
+        return;
+    if (how == OT_EGRESS_LOCAL) {
+        ot_mib_link_ip(true, ip, n);
+        ip_route_out(ip, n);
+        return;
+    }
+    if (how == OT_EGRESS_UP && ip_stream >= 0 && ot_providers[ip_stream].used) {
+        int port = links[ip_stream].port;
+        uint8_t f[ETH_MAX];
+        memcpy(f, station(port), 6);
+        memcpy(f + 6, host_mac, 6);
+        be16put(f + 12, 0x0800);
+        memcpy(f + ETH_HDR, ip, (size_t)n);
+        frame_info fi;
+        if (!parse(f, n + ETH_HDR, &fi))
+            return;
+        lports[port].in_octets += (uint32_t)(n + ETH_HDR);
+        lports[port].in_ucast++;
+        to_stream(ip_stream, &links[ip_stream], f, n + ETH_HDR, &fi);
+        return;
+    }
+    ip_packet(0, host_mac, ip, n, -1);
+}
+
 /* The datagrams TCP/IP carries on the host's sockets go through the
  * modules below IP as their frames would have: down from IP to the
  * driver, which drops a frame for mirror_mac (the router a Mac would have
@@ -1853,6 +1954,7 @@ void ot_link_call(ppc_cpu *c, provider *p, const char *fn)
 void ot_link_poll(void)
 {
     ip_stream_sync();
+    ot_egress_poll();
     if (seg_fd < 0 && !listening())
         return;
     if (!seg_open())
@@ -1883,6 +1985,7 @@ void ot_link_poll(void)
  * sockets closed as at its end): opened again when next needed. */
 void ot_link_close_socket(void)
 {
+    ot_egress_reset();
     if (seg_fd >= 0)
         close(seg_fd);
     seg_fd = -1;

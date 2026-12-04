@@ -1121,8 +1121,10 @@ mask or flags set on an interface, a second interface added on a port
 reports see from then on, and the copy answers pings and ARP for the new
 addresses on the simulated Ethernet, but the Mac's own interfaces and
 routing table are never changed. In IPNetRouter, select the port's row in
-the Interfaces window, click the arrows to make a new interface name,
-type the address and mask and click Add (1.5c9 and 1.5.4 both).
+the Interfaces window, click the arrows to make a new interface name
+("enet0:1", or any number the arrows give), type the address and mask and
+click Add (1.5c9 and 1.5.4 both). Its ARP window shows each interface with
+the station address the copy answers with on the simulated Ethernet.
 
 With IP forwarding on (IPNetRouter turns it on), the copy routes
 datagrams between its interfaces on the simulated Ethernet, and
@@ -1131,10 +1133,28 @@ interface that faces the "outside" network and click Add, and another
 copy of Blue Box (or anything on the same simulated Ethernet) on the
 inside network that uses this copy as its router reaches stations on the
 outside under the masquerading interface's address. The Mac's own
-traffic still goes out its own way, untranslated:
+traffic still goes out its own way, untranslated.
+
+A station inside (a program speaking IP through DLPI on the simulated
+Ethernet or the loopback device "loop", or anything else on that
+Ethernet) can also reach what only the Mac reaches: datagrams the copy
+forwards towards the Mac's own interfaces (the Mac's network, its own
+address, its 127.0.0.1) go out through the Mac's sockets, a UDP socket or
+a TCP connection for each of the station's and an ICMP socket for pings,
+and the answers come back to the station. They pass the modules below IP
+both ways first, so with IP Masquerading checked on the Mac's interface
+(enet0) IPNetRouter translates them and its Port Mapping window (Show
+Perm. Only unchecked) lists each one: the station's address and port and
+the masquerading address it went out under. TCP and UDP a station sends
+to one of the copy's own addresses reach the Mac's services there (at
+127.0.0.1 for an address only the copy has), so a server running beside
+the router answers:
 
 ```sh
 BLUEBOX_ENET_PORT=20777 bluebox run "IPNetRouter 1.5.4/IPNetRouter.PPC"
+# Interfaces: select enet0, arrows to "enet0:1", 192.168.77.1 / 255.255.255.0, Add;
+# select enet0 again, check IP Masquerading, Add. A station 192.168.77.50 on that
+# Ethernet using 192.168.77.1 as its router now reaches the Mac's 127.0.0.1.
 ```
 
 IPNetMonitor's Monitor window and IPNetRouter's statistics count what
@@ -2206,8 +2226,10 @@ The things a user might expect that aren't there yet, one line each;
   model (M22).
 - **Open Transport:** link-level frames go only between copies of Blue
   Box on this Mac (a simulated Ethernet), never onto the real network, so
-  IPNetRouter routes and masquerades only between copies on that
-  Ethernet, never the Mac's own traffic; TCP/IP's
+  IPNetRouter routes and masquerades between copies on that Ethernet and
+  out through the Mac's sockets (TCP, UDP and pings), but not the copy's
+  own programs' traffic (their endpoints are the Mac's sockets), nor in
+  from the Mac's side (its Port Mapping's inbound entries); TCP/IP's
   settings are the Mac's and can't be changed from a program, and the
   interfaces, routes and ARP entries a program sets are that copy's own
   (PLAN.md's backlog).

@@ -359,6 +359,17 @@ int ot_raw_proto(const provider *p);
  * frame would go, then dropped (out: sent, else received). */
 uint32_t ot_link_my_ip(void);
 void ot_link_mirror(bool out, const uint8_t *ip, int n);
+/* ot_egress.c: datagrams the run's IP sends to the host's side, carried
+ * by host sockets (out), and what comes back, as datagrams handed to
+ * ot_link_from_host the way given: up TCP/IP's link stream (its modules
+ * see it), into IP's forwarding, or as an answer of the run's own IP. */
+enum { OT_EGRESS_UP, OT_EGRESS_FWD, OT_EGRESS_LOCAL };
+void ot_egress_out(const uint8_t *ip, int n, int how, uint32_t to);
+void ot_egress_poll(void);
+void ot_egress_reset(void);
+void ot_link_from_host(const uint8_t *ip, int n, int how);
+/* ot_link.c: the station address of a link port on the segment. */
+const uint8_t *ot_link_station(int port);
 
 /* ot_config.c: configurations, configurators, control streams. */
 extern const ppc_export otf_exports[];

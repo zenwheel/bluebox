@@ -14,7 +14,8 @@
  * device: enet, enet1 ..., or the loopback device "loop") is an interface
  * of the program's own, there until the stream closes or ipm is popped:
  * named for its device ("enet0", "loop0", and "enet0:1" ... when the name
- * is taken).  The simulated Ethernet (ot_link.c) answers ARP and ICMP echo
+ * is taken, or the "<device>:<n>" a program first asks for while it has no
+ * name of a program's yet).  The simulated Ethernet (ot_link.c) answers ARP and ICMP echo
  * for the addresses of the interfaces that are up on its port, and ARP
  * for published ARP entries, and routes datagrams between interfaces
  * when ip_forwarding is set (the routes and ARP entries here: the ones a
@@ -91,6 +92,10 @@ typedef struct {
 } run_arp;
 
 static own_if owns[MAX_OWN];
+/* A plumbed interface whose name the run chose and no program has used
+ * yet: it takes the name the program first asks for on its device
+ * (IPNetRouter's arrows pick "enet0:2" with no "enet0:1"). */
+static bool unnamed[MAX_OWN];
 static host_set sets[MAX_SET];
 static run_route routes[MAX_ROUTES];
 static run_arp arps[MAX_ARPS];
@@ -106,6 +111,7 @@ BB_HOST static time_t host_when;
 void ot_ipif_reset(void)
 {
     memset(owns, 0, sizeof owns);
+    memset(unnamed, 0, sizeof unnamed);
     memset(sets, 0, sizeof sets);
     memset(routes, 0, sizeof routes);
     memset(arps, 0, sizeof arps);
@@ -281,6 +287,7 @@ void ot_ipif_plumb(int stream, int port, const char *device, uint32_t mtu, const
     o->f.stream = stream;
     o->f.index = ++own_serial;
     memcpy(o->f.mac, mac, 6);
+    unnamed[slot] = true;
     LOGF(LOG_TRAPS, "OT: IP's interface %s on \"%s\" (ipm pushed)\n", o->f.name, device);
 }
 
@@ -290,6 +297,7 @@ void ot_ipif_unplumb(int stream)
         if (owns[i].used && owns[i].stream == stream) {
             LOGF(LOG_TRAPS, "OT: IP's interface %s gone with its stream\n", owns[i].f.name);
             memset(&owns[i], 0, sizeof owns[i]);
+            unnamed[i] = false;
         }
 }
 
@@ -427,7 +435,10 @@ int ot_ipif_arp(ot_iparp *out, int max)
         memset(a, 0, sizeof *a);
         snprintf(a->ifname, sizeof a->ifname, "%s", all[i].name);
         a->addr = all[i].addr;
-        memcpy(a->mac, all[i].mac, 6);
+        /* the station address the run answers ARP with on the port (the
+         * host's own is not the run's, and macOS hides it anyway) */
+        const uint8_t *st = ot_link_station(all[i].port);
+        memcpy(a->mac, st ? st : all[i].mac, 6);
         a->flags = ATF_COM | ATF_PERM | ATF_PUBL;
     }
     for (int i = 0; i < MAX_ARPS && k < max; i++) {
@@ -621,6 +632,30 @@ static void change(ot_ipif *f, own_if *own, uint32_t what)
     s->muxid[1] = f->muxid[1];
 }
 
+/* A name of the form <device>:<n> that no interface has: given to an
+ * unnamed interface on that device, as the program means that one. */
+static bool adopt(const char *name)
+{
+    const char *colon = strchr(name, ':');
+    if (!colon || !colon[1] || strspn(colon + 1, "0123456789") != strlen(colon + 1))
+        return false;
+    size_t base = (size_t)(colon - name);
+    int pick = -1; /* the latest plumbed: the one the program just made */
+    for (int i = 0; i < MAX_OWN; i++) {
+        const char *own = owns[i].f.name;
+        size_t ob = strcspn(own, ":");
+        if (owns[i].used && unnamed[i] && ob == base && !strncmp(own, name, base) &&
+            (pick < 0 || owns[i].f.index > owns[pick].f.index))
+            pick = i;
+    }
+    if (pick < 0)
+        return false;
+    LOGF(LOG_TRAPS, "OT: IP's interface %s is %s, as the program calls it\n", owns[pick].f.name, name);
+    snprintf(owns[pick].f.name, sizeof owns[pick].f.name, "%s", name);
+    unnamed[pick] = false;
+    return true;
+}
+
 static int32_t if_ioctl(uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
 {
     if (!buf || room < IFNAME + 4)
@@ -631,10 +666,12 @@ static int32_t if_ioctl(uint32_t cmd, gaddr buf, int32_t room, int32_t *len)
     name[IFNAME] = 0;
     ot_ipif f;
     own_if *own;
-    if (!find(name, &f, &own)) {
+    if (!find(name, &f, &own) && !(adopt(name) && find(name, &f, &own))) {
         LOGF(LOG_TRAPS, "OT: ioctl %04X on IP's interface \"%s\": there is none\n", cmd, name);
         return kEINVALErr;
     }
+    if (own)
+        unnamed[own - owns] = false;
     bool hostif = f.host || !strcmp(f.name, "lo0");
     const char *note = hostif && !own ? " (this run's; the host's own isn't changed)" : "";
     char a[16];
