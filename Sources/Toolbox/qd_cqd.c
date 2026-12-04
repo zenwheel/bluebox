@@ -2045,12 +2045,21 @@ static int16_t screen_buffer(gaddr rect, gaddr gdhp, gaddr pmp)
     int depth = qd_screen_depth(), w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 0 || h <= 0)
         return paramErr;
+    /* The screen's pixmap is the model, not the current device's: with a
+     * GWorld set that is the world's, its unlocked pixels' handle marked in
+     * pmVersion, and the buffer's own pixels were then taken for an empty
+     * handle and drawn at address 0 (AppleCD Player's About box, after
+     * SetGWorld to its text world, wiped low memory and the trap table). */
+    gaddr was = rd32(LM_TheGDevice);
+    wr32(LM_TheGDevice, rd32(LM_MainDevice));
     gaddr pmh = tb_NewPixMap();
+    wr32(LM_TheGDevice, was);
     uint32_t rb = row_bytes_for(w, depth);
     gaddr bits = tb_NewPtr((int32_t)(rb * (uint32_t)h), false, true);
     if (!pmh || !bits)
         return memFullErr;
     gaddr pm = rd32(pmh);
+    PixMap_set_pmVersion(pm, 0);
     PixMap_set_baseAddr(pm, bits);
     PixMap_set_rowBytes(pm, (int16_t)(rb | 0x8000));
     qrect_put(pm + PixMap_bounds_off, r);

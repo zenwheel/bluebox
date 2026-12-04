@@ -220,6 +220,28 @@ extension BlueBox {
         }
 
         /// CopyBits' arithmetic modes combine source and destination colours.
+        /// NewScreenBuffer made with a GWorld current gives pixels of its
+        /// own (pmVersion 0), not the world's unlocked-handle mark: drawn
+        /// into, its cleared pixels were taken for an empty handle and the
+        /// copy went to address 0, over the trap table (AppleCD Player's
+        /// About box).
+        @Test func screenBufferIsNotTheCurrentWorldsHandle() {
+            let world = offscreen()
+            let gdhp = tb_NewPtr(4, false, true), pmp = tb_NewPtr(4, false, true)
+            #expect(tb_NewScreenBuffer(rect(0, 0, 20, 10), 0, gdhp, pmp) == 0)
+            let pm = rd32(rd32(pmp))
+            #expect(rd16(pm + 14) == 0) // pmVersion
+            let src = tb_GetGWorldPixMap(world)
+            _ = tb_LockPixels(src)
+            let slot: UInt32 = 0x0E00 + 0x31D * 4 // QDExtensions' trap address
+            let was = rd32(slot), low = rd32(0)
+            tb_CopyBits(rd32(src), pm, rect(0, 0, 20, 10), rect(0, 0, 20, 10), 0, 0)
+            #expect(rd32(slot) == was)
+            #expect(rd32(0) == low)
+            #expect(rd32(rd32(pm)) != 0) // the world's white
+            tb_DisposeScreenBuffer(rd32(pmp))
+        }
+
         @Test func arithmeticTransferModes() {
             let dstWorld = offscreen()
             let dst = rd32(dstWorld + 2) // the GWorld's pixel map handle
