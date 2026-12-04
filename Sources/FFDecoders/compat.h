@@ -134,6 +134,27 @@ static inline uint64_t AV_RL64(const void *p)
     return (uint64_t)AV_RL32(b + 4) << 32 | AV_RL32(b);
 }
 #define AV_COPY64(d, s) memcpy(d, s, 8)
+static inline void AV_WL32(void *p, uint32_t v)
+{
+    uint8_t *b = p;
+    b[0] = (uint8_t)v, b[1] = (uint8_t)(v >> 8), b[2] = (uint8_t)(v >> 16), b[3] = (uint8_t)(v >> 24);
+}
+/* Native-order reads and writes: unaligned (memcpy), and aligned (the
+ * decoders' own types punned, as FFmpeg has them: the target is built
+ * with -fno-strict-aliasing). */
+static inline uint16_t AV_RN16(const void *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline uint32_t AV_RN32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static inline void AV_WN16(void *p, uint16_t v) { memcpy(p, &v, 2); }
+static inline void AV_WN32(void *p, uint32_t v) { memcpy(p, &v, 4); }
+#define AV_RN32A(p) (*(const uint32_t *)(const void *)(p))
+#define AV_WN32A(p, v) (*(uint32_t *)(void *)(p) = (uint32_t)(v))
+#define AV_COPY32(d, s) memcpy(d, s, 4)
+#define AV_ZERO32(d) memset(d, 0, 4)
+#define AV_ZERO128(d) memset(d, 0, 16)
+
+static inline uint8_t av_clip_uint8(int a) { return a < 0 ? 0 : a > 255 ? 255 : (uint8_t)a; }
+#define FFSWAP(type, a, b) do { type SWAP_tmp = b; b = a; a = SWAP_tmp; } while (0)
+#define avpriv_report_missing_feature(ctx, ...) do { if (0) av_log(ctx, AV_LOG_DEBUG, __VA_ARGS__); } while (0)
 
 static inline void *av_malloc(size_t n) { return malloc(n ? n : 1); }
 static inline void *av_mallocz(size_t n) { return calloc(1, n ? n : 1); }
@@ -145,6 +166,7 @@ static inline void *av_realloc_f(void *p, size_t n, size_t size)
         free(p);
     return r;
 }
+static inline void *av_calloc(size_t n, size_t size) { return calloc(n ? n : 1, size ? size : 1); }
 static inline void av_free(void *p) { free(p); }
 static inline void av_freep(void *pp)
 {

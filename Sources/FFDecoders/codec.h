@@ -1,6 +1,7 @@
 /*
- * The parts of libavcodec's AVCodecContext the audio decoders read and
- * set, and the glue between them and ff_decoders.h.
+ * The parts of libavcodec's AVCodecContext the decoders read and set
+ * (QDesign's and SVQ3's), and the glue between the audio decoders and
+ * ff_decoders.h.
  *
  * This file is part of Blue Box's FFDecoders target, which is licensed
  * under the GNU Lesser General Public License 2.1 or later (see
@@ -29,6 +30,8 @@ typedef struct AVCodecContext {
     int64_t bit_rate;
     AVChannelLayout ch_layout;
     int sample_fmt;
+    int width, height;   /* the video decoder's (svq3.c) */
+    int has_b_frames;
 } AVCodecContext;
 
 /* Each decoder (qdm2.c, qdmc.c) for qdesign.c: its context's size, set

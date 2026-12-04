@@ -5,7 +5,7 @@
  * Host frameworks have dropped most of these codecs (macOS no longer
  * decodes Cinepak), so they are ours: Cinepak in qt_codec_cvid.c, Apple's
  * Animation, Graphics, Video and None in qt_codec_apple.c, Sorenson Video 1
- * in qt_codec_ff.c (FFmpeg's, through the FFDecoders target).  Photo-JPEG goes
+ * and 3 in qt_codec_ff.c (FFmpeg's, through the FFDecoders target).  Photo-JPEG goes
  * to the host's image decoder, which reads baseline JPEG everywhere.  Sound tracks are
  * uncompressed, IMA 4:1, MACE (through the MACE target) or QDesign Music 1
  * and 2 (FFDecoders, qt_codec_ff.c).
@@ -66,7 +66,7 @@ static const qt_video_codec qt_codec_jpeg = { 0x6A706567, jpeg_supports, jpeg_op
 
 static const qt_video_codec *const codecs[] = { &qt_codec_cvid, &qt_codec_rle, &qt_codec_smc, &qt_codec_rpza,
                                                &qt_codec_raw, &qt_codec_jpeg, &qt_codec_8bps, &qt_codec_mjpb,
-                                               &qt_codec_svq1 };
+                                               &qt_codec_svq1, &qt_codec_svq3 };
 
 /* The host's decoders (hostvideo.h), for codecs we have none of our own for. */
 static bool host_supports(int depth) { return depth > 0; }
@@ -93,10 +93,13 @@ struct qt_vdec {
 };
 
 /* The decoders whose state is a host decoder (a VideoToolbox session, an
- * image decoder): a snapshot cannot carry one, and a save point put back
- * in this process would leave it behind for good, so it is closed first
- * (qt_vdecs_before_restore) and made again at the next sample. */
+ * image decoder, Sorenson Video 3's): a snapshot cannot carry one, and a
+ * save point put back in this process would leave it behind for good, so
+ * it is closed first (qt_vdecs_before_restore) and made again at the next
+ * sample. */
 static qt_vdec *host_decs;
+
+static bool host_state(const qt_video_codec *c) { return c == &qt_codec_host || c == &qt_codec_svq3; }
 
 static void host_unlist(qt_vdec *d)
 {
@@ -111,7 +114,7 @@ static void host_unlist(qt_vdec *d)
 static void host_list(qt_vdec *d)
 {
     host_unlist(d); /* (listed already: a resumed one, opened again) */
-    if (d->codec == &qt_codec_host && d->state) {
+    if (host_state(d->codec) && d->state) {
         d->host_next = host_decs;
         host_decs = d;
     }
@@ -186,7 +189,7 @@ qt_vdec *qt_vdec_new(const qt_video_format *f)
             memcpy(d->palette, p, sizeof(uint32_t) << bits);
     }
     d->format.palette = d->palette;
-    if (c == &qt_codec_host && f->desc && f->desc_len) {
+    if (host_state(c) && f->desc && f->desc_len) {
         /* The description lasts only while the decoder is made (the
          * format's): the host's is made again from it (at the next
          * sample after a restore or a resume). */

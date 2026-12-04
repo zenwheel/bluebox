@@ -65,6 +65,7 @@ extern const qt_video_codec qt_codec_raw;   /* None */
 extern const qt_video_codec qt_codec_8bps;  /* Planar RGB (Photoshop's) */
 extern const qt_video_codec qt_codec_mjpb;  /* Motion JPEG B, on the host's JPEG decoder (qt_codec_mjpb.c) */
 extern const qt_video_codec qt_codec_svq1;  /* Sorenson Video 1, FFmpeg's (qt_codec_ff.c, the FFDecoders target) */
+extern const qt_video_codec qt_codec_svq3;  /* Sorenson Video 3, FFmpeg's likewise: its state is the host's */
 /* Motion JPEG B fields: one (len bytes from f) as a JPEG (*jpeg
  * malloc'd), *next the offset of the field after it (0: none); a JPEG of
  * the host's encoder as a field (malloc'd). */

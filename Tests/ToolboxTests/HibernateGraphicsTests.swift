@@ -732,12 +732,12 @@ extension BlueBox {
 
         func atom(_ type: String, _ body: [UInt8]) -> [UInt8] { cat(be32(UInt32(8 + body.count)), Array(type.utf8), body) }
 
-        /// A movie VLC would play (Sorenson Video 3, which our decoders do
-        /// not have) with its description in the resource fork: played from
-        /// a flattened copy in the temporary folder.
-        func sorensonMovie(_ dir: URL) -> String {
+        /// A movie VLC would play (Indeo 3, which our decoders do not have)
+        /// with its description in the resource fork: played from a
+        /// flattened copy in the temporary folder.
+        func vlcMovie(_ dir: URL) -> String {
             func full(_ type: String, _ body: [UInt8]) -> [UInt8] { atom(type, cat([0, 0, 0, 0], body)) }
-            let stsd = cat(be32(86), Array("SVQ3".utf8), [0, 0, 0, 0, 0, 0], be16(1), [UInt8](repeating: 0, count: 16),
+            let stsd = cat(be32(86), Array("IV32".utf8), [0, 0, 0, 0, 0, 0], be16(1), [UInt8](repeating: 0, count: 16),
                            be16(2), be16(2), be32(72 << 16), be32(72 << 16), be32(0), be16(1),
                            [UInt8](repeating: 0, count: 32), be16(24), be16(0xFFFF))
             let stbl = atom("stbl", cat(full("stsd", cat(be32(1), stsd)), full("stts", cat(be32(1), be32(2), be32(600))),
@@ -752,7 +752,7 @@ extension BlueBox {
             let moov = atom("moov", cat(mvhd, trak))
             var fork = buildFork([TestResource(type: "moov", id: 128, data: moov)])
             var data = [UInt8](repeating: 0x55, count: 32)
-            let path = dir.appendingPathComponent("Sorenson").path
+            let path = dir.appendingPathComponent("Indeo").path
             var f = mac_file()
             data.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = $0.count }
             fork.withUnsafeMutableBufferPointer { f.rsrc = $0.baseAddress; f.rsrc_len = $0.count }
@@ -775,7 +775,7 @@ extension BlueBox {
             let dir = launchTestApp()
             startLoop()
             #expect(tb_EnterMovies() == 0)
-            let path = sorensonMovie(dir)
+            let path = vlcMovie(dir)
             let before = tempCopies()
             let spec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
             fm_spec_for_path(path, spec)

@@ -1,5 +1,5 @@
 /*
- * Sorenson Video 1 and QDesign Music 1 and 2 decoding, from FFmpeg
+ * Sorenson Video 1 and 3 and QDesign Music 1 and 2 decoding, from FFmpeg
  * (LGPL 2.1 or later: see ../COPYING.LGPLv2.1 and ../README.md).
  */
 #ifndef FF_DECODERS_H
@@ -39,6 +39,43 @@ enum {
 /* Decode one frame (a sample's bytes).  On SVQ1_OK pic shows the picture
  * decoded, which stays in the state until the next call. */
 int svq1_decode(void *state, const uint8_t *data, size_t len, svq1_picture *pic);
+
+/* ---- Sorenson Video 3 ('SVQ3') ----
+ *
+ * A decoder is set up from the whole ImageDescription (its 'SMI ' atom
+ * holds the "SEQH" header with the size and coding flags), with the
+ * description's width and height for a stream without one.  Its state is
+ * the host's own memory (malloc'd), pictures and all. */
+typedef struct svq3_decoder svq3_decoder;
+
+typedef struct {
+    int width, height;        /* the picture's size */
+    const uint8_t *plane[3];  /* Y, then U and V at half of each dimension (4:2:0), */
+    int stride[3];            /* full range (0-255, JPEG's) */
+    bool key;                 /* a key frame */
+} svq3_picture;
+
+enum {
+    SVQ3_OK = 0,
+    SVQ3_ERROR = -1,     /* damaged, or not one the decoder knows */
+};
+
+/* Called when a frame predicts from a picture the decoder hasn't got (it
+ * was made since the frames before were decoded): fill the planes, of
+ * width by height (U and V half that), with the best guess at it.
+ * Without one the picture is black. */
+typedef void (*svq3_fill_fn)(void *ctx, uint8_t *const plane[3], const int stride[3], int width, int height);
+
+/* NULL if the description's header can't be read. */
+svq3_decoder *svq3_open(const uint8_t *desc, size_t len, int width, int height);
+/* Decode one frame (a sample's bytes, in decoding order).  On SVQ3_OK pic
+ * shows the picture to show now, which stays in the decoder until the
+ * next call: with B-frames, the reference picture before this one, as
+ * FFmpeg holds them back; otherwise (and for the first after a key frame)
+ * this frame's own. */
+int svq3_decode(svq3_decoder *d, const uint8_t *data, size_t len, svq3_fill_fn fill, void *ctx,
+                svq3_picture *pic);
+void svq3_close(svq3_decoder *d);
 
 /* ---- QDesign Music 1 ('QDMC') and 2 ('QDM2') ----
  *

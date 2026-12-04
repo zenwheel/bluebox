@@ -69,10 +69,15 @@ let package = Package(
         // Trap dispatch and the Toolbox managers.
         // MACE 3:1 and 6:1 decoding, from FFmpeg: this target alone is LGPL 2.1+.
         .target(name: "MACE"),
-        // Sorenson Video 1 and QDesign Music 1 and 2 decoding, from FFmpeg: this target alone is LGPL 2.1+.
-        // (Its decoders read their tables and pictures through other types, as FFmpeg does.)
-        .target(name: "FFDecoders", exclude: ["README.md", "COPYING.LGPLv2.1"],
-                cSettings: [.unsafeFlags(["-fno-strict-aliasing"])]),
+        // Sorenson Video 1 and 3 and QDesign Music 1 and 2 decoding, from FFmpeg: this target alone is LGPL 2.1+.
+        // (Its decoders read their tables and pictures through other types, as FFmpeg does, and
+        // leave out parentheses around shifts' sums, as FFmpeg's own build lets them; the
+        // *_template.c files are included by the others, not built alone.)
+        .target(name: "FFDecoders", exclude: ["README.md", "COPYING.LGPLv2.1", "bit_depth_template.c",
+                                              "h264pred_template.c", "hpel_template.c", "pel_template.c",
+                                              "videodsp_template.c"],
+                cSettings: [.unsafeFlags(["-fno-strict-aliasing", "-Wno-shift-op-parentheses"])],
+                linkerSettings: [.linkedLibrary("z")]), // zlib: SVQ3's watermark
         // SGI's polygon tessellator, for GLU (glu.c): this target alone is SGI Free Software License B 2.0.
         .target(name: "GLUTess", exclude: ["README.md", "LICENSE.FreeB", "priorityq-heap.c"],
                 cSettings: [.headerSearchPath(".")]),
@@ -174,7 +179,7 @@ let package = Package(
         // Tests touch C globals (one guest arena per process) and run serialized.
         .testTarget(name: "ToolboxTests",
                     dependencies: ["Toolbox", "ForkStore", "CPU68K", "CPUPPC", "CCore", "CPUTestSupport", "BlueBoxHost", "MACE",
-                                   "ClassicFiles",
+                                   "FFDecoders", "ClassicFiles",
                                    "BlueBoxSaver", "SDKTestSupport", "SDKSwiftTestSupport"],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
     ],

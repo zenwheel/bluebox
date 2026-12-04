@@ -85,7 +85,7 @@ and `Generators/defs/`.
 These are optional and found at run time:
 
 - **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
-- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Sorenson Video 3 and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B, Sorenson Video 1, and their sounds (QDesign Music 1 and 2 among them) need nothing extra.
+- **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Indeo and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B, Sorenson Video 1 and 3, and their sounds (QDesign Music 1 and 2 among them) need nothing extra.
 
 #### Cleaning
 
@@ -128,7 +128,8 @@ sh scripts/make-app.sh          # makes build/Blue Box.app
 Opening it shows the shell. Dropping archives or disk images on its icon
 imports them. Copy it to `/Applications` before using `install`, because the
 application bundles that `install` makes refer to it where it is. QuickTime
-movies still need VLC.app installed.
+movies in the few codecs Blue Box lacks (Indeo and the like) still need
+VLC.app installed.
 
 The command-line tool is the app's own program. Link it onto your `PATH` to
 use it from Terminal (with no arguments it opens the shell):
@@ -1381,10 +1382,13 @@ script that stops with an error says so in an alert.
 
 Programs see QuickTime 4.1.2 (`Gestalt('qtim')`), and Blue Box plays most
 movies itself (VLC, above, for the few codecs it hasn't got, such as
-Sorenson Video 3). Sorenson Video 1 and QDesign Music 1 and 2, the codecs
-of many late-1990s movies (Mac OS 9's help movies, Apple's ads, game
-trailers), play with FFmpeg's decoders built in, compressed movie headers
-included: open one in SimpleText and press Play. Motion JPEG B movies play
+Indeo). Sorenson Video 1 and 3 and QDesign Music 1 and 2, the codecs of
+many late-1990s and early-2000s movies (Mac OS 9's help movies, Apple's
+ads, game trailers), play with FFmpeg's decoders built in, compressed movie
+headers included: open one in SimpleText or MoviePlayer and press Play.
+Pictures compressed with them draw too (Sloppy Sokoban's Sorenson Video 3
+"Controls" picture, say), and the Image Compression Manager decompresses
+them for programs that call it themselves. Motion JPEG B movies play
 and can be made (it is one of the Image Compression Manager's compressors,
 beside None, Animation and Photo-JPEG). Beyond video,
 sound, music, text and sprite tracks, a movie's tracks can feed each other
@@ -2184,8 +2188,10 @@ The things a user might expect that aren't there yet, one line each;
   two runs' windows), for scripting bundles and Blue Box.app from macOS,
   for Script Editor's Save and Save As, and for scripts compiled here run by
   a real Mac's AppleScript (M14, M21).
-- **QuickTime:** Sorenson Video 3 plays only through VLC (no movie in the
-  corpus uses it); Flash tracks' MP3 sounds need macOS's decoder (other hosts leave them
+- **QuickTime:** Sorenson Video 3 is checked against FFmpeg on one corpus
+  picture and on synthetic streams (the corpus has no Sorenson Video 3
+  movie), and with B-frames it shows each picture a frame late, as FFmpeg
+  hands them out; Flash tracks' MP3 sounds need macOS's decoder (other hosts leave them
   silent), a Flash sound starts up to a sixth of a second after its frame
   shows, and Flash 6's Nellymoser sounds (which QuickTime never played) stay
   silent (M4, M20).
@@ -2254,7 +2260,7 @@ fails while the doc is out of date).
 | `Sources/BlueBoxPreview`, `Sources/BlueBoxThumbnails` | The Quick Look extensions that show classic files in the macOS Finder |
 | `Sources/BlueBoxSDK`, `Sources/BlueBoxSDKWindowed`, `Sources/BlueBoxSDKSwift`, `Samples/` | The native SDK, its windowed runs, its Swift overlay and its sample programs ([docs/SDK.md](docs/SDK.md)) |
 | `Sources/BlueBoxSaver` | The After Dark screen saver for macOS (Swift; `scripts/build-saver.sh`) |
-| `Sources/MACE`, `Sources/GLUTess` | The MACE sound decoder (from FFmpeg) and GLU's polygon tessellator (SGI's libtess) |
+| `Sources/MACE`, `Sources/FFDecoders`, `Sources/GLUTess` | The MACE sound decoder and the Sorenson Video 1 and 3 and QDesign Music decoders (from FFmpeg), and GLU's polygon tessellator (SGI's libtess) |
 | `Generators/` | Generates trap tables, glue and structure layouts from the API definitions in `Defs/` |
 | `Tests/` | Unit tests, CPU test vectors, probe programs |
 
@@ -2265,6 +2271,7 @@ git ignores.
 ## Licence
 
 MIT, except `Sources/MACE` and `Sources/FFDecoders` (FFmpeg's MACE,
-Sorenson Video 1 and QDesign Music decoders: LGPL 2.1 or later),
+Sorenson Video 1 and 3 and QDesign Music decoders, with the parts of
+FFmpeg's H.264 decoder Sorenson Video 3 uses: LGPL 2.1 or later),
 `Sources/GLUTess` (SGI Free Software License B 2.0) and the fonts and
 definitions listed in [LICENSE](LICENSE).

@@ -1,13 +1,21 @@
 /*
- * Sorenson Video 1 ('SVQ1') and QDesign Music 1 and 2 ('QDMC', 'QDM2'):
- * FFmpeg's decoders in the FFDecoders target (LGPL, used only through
- * ff_decoders.h), made into one of our video codecs and our sound formats.
+ * Sorenson Video 1 and 3 ('SVQ1', 'SVQ3') and QDesign Music 1 and 2
+ * ('QDMC', 'QDM2'): FFmpeg's decoders in the FFDecoders target (LGPL, used
+ * only through ff_decoders.h), made into our video codecs and our sound
+ * formats.
  *
- * Sorenson's pictures are YUV 4:1:0 (a chroma sample for each 4x4 block),
- * its chroma interpolated and turned into RGB with BT.601's studio-range
- * matrix.  The decoder's state
- * is plain bytes in a tracked block, so a snapshot carries the reference
- * picture with it.
+ * Sorenson Video 1's pictures are YUV 4:1:0 (a chroma sample for each 4x4
+ * block), its chroma interpolated and turned into RGB with BT.601's
+ * studio-range matrix.  The decoder's state is plain bytes in a tracked
+ * block, so a snapshot carries the reference picture with it.
+ *
+ * Sorenson Video 3's (H.264's forerunner) are YUV 4:2:0 at full range,
+ * turned into RGB with JPEG's matrix.  Its decoder is the host's memory
+ * (three pictures, motion vectors, tables), so like the host's decoders
+ * it is closed before a save point is put back and made again at the
+ * next sample (qt_codec.c's host_decs); a frame then predicting from a
+ * picture the new decoder hasn't got predicts from the frame shown last,
+ * turned back into YUV, until the next key frame puts things right.
  *
  * QDesign's decoders keep state from one packet to the next (the
  * synthesis filters' history, QDesign Music 1's noise generator), so a
@@ -118,6 +126,103 @@ static bool svq1_decode_frame(void *s, const qt_video_format *f, const uint32_t 
 }
 
 const qt_video_codec qt_codec_svq1 = { 0x53565131, svq1_supports, svq1_open, svq1_decode_frame, svq1_close };
+
+/* ---- Sorenson Video 3 ---- */
+
+static void *svq3_open_codec(const qt_video_format *f)
+{
+    /* The whole description: the decoder finds its 'SMI ' atom's header. */
+    return svq3_open(f->desc, f->desc ? f->desc_len : 0, f->width, f->height);
+}
+
+static void svq3_close_codec(void *s) { svq3_close(s); }
+
+/* Chroma at a pixel, 4:2:0: the samples' centres are at 2i + 0.5,
+ * interpolated between in quarters each way (past the edge, the last). */
+static int chroma420_at(const uint8_t *plane, int stride, int cw, int ch, int x, int y)
+{
+    int fx = 2 * x - 1, fy = 2 * y - 1; /* in quarters of a sample, from the first's centre */
+    int ix = fx < 0 ? 0 : fx >> 2, iy = fy < 0 ? 0 : fy >> 2;
+    int wx = fx < 0 ? 0 : fx & 3, wy = fy < 0 ? 0 : fy & 3;
+    int ix1 = ix + 1 < cw ? ix + 1 : cw - 1, iy1 = iy + 1 < ch ? iy + 1 : ch - 1;
+    const uint8_t *r0 = plane + (size_t)iy * (size_t)stride, *r1 = plane + (size_t)iy1 * (size_t)stride;
+    int top = r0[ix] * (4 - wx) + r0[ix1] * wx, bottom = r1[ix] * (4 - wx) + r1[ix1] * wx;
+    return (top * (4 - wy) + bottom * wy + 8) >> 4;
+}
+
+/* Full-range YUV 4:2:0 into the frame's RGBA, the picture's top left corner. */
+static void svq3_to_rgba(const svq3_picture *pic, int width, int height, uint8_t *frame)
+{
+    int w = pic->width < width ? pic->width : width, h = pic->height < height ? pic->height : height;
+    int cw = (pic->width + 1) / 2, ch = (pic->height + 1) / 2;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *py = pic->plane[0] + (size_t)y * (size_t)pic->stride[0];
+        uint8_t *o = frame + (size_t)y * (size_t)width * 4;
+        for (int x = 0; x < w; x++, o += 4) {
+            /* 16.16 fixed point: R = Y + 1.402 V, G = Y - 0.344 U - 0.714 V, B = Y + 1.772 U */
+            int l = py[x] << 16;
+            int u = chroma420_at(pic->plane[1], pic->stride[1], cw, ch, x, y) - 128;
+            int v = chroma420_at(pic->plane[2], pic->stride[2], cw, ch, x, y) - 128;
+            o[0] = clip8((l + 91881 * v + 32768) >> 16);
+            o[1] = clip8((l - 22554 * u - 46802 * v + 32768) >> 16);
+            o[2] = clip8((l + 116130 * u + 32768) >> 16);
+            o[3] = 255;
+        }
+    }
+}
+
+typedef struct {
+    const uint8_t *frame; /* RGBA, width by height */
+    int width, height;
+} svq3_shown;
+
+/* A reference picture the decoder hasn't got (it was made again after a
+ * restore or a resume): the frame shown last, back into full-range YUV
+ * (the inverse of the matrix above), its chroma from the mean of each 2x2. */
+static void svq3_fill_from_frame(void *ctx, uint8_t *const plane[3], const int stride[3], int width, int height)
+{
+    const svq3_shown *sh = ctx;
+    if (sh->width <= 0 || sh->height <= 0)
+        return;
+    for (int y = 0; y < height; y++) {
+        const uint8_t *row = sh->frame + (size_t)(y < sh->height ? y : sh->height - 1) * (size_t)sh->width * 4;
+        uint8_t *o = plane[0] + (size_t)y * (size_t)stride[0];
+        for (int x = 0; x < width; x++) {
+            const uint8_t *c = row + (size_t)(x < sh->width ? x : sh->width - 1) * 4;
+            o[x] = clip8((19595 * c[0] + 38470 * c[1] + 7471 * c[2] + 32768) >> 16);
+        }
+    }
+    for (int y = 0; y < (height + 1) / 2; y++)
+        for (int x = 0; x < (width + 1) / 2; x++) {
+            int r = 0, g = 0, b = 0;
+            for (int k = 0; k < 4; k++) {
+                int px = 2 * x + (k & 1), py = 2 * y + (k >> 1);
+                const uint8_t *c = sh->frame + ((size_t)(py < sh->height ? py : sh->height - 1) * (size_t)sh->width +
+                                                (size_t)(px < sh->width ? px : sh->width - 1)) * 4;
+                r += c[0], g += c[1], b += c[2];
+            }
+            /* U = -0.169 R - 0.331 G + 0.5 B, V = 0.5 R - 0.419 G - 0.081 B, each + 128 */
+            plane[1][(size_t)y * (size_t)stride[1] + (size_t)x] =
+                clip8((-11059 * r - 21709 * g + 32768 * b + (128 << 18) + (1 << 17)) >> 18);
+            plane[2][(size_t)y * (size_t)stride[2] + (size_t)x] =
+                clip8((32768 * r - 27439 * g - 5329 * b + (128 << 18) + (1 << 17)) >> 18);
+        }
+}
+
+static bool svq3_decode_frame(void *s, const qt_video_format *f, const uint32_t *palette, const uint8_t *data,
+                              size_t len, uint8_t *frame)
+{
+    (void)palette;
+    svq3_shown shown = { frame, f->width, f->height };
+    svq3_picture pic;
+    if (svq3_decode(s, data, len, svq3_fill_from_frame, &shown, &pic) != SVQ3_OK)
+        return false;
+    svq3_to_rgba(&pic, f->width, f->height, frame);
+    return true;
+}
+
+const qt_video_codec qt_codec_svq3 = { 0x53565133, svq1_supports, svq3_open_codec, svq3_decode_frame,
+                                       svq3_close_codec };
 
 /* ---- QDesign Music 1 and 2 ---- */
 
