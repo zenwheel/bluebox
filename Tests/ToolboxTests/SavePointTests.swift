@@ -10,6 +10,8 @@ import Toolbox
 
 /// What a scripted save point step asked for (the handler is a C function).
 nonisolated(unsafe) private var savePointSteps: [(action: Int32, at: UInt64)] = []
+/// The replies a host sender heard (the handler is a C function).
+nonisolated(unsafe) private var restoreReplies: [Int16] = []
 
 extension BlueBox {
     /// Save points (reattach.c, SavePoint.swift): a snapshot taken while the
@@ -152,6 +154,156 @@ extension BlueBox {
             write("def")
             #expect(tb_FSCloseFork(rn) == 0)
             #expect(try String(contentsOf: file, encoding: .utf8) == "def")
+        }
+
+        /// An Apple event sent after the save point goes with the timeline
+        /// left behind: whoever waits for its reply hears at the restore
+        /// that none is coming (errAEEventNotHandled), once, and not
+        /// later from the put-back program.
+        @Test func anEventsSenderHearsAtARestore() {
+            launchTestApp(sizeFlags: 0x0040)
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop: no event taken
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            restoreReplies = []
+            machine_send_apple_event(fourCC("misc"), fourCC("dosc"), nil, 0, "beep", { _, _, _, err in
+                restoreReplies.append(err)
+            }, nil)
+            _ = machine_run(100_000)
+            #expect(restoreReplies.isEmpty) // waiting
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(restoreReplies == [-1708]) // errAEEventNotHandled
+            _ = machine_run(100_000)
+            #expect(restoreReplies.count == 1)
+        }
+
+        /// The floppy's tracks as the IWM reads them are made again after a
+        /// restore: the disk is the save point's, though nothing was put in
+        /// the drive or written to it since.
+        @Test func theFloppysTracksAreMadeAgain() throws {
+            let dir = launchTestApp()
+            let image = dir.appendingPathComponent("floppy.img")
+            try Data(count: 800 * 1024).write(to: image)
+            var ferr = [CChar](repeating: 0, count: 256)
+            #expect(machine_set_floppy(image.path, &ferr, ferr.count), Comment(rawValue: String(cString: ferr)))
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            let before = sony_disk_generation()
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(sony_disk_generation() != before)
+        }
+
+        /// ColorSync's transform for a port, kept while its sessions stay as
+        /// they are, is made again after a restore: matching begun after
+        /// the save point is gone with it.
+        @Test func colorMatchingBegunAfterTheSavePointGoes() {
+            launchTestApp()
+            _ = initToolbox()
+            let cs = BlueBox.ColorSync()
+            let gw = svcPtr(4)
+            #expect(tb_NewGWorld(gw, 32, cs.qdRect(0, 0, 8, 8), 0, 0, 0) == 0)
+            let port = rd32(gw)
+            tb_SetGWorld(port, 0)
+            let linear = cs.variant(linear: true)
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            #expect(!cs_qd_matching(port))
+            let ref = svcPtr(4)
+            #expect(svcCall("NCMBeginMatching", linear, 0, ref) == 0)
+            #expect(cs_qd_matching(port))
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(!cs_qd_matching(port))
+        }
+
+        /// What each window showed before another covered it (kept for a
+        /// smooth drag, wm_hold.c) is forgotten at a restore: the windows
+        /// put back are the save point's, perhaps others at the same
+        /// addresses.
+        @Test func windowsKeptPixelsAreForgotten() {
+            launchTestApp()
+            _ = initToolbox()
+            let smooth = BlueBox.SmoothDrag()
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            _ = smooth.twoWindows()
+            #expect(wmhold_stores_kept() > 0)
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(wmhold_stores_kept() == 0)
+        }
+
+        /// A run sharing its system heap leaves the sharing before a save
+        /// point is put back: the restore writes the save point's heap over
+        /// the run's own copy, not over the heap the other runs share.
+        @Test func aSharedSystemHeapIsNotWrittenOver() throws {
+            launchTestApp()
+            let folder = testTempRoot.path + "/bbr-" + UUID().uuidString.prefix(8).lowercased()
+            aem_set_socket_folder(folder)
+            defer {
+                sharedheap_reset()
+                aem_set_socket_folder(nil)
+                try? FileManager.default.removeItem(atPath: folder)
+            }
+            #expect(machine_share_system_heap())
+            let trap = tb_NewPtr(2, false, false)
+            wr16(trap, 0xA51E) // the program's NewPtrSys
+            let was = g_cpu!.pointee.op_pc
+            g_cpu!.pointee.op_pc = trap
+            let p = tb_NewPtr(4, true, true)
+            g_cpu!.pointee.op_pc = was
+            #expect(p >= 0xE000_1000 && p < 0xE080_0000)
+            wr32(p, fourCC("save"))
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            wr32(p, fourCC("next"))
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(!sharedheap_on())
+            #expect(rd32(p) == fourCC("save")) // the run's own, as at the save point
+            let shared = try Data(contentsOf: URL(fileURLWithPath: folder + "/shared-heap"))
+            let at = Int(p - 0xE000_0000)
+            #expect(Array(shared[at..<at + 4]) == Array("next".utf8)) // the others' heap as they left it
+        }
+
+        /// A video decoder of the host's (VideoToolbox, the image decoders)
+        /// is closed at a restore: the snapshot holds none, and the one the
+        /// timeline left behind would stay open for good.
+        @Test func theHostsVideoDecodersAreClosed() {
+            launchTestApp()
+            var f = qt_video_format()
+            f.format = fourCC("png ")
+            f.width = 8
+            f.height = 8
+            f.depth = 32
+            guard hostvideo_supported(f.format) else { return } // a host with none
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            let live = hostvideo_live()
+            #expect(qt_vdec_new(&f) != nil)
+            #expect(hostvideo_live() == live + 1)
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(hostvideo_live() == live)
         }
 
         /// Scripted steps: savepoint and restore reach the host's handler

@@ -110,6 +110,28 @@ static store *store_for(gaddr w, int bw, int bh, int depth, bool make)
     return s;
 }
 
+/* A save point about to be put back (reattach.c): what each window showed
+ * is this timeline's, and the windows the snapshot has may be others at
+ * the same addresses; a hold still settling shows the screen left behind. */
+void wmhold_before_restore(void)
+{
+    for (int i = 0; i < NSTORES; i++)
+        store_free(&stores[i]);
+    store_free(&desk);
+    settling = false;
+    nwatch = 0;
+    present_hold_end();
+}
+
+/* What is kept, for the tests: the windows' stores and the desktop's. */
+int wmhold_stores_kept(void)
+{
+    int n = desk.px != NULL;
+    for (int i = 0; i < NSTORES; i++)
+        n += stores[i].px != NULL;
+    return n;
+}
+
 void wmhold_forget(gaddr w)
 {
     for (int i = 0; i < NSTORES; i++)

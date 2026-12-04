@@ -21,8 +21,10 @@ enum { da_cmdKey = 0x0100, da_shiftKey = 0x0200, da_alphaLock = 0x0400, da_optio
 
 /* The System file's 'bbDA' 0, where their files' glue goes on into. */
 size_t da_system_resources(rsrc_spec *specs, size_t n, size_t max);
-/* The resources added to the System file (System Additions), after ours. */
+/* The resources added to the System file (System Additions), after ours;
+ * the specs point into the file read, until da_system_additions_done. */
 size_t da_system_additions(rsrc_spec *specs, size_t n, size_t max);
+void da_system_additions_done(void);
 void da_additions_path(char *out, size_t size);
 
 /* One desk accessory: what its DRVR says and its routines. */

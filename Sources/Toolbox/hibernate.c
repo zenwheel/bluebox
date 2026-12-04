@@ -3151,6 +3151,43 @@ static int64_t block_place(const uint8_t *buf, const uint64_t *block_at_, const 
     return tc->on ? changed_place(sp, tc, fb->size, off) : (int64_t)off;
 }
 
+/* BLUEBOX_HIBERNATE_SCAN=1: each word of the host's sections that points
+ * into a block the restore is about to free (it dangles after), listed;
+ * the scan at a save sees such pointers only if they are there then. */
+static void report_host_holds(bb_block *old)
+{
+    const char *scan = getenv("BLUEBOX_HIBERNATE_SCAN");
+    if (!scan || *scan != '1')
+        return;
+    block_index bi = { 0 };
+    size_t n = 0;
+    for (bb_block *b = old; b; b = b->next)
+        n++;
+    bi.spans = bb_host_malloc((n ? n : 1) * sizeof *bi.spans);
+    if (!bi.spans)
+        return;
+    for (bb_block *b = old; b; b = b->next, bi.n++)
+        bi.spans[bi.n] = (block_span){ (uintptr_t)BB_BLOCK_DATA(b), b->size, (uint32_t)bi.n };
+    qsort(bi.spans, bi.n, sizeof *bi.spans, cmp_span);
+    char why[200];
+    bool named = symbols_ready(why, sizeof why);
+    for (int s = 0; s < NHOSTSECT; s++)
+        for (size_t w = 0; img.host[s] && w < img.host_size[s] / 8; w++) {
+            uint64_t v;
+            memcpy(&v, img.host[s] + w * 8, 8);
+            const block_span *sp = v ? block_at(&bi, (uintptr_t)v) : NULL;
+            if (!sp || v == sp->start + sp->size) /* (one past its end: perhaps the next block's header) */
+                continue;
+            const bb_block *b = (const bb_block *)sp->start - 1;
+            const isym *at = named ? isym_at((uintptr_t)(img.host[s] + w * 8)) : NULL;
+            fprintf(stderr, "hibernate restore: %s%s%s+%zu (the host's) points into a %s block (%s:%u) freed now\n",
+                    at ? at->file : host_names[s], at && *at->file ? ":" : "", at ? at->name : "",
+                    at ? (size_t)((uintptr_t)(img.host[s] + w * 8) - at->addr) : w * 8, b->type->name,
+                    b->type->file, b->type->line);
+        }
+    bb_host_free(bi.spans);
+}
+
 bool hb_restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stats, char *err, size_t errlen)
 {
     hb_stats local;
@@ -3512,6 +3549,7 @@ bool hb_restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stat
         }
     carry_apply(&cp, &old);
     carry_free(&cp);
+    report_host_holds(old);
     bb_blocks_release(old);
     bb_host_free(block_at_);
     bb_host_free(fresh_blocks);

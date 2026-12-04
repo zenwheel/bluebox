@@ -56,6 +56,7 @@ bool bbgl_available(void);
 /* frame: one kept from before (a resumed program's), or NULL for a new one. */
 bbgl_ctx *bbgl_create(bbgl_ctx *share, int depth_bits, int stencil_bits, r3d_frame *frame);
 void bbgl_destroy(bbgl_ctx *c);
+int bbgl_live_contexts(void); /* made and not destroyed, for the tests */
 /* The pixel format's buffers: an accumulation buffer of accum_bits a
  * component (0: none), colour index mode instead of RGBA. */
 void bbgl_set_modes(bbgl_ctx *c, int accum_bits, bool index_mode);

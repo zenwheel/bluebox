@@ -37,7 +37,8 @@ static struct {
 enum { DRIVE = FLOPPY_DRIVE, SUPERDRIVE = 4 };
 
 /* Moves on whenever what is in the drive may have changed (the IWM's
- * tracks are made again). */
+ * tracks are made again); a snapshot put back may have changed it too
+ * (sony_disk_generation counts the restores in). */
 BB_HOST static uint32_t generation;
 
 static uint32_t be32_at(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -104,7 +105,7 @@ const uint8_t *sony_sector_data(uint32_t sector, uint8_t tags[TAG])
         memset(tags, 0, TAG);
     return disk.data + (size_t)sector * SECTOR;
 }
-uint32_t sony_disk_generation(void) { return generation; }
+uint32_t sony_disk_generation(void) { return generation + g_restore_epoch; }
 
 /* A sector as the drive's head wrote it (the IWM, hw68k.c): its data and
  * tags into the image in memory, as the driver's writes go.  False if the

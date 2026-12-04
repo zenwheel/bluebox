@@ -2300,11 +2300,13 @@ BB_HOST static struct {
 BB_HOST static int cs_npics;
 
 /* The transform last used, for a port and the state it was made in (any
- * change to the sessions or pictures makes it again), with the colours
- * it last matched. */
+ * change to the sessions or pictures makes it again, and a snapshot put
+ * back: its sessions are the snapshot's), with the colours it last
+ * matched. */
 BB_HOST static uint32_t mc_gen = 1;
 BB_HOST static struct {
     uint32_t gen;
+    unsigned epoch; /* g_restore_epoch + 1 when made */
     gaddr port;
     bool on;
     cs_xform *x;
@@ -2415,12 +2417,13 @@ static bool port_matched(gaddr port)
 
 bool cs_qd_matching(gaddr port)
 {
-    if (mc.gen == mc_gen && mc.port == port)
+    if (mc.gen == mc_gen && mc.epoch == g_restore_epoch + 1 && mc.port == port)
         return mc.on;
     if (!port_matched(port)) /* another port drawn into meanwhile keeps the transform */
         return false;
     mc_clear();
     mc.gen = mc_gen;
+    mc.epoch = g_restore_epoch + 1;
     mc.port = port;
     memset(mc.cache, 0, sizeof mc.cache);
     uint8_t *src, *dst;

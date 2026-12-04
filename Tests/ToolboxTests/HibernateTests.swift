@@ -1,5 +1,6 @@
 import CCore
 import CPU68K
+import ForkStore
 import Foundation
 import Testing
 import Toolbox
@@ -591,6 +592,80 @@ extension BlueBox {
             let h = tb_NewHandle(0, false, false), off = tb_NewPtr(4, false, true)
             #expect(tb_GetScrap(h, Int32(bitPattern: 0x5445_5854), off) == 2)
             #expect(rd8(rd32(h)) == 0x68 && rd8(rd32(h) + 1) == 0x69)
+        }
+
+        /// RTF the host sent with its text, waiting like the scrap, is the
+        /// host's too: a tracked block there was freed by a restore under
+        /// the pointer, and read and freed again by the program's next look.
+        @Test func waitingHostRTFIsTheHosts() {
+            _ = setUp()
+            let rtf = Array("{\\rtf1\\ansi{\\fonttbl\\f0 Helvetica;}\\f0 hi}".utf8)
+            machine_set_clipboard_rtf(rtf, rtf.count, "hi")
+            #expect(hb_scan(stderr, 10, 0).host_to_blocks == 0)
+            let (ok, err, _) = restore(save())
+            #expect(ok, Comment(rawValue: err))
+            let h = tb_NewHandle(0, false, false), off = tb_NewPtr(4, false, true)
+            #expect(tb_GetScrap(h, Int32(bitPattern: 0x5445_5854), off) == 2)
+            #expect(rd8(rd32(h)) == 0x68 && rd8(rd32(h) + 1) == 0x69)
+        }
+
+        /// The File Manager's kept listings of host folders are the host's:
+        /// in tracked blocks they were freed by a restore under the
+        /// pointers, then read and freed again by the next listing.
+        @Test func keptFolderListingsAreTheHosts() {
+            _ = setUp()
+            let sys = fm_system_vref()
+            let cpb = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), true, true), name = tb_NewPtr(256, true, true)
+            func first() -> String {
+                wr32(cpb + UInt32(IOParam_ioNamePtr_off), name)
+                wr16(cpb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: sys))
+                wr32(cpb + UInt32(DirInfo_ioDrDirID_off), 0)
+                wr16(cpb + UInt32(FileParam_ioFDirIndex_off), 1)
+                #expect(tb_PBGetCatInfo(cpb, false) == 0)
+                return String(decoding: (0..<Int(rd8(name))).map { rd8(name + 1 + UInt32($0)) }, as: UTF8.self)
+            }
+            let listed = first() // the System Folder, listed and kept
+            #expect(hb_scan(stderr, 10, 0).host_to_blocks == 0)
+            let (ok, err, _) = restore(save())
+            #expect(ok, Comment(rawValue: err))
+            #expect(first() == listed)
+        }
+
+        /// System Additions, read as the machine boots into tracked blocks,
+        /// is let go of once the System file has it: kept behind the host's
+        /// pointers it was freed by a restore and freed again at the next
+        /// boot.
+        @Test func systemAdditionsAreNotKeptPastTheBoot() {
+            let adds = testSystemFolder + "/System Additions"
+            let sidecar = testSystemFolder + "/._System Additions"
+            defer {
+                try? FileManager.default.removeItem(atPath: adds)
+                try? FileManager.default.removeItem(atPath: sidecar)
+            }
+            let str: [UInt8] = [4] + Array("Toot".utf8)
+            let ok = str.withUnsafeBufferPointer { tp -> Bool in
+                var spec = rsrc_spec(type: fourCC("STR "), id: 4242, name: nil, attrs: 0, data: tp.baseAddress,
+                                     len: UInt32(str.count), name_len: 0)
+                var fork: UnsafeMutablePointer<UInt8>?
+                var len = 0
+                guard rsrc_build(&spec, 1, &fork, &len), let fork else { return false }
+                defer { bb_free(fork) }
+                var f = mac_file()
+                f.rsrc = fork
+                f.rsrc_len = len
+                var err = [CChar](repeating: 0, count: 256)
+                return appledouble_write(adds, &f, &err, err.count)
+            }
+            #expect(ok)
+            _ = setUp()
+            let cur = tb_CurResFile()
+            tb_UseResFile(Int16(bitPattern: rd16(0xA58)))
+            #expect(tb_Get1Resource(Int32(bitPattern: fourCC("STR ")), 4242) != 0) // in the System file
+            tb_UseResFile(cur)
+            #expect(hb_scan(stderr, 10, 0).host_to_blocks == 0)
+            let (restored, err, _) = restore(save())
+            #expect(restored, Comment(rawValue: err))
+            bootMachine() // again, in this process
         }
 
         /// The scan finds a pointer the map cannot know of: one to a tracked

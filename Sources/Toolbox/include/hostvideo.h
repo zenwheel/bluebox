@@ -29,6 +29,7 @@ hostvideo_dec *hostvideo_open(uint32_t format, int width, int height, const uint
 /* One sample into frame (width * height RGBA, alpha 255). */
 bool hostvideo_decode(hostvideo_dec *d, const uint8_t *data, size_t len, uint8_t *frame);
 void hostvideo_close(hostvideo_dec *d);
+int hostvideo_live(void); /* decoders open, for the tests */
 
 typedef struct hostaudio_dec hostaudio_dec;
 

@@ -1829,6 +1829,46 @@ static machine_ae_reply_fn take_waiter(gaddr evt, void **ctx)
     return NULL;
 }
 
+/* A save point about to be put back in this process (reattach.c): the
+ * events of the timeline left behind go with it, so whoever waits for
+ * their replies (`bluebox send`, another run, a script) hears now that
+ * none is coming, rather than waiting on.  The waiters are the host's
+ * and outlive the restore: one left behind would be answered by the
+ * put-back program's next event at the same address, with a context
+ * its sender may have let go of. */
+void aem_before_restore(void)
+{
+    struct {
+        machine_ae_reply_fn fn;
+        void *ctx;
+    } owed[16 + 1 + 16 + 8];
+    int n = 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < qn; i++)
+        if (queue[i].reply) {
+            owed[n].fn = queue[i].reply, owed[n++].ctx = queue[i].reply_ctx;
+            queue[i].reply = NULL, queue[i].reply_ctx = NULL;
+        }
+    if (current.reply) {
+        owed[n].fn = current.reply, owed[n++].ctx = current.reply_ctx;
+        current.reply = NULL, current.reply_ctx = NULL;
+    }
+    pthread_mutex_unlock(&lock);
+    for (int i = 0; i < nsuspended; i++)
+        if (suspended[i].reply) {
+            owed[n].fn = suspended[i].reply, owed[n++].ctx = suspended[i].ctx;
+            suspended[i].reply = NULL, suspended[i].ctx = NULL;
+        }
+    for (int i = 0; i < 8; i++)
+        if (waiters[i].evt) {
+            if (waiters[i].fn)
+                owed[n].fn = waiters[i].fn, owed[n++].ctx = waiters[i].ctx;
+            waiters[i].evt = 0, waiters[i].fn = NULL, waiters[i].ctx = NULL;
+        }
+    for (int i = 0; i < n; i++)
+        owed[i].fn(owed[i].ctx, NULL, 0, errAEEventNotHandled);
+}
+
 enum { kM68kISA = 0, kPowerPCISA = 1 };
 
 /* A handler's ISA, as the program's own code can call it: 1 for 68k code

@@ -12,6 +12,9 @@
 #include "tb_internal.h"
 
 BB_HOST bbgl_ctx *bbgl_cur;
+BB_HOST static int live; /* contexts made and not destroyed (the host's memory) */
+
+int bbgl_live_contexts(void) { return live; }
 
 bool bbgl_available(void) { return r3d_available(); }
 
@@ -541,6 +544,7 @@ bbgl_ctx *bbgl_create(bbgl_ctx *share, int depth_bits, int stencil_bits, r3d_fra
         return NULL;
     }
     c->group->refs++;
+    live++;
     c->depth_bits = depth_bits;
     c->stencil_bits = stencil_bits;
     defaults(c);
@@ -561,6 +565,7 @@ void bbgl_destroy(bbgl_ctx *c)
 {
     if (!c)
         return;
+    live--;
     bbgl_ctx *was = CTX;
     CTX = c;
     bbgl_free_temps();

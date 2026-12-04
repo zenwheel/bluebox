@@ -92,6 +92,13 @@ const char *hostgl_blocker(void);
 void hostgl_before_hibernate(void);
 void hostgl_after_hibernate(void);
 void hostgl_after_resume(void);
+/* A save point about to be put back in this process: each context's state
+ * read back into the machine (should the restore fail, it is made again
+ * from it), then the host's contexts let go of, which the snapshot's
+ * contexts would otherwise leave behind for good.  hostgl_live_contexts:
+ * those the host has, for the tests. */
+void hostgl_before_restore(void);
+int hostgl_live_contexts(void);
 size_t hostgl_saved_bytes(void);
 int hostgl_display_lists(void);
 

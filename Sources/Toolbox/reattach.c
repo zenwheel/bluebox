@@ -286,9 +286,14 @@ bool machine_savepoint_restore(const uint8_t *buf, size_t len, int *differences,
     int layout = g_mem_layout;
     void *script = events_script_take();
     late_frames_reset(); /* 3D frames waiting belong to the state going */
+    hostgl_before_restore();
     sound_before_restore();
     speech_before_restore();
     qt_movies_before_restore();
+    qt_vdecs_before_restore();
+    aem_before_restore();
+    wmhold_before_restore();
+    sharedheap_before_restore();
     network_close_sockets();
     hb_stats st;
     if (!hb_restore_buffer(buf, len, HB_RESTORE_FORGET_HOST, &st, err, errlen)) {

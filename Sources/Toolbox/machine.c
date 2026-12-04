@@ -608,7 +608,9 @@ static bool open_system_file(void)
     theme_system_icons(specs, &n, 512);
     uint8_t *fork;
     size_t len;
-    if (!rsrc_build(specs, n, &fork, &len))
+    bool built = rsrc_build(specs, n, &fork, &len);
+    da_system_additions_done(); /* copied into the fork */
+    if (!built)
         return false;
     int16_t rn = rm_open_host_file(NULL, fork, (uint32_t)len, true);
     bb_free(fork);

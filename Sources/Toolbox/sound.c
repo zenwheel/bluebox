@@ -2239,10 +2239,13 @@ void sound_after_resume(void)
 /* A save point about to be put back in this process (reattach.c): the
  * synthesizers' notes are this timeline's, and stop; what the save point's
  * synthesizers held is told them again after (sound_after_resume).  The
- * host's players are stopped by the host itself. */
+ * host's players are stopped by the host itself.  SoundSprocket's
+ * placing of each channel is this timeline's too: unplaced, as after
+ * resuming, until the program places its sources again. */
 void sound_before_restore(void)
 {
     sound_record_note("restore");
+    memset(ssp, 0, sizeof ssp);
     for (int i = 0; i < MAX_SYNTHS; i++)
         if (synths[i] && midi_fn)
             midi_fn(synths[i]->id, NULL, 0, midi_ctx);

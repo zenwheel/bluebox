@@ -444,6 +444,50 @@ extension BlueBox {
             g.gl("aglDestroyContext", [ctx])
         }
 
+        /// A save point put back in this process: the host's context of
+        /// the timeline left behind is let go of (it was left for good,
+        /// its frame freed under it), and the save point's is made again
+        /// at its first use, showing the frame as it was.
+        @Test func openGLContextAfterASavePoint() {
+            launchTestApp()
+            startLoop()
+            _ = initToolbox()
+            let base = hostgl_live_contexts()
+            let ctx = g.context()
+            let w = 8, mem = tb_NewPtr(Int32(w * w * 4), false, true)
+            #expect(g.gl("aglSetOffScreen", [ctx, UInt32(w), UInt32(w), UInt32(w * 4), mem]) == 1)
+            func frame(_ r: Double, _ gr: Double, _ b: Double) -> UInt64 {
+                g.gl("glClearColor", fp: [r, gr, b, 1])
+                g.gl("glClear", [0x4000])
+                g.gl("aglSwapBuffers", [ctx])
+                return checksum(mem, w * w)
+            }
+            let red = frame(1, 0, 0)
+            #expect(hostgl_live_contexts() == base + 1)
+            machine_drain_begin(true)
+            #expect(machine_run(10_000_000) == RUN_DRAINED)
+            var buf: UnsafeMutablePointer<UInt8>?
+            var len = 0
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_take(&buf, &len, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            defer { machine_savepoint_free(buf) }
+            #expect(frame(0, 1, 0) != red)
+
+            machine_drain_begin(true)
+            #expect(machine_run(10_000_000) == RUN_DRAINED)
+            #expect(machine_savepoint_restore(buf, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(hostgl_live_contexts() == base)
+            for i in 0..<(w * w) { wr32(mem + UInt32(4 * i), 0) }
+            g.gl("aglSwapBuffers", [ctx]) // made again: the save point's frame
+            #expect(checksum(mem, w * w) == red)
+            #expect(hostgl_live_contexts() == base + 1)
+            #expect(g.gl("glGetError") == 0)
+            g.gl("aglDestroyContext", [ctx])
+            #expect(hostgl_live_contexts() == base)
+        }
+
         /// Two contexts sharing their textures and lists: resumed, the
         /// second has them though the first, made again first and holding
         /// them, is destroyed before the second is used again.

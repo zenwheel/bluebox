@@ -39,6 +39,9 @@ qt_vdec *qt_vdec_new(const qt_video_format *f);
  * the sample is damaged (the frame may be partly updated). */
 bool qt_vdec_decode(qt_vdec *d, const uint8_t *data, size_t len, uint8_t *frame);
 void qt_vdec_free(qt_vdec *d);
+/* A save point about to be put back in this process: the host's decoders
+ * closed (each made again at its next sample). */
+void qt_vdecs_before_restore(void);
 
 /* The standard Mac colours for depths 1, 2, 4 and 8 (0x00RRGGBB), and the
  * grey ramps for depths 33-40 (white first, as QuickDraw's grey tables). */

@@ -311,18 +311,26 @@ void da_system_path(const char *sub, const char *name, char *out, size_t size)
  * made afresh as the machine boots, and put into it then.  SimpleSound's
  * recordings go there, as they went into the System file. */
 
+/* The file read, while the System file is made from it (its blocks are
+ * tracked ones: kept past the boot, a snapshot put back would free them
+ * under these pointers, and the next boot free them again). */
 static BB_HOST uint8_t *additions;
 static BB_HOST rsrc_index additions_idx;
 
 void da_additions_path(char *out, size_t size) { da_system_path(NULL, "System Additions", out, size); }
 
-size_t da_system_additions(rsrc_spec *specs, size_t n, size_t max)
+void da_system_additions_done(void)
 {
     if (additions) {
         rsrc_index_free(&additions_idx);
         bb_free(additions);
         additions = NULL;
     }
+}
+
+size_t da_system_additions(rsrc_spec *specs, size_t n, size_t max)
+{
+    da_system_additions_done();
     if (!fm_system_folder_host())
         return n;
     char path[1024];

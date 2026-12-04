@@ -951,6 +951,17 @@ static int cmp_names(const void *a, const void *b)
 
 /* The visible entries of a directory, sorted; the volume's root also lists
  * the Host folder (as "/"). */
+static char *host_strdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *d = bb_host_malloc(n);
+    if (d)
+        memcpy(d, s, n);
+    return d;
+}
+
+/* The folder's entries, sorted, in the host's memory (list_entries keeps
+ * them past the call). */
 static int list_entries_now(const char *dir, bool files_only, char ***out)
 {
     char **names = NULL;
@@ -995,9 +1006,9 @@ static int list_entries_now(const char *dir, bool files_only, char ***out)
             continue;
         if (count == cap) {
             cap = cap ? cap * 2 : 32;
-            names = bb_realloc(names, (size_t)cap * sizeof *names, BB_TAG(char *));
+            names = bb_host_realloc(names, (size_t)cap * sizeof *names);
         }
-        names[count++] = bb_strdup(name);
+        names[count++] = host_strdup(name);
     }
     if (d)
         closedir(d);
@@ -1005,8 +1016,8 @@ static int list_entries_now(const char *dir, bool files_only, char ***out)
         if (!(k == 2 ? app_root[0] != 0 : k ? home_listed() : host_listed()))
             continue;
         if (count == cap)
-            names = bb_realloc(names, (size_t)(cap = cap ? cap * 2 : 32) * sizeof *names, BB_TAG(char *));
-        names[count++] = bb_strdup(k == 2 ? app_root_base() : k ? home_folder : host_folder);
+            names = bb_host_realloc(names, (size_t)(cap = cap ? cap * 2 : 32) * sizeof *names);
+        names[count++] = host_strdup(k == 2 ? app_root_base() : k ? home_folder : host_folder);
     }
     if (count)
         qsort(names, (size_t)count, sizeof *names, cmp_names);
@@ -1023,7 +1034,9 @@ static int list_entries_now(const char *dir, bool files_only, char ***out)
  * application's), follow the run's grants and mounts, so a change to them
  * forgets them all.  (Final Draft goes through the root by index without
  * end: hundreds of thousands of listings of it a minute.  The Host folder,
- * the whole host's root, is listed each time.) */
+ * the whole host's root, is listed each time.)  The host's memory: tracked
+ * blocks here were freed by a restore under these pointers, and freed
+ * again by the next listing. */
 enum { NLISTINGS = 4 };
 BB_HOST static struct {
     char *dir;
@@ -1042,13 +1055,18 @@ BB_HOST static bool counts_stale;
 
 void fm_volume_changed(void) { counts_stale = true; }
 
+static void names_free(char **names, int count)
+{
+    for (int i = 0; i < count; i++)
+        bb_host_free(names[i]);
+    bb_host_free(names);
+}
+
 static void listings_forget(void)
 {
     for (int k = 0; k < NLISTINGS; k++) {
-        for (int i = 0; i < listings[k].count; i++)
-            bb_free(listings[k].names[i]);
-        bb_free(listings[k].names);
-        bb_free(listings[k].dir);
+        names_free(listings[k].names, listings[k].count);
+        bb_host_free(listings[k].dir);
         listings[k].names = NULL;
         listings[k].dir = NULL;
         listings[k].count = 0;
@@ -1072,7 +1090,10 @@ static int list_entries(const char *dir, bool files_only, char ***out)
         char **names;
         int count = list_entries_now(dir, files_only, &names);
         if (!keep) {
-            *out = names;
+            *out = count ? bb_malloc((size_t)count * sizeof **out, BB_TAG(char *)) : NULL;
+            for (int i = 0; i < count; i++)
+                (*out)[i] = bb_strdup(names[i]);
+            names_free(names, count);
             return count;
         }
         for (int i = 0; i < NLISTINGS && k < 0; i++)
@@ -1080,11 +1101,9 @@ static int list_entries(const char *dir, bool files_only, char ***out)
                 k = i;
         if (k < 0)
             k = (int)(listings_next++ % NLISTINGS);
-        for (int i = 0; i < listings[k].count; i++)
-            bb_free(listings[k].names[i]);
-        bb_free(listings[k].names);
-        bb_free(listings[k].dir);
-        listings[k].dir = bb_strdup(dir);
+        names_free(listings[k].names, listings[k].count);
+        bb_host_free(listings[k].dir);
+        listings[k].dir = host_strdup(dir);
         listings[k].files_only = files_only;
         listings[k].dev = st.st_dev;
         listings[k].ino = st.st_ino;

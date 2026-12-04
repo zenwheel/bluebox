@@ -88,7 +88,45 @@ struct qt_vdec {
     qt_video_format format;
     uint32_t palette[256];
     void *state;
+    struct qt_vdec *host_next; /* among those holding a host decoder (host_decs) */
+    uint8_t *desc;             /* the host's decoder's copy of format.desc, to make it again from */
 };
+
+/* The decoders whose state is a host decoder (a VideoToolbox session, an
+ * image decoder): a snapshot cannot carry one, and a save point put back
+ * in this process would leave it behind for good, so it is closed first
+ * (qt_vdecs_before_restore) and made again at the next sample. */
+static qt_vdec *host_decs;
+
+static void host_unlist(qt_vdec *d)
+{
+    for (qt_vdec **p = &host_decs; *p; p = &(*p)->host_next)
+        if (*p == d) {
+            *p = d->host_next;
+            break;
+        }
+    d->host_next = NULL;
+}
+
+static void host_list(qt_vdec *d)
+{
+    host_unlist(d); /* (listed already: a resumed one, opened again) */
+    if (d->codec == &qt_codec_host && d->state) {
+        d->host_next = host_decs;
+        host_decs = d;
+    }
+}
+
+void qt_vdecs_before_restore(void)
+{
+    while (host_decs) {
+        qt_vdec *d = host_decs;
+        host_decs = d->host_next;
+        d->host_next = NULL;
+        d->codec->close(d->state);
+        d->state = NULL;
+    }
+}
 
 /* Ours first, then the host's, then a codec component the program brought. */
 static const qt_video_codec *codec_for(uint32_t format, int depth)
@@ -148,11 +186,23 @@ qt_vdec *qt_vdec_new(const qt_video_format *f)
             memcpy(d->palette, p, sizeof(uint32_t) << bits);
     }
     d->format.palette = d->palette;
+    if (c == &qt_codec_host && f->desc && f->desc_len) {
+        /* The description lasts only while the decoder is made (the
+         * format's): the host's is made again from it (at the next
+         * sample after a restore or a resume). */
+        d->desc = bb_malloc(f->desc_len, BB_BYTES);
+        if (d->desc)
+            memcpy(d->desc, f->desc, f->desc_len);
+        d->format.desc = d->desc;
+        d->format.desc_len = d->desc ? f->desc_len : 0;
+    }
     d->state = c->open(&d->format);
     if (!d->state) {
+        bb_free(d->desc);
         bb_free(d);
         return NULL;
     }
+    host_list(d);
     return d;
 }
 
@@ -160,8 +210,10 @@ bool qt_vdec_decode(qt_vdec *d, const uint8_t *data, size_t len, uint8_t *frame)
 {
     /* Every codec's state is something once open: none is a decoder a
      * snapshot could not carry (the host's), made again in this process. */
-    if (d && !d->state)
+    if (d && !d->state) {
         d->state = d->codec->open(&d->format);
+        host_list(d);
+    }
     return d && d->state && d->codec->decode(d->state, &d->format, d->palette, data, len, frame);
 }
 
@@ -169,8 +221,10 @@ void qt_vdec_free(qt_vdec *d)
 {
     if (!d)
         return;
+    host_unlist(d);
     if (d->state)
         d->codec->close(d->state);
+    bb_free(d->desc);
     bb_free(d);
 }
 

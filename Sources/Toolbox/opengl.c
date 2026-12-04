@@ -3111,6 +3111,28 @@ void hostgl_after_resume(void)
         LOGF(LOG_IDLE, "resume: OpenGL: %d context%s to make again\n", n, n == 1 ? "" : "s");
 }
 
+void hostgl_before_restore(void)
+{
+    hostgl_before_hibernate();
+    for (int i = 0; i < MAX_CONTEXTS; i++) {
+        hostgl_ctx *h = contexts[i];
+        if (!h || !h->ctx)
+            continue;
+        lates_drop(h);
+        bbgl_destroy(h->ctx); /* its frame with it */
+        h->ctx = NULL;
+        h->frame = 0;
+    }
+    for (int i = 0; i < MAX_QUADRICS; i++)
+        if (quadrics[i]) {
+            gluDeleteQuadric(quadrics[i]);
+            quadrics[i] = NULL;
+        }
+    bbgl_make_current(NULL);
+}
+
+int hostgl_live_contexts(void) { return bbgl_live_contexts(); }
+
 /* What the snapshot holds of OpenGL's state, for the tests. */
 size_t hostgl_saved_bytes(void)
 {
@@ -3339,6 +3361,8 @@ const char *hostgl_blocker(void) { return NULL; }
 void hostgl_before_hibernate(void) {}
 void hostgl_after_hibernate(void) {}
 void hostgl_after_resume(void) {}
+void hostgl_before_restore(void) {}
+int hostgl_live_contexts(void) { return 0; }
 size_t hostgl_saved_bytes(void) { return 0; }
 int hostgl_display_lists(void) { return 0; }
 const ppc_export gl_exports[] = { { "", NULL } };

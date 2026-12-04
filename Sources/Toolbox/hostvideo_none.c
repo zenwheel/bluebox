@@ -18,6 +18,7 @@ bool hostvideo_decode(hostvideo_dec *d, const uint8_t *data, size_t len, uint8_t
     return false;
 }
 void hostvideo_close(hostvideo_dec *d) { (void)d; }
+int hostvideo_live(void) { return 0; }
 
 bool hostaudio_supported(uint32_t format) { return (void)format, false; }
 hostaudio_dec *hostaudio_open(uint32_t format, int channels, double rate, const uint8_t *cookie, size_t cookie_len)

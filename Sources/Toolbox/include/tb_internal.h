@@ -343,6 +343,7 @@ void sharedheap_unlock(void);
 /* Translations of code other runs changed there dropped (sharedheap.c). */
 void sharedheap_poll(void);
 void sharedheap_reset(void);
+void sharedheap_before_restore(void); /* a save point put back: the run stops sharing */
 gaddr sharedheap_new_ptr(uint32_t size, bool clear);
 gaddr sharedheap_new_handle(uint32_t size, bool clear);
 bool sharedheap_for_program_trap(uint16_t trap);
@@ -661,6 +662,8 @@ void wmhold_drop(gaddr w);
 void wmhold_moved(int dh, int dv);
 void wmhold_settle(void);
 void wmhold_poll(void);
+void wmhold_before_restore(void); /* a save point put back: what was kept is forgotten */
+int wmhold_stores_kept(void);     /* tests */
 void display_hold_release(void);
 /* Between BeginUpdate and EndUpdate (wm.c). */
 bool wm_in_update(void);
@@ -1733,6 +1736,8 @@ void speech_after_resume(void);
 void sound_before_restore(void);
 void speech_before_restore(void);
 void qt_movies_before_restore(void);
+void qt_vdecs_before_restore(void); /* qt_codec.c: the host's video decoders closed */
+void aem_before_restore(void); /* the replies owed for its events: none is coming */
 void sound_input_after_resume(void);
 /* The network after resuming (reattach.c, network_after_resume): each
  * part's own; and for the tests, the end of the process that hibernated

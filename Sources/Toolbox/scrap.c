@@ -31,7 +31,8 @@ BB_HOST static void *clipboard_ctx;
  * a snapshot to free under it); and the handler the scrap goes out to,
  * once changed (scrap_changed). */
 BB_HOST static uint8_t *incoming_scrap;
-/* RTF from the host, waiting like the text (which stands in for it). */
+/* RTF from the host, waiting like the text (which stands in for it), in
+ * the host's memory as the scrap is. */
 BB_HOST static uint8_t *incoming_rtf;
 BB_HOST static size_t incoming_rtf_len;
 BB_HOST static uint32_t incoming_scrap_len;
@@ -55,7 +56,7 @@ void machine_set_scrap(const uint8_t *scrap, uint32_t len)
     incoming_scrap_len = len;
     bb_free(incoming);
     incoming = NULL;
-    bb_free(incoming_rtf);
+    bb_host_free(incoming_rtf);
     incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
 }
@@ -73,7 +74,7 @@ void machine_set_clipboard_text(const char *utf8)
     incoming = bb_strdup(utf8 ? utf8 : "");
     bb_host_free(incoming_scrap);
     incoming_scrap = NULL;
-    bb_free(incoming_rtf);
+    bb_host_free(incoming_rtf);
     incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
 }
@@ -82,7 +83,7 @@ void machine_set_clipboard_rtf(const uint8_t *rtf, size_t len, const char *plain
 {
     machine_set_clipboard_text(plain_utf8);
     pthread_mutex_lock(&lock);
-    incoming_rtf = bb_malloc(len ? len : 1, BB_BYTES);
+    incoming_rtf = bb_host_malloc(len ? len : 1);
     if (incoming_rtf && len)
         memcpy(incoming_rtf, rtf, len);
     incoming_rtf_len = incoming_rtf ? len : 0;
@@ -176,7 +177,7 @@ static void import_host(void)
     }
     bb_free(styled);
     bb_free(styl);
-    bb_free(rtf);
+    bb_host_free(rtf);
     if (!text)
         return;
     size_t n = strlen(text);

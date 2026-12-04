@@ -133,6 +133,28 @@ bool sharedheap_unused_unlink(const char *folder)
     return alone;
 }
 
+/* A save point about to be put back in this process: the restore writes
+ * the save point's copy of the region over it, which here is every
+ * sharing run's heap.  So this run leaves the sharing first, as a resumed
+ * run has left it, keeping what the heap holds now as its own (should the
+ * restore fail, it goes on with it). */
+void sharedheap_before_restore(void)
+{
+    if (!on)
+        return;
+    uint8_t *now = bb_host_malloc(SHARED_SIZE);
+    if (now) {
+        sharedheap_lock();
+        memcpy(now, gptr(SHARED_BASE), SHARED_SIZE);
+        sharedheap_unlock();
+    }
+    sharedheap_reset();
+    if (now)
+        memcpy(gptr(SHARED_BASE), now, SHARED_SIZE);
+    bb_host_free(now);
+    LOGF(LOG_MEM, "shared system heap: left for a save point put back (the run's own now)\n");
+}
+
 bool sharedheap_on(void) { return on; }
 bool sharedheap_contains(gaddr a) { return on && a >= SHARED_ZONE && a < SHARED_BASE + SHARED_SIZE; }
 gaddr shared_heap_zone(void) { return on ? SHARED_ZONE : 0; }

@@ -233,6 +233,10 @@ bool hostvideo_supported(uint32_t format)
     return ok;
 }
 
+static _Atomic int live;
+
+int hostvideo_live(void) { return live; }
+
 hostvideo_dec *hostvideo_open(uint32_t format, int width, int height, const uint8_t *desc, size_t desc_len)
 {
     if (!hostvideo_supported(format) || width <= 0 || height <= 0)
@@ -240,6 +244,7 @@ hostvideo_dec *hostvideo_open(uint32_t format, int width, int height, const uint
     hostvideo_dec *d = bb_host_calloc(1, sizeof *d);
     if (!d)
         return NULL;
+    live++;
     d->format = format;
     d->w = width;
     d->h = height;
@@ -296,6 +301,7 @@ void hostvideo_close(hostvideo_dec *d)
     }
     if (d->desc)
         CFRelease(d->desc);
+    live--;
     bb_host_free(d);
 }
 
