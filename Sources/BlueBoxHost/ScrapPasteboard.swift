@@ -138,7 +138,7 @@ public enum ScrapPasteboard {
         var out: UnsafeMutablePointer<UInt8>?
         var len = 0
         guard machine_pict_from_rgba(pixels, Int32(w), Int32(h), &out, &len), let out else { return nil }
-        defer { bb_free(out) }
+        defer { bb_host_free(out) }
         return Data(bytes: out, count: len)
     }
 }

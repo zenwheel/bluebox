@@ -1436,7 +1436,7 @@ bool machine_pict_from_rgba(const uint8_t *rgba, int w, int h, uint8_t **pict, s
     if (!rgba || w <= 0 || h <= 0 || w > 8192 || h > 8192)
         return false;
     size_t row = (size_t)w * 4, n = 10 + 4 + 26 + 12 + 2 + 50 + 18 + row * (size_t)h + 2;
-    uint8_t *p = bb_calloc(1, n, BB_BYTES), *q = p;
+    uint8_t *p = bb_host_calloc(1, n), *q = p;
 #define W16(v) (q[0] = (uint8_t)((v) >> 8), q[1] = (uint8_t)(v), q += 2)
 #define W32(v) (W16((uint32_t)(v) >> 16), W16((uint32_t)(v)&0xFFFF))
 #define RECT() (W16(0), W16(0), W16(h), W16(w))

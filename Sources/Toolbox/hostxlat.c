@@ -694,7 +694,7 @@ static int32_t translate(int32_t refnum, gaddr src, uint32_t sfmt, gaddr dst, ui
                 out = bb_calloc(1, 512 + plen, BB_BYTES); /* a PICT file's 512 bytes before the picture */
                 memcpy(out + 512, pict, plen);
                 r = fm_write_data(dpath, out, 512 + plen);
-                bb_free(pict);
+                bb_host_free(pict);
             }
             bb_host_free(rgba);
         }

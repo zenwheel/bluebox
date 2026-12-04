@@ -46,8 +46,11 @@ void machine_set_scrap_handler(machine_scrap_fn fn, void *ctx)
     scrap_ctx = ctx;
 }
 
+/* Each from a thread of the host's: what it reads and frees of the saved
+ * incoming text is held from a restore (bb_hold_begin). */
 void machine_set_scrap(const uint8_t *scrap, uint32_t len)
 {
+    bb_hold_begin();
     pthread_mutex_lock(&lock);
     bb_host_free(incoming_scrap);
     incoming_scrap = bb_host_malloc(len ? len : 1);
@@ -59,6 +62,7 @@ void machine_set_scrap(const uint8_t *scrap, uint32_t len)
     bb_host_free(incoming_rtf);
     incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
+    bb_hold_end();
 }
 
 void machine_set_clipboard_handler(machine_clipboard_fn fn, void *ctx)
@@ -69,6 +73,7 @@ void machine_set_clipboard_handler(machine_clipboard_fn fn, void *ctx)
 
 void machine_set_clipboard_text(const char *utf8)
 {
+    bb_hold_begin();
     pthread_mutex_lock(&lock);
     bb_free(incoming);
     incoming = bb_strdup(utf8 ? utf8 : "");
@@ -77,6 +82,7 @@ void machine_set_clipboard_text(const char *utf8)
     bb_host_free(incoming_rtf);
     incoming_rtf = NULL;
     pthread_mutex_unlock(&lock);
+    bb_hold_end();
 }
 
 void machine_set_clipboard_rtf(const uint8_t *rtf, size_t len, const char *plain_utf8)

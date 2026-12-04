@@ -99,6 +99,23 @@ bb_block *bb_blocks_detach(void);
 void bb_blocks_keep(bb_block **list, bb_block *b);
 void bb_blocks_release(bb_block *list);
 
+/* Holding tracked blocks on a thread other than the machine's.  A restore
+ * (hibernate.c) frees every block the snapshot does not have and makes
+ * the list again: a block another thread (the host's interface, a queue
+ * of Grand Central Dispatch's, a socket's listener) is between allocating
+ * and freeing, or a saved static it is between reading and writing, would
+ * be freed under it.  Such a thread does that work between bb_hold_begin
+ * and bb_hold_end (they nest), and never waits there for the machine's
+ * thread; a restore runs between bb_restore_begin and bb_restore_end, which
+ * waits for every other thread's hold to end, and a hold begun meanwhile
+ * waits for the restore to end.  The restoring thread's own holds go on. */
+void bb_hold_begin(void);
+void bb_hold_end(void);
+void bb_restore_begin(void);
+void bb_restore_end(void);
+/* Threads inside a hold now (tests). */
+int bb_holders(void);
+
 /* Memory a snapshot saves that is not a block: the guest's address space.
  * A fresh process registers the same names again; a restore copies each
  * region's bytes into the new one and moves the pointers into it. */

@@ -93,7 +93,7 @@ void as_record_sent(gaddr evt, int32_t send_mode)
         uint8_t *reply = NULL;
         uint32_t rlen = 0;
         machine_ae_send(pid, sig, data, len, kAENoReply, 0, &reply, &rlen);
-        bb_free(reply);
+        bb_host_free(reply);
     }
     closedir(d);
     bb_free(data);
@@ -249,7 +249,7 @@ static void notify_runs(uint32_t id)
         uint8_t *reply = NULL;
         uint32_t rlen = 0;
         machine_ae_send(runs[i].pid, runs[i].signature, data, len, kAENoReply, 0, &reply, &rlen);
-        bb_free(reply);
+        bb_host_free(reply);
     }
     bb_free(data);
 }

@@ -29,6 +29,9 @@
  * turn comes, which answers the call it waited in (noErr, as it would
  * have) and goes on with the entry routine's call where the hibernated
  * process's left it.  A thread that never ran starts as any new one.
+ * A restore in the same process (a save point put back) ends the host
+ * threads of the timeline it leaves behind, as a disposed-of thread's
+ * waiting one is ended: woken, each leaves from where it waited.
  */
 #include <pthread.h>
 #include <setjmp.h>
@@ -72,6 +75,7 @@ typedef struct {
     pthread_cond_t cv;
     bool run;
     bool started;
+    bool quit;     /* its guest thread is gone: it leaves when woken, touching nothing */
     jmp_buf top;   /* where a thread that disposes of itself leaves from */
 } host_thread;
 
@@ -116,9 +120,13 @@ static int pool[3]; /* premade threads by style */
 BB_HOST static pthread_mutex_t baton = PTHREAD_MUTEX_INITIALIZER;
 BB_HOST static host_thread app_host;
 /* Each thread's host thread, by its index: the host's memory, never
- * saved, and never freed (a host thread whose guest thread was disposed
- * of while it waited waits on it for good). */
+ * saved.  One whose guest thread is gone while it waits (disposed of by
+ * another thread, or left behind by a restore) is told to leave (end_host)
+ * and frees its record as it goes. */
 BB_HOST static host_thread *hosts[MAX_THREADS];
+/* The host threads started and not yet gone, and their going told. */
+BB_HOST static int hosts_running;
+BB_HOST static pthread_cond_t host_gone = PTHREAD_COND_INITIALIZER;
 /* Each thread that waited at its own level in the process that hibernated,
  * until its first turn in this one. */
 BB_HOST static bool resumed[MAX_THREADS];
@@ -135,6 +143,65 @@ static host_thread *new_host(void)
         pthread_cond_init(&h->cv, NULL);
     return h;
 }
+
+static void free_host(host_thread *h)
+{
+    pthread_cond_destroy(&h->cv);
+    bb_host_free(h);
+}
+
+/* With the baton's lock held: a host thread whose guest thread is gone,
+ * waiting (never running: only the current thread runs) or never started,
+ * goes.  Woken, it leaves from where it waited without running anything
+ * more of the guest's, and frees its record. */
+static void end_host(host_thread *h)
+{
+    if (!h || h == &app_host)
+        return;
+    if (!h->started) {
+        free_host(h);
+        return;
+    }
+    h->quit = true;
+    pthread_cond_signal(&h->cv);
+}
+
+/* A host thread told to leave, woken (with the baton's lock held): to
+ * host_main's top, which lets it go. */
+static void leave_if_ended(host_thread *h)
+{
+    if (h->quit) {
+        pthread_mutex_unlock(&baton);
+        longjmp(h->top, 2);
+    }
+}
+
+/* The host threads of the threads this process had, left behind by a
+ * restore in it (a save point put back, or a snapshot resumed in the tests'
+ * process) or by a machine started again: each waits for a turn that will
+ * not come.  They leave (end_host) and are gone before the machine goes
+ * on, so none wakes into the timeline put back nor stays for good.  (The
+ * running thread is this one: the application's, at a safe point.) */
+static void end_hosts_left_behind(void)
+{
+    pthread_mutex_lock(&baton);
+    for (int i = 1; i < MAX_THREADS; i++)
+        if (i != current) {
+            end_host(hosts[i]);
+            hosts[i] = NULL;
+        }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 5;
+    while (hosts_running > (current != 0))
+        if (pthread_cond_timedwait(&host_gone, &baton, &until)) {
+            LOGF(LOG_IDLE, "threads: %d host thread%s left behind still there\n", hosts_running,
+                 hosts_running == 1 ? "" : "s");
+            break;
+        }
+    pthread_mutex_unlock(&baton);
+}
+
 static void (*main_pump)(void);
 static gaddr scheduler, dbg_new, dbg_dispose, dbg_schedule; /* the custom scheduler, the debugger's procs */
 
@@ -142,8 +209,6 @@ void machine_set_main_thread_pump(void (*fn)(void)) { main_pump = fn; }
 
 static void free_thread(thread *t)
 {
-    /* A host thread still waiting (its guest thread never finished) keeps
-     * its record: it is never told to go on. */
     if (t->ctx)
         bb_free(t->ctx);
     t->ctx = NULL;
@@ -153,6 +218,7 @@ void threads_reset(void)
 {
     for (int i = 1; i < MAX_THREADS; i++)
         free_thread(&threads[i]);
+    end_hosts_left_behind(); /* a machine before this one's */
     memset(threads, 0, sizeof threads);
     if (!app_host.started) {
         pthread_cond_init(&app_host.cv, NULL);
@@ -412,11 +478,22 @@ const char *threads_blocker(void)
     return NULL;
 }
 
+/* The Thread Manager's host threads running (started and not gone), for
+ * the tests. */
+int threads_host_running(void)
+{
+    pthread_mutex_lock(&baton);
+    int n = hosts_running;
+    pthread_mutex_unlock(&baton);
+    return n;
+}
+
 void threads_after_resume(void)
 {
     /* Each thread that waited in the process that hibernated, and each
-     * that never ran, gets a host thread of its own when its turn comes
-     * (the process's own host threads, if it is the one, wait for good). */
+     * that never ran, gets a host thread of its own when its turn comes;
+     * this process's own leave first. */
+    end_hosts_left_behind();
     app_host.run = true; /* the application's thread runs */
     hosts[0] = &app_host;
     for (int i = 1; i < MAX_THREADS; i++) {
@@ -488,13 +565,13 @@ void machine_serve_main_thread(void)
 static void wait_turn(host_thread *h)
 {
     bool serve = main_pump && on_main_thread();
-    while (!h->run) {
+    while (!h->run && !h->quit) {
         if (serve) {
             /* Pumped every 2 ms, but woken at once when its turn comes. */
             pthread_mutex_unlock(&baton);
             main_pump();
             pthread_mutex_lock(&baton);
-            if (h->run)
+            if (h->run || h->quit)
                 break;
             struct timespec until;
             clock_gettime(CLOCK_REALTIME, &until);
@@ -547,12 +624,16 @@ static void switch_to(int to, bool leaving)
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&h->th, &attr, host_main, t) != 0)
             cpu_halt(g_cpu, "Thread Manager: no host thread for thread %u", t->id);
+        else
+            hosts_running++;
         pthread_attr_destroy(&attr);
     } else {
         pthread_cond_signal(&h->cv);
     }
-    if (!leaving)
+    if (!leaving) {
         wait_turn(mine);
+        leave_if_ended(mine);
+    }
     pthread_mutex_unlock(&baton);
     /* The application's thread, going on because another was set aside
      * for a drain: its call is made again once the machine goes on. */
@@ -615,13 +696,14 @@ static int successor(int i)
 static void *host_main(void *arg)
 {
     thread *t = arg;
-    host_thread *h = hosts[t - threads];
-    pthread_mutex_lock(&baton);
-    wait_turn(h);
-    pthread_mutex_unlock(&baton);
     int i = (int)(t - threads);
-    gaddr stack = t->stack;
-    if (!setjmp(h->top)) {
+    pthread_mutex_lock(&baton);
+    host_thread *h = hosts[i];
+    wait_turn(h);
+    bool quit = h->quit;
+    pthread_mutex_unlock(&baton);
+    gaddr stack = quit ? 0 : t->stack;
+    if (!quit && !setjmp(h->top)) {
         cpu68k *c = g_cpu;
         uint32_t result;
         if (resumed[i]) {
@@ -642,11 +724,21 @@ static void *host_main(void *arg)
         }
     }
     /* Ended by its entry routine's return, by disposing of itself, or by
-     * the machine stopping. */
-    if (stack && !g_cpu->halted)
-        tb_DisposePtr(stack);
-    free_thread(&threads[i]);
-    switch_to(successor(i), true);
+     * the machine stopping; or told to leave (its guest thread gone, its
+     * machine perhaps replaced): nothing of the guest's is touched. */
+    if (!h->quit) {
+        if (stack && !g_cpu->halted)
+            tb_DisposePtr(stack);
+        free_thread(&threads[i]);
+        switch_to(successor(i), true);
+    }
+    pthread_mutex_lock(&baton);
+    if (hosts[i] == h)
+        hosts[i] = NULL;
+    free_host(h);
+    hosts_running--;
+    pthread_cond_broadcast(&host_gone);
+    pthread_mutex_unlock(&baton);
     return NULL;
 }
 
@@ -759,10 +851,8 @@ int16_t tb_NewThread(int32_t style, gaddr entry, gaddr param, int32_t stack_size
         if (stack)
             tb_DisposePtr(stack);
         bb_free(x);
-        if (h) {
-            pthread_cond_destroy(&h->cv);
-            bb_host_free(h);
-        }
+        if (h)
+            free_host(h);
         return memFullErr;
     }
     hosts[i] = h;
@@ -860,7 +950,11 @@ int16_t tb_DisposeThread(int32_t id, gaddr result, int8_t recycle)
         pool[style]++;
     if (i == current)          /* a thread ending itself does not return: */
         longjmp(hosts[i]->top, 1); /* its host thread leaves */
-    /* Another thread: its host thread waits for good. */
+    /* Another thread: its host thread, waiting, leaves. */
+    pthread_mutex_lock(&baton);
+    end_host(hosts[i]);
+    hosts[i] = NULL;
+    pthread_mutex_unlock(&baton);
     if (threads[i].stack)
         tb_DisposePtr(threads[i].stack);
     free_thread(&threads[i]);

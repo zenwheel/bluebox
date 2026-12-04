@@ -1154,7 +1154,9 @@ void machine_set_scrap(const uint8_t *scrap, uint32_t len);
  * (UTF-8, may be NULL) stands in when the RTF gives nothing. */
 void machine_set_clipboard_rtf(const uint8_t *rtf, size_t len, const char *plain_utf8);
 /* A picture for the scrap from the host's image: a version 2 'PICT' of the
- * pixels (RGBA, w by h) as direct bits; *pict bb_malloc'd. */
+ * pixels (RGBA, w by h) as direct bits; *pict in the host's memory (a
+ * thread of the host's makes and keeps it, across any restore:
+ * bb_host_free it). */
 bool machine_pict_from_rgba(const uint8_t *rgba, int w, int h, uint8_t **pict, size_t *len);
 /* The app went to the background or came back (suspend/resume events);
  * convert_clipboard tells it to read the clipboard again. */
@@ -1367,8 +1369,8 @@ typedef bool (*machine_drag_out_fn)(const machine_drag_export *drag, void *ctx);
 void machine_set_drag_out_handler(machine_drag_out_fn fn, void *ctx);
 bool machine_drag_out_tracking(void);
 void machine_drag_out_pointer(bool outside);
-/* A representation's data (*data malloc'd; IMAGE: width * height * 4
- * bytes of RGBA).  PROMISED_FILE: folder is where the file is to go (the
+/* A representation's data (*data in the host's memory, bb_host_free it;
+ * IMAGE: width * height * 4 bytes of RGBA).  PROMISED_FILE: folder is where the file is to go (the
  * drop location the sender sees), and *data the path it wrote.  False if
  * the sender could not give it, or the drag is over. */
 typedef struct {

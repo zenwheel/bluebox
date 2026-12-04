@@ -12,6 +12,8 @@ import Toolbox
 nonisolated(unsafe) private var savePointSteps: [(action: Int32, at: UInt64)] = []
 /// The replies a host sender heard (the handler is a C function).
 nonisolated(unsafe) private var restoreReplies: [Int16] = []
+/// What the host was told to show and withdraw (the handler is a C function).
+nonisolated(unsafe) private var restoreNotices: [(id: Int32, text: String)] = []
 
 extension BlueBox {
     /// Save points (reattach.c, SavePoint.swift): a snapshot taken while the
@@ -280,6 +282,131 @@ extension BlueBox {
             let shared = try Data(contentsOf: URL(fileURLWithPath: folder + "/shared-heap"))
             let at = Int(p - 0xE000_0000)
             #expect(Array(shared[at..<at + 4]) == Array("next".utf8)) // the others' heap as they left it
+        }
+
+        /// The Thread Manager's host threads of the timeline left behind,
+        /// each waiting for a turn that will not come, leave at a restore
+        /// (they waited for good); the save point's thread goes on, on a
+        /// new one.
+        @Test func abandonedThreadsHostThreadsLeave() {
+            launchTestApp()
+            func hi(_ v: UInt32) -> UInt16 { UInt16(v >> 16) }
+            func lo(_ v: UInt32) -> UInt16 { UInt16(v & 0xFFFF) }
+            let vars = ptr(8) // result (word), count
+            let yieldCall: [UInt16] = [0x4267, 0x42A7, 0x303C, 0x0205, 0xABF2] // YieldToThread(kNoThreadID)
+            let back = UInt16(yieldCall.count * 2)
+            // pascal entry: loop { count += 1; result := YieldToThread(0) }
+            let entry = code([0x52B9, hi(vars + 4), lo(vars + 4)] + yieldCall
+                + [0x33DF, hi(vars), lo(vars), 0x6000 | (0xF2 - back)])
+            let made = ptr(4)
+            #expect(tb_NewThread(1, entry, 0, 0, 0, 0, made) == 0)
+            // the program: loop { _SystemTask; YieldToThread(0) }
+            _ = start([0xA9B4] + yieldCall + [0x548F, 0x6000 | (0xFA - back)])
+            _ = machine_run(200_000)
+            #expect(threads_host_running() == 1)
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            #expect(tb_NewThread(1, entry, 0, 0, 0, 0, made) == 0) // another, after the save point
+            _ = machine_run(200_000)
+            #expect(threads_host_running() == 2)
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(threads_host_running() == 0)
+            let count = rd32(vars + 4)
+            _ = machine_run(200_000)
+            #expect(rd32(vars + 4) > count) // the save point's thread goes on
+            #expect(threads_host_running() == 1)
+        }
+
+        /// A thread of the host's setting the clipboard and sending Apple
+        /// events while save points are put back over and over: each
+        /// restore waits for what that thread holds (bb_hold_begin), and
+        /// the thread waits for the restore, so no block is freed under
+        /// it (without, the waiting text read before a restore was freed
+        /// again after it, or a block was linked into the list the restore
+        /// was making: a crash or a damaged heap within a few restores).
+        @Test func aHostThreadHoldsNoBlockARestoreFrees() {
+            launchTestApp()
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            final class Flag: @unchecked Sendable {
+                let lock = NSLock()
+                var stop = false, sent = 0
+                var stopped: Bool { lock.withLock { stop } }
+            }
+            let flag = Flag(), done = DispatchSemaphore(value: 0)
+            Thread {
+                var i = 0
+                while !flag.stopped {
+                    machine_set_clipboard_text("text \(i) from the host, long enough to need a block of its own")
+                    if i % 4 == 0 { machine_send_open_application() }
+                    i += 1
+                }
+                flag.lock.withLock { flag.sent = i }
+                done.signal()
+            }.start()
+            var err = [CChar](repeating: 0, count: 256)
+            for _ in 0..<40 {
+                _ = machine_run(20_000)
+                park()
+                #expect(machine_savepoint_restore(snap, len, nil, &err, err.count),
+                        Comment(rawValue: String(cString: err)))
+                machine_drain_end()
+            }
+            flag.lock.withLock { flag.stop = true }
+            done.wait()
+            #expect(flag.sent > 0)
+            #expect(bb_holders() == 0)
+            machine_set_clipboard_text("done")
+            let h = tb_NewHandle(0, false, false), off = tb_NewPtr(4, false, true)
+            #expect(tb_GetScrap(h, Int32(bitPattern: 0x5445_5854), off) == 4)
+            #expect((0..<4).map { rd8(rd32(h) + UInt32($0)) } == Array("done".utf8))
+        }
+
+        /// The notices the host shows that the timeline left behind posted
+        /// are withdrawn at a restore (a Notification Manager request
+        /// installed after the save point, a notice of our own), and a
+        /// request the save point has that was removed after it is shown
+        /// again; one shown before the save point and still shown stays.
+        @Test func noticesPostedAfterTheSavePointAreWithdrawn() {
+            launchTestApp()
+            restoreNotices = []
+            machine_set_notification_handler({ id, text, _, _ in
+                restoreNotices.append((id, text.map { String(cString: $0) } ?? ""))
+            }, nil)
+            defer { machine_set_notification_handler(nil, nil) }
+            func request(_ text: String) -> UInt32 {
+                let nm = ptr(UInt32(NMRec_SIZEOF)), s = ptr(256)
+                wr16(nm + UInt32(NMRec_qType_off), 8)
+                guestPString(text, at: s)
+                wr32(nm + UInt32(NMRec_nmStr_off), s)
+                return nm
+            }
+            let first = request("Before"), kept = request("Kept")
+            #expect(tb_NMInstall(first) == 0 && tb_NMInstall(kept) == 0) // slots 1 and 2
+            _ = start([0xA9B4, 0x60FC]) // _SystemTask; BRA.S loop
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            #expect(tb_NMRemove(first) == 0)               // -1
+            #expect(tb_NMInstall(request("After")) == 0)   // 1 again
+            #expect(tb_NMInstall(request("Later")) == 0)   // 3
+            notify_host(7, "The server closed")            // 1007
+            restoreNotices = []
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(restoreNotices.map(\.id) == [-1, 1, -3, -1007])
+            #expect(restoreNotices.count > 1 && restoreNotices[1].text == "Before")
+            // Put back again: nothing more to take back.
+            restoreNotices = []
+            park()
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(restoreNotices.isEmpty)
         }
 
         /// A video decoder of the host's (VideoToolbox, the image decoders)

@@ -371,7 +371,7 @@ a few, in a window, in the whole screen and rootless:
 | Command-H, Command-Option-H | Hide and Hide Others, unless the program has a Command-H item of its own. |
 | Control-Option-Command-H | Hibernate: save the program to disk and quit; opening it again resumes it where it was. It works when the program hides the menu bar or reads the keyboard itself (a game); when the program can't be saved, an alert says why. |
 | Control-Option-Command-S | Make Save Point: save the program where it is and go on, as a game's quick save. Nothing quits or pauses for more than a moment; its sound plays on and its network connections stay open. "Saved" shows over its window. |
-| Control-Option-Command-R | Restore Save Point: go back to the latest save point at once, in the same windows, without asking, as a game's quick load. Its sound and connections are those of the save point's moment (a connection is over, as after resuming). "Restored" shows over its window. |
+| Control-Option-Command-R | Restore Save Point: go back to the latest save point at once, in the same windows, without asking, as a game's quick load. Its sound and connections are those of the save point's moment (a connection is over, as after resuming), and the notifications it posted after the save point are taken back. "Restored" shows over its window. |
 | Control-Option-Command-D | Break into MacsBug, when the Debug menu is there (see [MacsBug](#macsbug-and-lldb)). |
 
 ### Suspending, hibernating and save points

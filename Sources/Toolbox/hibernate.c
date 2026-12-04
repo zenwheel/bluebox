@@ -1786,6 +1786,22 @@ static const block_span *block_at(const block_index *bi, uintptr_t v)
     return v - s->start <= s->size ? s : NULL;
 }
 
+/* The tracked block a word of the host's sections holds on to, or NULL;
+ * the same at a save's scan and a restore's report.  One past a block's
+ * end is not counted: it is as likely the next block's header (bbmem.c's
+ * own list, its last, points at headers, and the host's malloc may put a
+ * block right after another) as an end pointer, and which a word is would
+ * vary from run to run. */
+static const block_span *host_hold(const block_index *bi, uint64_t v)
+{
+    const block_span *sp = v ? block_at(bi, (uintptr_t)v) : NULL;
+    return sp && v != sp->start + sp->size ? sp : NULL;
+}
+
+/* For the tests: a word of the host's sections they set. */
+BB_HOST static const void *test_hold;
+void hb_scan_test_hold(const void *p) { test_hold = p; }
+
 typedef struct {
     int kind;
     uint32_t target;
@@ -3175,8 +3191,8 @@ static void report_host_holds(bb_block *old)
         for (size_t w = 0; img.host[s] && w < img.host_size[s] / 8; w++) {
             uint64_t v;
             memcpy(&v, img.host[s] + w * 8, 8);
-            const block_span *sp = v ? block_at(&bi, (uintptr_t)v) : NULL;
-            if (!sp || v == sp->start + sp->size) /* (one past its end: perhaps the next block's header) */
+            const block_span *sp = host_hold(&bi, v);
+            if (!sp)
                 continue;
             const bb_block *b = (const bb_block *)sp->start - 1;
             const isym *at = named ? isym_at((uintptr_t)(img.host[s] + w * 8)) : NULL;
@@ -3188,7 +3204,7 @@ static void report_host_holds(bb_block *old)
     bb_host_free(bi.spans);
 }
 
-bool hb_restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stats, char *err, size_t errlen)
+static bool restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stats, char *err, size_t errlen)
 {
     hb_stats local;
     hb_stats *st = stats ? stats : &local;
@@ -3570,6 +3586,16 @@ bool hb_restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stat
     return true;
 }
 
+/* With no other thread holding a tracked block (bb_hold_begin): the list
+ * is made again and the blocks the snapshot has not are freed. */
+bool hb_restore_buffer(const uint8_t *buf, size_t len, int flags, hb_stats *stats, char *err, size_t errlen)
+{
+    bb_restore_begin();
+    bool ok = restore_buffer(buf, len, flags, stats, err, errlen);
+    bb_restore_end();
+    return ok;
+}
+
 bool hb_restore_file(const char *path, int flags, hb_stats *stats, char *err, size_t errlen)
 {
     /* Another build's that does not fit: why, from the file's head. */
@@ -3861,7 +3887,7 @@ hb_scan_result hb_scan(FILE *out, int max, int flags)
         for (size_t w = 0; img.host[s] && w < img.host_size[s] / 8; w++) {
             uint64_t v;
             memcpy(&v, img.host[s] + w * 8, 8);
-            const block_span *sp = v ? block_at(&bi, (uintptr_t)v) : NULL;
+            const block_span *sp = host_hold(&bi, v);
             if (!sp)
                 continue;
             char where[160];

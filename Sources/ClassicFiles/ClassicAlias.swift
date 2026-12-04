@@ -90,6 +90,8 @@ public enum ClassicAlias {
             spec.len = UInt32(r.count)
             var out: UnsafeMutablePointer<UInt8>?
             var len = 0
+            bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+            defer { bb_hold_end() }
             guard rsrc_build(&spec, 1, &out, &len), let out else { return [] }
             defer { bb_free(out) }
             return Array(UnsafeBufferPointer(start: out, count: len))

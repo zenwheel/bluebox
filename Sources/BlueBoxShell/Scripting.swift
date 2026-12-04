@@ -25,6 +25,7 @@
 #if canImport(AppKit)
 import AppKit
 import BlueBoxHost
+import CCore
 import ForkStore
 import Toolbox
 
@@ -107,6 +108,8 @@ struct Unchecked<T>: @unchecked Sendable {
 private func typeAndCreator(_ path: String) -> (type: UInt32, creator: UInt32)? {
     var mf = mac_file()
     var err = [CChar](repeating: 0, count: 256)
+    bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+    defer { bb_hold_end() }
     guard appledouble_read(path, &mf, &err, err.count) else { return nil }
     defer { mac_file_free(&mf) }
     return (mac_file_type(&mf), mac_file_creator(&mf))

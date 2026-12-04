@@ -41,6 +41,8 @@ public struct ClassicFileContents {
         var mf = mac_file()
         var err = [CChar](repeating: 0, count: 256)
         let bytes = Array(whole)
+        bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+        defer { bb_hold_end() }
         guard bytes.withUnsafeBufferPointer({ macbinary_parse($0.baseAddress, $0.count, &mf, &err, err.count) })
         else { return nil }
         defer { mac_file_free(&mf) }

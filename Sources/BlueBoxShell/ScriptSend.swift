@@ -42,7 +42,7 @@ func machineSend(_ target: machine_ae_process, flat: [UInt8], wait: Bool, timeou
     let err = flat.withUnsafeBufferPointer {
         machine_ae_send(target.pid, target.signature, $0.baseAddress, UInt32($0.count), wait ? 3 : 1, timeoutMs, &answer, &len)
     }
-    defer { if let answer { bb_free(answer) } }
+    defer { if let answer { bb_host_free(answer) } }
     return (answer.map { Array(UnsafeBufferPointer(start: $0, count: Int(len))) }, err)
 }
 

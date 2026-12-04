@@ -683,6 +683,27 @@ extension BlueBox {
             #expect(r.in_blocks == 1 && r.in_untyped == 1 && r.in_statics == 0)
         }
 
+        /// A word of the host's sections one past a block's end (as likely
+        /// the next block's header, which bbmem.c's own list points at) is
+        /// not counted as holding the block, as the restore's report does
+        /// not count it: which it is varied from run to run.  Inside the
+        /// block it is.
+        @Test func scanSkipsOnePastABlocksEndInTheHostsSections() {
+            _ = setUp()
+            let block = bb_calloc(1, 32, nil)!
+            defer {
+                hb_scan_test_hold(nil)
+                bb_free(block)
+            }
+            let base = hb_scan(nil, 0, 0).host_to_blocks
+            hb_scan_test_hold(block + 32)
+            #expect(hb_scan(nil, 0, 0).host_to_blocks == base)
+            hb_scan_test_hold(block + 8)
+            #expect(hb_scan(nil, 0, 0).host_to_blocks == base + 1)
+            hb_scan_test_hold(block)
+            #expect(hb_scan(nil, 0, 0).host_to_blocks == base + 1)
+        }
+
         /// scripts/state-check.sh: no state outside the sections, no raw
         /// malloc, the census as the map and the allowlist have it.
         @Test func stateCheckPasses() throws {

@@ -236,13 +236,17 @@ static bool enqueue(pending_ae *e)
 
 static void send_receipts(void);
 
+/* From a thread of the host's as a rule: the event built and queued with
+ * the blocks held from a restore (bb_hold_begin). */
 static void queue_event(uint32_t cls, uint32_t id, const char *const *files, int n, const char *text,
                         machine_ae_reply_fn reply, void *ctx)
 {
+    bb_hold_begin();
     uint32_t len;
     uint8_t *flat = aem_build_flat(cls, id, files, n, text, reply != NULL, &len);
     aem_queue_flat(flat, len, reply, ctx);
     bb_free(flat);
+    bb_hold_end();
 }
 
 void machine_open_documents(const char *const *paths, int n, bool print)
@@ -336,9 +340,20 @@ static void queue_raw(const uint8_t *data, uint32_t len)
     enqueue(&e);
 }
 
+static void queue_flat(const uint8_t *data, uint32_t len, machine_ae_reply_fn reply, void *ctx);
+
 /* An event from another process, flattened (aem_flatten), or a raw
- * high-level event (raw_flatten). */
+ * high-level event (raw_flatten).  Also from the host's threads (its Apple
+ * events, a socket's listener, a reply awaited): the copy made and queued
+ * held from a restore. */
 void aem_queue_flat(const uint8_t *data, uint32_t len, machine_ae_reply_fn reply, void *ctx)
+{
+    bb_hold_begin();
+    queue_flat(data, len, reply, ctx);
+    bb_hold_end();
+}
+
+static void queue_flat(const uint8_t *data, uint32_t len, machine_ae_reply_fn reply, void *ctx)
 {
     if (len >= RAW_HEAD && rd32be(data) == RAW_TAG) {
         queue_raw(data, len);
@@ -2849,7 +2864,7 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
         gaddr rh = unflatten_data(answer, answer_len);
         set_desc(reply, T("aevt"), rh);
     }
-    bb_free(answer);
+    bb_host_free(answer);
     return err;
 }
 
@@ -2897,7 +2912,7 @@ int16_t aem_script_send(gaddr evt, gaddr reply)
     bb_free(data);
     if (answer && reply)
         set_desc(reply, T("aevt"), unflatten_data(answer, answer_len));
-    bb_free(answer);
+    bb_host_free(answer);
     return err;
 }
 
@@ -3340,7 +3355,7 @@ static int16_t post_to_run(const pending_ae *e, uint32_t atype, uint32_t a0, uin
     uint32_t reply_len = 0;
     int16_t err = aem_remote_send(addr, atype, atype == T("psn ") ? 8 : 4, flat, len, kAENoReply, 0, &reply,
                                   &reply_len);
-    bb_free(reply);
+    bb_host_free(reply);
     bb_free(flat);
     return err;
 }
@@ -3455,7 +3470,7 @@ static void send_receipts(void)
         uint32_t len, reply_len;
         uint8_t *flat = raw_flatten(&r, NULL, 0, &len), *reply = NULL;
         machine_ae_send(owed[i].sender_pid, owed[i].sender_sig, flat, len, kAENoReply, 0, &reply, &reply_len);
-        bb_free(reply);
+        bb_host_free(reply);
         bb_free(flat);
     }
 }

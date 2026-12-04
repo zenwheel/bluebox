@@ -112,6 +112,8 @@ public func fileIcons(fork: ResourceFork?, rsrc: UnsafePointer<UInt8>?, length: 
 public func finderBundle(applicationAt path: String) -> FinderBundle {
     var mf = mac_file()
     var err = [CChar](repeating: 0, count: 256)
+    bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+    defer { bb_hold_end() }
     guard appledouble_read(path, &mf, &err, err.count) else { return FinderBundle() }
     defer { mac_file_free(&mf) }
     let fork = ResourceFork(fork: mf.rsrc, length: mf.rsrc_len)

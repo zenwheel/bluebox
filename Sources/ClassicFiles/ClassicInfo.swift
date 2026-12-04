@@ -100,6 +100,8 @@ public struct ClassicMeta: Sendable, Equatable {
     /// is there but not AppleDouble.
     public static func read(_ path: String) -> ClassicMeta? {
         var mf = mac_file()
+        bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+        defer { bb_hold_end() }
         guard appledouble_read_meta(path, &mf) else { return nil }
         defer { mac_file_free(&mf) }
         return ClassicMeta(mf)
@@ -179,6 +181,8 @@ public struct ClassicMeta: Sendable, Equatable {
         return resourceFork.withUnsafeBufferPointer { r -> [UInt8] in
             mf.rsrc = UnsafeMutablePointer(mutating: r.baseAddress)
             mf.rsrc_len = r.count
+            bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+            defer { bb_hold_end() }
             guard let p = appledouble_encode(&mf, &len) else { return [] }
             defer { bb_free(p) }
             return Array(UnsafeBufferPointer(start: p, count: len))

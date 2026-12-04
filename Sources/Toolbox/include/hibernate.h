@@ -85,7 +85,8 @@ bool hb_restore_file(const char *path, int flags, hb_stats *stats, char *err, si
  * block, an integer as wide as a pointer, or bytes no type covers; in a
  * block of bytes, a pointer to a block (only: a file's bytes look like
  * anything).  And each word of the host's sections pointing into a tracked
- * block (which a restore frees).  Also each field the map knows that holds
+ * block (which a restore frees; one past a block's end, perhaps the next
+ * block's header, not counted).  Also each field the map knows that holds
  * the host's memory (a library's handle or object, Swift's memory), which
  * a snapshot carries only within the process: what resuming must make
  * again.  HB_SCAN_ALL_WORDS looks at every word
@@ -97,6 +98,8 @@ typedef struct hb_scan_result {
 } hb_scan_result;
 enum { HB_SCAN_ALL_WORDS = 1 << 0 };
 hb_scan_result hb_scan(FILE *out, int max, int flags);
+/* For the tests: a word of the host's sections holding p (NULL: none). */
+void hb_scan_test_hold(const void *p);
 
 /* The differences between two snapshots this binary wrote, each described
  * (a static by name, a block by number and type, a page of the guest's

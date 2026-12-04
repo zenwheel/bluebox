@@ -51,6 +51,28 @@ extension BlueBox {
             #expect(tb_GetCurrentThread(state) == 0 && rd32(state) == 2) // back in the application thread
         }
 
+        /// A thread disposed of by another while it waits has its host
+        /// thread leave, rather than wait for good.
+        @Test func aDisposedWaitingThreadsHostThreadLeaves() {
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            let made = tb_NewPtr(4, false, true)
+            let entry = code(yield + [0x60F2]) // loop { YieldToAnyThread }
+            let app = code(
+                [0x4267, 0x2F3C, 0, 1, 0x4879, hi(entry), lo(entry), 0x42A7, 0x42A7, 0x42A7,
+                 0x42A7, 0x4879, hi(made), lo(made),
+                 0x303C, 0x0E03, 0xABF2, 0x548F] // NewThread(cooperative, entry, nil, 0, 0, nil, &made)
+                    + yield // the thread runs to its yield
+                    + [0x4E75])
+            #expect(threads_host_running() == 0) // none left from another machine
+            guest_call(app)
+            #expect(threads_host_running() == 1)
+            #expect(tb_DisposeThread(Int32(bitPattern: rd32(made)), 0, 0) == 0)
+            let until = Date().addingTimeInterval(5)
+            while threads_host_running() != 0 && Date() < until { usleep(1000) }
+            #expect(threads_host_running() == 0)
+        }
+
         /// With no other thread ready, yielding returns to the caller at once.
         @Test func yieldingAloneReturns() {
             let stack = tb_NewPtr(65536, false, true)

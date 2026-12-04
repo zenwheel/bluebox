@@ -322,6 +322,7 @@ bool machine_savepoint_restore(const uint8_t *buf, size_t len, int *differences,
     machine_resume_clock(saved.time_ns, machine_wall_clock(), (int64_t)time(NULL) - saved.wall);
     hibernate_reattach_host();
     events_after_savepoint_restore();
+    notify_after_savepoint_restore(); /* the notices of the timeline left behind withdrawn */
     int back = files_after_savepoint_restore();
     if (events_host_attached()) {
         /* The host takes the windows, the menu bar and the cursor afresh. */
@@ -369,7 +370,7 @@ void hibernate_reattach_host(void)
     aem_after_resume();
     aem_suspended_after_resume();
     display_after_resume();
-    threads_after_resume(); /* their host threads, made again when their turns come */
+    threads_after_resume(); /* their host threads, made again when their turns come; this process's gone */
     cfm_after_resume();
     sound_after_resume();   /* the host told again what it had not played yet */
     speech_after_resume();  /* an utterance being spoken is over */

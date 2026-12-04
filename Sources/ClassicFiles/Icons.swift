@@ -39,6 +39,8 @@ public struct ResourceFork {
         guard let fork, length > 0 else { return nil }
         var idx = rsrc_index()
         var err = [CChar](repeating: 0, count: 256)
+        bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+        defer { bb_hold_end() }
         guard rsrc_parse(fork, length, &idx, &err, err.count) else { return nil }
         defer { rsrc_index_free(&idx) }
         for i in 0..<idx.count {

@@ -1546,6 +1546,16 @@ static void out_serve(uint32_t ref)
     bool ok = convert(ref, item, kind, folder, &result);
     tb_SetPort(saved);
     bb_free(folder);
+    if (result.data) {
+        /* The host's thread keeps it, across any restore: in its memory. */
+        size_t n = kind == MACHINE_FLAVOR_IMAGE ? (size_t)result.width * (size_t)result.height * 4 : result.size;
+        uint8_t *mine = bb_host_malloc(n ? n : 1);
+        if (mine)
+            memcpy(mine, result.data, n);
+        bb_free(result.data);
+        result.data = mine;
+        ok = ok && mine;
+    }
     pthread_mutex_lock(&out_lock);
     out_req.result = result;
     out_req.ok = ok;
@@ -1565,7 +1575,12 @@ bool machine_drag_out_data(int item, int kind, const char *folder, machine_drag_
         out_req.pending = true;
         out_req.item = item;
         out_req.kind = kind;
-        out_req.folder = folder ? bb_strdup(folder) : NULL;
+        if (folder) { /* the host's thread's, as the result is */
+            size_t n = strlen(folder) + 1;
+            out_req.folder = bb_host_malloc(n);
+            if (out_req.folder)
+                memcpy(out_req.folder, folder, n);
+        }
         pthread_mutex_unlock(&out_lock);
         ev_wake();
         pthread_mutex_lock(&out_lock);
@@ -1591,7 +1606,7 @@ bool machine_drag_out_data(int item, int kind, const char *folder, machine_drag_
             ok = out_req.ok;
             *out = out_req.result;
         }
-        bb_free(out_req.folder);
+        bb_host_free(out_req.folder);
         memset(&out_req, 0, sizeof out_req);
     }
     pthread_mutex_unlock(&out_lock);

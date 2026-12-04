@@ -16,6 +16,7 @@
 // is out of date (regenerate: bluebox compat-matrix --markdown >
 // docs/OPTIONS.md).
 
+import CCore
 import Foundation
 import ForkStore
 
@@ -688,6 +689,8 @@ public struct ProgramIdentity: Sendable, Equatable {
     public init?(path: String) {
         var mf = mac_file()
         var err = [CChar](repeating: 0, count: 256)
+        bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+        defer { bb_hold_end() }
         guard appledouble_read(path, &mf, &err, err.count) else { return nil }
         defer { mac_file_free(&mf) }
         creator = mac_file_creator(&mf)
@@ -836,6 +839,8 @@ func programVersion(fork: UnsafePointer<UInt8>?, length: Int) -> UInt16? {
     guard let fork, length > 0 else { return nil }
     var idx = rsrc_index()
     var err = [CChar](repeating: 0, count: 256)
+    bb_hold_begin() // its tracked blocks, held from a restore on the machine's thread
+    defer { bb_hold_end() }
     guard rsrc_parse(fork, length, &idx, &err, err.count) else { return nil }
     defer { rsrc_index_free(&idx) }
     for i in 0..<idx.count where idx.entries[i].type == 0x7665_7273 && idx.entries[i].id == 1 {

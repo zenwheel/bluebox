@@ -4,12 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <pthread.h>
+
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #include <os/lock.h>
 #else
 #include <malloc.h>
-#include <pthread.h>
 #endif
 
 /* The allocator is the host's: its list and lock are not saved (a restore
@@ -270,6 +271,69 @@ void bb_blocks_release(bb_block *list)
         free(list);
         list = next;
     }
+}
+
+/* ---- Holding blocks on another thread ---- */
+
+BB_HOST static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+BB_HOST static pthread_cond_t gate_cv = PTHREAD_COND_INITIALIZER;
+BB_HOST static int holders;   /* threads inside a hold */
+BB_HOST static int restoring; /* the restoring thread's depth */
+BB_HOST static pthread_t restorer;
+static _Thread_local int hold_depth; /* this thread's holds, nested */
+
+void bb_hold_begin(void)
+{
+    if (hold_depth++)
+        return;
+    pthread_mutex_lock(&gate);
+    while (restoring && !pthread_equal(restorer, pthread_self()))
+        pthread_cond_wait(&gate_cv, &gate);
+    holders++;
+    pthread_mutex_unlock(&gate);
+}
+
+void bb_hold_end(void)
+{
+    if (--hold_depth)
+        return;
+    pthread_mutex_lock(&gate);
+    holders--;
+    pthread_cond_broadcast(&gate_cv);
+    pthread_mutex_unlock(&gate);
+}
+
+void bb_restore_begin(void)
+{
+    pthread_mutex_lock(&gate);
+    if (restoring && pthread_equal(restorer, pthread_self())) {
+        restoring++;
+        pthread_mutex_unlock(&gate);
+        return;
+    }
+    while (restoring)
+        pthread_cond_wait(&gate_cv, &gate);
+    restoring = 1;
+    restorer = pthread_self();
+    while (holders > (hold_depth > 0)) /* this thread's own hold goes on */
+        pthread_cond_wait(&gate_cv, &gate);
+    pthread_mutex_unlock(&gate);
+}
+
+void bb_restore_end(void)
+{
+    pthread_mutex_lock(&gate);
+    if (--restoring == 0)
+        pthread_cond_broadcast(&gate_cv);
+    pthread_mutex_unlock(&gate);
+}
+
+int bb_holders(void)
+{
+    pthread_mutex_lock(&gate);
+    int n = holders;
+    pthread_mutex_unlock(&gate);
+    return n;
 }
 
 /* ---- Regions ---- */

@@ -182,7 +182,8 @@ static bool send_message(int fd, uint32_t word, const uint8_t *data, uint32_t le
     return write_all(fd, head, 8) && (!len || write_all(fd, data, len));
 }
 
-/* A message: its word, and its data (malloc'd). */
+/* A message: its word, and its data (the host's memory: a thread of the
+ * host's reads it, which a restore must not free under it). */
 static bool read_message(int fd, int timeout_ms, uint32_t *word, uint8_t **data, uint32_t *len)
 {
     uint8_t head[8];
@@ -193,9 +194,9 @@ static bool read_message(int fd, int timeout_ms, uint32_t *word, uint8_t **data,
         return false;
     *word = be32(head + 4);
     *len = n - 4;
-    *data = bb_malloc(*len ? *len : 1, BB_BYTES);
+    *data = bb_host_malloc(*len ? *len : 1);
     if (*len && !read_all(fd, *data, *len, timeout_ms)) {
-        bb_free(*data);
+        bb_host_free(*data);
         return false;
     }
     return true;
@@ -300,7 +301,7 @@ static void *listener(void *arg)
             close(fd);
         } else
             aem_queue_flat(data, len, reply_to_connection, (void *)(intptr_t)fd);
-        bb_free(data);
+        bb_host_free(data);
     }
 }
 
@@ -463,7 +464,7 @@ int16_t machine_ae_send(int pid, uint32_t sig, const uint8_t *event, uint32_t le
     if (!ok)
         return errAETimeout;
     if (!*reply_len) {
-        bb_free(*reply);
+        bb_host_free(*reply);
         *reply = NULL;
     }
     return (int16_t)err;
@@ -482,13 +483,14 @@ int16_t aem_remote_control(int pid, uint32_t sig, uint32_t command, int arg)
     uint8_t *data = NULL;
     if (!send_message(fd, CONTROL_MODE, msg, sizeof msg) || !read_message(fd, 5000, &err, &data, &len))
         err = (uint32_t)(int32_t)procNotFound;
-    bb_free(data);
+    bb_host_free(data);
     close(fd);
     return (int16_t)err;
 }
 
 /* A queued reply: waited for on a thread of its own, then delivered to the
- * program as an Answer event. */
+ * program as an Answer event; in the host's memory, as the thread holds
+ * it across any restore. */
 typedef struct {
     int pid;
     uint32_t sig;
@@ -503,9 +505,9 @@ static void *await_reply(void *arg)
     uint32_t len;
     if (machine_ae_send(q->pid, q->sig, q->event, q->len, kAEQueueReply, -1, &reply, &len) == noErr && reply)
         aem_queue_flat(reply, len, NULL, NULL);
-    bb_free(reply);
-    bb_free(q->event);
-    bb_free(q);
+    bb_host_free(reply);
+    bb_host_free(q->event);
+    bb_host_free(q);
     return NULL;
 }
 
@@ -555,8 +557,8 @@ int16_t aem_remote_send(const uint8_t *addr, uint32_t addr_type, uint32_t addr_l
     if (!find_target(addr, addr_type, addr_len, &p))
         return procNotFound;
     if (mode == kAEQueueReply) {
-        queued_send *q = bb_malloc(sizeof *q, BB_TAG(queued_send));
-        *q = (queued_send){ p.pid, p.signature, bb_malloc(len, BB_BYTES), len };
+        queued_send *q = bb_host_malloc(sizeof *q);
+        *q = (queued_send){ p.pid, p.signature, bb_host_malloc(len), len };
         memcpy(q->event, event, len);
         pthread_t t;
         pthread_create(&t, NULL, await_reply, q);
@@ -610,7 +612,7 @@ int aem_remote_await(int fd, int ms, uint8_t **reply, uint32_t *reply_len, int16
         return -1;
     }
     if (!*reply_len) {
-        bb_free(*reply);
+        bb_host_free(*reply);
         *reply = NULL;
     }
     *err = *reply ? noErr : (int16_t)word; /* delivered: the handler's error is in the reply */
@@ -707,6 +709,6 @@ int16_t machine_ae_send_to(int pid, uint32_t sig, uint32_t cls, uint32_t id, con
         result[0] = 0;
     if (reply)
         machine_ae_reply_result(reply, rlen, result, size, errn);
-    bb_free(reply);
+    bb_host_free(reply);
     return err;
 }

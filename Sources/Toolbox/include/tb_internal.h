@@ -747,6 +747,9 @@ int16_t intl_weak_order(gaddr a, int16_t la, gaddr b, int16_t lb);
 
 void notify_pump(void);
 void notify_reset(void);
+/* A save point put back: the notices the host shows that came after it
+ * withdrawn, the save point's requests shown (notify.c). */
+void notify_after_savepoint_restore(void);
 void icons_reset(void); /* the Icon Utilities' labels and caches (icons.c) */
 void sm_note_kchr_cache(void); /* ExpandMem's emKeyCache: the keyboard layout's copy (scriptmgr.c) */
 void finder_reset(void); /* the Finder's Process Manager calls (finder.c) */
@@ -1598,7 +1601,8 @@ int16_t aem_remote_send(const uint8_t *addr, uint32_t addr_type, uint32_t addr_l
  * itself, which is sent Quit as any event. */
 bool aem_remote_quit(const uint8_t *addr, uint32_t addr_type, uint32_t addr_len, int16_t *err);
 /* A flattened event to process pid (with signature sig), waiting at most
- * timeout_ms (negative: for ever) for its reply; the handler's result. */
+ * timeout_ms (negative: for ever) for its reply (*reply in the host's memory,
+ * as aem_remote_await's: bb_host_free it); the handler's result. */
 const char *aem_socket_folder(void);
 void aem_set_socket_folder(const char *path); /* tests: another folder of runs (NULL: the usual) */
 /* An event a program sends itself, copied to the runs recording Apple
@@ -1702,9 +1706,13 @@ bool thread_stack_holds(gaddr a);
 int threads_parked(void);
 /* What the threads leave a snapshot unable to carry: the reason, or NULL
  * (each thread must wait in a Thread Manager call of its own level, or not
- * have started); after a resume, their host threads made again. */
+ * have started); after a resume, their host threads made again (and this
+ * process's, left behind by a restore in it, gone). */
 const char *threads_blocker(void);
 void threads_after_resume(void);
+/* The Thread Manager's host threads running, for the tests: after a
+ * restore, those of the timeline left behind have gone. */
+int threads_host_running(void);
 /* For a drain (drain.c): whether the running thread, not the application's,
  * is at its own level (in its entry routine's call, nothing else of ours
  * under it) while the application's thread waits in a Thread Manager call
