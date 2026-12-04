@@ -1693,6 +1693,8 @@ static uint8_t *flatten_data(gaddr h, uint32_t *len_out);
  * disposed of. */
 static void finish(gaddr evt, gaddr reply, int16_t result, machine_ae_reply_fn reply_fn, void *ctx)
 {
+    if (g_is_finder) /* properties Apple's Finder has no answer for: the suite's */
+        result = finder_suite_properties(evt, reply, result);
     note_error(reply, result);
     if (reply_fn) {
         uint32_t len = 0;

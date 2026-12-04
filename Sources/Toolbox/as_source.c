@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "as_ast.h"
@@ -67,6 +68,7 @@ struct pctx {
     int nlevels;
     const as_terms *terms;
     as_arena *a;
+    as_node *returning;  /* a command whose returning parameter set {a, b} to it made */
     bool bad;
     char why[160];
 };
@@ -523,6 +525,30 @@ static void property_name(pctx *p, int32_t level, int32_t index)
         put_ident(p, nm);
 }
 
+static bool same_ident(const as_obj *a, const as_obj *b);
+
+/* A property of a script the handler's script is in, written by name:
+ * when no script nearer has one of the same name (nor the handler a
+ * local), the compiler finds the same one again. */
+static void outer_property_name(pctx *p, int32_t level, int32_t index)
+{
+    as_obj *names = level >= 1 && level <= p->nlevels ? p->levels[level - 1] : NULL;
+    as_obj *nm = names && index >= 0 && (uint32_t)index < names->n ? names->items[index] : NULL;
+    bool ok = level == 1 || (nm && nm->kind == V_IDENT);
+    for (int l = 0; ok && l < level - 1; l++)
+        for (uint32_t i = 0; p->levels[l] && i < p->levels[l]->n; i++)
+            if (same_ident(p->levels[l]->items[i], nm))
+                ok = false;
+    for (uint32_t i = 0; ok && level > 1 && p->h && i < p->h->n; i++)
+        if (same_ident(p->h->items[i], nm))
+            ok = false;
+    if (!ok) {
+        pfail(p, "a property of an outer script"); /* written by name; levels follow the scripts */
+        return;
+    }
+    property_name(p, level, index);
+}
+
 /* A reference's container, after "of" (nothing for `it`). */
 static void of_container(pctx *p, as_node *c, int depth)
 {
@@ -530,6 +556,19 @@ static void of_container(pctx *p, as_node *c, int depth)
         return;
     puts_(p->out, " of ");
     sub(p, c, P_OF, depth);
+}
+
+/* An element's container: a filtered one in parentheses (cell 3 of (row
+ * 1 whose cell 1 = x)), or whose would filter the element. */
+static void of_container_elem(pctx *p, as_node *c, int depth)
+{
+    if (c && c->k == N_FILTER) {
+        puts_(p->out, " of (");
+        sub(p, c, P_LOW, depth);
+        puts_(p->out, ")");
+        return;
+    }
+    of_container(p, c, depth);
 }
 
 static const char *const comps[] = { "=", "\xAD", ">", "\xB3", "<", "\xB2", "starts with", "ends with", "contains" };
@@ -650,6 +689,8 @@ static void send_params(pctx *p, as_node *n, uint32_t first, const as_term *ev, 
 {
     for (uint32_t i = first; i + 1 < n->nkids; i += 2) {
         as_node *k = n->kids[i], *v = n->kids[i + 1];
+        if (n == p->returning && i == 1)
+            continue; /* the compiler's own, from set {a, b} to */
         puts_(p->out, " ");
         if (is_op(k, 0xE0) && k->v && k->v->kind == V_CONST) {
             const as_term *pt = ev ? as_terms_param(p->terms, ev->code, ev->code2, (uint32_t)k->v->code) : NULL;
@@ -769,7 +810,7 @@ static int expr(pctx *p, as_node *n, int need, int depth)
             puts_(o, " thru ");
             sub(p, b2, P_PRIM, depth);
         }
-        of_container(p, n->kids[0], depth);
+        of_container_elem(p, n->kids[0], depth);
         return P_OF;
     }
     case N_SETLIST:
@@ -821,9 +862,7 @@ static int expr(pctx *p, as_node *n, int need, int depth)
             put_ident(p, n->v);
         return P_PRIM;
     case 0x62:
-        if (n->n1 > 1)
-            pfail(p, "a property of an outer script"); /* written by name; levels follow the scripts */
-        property_name(p, n->n1, n->n2);
+        outer_property_name(p, n->n1, n->n2);
         return P_PRIM;
     case 0x29:
         puts_(o, "me");
@@ -945,18 +984,18 @@ static int expr(pctx *p, as_node *n, int need, int depth)
     case 0x2D: case 0x2E: case 0x37:
         puts_(o, op == 0x2D ? "every " : op == 0x2E ? "some " : "middle ");
         class_name(p, k[1], depth);
-        of_container(p, k[0], depth);
+        of_container_elem(p, k[0], depth);
         return P_OF;
     case 0x2F:
         ordinal_key(p, k[1], k[2], depth);
-        of_container(p, k[0], depth);
+        of_container_elem(p, k[0], depth);
         return P_OF;
     case 0x30: {
         uint32_t form = is_op(k[3], 0xE0) && k[3]->v->kind == V_CONST ? (uint32_t)k[3]->v->code : 0;
         class_name(p, k[1], depth);
         puts_(o, form == T("name") ? " named " : form == T("indx") ? " index " : " id ");
         sub(p, k[2], P_PRIM, depth);
-        of_container(p, k[0], depth);
+        of_container_elem(p, k[0], depth);
         return P_OF;
     }
     case 0x33:
@@ -1011,12 +1050,16 @@ static int expr(pctx *p, as_node *n, int need, int depth)
         }
         return P_PRIM;
     }
-    case 0x10: /* continue: the parent and `it` last */
+    case 0x10: /* continue: the parent and the direct parameter last */
         puts_(o, "continue ");
         if (n->v->kind == V_EVENT) {
-            as_node tmp = *n;
+            /* continue open fileList: me first, the direct parameter last */
+            as_node tmp = *n, *was = k[0];
             tmp.nkids = n->nkids - 2;
+            if (is_op(k[0], 0x29) && !is_op(k[n->nkids - 1], 0x2A))
+                k[0] = k[n->nkids - 1];
             command(p, &tmp, depth);
+            k[0] = was;
         } else {
             put_ident(p, n->v);
             if (!is_op(k[0], 0x2A)) {
@@ -1061,15 +1104,75 @@ static void set_target(pctx *p, as_node *n, int depth)
         else
             put_ident(p, n->v);
     } else if (n->op == 0x63) {
-        if (n->n1 > 1)
-            pfail(p, "a property of an outer script");
-        property_name(p, n->n1, n->n2);
+        outer_property_name(p, n->n1, n->n2);
     }
 }
 
 static bool is_store(const as_node *n)
 {
     return n && n->k == N_OP && (n->op == 0xB0 || n->op == 0xD0 || n->op == 0x63) && n->nkids == 1;
+}
+
+/* set {a, b} to a command: AppleScript's compiler gives the command a
+ * returning parameter («class Krtn») listing the variables' names, after
+ * its direct parameter; the command, when it has it so (its list, linked
+ * for set [a, b] to). */
+static as_node *returning_of(pctx *p, as_node *s)
+{
+    as_node *v = s->kids[0];
+    if (is_get_of(v))
+        v = v->kids[0];
+    if (!is_op(v, 0x0C) || v->nkids < 3)
+        return NULL;
+    as_node *k = v->kids[1], *l = v->kids[2];
+    if (!is_op(k, 0xE0) || !k->v || k->v->kind != V_CONST || k->v->code != T("Krtn") ||
+        !(is_op(l, 0x76) || is_op(l, 0x0D)) || l->nkids != s->nkids - 1)
+        return NULL;
+    for (uint32_t i = 0; i < l->nkids; i++) {
+        as_node *it = l->kids[i], *t = s->kids[i + 1];
+        if (!is_op(it, 0xE0) || !it->v || it->v->kind != V_IDENT || !is_store(t))
+            return NULL;
+        /* the same name as the variable set */
+        sbuf a = { 0 }, b = { 0 };
+        sbuf *was = p->out;
+        bool bad = p->bad;
+        p->out = &a;
+        put_ident(p, it->v);
+        p->out = &b;
+        set_target(p, t, 0);
+        p->out = was;
+        bool same = !p->bad && a.n == b.n && a.n && !strncasecmp(a.b, b.b, a.n);
+        p->bad = bad; /* (a name it can't write is written, and fails, later) */
+        bb_host_free(a.b);
+        bb_host_free(b.b);
+        if (!same)
+            return NULL;
+    }
+    return v;
+}
+
+/* set {a, {b, c}, item 1 of x} to ...: the variables, lists of them and
+ * references an item each is set into. */
+static void set_pattern(pctx *p, as_node *s, bool linked, int depth)
+{
+    puts_(p->out, linked ? "[" : "{");
+    for (uint32_t i = 1; i < s->nkids && !p->bad; i++) {
+        as_node *t = s->kids[i];
+        if (i > 1)
+            puts_(p->out, ", ");
+        if (is_store(t))
+            set_target(p, t, depth);
+        else if (is_op(t, 0x46) && t->nkids == 2)
+            sub(p, t->kids[1], P_OF, depth); /* an item set into a reference */
+        else if (t->k == N_SETLIST && !t->op && t->nkids > 1 && is_get_of(t->kids[0]) && is_op(t->kids[0]->kids[0], 0x2F))
+            set_pattern(p, t, false, depth + 1); /* an item that is a list itself */
+        else {
+            char m[64];
+            snprintf(m, sizeof m, "set {...} to something we can't write (%d/%02X)", t->k, t->op);
+            pfail(p, m);
+        }
+    }
+    puts_(p->out, linked ? "]" : "}");
 }
 
 /* An expression as a statement, the implicit get of a reference left out. */
@@ -1166,7 +1269,7 @@ static void statement(pctx *p, as_node *s, int depth)
         p->indent--;
         as_obj *msg = s->v, *rec = s->w;
         as_node *h = s->kids[1];
-        bool vars = (msg && msg->kind == V_IDENT) || (rec && rec->kind == V_RECORD && rec->n);
+        bool vars = (msg && msg->kind != V_NULL) || (rec && rec->kind == V_RECORD && rec->n);
         bool empty = h->nkids == 1 && is_op(h->kids[0], 0x68) && h->kids[0]->term == TERM_NONE;
         if (vars || !empty) {
             nl(p);
@@ -1174,6 +1277,11 @@ static void statement(pctx *p, as_node *s, int depth)
             if (msg && msg->kind == V_IDENT) {
                 puts_(o, " ");
                 put_ident(p, msg);
+            } else if (msg && msg->kind != V_NULL) {
+                /* a variable named by a term (on error «class RAms»), or
+                 * a value: kept as the compiler had it */
+                puts_(o, " ");
+                put_value(p, msg, depth);
             }
             for (uint32_t i = 0; rec && rec->kind == V_RECORD && i < rec->n; i++) {
                 uint32_t key = rec->keys[i]->kind == V_CONST ? (uint32_t)rec->keys[i]->code : 0;
@@ -1264,29 +1372,25 @@ static void statement(pctx *p, as_node *s, int depth)
                 as_node *v = s->kids[0];
                 sub(p, is_get_of(v) ? v->kids[0] : v, P_LOW + 1, depth);
                 puts_(o, " to {");
-            } else {
-                puts_(o, "set {");
-            }
-            for (uint32_t i = 1; i < s->nkids; i++) {
-                as_node *t = s->kids[i];
-                if (i > 1)
-                    puts_(o, ", ");
-                if (is_store(t))
-                    set_target(p, t, depth);
-                else if (is_op(t, 0x46) && t->nkids == 2)
-                    sub(p, t->kids[1], P_OF, depth); /* an item set into a reference */
-                else {
-                    char m[64];
-                    snprintf(m, sizeof m, "set {...} to something we can't write (%d/%02X)", t->k, t->op);
-                    pfail(p, m);
+                for (uint32_t i = 1; i < s->nkids; i++) {
+                    if (i > 1)
+                        puts_(o, ", ");
+                    if (is_store(s->kids[i]))
+                        set_target(p, s->kids[i], depth);
+                    else
+                        pfail(p, "copy x to {...} with something we can't write");
                 }
+                puts_(o, "}");
+                return;
             }
-            puts_(o, "}");
-            if (!copy) {
-                puts_(o, " to ");
-                as_node *v = s->kids[0];
-                sub(p, is_get_of(v) ? v->kids[0] : v, P_LOW, depth);
-            }
+            puts_(o, "set ");
+            as_node *was = p->returning, *cmd = returning_of(p, s);
+            set_pattern(p, s, cmd && is_op(cmd->kids[2], 0x0D), depth);
+            puts_(o, " to ");
+            as_node *v = s->kids[0];
+            p->returning = cmd;
+            sub(p, is_get_of(v) ? v->kids[0] : v, P_LOW, depth);
+            p->returning = was;
             return;
         }
         statement_expr(p, s, depth);
@@ -1704,15 +1808,18 @@ static void script_object(pctx *p, as_obj *name, as_obj *init, int depth)
         pfail(p, why);
         return;
     }
-    /* its properties: the definition's locals */
+    /* its properties: the definition's locals; then the handler's locals
+     * (the level its handlers find after its own), the scripts after them */
     as_obj names = { .kind = V_VECTOR, .n = init->n, .items = init->items };
-    if (p->nlevels >= 15) {
+    as_obj locals = { .kind = V_VECTOR, .n = p->h ? p->h->n : 0, .items = p->h ? p->h->items : NULL };
+    if (p->nlevels >= 14) {
         pfail(p, "script objects nested too deeply");
         return;
     }
-    memmove(p->levels + 1, p->levels, (size_t)p->nlevels * sizeof *p->levels);
+    memmove(p->levels + 2, p->levels, (size_t)p->nlevels * sizeof *p->levels);
     p->levels[0] = &names;
-    p->nlevels++;
+    p->levels[1] = &locals;
+    p->nlevels += 2;
     as_obj *was_h = p->h;
     p->h = init;
     p->indent++;
@@ -1734,8 +1841,8 @@ static void script_object(pctx *p, as_obj *name, as_obj *init, int depth)
     }
     p->indent--;
     p->h = was_h;
-    p->nlevels--;
-    memmove(p->levels, p->levels + 1, (size_t)p->nlevels * sizeof *p->levels);
+    p->nlevels -= 2;
+    memmove(p->levels, p->levels + 2, (size_t)p->nlevels * sizeof *p->levels);
     nl(p);
     puts_(o, "end script");
 }

@@ -623,6 +623,9 @@ static as_obj *as10_symbol(uint32_t n)
         return as_bool(n == 977);
     if (n == 1097) /* no (saving no) */
         return as_const((uint64_t)T("savo") << 32 | T("no  "));
+    if (n == 945) /* the key form name (Eudora's message named "": the
+                   * same PGP script compiled by 1.1 has it so) */
+        return as_const((uint64_t)T("kfrm") << 32 | T("name"));
     if (n == 985) /* me (path to me) */
         return as_const(T("me  "));
     if (n == 465 || n == 1017) { /* run and open, handlers' names */
@@ -2700,7 +2703,7 @@ as_obj *as_script_parent(as_obj *s)
                     return p;
             }
         if (!s->i && s->e)
-            return s->e;
+            return s->e->kind == V_SCRIPT && s->e->btype == AS_CLOSURE ? s->e->e : s->e;
     }
     return as_const(T("ascr"));
 }
@@ -2973,7 +2976,8 @@ static bool enter(as_obj *script, as_obj *h, as_obj **args, uint32_t nargs)
 /* A script object a definition made: its properties and handlers are the
  * definition's locals, in their order (its handlers' references to its
  * properties are by that order). */
-static as_obj *defined_script(frame *f)
+/* A frame's locals as a script's slots (names and values). */
+static as_obj *locals_script(frame *f)
 {
     as_obj *h = f->handler;
     as_obj *s = as_new(V_SCRIPT);
@@ -2981,11 +2985,25 @@ static as_obj *defined_script(frame *f)
     s->a->btype = -1;
     s->b = as_list(f->nlocals);
     for (uint32_t i = 0; i < f->nlocals; i++) {
-        as_list_push(s->a, i < h->n && h->items[i] ? h->items[i] : as_ident(""));
+        as_list_push(s->a, h && i < h->n && h->items[i] ? h->items[i] : as_ident(""));
         as_list_push(s->b, f->locals[i] ? f->locals[i] : as_undef());
     }
     s->c = as_record();
     s->e = f->script;
+    return s;
+}
+
+static as_obj *defined_script(frame *f)
+{
+    as_obj *s = locals_script(f);
+    /* made in a handler: the handler's locals are the level its handlers
+     * find after their own script's (PushParentVariable 2 n), as they
+     * were when it was made; the script it is in after them */
+    if (f > frames && f[-1].handler && f[-1].script == f->script && !f[-1].init) {
+        as_obj *c = locals_script(&f[-1]);
+        c->btype = AS_CLOSURE;
+        s->e = c;
+    }
     return s;
 }
 
@@ -3268,6 +3286,20 @@ static bool message_send(frame *f, uint32_t li)
     as_obj *script = target && target->kind == V_SCRIPT ? target : f->me;
     as_obj *owner = NULL;
     as_obj *h = find_handler_in(script, name, &owner);
+    if (!h && n == 0 && direct && name->kind == V_IDENT) {
+        /* x of r compiled as a call (AppleScript 1.0's, and a property of a
+         * script object its handler defined): an item of a record, a
+         * property of a script */
+        as_obj *r = direct->kind == V_REF && !as_app_rooted(direct) ? as_deref(direct) : direct;
+        as_obj *v = r && r->kind == V_RECORD ? as_record_get(r, name)
+                    : r && r->kind == V_SCRIPT ? script_property(r, name) : NULL;
+        if (v && v->kind == V_HANDLER)
+            v = NULL;
+        if (v) {
+            push(v);
+            return true;
+        }
+    }
     if (!h)
         return not_understood(script, name);
     return enter_labelled(owner, script, h, direct, params);
@@ -3319,19 +3351,22 @@ static bool positional_send(frame *f, uint32_t li)
 
 /* continue: the command goes on to the parent of the script whose handler
  * runs (me stays the same); AppleScript's own (the applet's) quit quits,
- * and its run, open and idle do nothing more.  The compiler pushes the parent
- * and `it` after the parameters. */
+ * and its run, open and idle do nothing more.  The compiler pushes me, the
+ * parameters, then the parent and the direct parameter (`it` when there is
+ * none: continue open fileList, continue quit). */
 static bool continue_op(frame *f, uint8_t op, uint32_t li)
 {
     as_obj *name = lit(f, li);
     if (!name)
         return false;
-    as_obj *parent = as_script_parent(f->script);
-    if (sp >= f->sp + 3 && stack[sp - 1] == current_target() &&
+    as_obj *parent = as_script_parent(f->script), *last = NULL;
+    if (sp >= f->sp + 3 &&
         (stack[sp - 2] == parent || (stack[sp - 2]->kind == V_CONST && parent->kind == V_CONST &&
                                      stack[sp - 2]->code == parent->code))) {
-        pop();
+        last = pop();
         parent = pop();
+        if (last == current_target())
+            last = NULL;
     }
     if (op == 0x4A) { /* PositionalContinue: the target, the arguments and their count */
         as_obj *args[64];
@@ -3356,6 +3391,11 @@ static bool continue_op(frame *f, uint8_t op, uint32_t li)
     as_obj *direct = pop();
     if (direct == f->me || direct == current_target())
         direct = NULL;
+    if (last && op == 0x10) {
+        direct = last->kind == V_REF && !as_app_rooted(last) ? as_deref(last) : last;
+        if (!direct)
+            return false;
+    }
     if (parent->kind == V_SCRIPT) {
         as_obj *owner = NULL, *h;
         if (name->kind == V_EVENT) {
@@ -3403,7 +3443,8 @@ static bool set_local(frame *f, uint32_t i, as_obj *v)
 /* A variable named in a handler (on error's): a local of that name, else a global. */
 static void set_named(frame *f, as_obj *name, as_obj *v)
 {
-    if (!name || name->kind != V_IDENT)
+    /* a name, or a term's code (on error «class RAms»: a local so named) */
+    if (!name || (name->kind != V_IDENT && (name->kind != V_CONST || name->code >> 32)))
         return;
     for (uint32_t i = 0; f->handler && i < f->handler->n && i < f->nlocals; i++)
         if (f->handler->items[i] && key_eq(f->handler->items[i], name)) {
@@ -4003,8 +4044,7 @@ static bool step(frame *f)
         as_obj *mv = lit(f, m), *rv = lit(f, r);
         if (!mv || !rv)
             return false;
-        if (mv->kind == V_IDENT)
-            set_named(f, mv, as_cstr(as_last_error.message));
+        set_named(f, mv, as_cstr(as_last_error.message)); /* nil and values name nothing */
         if (rv->kind == V_RECORD) {
             for (uint32_t i = 0; i < rv->n; i++) {
                 uint32_t code = rv->keys[i]->kind == V_CONST ? (uint32_t)rv->keys[i]->code : 0;

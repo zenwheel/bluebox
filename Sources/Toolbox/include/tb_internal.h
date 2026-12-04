@@ -1028,6 +1028,11 @@ bool alias_host_of_bytes(const uint8_t *rec, size_t len, const char *from_host, 
 extern uint16_t g_app_size_flags;
 extern bool g_is_finder;
 
+/* The Finder's suite (finder_suite.c): properties of a process or an
+ * item for a run of Apple's Finder that gave none (an error, or {}); the
+ * reply's answer put there, and the new result. */
+int16_t finder_suite_properties(gaddr evt, gaddr reply, int16_t result);
+
 /* Dialog Manager (dialog.c): text with ^0..^3 replaced by the ParamText
  * strings; a message asking for another screen depth ends the run when
  * the host allows (true when it did). */

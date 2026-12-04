@@ -72,7 +72,8 @@ struct as_obj {
     as_obj **keys;     /* V_RECORD */
     as_obj *a, *b, *c, *d; /* V_REF: container, class, key, key 2; V_SCRIPT, V_HANDLER: see below */
     uint32_t ev[6];    /* V_EVENT: class, ID, result type, flags, direct type, its flags */
-    as_obj *e;         /* V_SCRIPT: the script it was made in */
+    as_obj *e;         /* V_SCRIPT: the script it was made in (or, for one made
+                        * in a handler, an AS_CLOSURE of the handler's locals) */
     as_obj *nm;        /* V_SCRIPT: its name (V_IDENT), or NULL */
 };
 
@@ -82,7 +83,9 @@ struct as_obj {
  * the compiled script it was loaded from (V_BYTES; `load script`), e =
  * the script it was made in (a `script` block's or a handler's: its
  * parent unless it names one), i = 1 for a script of its own (a loaded
- * one: its parent is AppleScript), nm = its name. */
+ * one: its parent is AppleScript), nm = its name.  btype AS_CLOSURE: a
+ * handler's locals as a script object made in it has them (its e). */
+#define AS_CLOSURE 1
 /* A handler (V_HANDLER): a = name (V_IDENT or V_EVENT), b = parameters
  * (V_LIST of V_IDENT; NULL for an event handler without a direct
  * parameter), c = literals (V_VECTOR), d = bytecode (V_BYTES); n = the

@@ -369,7 +369,9 @@ def plural(name, code, desc, props=(), many=None):
     return cls(name, code, desc, props, plural=many or name + "s")
 
 AS_CLASSES = [
-    plural("item", "cobj", "An item of any type"),
+    plural("item", "cobj", "An item of any type", [
+        ("properties", "pALL", "reco", RW, "every property of the object, as a record"),
+    ]),
     plural("text item", "citm", "A piece of text between the text item delimiters"),
     plural("date", "ldt ", "A date and time", [
         ("weekday", "wkdy", "wkdy", 0, "the day of the week"),
@@ -609,6 +611,18 @@ ITEM_PROPS = [
     ("comment", "comt", "TEXT", 0, "its comment"),
     ("container", "ctnr", "obj ", 0, "the folder or disk it is in"),
     ("disk", "cdis", "obj ", 0, "the disk it is on"),
+    ("properties", "pALL", "reco", 0, "every property of the item, as a record"),
+]
+PROCESS_PROPS = [
+    ("name", "pnam", "TEXT", 0, "the process's name"),
+    ("file", "file", "obj ", 0, "the file the process runs from"),
+    ("file type", "asty", "TEXT", 0, "the type of that file"),
+    ("creator type", "fcrt", "TEXT", 0, "the creator of that file"),
+    ("visible", "pvis", "bool", RW, "whether its windows are shown"),
+    ("frontmost", "pisf", "bool", RW, "whether it is the frontmost process"),
+    ("partition size", "appt", "long", 0, "the memory given it, in bytes"),
+    ("partition space used", "pusd", "long", 0, "how much of that it uses, in bytes"),
+    ("properties", "pALL", "reco", 0, "every property of the process, as a record"),
 ]
 ITEM_FORMS = ["indx", "name", "test"]
 FINDER_CLASSES = [
@@ -616,7 +630,7 @@ FINDER_CLASSES = [
         ("startup disk", "sdsk", "obj ", 0, "the disk the system started from"),
         ("desktop", "desk", "obj ", 0, "the desktop"),
         ("trash", "trsh", "obj ", 0, "the Trash"),
-    ], [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol", "cdis", "ctnr", "appf", "docf", "alia")]),
+    ], [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol", "cdis", "ctnr", "appf", "docf", "alia", "prcs", "pcap", "pcda")]),
     cls("item", "cobj", "Anything the Finder shows", ITEM_PROPS, plural="items"),
     cls("container", "ctnr", "A disk or folder", [],
         [(c, ITEM_FORMS) for c in ("cobj", "file", "cfol", "ctnr", "appf", "docf", "alia")], plural="containers"),
@@ -629,6 +643,9 @@ FINDER_CLASSES = [
     cls("application file", "appf", "An application program", [], plural="application files"),
     cls("document file", "docf", "A document", [], plural="document files"),
     cls("alias file", "alia", "An alias", [], plural="alias files"),
+    cls("process", "prcs", "A program running", PROCESS_PROPS, plural="processes"),
+    cls("application process", "pcap", "An application running", [], plural="application processes"),
+    cls("desk accessory process", "pcda", "A desk accessory running", [], plural="desk accessory processes"),
 ]
 FINDER_EVENTS = [
     ev("reveal", "miscmvis", "Bring an item into view", direct=("obj ", RW, "the item to show")),

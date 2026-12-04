@@ -102,6 +102,65 @@ extension BlueBox {
             try? FileManager.default.removeItem(atPath: desk + "/Reports")
             // the startup disk's name, the volume's
             #expect(!finder("name of «property sdsk»").hasPrefix("error"))
+            // properties: every property as a record (it was every 'prop', {})
+            let props = finder("properties of «class cfol» \"Docs\" of «property desk»")
+            #expect(props.contains("name:\"Docs\"") && props.contains("«class kind»:\"folder\""), "\(props)")
+        }
+
+        /// The processes, as System 7.5's and Mac OS 8's Finders scripted
+        /// them: this run's own among them (the Finder leaves itself out),
+        /// by name and index, their properties one by one and as a record
+        /// (`properties of process` answered {}).
+        @Test func processesAndTheirProperties() {
+            launchTestApp()
+            machine_set_script_dialog_handler(nil, nil)
+            let names = finder("name of every process")
+            #expect(names.hasPrefix("{\"") && !names.contains("\"Finder\""), "\(names)")
+            #expect(finder("count every process") != "0")
+            #expect(finder("name of process 1") == names.dropFirst().prefix(while: { $0 != "," && $0 != "}" }).description)
+            #expect(finder("class of process 1") == "«class pcap»")
+            #expect(finder("file type of process 1") == "\"APPL\"")
+            #expect(finder("visible of process 1") == "true")
+            #expect(finder("frontmost of process 1") == "true")
+            #expect(Int(finder("partition size of process 1")) ?? 0 > 0)
+            #expect(Int(finder("partition space used of process 1")) ?? 0 > 0)
+            let props = finder("properties of process 1")
+            #expect(props.hasPrefix("{class:«class pcap», name:\"") && props.contains("«class asty»:\"APPL\""), "\(props)")
+            let each = "set p to properties of process 1\n" +
+                "{class of p, name of p = name of process 1, visible of p, frontmost of p, partition size of p > 0, " +
+                "partition space used of p > 0, partition space used of p ≤ partition size of p}"
+            #expect(finder(each) == "{«class pcap», true, true, true, true, true, true}")
+            let one = finder("name of process 1")
+            let one1 = String(one.dropFirst().dropLast())
+            #expect(finder("name of process \(one)") == one)
+            #expect(finder("name of every process whose visible is true").contains(one))
+            #expect(finder("properties of process \"Nothing Here\"").hasPrefix("error -1728"))
+            #expect(finder("delete process 1").hasPrefix("error"))
+            // a run of Apple's Finder 8.1 answering every property of
+            // process 1 with {} (its `properties`): given the record
+            func code(_ s: String) -> Int32 { Int32(bitPattern: fourCC(s)) }
+            func long(_ v: UInt32) -> UInt32 { let p = tb_NewPtr(4, false, true); wr32(p, v); return p }
+            let null = tb_NewPtr(8, false, true), first = tb_NewPtr(8, false, true), all = tb_NewPtr(8, false, true)
+            let proc = tb_NewPtr(8, false, true), spec = tb_NewPtr(8, false, true)
+            let evt = tb_NewPtr(8, false, true), reply = tb_NewPtr(8, false, true), answer = tb_NewPtr(8, false, true)
+            #expect(tb_AECreateDesc(code("null"), 0, 0, null) == 0)
+            #expect(tb_AECreateDesc(code("long"), long(1), 4, first) == 0)
+            #expect(tb_AECreateDesc(code("abso"), long(fourCC("all ")), 4, all) == 0)
+            #expect(tb_CreateObjSpecifier(code("prcs"), null, code("indx"), first, 0, proc) == 0)
+            #expect(tb_CreateObjSpecifier(code("prop"), proc, code("indx"), all, 0, spec) == 0)
+            #expect(tb_AECreateAppleEvent(code("core"), code("getd"), null, -1, 0, evt) == 0)
+            #expect(tb_AEPutParamDesc(evt, code("----"), spec) == 0)
+            #expect(tb_AECreateAppleEvent(code("aevt"), code("ansr"), null, -1, 0, reply) == 0)
+            #expect(tb_AECreateList(0, 0, 1, answer) == 0)
+            #expect(tb_AEPutParamDesc(reply, code("----"), answer) == 0)
+            #expect(finder_suite_properties(evt, reply, 0) == 0)
+            let got = tb_NewPtr(8, false, true), name = tb_NewPtr(64, false, true), size = tb_NewPtr(4, false, true)
+            #expect(tb_AEGetParamDesc(reply, code("----"), code("reco"), got) == 0)
+            #expect(tb_AEGetParamPtr(got, code("pnam"), code("TEXT"), 0, name, 63, size) == 0)
+            #expect(String(bytes: (0..<Int(rd32(size))).map { rd8(name + UInt32($0)) }, encoding: .macOSRoman) == one1)
+            let disk = finder("properties of startup disk")
+            #expect(disk.hasPrefix("{class:«class cdis», name:\"") && disk.contains("«class kind»:\"disk\"") &&
+                    !disk.contains("«class ctnr»"), "\(disk)")
         }
     }
 }

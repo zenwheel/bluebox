@@ -77,6 +77,7 @@ struct scope {
     as_obj *globals;
     as_obj *declared; /* the implicit run handler's `local` names */
     bool top;       /* the implicit run handler: what it sets is global */
+    as_obj *sent;   /* properties of script objects it defines: x of y sends x */
 };
 
 struct ps {
@@ -107,6 +108,8 @@ struct ps {
     int no_whose;           /* reading a container: whose is the whole reference's */
     bool want_class;        /* after `as`: a class, not a property of the same name */
     bool as10;              /* compiling as AppleScript 1.0 did */
+    int tells;              /* tell blocks being read */
+    as_obj *uprops;         /* user identifiers seen as properties (x of y, {x: v}) */
     size_t ends[12];
 };
 
@@ -625,7 +628,45 @@ static bool find_property(scope *s, const char *w, int *level, int *index)
                 *index = (int)i;
                 return true;
             }
+    /* the handler's own name, in its body: the slot it is about to get
+     * (set main to ... in on main()) */
+    if (s && s->script && !s->script->object && s->h && s->h->a && s->h->a->kind == V_IDENT &&
+        same_name(s->h->a, w)) {
+        *level = 1;
+        *index = (int)s->script->names->n;
+        return true;
+    }
     return false;
+}
+
+/* A user identifier used as a property: AppleScript's compiler remembers
+ * it, and in a tell takes it so from then on. */
+static void note_uprop(ps *p, const tok *t)
+{
+    if (!p->uprops)
+        p->uprops = as_list(0);
+    for (uint32_t i = 0; i < p->uprops->n; i++)
+        if (same_name(p->uprops->items[i], t->w))
+            return;
+    as_list_push(p->uprops, ident(t));
+}
+
+static bool is_uprop(ps *p, const char *w)
+{
+    for (uint32_t i = 0; p->uprops && i < p->uprops->n; i++)
+        if (same_name(p->uprops->items[i], w))
+            return true;
+    return false;
+}
+
+/* A name nothing defines, used as a property before, in a tell of a
+ * handler: a property of the target (tell s to get settings, of a script
+ * object or a record). */
+static bool uprop_here(ps *p, const tok *t)
+{
+    int lv, ix;
+    return p->tells && !p->sc->top && !t->barred && is_uprop(p, t->w) && find_local(p->sc, t->w) < 0 &&
+           !is_global(p->sc, t->w) && !find_property(p->sc, t->w, &lv, &ix);
 }
 
 static as_node *var_get(ps *p, const tok *t)
@@ -639,6 +680,8 @@ static as_node *var_get(ps *p, const tok *t)
         n = op0(p, 0x62);
         n->n1 = lv;
         n->n2 = ix;
+    } else if (uprop_here(p, t)) {
+        n = op2(p, 0x2C, implicit_container(p), lit(p, ident(t)));
     } else {
         n = op0(p, 0xC0);
         n->v = ident(t);
@@ -1060,7 +1103,8 @@ static void set_container(as_node *spec, as_node *container)
     /* the innermost container that was left implicit */
     for (int depth = 0; is_spec(spec) && spec->nkids && depth < 64; depth++) {
         as_node *c = spec->kids[0];
-        if (is_op(c, 0x2A) && c->n2 == 1) {
+        if ((is_op(c, 0x2A) && c->n2 == 1) || (c->k == N_HOLE && c->v)) {
+            /* (in a filter, the examined object: whose x of item 1) */
             spec->kids[0] = container;
             return;
         }
@@ -1095,7 +1139,9 @@ static as_node *range_boundary(ps *p, as_node *container_hole)
     }
     int was = p->hole;
     p->hole = 0;
-    as_node *b = expr(p, P_CAT);
+    /* a value in parentheses: `of` after it is the range's container
+     * (text from character 2 to (length of s) of s) */
+    as_node *b = at_sym(p, "(") ? primary(p) : expr(p, P_CAT);
     p->hole = was;
     return b;
 }
@@ -1380,8 +1426,10 @@ static as_node *primary(ps *p)
         p->i++;
         if (at_sym(p, "("))
             return handler_call(p, t);
-        if (at_word(p, "of") && !p->key)
+        if (at_word(p, "of") && !p->key) {
+            note_uprop(p, t);
             return op2(p, 0x2C, implicit_container(p), lit(p, ident(t)));
+        }
         return var_get(p, t);
     }
     /* a command of several words (get eof, open for access) before the keywords */
@@ -1588,6 +1636,7 @@ static as_node *primary(ps *p)
         return handler_call(p, t);
     if (at_word(p, "of") && !p->key && !at_param(p)) { /* (choose file with prompt x of type ...: of type's) */
         /* a property of a script object by name */
+        note_uprop(p, t);
         return op2(p, 0x2C, implicit_container(p), lit(p, ident(t)));
     }
     return var_get(p, t);
@@ -1665,7 +1714,9 @@ static as_node *reference(ps *p)
         }
         break;
     }
-    /* handler of x given ...: a labelled call, x its direct parameter */
+    /* handler of x given ...: a labelled call, x its direct parameter (and
+     * in AppleScript 1.0 any name of x: copyList of folder1result, a
+     * record's item, was sent as a call to it) */
     if (r && !p->bad && is_op(r, 0x2C) && r->nkids == 2 && is_op(r->kids[1], 0xE0) && r->kids[1]->v &&
         r->kids[1]->v->kind == V_IDENT && !is_op(r->kids[0], 0x2A)) {
         as_obj *nm = r->kids[1]->v;
@@ -1676,7 +1727,10 @@ static as_node *reference(ps *p)
         w[n] = 0;
         tok fake = { .kind = K_WORD };
         snprintf(fake.w, sizeof fake.w, "%s", w);
-        if (labelled_call_ahead(p, &fake)) {
+        bool sent = false;
+        for (uint32_t k = 0; p->sc && p->sc->sent && k < p->sc->sent->n; k++)
+            sent = sent || same_name(p->sc->sent->items[k], w);
+        if (labelled_call_ahead(p, &fake) || p->as10 || sent) {
             as_node *call = op0(p, 0x0C);
             call->v = nm;
             as_node_add(p->a, call, r->kids[0]);
@@ -1849,6 +1903,7 @@ static as_node *list_or_record(ps *p)
             } else if (pt) {
                 key = const_node(p, pt->code);
             } else {
+                note_uprop(p, cur(p));
                 key = lit(p, ident(cur(p)));
             }
             p->i += nw + 1;
@@ -2188,6 +2243,9 @@ static void fold_literal_refs(as_node *n, int depth)
         for (uint32_t i = 0; i < n->nkids; i++)
             if (n->kids[i]->paren)
                 fold_app_ref(n->kids[i], 0);
+    /* and as a value got (set v to (version of application "Finder")) */
+    if (is_op(n, 0x45) && n->nkids == 1 && n->kids[0]->paren)
+        fold_app_ref(n->kids[0], 0);
     if (n->k != N_OP || n->op != 0x2C || n->nkids != 2 || !is_op(n->kids[0], 0xE0) || !is_op(n->kids[1], 0xE0))
         return;
     as_obj *c = n->kids[0]->v, *k = n->kids[1]->v;
@@ -2216,6 +2274,81 @@ static bool statement(ps *p, as_node *blk);
 static as_obj *handler_def(ps *p, sctx *script, as_obj **name_out);
 
 static const char *const end_words[] = { "end", NULL };
+
+/* set {a, b} to x's list of targets: each a variable (its token), a
+ * reference an item is set into, or a list of targets itself. */
+typedef struct pattern pattern;
+struct pattern {
+    uint32_t n;
+    struct {
+        uint32_t tok;
+        as_node *ref;
+        pattern *sub;
+    } it[256];
+};
+
+static void free_pattern(pattern *pt)
+{
+    for (uint32_t k = 0; pt && k < pt->n; k++)
+        free_pattern(pt->it[k].sub);
+    bb_host_free(pt);
+}
+
+/* At its { (or a linked list's [): false if it isn't a list of targets. */
+static bool read_pattern(ps *p, pattern **out, int depth)
+{
+    const char *close = at_sym(p, "[") ? "]" : "}";
+    pattern *pt = *out = bb_host_calloc(1, sizeof *pt);
+    p->i++;
+    if (depth > 16)
+        return false;
+    for (;;) {
+        if (pt->n == 256)
+            return false;
+        tok *t = cur(p);
+        pt->it[pt->n].tok = p->i;
+        if (at_sym(p, "{")) {
+            if (!read_pattern(p, &pt->it[pt->n].sub, depth + 1)) {
+                pt->n++; /* freed with the rest */
+                return false;
+            }
+        } else if (t->kind == K_WORD && (is_sym(peek(p, 1), ",") || is_sym(peek(p, 1), close)) &&
+                   (t->barred || find_local(p->sc, t->w) >= 0 || !term_ahead(p, ~0, NULL, &(uint32_t){ 0 }))) {
+            p->i++;
+        } else {
+            /* a reference to set an item into */
+            as_node *r = reference(p);
+            if (!r || !is_ref(r))
+                return false;
+            pt->it[pt->n].ref = r;
+        }
+        pt->n++;
+        if (accept_sym(p, close))
+            return true;
+        if (!accept_sym(p, ","))
+            return false;
+    }
+}
+
+/* The targets set, from the value (got): each item of it in turn. */
+static as_node *build_pattern(ps *p, pattern *pt, as_node *value)
+{
+    as_node *s = node(p, N_SETLIST);
+    as_node_add(p->a, s, value);
+    for (uint32_t k = 0; k < pt->n; k++) {
+        as_node *item = op0(p, 0x2F);
+        as_node_add(p->a, item, node(p, N_HOLE));
+        as_node_add(p->a, item, const_node(p, T("cobj")));
+        as_node_add(p->a, item, int_node(p, (int32_t)k + 1));
+        if (pt->it[k].sub)
+            as_node_add(p->a, s, build_pattern(p, pt->it[k].sub, op1(p, 0x45, item)));
+        else if (pt->it[k].ref)
+            as_node_add(p->a, s, op2(p, 0x46, item, pt->it[k].ref)); /* the item itself, no GetData */
+        else
+            as_node_add(p->a, s, var_set(p, &p->t[pt->it[k].tok], op1(p, 0x45, item), false));
+    }
+    return s;
+}
 
 /* An assignment's target: a variable, a list of them, or a reference. */
 static bool set_statement(ps *p, as_node *blk, bool copy)
@@ -2269,66 +2402,65 @@ static bool set_statement(ps *p, as_node *blk, bool copy)
         as_node *target = reference(p);
         if (!target)
             return false;
+        if (is_op(target, 0xC0) && target->v && target->v->kind == V_CONST) {
+            /* a global named as a term: copy x to result */
+            as_node *n = op1(p, 0xD0, op1(p, 0x51, op1(p, 0x45, v)));
+            n->v = target->v;
+            as_node_add(p->a, blk, n);
+            return true;
+        }
         as_node_add(p->a, blk, op2(p, 0x47, v, target));
         return true;
     }
-    /* set {a, b} to x */
-    if (at_sym(p, "{")) {
+    /* set {a, b} to x (set [a, b] to x, and lists in the list) */
+    if (at_sym(p, "{") || at_sym(p, "[")) {
         uint32_t save = p->i;
-        p->i++;
-        as_node *s = node(p, N_SETLIST);
-        as_obj *names[256];
-        uint32_t nn = 0;
-        bool vars = true;
-        as_node *refs[256];
-        while (vars && nn < 256) {
-            refs[nn] = NULL;
-            tok *t = cur(p);
-            if (t->kind == K_WORD && (is_sym(peek(p, 1), ",") || is_sym(peek(p, 1), "}")) &&
-                (t->barred || find_local(p->sc, t->w) >= 0 || !term_ahead(p, ~0, NULL, &(uint32_t){ 0 }))) {
-                names[nn++] = (as_obj *)(uintptr_t)p->i;
-                p->i++;
-            } else {
-                /* a reference to set an item into */
-                names[nn] = NULL;
-                refs[nn] = reference(p);
-                if (!refs[nn] || !is_ref(refs[nn])) {
-                    vars = false;
-                    break;
-                }
-                nn++;
-            }
-            if (accept_sym(p, "}"))
-                break;
-            if (!accept_sym(p, ","))
-                vars = false;
-        }
-        if (vars && nn && is_word(cur(p), "to")) {
+        bool linked = at_sym(p, "[");
+        pattern *pt = NULL;
+        bool vars = read_pattern(p, &pt, 0);
+        if (vars && is_word(cur(p), "to")) {
             p->i++;
             as_node *v = expr(p, P_LOW);
-            if (!v)
+            if (!v) {
+                free_pattern(pt);
                 return false;
-            as_node_add(p->a, s, op1(p, 0x45, v));
-            for (uint32_t k = 0; k < nn; k++) {
-                as_node *h = node(p, N_HOLE);
-                as_node *item = op0(p, 0x2F);
-                as_node_add(p->a, item, h);
-                as_node_add(p->a, item, const_node(p, T("cobj")));
-                as_node_add(p->a, item, int_node(p, (int32_t)k + 1));
-                if (names[k]) {
-                    tok *t = &p->t[(uintptr_t)names[k]];
-                    as_node_add(p->a, s, var_set(p, t, op1(p, 0x45, item), false));
-                } else {
-                    as_node_add(p->a, s, op2(p, 0x46, item, refs[k])); /* the item itself, no GetData */
-                }
             }
-            as_node_add(p->a, blk, s);
+            bool names = true;
+            for (uint32_t k = 0; k < pt->n; k++)
+                names = names && pt->it[k].sub == NULL && pt->it[k].ref == NULL;
+            if (names && is_op(v, 0x0C) && v->nkids >= 1 && v->v && (v->v->kind == V_EVENT || v->v->kind == V_IDENT)) {
+                /* a command: AppleScript's compiler gives it the names
+                 * set, as its returning parameter after its direct one */
+                as_node *l = op0(p, linked ? 0x0D : 0x76);
+                for (uint32_t k = 0; k < pt->n; k++)
+                    as_node_add(p->a, l, lit(p, ident(&p->t[pt->it[k].tok])));
+                l->n1 = (int32_t)l->nkids;
+                as_node *key = const_node(p, T("Krtn"));
+                as_node_add(p->a, v, key);
+                as_node_add(p->a, v, l);
+                for (uint32_t k = v->nkids - 1; k > 2; k--)
+                    v->kids[k] = v->kids[k - 2];
+                v->kids[1] = key;
+                v->kids[2] = l;
+                v->n1 += 2;
+            }
+            as_node_add(p->a, blk, build_pattern(p, pt, op1(p, 0x45, v)));
+            free_pattern(pt);
             return true;
         }
+        free_pattern(pt);
         p->bad = false;
         p->i = save;
     }
     tok *t = cur(p);
+    if (t->kind == K_WORD && is_word(peek(p, 1), "to") && uprop_here(p, t)) {
+        p->i += 2;
+        as_node *v = expr(p, P_LOW);
+        if (!v)
+            return false;
+        as_node_add(p->a, blk, op2(p, 0x46, v, op2(p, 0x2C, implicit_container(p), lit(p, ident(t)))));
+        return true;
+    }
     if (t->kind == K_WORD && is_word(peek(p, 1), "to") &&
         (t->barred || find_local(p->sc, t->w) >= 0 || is_global(p->sc, t->w) ||
          !term_ahead(p, ~0, NULL, &(uint32_t){ 0 }))) {
@@ -2349,7 +2481,13 @@ static bool set_statement(ps *p, as_node *blk, bool copy)
         /* a variable after all (a name that is also a term's) */
         tok *nt = &(tok){ .kind = K_WORD };
         as_obj *nm = target->v;
-        if (is_op(target, 0xA0)) {
+        if (is_op(target, 0xA0) && p->sc->h->items[target->n1]->kind == V_CONST) {
+            /* a parameter named by a code (on f(«class CONT»)): that local */
+            as_node *n = op1(p, 0xB0, op1(p, 0x45, v));
+            n->n1 = target->n1;
+            as_node_add(p->a, blk, n);
+            return true;
+        } else if (is_op(target, 0xA0)) {
             snprintf(nt->w, sizeof nt->w, "%.*s", (int)p->sc->h->items[target->n1]->n,
                      (const char *)p->sc->h->items[target->n1]->bytes);
         } else if (nm && nm->kind == V_IDENT) {
@@ -2531,6 +2669,18 @@ static bool error_var(ps *p, as_obj **out)
                                                          : as_real(neg ? -t->num : t->num);
         return true;
     }
+    const char *rest;
+    uint32_t nw;
+    const as_term *term = t->kind == K_WORD && !t->barred ? term_ahead(p, TKM(TK_PROP) | TKM(TK_CLASS), NULL, &nw) : NULL;
+    if ((t->kind == K_RAW && (raw(t, "class", &rest) || raw(t, "property", &rest))) || term) {
+        /* a variable named by a term: its code (on error «class RAms») */
+        uint32_t code = term ? term->code : code_of(rest);
+        p->i += term ? nw : 1;
+        *out = as_const(code);
+        if (!p->sc->top && find_local_code(p->sc, code) < 0)
+            add_local(p->sc, *out);
+        return true;
+    }
     if (t->kind != K_WORD)
         return perr(p, -2741, "Expected a variable name.");
     p->i++;
@@ -2556,8 +2706,9 @@ static bool try_statement(ps *p, as_node *blk)
     if (accept_word(p, "on")) {
         if (!expect_word(p, "error"))
             return false;
-        if (cur(p)->kind == K_WORD && !at_word(p, "number") && !at_word(p, "from") && !at_word(p, "partial") &&
-            !at_word(p, "to") && !at_line_end(p)) {
+        if ((cur(p)->kind == K_WORD || cur(p)->kind == K_RAW || cur(p)->kind == K_NUM || cur(p)->kind == K_STR ||
+             is_sym(cur(p), "-")) &&
+            !at_word(p, "number") && !at_word(p, "from") && !at_word(p, "partial") && !at_word(p, "to") && !at_line_end(p)) {
             if (!error_var(p, &n->v))
                 return false;
         }
@@ -2618,6 +2769,7 @@ static bool tell_statement(ps *p, as_node *blk)
         p->terms = as_terms_for_app(t->v);
     name_terms = p->terms;
     as_node *body;
+    p->tells++;
     if (accept_word(p, "to")) {
         body = node(p, N_BLOCK);
         if (!statement(p, body))
@@ -2628,6 +2780,7 @@ static bool tell_statement(ps *p, as_node *blk)
             return false;
         accept_word(p, "tell");
     }
+    p->tells--;
     p->terms = was;
     name_terms = was;
     as_node_add(p->a, n, body);
@@ -2924,7 +3077,14 @@ static bool statement(ps *p, as_node *blk)
             if (c->op == 0x0C)
                 c->op = 0x10;
             as_node_add(p->a, c, op0(p, 0x64));
-            as_node_add(p->a, c, op0(p, 0x2A));
+            if (c->op == 0x10 && c->v && c->v->kind == V_EVENT && !is_op(c->kids[0], 0x29)) {
+                /* continue open fileList: the direct parameter goes last,
+                 * me first */
+                as_node_add(p->a, c, c->kids[0]);
+                c->kids[0] = op0(p, 0x29);
+            } else {
+                as_node_add(p->a, c, op0(p, 0x2A));
+            }
             as_node_add(p->a, blk, c);
             return true;
         }
@@ -3509,6 +3669,15 @@ static as_obj *script_object_def(ps *p, sctx *outer, as_obj *name)
     as_obj *init = new_handler(handler_event(T("ascr"), T("init"), NULL));
     sctx s = { .up = outer, .names = as_new(V_LIST), .values = as_list(0), .run_slot = -1, .object = true };
     s.names->btype = -1;
+    /* the handler it is made in: its locals are the level its handlers
+     * find after the object's own (PushParentVariable 2 n), the script
+     * after them */
+    sctx hl = { .up = outer, .names = as_list(0), .run_slot = -1, .object = true };
+    if (p->sc && p->sc->h && !p->sc->top && outer && !outer->object) {
+        for (uint32_t i = 0; i < p->sc->h->n; i++)
+            as_list_push(hl.names, p->sc->h->items[i]);
+        s.up = &hl;
+    }
     as_node *body = node(p, N_BLOCK);
     scope sc = { .up = p->sc, .script = &s, .h = init };
     as_obj *run = new_handler(handler_event(T("aevt"), T("oapp"), NULL));
@@ -3543,6 +3712,13 @@ static as_obj *script_object_def(ps *p, sctx *outer, as_obj *name)
                 d->v = as_const(T("pare"));
                 as_node_add(p->a, body, d);
             } else {
+                /* in the handler defining it, StoredPassword of Prefs is
+                 * then a call (AppleScript's compiler takes the name so) */
+                if (p->sc) {
+                    if (!p->sc->sent)
+                        p->sc->sent = as_list(0);
+                    as_list_push(p->sc->sent, ident(nt));
+                }
                 int i = add_local(&sc, ident(nt));
                 as_list_push(s.names, ident(nt));
                 as_list_push(s.values, as_undef());

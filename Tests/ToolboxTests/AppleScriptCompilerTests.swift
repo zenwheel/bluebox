@@ -260,6 +260,85 @@ extension BlueBox {
             }
         }
 
+        /// Source compiled, then its data through the source round trip
+        /// (decompiled to text, compiled again, each handler's bytecode
+        /// and literals compared): nil when it holds, else why not.
+        func sourceRoundTrip(_ source: String) -> String? {
+            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            var id: UInt32 = 0
+            let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
+            if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
+            defer { as_dispose(id) }
+            var len = 0
+            guard let d = as_script_data(id, &len) else { return "no data" }
+            let data = Array(UnsafeBufferPointer(start: d, count: len))
+            var h: Int32 = 0, s: Int32 = 0
+            var why = [CChar](repeating: 0, count: 256)
+            var src: UnsafeMutablePointer<CChar>? = nil
+            let ok = data.withUnsafeBufferPointer { as_source_roundtrip_check($0.baseAddress, $0.count, &h, &s, &why, why.count, &src) }
+            bb_host_free(src)
+            return ok ? nil : String(cString: why)
+        }
+
+        /// The last 32 of the corpus's 1,876 scripts that didn't come back
+        /// through source (round 13): names used as properties (a record's
+        /// label, `x of y`) read and set in a tell as the target's, lists
+        /// of variables in a set's list and `set [a, b] to`, the names a
+        /// command is given as its returning parameter by set {a, b} to,
+        /// `whose x of item 1`, an element of a filtered reference, a
+        /// handler setting its own name, `copy x to result`, continue's
+        /// direct parameter, an error's message variable named by a term,
+        /// a parenthesized boundary before the range's container, a
+        /// parenthesized application reference set into a variable, a
+        /// parameter named by a code set, a property of the script a
+        /// script object is in, a handler's locals in a script object it
+        /// makes, a property of such an object sent as `x of y`.
+        @Test func lastCorpusFormsCompileBack() {
+            prepare()
+            let cases: [(String, String)] = [
+                ("on f(r)\nset x to {k:1}\ntell r\nset y to k\nset k to 2\nend tell\nreturn y\nend f\nf({k:5})", "5"),
+                ("set {a, {b, c}} to {1, {2, 3}}\na + b + c", "6"),
+                ("set [a, b] to [1, 2]\nb", "2"),
+                ("on g of x given k:y\nreturn {x, y}\nend g\nset {a, b} to g of 1 given k:2\nb", "2"),
+                ("on m()\nset m to 3\nend m\nm()\nm", "3"),
+                ("try\nerror \"x\" number 7\non error «class RAms» number n\nend try\nn", "7"),
+                ("on f()\ntry\nerror \"boom\"\non error «class RAms»\nreturn «class RAms»\nend try\nend f\nf()", "\"boom\""),
+                ("set s to \"abcdef\"\ntext from character 2 to (length of s) of s", "\"bcdef\""),
+                ("on f(«class CONT»)\nset «class CONT» to «class CONT» + 1\nreturn «class CONT»\nend f\nf(1)", "2"),
+                ("property p : 7\nscript s\non g()\nreturn p\nend g\nend script\ntell s to g()", "7"),
+                ("on f()\nset a to 5\nscript o\non g()\nreturn a + 1\nend g\nend script\ntell o to g()\nend f\nf()", "6"),
+                ("on run\nscript Prefs\nproperty StoredPassword : 3\nend script\nreturn StoredPassword of Prefs\nend run", "3"),
+                ("on open x\nreturn x\nend open\nscript c\non open y\ncontinue open y\nend open\nend script\ntell c to open {1}", "{1}"),
+            ]
+            for (src, want) in cases {
+                #expect(sourceRoundTrip(src) == nil, "\(src): \(sourceRoundTrip(src) ?? "")")
+                #expect(run(src) == want, "\(src)")
+            }
+            // set {a, b} to a command: its returning parameter, the names
+            let bytes = [UInt8]("on g of x given k:y\nreturn {x, y}\nend g\nset {a, b} to g of 1 given k:2".replacingOccurrences(of: "\n", with: "\r").utf8)
+            var id: UInt32 = 0
+            #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0)
+            var len = 0
+            let d = as_script_data(id, &len)
+            #expect(d != nil && Data(bytes: d!, count: len).range(of: Data("Krtn".utf8)) != nil)
+            as_dispose(id)
+            let shown: [(String, String)] = [
+                ("tell application \"Finder\"\nget every item of «class cfol» \"x\" whose name of item 1 contains \"a\"\nend tell",
+                 "whose name of item 1 contains"),
+                ("tell application \"Finder\"\nget «class ccel» 3 of («class crow» 1 whose «class ccel» 1 = 2)\nend tell",
+                 "cell 3 of (row 1 whose cell 1 = 2)"),
+                ("set v to (version of application \"Finder\")", "set v to (version of application \"Finder\")"),
+                ("copy 5 to result", "copy 5 to result"),
+                ("set [a, b] to «event abcdefgh» 1", "set [a, b] to «event abcdefgh» 1"),
+            ]
+            for (src, part) in shown {
+                let (once, twice) = throughSource(src)
+                #expect(once.contains(part), "\(src): \(once)")
+                #expect(once == twice, "\(src): \(once) / \(twice)")
+                #expect(sourceRoundTrip(src) == nil, "\(src): \(sourceRoundTrip(src) ?? "")")
+            }
+        }
+
         /// Object specifiers of every form as Apple Event descriptors
         /// (OSACoerceToDesc, as sent to an application) and read back
         /// (OSACoerceFromDesc, as an application's answer): the documented

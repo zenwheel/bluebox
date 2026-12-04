@@ -12,7 +12,16 @@
  * make (a new folder or file at a container, with properties), move,
  * duplicate, delete (to the Trash), empty the trash, open, reveal and
  * select.  An item comes back as the Finder's own specifier ("document
- * file "a" of folder "b" of startup disk of application "Finder"").
+ * file "a" of folder "b" of startup disk of application "Finder").
+ * The processes, as the Finder Scripting Extension's and Finder 8's
+ * process class had them: the Process Manager's (the Finder itself left
+ * out), by name, index, every one or whose, as application processes
+ * (desk accessory processes for 'dfil'), with their name, file, file
+ * type, creator type, visible, frontmost, partition size and partition
+ * space used; visible and frontmost can be set.  `properties` (pALL, and
+ * Finder 9's qpro) of an item or a process is a record of them all, and
+ * a run of Apple's Finder that has no answer for it (8.1's for a
+ * process) is given this one (finder_suite_properties).
  *
  * A run of Apple's Finder, when there is one, takes these events instead
  * (aem.c): the Finder runs in its own run.
@@ -151,6 +160,107 @@ static bool is_app(const fm_info *i)
     return !i->dir && (t == T("APPL") || t == T("APPC") || t == T("APPD") || t == T("appe"));
 }
 
+/* ---- Processes ----
+ * A process is kept among the items as "\001P" and its serial number in
+ * hex, so specifiers, filters and lists treat it as they treat items. */
+
+#define FINDER_PSN_LO 0x1001u /* process.c's: the Finder's own, left out */
+
+static bool is_proc(const char *path) { return path[0] == 1 && path[1] == 'P'; }
+
+static bool proc_psn(const char *path, uint32_t *hi, uint32_t *lo)
+{
+    unsigned a, b;
+    if (!is_proc(path) || sscanf(path + 2, "%8x:%8x", &a, &b) != 2)
+        return false;
+    *hi = a, *lo = b;
+    return true;
+}
+
+static bool is_proc_class(uint32_t cls)
+{
+    return cls == T("prcs") || cls == T("pcap") || cls == T("pcda");
+}
+
+typedef struct {
+    char name[64];
+    uint32_t type, creator, size, free;
+    char file[1024];  /* its application's host path, or "" */
+    bool visible, front;
+} proc_info;
+
+/* What the Process Manager says of a process; false if it has gone. */
+static bool proc_get(const char *path, proc_info *pi)
+{
+    uint32_t hi, lo;
+    if (!proc_psn(path, &hi, &lo))
+        return false;
+    memset(pi, 0, sizeof *pi);
+    gaddr psn = tb_NewPtr(8, false, true), front = tb_NewPtr(8, false, true), same = tb_NewPtr(2, false, true);
+    gaddr info = tb_NewPtr(ProcessInfoRec_SIZEOF, false, true), name = tb_NewPtr(64, false, true);
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true);
+    bool ok = psn && info && name && spec;
+    if (ok) {
+        wr32(psn, hi);
+        wr32(psn + 4, lo);
+        wr32(info + ProcessInfoRec_processInfoLength_off, ProcessInfoRec_SIZEOF);
+        wr32(info + ProcessInfoRec_processName_off, name);
+        wr32(info + ProcessInfoRec_processAppSpec_off, spec);
+        ok = tb_GetProcessInformation(psn, info) == noErr;
+    }
+    if (ok) {
+        uint8_t n[64];
+        gget(n, name, 64);
+        size_t len = n[0] < 63 ? n[0] : 63;
+        memcpy(pi->name, n + 1, len);
+        pi->name[len] = 0;
+        pi->type = ProcessInfoRec_processType(info);
+        pi->creator = (uint32_t)ProcessInfoRec_processSignature(info);
+        pi->size = ProcessInfoRec_processSize(info);
+        pi->free = ProcessInfoRec_processFreeMem(info);
+        int16_t vref = (int16_t)rd16(spec);
+        int32_t dirid = (int32_t)rd32(spec + 2);
+        if (rd8(spec + 6) && fm_resolve(vref, dirid, spec + 6, pi->file, sizeof pi->file) != noErr)
+            pi->file[0] = 0;
+        pi->visible = tb_IsProcessVisible(psn) != 0;
+        if (tb_GetFrontProcess(front, 0) == noErr && tb_SameProcess(psn, front, same) == noErr)
+            pi->front = rd8(same) != 0;
+    }
+    tb_DisposePtr(psn);
+    tb_DisposePtr(front);
+    tb_DisposePtr(same);
+    tb_DisposePtr(info);
+    tb_DisposePtr(name);
+    tb_DisposePtr(spec);
+    return ok;
+}
+
+/* The class a process is shown as. */
+static uint32_t proc_class(const proc_info *pi) { return pi->type == T("dfil") ? T("pcda") : T("pcap"); }
+
+/* The processes of a class, in the Process Manager's order. */
+static void processes(uint32_t cls, items *out)
+{
+    gaddr psn = tb_NewPtr(8, false, true);
+    if (!psn)
+        return;
+    wr32(psn, 0);
+    wr32(psn + 4, 0);
+    for (int k = 0; k < 64 && tb_GetNextProcess(psn) == noErr; k++) {
+        uint32_t hi = rd32(psn), lo = rd32(psn + 4);
+        if (hi == 0 && lo == FINDER_PSN_LO)
+            continue;
+        char path[32];
+        snprintf(path, sizeof path, "\001P%08X:%08X", hi, lo);
+        proc_info pi;
+        if (!proc_get(path, &pi))
+            continue;
+        if (cls == T("prcs") || cls == proc_class(&pi))
+            add(out, path);
+    }
+    tb_DisposePtr(psn);
+}
+
 /* Whether an item is of a class. */
 static bool of_class(const char *path, uint32_t cls)
 {
@@ -184,6 +294,9 @@ static bool of_class(const char *path, uint32_t cls)
 static uint32_t class_of(const char *path)
 {
     fm_info i;
+    proc_info pi;
+    if (is_proc(path))
+        return proc_get(path, &pi) ? proc_class(&pi) : T("pcap");
     if (fm_is_volume_root(path))
         return T("cdis");
     if (!fm_info_of(path, &i))
@@ -217,6 +330,11 @@ static void disks(items *out)
 
 static void mac_name(const char *path, char *out, size_t size)
 {
+    if (is_proc(path)) {
+        proc_info pi;
+        snprintf(out, size, "%s", proc_get(path, &pi) ? pi.name : "");
+        return;
+    }
     uint8_t n[32];
     fm_mac_name(path, n);
     size_t len = n[0] < size - 1 ? n[0] : size - 1;
@@ -262,6 +380,8 @@ static int16_t elements(gaddr from, uint32_t cls, items *out, int depth)
     if (c.app) {
         if (cls == T("cdis"))
             disks(out);
+        else if (is_proc_class(cls))
+            processes(cls, out);
         else {
             char desk[1024];
             if (special(T("desk"), desk, sizeof desk))
@@ -588,6 +708,17 @@ static bool app_prop(uint32_t prop, gaddr out)
 static bool item_spec(const char *path, gaddr out, int depth)
 {
     char sp[1024];
+    if (is_proc(path)) {
+        /* application process "name" of application "Finder" */
+        char nm[64];
+        mac_name(path, nm, sizeof nm);
+        gaddr seld = desc(), from = desc();
+        bool ok = make(T("TEXT"), nm, (uint32_t)strlen(nm), seld) && make(T("null"), NULL, 0, from) &&
+                  obj_spec(class_of(path), T("name"), seld, from, out);
+        drop(seld);
+        drop(from);
+        return ok;
+    }
     static const uint32_t props[] = { 0x6465736B /* desk */, 0x74727368 /* trsh */, 0x7364736B /* sdsk */ };
     for (int i = 0; i < 3; i++)
         if (special(props[i], sp, sizeof sp) && !strcmp(sp, path))
@@ -656,9 +787,86 @@ static bool long_date(uint32_t secs, gaddr out)
     return make(T("ldt "), b, 8, out);
 }
 
+static int16_t get_prop(const char *path, uint32_t prop, gaddr out);
+
+/* properties (pALL, Finder 9's qpro): a record of the item's or the
+ * process's properties, each as its own property gives it. */
+static int16_t all_props(const char *path, gaddr out)
+{
+    static const uint32_t proc_props[] = { 0x70636C73 /* pcls */, 0x706E616D /* pnam */, 0x66696C65 /* file */,
+                                           0x61737479 /* asty */, 0x66637274 /* fcrt */, 0x70766973 /* pvis */,
+                                           0x70697366 /* pisf */, 0x61707074 /* appt */, 0x70757364 /* pusd */, 0 };
+    static const uint32_t item_props[] = { 0x70636C73 /* pcls */, 0x706E616D /* pnam */, 0x6B696E64 /* kind */,
+                                           0x63746E72 /* ctnr */, 0x63646973 /* cdis */, 0x7074737A /* ptsz */,
+                                           0x70687973 /* phys */, 0x61736364 /* ascd */, 0x61736D6F /* asmo */,
+                                           0x61737479 /* asty */, 0x66637274 /* fcrt */, 0x6C616269 /* labi */,
+                                           0x61736C6B /* aslk */, 0x636F6D74 /* comt */, 0 };
+    const uint32_t *props = is_proc(path) ? proc_props : item_props;
+    if (tb_AECreateList(0, 0, 1, out) != noErr)
+        return memFullErr;
+    gaddr one = desc();
+    int16_t err = noErr;
+    for (int k = 0; props[k] && !err; k++) {
+        int16_t e = get_prop(path, props[k], one);
+        if (e == errAENoSuchObject || (!e && dtype(one) == T("null"))) {
+            tb_AEDisposeDesc(one);
+            continue; /* none for this one (a folder's file type, a disk's container) */
+        }
+        if (e)
+            err = e;
+        else if (!put(out, props[k], one))
+            err = memFullErr;
+    }
+    drop(one);
+    return err;
+}
+
+/* A process's property, as the Finder gave it. */
+static int16_t proc_prop(const char *path, uint32_t prop, gaddr out)
+{
+    proc_info pi;
+    if (!proc_get(path, &pi))
+        return errAENoSuchObject;
+    uint8_t b;
+    switch (prop) {
+    case 0x706E616D: /* 'pnam' name */
+        return make(T("TEXT"), pi.name, (uint32_t)strlen(pi.name), out) ? noErr : memFullErr;
+    case 0x70636C73: /* 'pcls' class */
+        return make_code(T("type"), proc_class(&pi), out) ? noErr : memFullErr;
+    case 0x61737479: /* 'asty' file type, 'fcrt' creator type: as text */
+    case 0x66697470:
+    case 0x66637274: {
+        uint32_t c = prop == T("fcrt") ? pi.creator : pi.type;
+        uint8_t t[4] = { (uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
+        return make(T("TEXT"), t, 4, out) ? noErr : memFullErr;
+    }
+    case 0x70766973: /* 'pvis' visible */
+        b = pi.visible;
+        return make(T("bool"), &b, 1, out) ? noErr : memFullErr;
+    case 0x70697366: /* 'pisf' frontmost */
+        b = pi.front;
+        return make(T("bool"), &b, 1, out) ? noErr : memFullErr;
+    case 0x61707074: /* 'appt' partition size */
+        return make_code(T("long"), pi.size, out) ? noErr : memFullErr;
+    case 0x70757364: /* 'pusd' partition space used */
+        return make_code(T("long"), pi.size > pi.free ? pi.size - pi.free : 0, out) ? noErr : memFullErr;
+    case 0x66696C65: /* 'file': its application file */
+        /* (none for one not on the guest's disks) */
+        return pi.file[0] && item_spec(pi.file, out, 0) ? noErr : errAENoSuchObject;
+    case 0x70414C4C: /* 'pALL', 'qpro' properties */
+    case 0x7170726F:
+        return all_props(path, out);
+    }
+    return errAENoSuchObject;
+}
+
 static int16_t get_prop(const char *path, uint32_t prop, gaddr out)
 {
     fm_info i;
+    if (is_proc(path))
+        return proc_prop(path, prop, out);
+    if (prop == T("pALL") || prop == T("qpro"))
+        return all_props(path, out);
     if (!fm_info_of(path, &i))
         return fnfErr;
     char text[256];
@@ -725,6 +933,22 @@ static int16_t get_prop(const char *path, uint32_t prop, gaddr out)
 static int16_t set_prop(char *path, size_t size, uint32_t prop, gaddr value)
 {
     fm_info i;
+    uint32_t hi, lo;
+    if (proc_psn(path, &hi, &lo)) {
+        /* visible (ShowHideProcess), frontmost (SetFrontProcess) */
+        gaddr b = desc();
+        uint8_t v = 0;
+        bool is_bool = tb_AECoerceDesc(value, (int32_t)T("bool"), b) == noErr && data_of(b, &v, 1) == 1;
+        drop(b);
+        if (!is_bool || (prop != T("pvis") && prop != T("pisf")))
+            return errAENotModifiable;
+        gaddr psn = tb_NewPtr(8, false, true);
+        wr32(psn, hi);
+        wr32(psn + 4, lo);
+        int16_t err = prop == T("pvis") ? tb_ShowHideProcess(psn, (int8_t)(v != 0)) : v ? tb_SetFrontProcess(psn) : noErr;
+        tb_DisposePtr(psn);
+        return err;
+    }
     if (!fm_info_of(path, &i))
         return fnfErr;
     switch (prop) {
@@ -999,6 +1223,12 @@ int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const cha
         snprintf(msg, sizeof msg, "Can't get the item.");
         goto done;
     }
+    for (int i = 0; i < t.it.n && !t.prop; i++)
+        if (is_proc(t.it.paths[i]) && !(cls == T("core") && (id == T("getd") || id == T("cnte") || id == T("doex")))) {
+            err = errAECantHandleClass; /* a process isn't moved, copied, deleted or opened */
+            snprintf(msg, sizeof msg, "The Finder can't do that to a process.");
+            goto done;
+        }
     if (cls == T("core") && id == T("getd")) {
         if (t.prop && t.app) {
             if (t.code == T("pnam")) {
@@ -1190,4 +1420,80 @@ done:
     drop(out);
     drop(p);
     return err && !(reply && rd32(reply + AEDesc_descriptorType_off) == T("aevt")) ? err : noErr;
+}
+
+/* A run of Apple's Finder that had no answer for properties of a
+ * process or an item: Finder 8.1 has no such property (pALL, 9's qpro)
+ * and takes `properties of x`, which AppleScript then compiles from its
+ * own class of that plural name as every property of x, as asking for no
+ * property, answering {} (as 9.1 answers qpro of a process).  The record
+ * this suite gives, of the same objects found as the Finder lists them
+ * (its processes without itself); a list of them for several.  The new
+ * result, or the Finder's when it isn't that. */
+int16_t finder_suite_properties(gaddr evt, gaddr reply, int16_t result)
+{
+    if (!reply || rd32(reply + AEDesc_descriptorType_off) != T("aevt"))
+        return result;
+    gaddr type = tb_NewPtr(4, false, true), size = tb_NewPtr(4, false, true), b4 = tb_NewPtr(4, false, true);
+    tb_AEGetAttributePtr(evt, (int32_t)T("evcl"), (int32_t)T("type"), type, b4, 4, size);
+    uint32_t cls = rd32(b4);
+    tb_AEGetAttributePtr(evt, (int32_t)T("evid"), (int32_t)T("type"), type, b4, 4, size);
+    uint32_t id = rd32(b4);
+    int32_t errn = result;
+    if (!errn && tb_AEGetParamPtr(reply, (int32_t)T("errn"), (int32_t)T("long"), type, b4, 4, size) == noErr)
+        errn = (int32_t)rd32(b4);
+    tb_DisposePtr(type);
+    tb_DisposePtr(size);
+    tb_DisposePtr(b4);
+    if (cls != T("core") || id != T("getd"))
+        return result;
+    gaddr direct = desc(), rec = desc(), want = desc(), form = desc(), seld = desc(), from = desc(), ans = desc();
+    bool props = false, nothing = errn != noErr;
+    if (get_key(evt, T("----"), direct) && dtype(direct) == T("obj ") &&
+        tb_AECoerceDesc(direct, (int32_t)T("reco"), rec) == noErr && get_key(rec, T("want"), want) &&
+        get_key(rec, T("form"), form) && get_key(rec, T("seld"), seld) && get_key(rec, T("from"), from)) {
+        uint32_t f = code_of(form), sl = code_of(seld);
+        props = (f == T("prop") && (sl == T("pALL") || sl == T("qpro"))) ||
+                (code_of(want) == T("prop") && f == T("indx") && dtype(seld) == T("abso") && sl == T("all "));
+    }
+    if (props && !nothing) {
+        /* answered: only an empty list or record is no answer */
+        gaddr cnt = tb_NewPtr(4, false, true);
+        uint32_t at = get_key(reply, T("----"), ans) ? dtype(ans) : 0;
+        nothing = !at || ((at == T("list") || at == T("reco")) && tb_AECountItems(ans, cnt) == noErr && rd32(cnt) == 0);
+        tb_DisposePtr(cnt);
+    }
+    target t;
+    memset(&t, 0, sizeof t);
+    int16_t err = props && nothing && dtype(from) != T("null") ? resolve(from, &t, 0) : errAENoSuchObject;
+    if (!err && !t.prop && !t.app && t.it.n) {
+        gaddr out = desc(), one = desc();
+        bool list = t.many || t.it.n > 1;
+        if (list)
+            err = tb_AECreateList(0, 0, 0, out) == noErr ? noErr : memFullErr;
+        for (int i = 0; i < t.it.n && !err; i++) {
+            err = all_props(t.it.paths[i], list ? one : out);
+            if (!err && list)
+                tb_AEPutDesc(out, 0, one);
+            if (list)
+                tb_AEDisposeDesc(one);
+        }
+        if (!err) {
+            tb_AEDeleteParam(reply, (int32_t)T("errn"));
+            tb_AEDeleteParam(reply, (int32_t)T("errs"));
+            tb_AEPutParamDesc(reply, (int32_t)T("----"), out);
+            result = noErr;
+        }
+        drop(out);
+        drop(one);
+    }
+    clear(&t.it);
+    drop(direct);
+    drop(rec);
+    drop(want);
+    drop(form);
+    drop(seld);
+    drop(from);
+    drop(ans);
+    return result;
 }

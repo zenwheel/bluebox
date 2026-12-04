@@ -113,6 +113,8 @@ static bool shared_literal(const as_obj *a, const as_obj *b)
                !strncasecmp((const char *)a->a->bytes, (const char *)b->a->bytes, a->a->n);
     case V_MISSING:
         return true;
+    case V_DESC: /* raw data, the same again («data ldt ...» in Entourage's scripts) */
+        return a->code == b->code && a->n == b->n && (!a->n || !memcmp(a->bytes, b->bytes, a->n));
     case V_REF: /* a literal reference (a recorded event's), the same again */
         if (a->btype != b->btype || !a->b || !b->b || !shared_literal(a->b, b->b) || !a->a != !b->a ||
             (a->a && !shared_literal(a->a, b->a)) || !a->c != !b->c)

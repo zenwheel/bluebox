@@ -1196,6 +1196,7 @@ from a terminal:
 bluebox send --to MACS --script 'get «class pnam» of every «class cobj» of «class cdis» 1'
 bluebox send --to MACS --script 'make new «class cfol» at «property desk» with properties {«class pnam»:"Made"}'
 bluebox send --to MACS --script 'get «class pnam» of every «class prcs»'   # the other programs running
+bluebox send --to MACS --script 'get properties of «class prcs» 1'         # one's name, file, partition ...
 ```
 
 Their bundles are scriptable too. A program's bundle (`bluebox install`)
@@ -1320,13 +1321,14 @@ again from their compiled form, so even run-only scripts can be read.
 
 **The language.** Handlers with positional and labelled parameters
 (patterns too: `on drawLine({h1, v1}, {h2, v2})` takes the lists given
-apart), script objects (properties, handlers, parents), `tell`, `using
+apart), script objects (properties, handlers, parents; one made in a
+handler sees the handler's variables), `set {a, {b, c}} to x`, `tell`, `using
 terms from`, `if`, `repeat` in all its forms, `try`/`on error`,
 `considering` and `ignoring`, lists, records, coercions, `whose` filters,
 ranges (`text from word 2 to character -3 of t`), `every`,
 `before`/`after`, `application "Finder" of machine m`, and the object
 specifier forms of AppleScript 1.x. A compiled script shown as source
-compiles back to the same code: 1,844 of the 1,876 scripts in the corpus
+compiles back to the same code: 1,873 of the 1,876 scripts in the corpus
 do, to the byte.
 
 **The Standard Additions** are built in: display dialog, choose file,
@@ -1349,13 +1351,21 @@ items, files and folders of folders (by name, by number, every one, or
 `whose`), the startup disk, desktop and trash, an item's name, kind,
 size, dates, file type, creator type, label and container, and `make
 new folder`, `move`, `duplicate`, `delete` (to the Trash), `empty`,
-`open`, `reveal` and setting a name. For example:
+`open`, `reveal` and setting a name; the processes running (the other
+Blue Box runs and the script's own), with their name, file, file type,
+creator type, visible, frontmost, partition size and partition space
+used (visible and frontmost can be set); and `properties` of an item or
+a process, all of them as a record. For example:
 
     tell application "Finder"
         set f to make new folder at desktop with properties {name:"Reports"}
         move every file of desktop whose name ends with ".txt" to f
         name of every file of f
+        properties of process 1
     end tell
+
+Apple's Finder 8.1 has no `properties`; asked for them (it answers {}),
+a run of it is given the same record Blue Box's own suite gives.
 
 **Third-party scripting additions** in the Scripting Additions folder
 work as they did: their terms compile and their code runs when a script
