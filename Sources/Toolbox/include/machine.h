@@ -1433,6 +1433,14 @@ bool machine_ae_run_details(int pid, uint32_t sig, machine_ae_run_detail *out);
  * (About This Macintosh's bars in a Finder's run); the listing is written
  * again only when they have changed. */
 void machine_ae_publish_memory(uint32_t partition, uint32_t used);
+/* Tell the other runs a Gestalt value this run registered (gone: deleted),
+ * as one Mac's Gestalt table was everyone's: Mac OS 8's Finder registers
+ * 'fndr', which Find File, its own run, asks for.  And such a value
+ * another run told: false if none did. */
+void machine_ae_publish_gestalt(uint32_t selector, uint32_t value, bool gone);
+bool machine_ae_other_gestalt(uint32_t selector, uint32_t *value);
+/* What this run tells: up to max selectors and their values; how many. */
+int machine_ae_told_gestalt(uint32_t *selectors, uint32_t *values, int max);
 /* Send a run an event as machine_send_apple_event builds them; with wait,
  * its result (the reply's direct object as text, or the error's message)
  * and keyErrorNumber come back.  The handler's result, or procNotFound,

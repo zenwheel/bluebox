@@ -723,11 +723,37 @@ started. Folders spring open under a drag held over them, a document
 dropped on an application's icon opens in it (the application starts as a
 run of its own with the document), Duplicate copies and leaves the original
 selected (Mac OS 8's and 9's Finders do; System 7's selects the copy), and
-Find needs Apple's Find File or Sherlock, as on a Mac without them. The Finder answers scripts
+Find (Command-F) opens Apple's Find File (Mac OS 8's and 8.1's) or
+Sherlock (9's) when it is in the System Folder's Apple Menu Items, as it
+is after a Mac OS install; without one, nothing opens, as on a Mac without
+it. Find File runs as a program of its own beside the Finder, which it
+finds as on one Mac (a Gestalt value one program registers is every
+program's, as one Mac's Gestalt table was: the Finder's scripting
+selectors among them), finds by name, kind, date and the rest, and
+reveals what it found in the Finder. Mac OS 8.1's CD has both in its own
+System Folder:
+
+```sh
+bluebox import "Mac OS 8.1.iso"
+CD="$HOME/Library/Application Support/Blue Box/Library/Mac OS 8.1/Mac OS 8.1/System Folder"
+cp -c "$CD/Apple Menu Items/Find File" "$CD/Apple Menu Items/._Find File" \
+    "$HOME/Library/Application Support/Blue Box/Macintosh HD/System Folder/Apple Menu Items/"
+bluebox run "$CD/Finder"
+```
+
+The Finder answers scripts
 too (see [Apple events](#scripting-classic-programs-from-macos)), its
 processes among them: the other programs running, each its own run (the
 Finder leaves itself out, as it did), with their names, files, creators,
-partitions and whether they are visible.
+partitions and whether they are visible. Mac OS 8's Automated Tasks
+script it as they did: Add Alias to Apple Menu (the Finder's selection, or
+what is dropped on it) and Synchronize Folders (two folders dropped on it,
+each given the other's files, the newer of two of a name, and the folders
+inside); Start File Sharing, Stop File Sharing and Share a Folder say File
+Sharing isn't there, as Blue Box has no file server of its own. A file or
+folder put in the Desktop Folder (from the Mac, or by another program) is
+on the desktop within a second, as the Finder looks at the folder's
+modification date.
 
 Every program, the Finder included, is its own Blue Box run, a host
 process of its own; what classic programs did to each other goes through
@@ -1345,17 +1371,22 @@ read from its `aete`; events go across runs and answers come back.
 Recording works across runs too.
 
 **The Finder.** `tell application "Finder"` reaches Apple's Finder
-when one is running in Blue Box (it runs as its own program); otherwise
+when one is running in Blue Box (it runs as its own program; Mac OS 8's
+Automated Tasks work with it); otherwise
 Blue Box answers the Finder's suite itself, on the classic Mac's disks:
 items, files and folders of folders (by name, by number, every one, or
-`whose`), the startup disk, desktop and trash, an item's name, kind,
+`whose`, or by an alias), the startup disk, desktop and trash, the
+System Folder's special folders (`apple menu items folder`, `control
+panels folder` and the rest), an item's name, kind,
 size, dates, file type, creator type, label and container, and `make
-new folder`, `move`, `duplicate`, `delete` (to the Trash), `empty`,
-`open`, `reveal` and setting a name; the processes running (the other
-Blue Box runs and the script's own), with their name, file, file type,
-creator type, visible, frontmost, partition size and partition space
-used (visible and frontmost can be set); and `properties` of an item or
-a process, all of them as a record. For example:
+new folder`, `make new alias file ... to`, `move`, `duplicate` (`replacing`
+too), `delete` (to the Trash), `empty`, `open`, `reveal` and setting a
+name; the selection is empty; the processes running (the other Blue Box
+runs and the script's own), with their name, file, file type, creator
+type, visible, frontmost, partition size and partition space used
+(visible and frontmost can be set); and `properties` of an item or a
+process, all of them as a record. Mac OS 8's Add Alias to Apple Menu and
+Synchronize Folders work with it as with Apple's Finder. For example:
 
     tell application "Finder"
         set f to make new folder at desktop with properties {name:"Reports"}

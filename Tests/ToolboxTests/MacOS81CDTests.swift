@@ -51,9 +51,10 @@ extension BlueBox {
         /// An entry of an Apple Installer tome stored as it is (Mac OS 8.1's
         /// Installation Tome keeps MoviePlayer so), written as an AppleDouble
         /// file: the entries are 128 bytes from $20 (the name a Pascal string
-        /// at 10, the Finder info at $2A, the forks' length, offset and stored
-        /// length at $40 and $50), each fork in blocks of up to 64K, a stored
-        /// block a header whose first byte is 1.  nil if compressed or absent.
+        /// at 10, the type and creator at $2A, the dates at $32 and $36, the
+        /// Finder flags at $3E, the forks' length, offset and stored length at
+        /// $40 and $50), each fork in blocks of up to 64K, a stored block a
+        /// header whose first byte is 1.  nil if compressed or absent.
         static func tomeEntry(_ tome: String, _ name: String, to path: String) -> Bool {
             guard let d = try? [UInt8](Data(contentsOf: URL(fileURLWithPath: tome))), d.count > 0x20 else { return false }
             func u32(_ o: Int) -> Int { Int(d[o]) << 24 | Int(d[o + 1]) << 16 | Int(d[o + 2]) << 8 | Int(d[o + 3]) }
@@ -79,7 +80,10 @@ extension BlueBox {
                 var f = mac_file()
                 var err = [CChar](repeating: 0, count: 256)
                 withUnsafeMutableBytes(of: &f.finder_info) { fi in
-                    for k in 0..<16 { fi[k] = d[e + 0x2A + k] }
+                    for k in 0..<16 { fi[k] = 0 }
+                    for k in 0..<8 { fi[k] = d[e + 0x2A + k] }
+                    fi[8] = d[e + 0x3E]
+                    fi[9] = d[e + 0x3F]
                 }
                 f.has_finder_info = true
                 return data.withUnsafeMutableBufferPointer { db in

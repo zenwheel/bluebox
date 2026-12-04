@@ -105,7 +105,10 @@ uint8_t *aem_build_flat(uint32_t cls, uint32_t id, const char *const *files, int
         host_entry(&buf, &n, &cap, T("repq"), T("bool"), v, 1);
     }
     if (nfiles) {
-        /* Direct object: a list of files ('bbfp': FSSpecs to be). */
+        /* Direct object: a list of files ('bbfp': aliases to be, as the
+         * Finder sends them; Mac OS 8's Finder takes a folder named by an
+         * alias where it refuses one named by an FSSpec, as Synchronize
+         * Folders does with the folders dropped on it). */
         uint8_t *list = NULL;
         uint32_t ln = 8, lcap = 0;
         grow(&list, &lcap, ln);
@@ -114,7 +117,7 @@ uint8_t *aem_build_flat(uint32_t cls, uint32_t id, const char *const *files, int
         for (int i = 0; i < nfiles; i++) {
             size_t plen = strlen(files[i]);
             uint8_t *item = bb_malloc(4 + plen, BB_BYTES);
-            put32(item, T("fss "));
+            put32(item, T("alis"));
             memcpy(item + 4, files[i], plen);
             host_entry(&list, &ln, &lcap, 0, T("bbfp"), item, (uint32_t)(4 + plen));
             bb_free(item);

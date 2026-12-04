@@ -188,7 +188,9 @@ static int16_t call_tracking(const handler *h, int16_t message, gaddr w, uint32_
     cpu_push32(g_cpu, h->refcon);
     cpu_push32(g_cpu, ref);
     guest_call(h->proc);
-    return (int16_t)guest_result(sp0, 2);
+    int16_t r = (int16_t)guest_result(sp0, 2);
+    LOGF(LOG_TRAPS, "  drag %u tracking %d in %08X: handler %08X answers %d\n", ref, message, w, h->proc, r);
+    return r;
 }
 
 /* pascal OSErr ReceiveHandler(theWindow, refCon, theDrag) */

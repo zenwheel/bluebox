@@ -396,6 +396,11 @@ static int16_t gestalt_lookup(int32_t selector, uint32_t *responsep)
         tb_DisposePtr(resp);
         return err;
     }
+    /* One another run registered (machine_ae_publish_gestalt). */
+    if (machine_ae_other_gestalt((uint32_t)selector, &value)) {
+        *responsep = value;
+        return noErr;
+    }
     *responsep = 0;
     return gestaltUnknownErr;
 }
@@ -440,32 +445,58 @@ int16_t tb_NewGestalt(int32_t selector, gaddr selFunc)
 /* Mac OS 7.5's values (_GestaltValueDispatch, and InterfaceLib's): a
  * selector answered with a value rather than a function.  New fails on one
  * that exists, Replace and Delete on one that doesn't, Set does either. */
+static void log_value(const char *call, int32_t selector, int32_t value)
+{
+    if (g_log_mask & LOG_TRAPS) {
+        char tc[5];
+        log_printf("  %s '%s' %08X\n", call, fourcc_str((uint32_t)selector, tc), (uint32_t)value);
+    }
+}
+
+/* A value a program registers is told to the other runs (each program its
+ * own run, where a Mac had one Gestalt table), unless it may be an address
+ * in this run's memory, from the system heap to the top of RAM, which
+ * would mean nothing in another's (Mac OS 8's Finder registers its
+ * attributes in 'fndr', which Find File asks for, and a pointer in
+ * 'hcsl'). */
+static void tell_others(uint32_t selector, uint32_t value)
+{
+    bool address = value >= rd32(LM_SysZone) && value < rd32(LM_MemTop);
+    machine_ae_publish_gestalt(selector, value, address);
+}
+
 int16_t tb_NewGestaltValue(int32_t selector, int32_t newValue)
 {
+    log_value("NewGestaltValue", selector, newValue);
     if (gestalt_exists((uint32_t)selector))
         return -5552; /* gestaltDupSelectorErr */
     if (count >= MAX_GESTALT)
         return memFullErr;
     gestalt_set((uint32_t)selector, (uint32_t)newValue);
     sharedheap_publish_gestalt((uint32_t)selector, (uint32_t)newValue, false);
+    tell_others((uint32_t)selector, (uint32_t)newValue);
     return noErr;
 }
 
 int16_t tb_ReplaceGestaltValue(int32_t selector, int32_t replacementValue)
 {
+    log_value("ReplaceGestaltValue", selector, replacementValue);
     if (!gestalt_exists((uint32_t)selector))
         return -5551; /* gestaltUndefSelectorErr */
     gestalt_set((uint32_t)selector, (uint32_t)replacementValue);
     sharedheap_publish_gestalt((uint32_t)selector, (uint32_t)replacementValue, false);
+    tell_others((uint32_t)selector, (uint32_t)replacementValue);
     return noErr;
 }
 
 int16_t tb_SetGestaltValue(int32_t selector, int32_t newValue)
 {
+    log_value("SetGestaltValue", selector, newValue);
     if (!gestalt_exists((uint32_t)selector) && count >= MAX_GESTALT)
         return memFullErr;
     gestalt_set((uint32_t)selector, (uint32_t)newValue);
     sharedheap_publish_gestalt((uint32_t)selector, (uint32_t)newValue, false);
+    tell_others((uint32_t)selector, (uint32_t)newValue);
     return noErr;
 }
 
@@ -474,6 +505,7 @@ int16_t tb_DeleteGestaltValue(int32_t selector)
     if (!gestalt_exists((uint32_t)selector))
         return -5551; /* gestaltUndefSelectorErr */
     gestalt_delete((uint32_t)selector);
+    machine_ae_publish_gestalt((uint32_t)selector, 0, true);
     return noErr;
 }
 

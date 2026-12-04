@@ -33,7 +33,7 @@ private final class StandIn {
 
     init(folder: String, signature: String, name: String, type: String = "APPL", path: String = "",
          launcher: Int32 = 0, started: Int = Int(Date().timeIntervalSince1970), sizeFlags: UInt16 = 0,
-         memory: (UInt32, UInt32)? = nil) throws {
+         memory: (UInt32, UInt32)? = nil, gestalt: [(String, UInt32)] = []) throws {
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         process.arguments = ["30"]
         try process.run()
@@ -42,6 +42,7 @@ private final class StandIn {
         var info = [UInt8(n.count)] + n + Array(type.utf8) + Array(path.utf8) + [0]
         info += be32(UInt32(bitPattern: launcher)) + be32(UInt32(started)) + be16(Int(sizeFlags))
         if let (partition, used) = memory { info += be32(partition) + be32(used) }
+        if !gestalt.isEmpty { info += be16(gestalt.count) + gestalt.flatMap { be32(fourCC($0.0)) + be32($0.1) } }
         FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
         FileManager.default.createFile(atPath: entry, contents: nil)
     }
@@ -187,6 +188,40 @@ extension BlueBox {
             defer { g_is_finder = false }
             let withOthers = UInt32(bitPattern: tb_TempMaxMem(0))
             #expect(withOthers < alone && alone - withOthers <= 0x0C00_0000)
+        }
+
+        /// A Gestalt value one run registers is another's too, as one Mac's
+        /// Gestalt table was everyone's: Find File, its own run, asks for
+        /// the 'fndr' Mac OS 8's Finder registers (without it it says the
+        /// Finder Scripting Extension is off, and stops with -5550).  This
+        /// run's own selectors come first; a value that may be an address
+        /// in the run's memory is not told.
+        @Test func gestaltValuesToldBetweenRuns() throws {
+            launchTestApp()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let fnd: UInt32 = 0x666E_648C // another the Finder registers ('fnd' $8C)
+            let finder = try StandIn(folder: folder, signature: "MACS", name: "Finder", type: "FNDR",
+                                     memory: (0x40_0000, 0x20_0000), gestalt: [("fndr", 0x2DF), ("sysv", 0x0810)])
+            defer { finder.end() }
+            var v: UInt32 = 0
+            #expect(tb_Gestalt(code("fndr"), &v) == 0 && v == 0x2DF)
+            #expect(tb_Gestalt(code("sysv"), &v) == 0 && v != 0x0810) // this run's own
+            #expect(tb_Gestalt(code("zzzz"), &v) == -5550)
+            // what this run registers goes into its listing; a pointer into its heap doesn't
+            #expect(tb_NewGestaltValue(Int32(bitPattern: fnd), 1) == 0)
+            let block = tb_NewPtr(16, false, true)
+            #expect(tb_NewGestaltValue(code("hcsl"), Int32(bitPattern: block)) == 0)
+            func told() -> [UInt32: UInt32] {
+                var sels = [UInt32](repeating: 0, count: 32), vals = sels
+                let n = Int(machine_ae_told_gestalt(&sels, &vals, 32))
+                return Dictionary(uniqueKeysWithValues: (0..<n).map { (sels[$0], vals[$0]) })
+            }
+            #expect(told()[fnd] == 1)
+            #expect(told()[fourCC("hcsl")] == nil)
+            #expect(tb_DeleteGestaltValue(Int32(bitPattern: fnd)) == 0)
+            #expect(told()[fnd] == nil)
+            #expect(tb_DeleteGestaltValue(code("hcsl")) == 0)
         }
 
         /// Headless, SetFrontProcess tells the other run to come forward

@@ -131,12 +131,17 @@ const char *aem_socket_folder(void) { return folder(); }
 /* Another folder of runs from now on (NULL: the usual one), for tests
  * that must not meet the user's own runs; a socket this run made stays
  * where it is. */
+BB_HOST static uint64_t other_gestalt_read; /* when the runs' Gestalt values were read (ms); 0 never */
+BB_HOST static bool given_folder;
+
 void aem_set_socket_folder(const char *path)
 {
     snprintf(folder_path, sizeof folder_path, "%s", path ? path : "");
+    given_folder = path != NULL;
     if (path)
         mkdir(folder_path, 0700);
     process_memory_forget();
+    other_gestalt_read = 0;
 }
 
 static bool write_all(int fd, const uint8_t *p, size_t n)
@@ -232,6 +237,12 @@ extern char g_app_path[];
 /* The memory this run last told the others of (machine_ae_publish_memory). */
 BB_HOST static uint32_t told_partition, told_used;
 
+/* The Gestalt values this run registered that mean something elsewhere
+ * (machine_ae_publish_gestalt). */
+enum { MAX_TOLD_GESTALT = 32 };
+BB_HOST static uint32_t told_gestalt[MAX_TOLD_GESTALT][2];
+BB_HOST static int told_gestalts;
+
 /* Written before the socket is made, so a run listed is a run described;
  * whole or not at all (renamed into place). */
 static void write_info(void)
@@ -265,6 +276,15 @@ static void write_info(void)
     put32(mem, told_partition);
     put32(mem + 4, told_used);
     fwrite(mem, 1, sizeof mem, f);
+    /* Then the Gestalt values it registered: a count, and each selector
+     * and value. */
+    uint8_t g[2 + MAX_TOLD_GESTALT * 8];
+    g[0] = 0, g[1] = (uint8_t)told_gestalts;
+    for (int i = 0; i < told_gestalts; i++) {
+        put32(g + 2 + i * 8, told_gestalt[i][0]);
+        put32(g + 6 + i * 8, told_gestalt[i][1]);
+    }
+    fwrite(g, 1, 2 + (size_t)told_gestalts * 8, f);
     if (fclose(f) != 0 || rename(tmp, info) != 0)
         unlink(tmp);
 }
@@ -425,6 +445,104 @@ void machine_ae_publish_memory(uint32_t partition, uint32_t used)
     told_used = used;
     if (socket_path[0])
         write_info();
+}
+
+void machine_ae_publish_gestalt(uint32_t selector, uint32_t value, bool gone)
+{
+    int i = 0;
+    while (i < told_gestalts && told_gestalt[i][0] != selector)
+        i++;
+    if (gone) {
+        if (i == told_gestalts)
+            return;
+        memmove(told_gestalt[i], told_gestalt[i + 1], sizeof told_gestalt[0] * (size_t)(told_gestalts - i - 1));
+        told_gestalts--;
+    } else {
+        if (i < told_gestalts && told_gestalt[i][1] == value)
+            return;
+        if (i == MAX_TOLD_GESTALT)
+            return;
+        told_gestalt[i][0] = selector;
+        told_gestalt[i][1] = value;
+        if (i == told_gestalts)
+            told_gestalts++;
+    }
+    if (socket_path[0])
+        write_info();
+}
+
+int machine_ae_told_gestalt(uint32_t *selectors, uint32_t *values, int max)
+{
+    int n = 0;
+    for (; n < told_gestalts && n < max; n++) {
+        selectors[n] = told_gestalt[n][0];
+        values[n] = told_gestalt[n][1];
+    }
+    return n;
+}
+
+/* The other runs' Gestalt values, read from their listings at most every
+ * half second (a program may ask for a selector nobody has in a loop). */
+enum { MAX_OTHER_GESTALT = 128 };
+BB_HOST static uint32_t other_gestalt[MAX_OTHER_GESTALT][2];
+BB_HOST static int other_gestalts;
+
+static void read_other_gestalts(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000 + 1;
+    if (other_gestalt_read && now - other_gestalt_read < 500)
+        return;
+    other_gestalt_read = now;
+    other_gestalts = 0;
+    machine_ae_process runs[64];
+    int n = machine_ae_processes(runs, 64);
+    for (int r = 0; r < n; r++) {
+        if (runs[r].pid == (int)getpid())
+            continue;
+        char sock[600], info[620];
+        snprintf(sock, sizeof sock, "%s/%d.%08X", folder(), runs[r].pid, runs[r].signature);
+        info_path(info, sizeof info, sock);
+        FILE *f = fopen(info, "rb");
+        if (!f)
+            continue;
+        uint8_t buf[1600];
+        size_t len = fread(buf, 1, sizeof buf, f);
+        fclose(f);
+        if (len < 1 || len < 1u + buf[0] + 4)
+            continue;
+        size_t at = 1 + (size_t)buf[0] + 4;
+        const uint8_t *nul = memchr(buf + at, 0, len - at);
+        /* the details (11), the memory (8), then the count */
+        if (!nul || (size_t)(nul - buf) + 1 + 10 + 8 + 2 > len)
+            continue;
+        const uint8_t *g = nul + 1 + 10 + 8;
+        int count = g[0] << 8 | g[1];
+        for (int i = 0; i < count && (size_t)(g + 2 + i * 8 + 8 - buf) <= len && other_gestalts < MAX_OTHER_GESTALT; i++) {
+            other_gestalt[other_gestalts][0] = be32(g + 2 + i * 8);
+            other_gestalt[other_gestalts][1] = be32(g + 6 + i * 8);
+            other_gestalts++;
+        }
+    }
+}
+
+bool machine_ae_other_gestalt(uint32_t selector, uint32_t *value)
+{
+    /* Only a run listening among the runs it would read, or a test given
+     * a folder of its own (not a test or tool otherwise, which would meet
+     * the user's own runs). */
+    size_t in = strlen(folder());
+    bool listening = socket_path[0] && strncmp(socket_path, folder(), in) == 0 && socket_path[in] == '/';
+    if (!listening && !given_folder)
+        return false;
+    read_other_gestalts();
+    for (int i = 0; i < other_gestalts; i++)
+        if (other_gestalt[i][0] == selector) {
+            *value = other_gestalt[i][1];
+            return true;
+        }
+    return false;
 }
 
 static int connect_to(int pid, uint32_t sig)

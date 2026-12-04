@@ -2473,7 +2473,17 @@ as_obj *as_command(as_obj *event, as_obj *direct, as_obj *params, as_obj *target
         return as_raise(-1708, event, "Blue Box's AppleScript doesn't let scripts reach outside the classic Mac.");
     /* The direct parameter may name an application (quit application "X"). */
     as_obj *app = root_app(direct);
-    if (!app && target && target->kind == V_APP)
+    /* A list, record or text of the script's own, or a reference into one
+     * (every item of a list it holds), is AppleScript's to count, get or
+     * test even in a tell block: Mac OS 8's Automated Tasks count the
+     * items of the Finder's selection so, and `repeat with x in` a list
+     * counts it. */
+    as_obj *root = direct;
+    while (root && root->kind == V_REF)
+        root = root->a;
+    bool own = root && (root->kind == V_LIST || root->kind == V_RECORD || root->kind == V_TEXT) &&
+               cls == T("core") && (id == T("cnte") || id == T("getd") || id == T("doex"));
+    if (!app && !own && target && target->kind == V_APP)
         app = target;
     if (direct && direct->kind == V_REF && !as_app_rooted(direct) && cls != T("core")) {
         direct = as_deref(direct);

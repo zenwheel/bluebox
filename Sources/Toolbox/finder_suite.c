@@ -144,6 +144,15 @@ static bool special(uint32_t prop, char *out, size_t size)
     case 0x6D616373: /* 'macs': the System Folder */
         snprintf(out, size, "%s", fm_system_folder_host());
         return true;
+    case 0x616D6E75: /* 'amnu' apple menu items folder */
+    case 0x6374726C: /* 'ctrl' control panels folder */
+    case 0x6578746E: /* 'extn' extensions folder */
+    case 0x666F6E74: /* 'font' fonts folder */
+    case 0x70726566: /* 'pref' preferences folder */
+    case 0x73686466: /* 'shdf' shutdown items folder */
+    case 0x73747274: /* 'strt' startup items folder */
+    case 0x74656D70: /* 'temp' temporary items folder */
+        return fm_find_folder(prop, true, out, size) == noErr;
     }
     return false;
 }
@@ -493,12 +502,28 @@ static int16_t resolve_obj(gaddr d, target *t, int depth)
         }
         clear(&c.it);
     }
+    uint32_t st = dtype(seld);
+    /* folder (an alias), which AppleScript sends by name or by index: the
+     * item the alias or file specification names, of that class; and
+     * AppleScript's alias "Disk:Folder:File" by its whole path (Synchronize
+     * Folders duplicates alias (folder1 as text & x) to folder folder2) */
+    if (((f == T("name") || f == T("indx")) && (st == T("alis") || st == T("fss "))) ||
+        (f == T("name") && cls == T("alis") && !has_from)) {
+        target k;
+        memset(&k, 0, sizeof k);
+        err = resolve(seld, &k, depth + 1);
+        if (!err && k.it.n == 1 && (cls == T("alis") || of_class(k.it.paths[0], cls)))
+            add(&t->it, k.it.paths[0]);
+        else if (!err)
+            err = errAENoSuchObject;
+        clear(&k.it);
+        goto done;
+    }
     items all;
     memset(&all, 0, sizeof all);
     err = elements(has_from ? from : 0, cls, &all, depth);
     if (err)
         goto done;
-    uint32_t st = dtype(seld);
     if (f == T("name")) {
         char want_name[256] = "";
         gaddr text = desc();
@@ -1161,6 +1186,69 @@ static int16_t delete_tree(const char *path, int depth)
     return fm_delete(path);
 }
 
+/* An alias file in dir for the item at target, as the Finder's Make Alias
+ * makes one: its 'alis' 0 resource the item's alias, the alias flag, and
+ * the type and creator the Finder gives (a folder's 'fdrp', a disk's
+ * 'hdsk', an application's 'adrp' with its creator, a document's own),
+ * named for the item ("name alias" beside it); its path in out. */
+static int16_t make_alias_file(const char *target, const char *dir, char *out, size_t size)
+{
+    fm_info ti;
+    if (!fm_info_of(target, &ti))
+        return fnfErr;
+    char nm[64], here[1024], name[80];
+    mac_name(target, nm, sizeof nm);
+    snprintf(here, sizeof here, "%s", target);
+    char *slash = strrchr(here, '/');
+    if (slash)
+        *slash = 0;
+    snprintf(name, sizeof name, strcmp(here, dir) ? "%s" : "%.25s alias", nm);
+    unique(dir, name, out, size);
+    uint32_t type = ftype(&ti), creator = (uint32_t)ti.finder_info[4] << 24 | (uint32_t)ti.finder_info[5] << 16 |
+                                          (uint32_t)ti.finder_info[6] << 8 | ti.finder_info[7];
+    if (fm_is_volume_root(target))
+        type = T("hdsk"), creator = T("MACS");
+    else if (ti.dir)
+        type = T("fdrp"), creator = T("MACS");
+    else if (is_app(&ti))
+        type = T("adrp");
+    gaddr spec = tb_NewPtr(FSSpec_SIZEOF, false, true), ah = tb_NewPtr(4, false, true);
+    fm_spec_of_path(target, spec);
+    int16_t err = tb_NewAlias(0, spec, ah);
+    gaddr alias = err ? 0 : rd32(ah);
+    if (!err)
+        err = fm_create_file(out);
+    if (!err) {
+        int16_t cur = tb_CurResFile();
+        fm_spec_of_path(out, spec);
+        tb_FSpCreateResFile(spec, (int32_t)creator, (int32_t)type, 0);
+        int16_t ref = tb_FSpOpenResFile(spec, 3 /* fsRdWrPerm */);
+        if (ref > 0) {
+            gaddr empty = tb_NewPtr(2, false, true);
+            tb_AddResource(alias, (int32_t)T("alis"), 0, empty);
+            alias = 0; /* the resource's now */
+            tb_CloseResFile(ref);
+            tb_DisposePtr(empty);
+        } else {
+            err = ioErr;
+        }
+        tb_UseResFile(cur);
+    }
+    if (!err) {
+        uint8_t fi[16] = { 0 };
+        fi[0] = (uint8_t)(type >> 24), fi[1] = (uint8_t)(type >> 16), fi[2] = (uint8_t)(type >> 8), fi[3] = (uint8_t)type;
+        fi[4] = (uint8_t)(creator >> 24), fi[5] = (uint8_t)(creator >> 16), fi[6] = (uint8_t)(creator >> 8);
+        fi[7] = (uint8_t)creator;
+        fi[8] = 0x80; /* kIsAlias */
+        err = fm_set_info(out, fi, NULL, 0, 0);
+    }
+    if (alias)
+        tb_DisposeHandle(alias);
+    tb_DisposePtr(spec);
+    tb_DisposePtr(ah);
+    return err;
+}
+
 /* The one container a location names. */
 static int16_t container_of(gaddr loc, char *out, size_t size)
 {
@@ -1233,6 +1321,9 @@ int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const cha
         if (t.prop && t.app) {
             if (t.code == T("pnam")) {
                 answered = make(T("TEXT"), "Finder", 6, out);
+            } else if (t.code == T("sele")) {
+                /* the selection: nothing, with no Finder window to select in */
+                answered = tb_AECreateList(0, 0, 0, out) == noErr;
             } else {
                 err = errAENoSuchObject;
             }
@@ -1307,9 +1398,20 @@ int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const cha
             drop(text);
         }
         bool folder = kocl == T("cfol") || kocl == T("ctnr");
-        if (!err && !folder && kocl != T("file") && kocl != T("docf") && kocl != T("cobj"))
+        if (!err && kocl == T("alia")) {
+            /* make new alias file at a folder to an item (Mac OS 8's Add
+             * Alias to Apple Menu) */
+            target to;
+            memset(&to, 0, sizeof to);
+            err = get_key(evt, T("to  "), p) ? resolve(p, &to, 0) : errAENoSuchObject;
+            if (!err && (to.it.n != 1 || to.prop))
+                err = errAENoSuchObject;
+            if (!err)
+                err = make_alias_file(to.it.paths[0], dir, path, sizeof path);
+            clear(&to.it);
+        } else if (!err && !folder && kocl != T("file") && kocl != T("docf") && kocl != T("cobj"))
             err = errAECantHandleClass;
-        if (!err) {
+        else if (!err) {
             unique(dir, name[0] ? name : folder ? "untitled folder" : "untitled", path, sizeof path);
             err = folder ? fm_create_dir(path) : fm_create_file(path);
         }
@@ -1330,6 +1432,15 @@ int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const cha
             err = errAENoSuchObject; /* (to: is wanted) */
         else
             dir[0] = 0; /* duplicated in its own folder */
+        bool replacing = false;
+        if (id == T("clon") && get_key(evt, T("alrp"), p)) {
+            uint8_t b = 0;
+            gaddr yes = desc();
+            if (tb_AECoerceDesc(p, (int32_t)T("bool"), yes) == noErr)
+                data_of(yes, &b, 1);
+            drop(yes);
+            replacing = b != 0;
+        }
         items moved;
         memset(&moved, 0, sizeof moved);
         for (int i = 0; i < t.it.n && !err; i++) {
@@ -1347,8 +1458,20 @@ int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const cha
                     *slash = 0;
                 mac_name(from, nm, sizeof nm);
                 snprintf(copy, sizeof copy, dir[0] && strcmp(dir, here) ? "%s" : "%.26s copy", nm);
+                /* replacing: an item of the name there goes first */
+                if (replacing && dir[0] && strcmp(dir, here)) {
+                    char hn[512], existing[1024];
+                    macroman_to_utf8((const uint8_t *)copy, strlen(copy), hn, sizeof hn);
+                    for (char *c = hn; *c; c++)
+                        if (*c == '/')
+                            *c = ':';
+                    fm_child_path(dir, hn, existing, sizeof existing);
+                    if (fm_info_of(existing, &(fm_info){ 0 }))
+                        err = delete_tree(existing, 0);
+                }
                 unique(dir[0] ? dir : here, copy, dest, sizeof dest);
-                err = copy_tree(from, dest, 0);
+                if (!err)
+                    err = copy_tree(from, dest, 0);
             } else {
                 /* (a name the destination has already: kept apart, as the
                  * Finder's Trash numbered its items) */
@@ -1403,6 +1526,8 @@ int16_t finder_suite_event(gaddr evt, gaddr reply, int16_t (*open_one)(const cha
     if (err && !msg[0])
         snprintf(msg, sizeof msg, err == errAENoSuchObject || err == fnfErr ? "Can't get the item." : "The Finder couldn't do that (%d).", err);
 done:
+    LOGF(LOG_TRAPS, "  the Finder's suite: %.4s/%.4s -> %d\n", (const char *)&(uint32_t){ __builtin_bswap32(cls) },
+         (const char *)&(uint32_t){ __builtin_bswap32(id) }, err);
     fm_volume_changed();
     if (reply && rd32(reply + AEDesc_descriptorType_off) == T("aevt")) {
         if (answered)

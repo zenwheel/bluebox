@@ -162,5 +162,54 @@ extension BlueBox {
             #expect(disk.hasPrefix("{class:«class cdis», name:\"") && disk.contains("«class kind»:\"disk\"") &&
                     !disk.contains("«class ctnr»"), "\(disk)")
         }
+
+        /// What Mac OS 8's Automated Tasks ask of the Finder, with none
+        /// running: the special folders (apple menu items folder and the
+        /// rest), make new alias file (Add Alias to Apple Menu), a folder
+        /// named by an alias (AppleScript sends it by index), AppleScript's
+        /// alias by its whole path, duplicate replacing (Synchronize
+        /// Folders), and an empty selection.
+        @Test func whatTheAutomatedTasksAsk() throws {
+            launchTestApp()
+            machine_set_script_dialog_handler(nil, nil)
+            let vp = tb_NewPtr(8, false, true), empty = tb_NewPtr(2, false, true)
+            #expect(tb_FindFolder(-1, Int32(bitPattern: fourCC("desk")), 1, vp, vp + 2) == 0)
+            var host = [CChar](repeating: 0, count: 1024)
+            #expect(fm_host_path(Int16(bitPattern: rd16(vp)), 2, empty, false, &host, host.count))
+            let disk = String(cString: host)
+            let fm = FileManager.default
+            let a = disk + "/Sync A", b = disk + "/Sync B"
+            for d in [a, b] { try? fm.removeItem(atPath: d) }
+            try fm.createDirectory(atPath: a, withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: b, withIntermediateDirectories: true)
+            defer { for d in [a, b] { try? fm.removeItem(atPath: d) } }
+            textFile(a + "/Same", "old")
+            textFile(b + "/Same", "new")
+            fm_volume_changed()
+            #expect(finder("name of «property amnu»") == "\"Apple Menu Items\"")
+            #expect(finder("name of «property ctrl»") == "\"Control Panels\"")
+            #expect(finder("«property sele»") == "{}")
+            // duplicate alias (path) to folder (an alias) replacing
+            let volume = String(finder("name of «property sdsk»").dropFirst().dropLast())
+            let dup = "set f to alias \"\(volume):Sync A:\"\n" + "tell application \"Finder\"\n"
+                + "duplicate «class alis» (\"\(volume):Sync B:\" & \"Same\") to «class cfol» f «class alrp» true\n"
+                + "end tell"
+            #expect(!run(dup).hasPrefix("error"), "\(run(dup))")
+            #expect(String(data: fm.contents(atPath: a + "/Same") ?? Data(), encoding: .utf8) == "new")
+            #expect(!fm.fileExists(atPath: a + "/Same 2"))
+            // make new alias file at a folder to an item (at the Apple Menu
+            // Items folder in Add Alias to Apple Menu)
+            let made = finder("name of («event corecrel» given «class kocl»:«class alia», «class insh»:«class cfol» \"Sync A\" "
+                              + "of «property sdsk», «class to  »:«class cfol» \"Sync B\" of «property sdsk»)")
+            #expect(made == "\"Sync B\"", "\(made)")
+            let alias = a + "/Sync B"
+            var f = mac_file()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_read(alias, &f, &err, err.count))
+            defer { mac_file_free(&f) }
+            #expect(mac_file_type(&f) == fourCC("fdrp") && mac_file_creator(&f) == fourCC("MACS"))
+            #expect(withUnsafeBytes(of: &f.finder_info) { $0[8] } & 0x80 != 0) // kIsAlias
+            #expect(f.rsrc_len > 0) // its 'alis' 0
+        }
     }
 }
