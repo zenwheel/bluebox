@@ -226,7 +226,7 @@ Some useful options for `run`:
 | `--depth 1\|2\|4\|8\|16\|32` | Screen depth. Older games often want 8. |
 | `--scale 1\|1.5\|2\|3` | Make classic windows bigger on modern displays. |
 | `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
-| `--power-mac` | Run a 68k program on a Power Mac: Gestalt says PowerPC, Mixed Mode and the Code Fragment Manager are there, and the PowerPC code of what it uses (components such as MacLinkPlus 9's Easy Open translator, fat extensions, code fragments) runs beside its 68k code, both processors in one run, as on a Power Mac; it sees what PowerPC programs see (Mac OS 9.2.2). `bluebox set <app> power-mac on` keeps it; a 68k Mac (a Quadra) otherwise. |
+| `--power-mac` | Run a 68k program on a Power Mac: Gestalt says PowerPC, Mixed Mode and the Code Fragment Manager are there, and the PowerPC code of what it uses (components such as MacLinkPlus 9's Easy Open translator, fat extensions, code fragments) runs beside its 68k code, both processors in one run, as on a Power Mac; it sees what PowerPC programs see (Mac OS 9.2.2). The default, unless a 68k processor or a classic Mac is chosen (`--cpu`, `--machine`, `--68k`, or a program known to want one); `--no-power-mac` or `bluebox set <app> power-mac off` runs it on a 68k Mac (a Quadra). A resumed run is the kind of Mac it was. |
 | `--powerpc g4\|g3` | The PowerPC processor: a G4 by default, with AltiVec (the vector unit), whose instructions the JIT translates to the host's own vector instructions, so G4 code (G4TimeDemo, SoundJam MP, PlayerPRO G4) takes its fast paths at speed; or a G3, without, for a program whose G4 path goes wrong (`bluebox set <app> powerpc g3`). |
 | `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT (on Apple silicon), as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
 | `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
@@ -1655,20 +1655,20 @@ Its first look at a document shows MacLinkPlus's one-time "First Use"
 screen (Continue Translation); Next goes on to the next document.
 
 MacLinkPlus's Easy Open translations into other programs work as
-MacLinkPlus 8.1's do (above). Blue Box runs a 68k program as a 68k Mac,
-where MacLinkPlus for Easy Open takes its 68k half and needs its 68k
-translators. Either choose Custom Install and "MacLinkPlus for 68k
-Macintosh", or keep the Power Mac install and run the 68k program on a
-Power Mac (the `power-mac` setting), where the same component runs its
-PowerPC half with the Power Mac translators, beside the program's 68k
-code, as on a Power Mac:
+MacLinkPlus 8.1's do (above). Blue Box runs a 68k program on a Power Mac
+(the `power-mac` setting, on by default), where the Power Mac install's
+component runs its PowerPC half with the Power Mac translators, beside the
+program's 68k code, as on a Power Mac. A run as a 68k Mac (a 68k processor
+or a classic Mac chosen, or the setting off) takes the 68k half and needs
+the 68k translators: choose Custom Install and "MacLinkPlus for 68k
+Macintosh" for those:
 
 ```sh
-bluebox set SimpleText power-mac on      # or bluebox run SimpleText "Planet List" --power-mac
+bluebox set SimpleText power-mac off     # or bluebox run SimpleText "Planet List" --no-power-mac
 ```
 
-A 68k program's run that finds such a component installed says so when
-it ends (`try bluebox set SimpleText power-mac on`). FileView
+A 68k Mac's run that finds such a component installed says so when it
+ends (`try bluebox set SimpleText power-mac on`). FileView
 opens any kind of document, and is given each as it is, never translated
 first (its `translate-documents` setting is off; `bluebox set <app>
 translate-documents off` does the same for another viewer that opens

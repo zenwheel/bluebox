@@ -205,7 +205,8 @@ func snapshotRecord(app: String, runArgs: [String], kind: String? = nil) -> Hibe
                            title: ctx?.title ?? (app as NSString).lastPathComponent, saved: Date(),
                            instructions: machine_instruction_count(), drainedAt: String(cString: machine_drain_point()),
                            screen: ctx?.screen, depth: ctx?.depth, display: ctx?.display, machine: presentedMachine(),
-                           thumbnail: screenThumbnail(), kind: kind, screenStores: true)
+                           thumbnail: screenThumbnail(), kind: kind, screenStores: true,
+                           powerMac: machine_power_mac())
 }
 
 /// The machine stopped at a safe point (machine_hibernatable): its snapshot

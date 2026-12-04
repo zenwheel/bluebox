@@ -450,10 +450,10 @@ public let knownTranslateDocuments: [ProgramKey: Known<String>] = [
                            + "MacLinkPlus makes of it, which a translated copy (a GIF made a Windows metafile) hides"),
 ]
 
-/// 68k programs that want a Power Mac under them (power-mac on: Mixed Mode,
-/// the Code Fragment Manager, the PowerPC code of what they use), by
-/// creator.  A 68k program not here whose run registers a component with
-/// PowerPC code is told of the setting.
+/// 68k programs and whether they want a Power Mac under them (power-mac:
+/// Mixed Mode, the Code Fragment Manager, the PowerPC code of what they
+/// use), by creator; "off" for one that wants a 68k Mac.  Unlisted, a 68k
+/// program runs on a Power Mac unless a 68k processor or Mac is chosen.
 public let knownPowerMac: [ProgramKey: Known<String>] = [:]
 
 /// The grace area every heap block gets after its data when nothing says
@@ -537,7 +537,7 @@ public let compatOptions: [CompatOption] = [
                  applies: "unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first)",
                  table: "knownTranslateDocuments", row: knownRow(quoted: true)),
     CompatOption(name: "power-mac", isSetting: true,
-                 applies: "unless a power-mac setting or --power-mac chooses (on: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own)",
+                 applies: "unless a power-mac setting, --power-mac or --no-power-mac chooses, or a 68k processor or Mac is (on, the default: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own; off: a 68k Mac)",
                  table: "knownPowerMac", row: knownRow(quoted: true)),
 ]
 

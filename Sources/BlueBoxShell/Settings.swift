@@ -60,7 +60,7 @@ struct AppSettings: Codable {
     var sharedHeap: Bool? /* share the system heap with the other runs that do (NewPtrSys blocks, Gestalt selectors pointing into them); unset: off */
     var extensions: [String]? /* INITs run at each launch, as --init: files, or names in the System Folder's Extensions; unset: none */
     var translateDocuments: Bool? /* documents given to it of kinds it doesn't open translated first (Easy Open); unset: on, or off for a known viewer */
-    var powerMac: Bool? /* a 68k program runs on a Power Mac (Mixed Mode, PowerPC code beside its own); unset: off, or on for a known program */
+    var powerMac: Bool? /* a 68k program runs on a Power Mac (Mixed Mode, PowerPC code beside its own); unset: on, off for a known program or a 68k processor or Mac chosen */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
@@ -102,7 +102,7 @@ struct AppSettings: Codable {
             + "shared-heap \(sharedHeap.map { $0 ? "on" : "off" } ?? "default (off)"), "
             + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)"), "
             + "translate-documents \(translateDocuments.map { $0 ? "on" : "off" } ?? "default (on, or off for a known viewer)"), "
-            + "power-mac \(powerMac.map { $0 ? "on" : "off" } ?? "default (off: a 68k Mac)")"
+            + "power-mac \(powerMac.map { $0 ? "on" : "off" } ?? "default (on: a Power Mac, unless a 68k processor or Mac is chosen)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 

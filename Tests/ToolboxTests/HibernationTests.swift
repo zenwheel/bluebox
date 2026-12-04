@@ -44,6 +44,20 @@ extension BlueBox {
             r.end(keeping: true)
         }
 
+        /// A snapshot keeps whether its run was a Power Mac's, so a resume is
+        /// the same kind of Mac whatever the default; one written before it
+        /// kept that has none (and was a 68k Mac's).
+        @Test func powerMacKept() throws {
+            var r = record("Kept")
+            r.powerMac = true
+            let back = try #require(HibernateRecord.decode(Data(r.json.utf8)))
+            #expect(back.powerMac == true)
+            #expect(back == r)
+            let older = record("Older").json
+            #expect(!older.contains("powerMac"))
+            #expect(try #require(HibernateRecord.decode(Data(older.utf8))).powerMac == nil)
+        }
+
         // MARK: Choosing Hibernate
 
         /// Running, it is offered (choosing it suspends first and the drain

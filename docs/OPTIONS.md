@@ -21,7 +21,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | carbonlib | `bluebox set <app> carbonlib <value>` | unless a carbonlib setting or --gestalt cbon= chooses one (1.6) |
 | quicktime | `bluebox set <app> quicktime <value>` | unless a quicktime setting or --gestalt qtim= chooses one (4.1.2) |
 | translate-documents | `bluebox set <app> translate-documents <value>` | unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first) |
-| power-mac | `bluebox set <app> power-mac <value>` | unless a power-mac setting or --power-mac chooses (on: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own) |
+| power-mac | `bluebox set <app> power-mac <value>` | unless a power-mac setting, --power-mac or --no-power-mac chooses, or a 68k processor or Mac is (on, the default: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own; off: a 68k Mac) |
 
 ## Programs
 

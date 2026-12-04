@@ -165,8 +165,8 @@ func usage() -> Never {
           --power-mac  a 68k program runs on a Power Mac: Mixed Mode and the Code Fragment
                      Manager are there, and the PowerPC code of what it uses (components,
                      fat extensions such as MacLinkPlus 9's Easy Open translator) runs beside
-                     its own; it sees what PowerPC programs see (Mac OS 9.2.2). --no-power-mac
-                     a 68k Mac (the default)
+                     its own; it sees what PowerPC programs see (Mac OS 9.2.2); the default
+                     unless a 68k processor or a classic Mac is chosen. --no-power-mac a 68k Mac
           --jit      translate 68k and PowerPC code to host code (the default on arm64),
                      keeping translations in ~/Library/Caches/Blue Box/JIT between runs;
                      --no-jit: interpret it.  Without either, BLUEBOX_JIT=1 or 0, else
@@ -473,7 +473,8 @@ func usage() -> Never {
           translate-documents off gives a program that opens any kind of document
           each one as it is rather than translated first by Easy Open's
           translators (DataViz FileView has it off unless set otherwise).
-          power-mac on runs a 68k program on a Power Mac (as --power-mac does).
+          power-mac off runs a 68k program on a 68k Mac (as --no-power-mac does;
+          on, the default, a Power Mac).
           --default sets them for every application without its own (bluebox set
           --default scale 2 doubles every classic window).  The Internet settings
           are Internet Config's preferences, which programs that use it read: bluebox
@@ -1451,8 +1452,15 @@ func runCommand(_ args: [String], resume: String? = nil) {
     } else {
         machine_set_translate_documents(true, false)
     }
-    // A 68k program on a Power Mac: as asked, else set, else known to want it.
-    machine_set_power_mac(powerMacOption ?? saved.powerMac ?? (requiredPowerMac(application: app) == "on"))
+    // A 68k program on a Power Mac: as asked, else as the run being resumed
+    // was (older snapshots were 68k Macs'), else set, else off for a program
+    // known to want a 68k Mac or given a 68k processor or a classic Mac by
+    // name (or --68k), else on (Power Macs ran most of these programs in
+    // their day).
+    let sixtyEightKMac = machineName != nil || preferPPC == false
+        || (processor.map { $0 != Int32(powerPCSetting) } ?? false)
+    machine_set_power_mac(powerMacOption ?? resumeRecord.map { $0.powerMac ?? false } ?? saved.powerMac
+        ?? requiredPowerMac(application: app).map { $0 == "on" } ?? !sixtyEightKMac)
     // Grace areas: as chosen, else what the program is known to need, else the default.
     if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
         machine_set_heap_grace(Int32(g), true)

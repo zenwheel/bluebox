@@ -62,13 +62,17 @@ public struct HibernateRecord: Codable, Equatable, Sendable {
     /// screen (machine_screen_fixed), so a resume can tell whether the
     /// screen may change size.  Older snapshots have none.
     public var screenStores: Bool?
+    /// A 68k program's run was a Power Mac's (the power-mac setting), so a
+    /// resume is one too whatever the settings say now.  Older snapshots
+    /// have none: they were 68k Macs' unless their arguments say otherwise.
+    public var powerMac: Bool?
 
     public static let savePointKind = "savepoint"
     public var isSavePoint: Bool { kind == Self.savePointKind }
 
     public init(args: [String], program: String, title: String, saved: Date, instructions: UInt64, drainedAt: String,
                 screen: [Int32]? = nil, depth: Int32? = nil, display: String? = nil, machine: String? = nil,
-                thumbnail: Data? = nil, kind: String? = nil, screenStores: Bool? = nil) {
+                thumbnail: Data? = nil, kind: String? = nil, screenStores: Bool? = nil, powerMac: Bool? = nil) {
         self.args = args
         self.program = program
         self.title = title
@@ -82,6 +86,7 @@ public struct HibernateRecord: Codable, Equatable, Sendable {
         self.thumbnail = thumbnail
         self.kind = kind
         self.screenStores = screenStores
+        self.powerMac = powerMac
     }
 
     /// The arguments a resumed run repeats: not those the settings now
