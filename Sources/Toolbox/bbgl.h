@@ -71,6 +71,16 @@ bool bbgl_flush_late(bbgl_ctx *c);
 /* The GPU's textures let go of (before a snapshot: made again from the
  * texture objects when next drawn with). */
 void bbgl_release_textures(bbgl_ctx *c);
+/* Hibernating (opengl_hib.c): what of c the gets can't give back or set
+ * again, the imaging subset's state (its tables, filters, histogram and
+ * minmax, enables, colour matrix stack, scales and biases) and the
+ * accumulation buffer's contents, copied into the machine's memory, and
+ * loaded into a context made again from it. */
+typedef struct bbgl_saved bbgl_saved;
+bbgl_saved *bbgl_save(bbgl_ctx *c);
+void bbgl_load(bbgl_ctx *c, const bbgl_saved *x);
+void bbgl_saved_free(bbgl_saved *x);
+size_t bbgl_saved_bytes(const bbgl_saved *x);
 /* aglCopyContext: the state groups in mask (glPushAttrib's bits). */
 void bbgl_copy(bbgl_ctx *src, bbgl_ctx *dst, GLbitfield mask);
 

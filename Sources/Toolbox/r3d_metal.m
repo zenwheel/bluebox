@@ -79,7 +79,7 @@ static const char *shader_source =
     "struct GIn { float4 pos [[position]]; float4 col; float4 bcol; float4 spec; float4 bspec; float4 t0; float4 t1; };\n"
     "struct GU { float2 frame; float psize; int clips; int mode; int two_side; int color_sum; int fog;\n"
     "            float fog_start; float fog_end; float fog_density; int alpha_func; float alpha_ref; int stipple;\n"
-    "            int point_smooth; int pad; float4 fog_color; int4 dims; int4 base; int4 env; float4 env0; float4 env1;\n"
+    "            int point_smooth; int logic; float4 fog_color; int4 dims; int4 base; int4 env; float4 env0; float4 env1;\n"
     "            uint stipple_bits[32]; };\n"
     "static float4 f4(const device float *a) { return float4(a[0], a[1], a[2], a[3]); }\n"
     "vertex GOut gvs(uint i [[vertex_id]], const device GV *v [[buffer(0)]], constant GU &u [[buffer(1)]]) {\n"
@@ -122,10 +122,8 @@ static const char *shader_source =
     "  }\n"
     "  return clamp(float4(rgb, a), 0.0, 1.0);\n"
     "}\n"
-    "fragment float4 gfs(GIn in [[stage_in]], bool front [[front_facing]], float2 pc [[point_coord]],\n"
-    "                    constant GU &u [[buffer(1)]], texture2d<float> t0 [[texture(0)]],\n"
-    "                    texture2d<float> t1 [[texture(1)]], texture3d<float> v0 [[texture(2)]],\n"
-    "                    texture3d<float> v1 [[texture(3)]], sampler s0 [[sampler(0)]], sampler s1 [[sampler(1)]]) {\n"
+    "static float4 gfrag(GIn in, bool front, float2 pc, constant GU &u, texture2d<float> t0, texture2d<float> t1,\n"
+    "                    texture3d<float> v0, texture3d<float> v1, sampler s0, sampler s1) {\n"
     "  if (u.stipple) {\n"
     "    uint x = uint(in.pos.x), y = uint(max(u.frame.y - in.pos.y, 0.0));\n"
     "    if (!((u.stipple_bits[y & 31] >> (31 - (x & 31))) & 1)) discard_fragment();\n"
@@ -167,6 +165,46 @@ static const char *shader_source =
     "  }\n"
     "  if (!pass) discard_fragment();\n"
     "  return c;\n"
+    "}\n"
+    "#define GFS_ARGS GIn in [[stage_in]], bool front [[front_facing]], float2 pc [[point_coord]],\\\n"
+    "  constant GU &u [[buffer(1)]], texture2d<float> t0 [[texture(0)]], texture2d<float> t1 [[texture(1)]],\\\n"
+    "  texture3d<float> v0 [[texture(2)]], texture3d<float> v1 [[texture(3)]], sampler s0 [[sampler(0)]],\\\n"
+    "  sampler s1 [[sampler(1)]]\n"
+    "fragment float4 gfs(GFS_ARGS) { return gfrag(in, front, pc, u, t0, t1, v0, v1, s0, s1); }\n";
+
+/* OpenGL's logical operations and index masks: the fragment against the
+ * colour buffer's value, read in the shader (framebuffer fetch, which
+ * only the Apple GPUs have).  Both as the buffer's 8-bit integers: a
+ * colour index mode frame has the index in each channel.  u.logic: bits
+ * 0-4 the operation (1 + from GL_CLEAR; 0 none), 8-15 the index mask,
+ * bit 16 the mask on. */
+static const char *logic_source =
+    "fragment float4 gfsl(GFS_ARGS, float4 dst [[color(0)]]) {\n"
+    "  float4 c = gfrag(in, front, pc, u, t0, t1, v0, v1, s0, s1);\n"
+    "  uint4 s = uint4(rint(saturate(c) * 255.0)), d = uint4(rint(saturate(dst) * 255.0)), r = s;\n"
+    "  switch ((u.logic & 31) - 1) {\n"
+    "  case 0: r = uint4(0); break;\n"
+    "  case 1: r = s & d; break;\n"
+    "  case 2: r = s & ~d; break;\n"
+    "  case 4: r = ~s & d; break;\n"
+    "  case 5: r = d; break;\n"
+    "  case 6: r = s ^ d; break;\n"
+    "  case 7: r = s | d; break;\n"
+    "  case 8: r = ~(s | d); break;\n"
+    "  case 9: r = ~(s ^ d); break;\n"
+    "  case 10: r = ~d; break;\n"
+    "  case 11: r = s | ~d; break;\n"
+    "  case 12: r = ~s; break;\n"
+    "  case 13: r = ~s | d; break;\n"
+    "  case 14: r = ~(s & d); break;\n"
+    "  case 15: r = uint4(255); break;\n"
+    "  default: break;\n" /* none, or GL_COPY */
+    "  }\n"
+    "  if (u.logic & 0x10000) {\n"
+    "    uint m = (uint(u.logic) >> 8) & 255u;\n"
+    "    r.rgb = (r.rgb & m) | (d.rgb & (~m & 255u));\n"
+    "  }\n"
+    "  return float4(r & 255u) / 255.0;\n"
     "}\n";
 
 /* OpenGL's uniforms, as the shader's GU. */
@@ -176,7 +214,7 @@ typedef struct {
     float fog_start, fog_end, fog_density;
     int32_t alpha_func;
     float alpha_ref;
-    int32_t stipple, point_smooth, pad;
+    int32_t stipple, point_smooth, logic;
     float fog_color[4];
     int32_t dims[4], base[4], env[4];
     float env_color[2][4];
@@ -271,6 +309,7 @@ static id<MTLTexture> white; /* bound when nothing is textured */
 /* OpenGL's: its shaders, and its pipelines, depth and stencil states and
  * samplers as first wanted, by their settings. */
 static id<MTLFunction> gl_vs, gl_fs;
+static id<MTLFunction> gl_fs_logic; /* nil: no framebuffer fetch */
 static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *gl_pipes;
 static NSMutableDictionary<NSNumber *, id<MTLDepthStencilState>> *gl_depths;
 static NSMutableDictionary<NSNumber *, id<MTLSamplerState>> *gl_samplers;
@@ -355,9 +394,12 @@ bool r3dh_available(void)
             return false;
         queue = [device newCommandQueue];
         NSError *err = nil;
-        id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:shader_source]
-                                                  options:nil
-                                                    error:&err];
+        /* Framebuffer fetch: the Apple GPUs' (every Apple silicon Mac's). */
+        bool fetch = [device supportsFamily:MTLGPUFamilyApple1];
+        NSString *src = [NSString stringWithUTF8String:shader_source];
+        if (fetch)
+            src = [src stringByAppendingString:[NSString stringWithUTF8String:logic_source]];
+        id<MTLLibrary> lib = [device newLibraryWithSource:src options:nil error:&err];
         if (!lib || !queue)
             return false;
         library = lib;
@@ -398,6 +440,7 @@ bool r3dh_available(void)
         gl_fs = [lib newFunctionWithName:@"gfs"];
         if (!gl_vs || !gl_fs)
             return false;
+        gl_fs_logic = fetch ? [lib newFunctionWithName:@"gfsl"] : nil;
         gl_pipes = [NSMutableDictionary new];
         gl_depths = [NSMutableDictionary new];
         gl_samplers = [NSMutableDictionary new];
@@ -688,10 +731,18 @@ static MTLBlendOperation gl_blend_op(int e)
     }
 }
 
+/* Whether a draw reads the colour buffer (a logical operation, an index
+ * mask) and can. */
+static bool gl_fetches(const r3d_glstate *s)
+{
+    return gl_fs_logic && (s->logic_op || s->index_masked);
+}
+
 static id<MTLRenderPipelineState> gl_pipeline(const r3d_glstate *s, bool stencil)
 {
-    uint64_t key = (uint64_t)(s->color_mask & 15) | (uint64_t)stencil << 4;
-    if (s->blend)
+    bool fetch = gl_fetches(s);
+    uint64_t key = (uint64_t)(s->color_mask & 15) | (uint64_t)stencil << 4 | (uint64_t)fetch << 6;
+    if (s->blend && !fetch)
         key |= 1u << 5 | (uint64_t)s->blend_src << 8 | (uint64_t)s->blend_dst << 24 | (uint64_t)s->blend_eq << 40;
     NSNumber *k = @(key);
     id<MTLRenderPipelineState> p = gl_pipes[k];
@@ -699,7 +750,7 @@ static id<MTLRenderPipelineState> gl_pipeline(const r3d_glstate *s, bool stencil
         return p;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = gl_vs;
-    d.fragmentFunction = gl_fs;
+    d.fragmentFunction = fetch ? gl_fs_logic : gl_fs;
     d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     d.depthAttachmentPixelFormat = stencil ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float;
     if (stencil)
@@ -707,7 +758,7 @@ static id<MTLRenderPipelineState> gl_pipeline(const r3d_glstate *s, bool stencil
     MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
     c.writeMask = ((s->color_mask & 1) ? MTLColorWriteMaskRed : 0) | ((s->color_mask & 2) ? MTLColorWriteMaskGreen : 0) |
                   ((s->color_mask & 4) ? MTLColorWriteMaskBlue : 0) | ((s->color_mask & 8) ? MTLColorWriteMaskAlpha : 0);
-    if (s->blend) {
+    if (s->blend && !fetch) {
         c.blendingEnabled = YES;
         c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = gl_blend_factor(s->blend_src);
         c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = gl_blend_factor(s->blend_dst);
@@ -850,6 +901,8 @@ static void encode_gl(R3DFrame *o, id<MTLRenderCommandEncoder> e, id<MTLBuffer> 
     u.alpha_ref = s->alpha_ref;
     u.stipple = s->stipple;
     u.point_smooth = s->point_smooth && c->primitive == R3D_POINTS;
+    if (gl_fetches(s))
+        u.logic = (s->logic_op & 31) | (s->index_masked ? 0x10000 | s->index_mask << 8 : 0);
     if (s->stipple)
         memcpy(u.stipple_bits, s->stipple_bits, sizeof u.stipple_bits);
     for (int k = 0; k < R3D_GL_UNITS; k++) {

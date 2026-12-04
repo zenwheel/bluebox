@@ -119,7 +119,7 @@ mat4 *bbgl_top(void)
     switch (c->s.matrix_mode) {
     case GL_PROJECTION: return &c->proj[c->proj_n];
     case GL_TEXTURE: return &c->tex[c->s.active_unit][c->tex_n[c->s.active_unit]];
-    case GL_COLOR_MATRIX: return &c->color[c->color_n];
+    case GL_COLOR: return &c->color[c->color_n];
     default: return &c->mv[c->mv_n];
     }
 }
@@ -162,7 +162,11 @@ void bbgl_MatrixMode(GLenum mode)
     if (LISTED())
         return;
     NO_BEGIN();
-    if (mode != GL_MODELVIEW && mode != GL_PROJECTION && mode != GL_TEXTURE && mode != GL_COLOR_MATRIX) {
+    /* GL_COLOR, the imaging subset's; its get's name, GL_COLOR_MATRIX,
+     * taken for it as well (programs written against it worked) */
+    if (mode == GL_COLOR_MATRIX)
+        mode = GL_COLOR;
+    if (mode != GL_MODELVIEW && mode != GL_PROJECTION && mode != GL_TEXTURE && mode != GL_COLOR) {
         bbgl_error(GL_INVALID_ENUM);
         return;
     }
@@ -272,7 +276,7 @@ void bbgl_PushMatrix(void)
     switch (c->s.matrix_mode) {
     case GL_PROJECTION: n = &c->proj_n, max = PROJ_DEPTH, stack = c->proj; break;
     case GL_TEXTURE: n = &c->tex_n[c->s.active_unit], max = TEX_DEPTH, stack = c->tex[c->s.active_unit]; break;
-    case GL_COLOR_MATRIX: n = &c->color_n, max = 2, stack = c->color; break;
+    case GL_COLOR: n = &c->color_n, max = 2, stack = c->color; break;
     default: n = &c->mv_n, max = MV_DEPTH, stack = c->mv; break;
     }
     if (*n + 1 >= max) {
@@ -293,7 +297,7 @@ void bbgl_PopMatrix(void)
     switch (c->s.matrix_mode) {
     case GL_PROJECTION: n = &c->proj_n; break;
     case GL_TEXTURE: n = &c->tex_n[c->s.active_unit]; break;
-    case GL_COLOR_MATRIX: n = &c->color_n; break;
+    case GL_COLOR: n = &c->color_n; break;
     default: n = &c->mv_n; break;
     }
     if (*n == 0) {

@@ -3882,7 +3882,11 @@ hb_scan_result hb_scan(FILE *out, int max, int flags)
             }
         }
     }
-    /* The host's sections: a pointer into a tracked block dangles after a restore. */
+    /* The host's sections: a pointer into a tracked block dangles after a
+     * restore.  One just past a block's end is not into it: the host's
+     * memory that follows (the allocator puts the next block there, its
+     * header too, which bbmem's list points to), as report_host_holds
+     * has it. */
     for (int s = 0; s < NHOSTSECT; s++) {
         for (size_t w = 0; img.host[s] && w < img.host_size[s] / 8; w++) {
             uint64_t v;

@@ -135,7 +135,10 @@ size_t r3d_saved_bytes(void);
  * divides and maps by the draw's viewport, with the fixed-function
  * fragment state of OpenGL 1.2 per draw: two texture units with their
  * environments, the colour sum, fog, the alpha, stencil and depth tests,
- * blending, masks, the scissor box and the polygon stipple. */
+ * blending or a logical operation, masks, the scissor box and the polygon
+ * stipple.  A logical operation and an index mask read the colour buffer
+ * in the shader (the Apple GPUs' framebuffer fetch; on others they are
+ * left out: the fragment is written as it is). */
 enum { R3D_GL_UNITS = 2, R3D_GL_CLIPS = 6 };
 
 typedef struct {
@@ -175,6 +178,8 @@ typedef struct {
     uint16_t blend_src, blend_dst, blend_eq; /* OpenGL's factors and equation */
     float blend_color[4];
     uint8_t color_mask;        /* bits 0-3: red, green, blue, alpha written */
+    uint8_t logic_op;          /* 0 none, else 1 + OpenGL's op from GL_CLEAR 0x1500 (blending off) */
+    uint8_t index_masked, index_mask; /* colour index mode: the index's bits written, when not all */
     uint8_t alpha_func;        /* 0 none, else OpenGL's never 0x200 ... always 0x207, less 0x1FF */
     float alpha_ref;
     uint8_t cull;              /* 0 none, 1 front, 2 back, 3 both */

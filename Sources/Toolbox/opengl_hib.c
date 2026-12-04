@@ -12,6 +12,10 @@
  *                         raster position, the pixel store; the context's
  *                         default textures (name 0); the framebuffer's
  *                         colours, depths and stencil values
+ *   copied (bbgl_saved)   what the gets can't give back or set again:
+ *                         the imaging subset's tables, filters,
+ *                         histogram, minmax, colour matrices and
+ *                         enables, and the accumulation buffer
  *   read back (gltexture) a sharing group's texture objects: each level's
  *                         image and the object's parameters
  *   kept as they go       its display lists (recorded as they are
@@ -224,6 +228,7 @@ typedef struct glsaved {
     uint32_t *color; /* the framebuffer's colours, */
     float *ds;       /* depths */
     uint8_t *stencil;
+    bbgl_saved *more; /* the imaging subset's state, the accumulation buffer (NULL: an older snapshot's) */
 } glsaved;
 
 static const GLfloat *f4(const double *v, GLfloat *out)
@@ -571,7 +576,16 @@ void glh_capture(hostgl_ctx *h)
     }
     glActiveTexture((GLenum)s->active);
 
-    /* The framebuffer, as it is: no pixel transfer on the way. */
+    /* The framebuffer, as it is: no pixel transfer on the way, none of
+     * the imaging subset's stages (put back as saved after). */
+    s->more = bbgl_save(h->ctx);
+    static const GLenum imaging[] = { GL_COLOR_TABLE, GL_POST_CONVOLUTION_COLOR_TABLE, GL_POST_COLOR_MATRIX_COLOR_TABLE,
+                                      GL_CONVOLUTION_1D, GL_CONVOLUTION_2D, GL_SEPARABLE_2D, GL_HISTOGRAM, GL_MINMAX };
+    for (unsigned i = 0; i < sizeof imaging / sizeof imaging[0]; i++)
+        glDisable(imaging[i]);
+    glMatrixMode(GL_COLOR);
+    glLoadIdentity();
+    glMatrixMode((GLenum)s->matrix_mode);
     s->fw = h->width;
     s->fh = h->height;
     size_t n = (size_t)h->width * (size_t)h->height;
@@ -580,9 +594,17 @@ void glh_capture(hostgl_ctx *h)
     glPixelTransferi(GL_MAP_STENCIL, GL_FALSE);
     glPixelTransferi(GL_INDEX_SHIFT, 0);
     glPixelTransferi(GL_INDEX_OFFSET, 0);
-    static const GLenum scales[] = { GL_RED_SCALE, GL_GREEN_SCALE, GL_BLUE_SCALE, GL_ALPHA_SCALE, GL_DEPTH_SCALE };
-    static const GLenum biases[] = { GL_RED_BIAS, GL_GREEN_BIAS, GL_BLUE_BIAS, GL_ALPHA_BIAS, GL_DEPTH_BIAS };
-    for (int i = 0; i < 5; i++) {
+    static const GLenum scales[] = { GL_RED_SCALE, GL_GREEN_SCALE, GL_BLUE_SCALE, GL_ALPHA_SCALE, GL_DEPTH_SCALE,
+                                     GL_POST_CONVOLUTION_RED_SCALE, GL_POST_CONVOLUTION_GREEN_SCALE,
+                                     GL_POST_CONVOLUTION_BLUE_SCALE, GL_POST_CONVOLUTION_ALPHA_SCALE,
+                                     GL_POST_COLOR_MATRIX_RED_SCALE, GL_POST_COLOR_MATRIX_GREEN_SCALE,
+                                     GL_POST_COLOR_MATRIX_BLUE_SCALE, GL_POST_COLOR_MATRIX_ALPHA_SCALE };
+    static const GLenum biases[] = { GL_RED_BIAS, GL_GREEN_BIAS, GL_BLUE_BIAS, GL_ALPHA_BIAS, GL_DEPTH_BIAS,
+                                     GL_POST_CONVOLUTION_RED_BIAS, GL_POST_CONVOLUTION_GREEN_BIAS,
+                                     GL_POST_CONVOLUTION_BLUE_BIAS, GL_POST_CONVOLUTION_ALPHA_BIAS,
+                                     GL_POST_COLOR_MATRIX_RED_BIAS, GL_POST_COLOR_MATRIX_GREEN_BIAS,
+                                     GL_POST_COLOR_MATRIX_BLUE_BIAS, GL_POST_COLOR_MATRIX_ALPHA_BIAS };
+    for (unsigned i = 0; i < sizeof scales / sizeof scales[0]; i++) {
         glPixelTransferf(scales[i], 1);
         glPixelTransferf(biases[i], 0);
     }
@@ -598,6 +620,7 @@ void glh_capture(hostgl_ctx *h)
         glReadPixels(0, 0, h->width, h->height, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, s->stencil);
     glPopAttrib();
     glPopClientAttrib();
+    bbgl_load(h->ctx, s->more);
     while (glGetError() != GL_NO_ERROR) { /* the program's were taken before */
     }
 }
@@ -718,6 +741,7 @@ void glh_restore(hostgl_ctx *h)
         (a->tex[u].on ? glEnableClientState : glDisableClientState)(GL_TEXTURE_COORD_ARRAY);
     }
     glClientActiveTexture(GL_TEXTURE0 + h->client_unit);
+    bbgl_load(h->ctx, s->more);
     while (glGetError() != GL_NO_ERROR) {
     }
     glh_free(h);
@@ -735,6 +759,7 @@ void glh_free(hostgl_ctx *h)
     bb_free(s->color);
     bb_free(s->ds);
     bb_free(s->stencil);
+    bbgl_saved_free(s->more);
     bb_free(s);
     h->hib = NULL;
 }
@@ -753,6 +778,6 @@ size_t glh_saved_bytes(const hostgl_ctx *h)
         n += (size_t)s->fw * (size_t)s->fh * 4;
     if (s->stencil)
         n += (size_t)s->fw * (size_t)s->fh;
-    return n;
+    return n + bbgl_saved_bytes(s->more);
 }
 #endif

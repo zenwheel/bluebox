@@ -1495,8 +1495,12 @@ program's OpenGL errors can be watched with `BLUEBOX_GL_ERRORS=1 bluebox run
 ...`, which says each on stderr with the call it came from. OpenGL has its
 accumulation buffer (for pixel formats that ask for one), colour index mode
 (an 8-bit pixel format without AGL_RGBA, shown through the screen's colour
-table) and OpenGL 1.2's imaging subset (colour tables, convolution, the
-colour matrix, histogram and minmax).
+table, with partial index masks), OpenGL 1.2's imaging subset (colour
+tables, convolution, the colour matrix, histogram and minmax) and the
+logical operations (`glLogicOp`'s sixteen, on colours and on indexes; they
+need an Apple silicon Mac, whose GPU reads the frame in its shaders). A
+hibernated or rewound program keeps all of it: its accumulation buffer and
+imaging state come back with the rest of its OpenGL.
 
 A game that goes full screen with OpenGL at a resolution of its own
 (`aglSetFullScreen` with a width and height, as X-Plane 5 and TACS do) gets
@@ -2201,9 +2205,8 @@ The things a user might expect that aren't there yet, one line each;
   settings are the Mac's and can't be changed from a program, and the
   interfaces, routes and ARP entries a program sets are that copy's own
   (PLAN.md's backlog).
-- **OpenGL:** logic ops, and colour index mode's partial index masks and
-  logic ops; a hibernated program's accumulation buffer, colour tables,
-  filters and histogram aren't kept (the backlog).
+- **OpenGL:** logic ops and partial index masks are drawn only on an Apple
+  silicon Mac's GPU (an Intel Mac's draws the fragment as it is).
 
 ## For maintainers
 

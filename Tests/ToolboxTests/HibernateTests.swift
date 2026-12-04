@@ -704,6 +704,28 @@ extension BlueBox {
             #expect(hb_scan(nil, 0, 0).host_to_blocks == base + 1)
         }
 
+        /// A host static holding the address just past a block's end is not
+        /// pointing into it: the allocator puts the next block there, and
+        /// bbmem's own `last` holds that block's header whenever the newest
+        /// block follows another (the full suite's heap made this happen at
+        /// random, failing the scans that expect no host pointers).
+        @Test func onePastABlockIsNotIntoIt() {
+            _ = setUp()
+            var made: [UnsafeMutableRawPointer] = []
+            defer { made.forEach { bb_free($0) } }
+            let header = MemoryLayout<bb_block>.size
+            var follows = false
+            for _ in 0..<4096 {
+                let p = bb_calloc(1, 32, nil)!
+                let start = UInt(bitPattern: p) - UInt(header)
+                follows = made.contains { UInt(bitPattern: $0) + 32 == start }
+                made.append(p)
+                if follows { break }
+            }
+            guard follows else { return } // (an allocator that never puts them side by side)
+            #expect(hb_scan(stderr, 10, 0).host_to_blocks == 0)
+        }
+
         /// scripts/state-check.sh: no state outside the sections, no raw
         /// malloc, the census as the map and the allowlist have it.
         @Test func stateCheckPasses() throws {

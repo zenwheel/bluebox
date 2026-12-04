@@ -973,3 +973,122 @@ void bbgl_img_free(bbgl_ctx *c)
     bb_host_free(im->hist);
     im->hist = NULL;
 }
+
+/* ---------------------------------------------------------------------- */
+/* Hibernating: what the gets can't read back or set again (a histogram's
+ * counts, minmax's values), the rest of the imaging subset's state, and
+ * the accumulation buffer, copied whole into the machine's memory and
+ * back.  The context's own copies are the host's; these are blocks the
+ * snapshot keeps. */
+
+struct bbgl_saved {
+    bbgl_imaging img; /* its tables', filters' and histogram's values in the machine's blocks */
+    bool color_table, post_conv_table, post_cm_table, conv1d, conv2d, separable, histogram, minmax;
+    float pc_scale[4], pc_bias[4], pcm_scale[4], pcm_bias[4];
+    mat4 color[2];
+    int color_n;
+    float *accum; /* accum_w * accum_h * 4; NULL: none made yet */
+    int accum_w, accum_h;
+};
+
+static size_t filter_floats(const bbgl_filter *f, int k)
+{
+    if (!f->f)
+        return 0;
+    return (k == 2 ? (size_t)f->w + (size_t)f->h : (size_t)f->w * (size_t)f->h) * 4;
+}
+
+/* n bytes of p copied into the machine's memory (to_machine) or the host's. */
+static void *copy_out(const void *p, size_t n, bool to_machine)
+{
+    if (!p || !n)
+        return NULL;
+    void *q = to_machine ? bb_malloc(n, BB_BYTES) : bb_host_malloc(n);
+    if (q)
+        memcpy(q, p, n);
+    return q;
+}
+
+static void imaging_copy(bbgl_imaging *to, const bbgl_imaging *from, bool to_machine)
+{
+    *to = *from;
+    for (int i = 0; i < 3; i++) {
+        to->table[i].t = copy_out(from->table[i].t, (size_t)from->table[i].width * 16, to_machine);
+        to->filter[i].f = copy_out(from->filter[i].f, filter_floats(&from->filter[i], i) * 4, to_machine);
+        to->proxy[i].t = NULL;
+    }
+    to->hist = copy_out(from->hist, (size_t)from->hist_width * 16, to_machine);
+}
+
+bbgl_saved *bbgl_save(bbgl_ctx *c)
+{
+    bbgl_saved *x = bb_calloc(1, sizeof *x, BB_TAG(bbgl_saved));
+    if (!x)
+        return NULL;
+    imaging_copy(&x->img, &c->img, true);
+    bbgl_enables *e = &c->s.e;
+    x->color_table = e->color_table, x->post_conv_table = e->post_conv_table, x->post_cm_table = e->post_cm_table;
+    x->conv1d = e->conv1d, x->conv2d = e->conv2d, x->separable = e->separable;
+    x->histogram = e->histogram, x->minmax = e->minmax;
+    memcpy(x->pc_scale, c->s.pc_scale, 16);
+    memcpy(x->pc_bias, c->s.pc_bias, 16);
+    memcpy(x->pcm_scale, c->s.pcm_scale, 16);
+    memcpy(x->pcm_bias, c->s.pcm_bias, 16);
+    memcpy(x->color, c->color, sizeof x->color);
+    x->color_n = c->color_n;
+    if (c->accum) {
+        x->accum = copy_out(c->accum, (size_t)c->accum_w * (size_t)c->accum_h * 16, true);
+        if (x->accum)
+            x->accum_w = c->accum_w, x->accum_h = c->accum_h;
+    }
+    return x;
+}
+
+void bbgl_load(bbgl_ctx *c, const bbgl_saved *x)
+{
+    if (!x)
+        return;
+    bbgl_img_free(c);
+    imaging_copy(&c->img, &x->img, false);
+    bbgl_enables *e = &c->s.e;
+    e->color_table = x->color_table, e->post_conv_table = x->post_conv_table, e->post_cm_table = x->post_cm_table;
+    e->conv1d = x->conv1d, e->conv2d = x->conv2d, e->separable = x->separable;
+    e->histogram = x->histogram, e->minmax = x->minmax;
+    memcpy(c->s.pc_scale, x->pc_scale, 16);
+    memcpy(c->s.pc_bias, x->pc_bias, 16);
+    memcpy(c->s.pcm_scale, x->pcm_scale, 16);
+    memcpy(c->s.pcm_bias, x->pcm_bias, 16);
+    memcpy(c->color, x->color, sizeof c->color);
+    c->color_n = x->color_n == 1 ? 1 : 0;
+    bb_host_free(c->accum);
+    c->accum = NULL;
+    /* for the frame's size (else as a resized frame's: made again when used) */
+    if (x->accum && c->accum_bits && x->accum_w == c->width && x->accum_h == c->height) {
+        c->accum = copy_out(x->accum, (size_t)x->accum_w * (size_t)x->accum_h * 16, false);
+        c->accum_w = x->accum_w, c->accum_h = x->accum_h;
+    }
+    c->gpu_dirty = true;
+}
+
+void bbgl_saved_free(bbgl_saved *x)
+{
+    if (!x)
+        return;
+    for (int i = 0; i < 3; i++) {
+        bb_free(x->img.table[i].t);
+        bb_free(x->img.filter[i].f);
+    }
+    bb_free(x->img.hist);
+    bb_free(x->accum);
+    bb_free(x);
+}
+
+size_t bbgl_saved_bytes(const bbgl_saved *x)
+{
+    if (!x)
+        return 0;
+    size_t n = sizeof *x + (size_t)x->img.hist_width * 16 + (size_t)x->accum_w * (size_t)x->accum_h * 16;
+    for (int i = 0; i < 3; i++)
+        n += (size_t)x->img.table[i].width * 16 + filter_floats(&x->img.filter[i], i) * 4;
+    return n;
+}

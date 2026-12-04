@@ -444,6 +444,151 @@ extension BlueBox {
             g.gl("aglDestroyContext", [ctx])
         }
 
+        /// A context with an accumulation buffer holding two frames' worth
+        /// and the imaging subset's state set (colour tables, a 2D and a
+        /// separable filter with a border mode, a histogram and minmax that
+        /// have counted, a colour matrix stack two deep, post-convolution
+        /// and post-colour-matrix scales and biases, and its enables), all
+        /// Blue Box's own and none of it the GPU's: `values` reads the state
+        /// back, `accum` the buffer (returned into the frame, which the
+        /// imaging stages don't touch).
+        func accumAndImaging() -> (ctx: UInt32, values: () -> [UInt32], accum: () -> UInt64) {
+            // AGL_RGBA, AGL_ACCUM_RED_SIZE ... ALPHA 16
+            let pix = g.gl("aglChoosePixelFormat", [0, 0, g.words([4, 14, 16, 15, 16, 16, 16, 17, 16, 0])])
+            let ctx = g.gl("aglCreateContext", [pix, 0])
+            #expect(g.gl("aglSetCurrentContext", [ctx]) == 1)
+            let w = 8, mem = tb_NewPtr(Int32(w * w * 4), false, true)
+            #expect(g.gl("aglSetOffScreen", [ctx, UInt32(w), UInt32(w), UInt32(w * 4), mem]) == 1)
+            g.gl("glClearColor", fp: [1, 0, 0, 1]); g.gl("glClear", [0x4000])
+            g.gl("glAccum", [0x0101 /* LOAD */], fp: [0.5])
+            g.gl("glEnable", [0x0C11]); g.gl("glScissor", [0, 0, 4, 8])            // the left half
+            g.gl("glClearColor", fp: [0, 0.5, 1, 1]); g.gl("glClear", [0x4000])
+            g.gl("glAccum", [0x0100 /* ACCUM */], fp: [0.25])
+            g.gl("glDisable", [0x0C11])
+
+            g.gl("glPixelStorei", [0x0CF5, 1])
+            func bytes(_ v: [UInt8]) -> UInt32 {
+                let p = tb_NewPtr(Int32(v.count + 4), false, true)
+                for (i, b) in v.enumerated() { wr8(p + UInt32(i), b) }
+                return p
+            }
+            g.gl("glColorTable", [0x80D0, G.GL_RGBA, 4, G.GL_RGBA, G.GL_UNSIGNED_BYTE,
+                                  bytes([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150])])
+            g.gl("glColorTableParameterfv", [0x80D2, 0x80D6 /* SCALE */, g.floats([0.5, 0.5, 0.5, 0.5])])
+            g.gl("glColorTable", [0x80D2 /* POST_COLOR_MATRIX */, 0x1909 /* LUMINANCE */, 2, 0x1909, G.GL_UNSIGNED_BYTE,
+                                  bytes([200, 100])])
+            g.gl("glConvolutionFilter2D", [0x8011, 0x1909, 3, 3, 0x1909, G.GL_FLOAT,
+                                           g.floats([1, 2, 3, 4, 5, 6, 7, 8, 9].map { $0 / 45 })])
+            g.gl("glConvolutionParameteri", [0x8011, 0x8013 /* BORDER_MODE */, 0x8153 /* REPLICATE */])
+            g.gl("glSeparableFilter2D", [0x8012, G.GL_RGBA, 2, 1, 0x1909, G.GL_FLOAT, g.floats([0.25, 0.75]), g.floats([1])])
+            g.gl("glHistogram", [0x8024, 4, G.GL_RGBA, 1])
+            g.gl("glMinmax", [0x802E, G.GL_RGBA, 1])
+            g.gl("glEnable", [0x8024]); g.gl("glEnable", [0x802E])
+            g.gl("glRasterPos2f", fp: [-1, -1])
+            g.gl("glDrawPixels", [3, 1, G.GL_RGBA, G.GL_UNSIGNED_BYTE, bytes([0, 64, 128, 255, 255, 0, 90, 10, 30, 200, 0, 5])])
+            g.gl("glMatrixMode", [0x1800 /* GL_COLOR */])
+            g.gl("glLoadMatrixf", [g.floats([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1])])
+            g.gl("glPushMatrix")
+            g.gl("glScalef", fp: [0.5, 1, 2])
+            g.gl("glMatrixMode", [0x1700])
+            g.gl("glPixelTransferf", [0x801D /* POST_CONVOLUTION_GREEN_SCALE */], fp: [0.75])
+            g.gl("glPixelTransferf", [0x80BA /* POST_COLOR_MATRIX_BLUE_BIAS */], fp: [0.125])
+            g.gl("glEnable", [0x80D0]); g.gl("glEnable", [0x8012])
+            #expect(g.gl("glGetError") == 0)
+
+            let values = { () -> [UInt32] in
+                let out = tb_NewPtr(1024, false, true)
+                defer { tb_DisposePtr(out) }
+                var v: [UInt32] = []
+                func take(_ n: Int) { v += (0..<n).map { rd32(out + UInt32(4 * $0)) } }
+                g.gl("glGetColorTable", [0x80D0, G.GL_RGBA, G.GL_FLOAT, out]); take(16)
+                g.gl("glGetColorTable", [0x80D2, G.GL_RGBA, G.GL_FLOAT, out]); take(8)
+                for (t, p) in [(0x80D0, 0x80D9), (0x80D0, 0x80D8), (0x80D2, 0x80D9), (0x80D2, 0x80D8)] as [(UInt32, UInt32)] {
+                    g.gl("glGetColorTableParameteriv", [t, p, out]); take(1) // WIDTH, FORMAT
+                }
+                g.gl("glGetColorTableParameterfv", [0x80D2, 0x80D6, out]); take(4)
+                g.gl("glGetConvolutionFilter", [0x8011, G.GL_RGBA, G.GL_FLOAT, out]); take(36)
+                g.gl("glGetConvolutionParameteriv", [0x8011, 0x8013, out]); take(1)
+                g.gl("glGetSeparableFilter", [0x8012, G.GL_RGBA, G.GL_FLOAT, out, out + 64, 0]); take(20)
+                g.gl("glGetHistogram", [0x8024, 0, G.GL_RGBA, 0x1405 /* UNSIGNED_INT */, out]); take(16)
+                g.gl("glGetHistogramParameteriv", [0x8024, 0x802C /* SINK */, out]); take(1)
+                g.gl("glGetMinmax", [0x802E, 0, G.GL_RGBA, G.GL_FLOAT, out]); take(8)
+                g.gl("glGetFloatv", [0x80B1 /* COLOR_MATRIX */, out]); take(16)
+                for p: UInt32 in [0x80B2 /* COLOR_MATRIX_STACK_DEPTH */, 0x801D, 0x80BA, 0x801C, 0x80B6] {
+                    g.gl("glGetFloatv", [p, out]); take(1)
+                }
+                for cap: UInt32 in [0x80D0, 0x80D1, 0x80D2, 0x8010, 0x8011, 0x8012, 0x8024, 0x802E] {
+                    v.append(g.gl("glIsEnabled", [cap]))
+                }
+                return v
+            }
+            let accum = { () -> UInt64 in
+                g.gl("glClearColor", fp: [0, 0, 0, 0]); g.gl("glClear", [0x4000])
+                g.gl("glAccum", [0x0102 /* RETURN */], fp: [1])
+                g.gl("aglSwapBuffers", [ctx])
+                return self.checksum(mem, w * w)
+            }
+            return (ctx, values, accum)
+        }
+
+        /// The accumulation buffer and the imaging subset's state come back
+        /// in a resumed process, and the one that hibernated goes on with
+        /// them as they were (reading the framebuffer for the snapshot
+        /// neither counts in the histogram nor goes through the stages).
+        @Test func openGLAccumAndImagingComeBack() {
+            let dir = launchTestApp()
+            startLoop()
+            let (ctx, values, accum) = accumAndImaging()
+            let state = values(), acc = accum()
+            #expect(state.count > 100 && state[state.count - 8] == 1)
+            let snap = hibernate(dir, "accum.bbhib")
+            #expect(values() == state)
+            #expect(accum() == acc)
+            g.gl("glResetHistogram", [0x8024]); g.gl("glDisable", [0x80D0])
+            g.gl("glAccum", [0x0101], fp: [0])
+            #expect(values() != state && accum() != acc)
+
+            resume(snap)
+            #expect(hostgl_saved_bytes() > 8 * 8 * 16)
+            #expect(values() == state)
+            #expect(accum() == acc)
+            #expect(hostgl_saved_bytes() == 0)
+            #expect(g.gl("glGetError") == 0)
+            g.gl("aglDestroyContext", [ctx])
+        }
+
+        /// The same through a save point put back in this process, whose
+        /// host context is destroyed and made again from the save point.
+        @Test func openGLAccumAndImagingAfterASavePoint() {
+            launchTestApp()
+            startLoop()
+            let base = hostgl_live_contexts()
+            let (ctx, values, accum) = accumAndImaging()
+            let state = values(), acc = accum()
+            machine_drain_begin(true)
+            #expect(machine_run(10_000_000) == RUN_DRAINED)
+            var buf: UnsafeMutablePointer<UInt8>?
+            var len = 0
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_take(&buf, &len, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            defer { machine_savepoint_free(buf) }
+            g.gl("glResetMinmax", [0x802E]); g.gl("glMatrixMode", [0x1800]); g.gl("glPopMatrix")
+            g.gl("glMatrixMode", [0x1700]); g.gl("glAccum", [0x0104 /* ADD */], fp: [0.5])
+            #expect(values() != state && accum() != acc)
+
+            machine_drain_begin(true)
+            #expect(machine_run(10_000_000) == RUN_DRAINED)
+            #expect(machine_savepoint_restore(buf, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(hostgl_live_contexts() == base)
+            #expect(values() == state)
+            #expect(accum() == acc)
+            #expect(hostgl_live_contexts() == base + 1)
+            #expect(g.gl("glGetError") == 0)
+            g.gl("aglDestroyContext", [ctx])
+        }
+
         /// A save point put back in this process: the host's context of
         /// the timeline left behind is let go of (it was left for good,
         /// its frame freed under it), and the save point's is made again

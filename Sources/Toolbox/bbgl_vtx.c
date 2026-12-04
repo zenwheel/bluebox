@@ -664,6 +664,14 @@ static void units_state(r3d_glstate *g)
     }
 }
 
+/* Colour index mode's writemask, the bits of the index (the frame's 8)
+ * written where they are not all. */
+static void index_mask(r3d_glstate *g, GLuint mask)
+{
+    g->index_mask = (uint8_t)mask;
+    g->index_masked = (mask & 0xFF) != 0xFF && (mask & 0xFF) != 0;
+}
+
 const r3d_glstate *bbgl_gpu_state(void)
 {
     bbgl_ctx *c = CTX;
@@ -721,6 +729,17 @@ const r3d_glstate *bbgl_gpu_state(void)
             g->color_sum = 0;
             g->fog = 0;
             g->color_mask = (uint8_t)(draws && (s->index_mask & 0xFF) ? 0xF : 0);
+            index_mask(g, s->index_mask);
+        }
+        /* A logical operation (GL_COLOR_LOGIC_OP, or GL_LOGIC_OP as the
+         * blend equation; GL_INDEX_LOGIC_OP in colour index mode) instead
+         * of blending; GL_COPY is the fragment as it is. */
+        bool logic = c->index_mode ? s->e.index_logic_op
+                                   : s->e.color_logic_op || (s->e.blend && s->blend_eq == GL_LOGIC_OP);
+        if (logic) {
+            g->blend = 0;
+            if (s->logic_op != GL_COPY)
+                g->logic_op = (uint8_t)(s->logic_op - GL_CLEAR + 1);
         }
         c->gpu_dirty = false;
     }
@@ -1412,6 +1431,8 @@ void bbgl_Clear(GLbitfield mask)
     g.stencil_mask = 0xFF;
     g.stencil_write = (uint8_t)s->stencil_writemask;
     g.point_size = 1;
+    if (c->index_mode && color)
+        index_mask(&g, s->index_mask);
     if (mask & GL_ACCUM_BUFFER_BIT)
         bbgl_accum_clear();
     if (!g.color_mask && !depth && !stencil)
