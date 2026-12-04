@@ -1441,6 +1441,22 @@ func installColorPicker() {
     }, nil)
 }
 
+/// A file panel's accessory view: the Disk pop-up (when there is more than
+/// one disk) above the program's own items; nil when there is neither.
+@MainActor func fileAccessory(items: [machine_file_item], disks: DiskPicker?, panel: NSSavePanel?) -> NSStackView? {
+    let showDisks = (disks?.count ?? 0) > 1
+    guard !items.isEmpty || showDisks else { return nil }
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    if showDisks, let disks { stack.addArrangedSubview(disks.row) }
+    if !items.isEmpty { stack.addArrangedSubview(ClassicItemsView(items: items, panel: panel)) }
+    stack.layoutSubtreeIfNeeded()
+    stack.frame.size = stack.fittingSize
+    stack.layoutSubtreeIfNeeded()
+    return stack
+}
+
 /// Standard File becomes the host's open and save panels, run on the main
 /// thread while the emulator waits.
 func installFileHandler() {
@@ -1487,18 +1503,10 @@ func installFileHandler() {
                     }
                     if !prompt.isEmpty { panel.message = prompt }
                     if !startDir.isEmpty { panel.directoryURL = URL(fileURLWithPath: startDir, isDirectory: true) }
-                    let accessory = ClassicItemsView(items: items, panel: panel)
                     // The program's disks, as Standard File's Desktop showed them:
                     // a mounted folder or AppleShare volume is otherwise hard to find.
                     let disks = DiskPicker(panel: panel)
-                    if !items.isEmpty || disks.count > 1 {
-                        let stack = NSStackView()
-                        stack.orientation = .vertical
-                        stack.alignment = .leading
-                        if disks.count > 1 { stack.addArrangedSubview(disks.row) }
-                        if !items.isEmpty { stack.addArrangedSubview(accessory) }
-                        stack.layoutSubtreeIfNeeded()
-                        stack.frame.size = stack.fittingSize
+                    if let stack = fileAccessory(items: items, disks: disks, panel: panel) {
                         panel.accessoryView = stack
                         if let open = panel as? NSOpenPanel { open.isAccessoryViewDisclosed = true }
                     }
@@ -1680,9 +1688,13 @@ final class ClassicItemsView: NSView {
     weak var panel: NSSavePanel?
     var controls: [Int16: NSView] = [:]
     var origin = CGPoint.zero
+    var size = NSSize.zero
     override var isFlipped: Bool { true }
+    // Its size for the stack it goes in (with the Disk pop-up): the items are
+    // placed by frame, and without one the stack shrank it to nothing.
+    override var intrinsicContentSize: NSSize { size }
 
-    init(items: [machine_file_item], panel: NSSavePanel) {
+    init(items: [machine_file_item], panel: NSSavePanel?) {
         self.panel = panel
         let shown = items.filter { $0.visible }
         let rects = shown.map { CGRect(x: CGFloat($0.rect.left), y: CGFloat($0.rect.top),
@@ -1692,6 +1704,7 @@ final class ClassicItemsView: NSView {
         let margin: CGFloat = 8
         super.init(frame: CGRect(x: 0, y: 0, width: (box.isNull ? 0 : box.width) + 2 * margin,
                                  height: (box.isNull ? 0 : box.height) + 2 * margin))
+        size = frame.size
         origin = box.isNull ? .zero : CGPoint(x: box.minX - margin, y: box.minY - margin)
         // Icons first, so buttons drawn over them still get the clicks.
         for it in shown.sorted(by: { ($0.kind == Int32(MACHINE_ITEM_ICON) ? 0 : 1) < ($1.kind == Int32(MACHINE_ITEM_ICON) ? 0 : 1) }) {

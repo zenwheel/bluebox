@@ -270,6 +270,70 @@ extension BlueBox {
             tb_DisposeMovie(movie)
         }
 
+        /// The speaker's volume slider: the level the mouse chooses up in the
+        /// slider stays, a press on the speaker that goes no further keeps
+        /// it (it was set to nothing, so the level was lost at the next
+        /// click), and shift-click mutes and brings back that level.
+        @Test func speakerSliderKeepsTheLevel() {
+            qtMachine()
+            func box(_ t: Int, _ l: Int, _ b: Int, _ r: Int) -> UInt32 {
+                let p = tb_NewPtr(8, false, true)
+                wr16(p, UInt16(t)); wr16(p + 2, UInt16(l)); wr16(p + 4, UInt16(b)); wr16(p + 6, UInt16(r))
+                return p
+            }
+            let title = tb_NewPtr(8, false, true)
+            gput(title, [5] + Array("Movie".utf8), 6)
+            let w = tb_NewCWindow(0, box(40, 40, 340, 340), title, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            let movie = UInt32(bitPattern: tb_NewMovie(1))
+            let M = Int32(bitPattern: movie)
+            addVideo(movie)
+            // a sound track, for the controller to have its speaker
+            let sound = tb_NewMovieTrack(M, 0, 0, 0x100)
+            #expect(tb_NewTrackMedia(sound, Int32(bitPattern: fourCC("soun")), 22050, 0, 0) != 0)
+            let mc = UInt32(bitPattern: Int32(bitPattern: tb_NewMovieController(movie, box(100, 20, 200, 220), 0)))
+            #expect(qtCall("MCDoAction", [mc, 3, 0]) == 0) // mcActionActivate
+            let bounds = tb_NewPtr(8, false, true)
+            #expect(qtCall("MCGetControllerBoundsRect", [mc, bounds]) == 0)
+            let barBottom = Int(Int16(bitPattern: rd16(bounds + 4))), left = Int(Int16(bitPattern: rd16(bounds + 2)))
+            // the speaker, in global coordinates (the window's content at 40, 40)
+            let sx = Int32(left + 6 + 40), sy = Int32(barBottom - 8 + 40)
+            let barTop = Int32(barBottom - 16 + 40)
+            let ev = tb_NewPtr(16, false, true)
+            /// A press on the speaker, the mouse then moved to y (if any) and let go.
+            func press(to y: Int32?, modifiers: UInt16 = 0) {
+                machine_post_mouse(sx, sy, 1)
+                tb_FlushEvents(-1, 0) // the press MCIsPlayerEvent is given, taken
+                let t0 = machine_instruction_count()
+                if modifiers == 0 { // the slider follows until the release
+                    if let y { machine_script_add(t0 + 100_000, 1, sx, y, -1) }
+                    machine_script_add(t0 + 300_000, 1, sx, y ?? sy, 0)
+                }
+                wr16(ev, 1) // mouseDown
+                wr16(ev + 10, UInt16(sy)); wr16(ev + 12, UInt16(sx))
+                wr16(ev + 14, modifiers)
+                #expect(qtCall("MCIsPlayerEvent", [mc, ev]) == 1)
+                if modifiers != 0 { machine_post_mouse(sx, sy, 0) }
+                tb_FlushEvents(-1, 0)
+            }
+            tb_SetMovieVolume(M, 0x100)
+            press(to: nil)
+            #expect(tb_GetMovieVolume(movie) == 0x100) // only shown: the level stays
+            // half way up the slider's track (52 pixels, 4 above the bar)
+            press(to: barTop - 4 - 26)
+            let chosen = tb_GetMovieVolume(movie)
+            #expect(chosen > 0x70 && chosen < 0x90)
+            press(to: nil)
+            #expect(tb_GetMovieVolume(movie) == chosen)
+            press(to: nil, modifiers: 0x0200) // shift: muted
+            #expect(tb_GetMovieVolume(movie) == -chosen)
+            press(to: nil, modifiers: 0x0200) // and back to the level chosen
+            #expect(tb_GetMovieVolume(movie) == chosen)
+            tb_DisposeMovieController(mc)
+            tb_DisposeMovie(movie)
+            tb_DisposeWindow(w)
+        }
+
         /// ConvertMovieToFile with showUserSettingsDialog (MoviePlayer's
         /// Export): a save panel with an "Export:" pop-up of what the movie
         /// can be made into; a name ending ".pct" picks the picture; Cancel
@@ -314,6 +378,42 @@ extension BlueBox {
             Self.answer = ""
             #expect(tb_ConvertMovieToFile(movie, 0, spec, 0, 0, 0, 0, 2 | 8, 0) == -128)
             #expect(try Data(contentsOf: dir.appendingPathComponent("Source")) == before)
+            _ = tb_CloseMovieFile(Int16(bitPattern: rd16(rn)))
+            tb_DisposeMovie(UInt32(bitPattern: movie))
+        }
+
+        /// The Export: pop-up chosen in the host's panel (as its accessory
+        /// view does, through machine_file_item_choose while the panel is
+        /// up) picks the exporter, whatever the name's extension.
+        @Test func exportPopupChoicePicksTheExporter() throws {
+            let dir = launchTestApp()
+            _ = initToolbox()
+            _ = tb_EnterMovies()
+            let spec = movieFile(dir, "Source", flattened: true)
+            let rn = tb_NewPtr(2, false, true), mp = tb_NewPtr(4, false, true)
+            #expect(tb_OpenMovieFile(spec, rn, 3) == 0)
+            #expect(tb_NewMovieFromFile(mp, Int16(bitPattern: rd16(rn)), 0, 0, 0, 0) == 0)
+            let movie = Int32(bitPattern: rd32(mp))
+            machine_set_file_handler({ rq, out, size, _ in
+                guard let rq, let out, rq.pointee.nitems == 1 else { return false }
+                let item = rq.pointee.items.0
+                let choices = withUnsafeBytes(of: item.choices) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+                    .split(separator: "\n").map(String.init)
+                guard let pict = choices.firstIndex(of: "Movie to Picture") else { return false }
+                _ = machine_file_item_choose(item.item, Int32(pict + 1))
+                var now = [machine_file_item](repeating: machine_file_item(), count: 16)
+                guard machine_file_items(&now, 16) == 1, Int(now[0].value) == pict + 1 else { return false }
+                let bytes = Array(BlueBox.QTMoviePlayer.answer.utf8.prefix(size - 1)) + [0]
+                for (i, b) in bytes.enumerated() { out[i] = CChar(bitPattern: b) }
+                return true
+            }, nil)
+            defer { machine_set_file_handler(nil, nil) }
+            let out = dir.appendingPathComponent("Frame").path // no extension to go by
+            Self.answer = out
+            #expect(tb_ConvertMovieToFile(movie, 0, spec, Int32(bitPattern: fourCC("MooV")), Int32(bitPattern: fourCC("TVOD")),
+                                          0, 0, 2 | 8, 0) == 0)
+            #expect(machine_file_type(out) == fourCC("PICT"))
+            Self.answer = ""
             _ = tb_CloseMovieFile(Int16(bitPattern: rd16(rn)))
             tb_DisposeMovie(UInt32(bitPattern: movie))
         }

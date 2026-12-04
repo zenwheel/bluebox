@@ -3156,6 +3156,7 @@ static void mc_volume_click(controller *c, movie *m, bool shift)
     tb_SetPort(c->port);
     gaddr r = tb_NewPtr(8, false, false), pt = tb_NewPtr(4, false, false);
     tb_PenNormal();
+    bool tracking = false;
     for (int guard = 0; guard < 100000 && !g_cpu->halted; guard++) {
         int v = m->volume < 0 ? 0 : m->volume;
         qrect_put(r, pop);
@@ -3172,6 +3173,12 @@ static void mc_volume_click(controller *c, movie *m, bool shift)
         ev_wait_tick();
         tb_GetMouse(pt);
         int my = (int16_t)rd16(pt);
+        /* The level follows the mouse once it is up in the slider: the
+         * press on the speaker below it keeps the level (it set it to
+         * nothing, so the level chosen was lost at the next click). */
+        if (!tracking && my >= pop.bottom)
+            continue;
+        tracking = true;
         int nv = (track_bottom - my) * 256 / (track_bottom - track_top);
         nv = nv < 0 ? 0 : nv > 256 ? 256 : nv;
         if (nv != v)

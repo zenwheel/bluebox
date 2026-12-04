@@ -1416,8 +1416,10 @@ bluebox run SimpleText "rings.mov"   # click its Stop button: the movie stops
 
 Apple's MoviePlayer 2.5 (Mac OS 8.1's, in its CD's Installation Tome, with
 sample movies in "CD Extras/MoviePlayer Extras") plays, edits and saves
-movies: its controller has the speaker (click for the volume slider,
-shift- or option-click to mute), play, the time slider and the step
+movies: its controller has the speaker (press it for the volume slider
+and move up into the slider to set the level, which stays until changed;
+shift- or option-click to mute, and again for that level), play, the
+time slider and the step
 buttons, and the keys QuickTime gave it (space plays and pauses, the
 left and right arrows step, option with them goes to the start or the
 end, up and down change the volume); Edit's Copy and Paste move a
@@ -1435,7 +1437,9 @@ bluebox run MoviePlayer BACH1.MOV --headless --file-answer ~/Desktop/bach.mid \
 ```
 
 Pop-up menus a program puts in its Standard File dialogs show beside the
-host's panel too.
+host's panel too (in a window, Export's save panel has the "Export:"
+pop-up below the file list; the kind chosen there is made, and left
+alone, the name's extension picks it).
 
 A movie track (QuickTime 5's movie in a movie) shows its child movie, a
 file beside the parent named by a URL or an alias, looped or clipped as
