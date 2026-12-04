@@ -814,9 +814,14 @@ void machine_set_print_handlers(machine_print_fn print, machine_page_setup_fn pa
  * "airprint:NAME" (an AirPrint printer Bonjour found, its service NAME),
  * "imagewriter:modem" or "imagewriter:printer" (an ImageWriter on that
  * serial port) or "driver:FILE" (a Chooser extension's printer in the System Folder,
- * printed through the panel); false if the spec is none of these. */
+ * printed through the panel, or by the driver's own code with
+ * machine_set_print_driver); false if the spec is none of these. */
 void machine_set_user_name(const char *utf8);
 bool machine_set_printer(const char *spec);
+/* The print-driver setting: own (true) runs a "driver:FILE" printer's own
+ * code, its .XPrint driver and 'PDEF's, as the System's Printing Manager
+ * did, instead of Blue Box's printing for it (print_own.c).  Before boot. */
+void machine_set_print_driver(bool own);
 void machine_set_print_folder(const char *path);
 /* The host's side: its printers' names (UTF-8, up to max; the count), and
  * a setting the Chooser changed ("user-name", "printer", "print-folder",

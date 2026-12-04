@@ -47,6 +47,9 @@ static uint64_t drivers_layout(void)
 }
 BB_LAYOUT_FN("drivers.c drivers", drivers_layout);
 
+/* Ours, except .Print while it is the printer driver's own (print_own.c). */
+static bool ours(const native_driver *d) { return d != &print_driver || !print_own_installed(); }
+
 static const native_driver *driver_for(int16_t refnum)
 {
     if (refnum >= 0)
@@ -54,7 +57,7 @@ static const native_driver *driver_for(int16_t refnum)
     int16_t unit = (int16_t)(-1 - refnum);
     for (int i = 0; i < NDRIVERS; i++)
         if (drivers[i]->unit == unit)
-            return drivers[i];
+            return ours(drivers[i]) ? drivers[i] : NULL;
     return NULL;
 }
 
@@ -108,6 +111,17 @@ void drivers_reset(void)
     wr32(LM_SoundDCE, driver_dce(-4));
 }
 
+/* A native driver's entry put back in the unit table (after print_own.c's
+ * .Print). */
+void drivers_restore_entry(int16_t refnum)
+{
+    gaddr table = rd32(LM_UTableBase);
+    gaddr e = driver_dce(refnum);
+    int unit = -1 - refnum;
+    if (table && e && unit >= 0 && unit < UNITS)
+        wr32(table + 4 * (uint32_t)unit, tb_RecoverHandle(e, true));
+}
+
 gaddr driver_dce(int16_t refnum)
 {
     for (int i = 0; i < NDRIVERS; i++)
@@ -131,9 +145,14 @@ bool driver_open(gaddr pb, int16_t *err)
     if (!namep)
         return false;
     int n = rd8(namep);
+    /* .Print: the chosen printer driver's own .XPrint when it runs (old
+     * printing glue opens it so), ours when it doesn't. */
+    if (n == 6 && rd8(namep + 1) == '.' && tolower(rd8(namep + 2)) == 'p' && tolower(rd8(namep + 3)) == 'r' &&
+        tolower(rd8(namep + 4)) == 'i' && tolower(rd8(namep + 5)) == 'n' && tolower(rd8(namep + 6)) == 't')
+        print_own_prepare();
     for (int i = 0; i < NDRIVERS; i++) {
         const char *want = drivers[i]->name;
-        if ((int)strlen(want) != n)
+        if ((int)strlen(want) != n || !ours(drivers[i]))
             continue;
         bool same = true;
         for (int k = 0; k < n && same; k++)

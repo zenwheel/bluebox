@@ -444,6 +444,8 @@ private func userFields(_ d: NSAppleEventDescriptor?) -> [String: String] {
         #expect(settingNames.contains("powerpc") && settingNames.contains("debugger"))
         var s = AppSettings()
         do { try applySetting("printer", "bogus", to: &s) } catch { #expect(error.message.contains("stylewriter:PORT")) }
+        do { try applySetting("print-driver", "apple", to: &s) } catch { #expect(error.message.contains("own, blue-box")) }
+        #expect(s.printDriver == nil)
     }
 
     /// Every setting read back as it was set (settingPairs is applySetting's inverse).
@@ -452,7 +454,7 @@ private func userFields(_ d: NSAppleEventDescriptor?) -> [String: String] {
             ("depth", "16"), ("cpu", "68020"), ("powerpc", "g3"), ("fpu", "none"), ("timing", "accurate"),
             ("addressing", "32"), ("scale", "1.5"), ("appearance", "bw"), ("highlight", "#336699"), ("appletalk", "lan:en0"),
             ("appletalk-zone", "Zone"), ("modem-port", "tcp:host:23"), ("printer-port", "none"), ("print-folder", "panel"),
-            ("printer", "pdf"), ("user-name", "Pat"), ("appleshare", "none"), ("display", "screen"), ("screen", "1024x768"),
+            ("printer", "pdf"), ("print-driver", "own"), ("user-name", "Pat"), ("appleshare", "none"), ("display", "screen"), ("screen", "1024x768"),
             ("jit", "off"), ("debugger", "stop"), ("keep-snapshots", "3"), ("keep-save-points", "2"), ("rave-engine", "ati"),
             ("system", "8.6"), ("carbonlib", "1.4"), ("quicktime", "2.5"), ("camera", "on"), ("shared-heap", "on"),
             ("extensions", "A, B"), ("grace-area", "0"), ("email", "pat@example.com"), ("http-proxy", "proxy:8080"),

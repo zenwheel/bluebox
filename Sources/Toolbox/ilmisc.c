@@ -492,7 +492,7 @@ int16_t tb_CursorComponentSetData(uint32_t ci, int32_t data) { return ci ? noErr
 
 /* ---------------------------------------------------------------------- */
 /* The Printing Manager's driver is ours, in memory and never purged. */
-int16_t tb_PrLoadDriver(void) { return noErr; }
+int16_t tb_PrLoadDriver(void) { return print_own() ? print_own_load() : noErr; } /* the driver's own (print_own.c) */
 void tb_PrNoPurge(void) {}
 void tb_PrPurge(void) {}
 

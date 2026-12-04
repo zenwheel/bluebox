@@ -19,6 +19,7 @@
 
 #include "qd_internal.h"
 #include "tb_internal.h"
+#include "trap.h"
 
 enum { patXor = 10 };
 enum { MAX_LINES_GROW = 16 };
@@ -603,6 +604,25 @@ static void show(gaddr teh, bool was)
         toggle_hilite(teh);
 }
 
+/* Text drawn as DrawText draws it: through the port's own textProc when
+ * it has one, as TextEdit's text was (a printer driver's, which draws the
+ * page itself: Apple's StyleWriter driver printed none of SimpleText's
+ * text without it). */
+static void draw_text(const uint8_t *buf, int n)
+{
+    gaddr port = qd_port();
+    gaddr procs = port ? GrafPort_grafProcs(port) : 0;
+    gaddr proc = procs ? rd32(procs + QDProcs_textProc_off) : 0;
+    gaddr p = proc && native_index_for(proc) < 0 && n > 0 ? mm_scratch_ptr(n, false) : 0;
+    if (!p) {
+        qd_draw_text(port, buf, n);
+        return;
+    }
+    gput(p, buf, (uint32_t)n);
+    tb_DrawText(p, 0, (int16_t)n);
+    tb_DisposePtr(p);
+}
+
 /* A line's text, run by run, from the pen's position. */
 static void draw_runs(gaddr teh, int ls, int le)
 {
@@ -611,7 +631,7 @@ static void draw_runs(gaddr teh, int ls, int le)
     uint8_t *buf = bb_malloc((size_t)(le - ls), BB_BYTES);
     gget(buf, text_ptr(teh) + (uint32_t)ls, (uint32_t)(le - ls));
     if (!styled(teh)) {
-        qd_draw_text(qd_port(), buf, le - ls);
+        draw_text(buf, le - ls);
     } else {
         gaddr saved = mm_scratch_ptr(6, false);
         tb_GetForeColor(saved);
@@ -623,7 +643,7 @@ static void draw_runs(gaddr teh, int ls, int le)
             get_style(teh, run_style(teh, r), &st);
             use_style(&st);
             use_color(&st);
-            qd_draw_text(qd_port(), buf + (i - ls), end - i);
+            draw_text(buf + (i - ls), end - i);
             i = end;
         }
         tb_RGBForeColor(saved);

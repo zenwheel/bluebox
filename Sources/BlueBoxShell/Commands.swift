@@ -431,7 +431,8 @@ func usage() -> Never {
                 [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
                 [appletalk-zone Z|default]
                 [modem-port S|default] [printer-port S|default] [print-folder F|panel|default]
-                [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default] [user-name NAME|default]
+                [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default]
+                [print-driver own|blue-box|default] [user-name NAME|default]
                 [appleshare S|none|default] [display rootless|screen|default]
                 [screen WxH|display|default] [jit on|off|default]
                 [debugger menu|stop|off|default]
@@ -475,6 +476,11 @@ func usage() -> Never {
           translators (DataViz FileView has it off unless set otherwise).
           power-mac off runs a 68k program on a 68k Mac (as --no-power-mac does;
           on, the default, a Power Mac).
+          print-driver own prints through the chosen printer's driver file in the
+          System Folder (a driver:FILE printer's, or Apple's StyleWriter for
+          stylewriter:PORT) with its own code, its .XPrint driver and PDEFs, as
+          the System's Printing Manager ran them; blue-box, the default, prints
+          for it as Blue Box prints.
           --default sets them for every application without its own (bluebox set
           --default scale 2 doubles every classic window).  The Internet settings
           are Internet Config's preferences, which programs that use it read: bluebox
@@ -1513,6 +1519,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if !machine_set_printer(printer) {
         eprint("bluebox: printer \"\(printer)\" (from the settings) is not \(printerForms)\n")
     }
+    machine_set_print_driver(saved.printDriver == "own")
     installChooserHost(app: app, keep: !census, network: interactive)
     machine_set_disk(defaultDisk()) // an exported application's own
     guard machine_boot(census) else { fail("could not set up guest memory") }

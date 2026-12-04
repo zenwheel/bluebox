@@ -276,7 +276,7 @@ bluebox set "Star Chaos"                   # show them
 | `grace-area` | [Finding what damages a heap](#finding-what-damages-a-heap) |
 | `rave-engine`, `camera` | [3D and games](#3d-and-games), [video capture](#quicktime) |
 | `appletalk`, `appletalk-zone`, `appleshare`, `modem-port`, `printer-port` | [Networks](#networks-appletalk-file-servers-serial-ports-and-the-internet) |
-| `printer`, `print-folder`, `user-name` | [Printing](#printing) and the Chooser |
+| `printer`, `print-driver`, `print-folder`, `user-name` | [Printing](#printing) and the Chooser |
 | `real-name`, `email`, `organization`, `mail-account`, `smtp-host`, `news-host`, `home-page`, `search-page`, `http-proxy`, `ftp-proxy`, `gopher-proxy`, `socks`, `no-proxy`, `passive-ftp` | [Internet Config](#internet-config-name-servers-and-proxies) |
 | `keep-snapshots`, `keep-save-points` | [Hibernating and save points](#suspending-hibernating-and-save-points) |
 | `debugger` | [MacsBug](#macsbug-and-lldb) |
@@ -842,8 +842,9 @@ user name and AppleTalk on or off) is kept as the default settings; the
 same can be set per program or for all with `bluebox set`: `printer`
 (`panel`, `pdf`, `host:NAME`, `airprint:NAME`, `laserwriter:NAME@ZONE`,
 `imagewriter:PORT`, `lq-imagewriter:PORT`, `stylewriter:PORT` with PORT
-`modem` or `printer`, or `driver:FILE`), `print-folder` (where `pdf` puts
-its files) and `user-name`. A headless run's `--print-to out.pdf` writes
+`modem` or `printer`, or `driver:FILE`), `print-driver` (`own`: the
+chosen driver file's own code prints, below), `print-folder` (where `pdf`
+puts its files) and `user-name`. A headless run's `--print-to out.pdf` writes
 what it prints to a file.
 
 ```sh
@@ -1002,6 +1003,29 @@ bluebox set SimpleText printer "host:Hall Printer"
       bluebox set SimpleText printer-port stylewriter
 
   (`printer-port file:/tmp/stylewriter.out` keeps the bytes instead.)
+
+- **The printer driver's own code**: with `print-driver own` (the
+  shell's Printer driver setting), a printer whose driver file is in the
+  System Folder or its Extensions is printed to by that driver itself,
+  as the System's Printing Manager ran it, instead of by Blue Box: its
+  `.XPrint` driver is `.Print`, its PDEFs do Page Setup, Print and the
+  pages, and it talks to its printer over the serial port. That is a
+  Chooser extension's printer (`driver:FILE`), or Apple's driver of a
+  serial printer's name (the file "StyleWriter" for `stylewriter:PORT`,
+  told the port as the Chooser told it). Programs see no QuickDraw GX
+  then, so those that would print through GX use the Printing Manager.
+  Apple's StyleWriter 7.2.3 (for the first StyleWriter: give the port
+  `stylewriter:1`) prints this way to the stand-in StyleWriter, with its
+  own dialogs, from programs that print through the Printing Manager and
+  from old ones with the PrLink glue (CinC):
+
+      bluebox set SimpleText printer stylewriter:printer print-driver own
+      bluebox set SimpleText printer-port stylewriter:1
+      bluebox run SimpleText --headless --print-to out.pdf ...
+
+  Copy the driver into the System Folder's Extensions first (Blue Box
+  doesn't come with Apple's drivers). `blue-box`, the default, prints for
+  every printer as before.
 
 Programs from before the Printing Manager's trap (1984-86, Inside
 Macintosh II's "PrLink" glue) print too: their glue opens the chosen
@@ -2256,10 +2280,14 @@ The things a user might expect that aren't there yet, one line each;
   silent), a Flash sound starts up to a sixth of a second after its frame
   shows, and Flash 6's Nellymoser sounds (which QuickTime never played) stay
   silent (M4, M20).
-- **Printing:** Apple's own StyleWriter drivers' code isn't run (the
-  Chooser's StyleWriter is Blue Box's, speaking lpstyl's reverse-engineered
-  protocol, checked only against lpstyl's own coding and Blue Box's
-  stand-in printer, not a real StyleWriter); Type 1 fonts print from their outlines but
+- **Printing:** Apple's own printer drivers' code runs only with
+  `print-driver own`, and only Apple's StyleWriter 7.2.3 has been checked
+  so (to the stand-in printer; the StyleWriter II and colour drivers,
+  ImageWriter and LaserWriter drivers not; PrintMonitor's background
+  printing through a driver isn't there); the Chooser's StyleWriter is
+  otherwise Blue Box's, speaking lpstyl's reverse-engineered protocol,
+  checked only against lpstyl's own coding, Apple's driver's bytes and
+  Blue Box's stand-in printer, not a real StyleWriter; Type 1 fonts print from their outlines but
   the screen still shows their bitmaps (no Adobe Type Manager), and
   Multiple Master and CID fonts aren't read; Page Setup's Smooth Text and
   Smooth Graphics change nothing (M13).

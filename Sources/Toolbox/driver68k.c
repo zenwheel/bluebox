@@ -206,6 +206,24 @@ int16_t drv68k_install(gaddr drvr, int16_t refnum)
     return new_entry(unit, drvr, false) ? noErr : memFullErr;
 }
 
+/* A driver in a handle installed at a unit under another name: a printer
+ * driver's .XPrint as .Print (print_own.c), its calls coming here. */
+int16_t drv68k_install_named(gaddr drvr, int16_t refnum, const char *name)
+{
+    int unit = -1 - refnum;
+    gaddr table = rd32(LM_UTableBase);
+    if (refnum >= 0 || !table || unit >= (int)rd16(LM_UnitNtryCnt) || unit >= MAX_UNITS)
+        return badUnitErr;
+    tb_HNoPurge(drvr);
+    tb_HLock(drvr);
+    if (!new_entry(unit, drvr, true))
+        return memFullErr;
+    size_t n = strlen(name) < 32 ? strlen(name) : 32;
+    res_name[unit][0] = (uint8_t)n;
+    memcpy(res_name[unit] + 1, name, n);
+    return noErr;
+}
+
 /* A DRVR resource named like namep (a desk accessory's menu item, a
  * driver's name): as given, then with a leading period or NUL taken off
  * or put on. */

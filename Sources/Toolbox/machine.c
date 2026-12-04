@@ -35,6 +35,8 @@
 #include "present.h"
 #include "present_backend.h"
 
+enum { LM_FMDefaultSize = 0x0987 }; /* a byte (not in lowmem_gen.h) */
+
 cpu68k *g_cpu;
 char g_app_dir[1024];
 char g_app_path[1024];
@@ -357,6 +359,10 @@ static void init_lowmem(void)
     wr16(LM_KeyRepThresh, (uint16_t)input_timing[3]);
     wr16(LM_SysFontFam, (uint16_t)(thme_in_use() ? thme_system_family() : 0)); /* a theme's is Mac OS 8's */
     wr16(LM_SysFontSiz, 12);
+    /* FMDefaultSize, the Font Manager's size for a txSize of 0: Apple's
+     * StyleWriter driver divides by it for text a program drew at size 0
+     * (SimpleText's page numbers). */
+    wr8(LM_FMDefaultSize, 12);
     wr16(LM_MBarHeight, (uint16_t)machine_menu_bar_height());
     wr32(LM_ScrnBase, GA_SCREEN);
     wr16(LM_ApFontID, 3); /* applFont is Geneva (our Classic Sans) */

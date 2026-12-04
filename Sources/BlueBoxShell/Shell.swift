@@ -1326,6 +1326,15 @@ struct SettingsForm: View {
         Section("Printing") {
             PrinterPicker(printer: $settings.printer, folder: $settings.printFolder, hosts: printers, inherit: inherit,
                           inherited: fallback)
+            Picker("Printer driver", selection: $settings.printDriver) {
+                Text("\(inherit) (\(fallback.printDriver == "own" ? "the driver's own" : "Blue Box's"))").tag(String?.none)
+                Text("Blue Box's").tag(String?.some("blue-box"))
+                Text("The driver's own").tag(String?.some("own"))
+            }
+            .help("Who prints for a printer driver in the System Folder chosen in the Chooser (Apple's StyleWriter "
+                  + "for a StyleWriter, or another driver file): Blue Box, as it prints for the Chooser's own "
+                  + "devices, or the driver's own code (its .XPrint driver and PDEFs, as the System's Printing "
+                  + "Manager ran them; QuickDraw GX is then not offered).")
         }
         Section {
             internetField("Real name", \.realName)

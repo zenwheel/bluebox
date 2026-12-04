@@ -784,13 +784,61 @@ void tb_DrawChar(int16_t thec)
 
 void tb_DrawString(gaddr s) { text_entry(s + 1, rd8(s)); }
 void tb_DrawText(gaddr tb, int16_t fb, int16_t bc) { text_entry(tb + (uint32_t)fb, bc); }
-void tb_StdText(int16_t n, gaddr p, uint32_t numer, uint32_t denom) { draw_guest(p, n); }
+/* StdText: the text scaled by numer/denom (Points, vertical first), as a
+ * printer driver drawing a page at its own resolution asks (Apple's
+ * StyleWriter driver draws at 360 dots an inch, five times the size): at
+ * the size scaled vertically, the pen moved on by the width scaled
+ * across. */
+void tb_StdText(int16_t n, gaddr p, uint32_t numer, uint32_t denom)
+{
+    int nv = pt_v(numer), nh = pt_h(numer), dv = pt_v(denom), dh = pt_h(denom);
+    gaddr port = qd_port();
+    if ((nv == dv && nh == dh) || nv <= 0 || nh <= 0 || dv <= 0 || dh <= 0 || !port || n <= 0) {
+        draw_guest(p, n);
+        return;
+    }
+    int family, size, face;
+    port_font(port, &family, &size, &face);
+    int16_t was = GrafPort_txSize(port);
+    uint32_t start = rd32(port + GrafPort_pnLoc_off);
+    int w = tb_TextWidth(p, 0, n);
+    long scaled = ((long)size * nv + dv / 2) / dv;
+    GrafPort_set_txSize(port, (int16_t)(scaled < 1 ? 1 : scaled > 32767 ? 32767 : scaled));
+    draw_guest(p, n);
+    GrafPort_set_txSize(port, was);
+    long h = pt_h(start) + ((long)w * nh + dh / 2) / dh;
+    wr32(port + GrafPort_pnLoc_off, make_pt(pt_v(start), (int16_t)h));
+}
 
+static void font_info(gaddr port, gaddr ip);
+
+/* StdTxMeas: the width and the font's measurements, scaled by numer and
+ * denom (Points, vertical first, as StdText scales); they come back 1:1,
+ * nothing more to scale. */
 int16_t tb_StdTxMeas(int16_t n, gaddr p, gaddr numer, gaddr denom, gaddr info)
 {
-    if (info)
-        tb_GetFontInfo(info);
-    return tb_TextWidth(p, 0, n);
+    gaddr port = qd_port();
+    uint32_t nu = numer ? rd32(numer) : 0x00010001, de = denom ? rd32(denom) : 0x00010001;
+    int nv = pt_v(nu), nh = pt_h(nu), dv = pt_v(de), dh = pt_h(de);
+    int w = tb_TextWidth(p, 0, n);
+    if ((nv == dv && nh == dh) || nv <= 0 || nh <= 0 || dv <= 0 || dh <= 0 || !port) {
+        if (info)
+            font_info(port, info);
+        return (int16_t)w;
+    }
+    if (info) {
+        int family, size, face;
+        port_font(port, &family, &size, &face);
+        int16_t was = GrafPort_txSize(port);
+        long scaled = ((long)size * nv + dv / 2) / dv;
+        GrafPort_set_txSize(port, (int16_t)(scaled < 1 ? 1 : scaled > 32767 ? 32767 : scaled));
+        font_info(port, info);
+        GrafPort_set_txSize(port, was);
+    }
+    wr32(numer, 0x00010001);
+    wr32(denom, 0x00010001);
+    long sw = ((long)w * nh + dh / 2) / dh;
+    return (int16_t)(sw > 32767 ? 32767 : sw);
 }
 
 int16_t tb_CharWidth(int16_t thec)
@@ -811,10 +859,45 @@ static int width_guest(gaddr p, int n)
 int16_t tb_StringWidth(gaddr s) { return (int16_t)width_guest(s + 1, rd8(s)); }
 int16_t tb_TextWidth(gaddr tb, int16_t fb, int16_t bc) { return (int16_t)width_guest(tb + (uint32_t)fb, bc); }
 
+/* GetFontInfo: through the port's measuring procedure when a program (a
+ * printer driver) put its own in grafProcs, as QuickDraw asked it, for no
+ * text at 1:1, its answer scaled by what it left in numer and denom
+ * (Apple's StyleWriter driver measures its pages' text so, at 360 dots
+ * an inch, and clipped it to the 72 dpi descent without). */
 void tb_GetFontInfo(gaddr ip)
 {
-    strike s;
     gaddr port = qd_port();
+    gaddr procs = port ? GrafPort_grafProcs(port) : 0;
+    gaddr proc = procs ? rd32(procs + QDProcs_txMeasProc_off) : 0;
+    gaddr nd = proc && native_index_for(proc) < 0 && g_cpu ? mm_scratch_ptr(8, false) : 0;
+    if (!nd) {
+        font_info(port, ip);
+        return;
+    }
+    wr32(nd, 0x00010001);
+    wr32(nd + 4, 0x00010001);
+    gaddr sp0 = g_cpu->a[7];
+    cpu_push16(g_cpu, 0);
+    cpu_push16(g_cpu, 0);
+    cpu_push32(g_cpu, 0);
+    cpu_push32(g_cpu, nd);
+    cpu_push32(g_cpu, nd + 4);
+    cpu_push32(g_cpu, ip);
+    guest_call(proc);
+    guest_result(sp0, 2);
+    int nv = pt_v(rd32(nd)), nh = pt_h(rd32(nd)), dv = pt_v(rd32(nd + 4)), dh = pt_h(rd32(nd + 4));
+    if (nv > 0 && nh > 0 && dv > 0 && dh > 0 && (nv != dv || nh != dh)) {
+        static const uint32_t vertical[] = { FontInfo_ascent_off, FontInfo_descent_off, FontInfo_leading_off };
+        for (int k = 0; k < 3; k++)
+            wr16(ip + vertical[k], (uint16_t)(((int16_t)rd16(ip + vertical[k]) * nv + dv / 2) / dv));
+        wr16(ip + FontInfo_widMax_off, (uint16_t)(((int16_t)rd16(ip + FontInfo_widMax_off) * nh + dh / 2) / dh));
+    }
+    tb_DisposePtr(nd);
+}
+
+static void font_info(gaddr port, gaddr ip)
+{
+    strike s;
     if (!load_strike(port, &s)) {
         wr16(ip, 9);
         wr16(ip + 2, 3);

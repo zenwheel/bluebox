@@ -430,6 +430,7 @@ bool fm_desktop_file(const char *path, uint8_t **fork, size_t *len);
 bool fm_library_file(const char *path, uint8_t **fork, size_t *len);
 /* The chosen printer's driver file, made when it isn't there (print.c). */
 bool print_driver_path(const char *path);
+bool print_driver_elsewhere(const char *path, char *out, size_t size); /* the System Folder's, in Extensions */
 bool print_driver_file(const char *path, uint8_t **fork, size_t *len);
 /* Classic file type of a host file (0 if unknown). */
 uint32_t fm_type_of_path(const char *path);
@@ -1246,6 +1247,24 @@ bool drv68k_refnum(int16_t refnum);
 bool drv68k_open_name(gaddr pb, int16_t *err); /* false: no such driver or DRVR resource */
 int16_t drv68k_call(gaddr pb, bool async, int kind);
 int16_t drv68k_install(gaddr drvr, int16_t refnum);
+int16_t drv68k_install_named(gaddr drvr, int16_t refnum, const char *name); /* a DRVR in a handle at a unit, so named */
+void drivers_restore_entry(int16_t refnum); /* a native driver's entry back in the unit table */
+/* The chosen printer driver's own code (print_own.c). */
+bool print_own_setting(void);   /* print-driver own */
+bool print_own(void);           /* it runs: own, and a driver file chosen */
+bool print_own_installed(void); /* .Print is its .XPrint */
+void print_own_reset(void);
+void print_own_leave(void);
+void print_own_prepare(void); /* .Print about to be opened: its .XPrint in or out */
+void print_own_open(void);
+void print_own_close(void);
+void print_own_drvr_open(void);
+void print_own_drvr_close(void);
+int16_t print_own_load(void);
+void print_own_ctl_call(int16_t code, int32_t p1, int32_t p2, int32_t p3);
+gaddr print_own_dce(void);
+int16_t print_own_vers(void);
+uint32_t print_own_call(uint32_t sel, int result, const uint32_t *args, const uint8_t *sizes, int n);
 void drv68k_reset(void);
 int16_t drv68k_open_desk_acc(gaddr name, bool *found);
 void drv68k_close_desk_acc(int16_t refnum);

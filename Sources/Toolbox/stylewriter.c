@@ -19,9 +19,11 @@
  *                        value when empty: 0xF8 most, 0xA0 the
  *                        StyleWriter, 0x80 the 2500, 0xA3 the 2200, 0x9F
  *                        the 1500), '1' busy (1), '2' errors (4: out of
- *                        paper), 'H' the cartridge (0x80 set: colour),
- *                        'I' resets the printer, ejecting its page, 'S'
- *                        goes on after paper is put in (the colour ones)
+ *                        paper), 'H' the cartridge (0x80 set: colour);
+ *                        nothing back for 'I', which resets the printer,
+ *                        ejecting its page, and 'S', which goes on after
+ *                        paper is put in (Apple's StyleWriter 7.2.3 reads
+ *                        no answer to either)
  *   "nuA"                a page begins ('L' on the Color StyleWriters,
  *                        after "D" and "m0nZAH" or "m0sAB", normal or
  *                        high quality)
@@ -36,7 +38,8 @@
  * Each row is run-length coded, as lpstyl's encodescanline codes it
  * (Copyright (C) 1996-2000 Monroe Williams, BSD licence), and the same
  * bytes come out for the same row (a byte n below 0x40: n bytes as they are;
- * 0x80 + n: n white bytes; 0xC0 + n: n black; 0x80 alone, a blank row),
+ * 0x80 + n: n white bytes; 0xC0 + n: n black; 0x80 alone, a blank row;
+ * 0xC0 alone, the row above again, as Apple's StyleWriter driver sends it),
  * out to the printer's width, and after the first row of a block it is
  * the difference (exclusive or) from the row above, except on the first
  * StyleWriter.  The port runs at 57600 baud with no handshake: the
@@ -492,7 +495,7 @@ bool stylewriter_print(const iw_page *pages, int n, const machine_print_job *job
 /* ---------------------------------------------------------------------- */
 /* The printer's end */
 
-enum { S_CMD, S_RECT, S_G, S_SIZE, S_DATA, S_END };
+enum { S_CMD, S_RECT, S_G, S_SIZE, S_DATA, S_END, S_MORE };
 enum { MAX_ROWS = 17 * DOTS, IDLE_MS = 3000 };
 
 /* A page as the printer put it on paper: its planes (K, or C, M, Y and
@@ -519,6 +522,13 @@ static struct {
     int ndone;
     uint64_t last;               /* when the last bytes came */
 } dev;
+/* The rectangle's rows so far: a rectangle's rows may come in several
+ * blocks (Apple's StyleWriter driver sends the first StyleWriter each row
+ * in a 'G' block of its own), the next one's row where the last left off
+ * and, on the models that difference them, from the row above it. */
+static int rect_next;
+static uint8_t size_lo; /* a block's length's low byte */
+static uint8_t rect_prev[4][(2920 + 7) / 8 * 2];
 
 bool stylewriter_device_spec(const char *spec)
 {
@@ -580,32 +590,38 @@ static void eject(void)
 
 static int rd16le(const uint8_t *p) { return p[0] | p[1] << 8; }
 
-/* A block's rows onto the sheet. */
-static void block(void)
+/* A block's rows onto the sheet: the rectangle's, from the row the last
+ * block left off at; false when the rectangle has more to come. */
+static bool block(void)
 {
     bool color = dev.hdr[0] == 'c';
     int left = rd16le(dev.hdr + 1), top = rd16le(dev.hdr + 3), right = rd16le(dev.hdr + 5),
         bottom = rd16le(dev.hdr + 7);
     if (right < left || bottom < top || top >= MAX_ROWS)
-        return;
+        return true;
     int rb = (right - left + 1 + 7) / 8, page_rb = dev_rowbytes();
+    if (rb > (int)sizeof rect_prev[0] / 2)
+        rb = (int)sizeof rect_prev[0] / 2;
     int planes = color ? 4 : 1;
-    uint8_t *row = bb_calloc((size_t)rb * 2 * 4, 1, BB_BYTES);
-    if (!row || !sheet_grow(&dev.sheet, bottom + 1 > MAX_ROWS ? MAX_ROWS : bottom + 1)) {
-        bb_free(row);
-        return;
-    }
+    if (!sheet_grow(&dev.sheet, bottom + 1 > MAX_ROWS ? MAX_ROWS : bottom + 1))
+        return true;
     if (color)
         dev.sheet.color = true;
     size_t at = 0;
-    for (int y = top; y <= bottom && y < MAX_ROWS; y++) {
+    int y = rect_next > top ? rect_next : top;
+    for (; y <= bottom && y < MAX_ROWS && at < dev.have; y++) {
         for (int p = 0; p < planes; p++) {
-            uint8_t *cur = row + (size_t)rb * 2 * (size_t)p, *prev = cur + rb;
-            if (!decode_row(dev.data, dev.have, &at, cur, rb))
-                goto out;
-            if (dev.m->diff && y > top)
-                for (int i = 0; i < rb; i++)
-                    cur[i] ^= prev[i];
+            uint8_t *cur = rect_prev[p], *prev = cur + rb;
+            if (at < dev.have && dev.data[at] == 0xC0) { /* the row above again (Apple's driver's) */
+                at++;
+                memcpy(cur, prev, (size_t)rb);
+            } else {
+                if (!decode_row(dev.data, dev.have, &at, cur, rb))
+                    goto out;
+                if (dev.m->diff && y > top)
+                    for (int i = 0; i < rb; i++)
+                        cur[i] ^= prev[i];
+            }
             memcpy(prev, cur, (size_t)rb);
             /* C, M, Y, K for colour; K alone */
             uint8_t *dst = dev.sheet.plane[color ? p : 3] + (size_t)y * (size_t)page_rb;
@@ -623,7 +639,8 @@ static void block(void)
             dev.sheet.rows = y + 1;
     }
 out:
-    bb_free(row);
+    rect_next = y;
+    return y > bottom || y >= MAX_ROWS;
 }
 
 static void type1(uint8_t code)
@@ -638,8 +655,9 @@ static void type1(uint8_t code)
     case 'I': /* reset: the page out, as it is */
         eject();
         dev.state = S_CMD;
-        break;
-    default: break; /* '2' nothing wrong, 'S', 'R' */
+        return;
+    case 'S': return; /* go on (after paper is put in) */
+    default: break; /* '2' nothing wrong, 'R' */
     }
     answer(&r, 1);
 }
@@ -679,17 +697,19 @@ static void dev_byte(uint8_t b)
         break;
     case S_RECT:
         dev.hdr[dev.nhdr++] = b;
-        if (dev.nhdr == 9)
+        if (dev.nhdr == 9) {
             dev.state = S_G;
+            rect_next = 0;
+            memset(rect_prev, 0, sizeof rect_prev);
+        }
         break;
     case S_G:
         dev.state = b == 'G' ? S_SIZE : S_CMD; /* (not a block: the printer resets) */
         dev.nhdr = 0;
         break;
-    case S_SIZE:
-        dev.hdr[9] = b;
+    case S_SIZE: /* (its low byte kept apart: hdr[8] is the bottom's high byte) */
         if (++dev.nhdr == 2) {
-            dev.want = (size_t)rd16le(dev.hdr + 8);
+            dev.want = (size_t)(size_lo | b << 8);
             dev.have = 0;
             if (dev.want > dev.cap) {
                 uint8_t *g = bb_realloc(dev.data, dev.want, BB_BYTES);
@@ -702,7 +722,7 @@ static void dev_byte(uint8_t b)
             }
             dev.state = dev.want ? S_DATA : S_END;
         } else {
-            dev.hdr[8] = b;
+            size_lo = b;
         }
         break;
     case S_DATA:
@@ -711,10 +731,18 @@ static void dev_byte(uint8_t b)
             dev.state = S_END;
         break;
     case S_END: /* the 0 after the data */
-        block();
-        dev.state = S_CMD;
+        dev.state = block() ? S_CMD : S_MORE;
         if (b != 0)
             dev_byte(b);
+        break;
+    case S_MORE: /* the rectangle's next block, or a command */
+        if (b == 'G') {
+            dev.state = S_SIZE;
+            dev.nhdr = 0;
+        } else {
+            dev.state = S_CMD;
+            dev_byte(b);
+        }
         break;
     default: dev.state = S_CMD; break;
     }

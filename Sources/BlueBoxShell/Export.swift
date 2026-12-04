@@ -86,6 +86,7 @@ func exportableSettings(_ s: AppSettings) -> AppSettings {
     out.printFolder = nil
     out.appleShare = nil
     if let p = out.printer, p != "panel" { out.printer = nil }
+    out.printDriver = nil
     if var i = out.internet {
         i.realName = nil
         i.email = nil

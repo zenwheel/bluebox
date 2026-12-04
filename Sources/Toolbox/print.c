@@ -58,20 +58,64 @@ void machine_set_page_defaults(const machine_page_setup *ps) { defaults = *ps; }
 
 int16_t tb_PrError(void) { return print_error; }
 void tb_PrSetError(int16_t iErr) { set_print_error(iErr); }
-void tb_PrOpen(void) { set_print_error(noErr); }
+/* Each call is the chosen driver's own when it runs (print_own.c): OWN
+ * calls one of its 'PDEF' routines with the call's selector, result size
+ * and arguments (each 2 or 4 bytes). */
+#define OWN(sel, result, ...)                                                                      \
+    print_own_call(sel, result, (const uint32_t[]){ __VA_ARGS__ },                                  \
+                   (const uint8_t[]){ 4, 4, 4, 4, 4 }, (int)(sizeof((uint32_t[]){ __VA_ARGS__ }) / 4))
+
+void tb_PrOpen(void)
+{
+    if (print_own()) {
+        print_own_open();
+        return;
+    }
+    print_own_leave();
+    set_print_error(noErr);
+}
 static void ll_finish(void);
-void tb_PrClose(void) { ll_finish(); }
-void tb_PrDrvrOpen(void) { set_print_error(noErr); }
-void tb_PrDrvrClose(void) { ll_finish(); }
+void tb_PrClose(void)
+{
+    if (print_own()) {
+        print_own_close();
+        return;
+    }
+    ll_finish();
+}
+void tb_PrDrvrOpen(void)
+{
+    if (print_own()) {
+        print_own_drvr_open();
+        return;
+    }
+    print_own_leave();
+    set_print_error(noErr);
+}
+void tb_PrDrvrClose(void)
+{
+    if (print_own()) {
+        print_own_drvr_close();
+        return;
+    }
+    ll_finish();
+}
 /* The printer driver's entry, as programs that look at it find it: the
  * .Print driver's (unit 2). */
 gaddr tb_PrDrvrDCE(void)
 {
+    if (print_own())
+        return print_own_dce(); /* a handle, as the System's gave */
     gaddr table = rd32(LM_UTableBase);
     gaddr h = table ? rd32(table + 2 * 4) : 0;
     return h ? rd32(h) : 0;
 }
-int16_t tb_PrDrvrVers(void) { return 7; } /* the LaserWriter driver's of System 7 */
+int16_t tb_PrDrvrVers(void)
+{
+    if (print_own())
+        return print_own_vers();
+    return 7; /* the LaserWriter driver's of System 7 */
+}
 
 /* The record's resolution: 72 dpi, or what PrGeneral's setRslOp chose
  * (or, below 72, a LaserWriter Page Setup's scale above 100%). */
@@ -120,6 +164,10 @@ void print_get_setup(gaddr p, machine_page_setup *ps)
 
 void tb_PrintDefault(gaddr h)
 {
+    if (print_own()) {
+        OWN(0x20040480, 0, h);
+        return;
+    }
     gaddr p = rd32(h);
     gmemset(p, 0, TPrint_SIZE);
     wr16(p, 3);                        /* iPrVersion */
@@ -140,6 +188,8 @@ void tb_PrintDefault(gaddr h)
 
 int8_t tb_PrValidate(gaddr h)
 {
+    if (print_own())
+        return (int8_t)(OWN(0x52040498, 2, h) >> 8);
     if (!h || !rd32(h) || rd16(rd32(h)) != 3) {
         tb_PrintDefault(h);
         return 1;
@@ -149,6 +199,8 @@ int8_t tb_PrValidate(gaddr h)
 
 int8_t tb_PrStlDialog(gaddr h)
 {
+    if (print_own())
+        return (int8_t)(OWN(0x2A040484, 2, h) >> 8);
     tb_PrValidate(h);
     if (raster_model() >= 0) { /* the ImageWriter's, the LQ's or the StyleWriter's */
         bool ok = raster_style_dialog(h);
@@ -180,6 +232,8 @@ int8_t tb_PrStlDialog(gaddr h)
  * just says yes: all pages, one copy, drawn directly. */
 int8_t tb_PrJobDialog(gaddr h)
 {
+    if (print_own())
+        return (int8_t)(OWN(0x32040488, 2, h) >> 8);
     tb_PrValidate(h);
     if (raster_model() >= 0) {
         bool ok = raster_job_dialog(h);
@@ -341,10 +395,13 @@ void print_reset(void)
     lwprint_reset();
     spool_reset();
     t1_reset();
+    print_own_reset();
 }
 
 gaddr tb_PrJobInit(gaddr h)
 {
+    if (print_own())
+        return OWN(0x44040410, 4, h);
     static char where[300];
     chooser_job_text(where, sizeof where);
     ditem items[] = {
@@ -364,6 +421,8 @@ gaddr tb_PrJobInit(gaddr h)
 
 gaddr tb_PrStlInit(gaddr h)
 {
+    if (print_own())
+        return OWN(0x3C04040C, 4, h);
     static const ditem items[] = {
         { 88, 290, 108, 370, ctrlItemButton, "OK" },
         { 88, 200, 108, 280, ctrlItemButton, "Cancel" },
@@ -382,6 +441,8 @@ gaddr tb_PrStlInit(gaddr h)
 /* Run a TPrDlg the init function (the program's, or PrJobInit) built. */
 int8_t tb_PrDlgMain(gaddr h, gaddr initfptr)
 {
+    if (print_own())
+        return (int8_t)(OWN(0x4A040894, 2, h, initfptr) >> 8);
     if (!h)
         return 0;
     tb_PrValidate(h);
@@ -434,6 +495,10 @@ static const int16_t resolutions[] = { 72, 144, 300, 600 };
 
 void tb_PrGeneral(gaddr pData)
 {
+    if (print_own()) {
+        OWN(0x70070480, 0, pData);
+        return;
+    }
     int16_t op = (int16_t)rd16(pData);
     int16_t err = noErr;
     gaddr h = rd32(pData + 8);
@@ -503,6 +568,8 @@ void tb_PrGeneral(gaddr pData)
 
 gaddr tb_PrOpenDoc(gaddr h, gaddr port, gaddr pIOBuf)
 {
+    if (print_own())
+        return OWN(0x04000C00, 4, h, port, pIOBuf);
     tb_PrValidate(h);
     qrect page = qrect_get(rd32(h) + 8);
     job_owns_port = !port;
@@ -543,6 +610,10 @@ gaddr tb_PrOpenDoc(gaddr h, gaddr port, gaddr pIOBuf)
 
 void tb_PrOpenPage(gaddr port, gaddr pPageFrame)
 {
+    if (print_own()) {
+        OWN(0x10000808, 0, port, pPageFrame);
+        return;
+    }
     if (port != job_port)
         return;
     /* The page is drawn in the printing port: PrOpenPage makes it current,
@@ -568,6 +639,10 @@ void tb_PrOpenPage(gaddr port, gaddr pPageFrame)
 
 void tb_PrClosePage(gaddr pPrPort)
 {
+    if (print_own()) {
+        OWN(0x1800040C, 0, pPrPort);
+        return;
+    }
     lw_page_closed(pPrPort);
     qd_rec_close_page();
     iw_keep(pPrPort == job_port ? job_port : 0);
@@ -889,6 +964,10 @@ static void send_pages(gaddr h)
 
 void tb_PrCloseDoc(gaddr port)
 {
+    if (print_own()) {
+        OWN(0x08000484, 0, port);
+        return;
+    }
     if (port != job_port || !job_port)
         return;
     send_pages(job_print);
@@ -901,12 +980,20 @@ void tb_PrCloseDoc(gaddr port)
     job_port = job_print = job_bits = 0;
 }
 
-void tb_PrPicFile(gaddr h, gaddr pPrPort, gaddr pIOBuf, gaddr pDevBuf, gaddr prStatus) {}
+void tb_PrPicFile(gaddr h, gaddr pPrPort, gaddr pIOBuf, gaddr pDevBuf, gaddr prStatus)
+{
+    if (print_own())
+        OWN(0x60051480, 0, h, pPrPort, pIOBuf, pDevBuf, prStatus);
+}
 
 /* PrJobMerge: one job dialog's answers (prJob: pages, copies, the loop)
  * for each document printed, a record of each's own taking them. */
 void tb_PrJobMerge(gaddr hPrintSrc, gaddr hPrintDst)
 {
+    if (print_own()) {
+        OWN(0x5804089C, 0, hPrintSrc, hPrintDst);
+        return;
+    }
     tb_PrValidate(hPrintSrc);
     tb_PrValidate(hPrintDst);
     if (hPrintSrc && hPrintDst && rd32(hPrintSrc) && rd32(hPrintDst))
@@ -1058,6 +1145,10 @@ static void ll_bits(gaddr bitmap, gaddr r)
 
 void tb_PrCtlCall(int16_t iWhichCtl, int32_t lParam1, int32_t lParam2, int32_t lParam3)
 {
+    if (print_own()) {
+        print_own_ctl_call(iWhichCtl, lParam1, lParam2, lParam3);
+        return;
+    }
     set_print_error(noErr);
     switch (iWhichCtl) {
     case iPrDevCtl:
@@ -1300,9 +1391,9 @@ static uint8_t *pdef_code(const pdef_routine *r, int n, uint32_t *len)
     return p;
 }
 
-/* Whether path is the chosen printer's driver file in the System Folder
- * (or its Extensions), and there is none there. */
-bool print_driver_path(const char *path)
+/* Whether path is where the chosen printer's driver file would be, the
+ * System Folder or its Extensions, and it isn't there. */
+static bool driver_place(const char *path)
 {
     const char *slash = strrchr(path, '/');
     char name[64];
@@ -1315,6 +1406,26 @@ bool print_driver_path(const char *path)
     if (!realpath(dir, full) || !realpath(fm_system_folder_host(), sys))
         return false;
     return !strcmp(full, sys) || (realpath(want, ext) && !strcmp(full, ext));
+}
+
+/* The chosen printer's driver file, looked for in the System Folder by old
+ * printing glue, in its Extensions instead, where System 7 keeps it and
+ * found it for them, when the driver's own code prints (print_own.c);
+ * otherwise the glue gets ours (CinC's glue opened StyleWriter 7.2.3 so). */
+bool print_driver_elsewhere(const char *path, char *out, size_t size)
+{
+    if (!print_own() || !driver_place(path))
+        return false;
+    snprintf(out, size, "%s/Extensions/%s", fm_system_folder_host(), strrchr(path, '/') + 1);
+    return fm_host_exists(out);
+}
+
+/* Whether path is the chosen printer's driver file in the System Folder
+ * (or its Extensions), and there is none there or in Extensions. */
+bool print_driver_path(const char *path)
+{
+    char ext[PATH_MAX];
+    return driver_place(path) && !print_driver_elsewhere(path, ext, sizeof ext);
 }
 
 /* That file, made: ours, its 'PDEF's. */

@@ -1162,6 +1162,9 @@ static int16_t open_path_perm(const char *path, int perm)
         mac_file_free(&mf);
         found = false;
     }
+    char ext[1024];
+    if (!found && print_driver_elsewhere(path, ext, sizeof ext)) /* old printing glue's, in Extensions */
+        return open_path_perm(ext, perm);
     if (!found) {
         uint8_t *fork;
         size_t len;
@@ -1224,8 +1227,12 @@ static void system_folder_too(int16_t vref, int32_t dirid, gaddr fn, char *path,
     for (int i = 0; i < rd8(fn); i++)
         if (rd8(fn + 1 + (uint32_t)i) == ':')
             return;
-    char alt[1024];
-    if (fm_host_path(fm_system_vref(), 0, fn, false, alt, sizeof alt) && (fm_host_exists(alt) || print_driver_path(alt)))
+    char alt[1024], ext[1024];
+    if (!fm_host_path(fm_system_vref(), 0, fn, false, alt, sizeof alt))
+        return;
+    if (print_driver_elsewhere(alt, ext, sizeof ext)) /* the printer's driver, in Extensions */
+        snprintf(path, pathsize, "%s", ext);
+    else if (fm_host_exists(alt) || print_driver_path(alt))
         snprintf(path, pathsize, "%s", alt);
 }
 

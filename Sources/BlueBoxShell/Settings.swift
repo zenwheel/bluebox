@@ -42,6 +42,7 @@ struct AppSettings: Codable {
     var printerPort: String?
     var printFolder: String? /* printed pages saved there as PDF files, without the print panel ("": the panel) */
     var printer: String? /* the Chooser's printer: panel, pdf (the print folder), host:NAME, laserwriter:NAME@ZONE, driver:FILE */
+    var printDriver: String? /* own (a driver:FILE printer's own code prints) or blue-box; unset: blue-box */
     var userName: String? /* the Chooser's user name (the owner's, 'STR ' -16096); unset: the host account's full name */
     var appleShare: String? /* an AppleShare volume to mount (machine_mount_appleshare's spec; "": none) */
     var display: String? /* rootless, or screen (the whole Mac screen in one window); chosen by itself when unset */
@@ -63,7 +64,8 @@ struct AppSettings: Codable {
     var powerMac: Bool? /* a 68k program runs on a Power Mac (Mixed Mode, PowerPC code beside its own); unset: on, off for a known program or a 68k processor or Mac chosen */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
-            && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && userName == nil
+            && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && printDriver == nil
+            && userName == nil
             && appleShare == nil && display == nil && screen == nil
             && jit == nil && debugger == nil
             && (internet?.isEmpty ?? true)
@@ -85,6 +87,7 @@ struct AppSettings: Codable {
             + "printer-port \(printerPort ?? "default (none)"), "
             + "print-folder \(printFolder.map { $0.isEmpty ? "panel" : $0 } ?? "default (the print panel)"), "
             + "printer \(printer ?? "default (the print panel, or PDF files when there is a print folder)"), "
+            + "print-driver \(printDriver ?? "default (blue-box: Blue Box prints for a chosen driver)"), "
             + "user-name \(userName.map { "\"\($0)\"" } ?? "default (this account's full name)"), "
             + "appleshare \(appleShare.map { $0.isEmpty ? "none" : $0 } ?? "default (none)"), "
             + "display \(display ?? "default (rootless, the whole screen when the program wants it)"), "
@@ -115,7 +118,8 @@ struct AppSettings: Codable {
                            appletalk: appletalk ?? f.appletalk, appletalkZone: appletalkZone ?? f.appletalkZone,
                            modemPort: modemPort ?? f.modemPort,
                            printerPort: printerPort ?? f.printerPort, printFolder: printFolder ?? f.printFolder,
-                           printer: printer ?? f.printer, userName: userName ?? f.userName,
+                           printer: printer ?? f.printer, printDriver: printDriver ?? f.printDriver,
+                           userName: userName ?? f.userName,
                            appleShare: appleShare ?? f.appleShare, display: display ?? f.display, screen: screen ?? f.screen,
                            jit: jit ?? f.jit,
                            debugger: debugger ?? f.debugger,
@@ -349,7 +353,7 @@ func settings(for app: String) -> AppSettings? {
 /// bluebox set <app>|--default [depth 1|2|4|8|16|32|default] [cpu 68020|68040|ppc|default]
 ///     [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appearance bw|native|<theme>|default] [highlight host|#RRGGBB|default]
 ///     [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default] [appletalk-zone <zone>|default] [modem-port <spec>|default] [printer-port <spec>|default]
-///     [print-folder <folder>|panel|default] [printer <spec>|default] [user-name <name>|default]
+///     [print-folder <folder>|panel|default] [printer <spec>|default] [print-driver own|blue-box|default] [user-name <name>|default]
 ///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
 ///     [grace-area N|default] [camera on|off|default] [translate-documents on|off|default] [power-mac on|off|default]
@@ -410,7 +414,7 @@ let printerForms = "panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE,
 /// The settings applySetting takes (a test checks that each is accepted).
 let settingNames: [String] = [
     "depth", "cpu", "powerpc", "fpu", "timing", "addressing", "scale", "appearance", "highlight", "appletalk",
-    "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "user-name", "appleshare", "display",
+    "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "print-driver", "user-name", "appleshare", "display",
     "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
     "quicktime", "camera", "shared-heap", "extensions", "grace-area", "translate-documents", "power-mac",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
@@ -525,6 +529,9 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         } else {
             throw SettingError("printer expects \(printerForms) (default puts it back)")
         }
+    case "print-driver":
+        guard ["own", "blue-box", "default"].contains(value) else { throw SettingError("print-driver expects own, blue-box or default") }
+        s.printDriver = value == "default" ? nil : value
     case "user-name":
         s.userName = value == "default" ? nil : String(value.prefix(31))
     case "appleshare":
@@ -655,6 +662,7 @@ func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
     add("printer-port", s.printerPort)
     add("print-folder", s.printFolder.map { $0.isEmpty ? "panel" : $0 })
     add("printer", s.printer)
+    add("print-driver", s.printDriver)
     add("user-name", s.userName)
     add("appleshare", s.appleShare.map { $0.isEmpty ? "none" : $0 })
     add("display", s.display)

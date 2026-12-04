@@ -207,8 +207,13 @@ void gestalt_init(void)
      * recording, 16-bit sound I/O, stereo input, SndPlayDoubleBuffer,
      * several channels, 16-bit audio. */
     gestalt_set(fourcc("snd "), 0x1DFB);
-    gestalt_set(fourcc("qdgx"), 0x01100000);    /* gestaltGXVersion: QuickDraw GX 1.1 (printing, shapes) */
-    gestalt_set(fourcc("pmgr"), 0x01100000);    /* gestaltGXPrintingMgrVersion */
+    /* QuickDraw GX 1.1 (printing, shapes); not with a printer driver's own
+     * code printing (print_own.c), as on a Mac without GX, so that programs
+     * print through the Printing Manager and so through the driver. */
+    if (!print_own_setting()) {
+        gestalt_set(fourcc("qdgx"), 0x01100000); /* gestaltGXVersion */
+        gestalt_set(fourcc("pmgr"), 0x01100000); /* gestaltGXPrintingMgrVersion */
+    }
     gestalt_set(fourcc("teat"), 0x1);           /* gestaltTEAttr: TEGetHiliteRgn */
     /* The Translation Manager (Macintosh Easy Open, translation.c), with
      * GetPathFromTranslationDialog, giving translators their source and
