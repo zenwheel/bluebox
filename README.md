@@ -1354,7 +1354,11 @@ script`, `open location` and `mount volume` are refused, and `tell
 application` never reaches the Mac's own applications. Two things still
 wait for a check by hand: Script Editor's Save and Save As in a window,
 and scripts compiled here run by a real Mac's AppleScript (and the other
-way round).
+way round). Scripts Blue Box saves are in the form AppleScript 1.1 to 1.4
+load (System 7.5 to Mac OS 9), but they keep no copy of their source's
+structure, so to a real Mac's AppleScript they are run-only scripts: its
+Script Editor won't open them for editing; run them with `run (load
+script file "Disk:Folder:My Script")`.
 
 **The Scripts menu.** As in System 7.5 to Mac OS 9, the Apple menu has a
 Scripts submenu: the System Folder's Scripts folder (an alias of it is in

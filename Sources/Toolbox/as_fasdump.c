@@ -377,6 +377,32 @@ static void reset_marks(graph *g)
         n->numbered = n->emitted = false;
 }
 
+/* AppleScript's trailer: the component's type, 1, the trailer's length and
+ * 0xFADEDEAD, 12 bytes, appended to the handle.  The handle's size must be
+ * even (AppleScript 1.1's OSALoad refuses an odd one with
+ * errOSABadStorageType), so when what comes before is odd AppleScript
+ * grows it by a byte first and the trailer counts that byte, 13.  A
+ * trailer read with a script is kept, its pad byte too, and made again
+ * only when the script's new length needs the other one. */
+static void put_trailer(writer *w, const uint8_t *tail, size_t ntail)
+{
+    static const uint8_t dead[4] = { 0xFA, 0xDE, 0xDE, 0xAD };
+    if (ntail < 12 || memcmp(tail + ntail - 4, dead, 4) || tail[ntail - 8] != 0 || tail[ntail - 7] != 1) {
+        put(w, tail, ntail); /* not AppleScript's: as it was */
+        return;
+    }
+    bool odd = w->n & 1;
+    if (ntail == (odd ? 13u : 12u) && tail[ntail - 5] == ntail && tail[ntail - 6] == 0) {
+        put(w, tail, ntail);
+        return;
+    }
+    uint8_t t[13] = { 0 };
+    memcpy(t + 1, tail + ntail - 12, 12);
+    t[1 + 7] = odd ? 13 : 12;
+    t[1 + 6] = 0;
+    put(w, odd ? t : t + 1, odd ? 13 : 12);
+}
+
 /* The graph written between the original's header and trailer; NULL when
  * it can't be (too many objects). */
 static uint8_t *graph_write(graph *g, rnode *root, bool renumber, int max_pos, int min_neg, const uint8_t *head,
@@ -388,7 +414,7 @@ static uint8_t *graph_write(graph *g, rnode *root, bool renumber, int max_pos, i
     root->numbered = true;
     root->out = 0;
     emit(&w, root, 0);
-    put(&w, tail, ntail);
+    put_trailer(&w, tail, ntail);
     if (w.overflow) {
         bb_host_free(w.b);
         return NULL;
@@ -1250,7 +1276,8 @@ static void wctx_free(wctx *w)
 }
 
 static const uint8_t value_head[] = "FasdUAS 1.101.10";
-static const uint8_t value_tail[] = { 0, 'a', 's', 'c', 'r', 0, 1, 0, 13, 0xFA, 0xDE, 0xDE, 0xAD };
+/* (put_trailer pads it when the script's length is odd) */
+static const uint8_t value_tail[] = { 'a', 's', 'c', 'r', 0, 1, 0, 12, 0xFA, 0xDE, 0xDE, 0xAD };
 
 uint8_t *as_fasdump(as_obj *v, const uint8_t *orig, size_t orig_len, size_t *out_len, char *err, size_t errlen)
 {
@@ -1371,6 +1398,19 @@ bool as_fasdump_check(const uint8_t *data, size_t len)
     }
     graph_free(&g);
     return same;
+}
+
+bool as_fas_has_statements(const uint8_t *data, size_t len)
+{
+    graph g = { 0 };
+    size_t head, tail;
+    rnode *root;
+    bool has = false;
+    if (graph_read(&g, data, len, &head, &root, &tail))
+        for (rnode *n = g.all; n && !has; n = n->all)
+            has = n->index == 13;
+    graph_free(&g);
+    return has;
 }
 
 /* Whether a script, written with every object made anew from its values

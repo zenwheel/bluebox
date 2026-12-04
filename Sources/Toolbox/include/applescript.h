@@ -57,6 +57,10 @@ bool as_fasdump_check(const uint8_t *data, size_t len);
 /* Whether a script written with all its objects made anew (as one made at
  * run time is) reads back as the same values (tests). */
 bool as_fasdump_rebuild_check(const uint8_t *data, size_t len);
+/* Whether compiled script data keeps its source's structure (statement
+ * objects, what AppleScript 1.1-1.4 decompile from); without it a script
+ * is run-only to them (tests). */
+bool as_fas_has_statements(const uint8_t *data, size_t len);
 /* Whether every handler of compiled script data decompiles and compiles
  * back to the same bytecode and literals (tests): the handlers counted,
  * those that came back the same, and the first difference in why. */

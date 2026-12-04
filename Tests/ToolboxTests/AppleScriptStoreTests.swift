@@ -136,7 +136,14 @@ extension BlueBox {
             let w = Writer()
             w.emit(.block(15, [.null, .null, .block(15, []),
                                .pointers([.null, .pointers(props.map { $0.0 })] + props.map { $0.1 })]), 0)
-            return w.out + [0] + Array("ascr".utf8) + [0, 1, 0, 13, 0xFA, 0xDE, 0xDE, 0xAD]
+            return trailed(w.out)
+        }
+
+        /// AppleScript's trailer after the objects: a pad byte first when
+        /// they are odd, so the whole is even, and its length counting it.
+        static func trailed(_ out: [UInt8]) -> [UInt8] {
+            let odd = out.count % 2 == 1
+            return out + (odd ? [0] : []) + Array("ascr".utf8) + [0, 1, 0, odd ? 13 : 12, 0xFA, 0xDE, 0xDE, 0xAD]
         }
 
         static let run: R = .event("aevt", "oapp")
@@ -302,7 +309,7 @@ extension BlueBox {
                                (R.text("Blue Box"), "\"Blue Box\"")] {
                 let w = Writer()
                 w.emit(v, 0)
-                let data = w.out + [0] + Array("ascr".utf8) + [0, 1, 0, 13, 0xFA, 0xDE, 0xDE, 0xAD]
+                let data = Self.trailed(w.out)
                 let id = load(data)
                 #expect(display(id) == shown)
                 let s = store(id)
