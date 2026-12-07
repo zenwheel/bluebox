@@ -1589,6 +1589,7 @@ int cfm_load_plugin_file(const char *path, char *name, size_t namesize, char *er
 /* StdCLib's printf formatting for other libraries (stdclib_stdio.c). */
 char *stdclib_format(const struct ppc_cpu *c, gaddr fmt, unsigned first, gaddr va, size_t *len);
 gaddr cfm_library_symbol(int conn, const char *name);
+gaddr cfm_library_main(int conn);
 /* Load a PEF container in memory (an accelerated code resource's) once;
  * returns its main transition vector, or 0. */
 gaddr cfm_prepare_container(gaddr pef);

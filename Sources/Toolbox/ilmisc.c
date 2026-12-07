@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "qd_internal.h"
+#include "sysres_gen.h"
 #include "tb_internal.h"
 
 enum { unimpErr = -4, invalidComponentID = -3000 };
@@ -28,70 +29,69 @@ enum {
 };
 enum { tokenOK = 0, tokenOverflow = 1, stringOverflow = 2, badDelim = 3, badEnding = 4 };
 
-/* A character's own token (the symbols), or tokenUnknown. */
-static int16_t symbol_token(uint8_t ch)
+/* Two tokens that make one: <= >= == := <> != (the itl4's map gives each
+ * character's token; the pairs are the tokenizer's own). */
+static int16_t pair_token(int16_t a, int16_t b)
 {
-    static const struct { uint8_t ch; uint8_t token; } map[] = {
-        { '(', 16 }, { ')', 17 }, { '[', 18 }, { ']', 19 }, { '{', 20 }, { '}', 21 }, { 0xC7, 22 }, { 0xC8, 23 },
-        { '+', 24 }, { '-', 25 }, { '*', 26 }, { 0xD6, 27 }, { 0xB1, 28 }, { '/', 29 }, { '\\', 30 }, { '<', 31 },
-        { '>', 32 }, { '=', 33 }, { 0xB2, 35 }, { 0xB3, 37 }, { 0xAD, 40 }, { '!', 43 }, { '~', 44 }, { ',', 45 },
-        { '.', 46 }, { 0xD2, 47 }, { 0xD3, 48 }, { 0xD4, 49 }, { 0xD5, 50 }, { '"', 51 }, { '\'', 52 },
-        { ';', 53 }, { '%', 54 }, { '^', 55 }, { '_', 56 }, { '&', 57 }, { '@', 58 }, { '|', 59 }, { '?', 60 },
-        { 0xB9, 61 }, { 0xC3, 62 }, { 0xB7, 63 }, { 0xBA, 64 }, { 0xB5, 65 }, { 0xBD, 66 }, { 0xB0, 67 },
-        { ':', 68 }, { '#', 69 }, { '$', 70 }, { 0xDB, 73 }, { 0xDC, 74 }, { 0xDD, 75 }, { 0xE4, 76 },
-        { 0xC9, 77 }, { 0xE1, 78 },
-    };
-    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
-        if (map[i].ch == ch)
-            return map[i].token;
-    return tokenUnknown;
-}
-
-/* Two characters that make one token: <= >= == := <> != */
-static int16_t pair_token(uint8_t a, uint8_t b)
-{
-    if (b == '=')
+    enum { tExclam = 43, tLess = 31, tGreat = 32, tEqual = 33, tColon = 68 };
+    if (b == tEqual)
         switch (a) {
-        case '<': return 34;
-        case '>': return 36;
-        case '=': return 38;
-        case ':': return 39;
-        case '!': return 42;
+        case tLess: return 34;
+        case tGreat: return 36;
+        case tEqual: return 38;
+        case tColon: return 39;
+        case tExclam: return 42;
         }
-    return a == '<' && b == '>' ? 41 : tokenUnknown;
+    return a == tLess && b == tGreat ? 41 : tokenUnknown;
 }
-
-static bool is_alpha(uint8_t ch)
-{
-    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))
-        return true;
-    /* Mac Roman's letters */
-    return (ch >= 0x80 && ch <= 0x9F) || ch == 0xA7 || ch == 0xAE || ch == 0xAF || ch == 0xBB || ch == 0xBC ||
-           ch == 0xBE || ch == 0xBF || (ch >= 0xCB && ch <= 0xCF) || ch == 0xD8 || ch == 0xD9 || ch == 0xDE ||
-           ch == 0xDF || (ch >= 0xE5 && ch <= 0xEF) || (ch >= 0xF1 && ch <= 0xF4) || ch == 0xF5;
-}
-
-static bool is_digit(uint8_t ch) { return ch >= '0' && ch <= '9'; }
 
 typedef struct {
     gaddr tb, src;
     uint32_t len;
     int16_t result;
+    int8_t map[256]; /* each character's token */
 } tokenizer;
+
+/* The token map of the TokenBlock's itl4 (itlResource, at 64), else the
+ * current script's, else the System's own: NItl4Rec's mapOffset (at 20)
+ * to 256 token codes. */
+static void token_map(gaddr tb, int8_t map[256])
+{
+    gaddr h = rd32(tb + 64);
+    for (int pass = 0; pass < 2; pass++, h = tb_GetIntlResource(4)) {
+        if (!h || !rd32(h) || tb_GetHandleSize(h) < 0x44 || rd32(rd32(h) + 2) != fourcc("itl4"))
+            continue;
+        uint32_t off = rd32(rd32(h) + 20);
+        if (off < 0x44 || off + 256 > (uint32_t)tb_GetHandleSize(h))
+            continue;
+        gget(map, rd32(h) + off, 256);
+        return;
+    }
+    memset(map, 0, 256);
+    for (unsigned i = 0; i < sysres_count; i++)
+        if (sysres[i].type == fourcc("itl4") && sysres[i].id == 0 && sysres[i].len >= 0x44) {
+            const uint8_t *d = sysres[i].data;
+            uint32_t off = (uint32_t)d[20] << 24 | (uint32_t)d[21] << 16 | (uint32_t)d[22] << 8 | d[23];
+            if (off + 256 <= sysres[i].len)
+                memcpy(map, d + off, 256);
+        }
+}
+
+static int16_t char_token(const tokenizer *t, uint32_t i) { return t->map[rd8(t->src + i)]; }
 
 /* The token at i (a symbol or a pair of them), and its length. */
 static int16_t token_at(const tokenizer *t, uint32_t i, uint32_t *n)
 {
-    uint8_t ch = rd8(t->src + i);
+    int16_t tok = char_token(t, i);
     if (i + 1 < t->len) {
-        int16_t p = pair_token(ch, rd8(t->src + i + 1));
+        int16_t p = pair_token(tok, char_token(t, i + 1));
         if (p) {
             *n = 2;
             return p;
         }
     }
     *n = 1;
-    return symbol_token(ch);
+    return tok;
 }
 
 /* Does the token sequence (one or two tokens, the second tokenEmpty when
@@ -163,7 +163,8 @@ int16_t tb_IntlTokenize(gaddr tb)
 {
     if (!tb)
         return paramErr;
-    tokenizer t = { tb, rd32(tb), rd32(tb + 4), tokenOK };
+    tokenizer t = { tb, rd32(tb), rd32(tb + 4), tokenOK, { 0 } };
+    token_map(tb, t.map);
     if (!rd8(tb + 33)) { /* doAppend */
         wr32(tb + 16, 0);
         wr32(tb + 28, 0);
@@ -231,26 +232,27 @@ int16_t tb_IntlTokenize(gaddr tb)
             i += m;
             continue;
         }
-        if (ch == ' ' || ch == '\t' || ch == 0xCA) {
-            while (i < t.len && ((ch = rd8(t.src + i)) == ' ' || ch == '\t' || ch == 0xCA))
+        int16_t kind = t.map[ch];
+        if (kind == tokenWhite) {
+            while (i < t.len && char_token(&t, i) == tokenWhite)
                 i++;
             emit(&t, tokenWhite, start, i - start);
-        } else if (ch == '\r' || ch == '\n') {
+        } else if (kind == tokenNewLine) {
             i++;
             emit(&t, tokenNewLine, start, 1);
-        } else if (is_alpha(ch)) {
-            while (i < t.len && (is_alpha(ch = rd8(t.src + i)) || (alnum && is_digit(ch))))
+        } else if (kind == tokenAlpha) {
+            while (i < t.len && ((kind = char_token(&t, i)) == tokenAlpha || (alnum && kind == tokenNumeric)))
                 i++;
             emit(&t, tokenAlpha, start, i - start);
-        } else if (is_digit(ch)) {
+        } else if (kind == tokenNumeric) {
             int16_t token = tokenNumeric;
-            while (i < t.len && is_digit(rd8(t.src + i)))
+            while (i < t.len && char_token(&t, i) == tokenNumeric)
                 i++;
             uint32_t d;
             if (i + 1 < t.len && decimal != tokenUnknown && decimal != tokenEmpty &&
-                token_at(&t, i, &d) == decimal && is_digit(rd8(t.src + i + d))) {
+                token_at(&t, i, &d) == decimal && i + d < t.len && char_token(&t, i + d) == tokenNumeric) {
                 i += d;
-                while (i < t.len && is_digit(rd8(t.src + i)))
+                while (i < t.len && char_token(&t, i) == tokenNumeric)
                     i++;
                 token = tokenRealNum;
             }
@@ -372,13 +374,69 @@ void tb_SetScriptQDPatchAddress(int16_t trapNum, int8_t before, int8_t forPrinti
     set_routine(true, trapNum, before, forPrinting, script, routineAddr);
 }
 
-/* Scripts in order: Roman first, then by script code; languages by code. */
-int16_t tb_IUScriptOrder(int16_t script1, int16_t script2)
+/* Scripts and languages in the order of the System's 'itlm' (a program's
+ * own when it has one open): its script and language tables list (code,
+ * default) pairs in sorting order after the largest code, the default and
+ * the count.  A code not listed sorts after those that are, by its value. */
+enum { itlmScripts, itlmLangs, itlmRegions };
+
+static int32_t itlm_rank(int table, int16_t code)
 {
-    return script1 == script2 ? 0 : script1 < script2 ? -1 : 1;
+    gaddr h = tb_GetResource((int32_t)fourcc("itlm"), 0);
+    const uint8_t *p = NULL;
+    uint8_t *copy = NULL;
+    uint32_t n = 0;
+    if (h && rd32(h) && tb_GetHandleSize(h) >= 6 + 24) {
+        n = (uint32_t)tb_GetHandleSize(h);
+        copy = bb_malloc(n, BB_BYTES);
+        gget(copy, rd32(h), n);
+        p = copy;
+    } else {
+        for (unsigned i = 0; i < sysres_count && !p; i++)
+            if (sysres[i].type == fourcc("itlm") && sysres[i].id == 0)
+                p = sysres[i].data, n = sysres[i].len;
+    }
+    int32_t rank = 0x10000 + (uint16_t)code;
+    if (p && n >= 6 + 8u * (uint32_t)(table + 1) && (p[4] << 8 | p[5]) > table) {
+        const uint8_t *e = p + 6 + 8 * table;
+        uint32_t off = (uint32_t)e[0] << 24 | (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3];
+        uint32_t len = (uint32_t)e[4] << 24 | (uint32_t)e[5] << 16 | (uint32_t)e[6] << 8 | e[7];
+        if (off + len <= n && len >= 6) {
+            uint32_t count = (uint32_t)(p[off + 4] << 8 | p[off + 5]);
+            for (uint32_t i = 0; i < count && 6 + 4 * i + 4 <= len; i++)
+                if ((int16_t)(p[off + 6 + 4 * i] << 8 | p[off + 7 + 4 * i]) == code) {
+                    rank = (int32_t)i;
+                    break;
+                }
+        }
+    }
+    bb_free(copy);
+    return rank;
 }
 
-int16_t tb_IULangOrder(int16_t l1, int16_t l2) { return l1 == l2 ? 0 : l1 < l2 ? -1 : 1; }
+static int16_t compare_ranks(int32_t a, int32_t b) { return a == b ? 0 : a < b ? -1 : 1; }
+
+/* IUScriptOrder: the system script first, then the itlm's order. */
+int16_t tb_IUScriptOrder(int16_t script1, int16_t script2)
+{
+    int16_t sys = (int16_t)tb_GetScriptManagerVariable(18), font = tb_FontScript(); /* smSysScript */
+    script1 = script1 == -2 ? font : script1; /* smCurrentScript */
+    script2 = script2 == -2 ? font : script2;
+    if (script1 == -1)
+        script1 = sys;
+    if (script2 == -1)
+        script2 = sys;
+    if (script1 == script2)
+        return 0;
+    if (script1 == sys || script2 == sys)
+        return script1 == sys ? -1 : 1;
+    return compare_ranks(itlm_rank(itlmScripts, script1), itlm_rank(itlmScripts, script2));
+}
+
+int16_t tb_IULangOrder(int16_t l1, int16_t l2)
+{
+    return l1 == l2 ? 0 : compare_ranks(itlm_rank(itlmLangs, l1), itlm_rank(itlmLangs, l2));
+}
 
 /* IUStringOrder: by script, then the text, then by language. */
 int16_t il_string_order(gaddr a, gaddr b, int16_t aScript, int16_t bScript, int16_t aLang, int16_t bLang)

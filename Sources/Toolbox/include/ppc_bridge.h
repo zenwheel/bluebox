@@ -160,6 +160,11 @@ extern const unsigned ctb_export_count;
  * TextEncodingConverter (tec.c). */
 extern const ppc_export tec_exports[];
 extern const unsigned tec_export_count;
+/* A Text Encoding Converter plug-in's dispatch table taken as if found in
+ * the Text Encodings folder (the tests' native ones). */
+void tec_add_plugin(uint32_t table);
+/* The plug-ins forgotten (their fragments went with the program). */
+void tec_plugins_reset(void);
 /* InterfaceLib's utilities: Driver Services' time and atomic operations,
  * low memory, the Text Services, Dictionary and Display Managers and the
  * rest (ilutil.c gathers their tables). */

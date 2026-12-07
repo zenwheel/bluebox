@@ -31,6 +31,7 @@ int host_text_decode(uint32_t enc, const uint8_t *in, size_t n, size_t *used, ui
                      size_t *produced);
 int host_text_encode(uint32_t enc, const uint16_t *in, size_t n, size_t *used, uint8_t *out, size_t cap,
                      size_t *produced);
+size_t host_text_decompose(const uint16_t *in, size_t n, uint16_t *out, size_t cap);
 
 static bool high_surrogate(uint16_t u) { return (u & 0xFC00) == 0xD800; }
 
@@ -223,6 +224,26 @@ int host_text_encode(uint32_t enc, const uint16_t *in, size_t n, size_t *used, u
     return st;
 }
 
+/* Text in its compatibility decomposition (Unicode's NFKD: "ﬁ" to "fi",
+ * "é" to "e" and its acute), for the converter's approximations; its
+ * length, 0 if there is none or it doesn't fit. */
+size_t host_text_decompose(const uint16_t *in, size_t n, uint16_t *out, size_t cap)
+{
+    CFMutableStringRef s = CFStringCreateMutable(NULL, 0);
+    if (!s)
+        return 0;
+    CFStringAppendCharacters(s, in, (CFIndex)n);
+    CFStringNormalize(s, kCFStringNormalizationFormKD);
+    CFIndex len = CFStringGetLength(s);
+    size_t k = 0;
+    if ((size_t)len <= cap) {
+        CFStringGetCharacters(s, CFRangeMake(0, len), out);
+        k = (size_t)len;
+    }
+    CFRelease(s);
+    return k;
+}
+
 #else
 
 /* iconv's names for the TextEncodings it may have (the base). */
@@ -343,6 +364,14 @@ int host_text_encode(uint32_t enc, const uint16_t *in, size_t n, size_t *used, u
     if (st == HT_INCOMPLETE && !(*used < n && high_surrogate(in[*used])))
         st = HT_INVALID;
     return st;
+}
+
+/* No decompositions without CoreFoundation: the converter's own
+ * approximations alone. */
+size_t host_text_decompose(const uint16_t *in, size_t n, uint16_t *out, size_t cap)
+{
+    (void)in, (void)n, (void)out, (void)cap;
+    return 0;
 }
 
 #endif

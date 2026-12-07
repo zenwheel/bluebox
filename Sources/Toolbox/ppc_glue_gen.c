@@ -7774,6 +7774,15 @@ static void ppcglue_IsMetric(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_SetIntlResource(ppc_cpu *c)
+{
+    int16_t a_rn = (int16_t)c->gpr[3];
+    int16_t a_id = (int16_t)c->gpr[4];
+    gaddr a_newh = (gaddr)c->gpr[5];
+    tb_SetIntlResource(a_rn, a_id, a_newh);
+    c->pc = c->lr;
+}
+
 static void ppcglue_IUMagString(ppc_cpu *c)
 {
     gaddr a_ptr1 = (gaddr)c->gpr[3];
@@ -29008,6 +29017,16 @@ static void ppcglue_IntlTokenize(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcglue_IUMystery(ppc_cpu *c)
+{
+    gaddr a_aPtr = (gaddr)c->gpr[3];
+    gaddr a_bPtr = (gaddr)c->gpr[4];
+    int16_t a_aLen = (int16_t)c->gpr[5];
+    int16_t a_bLen = (int16_t)c->gpr[6];
+    c->gpr[3] = (uint32_t)(int32_t)(int16_t)tb_IUMystery(a_aPtr, a_bPtr, a_aLen, a_bLen);
+    c->pc = c->lr;
+}
+
 static void ppcglue_IsCmdChar(ppc_cpu *c)
 {
     gaddr a_event = (gaddr)c->gpr[3];
@@ -38674,31 +38693,6 @@ static void ppctrap_ReplaceGestalt(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_SetIntlResource(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(2, c->gpr[3]);
-    ppc_trap_push(2, c->gpr[4]);
-    ppc_trap_push(4, c->gpr[5]);
-    ppc_trap_push(2, 0x8);
-    ppc_trap((uint16_t)(0xA9ED));
-    ppc_trap_end();
-    c->pc = c->lr;
-}
-
-static void ppctrap_IUMystery(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(4, c->gpr[3]);
-    ppc_trap_push(4, c->gpr[4]);
-    ppc_trap_push(2, c->gpr[5]);
-    ppc_trap_push(2, c->gpr[6]);
-    ppc_trap_push(2, 0x12);
-    ppc_trap((uint16_t)(0xA9ED));
-    ppc_trap_end();
-    c->pc = c->lr;
-}
-
 static void ppctrap_MaxMem(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -43127,7 +43121,7 @@ const ppc_export ppc_exports[] = {
     {"IUMagIDString", ppcglue_IUMagIDString},
     {"IUMagPString", ppcglue_IUMagPString},
     {"IUMagString", ppcglue_IUMagString},
-    {"IUMystery", ppctrap_IUMystery},
+    {"IUMystery", ppcglue_IUMystery},
     {"IUScriptOrder", ppcglue_IUScriptOrder},
     {"IUTextOrder", ppcglue_IUTextOrder},
     {"IUTimePString", ppcglue_IUTimePString},
@@ -45084,7 +45078,7 @@ const ppc_export ppc_exports[] = {
     {"SetImageWellTransform", ppcglue_SetImageWellTransform},
     {"SetIndexedCollectionItemInfo", ppctrap_SetIndexedCollectionItemInfo},
     {"SetIntModemState", ppcglue_SetIntModemState},
-    {"SetIntlResource", ppctrap_SetIntlResource},
+    {"SetIntlResource", ppcglue_SetIntlResource},
     {"SetItemCmd", ppcglue_SetItemCmd},
     {"SetItemIcon", ppcglue_SetItemIcon},
     {"SetItemMark", ppcglue_SetItemMark},

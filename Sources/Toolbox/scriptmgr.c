@@ -678,9 +678,17 @@ void tb_HiliteText(gaddr textbufp, int16_t firstoffset, int16_t secondoffset, ga
         wr16(offsets + (uint32_t)i * 2, 0);
 }
 
-/* A 2-byte character is measured and broken as one. */
-uint8_t tb_StyledLineBreak(gaddr textp, int32_t length, int32_t text_start, int32_t text_end, int32_t flags,
-                           gaddr text_width_fp, gaddr text_offset)
+/* StyledLineBreak: where a line of styled text breaks, a style run at a
+ * time.  The line-break table of the 'itl2' divides the text into pieces a
+ * line may end after (a word with the hyphens or operators after it, a run
+ * of blanks, a return); the run's part of each is measured in the port's
+ * current style.  Blanks hang past the width; a return ends the line after
+ * it; a piece that doesn't fit ends the line before it, or, when it began
+ * the line, is broken between characters.  textOffset is nonzero on input
+ * for the line's first run.  A 2-byte script's text is measured a
+ * character at a time and broken at blanks, a 2-byte character whole. */
+static uint8_t width_line_break(gaddr textp, int32_t text_start, int32_t text_end, gaddr text_width_fp,
+                                gaddr text_offset)
 {
     int32_t avail = (int32_t)rd32(text_width_fp) >> 16;
     bool first_on_line = rd32(text_offset) != 0;
@@ -707,6 +715,77 @@ uint8_t tb_StyledLineBreak(gaddr textp, int32_t length, int32_t text_start, int3
     wr32(text_offset, (uint32_t)text_end);
     wr32(text_width_fp, (uint32_t)((avail - x) << 16));
     return smBreakOverflow;
+}
+
+static bool line_blank(uint8_t c) { return c == ' ' || c == '\t' || c == 0; }
+
+uint8_t tb_StyledLineBreak(gaddr textp, int32_t length, int32_t text_start, int32_t text_end, int32_t flags,
+                           gaddr text_width_fp, gaddr text_offset)
+{
+    if (text_end > length)
+        text_end = length;
+    if (text_start < 0)
+        text_start = 0;
+    if (double_byte(text_script(smCurrentScript)) || text_start >= text_end)
+        return width_line_break(textp, text_start, text_end, text_width_fp, text_offset);
+    uint32_t n;
+    uint8_t *itl2 = intl_itl2(&n);
+    uint32_t at = be16_of(itl2 + 24);
+    break_table t = { itl2 + at, at < n ? n - at : 0 };
+    if (t.n < 16 + 256) {
+        bb_free(itl2);
+        return width_line_break(textp, text_start, text_end, text_width_fp, text_offset);
+    }
+    uint8_t *text = bb_malloc((size_t)length, BB_BYTES);
+    gget(text, textp, (uint32_t)length);
+    int64_t avail = (int32_t)rd32(text_width_fp), x = 0;
+    bool first_on_line = rd32(text_offset) != 0;
+    uint8_t result = smBreakOverflow;
+    int32_t brk = text_end;
+    for (int32_t a = 0, b; a < text_end; a = b) {
+        b = break_forward(&t, text, (int)length, (int)a);
+        if (b <= text_start)
+            continue;
+        int32_t s = a > text_start ? a : text_start, e = b < text_end ? b : text_end;
+        bool white = true;
+        for (int32_t i = s; i < e && result == smBreakOverflow; i++) {
+            if (text[i] == '\r') {
+                brk = i + 1;
+                result = smBreakWord;
+            }
+            white = white && line_blank(text[i]);
+        }
+        if (result != smBreakOverflow)
+            break;
+        int64_t w = (int64_t)width_of(textp + (uint32_t)s, e - s) << 16;
+        if (white || x + w <= avail) {
+            x += w;
+            continue;
+        }
+        result = smBreakWord;
+        if (a > text_start || (a == text_start && !first_on_line)) {
+            brk = a; /* before the piece */
+        } else if (!first_on_line) {
+            brk = text_start; /* a word from an earlier run: at this run's start */
+        } else {
+            /* The piece began the line: as many characters as fit, one at least. */
+            int32_t k = s;
+            int64_t cw;
+            while (k < e && x + (cw = (int64_t)width_of(textp + (uint32_t)k, 1) << 16) <= avail) {
+                x += cw;
+                k++;
+            }
+            brk = k > s ? k : s + 1;
+            result = smBreakChar;
+        }
+        break;
+    }
+    bb_free(text);
+    bb_free(itl2);
+    wr32(text_offset, (uint32_t)brk);
+    if (result == smBreakOverflow)
+        wr32(text_width_fp, (uint32_t)(int32_t)(avail - x));
+    return result;
 }
 
 int32_t tb_VisibleLength(gaddr textp, int32_t len)

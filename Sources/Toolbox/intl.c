@@ -80,19 +80,60 @@ static void default_itl1(uint8_t out[332])
     out[331] = 0x75;
 }
 
+/* GetIntlResource: the system script's 'itl0', 'itl1', 'itl2', 'itl4' or
+ * 'itl5', of the ID its 'itlb' names (itlbNumber, itlbDate, itlbSort,
+ * itlbToken, itlbEncoding); 0 without an 'itlb'.  Roman's U.S. System has
+ * no 'itl5', as Apple's had none. */
 gaddr tb_GetIntlResource(int16_t id)
 {
+    static const int8_t field[] = { 0, 2, 4, -1, 8, 10 };
+    if (id < 0 || id > 5 || field[id] < 0)
+        return 0;
+    int16_t rid = 0;
+    gaddr b = tb_GetResource((int32_t)fourcc("itlb"), (int16_t)tb_GetScriptManagerVariable(18)); /* smSysScript */
+    if (b && rd32(b) && tb_GetHandleSize(b) >= 12)
+        rid = (int16_t)rd16(rd32(b) + (uint32_t)field[id]);
     char type[5];
     snprintf(type, sizeof type, "itl%d", id);
-    return tb_GetResource((int32_t)fourcc(type), 0);
+    return tb_GetResource((int32_t)fourcc(type), rid);
 }
 
 void tb_ClearIntlResourceCache(void) {}
 
+/* SetIntlResource (IUSetIntl): a copy of the record made the file's
+ * 'itlN' resource of that ID, replacing one there, and written. */
+void tb_SetIntlResource(int16_t refNum, int16_t id, gaddr h)
+{
+    if (!h || !rd32(h) || id < 0 || id > 9)
+        return;
+    char type[5];
+    snprintf(type, sizeof type, "itl%d", id);
+    int16_t cur = tb_CurResFile();
+    tb_UseResFile(refNum);
+    int32_t n = tb_GetHandleSize(h);
+    gaddr r = tb_Get1Resource((int32_t)fourcc(type), 0);
+    if (r) {
+        tb_SetHandleSize(r, n);
+        if (tb_GetHandleSize(r) == n) {
+            gmemcpy(rd32(r), rd32(h), (uint32_t)n);
+            tb_ChangedResource(r);
+        }
+    } else {
+        uint32_t copy = h;
+        if (tb_HandToHand(&copy) == noErr) {
+            tb_AddResource(copy, (int32_t)fourcc(type), 0, 0);
+            r = copy;
+        }
+    }
+    if (r)
+        tb_WriteResource(r);
+    tb_UseResFile(cur);
+}
+
 /* ---------------------------------------------------------------------- */
 /* Dates */
 
-static void to_tm(uint32_t secs, struct tm *t)
+static void to_tm(int64_t secs, struct tm *t)
 {
     time_t u = (time_t)secs - (time_t)MAC_EPOCH_OFFSET;
     gmtime_r(&u, t); /* Mac time is already local */
@@ -177,7 +218,42 @@ static void cat_name(char *dst, size_t cap, const uint8_t *pstr, int maxlen)
     dst[len] = 0;
 }
 
-static void format_date(uint32_t secs, int form, gaddr h, char *out, size_t cap)
+/* A name from the Itl1ExtRec after an itl1 (its localRtn the $A89F flag):
+ * the table at the slot's offset and length (extraDays 0, extraMonths 1,
+ * abbrevDays 2, abbrevMonths 3), a count then Pascal strings.  False when
+ * the record has none. */
+static bool itl1_ext_name(gaddr h, int slot, int index, char *dst, size_t cap)
+{
+    if (!h)
+        h = tb_GetIntlResource(1);
+    if (!h || !rd32(h))
+        return false;
+    gaddr p = rd32(h);
+    uint32_t n = (uint32_t)tb_GetHandleSize(h);
+    if (n < 332 + 6 + 40 || rd16(p + 330) != 0xA89F)
+        return false;
+    uint32_t off = rd32(p + 338 + 8 * (uint32_t)slot), len = rd32(p + 342 + 8 * (uint32_t)slot);
+    if (!len || off + len > n || off + 2 > n)
+        return false;
+    uint32_t count = rd16(p + off), at = off + 2;
+    if ((uint32_t)index >= count)
+        return false;
+    for (int i = 0; i < index; i++) {
+        at += 1 + rd8(p + at);
+        if (at >= off + len)
+            return false;
+    }
+    uint32_t sl = rd8(p + at);
+    if (at + 1 + sl > off + len)
+        return false;
+    size_t k = strlen(dst);
+    for (uint32_t i = 0; i < sl && k + 1 < cap; i++)
+        dst[k++] = (char)rd8(p + at + 1 + i);
+    dst[k] = 0;
+    return true;
+}
+
+static void format_date(int64_t secs, int form, gaddr h, char *out, size_t cap)
 {
     struct tm t;
     to_tm(secs, &t);
@@ -236,8 +312,16 @@ static void format_date(uint32_t secs, int form, gaddr h, char *out, size_t cap)
             snprintf(num, sizeof num, p[2] ? "%02d" : "%d", t.tm_mday);
             strncat(out, num, cap - strlen(out) - 1);
             break;
-        case longWeek: cat_name(out, cap, i1 + t.tm_wday * 16, abbr); break;
-        case longMonth: cat_name(out, cap, i1 + 112 + t.tm_mon * 16, abbr); break;
+        /* Abbreviated, the extension's own names where it has them, else
+         * the full ones cut to abbrLen. */
+        case longWeek:
+            if (form != 2 || !itl1_ext_name(h, 2, t.tm_wday, out, cap))
+                cat_name(out, cap, i1 + t.tm_wday * 16, abbr);
+            break;
+        case longMonth:
+            if (form != 2 || !itl1_ext_name(h, 3, t.tm_mon, out, cap))
+                cat_name(out, cap, i1 + 112 + t.tm_mon * 16, abbr);
+            break;
         default:
             snprintf(num, sizeof num, "%d", t.tm_year + 1900);
             strncat(out, num, cap - strlen(out) - 1);
@@ -247,7 +331,7 @@ static void format_date(uint32_t secs, int form, gaddr h, char *out, size_t cap)
     }
 }
 
-static void format_time(uint32_t secs, bool with_secs, gaddr h, char *out, size_t cap)
+static void format_time(int64_t secs, bool with_secs, gaddr h, char *out, size_t cap)
 {
     struct tm t;
     to_tm(secs, &t);
@@ -307,7 +391,7 @@ void tb_IUTimePString(int32_t date, int8_t secs, gaddr p, gaddr h)
 }
 
 /* LongDateTime: a 64-bit count of seconds since 1904. */
-static uint32_t long_secs(gaddr p) { return rd32(p + 4); }
+static int64_t long_secs(gaddr p) { return (int64_t)((uint64_t)rd32(p) << 32 | rd32(p + 4)); }
 
 void tb_IULDateString(gaddr datetimep, int8_t form, gaddr result, gaddr h)
 {
@@ -750,11 +834,22 @@ static int16_t ident(gaddr a, int la, gaddr b, int lb)
 }
 
 int16_t tb_IUMagIDString(gaddr a, gaddr b, int16_t la, int16_t lb) { return ident(a, la, b, lb); }
+
+/* Pack6's selector 18 ("IUMystery" in the multiversal list): IUMagWString,
+ * the weak ordering.  System 6's Pack 6 enters IUMagIDString's comparison
+ * there with a flag that keeps "less" as -1; Excel 2.2 sorts and finds by
+ * it. */
+int16_t tb_IUMystery(gaddr a, gaddr b, int16_t la, int16_t lb) { return intl_weak_order(a, la, b, lb); }
 int16_t tb_IUMagIDPString(gaddr a, gaddr b, int16_t la, int16_t lb, gaddr h) { return ident(a, la, b, lb); }
 
+/* IUTextOrder: by script (the itlm's order, the system script first),
+ * then the text, then by language. */
 int16_t tb_IUTextOrder(gaddr a, gaddr b, int16_t la, int16_t lb, int16_t sa, int16_t sb, int16_t lga, int16_t lgb)
 {
-    return (int16_t)order(a, la, b, lb);
+    int16_t r = tb_IUScriptOrder(sa, sb);
+    if (!r)
+        r = (int16_t)order(a, la, b, lb);
+    return r ? r : tb_IULangOrder(lga, lgb);
 }
 
 /* GetIntlResourceTable: where a table lives in the script's 'itl2' (the

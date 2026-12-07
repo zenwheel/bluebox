@@ -7,7 +7,7 @@ the alert icons (ICON 0-2: stop, note, caution), drawn here as ASCII art
 (DLOG/DITL -4000, -3999, -6042, -6043) with the item numbers applications
 rely on when they customise them, the U.S. keyboard layout, the ADB key
 maps (KMAP 0 and 2) and the U.S.
-international resources (itl0, itl1, itl2, itl4, itlb, itlc; intlres.py),
+international resources (itl0, itl1, itl2, itl4, itlb, itlc, itlm; intlres.py),
 the machine icon and names (Gestalt 'micn', 'STR#' -16395),
 and alert sounds ('snd ' 1-4, synthesized here), written as byte arrays to Sources/Toolbox/sysres_gen.c for the
 compatibility System file.

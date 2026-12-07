@@ -1659,6 +1659,7 @@ int16_t tb_IUMagIDPString(gaddr ptra, gaddr ptrb, int16_t lena, int16_t lenb, ga
 int16_t tb_IUMagIDString(gaddr ptr1, gaddr ptr2, int16_t len1, int16_t len2);
 int16_t tb_IUMagPString(gaddr ptra, gaddr ptrb, int16_t lena, int16_t lenb, gaddr itl2hand);
 int16_t tb_IUMagString(gaddr ptr1, gaddr ptr2, int16_t len1, int16_t len2);
+int16_t tb_IUMystery(gaddr aPtr, gaddr bPtr, int16_t aLen, int16_t bLen);
 int16_t tb_IUScriptOrder(int16_t script1, int16_t script2);
 int16_t tb_IUTextOrder(gaddr ptra, gaddr ptrb, int16_t lena, int16_t lenb, int16_t scripta, int16_t bscript, int16_t langa, int16_t langb);
 void tb_IUTimePString(int32_t date, int8_t secs, gaddr p, gaddr h);
@@ -2846,6 +2847,7 @@ int16_t tb_SetImageDescriptionCTable(int32_t desc, int32_t ctable);
 int16_t tb_SetImageWellContentInfo(gaddr well, gaddr content);
 int16_t tb_SetImageWellTransform(gaddr well, int16_t transform);
 void tb_SetIntModemState(int16_t theState);
+void tb_SetIntlResource(int16_t rn, int16_t id, gaddr newh);
 void tb_SetItemCmd(gaddr mh, int16_t item, int16_t cmd);
 void tb_SetItemIcon(gaddr mh, int16_t item, uint8_t icon);
 void tb_SetItemMark(gaddr mh, int16_t item, int16_t mark);

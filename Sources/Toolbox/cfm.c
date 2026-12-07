@@ -834,7 +834,7 @@ unsigned machine_ppc_missing(const char **names)
 /* ---------------------------------------------------------------------- */
 /* Fragments */
 
-enum { kImportLibraryCFrag = 0, kApplicationCFrag = 1 };
+enum { kImportLibraryCFrag = 0, kApplicationCFrag = 1, kDropInCFrag = 2 };
 enum { kMemoryCFragLocator = 0, kDataForkCFragLocator = 1, kResourceCFragLocator = 2 };
 enum { kPrivateCFragCopy = 5 }; /* a load option: a new instance whatever is prepared */
 enum {
@@ -1702,7 +1702,9 @@ typedef struct {
 static bool match_member(const cfrg_member *m, void *ctx)
 {
     member_search *s = ctx;
-    bool hit = s->want ? (m->usage == kImportLibraryCFrag && !strcmp(m->name, s->want))
+    /* (a drop-in, a plug-in's, as the Text Encoding Converter's are, loads
+     * as a library does) */
+    bool hit = s->want ? ((m->usage == kImportLibraryCFrag || m->usage == kDropInCFrag) && !strcmp(m->name, s->want))
                        : m->usage == kApplicationCFrag;
     if (hit) {
         s->found = *m;
@@ -2379,6 +2381,7 @@ void cfm_reset(void)
     cfm68k_reset();
     som_reset(); /* its classes were in its fragments */
     cm_plugins_reset();
+    tec_plugins_reset(); /* the Text Encoding Converter's, likewise */
 }
 
 /* The PowerPC processor, set up once per launch: a stack of its own (1 MB,
@@ -2622,7 +2625,7 @@ int cfm_library_load(const char *name, char *err, size_t errlen)
 static bool first_library(const cfrg_member *m, void *ctx)
 {
     member_search *s = ctx;
-    if (m->usage != kImportLibraryCFrag)
+    if (m->usage != kImportLibraryCFrag && m->usage != kDropInCFrag)
         return false;
     s->found = *m;
     s->ok = true;
@@ -2662,6 +2665,13 @@ gaddr cfm_library_symbol(int conn, const char *name)
     if (conn < 0 || conn >= nfrags || frags[conn].native || !frag_find_export(&frags[conn], name, &a, NULL))
         return 0;
     return a;
+}
+
+/* A loaded library's main routine (its loader section's main symbol): a
+ * plug-in's entry point, 0 if it has none. */
+gaddr cfm_library_main(int conn)
+{
+    return conn < 0 || conn >= nfrags || frags[conn].native ? 0 : frags[conn].main_tv;
 }
 
 /* A shared library file (an extension's plug-in) loaded whole and its

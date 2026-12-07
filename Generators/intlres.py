@@ -483,6 +483,73 @@ def itl4():
 
 
 # ---------------------------------------------------------------------------
+# 'itlm': the order of scripts, languages and regions, and each one's
+# default language, script or language
+
+# Each script code's language: the lowest-numbered language written in it
+# (Script.h's comments say which script each language uses).  The right-left
+# symbols (8) and uninterpreted symbols (32) have none.
+LANG_SCRIPT = {
+    0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 5, 11: 1, 12: 4, 13: 0, 14: 6, 15: 0,
+    16: 0, 17: 0, 18: 0, 19: 2, 20: 4, 21: 9, 22: 21, 23: 3, 24: 29, 25: 29, 26: 29, 27: 29, 28: 29, 29: 0,
+    30: 0, 31: 4, 32: 7, 33: 25, 34: 0, 35: 0, 36: 0, 37: 0, 38: 29, 39: 29, 40: 0, 41: 5, 42: 7, 43: 7,
+    44: 7, 45: 7, 46: 7, 47: 7, 48: 7, 49: 7, 50: 4, 51: 24, 52: 23, 53: 7, 54: 7, 55: 7, 56: 7, 57: 27,
+    58: 7, 59: 4, 60: 4, 61: 4, 62: 31, 63: 26, 64: 9, 65: 9, 66: 9, 67: 13, 68: 13, 69: 11, 70: 10,
+    71: 12, 72: 17, 73: 16, 74: 14, 75: 15, 76: 18, 77: 19, 78: 20, 79: 22, 80: 30, 81: 0, 82: 0, 83: 0,
+    84: 4, 85: 28, 86: 28, 87: 28, 88: 0, 89: 0, 90: 0, 91: 0, 92: 0, 93: 0, 94: 0,
+    128: 0, 129: 0, 130: 0, 131: 0, 132: 0, 133: 0, 134: 0, 135: 7, 136: 4, 137: 26, 138: 0, 139: 0,
+    140: 0, 141: 0, 142: 0, 143: 28, 144: 0, 145: 0, 146: 0, 147: 0, 148: 6, 149: 0, 150: 0,
+}
+
+# Each region's language: the language of its locale (Script.h's verXxx
+# comments: fr_FR, nl_BE ...); the generic regions have none.
+REGION_LANG = {
+    0: 0, 1: 1, 2: 0, 3: 2, 4: 3, 5: 4, 6: 34, 7: 5, 8: 6, 9: 7, 10: 8, 11: 1, 12: 9, 13: 10, 14: 11, 15: 0,
+    16: 12, 17: 13, 18: 1, 19: 2, 20: 14, 21: 15, 22: 16, 24: 17, 25: 18, 26: 4, 30: 8, 31: 9, 32: 7,
+    33: 21, 34: 20, 35: 17, 36: 3, 37: 0, 39: 37, 40: 148, 41: 24, 42: 25, 43: 26, 44: 27, 45: 28, 46: 29,
+    47: 30, 48: 31, 49: 32, 50: 35, 51: 23, 52: 33, 53: 19, 54: 22, 56: 38, 57: 39, 59: 26, 60: 67, 61: 46,
+    62: 45, 65: 42, 66: 40, 67: 43, 68: 18, 70: 2, 71: 8, 72: 44, 73: 130, 75: 144, 76: 145, 77: 142,
+    78: 143, 79: 128, 81: 146, 82: 0, 83: 137, 84: 51, 85: 52, 86: 6, 88: 147, 91: 1, 92: 2, 94: 69,
+    95: 70, 96: 20, 97: 80, 98: 1, 99: 47, 101: 9, 102: 141, 103: 94, 104: 66, 105: 63, 106: 64, 107: 149,
+}
+
+# Scripts in the order of their letters in Unicode (a letter of each); the
+# two Chinese scripts by their codes; the symbol scripts last.
+SCRIPT_LETTER = {
+    0: "A", 29: "Ą", 30: "Ơ", 6: "Α", 7: "А", 24: "Ա", 5: "א", 4: "ا", 31: "ڀ", 9: "क", 13: "ক",
+    10: "ਕ", 11: "ક", 12: "କ", 14: "க", 15: "క", 16: "ಕ", 17: "ക", 18: "ක", 21: "ก", 22: "ກ", 26: "ཀ",
+    19: "က", 23: "ა", 28: "ሀ", 20: "ក", 27: "ᠠ", 1: "あ", 2: "一", 25: "一", 3: "가",
+}
+
+
+def code_table(pairs, default):
+    """An itlm table: the largest code, the value for a code not listed, the
+    count, then (code, value) pairs in sorting order."""
+    out = be16(max(c for c, _ in pairs)) + be16(default) + be16(len(pairs))
+    return out + b"".join(be16(c) + be16(v) for c, v in pairs)
+
+
+def itlm():
+    scripts = sorted(SCRIPT_LETTER, key=lambda s: (ord(SCRIPT_LETTER[s]), s)) + [8, 32]
+    script_rank = {s: i for i, s in enumerate(scripts)}
+    script_lang = {s: min((l for l, sc in LANG_SCRIPT.items() if sc == s), default=0x7FFF) for s in scripts}
+    langs = sorted(LANG_SCRIPT, key=lambda l: (script_rank[LANG_SCRIPT[l]], l))
+    lang_rank = {l: i for i, l in enumerate(langs)}
+    regions = sorted(REGION_LANG, key=lambda r: (lang_rank[REGION_LANG[r]], r))
+    tables = [
+        code_table([(s, script_lang[s]) for s in scripts], 0x7FFF),      # script: its language
+        code_table([(l, LANG_SCRIPT[l]) for l in langs], 0),             # language: its script
+        code_table([(r, REGION_LANG[r]) for r in regions], 0x7FFF),      # region: its language
+    ]
+    head = be16(0x0700) + be16(0) + be16(len(tables))  # version, format, number of tables
+    at = len(head) + 8 * len(tables)
+    for t in tables:
+        head += be32(at) + be32(len(t))
+        at += len(t)
+    return head + b"".join(tables)
+
+
+# ---------------------------------------------------------------------------
 # 'itlb' and 'itlc'
 
 def itlb():
@@ -521,4 +588,5 @@ def resources():
         ("itl4", 0, "U.S. tokens", itl4()),
         ("itlb", 0, "Roman script bundle", itlb()),
         ("itlc", 0, "international configuration", itlc()),
+        ("itlm", 0, "sorting order of scripts, languages and regions", itlm()),
     ]

@@ -1690,6 +1690,18 @@ instance (Mac OS 9's vDSP FFTs and filters, BLAS, vector maths and big
 integers), runs its batches on the host's Accelerate on macOS. A program
 that brings its own copy of such a library gets Blue Box's.
 
+The Text Encoding Converter is Blue Box's too (the host converts most
+encodings; ISO-2022, HZ and UTF-7 keep their shift state from one of a
+program's calls to the next, and a program's own fallback handler is
+called for characters an encoding lacks). Its plug-ins, files of type
+`ecpg`, are used for the conversions and sniffers Blue Box hasn't got
+when they are in the System Folder's Text Encodings folder, where Apple's
+installers put them:
+
+    cp -R "Text Encodings" ~/Library/Application\ Support/Blue\ Box/Macintosh\ HD/System\ Folder/
+
+`--log seg` names each plug-in found and the conversions it adds.
+
 ### Opening other programs' documents: the Translation Manager
 
 Blue Box has Macintosh Easy Open's Translation Manager. Translators

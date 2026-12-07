@@ -18535,6 +18535,19 @@ static void glue_IUMagString(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_IUMystery(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_bLen = (int16_t)cpu_pop16(c);
+    int16_t a_aLen = (int16_t)cpu_pop16(c);
+    gaddr a_bPtr = (gaddr)cpu_pop32(c);
+    gaddr a_aPtr = (gaddr)cpu_pop32(c);
+    int16_t r = tb_IUMystery(a_aPtr, a_bPtr, a_aLen, a_bLen);
+    wr16(c->a[7], (uint16_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_IUScriptOrder(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -30306,6 +30319,17 @@ static void glue_SetIntModemState(cpu68k *c, uint16_t trapword)
     tb_SetIntModemState(a_theState);
 }
 
+static void glue_SetIntlResource(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_newh = (gaddr)cpu_pop32(c);
+    int16_t a_id = (int16_t)cpu_pop16(c);
+    int16_t a_rn = (int16_t)cpu_pop16(c);
+    tb_SetIntlResource(a_rn, a_id, a_newh);
+    cpu_push32(c, ret);
+}
+
 static void glue_SetItemCmd(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -38107,12 +38131,12 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA9ED, (int32_t)0x2u, "IUTimeString", CONV_STACK, 10, 0, glue_IUTimeString},
     {0xA9ED, (int32_t)0x4u, "IsMetric", CONV_STACK, 0, 2, glue_IsMetric},
     {0xA9ED, (int32_t)0x6u, "GetIntlResource", CONV_STACK, 2, 4, glue_GetIntlResource},
-    {0xA9ED, (int32_t)0x8u, "SetIntlResource", CONV_STACK, 8, 0, 0},
+    {0xA9ED, (int32_t)0x8u, "SetIntlResource", CONV_STACK, 8, 0, glue_SetIntlResource},
     {0xA9ED, (int32_t)0xAu, "IUMagString", CONV_STACK, 12, 2, glue_IUMagString},
     {0xA9ED, (int32_t)0xCu, "IUMagIDString", CONV_STACK, 12, 2, glue_IUMagIDString},
     {0xA9ED, (int32_t)0xEu, "IUDatePString", CONV_STACK, 14, 0, glue_IUDatePString},
     {0xA9ED, (int32_t)0x10u, "IUTimePString", CONV_STACK, 14, 0, glue_IUTimePString},
-    {0xA9ED, (int32_t)0x12u, "IUMystery", CONV_STACK, 12, 0, 0},
+    {0xA9ED, (int32_t)0x12u, "IUMystery", CONV_STACK, 12, 2, glue_IUMystery},
     {0xA9ED, (int32_t)0x14u, "IULDateString", CONV_STACK, 14, 0, glue_IULDateString},
     {0xA9ED, (int32_t)0x16u, "IULTimeString", CONV_STACK, 14, 0, glue_IULTimeString},
     {0xA9ED, (int32_t)0x18u, "ClearIntlResourceCache", CONV_STACK, 0, 0, glue_ClearIntlResourceCache},
@@ -41561,7 +41585,7 @@ const char *const dispatch_sig_args[] = {
     "P|i2|ptr1=p4,ptr2=p4,len1=i2,len2=i2",
     "P||date=i4,form=i1,p=s4,h=h4",
     "P||date=i4,secs=b1,p=s4,h=h4",
-    "P||arg1=p4,arg2=p4,arg3=i2,arg4=i2",
+    "P|i2|aPtr=p4,bPtr=p4,aLen=i2,bLen=i2",
     "P||datetimep=p4,longflag=i1,result=s4,intlhand=h4",
     "P||datetimep=p4,wantseconds=b1,result=s4,intlhand=h4",
     "P||",

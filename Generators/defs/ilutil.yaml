@@ -1145,6 +1145,25 @@
     dispatcher: ScriptUtil
     selector: 0x8204FFFA
 
+# Pack6's selector 18, which multiversal calls IUMystery: IUMagWString, the
+# weak ordering (PrivateInterfaceLib's name; System 6's Pack 6 runs it as
+# IUMagIDString's comparison with -1, 0 or 1 for its result).  Microsoft
+# Excel 2.2 searches and sorts by it.
+- function:
+    name: IUMystery
+    return: INTEGER
+    args:
+      - name: aPtr
+        type: Ptr
+      - name: bPtr
+        type: Ptr
+      - name: aLen
+        type: INTEGER
+      - name: bLen
+        type: INTEGER
+    dispatcher: Pack6
+    selector: 0x0012
+
 # IsCmdChar (Script Manager 7.1): Script Editor asks it of each Command key.
 - function:
     name: IsCmdChar

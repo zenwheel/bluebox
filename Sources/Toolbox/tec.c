@@ -29,10 +29,12 @@
  * characters and shifts it found (features).  Stateful encodings
  * (ISO-2022) are converted a buffer at a time only.
  */
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "forks.h"
 #include "machine.h"
 #include "ppc_bridge.h"
 #include "tb_internal.h"
@@ -51,6 +53,7 @@ int host_text_decode(uint32_t enc, const uint8_t *in, size_t n, size_t *used, ui
                      size_t *produced);
 int host_text_encode(uint32_t enc, const uint16_t *in, size_t n, size_t *used, uint8_t *out, size_t cap,
                      size_t *produced);
+size_t host_text_decompose(const uint16_t *in, size_t n, uint16_t *out, size_t cap);
 
 enum {
     kTextUnsupportedEncodingErr = -8738,
@@ -80,7 +83,8 @@ enum {
 enum { kUnicodeUTF16Format = 0, kUnicodeUTF7Format = 1, kUnicodeUTF8Format = 2, kUnicodeUTF32Format = 3,
        kUnicodeUTF16BEFormat = 4, kUnicodeUTF16LEFormat = 5, kUnicodeUTF32BEFormat = 6, kUnicodeUTF32LEFormat = 7 };
 /* Control flags */
-enum { kUnicodeUseFallbacksMask = 1 << 0, kUnicodeKeepSameEncodingMask = 1 << 8,
+enum { kUnicodeUseFallbacksMask = 1 << 0, kUnicodeKeepInfoMask = 1 << 1, kUnicodeStringUnterminatedMask = 1 << 6,
+       kUnicodeKeepSameEncodingMask = 1 << 8,
        kTECDisableFallbacksMask = 1 << 16 };
 
 static uint32_t te_base(uint32_t e) { return e & 0xFFFF; }
@@ -93,7 +97,7 @@ static uint32_t te_make(uint32_t base, uint32_t variant, uint32_t format)
 static bool is_unicode(uint32_t e) { return te_base(e) >= 0x100 && te_base(e) <= 0x1FF; }
 /* Unicode in a form converted here (UTF-7 is the host's). */
 static bool own_unicode(uint32_t e) { return is_unicode(e) && te_format(e) != kUnicodeUTF7Format && te_format(e) <= 7; }
-static bool supported(uint32_t e) { return own_unicode(e) || host_text_supported(e); }
+static bool supported(uint32_t e);
 static uint32_t utf16(void) { return kTextEncodingUnicodeDefault; }
 
 /* ---------------------------------------------------------------------- */
@@ -266,31 +270,642 @@ static int unicode_encode(uint32_t e, const uint16_t *in, size_t n, size_t *used
     return st;
 }
 
-static int decode(uint32_t e, const uint8_t *in, size_t n, size_t *used, uint16_t *out, size_t cap, size_t *produced)
+/* ---------------------------------------------------------------------- */
+/* Stateful encodings: ISO-2022-JP (-1, -2), ISO-2022-KR, ISO-2022-CN,
+ * HZ-GB-2312 and UTF-7, converted here so that their shift state lasts
+ * from one call to the next.  Their double-byte sets are the host's EUC
+ * encodings (EUC-JP for JIS X 0208 and 0212, EUC-CN for GB 2312, EUC-KR
+ * for KS C 5601, EUC-TW for CNS 11643), the bytes with their high bits
+ * set.  A codec_state is what an object keeps between calls: the sets
+ * designated to G0-G3, the shift, and UTF-7's bits. */
+
+typedef struct {
+    uint8_t g[4];   /* CS_... designated to G0-G3 (G0's CS_NONE is ASCII) */
+    uint8_t shift;  /* 1: shifted out to G1 (SO); HZ's GB mode */
+    uint8_t flags;  /* ST_... */
+    uint8_t nbits;  /* UTF-7: bits waiting in bits */
+    uint8_t pad;
+    uint32_t bits;
+} codec_state;
+enum { ST_HEADER = 1, ST_B64 = 2 };
+enum { CS_NONE, CS_ASCII, CS_ROMAN, CS_KANA, CS_JIS78, CS_JIS83, CS_JIS212, CS_GB, CS_KSC, CS_CNS1, CS_CNS2,
+       CS_LATIN1, CS_GREEK };
+enum { SF_NONE, SF_JP, SF_JP1, SF_JP2, SF_KR, SF_CN, SF_CNEXT, SF_HZ, SF_UTF7 };
+enum { ESC = 0x1B, SO = 0x0E, SI = 0x0F };
+
+static int stateful(uint32_t e)
 {
+    if (is_unicode(e))
+        return te_format(e) == kUnicodeUTF7Format ? SF_UTF7 : SF_NONE;
+    switch (te_base(e)) {
+    case 0x0820: return SF_JP;
+    case 0x0821: return SF_JP2;
+    case 0x0822: return SF_JP1;
+    case 0x0830: return SF_CN;
+    case 0x0831: return SF_CNEXT;
+    case 0x0840: return SF_KR;
+    case 0x0A05: return SF_HZ;
+    default: return SF_NONE;
+    }
+}
+
+/* The host encoding that has a set's characters, with its high bits set. */
+static uint32_t set_host(int cs)
+{
+    switch (cs) {
+    case CS_JIS78: case CS_JIS83: case CS_JIS212: return 0x0920; /* EUC-JP */
+    case CS_GB: return 0x0930;                                    /* EUC-CN */
+    case CS_KSC: return 0x0940;                                   /* EUC-KR */
+    case CS_CNS1: case CS_CNS2: return 0x0931;                    /* EUC-TW */
+    case CS_GREEK: return 0x0207;                                 /* ISO 8859-7 */
+    default: return 0;
+    }
+}
+
+static bool stateful_supported(int sf)
+{
+    switch (sf) {
+    case SF_JP: case SF_JP1: return host_text_supported(0x0920);
+    case SF_JP2: return host_text_supported(0x0920) && host_text_supported(0x0930) && host_text_supported(0x0940);
+    case SF_KR: return host_text_supported(0x0940);
+    case SF_CN: case SF_CNEXT: case SF_HZ: return host_text_supported(0x0930);
+    case SF_UTF7: return true;
+    default: return false;
+    }
+}
+
+static bool supported(uint32_t e)
+{
+    int sf = stateful(e);
+    return sf ? stateful_supported(sf) : own_unicode(e) || host_text_supported(e);
+}
+
+static bool is_wide(int cs) { return cs >= CS_JIS78 && cs <= CS_CNS2; }
+
+/* A character of a 94x94 set (row and cell bytes $21-$7E) as UTF-16. */
+static bool set_decode(int cs, uint8_t b1, uint8_t b2, uint16_t *u, size_t cap, size_t *nu)
+{
+    uint8_t buf[4];
+    size_t n = 0, used;
+    if (cs == CS_JIS212)
+        buf[n++] = 0x8F;
+    if (cs == CS_CNS2)
+        buf[n++] = 0x8E, buf[n++] = 0xA2;
+    buf[n++] = b1 | 0x80;
+    buf[n++] = b2 | 0x80;
+    return host_text_decode(set_host(cs), buf, n, &used, u, cap, nu) == HT_OK && used == n && *nu;
+}
+
+/* A character of a 96-character G2 set (ISO-2022-JP-2's) as UTF-16. */
+static bool set96_decode(int cs, uint8_t b, uint16_t *u)
+{
+    if (cs == CS_LATIN1) {
+        *u = (uint16_t)(b | 0x80);
+        return true;
+    }
+    uint8_t hi = b | 0x80;
+    size_t used, nu;
+    return cs == CS_GREEK && host_text_decode(0x0207, &hi, 1, &used, u, 1, &nu) == HT_OK && nu == 1;
+}
+
+/* The escape sequence at in (n bytes): its length, and the designation it
+ * makes (G-number and set); 0 if it is cut short, -1 if it is none. */
+static int iso2022_escape(const uint8_t *in, size_t n, int *gn, int *cs)
+{
+    static const struct { const char *seq; uint8_t g, cs; } escs[] = {
+        { "(B", 0, CS_ASCII }, { "(J", 0, CS_ROMAN }, { "(I", 0, CS_KANA }, { "$@", 0, CS_JIS78 },
+        { "$B", 0, CS_JIS83 }, { "$A", 0, CS_GB }, { "$(B", 0, CS_JIS83 }, { "$(C", 0, CS_KSC },
+        { "$(D", 0, CS_JIS212 }, { ".A", 2, CS_LATIN1 }, { ".F", 2, CS_GREEK }, { "$)C", 1, CS_KSC },
+        { "$)A", 1, CS_GB }, { "$)G", 1, CS_CNS1 }, { "$*H", 2, CS_CNS2 }, { "N", 4, 0 },
+    };
+    bool partial = false;
+    for (unsigned i = 0; i < sizeof escs / sizeof escs[0]; i++) {
+        size_t l = strlen(escs[i].seq);
+        size_t have = n - 1 < l ? n - 1 : l;
+        if (memcmp(in + 1, escs[i].seq, have))
+            continue;
+        if (have < l) {
+            partial = true;
+            continue;
+        }
+        *gn = escs[i].g;
+        *cs = escs[i].cs;
+        return (int)l + 1;
+    }
+    return partial ? 0 : -1;
+}
+
+/* ISO-2022-JP, -KR and -CN, bytes to UTF-16. */
+static int iso2022_decode(int sf, codec_state *s, const uint8_t *in, size_t n, size_t *used, uint16_t *out,
+                          size_t cap, size_t *produced)
+{
+    size_t pos = 0, opos = 0;
+    int st = HT_OK;
+    while (pos < n) {
+        uint8_t b = in[pos];
+        uint16_t u[4];
+        size_t nu = 0, len = 1;
+        if (b == ESC) {
+            int gn, cs, l = iso2022_escape(in + pos, n - pos, &gn, &cs);
+            if (l < 0) {
+                st = HT_INVALID;
+                break;
+            }
+            if (l == 0) {
+                st = HT_INCOMPLETE;
+                break;
+            }
+            if (gn < 4) {
+                s->g[gn] = (uint8_t)cs;
+                pos += (size_t)l;
+                continue;
+            }
+            /* SS2: one character from G2 */
+            int g2 = s->g[2];
+            size_t need = g2 == CS_CNS2 ? 2 : 1;
+            if (!g2) {
+                st = HT_INVALID;
+                break;
+            }
+            if (n - pos < 2 + need) {
+                st = HT_INCOMPLETE;
+                break;
+            }
+            const uint8_t *c = in + pos + 2;
+            bool ok = need == 2 ? set_decode(g2, c[0] & 0x7F, c[1] & 0x7F, u, 4, &nu)
+                                : (nu = 1, set96_decode(g2, c[0] & 0x7F, u));
+            if (!ok) {
+                st = HT_INVALID;
+                break;
+            }
+            len = 2 + need;
+        } else if (b == SO || b == SI) {
+            if (b == SO && !s->g[1]) {
+                st = HT_INVALID;
+                break;
+            }
+            s->shift = b == SO;
+            pos++;
+            continue;
+        } else if (b >= 0x80) {
+            st = HT_INVALID;
+            break;
+        } else {
+            int cs = s->shift ? s->g[1] : s->g[0];
+            if (b == '\r' || b == '\n') {
+                /* A line starts shifted in, and ISO-2022-CN's designations
+                 * last a line. */
+                if (sf == SF_KR || sf == SF_CN || sf == SF_CNEXT)
+                    s->shift = 0;
+                if (sf == SF_CN || sf == SF_CNEXT)
+                    s->g[1] = s->g[2] = 0;
+                cs = CS_ASCII;
+            }
+            if (is_wide(cs) && b > 0x20 && b < 0x7F) {
+                if (n - pos < 2) {
+                    st = HT_INCOMPLETE;
+                    break;
+                }
+                if (!set_decode(cs, b, in[pos + 1], u, 4, &nu)) {
+                    st = HT_INVALID;
+                    break;
+                }
+                len = 2;
+            } else if (cs == CS_KANA && b > 0x20 && b < 0x60) {
+                u[0] = (uint16_t)(0xFF61 + (b - 0x21));
+                nu = 1;
+            } else if (cs == CS_ROMAN && (b == 0x5C || b == 0x7E)) {
+                u[0] = b == 0x5C ? 0x00A5 : 0x203E;
+                nu = 1;
+            } else {
+                u[0] = b;
+                nu = 1;
+            }
+        }
+        if (opos + nu > cap) {
+            st = HT_FULL;
+            break;
+        }
+        memcpy(out + opos, u, nu * sizeof *u);
+        opos += nu;
+        pos += len;
+    }
+    *used = pos;
+    *produced = opos;
+    return st;
+}
+
+/* HZ-GB-2312 (RFC 1843): "~{" into GB 2312, "~}" out, "~~" a tilde, "~"
+ * and a newline nothing. */
+static int hz_decode(codec_state *s, const uint8_t *in, size_t n, size_t *used, uint16_t *out, size_t cap,
+                     size_t *produced)
+{
+    size_t pos = 0, opos = 0;
+    int st = HT_OK;
+    while (pos < n) {
+        uint8_t b = in[pos];
+        uint16_t u[4];
+        size_t nu = 1, len = 1;
+        u[0] = b;
+        if (b == '~') {
+            if (n - pos < 2) {
+                st = HT_INCOMPLETE;
+                break;
+            }
+            uint8_t c = in[pos + 1];
+            if (c == '{' || c == '}' || c == '\n') {
+                if (c != '\n')
+                    s->shift = c == '{';
+                pos += 2;
+                continue;
+            }
+            if (c != '~' || s->shift) {
+                st = HT_INVALID;
+                break;
+            }
+            len = 2;
+        } else if (b >= 0x80) {
+            st = HT_INVALID;
+            break;
+        } else if (b == '\n' || b == '\r') {
+            s->shift = 0;
+        } else if (s->shift) {
+            if (n - pos < 2) {
+                st = HT_INCOMPLETE;
+                break;
+            }
+            if (!set_decode(CS_GB, b, in[pos + 1], u, 4, &nu)) {
+                st = HT_INVALID;
+                break;
+            }
+            len = 2;
+        }
+        if (opos + nu > cap) {
+            st = HT_FULL;
+            break;
+        }
+        memcpy(out + opos, u, nu * sizeof *u);
+        opos += nu;
+        pos += len;
+    }
+    *used = pos;
+    *produced = opos;
+    return st;
+}
+
+static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static int b64_value(uint8_t c)
+{
+    const char *p = c ? strchr(b64, c) : NULL;
+    return p ? (int)(p - b64) : -1;
+}
+
+/* UTF-7 (RFC 2152), bytes to UTF-16: "+" starts base 64, "-" or any other
+ * character ends it, "+-" is a plus. */
+static int utf7_decode(codec_state *s, const uint8_t *in, size_t n, size_t *used, uint16_t *out, size_t cap,
+                       size_t *produced)
+{
+    size_t pos = 0, opos = 0;
+    int st = HT_OK;
+    while (pos < n) {
+        uint8_t b = in[pos];
+        if (s->flags & ST_B64) {
+            int v = b64_value(b);
+            if (v >= 0) {
+                if (s->nbits + 6 >= 16 && opos == cap) {
+                    st = HT_FULL;
+                    break;
+                }
+                s->bits = s->bits << 6 | (uint32_t)v;
+                s->nbits += 6;
+                if (s->nbits >= 16) {
+                    s->nbits -= 16;
+                    out[opos++] = (uint16_t)(s->bits >> s->nbits);
+                }
+                s->bits &= (1u << s->nbits) - 1;
+                pos++;
+                continue;
+            }
+            s->flags &= (uint8_t)~ST_B64;
+            s->bits = s->nbits = 0;
+            if (b == '-') {
+                pos++;
+                continue;
+            }
+        }
+        if (b >= 0x80) {
+            st = HT_INVALID;
+            break;
+        }
+        if (b == '+') {
+            if (n - pos < 2) {
+                st = HT_INCOMPLETE;
+                break;
+            }
+            if (in[pos + 1] != '-') {
+                s->flags |= ST_B64;
+                s->bits = s->nbits = 0;
+                pos++;
+                continue;
+            }
+            if (opos == cap) {
+                st = HT_FULL;
+                break;
+            }
+            out[opos++] = '+';
+            pos += 2;
+            continue;
+        }
+        if (opos == cap) {
+            st = HT_FULL;
+            break;
+        }
+        out[opos++] = b;
+        pos++;
+    }
+    *used = pos;
+    *produced = opos;
+    return st;
+}
+
+/* A character into a 94x94 set: its row and cell, or false. */
+static bool set_encode(int cs, const uint16_t *u, size_t nu, uint8_t rc[2])
+{
+    uint8_t buf[8];
+    size_t used, n;
+    if (host_text_encode(set_host(cs), u, nu, &used, buf, sizeof buf, &n) != HT_OK || used != nu)
+        return false;
+    size_t skip = cs == CS_JIS212 ? 1 : cs == CS_CNS2 ? 2 : 0;
+    if (n != skip + 2 || buf[skip] < 0xA1 || buf[skip + 1] < 0xA1)
+        return false;
+    if ((cs == CS_JIS212 && buf[0] != 0x8F) || (cs == CS_CNS2 && (buf[0] != 0x8E || buf[1] != 0xA2)))
+        return false;
+    if ((cs == CS_JIS83 || cs == CS_GB || cs == CS_KSC || cs == CS_CNS1) && buf[0] == 0x8E)
+        return false;
+    rc[0] = buf[skip] & 0x7F;
+    rc[1] = buf[skip + 1] & 0x7F;
+    return true;
+}
+
+static size_t put_escape(uint8_t *t, const char *seq)
+{
+    t[0] = ESC;
+    memcpy(t + 1, seq, strlen(seq));
+    return 1 + strlen(seq);
+}
+
+static const char *designation(int cs)
+{
+    switch (cs) {
+    case CS_ASCII: return "(B";
+    case CS_JIS83: return "$B";
+    case CS_JIS212: return "$(D";
+    case CS_GB: return "$A";
+    case CS_KSC: return "$(C";
+    case CS_LATIN1: return ".A";
+    case CS_GREEK: return ".F";
+    default: return "";
+    }
+}
+
+/* The bytes that end a text: back to ASCII, shifted in, out of base 64. */
+static size_t stateful_finish(int sf, codec_state *s, uint8_t *t)
+{
+    size_t k = 0;
+    if ((sf == SF_JP || sf == SF_JP1 || sf == SF_JP2) && s->g[0] > CS_ASCII)
+        k = put_escape(t, "(B");
+    else if ((sf == SF_KR || sf == SF_CN || sf == SF_CNEXT) && s->shift)
+        t[k++] = SI;
+    else if (sf == SF_HZ && s->shift)
+        t[k++] = '~', t[k++] = '}';
+    else if (sf == SF_UTF7 && (s->flags & ST_B64)) {
+        if (s->nbits)
+            t[k++] = (uint8_t)b64[(s->bits << (6 - s->nbits)) & 0x3F];
+        t[k++] = '-';
+    }
+    memset(s, 0, sizeof *s);
+    return k;
+}
+
+static bool utf7_direct(uint16_t u)
+{
+    return u < 0x80 && u != '+' && u != '\\' && u != '~' && (u >= 0x20 || u == '\t' || u == '\r' || u == '\n');
+}
+
+/* UTF-16 into a stateful encoding; a character none of its sets has
+ * stops it (HT_INVALID). */
+static int stateful_encode(int sf, codec_state *s, const uint16_t *in, size_t n, size_t *used, uint8_t *out,
+                           size_t cap, size_t *produced)
+{
+    size_t pos = 0, opos = 0;
+    int st = HT_OK;
+    while (pos < n) {
+        uint16_t u = in[pos];
+        size_t nu = is_high(u) && pos + 1 < n && is_low(in[pos + 1]) ? 2 : 1;
+        if (is_high(u) && nu == 1 && pos + 1 == n) {
+            st = HT_INCOMPLETE;
+            break;
+        }
+        codec_state t = *s;
+        uint8_t b[24];
+        size_t k = 0;
+        if (sf == SF_UTF7) {
+            if (utf7_direct(u)) {
+                if (t.flags & ST_B64)
+                    k = stateful_finish(sf, &t, b);
+                b[k++] = (uint8_t)u;
+            } else if (u == '+' && !(t.flags & ST_B64)) {
+                b[k++] = '+', b[k++] = '-';
+            } else {
+                if (!(t.flags & ST_B64)) {
+                    b[k++] = '+';
+                    t.flags |= ST_B64;
+                    t.bits = t.nbits = 0;
+                }
+                for (size_t i = 0; i < nu; i++) {
+                    t.bits = t.bits << 16 | in[pos + i];
+                    t.nbits += 16;
+                    while (t.nbits >= 6) {
+                        t.nbits -= 6;
+                        b[k++] = (uint8_t)b64[(t.bits >> t.nbits) & 0x3F];
+                    }
+                    t.bits &= (1u << t.nbits) - 1;
+                }
+            }
+        } else if (u < 0x80) {
+            if (sf == SF_HZ) {
+                if (t.shift)
+                    b[k++] = '~', b[k++] = '}', t.shift = 0;
+                if (u == '~')
+                    b[k++] = '~';
+            } else if (sf == SF_KR || sf == SF_CN || sf == SF_CNEXT) {
+                if (sf == SF_KR && !(t.flags & ST_HEADER)) {
+                    k += put_escape(b + k, "$)C");
+                    t.flags |= ST_HEADER;
+                    t.g[1] = CS_KSC;
+                }
+                if (t.shift)
+                    b[k++] = SI, t.shift = 0;
+                if (u == '\r' || u == '\n') {
+                    if (sf != SF_KR)
+                        t.g[1] = t.g[2] = 0;
+                }
+            } else if (t.g[0] > CS_ASCII) {
+                k += put_escape(b + k, "(B");
+                t.g[0] = CS_ASCII;
+            }
+            b[k++] = (uint8_t)u;
+        } else {
+            static const uint8_t jp[] = { CS_JIS83 }, jp1[] = { CS_JIS83, CS_JIS212 },
+                                 jp2[] = { CS_JIS83, CS_JIS212, CS_GB, CS_KSC, CS_LATIN1, CS_GREEK },
+                                 kr[] = { CS_KSC }, cn[] = { CS_GB, CS_CNS1, CS_CNS2 }, hz[] = { CS_GB };
+            const uint8_t *sets = sf == SF_JP ? jp : sf == SF_JP1 ? jp1 : sf == SF_JP2 ? jp2 : sf == SF_KR ? kr
+                                : sf == SF_HZ ? hz : cn;
+            size_t nsets = sf == SF_JP ? 1 : sf == SF_JP1 ? 2 : sf == SF_JP2 ? 6 : sf == SF_KR || sf == SF_HZ ? 1
+                         : sf == SF_CN ? 2 : 3;
+            int cs = 0;
+            uint8_t rc[2];
+            for (size_t i = 0; i < nsets && !cs; i++) {
+                int c = sets[i];
+                if (c == CS_LATIN1 || c == CS_GREEK) {
+                    uint8_t hi;
+                    size_t uu, nb;
+                    if (nu == 1 && (c == CS_LATIN1 ? (u >= 0xA0 && u <= 0xFF && (hi = (uint8_t)u, true))
+                                                   : (host_text_encode(0x0207, &u, 1, &uu, &hi, 1, &nb) == HT_OK &&
+                                                      nb == 1 && hi >= 0xA0))) {
+                        rc[0] = hi & 0x7F;
+                        cs = c;
+                    }
+                } else if ((c != CS_CNS1 && c != CS_CNS2) || host_text_supported(0x0931)) {
+                    if (set_encode(c, in + pos, nu, rc))
+                        cs = c;
+                }
+            }
+            if (!cs) {
+                st = HT_INVALID;
+                break;
+            }
+            if (sf == SF_HZ) {
+                if (!t.shift)
+                    b[k++] = '~', b[k++] = '{', t.shift = 1;
+                b[k++] = rc[0], b[k++] = rc[1];
+            } else if (sf == SF_KR || sf == SF_CN || sf == SF_CNEXT) {
+                if (sf == SF_KR && !(t.flags & ST_HEADER)) {
+                    k += put_escape(b + k, "$)C");
+                    t.flags |= ST_HEADER;
+                    t.g[1] = CS_KSC;
+                }
+                if (cs == CS_CNS2) {
+                    if (t.g[2] != CS_CNS2)
+                        k += put_escape(b + k, "$*H"), t.g[2] = CS_CNS2;
+                    k += put_escape(b + k, "N");
+                } else {
+                    if (t.g[1] != cs)
+                        k += put_escape(b + k, cs == CS_GB ? "$)A" : cs == CS_CNS1 ? "$)G" : "$)C"), t.g[1] = (uint8_t)cs;
+                    if (!t.shift)
+                        b[k++] = SO, t.shift = 1;
+                }
+                b[k++] = rc[0], b[k++] = rc[1];
+            } else if (cs == CS_LATIN1 || cs == CS_GREEK) {
+                if (t.g[2] != cs)
+                    k += put_escape(b + k, designation(cs)), t.g[2] = (uint8_t)cs;
+                k += put_escape(b + k, "N");
+                b[k++] = rc[0];
+            } else {
+                if (t.g[0] != cs)
+                    k += put_escape(b + k, designation(cs)), t.g[0] = (uint8_t)cs;
+                b[k++] = rc[0], b[k++] = rc[1];
+            }
+        }
+        if (opos + k > cap) {
+            st = HT_FULL;
+            break;
+        }
+        memcpy(out + opos, b, k);
+        opos += k;
+        pos += nu;
+        *s = t;
+    }
+    *used = pos;
+    *produced = opos;
+    return st;
+}
+
+static int stateful_decode(int sf, codec_state *s, const uint8_t *in, size_t n, size_t *used, uint16_t *out,
+                           size_t cap, size_t *produced)
+{
+    if (sf == SF_HZ)
+        return hz_decode(s, in, n, used, out, cap, produced);
+    if (sf == SF_UTF7)
+        return utf7_decode(s, in, n, used, out, cap, produced);
+    return iso2022_decode(sf, s, in, n, used, out, cap, produced);
+}
+
+/* Bytes in e to UTF-16; s, the state a stateful encoding starts in and
+ * ends in (none: a fresh one, for a whole text). */
+static int decode(uint32_t e, codec_state *s, const uint8_t *in, size_t n, size_t *used, uint16_t *out, size_t cap,
+                  size_t *produced)
+{
+    int sf = stateful(e);
+    if (sf) {
+        codec_state fresh = { { 0 } };
+        return stateful_decode(sf, s ? s : &fresh, in, n, used, out, cap, produced);
+    }
     if (own_unicode(e))
         return unicode_decode(e, in, n, used, out, cap, produced);
     return host_text_decode(e, in, n, used, out, cap, produced);
 }
 
-static int encode(uint32_t e, const uint16_t *in, size_t n, size_t *used, uint8_t *out, size_t cap, size_t *produced)
+/* UTF-16 to e; without a state, a whole text, ended as its encoding ends
+ * one (back to ASCII). */
+static int encode(uint32_t e, codec_state *s, const uint16_t *in, size_t n, size_t *used, uint8_t *out, size_t cap,
+                  size_t *produced)
 {
+    int sf = stateful(e);
+    if (sf) {
+        if (s)
+            return stateful_encode(sf, s, in, n, used, out, cap, produced);
+        codec_state fresh = { { 0 } };
+        int st = stateful_encode(sf, &fresh, in, n, used, out, cap, produced);
+        if (st == HT_OK) {
+            uint8_t t[8];
+            size_t k = stateful_finish(sf, &fresh, t);
+            if (*produced + k > cap)
+                return HT_FULL; /* (the text's end doesn't fit) */
+            memcpy(out + *produced, t, k);
+            *produced += k;
+        }
+        return st;
+    }
+    if (n == 0) {
+        *used = *produced = 0;
+        return HT_OK;
+    }
     if (own_unicode(e))
         return unicode_encode(e, in, n, used, out, cap, produced);
     return host_text_encode(e, in, n, used, out, cap, produced);
 }
 
-/* One character from in: its UTF-16 (up to 8 units) and its bytes.
- * HT_OK, or why there isn't one. */
-static int decode_one(uint32_t e, const uint8_t *in, size_t n, uint16_t *units, size_t *nunits, size_t *bytes)
+/* One character from in: its UTF-16 (up to 8 units) and its bytes, from
+ * state s, and the state after it in *after; a shift alone is a character
+ * of no units.  HT_OK, or why there isn't one. */
+static int decode_one(uint32_t e, const codec_state *s, const uint8_t *in, size_t n, uint16_t *units,
+                      size_t *nunits, size_t *bytes, codec_state *after)
 {
     /* No character is longer than this (with a shift before it). */
     enum { LONGEST = 16 };
     size_t look = n < LONGEST ? n : LONGEST;
+    codec_state t = s ? *s : (codec_state){ { 0 } };
     for (size_t cap = 1; cap <= 8; cap *= 2) {
-        int st = decode(e, in, look, bytes, units, cap, nunits);
+        t = s ? *s : (codec_state){ { 0 } };
+        int st = decode(e, &t, in, look, bytes, units, cap, nunits);
+        if (after)
+            *after = t;
         if (*nunits)
             return HT_OK;
+        if ((st == HT_OK || st == HT_INCOMPLETE) && *bytes && stateful(e))
+            return HT_OK; /* shifts, then the end or a character cut short */
         if (st == HT_INCOMPLETE && look < n)
             return HT_INVALID;
         if (st != HT_FULL)
@@ -304,10 +919,25 @@ static int decode_one(uint32_t e, const uint8_t *in, size_t n, uint16_t *units, 
 
 enum { CV_OK, CV_FULL, CV_PARTIAL, CV_MALFORMED, CV_UNMAPPABLE, CV_UNSUPPORTED };
 
+/* A program's own fallback handler (SetFallbackUnicodeToText): called for
+ * the character at in[pos] (bytes long, nu UTF-16 units), its output in
+ * out[0, cap); noErr with what it took and made, else it failed. */
+typedef int32_t (*custom_fallback)(void *ctx, const uint8_t *in, size_t n, size_t pos, const uint16_t *units,
+                                   size_t nu, size_t bytes, uint8_t *out, size_t cap, size_t *took, size_t *made);
+/* kUnicodeFallbackSequencing: whose fallback is tried, in what order. */
+enum { kUnicodeFallbackDefaultOnly, kUnicodeFallbackCustomOnly, kUnicodeFallbackDefaultFirst,
+       kUnicodeFallbackCustomFirst };
+
 typedef struct {
     uint32_t src, dst;
     bool fallbacks;
     bool final;        /* the end of the text: a character cut short is a bad one */
+    /* The stateful encodings' states (none: fresh ones for this call). */
+    codec_state *sst, *dst_st;
+    /* The program's fallback handler and the order of the two. */
+    custom_fallback custom;
+    void *custom_ctx;
+    int sequence;
     /* Offsets in the input to find in the output (ascending), or none. */
     const uint32_t *in_offsets;
     size_t n_in_offsets;
@@ -318,18 +948,113 @@ typedef struct {
     bool fell_back;
 } conversion;
 
-/* The fallback for a character dst can't have, or a bad one in the input. */
+/* The default fallback's approximations of characters an encoding may
+ * lack: punctuation as ASCII, then the compatibility decomposition with
+ * its marks left off ("ﬁ" fi, "ā" a, a full-width letter its own).  The
+ * length in out, 0 for none. */
+static size_t approximate(const uint16_t *u, size_t nu, uint16_t *out, size_t cap)
+{
+    static const struct { uint16_t u; const char *s; } punct[] = {
+        { 0x00A0, " " }, { 0x2002, " " }, { 0x2003, " " }, { 0x2009, " " }, { 0x202F, " " }, { 0x2010, "-" },
+        { 0x2011, "-" }, { 0x2012, "-" }, { 0x2013, "-" }, { 0x2014, "--" }, { 0x2015, "--" }, { 0x2018, "'" },
+        { 0x2019, "'" }, { 0x201A, "," }, { 0x201B, "'" }, { 0x201C, "\"" }, { 0x201D, "\"" }, { 0x201E, "\"" },
+        { 0x2022, "*" }, { 0x2026, "..." }, { 0x2032, "'" }, { 0x2033, "\"" }, { 0x2039, "<" }, { 0x203A, ">" },
+        { 0x00AB, "<<" }, { 0x00BB, ">>" }, { 0x2122, "TM" }, { 0x00A9, "(C)" }, { 0x00AE, "(R)" },
+        { 0x20AC, "EUR" }, { 0x2212, "-" }, { 0x00D7, "x" }, { 0x00F7, "/" }, { 0x00B7, "." }, { 0x2044, "/" },
+        { 0x0152, "OE" }, { 0x0153, "oe" }, { 0x00C6, "AE" }, { 0x00E6, "ae" }, { 0x00DF, "ss" },
+        { 0x00D8, "O" }, { 0x00F8, "o" }, { 0x0141, "L" }, { 0x0142, "l" }, { 0x0131, "i" },
+    };
+    if (nu == 1)
+        for (unsigned i = 0; i < sizeof punct / sizeof punct[0]; i++)
+            if (punct[i].u == u[0]) {
+                size_t k = strlen(punct[i].s);
+                if (k > cap)
+                    return 0;
+                for (size_t c = 0; c < k; c++)
+                    out[c] = (uint8_t)punct[i].s[c];
+                return k;
+            }
+    uint16_t d[32];
+    size_t n = host_text_decompose(u, nu, d, 32), k = 0;
+    for (size_t i = 0; i < n && k < cap; i++) {
+        uint16_t c = d[i];
+        bool mark = (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) ||
+                    (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE20 && c <= 0xFE2F);
+        if (!mark)
+            out[k++] = c;
+    }
+    return k && !(k == nu && !memcmp(out, u, nu * sizeof *u)) ? k : 0;
+}
+
+/* The default fallback for a character dst lacks: an approximation it
+ * has; else HT_INVALID. */
+static int default_fallback(conversion *j, const uint16_t *u, size_t nu, uint8_t *out, size_t cap, size_t *len)
+{
+    uint16_t a[32];
+    size_t na = approximate(u, nu, a, 32), used;
+    if (!na)
+        return HT_INVALID;
+    codec_state t = *j->dst_st;
+    int st = encode(j->dst, &t, a, na, &used, out, cap, len);
+    if (st == HT_OK && used == na)
+        *j->dst_st = t;
+    return st == HT_OK && used != na ? HT_INVALID : st;
+}
+
+/* The last fallback, for a character dst can't have or a bad one in the
+ * input: the replacement character into Unicode, else a question mark. */
 static int write_fallback(conversion *j, uint8_t *out, size_t cap, size_t *len)
 {
     uint16_t rep = is_unicode(j->dst) ? 0xFFFD : '?';
     size_t u;
-    int st = encode(j->dst, &rep, 1, &u, out, cap, len);
+    codec_state t = *j->dst_st;
+    int st = encode(j->dst, &t, &rep, 1, &u, out, cap, len);
     if (st == HT_INVALID && rep != '?') {
         rep = '?';
-        st = encode(j->dst, &rep, 1, &u, out, cap, len);
+        t = *j->dst_st;
+        st = encode(j->dst, &t, &rep, 1, &u, out, cap, len);
     }
+    if (st == HT_OK)
+        *j->dst_st = t;
     j->fell_back = true;
     return st;
+}
+
+/* A character dst lacks, at in[pos]: the fallbacks in the order the
+ * program set; CV_OK with *took bytes of input and *made of output. */
+static int unmappable(conversion *j, const uint8_t *in, size_t n, size_t pos, const uint16_t *units, size_t nu,
+                      size_t bytes, uint8_t *out, size_t cap, size_t *took, size_t *made)
+{
+    *took = bytes;
+    bool custom = j->custom && j->sequence != kUnicodeFallbackDefaultOnly;
+    bool def = j->sequence != kUnicodeFallbackCustomOnly || !j->custom;
+    bool custom_first = j->sequence == kUnicodeFallbackCustomOnly || j->sequence == kUnicodeFallbackCustomFirst;
+    for (int pass = 0; pass < 2; pass++) {
+        bool try_custom = (pass == 0) == custom_first;
+        if (try_custom && custom) {
+            size_t t = 0, m = 0;
+            int32_t r = j->custom(j->custom_ctx, in, n, pos, units, nu, bytes, out, cap, &t, &m);
+            if (r == kTECOutputBufferFullStatus)
+                return CV_FULL;
+            if (r == noErr || r == kTECUsedFallbacksStatus) {
+                *took = t > bytes ? t : bytes;
+                *made = m;
+                j->fell_back = true;
+                return CV_OK;
+            }
+        } else if (!try_custom && def) {
+            int st = default_fallback(j, units, nu, out, cap, made);
+            if (st == HT_FULL)
+                return CV_FULL;
+            if (st == HT_OK) {
+                j->fell_back = true;
+                return CV_OK;
+            }
+        }
+    }
+    if (!def)
+        return CV_UNMAPPABLE; /* the program's alone, and it couldn't */
+    return write_fallback(j, out, cap, made) == HT_OK ? CV_OK : CV_FULL;
 }
 
 static void note_offsets(conversion *j, size_t pos, size_t opos)
@@ -344,7 +1069,8 @@ static int convert_one(conversion *j, const uint8_t *in, size_t n, uint8_t *out,
 {
     uint16_t units[8];
     size_t nu = 0, bytes = 0, eu, ep;
-    int st = decode_one(j->src, in + *pos, n - *pos, units, &nu, &bytes);
+    codec_state after;
+    int st = decode_one(j->src, j->sst, in + *pos, n - *pos, units, &nu, &bytes, &after);
     if (st == HT_UNSUPPORTED)
         return CV_UNSUPPORTED;
     if (st == HT_INCOMPLETE && !j->final)
@@ -359,27 +1085,53 @@ static int convert_one(conversion *j, const uint8_t *in, size_t n, uint8_t *out,
         *units_done += 1;
         return CV_OK;
     }
-    st = encode(j->dst, units, nu, &eu, out + *opos, cap - *opos, &ep);
+    codec_state t = *j->dst_st;
+    st = encode(j->dst, &t, units, nu, &eu, out + *opos, cap - *opos, &ep);
     if (st == HT_UNSUPPORTED)
         return CV_UNSUPPORTED;
     if (st == HT_FULL)
         return CV_FULL;
+    size_t took = bytes;
     if (st != HT_OK) {
         if (!j->fallbacks)
             return CV_UNMAPPABLE;
-        if (write_fallback(j, out + *opos, cap - *opos, &ep) != HT_OK)
-            return CV_FULL;
+        int r = unmappable(j, in, n, *pos, units, nu, bytes, out + *opos, cap - *opos, &took, &ep);
+        if (r != CV_OK)
+            return r;
+        if (took > n - *pos)
+            took = n - *pos;
+        if (took != bytes) {
+            /* The handler took more: the source's state after it. */
+            uint16_t scratch[64];
+            after = *j->sst;
+            for (size_t done = 0; done < took;) {
+                size_t u2, k2;
+                int s2 = decode(j->src, &after, in + *pos + done, took - done, &u2, scratch, 64, &k2);
+                done += u2;
+                if (s2 != HT_FULL || !u2)
+                    break;
+            }
+        }
+    } else {
+        *j->dst_st = t;
     }
+    *j->sst = after;
     *opos += ep;
-    *pos += bytes;
-    *units_done += nu;
+    *pos += took;
+    *units_done += nu ? nu : 1;
     return CV_OK;
 }
 
 /* Convert in[0, n) into out[0, cap): j->used and j->produced say how far
- * it got; the result says why it stopped. */
+ * it got; the result says why it stopped.  The states move on with it. */
 static int convert(conversion *j, const uint8_t *in, size_t n, uint8_t *out, size_t cap)
 {
+    codec_state own_s = { { 0 } }, own_d = { { 0 } };
+    bool fresh_s = !j->sst, fresh_d = !j->dst_st;
+    if (fresh_s)
+        j->sst = &own_s;
+    if (fresh_d)
+        j->dst_st = &own_d;
     size_t pos = 0, opos = 0;
     int result = CV_OK;
     bool slow = j->n_in_offsets > 0; /* offsets are found a character at a time */
@@ -394,12 +1146,13 @@ static int convert(conversion *j, const uint8_t *in, size_t n, uint8_t *out, siz
                 break;
             }
             ubuf = nb;
-            int st1 = decode(j->src, in + pos, n - pos, &u, ubuf, ucap, &k);
+            codec_state s1 = *j->sst, s2 = *j->dst_st;
+            int st1 = decode(j->src, &s1, in + pos, n - pos, &u, ubuf, ucap, &k);
             if (st1 == HT_UNSUPPORTED) {
                 result = CV_UNSUPPORTED;
                 break;
             }
-            int st2 = encode(j->dst, ubuf, k, &eu, out + opos, cap - opos, &ep);
+            int st2 = encode(j->dst, &s2, ubuf, k, &eu, out + opos, cap - opos, &ep);
             if (st2 == HT_UNSUPPORTED) {
                 result = CV_UNSUPPORTED;
                 break;
@@ -407,6 +1160,8 @@ static int convert(conversion *j, const uint8_t *in, size_t n, uint8_t *out, siz
             if (st2 == HT_OK && eu == k) {
                 pos += u;
                 opos += ep;
+                *j->sst = s1;
+                *j->dst_st = s2;
                 if (st1 == HT_OK || st1 == HT_FULL)
                     continue;
                 trouble = 1; /* the bad or cut-short character at pos */
@@ -427,12 +1182,35 @@ static int convert(conversion *j, const uint8_t *in, size_t n, uint8_t *out, siz
         note_offsets(j, pos, opos);
     j->used = pos;
     j->produced = opos;
+    if (fresh_s)
+        j->sst = NULL;
+    if (fresh_d)
+        j->dst_st = NULL;
     return result;
 }
 
-/* Guest buffers: copied in, converted, the output copied back. */
+/* The end of a text in a stateful encoding: its closing bytes (back to
+ * ASCII) after what out has, if they fit; false if they don't. */
+static bool finish_text(conversion *j, uint8_t *out, size_t cap)
+{
+    int sf = stateful(j->dst);
+    if (!sf || !j->dst_st)
+        return true;
+    codec_state t = *j->dst_st;
+    uint8_t b[8];
+    size_t k = stateful_finish(sf, &t, b);
+    if (j->produced + k > cap)
+        return false;
+    memcpy(out + j->produced, b, k);
+    j->produced += k;
+    *j->dst_st = t;
+    return true;
+}
+
+/* Guest buffers: copied in, converted, the output copied back; with
+ * finish, the text ended as the output encoding ends one. */
 static int convert_guest(conversion *j, gaddr in, uint32_t n, gaddr out, uint32_t cap, const uint8_t *prefix,
-                         size_t nprefix)
+                         size_t nprefix, bool finish)
 {
     uint8_t *src = bb_malloc(nprefix + n + 1, BB_BYTES), *dst = bb_malloc((size_t)cap + 1, BB_BYTES);
     if (!src || !dst) {
@@ -444,7 +1222,15 @@ static int convert_guest(conversion *j, gaddr in, uint32_t n, gaddr out, uint32_
     memcpy(src, prefix, nprefix);
     if (n)
         gget(src + nprefix, in, n);
+    codec_state own_d = { { 0 } };
+    bool fresh = !j->dst_st;
+    if (fresh)
+        j->dst_st = &own_d;
     int r = convert(j, src, nprefix + n, dst, cap);
+    if (r == CV_OK && finish && !finish_text(j, dst, cap))
+        r = CV_FULL;
+    if (fresh)
+        j->dst_st = NULL;
     if (j->produced)
         gput(out, dst, (uint32_t)j->produced);
     bb_free(src);
@@ -471,12 +1257,25 @@ enum {
 #define OBJ_NENC 32        /* encodings for runs, one-to-many and sniffing */
 #define OBJ_ENC 36
 enum { MAX_PEND = 15, MAX_ENC = 64 };
+/* After the encodings: the source's and the output's states (12 bytes
+ * each, for the stateful encodings), the program's fallback handler (its
+ * UPP, flags and infoPtr), and a plug-in's converter (its context record
+ * and the plug-in).  An object made before these were kept (in a machine
+ * resumed from an older snapshot) has none, and converts as then. */
+#define EXTRA_SRC_STATE 0
+#define EXTRA_DST_STATE 12
+#define EXTRA_FALLBACK 24
+#define EXTRA_FB_FLAGS 28
+#define EXTRA_FB_INFO 32
+#define EXTRA_PLUGIN_CTX 36
+#define EXTRA_PLUGIN 40
+#define EXTRA_SIZE 48
 
 static gaddr obj_new(uint32_t tag, uint32_t src, uint32_t dst, uint32_t nenc)
 {
     if (nenc > MAX_ENC)
         nenc = MAX_ENC;
-    gaddr o = tb_NewPtr(OBJ_ENC + 4 * (int32_t)nenc, false, true);
+    gaddr o = tb_NewPtr(OBJ_ENC + 4 * (int32_t)nenc + EXTRA_SIZE, false, true);
     if (!o)
         return 0;
     wr32(o + OBJ_TAG, tag);
@@ -498,6 +1297,51 @@ static uint32_t obj_nenc(gaddr o)
 {
     uint32_t n = rd32(o + OBJ_NENC);
     return n > MAX_ENC ? MAX_ENC : n;
+}
+
+/* The object's area after its encodings, or 0 when it has none. */
+static gaddr obj_extra(gaddr o)
+{
+    uint32_t at = OBJ_ENC + 4 * obj_nenc(o);
+    return (uint32_t)tb_GetPtrSize(o) >= at + EXTRA_SIZE ? o + at : 0;
+}
+
+static void load_state(gaddr o, unsigned which, codec_state *s)
+{
+    gaddr x = obj_extra(o);
+    memset(s, 0, sizeof *s);
+    if (!x)
+        return;
+    gaddr p = x + which;
+    for (int i = 0; i < 4; i++)
+        s->g[i] = rd8(p + (uint32_t)i);
+    s->shift = rd8(p + 4);
+    s->flags = rd8(p + 5);
+    s->nbits = rd8(p + 6);
+    s->bits = rd32(p + 8);
+}
+
+static void save_state(gaddr o, unsigned which, const codec_state *s)
+{
+    gaddr x = obj_extra(o);
+    if (!x)
+        return;
+    gaddr p = x + which;
+    for (int i = 0; i < 4; i++)
+        wr8(p + (uint32_t)i, s->g[i]);
+    wr8(p + 4, s->shift);
+    wr8(p + 5, s->flags);
+    wr8(p + 6, s->nbits);
+    wr8(p + 7, 0);
+    wr32(p + 8, s->bits);
+}
+
+/* Both states back to the start of a text. */
+static void reset_states(gaddr o)
+{
+    codec_state z = { { 0 } };
+    save_state(o, EXTRA_SRC_STATE, &z);
+    save_state(o, EXTRA_DST_STATE, &z);
 }
 
 static uint32_t mac_encoding_for_script(int16_t script) { return (uint32_t)(uint16_t)script; }
@@ -875,6 +1719,7 @@ static void change_info(ppc_cpu *c, uint32_t tag)
     wr32(o + OBJ_SRC, tag == TAG_T2U ? other : unicode);
     wr32(o + OBJ_DST, tag == TAG_T2U ? unicode : other);
     wr8(o + OBJ_NPEND, 0);
+    reset_states(o);
     RETURN(noErr);
 }
 
@@ -887,6 +1732,7 @@ static void uc_ResetInfo(ppc_cpu *c)
     if (!obj_is(o, TAG_T2U) && !obj_is(o, TAG_U2T) && !obj_is(o, TAG_RUN))
         RETURN(paramErr);
     wr8(o + OBJ_NPEND, 0);
+    reset_states(o);
     RETURN(noErr);
 }
 
@@ -914,6 +1760,70 @@ static int32_t uc_status(int r, const conversion *j)
     }
 }
 
+/* A program's fallback handler, called for the Unicode Converter: the
+ * source in place when it is UTF-16 in the guest's order, else the
+ * character alone; the output in a block of ours, copied after. */
+typedef struct {
+    gaddr upp, info;
+    gaddr src;            /* the guest's source, in place, or 0 */
+    uint32_t unicode, other;
+} uc_hook;
+
+static int32_t uc_call_fallback(void *ctx, const uint8_t *in, size_t n, size_t pos, const uint16_t *units,
+                                size_t nu, size_t bytes, uint8_t *out, size_t cap, size_t *took, size_t *made)
+{
+    (void)in;
+    const uc_hook *h = ctx;
+    uint32_t ocap = cap > 4096 ? 4096 : (uint32_t)cap;
+    gaddr words = tb_NewPtr(20, false, true), tmp_out = tb_NewPtr(ocap ? (int32_t)ocap : 1, false, true);
+    gaddr tmp_in = h->src ? 0 : tb_NewPtr(2 * (int32_t)nu + 2, false, true);
+    int32_t r = memFullErr;
+    if (words && tmp_out && (h->src || tmp_in)) {
+        gaddr srcp = h->src ? h->src + (gaddr)pos : tmp_in;
+        uint32_t srclen = h->src ? (uint32_t)(n - pos) : 2 * (uint32_t)nu;
+        for (size_t i = 0; !h->src && i < nu; i++)
+            wr16(tmp_in + 2 * (gaddr)i, units[i]);
+        gaddr mapping = words + 8;
+        wr32(mapping, h->unicode);
+        wr32(mapping + 4, h->other);
+        wr32(mapping + 8, 0xFFFFFFFFu); /* kUnicodeUseLatestMapping */
+        LOGF(LOG_TRAPS, "Unicode Converter: the program's fallback handler %08X for U+%04X\n", h->upp, units[0]);
+        r = (int32_t)aem_call_proc(h->upp, 0x003FFFF0u, /* uppUnicodeToTextFallbackProcInfo */
+                                   (uint32_t[]){ srcp, srclen, words, tmp_out, ocap, words + 4, h->info, mapping },
+                                   8);
+        size_t t = rd32(words), m = rd32(words + 4);
+        if (m > ocap)
+            m = ocap;
+        if (r == noErr || r == kTECUsedFallbacksStatus) {
+            gget(out, tmp_out, (uint32_t)m);
+            *made = m;
+            *took = h->src ? t : bytes;
+        }
+    }
+    if (words)
+        tb_DisposePtr(words);
+    if (tmp_out)
+        tb_DisposePtr(tmp_out);
+    if (tmp_in)
+        tb_DisposePtr(tmp_in);
+    return r;
+}
+
+/* The handler an info has, set up for a conversion from guest text at src. */
+static void uc_attach_fallback(gaddr o, conversion *j, uc_hook *h, gaddr src)
+{
+    gaddr x = obj_extra(o);
+    if (!x || !rd32(x + EXTRA_FALLBACK))
+        return;
+    uint32_t f = te_format(j->src);
+    *h = (uc_hook){ .upp = rd32(x + EXTRA_FALLBACK), .info = rd32(x + EXTRA_FB_INFO),
+                    .src = src && (f == kUnicodeUTF16Format || f == kUnicodeUTF16BEFormat) ? src : 0,
+                    .unicode = j->src, .other = j->dst };
+    j->custom = uc_call_fallback;
+    j->custom_ctx = h;
+    j->sequence = (int)(rd32(x + EXTRA_FB_FLAGS) & 3);
+}
+
 /* The calls' common part: info, length, source, flags, offsetCount, offsets, *oOffsetCount,
  * oOffsets, outLen, *read, *outLength, output. */
 static void uc_convert(ppc_cpu *c, uint32_t tag)
@@ -925,6 +1835,22 @@ static void uc_convert(ppc_cpu *c, uint32_t tag)
         RETURN(paramErr);
     conversion j = { .src = rd32(o + OBJ_SRC), .dst = rd32(o + OBJ_DST),
                      .fallbacks = (flags & kUnicodeUseFallbacksMask) != 0, .final = false };
+    /* The stateful encodings' states: kept from the last call with
+     * kUnicodeKeepInfoMask, else a new text; and without
+     * kUnicodeStringUnterminatedMask the text ends here. */
+    codec_state ss, ds;
+    if (flags & kUnicodeKeepInfoMask) {
+        load_state(o, EXTRA_SRC_STATE, &ss);
+        load_state(o, EXTRA_DST_STATE, &ds);
+    } else {
+        memset(&ss, 0, sizeof ss);
+        memset(&ds, 0, sizeof ds);
+    }
+    j.sst = &ss;
+    j.dst_st = &ds;
+    uc_hook hook;
+    if (tag == TAG_U2T)
+        uc_attach_fallback(o, &j, &hook, src);
     uint32_t *want = out_off && n_out_off ? read_offsets(in_off, n_in_off) : NULL;
     uint32_t *found = want ? bb_calloc(n_in_off, sizeof *found, BB_BYTES) : NULL;
     if (want && found) {
@@ -932,7 +1858,9 @@ static void uc_convert(ppc_cpu *c, uint32_t tag)
         j.n_in_offsets = n_in_off;
         j.out_offsets = found;
     }
-    int r = convert_guest(&j, src, len, out, cap, NULL, 0);
+    int r = convert_guest(&j, src, len, out, cap, NULL, 0, !(flags & kUnicodeStringUnterminatedMask));
+    save_state(o, EXTRA_SRC_STATE, &ss);
+    save_state(o, EXTRA_DST_STATE, &ds);
     if (read)
         wr32(read, (uint32_t)j.used);
     if (outlen)
@@ -953,7 +1881,7 @@ static void uc_ConvertFromUnicodeToText(ppc_cpu *c) { uc_convert(c, TAG_U2T); }
 static size_t encode_char(uint32_t e, const uint16_t *units, size_t nu, uint8_t *out, size_t cap, int *st)
 {
     size_t u, p;
-    *st = encode(e, units, nu, &u, out, cap, &p);
+    *st = encode(e, NULL, units, nu, &u, out, cap, &p);
     return *st == HT_OK ? p : 0;
 }
 
@@ -978,10 +1906,17 @@ static int convert_runs(run_conversion *rc, const uint8_t *in, size_t n, uint8_t
     while (pos < n) {
         uint16_t units[8];
         size_t nu, bytes, len = 0;
-        int st = decode_one(rc->j.src, in + pos, n - pos, units, &nu, &bytes);
+        codec_state after;
+        int st = decode_one(rc->j.src, rc->j.sst, in + pos, n - pos, units, &nu, &bytes, &after);
         if (st == HT_UNSUPPORTED) {
             result = CV_UNSUPPORTED;
             break;
+        }
+        if (st == HT_OK && rc->j.sst)
+            *rc->j.sst = after;
+        if (st == HT_OK && !nu) {
+            pos += bytes; /* a shift alone */
+            continue;
         }
         if (st == HT_INCOMPLETE && !rc->j.final) {
             result = CV_PARTIAL;
@@ -1009,10 +1944,46 @@ static int convert_runs(run_conversion *rc, const uint8_t *in, size_t n, uint8_t
             }
             if (enc == ~0u)
                 enc = rc->encs[0];
-            uint16_t q = '?';
-            int est;
-            len = encode_char(enc, &q, 1, tmp, sizeof tmp, &est);
             rc->j.fell_back = true;
+            len = 0;
+            if (st == HT_OK) {
+                /* The program's handler first (unless ours is to be), in
+                 * the run's encoding; then an approximation in any. */
+                conversion *j = &rc->j;
+                bool custom = j->custom && j->sequence != kUnicodeFallbackDefaultOnly;
+                bool def = j->sequence != kUnicodeFallbackCustomOnly || !j->custom;
+                for (int pass = 0; pass < 2 && !len; pass++) {
+                    bool try_custom = (pass == 0) == (j->sequence == kUnicodeFallbackCustomOnly ||
+                                                      j->sequence == kUnicodeFallbackCustomFirst);
+                    if (try_custom && custom) {
+                        size_t took = 0, made = 0;
+                        j->dst = enc;
+                        int32_t r = j->custom(j->custom_ctx, in, n, pos, units, nu, bytes, tmp, sizeof tmp, &took,
+                                              &made);
+                        if ((r == noErr || r == kTECUsedFallbacksStatus) && made) {
+                            len = made;
+                            bytes = took > bytes && took <= n - pos ? took : bytes;
+                        }
+                    } else if (!try_custom && def) {
+                        uint16_t a[32];
+                        size_t na = approximate(units, nu, a, 32);
+                        int est;
+                        if (na && (len = encode_char(enc, a, na, tmp, sizeof tmp, &est)) == 0)
+                            for (uint32_t i = 0; !len && i < rc->nencs; i++)
+                                if ((len = encode_char(rc->encs[i], a, na, tmp, sizeof tmp, &est)) > 0)
+                                    enc = rc->encs[i];
+                    }
+                }
+                if (!len && !def) {
+                    result = CV_UNMAPPABLE;
+                    break;
+                }
+            }
+            if (!len) {
+                uint16_t q = '?';
+                int est;
+                len = encode_char(enc, &q, 1, tmp, sizeof tmp, &est);
+            }
         }
         if (opos + len > cap) {
             result = CV_FULL;
@@ -1061,6 +2032,13 @@ static void uc_convert_runs(ppc_cpu *c, bool scripts)
     run_conversion rc = { .j = { .src = rd32(o + OBJ_SRC), .fallbacks = (flags & kUnicodeUseFallbacksMask) != 0 },
                           .encs = encs, .nencs = n, .keep_same = (flags & kUnicodeKeepSameEncodingMask) != 0,
                           .current = ~0u, .runs = runs, .max_runs = arg(c, 12), .scripts = scripts };
+    codec_state ss = { { 0 } };
+    if (flags & kUnicodeKeepInfoMask)
+        load_state(o, EXTRA_SRC_STATE, &ss);
+    rc.j.sst = &ss;
+    rc.j.dst = encs[0];
+    uc_hook hook;
+    uc_attach_fallback(o, &rc.j, &hook, src);
     uint8_t *s = bb_malloc((size_t)len + 1, BB_BYTES), *d = bb_malloc((size_t)cap + 1, BB_BYTES);
     int r = CV_FULL;
     if (s && d) {
@@ -1072,6 +2050,7 @@ static void uc_convert_runs(ppc_cpu *c, bool scripts)
     }
     bb_free(s);
     bb_free(d);
+    save_state(o, EXTRA_SRC_STATE, &ss);
     if (read)
         wr32(read, (uint32_t)rc.j.used);
     if (outlen)
@@ -1116,8 +2095,11 @@ static void uc_TruncateForTextToUnicode(ppc_cpu *c)
         gget(b, src, n);
         uint16_t u[8];
         size_t nu, bytes;
-        while (pos < n && decode_one(rd32(o + OBJ_SRC), b + pos, n - pos, u, &nu, &bytes) == HT_OK)
+        codec_state st = { { 0 } }, after;
+        while (pos < n && decode_one(rd32(o + OBJ_SRC), &st, b + pos, n - pos, u, &nu, &bytes, &after) == HT_OK) {
             pos += bytes;
+            st = after;
+        }
         if (pos < n && n == len)
             pos = n; /* the end of the text itself */
         bb_free(b);
@@ -1133,7 +2115,7 @@ static void uc_ConvertFromPStringToUnicode(ppc_cpu *c)
     if (!obj_is(o, TAG_T2U) || !p)
         RETURN(paramErr);
     conversion j = { .src = rd32(o + OBJ_SRC), .dst = rd32(o + OBJ_DST), .final = true };
-    int r = convert_guest(&j, p + 1, rd8(p), R(4), R(2), NULL, 0);
+    int r = convert_guest(&j, p + 1, rd8(p), R(4), R(2), NULL, 0, true);
     if (R(3))
         wr32(R(3), (uint32_t)j.produced);
     RETURN(uc_status(r, &j));
@@ -1146,14 +2128,305 @@ static void uc_ConvertFromUnicodeToPString(ppc_cpu *c)
     if (!obj_is(o, TAG_U2T) || !p)
         RETURN(paramErr);
     conversion j = { .src = rd32(o + OBJ_SRC), .dst = rd32(o + OBJ_DST), .final = true };
-    int r = convert_guest(&j, R(2), R(1), p + 1, 255, NULL, 0);
+    int r = convert_guest(&j, R(2), R(1), p + 1, 255, NULL, 0, true);
     wr8(p, (uint8_t)j.produced);
     RETURN(uc_status(r, &j));
 }
 
-/* SetFallbackUnicodeToText(info, fallback, flags, infoPtr): ours are the
- * defaults, a program's own handler isn't called. */
-static void uc_SetFallback(ppc_cpu *c) { RETURN(obj_is(R(0), TAG_U2T) || obj_is(R(0), TAG_RUN) ? noErr : paramErr); }
+/* SetFallbackUnicodeToText(info, fallback, controlFlags, infoPtr) and
+ * SetFallbackUnicodeToTextRun: the program's handler, called with
+ * kUnicodeUseFallbacksMask for a character the encoding lacks, before or
+ * after ours or alone as kUnicodeFallbackSequencingMask says. */
+static void set_fallback(ppc_cpu *c, uint32_t tag)
+{
+    gaddr o = R(0), x;
+    if (!obj_is(o, tag))
+        RETURN(paramErr);
+    if ((R(2) & 3) != kUnicodeFallbackDefaultOnly && !R(1))
+        RETURN(paramErr);
+    if ((x = obj_extra(o))) {
+        wr32(x + EXTRA_FALLBACK, R(1));
+        wr32(x + EXTRA_FB_FLAGS, R(2));
+        wr32(x + EXTRA_FB_INFO, R(3));
+    }
+    RETURN(noErr);
+}
+
+static void uc_SetFallback(ppc_cpu *c) { set_fallback(c, TAG_U2T); }
+static void uc_SetFallbackRun(ppc_cpu *c) { set_fallback(c, TAG_RUN); }
+
+/* ---------------------------------------------------------------------- */
+/* Plug-ins (TextEncodingPlugin.h): files of type 'ecpg' in the System
+ * Folder's Text Encodings folder, code fragments whose main routine gives
+ * a TECPluginDispatchTable.  A conversion Blue Box hasn't got goes to the
+ * plug-in that lists it, through a TECConverterContextRec whose buffer
+ * pointers the plug-in moves on; a sniffer for an encoding ours don't
+ * know, the same with a TECSnifferContextRec.  The plug-ins' encodings,
+ * sniffers, web and mail encodings and Internet names are listed with
+ * ours. */
+
+enum { MAX_PLUGINS = 16, MAX_PAIRS = 64 };
+enum {
+    PT_COMPATIBLE = 4, PT_NEW_CONVERTER = 12, PT_CLEAR = 16, PT_CONVERT = 20, PT_FLUSH = 24, PT_DISPOSE = 28,
+    PT_NEW_SNIFFER = 32, PT_SNIFF = 40, PT_DISPOSE_SNIFFER = 44, PT_ENCODINGS = 48, PT_PAIRS = 52, PT_SUBS = 60,
+    PT_SNIFFERS = 64, PT_WEB = 68, PT_MAIL = 72, PT_INTERNET_NAME = 76, PT_FROM_INTERNET_NAME = 80,
+};
+/* TECConverterContextRec */
+enum { CC_PLUGIN = 0, CC_SRC = 4, CC_DST = 8, CC_IN = 20, CC_IN_END = 24, CC_OUT = 28, CC_OUT_END = 32,
+       CC_OPTIONS1 = 68, CC_SIZE = 96 };
+/* TECSnifferContextRec */
+enum { SC_PLUGIN = 0, SC_ENCODING = 4, SC_MAX_ERRS = 8, SC_MAX_FEATURES = 12, SC_IN = 16, SC_IN_END = 20,
+       SC_FEATURES = 24, SC_ERRS = 28, SC_SIZE = 64 };
+
+static struct {
+    gaddr table; /* its TECPluginDispatchTable */
+    uint32_t npairs;
+    uint32_t pairs[MAX_PAIRS][2];
+} plugins[MAX_PLUGINS];
+static int nplugins;
+static bool plugins_scanned;
+
+/* A routine of a plug-in's table (the web, mail and Internet name ones
+ * from TEC 1.2's on), 0 if it has none. */
+static gaddr plugin_routine(int i, unsigned slot)
+{
+    gaddr t = plugins[i].table;
+    if (slot >= PT_WEB && rd32(t) < 0x00010002u)
+        return 0;
+    return rd32(t + slot);
+}
+
+static int32_t plugin_call(int i, unsigned slot, const uint32_t *args, int n)
+{
+    gaddr tv = plugin_routine(i, slot);
+    return tv ? (int32_t)ppc_call(tv, args, n) : kTECItemUnavailableErr;
+}
+
+/* A plug-in's dispatch table taken, and the conversions it lists. */
+static void add_plugin(gaddr table)
+{
+    if (!table || nplugins >= MAX_PLUGINS || rd32(table + PT_COMPATIBLE) > 0x00010002u)
+        return;
+    int i = nplugins++;
+    plugins[i].table = table;
+    plugins[i].npairs = 0;
+    gaddr buf = tb_NewPtr(12 * MAX_PAIRS + 4, false, true);
+    if (!buf)
+        return;
+    gaddr count = buf + 12 * MAX_PAIRS;
+    int32_t r = plugin_call(i, PT_PAIRS, (uint32_t[]){ buf, MAX_PAIRS, count }, 3);
+    uint32_t n = rd32(count) < MAX_PAIRS ? rd32(count) : MAX_PAIRS;
+    for (uint32_t k = 0; (r == noErr || r == kTECArrayFullErr) && k < n; k++) {
+        plugins[i].pairs[k][0] = rd32(buf + 12 * k);
+        plugins[i].pairs[k][1] = rd32(buf + 12 * k + 4);
+        plugins[i].npairs++;
+    }
+    tb_DisposePtr(buf);
+}
+
+void tec_plugins_reset(void)
+{
+    nplugins = 0;
+    plugins_scanned = false;
+}
+
+/* For the tests: a dispatch table of native routines, as a plug-in's. */
+void tec_add_plugin(gaddr table)
+{
+    plugins_scanned = true;
+    add_plugin(table);
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* The Text Encodings folder's plug-ins, loaded once, in the order of their
+ * names. */
+static void scan_plugins(void)
+{
+    if (plugins_scanned)
+        return;
+    plugins_scanned = true;
+    if (!cfm_ppc_cpu())
+        return;
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/Text Encodings", fm_system_folder_host());
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    char *names[64];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < 64)
+        if (e->d_name[0] != '.')
+            names[n++] = bb_strdup(e->d_name);
+    closedir(d);
+    qsort(names, (size_t)n, sizeof names[0], by_name);
+    for (int k = 0; k < n; k++) {
+        char path[1200], name[64], err[256];
+        snprintf(path, sizeof path, "%s/%s", dir, names[k]);
+        mac_file mf;
+        uint32_t type = 0;
+        if (appledouble_read_meta(path, &mf)) {
+            const uint8_t *fi = mf.finder_info;
+            type = mf.has_finder_info ? (uint32_t)fi[0] << 24 | fi[1] << 16 | fi[2] << 8 | fi[3] : 0;
+            mac_file_free(&mf);
+        }
+        if (type == 0x65637067u /* ecpg */) {
+            int conn = cfm_load_plugin_file(path, name, sizeof name, err, sizeof err);
+            gaddr main = conn >= 0 ? cfm_library_main(conn) : 0;
+            gaddr table = main ? ppc_call(main, NULL, 0) : 0;
+            int before = nplugins;
+            add_plugin(table);
+            if (nplugins > before)
+                LOGF(LOG_SEG, "Text Encoding Converter: plug-in %s, %u conversions\n", names[k],
+                     plugins[nplugins - 1].npairs);
+            else
+                LOGF(LOG_UNIMPL, "Text Encoding Converter: plug-in %s not used: %s\n", names[k],
+                     conn < 0 ? err : "no dispatch table of a version we know");
+        }
+        bb_free(names[k]);
+    }
+}
+
+static bool same_encoding(uint32_t a, uint32_t b)
+{
+    return a == b || (te_base(a) == te_base(b) && te_format(a) == te_format(b) && (!te_variant(a) || !te_variant(b)));
+}
+
+/* The plug-in that converts from to to, or -1. */
+static int plugin_for_pair(uint32_t from, uint32_t to)
+{
+    scan_plugins();
+    for (int i = 0; i < nplugins; i++)
+        for (uint32_t k = 0; k < plugins[i].npairs; k++)
+            if (same_encoding(plugins[i].pairs[k][0], from) && same_encoding(plugins[i].pairs[k][1], to))
+                return i;
+    return -1;
+}
+
+/* The encodings the plug-ins list by one of their counting routines,
+ * those not in out[0, n) added (up to max); the new count. */
+static uint32_t plugin_encodings(unsigned slot, uint32_t *out, uint32_t n, uint32_t max)
+{
+    scan_plugins();
+    gaddr buf = nplugins ? tb_NewPtr(4 * MAX_PAIRS + 4, false, true) : 0;
+    for (int i = 0; buf && i < nplugins; i++) {
+        gaddr count = buf + 4 * MAX_PAIRS;
+        wr32(count, 0);
+        int32_t r = plugin_call(i, slot, (uint32_t[]){ buf, MAX_PAIRS, count }, 3);
+        uint32_t c = rd32(count) < MAX_PAIRS ? rd32(count) : MAX_PAIRS;
+        for (uint32_t k = 0; (r == noErr || r == kTECArrayFullErr) && k < c && n < max; k++) {
+            uint32_t e = rd32(buf + 4 * k), j = 0;
+            while (j < n && out[j] != e)
+                j++;
+            if (j == n)
+                out[n++] = e;
+        }
+    }
+    if (buf)
+        tb_DisposePtr(buf);
+    return n;
+}
+
+/* A plug-in's converter: its context record, made and filled by the
+ * plug-in's NewEncodingConverter; 0 if it refused. */
+static gaddr plugin_new_converter(int i, gaddr o, uint32_t from, uint32_t to, int32_t *err)
+{
+    gaddr ctx = tb_NewPtr(CC_SIZE + 4, false, true);
+    if (!ctx) {
+        *err = memFullErr;
+        return 0;
+    }
+    gaddr ref = ctx + CC_SIZE;
+    wr32(ref, o);
+    wr32(ctx + CC_PLUGIN, plugins[i].table);
+    wr32(ctx + CC_SRC, from);
+    wr32(ctx + CC_DST, to);
+    *err = plugin_call(i, PT_NEW_CONVERTER, (uint32_t[]){ ref, ctx, from, to }, 4);
+    if (*err) {
+        tb_DisposePtr(ctx);
+        return 0;
+    }
+    return ctx;
+}
+
+/* The plug-in an object converts through (its index), or -1. */
+static int obj_plugin(gaddr o, gaddr *ctx)
+{
+    gaddr x = obj_extra(o);
+    if (!x || !rd32(x + EXTRA_PLUGIN_CTX))
+        return -1;
+    int i = (int)rd32(x + EXTRA_PLUGIN) - 1;
+    if (i < 0 || i >= nplugins)
+        return -1;
+    *ctx = rd32(x + EXTRA_PLUGIN_CTX);
+    return i;
+}
+
+/* A conversion (or with in 0, a flush) by a plug-in: the buffer pointers
+ * set, its routine called, and how far they moved. */
+static int32_t plugin_convert(int i, gaddr o, gaddr ctx, unsigned slot, gaddr in, uint32_t len, gaddr out,
+                              uint32_t cap, uint32_t *took, uint32_t *made)
+{
+    wr32(ctx + CC_IN, in);
+    wr32(ctx + CC_IN_END, in + len);
+    wr32(ctx + CC_OUT, out);
+    wr32(ctx + CC_OUT_END, out + cap);
+    for (unsigned k = 36; k < 52; k += 4)
+        wr32(ctx + k, 0); /* no encoding runs */
+    int32_t r = plugin_call(i, slot, (uint32_t[]){ o, ctx }, 2);
+    uint32_t ip = rd32(ctx + CC_IN), op = rd32(ctx + CC_OUT);
+    *took = ip >= in && ip <= in + len ? ip - in : 0;
+    *made = op >= out && op <= out + cap ? op - out : 0;
+    return r;
+}
+
+/* A plug-in's sniffer for an encoding, run over the text: its errors and
+ * features; false if no plug-in sniffs it. */
+static bool plugin_sniff(uint32_t e, gaddr text, uint32_t len, uint32_t max_errs, uint32_t max_features,
+                         uint32_t *errs, uint32_t *features)
+{
+    scan_plugins();
+    for (int i = 0; i < nplugins; i++) {
+        uint32_t list[MAX_PAIRS];
+        gaddr t = plugins[i].table;
+        uint32_t n = 0;
+        gaddr buf = tb_NewPtr(4 * MAX_PAIRS + 4, false, true);
+        if (buf) {
+            wr32(buf + 4 * MAX_PAIRS, 0);
+            int32_t r = plugin_call(i, PT_SNIFFERS, (uint32_t[]){ buf, MAX_PAIRS, buf + 4 * MAX_PAIRS }, 3);
+            n = r == noErr || r == kTECArrayFullErr ? rd32(buf + 4 * MAX_PAIRS) : 0;
+            for (uint32_t k = 0; k < n && k < MAX_PAIRS; k++)
+                list[k] = rd32(buf + 4 * k);
+            tb_DisposePtr(buf);
+        }
+        bool has = false;
+        for (uint32_t k = 0; k < n && k < MAX_PAIRS && !has; k++)
+            has = same_encoding(list[k], e);
+        if (!has)
+            continue;
+        gaddr ctx = tb_NewPtr(SC_SIZE + 4, false, true);
+        if (!ctx)
+            return false;
+        gaddr ref = ctx + SC_SIZE;
+        wr32(ctx + SC_PLUGIN, t);
+        wr32(ctx + SC_ENCODING, e);
+        wr32(ctx + SC_MAX_ERRS, max_errs);
+        wr32(ctx + SC_MAX_FEATURES, max_features);
+        bool ok = plugin_call(i, PT_NEW_SNIFFER, (uint32_t[]){ ref, ctx, e }, 3) == noErr;
+        if (ok) {
+            wr32(ctx + SC_IN, text);
+            wr32(ctx + SC_IN_END, text + len);
+            ok = plugin_call(i, PT_SNIFF, (uint32_t[]){ rd32(ref), ctx }, 2) == noErr;
+            *errs = rd32(ctx + SC_ERRS);
+            *features = rd32(ctx + SC_FEATURES);
+            plugin_call(i, PT_DISPOSE_SNIFFER, (uint32_t[]){ rd32(ref), ctx }, 2);
+        }
+        tb_DisposePtr(ctx);
+        return ok;
+    }
+    return false;
+}
 
 /* ---------------------------------------------------------------------- */
 /* TextEncodingConverter */
@@ -1213,7 +2486,15 @@ static void tec_TECGetTextEncodingInternetName(ppc_cpu *c)
                 pstr_put(R(1), internet_names[i].name);
             RETURN(noErr);
         }
-    RETURN(kTextUnsupportedEncodingErr);
+    scan_plugins();
+    gaddr name = R(1) ? R(1) : tb_NewPtr(256, false, true);
+    int32_t r = kTextUnsupportedEncodingErr;
+    for (int i = 0; i < nplugins && name && r; i++)
+        if (plugin_routine(i, PT_INTERNET_NAME) && plugin_call(i, PT_INTERNET_NAME, (uint32_t[]){ e, name }, 2) == noErr)
+            r = noErr;
+    if (name && !R(1))
+        tb_DisposePtr(name);
+    RETURN(r);
 }
 
 /* TECGetTextEncodingFromInternetName(*encoding, name) */
@@ -1227,6 +2508,11 @@ static void tec_TECGetTextEncodingFromInternetName(ppc_cpu *c)
             wr32(R(0), internet_names[i].encoding);
             RETURN(noErr);
         }
+    scan_plugins();
+    for (int i = 0; i < nplugins; i++)
+        if (plugin_routine(i, PT_FROM_INTERNET_NAME) &&
+            plugin_call(i, PT_FROM_INTERNET_NAME, (uint32_t[]){ R(0), name }, 2) == noErr)
+            RETURN(noErr);
     RETURN(kTextUnsupportedEncodingErr);
 }
 
@@ -1250,29 +2536,49 @@ static const uint32_t mail_encodings[] = {
     0x0208,
 };
 
-/* Count and list (*count, or encodings[max] and *actual) the supported ones of a set. */
-static void list_supported(ppc_cpu *c, const uint32_t *set, unsigned n, gaddr list, uint32_t max, gaddr count)
+/* Count and list (*count, or encodings[max] and *actual) the supported
+ * ones of a set, then the plug-ins' that its routine at slot lists. */
+static void list_supported(ppc_cpu *c, const uint32_t *set, unsigned n, gaddr list, uint32_t max, gaddr count,
+                           unsigned slot)
 {
-    uint32_t k = 0, total = 0;
-    for (unsigned i = 0; i < n; i++) {
-        if (!supported(set[i]))
-            continue;
-        if (list && k < max)
-            wr32(list + 4 * k++, set[i]);
-        total++;
-    }
+    uint32_t all[256], total = 0;
+    for (unsigned i = 0; i < n && total < 256; i++)
+        if (supported(set[i]))
+            all[total++] = set[i];
+    total = plugin_encodings(slot, all, total, 256);
+    uint32_t k = 0;
+    for (uint32_t i = 0; list && i < total && k < max; i++)
+        wr32(list + 4 * k++, all[i]);
     if (count)
         wr32(count, list ? k : total);
     RETURN(list && total > max ? kTECArrayFullErr : noErr);
 }
 
 #define NELEM(a) (unsigned)(sizeof a / sizeof a[0])
-static void tec_TECCountAvailableTextEncodings(ppc_cpu *c) { list_supported(c, candidates, NELEM(candidates), 0, 0, R(0)); }
-static void tec_TECGetAvailableTextEncodings(ppc_cpu *c) { list_supported(c, candidates, NELEM(candidates), R(0), R(1), R(2)); }
-static void tec_TECCountWebTextEncodings(ppc_cpu *c) { list_supported(c, web_encodings, NELEM(web_encodings), 0, 0, R(1)); }
-static void tec_TECGetWebTextEncodings(ppc_cpu *c) { list_supported(c, web_encodings, NELEM(web_encodings), R(1), R(2), R(3)); }
-static void tec_TECCountMailTextEncodings(ppc_cpu *c) { list_supported(c, mail_encodings, NELEM(mail_encodings), 0, 0, R(1)); }
-static void tec_TECGetMailTextEncodings(ppc_cpu *c) { list_supported(c, mail_encodings, NELEM(mail_encodings), R(1), R(2), R(3)); }
+static void tec_TECCountAvailableTextEncodings(ppc_cpu *c)
+{
+    list_supported(c, candidates, NELEM(candidates), 0, 0, R(0), PT_ENCODINGS);
+}
+static void tec_TECGetAvailableTextEncodings(ppc_cpu *c)
+{
+    list_supported(c, candidates, NELEM(candidates), R(0), R(1), R(2), PT_ENCODINGS);
+}
+static void tec_TECCountWebTextEncodings(ppc_cpu *c)
+{
+    list_supported(c, web_encodings, NELEM(web_encodings), 0, 0, R(1), PT_WEB);
+}
+static void tec_TECGetWebTextEncodings(ppc_cpu *c)
+{
+    list_supported(c, web_encodings, NELEM(web_encodings), R(1), R(2), R(3), PT_WEB);
+}
+static void tec_TECCountMailTextEncodings(ppc_cpu *c)
+{
+    list_supported(c, mail_encodings, NELEM(mail_encodings), 0, 0, R(1), PT_MAIL);
+}
+static void tec_TECGetMailTextEncodings(ppc_cpu *c)
+{
+    list_supported(c, mail_encodings, NELEM(mail_encodings), R(1), R(2), R(3), PT_MAIL);
+}
 /* The Unicode Converter's mappings: Unicode to each encoding there is
  * (but Unicode's own forms), at the latest mapping version, those whose
  * parts the filter names matching the one sought (iFilter's bits: Unicode
@@ -1329,8 +2635,14 @@ static void tec_QueryUnicodeMappings(ppc_cpu *c)
     RETURN(noErr);
 }
 
-static void tec_TECCountAvailableSniffers(ppc_cpu *c) { list_supported(c, candidates, NELEM(candidates), 0, 0, R(0)); }
-static void tec_TECGetAvailableSniffers(ppc_cpu *c) { list_supported(c, candidates, NELEM(candidates), R(0), R(1), R(2)); }
+static void tec_TECCountAvailableSniffers(ppc_cpu *c)
+{
+    list_supported(c, candidates, NELEM(candidates), 0, 0, R(0), PT_SNIFFERS);
+}
+static void tec_TECGetAvailableSniffers(ppc_cpu *c)
+{
+    list_supported(c, candidates, NELEM(candidates), R(0), R(1), R(2), PT_SNIFFERS);
+}
 
 /* Direct conversions: each encoding to and from Unicode (TECConversionInfo:
  * source, destination, two reserved words). */
@@ -1350,6 +2662,17 @@ static void direct_conversions(ppc_cpu *c, gaddr list, uint32_t max, gaddr count
             total++;
         }
     }
+    scan_plugins();
+    for (int i = 0; i < nplugins; i++)
+        for (uint32_t p = 0; p < plugins[i].npairs; p++) {
+            if (list && k < max) {
+                gaddr r = list + 12 * k++;
+                wr32(r, plugins[i].pairs[p][0]);
+                wr32(r + 4, plugins[i].pairs[p][1]);
+                wr32(r + 8, 0);
+            }
+            total++;
+        }
     if (count)
         wr32(count, list ? k : total);
     RETURN(list && total > max ? kTECArrayFullErr : noErr);
@@ -1361,23 +2684,25 @@ static void tec_TECGetDirectTextEncodingConversions(ppc_cpu *c) { direct_convers
 /* Destinations from an encoding: Unicode from any, any from Unicode. */
 static void destinations(ppc_cpu *c, uint32_t from, gaddr list, uint32_t max, gaddr count)
 {
-    if (!supported(from))
+    uint32_t all[256], total = 0;
+    if (supported(from)) {
+        if (!is_unicode(from))
+            all[total++] = utf16();
+        else
+            for (unsigned i = 0; i < NELEM(candidates); i++)
+                if (!is_unicode(candidates[i]) && supported(candidates[i]))
+                    all[total++] = candidates[i];
+    }
+    scan_plugins();
+    for (int i = 0; i < nplugins; i++)
+        for (uint32_t p = 0; p < plugins[i].npairs && total < 256; p++)
+            if (same_encoding(plugins[i].pairs[p][0], from))
+                all[total++] = plugins[i].pairs[p][1];
+    if (!total)
         RETURN(kTextUnsupportedEncodingErr);
-    if (!is_unicode(from)) {
-        if (list && max)
-            wr32(list, utf16());
-        if (count)
-            wr32(count, 1);
-        RETURN(list && !max ? kTECArrayFullErr : noErr);
-    }
-    uint32_t k = 0, total = 0;
-    for (unsigned i = 0; i < NELEM(candidates); i++) {
-        if (is_unicode(candidates[i]) || !supported(candidates[i]))
-            continue;
-        if (list && k < max)
-            wr32(list + 4 * k++, candidates[i]);
-        total++;
-    }
+    uint32_t k = 0;
+    for (uint32_t i = 0; list && i < total && k < max; i++)
+        wr32(list + 4 * k++, all[i]);
     if (count)
         wr32(count, list ? k : total);
     RETURN(list && total > max ? kTECArrayFullErr : noErr);
@@ -1386,19 +2711,62 @@ static void destinations(ppc_cpu *c, uint32_t from, gaddr list, uint32_t max, ga
 static void tec_TECCountDestinationTextEncodings(ppc_cpu *c) { destinations(c, R(0), 0, 0, R(1)); }
 static void tec_TECGetDestinationTextEncodings(ppc_cpu *c) { destinations(c, R(0), R(1), R(2), R(3)); }
 
-/* Sub-encodings (ISO-2022's parts): none listed. */
+/* Sub-encodings: the character sets an ISO-2022 encoding or HZ switches
+ * between (ASCII, JIS X 0201 and 0208, ...), or a plug-in's. */
+static uint32_t sub_encodings(uint32_t e, uint32_t *out, uint32_t max)
+{
+    static const uint32_t jp[] = { 0x0600, 0x0620, 0x0622 }, jp1[] = { 0x0600, 0x0620, 0x0622, 0x0623 },
+                          jp2[] = { 0x0600, 0x0620, 0x0622, 0x0623, 0x0630, 0x0640, 0x0201, 0x0207 },
+                          kr[] = { 0x0600, 0x0640 }, cn[] = { 0x0600, 0x0630, 0x0651, 0x0652 },
+                          hz[] = { 0x0600, 0x0630 };
+    const uint32_t *set = NULL;
+    uint32_t n = 0;
+    switch (stateful(e)) {
+    case SF_JP: set = jp, n = NELEM(jp); break;
+    case SF_JP1: set = jp1, n = NELEM(jp1); break;
+    case SF_JP2: set = jp2, n = NELEM(jp2); break;
+    case SF_KR: set = kr, n = NELEM(kr); break;
+    case SF_CN: case SF_CNEXT: set = cn, n = NELEM(cn); break;
+    case SF_HZ: set = hz, n = NELEM(hz); break;
+    default: break;
+    }
+    uint32_t k = 0;
+    for (; k < n && k < max; k++)
+        out[k] = set[k];
+    if (k)
+        return k;
+    scan_plugins();
+    gaddr buf = nplugins ? tb_NewPtr(4 * MAX_PAIRS + 4, false, true) : 0;
+    for (int i = 0; buf && i < nplugins && !k; i++) {
+        wr32(buf + 4 * MAX_PAIRS, 0);
+        int32_t r = plugin_call(i, PT_SUBS, (uint32_t[]){ e, buf, MAX_PAIRS, buf + 4 * MAX_PAIRS }, 4);
+        uint32_t c = rd32(buf + 4 * MAX_PAIRS);
+        for (uint32_t j = 0; (r == noErr || r == kTECArrayFullErr) && j < c && j < MAX_PAIRS && k < max; j++)
+            out[k++] = rd32(buf + 4 * j);
+    }
+    if (buf)
+        tb_DisposePtr(buf);
+    return k;
+}
+
+/* TECCountSubTextEncodings(inputEncoding, *numberEncodings) */
 static void tec_TECCountSubTextEncodings(ppc_cpu *c)
 {
+    uint32_t subs[MAX_PAIRS];
     if (R(1))
-        wr32(R(1), 0);
+        wr32(R(1), sub_encodings(R(0), subs, MAX_PAIRS));
     RETURN(noErr);
 }
 
+/* TECGetSubTextEncodings(inputEncoding, subEncodings[], maxSubEncodings, *actualSubEncodings) */
 static void tec_TECGetSubTextEncodings(ppc_cpu *c)
 {
+    uint32_t subs[MAX_PAIRS], n = sub_encodings(R(0), subs, MAX_PAIRS), k = 0;
+    for (; R(1) && k < n && k < R(2); k++)
+        wr32(R(1) + 4 * k, subs[k]);
     if (R(3))
-        wr32(R(3), 0);
-    RETURN(noErr);
+        wr32(R(3), k);
+    RETURN(R(1) && n > R(2) ? kTECArrayFullErr : noErr);
 }
 
 static void new_converter(ppc_cpu *c, gaddr out, uint32_t from, const uint32_t *to, uint32_t nto)
@@ -1406,11 +2774,28 @@ static void new_converter(ppc_cpu *c, gaddr out, uint32_t from, const uint32_t *
     if (!out || !nto)
         RETURN(paramErr);
     wr32(out, 0);
-    if (!supported(from))
-        RETURN(kTECNoConversionPathErr);
+    bool ours = supported(from);
     for (uint32_t i = 0; i < nto; i++)
-        if (!supported(to[i]))
-            RETURN(kTECNoConversionPathErr);
+        ours = ours && supported(to[i]);
+    int pi = !ours && nto == 1 ? plugin_for_pair(from, to[0]) : -1;
+    if (pi >= 0) {
+        gaddr o = obj_new(TAG_TEC, from, to[0], 1), x = o ? obj_extra(o) : 0;
+        if (!x)
+            RETURN(memFullErr);
+        wr32(o + OBJ_ENC, to[0]);
+        int32_t err;
+        gaddr ctx = plugin_new_converter(pi, o, from, to[0], &err);
+        if (!ctx) {
+            obj_dispose(o);
+            RETURN(err);
+        }
+        wr32(x + EXTRA_PLUGIN_CTX, ctx);
+        wr32(x + EXTRA_PLUGIN, (uint32_t)pi + 1);
+        wr32(out, o);
+        RETURN(noErr);
+    }
+    if (!ours)
+        RETURN(kTECNoConversionPathErr);
     gaddr o = obj_new(TAG_TEC, from, to[0], nto);
     if (!o)
         RETURN(memFullErr);
@@ -1453,6 +2838,12 @@ static void tec_TECDisposeConverter(ppc_cpu *c)
 {
     if (!obj_is(R(0), TAG_TEC))
         RETURN(kTECCorruptConverterErr);
+    gaddr ctx;
+    int pi = obj_plugin(R(0), &ctx);
+    if (pi >= 0) {
+        plugin_call(pi, PT_DISPOSE, (uint32_t[]){ R(0), ctx }, 2);
+        tb_DisposePtr(ctx);
+    }
     obj_dispose(R(0));
     RETURN(noErr);
 }
@@ -1461,7 +2852,12 @@ static void tec_TECClearConverterContextInfo(ppc_cpu *c)
 {
     if (!obj_is(R(0), TAG_TEC))
         RETURN(kTECCorruptConverterErr);
+    gaddr ctx;
+    int pi = obj_plugin(R(0), &ctx);
+    if (pi >= 0)
+        RETURN(plugin_call(pi, PT_CLEAR, (uint32_t[]){ R(0), ctx }, 2));
     wr8(R(0) + OBJ_NPEND, 0);
+    reset_states(R(0));
     RETURN(noErr);
 }
 
@@ -1471,6 +2867,9 @@ static void tec_TECSetBasicOptions(ppc_cpu *c)
     if (!obj_is(R(0), TAG_TEC))
         RETURN(kTECCorruptConverterErr);
     wr32(R(0) + OBJ_OPTIONS, R(1));
+    gaddr ctx;
+    if (obj_plugin(R(0), &ctx) >= 0)
+        wr32(ctx + CC_OPTIONS1, R(1));
     RETURN(noErr);
 }
 
@@ -1541,13 +2940,31 @@ static void tec_TECConvertText(ppc_cpu *c)
     uint32_t len = R(2), cap = R(5);
     if (!obj_is(o, TAG_TEC))
         RETURN(kTECCorruptConverterErr);
+    gaddr ctx;
+    int pi = obj_plugin(o, &ctx);
+    if (pi >= 0) {
+        uint32_t took, made;
+        int32_t r = plugin_convert(pi, o, ctx, PT_CONVERT, in, len, out, cap, &took, &made);
+        if (actual_in)
+            wr32(actual_in, took);
+        if (actual_out)
+            wr32(actual_out, made);
+        RETURN(r);
+    }
     uint8_t pend[MAX_PEND];
     size_t npend = rd8(o + OBJ_NPEND);
     if (npend > MAX_PEND)
         npend = 0;
     gget(pend, o + OBJ_PEND, (uint32_t)npend);
     conversion j = converter_job(o, false);
-    int r = convert_guest(&j, in, len, out, cap, pend, npend);
+    codec_state ss, ds;
+    load_state(o, EXTRA_SRC_STATE, &ss);
+    load_state(o, EXTRA_DST_STATE, &ds);
+    j.sst = &ss;
+    j.dst_st = &ds;
+    int r = convert_guest(&j, in, len, out, cap, pend, npend, false);
+    save_state(o, EXTRA_SRC_STATE, &ss);
+    save_state(o, EXTRA_DST_STATE, &ds);
     uint32_t took = settle_pending(o, pend, npend, in, len, j.used, r);
     if (actual_in)
         wr32(actual_in, took);
@@ -1557,19 +2974,38 @@ static void tec_TECConvertText(ppc_cpu *c)
 }
 
 /* TECFlushText(converter, output, outputLength, *actualOutputLength): the
- * kept bytes, as fallbacks. */
+ * kept bytes, as fallbacks, and the end of the text in the output
+ * encoding (back to ASCII, shifted in); the converter starts again. */
 static void tec_TECFlushText(ppc_cpu *c)
 {
     gaddr o = R(0), out = R(1), actual_out = R(3);
     if (!obj_is(o, TAG_TEC))
         RETURN(kTECCorruptConverterErr);
+    gaddr ctx;
+    int pi = obj_plugin(o, &ctx);
+    if (pi >= 0) {
+        uint32_t took, made;
+        int32_t r = plugin_convert(pi, o, ctx, PT_FLUSH, 0, 0, out, R(2), &took, &made);
+        if (actual_out)
+            wr32(actual_out, made);
+        RETURN(r);
+    }
     uint8_t pend[MAX_PEND];
     size_t npend = rd8(o + OBJ_NPEND);
     if (npend > MAX_PEND)
         npend = 0;
     gget(pend, o + OBJ_PEND, (uint32_t)npend);
     conversion j = converter_job(o, true);
-    int r = convert_guest(&j, 0, 0, out, R(2), pend, npend);
+    codec_state ss, ds;
+    load_state(o, EXTRA_SRC_STATE, &ss);
+    load_state(o, EXTRA_DST_STATE, &ds);
+    j.sst = &ss;
+    j.dst_st = &ds;
+    int r = convert_guest(&j, 0, 0, out, R(2), pend, npend, true);
+    if (r == CV_OK)
+        reset_states(o);
+    else
+        save_state(o, EXTRA_DST_STATE, &ds);
     settle_pending(o, pend, npend, 0, 0, j.used, r);
     if (actual_out)
         wr32(actual_out, (uint32_t)j.produced);
@@ -1598,6 +3034,9 @@ static void multiple(ppc_cpu *c, bool flush)
     gget(pend, o + OBJ_PEND, (uint32_t)npend);
     run_conversion rc = { .j = converter_job(o, flush), .encs = encs, .nencs = n, .keep_same = true,
                           .current = ~0u, .runs = runs, .max_runs = max_runs };
+    codec_state ss;
+    load_state(o, EXTRA_SRC_STATE, &ss);
+    rc.j.sst = &ss;
     uint8_t *s = bb_malloc(npend + len + 1, BB_BYTES), *d = bb_malloc((size_t)cap + 1, BB_BYTES);
     int r = CV_FULL;
     if (s && d) {
@@ -1610,6 +3049,9 @@ static void multiple(ppc_cpu *c, bool flush)
     }
     bb_free(s);
     bb_free(d);
+    if (flush && r == CV_OK)
+        memset(&ss, 0, sizeof ss);
+    save_state(o, EXTRA_SRC_STATE, &ss);
     uint32_t took = settle_pending(o, pend, npend, in, len, rc.j.used, r);
     if (actual_in)
         wr32(actual_in, took);
@@ -1639,9 +3081,12 @@ static void tec_TECCreateSniffer(ppc_cpu *c)
     gaddr o = obj_new(TAG_SNIFF, 0, 0, n);
     if (!o)
         RETURN(memFullErr);
+    uint32_t theirs[MAX_PAIRS + 1], ntheirs = plugin_encodings(PT_SNIFFERS, theirs, 0, MAX_PAIRS);
     for (uint32_t i = 0; i < n && list; i++) {
-        uint32_t e = rd32(list + 4 * i);
-        if (!supported(e)) {
+        uint32_t e = rd32(list + 4 * i), k = 0;
+        while (k < ntheirs && !same_encoding(theirs[k], e))
+            k++;
+        if (!supported(e) && k == ntheirs) {
             obj_dispose(o);
             RETURN(kTextUnsupportedEncodingErr);
         }
@@ -1661,20 +3106,66 @@ static void tec_TECDisposeSniffer(ppc_cpu *c)
 
 static void tec_TECClearSnifferContextInfo(ppc_cpu *c) { RETURN(obj_is(R(0), TAG_SNIFF) ? noErr : paramErr); }
 
-/* How well text reads as an encoding: the bytes that aren't characters in
- * it, and its multibyte characters and shifts (bytes beyond the UTF-16
- * units they made), each counted up to a limit. */
+/* Unicode's general categories (unicode_props_gen.c), in TextCommon's
+ * numbering: 0 unassigned, 1 control, 4 private use, 14-18 letters. */
+typedef struct { uint32_t start; uint8_t value; } uc_run;
+extern const uc_run uc_general_runs[];
+extern const size_t uc_general_count;
+
+static int general_category(uint32_t cp)
+{
+    size_t lo = 0, hi = uc_general_count;
+    while (hi - lo > 1) {
+        size_t mid = (lo + hi) / 2;
+        if (uc_general_runs[mid].start <= cp)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return uc_general_runs[lo].value;
+}
+
+static bool ascii_letter(uint32_t u) { return (u | 0x20) >= 'a' && (u | 0x20) <= 'z'; }
+
+/* How well text reads as an encoding.  Errors: bytes that aren't
+ * characters in it, and characters text doesn't hold (controls other than
+ * white space and, in ISO-2022, escape; unassigned code points; the
+ * replacement character).  Features: what only text in it would have:
+ * multibyte characters and shifts (the bytes beyond the units they made);
+ * in a 1-byte encoding, a Latin, Greek or Cyrillic letter beyond ASCII
+ * next to an ASCII letter (as in "café"); in UTF-16 and UTF-32, a byte
+ * order mark or a Latin letter.  Each counted up to its limit. */
 static void sniff(uint32_t e, const uint8_t *b, size_t n, uint32_t max_errs, uint32_t max_features, uint32_t *errs,
                   uint32_t *features)
 {
     size_t cap = n + 8, pos = 0;
     uint16_t *u = bb_malloc(cap * sizeof *u, BB_BYTES);
+    codec_state state = { { 0 } };
+    bool wide = is_unicode(e) && te_format(e) != kUnicodeUTF8Format && te_format(e) != kUnicodeUTF7Format;
+    bool escapes = stateful(e) != SF_NONE && stateful(e) != SF_UTF7 && stateful(e) != SF_HZ;
     *errs = *features = 0;
     while (u && pos < n && *errs < max_errs) {
         size_t used, k;
-        int st = decode(e, b + pos, n - pos, &used, u, cap, &k);
-        if (used > k)
+        int st = decode(e, &state, b + pos, n - pos, &used, u, cap, &k);
+        if (used > k && !wide)
             *features += (uint32_t)(used - k);
+        bool single = used == k; /* a byte a character: a 1-byte encoding's text */
+        for (size_t i = 0; i < k; i++) {
+            uint32_t cp = u[i];
+            if (is_high(cp) && i + 1 < k && is_low(u[i + 1]))
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (u[i + 1] - 0xDC00u);
+            int cat = general_category(cp);
+            bool white = cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f';
+            if (cp == 0xFFFD || cat == 0 || (cat == 1 && !white && !(cp == 0x1B && escapes)))
+                (*errs)++;
+            else if (wide && (cp == 0xFEFF || (cp < 0x80 && ascii_letter(cp))))
+                (*features)++;
+            else if (single && cp >= 0x80 && cp < 0x0530 && cat >= 14 && cat <= 18 &&
+                     ((i > 0 && ascii_letter(u[i - 1])) || (i + 1 < k && ascii_letter(u[i + 1]))))
+                (*features)++;
+            if (cp >= 0x10000)
+                i++;
+        }
         pos += used;
         if (st == HT_INVALID) {
             (*errs)++;
@@ -1686,6 +3177,8 @@ static void sniff(uint32_t e, const uint8_t *b, size_t n, uint32_t max_errs, uin
         }
     }
     bb_free(u);
+    if (*errs > max_errs)
+        *errs = max_errs;
     if (*features > max_features)
         *features = max_features;
 }
@@ -1709,7 +3202,9 @@ static void tec_TECSniffTextEncoding(ppc_cpu *c)
     uint32_t e[MAX_ENC], ne[MAX_ENC], nf[MAX_ENC];
     for (uint32_t i = 0; i < n; i++) {
         e[i] = rd32(encs + 4 * i);
-        sniff(e[i], b, len, max_errs ? max_errs : 1, max_feats, &ne[i], &nf[i]);
+        if (supported(e[i]) ||
+            !plugin_sniff(e[i], in, len, max_errs ? max_errs : 1, max_feats, &ne[i], &nf[i]))
+            sniff(e[i], b, len, max_errs ? max_errs : 1, max_feats, &ne[i], &nf[i]);
     }
     bb_free(b);
     /* A stable insertion sort. */
@@ -1739,12 +3234,12 @@ bool tec_encoding_available(uint32_t e) { return supported(e); }
 
 int tec_decode(uint32_t e, const uint8_t *in, size_t n, size_t *used, uint16_t *out, size_t cap, size_t *produced)
 {
-    return decode(e, in, n, used, out, cap, produced);
+    return decode(e, NULL, in, n, used, out, cap, produced);
 }
 
 int tec_encode(uint32_t e, const uint16_t *in, size_t n, size_t *used, uint8_t *out, size_t cap, size_t *produced)
 {
-    return encode(e, in, n, used, out, cap, produced);
+    return encode(e, NULL, in, n, used, out, cap, produced);
 }
 
 /* An encoding's name as GetTextEncodingName gives it, or NULL. */
@@ -1829,7 +3324,7 @@ const ppc_export tec_exports[] = {
     { "ResetUnicodeToTextInfo", uc_ResetInfo },
     { "ResetUnicodeToTextRunInfo", uc_ResetInfo },
     { "SetFallbackUnicodeToText", uc_SetFallback },
-    { "SetFallbackUnicodeToTextRun", uc_SetFallback },
+    { "SetFallbackUnicodeToTextRun", uc_SetFallbackRun },
     { "TruncateForTextToUnicode", uc_TruncateForTextToUnicode },
     { "TruncateForUnicodeToText", uc_TruncateForUnicodeToText },
     /* TextEncodingConverter */
