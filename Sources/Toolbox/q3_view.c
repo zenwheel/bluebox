@@ -681,7 +681,7 @@ static void present(q3view *v)
         return;
     }
     gaddr port = d[20] ? d[20] : d[17];
-    q3_put_port(v->pixels, v->fw, v->fh, port, v->px, v->py);
+    q3_put_port(v->pixels, v->fw, v->fh, port, d[18] == kQ3Mac2DLibraryQuickDraw, v->px, v->py);
 }
 
 /* Where a view's frame goes when it is a window's or the screen's port;
@@ -713,7 +713,7 @@ static bool present_late(q3view *v)
         return false;
     hrgn clip;
     hrgn_init(&clip);
-    qd_port_clip(port, &clip);
+    q3_port_clip(port, d[18] == kQ3Mac2DLibraryQuickDraw, &clip);
     bool ok = q3_late_put(v->frame, NULL, &pd, v->px, v->py, &clip);
     if (ok)
         pace_dest(pd.base);

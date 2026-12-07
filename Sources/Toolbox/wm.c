@@ -620,6 +620,33 @@ static int32_t wdef_hit(gaddr w, int var, uint32_t pt)
     return wNoHit;
 }
 
+static bool own_content_color(gaddr w, gaddr rgb);
+
+/* Erase r in the window's content colour (white unless its colour table
+ * has another), not the background the program left in the port. */
+static void erase_in_content(gaddr w, qrect r)
+{
+    hrgn g;
+    hrgn_init(&g);
+    hrgn_rect(&g, r);
+    if (qd_port_is_color(w)) {
+        gaddr c = mm_scratch_ptr(12, false), saved = c + 6;
+        if (!own_content_color(w, c))
+            memset(gptr(c), 0xFF, 6);
+        tb_GetBackColor(saved);
+        tb_RGBBackColor(c);
+        qd_fill_region(w, &g, qd_pat_white, patCopy);
+        tb_RGBBackColor(saved);
+        tb_DisposePtr(c);
+    } else {
+        int32_t saved = GrafPort_bkColor(w);
+        GrafPort_set_bkColor(w, 30); /* whiteColor */
+        qd_fill_region(w, &g, qd_pat_white, patCopy);
+        GrafPort_set_bkColor(w, saved);
+    }
+    hrgn_free(&g);
+}
+
 static void wdef_grow_icon(gaddr w, int var, bool small)
 {
     if (!has_grow(var) || !wvisible(w) || is_collapsed(w))
@@ -627,9 +654,11 @@ static void wdef_grow_icon(gaddr w, int var, bool small)
     qrect c = qrect_get(w + GrafPort_portRect_off);
     if (native_frame(var) || theme_draw_grow(c, WindowRecord_hilited(w) != 0, small))
         return;
-    /* In black with a normal pen, whatever the program left the port's in,
-     * and those put back after, as the WDEF's own drawing does (Greg's
-     * Browser calls DrawGrowIcon with its grey theme pen still set). */
+    /* In black with a normal pen on the content colour, whatever the
+     * program left the port's in, and those put back after, as the WDEF's
+     * own drawing does (Greg's Browser calls DrawGrowIcon with its grey
+     * theme pen still set; My Workspace and Stink! with a grey or blue
+     * background). */
     gaddr r = mm_scratch_ptr(8 + PenState_SIZEOF + 6, false);
     gaddr pen = r + 8, fore = pen + PenState_SIZEOF;
     tb_GetPenState(pen);
@@ -644,13 +673,13 @@ static void wdef_grow_icon(gaddr w, int var, bool small)
     tb_LineTo((int16_t)(c.right - 15), (int16_t)(c.bottom - 1));
     tb_MoveTo(c.left, (int16_t)(c.bottom - 15));
     tb_LineTo((int16_t)(c.right - 1), (int16_t)(c.bottom - 15));
-    set_rect(r, c.bottom - 14, c.right - 14, c.bottom, c.right);
-    tb_EraseRect(r);
+    erase_in_content(w, (qrect){ (int16_t)(c.bottom - 14), (int16_t)(c.right - 14), c.bottom, c.right });
     if (WindowRecord_hilited(w)) {
         set_rect(r, c.bottom - 12, c.right - 12, c.bottom - 3, c.right - 3);
         tb_FrameRect(r);
+        erase_in_content(w, (qrect){ (int16_t)(c.bottom - 12), (int16_t)(c.right - 12), (int16_t)(c.bottom - 6),
+                                     (int16_t)(c.right - 6) });
         set_rect(r, c.bottom - 12, c.right - 12, c.bottom - 6, c.right - 6);
-        tb_EraseRect(r);
         tb_FrameRect(r);
     }
     tb_RGBForeColor(fore);
@@ -1324,16 +1353,33 @@ static void repaint(const hrgn *clobbered)
                 hrgn_offset(&cont, dh, dv);
                 uint8_t bk[8];
                 qd_port_pattern(w, 1, bk);
-                /* A window with colours of its own is erased in its content
-                 * colour, as the Window Manager's PaintOne did (Shanghai II
-                 * sets a lavender one and leaves its board's background to
-                 * the erasing); others in the port's background, as
-                 * before. */
+                /* Erased in the window's content colour, as PaintOne did
+                 * (through the Window Manager's port, white but for the
+                 * colour): its colour table's (Shanghai II sets a lavender
+                 * one and leaves its board's background to the erasing), or
+                 * white, whatever background colour and pattern the program
+                 * last left in the window's own port (Lobster's green, its
+                 * board's labels drawn on white after each update).  A
+                 * content colour the program set for the window
+                 * (SetWindowContentColor, a theme background) is its
+                 * port's background, kept as it is. */
                 gaddr rgb = mm_scratch_ptr(12, false), saved_bk = rgb + 6;
-                bool own = qd_port_is_color(w) && !has_content_color(w) && own_content_color(w, rgb);
+                bool own = !has_content_color(w);
+                int32_t saved_old = 0;
                 if (own) {
-                    tb_GetBackColor(saved_bk);
-                    tb_RGBBackColor(rgb);
+                    bool colors = own_content_color(w, rgb);
+                    if (qd_port_is_color(w)) {
+                        if (!colors)
+                            memset(gptr(rgb), 0xFF, 6);
+                        tb_GetBackColor(saved_bk);
+                        tb_RGBBackColor(rgb);
+                    } else {
+                        saved_old = GrafPort_bkColor(w);
+                        if (colors)
+                            tb_RGBBackColor(rgb);
+                        else
+                            GrafPort_set_bkColor(w, 30); /* whiteColor */
+                    }
                     memcpy(bk, qd_pat_white, 8);
                 }
                 /* The Window Manager erases what was uncovered whatever
@@ -1346,8 +1392,10 @@ static void repaint(const hrgn *clobbered)
                 hrgn_rect(&open, (qrect){ -32767, -32767, 32767, 32767 });
                 rgn_write(GrafPort_clipRgn(w), &open);
                 qd_fill_region(w, &cont, bk, patCopy);
-                if (own)
+                if (own && qd_port_is_color(w))
                     tb_RGBBackColor(saved_bk);
+                else if (own)
+                    GrafPort_set_bkColor(w, saved_old);
                 tb_DisposePtr(rgb);
                 rgn_write(GrafPort_clipRgn(w), &clip);
                 hrgn_free(&clip);

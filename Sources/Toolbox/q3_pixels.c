@@ -136,7 +136,28 @@ void q3_get_pixels(uint32_t *argb, int width, int height, const pixdst *d, int x
     }
 }
 
-void q3_put_port(const uint32_t *argb, int width, int height, gaddr port, int x, int y)
+/* Where a Macintosh draw context's frame may go in its port.  With no 2D
+ * library (kQ3Mac2DLibraryNone, the default) the renderer draws into the
+ * window directly, as RAVE's engines and AGL do, through its visible
+ * region alone: the port's clipRgn is QuickDraw's, and a program may leave
+ * it set to its size box between frames (Eyes^3: ClipRect for DrawGrowIcon
+ * after each frame, its eyes then never drawn again).  With QuickDraw as
+ * its library, the frame goes through QuickDraw, clipRgn and all. */
+void q3_port_clip(gaddr port, bool quickdraw, hrgn *out)
+{
+    if (quickdraw) {
+        qd_port_clip(port, out);
+        return;
+    }
+    rgn_read(GrafPort_visRgn(port), out);
+    hrgn bounds;
+    hrgn_init(&bounds);
+    hrgn_rect(&bounds, qd_port_pixels(port).bounds);
+    hrgn_op(out, out, &bounds, RGN_SECT);
+    hrgn_free(&bounds);
+}
+
+void q3_put_port(const uint32_t *argb, int width, int height, gaddr port, bool quickdraw, int x, int y)
 {
     if (!port)
         return;
@@ -144,7 +165,7 @@ void q3_put_port(const uint32_t *argb, int width, int height, gaddr port, int x,
     pace_dest(d.base);
     hrgn clip;
     hrgn_init(&clip);
-    qd_port_clip(port, &clip);
+    q3_port_clip(port, quickdraw, &clip);
     q3_put_pixels(argb, width, height, &d, x, y, &clip);
     hrgn_free(&clip);
 }

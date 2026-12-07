@@ -359,6 +359,40 @@ extension BlueBox {
             }
         }
 
+        /// A window's draw context with no 2D library draws through the
+        /// window's visible region, not the port's clipRgn (Eyes^3 leaves
+        /// its clip on the size box after DrawGrowIcon and renders its next
+        /// frames so); with QuickDraw as its library, the clip holds.
+        @Test func windowContextDrawsPastTheClipRgn() {
+            launchTestApp()
+            _ = initToolbox()
+            _ = cfm_ppc_cpu()
+            #expect(Q.call("Q3Initialize") == 1)
+            let w = tb_NewCWindow(0, QD3DViewer().rect(50, 50, 150, 150), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            tb_ClipRect(QD3DViewer().rect(85, 85, 100, 100)) // the size box
+            func frame(library: Int, _ r: Float, _ g: Float) {
+                let d = Self.data([1, Float(1), r, g, Float(0),
+                                   Float(0), Float(0), Float(0), Float(0), 0,
+                                   0, 0, 0, 0, 0, 0, 1,
+                                   w, library, 0, 0])
+                let dc = Q.call("Q3MacDrawContext_New", [d])
+                #expect(dc != 0)
+                let v = view(dc)
+                #expect(Q.call("Q3View_StartRendering", [v]) == 1)
+                #expect(Q.call("Q3View_EndRendering", [v]) == 0)
+                for obj in [v, dc] { Q.call("Q3Object_Dispose", [obj]) }
+                tb_SetPort(w)
+            }
+            frame(library: 0, Float(1), Float(0))  // kQ3Mac2DLibraryNone: red everywhere
+            #expect(QD3DViewer().pixel(40, 40) == (0xFFFF, 0, 0))
+            #expect(QD3DViewer().pixel(90, 90) == (0xFFFF, 0, 0))
+            frame(library: 1, Float(0), Float(1))  // kQ3Mac2DLibraryQuickDraw: green in the clip only
+            #expect(QD3DViewer().pixel(40, 40) == (0xFFFF, 0, 0))
+            #expect(QD3DViewer().pixel(90, 90) == (0, 0xFFFF, 0))
+            tb_DisposeWindow(w)
+        }
+
         /// An object made from a built-in group class's handle (as
         /// Interiors makes its groups) is a working group.
         @Test func groupMadeFromItsClass() {

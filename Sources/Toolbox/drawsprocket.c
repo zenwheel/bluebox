@@ -261,6 +261,15 @@ static void black_window(void)
         tb_SetPort(w);
         tb_RGBForeColor(black);
         tb_PaintRect(r);
+        /* Black when uncovered too (a dialog over the game closing): the
+         * Window Manager erases in the content colour of the window's
+         * colour table (wContentColor, black; its port's own background is
+         * the game's). */
+        gaddr ct = tb_NewHandle(8 + 8, false, true);
+        if (ct && rd32(ct)) {
+            wr16(rd32(ct) + 6, 0); /* ctSize: one entry, wContentColor black */
+            tb_SetWinColor(w, ct);
+        }
         tb_SetPort(rd32(saved));
         tb_DisposePtr(saved);
     }

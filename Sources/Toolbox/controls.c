@@ -734,6 +734,79 @@ static void calc_region(gaddr ch, gaddr rh, bool thumb)
 
 static int32_t standard_features(bool scroll) { return kControlWantsActivate; }
 
+/* A part's colour in the control's colour table (the standard one, black
+ * on white, unless it was given its own), false for none. */
+static bool ctl_part_rgb(gaddr ch, int part, uint16_t rgb[3])
+{
+    gaddr tmp = mm_scratch_ptr(4, true);
+    tb_GetAuxiliaryControlRecord(ch, tmp);
+    gaddr aux = rd32(tmp);
+    tb_DisposePtr(tmp);
+    gaddr ct = aux && rd32(aux) ? rd32(rd32(aux) + AuxCtlRec_acCTable_off) : 0;
+    if (!ct || !rd32(ct))
+        return false;
+    gaddr t = rd32(ct);
+    int n = (int16_t)rd16(t + 6) + 1;
+    for (int i = 0; i < n && i < 256; i++) {
+        gaddr e = t + 8 + (uint32_t)i * 8;
+        if ((int16_t)rd16(e) == part) {
+            for (int k = 0; k < 3; k++)
+                rgb[k] = rd16(e + 2 + (uint32_t)k * 2);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The standard CDEFs draw in the control's colours, its colour table's
+ * frame (the pen and the title) on its body (the background), as System
+ * 7's set them from the auxiliary record before drawing, whatever the
+ * program last left in the port: Stink! leaves its cells' grey or its
+ * board's blue there, and its scroll bars were drawn in them. */
+typedef struct {
+    bool on;
+    uint16_t fg[3], bk[3];
+} ctl_colors;
+
+static void ctl_colors_begin(gaddr ch, ctl_colors *s)
+{
+    gaddr port = qd_port();
+    s->on = port && qd_port_is_color(port);
+    if (!s->on)
+        return;
+    uint16_t frame[3] = { 0, 0, 0 }, body[3] = { 0xFFFF, 0xFFFF, 0xFFFF };
+    ctl_part_rgb(ch, 0, frame); /* cFrameColor */
+    ctl_part_rgb(ch, 1, body);  /* cBodyColor */
+    gaddr c = mm_scratch_ptr(6, false);
+    tb_GetForeColor(c);
+    for (int k = 0; k < 3; k++)
+        s->fg[k] = rd16(c + (uint32_t)k * 2);
+    tb_GetBackColor(c);
+    for (int k = 0; k < 3; k++)
+        s->bk[k] = rd16(c + (uint32_t)k * 2);
+    for (int k = 0; k < 3; k++)
+        wr16(c + (uint32_t)k * 2, frame[k]);
+    tb_RGBForeColor(c);
+    for (int k = 0; k < 3; k++)
+        wr16(c + (uint32_t)k * 2, body[k]);
+    tb_RGBBackColor(c);
+    tb_DisposePtr(c);
+}
+
+static void ctl_colors_end(const ctl_colors *s)
+{
+    if (!s->on)
+        return;
+    gaddr c = mm_scratch_ptr(6, false);
+    for (int k = 0; k < 3; k++)
+        wr16(c + (uint32_t)k * 2, s->fg[k]);
+    tb_RGBForeColor(c);
+    for (int k = 0; k < 3; k++)
+        wr16(c + (uint32_t)k * 2, s->bk[k]);
+    tb_RGBBackColor(c);
+    tb_DisposePtr(c);
+}
+
 static void cdef_entry(cpu68k *c, bool scroll)
 {
     uint32_t ret = cpu_pop32(c);
@@ -743,12 +816,16 @@ static void cdef_entry(cpu68k *c, bool scroll)
     cpu_pop16(c); /* varCode: we keep our own copy */
     int32_t result = 0;
     switch (msg) {
-    case drawCntl:
+    case drawCntl: {
+        ctl_colors cs;
+        ctl_colors_begin(ch, &cs);
         if (scroll)
             cdef1_draw(ch, param & 0xFF);
         else
             cdef0_draw(ch);
+        ctl_colors_end(&cs);
         break;
+    }
     case testCntl:
         result = scroll ? cdef1_test(ch, (uint32_t)param) : cdef0_test(ch, (uint32_t)param);
         break;

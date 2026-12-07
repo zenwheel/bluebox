@@ -54,7 +54,10 @@ void q3_put_pixels(const uint32_t *argb, int width, int height, const pixdst *d,
 void q3_get_pixels(uint32_t *argb, int width, int height, const pixdst *d, int x, int y);
 /* Into a port at (x, y) of its local coordinates, through its clip and
  * visible region. */
-void q3_put_port(const uint32_t *argb, int width, int height, gaddr port, int x, int y);
+/* TQ3MacDrawContext2DLibrary, a Macintosh draw context's field 18. */
+enum { kQ3Mac2DLibraryNone, kQ3Mac2DLibraryQuickDraw, kQ3Mac2DLibraryQuickDrawGX };
+void q3_port_clip(gaddr port, bool quickdraw, hrgn *out);
+void q3_put_port(const uint32_t *argb, int width, int height, gaddr port, bool quickdraw, int x, int y);
 /* A frame of f (the whole of it) for the screen, shown a frame late
  * (lateframe.c): r3d_end_late'd, and put into d at x, y within clip when
  * the next frame ends or the screen is wanted (q3_late_finish), its

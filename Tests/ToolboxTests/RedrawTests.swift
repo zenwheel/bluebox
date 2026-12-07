@@ -90,11 +90,49 @@ extension BlueBox {
             tb_DisposeWindow(w)
         }
 
+        /// The size box and the standard controls are drawn in their own
+        /// colours (the content colour, the control's frame on its body:
+        /// black on white), not in the background and foreground the
+        /// program left in the port, which are put back after.  (Stink!
+        /// sets its board's blue before drawing its scroll bars on
+        /// activating and leaves a cell's grey for its update's: the bars
+        /// and the box came out blue, then grey.)
+        @Test func controlsAndSizeBoxIgnoreThePortsColours() {
+            launchTestApp()
+            _ = initToolbox()
+            let w = documentWindow()
+            let bar = tb_NewControl(w, rect(-1, 285, 186, 301), pstr(""), 1, 0, 0, 0, 16, 0)
+            let button = tb_NewControl(w, rect(20, 20, 40, 100), pstr(""), 1, 0, 0, 1, 0, 0)
+            let blue = rgb(0, 0, 0xFFFF), grey = rgb(0x7777, 0x7777, 0x7777)
+            for back in [blue, grey] {
+                tb_RGBBackColor(back)
+                tb_RGBForeColor(rgb(0xFFFF, 0, 0))
+                tb_DrawControls(w)
+                tb_DrawGrowIcon(w)
+                #expect(pixel(292, 100) == white) // the scroll bar's track
+                #expect(pixel(285, 100) == black) // its side
+                #expect(pixel(60, 30) == white)   // the button's body
+                #expect(pixel(60, 20) == black)   // its frame
+                #expect(pixel(298, 196) == white) // the size box
+                let c = rgb(0, 0, 0)
+                tb_GetBackColor(c)
+                #expect([rd16(c), rd16(c + 2), rd16(c + 4)] == [rd16(back), rd16(back + 2), rd16(back + 4)])
+                tb_GetForeColor(c)
+                #expect([rd16(c), rd16(c + 2), rd16(c + 4)] == [0xFFFF, 0, 0])
+            }
+            tb_DisposeControl(button)
+            tb_DisposeControl(bar)
+            tb_DisposeWindow(w)
+        }
+
         /// A window with a colour table of its own is erased in its content
         /// colour when uncovered, as PaintOne did; Shanghai II gives its
         /// board's window a lavender one and draws only the tiles in its
-        /// updates.  One with the default table is erased as before, in
-        /// its port's background.
+        /// updates.  One with the default table is erased white, whatever
+        /// background the program left in its port (Lobster leaves green
+        /// in its black-and-white window's and draws its labels on white
+        /// after each update); one given a content colour of its own
+        /// (SetWindowContentColor) in it.
         @Test func uncoveredWindowIsErasedInItsContentColour() {
             launchTestApp()
             _ = initToolbox()
@@ -116,8 +154,30 @@ extension BlueBox {
             tb_PaintRect(rect(0, 0, 200, 300))
             machine_redraw_all()
             tb_SetPort(plain)
-            #expect(pixel(100, 100) == [0xFFFF, 0, 0])
+            #expect(pixel(100, 100) == [0xFFFF, 0xFFFF, 0xFFFF])
+            tb_RGBBackColor(rgb(0xFFFF, 0, 0)) // the program's own, untouched
+            let back = rgb(0, 0, 0)
+            tb_GetBackColor(back)
+            #expect([rd16(back), rd16(back + 2), rd16(back + 4)] == [0xFFFF, 0, 0])
             tb_DisposeWindow(plain)
+
+            let old = tb_NewWindow(0, rect(40, 40, 240, 340), pstr("Old"), 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(old)
+            tb_BackColor(341) // greenColor
+            tb_PaintRect(rect(0, 0, 200, 300))
+            machine_redraw_all()
+            tb_SetPort(old)
+            #expect(pixel(100, 100) == [0xFFFF, 0xFFFF, 0xFFFF])
+            #expect(GrafPort_bkColor(old) == 341)
+            tb_DisposeWindow(old)
+
+            let own = documentWindow()
+            #expect(tb_SetWindowContentColor(own, rgb(0, 0xFFFF, 0)) == 0)
+            tb_PaintRect(rect(0, 0, 200, 300))
+            machine_redraw_all()
+            tb_SetPort(own)
+            #expect(pixel(100, 100) == [0, 0xFFFF, 0])
+            tb_DisposeWindow(own)
         }
 
         /// The redraw check's script steps: the screen kept (kind 14), and

@@ -560,7 +560,7 @@ static void Q3ViewerNew(ppc_cpu *c)
     put_floats(s + 4, v->bg, 4);
     wr32(s + 16 * 4, 1);
     wr32(s + 17 * 4, port);
-    wr32(s + 18 * 4, 1); /* kQ3Mac2DLibraryQuickDraw */
+    wr32(s + 18 * 4, kQ3Mac2DLibraryQuickDraw);
     wr32(s + 20 * 4, port);
     v->dctx = CALL("Q3MacDrawContext_New", s);
     float cam[17] = { 0, 0, 5, 0, 0, 0, 0, 1, 0, 1, 10, -1, 1, 2, 2, 0.8f, 1 };

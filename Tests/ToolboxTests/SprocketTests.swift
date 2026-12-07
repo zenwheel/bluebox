@@ -278,6 +278,13 @@ extension BlueBox {
             wr32(st, 0xDEAD_BEEF)
             #expect(call("DSpContext_GetState", [ctx, st]) == 0)
             #expect(rd32(st) == 0)
+            // The black window covering the screen stays black when it is
+            // uncovered (Nanosaur's registration dialog closing over it).
+            machine_redraw_all()
+            let px = tb_NewPtr(6, false, true)
+            tb_SetPort(tb_FrontWindow())
+            tb_GetCPixel(Int16(g_screen_width / 2), Int16(g_screen_height - 2), px)
+            #expect([rd16(px), rd16(px + 2), rd16(px + 4)] == [0, 0, 0])
             #expect(call("DSpContext_SetState", [ctx, 2]) == 0)
             wr32(st, 0xDEAD_BEEF)
             #expect(call("DSpContext_GetState", [ctx, st]) == 0)
