@@ -12,6 +12,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -173,16 +174,17 @@ static const char *shader_source =
     "fragment float4 gfs(GFS_ARGS) { return gfrag(in, front, pc, u, t0, t1, v0, v1, s0, s1); }\n";
 
 /* OpenGL's logical operations and index masks: the fragment against the
- * colour buffer's value, read in the shader (framebuffer fetch, which
- * only the Apple GPUs have).  Both as the buffer's 8-bit integers: a
- * colour index mode frame has the index in each channel.  u.logic: bits
- * 0-4 the operation (1 + from GL_CLEAR; 0 none), 8-15 the index mask,
- * bit 16 the mask on. */
-static const char *logic_source =
-    "fragment float4 gfsl(GFS_ARGS, float4 dst [[color(0)]]) {\n"
-    "  float4 c = gfrag(in, front, pc, u, t0, t1, v0, v1, s0, s1);\n"
+ * colour buffer's value, read in the shader.  Both as the buffer's 8-bit
+ * integers: a colour index mode frame has the index in each channel.
+ * u.logic: bits 0-4 the operation (1 + from GL_CLEAR; 0 none), 8-15 the
+ * index mask, bit 16 the mask on.  gfsc reads the value from a copy of
+ * the colour buffer (texture 4, made before the draw: any GPU); gfsl
+ * reads the buffer itself (framebuffer fetch, which only the Apple GPUs
+ * have, so it is compiled only for them). */
+static const char *logic_common_source =
+    "static float4 glogic(float4 c, float4 dst, int logic) {\n"
     "  uint4 s = uint4(rint(saturate(c) * 255.0)), d = uint4(rint(saturate(dst) * 255.0)), r = s;\n"
-    "  switch ((u.logic & 31) - 1) {\n"
+    "  switch ((logic & 31) - 1) {\n"
     "  case 0: r = uint4(0); break;\n"
     "  case 1: r = s & d; break;\n"
     "  case 2: r = s & ~d; break;\n"
@@ -200,11 +202,20 @@ static const char *logic_source =
     "  case 15: r = uint4(255); break;\n"
     "  default: break;\n" /* none, or GL_COPY */
     "  }\n"
-    "  if (u.logic & 0x10000) {\n"
-    "    uint m = (uint(u.logic) >> 8) & 255u;\n"
+    "  if (logic & 0x10000) {\n"
+    "    uint m = (uint(logic) >> 8) & 255u;\n"
     "    r.rgb = (r.rgb & m) | (d.rgb & (~m & 255u));\n"
     "  }\n"
     "  return float4(r & 255u) / 255.0;\n"
+    "}\n"
+    "fragment float4 gfsc(GFS_ARGS, texture2d<float> fb [[texture(4)]]) {\n"
+    "  float4 c = gfrag(in, front, pc, u, t0, t1, v0, v1, s0, s1);\n"
+    "  return glogic(c, fb.read(uint2(in.pos.xy)), u.logic);\n"
+    "}\n";
+
+static const char *logic_source =
+    "fragment float4 gfsl(GFS_ARGS, float4 dst [[color(0)]]) {\n"
+    "  return glogic(gfrag(in, front, pc, u, t0, t1, v0, v1, s0, s1), dst, u.logic);\n"
     "}\n";
 
 /* OpenGL's uniforms, as the shader's GU. */
@@ -236,6 +247,19 @@ typedef struct {
 } uniforms;
 
 enum { CMD_DRAW, CMD_CLEAR, CMD_GL };
+
+/* A rectangle of the frame, from the top left; empty when x0 >= x1. */
+typedef struct {
+    int x0, y0, x1, y1;
+} irect;
+
+/* Where the colour buffer is copied for the draws after it to read: before
+ * command cmd's vertex vert (from the command's first), the rectangle
+ * they read. */
+struct copy_point {
+    int cmd, vert;
+    irect r;
+};
 
 typedef struct {
     int kind;
@@ -282,6 +306,12 @@ typedef struct {
     r3d_glstate *glstates;
     int nglstates, capglstates;
     id<MTLBuffer> glvbuf[R3D_LATE_FRAMES + 1];
+    /* Without framebuffer fetch: the colour buffer as it was before the
+     * draws that read it (made as first needed), and where in the
+     * commands it is copied, planned for each run. */
+    id<MTLTexture> dstcopy;
+    struct copy_point *copies;
+    int ncopies, capcopies;
 }
 @end
 @implementation R3DFrame
@@ -292,6 +322,7 @@ enum { SRC_CLEAR, SRC_BUFFER, SRC_TEXTURE };
     bb_host_free(cmds);
     bb_host_free(glverts);
     bb_host_free(glstates);
+    bb_host_free(copies);
 }
 @end
 
@@ -310,6 +341,8 @@ static id<MTLTexture> white; /* bound when nothing is textured */
  * samplers as first wanted, by their settings. */
 static id<MTLFunction> gl_vs, gl_fs;
 static id<MTLFunction> gl_fs_logic; /* nil: no framebuffer fetch */
+static id<MTLFunction> gl_fs_copy;  /* from a copy of the colour buffer */
+static bool gl_nofetch;             /* the copy even where there is fetch */
 static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *gl_pipes;
 static NSMutableDictionary<NSNumber *, id<MTLDepthStencilState>> *gl_depths;
 static NSMutableDictionary<NSNumber *, id<MTLSamplerState>> *gl_samplers;
@@ -396,7 +429,8 @@ bool r3dh_available(void)
         NSError *err = nil;
         /* Framebuffer fetch: the Apple GPUs' (every Apple silicon Mac's). */
         bool fetch = [device supportsFamily:MTLGPUFamilyApple1];
-        NSString *src = [NSString stringWithUTF8String:shader_source];
+        NSString *src = [[NSString stringWithUTF8String:shader_source]
+            stringByAppendingString:[NSString stringWithUTF8String:logic_common_source]];
         if (fetch)
             src = [src stringByAppendingString:[NSString stringWithUTF8String:logic_source]];
         id<MTLLibrary> lib = [device newLibraryWithSource:src options:nil error:&err];
@@ -441,6 +475,9 @@ bool r3dh_available(void)
         if (!gl_vs || !gl_fs)
             return false;
         gl_fs_logic = fetch ? [lib newFunctionWithName:@"gfsl"] : nil;
+        gl_fs_copy = [lib newFunctionWithName:@"gfsc"];
+        const char *nf = getenv("BLUEBOX_GL_NOFETCH");
+        gl_nofetch = nf && nf[0] == '1';
         gl_pipes = [NSMutableDictionary new];
         gl_depths = [NSMutableDictionary new];
         gl_samplers = [NSMutableDictionary new];
@@ -731,17 +768,25 @@ static MTLBlendOperation gl_blend_op(int e)
     }
 }
 
+bool r3dh_gl_fetch(void) { return r3dh_available() && gl_fs_logic && !gl_nofetch; }
+void r3dh_gl_set_fetch(bool fetch) { gl_nofetch = !fetch; }
+
+/* Whether the draws read the colour buffer by a copy of it rather than by
+ * framebuffer fetch. */
+static bool gl_copies(void) { return !gl_fs_logic || gl_nofetch; }
+
 /* Whether a draw reads the colour buffer (a logical operation, an index
  * mask) and can. */
 static bool gl_fetches(const r3d_glstate *s)
 {
-    return gl_fs_logic && (s->logic_op || s->index_masked);
+    return (gl_copies() ? gl_fs_copy : gl_fs_logic) && (s->logic_op || s->index_masked);
 }
 
 static id<MTLRenderPipelineState> gl_pipeline(const r3d_glstate *s, bool stencil)
 {
-    bool fetch = gl_fetches(s);
-    uint64_t key = (uint64_t)(s->color_mask & 15) | (uint64_t)stencil << 4 | (uint64_t)fetch << 6;
+    bool fetch = gl_fetches(s), copy = fetch && gl_copies();
+    uint64_t key = (uint64_t)(s->color_mask & 15) | (uint64_t)stencil << 4 | (uint64_t)fetch << 6 |
+                   (uint64_t)copy << 7;
     if (s->blend && !fetch)
         key |= 1u << 5 | (uint64_t)s->blend_src << 8 | (uint64_t)s->blend_dst << 24 | (uint64_t)s->blend_eq << 40;
     NSNumber *k = @(key);
@@ -750,7 +795,7 @@ static id<MTLRenderPipelineState> gl_pipeline(const r3d_glstate *s, bool stencil
         return p;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = gl_vs;
-    d.fragmentFunction = fetch ? gl_fs_logic : gl_fs;
+    d.fragmentFunction = copy ? gl_fs_copy : fetch ? gl_fs_logic : gl_fs;
     d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     d.depthAttachmentPixelFormat = stencil ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float;
     if (stencil)
@@ -901,8 +946,11 @@ static void encode_gl(R3DFrame *o, id<MTLRenderCommandEncoder> e, id<MTLBuffer> 
     u.alpha_ref = s->alpha_ref;
     u.stipple = s->stipple;
     u.point_smooth = s->point_smooth && c->primitive == R3D_POINTS;
-    if (gl_fetches(s))
+    if (gl_fetches(s)) {
         u.logic = (s->logic_op & 31) | (s->index_masked ? 0x10000 | s->index_mask << 8 : 0);
+        if (gl_copies())
+            [e setFragmentTexture:o->dstcopy ? o->dstcopy : white atIndex:4];
+    }
     if (s->stipple)
         memcpy(u.stipple_bits, s->stipple_bits, sizeof u.stipple_bits);
     for (int k = 0; k < R3D_GL_UNITS; k++) {
@@ -926,6 +974,145 @@ static void encode_gl(R3DFrame *o, id<MTLRenderCommandEncoder> e, id<MTLBuffer> 
                           : c->primitive == R3D_POINTS ? MTLPrimitiveTypePoint
                                                        : MTLPrimitiveTypeTriangle;
     [e drawPrimitives:pt vertexStart:0 vertexCount:(NSUInteger)c->count];
+}
+
+/* ---- The colour buffer read from a copy (no framebuffer fetch) ----
+ *
+ * A draw with a logical operation or an index mask reads the colour buffer
+ * as a copy made before it.  A primitive reads what the ones before it
+ * wrote, its own draw's too, so the copy is made again before a primitive
+ * whose pixels were drawn since the last one; draws that read apart from
+ * what was drawn since share it.  Each copy ends the render pass and
+ * begins another, and only the rectangle its draws read is copied. */
+
+static bool rect_empty(irect r) { return r.x0 >= r.x1 || r.y0 >= r.y1; }
+
+static irect rect_union(irect a, irect b)
+{
+    if (rect_empty(a))
+        return b;
+    if (rect_empty(b))
+        return a;
+    return (irect){ a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1,
+                    a.y1 > b.y1 ? a.y1 : b.y1 };
+}
+
+static irect rect_meet(irect a, irect b)
+{
+    return (irect){ a.x0 > b.x0 ? a.x0 : b.x0, a.y0 > b.y0 ? a.y0 : b.y0, a.x1 < b.x1 ? a.x1 : b.x1,
+                    a.y1 < b.y1 ? a.y1 : b.y1 };
+}
+
+/* What a GL draw can write: the frame, within the scissor box. */
+static irect gl_bounds(const R3DFrame *o, const r3d_glstate *s)
+{
+    irect r = { 0, 0, o->width, o->height };
+    if (s->scissor)
+        r = rect_meet(r, (irect){ s->sx, o->height - (s->sy + s->sh), s->sx + s->sw, o->height - s->sy });
+    return r;
+}
+
+/* The pixels a primitive (n vertices, in clip space) can touch: its
+ * vertices' box in the window and a pixel more, a point's half size
+ * more; its viewport if a vertex is behind the eye (clipped, it stays in
+ * the viewport). */
+static irect gl_prim_rect(const R3DFrame *o, const r3d_glstate *s, int primitive, const r3d_glvertex *v, int n)
+{
+    float W = (float)o->width, H = (float)o->height;
+    float pad = 1;
+    if (primitive == R3D_POINTS)
+        pad += (s->point_size > 0 ? s->point_size : 1) * 0.5f;
+    float x0 = W, y0 = H, x1 = 0, y1 = 0;
+    for (int i = 0; i < n; i++) {
+        float w = v[i].pos[3];
+        float x = s->vx + (v[i].pos[0] / w + 1) * 0.5f * s->vw;
+        float y = H - (s->vy + (v[i].pos[1] / w + 1) * 0.5f * s->vh);
+        if (!(w > 0) || !isfinite(x) || !isfinite(y)) {
+            x0 = (float)s->vx, x1 = (float)(s->vx + s->vw);
+            y0 = H - (float)(s->vy + s->vh), y1 = H - (float)s->vy;
+            pad = 0;
+            break;
+        }
+        x0 = fminf(x0, x), x1 = fmaxf(x1, x);
+        y0 = fminf(y0, y), y1 = fmaxf(y1, y);
+    }
+    /* kept in the frame before they are made integers */
+    x0 = fmaxf(x0 - pad, 0), y0 = fmaxf(y0 - pad, 0);
+    x1 = fminf(x1 + pad, W), y1 = fminf(y1 + pad, H);
+    irect r = { (int)floorf(x0), (int)floorf(y0), (int)ceilf(x1), (int)ceilf(y1) };
+    return rect_meet(r, gl_bounds(o, s));
+}
+
+/* Where the frame's commands need the colour buffer copied; their count. */
+static int plan_copies(R3DFrame *o)
+{
+    o->ncopies = 0;
+    if (!gl_copies() || !gl_fs_copy)
+        return 0;
+    const irect full = { 0, 0, o->width, o->height }, none = { 0, 0, 0, 0 };
+    irect drawn = none; /* since the last copy */
+    for (int i = 0; i < o->ncmds; i++) {
+        const command *c = &o->cmds[i];
+        if (c->kind == CMD_CLEAR) {
+            drawn = rect_union(drawn, (irect){ c->x0, c->y0, c->x1, c->y1 });
+            continue;
+        }
+        if (c->kind == CMD_DRAW) {
+            drawn = full;
+            continue;
+        }
+        const r3d_glstate *s = &o->glstates[c->glstate];
+        if (!gl_fetches(s)) {
+            if (s->color_mask & 15)
+                drawn = rect_union(drawn, gl_bounds(o, s));
+            continue;
+        }
+        int per = c->primitive == R3D_TRIANGLES ? 3 : c->primitive == R3D_LINES ? 2 : 1;
+        for (int k = 0; k + per <= c->count; k += per) {
+            irect r = gl_prim_rect(o, s, c->primitive, o->glverts + c->first + k, per);
+            if (rect_empty(r))
+                continue;
+            if (!o->ncopies || !rect_empty(rect_meet(r, drawn))) {
+                if (o->ncopies == o->capcopies) {
+                    int cap = o->capcopies ? o->capcopies * 2 : 16;
+                    struct copy_point *n = bb_host_realloc(o->copies, (size_t)cap * sizeof *n);
+                    if (!n)
+                        return o->ncopies;
+                    o->copies = n;
+                    o->capcopies = cap;
+                }
+                o->copies[o->ncopies++] = (struct copy_point){ i, k, r };
+                drawn = none;
+            } else {
+                struct copy_point *p = &o->copies[o->ncopies - 1];
+                p->r = rect_union(p->r, r);
+            }
+            drawn = rect_union(drawn, r);
+        }
+    }
+    return o->ncopies;
+}
+
+/* The render pass ended, the rectangle copied, and the pass begun again
+ * (rp loads what the last one stored). */
+static id<MTLRenderCommandEncoder> copy_colour(R3DFrame *o, id<MTLCommandBuffer> cb, id<MTLRenderCommandEncoder> e,
+                                               MTLRenderPassDescriptor *rp, irect r)
+{
+    [e endEncoding];
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromTexture:o->color
+               sourceSlice:0
+               sourceLevel:0
+              sourceOrigin:MTLOriginMake((NSUInteger)r.x0, (NSUInteger)r.y0, 0)
+                sourceSize:MTLSizeMake((NSUInteger)(r.x1 - r.x0), (NSUInteger)(r.y1 - r.y0), 1)
+                 toTexture:o->dstcopy
+          destinationSlice:0
+          destinationLevel:0
+         destinationOrigin:MTLOriginMake((NSUInteger)r.x0, (NSUInteger)r.y0, 0)];
+    [b endEncoding];
+    e = [cb renderCommandEncoderWithDescriptor:rp];
+    [e setCullMode:MTLCullModeNone];
+    return e;
 }
 
 static const uint32_t *collect(R3DFrame *o);
@@ -994,7 +1181,29 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
             rp.stencilAttachment.clearStencil = 0;
             rp.stencilAttachment.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
         }
+        int ncopies = plan_copies(o);
+        if (ncopies && !o->dstcopy) {
+            MTLTextureDescriptor *cd =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            cd.usage = MTLTextureUsageShaderRead;
+            cd.storageMode = MTLStorageModePrivate;
+            o->dstcopy = [device newTextureWithDescriptor:cd];
+            if (!o->dstcopy)
+                ncopies = 0;
+        }
+        if (ncopies) /* the passes after a copy go on with the depth and stencil */
+            rp.depthAttachment.storeAction = rp.stencilAttachment.storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+        if (ncopies) {
+            rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            rp.depthAttachment.loadAction = MTLLoadActionLoad;
+            if (o->stencil)
+                rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+        }
+        int next_copy = 0;
         id<MTLBuffer> glvb = nil;
         if (o->nglverts) {
             NSUInteger len = (NSUInteger)o->nglverts * sizeof(r3d_glvertex);
@@ -1029,7 +1238,23 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
                 continue;
             }
             if (c->kind == CMD_GL) {
-                encode_gl(o, e, glvb, c);
+                /* drawn in parts, the colour buffer copied before each */
+                command part = *c;
+                int done = 0;
+                for (; next_copy < ncopies && o->copies[next_copy].cmd == i; next_copy++) {
+                    int at = o->copies[next_copy].vert;
+                    if (at > done) {
+                        part.first = c->first + done;
+                        part.count = at - done;
+                        encode_gl(o, e, glvb, &part);
+                    }
+                    e = copy_colour(o, cb, e, rp, o->copies[next_copy].r);
+                    done = at;
+                }
+                part.first = c->first + done;
+                part.count = c->count - done;
+                if (part.count > 0)
+                    encode_gl(o, e, glvb, &part);
                 continue;
             }
             const r3d_state *s = &c->s;

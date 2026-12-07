@@ -25,4 +25,16 @@ void r3dh_texture_drop(int slot) {}
 bool r3dh_texture_live(int slot) { return false; }
 void r3dh_texture_read(int slot, uint32_t *pixels) {}
 void r3dh_drop_all(void) {}
+bool r3dh_frame_make_gl(int slot, int width, int height, bool stencil) { return false; }
+void r3dh_gl_draw(int slot, const r3d_glstate *s, int primitive, const r3d_glvertex *v, int count) {}
+void r3dh_flush_late(int slot) {}
+void r3dh_read_stencil(int slot, uint8_t *stencil) {}
+void r3dh_write_stencil(int slot, const uint8_t *stencil) {}
+bool r3dh_texture_make_gl(int slot, int dims, int width, int height, int depth, int levels) { return false; }
+void r3dh_texture_upload(int slot, int level, int x, int y, int z, int width, int height, int depth,
+                         const uint32_t *pixels)
+{
+}
+bool r3dh_gl_fetch(void) { return false; }
+void r3dh_gl_set_fetch(bool fetch) {}
 #endif

@@ -1597,8 +1597,10 @@ accumulation buffer (for pixel formats that ask for one), colour index mode
 (an 8-bit pixel format without AGL_RGBA, shown through the screen's colour
 table, with partial index masks), OpenGL 1.2's imaging subset (colour
 tables, convolution, the colour matrix, histogram and minmax) and the
-logical operations (`glLogicOp`'s sixteen, on colours and on indexes; they
-need an Apple silicon Mac, whose GPU reads the frame in its shaders). A
+logical operations (`glLogicOp`'s sixteen, on colours and on indexes; an
+Apple silicon Mac's GPU reads the frame in its shaders, other GPUs a copy
+of it, which `BLUEBOX_GL_NOFETCH=1 bluebox run ...` also takes on Apple
+silicon, to compare). A
 hibernated or rewound program keeps all of it: its accumulation buffer and
 imaging state come back with the rest of its OpenGL.
 

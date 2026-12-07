@@ -36,13 +36,20 @@ extension BlueBox.OpenGL {
         gl("glEnd")
     }
 
+    /// The two ways the colour buffer is read: framebuffer fetch (the
+    /// default where the GPU has it) and a copy made before the draws (as
+    /// on GPUs without it).  Each test runs both and puts fetch back.
+    static let readWays = [true, false]
+
     /// Each logical operation in RGBA mode, the fragment against what the
     /// colour buffer has, every component: blending is left out while one
     /// is on, the colour mask still holds, glClear is not one's, pixel
     /// rectangles are, and GL_LOGIC_OP as the blend equation is one too.
-    @Test func colourLogicOps() {
+    @Test(arguments: readWays) func colourLogicOps(fetch: Bool) {
         launchTestApp()
         _ = initToolbox()
+        r3dh_gl_set_fetch(fetch)
+        defer { r3dh_gl_set_fetch(true) }
         let (ctx, _) = offscreen([4], 8, 8)
         let dst: [UInt8] = [0x5A, 0xC3, 0x0F, 0xF0], src: [UInt8] = [0x33, 0x99, 0xF0, 0xAA]
         func clear() {
@@ -108,9 +115,11 @@ extension BlueBox.OpenGL {
 
     /// Colour index mode: GL_INDEX_LOGIC_OP's operations on the indexes,
     /// and the index writemask's bits (drawn and cleared).
-    @Test func indexLogicOps() {
+    @Test(arguments: readWays) func indexLogicOps(fetch: Bool) {
         launchTestApp()
         _ = initToolbox()
+        r3dh_gl_set_fetch(fetch)
+        defer { r3dh_gl_set_fetch(true) }
         let w = tb_NewCWindow(0, rect(100, 100, 116, 116), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
         tb_SetPort(w)
         let pix = gl("aglChoosePixelFormat", [0, 0, words([2, 8, 0])]) // AGL_BUFFER_SIZE 8
@@ -159,5 +168,77 @@ extension BlueBox.OpenGL {
         gl("aglSetCurrentContext", [0])
         gl("aglDestroyContext", [ctx])
         tb_DisposeWindow(w)
+    }
+
+    /// A primitive reads what the ones before it drew, in its own draw
+    /// too: the same quad XORed twice in one glBegin leaves the buffer as
+    /// it was, three times XORs it once; so do points and lines, and a
+    /// draw after a plain one reads what that drew.  (Read from a copy,
+    /// the copy is made again before each overlapping primitive.)
+    @Test(arguments: readWays) func overlappingPrimitives(fetch: Bool) {
+        launchTestApp()
+        _ = initToolbox()
+        r3dh_gl_set_fetch(fetch)
+        defer { r3dh_gl_set_fetch(true) }
+        let (ctx, _) = offscreen([4], 8, 8)
+        let dst: [UInt8] = [0x5A, 0xC3, 0x0F, 0xF0], src: [UInt8] = [0x33, 0x99, 0xF0, 0xAA]
+        let xored = zip(src, dst).map { $0 ^ $1 }
+        func clear() {
+            gl("glDisable", [Self.GL_COLOR_LOGIC_OP])
+            gl("glClearColor", fp: dst.map { Double($0) / 255 })
+            gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+            gl("glEnable", [Self.GL_COLOR_LOGIC_OP])
+            gl("glLogicOp", [0x1506 /* GL_XOR */])
+            gl("glColor4ub", src.map { UInt32($0) })
+        }
+        func quads(_ n: Int) {
+            gl("glBegin", [Self.GL_QUADS])
+            for _ in 0..<n {
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] { gl("glVertex2f", fp: [x, y]) }
+            }
+            gl("glEnd")
+        }
+        clear()
+        quads(2)
+        #expect(readRGBA(3, 3) == dst)
+        #expect(readRGBA(0, 7) == dst)
+        clear()
+        quads(3)
+        #expect(readRGBA(3, 3) == xored)
+        // points: the pixel at (2, 5) twice, (6, 1) once
+        clear()
+        gl("glBegin", [0 /* GL_POINTS */])
+        for (x, y) in [(2.5, 5.5), (6.5, 1.5), (2.5, 5.5)] { gl("glVertex2f", fp: [x / 4 - 1, y / 4 - 1]) }
+        gl("glEnd")
+        #expect(readRGBA(2, 5) == dst)
+        #expect(readRGBA(6, 1) == xored)
+        #expect(readRGBA(4, 4) == dst)
+        // lines: a row drawn twice, then once more over half of it
+        clear()
+        gl("glBegin", [1 /* GL_LINES */])
+        for (x0, x1) in [(0.0, 8.0), (0.0, 8.0), (0.0, 4.0)] {
+            gl("glVertex2f", fp: [x0 / 4 - 1, 3.5 / 4 - 1])
+            gl("glVertex2f", fp: [x1 / 4 - 1, 3.5 / 4 - 1])
+        }
+        gl("glEnd")
+        #expect(readRGBA(2, 3) == xored)
+        #expect(readRGBA(6, 3) == dst)
+        // a plain draw between two: the second reads what it drew
+        clear()
+        quads(1)
+        gl("glDisable", [Self.GL_COLOR_LOGIC_OP])
+        gl("glColor4ub", [0, 0, 0, 0])
+        gl("glBegin", [Self.GL_QUADS])
+        for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (0.0, 0.0), (-1.0, 0.0)] { gl("glVertex2f", fp: [x, y]) }
+        gl("glEnd")
+        gl("glEnable", [Self.GL_COLOR_LOGIC_OP])
+        gl("glColor4ub", src.map { UInt32($0) })
+        quads(1)
+        #expect(readRGBA(1, 1) == src)
+        #expect(readRGBA(6, 6) == dst)
+        gl("glDisable", [Self.GL_COLOR_LOGIC_OP])
+        #expect(gl("glGetError") == 0)
+        gl("aglSetCurrentContext", [0])
+        gl("aglDestroyContext", [ctx])
     }
 }

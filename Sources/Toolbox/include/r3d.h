@@ -137,8 +137,8 @@ size_t r3d_saved_bytes(void);
  * environments, the colour sum, fog, the alpha, stencil and depth tests,
  * blending or a logical operation, masks, the scissor box and the polygon
  * stipple.  A logical operation and an index mask read the colour buffer
- * in the shader (the Apple GPUs' framebuffer fetch; on others they are
- * left out: the fragment is written as it is). */
+ * in the shader: the Apple GPUs' framebuffer fetch, or on others a copy
+ * of the colour buffer made before the draws that need it. */
 enum { R3D_GL_UNITS = 2, R3D_GL_CLIPS = 6 };
 
 typedef struct {
@@ -244,5 +244,11 @@ void r3dh_write_stencil(int slot, const uint8_t *stencil);
 bool r3dh_texture_make_gl(int slot, int dims, int width, int height, int depth, int levels);
 void r3dh_texture_upload(int slot, int level, int x, int y, int z, int width, int height, int depth,
                          const uint32_t *pixels);
+/* How logical operations and index masks read the colour buffer: true by
+ * framebuffer fetch (where the GPU has it), false from a copy made before
+ * the draws that need it (as on GPUs without it).  Fetch is the default;
+ * BLUEBOX_GL_NOFETCH=1 starts with the copy, and the tests switch. */
+bool r3dh_gl_fetch(void);
+void r3dh_gl_set_fetch(bool fetch);
 
 #endif
