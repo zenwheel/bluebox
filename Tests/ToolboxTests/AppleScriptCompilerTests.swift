@@ -50,19 +50,23 @@ extension BlueBox {
         }
 
         /// References of every form kept in a property: written into the
-        /// stored script, loaded back and still the same reference.
+        /// stored script, loaded back and still the same reference. A
+        /// filter or a before/after on the script's own values is one
+        /// AppleScript 1.1 can't get when run again (-1728), as Mac OS
+        /// 8.1's AppleScript 1.1.2 said running these.
         @Test func referencesOfEveryFormAreStored() {
             prepare()
             let cases: [(String, String)] = [
                 ("every word of \"one two three\"", "{\"one\", \"two\", \"three\"}"),
                 ("some item of {7, 7}", "7"),
                 ("words 2 thru 3 of \"one two three\"", "{\"two\", \"three\"}"),
-                ("every item of {1, 5, 3, 8} whose it > 2", "{5, 3, 8}"),
-                ("every item of {1, 5, 3, 8} whose it > 2 and it < 8", "{5, 3}"),
-                ("every item of {1, 5, 3, 8} whose not (it = 5)", "{1, 3, 8}"),
+                ("every item of {1, 5, 3, 8} whose it > 2", "error -1728: Can't get {1, 5, 3, 8} whose it > 2."),
+                ("every item of {1, 5, 3, 8} whose it > 2 and it < 8",
+                 "error -1728: Can't get {1, 5, 3, 8} whose it > 2 and it < 8."),
+                ("every item of {1, 5, 3, 8} whose not (it = 5)", "error -1728: Can't get {1, 5, 3, 8} whose not 32."),
                 ("middle item of {1, 2, 3}", "2"),
-                ("item after item 1 of {4, 5, 6}", "5"),
-                ("item before item 3 of {4, 5, 6}", "5"),
+                ("item after item 1 of {4, 5, 6}", "error -1728: Can't get item after 4."),
+                ("item before item 3 of {4, 5, 6}", "error -1728: Can't get item before 6."),
             ]
             for (spec, shown) in cases {
                 let source = "property r : missing value\non run\nif r is missing value then\nset r to a reference to (\(spec))\nreturn \"set\"\nend if\nreturn contents of r\nend run"
@@ -96,11 +100,16 @@ extension BlueBox {
                 var again: UInt32 = 0
                 #expect(as_load_script(data, len, &again) == 0)
                 bb_free(p)
-                #expect(as_run_script(again, &r) == 0, "\(spec)")
-                var text = [CChar](repeating: 0, count: 1024)
-                _ = as_display(r, &text, text.count)
-                #expect(String(cString: text) == shown, "\(spec)")
-                as_dispose(r)
+                let rerr = as_run_script(again, &r)
+                if shown.hasPrefix("error ") {
+                    #expect("error \(rerr): \(String(cString: as_error_message()))" == shown, "\(spec)")
+                } else {
+                    #expect(rerr == 0, "\(spec)")
+                    var text = [CChar](repeating: 0, count: 1024)
+                    _ = as_display(r, &text, text.count)
+                    #expect(String(cString: text) == shown, "\(spec)")
+                    as_dispose(r)
+                }
                 as_dispose(again)
             }
         }
@@ -117,7 +126,6 @@ extension BlueBox {
             #expect(run("try\nerror \"bad\" number 42\non error m number n\nm & n\nend try") == "\"bad42\"")
             #expect(run("considering case\n\"A\" = \"a\"\nend considering") == "false")
             #expect(run("ignoring case\n\"A\" = \"a\"\nend ignoring") == "true")
-            #expect(run("every item of {1, 5, 3, 8} whose it > 2") == "{5, 3, 8}")
             #expect(run("set t to \"one two three\"\nword 2 of t") == "\"two\"")
             #expect(run("items 2 thru 3 of {1, 2, 3, 4}") == "{2, 3}")
             #expect(run("set {a, b} to {1, 2}\nb - a") == "1")
@@ -127,6 +135,38 @@ extension BlueBox {
             #expect(run("if 3 > 2 then\n\"yes\"\nelse\n\"no\"\nend if") == "\"yes\"")
             #expect(run("run script \"6 * 7\"") == "42")
             #expect(run("set x to ") .hasPrefix("compile error -27"))
+        }
+
+        /// A whose filter or a before/after on the script's own values
+        /// (lists, records, text) is no answer but -1728, as in AppleScript
+        /// 1.1, which resolves them only in applications: the container or
+        /// the element next to which is got as a value, and the message
+        /// says what can't be got from it (Mac OS 8.1's AppleScript 1.1.2:
+        /// "Can't get {1, 5, 3, 8} whose it > 2.", "Can't get item after 4.").
+        @Test func filtersAndRelativesOnTheScriptsValuesCantBeGot() {
+            prepare()
+            let cases: [(String, String)] = [
+                ("every item of {1, 5, 3, 8} whose it > 2", "Can't get {1, 5, 3, 8} whose it > 2."),
+                ("set l to {1, 5, 3, 8}\nitems of l where it > 2 and it < 8", "Can't get {1, 5, 3, 8} whose it > 2 and it < 8."),
+                ("every item of {1, 5, 3, 8} whose not (it = 5)", "Can't get {1, 5, 3, 8} whose not 32."),
+                ("every item of {1, 5} whose it > 2 or (it < 1 and it = 0)",
+                 "Can't get {1, 5} whose it > 2 or (it < 1 and it = 0)."),
+                ("every word of \"one two three\" whose it starts with \"t\"",
+                 "Can't get {\"one\", \"two\", \"three\"} whose it starts with \"t\"."),
+                ("every item of {{name:\"a\"}, {name:\"b\"}} whose name is \"a\"",
+                 "Can't get {{name:\"a\"}, {name:\"b\"}} whose name = \"a\"."),
+                ("first item of {1, 5, 3, 8} whose it > 2", "Can't get 1 whose it > 2."),
+                ("count (every item of {1, 5} whose it > 2)", "Can't get {1, 5} whose it > 2."),
+                ("item after item 1 of {4, 5, 6}", "Can't get item after 4."),
+                ("item before item 3 of {4, 5, 6}", "Can't get item before 6."),
+                ("word after word 1 of \"one two\"", "Can't get word after \"one\"."),
+                ("item after item 9 of {4, 5, 6}", "Can't get item 9 of {4, 5, 6}."),
+            ]
+            for (src, message) in cases {
+                #expect(run(src) == "error -1728: " + message, "\(src)")
+            }
+            // a script catches it as any error
+            #expect(run("try\nevery item of {1, 2} whose it > 1\non error m number n\nn\nend try") == "-1728")
         }
 
         /// A script compiled from source is stored (OSAStore's data) and
@@ -139,7 +179,7 @@ extension BlueBox {
             let sources: [(String, String, String)] = [
                 ("Arithmetic", "set x to 6\nx * 7", "42"),
                 ("Handlers", "on sq(n)\nreturn n * n\nend sq\non pick of x from a thru b\nreturn (a + b) * x\nend pick\nsq(3) + (pick of 2 from 3 thru 4)", "23"),
-                ("Lists and whose", "set l to {1, 5, 3, 8}\nset c to 0\nrepeat with i in (every item of l whose it > 2)\nset c to c + i\nend repeat\nc", "16"),
+                ("Lists", "set l to {1, 5, 3, 8}\nset c to 0\nrepeat with i in (items 2 thru 4 of l)\nset c to c + i\nend repeat\nc", "16"),
                 ("Text", "set AppleScript's text item delimiters to {\",\"}\nset t to text items of \"a,b,c\"\nset AppleScript's text item delimiters to {\"\"}\n(count t) & (item 2 of t)", "{3, \"b\"}"),
                 ("Script object", "script counter\nproperty n : 0\non bump()\nset n to n + 1\nreturn n\nend bump\nend script\ncounter's bump()\ncounter's bump()", "2"),
                 ("Try", "try\nerror \"no\" number 7\non error m number e\nreturn m & e\nend try", "\"no7\""),

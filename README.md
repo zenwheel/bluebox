@@ -1381,6 +1381,17 @@ specifier forms of AppleScript 1.x. A compiled script shown as source
 compiles back to the same code: 1,873 of the 1,876 scripts in the corpus
 do, to the byte.
 
+`whose` filters and `before`/`after` are for applications' objects, as in
+AppleScript 1.1: on the script's own lists, records and text they are
+error -1728, with the message AppleScript gives, rather than an answer:
+
+```applescript
+every item of {1, 5, 3, 8} whose it > 2
+-- error -1728: Can't get {1, 5, 3, 8} whose it > 2.
+item after item 1 of {4, 5, 6}
+-- error -1728: Can't get item after 4.
+```
+
 **The Standard Additions** are built in: display dialog, choose file,
 choose folder, choose application, choose from list, beep, delay, say,
 set volume, current date, time to GMT, random number, round, offset,

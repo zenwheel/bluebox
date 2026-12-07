@@ -1422,6 +1422,10 @@ static void sb_put(sbuf *b, const char *s, size_t n)
 
 static void sb_str(sbuf *b, const char *s) { sb_put(b, s, strlen(s)); }
 
+/* A filter's comparisons (MakeComp 0x38-0x44) as source shows them. */
+static const char *const compare_ops[] = { "=", "\xAD", ">", "\xB3", "<", "\xB2", "starts with", "ends with",
+                                           "contains", "", "", "", "is in" };
+
 static void show_code(sbuf *b, uint64_t code, bool constant)
 {
     const char *n = code >> 32 ? NULL : as_code_name((uint32_t)code);
@@ -1553,11 +1557,9 @@ static void show_into(sbuf *b, as_obj *v, int depth)
             return;
         }
         if (v->btype == REF_COMPARE) {
-            static const char *const ops[] = { "=", "\xAD", ">", "\xB3", "<", "\xB2", "starts with", "ends with",
-                                               "contains", "", "", "", "is in" };
             show_into(b, v->a, depth + 1);
             sb_str(b, " ");
-            sb_str(b, v->i >= 0x38 && v->i <= 0x44 ? ops[v->i - 0x38] : "?");
+            sb_str(b, v->i >= 0x38 && v->i <= 0x44 ? compare_ops[v->i - 0x38] : "?");
             sb_str(b, " ");
             show_into(b, v->b, depth + 1);
             return;
@@ -2294,81 +2296,82 @@ static as_obj *get_property(as_obj *ref, as_obj *c, as_obj *key)
     return cant_get(ref);
 }
 
-/* A filter's term with the examined object put in. */
-static as_obj *examine(as_obj *v, as_obj *x, int depth)
+/* A filter's term as AppleScript 1.1 shows it in a message: a property of
+ * the examined object without "of it", and and/or bare at the top. */
+static void show_test(sbuf *b, as_obj *t, int depth)
 {
-    if (as_is_examined(v))
-        return x;
-    if (!v || v->kind != V_REF || depth > 64)
-        return v;
-    as_obj *r = as_new(V_REF);
-    as_obj *keep = r->gc_next;
-    *r = *v;
-    r->gc_next = keep;
-    r->mark = 0;
-    r->a = examine(v->a, x, depth + 1);
-    return r;
-}
-
-/* Whether an element passes a filter's test (false with an error raised
- * when it can't be told). */
-static bool passes(as_obj *t, as_obj *x, bool *out, int depth)
-{
-    if (!t || t->kind != V_REF || depth > 64) {
-        as_raise(asErrCantCoerce, t, "A filter's test isn't one.");
-        return false;
+    if (!t || t->kind != V_REF || depth > 32) {
+        show_into(b, t, depth + 1);
+        return;
     }
     if (t->btype == REF_LOGICAL) {
-        bool a, b = false;
-        if (!passes(t->a, x, &a, depth + 1))
-            return false;
         if (t->i == 0x43) {
-            *out = !a;
-            return true;
+            /* Mac OS 8.1's AppleScript 1.1.2 showed not (it = 5) as "not
+             * 32", its bytecode the same as Apple's compiler makes for
+             * whose not (...); what it shows for a negated and/or isn't
+             * known, so that is shown whole. */
+            if (t->a && t->a->kind == V_REF && t->a->btype == REF_COMPARE) {
+                sb_str(b, "not 32");
+                return;
+            }
+            sb_str(b, "not (");
+            show_test(b, t->a, depth + 1);
+            sb_str(b, ")");
+            return;
         }
-        if ((t->i == 0x41 && !a) || (t->i == 0x42 && a)) {
-            *out = a;
-            return true;
+        for (int k = 0; k < 2; k++) {
+            as_obj *x = k ? t->b : t->a;
+            bool nested = x && x->kind == V_REF && x->btype == REF_LOGICAL && x->i != 0x43;
+            if (k)
+                sb_str(b, t->i == 0x41 ? " and " : " or ");
+            if (nested)
+                sb_str(b, "(");
+            show_test(b, x, depth + 1);
+            if (nested)
+                sb_str(b, ")");
         }
-        if (!passes(t->b, x, &b, depth + 1))
-            return false;
-        *out = b;
-        return true;
+        return;
     }
-    as_obj *a = as_deref(examine(t->a, x, 0)), *b = as_deref(examine(t->b, x, 0));
-    if (!a || !b) {
-        /* an element without the property doesn't pass */
-        as_clear_error();
-        *out = false;
-        return true;
+    if (t->btype == REF_COMPARE) {
+        show_test(b, t->a, depth + 1);
+        sb_str(b, " ");
+        sb_str(b, t->i >= 0x38 && t->i <= 0x44 ? compare_ops[t->i - 0x38] : "?");
+        sb_str(b, " ");
+        show_test(b, t->b, depth + 1);
+        return;
     }
-    int c;
-    as_obj *r;
-    switch (t->i) {
-    case 0x38:
-    case 0x39:
-        *out = as_equal(a, b) == (t->i == 0x38);
-        return true;
-    case 0x3A: case 0x3B: case 0x3C: case 0x3D:
-        if (!compare(a, b, &c)) {
-            as_clear_error();
-            *out = false;
-            return true;
-        }
-        *out = t->i == 0x3A ? c > 0 : t->i == 0x3B ? c >= 0 : t->i == 0x3C ? c < 0 : c <= 0;
-        return true;
-    case 0x3E: case 0x3F: case 0x40: case 0x44:
-        r = t->i == 0x44 ? containment(b, a, 0) : containment(a, b, t->i == 0x40 ? 0 : t->i == 0x3E ? 1 : 2);
-        if (!r) {
-            as_clear_error();
-            *out = false;
-            return true;
-        }
-        *out = r->kind == V_BOOL && r->i;
-        return true;
+    if (as_is_examined(t->a)) { /* name of it: name */
+        as_obj bare = *t;
+        bare.a = NULL;
+        show_into(b, &bare, depth + 1);
+        return;
     }
-    as_raise(asErrUnsupported, t, "A filter's comparison we don't know.");
-    return false;
+    show_into(b, t, depth + 1);
+}
+
+/* A whose filter, or an element before or after another, on the script's
+ * own values (c, the container or the element as a value): AppleScript 1.1
+ * resolves these only in an application, and says it can't get them from
+ * the value, -1728. Mac OS 8.1's AppleScript 1.1.2 said "Can't get {1, 5,
+ * 3, 8} whose it > 2." and "Can't get item after 4." of item after item 1
+ * of {4, 5, 6}. */
+static as_obj *cant_get_from_value(as_obj *ref, as_obj *c)
+{
+    char s[256];
+    sbuf b = { s, 0, sizeof s };
+    s[0] = 0;
+    if (ref->btype == REF_FILTER) {
+        show_into(&b, c, 0);
+        sb_str(&b, " whose ");
+        show_test(&b, ref->c, 0);
+    } else {
+        show_code(&b, ref->b && ref->b->kind == V_CONST ? ref->b->code : T("cobj"), false);
+        sb_str(&b, ref->c && ref->c->kind == V_CONST && ref->c->code == T("prev") ? " before " : " after ");
+        show_into(&b, c, 0);
+    }
+    if (b.n + 1 >= sizeof s)
+        memcpy(s + sizeof s - 4, "...", 4);
+    return as_raise(asErrCantGet, ref, "Can't get %s.", s);
 }
 
 /* The value an object specifier on the script's own values names. */
@@ -2393,39 +2396,12 @@ static as_obj *get_ref(as_obj *ref)
         return as_app_get(ref);
     if (ref->btype == REF_PROPERTY)
         return get_property(ref, c, ref->b);
-    if (ref->btype == REF_FILTER) {
-        /* every x of c whose t, on the script's own values: those that pass */
-        as_obj *l = c->kind == V_LIST ? c : as_coerce(c, T("list"));
-        if (!l)
-            return NULL;
-        as_obj *r = as_list(l->n);
-        for (uint32_t i = 0; i < l->n; i++) {
-            bool keep;
-            if (!passes(ref->c, l->items[i], &keep, 0))
-                return NULL;
-            if (keep)
-                as_list_push(r, l->items[i]);
-        }
-        return r;
-    }
-    if (ref->btype == REF_RELATIVE) {
-        /* the element before or after one, by its index */
-        as_obj *base = ref->a;
-        uint32_t cls = ref->b && ref->b->kind == V_CONST ? (uint32_t)ref->b->code : T("cobj");
-        if (base && base->kind == V_REF && base->btype == REF_INDEX && cls != T("insl")) {
-            as_obj *bc = base->a ? as_deref(base->a) : NULL, *k = base->c ? as_deref(base->c) : NULL;
-            as_obj *els = bc ? elements(bc, cls == T("TEXT") || cls == T("ctxt") ? T("cha ") : cls) : NULL;
-            uint32_t i;
-            double d;
-            bool is_int;
-            if (els && k && k->kind != V_CONST && as_to_number(k, &d, &is_int) && index_of(k, els->n, &i)) {
-                bool prev = ref->c && ref->c->kind == V_CONST && ref->c->code == T("prev");
-                if (prev ? i > 0 : i + 1 < els->n)
-                    return els->items[prev ? i - 1 : i + 1];
-            }
-        }
-        return cant_get(ref);
-    }
+    /* every x of c whose t, x after y of c: not on the script's values */
+    if (ref->btype == REF_FILTER)
+        return cant_get_from_value(ref, c);
+    if (ref->btype == REF_RELATIVE)
+        return ref->b && ref->b->kind == V_CONST && ref->b->code == T("insl") ? cant_get(ref)
+                                                                               : cant_get_from_value(ref, c);
     uint32_t cls = ref->b && ref->b->kind == V_CONST ? (uint32_t)ref->b->code : T("cobj");
     if (c->kind == V_TEXT && is_text_class(cls) && ref->btype == REF_RANGE) {
         /* text a thru b: characters a to b as one text */
