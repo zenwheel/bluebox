@@ -1258,6 +1258,9 @@ bool machine_accurate_timing(void);
  * off.  The sleeps so far, and the time they took (ns). */
 void machine_set_idle_sleep(bool allowed);
 uint64_t machine_idle_sleeps(uint64_t *ns);
+/* ... and the time they were asked to take: the host's timers may wake
+ * the thread later (a timer's leeway, a busy host's cores). */
+uint64_t machine_idle_asked_ns(void);
 /* With the wall clock, a program drawing frames faster than the display
  * shows them waits for the next refresh (60 Hz) once it has finished a
  * frame in this one (pace.c); on by default, BLUEBOX_PACE=0 too turns it

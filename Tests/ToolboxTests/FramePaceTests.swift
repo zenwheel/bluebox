@@ -16,13 +16,24 @@ extension BlueBox {
         struct Result {
             var waits: UInt64, drawn: UInt64, shown: UInt64, waited: Double, wall: Double, ran: Double
             var rounds: UInt32 /* D7, counted up by a loop that counts its rounds */
+            var cpu: Double    /* the thread's own time running */
+            var slept: Double  /* ... and idle.c's sleeps */
+            var ticks: UInt64  /* the ticks of the machine's clock the run went through */
             var drawnPerSecond: Double { Double(drawn) / wall }
+            /// The time the thread had, running or waiting: a busy host
+            /// (other test runs beside this one) may leave it waiting for a
+            /// core for much of the wall clock's, the frames it would have
+            /// drawn meanwhile not drawn.  At most sixty a second is the wall
+            /// clock's; as many as sixty a second, this.
+            var own: Double { cpu + waited + slept }
         }
 
         /// Launch a one-segment application whose code is `body` (words)
         /// on the wall clock (`realtime`) or the instruction clock; run it
-        /// for `seconds`; what pacing did meanwhile.
-        func run(_ body: [Int], seconds: Double = 0.5, pacing: Bool = true, realtime: Bool = true) throws -> Result {
+        /// (onMachineThread) for `seconds`, and on (up to five seconds
+        /// more) until `enough` says so; what pacing did meanwhile.
+        func run(_ body: [Int], seconds: Double = 0.5, pacing: Bool = true, realtime: Bool = true,
+                 until enough: (Result) -> Bool = { _ in true }) throws -> Result {
             bootMachine()
             let jt = cat(be16(0), be16(0x3F3C), be16(1), be16(0xA9F0)) // entry 0: seg 1, offset 0
             let code0 = cat(be32(48), be32(256), be32(8), be32(32), jt)
@@ -45,20 +56,33 @@ extension BlueBox {
             defer { machine_set_realtime(false) }
             machine_set_frame_pacing(pacing)
             defer { machine_set_frame_pacing(true) }
-            var d0: UInt64 = 0, s0: UInt64 = 0, n0: UInt64 = 0, d1: UInt64 = 0, s1: UInt64 = 0, n1: UInt64 = 0
+            var d0: UInt64 = 0, s0: UInt64 = 0, n0: UInt64 = 0, i0: UInt64 = 0
             let w0 = machine_frames_paced(&d0, &s0, &n0)
-            let t0 = machine_time_ns(), start = Date()
-            if realtime {
-                while Date().timeIntervalSince(start) < seconds {
-                    if machine_run(200) == RUN_HALTED { break }
+            _ = machine_idle_sleeps(&i0)
+            return onMachineThread {
+                let t0 = machine_time_ns(), start = Date(), cpu0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                func result() -> Result {
+                    var d1: UInt64 = 0, s1: UInt64 = 0, n1: UInt64 = 0, i1: UInt64 = 0
+                    let w1 = machine_frames_paced(&d1, &s1, &n1)
+                    _ = machine_idle_sleeps(&i1)
+                    let t1 = machine_time_ns()
+                    return Result(waits: w1 - w0, drawn: d1 - d0, shown: s1 - s0, waited: Double(n1 - n0) / 1e9,
+                                  wall: Date().timeIntervalSince(start), ran: Double(t1 - t0) / 1e9,
+                                  rounds: g_cpu!.pointee.d.7,
+                                  cpu: Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu0) / 1e9,
+                                  slept: Double(i1 - i0) / 1e9, ticks: t1 * 60 / 1_000_000_000 - t0 * 60 / 1_000_000_000)
                 }
-            } else {
-                _ = machine_run(UInt64(seconds * 1e7))
+                if realtime {
+                    while true {
+                        let t = Date().timeIntervalSince(start)
+                        if t >= seconds && (t >= seconds + 5 || enough(result())) { break }
+                        if machine_run(200) == RUN_HALTED { break }
+                    }
+                } else {
+                    _ = machine_run(UInt64(seconds * 1e7))
+                }
+                return result()
             }
-            let wall = Date().timeIntervalSince(start)
-            let w1 = machine_frames_paced(&d1, &s1, &n1)
-            return Result(waits: w1 - w0, drawn: d1 - d0, shown: s1 - s0, waited: Double(n1 - n0) / 1e9, wall: wall,
-                          ran: Double(machine_time_ns() - t0) / 1e9, rounds: g_cpu!.pointee.d.7)
         }
 
         func back(_ words: Int) -> Int { 0x6000 | ((-(words * 2 + 2)) & 0xFF) }
@@ -81,11 +105,11 @@ extension BlueBox {
         /// goes: a frame a refresh, the clock going on as ever.
         @Test func framesFasterThanTheDisplayWaitForTheRefresh() throws {
             let loop = invertRect + button
-            let r = try run(drawSetup + loop + [back(loop.count)])
+            let r = try run(drawSetup + loop + [back(loop.count)]) { $0.waits > 10 }
             #expect(r.waits > 10, "waited \(r.waits) times")
             #expect(r.drawnPerSecond < 70, "\(r.drawnPerSecond) frames a second")
-            #expect(r.drawnPerSecond > 40, "\(r.drawnPerSecond) frames a second")
-            #expect(r.waited > r.wall / 2, "waited \(r.waited) s of \(r.wall)")
+            #expect(Double(r.drawn) / r.own > 40, "\(r.drawn) frames in \(r.own) s of the thread's own")
+            #expect(r.waited > r.cpu, "waited \(r.waited) s, ran \(r.cpu) s of \(r.wall)")
             #expect(abs(r.ran - r.wall) < 0.05, "the clock moved \(r.ran) s in \(r.wall)")
         }
 
@@ -93,14 +117,16 @@ extension BlueBox {
             let loop = invertRect + button
             let r = try run(drawSetup + loop + [back(loop.count)], pacing: false)
             #expect(r.waits == 0)
-            #expect(r.drawnPerSecond > 200, "\(r.drawnPerSecond) frames a second")
-            #expect(Double(r.shown) / r.wall < 62, "\(r.shown) refreshes showed a new frame in \(r.wall) s")
+            #expect(Double(r.drawn) / r.cpu > 200, "\(r.drawn) frames in \(r.cpu) s running")
+            // A new frame shown at most once a tick: in the ticks the run
+            // went through, and the one it began in.
+            #expect(r.shown <= r.ticks + 1, "\(r.shown) refreshes showed a new frame in \(r.ticks) ticks")
         }
 
         /// The program's own stores into the screen are frames too.
         @Test func storesIntoTheScreenWaitForTheRefresh() throws {
             let loop = [0x2078, 0x0824, 0x5290] + button       // MOVE.L ScrnBase,A0; ADDQ.L #1,(A0)
-            let r = try run(drawSetup + loop + [back(loop.count)])
+            let r = try run(drawSetup + loop + [back(loop.count)]) { $0.waits > 10 }
             #expect(r.waits > 10, "waited \(r.waits) times")
             #expect(r.drawnPerSecond < 70, "\(r.drawnPerSecond) frames a second")
         }
@@ -110,10 +136,10 @@ extension BlueBox {
         /// refresh, not once in two.
         @Test func aPollWithinTheFrameDoesNotSplitIt() throws {
             let loop = [0x5287] + button + invertRect + getKeys + invertRect2 // ADDQ.L #1,D7
-            let r = try run(drawSetup + [0x7E00] + loop + [back(loop.count)]) // MOVEQ #0,D7
-            let perSecond = Double(r.rounds) / r.wall
+            let r = try run(drawSetup + [0x7E00] + loop + [back(loop.count)]) { $0.waits > 10 } // MOVEQ #0,D7
             #expect(r.waits > 10, "waited \(r.waits) times")
-            #expect(perSecond > 45 && perSecond < 70, "\(perSecond) rounds a second")
+            #expect(Double(r.rounds) / r.wall < 70, "\(r.rounds) rounds in \(r.wall) s")
+            #expect(Double(r.rounds) / r.own > 45, "\(r.rounds) rounds in \(r.own) s of the thread's own")
         }
 
         /// A frame drawn the same again and again (a pause screen, blinking
@@ -124,12 +150,8 @@ extension BlueBox {
             let tickCount = [0x42A7, 0xA975, 0x201F]
             let paintRect = [0x486D, 0xFF20, 0xA8A2]
             let loop = tickCount + [0x0800, 3, 0x6708] + paintRect + [0x6006, 0x486D, 0xFF20, 0xA8A3] + button
-            var ns0: UInt64 = 0, ns1: UInt64 = 0
-            _ = machine_idle_sleeps(&ns0)
             let r = try run(drawSetup + loop + [back(loop.count)])
-            _ = machine_idle_sleeps(&ns1)
-            let asleep = r.waited + Double(ns1 - ns0) / 1e9
-            #expect(asleep > r.wall / 2, "asleep \(asleep) s of \(r.wall)")
+            #expect(r.waited + r.slept > r.cpu, "asleep \(r.waited + r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// Drawing elsewhere than on the screen isn't a frame shown.
@@ -151,7 +173,7 @@ extension BlueBox {
         /// two ticks) is never held up.
         @Test func framesSlowerThanTheDisplayDoNotWait() throws {
             let loop = invertRect + [0x307C, 2, 0xA03B] + button // Delay(2)
-            let r = try run(drawSetup + loop + [back(loop.count)])
+            let r = try run(drawSetup + loop + [back(loop.count)]) { $0.drawn > 5 }
             #expect(r.drawn > 5, "drew \(r.drawn) frames")
             #expect(r.waits == 0, "waited \(r.waits) times")
         }

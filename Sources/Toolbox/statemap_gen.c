@@ -2543,7 +2543,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/asp.c", "asp_open_at.r", 4696, 0, 0xb189eec4adf625fe },
     { "Toolbox/asp.c", "asp_status_at.r", 4696, 0, 0xb189eec4adf625fe },
     { "Toolbox/asp.c", "asp_write.r", 4696, 0, 0xb189eec4adf625fe },
+    { "Toolbox/asp.c", "held", 64, 0, 0x497fd1d9fdad4861 },
     { "Toolbox/asp.c", "incoming.pkts", 4624, 0, 0x102c2b3c0e1ca209 },
+    { "Toolbox/asp.c", "nheld", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/asp.c", "opening", 8, 3, 0x9acf6e378cbbf9f5 },
     { "Toolbox/carbon16.c", "next_source", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/carbon16.c", "pci_power_off_disabled", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/carbon16.c", "power_devices", 448, 56, 0xdebd4170b7113012 },
@@ -4392,7 +4395,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2128;
+const unsigned hb_nstatics = 2131;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -4807,6 +4810,7 @@ const char *const hb_shape_lines[] = {
     "0aac4e8e317d1876\tS\t8\tcls@0x00=4984645b460455b1;handler@0x04=4984645b460455b1",
     "0ace14ad15312a81\tA\t370\t71afa73e9abbc280",
     "0ad6931751ecd147\tA\t2\t7579d81a04189ef3",
+    "0aea542a9cc51cbd\tS\t16\tskt@0x00=71afa73e9abbc280;rskt@0x01=71afa73e9abbc280;node@0x04=4984645b460455b1;tid@0x08=6fce0cd82d5f48e1;user@0x0c=4984645b460455b1",
     "0aeb6e1fb5295936\tS\t1112\tpath@0x00=aed46b2759dc8470;spec@0x0400=7de72d861ab4dbba;vref@0x0446=7579d81a04189ef3;terms@0x0448=8dbfb6573d3201ca;nterms@0x0450=b34e18f570e7c710;total@0x0454=4984645b460455b1",
     "0b00428ce407a297\tA\t22\t71afa73e9abbc280",
     "0b5982700e984ee2\tS\t4136\trec@0x00=4984645b460455b1;buf@0x04=4984645b460455b1;read_proc@0x08=4984645b460455b1;comm_proc@0x0c=4984645b460455b1;refcon@0x10=4984645b460455b1;out@0x14=f77d1ea710fe090a",
@@ -5202,6 +5206,7 @@ const char *const hb_shape_lines[] = {
     "491e56d06e52933a\tA\t64\tfb7deeb299a420e1",
     "49471dda63ba7744\tS\t96\tused@0x00=a6aba2e36699f918;nitems@0x04=b34e18f570e7c710;items@0x08=691ccaf9f7256152;send_proc@0x10=4984645b460455b1;send_refcon@0x14=4984645b460455b1;origin@0x18=4984645b460455b1;mouse@0x1c=4984645b460455b1;pinned@0x20=4984645b460455b1;mods@0x24=6fce0cd82d5f48e1;down_mods@0x26=6fce0cd82d5f48e1;up_mods@0x28=6fce0cd82d5f48e1;attributes@0x2c=4984645b460455b1;hilite@0x30=a6aba2e36699f918;hilite_port@0x34=4984645b460455b1;hilite_rgn@0x38=7abe696869bd4539;drop_folder@0x58=3f8fbaebd5612a91",
     "49749623e9f3bbf1\tS\t1152\tused@0x00=a6aba2e36699f918;dec@0x08=fe50020506a1dfba;format@0x10=67088891868cd6fe;palette@0x38=70af6b0752e0f4db;frame@0x0438=9fd7d7c6b4c5d1e4;port@0x0440=4984645b460455b1;src@0x0444=af71dbb3906120f5;matrix@0x044c=90a6a156b9e21623;has_matrix@0x0470=a6aba2e36699f918;mask@0x0474=4984645b460455b1;data_size@0x0478=b34e18f570e7c710;effect@0x047c=a6aba2e36699f918",
+    "497fd1d9fdad4861\tA\t4\t0aea542a9cc51cbd",
     "4984645b460455b1\tB\tunsigned int\t4\tDW_ATE_unsigned",
     "49a6542a1735e7e4\tA\t96\t865610ea00a62d2a",
     "49b95150c21d096a\tS\t103\tused@0x00=a6aba2e36699f918;part@0x01=8880af917193eb38",
@@ -6372,4 +6377,4 @@ const char *const hb_shape_lines[] = {
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
-const unsigned hb_nshape_lines = 1646;
+const unsigned hb_nshape_lines = 1648;

@@ -304,34 +304,40 @@ extension BlueBox {
             let s = present_surface_new(Unmanaged.passUnretained(layer).toOpaque())
             defer { present_surface_free(s) }
             present_surface_set(s, 0, 0, 64, 64, 64, 64)
-            for _ in 0..<5 {
-                present_vsync(60)
-                usleep(5000)
-            }
-            #expect(present_live())
             final class Flag: @unchecked Sendable { var stop = false }
             let flag = Flag()
             let ticker = DispatchSemaphore(value: 0)
-            Thread.detachNewThread {
+            // The display link's thread, at the QoS of the presenter's.
+            let link = Thread {
                 while !flag.stop {
                     present_vsync(60)
                     usleep(16_000)
                 }
                 ticker.signal()
             }
+            link.qualityOfService = .userInteractive
+            link.start()
+            let deadline = Date().addingTimeInterval(2)
+            while !present_live() && Date() < deadline { usleep(1000) }
+            #expect(present_live())
             let seq = present_vsync_seq()
-            let t0 = present_now_ns()
-            _ = machine_pace_wait_vsync(seq + 1)
-            let waited = present_now_ns() - t0
+            let waited = onMachineThread { () -> UInt64 in
+                let t0 = present_now_ns()
+                _ = machine_pace_wait_vsync(seq + 1)
+                return present_now_ns() - t0
+            }
             #expect(present_read_done(seq + 1))
             #expect(waited < 40_000_000, "waited \(waited) ns")
             flag.stop = true
             ticker.wait()
             usleep(60_000)
             #expect(!present_live(), "no refreshes: the wall clock")
-            let t1 = present_now_ns()
-            _ = machine_pace_wait_vsync(present_vsync_seq() + 5)
-            #expect(present_now_ns() - t1 < 40_000_000)
+            let waited2 = onMachineThread { () -> UInt64 in
+                let t1 = present_now_ns()
+                _ = machine_pace_wait_vsync(present_vsync_seq() + 5)
+                return present_now_ns() - t1
+            }
+            #expect(waited2 < 40_000_000, "waited \(waited2) ns")
             // Hidden: not live either.
             present_vsync(60)
             present_surface_set_visible(s, false)
@@ -347,17 +353,12 @@ extension BlueBox {
         @Test func cpuRefreshesPaceTheProgram() throws {
             launchTestApp()
             _ = initToolbox()
-            for _ in 0..<3 {
-                present_cpu_refresh_done(present_cpu_refresh_begin(), true)
-                usleep(5000)
-            }
-            #expect(present_live())
             // A refresh begun and not yet read holds a program waiting for it.
             final class Box: @unchecked Sendable { var waited: UInt64 = 0; var readAt: UInt64 = 0 }
             let box = Box()
-            let target = present_vsync_seq() + 1
             let done = DispatchSemaphore(value: 0)
-            Thread.detachNewThread {
+            // The host's refresh, on the display link's thread.
+            let link = Thread {
                 usleep(4000)
                 let seq = present_cpu_refresh_begin()
                 usleep(6000) // the rows converted
@@ -365,19 +366,35 @@ extension BlueBox {
                 present_cpu_refresh_done(seq, true)
                 done.signal()
             }
-            let t0 = present_now_ns()
-            _ = machine_pace_wait_vsync(target)
-            let t1 = present_now_ns()
+            link.qualityOfService = .userInteractive
+            // Refreshes that came lately and were seen: live (if the
+            // machine's thread is kept waiting 50 ms after them, not).
+            let (live, target, t0, t1) = onMachineThread { () -> (Bool, UInt64, UInt64, UInt64) in
+                for _ in 0..<3 {
+                    present_cpu_refresh_done(present_cpu_refresh_begin(), true)
+                    usleep(5000)
+                }
+                let live = present_live(), target = present_vsync_seq() + 1
+                link.start()
+                let t0 = present_now_ns()
+                _ = machine_pace_wait_vsync(target)
+                return (live, target, t0, present_now_ns())
+            }
+            #expect(live)
             done.wait()
             #expect(present_read_done(target))
             #expect(t1 >= box.readAt, "the wait ended before the read")
             #expect(t1 - t0 < 30_000_000, "waited \(t1 - t0) ns")
             // Nothing seen: not live, and the next wait is the wall clock's.
-            present_cpu_refresh_done(present_cpu_refresh_begin(), false)
-            #expect(!present_live())
             // Seen again, then the refreshes stop: the wall clock after 50 ms.
-            present_cpu_refresh_done(present_cpu_refresh_begin(), true)
-            #expect(present_live())
+            let (unseen, seen) = onMachineThread { () -> (Bool, Bool) in
+                present_cpu_refresh_done(present_cpu_refresh_begin(), false)
+                let unseen = present_live()
+                present_cpu_refresh_done(present_cpu_refresh_begin(), true)
+                return (unseen, present_live())
+            }
+            #expect(!unseen)
+            #expect(seen)
             usleep(60_000)
             #expect(!present_live())
         }

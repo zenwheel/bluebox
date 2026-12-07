@@ -50,12 +50,33 @@ struct asp_session {
 
 static uint32_t user_bytes(int fn, int b1, int word) { return (uint32_t)fn << 24 | (uint32_t)(b1 & 0xFF) << 16 | (uint16_t)word; }
 
+/* The session being opened, and the server's requests that came with its
+ * OpenSess reply: a server may tickle and send an attention straight
+ * after, and one poll can take all three before the reply's session ID
+ * is known.  They are answered once it is (ATP has marked them seen, so
+ * the server's retries would be dropped).  Data-less requests only:
+ * WriteContinue needs a write, which an opening session hasn't made. */
+static asp_session *opening;
+typedef struct {
+    uint8_t skt, rskt;
+    at_peer node;
+    uint16_t tid;
+    uint32_t user;
+} held_request;
+static held_request held[4];
+static int nheld;
+
 /* Requests from the server to our WSS. */
 static void incoming(void *ctx, uint8_t skt, at_peer node, uint8_t rskt, uint16_t tid, uint32_t user,
                      const uint8_t *data, int len)
 {
     asp_session *s = ctx;
     int fn = (int)(user >> 24), sid = (int)(user >> 16 & 0xFF);
+    if (s == opening) {
+        if (at_same_peer(node, s->node) && nheld < (int)(sizeof held / sizeof held[0]))
+            held[nheld++] = (held_request){ skt, rskt, node, tid, user };
+        return;
+    }
     if (!at_same_peer(node, s->node) || sid != s->sid)
         return;
     static uint8_t pkts[8][ATP_PKT];
@@ -146,8 +167,11 @@ asp_session *asp_open_at(at_peer node, uint8_t sls, int interval_ms, int tries, 
         return NULL;
     }
     static atp_reply r;
+    opening = s;
+    nheld = 0;
     int16_t e = atp_host_request(s->wss, node, sls, user_bytes(OPEN_SESS, s->wss, ASP_VERSION), NULL, 0, true, 1,
                                  interval_ms, tries, &r);
+    opening = NULL;
     int16_t spe = e == noErr ? (int16_t)(r.user[0] & 0xFFFF) : e;
     if (spe != noErr) {
         *err = spe;
@@ -159,6 +183,9 @@ asp_session *asp_open_at(at_peer node, uint8_t sls, int interval_ms, int tries, 
     s->sid = (uint8_t)(r.user[0] >> 16);
     s->open = true;
     *err = noErr;
+    for (int i = 0; i < nheld; i++)
+        incoming(s, held[i].skt, held[i].node, held[i].rskt, held[i].tid, held[i].user, NULL, 0);
+    nheld = 0;
     return s;
 }
 

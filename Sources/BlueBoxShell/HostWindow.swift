@@ -859,6 +859,16 @@ nonisolated(unsafe) var launchDocumentsSent = false
     while !machine_halted() { _ = machine_run(1_000_000) }
 }
 
+/// The emulator thread, at the user-interactive QoS of the main thread and
+/// the presenter's: a thread detached at the default QoS, on a host busy
+/// with other work, waited tens of milliseconds at a time for a core, so
+/// frames paced to the refresh, idle.c's wakes and sound refills came late.
+func startMachineThread(_ body: @escaping @Sendable () -> Void) {
+    let t = Thread(block: body)
+    t.qualityOfService = .userInteractive
+    t.start()
+}
+
 final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     let title: String
     var window: NSWindow!
@@ -935,7 +945,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         Suspender.shared.listen()
 
         // Run the machine off the main thread.
-        Thread.detachNewThread(emulatorBody)
+        startMachineThread(emulatorBody)
         // Scripted input from its own thread, with wall-clock pauses, as
         // in rootless mode.
         let script = self.script

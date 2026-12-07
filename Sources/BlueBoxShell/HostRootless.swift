@@ -587,7 +587,7 @@ final class TransientView: NSView {
         // Manager's outline would show only where it crosses a window.
         machine_set_live_window_drag(true)
         let script = self.script
-        Thread.detachNewThread(emulatorBody)
+        startMachineThread(emulatorBody)
         if !script.isEmpty {
             // Scripted input from its own thread, with wall-clock pauses
             // (the emulator thread sleeps while the app waits for events).

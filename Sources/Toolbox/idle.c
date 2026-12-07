@@ -341,6 +341,7 @@ static uint64_t int_68k, int_ppc; /* instructions that work ran */
 static uint64_t int_68k0, int_ppc0;
 static uint64_t sleeps, slept_ns;
 static uint64_t run_sleeps, run_ns; /* this wait's */
+BB_HOST static uint64_t asked_ns; /* what the sleeps were asked to take (the host may wake later) */
 BB_HOST static int enabled = -1; /* the run's environment */
 
 uint64_t trap_icount_passed(void);
@@ -1119,6 +1120,7 @@ static void idle_sleep(void)
     }
     if (until <= now)
         return;
+    asked_ns += until - now;
     ev_idle_sleep(until - now);
     uint64_t slept = machine_time_ns() - now;
     /* Said once the wait has gone on a tenth of a second: a loop that
@@ -1500,6 +1502,8 @@ uint64_t machine_idle_sleeps(uint64_t *ns)
         *ns = slept_ns;
     return sleeps;
 }
+
+uint64_t machine_idle_asked_ns(void) { return asked_ns; }
 
 void machine_set_idle_sleep(bool allowed) { enabled = allowed; }
 

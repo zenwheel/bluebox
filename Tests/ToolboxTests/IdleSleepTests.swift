@@ -12,8 +12,11 @@ extension BlueBox {
     /// loop that counts, draws or calls the Toolbox for work never does.
     @Suite struct IdleSleep {
         /// Launch a one-segment application whose code is `body` (words),
-        /// on the wall clock; run it for `seconds`; the sleeps it let the
-        /// host take and the time they took.
+        /// on the wall clock; run it for `seconds` (onMachineThread), and on
+        /// (up to five seconds more) until it has let the host sleep `want`
+        /// times; the sleeps it let the host take, the time they took and
+        /// the time they were asked to take, and the time the thread ran
+        /// (its CPU clock's: the host may keep it waiting for a core).
         /// With `host`, a host is attached (a window, not --realtime): the
         /// instructions don't move on while the thread sleeps.  `chunk` is
         /// how many instructions each machine_run call is given.  Frame
@@ -22,7 +25,8 @@ extension BlueBox {
         /// idle.c's waits alone.  With nothing to serve the host sleeps to
         /// the next tick, some 18 times in 0.3 s.
         func run(_ body: [Int], seconds: Double = 0.3, depth: Int32 = 1, host: Bool = false, chunk: UInt64 = 200,
-                 setup: () -> Void = {}) throws -> (sleeps: UInt64, slept: Double, halted: Bool, wall: Double) {
+                 sleeps want: UInt64 = 0, setup: () -> Void = {}) throws
+            -> (sleeps: UInt64, slept: Double, halted: Bool, wall: Double, cpu: Double, asked: Double) {
             machine_set_screen_depth(depth)
             defer { machine_set_screen_depth(1) }
             bootMachine()
@@ -51,18 +55,23 @@ extension BlueBox {
             defer { if host { machine_attach_host(false) } }
             setup()
             var ns0: UInt64 = 0, ns1: UInt64 = 0
-            let sleeps0 = machine_idle_sleeps(&ns0)
-            let start = Date()
-            var halted = false
-            while Date().timeIntervalSince(start) < seconds {
-                if machine_run(chunk) == RUN_HALTED {
-                    halted = true
-                    break
+            let sleeps0 = machine_idle_sleeps(&ns0), asked0 = machine_idle_asked_ns()
+            let (halted, wall, cpu) = onMachineThread { () -> (Bool, Double, Double) in
+                let start = Date(), cpu0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                var halted = false
+                while true {
+                    let t = Date().timeIntervalSince(start)
+                    if t >= seconds && (machine_idle_sleeps(nil) - sleeps0 >= want || t >= seconds + 5) { break }
+                    if machine_run(chunk) == RUN_HALTED {
+                        halted = true
+                        break
+                    }
                 }
+                return (halted, Date().timeIntervalSince(start),
+                        Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu0) / 1e9)
             }
-            let wall = Date().timeIntervalSince(start)
             let sleeps = machine_idle_sleeps(&ns1) - sleeps0
-            return (sleeps, Double(ns1 - ns0) / 1e9, halted, wall)
+            return (sleeps, Double(ns1 - ns0) / 1e9, halted, wall, cpu, Double(machine_idle_asked_ns() - asked0) / 1e9)
         }
 
         /// BRA.S back to the loop's first word, from after `words` words.
@@ -76,10 +85,10 @@ extension BlueBox {
 
         @Test func aLoopOfPollsLetsTheHostSleep() throws {
             let loop = tickCount + button + eventAvail
-            let r = try run(loop + [back(loop.count)])
+            let r = try run(loop + [back(loop.count)], sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
-            #expect(r.slept > r.wall / 2, "slept \(r.slept) s of \(r.wall)")
+            #expect(r.slept > r.cpu, "asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// A --realtime run's Delay waits on the wall clock, as a window's
@@ -116,7 +125,7 @@ extension BlueBox {
             let r = try run(body, seconds: 3)
             #expect(r.halted)
             #expect(r.wall > 0.4 && r.wall < 1.5, "30 ticks took \(r.wall) s")
-            #expect(r.sleeps > 10 && r.slept > r.wall / 2, "slept \(r.sleeps) times, \(r.slept) s of \(r.wall)")
+            #expect(r.sleeps > 10 && r.slept > r.cpu, "slept \(r.sleeps) times, asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// A count kept in a register: how often the loop goes round shows.
@@ -152,7 +161,7 @@ extension BlueBox {
         @Test func aRectSetTheSameAgainLetsTheHostSleep() throws {
             let setRect = [0x486D, 0xFFF0, 0x4267, 0x4267, 0x3F3C, 0x0010, 0x3F3C, 0x0010, 0xA8A7]
             let loop = setRect + button
-            let r = try run(loop + [back(loop.count)])
+            let r = try run(loop + [back(loop.count)], sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -160,7 +169,7 @@ extension BlueBox {
             let loop = [0x2B7C, 0x0010, 0x0020, 0xFFF0,       // MOVE.L #$00100020,-16(A5)
                         0x486D, 0xFFF0, 0xA871]               // GlobalToLocal(-16(A5))
                 + button
-            let r = try run(drawSetup + loop + [back(loop.count)])
+            let r = try run(drawSetup + loop + [back(loop.count)], sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -173,7 +182,7 @@ extension BlueBox {
                         0x588F,                               // ADDQ.L #4,SP
                         back(6)]                              // BRA.S loop
                 + button + [0x4E75]                           // sub: Button; RTS
-            let r = try run(body)
+            let r = try run(body, sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
@@ -186,7 +195,7 @@ extension BlueBox {
         /// keyboard read and a bit of it tested, which only answers.
         @Test func testingAKeyBitLetsTheHostSleep() throws {
             let loop = keys + button
-            let r = try run(loop + [back(loop.count)])
+            let r = try run(loop + [back(loop.count)], sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
@@ -219,18 +228,18 @@ extension BlueBox {
         /// A pause screen drawn again and again, the same each time.
         @Test func drawingTheSameFrameAgainLetsTheHostSleep() throws {
             let loop = paintRect + button
-            let r = try run(drawSetup + loop + [back(loop.count)])
+            let r = try run(drawSetup + loop + [back(loop.count)], sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
-            #expect(r.slept > r.wall / 2, "slept \(r.slept) s of \(r.wall)")
+            #expect(r.slept > r.cpu, "asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         @Test func copyingTheSameFrameAgainLetsTheHostSleep() throws {
             let loop = copyBits + eventAvailLow
-            let r = try run(drawSetup + loop + [back(loop.count)], depth: 8)
+            let r = try run(drawSetup + loop + [back(loop.count)], depth: 8, sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
-            #expect(r.slept > r.wall / 2, "slept \(r.slept) s of \(r.wall)")
+            #expect(r.slept > r.cpu, "asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// Frames that differ: the rect moving along (its place kept in
@@ -259,10 +268,10 @@ extension BlueBox {
         @Test func aFrameBlinkingByTheClockLetsTheHostSleep() throws {
             // TickCount; BTST #3,D0; BEQ.S erase; PaintRect; BRA.S on; erase: EraseRect; on: Button
             let loop = tickCount + [0x0800, 3, 0x6708] + paintRect + [0x6006, 0x486D, 0xFF20, 0xA8A3] + button
-            let r = try run(drawSetup + loop + [back(loop.count)], seconds: 0.5)
+            let r = try run(drawSetup + loop + [back(loop.count)], seconds: 0.5, sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
-            #expect(r.slept > r.wall / 2, "slept \(r.slept) s of \(r.wall)")
+            #expect(r.slept > r.cpu, "asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// The program's own stores into the screen are pixels too: a frame
@@ -270,7 +279,7 @@ extension BlueBox {
         /// keeps there is.
         @Test func theSameFrameStoredOnTheScreenLetsTheHostSleep() throws {
             let loop = [0x2078, 0x0824, 0x20BC, 0xFFFF, 0xFFFF, 0x217C, 0x00FF, 0x00FF, 0x0040] + button
-            let r = try run(drawSetup + loop + [back(loop.count)]) // MOVE.L ScrnBase,A0; two longs stored
+            let r = try run(drawSetup + loop + [back(loop.count)], sleeps: 9) // MOVE.L ScrnBase,A0; two longs stored
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -289,13 +298,13 @@ extension BlueBox {
 
         @Test func theSameColoursSetAgainLetTheHostSleep() throws {
             let loop = setEntries(0xFF00) + button + setEntries(0xFF00) + button
-            let r = try run(drawSetup + specs + loop + [back(loop.count)], depth: 8)
+            let r = try run(drawSetup + specs + loop + [back(loop.count)], depth: 8, sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
         @Test func twoColoursInTurnLetTheHostSleep() throws {
             let loop = setEntries(0xFF00) + button + setEntries(0xFF08) + button
-            let r = try run(drawSetup + specs + loop + [back(loop.count)], depth: 8)
+            let r = try run(drawSetup + specs + loop + [back(loop.count)], depth: 8, sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -310,7 +319,7 @@ extension BlueBox {
         @Test func aWaitAfterWorkIsStillFound() throws {
             let body = [0x3B7C, 3000, 0xFF10] + button + [0x536D, 0xFF10, 0x66F4] // 3000 times: Button, SUBQ.W #1; then
                 + button + [back(button.count)]                                      // Button for ever
-            let r = try run(body, seconds: 0.5)
+            let r = try run(body, seconds: 0.5, sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -347,7 +356,7 @@ extension BlueBox {
         /// the heap growing, work.
         @Test func aHandleMadeAndDisposedOfLetsTheHostSleep() throws {
             let loop = [0x7010, 0xA122, 0xA023] + button // MOVEQ #16,D0; _NewHandle; _DisposeHandle
-            let r = try run(loop + [back(loop.count)])
+            let r = try run(loop + [back(loop.count)], sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -363,7 +372,7 @@ extension BlueBox {
             let loop = [0x303C, 29999,                  // MOVE.W #29999,D0
                         0x51C8, 0xFFFE]                 // DBRA D0,*
                 + button
-            let r = try run(loop + [back(loop.count)], seconds: 0.5)
+            let r = try run(loop + [back(loop.count)], seconds: 0.5, sleeps: 11)
             #expect(r.sleeps > 10, "slept \(r.sleeps) times")
         }
 
@@ -383,20 +392,14 @@ extension BlueBox {
         /// Its windows unseen (machine_set_host_visibility), the machine uses
         /// a tenth of the host's time; the clock goes on all the same.
         @Test func anUnseenMachineIsThrottledAndKeepsTime() throws {
-            func cpu() -> Double {
-                var ts = timespec()
-                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)
-                return Double(ts.tv_sec) + Double(ts.tv_nsec) / 1e9
-            }
             let loop = [0xD081, 0xE388, 0x5281]         // a computation, never idle
-            var c0 = 0.0, ticks0: UInt32 = 0
+            var ticks0: UInt32 = 0
             let r = try run(loop + [back(loop.count)], seconds: 0.6, host: true, chunk: 50000) {
                 machine_set_host_visibility(2)
                 machine_advance_ticks()
                 ticks0 = rd32(UInt32(LM_Ticks))
-                c0 = cpu()
             }
-            let used = cpu() - c0
+            let used = r.cpu
             machine_set_host_visibility(0)
             let ticks = rd32(UInt32(LM_Ticks)) - ticks0
             #expect(!r.halted)
@@ -418,7 +421,7 @@ extension BlueBox {
         /// The same regions worked out again each time: nothing new.
         @Test func regionMathTheSameEachTimeLetsTheHostSleep() throws {
             let loop = regionMath + button
-            let r = try run(twoRegions + loop + [back(loop.count)])
+            let r = try run(twoRegions + loop + [back(loop.count)], sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
@@ -436,7 +439,7 @@ extension BlueBox {
 
         @Test func aRegionMadeAndDisposedOfLetsTheHostSleep() throws {
             let loop = [0x42A7, 0xA8D8, 0xA8D9] + button // NewRgn; DisposeRgn
-            let r = try run(loop + [back(loop.count)])
+            let r = try run(loop + [back(loop.count)], sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -444,7 +447,7 @@ extension BlueBox {
         /// CurResFile and UseResFile round each call).
         @Test func theSameResourceFileUsedAgainLetsTheHostSleep() throws {
             let loop = [0x4267, 0xA994, 0xA998] + button // UseResFile(CurResFile())
-            let r = try run(loop + [back(loop.count)])
+            let r = try run(loop + [back(loop.count)], sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -452,7 +455,7 @@ extension BlueBox {
         /// watches it for a move between its picks).
         @Test func aMouseThatStaysPutLetsTheHostSleep() throws {
             let loop = [0x486D, 0xFFF0, 0xA972]         // GetMouse(-16(A5))
-            let r = try run(drawSetup + loop + [back(loop.count)])
+            let r = try run(drawSetup + loop + [back(loop.count)], sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
@@ -466,7 +469,7 @@ extension BlueBox {
                          0x2149, 0x0006]                           // MOVE.L A1,tmAddr(A0)
             let loop = [0x206D, 0xFFA0, 0xA059, 0xA058,            // MOVEA.L -96(A5),A0; _RmvTime; _InsTime
                         0x203C, 0, 1000, 0xA05A] + button          // MOVE.L #1000,D0; _PrimeTime
-            let r = try run(setup + loop + [back(loop.count)])
+            let r = try run(setup + loop + [back(loop.count)], sleeps: 9)
             #expect(!r.halted)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
@@ -482,7 +485,7 @@ extension BlueBox {
 
         @Test func manyStoresTheSameLetTheHostSleep() throws {
             let loop = manyStores + button
-            let r = try run(block + loop + [back(loop.count)])
+            let r = try run(block + loop + [back(loop.count)], sleeps: 9)
             #expect(r.sleeps > 8, "slept \(r.sleeps) times")
         }
 
@@ -504,9 +507,9 @@ extension BlueBox {
         /// states seen again, nothing new.
         @Test func aLoopGoingRoundInManyStatesLetsTheHostSleep() throws {
             let loop = [0x5247, 0x0247, 0x000F] + tickCount + [0x2C00] + button + eventAvail // ADDQ.W #1,D7; ANDI.W #15,D7; ...; MOVE.L D0,D6
-            let r = try run(loop + [back(loop.count)], seconds: 0.5)
+            let r = try run(loop + [back(loop.count)], seconds: 0.5, sleeps: 9)
             #expect(!r.halted)
-            #expect(r.sleeps > 8 && r.slept > r.wall / 2, "slept \(r.sleeps) times, \(r.slept) s of \(r.wall)")
+            #expect(r.sleeps > 8 && r.slept > r.cpu, "slept \(r.sleeps) times, asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// ... but two frames drawn in turn by a phase in a register are a
@@ -524,8 +527,8 @@ extension BlueBox {
                            0x42A7, 0xA924, 0x588F,             // CLR.L -(SP); _FrontWindow; ADDQ.L #4,SP
                            0x51C9, 0xFFF8]                     // DBRA D1,*-6
             let loop = queries + button
-            let r = try run(loop + [back(loop.count)], seconds: 0.5)
-            #expect(r.sleeps > 8 && r.slept > r.wall / 2, "slept \(r.sleeps) times, \(r.slept) s of \(r.wall)")
+            let r = try run(loop + [back(loop.count)], seconds: 0.5, sleeps: 9)
+            #expect(r.sleeps > 8 && r.slept > r.cpu, "slept \(r.sleeps) times, asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// A place the loop sets one way and puts back as it was before the
@@ -533,8 +536,8 @@ extension BlueBox {
         @Test func aPlacePutBackAsItWasLetsTheHostSleep() throws {
             // TickCount; BTST #0,D0; BEQ.S on; MOVE.W #1,-8(A5); CLR.W -8(A5); on: Button
             let loop = tickCount + [0x0800, 0, 0x670A, 0x3B7C, 1, 0xFFF8, 0x426D, 0xFFF8] + button
-            let r = try run(loop + [back(loop.count)], seconds: 0.5)
-            #expect(r.sleeps > 8 && r.slept > r.wall / 2, "slept \(r.sleeps) times, \(r.slept) s of \(r.wall)")
+            let r = try run(loop + [back(loop.count)], seconds: 0.5, sleeps: 9)
+            #expect(r.sleeps > 8 && r.slept > r.cpu, "slept \(r.sleeps) times, asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
         }
 
         /// With nothing at interrupt time to keep up with, the host sleeps
@@ -542,8 +545,8 @@ extension BlueBox {
         /// times a second at its main screen).
         @Test func aWaitWithNothingToServeSleepsToTheTick() throws {
             let loop = tickCount + button
-            let r = try run(loop + [back(loop.count)], seconds: 0.5)
-            #expect(r.sleeps > 8 && r.slept > r.wall / 2, "slept \(r.sleeps) times, \(r.slept) s of \(r.wall)")
+            let r = try run(loop + [back(loop.count)], seconds: 0.5, sleeps: 9)
+            #expect(r.sleeps > 8 && r.slept > r.cpu, "slept \(r.sleeps) times, asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
             #expect(r.slept / Double(max(r.sleeps, 1)) > 0.008, "slept \(r.sleeps) times, \(r.slept) s")
         }
 
@@ -561,7 +564,7 @@ extension BlueBox {
             defer { machine_set_sound_handler(nil, nil) }
             var chan: UInt32 = 0, refills: UInt32 = 0
             let loop = tickCount + button
-            let r = try run(loop + [back(loop.count)], seconds: 0.6) {
+            let r = try run(loop + [back(loop.count)], seconds: 0.6, sleeps: 21) {
                 let chanp = tb_NewPtr(4, false, true)
                 #expect(tb_SndNewChannel(chanp, 5, 0, 0) == 0)
                 chan = rd32(chanp)
@@ -587,8 +590,11 @@ extension BlueBox {
             }
             defer { _ = tb_SndDisposeChannel(chan, 1) }
             #expect(!r.halted)
-            #expect(r.sleeps > 20 && r.slept > r.wall / 2, "slept \(r.sleeps) times, \(r.slept) s of \(r.wall)")
-            #expect(r.slept / Double(max(r.sleeps, 1)) < 0.006, "slept \(r.sleeps) times, \(r.slept) s")
+            #expect(r.sleeps > 20 && r.slept > r.cpu, "slept \(r.sleeps) times, asleep \(r.slept) s, running \(r.cpu) s of \(r.wall)")
+            // What the sleeps asked for: the host wakes a timer's thread
+            // later, by half as long again (its leeway) and more while it is
+            // busy, which is the host's, not something to keep up with here.
+            #expect(r.asked / Double(max(r.sleeps, 1)) < 0.005, "slept \(r.sleeps) times, \(r.asked) s asked for")
             #expect(Double(Self.played) >= 22050 * r.wall, "played \(Self.played) frames in \(r.wall) s")
             #expect(rd32(refills) * 441 + 882 >= UInt32(Self.played), "\(rd32(refills)) refills for \(Self.played) frames")
         }

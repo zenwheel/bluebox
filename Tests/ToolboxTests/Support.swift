@@ -155,6 +155,36 @@ nonisolated(unsafe) var testDiskPath = testDisk
 /// don't take part in the tests' networks.
 let testLToUDPPort = UInt16(20000 + Int(getpid()) % 20000)
 
+/// The machine run on the wall clock from a thread of its own at the
+/// user-interactive QoS, as the app runs it (HostWindow, HostRootless): at
+/// the default QoS of the test's own thread, a busy host (other test runs
+/// beside this one) leaves it waiting for a core for tens of milliseconds
+/// at a time, and what a test times on the wall clock is the host's
+/// scheduling.  The test's thread waits meanwhile; `body` must not record
+/// issues (they belong to the test's task).
+func onMachineThread<T>(_ body: () -> T) -> T {
+    withoutActuallyEscaping(body) { body in
+        let box = MachineThreadBox(body)
+        let t = Thread { box.run() }
+        t.qualityOfService = .userInteractive
+        t.start()
+        box.done.wait()
+        return box.result!
+    }
+}
+
+private final class MachineThreadBox<T>: @unchecked Sendable {
+    var body: (() -> T)?
+    var result: T?
+    let done = DispatchSemaphore(value: 0)
+    init(_ body: @escaping () -> T) { self.body = body }
+    func run() {
+        result = body!()
+        body = nil // let go of it before the caller's withoutActuallyEscaping ends
+        done.signal()
+    }
+}
+
 func bootMachine() {
     #expect(machine_set_ltoudp(":\(testLToUDPPort)"))
     machine_reset_clock() // an earlier test's SetDateTime does not carry over
