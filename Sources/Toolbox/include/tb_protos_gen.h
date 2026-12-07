@@ -142,6 +142,7 @@ int32_t tb_ApplyThemeBackground(uint32_t kind, gaddr bounds, uint32_t state, int
 int8_t tb_AreFloatingWindowsVisible(void);
 int16_t tb_AttachVBL(int16_t theSlot);
 int16_t tb_AutoEmbedControl(gaddr control, gaddr window);
+void tb_AutoPositionWindow(gaddr window, int8_t where, int8_t horizontal, int8_t vertical);
 int32_t tb_AutoSizeDataBrowserListViewColumns(gaddr browser);
 int16_t tb_AutoSizeDialog(gaddr dialog);
 void tb_AutoSleepControl(int8_t enableSleep);
@@ -318,6 +319,7 @@ int8_t tb_CheckEventQueueForUserCancel(int32_t reserved);
 void tb_CheckItem(gaddr mh, int16_t item, int8_t cflag);
 void tb_CheckQuickTimeRegistration(gaddr registrationKey, int32_t flags);
 int8_t tb_CheckUpdate(gaddr ev);
+int8_t tb_CheckWindow(gaddr window, int8_t where, int8_t entirely);
 void tb_ChooseMovieClock(int32_t m, int32_t flags);
 int16_t tb_ClearAppleMenuItems(int32_t reserved);
 void tb_ClearIntlResourceCache(void);

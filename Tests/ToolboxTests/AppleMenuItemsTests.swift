@@ -170,37 +170,101 @@ extension BlueBox {
             tb_CloseDeskAcc(rn)
             #expect(tb_FrontWindow() != w)
         }
-        @Test func notePadFileKeepsEightPages() {
+        /// The resources of a fork, by type and ID.
+        func resources(_ fork: [UInt8]) -> [String: [UInt8]] {
+            var idx = rsrc_index()
+            var err = [CChar](repeating: 0, count: 128)
+            guard rsrc_parse(fork, fork.count, &idx, &err, err.count) else { return [:] }
+            defer { rsrc_index_free(&idx) }
+            var out: [String: [UInt8]] = [:]
+            fork.withUnsafeBufferPointer { f in
+                for i in 0..<idx.count {
+                    var e = idx.entries[i]
+                    let t = String(decoding: withUnsafeBytes(of: e.type.bigEndian) { Array($0) }, as: UTF8.self)
+                    let p = rsrc_data(f.baseAddress, &idx, &e)!
+                    out["\(t) \(e.id)"] = Array(UnsafeBufferPointer(start: p, count: Int(e.data_len)))
+                }
+            }
+            return out
+        }
+
+        func be16(_ b: [UInt8], _ at: Int) -> Int { Int(Int16(bitPattern: UInt16(b[at]) << 8 | UInt16(b[at + 1]))) }
+
+        /// Note Pad File as System 7.5's Note Pad keeps it (read from one
+        /// it wrote): each note a 'TEXT' resource from 1, none for an empty
+        /// one, 'pref' 128 (146 bytes: 3, the font and size, the number of
+        /// notes, the selection at 12, the window at 136, the note shown
+        /// from 1 at 144) and eight 256-byte pages in the data fork for
+        /// older Note Pads.  The older files read too.
+        @Test func notePadFileIsNotePad75s() {
             let d = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
             defer { d.deallocate() }
             notepad_blank(d)
-            #expect(d.pointee.pages == 8)
+            #expect(d.pointee.pages == 8 && d.pointee.font == 3 && d.pointee.size == 12)
             let texts = ["First page", "", "Third\rpage"]
             for (i, t) in texts.enumerated() { notepad_set_page(d, Int32(i), t, t.utf8.count) }
+            notepad_set_page(d, 9, "tenth", 5) // a tenth note: 7.5's Note Pad has as many as are made
             d.pointee.current = 2
-            var buf = [UInt8](repeating: 0, count: 1024)
-            let n = notepad_write(d, &buf, buf.count)
-            #expect(Array(buf[0..<8]) == [0x42, 0x42, 0x6E, 0x70, 0, 8, 0, 2]) // 'BBnp', 8 pages, the third shown
-            #expect(n == 8 + 8 * 2 + 10 + 10)
+            d.pointee.sel_start = 3
+            d.pointee.sel_end = 5
+            d.pointee.window = (51, 35, 321, 255)
+            var data: UnsafeMutablePointer<UInt8>?, rsrc: UnsafeMutablePointer<UInt8>?
+            var dlen = 0, rlen = 0
+            #expect(notepad_write(d, &data, &dlen, &rsrc, &rlen))
+            let dfork = Array(UnsafeBufferPointer(start: data, count: dlen))
+            let rfork = Array(UnsafeBufferPointer(start: rsrc, count: rlen))
+            bb_free(data)
+            bb_free(rsrc)
+            notepad_free(d)
+            #expect(dfork.count == 2048)
+            let res = resources(rfork)
+            #expect(res["TEXT 1"] == Array("First page".utf8))
+            #expect(res["TEXT 2"] == nil) // empty: none
+            #expect(res["TEXT 3"] == Array("Third\rpage".utf8))
+            #expect(res["TEXT 10"] == Array("tenth".utf8))
+            let pref = res["pref 128"] ?? []
+            #expect(pref.count == 146)
+            if pref.count == 146 {
+                #expect(be16(pref, 0) == 3 && be16(pref, 2) == 3 && be16(pref, 6) == 12)
+                #expect(be16(pref, 8) == 10)                       // the notes
+                #expect(be16(pref, 12) == 3 && be16(pref, 14) == 5) // the selection
+                #expect((0..<4).map { be16(pref, 136 + 2 * $0) } == [51, 35, 321, 255])
+                #expect(be16(pref, 144) == 3)                      // the third shown
+            }
             let e = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
             defer { e.deallocate() }
-            #expect(notepad_read(buf, n, e))
-            #expect(e.pointee.current == 2)
-            for (i, t) in texts.enumerated() {
+            #expect(notepad_read(dfork, dfork.count, rfork, rfork.count, e))
+            #expect(e.pointee.pages == 10 && e.pointee.current == 2)
+            func page(_ i: Int32) -> String {
                 var n = 0
-                let p = notepad_page(e, Int32(i), &n)!
-                #expect(String(decoding: UnsafeRawBufferPointer(start: p, count: n), as: UTF8.self) == t)
+                let p = notepad_page(e, i, &n)!
+                return String(decoding: UnsafeRawBufferPointer(start: p, count: n), as: UTF8.self)
             }
-            #expect(!notepad_read(buf, 5, e)) // too short
-            #expect(!notepad_read(Array("TEXT....".utf8), 8, e))
+            #expect(page(0) == "First page" && page(1) == "" && page(2) == "Third\rpage" && page(9) == "tenth")
+            notepad_free(e)
+            // System 6's and 7's: eight pages of 256 bytes
+            var old = [UInt8](repeating: 0, count: 2048)
+            for (i, b) in "Keep up to eight pages".utf8.enumerated() { old[i] = b }
+            for (i, b) in "two".utf8.enumerated() { old[256 + i] = b }
+            #expect(notepad_read(old, old.count, nil, 0, e))
+            #expect(e.pointee.pages == 8 && page(0) == "Keep up to eight pages" && page(1) == "two")
+            notepad_free(e)
+            // Blue Box's own before: 'BBnp', the pages and the one shown
+            let bbnp: [UInt8] = Array("BBnp".utf8) + [0, 2, 0, 1, 0, 2] + Array("hi".utf8) + [0, 3] + Array("you".utf8)
+            #expect(notepad_read(bbnp, bbnp.count, nil, 0, e))
+            #expect(e.pointee.current == 1 && page(0) == "hi" && page(1) == "you")
+            notepad_free(e)
+            #expect(!notepad_read(Array("TEXT....".utf8), 8, nil, 0, e))
         }
 
-        func notePadFile() -> [UInt8]? {
+        func notePadFile() -> (data: [UInt8], rsrc: [UInt8], type: String)? {
             var f = mac_file()
             var err = [CChar](repeating: 0, count: 256)
             guard appledouble_read(testSystemFolder + "/Note Pad File", &f, &err, err.count) else { return nil }
             defer { mac_file_free(&f) }
-            return Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
+            let type = String(decoding: withUnsafeBytes(of: f.finder_info) { Array($0.prefix(4)) }, as: UTF8.self)
+            return (Array(UnsafeBufferPointer(start: f.data, count: f.data_len)),
+                    Array(UnsafeBufferPointer(start: f.rsrc, count: f.rsrc_len)), type)
         }
 
         @Test func notePadKeepsWhatIsTyped() {
@@ -209,17 +273,20 @@ extension BlueBox {
             _ = boot()
             let (rn, w) = open("Note Pad")
             #expect(rn < 0 && w != 0)
+            // 7.5's window: 220 by 270, its scroll bar at the right
+            #expect(rd16(w + 16 + 4) == 270 && rd16(w + 16 + 6) == 220)
             for c in "Hi there" { key(c) }
             tb_CloseDeskAcc(rn)
-            let file = notePadFile() ?? []
-            #expect(file.count == 8 + 16 + 8)
-            #expect(String(decoding: file.dropFirst(10).prefix(8), as: UTF8.self) == "Hi there")
-            // opened again, the page is there: Copy after selecting it all
+            let file = notePadFile()
+            #expect(file?.type == "npdt")
+            #expect(resources(file?.rsrc ?? [])["TEXT 1"] == Array("Hi there".utf8))
+            // opened again, the note is there, the insertion point at its start
             let (rn2, _) = open("Note Pad")
             key("!")
             tb_CloseDeskAcc(rn2)
-            #expect(String(decoding: (notePadFile() ?? []).dropFirst(10).prefix(9), as: UTF8.self) == "!Hi there")
+            #expect(resources(notePadFile()?.rsrc ?? [])["TEXT 1"] == Array("!Hi there".utf8))
         }
+
         func fourcc(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
 
         /// An item added to a Scrapbook fork: the new fork.
@@ -259,32 +326,56 @@ extension BlueBox {
             return out
         }
 
+        /// Scrapbook File as Apple's Scrapbooks keep it (System 6 to 7.5's,
+        /// read from 7.5's own): each item's kinds as resources with the
+        /// item's ID, -32768 for number 1 and on, and 'SMAP' 0 their
+        /// numbers in the order shown, a byte each in 256.
         @Test func scrapbookFileKeepsItemsInOrder() {
             var fork = added([], at: 0, [("TEXT", Array("one".utf8))])
-            #expect(ids(fork) == [1])
+            #expect(ids(fork) == [-32768])
             fork = added(fork, at: 1, [("PICT", [0, 10, 0, 0, 0, 0, 0, 8, 0, 8]), ("TEXT", Array("two".utf8))])
             fork = added(fork, at: 0, [("snd ", [0, 1])])
-            #expect(ids(fork) == [3, 1, 2]) // the newest in front of the first
-            #expect(kinds(fork, 1) == ["TEXT": Array("one".utf8)])
-            #expect(kinds(fork, 2)["TEXT"] == Array("two".utf8))
-            #expect(kinds(fork, 2)["PICT"]?.count == 10)
-            // a resource file: 'SMAP' 0 the IDs, each kind a resource of its type
-            var idx = rsrc_index()
-            var err = [CChar](repeating: 0, count: 128)
-            #expect(rsrc_parse(fork, fork.count, &idx, &err, err.count))
-            let entries = (0..<idx.count).map { idx.entries[$0] }
-            let smap = entries.first { $0.type == fourcc("SMAP") }!
-            #expect(smap.id == 0 && smap.data_len == 6)
-            #expect(entries.contains { $0.type == fourcc("PICT") && $0.id == 2 })
-            rsrc_index_free(&idx)
+            #expect(ids(fork) == [-32766, -32768, -32767]) // the newest in front of the first
+            #expect(kinds(fork, -32768) == ["TEXT": Array("one".utf8)])
+            #expect(kinds(fork, -32767)["TEXT"] == Array("two".utf8))
+            #expect(kinds(fork, -32767)["PICT"]?.count == 10)
+            let smap = resources(fork)["SMAP 0"] ?? []
+            #expect(smap.count == 256)
+            #expect(Array(smap.prefix(4)) == [3, 1, 2, 0])
             var out: UnsafeMutablePointer<UInt8>?
             var n = 0
             #expect(scrapbook_remove(fork, fork.count, 1, &out, &n))
             let removed = Array(UnsafeBufferPointer(start: out, count: n))
             bb_free(out)
-            #expect(ids(removed) == [3, 2])
-            #expect(kinds(removed, 1).isEmpty)
+            #expect(ids(removed) == [-32766, -32767])
+            #expect(kinds(removed, -32768).isEmpty)
             #expect(!scrapbook_remove(removed, removed.count, 5, &out, &n))
+            // the lowest number free is the next item's
+            #expect(ids(added(removed, at: 2, [("TEXT", [65])])) == [-32766, -32767, -32768])
+            // a file 7.5 made: its settings and versions are no items
+            var map = [UInt8](repeating: 0, count: 256)
+            map[0] = 2
+            map[1] = 1
+            let apple = buildFork([TestResource(type: "SMAP", id: 0, data: map),
+                                   TestResource(type: "PICT", id: -32768, data: [0, 10, 0, 0, 0, 0, 0, 8, 0, 8]),
+                                   TestResource(type: "TEXT", id: -32767, data: Array("hi".utf8)),
+                                   TestResource(type: "styl", id: -32767, data: [0, 0]),
+                                   TestResource(type: "pref", id: 128, data: [0, 3, 0, 2, 0, 1, 0, 62, 0, 18, 1, 91, 1, 152]),
+                                   TestResource(type: "vers", id: 1, data: [7, 0x50])])
+            #expect(ids(apple) == [-32767, -32768])
+            #expect(Set(kinds(apple, -32767).keys) == ["TEXT", "styl"])
+            let more = added(apple, at: 0, [("TEXT", Array("new".utf8))])
+            #expect(ids(more) == [-32766, -32767, -32768])
+            #expect(resources(more)["pref 128"]?.count == 14) // kept
+            // Blue Box's own file before: IDs from 1 as words, put into Apple's form when changed
+            let own = buildFork([TestResource(type: "TEXT", id: 1, data: Array("a".utf8)),
+                                 TestResource(type: "TEXT", id: 2, data: Array("b".utf8)),
+                                 TestResource(type: "SMAP", id: 0, data: [0, 2, 0, 1])])
+            #expect(ids(own) == [2, 1])
+            let converted = added(own, at: 2, [("TEXT", Array("c".utf8))])
+            #expect(ids(converted) == [-32768, -32767, -32766])
+            #expect(kinds(converted, -32768)["TEXT"] == Array("b".utf8))
+            #expect(kinds(converted, -32767)["TEXT"] == Array("a".utf8))
             // a file without a map: its IDs in order
             let bare = buildFork([TestResource(type: "TEXT", id: 7, data: [65]), TestResource(type: "PICT", id: 4, data: [0])])
             #expect(ids(bare) == [4, 7])
@@ -442,13 +533,17 @@ extension BlueBox {
             #expect(appledouble_read(prefs, &f, &err, err.count))
             let data = Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
             mac_file_free(&f)
-            #expect(Array(data.prefix(4)) == Array("BBst".utf8))
-            #expect(data[7] == 2)
-            #expect(String(decoding: data.suffix(8), as: UTF8.self) == "Buy milk")
-            // the second note's colour: Blue
-            let first = Int(data[20]) << 8 | Int(data[21])
-            #expect(data[8] == 0 && data[9] == 0) // the first: Yellow
-            #expect(data[8 + 14 + first + 1] == 1)
+            // as System 7.5's Stickies keeps them: 3, 3, the count, then each
+            // note from the front one back (its text's rectangle, another,
+            // two dates, font, size, style, colour, length, text)
+            #expect(Array(data.prefix(6)) == [0, 3, 0, 3, 0, 2])
+            #expect(be16(data, 6 + 28) == 1)  // the front one, the new note: Blue
+            #expect(be16(data, 6 + 24) == 3 && data[6 + 26] == 9) // Geneva 9
+            #expect(be16(data, 6 + 30) == 8)
+            #expect(String(decoding: data[(6 + 32)..<(6 + 40)], as: UTF8.self) == "Buy milk")
+            let second = 6 + 32 + 8
+            #expect(be16(data, second + 28) == 0) // the welcome: Yellow
+            #expect(String(decoding: data.suffix(6), as: UTF8.self) == "tion).")
             // opened again, both notes come back
             let (rn2, _) = open("Stickies")
             #expect(ourWindows() == 2)
@@ -574,7 +669,7 @@ extension BlueBox {
             #expect(appledouble_read(prefs, &f, &err, err.count))
             let data = String(decoding: UnsafeBufferPointer(start: f.data, count: f.data_len), as: UTF8.self)
             mac_file_free(&f)
-            #expect(data.hasSuffix("Line one\rLine two\r"))
+            #expect(data.contains("Line one\rLine two\r")) // the new note, in front, is first
         }
 
         /// The Scripts menu: the System Folder's Scripts folder, its alias in
@@ -908,6 +1003,61 @@ extension BlueBox {
             let data = Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
             mac_file_free(&f)
             #expect(data == Array("BBac".utf8) + [0, 0, 0, 0, 0, 0, 0x62, 0x70]) // off, shut, 7:00 AM
+        }
+
+        /// The windows as measured from System 7.5's own (Mac OS 8.1's
+        /// SimpleSound): their sizes, with nothing kept from before.
+        @Test func windowsAreSizedAs75s() {
+            for f in ["/Note Pad File", "/Scrapbook File"] {
+                try? FileManager.default.removeItem(atPath: testSystemFolder + f)
+                try? FileManager.default.removeItem(atPath: testSystemFolder + "/._" + f.dropFirst())
+            }
+            _ = boot()
+            let sizes: [(String, Int, Int)] = [("Calculator", 104, 148), ("Note Pad", 220, 270), ("Scrapbook", 359, 192),
+                                               ("Key Caps", 480, 200), ("Jigsaw Puzzle", 460, 301),
+                                               ("SimpleSound", 244, 159)]
+            for (name, w, h) in sizes {
+                let (rn, win) = open(name)
+                #expect(rn < 0, "\(name)")
+                #expect(Int(rd16(win + 20)) == h && Int(rd16(win + 22)) == w, "\(name)")
+                tb_CloseDeskAcc(rn)
+            }
+        }
+
+        func wrect(_ t: Int, _ l: Int, _ b: Int, _ r: Int) -> UInt32 {
+            let p = tb_NewPtr(8, false, true)
+            for (i, v) in [t, l, b, r].enumerated() { wr16(p + UInt32(2 * i), UInt16(bitPattern: Int16(v))) }
+            return p
+        }
+
+        /// What System 7.5's own desk accessories needed of the Toolbox:
+        /// QuickDraw's wideOpen region below randSeed (Key Caps sets the clip
+        /// back with it; CopyRgn copies a region that is no Memory Manager
+        /// handle by its size), RGBBlack and RGBWhite in low memory (its line
+        /// of text), and the Layer Manager's CheckWindow and
+        /// AutoPositionWindow (its window put on the screen).
+        @Test func whatSystem75sDeskAccessoriesNeed() {
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let thePort = rd32(rd32(0x904))
+            let wideOpen = rd32(thePort - 130)
+            #expect(wideOpen != 0 && rd32(wideOpen) != 0)
+            let region = rd32(wideOpen)
+            #expect(rd16(region) == 10)
+            #expect((0..<4).map { Int16(bitPattern: rd16(region + 2 + UInt32(2 * $0))) } == [-32767, -32767, 32767, 32767])
+            let copy = tb_NewRgn()
+            tb_CopyRgn(wideOpen, copy)
+            #expect(Int16(bitPattern: rd16(rd32(copy) + 2)) == -32767 && rd16(rd32(copy) + 6) == 32767)
+            #expect((0..<3).map { rd16(0x0C10 + UInt32(2 * $0)) } == [0, 0, 0])
+            #expect((0..<3).map { rd16(0x0C16 + UInt32(2 * $0)) } == [0xFFFF, 0xFFFF, 0xFFFF])
+            // a window off the screen: not on it, until put there
+            let w = tb_NewWindow(0, wrect(2000, 2000, 2100, 2200), pstr("Off"), 1, 4, 0xFFFF_FFFF, 0, 0)
+            #expect(tb_CheckWindow(w, 0, 0) == 0)
+            tb_AutoPositionWindow(w, 0, 0, 0)
+            #expect(tb_CheckWindow(w, 0, 1) != 0)
+            #expect(tb_CheckWindow(w, 0, 0) != 0)
+            tb_DisposeWindow(w)
         }
     }
 }

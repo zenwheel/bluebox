@@ -492,6 +492,15 @@ void tb_CopyRgn(gaddr s, gaddr d)
      * error, which as a length ran past guest memory: Internet Explorer 4's
      * GetClip in a rootless run) copies as an empty one. */
     int32_t n = s && rd32(s) ? tb_GetHandleSize(s) : 0;
+    /* QuickDraw's own wideOpen, no Memory Manager handle (its master
+     * pointer and region are in its globals), copies by its rgnSize, as
+     * QuickDraw's CopyRgn did: System 7.5's Key Caps sets the clip back
+     * with it. */
+    gaddr a5 = rd32(LM_CurrentA5), qd = a5 ? rd32(a5) : 0;
+    if (n < 10 && s && qd && s == qd - 134 && rd32(s)) { /* wideMaster, which wideOpen holds */
+        int32_t size = (int16_t)rd16(rd32(s));
+        n = size >= 10 && (size - 10) % 2 == 0 ? size : 0;
+    }
     if (n < 10) {
         tb_SetEmptyRgn(d);
         return;

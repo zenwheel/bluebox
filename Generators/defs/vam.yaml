@@ -271,6 +271,42 @@
     ppc: false
     selector: -8
 
+# CheckWindow 12 and AutoPositionWindow 9: System 7.5's Key Caps asks
+# whether its window (where it was last) is on a screen, and if not has it
+# put on the main one, with (0, 1, 2).  Taken as: where 0 the main screen,
+# 1 any; entirely, or its title bar enough; horizontally 0 centred, 1 left,
+# 2 right; vertically 0 at the alert position (a third of the way down), 1
+# centred, 2 at the top.  The values are inferred and want the oracle.
+- function:
+    name: CheckWindow
+    return: Boolean
+    args:
+      - name: window
+        type: WindowPtr
+      - name: where
+        type: Boolean
+      - name: entirely
+        type: Boolean
+    dispatcher: LayerDispatch
+    ppc: false
+    selector: 0x000C
+
+- function:
+    name: AutoPositionWindow
+    return: void
+    args:
+      - name: window
+        type: WindowPtr
+      - name: where
+        type: Boolean
+      - name: horizontal
+        type: Boolean
+      - name: vertical
+        type: Boolean
+    dispatcher: LayerDispatch
+    ppc: false
+    selector: 0x0009
+
 # QDExtensions with older interfaces' selectors: 32-Bit QuickDraw's first
 # headers loaded only the selector, MOVEQ #5,D0 for GetGWorld, without the
 # parameter size in the high word (Drol, Bubblomania 1.0 to 1.2, Chips &

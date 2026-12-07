@@ -443,7 +443,7 @@ static void wdef_calc(gaddr w, int var)
 }
 
 /* Draw the title text centred in the title bar of the current port. */
-static void draw_title(gaddr w, qrect t, bool clear_behind)
+static void draw_title(gaddr w, qrect t, bool clear_behind, bool zoom)
 {
     gaddr th = WindowRecord_titleHandle(w);
     if (!th || !rd32(th))
@@ -461,17 +461,35 @@ static void draw_title(gaddr w, qrect t, bool clear_behind)
     gget(buf, s + 1, (uint32_t)n);
     int tw = qd_text_width(port, buf, n);
     int avail = t.right - t.left - 64;
-    if (tw > avail)
-        tw = avail;
     int x = t.left + (t.right - t.left - tw) / 2;
+    if (tw > avail) {
+        /* too long to sit between the boxes (System 7.5's Calculator, 104
+         * wide): moved clear of the close box, and if it still does not
+         * fit, cut short with an ellipsis, so the stripes never cross it */
+        int lo = t.left + 27, hi = t.right - (zoom ? 27 : 7);
+        if (hi - lo < tw && hi > lo) {
+            int ell = qd_text_width(port, (const uint8_t *)"\xC9", 1);
+            while (n > 0 && qd_text_width(port, buf, n) + ell > hi - lo)
+                n--;
+            buf[n++] = 0xC9;
+            tw = qd_text_width(port, buf, n);
+        }
+        if (x < lo)
+            x = lo;
+        if (x + tw > hi)
+            x = hi - tw;
+    }
     if (clear_behind) {
         gaddr r = mm_scratch_ptr(8, false);
         set_rect(r, t.top + 1, x - 6, t.bottom, x + tw + 6);
         tb_EraseRect(r);
         tb_DisposePtr(r);
     }
+    gaddr text = mm_scratch_ptr((uint32_t)n, false);
+    gput(text, buf, (uint32_t)n);
     tb_MoveTo((int16_t)x, (int16_t)(t.top + 13));
-    tb_DrawText(s + 1, 0, (int16_t)n);
+    tb_DrawText(text, 0, (int16_t)n);
+    tb_DisposePtr(text);
 }
 
 static void wdef_draw(gaddr w, int var, int32_t param)
@@ -576,7 +594,7 @@ static void wdef_draw(gaddr w, int var, int32_t param)
             tb_FrameRect(r);
         }
     }
-    draw_title(w, t, hilited);
+    draw_title(w, t, hilited, has_zoom(var));
     tb_DisposePtr(r);
     theme_decorate_window(w, var, c, hilited, WindowRecord_goAwayFlag(w) != 0, has_zoom(var));
 }

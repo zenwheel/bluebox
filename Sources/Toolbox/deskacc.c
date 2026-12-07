@@ -491,6 +491,50 @@ void da_close_self(void)
         tb_CloseDeskAcc(rn);
 }
 
+gaddr da_two_colour_pattern(const uint8_t rows[8], const uint16_t colours[2][3])
+{
+    gaddr pp = tb_NewPixPat();
+    if (!pp || !rd32(pp))
+        return 0;
+    gaddr p = rd32(pp);
+    gput(p + PixPat_pat1Data_off, rows, 8);
+    /* 2 bits a pixel, so that its colour table counts */
+    uint8_t pixels[16];
+    for (int y = 0; y < 8; y++)
+        for (int half = 0; half < 2; half++) {
+            uint8_t b = 0;
+            for (int x = 0; x < 4; x++)
+                b = (uint8_t)(b << 2 | ((rows[y] >> (7 - (half * 4 + x))) & 1));
+            pixels[y * 2 + half] = b;
+        }
+    gaddr pm = rd32(rd32(p + PixPat_patMap_off));
+    wr16(pm + PixMap_rowBytes_off, 0x8002);
+    qrect_put(pm + PixMap_bounds_off, (qrect){ 0, 0, 8, 8 });
+    wr16(pm + PixMap_pixelType_off, 0);
+    wr16(pm + PixMap_pixelSize_off, 2);
+    wr16(pm + PixMap_cmpCount_off, 1);
+    wr16(pm + PixMap_cmpSize_off, 2);
+    gaddr ct = tb_NewHandle(8 + 2 * 8, false, true);
+    if (ct && rd32(ct)) {
+        gaddr t = rd32(ct);
+        wr32(t + ColorTable_ctSeed_off, 0);
+        wr16(t + ColorTable_ctFlags_off, 0);
+        wr16(t + ColorTable_ctSize_off, 1);
+        for (int i = 0; i < 2; i++) {
+            gaddr e = t + ColorTable_ctTable_off + (uint32_t)i * 8;
+            wr16(e, (uint16_t)i);
+            for (int k = 0; k < 3; k++)
+                wr16(e + 2 + (uint32_t)k * 2, colours[i][k]);
+        }
+        wr32(pm + PixMap_pmTable_off, ct);
+    }
+    gaddr data = rd32(p + PixPat_patData_off);
+    tb_SetHandleSize(data, sizeof pixels);
+    gput(rd32(data), pixels, sizeof pixels);
+    wr16(p + PixPat_patXValid_off, 0xFFFF);
+    return pp;
+}
+
 void da_font(int font, int size, int face)
 {
     tb_TextFont((int16_t)font);

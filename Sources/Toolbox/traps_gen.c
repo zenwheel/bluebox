@@ -2197,6 +2197,18 @@ static void glue_AutoEmbedControl(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_AutoPositionWindow(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_vertical = (int8_t)(cpu_pop16(c) >> 8);
+    int8_t a_horizontal = (int8_t)(cpu_pop16(c) >> 8);
+    int8_t a_where = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_window = (gaddr)cpu_pop32(c);
+    tb_AutoPositionWindow(a_window, a_where, a_horizontal, a_vertical);
+    cpu_push32(c, ret);
+}
+
 static void glue_AutoSizeDataBrowserListViewColumns(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -4050,6 +4062,18 @@ static void glue_CheckUpdate(cpu68k *c, uint16_t trapword)
     uint32_t ret = cpu_pop32(c);
     gaddr a_ev = (gaddr)cpu_pop32(c);
     int8_t r = tb_CheckUpdate(a_ev);
+    wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
+    cpu_push32(c, ret);
+}
+
+static void glue_CheckWindow(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int8_t a_entirely = (int8_t)(cpu_pop16(c) >> 8);
+    int8_t a_where = (int8_t)(cpu_pop16(c) >> 8);
+    gaddr a_window = (gaddr)cpu_pop32(c);
+    int8_t r = tb_CheckWindow(a_window, a_where, a_entirely);
     wr16(c->a[7], (uint16_t)((uint8_t)r << 8));
     cpu_push32(c, ret);
 }
@@ -37835,6 +37859,8 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA829, (int32_t)0x4u, "SetCurLayer", CONV_STACK, 4, 2, glue_SetCurLayer},
     {0xA829, (int32_t)0x5u, "SwapCurLayer", CONV_STACK, 4, 4, glue_SwapCurLayer},
     {0xA829, (int32_t)0x6u, "GetSubWindows", CONV_STACK, 4, 4, glue_GetSubWindows},
+    {0xA829, (int32_t)0x9u, "AutoPositionWindow", CONV_STACK, 10, 0, glue_AutoPositionWindow},
+    {0xA829, (int32_t)0xCu, "CheckWindow", CONV_STACK, 8, 2, glue_CheckWindow},
     {0xABC2, (int32_t)0x1u, "CompAdd", CONV_STACK, 8, 0, glue_CompAdd},
     {0xABC2, (int32_t)0x2u, "CompSub", CONV_STACK, 8, 0, glue_CompSub},
     {0xABC2, (int32_t)0x3u, "CompNeg", CONV_STACK, 4, 0, glue_CompNeg},
@@ -41284,6 +41310,8 @@ const char *const dispatch_sig_args[] = {
     "P|e2|layer=p4",
     "P|p4|layer=p4",
     "P|p4|layer=p4",
+    "P||window=p4,where=b1,horizontal=b1,vertical=b1",
+    "P|b1|window=p4,where=b1,entirely=b1",
     "P||src=p4,dst=p4",
     "P||src=p4,dst=p4",
     "P||dst=p4",

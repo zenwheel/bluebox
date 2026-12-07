@@ -1,11 +1,12 @@
 /*
- * The Calculator: the classic four-function desk accessory.  A display
- * above five rows of keys (C E = *, 7 8 9 /, 4 5 6 -, 1 2 3 +, 0 .; the
- * 0 two keys wide, the + two high), worked with the mouse or the keyboard
- * (the keypad, Return and Enter for =, Clear or Escape for C, E for
- * Clear Entry, % for a percentage).  Arithmetic goes left to right with no
- * precedence: an operator finishes the one before it.  Copy takes the
- * number shown; Paste types what the Clipboard's text holds.
+ * The Calculator: the classic four-function desk accessory, laid out as
+ * System 7.5's: a display above five rows of keys (C = / *, 7 8 9 -,
+ * 4 5 6 +, 1 2 3 and a tall =, 0 two keys wide and .), worked with the
+ * mouse or the keyboard (the keypad, Return and Enter for =, Clear or
+ * Escape for C, E for Clear Entry, % for a percentage, neither of which
+ * has a key).  Arithmetic goes left to right with no precedence: an
+ * operator finishes the one before it.  Copy takes the number shown;
+ * Paste types what the Clipboard's text holds.
  */
 #include <math.h>
 #include <stdio.h>
@@ -192,87 +193,100 @@ static const char *const icon[32] = {
     "                                ",
 };
 
-enum { WIN_W = 124, WIN_H = 164, KW = 24, KH = 19, GX = 28, GY = 23, X0 = 8, Y0 = 38 };
-static const qrect display_rect = { 7, 8, 29, 116 };
+/* System 7.5's Calculator, as measured: a rounded-corner window 104 by
+ * 148, framed, a body of blue-grey dots on lavender (light grey in black
+ * and white) with a 2-pixel shadow, a display 86 by 20 at the top, and
+ * keys 18 by 16 (the 0 two wide, the = at the bottom right two high)
+ * with their labels in Geneva 9 and 2-pixel shadows. */
+enum { WIN_W = 104, WIN_H = 148, BODY_W = 102, BODY_H = 146 };
+static const qrect display_rect = { 7, 7, 27, 93 };
 
 typedef struct {
     char label;
-    int row, col, w, h; /* in keys */
+    qrect r;
 } calc_keydef;
 
 static const calc_keydef keys[] = {
-    { 'C', 0, 0, 1, 1 }, { 'E', 0, 1, 1, 1 }, { '=', 0, 2, 1, 1 }, { '*', 0, 3, 1, 1 },
-    { '7', 1, 0, 1, 1 }, { '8', 1, 1, 1, 1 }, { '9', 1, 2, 1, 1 }, { '/', 1, 3, 1, 1 },
-    { '4', 2, 0, 1, 1 }, { '5', 2, 1, 1, 1 }, { '6', 2, 2, 1, 1 }, { '-', 2, 3, 1, 1 },
-    { '1', 3, 0, 1, 1 }, { '2', 3, 1, 1, 1 }, { '3', 3, 2, 1, 1 }, { '+', 3, 3, 1, 2 },
-    { '0', 4, 0, 2, 1 }, { '.', 4, 2, 1, 1 },
+    { 'C', { 32, 8, 48, 26 } },    { '=', { 32, 30, 48, 48 } },   { '/', { 32, 52, 48, 70 } },
+    { '*', { 32, 74, 48, 92 } },   { '7', { 54, 8, 70, 26 } },    { '8', { 54, 30, 70, 48 } },
+    { '9', { 54, 52, 70, 70 } },   { '-', { 54, 74, 70, 92 } },   { '4', { 76, 8, 92, 26 } },
+    { '5', { 76, 30, 92, 48 } },   { '6', { 76, 52, 92, 70 } },   { '+', { 76, 74, 92, 92 } },
+    { '1', { 98, 8, 114, 26 } },   { '2', { 98, 30, 114, 48 } },  { '3', { 98, 52, 114, 70 } },
+    { '0', { 120, 8, 136, 48 } },  { '.', { 120, 52, 136, 70 } }, { '=', { 98, 74, 136, 92 } },
 };
 enum { NKEYS = sizeof keys / sizeof keys[0] };
 
 static struct {
-    gaddr window;
+    gaddr window, body; /* the body's pixel pattern */
     calc_state calc;
     int flashed;          /* the key shown pressed by the keyboard, -1 none */
     uint32_t flash_ticks;
 } cs;
 
-static qrect key_rect(int i)
+static qrect key_rect(int i) { return keys[i].r; }
+
+/* The body's dots: one in four, a blue-grey on lavender, the rows offset
+ * by two (light grey in black and white). */
+static gaddr body_pattern(void)
 {
-    const calc_keydef *k = &keys[i];
-    int top = Y0 + k->row * GY, left = X0 + k->col * GX;
-    return (qrect){ (int16_t)top, (int16_t)left, (int16_t)(top + (k->h - 1) * GY + KH),
-                    (int16_t)(left + (k->w - 1) * GX + KW) };
+    static const uint8_t dots[8] = { 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 };
+    static const uint16_t colours[2][3] = { { 0xCCCC, 0xCCCC, 0xFFFF }, { 0x7332, 0x7332, 0x8FFF } };
+    return da_two_colour_pattern(dots, colours);
 }
 
 static void draw_key(int i, bool down)
 {
     qrect r = key_rect(i);
-    qrect shadow = { (int16_t)(r.top + 1), (int16_t)(r.left + 1), (int16_t)(r.bottom + 1), (int16_t)(r.right + 1) };
-    qrect clear = { r.top, r.left, (int16_t)(r.bottom + 2), (int16_t)(r.right + 2) };
-    tb_EraseRect(da_rect(clear));
-    if (!down)
-        tb_PaintRoundRect(da_rect(shadow), 6, 6);
-    qrect face = down ? shadow : r;
-    tb_EraseRoundRect(da_rect(face), 6, 6);
-    tb_FrameRoundRect(da_rect(face), 6, 6);
-    char label[2] = { keys[i].label, 0 };
-    da_font(0, 12, 0); /* Chicago 12 */
-    int w = da_text_width(label);
-    int h = (face.left + face.right - w) / 2, v = (face.top + face.bottom) / 2 + 4;
-    da_draw_text(h, v, label);
-    if (down) {
-        qrect in = { (int16_t)(face.top + 1), (int16_t)(face.left + 1), (int16_t)(face.bottom - 1),
-                     (int16_t)(face.right - 1) };
-        tb_InvertRoundRect(da_rect(in), 4, 4);
-    }
+    tb_EraseRect(da_rect(r));
+    da_font(1, 9, 0); /* the application font, Geneva, 9 */
+    tb_MoveTo((int16_t)(r.left + 6), (int16_t)(r.bottom - 4));
+    tb_DrawChar(keys[i].label);
+    tb_FrameRect(da_rect(r));
+    tb_PenSize(2, 2);
+    tb_MoveTo((int16_t)(r.left + 2), r.bottom);
+    tb_LineTo(r.right, r.bottom);
+    tb_LineTo(r.right, (int16_t)(r.top + 2));
+    tb_PenNormal();
+    if (down)
+        tb_InvertRect(da_rect((qrect){ (int16_t)(r.top + 1), (int16_t)(r.left + 1), (int16_t)(r.bottom - 1),
+                                       (int16_t)(r.right - 1) }));
 }
 
 static void draw_display(void)
 {
     qrect r = display_rect;
-    tb_EraseRect(da_rect(r));
+    tb_EraseRect(da_rect((qrect){ (int16_t)(r.top + 1), (int16_t)(r.left + 1), (int16_t)(r.bottom - 1),
+                                  (int16_t)(r.right - 1) }));
     tb_FrameRect(da_rect(r));
-    qrect in = { (int16_t)(r.top + 2), (int16_t)(r.left + 2), (int16_t)(r.bottom - 2), (int16_t)(r.right - 2) };
-    tb_FrameRect(da_rect(in));
     char t[40];
     calc_display(&cs.calc, t, sizeof t);
-    da_font(0, 12, 0);
-    int w = da_text_width(t);
-    da_draw_text(in.right - 4 - w, in.bottom - 5, t);
+    da_font(1, 9, 0);
+    da_draw_text(r.right - da_text_width(t) - 4, r.bottom - 6, t);
+}
+
+static void draw_body(void)
+{
+    qrect port = { 0, 0, WIN_H, WIN_W }, body = { 0, 0, BODY_H, BODY_W };
+    tb_FrameRect(da_rect(port));
+    tb_PaintRect(da_rect((qrect){ 0, 101, 3, 103 }));
+    tb_PaintRoundRect(da_rect((qrect){ 2, 2, BODY_H + 2, BODY_W + 2 }), 8, 8);
+    if (cs.body)
+        tb_FillCRoundRect(da_rect(body), 8, 8, cs.body);
 }
 
 static void draw_all(void)
 {
+    draw_body();
+    draw_display();
     for (int i = 0; i < NKEYS; i++)
         draw_key(i, i == cs.flashed);
-    draw_display();
 }
 
 static int key_at(int h, int v)
 {
     for (int i = 0; i < NKEYS; i++) {
         qrect r = key_rect(i);
-        if (v >= r.top && v < r.bottom + 1 && h >= r.left && h < r.right + 1)
+        if (v >= r.top && v < r.bottom && h >= r.left && h < r.right)
             return i;
     }
     return -1;
@@ -415,10 +429,18 @@ static bool calc_open(void)
     memset(&cs, 0, sizeof cs);
     cs.flashed = -1;
     calc_reset(&cs.calc);
-    qrect b = { 60, 40, 60 + WIN_H, 40 + WIN_W };
-    cs.window = da_new_window(b, "Calculator", 4 /* noGrowDocProc */, true, true);
+    /* where 7.5's opens: across the middle of the screen, a quarter of the
+     * way down below twice the menu bar */
+    gaddr wmgr = rd32(LM_WMgrPort);
+    qrect scr = wmgr ? qrect_get(wmgr + GrafPort_portRect_off) : (qrect){ 0, 0, 768, 1024 };
+    int mbar = (int16_t)rd16(LM_MBarHeight);
+    int left = scr.left + (scr.right - scr.left - WIN_W) / 2;
+    int top = scr.top + 2 * mbar + (scr.bottom - scr.top - WIN_H - 2 * mbar) / 4;
+    qrect b = { (int16_t)top, (int16_t)left, (int16_t)(top + WIN_H), (int16_t)(left + WIN_W) };
+    cs.window = da_new_window(b, "Calculator", 16 /* rDocProc */, true, true);
     if (!cs.window)
         return false;
+    cs.body = body_pattern();
     tb_ShowWindow(cs.window);
     tb_SelectWindow(cs.window);
     return true;
@@ -427,7 +449,10 @@ static bool calc_open(void)
 static void calc_close(void)
 {
     da_dispose_window(cs.window);
+    if (cs.body)
+        tb_DisposePixPat(cs.body);
     cs.window = 0;
+    cs.body = 0;
 }
 
 const da_class da_calculator = {

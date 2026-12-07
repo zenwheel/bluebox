@@ -351,6 +351,52 @@ int16_t tb_EachWindow(gaddr parentLayer, gaddr stopWindow, gaddr startWindow, ga
     return noErr;
 }
 
+/* Where CheckWindow and AutoPositionWindow look: the main screen below
+ * the menu bar (where 0), or the whole desktop. */
+static qrect position_screen(bool any)
+{
+    gaddr gray = rd32(LM_GrayRgn), dev = rd32(LM_MainDevice);
+    if (any && gray && rd32(gray))
+        return qrect_get(rd32(gray) + 2);
+    qrect r = dev && rd32(dev) ? qrect_get(rd32(dev) + GDevice_gdRect_off) : (qrect){ 0, 0, 768, 1024 };
+    r.top = (int16_t)(r.top + (int16_t)rd16(LM_MBarHeight));
+    return r;
+}
+
+static qrect structure_box(gaddr window)
+{
+    gaddr rgn = WindowRecord_strucRgn(window);
+    return rgn && rd32(rgn) ? qrect_get(rd32(rgn) + 2) : (qrect){ 0, 0, 0, 0 };
+}
+
+int8_t tb_CheckWindow(gaddr window, int8_t where, int8_t entirely)
+{
+    if (!window)
+        return false;
+    qrect s = position_screen(where != 0), b = structure_box(window);
+    if (entirely)
+        return b.top >= s.top && b.left >= s.left && b.bottom <= s.bottom && b.right <= s.right;
+    /* enough of the title bar to drag it by */
+    int top = b.top > s.top ? b.top : s.top, bottom = b.top + 18 < s.bottom ? b.top + 18 : s.bottom;
+    int left = b.left > s.left ? b.left : s.left, right = b.right < s.right ? b.right : s.right;
+    return bottom - top >= 4 && right - left >= 32;
+}
+
+void tb_AutoPositionWindow(gaddr window, int8_t where, int8_t horizontal, int8_t vertical)
+{
+    if (!window)
+        return;
+    qrect s = position_screen(false), b = structure_box(window);
+    (void)where; /* the parent window's screen is the main one: one screen */
+    int w = b.right - b.left, h = b.bottom - b.top;
+    int left = horizontal == 1 ? s.left + 4 : horizontal == 2 ? s.right - w - 4 : s.left + (s.right - s.left - w) / 2;
+    int top = vertical == 2 ? s.top + 4 : vertical == 1 ? s.top + (s.bottom - s.top - h) / 2
+                                                        : s.top + (s.bottom - s.top - h) / 3;
+    qrect bounds = qrect_get(window + GrafPort_portBits_off + BitMap_bounds_off);
+    int cl = -bounds.left, ct = -bounds.top; /* the content's global top left */
+    tb_MoveWindow(window, (int16_t)(cl + left - b.left), (int16_t)(ct + top - b.top), false);
+}
+
 /* ---------------------------------------------------------------------- */
 /* Open Transport's tasks: a procedure (OTProcessUPP: void (*)(void *arg))
  * run later, at deferred task time.  A timer task runs once its time has

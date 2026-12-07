@@ -50,7 +50,7 @@ static const char *const icon[32] = {
     "                                ",
 };
 
-enum { WIN_W = 520, WIN_H = 340, MENU_ID = -15802, MAX_COLS = 8, MAX_ROWS = 6, MAX_PIECES = MAX_COLS * MAX_ROWS };
+enum { WIN_W = 460, WIN_H = 301, MENU_ID = -15802, MAX_COLS = 8, MAX_ROWS = 6, MAX_PIECES = MAX_COLS * MAX_ROWS };
 enum { ITEM_START = 1, ITEM_LARGE = 3, ITEM_MEDIUM, ITEM_SMALL, ITEM_MAP = 7, ITEM_CLIP };
 enum { SNAP = 8 };
 static const int sizes[3][2] = { { 4, 2 }, { 6, 3 }, { 8, 4 } }; /* cols, rows: Large, Medium, Small */
@@ -328,9 +328,12 @@ static void draw_piece(piece *p)
 
 static void draw_board(void)
 {
+    /* the table: QuickDraw's grey, black and white dots, as 7.5's */
     qrect all = { 0, 0, WIN_H, WIN_W };
-    da_rgb_back(0xCCCC, 0xCCCC, 0xCCCC);
-    tb_EraseRect(da_rect(all));
+    static const uint8_t gray[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+    gaddr pat = da_block(8);
+    gput(pat, gray, 8);
+    tb_FillRect(da_rect(all), pat);
     for (int i = 0; i < jg.npieces; i++)
         draw_piece(&jg.pieces[i]);
     da_rgb_back(0xFFFF, 0xFFFF, 0xFFFF);
@@ -555,7 +558,11 @@ static bool jg_open(void)
     memset(&jg, 0, sizeof jg);
     jg.size = 1;
     jg.seed = rd32(LM_Ticks) | 1;
-    qrect b = { 50, 30, 50 + WIN_H, 30 + WIN_W };
+    /* in the middle of the screen, as 7.5's */
+    gaddr wmgr = rd32(LM_WMgrPort);
+    qrect scr = wmgr ? qrect_get(wmgr + GrafPort_portRect_off) : (qrect){ 0, 0, 768, 1024 };
+    int top = scr.top + (scr.bottom - scr.top - WIN_H) / 2, left = scr.left + (scr.right - scr.left - WIN_W) / 2;
+    qrect b = { (int16_t)top, (int16_t)left, (int16_t)(top + WIN_H), (int16_t)(left + WIN_W) };
     jg.window = da_new_window(b, "Jigsaw Puzzle", 4 /* noGrowDocProc */, true, true);
     if (!jg.window)
         return false;

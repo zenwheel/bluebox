@@ -719,6 +719,19 @@ static void use_window_menu(gaddr e, bool on)
     }
 }
 
+/* OpenDeskAcc shows the desk accessory's window as the active one, as
+ * the Desk Manager did: System 7.5's Key Caps makes its window invisible
+ * and never shows it itself.  One that shows its windows itself keeps the
+ * one it put in front. */
+static void show_da_window(gaddr e)
+{
+    gaddr w = e ? rd32(e + DCtlEntry_dCtlWindow_off) : 0;
+    if (!w || WindowRecord_visible(w))
+        return;
+    tb_ShowWindow(w);
+    tb_SelectWindow(w);
+}
+
 /* OpenDeskAcc: the refnum of the desk accessory named, 0 if there is
  * none of that name among the DRVRs (the caller then looks further). */
 int16_t drv68k_open_desk_acc(gaddr name, bool *found)
@@ -744,6 +757,8 @@ int16_t drv68k_open_desk_acc(gaddr name, bool *found)
     gaddr w = e ? rd32(e + DCtlEntry_dCtlWindow_off) : 0;
     if (was_open && w) /* already open: its window comes forward */
         tb_SelectWindow(w);
+    else
+        show_da_window(e);
     return rn;
 }
 
@@ -775,8 +790,10 @@ bool drv68k_open_da_path(const char *path)
         return false;
     int16_t err = open_entry(first, pb);
     tb_DisposePtr(pb);
-    if (err >= 0)
+    if (err >= 0) {
         file_da = refnum_of(first);
+        show_da_window(first);
+    }
     return err >= 0;
 }
 

@@ -670,7 +670,11 @@ System Folder's Apple Menu Items, put there the first time a program's
 Apple menu is made; throw one away and it stays away. What they keep goes
 in the System Folder (Note Pad File, Scrapbook File, and System Additions:
 what has been added to the System file) and its Preferences
-folder (Stickies file, Alert Sounds, Alarm Clock Prefs). The program's
+folder (Stickies file, Alert Sounds, Alarm Clock Prefs). Note Pad File,
+Scrapbook File and Stickies file are in System 7.5's own formats, so the
+ones from an old Mac's System Folder open here (copy them into Blue Box's
+System Folder and its Preferences), and Blue Box's open in a real System
+7.5; the windows are drawn to look like 7.5's. The program's
 Edit menu and Close work on the one in front. As with System 7.5's Apple
 Menu Options, each item has its small icon beside it, and a folder in
 Apple Menu Items is a submenu of what is in it (the Scripts submenu,

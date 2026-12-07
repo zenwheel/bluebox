@@ -8,10 +8,12 @@
  * the bar while a note is in front, makes a new note and gives the front
  * one another colour, finds text in the notes (Find…, Find Again) and
  * takes a text file in as a new note or writes the front one out as one
- * (Import Text…, Export Text…, as Stickies' File menu did).  The notes are kept in the System Folder's
- * Preferences, "Stickies file" ('BBst', the count, then each note's
- * colour, place, size and text), written when they change and when the
- * program quits; opening Stickies again brings them all back.
+ * (Import Text…, Export Text…, as Stickies' File menu did).  The notes are
+ * kept in the System Folder's Preferences, "Stickies file", as System
+ * 7.5's Stickies keeps them (type and creator 'notz'), written when they
+ * change and when the program quits; opening Stickies again brings them
+ * all back.  The look is 7.5's, as measured: a frame and a dotted bar in
+ * a deeper shade of the note's colour, the boxes in a deeper one still.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,18 +57,28 @@ static const char *const icon[32] = {
     "                                ",
 };
 
-enum { MAX_NOTES = 32, BAR = 11, MENU_ID = -15801, NEW_W = 200, NEW_H = 150, MAX_TEXT = 32000 };
+/* A note's window holds 7.5's whole note: the frame (1), the bar (9) and a
+ * line of the note's colour above the text, the frame below and beside
+ * it.  A new note's text is 100 by 50, as 7.5's first is. */
+enum { MAX_NOTES = 32, BAR = 11, MENU_ID = -15801, NEW_W = 100 + 2, NEW_H = 50 + BAR + 1, MAX_TEXT = 32000 };
 enum { COLORS = 6 };
 static const char *const color_names[COLORS] = { "Yellow", "Blue", "Green", "Pink", "Purple", "Gray" };
-static const uint16_t colors[COLORS][3] = {
-    { 0xFFFF, 0xFFFF, 0x9999 }, { 0xCCCC, 0xE5E5, 0xFFFF }, { 0xCCCC, 0xFFFF, 0xCCCC },
-    { 0xFFFF, 0xCCCC, 0xE5E5 }, { 0xE5E5, 0xCCCC, 0xFFFF }, { 0xE5E5, 0xE5E5, 0xE5E5 },
+/* Each colour: the note, its frame and bar, and its boxes. */
+static const uint16_t colors[COLORS][3][3] = {
+    { { 0xFFFF, 0xFFFF, 0x9999 }, { 0xFFFF, 0xCCCC, 0x0000 }, { 0xFFFF, 0x9999, 0x0000 } },
+    { { 0x9999, 0xFFFF, 0xFFFF }, { 0x0000, 0xCCCC, 0xFFFF }, { 0x0000, 0x9999, 0xFFFF } },
+    { { 0xCCCC, 0xFFFF, 0xCCCC }, { 0x6666, 0xFFFF, 0x6666 }, { 0x0000, 0xEEEE, 0x0000 } },
+    { { 0xFFFF, 0xCCCC, 0xCCCC }, { 0xFFFF, 0x9999, 0x9999 }, { 0xFFFF, 0x6666, 0xFFFF } },
+    { { 0xCCCC, 0xCCCC, 0xFFFF }, { 0x9999, 0x9999, 0xFFFF }, { 0x9999, 0x9999, 0xFFFF } },
+    { { 0xEEEE, 0xEEEE, 0xEEEE }, { 0xBBBB, 0xBBBB, 0xBBBB }, { 0x7777, 0x7777, 0x7777 } },
 };
 enum { ITEM_NEW = 1, ITEM_FIND = 3, ITEM_FIND_AGAIN = 4, ITEM_IMPORT = 6, ITEM_EXPORT = 7, ITEM_FIRST_COLOR = 9 };
 
 typedef struct {
     gaddr window, te;
     int color;
+    int16_t font, size, face; /* its text's */
+    uint32_t created;
     bool zoomed_in;     /* shrunk to its bar */
     int16_t full_h;     /* its height before */
 } note;
@@ -99,17 +111,15 @@ static qrect content_size(gaddr w) { return qrect_get(w + GrafPort_portRect_off)
 static qrect text_rect(gaddr w)
 {
     qrect r = content_size(w);
-    return (qrect){ (int16_t)(BAR + 2), 4, (int16_t)(r.bottom - 4), (int16_t)(r.right - 4) };
+    return (qrect){ BAR, 4, (int16_t)(r.bottom - 1), (int16_t)(r.right - 4) };
 }
 
-static void use_colors(const note *n, bool bar)
+static void fore(const uint16_t c[3]) { da_rgb_fore(c[0], c[1], c[2]); }
+
+static void line(int h0, int v0, int h1, int v1)
 {
-    const uint16_t *c = colors[n->color];
-    if (bar)
-        da_rgb_back((uint16_t)(c[0] * 4 / 5), (uint16_t)(c[1] * 4 / 5), (uint16_t)(c[2] * 4 / 5));
-    else
-        da_rgb_back(c[0], c[1], c[2]);
-    da_rgb_fore(0, 0, 0);
+    tb_MoveTo((int16_t)h0, (int16_t)v0);
+    tb_LineTo((int16_t)h1, (int16_t)v1);
 }
 
 static void draw_note(note *n)
@@ -117,72 +127,127 @@ static void draw_note(note *n)
     gaddr w = n->window;
     tb_SetPort(w);
     qrect r = content_size(w);
-    qrect bar = { 0, 0, BAR, r.right };
-    use_colors(n, true);
-    tb_EraseRect(da_rect(bar));
-    tb_MoveTo(0, BAR - 1);
-    tb_LineTo(r.right, BAR - 1);
-    if (st.active && tb_FrontWindow() == w) {
-        /* the close box and the zoom box */
-        tb_FrameRect(da_rect((qrect){ 1, 2, BAR - 2, 10 }));
-        tb_FrameRect(da_rect((qrect){ 1, (int16_t)(r.right - 10), BAR - 2, (int16_t)(r.right - 2) }));
-        tb_FrameRect(da_rect((qrect){ 1, (int16_t)(r.right - 10), 6, (int16_t)(r.right - 5) }));
+    const uint16_t(*c)[3] = colors[n->color];
+    bool front = st.active && tb_FrontWindow() == w;
+    da_rgb_back(c[0][0], c[0][1], c[0][2]);
+    tb_EraseRect(da_rect(r));
+    /* the frame: in front all of the frame's colour, behind lit white at
+     * the top and left; in front the bar is dotted with the frame's colour
+     * on the screen's grid, with the close box at the left, the zoom box
+     * at the right and the grow box in the corner */
+    fore(c[1]);
+    tb_FrameRect(da_rect(r));
+    if (!front) {
+        da_rgb_fore(0xFFFF, 0xFFFF, 0xFFFF);
+        line(0, 0, r.right - 2, 0);
+        line(0, 0, 0, r.bottom - 2);
     }
-    use_colors(n, false);
-    qrect body = { BAR, 0, r.bottom, r.right };
-    tb_EraseRect(da_rect(body));
+    if (front) {
+        qrect b = qrect_get(w + GrafPort_portBits_off + BitMap_bounds_off);
+        for (int y = 1; y < BAR - 1; y++)
+            for (int x = 1 + ((1 + y - b.left - b.top) & 1); x < r.right - 1; x += 2)
+                line(x, y, x, y);
+        fore(c[2]);
+        int l = 5, t = 2; /* the close box: shaded at the bottom right, a corner inside */
+        da_rgb_fore(c[0][0], c[0][1], c[0][2]);
+        tb_PaintRect(da_rect((qrect){ (int16_t)t, (int16_t)l, (int16_t)(t + 6), (int16_t)(l + 6) }));
+        fore(c[2]);
+        line(l + 6, t, l + 6, t + 6);
+        line(l, t + 6, l + 6, t + 6);
+        line(l + 1, t + 1, l + 4, t + 1);
+        line(l + 1, t + 1, l + 1, t + 4);
+        l = r.right - 12; /* the zoom box: shaded likewise, split on its diagonal */
+        da_rgb_fore(c[0][0], c[0][1], c[0][2]);
+        tb_PaintRect(da_rect((qrect){ (int16_t)t, (int16_t)l, (int16_t)(t + 6), (int16_t)(l + 6) }));
+        fore(c[2]);
+        line(l + 6, t, l + 6, t + 6);
+        line(l, t + 6, l + 6, t + 6);
+        line(l + 4, t + 1, l + 1, t + 4);
+    }
+    da_rgb_fore(0, 0, 0);
     if (!n->zoomed_in) {
+        qrect body = { BAR, 1, (int16_t)(r.bottom - 1), (int16_t)(r.right - 1) };
         tb_TEUpdate(da_rect(body), n->te);
-        /* the grow box */
-        if (st.active && tb_FrontWindow() == w) {
-            tb_MoveTo((int16_t)(r.right - 8), (int16_t)(r.bottom - 1));
-            tb_LineTo((int16_t)(r.right - 1), (int16_t)(r.bottom - 8));
-            tb_MoveTo((int16_t)(r.right - 5), (int16_t)(r.bottom - 1));
-            tb_LineTo((int16_t)(r.right - 1), (int16_t)(r.bottom - 5));
+        if (front) { /* two squares, as the grow icon */
+            int R = r.right - 1, B = r.bottom - 1;
+            fore(c[2]);
+            line(R - 3, B - 7, R, B - 7);
+            line(R - 3, B - 7, R - 3, B - 3);
+            line(R - 7, B - 3, R, B - 3);
+            line(R - 7, B - 3, R - 7, B);
+            line(R - 7, B, R, B);
+            line(R, B - 7, R, B);
+            da_rgb_fore(0, 0, 0);
         }
     }
 }
 
 /* ---- The file ---- */
 
+/* System 7.5's Stickies file: 3, 3, the number of notes, and each note:
+ * its text's rectangle (global, without the bar and frame), a second
+ * rectangle (0 here), when it was made and last changed, the font, size
+ * and style, the colour (0 yellow to 5 grey), the text's length and the
+ * text. */
+enum { FILE_HEAD = 6, NOTE_HEAD = 32 };
+
+static void put16(uint8_t *p, int v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }
+static int16_t get16(const uint8_t *p) { return (int16_t)(p[0] << 8 | p[1]); }
+
 static void save(void)
 {
-    size_t size = 8;
+    size_t size = FILE_HEAD;
     for (int i = 0; i < st.count; i++)
-        size += 14 + MAX_TEXT;
+        size += NOTE_HEAD + MAX_TEXT;
     uint8_t *buf = bb_malloc(size, BB_BYTES), *p = buf;
     if (!buf)
         return;
-    memcpy(p, "BBst", 4);
-    p[4] = 0, p[5] = 1; /* version */
-    p[6] = (uint8_t)(st.count >> 8), p[7] = (uint8_t)st.count;
-    p += 8;
+    put16(p, 3), put16(p + 2, 3), put16(p + 4, st.count);
+    p += FILE_HEAD;
+    uint32_t now = rd32(LM_Time);
+    /* front to back, as the windows are */
+    int order[MAX_NOTES], k = 0;
+    for (gaddr w = rd32(LM_WindowList); w && k < st.count; w = rd32(w + WindowRecord_nextWindow_off))
+        if (note_of(w) >= 0)
+            order[k++] = note_of(w);
     for (int i = 0; i < st.count; i++) {
-        note *n = &st.notes[i];
+        bool listed = false;
+        for (int j = 0; j < k; j++)
+            listed |= order[j] == i;
+        if (!listed)
+            order[k++] = i;
+    }
+    for (int i = 0; i < st.count; i++) {
+        note *n = &st.notes[order[i]];
         gaddr pt = da_long();
         tb_SetPort(n->window);
         wr32(pt, 0);
         tb_LocalToGlobal(pt);
         qrect r = content_size(n->window);
-        int16_t vals[5] = { (int16_t)n->color, (int16_t)rd16(pt), (int16_t)rd16(pt + 2), (int16_t)(r.right - r.left),
-                            (int16_t)(n->zoomed_in ? n->full_h : r.bottom - r.top) };
-        for (int k = 0; k < 5; k++) {
-            p[2 * k] = (uint8_t)((uint16_t)vals[k] >> 8);
-            p[2 * k + 1] = (uint8_t)vals[k];
+        int top = (int16_t)rd16(pt), left = (int16_t)rd16(pt + 2);
+        int h = n->zoomed_in ? n->full_h : r.bottom - r.top;
+        memset(p, 0, NOTE_HEAD);
+        put16(p, top + BAR), put16(p + 2, left + 1), put16(p + 4, top + h - 1), put16(p + 6, left + r.right - 1);
+        uint32_t made = n->created ? n->created : now;
+        for (int k = 0; k < 4; k++) {
+            p[16 + k] = (uint8_t)(made >> (24 - 8 * k));
+            p[20 + k] = (uint8_t)(now >> (24 - 8 * k));
         }
-        p += 10;
+        put16(p + 24, n->font);
+        p[26] = (uint8_t)n->size, p[27] = (uint8_t)n->face;
+        put16(p + 28, n->color);
         gaddr te = rd32(n->te);
         int32_t len = (int16_t)rd16(te + TERec_teLength_off);
         if (len < 0)
             len = 0;
-        p[0] = 0, p[1] = 0, p[2] = (uint8_t)(len >> 8), p[3] = (uint8_t)len;
-        p += 4;
+        put16(p + 30, (int)len);
+        p += NOTE_HEAD;
         gget(p, rd32(rd32(te + TERec_hText_off)), (uint32_t)len);
         p += len;
     }
     char path[1024];
     file_path(path, sizeof path);
-    if (da_write_file(path, buf, (size_t)(p - buf), NULL, 0, fourcc("BBst"), fourcc("bbST")))
+    if (da_write_file(path, buf, (size_t)(p - buf), NULL, 0, fourcc("notz"), fourcc("notz")))
         st.dirty = false;
     bb_free(buf);
 }
@@ -198,13 +263,15 @@ static void load(void)
     if (!da_read_fork(path, false, &buf, &len))
         return;
     if (len >= 8 && !memcmp(buf, "BBst", 4)) {
+        /* Blue Box's own before: 'BBst', the count, then each note's
+         * colour, window place and size and text */
         int count = buf[6] << 8 | buf[7];
         size_t at = 8;
         for (int i = 0; i < count && at + 14 <= len; i++) {
             const uint8_t *p = buf + at;
             int16_t v[5];
             for (int k = 0; k < 5; k++)
-                v[k] = (int16_t)(p[2 * k] << 8 | p[2 * k + 1]);
+                v[k] = get16(p + 2 * k);
             uint32_t n = (uint32_t)p[10] << 24 | (uint32_t)p[11] << 16 | (uint32_t)p[12] << 8 | p[13];
             at += 14;
             if (n > MAX_TEXT || at + n > len)
@@ -212,6 +279,44 @@ static void load(void)
             qrect b = { v[1], v[2], (int16_t)(v[1] + v[4]), (int16_t)(v[2] + v[3]) };
             new_note(b, v[0] >= 0 && v[0] < COLORS ? v[0] : 0, (const char *)buf + at, n);
             at += n;
+        }
+    } else if (len >= FILE_HEAD && get16(buf) == 3) {
+        /* the front note first: made last to first, so it ends in front */
+        int count = get16(buf + 4);
+        size_t starts[MAX_NOTES], at = FILE_HEAD;
+        int found = 0;
+        for (int i = 0; i < count && found < MAX_NOTES && at + NOTE_HEAD <= len; i++) {
+            uint32_t n = (uint16_t)get16(buf + at + 30);
+            if (n > MAX_TEXT || at + NOTE_HEAD + n > len)
+                break;
+            starts[found++] = at;
+            at += NOTE_HEAD + n;
+        }
+        for (int i = found - 1; i >= 0; i--) {
+            const uint8_t *p = buf + starts[i];
+            uint32_t n = (uint16_t)get16(p + 30);
+            at = starts[i] + NOTE_HEAD;
+            qrect t = { get16(p), get16(p + 2), get16(p + 4), get16(p + 6) };
+            qrect b = { (int16_t)(t.top - BAR), (int16_t)(t.left - 1), (int16_t)(t.bottom + 1), (int16_t)(t.right + 1) };
+            int color = get16(p + 28);
+            note *nt = new_note(b, color >= 0 && color < COLORS ? color : 0, NULL, 0);
+            if (nt) {
+                nt->created = (uint32_t)p[16] << 24 | (uint32_t)p[17] << 16 | (uint32_t)p[18] << 8 | p[19];
+                nt->font = get16(p + 24), nt->size = p[26] ? p[26] : 9, nt->face = p[27];
+                tb_SetPort(nt->window);
+                da_font(nt->font, nt->size, nt->face);
+                gaddr te = rd32(nt->te);
+                wr16(te + TERec_txFont_off, (uint16_t)nt->font);
+                wr16(te + TERec_txSize_off, (uint16_t)nt->size);
+                wr8(te + TERec_txFace_off, (uint8_t)nt->face);
+                gaddr h = tb_NewHandle((int32_t)n, false, false);
+                if (h) {
+                    gput(rd32(h), buf + at, n);
+                    tb_HLock(h);
+                    tb_TESetText(rd32(h), (int32_t)n, nt->te);
+                    tb_DisposeHandle(h);
+                }
+            }
         }
     }
     bb_free(buf);
@@ -230,8 +335,9 @@ static note *new_note(qrect bounds, int color, const char *text, size_t len)
     memset(n, 0, sizeof *n);
     n->window = w;
     n->color = color;
+    n->font = 3, n->size = 9; /* Geneva 9 */
     tb_SetPort(w);
-    da_font(3, 9, 0); /* Geneva 9 */
+    da_font(n->font, n->size, n->face);
     qrect tr = text_rect(w);
     n->te = tb_TENew(da_rect(tr), da_rect(tr));
     if (n->te) {
@@ -340,13 +446,13 @@ static bool confirm_close(note *n)
 static void make_note(void)
 {
     /* each new one a little below and right of the last */
-    if (!st.next_v)
-        st.next_v = 60, st.next_h = 60;
+    if (!st.next_v) /* 7.5's first is at 100, 100 */
+        st.next_v = 100 - BAR, st.next_h = 100 - 1;
     qrect b = { st.next_v, st.next_h, (int16_t)(st.next_v + NEW_H), (int16_t)(st.next_h + NEW_W) };
     st.next_v = (int16_t)(st.next_v + 20);
     st.next_h = (int16_t)(st.next_h + 20);
     if (st.next_v > 300)
-        st.next_v = 60, st.next_h = 60;
+        st.next_v = 100 - BAR, st.next_h = 100 - 1;
     note *n = new_note(b, st.count ? st.notes[st.count - 1].color : 0, NULL, 0);
     if (n) {
         tb_SelectWindow(n->window);
@@ -371,7 +477,7 @@ static void zoom(note *n)
         n->zoomed_in = false;
     } else {
         n->full_h = (int16_t)(r.bottom - r.top);
-        tb_SizeWindow(n->window, r.right, BAR, 1);
+        tb_SizeWindow(n->window, r.right, BAR + 1, 1);
         n->zoomed_in = true;
     }
     tb_InvalRect(da_rect((qrect){ 0, 0, 2000, 2000 }));
@@ -395,7 +501,7 @@ static void click(gaddr evt)
     qrect r = content_size(w);
     int16_t mods = (int16_t)rd16(evt + EventRecord_modifiers_off);
     if (v < BAR) {
-        if (h < 11) { /* the close box: the note thrown away, once it may be */
+        if (h < 13) { /* the close box: the note thrown away, once it may be */
             if (!(mods & da_optionKey) && !confirm_close(n))
                 return;
             remove_note(i);
@@ -405,7 +511,7 @@ static void click(gaddr evt)
                 da_close_self();
             return;
         }
-        if (h >= r.right - 11) {
+        if (h >= r.right - 13) {
             zoom(n);
             return;
         }
@@ -713,9 +819,9 @@ static bool st_open(void)
                                       "Choose New Note from the Note menu for another; its colour is in the same "
                                       "menu. The box at the top left throws a note away (asking first, unless you hold "
                                       "down Option).";
-        qrect b = { 60, 60, 60 + NEW_H, 60 + NEW_W };
+        qrect b = { 100 - BAR, 100 - 1, 100 - BAR + 160, 100 - 1 + 202 };
         new_note(b, 0, welcome, sizeof welcome - 1);
-        st.next_v = 80, st.next_h = 80;
+        st.next_v = 120 - BAR, st.next_h = 120 - 1;
         st.dirty = true;
     }
     if (!st.count)

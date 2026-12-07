@@ -367,6 +367,12 @@ static void init_lowmem(void)
     wr32(LM_ScrnBase, GA_SCREEN);
     wr16(LM_ApFontID, 3); /* applFont is Geneva (our Classic Sans) */
     wr8(LM_ScrDmpEnb, 0xFF);
+    /* RGBBlack and RGBWhite, which Color QuickDraw set up: System 7.5's
+     * Key Caps draws its line of text with them. */
+    for (int i = 0; i < 3; i++) {
+        wr16(0x0C10u + (uint32_t)i * 2, 0);
+        wr16(0x0C16u + (uint32_t)i * 2, 0xFFFF);
+    }
 
     /* Fake ROM header: version word at ROMBase+8. */
     wr32(GA_ROM, 0x420DBFF3);

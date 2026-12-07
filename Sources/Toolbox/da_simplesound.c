@@ -60,9 +60,10 @@ static const char *const icon[32] = {
 
 #define SND 0x736E6420u
 #define STR 0x53545220u
-enum { WIN_W = 232, WIN_H = 188, MAX_SOUNDS = 48, USER_BASE = 8192 };
-static const qrect list_view = { 12, 14, 132, 200 };
-static const qrect add_rect = { 150, 24, 170, 100 }, remove_rect = { 150, 130, 170, 206 };
+/* Mac OS 8.1's SimpleSound's window, as measured. */
+enum { WIN_W = 244, WIN_H = 159, MAX_SOUNDS = 48, USER_BASE = 8192 };
+static const qrect list_view = { 14, 14, 112, 215 };
+static const qrect add_rect = { 125, 22, 145, 102 }, remove_rect = { 125, 142, 145, 222 };
 
 enum { KIND_SIMPLE, KIND_SYSTEM, KIND_USER };
 typedef struct {
@@ -617,7 +618,7 @@ static void ss_edit(int cmd)
 static bool ss_open(void)
 {
     memset(&ss, 0, sizeof ss);
-    qrect b = { 70, 300, 70 + WIN_H, 300 + WIN_W };
+    qrect b = { 54, 15, 54 + WIN_H, 15 + WIN_W };
     ss.window = da_new_window(b, "Alert Sounds", 4 /* noGrowDocProc */, true, true);
     if (!ss.window)
         return false;

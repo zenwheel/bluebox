@@ -73,6 +73,9 @@ int da_text_width(const char *mac);
 void da_draw_text(int h, int v, const char *mac);
 void da_rgb_fore(uint16_t r, uint16_t g, uint16_t b);
 void da_rgb_back(uint16_t r, uint16_t g, uint16_t b);
+/* A pixel pattern of two colours (rows: a bit set for the second), its
+ * rows as they are for black and white. */
+gaddr da_two_colour_pattern(const uint8_t rows[8], const uint16_t colours[2][3]);
 /* An event's point in the current port's coordinates. */
 uint32_t da_local_where(gaddr evt);
 /* A host path in the System Folder (sub NULL) or a folder in it. */

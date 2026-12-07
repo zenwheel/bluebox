@@ -906,6 +906,17 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             if (!c->halted) {
                 c->pc = cpu_pop32(c);
                 keep_arguments(c, sp0, args);
+                if ((op & 0x3FF) == 0x20C) {
+                    /* GetPixPat leaves Z set for NIL, as the ROM's did:
+                     * System 7.5's Calculator branches on it straight
+                     * after asking for the System's 'ppat' 42. */
+                    c->sr &= (uint16_t)~(SR_N | SR_Z | SR_V | SR_C);
+                    uint32_t r = rd32(c->a[7]);
+                    if (!r)
+                        c->sr |= SR_Z;
+                    if (r & 0x80000000u)
+                        c->sr |= SR_N;
+                }
             }
             if (call_depth == 0)
                 display_trap_done();

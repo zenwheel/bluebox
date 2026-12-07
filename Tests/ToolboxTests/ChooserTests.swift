@@ -383,12 +383,12 @@ extension BlueBox {
             var resp: UInt32 = 0
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("atlk")), &resp) == 0 && resp != 0)
             #expect(rd8(UInt32(LM_SPConfig)) & 0x0F == 1)
-            click(w, (h, v), 335 + 8, 210 + 8) // Inactive
+            click(w, (h, v), 272 + 8, 216 + 8) // Inactive
             #expect(Chooser.changes.contains { $0 == ("appletalk", "off") })
             _ = tb_Gestalt(Int32(bitPattern: fourCC("atlk")), &resp)
             #expect(resp == 0)
             #expect(rd8(UInt32(LM_SPConfig)) & 0x0F == 0)
-            click(w, (h, v), 272 + 8, 210 + 8) // Active
+            click(w, (h, v), 272 + 8, 198 + 8) // Active
             #expect(Chooser.changes.contains { $0 == ("appletalk", "local") })
             _ = tb_Gestalt(Int32(bitPattern: fourCC("atlk")), &resp)
             #expect(resp == 58)

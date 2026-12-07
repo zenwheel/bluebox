@@ -42,17 +42,31 @@ bool calc_key(calc_state *s, char key);
 void calc_display(const calc_state *s, char *out, size_t size);
 
 /* ---- The Note Pad's file (da_notepad.c) ----
- * "Note Pad File" in the System Folder: 'BBnp' then the page count, the
- * page shown, and each page's length and text (MacRoman). */
-enum { NOTEPAD_PAGES = 8, NOTEPAD_PAGE_MAX = 32000 };
+ * "Note Pad File" in the System Folder, as System 7.5's Note Pad keeps it
+ * (type and creator 'npdt'): each note's text a 'TEXT' resource numbered
+ * from 1 (an empty one has none), 'pref' 128 the number of notes, the one
+ * shown, its selection, the font and size and the window, and the data
+ * fork eight 256-byte pages for older Note Pads, saying where the notes
+ * are.  Read too: those eight pages alone (System 6's and 7's Note Pad)
+ * and Blue Box's own file before ('BBnp', the page count, the page shown,
+ * each page's length and text). */
+enum { NOTEPAD_MAX_PAGES = 256, NOTEPAD_PAGE_MAX = 32000, NOTEPAD_OLD_PAGES = 8 };
 typedef struct {
-    int pages, current;
-    uint16_t len[NOTEPAD_PAGES];
-    char text[NOTEPAD_PAGES][NOTEPAD_PAGE_MAX];
+    int pages, current;   /* current from 0 */
+    int font, size;       /* the text's */
+    int sel_start, sel_end;
+    int16_t window[4];    /* the window's content, global; all 0 when not kept */
+    uint16_t len[NOTEPAD_MAX_PAGES];
+    char *text[NOTEPAD_MAX_PAGES]; /* malloc'd; NULL for an empty note */
 } notepad_doc;
+/* Eight empty notes in Geneva 12 (d's old text is not freed). */
 void notepad_blank(notepad_doc *d);
-bool notepad_read(const uint8_t *data, size_t len, notepad_doc *d);
-size_t notepad_write(const notepad_doc *d, uint8_t *out, size_t max);
+/* Its text freed, and blank again. */
+void notepad_free(notepad_doc *d);
+/* A file's forks read into d (blank first: free a doc read before). */
+bool notepad_read(const uint8_t *data, size_t dlen, const uint8_t *rsrc, size_t rlen, notepad_doc *d);
+/* The forks to write (malloc'd). */
+bool notepad_write(const notepad_doc *d, uint8_t **data, size_t *dlen, uint8_t **rsrc, size_t *rlen);
 void notepad_set_page(notepad_doc *d, int page, const char *text, size_t len);
 const char *notepad_page(const notepad_doc *d, int page, size_t *len);
 

@@ -510,7 +510,9 @@ enum { CELL_W = 70, CELL_H = 52 };
 static const qrect zones_view = { 192, 9, 244, 150 };
 static const qrect list_view = { 27, 171, 107, 386 };
 static const qrect user_text = { 149, 250, 165, 396 };
-static const qrect at_active = { 210, 272, 226, 332 }, at_inactive = { 210, 335, 226, 404 };
+/* Active above Inactive, as 7.5's Chooser has them (side by side, Inactive ran
+ * out of the window) */
+static const qrect at_active = { 198, 272, 214, 352 }, at_inactive = { 216, 272, 232, 352 };
 static const qrect default_rects[5] = {
     { 112, 206, 132, 266 }, { 112, 296, 132, 356 }, { 114, 272, 130, 332 }, { 114, 335, 130, 395 }, { 114, 170, 130, 267 },
 };
@@ -1405,7 +1407,7 @@ static void draw_bottom(void)
     tb_FrameRect(ch_rect(f));
     if (g_ch.te)
         tb_TEUpdate(ch_rect(user_text), g_ch.te);
-    draw_text_at(196, 222, "AppleTalk");
+    draw_text_at(196, 220, "AppleTalk");
     qrect line = { 182, 170, 183, 404 };
     static const uint8_t grey[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
     gaddr pat = g_ch.scratch + 6 * 256 + 72;

@@ -76,6 +76,17 @@ void tb_InitGraf(gaddr gp)
     BitMap_set_rowBytes(sb, (int16_t)qd_screen_row_bytes());
     qrect_put(sb + BitMap_bounds_off, (qrect){ 0, 0, (int16_t)g_screen_height, (int16_t)g_screen_width });
     wr32(base + QDGlobals_randSeed_off, 1);
+    /* QuickDraw's private globals below randSeed (within the 206 bytes
+     * programs keep for them): wideOpen, a region handle (its master
+     * pointer at wideMaster) to the wide-open region at wideData.  System
+     * 7.5's Key Caps puts the clip back with SetClip(wideOpen) after each
+     * key's label. */
+    gaddr seed = base + QDGlobals_randSeed_off;
+    gaddr wide_open = seed - 4, wide_master = seed - 8, wide_data = seed - 18;
+    wr16(wide_data, 10);
+    qrect_put(wide_data + 2, (qrect){ -32767, -32767, 32767, 32767 });
+    wr32(wide_master, wide_data);
+    wr32(wide_open, wide_master);
     wr8(LM_QDExist, 0);
 }
 
