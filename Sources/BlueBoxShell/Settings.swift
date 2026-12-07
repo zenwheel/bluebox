@@ -62,6 +62,7 @@ struct AppSettings: Codable {
     var extensions: [String]? /* INITs run at each launch, as --init: files, or names in the System Folder's Extensions; unset: none */
     var translateDocuments: Bool? /* documents given to it of kinds it doesn't open translated first (Easy Open); unset: on, or off for a known viewer */
     var powerMac: Bool? /* a 68k program runs on a Power Mac (Mixed Mode, PowerPC code beside its own); unset: on, off for a known program or a 68k processor or Mac chosen */
+    var nativeDialogs: Bool? /* its modal dialogs that only say something shown as the host's alerts, as alerts are; unset: on */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && printDriver == nil
@@ -72,6 +73,7 @@ struct AppSettings: Codable {
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
             && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil && camera == nil
             && extensions == nil && sharedHeap == nil && translateDocuments == nil && powerMac == nil
+            && nativeDialogs == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -105,7 +107,8 @@ struct AppSettings: Codable {
             + "shared-heap \(sharedHeap.map { $0 ? "on" : "off" } ?? "default (off)"), "
             + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)"), "
             + "translate-documents \(translateDocuments.map { $0 ? "on" : "off" } ?? "default (on, or off for a known viewer)"), "
-            + "power-mac \(powerMac.map { $0 ? "on" : "off" } ?? "default (on: a Power Mac, unless a 68k processor or Mac is chosen)")"
+            + "power-mac \(powerMac.map { $0 ? "on" : "off" } ?? "default (on: a Power Mac, unless a 68k processor or Mac is chosen)"), "
+            + "native-dialogs \(nativeDialogs.map { $0 ? "on" : "off" } ?? "default (on)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -132,7 +135,7 @@ struct AppSettings: Codable {
                            camera: camera ?? f.camera, sharedHeap: sharedHeap ?? f.sharedHeap,
                            extensions: extensions ?? f.extensions,
                            translateDocuments: translateDocuments ?? f.translateDocuments,
-                           powerMac: powerMac ?? f.powerMac)
+                           powerMac: powerMac ?? f.powerMac, nativeDialogs: nativeDialogs ?? f.nativeDialogs)
     }
 }
 
@@ -357,6 +360,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
 ///     [grace-area N|default] [camera on|off|default] [translate-documents on|off|default] [power-mac on|off|default]
+///     [native-dialogs on|off|default]
 ///     [real-name|email|organization|mail-account|smtp-host|news-host|home-page|search-page <text>|default]
 ///     [http-proxy|ftp-proxy|gopher-proxy|socks <host:port>|none|default] [no-proxy <domains>|default]
 ///     [passive-ftp on|off|default]
@@ -417,6 +421,7 @@ let settingNames: [String] = [
     "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "print-driver", "user-name", "appleshare", "display",
     "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
     "quicktime", "camera", "shared-heap", "extensions", "grace-area", "translate-documents", "power-mac",
+    "native-dialogs",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
 
 func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note: (String) -> Void = { _ in }) throws(SettingError) {
@@ -623,6 +628,9 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
     case "power-mac":
         guard ["on", "off", "default"].contains(value) else { throw SettingError("power-mac expects on, off or default") }
         s.powerMac = value == "default" ? nil : value == "on"
+    case "native-dialogs":
+        guard ["on", "off", "default"].contains(value) else { throw SettingError("native-dialogs expects on, off or default") }
+        s.nativeDialogs = value == "default" ? nil : value == "on"
     case "passive-ftp":
         guard ["on", "off", "default"].contains(value) else { throw SettingError("passive-ftp expects on, off or default") }
         var i = s.internet ?? InternetSettings()
@@ -681,6 +689,7 @@ func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
     add("grace-area", s.graceArea.map(String.init))
     add("translate-documents", s.translateDocuments.map(onOff))
     add("power-mac", s.powerMac.map(onOff))
+    add("native-dialogs", s.nativeDialogs.map(onOff))
     for f in InternetSettings.fields { add(f.name, s.internet?[keyPath: f.path]) }
     add("passive-ftp", s.internet?.passiveFTP.map(onOff))
     return out

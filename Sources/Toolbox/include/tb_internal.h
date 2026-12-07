@@ -1213,6 +1213,17 @@ bool cfm_symbol_code(const char *name, gaddr *addr);
 /* The Appearance Manager's StandardAlert (dialog.c). */
 int16_t dialog_standard_alert(int16_t type, gaddr error, gaddr explanation, gaddr param, gaddr item_hit);
 bool dialog_alert_like(gaddr d);
+/* A program's dialog shown as the host's alert (dialogs.c, the
+ * native-dialogs setting): whether ModalDialog would with this filter, and
+ * as which; whether a filter is being tried out (no beeps or delays then).
+ * dialog.c: whether there is a host to show one (or a headless run asked
+ * to answer them, BLUEBOX_NATIVE_DIALOGS=headless), and the item chosen. */
+bool dialog_native_alert(gaddr d, gaddr filter, machine_alert *a);
+bool dialog_probing(void);
+bool dialog_native_host(void);
+int dialog_native_answer(machine_alert *a);
+unsigned dialog_alerts_answered(void);
+bool dialog_native_kept(gaddr d);
 /* An alert with the message (MacRoman) and an OK button (dialog.c). */
 void dialog_message_alert(int kind, const char *message); /* the host would show the dialog as its own alert */
 /* Native drivers (drivers.c): opened by name, called by negative refnum. */

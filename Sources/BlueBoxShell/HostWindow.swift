@@ -1131,27 +1131,47 @@ func macRomanString<T>(_ tuple: T) -> String {
     }
 }
 
+/// RGBA pixels from the emulator (white clear) as an image.
+func rgbaNSImage(_ pixels: UnsafePointer<UInt8>?, width: Int32, height: Int32) -> NSImage? {
+    guard let pixels, width > 0, height > 0,
+          let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width), pixelsHigh: Int(height),
+                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: Int(width) * 4, bitsPerPixel: 32),
+          let dest = rep.bitmapData else { return nil }
+    dest.update(from: pixels, count: Int(width) * Int(height) * 4)
+    let img = NSImage(size: NSSize(width: Int(width), height: Int(height)))
+    img.addRepresentation(rep)
+    return img
+}
+
 /// Classic alerts become native alerts, run on the main thread while the
-/// emulator waits for the answer.
+/// emulator waits for the answer.  So do a program's own dialogs that only
+/// say something (the native-dialogs setting): with only the keys the
+/// dialog takes, and its own icon and picture.
 func installAlertHandler() {
     machine_set_alert_handler({ alertPtr, _ in
         guard let a = alertPtr?.pointee else { return 0 }
         let message = macRomanString(a.message)
-        var buttons: [(item: Int16, title: String, isDefault: Bool)] = []
+        typealias Button = (item: Int16, title: String, isDefault: Bool, isCancel: Bool, key: String, command: Bool)
+        var buttons: [Button] = []
         withUnsafeBytes(of: a.buttons) { raw in
             let list = raw.bindMemory(to: machine_alert_button.self)
             for i in 0..<Int(a.nbuttons) {
-                buttons.append((list[i].item, macRomanString(list[i].title), list[i].is_default))
+                let b = list[i]
+                let key = b.key == 0 ? "" : String(UnicodeScalar(UInt8(bitPattern: b.key)))
+                buttons.append((b.item, macRomanString(b.title), b.is_default, b.is_cancel, key, b.key_command))
             }
         }
         // The default button comes first: it is the one Return presses.
         buttons.sort { $0.isDefault && !$1.isDefault }
-        let kind = a.kind
+        let kind = a.kind, fromDialog = a.from_dialog
+        let icon = rgbaNSImage(a.icon, width: a.icon_width, height: a.icon_height)
+        let picture = rgbaNSImage(a.picture, width: a.picture_width, height: a.picture_height)
         var chosen: Int32 = 0
         onMain {
             MainActor.assumeIsolated {
                 let alert = NSAlert()
-                if let appIcon { alert.icon = appIcon }
+                if let icon { alert.icon = icon } else if let appIcon { alert.icon = appIcon }
                 let paragraphs = message.components(separatedBy: "\n\n")
                 alert.messageText = paragraphs.first ?? ""
                 alert.informativeText = paragraphs.dropFirst().joined(separator: "\n\n")
@@ -1160,8 +1180,42 @@ func installAlertHandler() {
                 case Int(MACHINE_ALERT_CAUTION): alert.alertStyle = .warning
                 default: alert.alertStyle = .informational
                 }
-                for b in buttons { alert.addButton(withTitle: b.title) }
+                for b in buttons {
+                    let button = alert.addButton(withTitle: b.title)
+                    guard fromDialog else { continue }
+                    // The dialog's keys and no others: Return only for its
+                    // default button, Escape (and Command-period) only for
+                    // its cancel button, a letter its filter answers.
+                    if b.isDefault {
+                        button.keyEquivalent = "\r"
+                    } else if b.isCancel {
+                        button.keyEquivalent = "\u{1b}"
+                    } else if !b.key.isEmpty {
+                        button.keyEquivalent = b.key
+                        button.keyEquivalentModifierMask = b.command ? .command : []
+                    } else {
+                        button.keyEquivalent = ""
+                    }
+                }
                 if buttons.isEmpty { alert.addButton(withTitle: "OK") }
+                if let picture {
+                    let view = NSImageView(frame: NSRect(origin: .zero, size: picture.size))
+                    view.image = picture
+                    view.imageScaling = .scaleNone
+                    alert.accessoryView = view
+                }
+                // Command-period presses the cancel button, as on a Mac.
+                var monitor: Any?
+                if let k = buttons.firstIndex(where: { fromDialog ? $0.isCancel : $0.title == "Cancel" }) {
+                    let cancel = alert.buttons[k]
+                    monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                              event.charactersIgnoringModifiers == "." else { return event }
+                        cancel.performClick(nil)
+                        return nil
+                    }
+                }
+                defer { if let monitor { NSEvent.removeMonitor(monitor) } }
                 let response = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 if response >= 0 && response < buttons.count { chosen = Int32(buttons[response].item) }
                 if ProcessInfo.processInfo.environment["BLUEBOX_DEBUG_HOST"] != nil {
@@ -1803,16 +1857,7 @@ final class ClassicItemsView: NSView {
     /// Show the states the app's hook left the items in.
     /// What the app draws in a user item (RGBA from the emulator).
     static func image(_ it: machine_file_item) -> NSImage? {
-        guard let pixels = it.image, it.image_width > 0, it.image_height > 0,
-              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(it.image_width),
-                                         pixelsHigh: Int(it.image_height), bitsPerSample: 8, samplesPerPixel: 4,
-                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                                         bytesPerRow: Int(it.image_width) * 4, bitsPerPixel: 32),
-              let dest = rep.bitmapData else { return nil }
-        dest.update(from: pixels, count: Int(it.image_width) * Int(it.image_height) * 4)
-        let img = NSImage(size: NSSize(width: Int(it.image_width), height: Int(it.image_height)))
-        img.addRepresentation(rep)
-        return img
+        rgbaNSImage(it.image, width: it.image_width, height: it.image_height)
     }
 
     func refresh(_ items: [machine_file_item]) {

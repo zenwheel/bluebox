@@ -9,6 +9,7 @@
  *
  * Alerts are in dialog.c (shown by the host).
  */
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,11 @@ typedef struct {
     bool has_mask;
 } dialog_extra;
 static dialog_extra extras[MAX_EXTRAS];
+
+/* Dialogs the host showed as its alerts, read or changed afterwards. */
+static void native_touched(gaddr d);
+static void native_touched_handle(gaddr h);
+static void native_forget(gaddr d);
 
 static int extra_index(gaddr d, bool create)
 {
@@ -805,6 +811,7 @@ void tb_CloseDialog(gaddr d)
     if (!d)
         return; /* no dialog (QIF Convert disposes of a nil one) */
     ap_forget_dialog(d);
+    native_forget(d);
     gaddr te = edit_te(d);
     if (te) {
         if (edit_item(d) > 0)
@@ -842,6 +849,7 @@ void tb_GetDialogItem(gaddr d, int16_t n, gaddr itype, gaddr item, gaddr r)
 {
     if (n < 1 || n > item_count(d))
         return;
+    native_touched(d);
     gaddr it = item_at(d, n);
     if (itype) {
         wr16(itype, rd8(it + 12));
@@ -861,6 +869,7 @@ void tb_SetDialogItem(gaddr d, int16_t n, int16_t itype, gaddr item, gaddr r)
 {
     if (n < 1 || n > item_count(d))
         return;
+    native_touched(d);
     gaddr it = item_at(d, n);
     wr32(it, item);
     gmemcpy(it + 4, r, 8);
@@ -882,6 +891,7 @@ static gaddr text_handle(gaddr h)
 void tb_GetDialogItemText(gaddr item, gaddr text)
 {
     item = text_handle(item);
+    native_touched_handle(item);
     uint32_t n = text_size(item);
     if (n > 255)
         n = 255;
@@ -898,6 +908,7 @@ void tb_SetDialogItemText(gaddr item, gaddr text)
     item = text_handle(item);
     if (!item)
         return;
+    native_touched_handle(item);
     uint32_t n = rd8(text);
     tb_SetHandleSize(item, (int32_t)n);
     if (n)
@@ -928,6 +939,7 @@ void tb_SetDialogItemText(gaddr item, gaddr text)
 
 void tb_SelectDialogItemText(gaddr d, int16_t n, int16_t start, int16_t stop)
 {
+    native_touched(d);
     if (n >= 1 && n <= item_count(d) && (item_type(d, n) & 0x7F) == editText)
         activate_edit(d, n, start, stop);
 }
@@ -936,6 +948,7 @@ void tb_HideDialogItem(gaddr d, int16_t n)
 {
     if (n < 1 || n > item_count(d))
         return;
+    native_touched(d);
     qrect r = item_rect(d, n);
     if (r.left > 8192)
         return;
@@ -951,6 +964,7 @@ void tb_ShowDialogItem(gaddr d, int16_t n)
 {
     if (n < 1 || n > item_count(d))
         return;
+    native_touched(d);
     qrect r = item_rect(d, n);
     if (r.left <= 8192)
         return;
@@ -1262,7 +1276,7 @@ int8_t tb_IsDialogEvent(gaddr evt)
     return what == keyDown || what == autoKey || what == nullEvent;
 }
 
-static bool host_alert_instead(gaddr d, gaddr itemp);
+static bool host_alert_instead(gaddr d, gaddr itemp, bool modal, gaddr filter);
 
 int8_t tb_DialogSelect(gaddr evt, gaddr dpp, gaddr itemp)
 {
@@ -1272,7 +1286,7 @@ int8_t tb_DialogSelect(gaddr evt, gaddr dpp, gaddr itemp)
         return 0;
     /* A program's own loop for a movable modal alert (SimpleText's "Save
      * changes?"): the host's alert answers it. */
-    if (d == tb_FrontWindow() && host_alert_instead(d, itemp)) {
+    if (d == tb_FrontWindow() && host_alert_instead(d, itemp, false, 0)) {
         idle_work();
         if (dpp)
             wr32(dpp, d);
@@ -1526,15 +1540,172 @@ static bool depth_request(gaddr d)
 bool dialog_host_alert(machine_alert *a, int *result);
 bool dialog_host_alerts(void);
 
-/* A dialog that is an alert in all but name ("Save changes before
- * closing?"): static text, push buttons, perhaps a stop, note or caution
- * icon, and user items with nothing to draw or that only ring a button.
- * The host shows it as one of its own alerts. */
-static bool as_host_alert(gaddr d, machine_alert *a)
+/* ---------------------------------------------------------------------- */
+/* Dialogs the host shows as its own alerts
+ *
+ * A dialog that only says something (static text, push buttons, an icon,
+ * a picture) is shown as one of the host's alerts, as alerts are (the
+ * native-dialogs setting: on unless set off), the dialog hidden meanwhile
+ * and the button chosen being the item hit: the dialog a ModalDialog runs,
+ * and a movable modal alert in the program's own DialogSelect loop
+ * (SimpleText's "Save changes before closing?").  Nothing the host would
+ * leave out may be there:
+ * - in its items: push buttons (none dimmed or disabled), static text
+ *   (with ParamText's strings) that says something, not side by side (a
+ *   table: high scores, labels and values), icons, one picture at most
+ *   (not enabled: one to click on), user items with nothing to draw or
+ *   that only ring a button; no edit text, no other controls, no controls
+ *   of the program's own;
+ * - on the screen: nothing the program drew in it besides its items (a
+ *   default button's ring aside);
+ * - for ModalDialog, in its filter (or the standard one), tried out first
+ *   with its drawing going to an offscreen copy and no beeps or delays: on
+ *   the dialog's update, a null event, one ten minutes later, Return,
+ *   Enter, Escape, Command-period and the buttons' first letters with and
+ *   without Command.  One that draws, ends the dialog by itself, or answers
+ *   a key with an item that is not a button keeps the dialog; the buttons
+ *   it answers keys with get those keys (Return's the default button,
+ *   Escape's and Command-period's the cancel button), and no others;
+ * - no SetDialogTimeout.
+ * Headless runs keep the dialog (the menu walker presses its buttons).
+ * Once shown, a dialog the program reads or changes (GetDialogItem,
+ * SetDialogItemText, HideDialogItem ...) is shown again as it is and stays
+ * a dialog, as it would have been on the screen all along; so does one the
+ * program comes straight back to, the host's answer not taken. */
+
+BB_HOST static bool native_dialogs = true;
+BB_HOST static bool probing; /* a filter being tried out */
+/* The dialogs the host showed in their place (hidden meanwhile): whether
+ * the program read or changed one afterwards or kept coming straight back
+ * to it (kept: a dialog from then on), the alerts answered by then, and
+ * how often it came straight back, with no other alert between. */
+enum { NSHOWN = 8 };
+static struct {
+    gaddr dialog;
+    bool kept;
+    unsigned answered, straight;
+} shown_native[NSHOWN];
+
+void machine_set_native_dialogs(bool on) { native_dialogs = on; }
+bool dialog_probing(void) { return probing; }
+
+static int native_find(gaddr d)
+{
+    for (int i = 0; i < NSHOWN; i++)
+        if (d && shown_native[i].dialog == d)
+            return i;
+    return -1;
+}
+
+static bool native_kept(gaddr d)
+{
+    int i = native_find(d);
+    return i >= 0 && shown_native[i].kept;
+}
+
+/* For the tests. */
+bool dialog_native_kept(gaddr d) { return native_kept(d); }
+
+static void native_shown(gaddr d)
+{
+    int i = native_find(d);
+    if (i < 0) {
+        for (int k = 0; k < NSHOWN && i < 0; k++)
+            if (!shown_native[k].dialog)
+                i = k;
+        if (i < 0) { /* the oldest goes */
+            memmove(&shown_native[0], &shown_native[1], (NSHOWN - 1) * sizeof shown_native[0]);
+            i = NSHOWN - 1;
+        }
+        shown_native[i].dialog = d;
+        shown_native[i].kept = false;
+        shown_native[i].straight = 0;
+    }
+    shown_native[i].answered = dialog_alerts_answered();
+}
+
+/* The program reads or changes a dialog the host showed: it is shown again,
+ * a dialog from now on. */
+static void native_touched(gaddr d)
+{
+    int i = probing ? -1 : native_find(d);
+    if (i < 0 || shown_native[i].kept)
+        return;
+    shown_native[i].kept = true;
+    if (!WindowRecord_visible(d))
+        tb_ShowWindow(d);
+}
+
+/* SetDialogItemText and GetDialogItemText know the item by its handle. */
+static void native_touched_handle(gaddr h)
+{
+    for (int i = 0; i < NSHOWN && h && !probing; i++)
+        if (shown_native[i].dialog && !shown_native[i].kept && item_for_handle(shown_native[i].dialog, h))
+            native_touched(shown_native[i].dialog);
+}
+
+static void native_forget(gaddr d)
+{
+    int i = native_find(d);
+    if (i >= 0)
+        shown_native[i].dialog = 0;
+}
+
+/* A dialog the host showed and hid, still in the window list, for a
+ * ModalDialog that comes back to it with no other dialog in front. */
+static gaddr native_hidden_dialog(void)
+{
+    for (int i = 0; i < NSHOWN; i++) {
+        gaddr d = shown_native[i].dialog;
+        if (!d || shown_native[i].kept)
+            continue;
+        bool listed = false;
+        for (gaddr w = rd32(LM_WindowList); w && !listed; w = WindowRecord_nextWindow(w))
+            listed = w == d;
+        if (!listed || !is_dialog(d))
+            shown_native[i].dialog = 0; /* gone (DisposeWindow) */
+        else if (!WindowRecord_visible(d))
+            return d;
+    }
+    return 0;
+}
+
+static bool button_item(gaddr d, int i)
+{
+    return i >= 1 && i <= item_count(d) && (item_type(d, i) & 0x7F) == (ctrlItem | btnCtrl);
+}
+
+/* The host alert's button for an item, or -1. */
+static int alert_button(const machine_alert *a, int item)
+{
+    for (int i = 0; i < a->nbuttons; i++)
+        if (a->buttons[i].item == item)
+            return i;
+    return -1;
+}
+
+/* The default button first (the host's first button is Return's). */
+static void default_first(machine_alert *a)
+{
+    for (int i = 1; i < a->nbuttons; i++)
+        if (a->buttons[i].is_default) {
+            machine_alert_button t = a->buttons[i];
+            memmove(&a->buttons[1], &a->buttons[0], (size_t)i * sizeof t);
+            a->buttons[0] = t;
+            return;
+        }
+}
+
+/* The alert d would be: its text, buttons (the default first, then from
+ * the right, as the host lays them out) and kind, and the items of the
+ * icon of its own and the picture it has. */
+static bool alert_items(gaddr d, machine_alert *a, int *icon, int *picture)
 {
     memset(a, 0, sizeof *a);
     a->kind = MACHINE_ALERT_PLAIN;
+    *icon = *picture = 0;
     int n = item_count(d);
+    int16_t right[8];
     size_t tn = 0;
     for (int i = 1; i <= n; i++) {
         int type = item_type(d, i) & 0x7F;
@@ -1543,9 +1714,22 @@ static bool as_host_alert(gaddr d, machine_alert *a)
         if (r.left >= 8192) /* hidden */
             continue;
         if (type == (ctrlItem | btnCtrl)) {
+            if (!h || !rd32(h) || !ControlRecord_contrlVis(rd32(h)))
+                continue; /* hidden as a control */
+            if ((item_type(d, i) & itemDisable) || item_dimmed(d, i))
+                return false; /* the host's button could not be dimmed */
             if (a->nbuttons >= (int)(sizeof a->buttons / sizeof a->buttons[0]))
                 return false;
-            machine_alert_button *b = &a->buttons[a->nbuttons++];
+            /* From the right: after those further right. */
+            int at = a->nbuttons;
+            while (at > 0 && right[at - 1] < r.right)
+                at--;
+            memmove(&a->buttons[at + 1], &a->buttons[at], (size_t)(a->nbuttons - at) * sizeof a->buttons[0]);
+            memmove(&right[at + 1], &right[at], (size_t)(a->nbuttons - at) * sizeof right[0]);
+            a->nbuttons++;
+            right[at] = r.right;
+            machine_alert_button *b = &a->buttons[at];
+            memset(b, 0, sizeof *b);
             b->item = (int16_t)i;
             gaddr title = tb_NewPtr(256, false, true);
             tb_GetControlTitle(h, title);
@@ -1568,15 +1752,28 @@ static bool as_host_alert(gaddr d, machine_alert *a)
             tn = append_text(a->message, tn, sizeof a->message, text, len);
         } else if (type == iconItem) {
             int id = (int16_t)rd16(item_at(d, i) + 14);
-            a->kind = id == 0 ? MACHINE_ALERT_STOP : id == 1 ? MACHINE_ALERT_NOTE
-                    : id == 2 ? MACHINE_ALERT_CAUTION : MACHINE_ALERT_PLAIN;
+            if (!h)
+                continue; /* none to draw */
+            if (id >= 0 && id <= 2)
+                a->kind = id == 0 ? MACHINE_ALERT_STOP : id == 1 ? MACHINE_ALERT_NOTE : MACHINE_ALERT_CAUTION;
+            else if (*icon)
+                return false; /* two of its own: the host's alert has one */
+            else
+                *icon = i;
+        } else if (type == picItem) {
+            if (!h || !rd32(h))
+                continue;
+            /* One, not to click on, and of a size to show. */
+            if (*picture || !(item_type(d, i) & itemDisable) || r.right - r.left > 640 || r.bottom - r.top > 480)
+                return false;
+            *picture = i;
         } else if (type == userItem) {
             /* A ring around a button, or nothing to draw. */
             bool ring = false;
             for (int k = 1; k <= n && !ring; k++) {
                 qrect b = item_rect(d, k);
-                ring = (item_type(d, k) & 0x7F) == (ctrlItem | btnCtrl) && r.left <= b.left && r.top <= b.top &&
-                       r.right >= b.right && r.bottom >= b.bottom;
+                ring = button_item(d, k) && r.left <= b.left && r.top <= b.top && r.right >= b.right &&
+                       r.bottom >= b.bottom;
             }
             if (h && !ring)
                 return false;
@@ -1586,8 +1783,23 @@ static bool as_host_alert(gaddr d, machine_alert *a)
             return false;
         }
     }
-    if (!tn || a->nbuttons < 1)
+    bool says = false;
+    for (const char *c = a->message; *c && !says; c++)
+        says = (uint8_t)*c > ' ';
+    if ((!says && !*picture) || a->nbuttons < 1)
         return false;
+    /* Text items side by side are a table (labels and their values, high
+     * scores and the names to come): the host's alert would run them
+     * together. */
+    for (int i = 1; i <= n; i++)
+        for (int k = i + 1; k <= n; k++) {
+            if ((item_type(d, i) & 0x7F) != statText || (item_type(d, k) & 0x7F) != statText)
+                continue;
+            qrect p = item_rect(d, i), q = item_rect(d, k);
+            if (p.left < 8192 && q.left < 8192 && p.top < q.bottom && q.top < p.bottom &&
+                (p.right <= q.left || q.right <= p.left))
+                return false;
+        }
     /* A control the program added with NewControl, outside the items
      * (ZTerm's Serial Port pop-up, made over a user item), would be left
      * out of the host's alert: then it is a dialog after all.  With a
@@ -1603,7 +1815,7 @@ static bool as_host_alert(gaddr d, machine_alert *a)
         for (int j = 0; j < k; j++) {
             bool button = false;
             for (int i = 1; i <= n && !button; i++)
-                button = (item_type(d, i) & 0x7F) == (ctrlItem | btnCtrl) && item_handle(d, i) == subs[j];
+                button = button_item(d, i) && item_handle(d, i) == subs[j];
             if (!button)
                 return false;
         }
@@ -1612,36 +1824,540 @@ static bool as_host_alert(gaddr d, machine_alert *a)
     a->default_item = def;
     for (int i = 0; i < a->nbuttons; i++)
         a->buttons[i].is_default = a->buttons[i].item == def;
+    default_first(a);
     return true;
 }
 
-/* Whether the host would show d as one of its alerts (tests). */
+/* Whether the host would show d as one of its alerts, by its items (tests). */
 bool dialog_alert_like(gaddr d)
 {
     machine_alert a;
-    return as_host_alert(d, &a);
+    int icon, picture;
+    return alert_items(d, &a, &icon, &picture);
 }
 
-/* For a visible dialog box (not a modeless window) that is an alert in all
- * but name: the host shows it, the dialog out of sight meanwhile, and the
- * button chosen is the item hit. */
-static bool host_alert_instead(gaddr d, gaddr itemp)
+/* An offscreen world the size of a dialog's port, which the port draws
+ * into for a while (as Standard File draws a dialog's user items for the
+ * host): 32-bit, or the screen's depth and colours to compare with the
+ * screen; 1-bit for an old GrafPort. */
+typedef struct {
+    gaddr gw, r, base;
+    uint32_t row;
+    int depth, w, h;
+    qrect pr;
+    bool color;
+    uint8_t saved_bits[14];
+    gaddr saved_vis, saved_clip, vis, clip;
+} offscreen;
+
+static bool off_make(offscreen *o, qrect pr, int depth, gaddr ctab, bool color)
 {
-    if (!dialog_host_alerts()) /* headless: the dialog as it is */
+    memset(o, 0, sizeof *o);
+    o->pr = pr;
+    o->w = o->pr.right - o->pr.left;
+    o->h = o->pr.bottom - o->pr.top;
+    o->color = color;
+    if (o->w <= 0 || o->h <= 0 || o->w > 2048 || o->h > 2048)
         return false;
-    int variant = tb_GetWVariant(d);
-    if (!rd8(d + WindowRecord_visible_off) || !(variant == 1 || variant == 2 || variant == 3 || variant == 5))
-        return false;
-    machine_alert a;
-    int chosen;
-    if (!as_host_alert(d, &a))
-        return false;
-    tb_HideWindow(d);
-    if (!dialog_host_alert(&a, &chosen)) {
-        tb_ShowWindow(d);
+    o->r = tb_NewPtr(8, false, true);
+    qrect_put(o->r, o->pr);
+    gaddr gwp = mm_scratch_ptr(4, true);
+    if (tb_NewGWorld(gwp, (int16_t)depth, o->r, ctab, 0, 0) || !rd32(gwp)) {
+        tb_DisposePtr(gwp);
+        tb_DisposePtr(o->r);
         return false;
     }
+    o->gw = rd32(gwp);
+    tb_DisposePtr(gwp);
+    gaddr pmh = tb_GetGWorldPixMap(o->gw);
+    tb_LockPixels(pmh);
+    gaddr pm = rd32(pmh);
+    o->base = qd_pixmap_base(pm, true);
+    o->row = rd16(pm + PixMap_rowBytes_off) & 0x3FFF;
+    o->depth = rd16(pm + PixMap_pixelSize_off);
+    o->vis = tb_NewRgn();
+    o->clip = tb_NewRgn();
+    tb_RectRgn(o->vis, o->r);
+    tb_RectRgn(o->clip, o->r);
+    return true;
+}
+
+static bool off_new(gaddr d, bool rgb, offscreen *o)
+{
+    bool color = (rd16(d + 6) & 0xC000) == 0xC000;
+    int depth = !color ? 1 : rgb ? 32 : qd_screen_depth();
+    gaddr ctab = 0;
+    if (color && depth <= 8) { /* the screen's own colours */
+        gaddr gd = rd32(LM_MainDevice), pm = gd && rd32(gd) ? rd32(rd32(gd) + GDevice_gdPMap_off) : 0;
+        ctab = pm && rd32(pm) ? PixMap_pmTable(rd32(pm)) : 0;
+    }
+    return off_make(o, qrect_get(d + GrafPort_portRect_off), depth, ctab, color);
+}
+
+static void off_dispose(offscreen *o)
+{
+    if (!o->gw)
+        return;
+    tb_DisposeGWorld(o->gw);
+    tb_DisposeRgn(o->vis);
+    tb_DisposeRgn(o->clip);
+    tb_DisposePtr(o->r);
+    o->gw = 0;
+}
+
+/* The dialog's port draws into the world (on), or where it did again. */
+static void off_swap(gaddr d, offscreen *o, bool on)
+{
+    if (on) {
+        gget(o->saved_bits, d + 2, sizeof o->saved_bits);
+        o->saved_vis = rd32(d + 24);
+        o->saved_clip = rd32(d + 28);
+        if (o->color) {
+            wr32(d + 2, tb_GetGWorldPixMap(o->gw));
+        } else {
+            wr32(d + 2, o->base);
+            wr16(d + 6, (uint16_t)o->row);
+            qrect_put(d + 8, o->pr);
+        }
+        wr32(d + 24, o->vis);
+        wr32(d + 28, o->clip);
+    } else {
+        gput(d + 2, o->saved_bits, sizeof o->saved_bits);
+        wr32(d + 24, o->saved_vis);
+        wr32(d + 28, o->saved_clip);
+    }
+}
+
+/* The dialog's background, and its items over it. */
+static void off_paint(gaddr d, offscreen *o, bool items)
+{
+    gaddr saved = qd_port();
+    off_swap(d, o, true);
+    tb_SetPort(d);
+    tb_EraseRect(o->r);
+    if (items)
+        tb_DrawDialog(d);
+    tb_SetPort(saved);
+    off_swap(d, o, false);
+}
+
+/* What the screen shows of the dialog now, over its background. */
+static void off_from_screen(gaddr d, offscreen *o)
+{
+    off_paint(d, o, false);
+    gaddr saved = qd_port();
+    tb_SetPort(o->gw);
+    tb_CopyBits(d + 2, o->gw + 2, d + GrafPort_portRect_off, o->r, srcCopy, 0);
+    tb_SetPort(saved);
+}
+
+static uint32_t off_pixel(const offscreen *o, int x, int y)
+{
+    gaddr p = o->base + (uint32_t)y * o->row;
+    if (o->depth == 32)
+        return rd32(p + (uint32_t)x * 4) & 0xFFFFFF;
+    if (o->depth == 16)
+        return rd16(p + (uint32_t)x * 2) & 0x7FFF;
+    int per = 8 / o->depth;
+    return (uint32_t)(rd8(p + (uint32_t)(x / per)) >> (8 - o->depth * (x % per + 1))) & ((1u << o->depth) - 1);
+}
+
+/* The world's pixels, one a word (bb_host_free them). */
+static uint32_t *off_grab(const offscreen *o)
+{
+    uint32_t *px = bb_host_malloc((size_t)o->w * (size_t)o->h * sizeof *px);
+    for (int y = 0; y < o->h; y++)
+        for (int x = 0; x < o->w; x++)
+            px[y * o->w + x] = off_pixel(o, x, y);
+    return px;
+}
+
+/* An item's part of a 32-bit world as RGBA, white clear (bb_host_free it). */
+static uint8_t *off_cutout(const offscreen *o, qrect q, int *w, int *h)
+{
+    int x0 = q.left - o->pr.left, y0 = q.top - o->pr.top;
+    *w = q.right - q.left;
+    *h = q.bottom - q.top;
+    if (o->depth != 32 || *w <= 0 || *h <= 0 || x0 < 0 || y0 < 0 || x0 + *w > o->w || y0 + *h > o->h)
+        return NULL;
+    uint8_t *c = bb_host_malloc((size_t)*w * (size_t)*h * 4);
+    for (int y = 0; y < *h; y++)
+        for (int x = 0; x < *w; x++) {
+            uint32_t px = off_pixel(o, x0 + x, y0 + y);
+            uint8_t *p = c + ((size_t)y * (size_t)*w + (size_t)x) * 4;
+            p[0] = (uint8_t)(px >> 16);
+            p[1] = (uint8_t)(px >> 8);
+            p[2] = (uint8_t)px;
+            p[3] = px == 0xFFFFFF ? 0 : 255;
+        }
+    return c;
+}
+
+/* Whether pixels now differ from the items' drawing (and from the bare
+ * background, when given: not drawn yet) outside the bands around the
+ * buttons, where a default button's ring goes. */
+static bool drew_more(gaddr d, const offscreen *o, const uint32_t *items, const uint32_t *bg, const uint32_t *now)
+{
+    qrect bands[16];
+    int nb = 0, n = item_count(d), count = 0;
+    for (int i = 1; i <= n && nb < 16; i++)
+        if (button_item(d, i)) {
+            qrect r = item_rect(d, i);
+            bands[nb++] = (qrect){ (int16_t)(r.top - 5), (int16_t)(r.left - 5), (int16_t)(r.bottom + 5),
+                                   (int16_t)(r.right + 5) };
+        }
+    for (int y = 0; y < o->h; y++)
+        for (int x = 0; x < o->w; x++) {
+            int i = y * o->w + x;
+            if (now[i] == items[i] || (bg && now[i] == bg[i]))
+                continue;
+            int h = x + o->pr.left, v = y + o->pr.top;
+            bool band = false;
+            for (int k = 0; k < nb && !band; k++)
+                band = h >= bands[k].left && h < bands[k].right && v >= bands[k].top && v < bands[k].bottom;
+            if (!band && ++count > 8) /* a stray pixel or two aside */
+                return true;
+        }
+    return false;
+}
+
+/* Call ModalDialog's filter (none: the standard one) with an event: whether
+ * it answered, the item in *itemp. */
+static bool call_filter(gaddr d, gaddr filter, gaddr evt, gaddr itemp)
+{
+    if (!filter)
+        return dialog_std_filter(d, evt, itemp);
+    if (bare_tvector(filter)) {
+        uint32_t args[3] = { d, evt, itemp };
+        return (ppc_call(filter, args, 3) & 0xFF) != 0;
+    }
+    cpu68k *c = g_cpu;
+    gaddr sp0 = c->a[7];
+    cpu_push16(c, 0);
+    cpu_push32(c, d);
+    cpu_push32(c, evt);
+    cpu_push32(c, itemp);
+    guest_call(filter);
+    return (guest_result(sp0, 2) & 0xFF00) != 0;
+}
+
+/* The Apple keyboard's key code for a letter or digit (a filter may look
+ * at either). */
+static uint8_t key_code(char c)
+{
+    static const char keys[] = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj k    nm";
+    const char *p = c && c != ' ' ? strchr(keys, c) : NULL;
+    return p ? (uint8_t)(p - keys) : 0;
+}
+
+enum { btnState = 0x0080, cmdKey = 0x0100 };
+
+typedef struct {
+    int what;
+    char ch;
+    uint16_t mods;
+    int role; /* -1: ten minutes on; keys: 1 Return's, 2 Escape's, 3 a button's letter */
+} filter_try;
+
+/* Try the filter out (above).  Whether the dialog may be the host's alert;
+ * the keys the filter answers with buttons become theirs.  The world o has
+ * the items drawn, and the port draws into it meanwhile. */
+static bool filter_allows(gaddr d, gaddr filter, machine_alert *a, offscreen *o, const uint32_t *items,
+                          const char **why)
+{
+    gaddr evt = mm_scratch_ptr(EventRecord_SIZEOF, true), itemp = mm_scratch_ptr(2, true);
+    gaddr upd = WindowRecord_updateRgn(d), saved_upd = tb_NewRgn();
+    tb_CopyRgn(upd, saved_upd);
+    uint32_t ticks = rd32(LM_Ticks);
+    gaddr saved_port = qd_port();
+    filter_try tries[7 + 2 * 8];
+    int nt = 0;
+    tries[nt++] = (filter_try){ updateEvt, 0, btnState, 0 };
+    tries[nt++] = (filter_try){ nullEvent, 0, btnState, 0 };
+    tries[nt++] = (filter_try){ nullEvent, 0, btnState, -1 };
+    tries[nt++] = (filter_try){ keyDown, '\r', btnState, 1 };
+    tries[nt++] = (filter_try){ keyDown, 3, btnState, 1 };
+    tries[nt++] = (filter_try){ keyDown, 27, btnState, 2 };
+    tries[nt++] = (filter_try){ keyDown, '.', btnState | cmdKey, 2 };
+    for (int i = 0; i < a->nbuttons; i++) {
+        char c = 0;
+        for (const char *t = a->buttons[i].title; *t && !c; t++)
+            if (isalnum((unsigned char)*t))
+                c = (char)tolower((unsigned char)*t);
+        bool again = !c;
+        for (int k = 7; k < nt && !again; k++)
+            again = tries[k].ch == c;
+        if (again)
+            continue;
+        tries[nt++] = (filter_try){ keyDown, c, btnState, 3 };
+        tries[nt++] = (filter_try){ keyDown, c, btnState | cmdKey, 3 };
+    }
+    static const uint8_t codes[] = { [3] = 0x4C, ['\r'] = 0x24, [27] = 0x35, ['.'] = 0x2F };
+    int def = 0, cancel = 0;
+    bool ok = true;
+    probing = true;
+    off_swap(d, o, true);
+    for (int k = 0; k < nt && ok; k++) {
+        const filter_try *t = &tries[k];
+        uint32_t message = 0;
+        if (t->what == updateEvt) {
+            /* All of it to update, in the world's coordinates. */
+            message = d;
+            tb_RectRgn(upd, o->r);
+            tb_OffsetRgn(upd, (int16_t)-o->pr.left, (int16_t)-o->pr.top);
+        } else if (t->what == keyDown) {
+            uint8_t code = t->role == 3 ? key_code(t->ch) : codes[(uint8_t)t->ch];
+            message = (uint32_t)code << 8 | (uint8_t)t->ch;
+        }
+        if (t->role < 0)
+            wr32(LM_Ticks, ticks + 36000);
+        wr16(evt, (uint16_t)t->what);
+        wr32(evt + EventRecord_message_off, message);
+        wr32(evt + EventRecord_when_off, rd32(LM_Ticks));
+        wr32(evt + EventRecord_where_off, rd32(LM_MouseLocation));
+        wr16(evt + EventRecord_modifiers_off, t->mods);
+        wr16(itemp, 0);
+        tb_SetPort(d);
+        bool hit = call_filter(d, filter, evt, itemp);
+        int item = (int16_t)rd16(itemp);
+        wr32(LM_Ticks, ticks);
+        if (t->what == updateEvt)
+            tb_CopyRgn(saved_upd, upd);
+        uint32_t *now = off_grab(o);
+        bool drew = drew_more(d, o, items, NULL, now);
+        bb_host_free(now);
+        int b = hit ? alert_button(a, item) : -1;
+        if (drew) {
+            *why = t->what == keyDown ? "its filter draws on a key" : "its filter draws";
+            ok = false;
+        } else if (hit && t->what != keyDown) {
+            *why = "its filter ends the dialog by itself";
+            ok = false;
+        } else if (hit && b < 0) {
+            *why = "its filter answers a key with an item that is not a button";
+            ok = false;
+        } else if (hit && t->role == 1) {
+            def = def ? def : item;
+        } else if (hit && t->role == 2) {
+            cancel = cancel ? cancel : item;
+        } else if (hit && !a->buttons[b].key) {
+            a->buttons[b].key = t->ch;
+            a->buttons[b].key_command = (t->mods & cmdKey) != 0;
+        }
+    }
+    off_swap(d, o, false);
+    tb_SetPort(saved_port);
+    probing = false;
+    tb_DisposeRgn(saved_upd);
+    tb_DisposePtr(itemp);
+    tb_DisposePtr(evt);
+    if (!ok)
+        return false;
+    /* Only the keys the dialog takes: Return the default button's, or none. */
+    a->default_item = (int16_t)def;
+    for (int i = 0; i < a->nbuttons; i++) {
+        a->buttons[i].is_default = a->buttons[i].item == def;
+        a->buttons[i].is_cancel = cancel && a->buttons[i].item == cancel;
+    }
+    default_first(a);
+    return true;
+}
+
+/* An icon or picture item drawn by itself into a 32-bit world, as RGBA
+ * with white clear (bb_host_free it). */
+static uint8_t *item_image(gaddr d, int n, int *w, int *h)
+{
+    offscreen o;
+    qrect r = item_rect(d, n);
+    if (!off_make(&o, r, 32, 0, true))
+        return NULL;
+    gaddr port = mm_scratch_ptr(4, true), dev = mm_scratch_ptr(4, true);
+    tb_GetGWorld(port, dev);
+    tb_SetGWorld(o.gw, 0);
+    tb_EraseRect(o.r);
+    gaddr item = item_handle(d, n);
+    if ((item_type(d, n) & 0x7F) == picItem)
+        tb_DrawPicture(item, o.r);
+    else if (!theme_alert_icon(item, o.r))
+        tb_PlotIcon(o.r, item);
+    tb_SetGWorld(rd32(port), rd32(dev));
+    tb_DisposePtr(port);
+    tb_DisposePtr(dev);
+    uint8_t *c = off_cutout(&o, r, w, h);
+    off_dispose(&o);
+    return c;
+}
+
+/* The images the alert shows: the icon of its own and the picture, each
+ * drawn by itself in colour (a dialog's port is mostly an old GrafPort). */
+static void alert_images(gaddr d, machine_alert *a, int icon, int picture)
+{
+    if (icon)
+        a->icon = item_image(d, icon, &a->icon_width, &a->icon_height);
+    if (picture)
+        a->picture = item_image(d, picture, &a->picture_width, &a->picture_height);
+}
+
+static void free_images(machine_alert *a)
+{
+    bb_host_free((void *)a->icon);
+    bb_host_free((void *)a->picture);
+    a->icon = a->picture = NULL;
+}
+
+/* Whether the screen shows more in d than its items: what the program drew
+ * in it itself. */
+static bool drawn_on(gaddr d)
+{
+    offscreen o, s;
+    if (!WindowRecord_visible(d) || !off_new(d, false, &o))
+        return false;
+    probing = true;
+    off_paint(d, &o, false);
+    uint32_t *bg = off_grab(&o);
+    off_paint(d, &o, true);
+    uint32_t *items = off_grab(&o);
+    probing = false;
+    bool more = false;
+    if (off_new(d, false, &s)) {
+        off_from_screen(d, &s);
+        uint32_t *now = off_grab(&s);
+        more = drew_more(d, &o, items, bg, now);
+        bb_host_free(now);
+        off_dispose(&s);
+    }
+    bb_host_free(bg);
+    bb_host_free(items);
+    off_dispose(&o);
+    return more;
+}
+
+/* Whether d, which ModalDialog is to run with this filter, may be shown
+ * as the host's alert a (its images to free_images); why not, if it reads
+ * as one but may not. */
+static bool native_alert(gaddr d, gaddr filter, machine_alert *a, const char **why)
+{
+    int icon, picture;
+    *why = NULL;
+    if (!alert_items(d, a, &icon, &picture))
+        return false;
+    int x = extra_index(d, false);
+    if (x >= 0 && extras[x].timeout_secs) {
+        *why = "it times out";
+        return false;
+    }
+    if (drawn_on(d)) {
+        *why = "the program drew in it";
+        return false;
+    }
+    offscreen o;
+    if (!off_new(d, false, &o)) {
+        *why = "no offscreen world for it";
+        return false;
+    }
+    probing = true;
+    off_paint(d, &o, true);
+    uint32_t *items = off_grab(&o);
+    probing = false;
+    bool ok = filter_allows(d, filter, a, &o, items, why);
+    bb_host_free(items);
+    off_dispose(&o);
+    if (!ok)
+        return false;
+    a->from_dialog = true;
+    alert_images(d, a, icon, picture);
+    return true;
+}
+
+/* For the tests: whether ModalDialog would show d as the host's alert,
+ * and which (without its images). */
+bool dialog_native_alert(gaddr d, gaddr filter, machine_alert *a)
+{
+    const char *why;
+    if (!native_alert(d, filter, a, &why))
+        return false;
+    free_images(a);
+    return true;
+}
+
+/* Said with --log unimpl, and always when a headless run answers them
+ * (BLUEBOX_NATIVE_DIALOGS=headless). */
+static bool native_logged(void) { return (g_log_mask & LOG_UNIMPL) || !dialog_host_alerts(); }
+
+static void log_native(const machine_alert *a, int chosen, bool modal)
+{
+    if (!native_logged())
+        return;
+    char buttons[512];
+    size_t n = 0;
+    buttons[0] = 0;
+    for (int i = 0; i < a->nbuttons && n < sizeof buttons; i++) {
+        const machine_alert_button *b = &a->buttons[i];
+        char key[16] = "";
+        if (b->key)
+            snprintf(key, sizeof key, " key %s%c", b->key_command ? "cmd-" : "", b->key);
+        n += (size_t)snprintf(buttons + n, sizeof buttons - n, " [%d %s%s%s%s]", b->item, b->title,
+                              b->is_default ? " default" : "", b->is_cancel ? " cancel" : "", key);
+    }
+    log_printf("dialog shown natively (%s):%s%s%s \"%s\" -> %d\n", modal ? "ModalDialog" : "DialogSelect", buttons,
+               a->icon ? " icon" : "", a->picture ? " picture" : "", a->message, chosen);
+}
+
+/* For a dialog box that is an alert in all but name: the host shows it,
+ * the dialog out of sight meanwhile, and the button chosen is the item
+ * hit.  modal: for ModalDialog, with its filter (a dialog the host showed
+ * before may be hidden still); else for a program's own DialogSelect loop,
+ * a movable modal one only (a plain box there is the main event loop's,
+ * as good as modeless: Disk Charmer's About box). */
+static bool host_alert_instead(gaddr d, gaddr itemp, bool modal, gaddr filter)
+{
+    if (!native_dialogs || !dialog_native_host()) /* headless: the dialog as it is */
+        return false;
+    int variant = tb_GetWVariant(d);
+    if (modal ? !(variant == 1 || variant == 2 || variant == 3 || variant == 5) : variant != 5)
+        return false;
+    bool hidden = !WindowRecord_visible(d);
+    if ((hidden && !modal) || native_kept(d))
+        return false;
+    /* Back to it with no other alert since, again and again: the program
+     * doesn't take the answer the host's alert gives (Disk Charmer's About
+     * box, whose OK it ignores), and the alert would only come back. */
+    int shown = native_find(d);
+    if (shown >= 0) {
+        if (shown_native[shown].answered != dialog_alerts_answered())
+            shown_native[shown].straight = 0;
+        else if (++shown_native[shown].straight >= 2) {
+            shown_native[shown].kept = true;
+            if (native_logged())
+                log_printf("dialog kept as it is: the program comes straight back to it\n");
+            return false;
+        }
+    }
+    machine_alert a;
+    if (modal) {
+        const char *why;
+        if (!native_alert(d, filter, &a, &why)) {
+            if (why && native_logged())
+                log_printf("dialog kept as it is: %s\n", why);
+            return false;
+        }
+    } else {
+        int icon, picture;
+        if (!alert_items(d, &a, &icon, &picture) || drawn_on(d))
+            return false;
+        alert_images(d, &a, icon, picture);
+    }
+    if (!hidden)
+        tb_HideWindow(d);
+    int chosen = dialog_native_answer(&a);
+    log_native(&a, chosen, modal);
+    free_images(&a);
+    if (chosen <= 0 && drain_abandon()) { /* the host closed it for a drain: made again after resuming */
+        tb_ShowWindow(d);
+        return true;
+    }
     wr16(itemp, (uint16_t)(chosen > 0 ? chosen : a.default_item));
+    native_shown(d);
     return true;
 }
 
@@ -1653,6 +2369,8 @@ bool dialog_modal(gaddr d) { return d && d == in_modal; }
 void tb_ModalDialog(gaddr filter, gaddr itemp)
 {
     gaddr d = tb_FrontWindow();
+    if (!is_dialog(d) && native_hidden_dialog())
+        d = native_hidden_dialog(); /* again, the host showed it last time */
     if (!is_dialog(d)) {
         /* No dialog to take events (SnoodEdit's About box, whose DLOG it
          * doesn't have): time passes as it waits, so a program calling
@@ -1667,8 +2385,10 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
         wr16(itemp, 1);
         return;
     }
-    if (host_alert_instead(d, itemp))
+    if (host_alert_instead(d, itemp, true, filter))
         return;
+    if (!WindowRecord_visible(d)) /* the host showed it last time: a dialog now */
+        tb_ShowWindow(d);
     gaddr evt = mm_scratch_ptr(EventRecord_SIZEOF, true);
     gaddr dp = mm_scratch_ptr(4, true);
     gaddr outer = in_modal;
@@ -1692,23 +2412,8 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
                 break;
             }
         }
-        if (filter && bare_tvector(filter)) {
-            uint32_t args[3] = { d, evt, itemp };
-            if (ppc_call(filter, args, 3) & 0xFF)
-                break;
-        } else if (filter) {
-            cpu68k *c = g_cpu;
-            gaddr sp0 = c->a[7];
-            cpu_push16(c, 0);
-            cpu_push32(c, d);
-            cpu_push32(c, evt);
-            cpu_push32(c, itemp);
-            guest_call(filter);
-            if (guest_result(sp0, 2) & 0xFF00)
-                break;
-        } else if (dialog_std_filter(d, evt, itemp)) {
+        if (call_filter(d, filter, evt, itemp))
             break;
-        }
         if (got && (int16_t)rd16(evt) == updateEvt && !is_dialog(rd32(evt + EventRecord_message_off))) {
             /* Nobody else will handle it during the dialog; don't spin on it. */
             tb_BeginUpdate(rd32(evt + EventRecord_message_off));
@@ -1739,6 +2444,7 @@ int16_t tb_GetDialogItemAsControl(gaddr d, int16_t n, gaddr out)
     }
     if (!is_dialog(d) || n < 1 || n > item_count(d))
         return errItemNotControl;
+    native_touched(d);
     int type = item_type(d, n) & 0x7F;
     gaddr ch = (type & ctrlItem) ? item_handle(d, n) : 0;
     if (!ch && type != 1) /* help items have none */

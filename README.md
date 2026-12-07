@@ -269,7 +269,7 @@ bluebox set "Star Chaos"                   # show them
 
 | Settings | What they are |
 |---|---|
-| `depth`, `scale`, `appearance`, `highlight`, `display`, `screen` | [The screen and windows](#the-screen-and-windows) |
+| `depth`, `scale`, `appearance`, `highlight`, `display`, `screen`, `native-dialogs` | [The screen and windows](#the-screen-and-windows) |
 | `cpu`, `powerpc`, `power-mac`, `fpu`, `addressing`, `timing`, `jit` | The processor ([run options](#run-options), [speed](#speed)) |
 | `system`, `carbonlib`, `quicktime` | [The versions a program sees](#the-versions-a-program-sees) |
 | `extensions`, `shared-heap` | [Programs side by side](#apples-finder-and-programs-side-by-side) |
@@ -360,6 +360,34 @@ them again. With the whole screen in a window the drag shows the Mac's gray
 outline, and the screen changes at the drop only once what the move
 uncovered is drawn. Nothing changes for the program: it sees the same
 screen, update events and regions as before.
+
+A program's alerts (`Alert`, `StopAlert`, `NoteAlert`, `CautionAlert`,
+`StandardAlert`) are the host's own alerts, with ParamText's strings in
+their text. So are its own modal dialogs that only say something, the
+"Save changes?" and about boxes: a dialog `ModalDialog` runs (or a
+movable modal one in the program's own `DialogSelect` loop) made of push
+buttons, static text, icons and a picture, nothing else, shows as a host
+alert, its icon and picture with it, and the button clicked is the item
+`ModalDialog` returns. Its keys are the dialog's: Return presses the
+default button only when the dialog takes Return, Escape and
+Command-period the cancel button only when it has one, and a letter its
+filter takes (`D` for Don't Save) presses that button. Anything the
+host's alert would leave out keeps the dialog as the program draws it:
+edit text, check boxes and other controls, user items (but a ring around a
+button), text laid out side by side (a table of scores), a picture to
+click, a dimmed button, a time-out, something the program drew in the
+dialog, or a filter procedure that draws, ends the dialog by itself or
+takes keys other than its buttons' (Blue Box tries the filter out first,
+its drawing kept off the screen). A dialog the program reads or changes after the host
+showed it (`GetDialogItem`, `SetDialogItemText`, `HideDialogItem` ...)
+comes back as itself and stays a dialog, as does one the program keeps
+coming straight back to. `bluebox set <app> native-dialogs off` keeps all
+of a program's dialogs as it draws them (alerts stay the host's); headless
+runs always do.
+
+```sh
+bluebox set "Some Program" native-dialogs off    # its own dialogs as it draws them
+```
 
 ### Keys the host keeps
 
@@ -2058,6 +2086,18 @@ the end of a run, lets the program redraw and saves where the two differ
 bluebox run "Some Program" --headless --walk-menus --log unimpl
 bluebox run "Some Program" --headless --census --log traps 2> traps.txt
 bluebox run "Some Program" --headless --redraw-check redraw.png
+```
+
+`BLUEBOX_NATIVE_DIALOGS=headless` has a headless run take the dialogs a
+window would show as host alerts (above, [the screen and
+windows](#the-screen-and-windows)) the way it takes alerts, answered with
+the default button, and log each ("dialog shown natively (ModalDialog):
+[1 OK default] [2 Cancel cancel] ..." and the item chosen, or why one
+stays a dialog): to see which of a program's dialogs a user gets as
+alerts.
+
+```sh
+BLUEBOX_NATIVE_DIALOGS=headless bluebox run "Some Program" --headless --walk-menus
 ```
 
 #### MacsBug and lldb

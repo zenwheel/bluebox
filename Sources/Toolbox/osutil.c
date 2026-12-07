@@ -132,6 +132,8 @@ void tb_GetDateTime(gaddr p) { wr32(p, mac_now()); }
 
 void tb_Delay(int32_t n, uint32_t *ftp)
 {
+    if (dialog_probing()) /* a dialog's filter tried out (dialogs.c): no time passes */
+        n = 0;
     if (n > 0 && machine_wall_clock()) {
         /* On the wall clock (a host attached, or --realtime), really
          * wait, as a Mac did, with interrupt-time work (sound refills,
@@ -160,7 +162,11 @@ void tb_Delay(int32_t n, uint32_t *ftp)
     *ftp = rd32(LM_Ticks);
 }
 
-void tb_SysBeep(int16_t i) { sound_beep(); }
+void tb_SysBeep(int16_t i)
+{
+    if (!dialog_probing()) /* a dialog's filter tried out with keys it may not take */
+        sound_beep();
+}
 
 /* ---- Environment ---- */
 

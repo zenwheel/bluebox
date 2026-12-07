@@ -551,20 +551,36 @@ typedef struct {
     int16_t item;                /* DITL item number */
     char title[64];              /* MacRoman */
     bool is_default;
+    bool is_cancel;              /* Escape and Command-period press it */
+    char key;                    /* a key that presses it (lower case), or 0 ... */
+    bool key_command;            /* ... with the Command key */
 } machine_alert_button;
 
 typedef struct {
     int kind;
     char message[1024];          /* MacRoman, CR between paragraphs */
     int16_t default_item;
-    int nbuttons;
+    int nbuttons;                /* a dialog's: the default first, then right to left */
     machine_alert_button buttons[8];
+    /* A program's own dialog shown as an alert (native-dialogs): the keys
+     * are only those the dialog takes (no default button: Return does
+     * nothing; Escape only for a cancel button), and its own icon and
+     * picture, RGBA with white clear (NULL for none). */
+    bool from_dialog;
+    const uint8_t *icon;
+    int icon_width, icon_height;
+    const uint8_t *picture;
+    int picture_width, picture_height;
 } machine_alert;
 
 /* Called on the emulator thread; returns the item chosen (or 0 for the
  * default).  The handler blocks until the user answers. */
 typedef int (*machine_alert_fn)(const machine_alert *alert, void *ctx);
 void machine_set_alert_handler(machine_alert_fn fn, void *ctx);
+/* A program's own modal dialog that only says something (buttons, static
+ * text, icons and pictures, a filter that draws nothing) shown by the host
+ * as an alert too (the native-dialogs setting; on unless set off). */
+void machine_set_native_dialogs(bool on);
 
 /* ---- AppleScript's dialogs (shown by the host) ----
  * display dialog and choose from list, from a script our AppleScript runs:

@@ -423,7 +423,7 @@ func usage() -> Never {
                 [quicktime V|default] [camera on|off|default]
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default] [translate-documents on|off|default]
-                [power-mac on|off|default]
+                [power-mac on|off|default] [native-dialogs on|off|default]
                 [fpu none|68881|68882|68040|default]
                 [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default]
                 [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
@@ -476,6 +476,9 @@ func usage() -> Never {
           translators (DataViz FileView has it off unless set otherwise).
           power-mac off runs a 68k program on a 68k Mac (as --no-power-mac does;
           on, the default, a Power Mac).
+          native-dialogs off keeps a program's modal dialogs that only say
+          something (buttons, text, icons, a picture) as the program draws them;
+          on, the default, they are the host's alerts, as alerts are.
           print-driver own prints through the chosen printer's driver file in the
           System Folder (a driver:FILE printer's, or Apple's StyleWriter for
           stylewriter:PORT) with its own code, its .XPrint driver and PDEFs, as
@@ -1467,6 +1470,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
         || (processor.map { $0 != Int32(powerPCSetting) } ?? false)
     machine_set_power_mac(powerMacOption ?? resumeRecord.map { $0.powerMac ?? false } ?? saved.powerMac
         ?? requiredPowerMac(application: app).map { $0 == "on" } ?? !sixtyEightKMac)
+    // A program's own dialogs that only say something: the host's alerts
+    // unless set off.
+    machine_set_native_dialogs(saved.nativeDialogs ?? true)
     // Grace areas: as chosen, else what the program is known to need, else the default.
     if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
         machine_set_heap_grace(Int32(g), true)

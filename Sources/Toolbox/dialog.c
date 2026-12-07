@@ -7,6 +7,7 @@
  */
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -420,14 +421,46 @@ static bool read_items(int16_t ditl_id, machine_alert *a)
     return true;
 }
 
+static int16_t headless_answer(int16_t id, const machine_alert *a, int16_t default_item);
+
+/* The alerts answered so far, by the host or headless (dialogs.c tells a
+ * dialog that comes straight back from one shown since). */
+BB_HOST static unsigned answered;
+
+unsigned dialog_alerts_answered(void) { return answered; }
+
+static int ask_host(const machine_alert *a)
+{
+    answered++;
+    return alert_fn(a, alert_ctx);
+}
+
 bool dialog_host_alerts(void) { return alert_fn != NULL; }
+
+/* A program's dialog the host is to show as an alert (dialogs.c): with a
+ * host, or headless with BLUEBOX_NATIVE_DIALOGS=headless, answered as a
+ * headless alert is (to see which dialogs would be shown so). */
+bool dialog_native_host(void)
+{
+    if (alert_fn)
+        return true;
+    const char *e = getenv("BLUEBOX_NATIVE_DIALOGS");
+    return e && !strcmp(e, "headless");
+}
+
+int dialog_native_answer(machine_alert *a)
+{
+    if (alert_fn)
+        return ask_host(a);
+    return headless_answer(0, a, a->default_item);
+}
 
 /* Ask the host to show an alert; false if there is no host to ask. */
 bool dialog_host_alert(machine_alert *a, int *result)
 {
     if (!alert_fn)
         return false;
-    *result = alert_fn(a, alert_ctx);
+    *result = ask_host(a);
     return true;
 }
 
@@ -443,6 +476,7 @@ bool dialog_host_alert(machine_alert *a, int *result)
 static int16_t headless_answer(int16_t id, const machine_alert *a, int16_t default_item)
 {
     unsigned in_row = machine_idle_answered(); /* the user's answer is the wait for input */
+    answered++;
     int order[8], n = 0, first = -1, cancel = -1;
     for (int i = 0; i < a->nbuttons; i++) {
         if (a->buttons[i].item == default_item)
@@ -531,7 +565,7 @@ static int16_t run_alert(int16_t id, int kind)
         return result;
     version_alert(a.message);
     if (alert_fn) {
-        int r = alert_fn(&a, alert_ctx);
+        int r = ask_host(&a);
         if (r > 0)
             result = (int16_t)r;
         else if (drain_abandon()) /* the host closed it for a drain: shown again after resuming */
@@ -596,7 +630,7 @@ int16_t dialog_standard_alert(int16_t type, gaddr error, gaddr explanation, gadd
     int16_t result = default_item;
     version_alert(a.message);
     if (alert_fn) {
-        int r = alert_fn(&a, alert_ctx);
+        int r = ask_host(&a);
         if (r > 0)
             result = (int16_t)r;
     } else {
@@ -623,7 +657,7 @@ void dialog_message_alert(int kind, const char *message)
     a.buttons[0].is_default = true;
     append_text(a.buttons[0].title, 0, sizeof a.buttons[0].title, (const uint8_t *)"OK", 2);
     if (alert_fn) {
-        alert_fn(&a, alert_ctx);
+        ask_host(&a);
     } else {
         LOGF(LOG_UNIMPL, "alert: %s\n", a.message);
         headless_answer(0, &a, 1);
