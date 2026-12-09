@@ -115,7 +115,7 @@ public enum ExportBundle {
         }
         for rel in try fm.subpathsOfDirectory(atPath: dest) {
             let name = (rel as NSString).lastPathComponent
-            if leftOut.contains(name) {
+            if leftOut.contains(name) || leadsOutside(rel, in: dest) {
                 try fm.removeItem(atPath: (dest as NSString).appendingPathComponent(rel))
                 continue
             }
@@ -130,6 +130,20 @@ public enum ExportBundle {
                 try renameSidecar(in: (path as NSString).deletingLastPathComponent, name: String(name.dropFirst(2)))
             }
         }
+    }
+
+    /// Whether `rel` in `folder` is a symbolic link to nothing in `folder`: to
+    /// nothing at all once copied, or out of it (as the Apple Menu Items
+    /// folder's Scripts, a link to ../Scripts, which a run makes again).
+    /// codesign and xattr refuse a link to nothing, and a bundle can't point
+    /// out of itself.
+    static func leadsOutside(_ rel: String, in folder: String) -> Bool {
+        let path = (folder as NSString).appendingPathComponent(rel)
+        guard let to = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else { return false }
+        let target = to.hasPrefix("/") ? to : ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(to)
+        let resolved = URL(fileURLWithPath: target).standardizedFileURL.resolvingSymlinksInPath().path
+        let root = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
+        return !resolved.hasPrefix(root + "/") || !FileManager.default.fileExists(atPath: resolved)
     }
 
     /// The sidecar of a file in the program's folder ("._Name").

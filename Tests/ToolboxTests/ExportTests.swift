@@ -122,6 +122,30 @@ import Testing
         return dir
     }
 
+    @Test func packLeavesOutLinksToWhatIsNotCarried() throws {
+        // The Apple Menu Items folder as a run leaves it: its Scripts a link
+        // to ../Scripts, which the export doesn't carry; a link inside it is kept.
+        let fm = FileManager.default
+        let system = tempDir().appendingPathComponent("System Folder").path
+        let items = system + "/Apple Menu Items"
+        try fm.createDirectory(atPath: system + "/Scripts", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: items, withIntermediateDirectories: true)
+        try Data().write(to: URL(fileURLWithPath: items + "/Note Pad"))
+        try fm.createSymbolicLink(atPath: items + "/Scripts", withDestinationPath: "../Scripts")
+        try fm.createSymbolicLink(atPath: items + "/Pad", withDestinationPath: "Note Pad")
+        try fm.createSymbolicLink(atPath: items + "/Gone", withDestinationPath: "Nothing")
+        try fm.createSymbolicLink(atPath: items + "/Root", withDestinationPath: "/")
+        let dest = tempDir().appendingPathComponent("System Folder/Apple Menu Items").path
+        try ExportBundle.pack(items, to: dest)
+        #expect(fm.fileExists(atPath: dest + "/Note Pad"))
+        #expect((try? fm.destinationOfSymbolicLink(atPath: dest + "/Pad")) == "Note Pad")
+        for name in ["Scripts", "Gone", "Root"] {
+            #expect((try? fm.attributesOfItem(atPath: dest + "/" + name)) == nil, "\(name) left in")
+        }
+        // The source keeps its links.
+        #expect((try? fm.destinationOfSymbolicLink(atPath: items + "/Scripts")) == "../Scripts")
+    }
+
     @Test func packImageKeepsForksAndUnpacksOnlyWhatIsMissing() throws {
         let src = try imageProgramFolder()
         let fm = FileManager.default
