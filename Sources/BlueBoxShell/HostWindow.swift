@@ -1226,6 +1226,10 @@ func installAlertHandler() {
                     }
                 }
                 defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+                // The windows as they are now, the program's dialog shown
+                // as this alert gone from them: the rootless host's timer
+                // waits while the alert is up, and its window would stay.
+                if fromDialog { (NSApp.delegate as? RootlessHost)?.syncWindows() }
                 let response = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 if response >= 0 && response < buttons.count { chosen = Int32(buttons[response].item) }
                 if ProcessInfo.processInfo.environment["BLUEBOX_DEBUG_HOST"] != nil {

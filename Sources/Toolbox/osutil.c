@@ -134,6 +134,8 @@ void tb_Delay(int32_t n, uint32_t *ftp)
 {
     if (dialog_probing()) /* a dialog's filter tried out (dialogs.c): no time passes */
         n = 0;
+    else if (n > 0)
+        wmhold_dialog_end(); /* a dialog held off the screen is to be seen meanwhile */
     if (n > 0 && machine_wall_clock()) {
         /* On the wall clock (a host attached, or --realtime), really
          * wait, as a Mac did, with interrupt-time work (sound refills,

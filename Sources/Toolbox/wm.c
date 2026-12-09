@@ -1751,7 +1751,11 @@ gaddr tb_NewCWindow(gaddr storage, gaddr r, gaddr title, int8_t vis, int16_t pro
 
 static void remove_aux(gaddr w);
 
-/* WIND: bounds(8), procID(2), visible(2), goAway(2), refCon(4), title. */
+/* WIND: bounds(8), procID(2), visible(2), goAway(2), refCon(4), title, and
+ * from System 7 a word after it (even) for where the window goes: placed
+ * so before it is shown (Starry Night's registration window, at 0, 0 in
+ * its WIND, is centred where alerts go on the main screen, not under the
+ * menu bar). */
 static gaddr get_new_window(int16_t id, gaddr storage, gaddr behind, bool color)
 {
     gaddr h = tb_GetResource((int32_t)fourcc("WIND"), id);
@@ -1759,9 +1763,19 @@ static gaddr get_new_window(int16_t id, gaddr storage, gaddr behind, bool color)
         return 0;
     tb_HLock(h);
     gaddr p = rd32(h);
-    gaddr w = new_window(storage, qrect_get(p), p + 18, rd16(p + 10) != 0, (int16_t)rd16(p + 8), behind,
+    uint32_t at = (19 + (uint32_t)rd8(p + 18) + 1) & ~1u;
+    uint16_t pos = (uint32_t)tb_GetHandleSize(h) >= at + 2 ? rd16(p + at) : 0;
+    int method = (pos >> 11) & 3;
+    bool placed = (pos & 0xFF) == 0x0A && (method == 1 || method == 2);
+    bool vis = rd16(p + 10) != 0;
+    gaddr w = new_window(storage, qrect_get(p), p + 18, vis && !placed, (int16_t)rd16(p + 8), behind,
                          rd16(p + 12) != 0, (int32_t)rd32(p + 14), color);
     tb_HUnlock(h);
+    if (w && placed) {
+        wm_auto_position(w, pos);
+        if (vis)
+            tb_ShowWindow(w);
+    }
     gaddr ctab = color && w ? tb_GetResource((int32_t)fourcc("wctb"), id) : 0;
     if (ctab && rd32(ctab))
         tb_SetWinColor(w, ctab); /* its colour table, by the WIND's ID */
@@ -1911,6 +1925,8 @@ void tb_ShowWindow(gaddr w)
         return;
     if (wvisible(w))
         return;
+    if (WindowRecord_windowKind(w) == dialogKind)
+        dialog_will_show(w); /* one the host may show as its own alert held off the screen */
     WindowRecord_set_visible(w, 1);
     call_wdef(w, wCalcRgns, 0);
     wmhold_will_cover_window(w, 0, 0, false);

@@ -257,6 +257,83 @@ extension BlueBox {
             #expect(dialog_native_kept(d) && WindowRecord_visible(d) != 0)
         }
 
+        nonisolated(unsafe) static var whenAsked: (hold: Bool, listed: Bool, screen: [UInt8])?
+
+        /// A dialog the host shows as its alert never shows itself: held
+        /// off the presenters and the host's windows from the moment it is
+        /// shown, and once ModalDialog has taken it, what was under it is
+        /// put back on the screen before the host asks (a program that
+        /// draws only what it has to finds its window as it was), the
+        /// window's update still its own.  A dialog that stays one is
+        /// shown at ModalDialog.
+        @Test func whatWasUnderTheDialogIsPutBack() {
+            launchTestApp([TestResource(type: "DLOG", id: 200, data: dlog(items: 200)),
+                           TestResource(type: "DITL", id: 200, data: ditl(Self.alertish))])
+            _ = initToolbox()
+            machine_set_native_dialogs(true)
+            defer { present_hold_end() }
+            let rect = { (t: Int, l: Int, b: Int, r: Int) -> UInt32 in
+                let p = tb_NewPtr(8, false, true)
+                for (i, v) in [t, l, b, r].enumerated() { wr16(p + UInt32(i * 2), UInt16(v)) }
+                return p
+            }
+            let screen = { () -> [UInt8] in // the dialog's rectangle, frame and all
+                var px = [UInt8](repeating: 0, count: 310 * 210 * 4)
+                machine_screen_rgba(35, 15, 310, 210, &px)
+                return px
+            }
+            let listed = { (w: UInt32) -> Bool in
+                var list = [machine_window](repeating: machine_window(), count: 64)
+                let n = Int(machine_windows(&list, 64))
+                return list[0..<n].contains { $0.id == w }
+            }
+            // A document window with a pattern of black and white stripes
+            // where the dialog will be, drawn and with no update pending.
+            let doc = tb_NewWindow(0, rect(30, 10, 300, 400), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(doc)
+            for y in stride(from: 0, to: 270, by: 8) { tb_PaintRect(rect(y, 0, y + 4, 390)) }
+            tb_ValidRect(rect(0, 0, 270, 390))
+            let before = screen()
+            Self.whenAsked = nil
+            machine_set_alert_handler({ a, _ in
+                guard a?.pointee.from_dialog == true else { return 0 }
+                var list = [machine_window](repeating: machine_window(), count: 64)
+                let n = Int(machine_windows(&list, 64))
+                var px = [UInt8](repeating: 0, count: 310 * 210 * 4)
+                machine_screen_rgba(35, 15, 310, 210, &px)
+                NativeDialogs.whenAsked = (present_hold_on(), n > 1, px)
+                return 1
+            }, nil)
+            defer { machine_set_alert_handler(nil, nil) }
+            let d = tb_GetNewDialog(200, 0, 0xFFFF_FFFF)
+            display_trap_done()
+            #expect(present_hold_on() && !listed(d) && listed(doc), "held off the presenters and the host")
+            let item = tb_NewPtr(2, false, true)
+            tb_ModalDialog(0, item)
+            #expect(rd16(item) == 1)
+            #expect(Self.whenAsked?.hold == false && Self.whenAsked?.listed == false)
+            #expect(Self.whenAsked?.screen == before, "the screen under the dialog as it was when the host asks")
+            #expect(screen() == before)
+            #expect(WindowRecord_visible(d) == 0 && !present_hold_on())
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(doc)) == 0, "the program's update still comes")
+            tb_DisposeDialog(d)
+
+            // One that stays a dialog (native-dialogs off) is shown.
+            machine_set_native_dialogs(false)
+            let d2 = tb_GetNewDialog(200, 0, 0xFFFF_FFFF)
+            display_trap_done()
+            #expect(!present_hold_on() && listed(d2))
+            tb_DisposeDialog(d2)
+            machine_set_native_dialogs(true)
+            // A program that goes on to its own events shows it.
+            let d3 = tb_GetNewDialog(200, 0, 0xFFFF_FFFF)
+            #expect(present_hold_on())
+            let evt = tb_NewPtr(16, false, true)
+            _ = tb_EventAvail(0, evt)
+            #expect(!present_hold_on() && listed(d3))
+            tb_DisposeDialog(d3)
+        }
+
         /// In a program's own DialogSelect loop only a movable modal dialog
         /// is the host's alert: a plain box there is the main event loop's.
         @Test func dialogSelectTakesOnlyAMovableModalOne() {

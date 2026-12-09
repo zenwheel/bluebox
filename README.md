@@ -373,7 +373,9 @@ their text. So are its own modal dialogs that only say something, the
 movable modal one in the program's own `DialogSelect` loop) made of push
 buttons, static text, icons and a picture, nothing else, shows as a host
 alert, its icon and picture with it, and the button clicked is the item
-`ModalDialog` returns. Its keys are the dialog's: Return presses the
+`ModalDialog` returns. The program's own dialog box never shows: the
+screen stays as it was under it, and the windows behind look as they did
+before it came, whether or not the program draws them again. Its keys are the dialog's: Return presses the
 default button only when the dialog takes Return, Escape and
 Command-period the cancel button only when it has one, and a letter its
 filter takes (`D` for Don't Save) presses that button. Anything the

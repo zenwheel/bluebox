@@ -719,19 +719,19 @@ gaddr tb_NewColorDialog(gaddr dst, gaddr r, gaddr tit, int8_t vis, int16_t proci
     return new_dialog(dst, r, tit, vis, procid, behind, gaflag, rc, items, 0, true);
 }
 
-/* System 7's automatic positions (the word after a DLOG's title, an
- * ALRT's last): 0x0A in the low byte, then the method (1 centred, 2 where
+/* System 7's automatic positions (the word after a DLOG's or a WIND's
+ * title, an ALRT's last): 0x0A in the low byte, then the method (1 centred, 2 where
  * alerts go, 3 staggered) and where (1 the main screen, 3 the parent
  * window's screen, 5 over the parent window, the front one).  Centred
  * across; down, half the room above it centred, a fifth where alerts go
  * (Mac OS 9 puts SimpleText's save changes dialog and Appearance Sample's
  * Standard Alert dialog so).  The window's whole frame is placed, below
  * the menu bar. */
-static void auto_position(gaddr d, uint16_t pos)
+bool wm_auto_position(gaddr d, uint16_t pos)
 {
     int method = (pos >> 11) & 3, where = pos >> 13;
     if ((pos & 0xFF) != 0x0A || method == 0 || method == 3 || !d)
-        return;
+        return false;
     qrect area = { (int16_t)rd16(LM_MBarHeight), 0, (int16_t)g_screen_height, (int16_t)g_screen_width };
     if (where == 5) {
         for (gaddr w = rd32(LM_WindowList); w; w = WindowRecord_nextWindow(w))
@@ -750,7 +750,7 @@ static void auto_position(gaddr d, uint16_t pos)
     qrect s = hrgn_bbox(&g);
     hrgn_free(&g);
     if (s.right <= s.left || s.bottom <= s.top)
-        return;
+        return false;
     int w = s.right - s.left, h = s.bottom - s.top;
     int left = area.left + (area.right - area.left - w) / 2;
     int room = area.bottom - area.top - h;
@@ -761,6 +761,7 @@ static void auto_position(gaddr d, uint16_t pos)
     qrect c = hrgn_bbox(&g);
     hrgn_free(&g);
     tb_MoveWindow(d, (int16_t)(left + (c.left - s.left)), (int16_t)(top + (c.top - s.top)), false);
+    return true;
 }
 
 /* DLOG: bounds(8), procID(2), visible(1), pad, goAway(1), pad, refCon(4), itemsID(2), title. */
@@ -798,7 +799,7 @@ gaddr dialog_from_resource(int16_t id, gaddr dst, gaddr behind, int vis_override
         apply_ictb(d, ditl_id);
     uint32_t tl = (uint32_t)rd8(rd32(dlog) + 20), at = (21 + tl + 1) & ~1u;
     if (d && (uint32_t)tb_GetHandleSize(dlog) >= at + 2)
-        auto_position(d, rd16(rd32(dlog) + at));
+        wm_auto_position(d, rd16(rd32(dlog) + at));
     if (d && vis)
         tb_ShowWindow(d);
     return d;
@@ -1568,6 +1569,11 @@ bool dialog_host_alerts(void);
  *   Escape's and Command-period's the cancel button), and no others;
  * - no SetDialogTimeout.
  * Headless runs keep the dialog (the menu walker presses its buttons).
+ * Such a dialog never shows itself: from ShowWindow on, the presenters and
+ * the host's windows leave it out until ModalDialog decides (or the
+ * program goes on to its events), and once the host shows it, what the
+ * windows and the desktop showed under it is put back on the screen
+ * (wm_hold.c), their update events still made for programs that redraw.
  * Once shown, a dialog the program reads or changes (GetDialogItem,
  * SetDialogItemText, HideDialogItem ...) is shown again as it is and stays
  * a dialog, as it would have been on the screen all along; so does one the
@@ -2347,8 +2353,21 @@ static bool host_alert_instead(gaddr d, gaddr itemp, bool modal, gaddr filter)
             return false;
         alert_images(d, &a, icon, picture);
     }
-    if (!hidden)
+    if (!hidden) {
+        /* Gone without a trace: what was under it put back, as the screen
+         * showed it before the dialog came (the program's updates for it
+         * are its own still), and the host shown that before it asks. */
+        hrgn under;
+        hrgn_init(&under);
+        rgn_read(WindowRecord_strucRgn(d), &under);
         tb_HideWindow(d);
+        wmhold_put_back(&under);
+        hrgn_free(&under);
+    }
+    wmhold_dialog_end();
+    display_windows_changed();
+    display_trap_done();
+    machine_screen_publish();
     int chosen = dialog_native_answer(&a);
     log_native(&a, chosen, modal);
     free_images(&a);
@@ -2359,6 +2378,18 @@ static bool host_alert_instead(gaddr d, gaddr itemp, bool modal, gaddr filter)
     wr16(itemp, (uint16_t)(chosen > 0 ? chosen : a.default_item));
     native_shown(d);
     return true;
+}
+
+/* A dialog being shown (ShowWindow): one ModalDialog may show as the
+ * host's alert is held off the screen meanwhile (wm_hold.c), so the
+ * program's dialog never shows if it does. */
+void dialog_will_show(gaddr d)
+{
+    if (!native_dialogs || !dialog_native_host() || probing || native_kept(d) || native_find(d) >= 0)
+        return;
+    int variant = tb_GetWVariant(d);
+    if (variant == 1 || variant == 2 || variant == 3 || variant == 5)
+        wmhold_dialog_begin(d);
 }
 
 /* The dialog a ModalDialog call is waiting in, for the menu walker. */
@@ -2387,6 +2418,7 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
     }
     if (host_alert_instead(d, itemp, true, filter))
         return;
+    wmhold_dialog_end(); /* a dialog after all: shown */
     if (!WindowRecord_visible(d)) /* the host showed it last time: a dialog now */
         tb_ShowWindow(d);
     gaddr evt = mm_scratch_ptr(EventRecord_SIZEOF, true);

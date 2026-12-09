@@ -640,6 +640,8 @@ bool ev_motion_pending(void);
 void ev_mouse_raw(int32_t *h, int32_t *v, bool *down, bool capture);
 /* After a Toolbox trap from the program, not a callback (display.c). */
 void display_trap_done(void);
+/* The window list changed: published again at the next display_trap_done. */
+void display_windows_changed(void);
 /* A pop-up menu's area while it is up (display.c), for rootless hosts. */
 void display_set_transient(bool on, int16_t top, int16_t left, int16_t bottom, int16_t right);
 /* A live window drag for the host (display.c): whether it shows one; the
@@ -665,6 +667,14 @@ void wmhold_settle(void);
 void wmhold_poll(void);
 void wmhold_before_restore(void); /* a save point put back: what was kept is forgotten */
 int wmhold_stores_kept(void);     /* tests */
+/* A dialog the host may show as its own alert, being shown: held off the
+ * presenters (and the host's windows) until ModalDialog takes it or the
+ * program goes on (an event call, a Delay, a few ticks); whether w is
+ * held; the hold over.  wmhold_put_back (qd_internal.h) puts back what was
+ * under a window that has gone. */
+void wmhold_dialog_begin(gaddr w);
+bool wmhold_dialog_held(gaddr w);
+void wmhold_dialog_end(void);
 void display_hold_release(void);
 /* Between BeginUpdate and EndUpdate (wm.c). */
 bool wm_in_update(void);
@@ -1224,6 +1234,12 @@ bool dialog_native_host(void);
 int dialog_native_answer(machine_alert *a);
 unsigned dialog_alerts_answered(void);
 bool dialog_native_kept(gaddr d);
+/* A window placed by System 7's automatic position word (a DLOG's or a
+ * WIND's, dialogs.c); false if the word asks for none. */
+bool wm_auto_position(gaddr w, uint16_t pos);
+/* ShowWindow is about to show the dialog d (held off the screen if the
+ * host may show it as its own alert). */
+void dialog_will_show(gaddr d);
 /* An alert with the message (MacRoman) and an OK button (dialog.c). */
 void dialog_message_alert(int kind, const char *message); /* the host would show the dialog as its own alert */
 /* Native drivers (drivers.c): opened by name, called by negative refnum. */

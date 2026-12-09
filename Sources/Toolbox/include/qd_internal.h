@@ -200,6 +200,8 @@ void display_desk_painted(const hrgn *area);
 /* What the windows show inside area kept as it is about to be covered
  * (wm_hold.c); unshown: a window not drawn yet, covering nothing. */
 void wmhold_will_cover(const hrgn *area, gaddr unshown);
+/* What they showed there put back on the screen, where each shows now. */
+void wmhold_put_back(const hrgn *area);
 /* Draw with this foreground colour instead of the port's (NULL to stop);
  * for the system's own colour drawing in old-style ports. */
 void qd_set_fg_override(const uint16_t *rgb);

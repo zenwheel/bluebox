@@ -24,6 +24,16 @@
  * Nothing the program sees changes: its screen, regions, events and the
  * order of its calls are as before; only the presenters look at the
  * copies.  Everything here is the host's and not saved.
+ *
+ * The one exception is a program's dialog the host shows as its own alert
+ * (dialogs.c): from the moment it is shown the presenters keep showing the
+ * screen as it was (the dialog left out of the windows the host places),
+ * until ModalDialog has taken it or the program goes on without it (an
+ * event call, a Delay, DIALOG_TICKS); taken, it is hidden and what the
+ * windows and the desktop showed under it is put back on the screen, as
+ * the Menu Manager's SaveBits and RestoreBits do for a menu, so a program
+ * that draws only what it has to finds its window as it left it.  The
+ * update events the hiding makes are the program's as ever.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +43,7 @@
 #include "qd_internal.h"
 #include "tb_internal.h"
 
-enum { NSTORES = 64, HOLD_TICKS = 20, NWATCH = 64 };
+enum { NSTORES = 64, HOLD_TICKS = 20, NWATCH = 64, DIALOG_TICKS = 10 };
 
 /* What a window showed, as raw pixels of the screen's depth, at its
  * structure's bounding box (it moves with the window); ok: which of them
@@ -52,6 +62,12 @@ BB_HOST static bool settling;
 BB_HOST static gaddr watch[NWATCH];
 BB_HOST static int nwatch;
 BB_HOST static uint32_t settle_ticks;
+
+/* A dialog held off the presenters (wmhold_dialog_begin): the dialog, the
+ * hold's number and when it began. */
+BB_HOST static gaddr held_dialog;
+BB_HOST static uint64_t held_gen;
+BB_HOST static uint32_t held_ticks;
 
 static gaddr wlist(void) { return rd32(LM_WindowList); }
 static bool wvisible(gaddr w) { return WindowRecord_visible(w) != 0; }
@@ -120,6 +136,7 @@ void wmhold_before_restore(void)
     store_free(&desk);
     settling = false;
     nwatch = 0;
+    held_dialog = 0;
     present_hold_end();
 }
 
@@ -140,6 +157,12 @@ void wmhold_forget(gaddr w)
     for (int i = 0; i < nwatch; i++)
         if (watch[i] == w)
             watch[i] = 0;
+    if (w && w == held_dialog) { /* going: the screen shown again, the windows published after it has */
+        held_dialog = 0;
+        if (present_hold_gen() == held_gen)
+            present_hold_end();
+        display_windows_changed();
+    }
 }
 
 /* The pixels of rgn (global) kept in s, whose (0, 0) is at (left, top). */
@@ -213,6 +236,66 @@ void wmhold_will_cover_window(gaddr w, int dh, int dv, bool shown)
     rgn_read(WindowRecord_strucRgn(w), &s);
     hrgn_offset(&s, dh, dv);
     wmhold_will_cover(&s, shown ? 0 : w);
+    hrgn_free(&s);
+}
+
+/* The pixels of rgn (global) seen in s, whose (0, 0) is at (left, top),
+ * put back on the screen. */
+static void put(const store *s, const pixdst *d, const hrgn *rgn, int left, int top)
+{
+    qrect b = hrgn_bbox(rgn);
+    for (int y = b.top; y < b.bottom; y++) {
+        int n;
+        const int16_t *xs = hrgn_row(rgn, y, &n);
+        int ly = y - top;
+        if (!xs || y < d->bounds.top || y >= d->bounds.bottom || ly < 0 || ly >= s->bh)
+            continue;
+        for (int k = 0; k < n; k += 2)
+            for (int x = xs[k]; x < xs[k + 1]; x++) {
+                int lx = x - left;
+                if (x < d->bounds.left || x >= d->bounds.right || lx < 0 || lx >= s->bw)
+                    continue;
+                size_t i = (size_t)ly * (size_t)s->bw + (size_t)lx;
+                if (s->ok[i])
+                    put_px(d, x, y, s->px[i]);
+            }
+    }
+}
+
+/* What the windows and the desktop showed inside area (global), kept as
+ * a window covered it there, put back on the screen where each shows now:
+ * the screen as it was before that window, gone again, came (a dialog the
+ * host showed instead).  Pixels never seen are left as they are. */
+void wmhold_put_back(const hrgn *area)
+{
+    pixdst d = screen_px();
+    if (!d.depth || hrgn_empty(area) || !rd32(LM_GrayRgn))
+        return;
+    hrgn left, part, s;
+    hrgn_init(&left);
+    hrgn_init(&part);
+    hrgn_init(&s);
+    rgn_read(rd32(LM_GrayRgn), &left);
+    hrgn_op(&left, &left, area, RGN_SECT);
+    bool was = g_qd_drawn_watch; /* not the program drawing */
+    g_qd_drawn_watch = false;
+    for (gaddr w = wlist(); w && !hrgn_empty(&left); w = WindowRecord_nextWindow(w)) {
+        if (!wvisible(w))
+            continue;
+        rgn_read(WindowRecord_strucRgn(w), &s);
+        qrect b = hrgn_bbox(&s);
+        hrgn_op(&part, &left, &s, RGN_SECT);
+        store *st = hrgn_empty(&part) ? NULL : store_for(w, b.right - b.left, b.bottom - b.top, d.depth, false);
+        if (st)
+            put(st, &d, &part, b.left, b.top);
+        hrgn_op(&left, &left, &s, RGN_DIFF);
+    }
+    store *st = hrgn_empty(&left) ? NULL : store_for(0, d.bounds.right, d.bounds.bottom, d.depth, false);
+    if (st)
+        put(st, &d, &left, 0, 0);
+    g_qd_drawn_watch = was;
+    hrgn_free(&left);
+    hrgn_free(&part);
     hrgn_free(&s);
 }
 
@@ -335,14 +418,53 @@ static void begin(gaddr w, bool live)
     present_hold_begin(page, win, b.left, b.top, b.right - b.left, b.bottom - b.top);
 }
 
+/* A dialog the host may show as its own alert about to be shown: the
+ * presenters go on showing the screen as it is now, and the host's
+ * windows leave it out, until wmhold_dialog_end.  Not over another hold. */
+void wmhold_dialog_begin(gaddr w)
+{
+    if (held_dialog || present_hold_on())
+        return;
+    pixdst d = screen_px();
+    if (!d.depth)
+        return;
+    size_t len;
+    uint8_t *page = screen_copy(&d, &len);
+    if (!page)
+        return;
+    present_hold_begin(page, NULL, 0, 0, 0, 0);
+    held_dialog = w;
+    held_gen = present_hold_gen();
+    held_ticks = rd32(LM_Ticks);
+    display_windows_changed();
+}
+
+/* Whether w is a dialog held off the presenters (display.c leaves it out). */
+bool wmhold_dialog_held(gaddr w) { return w && w == held_dialog && present_hold_gen() == held_gen; }
+
+/* The presenters show the screen as it is again, the dialog published
+ * with the windows if it is still shown. */
+void wmhold_dialog_end(void)
+{
+    if (!held_dialog)
+        return;
+    held_dialog = 0;
+    if (present_hold_gen() == held_gen)
+        present_hold_end();
+    display_windows_changed();
+    display_trap_done();
+}
+
 void wmhold_drag_begin(gaddr w)
 {
+    wmhold_dialog_end();
     settling = false;
     begin(w, true);
 }
 
 void wmhold_drop(gaddr w)
 {
+    wmhold_dialog_end();
     settling = false;
     if (!present_hold_on())
         begin(w, false);
@@ -381,6 +503,9 @@ static bool listed(gaddr w)
  * once the updates are drawn, or it has waited long enough. */
 void wmhold_poll(void)
 {
+    /* A dialog held for longer, or its hold replaced: shown after all. */
+    if (held_dialog && (present_hold_gen() != held_gen || rd32(LM_Ticks) - held_ticks >= DIALOG_TICKS))
+        wmhold_dialog_end();
     if (!settling)
         return;
     if (!present_hold_on()) {

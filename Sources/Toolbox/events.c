@@ -1133,6 +1133,8 @@ static bool next_event(int16_t mask, gaddr evt, bool remove, bool os_only)
         return false;
     note_poll();
     queue_polls++;
+    if (!dialog_probing())
+        wmhold_dialog_end(); /* a dialog held off the screen: the program goes on with it shown */
     wm_host_requests();
     if (!os_only) {
         machine_screen_request_poll(); /* the host's window or display resized */

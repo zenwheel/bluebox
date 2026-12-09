@@ -26,6 +26,38 @@ extension BlueBox {
             return w
         }
 
+        /// GetNewWindow places a window by the position word after its
+        /// WIND's title, as System 7's did: Starry Night's registration
+        /// window, at 0, 0 in its WIND (its title bar off the screen, under
+        /// the menu bar), is centred where alerts go on the main screen, and
+        /// shown there.  Without the word it stays where its WIND says.
+        @Test func aWindowIsPlacedByItsPositionWord() {
+            func wind(_ pos: UInt16?) -> [UInt8] {
+                var d = cat(be16(0), be16(0), be16(265), be16(400), be16(5), be16(1), be16(0), be32(0),
+                            [4], Array("Nag!".utf8))
+                if d.count % 2 == 1 { d.append(0) }
+                if let pos { d += be16(Int(pos)) }
+                return d
+            }
+            launchTestApp([TestResource(type: "WIND", id: 128, data: wind(0x300A)),
+                           TestResource(type: "WIND", id: 129, data: wind(nil)),
+                           TestResource(type: "WIND", id: 130, data: wind(0x280A))])
+            _ = initToolbox()
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            let mbar = Int(Int16(bitPattern: rd16(UInt32(LM_MBarHeight))))
+            let w = tb_GetNewCWindow(128, 0, 0xFFFF_FFFF)
+            let s = bbox(WindowRecord_strucRgn(w)).map(Int.init)
+            #expect(WindowRecord_visible(w) != 0)
+            let room = Int(sh) - mbar - (s[2] - s[0])
+            #expect(s[0] == mbar + room / 5, "where alerts go: a fifth of the room above it")
+            #expect(s[1] == (Int(sw) - (s[3] - s[1])) / 2, "centred across")
+            let centred = tb_GetNewWindow(130, 0, 0xFFFF_FFFF)
+            #expect(Int(bbox(WindowRecord_strucRgn(centred))[0]) == mbar + room / 2)
+            let plain = tb_GetNewWindow(129, 0, 0xFFFF_FFFF)
+            #expect(bbox(WindowRecord_contRgn(plain)) == [0, 0, 265, 400])
+        }
+
         /// SelectWindow of the window that is already active does nothing:
         /// no activate event, its highlighting as the program left it
         /// (Monitor unhighlights its window and selects it again on each

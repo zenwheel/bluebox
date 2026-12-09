@@ -68,7 +68,8 @@ static void publish_windows(bool drag_done)
     win_snap fresh[64];
     int n = 0;
     for (gaddr w = rd32(LM_WindowList); w && n < 64; w = WindowRecord_nextWindow(w)) {
-        if (!WindowRecord_visible(w))
+        /* (a dialog the host may show as its own alert, held off: wm_hold.c) */
+        if (!WindowRecord_visible(w) || wmhold_dialog_held(w))
             continue;
         hrgn s;
         hrgn_init(&s);
