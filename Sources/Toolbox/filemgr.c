@@ -1585,6 +1585,10 @@ static bool sidecar_redundant(const char *path, const mac_file *mf)
     uint8_t implied[16];
     if (implied_type(path, implied) != 2 || mf->rsrc_len || mf->comment_len)
         return false;
+#ifndef UF_IMMUTABLE
+    if (fm_locked(path)) /* the sidecar holds its lock */
+        return false;
+#endif
     if (!mf->has_finder_info)
         return true;
     bool untyped = !memcmp(mf->finder_info, "\0\0\0\0", 4);
@@ -1637,6 +1641,14 @@ static bool host_file_type(const char *path, uint8_t finfo[16])
     char err[256];
     if (!appledouble_read(path, &mf, err, sizeof err))
         return false;
+#ifndef UF_IMMUTABLE
+    if (!mf.has_finder_info && !mf.rsrc_len) { /* a sidecar holding only the lock (fork_set_locked) */
+        mac_file_free(&mf);
+        if (kind)
+            memcpy(finfo, implied, 16);
+        return kind == 2;
+    }
+#endif
     bool typed = mf.has_finder_info && memcmp(mf.finder_info, "\0\0\0\0", 4);
     bool text_type = !typed || !memcmp(mf.finder_info, "TEXT", 4) || !memcmp(mf.finder_info, "ttro", 4);
     bool text = kind == 2 && mf.rsrc_len == 0 && text_type;
@@ -2728,13 +2740,13 @@ static int16_t rename_host(const char *from, const char *to)
             set_locked(from, true);
         return ioErrF;
     }
-    if (locked)
-        set_locked(to, true);
     counts_stale = true; /* moved out of the volume, into Host, or back */
     char *s1 = appledouble_sidecar_path(from), *s2 = appledouble_sidecar_path(to);
     rename(s1, s2);
     bb_free(s1);
     bb_free(s2);
+    if (locked) /* after the sidecar, where a host without the flag keeps it */
+        set_locked(to, true);
     as_moved(from, to);
     retarget(from, to);
     catalog_moved(from, to);
@@ -2769,34 +2781,13 @@ int16_t tb_PBHRename(gaddr pb, bool async)
 }
 
 /* A file's lock (SetFLock, Get Info's Locked): the host file's own locked
- * flag, macOS's uchg, which its Finder shows as Locked too.  A locked file
- * opens for reading only and can't be renamed or deleted (fLckdErr), but
- * can be moved, as on HFS.  A host without the flag keeps no lock. */
-bool fm_locked(const char *path)
-{
-#ifdef UF_IMMUTABLE
-    struct stat st;
-    return stat(path, &st) == 0 && !S_ISDIR(st.st_mode) && (st.st_flags & UF_IMMUTABLE);
-#else
-    (void)path;
-    return false;
-#endif
-}
+ * flag, macOS's uchg, which its Finder shows as Locked too; on a host
+ * without the flag (Linux), a bit in the file's sidecar (fork_locked).  A
+ * locked file opens for reading only and can't be renamed or deleted
+ * (fLckdErr), but can be moved, as on HFS. */
+bool fm_locked(const char *path) { return fork_locked(path); }
 
-static bool set_locked(const char *path, bool lock)
-{
-#ifdef UF_IMMUTABLE
-    struct stat st;
-    if (stat(path, &st) != 0)
-        return false;
-    uint32_t flags = lock ? st.st_flags | UF_IMMUTABLE : st.st_flags & ~(uint32_t)UF_IMMUTABLE;
-    return flags == st.st_flags || chflags(path, flags) == 0;
-#else
-    (void)path;
-    (void)lock;
-    return true;
-#endif
-}
+static bool set_locked(const char *path, bool lock) { return fork_set_locked(path, lock); }
 
 int16_t fm_set_locked(const char *path, bool lock)
 {

@@ -133,7 +133,7 @@ public struct ClassicFileOps: Sendable {
         #if canImport(Darwin)
         let locked = there && st.st_flags & UInt32(UF_IMMUTABLE) != 0
         #else
-        let locked = false
+        let locked = there && !folder && fork_locked(path) // kept in the sidecar
         #endif
         if folder {
             var meta = ClassicMeta()
@@ -147,7 +147,12 @@ public struct ClassicFileOps: Sendable {
         }
         let sidecar = fm.fileExists(atPath: classicSidecarPath(path))
         let meta = ClassicMeta.read(path) ?? ClassicMeta()
-        return ClassicItemInfo(isFolder: false, meta: meta, isClassic: sidecar || appledouble_has_native(path),
+        var classicSide = sidecar
+        #if !canImport(Darwin)
+        // A sidecar holding only the lock (fork_set_locked) makes no classic file.
+        if sidecar && locked && !meta.hasFinderInfo && meta.resourceFork.isEmpty { classicSide = false }
+        #endif
+        return ClassicItemInfo(isFolder: false, meta: meta, isClassic: classicSide || appledouble_has_native(path),
                                hasSidecar: sidecar, dataLength: there ? Int(st.st_size) : 0, locked: locked)
     }
 
@@ -173,13 +178,18 @@ public struct ClassicFileOps: Sendable {
         try meta.write(sidecarOf: path)
     }
 
-    /// The host's lock (the macOS Finder's Locked: the user immutable flag).
+    /// The host's lock (the macOS Finder's Locked: the user immutable flag;
+    /// elsewhere a bit in the sidecar, fork_set_locked).
     public func setLocked(_ path: String, _ locked: Bool) throws {
         #if canImport(Darwin)
         var values = URLResourceValues()
         values.isUserImmutable = locked
         var url = URL(fileURLWithPath: path)
         try url.setResourceValues(values)
+        #else
+        guard isFolder(path) || fork_set_locked(path, locked) else {
+            throw ClassicFileError(.failed, path, "\(name(path)) can't be \(locked ? "locked" : "unlocked")")
+        }
         #endif
     }
 

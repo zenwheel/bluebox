@@ -2,7 +2,8 @@
  * The Language Analysis Manager (LanguageAnalysis.h): splitting Japanese
  * text into morphemes.  Apple's engine used dictionaries we do not have;
  * the one environment here, "Japanese", segments with the host's own
- * dictionary-based word breaker (CFStringTokenizer) and takes words from
+ * dictionary-based word breaker (CFStringTokenizer; on Linux ICU's, which
+ * splits inflected words less well: hostuc.c) and takes words from
  * the dictionaries opened in it (Dictionary Manager files with yomi and
  * hyoki fields): such a word is one morpheme with its part of speech and a
  * homograph record naming the dictionary entry.  The parts of speech of

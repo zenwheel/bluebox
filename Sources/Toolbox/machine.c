@@ -765,6 +765,7 @@ bool machine_boot(bool census)
      * 68k stubs that call native code. */
     rm_init();
     fm_reset();
+    qd_text_reset();
     sane_reset();
     time_reset();
     vam_reset();

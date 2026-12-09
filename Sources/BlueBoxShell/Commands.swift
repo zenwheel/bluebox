@@ -1748,7 +1748,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if !interactive && !launchDocumentsSent { machine_send_open_application() }
     if let getTerminology { askForTerminology(into: getTerminology) }
     #else
-    if documents.isEmpty && resume == nil { machine_send_open_application() }
+    // The launcher's first event for it, in place of Open Application, as above.
+    let firstEvent = firstEventPath.flatMap { FileManager.default.contents(atPath: $0) }
+    if let firstEventPath { try? FileManager.default.removeItem(atPath: firstEventPath) }
+    if resume == nil, let event = firstEvent {
+        event.withUnsafeBytes { machine_send_flat_apple_event($0.bindMemory(to: UInt8.self).baseAddress, UInt32(event.count), nil, nil) }
+    } else if documents.isEmpty && resume == nil {
+        machine_send_open_application()
+    }
     #endif
 
     #if canImport(AppKit)

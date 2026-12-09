@@ -389,17 +389,46 @@ extension BlueBox {
             return spec
         }
 
-        /// A file's lock (Get Info's Locked) is the host file's locked flag:
+        /// Plain host text locked and unlocked is still plain host text: its
+        /// type from its name, its Finder information kept through the lock,
+        /// and no sidecar left behind (Linux keeps the lock in one).
+        @Test func lockedHostTextKeepsItsType() {
+            let folder = launchTestApp()
+            let spec = makeFile(folder, "Note.txt", "plain")
+            let host = folder.appendingPathComponent("Note.txt").path
+            let side = folder.appendingPathComponent("._Note.txt").path
+            defer { fork_set_locked(host, false) }
+            #expect(tb_SetFLock(pname("Note.txt"), 0) == 0 && fork_locked(host))
+            let info = tb_NewPtr(16, false, true)
+            #expect(tb_FSpGetFInfo(spec, info) == 0 && rd32(info) == fourCC("TEXT"))
+            #if !canImport(Darwin)
+            // Its label set while locked (as the Finder may): the sidecar
+            // written again keeps the lock.  (macOS's flag refuses the
+            // write: Blue Box writes the data fork again with the sidecar.)
+            wr16(info + 8, rd16(info + 8) | 0x0C)
+            #expect(tb_FSpSetFInfo(spec, info) == 0)
+            #expect(fork_locked(host))
+            #expect(tb_FSpGetFInfo(spec, info) == 0 && rd32(info) == fourCC("TEXT") && rd16(info + 8) & 0x0E == 0x0C)
+            #expect(tb_RstFLock(pname("Note.txt"), 0) == 0 && !fork_locked(host))
+            wr16(info + 8, rd16(info + 8) & ~0x0E)
+            #expect(tb_FSpSetFInfo(spec, info) == 0)
+            #endif
+            #expect(tb_RstFLock(pname("Note.txt"), 0) == 0 && !fork_locked(host))
+            #expect(!FileManager.default.fileExists(atPath: side))
+            #expect((try? String(contentsOfFile: host, encoding: .utf8)) == "plain")
+        }
+
+        /// A file's lock (Get Info's Locked) is the host file's locked flag
+        /// (on Linux a bit in its sidecar, fork_locked):
         /// kept, shown in ioFlAttrib and nodeFlags, and it keeps the file
         /// from being written, renamed or deleted, though not moved.
         @Test func fileLocksAreKept() throws {
             let folder = launchTestApp()
             let spec = makeFile(folder, "Locked One", "keep me")
             let host = folder.appendingPathComponent("Locked One").path
-            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: host) }
+            defer { fork_set_locked(host, false) }
             #expect(tb_SetFLock(pname("Locked One"), 0) == 0)
-            let attrs = try FileManager.default.attributesOfItem(atPath: host)
-            #expect(attrs[.immutable] as? Bool == true)
+            #expect(fork_locked(host))
             let pb = catInfo(Int16(bitPattern: rd16(spec)), rd32(spec + 2), "Locked One")
             #expect(rd8(pb + UInt32(FileParam_ioFlAttrib_off)) & 1 == 1)
             #expect(tb_FSpDelete(spec) == -45)                      // fLckdErr
@@ -412,8 +441,8 @@ extension BlueBox {
             #expect(tb_FSpDirCreate(sub, 0, dirID) == 0)
             #expect(tb_FSpCatMove(spec, sub) == 0)
             let moved = folder.appendingPathComponent("Holder/Locked One").path
-            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: moved) }
-            #expect((try FileManager.default.attributesOfItem(atPath: moved))[.immutable] as? Bool == true)
+            defer { fork_set_locked(moved, false) }
+            #expect(fork_locked(moved))
             // FSGetCatalogInfo's nodeFlags, and FSSetCatalogInfo unlocking it.
             let spec2 = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
             #expect(tb_FSMakeFSSpec(0, Int32(bitPattern: rd32(dirID)), pname("Locked One"), spec2) == 0)

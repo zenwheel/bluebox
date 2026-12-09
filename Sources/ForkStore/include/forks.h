@@ -78,8 +78,20 @@ void mac_file_summary_free(mac_file_summary *s);
  * info or resource fork of its own. */
 bool appledouble_native_finder_info(const char *path, uint8_t out[32]);
 bool appledouble_has_native(const char *path);
-/* Write both forks atomically (temp file + rename). */
+/* Write both forks atomically (temp file + rename).  A lock kept in the
+ * sidecar (below) stays. */
 bool appledouble_write(const char *path, const mac_file *f, char *err, size_t errlen);
+
+/* A file's lock (the Finder's Locked, SetFLock).  On a host with a user
+ * immutable flag (macOS's uchg, which its Finder shows as Locked) it is
+ * that flag on the data fork.  Elsewhere (Linux) it is kept in the
+ * sidecar: the locked bit (bit 0) of AppleDouble's Macintosh File Info
+ * entry (10), which writing the sidecar again keeps; a file without a
+ * sidecar is given one holding that entry alone, and loses it again when
+ * unlocked.  Only a file whose data fork is there is locked, never a
+ * folder.  fork_set_locked: false if it could not be changed. */
+bool fork_locked(const char *path);
+bool fork_set_locked(const char *path, bool lock);
 /* Encode/decode just the sidecar contents. */
 bool appledouble_decode(const uint8_t *buf, size_t len, mac_file *out, char *err, size_t errlen);
 uint8_t *appledouble_encode(const mac_file *f, size_t *len_out);

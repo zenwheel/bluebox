@@ -1698,6 +1698,9 @@ int16_t rm_write_own_file(int16_t rn)
 #ifdef UF_IMMUTABLE
         if (st.st_flags & (UF_IMMUTABLE | SF_IMMUTABLE))
             err = -45; /* fLckdErr */
+#else
+        if (i == 0 && fork_locked(paths[0])) /* a lock kept in the sidecar */
+            err = -45;
 #endif
         if (!err && access(paths[i], W_OK))
             err = -54; /* permErr */

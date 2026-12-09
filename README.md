@@ -101,8 +101,8 @@ sh scripts/linux/linux.sh shell         # a shell in the container, the reposito
 The repository is mounted read-only and the build is kept in a Docker
 volume, never in `.build` (`BLUEBOX_LINUX_JOBS`, 4 by default, is how many
 compile at once: Docker Desktop's 8 GB machine runs out of memory at 20).
-On Linux the tests that need macOS frameworks, hibernation (which reads
-the binary's Mach-O sections) or the host's text services are skipped;
+On Linux the tests that need macOS frameworks or hibernation (which reads
+the binary's Mach-O sections) are skipped;
 PLAN.md's M12 has what else fails there and why. `run` runs the Linux
 `bluebox` with no network, the folder it is started in mounted at
 `/scratch` (also the program's HOME) and the corpus, if any, read-only at
@@ -802,7 +802,8 @@ program's driver serves, an AppleShare volume from the Chooser) shows on
 its desktop at once, and the Finder is asked before a volume is ejected or
 put away, so it can close what it has open there or say it is busy with
 it. Get Info's Locked is the host
-file's own lock (Locked in the macOS Finder too), the label names and
+file's own lock (Locked in the macOS Finder too; on Linux, which has no
+such flag, a bit in the file's `._` sidecar), the label names and
 colours set in the Labels control panel are kept, and About This Macintosh
 (About This Computer in Mac OS 8 and 9) shows the machine, the system's
 version (the one Gestalt gives, Mac OS 9.2.2 with a PowerPC Finder), the largest

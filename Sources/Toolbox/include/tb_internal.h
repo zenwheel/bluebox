@@ -623,6 +623,7 @@ gaddr wm_desk_window(void);
 void wm_set_self_drawn(gaddr w, void (*redraw)(gaddr w));
 void wm_note_content_color(gaddr w, const uint16_t rgb[3]); /* erase it in its port's background */
 void drag_reset(void); /* Drag Manager (drag.c): a fresh machine */
+void qd_text_reset(void); /* QuickDraw's text (qd_text.c): a fresh machine */
 void print_reset(void); /* Printing Manager (print.c) */
 /* A print record's page setup in points, and one put in at a resolution
  * (the Carbon Printing Manager's page formats are print records too). */

@@ -328,12 +328,18 @@ extension BlueBox {
                 let path = dir.appendingPathComponent("Test App").path
                 let files = [path, dir.appendingPathComponent("._Test App").path]
                     .filter { FileManager.default.fileExists(atPath: $0) }
+                #if canImport(Darwin)
                 if locked {
                     for f in files { try? FileManager.default.setAttributes([.immutable: true], ofItemAtPath: f) }
                 }
                 defer {
                     for f in files { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: f) }
                 }
+                #else
+                _ = files
+                if locked { #expect(fork_set_locked(path, true)) } // the lock in its sidecar
+                defer { fork_set_locked(path, false) }
+                #endif
                 machine_set_script_dialog_handler(nil, nil)
                 let q = QTTune()
                 q.install()

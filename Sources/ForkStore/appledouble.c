@@ -20,6 +20,8 @@ enum {
     AD_COMMENT = 4,
     AD_DATES = 8,
     AD_FINDER = 9,
+    AD_MACINFO = 10,       /* Macintosh File Info: 32 bits of attributes */
+    AD_MACINFO_LOCKED = 1, /* its locked bit (bit 1 is protected) */
 };
 
 /* AppleDouble dates count seconds from 2000-01-01 GMT; Mac dates from 1904. */
@@ -102,12 +104,14 @@ bool appledouble_decode(const uint8_t *b, size_t len, mac_file *out, char *err, 
     return true;
 }
 
-uint8_t *appledouble_encode(const mac_file *f, size_t *len_out)
+/* The sidecar's bytes, with the Macintosh File Info entry when the file is
+ * locked (a lock kept in the sidecar). */
+static uint8_t *encode(const mac_file *f, bool locked, size_t *len_out)
 {
-    unsigned n = 3 + (f->name[0] ? 1 : 0) + (f->comment_len ? 1 : 0);
+    unsigned n = 3 + (f->name[0] ? 1 : 0) + (f->comment_len ? 1 : 0) + (locked ? 1 : 0);
     size_t namelen = strlen(f->name);
     size_t hdr = 26 + n * 12;
-    size_t total = hdr + 32 + 16 + namelen + f->comment_len + f->rsrc_len;
+    size_t total = hdr + 32 + 16 + namelen + f->comment_len + (locked ? 4 : 0) + f->rsrc_len;
     uint8_t *b = bb_calloc(1, total, BB_BYTES);
     if (!b)
         return NULL;
@@ -137,12 +141,19 @@ uint8_t *appledouble_encode(const mac_file *f, size_t *len_out)
         memcpy(b + off, f->comment, f->comment_len);
         off += f->comment_len;
     }
+    if (locked) {
+        put32(e, AD_MACINFO); put32(e + 4, (uint32_t)off); put32(e + 8, 4); e += 12;
+        put32(b + off, AD_MACINFO_LOCKED);
+        off += 4;
+    }
     /* Resource fork last, so it can grow without moving anything else. */
     put32(e, AD_RSRC); put32(e + 4, (uint32_t)off); put32(e + 8, (uint32_t)f->rsrc_len);
     memcpy(b + off, f->rsrc, f->rsrc_len);
     *len_out = total;
     return b;
 }
+
+uint8_t *appledouble_encode(const mac_file *f, size_t *len_out) { return encode(f, false, len_out); }
 
 /* Without a sidecar: the Finder info and resource fork macOS keeps with the
  * file itself (extended attributes), as Finder copies, file sharing and
@@ -283,13 +294,132 @@ static bool write_atomic(const char *path, const uint8_t *buf, size_t len, char 
     return ok;
 }
 
+/* ---- A file's lock ---- */
+
+#ifndef UF_IMMUTABLE
+/* Where a sidecar's Macintosh File Info is (0: it has none), from its
+ * entry table alone; its count of entries. */
+static uint32_t macinfo_at(int fd, unsigned *entries)
+{
+    uint8_t h[26 + 16 * 12];
+    ssize_t got = pread(fd, h, sizeof h, 0);
+    *entries = 0;
+    if (got < 26 || be32(h) != AD_MAGIC)
+        return 0;
+    *entries = be16(h + 24);
+    for (unsigned i = 0; i < *entries && 26 + (i + 1) * 12 <= (size_t)got; i++) {
+        const uint8_t *e = h + 26 + i * 12;
+        if (be32(e) == AD_MACINFO && be32(e + 8) >= 4)
+            return be32(e + 4);
+    }
+    return 0;
+}
+
+static bool sidecar_locked(const char *spath)
+{
+    int fd = spath ? open(spath, O_RDONLY) : -1;
+    if (fd < 0)
+        return false;
+    unsigned entries;
+    uint32_t at = macinfo_at(fd, &entries);
+    uint8_t v[4];
+    bool locked = at && pread(fd, v, 4, at) == 4 && (be32(v) & AD_MACINFO_LOCKED);
+    close(fd);
+    return locked;
+}
+#endif
+
+bool fork_locked(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode))
+        return false;
+#ifdef UF_IMMUTABLE
+    return st.st_flags & UF_IMMUTABLE;
+#else
+    char *spath = appledouble_sidecar_path(path);
+    bool locked = sidecar_locked(spath);
+    bb_free(spath);
+    return locked;
+#endif
+}
+
+bool fork_set_locked(const char *path, bool lock)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode))
+        return false;
+#ifdef UF_IMMUTABLE
+    uint32_t flags = lock ? st.st_flags | UF_IMMUTABLE : st.st_flags & ~(uint32_t)UF_IMMUTABLE;
+    return flags == st.st_flags || chflags(path, flags) == 0;
+#else
+    char *spath = appledouble_sidecar_path(path);
+    if (!spath)
+        return false;
+    bool ok = false;
+    int fd = open(spath, O_RDWR);
+    if (fd >= 0) {
+        unsigned entries;
+        uint32_t at = macinfo_at(fd, &entries);
+        uint8_t v[4];
+        if (at && pread(fd, v, 4, at) == 4) {
+            /* The entry is there: its bit changed in place, and a sidecar
+             * that held only the lock goes with it. */
+            uint32_t attrs = lock ? be32(v) | AD_MACINFO_LOCKED : be32(v) & ~(uint32_t)AD_MACINFO_LOCKED;
+            put32(v, attrs);
+            ok = pwrite(fd, v, 4, at) == 4;
+            close(fd);
+            if (ok && !lock && entries == 1)
+                unlink(spath);
+            bb_free(spath);
+            return ok;
+        }
+        close(fd);
+    }
+    char err[64] = "";
+    if (fd >= 0) {
+        /* A sidecar without the entry: written again with it. */
+        mac_file mf;
+        if (!lock) {
+            ok = true;
+        } else if (appledouble_read_meta(path, &mf)) {
+            size_t len;
+            uint8_t *b = encode(&mf, true, &len);
+            ok = b && write_atomic(spath, b, len, err, sizeof err);
+            bb_free(b);
+            mac_file_free(&mf);
+        }
+    } else if (!lock) {
+        ok = true;
+    } else {
+        /* No sidecar: one holding the lock alone, which says nothing else
+         * about the file (its type still comes from its name). */
+        uint8_t b[26 + 12 + 4] = { 0 };
+        put32(b, AD_MAGIC);
+        put32(b + 4, AD_VERSION);
+        put16(b + 24, 1);
+        put32(b + 26, AD_MACINFO);
+        put32(b + 30, 38);
+        put32(b + 34, 4);
+        put32(b + 38, AD_MACINFO_LOCKED);
+        ok = write_atomic(spath, b, sizeof b, err, sizeof err);
+    }
+    bb_free(spath);
+    return ok;
+#endif
+}
+
 bool appledouble_write(const char *path, const mac_file *f, char *err, size_t errlen)
 {
     if (!write_atomic(path, f->data ? f->data : (const uint8_t *)"", f->data_len, err, errlen))
         return false;
     size_t slen;
-    uint8_t *side = appledouble_encode(f, &slen);
     char *spath = appledouble_sidecar_path(path);
+#ifdef UF_IMMUTABLE
+    uint8_t *side = encode(f, false, &slen);
+#else
+    uint8_t *side = encode(f, sidecar_locked(spath), &slen); /* the lock stays with the file */
+#endif
     bool ok = side && spath && write_atomic(spath, side, slen, err, errlen);
     if ((!side || !spath) && err[0] == 0)
         snprintf(err, errlen, "out of memory");

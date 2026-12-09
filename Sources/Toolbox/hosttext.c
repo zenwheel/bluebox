@@ -22,6 +22,9 @@
 #else
 #include <errno.h>
 #include <iconv.h>
+#if __has_include(<unicode/unorm2.h>)
+#include <unicode/unorm2.h>
+#endif
 #endif
 
 enum { HT_OK, HT_FULL, HT_INVALID, HT_INCOMPLETE, HT_UNSUPPORTED };
@@ -366,12 +369,26 @@ int host_text_encode(uint32_t enc, const uint16_t *in, size_t n, size_t *used, u
     return st;
 }
 
-/* No decompositions without CoreFoundation: the converter's own
+#if __has_include(<unicode/unorm2.h>)
+/* The compatibility decomposition (NFKD) from ICU, as CoreFoundation's
+ * above. */
+size_t host_text_decompose(const uint16_t *in, size_t n, uint16_t *out, size_t cap)
+{
+    UErrorCode st = U_ZERO_ERROR;
+    const UNormalizer2 *nfkd = unorm2_getNFKDInstance(&st);
+    if (U_FAILURE(st) || !n)
+        return 0;
+    int32_t len = unorm2_normalize(nfkd, in, (int32_t)n, out, (int32_t)cap, &st);
+    return U_SUCCESS(st) && len > 0 && (size_t)len <= cap ? (size_t)len : 0;
+}
+#else
+/* No decompositions without CoreFoundation or ICU: the converter's own
  * approximations alone. */
 size_t host_text_decompose(const uint16_t *in, size_t n, uint16_t *out, size_t cap)
 {
     (void)in, (void)n, (void)out, (void)cap;
     return 0;
 }
+#endif
 
 #endif

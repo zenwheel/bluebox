@@ -104,6 +104,8 @@ let package = Package(
                                  // Unicode character properties (os9left_text.c): the host's ICU
                                  .linkedLibrary("icucore", .when(platforms: [.macOS])),
                                  .linkedLibrary("icuuc", .when(platforms: [.linux])),
+                                 // and collation (hostuc.c's ucol): the host's text services on Linux
+                                 .linkedLibrary("icui18n", .when(platforms: [.linux])),
                                 .linkedLibrary("z"), // zlib: QuickTime 3's compressed movie headers
                                 .linkedLibrary("sqlite3"), // the catalog (catalog.c)
                                  // EtherTalk: an interface's own Ethernet address

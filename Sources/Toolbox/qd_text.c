@@ -219,6 +219,8 @@ static int outline_next;
 /* Counts the outline strikes thrown away, so an answer kept about one
  * (font_resource) is not taken for another made where it was. */
 static uint32_t outline_dropped;
+/* The record FMSwapFont answers with (a pointer in the system heap). */
+static gaddr fmoutput;
 
 /* The family's outline drawn at ppem as a strike, made the first time. */
 static gaddr outline_nfnt(gaddr sf, int ppem)
@@ -250,6 +252,7 @@ static gaddr outline_nfnt(gaddr sf, int ppem)
     if (outline_strikes[i].nfnt && outline_strikes[i].nfnt != h) {
         tb_DisposeHandle(outline_strikes[i].nfnt);
         outline_dropped++;
+    fmoutput = 0;
     }
     outline_strikes[i].sfnt = sf;
     outline_strikes[i].data = data;
@@ -286,6 +289,20 @@ static gaddr outline_strike(int family, int size, int *got)
     }
     wr16(LM_ResErr, res_err);
     return h;
+}
+
+/* A fresh machine: the strikes made from outlines, and the answers kept
+ * about strikes (font_resource, by outline_dropped), were handles in the
+ * last machine's memory, where the same addresses now hold other blocks.
+ * Kept, a measurement read a strike from them (GetFontInfo's ascent of
+ * -26788 in PrintOwnDriver's test, after other tests), and making a new
+ * outline strike disposed of a handle that was not one; FMSwapFont's
+ * record was written over whatever block is there now. */
+void qd_text_reset(void)
+{
+    memset(outline_strikes, 0, sizeof outline_strikes);
+    outline_next = 0;
+    outline_dropped++;
 }
 
 /* The last few answers kept: every measurement loads the strike, and
@@ -1001,8 +1018,6 @@ int8_t tb_RealFont(int16_t fnum, int16_t sz)
 void tb_SetFontLock(int8_t lflag) {}
 void tb_SetFScaleDisable(int8_t disable) { wr8(LM_FScaleDisable, disable ? 0xFF : 0); }
 void tb_SetFractEnable(int8_t enable) { wr8(LM_FractEnable, enable ? 0xFF : 0); }
-
-static gaddr fmoutput;
 
 /* The width table of the font FMSwapFont last chose (WidthTabHandle, and
  * WidthPtr to it), as the Font Manager kept it for programs that measure

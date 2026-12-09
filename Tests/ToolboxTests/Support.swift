@@ -51,13 +51,13 @@ extension Trait where Self == ConditionTrait {
     static var hibernates: Self { .enabled(if: hb_available(), "this host has no reader for its binary yet") }
 
     /// The host's text services (hostuc.c, hosttext.c: locales, collation,
-    /// text breaks, morphemes) are Core Foundation's; elsewhere (Linux, until
-    /// ICU stands in) the tests of them are skipped.
+    /// text breaks, morphemes): Core Foundation's on macOS, ICU's on Linux;
+    /// skipped on a host with neither.
     static var hostTextServices: Self {
-        #if canImport(Darwin)
+        #if canImport(Darwin) || os(Linux)
         .enabled(if: true)
         #else
-        .disabled("this host has no text services yet")
+        .disabled("this host has no text services")
         #endif
     }
 }
