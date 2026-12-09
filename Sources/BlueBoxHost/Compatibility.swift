@@ -218,7 +218,35 @@ public let knownDepthRequirements: [ProgramKey: DepthRequirement] = [
     0x5073_6F64: DepthRequirement(allowed: [1, 2, 4, 8], preferred: 8, program: "Oh No! More Lemmings",
                                   why: "takes any depth above 1 for 8 bits, its sprites drawn a byte a pixel "
                                       + "into 32-bit buffers, past their ends"),
+    /* Sierra's AGI interpreter for the Mac.  The 1987 builds (EMO1,
+     * EMOS, EMOL) draw the game into the screen themselves, a bit a pixel
+     * in the Plus's rows of 64 bytes (knownScreenRequirements gives them
+     * its screen).  The 1988 ones (1.50 to 1.52) draw in 16 colours when
+     * the screen is on a NuBus card, else a bit a pixel (knownAddressing). */
+    0x454D_4F31: DepthRequirement(allowed: [1], preferred: 1, program: "King's Quest (Sierra AGI, 1987)", /* EMO1 */
+                                  why: agiOneBit),
+    0x454D_4F53: DepthRequirement(allowed: [1], preferred: 1, program: "Space Quest (Sierra AGI, 1987)", /* EMOS */
+                                  why: agiOneBit),
+    0x454D_4F4C: DepthRequirement(allowed: [1], preferred: 1, program: "Leisure Suit Larry 1 (Sierra AGI)", /* EMOL */
+                                  why: agiOneBit),
+    0x454D_4F32: DepthRequirement(allowed: [1, 4], preferred: 4, program: "King's Quest II (Sierra AGI 1.50)", /* EMO2 */
+                                  why: agiColour),
+    0x454D_4F33: DepthRequirement(allowed: [1, 4], preferred: 4, program: "King's Quest III (Sierra AGI 1.52)", /* EMO3 */
+                                  why: agiColour),
+    0x454D_4F50: DepthRequirement(allowed: [1, 4], preferred: 4, program: "Police Quest (Sierra AGI 1.50)", /* EMOP */
+                                  why: agiColour),
+    0x454D_4F56: DepthRequirement(allowed: [1, 4], preferred: 4, program: "Space Quest II (Sierra AGI 1.51)", /* EMOV */
+                                  why: agiColour),
 ]
+
+/// Why Sierra's AGI games have their depths.
+let agiOneBit = "draws the game into the screen itself, a bit a pixel; at any other depth its pictures came out as "
+    + "narrow stripes of coloured garbage"
+let agiColour = "draws the game into the screen itself, in 16 colours on a colour card, else a bit a pixel; "
+    + "at any other depth it says it \"only runs in 16-color, or 2-color mode\" (or drew garbage)"
+let agiSlotScreen = "takes the screen for a colour card's, and draws in 16 colours, only when its address is in "
+    + "NuBus slot space (above $F0000000), as a Mac II's card was in 32-bit mode; at Blue Box's 24-bit screen, "
+    + "$B00000, it drew a bit a pixel into the colour screen, as garbage"
 
 /// The reason most depth rows share.
 let asksForDepth = "refuses other depths (\"set your monitor to 256 colors\") and quits"
@@ -348,7 +376,13 @@ public let knownScreenRequirements: [ProgramKey: Known<String>] = [
     0x454D_4F4C: Known("512x342", program: "Leisure Suit Larry 1 (Sierra AGI)",
                        why: "on a bigger screen its close-ups (\"speak to girl\") draw past its globals into its "
                            + "jump table, and it jumped into the pixels; on 640x480 it stopped at its start"),
+    /* EMO1, EMOS: the same interpreter's King's Quest and Space Quest. */
+    0x454D_4F31: Known("512x342", program: "King's Quest (Sierra AGI, 1987)", why: agiPlusRows),
+    0x454D_4F53: Known("512x342", program: "Space Quest (Sierra AGI, 1987)", why: agiPlusRows),
 ]
+
+let agiPlusRows = "draws the game into the screen in rows of 64 bytes, the Plus's, whatever its row bytes: on a "
+    + "wider screen the picture came out cut in two, over the menu bar"
 
 /// Programs that want an ATI RAVE engine, by creator: they ask the
 /// engine's vendor and use RAVE only with ATI's, or choose their full
@@ -384,6 +418,11 @@ public let knownAddressing: [ProgramKey: Known<Int>] = [
                            + "FinishCreateSelf leaves, and its flag byte lands on the saved frame "
                            + "pointer's high byte; in 32-bit mode the window's FinishCreate then "
                            + "ran through 0x01xxxxxx and jumped to 0"),
+    /* Sierra's AGI 1.50 to 1.52 (knownDepthRequirements has their depths) */
+    0x454D_4F32: Known(32, program: "King's Quest II (Sierra AGI 1.50)", why: agiSlotScreen), /* EMO2 */
+    0x454D_4F33: Known(32, program: "King's Quest III (Sierra AGI 1.52)", why: agiSlotScreen), /* EMO3 */
+    0x454D_4F50: Known(32, program: "Police Quest (Sierra AGI 1.50)", why: agiSlotScreen), /* EMOP */
+    0x454D_4F56: Known(32, program: "Space Quest II (Sierra AGI 1.51)", why: agiSlotScreen), /* EMOV */
 ]
 
 /// Programs that refuse the system version Blue Box says (7.1 to 68k

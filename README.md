@@ -286,7 +286,12 @@ bluebox set "Star Chaos"                   # show them
 Some programs need a value of an option other than the default: a game that
 refuses millions of colours, one written for a Mac Plus's screen or speed,
 a fat application whose PowerPC code fails where its 68k code runs (it gets
-a 68040, as `bluebox set <app> cpu 68040` gives).
+a 68040, as `bluebox set <app> cpu 68040` gives).  Sierra's AGI games draw
+into the screen themselves: King's Quest III, King's Quest II, Police Quest
+and Space Quest II run in 16 colours with 32-bit addressing (they draw in
+colour only on a screen in a card's slot space), the 1987 King's Quest,
+Space Quest and Leisure Suit Larry in black and white on the Plus's screen;
+`bluebox set "King's Quest III" depth 1` plays it in black and white.
 Blue Box keeps a compatibility matrix of the ones it knows, by creator and
 version (the `'vers' 1` resource's; "any" for every version), and they get
 that value with no setting; their own setting or the run's option still wins.

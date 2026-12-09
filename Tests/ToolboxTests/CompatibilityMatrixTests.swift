@@ -131,8 +131,22 @@ import Testing
         #expect(knownRows(for: ProgramIdentity(creator: 0x3F3F_3F3F, name: "Other")).isEmpty)
         #expect(requiredDepth(program: ProgramIdentity(creator: 0x506F_C450), over: nil) == 8)
         #expect(requiredDepth(program: ProgramIdentity(creator: 0x506F_C450), over: 4) == nil)
-        // Sierra's AGI interpreter (Leisure Suit Larry 1): the compact Mac's screen
-        #expect(knownRows(for: ProgramIdentity(creator: 0x454D_4F4C)).map { "\($0.option) \($0.value)" } == ["screen 512x342"])
+        // Sierra's AGI interpreter: the 1987 builds (Leisure Suit Larry 1,
+        // King's Quest, Space Quest) the compact Mac's screen, one bit deep;
+        // the 1988 ones (King's Quest III ...) 16 colours, which they draw
+        // only on a screen in slot space, as in 32-bit mode.
+        for creator: UInt32 in [0x454D_4F4C, 0x454D_4F31, 0x454D_4F53] {
+            #expect(Set(knownRows(for: ProgramIdentity(creator: creator)).map { "\($0.option) \($0.value)" })
+                    == ["screen 512x342", "depth 1"])
+            #expect(requiredDepth(program: ProgramIdentity(creator: creator), over: nil) == 1)
+        }
+        for creator: UInt32 in [0x454D_4F32, 0x454D_4F33, 0x454D_4F50, 0x454D_4F56] {
+            let p = ProgramIdentity(creator: creator)
+            #expect(Set(knownRows(for: p).map { "\($0.option) \($0.value)" }) == ["depth 4", "addressing 32"])
+            #expect(requiredDepth(program: p, over: nil) == 4 && requiredDepth(program: p, over: 8) == 4)
+            #expect(requiredDepth(program: p, over: 1) == nil && requiredDepth(program: p, over: 4) == nil)
+            #expect(lookup(knownAddressing, p)?.value == 32)
+        }
         // Chrystar Demo: 256 colours, and a screen no taller than its table of rows
         let chrystar = knownRows(for: ProgramIdentity(creator: 0x4352_5953))
         #expect(Set(chrystar.map { "\($0.option) \($0.value)" }) == ["depth 8", "screen 640x480"])
