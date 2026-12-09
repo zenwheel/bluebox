@@ -148,13 +148,16 @@ typedef struct bb_layout_rec {
 
 #if defined(__APPLE__)
 #define BB_LAYOUT_SECTION "__DATA_CONST,__bblayout"
+#define BB_LAYOUT_KEEP
 #else
 #define BB_LAYOUT_SECTION "bblayout"
+/* ELF: kept through the linker's --gc-sections, which `used` is not. */
+#define BB_LAYOUT_KEEP __attribute__((retain))
 #endif
 #define BB_LAYOUT_CAT2_(a, b) a##b
 #define BB_LAYOUT_CAT_(a, b) BB_LAYOUT_CAT2_(a, b)
 #define BB_LAYOUT_REC_(name, value, fn)                                                                  \
-    __attribute__((used, section(BB_LAYOUT_SECTION))) static const bb_layout_rec BB_LAYOUT_CAT_(        \
+    __attribute__((used, section(BB_LAYOUT_SECTION))) BB_LAYOUT_KEEP static const bb_layout_rec BB_LAYOUT_CAT_( \
         bb_layout_, __LINE__) = { name, (uint64_t)(value), fn }
 /* BB_LAYOUT("trap.c STUB_SIZE", STUB_SIZE); BB_LAYOUT_FN("drivers", hash_fn) */
 #define BB_LAYOUT(name, value) BB_LAYOUT_REC_(name, value, NULL)

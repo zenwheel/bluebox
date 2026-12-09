@@ -102,15 +102,27 @@ sh scripts/linux/linux.sh cups-test     # the printing tests, with a CUPS server
 The repository is mounted read-only and the build is kept in a Docker
 volume, never in `.build` (`BLUEBOX_LINUX_JOBS`, 4 by default, is how many
 compile at once: Docker Desktop's 8 GB machine runs out of memory at 20).
-On Linux the tests that need macOS frameworks or hibernation (which reads
-the binary's Mach-O sections) are skipped;
-PLAN.md's M12 has what else fails there and why. `run` runs the Linux
+On Linux the tests that need macOS frameworks are skipped; PLAN.md's M12
+has what else fails there and why. Hibernating and save points work on
+Linux as on macOS (the ELF binary's state sections, symbols and build ID
+read in place of Mach-O's); a snapshot resumes in a Linux build, not a
+macOS one, and the other way round. Linux has a state map of its own
+(`Sources/Toolbox/statemap_linux_gen.c`): after changing saved state,
+make it again from the Linux debug build, on the Mac:
+
+```sh
+sh scripts/linux/linux.sh build-tests && sh scripts/linux/linux.sh state-map   # or state-map --check
+```
+
+`run` runs the Linux
 `bluebox` with no network, the folder it is started in mounted at
 `/scratch` (also the program's HOME) and the corpus, if any, read-only at
 `/corpus`:
 
 ```sh
 cd ~/scratch && sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --keys "wait:40000000,snap:/scratch/t.png"
+sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --hibernate-at 40000000   # its snapshot in /scratch/home/.local/share/bluebox/Hibernated
+sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --resume
 ```
 
 With a display (`DISPLAY` or `WAYLAND_DISPLAY`) `bluebox run` shows the
@@ -2461,12 +2473,12 @@ The things a user might expect that aren't there yet, one line each;
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
   window or rootless), with sampled sound and recording through PipeWire,
   speech through speech-dispatcher, printing to PDF and CUPS (without a
-  print panel), OpenGL, QuickDraw 3D and RAVE through EGL, and QuickTime's
-  JPEG through libjpeg; no shell or `install`, no hibernation, music
+  print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
+  JPEG through libjpeg, and hibernation; no shell or `install`, music
   (QuickTime's General MIDI and the MIDI Manager) or game controllers yet,
-  and rootless windows are not resized from the desktop (M12). Quick Look
-  previews and thumbnails, the screen saver module and Sparkle updates are
-  macOS-only by decision.
+  and rootless windows are not resized from the desktop (M12). Snapshots
+  don't cross between Linux and macOS. Quick Look previews and thumbnails,
+  the screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
   half is built but untried.

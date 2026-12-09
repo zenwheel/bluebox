@@ -11,6 +11,7 @@
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
 #                                            `bluebox run` shows its GTK window (xrun.sh)
+#   sh scripts/linux/linux.sh state-map [--check]  Linux's state map, from the debug build
 #
 # The repository is mounted read-only at /src; the build products are kept
 # in a Docker volume (one per checkout, named from its path), never in the
@@ -135,8 +136,23 @@ gui)
 		"$DOCKER" run --rm -i "$@"
 	fi
 	;;
+state-map)
+	# Hibernation: the C targets' ELF objects of the debug build
+	# (after build-tests or test), copied out of the volume, read on this
+	# host by scripts/state-map.py, which makes (or with --check checks)
+	# Sources/Toolbox/statemap_linux_gen.c from them.  It wants python3,
+	# dwarfdump and objdump on this host (Xcode's, or LLVM's).
+	out=${TMPDIR:-/tmp}/bluebox-linux-statemap
+	rm -rf "$out"
+	mkdir -p "$out"
+	"$DOCKER" run --rm -v "$volume:/build:ro" "$image" sh -c \
+		'cd /build/out/Intermediates.noindex/bluebox.build/Debug-linux-* &&
+		tar cf - CCore-t.build/Objects-normal CPU68K-t.build/Objects-normal CPUPPC-t.build/Objects-normal ForkStore-t.build/Objects-normal Toolbox-t.build/Objects-normal' |
+		tar xf - -C "$out"
+	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
+	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|shell|run ARGS|gui ARGS]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|shell|run ARGS|gui ARGS|state-map [--check]]" >&2
 	exit 2
 	;;
 esac

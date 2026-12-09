@@ -23,8 +23,8 @@
  *                        into the middle of a symbol whose size is not
  *                        what it was, or to a symbol that is gone, is
  *                        refused.  What has no symbol is the offset from
- *                        the binary's Mach-O header, for the same build
- *                        only
+ *                        the binary's Mach-O header (ELF: its first
+ *                        page), for the same build only
  *   a library            the library, the symbol dladdr names and the
  *                        offset from it (a library's place changes with
  *                        every boot)
@@ -45,9 +45,9 @@
  * drops the JIT's translations.  A block's type is written by what it is
  * (its name, file and size), not where its descriptor is.
  *
- * Which builds put a snapshot back: the one that wrote it (its LC_UUID),
- * or any whose saved state has the same layout: the state fingerprint, a
- * hash of the manifest (manifest_make): each saved static's file, name,
+ * Which builds put a snapshot back: the one that wrote it (its LC_UUID;
+ * on ELF the first 16 bytes of its GNU build ID), or any whose saved
+ * state has the same layout: the state fingerprint, a hash of the manifest (manifest_make): each saved static's file, name,
  * place in its section, size, pointer layout and whole type (the map's
  * shape), each tagged type's, the sections' sizes, the format, and the
  * guest-side layout the host lays the guest's memory out by (bbmem.h's
@@ -88,7 +88,9 @@
  *     after changing saved state, and record the baseline again (--record)
  *     with a flagged break.
  *   - Run scripts/state-map.py after a debug build whenever saved state
- *     changes: a stale map gives a wrong fingerprint.
+ *     changes: a stale map gives a wrong fingerprint.  Linux has a map of
+ *     its own (statemap_linux_gen.c: PATH_MAX and uint64_t differ there),
+ *     made from its debug build by scripts/linux/linux.sh state-map.
  */
 #include "hibernate.h"
 #include "hibernate_map.h"
@@ -111,6 +113,11 @@
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <mach-o/stab.h>
+#elif defined(__linux__)
+#include <elf.h>
+#include <fcntl.h>
+#include <link.h>
+#include <sys/stat.h>
 #endif
 
 void idle_after_restore(void); /* idle.c */
@@ -212,6 +219,11 @@ typedef struct {
     const struct nlist_64 *syms;
     uint32_t nsyms;
     const char *strs;
+#elif defined(__linux__)
+    const ElfW(Sym) *syms; /* .symtab, in the file mapped whole */
+    uint32_t nsyms;
+    const char *strs;
+    size_t nstrs;
 #endif
 } image_info;
 
@@ -293,6 +305,123 @@ static bool in_saved(uintptr_t a, int *which)
             return true;
         }
     return false;
+}
+
+/* Each data symbol of the debug map: its file (as Target/path, from the
+ * N_SO before it), its name without the underscore, and its address.  On
+ * ELF, of the symbol table: the file by the STT_FILE before it. */
+typedef void (*sym_fn)(void *ctx, const char *file, const char *name, uintptr_t addr);
+
+static uint64_t hash_str(const char *s)
+{
+    uint64_t h = 1469598103934665603ull;
+    while (*s)
+        h = (h ^ (uint8_t)*s++) * 1099511628211ull;
+    return h;
+}
+
+/* ---- The binary's symbols, for pointers into it by name ----
+ *
+ * Every symbol of the binary's own (not a stab, in a section, a C or
+ * Swift name), with its size: a function's from the debug map, anything
+ * else's as far as the next symbol in its section (ELF gives each its
+ * size).  A static symbol is named with its file (two files may each have
+ * a static of a name), as the debug map has it (ELF: the file's name
+ * without its folders); a global by its name alone. */
+
+typedef struct {
+    uintptr_t addr;
+    uint64_t size;
+    const char *name; /* without the underscore */
+    const char *file; /* a static one's, as Target/path; else "" */
+    uint32_t sect;
+    bool code;
+} isym;
+
+BB_HOST static isym *isyms;
+BB_HOST static size_t nisyms;
+BB_HOST static uint32_t *isym_slots; /* by file and name: index + 1 */
+BB_HOST static size_t isym_cap;
+
+static int cmp_isym(const void *a, const void *b)
+{
+    const isym *x = a, *y = b;
+    if (x->addr != y->addr)
+        return x->addr < y->addr ? -1 : 1;
+    int c = strcmp(x->name, y->name);
+    return c ? c : strcmp(x->file, y->file);
+}
+
+#if defined(__linux__)
+/* A file's name without its folders: an ELF symbol table's STT_FILE has
+ * the source's name alone (or a path), so on ELF a static symbol is told
+ * by that (state-map.py has every source file's name differ). */
+static const char *elf_file_base(const char *s)
+{
+    const char *b = strrchr(s, '/');
+    return b ? b + 1 : s;
+}
+#endif
+
+static uint64_t hash_key(const char *file, const char *name)
+{
+#if defined(__linux__)
+    file = elf_file_base(file);
+#endif
+    return hash_str(file) * 31 ^ hash_str(name);
+}
+
+/* Whether two symbols' files are the same (on ELF, by their names). */
+static bool same_file(const char *a, const char *b)
+{
+#if defined(__linux__)
+    return !strcmp(elf_file_base(a), elf_file_base(b));
+#else
+    return !strcmp(a, b);
+#endif
+}
+
+/* The symbols' sizes where they have none (as far as the next symbol in
+ * its section) and the index by file and name; list is kept. */
+static bool symbols_finish(isym *list, size_t n, char *err, size_t errlen)
+{
+    qsort(list, n, sizeof *list, cmp_isym);
+    for (size_t i = 0; i < n; i++) {
+        if (list[i].size)
+            continue;
+        uintptr_t end = img.sects[list[i].sect].hi;
+        for (size_t j = i + 1; j < n; j++)
+            if (list[j].addr > list[i].addr) {
+                if (list[j].addr < end)
+                    end = list[j].addr;
+                break;
+            }
+        list[i].size = end > list[i].addr ? end - list[i].addr : 0;
+    }
+    size_t cap = 1;
+    while (cap < n * 2 + 16)
+        cap <<= 1;
+    uint32_t *slots = bb_host_calloc(cap, sizeof *slots);
+    if (!slots) {
+        bb_host_free(list);
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    for (size_t i = 0; i < n; i++)
+        for (size_t h = hash_key(list[i].file, list[i].name) & (cap - 1);; h = (h + 1) & (cap - 1)) {
+            if (!slots[h]) {
+                slots[h] = (uint32_t)i + 1;
+                break;
+            }
+            const isym *o = &list[slots[h] - 1];
+            if (!strcmp(o->name, list[i].name) && same_file(o->file, list[i].file))
+                break; /* an alias at another address: the first stands */
+        }
+    isyms = list;
+    nisyms = n;
+    isym_slots = slots;
+    isym_cap = cap;
+    return true;
 }
 
 #if defined(__APPLE__)
@@ -379,18 +508,6 @@ static bool image_load(char *err, size_t errlen)
     return true;
 }
 
-/* Each data symbol of the debug map: its file (as Target/path, from the
- * N_SO before it), its name without the underscore, and its address. */
-typedef void (*sym_fn)(void *ctx, const char *file, const char *name, uintptr_t addr);
-
-static uint64_t hash_str(const char *s)
-{
-    uint64_t h = 1469598103934665603ull;
-    while (*s)
-        h = (h ^ (uint8_t)*s++) * 1099511628211ull;
-    return h;
-}
-
 static bool each_debug_symbol(sym_fn fn, void *ctx, char *err, size_t errlen)
 {
     if (!img.syms) {
@@ -474,28 +591,6 @@ static const struct mach_header *lib_named(const char *path)
     return NULL;
 }
 
-/* ---- The binary's symbols, for pointers into it by name ----
- *
- * Every symbol of the binary's own (not a stab, in a section, a C or
- * Swift name), with its size: a function's from the debug map, anything
- * else's as far as the next symbol in its section.  A static symbol is
- * named with its file (two files may each have a static of a name), as
- * the debug map has it; a global by its name alone. */
-
-typedef struct {
-    uintptr_t addr;
-    uint64_t size;
-    const char *name; /* without the underscore */
-    const char *file; /* a static one's, as Target/path; else "" */
-    uint32_t sect;
-    bool code;
-} isym;
-
-BB_HOST static isym *isyms;
-BB_HOST static size_t nisyms;
-BB_HOST static uint32_t *isym_slots; /* by file and name: index + 1 */
-BB_HOST static size_t isym_cap;
-
 typedef struct {
     uintptr_t addr;
     const char *file;
@@ -506,20 +601,6 @@ static int cmp_stab(const void *a, const void *b)
 {
     uintptr_t x = ((const stab_info *)a)->addr, y = ((const stab_info *)b)->addr;
     return x < y ? -1 : x > y;
-}
-
-static int cmp_isym(const void *a, const void *b)
-{
-    const isym *x = a, *y = b;
-    if (x->addr != y->addr)
-        return x->addr < y->addr ? -1 : 1;
-    int c = strcmp(x->name, y->name);
-    return c ? c : strcmp(x->file, y->file);
-}
-
-static uint64_t hash_key(const char *file, const char *name)
-{
-    return hash_str(file) * 31 ^ hash_str(name);
 }
 
 static bool symbols_ready(char *err, size_t errlen)
@@ -595,54 +676,342 @@ static bool symbols_ready(char *err, size_t errlen)
                             img.sects[e->n_sect].code };
     }
     bb_host_free(st);
-    qsort(list, n, sizeof *list, cmp_isym);
-    for (size_t i = 0; i < n; i++) {
-        if (list[i].size)
+    return symbols_finish(list, n, err, errlen);
+}
+
+#elif defined(__linux__)
+
+/* ---- The ELF reader ----
+ *
+ * The binary's section headers and symbol table are not loaded, so the
+ * file is read (mapped whole, for good): its section headers say where
+ * the state sections are (bbstate.h names them bbdata, bbbss, bbhost and
+ * bbhostz, and bbmem.h's layout records bblayout), its .symtab has every
+ * symbol, each file's local ones after an STT_FILE that names it, and its
+ * GNU build-ID note stands for Mach-O's LC_UUID (its first 16 bytes).
+ * Where the binary is loaded (PIE, so anywhere) comes from
+ * dl_iterate_phdr: its load bias is added to every address the file has. */
+
+static const char *const elf_saved[NSAVED] = { "bbdata", "bbbss" };
+
+/* The layout records, by the linker's own symbols for their section.
+ * Naming them keeps the section through --gc-sections in gold and BFD
+ * ld; lld keeps it by the records' retain attribute (bbmem.h). */
+extern const bb_layout_rec __start_bblayout[], __stop_bblayout[];
+static const char *const elf_host[NHOSTSECT] = { "bbhost", "bbhostz" };
+
+typedef struct {
+    uintptr_t want; /* an address in it, or 0: by name */
+    const char *name;
+    bool found;
+    ElfW(Addr) bias;
+    uintptr_t lo, hi;
+    const uint8_t *build_id;
+    size_t build_id_len;
+} phdr_find;
+
+/* The GNU build ID in a note segment, or NULL. */
+static const uint8_t *elf_build_id(const uint8_t *p, size_t len, size_t *idlen)
+{
+    while (len >= sizeof(ElfW(Nhdr))) {
+        const ElfW(Nhdr) *nh = (const ElfW(Nhdr) *)p;
+        size_t name = (nh->n_namesz + 3) & ~(size_t)3, desc = (nh->n_descsz + 3) & ~(size_t)3;
+        if (sizeof *nh + name + desc > len)
+            break;
+        if (nh->n_type == NT_GNU_BUILD_ID && nh->n_namesz == 4 && !memcmp(p + sizeof *nh, "GNU", 4)) {
+            *idlen = nh->n_descsz;
+            return p + sizeof *nh + name;
+        }
+        p += sizeof *nh + name + desc;
+        len -= sizeof *nh + name + desc;
+    }
+    return NULL;
+}
+
+static int find_object(struct dl_phdr_info *info, size_t size, void *vctx)
+{
+    (void)size;
+    phdr_find *f = vctx;
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD)
             continue;
-        uintptr_t end = img.sects[list[i].sect].hi;
-        for (size_t j = i + 1; j < n; j++)
-            if (list[j].addr > list[i].addr) {
-                if (list[j].addr < end)
-                    end = list[j].addr;
-                break;
+        uintptr_t s = (uintptr_t)(info->dlpi_addr + ph->p_vaddr), e = s + ph->p_memsz;
+        if (s < lo)
+            lo = s;
+        if (e > hi)
+            hi = e;
+    }
+    if (f->want ? f->want < lo || f->want >= hi : !info->dlpi_name || strcmp(info->dlpi_name, f->name))
+        return 0;
+    f->found = true;
+    f->bias = info->dlpi_addr;
+    f->name = info->dlpi_name ? info->dlpi_name : "";
+    /* Where dladdr says an object starts (dli_fbase): its first page. */
+    f->lo = lo & ~(uintptr_t)(sysconf(_SC_PAGESIZE) - 1);
+    f->hi = hi;
+    for (int i = 0; i < info->dlpi_phnum && !f->build_id; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type == PT_NOTE)
+            f->build_id = elf_build_id((const uint8_t *)(info->dlpi_addr + ph->p_vaddr), ph->p_memsz,
+                                       &f->build_id_len);
+    }
+    return 1;
+}
+
+static bool image_load(char *err, size_t errlen)
+{
+    phdr_find f = { (uintptr_t)hb_statics };
+    if (!dl_iterate_phdr(find_object, &f) || !f.found) {
+        snprintf(err, errlen, "the binary holding the Toolbox is not found");
+        return false;
+    }
+    if (!f.build_id || !f.build_id_len) {
+        snprintf(err, errlen, "the binary has no build ID (link it with --build-id)");
+        return false;
+    }
+    memset(img.uuid, 0, sizeof img.uuid);
+    memcpy(img.uuid, f.build_id, f.build_id_len < 16 ? f.build_id_len : 16);
+    img.base = (uint8_t *)f.lo;
+    img.lo = f.lo;
+    img.hi = f.hi;
+    img.slide = (intptr_t)f.bias;
+    img.layout = __start_bblayout;
+    img.nlayout = (size_t)(__stop_bblayout - __start_bblayout);
+
+    /* The file itself, for the section headers and the symbol table. */
+    const char *path = *f.name ? f.name : "/proc/self/exe";
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat sb;
+    if (fd < 0 || fstat(fd, &sb) || (size_t)sb.st_size < sizeof(ElfW(Ehdr))) {
+        if (fd >= 0)
+            close(fd);
+        snprintf(err, errlen, "the binary (%s) cannot be read", path);
+        return false;
+    }
+    size_t len = (size_t)sb.st_size;
+    const uint8_t *file = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (file == MAP_FAILED) {
+        snprintf(err, errlen, "the binary (%s) cannot be read", path);
+        return false;
+    }
+    const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)file;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) || eh->e_ident[EI_CLASS] != ELFCLASS64 ||
+        eh->e_shentsize != sizeof(ElfW(Shdr)) || eh->e_shoff > len ||
+        (size_t)eh->e_shnum * sizeof(ElfW(Shdr)) > len - eh->e_shoff || eh->e_shstrndx >= eh->e_shnum) {
+        munmap((void *)file, len);
+        snprintf(err, errlen, "the binary (%s) is not an ELF file this reader knows", path);
+        return false;
+    }
+    const ElfW(Shdr) *sh = (const ElfW(Shdr) *)(file + eh->e_shoff);
+    const ElfW(Shdr) *names = &sh[eh->e_shstrndx];
+    if (names->sh_offset > len || names->sh_size > len - names->sh_offset) {
+        munmap((void *)file, len);
+        snprintf(err, errlen, "the binary's section names are not readable");
+        return false;
+    }
+    const char *shstr = (const char *)file + names->sh_offset;
+    for (uint32_t i = 1; i < eh->e_shnum; i++) {
+        const ElfW(Shdr) *sec = &sh[i];
+        const char *nm = sec->sh_name < names->sh_size ? shstr + sec->sh_name : "";
+        if (sec->sh_type == SHT_SYMTAB && sec->sh_link < eh->e_shnum && sec->sh_entsize == sizeof(ElfW(Sym)) &&
+            sec->sh_offset <= len && sec->sh_size <= len - sec->sh_offset) {
+            const ElfW(Shdr) *st = &sh[sec->sh_link];
+            if (st->sh_offset <= len && st->sh_size <= len - st->sh_offset && st->sh_size &&
+                file[st->sh_offset + st->sh_size - 1] == 0) {
+                img.syms = (const ElfW(Sym) *)(file + sec->sh_offset);
+                img.nsyms = (uint32_t)(sec->sh_size / sizeof(ElfW(Sym)));
+                img.strs = (const char *)file + st->sh_offset;
+                img.nstrs = st->sh_size;
             }
-        list[i].size = end > list[i].addr ? end - list[i].addr : 0;
+        }
+        if (!(sec->sh_flags & SHF_ALLOC))
+            continue;
+        uintptr_t a = (uintptr_t)(sec->sh_addr + f.bias);
+        /* Sections by their number in the symbol table, as Mach-O's are. */
+        if (i < sizeof img.sects / sizeof img.sects[0]) {
+            img.sects[i].lo = a;
+            img.sects[i].hi = a + sec->sh_size;
+            img.sects[i].code = sec->sh_flags & SHF_EXECINSTR;
+            /* The linker merges string constants into .rodata with the
+             * named ones: there, what is in no symbol is a string
+             * (cstring_section, cstring_floor). */
+            img.sects[i].cstrings = ((sec->sh_flags & (SHF_MERGE | SHF_STRINGS)) == (SHF_MERGE | SHF_STRINGS) &&
+                                     sec->sh_entsize == 1) ||
+                                    !strcmp(nm, ".rodata");
+            if (i > img.nsects)
+                img.nsects = i;
+        }
+        for (int n = 0; n < NSAVED; n++)
+            if (!strcmp(nm, elf_saved[n])) {
+                img.sect[n] = (uint8_t *)a;
+                img.sect_size[n] = sec->sh_size;
+            }
+        for (int n = 0; n < NHOSTSECT; n++)
+            if (!strcmp(nm, elf_host[n])) {
+                img.host[n] = (uint8_t *)a;
+                img.host_size[n] = sec->sh_size;
+            }
+    }
+    return true;
+}
+
+/* An ELF symbol's name, or NULL for one that is no data or function of
+ * ours: undefined, absolute, a section's or a file's, a thread-local, an
+ * Arm mapping symbol ($x, $d) or an assembler's local label. */
+static const char *elf_sym_name(const ElfW(Sym) *e)
+{
+    int t = ELF64_ST_TYPE(e->st_info);
+    if (e->st_shndx == SHN_UNDEF || e->st_shndx >= SHN_LORESERVE || t == STT_SECTION || t == STT_FILE ||
+        t == STT_TLS || !e->st_name || e->st_name >= img.nstrs)
+        return NULL;
+    const char *s = img.strs + e->st_name;
+    if (s[0] == '.' && s[1] == 'L')
+        return NULL;
+    if (s[0] == '$' && s[1] && strchr("adtx", s[1]) && (!s[2] || s[2] == '.'))
+        return NULL;
+    return s;
+}
+
+/* The map's file of a source file's name: state-map.py has every source
+ * file's name differ from the others', so the name alone says which. */
+static const char *map_file_named(const char *base)
+{
+    for (unsigned i = 0; i < hb_nstatics; i++)
+        if ((i == 0 || strcmp(hb_statics[i].file, hb_statics[i - 1].file)) &&
+            !strcmp(elf_file_base(hb_statics[i].file), base))
+            return hb_statics[i].file;
+    return NULL;
+}
+
+/* Each data symbol: a local one with its file (the map's, by the STT_FILE
+ * before it), a global one with the file of the map's only static of its
+ * name that is no local one.  The symbol table has no paths, so a file
+ * the map has not (the tests' C, or a source file with no saved static
+ * yet) is left out, but for its tags' descriptors; state-map.py, run on
+ * the Linux build (scripts/linux/linux.sh state-map), finds a static the
+ * map is missing. */
+static bool each_debug_symbol(sym_fn fn, void *ctx, char *err, size_t errlen)
+{
+    if (!img.syms) {
+        snprintf(err, errlen, "the binary has no symbol table (stripped?): its statics cannot be found");
+        return false;
     }
     size_t cap = 1;
-    while (cap < n * 2 + 16)
+    while (cap < (size_t)hb_nstatics * 2 + 16)
         cap <<= 1;
-    uint32_t *slots = bb_host_calloc(cap, sizeof *slots);
-    if (!slots) {
-        bb_host_free(list);
+    uint32_t *byname = bb_host_calloc(cap, sizeof *byname); /* the map's statics by name: index + 1 */
+    bool *local = bb_host_calloc(hb_nstatics + 1, sizeof *local);
+    if (!byname || !local) {
+        bb_host_free(byname);
+        bb_host_free(local);
         snprintf(err, errlen, "out of memory");
         return false;
     }
-    for (size_t i = 0; i < n; i++)
-        for (size_t h = hash_key(list[i].file, list[i].name) & (cap - 1);; h = (h + 1) & (cap - 1)) {
-            if (!slots[h]) {
-                slots[h] = (uint32_t)i + 1;
+    for (unsigned i = 0; i < hb_nstatics; i++)
+        for (size_t h = hash_str(hb_statics[i].sym) & (cap - 1);; h = (h + 1) & (cap - 1))
+            if (!byname[h]) {
+                byname[h] = i + 1;
                 break;
             }
-            const isym *o = &list[slots[h] - 1];
-            if (!strcmp(o->name, list[i].name) && !strcmp(o->file, list[i].file))
-                break; /* an alias at another address: the first stands */
+    const char *base = NULL, *file = NULL;
+    for (uint32_t i = 0; i < img.nsyms; i++) {
+        const ElfW(Sym) *e = &img.syms[i];
+        if (ELF64_ST_TYPE(e->st_info) == STT_FILE) {
+            base = e->st_name < img.nstrs ? elf_file_base(img.strs + e->st_name) : NULL;
+            file = base ? map_file_named(base) : NULL;
+            continue;
         }
-    isyms = list;
-    nisyms = n;
-    isym_slots = slots;
-    isym_cap = cap;
+        if (ELF64_ST_BIND(e->st_info) != STB_LOCAL || ELF64_ST_TYPE(e->st_info) != STT_OBJECT || !base)
+            continue;
+        const char *s = elf_sym_name(e);
+        if (!s)
+            continue;
+        const hb_static *m = file ? map_static(file, s) : NULL;
+        if (m)
+            local[m - hb_statics] = true;
+        size_t n = strlen(s);
+        if (file || (n > 8 && !strcmp(s + n - 8, ".bb_tag_")))
+            fn(ctx, file ? file : base, s, (uintptr_t)(e->st_value + img.slide));
+    }
+    for (uint32_t i = 0; i < img.nsyms; i++) {
+        const ElfW(Sym) *e = &img.syms[i];
+        if (ELF64_ST_BIND(e->st_info) == STB_LOCAL || ELF64_ST_TYPE(e->st_info) != STT_OBJECT)
+            continue;
+        const char *s = elf_sym_name(e);
+        if (!s)
+            continue;
+        const char *gfile = NULL;
+        for (size_t h = hash_str(s) & (cap - 1); byname[h]; h = (h + 1) & (cap - 1)) {
+            unsigned k = byname[h] - 1;
+            if (local[k] || strcmp(hb_statics[k].sym, s))
+                continue;
+            if (gfile) {
+                gfile = NULL; /* two files have one: which is not known */
+                break;
+            }
+            gfile = hb_statics[k].file;
+        }
+        if (gfile)
+            fn(ctx, gfile, s, (uintptr_t)(e->st_value + img.slide));
+    }
+    bb_host_free(byname);
+    bb_host_free(local);
     return true;
+}
+
+static const void *lib_named(const char *path)
+{
+    phdr_find f = { 0, path };
+    return dl_iterate_phdr(find_object, &f) && f.found ? (const void *)f.lo : NULL;
+}
+
+static bool symbols_ready(char *err, size_t errlen)
+{
+    if (isyms)
+        return true;
+    if (!img.syms) {
+        snprintf(err, errlen, "the binary has no symbol table");
+        return false;
+    }
+    isym *list = bb_host_malloc(((size_t)img.nsyms + 1) * sizeof *list);
+    if (!list) {
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    size_t n = 0;
+    const char *base = "", *file = "";
+    for (uint32_t i = 0; i < img.nsyms; i++) {
+        const ElfW(Sym) *e = &img.syms[i];
+        if (ELF64_ST_TYPE(e->st_info) == STT_FILE) {
+            base = e->st_name < img.nstrs ? elf_file_base(img.strs + e->st_name) : "";
+            const char *path = map_file_named(base);
+            file = path ? path : base;
+            continue;
+        }
+        const char *s = elf_sym_name(e);
+        if (!s || e->st_shndx > img.nsects || !img.sects[e->st_shndx].hi)
+            continue;
+        /* A static one is named with its file: as the map has it (as
+         * Target/path), else by its name alone; it is looked up by its
+         * name either way (same_file).  A global by its name alone. */
+        bool global = ELF64_ST_BIND(e->st_info) != STB_LOCAL;
+        list[n++] = (isym){ (uintptr_t)(e->st_value + img.slide), e->st_size, s, global ? "" : file, e->st_shndx,
+                            img.sects[e->st_shndx].code };
+    }
+    return symbols_finish(list, n, err, errlen);
 }
 
 #else
 
 static bool image_load(char *err, size_t errlen)
 {
-    snprintf(err, errlen, "snapshots need the Mach-O reader; this host has none yet");
+    snprintf(err, errlen, "snapshots need a reader of this host's binaries (Mach-O, ELF); it has none");
     return false;
 }
 
-typedef void (*sym_fn)(void *ctx, const char *file, const char *name, uintptr_t addr);
 static bool each_debug_symbol(sym_fn fn, void *ctx, char *err, size_t errlen)
 {
     snprintf(err, errlen, "no symbol reader on this host");
@@ -652,24 +1021,6 @@ static bool each_debug_symbol(sym_fn fn, void *ctx, char *err, size_t errlen)
 static const void *lib_named(const char *path)
 {
     return NULL;
-}
-
-typedef struct {
-    uintptr_t addr;
-    uint64_t size;
-    const char *name, *file;
-    uint32_t sect;
-    bool code;
-} isym;
-
-BB_HOST static isym *isyms;
-BB_HOST static size_t nisyms;
-BB_HOST static uint32_t *isym_slots;
-BB_HOST static size_t isym_cap;
-
-static uint64_t hash_key(const char *file, const char *name)
-{
-    return 0;
 }
 
 static bool symbols_ready(char *err, size_t errlen)
@@ -704,7 +1055,7 @@ static const isym *isym_named(const char *file, const char *name)
         return NULL;
     for (size_t h = hash_key(file, name) & (isym_cap - 1); isym_slots[h]; h = (h + 1) & (isym_cap - 1)) {
         const isym *s = &isyms[isym_slots[h] - 1];
-        if (!strcmp(s->name, name) && !strcmp(s->file, file))
+        if (!strcmp(s->name, name) && same_file(s->file, file))
             return s;
     }
     return NULL;
@@ -713,10 +1064,43 @@ static const isym *isym_named(const char *file, const char *name)
 /* The section of string constants v is in (its number), or 0. */
 static uint32_t cstring_section(uintptr_t v)
 {
+#if defined(__linux__)
+    if (isyms && isym_at(v))
+        return 0; /* .rodata's named constants are not strings */
+#endif
     for (uint32_t i = 1; i <= img.nsects; i++)
         if (img.sects[i].cstrings && v >= img.sects[i].lo && v < img.sects[i].hi)
             return i;
     return 0;
+}
+
+/* How far back a string constant at p may begin: its section's start, or
+ * on ELF (where they are among .rodata's named constants) the end of the
+ * symbol before it. */
+static const char *cstring_floor(uint32_t cs, const char *p)
+{
+    const char *lo = (const char *)img.sects[cs].lo;
+#if defined(__linux__)
+    size_t a = 0, b = nisyms;
+    while (a < b) {
+        size_t mid = (a + b) / 2;
+        if (isyms[mid].addr <= (uintptr_t)p)
+            a = mid + 1;
+        else
+            b = mid;
+    }
+    for (size_t i = a; i-- > 0;) {
+        uintptr_t end = isyms[i].addr + isyms[i].size;
+        if (end <= (uintptr_t)p) {
+            if (end > (uintptr_t)lo)
+                lo = (const char *)end;
+            break;
+        }
+    }
+#else
+    (void)p;
+#endif
+    return lo;
 }
 
 static uint64_t hash_text(const char *s, size_t n)
@@ -752,6 +1136,13 @@ static bool cstrings_ready(void)
             continue;
         const char *p = (const char *)img.sects[i].lo, *end = (const char *)img.sects[i].hi;
         while (p < end) {
+#if defined(__linux__)
+            const isym *in = isym_at((uintptr_t)p);
+            if (in) {
+                p = (const char *)(in->addr + in->size); /* a named constant, no string */
+                continue;
+            }
+#endif
             size_t n = strnlen(p, (size_t)(end - p));
             if (n < (size_t)(end - p))
                 for (size_t h = hash_text(p, n) & (cap - 1);; h = (h + 1) & (cap - 1)) {
@@ -1951,6 +2342,7 @@ static bool symbolize(save_ctx *c, uintptr_t v, target *t)
     if (cs) {
         const char *lo = (const char *)img.sects[cs].lo, *hi = (const char *)img.sects[cs].hi;
         const char *p = (const char *)v, *start = p;
+        lo = cstring_floor(cs, p);
         while (start > lo && start[-1])
             start--;
         size_t n = strnlen(start, (size_t)(hi - start));
@@ -2567,7 +2959,7 @@ static uint64_t pad8(uint64_t n)
 
 static void *lib_symbol(const extern_ref *e)
 {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
     if (*e->sym) {
         void *h = dlopen(e->lib, RTLD_LAZY | RTLD_NOLOAD);
         void *p = h ? dlsym(h, e->sym) : NULL;
@@ -3809,6 +4201,26 @@ hb_scan_result hb_scan(FILE *out, int max, int flags)
             if (statics[i].layout)
                 each_field(statics[i].layout, statics[i].addr - lo, img.sect_size[s], mark_field, &c);
         }
+        if (!all) {
+            /* A word statics hold only part of (a 4-byte one and a 2-byte
+             * one after it) is theirs, not a gap: a pointer of a static the
+             * map does not know would be a word of its own.  Its bytes held
+             * (bits 0-7), and whether one static holds it whole (bit 8). */
+            uint16_t *held = bb_host_calloc(c.words + 1, sizeof *held);
+            for (size_t i = 0; held && i < nstatics; i++) {
+                if (statics[i].addr < lo || statics[i].addr >= lo + img.sect_size[s])
+                    continue;
+                size_t a = statics[i].addr - lo, b = a + statics[i].size;
+                for (size_t w = a / 8; w < c.words && w * 8 < b; w++) {
+                    size_t from = a > w * 8 ? a - w * 8 : 0, to = b < w * 8 + 8 ? b - w * 8 : 8;
+                    held[w] |= from == 0 && to == 8 ? 0x1FF : (uint16_t)(((1u << to) - 1) & ~((1u << from) - 1));
+                }
+            }
+            for (size_t w = 0; held && w < c.words; w++)
+                if (held[w] && !(held[w] & 0x100) && c.word[w] == W_LOOK)
+                    c.word[w] = W_DATA;
+            bb_host_free(held);
+        }
         for (size_t w = 0; w < c.words; w++) {
             uint64_t v;
             memcpy(&v, img.sect[s] + w * 8, 8);
@@ -3894,6 +4306,15 @@ hb_scan_result hb_scan(FILE *out, int max, int flags)
             const block_span *sp = host_hold(&bi, v);
             if (!sp)
                 continue;
+#if defined(__linux__)
+            /* Linux on arm64 has its heap at 0xFFFF_xxxx_xxxx, where 16-bit
+             * colours (0xFFFF beside 0x6666, 0x3333: a colour table's) read
+             * as an address inside a large block of bytes, a frame buffer:
+             * only a block's start counts there. */
+            const bb_block *hb = (const bb_block *)sp->start - 1;
+            if (v != sp->start && hb->type->form == BB_FORM_BYTES)
+                continue;
+#endif
             char where[160];
             snprintf(where, sizeof where, "the host's %s at +%zu", host_names[s], w * 8);
             target t = { R_BLOCK, sp->index, 0 };
@@ -4297,7 +4718,7 @@ static void check_one(void *vctx, const char *file, const char *name, uintptr_t 
 
 bool hb_available(void)
 {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
     return true;
 #else
     return false;
@@ -4318,8 +4739,35 @@ int hb_check_map(FILE *out)
             fprintf(out, "hibernate map: %s\n", err);
         return 1;
     }
+#if defined(__linux__)
+    /* ELF gives each symbol its size: a static larger than the map has it
+     * (a stale map, or the other host's: PATH_MAX differs) is seen.  One
+     * smaller is the optimizer's (a static of two values kept as a bool),
+     * which matters only where the map has pointers in it. */
+    if (symbols_ready(err, sizeof err))
+        for (size_t i = 0; i < nstatics; i++) {
+            const isym *s = statics[i].piece ? NULL : isym_at(statics[i].addr);
+            if (!s || s->addr != statics[i].addr || s->size == statics[i].map->size)
+                continue;
+            bool pointers = false;
+            const hb_static *m = statics[i].map;
+            for (uint32_t r = 0; m->layout < hb_nlayouts && r < hb_layouts[m->layout].n; r++)
+                pointers |= strchr("PFUH", hb_runs[hb_layouts[m->layout].first + r].kind) != NULL;
+            if (s->size < m->size && !pointers)
+                continue;
+            c.problems++;
+            if (out)
+                fprintf(out, "hibernate map: %s: %s is %llu bytes here, %u in the map\n", statics[i].map->file,
+                        statics[i].map->sym, (unsigned long long)s->size, statics[i].map->size);
+        }
+#endif
     if (c.problems && out)
+#if defined(__linux__)
+        fprintf(out, "hibernate map: %d differences: run scripts/linux/linux.sh state-map after a debug build\n",
+                c.problems);
+#else
         fprintf(out, "hibernate map: %d differences: run scripts/state-map.py after a build\n", c.problems);
+#endif
     return c.problems;
 }
 
@@ -4344,7 +4792,8 @@ bool hb_symbolize(const void *p, char *out, size_t n)
     uint32_t cs = cstring_section(v);
     if (cs) {
         const char *start = p;
-        while (start > (const char *)img.sects[cs].lo && start[-1])
+        const char *floor = cstring_floor(cs, start);
+        while (start > floor && start[-1])
             start--;
         snprintf(out, n, "\"%s\"+%llu", start, (unsigned long long)(v - (uintptr_t)start));
         return true;

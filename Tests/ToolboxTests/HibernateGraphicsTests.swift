@@ -71,7 +71,7 @@ extension BlueBox {
         /// A RAVE texture made before hibernating draws after resuming: the
         /// snapshot carries its pixels (the program's own are gone), and the
         /// host's is made again from them at the first draw.
-        @Test func raveTextureComesBack() {
+        @Test(.renders3D) func raveTextureComesBack() {
             let dir = launchTestApp()
             startLoop()
             _ = cfm_ppc_cpu()
@@ -106,7 +106,7 @@ extension BlueBox {
         /// so far, its depths too, goes on in the resumed frame.  A red
         /// triangle near, drawn before; a green one far over everything,
         /// after: green shows only where red is not.
-        @Test func raveFrameMidwayGoesOn() {
+        @Test(.renders3D) func raveFrameMidwayGoesOn() {
             let dir = launchTestApp()
             startLoop()
             _ = cfm_ppc_cpu()
@@ -135,7 +135,7 @@ extension BlueBox {
         /// A QuickDraw 3D view with a textured box renders after resuming as
         /// before: its frame is made again, and its texture from the texture
         /// object (the snapshot does not carry the renderer's copy).
-        @Test func quickDraw3DViewRendersAgain() {
+        @Test(.renders3D) func quickDraw3DViewRendersAgain() {
             let dir = launchTestApp()
             startLoop()
             _ = cfm_ppc_cpu()
@@ -212,7 +212,7 @@ extension BlueBox {
         /// one that goes on after hibernating and the resumed one show the
         /// frame as it was (the framebuffer carried), have the same state,
         /// and draw the same frame again.
-        @Test func openGLContextComesBack() {
+        @Test(.renders3D) func openGLContextComesBack() {
             let dir = launchTestApp()
             startLoop()
             _ = initToolbox()
@@ -315,7 +315,7 @@ extension BlueBox {
         /// transformation, stencil, stipples, a 3D texture's levels, the
         /// raster position, the pixel store, and a list drawn from a
         /// colour index and edge-flagged array elements.
-        @Test func openGLStateDetailsComeBack() {
+        @Test(.renders3D) func openGLStateDetailsComeBack() {
             let dir = launchTestApp()
             startLoop()
             let ctx = g.context()
@@ -410,7 +410,7 @@ extension BlueBox {
 
         /// A context with a stencil buffer: its stencil values and depths
         /// come back with the framebuffer.
-        @Test func openGLStencilComesBack() {
+        @Test(.renders3D) func openGLStencilComesBack() {
             let dir = launchTestApp()
             startLoop()
             // AGL_RGBA, AGL_DEPTH_SIZE 24, AGL_STENCIL_SIZE 8
@@ -535,7 +535,7 @@ extension BlueBox {
         /// in a resumed process, and the one that hibernated goes on with
         /// them as they were (reading the framebuffer for the snapshot
         /// neither counts in the histogram nor goes through the stages).
-        @Test func openGLAccumAndImagingComeBack() {
+        @Test(.renders3D) func openGLAccumAndImagingComeBack() {
             let dir = launchTestApp()
             startLoop()
             let (ctx, values, accum) = accumAndImaging()
@@ -559,7 +559,7 @@ extension BlueBox {
 
         /// The same through a save point put back in this process, whose
         /// host context is destroyed and made again from the save point.
-        @Test func openGLAccumAndImagingAfterASavePoint() {
+        @Test(.renders3D) func openGLAccumAndImagingAfterASavePoint() {
             launchTestApp()
             startLoop()
             let base = hostgl_live_contexts()
@@ -593,7 +593,7 @@ extension BlueBox {
         /// the timeline left behind is let go of (it was left for good,
         /// its frame freed under it), and the save point's is made again
         /// at its first use, showing the frame as it was.
-        @Test func openGLContextAfterASavePoint() {
+        @Test(.renders3D) func openGLContextAfterASavePoint() {
             launchTestApp()
             startLoop()
             _ = initToolbox()
@@ -636,7 +636,7 @@ extension BlueBox {
         /// Two contexts sharing their textures and lists: resumed, the
         /// second has them though the first, made again first and holding
         /// them, is destroyed before the second is used again.
-        @Test func openGLSharingContexts() {
+        @Test(.renders3D) func openGLSharingContexts() {
             let dir = launchTestApp()
             startLoop()
             let pix = g.gl("aglChoosePixelFormat", [0, 0, g.words([4, 5, 0])])
@@ -675,7 +675,7 @@ extension BlueBox {
         /// Texture names after resuming are the ones the host would have
         /// given: one made and never bound is still taken, the next made
         /// is the one after; an error the host had is the program's still.
-        @Test func openGLNamesAndErrors() {
+        @Test(.renders3D) func openGLNamesAndErrors() {
             let dir = launchTestApp()
             startLoop()
             let ctx = g.context()
@@ -704,7 +704,7 @@ extension BlueBox {
 
         /// A program between glBegin and glEnd, or compiling a display
         /// list, at its event loop: refused, saying so.
-        @Test func openGLMidwayIsRefused() {
+        @Test(.renders3D) func openGLMidwayIsRefused() {
             launchTestApp()
             startLoop()
             let ctx = g.context()

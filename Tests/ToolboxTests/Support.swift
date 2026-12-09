@@ -44,11 +44,15 @@ extension Trait where Self == TrackedBlocksTrait {
     static var snapshots: Self { TrackedBlocksTrait(alone: true) }
 }
 
-/// Hibernating reads the binary's own state sections and symbols, which only
-/// the Mach-O reader does yet: elsewhere (Linux, until its ELF reader) the
-/// suites that hibernate are skipped.
+/// Hibernating reads the binary's own state sections and symbols: Mach-O's
+/// or ELF's (hibernate.c); on a host with neither the suites that
+/// hibernate are skipped.
 extension Trait where Self == ConditionTrait {
     static var hibernates: Self { .enabled(if: hb_available(), "this host has no reader for its binary yet") }
+
+    /// RAVE, QuickDraw 3D and OpenGL draw through the host's renderer
+    /// (r3d.h: Metal; none on Linux yet).
+    static var renders3D: Self { .enabled(if: r3d_available(), "this host has no 3D renderer yet") }
 
     /// The host's text services (hostuc.c, hosttext.c: locales, collation,
     /// text breaks, morphemes): Core Foundation's on macOS, ICU's on Linux;

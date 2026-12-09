@@ -3,6 +3,8 @@
  * (hibernate.c); hb_check_map reports a map older than the code. */
 #include "hibernate_map.h"
 
+#if defined(__APPLE__) /* this host's map only */
+
 static const hb_run runs[] = {
     { 0, 'G', 1, 0, 1, 0 },
     { 0, 'F', 1, 0, 1, 0 },
@@ -6382,3 +6384,5 @@ const char *const hb_shape_lines[] = {
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
 const unsigned hb_nshape_lines = 1648;
+
+#endif

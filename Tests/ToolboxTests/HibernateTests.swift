@@ -5,6 +5,13 @@ import Foundation
 import Testing
 import Toolbox
 
+/// Whether the binary is Mach-O (scripts/state-check.sh reads its objects so).
+#if canImport(Darwin)
+private let machO = true
+#else
+private let machO = false
+#endif
+
 extension BlueBox {
     /// Snapshots of the Toolbox's state (hibernate.c): the state sections,
     /// the tracked blocks and the guest's memory, put back elsewhere with
@@ -728,7 +735,9 @@ extension BlueBox {
 
         /// scripts/state-check.sh: no state outside the sections, no raw
         /// malloc, the census as the map and the allowlist have it.
-        @Test func stateCheckPasses() throws {
+        /// Its tools (nm -m, otool) are macOS's: Linux's map is checked on a
+        /// Mac, from its objects (scripts/linux/linux.sh state-map --check).
+        @Test(.enabled(if: machO)) func stateCheckPasses() throws {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent()
             let objects = root.appendingPathComponent(".build/out/Intermediates.noindex/bluebox.build/Debug/Toolbox-t.build")

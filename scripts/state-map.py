@@ -11,6 +11,13 @@ usage: python3 -I scripts/state-map.py [--check] [BUILD_DIR]
   release build drops some it does not need); the layouts are the same.  --check writes nothing, and fails if the file would
   change or a guard below fails.
 
+Linux has a map of its own, statemap_linux_gen.c: its statics are laid
+out otherwise (PATH_MAX is 4096 there, 1024 on macOS; uint64_t is long,
+not long long; some code is only one host's).  When BUILD_DIR holds ELF
+objects, a Linux debug build's copied out of the container, that is the
+file made or checked (scripts/linux/linux.sh state-map [--check] does it
+all).  Each map is compiled only on its own host.
+
 Each field is one of
   P  a pointer to data: a tracked block, a static, the binary, the guest's
      memory (which, is told by its value when saved)
@@ -37,7 +44,8 @@ import collections, hashlib, importlib.util, os, re, subprocess, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 TARGETS = ['CCore', 'CPU68K', 'CPUPPC', 'ForkStore', 'Toolbox']
-OUT = os.path.join(ROOT, 'Sources', 'Toolbox', 'statemap_gen.c')
+OUT_MACOS = os.path.join(ROOT, 'Sources', 'Toolbox', 'statemap_gen.c')
+OUT_LINUX = os.path.join(ROOT, 'Sources', 'Toolbox', 'statemap_linux_gen.c')
 ALLOW = os.path.join(ROOT, 'scripts', 'state-allow.txt')
 
 spec = importlib.util.spec_from_file_location('census', os.path.join(ROOT, 'scripts', 'state-census.py'))
@@ -45,11 +53,11 @@ census = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(census)
 name, tref = census.name, census.tref
 
-SAVED = {'__bbdata', '__bbbss'}
+SAVED = {'__bbdata', '__bbbss', 'bbdata', 'bbbss'}  # Mach-O, ELF (bbstate.h)
 HOST_VALUES = {'bb_host_value64': 'X', 'bb_host_value32': 'x'}  # bbstate.h
 GUEST_ADDRESS = 'gaddr'  # mem.h: an address in the guest's memory, 4 bytes
-HOSTSECT = {'__bbhost', '__bbhostz'}
-PLAIN = {'__data', '__bss', '__common'}
+HOSTSECT = {'__bbhost', '__bbhostz', 'bbhost', 'bbhostz'}
+PLAIN = {'__data', '__bss', '__common', '.data', '.bss', '*COM*'}
 NMLINE = re.compile(r'^([0-9a-f]+) \((\w+),(\w+)\) (?:non-)?external (?:\[[^\]]*\] )?(\S+)')
 
 
@@ -61,6 +69,27 @@ def symbols(obj):
         m = NMLINE.match(line)
         if m and m.group(2) == '__DATA':
             syms[int(m.group(1), 16)] = (m.group(3), m.group(4))
+    return syms
+
+
+def is_elf(obj):
+    with open(obj, 'rb') as fh:
+        return fh.read(4) == b'\x7fELF'
+
+
+ELFSYM = re.compile(r'^[0-9a-f]+\s(.{7})\s(\S+)\s+([0-9a-f]+)\s+(\S+)$')
+
+
+def elf_symbols(obj):
+    """name -> (section, size) for an ELF object's data symbols.  Its
+    sections all start at 0, so its statics are matched by name (a static
+    local's symbol is function.name, as var_symbol has it)."""
+    out = subprocess.run(['objdump', '-t', obj], capture_output=True, text=True).stdout
+    syms = {}
+    for line in out.splitlines():
+        m = ELFSYM.match(line)
+        if m and m.group(1)[6] == 'O':
+            syms[m.group(4)] = (m.group(2), int(m.group(3), 16))
     return syms
 
 
@@ -426,6 +455,7 @@ def main():
                                                  'bluebox.build', 'Debug')
     problems = []
     objs = []
+    elf = False
     for t in TARGETS:
         d = os.path.join(build, '%s-t.build' % t, 'Objects-normal')
         arch = sorted(os.listdir(d))[0] if os.path.isdir(d) else None
@@ -434,10 +464,12 @@ def main():
         od = os.path.join(d, arch)
         for f in sorted(os.listdir(od)):
             if f.endswith('.o'):
-                dies = census.parse(os.path.join(od, f))
-                objs.append({'target': t, 'obj': f, 'dies': dies, 'file': cu_file(dies),
-                             'syms': symbols(os.path.join(od, f)), 'ends': section_ends(os.path.join(od, f)),
-                             'layouts': Layouts(dies)})
+                path = os.path.join(od, f)
+                dies = census.parse(path)
+                elf = is_elf(path)  # all are, or none
+                objs.append({'target': t, 'obj': f, 'dies': dies, 'file': cu_file(dies), 'elf': elf,
+                             'syms': elf_symbols(path) if elf else symbols(path),
+                             'ends': {} if elf else section_ends(path), 'layouts': Layouts(dies)})
     for o in objs:
         o['layouts'].index()
 
@@ -458,14 +490,20 @@ def main():
             if v['tag'] != 'DW_TAG_variable' or v.get('DW_AT_declaration') or not name(v):
                 continue
             loc = v.get('DW_AT_location', '')
-            m = re.search(r'DW_OP_addr 0x([0-9a-f]+)', loc)
+            m = re.search(r'DW_OP_addrx? 0x([0-9a-f]+)' if o['elf'] else r'DW_OP_addr 0x([0-9a-f]+)', loc)
             if not m:
                 continue
-            addr = int(m.group(1), 16)
-            if addr not in o['syms']:
-                continue  # constant, or not ours
-            sect, msym = o['syms'][addr]
             sym = var_symbol(v)
+            esize = 0
+            if o['elf']:
+                if sym not in o['syms']:
+                    continue  # constant, or not ours
+                sect, esize = o['syms'][sym]
+            else:
+                addr = int(m.group(1), 16)
+                if addr not in o['syms']:
+                    continue  # constant, or not ours
+                sect, msym = o['syms'][addr]
             file = o['file']
             if sect in PLAIN:
                 problems.append('%s: %s is in plain %s (the state header was not included)' % (file, sym, sect))
@@ -475,7 +513,7 @@ def main():
                 continue
             if sect not in SAVED:
                 continue
-            size = o['layouts'].size(tref(v))
+            size = o['layouts'].size(tref(v)) or esize
             if not size:
                 # A type the DWARF has nowhere (a system header's): as far
                 # as the next symbol in the section.
@@ -500,6 +538,8 @@ def main():
         if f in dupbases:
             problems.append('%s: two source files have this name; a tag cannot tell them apart' % f)
         r = tag_runs(objs, f, t)
+        if r is None and elf:
+            continue  # in code Linux does not build (hb_check_map has every tag the binary has)
         if r is None:
             problems.append('%s: the DWARF has no type %s (tagged with BB_TAG/BB_HEAD)' % (f, t))
             continue
@@ -523,6 +563,7 @@ def main():
            ' * Where the pointers are in each saved static and each tagged type',
            ' * (hibernate.c); hb_check_map reports a map older than the code. */',
            '#include "hibernate_map.h"', '',
+           '#if defined(%s) /* this host\'s map only */' % ('__linux__' if elf else '__APPLE__'), '',
            'static const hb_run runs[] = {']
     first = []
     n = 0
@@ -563,6 +604,8 @@ def main():
         out.append('    %s,' % cstr('%s\t%s' % (h, nodes[h])))
     out.append('};')
     out.append('const unsigned hb_nshape_lines = %d;' % len(nodes))
+    out.append('')
+    out.append('#endif')
     text = '\n'.join(out) + '\n'
 
     kinds = collections.Counter()
@@ -575,6 +618,7 @@ def main():
                                           nhost, len(trows), len(order)), file=sys.stderr)
     for p in problems:
         print('state-map: ' + p, file=sys.stderr)
+    OUT = OUT_LINUX if elf else OUT_MACOS
     old = open(OUT).read() if os.path.exists(OUT) else ''
     if check:
         if old != text:

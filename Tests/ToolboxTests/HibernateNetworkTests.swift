@@ -117,8 +117,35 @@ extension BlueBox {
         }
 
         /// An address no one answers on (on the loopback interface, but not
-        /// its own): a connection made to it stays being made.
+        /// its own): a connection made to it stays being made.  Linux has
+        /// every 127.x address as its own and refuses at once, so there it
+        /// is 127.0.0.1 at a port whose listener has no room (silence).
+        #if canImport(Darwin)
         static let silent: UInt32 = 0x7F00_0002
+        #else
+        static let silent: UInt32 = 0x7F00_0001
+        #endif
+
+        /// What keeps a connection to silent at the port being made, to
+        /// close after: on Linux a listener with a backlog of none and one
+        /// connection waiting, which drops the SYNs it has no room for.
+        func silence(_ port: UInt16) -> [Int32] {
+            #if canImport(Darwin)
+            return []
+            #else
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            var one: Int32 = 1
+            _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+            var sa = sockaddr(port)
+            withUnsafeMutablePointer(to: &sa) {
+                $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) {
+                    _ = bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    _ = listen(fd, 0)
+                }
+            }
+            return [fd, connectTo(port)]
+            #endif
+        }
 
         func sendDatagram(_ text: String, to port: UInt16) {
             let fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -304,6 +331,8 @@ extension BlueBox {
             let asr = native_register(Self.asr, "hibernate ASR (open)", 0)
             let done = native_register(Self.completion, "hibernate MacTCP completion (open)", 0)
             let (conn, _) = newStream(udp: false, notify: asr)
+            let quiet = silence(4567)
+            defer { quiet.forEach { close($0) } }
             let active = tcpPB(conn, 32, completion: done)                    // TCPActiveOpen
             wr32(active + 32 + UInt32(TCPOpenPB_remoteHost_off), Self.silent)
             wr16(active + 32 + UInt32(TCPOpenPB_remotePort_off), 4567)
@@ -455,6 +484,8 @@ extension BlueBox {
             let conn = endpoint("tcp")
             #expect(ot("OTBind", conn, 0, 0) == 0)
             #expect(ot("OTSetNonBlocking", conn) == 0)
+            let quiet = silence(4567)
+            defer { quiet.forEach { close($0) } }
             let tcall = tb_NewPtr(40, false, true)
             let silent = rd32(tbind(4567) + 8)
             wr32(silent + 4, Self.silent)
