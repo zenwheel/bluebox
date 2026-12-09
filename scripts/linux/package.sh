@@ -28,7 +28,7 @@
 #                         aur/bluebox/PKGBUILD, .SRCINFO   what would go to the AUR
 #                         arch/ARCH/bluebox-VERSION-1-ARCH.pkg.tar.zst
 #                         deb/SUITE/bluebox_VERSION-1~SUITE_ARCH.deb
-#                         apt/  pool/, dists/SUITE/..., the keyring, bluebox.sources
+#                         apt/  pool/, dists/SUITE/..., the keyring, bluebox-SUITE.sources
 #                         test/  what the tests saw (logs, screenshots)
 #   BLUEBOX_PKG_ARCH    amd64 or arm64 (default the Docker machine's): the
 #                       platform built for; amd64 on an arm64 Mac runs emulated

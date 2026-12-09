@@ -269,14 +269,69 @@ BLUEBOX_PKG_PROGRAM=/corpus/... sh scripts/linux/package.sh test-deb noble   # i
 The version comes from `git describe`; the platform is the Docker
 machine's unless `BLUEBOX_PKG_ARCH` says `amd64` or `arm64`. On Arch,
 with the PKGBUILD and the source tarball in a folder, `makepkg -si`
-builds and installs it (Swift from AUR's `swift-bin`). With the repository
-hosted somewhere, Debian and Ubuntu install it as:
+builds and installs it (Swift from AUR's `swift-bin`).
+
+`make packages` does the usual build in one step: the source tarball, the
+Arch package, `.deb`s for `SUITES` (default `noble trixie`) and the apt
+repository, for `ARCH` (default the Docker machine's; `ARCH=amd64` on an
+Apple silicon Mac runs emulated and takes several times as long):
 
 ```sh
+make packages                                   # build/packages
+BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages ARCH=amd64 SUITES=noble
+```
+
+##### Signing the apt repository
+
+apt checks a repository's `InRelease` against a key it was given. Without
+`BLUEBOX_APT_KEY` the repository is unsigned and its sources files say
+`Trusted: yes`, which is fine on your own machines and nowhere else. To sign
+it, make a key once; with no GnuPG on the Mac, a container can make it
+(the key has no passphrase, since the repository is signed unattended):
+
+```sh
+mkdir -p ~/keys && chmod 700 ~/keys
+docker run --rm -v ~/keys:/out debian:trixie sh -c '
+	apt-get update -qq && apt-get install -qq -y gnupg >/dev/null &&
+	gpg --batch --passphrase "" --quick-gen-key "Blue Box archive signing key" ed25519 sign never &&
+	gpg --armor --export-secret-keys >/out/bluebox-apt-key.asc &&
+	gpg --fingerprint'
+chmod 600 ~/keys/bluebox-apt-key.asc
+```
+
+(With GnuPG installed, `gpg --quick-gen-key` and `gpg --armor
+--export-secret-keys KEY > bluebox-apt-key.asc` do the same.) Keep
+`bluebox-apt-key.asc` secret and backed up, out of the repository; note the
+fingerprint it printed. Then build with it:
+
+```sh
+BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages
+```
+
+`build/packages/apt` then has `dists/SUITE/InRelease` and `Release.gpg`,
+the public key as `bluebox-archive-keyring.gpg`, and a
+`bluebox-SUITE.sources` for each suite that says `Signed-By:` that keyring.
+Publish the whole `apt` folder as it is on any web server.
+
+##### Installing from the repository
+
+On the Debian or Ubuntu machine, fetch the public key and the sources file
+for its release (`noble` for Ubuntu 24.04, `trixie` for Debian 13; each
+release has its own build, so use only its own), with `URIs:` naming where
+the repository is:
+
+```sh
+curl -fsSLO https://HOST/apt/bluebox-archive-keyring.gpg
+gpg --show-keys bluebox-archive-keyring.gpg     # the fingerprint should be the one noted above
 sudo install -m 644 bluebox-archive-keyring.gpg /usr/share/keyrings/
-sudo cp bluebox.sources /etc/apt/sources.list.d/   # its URIs: line names the host
+curl -fsSL https://HOST/apt/bluebox-noble.sources | sed 's|https://REPOSITORY-HOST/apt|https://HOST/apt|' \
+	| sudo tee /etc/apt/sources.list.d/bluebox.sources
 sudo apt update && sudo apt install bluebox
 ```
+
+`apt update` refuses the repository if its signature doesn't match the key
+(`BADSIG`, then "is not signed"). Updates come with `apt upgrade` as usual;
+removing it is `sudo apt purge bluebox` and deleting the two files.
 
 ### Importing and running a program
 

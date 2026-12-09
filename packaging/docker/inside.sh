@@ -137,10 +137,15 @@ repo() {
 		signed='Trusted: yes'
 	fi
 	rm -rf "$GNUPGHOME"
-	# What a user puts in /etc/apt/sources.list.d, with the host's URL (and
-	# the keyring in /usr/share/keyrings).
-	printf '%s\n' 'Types: deb' 'URIs: https://REPOSITORY-HOST/apt' "Suites: $*" \
-		'Components: main' "$signed" >bluebox.sources
+	# What a user puts in /etc/apt/sources.list.d as bluebox.sources, with
+	# the host's URL (and the keyring in /usr/share/keyrings): one for each
+	# suite, since a suite's .debs are built against its own libraries and
+	# apt would take the newer-sorting suite's from a list of them all.
+	rm -f bluebox.sources bluebox-*.sources
+	for suite in "$@"; do
+		printf '%s\n' 'Types: deb' 'URIs: https://REPOSITORY-HOST/apt' "Suites: $suite" \
+			'Components: main' "$signed" >"bluebox-$suite.sources"
+	done
 	find . -type f | sort
 }
 

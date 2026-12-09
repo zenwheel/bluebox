@@ -6,8 +6,18 @@
 #               build, sign and zip a release (scripts/release.sh); with
 #               NOTARY_PROFILE set in the environment, also notarize it and
 #               update releases/appcast.xml
+#   make packages
+#               build the Linux packages in Docker (scripts/linux/package.sh):
+#               the Arch .pkg.tar.zst and .debs for SUITES (default noble
+#               trixie), for ARCH (amd64 or arm64; default Docker's own, and
+#               amd64 on an Apple silicon Mac runs emulated), and the apt
+#               repository of the .debs, in build/packages; the repository is
+#               signed with BLUEBOX_APT_KEY (an armoured secret key file) when
+#               it is set in the environment, unsigned otherwise
 
-.PHONY: all test clean release
+.PHONY: all test clean release packages
+
+SUITES = noble trixie
 
 all:
 	sh scripts/make-app.sh
@@ -25,3 +35,9 @@ release:
 		exit 2; \
 	fi
 	sh scripts/release.sh "$(VERSION)"
+
+packages:
+	sh scripts/linux/package.sh tarball
+	BLUEBOX_PKG_ARCH="$(ARCH)" sh scripts/linux/package.sh arch
+	BLUEBOX_PKG_ARCH="$(ARCH)" sh scripts/linux/package.sh deb $(SUITES)
+	sh scripts/linux/package.sh repo $(SUITES)
