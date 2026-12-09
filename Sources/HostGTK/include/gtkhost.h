@@ -37,6 +37,11 @@ bool gtkhost_available(void);
  * program asked to quit first, as a Mac's Quit).  The exit status. */
 int gtkhost_run(const gtkhost_options *options);
 
+/* The print panel, from the emulator's thread while the host runs: the PDF
+ * at pdf printed where GTK's print dialog says or, with save_as, saved
+ * where its save dialog says (title, UTF-8, names it).  Whether it was. */
+bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as);
+
 /* The Mac's ADB key code for a Linux input event code (evdev; GDK's and X11's
  * key codes are these plus 8), or -1.  For the tests. */
 int gtkhost_adb_key(int evdev);

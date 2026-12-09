@@ -25,17 +25,25 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     var options = gtkhost_options()
     options.scale = Int32(max(1, min(4, scale.rounded())))
     options.rootless = rootless
-    // Sound, as HostWindow.swift installs it on macOS. TODO(linuxsnd): the
-    // PipeWire ClassicAudio and ClassicSoundInput (Sources/HostSound) come
-    // with that branch; once it is applied this compiles in, and the
-    // suspend/resume calls (Suspend.swift's setSuspended) apply as they are.
-    #if canImport(HostSound)
-    ClassicAudio.shared.install()
+    // Sound, speech and printing, as HostWindow.swift installs them on
+    // macOS: PipeWire's ClassicAudio and ClassicSoundInput (silent with no
+    // PipeWire server; headless --sound offline or host installed it
+    // already), speech-dispatcher unless --speech chose already (its
+    // record:FILE included), and the Chooser's printers with GTK's print
+    // dialog as the print panel.
+    if soundRecord == nil && !soundOffline && !soundHost { ClassicAudio.shared.install() }
     ClassicSoundInput.shared.install()
-    #endif
-    // TODO(linuxspeech): speech-dispatcher comes with that branch; once it
-    // is applied, call its installSpeechd() (Commands.swift) here, so
-    // windowed runs speak by default as they do on macOS.
+    if !speechGiven { installSpeechd() }
+    installPrintHandlers()
+    linuxPrintPanel = { job, pdf in
+        let title = withUnsafeBytes(of: job.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bluebox-print-\(getpid())-\(UInt32.random(in: 0...UInt32.max)).pdf")
+        guard (try? pdf.write(to: file)) != nil else { return false }
+        defer { try? FileManager.default.removeItem(at: file) }
+        return gtkhost_print_pdf(file.path, title.isEmpty ? URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent : title,
+                                 job.pointee.save_pdf)
+    }
     options.snap_after = env["BLUEBOX_GTK_SNAP_AFTER"].flatMap(Double.init) ?? 5
     options.quit_after = env["BLUEBOX_GTK_QUIT_AFTER"].flatMap(Double.init) ?? 0
     let status = title.withCString { t in

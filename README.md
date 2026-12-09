@@ -1008,10 +1008,13 @@ fontconfig finds), so `--print-to`, the Chooser's Save as PDF and the
 print folder work there too. The Printer device lists CUPS's queues (those
 set up and those CUPS finds on the network) and prints to them through
 libcups; an AirPrint printer is sent PDF, or raster pages drawn again from
-the job. What Linux lacks: the print panel (until the windowed host has
-one), colour management (a ColorSync printer profile's CMYK or grey
-colours are turned into RGB), Bonjour discovery of its own (CUPS's covers
-it) and raster for `bluebox airprint print FILE` (only PDF printers there).
+the job. With no printer chosen in the Chooser, a windowed run's Print
+shows GTK's print dialog (CUPS's queues, or Print to File), and the job
+dialog's Save as PDF GTK's save dialog. What Linux lacks: a host Page
+Setup panel (the classic one is used), colour management (a ColorSync
+printer profile's CMYK or grey colours are turned into RGB), Bonjour
+discovery of its own (CUPS's covers it) and raster for `bluebox airprint
+print FILE` (only PDF printers there).
 
 ```sh
 bluebox set --default printer host:Office_Laser   # a CUPS queue, by its name
@@ -2472,8 +2475,8 @@ The things a user might expect that aren't there yet, one line each;
 
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
   window or rootless), with sampled sound and recording through PipeWire,
-  speech through speech-dispatcher, printing to PDF and CUPS (without a
-  print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
+  speech through speech-dispatcher, printing to PDF and CUPS (GTK's
+  print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
   JPEG through libjpeg, and hibernation; no shell or `install`, music
   (QuickTime's General MIDI and the MIDI Manager) or game controllers yet,
   and rootless windows are not resized from the desktop (M12). Snapshots

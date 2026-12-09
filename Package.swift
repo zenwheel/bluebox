@@ -34,11 +34,11 @@ let appExtension: (swift: [SwiftSetting], linker: [LinkerSetting]) = (
     [.unsafeFlags(["-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]
 )
 
-/// GTK 4's headers and libraries for HostGTK, as `pkg-config gtk4` gives
+/// GTK 4's headers and libraries for HostGTK, as `pkg-config gtk4 gtk4-unix-print` gives
 /// them on Debian and Ubuntu (either architecture) and Fedora, without the
 /// -pthread SwiftPM warns of when a pkgConfig system library passes it on.
 let gtk4: (cflags: [String], libraries: [String]) = (
-    ["/usr/include/gtk-4.0", "/usr/include/pango-1.0", "/usr/include/glib-2.0", "/usr/include/harfbuzz",
+    ["/usr/include/gtk-4.0", "/usr/include/gtk-4.0/unix-print", "/usr/include/pango-1.0", "/usr/include/glib-2.0", "/usr/include/harfbuzz",
      "/usr/include/freetype2", "/usr/include/cairo", "/usr/include/pixman-1", "/usr/include/gdk-pixbuf-2.0",
      "/usr/include/graphene-1.0", "/usr/include/fribidi", "/usr/include/libpng16",
      "/usr/lib/aarch64-linux-gnu/glib-2.0/include", "/usr/lib/aarch64-linux-gnu/graphene-1.0/include",

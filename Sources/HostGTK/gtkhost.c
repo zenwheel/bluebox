@@ -21,6 +21,7 @@
 #include "gtkhost.h"
 
 #include <gtk/gtk.h>
+#include <gtk/gtkunixprint.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -648,6 +649,9 @@ typedef struct {
     const machine_file_request *file;
     char *path;
     guint idle;
+    /* A printed job's PDF (gtkhost_print_pdf). */
+    const char *pdf, *pdf_title;
+    bool save_pdf, printed;
 } host_request;
 
 static void request_wait(host_request *r, GSourceFunc show)
@@ -960,6 +964,101 @@ static bool file_handler(const machine_file_request *rq, char *path, size_t size
         strcpy(path, r.path);
     g_free(r.path);
     return ok;
+}
+
+/* ---- The print panel ----
+ *
+ * A job the Chooser sent nowhere itself (no printer chosen there, or the
+ * job dialog's Save as PDF): its PDF printed on the printer GTK's print
+ * dialog chooses (CUPS's queues, or GTK's Print to File), or saved where
+ * GTK's save dialog says.  Asked for on the emulator's thread, which waits
+ * as it does for an alert. */
+
+static void pdf_saved(GObject *source, GAsyncResult *result, gpointer data)
+{
+    host_request *r = data;
+    GtkFileDialog *d = GTK_FILE_DIALOG(source);
+    GFile *to = gtk_file_dialog_save_finish(d, result, NULL);
+    if (to) {
+        GFile *from = g_file_new_for_path(r->pdf);
+        GError *e = NULL;
+        r->printed = g_file_copy(from, to, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, &e);
+        if (e) {
+            fprintf(stderr, "bluebox: the PDF was not saved: %s\n", e->message);
+            g_error_free(e);
+        }
+        g_object_unref(from);
+        g_object_unref(to);
+    }
+    g_object_unref(d);
+    request_done(r);
+}
+
+static void pdf_sent(GtkPrintJob *job, gpointer data, const GError *e)
+{
+    host_request *r = data;
+    r->printed = !e;
+    if (e)
+        fprintf(stderr, "bluebox: not printed: %s\n", e->message);
+    g_object_unref(job);
+    request_done(r);
+}
+
+/* GTK's own print dialog (GtkPrintUnixDialog, not GtkPrintDialog, which
+ * wants the desktop portal), then the PDF sent as it is to the printer
+ * chosen: a CUPS queue, or GTK's Print to File. */
+static void print_answered(GtkWidget *dialog, int response, gpointer data)
+{
+    host_request *r = data;
+    GtkPrintUnixDialog *d = GTK_PRINT_UNIX_DIALOG(dialog);
+    GtkPrinter *printer = response == GTK_RESPONSE_OK ? gtk_print_unix_dialog_get_selected_printer(d) : NULL;
+    GtkPrintJob *job = NULL;
+    if (printer) {
+        job = gtk_print_job_new(r->pdf_title && *r->pdf_title ? r->pdf_title : "Blue Box", printer,
+                                gtk_print_unix_dialog_get_settings(d), gtk_print_unix_dialog_get_page_setup(d));
+        GError *e = NULL;
+        if (!gtk_print_job_set_source_file(job, r->pdf, &e)) {
+            fprintf(stderr, "bluebox: not printed: %s\n", e ? e->message : "no job");
+            g_clear_error(&e);
+            g_clear_object(&job);
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+    if (job)
+        gtk_print_job_send(job, pdf_sent, r, NULL);
+    else
+        request_done(r);
+}
+
+static gboolean show_print(gpointer data)
+{
+    host_request *r = data;
+    GtkWindow *parent = host_parent();
+    if (r->save_pdf) {
+        GtkFileDialog *d = gtk_file_dialog_new();
+        gtk_file_dialog_set_modal(d, true);
+        gtk_file_dialog_set_title(d, "Save as PDF");
+        char *name = g_strconcat(r->pdf_title && *r->pdf_title ? r->pdf_title : "Untitled", ".pdf", NULL);
+        gtk_file_dialog_set_initial_name(d, name);
+        g_free(name);
+        gtk_file_dialog_save(d, parent, NULL, pdf_saved, r);
+        return G_SOURCE_REMOVE;
+    }
+    GtkWidget *d = gtk_print_unix_dialog_new("Print", parent);
+    gtk_window_set_modal(GTK_WINDOW(d), true);
+    /* The pages are laid out already: no number-up, reversing or scaling. */
+    gtk_print_unix_dialog_set_manual_capabilities(GTK_PRINT_UNIX_DIALOG(d), 0);
+    gtk_print_unix_dialog_set_embed_page_setup(GTK_PRINT_UNIX_DIALOG(d), false);
+    g_signal_connect(d, "response", G_CALLBACK(print_answered), r);
+    gtk_window_present(GTK_WINDOW(d));
+    return G_SOURCE_REMOVE;
+}
+
+bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as)
+{
+    host_request r = {.pdf = pdf, .pdf_title = title, .save_pdf = save_as};
+    request_wait(&r, show_print);
+    return r.printed;
 }
 
 /* ---- Frames, quitting ---- */
@@ -1600,6 +1699,11 @@ int gtkhost_adb_key(int evdev)
 {
     (void)evdev;
     return -1;
+}
+bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as)
+{
+    (void)pdf, (void)title, (void)save_as;
+    return false;
 }
 
 #endif

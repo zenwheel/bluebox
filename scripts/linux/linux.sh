@@ -30,7 +30,7 @@
 # Docker is found on the PATH, else in ~/.docker/bin (Docker Desktop);
 # DOCKER names another one.
 #
-# BLUEBOX_LINUX_SOUND=1 runs test, run and shell with a PipeWire server in
+# BLUEBOX_LINUX_SOUND=1 runs test, run, gui and shell with a PipeWire server in
 # the container (scripts/linux/pipewire.sh: a null sink and source), so
 # the sound tests that want one run, and `run --sound host` plays to it.
 
@@ -128,7 +128,7 @@ gui)
 		-e BLUEBOX_GTK_SNAP -e BLUEBOX_GTK_SNAP_AFTER -e BLUEBOX_GTK_QUIT_AFTER \
 		-e BLUEBOX_X_SHOT -e BLUEBOX_X_SHOT_AFTER -e BLUEBOX_X_DRIVE -e BLUEBOX_GUI -e BLUEBOX_DEBUG_HOST -e GSK_RENDERER \
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
-		"$image" sh /src/scripts/linux/xrun.sh /build/release/bluebox "$@"
+		"$image" ${pw:+sh "$pw"} sh /src/scripts/linux/xrun.sh /build/release/bluebox "$@"
 	mkdir -p "$scratch/home"
 	if [ -d "$corpus" ]; then
 		"$DOCKER" run --rm -i -v "$corpus:/corpus:ro" "$@"
