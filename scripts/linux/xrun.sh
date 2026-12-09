@@ -1,0 +1,83 @@
+#!/bin/sh
+# Inside the container (linux.sh gui): a display in memory and the command
+# given run on it.
+#
+# By default an X server (Xvfb) with a window manager (openbox: title bars,
+# dialogs placed over their windows), GTK on X11.  With BLUEBOX_GUI=wayland,
+# a Wayland compositor instead (weston's headless backend, its desktop
+# shell), GTK on Wayland.
+#
+# BLUEBOX_X_SHOT=FILE and BLUEBOX_X_SHOT_AFTER=SECONDS (default 5): the
+# whole display written to FILE as a PNG that long after the command
+# starts.  BLUEBOX_X_DRIVE=SCRIPT: that sh script run beside the command,
+# to drive it (with xdotool, on X) and take screenshots.  The command's
+# exit status is this script's.
+
+set -u
+
+shot() {
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+		# weston-screenshooter writes wayland-screenshot-TIME.png here.
+		dir=$(mktemp -d)
+		(cd "$dir" && weston-screenshooter) && mv "$dir"/*.png "$1"
+		rm -rf "$dir"
+	else
+		xwd -root -silent | convert xwd:- "png:$1"
+	fi
+}
+
+if [ "${BLUEBOX_GUI:-x11}" = wayland ]; then
+	XDG_RUNTIME_DIR=$(mktemp -d)
+	export XDG_RUNTIME_DIR
+	weston --backend=headless --renderer=pixman --width=1280 --height=1024 \
+		--socket=wayland-bb --debug >/dev/null 2>&1 &
+	server=$!
+	n=0
+	while [ ! -S "$XDG_RUNTIME_DIR/wayland-bb" ]; do
+		n=$((n + 1))
+		if [ "$n" -gt 100 ]; then
+			echo "xrun.sh: weston did not start" >&2
+			exit 1
+		fi
+		sleep 0.1
+	done
+	WAYLAND_DISPLAY=wayland-bb
+	GDK_BACKEND=wayland
+	export WAYLAND_DISPLAY GDK_BACKEND
+else
+	display=:7
+	Xvfb "$display" -screen 0 1280x1024x24 -nolisten tcp >/dev/null 2>&1 &
+	server=$!
+	n=0
+	while [ ! -S /tmp/.X11-unix/X7 ]; do
+		n=$((n + 1))
+		if [ "$n" -gt 100 ]; then
+			echo "xrun.sh: Xvfb did not start" >&2
+			exit 1
+		fi
+		sleep 0.1
+	done
+	DISPLAY=$display
+	GDK_BACKEND=x11
+	export DISPLAY GDK_BACKEND
+	if command -v openbox >/dev/null 2>&1; then
+		openbox >/dev/null 2>&1 &
+		sleep 1
+	fi
+fi
+
+"$@" &
+pid=$!
+if [ -n "${BLUEBOX_X_SHOT:-}" ]; then
+	(
+		sleep "${BLUEBOX_X_SHOT_AFTER:-5}"
+		shot "$BLUEBOX_X_SHOT"
+	) &
+fi
+if [ -n "${BLUEBOX_X_DRIVE:-}" ]; then
+	sh "$BLUEBOX_X_DRIVE" &
+fi
+wait "$pid"
+status=$?
+kill "$server" 2>/dev/null
+exit "$status"

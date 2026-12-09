@@ -1,0 +1,1605 @@
+/*
+ * The Linux host: the classic screen in a GTK 4 window, or each of the
+ * program's windows in one (rootless) (gtkhost.h).
+ *
+ * The machine runs on a thread of its own; GTK's main loop runs on the
+ * caller's.  Each frame the changed rows of what a window shows are
+ * converted to RGBA (machine_screen_changed_rows, _rgba_bands) and shown as
+ * a texture scaled by whole pixels without smoothing.  The pointer, its
+ * buttons, the wheel and the keys go to the machine as the macOS host sends
+ * them: positions in Mac pixels, keys as ADB key codes and Mac Roman
+ * characters.  The classic cursor is the window's.  Text the program copies
+ * goes on the host's clipboard, and the host's text becomes the program's
+ * when the window is active again.
+ *
+ * The keyboard's modifiers, as Linux programs use them: Ctrl is Command
+ * (Ctrl-Q quits, Ctrl-C copies), Alt is Option, Super (the Windows key) is
+ * Control.
+ */
+#ifdef __linux__
+
+#include "gtkhost.h"
+
+#include <gtk/gtk.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "forks.h"
+#include "machine.h"
+
+/* ---- Keys ---- */
+
+/* Linux's input event codes (linux/input-event-codes.h) to ADB key codes
+ * (Inside Macintosh: Macintosh Toolbox Essentials, figure 2-10; the same as
+ * macOS's virtual key codes). */
+static const struct {
+    uint16_t evdev;
+    uint8_t adb;
+} key_table[] = {
+    {1, 53},    /* Esc */
+    {2, 18},    {3, 19},    {4, 20},    {5, 21},    {6, 23},    {7, 22},   {8, 26},   {9, 28},
+    {10, 25},   {11, 29},   /* 1 to 0 */
+    {12, 27},   /* - */
+    {13, 24},   /* = */
+    {14, 51},   /* Backspace: Delete */
+    {15, 48},   /* Tab */
+    {16, 12},   {17, 13},   {18, 14},   {19, 15},   {20, 17},   {21, 16},  {22, 32},  {23, 34},
+    {24, 31},   {25, 35},   /* Q W E R T Y U I O P */
+    {26, 33},   {27, 30},   /* [ ] */
+    {28, 36},   /* Enter: Return */
+    {29, 55},   /* Left Ctrl: Command */
+    {30, 0},    {31, 1},    {32, 2},    {33, 3},    {34, 5},    {35, 4},   {36, 38},  {37, 40},
+    {38, 37},   /* A S D F G H J K L */
+    {39, 41},   {40, 39},   {41, 50},   /* ; ' ` */
+    {42, 56},   /* Left Shift */
+    {43, 42},   /* \ */
+    {44, 6},    {45, 7},    {46, 8},    {47, 9},    {48, 11},   {49, 45},  {50, 46},  /* Z X C V B N M */
+    {51, 43},   {52, 47},   {53, 44},   /* , . / */
+    {54, 56},   /* Right Shift: as the left, as programs test that one */
+    {55, 67},   /* keypad * */
+    {56, 58},   /* Left Alt: Option */
+    {57, 49},   /* Space */
+    {58, 57},   /* Caps Lock */
+    {59, 122},  {60, 120},  {61, 99},   {62, 118},  {63, 96},   {64, 97},  {65, 98},  {66, 100},
+    {67, 101},  {68, 109},  /* F1 to F10 */
+    {69, 71},   /* Num Lock: Clear */
+    {71, 89},   {72, 91},   {73, 92},   {74, 78},   {75, 86},   {76, 87},  {77, 88},  {78, 69},
+    {79, 83},   {80, 84},   {81, 85},   {82, 82},   {83, 65},   /* the keypad */
+    {86, 10},   /* the ISO key beside Left Shift */
+    {87, 103},  {88, 111},  /* F11 F12 */
+    {96, 76},   /* keypad Enter */
+    {97, 55},   /* Right Ctrl: Command */
+    {98, 75},   /* keypad / */
+    {100, 58},  /* Right Alt: Option */
+    {102, 115}, /* Home */
+    {103, 126}, /* Up */
+    {104, 116}, /* Page Up */
+    {105, 123}, /* Left */
+    {106, 124}, /* Right */
+    {107, 119}, /* End */
+    {108, 125}, /* Down */
+    {109, 121}, /* Page Down */
+    {110, 114}, /* Insert: Help */
+    {111, 117}, /* Delete: forward delete */
+    {117, 81},  /* keypad = */
+    {125, 59},  /* Left Super: Control */
+    {126, 59},  /* Right Super: Control */
+    {183, 105}, {184, 107}, {185, 113}, /* F13 F14 F15 */
+};
+
+int gtkhost_adb_key(int evdev)
+{
+    for (size_t i = 0; i < sizeof key_table / sizeof key_table[0]; i++)
+        if (key_table[i].evdev == evdev)
+            return key_table[i].adb;
+    return -1;
+}
+
+/* The character a key gives on a Mac keyboard where it isn't text. */
+static int special_char(int adb)
+{
+    switch (adb) {
+    case 123: return 28;  /* left */
+    case 124: return 29;  /* right */
+    case 126: return 30;  /* up */
+    case 125: return 31;  /* down */
+    case 51: return 8;    /* delete */
+    case 117: return 127; /* forward delete */
+    case 36: return 13;   /* return */
+    case 76: return 3;    /* enter */
+    case 48: return 9;    /* tab */
+    case 53: return 27;   /* escape */
+    case 71: return 27;   /* clear */
+    case 115: return 1;   /* home */
+    case 119: return 4;   /* end */
+    case 116: return 11;  /* page up */
+    case 121: return 12;  /* page down */
+    case 114: return 5;   /* help */
+    case 122: case 120: case 99: case 118: case 96: case 97: case 98: case 100:
+    case 101: case 109: case 103: case 111: case 105: case 107: case 113:
+        return 16;        /* function keys */
+    default: return -1;
+    }
+}
+
+enum { MOD_CMD = 0x100, MOD_SHIFT = 0x200, MOD_CAPS = 0x400, MOD_OPTION = 0x800, MOD_CONTROL = 0x1000 };
+
+static unsigned mac_modifiers(GdkModifierType state)
+{
+    unsigned m = 0;
+    if (state & GDK_CONTROL_MASK)
+        m |= MOD_CMD;
+    if (state & GDK_SHIFT_MASK)
+        m |= MOD_SHIFT;
+    if (state & GDK_LOCK_MASK)
+        m |= MOD_CAPS;
+    if (state & GDK_ALT_MASK)
+        m |= MOD_OPTION;
+    if (state & GDK_SUPER_MASK)
+        m |= MOD_CONTROL;
+    return m;
+}
+
+/* The modifier a key is (its bit), or 0. */
+static unsigned modifier_of(int adb)
+{
+    switch (adb) {
+    case 55: return MOD_CMD;
+    case 56: return MOD_SHIFT;
+    case 57: return MOD_CAPS;
+    case 58: return MOD_OPTION;
+    case 59: return MOD_CONTROL;
+    default: return 0;
+    }
+}
+
+/* ---- The host's state ---- */
+
+/* A view of part of the Mac screen, as a texture: the whole of it (the
+ * screen window) or one of the program's windows (rootless), with the
+ * window's shape clear around it. */
+typedef struct {
+    uint32_t id; /* the program's window, rootless */
+    GtkWidget *win, *bar, *view;
+    int left, top, w, h; /* the part of the screen shown, Mac pixels */
+    uint8_t *rgba, *shadow, *shape;
+    size_t shadow_len;
+    bool force;
+    GdkTexture *texture;
+} mac_view;
+
+static struct {
+    bool rootless;
+    mac_view screen;     /* the screen window */
+    GHashTable *windows; /* rootless: the program's windows, by id */
+    uint32_t windows_seen;
+    uint32_t front;      /* rootless: the program's front window */
+    int scale;
+    int sw, sh;          /* the Mac screen */
+    uint32_t cursor_seen;
+    bool cursor_known;
+    GdkCursor *cursor;
+    bool keys_down[256];
+    bool secondary;      /* the right button is down: moves are secondary too */
+    /* Rootless: the button went down in this window, here (Mac and the
+     * window's surface), at this event time; a drag the program starts
+     * from there is the host's move of the window. */
+    bool button_down;
+    uint32_t pressed;
+    uint32_t release_pending; /* moved by the host: the program's button still to go up */
+    int release_ticks;
+    int press_x, press_y;
+    double press_sx, press_sy;
+    guint32 event_time;
+    double wheel_x, wheel_y;
+    bool done, quit_asked;
+    gint64 started, quit_at;
+    const char *title;
+    const char *snap_path;
+    double snap_after, quit_after;
+    bool snapped;
+    char *clipboard_ours; /* the text last put on the host's clipboard */
+    bool suspended, focus_pending;
+    /* Rootless: the program's menus as each window's menu bar. */
+    GMenu *menubar;
+    GSimpleActionGroup *actions;
+    GString *menus_shape; /* what the menu bar holds, to see when it must be made again */
+    uint32_t menus_seen;
+    bool tracking;
+    /* Rootless: what the program draws outside its windows (a pop-up menu). */
+    GtkWidget *transient;
+    mac_view transient_view;
+} host;
+
+/* The view's own widget: its texture, scaled. */
+#define BB_TYPE_SCREEN (bb_screen_get_type())
+G_DECLARE_FINAL_TYPE(BbScreen, bb_screen, BB, SCREEN, GtkWidget)
+struct _BbScreen {
+    GtkWidget parent;
+    mac_view *v;
+};
+G_DEFINE_FINAL_TYPE(BbScreen, bb_screen, GTK_TYPE_WIDGET)
+
+static void bb_screen_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
+{
+    mac_view *v = BB_SCREEN(widget)->v;
+    if (!v || !v->texture)
+        return;
+    graphene_rect_t r = GRAPHENE_RECT_INIT(0, 0, (float)(v->w * host.scale), (float)(v->h * host.scale));
+    gtk_snapshot_append_scaled_texture(snapshot, v->texture, GSK_SCALING_FILTER_NEAREST, &r);
+}
+
+static void bb_screen_measure(GtkWidget *widget, GtkOrientation orientation, int for_size, int *minimum,
+                              int *natural, int *minimum_baseline, int *natural_baseline)
+{
+    (void)for_size;
+    mac_view *v = BB_SCREEN(widget)->v;
+    int n = !v ? 0 : orientation == GTK_ORIENTATION_HORIZONTAL ? v->w * host.scale : v->h * host.scale;
+    *minimum = *natural = n;
+    *minimum_baseline = *natural_baseline = -1;
+}
+
+static void bb_screen_class_init(BbScreenClass *klass)
+{
+    GtkWidgetClass *w = GTK_WIDGET_CLASS(klass);
+    w->snapshot = bb_screen_snapshot;
+    w->measure = bb_screen_measure;
+}
+
+static void bb_screen_init(BbScreen *self)
+{
+    gtk_widget_set_focusable(GTK_WIDGET(self), true);
+}
+
+static GtkWidget *bb_screen_new(mac_view *v)
+{
+    BbScreen *s = g_object_new(BB_TYPE_SCREEN, NULL);
+    s->v = v;
+    return GTK_WIDGET(s);
+}
+
+/* The view shows this part of the screen from now on. */
+static void view_place(mac_view *v, int left, int top, int w, int h)
+{
+    if (w < 0)
+        w = 0;
+    if (h < 0)
+        h = 0;
+    bool resized = w != v->w || h != v->h;
+    if (resized || left != v->left || top != v->top)
+        v->force = true;
+    v->left = left;
+    v->top = top;
+    if (resized || !v->rgba) {
+        v->w = w;
+        v->h = h;
+        v->rgba = g_realloc(v->rgba, (size_t)w * h * 4 + 4);
+        if (v->view)
+            gtk_widget_queue_resize(v->view);
+    }
+}
+
+/* Its pixels, where they changed (all of them when forced): whether any did. */
+static bool view_convert(mac_view *v)
+{
+    if (v->w <= 0 || v->h <= 0)
+        return false;
+    size_t len = machine_screen_shadow_size(v->left, v->top, v->w, v->h);
+    if (len != v->shadow_len || !v->shadow) {
+        v->shadow = g_realloc(v->shadow, len ? len : 1);
+        memset(v->shadow, 0, len);
+        v->shadow_len = len;
+        v->force = true;
+    }
+    int32_t bands[64];
+    int n = machine_screen_changed_rows(v->left, v->top, v->w, v->h, v->shadow, v->shadow_len, bands, 32);
+    if (v->force) {
+        bands[0] = v->top;
+        bands[1] = v->top + v->h;
+        n = 1;
+        v->force = false;
+    }
+    if (n <= 0)
+        return false;
+    machine_screen_rgba_bands(v->left, v->top, v->w, v->h, bands, n, v->shape, false, v->rgba);
+    GBytes *bytes = g_bytes_new(v->rgba, (size_t)v->w * v->h * 4);
+    GdkTexture *t = gdk_memory_texture_new(v->w, v->h, GDK_MEMORY_R8G8B8A8, bytes, (gsize)v->w * 4);
+    g_bytes_unref(bytes);
+    if (v->texture)
+        g_object_unref(v->texture);
+    v->texture = t;
+    if (v->view)
+        gtk_widget_queue_draw(v->view);
+    return true;
+}
+
+static void view_free(mac_view *v)
+{
+    if (v->win)
+        gtk_window_destroy(GTK_WINDOW(v->win));
+    if (v->texture)
+        g_object_unref(v->texture);
+    g_free(v->rgba);
+    g_free(v->shadow);
+    g_free(v->shape);
+    g_free(v);
+}
+
+/* The window dialogs belong to: the screen window, or the program's front one. */
+static GtkWindow *host_parent(void)
+{
+    if (!host.rootless)
+        return host.screen.win ? GTK_WINDOW(host.screen.win) : NULL;
+    mac_view *front = host.windows ? g_hash_table_lookup(host.windows, GUINT_TO_POINTER(host.front)) : NULL;
+    return front && front->win ? GTK_WINDOW(front->win) : NULL;
+}
+
+/* A point of an event on a view's window, in the Mac's global pixels (kept
+ * on the screen). */
+static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
+{
+    double ex = 0, ey = 0;
+    gdk_event_get_position(event, &ex, &ey);
+    GtkNative *native = gtk_widget_get_native(v->view);
+    double tx = 0, ty = 0;
+    gtk_native_get_surface_transform(native, &tx, &ty);
+    graphene_rect_t b;
+    if (!gtk_widget_compute_bounds(v->view, GTK_WIDGET(native), &b))
+        graphene_rect_init(&b, 0, 0, 0, 0);
+    double px = (ex - tx - b.origin.x) / host.scale, py = (ey - ty - b.origin.y) / host.scale;
+    int mx = v->left + (int)floor(px), my = v->top + (int)floor(py);
+    if (mx < 0)
+        mx = 0;
+    if (my < 0)
+        my = 0;
+    if (mx >= host.sw)
+        mx = host.sw - 1;
+    if (my >= host.sh)
+        my = host.sh - 1;
+    *x = mx;
+    *y = my;
+}
+
+static void post_mouse(int x, int y, int button)
+{
+    if (host.secondary)
+        machine_post_mouse_secondary(x, y, button);
+    else
+        machine_post_mouse(x, y, button);
+}
+
+static void key_event(GdkEvent *event, bool down)
+{
+    int evdev = (int)gdk_key_event_get_keycode(event) - 8;
+    int adb = gtkhost_adb_key(evdev);
+    if (adb < 0)
+        return;
+    unsigned mods = mac_modifiers(gdk_event_get_modifier_state(event));
+    unsigned bit = modifier_of(adb);
+    if (bit) {
+        /* The state is from before this key: brought up to date. */
+        if (bit == MOD_CAPS)
+            mods = down ? mods ^ MOD_CAPS : mods;
+        else
+            mods = down ? mods | bit : mods & ~bit;
+        machine_post_key(-1, adb, mods, down, 0);
+        return;
+    }
+    int ch = special_char(adb);
+    if (ch < 0) {
+        guint keyval = gdk_key_event_get_keyval(event);
+        gunichar u = gdk_keyval_to_unicode(keyval);
+        if (u) {
+            char utf8[8];
+            int n = g_unichar_to_utf8(u, utf8);
+            utf8[n] = 0;
+            uint8_t mac[8];
+            if (utf8_to_macroman(utf8, mac, sizeof mac) == 1)
+                ch = mac[0];
+        }
+    }
+    bool repeat = down && host.keys_down[adb];
+    host.keys_down[adb] = down;
+    machine_post_key(ch, adb, mods, down, repeat);
+}
+
+/* Every event of a view's window (taken before GTK's own handling, so the
+ * menu bar's keys are the program's too). */
+static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
+{
+    (void)controller;
+    mac_view *v = data;
+    int x, y;
+    guint32 t = gdk_event_get_time(event);
+    if (t)
+        host.event_time = t;
+    switch (gdk_event_get_event_type(event)) {
+    case GDK_MOTION_NOTIFY:
+        if (host.release_pending)
+            return false;
+        mac_point(event, v, &x, &y);
+        post_mouse(x, y, -1);
+        return false;
+    case GDK_BUTTON_PRESS:
+    case GDK_BUTTON_RELEASE: {
+        bool down = gdk_event_get_event_type(event) == GDK_BUTTON_PRESS;
+        guint button = gdk_button_event_get_button(event);
+        if (button != 1 && button != 3)
+            return false;
+        /* A press on the menu bar is the menu bar's. */
+        if (v->bar && down) {
+            double ex = 0, ey = 0;
+            gdk_event_get_position(event, &ex, &ey);
+            graphene_rect_t b;
+            GtkNative *native = gtk_widget_get_native(v->view);
+            double tx = 0, ty = 0;
+            gtk_native_get_surface_transform(native, &tx, &ty);
+            if (gtk_widget_compute_bounds(v->view, GTK_WIDGET(native), &b) && ey - ty < b.origin.y)
+                return false;
+        }
+        mac_point(event, v, &x, &y);
+        if (down) {
+            host.secondary = button == 3;
+            host.button_down = true;
+            host.pressed = v->id;
+            host.press_x = x;
+            host.press_y = y;
+            gdk_event_get_position(event, &host.press_sx, &host.press_sy);
+        } else if (!host.button_down) {
+            return false; /* the host moved the window: the program had its release */
+        }
+        post_mouse(x, y, down);
+        if (!down) {
+            host.secondary = false;
+            host.button_down = false;
+        }
+        if (down)
+            gtk_widget_grab_focus(v->view);
+        /* On to GTK as well, which keeps its own account of the press. */
+        return false;
+    }
+    case GDK_SCROLL: {
+        double dx = 0, dy = 0;
+        switch (gdk_scroll_event_get_direction(event)) {
+        case GDK_SCROLL_UP: dy = 1; break;
+        case GDK_SCROLL_DOWN: dy = -1; break;
+        case GDK_SCROLL_LEFT: dx = 1; break;
+        case GDK_SCROLL_RIGHT: dx = -1; break;
+        case GDK_SCROLL_SMOOTH:
+            gdk_scroll_event_get_deltas(event, &dx, &dy);
+            dx = -dx, dy = -dy;
+            break;
+        default: break;
+        }
+        /* A notch of the wheel is three lines, as on the Mac host. */
+        host.wheel_x += dx * 3;
+        host.wheel_y += dy * 3;
+        int lx = (int)host.wheel_x, ly = (int)host.wheel_y;
+        if (lx || ly) {
+            host.wheel_x -= lx;
+            host.wheel_y -= ly;
+            mac_point(event, v, &x, &y);
+            machine_post_wheel(x, y, lx, ly);
+        }
+        return true;
+    }
+    case GDK_KEY_PRESS:
+        key_event(event, true);
+        return true;
+    case GDK_KEY_RELEASE:
+        key_event(event, false);
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* ---- The cursor ---- */
+
+static void set_cursor_on(mac_view *v)
+{
+    if (v && v->view)
+        gtk_widget_set_cursor(v->view, host.cursor);
+}
+
+static void update_cursor(void)
+{
+    machine_cursor c;
+    uint32_t version = machine_cursor_state(&c);
+    if (host.cursor_known && version == host.cursor_seen)
+        return;
+    host.cursor_known = true;
+    host.cursor_seen = version;
+    if (host.cursor)
+        g_object_unref(host.cursor);
+    if (c.hidden) {
+        host.cursor = gdk_cursor_new_from_name("none", NULL);
+    } else {
+        int s = host.scale, size = 16 * s;
+        uint8_t *px = g_malloc0((size_t)size * size * 4);
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++) {
+                int cx = x / s, cy = y / s;
+                uint8_t *o = px + ((size_t)y * size + x) * 4;
+                if (c.color) {
+                    memcpy(o, c.rgba + (cy * 16 + cx) * 4, 4);
+                    continue;
+                }
+                int bit = 0x80 >> (cx & 7), i = cy * 2 + (cx >> 3);
+                bool dark = c.data[i] & bit, mask = c.mask[i] & bit;
+                if (mask) { /* black or white */
+                    uint8_t g = dark ? 0 : 255;
+                    o[0] = o[1] = o[2] = g;
+                    o[3] = 255;
+                } else if (dark) { /* inverted: black, which shows on most */
+                    o[3] = 255;
+                }
+            }
+        GBytes *bytes = g_bytes_new_take(px, (size_t)size * size * 4);
+        GdkTexture *t = gdk_memory_texture_new(size, size, GDK_MEMORY_R8G8B8A8, bytes, (gsize)size * 4);
+        g_bytes_unref(bytes);
+        host.cursor = gdk_cursor_new_from_texture(t, c.hot_h * s, c.hot_v * s, NULL);
+        g_object_unref(t);
+    }
+    set_cursor_on(&host.screen);
+    if (host.windows) {
+        GHashTableIter it;
+        gpointer key, value;
+        g_hash_table_iter_init(&it, host.windows);
+        while (g_hash_table_iter_next(&it, &key, &value))
+            set_cursor_on(value);
+    }
+}
+
+/* ---- The clipboard, and the program's turns in front ---- */
+
+static GdkClipboard *host_clipboard(void) { return gdk_display_get_clipboard(gdk_display_get_default()); }
+
+static gboolean set_host_clipboard(gpointer text)
+{
+    g_free(host.clipboard_ours);
+    host.clipboard_ours = g_strdup(text);
+    gdk_clipboard_set_text(host_clipboard(), text);
+    g_free(text);
+    return G_SOURCE_REMOVE;
+}
+
+/* On the emulator's thread: to the main loop. */
+static void program_clipboard(const char *utf8, void *ctx)
+{
+    (void)ctx;
+    if (utf8)
+        g_idle_add(set_host_clipboard, g_strdup(utf8));
+}
+
+static void host_clipboard_read(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)data;
+    char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+    bool changed = text && (!host.clipboard_ours || strcmp(text, host.clipboard_ours));
+    if (changed) {
+        machine_set_clipboard_text(text);
+        g_free(host.clipboard_ours);
+        host.clipboard_ours = g_strdup(text);
+    }
+    if (host.suspended) {
+        host.suspended = false;
+        machine_post_suspend_resume(true, changed);
+    }
+    g_free(text);
+}
+
+/* Whether any of the host's windows (the program's, its alerts and dialogs)
+ * is active: the program is in front.  Looked at once the window system has
+ * moved the focus, so going from one of its windows to another is no turn. */
+static gboolean focus_check(gpointer data)
+{
+    (void)data;
+    host.focus_pending = false;
+    bool active = false;
+    GListModel *tops = gtk_window_get_toplevels();
+    for (guint i = 0; i < g_list_model_get_n_items(tops); i++) {
+        GtkWindow *w = g_list_model_get_item(tops, i);
+        if (gtk_window_is_active(w))
+            active = true;
+        g_object_unref(w);
+    }
+    if (active && host.suspended) {
+        GdkClipboard *cb = host_clipboard();
+        if (gdk_clipboard_is_local(cb)) {
+            host.suspended = false;
+            machine_post_suspend_resume(true, false);
+        } else {
+            gdk_clipboard_read_text_async(cb, NULL, host_clipboard_read, NULL);
+        }
+    } else if (!active && !host.suspended) {
+        memset(host.keys_down, 0, sizeof host.keys_down);
+        machine_release_keys();
+        host.suspended = true;
+        machine_post_suspend_resume(false, false);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void on_active(GObject *window, GParamSpec *spec, gpointer data)
+{
+    (void)window, (void)spec, (void)data;
+    if (!host.focus_pending) {
+        host.focus_pending = true;
+        g_timeout_add(50, focus_check, NULL);
+    }
+}
+
+/* ---- Alerts and Standard File ----
+ *
+ * Asked for on the emulator's thread, which waits while the main loop shows
+ * GTK's dialog (as the macOS host's alerts and panels do). */
+
+typedef struct {
+    GMutex lock;
+    GCond cond;
+    bool done;
+    const machine_alert *alert;
+    int item;
+    const machine_file_request *file;
+    char *path;
+    guint idle;
+} host_request;
+
+static void request_wait(host_request *r, GSourceFunc show)
+{
+    g_mutex_init(&r->lock);
+    g_cond_init(&r->cond);
+    /* An idle source, always run by the main loop's thread (invoking could
+     * run it here, should this thread get the context between iterations). */
+    g_idle_add(show, r);
+    g_mutex_lock(&r->lock);
+    while (!r->done)
+        g_cond_wait(&r->cond, &r->lock);
+    g_mutex_unlock(&r->lock);
+    g_mutex_clear(&r->lock);
+    g_cond_clear(&r->cond);
+}
+
+static void request_done(host_request *r)
+{
+    g_mutex_lock(&r->lock);
+    r->done = true;
+    g_cond_signal(&r->cond);
+    g_mutex_unlock(&r->lock);
+}
+
+/* Mac Roman text as UTF-8, CRs as line ends (g_free it). */
+static char *utf8_of(const char *mac)
+{
+    size_t n = strlen(mac);
+    char *out = g_malloc(n * 3 + 1);
+    macroman_to_utf8((const uint8_t *)mac, n, out, n * 3 + 1);
+    for (char *p = out; *p; p++)
+        if (*p == '\r')
+            *p = '\n';
+    return out;
+}
+
+/* The alert as a window of its own (not GtkAlertDialog: its keys are GTK's,
+ * and its contents came up empty on X without a compositor): the message and
+ * its detail beside the alert's icon (its own, or the kind's), the
+ * program's picture under them, the buttons on the right in the Mac's order,
+ * the default last.  Return presses the default, Escape and Ctrl-period the
+ * cancel button, and a dialog's own keys theirs. */
+typedef struct {
+    host_request *request;
+    GtkWidget *window;
+    GtkWidget *buttons[8];
+    int items[8];
+    int n, def, cancel;
+    char keys[8];
+    bool key_command[8];
+    bool from_dialog;
+} alert_view;
+
+static void alert_answer(alert_view *v, int i)
+{
+    v->request->item = i >= 0 && i < v->n ? v->items[i] : 0;
+    host_request *r = v->request;
+    gtk_window_destroy(GTK_WINDOW(v->window));
+    g_free(v);
+    request_done(r);
+}
+
+static void alert_clicked(GtkButton *button, gpointer data)
+{
+    alert_view *v = data;
+    for (int i = 0; i < v->n; i++)
+        if (v->buttons[i] == GTK_WIDGET(button)) {
+            alert_answer(v, i);
+            return;
+        }
+}
+
+static gboolean alert_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state,
+                          gpointer data)
+{
+    (void)c, (void)keycode;
+    alert_view *v = data;
+    bool command = state & GDK_CONTROL_MASK;
+    if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && !command) {
+        if (v->def >= 0)
+            alert_answer(v, v->def);
+        return true; /* a dialog without a default: Return does nothing */
+    }
+    if (keyval == GDK_KEY_Escape || (command && keyval == GDK_KEY_period)) {
+        if (v->cancel >= 0)
+            alert_answer(v, v->cancel);
+        return true;
+    }
+    gunichar u = gdk_keyval_to_unicode(gdk_keyval_to_lower(keyval));
+    for (int i = 0; i < v->n; i++)
+        if (v->keys[i] && u == (gunichar)(unsigned char)v->keys[i] && v->key_command[i] == command) {
+            alert_answer(v, i);
+            return true;
+        }
+    return false;
+}
+
+static gboolean alert_close(GtkWindow *window, gpointer data)
+{
+    (void)window;
+    alert_view *v = data;
+    if (v->cancel >= 0)
+        alert_answer(v, v->cancel);
+    return true; /* an alert without Cancel stays until answered */
+}
+
+/* RGBA (white clear already) as a texture, or NULL. */
+static GdkTexture *rgba_texture(const uint8_t *rgba, int w, int h)
+{
+    if (!rgba || w <= 0 || h <= 0)
+        return NULL;
+    GBytes *b = g_bytes_new(rgba, (size_t)w * h * 4);
+    GdkTexture *t = gdk_memory_texture_new(w, h, GDK_MEMORY_R8G8B8A8, b, (gsize)w * 4);
+    g_bytes_unref(b);
+    return t;
+}
+
+static gboolean show_alert(gpointer data)
+{
+    host_request *r = data;
+    const machine_alert *a = r->alert;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: alert \"%s\", %d buttons\n", a->message, a->nbuttons);
+    alert_view *v = g_new0(alert_view, 1);
+    v->request = r;
+    v->from_dialog = a->from_dialog;
+    v->def = v->cancel = -1;
+
+    GtkWidget *win = gtk_window_new();
+    v->window = win;
+    gtk_window_set_title(GTK_WINDOW(win), "");
+    gtk_window_set_resizable(GTK_WINDOW(win), false);
+    gtk_window_set_modal(GTK_WINDOW(win), true);
+    if (host_parent())
+        gtk_window_set_transient_for(GTK_WINDOW(win), host_parent());
+
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(outer, 18);
+    gtk_widget_set_margin_bottom(outer, 14);
+    gtk_widget_set_margin_start(outer, 18);
+    gtk_widget_set_margin_end(outer, 18);
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    GtkWidget *icon;
+    GdkTexture *own = rgba_texture(a->icon, a->icon_width, a->icon_height);
+    if (own) {
+        icon = gtk_image_new_from_paintable(GDK_PAINTABLE(own));
+        g_object_unref(own);
+    } else {
+        const char *name = a->kind == MACHINE_ALERT_STOP      ? "dialog-error"
+                           : a->kind == MACHINE_ALERT_CAUTION ? "dialog-warning"
+                                                              : "dialog-information";
+        icon = gtk_image_new_from_icon_name(name);
+    }
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 32);
+    gtk_widget_set_valign(icon, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(top), icon);
+
+    char *text = utf8_of(a->message);
+    char *detail = strstr(text, "\n\n"); /* the first paragraph is the message */
+    if (detail) {
+        *detail = 0;
+        detail += 2;
+    }
+    GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    GtkWidget *msg = gtk_label_new(NULL);
+    char *escaped = g_markup_escape_text(text, -1), *bold = g_strdup_printf("<b>%s</b>", escaped);
+    gtk_label_set_markup(GTK_LABEL(msg), bold);
+    g_free(bold);
+    g_free(escaped);
+    gtk_label_set_wrap(GTK_LABEL(msg), true);
+    gtk_label_set_max_width_chars(GTK_LABEL(msg), 50);
+    gtk_label_set_xalign(GTK_LABEL(msg), 0);
+    gtk_box_append(GTK_BOX(texts), msg);
+    if (detail && *detail) {
+        GtkWidget *more = gtk_label_new(detail);
+        gtk_label_set_wrap(GTK_LABEL(more), true);
+        gtk_label_set_max_width_chars(GTK_LABEL(more), 50);
+        gtk_label_set_xalign(GTK_LABEL(more), 0);
+        gtk_box_append(GTK_BOX(texts), more);
+    }
+    g_free(text);
+    gtk_box_append(GTK_BOX(top), texts);
+    gtk_box_append(GTK_BOX(outer), top);
+
+    GdkTexture *picture = rgba_texture(a->picture, a->picture_width, a->picture_height);
+    if (picture) {
+        GtkWidget *p = gtk_picture_new_for_paintable(GDK_PAINTABLE(picture));
+        gtk_picture_set_can_shrink(GTK_PICTURE(p), false);
+        gtk_box_append(GTK_BOX(outer), p);
+        g_object_unref(picture);
+    }
+
+    /* The Mac's order: the alert gives the default first, then right to
+     * left; shown left to right, the default last. */
+    int n = a->nbuttons > 8 ? 8 : a->nbuttons, k = 0;
+    const machine_alert_button *order[8];
+    for (int i = 0; i < n; i++)
+        if (a->buttons[i].is_default)
+            order[k++] = &a->buttons[i];
+    for (int i = 0; i < n; i++)
+        if (!a->buttons[i].is_default)
+            order[k++] = &a->buttons[i];
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(row, GTK_ALIGN_END);
+    for (int i = 0; i < n || (n == 0 && i == 0); i++) {
+        const machine_alert_button *b = n ? order[n - 1 - i] : NULL;
+        char *title = b ? utf8_of(b->title) : g_strdup("OK");
+        GtkWidget *button = gtk_button_new_with_label(title);
+        g_free(title);
+        gtk_widget_set_size_request(button, 72, -1);
+        v->buttons[i] = button;
+        v->items[i] = b ? b->item : 0;
+        v->keys[i] = b ? b->key : 0;
+        v->key_command[i] = b && b->key_command;
+        if (!b || b->is_default) {
+            v->def = i;
+            gtk_widget_add_css_class(button, "suggested-action");
+        }
+        if (b && b->is_cancel)
+            v->cancel = i;
+        g_signal_connect(button, "clicked", G_CALLBACK(alert_clicked), v);
+        gtk_box_append(GTK_BOX(row), button);
+        v->n = i + 1;
+    }
+    /* A plain alert's Cancel is pressed by Escape too, as on a Mac. */
+    if (v->cancel < 0 && !v->from_dialog)
+        for (int i = 0; i < v->n; i++) {
+            const char *label = gtk_button_get_label(GTK_BUTTON(v->buttons[i]));
+            if (label && !strcmp(label, "Cancel"))
+                v->cancel = i;
+        }
+    gtk_box_append(GTK_BOX(outer), row);
+    gtk_window_set_child(GTK_WINDOW(win), outer);
+
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(alert_key), v);
+    gtk_widget_add_controller(win, keys);
+    g_signal_connect(win, "close-request", G_CALLBACK(alert_close), v);
+    gtk_window_present(GTK_WINDOW(win));
+    return G_SOURCE_REMOVE;
+}
+
+static int alert_handler(const machine_alert *alert, void *ctx)
+{
+    (void)ctx;
+    host_request r = {.alert = alert};
+    request_wait(&r, show_alert);
+    return r.item;
+}
+
+static gboolean file_idle(gpointer data)
+{
+    (void)data;
+    machine_file_idle();
+    return G_SOURCE_CONTINUE;
+}
+
+static void file_chosen(GObject *source, GAsyncResult *result, gpointer data)
+{
+    host_request *r = data;
+    GtkFileDialog *d = GTK_FILE_DIALOG(source);
+    GFile *f = r->file->save      ? gtk_file_dialog_save_finish(d, result, NULL)
+               : r->file->folders ? gtk_file_dialog_select_folder_finish(d, result, NULL)
+                                  : gtk_file_dialog_open_finish(d, result, NULL);
+    if (f) {
+        r->path = g_file_get_path(f);
+        g_object_unref(f);
+    }
+    g_source_remove(r->idle);
+    g_object_unref(d);
+    request_done(r);
+}
+
+static gboolean show_file(gpointer data)
+{
+    host_request *r = data;
+    const machine_file_request *rq = r->file;
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_modal(d, true);
+    gtk_file_dialog_set_title(d, rq->prompt[0] ? rq->prompt : rq->save ? "Save" : "Open");
+    if (rq->directory[0]) {
+        GFile *dir = g_file_new_for_path(rq->directory);
+        gtk_file_dialog_set_initial_folder(d, dir);
+        g_object_unref(dir);
+    }
+    GtkWindow *parent = host_parent();
+    /* The application's hook gets null events meanwhile. */
+    r->idle = g_timeout_add(500, file_idle, NULL);
+    if (rq->save) {
+        if (rq->default_name[0])
+            gtk_file_dialog_set_initial_name(d, rq->default_name);
+        gtk_file_dialog_save(d, parent, NULL, file_chosen, r);
+    } else if (rq->folders) {
+        gtk_file_dialog_select_folder(d, parent, NULL, file_chosen, r);
+    } else {
+        gtk_file_dialog_open(d, parent, NULL, file_chosen, r);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static bool file_handler(const machine_file_request *rq, char *path, size_t size, void *ctx)
+{
+    (void)ctx;
+    host_request r = {.file = rq};
+    request_wait(&r, show_file);
+    bool ok = r.path && strlen(r.path) < size;
+    if (ok)
+        strcpy(path, r.path);
+    g_free(r.path);
+    return ok;
+}
+
+/* ---- Frames, quitting ---- */
+
+static void snap_window(void)
+{
+    host.snapped = true;
+    GtkWindow *parent = host_parent();
+    if (!parent)
+        return;
+    GtkWidget *w = GTK_WIDGET(parent);
+    int width = gtk_widget_get_width(w), height = gtk_widget_get_height(w);
+    GdkPaintable *paintable = gtk_widget_paintable_new(w);
+    GtkSnapshot *snapshot = gtk_snapshot_new();
+    gdk_paintable_snapshot(paintable, snapshot, width, height);
+    GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
+    GskRenderer *renderer = gtk_native_get_renderer(GTK_NATIVE(w));
+    if (node && renderer) {
+        GdkTexture *t = gsk_renderer_render_texture(renderer, node, NULL);
+        if (!gdk_texture_save_to_png(t, host.snap_path))
+            fprintf(stderr, "bluebox: could not write %s\n", host.snap_path);
+        else
+            fprintf(stderr, "bluebox: the window (%dx%d) in %s\n", width, height, host.snap_path);
+        g_object_unref(t);
+    }
+    if (node)
+        gsk_render_node_unref(node);
+    g_object_unref(paintable);
+}
+
+static void ask_quit(void)
+{
+    if (host.quit_asked)
+        return;
+    host.quit_asked = true;
+    host.quit_at = g_get_monotonic_time();
+    machine_send_quit();
+}
+
+static gboolean on_close(GtkWindow *window, gpointer data)
+{
+    (void)window, (void)data;
+    /* As a Mac's Quit: the program decides (and may ask to save). */
+    if (host.quit_asked)
+        host.done = true;
+    ask_quit();
+    return true;
+}
+
+/* What every frame does in either mode: false when the host is done. */
+static bool frame_common(void)
+{
+    if (machine_halted()) {
+        host.done = true;
+        return false;
+    }
+    gint64 now = g_get_monotonic_time();
+    if (host.quit_asked && now - host.quit_at > 3 * G_USEC_PER_SEC) {
+        host.done = true; /* it didn't: the windows go anyway */
+        return false;
+    }
+    machine_screen_size(&host.sw, &host.sh);
+    update_cursor();
+    double secs = (double)(now - host.started) / G_USEC_PER_SEC;
+    if (host.snap_path && !host.snapped && secs >= host.snap_after)
+        snap_window();
+    if (host.quit_after > 0 && secs >= host.quit_after)
+        ask_quit();
+    return true;
+}
+
+/* A window of the host's for a view: its events to the machine. */
+static void view_window(mac_view *v, GtkWidget *win)
+{
+    v->win = win;
+    GtkEventController *events = gtk_event_controller_legacy_new();
+    gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE);
+    g_signal_connect(events, "event", G_CALLBACK(on_event), v);
+    gtk_widget_add_controller(win, events);
+    g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), NULL);
+    set_cursor_on(v);
+}
+
+/* ---- The screen in a window ---- */
+
+static gboolean screen_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    (void)widget, (void)clock, (void)data;
+    if (host.rootless)
+        return G_SOURCE_REMOVE;
+    if (!frame_common())
+        return G_SOURCE_REMOVE;
+    if (host.sw > 0 && host.sh > 0) {
+        view_place(&host.screen, 0, 0, host.sw, host.sh);
+        view_convert(&host.screen);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void screen_open(void)
+{
+    mac_view *v = &host.screen;
+    view_place(v, 0, 0, host.sw, host.sh);
+    v->force = true;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), host.title);
+    gtk_window_set_resizable(GTK_WINDOW(win), false);
+    v->view = bb_screen_new(v);
+    gtk_window_set_child(GTK_WINDOW(win), v->view);
+    view_window(v, win);
+    g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+    gtk_widget_add_tick_callback(v->view, screen_tick, NULL, NULL);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(v->view);
+}
+
+/* ---- Rootless: each of the program's windows a window of the host's ----
+ *
+ * A window of the host's shows the program's window (its frame as the
+ * program draws it, its shape clear around it) under a menu bar of the
+ * program's menus.  The window system places the host's windows; the
+ * program's keep their places on the Mac's screen (each window its own
+ * Mac coordinates), so a window moved on the host's desktop has not moved
+ * for the program.  When the program drags a window (DragWindow, in its
+ * title bar), the window system moves the host's window instead: the drag
+ * is let go where it began, and the window system takes the pointer. */
+
+static void menus_sync(bool now);
+
+/* The host moves the window the program started dragging. */
+static void begin_host_move(mac_view *v)
+{
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(v->win));
+    GdkDevice *pointer = gdk_seat_get_pointer(gdk_display_get_default_seat(gdk_display_get_default()));
+    if (!surface || !GDK_IS_TOPLEVEL(surface) || !pointer)
+        return;
+    /* The program's drag ends where it began, so its window stays put:
+     * the pointer back there now, the button up once the program has seen
+     * it there (rootless_windows). */
+    machine_post_mouse(host.press_x, host.press_y, -1);
+    host.button_down = false;
+    host.release_pending = v->id;
+    host.release_ticks = 0;
+    gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), pointer, 1, host.press_sx, host.press_sy, host.event_time);
+}
+
+static mac_view *rootless_open(const machine_window *mw)
+{
+    mac_view *v = g_new0(mac_view, 1);
+    v->id = mw->id;
+    GtkWidget *win = gtk_window_new();
+    char *title = utf8_of(mw->title);
+    gtk_window_set_title(GTK_WINDOW(win), title[0] ? title : host.title);
+    g_free(title);
+    gtk_window_set_decorated(GTK_WINDOW(win), false);
+    gtk_window_set_resizable(GTK_WINDOW(win), false);
+    gtk_widget_add_css_class(win, "bb-mac");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    v->bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(host.menubar));
+    gtk_box_append(GTK_BOX(box), v->bar);
+    v->view = bb_screen_new(v);
+    gtk_box_append(GTK_BOX(box), v->view);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_widget_insert_action_group(win, "mac", G_ACTION_GROUP(host.actions));
+    view_window(v, win);
+    g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+    return v;
+}
+
+static void rootless_windows(void)
+{
+    uint32_t version = machine_windows_version();
+    machine_window list[64];
+    int n = machine_windows(list, 64);
+    bool changed = version != host.windows_seen;
+    host.windows_seen = version;
+    /* A drag the program started in a window: the host's move. */
+    for (int i = 0; i < n; i++) {
+        bool dragged = list[i].drag_h || list[i].drag_v;
+        if (dragged && host.button_down && host.pressed == list[i].id) {
+            mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(list[i].id));
+            if (v)
+                begin_host_move(v);
+        } else if (host.release_pending == list[i].id && (!dragged || ++host.release_ticks > 30)) {
+            machine_post_mouse(host.press_x, host.press_y, 0);
+            host.release_pending = 0;
+        }
+    }
+    if (host.release_pending) {
+        bool there = false;
+        for (int i = 0; i < n; i++)
+            there = there || list[i].id == host.release_pending;
+        if (!there) {
+            machine_post_mouse(host.press_x, host.press_y, 0);
+            host.release_pending = 0;
+        }
+    }
+    if (!changed)
+        return;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        for (int i = 0; i < n; i++)
+            fprintf(stderr, "gtkhost: window %u (%d,%d)-(%d,%d)%s\n", list[i].id, list[i].left, list[i].top,
+                    list[i].right, list[i].bottom, list[i].active ? " active" : "");
+    /* Gone. */
+    GHashTableIter it;
+    gpointer key, value;
+    g_hash_table_iter_init(&it, host.windows);
+    while (g_hash_table_iter_next(&it, &key, &value)) {
+        bool there = false;
+        for (int i = 0; i < n; i++)
+            if (list[i].id == GPOINTER_TO_UINT(key))
+                there = true;
+        if (!there)
+            g_hash_table_iter_remove(&it);
+    }
+    /* New and changed, back to front so the front one is shown last. */
+    for (int i = n - 1; i >= 0; i--) {
+        const machine_window *mw = &list[i];
+        mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(mw->id));
+        bool fresh = !v;
+        if (fresh) {
+            v = rootless_open(mw);
+            g_hash_table_insert(host.windows, GUINT_TO_POINTER(mw->id), v);
+        }
+        int w = mw->right - mw->left, h = mw->bottom - mw->top;
+        view_place(v, mw->left, mw->top, w, h);
+        v->shape = g_realloc(v->shape, (size_t)(w > 0 ? w : 1) * (h > 0 ? h : 1));
+        if (!machine_window_mask(mw->id, v->shape, w, h))
+            memset(v->shape, 1, (size_t)w * h);
+        v->force = true;
+        view_convert(v);
+        if (fresh)
+            gtk_window_present(GTK_WINDOW(v->win));
+    }
+    /* The program's front window in front. */
+    if (n > 0 && list[0].id != host.front) {
+        host.front = list[0].id;
+        mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(host.front));
+        if (v && !gtk_window_is_active(GTK_WINDOW(v->win)))
+            gtk_window_present(GTK_WINDOW(v->win));
+    }
+}
+
+/* What the program draws outside its windows while it is up (a pop-up
+ * menu): a popover from its front window's view, its pixels. */
+static void rootless_transient(void)
+{
+    int16_t r[4];
+    bool on = false;
+    machine_transient(r, &on);
+    mac_view *front = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(host.front));
+    if (!on || !front) {
+        if (host.transient) {
+            gtk_popover_popdown(GTK_POPOVER(host.transient));
+            gtk_widget_unparent(host.transient);
+            host.transient = NULL;
+        }
+        return;
+    }
+    mac_view *t = &host.transient_view;
+    view_place(t, r[1], r[0], r[3] - r[1], r[2] - r[0]);
+    if (!host.transient) {
+        host.transient = gtk_popover_new();
+        gtk_widget_add_css_class(host.transient, "bb-transient");
+        gtk_popover_set_has_arrow(GTK_POPOVER(host.transient), false);
+        gtk_popover_set_autohide(GTK_POPOVER(host.transient), false);
+        gtk_popover_set_position(GTK_POPOVER(host.transient), GTK_POS_BOTTOM);
+        t->view = bb_screen_new(t);
+        gtk_popover_set_child(GTK_POPOVER(host.transient), t->view);
+        gtk_widget_set_parent(host.transient, front->view);
+        t->force = true;
+    }
+    GdkRectangle at = {(t->left - front->left) * host.scale, (t->top - front->top) * host.scale - 1,
+                       t->w * host.scale, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(host.transient), &at);
+    view_convert(t);
+    if (!gtk_widget_get_visible(host.transient))
+        gtk_popover_popup(GTK_POPOVER(host.transient));
+}
+
+/* ---- Rootless: the menu bar ----
+ *
+ * The program's menus (machine_menus) as a GMenu each window's menu bar
+ * shows; an item is the action mac.m<menu>-<item>, which chooses it.
+ * Opening the menu bar is a click in the program's menu bar: it adjusts its
+ * menus (machine_menu_tracking_begin), which are looked at again, until
+ * the menu closes. */
+
+static void menu_chosen(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)parameter, (void)data;
+    int16_t id = (int16_t)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(action), "menu"));
+    int16_t item = (int16_t)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(action), "item"));
+    machine_choose_menu(id, item);
+}
+
+static GSimpleAction *menu_action(int16_t id, int item)
+{
+    char name[32];
+    snprintf(name, sizeof name, "m%u-%d", (unsigned)(uint16_t)id, item);
+    GAction *a = g_action_map_lookup_action(G_ACTION_MAP(host.actions), name);
+    if (a)
+        return G_SIMPLE_ACTION(a);
+    GSimpleAction *s = g_simple_action_new(name, NULL);
+    g_object_set_data(G_OBJECT(s), "menu", GINT_TO_POINTER(id));
+    g_object_set_data(G_OBJECT(s), "item", GINT_TO_POINTER(item));
+    g_signal_connect(s, "activate", G_CALLBACK(menu_chosen), NULL);
+    g_action_map_add_action(G_ACTION_MAP(host.actions), G_ACTION(s));
+    g_object_unref(s);
+    return s;
+}
+
+/* A menu's items into menu (sections between separators); its hierarchical
+ * items' menus from subs. */
+static GMenu *menu_model(const machine_menu *m, const machine_menu *subs, int nsubs, int depth)
+{
+    GMenu *menu = g_menu_new(), *section = g_menu_new();
+    g_string_append_printf(host.menus_shape, "[%d:", m->id);
+    for (int i = 0; i < m->nitems && i < 64; i++) {
+        const machine_menu_item *it = &m->items[i];
+        if (it->separator) {
+            g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
+            g_object_unref(section);
+            section = g_menu_new();
+            g_string_append(host.menus_shape, "-;");
+            continue;
+        }
+        char *text = utf8_of(it->text);
+        char *label = it->mark == 0x12 ? g_strdup_printf("✓ %s", text) : g_strdup(text);
+        g_string_append_printf(host.menus_shape, "%s/%d/%d;", label, it->key, it->modifiers);
+        if (it->key == 0x1B && depth < 4) { /* hierarchical: the menu whose ID is its mark */
+            for (int s = 0; s < nsubs; s++)
+                if (subs[s].id == it->mark) {
+                    GMenu *sub = menu_model(&subs[s], subs, nsubs, depth + 1);
+                    g_menu_append_submenu(section, label, G_MENU_MODEL(sub));
+                    g_object_unref(sub);
+                }
+        } else {
+            char detailed[48];
+            GSimpleAction *a = menu_action(m->id, i + 1);
+            snprintf(detailed, sizeof detailed, "mac.%s", g_action_get_name(G_ACTION(a)));
+            GMenuItem *item = g_menu_item_new(label, detailed);
+            /* Its Command key, shown (Ctrl here; the key itself goes to
+             * the program, which finds it with MenuKey). */
+            if (it->key > 0x20 && it->key < 0x7F && !(it->modifiers & 8)) {
+                char accel[64];
+                guint keyval = gdk_unicode_to_keyval(g_unichar_tolower(it->key));
+                const char *name = gdk_keyval_name(keyval);
+                if (name) {
+                    snprintf(accel, sizeof accel, "<Control>%s%s%s%s", it->modifiers & 1 ? "<Shift>" : "",
+                             it->modifiers & 2 ? "<Alt>" : "", it->modifiers & 4 ? "<Super>" : "", name);
+                    g_menu_item_set_attribute(item, "accel", "s", accel);
+                }
+            }
+            g_menu_append_item(section, item);
+            g_object_unref(item);
+        }
+        g_free(label);
+        g_free(text);
+    }
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
+    g_object_unref(section);
+    g_string_append(host.menus_shape, "]");
+    return menu;
+}
+
+static void menus_enable(const machine_menu *menus, int n, const machine_menu *subs, int nsubs)
+{
+    for (int k = 0; k < 2; k++) {
+        const machine_menu *list = k ? subs : menus;
+        int count = k ? nsubs : n;
+        for (int j = 0; j < count; j++)
+            for (int i = 0; i < list[j].nitems && i < 64; i++)
+                if (!list[j].items[i].separator && list[j].items[i].key != 0x1B)
+                    g_simple_action_set_enabled(menu_action(list[j].id, i + 1),
+                                                list[j].enabled && list[j].items[i].enabled);
+    }
+}
+
+static gboolean tracking_check(gpointer data);
+
+static void popover_closed(GtkPopover *popover, gpointer data)
+{
+    (void)popover, (void)data;
+    /* After the item chosen, if any, has been delivered. */
+    g_timeout_add(100, tracking_check, NULL);
+}
+
+static void watch_popovers(GtkWidget *w)
+{
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+        if (GTK_IS_POPOVER(c) && !g_object_get_data(G_OBJECT(c), "bb-watched")) {
+            g_object_set_data(G_OBJECT(c), "bb-watched", GINT_TO_POINTER(1));
+            g_signal_connect(c, "closed", G_CALLBACK(popover_closed), NULL);
+        }
+        watch_popovers(c);
+    }
+}
+
+static bool any_popover_open(GtkWidget *w)
+{
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+        if (GTK_IS_POPOVER(c) && gtk_widget_get_visible(c))
+            return true;
+        if (any_popover_open(c))
+            return true;
+    }
+    return false;
+}
+
+static void menus_sync(bool now)
+{
+    uint32_t version = machine_menus_version();
+    if (version == host.menus_seen && !now)
+        return;
+    host.menus_seen = version;
+    static machine_menu menus[32], subs[32];
+    int n = machine_menus(menus, 32), nsubs = machine_submenus(subs, 32);
+    GString *was = host.menus_shape;
+    host.menus_shape = g_string_new(NULL);
+    GMenu *bar = g_menu_new();
+    for (int j = 0; j < n; j++) {
+        char *title = utf8_of(menus[j].title);
+        /* The Apple menu, titled with the program's name. */
+        const char *label = j == 0 && (!title[0] || (unsigned char)menus[j].title[0] == 0x14) ? host.title : title;
+        g_string_append_printf(host.menus_shape, "{%s}", label);
+        GMenu *m = menu_model(&menus[j], subs, nsubs, 0);
+        g_menu_append_submenu(bar, label, G_MENU_MODEL(m));
+        g_object_unref(m);
+        g_free(title);
+    }
+    menus_enable(menus, n, subs, nsubs);
+    bool same = was && g_string_equal(was, host.menus_shape);
+    if (was)
+        g_string_free(was, true);
+    if (same || host.tracking) {
+        /* While a menu is open the menu bar is not made again (that would
+         * close it): only its items' enabling is new.  Looked at again
+         * once it closes. */
+        if (!same)
+            host.menus_seen = version - 1;
+        if (!same && was) {
+            g_string_free(host.menus_shape, true);
+            host.menus_shape = g_string_new(NULL);
+        }
+        g_object_unref(bar);
+        return;
+    }
+    /* Made again: each window's menu bar shows the new one. */
+    if (host.menubar)
+        g_object_unref(host.menubar);
+    host.menubar = bar;
+    GHashTableIter it;
+    gpointer key, value;
+    g_hash_table_iter_init(&it, host.windows);
+    while (g_hash_table_iter_next(&it, &key, &value)) {
+        mac_view *v = value;
+        gtk_popover_menu_bar_set_menu_model(GTK_POPOVER_MENU_BAR(v->bar), G_MENU_MODEL(bar));
+    }
+}
+
+static gboolean tracking_check(gpointer data)
+{
+    (void)data;
+    if (!host.tracking)
+        return G_SOURCE_REMOVE;
+    GHashTableIter it;
+    gpointer key, value;
+    g_hash_table_iter_init(&it, host.windows);
+    while (g_hash_table_iter_next(&it, &key, &value))
+        if (any_popover_open(((mac_view *)value)->bar))
+            return G_SOURCE_REMOVE; /* moved to another menu */
+    host.tracking = false;
+    machine_menu_tracking_end();
+    return G_SOURCE_REMOVE;
+}
+
+/* A press on a menu bar: the program's menu bar clicked. */
+static void bar_pressed(GtkGestureClick *gesture, int n, double x, double y, gpointer data)
+{
+    (void)gesture, (void)n, (void)x, (void)y, (void)data;
+    if (host.tracking)
+        return;
+    host.tracking = true;
+    machine_menu_tracking_begin();
+    menus_sync(true);
+}
+
+static void rootless_tick_menus(void)
+{
+    if (!host.tracking)
+        menus_sync(false);
+    /* Every menu bar's presses and popovers watched. */
+    GHashTableIter it;
+    gpointer key, value;
+    g_hash_table_iter_init(&it, host.windows);
+    while (g_hash_table_iter_next(&it, &key, &value)) {
+        mac_view *v = value;
+        if (!g_object_get_data(G_OBJECT(v->bar), "bb-pressed")) {
+            g_object_set_data(G_OBJECT(v->bar), "bb-pressed", GINT_TO_POINTER(1));
+            GtkGesture *click = gtk_gesture_click_new();
+            gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
+            g_signal_connect(click, "pressed", G_CALLBACK(bar_pressed), NULL);
+            gtk_widget_add_controller(v->bar, GTK_EVENT_CONTROLLER(click));
+        }
+        watch_popovers(v->bar);
+    }
+}
+
+static void rootless_close_all(void)
+{
+    if (host.transient) {
+        gtk_widget_unparent(host.transient);
+        host.transient = NULL;
+    }
+    if (host.windows)
+        g_hash_table_remove_all(host.windows);
+}
+
+static gboolean rootless_tick(gpointer data)
+{
+    (void)data;
+    if (!host.rootless)
+        return G_SOURCE_REMOVE;
+    if (!frame_common())
+        return G_SOURCE_REMOVE;
+    const char *why = machine_screen_mode_wanted();
+    if (why) {
+        /* The program wants the whole screen shown: the screen in a window. */
+        fprintf(stderr, "bluebox: the whole screen: %s\n", why);
+        rootless_close_all();
+        host.rootless = false;
+        machine_set_live_window_drag(false);
+        screen_open();
+        return G_SOURCE_REMOVE;
+    }
+    rootless_tick_menus();
+    rootless_windows();
+    GHashTableIter it;
+    gpointer key, value;
+    g_hash_table_iter_init(&it, host.windows);
+    while (g_hash_table_iter_next(&it, &key, &value))
+        view_convert(value);
+    rootless_transient();
+    return G_SOURCE_CONTINUE;
+}
+
+static void rootless_open_all(void)
+{
+    host.windows = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)view_free);
+    host.windows_seen = UINT32_MAX;
+    host.menus_seen = UINT32_MAX;
+    host.actions = g_simple_action_group_new();
+    host.menubar = g_menu_new();
+    menus_sync(true);
+    machine_set_live_window_drag(true);
+    g_timeout_add(16, rootless_tick, NULL);
+}
+
+/* ---- The machine's thread ---- */
+
+static void *machine_thread(void *arg)
+{
+    (void)arg;
+    while (!machine_halted())
+        machine_run(1000000);
+    g_main_context_wakeup(NULL);
+    return NULL;
+}
+
+bool gtkhost_available(void)
+{
+    const char *x = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY");
+    if (!(x && *x) && !(wl && *wl))
+        return false;
+    return gtk_init_check();
+}
+
+int gtkhost_run(const gtkhost_options *o)
+{
+    if (!gtk_init_check()) {
+        fprintf(stderr, "bluebox: GTK could not open the display\n");
+        return 1;
+    }
+    host.scale = o->scale >= 1 && o->scale <= 4 ? o->scale : 1;
+    host.title = o->title ? o->title : "Blue Box";
+    g_set_application_name(host.title);
+    host.snap_path = o->snap_path;
+    host.snap_after = o->snap_after;
+    host.quit_after = o->quit_after;
+    host.started = g_get_monotonic_time();
+    host.rootless = o->rootless;
+    machine_screen_size(&host.sw, &host.sh);
+
+    /* The program's windows clear around their shapes; a pop-up menu's
+     * popover only its pixels. */
+    GtkCssProvider *css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, "window.bb-mac { background: none; }"
+                                           "window.bb-mac menubar { background-color: @theme_bg_color; }"
+                                           "popover.bb-transient > contents { padding: 0; margin: 0;"
+                                           " border-radius: 0; box-shadow: none; border: none; background: none; }");
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(css);
+
+    machine_set_clipboard_handler(program_clipboard, NULL);
+    machine_set_alert_handler(alert_handler, NULL);
+    machine_set_file_handler(file_handler, NULL);
+    if (host.rootless)
+        rootless_open_all();
+    else
+        screen_open();
+
+    pthread_t thread;
+    pthread_create(&thread, NULL, machine_thread, NULL);
+    while (!host.done)
+        g_main_context_iteration(NULL, true);
+    rootless_close_all();
+    if (host.screen.win)
+        gtk_window_destroy(GTK_WINDOW(host.screen.win));
+    host.screen.win = NULL;
+    while (g_main_context_pending(NULL))
+        g_main_context_iteration(NULL, false);
+    return 0;
+}
+
+#else
+
+#include "gtkhost.h"
+
+bool gtkhost_available(void) { return false; }
+int gtkhost_run(const gtkhost_options *options)
+{
+    (void)options;
+    return 1;
+}
+int gtkhost_adb_key(int evdev)
+{
+    (void)evdev;
+    return -1;
+}
+
+#endif

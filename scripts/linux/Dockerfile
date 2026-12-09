@@ -9,3 +9,19 @@ RUN apt-get update \
 		libsqlite3-dev \
 		zlib1g-dev \
 	&& rm -rf /var/lib/apt/lists/*
+
+# The GTK host (HostGTK): GTK 4, and for trying it without a display, an
+# X server in memory (Xvfb) with a window manager (openbox), a Wayland
+# compositor without a display (weston's headless backend), xdotool to
+# drive them and xwd and ImageMagick for screenshots of them.
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		libgtk-4-dev \
+		xvfb \
+		xauth \
+		x11-apps \
+		xdotool \
+		openbox \
+		imagemagick \
+		weston \
+	&& rm -rf /var/lib/apt/lists/*

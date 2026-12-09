@@ -34,6 +34,19 @@ let appExtension: (swift: [SwiftSetting], linker: [LinkerSetting]) = (
     [.unsafeFlags(["-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]
 )
 
+/// GTK 4's headers and libraries for HostGTK, as `pkg-config gtk4` gives
+/// them on Debian and Ubuntu (either architecture) and Fedora, without the
+/// -pthread SwiftPM warns of when a pkgConfig system library passes it on.
+let gtk4: (cflags: [String], libraries: [String]) = (
+    ["/usr/include/gtk-4.0", "/usr/include/pango-1.0", "/usr/include/glib-2.0", "/usr/include/harfbuzz",
+     "/usr/include/freetype2", "/usr/include/cairo", "/usr/include/pixman-1", "/usr/include/gdk-pixbuf-2.0",
+     "/usr/include/graphene-1.0", "/usr/include/fribidi", "/usr/include/libpng16",
+     "/usr/lib/aarch64-linux-gnu/glib-2.0/include", "/usr/lib/aarch64-linux-gnu/graphene-1.0/include",
+     "/usr/lib/x86_64-linux-gnu/glib-2.0/include", "/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
+     "/usr/lib64/glib-2.0/include", "/usr/lib64/graphene-1.0/include"].flatMap { ["-isystem", $0] },
+    ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0", "graphene-1.0"]
+)
+
 let package = Package(
     name: "bluebox",
     platforms: [.macOS(.v13)],
@@ -124,8 +137,14 @@ let package = Package(
         // Sparkle is weakly linked: the program also runs on its own, outside
         // Blue Box.app (copied onto the PATH), where there is no framework;
         // in the app it is found in Contents/Frameworks.
+        // The Linux host (M12): the host's C over GTK 4 (libgtk-4-dev; empty
+        // elsewhere), its statics the host's, outside the state sections.
+        .target(name: "HostGTK", dependencies: ["Toolbox", "ForkStore", "CCore"],
+                cSettings: sdkWarnings + [.unsafeFlags(gtk4.cflags, .when(platforms: [.linux]))],
+                linkerSettings: gtk4.libraries.map { .linkedLibrary($0, .when(platforms: [.linux])) }),
         .target(name: "BlueBoxShell",
                 dependencies: ["BlueBoxHost", "Toolbox", "ForkStore", "CCore",
+                               .target(name: "HostGTK", condition: .when(platforms: [.linux])),
                                .product(name: "Sparkle", package: "Sparkle",
                                         condition: .when(platforms: [.macOS]))],
                 linkerSettings: [.unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "Sparkle",
@@ -179,7 +198,8 @@ let package = Package(
                 cSettings: warnings),
         // Blue Box.app's scripting (the shell's dictionary and its commands),
         // driven in-process with Apple events.
-        .testTarget(name: "ShellTests", dependencies: ["BlueBoxShell", "BlueBoxHost", "Toolbox", "ForkStore"],
+        .testTarget(name: "ShellTests", dependencies: ["BlueBoxShell", "BlueBoxHost", "Toolbox", "ForkStore",
+                                                   .target(name: "HostGTK", condition: .when(platforms: [.linux]))],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
         // Tests touch C globals (one guest arena per process) and run serialized.
         .testTarget(name: "ToolboxTests",

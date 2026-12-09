@@ -8,6 +8,8 @@
 #   sh scripts/linux/linux.sh all            image, build, build-tests, test
 #   sh scripts/linux/linux.sh shell          a shell in the container
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
+#   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
+#                                            `bluebox run` shows its GTK window (xrun.sh)
 #
 # The repository is mounted read-only at /src; the build products are kept
 # in a Docker volume (one per checkout, named from its path), never in the
@@ -102,8 +104,24 @@ run)
 		"$DOCKER" run --rm -i "$@"
 	fi
 	;;
+gui)
+	# The GTK host without a display: Xvfb in the container (xrun.sh).
+	# BLUEBOX_GTK_SNAP* and BLUEBOX_GTK_QUIT_AFTER (HostGTK.swift) and
+	# BLUEBOX_X_SHOT* (xrun.sh) are passed in for screenshots.
+	set -- --network none -e HOME=/scratch/home \
+		-e BLUEBOX_GTK_SNAP -e BLUEBOX_GTK_SNAP_AFTER -e BLUEBOX_GTK_QUIT_AFTER \
+		-e BLUEBOX_X_SHOT -e BLUEBOX_X_SHOT_AFTER -e BLUEBOX_X_DRIVE -e BLUEBOX_GUI -e BLUEBOX_DEBUG_HOST -e GSK_RENDERER \
+		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"$image" sh /src/scripts/linux/xrun.sh /build/release/bluebox "$@"
+	mkdir -p "$scratch/home"
+	if [ -d "$corpus" ]; then
+		"$DOCKER" run --rm -i -v "$corpus:/corpus:ro" "$@"
+	else
+		"$DOCKER" run --rm -i "$@"
+	fi
+	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|shell|run ARGS]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|shell|run ARGS|gui ARGS]" >&2
 	exit 2
 	;;
 esac

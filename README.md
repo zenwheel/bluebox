@@ -14,8 +14,9 @@ AppleDouble sidecars (`._name`).
 It is a work in progress. [PLAN.md](PLAN.md) has the milestones and
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) has the latest results from
 running a corpus of applications; [what doesn't work yet](#what-doesnt-work-yet)
-lists the gaps a user might run into. On Linux the core and headless runs
-build and work, but there is no windowed host yet (M12).
+lists the gaps a user might run into. On Linux the core, headless runs
+and a GTK 4 host (the screen in a window, or rootless) build and work;
+the rest of Linux parity is M12.
 
 ## Contents
 
@@ -84,10 +85,10 @@ and `Generators/defs/`.
 
 #### On Linux
 
-On Linux the core, the command line and headless runs build; there is no
-windowed host yet (M12). The simplest way to build and test is in a
+On Linux the core, the command line, headless runs and the GTK 4 host
+build. The simplest way to build and test is in a
 container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
-24.04 with ICU, SQLite and zlib); on a Mac with Docker Desktop this checks
+24.04 with ICU, SQLite, zlib and GTK 4); on a Mac with Docker Desktop this checks
 the Linux build without touching the macOS one:
 
 ```sh
@@ -111,9 +112,26 @@ PLAN.md's M12 has what else fails there and why. `run` runs the Linux
 cd ~/scratch && sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --keys "wait:40000000,snap:/scratch/t.png"
 ```
 
+With a display (`DISPLAY` or `WAYLAND_DISPLAY`) `bluebox run` shows the
+program in GTK 4: the classic screen in a window by default, or with
+`--rootless` (or the display setting `rootless`) each of the program's
+windows a window of the desktop's, under a menu bar of the program's
+menus; dragging a window's title bar moves it on the desktop. The keys:
+Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is
+Control. Copied text goes to the desktop's clipboard and back, the
+program's alerts are GTK windows and its Open and Save dialogs GTK's file
+chooser. `gui` runs it in the container on a display of its own (Xvfb with
+openbox, or weston with `BLUEBOX_GUI=wayland`), for screenshots
+(`BLUEBOX_X_SHOT`) or a script driving it with xdotool (`BLUEBOX_X_DRIVE`):
+
+```sh
+cd ~/scratch && BLUEBOX_X_SHOT=/scratch/w.png BLUEBOX_GTK_QUIT_AFTER=12 sh ~/bluebox/scripts/linux/linux.sh gui run /scratch/TeachText --rootless
+```
+
 Built directly on a Linux machine it needs Swift 6 and the development
-packages of ICU, SQLite and zlib (`libicu-dev libsqlite3-dev zlib1g-dev` on
-Debian and Ubuntu); then `swift build -c release` as above.
+packages of ICU, SQLite, zlib and GTK 4 (`libicu-dev libsqlite3-dev
+zlib1g-dev libgtk-4-dev` on Debian and Ubuntu); then `swift build -c
+release` as above.
 
 These are optional and found at run time:
 
@@ -2374,9 +2392,10 @@ the emulated Mac's own sound.
 The things a user might expect that aren't there yet, one line each;
 [PLAN.md](PLAN.md) has the details and what is next.
 
-- **Linux:** the core and headless runs only; no windowed host, shell or
-  `install`, no hibernation, OpenGL or QuickDraw 3D, JPEG, sound, speech
-  or PDF printing yet (M12). Quick Look previews and thumbnails, the
+- **Linux:** the core, headless runs and the GTK 4 host (the screen in a
+  window or rootless) only; no shell or `install`, no hibernation, OpenGL
+  or QuickDraw 3D, JPEG, sound, speech or PDF printing yet, and rootless
+  windows are not resized from the desktop (M12). Quick Look previews and thumbnails, the
   screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel

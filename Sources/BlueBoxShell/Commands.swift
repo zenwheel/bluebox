@@ -1839,6 +1839,16 @@ func runCommand(_ args: [String], resume: String? = nil) {
     machine_set_main_thread_pump { _ = CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0, true) }
     #endif
 
+    // On Linux, with a display, the program in GTK windows (HostGTK.swift):
+    // the screen in a window, or rootless with --rootless or its display
+    // setting rootless.
+    #if os(Linux)
+    if !headless && !census && screenshot == nil && printTo == nil && gtkWindowAvailable() {
+        runGTKHost(title: URL(fileURLWithPath: app).lastPathComponent, scale: scaleOption ?? saved.scale ?? 1,
+                   rootless: rootlessGiven || saved.display == "rootless", script: keyScript)
+    }
+    #endif
+
     if hibernateContext == nil {
         hibernateContext = HibernateContext(app: app, args: args, title: (app as NSString).lastPathComponent,
                                             screen: [bootWidth, bootHeight], depth: bootDepth, display: "headless")
