@@ -220,6 +220,17 @@ import Testing
 
             """)
         #expect(ExportSigning.developerIDIdentities(run: tools.run) == ["Developer ID Application: Some One (ABCDE12345)"])
+        // An identity by its SHA-1, as release.sh and codesign name it, in
+        // either case; by its name; or by part of its name.
+        #expect(ExportSigning.identityName("89ABCDEF0123456789ABCDEF0123456789ABCDEF", run: tools.run)
+                == "Developer ID Application: Some One (ABCDE12345)")
+        #expect(ExportSigning.identityName("89abcdef0123456789abcdef0123456789abcdef", run: tools.run)
+                == "Developer ID Application: Some One (ABCDE12345)")
+        #expect(ExportSigning.identityName("Apple Development: Some One (ABCDE12345)", run: tools.run)
+                == "Apple Development: Some One (ABCDE12345)")
+        #expect(ExportSigning.identityName("Developer ID", run: tools.run)
+                == "Developer ID Application: Some One (ABCDE12345)")
+        #expect(ExportSigning.identityName("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", run: tools.run) == nil)
         tools.answers[find] = (1, "security: error")
         #expect(ExportSigning.identities(run: tools.run).isEmpty)
     }

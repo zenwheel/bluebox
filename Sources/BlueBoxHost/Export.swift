@@ -568,18 +568,39 @@ public enum ExportSigning {
 
     /// Every valid code-signing identity's name.
     public static func identities(run: Runner = runTool) -> [String] {
+        var names: [String] = []
+        for (_, name) in identityList(run: run) where !names.contains(name) {
+            names.append(name)
+        }
+        return names
+    }
+
+    /// The keychain's valid code-signing identities, each its SHA-1 (upper
+    /// case, as `security` prints it) and its name.
+    public static func identityList(run: Runner = runTool) -> [(hash: String, name: String)] {
         guard let r = run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], [:]), r.status == 0 else {
             return []
         }
-        var names: [String] = []
+        var list: [(hash: String, name: String)] = []
         for line in r.output.split(separator: "\n") {
             // "  1) 0123ABCD... "Developer ID Application: Name (TEAMID)""
             guard let open = line.firstIndex(of: "\""), let close = line.lastIndex(of: "\""), open < close,
-                  line[..<open].contains(")") else { continue }
-            let name = String(line[line.index(after: open)..<close])
-            if !names.contains(name) { names.append(name) }
+                  let paren = line[..<open].firstIndex(of: ")") else { continue }
+            let hash = line[line.index(after: paren)..<open].trimmingCharacters(in: .whitespaces).uppercased()
+            list.append((hash, String(line[line.index(after: open)..<close])))
         }
-        return names
+        return list
+    }
+
+    /// The name of the identity `identity` means: its name, part of it, or
+    /// its SHA-1 as `security find-identity` prints it (which is what
+    /// codesign and scripts/release.sh use); nil when the keychain has none.
+    public static func identityName(_ identity: String, run: Runner = runTool) -> String? {
+        let list = identityList(run: run)
+        let wanted = identity.uppercased()
+        if let byHash = list.first(where: { !$0.hash.isEmpty && $0.hash == wanted }) { return byHash.name }
+        return list.first(where: { $0.name == identity })?.name
+            ?? list.first(where: { $0.name.contains(identity) })?.name
     }
 
     /// notarytool and stapler, if the developer tools are installed.  On a

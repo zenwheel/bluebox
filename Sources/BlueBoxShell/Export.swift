@@ -234,13 +234,13 @@ func exportCommand(_ args: [String], folder defaultFolder: String? = nil, launch
         _ = profile
     }
     if identity != "-" {
-        let known = ExportSigning.identities()
-        guard known.contains(where: { $0 == identity || $0.contains(identity) }) else {
+        guard let name = ExportSigning.identityName(identity) else {
+            let known = ExportSigning.identities()
             fail("no code-signing identity \"\(identity)\" in the keychain"
                  + (known.isEmpty ? "" : "; there are: " + known.joined(separator: "; ")))
         }
-        if !known.contains(where: { $0.contains(identity) && $0.hasPrefix("Developer ID Application:") }) {
-            eprint("note: \(identity) is not a Developer ID identity; other Macs will refuse it as they refuse an ad hoc one\n")
+        if !name.hasPrefix("Developer ID Application:") {
+            eprint("note: \(name) is not a Developer ID identity; other Macs will refuse it as they refuse an ad hoc one\n")
         }
     }
 
