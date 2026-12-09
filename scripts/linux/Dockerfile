@@ -25,3 +25,16 @@ RUN apt-get update \
 		imagemagick \
 		weston \
 	&& rm -rf /var/lib/apt/lists/*
+
+# Sound (linuxsnd): PipeWire's headers for the host sound wrapper
+# (Sources/HostSound, which loads libpipewire when it runs), and a PipeWire
+# daemon, its session manager and pw-cat, so BLUEBOX_LINUX_SOUND=1 runs
+# with a sound server whose default sink plays to nowhere.
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		libpipewire-0.3-dev \
+		pipewire \
+		pipewire-bin \
+		wireplumber \
+		dbus-daemon \
+	&& rm -rf /var/lib/apt/lists/*

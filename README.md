@@ -88,7 +88,7 @@ and `Generators/defs/`.
 On Linux the core, the command line, headless runs and the GTK 4 host
 build. The simplest way to build and test is in a
 container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
-24.04 with ICU, SQLite, zlib and GTK 4); on a Mac with Docker Desktop this checks
+24.04 with ICU, SQLite, zlib, GTK 4 and PipeWire); on a Mac with Docker Desktop this checks
 the Linux build without touching the macOS one:
 
 ```sh
@@ -128,10 +128,27 @@ openbox, or weston with `BLUEBOX_GUI=wayland`), for screenshots
 cd ~/scratch && BLUEBOX_X_SHOT=/scratch/w.png BLUEBOX_GTK_QUIT_AFTER=12 sh ~/bluebox/scripts/linux/linux.sh gui run /scratch/TeachText --rootless
 ```
 
+Sound on Linux goes through PipeWire: the Sound Manager's channels are
+mixed by Blue Box and played as one stream to the default output, and the
+Sound Input Manager (SimpleSound's Add…, `SndRecord`) records from the
+default input. libpipewire is loaded when sound is first wanted, so
+without it, or with no PipeWire server running, a run is simply silent and
+has no microphone. Headless, `--sound host` turns it on. In the container,
+`BLUEBOX_LINUX_SOUND=1` starts a PipeWire server with a null output and
+input first (`scripts/linux/pipewire.sh`), so the sound tests that need one
+run, and what a program plays can be recorded from the output's monitor:
+
+```sh
+BLUEBOX_LINUX_SOUND=1 sh scripts/linux/linux.sh test --filter PipeWireSound
+BLUEBOX_LINUX_SOUND=1 sh scripts/linux/linux.sh run run /scratch/SimpleSound --headless --sound host
+```
+
 Built directly on a Linux machine it needs Swift 6 and the development
-packages of ICU, SQLite, zlib and GTK 4 (`libicu-dev libsqlite3-dev
-zlib1g-dev libgtk-4-dev` on Debian and Ubuntu); then `swift build -c
-release` as above.
+packages of ICU, SQLite, zlib, GTK 4 and PipeWire (`libicu-dev
+libsqlite3-dev zlib1g-dev libgtk-4-dev libpipewire-0.3-dev` on Debian and
+Ubuntu; PipeWire's headers are looked for in `/usr/include/pipewire-0.3`
+and `/usr/include/spa-0.2`, and without them Blue Box builds with no
+sound); then `swift build -c release` as above.
 
 These are optional and found at run time:
 
@@ -609,7 +626,9 @@ say, with nothing heard; `--sound wav:FILE` mixes the sampled sound the
 program plays (not its music) into a WAV file, 44.1 kHz stereo from the
 start of the run, written as it ends, to listen to or compare; `--sound
 offline` renders a headless run's sound through the host's engines with no
-output device.
+output device; `--sound host` plays it on the host's output as a windowed
+run would, the run's clock then following real time (on Linux through
+PipeWire, where the default input is the program's microphone too).
 
 ```sh
 bluebox run SimpleText demo-normal.mov --headless --max 600000000 \
@@ -2393,10 +2412,12 @@ The things a user might expect that aren't there yet, one line each;
 [PLAN.md](PLAN.md) has the details and what is next.
 
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
-  window or rootless) only; no shell or `install`, no hibernation, OpenGL
-  or QuickDraw 3D, JPEG, sound, speech or PDF printing yet, and rootless
-  windows are not resized from the desktop (M12). Quick Look previews and thumbnails, the
-  screen saver module and Sparkle updates are macOS-only by decision.
+  window or rootless), with sampled sound and recording through PipeWire;
+  no shell or `install`, no hibernation, OpenGL or QuickDraw 3D, JPEG,
+  music (QuickTime's General MIDI and the MIDI Manager), game controllers,
+  speech or PDF printing yet, and rootless windows are not resized from
+  the desktop (M12). Quick Look previews and thumbnails, the screen saver
+  module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
   half is built but untried.

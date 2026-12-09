@@ -27,6 +27,10 @@
 #
 # Docker is found on the PATH, else in ~/.docker/bin (Docker Desktop);
 # DOCKER names another one.
+#
+# BLUEBOX_LINUX_SOUND=1 runs test, run and shell with a PipeWire server in
+# the container (scripts/linux/pipewire.sh: a null sink and source), so
+# the sound tests that want one run, and `run --sound host` plays to it.
 
 set -eu
 
@@ -38,6 +42,9 @@ volume=${BLUEBOX_LINUX_VOLUME:-bluebox-linux-build-$sum}
 corpus=${BLUEBOX_CORPUS:-$HOME/VAM/corpus}
 scratch=${BLUEBOX_LINUX_SCRATCH:-$(pwd)}
 jobs=${BLUEBOX_LINUX_JOBS:-4}
+# The PipeWire wrapper (empty: none), in the repository mounted at /src.
+pw=
+[ "${BLUEBOX_LINUX_SOUND:-}" = 1 ] && pw=/src/scripts/linux/pipewire.sh
 
 if [ -z "${DOCKER:-}" ]; then
 	if command -v docker >/dev/null 2>&1; then
@@ -59,7 +66,7 @@ fi
 swift_in() {
 	"$DOCKER" run --rm -i \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
-		"$image" swift "$@" --scratch-path /build -j "$jobs"
+		"$image" ${pw:+sh "$pw"} swift "$@" --scratch-path /build -j "$jobs"
 }
 
 build_image() {
@@ -91,12 +98,12 @@ all)
 shell)
 	"$DOCKER" run --rm -it \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
-		"$image" bash
+		"$image" ${pw:+sh "$pw"} bash
 	;;
 run)
 	set -- --network none -e HOME=/scratch/home \
-		-v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
-		"$image" /build/release/bluebox "$@"
+		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"$image" ${pw:+sh "$pw"} /build/release/bluebox "$@"
 	mkdir -p "$scratch/home"
 	if [ -d "$corpus" ]; then
 		"$DOCKER" run --rm -i -v "$corpus:/corpus:ro" "$@"

@@ -128,8 +128,15 @@ let package = Package(
         // Classic files on the host, on ForkStore alone: Finder icons from bundles, Finder
         // information, labels, aliases, MacBinary and native forks, Quick Look's pages.
         .target(name: "ClassicFiles", dependencies: ["ForkStore", "CCore"]),
+        // Sound where the host has no AVAudioEngine (Linux): the Sound Manager's channels
+        // mixed in C and played, and the microphone captured, through PipeWire, which is
+        // opened when sound is first wanted (dlopen), so only its headers are needed to build.
+        .target(name: "HostSound",
+                cSettings: sdkWarnings + [.unsafeFlags(["-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"],
+                                                       .when(platforms: [.linux]))],
+                linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
         // Host-side helpers: Finder icons and document types, keyboard layouts, printing to PDF.
-        .target(name: "BlueBoxHost", dependencies: ["ClassicFiles", "Toolbox", "ForkStore", "CCore"]),
+        .target(name: "BlueBoxHost", dependencies: ["ClassicFiles", "Toolbox", "ForkStore", "CCore", "HostSound"]),
         // The shell: the command line's commands (run, import, install, apps,
         // rsrc, inspect ...), the windowed hosts, the launcher and its
         // settings, as a library the `bluebox` executable and native
@@ -204,7 +211,7 @@ let package = Package(
         // Tests touch C globals (one guest arena per process) and run serialized.
         .testTarget(name: "ToolboxTests",
                     dependencies: ["Toolbox", "ForkStore", "CPU68K", "CPUPPC", "CCore", "CPUTestSupport", "BlueBoxHost", "MACE",
-                                   "FFDecoders", "ClassicFiles",
+                                   "FFDecoders", "ClassicFiles", "HostSound",
                                    "BlueBoxSaver", "SDKTestSupport", "SDKSwiftTestSupport"],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
     ],

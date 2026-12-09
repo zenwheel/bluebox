@@ -495,13 +495,13 @@ extension BlueBox {
             #expect(tb_SndDisposeChannel(chan, 1) == 0)
         }
 
-        #if canImport(AVFoundation) // the host's sound engine (AVAudioEngine; PipeWire on Linux later)
         /// The host's players: each SndPlay with no channel opens a channel
         /// of its own, with an id of its own, and each had a player attached
         /// to the host's engine for good (thousands in an hour of a game's
         /// sound effects, each attach slower than the last).  Players whose
         /// sound has played out a while go when new ones come.  Through the
-        /// real host, offline (--sound offline), so a headless test sees it.
+        /// real host, offline (--sound offline), so a headless test sees it
+        /// (AVAudioEngine's players on macOS, HostSound's voices on Linux).
         @Test func hostPlayersOfPlayedChannelsGo() {
             launchTestApp()
             ClassicAudio.shared.install(offline: true)
@@ -516,7 +516,6 @@ extension BlueBox {
             #expect(tb_SndPlay(0, h, 0) == 0)
             #expect(ClassicAudio.shared.playerCount <= 2)
         }
-        #endif
 
         nonisolated(unsafe) static var placed: [(left: Int16, right: Int16, channels: Int32)] = []
 

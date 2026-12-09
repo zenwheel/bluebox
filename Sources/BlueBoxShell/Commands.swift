@@ -48,6 +48,10 @@ nonisolated(unsafe) var cameraWanted = false
 /// --sound offline: a headless run's sound and music through the host's
 /// engines, rendered to nowhere (no output device).
 nonisolated(unsafe) var soundOffline = false
+/// --sound host: a headless run's sound played on the host's output, as a
+/// windowed run's (PipeWire on Linux, with its default source as the
+/// microphone; CoreAudio on macOS).
+nonisolated(unsafe) var soundHost = false
 
 /// Where the JIT keeps translations: the user's caches folder.
 func defaultJITCache() -> String {
@@ -272,7 +276,10 @@ func usage() -> Never {
                      --sound wav:FILE: the sampled sound mixed into a WAV file (44.1 kHz stereo,
                      from the machine's time 0) written at exit, played nowhere;
                      --sound offline: a headless run's through the host's engines, rendered
-                     to nowhere without an output device, the seconds rendered said at the end
+                     to nowhere without an output device, the seconds rendered said at the end;
+                     --sound host: a headless run's played on the host's output as a windowed
+                     run's, its clock following real time (on Linux through PipeWire, its
+                     default source the microphone; silent when there is no PipeWire server)
           --appleshare S  mount an AppleShare volume (repeatable): tcp:[user[:pass]@]host/Volume
                      (AFP over TCP) or atalk:[user[:pass]@]Server:AFPServer[@zone]/Volume
                      (over AppleTalk, which --appletalk must turn on)
@@ -1032,11 +1039,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
             guard i < args.count else { usage() }
             if args[i] == "offline" {
                 soundOffline = true
+            } else if args[i] == "host" {
+                soundHost = true
+                machine_set_realtime(true) // its sound comes at the wall's pace, not ahead of it
             } else if args[i].hasPrefix("wav:") {
                 soundRecord = String(args[i].dropFirst(4))
                 guard machine_set_sound_wav(soundRecord!) else { fail("--sound: can't write \(soundRecord!)") }
             } else {
-                guard args[i].hasPrefix("record:") else { fail("--sound expects record:FILE, wav:FILE or offline") }
+                guard args[i].hasPrefix("record:") else { fail("--sound expects record:FILE, wav:FILE, offline or host") }
                 soundRecord = String(args[i].dropFirst(7))
                 guard machine_set_sound_record(soundRecord!) else { fail("--sound: can't write \(soundRecord!)") }
             }
@@ -1817,13 +1827,23 @@ func runCommand(_ args: [String], resume: String? = nil) {
         return true
     }, nil)
 
-    // Headless, the host plays sound only when asked to, rendered to nowhere.
-    #if canImport(AVFoundation)
+    // Headless, the host plays sound only when asked to: rendered to
+    // nowhere, or on the host's output.
     if soundOffline {
         ClassicAudio.shared.install(offline: true)
+        #if canImport(AVFoundation)
         ClassicMusic.shared.install(offline: true)
+        #endif
+    } else if soundHost {
+        ClassicAudio.shared.install()
+        #if canImport(AVFoundation)
+        ClassicMusic.shared.install()
+        #else
+        // The microphone too where asking for it prompts no one (on macOS
+        // only a windowed run asks for it).
+        ClassicSoundInput.shared.install()
+        #endif
     }
-    #endif
 
     // Headless, the host speaks only when asked to (--speech system or
     // avspeech); the Speech Manager pumps the main thread for it.
@@ -1970,13 +1990,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if missingImports > 0, let missingNames {
         print("\nPowerPC imports missing: \(missingImports): \(String(cString: missingNames))")
     }
-    #if canImport(AVFoundation)
     if soundOffline {
-        for line in [ClassicAudio.shared.offlineReport(), ClassicMusic.shared.offlineReport()].compactMap({ $0 }) {
-            print(line)
-        }
+        #if canImport(AVFoundation)
+        let reports = [ClassicAudio.shared.offlineReport(), ClassicMusic.shared.offlineReport()]
+        #else
+        let reports = [ClassicAudio.shared.offlineReport()]
+        #endif
+        for line in reports.compactMap({ $0 }) { print(line) }
     }
-    #endif
     exit(status == RUN_HALTED && String(cString: machine_halt_reason()).hasPrefix("ExitToShell") ? 0 : 1)
 }
 
