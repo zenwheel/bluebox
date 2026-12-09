@@ -241,6 +241,43 @@ use it from Terminal (with no arguments it opens the shell):
 sudo ln -s "/Applications/Blue Box.app/Contents/MacOS/bluebox" /usr/local/bin/bluebox
 ```
 
+#### As a Linux package
+
+`scripts/linux/package.sh` builds an Arch Linux package (`.pkg.tar.zst`,
+from `packaging/arch/PKGBUILD` with `makepkg`, as an AUR user builds it)
+and Debian/Ubuntu packages (`.deb`, from `packaging/debian`), each in a
+container (Docker), and a static apt repository of the `.deb`s; then it
+installs each in a clean container, runs it there with no network and
+removes it again. The Swift runtime is linked in, so the packages need no
+Swift; they depend on GTK 4, Mesa (EGL and OpenGL), libjpeg-turbo, cairo,
+fontconfig, libcups, ICU, SQLite, libcurl and zlib, and recommend (Arch:
+optdepends) PipeWire for sound, speech-dispatcher with eSpeak NG for speech,
+the URW fonts for printing and `unar` for archives; libvlc and CUPS's `lp`
+are suggested. They install `bluebox`, a desktop
+entry that opens classic programs, archives and disk images from the file
+manager, MIME types for the classic files the desktop doesn't know, the
+icon, and the licences.
+
+```sh
+sh scripts/linux/package.sh all              # everything below, into build/packages
+sh scripts/linux/package.sh arch             # arch/aarch64/bluebox-0.2.r638.gdabe1f03-1-aarch64.pkg.tar.zst, aur/bluebox/{PKGBUILD,.SRCINFO}
+sh scripts/linux/package.sh deb noble trixie # deb/noble/bluebox_0.2+git638.gdabe1f03-1~noble_arm64.deb, and trixie's
+sh scripts/linux/package.sh repo             # apt/: pool/, dists/noble/..., signed with BLUEBOX_APT_KEY if given
+BLUEBOX_PKG_PROGRAM=/corpus/... sh scripts/linux/package.sh test-deb noble   # install, run it, remove
+```
+
+The version comes from `git describe`; the platform is the Docker
+machine's unless `BLUEBOX_PKG_ARCH` says `amd64` or `arm64`. On Arch,
+with the PKGBUILD and the source tarball in a folder, `makepkg -si`
+builds and installs it (Swift from AUR's `swift-bin`). With the repository
+hosted somewhere, Debian and Ubuntu install it as:
+
+```sh
+sudo install -m 644 bluebox-archive-keyring.gpg /usr/share/keyrings/
+sudo cp bluebox.sources /etc/apt/sources.list.d/   # its URIs: line names the host
+sudo apt update && sudo apt install bluebox
+```
+
 ### Importing and running a program
 
 Classic software usually comes as an archive or a disk image. Import it into

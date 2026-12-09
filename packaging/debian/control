@@ -1,0 +1,69 @@
+# Blue Box for Debian and Ubuntu.  scripts/linux/package.sh copies this
+# folder to debian/ in an unpacked source tarball, writes debian/changelog
+# (the version from `git describe`, a suite suffix such as ~noble) and runs
+# dpkg-buildpackage there, in a container with Swift (swift:6.4.2-<suite>).
+#
+# Dependencies: the one place for Debian.  Libraries the program links are
+# found by dpkg-shlibdeps (${shlibs:Depends}), so only their -dev packages
+# are listed, in Build-Depends.  Ones it opens at run time (dlopen) or runs
+# are Recommends or Suggests.  The Swift runtime is linked in
+# (--static-swift-stdlib); Swift itself is the build container's (swift.org's
+# toolchain, not a Debian package), so it is not in Build-Depends.  A
+# library a new part links goes in Build-Depends (its -dev); one it opens
+# itself, in Recommends (and its headers, if any, in Build-Depends).
+Source: bluebox
+Section: otherosfs
+Priority: optional
+Maintainer: TO BE GIVEN <address@example.invalid>
+Rules-Requires-Root: no
+Standards-Version: 4.7.0
+Homepage: https://www.zenwheel.com/software/bluebox/
+Build-Depends: debhelper-compat (= 13),
+               libicu-dev,
+               libsqlite3-dev,
+               zlib1g-dev,
+               libgtk-4-dev,
+# OpenGL, QuickDraw 3D and RAVE through EGL (r3d_gl.c); QuickTime's JPEG
+               libegl-dev,
+               libopengl-dev,
+               libjpeg-dev,
+# printing: pages drawn into PDF, the LaserWriter fonts' clones, CUPS
+               libcairo2-dev,
+               libfontconfig-dev,
+               libcups2-dev,
+# PipeWire's headers (the library is opened at run time)
+               libpipewire-0.3-dev,
+# SwiftPM unpacks Sparkle's binary target (macOS-only) here too
+               unzip,
+
+Package: bluebox
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+# the EGL driver and llvmpipe behind libglvnd's libEGL
+         libegl-mesa0,
+         libgl1-mesa-dri,
+# opened when sound is first wanted, and its server
+Recommends: libpipewire-0.3-0t64,
+            pipewire,
+# opened when a program speaks, with a synthesizer
+            libspeechd2,
+            speech-dispatcher,
+            speech-dispatcher-espeak-ng,
+# the URW clones of the LaserWriter 35 fonts, for printing
+            fonts-urw-base35,
+            unar,
+Suggests: libvlc5,
+          cups-client,
+Description: classic Mac OS Toolbox environment
+ Blue Box runs classic Macintosh applications (System 6 to Mac OS 9.2),
+ 68k and PowerPC, each as its own Linux application. It doesn't emulate a
+ whole Mac and needs no Apple ROM or System file: it reimplements the Mac
+ Toolbox in C and runs each application's code on built-in 68k and
+ PowerPC processors. It opens StuffIt, Compact Pro, BinHex and MacBinary
+ archives and Disk Copy, HFS and CD images, and runs the programs in them.
+ .
+ Recommended: PipeWire for sound, speech-dispatcher for the Speech
+ Manager's voices, the URW fonts for printing and unar for StuffIt and the
+ other archives. Suggested: libvlc for the QuickTime codecs Blue Box has
+ none of its own for, and cups-client for the Chooser's host printers.

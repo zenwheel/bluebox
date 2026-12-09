@@ -1,0 +1,91 @@
+# Blue Box for Arch Linux (and Arch Linux ARM), built from a source tarball
+# with makepkg; AUR-compatible (scripts/linux/package.sh writes .SRCINFO
+# beside it in its output, with pkgver and the checksum filled in).
+#
+# Maintainer: TO BE GIVEN <address@example.invalid>
+
+pkgname=bluebox
+# scripts/linux/package.sh sets pkgver from `git describe` (v0.2-638-gdabe1f03
+# becomes 0.2.r638.gdabe1f03; a tag v0.3 alone, 0.3) and the checksum below.
+pkgver=0.2
+pkgrel=1
+pkgdesc='Runs classic Mac applications (68k and PowerPC, System 6 to Mac OS 9.2) as Linux applications'
+arch=('x86_64' 'aarch64')
+url='https://www.zenwheel.com/software/bluebox/'
+# Blue Box is MIT; built into it are FFmpeg's MACE, Sorenson and QDesign
+# decoders (LGPL 2.1+), SGI's GLU tessellator (SGI-B-2.0), the bitmap
+# fonts' faces (Resources/Fonts/README.md: OFL 1.1, CC BY 3.0, CC BY-SA 3.0,
+# the AccuFont licence, ProFont's MIT, ChicagoFLF in the public domain) and
+# the CMU Pronouncing Dictionary's and SCOWL's word lists
+# (Resources/Words/LICENSE.txt).  Every text is installed in
+# /usr/share/licenses/bluebox.
+license=('MIT' 'LGPL-2.1-or-later' 'SGI-B-2.0' 'OFL-1.1' 'CC-BY-3.0' 'CC-BY-SA-3.0'
+         'LicenseRef-AccuFont' 'LicenseRef-CMUdict' 'LicenseRef-SCOWL')
+
+# ---------------------------------------------------------------------------
+# Dependencies: the one place for Arch.  Linked libraries are depends; ones
+# the program opens at run time (dlopen) or runs, optdepends.  The Swift
+# runtime is linked in (--static-swift-stdlib), so Swift is only needed to
+# build.  A library a new part links goes in depends; one it opens itself,
+# in optdepends (and its headers, if any, in makedepends).
+depends=(
+	'glibc'
+	'gcc-libs'       # libstdc++, libgcc_s (the Swift runtime's C++)
+	'icu'            # libicuuc, libicui18n: Unicode properties, collation, text breaks (hostuc.c)
+	'sqlite'         # the catalog (catalog.c)
+	'zlib'           # QuickTime 3's compressed headers, SVQ3
+	'curl'           # libcurl: FoundationNetworking's URLSession (IPP.swift, AirPrint)
+	'gtk4'           # the windowed host and its print dialog (HostGTK)
+	'glib2'          # GTK's GLib, GIO and GObject, linked directly
+	'graphene'       # linked with GTK 4
+	'libglvnd'       # libEGL and libOpenGL: OpenGL, QuickDraw 3D and RAVE (r3d_gl.c)
+	'mesa'           # the EGL driver (and llvmpipe) behind libglvnd
+	'libjpeg-turbo'  # QuickTime's Photo-JPEG and Motion JPEG (hostjpeg.c)
+	'cairo'          # printed pages drawn into PDF
+	'fontconfig'     # the LaserWriter fonts' clones found for printing
+	'libcups'        # jobs sent to the host's printers
+)
+optdepends=(
+	'libpipewire: sound output and input (libpipewire-0.3.so.0, opened when sound is first wanted)'
+	'pipewire: the sound server libpipewire talks to'
+	"speech-dispatcher: the Speech Manager's voices (libspeechd.so.2, opened when a program speaks)"
+	'espeak-ng: a synthesizer for speech-dispatcher'
+	'gsfonts: the URW clones of the LaserWriter 35 fonts (Times, Helvetica...) for printing'
+	'unarchiver: StuffIt, Compact Pro and other archives (unar)'
+	'vlc: QuickTime codecs Blue Box has none of its own for (libvlc)'
+	"cups: the Chooser's host printers (lp, lpstat)"
+)
+# Swift 6.4 or later: AUR's swift-bin (swift.org's toolchain) or anything
+# else that provides "swift".  Headers come with the depends above.
+makedepends=(
+	'swift'
+	'unzip'          # SwiftPM unpacks Sparkle's binary target (macOS-only) even here
+	'libpipewire'    # PipeWire's headers (the library itself is opened at run time)
+)
+# ---------------------------------------------------------------------------
+
+# SwiftPM sets its own flags (makepkg's LTO flags are not for it), and
+# packaging/linux/install.sh strips the debugging information itself, keeping
+# the symbol table that hibernation reads (makepkg's strip would drop it).
+options=('!lto' '!strip' '!debug')
+source=("$pkgname-$pkgver.tar.gz::https://www.zenwheel.com/software/bluebox/$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+	cd "$pkgname-$pkgver"
+	# The package's dependencies (Sparkle, macOS-only, is still fetched:
+	# SwiftPM resolves every platform's).
+	swift package resolve
+}
+
+build() {
+	cd "$pkgname-$pkgver"
+	# BLUEBOX_JOBS: compile jobs (SwiftPM's default is one per CPU).
+	swift build -c release --product bluebox --static-swift-stdlib \
+		${BLUEBOX_JOBS:+-j "$BLUEBOX_JOBS"}
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	sh packaging/linux/install.sh "$pkgdir" "$(swift build -c release --show-bin-path)/bluebox"
+}

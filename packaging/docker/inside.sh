@@ -1,0 +1,246 @@
+#!/bin/sh
+# The container side of scripts/linux/package.sh: run in its build and test
+# images, with the repository read-only at /src and the output folder at
+# /out.  Not for running by hand.
+#
+#   inside.sh arch-build ARCHVER ARCH       makepkg (as the user builder)
+#   inside.sh deb-build ARCHVER DEBVER SUITE  dpkg-buildpackage
+#   inside.sh repo SUITE...                 the apt repository in /out/apt
+#   inside.sh test deb|arch RESULTS         the checks, after the image's install
+
+set -eu
+
+# arch-build: the AUR's files and the package, as an AUR user makes it.
+arch_build() {
+	archver=$1
+	arch=$2
+	mkdir -p ~/work
+	cd ~/work
+	cp /out/aur/bluebox/PKGBUILD .
+	cp "/out/src/bluebox-$archver.tar.gz" .
+	makepkg --printsrcinfo >/out/aur/bluebox/.SRCINFO
+	# swift is in /opt/swift, not a pacman package: no dependency check
+	# (the image has installed the rest from the PKGBUILD's own lists).
+	# (Arch Linux ARM's makepkg.conf makes .pkg.tar.xz; Arch's, .zst.)
+	PKGEXT=.pkg.tar.zst makepkg -f --nodeps --noconfirm
+	cp ./*.pkg.tar.zst "/out/arch/$arch/"
+	for p in ./bluebox-[0-9]*.pkg.tar.zst; do
+		echo "== $p"
+		pacman -Qip "$p"
+		echo "== namcap"
+		namcap "$p" || true
+		echo "== files"
+		pacman -Qlpq "$p"
+	done >"/out/arch/$arch/info.txt" 2>&1
+}
+
+# deb-build: in a fixed place, so that SwiftPM's folder (BLUEBOX_SCRATCH, a
+# volume) serves the next build of the suite too.
+deb_build() {
+	archver=$1
+	debver=$2
+	suite=$3
+	rm -rf /work
+	mkdir -p /work/bluebox
+	cd /work/bluebox
+	tar -xzf "/out/src/bluebox-$archver.tar.gz" --strip-components=1
+	cp -R packaging/debian debian
+	maint=$(sed -n 's/^Maintainer: //p' debian/control)
+	{
+		printf 'bluebox (%s-1~%s) %s; urgency=medium\n\n' "$debver" "$suite" "$suite"
+		printf '  * Built from %s.\n\n' "$archver"
+		printf ' -- %s  %s\n' "$maint" "$(date -R)"
+	} >debian/changelog
+	dpkg-buildpackage -b -us -uc
+	cd /work
+	for f in ./*.deb ./*.ddeb ./*.buildinfo ./*.changes; do
+		if [ -e "$f" ]; then
+			cp "$f" "/out/deb/$suite/"
+		fi
+	done
+	for d in ./bluebox_*.deb; do
+		echo "== $d"
+		dpkg-deb --info "$d"
+		echo "== contents"
+		dpkg-deb --contents "$d"
+		echo "== lintian"
+		lintian --no-tag-display-limit "$d" || true
+	done >"/out/deb/$suite/info-$(dpkg --print-architecture).txt" 2>&1
+}
+
+# repo: pool/main/b/bluebox/ holds every suite's .debs (their versions say
+# their suite, ~noble), dists/SUITE/main/binary-ARCH/Packages(.gz) list a
+# suite's, dists/SUITE/Release sums them; InRelease and Release.gpg sign it
+# with /key.asc's key, or a throwaway one (BLUEBOX_APT_TEST_KEY), or not at all.
+repo() {
+	apt=/out/apt
+	rm -rf "$apt"
+	mkdir -p "$apt/pool/main/b/bluebox"
+	for suite in "$@"; do
+		cp /out/deb/"$suite"/bluebox_*.deb "$apt/pool/main/b/bluebox/"
+	done
+	cd "$apt"
+	apt-ftparchive packages pool/main >/tmp/all-packages
+	for suite in "$@"; do
+		archs=
+		for deb in pool/main/b/bluebox/bluebox_*~"$suite"_*.deb; do
+			a=$(dpkg-deb -f "$deb" Architecture)
+			case " $archs " in
+			*" $a "*) ;;
+			*) archs="$archs $a" ;;
+			esac
+		done
+		archs=${archs# }
+		for a in $archs; do
+			dir=dists/$suite/main/binary-$a
+			mkdir -p "$dir"
+			# The paragraphs whose file is this suite's and architecture's.
+			awk -v want="~${suite}_$a.deb" '
+				BEGIN { RS = ""; ORS = "\n\n" }
+				{
+					n = split($0, line, "\n")
+					for (i = 1; i <= n; i++)
+						if (line[i] ~ /^Filename: / && substr(line[i], length(line[i]) - length(want) + 1) == want)
+							print
+				}' /tmp/all-packages >"$dir/Packages"
+			gzip -9nkf "$dir/Packages"
+		done
+		apt-ftparchive \
+			-o APT::FTPArchive::Release::Origin=BlueBox \
+			-o APT::FTPArchive::Release::Label=BlueBox \
+			-o APT::FTPArchive::Release::Suite="$suite" \
+			-o APT::FTPArchive::Release::Codename="$suite" \
+			-o APT::FTPArchive::Release::Architectures="$archs" \
+			-o APT::FTPArchive::Release::Components=main \
+			-o APT::FTPArchive::Release::Description="Blue Box for $suite" \
+			release "dists/$suite" >/tmp/Release
+		mv /tmp/Release "dists/$suite/Release"
+	done
+	GNUPGHOME=$(mktemp -d)
+	export GNUPGHOME
+	key=
+	if [ -f /key.asc ]; then
+		gpg --batch --import /key.asc
+	elif [ -n "${BLUEBOX_APT_TEST_KEY:-}" ]; then
+		gpg --batch --passphrase '' --quick-gen-key \
+			'Blue Box TEST ONLY (throwaway, never publish)' ed25519 sign 1d
+	fi
+	key=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')
+	if [ -n "$key" ]; then
+		gpg --batch --export "$key" >bluebox-archive-keyring.gpg
+		for suite in "$@"; do
+			gpg --batch --yes -u "$key" --clearsign -o "dists/$suite/InRelease" "dists/$suite/Release"
+			gpg --batch --yes -u "$key" -abs -o "dists/$suite/Release.gpg" "dists/$suite/Release"
+		done
+		signed='Signed-By: /usr/share/keyrings/bluebox-archive-keyring.gpg'
+	else
+		signed='Trusted: yes'
+	fi
+	rm -rf "$GNUPGHOME"
+	# What a user puts in /etc/apt/sources.list.d, with the host's URL (and
+	# the keyring in /usr/share/keyrings).
+	printf '%s\n' 'Types: deb' 'URIs: https://REPOSITORY-HOST/apt' "Suites: $*" \
+		'Components: main' "$signed" >bluebox.sources
+	find . -type f | sort
+}
+
+# test: with no network, after the image installed the package through
+# the system's package manager.  What was installed; its libraries all
+# found; the desktop entry valid; the MIME types known; `bluebox` answering;
+# a program (PROGRAM, if given) run headless and in a window on Xvfb; then
+# the package removed and its files gone.
+fail=0
+check() { # what, command...
+	what=$1
+	shift
+	if "$@"; then
+		echo "ok: $what"
+	else
+		echo "FAILED: $what"
+		fail=1
+	fi
+}
+
+run_test() {
+	kind=$1
+	res=$2
+	mkdir -p "$res"
+	echo "== installed"
+	cat /var/log/bluebox-install.log
+	if [ "$kind" = deb ]; then
+		files=$(dpkg -L bluebox)
+		licences=/usr/share/doc/bluebox/licenses
+	else
+		files=$(pacman -Qlq bluebox)
+		licences=/usr/share/licenses/bluebox
+	fi
+	printf '%s\n' "$files" >"$res/files.txt"
+	ls -l /usr/bin/bluebox
+	ldd /usr/bin/bluebox >"$res/ldd.txt" 2>&1
+	check "every library found" sh -c "! grep -q 'not found' '$res/ldd.txt'"
+	check "desktop entry valid" desktop-file-validate /usr/share/applications/bluebox.desktop
+	check "MIME types registered" grep -qx 'application/x-compactpro' /usr/share/mime/types
+	check "*.cpt is Compact Pro" grep -q 'application/x-compactpro:\*\.cpt' /usr/share/mime/globs2
+	check "icon installed" test -s /usr/share/icons/hicolor/scalable/apps/bluebox.svg
+	check "licences installed" test -d "$licences/Fonts"
+	bluebox >"$res/usage.txt" 2>&1 || true
+	check "bluebox answers (usage)" grep -q 'bluebox run' "$res/usage.txt"
+	if [ -n "${PROGRAM:-}" ]; then
+		# A copy (the corpus is read-only), with its sidecar.
+		HOME=/tmp/home
+		export HOME
+		mkdir -p "$HOME" /tmp/prog
+		name=$(basename "$PROGRAM")
+		cp "$PROGRAM" "/tmp/prog/$name"
+		if [ -f "$(dirname "$PROGRAM")/._$name" ]; then
+			cp "$(dirname "$PROGRAM")/._$name" "/tmp/prog/._$name"
+		fi
+		app=/tmp/prog/$name
+		# It stops at the instruction limit (--max's 50 million), which
+		# is an exit status of 1: what counts is where it stopped.
+		timeout 300 bluebox run "$app" --headless \
+			--keys "wait:40000000,snap:$res/headless.png" >"$res/headless.log" 2>&1 || true
+		check "headless run waits for input" grep -q 'waiting for input' "$res/headless.log"
+		check "headless snapshot" test -s "$res/headless.png"
+		Xvfb :7 -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
+		x=$!
+		sleep 3
+		DISPLAY=:7 bluebox run "$app" >"$res/window.log" 2>&1 &
+		b=$!
+		sleep 20
+		DISPLAY=:7 xwd -root -silent >"$res/window.xwd"
+		check "window run still running" kill -0 "$b"
+		check "window screenshot" test -s "$res/window.xwd"
+		kill "$b" 2>/dev/null || true
+		wait "$b" 2>/dev/null || true
+		kill "$x" 2>/dev/null || true
+	fi
+	echo "== removing"
+	if [ "$kind" = deb ]; then
+		DEBIAN_FRONTEND=noninteractive apt-get purge -y bluebox
+	else
+		# Only the package (-Rns would take shared-mime-info with it,
+		# before its hook could forget our types).
+		pacman -R --noconfirm bluebox
+	fi
+	left=$(printf '%s\n' "$files" | while read -r f; do if [ -f "$f" ] || [ -L "$f" ]; then echo "$f"; fi; done)
+	check "no file left" test -z "$left"
+	if [ -n "$left" ]; then
+		printf '%s\n' "$left"
+	fi
+	check "MIME types gone" sh -c "! grep -qx 'application/x-compactpro' /usr/share/mime/types"
+	return "$fail"
+}
+
+cmd=$1
+shift
+case $cmd in
+arch-build) arch_build "$@" ;;
+deb-build) deb_build "$@" ;;
+repo) repo "$@" ;;
+test) run_test "$@" ;;
+*)
+	echo "inside.sh: unknown command $cmd" >&2
+	exit 2
+	;;
+esac

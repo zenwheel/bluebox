@@ -35,7 +35,7 @@ let appExtension: (swift: [SwiftSetting], linker: [LinkerSetting]) = (
 )
 
 /// GTK 4's headers and libraries for HostGTK, as `pkg-config gtk4 gtk4-unix-print` gives
-/// them on Debian and Ubuntu (either architecture) and Fedora, without the
+/// them on Debian and Ubuntu (either architecture), Fedora and Arch, without the
 /// -pthread SwiftPM warns of when a pkgConfig system library passes it on.
 let gtk4: (cflags: [String], libraries: [String]) = (
     ["/usr/include/gtk-4.0", "/usr/include/gtk-4.0/unix-print", "/usr/include/pango-1.0", "/usr/include/glib-2.0", "/usr/include/harfbuzz",
@@ -43,7 +43,9 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      "/usr/include/graphene-1.0", "/usr/include/fribidi", "/usr/include/libpng16",
      "/usr/lib/aarch64-linux-gnu/glib-2.0/include", "/usr/lib/aarch64-linux-gnu/graphene-1.0/include",
      "/usr/lib/x86_64-linux-gnu/glib-2.0/include", "/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
-     "/usr/lib64/glib-2.0/include", "/usr/lib64/graphene-1.0/include"].flatMap { ["-isystem", $0] },
+     "/usr/lib64/glib-2.0/include", "/usr/lib64/graphene-1.0/include",
+     // Arch Linux (either architecture; packaging/arch/PKGBUILD)
+     "/usr/lib/glib-2.0/include", "/usr/lib/graphene-1.0/include"].flatMap { ["-isystem", $0] },
     ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0", "graphene-1.0"]
 )
 

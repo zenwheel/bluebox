@@ -2892,6 +2892,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/deskacc.c", "saved_kind_port", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/deskacc.c", "scratch", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/deskacc.c", "thunk", 22, 0, 0x0b00428ce407a297 },
+    { "Toolbox/deskacc.c", "undo_sel", 4, 0, 0x0ad6931751ecd147 },
+    { "Toolbox/deskacc.c", "undo_te", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/deskacc.c", "undo_text", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/deskacc.c", "undo_typing", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/devices.c", "notification_procs", 32, 115, 0x2ac76fab13b696c3 },
     { "Toolbox/devices.c", "table_procs", 32, 115, 0x2ac76fab13b696c3 },
     { "Toolbox/dialog.c", "depth_alerts", 1, 0, 0xa6aba2e36699f918 },
@@ -4394,7 +4398,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2127;
+const unsigned hb_nstatics = 2131;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

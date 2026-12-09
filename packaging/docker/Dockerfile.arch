@@ -1,0 +1,43 @@
+# The Arch package's build image (scripts/linux/package.sh arch): Arch
+# Linux (x86_64) or Arch Linux ARM (aarch64), pinned by digest, with
+# base-devel, namcap and the depends and makedepends of
+# packaging/arch/PKGBUILD (the one list; nothing is named twice here),
+# and Swift from swift.org's Ubuntu 24.04 tarball in /opt/swift (as AUR's
+# swift-bin packages it), which stands in for the "swift" makedepend.
+# Built with packaging/ as its context.
+#
+# BASE (package.sh passes it):
+#   aarch64  menci/archlinuxarm@sha256:c5a017e0...  Arch Linux ARM's own root
+#            filesystem as a Docker image (github.com/Menci/docker-archlinuxarm,
+#            rebuilt daily from os.archlinuxarm.org), its linux/arm64 manifest
+#   x86_64   archlinux@sha256:0324bd70...  Docker's official Arch image, linux/amd64
+ARG BASE=archlinux
+FROM ${BASE}
+ARG SWIFT_URL
+
+# pacman's download sandbox (Landlock, as the user alpm) is refused inside
+# a container.
+RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf \
+	&& pacman-key --init \
+	&& (pacman-key --populate archlinuxarm 2>/dev/null || pacman-key --populate archlinux) \
+	&& pacman -Syu --noconfirm --needed base-devel namcap git curl python libedit ncurses \
+		sqlite util-linux-libs libxml2 \
+	&& (pacman -S --noconfirm --needed libxml2-legacy || true) \
+	&& pacman -Scc --noconfirm
+
+RUN mkdir -p /opt/swift \
+	&& curl -fsSL "$SWIFT_URL" | tar -xz -C /opt/swift --strip-components=1 \
+	&& { [ -e /usr/lib/libncurses.so.6 ] || ln -s libncursesw.so.6 /usr/lib/libncurses.so.6; }
+# (Ubuntu's toolchain links libncurses.so.6; Arch has only the wide
+# libncursesw.so.6, whose interface includes the narrow one's.)
+ENV PATH=/opt/swift/usr/bin:$PATH
+
+COPY arch/PKGBUILD /tmp/bluebox/PKGBUILD
+RUN . /tmp/bluebox/PKGBUILD \
+	&& deps=$(printf '%s\n' "${depends[@]}" "${makedepends[@]}" | grep -vx swift) \
+	&& pacman -S --noconfirm --needed $deps \
+	&& pacman -Scc --noconfirm && rm -rf /tmp/bluebox
+
+# makepkg will not run as root.
+RUN useradd -m builder
+USER builder

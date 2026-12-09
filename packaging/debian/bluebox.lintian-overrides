@@ -1,0 +1,3 @@
+# Its debugging information is stripped, its symbol table kept on purpose:
+# hibernation reads the binary's own .symtab (packaging/linux/install.sh).
+bluebox: unstripped-binary-or-object [usr/bin/bluebox]

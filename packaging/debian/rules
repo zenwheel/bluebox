@@ -1,0 +1,38 @@
+#!/usr/bin/make -f
+# Blue Box's Debian build: SwiftPM, not the Makefile (which builds the macOS
+# app), so every dh_auto step is given here.
+#
+# BLUEBOX_SCRATCH, if set, is SwiftPM's build folder (package.sh keeps one
+# in a Docker volume, so a rebuild compiles only what changed); compile
+# jobs follow DEB_BUILD_OPTIONS=parallel=N.
+
+JOBS := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+SWIFTFLAGS := -c release $(if $(BLUEBOX_SCRATCH),--scratch-path $(BLUEBOX_SCRATCH))
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	swift package resolve $(if $(BLUEBOX_SCRATCH),--scratch-path $(BLUEBOX_SCRATCH))
+
+override_dh_auto_build:
+	swift build $(SWIFTFLAGS) --product bluebox --static-swift-stdlib $(if $(JOBS),-j $(JOBS))
+
+# The suite runs in scripts/linux/linux.sh's container (about ten minutes,
+# and some tests need what a package build has not); not at packaging.
+override_dh_auto_test:
+
+override_dh_auto_install:
+	sh packaging/linux/install.sh debian/bluebox \
+		"$$(swift build $(SWIFTFLAGS) --show-bin-path)/bluebox" usr/share/doc/bluebox/licenses
+
+# packaging/linux/install.sh strips the debugging information itself,
+# keeping the symbol table that hibernation reads (dh_strip would drop it;
+# so there is no -dbgsym package).  dwz has nothing left to compress (and
+# does not know clang's DWARF 5 name index, .debug_names).
+override_dh_strip:
+
+override_dh_dwz:
+
+override_dh_auto_clean:
+	rm -rf .build

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- shared-mime-info: the classic Mac files `bluebox run` and `bluebox import`
+     take that freedesktop.org.xml has no name or pattern for.  StuffIt,
+     BinHex, MacBinary and CD images it already knows; here are Compact Pro
+     archives, Disk Copy 4.2 and HFS disk images, and the extensions classic
+     files carried in their names (.sea, .macbin, .toast).  Installed as
+     /usr/share/mime/packages/bluebox.xml. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-compactpro">
+    <comment>Compact Pro archive</comment>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.cpt"/>
+  </mime-type>
+  <mime-type type="application/x-dc42-floppy-image">
+    <comment>Disk Copy 4.2 disk image</comment>
+    <generic-icon name="media-floppy"/>
+    <glob pattern="*.dc42"/>
+    <glob pattern="*.image"/>
+    <glob pattern="*.dsk" weight="40"/>
+  </mime-type>
+  <mime-type type="application/x-hfs-disk-image">
+    <comment>Mac OS (HFS) disk image</comment>
+    <generic-icon name="media-optical"/>
+    <!-- The master directory block's signature, "BD", 1024 bytes in. -->
+    <magic priority="40">
+      <match type="string" value="BD" offset="1024"/>
+    </magic>
+    <glob pattern="*.hfs"/>
+    <glob pattern="*.toast"/>
+  </mime-type>
+  <!-- Self-extracting StuffIt archives, and MacBinary by its own extension. -->
+  <mime-type type="application/x-stuffit">
+    <glob pattern="*.sea"/>
+  </mime-type>
+  <mime-type type="application/x-macbinary">
+    <glob pattern="*.macbin"/>
+  </mime-type>
+</mime-info>

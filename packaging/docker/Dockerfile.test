@@ -1,0 +1,47 @@
+# A clean system with the package installed as a user would install it
+# (scripts/linux/package.sh test-deb / test-arch): the base image, then the
+# package from the output folder (this image's context) through the
+# system's own package manager, which fetches its dependencies, then the
+# tools the checks use (desktop-file-validate, an X server in memory and
+# xwd).  The checks themselves run in it with no network.
+#
+#   KIND=deb   BASE ubuntu:24.04 or debian:trixie, SUITE its codename: the
+#              apt repository in apt/ (signed or not), added as a source.
+#   KIND=arch  BASE the build image's base, ARCH x86_64 or aarch64:
+#              arch/ARCH/bluebox-VERSION-ARCH.pkg.tar.zst,
+#              installed with pacman -U.
+ARG BASE=ubuntu:24.04
+FROM ${BASE}
+ARG KIND
+ARG SUITE
+ARG ARCH
+
+COPY . /srv/bluebox-out
+RUN set -e; \
+	if [ "$KIND" = deb ]; then \
+		repo=/srv/bluebox-out/apt; \
+		if [ -f "$repo/dists/$SUITE/InRelease" ]; then \
+			signed="Signed-By: $repo/bluebox-archive-keyring.gpg"; \
+		else \
+			signed="Trusted: yes"; \
+		fi; \
+		printf '%s\n' "Types: deb" "URIs: file:$repo" "Suites: $SUITE" "Components: main" "$signed" \
+			>/etc/apt/sources.list.d/bluebox.sources; \
+		apt-get update; \
+		log=/var/log/bluebox-install.log; \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y bluebox >$log 2>&1 || { cat $log; exit 1; }; \
+		cat $log; \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+			desktop-file-utils xvfb xauth x11-apps; \
+		rm -rf /var/lib/apt/lists/*; \
+	else \
+		sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
+		pacman-key --init; \
+		(pacman-key --populate archlinuxarm 2>/dev/null || pacman-key --populate archlinux); \
+		pacman -Syu --noconfirm; \
+		log=/var/log/bluebox-install.log; \
+		pacman -U --noconfirm /srv/bluebox-out/arch/$ARCH/bluebox-[0-9]*.pkg.tar.zst >$log 2>&1 || { cat $log; exit 1; }; \
+		cat $log; \
+		pacman -S --noconfirm --needed desktop-file-utils xorg-server-xvfb xorg-xauth xorg-xwd; \
+		pacman -Scc --noconfirm; \
+	fi

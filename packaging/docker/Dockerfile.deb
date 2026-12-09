@@ -1,0 +1,23 @@
+# The Debian/Ubuntu package's build image (scripts/linux/package.sh deb):
+# Swift's official image for the suite, pinned to the release the macOS
+# build uses, with dpkg's tools and the Build-Depends of
+# packaging/debian/control (the one list; nothing is named twice here).
+# Built with packaging/ as its context.
+ARG SUITE=noble
+FROM swift:6.4.2-${SUITE}
+
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		dpkg-dev \
+		debhelper \
+		fakeroot \
+		file \
+		apt-utils \
+		gnupg \
+		lintian \
+	&& rm -rf /var/lib/apt/lists/*
+
+COPY debian/control /tmp/bluebox/debian/control
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get build-dep -y --no-install-recommends /tmp/bluebox \
+	&& rm -rf /var/lib/apt/lists/* /tmp/bluebox

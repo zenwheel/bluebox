@@ -1,0 +1,100 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Blue Box
+Source: https://www.zenwheel.com/software/bluebox/
+Comment: The full text of every licence below is installed in
+ /usr/share/doc/bluebox/licenses, with the fonts' sources and readmes
+ (Fonts/README.md there says which face is under which licence).
+
+Files: *
+Copyright: 2026 Scott Jann
+License: MIT
+
+Files: Sources/MACE/* Sources/FFDecoders/*
+Copyright: the FFmpeg developers
+License: LGPL-2.1+
+Comment: From FFmpeg n7.1 (MACE, Sorenson Video 1 and 3, QDesign Music 1
+ and 2 decoders). On Debian systems the licence is in
+ /usr/share/common-licenses/LGPL-2.1.
+
+Files: Sources/GLUTess/*
+Copyright: 1991-2000 Silicon Graphics, Inc.
+License: SGI-B-2.0
+Comment: The full text is licenses/GLUTess-LICENSE.FreeB.
+
+Files: Resources/Fonts/*
+Copyright: Robin Casady (ChicagoFLF, public domain);
+ 2014 Gareth Redman, Carl Osterwald, Stephen C. Gilardi, Andrew Welch (ProFont);
+ Kelsey Higham (Geneva 9, Geneva 9.1); uniqueidentity (bmpGeneva12);
+ Jeremy Sachs (Charcoal 12); Arts Management Systems Ltd. (AccuFonts);
+ 2026 Ben Letchford (Systemless)
+License: OFL-1.1 and CC-BY-3.0 and CC-BY-SA-3.0 and MIT and public-domain and AccuFont
+Comment: Bitmap look-alikes of the classic fonts, built into the program.
+ The full texts are in licenses/Fonts.
+
+Files: Resources/Words/*
+Copyright: 1993-2015 Carnegie Mellon University (CMU Pronouncing Dictionary);
+ 2000-2018 Kevin Atkinson and others (SCOWL)
+License: CMUdict and SCOWL
+Comment: Word lists built into the program's phoneme-to-word table. The
+ full texts are licenses/Words-LICENSE.txt.
+
+License: MIT
+ Permission is hereby granted, free of charge, to any person obtaining a
+ copy of this software and associated documentation files (the "Software"),
+ to deal in the Software without restriction, including without limitation
+ the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ and/or sell copies of the Software, and to permit persons to whom the
+ Software is furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ DEALINGS IN THE SOFTWARE.
+
+License: LGPL-2.1+
+ This library is free software; you can redistribute it and/or modify it
+ under the terms of the GNU Lesser General Public License as published by
+ the Free Software Foundation; either version 2.1 of the License, or (at
+ your option) any later version.
+ .
+ On Debian systems, the complete text of the GNU Lesser General Public
+ License version 2.1 can be found in /usr/share/common-licenses/LGPL-2.1.
+
+License: SGI-B-2.0
+ SGI Free Software License B, version 2.0; the full text is in
+ /usr/share/doc/bluebox/licenses/GLUTess-LICENSE.FreeB.
+
+License: OFL-1.1
+ SIL Open Font License 1.1; the full text is in
+ /usr/share/doc/bluebox/licenses/Fonts/systemless/OFL.txt.
+
+License: CC-BY-3.0
+ Creative Commons Attribution 3.0; see
+ /usr/share/doc/bluebox/licenses/Fonts/geneva9/.
+
+License: CC-BY-SA-3.0
+ Creative Commons Attribution-ShareAlike 3.0; see
+ /usr/share/doc/bluebox/licenses/Fonts/geneva12/ and Fonts/charcoal12/.
+
+License: public-domain
+ ChicagoFLF was placed in the public domain by its author; see
+ /usr/share/doc/bluebox/licenses/Fonts/chicagoflf/README.md.
+
+License: AccuFont
+ The fonts are derived from fonts copyright Arts Management Systems, Ltd.;
+ their use in derivative software products is allowed. The full text is in
+ /usr/share/doc/bluebox/licenses/Fonts/accufonts/AccuFontLicense.txt.
+
+License: CMUdict
+ BSD-style; the full text is in
+ /usr/share/doc/bluebox/licenses/Words-LICENSE.txt.
+
+License: SCOWL
+ Permissive, as SCOWL's copyright file gives it; the full text is in
+ /usr/share/doc/bluebox/licenses/Words-LICENSE.txt.
