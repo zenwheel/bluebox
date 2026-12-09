@@ -16,11 +16,17 @@
 #               build/packages; the repository is
 #               signed with BLUEBOX_APT_KEY (an armoured secret key file) when
 #               it is set in the environment, unsigned otherwise
+#   make publish-packages [SITE=folder]
+#               copy what make packages built (the source tarball, apt/ and
+#               arch/) into the site's folder for www.zenwheel.com/software/
+#               bluebox (default ~/Developer/zenwheel-site/static/software/
+#               bluebox); then deploy the site.  The repository must be signed.
 
-.PHONY: all test clean release packages
+.PHONY: all test clean release packages publish-packages
 
 SUITES = noble trixie
 ARCH = arm64 amd64
+SITE = $(HOME)/Developer/zenwheel-site/static/software/bluebox
 
 all:
 	sh scripts/make-app.sh
@@ -46,3 +52,6 @@ packages:
 		BLUEBOX_PKG_ARCH=$$a sh scripts/linux/package.sh deb $(SUITES) || exit 1; \
 	done
 	sh scripts/linux/package.sh repo $(SUITES)
+
+publish-packages:
+	sh scripts/linux/package.sh publish "$(SITE)"

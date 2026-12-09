@@ -12,6 +12,7 @@
 #   sh scripts/linux/package.sh test-arch        install, run, remove in a clean Arch container
 #   sh scripts/linux/package.sh test-deb [SUITE...]  the same from the repository, clean Debian/Ubuntu
 #   sh scripts/linux/package.sh all [SUITE...]   tarball, arch, deb, repo and both tests
+#   sh scripts/linux/package.sh publish DIR      copy what is built into a web folder (below)
 #
 # Suites: noble (Ubuntu 24.04) and trixie (Debian 13), each built with
 # swift:6.4.2-SUITE; a .deb is for the suite it was built on (its ICU and
@@ -37,6 +38,8 @@
 #   BLUEBOX_APT_KEY     an armoured secret key file to sign the repository
 #                       with (InRelease, Release.gpg); its public half is
 #                       written as apt/bluebox-archive-keyring.gpg
+#   BLUEBOX_APT_URL     where the repository is served, for its sources files
+#                       (default https://www.zenwheel.com/software/bluebox/apt)
 #   BLUEBOX_APT_TEST_KEY=1  sign with a throwaway key made in the container
 #                       instead, for trying the signed repository; never publish it
 #                       (neither set: the repository is unsigned, [trusted=yes])
@@ -44,6 +47,12 @@
 #   BLUEBOX_PKG_PROGRAM a classic program (a folder or file under the corpus or
 #                       BLUEBOX_PKG_PROGRAMS) the tests run headless and in a window
 #   BLUEBOX_PKG_PROGRAMS a folder mounted read-only at /programs in the tests
+#
+# publish DIR copies into DIR, the folder served as the PKGBUILD's url and
+# BLUEBOX_APT_URL's parent (the site's static/software/bluebox): the source
+# tarball, which the PKGBUILD downloads; apt/ (pool/ added to, dists/ and
+# the sources files replaced); and arch/, the Arch packages.  It refuses an
+# unsigned repository unless BLUEBOX_PUBLISH_UNSIGNED=1.
 #
 # Building fetches what it needs (images, packages, Swift, SwiftPM's
 # dependencies); the tests' checks run with no network.  Nothing is uploaded.
@@ -56,6 +65,7 @@ out=${BLUEBOX_PKG_OUT:-$repo/build/packages}
 prefix=${BLUEBOX_PKG_PREFIX:-bluebox-pkg}
 jobs=${BLUEBOX_LINUX_JOBS:-4}
 corpus=${BLUEBOX_CORPUS:-$HOME/VAM/corpus}
+apturl=${BLUEBOX_APT_URL:-https://www.zenwheel.com/software/bluebox/apt}
 
 # Swift for the Arch image: swift.org's Ubuntu 24.04 tarball of the release
 # the other builds use.
@@ -231,7 +241,7 @@ build_repo() {
 		echo "package.sh: no .debs in $out/deb: run package.sh deb first" >&2
 		exit 1
 	fi
-	runopts="-e BLUEBOX_APT_TEST_KEY=${BLUEBOX_APT_TEST_KEY:-}"
+	runopts="-e BLUEBOX_APT_TEST_KEY=${BLUEBOX_APT_TEST_KEY:-} -e BLUEBOX_APT_URL=$apturl"
 	if [ -n "${BLUEBOX_APT_KEY:-}" ]; then
 		key=$(cd "$(dirname "$BLUEBOX_APT_KEY")" && pwd)/$(basename "$BLUEBOX_APT_KEY")
 		runopts="$runopts -v $key:/key.asc:ro"
@@ -279,6 +289,48 @@ test_deb() {
 	done
 }
 
+# publish DIR: what is built, into the web folder DIR.
+publish() {
+	dir=${1:-}
+	if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+		echo "package.sh: publish needs the folder the site serves the packages from" >&2
+		exit 2
+	fi
+	# The tarball the built PKGBUILD downloads, whatever the commit now is.
+	pkgbuild=$out/aur/bluebox/PKGBUILD
+	built=$(sed -n 's/^pkgver=//p' "$pkgbuild" 2>/dev/null || true)
+	tarball=$out/src/bluebox-$built.tar.gz
+	if [ -z "$built" ] || [ ! -f "$tarball" ] || [ ! -d "$out/apt/dists" ]; then
+		echo "package.sh: build first (make packages): no $pkgbuild, its tarball or $out/apt" >&2
+		exit 1
+	fi
+	for rel in "$out"/apt/dists/*/Release; do
+		if [ ! -f "${rel%/Release}/InRelease" ] && [ -z "${BLUEBOX_PUBLISH_UNSIGNED:-}" ]; then
+			echo "package.sh: $out/apt is not signed (build with BLUEBOX_APT_KEY; BLUEBOX_PUBLISH_UNSIGNED=1 publishes it anyway)" >&2
+			exit 1
+		fi
+	done
+	if grep -q 'REPOSITORY-HOST' "$out"/apt/*.sources 2>/dev/null; then
+		echo "package.sh: $out/apt's sources files have no host: run package.sh repo again" >&2
+		exit 1
+	fi
+	cp "$tarball" "$dir/"
+	mkdir -p "$dir/apt/pool" "$dir/arch"
+	cp -R "$out/apt/pool/." "$dir/apt/pool/"
+	rm -rf "$dir/apt/dists"
+	cp -R "$out/apt/dists" "$dir/apt/dists"
+	rm -f "$dir"/apt/*.sources "$dir/apt/bluebox-archive-keyring.gpg"
+	for f in "$out"/apt/*.sources "$out/apt/bluebox-archive-keyring.gpg"; do
+		if [ -f "$f" ]; then cp "$f" "$dir/apt/"; fi
+	done
+	for f in "$out"/arch/*/*.pkg.tar.zst; do
+		if [ -f "$f" ]; then cp "$f" "$dir/arch/"; fi
+	done
+	cp "$pkgbuild" "$dir/arch/PKGBUILD"
+	echo "published into $dir:"
+	(cd "$dir" && find "$(basename "$tarball")" apt arch -type f | sort)
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
@@ -313,6 +365,9 @@ all)
 	build_repo "$@"
 	test_arch
 	test_deb "$@"
+	;;
+publish)
+	publish "$@"
 	;;
 *)
 	sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2

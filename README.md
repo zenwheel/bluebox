@@ -311,23 +311,57 @@ BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages
 
 `build/packages/apt` then has `dists/SUITE/InRelease` and `Release.gpg`,
 the public key as `bluebox-archive-keyring.gpg`, and a
-`bluebox-SUITE.sources` for each suite that says `Signed-By:` that keyring.
-Publish the whole `apt` folder as it is on any web server.
+`bluebox-SUITE.sources` for each suite that says `Signed-By:` that keyring
+and names `BLUEBOX_APT_URL` (default
+`https://www.zenwheel.com/software/bluebox/apt`).
+
+##### Publishing on the web site
+
+The packages go beside the appcast, in the site's
+`static/software/bluebox`: the source tarball there (the PKGBUILD's
+`source=` downloads it from that folder), the repository in `apt/` and the
+Arch packages in `arch/`. `make publish-packages` copies them in, adding to
+`apt/pool` and replacing the repository's indexes, and refuses a repository
+that isn't signed; then deploy the site as for a release:
+
+```sh
+BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages
+make publish-packages            # SITE=... for a site checkout elsewhere
+(cd ~/Developer/zenwheel-site && ./deploy.sh)
+```
+
+The Arch packages are over Cloudflare Pages' 25 MiB limit, so `deploy.sh`
+puts them in R2 like the larger zips; the `.deb`s are under it. Old `.deb`s
+stay in `apt/pool` (apt never asks for them); delete them there when you
+like.
 
 ##### Installing from the repository
 
 On the Debian or Ubuntu machine, fetch the public key and the sources file
 for its release (`noble` for Ubuntu 24.04, `trixie` for Debian 13; each
-release has its own build, so use only its own), with `URIs:` naming where
-the repository is:
+release has its own build, so use only its own):
 
 ```sh
-curl -fsSLO https://HOST/apt/bluebox-archive-keyring.gpg
+curl -fsSLO https://www.zenwheel.com/software/bluebox/apt/bluebox-archive-keyring.gpg
 gpg --show-keys bluebox-archive-keyring.gpg     # the fingerprint should be the one noted above
 sudo install -m 644 bluebox-archive-keyring.gpg /usr/share/keyrings/
-curl -fsSL https://HOST/apt/bluebox-noble.sources | sed 's|https://REPOSITORY-HOST/apt|https://HOST/apt|' \
-	| sudo tee /etc/apt/sources.list.d/bluebox.sources
+sudo curl -fsSL -o /etc/apt/sources.list.d/bluebox.sources \
+	https://www.zenwheel.com/software/bluebox/apt/bluebox-noble.sources
 sudo apt update && sudo apt install bluebox
+```
+
+On Arch, either build it as the AUR does, from the published PKGBUILD:
+
+```sh
+mkdir bluebox && cd bluebox
+curl -fsSLO https://www.zenwheel.com/software/bluebox/arch/PKGBUILD
+makepkg -si
+```
+
+or install a built package (`x86_64` or `aarch64`):
+
+```sh
+sudo pacman -U https://www.zenwheel.com/software/bluebox/arch/bluebox-VERSION-1-x86_64.pkg.tar.zst
 ```
 
 `apt update` refuses the repository if its signature doesn't match the key
