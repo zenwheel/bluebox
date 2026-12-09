@@ -224,6 +224,7 @@ extension BlueBox {
             #expect(passes(sdk_test_debugger_break()))
         }
 
+        #if canImport(AppKit) // the page goes to PDF through the host's renderer (CoreGraphics; cairo on Linux later)
         /// A whole application by BBRun: its Apple event handlers given Open
         /// Documents (--open) and Print Documents (--print), the page printed
         /// to a PDF file (--print-to, the host's renderer), AESend to itself
@@ -238,6 +239,7 @@ extension BlueBox {
                 return (try? data.write(to: URL(fileURLWithPath: String(cString: path)))) != nil ? 1 : 0
             }))
         }
+        #endif
 
         /// The program's pointers and handles are host memory: more than
         /// 4 GB in one block, and handles that keep their meaning.

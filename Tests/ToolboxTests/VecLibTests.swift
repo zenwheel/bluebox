@@ -1,3 +1,4 @@
+#if canImport(Accelerate) // the host framework it checks against or builds its data with
 import Accelerate
 import CCore
 import CPUPPC
@@ -831,3 +832,4 @@ extension BlueBox {
         }
     }
 }
+#endif

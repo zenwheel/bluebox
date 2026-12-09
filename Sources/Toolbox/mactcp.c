@@ -20,6 +20,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -382,8 +383,12 @@ static int16_t step_open(op *o, mstream *m)
             if (m->fd < 0)
                 return insufficientResources;
             set_nonblocking(m->fd);
+#ifdef SO_NOSIGPIPE
             int one = 1;
             setsockopt(m->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+            signal(SIGPIPE, SIG_IGN); /* Linux has no such setting per socket */
+#endif
             uint16_t lport = rd16(p + TCPOpenPB_localPort_off);
             if (lport) {
                 struct sockaddr_in la = inet(0, lport);
@@ -467,8 +472,12 @@ static int16_t step_open(op *o, mstream *m)
         close_fd(&m->lfd);
         m->fd = fd;
         set_nonblocking(m->fd);
+#ifdef SO_NOSIGPIPE
         int one = 1;
         setsockopt(m->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+        signal(SIGPIPE, SIG_IGN); /* Linux has no such setting per socket */
+#endif
         m->rhost = ntohl(ra.sin_addr.s_addr);
         m->rport = ntohs(ra.sin_port);
     }

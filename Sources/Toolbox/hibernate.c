@@ -4295,6 +4295,15 @@ static void check_one(void *vctx, const char *file, const char *name, uintptr_t 
         fprintf(c->out, "hibernate map: %s: %s is saved but not in the map\n", file, name);
 }
 
+bool hb_available(void)
+{
+#if defined(__APPLE__)
+    return true;
+#else
+    return false;
+#endif
+}
+
 int hb_check_map(FILE *out)
 {
     char err[256];

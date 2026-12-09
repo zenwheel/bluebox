@@ -295,6 +295,7 @@ extension BlueBox {
             #expect(Chooser.printed?.printer == "Other_One")
         }
 
+        #if canImport(CoreGraphics) // AirPrint's pages are CoreGraphics PDFs (and its test server is with them)
         /// The AirPrint device lists the printers Bonjour found (a list
         /// standing for the network); choosing one keeps "airprint:NAME",
         /// its Setup sets two-sided, and the Printing Manager's pages go to
@@ -354,6 +355,7 @@ extension BlueBox {
             #expect(job.data.starts(with: Data("%PDF".utf8)))
             #expect(job["sides"]?.values.first?.string == "two-sided-long-edge")
         }
+        #endif
 
         /// Save as PDF: the pages go to the PDF folder the settings name.
         @Test func savingAsPDF() {

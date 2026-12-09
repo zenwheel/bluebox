@@ -1,5 +1,7 @@
 import CCore
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import Testing
 import Toolbox
@@ -230,7 +232,7 @@ extension BlueBox {
             if getifaddrs(&list) == 0 {
                 var p = list
                 while let i = p {
-                    if let m = i.pointee.ifa_netmask, i.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_INET) {
+                    if let m = i.pointee.ifa_netmask, i.pointee.ifa_addr?.pointee.sa_family == sa_family_t(AF_INET) {
                         hostMasks.append(m.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) })
                     }
                     p = i.pointee.ifa_next

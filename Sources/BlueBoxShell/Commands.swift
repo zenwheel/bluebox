@@ -852,7 +852,7 @@ func startDebuggerScript(_ parts: [String], setMode: Bool) {
     if setMode { machine_set_debugger(Int32(DEBUGGER_STOP)) }
     machine_debug_attach({ _, event, text in
         guard event == Int32(MACHINE_DEBUG_OUTPUT), let text else { return }
-        fputs(text, stdout)
+        fputs(text, bb_stdout())
     }, nil, false)
     machine_debug_script(parts.joined(separator: "\n"))
     machine_debug_break()
@@ -862,7 +862,7 @@ func startDebuggerScript(_ parts: [String], setMode: Bool) {
 /// starts stopped at its first instruction for it.
 func startGDBStub(_ port: Int32) {
     print("gdb: waiting for a debugger on 127.0.0.1:\(port) (lldb: gdb-remote \(port))")
-    fflush(stdout)
+    fflush(bb_stdout())
     var err = [CChar](repeating: 0, count: 256)
     guard machine_gdb_listen(port, true, &err, err.count) else { fail("--gdb: \(str(err))") }
     print("gdb: attached")
@@ -2070,7 +2070,7 @@ func relaunchAtWantedDepth() {
     }
     print("relaunch: \(name) asked for depth \(depth)"
           + (save ? " (now its setting)" : "; to keep it: \(optionCommand(app: app, option: "depth", value: String(depth)))"))
-    fflush(stdout)
+    fflush(bb_stdout())
     Registration.current?.end() // entered again by the run it becomes
     // --depth also keeps the second run from asking again.
     let args = [me] + CommandLine.arguments.dropFirst() + ["--depth", String(depth)]

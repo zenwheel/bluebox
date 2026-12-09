@@ -459,6 +459,11 @@ static int app_main(int argc, char **argv)
 }
 
 
+/* The test's renderer, called as the SDK's (whose Boolean is bool off
+ * Darwin). */
+static unsigned char (*test_pdf)(const void *job, const char *path);
+static Boolean pdf_host(const void *job, const char *path) { return test_pdf(job, path) != 0; }
+
 const char *sdk_test_application(const char *dir, unsigned char (*pdf)(const void *job, const char *path))
 {
     memset(&app, 0, sizeof app);
@@ -475,7 +480,8 @@ const char *sdk_test_application(const char *dir, unsigned char (*pdf)(const voi
     CHECK(f);
     fputs("Figures", f);
     fclose(f);
-    BBSetPrintToFileHost(pdf);
+    test_pdf = pdf;
+    BBSetPrintToFileHost(pdf_host);
     char *argv[] = { "NativeApp", "--headless", "--instructions", "200000000", "--open", doc, "--print", printed,
                      "--print-to", out, NULL };
     int result = BBRun(10, argv, app_main);

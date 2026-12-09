@@ -1,5 +1,7 @@
 import CCore
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import Testing
 import Toolbox

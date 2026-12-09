@@ -7,7 +7,7 @@ import Toolbox
 
 extension BlueBox {
     /// The Language Analysis Manager on the host's word breaker and the Dictionary Manager's files.
-    @Suite struct CarbonLanguageAnalysis {
+    @Suite(.hostTextServices) struct CarbonLanguageAnalysis {
         func pstr(_ s: String) -> UInt32 { svcPStr(s) }
 
         func environment() -> UInt32 {
@@ -75,7 +75,7 @@ extension BlueBox {
             var at: UInt32 = 0
             for m in ms { #expect(m.0 == at && m.1 > 0); at += m.1 }
             #expect(at == n * 2)
-            #expect(ms.last!.2 == 0xA110) // 。 is a kuten
+            #expect(ms.last?.2 == 0xA110) // 。 is a kuten
             #expect(ms.allSatisfy { $0.3 == 0 }) // none from a dictionary
             // Latin text and numbers are told apart
             let (t2, n2) = svcUTF16("ABC 123")
@@ -180,7 +180,7 @@ extension BlueBox {
                 joined += svcBytes(rd32(rec + 4), Int(rd32(rec)))
             }
             #expect(joined == sjis)
-            #expect(rd32(buf + 12 + 20 * (count - 1) + 16) == 0xA110)
+            #expect(count > 0 && rd32(buf + 12 + 20 * (count - 1) + 16) == 0xA110)
             // Without the end flag the last word waits for more text
             #expect(svcCall("LATextToMorphemes", rd32(ctx), sjisEncoding, UInt32(sjis.count), src, 1024, 0, 0, accepted, buf) == 0)
             #expect(rd32(buf) == count - 1 && rd32(accepted) == UInt32(sjis.count) - 2)

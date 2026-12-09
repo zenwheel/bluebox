@@ -310,7 +310,7 @@ static void cdev_host_native(cpu68k *c, uint16_t tw)
             cpu_halt(c, "ExitToShell (the cdev failed: %d)", (int)value);
             break;
         }
-        bool got = tb_WaitNextEvent(0xFFFF & ~0x0400, evt, 6, 0) != 0;
+        bool got = tb_WaitNextEvent((int16_t)(0xFFFF & ~0x0400), evt, 6, 0) != 0;
         int what = got ? (int16_t)rd16(evt) : nullEvent;
         if (what == nullEvent) {
             value = cdev_call(entry, rn, nulDev, 0, CP_ITEMS, evt, value, dlg);

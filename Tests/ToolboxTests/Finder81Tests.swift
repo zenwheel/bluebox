@@ -55,7 +55,7 @@ extension BlueBox {
             env["BLUEBOX_LIBRARY"] = s.home + "/Library"
             env.removeValue(forKey: "BLUEBOX_HEADLESS_LAUNCH")
             p.environment = env
-            FileManager.default.createFile(atPath: out, contents: nil)
+            _ = FileManager.default.createFile(atPath: out, contents: nil)
             let h = FileHandle(forWritingAtPath: out)
             p.standardOutput = h
             p.standardError = h
@@ -198,7 +198,7 @@ extension BlueBox {
             launchTestApp()
             machine_set_script_dialog_handler(nil, nil)
             func run(_ source: String) -> String {
-                let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
                 var id: UInt32 = 0
                 let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
                 if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }

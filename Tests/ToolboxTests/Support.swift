@@ -1,4 +1,5 @@
 import CCore
+import ClassicFiles
 import CPU68K
 import Foundation
 import ForkStore
@@ -41,6 +42,24 @@ struct TrackedBlocksTrait: SuiteTrait, TestTrait, TestScoping {
 extension Trait where Self == TrackedBlocksTrait {
     static var trackedBlocks: Self { TrackedBlocksTrait(alone: false) }
     static var snapshots: Self { TrackedBlocksTrait(alone: true) }
+}
+
+/// Hibernating reads the binary's own state sections and symbols, which only
+/// the Mach-O reader does yet: elsewhere (Linux, until its ELF reader) the
+/// suites that hibernate are skipped.
+extension Trait where Self == ConditionTrait {
+    static var hibernates: Self { .enabled(if: hb_available(), "this host has no reader for its binary yet") }
+
+    /// The host's text services (hostuc.c, hosttext.c: locales, collation,
+    /// text breaks, morphemes) are Core Foundation's; elsewhere (Linux, until
+    /// ICU stands in) the tests of them are skipped.
+    static var hostTextServices: Self {
+        #if canImport(Darwin)
+        .enabled(if: true)
+        #else
+        .disabled("this host has no text services yet")
+        #endif
+    }
 }
 
 /// Shared by any number, or held alone; taken in the order asked for (a
@@ -254,7 +273,12 @@ private func removeAllTestTemp() {
         while let e = readdir(d) {
             let name = withUnsafePointer(to: &e.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: 1024) { String(cString: $0) } }
             if name == prefix || name.hasPrefix(prefix + "-") {
+                #if canImport(Darwin)
                 nftw(String(cString: base) + "/" + name, { p, _, _, _ in remove(p) }, 32, FTW_DEPTH | FTW_PHYS)
+                #else
+                // Glibc's module leaves nftw out (an XSI call).
+                try? FileManager.default.removeItem(atPath: String(cString: base) + "/" + name)
+                #endif
             }
         }
         closedir(d)
@@ -302,8 +326,8 @@ func launchTestApp(_ extra: [TestResource] = [], sizeFlags: UInt16 = 0, document
     if relative {
         // Launched by its name from its own folder, as from a shell there.
         let cwd = FileManager.default.currentDirectoryPath
-        FileManager.default.changeCurrentDirectoryPath(dir.path)
-        defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
+        _ = FileManager.default.changeCurrentDirectoryPath(dir.path)
+        defer { _ = FileManager.default.changeCurrentDirectoryPath(cwd) }
         #expect(machine_launch(name, &err, err.count))
     } else {
         #expect(machine_launch(path, &err, err.count))
@@ -344,4 +368,27 @@ func ownSocketFolder() -> String? {
     let folder = String(cString: aem_socket_folder())
     let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
     return names.contains { $0.hasPrefix("\(getpid()).") } ? folder : nil
+}
+
+/// The package's folder.
+func repositoryRoot() -> String {
+    URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+}
+
+/// The bluebox program `swift build` made (beside the tests first, else debug, else release).
+func blueboxExecutable() -> String? {
+    let root = repositoryRoot()
+    // Beside the tests' own program first: a build kept elsewhere
+    // (--scratch-path, as scripts/linux/linux.sh keeps it) has its products
+    // together, and the checkout's own .build may be another platform's.
+    let beside = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().path + "/bluebox"
+    return [beside, root + "/.build/debug/bluebox", root + "/.build/release/bluebox"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+}
+
+/// MacRoman by Blue Box's own table (ClassicFiles): Foundation's
+/// .macOSRoman is another encoding off Darwin.
+extension String {
+    var macRomanData: Data? { Data(macRomanBytes(self, max: .max)) }
+    init?<C: Collection>(macRoman bytes: C) where C.Element == UInt8 { self = macRomanText(bytes) }
 }

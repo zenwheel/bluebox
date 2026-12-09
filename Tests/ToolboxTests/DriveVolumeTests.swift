@@ -352,7 +352,7 @@ extension BlueBox.DriveVolumes {
             var png: UnsafeMutablePointer<UInt8>?
             var len = 0
             if machine_screen_thumbnail(1024, &png, &len), let png {
-                FileManager.default.createFile(atPath: snaps + "/" + name, contents: Data(bytes: png, count: len))
+                _ = FileManager.default.createFile(atPath: snaps + "/" + name, contents: Data(bytes: png, count: len))
                 free(png)
             }
         }

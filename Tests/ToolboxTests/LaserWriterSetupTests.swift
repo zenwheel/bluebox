@@ -43,9 +43,9 @@ func installPPDs() -> String {
     var dir = [CChar](repeating: 0, count: 1024)
     #expect(lw_ppd_folder(&dir, dir.count))
     let folder = String(cString: dir)
-    FileManager.default.createFile(atPath: folder + "/Test LW PPD", contents: Data(testPPD.utf8))
+    _ = FileManager.default.createFile(atPath: folder + "/Test LW PPD", contents: Data(testPPD.utf8))
     let other = testPPD.replacingOccurrences(of: "(Test LW)", with: "(Other LW)")
-    FileManager.default.createFile(atPath: folder + "/Other LW PPD", contents: Data(other.utf8))
+    _ = FileManager.default.createFile(atPath: folder + "/Other LW PPD", contents: Data(other.utf8))
     return folder
 }
 
@@ -77,7 +77,7 @@ extension BlueBox {
         func load(_ text: String) -> UnsafeMutablePointer<ppd_file> {
             let p = UnsafeMutablePointer<ppd_file>.allocate(capacity: 1)
             let path = tempDir().appendingPathComponent("ppd-\(UUID().uuidString)").path
-            FileManager.default.createFile(atPath: path, contents: Data(text.utf8))
+            _ = FileManager.default.createFile(atPath: path, contents: Data(text.utf8))
             #expect(ppd_load(path, p))
             return p
         }
@@ -383,7 +383,7 @@ extension BlueBox {
         func colorLaserWriter(color: Bool = true) -> String {
             let folder = installPPDs()
             let ppd = testPPD.replacingOccurrences(of: "*ColorDevice: False", with: "*ColorDevice: \(color ? "True" : "False")")
-            FileManager.default.createFile(atPath: folder + "/Color LW PPD", contents: Data(ppd.utf8))
+            _ = FileManager.default.createFile(atPath: folder + "/Color LW PPD", contents: Data(ppd.utf8))
             var c = lw_config()
             withUnsafeMutableBytes(of: &c.ppd) { $0.copyBytes(from: Array("Color LW PPD".utf8) + [0]) }
             lw_put_config("Color LW:LaserWriter@*", &c)
@@ -393,6 +393,7 @@ extension BlueBox {
             return folder
         }
 
+        #if canImport(AppKit) // the page is printed by the host's renderer (CoreGraphics)
         /// ColorSync Color Matching to a printer profile chosen in the Color
         /// Matching panel: the colours drawn and the pictures' pixels are
         /// matched from the system profile to the printer's (CMYK here: the
@@ -484,6 +485,7 @@ extension BlueBox {
             try? pscm.write(toFile: out + "/pscm.ps", atomically: true, encoding: .isoLatin1)
             keep(out + "/pscm.ps")
         }
+        #endif
 
         /// The colours a program draws in are recorded for the printer: an
         /// old port's RGBForeColor as asked (not the nearest of the eight old
@@ -1044,7 +1046,7 @@ extension BlueBox {
             // opened as the Finder opens it: its own queue only
             _ = da_install_into(testSystemFolder)
             machine_set_script_dialog_handler(nil, nil)
-            let bytes = [UInt8]("tell application \"Finder\" to open file \"Test LW\" of desktop".data(using: .macOSRoman)!)
+            let bytes = [UInt8]("tell application \"Finder\" to open file \"Test LW\" of desktop".macRomanData!)
             var id: UInt32 = 0
             #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0)
             var r: UInt32 = 0

@@ -82,6 +82,39 @@ The generated sources (`*_gen.c`) are checked in;
 `uv run --with pyyaml python Generators/gen.py` regenerates them from `Defs/`
 and `Generators/defs/`.
 
+#### On Linux
+
+On Linux the core, the command line and headless runs build; there is no
+windowed host yet (M12). The simplest way to build and test is in a
+container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
+24.04 with ICU, SQLite and zlib); on a Mac with Docker Desktop this checks
+the Linux build without touching the macOS one:
+
+```sh
+sh scripts/linux/linux.sh all           # the image, then build, build --build-tests and test
+sh scripts/linux/linux.sh build         # swift build -c release
+sh scripts/linux/linux.sh test --filter MemoryTests
+sh scripts/linux/linux.sh shell         # a shell in the container, the repository at /src
+```
+
+The repository is mounted read-only and the build is kept in a Docker
+volume, never in `.build` (`BLUEBOX_LINUX_JOBS`, 4 by default, is how many
+compile at once: Docker Desktop's 8 GB machine runs out of memory at 20).
+On Linux the tests that need macOS frameworks, hibernation (which reads
+the binary's Mach-O sections) or the host's text services are skipped;
+PLAN.md's M12 has what else fails there and why. `run` runs the Linux
+`bluebox` with no network, the folder it is started in mounted at
+`/scratch` (also the program's HOME) and the corpus, if any, read-only at
+`/corpus`:
+
+```sh
+cd ~/scratch && sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --keys "wait:40000000,snap:/scratch/t.png"
+```
+
+Built directly on a Linux machine it needs Swift 6 and the development
+packages of ICU, SQLite and zlib (`libicu-dev libsqlite3-dev zlib1g-dev` on
+Debian and Ubuntu); then `swift build -c release` as above.
+
 These are optional and found at run time:
 
 - **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
@@ -2342,7 +2375,9 @@ The things a user might expect that aren't there yet, one line each;
 [PLAN.md](PLAN.md) has the details and what is next.
 
 - **Linux:** the core and headless runs only; no windowed host, shell or
-  `install` (M12).
+  `install`, no hibernation, OpenGL or QuickDraw 3D, JPEG, sound, speech
+  or PDF printing yet (M12). Quick Look previews and thumbnails, the
+  screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
   half is built but untried.

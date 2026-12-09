@@ -1,3 +1,4 @@
+#if canImport(CoreGraphics) // the host framework it checks against or builds its data with
 import BlueBoxHost
 import CCore
 import CoreGraphics
@@ -358,3 +359,4 @@ extension BlueBox {
         }
     }
 }
+#endif

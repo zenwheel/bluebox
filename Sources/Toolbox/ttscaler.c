@@ -6,6 +6,7 @@
  * the TrueType scaler's own does for small sizes).
  */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

@@ -6,6 +6,7 @@
 #include "ppc.h"
 #include "ppc_bridge.h"
 #include "tb_protos_gen.h"
+#include "lowmem_gen.h"
 
 void idle_wrote(gaddr a, uint32_t len); /* idle.c: a call's answer */
 

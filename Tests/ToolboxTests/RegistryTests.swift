@@ -103,7 +103,7 @@ extension BlueBox {
                 let b = try registry.register(entry("/lib/B", started: Date(timeIntervalSince1970: 1)))
                 #expect(registry.entries().map(\.program) == ["/lib/B", "/lib/A"]) // oldest first
                 let orphan = registry.directory + "/orphan.lock"
-                FileManager.default.createFile(atPath: orphan, contents: nil)
+                _ = FileManager.default.createFile(atPath: orphan, contents: nil)
                 _ = registry.entries()
                 #expect(FileManager.default.fileExists(atPath: orphan))
                 try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -120)], ofItemAtPath: orphan)

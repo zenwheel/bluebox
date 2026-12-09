@@ -48,6 +48,7 @@ struct ForkStoreTests {
     }
 
     #if os(macOS)
+    #if canImport(Darwin) // macOS's own forks (extended attributes, ..namedfork; hdiutil)
     /// No sidecar: the file's own Finder info and resource fork, as macOS
     /// keeps them for Finder copies and file sharing.
     @Test func nativeForksWithoutASidecar() throws {
@@ -67,6 +68,7 @@ struct ForkStoreTests {
         #expect(Array(UnsafeBufferPointer(start: f.rsrc, count: f.rsrc_len)) == rsrc)
         #expect(appledouble_has_native(path))
     }
+    #endif
     #endif
 
     /// Listing a library reads a file's summary: the Finder info and the
@@ -346,6 +348,7 @@ struct ForkStoreTests {
     }
 
     #if os(macOS)
+    #if canImport(Darwin) // macOS's own forks (extended attributes, ..namedfork; hdiutil)
     /// An HFS+ volume made by macOS (hdiutil) read by our own reader: a
     /// file's data and resource forks and Finder info, a folder, and a name
     /// macOS stores decomposed ("Café") coming out as one MacRoman é.
@@ -398,5 +401,6 @@ struct ForkStoreTests {
         #expect(Array(UnsafeBufferPointer(start: data, count: dlen)) == Array("data fork".utf8))
         #expect(Array(UnsafeBufferPointer(start: rsrc, count: rlen)) == Array("resource fork".utf8))
     }
+    #endif
     #endif
 }

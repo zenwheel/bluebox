@@ -1,0 +1,109 @@
+#!/bin/sh
+# Blue Box built, tested and run on Linux in a container (M12), headless.
+#
+#   sh scripts/linux/linux.sh image          build the image (scripts/linux/Dockerfile)
+#   sh scripts/linux/linux.sh build          swift build -c release
+#   sh scripts/linux/linux.sh build-tests    swift build --build-tests
+#   sh scripts/linux/linux.sh test [ARGS]    swift test [ARGS], e.g. --filter MemoryTests
+#   sh scripts/linux/linux.sh all            image, build, build-tests, test
+#   sh scripts/linux/linux.sh shell          a shell in the container
+#   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
+#
+# The repository is mounted read-only at /src; the build products are kept
+# in a Docker volume (one per checkout, named from its path), never in the
+# host's .build, so the macOS build is left as it is.
+#
+# For `run`, the corpus (BLUEBOX_CORPUS, default ~/VAM/corpus, if there) is
+# mounted read-only at /corpus and BLUEBOX_LINUX_SCRATCH (default the
+# current folder) read-write at /scratch, which is also the program's HOME
+# (/scratch/home). The container has no network at all.
+#
+#   sh scripts/linux/linux.sh run run /scratch/Copy/Program --headless
+#
+# BLUEBOX_LINUX_JOBS (default 4) is how many compile jobs run at once;
+# more want more memory than Docker Desktop's default 8 GB.
+#
+# Docker is found on the PATH, else in ~/.docker/bin (Docker Desktop);
+# DOCKER names another one.
+
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+image=${BLUEBOX_LINUX_IMAGE:-bluebox-linux:6.4.2}
+sum=$(printf '%s' "$repo" | cksum | cut -d ' ' -f 1)
+volume=${BLUEBOX_LINUX_VOLUME:-bluebox-linux-build-$sum}
+corpus=${BLUEBOX_CORPUS:-$HOME/VAM/corpus}
+scratch=${BLUEBOX_LINUX_SCRATCH:-$(pwd)}
+jobs=${BLUEBOX_LINUX_JOBS:-4}
+
+if [ -z "${DOCKER:-}" ]; then
+	if command -v docker >/dev/null 2>&1; then
+		DOCKER=docker
+	elif [ -x "$HOME/.docker/bin/docker" ]; then
+		# Its credential helper is beside it and must be on the PATH too.
+		PATH=$HOME/.docker/bin:$PATH
+		export PATH
+		DOCKER=docker
+	else
+		echo "linux.sh: no docker on the PATH or in ~/.docker/bin" >&2
+		exit 1
+	fi
+fi
+
+# swift ARGS...: the Swift toolchain in the container, in the package.
+# A few compile jobs at a time: the test target's Swift, compiled in many
+# jobs at once, outgrows Docker Desktop's usual 8 GB and stops its VM.
+swift_in() {
+	"$DOCKER" run --rm -i \
+		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
+		"$image" swift "$@" --scratch-path /build -j "$jobs"
+}
+
+build_image() {
+	"$DOCKER" build -t "$image" "$here"
+}
+
+cmd=${1:-all}
+[ $# -gt 0 ] && shift
+
+case $cmd in
+image)
+	build_image
+	;;
+build)
+	swift_in build -c release "$@"
+	;;
+build-tests)
+	swift_in build --build-tests "$@"
+	;;
+test)
+	swift_in test "$@"
+	;;
+all)
+	build_image
+	swift_in build -c release
+	swift_in build --build-tests
+	swift_in test "$@"
+	;;
+shell)
+	"$DOCKER" run --rm -it \
+		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
+		"$image" bash
+	;;
+run)
+	set -- --network none -e HOME=/scratch/home \
+		-v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"$image" /build/release/bluebox "$@"
+	mkdir -p "$scratch/home"
+	if [ -d "$corpus" ]; then
+		"$DOCKER" run --rm -i -v "$corpus:/corpus:ro" "$@"
+	else
+		"$DOCKER" run --rm -i "$@"
+	fi
+	;;
+*)
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|shell|run ARGS]" >&2
+	exit 2
+	;;
+esac

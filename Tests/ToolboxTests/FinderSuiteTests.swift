@@ -9,7 +9,7 @@ import Toolbox
 extension BlueBox {
     @Suite(.serialized) struct FinderSuite {
         func run(_ source: String) -> String {
-            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
             var id: UInt32 = 0
             let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
             if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
@@ -20,7 +20,7 @@ extension BlueBox {
             defer { as_dispose(r) }
             var text = [CChar](repeating: 0, count: 2048)
             _ = as_display(r, &text, text.count)
-            return String(data: Data(bytes: text, count: strlen(text)), encoding: .macOSRoman) ?? ""
+            return String(macRoman: Data(bytes: text, count: strlen(text))) ?? ""
         }
 
         func finder(_ body: String) -> String { run("tell application \"Finder\"\n\(body)\nend tell") }
@@ -157,7 +157,7 @@ extension BlueBox {
             let got = tb_NewPtr(8, false, true), name = tb_NewPtr(64, false, true), size = tb_NewPtr(4, false, true)
             #expect(tb_AEGetParamDesc(reply, code("----"), code("reco"), got) == 0)
             #expect(tb_AEGetParamPtr(got, code("pnam"), code("TEXT"), 0, name, 63, size) == 0)
-            #expect(String(bytes: (0..<Int(rd32(size))).map { rd8(name + UInt32($0)) }, encoding: .macOSRoman) == one1)
+            #expect(String(macRoman: (0..<Int(rd32(size))).map { rd8(name + UInt32($0)) }) == one1)
             let disk = finder("properties of startup disk")
             #expect(disk.hasPrefix("{class:«class cdis», name:\"") && disk.contains("«class kind»:\"disk\"") &&
                     !disk.contains("«class ctnr»"), "\(disk)")

@@ -427,7 +427,7 @@ extension BlueBox {
     @Suite struct MountedVolumes {
         @Test func theApplicationsDiskIsAVolume() {
             let dir = tempDir()
-            FileManager.default.createFile(atPath: dir.appendingPathComponent("Readme").path, contents: Data("hi".utf8))
+            _ = FileManager.default.createFile(atPath: dir.appendingPathComponent("Readme").path, contents: Data("hi".utf8))
             machine_mount_folder(dir.path, "FREAKSHOW")
             launchTestApp()
             _ = initToolbox()
@@ -458,7 +458,7 @@ extension BlueBox {
         /// Simulator 1.0 checks the default volume's vcbDrvNum).
         @Test func aFloppysVolumeIsOnDriveOne() {
             let dir = tempDir()
-            FileManager.default.createFile(atPath: dir.appendingPathComponent("Readme").path, contents: Data("hi".utf8))
+            _ = FileManager.default.createFile(atPath: dir.appendingPathComponent("Readme").path, contents: Data("hi".utf8))
             machine_mount_floppy_folder(dir.path, "Flight")
             launchTestApp()
             _ = initToolbox()
@@ -483,7 +483,7 @@ extension BlueBox {
             let sub = dir.appendingPathComponent("Folder")
             try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
             for url in [dir.appendingPathComponent("One"), sub.appendingPathComponent("Two"), sub.appendingPathComponent("Three")] {
-                FileManager.default.createFile(atPath: url.path, contents: Data("x".utf8))
+                _ = FileManager.default.createFile(atPath: url.path, contents: Data("x".utf8))
             }
             machine_mount_folder(dir.path, "Counted")
             launchTestApp()

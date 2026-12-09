@@ -20,7 +20,7 @@ extension BlueBox {
     /// program goes on, and put back over the running machine in the same
     /// process; the machine as it was, its open files with it, its scripted
     /// input after it; and how the host marks, keeps and offers them.
-    @Suite(.serialized, .snapshots) struct SavePoints {
+    @Suite(.serialized, .hibernates, .snapshots) struct SavePoints {
         func code(_ words: [UInt16]) -> UInt32 {
             let p = tb_NewPtr(Int32(words.count * 2), false, false)
             for (i, w) in words.enumerated() { wr16(p + UInt32(i * 2), w) }
@@ -580,7 +580,7 @@ extension BlueBox {
 
         /// A snapshot file's head as hibernate.c writes it, this build's.
         func writeHead(_ path: String, _ record: HibernateRecord) {
-            FileManager.default.createFile(atPath: path, contents: snapshotHead(record, .thisBuild))
+            _ = FileManager.default.createFile(atPath: path, contents: snapshotHead(record, .thisBuild))
         }
 
         /// A save point's record and entry say so; an older one's (no kind)

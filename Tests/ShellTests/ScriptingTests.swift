@@ -9,6 +9,7 @@
 // sdp's Cocoa Scripting suites (the public loader; the application's own
 // bundle loads the sdef itself).
 
+#if canImport(AppKit) // the shell's windows and scripting are AppKit's
 import AppKit
 @testable import BlueBoxHost
 import ForkStore
@@ -594,3 +595,4 @@ private func userFields(_ d: NSAppleEventDescriptor?) -> [String: String] {
     }
 }
 
+#endif

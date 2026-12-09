@@ -30,6 +30,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,17 @@ static void close_fd(int *fd)
 
 static void nonblocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 
+/* A host device's DTR line up or down. */
+static void set_dtr(int fd, bool on)
+{
+#ifdef TIOCSDTR
+    ioctl(fd, on ? TIOCSDTR : TIOCCDTR);
+#else
+    int bits = TIOCM_DTR;
+    ioctl(fd, on ? TIOCMBIS : TIOCMBIC, &bits);
+#endif
+}
+
 /* Bytes for the Mac to read. */
 static void to_mac(sport *p, const void *b, int n)
 {
@@ -143,7 +155,11 @@ static int tcp_connect(const char *host, int port, bool wait)
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd >= 0) {
         int one = 1;
+#ifdef SO_NOSIGPIPE
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+        signal(SIGPIPE, SIG_IGN); /* Linux has no such setting per socket */
+#endif
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         if (!wait)
             nonblocking(fd);
@@ -180,7 +196,17 @@ static speed_t host_speed(uint32_t baud)
 {
     static const struct { uint32_t baud; speed_t s; } speeds[] = {
         { 300, B300 }, { 600, B600 }, { 1200, B1200 }, { 1800, B1800 }, { 2400, B2400 }, { 4800, B4800 },
-        { 7200, B7200 }, { 9600, B9600 }, { 14400, B14400 }, { 19200, B19200 }, { 28800, B28800 },
+#ifdef B7200 /* the BSDs' in-between speeds; Linux has none */
+        { 7200, B7200 },
+#endif
+        { 9600, B9600 },
+#ifdef B14400
+        { 14400, B14400 },
+#endif
+        { 19200, B19200 },
+#ifdef B28800
+        { 28800, B28800 },
+#endif
         { 38400, B38400 }, { 57600, B57600 }, { 115200, B115200 }, { 230400, B230400 },
     };
     speed_t best = B9600;
@@ -210,11 +236,18 @@ static void apply_settings(sport *p)
     if ((p->config >> 14) == 3)
         t.c_cflag |= CSTOPB;
     /* handshaking, as SerHShake asked for */
+#ifdef CDTR_IFLOW
     t.c_cflag &= ~(tcflag_t)(CCTS_OFLOW | CRTS_IFLOW | CDTR_IFLOW);
     if (p->cts)
         t.c_cflag |= CCTS_OFLOW | CRTS_IFLOW;
     if (p->dtr_in)
         t.c_cflag |= CDTR_IFLOW;
+#else
+    /* Linux: CTS and RTS together; input flow by DTR isn't there */
+    t.c_cflag &= ~(tcflag_t)CRTSCTS;
+    if (p->cts)
+        t.c_cflag |= CRTSCTS;
+#endif
     t.c_iflag &= ~(tcflag_t)(IXON | IXOFF);
     if (p->xon_out)
         t.c_iflag |= IXON;
@@ -360,8 +393,12 @@ static void answer(sport *p)
         return;
     }
     nonblocking(fd);
+#ifdef SO_NOSIGPIPE
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+    signal(SIGPIPE, SIG_IGN); /* Linux has no such setting per socket */
+#endif
     p->fd = fd;
     p->telnet = p->telnet_maybe = false;
     connected(p);
@@ -820,7 +857,7 @@ static int16_t ser_control(gaddr pb, bool async)
     case 17: /* assert DTR */
     case 18: /* negate DTR */
         if (has_lines(p))
-            ioctl(p->fd, rd16(pb + CntrlParam_csCode_off) == 17 ? TIOCSDTR : TIOCCDTR);
+            set_dtr(p->fd, rd16(pb + CntrlParam_csCode_off) == 17);
         else if (p->kind == K_MODEM && rd16(pb + CntrlParam_csCode_off) == 18 && p->mode != M_COMMAND)
             hang_up(p, true); /* a Hayes modem hangs up when DTR drops (&D2) */
         return noErr;
@@ -1012,7 +1049,7 @@ void serial_port_dtr(int port, bool on)
 {
     sport *p = port_n(port);
     if (has_lines(p))
-        ioctl(p->fd, on ? TIOCSDTR : TIOCCDTR);
+        set_dtr(p->fd, on);
     else if (p->kind == K_MODEM && !on && p->mode != M_COMMAND)
         hang_up(p, true);
 }

@@ -1,7 +1,9 @@
 import CCore
 import CPU68K
 import CPUPPC
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import Testing
 import Toolbox
@@ -20,7 +22,7 @@ extension BlueBox {
     /// on the new host; a connection is over, and the program hears so as
     /// each protocol says it, at the next poll; a synchronous call waiting
     /// gives up for the drain and is made again.
-    @Suite(.serialized, .snapshots) struct HibernateNetwork {
+    @Suite(.serialized, .hibernates, .snapshots) struct HibernateNetwork {
         // ---- The machine
 
         /// The program's event loop (_SystemTask; BRA.S), with a stack.

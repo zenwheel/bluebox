@@ -738,7 +738,7 @@ def gen_ppc_lowmem():
 
 def gen_ppc(impl, sigs):
     out = [HEADER, "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n",
-           '#include "ppc.h"\n#include "ppc_bridge.h"\n#include "tb_protos_gen.h"\n\n',
+           '#include "ppc.h"\n#include "ppc_bridge.h"\n#include "tb_protos_gen.h"\n#include "lowmem_gen.h"\n\n',
            "void idle_wrote(gaddr a, uint32_t len); /* idle.c: a call's answer */\n\n"]
     table = []
     for fn in functions:

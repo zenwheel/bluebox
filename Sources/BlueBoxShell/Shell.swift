@@ -2060,7 +2060,6 @@ func shellCommand(_ args: [String], browser: String? = nil) -> Never {
     NSApp.windowsMenu = window
     return main
 }
-#endif
 
 /// What a serial port connects to: a kind, and for some kinds a value
 /// (a port number, host:port, or a device), kept as the spec that
@@ -2262,3 +2261,4 @@ struct PrinterPicker: View {
         }
     }
 }
+#endif

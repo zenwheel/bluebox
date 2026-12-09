@@ -26,7 +26,9 @@
  * look for after the sample description's header: 101 background colour
  * (RGBColor, black by default), 103 sample format (long), 106 visible.
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE /* memmem */
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

@@ -18,6 +18,7 @@
 //
 //     DIM2	2.0	-	name=A. Person	organization=Home	serial=...
 
+import ClassicFiles
 import Foundation
 import Toolbox
 
@@ -55,7 +56,8 @@ public func serialsPath(environment: [String: String] = ProcessInfo.processInfo.
 func parseCreator(_ s: String) -> UInt32?? {
     if s == "-" || s == "*" { return .some(nil) }
     if s.hasPrefix("0x"), s.count == 10, let v = UInt32(s.dropFirst(2), radix: 16) { return v }
-    guard let d = s.data(using: .macOSRoman), d.count == 4 else { return nil }
+    let d = macRomanBytes(s)
+    guard d.count == 4, macRomanString(d) == s else { return nil }
     return d.reduce(0) { $0 << 8 | UInt32($1) }
 }
 
@@ -64,7 +66,7 @@ func parseCreator(_ s: String) -> UInt32?? {
 public func creatorText(_ c: UInt32) -> String {
     let bytes = (0..<4).map { UInt8(c >> (24 - 8 * $0) & 0xFF) }
     if bytes.allSatisfy({ $0 >= 0x20 && $0 != 0x7F && $0 != 0x09 }),
-       let s = String(data: Data(bytes), encoding: .macOSRoman), s != "-", !s.hasPrefix("0x") {
+       case let s = macRomanString(bytes), s != "-", !s.hasPrefix("0x") {
         return s
     }
     return String(format: "0x%08X", c)

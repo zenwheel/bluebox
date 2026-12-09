@@ -1,6 +1,8 @@
 import CCore
 import CPUPPC
+#if canImport(Darwin)
 import Darwin
+#endif
 import Testing
 import Toolbox
 

@@ -1,5 +1,7 @@
 import CCore
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import Testing
 import Toolbox
@@ -767,7 +769,7 @@ extension BlueBox {
             for i in 1...64 {
                 let (err, pb) = catInfo(vref, dir, nil, index: Int16(i))
                 if err != 0 { break }
-                out.append(String(bytes: name(pb), encoding: .macOSRoman) ?? "?")
+                out.append(String(macRoman: name(pb)) ?? "?")
             }
             return out
         }

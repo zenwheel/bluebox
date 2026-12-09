@@ -564,7 +564,7 @@ public struct ClassicFileOps: Sendable {
                 for side in sidecars {
                     let dir = (side as NSString).deletingLastPathComponent
                     let file = dir + "/" + String((side as NSString).lastPathComponent.dropFirst(2))
-                    if !fm.fileExists(atPath: file) { fm.createFile(atPath: file, contents: nil) }
+                    if !fm.fileExists(atPath: file) { _ = fm.createFile(atPath: file, contents: nil) }
                     if let meta = ClassicMeta.read(file) { writeNativeForks(meta, to: file) }
                     try? fm.removeItem(atPath: side)
                 }
@@ -587,7 +587,7 @@ public struct ClassicFileOps: Sendable {
                 if fm.fileExists(atPath: src) {
                     try fm.copyItem(atPath: src, toPath: dest)
                 } else {
-                    fm.createFile(atPath: dest, contents: nil)
+                    _ = fm.createFile(atPath: dest, contents: nil)
                 }
                 if fm.fileExists(atPath: classicSidecarPath(src)), let meta = ClassicMeta.read(src) {
                     writeNativeForks(meta, to: dest)

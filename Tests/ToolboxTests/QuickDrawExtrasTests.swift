@@ -1168,6 +1168,7 @@ extension BlueBox {
             return (w, ch)
         }
 
+        #if canImport(AppKit) // the host's own controls are AppKit's
         /// macOS's own scroller: its knob is hit where it is drawn, at the
         /// top for the first value and the bottom for the last (NSScroller
         /// is flipped; taking it for unflipped put the knob at the far end,
@@ -1189,6 +1190,7 @@ extension BlueBox {
             #expect(tb_TestControl(ch, UInt32(15) << 16 | 292) == 22)   // inPageUp above it
             tb_DisposeWindow(w)
         }
+        #endif
 
         /// A step of the wheel over the window: the mouse-down the program
         /// gets, where FindControl and TrackControl see a click in an arrow.
@@ -1266,6 +1268,7 @@ extension BlueBox {
             return (part, under)
         }
 
+        #if canImport(AppKit) // the host's own controls are AppKit's
         /// The wheel's click is where the mouse is while it is handled, so
         /// a program that follows the mouse itself takes it, on macOS's
         /// scroll bars and on classic ones.
@@ -1287,6 +1290,7 @@ extension BlueBox {
             #expect(wheelStepTrackedByHand(w2, down: false) == (20, 20))
             tb_DisposeWindow(w2)
         }
+        #endif
 
         /// The thumb dragged as Internet Explorer drags it, asking the
         /// scroll bar's definition itself: thumbCntl for how far the mouse
@@ -1326,6 +1330,7 @@ extension BlueBox {
             tb_DisposeWindow(w)
         }
 
+        #if canImport(AppKit) // the host's own controls are AppKit's
         /// macOS's scroll bar: the knob where the host drew it, travelling
         /// its slot.
         @Test @MainActor func aProgramDragsTheKnobOfANativeScrollBarItself() {
@@ -1347,6 +1352,7 @@ extension BlueBox {
             #expect(d.ends == [100, 0])
             tb_DisposeWindow(w)
         }
+        #endif
 
         /// Moving a scroll bar with the control it is embedded in leaves its
         /// value alone (posCntl is its thumb moved).

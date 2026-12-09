@@ -1,6 +1,8 @@
 import CCore
 import CPU68K
+#if canImport(Darwin)
 import Darwin
+#endif
 import Foundation
 import Testing
 import Toolbox

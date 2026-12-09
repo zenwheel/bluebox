@@ -308,7 +308,7 @@ extension BlueBox {
         @Test func pathsInFull() {
             let dir = launchTestApp()
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent("Folder"), withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: dir.appendingPathComponent("Folder/Leaf").path, contents: Data("x".utf8))
+            _ = FileManager.default.createFile(atPath: dir.appendingPathComponent("Folder/Leaf").path, contents: Data("x".utf8))
             let spec = buffer(70), path = buffer(512), isFolder = buffer(4)
             #expect(Int16(truncatingIfNeeded: call("ResolveFolderAliases", [0, 0, pstr(":Folder:Leaf"), 1, spec, isFolder, isFolder + 1, isFolder + 2])) == 0)
             #expect(rd8(isFolder) == 0 && pascal(spec + 6) == "Leaf")
@@ -330,7 +330,7 @@ extension BlueBox {
             var deep = dir
             for n in names { deep = deep.appendingPathComponent(n) }
             try? FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: deep.appendingPathComponent("Deep").path, contents: Data("y".utf8))
+            _ = FileManager.default.createFile(atPath: deep.appendingPathComponent("Deep").path, contents: Data("y".utf8))
             let long = ":" + names.joined(separator: ":") + ":Deep"
             #expect(long.utf8.count > 255)
             let name = buffer(64)

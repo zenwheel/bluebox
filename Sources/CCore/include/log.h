@@ -20,6 +20,11 @@ extern FILE *g_log_file; /* defaults to stderr */
 
 void log_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* The standard streams, for Swift: glibc's stdout and stderr are
+ * variables, which Swift 6 refuses to read as shared mutable state. */
+static inline FILE *bb_stdout(void) { return stdout; }
+static inline FILE *bb_stderr(void) { return stderr; }
+
 #define LOGF(mask, ...)                      \
     do {                                     \
         if (g_log_mask & (mask))             \

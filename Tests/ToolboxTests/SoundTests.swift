@@ -495,6 +495,7 @@ extension BlueBox {
             #expect(tb_SndDisposeChannel(chan, 1) == 0)
         }
 
+        #if canImport(AVFoundation) // the host's sound engine (AVAudioEngine; PipeWire on Linux later)
         /// The host's players: each SndPlay with no channel opens a channel
         /// of its own, with an id of its own, and each had a player attached
         /// to the host's engine for good (thousands in an hour of a game's
@@ -515,6 +516,7 @@ extension BlueBox {
             #expect(tb_SndPlay(0, h, 0) == 0)
             #expect(ClassicAudio.shared.playerCount <= 2)
         }
+        #endif
 
         nonisolated(unsafe) static var placed: [(left: Int16, right: Int16, channels: Int32)] = []
 

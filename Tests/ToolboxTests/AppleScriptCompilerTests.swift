@@ -17,7 +17,7 @@ extension BlueBox {
         /// Source compiled and run: the result as AppleScript shows it, or
         /// the error.
         func run(_ source: String) -> String {
-            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
             var id: UInt32 = 0
             let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
             if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
@@ -28,7 +28,7 @@ extension BlueBox {
             defer { as_dispose(r) }
             var text = [CChar](repeating: 0, count: 1024)
             _ = as_display(r, &text, text.count)
-            return String(data: Data(bytes: text, count: strlen(text)), encoding: .macOSRoman) ?? ""
+            return String(macRoman: Data(bytes: text, count: strlen(text))) ?? ""
         }
 
         /// info for: a file's name, size, kind and dates, and a folder's
@@ -70,7 +70,7 @@ extension BlueBox {
             ]
             for (spec, shown) in cases {
                 let source = "property r : missing value\non run\nif r is missing value then\nset r to a reference to (\(spec))\nreturn \"set\"\nend if\nreturn contents of r\nend run"
-                let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
                 var id: UInt32 = 0
                 #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0, "\(spec)")
                 var r: UInt32 = 0
@@ -185,7 +185,7 @@ extension BlueBox {
                 ("Try", "try\nerror \"no\" number 7\non error m number e\nreturn m & e\nend try", "\"no7\""),
             ]
             for (name, src, want) in sources {
-                let bytes = [UInt8](src.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                let bytes = [UInt8](src.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
                 var id: UInt32 = 0
                 #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0, "\(name)")
                 var data: UnsafeMutablePointer<UInt8>? = nil
@@ -216,7 +216,7 @@ extension BlueBox {
         /// second source (the same as the first when the round trip holds).
         func throughSource(_ source: String) -> (String, String) {
             func decompile(_ text: String) -> String {
-                let bytes = [UInt8](text.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+                let bytes = [UInt8](text.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
                 var id: UInt32 = 0
                 let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
                 if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
@@ -224,7 +224,7 @@ extension BlueBox {
                 var n = 0
                 guard let t = as_source_text(id, &n) else { return "no source" }
                 defer { bb_host_free(t) }
-                return (String(data: Data(bytes: t, count: n), encoding: .macOSRoman) ?? "").replacingOccurrences(of: "\r", with: "\n")
+                return (String(macRoman: Data(bytes: t, count: n)) ?? "").replacingOccurrences(of: "\r", with: "\n")
             }
             let once = decompile(source)
             return (once, decompile(once))
@@ -304,7 +304,7 @@ extension BlueBox {
         /// (decompiled to text, compiled again, each handler's bytecode
         /// and literals compared): nil when it holds, else why not.
         func sourceRoundTrip(_ source: String) -> String? {
-            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
             var id: UInt32 = 0
             let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
             if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
@@ -403,7 +403,7 @@ extension BlueBox {
             ]
             for spec in cases {
                 let src = "tell application \"Finder\" to a reference to (\(spec))"
-                let bytes = [UInt8](src.data(using: .macOSRoman)!)
+                let bytes = [UInt8](src.macRomanData!)
                 var id: UInt32 = 0
                 #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0, "\(spec)")
                 var r: UInt32 = 0
@@ -430,19 +430,19 @@ extension BlueBox {
         @Test func compiledSourceDecompiles() {
             prepare()
             let src = "property count_ : 0\non bump(n)\nset count_ to count_ + n\nreturn count_\nend bump\nbump(3)\n"
-            let bytes = [UInt8](src.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            let bytes = [UInt8](src.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
             var id: UInt32 = 0
             #expect(bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) } == 0)
             defer { as_dispose(id) }
             var n = 0
             let text = as_source_text(id, &n)
             #expect(text != nil)
-            let s = String(data: Data(bytes: text!, count: n), encoding: .macOSRoman) ?? ""
+            let s = String(macRoman: Data(bytes: text!, count: n)) ?? ""
             bb_host_free(text)
             #expect(s.contains("on bump(n)"))
             #expect(s.contains("property count_ : 0"))
             var id2: UInt32 = 0
-            let b2 = [UInt8](s.data(using: .macOSRoman)!)
+            let b2 = [UInt8](s.macRomanData!)
             #expect(b2.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id2) } == 0)
             as_dispose(id2)
         }
@@ -511,7 +511,7 @@ extension BlueBox {
                 handlers += Int(h)
                 same += Int(s)
                 if ok, let out, let src, ProcessInfo.processInfo.environment["BLUEBOX_SRC_ALL"] != nil {
-                    let text = String(data: Data(bytes: src, count: strlen(src)), encoding: .macOSRoman) ?? ""
+                    let text = String(macRoman: Data(bytes: src, count: strlen(src))) ?? ""
                     try? text.replacingOccurrences(of: "\r", with: "\n")
                         .write(toFile: out + "/" + name.prefix(12) + ".txt", atomically: false, encoding: .utf8)
                 }
@@ -525,7 +525,7 @@ extension BlueBox {
                         .replacingOccurrences(of: #"[0-9]+"#, with: "#", options: .regularExpression)
                     if w != "not read" { reasons[key, default: []].append("\(name.prefix(12)) \(w)") }
                     if let out, let src {
-                        let text = String(data: Data(bytes: src, count: strlen(src)), encoding: .macOSRoman) ?? ""
+                        let text = String(macRoman: Data(bytes: src, count: strlen(src))) ?? ""
                         try? (text.replacingOccurrences(of: "\r", with: "\n") + "\n-- " + w + "\n")
                             .write(toFile: out + "/" + name.prefix(12) + ".txt", atomically: false, encoding: .utf8)
                     }
@@ -545,9 +545,9 @@ extension BlueBox {
             guard let path = ProcessInfo.processInfo.environment["BLUEBOX_AS_SOURCE"] else { return }
             prepare()
             let text = try String(contentsOfFile: path, encoding: .utf8).replacingOccurrences(of: "\n", with: "\r")
-            let bytes = [UInt8](text.data(using: .macOSRoman, allowLossyConversion: true)!)
+            let bytes = [UInt8](text.macRomanData!)
             let r = bytes.withUnsafeBufferPointer { as_compile_report($0.baseAddress, $0.count) }
-            print("compile:\n" + (String(data: Data(bytes: r!, count: strlen(r!)), encoding: .macOSRoman) ?? ""))
+            print("compile:\n" + (String(macRoman: Data(bytes: r!, count: strlen(r!))) ?? ""))
             bb_host_free(r)
         }
     }

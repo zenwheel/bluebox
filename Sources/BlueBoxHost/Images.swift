@@ -55,4 +55,10 @@ public enum ClassicImages {
         }, nil)
     }
 }
+#else
+/// No host still-image codecs here yet (Linux: libjpeg, M12): Photo-JPEG
+/// and Motion JPEG frames are left undecoded.
+public enum ClassicImages {
+    public static func install() {}
+}
 #endif

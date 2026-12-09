@@ -19,7 +19,7 @@ extension BlueBox {
         }
 
         func macRoman(_ source: String) -> [UInt8] {
-            [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
         }
 
         /// The script compiled, as it is stored (its data); nil if it

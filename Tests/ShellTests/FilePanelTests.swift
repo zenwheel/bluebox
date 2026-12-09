@@ -2,6 +2,7 @@
 // File items in (Sources/BlueBoxShell/HostWindow.swift), built here as the
 // panel builds it, with no panel shown.
 
+#if canImport(AppKit) // the shell's windows and scripting are AppKit's
 import AppKit
 import Foundation
 import Testing
@@ -58,3 +59,4 @@ private func popups(in view: NSView) -> [NSPopUpButton] {
         #expect(fileAccessory(items: [], disks: nil, panel: nil) == nil)
     }
 }
+#endif

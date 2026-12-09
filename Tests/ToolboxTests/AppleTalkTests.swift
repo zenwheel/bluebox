@@ -1,5 +1,7 @@
 import CCore
+#if canImport(Darwin)
 import Darwin
+#endif
 import Testing
 import Toolbox
 
@@ -335,6 +337,7 @@ extension BlueBox {
             }
         }
 
+        #if canImport(Darwin) // AF_LINK addresses are the BSDs'
         /// macOS hands out 02:00:00:00:00:00 for every interface's address;
         /// EtherTalk finds the real one (IOKit, or a bridge's link-local
         /// IPv6 address) or none, never the stand-in.
@@ -357,5 +360,6 @@ extension BlueBox {
             #expect(found > 0)
             #expect(!et_interface_mac("nonesuch0", nil))
         }
+        #endif
     }
 }

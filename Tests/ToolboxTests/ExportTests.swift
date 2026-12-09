@@ -1,3 +1,4 @@
+#if canImport(Darwin) // Mac applications made of programs (bundles, signatures, forks in extended attributes) are macOS's
 import BlueBoxHost
 import Foundation
 import ForkStore
@@ -622,14 +623,4 @@ import Testing
     }
 }
 
-/// The package's folder.
-func repositoryRoot() -> String {
-    URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
-}
-
-/// The bluebox program `swift build` made (debug, else release).
-func blueboxExecutable() -> String? {
-    let root = repositoryRoot()
-    return [root + "/.build/debug/bluebox", root + "/.build/release/bluebox"]
-        .first { FileManager.default.isExecutableFile(atPath: $0) }
-}
+#endif

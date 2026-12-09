@@ -12,7 +12,7 @@ extension BlueBox {
     /// entries and the shell's view of them, what opening a hibernated
     /// program does, another build's snapshot, and listing and deleting
     /// snapshots.
-    @Suite(.serialized) struct Hibernation {
+    @Suite(.serialized, .hibernates) struct Hibernation {
         func withFolder(_ body: (String) throws -> Void) rethrows {
             let root = testTempRoot.appendingPathComponent("bluebox-hibernation-\(UUID().uuidString)").path
             try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
@@ -29,7 +29,7 @@ extension BlueBox {
         /// A snapshot file's head as hibernate.c writes it, with no snapshot
         /// after (snapshotHead).
         func writeSnapshot(_ path: String, _ record: HibernateRecord, kind: SnapshotHeadKind = .thisBuild) {
-            FileManager.default.createFile(atPath: path, contents: snapshotHead(record, kind))
+            _ = FileManager.default.createFile(atPath: path, contents: snapshotHead(record, kind))
         }
 
         func entry(_ program: String, started: Date = Date()) -> RunningProgram {
@@ -188,6 +188,7 @@ extension BlueBox {
             }
         }
 
+        #if canImport(AppKit) // the shell's view of its programs is AppKit's
         /// The shell: a hibernated program is neither running nor suspended,
         /// its button resumes it, and a copy running (--new) is running.
         @Test func shellStates() {
@@ -215,6 +216,7 @@ extension BlueBox {
             s.ended("/lib/TeachText")
             #expect(s.isHibernated("/lib/TeachText"))
         }
+        #endif
 
         // MARK: Opening a hibernated program
 
@@ -403,7 +405,7 @@ extension BlueBox {
                 writeSnapshot(root + "/other.bbhib", r, kind: .otherShape)
                 writeSnapshot(root + "/shaped.bbhib", r, kind: .sameShape)
                 writeSnapshot(root + "/older.bbhib", r, kind: .older)
-                FileManager.default.createFile(atPath: root + "/junk.bbhib", contents: Data("not one".utf8))
+                _ = FileManager.default.createFile(atPath: root + "/junk.bbhib", contents: Data("not one".utf8))
                 guard case .success(let same) = SnapshotFile.read(root + "/same.bbhib") else {
                     Issue.record("not read")
                     return
@@ -455,7 +457,7 @@ extension BlueBox {
                 writeSnapshot(folder + "/new.bbhib", record("TeachText", saved: t.addingTimeInterval(100)))
                 writeSnapshot(folder + "/foreign.bbhib", record("Apeiron", saved: t.addingTimeInterval(50)), kind: .otherShape)
                 writeSnapshot(elsewhere + "/given.bbhib", record("Moose", saved: t.addingTimeInterval(10)))
-                FileManager.default.createFile(atPath: folder + "/notes.txt", contents: Data())
+                _ = FileManager.default.createFile(atPath: folder + "/notes.txt", contents: Data())
                 try hibernate(registry, "/lib/TeachText", snapshot: folder + "/new.bbhib", at: t)
                 try hibernate(registry, "/lib/Moose", snapshot: elsewhere + "/given.bbhib", at: t)
                 let list = HibernatedSnapshots.list(folders: [folder], registry: registry)

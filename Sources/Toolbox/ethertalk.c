@@ -62,7 +62,9 @@ static uint8_t zone_mc[6];    /* this zone's multicast address, when zone_mc_set
 static bool zone_mc_set;
 static bool probing, conflict;
 static int heard;             /* AppleTalk frames from other machines */
+#ifdef __APPLE__
 static uint8_t rbuf[65536];   /* BPF's read buffer */
+#endif
 static int rlen, rpos;
 
 /* Addresses heard: AppleTalk (net, node) to Ethernet. */

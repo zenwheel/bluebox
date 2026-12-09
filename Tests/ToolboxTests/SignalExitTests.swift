@@ -48,7 +48,7 @@ import Testing
         env["BLUEBOX_DIRTY_VERIFY"] = "1"
         p.environment = env
         let out = dir + "/out.txt"
-        FileManager.default.createFile(atPath: out, contents: nil)
+        _ = FileManager.default.createFile(atPath: out, contents: nil)
         let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: out))
         p.standardOutput = handle
         p.standardError = handle

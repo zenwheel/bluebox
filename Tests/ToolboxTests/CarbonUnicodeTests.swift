@@ -55,7 +55,7 @@ extension BlueBox {
             #expect(svcCall("LocaleStringToLangAndRegionCodes", cstr("xx_ZZ"), lang, region) == 0 && rd16(lang) == 0xFF80 && rd16(region) == 0xFF80) // both don't-care (-128)
         }
 
-        @Test func localeNamesAndOperations() {
+        @Test(.hostTextServices) func localeNamesAndOperations() {
             bootMachine()
             let name = svcPtr(128), n = svcPtr(4)
             let us = locale("en_US"), fr = locale("fr_FR")
@@ -103,7 +103,7 @@ extension BlueBox {
             #expect(svcStatus(svcCall("UCGetCharProperty", hi, 1, 1, v)) == -8739)
         }
 
-        @Test func comparingAndCollationKeys() {
+        @Test(.hostTextServices) func comparingAndCollationKeys() {
             bootMachine()
             func compare(_ a: String, _ b: String, _ options: UInt32) -> Int32 {
                 let (pa, na) = units(a), (pb, nb) = units(b)
@@ -149,7 +149,7 @@ extension BlueBox {
             #expect(svcStatus(svcCall("UCDisposeCollator", ref)) == -50)
         }
 
-        @Test func textBreaks() {
+        @Test(.hostTextServices) func textBreaks() {
             bootMachine()
             let ref = svcPtr(4), at = svcPtr(4)
             #expect(svcCall("UCCreateTextBreakLocator", 0, 0, 1 | 4 | 16, ref) == 0)
@@ -157,9 +157,10 @@ extension BlueBox {
             // words: Hello|space|big|space|world: 0 5 6 9 10 15
             var offsets: [UInt32] = [0]
             while true {
-                #expect(svcCall("UCFindTextBreak", rd32(ref), 16, 1 | 4, p, n, offsets.last!, at) == 0) // leading edge, iterate
+                let err = svcCall("UCFindTextBreak", rd32(ref), 16, 1 | 4, p, n, offsets.last!, at) // leading edge, iterate
+                #expect(err == 0)
                 offsets.append(rd32(at))
-                if rd32(at) >= n { break }
+                if err != 0 || rd32(at) >= n || offsets.count > 16 { break }
             }
             #expect(offsets == [0, 5, 6, 9, 10, 15])
             #expect(svcCall("UCFindTextBreak", rd32(ref), 16, 2 | 4, p, n, 15, at) == 0 && rd32(at) == 10) // backwards

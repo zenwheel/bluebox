@@ -66,7 +66,7 @@ extension BlueBox {
         @Test func chainLaunchesAnotherProgram() {
             let dir = launchTestApp()
             let other = dir.appendingPathComponent("Other App")
-            FileManager.default.createFile(atPath: other.path, contents: Data([0]))
+            _ = FileManager.default.createFile(atPath: other.path, contents: Data([0]))
             Self.launched = []
             machine_set_launch_handler({ p, _, _, _ in
                 ClassicStartup.launched.append(String(cString: p!))

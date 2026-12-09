@@ -277,21 +277,21 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
     for name in names.sorted() {
         let path = dir + "/" + name
         var isDir: ObjCBool = false
-        fm.fileExists(atPath: path, isDirectory: &isDir)
+        _ = fm.fileExists(atPath: path, isDirectory: &isDir)
         if isDir.boolValue {
             try normalise(path, depth: depth, notes: &notes)
             continue
         }
         if name.hasPrefix("._") {
             let data = dir + "/" + String(name.dropFirst(2))
-            if !fm.fileExists(atPath: data) { fm.createFile(atPath: data, contents: Data()) }
+            if !fm.fileExists(atPath: data) { _ = fm.createFile(atPath: data, contents: Data()) }
         }
     }
     guard let names2 = try? fm.contentsOfDirectory(atPath: dir) else { return }
     for name in names2.sorted() where !name.hasPrefix("._") && !name.hasPrefix(".classic-") {
         let path = dir + "/" + name
         var isDir: ObjCBool = false
-        fm.fileExists(atPath: path, isDirectory: &isDir)
+        _ = fm.fileExists(atPath: path, isDirectory: &isDir)
         if isDir.boolValue { continue }
         switch classify(path) {
         case .macBinary:
@@ -420,21 +420,32 @@ func ingest(_ source: String, library: String, force: Bool = false) throws -> (e
     }
     // Something left unextracted is tried again next time.
     if !notes.contains(where: { $0.contains("not extracted") || $0.contains("not decoded") }) {
-        fm.createFile(atPath: stampPath, contents: Data(stamp.utf8))
+        _ = fm.createFile(atPath: stampPath, contents: Data(stamp.utf8))
     }
     return (entry, notes)
 }
 
 /// The names in a folder, including "._" sidecars (which Foundation's
 /// directory listings hide); nil if it cannot be read.
+/// A readdir entry's name, read in place up to its NUL (Darwin's entry is
+/// only as long as its name; glibc's d_name is a whole array).
+func direntName(_ e: UnsafeMutablePointer<dirent>) -> String {
+    #if canImport(Darwin)
+    let room = Int(e.pointee.d_namlen) + 1
+    #else
+    let room = MemoryLayout.size(ofValue: e.pointee.d_name)
+    #endif
+    return withUnsafePointer(to: &e.pointee.d_name) {
+        $0.withMemoryRebound(to: CChar.self, capacity: room) { String(cString: $0) }
+    }
+}
+
 func directoryNames(_ dir: String) -> [String]? {
     guard let d = opendir(dir) else { return nil }
     defer { closedir(d) }
     var out: [String] = []
     while let e = readdir(d) {
-        let name = withUnsafePointer(to: &e.pointee.d_name) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(e.pointee.d_namlen) + 1) { String(cString: $0) }
-        }
+        let name = direntName(e)
         if name != "." && name != ".." { out.append(name) }
     }
     return out
@@ -451,9 +462,7 @@ func walkFiles(_ root: String) -> [String] {
         while let e = readdir(d) {
             // In place, up to its NUL: readdir's entry is only as long as
             // its name, so copying the whole d_name field reads past it.
-            let name = withUnsafePointer(to: &e.pointee.d_name) {
-                $0.withMemoryRebound(to: CChar.self, capacity: Int(e.pointee.d_namlen) + 1) { String(cString: $0) }
-            }
+            let name = direntName(e)
             if name == "." || name == ".." { continue }
             let child = rel.isEmpty ? name : rel + "/" + name
             if e.pointee.d_type == UInt8(DT_DIR) { walk(child) } else { out.append(child) }
@@ -532,7 +541,7 @@ func summarise(_ path: String, sidecar: Bool) -> IngestedFile? {
 
 /// MacRoman bytes as a String.
 func macRoman(_ bytes: [UInt8]) -> String {
-    String(bytes: bytes, encoding: .macOSRoman) ?? String(decoding: bytes, as: UTF8.self)
+    macRomanString(bytes)
 }
 
 private func pascal<T>(_ tuple: inout T) -> [UInt8] {

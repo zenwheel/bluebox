@@ -91,9 +91,15 @@ public struct Terminology: Equatable, Sendable {
     /// The text encoding of a script code (the Mac encodings' numbers are
     /// their script codes).
     static func encoding(script: Int16) -> String.Encoding {
+        #if canImport(Darwin)
         let cf = CFStringEncoding(UInt32(max(0, Int(script))))
         let ns = CFStringConvertEncodingToNSStringEncoding(cf)
         return ns == UInt(kCFStringEncodingInvalidId) ? .macOSRoman : String.Encoding(rawValue: ns)
+        #else
+        // Foundation elsewhere has none of the Mac encodings but Roman and
+        // Japanese.
+        return script == 1 ? .shiftJIS : .macOSRoman
+        #endif
     }
 
     /// Blue Box's standard suites (stdterms.h), as the system's 'aeut'.
@@ -145,8 +151,11 @@ private struct Reader {
     mutating func pstr() -> String? {
         guard let n = u8(), at + Int(n) <= bytes.count else { return nil }
         defer { at += Int(n) }
-        let raw = Data(bytes[at..<at + Int(n)])
-        return String(data: raw, encoding: encoding) ?? String(data: raw, encoding: .macOSRoman) ?? ""
+        let raw = bytes[at..<at + Int(n)]
+        // MacRoman by Blue Box's own table: Foundation's elsewhere than
+        // Darwin is another encoding under that name.
+        if encoding == .macOSRoman { return macRomanString(raw) }
+        return String(data: Data(raw), encoding: encoding) ?? macRomanString(raw)
     }
     mutating func align() { at += at & 1 }
 
@@ -290,7 +299,7 @@ private let accessors: [String: String] = [
 
 private func codeString(_ c: UInt32) -> String {
     let bytes = (0..<4).map { UInt8((c >> UInt32(24 - $0 * 8)) & 0xFF) }
-    return String(data: Data(bytes), encoding: .macOSRoman) ?? ""
+    return macRomanString(bytes)
 }
 
 /// A code as the sdef writes it: its characters, or 0x and hex digits

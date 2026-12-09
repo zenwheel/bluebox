@@ -101,7 +101,7 @@ public enum ExportBundle {
         try fm.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if !fm.fileExists(atPath: source) && fm.fileExists(atPath: sidecar(source)) {
             // A program with an empty data fork may be its sidecar alone.
-            fm.createFile(atPath: dest, contents: nil)
+            _ = fm.createFile(atPath: dest, contents: nil)
         } else {
             try fm.copyItem(atPath: source, toPath: dest)
         }
@@ -456,7 +456,8 @@ extension ExportBundle {
                 }
             }
         }
-        if let info = NSDictionary(contentsOfFile: root + "/Contents/Info.plist") as? [String: Any] {
+        if let plist = fm.contents(atPath: root + "/Contents/Info.plist"),
+           let info = (try? PropertyListSerialization.propertyList(from: plist, format: nil)) as? [String: Any] {
             func walk(_ v: Any, _ key: String) {
                 if let s = v as? String, outside(s) { out.append("Info.plist \(key): \(s)") }
                 if let a = v as? [Any] { a.forEach { walk($0, key) } }

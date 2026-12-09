@@ -9,7 +9,7 @@ extension BlueBox {
     /// carries across (reattach.c): the machine stops at its program's idle
     /// call, or between slices, and a snapshot taken there puts back open
     /// forks checked against their files.
-    @Suite(.serialized, .snapshots) struct Drain {
+    @Suite(.serialized, .hibernates, .snapshots) struct Drain {
         func code(_ words: [UInt16]) -> UInt32 {
             let p = tb_NewPtr(Int32(words.count * 2), false, false)
             for (i, w) in words.enumerated() { wr16(p + UInt32(i * 2), w) }

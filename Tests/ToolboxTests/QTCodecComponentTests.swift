@@ -1,3 +1,4 @@
+#if canImport(VideoToolbox) // the host framework it checks against or builds its data with
 import AudioToolbox
 import BlueBoxHost
 import CCore
@@ -457,3 +458,4 @@ extension BlueBox {
         }
     }
 }
+#endif

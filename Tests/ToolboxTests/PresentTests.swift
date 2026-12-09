@@ -1,3 +1,4 @@
+#if canImport(QuartzCore) // the host framework it checks against or builds its data with
 import CCore
 import CPU68K
 import Foundation
@@ -517,3 +518,4 @@ extension BlueBox {
 /// The bench's frame told to the presenters, as the end of the machine's
 /// slice tells them.
 func benchPublish() { machine_screen_publish() }
+#endif

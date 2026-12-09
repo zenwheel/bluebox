@@ -43,8 +43,8 @@ private final class StandIn {
         info += be32(UInt32(bitPattern: launcher)) + be32(UInt32(started)) + be16(Int(sizeFlags))
         if let (partition, used) = memory { info += be32(partition) + be32(used) }
         if !gestalt.isEmpty { info += be16(gestalt.count) + gestalt.flatMap { be32(fourCC($0.0)) + be32($0.1) } }
-        FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
-        FileManager.default.createFile(atPath: entry, contents: nil)
+        _ = FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
+        _ = FileManager.default.createFile(atPath: entry, contents: nil)
     }
 
     func end() {
@@ -241,7 +241,7 @@ extension BlueBox {
             var sa = sockaddr_un()
             sa.sun_family = sa_family_t(AF_UNIX)
             withUnsafeMutableBytes(of: &sa.sun_path) { dst in
-                _ = other.entry.utf8CString.withUnsafeBytes { memcpy(dst.baseAddress, $0.baseAddress, $0.count) }
+                _ = other.entry.utf8CString.withUnsafeBytes { memcpy(dst.baseAddress!, $0.baseAddress!, $0.count) }
             }
             let bound = withUnsafePointer(to: &sa) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
@@ -442,7 +442,7 @@ extension BlueBox {
                 env["BLUEBOX_AE_FOLDER"] = folder
                 p.environment = env
                 let log = home + "/run-\(extra.count).log"
-                FileManager.default.createFile(atPath: log, contents: nil)
+                _ = FileManager.default.createFile(atPath: log, contents: nil)
                 p.standardOutput = FileHandle(forWritingAtPath: log)
                 p.standardError = p.standardOutput
                 try p.run()
@@ -884,7 +884,7 @@ extension BlueBox {
                 var len: UInt32 = 0
                 guard let event = machine_launch_first_event(&len) else { return false }
                 let file = testTempRoot.path + "/" + "bbr-first-\(UUID().uuidString.prefix(8)).aevt"
-                FileManager.default.createFile(atPath: file, contents: Data(bytes: event, count: Int(len)))
+                _ = FileManager.default.createFile(atPath: file, contents: Data(bytes: event, count: Int(len)))
                 launchArgs = ["--first-event", file]
                 return true
             }, nil)

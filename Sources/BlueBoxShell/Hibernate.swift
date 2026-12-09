@@ -39,6 +39,7 @@
 import AppKit
 import SwiftUI
 #endif
+import CCore
 import Foundation
 import BlueBoxHost
 import Toolbox
@@ -672,7 +673,7 @@ func hibernateDiffCommand(_ args: [String]) {
     guard hb_file_load(args[0], &a, &alen, &err, err.count), hb_file_load(args[1], &b, &blen, &err, err.count) else {
         fail(str(err))
     }
-    let n = hb_compare(a, alen, b, blen, Int32(HB_COMPARE_IGNORE_HOST), stdout, max)
+    let n = hb_compare(a, alen, b, blen, Int32(HB_COMPARE_IGNORE_HOST), bb_stdout(), max)
     print("\(n) difference\(n == 1 ? "" : "s")")
     exit(n == 0 ? 0 : 1)
 }
@@ -701,7 +702,7 @@ func fingerprintCommand(_ args: [String]) {
         // one: nothing printed when they all resume.
         guard args.count == 2, let base = FileManager.default.contents(atPath: args[1]) else { usage() }
         let n = base.withUnsafeBytes { p in
-            hb_check_against(p.baseAddress?.assumingMemoryBound(to: CChar.self), base.count, stdout)
+            hb_check_against(p.baseAddress?.assumingMemoryBound(to: CChar.self), base.count, bb_stdout())
         }
         exit(n == 0 ? 0 : 1)
     }
@@ -715,7 +716,7 @@ func fingerprintCommand(_ args: [String]) {
         print("build \(str(id))\nstate fingerprint \(str(fp))")
         // The map against this binary (a release build's optimizer may have
         // split a static the map knows whole).
-        exit(hb_check_map(stderr) == 0 ? 0 : 1)
+        exit(hb_check_map(bb_stderr()) == 0 ? 0 : 1)
     }
     var all = true
     for path in args {

@@ -4,6 +4,16 @@
 
 @_exported import BlueBoxSDK
 
+#if !canImport(Darwin)
+/// Darwin brings a `Boolean *` in as a pointer to DarwinBoolean; the SDK's
+/// Boolean is C's bool elsewhere (BlueBoxSDK.h), a plain Bool, so the same
+/// code reads `var ok: DarwinBoolean = false; ... ok.boolValue` on both.
+public typealias DarwinBoolean = Bool
+public extension Bool {
+    var boolValue: Bool { self }
+}
+#endif
+
 // MARK: - Pascal strings
 
 /// A Pascal string of `s` (MacRoman, at most 255 bytes) as the bytes a

@@ -115,6 +115,10 @@ int hb_compare(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen, int
  * differences to out; returns how many. */
 int hb_check_map(FILE *out);
 
+/* Whether this host can hibernate at all: it reads its own binary's state
+ * sections and symbols (Mach-O; Linux's ELF reader is still to come). */
+bool hb_available(void);
+
 /* The build's identity (LC_UUID), as 32 hex digits and a NUL. */
 void hb_build_id(char out[33]);
 /* The state fingerprint (hibernate.c says what it covers), the same way,

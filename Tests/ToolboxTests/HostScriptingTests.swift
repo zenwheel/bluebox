@@ -37,9 +37,9 @@ private struct AeteWriter {
     var b: [UInt8] = []
     mutating func u8(_ v: UInt8) { b.append(v) }
     mutating func i16(_ v: Int) { b += be16(v) }
-    mutating func code(_ s: String) { b += Array(s.data(using: .macOSRoman)!) }
+    mutating func code(_ s: String) { b += Array(s.macRomanData!) }
     mutating func pstr(_ s: String) {
-        let d = Array(s.data(using: .macOSRoman)!)
+        let d = Array(s.macRomanData!)
         b.append(UInt8(d.count))
         b += d
     }
@@ -189,6 +189,7 @@ extension BlueBox {
             #expect(Terminology.launchToGetTerminology(fork: fork))
         }
 
+        #if os(macOS) // a program's Get AETE reply is read with the host's Apple events
         /// Get AETE's reply: a list of the program's and its plug-ins' terms.
         @Test func getAETEReply() throws {
             func entry(_ k: String, _ t: String, _ d: [UInt8]) -> [UInt8] {
@@ -203,8 +204,10 @@ extension BlueBox {
             let t = try #require(Terminology.list(flattened: reply))
             #expect(t.suites.map { $0.code } == [fourCC("reqd"), fourCC("TEXT"), fourCC("wdgs"), fourCC("plug")])
         }
+        #endif
     }
 
+    #if canImport(AppKit) // the host's Apple event descriptors are Foundation's on macOS alone
     @Suite struct HostDescriptors {
         private func c(_ s: String) -> FourCharCode { fourCC(s) }
 
@@ -285,7 +288,9 @@ extension BlueBox {
             #expect(unhandled.paramDescriptor(forKeyword: c("errn"))?.int32Value == -1708)
         }
     }
+    #endif
 
+    #if canImport(AppKit) // the host's Apple event descriptors are Foundation's on macOS alone
     /// Host events through the Apple Event Manager to a program's handler.
     @Suite struct HostEventsToTheProgram {
         func takeEvent() -> UInt32? {
@@ -430,6 +435,7 @@ extension BlueBox {
             #expect(name == "Letter")
         }
     }
+    #endif
 
     /// AEResolve's whose descriptors, marking, and selections over a whose
     /// clause.

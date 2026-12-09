@@ -1038,6 +1038,14 @@ static int list_entries_now(const char *dir, bool files_only, char ***out)
  * blocks here were freed by a restore under these pointers, and freed
  * again by the next listing. */
 enum { NLISTINGS = 4 };
+/* A stat's times to the nanosecond: Darwin's names and POSIX 2008's. */
+#ifdef __APPLE__
+#define ST_MTIM(st) ((st).st_mtimespec)
+#define ST_CTIM(st) ((st).st_ctimespec)
+#else
+#define ST_MTIM(st) ((st).st_mtim)
+#define ST_CTIM(st) ((st).st_ctim)
+#endif
 BB_HOST static struct {
     char *dir;
     bool files_only;
@@ -1083,8 +1091,8 @@ static int list_entries(const char *dir, bool files_only, char ***out)
         if (listings[i].dir && listings[i].files_only == files_only && !strcmp(listings[i].dir, dir))
             k = i;
     if (k >= 0 && (listings[k].dev != st.st_dev || listings[k].ino != st.st_ino ||
-                   memcmp(&listings[k].mtime, &st.st_mtimespec, sizeof st.st_mtimespec) ||
-                   memcmp(&listings[k].ctime, &st.st_ctimespec, sizeof st.st_ctimespec)))
+                   memcmp(&listings[k].mtime, &ST_MTIM(st), sizeof ST_MTIM(st)) ||
+                   memcmp(&listings[k].ctime, &ST_CTIM(st), sizeof ST_CTIM(st))))
         k = -1; /* changed: listed again below, over the old one */
     if (k < 0) {
         char **names;
@@ -1107,8 +1115,8 @@ static int list_entries(const char *dir, bool files_only, char ***out)
         listings[k].files_only = files_only;
         listings[k].dev = st.st_dev;
         listings[k].ino = st.st_ino;
-        listings[k].mtime = st.st_mtimespec;
-        listings[k].ctime = st.st_ctimespec;
+        listings[k].mtime = ST_MTIM(st);
+        listings[k].ctime = ST_CTIM(st);
         listings[k].count = count;
         listings[k].names = names;
     }

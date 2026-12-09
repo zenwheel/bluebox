@@ -854,7 +854,7 @@ extension BlueBox {
             sleeper.arguments = ["10"]
             if let ours, (try? sleeper.run()) != nil {
                 let entry = ours + "/\(sleeper.processIdentifier).54455354" // 'TEST'
-                FileManager.default.createFile(atPath: entry, contents: nil)
+                _ = FileManager.default.createFile(atPath: entry, contents: nil)
                 defer { try? FileManager.default.removeItem(atPath: entry); sleeper.terminate() }
                 let psn = tb_NewPtr(8, false, true), info = tb_NewPtr(Int32(ProcessInfoRec_SIZEOF), false, true)
                 var signatures: [UInt32] = []
@@ -932,8 +932,8 @@ extension BlueBox {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
                 let name = Array("Other App".utf8)
                 let info = [UInt8(name.count)] + name + Array("APPL".utf8) + Array(appPath.utf8)
-                FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
-                FileManager.default.createFile(atPath: entry, contents: nil)
+                _ = FileManager.default.createFile(atPath: entry + ".info", contents: Data(info))
+                _ = FileManager.default.createFile(atPath: entry, contents: nil)
             }
             let info = tb_NewPtr(Int32(ProcessInfoRec_SIZEOF), false, true)
             let name = tb_NewPtr(32, false, true), appSpec = tb_NewPtr(Int32(FSSpec_SIZEOF), false, true)
@@ -1208,7 +1208,7 @@ extension BlueBox {
             var sa = sockaddr_un()
             sa.sun_family = sa_family_t(AF_UNIX)
             withUnsafeMutableBytes(of: &sa.sun_path) { dst in
-                _ = path.utf8CString.withUnsafeBytes { src in memcpy(dst.baseAddress, src.baseAddress, src.count) }
+                _ = path.utf8CString.withUnsafeBytes { src in memcpy(dst.baseAddress!, src.baseAddress!, src.count) }
             }
             let bound = withUnsafePointer(to: &sa) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
@@ -1267,7 +1267,7 @@ extension BlueBox {
             var sa = sockaddr_un()
             sa.sun_family = sa_family_t(AF_UNIX)
             withUnsafeMutableBytes(of: &sa.sun_path) { dst in
-                _ = path.utf8CString.withUnsafeBytes { src in memcpy(dst.baseAddress, src.baseAddress, src.count) }
+                _ = path.utf8CString.withUnsafeBytes { src in memcpy(dst.baseAddress!, src.baseAddress!, src.count) }
             }
             let bound = withUnsafePointer(to: &sa) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }

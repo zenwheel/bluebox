@@ -161,7 +161,9 @@ static int dns_ask(const char *name, int cls, int type, dns_rr *out, int max, in
         st.nscount = 1;
         memset(&st.nsaddr_list[0], 0, sizeof st.nsaddr_list[0]);
         st.nsaddr_list[0].sin_family = AF_INET;
+#ifdef __APPLE__
         st.nsaddr_list[0].sin_len = sizeof st.nsaddr_list[0];
+#endif
         st.nsaddr_list[0].sin_addr.s_addr = htonl(dns_override_ip);
         st.nsaddr_list[0].sin_port = htons(dns_override_port ? dns_override_port : 53);
         st.retrans = 1;

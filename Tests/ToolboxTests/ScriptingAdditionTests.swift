@@ -10,7 +10,7 @@ import Toolbox
 extension BlueBox {
     @Suite struct ScriptingAdditionCode {
         func run(_ source: String) -> String {
-            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").data(using: .macOSRoman)!)
+            let bytes = [UInt8](source.replacingOccurrences(of: "\n", with: "\r").macRomanData!)
             var id: UInt32 = 0
             let err = bytes.withUnsafeBufferPointer { as_compile_script($0.baseAddress, $0.count, &id) }
             if err != 0 { return "compile error \(err): " + String(cString: as_error_message()) }
@@ -21,7 +21,7 @@ extension BlueBox {
             defer { as_dispose(r) }
             var text = [CChar](repeating: 0, count: 1024)
             _ = as_display(r, &text, text.count)
-            return String(data: Data(bytes: text, count: strlen(text)), encoding: .macOSRoman) ?? ""
+            return String(macRoman: Data(bytes: text, count: strlen(text))) ?? ""
         }
 
         /// A handler that answers 1234 in the reply's direct parameter

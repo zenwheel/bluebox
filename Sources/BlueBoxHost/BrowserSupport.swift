@@ -89,7 +89,10 @@ extension ClassicPreviewPage {
         guard let type = UTType(filenameExtension: ext), !type.isDynamic else { return true }
         return !type.conforms(to: .content)
         #else
-        return true
+        // No type registry here: the common kinds of content by extension.
+        let content: Set<String> = ["jpg", "jpeg", "png", "gif", "tif", "tiff", "bmp", "txt", "text", "rtf", "pdf",
+                                    "html", "htm", "mp3", "wav", "aif", "aiff", "mov", "mp4", "m4a"]
+        return !content.contains(ext.lowercased())
         #endif
     }
 

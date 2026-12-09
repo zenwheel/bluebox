@@ -3310,7 +3310,12 @@ void hostgl_reset(void)
 
 #else /* no host OpenGL */
 
+#include "bbgl.h"
 #include "glu_internal.h"
+
+/* bbgl's display lists: no context, so no lists. */
+bool glh_list_exists(GLuint name) { (void)name; return false; }
+void glh_list_run(GLuint name) { (void)name; }
 
 bool hostgl_emit_ready(void) { return false; }
 void hostgl_emit_begin(uint32_t mode) { (void)mode; }

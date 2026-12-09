@@ -11,8 +11,10 @@ let warnings: [CSetting] = [
                   // Every mutable static in a state section, and the tracked
                   // allocator declared (Sources/CCore/state/bbstate.h).
                   "-include", packageDir + "/Sources/CCore/state/bbstate.h"]),
-    // glibc hides POSIX/BSD declarations (strdup, localtime_r, MAP_ANON) under strict C17.
+    // glibc hides POSIX/BSD declarations (strdup, localtime_r, MAP_ANON) under strict C17,
+    // and the XSI and GNU ones (nftw, posix_openpt, dladdr) without _GNU_SOURCE.
     .define("_DEFAULT_SOURCE"),
+    .define("_GNU_SOURCE", .when(platforms: [.linux])),
 ]
 
 /// The native SDK's C (Sources/BlueBoxSDK): the same warnings, but outside
@@ -22,6 +24,7 @@ let sdkWarnings: [CSetting] = [
     .unsafeFlags(["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
                   "-Wno-missing-field-initializers", "-Werror=int-conversion"]),
     .define("_DEFAULT_SOURCE"),
+    .define("_GNU_SOURCE", .when(platforms: [.linux])),
 ]
 
 /// An app extension's program: only the API extensions may use, and
@@ -68,7 +71,7 @@ let package = Package(
         .target(name: "ForkStore", dependencies: ["CCore"], cSettings: warnings),
         // Trap dispatch and the Toolbox managers.
         // MACE 3:1 and 6:1 decoding, from FFmpeg: this target alone is LGPL 2.1+.
-        .target(name: "MACE"),
+        .target(name: "MACE", cSettings: [.define("_DEFAULT_SOURCE", .when(platforms: [.linux]))]),
         // Sorenson Video 1 and 3 and QDesign Music 1 and 2 decoding, from FFmpeg: this target alone is LGPL 2.1+.
         // (Its decoders read their tables and pictures through other types, as FFmpeg does, and
         // leave out parentheses around shifts' sums, as FFmpeg's own build lets them; the
@@ -76,11 +79,13 @@ let package = Package(
         .target(name: "FFDecoders", exclude: ["README.md", "COPYING.LGPLv2.1", "bit_depth_template.c",
                                               "h264pred_template.c", "hpel_template.c", "pel_template.c",
                                               "videodsp_template.c"],
-                cSettings: [.unsafeFlags(["-fno-strict-aliasing", "-Wno-shift-op-parentheses"])],
+                cSettings: [.unsafeFlags(["-fno-strict-aliasing", "-Wno-shift-op-parentheses"]),
+                            // glibc's M_SQRT1_2 and the like, as Darwin's math.h gives them
+                            .define("_DEFAULT_SOURCE", .when(platforms: [.linux]))],
                 linkerSettings: [.linkedLibrary("z")]), // zlib: SVQ3's watermark
         // SGI's polygon tessellator, for GLU (glu.c): this target alone is SGI Free Software License B 2.0.
         .target(name: "GLUTess", exclude: ["README.md", "LICENSE.FreeB", "priorityq-heap.c"],
-                cSettings: [.headerSearchPath(".")]),
+                cSettings: [.headerSearchPath("."), .define("_DEFAULT_SOURCE", .when(platforms: [.linux]))]),
         .target(name: "Toolbox", dependencies: ["CCore", "CPU68K", "CPUPPC", "ForkStore", "MACE", "FFDecoders", "GLUTess"], cSettings: warnings,
                 linkerSettings: [.linkedLibrary("resolv"), // the resolver: Open Transport's DNS queries
                                  // Unicode character properties (os9left_text.c): the host's ICU

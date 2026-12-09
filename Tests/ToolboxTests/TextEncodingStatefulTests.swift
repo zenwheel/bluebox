@@ -170,7 +170,7 @@ extension BlueBox {
             #expect(v3 == Array("1 + 1".utf8))
         }
 
-        @Test func programsOwnFallbackHandler() {
+        @Test(.hostTextServices) func programsOwnFallbackHandler() {
             cfm_reset()
             _ = cfm_ppc_cpu()
             g_ppc_mode = true

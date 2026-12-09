@@ -12,11 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/sysctl.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #ifdef __APPLE__
+#include <sys/sysctl.h>
 #include <net/if_dl.h>
 #include <net/if_types.h>
 #include <net/route.h>

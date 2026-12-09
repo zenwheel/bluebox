@@ -564,7 +564,7 @@ extension BlueBox {
                 })
             }
             exported = e
-            if let side = hostSide { Thread.detachNewThread(side) }
+            if let side = hostSide { Thread.detachNewThread { side() } }
             return true
         }
 

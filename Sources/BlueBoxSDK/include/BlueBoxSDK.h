@@ -44,7 +44,13 @@ typedef signed int SInt32;
 typedef unsigned int UInt32;
 typedef signed long long SInt64;
 typedef unsigned long long UInt64;
+#ifdef __APPLE__
 typedef unsigned char Boolean;
+#else
+/* Swift brings MacTypes' Boolean in as Bool on Darwin alone; elsewhere
+ * C's bool, the same one byte, gives Swift the same Bool. */
+typedef bool Boolean;
+#endif
 typedef SInt16 OSErr;
 typedef SInt32 OSStatus;
 typedef UInt32 FourCharCode;

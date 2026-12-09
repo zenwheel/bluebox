@@ -22,6 +22,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -372,7 +373,11 @@ static int tcp_connect(const char *host, int port)
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd >= 0) {
         int one = 1;
+#ifdef SO_NOSIGPIPE
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+        signal(SIGPIPE, SIG_IGN); /* Linux has no such setting per socket */
+#endif
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
         if (connect(fd, res->ai_addr, res->ai_addrlen) < 0 && errno != EINPROGRESS)
@@ -479,8 +484,12 @@ static void progress(conn *c)
     } else if (c->state == ST_LISTENING && c->tool == T_TCP && c->lfd >= 0) {
         int fd = accept(c->lfd, NULL, NULL);
         if (fd >= 0) {
+#ifdef SO_NOSIGPIPE
             int one = 1;
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+            signal(SIGPIPE, SIG_IGN); /* Linux has no such setting per socket */
+#endif
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
             c->fd = fd;
             close_fd(&c->lfd);
