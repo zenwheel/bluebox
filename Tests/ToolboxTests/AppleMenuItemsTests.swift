@@ -287,6 +287,72 @@ extension BlueBox {
             #expect(resources(notePadFile()?.rsrc ?? [])["TEXT 1"] == Array("!Hi there".utf8))
         }
 
+        /// A Command key, as GetNextEvent gives SystemEvent the key event:
+        /// whether a desk accessory took it.
+        func command(_ c: Character) -> Bool {
+            let ev = tb_NewPtr(16, false, true)
+            wr16(ev, 3)
+            wr32(ev + 2, UInt32(c.asciiValue!))
+            wr16(ev + 14, 0x0100)
+            return tb_SystemEvent(ev) != 0
+        }
+
+        /// A desk accessory opened from a program with no Edit menu
+        /// (StuffIt Expander: Apple and File) gets one while it is in front,
+        /// as System 7's DA Handler had its own: Select All, Copy, Paste and
+        /// Undo work from it and by their Command keys.
+        @Test func deskAccessoryGetsAnEditMenuWhenTheProgramHasNone() {
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Note Pad File")
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/._Note Pad File")
+            _ = boot()
+            let file = tb_NewMenu(129, pstr("File"))
+            tb_AppendMenu(file, pstr("Open…/O;Quit/Q"))
+            tb_InsertMenu(file, 0)
+            let (rn, w) = open("Note Pad")
+            #expect(rn < 0 && w != 0)
+            let edit = tb_GetMenuHandle(-15790)
+            #expect(edit != 0)
+            #expect(items(edit) == ["Undo", "-", "Cut", "Copy", "Paste", "Clear", "Select All"])
+            #expect(menu_bar_count() == 3 && menu_bar_id(2) == -15790) // after File
+            for c in "Hello" { key(c) }
+            #expect(command("a"))           // Select All
+            _ = tb_ZeroScrap()
+            #expect(command("c"))           // Copy
+            #expect(scrapText() == "Hello")
+            #expect(!command("q"))          // the program's own keys stay its own
+            key("\u{1D}", code: 0x7C)       // right arrow: after the text
+            // chosen from the menu: Paste
+            #expect(tb_MenuKey(Int16(Character("v").asciiValue!)) == 0)
+            #expect(command("v"))
+            tb_SetPort(w)
+            let all = tb_NewPtr(8, false, true)
+            wr16(all + 4, 2000); wr16(all + 6, 2000)
+            tb_ValidRect(all)
+            #expect(tb_EmptyRgn(rd32(w + 122)) != 0)
+            #expect(command("z"))           // Undo: the second Paste taken back
+            #expect(tb_EmptyRgn(rd32(w + 122)) == 0) // the text drawn again
+            // a program window in front: the menu goes, and with the last
+            // desk accessory closed too
+            tb_CloseDeskAcc(rn)
+            #expect(tb_GetMenuHandle(-15790) == 0)
+            #expect(resources(notePadFile()?.rsrc ?? [])["TEXT 1"] == Array("HelloHello".utf8))
+            tb_DeleteMenu(129)
+        }
+
+        /// A program with an Edit menu keeps it: no second one, and its
+        /// Command keys are the program's (it passes them on with SystemEdit).
+        @Test func programsEditMenuStaysTheOnlyOne() {
+            _ = boot()
+            let edit = tb_NewMenu(130, pstr("Edit"))
+            tb_AppendMenu(edit, pstr("Undo/Z;(-;Cut/X;Copy/C;Paste/V;Clear"))
+            tb_InsertMenu(edit, 0)
+            let (rn, _) = open("Note Pad")
+            #expect(tb_GetMenuHandle(-15790) == 0)
+            #expect(!command("c"))
+            tb_CloseDeskAcc(rn)
+            tb_DeleteMenu(130)
+        }
+
         func fourcc(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
 
         /// An item added to a Scrapbook fork: the new fork.
@@ -804,6 +870,55 @@ extension BlueBox {
             #expect(jigsaw_groups(&pieces) == 8)
             tb_CloseDeskAcc(rn)
         }
+        /// A piece pressed in the window and dragged with the mouse follows
+        /// it: DragGrayRgn takes the window's own coordinates (it took the
+        /// mouse's place on the screen for the window's, so nothing moved).
+        @Test func jigsawPieceFollowsTheMouse() {
+            _ = boot()
+            let (rn, w) = open("Jigsaw Puzzle")
+            #expect(rn < 0 && w != 0)
+            tb_SetPort(w)
+            let origin = tb_NewPtr(4, false, true)
+            tb_LocalToGlobal(origin)
+            let ox = Int32(Int16(bitPattern: rd16(origin + 2))), oy = Int32(Int16(bitPattern: rd16(origin)))
+            #expect(ox > 0 && oy > 20) // a window away from the screen's corner
+            var h: Int32 = 0, v: Int32 = 0, cw: Int32 = 0, ch: Int32 = 0
+            #expect(jigsaw_piece_place(0, 0, &h, &v, &cw, &ch))
+            let x = h + cw / 2, y = v + ch / 2 // inside a piece, whichever is on top there
+            var col: Int32 = 0, row: Int32 = 0
+            #expect(jigsaw_piece_under(x, y, &col, &row))
+            var h0: Int32 = 0, v0: Int32 = 0
+            _ = jigsaw_piece_place(col, row, &h0, &v0, &cw, &ch)
+            let dx: Int32 = x < 230 ? 40 : -40, dy: Int32 = y < 150 ? 30 : -30
+            machine_post_mouse(ox + x, oy + y, 1)
+            tb_FlushEvents(-1, 0) // the press, given to SystemClick below
+            let t0 = machine_instruction_count()
+            machine_script_add(t0 + 100_000, 1, ox + x + dx, oy + y + dy, -1)
+            machine_script_add(t0 + 300_000, 1, ox + x + dx, oy + y + dy, 0)
+            let ev = tb_NewPtr(16, false, true)
+            wr16(ev, 1) // mouseDown, where it was pressed on the screen
+            wr16(ev + 10, UInt16(oy + y)); wr16(ev + 12, UInt16(ox + x))
+            tb_SystemClick(ev, w)
+            var h1: Int32 = 0, v1: Int32 = 0
+            _ = jigsaw_piece_place(col, row, &h1, &v1, &cw, &ch)
+            // moved as far as the mouse (give or take locking to a neighbour)
+            #expect(abs(h1 - h0 - dx) <= 8 && abs(v1 - v0 - dy) <= 8)
+            // let go outside the window (DragGrayRgn's slop): it stays
+            let px = ox + h1 + cw / 2, py = oy + v1 + ch / 2
+            #expect(jigsaw_piece_under(px - ox, py - oy, &col, &row))
+            _ = jigsaw_piece_place(col, row, &h0, &v0, &cw, &ch)
+            machine_post_mouse(px, py, 1)
+            tb_FlushEvents(-1, 0)
+            let t1 = machine_instruction_count()
+            machine_script_add(t1 + 100_000, 1, ox - 100, py, -1)
+            machine_script_add(t1 + 300_000, 1, ox - 100, py, 0)
+            wr16(ev + 10, UInt16(py)); wr16(ev + 12, UInt16(px))
+            tb_SystemClick(ev, w)
+            _ = jigsaw_piece_place(col, row, &h1, &v1, &cw, &ch)
+            #expect(h1 == h0 && v1 == v0)
+            tb_CloseDeskAcc(rn)
+        }
+
         func controls(_ w: UInt32) -> [UInt32] {
             var out: [UInt32] = []
             var c = rd32(w + 140) // controlList

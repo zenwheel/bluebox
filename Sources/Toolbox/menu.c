@@ -2145,6 +2145,7 @@ static int32_t da_menu_choice(int32_t r)
 
 int32_t tb_MenuSelect(uint32_t p)
 {
+    da_edit_menu_update(); /* a desk accessory in front has an Edit menu */
     bool hosted = display_menu_tracking_wait(); /* a host menu is open: wait for it */
     int32_t chosen = host_choice();
     if (hosted && chosen < 0)
@@ -2330,6 +2331,7 @@ static int key_menus(gaddr *out, int max)
 
 int32_t tb_MenuKey(int16_t thec)
 {
+    da_edit_menu_update();
     uint8_t ch = (uint8_t)thec;
     if (ch >= 'a' && ch <= 'z')
         ch = (uint8_t)(ch - 32);

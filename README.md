@@ -682,7 +682,11 @@ Scrapbook File and Stickies file are in System 7.5's own formats, so the
 ones from an old Mac's System Folder open here (copy them into Blue Box's
 System Folder and its Preferences), and Blue Box's open in a real System
 7.5; the windows are drawn to look like 7.5's. The program's
-Edit menu and Close work on the one in front. As with System 7.5's Apple
+Edit menu and Close work on the one in front; a program with no Edit
+menu of its own (StuffIt Expander has only File) gets one while an Apple
+menu item is in front, as System 7's DA Handler had, so Undo, Cut, Copy,
+Paste, Clear and Select All work from it and with Command-Z, X, C, V and
+A (Note Pad and Stickies undo the last change; Undo again redoes it). As with System 7.5's Apple
 Menu Options, each item has its small icon beside it, and a folder in
 Apple Menu Items is a submenu of what is in it (the Scripts submenu,
 under [AppleScript](#applescript-inside-blue-box), is one); choosing an item there opens

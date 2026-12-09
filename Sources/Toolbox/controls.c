@@ -2178,8 +2178,15 @@ int16_t tb_TrackControl(gaddr ch, uint32_t p, gaddr a)
 
 void tb_DragControl(gaddr ch, uint32_t p, gaddr limit, gaddr slop, int16_t axis)
 {
-    int32_t d = tb_DragGrayRgn(0, p, limit, slop, axis, 0);
     qrect r = crect(ch);
+    gaddr rgn = tb_NewRgn(), rp = tb_NewPtr(8, false, false);
+    qrect_put(rp, r);
+    tb_RectRgn(rgn, rp); /* its outline follows the mouse */
+    tb_DisposePtr(rp);
+    int32_t d = tb_DragGrayRgn(rgn, p, limit, slop, axis, 0);
+    tb_DisposeRgn(rgn);
+    if ((uint32_t)d == 0x80008000u)
+        return;
     tb_MoveControl(ch, (int16_t)(r.left + pt_h((uint32_t)d)), (int16_t)(r.top + pt_v((uint32_t)d)));
 }
 

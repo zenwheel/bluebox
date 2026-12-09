@@ -359,6 +359,7 @@ static note *new_note(qrect bounds, int color, const char *text, size_t len)
 static void remove_note(int i)
 {
     note *n = &st.notes[i];
+    da_undo_forget(n->te);
     if (n->te)
         tb_TEDispose(n->te);
     gaddr w = n->window;
@@ -538,8 +539,10 @@ static void click(gaddr evt)
         }
         return;
     }
-    if (!n->zoomed_in)
+    if (!n->zoomed_in) {
+        da_undo_end_typing();
         tb_TEClick(where, (int8_t)((mods & da_shiftKey) != 0), n->te);
+    }
 }
 
 static void st_event(gaddr evt)
@@ -560,6 +563,10 @@ static void st_event(gaddr evt)
             break;
         }
         tb_SetPort(st.notes[i].window);
+        if (ch >= 0x1C && ch <= 0x1F) /* the arrows only move */
+            da_undo_end_typing();
+        else
+            da_undo_mark(te, true);
         tb_TEKey(ch, te);
         st.dirty = true;
         st.changed_ticks = rd32(LM_Ticks);
@@ -611,7 +618,14 @@ static void st_edit(int cmd)
         return;
     gaddr te = st.notes[i].te;
     tb_SetPort(st.notes[i].window);
+    if (cmd == da_accCut || cmd == da_accPaste || cmd == da_accClear)
+        da_undo_mark(te, false);
     switch (cmd) {
+    case da_accUndo:
+        if (!da_undo(te))
+            return;
+        tb_InvalRect(da_rect(text_rect(st.notes[i].window)));
+        break;
     case da_accCut:
         tb_TECut(te);
         tb_ZeroScrap();
@@ -847,6 +861,15 @@ static void st_close(void)
 
 static void st_goodbye(void) { save(); }
 
+static void st_select_all(void)
+{
+    int i = note_of(tb_FrontWindow());
+    if (i < 0 || st.notes[i].zoomed_in)
+        return;
+    tb_SetPort(st.notes[i].window);
+    tb_TESetSelect(0, 32767, st.notes[i].te);
+}
+
 static void st_reopen(void)
 {
     if (st.count)
@@ -868,4 +891,5 @@ const da_class da_stickies = {
     .menu = st_menu,
     .goodbye = st_goodbye,
     .reopen = st_reopen,
+    .select_all = st_select_all,
 };

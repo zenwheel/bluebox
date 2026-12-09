@@ -451,6 +451,30 @@ bool jigsaw_drop(int col, int row, int dh, int dv)
     return jg.done;
 }
 
+/* Where the piece at home (col, row) is in the window (its cell's top
+ * left) and a cell's size; and the piece on top at a point in the window. */
+bool jigsaw_piece_place(int col, int row, int *h, int *v, int *w, int *hh)
+{
+    int i = find_piece(col, row);
+    if (i < 0)
+        return false;
+    *h = jg.pieces[i].h;
+    *v = jg.pieces[i].v;
+    *w = jg.cw;
+    *hh = jg.chh;
+    return true;
+}
+
+bool jigsaw_piece_under(int h, int v, int *col, int *row)
+{
+    int i = piece_at(make_pt((int16_t)v, (int16_t)h));
+    if (i < 0)
+        return false;
+    *col = jg.pieces[i].col;
+    *row = jg.pieces[i].row;
+    return true;
+}
+
 /* Where the piece at home (col, row) would go beside its left or upper
  * neighbour (dir 0 left, 1 up), as the move from where it is. */
 bool jigsaw_offset_to_fit(int col, int row, int dir, int *dh, int *dv)

@@ -1081,6 +1081,12 @@ int16_t chooser_menu_icon(void);
 void deskacc_reset(void);
 bool da_menu_owner(int16_t id);
 bool da_front_edit(int32_t choice);
+/* The Edit menu a desk accessory in front is given when the program's
+ * menu bar has none (as System 7's DA Handler had its own): shown or taken
+ * away as the front window changes; and its Command keys, taken from a
+ * key event while it is shown. */
+void da_edit_menu_update(void);
+bool da_edit_menu_key(gaddr evp);
 /* The alert sound (sound.c): a 'snd ' in the system heap, 0 the simple
  * beep; SimpleSound's choice read from its preferences (da_simplesound.c). */
 void sound_set_alert(gaddr sndh);
@@ -1299,6 +1305,7 @@ bool drv68k_system_event(gaddr evp, bool automatic); /* automatic: GetNextEvent'
 void drv68k_system_click(gaddr evp, gaddr wp);
 void drv68k_system_menu(int32_t result);
 bool drv68k_system_edit(int16_t cmd);
+bool drv68k_da_window(gaddr w); /* an open 68k desk accessory's window */
 void drv68k_periodic(void);
 int16_t drv68k_take_opened(void);
 /* A drain at an idle call inside a 68k driver's routine: the routine left

@@ -816,6 +816,7 @@ void drv68k_close_desk_acc(int16_t rn)
     wr16(pb + IOParam_ioRefNum_off, (uint16_t)rn);
     close_entry(e, pb);
     tb_DisposePtr(pb);
+    da_edit_menu_update(); /* no activate event comes when no window is left */
 }
 
 /* The window a system event is for, and its driver's entry (0 if not a
@@ -827,6 +828,8 @@ static gaddr entry_of_window(gaddr w)
     gaddr e = dce_of_refnum(WindowRecord_windowKind(w));
     return e && (flags_of(e) & dOpened) && !driver_is_native(refnum_of(e)) ? e : 0;
 }
+
+bool drv68k_da_window(gaddr w) { return entry_of_window(w) != 0; }
 
 /* SystemEvent: whether a desk accessory or driver took the event.  Events
  * for its window (updates, activates, keys, and the mouse once it has been
@@ -847,7 +850,7 @@ bool drv68k_system_event(gaddr evp, bool automatic)
     case keyDown:
     case autoKey:
         if (rd16(evp + EventRecord_modifiers_off) & cmdKey)
-            return false; /* the application's menu keys */
+            return da_edit_menu_key(evp); /* else the application's menu keys */
         /* fall through */
     case keyUp:
     case mouseUp:
@@ -857,11 +860,16 @@ bool drv68k_system_event(gaddr evp, bool automatic)
         break;
     default: return false;
     }
-    if (!e)
+    if (!e) {
+        if (what == activateEvt)
+            da_edit_menu_update();
         return false;
+    }
     if (what == activateEvt)
         use_window_menu(e, rd16(evp + EventRecord_modifiers_off) & activeFlag);
     control_now(e, accEvent, evp);
+    if (what == activateEvt) /* after the desk accessory's own menu */
+        da_edit_menu_update();
     return true;
 }
 

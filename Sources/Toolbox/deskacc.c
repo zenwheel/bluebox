@@ -739,10 +739,47 @@ bool da_menu_owner(int16_t id)
     return false;
 }
 
-/* An Edit command (Undo, Cut, Copy, Paste, Clear) or Close chosen from the
- * program's menus while a desk accessory's window is in front: given to
- * it, as System 7's DA Handler gave it its own File and Edit menus.  The
- * item is known by its words. */
+/* Which of ours has a window: its class, or -1. */
+static int class_of_window(gaddr w)
+{
+    if (!w || (int16_t)rd16(w + WindowRecord_windowKind_off) >= 0)
+        return -1;
+    for (int k = 0; k < NCLASSES; k++)
+        if (rt[k].open && rt[k].dce &&
+            (int16_t)rd16(w + WindowRecord_windowKind_off) == (int16_t)rd16(rt[k].dce + DCtlEntry_dCtlRefNum_off))
+            return k;
+    return -1;
+}
+
+/* Select All for the front window if it is one of ours that has it. */
+static bool select_all_front(void)
+{
+    gaddr f = tb_FrontWindow();
+    int k = class_of_window(f);
+    if (k < 0 || !classes[k]->select_all)
+        return false;
+    int was = cur;
+    cur = k;
+    gaddr saved = qd_port();
+    saved_kind_port = 0;
+    tb_SetPort(f);
+    classes[k]->select_all();
+    restore_port(saved);
+    cur = was;
+    return true;
+}
+
+/* An item's words: the word given, alone or before a space or an ellipsis. */
+static bool is_word(const char *t, const char *word)
+{
+    size_t wl = strlen(word);
+    return !strncmp(t, word, wl) && (!t[wl] || t[wl] == ' ' || (uint8_t)t[wl] == 0xC9 /* … */);
+}
+
+/* An Edit command (Undo, Cut, Copy, Paste, Clear, Select All) or Close
+ * chosen from the program's menus while a desk accessory's window is in
+ * front: given to it, as System 7's DA Handler gave it its own File and
+ * Edit menus.  The item is known by its words. */
 bool da_front_edit(int32_t choice)
 {
     gaddr f = tb_FrontWindow();
@@ -760,23 +797,186 @@ bool da_front_edit(int32_t choice)
     t[n] = 0;
     static const struct {
         const char *word;
-        int cmd; /* SystemEdit's: 0 Undo, 2 Cut ... 5 Clear; -1 Close */
-    } words[] = { { "Undo", 0 }, { "Cut", 2 }, { "Copy", 3 }, { "Paste", 4 }, { "Clear", 5 }, { "Close", -1 } };
+        int cmd; /* SystemEdit's: 0 Undo, 2 Cut ... 5 Clear; -1 Close, -2 Select All */
+    } words[] = { { "Undo", 0 },  { "Cut", 2 },    { "Copy", 3 },        { "Paste", 4 },
+                  { "Clear", 5 }, { "Close", -1 }, { "Select All", -2 } };
     for (unsigned k = 0; k < sizeof words / sizeof words[0]; k++) {
-        size_t wl = strlen(words[k].word);
-        if (strncmp(t, words[k].word, wl) || (t[wl] && t[wl] != ' '))
+        if (!is_word(t, words[k].word))
             continue;
-        if (words[k].cmd < 0) {
+        if (words[k].cmd == -1) {
             tb_HiliteMenu(0);
             tb_CloseDeskAcc((int16_t)rd16(f + WindowRecord_windowKind_off));
             return true;
         }
-        bool done = drv68k_system_edit((int16_t)words[k].cmd);
+        bool done = words[k].cmd == -2 ? select_all_front() : drv68k_system_edit((int16_t)words[k].cmd);
         if (done)
             tb_HiliteMenu(0);
         return done;
     }
     return false;
+}
+
+/* ---------------------------------------------------------------------- */
+/* An Edit menu for a desk accessory when the program has none
+ *
+ * System 7 ran a desk accessory opened from the Apple menu in the DA
+ * Handler, whose menu bar had an Edit menu whatever the program's did, so
+ * Copy and Paste worked in the Note Pad opened from StuffIt Expander (Apple
+ * and File only).  Here a desk accessory runs in the program's layer, so
+ * while one's window is in front and no menu of the bar has Copy and
+ * Paste, the bar is given this Edit menu; its choices go to the desk
+ * accessory as SystemEdit's (da_front_edit) and its Command keys are taken
+ * before the program sees them.  Nothing of it is kept: it is in the bar
+ * or not, by its ID, so a resumed run finds it as the menu bar has it. */
+
+enum { DA_EDIT_ID = -15790, DA_EDIT_SELECT_ALL = 7 };
+
+static bool bar_has_edit(void)
+{
+    char t[256];
+    for (int i = 0; i < menu_bar_count(); i++) {
+        if (menu_bar_id(i) == DA_EDIT_ID)
+            continue;
+        bool copy = false, paste = false, en, sub;
+        for (int n = 1; menu_bar_item(i, n, t, sizeof t, &en, &sub); n++) {
+            int key = menu_bar_item_key(i, n);
+            copy |= is_word(t, "Copy") || key == 'C' || key == 'c';
+            paste |= is_word(t, "Paste") || key == 'V' || key == 'v';
+        }
+        if (copy && paste)
+            return true;
+    }
+    return false;
+}
+
+void da_edit_menu_update(void)
+{
+    gaddr f = tb_FrontWindow();
+    gaddr have = tb_GetMenuHandle(DA_EDIT_ID);
+    bool want = f && menu_bar_count() > 0 && drv68k_da_window(f) && !bar_has_edit();
+    if (!want) {
+        if (have) {
+            tb_DeleteMenu(DA_EDIT_ID);
+            tb_DisposeMenu(have);
+            tb_DrawMenuBar();
+        }
+        return;
+    }
+    if (!have) {
+        have = tb_NewMenu(DA_EDIT_ID, da_pstr("Edit"));
+        if (!have)
+            return;
+        tb_AppendMenu(have, da_pstr("Undo/Z;(-;Cut/X;Copy/C;Paste/V;Clear;Select All/A"));
+        /* after the Apple and File menus, where an Edit menu goes */
+        int n = menu_bar_count();
+        tb_InsertMenu(have, n > 2 ? menu_bar_id(2) : 0);
+        tb_DrawMenuBar();
+    }
+    int k = class_of_window(f);
+    if (k >= 0 && !classes[k]->select_all)
+        tb_DisableItem(have, DA_EDIT_SELECT_ALL);
+    else
+        tb_EnableItem(have, DA_EDIT_SELECT_ALL);
+}
+
+bool da_edit_menu_key(gaddr evp)
+{
+    gaddr mh = tb_GetMenuHandle(DA_EDIT_ID);
+    if (!mh || !drv68k_da_window(tb_FrontWindow()))
+        return false;
+    int ch = (int)(rd32(evp + EventRecord_message_off) & 0xFF);
+    if (ch >= 'a' && ch <= 'z')
+        ch -= 32;
+    char t[256];
+    for (int i = 0; i < menu_bar_count(); i++) {
+        if (menu_bar_id(i) != DA_EDIT_ID)
+            continue;
+        bool en, sub;
+        for (int n = 1; menu_bar_item(i, n, t, sizeof t, &en, &sub); n++) {
+            if (menu_bar_item_key(i, n) != ch)
+                continue;
+            if (en) {
+                tb_HiliteMenu(DA_EDIT_ID);
+                if (!da_front_edit((int32_t)((uint32_t)(uint16_t)DA_EDIT_ID << 16 | (uint16_t)n)))
+                    tb_HiliteMenu(0);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Undo of a desk accessory's text */
+
+static gaddr undo_te, undo_text; /* the record and its text before the change */
+static int16_t undo_sel[2];
+static bool undo_typing;
+
+static gaddr text_copy(gaddr te, gaddr into)
+{
+    gaddr t = rd32(te);
+    int32_t n = rd16(t + TERec_teLength_off);
+    if (into)
+        tb_SetHandleSize(into, n);
+    else
+        into = tb_NewHandle(n, false, false);
+    if (!into || !rd32(into) || tb_GetHandleSize(into) != n)
+        return into;
+    tb_BlockMove(rd32(rd32(t + TERec_hText_off)), rd32(into), n, false);
+    return into;
+}
+
+void da_undo_forget(gaddr te)
+{
+    if (te && te != undo_te)
+        return;
+    if (undo_text)
+        tb_DisposeHandle(undo_text);
+    undo_text = undo_te = 0;
+    undo_typing = false;
+}
+
+void da_undo_mark(gaddr te, bool typing)
+{
+    if (!te || (typing && undo_typing && undo_te == te))
+        return;
+    if (undo_te != te)
+        da_undo_forget(0);
+    undo_text = text_copy(te, undo_text);
+    if (!undo_text || tb_GetHandleSize(undo_text) != rd16(rd32(te) + TERec_teLength_off)) {
+        da_undo_forget(0);
+        return;
+    }
+    undo_te = te;
+    undo_sel[0] = (int16_t)rd16(rd32(te) + TERec_selStart_off);
+    undo_sel[1] = (int16_t)rd16(rd32(te) + TERec_selEnd_off);
+    undo_typing = typing;
+}
+
+void da_undo_end_typing(void) { undo_typing = false; }
+
+bool da_undo(gaddr te)
+{
+    if (!te || te != undo_te || !undo_text)
+        return false;
+    gaddr now = text_copy(te, 0);
+    if (!now || tb_GetHandleSize(now) != rd16(rd32(te) + TERec_teLength_off)) {
+        if (now)
+            tb_DisposeHandle(now);
+        return false;
+    }
+    int16_t s0 = (int16_t)rd16(rd32(te) + TERec_selStart_off), s1 = (int16_t)rd16(rd32(te) + TERec_selEnd_off);
+    tb_HLock(undo_text);
+    tb_TESetText(rd32(undo_text), tb_GetHandleSize(undo_text), te);
+    tb_HUnlock(undo_text);
+    tb_TESetSelect(undo_sel[0], undo_sel[1], te);
+    tb_DisposeHandle(undo_text);
+    undo_text = now;
+    undo_sel[0] = s0;
+    undo_sel[1] = s1;
+    undo_typing = false;
+    return true;
 }
 
 void alarm_reset(void); /* da_alarmclock.c */
@@ -788,4 +988,6 @@ void deskacc_reset(void)
     memset(rt, 0, sizeof rt);
     cur = -1;
     scratch = 0;
+    undo_te = undo_text = 0;
+    undo_typing = false;
 }

@@ -98,5 +98,7 @@ int jigsaw_groups(int *pieces);
 int printmonitor_rows(void);
 bool jigsaw_drop(int col, int row, int dh, int dv);
 bool jigsaw_offset_to_fit(int col, int row, int dir, int *dh, int *dv);
+bool jigsaw_piece_place(int col, int row, int *h, int *v, int *w, int *hh);
+bool jigsaw_piece_under(int h, int v, int *col, int *row);
 
 #endif

@@ -419,6 +419,7 @@ static void bar_action(cpu68k *c, uint16_t tw)
 
 static void show_page(void)
 {
+    da_undo_forget(np.te); /* the text is another page's now */
     gaddr h = np.pages[np.current];
     tb_HLock(h);
     tb_TESetText(rd32(h), tb_GetHandleSize(h), np.te);
@@ -583,6 +584,7 @@ static void click(gaddr evt)
         return;
     }
     if (v < top && h < c.right - BAR_W) {
+        da_undo_end_typing();
         tb_TEClick(where, (int8_t)((mods & da_shiftKey) != 0), np.te);
         adjust_bar();
     }
@@ -600,6 +602,10 @@ static void np_event(gaddr evt)
             tb_SysBeep(1);
             break;
         }
+        if (ch >= 0x1C && ch <= 0x1F) /* the arrows only move */
+            da_undo_end_typing();
+        else
+            da_undo_mark(np.te, true);
         tb_TEKey(ch, np.te);
         adjust_bar();
         np.dirty = true;
@@ -634,7 +640,14 @@ static void np_run(void)
 
 static void np_edit(int cmd)
 {
+    if (cmd == da_accCut || cmd == da_accPaste || cmd == da_accClear)
+        da_undo_mark(np.te, false);
     switch (cmd) {
+    case da_accUndo:
+        if (!da_undo(np.te))
+            return;
+        tb_InvalRect(da_rect(text_view()));
+        break;
     case da_accCut:
         tb_TECut(np.te);
         tb_ZeroScrap();
@@ -656,6 +669,8 @@ static void np_edit(int cmd)
     np.dirty = true;
     np.typed_ticks = rd32(LM_Ticks);
 }
+
+static void np_select_all(void) { tb_TESetSelect(0, 32767, np.te); }
 
 static bool np_open(void)
 {
@@ -683,6 +698,7 @@ static bool np_open(void)
 static void np_close(void)
 {
     save();
+    da_undo_forget(np.te);
     if (np.te)
         tb_TEDispose(np.te);
     for (int i = 0; i < np.count; i++)
@@ -706,4 +722,5 @@ const da_class da_notepad = {
     .run = np_run,
     .edit = np_edit,
     .goodbye = np_goodbye,
+    .select_all = np_select_all,
 };

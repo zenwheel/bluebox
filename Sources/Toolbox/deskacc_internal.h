@@ -43,6 +43,7 @@ typedef struct {
     void (*menu)(int item);       /* an item of its menu */
     void (*goodbye)(void);        /* the program is quitting: keep what needs keeping */
     void (*reopen)(void);         /* opened again while open (NULL: its window comes forward) */
+    void (*select_all)(void);     /* Select All (NULL: it has nothing to select) */
 } da_class;
 
 extern const da_class da_calculator, da_notepad, da_scrapbook, da_keycaps, da_stickies, da_jigsaw,
@@ -76,6 +77,14 @@ void da_rgb_back(uint16_t r, uint16_t g, uint16_t b);
 /* A pixel pattern of two colours (rows: a bit set for the second), its
  * rows as they are for black and white. */
 gaddr da_two_colour_pattern(const uint8_t rows[8], const uint16_t colours[2][3]);
+/* One level of Undo for a desk accessory's TextEdit text: kept before a
+ * change (typing: before the first key of a run), put back by da_undo,
+ * which keeps what it replaced, so a second Undo redoes; forgotten when
+ * the text is another (a page turned) or the record goes. */
+void da_undo_mark(gaddr te, bool typing);
+void da_undo_end_typing(void);
+bool da_undo(gaddr te);
+void da_undo_forget(gaddr te);
 /* An event's point in the current port's coordinates. */
 uint32_t da_local_where(gaddr evt);
 /* A host path in the System Folder (sub NULL) or a folder in it. */

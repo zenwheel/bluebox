@@ -2699,8 +2699,15 @@ void ev_wait_tick(void);
 
 /* Track the mouse until release, the gray outline drawn with XOR; or, for
  * a window a live drag host shows moving (live), no outline: the host is
- * told how far it has gone instead. */
-static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, int16_t axis, gaddr proc, gaddr live)
+ * told how far it has gone instead.  The region, the point and the
+ * rectangles are in the coordinates whose (0, 0) is (oh, ov) on the
+ * screen.  With a slop rectangle the outline follows the mouse pinned in
+ * the limit rectangle, goes away while the mouse is outside the slop, and
+ * a mouse let go there moves nothing (0x80008000), as DragGrayRgn did;
+ * without one (a window's drag) the outline waits while the mouse is
+ * outside the limit. */
+static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, gaddr slop, int16_t axis, gaddr proc, gaddr live,
+                          int oh, int ov)
 {
     hrgn shape, moved;
     hrgn_init(&shape);
@@ -2712,11 +2719,13 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, int16_t axis,
     hrgn_copy(&inner, &shape);
     hrgn_inset(&inner, 1, 1);
     hrgn_op(&shape, &shape, &inner, RGN_DIFF);
+    hrgn_offset(&shape, oh, ov);
     gaddr saved = qd_port();
     tb_SetPort(wmgr_port());
     int dh = 0, dv = 0;
-    bool shown = false;
+    bool shown = false, outside = false;
     qrect lim = qrect_get(limit);
+    qrect sl = slop ? qrect_get(slop) : lim;
     uint8_t pat[8];
     gget(pat, LM_DragPattern, 8);
     while (ev_still_down()) {
@@ -2726,16 +2735,28 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, int16_t axis,
             guest_call(proc);
             guest_result(sp0, 0);
         }
-        uint32_t m = ev_mouse_global();
-        int ndh = pt_h(m) - pt_h(startp), ndv = pt_v(m) - pt_v(startp);
+        uint32_t g = ev_mouse_global();
+        int mh = pt_h(g) - oh, mv = pt_v(g) - ov;
+        if (slop) {
+            outside = mh < sl.left || mh >= sl.right || mv < sl.top || mv >= sl.bottom;
+            if (outside) {
+                if (shown)
+                    qd_fill_region(wmgr_port(), &moved, pat, patXor);
+                shown = false;
+                ev_wait_tick();
+                continue;
+            }
+            mh = mh < lim.left ? lim.left : mh >= lim.right ? lim.right - 1 : mh;
+            mv = mv < lim.top ? lim.top : mv >= lim.bottom ? lim.bottom - 1 : mv;
+        } else if (mh < lim.left || mh >= lim.right || mv < lim.top || mv >= lim.bottom) {
+            ev_wait_tick();
+            continue;
+        }
+        int ndh = mh - pt_h(startp), ndv = mv - pt_v(startp);
         if (axis == 1)
             ndv = 0;
         if (axis == 2)
             ndh = 0;
-        if (pt_h(m) < lim.left || pt_h(m) >= lim.right || pt_v(m) < lim.top || pt_v(m) >= lim.bottom) {
-            ev_wait_tick();
-            continue;
-        }
         if (live) {
             dh = ndh;
             dv = ndv;
@@ -2761,12 +2782,18 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, int16_t axis,
     hrgn_free(&shape);
     hrgn_free(&moved);
     hrgn_free(&inner);
+    if (outside)
+        return (int32_t)0x80008000u;
     return (int32_t)make_pt((int16_t)dv, (int16_t)dh);
 }
 
+/* DragGrayRgn: the region, the point and the rectangles in the current
+ * port's coordinates, as a program's window gives them (Jigsaw Puzzle's
+ * pieces, DragControl's); the mouse and the outline are the screen's. */
 int32_t tb_DragGrayRgn(gaddr rgn, uint32_t startp, gaddr limit, gaddr slop, int16_t axis, gaddr proc)
 {
-    return drag_track(rgn, startp, limit, axis, proc, 0);
+    pixdst d = qd_port_pixels(qd_port());
+    return drag_track(rgn, startp, limit, slop, axis, proc, 0, -d.bounds.left, -d.bounds.top);
 }
 
 void tb_DragWindow(gaddr wp, uint32_t p, gaddr rp)
@@ -2810,7 +2837,7 @@ void tb_DragWindow(gaddr wp, uint32_t p, gaddr rp)
      * are drawn (wm_hold.c). */
     if (live)
         wmhold_drag_begin(wp);
-    int32_t d = drag_track(WindowRecord_strucRgn(wp), p, rp, 0, 0, live);
+    int32_t d = drag_track(WindowRecord_strucRgn(wp), p, rp, 0, 0, 0, live, 0, 0);
     int16_t dh = pt_h((uint32_t)d), dv = pt_v((uint32_t)d);
     last_w = dh || dv ? 0 : wp;
     last_ticks = now;
