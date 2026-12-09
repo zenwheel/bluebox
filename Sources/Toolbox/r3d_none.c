@@ -1,12 +1,13 @@
 /*
- * r3d.h's host side where the host has no renderer yet (Linux, until its
- * OpenGL one): nothing renders, and QuickDraw 3D's and RAVE's libraries
- * aren't there (cfm.c asks r3d_available).
+ * r3d.h's host side where the host has no renderer (neither macOS's Metal
+ * nor Linux's OpenGL): nothing renders, and QuickDraw 3D's and RAVE's
+ * libraries aren't there (cfm.c asks r3d_available).
  */
-#ifndef __APPLE__
 #include <stddef.h>
 
 #include "r3d.h"
+
+#if !R3D_HOST
 
 bool r3dh_available(void) { return false; }
 bool r3dh_frame_make(int slot, int width, int height) { return false; }

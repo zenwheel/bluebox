@@ -4,7 +4,8 @@
  * and points already in window coordinates, textures, and the frame read
  * back into host memory.  Everything before (transforming, lighting,
  * clipping) is the caller's, platform-neutral C; a host implements only
- * this: Metal on macOS (r3d_metal.m), OpenGL on Linux later.
+ * this: Metal on macOS (r3d_metal.m), OpenGL through EGL on Linux
+ * (r3d_gl.c); elsewhere nothing (r3d_none.c).
  */
 #ifndef R3D_H
 #define R3D_H
@@ -12,6 +13,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/* Whether this build has a host renderer (OpenGL's exports, AGL's
+ * contexts and their hibernation are built on it; whether it works is
+ * r3d_available's to say at run time). */
+#if defined(__APPLE__) || defined(__linux__)
+#define R3D_HOST 1
+#else
+#define R3D_HOST 0
+#endif
 
 /* A vertex as RAVE's TQAVTexture has it: x and y in pixels from the
  * frame's top left, z from 0 (near) to 1 (far), invw 1/w for perspective
@@ -70,7 +80,8 @@ typedef struct {
 
 typedef struct r3d_frame r3d_frame;
 
-/* Whether the host can render (Metal on macOS; none on Linux yet). */
+/* Whether the host can render (Metal on macOS; OpenGL on Linux, if EGL
+ * gives a context). */
 bool r3d_available(void);
 
 r3d_frame *r3d_frame_new(int width, int height);
@@ -212,7 +223,7 @@ int r3d_texture_new_gl(int dims, int width, int height, int depth, int levels);
 void r3d_texture_upload(int texture, int level, int x, int y, int z, int width, int height, int depth,
                         const uint32_t *pixels);
 
-/* ---- The host's side (r3d_metal.m), by the frame's or texture's slot ---- */
+/* ---- The host's side (r3d_metal.m, r3d_gl.c), by the frame's or texture's slot ---- */
 
 enum { R3D_MAX_FRAMES = 256, R3D_MAX_TEXTURES = 4096, R3D_LATE_FRAMES = 2 };
 

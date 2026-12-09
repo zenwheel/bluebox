@@ -453,7 +453,9 @@ uint8_t *qt_mjpb_from_jpeg(const uint8_t *j, size_t len, size_t *field_len)
             if (j[at] == 0xFF && at + 1 < len) {
                 if (j[at + 1] != 0)
                     break;
-                at++;
+                at++; /* the 0xFF kept, its stuffed 0 not */
+                out[n++] = 0xFF;
+                continue;
             }
             out[n++] = j[at];
         }

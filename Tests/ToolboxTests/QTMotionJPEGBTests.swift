@@ -127,6 +127,20 @@ import Toolbox
         #expect(try decode(f, desc: description()) == own)
     }
 
+    /// A JPEG without restart markers becomes a field with its stuffed
+    /// 0xFF bytes kept and their 0s dropped (libjpeg's JPEGs, on Linux).
+    @Test func stuffedBytesStay() throws {
+        let sof: [UInt8] = [0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]
+        let sos: [UInt8] = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]
+        let jpeg: [UInt8] = [0xFF, 0xD8] + sof + sos + [0x12, 0xFF, 0x00, 0x34, 0xFF, 0x00] + [0xFF, 0xD9]
+        var n = 0
+        let p = try #require(jpeg.withUnsafeBufferPointer { qt_mjpb_from_jpeg($0.baseAddress, $0.count, &n) })
+        defer { bb_free(p) }
+        let f = Array(UnsafeBufferPointer(start: p, count: n))
+        let sod = be32(f, 36)
+        #expect(Array(f[sod...]) == [0x12, 0xFF, 0x34, 0xFF])
+    }
+
     @Test func damagedFieldsFail() throws {
         var f = try field(picture(Self.width, Self.height, seed: 0), Self.width, Self.height)
         f[4] = 0x58 // not 'mjpg'

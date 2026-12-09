@@ -88,7 +88,7 @@ and `Generators/defs/`.
 On Linux the core, the command line, headless runs and the GTK 4 host
 build. The simplest way to build and test is in a
 container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
-24.04 with ICU, SQLite, zlib, GTK 4, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
+24.04 with ICU, SQLite, zlib, Mesa, libjpeg, GTK 4, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
 the Linux build without touching the macOS one:
 
 ```sh
@@ -145,13 +145,19 @@ BLUEBOX_LINUX_SOUND=1 sh scripts/linux/linux.sh run run /scratch/SimpleSound --h
 ```
 
 Built directly on a Linux machine it needs Swift 6 and the development
-packages of ICU, SQLite, zlib, GTK 4, PipeWire, cairo and CUPS
-(`libicu-dev libsqlite3-dev zlib1g-dev libgtk-4-dev libpipewire-0.3-dev
+packages of ICU, SQLite, zlib, EGL and OpenGL, libjpeg, GTK 4, PipeWire,
+cairo and CUPS (`libicu-dev libsqlite3-dev zlib1g-dev libegl-dev
+libopengl-dev libjpeg-turbo8-dev libgtk-4-dev libpipewire-0.3-dev
 libcairo2-dev libcups2-dev` on Debian and Ubuntu; PipeWire's headers are
 looked for in `/usr/include/pipewire-0.3` and `/usr/include/spa-0.2`, and
 without them Blue Box builds with no sound; printing also wants
 `fonts-urw-base35` for the LaserWriter's fonts); then `swift build -c
 release` as above.
+
+OpenGL, QuickDraw 3D and RAVE draw on Linux through the host's OpenGL,
+offscreen through EGL with no display needed: a GPU's driver where there is
+one, else Mesa's llvmpipe on the CPU (the container's, `libegl-mesa0
+libgl1-mesa-dri`), so headless runs snap 3D games as on macOS.
 
 Programs speak through [speech-dispatcher](https://freebsd.github.io/speechd/)
 when it is installed (`speech-dispatcher` and a synthesizer such as
@@ -2454,12 +2460,13 @@ The things a user might expect that aren't there yet, one line each;
 
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
   window or rootless), with sampled sound and recording through PipeWire,
-  speech through speech-dispatcher, and printing to PDF and CUPS (without
-  a print panel); no shell or `install`, no hibernation, OpenGL or
-  QuickDraw 3D, JPEG, music (QuickTime's General MIDI and the MIDI
-  Manager) or game controllers yet, and rootless windows are not resized
-  from the desktop (M12). Quick Look previews and thumbnails, the screen
-  saver module and Sparkle updates are macOS-only by decision.
+  speech through speech-dispatcher, printing to PDF and CUPS (without a
+  print panel), OpenGL, QuickDraw 3D and RAVE through EGL, and QuickTime's
+  JPEG through libjpeg; no shell or `install`, no hibernation, music
+  (QuickTime's General MIDI and the MIDI Manager) or game controllers yet,
+  and rootless windows are not resized from the desktop (M12). Quick Look
+  previews and thumbnails, the screen saver module and Sparkle updates are
+  macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
   half is built but untried.

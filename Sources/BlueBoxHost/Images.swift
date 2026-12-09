@@ -55,9 +55,20 @@ public enum ClassicImages {
         }, nil)
     }
 }
+#elseif os(Linux)
+import Toolbox
+
+/// JPEG through libjpeg (hostjpeg.c): Photo-JPEG and Motion JPEG frames
+/// decoded, and Photo-JPEG compression.
+public enum ClassicImages {
+    public static func install() {
+        machine_set_image_decoder(hostjpeg_decode, nil)
+        machine_set_image_encoder(hostjpeg_encode, nil)
+    }
+}
 #else
-/// No host still-image codecs here yet (Linux: libjpeg, M12): Photo-JPEG
-/// and Motion JPEG frames are left undecoded.
+/// No host still-image codecs here: Photo-JPEG and Motion JPEG frames are
+/// left undecoded.
 public enum ClassicImages {
     public static func install() {}
 }

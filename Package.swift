@@ -113,6 +113,11 @@ let package = Package(
                                  .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
                                  // QuickDraw 3D and RAVE, drawn with Metal (r3d_metal.m)
                                  .linkedFramework("Metal", .when(platforms: [.macOS])),
+                                 // and on Linux with OpenGL, through EGL without a display (r3d_gl.c)
+                                 .linkedLibrary("EGL", .when(platforms: [.linux])),
+                                 .linkedLibrary("OpenGL", .when(platforms: [.linux])),
+                                 // JPEG for QuickTime's Photo-JPEG on Linux (hostjpeg.c; ImageIO on macOS)
+                                 .linkedLibrary("jpeg", .when(platforms: [.linux])),
                                  // The screen shown by the GPU (present_metal.m)
                                  .linkedFramework("QuartzCore", .when(platforms: [.macOS])),
                                  .linkedFramework("Foundation", .when(platforms: [.macOS])),

@@ -22,8 +22,9 @@
  * A context renders into its frame (colour, and depth and stencil when
  * its pixel format has them) the size of its drawable: front and back are
  * the one colour buffer, which AGL copies to the drawable on
- * aglSwapBuffers (and on glFlush when single-buffered).  Without Metal
- * (Linux, for now) there are no gl exports and no OpenGLLibrary.
+ * aglSwapBuffers (and on glFlush when single-buffered).  Where the build
+ * has no host renderer (r3d.h's R3D_HOST: Metal on macOS, OpenGL on
+ * Linux) there are no gl exports and no OpenGLLibrary.
  *
  * Display lists: each call compiled into one is recorded (as it was given
  * to bbgl, the guest memory it read copied), and glCallList runs the
@@ -40,10 +41,11 @@
 #include <string.h>
 
 #include "hostgl.h"
+#include "log.h"
 #include "r3d.h"
 #include "tb_protos_gen.h"
 
-#ifdef __APPLE__
+#if R3D_HOST
 #include "hostgl_internal.h"
 #include "glu_internal.h"
 
@@ -3308,7 +3310,7 @@ void hostgl_reset(void)
     memset(lates, 0, sizeof lates); /* the contexts are gone */
 }
 
-#else /* no host OpenGL */
+#else /* no host renderer */
 
 #include "bbgl.h"
 #include "glu_internal.h"

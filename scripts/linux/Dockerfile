@@ -1,11 +1,19 @@
 # Blue Box on Linux, headless: the image scripts/linux/linux.sh builds and
 # runs the package in. Swift's official image, pinned to the release the
-# macOS build uses, with the libraries the core links.
+# macOS build uses, with the libraries the core links, and Mesa (EGL,
+# OpenGL and its llvmpipe software renderer) for the 3D renderer
+# (r3d_gl.c), which draws offscreen without a display; libjpeg-turbo for
+# QuickTime's JPEG (hostjpeg.c).
 FROM swift:6.4.2-noble
 
 RUN apt-get update \
 	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		libegl-dev \
+		libegl-mesa0 \
+		libgl1-mesa-dri \
 		libicu-dev \
+		libjpeg-turbo8-dev \
+		libopengl-dev \
 		libsqlite3-dev \
 		zlib1g-dev \
 	&& rm -rf /var/lib/apt/lists/*

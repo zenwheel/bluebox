@@ -1,12 +1,14 @@
 /*
  * The OpenGL contexts as opengl.c keeps them, each a context of Blue Box's
  * own OpenGL (bbgl.h, on the Metal renderer), and what hibernating one
- * needs (opengl_hib.c).  macOS only for now (Metal).
+ * needs (opengl_hib.c).  Built where there is a host renderer (R3D_HOST).
  */
 #ifndef HOSTGL_INTERNAL_H
 #define HOSTGL_INTERNAL_H
 
-#ifdef __APPLE__
+#include "r3d.h"
+
+#if R3D_HOST
 #include "bbgl.h"
 #include "hostgl.h"
 

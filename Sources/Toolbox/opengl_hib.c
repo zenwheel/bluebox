@@ -31,7 +31,9 @@
  * through something (glBegin, a list being compiled, selection or
  * feedback, pushed attributes) is not saved (hostgl_blocker).
  */
-#ifdef __APPLE__
+#include "r3d.h"
+
+#if R3D_HOST
 #include <string.h>
 
 #include "hostgl_internal.h"
