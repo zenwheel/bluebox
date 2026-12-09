@@ -150,6 +150,20 @@ Ubuntu; PipeWire's headers are looked for in `/usr/include/pipewire-0.3`
 and `/usr/include/spa-0.2`, and without them Blue Box builds with no
 sound); then `swift build -c release` as above.
 
+Programs speak through [speech-dispatcher](https://freebsd.github.io/speechd/)
+when it is installed (`speech-dispatcher` and a synthesizer such as
+`speech-dispatcher-espeak-ng` on Debian and Ubuntu); Blue Box opens its
+library, libspeechd, at run time and links none of it. A headless run speaks
+when asked, as on a Mac (`--speech speechd`); without speech-dispatcher a run
+is silent and the program's speech ends at once. The image's speech-dispatcher
+plays to ALSA's null device, so in the container nothing is heard but
+SimpleText's Speak All gives its words back:
+
+```sh
+sh scripts/linux/linux.sh run run /scratch/SimpleText --headless --speech speechd --log speech \
+    --keys "wait:30000000,text:Hello there,menu:134/5,wait:20000000"
+```
+
 These are optional and found at run time:
 
 - **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
@@ -317,7 +331,7 @@ as [settings](#settings-for-one-program-or-all). Some more of them:
 | `--gestalt sel=value` | Answer a Gestalt selector with another value, e.g. `--gestalt sysv=0x0755`. |
 | `--lowmem NAME=V` | Set a low-memory setting: `DoubleTime`, `CaretTime`, `KeyThresh`, `KeyRepThresh` (ticks; windowed runs take these four from macOS), `SdVolume`, `MenuFlash`, `DlgFont`, `SysFontFam`, `ApFontID`, `ScrDmpEnb` or the parameter RAM copies (`SPVolCtl`, `SPClikCaret`, `SPKbd`, `SPMisc2`, `SPFont`, `SPAlarm`). |
 | `--date D` | Start the machine's clock at D (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS` or seconds since 1970) instead of today, for a program that reads the date or seeds its random numbers with it. |
-| `--speech system\|avspeech` | Speak through NSSpeechSynthesizer (the default) or AVSpeechSynthesizer. |
+| `--speech system\|avspeech\|speechd` | Speak through NSSpeechSynthesizer (the default) or AVSpeechSynthesizer; on Linux, `system` and `speechd` are speech-dispatcher. |
 | `--jit` / `--no-jit` | Translate the program's code to the host's (the default on Apple silicon) or interpret it; see [speed](#speed). |
 
 ### Settings for one program or all
@@ -1693,7 +1707,15 @@ Blue Box may use it. Headless runs never touch the camera.
 Sound plays through the Mac's output with nothing to set up. Programs that
 speak (the Speech Manager, MacinTalk) are heard through macOS's voices
 (`--speech avspeech` uses the newer speech engine); Blue Box's MacinTalk
-needs no copy of Apple's. MIDI Manager programs play through the Mac's
+needs no copy of Apple's. On Linux they speak through speech-dispatcher with
+whatever synthesizer it has (eSpeak NG, Piper, RHVoice ...): the classic
+voices become its voice types by gender and age (Junior a boy's, Ralph an
+older man's, Victoria a woman's), Whisper and a few others the
+synthesizer's own voices where it has them (eSpeak NG's whisper, croak and
+Robosoft), and `BLUEBOX_SPEECH_VOICES` changes the choice, e.g.
+`BLUEBOX_SPEECH_VOICES="Victoria=female2;Fred=English (America)+klatt"`
+(a voice type, `+` and one of the synthesizer's variants, or one of its
+voices by the name `spd-say -L` gives). MIDI Manager programs play through the Mac's
 General MIDI synthesizer, or to and from CoreMIDI devices when there are
 any. A program that records sound (SimpleSound's Add…, a video capture
 program, anything using the Sound Input Manager) uses the Mac's microphone;
@@ -2412,12 +2434,13 @@ The things a user might expect that aren't there yet, one line each;
 [PLAN.md](PLAN.md) has the details and what is next.
 
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
-  window or rootless), with sampled sound and recording through PipeWire;
-  no shell or `install`, no hibernation, OpenGL or QuickDraw 3D, JPEG,
-  music (QuickTime's General MIDI and the MIDI Manager), game controllers,
-  speech or PDF printing yet, and rootless windows are not resized from
-  the desktop (M12). Quick Look previews and thumbnails, the screen saver
-  module and Sparkle updates are macOS-only by decision.
+  window or rootless), with sampled sound and recording through PipeWire
+  and speech through speech-dispatcher; no shell or `install`, no
+  hibernation, OpenGL or QuickDraw 3D, JPEG, music (QuickTime's General
+  MIDI and the MIDI Manager), game controllers or PDF printing yet, and
+  rootless windows are not resized from the desktop (M12). Quick Look
+  previews and thumbnails, the screen saver module and Sparkle updates are
+  macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
   half is built but untried.

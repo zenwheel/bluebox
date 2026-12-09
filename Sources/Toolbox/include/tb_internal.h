@@ -1106,6 +1106,14 @@ bool speech_waiting(void);
  * voice (MacinTalk's robotic one), or NULL for the system voice again. */
 void speech_channel_host_voice(gaddr chan, const char *name);
 bool speech_recording(machine_speech_fn fn); /* speech_record.c */
+/* [[sync x]]'s message: four characters, or a number. */
+int32_t speech_sync_value(const char *s, const char *end);
+/* The speechd backend (speech_speechd.c): text with the classic embedded
+ * commands as SSML, an index mark ("wOFFSET:LENGTH", "sMESSAGE") before
+ * each word and at each sync (bb_host_malloc'd); and the host voice a classic one
+ * speaks with, by the profile table (a voice type, "+variant" or a name). */
+char *speechd_ssml(const char *text, double rate, double pitch, double modulation, double volume);
+const char *speechd_voice_spec(const char *voice, int gender, int age, char *out, size_t size);
 void speech_reset(void);
 /* A word's phonemes (the Speech Manager's opcodes): the dictionary's, else
  * by letter-to-sound rules. */

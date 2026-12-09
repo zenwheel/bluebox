@@ -36,8 +36,24 @@ func fail(_ message: String) -> Never {
 nonisolated(unsafe) var appleShares: [String] = []
 /// --file-answer's paths, taken in turn by open and save dialogs.
 nonisolated(unsafe) var headlessFileAnswers: [String] = []
-/// --speech: system (NSSpeechSynthesizer), avspeech (AVSpeechSynthesizer) or record:FILE.
+/// --speech: system (NSSpeechSynthesizer; on Linux speech-dispatcher), avspeech
+/// (AVSpeechSynthesizer), speechd (speech-dispatcher, Linux) or record:FILE.
 nonisolated(unsafe) var speechBackend = "system"
+#if os(Linux)
+let hostSpeechBackends = ["system", "speechd"]
+
+/// The machine's speech through speech-dispatcher, Linux's host speech (a
+/// windowed run's by default, a headless one's when --speech asks).
+/// Without it the run is silent: its utterances end at once, as headless.
+func installSpeechd() {
+    var why = [CChar](repeating: 0, count: 256)
+    if !machine_set_speech_speechd(&why, why.count) {
+        eprint("bluebox: no speech: \(why.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })\n")
+    }
+}
+#else
+let hostSpeechBackends = ["system", "avspeech"]
+#endif
 nonisolated(unsafe) var speechGiven = false
 /// --sound record:FILE: the host's sound and MIDI logged, played nowhere.
 nonisolated(unsafe) var soundRecord: String?
@@ -270,7 +286,8 @@ func usage() -> Never {
           --speech S  speech through system (NSSpeechSynthesizer, the default), avspeech
                      (AVSpeechSynthesizer, also used when the system one is missing)
                      or record:FILE (requests logged, callbacks at once, no sound); given
-                     to a headless run, system and avspeech speak there too
+                     to a headless run, system and avspeech speak there too; on Linux,
+                     system is speechd (speech-dispatcher, with whatever synthesizer it has)
           --sound record:FILE  the sound and music the host would play written to FILE
                      a line each (machine time, channel, samples' hash), played nowhere;
                      --sound wav:FILE: the sampled sound mixed into a WAV file (44.1 kHz stereo,
@@ -1031,8 +1048,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
                 guard machine_set_speech_record(String(speechBackend.dropFirst(7))) else {
                     fail("--speech: can't write \(speechBackend.dropFirst(7))")
                 }
-            } else if !["system", "avspeech"].contains(speechBackend) {
-                fail("--speech expects system, avspeech or record:FILE")
+            } else if !hostSpeechBackends.contains(speechBackend) {
+                fail("--speech expects \(hostSpeechBackends.joined(separator: ", ")) or record:FILE")
             }
         case "--sound":
             i += 1
@@ -1851,6 +1868,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if speechGiven && !speechBackend.hasPrefix("record:") {
         ClassicSpeech.shared.install(avspeech: speechBackend == "avspeech")
     }
+    #elseif os(Linux)
+    if speechGiven && !speechBackend.hasPrefix("record:") { installSpeechd() }
     #endif
 
     // Guest threads run on host threads of their own; host code they call

@@ -29,7 +29,7 @@ static const char *op_name(int op)
 }
 
 /* [[sync x]]: the message, four characters or a number. */
-static int32_t sync_value(const char *s, const char *end)
+int32_t speech_sync_value(const char *s, const char *end)
 {
     while (s < end && isspace((unsigned char)*s))
         s++;
@@ -78,7 +78,7 @@ static void record(const machine_speech_request *rq, void *ctx)
             const char *end = strstr(t + i, "]]");
             size_t stop = end ? (size_t)(end - t) + 2 : len;
             if (!strncmp(t + i + 2, "sync", 4))
-                machine_speech_event(rq->channel, 2, sync_value(t + i + 6, t + stop - 2), 0);
+                machine_speech_event(rq->channel, 2, speech_sync_value(t + i + 6, t + stop - 2), 0);
             i = stop;
             continue;
         }

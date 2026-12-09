@@ -335,6 +335,12 @@ void machine_set_speech_handler(machine_speech_fn fn, void *ctx)
     speech_ctx = ctx;
 }
 
+/* A voice for the host: a registered one (RegisterVoices, after ours) is
+ * described with no gender or age, and is the default voice by name. */
+static const char *voice_name(int v) { return voices[v < NVOICES ? v : DEFAULT_VOICE].name; }
+static int voice_gender(int v) { return v < NVOICES ? voices[v].gender : 0; }
+static int voice_age(int v) { return v < NVOICES ? voices[v].age : 0; }
+
 static channel *chan_of(gaddr chan)
 {
     for (int i = 0; i < MAX_CHANNELS; i++)
@@ -380,8 +386,10 @@ static void host_request(channel *c, int op, const char *text)
     memset(&rq, 0, sizeof rq);
     rq.channel = chan_id(c);
     rq.op = op;
-    rq.voice = voices[c->voice].name;
+    rq.voice = voice_name(c->voice);
     rq.host_voice = c->host_voice;
+    rq.gender = voice_gender(c->voice);
+    rq.age = voice_age(c->voice);
     rq.rate = c->rate / 65536.0;
     rq.pitch = c->pitch / 65536.0;
     rq.modulation = c->modulation / 65536.0;
@@ -1496,7 +1504,7 @@ int16_t tb_TextToPhonemes(gaddr chan, gaddr textBuf, uint32_t textBytes, gaddr p
         memset(&rq, 0, sizeof rq);
         rq.channel = chan_id(c);
         rq.op = MACHINE_SPEECH_PHONEMES;
-        rq.voice = voices[c->voice].name;
+        rq.voice = voice_name(c->voice);
         rq.text = utf8;
         rq.result = out;
         rq.result_size = sizeof out;

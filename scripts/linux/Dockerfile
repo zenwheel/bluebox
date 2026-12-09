@@ -38,3 +38,17 @@ RUN apt-get update \
 		wireplumber \
 		dbus-daemon \
 	&& rm -rf /var/lib/apt/lists/*
+
+# Speech (linuxspeech): speech-dispatcher, which the Speech Manager's
+# speechd backend opens at run time (libspeechd, LGPL, through dlopen;
+# nothing links it), with eSpeak NG as its synthesizer.  The container has
+# no sound card: speech-dispatcher plays to ALSA's null device, so the
+# tests hear its index marks and ends and nothing else.
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		speech-dispatcher \
+		speech-dispatcher-espeak-ng \
+		espeak-ng \
+	&& rm -rf /var/lib/apt/lists/* \
+	&& printf '%s\n' 'AudioOutputMethod "alsa"' 'AudioALSADevice "null"' \
+		>>/etc/speech-dispatcher/speechd.conf

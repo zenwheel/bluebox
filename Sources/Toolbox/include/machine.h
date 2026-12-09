@@ -916,6 +916,7 @@ typedef struct {
     const char *text;        /* phonemes given as input are words by now */
     char *result;            /* MACHINE_SPEECH_PHONEMES: the phonemes, UTF-8 */
     size_t result_size;
+    int gender, age;         /* the classic voice's (0 none, 1 male, 2 female; years), for hosts that map voices */
 } machine_speech_request;
 /* Called on the emulator thread; must not block for the utterance. */
 typedef void (*machine_speech_fn)(const machine_speech_request *rq, void *ctx);
@@ -926,6 +927,16 @@ void machine_speech_event(int channel, int kind, int32_t a, int32_t b);
 /* The record backend: requests logged to path ("-" for stderr), words,
  * syncs and done delivered at once, no sound.  For tests and probes. */
 bool machine_set_speech_record(const char *path);
+/* The speechd backend (speech_speechd.c; Linux's): speech-dispatcher
+ * through libspeechd, opened at run time.  False, with the reason in why,
+ * if the library isn't there or no server answers; nothing is changed then
+ * (a run left without a handler is silent, its utterances over at once). */
+bool machine_set_speech_speechd(char *why, size_t why_size);
+/* Changes to its profile table, classic voice to host voice, as
+ * "Victoria=female2;Whisper=+whisper" (a speech-dispatcher voice type, '+'
+ * and a variant of the synthesizer's, or one of its voices by name); NULL
+ * for none.  BLUEBOX_SPEECH_VOICES gives the same. */
+void machine_set_speech_voices(const char *map);
 /* The clock (seconds) the made-up phonemes are timed by; NULL: the host's.
  * For tests. */
 void machine_set_speech_clock(double (*fn)(void));
