@@ -10,15 +10,17 @@
 #   make packages
 #               build the Linux packages in Docker (scripts/linux/package.sh):
 #               the Arch .pkg.tar.zst and .debs for SUITES (default noble
-#               trixie), for ARCH (amd64 or arm64; default Docker's own, and
-#               amd64 on an Apple silicon Mac runs emulated), and the apt
-#               repository of the .debs, in build/packages; the repository is
+#               trixie), for both arm64 and amd64 (ARCH=arm64 or ARCH=amd64
+#               for one; the one that isn't Docker's own runs emulated, several
+#               times slower), and the apt repository of the .debs, in
+#               build/packages; the repository is
 #               signed with BLUEBOX_APT_KEY (an armoured secret key file) when
 #               it is set in the environment, unsigned otherwise
 
 .PHONY: all test clean release packages
 
 SUITES = noble trixie
+ARCH = arm64 amd64
 
 all:
 	sh scripts/make-app.sh
@@ -39,6 +41,8 @@ release:
 
 packages:
 	sh scripts/linux/package.sh tarball
-	BLUEBOX_PKG_ARCH="$(ARCH)" sh scripts/linux/package.sh arch
-	BLUEBOX_PKG_ARCH="$(ARCH)" sh scripts/linux/package.sh deb $(SUITES)
+	for a in $(ARCH); do \
+		BLUEBOX_PKG_ARCH=$$a sh scripts/linux/package.sh arch && \
+		BLUEBOX_PKG_ARCH=$$a sh scripts/linux/package.sh deb $(SUITES) || exit 1; \
+	done
 	sh scripts/linux/package.sh repo $(SUITES)

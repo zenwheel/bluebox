@@ -273,12 +273,13 @@ builds and installs it (Swift from AUR's `swift-bin`).
 
 `make packages` does the usual build in one step: the source tarball, the
 Arch package, `.deb`s for `SUITES` (default `noble trixie`) and the apt
-repository, for `ARCH` (default the Docker machine's; `ARCH=amd64` on an
-Apple silicon Mac runs emulated and takes several times as long):
+repository, for both `arm64` and `amd64` (`ARCH=arm64` or `ARCH=amd64` for
+one; the architecture that isn't the Docker machine's runs emulated and takes
+several times as long):
 
 ```sh
 make packages                                   # build/packages
-BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages ARCH=amd64 SUITES=noble
+BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages ARCH=arm64 SUITES=noble
 ```
 
 ##### Signing the apt repository
