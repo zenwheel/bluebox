@@ -137,8 +137,14 @@ let package = Package(
                 cSettings: sdkWarnings + [.unsafeFlags(["-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"],
                                                        .when(platforms: [.linux]))],
                 linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
+        // Linux printing (linuxprint): cairo and fontconfig draw the pages into PDF,
+        // libcups prints them (macOS uses CoreGraphics and AppKit instead).
+        .systemLibrary(name: "CCairo", providers: [.apt(["libcairo2-dev"])]),
+        .systemLibrary(name: "CCups", providers: [.apt(["libcups2-dev"])]),
         // Host-side helpers: Finder icons and document types, keyboard layouts, printing to PDF.
-        .target(name: "BlueBoxHost", dependencies: ["ClassicFiles", "Toolbox", "ForkStore", "CCore", "HostSound"]),
+        .target(name: "BlueBoxHost", dependencies: ["ClassicFiles", "Toolbox", "ForkStore", "CCore", "HostSound",
+                                                    .target(name: "CCairo", condition: .when(platforms: [.linux])),
+                                                    .target(name: "CCups", condition: .when(platforms: [.linux]))]),
         // The shell: the command line's commands (run, import, install, apps,
         // rsrc, inspect ...), the windowed hosts, the launcher and its
         // settings, as a library the `bluebox` executable and native

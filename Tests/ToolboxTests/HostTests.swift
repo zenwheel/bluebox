@@ -164,30 +164,41 @@ import Carbon
 }
 #endif
 
-#if canImport(AppKit)
-import PDFKit
 import Toolbox
 
-/// The Printing Manager records a page; the host renders it as PDF.
+/// The Printing Manager records a page; the host renders it as PDF
+/// (CoreGraphics on macOS, cairo on Linux).
 extension BlueBox {
     @Suite struct Printing {
         nonisolated(unsafe) static var ops: [(kind: Int32, verb: Int32, text: String, font: Int16, rect: mprect,
                                                angle: Double, centre: (h: Double, v: Double))] = []
         nonisolated(unsafe) static var pdf = Data()
         nonisolated(unsafe) static var pages = 0
+        nonisolated(unsafe) static var paper = mprect()
+        nonisolated(unsafe) static var widths: [String: Int16] = [:]
 
-        func printPage(setup: (UInt32) -> Void = { _ in }, _ draw: () -> Void) {
+        /// A page printed; its PDF kept where BLUEBOX_TEST_PDF says, named
+        /// for the test (to compare the hosts' renderers by hand).
+        func printPage(name: String = #function, setup: (UInt32) -> Void = { _ in }, _ draw: () -> Void) {
+            defer {
+                if let to = ProcessInfo.processInfo.environment["BLUEBOX_TEST_PDF"] {
+                    try? Self.pdf.write(to: URL(fileURLWithPath: to + "/" + name.prefix { $0 != "(" } + ".pdf"))
+                }
+            }
             Self.ops = []
             Self.pdf = Data()
             Self.pages = 0
+            Self.widths = [:]
             machine_set_print_handlers({ job, _ in
                 guard let job else { return false }
                 Printing.pages = Int(job.pointee.npages)
+                Printing.paper = job.pointee.paper
                 let page = job.pointee.pages[0]
                 for i in 0..<Int(page.nops) {
                     let op = page.ops[i]
                     let text = op.len > 0 ? String(decoding: UnsafeBufferPointer(start: op.text, count: Int(op.len)), as: UTF8.self) : ""
                     Printing.ops.append((op.kind, op.verb, text, op.font_id, op.r, op.angle, (op.rot_h, op.rot_v)))
+                    if !text.isEmpty { Printing.widths[text] = op.width }
                 }
                 Printing.pdf = ClassicPrint.pdf(job)
                 return true
@@ -230,9 +241,115 @@ extension BlueBox {
             #expect(rect.rect.top == 120 && rect.rect.left == 72 && rect.rect.bottom == 200 && rect.rect.right == 300)
             #expect(Self.ops.contains { $0.kind == Int32(MACHINE_PRINT_LINE) })
 
-            let doc = try #require(PDFDocument(data: Self.pdf))
+            let doc = try #require(PrintedPDF(data: Self.pdf))
             #expect(doc.pageCount == 1)
-            #expect(doc.page(at: 0)?.string?.contains("Hello, printer") == true) // real text, not pixels
+            #expect(doc.text(0)?.contains("Hello, printer") == true) // real text, not pixels
+        }
+
+        /// Text lands where QuickDraw put it, as wide as the classic metrics
+        /// made it, in each style; text turned by TextBegin stands on end;
+        /// the page is the paper's size (the same on macOS and Linux).
+        @Test func textIsPlacedAndSizedAsOnScreen() throws {
+            launchTestApp()
+            _ = initToolbox()
+            let textBegin = tb_NewHandle(10, false, true)              // tAngle 90
+            for (i, b) in [0, 0, 0, 90, 0, 0, 0, 0, 0, 0].enumerated() { wr8(rd32(textBegin) + UInt32(i), UInt8(b)) }
+            printPage {
+                tb_TextFont(2)                                      // New York: Times
+                tb_TextSize(12)
+                tb_MoveTo(72, 100)
+                tb_DrawString(guestString("Placed"))
+                tb_TextFont(4)                                      // Monaco: Courier
+                tb_TextFace(1)                                      // bold
+                tb_MoveTo(200, 160)
+                tb_DrawString(guestString("Monospaced"))
+                tb_TextFont(3)                                      // Geneva: Helvetica
+                tb_TextFace(2)                                      // italic
+                tb_TextSize(24)
+                tb_MoveTo(72, 300)
+                tb_DrawString(guestString("Sloping"))
+                tb_TextFace(0)
+                tb_TextSize(12)
+                tb_PicComment(150, 10, textBegin)
+                tb_MoveTo(300, 400)
+                tb_DrawString(guestString("Upright"))
+                tb_PicComment(151, 0, 0)
+            }
+            let doc = try #require(PrintedPDF(data: Self.pdf))
+            let box = try #require(doc.mediaBox(0))
+            let paper = Self.paper
+            #expect(abs(box.width - Double(paper.right - paper.left)) < 1)
+            #expect(abs(box.height - Double(paper.bottom - paper.top)) < 1)
+            let left = -Double(paper.left), top = -Double(paper.top)  // the printable area on the sheet
+            for (word, h, v) in [("Placed", 72.0, 100.0), ("Monospaced", 200, 160), ("Sloping", 72, 300)] {
+                let b = try #require(doc.wordBox(word), "\(word) is not in the PDF")
+                let width = Double(try #require(Self.widths[word]))
+                #expect(abs(b.minX - (left + h)) < 3, "\(word) starts at \(b.minX), not \(left + h)")
+                #expect(abs(b.width - width) < 3, "\(word) is \(b.width) wide, not \(width)")
+                #expect(b.minY < top + v && b.maxY > top + v - 6, "\(word) is not on its baseline: \(b)")
+            }
+            let up = try #require(doc.wordBox("Upright"))
+            #expect(up.height > up.width)                           // turned a quarter
+        }
+
+        /// Every kind of operation reaches the PDF: shapes framed, painted,
+        /// filled and inverted, a line, a region, a bitmap, and text in the
+        /// Outline and Underline styles, which stays text.
+        @Test func everyKindOfOperationPrints() throws {
+            launchTestApp()
+            _ = initToolbox()
+            let r = tb_NewPtr(8, false, true)
+            let bits = tb_NewPtr(14 + 16, false, true)                  // a BitMap and its 8x8 bits
+            printPage {
+                qrectPut(r, 72, 72, 144, 216)
+                tb_FrameRect(r)
+                qrectPut(r, 72, 250, 144, 394)
+                tb_PaintOval(r)
+                qrectPut(r, 72, 420, 144, 540)
+                tb_FrameRoundRect(r, 20, 20)
+                qrectPut(r, 180, 72, 300, 192)
+                tb_PaintArc(r, 45, 90)
+                tb_InvertRect(r)
+                tb_PenSize(3, 3)
+                tb_MoveTo(250, 180)
+                tb_LineTo(500, 300)
+                tb_PenNormal()
+                let rgn = tb_NewRgn()
+                tb_OpenRgn()
+                qrectPut(r, 330, 72, 400, 142)
+                tb_FrameRect(r)
+                qrectPut(r, 360, 102, 430, 172)
+                tb_FrameRect(r)
+                tb_CloseRgn(rgn)
+                tb_PaintRgn(rgn)
+                let base = bits + 14
+                for i in 0..<16 { wr8(base + UInt32(i), i % 2 == 0 ? 0xAA : 0x55) }
+                wr32(bits, base)
+                wr16(bits + 4, 2)                                        // rowBytes
+                qrectPut(bits + 6, 0, 0, 8, 8)
+                qrectPut(r, 330, 250, 394, 314)
+                tb_CopyBits(bits, qd_port() + UInt32(GrafPort_portBits_off), bits + 6, r, 0, 0)
+                tb_TextFont(2)
+                tb_TextSize(18)
+                tb_TextFace(8)                                           // outline
+                tb_MoveTo(72, 500)
+                tb_DrawString(guestString("Outlined"))
+                tb_TextFace(4)                                           // underline
+                tb_MoveTo(300, 500)
+                tb_DrawString(guestString("Underlined"))
+                tb_TextFace(0)
+            }
+            for kind in [MACHINE_PRINT_RECT, MACHINE_PRINT_OVAL, MACHINE_PRINT_RRECT, MACHINE_PRINT_ARC, MACHINE_PRINT_LINE,
+                         MACHINE_PRINT_REGION, MACHINE_PRINT_IMAGE, MACHINE_PRINT_TEXT] {
+                #expect(Self.ops.contains { $0.kind == Int32(kind) }, "no operation of kind \(kind)")
+            }
+            let doc = try #require(PrintedPDF(data: Self.pdf))
+            #expect(doc.pageCount == 1)
+            #expect(doc.text(0)?.contains("Outlined") == true)
+            #expect(doc.text(0)?.contains("Underlined") == true)
+            let outlined = try #require(doc.wordBox("Outlined")), underlined = try #require(doc.wordBox("Underlined"))
+            #expect(abs(outlined.minX - (-Double(Self.paper.left) + 72)) < 3)
+            #expect(abs(underlined.minX - (-Double(Self.paper.left) + 300)) < 3)
         }
 
         /// PrOpenPage makes the printing port current: a program that opened
@@ -349,8 +466,8 @@ extension BlueBox {
             #expect(Self.ops.first { $0.text == "Level" }?.angle == 0)
             #expect(!Self.ops.contains { $0.text.contains("moveto") })
             #expect(Self.ops.first { $0.text == "Pictured" }?.angle == 45)
-            let doc = try #require(PDFDocument(data: Self.pdf))
-            #expect(doc.page(at: 0)?.string?.contains("Turned") == true)
+            let doc = try #require(PrintedPDF(data: Self.pdf))
+            #expect(doc.text(0)?.contains("Turned") == true)
         }
 
         @Test func prGeneralSetsTheResolution() throws {
@@ -379,10 +496,10 @@ extension BlueBox {
                 tb_DrawString(guestString("Fine print"))
             }
             #expect(page.w > 2000 && page.h > 2800)               // US Letter less margins, in dots
-            let doc = try #require(PDFDocument(data: Self.pdf))
-            let box = try #require(doc.page(at: 0)?.bounds(for: .mediaBox))
+            let doc = try #require(PrintedPDF(data: Self.pdf))
+            let box = try #require(doc.mediaBox(0))
             #expect(abs(box.width - 612) < 2 && abs(box.height - 792) < 2) // back in points
-            #expect(doc.page(at: 0)?.string?.contains("Fine print") == true)
+            #expect(doc.text(0)?.contains("Fine print") == true)
 
             wr16(blk, 5)
             wr16(blk + 12, 1000)
@@ -466,4 +583,3 @@ private func guestString(_ s: String) -> UInt32 {
 private func qrectPut(_ r: UInt32, _ top: Int, _ left: Int, _ bottom: Int, _ right: Int) {
     for (i, v) in [top, left, bottom, right].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
 }
-#endif

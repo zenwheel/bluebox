@@ -1722,9 +1722,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
         }
         cpaths.forEach { free($0) }
     }
+    // Printed pages: to PDF files headless, through the host with someone there.
+    if let printTo { installPrintToFile(printTo) } else if !interactive { installHeadlessPrinting() }
     #if canImport(AppKit)
     ClassicImages.install()
-    if let printTo { installPrintToFile(printTo) } else if !interactive { installHeadlessPrinting() }
     if !headlessFileAnswers.isEmpty {
         // Open and save dialogs answered in turn, without a panel.
         machine_set_file_handler({ _, pathOut, pathSize, _ in

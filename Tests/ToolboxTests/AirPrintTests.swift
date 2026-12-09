@@ -1,7 +1,8 @@
-#if canImport(CoreGraphics) // the host framework it checks against or builds its data with
 import BlueBoxHost
 import CCore
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 import Testing
 import Toolbox
@@ -155,6 +156,7 @@ final class IPPTestServer: @unchecked Sendable {
     }
 }
 
+#if canImport(CoreGraphics)
 /// A one-page PDF with a black box on it.
 func testPDF(size: CGSize = CGSize(width: 612, height: 792)) -> Data {
     let data = NSMutableData()
@@ -167,6 +169,56 @@ func testPDF(size: CGSize = CGSize(width: 612, height: 792)) -> Data {
     ctx.closePDF()
     return data as Data
 }
+
+/// The test page's pages for a raster printer: the host draws them from the PDF.
+func testPages(size: CGSize = CGSize(width: 612, height: 792)) -> Raster.Pages? { nil }
+#else
+/// The same page as a Printing Manager job: a box 1 to 3 inches across,
+/// 1 to 2 up from the bottom (Linux draws raster pages from the job; it
+/// has no PDF renderer).
+func testJob(size: CGSize) -> UnsafeMutablePointer<machine_print_job> {
+    let w = Int16(size.width), h = Int16(size.height)
+    let clip = UnsafeMutablePointer<mprect>.allocate(capacity: 1)
+    clip.pointee = mprect(top: 0, left: 0, bottom: h, right: w)
+    let op = UnsafeMutablePointer<machine_print_op>.allocate(capacity: 1)
+    op.initialize(to: machine_print_op())
+    op.pointee.kind = Int32(MACHINE_PRINT_RECT)
+    op.pointee.verb = Int32(MACHINE_VERB_PAINT)
+    op.pointee.r = mprect(top: h - 144, left: 72, bottom: h - 72, right: 216)
+    op.pointee.mode = 8
+    op.pointee.fg_black = true
+    op.pointee.pattern = (255, 255, 255, 255, 255, 255, 255, 255)
+    op.pointee.nclip = 1
+    op.pointee.clip = clip
+    let page = UnsafeMutablePointer<machine_print_page>.allocate(capacity: 1)
+    page.pointee = machine_print_page(nops: 1, ops: op, setup: nil)
+    let job = UnsafeMutablePointer<machine_print_job>.allocate(capacity: 1)
+    job.initialize(to: machine_print_job())
+    job.pointee.npages = 1
+    job.pointee.pages = UnsafePointer(page)
+    job.pointee.page = clip.pointee
+    job.pointee.paper = clip.pointee
+    job.pointee.hres = 72
+    job.pointee.vres = 72
+    job.pointee.copies = 1
+    return job
+}
+
+/// A one-page PDF with a black box on it.
+func testPDF(size: CGSize = CGSize(width: 612, height: 792)) -> Data {
+    ClassicPrint.pdf(testJob(size: size))
+}
+
+/// The test page's pages for a raster printer, drawn from its job.
+func testPages(size: CGSize = CGSize(width: 612, height: 792)) -> Raster.Pages? {
+    let job = testJob(size: size)
+    return { dpi, color in
+        ClassicPrint.raster(job, dpi: dpi, color: color).map {
+            Raster.Page(points: $0.points, width: $0.width, height: $0.height, pixels: $0.pixels)
+        }
+    }
+}
+#endif
 
 /// The lines a raster's run-length form stands for.
 func decompressRaster(_ d: [UInt8], width: Int, height: Int, bpp: Int) -> [UInt8] {
@@ -313,7 +365,8 @@ extension BlueBox {
             let server = IPPTestServer(formats: ["image/urf"], urf: ["W8", "RS100"])
             defer { server.stop() }
             let p = NetworkPrinter(name: "Raster", host: "127.0.0.1", port: server.port, txt: ["rp": "ipp/print", "URF": "W8"])
-            try AirPrint.print(pdf: testPDF(), to: p, title: "", copies: 1, options: "", paper: CGSize(width: 612, height: 792))
+            try AirPrint.print(pdf: testPDF(), to: p, title: "", copies: 1, options: "", paper: CGSize(width: 612, height: 792),
+                               pages: testPages())
             let job = try #require(server.jobs.first)
             #expect(job["document-format"]?.values.first?.string == "image/urf")
             #expect(job["job-name"]?.values.first?.string == "Untitled")
@@ -350,7 +403,8 @@ extension BlueBox {
             server.attributes.append(IPPAttribute("pwg-raster-document-type-supported", IPPTag.keyword, "sgray_8", "srgb_8"))
             defer { server.stop() }
             let p = NetworkPrinter(name: "PWG", host: "127.0.0.1", port: server.port, txt: ["rp": "ipp/print", "URF": "W8"])
-            try AirPrint.print(pdf: testPDF(), to: p, title: "x", copies: 1, options: "", paper: CGSize(width: 612, height: 792))
+            try AirPrint.print(pdf: testPDF(), to: p, title: "x", copies: 1, options: "", paper: CGSize(width: 612, height: 792),
+                               pages: testPages())
             let d = [UInt8](try #require(server.jobs.first).data)
             #expect(Array(d[0..<4]) == Array("RaS2".utf8))
             func u32(_ i: Int) -> Int { Int(d[4 + i]) << 24 | Int(d[5 + i]) << 16 | Int(d[6 + i]) << 8 | Int(d[7 + i]) }
@@ -359,4 +413,3 @@ extension BlueBox {
         }
     }
 }
-#endif

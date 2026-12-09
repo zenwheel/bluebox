@@ -12,10 +12,9 @@ import Darwin
 import Glibc
 #endif
 import Foundation
-#if canImport(AppKit)
 import BlueBoxHost
+import CCore
 import Toolbox
-#endif
 
 /// A native program's main, as the emulator thread's body (nil for a
 /// classic program's run, whose body is runMachine).
@@ -87,7 +86,6 @@ func launchCommand(_ path: String, documents: [String]) -> (exe: URL, args: [Str
     return (blueBoxExecutable(), ["run", path] + documents, true)
 }
 
-#if canImport(AppKit)
 /// The SDK's PDF renderer for a headless native run's --print-to
 /// (BBPrintToFileProc; BlueBoxSDKWindowed registers it).
 @_cdecl("bb_shell_print_pdf")
@@ -99,11 +97,10 @@ package func shellPrintPDF(_ job: UnsafeRawPointer?, _ path: UnsafePointer<CChar
     do {
         try ClassicPrint.pdf(j).write(to: url)
         print("printed \(j.pointee.npages) page(s) to \(url.path)")
-        fflush(stdout)
+        fflush(bb_stdout())
         return 1
     } catch {
         eprint("could not write \(url.path): \(error)\n")
         return 0
     }
 }
-#endif

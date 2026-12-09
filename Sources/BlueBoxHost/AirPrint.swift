@@ -383,30 +383,32 @@ public enum AirPrint {
     }
 
     /// The document as the printer takes it: PDF when it says so, else
-    /// Apple raster (image/urf) or PWG raster made from the PDF's pages.
+    /// Apple raster (image/urf) or PWG raster made from the pages (from
+    /// the PDF where the host can draw one, else by pages(dpi, color)).
     public static func document(_ pdf: Data, caps: PrinterCapabilities?, txt: NetworkPrinter?, options: String,
-                                copies: Int) throws -> (Data, String) {
+                                copies: Int, pages: Raster.Pages? = nil) throws -> (Data, String) {
         let formats = (caps?.formats.isEmpty == false ? caps!.formats : txt?.formats) ?? []
         let mono = options.contains("print-color-mode=monochrome")
         let twoSided = options.contains("sides=two-sided")
         if formats.contains("application/pdf") || formats.isEmpty { return (pdf, "application/pdf") }
-        #if canImport(CoreGraphics)
+        let pages = pages ?? Raster.pages(pdf: pdf)
         if formats.contains("image/urf") {
             let urf = caps?.urf.isEmpty == false ? caps!.urf : txt?.urf ?? []
             let dpi = Raster.resolution(urf: urf)
             let color = !mono && urf.contains { $0.hasPrefix("SRGB") }
-            if let d = Raster.encode(pdf: pdf, dpi: dpi, color: color, format: .urf, duplex: twoSided, copies: copies) {
+            if let pages, let d = Raster.encode(pages(dpi, color), dpi: dpi, color: color, format: .urf,
+                                                 duplex: twoSided, copies: copies) {
                 return (d, "image/urf")
             }
         }
         if formats.contains("image/pwg-raster") {
             let res = caps?.pwgResolutions.first ?? 300
             let color = !mono && (caps?.pwgTypes.contains("srgb_8") ?? false)
-            if let d = Raster.encode(pdf: pdf, dpi: res, color: color, format: .pwg, duplex: twoSided, copies: copies) {
+            if let pages, let d = Raster.encode(pages(res, color), dpi: res, color: color, format: .pwg,
+                                                 duplex: twoSided, copies: copies) {
                 return (d, "image/pwg-raster")
             }
         }
-        #endif
         throw IPPError("the printer takes none of the formats Blue Box can send (\(formats.joined(separator: ", ")))")
     }
 
@@ -414,17 +416,16 @@ public enum AirPrint {
     /// format chosen, Print-Job sent.  The job's ID.
     @discardableResult
     public static func print(pdf: Data, to p: NetworkPrinter, title: String, copies: Int, options: String,
-                             paper: CGSize) throws -> Int32 {
+                             paper: CGSize, pages: Raster.Pages? = nil) throws -> Int32 {
         let client = IPPClient(uri: p.uri)
         let caps = try? client.printerAttributes()
-        let (doc, format) = try document(pdf, caps: caps, txt: p, options: options, copies: copies)
+        let (doc, format) = try document(pdf, caps: caps, txt: p, options: options, copies: copies, pages: pages)
         let attrs = jobAttributes(options: options, copies: format == "application/pdf" ? copies : 1, paper: paper,
                                   caps: caps)
         return try client.printJob(doc, format: format, name: title.isEmpty ? "Untitled" : title, user: userName,
                                    attributes: attrs)
     }
 
-    #if canImport(AppKit)
     /// A Printing Manager job for MACHINE_PRINT_TO_AIRPRINT.  Headless runs
     /// print only to a stand-in printer on this machine (tests, hand checks).
     public static func print(_ job: UnsafePointer<machine_print_job>, headless: Bool = false) -> Bool {
@@ -444,7 +445,16 @@ public enum AirPrint {
         let sx = j.hres > 0 ? 72 / CGFloat(j.hres) : 1, sy = j.vres > 0 ? 72 / CGFloat(j.vres) : 1
         let paper = CGSize(width: CGFloat(j.paper.right - j.paper.left) * sx, height: CGFloat(j.paper.bottom - j.paper.top) * sy)
         do {
-            let id = try print(pdf: pdf, to: p, title: title, copies: Int(j.copies), options: options, paper: paper)
+            #if canImport(CoreGraphics)
+            let pages: Raster.Pages? = nil         // drawn from the PDF
+            #else
+            let pages: Raster.Pages? = { dpi, color in   // drawn again from the job (no PDF rasterizer here)
+                ClassicPrint.raster(job, dpi: dpi, color: color).map { Raster.Page(points: $0.points, width: $0.width,
+                                                                                    height: $0.height, pixels: $0.pixels) }
+            }
+            #endif
+            let id = try print(pdf: pdf, to: p, title: title, copies: Int(j.copies), options: options, paper: paper,
+                               pages: pages)
             Swift.print("printed \(j.npages) page(s) on the AirPrint printer “\(name)” (job \(id))")
             return true
         } catch {
@@ -452,7 +462,6 @@ public enum AirPrint {
             return false
         }
     }
-    #endif
 
     public static func isLoopback(_ host: String) -> Bool {
         let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
@@ -460,12 +469,28 @@ public enum AirPrint {
     }
 }
 
-#if canImport(CoreGraphics)
 /// Raster documents for printers that don't take PDF: Apple raster
 /// (image/urf, "UNIRAST") and PWG raster ("RaS2"), 8-bit grey or sRGB, each
 /// line in the PackBits-like run-length form both use.
 public enum Raster {
     public enum Format { case urf, pwg }
+
+    /// A page drawn on white: its size in points, in dots, and its pixels,
+    /// rows top first (3 bytes a pixel in colour, else 1).
+    public struct Page {
+        public var points: CGSize
+        public var width: Int, height: Int
+        public var pixels: [UInt8]
+        public init(points: CGSize, width: Int, height: Int, pixels: [UInt8]) {
+            self.points = points
+            self.width = width
+            self.height = height
+            self.pixels = pixels
+        }
+    }
+
+    /// The pages at a resolution, in colour or grey.
+    public typealias Pages = (_ dpi: Int, _ color: Bool) -> [Page]
 
     /// The best resolution URF's RS key offers up to 600 dpi (300 if none).
     public static func resolution(urf: [String]) -> Int {
@@ -474,24 +499,48 @@ public enum Raster {
         return all.filter { $0 <= 600 }.max() ?? all.min() ?? 300
     }
 
+    /// A PDF's pages drawn by the host (CoreGraphics), or nil where it has
+    /// no PDF renderer (Linux draws the job's pages again instead).
+    public static func pages(pdf: Data) -> Pages? {
+        #if canImport(CoreGraphics)
+        guard let provider = CGDataProvider(data: pdf as CFData), let doc = CGPDFDocument(provider),
+              doc.numberOfPages > 0 else { return nil }
+        return { dpi, color in
+            var out: [Page] = []
+            for i in 1...doc.numberOfPages {
+                guard let page = doc.page(at: i) else { return [] }
+                let box = page.getBoxRect(.mediaBox)
+                let w = Int((box.width * CGFloat(dpi) / 72).rounded()), h = Int((box.height * CGFloat(dpi) / 72).rounded())
+                guard w > 0, h > 0, let px = render(page, box: box, width: w, height: h, color: color) else { return [] }
+                out.append(Page(points: box.size, width: w, height: h, pixels: px))
+            }
+            return out
+        }
+        #else
+        return nil
+        #endif
+    }
+
     public static func encode(pdf: Data, dpi: Int, color: Bool, format: Format, duplex: Bool = false,
                               copies: Int = 1) -> Data? {
-        guard let provider = CGDataProvider(data: pdf as CFData), let doc = CGPDFDocument(provider) else { return nil }
-        let pages = doc.numberOfPages
-        guard pages > 0 else { return nil }
+        guard let pages = pages(pdf: pdf) else { return nil }
+        return encode(pages(dpi, color), dpi: dpi, color: color, format: format, duplex: duplex, copies: copies)
+    }
+
+    public static func encode(_ pages: [Page], dpi: Int, color: Bool, format: Format, duplex: Bool = false,
+                              copies: Int = 1) -> Data? {
+        guard !pages.isEmpty else { return nil }
         var out = Data()
         if format == .urf {
             out.append(contentsOf: Array("UNIRAST".utf8) + [0])
-            out.append(be32(UInt32(pages)))
+            out.append(be32(UInt32(pages.count)))
         } else {
             out.append(contentsOf: Array("RaS2".utf8))
         }
         let bpp = color ? 3 : 1
-        for i in 1...pages {
-            guard let page = doc.page(at: i) else { return nil }
-            let box = page.getBoxRect(.mediaBox)
-            let w = Int((box.width * CGFloat(dpi) / 72).rounded()), h = Int((box.height * CGFloat(dpi) / 72).rounded())
-            guard w > 0, h > 0, let pixels = render(page, box: box, width: w, height: h, color: color) else { return nil }
+        for page in pages {
+            let w = page.width, h = page.height
+            guard w > 0, h > 0, page.pixels.count == w * h * bpp else { return nil }
             if format == .urf {
                 var hd = [UInt8](repeating: 0, count: 32)
                 hd[0] = UInt8(bpp * 8)
@@ -503,10 +552,11 @@ public enum Raster {
                 put32(&hd, 20, UInt32(dpi))
                 out.append(contentsOf: hd)
             } else {
-                out.append(pwgHeader(width: w, height: h, dpi: dpi, color: color, box: box, duplex: duplex,
-                                     copies: copies, pages: pages))
+                out.append(pwgHeader(width: w, height: h, dpi: dpi, color: color,
+                                     box: CGRect(origin: .zero, size: page.points), duplex: duplex,
+                                     copies: copies, pages: pages.count))
             }
-            out.append(compress(pixels, width: w, height: h, bpp: bpp))
+            out.append(compress(page.pixels, width: w, height: h, bpp: bpp))
         }
         return out
     }
@@ -518,6 +568,7 @@ public enum Raster {
         b[at + 3] = UInt8(v & 0xFF)
     }
 
+    #if canImport(CoreGraphics)
     /// The page drawn on white, rows top first, bpp bytes a pixel.
     static func render(_ page: CGPDFPage, box: CGRect, width w: Int, height h: Int, color: Bool) -> [UInt8]? {
         let space = color ? CGColorSpace(name: CGColorSpace.sRGB)! : CGColorSpaceCreateDeviceGray()
@@ -541,6 +592,7 @@ public enum Raster {
         }
         return out
     }
+    #endif
 
     /// Lines repeated (a count byte, less one), each line's pixels as runs
     /// (0...127: the next pixel that many times plus one) and literals
@@ -608,4 +660,3 @@ public enum Raster {
         return Data(b)
     }
 }
-#endif

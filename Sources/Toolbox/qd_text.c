@@ -252,7 +252,6 @@ static gaddr outline_nfnt(gaddr sf, int ppem)
     if (outline_strikes[i].nfnt && outline_strikes[i].nfnt != h) {
         tb_DisposeHandle(outline_strikes[i].nfnt);
         outline_dropped++;
-    fmoutput = 0;
     }
     outline_strikes[i].sfnt = sf;
     outline_strikes[i].data = data;
@@ -303,6 +302,7 @@ void qd_text_reset(void)
     memset(outline_strikes, 0, sizeof outline_strikes);
     outline_next = 0;
     outline_dropped++;
+    fmoutput = 0;
 }
 
 /* The last few answers kept: every measurement loads the strike, and

@@ -88,7 +88,7 @@ and `Generators/defs/`.
 On Linux the core, the command line, headless runs and the GTK 4 host
 build. The simplest way to build and test is in a
 container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
-24.04 with ICU, SQLite, zlib, GTK 4 and PipeWire); on a Mac with Docker Desktop this checks
+24.04 with ICU, SQLite, zlib, GTK 4, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
 the Linux build without touching the macOS one:
 
 ```sh
@@ -96,6 +96,7 @@ sh scripts/linux/linux.sh all           # the image, then build, build --build-t
 sh scripts/linux/linux.sh build         # swift build -c release
 sh scripts/linux/linux.sh test --filter MemoryTests
 sh scripts/linux/linux.sh shell         # a shell in the container, the repository at /src
+sh scripts/linux/linux.sh cups-test     # the printing tests, with a CUPS server whose queue writes a file
 ```
 
 The repository is mounted read-only and the build is kept in a Docker
@@ -144,11 +145,13 @@ BLUEBOX_LINUX_SOUND=1 sh scripts/linux/linux.sh run run /scratch/SimpleSound --h
 ```
 
 Built directly on a Linux machine it needs Swift 6 and the development
-packages of ICU, SQLite, zlib, GTK 4 and PipeWire (`libicu-dev
-libsqlite3-dev zlib1g-dev libgtk-4-dev libpipewire-0.3-dev` on Debian and
-Ubuntu; PipeWire's headers are looked for in `/usr/include/pipewire-0.3`
-and `/usr/include/spa-0.2`, and without them Blue Box builds with no
-sound); then `swift build -c release` as above.
+packages of ICU, SQLite, zlib, GTK 4, PipeWire, cairo and CUPS
+(`libicu-dev libsqlite3-dev zlib1g-dev libgtk-4-dev libpipewire-0.3-dev
+libcairo2-dev libcups2-dev` on Debian and Ubuntu; PipeWire's headers are
+looked for in `/usr/include/pipewire-0.3` and `/usr/include/spa-0.2`, and
+without them Blue Box builds with no sound; printing also wants
+`fonts-urw-base35` for the LaserWriter's fonts); then `swift build -c
+release` as above.
 
 Programs speak through [speech-dispatcher](https://freebsd.github.io/speechd/)
 when it is installed (`speech-dispatcher` and a synthesizer such as
@@ -979,6 +982,21 @@ what it prints to a file.
 bluebox chooser
 bluebox set --default print-folder ~/Documents/Printed printer pdf
 bluebox set SimpleText printer "host:Hall Printer"
+```
+
+On Linux the pages become PDF through cairo (real text in the URW clones
+of the LaserWriter's fonts, Nimbus Sans for Helvetica and so on, which
+fontconfig finds), so `--print-to`, the Chooser's Save as PDF and the
+print folder work there too. The Printer device lists CUPS's queues (those
+set up and those CUPS finds on the network) and prints to them through
+libcups; an AirPrint printer is sent PDF, or raster pages drawn again from
+the job. What Linux lacks: the print panel (until the windowed host has
+one), colour management (a ColorSync printer profile's CMYK or grey
+colours are turned into RGB), Bonjour discovery of its own (CUPS's covers
+it) and raster for `bluebox airprint print FILE` (only PDF printers there).
+
+```sh
+bluebox set --default printer host:Office_Laser   # a CUPS queue, by its name
 ```
 
 - **Printer** lists the printers set up on the Mac (System Settings >
@@ -2435,13 +2453,13 @@ The things a user might expect that aren't there yet, one line each;
 [PLAN.md](PLAN.md) has the details and what is next.
 
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
-  window or rootless), with sampled sound and recording through PipeWire
-  and speech through speech-dispatcher; no shell or `install`, no
-  hibernation, OpenGL or QuickDraw 3D, JPEG, music (QuickTime's General
-  MIDI and the MIDI Manager), game controllers or PDF printing yet, and
-  rootless windows are not resized from the desktop (M12). Quick Look
-  previews and thumbnails, the screen saver module and Sparkle updates are
-  macOS-only by decision.
+  window or rootless), with sampled sound and recording through PipeWire,
+  speech through speech-dispatcher, and printing to PDF and CUPS (without
+  a print panel); no shell or `install`, no hibernation, OpenGL or
+  QuickDraw 3D, JPEG, music (QuickTime's General MIDI and the MIDI
+  Manager) or game controllers yet, and rootless windows are not resized
+  from the desktop (M12). Quick Look previews and thumbnails, the screen
+  saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
   interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
   half is built but untried.

@@ -24,6 +24,9 @@ func hostFullUserName() -> String {
 /// SwiftUI update that broke the shell's light and dark mode); still, the
 /// shell calls it only off the main thread (ShellModel.refreshHostPrinters).
 func hostPrinterNames() -> [String] {
+    #if os(Linux)
+    return HostCUPS.printerNames() // libcups: the queues set up and those CUPS finds
+    #else
     var names: [String] = []
     #if canImport(AppKit)
     names = NSPrinter.printerNames
@@ -46,11 +49,17 @@ func hostPrinterNames() -> [String] {
         }
     }
     return names
+    #endif
 }
 
 /// A PDF printed on a host printer CUPS knows but AppKit doesn't (one on
 /// the network not set up): lp, without a panel.
 func printWithLP(_ pdf: Data, printer: String, title: String, copies: Int) -> Bool {
+    #if os(Linux)
+    let id = HostCUPS.print(pdf: pdf, printer: printer, title: title, copies: copies)
+    if id == 0 { eprint("bluebox: could not print on \(printer): \(HostCUPS.lastError)\n") }
+    return id != 0
+    #else
     let tmp = URL(fileURLWithPath: HostTemp.path("print") + ".pdf")
     guard (try? pdf.write(to: tmp)) != nil else { return false }
     defer { try? FileManager.default.removeItem(at: tmp) }
@@ -61,6 +70,7 @@ func printWithLP(_ pdf: Data, printer: String, title: String, copies: Int) -> Bo
     guard (try? p.run()) != nil else { return false }
     p.waitUntilExit()
     return p.terminationStatus == 0
+    #endif
 }
 
 /// The program the run's settings are kept for.
@@ -124,17 +134,14 @@ func installHeadlessPrinting() {
         guard let job else { return false }
         let folder = withUnsafeBytes(of: job.pointee.folder) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let title = withUnsafeBytes(of: job.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
-        #if canImport(AppKit)
         if Int(job.pointee.destination) == Int(MACHINE_PRINT_TO_AIRPRINT), !job.pointee.save_pdf {
             return AirPrint.print(job, headless: true) // only to a stand-in printer on this machine
         }
-        #endif
         guard Int(job.pointee.destination) == Int(MACHINE_PRINT_TO_PDF), !job.pointee.save_pdf else {
             eprint("bluebox: \(job.pointee.npages) page(s) not printed: a headless run prints only to PDF files "
                    + "(the Chooser's Save as PDF, or --print-to)\n")
             return false
         }
-        #if canImport(AppKit)
         let url = pdfDestination(folder, title: title.isEmpty ? ProcessInfo.processInfo.processName : title)
         do {
             try ClassicPrint.pdf(job).write(to: url)
@@ -144,12 +151,82 @@ func installHeadlessPrinting() {
             eprint("could not write \(url.path): \(error)\n")
             return false
         }
-        #else
-        _ = (folder, title)
-        return false
-        #endif
     }, nil, nil)
 }
+
+/// Where headless runs write printed pages (--print-to).
+nonisolated(unsafe) var printToPath: String?
+
+/// A PDF's destination: the path given, or a new file named after the
+/// document and the time when the path is a folder.
+func pdfDestination(_ path: String, title: String) -> URL {
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+        return URL(fileURLWithPath: path)
+    }
+    let stamp = DateFormatter()
+    stamp.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+    let base = "\(title.replacingOccurrences(of: "/", with: "-")) \(stamp.string(from: Date()))"
+    var url = URL(fileURLWithPath: path).appendingPathComponent(base + ".pdf")
+    var n = 2
+    while FileManager.default.fileExists(atPath: url.path) {
+        url = URL(fileURLWithPath: path).appendingPathComponent("\(base) \(n).pdf")
+        n += 1
+    }
+    return url
+}
+
+/// Headless printing: the job is written as a PDF file, no panels.
+func installPrintToFile(_ path: String) {
+    printToPath = path
+    machine_set_print_handlers({ job, _ in
+        guard let job, let path = printToPath else { return false }
+        let url = pdfDestination(path, title: ProcessInfo.processInfo.processName)
+        do {
+            try ClassicPrint.pdf(job).write(to: url)
+            print("printed \(job.pointee.npages) page(s) to \(url.path)")
+            return true
+        } catch {
+            eprint("could not write \(path): \(error)\n")
+            return false
+        }
+    }, nil, nil)
+}
+
+#if os(Linux)
+/// Printing from a Linux run with someone there: the Chooser's choices
+/// without a panel (Save as PDF's folder, a CUPS queue, an AirPrint
+/// printer); the print panel and the classic job dialog's Save as PDF go
+/// to linuxPrintPanel when the windowed host gives one, else they fail
+/// (nothing is printed where no one chose where).
+nonisolated(unsafe) var linuxPrintPanel: ((UnsafePointer<machine_print_job>, Data) -> Bool)?
+
+func installPrintHandlers() {
+    machine_set_print_handlers({ job, _ in
+        guard let job else { return false }
+        let j = job.pointee
+        let destination = Int(j.destination)
+        let printerName = withUnsafeBytes(of: j.printer) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let folder = withUnsafeBytes(of: j.folder) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let docTitle = withUnsafeBytes(of: j.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let title = docTitle.isEmpty ? ProcessInfo.processInfo.processName : docTitle
+        if destination == Int(MACHINE_PRINT_TO_AIRPRINT), !j.save_pdf { return AirPrint.print(job) }
+        let pdf = ClassicPrint.pdf(job)
+        if destination == Int(MACHINE_PRINT_TO_PDF), !j.save_pdf {
+            return (try? pdf.write(to: pdfDestination(folder, title: title))) != nil
+        }
+        if destination == Int(MACHINE_PRINT_TO_HOST), !j.save_pdf {
+            return printWithLP(pdf, printer: printerName, title: title, copies: Int(j.copies))
+        }
+        guard let panel = linuxPrintPanel else {
+            eprint("bluebox: \(j.npages) page(s) not printed: there is no print panel here yet; choose a printer "
+                   + "or Save as PDF in the Chooser\n")
+            return false
+        }
+        return panel(job, pdf)
+    }, nil, nil)
+}
+#endif
 
 /// `bluebox chooser [run options]`: the Chooser on its own, as the desk
 /// accessory host runs a desk accessory file; its file holds an empty

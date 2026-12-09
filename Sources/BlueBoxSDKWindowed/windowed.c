@@ -9,16 +9,17 @@
 #ifdef __APPLE__
 /* BlueBoxShell's windowed host (@_cdecl, NativeRun.swift). */
 void bb_shell_run_native(const char *app, int noptions, const char *const *options, void (*body)(void));
-/* Its PDF renderer, for a headless run's --print-to. */
-Boolean bb_shell_print_pdf(const void *job, const char *path);
 #endif
+/* Its PDF renderer, for a headless run's --print-to (CoreGraphics, or
+ * cairo on Linux). */
+Boolean bb_shell_print_pdf(const void *job, const char *path);
 
 void BBUseShellHost(void)
 {
 #ifdef __APPLE__
     BBSetWindowedHost(bb_shell_run_native);
-    BBSetPrintToFileHost(bb_shell_print_pdf);
 #endif
+    BBSetPrintToFileHost(bb_shell_print_pdf);
 }
 
 __attribute__((constructor)) static void use_shell_host(void) { BBUseShellHost(); }

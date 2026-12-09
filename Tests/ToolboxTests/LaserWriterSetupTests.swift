@@ -3,9 +3,7 @@ import ForkStore
 import Foundation
 import Testing
 import Toolbox
-#if canImport(AppKit)
 import BlueBoxHost
-#endif
 
 /// A small PPD of our own (not one of Apple's), with Mac line endings: a
 /// product to find it by, three papers (Legal ruled out by the smaller
@@ -393,7 +391,6 @@ extension BlueBox {
             return folder
         }
 
-        #if canImport(AppKit) // the page is printed by the host's renderer (CoreGraphics)
         /// ColorSync Color Matching to a printer profile chosen in the Color
         /// Matching panel: the colours drawn and the pictures' pixels are
         /// matched from the system profile to the printer's (CMYK here: the
@@ -485,7 +482,6 @@ extension BlueBox {
             try? pscm.write(toFile: out + "/pscm.ps", atomically: true, encoding: .isoLatin1)
             keep(out + "/pscm.ps")
         }
-        #endif
 
         /// The colours a program draws in are recorded for the printer: an
         /// old port's RGBForeColor as asked (not the nearest of the eight old

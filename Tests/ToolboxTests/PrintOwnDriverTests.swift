@@ -197,7 +197,8 @@ extension BlueBox {
             let w = Int(tb_StdTxMeas(2, a + 1, nd, nd + 4, info))
             #expect(w == 5 * Int(tb_StringWidth(a)))
             #expect(rd32(nd) == 0x0001_0001 && rd32(nd + 4) == 0x0001_0001)
-            #expect(Int(Int16(bitPattern: rd16(info))) >= 4 * Int(Int16(bitPattern: rd16(plain))))
+            #expect(Int(Int16(bitPattern: rd16(info))) >= 4 * Int(Int16(bitPattern: rd16(plain))),
+                    "ascent \(Int16(bitPattern: rd16(info))) at 60 points, \(Int16(bitPattern: rd16(plain))) at 12")
 
             // A txMeasProc saying ascent 50, descent 10, widMax 20,
             // leading 2, and numer 2:2.

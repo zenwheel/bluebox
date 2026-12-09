@@ -1,0 +1,6 @@
+module CCairo [system] {
+    header "shim.h"
+    link "cairo"
+    link "fontconfig"
+    export *
+}

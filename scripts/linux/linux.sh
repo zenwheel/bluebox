@@ -6,6 +6,7 @@
 #   sh scripts/linux/linux.sh build-tests    swift build --build-tests
 #   sh scripts/linux/linux.sh test [ARGS]    swift test [ARGS], e.g. --filter MemoryTests
 #   sh scripts/linux/linux.sh all            image, build, build-tests, test
+#   sh scripts/linux/linux.sh cups-test      the printing tests, with a CUPS server inside
 #   sh scripts/linux/linux.sh shell          a shell in the container
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
@@ -94,6 +95,13 @@ all)
 	swift_in build -c release
 	swift_in build --build-tests
 	swift_in test "$@"
+	;;
+cups-test)
+	# The printing tests with a CUPS server in the container whose one
+	# queue writes a file, never a printer (cups-test.sh); no network.
+	"$DOCKER" run --rm -i --network none \
+		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
+		"$image" sh scripts/linux/cups-test.sh "$jobs" "$@"
 	;;
 shell)
 	"$DOCKER" run --rm -it \

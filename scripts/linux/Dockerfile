@@ -52,3 +52,18 @@ RUN apt-get update \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& printf '%s\n' 'AudioOutputMethod "alsa"' 'AudioALSADevice "null"' \
 		>>/etc/speech-dispatcher/speechd.conf
+
+# Printing (linuxprint): cairo draws the pages into PDF, fontconfig finds
+# the URW clones of the LaserWriter's 35 fonts (Helvetica is Nimbus Sans),
+# libcups sends jobs to the host's printers. The tests also want a CUPS
+# server (a queue that writes a file, never a printer) and poppler's
+# pdftotext and pdfinfo, to read the PDFs back.
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		libcairo2-dev \
+		libcups2-dev \
+		fontconfig \
+		fonts-urw-base35 \
+		cups \
+		poppler-utils \
+	&& rm -rf /var/lib/apt/lists/*
