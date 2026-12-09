@@ -4,8 +4,9 @@
 #   make clean  remove the build products and build/Blue Box.app
 #   make release VERSION=1.2
 #               build, sign and zip a release (scripts/release.sh); with
-#               NOTARY_PROFILE set in the environment, also notarize it and
-#               update releases/appcast.xml
+#               NOTARY_PROFILE set in the environment, also notarize it,
+#               update releases/appcast.xml and tag the commit v1.2 (not
+#               pushed), the version the Linux packages then take
 #   make packages
 #               build the Linux packages in Docker (scripts/linux/package.sh):
 #               the Arch .pkg.tar.zst and .debs for SUITES (default noble

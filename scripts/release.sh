@@ -28,6 +28,11 @@
 #   4. Runs Sparkle's generate_appcast over releases/, which signs the zip with
 #      the EdDSA key in the login keychain, creates .delta files from the
 #      previous zips still in releases/, and rewrites releases/appcast.xml.
+#   5. Tags the commit it was built from as v<version> (an annotated tag),
+#      which the Linux packages take their version from
+#      (scripts/linux/package.sh). The tag is not pushed. A tag already
+#      there on another commit stops the release before it builds; one on
+#      this commit is kept.
 #
 # Beside the app, every run also builds, signs (and with a profile notarizes
 # and staples) and zips:
@@ -129,6 +134,19 @@ if [ "$NOTARIZE" = 1 ]; then
 			exit 1
 		fi
 	done
+fi
+TAG="v$VERSION"
+if [ "$NOTARIZE" = 1 ]; then
+	head=$(git rev-parse HEAD)
+	if tagged=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+		if [ "$tagged" != "$head" ]; then
+			echo "tag $TAG is already on $(git rev-parse --short "$tagged"), not this commit; pick a new version" >&2
+			exit 1
+		fi
+	fi
+	if ! git diff --quiet HEAD --; then
+		echo "warning: uncommitted changes are built in, but $TAG will name $(git rev-parse --short HEAD) without them" >&2
+	fi
 fi
 if [ -n "$MOOSE_PROGRAM" ] && [ ! -e "$MOOSE_PROGRAM" ]; then
 	echo "no Talking Moose at $MOOSE_PROGRAM (set MOOSE_PROGRAM, or MOOSE_PROGRAM= for none)" >&2
@@ -295,12 +313,21 @@ step "Generating appcast and deltas in $RELEASES_DIR"
 	-o "$RELEASES_DIR/appcast.xml" \
 	"$RELEASES_DIR"
 
+# --- 5. Tag ------------------------------------------------------------------
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+	step "$TAG is already on this commit"
+else
+	step "Tagging $(git rev-parse --short HEAD) as $TAG"
+	git tag -a "$TAG" -m "$APP_NAME $VERSION (build $BUILD_NUMBER)" "$head"
+fi
+
 step "Done"
 ls -la "$RELEASES_DIR" "$EXTRAS_DIR"
 cat <<MSG
 
-$APP_NAME $VERSION (build $BUILD_NUMBER) is in $RELEASES_DIR.
-Tag the release (git tag v$VERSION), then publish with e.g.:
+$APP_NAME $VERSION (build $BUILD_NUMBER) is in $RELEASES_DIR, tagged $TAG.
+Push the tag (git push origin $TAG), build the Linux packages at it
+(make packages), then publish with e.g.:
 
     rsync -av "$RELEASES_DIR/" ~/Developer/zenwheel-site/static/software/bluebox/
     rsync -av "$EXTRAS_DIR/" ~/Developer/zenwheel-site/static/software/bluebox/

@@ -2633,7 +2633,10 @@ With `NOTARY_PROFILE` (a `notarytool` keychain profile) set, it notarizes and
 staples the app, zips it to `releases/BlueBox-1.2.zip`, and runs Sparkle's
 `generate_appcast`, which signs the zip with the EdDSA key in the login
 keychain, makes deltas from the older zips in `releases/` and rewrites
-`releases/appcast.xml`. It publishes nothing: copy `releases/` to
+`releases/appcast.xml`. Then it tags the commit `v1.2` (annotated, not
+pushed; a `v1.2` already on another commit stops it before it builds), so
+`make packages` afterwards builds Linux packages numbered `1.2`. It
+publishes nothing: push the tag, copy `releases/` to
 `~/Developer/zenwheel-site/static/software/bluebox/` and run that site's
 `deploy.sh`. The shell reads the appcast from
 <https://www.zenwheel.com/software/bluebox/appcast.xml>. `releases/` is not
