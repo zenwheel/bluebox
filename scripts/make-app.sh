@@ -64,6 +64,13 @@ cp "$root/Resources/Words/LICENSE.txt" "$app/Contents/Resources/Words LICENSE.tx
 # classes and commands), named by OSAScriptingDefinition below.
 cp "$root/scripts/BlueBox.sdef" "$app/Contents/Resources/BlueBox.sdef"
 
+# Tab completion for bash, zsh and fish, which Install Command Line Tools
+# links where the shells look (InstallTools.swift names the files).
+mkdir -p "$app/Contents/Resources/completions"
+"$bin" completions bash >"$app/Contents/Resources/completions/bluebox.bash"
+"$bin" completions zsh >"$app/Contents/Resources/completions/_bluebox"
+"$bin" completions fish >"$app/Contents/Resources/completions/bluebox.fish"
+
 # The icon.
 iconwork=$(mktemp -d)
 trap 'rm -rf "$iconwork"' EXIT INT TERM

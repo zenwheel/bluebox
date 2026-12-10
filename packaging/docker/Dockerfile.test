@@ -3,7 +3,8 @@
 # package from the output folder (this image's context) through the
 # system's own package manager, which fetches its dependencies, then the
 # tools the checks use (desktop-file-validate, an X server in memory and
-# xwd).  The checks themselves run in it with no network.
+# xwd, bash-completion and zsh).  The checks themselves run in it with no
+# network.
 #
 #   KIND=deb   BASE ubuntu:24.04, 26.04 or 26.10 or debian:trixie, SUITE its codename: the
 #              apt repository in apt/ (signed or not), added as a source.
@@ -32,7 +33,7 @@ RUN set -e; \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y bluebox >$log 2>&1 || { cat $log; exit 1; }; \
 		cat $log; \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-			desktop-file-utils xvfb xauth x11-apps; \
+			desktop-file-utils xvfb xauth x11-apps bash-completion zsh; \
 		rm -rf /var/lib/apt/lists/*; \
 	else \
 		sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
@@ -42,6 +43,6 @@ RUN set -e; \
 		log=/var/log/bluebox-install.log; \
 		pacman -U --noconfirm /srv/bluebox-out/arch/$ARCH/bluebox-[0-9]*.pkg.tar.zst >$log 2>&1 || { cat $log; exit 1; }; \
 		cat $log; \
-		pacman -S --noconfirm --needed desktop-file-utils xorg-server-xvfb xorg-xauth xorg-xwd; \
+		pacman -S --noconfirm --needed desktop-file-utils xorg-server-xvfb xorg-xauth xorg-xwd bash-completion zsh; \
 		pacman -Scc --noconfirm; \
 	fi

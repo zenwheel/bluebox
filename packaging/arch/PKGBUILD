@@ -93,4 +93,6 @@ build() {
 package() {
 	cd "$pkgname-$pkgver"
 	sh packaging/linux/install.sh "$pkgdir" "$(swift build -c release --show-bin-path)/bluebox"
+	sh packaging/linux/completions.sh "$pkgdir" "$(swift build -c release --show-bin-path)/bluebox" \
+		usr/share/zsh/site-functions
 }

@@ -8,6 +8,8 @@
 #   sh scripts/linux/ci.sh build-tests   swift build --build-tests, no warnings
 #   sh scripts/linux/ci.sh test [ARGS]   swift test [ARGS]
 #   sh scripts/linux/ci.sh state-map     scripts/state-map.py --check on the debug build
+#   sh scripts/linux/ci.sh completions   the release build's tab completion loaded in bash,
+#                                        zsh and fish (completions-check.sh)
 #   sh scripts/linux/ci.sh all           all of them, in that order
 #
 # A build fails on any warning (SwiftPM's, Swift's, clang's or the
@@ -69,8 +71,10 @@ build) build release -c release "$@" ;;
 build-tests) build tests --build-tests "$@" ;;
 test) swiftpm test "$@" ;;
 state-map) state_map ;;
+completions) sh scripts/linux/completions-check.sh "$scratch/release/bluebox" ;;
 all)
 	build release -c release
+	sh scripts/linux/completions-check.sh "$scratch/release/bluebox"
 	build tests --build-tests
 	swiftpm test
 	state_map

@@ -57,6 +57,9 @@ jobs:
       - name: Release build, warning-free
         run: sh scripts/linux/ci.sh build
 
+      - name: Tab completion in bash, zsh and fish
+        run: sh scripts/linux/ci.sh completions
+
       - name: Tests' build, warning-free
         run: sh scripts/linux/ci.sh build-tests
 

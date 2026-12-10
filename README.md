@@ -21,7 +21,7 @@ the rest of Linux parity is M12.
 ## Contents
 
 - [Getting started](#getting-started): [building](#building),
-  [installing](#installing), [importing and running a program](#importing-and-running-a-program),
+  [installing](#installing) (and [tab completion](#tab-completion)), [importing and running a program](#importing-and-running-a-program),
   [the shell](#the-shell)
 - [Running programs](#running-programs): [run options](#run-options),
   [settings for one program or all](#settings-for-one-program-or-all),
@@ -251,11 +251,23 @@ application bundles that `install` makes refer to it where it is. QuickTime
 movies in the few codecs Blue Box lacks (Indeo and the like) still need
 VLC.app installed.
 
-The command-line tool is the app's own program. Link it onto your `PATH` to
-use it from Terminal (with no arguments it opens the shell):
+The command-line tool is the app's own program. Blue Box ▸ Install Command
+Line Tools… puts it on your `PATH` to use from Terminal (with no arguments
+it opens the shell), as BBEdit's are installed: a link to it in the first
+of `/opt/homebrew/bin` and `/usr/local/bin` you may write to (or
+`~/.local/bin` or `~/bin`, when they are on your `PATH`); with none,
+`/usr/local/bin`, made after macOS asks for an administrator's password.
+It also links the app's [tab completion](#tab-completion) where zsh
+(Homebrew's or `/usr/local`'s `share/zsh/site-functions`, else `~/.zfunc`),
+bash (Homebrew's `etc/bash_completion.d`, else bash-completion's
+`~/.local/share/bash-completion/completions`) and fish (Homebrew's
+`vendor_completions.d`, else `~/.config/fish/completions`) look, and says
+what, if anything, to add to your shell's startup file. Uninstall Command
+Line Tools takes away those links again (only links into a Blue Box.app).
+From Terminal it is:
 
 ```sh
-sudo ln -s "/Applications/Blue Box.app/Contents/MacOS/bluebox" /usr/local/bin/bluebox
+"/Applications/Blue Box.app/Contents/MacOS/bluebox" install-tools      # --remove to take them away
 ```
 
 #### As a Linux package
@@ -275,8 +287,10 @@ applications menu, which opens [the shell](#the-shell)
 (`local.bluebox.Shell.desktop`, running `bluebox shell`); a desktop
 entry that opens classic programs, archives and disk images from the file
 manager; MIME types for the classic files the desktop doesn't know; Blue
-Box's icon (`bluebox.svg`, our own drawing of the parcel); and the
-licences.
+Box's icon (`bluebox.svg`, our own drawing of the parcel); tab completion
+for bash, zsh and fish (made by the package's own `bluebox completions`,
+where each distribution's shells look: bash-completion and zsh find it with
+nothing added to their startup files); and the licences.
 
 ```sh
 sh scripts/linux/package.sh all              # everything below, into build/packages
@@ -389,6 +403,26 @@ sudo pacman -U https://www.zenwheel.com/software/bluebox/arch/bluebox-VERSION-1-
 `apt update` refuses the repository if its signature doesn't match the key
 (`BADSIG`, then "is not signed"). Updates come with `apt upgrade` as usual;
 removing it is `sudo apt purge bluebox` and deleting the two files.
+
+#### Tab completion
+
+`bluebox completions bash`, `zsh` or `fish` prints the shell's completion
+for `bluebox`: the commands and their options, the options' values
+(`--depth 8`, `--appearance platinum` ...), files and folders where they
+take them, `bluebox set`'s settings and their values, and the library's
+programs and themes by name (`bluebox run Sim<Tab>`). Each system's has
+only what its `bluebox` has. To use one by hand:
+
+```sh
+bluebox completions zsh > ~/.zfunc/_bluebox    # with fpath=(~/.zfunc $fpath) before compinit in ~/.zshrc
+bluebox completions bash > ~/.local/share/bash-completion/completions/bluebox
+bluebox completions fish > ~/.config/fish/completions/bluebox.fish
+```
+
+The programs' names come from the library's sidecars and are kept in
+Blue Box's caches folder until a folder in the library changes, so a
+large library answers at once after the first time. The Linux packages
+install all three; on macOS, Install Command Line Tools links Blue Box.app's.
 
 ### Importing and running a program
 

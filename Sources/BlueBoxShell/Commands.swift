@@ -451,6 +451,29 @@ func usageText(linux: Bool = linuxBuild) -> String {
               disk images on its window, or use Import (Ctrl+O), to import them.
 
         """)
+    let completionsUsage = os("""
+          bluebox completions bash|zsh|fish
+              Print tab completion for the shell: the commands, their options and
+              the options' values, set's settings, and the library's programs and
+              themes by name, e.g. bluebox completions zsh > ~/.zfunc/_bluebox
+              (Install Command Line Tools puts them where the shells look)
+          bluebox install-tools [--remove] [--to folder]
+              Install Command Line Tools (also in the shell's Blue Box menu): a link
+              to Blue Box.app's bluebox in the first writable of /opt/homebrew/bin
+              and /usr/local/bin, or ~/.local/bin or ~/bin when on the PATH (--to:
+              that folder), else in /usr/local/bin made as an administrator (macOS
+              asks for a password), and links to its tab completion where zsh, bash
+              and fish look; it says what to add to a startup file, if anything.
+              --remove takes away those links (only links into a Blue Box.app).
+
+        """, """
+          bluebox completions bash|zsh|fish
+              Print tab completion for the shell: the commands, their options and
+              the options' values, set's settings, and the library's programs and
+              themes by name, e.g. bluebox completions zsh > ~/.zfunc/_bluebox
+              (the packages put them where the shells look)
+
+        """)
     // The help, with the parts above where macOS's and Linux's differ.
     return """
     usage:
@@ -824,6 +847,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
           copy the fonts of a System disk image's System Folder there (raw,
           DiskCopy or .dmg, or any of these gzipped): every run opens them,
           so the real classic fonts take the place of Blue Box's look-alikes.
+    \(completionsUsage)\
 
       The library defaults to \(defaultLibrary())
       (override with BLUEBOX_LIBRARY or --library).
@@ -3118,6 +3142,8 @@ package func blueboxMain() -> Never {
     case "themes": themesCommand(rest)
     case "fonts": fontsCommand(rest)
     case "movie-speed": movieSpeedCommand(rest)
+    case "completions": completionsCommand(rest)
+    case "complete-words": completeWordsCommand(rest) /* the completion scripts': not for people */
     case "bpf-helper": /* run as root by bridged AppleTalk: not for people */
         guard rest.count == 2 else { usage() }
         exit(machine_bpf_helper(rest[0], rest[1]))
@@ -3126,6 +3152,7 @@ package func blueboxMain() -> Never {
     case "sdef": sdefCommand(rest)
     case "export": exportCommand(rest)
     case "make-iconset": makeIconsetCommand(rest)
+    case "install-tools": installToolsCommand(rest)
     #else
     case "install": installCommand(rest) // a desktop launcher (DesktopInstall.swift)
     #endif

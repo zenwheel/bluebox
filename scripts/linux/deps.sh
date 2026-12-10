@@ -101,12 +101,16 @@ archives='
 
 # The CI's checks: scripts/state-map.py (python3, and dwarfdump from LLVM,
 # put on the PATH by that name below; the toolchain's own LLVM has no
-# dwarfdump), and checking what `bluebox install` writes.
+# dwarfdump), checking what `bluebox install` writes, and the shells that
+# load `bluebox completions` (completions-check.sh).
 ci='
 	python3
 	llvm-18
 	desktop-file-utils
 	shared-mime-info
+	bash-completion
+	zsh
+	fish
 '
 
 all="$core $gtk $sound $speech $print $music $archives"

@@ -1288,6 +1288,42 @@ extension View {
 #endif
     }
 
+    /// Install Command Line Tools…: bluebox on the PATH and its tab
+    /// completion where the shells look (InstallTools.swift), then what was
+    /// done and what is left to add to a startup file.
+    @objc func installCommandLineTools(_ sender: Any?) {
+        guard let installer = appToolsInstaller() else {
+            toolsAlert("The command line tools are installed from Blue Box.app.", "")
+            return
+        }
+        do {
+            let report = try installer.install()
+            toolsAlert("The command line tools are installed.", report.text)
+        } catch {
+            toolsAlert("The command line tools could not be installed.", error.localizedDescription)
+        }
+    }
+
+    /// Uninstall Command Line Tools: the links Install made (those pointing
+    /// into a Blue Box.app), taken away.
+    @objc func uninstallCommandLineTools(_ sender: Any?) {
+        guard let installer = appToolsInstaller() else { return }
+        do {
+            let gone = try installer.remove()
+            toolsAlert(gone.isEmpty ? "No command line tools of Blue Box's were installed." : "The command line tools are removed.",
+                       gone.joined(separator: "\n"))
+        } catch {
+            toolsAlert("The command line tools could not be removed.", error.localizedDescription)
+        }
+    }
+
+    private func toolsAlert(_ message: String, _ info: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = info
+        alert.runModal()
+    }
+
     /// The browser window in front, if one is.
     private var frontBrowser: BrowserWindowController? {
         (NSApp.keyWindow ?? NSApp.mainWindow)?.windowController as? BrowserWindowController
@@ -1530,6 +1566,11 @@ func shellCommand(_ args: [String], browser: String? = nil) -> Never {
         appMenu.addItem(withTitle: "Check for Updates…", action: #selector(ShellDelegate.checkForUpdates(_:)),
                         keyEquivalent: "")
     }
+    appMenu.addItem(.separator())
+    appMenu.addItem(withTitle: "Install Command Line Tools…", action: #selector(ShellDelegate.installCommandLineTools(_:)),
+                    keyEquivalent: "")
+    appMenu.addItem(withTitle: "Uninstall Command Line Tools", action: #selector(ShellDelegate.uninstallCommandLineTools(_:)),
+                    keyEquivalent: "")
     appMenu.addItem(.separator())
     appMenu.addItem(withTitle: "Hide Blue Box", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),

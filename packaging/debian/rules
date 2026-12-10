@@ -25,6 +25,8 @@ override_dh_auto_test:
 override_dh_auto_install:
 	sh packaging/linux/install.sh debian/bluebox \
 		"$$(swift build $(SWIFTFLAGS) --show-bin-path)/bluebox" usr/share/doc/bluebox/licenses
+	sh packaging/linux/completions.sh debian/bluebox \
+		"$$(swift build $(SWIFTFLAGS) --show-bin-path)/bluebox" usr/share/zsh/vendor-completions
 
 # packaging/linux/install.sh strips the debugging information itself,
 # keeping the symbol table that hibernation reads (dh_strip would drop it;

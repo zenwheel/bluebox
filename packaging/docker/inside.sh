@@ -169,6 +169,19 @@ check() { # what, command...
 	fi
 }
 
+# The shells find bluebox's tab completion where the package put it:
+# bash-completion loads it on demand, zsh's compinit from its fpath.
+bash_finds_completion() {
+	# shellcheck disable=SC2016 # the script is bash's
+	bash -c '. /usr/share/bash-completion/bash_completion
+		if declare -F _comp_load >/dev/null; then _comp_load bluebox; else _completion_loader bluebox; fi
+		complete -p bluebox' 2>&1 | grep -q ' _bluebox bluebox$'
+}
+zsh_finds_completion() {
+	# shellcheck disable=SC2016 # the script is zsh's
+	zsh -f -c 'autoload -Uz compinit; compinit -u -d /tmp/zcompdump; [[ ${_comps[bluebox]} == _bluebox ]]'
+}
+
 run_test() {
 	kind=$1
 	res=$2
@@ -178,9 +191,11 @@ run_test() {
 	if [ "$kind" = deb ]; then
 		files=$(dpkg -L bluebox)
 		licences=/usr/share/doc/bluebox/licenses
+		zsh_completions=/usr/share/zsh/vendor-completions
 	else
 		files=$(pacman -Qlq bluebox)
 		licences=/usr/share/licenses/bluebox
+		zsh_completions=/usr/share/zsh/site-functions
 	fi
 	printf '%s\n' "$files" >"$res/files.txt"
 	ls -l /usr/bin/bluebox
@@ -192,6 +207,11 @@ run_test() {
 	check "MIME types registered" grep -qx 'application/x-compactpro' /usr/share/mime/types
 	check "*.cpt is Compact Pro" grep -q 'application/x-compactpro:\*\.cpt' /usr/share/mime/globs2
 	check "icon installed" test -s /usr/share/icons/hicolor/scalable/apps/bluebox.svg
+	check "bash completion installed" test -s /usr/share/bash-completion/completions/bluebox
+	check "zsh completion installed" test -s "$zsh_completions/_bluebox"
+	check "fish completion installed" test -s /usr/share/fish/vendor_completions.d/bluebox.fish
+	check "bash finds its completion" bash_finds_completion
+	check "zsh finds its completion" zsh_finds_completion
 	check "licences installed" test -d "$licences/Fonts"
 	bluebox >"$res/usage.txt" 2>&1 || true
 	check "bluebox answers (usage)" grep -q 'bluebox run' "$res/usage.txt"
