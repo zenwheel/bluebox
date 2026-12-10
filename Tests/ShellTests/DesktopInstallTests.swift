@@ -221,3 +221,68 @@ import Testing
         #expect(desktopString("a\\b\nc") == "a\\\\b\\nc")
     }
 }
+
+/// The shell's own launcher (ShellLauncher.swift): the packages' entry and
+/// icon are the text bluebox install --shell writes, and it installs and
+/// goes again.
+@Suite struct ShellLauncher {
+    /// packaging/linux, beside this test's folder.
+    private let packaging = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("packaging/linux").path
+
+    @Test func thePackagedFilesAreTheSame() throws {
+        let entry = try String(contentsOfFile: packaging + "/\(shellAppID).desktop", encoding: .utf8)
+        #expect(entry == shellDesktopEntry(blueBox: "bluebox", icon: "bluebox"))
+        #expect(entry.contains("Exec=bluebox shell\n"))
+        #expect(entry.contains("StartupWMClass=\(shellAppID)\n"))
+        let svg = try String(contentsOfFile: packaging + "/bluebox.svg", encoding: .utf8)
+        #expect(svg == blueBoxIconSVG + "\n")
+    }
+
+    @Test func noProgramsLauncherIsTheShells() {
+        #expect(desktopID(name: "Shell") != shellAppID)
+        #expect(desktopID(name: "local.bluebox.Shell") != shellAppID)
+    }
+
+    @Test func installThenRemove() throws {
+        let data = NSTemporaryDirectory() + "bluebox-shell-launcher-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: data) }
+        let written = try installShellDesktopFiles(blueBox: "/opt/blue box/bluebox", dataHome: data, force: false)
+        #expect(written.count == 2)
+        let entry = try String(contentsOfFile: data + "/applications/\(shellAppID).desktop", encoding: .utf8)
+        #expect(entry.contains("Exec=\"/opt/blue box/bluebox\" shell\n"))
+        #expect(entry.contains("Icon=\(shellAppID)\n"))
+        #expect(FileManager.default.fileExists(atPath: data + "/icons/hicolor/scalable/apps/\(shellAppID).svg"))
+        #expect(installedDesktopID(shellAppID, dataHome: data) == shellAppID)
+        // Again: replaced, as its own.
+        #expect(try installShellDesktopFiles(blueBox: "/usr/bin/bluebox", dataHome: data, force: false).count == 2)
+        #expect(Set(removeDesktopFiles(id: shellAppID, dataHome: data)) == Set(written))
+    }
+
+    @Test func anotherEntryIsLeftAlone() throws {
+        let data = NSTemporaryDirectory() + "bluebox-shell-launcher-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: data) }
+        try FileManager.default.createDirectory(atPath: data + "/applications", withIntermediateDirectories: true)
+        let entry = data + "/applications/\(shellAppID).desktop"
+        try Data("[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\n".utf8).write(to: URL(fileURLWithPath: entry))
+        #expect(throws: DesktopInstallError.self) { try installShellDesktopFiles(blueBox: "/b", dataHome: data, force: false) }
+        #expect(try installShellDesktopFiles(blueBox: "/b", dataHome: data, force: true).count == 2)
+    }
+
+    @Test(.enabled(if: findOnPath("desktop-file-validate") != nil))
+    func desktopFileValidateTakesIt() throws {
+        for path in [packaging + "/\(shellAppID).desktop", packaging + "/bluebox.desktop"] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: try #require(findOnPath("desktop-file-validate")))
+            p.arguments = [path]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            try p.run()
+            let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0, "\(said)")
+            #expect(said == "")
+        }
+    }
+}

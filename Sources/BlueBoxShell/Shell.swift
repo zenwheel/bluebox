@@ -16,115 +16,6 @@ import SwiftUI
 import Sparkle
 #endif
 
-/// An application the shell can launch.
-struct ShellApp: Identifiable, Hashable {
-    let path: String
-    let place: String        /* "Library" or "Macintosh HD" */
-    let folder: String       /* the folder it is in, relative to its place */
-    let architecture: String
-    let creator: UInt32
-    var id: String { path }
-    var name: String { (path as NSString).lastPathComponent }
-}
-
-/// Something an installer put in the classic System Folder.
-struct SystemItem: Identifiable, Hashable {
-    let path: String
-    let folder: String /* Control Panels, Extensions ... */
-    let type: String
-    let creator: String
-    let architecture: String
-    var id: String { path }
-    var name: String { (path as NSString).lastPathComponent }
-    var isApplication: Bool { type == "APPL" || type == "FNDR" }
-    /// What it is, in words.
-    var kind: String {
-        switch type {
-        case "APPL": return "application"
-        case "FNDR": return "the Finder"
-        case "cdev": return "control panel"
-        case "INIT": return "extension"
-        case "appe": return "background application"
-        case "FFIL", "tfil": return "font suitcase"
-        case "ffil": return "font"
-        case "PRER", "PRES": return "printer driver"
-        case "RDEV": return "Chooser extension"
-        case "thng": return "component"
-        case "shlb": return "shared library"
-        case "dfil": return "desk accessory"
-        default: return "\(type) file"
-        }
-    }
-}
-
-/// The System Folder's folders the shell shows and watches.
-let watchedSystemFolders = ["Apple Menu Items", "Control Panels", "Extensions", "Startup Items", "Fonts"]
-
-/// A sidebar entry: the defaults, the System Folder, or one application.
-/// The sidebar's tree: a folder, or an application.
-struct ShellNode: Identifiable, Hashable {
-    let id: String
-    let name: String
-    var app: ShellApp?
-    var children: [ShellNode]? /* nil for an application */
-    /// A folder's place and its path there (the outer folder of a joined
-    /// label such as "Journeyman.toast_.zip/Journeyman").
-    var place = ""
-    var folder = ""
-    /// A folder's applications, at any depth (for its menu, without
-    /// searching the whole library).
-    var paths: [String] = []
-}
-
-/// The applications a sidebar search finds: those whose folder and name
-/// hold every word of the search, ignoring case and diacritics.  An empty
-/// search finds them all.
-func shellSearch(_ apps: [ShellApp], _ text: String) -> [ShellApp] {
-    let words = text.split(whereSeparator: \.isWhitespace)
-    guard !words.isEmpty else { return apps }
-    return apps.filter { app in
-        let whole = app.folder + "/" + app.name
-        return words.allSatisfy { whole.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-    }
-}
-
-/// The applications of one place as their folders hold them.  A folder that
-/// holds only one application is that application; a folder that holds
-/// only one folder joins it ("Journeyman.toast_.zip/Journeyman").
-func shellTree(_ apps: [ShellApp], prefix: String = "") -> [ShellNode] {
-    var folders: [String: [ShellApp]] = [:]
-    var nodes: [ShellNode] = []
-    for app in apps {
-        let rest = prefix.isEmpty ? app.folder : String(app.folder.dropFirst(prefix.count + 1))
-        if rest.isEmpty {
-            nodes.append(ShellNode(id: app.path, name: app.name, app: app, children: nil))
-        } else {
-            let first = String(rest.split(separator: "/", maxSplits: 1)[0])
-            folders[first, default: []].append(app)
-        }
-    }
-    var folderNodes: [ShellNode] = []
-    for (name, inside) in folders {
-        let path = prefix.isEmpty ? name : prefix + "/" + name
-        var label = name
-        var children = shellTree(inside, prefix: path)
-        while children.count == 1, let only = children.first, only.app == nil, let deeper = only.children {
-            label += "/" + only.name
-            children = deeper
-        }
-        if children.count == 1, let only = children.first, only.app != nil {
-            folderNodes.append(only)
-        } else {
-            let place = inside.first?.place ?? ""
-            folderNodes.append(ShellNode(id: "folder:" + place + "/" + path, name: label, app: nil,
-                                         children: children, place: place, folder: path, paths: inside.map(\.path)))
-        }
-    }
-    let byName: (ShellNode, ShellNode) -> Bool = { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    return folderNodes.filter { $0.app == nil }.sorted(by: byName)
-        + (nodes + folderNodes.filter { $0.app != nil }).sorted(by: byName)
-}
-
 /// The tree's rows: folders that open and close (remembered; all open
 /// while searching) and can be moved to the Trash, and applications tagged
 /// for the sidebar's selection.
@@ -278,11 +169,7 @@ enum ShellItem: Hashable {
     /// search and library rather than on every redraw.
     func sidebar(_ query: String) -> [(place: String, nodes: [ShellNode])] {
         if let cache = sidebarCache, cache.query == query { return cache.places }
-        let found = shellSearch(apps, query)
-        let places = ["Library", "Macintosh HD"].compactMap { place -> (place: String, nodes: [ShellNode])? in
-            let here = found.filter { $0.place == place }
-            return here.isEmpty ? nil : (place, shellTree(here))
-        }
+        let places = ShellContents.places(apps, query: query)
         sidebarCache = (query, places)
         return places
     }
@@ -578,12 +465,7 @@ enum ShellItem: Hashable {
         }
     }
 
-    /// What the library and the disk hold, as the sidebar lists them.
-    struct Contents: Sendable {
-        var apps: [ShellApp] = []
-        var themes: [String] = []
-        var systemItems: [SystemItem] = []
-    }
+    typealias Contents = ShellContents
 
     /// Scan the library and the disk again (after an import or an install).
     func refresh() {
@@ -621,50 +503,12 @@ enum ShellItem: Hashable {
     }
 
     nonisolated static func read(library: String, systemFolder: String) -> Contents {
-        var found: [ShellApp] = []
-        // The library is read once (it may hold CDs): its applications and
-        // its themes.  Theme archives (Kaleidoscope schemes) often carry an
-        // application of their own; their entries are themes, not
-        // applications to list.
-        let libraryFiles = FileManager.default.fileExists(atPath: library) ? scan(library) : []
-        let themePaths = libraryFiles.filter(\.isTheme).map(\.path)
-        let themeEntries = Set(themePaths.map { String($0.dropFirst(library.count + 1)).split(separator: "/").first.map(String.init) ?? "" })
-        for (root, place) in [(library, "Library"), (defaultDisk(), "Macintosh HD")] {
-            guard FileManager.default.fileExists(atPath: root) else { continue }
-            for a in (root == library ? libraryFiles : scan(root)).filter({ $0.isLaunchable }) {
-                let rel = String(a.path.dropFirst(root.count + 1))
-                if rel.hasPrefix("System Folder/") && !rel.hasPrefix("System Folder/Apple Menu Items/") && !a.isFinder {
-                    continue
-                }
-                if place == "Library", let entry = rel.split(separator: "/").first, themeEntries.contains(String(entry)) {
-                    continue
-                }
-                found.append(ShellApp(path: a.path, place: place, folder: (rel as NSString).deletingLastPathComponent,
-                                      architecture: a.architecture, creator: a.creator))
-            }
-        }
-        var contents = Contents()
-        contents.apps = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        contents.themes = themePaths.map { ($0 as NSString).lastPathComponent }.sorted()
-        var items: [SystemItem] = []
-        for folder in watchedSystemFolders {
-            let root = systemFolder + "/" + folder
-            guard FileManager.default.fileExists(atPath: root) else { continue }
-            for f in scan(root) {
-                items.append(SystemItem(path: f.path, folder: folder, type: fourCCString(f.type),
-                                        creator: fourCCString(f.creator), architecture: f.architecture))
-            }
-        }
-        contents.systemItems = items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        return contents
+        ShellContents.read(library: library, systemFolder: systemFolder)
     }
 
     func settingsBinding(_ key: String) -> Binding<AppSettings> {
         Binding(get: { self.settings[key] ?? AppSettings() },
-                set: { new in
-                    self.settings[key] = new.isEmpty ? nil : new
-                    saveSettings(self.settings, library: self.library)
-                })
+                set: { new in storeSettings(new, key: key, in: &self.settings, library: self.library) })
     }
 
     /// Run an application as `bluebox run` does from a terminal: a process of
@@ -787,7 +631,7 @@ enum ShellItem: Hashable {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.prompt = "Import"
-        panel.message = "Choose archives (.sit, .sea, .cpt, .hqx, .bin) or disk images (.img, .dsk, .toast, .iso) to import"
+        panel.message = shellImportPrompt
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK { importFiles(panel.urls) }
     }
@@ -830,18 +674,8 @@ enum ShellItem: Hashable {
             let path = url.path
             importing.append((path as NSString).lastPathComponent)
             Task.detached {
-                let result: String
-                var entry: String?, failure: String?
-                do {
-                    let (made, notes) = try ingest(path, library: lib, force: force)
-                    entry = made
-                    result = "Imported \((path as NSString).lastPathComponent) as \((made as NSString).lastPathComponent)"
-                        + (notes.isEmpty ? "" : " (\(notes.joined(separator: "; ")))")
-                } catch {
-                    failure = "\(error)"
-                    result = "Could not import \((path as NSString).lastPathComponent): \(error)"
-                }
-                await MainActor.run { [entry, failure] in
+                let (entry, failure, result) = shellImport(path, library: lib, force: force)
+                await MainActor.run {
                     self.importing.removeAll { $0 == (path as NSString).lastPathComponent }
                     self.messages.append(result)
                     self.refresh()
@@ -1145,7 +979,9 @@ struct AppPage: View {
 }
 
 /// The settings, as pickers: "Default" leaves one unset (taken from the
-/// defaults, or for the defaults themselves from the built-in value).
+/// defaults, or for the defaults themselves from the built-in value).  The
+/// fields are SettingsFormModel's (SettingsFields.swift), which Linux's
+/// shell draws too.
 struct SettingsForm: View {
     @Binding var settings: AppSettings
     let themes: [String]
@@ -1158,341 +994,73 @@ struct SettingsForm: View {
     /// The compatibility matrix's values among the inherited ones, by
     /// option: the pickers say so.
     var known: [String: CompatRow] = [:]
-
-    /// ", known for Prince of Persia" after an inherited value the matrix gave.
-    private func knownNote(_ option: String) -> String {
-        known[option].map { ", known for \($0.program)" } ?? ""
-    }
-
-    private var inherit: String { isDefault ? "Built-in" : "Default" }
+    @State private var devices: [String] = []
 
     var body: some View {
-        Section("Display") {
-            Picker("Scale", selection: $settings.scale) {
-                Text("\(inherit) (\(scaleName(fallback.scale ?? 1)))").tag(Double?.none)
-                ForEach([1.0, 1.5, 2.0, 3.0], id: \.self) { v in Text(scaleName(v)).tag(Double?.some(v)) }
-            }
-            Picker("Screen depth", selection: $settings.depth) {
-                Text("\(inherit) (\(depthName(fallback.depth ?? 32).lowercased())\(knownNote("depth")))")
-                    .tag(Int?.none)
-                ForEach([1, 2, 4, 8, 16, 32], id: \.self) { d in
-                    Text(depthName(d)).tag(Int?.some(d))
+        let form = SettingsFormModel(themes: themes, printers: printers, isDefault: isDefault, fallback: fallback,
+                                     known: known, serialDevices: devices)
+        ForEach(form.sections(settings)) { section in
+            if let footer = section.footer {
+                Section {
+                    fields(section, form)
+                } header: {
+                    Text(section.title)
+                } footer: {
+                    Text(footer)
                 }
-            }
-            Picker("Appearance", selection: $settings.appearance) {
-                Text("\(inherit) (\(appearanceName(fallback.appearance ?? ((settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))")
-                    .tag(String?.none)
-                Text("Black and white").tag(String?.some("bw"))
-                Text("macOS window frames").tag(String?.some("native"))
-                Text("Platinum").tag(String?.some("platinum"))
-                ForEach(themes, id: \.self) { t in Text("Theme: \(t)").tag(String?.some(t)) }
-            }
-            Picker("Display", selection: $settings.display) {
-                Text("\(inherit) (\(displayName(fallback.display).lowercased()))").tag(String?.none)
-                Text(displayName("rootless")).tag(String?.some("rootless"))
-                Text(displayName("screen")).tag(String?.some("screen"))
-            }
-            .help("Rootless: each classic window is a window of its own. The whole screen: the Mac's screen in "
-                  + "one window, for programs that draw on the screen outside their windows (games, mostly). By "
-                  + "default a program is rootless until it shows it wants the whole screen, which then becomes "
-                  + "its setting.")
-            Picker("Screen size", selection: $settings.screen) {
-                Text("\(inherit) (\(screenName(fallback.screen))\(knownNote("screen")))").tag(String?.none)
-                Text(screenName("display")).tag(String?.some("display"))
-                ForEach(screenSizes(including: settings.screen), id: \.self) { v in Text(screenName(v)).tag(String?.some(v)) }
-            }
-            .help("The Mac screen's size. A period size (what classic games were written for) is drawn far faster "
-                  + "on a large display: rootless, the windows are placed under the menu bar as usual; when the "
-                  + "program takes the whole screen it is scaled up to fit the display. By default the display's "
-                  + "size, and 1024×768 once a program first takes the whole screen.")
-            HighlightPicker(highlight: $settings.highlight, inherit: inherit,
-                            inheritedName: highlightName(fallback.highlight ?? "host"))
-        }
-        Section("Machine") {
-            Picker("Processor", selection: $settings.cpu) {
-                Text("\(inherit) (\(known["machine"].map { "as a Mac \($0.value == "se" ? "SE" : "Plus"), known for \($0.program)" } ?? fallback.cpu.map(cpuName).map { $0 + knownNote("cpu") } ?? "PowerPC for fat applications, else 68040"))")
-                    .tag(Int?.none)
-                Text(cpuName(68040)).tag(Int?.some(68040))
-                Text(cpuName(68030)).tag(Int?.some(68030))
-                Text(cpuName(68020)).tag(Int?.some(68020))
-                Text(cpuName(68000)).tag(Int?.some(68000))
-                Text(cpuName(powerPCSetting)).tag(Int?.some(powerPCSetting))
-            }
-            Picker("PowerPC", selection: $settings.powerpc) {
-                Text("\(inherit) (\(powerPCName(fallback.powerpc ?? powerPCDefault)))").tag(String?.none)
-                Text(powerPCName("g4")).tag(String?.some("g4"))
-                Text(powerPCName("g3")).tag(String?.some("g3"))
-            }
-            .help("The processor PowerPC code runs on: a G4, with the AltiVec vector unit programs check for "
-                  + "and take their fast paths with, or a G3 without it, for a program whose G4 path misbehaves.")
-            Picker("3D engine", selection: $settings.raveEngine) {
-                Text("\(inherit) (\(fallback.raveEngine == "ati" ? "with ATI's" : "Blue Box's"))").tag(String?.none)
-                Text("Blue Box's").tag(String?.some("standard"))
-                Text("With ATI's").tag(String?.some("ati"))
-            }
-            .help("QuickDraw 3D's RAVE engines: Blue Box's own, or an ATI 3D Rage Pro engine as well (Blue Box's, "
-                  + "answering as ATI's), for games that want ATI's: Bugdom and Nanosaur then have their fog and "
-                  + "larger 3D view.")
-            Picker("Floating point", selection: $settings.fpu) {
-                Text("\(inherit) (\(fallback.fpu.map(fpuName) ?? "the processor's own"))").tag(Int?.none)
-                ForEach([0, 68881, 68882, 68040], id: \.self) { f in Text(fpuName(f)).tag(Int?.some(f)) }
-            }
-            .help("The FPU: the 68040's is inside it; a 68020 or 68030 had a 68881 or 68882 beside it, or "
-                  + "none. By default a 68030 has a 68882 and a 68020 or 68000 none.")
-            Picker("Addressing", selection: $settings.addressing) {
-                Text("\(inherit) (\(fallback.addressing.map { "\($0)-bit" + knownNote("addressing") } ?? "24-bit unless the program is 32-bit clean"))")
-                    .tag(Int?.none)
-                Text("24-bit").tag(Int?.some(24))
-                Text("32-bit").tag(Int?.some(32))
-            }
-            .help("24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did, "
-                  + "for programs that keep flags there; the program then has about 7 MB. A 68000 always has it.")
-            Toggle("Accurate timing\(settings.timing == nil ? known["timing"].map { " (known for \($0.program))" } ?? "" : "")", isOn: Binding(get: {
-                (settings.timing ?? fallback.timing) == "accurate"
-            }, set: { on in
-                // Back to unset when it matches what it would inherit.
-                let inherited = fallback.timing == "accurate"
-                settings.timing = on == inherited ? nil : (on ? "accurate" : "fast")
-            }))
-            .help("A 68000 at a compact Mac's speed: its clock cycles counted at 7.8336 MHz and QuickDraw's "
-                  + "drawing taking ROM QuickDraw's time, for games that time themselves by the Plus "
-                  + "(Down Hill Racer and Glypha 3.0 have it unless it is turned off). Off, a 68000 runs at "
-                  + "this Mac's speed, still a 68000. Other processors have no cycle model yet: it changes "
-                  + "nothing for them.")
-            Picker("Translate code (JIT)", selection: $settings.jit) {
-                Text("\(inherit) (\((fallback.jit ?? jitByDefault) ? "on" : "off"))").tag(Bool?.none)
-                Text("On").tag(Bool?.some(true))
-                Text("Off").tag(Bool?.some(false))
-            }
-            .help("Translate the program's 68k or PowerPC code to this Mac's own as it runs, up to ten times "
-                  + "faster than interpreting it. On unless turned off here. The translations are kept between runs.")
-            Picker("Hibernated snapshots kept", selection: $settings.keepSnapshots) {
-                Text("\(inherit) (\(fallback.keepSnapshots ?? HibernatedSnapshots.defaultKeep))").tag(Int?.none)
-                ForEach([1, 3, 5, 10, 20], id: \.self) { n in Text("\(n)").tag(Int?.some(n)) }
-            }
-            .help("Each time it hibernates a new snapshot is added; beyond this many, the oldest go to the Trash.")
-            Picker("Save points kept", selection: $settings.keepSavePoints) {
-                Text("\(inherit) (\(fallback.keepSavePoints ?? HibernatedSnapshots.defaultKeepSavePoints))").tag(Int?.none)
-                ForEach([1, 3, 5, 10, 20], id: \.self) { n in Text("\(n)").tag(Int?.some(n)) }
-            }
-            .help("Each save point (Control-Option-Command-S) is kept apart from the hibernated snapshots; beyond this "
-                  + "many, the oldest go to the Trash.")
-        }
-        Section("Network and ports") {
-            Picker("AppleTalk", selection: $settings.appletalk) {
-                Text("\(inherit) (\(appletalkName(fallback.appletalk ?? "local").lowercased()))").tag(String?.none)
-                ForEach(["local", "lan", "off"], id: \.self) { a in Text(appletalkName(a)).tag(String?.some(a)) }
-                ForEach(NetworkInterface.all(), id: \.name) { i in
-                    Text("Local network through \(i.label)").tag(String?.some("lan:" + i.name))
-                }
-                ForEach(NetworkInterface.all().filter { !isWireless($0.name) }, id: \.name) { i in
-                    Text("EtherTalk bridged onto \(i.name) (asks for a password)").tag(String?.some("bridge:" + i.name))
-                }
-                Text("Through a router's hub (a tailnet or the internet)")
-                    .tag(String?.some(settings.appletalk.map { $0.hasPrefix("router:") ? $0 : "router:" } ?? "router:"))
-                // An interface from the settings that isn't up now.
-                if let a = settings.appletalk, a.hasPrefix("lan:") || a.hasPrefix("bridge:"),
-                   !NetworkInterface.all().contains(where: { a.hasSuffix(":" + $0.name) }) {
-                    Text("\(a) (not connected)").tag(String?.some(a))
-                } else if let a = settings.appletalk, a.hasPrefix("bridge:"), isWireless(String(a.dropFirst(7))) {
-                    Text("\(a) (Wi-Fi, which drops EtherTalk: not used)").tag(String?.some(a))
-                }
-            }
-            .help(Self.appleTalkHelp)
-            if let a = settings.appletalk, a.hasPrefix("router:") {
-                TextField("Router hub (host or host:port)", text: Binding(get: { String(a.dropFirst(7)) }, set: {
-                    settings.appletalk = "router:" + $0.trimmingCharacters(in: .whitespaces)
-                }), prompt: Text("e.g. pi.tailnet-name.ts.net"))
-                .help("The router's LToUDP hub, by name or address (port 1955 unless given): AppleTalk reaches it by "
-                      + "unicast, for networks that carry no multicast, such as a Tailscale tailnet.")
-            }
-            PortPicker(label: "Modem port", spec: $settings.modemPort, inherit: inherit,
-                       inherited: fallback.modemPort ?? "modem")
-            PortPicker(label: "Printer port", spec: $settings.printerPort, inherit: inherit,
-                       inherited: fallback.printerPort ?? "none")
-            TextField("User name", text: Binding(get: { settings.userName ?? "" }, set: {
-                let v = String($0.prefix(31))
-                settings.userName = v.isEmpty ? nil : v
-            }), prompt: Text(fallback.userName ?? hostFullUserName()))
-            .help("The Chooser's user name: the name file servers and other Macs on the network know you by.")
-            TextField("AppleShare volume", text: Binding(get: { settings.appleShare ?? "" }, set: {
-                let v = $0.trimmingCharacters(in: .whitespaces)
-                settings.appleShare = v.isEmpty ? nil : v
-            }), prompt: Text(fallback.appleShare.map { $0.isEmpty ? "none" : $0 } ?? "tcp:host/Volume or atalk:Server:AFPServer@*/Volume"))
-            .help("A file server's volume, mounted as a disk while the program runs: tcp:host/Volume reaches it over "
-                  + "TCP/IP, atalk:Server:AFPServer@*/Volume over AppleTalk (with AppleTalk on). Add user:password@ "
-                  + "before the server to log in; without it you are a guest.")
-        }
-        Section("Printing") {
-            PrinterPicker(printer: $settings.printer, folder: $settings.printFolder, hosts: printers, inherit: inherit,
-                          inherited: fallback)
-            Picker("Printer driver", selection: $settings.printDriver) {
-                Text("\(inherit) (\(fallback.printDriver == "own" ? "the driver's own" : "Blue Box's"))").tag(String?.none)
-                Text("Blue Box's").tag(String?.some("blue-box"))
-                Text("The driver's own").tag(String?.some("own"))
-            }
-            .help("Who prints for a printer driver in the System Folder chosen in the Chooser (Apple's StyleWriter "
-                  + "for a StyleWriter, or another driver file): Blue Box, as it prints for the Chooser's own "
-                  + "devices, or the driver's own code (its .XPrint driver and PDEFs, as the System's Printing "
-                  + "Manager ran them; QuickDraw GX is then not offered).")
-        }
-        Section {
-            internetField("Real name", \.realName)
-            internetField("Email address", \.email, example: "you@example.com")
-            internetField("Organization", \.organization)
-            internetField("Mail account", \.mailAccount, example: "user@pop.example.com")
-            internetField("Outgoing mail (SMTP)", \.smtpHost, example: "smtp.example.com")
-            internetField("News server (NNTP)", \.newsHost, example: "news.example.com")
-            internetField("Home page", \.homePage, example: "http://…")
-            internetField("Search page", \.searchPage, example: "http://…")
-        } header: {
-            Text("Internet")
-        } footer: {
-            Text("Internet Config's preferences: programs that use Internet Config (Internet Explorer, Netscape 4, "
-                 + "Fetch, mail and news readers) read them instead of asking. Programs that keep their own settings "
-                 + "still use those.")
-        }
-        Section("Proxies") {
-            internetField("Web proxy (HTTP)", \.httpProxy, example: "host:port", proxy: true)
-            internetField("FTP proxy", \.ftpProxy, example: "host:port", proxy: true)
-            internetField("Gopher proxy", \.gopherProxy, example: "host:port", proxy: true)
-            internetField("SOCKS server", \.socks, example: "host:1080", proxy: true)
-            internetField("No proxy for", \.noProxy, example: "local.lan, example.com")
-            Picker("Passive FTP", selection: Binding(get: { settings.internet?.passiveFTP }, set: { v in
-                var i = settings.internet ?? InternetSettings()
-                i.passiveFTP = v
-                settings.internet = i.isEmpty ? nil : i
-            })) {
-                Text("\(inherit) (\(fallback.internet?.passiveFTP.map { $0 ? "on" : "off" } ?? "the program's choice"))")
-                    .tag(Bool?.none)
-                Text("On").tag(Bool?.some(true))
-                Text("Off").tag(Bool?.some(false))
+            } else {
+                Section(section.title) { fields(section, form) }
             }
         }
+        .onAppear { devices = hostSerialDevices() }
     }
 
-    /// One Internet Config preference as a text field: empty takes the
-    /// default's value, shown as the prompt.  A proxy can be "none", which
-    /// turns it off over a default that has one.
-    private func internetField(_ label: String, _ path: WritableKeyPath<InternetSettings, String?>,
-                               example: String? = nil, proxy: Bool = false) -> some View {
-        let inherited = fallback.internet?[keyPath: path]
-        let value = settings.internet?[keyPath: path]
-        let valid = !proxy || value == nil || value == "none" || validHostPort(value!)
-        return TextField(label, text: Binding(get: { settings.internet?[keyPath: path] ?? "" }, set: {
-            let v = $0.trimmingCharacters(in: .whitespaces)
-            var i = settings.internet ?? InternetSettings()
-            i[keyPath: path] = v.isEmpty ? nil : v
-            settings.internet = i.isEmpty ? nil : i
-        }), prompt: Text(inherited.map { "\(inherit): \($0)" } ?? (proxy ? "none (\(example ?? "host:port"))" : example ?? "")))
-        .foregroundStyle(valid ? Color.primary : Color.red)
-        .help(proxy ? "host:port, or none to turn it off" + (isDefault ? "" : " for this application") + "."
-              : "Leave empty for " + (isDefault ? "none." : "the default's."))
-    }
-
-    private static let appleTalkHelp: String =
-        "LocalTalk over UDP (multicast): copies on this Mac find each other, or, on the local network "
-        + "through the interface chosen, other Macs, emulators and AppleTalk routers that speak LToUDP. "
-        + "EtherTalk bridged onto a wired interface reaches real Macs, file servers and routers (Wi-Fi "
-        + "interfaces aren't offered: access points drop its frames); it "
-        + "asks for an administrator password each time AppleTalk opens, for a moment's access to "
-        + "the interface's raw frames."
-
-    private func appletalkName(_ a: String) -> String {
-        switch a {
-        case "lan": return "On the local network (automatic interface)"
-        case let b where b.hasPrefix("bridge:"): return "EtherTalk bridged onto \(b.dropFirst(7))"
-        case let l where l.hasPrefix("lan:"): return "Local network through \(l.dropFirst(4))"
-        case let r where r.hasPrefix("router:"): return "Through the router hub \(r.dropFirst(7))"
-        case "off": return "Off"
-        default: return "This Mac only"
-        }
-    }
-
-    private func displayName(_ d: String?) -> String {
-        switch d {
-        case "rootless": return "Rootless windows"
-        case "screen": return "The whole screen in a window"
-        default: return "Rootless, or the whole screen when wanted"
-        }
-    }
-
-    private func screenName(_ s: String?) -> String {
-        switch s {
-        case nil: return "the display's"
-        case "display": return "The display's"
-        case let v?: return v.replacingOccurrences(of: "x", with: "×")
-        }
-    }
-
-    /// Mac screens' own sizes, and one set otherwise.
-    private func screenSizes(including set: String?) -> [String] {
-        let sizes = ["512x342", "640x480", "832x624", "1024x768", "1152x870", "1280x1024", "1600x1200"]
-        guard let set, set != "display", !sizes.contains(set) else { return sizes }
-        return sizes + [set]
-    }
-
-    private func scaleName(_ v: Double) -> String { v == 1.5 ? "1.5×" : "\(Int(v))×" }
-    private func cpuName(_ m: Int) -> String {
-        switch m {
-        case powerPCSetting: return "PowerPC (fat applications)"
-        case 68000: return "68000, a Mac SE (68k code)"
-        case 68020: return "68020, a Mac II (68k code)"
-        case 68030: return "68030, a Mac IIci (68k code)"
-        default: return "68040, a Quadra 800 (68k code)"
-        }
-    }
-    private func powerPCName(_ p: String) -> String { p == "g3" ? "G3 (no AltiVec)" : "G4 (with AltiVec)" }
-    private func fpuName(_ f: Int) -> String {
-        f == 0 ? "None" : f == 68040 ? "The 68040's own" : "\(f)"
-    }
-    private func appearanceName(_ a: String) -> String {
-        switch a {
-        case "bw", "classic": return "Black and white"
-        case "native": return "macOS window frames"
-        case "platinum": return "Platinum"
-        default: return "Theme: \(a)"
-        }
-    }
-    private func highlightName(_ h: String) -> String { h == "host" ? "macOS's selection colour" : h }
-
-    private func depthName(_ d: Int) -> String {
-        switch d {
-        case 1: return "Black and white"
-        case 2: return "4 colours"
-        case 4: return "16 colours"
-        case 8: return "256 colours"
-        case 16: return "Thousands of colours"
-        default: return "Millions of colours"
-        }
+    private func fields(_ section: SettingSection, _ form: SettingsFormModel) -> some View {
+        ForEach(section.fields) { field in SettingFieldView(field: field, form: form, settings: $settings) }
     }
 }
 
-/// The highlight colour: the host's selection colour, or one of your own.
-struct HighlightPicker: View {
-    @Binding var highlight: String?
-    let inherit: String
-    let inheritedName: String
-
-    private enum Kind: Hashable { case inherit, host, custom }
+/// One field of the settings form.
+struct SettingFieldView: View {
+    let field: SettingField
+    let form: SettingsFormModel
+    @Binding var settings: AppSettings
 
     var body: some View {
-        let kind: Kind = highlight == nil ? .inherit : highlight == "host" ? .host : .custom
-        Picker("Highlight colour", selection: Binding(get: { kind }, set: { k in
-            switch k {
-            case .inherit: highlight = nil
-            case .host: highlight = "host"
-            case .custom: if kind != .custom { highlight = "#CCCCFF" }
+        switch field.control {
+        case .choice(let choices):
+            Picker(field.label, selection: Binding(get: { field.get(settings) }, set: { v in
+                if field.asksFolder(settings, v) { chooseFolder() } else { field.set(&settings, v) }
+            })) {
+                ForEach(choices, id: \.self) { c in Text(c.label).tag(c.value) }
             }
-        })) {
-            Text("\(inherit) (\(inheritedName))").tag(Kind.inherit)
-            Text("macOS's selection colour").tag(Kind.host)
-            Text("Custom").tag(Kind.custom)
-        }
-        if kind == .custom {
-            ColorPicker("Custom colour", selection: Binding(get: { color(highlight) }, set: { highlight = hex($0) }),
+            .helpIfAny(field.help)
+        case .toggle:
+            Toggle(field.label, isOn: Binding(get: { field.get(settings) != nil }, set: { field.set(&settings, $0 ? "on" : nil) }))
+                .helpIfAny(field.help)
+        case .text(let prompt):
+            let text = TextField(field.label, text: Binding(get: { field.get(settings) ?? "" }, set: { field.set(&settings, $0) }),
+                                 prompt: prompt.map { Text($0) })
+            if let valid = field.valid {
+                text.foregroundStyle(valid(settings) ? Color.primary : Color.red).helpIfAny(field.help)
+            } else {
+                text.helpIfAny(field.help)
+            }
+        case .color:
+            ColorPicker(field.label, selection: Binding(get: { color(field.get(settings)) }, set: { field.set(&settings, hex($0)) }),
                         supportsOpacity: false)
+        case .folder(let button):
+            Button(button) { chooseFolder() }
         }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url { form.folderChosen(url.path, &settings) }
     }
 
     private func color(_ s: String?) -> Color {
@@ -1504,6 +1072,13 @@ struct HighlightPicker: View {
         let ns = NSColor(c).usingColorSpace(.sRGB) ?? .systemBlue
         func b(_ v: CGFloat) -> Int { Int((v * 255).rounded()) }
         return String(format: "#%02X%02X%02X", b(ns.redComponent), b(ns.greenComponent), b(ns.blueComponent))
+    }
+}
+
+extension View {
+    /// A tooltip, when there is one to show.
+    @ViewBuilder func helpIfAny(_ text: String?) -> some View {
+        if let text { help(text) } else { self }
     }
 }
 
@@ -2061,204 +1636,4 @@ func shellCommand(_ args: [String], browser: String? = nil) -> Never {
     return main
 }
 
-/// What a serial port connects to: a kind, and for some kinds a value
-/// (a port number, host:port, or a device), kept as the spec that
-/// `bluebox run --modem-port` takes.
-struct PortPicker: View {
-    let label: String
-    @Binding var spec: String?
-    let inherit: String
-    let inherited: String
-    @State private var devices: [String] = []
-
-    enum Kind: String, CaseIterable { case modem, answer, tcp, listen, pty, device, stylewriter, none }
-
-    private var kind: Kind? {
-        guard let s = spec else { return nil }
-        if s == "modem" { return .modem }
-        if s.hasPrefix("modem:") { return .answer }
-        if s.hasPrefix("tcp:") { return .tcp }
-        if s.hasPrefix("listen:") { return .listen }
-        if s == "pty" { return .pty }
-        if s.hasPrefix("/") { return .device }
-        if s == "stylewriter" || s.hasPrefix("stylewriter:") { return .stylewriter }
-        return Kind.none /* "nothing", not unset */
-    }
-
-    private var value: String {
-        guard let s = spec, let k = kind else { return "" }
-        switch k {
-        case .answer: return String(s.dropFirst(6))
-        case .tcp: return String(s.dropFirst(4))
-        case .listen: return String(s.dropFirst(7))
-        case .device: return s
-        case .stylewriter: return s.hasPrefix("stylewriter:") ? String(s.dropFirst(12)) : "2"
-        default: return ""
-        }
-    }
-
-    private func set(_ k: Kind?, _ v: String) {
-        guard let k else { spec = nil; return }
-        switch k {
-        case .modem: spec = "modem"
-        case .answer: spec = "modem:" + (v.isEmpty ? "2323" : v)
-        case .tcp: spec = "tcp:" + (v.isEmpty ? "localhost:23" : v)
-        case .listen: spec = "listen:" + (v.isEmpty ? "2323" : v)
-        case .pty: spec = "pty"
-        case .device: spec = v.hasPrefix("/") ? v : (devices.first ?? "/dev/cu.usbserial")
-        case .stylewriter: spec = v.isEmpty || v == "2" ? "stylewriter" : "stylewriter:" + v
-        case .none: spec = "none"
-        }
-    }
-
-    private func name(_ k: Kind) -> String {
-        switch k {
-        case .modem: return "Modem (dials over the internet)"
-        case .answer: return "Modem that answers calls on a port"
-        case .tcp: return "TCP connection to a host"
-        case .listen: return "TCP connection from a host"
-        case .pty: return "Pseudo-terminal"
-        case .device: return "Serial device"
-        case .stylewriter: return "StyleWriter (prints what it is sent)"
-        case .none: return "Nothing"
-        }
-    }
-
-    private func describe(_ s: String) -> String {
-        if s == "modem" { return "modem" }
-        if s == "none" { return "nothing" }
-        if s == "pty" { return "pseudo-terminal" }
-        return s
-    }
-
-    var body: some View {
-        Picker(label, selection: Binding(get: { kind }, set: { set($0, value) })) {
-            Text("\(inherit) (\(describe(inherited)))").tag(Kind?.none)
-            ForEach(Kind.allCases, id: \.self) { k in Text(name(k)).tag(Kind?.some(k)) }
-        }
-        .onAppear { devices = Self.serialDevices() }
-        switch kind {
-        case .answer?, .listen?:
-            TextField("Port", text: Binding(get: { value }, set: { set(kind, $0) }))
-        case .tcp?:
-            TextField("Host:port", text: Binding(get: { value }, set: { set(kind, $0) }))
-        case .device?:
-            Picker("Device", selection: Binding(get: { value }, set: { set(.device, $0) })) {
-                ForEach(Array(Set(devices + [value])).sorted(), id: \.self) { d in Text(d).tag(d) }
-            }
-        case .stylewriter?:
-            Picker("Model", selection: Binding(get: { value }, set: { set(.stylewriter, $0) })) {
-                ForEach([("1", "StyleWriter"), ("2", "StyleWriter II"), ("1200", "StyleWriter 1200"),
-                         ("1500", "Color StyleWriter 1500"), ("2200", "Color StyleWriter 2200"),
-                         ("2400", "Color StyleWriter 2400"), ("2500", "Color StyleWriter 2500")], id: \.0) { m in
-                    Text(m.1).tag(m.0)
-                }
-            }
-        default:
-            EmptyView()
-        }
-    }
-
-    /// The host's serial devices (/dev/cu.*).
-    static func serialDevices() -> [String] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
-        return names.filter { $0.hasPrefix("cu.") }.map { "/dev/" + $0 }.sorted()
-    }
-}
-
-/// The host's network interfaces with an IPv4 address (what LocalTalk over
-/// UDP's multicast can use), loopback left out.
-struct NetworkInterface {
-    let name: String
-    let address: String
-    var label: String { "\(name) (\(address))" }
-
-    static func all() -> [NetworkInterface] {
-        var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0, let first = list else { return [] }
-        defer { freeifaddrs(list) }
-        var out = [NetworkInterface]()
-        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            let i = p.pointee
-            guard let sa = i.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
-                  i.ifa_flags & UInt32(IFF_LOOPBACK) == 0, i.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
-            let name = String(cString: i.ifa_name)
-            if !out.contains(where: { $0.name == name }) {
-                let bytes = host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-                out.append(NetworkInterface(name: name, address: String(decoding: bytes, as: UTF8.self)))
-            }
-        }
-        return out
-    }
-}
-
-/// Printing, as the Chooser chooses it: the print panel, a host printer
-/// printed to without it, a LaserWriter on AppleTalk, or every job saved as
-/// a PDF in a folder.
-struct PrinterPicker: View {
-    @Binding var printer: String?
-    @Binding var folder: String?
-    let hosts: [String]
-    let inherit: String
-    let inherited: AppSettings
-
-    /// What a printer setting (with its folder) means, in words.
-    static func describe(_ printer: String?, _ folder: String?) -> String {
-        let p = printer ?? ((folder ?? "").isEmpty ? "panel" : "pdf")
-        if p == "pdf" { return "saved as PDF in \((folder ?? "").isEmpty ? "a folder" : (folder! as NSString).abbreviatingWithTildeInPath)" }
-        if p.hasPrefix("host:") { return "printed on \(p.dropFirst(5).replacingOccurrences(of: "_", with: " "))" }
-        if p.hasPrefix("laserwriter:") { return "printed on the LaserWriter \(p.dropFirst(12).split(separator: "@").first ?? "")" }
-        if p.hasPrefix("driver:") { return "the print panel (\(p.dropFirst(7)) chosen)" }
-        for (prefix, name) in [("imagewriter:", "ImageWriter"), ("lq-imagewriter:", "LQ ImageWriter")] where p.hasPrefix(prefix) {
-            return "printed on the \(name) on the \(p.dropFirst(prefix.count)) port"
-        }
-        if p.hasPrefix("stylewriter:") { return "the print panel (StyleWriter chosen)" }
-        return "the print panel"
-    }
-
-    var body: some View {
-        let current = printer ?? (folder.map { $0.isEmpty ? "panel" : "pdf" })
-        Picker("Printed pages", selection: Binding(get: { current ?? "" }, set: { v in
-            switch v {
-            case "": printer = nil; folder = nil
-            case "pdf":
-                if (folder ?? "").isEmpty { choose() }
-                if !(folder ?? "").isEmpty { printer = "pdf" }
-            default: printer = v
-            }
-        })) {
-            Text("\(inherit) (\(Self.describe(inherited.printer, inherited.printFolder)))").tag("")
-            Text("The print panel").tag("panel")
-            Text(Self.describe("pdf", folder) + (current == "pdf" ? "" : "…")).tag("pdf")
-            ForEach(hosts, id: \.self) { h in
-                Text(h.replacingOccurrences(of: "_", with: " ")).tag("host:" + h)
-            }
-            if let c = current, c.hasPrefix("laserwriter:") || c.hasPrefix("driver:") || c.hasPrefix("imagewriter:") || c.hasPrefix("lq-imagewriter:") || c.hasPrefix("stylewriter:") || (c.hasPrefix("host:") && !hosts.contains(String(c.dropFirst(5)))) {
-                Text(Self.describe(c, folder)).tag(c)
-            }
-        }
-        .help("Where a program's printing goes, as its Chooser chooses: the print panel, one of this Mac's printers "
-              + "(no panel), or a PDF file in a folder, named after the document and the time. LaserWriters on "
-              + "AppleTalk are chosen in the Chooser, in the Apple menu.")
-        if current == "pdf" {
-            Button("Choose Folder…") { choose() }
-        }
-    }
-
-    private func name(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
-
-    private func choose() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url {
-            folder = url.path
-            printer = "pdf"
-        }
-    }
-}
 #endif

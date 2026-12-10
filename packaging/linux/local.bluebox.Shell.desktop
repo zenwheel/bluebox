@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Blue Box
+GenericName=Classic Mac OS Environment
+Comment=Launch classic Mac applications, import them and change their settings
+Icon=bluebox
+Exec=bluebox shell
+Terminal=false
+Categories=System;Emulator;
+Keywords=Mac;Macintosh;Classic;emulator;StuffIt;library;
+StartupWMClass=local.bluebox.Shell
+X-BlueBox-Program=shell

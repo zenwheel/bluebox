@@ -1,0 +1,849 @@
+/*
+ * The Blue Box shell's window on Linux (gtkshell.h): a header bar with
+ * Import, Refresh and a menu; a sidebar (a search field over a list of
+ * headings, folders and applications); the page the sidebar's choice
+ * shows; and a status bar under it.  Files dropped anywhere on the window
+ * are imported.  The Swift side (ShellGTK.swift) says what goes in them.
+ */
+#ifdef __linux__
+
+#include "gtkshell.h"
+
+#include <gtk/gtk.h>
+#include <stdio.h>
+#include <string.h>
+
+static struct {
+    bbshell_handler handler;
+    GtkWidget *win;
+    GtkWidget *search;
+    GtkWidget *sidebar;       /* GtkListBox */
+    GtkWidget *page_scroll;
+    GtkWidget *page;          /* the page's GtkBox */
+    GtkWidget *section;       /* the GtkListBox rows go in */
+    GtkWidget *header_buttons;
+    GtkWidget *status_bar, *status_label, *status_spinner, *status_clear;
+    GSimpleActionGroup *actions;
+    GHashTable *widgets;      /* the page's controls by id */
+    GHashTable *rows;         /* the sidebar's rows by id */
+    GPtrArray *monitors;
+    char *page_key;
+    double scroll;
+    bool building;            /* widgets being set up: their signals are not the person's */
+    bool done;
+} sh;
+
+static bool emit(int event, const char *id, int index, const char *text)
+{
+    return sh.handler ? sh.handler(event, id, index, text) : true;
+}
+
+static void set_id(GtkWidget *w, const char *id)
+{
+    g_object_set_data_full(G_OBJECT(w), "bb-id", g_strdup(id ? id : ""), g_free);
+}
+
+static const char *get_id(gpointer w)
+{
+    return g_object_get_data(G_OBJECT(w), "bb-id");
+}
+
+static GtkWidget *icon_image(const uint8_t *rgba, int size, const char *icon_name, int pixels)
+{
+    GtkWidget *img;
+    if (rgba && size > 0) {
+        GBytes *bytes = g_bytes_new(rgba, (gsize)size * size * 4);
+        GdkTexture *t = gdk_memory_texture_new(size, size, GDK_MEMORY_R8G8B8A8, bytes, (gsize)size * 4);
+        g_bytes_unref(bytes);
+        img = gtk_image_new_from_paintable(GDK_PAINTABLE(t));
+        g_object_unref(t);
+    } else {
+        img = gtk_image_new_from_icon_name(icon_name ? icon_name : "application-x-executable-symbolic");
+    }
+    gtk_image_set_pixel_size(GTK_IMAGE(img), pixels);
+    return img;
+}
+
+static GtkWidget *dim_label(const char *text)
+{
+    GtkWidget *l = gtk_label_new(text);
+    gtk_widget_add_css_class(l, "dim-label");
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_label_set_wrap(GTK_LABEL(l), true);
+    return l;
+}
+
+/* ---- Actions, timers, folders watched ---- */
+
+static void on_action(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    const char *name = g_action_get_name(G_ACTION(action));
+    if (!strcmp(name, "search"))
+        gtk_widget_grab_focus(sh.search);
+    else
+        emit(BBSHELL_ACTION, name, 0, NULL);
+}
+
+void bbshell_set_action_enabled(const char *name, bool enabled)
+{
+    GAction *a = g_action_map_lookup_action(G_ACTION_MAP(sh.actions), name);
+    if (a)
+        g_simple_action_set_enabled(G_SIMPLE_ACTION(a), enabled);
+}
+
+static gboolean timer_fire(gpointer data)
+{
+    emit(BBSHELL_TIMER, NULL, GPOINTER_TO_INT(data), NULL);
+    return G_SOURCE_REMOVE;
+}
+
+void bbshell_after(int ms, int token)
+{
+    if (ms <= 0)
+        g_idle_add(timer_fire, GINT_TO_POINTER(token));
+    else
+        g_timeout_add(ms, timer_fire, GINT_TO_POINTER(token));
+}
+
+static void folder_changed(GFileMonitor *m, GFile *file, GFile *other, GFileMonitorEvent event, gpointer data)
+{
+    if (event == G_FILE_MONITOR_EVENT_CREATED || event == G_FILE_MONITOR_EVENT_DELETED ||
+        event == G_FILE_MONITOR_EVENT_MOVED_IN || event == G_FILE_MONITOR_EVENT_MOVED_OUT ||
+        event == G_FILE_MONITOR_EVENT_RENAMED || event == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT) {
+        char *name = g_file_get_basename(file);
+        emit(BBSHELL_CHANGED, name, 0, data);
+        g_free(name);
+    }
+}
+
+void bbshell_watch(const char *path)
+{
+    GFile *f = g_file_new_for_path(path);
+    GFileMonitor *m = g_file_monitor_directory(f, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+    g_object_unref(f);
+    if (!m)
+        return;
+    char *copy = g_strdup(path);
+    g_object_set_data_full(G_OBJECT(m), "bb-path", copy, g_free);
+    g_signal_connect(m, "changed", G_CALLBACK(folder_changed), copy);
+    g_ptr_array_add(sh.monitors, m);
+}
+
+/* ---- Files: dropped, chosen ---- */
+
+static void emit_files(GString *paths)
+{
+    if (paths->len)
+        emit(BBSHELL_FILES, NULL, 0, paths->str);
+    g_string_free(paths, true);
+}
+
+static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data)
+{
+    if (!G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST))
+        return false;
+    GString *paths = g_string_new(NULL);
+    for (GSList *l = g_value_get_boxed(value); l; l = l->next) {
+        char *p = g_file_get_path(l->data);
+        if (p)
+            g_string_append_printf(paths, "%s\n", p);
+        g_free(p);
+    }
+    emit_files(paths);
+    return true;
+}
+
+void bbshell_test_drop(const char *paths)
+{
+    emit_files(g_string_new(paths));
+}
+
+static void files_chosen(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GListModel *list = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), result, NULL);
+    g_object_unref(source);
+    if (!list)
+        return;
+    GString *paths = g_string_new(NULL);
+    for (guint i = 0; i < g_list_model_get_n_items(list); i++) {
+        GFile *f = g_list_model_get_item(list, i);
+        char *p = g_file_get_path(f);
+        if (p)
+            g_string_append_printf(paths, "%s\n", p);
+        g_free(p);
+        g_object_unref(f);
+    }
+    g_object_unref(list);
+    emit_files(paths);
+}
+
+void bbshell_choose_files(const char *title)
+{
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(d, title);
+    gtk_file_dialog_set_accept_label(d, "Import");
+    gtk_file_dialog_open_multiple(d, GTK_WINDOW(sh.win), NULL, files_chosen, NULL);
+}
+
+static void folder_chosen(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GFile *f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source), result, NULL);
+    g_object_unref(source);
+    if (f) {
+        char *p = g_file_get_path(f);
+        if (p)
+            emit(BBSHELL_FOLDER, data, 0, p);
+        g_free(p);
+        g_object_unref(f);
+    }
+    g_free(data);
+}
+
+void bbshell_choose_folder(const char *id, const char *title)
+{
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(d, title);
+    gtk_file_dialog_set_accept_label(d, "Choose");
+    gtk_file_dialog_select_folder(d, GTK_WINDOW(sh.win), NULL, folder_chosen, g_strdup(id));
+}
+
+/* ---- The sidebar ---- */
+
+static void on_row_selected(GtkListBox *box, GtkListBoxRow *row, gpointer data)
+{
+    if (!sh.building && row && get_id(row))
+        emit(BBSHELL_SELECT, get_id(row), 0, NULL);
+}
+
+static void on_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer data)
+{
+    if (get_id(row))
+        emit(BBSHELL_ACTIVATE, get_id(row), 0, NULL);
+}
+
+static void on_search(GtkSearchEntry *entry, gpointer data)
+{
+    emit(BBSHELL_SEARCH, NULL, 0, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+void bbshell_sidebar_begin(void)
+{
+    sh.building = true;
+    gtk_list_box_remove_all(GTK_LIST_BOX(sh.sidebar));
+    g_hash_table_remove_all(sh.rows);
+}
+
+static void plain_row(GtkWidget *child)
+{
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), child);
+    gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), false);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), false);
+    gtk_list_box_append(GTK_LIST_BOX(sh.sidebar), row);
+}
+
+void bbshell_sidebar_heading(const char *text)
+{
+    GtkWidget *l = gtk_label_new(text);
+    gtk_widget_add_css_class(l, "heading");
+    gtk_widget_add_css_class(l, "dim-label");
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_widget_set_margin_top(l, 10);
+    gtk_widget_set_margin_start(l, 8);
+    plain_row(l);
+}
+
+void bbshell_sidebar_note(const char *text, bool busy)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_margin_start(box, 8);
+    if (busy) {
+        GtkWidget *spin = gtk_spinner_new();
+        gtk_spinner_start(GTK_SPINNER(spin));
+        gtk_box_append(GTK_BOX(box), spin);
+    }
+    gtk_box_append(GTK_BOX(box), dim_label(text));
+    plain_row(box);
+}
+
+void bbshell_sidebar_row(const char *id, const char *label, const char *tooltip, int depth,
+                         const uint8_t *rgba, int size, const char *icon_name, const char *badge)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_margin_start(box, 8 + 16 * depth);
+    gtk_widget_set_margin_end(box, 8);
+    gtk_widget_set_margin_top(box, 3);
+    gtk_widget_set_margin_bottom(box, 3);
+    gtk_box_append(GTK_BOX(box), icon_image(rgba, size, icon_name, 16));
+    GtkWidget *l = gtk_label_new(label);
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(l, true);
+    gtk_box_append(GTK_BOX(box), l);
+    if (badge && *badge) {
+        GtkWidget *b = gtk_label_new(badge);
+        gtk_widget_add_css_class(b, "bb-badge");
+        gtk_box_append(GTK_BOX(box), b);
+    }
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    if (tooltip && *tooltip)
+        gtk_widget_set_tooltip_text(row, tooltip);
+    set_id(row, id);
+    g_hash_table_replace(sh.rows, g_strdup(id), row);
+    gtk_list_box_append(GTK_LIST_BOX(sh.sidebar), row);
+}
+
+void bbshell_sidebar_end(const char *selected)
+{
+    GtkWidget *row = selected ? g_hash_table_lookup(sh.rows, selected) : NULL;
+    if (row)
+        gtk_list_box_select_row(GTK_LIST_BOX(sh.sidebar), GTK_LIST_BOX_ROW(row));
+    else
+        gtk_list_box_unselect_all(GTK_LIST_BOX(sh.sidebar));
+    sh.building = false;
+}
+
+/* ---- Pages ---- */
+
+static gboolean restore_scroll(gpointer data)
+{
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sh.page_scroll));
+    gtk_adjustment_set_value(adj, sh.scroll);
+    return G_SOURCE_REMOVE;
+}
+
+void bbshell_page_begin(const char *key)
+{
+    sh.building = true;
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sh.page_scroll));
+    bool same = sh.page_key && key && !strcmp(sh.page_key, key);
+    sh.scroll = same ? gtk_adjustment_get_value(adj) : 0;
+    g_free(sh.page_key);
+    sh.page_key = g_strdup(key);
+    g_hash_table_remove_all(sh.widgets);
+    gtk_window_set_default_widget(GTK_WINDOW(sh.win), NULL);
+    sh.page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(sh.page, 20);
+    gtk_widget_set_margin_end(sh.page, 20);
+    gtk_widget_set_margin_top(sh.page, 16);
+    gtk_widget_set_margin_bottom(sh.page, 20);
+    sh.section = NULL;
+    sh.header_buttons = NULL;
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sh.page_scroll), sh.page);
+}
+
+void bbshell_page_end(void)
+{
+    sh.building = false;
+    if (sh.scroll > 0)
+        g_idle_add(restore_scroll, NULL);
+}
+
+void bbshell_page_header(const char *title, const char *subtitle, const uint8_t *rgba, int size,
+                         const char *icon_name, const char *state)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_box_append(GTK_BOX(box), icon_image(rgba, size, icon_name, 32));
+    GtkWidget *names = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    GtkWidget *t = gtk_label_new(title);
+    gtk_widget_add_css_class(t, "title-2");
+    gtk_label_set_xalign(GTK_LABEL(t), 0);
+    gtk_label_set_wrap(GTK_LABEL(t), true);
+    gtk_box_append(GTK_BOX(names), t);
+    if (subtitle && *subtitle)
+        gtk_box_append(GTK_BOX(names), dim_label(subtitle));
+    gtk_widget_set_hexpand(names, true);
+    gtk_widget_set_valign(names, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(box), names);
+    if (state && *state) {
+        GtkWidget *s = dim_label(state);
+        gtk_widget_set_valign(s, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(box), s);
+    }
+    sh.header_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(sh.header_buttons, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(box), sh.header_buttons);
+    gtk_box_append(GTK_BOX(sh.page), box);
+}
+
+static void on_button(GtkButton *b, gpointer data)
+{
+    emit(BBSHELL_BUTTON, get_id(b), 0, NULL);
+}
+
+static GtkWidget *button(const char *id, const char *label)
+{
+    GtkWidget *b = gtk_button_new_with_label(label);
+    set_id(b, id);
+    g_hash_table_replace(sh.widgets, g_strdup(id), b);
+    g_signal_connect(b, "clicked", G_CALLBACK(on_button), NULL);
+    gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+    return b;
+}
+
+void bbshell_page_button(const char *id, const char *label, int style, bool sensitive, const char *tooltip)
+{
+    GtkWidget *b = button(id, label);
+    if (style == 1) {
+        gtk_widget_add_css_class(b, "suggested-action");
+        if (sensitive)
+            gtk_window_set_default_widget(GTK_WINDOW(sh.win), b);
+    } else if (style == 2) {
+        gtk_widget_add_css_class(b, "destructive-action");
+    }
+    gtk_widget_set_sensitive(b, sensitive);
+    if (tooltip && *tooltip)
+        gtk_widget_set_tooltip_text(b, tooltip);
+    gtk_box_append(GTK_BOX(sh.header_buttons ? sh.header_buttons : sh.page), b);
+}
+
+void bbshell_page_paragraph(const char *text)
+{
+    gtk_box_append(GTK_BOX(sh.page), dim_label(text));
+}
+
+void bbshell_page_section(const char *title, const char *footer)
+{
+    if (title && *title) {
+        GtkWidget *l = gtk_label_new(title);
+        gtk_widget_add_css_class(l, "heading");
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        gtk_widget_set_margin_top(l, 12);
+        gtk_box_append(GTK_BOX(sh.page), l);
+    }
+    sh.section = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(sh.section), GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(sh.section, "boxed-list");
+    GtkWidget *frame = gtk_frame_new(NULL);
+    gtk_frame_set_child(GTK_FRAME(frame), sh.section);
+    gtk_box_append(GTK_BOX(sh.page), frame);
+    if (footer && *footer)
+        gtk_box_append(GTK_BOX(sh.page), dim_label(footer));
+}
+
+/* A row of the section: its label at the left, its control at the right. */
+static void control_row(const char *label, const char *help, GtkWidget *control)
+{
+    if (!sh.section)
+        bbshell_page_section(NULL, NULL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    gtk_widget_set_margin_top(box, 6);
+    gtk_widget_set_margin_bottom(box, 6);
+    GtkWidget *l = gtk_label_new(label);
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_label_set_wrap(GTK_LABEL(l), true);
+    gtk_widget_set_hexpand(l, true);
+    gtk_box_append(GTK_BOX(box), l);
+    gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(box), control);
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), false);
+    if (help && *help)
+        gtk_widget_set_tooltip_text(row, help);
+    gtk_list_box_append(GTK_LIST_BOX(sh.section), row);
+}
+
+static void on_choice(GObject *dd, GParamSpec *pspec, gpointer data)
+{
+    if (sh.building)
+        return;
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(dd));
+    if (i != GTK_INVALID_LIST_POSITION)
+        emit(BBSHELL_CHOICE, get_id(dd), (int)i, NULL);
+}
+
+void bbshell_page_choice(const char *id, const char *label, const char *help, const char *const *labels, int count,
+                         int selected)
+{
+    GtkStringList *list = gtk_string_list_new(NULL);
+    for (int i = 0; i < count; i++)
+        gtk_string_list_append(list, labels[i]);
+    GtkWidget *dd = gtk_drop_down_new(G_LIST_MODEL(list), NULL);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), selected >= 0 ? (guint)selected : GTK_INVALID_LIST_POSITION);
+    set_id(dd, id);
+    g_hash_table_replace(sh.widgets, g_strdup(id), dd);
+    g_signal_connect(dd, "notify::selected", G_CALLBACK(on_choice), NULL);
+    control_row(label, help, dd);
+}
+
+static void on_toggle(GObject *sw, GParamSpec *pspec, gpointer data)
+{
+    if (!sh.building)
+        emit(BBSHELL_TOGGLE, get_id(sw), gtk_switch_get_active(GTK_SWITCH(sw)), NULL);
+}
+
+void bbshell_page_toggle(const char *id, const char *label, const char *help, bool on)
+{
+    GtkWidget *sw = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(sw), on);
+    set_id(sw, id);
+    g_hash_table_replace(sh.widgets, g_strdup(id), sw);
+    g_signal_connect(sw, "notify::active", G_CALLBACK(on_toggle), NULL);
+    control_row(label, help, sw);
+}
+
+static void show_valid(GtkWidget *entry, bool valid)
+{
+    if (valid)
+        gtk_widget_remove_css_class(entry, "error");
+    else
+        gtk_widget_add_css_class(entry, "error");
+}
+
+static void on_entry(GtkEditable *e, gpointer data)
+{
+    if (!sh.building)
+        show_valid(GTK_WIDGET(e), emit(BBSHELL_TEXT, get_id(e), 0, gtk_editable_get_text(e)));
+}
+
+void bbshell_page_entry(const char *id, const char *label, const char *help, const char *placeholder, const char *text,
+                        bool valid)
+{
+    GtkWidget *e = gtk_entry_new();
+    gtk_editable_set_width_chars(GTK_EDITABLE(e), 30);
+    if (placeholder)
+        gtk_entry_set_placeholder_text(GTK_ENTRY(e), placeholder);
+    gtk_editable_set_text(GTK_EDITABLE(e), text ? text : "");
+    show_valid(e, valid);
+    set_id(e, id);
+    g_hash_table_replace(sh.widgets, g_strdup(id), e);
+    g_signal_connect(e, "changed", G_CALLBACK(on_entry), NULL);
+    control_row(label, help, e);
+}
+
+static void on_color(GObject *b, GParamSpec *pspec, gpointer data)
+{
+    if (sh.building)
+        return;
+    const GdkRGBA *c = gtk_color_dialog_button_get_rgba(GTK_COLOR_DIALOG_BUTTON(b));
+    char hex[8];
+    snprintf(hex, sizeof hex, "#%02X%02X%02X", (int)(c->red * 255 + 0.5), (int)(c->green * 255 + 0.5),
+             (int)(c->blue * 255 + 0.5));
+    emit(BBSHELL_COLOR, get_id(b), 0, hex);
+}
+
+void bbshell_page_color(const char *id, const char *label, const char *help, const char *hex)
+{
+    GtkColorDialog *dialog = gtk_color_dialog_new();
+    gtk_color_dialog_set_with_alpha(dialog, false);
+    GtkWidget *b = gtk_color_dialog_button_new(dialog);
+    GdkRGBA c = {0, 0, 1, 1};
+    if (hex)
+        gdk_rgba_parse(&c, hex);
+    gtk_color_dialog_button_set_rgba(GTK_COLOR_DIALOG_BUTTON(b), &c);
+    set_id(b, id);
+    g_hash_table_replace(sh.widgets, g_strdup(id), b);
+    g_signal_connect(b, "notify::rgba", G_CALLBACK(on_color), NULL);
+    control_row(label, help, b);
+}
+
+void bbshell_page_item(const char *id, const char *title, const char *subtitle, const char *button_label)
+{
+    if (!sh.section)
+        bbshell_page_section(NULL, NULL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    gtk_widget_set_margin_top(box, 6);
+    gtk_widget_set_margin_bottom(box, 6);
+    GtkWidget *names = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    GtkWidget *t = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(t), 0);
+    gtk_label_set_wrap(GTK_LABEL(t), true);
+    gtk_box_append(GTK_BOX(names), t);
+    if (subtitle && *subtitle) {
+        GtkWidget *s = dim_label(subtitle);
+        gtk_widget_add_css_class(s, "caption");
+        gtk_box_append(GTK_BOX(names), s);
+    }
+    gtk_widget_set_hexpand(names, true);
+    gtk_box_append(GTK_BOX(box), names);
+    if (button_label)
+        gtk_box_append(GTK_BOX(box), button(id, button_label));
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), false);
+    gtk_list_box_append(GTK_LIST_BOX(sh.section), row);
+}
+
+/* ---- The status bar ---- */
+
+void bbshell_status(const char *text, bool busy, bool clear)
+{
+    bool any = (text && *text) || busy;
+    gtk_widget_set_visible(sh.status_bar, any);
+    gtk_label_set_text(GTK_LABEL(sh.status_label), text ? text : "");
+    gtk_widget_set_visible(sh.status_spinner, busy);
+    gtk_spinner_set_spinning(GTK_SPINNER(sh.status_spinner), busy);
+    gtk_widget_set_visible(sh.status_clear, clear);
+}
+
+/* ---- For the tests ---- */
+
+bool bbshell_test_choose(const char *id, int index)
+{
+    GtkWidget *w = g_hash_table_lookup(sh.widgets, id);
+    if (!w || !GTK_IS_DROP_DOWN(w))
+        return false;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(w), (guint)index);
+    return true;
+}
+
+bool bbshell_test_toggle(const char *id, bool on)
+{
+    GtkWidget *w = g_hash_table_lookup(sh.widgets, id);
+    if (!w || !GTK_IS_SWITCH(w))
+        return false;
+    gtk_switch_set_active(GTK_SWITCH(w), on);
+    return true;
+}
+
+bool bbshell_test_entry(const char *id, const char *text)
+{
+    GtkWidget *w = g_hash_table_lookup(sh.widgets, id);
+    if (!w || !GTK_IS_EDITABLE(w))
+        return false;
+    gtk_editable_set_text(GTK_EDITABLE(w), text);
+    return true;
+}
+
+bool bbshell_test_click(const char *id)
+{
+    GtkWidget *w = g_hash_table_lookup(sh.widgets, id);
+    if (!w || !GTK_IS_BUTTON(w) || !gtk_widget_is_sensitive(w))
+        return false;
+    g_signal_emit_by_name(w, "clicked");
+    return true;
+}
+
+bool bbshell_test_select(const char *id)
+{
+    GtkWidget *row = g_hash_table_lookup(sh.rows, id);
+    if (!row)
+        return false;
+    gtk_list_box_select_row(GTK_LIST_BOX(sh.sidebar), GTK_LIST_BOX_ROW(row));
+    return true;
+}
+
+bool bbshell_test_search(const char *text)
+{
+    gtk_editable_set_text(GTK_EDITABLE(sh.search), text);
+    return true;
+}
+
+bool bbshell_snap(const char *path)
+{
+    GtkWidget *w = sh.win;
+    int width = gtk_widget_get_width(w), height = gtk_widget_get_height(w);
+    if (width <= 0 || height <= 0)
+        return false;
+    GdkPaintable *paintable = gtk_widget_paintable_new(w);
+    GtkSnapshot *snapshot = gtk_snapshot_new();
+    gdk_paintable_snapshot(paintable, snapshot, width, height);
+    GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
+    GskRenderer *renderer = gtk_native_get_renderer(GTK_NATIVE(w));
+    bool ok = false;
+    if (node && renderer) {
+        GdkTexture *t = gsk_renderer_render_texture(renderer, node, NULL);
+        ok = gdk_texture_save_to_png(t, path);
+        g_object_unref(t);
+    }
+    if (node)
+        gsk_render_node_unref(node);
+    g_object_unref(paintable);
+    return ok;
+}
+
+/* ---- The window ---- */
+
+static gboolean on_close(GtkWindow *w, gpointer data)
+{
+    sh.done = true;
+    return true; /* bbshell_run destroys it */
+}
+
+static void shortcut(GtkEventController *c, const char *keys, const char *action)
+{
+    gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(c),
+                                         gtk_shortcut_new(gtk_shortcut_trigger_parse_string(keys),
+                                                          gtk_named_action_new(action)));
+}
+
+static void menu_item(GMenu *menu, const char *label, const char *action, const char *accel)
+{
+    GMenuItem *item = g_menu_item_new(label, action);
+    if (accel)
+        g_menu_item_set_attribute(item, "accel", "s", accel);
+    g_menu_append_item(menu, item);
+    g_object_unref(item);
+}
+
+static void on_clear(GtkButton *b, gpointer data)
+{
+    emit(BBSHELL_BUTTON, "clear", 0, NULL);
+}
+
+bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler)
+{
+    if (app_id && *app_id)
+        g_set_prgname(app_id);
+    if (!gtk_init_check())
+        return false;
+    g_set_application_name(title);
+    sh.handler = handler;
+    sh.widgets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    sh.rows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    sh.monitors = g_ptr_array_new_with_free_func(g_object_unref);
+
+    GtkCssProvider *css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, "window.bb-shell:drop(active) { box-shadow: inset 0 0 0 3px @theme_selected_bg_color; }"
+                                           ".bb-badge { color: #2ec27e; font-size: smaller; }"
+                                           ".bb-statusbar { padding: 6px 10px; }");
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(css);
+
+    sh.win = gtk_window_new();
+    gtk_widget_add_css_class(sh.win, "bb-shell");
+    gtk_window_set_title(GTK_WINDOW(sh.win), title);
+    gtk_window_set_icon_name(GTK_WINDOW(sh.win), app_id && *app_id ? app_id : "bluebox");
+    gtk_window_set_default_size(GTK_WINDOW(sh.win), 960, 640);
+    g_signal_connect(sh.win, "close-request", G_CALLBACK(on_close), NULL);
+
+    /* The menu's actions and their keys. */
+    static const GActionEntry entries[] = {
+        {"import", on_action, NULL, NULL, NULL, {0}},  {"refresh", on_action, NULL, NULL, NULL, {0}},
+        {"launch", on_action, NULL, NULL, NULL, {0}},  {"quit", on_action, NULL, NULL, NULL, {0}},
+        {"search", on_action, NULL, NULL, NULL, {0}},
+    };
+    sh.actions = g_simple_action_group_new();
+    g_action_map_add_action_entries(G_ACTION_MAP(sh.actions), entries, G_N_ELEMENTS(entries), NULL);
+    gtk_widget_insert_action_group(sh.win, "win", G_ACTION_GROUP(sh.actions));
+    GtkEventController *keys = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_set_scope(GTK_SHORTCUT_CONTROLLER(keys), GTK_SHORTCUT_SCOPE_GLOBAL);
+    shortcut(keys, "<Control>o", "win.import");
+    shortcut(keys, "<Control>r", "win.refresh");
+    shortcut(keys, "<Control>Return", "win.launch");
+    shortcut(keys, "<Control>q", "win.quit");
+    shortcut(keys, "<Control>f", "win.search");
+    gtk_widget_add_controller(sh.win, keys);
+
+    GtkWidget *bar = gtk_header_bar_new();
+    GtkWidget *import = gtk_button_new_with_label("Import…");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(import), "win.import");
+    gtk_widget_set_tooltip_text(import, "Import archives, disk images or MacBinary files into the library");
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), import);
+    GMenu *menu = g_menu_new(), *first = g_menu_new(), *last = g_menu_new();
+    menu_item(first, "Import…", "win.import", "<Control>o");
+    menu_item(first, "Refresh Library", "win.refresh", "<Control>r");
+    menu_item(first, "Launch", "win.launch", "<Control>Return");
+    menu_item(first, "Search Applications", "win.search", "<Control>f");
+    menu_item(last, "Quit", "win.quit", "<Control>q");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(first));
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(last));
+    GtkWidget *menu_button = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
+    gtk_widget_set_tooltip_text(menu_button, "Menu");
+    g_object_unref(first);
+    g_object_unref(last);
+    g_object_unref(menu);
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), menu_button);
+    GtkWidget *refresh = gtk_button_new_from_icon_name("view-refresh-symbolic");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(refresh), "win.refresh");
+    gtk_widget_set_tooltip_text(refresh, "Look for changes in the library");
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), refresh);
+    gtk_window_set_titlebar(GTK_WINDOW(sh.win), bar);
+
+    /* The sidebar. */
+    GtkWidget *side = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    sh.search = gtk_search_entry_new();
+    g_object_set(sh.search, "placeholder-text", "Search applications", NULL);
+    gtk_widget_set_margin_start(sh.search, 6);
+    gtk_widget_set_margin_end(sh.search, 6);
+    gtk_widget_set_margin_top(sh.search, 6);
+    gtk_widget_set_margin_bottom(sh.search, 6);
+    g_signal_connect(sh.search, "search-changed", G_CALLBACK(on_search), NULL);
+    gtk_box_append(GTK_BOX(side), sh.search);
+    sh.sidebar = gtk_list_box_new();
+    gtk_widget_add_css_class(sh.sidebar, "navigation-sidebar");
+    gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(sh.sidebar), false);
+    g_signal_connect(sh.sidebar, "row-selected", G_CALLBACK(on_row_selected), NULL);
+    g_signal_connect(sh.sidebar, "row-activated", G_CALLBACK(on_row_activated), NULL);
+    GtkWidget *side_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(side_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(side_scroll), sh.sidebar);
+    gtk_widget_set_vexpand(side_scroll, true);
+    gtk_box_append(GTK_BOX(side), side_scroll);
+
+    /* The page and the status bar. */
+    GtkWidget *main_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    sh.page_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sh.page_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(sh.page_scroll, true);
+    gtk_box_append(GTK_BOX(main_box), sh.page_scroll);
+    sh.status_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(sh.status_bar, "bb-statusbar");
+    sh.status_spinner = gtk_spinner_new();
+    sh.status_label = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(sh.status_label), 0);
+    gtk_label_set_wrap(GTK_LABEL(sh.status_label), true);
+    gtk_label_set_lines(GTK_LABEL(sh.status_label), 2);
+    gtk_label_set_ellipsize(GTK_LABEL(sh.status_label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(sh.status_label, true);
+    sh.status_clear = gtk_button_new_with_label("Clear");
+    gtk_widget_add_css_class(sh.status_clear, "flat");
+    g_signal_connect(sh.status_clear, "clicked", G_CALLBACK(on_clear), NULL);
+    gtk_box_append(GTK_BOX(sh.status_bar), sh.status_spinner);
+    gtk_box_append(GTK_BOX(sh.status_bar), sh.status_label);
+    gtk_box_append(GTK_BOX(sh.status_bar), sh.status_clear);
+    gtk_box_append(GTK_BOX(main_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(main_box), sh.status_bar);
+    gtk_widget_set_visible(sh.status_bar, false);
+
+    GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_paned_set_start_child(GTK_PANED(paned), side);
+    gtk_paned_set_end_child(GTK_PANED(paned), main_box);
+    gtk_paned_set_shrink_start_child(GTK_PANED(paned), false);
+    gtk_paned_set_resize_start_child(GTK_PANED(paned), false);
+    gtk_paned_set_position(GTK_PANED(paned), 270);
+    gtk_window_set_child(GTK_WINDOW(sh.win), paned);
+
+    GtkDropTarget *drop = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+    g_signal_connect(drop, "drop", G_CALLBACK(on_drop), NULL);
+    gtk_widget_add_controller(sh.win, GTK_EVENT_CONTROLLER(drop));
+    return true;
+}
+
+void bbshell_run(void)
+{
+    gtk_window_present(GTK_WINDOW(sh.win));
+    while (!sh.done)
+        g_main_context_iteration(NULL, true);
+    gtk_window_destroy(GTK_WINDOW(sh.win));
+    sh.win = NULL;
+    while (g_main_context_pending(NULL))
+        g_main_context_iteration(NULL, false);
+}
+
+void bbshell_quit(void)
+{
+    sh.done = true;
+    g_main_context_wakeup(NULL);
+}
+
+#else
+
+#include "gtkshell.h"
+
+bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler)
+{
+    (void)title, (void)app_id, (void)handler;
+    return false;
+}
+
+#endif

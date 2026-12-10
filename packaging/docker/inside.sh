@@ -187,6 +187,8 @@ run_test() {
 	ldd /usr/bin/bluebox >"$res/ldd.txt" 2>&1
 	check "every library found" sh -c "! grep -q 'not found' '$res/ldd.txt'"
 	check "desktop entry valid" desktop-file-validate /usr/share/applications/bluebox.desktop
+	check "the shell's desktop entry valid" desktop-file-validate /usr/share/applications/local.bluebox.Shell.desktop
+	check "the shell's entry runs bluebox shell" grep -qx 'Exec=bluebox shell' /usr/share/applications/local.bluebox.Shell.desktop
 	check "MIME types registered" grep -qx 'application/x-compactpro' /usr/share/mime/types
 	check "*.cpt is Compact Pro" grep -q 'application/x-compactpro:\*\.cpt' /usr/share/mime/globs2
 	check "icon installed" test -s /usr/share/icons/hicolor/scalable/apps/bluebox.svg

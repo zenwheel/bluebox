@@ -368,6 +368,7 @@ func removeDesktopFiles(id: String, dataHome: String) -> [String] {
     }
     remove(package)
     for size in DesktopInstall.iconSizes { remove(dataHome + "/icons/hicolor/\(size)x\(size)/apps/\(id).png") }
+    remove(dataHome + "/icons/hicolor/scalable/apps/\(id).svg") // the shell's (ShellLauncher.swift)
     remove(dataHome + "/applications/\(id).desktop")
     return gone
 }
@@ -412,7 +413,9 @@ func findOnPath(_ tool: String) -> String? {
 
 #if !canImport(AppKit)
 /// `bluebox install PROGRAM [--app name] [--name N] [--to folder] [--force]`
-/// and `bluebox install --remove PROGRAM-OR-NAME [--to folder]` on Linux.
+/// and `bluebox install --remove PROGRAM-OR-NAME [--to folder]` on Linux;
+/// `bluebox install --shell [--remove] [--to folder] [--force]`: the shell's
+/// own launcher (ShellLauncher.swift).
 func installCommand(_ args: [String]) {
     var source: String?
     var appName: String?
@@ -420,6 +423,7 @@ func installCommand(_ args: [String]) {
     var dataHome = xdgDataHome()
     var force = false
     var remove = false
+    var shell = false
     var i = 0
     while i < args.count {
         switch args[i] {
@@ -436,11 +440,36 @@ func installCommand(_ args: [String]) {
             }
         case "--background", "--standalone", "--native", "--pretranslate", "--launch-for-terms":
             fail("install \(args[i]) is macOS's (a bundle); on Linux install makes a desktop launcher")
+        case "--shell": shell = true
         default:
             if args[i].hasPrefix("-") || source != nil { usage() }
             source = args[i]
         }
         i += 1
+    }
+    if shell {
+        // The shell's own launcher, for a build run from its source (the
+        // packages install theirs in /usr/share).
+        guard source == nil, name == nil, appName == nil else { usage() }
+        if remove {
+            guard installedDesktopID(shellAppID, dataHome: dataHome) != nil else {
+                fail("no shell launcher installed in \(dataHome)/applications")
+            }
+            removeDesktopFiles(id: shellAppID, dataHome: dataHome)
+            print("removed \(dataHome)/applications/\(shellAppID).desktop and its icon")
+        } else {
+            guard let blueBox = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
+                fail("cannot find the bluebox executable")
+            }
+            do {
+                try installShellDesktopFiles(blueBox: blueBox, dataHome: dataHome, force: force)
+            } catch {
+                fail("\(error)")
+            }
+            print(dataHome + "/applications/\(shellAppID).desktop")
+        }
+        refreshDesktopDatabases(dataHome: dataHome)
+        exit(0)
     }
     guard let source else { usage() }
     if remove {

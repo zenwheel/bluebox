@@ -11,11 +11,11 @@ import Testing
     static let everywhere = ["run", "pretranslate", "resume", "snapshots", "hibernate-diff", "fingerprint",
                              "screensaver", "import", "send", "quit-all", "apps", "set", "compat-matrix", "report",
                              "chooser", "appletalk", "ppd", "rsrc", "inspect", "exports", "themes", "fonts",
-                             "movie-speed", "install"]
+                             "movie-speed", "install", "shell"]
     /// Those built only with AppKit, and AirPrint (Bonjour) and bridged
     /// AppleTalk, which Linux builds but cannot do.  (The library's and
     /// fonts' folders are this host's, so macOS's paths when run there.)
-    static let macOnly = ["bluebox shell", "bluebox browser", "bluebox export ", "bluebox sdef", "bluebox airprint",
+    static let macOnly = ["bluebox browser", "bluebox export ", "bluebox sdef", "bluebox airprint",
                           "make-iconset", "--background", "--standalone", "--screen-window", "--camera", "--script",
                           "bridge:IF", "airprint:", "avspeech", "appearance native", "native (macOS", "Dock",
                           "macOS", "~/Library", "Application Support/Blue Box/Hibernated"]
@@ -33,7 +33,7 @@ import Testing
             }
         }
         let mac = usageText(linux: false)
-        for command in ["shell", "browser", "export", "sdef", "airprint"] { #expect(mac.contains("bluebox \(command)")) }
+        for command in ["browser", "export", "sdef", "airprint"] { #expect(mac.contains("bluebox \(command)")) }
         #expect(!mac.contains("On Linux:"))
     }
 
@@ -43,5 +43,6 @@ import Testing
         #expect(text.contains("bluebox install --remove <app-or-name> [--to folder]"))
         #expect(text.contains("local.bluebox.<name>.desktop"))
         #expect(!text.contains("bundle"))
+        #expect(text.contains("bluebox install --shell [--remove]"))
     }
 }

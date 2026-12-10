@@ -1,0 +1,211 @@
+// The shell's model, shared by macOS's SwiftUI shell and Linux's GTK one
+// (ShellLibrary.swift, SettingsFields.swift): the sidebar's tree and search,
+// the settings form's fields and what they write, Settings.json.  It is
+// plain data, so these run on both platforms.
+
+import BlueBoxHost
+import Foundation
+import Testing
+@testable import BlueBoxShell
+
+@Suite struct ShellSidebar {
+    private func app(_ folder: String, _ name: String, place: String = "Library") -> ShellApp {
+        ShellApp(path: "/lib/\(folder)/\(name)", place: place, folder: folder, architecture: "68k", creator: 0)
+    }
+
+    @Test func aFolderOfOneApplicationIsThatApplication() {
+        let nodes = shellTree([app("SimpleText ƒ", "SimpleText")])
+        #expect(nodes.count == 1)
+        #expect(nodes[0].app?.name == "SimpleText")
+    }
+
+    @Test func foldersOfOneFolderJoinAndFoldersComeFirst() {
+        let apps = [app("Journeyman.toast_.zip/Journeyman", "Journeyman"), app("Journeyman.toast_.zip/Journeyman", "Installer"),
+                    app("", "Zed"), app("Games", "Alpha"), app("Games", "Beta")]
+        let nodes = shellTree(apps)
+        #expect(nodes.map(\.name) == ["Games", "Journeyman.toast_.zip/Journeyman", "Zed"])
+        #expect(nodes[1].children?.map(\.name) == ["Installer", "Journeyman"])
+        #expect(nodes[1].folder == "Journeyman.toast_.zip")
+        #expect(Set(nodes[0].paths) == ["/lib/Games/Alpha", "/lib/Games/Beta"])
+    }
+
+    @Test func searchFindsEveryWordInFolderAndName() {
+        let apps = [app("Games", "Alpha"), app("Tools", "Café Writer"), app("Games", "Beta")]
+        #expect(shellSearch(apps, "").count == 3)
+        #expect(shellSearch(apps, "games bet").map(\.name) == ["Beta"])
+        #expect(shellSearch(apps, "cafe").map(\.name) == ["Café Writer"])
+        #expect(shellSearch(apps, "nothing").isEmpty)
+    }
+
+    @Test func placesAreTheLibraryThenTheDisk() {
+        let apps = [app("", "Disk App", place: "Macintosh HD"), app("", "Lib App")]
+        #expect(ShellContents.places(apps, query: "").map(\.place) == ["Library", "Macintosh HD"])
+        #expect(ShellContents.places(apps, query: "disk").map(\.place) == ["Macintosh HD"])
+    }
+
+    @Test func systemItemsSayWhatTheyAre() {
+        let cdev = SystemItem(path: "/sf/Control Panels/Sound", folder: "Control Panels", type: "cdev", creator: "soun",
+                              architecture: "68k")
+        #expect(cdev.kind == "control panel")
+        #expect(!cdev.isApplication)
+        #expect(SystemItem(path: "/x", folder: "", type: "APPL", creator: "", architecture: "").isApplication)
+    }
+}
+
+@Suite struct ShellSettingsForm {
+    private func form(isDefault: Bool = false, fallback: AppSettings = AppSettings(), printers: [String] = []) -> SettingsFormModel {
+        SettingsFormModel(themes: ["Gizmo"], printers: printers, isDefault: isDefault, fallback: fallback,
+                          interfaces: [NetworkInterface(name: "eth0", address: "10.0.0.2")], serialDevices: ["/dev/ttyS0"],
+                          userName: "Pat")
+    }
+
+    private func field(_ id: String, _ f: SettingsFormModel, _ s: AppSettings = AppSettings()) -> SettingField? {
+        f.sections(s).flatMap(\.fields).first { $0.id == id }
+    }
+
+    private func choices(_ field: SettingField?) -> [SettingChoice] {
+        guard case .choice(let c)? = field?.control else { return [] }
+        return c
+    }
+
+    @Test func theSectionsAreMacOSs() {
+        #expect(form().sections(AppSettings()).map(\.title)
+            == ["Display", "Machine", "Network and ports", "Printing", "Internet", "Proxies"])
+        #expect(form().sections(AppSettings())[4].footer?.hasPrefix("Internet Config's preferences") == true)
+    }
+
+    @Test func theFirstChoiceInheritsAndSaysWhat() {
+        let f = form(fallback: { var s = AppSettings(); s.depth = 8; return s }())
+        let depth = choices(field("depth", f))
+        #expect(depth.first == SettingChoice(label: "Default (256 colours)", value: nil))
+        #expect(depth.map(\.value) == [nil, "1", "2", "4", "8", "16", "32"])
+        #expect(choices(field("depth", form(isDefault: true))).first?.label == "Built-in (millions of colours)")
+        #expect(choices(field("scale", f)).map(\.label) == ["Default (1×)", "1×", "1.5×", "2×", "3×"])
+        #expect(choices(field("appearance", f)).last?.label == "Theme: Gizmo")
+        #if !os(Linux)
+        #expect(choices(field("appearance", f))[2].label == "macOS window frames")
+        #expect(choices(field("highlight", f)).map(\.label)
+            == ["Default (macOS's selection colour)", "macOS's selection colour", "Custom"])
+        #endif
+    }
+
+    @Test func aKnownProgramsValueIsNamed() {
+        let row = CompatRow(program: "Test Game", option: "depth", value: "8", why: "it says so")
+        var f = SettingsFormModel(themes: [], printers: [], isDefault: false, fallback: { var s = AppSettings(); s.depth = 8; return s }(),
+                                  known: ["depth": row], interfaces: [], serialDevices: [], userName: "Pat")
+        #expect(choices(field("depth", f)).first?.label == "Default (256 colours, known for Test Game)")
+        f = SettingsFormModel(themes: [], printers: [], isDefault: false, fallback: AppSettings(), known: ["timing": row],
+                              interfaces: [], serialDevices: [], userName: "Pat")
+        #expect(field("timing", f)?.label == "Accurate timing (known for Test Game)")
+    }
+
+    /// Every picker's every choice, chosen, is what it then shows.
+    @Test func everyChoiceIsWhatItSets() {
+        let f = form(printers: ["Office_Laser"])
+        var start = AppSettings()
+        start.printFolder = "/tmp/pdfs" // so printing to PDF needs no folder asked for
+        for section in f.sections(start) {
+            for field in section.fields {
+                guard case .choice(let all) = field.control else { continue }
+                for c in all {
+                    var s = start
+                    if field.asksFolder(s, c.value) { continue }
+                    field.set(&s, c.value)
+                    #expect(field.get(s) == c.value, "\(field.id): \(c.label)")
+                }
+            }
+        }
+    }
+
+    @Test func theFieldsWriteAppSettings() throws {
+        let f = form()
+        var s = AppSettings()
+        try #require(field("depth", f)).set(&s, "8")
+        try #require(field("scale", f)).set(&s, "1.5")
+        try #require(field("jit", f)).set(&s, "false")
+        try #require(field("timing", f)).set(&s, "on")
+        try #require(field("userName", f)).set(&s, String(repeating: "x", count: 40))
+        try #require(field("internet.Email address", f)).set(&s, "  pat@example.com ")
+        #expect(s.depth == 8 && s.scale == 1.5 && s.jit == false && s.timing == "accurate")
+        #expect(s.userName?.count == 31)
+        #expect(s.internet?.email == "pat@example.com")
+        // Off again, as it inherits: unset.
+        try #require(field("timing", f)).set(&s, nil)
+        #expect(s.timing == nil)
+        try #require(field("internet.Email address", f)).set(&s, "")
+        #expect(s.internet == nil)
+    }
+
+    @Test func aProxyIsCheckedAsHostPort() throws {
+        let f = form()
+        let proxy = try #require(field("internet.Web proxy (HTTP)", f))
+        var s = AppSettings()
+        proxy.set(&s, "proxy.example.com:8080")
+        #expect(proxy.valid?(s) == true)
+        proxy.set(&s, "not a proxy")
+        #expect(proxy.valid?(s) == false)
+        proxy.set(&s, "none")
+        #expect(proxy.valid?(s) == true)
+    }
+
+    @Test func fieldsComeWithWhatTheyNeed() throws {
+        let f = form()
+        var s = AppSettings()
+        #expect(field("router", f, s) == nil)
+        try #require(field("appletalk", f, s)).set(&s, "router:")
+        #expect(field("router", f, s) != nil)
+        try #require(field("router", f, s)).set(&s, " hub.example.net ")
+        #expect(s.appletalk == "router:hub.example.net")
+        #expect(choices(field("appletalk", f, AppSettings())).contains { $0.value == "lan:eth0" })
+
+        #expect(field("modemPort.value", f, s) == nil)
+        try #require(field("modemPort", f, s)).set(&s, "tcp")
+        #expect(s.modemPort == "tcp:localhost:23")
+        try #require(field("modemPort.value", f, s)).set(&s, "bbs.example.com:23")
+        #expect(s.modemPort == "tcp:bbs.example.com:23")
+        try #require(field("printerPort", f, s)).set(&s, "device")
+        #expect(s.printerPort == "/dev/ttyS0")
+
+        try #require(field("highlight", f, s)).set(&s, "custom")
+        #expect(s.highlight == "#CCCCFF")
+        #expect(field("highlightColour", f, s)?.get(s) == "#CCCCFF")
+    }
+
+    @Test func printingToPDFAsksForAFolderFirst() throws {
+        let f = form()
+        var s = AppSettings()
+        let printer = try #require(field("printer", f, s))
+        #expect(printer.asksFolder(s, "pdf"))
+        #expect(!printer.asksFolder(s, "panel"))
+        f.folderChosen("/tmp/out", &s)
+        #expect(s.printer == "pdf" && s.printFolder == "/tmp/out")
+        #expect(field("printFolder", f, s) != nil)
+        try #require(field("printer", f, s)).set(&s, nil)
+        #expect(s.printer == nil && s.printFolder == nil)
+    }
+}
+
+@Suite struct ShellSettingsFile {
+    @Test func storedSettingsGoToSettingsJSON() throws {
+        let library = NSTemporaryDirectory() + "bluebox-shell-settings-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: library) }
+        var all: [String: AppSettings] = [:]
+        var s = AppSettings()
+        s.depth = 8
+        storeSettings(s, key: "SimpleText", in: &all, library: library)
+        storeSettings(AppSettings(), key: defaultSettingsKey, in: &all, library: library)
+        #expect(loadSettings(library)["SimpleText"]?.depth == 8)
+        #expect(loadSettings(library)[defaultSettingsKey] == nil)
+        let text = try String(contentsOfFile: settingsPath(library), encoding: .utf8)
+        #expect(text.contains("\"depth\" : 8"))
+        storeSettings(AppSettings(), key: "SimpleText", in: &all, library: library)
+        #expect(loadSettings(library).isEmpty)
+    }
+
+    @Test func anImportThatFailsSaysWhy() {
+        let r = shellImport("/nonexistent/Nothing.sit", library: NSTemporaryDirectory() + "bluebox-shell-import-\(UUID().uuidString)")
+        #expect(r.entry == nil)
+        #expect(r.error != nil)
+        #expect(r.message.hasPrefix("Could not import Nothing.sit: "))
+    }
+}

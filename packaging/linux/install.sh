@@ -10,8 +10,10 @@
 # usr/share/licenses/bluebox, Arch's place; Debian's rules give
 # usr/share/doc/bluebox/licenses beside its copyright file).
 #
-# Installed under /usr: bin/bluebox; the desktop entry, which opens classic
-# programs, archives and disk images (applications/bluebox.desktop); the
+# Installed under /usr: bin/bluebox; the desktop entries: the shell's, the
+# "Blue Box" in the applications menu (applications/local.bluebox.Shell.desktop,
+# running `bluebox shell`), and the one that opens classic programs,
+# archives and disk images (applications/bluebox.desktop); the
 # MIME types it names that freedesktop.org.xml lacks (mime/packages/
 # bluebox.xml); the icon (icons/hicolor/scalable/apps/bluebox.svg); the
 # README; and the licences of Blue Box and of what is built into it (the
@@ -47,6 +49,7 @@ else
 	objcopy --strip-debug "$dest/usr/bin/bluebox"
 fi
 install -m 644 "$here/bluebox.desktop" "$dest/usr/share/applications/bluebox.desktop"
+install -m 644 "$here/local.bluebox.Shell.desktop" "$dest/usr/share/applications/local.bluebox.Shell.desktop"
 install -m 644 "$here/bluebox.xml" "$dest/usr/share/mime/packages/bluebox.xml"
 install -m 644 "$here/bluebox.svg" "$dest/usr/share/icons/hicolor/scalable/apps/bluebox.svg"
 install -m 644 "$root/README.md" "$dest/usr/share/doc/bluebox/README.md"

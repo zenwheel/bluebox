@@ -358,6 +358,11 @@ func usageText(linux: Bool = linuxBuild) -> String {
               as MIME types (mime/packages); --name gives the launcher another name than
               the program's, --app picks one when the archive holds several, --force
               replaces one made before.  --remove takes them away.
+          bluebox install --shell [--remove] [--to folder] [--force]
+              The shell's own launcher, "Blue Box" in the applications menu
+              (applications/local.bluebox.Shell.desktop running this bluebox shell,
+              with Blue Box's icon), for a build run from its source; the packages
+              install their own.  --remove takes it away.
 
         """)
     let sdefExport = os("""
@@ -438,7 +443,14 @@ func usageText(linux: Bool = linuxBuild) -> String {
               copies, moves, renames and trashes them, opens classic programs and documents
               in Blue Box and host files with macOS, and drags files in and out.
 
-        """, "")
+        """, """
+          bluebox shell
+              Open the Blue Box shell (GTK 4; it needs a display): the library's and
+              Macintosh HD's applications to launch, each in its own bluebox run, with
+              their settings and the defaults for every application; drop archives or
+              disk images on its window, or use Import (Ctrl+O), to import them.
+
+        """)
     // The help, with the parts above where macOS's and Linux's differ.
     return """
     usage:
@@ -3090,6 +3102,8 @@ package func blueboxMain() -> Never {
         // Browser window on the folder (the library by default).
         guard rest.count <= 1, !(rest.first?.hasPrefix("-") ?? false) else { usage() }
         shellCommand([], browser: rest.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? defaultLibrary())
+    #elseif os(Linux)
+    case "shell": shellCommand(rest) // the GTK shell (ShellGTK.swift)
     #endif
     case "set": setCommand(rest)
     case "compat-matrix": compatMatrixCommand(rest)

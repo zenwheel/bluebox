@@ -270,10 +270,13 @@ Swift; they depend on GTK 4, Mesa (EGL and OpenGL), libjpeg-turbo, cairo,
 fontconfig, libcups, ICU, SQLite, libcurl and zlib, and recommend (Arch:
 optdepends) PipeWire for sound, speech-dispatcher with eSpeak NG for speech,
 the URW fonts for printing and `unar` for archives; libvlc and CUPS's `lp`
-are suggested. They install `bluebox`, a desktop
+are suggested. They install `bluebox`; the "Blue Box" launcher in the
+applications menu, which opens [the shell](#the-shell)
+(`local.bluebox.Shell.desktop`, running `bluebox shell`); a desktop
 entry that opens classic programs, archives and disk images from the file
-manager, MIME types for the classic files the desktop doesn't know, the
-icon, and the licences.
+manager; MIME types for the classic files the desktop doesn't know; Blue
+Box's icon (`bluebox.svg`, our own drawing of the parcel); and the
+licences.
 
 ```sh
 sh scripts/linux/package.sh all              # everything below, into build/packages
@@ -464,6 +467,21 @@ use Import…, to import them. Hibernated Snapshots… lists the [snapshots and
 save points](#suspending-hibernating-and-save-points) kept, to resume, show
 or throw away. A status item in the menu bar lists the running, suspended,
 hibernated and recent programs, and stays when the window is closed.
+
+On Linux `bluebox shell` is the same window in GTK 4 (the packages' "Blue
+Box" in the applications menu opens it; [`bluebox install
+--shell`](#on-linux-a-desktop-launcher) adds it for a build from source).
+Its sidebar has Defaults, the System Folder and the applications of the
+library and of Macintosh HD with their own icons, and a search field
+(Ctrl+F). A program's page has Launch (its own `bluebox run`, in windows of
+its own, while the shell stays up; Ctrl+Return, or double-click it in the
+sidebar) and Report Compatibility…, and the same settings as on macOS,
+saved to the same `Settings.json`. Drop archives or disk images on the
+window, or use Import… (Ctrl+O), to import them; the status bar says how it
+went. The window follows the library and the System Folder as they change
+(Refresh, Ctrl+R, reads them again); Ctrl+Q quits. Not on Linux yet: the
+Blue Box Browser, Export as App…, hibernation and snapshots, suspending,
+the menu-bar status item, Delete… and AppleScript.
 
 ## Running programs
 
@@ -928,6 +946,18 @@ work as on macOS; `--remove` takes it all away again:
 ```sh
 bluebox install SimpleText              # ~/.local/share/applications/local.bluebox.simpletext.desktop
 bluebox install --remove SimpleText
+```
+
+`bluebox install --shell` puts the shell itself in the applications menu,
+for a Blue Box built from its source rather than installed as a package
+(the packages have their own): the "Blue Box" entry
+`applications/local.bluebox.Shell.desktop`, running this `bluebox shell`,
+with Blue Box's icon in `icons/hicolor/scalable/apps`. `--remove` takes it
+away again:
+
+```sh
+bluebox install --shell                 # ~/.local/share/applications/local.bluebox.Shell.desktop
+bluebox install --shell --remove
 ```
 
 ## The classic Mac
@@ -2657,9 +2687,10 @@ The things a user might expect that aren't there yet, one line each;
   speech through speech-dispatcher, printing to PDF and CUPS (GTK's
   print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
   JPEG through libjpeg, music (QuickTime's General MIDI and the MIDI
-  Manager) on FluidSynth and the ALSA sequencer, hibernation and `install`
-  (a desktop launcher); no shell or game controllers yet, and rootless
-  windows are not resized from the desktop (M12). Snapshots
+  Manager) on FluidSynth and the ALSA sequencer, hibernation, `install` (a
+  desktop launcher) and the shell (without the Browser, export or
+  hibernation in it); no game controllers yet, and rootless windows are not
+  resized from the desktop (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is

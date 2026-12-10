@@ -13,6 +13,6 @@ Keywords=Mac;Macintosh;Classic;Toolbox;emulator;StuffIt;HFS;
 MimeType=application/x-stuffit;application/x-stuffitx;application/mac-binhex40;application/x-macbinary;application/x-compactpro;application/x-dc42-floppy-image;application/x-hfs-disk-image;application/x-cd-image;
 # The window's WM_CLASS and Wayland app ID are the program's name.
 StartupWMClass=bluebox
-# Not in the applications menu until Linux has the shell (a launcher with no
-# file to open); file managers still offer it for the types above.
+# Not in the applications menu: the shell is (local.bluebox.Shell.desktop);
+# file managers still offer this one for the types above.
 NoDisplay=true
