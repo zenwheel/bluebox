@@ -170,6 +170,30 @@ extension BlueBox {
             #expect(ot("OTCloseProvider", ep) == 0)
         }
 
+        /// A tunable a program set is the stack's default again in the next
+        /// run (on Linux, where no sysctl is read back, a run left
+        /// ip_forwarding on and the next one's MIB said it was a router).
+        @Test func namedParametersStartAgainEachRun() {
+            func nd(_ ip: UInt32, _ cmd: UInt32, _ text: [UInt8]) -> (Int32, String) {
+                let buf = block(64), sio = block(16)
+                for (i, b) in text.enumerated() { wr8(buf + UInt32(i), b) }
+                wr32(sio, cmd); wr32(sio + 8, 64); wr32(sio + 12, buf)
+                return (err(ot("OTStreamIoctl", ip, I_STR, sio)), cstring(at: buf))
+            }
+            func set(_ name: String, _ value: String) -> [UInt8] { Array(name.utf8) + [0] + Array(value.utf8) + [0] }
+            launchTestApp()
+            var ip = open("ip")
+            #expect(nd(ip, 0x6301, set("ip_respond_to_timestamp", "1")).0 == 0)
+            #expect(nd(ip, 0x6301, set("ip_forwarding", "1")).0 == 0)
+            #expect(nd(ip, 0x6300, Array("ip_respond_to_timestamp".utf8) + [0]) == (0, "1"))
+            launchTestApp()
+            ip = open("ip")
+            #expect(nd(ip, 0x6300, Array("ip_respond_to_timestamp".utf8) + [0]) == (0, "0"))
+            #if os(Linux)
+            #expect(nd(ip, 0x6300, Array("ip_forwarding".utf8) + [0]) == (0, "0"))
+            #endif
+        }
+
         @Test func namedParametersAndAutopush() {
             launchTestApp()
             let ip = open("ip")

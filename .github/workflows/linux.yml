@@ -1,0 +1,123 @@
+# Blue Box on Linux, headless: the release build and the tests' build
+# (both warning-free), the tests and Linux's state map, on x86_64 and arm64,
+# in Swift's image with the packages scripts/linux/deps.sh lists (the same
+# list scripts/linux/Dockerfile installs for `linux.sh all`); the steps are
+# scripts/linux/ci.sh's, which `sh scripts/linux/linux.sh ci` runs in a
+# clean container on a Mac too.  Then, for pushes to main, tags and runs
+# by hand, the Arch and Debian packages (scripts/linux/package.sh), each
+# installed and tried in a clean container.
+name: Linux
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.4.2-noble
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages (scripts/linux/deps.sh)
+        run: sh scripts/linux/deps.sh --ci
+
+      # SwiftPM's folder (about 2 GB: both builds and the dependencies'
+      # checkouts), main's latest for this architecture: SwiftPM compiles
+      # only what changed since, though a checkout's files are all new.
+      # Saved by pushes to main alone, which pull requests read too, so
+      # the cache holds one per architecture and not one per run.
+      - name: Restore SwiftPM's folder
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: swiftpm-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: swiftpm-${{ matrix.arch }}-
+
+      - name: Release build, warning-free
+        run: sh scripts/linux/ci.sh build
+
+      - name: Tests' build, warning-free
+        run: sh scripts/linux/ci.sh build-tests
+
+      - name: Save SwiftPM's folder
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: swiftpm-${{ matrix.arch }}-${{ github.sha }}
+
+      - name: Tests
+        run: sh scripts/linux/ci.sh test
+
+      - name: State map (scripts/state-map.py --check)
+        run: sh scripts/linux/ci.sh state-map
+
+  packages:
+    name: Packages (${{ matrix.arch }})
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      BLUEBOX_PKG_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git describe: the packages' versions come from the last v tag
+          fetch-depth: 0
+
+      - name: Source tarball
+        run: sh scripts/linux/package.sh tarball
+
+      - name: Arch package
+        run: sh scripts/linux/package.sh arch
+
+      - name: Debian package (noble) and its apt repository
+        run: |
+          sh scripts/linux/package.sh deb noble
+          sh scripts/linux/package.sh repo noble
+
+      - name: Install, run and remove the Arch package
+        run: sh scripts/linux/package.sh test-arch
+
+      - name: Install, run and remove the Debian package
+        run: sh scripts/linux/package.sh test-deb noble
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packages-${{ matrix.arch }}
+          path: |
+            build/packages/arch
+            build/packages/deb
+            build/packages/aur
+            build/packages/test
+          if-no-files-found: ignore

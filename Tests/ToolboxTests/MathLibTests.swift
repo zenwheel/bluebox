@@ -187,10 +187,10 @@ extension BlueBox {
             #expect(call("__fpclassify", [], fp: [.infinity, 0]) == 2)
             #expect(call("__fpclassify", [], fp: [0, 0]) == 3)
             #expect(call("__fpclassify", [], fp: [1, 0x1p-60]) == 4)
-            #expect(call("__fpclassify", [], fp: [5e-324, 0]) == 5)
+            #expect(call("__fpclassify", [], fp: [.leastNonzeroMagnitude, 0]) == 5)
             #expect(call("__isfinite", [], fp: [1, 0]) == 1)
             #expect(call("__isfinite", [], fp: [.infinity, 0]) == 0)
-            #expect(call("__isnormal", [], fp: [5e-324, 0]) == 0)
+            #expect(call("__isnormal", [], fp: [.leastNonzeroMagnitude, 0]) == 0)
             #expect(call("__signbit", [], fp: [-0.0, 0]) == 1)
             // A NaN's code is the 8th to 15th bits of its fraction.
             call("nan", [cstr("33")])

@@ -11,12 +11,16 @@ usage: python3 -I scripts/state-map.py [--check] [BUILD_DIR]
   release build drops some it does not need); the layouts are the same.  --check writes nothing, and fails if the file would
   change or a guard below fails.
 
-Linux has a map of its own, statemap_linux_gen.c: its statics are laid
-out otherwise (PATH_MAX is 4096 there, 1024 on macOS; uint64_t is long,
-not long long; some code is only one host's).  When BUILD_DIR holds ELF
-objects, a Linux debug build's copied out of the container, that is the
+Linux has maps of its own, one per processor: statemap_linux_aarch64_gen.c
+and statemap_linux_x86_64_gen.c.  Its statics are laid out otherwise
+(PATH_MAX is 4096 there, 1024 on macOS; uint64_t is long, not long long;
+some code is only one host's), and its two processors differ too (char
+is unsigned on aarch64, signed on x86_64; pthread_mutex_t is 48 bytes on
+one, 40 on the other).  When BUILD_DIR holds ELF objects, a Linux debug
+build's copied out of the container, the map of their processor is the
 file made or checked (scripts/linux/linux.sh state-map [--check] does it
-all).  Each map is compiled only on its own host.
+all; BLUEBOX_LINUX_PLATFORM=linux/amd64 for x86_64's).  Each map is
+compiled only on its own host and processor.
 
 Each field is one of
   P  a pointer to data: a tracked block, a static, the binary, the guest's
@@ -45,7 +49,8 @@ import collections, hashlib, importlib.util, os, re, subprocess, sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 TARGETS = ['CCore', 'CPU68K', 'CPUPPC', 'ForkStore', 'Toolbox']
 OUT_MACOS = os.path.join(ROOT, 'Sources', 'Toolbox', 'statemap_gen.c')
-OUT_LINUX = os.path.join(ROOT, 'Sources', 'Toolbox', 'statemap_linux_gen.c')
+# Linux's maps, one per processor (ELF e_machine: its compiler macro, its name).
+LINUX_ARCHES = {183: ('__aarch64__', 'aarch64'), 62: ('__x86_64__', 'x86_64')}
 ALLOW = os.path.join(ROOT, 'scripts', 'state-allow.txt')
 
 spec = importlib.util.spec_from_file_location('census', os.path.join(ROOT, 'scripts', 'state-census.py'))
@@ -75,6 +80,12 @@ def symbols(obj):
 def is_elf(obj):
     with open(obj, 'rb') as fh:
         return fh.read(4) == b'\x7fELF'
+
+
+def elf_machine(obj):
+    """An ELF object's e_machine (little-endian, as both of Linux's are)."""
+    with open(obj, 'rb') as fh:
+        return int.from_bytes(fh.read(20)[18:20], 'little')
 
 
 ELFSYM = re.compile(r'^[0-9a-f]+\s(.{7})\s(\S+)\s+([0-9a-f]+)\s+(\S+)$')
@@ -456,6 +467,7 @@ def main():
     problems = []
     objs = []
     elf = False
+    machine = None
     for t in TARGETS:
         d = os.path.join(build, '%s-t.build' % t, 'Objects-normal')
         arch = sorted(os.listdir(d))[0] if os.path.isdir(d) else None
@@ -467,11 +479,22 @@ def main():
                 path = os.path.join(od, f)
                 dies = census.parse(path)
                 elf = is_elf(path)  # all are, or none
+                if elf:
+                    machine = elf_machine(path)
                 objs.append({'target': t, 'obj': f, 'dies': dies, 'file': cu_file(dies), 'elf': elf,
                              'syms': elf_symbols(path) if elf else symbols(path),
                              'ends': {} if elf else section_ends(path), 'layouts': Layouts(dies)})
     for o in objs:
         o['layouts'].index()
+    if elf:
+        if machine not in LINUX_ARCHES:
+            sys.exit('state-map: ELF objects for machine %d, which has no map' % machine)
+        macro, arch_name = LINUX_ARCHES[machine]
+        guard = 'defined(__linux__) && defined(%s)' % macro
+        OUT = os.path.join(ROOT, 'Sources', 'Toolbox', 'statemap_linux_%s_gen.c' % arch_name)
+    else:
+        guard = 'defined(__APPLE__)'
+        OUT = OUT_MACOS
 
     allow = {}
     if os.path.exists(ALLOW):
@@ -563,7 +586,7 @@ def main():
            ' * Where the pointers are in each saved static and each tagged type',
            ' * (hibernate.c); hb_check_map reports a map older than the code. */',
            '#include "hibernate_map.h"', '',
-           '#if defined(%s) /* this host\'s map only */' % ('__linux__' if elf else '__APPLE__'), '',
+           '#if %s /* this host\'s map only */' % guard, '',
            'static const hb_run runs[] = {']
     first = []
     n = 0
@@ -618,7 +641,6 @@ def main():
                                           nhost, len(trows), len(order)), file=sys.stderr)
     for p in problems:
         print('state-map: ' + p, file=sys.stderr)
-    OUT = OUT_LINUX if elf else OUT_MACOS
     old = open(OUT).read() if os.path.exists(OUT) else ''
     if check:
         if old != text:

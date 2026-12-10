@@ -96,13 +96,357 @@ func machineNames() -> String {
 }
 
 func usage() -> Never {
-    eprint("""
+    eprint(usageText())
+    exit(2)
+}
+
+/// Whether this is Linux's build, whose help is its own.
+#if os(Linux)
+let linuxBuild = true
+#else
+let linuxBuild = false
+#endif
+
+/// bluebox's help, this system's: Linux's (linux) leaves out the commands
+/// and options built only on macOS (bundles, the shell and Browser, AirPrint,
+/// bridged AppleTalk, AppleScript ...) and says what the others do there.
+func usageText(linux: Bool = linuxBuild) -> String {
+    /// macOS's lines, or Linux's (each ending in a newline; none for "").
+    func os(_ mac: String, _ lin: String) -> String { linux ? lin : mac }
+    let headless = os("""
+              --headless run without a window (the default on Linux for now)
+
+        """, """
+              --headless run without a window (the default where there is no display)
+
+        """)
+    let newFresh = os("""
+              --new      start another copy even if the program is running already
+                         (otherwise that one comes to the front, resumed if suspended,
+                         and is given the documents), or hibernated (its snapshot kept)
+              --fresh    a hibernated program starts fresh, its snapshots kept (otherwise
+                         an interactive run asks which snapshot to resume)
+
+        """, "")
+    let windows = os("""
+              --background  run in the background: no Dock icon or menu bar; the
+                         program's menus are in a menu bar status item (with Open at
+                         Login and Quit), its windows and what an INIT or desk accessory
+                         draws on the desktop float over the host's (the Talking Moose)
+              --screen-window  show the whole classic screen in one window instead of
+                         rootless windows (implied by --screen)
+              --rootless  rootless windows even with --screen or a display setting of screen:
+                         --screen 1024x768 --rootless gives the program a period screen, its
+                         windows placed under the menu bar at their size, the whole screen,
+                         when it takes it, scaled to fit the display (as the screen setting)
+                         The host keeps a few keys from the program: Command-Option-Q
+                         (Force Quit), Command-H and Command-Option-H (Hide, Hide Others,
+                         unless the program has a Command-H item) and Control-Option-
+                         Command-H (Hibernate: save it to disk and quit; opening it again
+                         resumes it), in a window, in the whole screen and rootless
+
+        """, """
+              --rootless  each of the program's windows a window of its own, rather than the
+                         whole classic screen in one (as a display setting of rootless); in a
+                         window Ctrl is Command (Ctrl-Q quits), Alt is Option and the Super
+                         key Control
+
+        """)
+    let pacing = os("""
+                         entries are always logged.  A program drawing frames faster than the
+                         display's 60 a second waits for its next refresh, with a host or
+                         --realtime (BLUEBOX_PACE=0 turns that off).  A window's run unseen
+                         (minimized, hidden, covered) uses at most a tenth of the host, behind
+                         another application's windows half (BLUEBOX_THROTTLE=0 turns that off)
+
+        """, """
+                         entries are always logged.  A program drawing frames faster than the
+                         display's 60 a second waits for its next refresh, with a host or
+                         --realtime (BLUEBOX_PACE=0 turns that off)
+
+        """)
+    let debuggerStop = os("""
+                         stop opens Blue Box's MacsBug there (in a window: its console; headless:
+                         the --debugger-script commands)
+
+        """, """
+                         stop opens Blue Box's MacsBug there (the --debugger-script commands)
+
+        """)
+    let lowmemExample = os("""
+                         DoubleTime=20 (windowed runs take the first four from macOS)
+
+        """, """
+                         DoubleTime=20
+
+        """)
+    let screenSize = os("""
+              --screen WxH  screen size (default 1024x768, or the display's, or the program's screen
+                     setting; a game known to need a 13-inch monitor's 640x480 gets that, the
+                     whole screen in a window)
+
+        """, """
+              --screen WxH  screen size (default 1024x768, or the program's screen setting; a
+                     game known to need a 13-inch monitor's 640x480 gets that)
+
+        """)
+    let jit = os("""
+              --jit      translate 68k and PowerPC code to host code (the default on arm64),
+                         keeping translations in ~/Library/Caches/Blue Box/JIT between runs;
+
+        """, """
+              --jit      translate 68k and PowerPC code to host code (the default on arm64),
+                         keeping translations in ~/.cache/bluebox/jit between runs;
+
+        """)
+    let camera = os("""
+              --camera   QuickTime's sequence grabber may digitize the host's camera (a digitizer
+                         called Camera, the default one, beside the test pattern); only with a
+                         window, and macOS asks once whether Blue Box may use the camera
+
+        """, "")
+    let appletalk = os("""
+              --appletalk A  AppleTalk on LocalTalk over UDP: local (the default; copies
+                         on this host play each other), lan (the local network, other
+                         emulators and routers that speak LToUDP), lan:IF (the local
+                         network through interface IF, e.g. lan:en0), bridge:IF (EtherTalk
+                         on wired interface IF, with real Macs, file servers and routers;
+                         asks for an administrator password when AppleTalk opens),
+                         router:HOST[:PORT] (LToUDP by unicast to a router's hub, port
+                         1955 by default, where multicast doesn't pass: a Tailscale
+                         tailnet, the internet; HOST a name or an IPv4 or IPv6 address)
+                         or off.
+
+        """, """
+              --appletalk A  AppleTalk on LocalTalk over UDP: local (the default; copies
+                         on this host play each other), lan (the local network, other
+                         emulators and routers that speak LToUDP), lan:IF (the local
+                         network through interface IF, e.g. lan:eth0),
+                         router:HOST[:PORT] (LToUDP by unicast to a router's hub, port
+                         1955 by default, where multicast doesn't pass: a Tailscale
+                         tailnet, the internet; HOST a name or an IPv4 or IPv6 address)
+                         or off.
+
+        """)
+    let serialDevice = os("""
+                         /dev/cu.usbserial, file:PATH (what is sent is added to the
+
+        """, """
+                         /dev/ttyUSB0, file:PATH (what is sent is added to the
+
+        """)
+    let scale = os("""
+              --scale S  host points per Mac pixel: 1, 1.5, 2 or 3 (default 1, or the app's or the
+                         default setting), so classic interfaces are bigger on modern displays
+
+        """, """
+              --scale S  host pixels per Mac pixel: 1, 2 or 3 (default 1, or the app's or the
+                         default setting), so classic interfaces are bigger on modern displays
+
+        """)
+    let speech = os("""
+              --speech S  speech through system (NSSpeechSynthesizer, the default), avspeech
+                         (AVSpeechSynthesizer, also used when the system one is missing)
+                         or record:FILE (requests logged, callbacks at once, no sound); given
+                         to a headless run, system and avspeech speak there too; on Linux,
+                         system is speechd (speech-dispatcher, with whatever synthesizer it has)
+
+        """, """
+              --speech S  speech through system (speech-dispatcher, with whatever synthesizer
+                         it has, the default; speechd is the same) or record:FILE (requests
+                         logged, callbacks at once, no sound); given to a headless run, system
+                         speaks there too
+
+        """)
+    let soundHost = os("""
+                         --sound host: a headless run's played on the host's output as a windowed
+                         run's, its clock following real time (on Linux through PipeWire, its
+                         default source the microphone; silent when there is no PipeWire server)
+
+        """, """
+                         --sound host: a headless run's played on the host's output as a windowed
+                         run's, its clock following real time (through PipeWire, its default
+                         source the microphone; silent when there is no PipeWire server)
+
+        """)
+    let appearance = os("""
+              --appearance A  native (macOS window frames, the default in rootless windows);
+                         bw (the default otherwise); platinum (Mac OS 8's look, drawn
+
+        """, """
+              --appearance A  bw (the default); platinum (Mac OS 8's look, drawn
+
+        """)
+    let keysWindow = os("""
+                         after the restore step); in a
+                         window, wait:N is N/1000 ms
+
+        """, """
+                         after the restore step)
+
+        """)
+    let hibernateAt = os("""
+              --hibernate-at K  after K instructions, run on to the program's event loop, save
+                         it (Application Support/Blue Box/Hibernated, or --hibernate-to FILE) and end;
+
+        """, """
+              --hibernate-at K  after K instructions, run on to the program's event loop, save
+                         it (~/.local/share/bluebox/Hibernated, or --hibernate-to FILE) and end;
+
+        """)
+    let snapshotsDelete = os("""
+              program keeps its newest 5, or its keep-snapshots setting), deleting
+              them: to the Trash, or at once with --permanently, and the picture of
+
+        """, """
+              program keeps its newest 5, or its keep-snapshots setting), deleting
+              them (at once: there is no Trash for them here), and the picture of
+
+        """)
+    let airprint = os("""
+          bluebox airprint [info NAME | print NAME FILE.pdf]
+              The AirPrint printers the Chooser finds on the local network by Bonjour
+              (the first time, macOS asks for Local Network permission); info asks one
+              what it can do (IPP Get-Printer-Attributes); print sends it a PDF over
+              IPP, as the Chooser's AirPrint device does, without setting up a queue.
+              BLUEBOX_AIRPRINT_FAKE=FILE.json stands a list of printers in for Bonjour.
+
+        """, "")
+    let sendScript = os("""
+          bluebox send [--to PID|SIGNATURE] --script SOURCE
+              Run an AppleScript on the host whose events go to the running classic
+              application as its bundle passes them on, without installing it: `tell current
+              application` is the program, and terms are written as raw codes, e.g.
+              'tell current application to «event coregetd» «class cwor» 1 of «class docu» 1'.
+
+        """, "")
+    let install = os("""
+          bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force] [--background]
+                    [--launch-for-terms] [--pretranslate] [--standalone [--bundle-id ID] [--as-image] [--sign identity]
+                    [--notarize profile]]
+              Make a macOS application bundle for a classic application (default folder
+              ~/Applications/Blue Box) with its Finder icon; documents dropped on it open
+              in the application; --name gives the bundle another name than the program's.
+              --background: one that runs in the background (see
+              run --background) and carries its own copy of Blue Box and of the program's
+              folder, so it can be moved to /Applications and opened at login; for a desk
+              accessory file such as the Talking Moose.  The bundle's scripting dictionary
+              is made from the program's 'aete' (its empty standard suites filled in), or
+              from what the running program answers to Get AETE when its 'scsz' asks for
+              that (or with --launch-for-terms); every Apple Event it gets goes to the program.
+              --pretranslate: the program's code translated ahead of its first run as well
+              (bluebox pretranslate).
+              --native PROGRAM [--resources F] [--signature CODE] [--no-register]: a bundle
+              for a native SDK program (docs/SDK.md): documents dropped on it and every
+              Apple Event it gets (AppleScript, osascript) go to the program's handlers;
+              its dictionary is made from the 'aete' in F; --no-register leaves Launch
+              Services to find it when it is first opened.
+              --standalone: a bundle that stands alone, as bluebox export makes (below):
+              Blue Box, the program with its folder and its settings inside, so it can
+              be moved or copied to another Mac without Blue Box; what the program
+              writes (its System Folder, preferences, documents, snapshots) goes to
+              ~/Library/Application Support/<bundle id>.  Signed ad hoc unless --sign.
+              --as-image: with it, the program's folder is one disk image (see export).
+
+        """, """
+          bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force]
+          bluebox install --remove <app-or-name> [--to folder]
+              Make a desktop launcher for a classic application, in the XDG data folder
+              ($XDG_DATA_HOME, default ~/.local/share, or --to folder):
+              applications/local.bluebox.<name>.desktop running bluebox run with the
+              program, its Finder icon as PNGs in icons/hicolor, and its document types
+              as MIME types (mime/packages); --name gives the launcher another name than
+              the program's, --app picks one when the archive holds several, --force
+              replaces one made before.  --remove takes them away.
+
+        """)
+    let sdefExport = os("""
+          bluebox sdef <app-or-archive> [--app name] [--launch]
+              Print the scripting definition (sdef) bluebox install gives the program's bundle.
+        \(exportUsage())
+
+        """, "")
+    let setCamera = os("""
+                    [quicktime V|default] [camera on|off|default]
+
+        """, """
+                    [quicktime V|default]
+
+        """)
+    let setAppearance = os("""
+                    [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default]
+                    [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
+
+        """, """
+                    [addressing 24|32|default] [timing fast|accurate|default] [scale 1|2|3|default]
+                    [appearance bw|platinum|THEME|default] [highlight #RRGGBB|default]
+
+        """)
+    let setAppleTalk = os("""
+                    [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
+
+        """, """
+                    [appletalk local|lan|lan:IF|router:HOST[:PORT]|off|default]
+
+        """)
+    let setPrinter = os("""
+                    [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default]
+
+        """, """
+                    [printer panel|pdf|host:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default]
+
+        """)
+    let setDebugger = os("""
+                    [debugger menu|stop|off|default]
+
+        """, "")
+    let setBundles = os("""
+              including installed bundles: e.g. bluebox set "Star Chaos" depth 8 for a
+
+        """, """
+              including installed launchers: e.g. bluebox set "Star Chaos" depth 8 for a
+
+        """)
+    let setScreen = os("""
+              screen 1024x768 gives a program a period screen of that size rather than
+              the display's: rootless, its windows are placed under the menu bar as
+              usual; when it takes the whole screen, the screen is scaled up to fit the
+              display, with black around it (on a large display a game redrawing the
+              whole screen draws far faster).  A program that takes the whole screen
+              for the first time gets screen 1024x768 with its display setting (from
+              its next run), on a display larger than that, unless a screen is set;
+              screen display keeps the display's size, default forgets it.
+              debugger menu shows the Debug menu (MacsBug: Control-Option-Command-D
+              breaks in) in the program's application menu even without the developer
+              tools (with them it is there unless off); stop also opens it at the
+              program's own Debugger and DebugStr calls.
+
+        """, """
+              screen 640x480 gives a program a period screen of that size rather than
+              the default 1024x768.
+
+        """)
+    let shellBrowser = os("""
+          bluebox shell
+              Open the Blue Box shell: the library's applications to launch, with their
+              settings and the defaults for every application; drop archives on its
+              window (or its Dock icon) to import them.
+          bluebox browser [folder]
+              Open the Blue Box Browser on the folder (the library by default): a window like
+              the macOS Finder's for the library, Macintosh HD and your own files, which keeps
+              classic files' resource forks, Finder information, labels and comments as it
+              copies, moves, renames and trashes them, opens classic programs and documents
+              in Blue Box and host files with macOS, and drags files in and out.
+
+        """, "")
+    // The help, with the parts above where macOS's and Linux's differ.
+    return """
     usage:
       bluebox run <app-or-archive> [document...] [--app name] [--census] [--max N] [--log list] [--gestalt sel=value]...
           Run a classic application.  The argument may be an AppleDouble application
           (data file + ._ sidecar) or a .bin/.sit/.sea/.cpt/.hqx file, which is first
           added to the library; --app picks one when the archive holds several.
-          --headless run without a window (the default on Linux for now)
+    \(headless)\
           --walk-menus  a headless run chooses every menu item it can, dismissing the
                  dialogs they open, and says each step (for finding what breaks;
                  BLUEBOX_HEAPCHECK=n also checks the heaps after every nth call,
@@ -119,28 +463,10 @@ func usage() -> Never {
                  the program at an earlier run (scripts/walk-corpus.sh)
           --realtime a headless run's clock follows real time, not the instructions
                      run (for networked programs talking to other copies)
-          --new      start another copy even if the program is running already
-                     (otherwise that one comes to the front, resumed if suspended,
-                     and is given the documents), or hibernated (its snapshot kept)
-          --fresh    a hibernated program starts fresh, its snapshots kept (otherwise
-                     an interactive run asks which snapshot to resume)
+    \(newFresh)\
           --resume [FILE.bbhib]  a headless run of a hibernated program resumes
                      its newest snapshot, or the one named
-          --background  run in the background: no Dock icon or menu bar; the
-                     program's menus are in a menu bar status item (with Open at
-                     Login and Quit), its windows and what an INIT or desk accessory
-                     draws on the desktop float over the host's (the Talking Moose)
-          --screen-window  show the whole classic screen in one window instead of
-                     rootless windows (implied by --screen)
-          --rootless  rootless windows even with --screen or a display setting of screen:
-                     --screen 1024x768 --rootless gives the program a period screen, its
-                     windows placed under the menu bar at their size, the whole screen,
-                     when it takes it, scaled to fit the display (as the screen setting)
-                     The host keeps a few keys from the program: Command-Option-Q
-                     (Force Quit), Command-H and Command-Option-H (Hide, Hide Others,
-                     unless the program has a Command-H item) and Control-Option-
-                     Command-H (Hibernate: save it to disk and quit; opening it again
-                     resumes it), in a window, in the whole screen and rootless
+    \(windows)\
           --census   keep going past unimplemented traps and report every trap used
           --max N    stop after N instructions (default 50000000)
           --log      comma list of: traps, unimpl, seg, rsrc, mem, cpu, speech (the Speech
@@ -149,18 +475,13 @@ func usage() -> Never {
                      turns that off, and BLUEBOX_IDLE_WHY=1 says each second why a busy
                      program's loop wasn't taken for a wait; and every five seconds how many
                      frames a program drew and how many the display showed); the debugger's
-                     entries are always logged.  A program drawing frames faster than the
-                     display's 60 a second waits for its next refresh, with a host or
-                     --realtime (BLUEBOX_PACE=0 turns that off).  A window's run unseen
-                     (minimized, hidden, covered) uses at most a tenth of the host, behind
-                     another application's windows half (BLUEBOX_THROTTLE=0 turns that off)
+    \(pacing)\
           --debugger D  what Debugger, DebugStr and SysBreak do, Blue Box being a Mac with
                      MacsBug installed: log (the default: log the message, where from and how
                      often, and go on, as "g" in MacsBug), halt (stop the run there) or quiet
                      (only count them); BLUEBOX_DEBUGGER=halt or quiet does the same.  The run's
                      summary says how often it was entered ("debugger entered N times ...")
-                     stop opens Blue Box's MacsBug there (in a window: its console; headless:
-                     the --debugger-script commands)
+    \(debuggerStop)\
           --gdb PORT  a gdb-remote stub on 127.0.0.1:PORT: the headless run waits for lldb
                      ("gdb-remote PORT") to attach, then starts stopped for it; it sees the
                      program's processor (PowerPC, or 68k) with its registers and memory,
@@ -174,11 +495,9 @@ func usage() -> Never {
           --lowmem N=V  set a low-memory setting: DoubleTime, CaretTime, KeyThresh,
                      KeyRepThresh (ticks), SdVolume, MenuFlash, DlgFont, SysFontFam,
                      ApFontID, ScrDmpEnb or the SP parameter RAM copies, e.g.
-                     DoubleTime=20 (windowed runs take the first four from macOS)
+    \(lowmemExample)\
           --fonts F  also open resource file F (AppleDouble) for fonts; repeatable
-          --screen WxH  screen size (default 1024x768, or the display's, or the program's screen
-                 setting; a game known to need a 13-inch monitor's 640x480 gets that, the
-                 whole screen in a window)
+    \(screenSize)\
           --ppc      run a fat application's PowerPC code (the default; PowerPC-only ones
                      always run it)
           --68k      run a fat application's 68k code (as a cpu setting of 68020 or 68040 does)
@@ -187,8 +506,7 @@ func usage() -> Never {
                      fat extensions such as MacLinkPlus 9's Easy Open translator) runs beside
                      its own; it sees what PowerPC programs see (Mac OS 9.2.2); the default
                      unless a 68k processor or a classic Mac is chosen. --no-power-mac a 68k Mac
-          --jit      translate 68k and PowerPC code to host code (the default on arm64),
-                     keeping translations in ~/Library/Caches/Blue Box/JIT between runs;
+    \(jit)\
                      --no-jit: interpret it.  Without either, BLUEBOX_JIT=1 or 0, else
                      the jit setting, else on
           --jit-cache D  keep them in folder D instead; --no-jit-cache: don't keep them
@@ -231,9 +549,7 @@ func usage() -> Never {
                      larger 3D view, Tomb Raider I and II draw through RAVE, BS's Flying
                      Circus blends its trees and smoke; those get it unless the run or
                      their settings say otherwise)
-          --camera   QuickTime's sequence grabber may digitize the host's camera (a digitizer
-                     called Camera, the default one, beside the test pattern); only with a
-                     window, and macOS asks once whether Blue Box may use the camera
+    \(camera)\
           --fpu F    floating point: none, 68881, 68882 or 68040 (default: the machine's, else the
                      68040's own, a 68882 with a 68030, none with a 68020 or 68000)
           --timing T  fast (the default) or accurate: a 68000 at a compact Mac's speed, its
@@ -246,16 +562,7 @@ func usage() -> Never {
           --addressing B  24 or 32 (default: the machine's; else 24 for a 68k program whose SIZE
                      resource doesn't say it is 32-bit clean, as such a program had on a Mac in
                      24-bit mode; the address's top byte is then ignored)
-          --appletalk A  AppleTalk on LocalTalk over UDP: local (the default; copies
-                     on this host play each other), lan (the local network, other
-                     emulators and routers that speak LToUDP), lan:IF (the local
-                     network through interface IF, e.g. lan:en0), bridge:IF (EtherTalk
-                     on wired interface IF, with real Macs, file servers and routers;
-                     asks for an administrator password when AppleTalk opens),
-                     router:HOST[:PORT] (LToUDP by unicast to a router's hub, port
-                     1955 by default, where multicast doesn't pass: a Tailscale
-                     tailnet, the internet; HOST a name or an IPv4 or IPv6 address)
-                     or off.
+    \(appletalk)\
                      With a router on the network (TashRouter, jrouter ...) its zones
                      and the networks beyond it are reached
           --appletalk-zone Z  the zone to be in on EtherTalk when the router has
@@ -267,13 +574,12 @@ func usage() -> Never {
                      Hayes modem, the modem port's default: ATDT host:port dials over
                      TCP), modem:PORT (one that also answers calls to PORT),
                      tcp:HOST:PORT, listen:PORT, pty, a device such as
-                     /dev/cu.usbserial, file:PATH (what is sent is added to the
+    \(serialDevice)\
                      file: an ImageWriter's output), stylewriter[:MODEL] (a StyleWriter,
                      the II or MODEL 1, 1200, 1500, 2200, 2400 or 2500, printing what
                      it is sent as the Mac's pages are printed), or none (the printer
                      port's default)
-          --scale S  host points per Mac pixel: 1, 1.5, 2 or 3 (default 1, or the app's or the
-                     default setting), so classic interfaces are bigger on modern displays
+    \(scale)\
           --screenshot P  write the screen to PNG file P when the run ends
           --redraw-check P  at the end of the run (--max), repaint everything at the
                      program's next call for an event, let it redraw (5 million
@@ -283,27 +589,20 @@ func usage() -> Never {
                      incremental drawing missed something); the run is 15 million
                      instructions longer
           --print-to F  print to PDF file F instead of the print panel (headless runs)
-          --speech S  speech through system (NSSpeechSynthesizer, the default), avspeech
-                     (AVSpeechSynthesizer, also used when the system one is missing)
-                     or record:FILE (requests logged, callbacks at once, no sound); given
-                     to a headless run, system and avspeech speak there too; on Linux,
-                     system is speechd (speech-dispatcher, with whatever synthesizer it has)
+    \(speech)\
           --sound record:FILE  the sound and music the host would play written to FILE
                      a line each (machine time, channel, samples' hash), played nowhere;
                      --sound wav:FILE: the sampled sound mixed into a WAV file (44.1 kHz stereo,
                      from the machine's time 0) written at exit, played nowhere;
                      --sound offline: a headless run's through the host's engines, rendered
                      to nowhere without an output device, the seconds rendered said at the end;
-                     --sound host: a headless run's played on the host's output as a windowed
-                     run's, its clock following real time (on Linux through PipeWire, its
-                     default source the microphone; silent when there is no PipeWire server)
+    \(soundHost)\
           --appleshare S  mount an AppleShare volume (repeatable): tcp:[user[:pass]@]host/Volume
                      (AFP over TCP) or atalk:[user[:pass]@]Server:AFPServer[@zone]/Volume
                      (over AppleTalk, which --appletalk must turn on)
           --file-answer P  answer the next open or save dialog with host path P,
                      without a panel (headless runs; repeatable, in order)
-          --appearance A  native (macOS window frames, the default in rootless windows);
-                     bw (the default otherwise); platinum (Mac OS 8's look, drawn
+    \(appearance)\
                      with no theme file: Mac OS 8's and 9's Finders' default); or a theme: a
                      Kaleidoscope scheme or Mac OS 8.5 theme file, an archive of
                      them (.sit etc., "archive.sit:Name" picks one), or the name
@@ -333,14 +632,12 @@ func usage() -> Never {
                      (pace:0 ends that); savepoint makes a save point at the next safe
                      point and goes on, restore goes back to the latest (the steps
                      after it then come as far after the savepoint step as they were
-                     after the restore step); in a
-                     window, wait:N is N/1000 ms
+    \(keysWindow)\
           --date D   the machine's clock starts at D (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS
                      local time, or seconds since 1970), not the host's date: a run
                      that reads the date, or seeds its random numbers with it,
                      repeats exactly; resumed, its date goes on from where it stopped
-          --hibernate-at K  after K instructions, run on to the program's event loop, save
-                     it (Application Support/Blue Box/Hibernated, or --hibernate-to FILE) and end;
+    \(hibernateAt)\
                      --then N goes on N more instead of ending, --snapshot-end FILE saves the end
           --savepoint-check  a restore step (--keys) compares the machine put back with
                      its save point and says how many places differ (none but pointers to
@@ -353,8 +650,7 @@ func usage() -> Never {
       bluebox snapshots delete <snapshot|program>... [--permanently]
       bluebox snapshots thumbnail <snapshot> <file.png>
           The hibernated snapshots kept (a resumed one stays until deleted; each
-          program keeps its newest 5, or its keep-snapshots setting), deleting
-          them: to the Trash, or at once with --permanently, and the picture of
+    \(snapshotsDelete)\
           the screen one was saved with
       bluebox hibernate-diff <snapshot> <snapshot> [N]
           Where two snapshots differ (up to N places)
@@ -370,12 +666,7 @@ func usage() -> Never {
           the AppleShare servers, LaserWriters and host printers to choose from,
           Save as PDF and its folder, the user name and AppleTalk on or off, kept
           as the default settings (printer, print-folder, user-name, appletalk).
-      bluebox airprint [info NAME | print NAME FILE.pdf]
-          The AirPrint printers the Chooser finds on the local network by Bonjour
-          (the first time, macOS asks for Local Network permission); info asks one
-          what it can do (IPP Get-Printer-Attributes); print sends it a PDF over
-          IPP, as the Chooser's AirPrint device does, without setting up a queue.
-          BLUEBOX_AIRPRINT_FAKE=FILE.json stands a list of printers in for Bonjour.
+    \(airprint)\
       bluebox ppd [file...]
           What PostScript Printer Description files say (LaserWriter 8's PPDs):
           the printer's names, paper sizes, resolutions and options; without a
@@ -392,11 +683,7 @@ func usage() -> Never {
           one --to names by process ID or creator): open or print documents, open,
           quit, or Do Script with TEXT; or any class and ID (eight characters, e.g.
           miscdosc) with text as the direct object or none.  Prints the reply's result.
-      bluebox send [--to PID|SIGNATURE] --script SOURCE
-          Run an AppleScript on the host whose events go to the running classic
-          application as its bundle passes them on, without installing it: `tell current
-          application` is the program, and terms are written as raw codes, e.g.
-          'tell current application to «event coregetd» «class cwor» 1 of «class docu» 1'.
+    \(sendScript)\
       bluebox quit-all
           Ask every running classic program (with this home folder) to quit, as the
           Finder's Shut Down did: each its Quit event or its own Quit command, so it
@@ -406,67 +693,39 @@ func usage() -> Never {
           .zip or disk image (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg, DiskCopy
           4.2, NDIF, raw HFS) files to the library as AppleDouble.  Archives need
           unar (The Unarchiver); a disk image's files are copied out of it.
-      bluebox install <app-or-archive> [--app name] [--to folder] [--name N] [--force] [--background]
-                [--launch-for-terms] [--pretranslate] [--standalone [--bundle-id ID] [--as-image] [--sign identity]
-                [--notarize profile]]
-          Make a macOS application bundle for a classic application (default folder
-          ~/Applications/Blue Box) with its Finder icon; documents dropped on it open
-          in the application; --name gives the bundle another name than the program's.
-          --background: one that runs in the background (see
-          run --background) and carries its own copy of Blue Box and of the program's
-          folder, so it can be moved to /Applications and opened at login; for a desk
-          accessory file such as the Talking Moose.  The bundle's scripting dictionary
-          is made from the program's 'aete' (its empty standard suites filled in), or
-          from what the running program answers to Get AETE when its 'scsz' asks for
-          that (or with --launch-for-terms); every Apple Event it gets goes to the program.
-          --pretranslate: the program's code translated ahead of its first run as well
-          (bluebox pretranslate).
-          --native PROGRAM [--resources F] [--signature CODE] [--no-register]: a bundle
-          for a native SDK program (docs/SDK.md): documents dropped on it and every
-          Apple Event it gets (AppleScript, osascript) go to the program's handlers;
-          its dictionary is made from the 'aete' in F; --no-register leaves Launch
-          Services to find it when it is first opened.
-          --standalone: a bundle that stands alone, as bluebox export makes (below):
-          Blue Box, the program with its folder and its settings inside, so it can
-          be moved or copied to another Mac without Blue Box; what the program
-          writes (its System Folder, preferences, documents, snapshots) goes to
-          ~/Library/Application Support/<bundle id>.  Signed ad hoc unless --sign.
-          --as-image: with it, the program's folder is one disk image (see export).
+    \(install)\
       bluebox pretranslate <app-or-archive> [run options]
           Translate the program's code into the JIT's cache ahead of its first run, as a
           run would (the same settings and run options: --68k, --cpu, --jit-cache ...):
           PowerPC fragments from their entry points, exports and transition vectors, 68k
           segments from their jump table entries, and code resources; then each block's
           branch targets.  The cache finds blocks by their code, wherever it loads.
-      bluebox sdef <app-or-archive> [--app name] [--launch]
-          Print the scripting definition (sdef) bluebox install gives the program's bundle.
-    \(exportUsage())
+    \(sdefExport)\
       bluebox set <app>|--default [depth 1|2|4|8|16|32|default]
                 [cpu 68000|68020|68030|68040|ppc|default] [powerpc g3|g4|default]
                 [rave-engine ati|standard|default] [system V|default] [carbonlib V|default]
-                [quicktime V|default] [camera on|off|default]
+    \(setCamera)\
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default] [translate-documents on|off|default]
                 [power-mac on|off|default] [native-dialogs on|off|default]
                 [fpu none|68881|68882|68040|default]
-                [addressing 24|32|default] [timing fast|accurate|default] [scale 1|1.5|2|3|default]
-                [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
+    \(setAppearance)\
                 [keep-snapshots N|default] [keep-save-points N|default]
-                [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default]
+    \(setAppleTalk)\
                 [appletalk-zone Z|default]
                 [modem-port S|default] [printer-port S|default] [print-folder F|panel|default]
-                [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default]
+    \(setPrinter)\
                 [print-driver own|blue-box|default] [user-name NAME|default]
                 [appleshare S|none|default] [display rootless|screen|default]
                 [screen WxH|display|default] [jit on|off|default]
-                [debugger menu|stop|off|default]
+    \(setDebugger)\
                 [real-name|email|organization|mail-account|smtp-host|news-host|
                  home-page|search-page TEXT|default]
                 [http-proxy|ftp-proxy|gopher-proxy|socks HOST:PORT|none|default]
                 [no-proxy DOMAIN,...|default] [passive-ftp on|off|default]
                 [--library dir]
           Remember settings for an application (by file name), used by every run,
-          including installed bundles: e.g. bluebox set "Star Chaos" depth 8 for a
+    \(setBundles)\
           game that wants 256 colours, cpu 68020 for one that misbehaves on a
           68040, cpu 68000 for one written for a Mac Plus or SE (with timing accurate
           if it times itself by the Plus's speed), or cpu 68040 for
@@ -483,18 +742,7 @@ func usage() -> Never {
           older one than 1.6; quicktime 2.5 (1.0 to 4.1.2) the QuickTime version,
           for a program whose check refuses Blue Box's 4.1.2.  A program that
           refuses its version names the setting to try when it stops.
-          screen 1024x768 gives a program a period screen of that size rather than
-          the display's: rootless, its windows are placed under the menu bar as
-          usual; when it takes the whole screen, the screen is scaled up to fit the
-          display, with black around it (on a large display a game redrawing the
-          whole screen draws far faster).  A program that takes the whole screen
-          for the first time gets screen 1024x768 with its display setting (from
-          its next run), on a display larger than that, unless a screen is set;
-          screen display keeps the display's size, default forgets it.
-          debugger menu shows the Debug menu (MacsBug: Control-Option-Command-D
-          breaks in) in the program's application menu even without the developer
-          tools (with them it is there unless off); stop also opens it at the
-          program's own Debugger and DebugStr calls.
+    \(setScreen)\
           translate-documents off gives a program that opens any kind of document
           each one as it is rather than translated first by Easy Open's
           translators (DataViz FileView has it off unless set otherwise).
@@ -530,16 +778,7 @@ func usage() -> Never {
           to review and submit there; nothing is sent by Blue Box.  Only the program's
           identity, its machine options and what you write go in: no file paths, user
           or host names, or machine identifiers.
-      bluebox shell
-          Open the Blue Box shell: the library's applications to launch, with their
-          settings and the defaults for every application; drop archives on its
-          window (or its Dock icon) to import them.
-      bluebox browser [folder]
-          Open the Blue Box Browser on the folder (the library by default): a window like
-          the macOS Finder's for the library, Macintosh HD and your own files, which keeps
-          classic files' resource forks, Finder information, labels and comments as it
-          copies, moves, renames and trashes them, opens classic programs and documents
-          in Blue Box and host files with macOS, and drags files in and out.
+    \(shellBrowser)\
       bluebox apps [--library dir]
           List the applications in the library and those installed on the classic
           Mac's disk (\(defaultDisk())).  run and install take
@@ -577,8 +816,7 @@ func usage() -> Never {
       The library defaults to \(defaultLibrary())
       (override with BLUEBOX_LIBRARY or --library).
 
-    """)
-    exit(2)
+    """
 }
 
 /// A String from a NUL-terminated C buffer.
@@ -2874,6 +3112,8 @@ package func blueboxMain() -> Never {
     case "sdef": sdefCommand(rest)
     case "export": exportCommand(rest)
     case "make-iconset": makeIconsetCommand(rest)
+    #else
+    case "install": installCommand(rest) // a desktop launcher (DesktopInstall.swift)
     #endif
     default: usage()
     }

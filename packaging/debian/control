@@ -73,6 +73,7 @@ Description: classic Mac OS Toolbox environment
  .
  Recommended: PipeWire for sound, FluidSynth and a General MIDI SoundFont
  for QuickTime's music and the MIDI Manager, speech-dispatcher for the
- Speech Manager's voices, the URW fonts for printing and unar for StuffIt
- and the other archives. Suggested: libvlc for the QuickTime codecs Blue Box has
- none of its own for, and cups-client for the Chooser's host printers.
+ Speech Manager's voices, the URW fonts for printing and unar for StuffIt,
+ Compact Pro, BinHex and the other archives. Suggested: libvlc for the
+ QuickTime codecs Blue Box has none of its own for, and cups-client for
+ the Chooser's host printers.

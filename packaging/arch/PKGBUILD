@@ -54,7 +54,7 @@ optdepends=(
 	"speech-dispatcher: the Speech Manager's voices (libspeechd.so.2, opened when a program speaks)"
 	'espeak-ng: a synthesizer for speech-dispatcher'
 	'gsfonts: the URW clones of the LaserWriter 35 fonts (Times, Helvetica...) for printing'
-	'unarchiver: StuffIt, Compact Pro and other archives (unar)'
+	'unarchiver: StuffIt, Compact Pro, BinHex and other archives (unar)'
 	'vlc: QuickTime codecs Blue Box has none of its own for (libvlc)'
 	"cups: the Chooser's host printers (lp, lpstat)"
 )

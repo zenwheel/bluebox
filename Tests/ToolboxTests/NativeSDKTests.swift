@@ -13,6 +13,10 @@ import Toolbox
 extension BlueBox {
     @Suite struct NativeSDK {
         func passes(_ result: UnsafePointer<CChar>?) -> Bool {
+            // BBRun gives its program a 640x480 screen, which stays the
+            // size machines boot with: the size the other tests boot with
+            // again (a window test after it was cut off at 480).
+            machine_set_screen(1024, 768)
             if let result { Issue.record(Comment(rawValue: String(cString: result))) }
             return result == nil
         }

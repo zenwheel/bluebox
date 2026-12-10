@@ -205,7 +205,7 @@ func classify(_ path: String) -> InputKind {
 
 // MARK: - Extraction
 
-private func findUnar() -> String? {
+func findUnar() -> String? {
     // Blue Box.app carries its own beside the program (scripts/make-app.sh).
     var dirs: [String] = []
     if let me = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().path {
@@ -228,9 +228,15 @@ private func unar(_ archive: String, into dest: String) throws -> String? {
     guard let tool = findUnar() else { throw IngestError.unarMissing }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: tool)
-    // -k hidden: forks as "._" AppleDouble; -nq: no quarantine attributes;
+    // -k hidden: forks as "._" AppleDouble; -nq: no quarantine attributes
+    // (macOS's unar only: Linux's has no quarantine and refuses the option);
     // -D: no extra containing folder (dest is already one); -f: overwrite.
-    p.arguments = ["-q", "-nq", "-k", "hidden", "-D", "-f", "-o", dest, archive]
+    #if os(macOS)
+    let noQuarantine = ["-nq"]
+    #else
+    let noQuarantine: [String] = []
+    #endif
+    p.arguments = ["-q"] + noQuarantine + ["-k", "hidden", "-D", "-f", "-o", dest, archive]
     var env = ProcessInfo.processInfo.environment
     env["COPYFILE_DISABLE"] = "1"
     p.environment = env

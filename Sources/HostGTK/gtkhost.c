@@ -1629,16 +1629,29 @@ static void *machine_thread(void *arg)
     return NULL;
 }
 
+/* The windows' Wayland app ID and X11 WM_CLASS: a launcher's own
+ * (BLUEBOX_APP_ID, which bluebox install's desktop entries set, so the
+ * dock shows the windows as that launcher's), else the program's name.
+ * Set before GTK starts, which reads it. */
+static void set_app_id(void)
+{
+    const char *id = getenv("BLUEBOX_APP_ID");
+    if (id && *id)
+        g_set_prgname(id);
+}
+
 bool gtkhost_available(void)
 {
     const char *x = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY");
     if (!(x && *x) && !(wl && *wl))
         return false;
+    set_app_id();
     return gtk_init_check();
 }
 
 int gtkhost_run(const gtkhost_options *o)
 {
+    set_app_id();
     if (!gtk_init_check()) {
         fprintf(stderr, "bluebox: GTK could not open the display\n");
         return 1;

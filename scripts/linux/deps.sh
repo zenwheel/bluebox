@@ -1,0 +1,133 @@
+#!/bin/sh
+# The Ubuntu packages Blue Box builds, tests and runs with on Linux, in one
+# list: scripts/linux/Dockerfile's image installs them with this script, and
+# so does the CI (.github/workflows/linux.yml) in swift:6.4.2-noble.  Run as
+# root in an Ubuntu 24.04 image that has Swift (swift:6.4.2-noble).
+#
+#   sh scripts/linux/deps.sh          everything below but the CI's own
+#   sh scripts/linux/deps.sh --ci     everything, and what the CI's checks
+#                                     want: python3 and LLVM's dwarfdump for
+#                                     scripts/state-map.py, desktop-file-utils
+#                                     and shared-mime-info for `bluebox install`
+#
+# (The packages' own builds take theirs from packaging/debian/control and
+# packaging/arch/PKGBUILD.)
+
+set -eu
+
+# The core's libraries, and Mesa (EGL, OpenGL and its llvmpipe software
+# renderer) for the 3D renderer (r3d_gl.c), which draws offscreen without a
+# display; libjpeg-turbo for QuickTime's JPEG (hostjpeg.c).
+core='
+	libegl-dev
+	libegl-mesa0
+	libgl1-mesa-dri
+	libicu-dev
+	libjpeg-turbo8-dev
+	libopengl-dev
+	libsqlite3-dev
+	zlib1g-dev
+'
+
+# The GTK host (HostGTK): GTK 4, and for trying it without a display, an X
+# server in memory (Xvfb) with a window manager (openbox), a Wayland
+# compositor without a display (weston's headless backend), xdotool to
+# drive them and xwd and ImageMagick for screenshots of them.
+gtk='
+	libgtk-4-dev
+	xvfb
+	xauth
+	x11-apps
+	xdotool
+	openbox
+	imagemagick
+	weston
+'
+
+# Sound (linuxsnd): PipeWire's headers for the host sound wrapper
+# (Sources/HostSound, which loads libpipewire when it runs), and a PipeWire
+# daemon, its session manager and pw-cat, so BLUEBOX_LINUX_SOUND=1 runs with
+# a sound server whose default sink plays to nowhere.
+sound='
+	libpipewire-0.3-dev
+	pipewire
+	pipewire-bin
+	wireplumber
+	dbus-daemon
+'
+
+# Speech (linuxspeech): speech-dispatcher, which the Speech Manager's
+# speechd backend opens at run time (libspeechd, LGPL, through dlopen;
+# nothing links it), with eSpeak NG as its synthesizer.  There is no sound
+# card: speech-dispatcher plays to ALSA's null device (below), so the tests
+# hear its index marks and ends and nothing else.
+speech='
+	speech-dispatcher
+	speech-dispatcher-espeak-ng
+	espeak-ng
+'
+
+# Printing (linuxprint): cairo draws the pages into PDF, fontconfig finds
+# the URW clones of the LaserWriter's 35 fonts (Helvetica is Nimbus Sans),
+# libcups sends jobs to the host's printers.  The tests also want a CUPS
+# server (a queue that writes a file, never a printer) and poppler's
+# pdftotext and pdfinfo, to read the PDFs back.
+print='
+	libcairo2-dev
+	libcups2-dev
+	fontconfig
+	fonts-urw-base35
+	cups
+	poppler-utils
+'
+
+# Music and MIDI (linuxmidi): FluidSynth, which HostSound opens at run time
+# (libfluidsynth, LGPL, through dlopen) as the General MIDI synthesizer of
+# QuickTime's music and the MIDI Manager, with the General MIDI SoundFont it
+# looks for (FluidR3_GM.sf2 in /usr/share/sounds/sf2); and ALSA's sequencer
+# library for the MIDI Manager's host ports (libasound, also opened at run
+# time; a container has no /dev/snd/seq, so no ports).
+music='
+	libfluidsynth-dev
+	fluid-soundfont-gm
+	libasound2-dev
+'
+
+# Archives: unar unpacks StuffIt, Compact Pro and BinHex for bluebox import
+# (Ingest.swift; ShellTests' ArchiveImport, skipped without it).
+archives='
+	unar
+'
+
+# The CI's checks: scripts/state-map.py (python3, and dwarfdump from LLVM,
+# put on the PATH by that name below; the toolchain's own LLVM has no
+# dwarfdump), and checking what `bluebox install` writes.
+ci='
+	python3
+	llvm-18
+	desktop-file-utils
+	shared-mime-info
+'
+
+all="$core $gtk $sound $speech $print $music $archives"
+case ${1:-} in
+--ci) all="$all $ci" ;;
+'') ;;
+*)
+	echo "usage: sh scripts/linux/deps.sh [--ci]" >&2
+	exit 2
+	;;
+esac
+
+apt-get update
+# shellcheck disable=SC2086 # the lists are words
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $all
+rm -rf /var/lib/apt/lists/*
+
+conf=/etc/speech-dispatcher/speechd.conf
+if [ -f "$conf" ] && ! grep -q '^AudioALSADevice "null"' "$conf"; then
+	printf '%s\n' 'AudioOutputMethod "alsa"' 'AudioALSADevice "null"' >>"$conf"
+fi
+if [ "${1:-}" = --ci ] && ! command -v dwarfdump >/dev/null 2>&1; then
+	ln -s /usr/lib/llvm-18/bin/llvm-dwarfdump /usr/local/bin/dwarfdump
+fi

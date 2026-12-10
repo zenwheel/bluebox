@@ -12,6 +12,9 @@
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
 #                                            `bluebox run` shows its GTK window (xrun.sh)
 #   sh scripts/linux/linux.sh state-map [--check]  Linux's state map, from the debug build
+#   sh scripts/linux/linux.sh ci [STEP...]   the CI's steps (scripts/linux/ci.sh: all, or
+#                                            build, build-tests, test, state-map) in a clean
+#                                            swift:6.4.2-noble, as GitHub runs them
 #
 # The repository is mounted read-only at /src; the build products are kept
 # in a Docker volume (one per checkout, named from its path), never in the
@@ -27,6 +30,13 @@
 # BLUEBOX_LINUX_JOBS (default 4) is how many compile jobs run at once;
 # more want more memory than Docker Desktop's default 8 GB.
 #
+# BLUEBOX_LINUX_PLATFORM (e.g. linux/amd64) runs `ci` for another processor,
+# emulated, in a volume of its own, which `state-map` then reads: each
+# processor has its own state map.
+#
+#   BLUEBOX_LINUX_PLATFORM=linux/amd64 sh scripts/linux/linux.sh ci build-tests
+#   BLUEBOX_LINUX_PLATFORM=linux/amd64 sh scripts/linux/linux.sh state-map
+#
 # Docker is found on the PATH, else in ~/.docker/bin (Docker Desktop);
 # DOCKER names another one.
 #
@@ -40,7 +50,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 image=${BLUEBOX_LINUX_IMAGE:-bluebox-linux:6.4.2}
 sum=$(printf '%s' "$repo" | cksum | cut -d ' ' -f 1)
-volume=${BLUEBOX_LINUX_VOLUME:-bluebox-linux-build-$sum}
+platform=${BLUEBOX_LINUX_PLATFORM:-}
+volume=${BLUEBOX_LINUX_VOLUME:-bluebox-linux-build-$sum${platform:+-${platform##*/}}}
 corpus=${BLUEBOX_CORPUS:-$HOME/VAM/corpus}
 scratch=${BLUEBOX_LINUX_SCRATCH:-$(pwd)}
 jobs=${BLUEBOX_LINUX_JOBS:-4}
@@ -97,6 +108,18 @@ all)
 	swift_in build --build-tests
 	swift_in test "$@"
 	;;
+ci)
+	# The CI's steps (.github/workflows/linux.yml) as it runs them: Swift's
+	# own image, deps.sh --ci's packages put in, then ci.sh's steps (all of
+	# them, or those named), the build in the volume.
+	# shellcheck disable=SC2016 # the script is the container's
+	"$DOCKER" run --rm -i ${platform:+--platform "$platform"} \
+		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
+		-e BLUEBOX_SCRATCH=/build -e BLUEBOX_LINUX_JOBS="$jobs" \
+		swift:6.4.2-noble sh -c 'sh scripts/linux/deps.sh --ci >/tmp/deps.log 2>&1 || { cat /tmp/deps.log; exit 1; }
+		[ $# -gt 0 ] || set -- all
+		for step do sh scripts/linux/ci.sh "$step" || exit; done' ci "$@"
+	;;
 cups-test)
 	# The printing tests with a CUPS server in the container whose one
 	# queue writes a file, never a printer (cups-test.sh); no network.
@@ -140,7 +163,7 @@ state-map)
 	# Hibernation: the C targets' ELF objects of the debug build
 	# (after build-tests or test), copied out of the volume, read on this
 	# host by scripts/state-map.py, which makes (or with --check checks)
-	# Sources/Toolbox/statemap_linux_gen.c from them.  It wants python3,
+	# Sources/Toolbox/statemap_linux_<processor>_gen.c from them.  It wants python3,
 	# dwarfdump and objdump on this host (Xcode's, or LLVM's).
 	out=${TMPDIR:-/tmp}/bluebox-linux-statemap
 	rm -rf "$out"
@@ -152,7 +175,7 @@ state-map)
 	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
 	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|shell|run ARGS|gui ARGS|state-map [--check]]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
 	exit 2
 	;;
 esac

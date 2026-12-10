@@ -321,83 +321,88 @@ static int32_t sad_ioctl(uint32_t cmd, gaddr info)
  * changes what this run's programs see, never the host. ---- */
 
 enum { ND_GET = 0x6300, ND_SET = 0x6301 };
+#define ND_PARAMS(X) \
+    X("ip_forwarding", "net.inet.ip.forwarding", 0) \
+    X("ip_def_ttl", "net.inet.ip.ttl", 64) \
+    X("ip_forward_directed_broadcasts", NULL, 1) \
+    X("ip_forward_src_routed", NULL, 1) \
+    X("ip_respond_to_echo_broadcast", NULL, 1) \
+    X("ip_respond_to_address_mask_broadcast", NULL, 0) \
+    X("ip_respond_to_timestamp", NULL, 0) \
+    X("ip_respond_to_timestamp_broadcast", NULL, 0) \
+    X("ip_send_redirects", "net.inet.ip.redirect", 1) \
+    X("ip_send_source_quench", NULL, 1) \
+    X("ip_ignore_redirect", NULL, 0) \
+    X("ip_path_mtu_discovery", NULL, 1) \
+    X("ip_icmp_return_data_bytes", NULL, 64) \
+    X("ip_broadcast_ttl", NULL, 1) \
+    X("ip_ire_cleanup_interval", NULL, 30000) \
+    X("ip_ire_flush_interval", NULL, 1200000) \
+    X("ip_ire_redirect_interval", NULL, 60000) \
+    X("ip_ire_pathmtu_interval", NULL, 600000) \
+    X("ip_strict_dst_multihoming", NULL, 0) \
+    X("ip_wroff_extra", NULL, 32) \
+    X("ip_debug", NULL, 0) \
+    X("tcp_close_wait_interval", NULL, 240000) \
+    X("tcp_close_wait_rtt_multiplier", NULL, 3) \
+    X("tcp_conn_grace_period", NULL, 0) \
+    X("tcp_conn_request_max", "kern.ipc.somaxconn", 32) \
+    X("tcp_deferred_ack_interval", NULL, 50) \
+    X("tcp_dupack_fast_retransmit", NULL, 3) \
+    X("tcp_ignore_path_mtu", NULL, 0) \
+    X("tcp_ip_abort_cinterval", NULL, 180000) \
+    X("tcp_ip_abort_interval", NULL, 480000) \
+    X("tcp_ip_notify_cinterval", NULL, 10000) \
+    X("tcp_ip_notify_interval", NULL, 10000) \
+    X("tcp_ip_ttl", "net.inet.ip.ttl", 64) \
+    X("tcp_keepalive_detached_interval", NULL, 7200000) \
+    X("tcp_keepalive_interval", "net.inet.tcp.keepidle", 7200000) \
+    X("tcp_keepalives_kill", NULL, 1) \
+    X("tcp_smallest_nonpriv_port", NULL, 1024) \
+    X("tcp_smallest_anon_port", "net.inet.ip.portrange.first", 49152) \
+    X("tcp_largest_anon_port", "net.inet.ip.portrange.last", 65535) \
+    X("tcp_mss_def", "net.inet.tcp.mssdflt", 536) \
+    X("tcp_mss_max", NULL, 65495) \
+    X("tcp_mss_min", "net.inet.tcp.minmss", 1) \
+    X("tcp_naglim_def", NULL, 65535) \
+    X("tcp_rcv_push_wait", NULL, 16) \
+    X("tcp_rexmit_interval_initial", NULL, 3000) \
+    X("tcp_rexmit_interval_max", NULL, 60000) \
+    X("tcp_rexmit_interval_min", NULL, 200) \
+    X("tcp_rwin_credit_pct", NULL, 50) \
+    X("tcp_rwin_mss_multiplier", NULL, 4) \
+    X("tcp_snd_lowat_fraction", NULL, 0) \
+    X("tcp_send_lowat_fraction", NULL, 0) \
+    X("tcp_sth_rcv_hiwat", "net.inet.tcp.recvspace", 8192) \
+    X("tcp_sth_rcv_lowat", NULL, 0) \
+    X("tcp_syn_rcvd_max", NULL, 64) \
+    X("tcp_text_in_resets", NULL, 1) \
+    X("tcp_wroff_xtra", NULL, 32) \
+    X("tcp_xmit_hiwat", "net.inet.tcp.sendspace", 8192) \
+    X("tcp_recv_hiwat", "net.inet.tcp.recvspace", 8192) \
+    X("udp_smallest_nonpriv_port", NULL, 1024) \
+    X("udp_smallest_anon_port", "net.inet.ip.portrange.first", 49152) \
+    X("udp_largest_anon_port", "net.inet.ip.portrange.last", 65535) \
+    X("udp_def_ttl", "net.inet.ip.ttl", 64) \
+    X("udp_do_checksum", "net.inet.udp.checksum", 1) \
+    X("udp_xmit_hiwat", "net.inet.udp.maxdgram", 8192) \
+    X("udp_recv_hiwat", "net.inet.udp.recvspace", 8192) \
+    X("udp_wroff_extra", NULL, 32) \
+    X("arp_cleanup_interval", NULL, 300000) \
+    X("arp_publish_count", NULL, 3) \
+    X("arp_publish_interval", NULL, 2000) \
+    X("arp_debug", NULL, 0)
+#define ND_ENTRY(name, sysctl, value) { name, sysctl, value, false },
+#define ND_DEFAULT(name, sysctl, value) value,
 static struct {
     const char *name;
     const char *sysctl; /* the host's, or NULL */
     int32_t value;      /* the default */
     bool set;
-} nd_params[] = {
-    { "ip_forwarding", "net.inet.ip.forwarding", 0, false },
-    { "ip_def_ttl", "net.inet.ip.ttl", 64, false },
-    { "ip_forward_directed_broadcasts", NULL, 1, false },
-    { "ip_forward_src_routed", NULL, 1, false },
-    { "ip_respond_to_echo_broadcast", NULL, 1, false },
-    { "ip_respond_to_address_mask_broadcast", NULL, 0, false },
-    { "ip_respond_to_timestamp", NULL, 0, false },
-    { "ip_respond_to_timestamp_broadcast", NULL, 0, false },
-    { "ip_send_redirects", "net.inet.ip.redirect", 1, false },
-    { "ip_send_source_quench", NULL, 1, false },
-    { "ip_ignore_redirect", NULL, 0, false },
-    { "ip_path_mtu_discovery", NULL, 1, false },
-    { "ip_icmp_return_data_bytes", NULL, 64, false },
-    { "ip_broadcast_ttl", NULL, 1, false },
-    { "ip_ire_cleanup_interval", NULL, 30000, false },
-    { "ip_ire_flush_interval", NULL, 1200000, false },
-    { "ip_ire_redirect_interval", NULL, 60000, false },
-    { "ip_ire_pathmtu_interval", NULL, 600000, false },
-    { "ip_strict_dst_multihoming", NULL, 0, false },
-    { "ip_wroff_extra", NULL, 32, false },
-    { "ip_debug", NULL, 0, false },
-    { "tcp_close_wait_interval", NULL, 240000, false },
-    { "tcp_close_wait_rtt_multiplier", NULL, 3, false },
-    { "tcp_conn_grace_period", NULL, 0, false },
-    { "tcp_conn_request_max", "kern.ipc.somaxconn", 32, false },
-    { "tcp_deferred_ack_interval", NULL, 50, false },
-    { "tcp_dupack_fast_retransmit", NULL, 3, false },
-    { "tcp_ignore_path_mtu", NULL, 0, false },
-    { "tcp_ip_abort_cinterval", NULL, 180000, false },
-    { "tcp_ip_abort_interval", NULL, 480000, false },
-    { "tcp_ip_notify_cinterval", NULL, 10000, false },
-    { "tcp_ip_notify_interval", NULL, 10000, false },
-    { "tcp_ip_ttl", "net.inet.ip.ttl", 64, false },
-    { "tcp_keepalive_detached_interval", NULL, 7200000, false },
-    { "tcp_keepalive_interval", "net.inet.tcp.keepidle", 7200000, false },
-    { "tcp_keepalives_kill", NULL, 1, false },
-    { "tcp_smallest_nonpriv_port", NULL, 1024, false },
-    { "tcp_smallest_anon_port", "net.inet.ip.portrange.first", 49152, false },
-    { "tcp_largest_anon_port", "net.inet.ip.portrange.last", 65535, false },
-    { "tcp_mss_def", "net.inet.tcp.mssdflt", 536, false },
-    { "tcp_mss_max", NULL, 65495, false },
-    { "tcp_mss_min", "net.inet.tcp.minmss", 1, false },
-    { "tcp_naglim_def", NULL, 65535, false },
-    { "tcp_rcv_push_wait", NULL, 16, false },
-    { "tcp_rexmit_interval_initial", NULL, 3000, false },
-    { "tcp_rexmit_interval_max", NULL, 60000, false },
-    { "tcp_rexmit_interval_min", NULL, 200, false },
-    { "tcp_rwin_credit_pct", NULL, 50, false },
-    { "tcp_rwin_mss_multiplier", NULL, 4, false },
-    { "tcp_snd_lowat_fraction", NULL, 0, false },
-    { "tcp_send_lowat_fraction", NULL, 0, false },
-    { "tcp_sth_rcv_hiwat", "net.inet.tcp.recvspace", 8192, false },
-    { "tcp_sth_rcv_lowat", NULL, 0, false },
-    { "tcp_syn_rcvd_max", NULL, 64, false },
-    { "tcp_text_in_resets", NULL, 1, false },
-    { "tcp_wroff_xtra", NULL, 32, false },
-    { "tcp_xmit_hiwat", "net.inet.tcp.sendspace", 8192, false },
-    { "tcp_recv_hiwat", "net.inet.tcp.recvspace", 8192, false },
-    { "udp_smallest_nonpriv_port", NULL, 1024, false },
-    { "udp_smallest_anon_port", "net.inet.ip.portrange.first", 49152, false },
-    { "udp_largest_anon_port", "net.inet.ip.portrange.last", 65535, false },
-    { "udp_def_ttl", "net.inet.ip.ttl", 64, false },
-    { "udp_do_checksum", "net.inet.udp.checksum", 1, false },
-    { "udp_xmit_hiwat", "net.inet.udp.maxdgram", 8192, false },
-    { "udp_recv_hiwat", "net.inet.udp.recvspace", 8192, false },
-    { "udp_wroff_extra", NULL, 32, false },
-    { "arp_cleanup_interval", NULL, 300000, false },
-    { "arp_publish_count", NULL, 3, false },
-    { "arp_publish_interval", NULL, 2000, false },
-    { "arp_debug", NULL, 0, false },
-};
+} nd_params[] = { ND_PARAMS(ND_ENTRY) };
+/* The values a run starts with (ot_streams_reset puts them back: Linux
+ * has no sysctl to read them from again). */
+static const int32_t nd_defaults[] = { ND_PARAMS(ND_DEFAULT) };
 
 static int32_t nd_value(int i)
 {
@@ -2935,8 +2940,10 @@ void ot_streams_reset(void)
     memset(sms, 0, sizeof sms);
     memset(autopush, 0, sizeof autopush);
     memset(otap, 0, sizeof otap);
-    for (size_t i = 0; i < sizeof nd_params / sizeof nd_params[0]; i++)
+    for (size_t i = 0; i < sizeof nd_params / sizeof nd_params[0]; i++) {
+        nd_params[i].value = nd_defaults[i];
         nd_params[i].set = false;
+    }
 }
 
 /* ---- The rest of OTNativeClientLib ---- */

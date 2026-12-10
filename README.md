@@ -88,11 +88,12 @@ and `Generators/defs/`.
 On Linux the core, the command line, headless runs and the GTK 4 host
 build. The simplest way to build and test is in a
 container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
-24.04 with ICU, SQLite, zlib, Mesa, libjpeg, GTK 4, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
+24.04 with the packages `scripts/linux/deps.sh` lists: ICU, SQLite, zlib, Mesa, libjpeg, GTK 4, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
 the Linux build without touching the macOS one:
 
 ```sh
 sh scripts/linux/linux.sh all           # the image, then build, build --build-tests and test
+sh scripts/linux/linux.sh ci            # what GitHub's CI runs, in a clean swift:6.4.2-noble
 sh scripts/linux/linux.sh build         # swift build -c release
 sh scripts/linux/linux.sh test --filter MemoryTests
 sh scripts/linux/linux.sh shell         # a shell in the container, the repository at /src
@@ -102,20 +103,36 @@ sh scripts/linux/linux.sh cups-test     # the printing tests, with a CUPS server
 The repository is mounted read-only and the build is kept in a Docker
 volume, never in `.build` (`BLUEBOX_LINUX_JOBS`, 4 by default, is how many
 compile at once: Docker Desktop's 8 GB machine runs out of memory at 20).
+
+GitHub Actions runs the same on every push and pull request
+(`.github/workflows/linux.yml`), on x86_64 and arm64 runners, in
+`swift:6.4.2-noble` with `deps.sh --ci`'s packages: the release build and
+the tests' build, failing on any warning, `swift test`, and the state map's
+check (`scripts/linux/ci.sh` has the steps; `linux.sh ci [STEP...]` runs
+them here). Pushes to main, tags and runs started by hand also build the
+Arch and Debian packages (`package.sh arch`, `deb`, `repo`, `test-arch`,
+`test-deb`) and keep them as the run's artifacts. Tests that need the
+corpus skip themselves without it.
 On Linux the tests that need macOS frameworks are skipped; PLAN.md's M12
 has what else fails there and why. Hibernating and save points work on
 Linux as on macOS (the ELF binary's state sections, symbols and build ID
 read in place of Mach-O's); a snapshot resumes in a Linux build, not a
-macOS one, and the other way round. Linux has a state map of its own
-(`Sources/Toolbox/statemap_linux_gen.c`): after changing saved state,
-make it again from the Linux debug build, on the Mac:
+macOS one, and the other way round. Linux has state maps of its own,
+one per processor (`Sources/Toolbox/statemap_linux_aarch64_gen.c` and
+`statemap_linux_x86_64_gen.c`: char's sign and pthread_mutex_t's size
+differ between them): after changing saved state, make both again from
+Linux debug builds, on the Mac (x86_64's emulated: put
+`BLUEBOX_LINUX_PLATFORM=linux/amd64` before `linux.sh ci build-tests` and
+`linux.sh state-map`):
 
 ```sh
 sh scripts/linux/linux.sh build-tests && sh scripts/linux/linux.sh state-map   # or state-map --check
 ```
 
 `run` runs the Linux
-`bluebox` with no network, the folder it is started in mounted at
+`bluebox` (with no arguments it lists the commands and options Linux has:
+not the shell, the Browser, `export`, `sdef`, AirPrint, bridged AppleTalk
+or AppleScript, and `install` as the desktop launcher below) with no network, the folder it is started in mounted at
 `/scratch` (also the program's HOME) and the corpus, if any, read-only at
 `/corpus`:
 
@@ -187,7 +204,7 @@ sh scripts/linux/linux.sh run run /scratch/SimpleText --headless --speech speech
 
 These are optional and found at run time:
 
-- **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`) imports StuffIt, Compact Pro and other archives. MacBinary, BinHex and disk images need nothing extra.
+- **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`; on Linux the `unar` package, Arch's `unarchiver`) imports StuffIt, Compact Pro, BinHex and other archives. MacBinary and disk images need nothing extra.
 - **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Indeo and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B, Sorenson Video 1 and 3, and their sounds (QDesign Music 1 and 2 among them) need nothing extra.
 
 #### Cleaning
@@ -889,6 +906,29 @@ the Dock and the menu bar, open a document dropped on its icon, and keep
 what the program saves (preferences, saved files) across quitting and
 opening again. Its files are in `~/Library/Application Support/<bundle id>`
 (the id is printed by `bluebox export`); delete that folder to start fresh.
+
+#### On Linux: a desktop launcher
+
+On Linux `bluebox install` makes the program one of the desktop's
+applications instead, in the XDG data folder (`$XDG_DATA_HOME`, by default
+`~/.local/share`; `--to` another): a desktop entry
+`applications/local.bluebox.<name>.desktop` that runs `bluebox run` with the
+program (and the files opened with it), its Finder icon as PNGs in
+`icons/hicolor` (16 and 32 pixels as drawn, 48 to 256 blown up by whole
+pixels), and its document types as MIME types in `mime/packages`, each with
+its document icon; then `update-desktop-database`, `update-mime-database`
+and `gtk-update-icon-cache`, where the host has them. A classic document's
+type is in its `._` sidecar, which the desktop doesn't read, so the
+program's types are its own (`application/x-bluebox-<creator>-<type>`), and
+the launcher also takes the host's types for the ones it has: a program
+whose documents are `TEXT` is offered for text files. Its windows carry the
+launcher's ID, so the dock shows them under its icon. `--name` and `--force`
+work as on macOS; `--remove` takes it all away again:
+
+```sh
+bluebox install SimpleText              # ~/.local/share/applications/local.bluebox.simpletext.desktop
+bluebox install --remove SimpleText
+```
 
 ## The classic Mac
 
@@ -2617,9 +2657,9 @@ The things a user might expect that aren't there yet, one line each;
   speech through speech-dispatcher, printing to PDF and CUPS (GTK's
   print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
   JPEG through libjpeg, music (QuickTime's General MIDI and the MIDI
-  Manager) on FluidSynth and the ALSA sequencer, and hibernation; no shell
-  or `install` or game controllers yet, and rootless windows are not
-  resized from the desktop (M12). Snapshots
+  Manager) on FluidSynth and the ALSA sequencer, hibernation and `install`
+  (a desktop launcher); no shell or game controllers yet, and rootless
+  windows are not resized from the desktop (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is

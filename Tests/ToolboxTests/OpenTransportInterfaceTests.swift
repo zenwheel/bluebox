@@ -559,9 +559,13 @@ extension BlueBox {
             _ = bind(arper, 0x0806)
             #expect(arp(arper, from: mac, me, for: router) == mac)
             // ARP's cache gives the host's interface the station address the run answers with on the port.
+            // (The host's own neighbours on that interface follow with their
+            // addresses: a container's gateway, once anything has used the
+            // network.)
             let arpd = open("arp")
-            for line in report(arpd, "arp_cache_report").split(separator: "\n") where line.hasPrefix("enet0 ") {
-                #expect(line.contains(" 02:bb:"), "\(line)")
+            let enet0 = report(arpd, "arp_cache_report").split(separator: "\n").filter { $0.hasPrefix("enet0 ") }
+            if let own = enet0.first {
+                #expect(own.contains(" 02:bb:"), "\(own)")
             }
             ot("OTStreamClose", arpd)
 

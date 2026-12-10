@@ -543,7 +543,8 @@ extension BlueBox {
         /// run lets it run the routine many times (translated), then changes
         /// its moveq #1 to moveq #2, and the other run, looking at the heap
         /// again (its next Gestalt), runs the new code and quits.
-        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"),
+              .enabled(if: cpu_jit_available(), "the JIT is arm64's only"))
         func sharedSystemHeapCodeChangedByAnotherRun() throws {
             let dir = launchTestApp()
             let (folder, done) = privateRunsFolder()

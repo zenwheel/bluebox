@@ -1304,6 +1304,51 @@ static void ot_GetProtAddress(ppc_cpu *c)
 
 /* ---- Datagrams: TUnitData is addr, opt, udata (TNetbufs) ---- */
 
+#ifdef __linux__
+/* Linux's ICMP datagram socket puts its own port in an echo's identifier
+ * and gives back a reply's ICMP without the IP header.  Bound to the
+ * program's identifier before its first echo, the replies keep it. */
+static void icmp_bind_ident(int fd, const uint8_t *icmp, uint32_t n)
+{
+    struct sockaddr_in sa;
+    socklen_t len = sizeof sa;
+    if (n < 8 || icmp[0] != 8 || getsockname(fd, (struct sockaddr *)&sa, &len) != 0 || sa.sin_port)
+        return;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    memcpy(&sa.sin_port, icmp + 4, 2);
+    (void)bind(fd, (struct sockaddr *)&sa, sizeof sa); /* in use: the host's identifier, then */
+}
+
+/* The IP header Open Transport's raw IP gave before a datagram (buf holds
+ * r bytes of ICMP, room for cap), as macOS's socket gives it; the new length. */
+static ssize_t icmp_add_ip_header(int fd, uint8_t *buf, ssize_t r, size_t cap, const struct sockaddr_in *from)
+{
+    if (cap < 20)
+        return r;
+    size_t keep = (size_t)r + 20 <= cap ? (size_t)r : cap - 20;
+    memmove(buf + 20, buf, keep);
+    struct sockaddr_in me;
+    socklen_t len = sizeof me;
+    uint32_t dst = from->sin_addr.s_addr;
+    if (getsockname(fd, (struct sockaddr *)&me, &len) == 0 && me.sin_addr.s_addr)
+        dst = me.sin_addr.s_addr;
+    uint16_t total = (uint16_t)(keep + 20);
+    uint8_t h[20] = { 0x45, 0, (uint8_t)(total >> 8), (uint8_t)total, 0, 0, 0, 0, 64, IPPROTO_ICMP };
+    memcpy(h + 12, &from->sin_addr.s_addr, 4);
+    memcpy(h + 16, &dst, 4);
+    uint32_t sum = 0;
+    for (int i = 0; i < 20; i += 2)
+        sum += (uint32_t)(h[i] << 8 | h[i + 1]);
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    h[10] = (uint8_t)(~sum >> 8);
+    h[11] = (uint8_t)~sum;
+    memcpy(buf, h, 20);
+    return (ssize_t)total;
+}
+#endif
+
 static void ot_SndUData(ppc_cpu *c)
 {
     ENDPOINT(p, ota_SndUData);
@@ -1319,6 +1364,10 @@ static void ot_SndUData(ppc_cpu *c)
     int proto = ot_raw_proto(p);
     if (proto >= 0)
         sa.sin_port = 0;
+#ifdef __linux__
+    if (proto == IPPROTO_ICMP)
+        icmp_bind_ident(p->fd, data, n);
+#endif
     ssize_t r = sendto(p->fd, data, n, 0, (struct sockaddr *)&sa, sizeof sa);
     if (r >= 0 && proto >= 0)
         ot_mib_raw(true, (uint8_t)proto, ntohl(sa.sin_addr.s_addr), data, (uint32_t)r);
@@ -1345,6 +1394,10 @@ static void ot_RcvUData(ppc_cpu *c)
         if (r >= 0) {
             int proto = ot_raw_proto(p);
             uint8_t *ipb = nocopy ? nocopy_bytes : gptr(rd32(ud + 32));
+#ifdef __linux__
+            if (proto == IPPROTO_ICMP)
+                r = icmp_add_ip_header(p->fd, ipb, r, nocopy ? sizeof nocopy_bytes : rd32(ud + 24), &sa);
+#endif
             if (proto >= 0 && r >= 20) {
 #ifdef __APPLE__
                 /* the host's raw sockets give the header's length and

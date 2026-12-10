@@ -88,9 +88,11 @@
  *     after changing saved state, and record the baseline again (--record)
  *     with a flagged break.
  *   - Run scripts/state-map.py after a debug build whenever saved state
- *     changes: a stale map gives a wrong fingerprint.  Linux has a map of
- *     its own (statemap_linux_gen.c: PATH_MAX and uint64_t differ there),
- *     made from its debug build by scripts/linux/linux.sh state-map.
+ *     changes: a stale map gives a wrong fingerprint.  Linux has maps of
+ *     its own, one per processor (statemap_linux_aarch64_gen.c and
+ *     statemap_linux_x86_64_gen.c: PATH_MAX and uint64_t differ from
+ *     macOS, char's sign and pthread_mutex_t between the two), made from
+ *     a debug build by scripts/linux/linux.sh state-map.
  */
 #include "hibernate.h"
 #include "hibernate_map.h"
