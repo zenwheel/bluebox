@@ -66,6 +66,10 @@ public final class ClassicAudio: @unchecked Sendable {
     /// by install and never freed.
     private var mixerForPlay: OpaquePointer? { mixer }
 
+    /// The mixer playing on the host, for the music to be mixed into
+    /// (ClassicMusic); nil when no stream plays it.
+    var playingMixer: OpaquePointer? { lock.withLock { stream != nil ? mixer : nil } }
+
     /// Hold the sound still while the program is suspended, and go on.
     public func setSuspended(_ on: Bool) {
         lock.withLock {

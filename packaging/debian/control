@@ -33,6 +33,9 @@ Build-Depends: debhelper-compat (= 13),
                libcups2-dev,
 # PipeWire's headers (the library is opened at run time)
                libpipewire-0.3-dev,
+# FluidSynth's and the ALSA sequencer's headers (the same)
+               libfluidsynth-dev,
+               libasound2-dev,
 # SwiftPM unpacks Sparkle's binary target (macOS-only) here too
                unzip,
 
@@ -46,6 +49,11 @@ Depends: ${shlibs:Depends},
 # opened when sound is first wanted, and its server
 Recommends: libpipewire-0.3-0t64,
             pipewire,
+# opened when sound starts: the General MIDI synthesizer, with its
+# SoundFont, and the ALSA sequencer for the MIDI Manager's ports
+            libfluidsynth3,
+            fluid-soundfont-gm,
+            libasound2t64 | libasound2,
 # opened when a program speaks, with a synthesizer
             libspeechd2,
             speech-dispatcher,
@@ -63,7 +71,8 @@ Description: classic Mac OS Toolbox environment
  PowerPC processors. It opens StuffIt, Compact Pro, BinHex and MacBinary
  archives and Disk Copy, HFS and CD images, and runs the programs in them.
  .
- Recommended: PipeWire for sound, speech-dispatcher for the Speech
- Manager's voices, the URW fonts for printing and unar for StuffIt and the
- other archives. Suggested: libvlc for the QuickTime codecs Blue Box has
+ Recommended: PipeWire for sound, FluidSynth and a General MIDI SoundFont
+ for QuickTime's music and the MIDI Manager, speech-dispatcher for the
+ Speech Manager's voices, the URW fonts for printing and unar for StuffIt
+ and the other archives. Suggested: libvlc for the QuickTime codecs Blue Box has
  none of its own for, and cups-client for the Chooser's host printers.

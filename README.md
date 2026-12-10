@@ -1886,7 +1886,17 @@ Robosoft), and `BLUEBOX_SPEECH_VOICES` changes the choice, e.g.
 (a voice type, `+` and one of the synthesizer's variants, or one of its
 voices by the name `spd-say -L` gives). MIDI Manager programs play through the Mac's
 General MIDI synthesizer, or to and from CoreMIDI devices when there are
-any. A program that records sound (SimpleSound's Add…, a video capture
+any. On Linux, QuickTime's music (music tracks, the Note Allocator, the
+tune player, MIDI files) and the MIDI Manager's notes play on FluidSynth
+with a General MIDI SoundFont, mixed into the PipeWire sound: install
+`fluidsynth` and `fluid-soundfont-gm` (Arch: `fluidsynth` and
+`soundfont-fluid`), or name another SoundFont with
+`BLUEBOX_SOUNDFONT=~/sf2/GeneralUser.sf2 bluebox run ...` (Blue Box also
+looks for `~/.local/share/soundfonts/default.sf2`); without them a run
+says so once and has no music. The MIDI Manager's host ports are the ALSA
+sequencer's: what programs send goes to every MIDI port that takes input
+(a USB MIDI interface, a synthesizer program; not Midi Through), and every
+port that plays comes in, as with CoreMIDI. A program that records sound (SimpleSound's Add…, a video capture
 program, anything using the Sound Input Manager) uses the Mac's microphone;
 macOS asks once whether Blue Box may use it.
 
@@ -2606,9 +2616,10 @@ The things a user might expect that aren't there yet, one line each;
   window or rootless), with sampled sound and recording through PipeWire,
   speech through speech-dispatcher, printing to PDF and CUPS (GTK's
   print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
-  JPEG through libjpeg, and hibernation; no shell or `install`, music
-  (QuickTime's General MIDI and the MIDI Manager) or game controllers yet,
-  and rootless windows are not resized from the desktop (M12). Snapshots
+  JPEG through libjpeg, music (QuickTime's General MIDI and the MIDI
+  Manager) on FluidSynth and the ALSA sequencer, and hibernation; no shell
+  or `install` or game controllers yet, and rootless windows are not
+  resized from the desktop (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is

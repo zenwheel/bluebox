@@ -47,6 +47,7 @@ struct hs_mixer {
     int nv, cap;
     bool paused;
     buf *played; /* to free, outside render */
+    hs_music *music;
 };
 
 static uint64_t mono_ns(void)
@@ -245,6 +246,15 @@ void hs_mixer_set_paused(hs_mixer *m, bool paused)
     pthread_mutex_unlock(&m->lock);
 }
 
+void hs_mixer_set_music(hs_mixer *m, hs_music *music)
+{
+    if (!m)
+        return;
+    pthread_mutex_lock(&m->lock);
+    m->music = music;
+    pthread_mutex_unlock(&m->lock);
+}
+
 int hs_mixer_voices(hs_mixer *m)
 {
     if (!m)
@@ -329,6 +339,8 @@ void hs_mixer_render(hs_mixer *m, float *out, int frames)
         for (int i = 0; i < m->nv; i++)
             if (m->v[i].head)
                 voice_render(m, &m->v[i], out, frames);
+    if (!m->paused) /* (the music's own lock is never held while taking this one) */
+        hs_music_render(m->music, out, frames);
     pthread_mutex_unlock(&m->lock);
     for (long i = 0; i < 2L * frames; i++) /* clipped, as the device would */
         out[i] = out[i] > 1.0f ? 1.0f : out[i] < -1.0f ? -1.0f : out[i];

@@ -191,9 +191,12 @@ qt_midi_event *qt_music_events(const uint8_t *header, size_t header_len, const q
     tune t;
     memset(&t, 0, sizeof t);
     events(&t, header, header_len, 0, true);
-    t.ended = false; /* the header ends with an end marker of its own */
-    for (size_t s = 0; s < nsamples && !t.ended; s++)
+    /* The header ends with an end marker of its own, and so does each
+     * sample: a marker ends its own run of events, not the tune. */
+    for (size_t s = 0; s < nsamples; s++) {
+        t.ended = false;
         events(&t, samples[s].data, samples[s].len, samples[s].time, false);
+    }
     /* In time order; at one moment, programs and controllers, then notes
      * ending, then notes starting. */
     for (size_t i = 1; i < t.n; i++) {

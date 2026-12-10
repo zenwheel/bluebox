@@ -138,8 +138,10 @@ let package = Package(
         // information, labels, aliases, MacBinary and native forks, Quick Look's pages.
         .target(name: "ClassicFiles", dependencies: ["ForkStore", "CCore"]),
         // Sound where the host has no AVAudioEngine (Linux): the Sound Manager's channels
-        // mixed in C and played, and the microphone captured, through PipeWire, which is
-        // opened when sound is first wanted (dlopen), so only its headers are needed to build.
+        // mixed in C and played, and the microphone captured, through PipeWire; music on
+        // FluidSynth, mixed in with them; the MIDI Manager's ports on the ALSA sequencer.
+        // Each library is opened when first wanted (dlopen), so only its headers are needed
+        // to build (and without them, that part is left out).
         .target(name: "HostSound",
                 cSettings: sdkWarnings + [.unsafeFlags(["-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"],
                                                        .when(platforms: [.linux]))],

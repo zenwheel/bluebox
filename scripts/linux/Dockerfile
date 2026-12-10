@@ -75,3 +75,16 @@ RUN apt-get update \
 		cups \
 		poppler-utils \
 	&& rm -rf /var/lib/apt/lists/*
+
+# Music and MIDI (linuxmidi): FluidSynth, which HostSound opens at run time
+# (libfluidsynth, LGPL, through dlopen) as the General MIDI synthesizer of
+# QuickTime's music and the MIDI Manager, with the General MIDI SoundFont
+# it looks for (FluidR3_GM.sf2 in /usr/share/sounds/sf2); and ALSA's
+# sequencer library for the MIDI Manager's host ports (libasound, also
+# opened at run time; the container has no /dev/snd/seq, so no ports).
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		libfluidsynth-dev \
+		fluid-soundfont-gm \
+		libasound2-dev \
+	&& rm -rf /var/lib/apt/lists/*

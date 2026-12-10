@@ -25,14 +25,19 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     var options = gtkhost_options()
     options.scale = Int32(max(1, min(4, scale.rounded())))
     options.rootless = rootless
-    // Sound, speech and printing, as HostWindow.swift installs them on
-    // macOS: PipeWire's ClassicAudio and ClassicSoundInput (silent with no
-    // PipeWire server; headless --sound offline or host installed it
-    // already), speech-dispatcher unless --speech chose already (its
-    // record:FILE included), and the Chooser's printers with GTK's print
-    // dialog as the print panel.
-    if soundRecord == nil && !soundOffline && !soundHost { ClassicAudio.shared.install() }
+    // Sound, music, speech and printing, as HostWindow.swift installs them
+    // on macOS: PipeWire's ClassicAudio and ClassicSoundInput (silent with
+    // no PipeWire server; headless --sound offline or host installed it
+    // already), FluidSynth's ClassicMusic mixed into it and the ALSA
+    // sequencer's ClassicMIDI (none without them), speech-dispatcher
+    // unless --speech chose already (its record:FILE included), and the
+    // Chooser's printers with GTK's print dialog as the print panel.
+    if soundRecord == nil && !soundOffline && !soundHost {
+        ClassicAudio.shared.install()
+        ClassicMusic.shared.install()
+    }
     ClassicSoundInput.shared.install()
+    ClassicMIDI.shared.install()
     if !speechGiven { installSpeechd() }
     installPrintHandlers()
     linuxPrintPanel = { job, pdf in

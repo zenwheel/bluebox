@@ -50,4 +50,28 @@ import Toolbox
         #expect(list.contains { $0.status & 0xF0 == 0xB0 && $0.data1 == 7 && $0.data2 == 80 && $0.time == 600 })
         #expect(zip(list, list.dropFirst()).allSatisfy { $0.time <= $1.time }) // in time order
     }
+
+    /// A track of several samples, each ending with its own end marker
+    /// (Snow's tunes: Chestnuts Roasting is 86 of them), plays them all,
+    /// each from its own time; only the end of a sample's run is ignored.
+    @Test func everySampleEndsWithItsOwnMarker() {
+        let header = noteRequest(part: 1, gm: 1) + be32(0x6000_0000)
+        let note = { (pitch: UInt32) -> [UInt8] in self.be32(0x2000_0000 | 1 << 24 | (pitch - 32) << 18 | 100 << 11 | 100) }
+        let first = note(60) + be32(600) + be32(0x6000_0000) + note(61)   // the last after its end: ignored
+        let second = note(62) + be32(0x6000_0000)
+        var count = 0
+        let events = header.withUnsafeBufferPointer { h in
+            first.withUnsafeBufferPointer { a in
+                second.withUnsafeBufferPointer { b in
+                    var samples = [qt_music_sample(data: a.baseAddress, len: a.count, time: 0),
+                                   qt_music_sample(data: b.baseAddress, len: b.count, time: 600)]
+                    return qt_music_events(h.baseAddress, h.count, &samples, 2, &count)
+                }
+            }
+        }
+        defer { bb_free(events) }
+        let on = (0..<count).map { events![$0] }.filter { $0.status & 0xF0 == 0x90 }
+        #expect(on.map { $0.data1 } == [60, 62])
+        #expect(on.map { $0.time } == [0, 600])
+    }
 }

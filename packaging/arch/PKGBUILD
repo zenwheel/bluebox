@@ -48,6 +48,9 @@ depends=(
 optdepends=(
 	'libpipewire: sound output and input (libpipewire-0.3.so.0, opened when sound is first wanted)'
 	'pipewire: the sound server libpipewire talks to'
+	"fluidsynth: QuickTime's music and the MIDI Manager's General MIDI synthesizer (libfluidsynth.so.3, opened when sound starts)"
+	'soundfont-fluid: the General MIDI SoundFont FluidSynth plays (FluidR3_GM.sf2)'
+	"alsa-lib: the MIDI Manager's MIDI ports on the ALSA sequencer (libasound.so.2, opened when a run starts)"
 	"speech-dispatcher: the Speech Manager's voices (libspeechd.so.2, opened when a program speaks)"
 	'espeak-ng: a synthesizer for speech-dispatcher'
 	'gsfonts: the URW clones of the LaserWriter 35 fonts (Times, Helvetica...) for printing'
@@ -61,6 +64,8 @@ makedepends=(
 	'swift'
 	'unzip'          # SwiftPM unpacks Sparkle's binary target (macOS-only) even here
 	'libpipewire'    # PipeWire's headers (the library itself is opened at run time)
+	'fluidsynth'     # FluidSynth's headers (the same)
+	'alsa-lib'       # ALSA's sequencer headers (the same)
 )
 # ---------------------------------------------------------------------------
 

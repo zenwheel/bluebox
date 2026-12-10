@@ -1856,14 +1856,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // nowhere, or on the host's output.
     if soundOffline {
         ClassicAudio.shared.install(offline: true)
-        #if canImport(AVFoundation)
         ClassicMusic.shared.install(offline: true)
-        #endif
     } else if soundHost {
         ClassicAudio.shared.install()
-        #if canImport(AVFoundation)
         ClassicMusic.shared.install()
-        #else
+        #if !canImport(AVFoundation)
         // The microphone too where asking for it prompts no one (on macOS
         // only a windowed run asks for it).
         ClassicSoundInput.shared.install()
@@ -2018,11 +2015,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
         print("\nPowerPC imports missing: \(missingImports): \(String(cString: missingNames))")
     }
     if soundOffline {
-        #if canImport(AVFoundation)
         let reports = [ClassicAudio.shared.offlineReport(), ClassicMusic.shared.offlineReport()]
-        #else
-        let reports = [ClassicAudio.shared.offlineReport()]
-        #endif
         for line in reports.compactMap({ $0 }) { print(line) }
     }
     exit(status == RUN_HALTED && String(cString: machine_halt_reason()).hasPrefix("ExitToShell") ? 0 : 1)
