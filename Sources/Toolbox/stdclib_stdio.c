@@ -265,6 +265,10 @@ static int32_t sgetc(gaddr f)
 
 static int32_t sputc(uint8_t ch, gaddr f)
 {
+    /* A stream reading has its unread input counted in _cnt, no room to
+     * write: _flsbuf's _wrtchk turns it round or says it can't write. */
+    if (!(flag(f) & IOWRT))
+        return flsbuf(ch, f);
     int32_t n = cnt(f) - 1;
     wr32(f + F_CNT, (uint32_t)n);
     if (n >= 0) {
@@ -314,7 +318,7 @@ uint32_t sc_fwrite_host(const void *data, uint32_t n, gaddr f)
     }
     uint32_t done = 0;
     while (done < n) {
-        int32_t room = cnt(f);
+        int32_t room = (flag(f) & IOWRT) ? cnt(f) : 0;
         if (room > 0) { /* straight into the buffer */
             uint32_t k = n - done < (uint32_t)room ? n - done : (uint32_t)room;
             gaddr at = rd32(f + F_PTR);
@@ -754,9 +758,16 @@ static void format(gaddr fmt, args *a, out_buf *o)
     }
 }
 
-/* Formatted output to a stream: the count, or -1. */
+/* Formatted output to a stream: the count, or -1.  To a stream that can't
+ * be written it fails and leaves it as it was, as System V's printf (which
+ * MPW's comes from) does: SDL's main closes stdout, and the next fopen, a
+ * file read with fgets, gets its FILE (GLTron). */
 static int32_t print_to(gaddr f, gaddr fmt, args *a)
 {
+    if (!is_open(f) || !(flag(f) & (IOWRT | IORW))) {
+        sc_set_errno(MPW_EBADF);
+        return MPW_EOF;
+    }
     out_buf o = { 0 };
     format(fmt, a, &o);
     uint32_t w = o.p ? sc_fwrite_host(o.p, (uint32_t)o.n, f) : 0;

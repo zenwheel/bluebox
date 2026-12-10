@@ -193,6 +193,50 @@ extension BlueBox {
             #expect(getcMacro(iob) == -1 && rd16(iob + 18) & 0x10 != 0)
         }
 
+        /// SDL's main closes stdout and stderr, so the next fopen gets
+        /// stdout's FILE; a printf then must not write into the input it
+        /// has buffered (GLTron 0.61's font files lost their second
+        /// texture's name, and its menus showed the wrong letters).
+        @Test func printfToAStdoutReopenedForReading() throws {
+            let dir = launchTestApp()
+            try Data("2 256 32\rbabbage.0.png\rbabbage.1.png\r".utf8).write(to: dir.appendingPathComponent("font.ftx"))
+            try Data("x".utf8).write(to: dir.appendingPathComponent("Other"))
+            let iob = ppc_data_export("_iob")
+            #expect(int("fclose", [iob + 24]) == 0 && int("fclose", [iob + 48]) == 0)
+            let f = call("fopen", [cstr("font.ftx"), cstr("r")])
+            #expect(f == iob + 24)
+            let line = buffer(64)
+            #expect(call("fgets", [line, 64, f]) == line && string(line) == "2 256 32\r")
+            #expect(call("fgets", [line, 64, f]) == line && string(line) == "babbage.0.png\r")
+            let before = (0..<24).map { rd8(f + UInt32($0)) }
+            // printf and fprintf to it say no and leave the stream alone;
+            // so does a printf to a closed stderr.
+            #expect(int("printf", [cstr("checking '%s'...\r"), cstr("babbage.0.png")]) == -1 && rd32(errno) == 9)
+            #expect(int("fprintf", [f, cstr("ok\r")]) == -1)
+            #expect(int("fprintf", [iob + 48, cstr("ok\r")]) == -1)
+            #expect((0..<24).map { rd8(f + UInt32($0)) } == before)
+            // Another file opened and closed meanwhile, on stderr's FILE.
+            let g = call("fopen", [cstr("Other"), cstr("r")])
+            #expect(g == iob + 48 && call("fgetc", [g]) == 0x78 && int("fclose", [g]) == 0)
+            #expect(call("fgets", [line, 64, f]) == line && string(line) == "babbage.1.png\r")
+            // fputs and putc to a stream only reading fail (an error on it),
+            // and nothing of its input is overwritten.
+            call("rewind", [f])
+            #expect(call("fgetc", [f]) == 0x32)
+            #expect(int("fputs", [cstr("zz"), f]) == -1 && int("fputc", [0x7A, f]) == -1 && call("ferror", [f]) != 0)
+            call("clearerr", [f])
+            #expect(call("fgets", [line, 64, f]) == line && string(line) == " 256 32\r")
+            #expect(int("fclose", [f]) == 0)
+
+            // A stream open for update writes where reading had got to.
+            let u = call("fopen", [cstr("font.ftx"), cstr("r+")])
+            #expect(call("fgets", [line, 64, u]) == line && string(line) == "2 256 32\r")
+            #expect(int("fprintf", [u, cstr("B")]) == 1)
+            #expect(int("fclose", [u]) == 0)
+            let text = String(decoding: try Data(contentsOf: dir.appendingPathComponent("font.ftx")), as: UTF8.self)
+            #expect(text == "2 256 32\rBabbage.0.png\rbabbage.1.png\r")
+        }
+
         @Test func streamBuffersAndPrintf() {
             launchTestApp()
             let f = call("fopen", [cstr("Buffered"), cstr("w+")])
