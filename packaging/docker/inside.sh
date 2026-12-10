@@ -18,7 +18,10 @@ arch_build() {
 	cd ~/work
 	cp /out/aur/bluebox/PKGBUILD .
 	cp "/out/src/bluebox-$archver.tar.gz" .
-	makepkg --printsrcinfo >/out/aur/bluebox/.SRCINFO
+	# (written aside and renamed: the other architecture's build may be
+	# writing the same file at the same time, under make -j)
+	makepkg --printsrcinfo >"/out/aur/bluebox/.SRCINFO.$arch"
+	mv "/out/aur/bluebox/.SRCINFO.$arch" /out/aur/bluebox/.SRCINFO
 	# swift is in /opt/swift, not a pacman package: no dependency check
 	# (the image has installed the rest from the PKGBUILD's own lists).
 	# (Arch Linux ARM's makepkg.conf makes .pkg.tar.xz; Arch's, .zst.)

@@ -10,12 +10,16 @@
 #   make packages
 #               build the Linux packages in Docker (scripts/linux/package.sh):
 #               the Arch .pkg.tar.zst and .debs for SUITES (default noble
-#               trixie), for both arm64 and amd64 (ARCH=arm64 or ARCH=amd64
-#               for one; the one that isn't Docker's own runs emulated, several
-#               times slower), and the apt repository of the .debs, in
-#               build/packages; the repository is
+#               resolute stonking trixie), for both arm64 and amd64 (ARCH=arm64
+#               or ARCH=amd64 for one; the one that isn't Docker's own runs
+#               emulated, several times slower), and the apt repository of
+#               the .debs, in build/packages; the repository is
 #               signed with BLUEBOX_APT_KEY (an armoured secret key file) when
-#               it is set in the environment, unsigned otherwise
+#               it is set in the environment, unsigned otherwise.  The Arch
+#               package and each .deb are built PARALLEL at a time (default
+#               3, about 3.5 GB of Docker's memory; each compiles 4 files at
+#               once, BLUEBOX_LINUX_JOBS), each into its own log in
+#               build/packages/logs
 #   make publish-packages [SITE=folder]
 #               copy what make packages built (the source tarball, apt/ and
 #               arch/) into the site's folder for www.zenwheel.com/software/
@@ -24,8 +28,14 @@
 
 .PHONY: all test clean release packages publish-packages
 
-SUITES = noble trixie
+SUITES = noble resolute stonking trixie
 ARCH = arm64 amd64
+PARALLEL = 3
+PKGOUT = $(if $(BLUEBOX_PKG_OUT),$(BLUEBOX_PKG_OUT),build/packages)
+# One build each, both architectures side by side for each suite so the
+# emulated one starts early: pkg-arch-ARCH, pkg-deb-SUITE-ARCH.
+PKGBUILDS = $(foreach a,$(ARCH),pkg-arch-$(a)) \
+	$(foreach s,$(SUITES),$(foreach a,$(ARCH),pkg-deb-$(s)-$(a)))
 SITE = $(HOME)/Developer/zenwheel-site/static/software/bluebox
 
 all:
@@ -47,11 +57,26 @@ release:
 
 packages:
 	sh scripts/linux/package.sh tarball
-	for a in $(ARCH); do \
-		BLUEBOX_PKG_ARCH=$$a sh scripts/linux/package.sh arch && \
-		BLUEBOX_PKG_ARCH=$$a sh scripts/linux/package.sh deb $(SUITES) || exit 1; \
-	done
+	mkdir -p "$(PKGOUT)/logs"
+	$(MAKE) -j$(PARALLEL) $(PKGBUILDS)
 	sh scripts/linux/package.sh repo $(SUITES)
+
+# pkgbuild NAME COMMAND: COMMAND's output in NAME's log; the log's end if
+# it fails.
+pkgbuild = log="$(PKGOUT)/logs/$(1).log"; \
+	echo "packages: $(1) (log $$log)"; \
+	start=$$(date +%s); \
+	if $(2) >"$$log" 2>&1; then \
+		echo "packages: $(1) done in $$(($$(date +%s) - start)) s"; \
+	else \
+		tail -20 "$$log"; echo "packages: $(1) FAILED, see $$log"; exit 1; \
+	fi
+
+pkg-arch-%:
+	@$(call pkgbuild,arch-$*,BLUEBOX_PKG_ARCH=$* sh scripts/linux/package.sh arch)
+
+pkg-deb-%:
+	@$(call pkgbuild,deb-$*,BLUEBOX_PKG_ARCH=$(word 2,$(subst -, ,$*)) sh scripts/linux/package.sh deb $(word 1,$(subst -, ,$*)))
 
 publish-packages:
 	sh scripts/linux/package.sh publish "$(SITE)"

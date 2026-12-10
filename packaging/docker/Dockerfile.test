@@ -5,7 +5,7 @@
 # tools the checks use (desktop-file-validate, an X server in memory and
 # xwd).  The checks themselves run in it with no network.
 #
-#   KIND=deb   BASE ubuntu:24.04 or debian:trixie, SUITE its codename: the
+#   KIND=deb   BASE ubuntu:24.04, 26.04 or 26.10 or debian:trixie, SUITE its codename: the
 #              apt repository in apt/ (signed or not), added as a source.
 #   KIND=arch  BASE the build image's base, ARCH x86_64 or aarch64:
 #              arch/ARCH/bluebox-VERSION-ARCH.pkg.tar.zst,

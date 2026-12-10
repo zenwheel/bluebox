@@ -3,8 +3,15 @@
 # build uses, with dpkg's tools and the Build-Depends of
 # packaging/debian/control (the one list; nothing is named twice here).
 # Built with packaging/ as its context.
+#
+# A suite Swift has no image for (Ubuntu 26.10, stonking) is built on the
+# distribution's own image (BASE) with swift.org's tarball for the nearest
+# release it has (SWIFT_URL) in /opt/swift, and what that toolchain wants
+# to run (as swift.org's own Dockerfiles install it).
 ARG SUITE=noble
-FROM swift:6.4.2-${SUITE}
+ARG BASE=swift:6.4.2-${SUITE}
+FROM ${BASE}
+ARG SWIFT_URL=
 
 RUN apt-get update \
 	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -16,6 +23,33 @@ RUN apt-get update \
 		gnupg \
 		lintian \
 	&& rm -rf /var/lib/apt/lists/*
+
+RUN if [ -n "$SWIFT_URL" ]; then \
+		apt-get update \
+		&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+			binutils \
+			ca-certificates \
+			curl \
+			g++ \
+			git \
+			libc6-dev \
+			libcurl4-openssl-dev \
+			libedit2 \
+			libncurses-dev \
+			libpython3-dev \
+			libsqlite3-0 \
+			libxml2-dev \
+			libz3-dev \
+			pkg-config \
+			tzdata \
+			unzip \
+			zlib1g-dev \
+		&& rm -rf /var/lib/apt/lists/* \
+		&& mkdir -p /opt/swift \
+		&& curl -fsSL "$SWIFT_URL" | tar -xz -C /opt/swift --strip-components=1 \
+		&& /opt/swift/usr/bin/swift --version; \
+	fi
+ENV PATH=/opt/swift/usr/bin:$PATH
 
 COPY debian/control /tmp/bluebox/debian/control
 RUN apt-get update \

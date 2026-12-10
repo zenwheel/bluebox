@@ -14,9 +14,11 @@
 #   sh scripts/linux/package.sh all [SUITE...]   tarball, arch, deb, repo and both tests
 #   sh scripts/linux/package.sh publish DIR      copy what is built into a web folder (below)
 #
-# Suites: noble (Ubuntu 24.04) and trixie (Debian 13), each built with
-# swift:6.4.2-SUITE; a .deb is for the suite it was built on (its ICU and
-# GTK versions), so each carries its suite in its version (…-1~noble).
+# Suites: noble (Ubuntu 24.04), resolute (Ubuntu 26.04), stonking (Ubuntu
+# 26.10) and trixie (Debian 13), each built with swift:6.4.2-SUITE
+# (stonking, which has none, on ubuntu:26.10 with swift.org's 26.04
+# toolchain); a .deb is for the suite it was built on (its ICU and GTK
+# versions), so each carries its suite in its version (…-1~noble).
 #
 # Versions come from `git describe`: v0.2-638-gdabe1f03 is 0.2.r638.gdabe1f03
 # for Arch and 0.2+git638.gdabe1f03 for Debian; a tag alone, its number.  The
@@ -89,6 +91,13 @@ find_docker() {
 	fi
 }
 
+# swift_tarball UBUNTU SUFFIX: swift.org's toolchain for that Ubuntu
+# release (24.04), SUFFIX -aarch64 for arm64 and empty for amd64.
+swift_tarball() {
+	v=$(echo "$1" | tr -d .)
+	echo "$swiftdl/ubuntu$v$2/swift-$swift-RELEASE/swift-$swift-RELEASE-ubuntu$1$2.tar.gz"
+}
+
 # The platform: Debian's name (amd64, arm64), Arch's (x86_64, aarch64),
 # the Arch image's base, pinned (see packaging/docker/Dockerfile.arch), and
 # Swift's tarball for it.
@@ -104,12 +113,12 @@ platform() {
 	arm64)
 		pkgarch=aarch64
 		archbase=menci/archlinuxarm@sha256:c5a017e07f04c489909addc8e9c4cf931dd854102c61c1fb28f3204f9a145e08
-		swifturl=$swiftdl/ubuntu2404-aarch64/swift-$swift-RELEASE/swift-$swift-RELEASE-ubuntu24.04-aarch64.tar.gz
+		swifturl=$(swift_tarball 24.04 -aarch64)
 		;;
 	amd64)
 		pkgarch=x86_64
 		archbase=archlinux@sha256:0324bd70c1c4b19f8fbaf4e3e288445ca85fda2b511567e8696e6c395e6c6917
-		swifturl=$swiftdl/ubuntu2404/swift-$swift-RELEASE/swift-$swift-RELEASE-ubuntu24.04.tar.gz
+		swifturl=$(swift_tarball 24.04 '')
 		;;
 	*)
 		echo "package.sh: BLUEBOX_PKG_ARCH is amd64 or arm64" >&2
@@ -201,8 +210,11 @@ build_arch() {
 	mkdir -p "$out/aur/bluebox" "$out/arch/$pkgarch"
 	sum=$(shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball")
 	sum=${sum%% *}
+	# (written aside and renamed: the other architecture's build may be
+	# reading it at the same time, under make -j)
 	sed -e "s/^pkgver=.*/pkgver=$archver/" -e "s/^sha256sums=.*/sha256sums=('$sum')/" \
-		"$repo/packaging/arch/PKGBUILD" >"$out/aur/bluebox/PKGBUILD"
+		"$repo/packaging/arch/PKGBUILD" >"$out/aur/bluebox/PKGBUILD.$pkgarch"
+	mv "$out/aur/bluebox/PKGBUILD.$pkgarch" "$out/aur/bluebox/PKGBUILD"
 	rm -f "$out/arch/$pkgarch"/*.pkg.tar.zst
 	start=$(date +%s)
 	runopts="-e BLUEBOX_JOBS=$jobs" inside "$img" arch-build "$archver" "$pkgarch"
@@ -216,7 +228,16 @@ build_deb() {
 	[ $# -gt 0 ] || set -- noble
 	for suite in "$@"; do
 		img=$prefix-deb-$suite-$debarch
-		image "$img" Dockerfile.deb --build-arg "SUITE=$suite"
+		case $suite in
+		# Ubuntu 26.10, which Swift has no image for: 26.04's toolchain
+		stonking)
+			suffix=
+			[ "$debarch" = amd64 ] || suffix=-aarch64
+			image "$img" Dockerfile.deb --build-arg "SUITE=$suite" --build-arg BASE=ubuntu:26.10 \
+				--build-arg "SWIFT_URL=$(swift_tarball 26.04 "$suffix")"
+			;;
+		*) image "$img" Dockerfile.deb --build-arg "SUITE=$suite" ;;
+		esac
 		rm -f "$out/deb/$suite"/*_"$debarch".* "$out/deb/$suite/info-$debarch.txt"
 		mkdir -p "$out/deb/$suite"
 		start=$(date +%s)
@@ -280,6 +301,8 @@ test_deb() {
 	for suite in "$@"; do
 		case $suite in
 		noble) base=ubuntu:24.04 ;;
+		resolute) base=ubuntu:26.04 ;;
+		stonking) base=ubuntu:26.10 ;;
 		*) base=debian:$suite ;;
 		esac
 		img=$prefix-deb-test-$suite-$debarch

@@ -272,10 +272,12 @@ with the PKGBUILD and the source tarball in a folder, `makepkg -si`
 builds and installs it (Swift from AUR's `swift-bin`).
 
 `make packages` does the usual build in one step: the source tarball, the
-Arch package, `.deb`s for `SUITES` (default `noble trixie`) and the apt
+Arch package, `.deb`s for `SUITES` (default `noble resolute stonking trixie`) and the apt
 repository, for both `arm64` and `amd64` (`ARCH=arm64` or `ARCH=amd64` for
 one; the architecture that isn't the Docker machine's runs emulated and takes
-several times as long):
+several times as long).  The Arch package and the `.deb`s build `PARALLEL` at
+a time (default 3, which takes about 3.5 GB of Docker's memory),
+each with its own log in `build/packages/logs`:
 
 ```sh
 make packages                                   # build/packages
@@ -338,7 +340,7 @@ like.
 ##### Installing from the repository
 
 On the Debian or Ubuntu machine, fetch the public key and the sources file
-for its release (`noble` for Ubuntu 24.04, `trixie` for Debian 13; each
+for its release (`noble` for Ubuntu 24.04, `resolute` for Ubuntu 26.04, `stonking` for Ubuntu 26.10, `trixie` for Debian 13; each
 release has its own build, so use only its own):
 
 ```sh
