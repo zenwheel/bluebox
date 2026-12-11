@@ -1107,7 +1107,7 @@ void speech_pump(void);
 void speech_interrupt(void);
 bool speech_waiting(void);
 /* A host voice by name for a channel to speak with instead of the system
- * voice (MacinTalk's robotic one), or NULL for the system voice again. */
+ * voice (MacinTalk 1's Fred or Kathy), or NULL for the system voice again. */
 void speech_channel_host_voice(gaddr chan, const char *name);
 bool speech_recording(machine_speech_fn fn); /* speech_record.c */
 /* [[sync x]]'s message: four characters, or a number. */

@@ -916,7 +916,7 @@ enum {
 typedef struct {
     int channel, op;
     const char *voice;       /* the classic voice asked for (Fred, Victoria ...); hosts speak with the system voice */
-    const char *host_voice;  /* a host voice by name to speak with instead (MacinTalk's robotic voice: Fred), or NULL */
+    const char *host_voice;  /* a host voice by name to speak with instead (MacinTalk 1's: Fred, Kathy), or NULL */
     double rate;             /* words per minute */
     double pitch;            /* base pitch, as SetSpeechPitch's (about 30 to 65) */
     double modulation, volume;
@@ -924,12 +924,14 @@ typedef struct {
     char *result;            /* MACHINE_SPEECH_PHONEMES: the phonemes, UTF-8 */
     size_t result_size;
     int gender, age;         /* the classic voice's (0 none, 1 male, 2 female; years), for hosts that map voices */
+    uint32_t utterance;      /* the channel's utterance (SPEAK's, from 1), for its done event's a; 0 none */
 } machine_speech_request;
 /* Called on the emulator thread; must not block for the utterance. */
 typedef void (*machine_speech_fn)(const machine_speech_request *rq, void *ctx);
 void machine_set_speech_handler(machine_speech_fn fn, void *ctx);
-/* From the host, on any thread: kind 0 done, 1 word (a = offset in the
- * text, b = length), 2 sync (a = message), 3 phoneme (a = opcode). */
+/* From the host, on any thread: kind 0 done (a = the request's utterance,
+ * or 0), 1 word (a = offset in the text, b = length), 2 sync (a = message),
+ * 3 phoneme (a = opcode). */
 void machine_speech_event(int channel, int kind, int32_t a, int32_t b);
 /* The record backend: requests logged to path ("-" for stderr), words,
  * syncs and done delivered at once, no sound.  For tests and probes. */

@@ -7,7 +7,8 @@
 // voice too, else the language's default; Siri voices can't be chosen by
 // name, only as the system voice): the classic voices that macOS still has by name are novelties, and programs
 // ask for ones it lacks.  A request may name a host voice to use instead
-// (MacinTalk's robotic voice: Fred), when macOS has it.
+// (MacinTalk 1 asks for Fred, or Kathy, which sound like it), when macOS
+// has it.
 // Requests come on the emulator thread and are done on the main thread
 // without waiting; words, sync messages and the end of each utterance go
 // back as machine_speech_event.  macOS reports no phonemes any more (the
@@ -24,9 +25,8 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
     /// Touched only on the main thread.
     private var synths: [Int32: NSSpeechSynthesizer] = [:]
     private var channelOf: [ObjectIdentifier: Int32] = [:]
-    /// Synthesizers stopped (by StopSpeech, or for a new utterance): the end
-    /// they report next (not finished) is the stopped one's, not news.
-    private var replaced: Set<ObjectIdentifier> = []
+    /// The utterance each synthesizer was last given (the request's number).
+    private var utteranceOf: [ObjectIdentifier: UInt32] = [:]
     /// The host voices channels were given by name (nil: the system voice).
     private var hostVoices: [Int32: NSSpeechSynthesizer.VoiceName?] = [:]
     /// Channels the program paused (PauseSpeechAt), and those the host's
@@ -70,13 +70,16 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
             let voice = rq.voice.map { String(cString: $0) }
             let hostVoice = rq.host_voice.map { String(cString: $0) }
             let (rate, pitch, modulation, volume) = (rq.rate, rq.pitch, rq.modulation, rq.volume * scale)
+            let utterance = rq.utterance
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if ClassicSpeech.shared.useAV {
-                        ClassicSpeech.shared.av.perform(op: op, channel: channel, text: text, voice: voice, hostVoice: hostVoice,
+                        ClassicSpeech.shared.av.perform(op: op, channel: channel, utterance: utterance, text: text, voice: voice,
+                                                        hostVoice: hostVoice,
                                                         rate: rate, pitch: pitch, volume: volume)
                     } else {
-                        ClassicSpeech.shared.perform(op: op, channel: channel, text: text, voice: voice, hostVoice: hostVoice,
+                        ClassicSpeech.shared.perform(op: op, channel: channel, utterance: utterance, text: text, voice: voice,
+                                                     hostVoice: hostVoice,
                                                      rate: rate, pitch: pitch, modulation: modulation, volume: volume)
                     }
                 }
@@ -100,17 +103,14 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
         return s
     }
 
-    @MainActor private func perform(op: Int, channel: Int32, text: String?, voice: String?, hostVoice: String?, rate: Double,
-                                    pitch: Double, modulation: Double, volume: Double) {
+    @MainActor private func perform(op: Int, channel: Int32, utterance: UInt32, text: String?, voice: String?, hostVoice: String?,
+                                    rate: Double, pitch: Double, modulation: Double, volume: Double) {
         switch op {
         case Int(MACHINE_SPEECH_SPEAK):
+            if let s = synths[channel], s.isSpeaking { retire(channel) } /* its end isn't the new one's */
             let s = synth(channel)
-            if s.isSpeaking { /* its unfinished end isn't the new one's */
-                replaced.insert(ObjectIdentifier(s))
-                s.stopSpeaking()
-            }
             // Before the settings: a new voice starts with its own.
-            let named = hostVoice.flatMap(Self.voiceNamed)
+            let named = hostVoice.flatMap(voiceNamed)
             if hostVoices[channel] != named {
                 s.setVoice(named)
                 hostVoices[channel] = named
@@ -119,12 +119,12 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
             s.volume = Float(max(0, min(1, volume)))
             if pitch > 0 { try? s.setObject(NSNumber(value: pitch), forProperty: .pitchBase) }
             if modulation >= 0 { try? s.setObject(NSNumber(value: modulation), forProperty: .pitchMod) }
-            if !s.startSpeaking(text ?? "") { machine_speech_event(channel, 0, 0, 0) }
+            utteranceOf[ObjectIdentifier(s)] = utterance
+            if !s.startSpeaking(text ?? "") { machine_speech_event(channel, 0, Int32(bitPattern: utterance), 0) }
         case Int(MACHINE_SPEECH_STOP): /* over already for the Speech Manager */
-            if let s = synths[channel], s.isSpeaking {
-                replaced.insert(ObjectIdentifier(s))
-                s.stopSpeaking()
-            }
+            programPaused.remove(channel)
+            suspendPaused.remove(channel)
+            retire(channel)
         case Int(MACHINE_SPEECH_PAUSE):
             programPaused.insert(channel)
             synths[channel]?.pauseSpeaking(at: .immediateBoundary)
@@ -132,16 +132,26 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
             programPaused.remove(channel)
             synths[channel]?.continueSpeaking()
         case Int(MACHINE_SPEECH_DISPOSE):
-            if let s = synths.removeValue(forKey: channel) {
-                s.stopSpeaking()
-                channelOf[ObjectIdentifier(s)] = nil
-                hostVoices[channel] = nil
-                programPaused.remove(channel)
-                suspendPaused.remove(channel)
-            }
+            programPaused.remove(channel)
+            suspendPaused.remove(channel)
+            retire(channel)
         default:
             break
         }
+    }
+
+    /// A channel's synthesizer stopped and let go: what it reports from now
+    /// on, its end too, is no news (an end it had reported, still on its way
+    /// to the main thread, would end the next utterance at once: a headless
+    /// run serves the main thread only while a channel speaks, so the end of
+    /// a Talking Moose phrase its Quick Stop cut off came with the next).
+    /// The channel's next utterance gets a new one.
+    @MainActor private func retire(_ channel: Int32) {
+        guard let s = synths.removeValue(forKey: channel) else { return }
+        channelOf[ObjectIdentifier(s)] = nil
+        utteranceOf[ObjectIdentifier(s)] = nil
+        hostVoices[channel] = nil
+        s.stopSpeaking()
     }
 
     /// Hold the voices still while the program is suspended, and go on.
@@ -158,11 +168,18 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
         }
     }
 
+    /// The host voices found by name (MacinTalk asks for Fred at every
+    /// utterance; looking through all of macOS's voices takes a while).
+    private var voicesNamed: [String: NSSpeechSynthesizer.VoiceName?] = [:]
+
     /// A host voice by its name (Fred), if macOS has it.
-    private static func voiceNamed(_ name: String) -> NSSpeechSynthesizer.VoiceName? {
-        NSSpeechSynthesizer.availableVoices.first {
+    @MainActor private func voiceNamed(_ name: String) -> NSSpeechSynthesizer.VoiceName? {
+        if let found = voicesNamed[name] { return found }
+        let found = NSSpeechSynthesizer.availableVoices.first {
             NSSpeechSynthesizer.attributes(forVoice: $0)[.name] as? String == name
         }
+        voicesNamed[name] = found
+        return found
     }
 
     @MainActor private func phonemes(_ text: String, voice: String?) -> String {
@@ -172,8 +189,10 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
     private func channel(_ s: NSSpeechSynthesizer) -> Int32? { channelOf[ObjectIdentifier(s)] }
 
     public func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
-        if !finishedSpeaking, replaced.remove(ObjectIdentifier(sender)) != nil { return }
-        if let c = channel(sender) { machine_speech_event(c, 0, 0, 0) }
+        // With the number of the utterance it said: the Speech Manager
+        // knows a stopped one's end, come after the next began.
+        let n = utteranceOf[ObjectIdentifier(sender)] ?? 0
+        if let c = channel(sender) { machine_speech_event(c, 0, Int32(bitPattern: n), 0) }
     }
 
     public func speechSynthesizer(_ sender: NSSpeechSynthesizer, willSpeakWord characterRange: NSRange,
@@ -205,7 +224,7 @@ public final class ClassicSpeech: NSObject, NSSpeechSynthesizerDelegate, @unchec
 /// become the next piece's settings, silence its pause, and a sync is
 /// reported when the speech reaches it.  Words come from willSpeakRange,
 /// placed back in the original text; phonemes aren't reported.  Utterances
-/// have no voice of their own, so they speak with the system voice.
+/// speak with the system voice, or the host voice a request names (Fred).
 final class AVSpeech: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private struct Piece {
         var text: String
@@ -215,7 +234,8 @@ final class AVSpeech: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable
         var syncsBefore: [Int32]
     }
     private var synths: [Int32: AVSpeechSynthesizer] = [:]
-    private var current: [ObjectIdentifier: (channel: Int32, offsets: [ObjectIdentifier: Int], syncs: [ObjectIdentifier: [Int32]], last: ObjectIdentifier?)] = [:]
+    private var current: [ObjectIdentifier: (channel: Int32, utterance: UInt32, offsets: [ObjectIdentifier: Int],
+                                             syncs: [ObjectIdentifier: [Int32]], last: ObjectIdentifier?)] = [:]
 
     /// The text cut at its embedded commands.
     private func split(_ text: String, rate: Double, pitch: Double, volume: Double) -> [Piece] {
@@ -282,7 +302,7 @@ final class AVSpeech: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable
         }
     }
 
-    @MainActor func perform(op: Int, channel: Int32, text: String?, voice name: String?, hostVoice: String?,
+    @MainActor func perform(op: Int, channel: Int32, utterance: UInt32, text: String?, voice name: String?, hostVoice: String?,
                             rate: Double, pitch: Double, volume: Double) {
         switch op {
         case Int(MACHINE_SPEECH_SPEAK):
@@ -296,8 +316,8 @@ final class AVSpeech: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable
             let named = hostVoice.flatMap { n in AVSpeechSynthesisVoice.speechVoices().first { $0.name == n } }
             let parts = split(text ?? "", rate: rate > 0 ? rate : 180, pitch: pitch > 0 ? pitch : 46,
                               volume: max(0, min(1, volume)))
-            var state = (channel: channel, offsets: [ObjectIdentifier: Int](), syncs: [ObjectIdentifier: [Int32]](),
-                         last: ObjectIdentifier?.none)
+            var state = (channel: channel, utterance: utterance, offsets: [ObjectIdentifier: Int](),
+                         syncs: [ObjectIdentifier: [Int32]](), last: ObjectIdentifier?.none)
             for p in parts {
                 let ut = AVSpeechUtterance(string: p.text)
                 ut.voice = named
@@ -314,7 +334,7 @@ final class AVSpeech: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable
                 s.speak(ut)
             }
             current[ObjectIdentifier(s)] = state
-            if parts.isEmpty { machine_speech_event(channel, 0, 0, 0) }
+            if parts.isEmpty { machine_speech_event(channel, 0, Int32(bitPattern: utterance), 0) }
         case Int(MACHINE_SPEECH_STOP): /* over already for the Speech Manager: no end reported */
             if let s = synths[channel] {
                 current[ObjectIdentifier(s)] = nil
@@ -348,12 +368,12 @@ final class AVSpeech: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         guard let st = current[ObjectIdentifier(s)], st.last == ObjectIdentifier(utterance) else { return }
-        machine_speech_event(st.channel, 0, 0, 0)
+        machine_speech_event(st.channel, 0, Int32(bitPattern: st.utterance), 0)
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         guard let st = current[ObjectIdentifier(s)], st.last == ObjectIdentifier(utterance) else { return }
-        machine_speech_event(st.channel, 0, 0, 0)
+        machine_speech_event(st.channel, 0, Int32(bitPattern: st.utterance), 0)
     }
 }
 #endif

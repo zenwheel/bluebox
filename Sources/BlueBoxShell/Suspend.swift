@@ -312,13 +312,15 @@ import Toolbox
         HostHideItems.items(title: title) + DebuggerConsole.shared.menuItems() + menuItems(title: title)
     }
 
-    /// Suspend, Hibernate, the save points, Quit and their alternates.
-    func menuItems(title: String, quitKeys: Bool = true) -> [NSMenuItem] {
+    /// Suspend, Hibernate, the save points (unless savePoints is false),
+    /// Quit and their alternates.
+    func menuItems(title: String, quitKeys: Bool = true, savePoints: Bool = true) -> [NSMenuItem] {
         HostQuitItems.items(title: title, suspended: suspended, target: self, quit: #selector(quitApp(_:)),
                             suspend: #selector(toggleSuspend(_:)), forceQuit: #selector(forceQuit(_:)),
                             hibernate: hibernateContext == nil ? nil : #selector(hibernateApp(_:)),
                             hibernation: hibernation,
-                            savePoints: hibernateContext == nil ? nil : SavePointer.shared.items, quitKeys: quitKeys)
+                            savePoints: hibernateContext == nil || !savePoints ? nil : SavePointer.shared.items,
+                            quitKeys: quitKeys)
     }
 
     /// Suspend items say Resume while suspended, and Suspend again after.

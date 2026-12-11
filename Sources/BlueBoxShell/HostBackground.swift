@@ -10,9 +10,9 @@
 // In the background (bluebox run --background, and bundles made with
 // bluebox install --background) the program has no Dock icon and no menu
 // bar: a status item's menu has its menus' items, its desk accessories,
-// Open at Login, Suspend (Resume) and Quit.  The user's typing and clicking in other host
-// applications counts as activity, so code waiting for the Mac to be left
-// alone waits on.
+// Open at Login, Suspend (Resume), Hibernate and Quit (no save points).
+// The user's typing and clicking in other host applications counts as
+// activity, so code waiting for the Mac to be left alone waits on.
 
 #if canImport(AppKit)
 import AppKit
@@ -59,6 +59,46 @@ final class OverlayView: NSView {
     override func rightMouseDown(with event: NSEvent) { postHostSecondaryMouse(button: 1) }
     override func rightMouseUp(with event: NSEvent) { postHostSecondaryMouse(button: 0) }
     override func rightMouseDragged(with event: NSEvent) { postHostSecondaryMouse(button: -1) }
+}
+
+/// When the user's presses in other applications are activity for the
+/// program (noteActivityElsewhere).  A press is noted once, at the first
+/// look after it: noted again and again, the click that chose Tell a Joke
+/// reached the Talking Moose after it had begun, as a key pressed while it
+/// spoke, and its Quick Stop cut the joke off and took it off the screen.
+/// The presses that work the program's own status item menu are the
+/// program's (seen(upTo:) when it opens and closes), not activity elsewhere.
+struct ElsewhereActivity {
+    /// The latest press counted or set aside.
+    private(set) var lastPress = Date.distantPast
+    private var lastAwayNote = Date.distantPast
+
+    /// Whether to note activity now: a press since the last one
+    /// (sincePress seconds ago), or nobody at the host, once a second.
+    mutating func note(now: Date, sincePress: TimeInterval, away: Bool) -> Bool {
+        if away {
+            guard now.timeIntervalSince(lastAwayNote) >= 1 else { return false }
+            noted(now)
+            return true
+        }
+        guard sincePress.isFinite, sincePress >= 0 else { return false }
+        // The time of a press, from "seconds since", wavers by a little.
+        let press = now.addingTimeInterval(-sincePress)
+        guard press.timeIntervalSince(lastPress) > 0.05 else { return false }
+        lastPress = press
+        return true
+    }
+
+    /// Activity just noted otherwise (the user is back).
+    mutating func noted(_ now: Date) {
+        lastAwayNote = now
+        seen(upTo: now)
+    }
+
+    /// Presses until now are not activity elsewhere.
+    mutating func seen(upTo now: Date) {
+        if now > lastPress { lastPress = now }
+    }
 }
 
 extension RootlessHost {
@@ -116,7 +156,7 @@ extension RootlessHost {
 
     /// The program's own menus' items (not the Apple, File and Edit menus,
     /// which the host's items stand for), its desk accessories, then
-    /// Open at Login, Suspend (Resume while suspended) and Quit.
+    /// Open at Login, Suspend (Resume while suspended), Hibernate and Quit.
     func syncStatusMenu(_ snapshot: [machine_menu], _ n: Int) {
         guard let menu = statusItem?.menu else { return }
         let menus = snapshot
@@ -150,7 +190,10 @@ extension RootlessHost {
             login.state = SMAppService.mainApp.status == .enabled ? .on : .off
             menu.addItem(login)
         }
-        Suspender.shared.menuItems(title: title, quitKeys: false).forEach { menu.addItem($0) }
+        // No save points: a background program (the Talking Moose) keeps
+        // to itself, and going back in it is nothing a user wants from a
+        // menu bar item; Suspend and Hibernate stay.
+        Suspender.shared.menuItems(title: title, quitKeys: false, savePoints: false).forEach { menu.addItem($0) }
     }
 
     /// Only an application bundle can be a login item (a run from the
@@ -177,17 +220,16 @@ extension RootlessHost {
         if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
-    /// The user at work in other applications: input the program would not
-    /// see counts as activity, at most once a second.  So does nobody being
-    /// at the host (see watchAway): the Talking Moose keeps its remarks
-    /// for when someone is there to hear them.
+    /// The user at work in other applications: their key and button
+    /// presses there count as activity, each once, as a Mac's KeyTime and
+    /// MBTicks did (the pointer moving doesn't).  So does nobody being at
+    /// the host (see watchAway), once a second: the Talking Moose keeps its
+    /// remarks for when someone is there to hear them.
     func noteActivityElsewhere() {
-        guard !NSApp.isActive, Date().timeIntervalSince(lastActivityNote) >= 1 else { return }
-        let anyInput = CGEventType(rawValue: ~0)!
-        guard !awayReasons.isEmpty ||
-            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) < 1.5 else { return }
-        lastActivityNote = Date()
-        machine_note_user_activity()
+        guard !NSApp.isActive else { return }
+        let presses: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let since = presses.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? .infinity
+        if elsewhere.note(now: Date(), sincePress: since, away: !awayReasons.isEmpty) { machine_note_user_activity() }
     }
 
     /// The host's displays sleeping and waking, its screen locked and
@@ -211,7 +253,7 @@ extension RootlessHost {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.awayReasons.remove(reason)
-                    self.lastActivityNote = Date()
+                    self.elsewhere.noted(Date())
                     machine_note_user_activity()
                 }
             }

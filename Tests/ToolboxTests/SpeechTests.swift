@@ -74,6 +74,44 @@ extension BlueBox {
             #expect(tb_DisposeSpeechChannel(ch) == 0)
         }
 
+        /// An utterance stopped, then another: the host's end of the stopped
+        /// one, come late (a headless run serves the host's synthesizers
+        /// only while a channel speaks), carries its number and doesn't end
+        /// the new one.  The Talking Moose's Quick Stop cut a joke off, and
+        /// the next joke ended as it began.
+        nonisolated(unsafe) static var utterances: [UInt32] = []
+        nonisolated(unsafe) static var hostChannel: Int32 = 0
+
+        @Test func aStoppedUtterancesLateEndIsNotTheNextOnes() {
+            launchTestApp()
+            _ = initToolbox()
+            Self.utterances = []
+            machine_set_speech_handler({ rq, _ in
+                guard let rq, rq.pointee.op == Int32(MACHINE_SPEECH_SPEAK) else { return }
+                Speech.utterances.append(rq.pointee.utterance)
+                Speech.hostChannel = rq.pointee.channel
+            }, nil) // a voice that goes on until stopped
+            defer { machine_set_speech_handler(nil, nil) }
+            let chp = tb_NewPtr(4, false, true)
+            #expect(tb_NewSpeechChannel(0, chp) == 0)
+            let ch = rd32(chp)
+            let text = tb_NewPtr(32, false, true)
+            for (i, b) in "Hello, world.".utf8.enumerated() { wr8(text + UInt32(i), b) }
+            #expect(tb_SpeakText(ch, text, 13) == 0)
+            #expect(tb_StopSpeech(ch) == 0)
+            #expect(tb_SpeakText(ch, text, 13) == 0)
+            #expect(Self.utterances.count == 2 && Self.utterances[0] != 0 && Self.utterances[1] != Self.utterances[0])
+            let host = Self.hostChannel
+            machine_speech_event(host, 0, Int32(bitPattern: Self.utterances[0]), 0) // the stopped one's end
+            #expect(tb_SpeechBusy() == 1)
+            machine_speech_event(host, 0, Int32(bitPattern: Self.utterances[1]), 0)
+            #expect(tb_SpeechBusy() == 0)
+            #expect(tb_SpeakText(ch, text, 13) == 0)
+            machine_speech_event(host, 0, 0, 0) // a host that gives no number
+            #expect(tb_SpeechBusy() == 0)
+            #expect(tb_DisposeSpeechChannel(ch) == 0)
+        }
+
         /// Programs look their voice up by name (Mouth wants "Victoria, high
         /// quality") or by VoiceSpec; every voice is there, and any VoiceSpec
         /// opens a channel, since they all speak with the host's voice.
@@ -537,8 +575,9 @@ extension BlueBox {
             wr32(rec + 0x24, 8)
             io(0xA203, rec)
             let said = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
-            #expect(said.contains("rate 150.0 pitch 45.0 modulation 35.0 volume 1.00: Cat\n"))
-            #expect(said.contains("rate 200.0 pitch 45.0 modulation 35.0 volume 1.00: hello\n"))
+            // The host's Fred, which sounds like MacinTalk, with its inflection.
+            #expect(said.contains("host Fred rate 150.0 pitch 45.0 modulation 35.0 volume 1.00: Cat\n"))
+            #expect(said.contains("host Fred rate 200.0 pitch 45.0 modulation 35.0 volume 1.00: hello\n"))
             // A phrase of the program's own, in MacinTalk's code (several words
             // run together, doubled sounds, stress digits, its end mark).
             let phrase = "WAH5TS FOHR DIH4NER, QXQX MAA4M? AY5M SOW SLIY6IY5IY4PIY.#"
@@ -549,6 +588,18 @@ extension BlueBox {
             io(0xA203, rec)
             let said2 = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
             #expect(said2.contains(": what's for dinner, mom? I'm so sleepy.\n"))
+            // SpeechSex female (Control 0) and the robotic pitch mode
+            // (Control 3): Kathy, in a monotone.
+            for (cs, v) in [(0, 1), (3, 1)] as [(UInt16, UInt16)] {
+                wr16(rec + 0x1A, cs)
+                wr16(rec + 0x1C, v)
+                io(0xA204, rec)
+            }
+            wr32(rec + 0x20, own)
+            wr32(rec + 0x24, 8)
+            io(0xA203, rec)
+            let said3 = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
+            #expect(said3.contains("host Kathy rate 200.0 pitch 45.0 modulation 0.0 volume 1.00: hello\n"))
 
             io(0xA001, rec) // _Close (SpeechOff)
             #expect(rd16(rec + 0x10) == 0 && rd32(rd32(UInt32(LM_UTableBase)) + 4 * 25) == 0)

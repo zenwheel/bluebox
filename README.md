@@ -888,7 +888,7 @@ snapshot on another disk goes to that disk's own `.Trash-UID`), so the file
 manager puts it back.
 
 Make Save Point and Restore Save Point are also in the application menu
-after Hibernate. Opening a program offers its save points beside its
+after Hibernate (not in a background program's status item menu). Opening a program offers its save points beside its
 hibernated snapshots; it keeps its newest five of each, apart
 (`bluebox set <app> keep-save-points N`, `keep-snapshots N`). A headless run
 takes `savepoint` and `restore` in `--keys`, and `--savepoint-check` says
@@ -2163,7 +2163,8 @@ Blue Box may use it. Headless runs never touch the camera.
 Sound plays through the Mac's output with nothing to set up. Programs that
 speak (the Speech Manager, MacinTalk) are heard through macOS's voices
 (`--speech avspeech` uses the newer speech engine); Blue Box's MacinTalk
-needs no copy of Apple's. On Linux they speak through speech-dispatcher with
+needs no copy of Apple's and speaks with macOS's Fred (Kathy for a female
+voice), which sounds like it. On Linux they speak through speech-dispatcher with
 whatever synthesizer it has (eSpeak NG, Piper, RHVoice ...): the classic
 voices become its voice types by gender and age (Junior a boy's, Ralph an
 older man's, Victoria a woman's), Whisper and a few others the
@@ -2877,8 +2878,9 @@ bluebox run "Moose Folder/Moose1.21"
 **3. Make it a menu bar application.** This is how it's meant to be used:
 no Dock icon, its menu in the menu bar's status area, and the Moose
 popping up over your desktop when you haven't typed or clicked for a
-while. Your typing in other applications counts as activity, as it would
-have on a Mac.
+while. Your typing and clicking in other applications count as activity,
+as they would have on a Mac (moving the pointer doesn't); with Quick stop
+on, a key or click while it talks stops it.
 
 ```sh
 bluebox install "Moose Folder/Moose1.21" --background --name "Talking Moose"
@@ -2887,14 +2889,15 @@ bluebox install "Moose Folder/Moose1.21" --background --name "Talking Moose"
 That makes `Talking Moose.app` in `~/Applications/Blue Box`, with its own
 copy of Blue Box and of the Moose's folder, so you can move it to
 `/Applications`. Its menu has Tell a Joke, Be Quiet, Moose Settings (the
-Moose's own Talk Settings window), Open at Login, and Quit, when it says
-goodbye. Its settings are kept in Blue Box's System Folder, in
+Moose's own Talk Settings window), Open at Login, Suspend, Hibernate, and
+Quit, when it says goodbye (no save points: a background program's menu
+leaves them out). Its settings are kept in Blue Box's System Folder, in
 Preferences:Talking Moose Prefs.
 
-Its voice is one of macOS's (for a run, `--speech avspeech` uses the newer
-speech engine). The MacinTalk voices Agnes and Victoria fall back to the default
-voice unless you've downloaded them in System Settings > Accessibility >
-Spoken Content. With `--machine plus`, `se` or `classic`, a copy of
+Its voice is macOS's Fred, the voice closest to MacinTalk's, with its
+inflection, or in a monotone when Robotic is on (for a run, `--speech
+avspeech` uses the newer speech engine). Without Fred it speaks with the
+system voice. With `--machine plus`, `se` or `classic`, a copy of
 Apple's MacinTalk in the Moose's folder is used instead, speaking through
 the emulated Mac's own sound.
 

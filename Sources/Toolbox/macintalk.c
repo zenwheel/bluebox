@@ -341,8 +341,10 @@ static void apply(mt_speech *s)
     tb_SetSpeechPitch(s->chan, (int32_t)lround(note * 65536));
     wr32(spec, (uint32_t)(s->robotic ? 0 : 35 << 16));
     tb_SetSpeechInfo(s->chan, (int32_t)fourcc("pmod"), spec);
-    /* Robotic: the host's Fred (or Kathy), the voices of MacinTalk's time, in a monotone. */
-    speech_channel_host_voice(s->chan, !s->robotic ? NULL : s->sex ? "Kathy" : "Fred");
+    /* The host's Fred (or Kathy), the voices of MacinTalk's time, which
+     * sound like it: natural with its inflection, robotic in a monotone.
+     * Without them the host speaks with its system voice. */
+    speech_channel_host_voice(s->chan, s->sex ? "Kathy" : "Fred");
     tb_DisposePtr(spec);
 }
 

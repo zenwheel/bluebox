@@ -427,7 +427,8 @@ final class TransientView: NSView {
     let background: Bool
     var statusItem: NSStatusItem?
     var statusMenusVersion: UInt32 = .max
-    var lastActivityNote = Date.distantPast
+    /// The user's presses in other applications, noted as activity.
+    var elsewhere = ElsewhereActivity()
     /// Why nobody is at the host: its displays asleep, its screen locked,
     /// its screen saver running, the host itself asleep.
     var awayReasons = Set<String>()
@@ -1114,6 +1115,7 @@ final class TransientView: NSView {
     // which waits until the host menu closes.
 
     func menuWillOpen(_ menu: NSMenu) {
+        if background { elsewhere.seen(upTo: Date()) } // the click on the status item is the program's
         Suspender.shared.menuOpening(menu) // Hibernate enabled as the machine is now
         // A suspended program's menus are only looked at: no click in its
         // menu bar for it to find when it goes on, and its items dimmed.
@@ -1132,6 +1134,7 @@ final class TransientView: NSView {
                               action: UnsafeMutablePointer<Selector?>) -> Bool { false }
 
     func menuDidClose(_ menu: NSMenu) {
+        if background { elsewhere.seen(upTo: Date()) } // and so is the one that chose an item
         // The chosen item's action comes after this; end tracking after it.
         // Moving to another menu opens it before this close is handled, so
         // the session ends only when no host menu is open.

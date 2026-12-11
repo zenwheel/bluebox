@@ -324,6 +324,10 @@ static struct {
 } made[MAX_MADE];
 
 static channel channels[MAX_CHANNELS];
+/* Each channel's utterance, numbered for the host (machine_speech_request's
+ * utterance): an end it reports with another's number is a stopped one's,
+ * come late.  Kept apart from the channels, whose layout snapshots hold. */
+static uint32_t utterance[MAX_CHANNELS];
 static channel *default_channel; /* SpeakString's */
 
 BB_HOST static machine_speech_fn speech_fn;
@@ -395,6 +399,7 @@ static void host_request(channel *c, int op, const char *text)
     rq.modulation = c->modulation / 65536.0;
     rq.volume = c->volume / 65536.0;
     rq.text = text;
+    rq.utterance = utterance[chan_id(c)];
     speech_fn(&rq, speech_ctx);
 }
 
@@ -746,6 +751,8 @@ static void deliver(void)
             continue;
         switch (evs[i].kind) {
         case EV_DONE:
+            if (evs[i].a && (uint32_t)evs[i].a != utterance[evs[i].channel]) /* a stopped one's */
+                break;
             LOGF(LOG_SPEECH, "speech: %.3f channel %d done (from the host at %.3f)\n", now - c->spoke_at,
                  (int)evs[i].channel, evs[i].at - c->spoke_at);
             finish(c);
@@ -1093,6 +1100,8 @@ static int16_t speak(channel *c, gaddr text, uint32_t len)
     bb_free(mac);
     if (words)
         LOGF(LOG_SPEECH, "speech: channel %d says the phonemes as \"%s\"\n", chan_id(c), utf8);
+    if (!++utterance[chan_id(c)]) /* 0 is no number: hosts that give none */
+        utterance[chan_id(c)] = 1;
     host_request(c, MACHINE_SPEECH_SPEAK, utf8);
     bb_free(utf8);
     return noErr;
