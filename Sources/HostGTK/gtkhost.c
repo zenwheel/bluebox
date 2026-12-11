@@ -1222,10 +1222,117 @@ static bool frame_common(void)
     return true;
 }
 
+/* ---- Files and text dropped on the program ----
+ *
+ * A drag from the desktop's file manager, a Blue Box Browser or any
+ * program offering files or text: the program's Drag Manager handlers see
+ * it come in, move and leave its windows (an 'hfs ' flavor a file, as
+ * macOS's host gives them), and a drop with no handler to take it opens the
+ * files as documents (machine_host_drag).  A file's sidecar dragged with it
+ * goes with its file, not as a file of its own. */
+
+static bool drag_entered;
+
+static void drop_point(mac_view *v, double x, double y, int *mx, int *my)
+{
+    int px = v->left + (int)floor(x / host.scale), py = v->top + (int)floor(y / host.scale);
+    *mx = px < 0 ? 0 : px >= host.sw ? host.sw - 1 : px;
+    *my = py < 0 ? 0 : py >= host.sh ? host.sh - 1 : py;
+}
+
+/* The drag's files (sidecars beside their files left out) or text, to the
+ * program as it comes in. */
+static void drag_enter(const GValue *value, int x, int y)
+{
+    if (G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) {
+        GSList *files = gdk_file_list_get_files(g_value_get_boxed(value));
+        GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+        GHashTable *all = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        for (GSList *l = files; l; l = l->next) {
+            char *p = g_file_get_path(l->data);
+            if (p)
+                g_hash_table_add(all, p);
+        }
+        for (GSList *l = files; l; l = l->next) {
+            char *p = g_file_get_path(l->data);
+            if (!p)
+                continue;
+            char *base = g_path_get_basename(p), *dir = g_path_get_dirname(p);
+            bool sidecar = false;
+            if (!strncmp(base, "._", 2)) {
+                char *file = g_strdup_printf("%s/%s", dir, base + 2);
+                sidecar = g_hash_table_contains(all, file);
+                g_free(file);
+            }
+            g_free(base);
+            g_free(dir);
+            if (sidecar)
+                g_free(p);
+            else
+                g_ptr_array_add(paths, p);
+        }
+        g_slist_free(files);
+        g_hash_table_destroy(all);
+        machine_host_drag(MACHINE_DRAG_ENTER, x, y, (const char *const *)paths->pdata, (int)paths->len, NULL);
+        g_ptr_array_unref(paths);
+    } else if (G_VALUE_HOLDS(value, G_TYPE_STRING)) {
+        machine_host_drag(MACHINE_DRAG_ENTER, x, y, NULL, 0, g_value_get_string(value));
+    } else {
+        return;
+    }
+    drag_entered = true;
+}
+
+static GdkDragAction on_drag_motion(GtkDropTarget *t, double x, double y, gpointer data)
+{
+    int mx, my;
+    drop_point(data, x, y, &mx, &my);
+    const GValue *value = gtk_drop_target_get_value(t);
+    if (!drag_entered && value)
+        drag_enter(value, mx, my);
+    else if (drag_entered)
+        machine_host_drag(MACHINE_DRAG_MOVE, mx, my, NULL, 0, NULL);
+    return GDK_ACTION_COPY;
+}
+
+static void on_drag_leave(GtkDropTarget *t, gpointer data)
+{
+    if (drag_entered)
+        machine_host_drag(MACHINE_DRAG_LEAVE, 0, 0, NULL, 0, NULL);
+    drag_entered = false;
+}
+
+static gboolean on_drag_drop(GtkDropTarget *t, const GValue *value, double x, double y, gpointer data)
+{
+    int mx, my;
+    drop_point(data, x, y, &mx, &my);
+    if (!drag_entered)
+        drag_enter(value, mx, my);
+    if (!drag_entered)
+        return false;
+    machine_host_drag(MACHINE_DRAG_DROP, mx, my, NULL, 0, NULL);
+    drag_entered = false;
+    return true;
+}
+
+static void view_drops(mac_view *v)
+{
+    GtkDropTarget *t = gtk_drop_target_new(G_TYPE_INVALID, GDK_ACTION_COPY | GDK_ACTION_MOVE);
+    GType types[] = {GDK_TYPE_FILE_LIST, G_TYPE_STRING};
+    gtk_drop_target_set_gtypes(t, types, G_N_ELEMENTS(types));
+    gtk_drop_target_set_preload(t, true);
+    g_signal_connect(t, "enter", G_CALLBACK(on_drag_motion), v);
+    g_signal_connect(t, "motion", G_CALLBACK(on_drag_motion), v);
+    g_signal_connect(t, "leave", G_CALLBACK(on_drag_leave), v);
+    g_signal_connect(t, "drop", G_CALLBACK(on_drag_drop), v);
+    gtk_widget_add_controller(v->view, GTK_EVENT_CONTROLLER(t));
+}
+
 /* A window of the host's for a view: its events to the machine. */
 static void view_window(mac_view *v, GtkWidget *win)
 {
     v->win = win;
+    view_drops(v);
     GtkEventController *events = gtk_event_controller_legacy_new();
     gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE);
     g_signal_connect(events, "event", G_CALLBACK(on_event), v);

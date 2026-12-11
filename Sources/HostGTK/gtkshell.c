@@ -1020,7 +1020,8 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     static const GActionEntry entries[] = {
         {"import", on_action, NULL, NULL, NULL, {0}},  {"refresh", on_action, NULL, NULL, NULL, {0}},
         {"launch", on_action, NULL, NULL, NULL, {0}},  {"quit", on_action, NULL, NULL, NULL, {0}},
-        {"search", on_action, NULL, NULL, NULL, {0}},  {"fonts", on_action, NULL, NULL, NULL, {0}},
+        {"search", on_action, NULL, NULL, NULL, {0}},  {"browser", on_action, NULL, NULL, NULL, {0}},
+        {"fonts", on_action, NULL, NULL, NULL, {0}},
         {"snapshots", on_action, NULL, NULL, NULL, {0}},
     };
     sh.actions = g_simple_action_group_new();
@@ -1033,6 +1034,7 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     shortcut(keys, "<Control>Return", "win.launch");
     shortcut(keys, "<Control>q", "win.quit");
     shortcut(keys, "<Control>f", "win.search");
+    shortcut(keys, "<Control>n", "win.browser");
     gtk_widget_add_controller(sh.win, keys);
 
     GtkWidget *bar = gtk_header_bar_new();
@@ -1045,6 +1047,7 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     menu_item(first, "Refresh Library", "win.refresh", "<Control>r");
     menu_item(first, "Launch", "win.launch", "<Control>Return");
     menu_item(first, "Search Applications", "win.search", "<Control>f");
+    menu_item(first, "New Browser Window", "win.browser", "<Control>n");
     GMenu *more = g_menu_new();
     menu_item(more, "Import Fonts from Disk Image…", "win.fonts", NULL);
     menu_item(more, "Hibernated Snapshots", "win.snapshots", NULL);

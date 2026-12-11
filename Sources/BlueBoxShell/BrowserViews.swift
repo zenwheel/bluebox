@@ -1030,10 +1030,7 @@ final class BrowserNSWindow: NSWindow {
         node.children = nil
     }
 
-    private func rootPath(for location: String) -> String {
-        let places = [BrowserPlaces.library, BrowserPlaces.disk, BrowserPlaces.home]
-        return places.filter { location == $0 || location.hasPrefix($0 + "/") }.max { $0.count < $1.count } ?? "/"
-    }
+    private func rootPath(for location: String) -> String { BrowserPlaces.columnRoot(for: location) }
 
     private func children(_ node: BrowserColumnNode) -> [BrowserColumnNode] {
         if let c = node.children { return c }

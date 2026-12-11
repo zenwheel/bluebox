@@ -106,6 +106,7 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
         CommandSpec("locations", options: [OptionSpec("--force")], words: ["library", "disk"], operands: .folder),
         CommandSpec("completions", words: ["bash", "zsh", "fish"]),
         CommandSpec("shell"),
+        CommandSpec("browser", operands: .folder),
     ]
     if !linux {
         specs += [
@@ -116,7 +117,6 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
                 OptionSpec("--bundle-id", .text), OptionSpec("--background"), OptionSpec("--as-image"),
                 OptionSpec("--sign", .text), OptionSpec("--notarize", .text), OptionSpec("--force"),
             ], operands: .program),
-            CommandSpec("browser", operands: .folder),
             CommandSpec("install-tools", options: [OptionSpec("--remove"), OptionSpec("--to", .folder)]),
         ]
     }

@@ -71,7 +71,7 @@ expect "bash: --depth's values" "1 16 2 32 4 8" "$(bash_complete bluebox run --d
 expect "bash: a program in the library" "Space Game" "$(bash_complete bluebox run Spa)"
 expect "bash: set's settings" "scale screen" "$(bash_complete bluebox set 'Space Game' depth 8 sc)"
 expect "bash: a setting's values" "accurate default fast" "$(bash_complete bluebox set 'Space Game' timing '')"
-expect "bash: no macOS-only command" "" "$(bash_complete bluebox brow)"
+expect "bash: no macOS-only command" "" "$(bash_complete bluebox sde)"
 expect "bash: snapshots' words" "delete list thumbnail" "$(bash_complete bluebox snapshots '')"
 quiet "bash loads it" "$t/bash.err"
 

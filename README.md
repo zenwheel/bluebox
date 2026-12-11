@@ -131,7 +131,7 @@ sh scripts/linux/linux.sh build-tests && sh scripts/linux/linux.sh state-map   #
 
 `run` runs the Linux
 `bluebox` (with no arguments it lists the commands and options Linux has:
-not the shell, the Browser, `export`, `sdef`, AirPrint, bridged AppleTalk
+not `export`, `sdef`, AirPrint, bridged AppleTalk
 or AppleScript, and `install` as the desktop launcher below) with no network, the folder it is started in mounted at
 `/scratch` (also the program's HOME) and the corpus, if any, read-only at
 `/corpus`:
@@ -1342,6 +1342,23 @@ It works as the macOS Finder does:
   host's own (extended attributes); Save as MacBinary… is for where they
   don't survive (mail, the web). Dragged onto a running program's window,
   it is the file itself the program opens.
+
+On Linux the browser is a GTK 4 window, opened from the shell's menu (New
+Browser Window, Ctrl+N), a program's Show in Blue Box Browser button or
+`bluebox browser [folder]`, with the same places, views, opening and file
+operations and Get Info; tabs come from the window's menu (Ctrl+T); the
+keys are the desktop's (Ctrl where macOS has Command; F2 renames in place;
+Delete moves to the Trash, the
+desktop's own freedesktop.org Trash, where a classic file's sidecar goes
+with it and Put Back works). Files dragged out to the desktop's file
+manager go as files with their `._` sidecars beside them, so a copy there
+stays whole; a drop moves on the same disk and copies to another, as the
+Finder's does, Ctrl copying and Shift moving whatever the disk. A file
+dragged onto a running program's window is opened by it, as on macOS.
+Not on Linux yet: icons placed by hand (the icon view flows), the list's
+folders opening in place, spring-loading, Quick Look, and a running
+program being handed documents opened in the browser (each opens in its
+own run).
 
 ### Printing
 
@@ -2866,7 +2883,7 @@ The things a user might expect that aren't there yet, one line each;
   Manager) on FluidSynth and the ALSA sequencer, hibernation, `install` (a
   desktop launcher) and the shell (with hibernation, suspending, its
   MacsBug, the screen saver in a window and a tray icon; without the
-  Browser, export or scripting); no game controllers yet, and rootless windows are not
+  export or scripting) and the Blue Box Browser; no game controllers yet, and rootless windows are not
   resized from the desktop (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.

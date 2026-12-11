@@ -168,16 +168,8 @@ import BlueBoxHost
         }
     }
 
-    /// Four characters, as MacRoman; shorter ones padded with spaces.
-    private static func code(_ s: String) -> UInt32? {
-        let bytes = macRomanBytes(s, max: 4)
-        guard !s.isEmpty else { return 0 }
-        guard bytes.count == s.count, bytes.count <= 4 else { return nil }
-        return (bytes + [UInt8](repeating: 0x20, count: 4 - bytes.count)).reduce(0) { $0 << 8 | UInt32($1) }
-    }
-
     func controlTextDidEndEditing(_ note: Notification) {
-        guard let field = note.object as? NSTextField, let value = Self.code(field.stringValue) else {
+        guard let field = note.object as? NSTextField, let value = BrowserCodes.code(field.stringValue) else {
             NSSound.beep()
             return
         }

@@ -36,9 +36,12 @@ core='
 # server in memory (Xvfb) with a window manager (openbox), a Wayland
 # compositor without a display (weston's headless backend), xdotool to
 # drive them and xwd and ImageMagick for screenshots of them; gdbus, to
-# read the shell's tray icon on the session bus.
+# read the shell's tray icon on the session bus; librsvg's image loader,
+# which draws the icon theme's SVG icons (the browser's toolbar and
+# sidebar), as a desktop has it.
 gtk='
 	libgtk-4-dev
+	librsvg2-common
 	xvfb
 	xauth
 	x11-apps

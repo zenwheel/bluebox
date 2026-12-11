@@ -1,0 +1,147 @@
+#!/bin/sh
+# bluebox browser on Linux, tried end to end on an X server in memory
+# (linux.sh gui: Xvfb, openbox), after `sh scripts/linux/linux.sh build`:
+#
+#   sh scripts/linux/browser-test.sh SCRATCH PROGRAM [CREATOR]
+#
+# PROGRAM is a classic application (its ._ sidecar beside it, if it has
+# one), copied into a library of the browser's own in SCRATCH (its HOME is
+# SCRATCH/home), beside a document of its creator (CREATOR, default ttxt:
+# SimpleText's) made here and a host file.  Pass a program that went through the network filter: the
+# container has no network, but the rule is the same.
+#
+# The browser's steps (BLUEBOX_BROWSER_DRIVE): the folder as icons, a list
+# and columns (the program's own icon, the preview column); Get Info; a
+# document duplicated, renamed in place, aliased, moved to the Trash (the
+# freedesktop.org Trash, its sidecar beside it) and put back; a new folder;
+# a classic file dropped into it (a copy, sidecar and all) and a host file
+# dropped in from outside (moved); a tab; the document opened, which starts
+# the program in its own bluebox run.  Then the files are checked.  The
+# screenshots are in SCRATCH/shots.
+
+set -u
+
+if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+	echo "usage: sh scripts/linux/browser-test.sh SCRATCH PROGRAM [CREATOR]" >&2
+	exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+scratch=$(mkdir -p "$1" && cd "$1" && pwd)
+program=$2
+creator=${3:-ttxt}
+name=$(basename "$program")
+library=$scratch/home/.local/share/bluebox/library
+folder="$name ƒ"
+in=/scratch/home/.local/share/bluebox/library/$folder
+trash=/scratch/home/.local/share/Trash
+
+rm -rf "${scratch:?}/home" "${scratch:?}/shots" "${scratch:?}/in"
+mkdir -p "$library/$folder" "$scratch/shots" "$scratch/in"
+[ -f "$program" ] && cp "$program" "$library/$folder/$name"
+sidecar=$(dirname "$program")/._$name
+[ -f "$sidecar" ] && cp "$sidecar" "$library/$folder/._$name"
+
+# A document of the program's: "Letter", a TEXT file of its creator (an
+# AppleDouble sidecar with Finder information alone).
+printf 'Dear reader,\r' >"$library/$folder/Letter"
+{
+	printf '\000\005\026\007\000\002\000\000'
+	printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+	printf '\000\001\000\000\000\011\000\000\000\046\000\000\000\040'
+	printf 'TEXT%s' "$creator"
+	printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+} >"$library/$folder/._Letter"
+printf 'plain text\n' >"$scratch/in/notes.txt"
+# The container's GTK finds no icon theme of its own: Adwaita's, as a
+# desktop would have.
+mkdir -p "$scratch/home/.config/gtk-4.0"
+printf '[Settings]\ngtk-icon-theme-name=Adwaita\n' >"$scratch/home/.config/gtk-4.0/settings.ini"
+
+cat >"$scratch/drive.txt" <<EOF
+wait 2
+snap /scratch/shots/01-library.png
+go $in
+expect $name
+expect Letter
+select $name
+wait 2
+snap /scratch/shots/02-icons.png
+view list
+snap /scratch/shots/03-list.png
+view columns
+wait 1
+snap /scratch/shots/04-columns.png
+view icons
+select Letter
+do info
+wait 1
+shot /scratch/shots/05-info.png
+do duplicate
+expect Letter copy
+select Letter copy
+rename Renamed Letter
+expect Renamed Letter
+expect-file $in/._Renamed Letter
+select Renamed Letter
+do alias
+expect Renamed Letter alias
+select Renamed Letter
+do trash
+expect-gone Renamed Letter
+expect-file $trash/files/Renamed Letter
+expect-file $trash/files/._Renamed Letter
+expect-file $trash/info/Renamed Letter.trashinfo
+do new-folder
+expect untitled folder
+drop $in/untitled folder|$in/Letter|$in/._Letter
+expect-file $in/untitled folder/._Letter
+drop-move $in|/scratch/in/notes.txt
+expect notes.txt
+view list
+select notes.txt|Letter|Renamed Letter alias
+snap /scratch/shots/06-after.png
+do new-tab
+wait 1
+go $trash/files
+expect Renamed Letter
+snap /scratch/shots/07-trash-tab.png
+select Renamed Letter
+do put-back
+expect-file $in/._Renamed Letter
+go $in
+expect Renamed Letter
+view icons
+select Letter
+open
+wait 20
+shot /scratch/shots/08-opened.png
+quit
+EOF
+
+BLUEBOX_BROWSER_DRIVE=/scratch/drive.txt BLUEBOX_LINUX_SCRATCH=$scratch \
+	sh "$here/linux.sh" gui browser "$in" 2>&1 | tee "$scratch/browser.log"
+status=0
+grep -q 'step failed' "$scratch/browser.log" && status=1
+
+check() {
+	if [ -e "$1" ]; then
+		echo "ok: $1"
+	else
+		echo "missing: $1"
+		status=1
+	fi
+}
+check "$library/$folder/._Renamed Letter"
+check "$library/$folder/._Renamed Letter alias"
+check "$library/$folder/untitled folder/._Letter"
+check "$library/$folder/notes.txt"
+[ -e "$scratch/in/notes.txt" ] && {
+	echo "not moved: $scratch/in/notes.txt"
+	status=1
+}
+grep -q 'launched' "$scratch/browser.log" || {
+	echo "the document did not open"
+	status=1
+}
+ls "$scratch/shots"
+exit "$status"

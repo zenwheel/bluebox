@@ -485,6 +485,13 @@ func usageText(linux: Bool = linuxBuild) -> String {
               Macintosh HD's applications to launch, each in its own bluebox run, with
               their settings and the defaults for every application; drop archives or
               disk images on its window, or use Import (Ctrl+O), to import them.
+          bluebox browser [folder]
+              Open the Blue Box Browser on the folder (the library by default; a file:
+              its folder, the file selected), in GTK 4: the library, Macintosh HD and
+              your own files as icons, a list or columns, keeping classic files'
+              resource forks, Finder information, labels and comments as it copies,
+              moves, renames, aliases and trashes them; classic programs and documents
+              open in Blue Box, other files with the desktop's application for them.
 
         """)
     let completionsUsage = os("""
@@ -3236,6 +3243,7 @@ package func blueboxMain() -> Never {
         shellCommand([], browser: rest.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? defaultLibrary())
     #elseif os(Linux)
     case "shell": shellCommand(rest) // the GTK shell (ShellGTK.swift)
+    case "browser": browserCommand(rest) // the GTK browser (BrowserGTK.swift)
     #endif
     case "set": setCommand(rest)
     case "compat-matrix": compatMatrixCommand(rest)

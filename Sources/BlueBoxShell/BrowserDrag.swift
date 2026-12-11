@@ -121,11 +121,6 @@ final class BrowserFilePromise: NSFilePromiseProvider {
         info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
-    private func sameVolume(_ a: String, _ b: String) -> Bool {
-        var sa = stat(), sb = stat()
-        return stat(a, &sa) == 0 && stat(b, &sb) == 0 && sa.st_dev == sb.st_dev
-    }
-
     func validate(_ info: NSDraggingInfo, into folder: String) -> NSDragOperation {
         guard access(folder, W_OK) == 0 || folder == BrowserPlaces.trash else { return [] }
         let sources = ours(info) ?? fileURLs(info).map(\.path)
@@ -133,11 +128,14 @@ final class BrowserFilePromise: NSFilePromiseProvider {
             let promises = info.draggingPasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil)
             return promises && folder != BrowserPlaces.trash ? .copy : []
         }
-        for s in sources where folder == s || folder.hasPrefix(s + "/") { return [] }
-        if folder == BrowserPlaces.trash { return .delete.union(.move) }
         let mask = info.draggingSourceOperationMask
-        if !mask.contains(.move) || NSEvent.modifierFlags.contains(.option) { return .copy }
-        return sources.allSatisfy { sameVolume($0, folder) } ? .move : .copy
+        switch BrowserDrop.operation(sources, into: folder, trash: BrowserPlaces.trash, canMove: mask.contains(.move) || folder == BrowserPlaces.trash,
+                                     wantsCopy: NSEvent.modifierFlags.contains(.option)) {
+        case .none: return []
+        case .trash: return .delete.union(.move)
+        case .copy: return .copy
+        case .move: return .move
+        }
     }
 
     func accept(_ info: NSDraggingInfo, into folder: String, browser: BrowserWindowController) -> Bool {
@@ -147,11 +145,7 @@ final class BrowserFilePromise: NSFilePromiseProvider {
             if folder == BrowserPlaces.trash {
                 browser.perform("move to the Trash", reload: [], select: false) { ops in
                     try sources.map { src in
-                        try ops.moveToTrash(src) { url in
-                            var out: NSURL?
-                            try FileManager.default.trashItem(at: url, resultingItemURL: &out)
-                            return (out as URL?) ?? url
-                        }
+                        try ops.moveToTrash(src, trash: HostTrash.move)
                     }
                 }
             } else {

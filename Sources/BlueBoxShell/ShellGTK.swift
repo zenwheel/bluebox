@@ -495,6 +495,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             bbshell_page_button("fresh", "Start Fresh", 0, true,
                                 "Launch it anew, keeping its snapshots (Resume goes on from the newest; its others are below)")
         }
+        bbshell_page_button("reveal", "Show in Blue Box Browser", 0, true, "Its folder in a Blue Box Browser window, it selected")
         bbshell_page_button("report", "Report Compatibility\u{2026}", 0, true,
                             "Report on GitHub what this program needs (an option's value), with its creator, "
                                 + "version and options; only those go in, no file paths or names of yours. You "
@@ -973,6 +974,17 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         }
     }
 
+    // MARK: The Blue Box Browser
+
+    /// A browser window (BrowserGTK.swift) on this main loop: on the
+    /// library, or the item's folder with it selected.
+    func openBrowser(revealing path: String?) {
+        guard GTKBrowser.start(), let browser = GTKBrowser.shared else {
+            return say("The Blue Box Browser could not be opened")
+        }
+        if let path { browser.reveal(path) } else { browser.open(at: library) }
+    }
+
     // MARK: Importing
 
     func importFiles(_ paths: [String]) {
@@ -1138,6 +1150,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
                 readRegistry()
             case "launch": if let app { primaryAction(app.path) }
             case "quit": bbshell_quit()
+            case "browser": openBrowser(revealing: nil)
             default: break
             }
         default: break
@@ -1151,6 +1164,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             switch id {
             case "launch": return primaryAction(app.path)
             case "report": return openCompatReport(app: app.path)
+            case "reveal": return openBrowser(revealing: app.path)
             case "delete": return askDelete(app)
             case "fresh": return launch(path: app.path, extra: ["--fresh"])
             case "front": return menuChosen("front:" + app.path)

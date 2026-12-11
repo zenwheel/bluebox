@@ -350,9 +350,7 @@ enum BrowserMode: Int { case icons, list, columns }
         updateStatus()
     }
 
-    private func sorted(_ list: [BrowserItem]) -> [BrowserItem] {
-        list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
+    private func sorted(_ list: [BrowserItem]) -> [BrowserItem] { BrowserListing.sorted(list) }
 
     /// The folder watched: its listing changes come in as they happen.
     private func watch() {
@@ -384,19 +382,15 @@ enum BrowserMode: Int { case icons, list, columns }
     private func updateStatus() {
         let n = items.count
         let selected = current.selectedItems.count
-        var text = selected > 0 ? "\(selected) of \(n) selected" : "\(n) item\(n == 1 ? "" : "s")"
-        if !search.isEmpty { text = "\(n) found" + (selected > 0 ? ", \(selected) selected" : "") }
         if n == 0 && search.isEmpty && !BrowserListing.readable(location) {
             status.stringValue = location == BrowserPlaces.trash
                 ? "macOS keeps the Trash private: give Blue Box Full Disk Access to see it (Empty Trash still works)"
                 : "Blue Box can't read this folder"
             return
         }
-        if let v = try? URL(fileURLWithPath: location).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-           let free = v.volumeAvailableCapacityForImportantUsage {
-            text += ", " + ByteCountFormatter.string(fromByteCount: free, countStyle: .file) + " available"
-        }
-        status.stringValue = text
+        let free = (try? URL(fileURLWithPath: location).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+        status.stringValue = BrowserListing.status(count: n, selected: selected, searching: !search.isEmpty, free: free)
     }
 
     @objc private func pathClicked(_ sender: NSPathControl) {
@@ -418,15 +412,7 @@ enum BrowserMode: Int { case icons, list, columns }
         let generation = searchGeneration, root = location, text = search, hidden = showHidden
         status.stringValue = "Searching\u{2026}"
         DispatchQueue.global(qos: .userInitiated).async {
-            var found: [BrowserItem] = []
-            var folders = [root]
-            while let folder = folders.popLast(), found.count < 2000 {
-                for item in BrowserListing.items(in: folder, showHidden: hidden) {
-                    if item.name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil { found.append(item) }
-                    if item.isFolder { folders.append(item.path) }
-                }
-            }
-            let results = found
+            let results = BrowserListing.search(text, under: root, showHidden: hidden)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard generation == self.searchGeneration, !self.search.isEmpty else { return }
@@ -539,34 +525,21 @@ enum BrowserMode: Int { case icons, list, columns }
     // MARK: Opening
 
     func browserOpen(_ items: [BrowserItem]) {
-        var documents: [String: [String]] = [:]
-        var orphans: [BrowserItem] = []
-        for item in items {
-            var item = item
-            if item.isAlias {
-                guard let target = BrowserCore.shared.ops.aliasTarget(item.path), let t = BrowserListing.item(target) else {
-                    brokenAlias(item)
-                    continue
-                }
-                item = t
-            }
-            if item.isFolder {
-                if items.count == 1 { go(to: item.path) } else { Self.open(at: item.path) }
-            } else if item.isApplication {
-                Self.model?.openProgram(path: item.path)
-            } else if item.isClassic && item.creator != 0 && item.type != 0 {
-                if let app = BrowserCore.shared.applications.applications(creator: item.creator).first {
-                    documents[app, default: []].append(item.path)
-                } else {
-                    orphans.append(item)
-                }
-            } else {
-                // A host file or application: macOS opens it, as the user asked here.
-                NSWorkspace.shared.open(item.url)
+        let byPath = Dictionary(items.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        let applications = BrowserCore.shared.applications
+        for step in BrowserOpening.plan(items, ops: BrowserCore.shared.ops,
+                                        application: { applications.applications(creator: $0).first }) {
+            switch step {
+            case .show(let folder): go(to: folder)
+            case .window(let folder): Self.open(at: folder)
+            case .program(let path): Self.model?.openProgram(path: path)
+            case .documents(let docs, let app): Self.model?.openDocuments(docs, application: app)
+            case .noApplication(let path): if let item = BrowserListing.item(path) { chooseApplication(for: item) }
+            case .brokenAlias(let path): if let item = byPath[path] { brokenAlias(item) }
+            // A host file or application: macOS opens it, as the user asked here.
+            case .host(let path): NSWorkspace.shared.open(URL(fileURLWithPath: path))
             }
         }
-        for (app, docs) in documents { Self.model?.openDocuments(docs, application: app) }
-        for item in orphans { chooseApplication(for: item) }
     }
 
     /// No application in Blue Box has the document's creator: one chosen
@@ -667,11 +640,7 @@ enum BrowserMode: Int { case icons, list, columns }
                 switch response {
                 case .alertSecondButtonReturn:
                     self.perform("move to the Trash", reload: [], select: false) { ops in
-                        [try ops.moveToTrash(item.path) { url in
-                            var out: NSURL?
-                            try FileManager.default.trashItem(at: url, resultingItemURL: &out)
-                            return (out as URL?) ?? url
-                        }]
+                        [try ops.moveToTrash(item.path, trash: HostTrash.move)]
                     }
                 case .alertThirdButtonReturn where fixable:
                     let panel = NSOpenPanel()
@@ -785,11 +754,7 @@ enum BrowserMode: Int { case icons, list, columns }
         }
         perform("move to the Trash", reload: [], select: false) { ops in
             try items.map { item in
-                try ops.moveToTrash(item.path) { url in
-                    var out: NSURL?
-                    try FileManager.default.trashItem(at: url, resultingItemURL: &out)
-                    return (out as URL?) ?? url
-                }
+                try ops.moveToTrash(item.path, trash: HostTrash.move)
             }
         }
     }
@@ -835,11 +800,7 @@ enum BrowserMode: Int { case icons, list, columns }
             var back: [String] = []
             for step in steps {
                 if let old = step.replace {
-                    _ = try ops.moveToTrash(old) { url in
-                        var out: NSURL?
-                        try FileManager.default.trashItem(at: url, resultingItemURL: &out)
-                        return (out as URL?) ?? url
-                    }
+                    _ = try ops.moveToTrash(old, trash: HostTrash.move)
                 }
                 back.append(try ops.putBack(step.src, name: step.name))
             }
@@ -1299,44 +1260,22 @@ enum BrowserMode: Int { case icons, list, columns }
     /// Copy or move paths into a folder, asking what to do about names
     /// already there.
     func transfer(_ paths: [String], into folder: String, move: Bool) {
-        let ops = BrowserCore.shared.ops
-        var plan: [(src: String, name: String, replace: Bool)] = []
-        for src in paths {
-            let name = (src as NSString).lastPathComponent
-            let dest = folder + "/" + name
-            if move && (src as NSString).deletingLastPathComponent == folder { continue }
-            if ops.exists(dest) && dest != src {
-                let a = NSAlert()
-                a.messageText = "An item named “\(name)” already exists in this location. Do you want to replace it with the one you're "
-                    + (move ? "moving?" : "copying?")
-                a.addButton(withTitle: "Keep Both")
-                a.addButton(withTitle: "Stop")
-                a.addButton(withTitle: "Replace")
-                switch a.runModal() {
-                case .alertFirstButtonReturn: plan.append((src, ops.freeName(name, in: folder, copy: !move), false))
-                case .alertThirdButtonReturn: plan.append((src, name, true))
-                default: return
-                }
-            } else {
-                plan.append((src, (src == dest && !move) ? ops.freeName(name, in: folder, copy: true) : name, false))
+        let steps = BrowserTransfer.plan(paths, into: folder, move: move, ops: BrowserCore.shared.ops) { name in
+            let a = NSAlert()
+            a.messageText = "An item named “\(name)” already exists in this location. Do you want to replace it with the one you're "
+                + (move ? "moving?" : "copying?")
+            a.addButton(withTitle: "Keep Both")
+            a.addButton(withTitle: "Stop")
+            a.addButton(withTitle: "Replace")
+            switch a.runModal() {
+            case .alertFirstButtonReturn: return .keepBoth
+            case .alertThirdButtonReturn: return .replace
+            default: return .stop
             }
         }
-        guard !plan.isEmpty else { return }
-        let steps = plan
+        guard !steps.isEmpty else { return }
         perform(move ? "move" : "copy", reload: [folder]) { ops in
-            var made: [String] = []
-            for step in steps {
-                if step.replace {
-                    _ = try ops.moveToTrash(folder + "/" + step.name) { url in
-                        var out: NSURL?
-                        try FileManager.default.trashItem(at: url, resultingItemURL: &out)
-                        return (out as URL?) ?? url
-                    }
-                }
-                made.append(move ? try ops.move(step.src, into: folder, name: step.name)
-                                 : try ops.copy(step.src, into: folder, name: step.name))
-            }
-            return made
+            try BrowserTransfer.perform(steps, into: folder, move: move, ops: ops)
         }
     }
 

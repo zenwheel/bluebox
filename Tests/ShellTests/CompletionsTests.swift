@@ -13,8 +13,8 @@ import Testing
         let both: Set = ["run", "pretranslate", "resume", "snapshots", "hibernate-diff", "fingerprint", "screensaver",
                          "import", "send", "quit-all", "apps", "set", "compat-matrix", "report", "chooser", "appletalk",
                          "ppd", "rsrc", "inspect", "exports", "themes", "fonts", "movie-speed", "install", "completions", "shell",
-                         "extensions", "startup", "locations"]
-        return linux ? both : both.union(["airprint", "sdef", "export", "browser", "install-tools"])
+                         "extensions", "startup", "locations", "browser"]
+        return linux ? both : both.union(["airprint", "sdef", "export", "install-tools"])
     }
 
     /// The commands the help gives an entry ("  bluebox NAME ...").
@@ -111,7 +111,7 @@ import Testing
     @Test func linuxScriptsLeaveOutMacOS() throws {
         for shell in ["bash", "zsh", "fish"] {
             let script = try #require(completionScript(shell, linux: true))
-            for name in ["browser", "sdef", "airprint", "--background", "--camera", "avspeech", "bridge:"] {
+            for name in ["sdef", "airprint", "--background", "--camera", "avspeech", "bridge:"] {
                 #expect(!script.contains(name), "\(shell) has \(name)")
             }
         }
