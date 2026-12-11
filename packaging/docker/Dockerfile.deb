@@ -13,6 +13,13 @@ ARG BASE=swift:6.4.2-${SUITE}
 FROM ${BASE}
 ARG SWIFT_URL=
 
+# GNU tar from Ubuntu 24.04, ahead of the suite's own on the PATH: under
+# Docker Desktop's amd64 emulation on Apple silicon, Ubuntu 26.04's and
+# 26.10's tar (1.35+dfsg-4ubuntu0.4) fails with "Function not implemented"
+# for every file it extracts and for the file list dpkg-deb gives it; 24.04's
+# runs on their C library and works.  Harmless on real amd64 and on arm64.
+COPY --from=ubuntu:24.04 /usr/bin/tar /usr/local/bin/tar
+
 RUN apt-get update \
 	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 		dpkg-dev \

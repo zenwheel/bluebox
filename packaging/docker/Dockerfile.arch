@@ -32,10 +32,13 @@ RUN mkdir -p /opt/swift \
 # libncursesw.so.6, whose interface includes the narrow one's.)
 ENV PATH=/opt/swift/usr/bin:$PATH
 
+# -Syu again, not -S: when the PKGBUILD changes, this step runs again on
+# the first step's cached layer, whose package lists are by then out of
+# date (the mirrors have dropped the versions they name: 404s).
 COPY arch/PKGBUILD /tmp/bluebox/PKGBUILD
 RUN . /tmp/bluebox/PKGBUILD \
 	&& deps=$(printf '%s\n' "${depends[@]}" "${makedepends[@]}" | grep -vx swift) \
-	&& pacman -S --noconfirm --needed $deps \
+	&& pacman -Syu --noconfirm --needed $deps \
 	&& pacman -Scc --noconfirm && rm -rf /tmp/bluebox
 
 # makepkg will not run as root.
