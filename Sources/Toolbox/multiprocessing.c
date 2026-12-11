@@ -352,7 +352,7 @@ static void mp_MPCreateTask(ppc_cpu *c)
     if (!t)
         RETURN(kMPInsufficientResourcesErr);
     gaddr idp = tb_NewPtr(4, false, true);
-    int16_t err = idp ? tb_NewThread(kPreemptiveThread, entry, param, (int32_t)stack, kNewSuspend, 0, idp) : memFullErr;
+    int16_t err = idp ? thread_new(kPreemptiveThread, entry, param, (int32_t)stack, kNewSuspend, 0, idp) : memFullErr;
     if (err) {
         if (idp)
             tb_DisposePtr(idp);

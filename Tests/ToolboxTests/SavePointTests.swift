@@ -320,6 +320,37 @@ extension BlueBox {
             #expect(threads_host_running() == 1)
         }
 
+        /// A preemptive thread whose time slice ended in its own code (it
+        /// never yields) is saved there, and once put back goes on from
+        /// there at its next turn.
+        @Test func aPreemptedThreadGoesOnFromWhereItWas() {
+            launchTestApp()
+            func hi(_ v: UInt32) -> UInt16 { UInt16(v >> 16) }
+            func lo(_ v: UInt32) -> UInt16 { UInt16(v & 0xFFFF) }
+            let vars = ptr(8) // main's count, the thread's
+            let made = ptr(4)
+            // pascal entry: loop { count += 1 }
+            let entry = code([0x52B9, hi(vars + 4), lo(vars + 4), 0x60F8])
+            #expect(tb_NewThread(2, entry, 0, 0, 0, 0, made) == 0)
+            // the program: loop { count += 1; _SystemTask }
+            _ = start([0x52B9, hi(vars), lo(vars), 0xA9B4, 0x60F6])
+            _ = machine_run(500_000)
+            #expect(rd32(vars + 4) > 0)
+            guard let (snap, len) = take() else { return }
+            defer { machine_savepoint_free(snap) }
+            let saved = rd32(vars + 4)
+            _ = machine_run(500_000)
+            #expect(rd32(vars + 4) > saved)
+            park()
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_savepoint_restore(snap, len, nil, &err, err.count), Comment(rawValue: String(cString: err)))
+            machine_drain_end()
+            #expect(rd32(vars + 4) == saved)
+            _ = machine_run(500_000)
+            #expect(rd32(vars + 4) > saved) // the save point's thread goes on
+            _ = tb_DisposeThread(Int32(bitPattern: rd32(made)), 0, 0)
+        }
+
         /// A thread of the host's setting the clipboard and sending Apple
         /// events while save points are put back over and over: each
         /// restore waits for what that thread holds (bb_hold_begin), and

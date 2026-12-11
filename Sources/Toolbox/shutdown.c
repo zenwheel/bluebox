@@ -3,7 +3,8 @@
  * run at shut down or restart, and ShutDwnPower and ShutDwnStart, which
  * here end every run (M21: the Finder's Shut Down and Restart, and any
  * program's): the others asked to quit, then this one's procedures run,
- * stage by stage, its files written out and the run ended.
+ * stage by stage, its files written out and the run ended; after a
+ * restart the Finder starts again as a new run.
  */
 #include "tb_internal.h"
 #include "machine.h"
@@ -63,10 +64,15 @@ static void shut_down(bool restart)
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
     fm_flush_dirty();
+    /* A restart comes up again in the Finder: those it quit (this run, if
+     * it is the Finder) start as new runs, with what was just installed
+     * in the System Folder (process_restart_finders). */
+    int finders = restart ? process_restart_finders() : 0;
     /* The program's own end (a Finder's Restart, an installer's): as at
      * ExitToShell, a quit, not a failure. */
-    cpu_halt(g_cpu, restart ? "ExitToShell (the program restarted the Mac: ShutDwnStart)"
-                            : "ExitToShell (the program shut the Mac down: ShutDwnPower)");
+    cpu_halt(g_cpu, !restart   ? "ExitToShell (the program shut the Mac down: ShutDwnPower)"
+                    : finders ? "ExitToShell (the program restarted the Mac: ShutDwnStart; the Finder starts again)"
+                              : "ExitToShell (the program restarted the Mac: ShutDwnStart)");
 }
 
 void tb_ShutDwnPower(void) { shut_down(false); }

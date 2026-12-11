@@ -933,12 +933,29 @@ void process_app_menu_choose(int item)
     tb_DisposePtr(psn);
 }
 
+/* The Finders the last Restart, Shut Down or Quit All asked to quit, by
+ * their programs' paths: a restart starts them again. */
+#define MAX_QUIT_FINDERS 4
+BB_HOST static char quit_finders[MAX_QUIT_FINDERS][PATH_MAX];
+BB_HOST static int nquit_finders;
+
+static void note_quit_finder(const char *path)
+{
+    if (!path[0] || nquit_finders == MAX_QUIT_FINDERS)
+        return;
+    for (int i = 0; i < nquit_finders; i++)
+        if (!strcmp(quit_finders[i], path))
+            return;
+    snprintf(quit_finders[nquit_finders++], PATH_MAX, "%s", path);
+}
+
 /* Restart, Shut Down and Quit All: every other run asked to quit (as the
  * Finder asked: its Quit Application event, or its own Quit command), the
  * Finder's runs after the rest; true once all have gone, false if one is
  * still there after timeout_ms (its user cancelled). */
 bool machine_quit_other_runs(int timeout_ms)
 {
+    nquit_finders = 0;
     for (int finders = 0; finders < 2; finders++) {
         machine_ae_process procs[64];
         int n = machine_ae_processes(procs, 64), asked[64], nasked = 0;
@@ -947,14 +964,16 @@ bool machine_quit_other_runs(int timeout_ms)
                 continue;
             uint8_t name[32];
             uint32_t type = 0;
-            char path[8];
-            bool finder = procs[i].signature == fourcc("MACS") ||
-                          (machine_ae_process_info(procs[i].pid, procs[i].signature, name, &type, path, sizeof path) &&
-                           type == fourcc("FNDR"));
+            char path[PATH_MAX] = "";
+            bool known = machine_ae_process_info(procs[i].pid, procs[i].signature, name, &type, path, sizeof path);
+            bool finder = procs[i].signature == fourcc("MACS") || (known && type == fourcc("FNDR"));
             if (finder != (finders == 1))
                 continue;
-            if (aem_remote_control(procs[i].pid, procs[i].signature, fourcc("quit"), getpid()) == noErr)
+            if (aem_remote_control(procs[i].pid, procs[i].signature, fourcc("quit"), getpid()) == noErr) {
                 asked[nasked++] = procs[i].pid;
+                if (finder)
+                    note_quit_finder(path);
+            }
         }
         for (int waited = 0; nasked; waited += 50) {
             for (int k = 0; k < nasked;)
@@ -970,6 +989,29 @@ bool machine_quit_other_runs(int timeout_ms)
         }
     }
     return true;
+}
+
+/* After a restart: a Mac came up again in its Finder, with what was
+ * installed in the System Folder loaded at startup.  Here that is a new
+ * run of each Finder the restart quit (this run, when it is the Finder),
+ * which starts with the System Folder as it is now; the programs that
+ * were running stay quit, as on a Mac.  With no Finder running there is
+ * nothing to start again: every later run starts with the new System
+ * Folder.  How many runs were started. */
+int process_restart_finders(void)
+{
+    if (g_is_finder)
+        note_quit_finder(g_app_path);
+    int started = 0;
+    for (int i = 0; i < nquit_finders; i++)
+        if (process_launch(quit_finders[i], NULL, 0)) {
+            LOGF(LOG_TRAPS, "restart: the Finder starts again (%s)\n", quit_finders[i]);
+            started++;
+        }
+    if (!nquit_finders)
+        LOGF(LOG_TRAPS, "restart: no Finder was running; later runs start with the System Folder as it is now\n");
+    nquit_finders = 0;
+    return started;
 }
 
 /* ---------------------------------------------------------------------- */

@@ -14,7 +14,7 @@ extension BlueBox {
         func make(suspended: Bool = true) -> UInt32 {
             let made = Rest.ptr(4)
             let entry = Rest.routine([0x3860_0000, 0x4E80_0020])
-            #expect(tb_NewThread(2, entry, 0x77, 0x8000, suspended ? 1 : 0, 0, made) == 0)
+            #expect(tb_NewThread(1, entry, 0x77, 0x8000, suspended ? 1 : 0, 0, made) == 0)
             return rd32(made)
         }
 
@@ -43,7 +43,7 @@ extension BlueBox {
             let t = make()
             let info = Rest.ptr(32)
             #expect(Rest.signed("GetThreadInformation", [t, info]) == 0)
-            #expect(rd32(info) == 32 && rd32(info + 4) == t && rd32(info + 8) == 1 && rd32(info + 12) == 2)
+            #expect(rd32(info) == 32 && rd32(info + 4) == t && rd32(info + 8) == 1 && rd32(info + 12) == 1)
             #expect(rd32(info + 16) >= 0x8000 && rd32(info + 20) != 0 && rd32(info + 28) == 0x77)
             #expect(Rest.signed("GetThreadInformation", [999, info]) == notFound)
             #expect(Rest.signed("GetThreadInformation", [t, 0]) == -50)

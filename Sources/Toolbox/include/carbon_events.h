@@ -102,5 +102,9 @@ void mp_reset(void);
  * the thread to hand back to then; the running thread's ID. */
 void thread_set_exit(uint32_t id, void (*hook)(uint32_t id, uint32_t result), uint32_t exit_to);
 uint32_t thread_current_id(void);
+/* NewThread without its refusal of preemptive threads to PowerPC code:
+ * a task's thread. */
+int16_t thread_new(int32_t style, gaddr entry, gaddr param, int32_t stack_size, int32_t options, gaddr resultp,
+                   gaddr madep);
 
 #endif

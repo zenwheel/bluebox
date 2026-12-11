@@ -309,6 +309,7 @@ int16_t rm_open_empty_system(void);
 /* Start another classic application (the host's launcher); false if
  * there is none or it failed. */
 bool process_launch(const char *app, const char *const *docs, int ndocs);
+int process_restart_finders(void); /* after a restart: the Finders quit, started again */
 bool process_is_finder(uint32_t hi, uint32_t lo); /* the Finder's serial number */
 void process_finder_quit(void); /* the Finder told to quit: no longer listed */
 void process_reset(void); /* the Process Manager's list (process.c): a fresh machine */
@@ -1733,6 +1734,11 @@ void trap_ctx_save(trap_ctx *t);
 /* Calls from native code into the guest under way (0: the program's own
  * level). */
 int trap_call_depth(void);
+/* The Thread Manager's preemption points (threadmgr.c): a 68k program's
+ * preemptive threads get the processor at the end of a time slice, or
+ * at once while the program waits (WaitNextEvent). */
+void thread_preempt_point(bool waiting);
+bool thread_preemptive_ready(void);
 
 /* Draining to a safe point (drain.c).  drain_wanted: a Toolbox wait ends
  * early.  drain_abandon: a native stops its call where it is (true if it

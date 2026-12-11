@@ -1156,7 +1156,11 @@ of a classic file, and dropped on the program as files. The Finder's Restart, Sh
 Down and Quit All, and any program's restart or shut down (an
 installer's), ask each other run to quit, the Finder last (each still
 asks about unsaved changes, and a cancel stops it); `bluebox quit-all`
-does the same from a terminal. Programs talk over the PPC Toolbox between
+does the same from a terminal. After a restart the Finder that was
+running (or the Finder that chose Restart) starts again as a new run,
+with whatever an installer just put in the System Folder; with no Finder
+running, the restart only ends the run, and the next program you open
+starts with the new extensions. Programs talk over the PPC Toolbox between
 runs too.
 
 Per program: `bluebox set <app> extensions "Some INIT,Other INIT"` runs
@@ -2182,7 +2186,8 @@ M="$HOME/Library/Application Support/Blue Box/Library/Mac OS 8.1/Mac OS 8.1/Full
 bluebox run "$M/Installer" "$M/MacLinkPlus Installer"
 ```
 
-Easy Install (Install, then Restart, which ends the run) puts the Power
+Easy Install (Install, then Restart, which ends the run and starts the
+Finder again if one was running) puts the Power
 Mac translators in the System Folder's "DataViz" folder, "MacLinkPlus for
 Easy Open" in Extensions, MacLinkPlus Setup in Control Panels and the
 programs in "MacLinkPlus 9.0" on Macintosh HD; Custom Install picks parts

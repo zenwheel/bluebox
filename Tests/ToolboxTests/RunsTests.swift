@@ -647,6 +647,82 @@ extension BlueBox {
             g_cpu!.pointee.halted = false
         }
 
+        /// Restart comes up again in the Finder: a Finder run the restart
+        /// quit (by its signature) is started again as a new run, which
+        /// boots with the System Folder as it is now; Shut Down starts
+        /// nothing.  The Finder's own Restart starts itself again.
+        @Test(.enabled(if: blueboxExecutable() != nil, "the bluebox executable is built"))
+        func restartStartsTheFinderAgain() throws {
+            let dir = launchTestApp()
+            let (folder, done) = privateRunsFolder()
+            defer { done() }
+            let app = dir.appendingPathComponent("Finder Stand-in").path
+            writeWaiter(app, creator: "MACS")
+            let home = dir.appendingPathComponent("home").path
+            try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            func start() throws -> Process {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+                p.arguments = ["run", app, "--headless", "--realtime"]
+                var env = ProcessInfo.processInfo.environment
+                env["HOME"] = home
+                env["BLUEBOX_AE_FOLDER"] = folder
+                p.environment = env
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                try p.run()
+                // listed as the Finder: its socket, named for its process and signature
+                let socket = folder + "/\(p.processIdentifier).4D414353"
+                for _ in 0..<400 where !FileManager.default.fileExists(atPath: socket) { usleep(50_000) }
+                return p
+            }
+            func waitGone(_ p: Process) -> Bool {
+                let end = Date().addingTimeInterval(5)
+                while p.isRunning && Date() < end { usleep(50_000) }
+                return !p.isRunning
+            }
+            launchedPaths = []
+            machine_set_launch_handler({ path, _, ndocs, _ in
+                launchedPaths.append(String(cString: path!) + (ndocs == 0 ? "" : " with documents"))
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            #expect(!g_is_finder)
+
+            // Shut Down: the Finder quits and nothing starts.
+            let first = try start()
+            defer { if first.isRunning { first.terminate() } }
+            g_cpu!.pointee.halted = false
+            tb_ShutDwnPower()
+            #expect(waitGone(first))
+            #expect(launchedPaths.isEmpty)
+
+            // Restart (an installer's): the Finder quits, then starts again.
+            let second = try start()
+            defer { if second.isRunning { second.terminate() } }
+            g_cpu!.pointee.halted = false
+            tb_ShutDwnStart()
+            #expect(waitGone(second))
+            let why = String(cString: machine_halt_reason())
+            #expect(why.hasPrefix("ExitToShell (the program restarted the Mac") && why.contains("the Finder starts again"))
+            #expect(launchedPaths.map { ($0 as NSString).lastPathComponent } == ["Finder Stand-in"])
+
+            // With no Finder running, the restart only ends the run.
+            launchedPaths = []
+            g_cpu!.pointee.halted = false
+            tb_ShutDwnStart()
+            #expect(launchedPaths.isEmpty)
+            #expect(!String(cString: machine_halt_reason()).contains("Finder"))
+
+            // The Finder's own Restart: itself again.
+            g_is_finder = true
+            defer { g_is_finder = false }
+            g_cpu!.pointee.halted = false
+            tb_ShutDwnStart()
+            #expect(launchedPaths.map { ($0 as NSString).lastPathComponent } == ["Test App"])
+            g_cpu!.pointee.halted = false
+        }
+
         /// The PPC Toolbox between runs: a headless run of a small 68k
         /// program opens a port, takes a session (PPCInform, accepting it),
         /// reads a block and writes it back; this run finds the port, starts
@@ -929,8 +1005,8 @@ private func pstr(_ s: String) -> UInt32 {
 /// A small 68k program: it installs a Quit Application handler (which
 /// ends it), then waits for events, passing high-level ones to
 /// AEProcessAppleEvent and quitting at a key.
-private func writeWaiter(_ path: String) {
-    writeProgram(path, creator: "Wait", code: [
+private func writeWaiter(_ path: String, creator: String = "Wait") {
+    writeProgram(path, creator: creator, code: [
         0x4267,                         // 0   clr.w -(sp)
         0x2F3C, 0x6165, 0x7674,         // 2   move.l #'aevt',-(sp)
         0x2F3C, 0x7175, 0x6974,         // 8   move.l #'quit',-(sp)

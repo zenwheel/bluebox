@@ -1486,6 +1486,11 @@ int8_t tb_WaitNextEvent(int16_t mask, gaddr evp, int32_t sleep, gaddr mousergn)
     spool_idle(); /* Background Printing's step */
     alarm_pump();
     display_sync();
+    /* A 68k program's preemptive threads have the processor while it has
+     * nothing to do, and it doesn't sleep while one is ready. */
+    thread_preempt_point(true);
+    if (thread_preemptive_ready())
+        sleep = 0;
     bool idled;
     drv68k_periodic();
     if (wne_event(mask, evp, &idled)) {

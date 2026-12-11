@@ -1210,6 +1210,7 @@ static void run_to_return(void)
             pumped = c->icount;
             machine_advance_ticks();
             time_pump();
+            thread_preempt_point(false); /* a thread's own code: its time slice may end */
         }
         if (icount_cap && c->icount >= icount_cap) {
             if (machine_waiting_for_input()) /* an event loop inside a callback */
