@@ -4,7 +4,10 @@
  *
  * Executable memory: on macOS one MAP_JIT region, switched between writing
  * and running per thread (pthread_jit_write_protect_np); elsewhere an
- * ordinary mapping switched with mprotect.  Writes are bracketed by
+ * ordinary mapping whose pages written are switched with mprotect (only
+ * those: switching the whole region costs a real processor a walk of its
+ * page tables, and makes Rosetta, running an x86-64 Linux in a container
+ * on a Mac, translate all of it again).  Writes are bracketed by
  * jit_code_write_begin and jit_code_write_end, which also makes the
  * instruction cache see them.
  *
@@ -45,8 +48,9 @@ typedef struct jit_code {
 bool jit_code_init(jit_code *j, size_t size);
 /* Room for n bytes (aligned to 4), or NULL when full. */
 void *jit_code_alloc(jit_code *j, size_t n);
-void jit_code_write_begin(jit_code *j);
-/* Done writing [p, p+n): back to executable, instruction cache flushed. */
+/* About to write [p, p+n); done: back to executable, instruction cache
+ * flushed. */
+void jit_code_write_begin(jit_code *j, void *p, size_t n);
 void jit_code_write_end(jit_code *j, void *p, size_t n);
 
 /* ------------------------------------------------------------------ */
@@ -97,7 +101,9 @@ void jit_cache_counts(const jit_cache *c, uint64_t *records, uint64_t *bytes);
 void jit_cache_close(jit_cache *c);
 
 /* ------------------------------------------------------------------ */
-/* The block engine both translators use (arm64 hosts)
+/* The block engine both translators use (arm64 and x86-64 hosts; on
+ * x86-64 the arm64 code below is lowered as each block is installed,
+ * jit_x64.h)
  *
  * An engine holds one translator's blocks: their host code in a buffer of
  * its own, a table from guest address to block, the code map regions each
@@ -170,6 +176,15 @@ typedef struct jit_ctx {
     uint32_t ring_at;
     uint32_t ring[2 * 32];
     void *helper[JIT_MAX_HELPERS]; /* the translator's */
+#if defined(__x86_64__)
+    /* The x86-64 back end's (jit_x64.h): the homes of the arm64 registers
+     * no host register or pinned place holds, the flags images msr loads,
+     * and the flags put aside while instructions that change x86's run. */
+    uint64_t x64_r[32];
+    uint64_t x64_f[32];
+    uint64_t x64_nzcv[16];
+    uint64_t x64_saved;
+#endif
 } jit_ctx;
 
 typedef struct jit_block jit_block;
@@ -237,6 +252,21 @@ typedef struct jit_engine {
     uint32_t pending_pc;
     uint64_t cache_moved;    /* blocks from the cache found at another address */
     uint64_t cache_fixed;    /* translations kept for their address only */
+#if defined(__x86_64__)
+    /* The x86-64 back end's (jit_x64.h): the arm64 registers to give host
+     * registers, busiest first (set before jit_engine_init; none: x0, x1,
+     * x2, x9, x10), each register's home, and blocks left to the
+     * interpreter because the lowering didn't know something in them. */
+    uint8_t x64_nhot;
+    uint8_t x64_hot[8];
+    struct jit_x64_home {
+        int8_t reg;          /* an x86 register, or -1: memory */
+        int8_t base;         /* memory: the x86 register it is relative to */
+        uint8_t size;        /* memory: 4 (a pinned guest word) or 8 */
+        int32_t disp;
+    } x64_gp[32], x64_fp[32];
+    uint64_t x64_unlowered;
+#endif
 } jit_engine;
 
 /* Translated code stores each guest instruction's address (op_pc) before

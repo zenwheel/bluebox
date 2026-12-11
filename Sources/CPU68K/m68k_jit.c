@@ -60,7 +60,7 @@
 
 BB_HOST bool cpu_jit_enabled;
 
-#if !(defined(__aarch64__) || defined(__arm64__))
+#if !(defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))
 
 bool cpu_jit_available(void) { return false; }
 void cpu_jit_enable(bool on, const char *cache_dir, const char *cache_name) { cpu_jit_enabled = false; }
@@ -95,6 +95,7 @@ int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t
 #else
 
 #include "jit_a64.h"
+#include "jit_x64.h"
 
 extern bool cpu68k_ic_bypass;
 extern void (*cpu68k_ic_jit_written)(gaddr lo, gaddr hi);
@@ -2311,6 +2312,13 @@ static bool setup(void)
             E.pins[E.npins++] = (jit_pin){ (uint8_t)reg_host[r], JIT_PIN_X, (uint16_t)REG(r) };
     for (int n = 0; n < 8; n++)
         E.pins[E.npins++] = (jit_pin){ (uint8_t)fp_host(n), JIT_PIN_D, (uint16_t)FP(n) };
+#if defined(__x86_64__)
+    /* x86-64's host registers (jit_x64.h): the translator's busiest
+     * registers, by their use in translated code. */
+    static const uint8_t hot[] = { 0, 1, 9, 16, 17, 10, 2, 11 };
+    E.x64_nhot = sizeof hot;
+    memcpy(E.x64_hot, hot, sizeof hot);
+#endif
     if (!jit_engine_init(&E, CODE_68K, 1, CODE_SIZE))
         return false;
     E.build = build_id();
@@ -2328,6 +2336,14 @@ static bool setup(void)
     /* A device load (w0 the size, w1 the address; the value in w0): a
      * routine keeping x1-x17 and the flags, which the code around a load
      * relies on, around the call to hw_read. */
+#if defined(__x86_64__)
+    void *hwload = jit_x64_keeping_call(&E, H_HWREAD, true);
+    if (!hwload)
+        return false;
+    E.code_start = E.code.used;
+    E.ctx.helper[H_HWLOAD] = hwload;
+    return true;
+#else
     uint32_t words[64];
     a64_buf b = { words, 0, 64, false };
     a64_stp_pre(&b, 29, 30, A64_SP, -160);
@@ -2348,12 +2364,13 @@ static bool setup(void)
     uint32_t *at = jit_code_alloc(&E.code, b.n * 4);
     if (!at)
         return false;
-    jit_code_write_begin(&E.code);
+    jit_code_write_begin(&E.code, at, b.n * 4);
     memcpy(at, words, b.n * 4);
     jit_code_write_end(&E.code, at, b.n * 4);
     E.code_start = E.code.used;
     E.ctx.helper[H_HWLOAD] = at;
     return true;
+#endif
 }
 
 bool cpu_jit_available(void) { return true; }

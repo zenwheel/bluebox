@@ -14,10 +14,18 @@
 #include <pthread.h>
 #endif
 
+#if defined(__aarch64__) || defined(__arm64__)
+#define JIT_A64_HOST 1
+#elif defined(__x86_64__)
+#define JIT_X64_HOST 1
+#include "jit_x64.h"
+#endif
+
 BB_HOST bool g_jit_store_pcs;
 
 /* ------------------------------------------------------------------ */
-/* Executable memory */
+/* Executable memory (on an Intel Mac one MAP_JIT region, writable and
+ * executable at once: only Apple silicon switches it per thread) */
 
 bool jit_code_init(jit_code *j, size_t size)
 {
@@ -46,25 +54,45 @@ void *jit_code_alloc(jit_code *j, size_t n)
     return p;
 }
 
-void jit_code_write_begin(jit_code *j)
+#if !defined(__APPLE__)
+/* The pages [p, p+n) covers, as mprotect wants them. */
+static void code_protect(void *p, size_t n, int prot)
 {
-#if defined(__APPLE__)
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    uintptr_t lo = (uintptr_t)p & ~(page - 1), hi = ((uintptr_t)p + n + page - 1) & ~(page - 1);
+    mprotect((void *)lo, hi - lo, prot);
+}
+#endif
+
+void jit_code_write_begin(jit_code *j, void *p, size_t n)
+{
     (void)j;
+#if defined(__APPLE__) && defined(JIT_X64_HOST)
+    (void)p, (void)n;
+#elif defined(__APPLE__)
+    (void)p, (void)n;
     pthread_jit_write_protect_np(0);
 #else
-    mprotect(j->base, j->size, PROT_READ | PROT_WRITE);
+    code_protect(p, n, PROT_READ | PROT_WRITE);
 #endif
 }
 
 void jit_code_write_end(jit_code *j, void *p, size_t n)
 {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && defined(JIT_X64_HOST)
+    (void)j, (void)p, (void)n; /* (x86 needs no instruction cache flush) */
+#elif defined(__APPLE__)
     (void)j;
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(p, n);
 #else
-    mprotect(j->base, j->size, PROT_READ | PROT_EXEC);
+    (void)j;
+    code_protect(p, n, PROT_READ | PROT_EXEC);
+#if defined(JIT_A64_HOST)
     __builtin___clear_cache((char *)p, (char *)p + n);
+#else
+    (void)p, (void)n;
+#endif
 #endif
 }
 
@@ -582,7 +610,7 @@ void jit_cache_close(jit_cache *c)
 /* ------------------------------------------------------------------ */
 /* The block engine */
 
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(JIT_A64_HOST) || defined(JIT_X64_HOST)
 
 #include "a64.h"
 #include "mem.h"
@@ -624,11 +652,18 @@ jit_block *jit_lookup(jit_engine *e, uint32_t pc)
     return NULL;
 }
 
-static void write_word(jit_engine *e, uint32_t *at, uint32_t w)
+/* Point the jump at `at` (an exit's head, a block's entry) at `to`. */
+static void patch_jump(jit_engine *e, uint32_t *at, const uint32_t *to)
 {
-    jit_code_write_begin(&e->code);
-    *at = w;
+#if defined(JIT_X64_HOST)
+    jit_code_write_begin(&e->code, at, 5);
+    jit_x64_jump(at, to);
+    jit_code_write_end(&e->code, at, 5);
+#else
+    jit_code_write_begin(&e->code, at, 4);
+    *at = a64_b_word((int32_t)(to - at));
     jit_code_write_end(&e->code, at, 4);
+#endif
 }
 
 /* How often the block at each pc has been killed by stores into its code:
@@ -688,7 +723,7 @@ static void kill(jit_engine *e, jit_block *b)
         f->entry = NULL;
     }
     if (b->ninsn)
-        write_word(e, b->entry, a64_b_word((int32_t)(b->dead - b->entry)));
+        patch_jump(e, b->entry, b->dead);
     e->invalidated++;
     e->ctx.killed = 1;
 }
@@ -846,21 +881,36 @@ jit_block *jit_install(jit_engine *e, uint32_t pc, uint32_t ninsn, uint32_t len,
         keep_shadow(e, ninsn, len, code, nwords, dead_at, deps, ndeps);
         return NULL;
     }
-    uint32_t *at = jit_code_alloc(&e->code, nwords * 4);
+#if defined(JIT_X64_HOST)
+    /* The arm64 code lowered to x86-64 (jit_x64.c); what the lowering
+     * doesn't know is left to the interpreter. */
+    uint32_t bytes = 0, dead_off = 0;
+    const uint8_t *host = jit_x64_lower(e, code, nwords, dead_at, &bytes, &dead_off);
+    if (!host) {
+        e->x64_unlowered++;
+        if (getenv("BLUEBOX_JIT_X64_DEBUG"))
+            fprintf(stderr, "jit x64: block at %08X left to the interpreter: %s\n", pc, g_jit_x64_why);
+        return new_block(e, pc, 0, len, NULL, 0);
+    }
+#else
+    const uint32_t *host = code;
+    uint32_t bytes = nwords * 4, dead_off = dead_at * 4;
+#endif
+    uint32_t *at = jit_code_alloc(&e->code, bytes);
     if (!at) {
         jit_flush(e);
-        at = jit_code_alloc(&e->code, nwords * 4);
+        at = jit_code_alloc(&e->code, bytes);
         if (!at)
             return NULL;
     }
-    jit_code_write_begin(&e->code);
-    memcpy(at, code, nwords * 4);
-    jit_code_write_end(&e->code, at, nwords * 4);
+    jit_code_write_begin(&e->code, at, bytes);
+    memcpy(at, host, bytes);
+    jit_code_write_end(&e->code, at, bytes);
     jit_block *b = new_block(e, pc, ninsn, len, deps, ndeps);
     if (!b)
         return NULL;
     b->entry = at;
-    b->dead = at + dead_at;
+    b->dead = (uint32_t *)(void *)((uint8_t *)at + dead_off);
     jit_lookup(e, pc); /* into the fast table */
     return b;
 }
@@ -870,7 +920,7 @@ void jit_chain(jit_engine *e, jit_block *n, uint64_t generation)
     uint32_t *stub = e->ctx.last_stub;
     if (!stub || !n || !n->ninsn || !n->live || generation != e->generation)
         return;
-    write_word(e, stub, a64_b_word((int32_t)(n->entry - stub)));
+    patch_jump(e, stub, n->entry);
     e->chained++;
 }
 
@@ -1186,6 +1236,7 @@ void jit_engine_cache_counts(jit_engine *e, uint64_t *records, uint64_t *bytes)
 
 #define CTX(f) ((uint32_t)offsetof(jit_ctx, f))
 
+#if defined(JIT_A64_HOST)
 /* Load (or store) the pinned registers from (to) the CPU structure in
  * x19: neighbours of a kind as pairs where the offsets allow. */
 static void pins_move(a64_buf *b, const jit_engine *e, bool load)
@@ -1210,6 +1261,7 @@ static void pins_move(a64_buf *b, const jit_engine *e, bool load)
         }
     }
 }
+#endif
 
 bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_size)
 {
@@ -1219,6 +1271,10 @@ bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_si
         return false;
     e->map_bit = map_bit;
     e->align_shift = align_shift;
+#if defined(JIT_X64_HOST)
+    if (!jit_x64_init(e))
+        return false;
+#else
     uint32_t words[256];
     a64_buf b = { words, 0, 256, false };
     /* enter(cpu x0, ctx x1, budget x2, entry x3) -> budget left; the
@@ -1271,13 +1327,14 @@ bool jit_engine_init(jit_engine *e, int map_bit, int align_shift, size_t code_si
     if (b.full)
         return false;
     uint32_t *at = jit_code_alloc(&e->code, b.n * 4);
-    jit_code_write_begin(&e->code);
+    jit_code_write_begin(&e->code, at, b.n * 4);
     memcpy(at, words, b.n * 4);
     jit_code_write_end(&e->code, at, b.n * 4);
-    e->code_start = e->code.used;
     e->enter = (uint64_t (*)(void *, jit_ctx *, int64_t, uint32_t *))(void *)at;
     e->ctx.exit = at + exit_at;
     e->ctx.sync = at + sync_at;
+#endif
+    e->code_start = e->code.used;
     e->ctx.mem = g_mem;
     e->ctx.fast = e->fast;
     for (size_t i = 0; i < (1u << JIT_FAST_BITS); i++)

@@ -2,6 +2,7 @@
 // on macOS; on Linux poppler's pdfinfo and pdftotext (in the Linux image,
 // scripts/linux/Dockerfile), run on a copy in a temporary folder.
 
+import BlueBoxHost
 import Foundation
 #if canImport(PDFKit)
 import PDFKit
@@ -94,7 +95,7 @@ struct PrintedPDF {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let data = out.fileHandleForReading.readToEndRetrying()
         p.waitUntilExit()
         return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }

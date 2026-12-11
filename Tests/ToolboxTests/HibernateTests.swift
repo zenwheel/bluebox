@@ -1,3 +1,4 @@
+import BlueBoxHost
 import CCore
 import CPU68K
 import ForkStore
@@ -749,7 +750,7 @@ extension BlueBox {
             p.standardOutput = pipe
             p.standardError = pipe
             try p.run()
-            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let text = String(decoding: pipe.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
             p.waitUntilExit()
             #expect(p.terminationStatus == 0, Comment(rawValue: text))
         }

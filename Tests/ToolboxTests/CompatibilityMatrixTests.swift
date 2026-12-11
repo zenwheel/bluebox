@@ -234,7 +234,7 @@ import Testing
         let out = Pipe()
         p.standardOutput = out
         try p.run()
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let text = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
         p.waitUntilExit()
         #expect(p.terminationStatus == 0)
         #expect(text.contains("2 reports (#3, #5): Prince of Persia [PoƒP] 1.0: depth 8"), "\(text)")

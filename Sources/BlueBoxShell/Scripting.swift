@@ -981,8 +981,8 @@ class BundleCommand: ScriptCommand {
         p.standardError = err
         do { try p.run() } catch { return done(-1, "", "bluebox: \(error.localizedDescription)") }
         DispatchQueue.global(qos: .userInitiated).async {
-            let o = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let o = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
+            let e = String(decoding: err.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
             p.waitUntilExit()
             let status = p.terminationStatus
             DispatchQueue.main.async {

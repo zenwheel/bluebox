@@ -40,7 +40,7 @@ func hostPrinterNames() -> [String] {
     let exited = DispatchSemaphore(value: 0)
     p.terminationHandler = { _ in exited.signal() }
     if (try? p.run()) != nil {
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let data = out.fileHandleForReading.readToEndRetrying()
         exited.wait()
         // "QUEUE accepting requests since ..."
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
@@ -88,7 +88,7 @@ func lpstatDevices() -> String {
     let exited = DispatchSemaphore(value: 0)
     p.terminationHandler = { _ in exited.signal() }
     guard (try? p.run()) != nil else { return "" }
-    let data = out.fileHandleForReading.readDataToEndOfFile()
+    let data = out.fileHandleForReading.readToEndRetrying()
     exited.wait()
     return String(decoding: data, as: UTF8.self)
 }

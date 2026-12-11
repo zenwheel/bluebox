@@ -382,7 +382,7 @@ import Testing
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return (-1, "cannot run \(tool)") }
-        let out = pipe.fileHandleForReading.readDataToEndOfFile()
+        let out = pipe.fileHandleForReading.readToEndRetrying()
         p.waitUntilExit()
         return (p.terminationStatus, String(decoding: out, as: UTF8.self))
     }

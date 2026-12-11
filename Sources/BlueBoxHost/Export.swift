@@ -707,7 +707,7 @@ public enum ExportSigning {
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let data = pipe.fileHandleForReading.readToEndRetrying()
         p.waitUntilExit()
         return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }

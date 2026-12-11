@@ -275,7 +275,7 @@ private func unar(_ archive: String, into dest: String) throws -> String? {
     try p.run()
     // Read before waiting: an archive that fails file after file fills the
     // pipe, and unar would wait on it forever.
-    let msg = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let msg = String(decoding: errPipe.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
     p.waitUntilExit()
     if p.terminationStatus != 0 {
         let failed = msg.split(separator: "\n").filter { $0.contains("Failed!") }

@@ -5,7 +5,7 @@ modern macOS. It doesn't emulate a whole Mac and needs no Apple ROM or System
 file. Instead it reimplements the Mac Toolbox (QuickDraw, the Window, Menu,
 Dialog, Resource, File and Sound Managers, and the rest) in C, and runs each
 application's code on built-in 68k and PowerPC processors, translated to
-the host's own code by a JIT on Apple silicon. PowerPC programs see Mac OS
+the host's own code by a JIT (arm64 and x86-64). PowerPC programs see Mac OS
 9.2.2, 68k programs System 7.1, and the compact Macs and the Mac II System
 6.0.8. Each classic application runs as its own macOS application, with its
 windows on the macOS desktop and its files kept as ordinary files with
@@ -655,7 +655,7 @@ Some useful options for `run`:
 | `--ppc` / `--68k` | Choose the code to run in a fat application: PowerPC by default, or 68k (as `bluebox set <app> cpu 68040` does for one application). PowerPC-only applications always run PowerPC code. |
 | `--power-mac` | Run a 68k program on a Power Mac: Gestalt says PowerPC, Mixed Mode and the Code Fragment Manager are there, and the PowerPC code of what it uses (components such as MacLinkPlus 9's Easy Open translator, fat extensions, code fragments) runs beside its 68k code, both processors in one run, as on a Power Mac; it sees what PowerPC programs see (Mac OS 9.2.2). The default, unless a 68k processor or a classic Mac is chosen (`--cpu`, `--machine`, `--68k`, or a program known to want one); `--no-power-mac` or `bluebox set <app> power-mac off` runs it on a 68k Mac (a Quadra). A resumed run is the kind of Mac it was. |
 | `--powerpc g4\|g3` | The PowerPC processor: a G4 by default, with AltiVec (the vector unit), whose instructions the JIT translates to the host's own vector instructions, so G4 code (G4TimeDemo, SoundJam MP, PlayerPRO G4) takes its fast paths at speed; or a G3, without, for a program whose G4 path goes wrong (`bluebox set <app> powerpc g3`). |
-| `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT (on Apple silicon), as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
+| `--cpu 68000\|68020\|68030\|68040` | The processor a 68k program runs on: a Quadra 800's 68040 by default; a 68030, 68020 or 68000 for programs written for those (the 68000 takes address errors and has no 68020 instructions; the 68020 and 68030 have their instruction caches, and an odd PC is an address error from the 68020 on, as on the chips; the 68020 alone has the module call, CALLM and RTM). `--fpu none\|68881\|68882\|68040` chooses the FPU. Every model runs translated by the JIT, as fast as the default: a 68000's address errors and a 68020's or 68030's cache behave as in the interpreter (code a program changes without flushing the cache runs as the cache held it). |
 | `--addressing 24\|32` | 24-bit addressing ignores the top byte of every address, as a Mac without 32-bit mode did. A 68k program not marked 32-bit clean gets it by default. |
 | `--machine plus\|se\|classic\|macii` | Present a classic Mac: its processor (a 68000, or the Mac II's 68020 and 68881), 24-bit addressing, its memory map (a compact Mac's 4 MB with the 512×342 screen near the top of RAM and its chips at `$EFE1FE` and the rest; the Mac II's 8 MB, ROM at `$800000` and chips at `$F00000`), ROM and System 6.0.8. `--cpu`, `--fpu` and `--addressing` change the machine's own. A named machine runs with the JIT too (a timer or chip the program reads sees the time it would interpreted), e.g. `bluebox run "Crystal Quest 2.2" --machine plus`. A program that reads the input hardware itself finds the Plus's keyboard on the VIA's shift register and its mouse's quadrature lines on the SCC and VIA, and the SE's, Classic's and Mac II's keyboard and mouse on the Apple Desktop Bus through the VIA's ADB transceiver; on a Mac II, a program that sets the screen's colours or depth on the video card's own registers (the Bt453 colour table and the TFB's mode register in slot 9) changes them as the card's driver would. |
 | `--timing fast\|accurate` | How fast a 68000 runs. Fast, the default, runs it at this Mac's speed (it is still a 68000: 24-bit, address errors, no 68020 instructions). Accurate gives it a compact Mac's speed: its clock cycles counted at 7.8336 MHz, QuickDraw's drawing taking ROM QuickDraw's time, and in a window no faster than that, for games that time themselves by the Plus (Down Hill Racer and Glypha 3.0 get it unless a timing is chosen). Other processors have no cycle model yet, so accurate changes nothing for them. An accurately timed 68000 is interpreted (the JIT counts no cycles); it runs no faster than a Plus then anyway. |
@@ -676,7 +676,7 @@ as [settings](#settings-for-one-program-or-all). Some more of them:
 | `--lowmem NAME=V` | Set a low-memory setting: `DoubleTime`, `CaretTime`, `KeyThresh`, `KeyRepThresh` (ticks; windowed runs take these four from macOS), `SdVolume`, `MenuFlash`, `DlgFont`, `SysFontFam`, `ApFontID`, `ScrDmpEnb` or the parameter RAM copies (`SPVolCtl`, `SPClikCaret`, `SPKbd`, `SPMisc2`, `SPFont`, `SPAlarm`). |
 | `--date D` | Start the machine's clock at D (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS` or seconds since 1970) instead of today, for a program that reads the date or seeds its random numbers with it. |
 | `--speech system\|avspeech\|speechd` | Speak through NSSpeechSynthesizer (the default) or AVSpeechSynthesizer; on Linux, `system` and `speechd` are speech-dispatcher. |
-| `--jit` / `--no-jit` | Translate the program's code to the host's (the default on Apple silicon) or interpret it; see [speed](#speed). |
+| `--jit` / `--no-jit` | Translate the program's code to the host's (the default) or interpret it; see [speed](#speed). |
 
 ### Settings for one program or all
 
@@ -958,8 +958,8 @@ the system's Frameworks folder) still can't run.
 
 ### Speed
 
-On Apple silicon the 68k and PowerPC code is translated to the host's own
-by a JIT, on by default (`--no-jit`, `BLUEBOX_JIT=0` or `bluebox set <app>
+The 68k and PowerPC code is translated to the host's own by a JIT (on
+arm64, and on x86-64: Intel Macs and Linux), on by default (`--no-jit`, `BLUEBOX_JIT=0` or `bluebox set <app>
 jit off` interprets it). Translations are kept in
 `~/Library/Caches/Blue Box/JIT` between runs (`--jit-cache DIR` keeps them
 elsewhere, `--no-jit-cache` not at all), and found by the code itself
@@ -969,6 +969,15 @@ first run, as `install --pretranslate` does:
 ```sh
 bluebox pretranslate "Bugdom"
 ```
+
+On x86-64 the translators' arm64 is turned into x86-64 as each block is
+installed; a block with something that step doesn't know runs in the
+interpreter, as do blocks with fused multiply-adds on a processor without
+FMA3 or with rounding on one without SSE4.1, and AltiVec instructions
+inside translated blocks. `BLUEBOX_JIT_X64_DEBUG=1` prints why a block was
+left to the interpreter, `BLUEBOX_JIT_X64_OFF=fma,sse4` acts as if the
+processor lacked those, and `BLUEBOX_JIT_X64_DUMP=FILE` writes each block's
+arm64 and x86-64 (for `capstone`).
 
 A program waiting for an event by spinning is noticed and lets the host
 sleep, a program drawing faster than the display's 60 frames a second
@@ -2906,9 +2915,10 @@ The things a user might expect that aren't there yet, one line each;
   Browser (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.
-- **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is
-  interpreted, more slowly (M12, M18); the After Dark screen saver's Intel
-  half is built but untried.
+- **Intel Macs and x86-64 Linux:** the JIT's x86-64 back end has been run
+  only emulated (Rosetta in Docker on Apple silicon), not yet on an Intel
+  processor (M12); AltiVec runs in the interpreter there. The After Dark
+  screen saver's Intel half is built but untried.
 - **Mac OS X programs** that load Mac OS X's own frameworks (Mach-O code)
   don't run; Carbon programs that use only CarbonLib do (M20).
 - **Hand checks still wanted** for the interactive parts of programs side by

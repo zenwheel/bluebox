@@ -71,7 +71,7 @@
 
 BB_HOST bool ppc_jit_enabled;
 
-#if !(defined(__aarch64__) || defined(__arm64__))
+#if !(defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))
 
 bool ppc_jit_available(void) { return false; }
 void ppc_jit_enable(bool on, const char *cache_dir, const char *cache_name) { ppc_jit_enabled = false; }
@@ -454,6 +454,13 @@ static void exit_indirect(tctx *t)
 #define UIMM(op) ((op) & 0xFFFF)
 
 enum kind { K_STOP, K_NATIVE, K_EXEC, K_BRANCH };
+/* AltiVec is translated to NEON (ppc_jit_vec.h) on arm64; on x86-64 the
+ * interpreter runs it inside the block. */
+#if defined(__x86_64__)
+#define VEC_KIND K_EXEC
+#else
+#define VEC_KIND K_NATIVE
+#endif
 
 static bool arith_xo9(uint32_t x)
 {
@@ -488,7 +495,7 @@ static enum kind classify(uint32_t op)
     case 16: case 18:
         return K_BRANCH;
     case 4: /* AltiVec (ppc_jit_vec.h), on a G4 */
-        return ppc_altivec && ppc_vec_insn(op) ? K_NATIVE : K_STOP;
+        return ppc_altivec && ppc_vec_insn(op) ? VEC_KIND : K_STOP;
     case 19:
         switch (XO10(op)) {
         case 16: case 528: return K_BRANCH;
@@ -520,7 +527,7 @@ static enum kind classify(uint32_t op)
             return K_NATIVE; /* floating-point loads and stores */
         case 6: case 38: case 7: case 39: case 71: case 103: case 359: case 135: case 167: case 199:
         case 231: case 487: case 342: case 374: case 822:
-            return ppc_altivec ? K_NATIVE : K_STOP; /* AltiVec's loads, stores and stream touches */
+            return ppc_altivec ? VEC_KIND : K_STOP; /* AltiVec's loads, stores and stream touches */
         case 83: /* mfmsr: the processor's (ppc_msr), which a cached translation can't know */
         case 512: case 595: case 659: case 20: case 150: case 533: case 597: case 661: case 725: case 1014:
             return K_EXEC;
@@ -554,6 +561,7 @@ static bool exec_stores(uint32_t op)
     case 31:
         switch (XO10(op)) {
         case 150: case 661: case 725: case 663: case 695: case 727: case 759: case 983: case 1014:
+        case 135: case 167: case 199: case 231: case 487: /* AltiVec's (interpreted on x86-64) */
             return true;
         default:
             return false;
@@ -1880,6 +1888,13 @@ static bool setup(void)
         return false;
     /* The pinned registers, in the order of their offsets. */
     E.npins = 0;
+#if defined(__x86_64__)
+    /* x86-64's host registers (jit_x64.h): the translator's busiest
+     * registers, by their use in translated code. */
+    static const uint8_t hot[] = { 9, 1, 0, 10, 2, 17, 16, 12 };
+    E.x64_nhot = sizeof hot;
+    memcpy(E.x64_hot, hot, sizeof hot);
+#endif
     for (int i = 0; i < NGP_PINS; i++)
         E.pins[E.npins++] = gp_pins[i];
     for (int f = 0; f < 32; f++)

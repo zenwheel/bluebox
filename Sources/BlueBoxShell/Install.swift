@@ -492,7 +492,7 @@ private func pretranslateInstalled(app: String?, blueBox: String) {
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
     guard (try? p.run()) != nil else { return }
-    let data = out.fileHandleForReading.readDataToEndOfFile()
+    let data = out.fileHandleForReading.readToEndRetrying()
     p.waitUntilExit()
     let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
     if p.terminationStatus == 0, line.hasPrefix("pretranslated: ") {

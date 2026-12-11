@@ -13,6 +13,7 @@
 // run before a program that only quits, headless, and what they patched
 // and whether the run got through are said.
 
+import BlueBoxHost
 import CCore
 import ClassicFiles
 import ForkStore
@@ -192,7 +193,7 @@ func extensionsCommand(_ args: [String]) {
         p.standardOutput = pipe
         p.standardError = pipe
         do { try p.run() } catch { fail("\(error)") }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let data = pipe.fileHandleForReading.readToEndRetrying()
         p.waitUntilExit()
         let out = String(decoding: data, as: UTF8.self)
         let check = readExtensionCheck(out)

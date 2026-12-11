@@ -110,7 +110,7 @@ import Testing
                 p.standardOutput = out
                 p.standardError = out
                 try p.run()
-                let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                let text = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
                 p.waitUntilExit()
                 #expect(p.terminationStatus == 0, "\(text)")
                 return text

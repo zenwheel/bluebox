@@ -29,7 +29,7 @@ extension ShellModel {
         p.standardInput = FileHandle.nullDevice
         messages.append(profile == nil ? "Exporting \(name)…" : "Exporting and notarizing \(name) (this waits for Apple)…")
         p.terminationHandler = { [weak self] p in
-            let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let out = String(decoding: pipe.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
             let ok = p.terminationStatus == 0
             Task { @MainActor in
                 guard let self else { return }

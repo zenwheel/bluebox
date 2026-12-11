@@ -122,7 +122,7 @@ func reportCommand(_ args: [String]) {
     // --row: the matrix row of a report given as JSON on stdin (for
     // scripts/compat-reports.sh, after the issue's fields are merged in).
     if args == ["--row"] {
-        let data = FileHandle.standardInput.readDataToEndOfFile()
+        let data = FileHandle.standardInput.readToEndRetrying()
         guard let report = try? JSONDecoder().decode(CompatReport.self, from: data) else { fail("report --row: not a report") }
         guard let row = compatRowSource(report: report) else { fail("report --row: no option and value, or no creator") }
         print(row)

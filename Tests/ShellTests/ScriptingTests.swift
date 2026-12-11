@@ -32,8 +32,8 @@ private func tool(_ path: String, _ args: [String]) -> (status: Int32, out: Stri
     p.standardOutput = out
     p.standardError = err
     guard (try? p.run()) != nil else { return (-1, "", "cannot run \(path)") }
-    let o = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let o = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
+    let e = String(decoding: err.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
     p.waitUntilExit()
     return (p.terminationStatus, o, e)
 }

@@ -4,6 +4,7 @@
 // platform, so these run on macOS too; `sh scripts/linux/ci.sh install`
 // checks the files with desktop-file-validate and update-mime-database.
 
+import BlueBoxHost
 import CCore
 import ForkStore
 import Foundation
@@ -171,7 +172,7 @@ import Testing
         p.standardOutput = out
         p.standardError = out
         try p.run()
-        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let said = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
         p.waitUntilExit()
         #expect(p.terminationStatus == 0)
         #expect(said == "")
@@ -279,7 +280,7 @@ import Testing
             p.standardOutput = out
             p.standardError = out
             try p.run()
-            let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let said = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
             p.waitUntilExit()
             #expect(p.terminationStatus == 0, "\(said)")
             #expect(said == "")

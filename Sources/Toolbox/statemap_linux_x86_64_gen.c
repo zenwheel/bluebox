@@ -3957,6 +3957,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/qd_text.c", "outline_preferred", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/qd_text.c", "outline_strikes", 128, 240, 0x2ca35a600cb9fe22 },
     { "Toolbox/qd_text.c", "preserve_glyph", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/qd_text.c", "type1_next", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/qd_text.c", "type1_none", 64, 193, 0x6a8d0d567ee7a180 },
+    { "Toolbox/qd_text.c", "type1_none_next", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/qd_text.c", "type1_strikes", 128, 240, 0xe4288c207440e40b },
     { "Toolbox/qt_atoms.c", "udatas", 6144, 241, 0x332be6fe1ddc190b },
     { "Toolbox/qt_callbacks.c", "cbs", 14336, 242, 0xdc875fd097441520 },
     { "Toolbox/qt_callbacks.c", "nsync_tasks", 4, 0, 0xb34e18f570e7c710 },
@@ -4259,14 +4263,17 @@ const hb_static hb_statics[] = {
     { "Toolbox/thme_platinum.c", "menus", 32, 0, 0xff3af851aac91627 },
     { "Toolbox/thme_platinum.c", "only_in", 8, 0, 0xaf71dbb3906120f5 },
     { "Toolbox/thme_platinum.c", "ramp", 24, 0, 0xbd43de9ce8b6104b },
+    { "Toolbox/threadmgr.c", "critical", 2, 0, 0x7579d81a04189ef3 },
     { "Toolbox/threadmgr.c", "current", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/threadmgr.c", "dbg_dispose", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "dbg_new", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "dbg_schedule", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/threadmgr.c", "interrupted_coop", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "main_pump", 8, 2, 0x4e6b49877cd40551 },
     { "Toolbox/threadmgr.c", "next_id", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "pool", 12, 0, 0x3ae47fab623acc44 },
     { "Toolbox/threadmgr.c", "scheduler", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/threadmgr.c", "slice_from", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "threads", 12800, 309, 0xe5b130877d2263eb },
     { "Toolbox/timemgr.c", "completing", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/timemgr.c", "completions", 768, 310, 0xd4cc21c295428d6b },
@@ -4398,7 +4405,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2131;
+const unsigned hb_nstatics = 2138;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -4897,6 +4904,7 @@ const char *const hb_shape_lines[] = {
     "17cb2cf4ebb96946\tP\t*fl_edit",
     "18017d5dd886e3da\tS\t5\tratio@0x00=71afa73e9abbc280;rgba@0x01=d5b69b2ef423c61e",
     "18353f9c27e8548a\tS\t56\tacc@0x00=0a8c63534ea8bcfa;entry@0x08=0a8c63534ea8bcfa;text@0x10=b0613d3fcc579e3a;op@0x30=24fa16e46ec9be9d;typing@0x31=a6aba2e36699f918;error@0x32=a6aba2e36699f918",
+    "183d1e782fff44ee\tS\t16\tfond@0x00=4984645b460455b1;data@0x04=4984645b460455b1;nfnt@0x08=4984645b460455b1;ppem@0x0c=b34e18f570e7c710",
     "184deec6466b01a3\tA\t320\t24fa16e46ec9be9d",
     "18733ed43da5c166\tS\t8\tused@0x00=a6aba2e36699f918;selector@0x02=6fce0cd82d5f48e1;proc@0x04=4984645b460455b1",
     "18b655dc862f4ecf\tA\t64\td133dec9c6cc1723",
@@ -5406,6 +5414,7 @@ const char *const hb_shape_lines[] = {
     "69e12b83fae986d6\tA\t16\t68340d7faed52ebe",
     "6a1b749cdce49288\tP\t*dfield",
     "6a8b77b50c07e461\tP\t*q3class",
+    "6a8d0d567ee7a180\tA\t8\tc548941fc00561a1",
     "6ae8a902321e9552\tS\t68\tx@0x00=2f30739a97d4ec61;y@0x04=2f30739a97d4ec61;z@0x08=2f30739a97d4ec61;invw@0x0c=2f30739a97d4ec61;r@0x10=2f30739a97d4ec61;g@0x14=2f30739a97d4ec61;b@0x18=2f30739a97d4ec61;a@0x1c=2f30739a97d4ec61;u@0x20=2f30739a97d4ec61;v@0x24=2f30739a97d4ec61;kd_r@0x28=2f30739a97d4ec61;kd_g@0x2c=2f30739a97d4ec61;kd_b@0x30=2f30739a97d4ec61;ks_r@0x34=2f30739a97d4ec61;ks_g@0x38=2f30739a97d4ec61;ks_b@0x3c=2f30739a97d4ec61;fog@0x40=2f30739a97d4ec61",
     "6b05fd96e5fd3202\tA\t40\t71afa73e9abbc280",
     "6b15274cd560e521\tS\t12\thandler@0x00=4984645b460455b1;p1@0x04=4984645b460455b1;p2@0x08=4984645b460455b1",
@@ -5979,6 +5988,7 @@ const char *const hb_shape_lines[] = {
     "c51cf43bb98cfcbb\tA\t11\t3f8fbaebd5612a91",
     "c522e00847b6c7f8\tS\t48\tref@0x00=4984645b460455b1;fire@0x08=0a8c63534ea8bcfa;interval@0x10=0a8c63534ea8bcfa;upp@0x18=4984645b460455b1;data@0x1c=4984645b460455b1;busy@0x20=a6aba2e36699f918;dead@0x21=a6aba2e36699f918;next@0x28=cd5ea77d60e86b52",
     "c525dee6cda0329a\tS\t8\tscript@0x00=4984645b460455b1;ran@0x04=a6aba2e36699f918;quit@0x05=a6aba2e36699f918;stay_open@0x06=a6aba2e36699f918",
+    "c548941fc00561a1\tS\t8\tfond@0x00=4984645b460455b1;data@0x04=4984645b460455b1",
     "c5622b55e0dc4c5f\tA\t16384\t24fa16e46ec9be9d",
     "c5ad42b7e8540777\tS\t24\tcr@0x00=b34e18f570e7c710;cc@0x04=b34e18f570e7c710;charset@0x08=2c36dcdb10ee83fb;gl@0x10=b34e18f570e7c710;attr@0x14=71afa73e9abbc280;fg@0x15=71afa73e9abbc280;bg@0x16=71afa73e9abbc280;origin@0x17=a6aba2e36699f918",
     "c5cc78c3f3854fc7\tA\t9\tb34e18f570e7c710",
@@ -6159,6 +6169,7 @@ const char *const hb_shape_lines[] = {
     "e379443ebfa39128\tS\t48\ttoken@0x00=4984645b460455b1;w@0x08=3e6dc08188653a68;id@0x10=4984645b460455b1;idh@0x14=4984645b460455b1;data@0x18=4984645b460455b1;data_size@0x1c=b34e18f570e7c710;visible@0x20=a6aba2e36699f918;layer@0x22=7579d81a04189ef3;action_sprite@0x24=b34e18f570e7c710;hit_testable@0x28=a6aba2e36699f918",
     "e386d5fb6baa6eeb\tS\t264\tdue@0x00=abcd60c15ef2d649;pkt@0x08=078d2f2df9f075d7",
     "e3f3159c398e6fa6\tS\t216\tfont@0x00=ca04c1f128c3555a;views_size@0xc0=7579d81a04189ef3;arrow_style@0xc2=6fce0cd82d5f48e1;thumb_style@0xc4=6fce0cd82d5f48e1;check_style@0xc6=6fce0cd82d5f48e1;smoothing@0xc8=a6aba2e36699f918;smoothing_size@0xca=6fce0cd82d5f48e1;sounds@0xcc=a6aba2e36699f918;sound_mask@0xd0=4984645b460455b1;dbl_click@0xd4=4984645b460455b1",
+    "e4288c207440e40b\tA\t8\t183d1e782fff44ee",
     "e442c04f2adc7c45\tS\t8\tclient@0x00=4984645b460455b1;lib@0x04=7579d81a04189ef3;count@0x06=7579d81a04189ef3",
     "e452e35f71d15a48\tS\t72\tname@0x00=47691214f2152784;kind@0x40=b34e18f570e7c710;id@0x44=7579d81a04189ef3",
     "e469a883da494ce2\tA\t128\t33c1998e6451a285",
@@ -6375,6 +6386,6 @@ const char *const hb_shape_lines[] = {
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
-const unsigned hb_nshape_lines = 1644;
+const unsigned hb_nshape_lines = 1648;
 
 #endif

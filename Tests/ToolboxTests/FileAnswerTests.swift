@@ -4,6 +4,7 @@
 // StandardGetFile for a file and ends at once when it is given one; with
 // none it waits until its instructions run out.
 
+import BlueBoxHost
 import CCore
 import ForkStore
 import Foundation
@@ -62,7 +63,7 @@ import Toolbox
         p.standardOutput = out
         p.standardError = out
         try p.run()
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let text = String(decoding: out.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
         p.waitUntilExit()
         return text
     }
