@@ -628,6 +628,21 @@ void bbshell_page_item_button(const char *id, const char *label, int style, bool
     gtk_box_append(GTK_BOX(sh.item_box), b);
 }
 
+void bbshell_page_item_switch(const char *id, bool on, const char *tooltip)
+{
+    if (!sh.item_box)
+        return;
+    GtkWidget *sw = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(sw), on);
+    gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+    if (tooltip && *tooltip)
+        gtk_widget_set_tooltip_text(sw, tooltip);
+    set_id(sw, id);
+    g_hash_table_replace(sh.widgets, g_strdup(id), sw);
+    g_signal_connect(sw, "notify::active", G_CALLBACK(on_toggle), NULL);
+    gtk_box_append(GTK_BOX(sh.item_box), sw);
+}
+
 void bbshell_page_item_png(const uint8_t *png, size_t length, int width)
 {
     if (!sh.item_box)

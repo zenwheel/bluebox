@@ -88,7 +88,7 @@ and `Generators/defs/`.
 On Linux the core, the command line, headless runs and the GTK 4 host
 build. The simplest way to build and test is in a
 container, with Docker (`scripts/linux/Dockerfile`: Swift 6.4.2 on Ubuntu
-24.04 with the packages `scripts/linux/deps.sh` lists: ICU, SQLite, zlib, Mesa, libjpeg, GTK 4, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
+24.04 with the packages `scripts/linux/deps.sh` lists: ICU, SQLite, zlib, Mesa, libjpeg, GTK 4, Xlib and Wayland's client library, PipeWire, and cairo and CUPS for printing); on a Mac with Docker Desktop this checks
 the Linux build without touching the macOS one:
 
 ```sh
@@ -98,6 +98,7 @@ sh scripts/linux/linux.sh build         # swift build -c release
 sh scripts/linux/linux.sh test --filter MemoryTests
 sh scripts/linux/linux.sh shell         # a shell in the container, the repository at /src
 sh scripts/linux/linux.sh cups-test     # the printing tests, with a CUPS server whose queue writes a file
+sh scripts/linux/linux.sh saver-test /scratch/modules   # the desktop screen saver on X11, xscreensaver and sway (your After Dark modules)
 ```
 
 The repository is mounted read-only and the build is kept in a Docker
@@ -189,10 +190,11 @@ BLUEBOX_LINUX_SOUND=1 sh scripts/linux/linux.sh run run /scratch/SimpleSound --h
 ```
 
 Built directly on a Linux machine it needs Swift 6 and the development
-packages of ICU, SQLite, zlib, EGL and OpenGL, libjpeg, GTK 4, PipeWire,
-cairo and CUPS (`libicu-dev libsqlite3-dev zlib1g-dev libegl-dev
-libopengl-dev libjpeg-turbo8-dev libgtk-4-dev libpipewire-0.3-dev
-libcairo2-dev libcups2-dev` on Debian and Ubuntu; PipeWire's headers are
+packages of ICU, SQLite, zlib, EGL and OpenGL, libjpeg, GTK 4, Xlib with
+its screen saver extension, Wayland's client library, PipeWire, cairo and
+CUPS (`libicu-dev libsqlite3-dev zlib1g-dev libegl-dev libopengl-dev
+libjpeg-turbo8-dev libgtk-4-dev libx11-dev libxss-dev libwayland-dev
+libpipewire-0.3-dev libcairo2-dev libcups2-dev` on Debian and Ubuntu; PipeWire's headers are
 looked for in `/usr/include/pipewire-0.3` and `/usr/include/spa-0.2`, and
 without them Blue Box builds with no sound; printing also wants
 `fonts-urw-base35` for the LaserWriter's fonts, and the AirPrint device
@@ -562,9 +564,10 @@ the fonts of a System disk image, as `bluebox fonts import` does. The
 Hibernated Snapshots page lists every snapshot kept, with its picture, to
 resume, show or move to the Trash. The Screen Saver page runs the [After
 Dark modules](#after-dark) found in the library and on
-Macintosh HD in a window or over the whole display, one or all of them
-taking turns; being the desktop's own screen saver is the macOS module's
-alone. The window follows the library, the System Folder and the running
+Macintosh HD in a window or over the whole display, one or those ticked
+taking turns; its switch "Run the screen saver when the session is idle"
+makes them [the desktop's screen saver](#after-dark) (its step 7),
+after the delay chosen there. The window follows the library, the System Folder and the running
 programs as they change (Refresh, Ctrl+R, reads them again); Ctrl+Q quits.
 
 A program started from the shell, from its desktop launcher or with
@@ -2854,6 +2857,55 @@ choose it in System Settings > Screen Saver, and pick the module and its
 settings with Options: its controls, its own setup buttons (run in a
 sheet), and modules taking turns. One module covers all the displays.
 
+**7. Use it as your Linux desktop's screen saver.**
+GNOME and KDE Plasma have no screen savers of their own to add to (only
+screen blanking and the lock), so Blue Box brings its own: a small daemon,
+started with your session, that waits until you have been away for the
+delay you choose and then runs the modules full screen on every display,
+taking turns, until a key, a click or the mouse. Turn it on with the
+switch on the shell's Screen Saver page (which also picks the delay, the
+modules, how often they change, their order and sound), or from a terminal:
+
+```sh
+bluebox screensaver --install-autostart   # start it with each session (~/.config/autostart)
+bluebox screensaver --daemon &            # and now
+bluebox screensaver --status              # what this desktop offers, and what is set up
+bluebox screensaver --remove-autostart    # no longer (and stop the one running)
+```
+
+It finds out how long you've been away from whatever the desktop offers:
+GNOME's Mutter (on Wayland or X11), Wayland's ext-idle-notify (KDE Plasma
+on Wayland, sway and the other wlroots desktops), X11's screen saver
+extension on any X session, or `org.freedesktop.ScreenSaver`. A program
+that keeps the screen on (a video playing) keeps the modules away too.
+It never stops the desktop's own lock: set the lock's and the screen
+blanking's delays longer than the screen saver's (GNOME: Settings › Power
+› Screen Blank and Privacy › Screen Lock; Plasma: System Settings › Screen
+Locking and Power Management). When the desktop blanks or locks, the
+modules stop; after you unlock they come back the next time you're idle.
+
+On an X11 session with xscreensaver, the modules can be one of its hacks
+instead: `bluebox screensaver --xscreensaver` draws into the window
+xscreensaver gives it. The packages install it as `bluebox-afterdark`
+with its description for xscreensaver-settings; add it to your
+`~/.xscreensaver` (the command prints the line, or `--write` adds it),
+then choose Blue Box After Dark in xscreensaver-settings:
+
+```sh
+bluebox screensaver --install-xscreensaver           # print the line for ~/.xscreensaver
+bluebox screensaver --install-xscreensaver --write   # or put it there
+```
+
+The line looks like this (the packages' path, or your bluebox's):
+
+```
+  "Blue Box After Dark"  /usr/libexec/xscreensaver/bluebox-afterdark --root \n\
+```
+
+With no modules named, the daemon and the hack use the Screen Saver
+page's; `--all-displays` with `--fullscreen` covers every monitor from a
+terminal too.
+
 Also useful:
 
 - **Depth:** the screen is 8 bits deep unless `--depth` says; a module
@@ -2930,10 +2982,12 @@ The things a user might expect that aren't there yet, one line each;
   Manager) on FluidSynth and the ALSA sequencer, hibernation and save
   points, game controllers (evdev), `install` (a desktop launcher) and the
   shell (with hibernation, suspending, its MacsBug, the screen saver in a
-  window and a tray icon; without export or scripting) and the Blue Box
-  Browser (M12). Snapshots
+  window and a tray icon; without export or scripting), the Blue Box
+  Browser and the After Dark modules as the desktop's screen saver (an
+  idle daemon for GNOME, Plasma and the rest, and an xscreensaver hack)
+  (M12, M24). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
-  the screen saver module and Sparkle updates are macOS-only by decision.
+  the `.saver` module and Sparkle updates are macOS-only by decision.
 - **Intel Macs and x86-64 Linux:** the JIT's x86-64 back end has been run
   only emulated (Rosetta in Docker on Apple silicon), not yet on an Intel
   processor (M12); AltiVec runs in the interpreter there. The After Dark

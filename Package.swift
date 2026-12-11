@@ -46,7 +46,10 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      "/usr/lib64/glib-2.0/include", "/usr/lib64/graphene-1.0/include",
      // Arch Linux (either architecture; packaging/arch/PKGBUILD)
      "/usr/lib/glib-2.0/include", "/usr/lib/graphene-1.0/include"].flatMap { ["-isystem", $0] },
-    ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0", "graphene-1.0"]
+    ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0", "graphene-1.0",
+     // The screen saver's daemon and xscreensaver hack (idlewatch.c, x11hack.c):
+     // Xlib with MIT-SCREEN-SAVER, and Wayland's client library for ext-idle-notify-v1.
+     "X11", "Xss", "wayland-client"]
 )
 
 let package = Package(

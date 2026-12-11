@@ -38,6 +38,9 @@ depends=(
 	'gtk4'           # the windowed host and its print dialog (HostGTK)
 	'glib2'          # GTK's GLib, GIO and GObject, linked directly
 	'graphene'       # linked with GTK 4
+	'libx11'         # Xlib: the screen saver's idle time on X11 and its xscreensaver hack
+	'libxss'         # MIT-SCREEN-SAVER: an X session's idle time (idlewatch.c)
+	'wayland'        # libwayland-client: ext-idle-notify-v1, a Wayland session's idle time
 	'libglvnd'       # libEGL and libOpenGL: OpenGL, QuickDraw 3D and RAVE (r3d_gl.c)
 	'mesa'           # the EGL driver (and llvmpipe) behind libglvnd
 	'libjpeg-turbo'  # QuickTime's Photo-JPEG and Motion JPEG (hostjpeg.c)
@@ -61,6 +64,7 @@ optdepends=(
 	"avahi: the Chooser's AirPrint printers, found by Bonjour (libdns_sd.so.1, opened when it looks)"
 	'nss-mdns: AirPrint printers reached by their .local names'
 	'poppler: raster pages for `bluebox airprint print FILE` to a printer that takes no PDF (pdftoppm)'
+	'xscreensaver: After Dark modules as an xscreensaver hack (bluebox-afterdark)'
 )
 # Swift 6.4 or later: AUR's swift-bin (swift.org's toolchain) or anything
 # else that provides "swift".  Headers come with the depends above.

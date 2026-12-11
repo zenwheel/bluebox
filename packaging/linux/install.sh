@@ -16,7 +16,8 @@
 # archives and disk images (applications/bluebox.desktop); the
 # MIME types it names that freedesktop.org.xml lacks (mime/packages/
 # bluebox.xml); the icon (icons/hicolor/scalable/apps/bluebox.svg); the
-# README; and the licences of Blue Box and of what is built into it (the
+# xscreensaver hack (libexec/xscreensaver/bluebox-afterdark and
+# xscreensaver/config/bluebox-afterdark.xml); the README; and the licences of Blue Box and of what is built into it (the
 # LGPL MACE and FFmpeg decoders, SGI's tessellator, the bitmap fonts'
 # faces, the word lists).  There is no man page yet.
 #
@@ -53,6 +54,12 @@ install -m 644 "$here/local.bluebox.Shell.desktop" "$dest/usr/share/applications
 install -m 644 "$here/bluebox.xml" "$dest/usr/share/mime/packages/bluebox.xml"
 install -m 644 "$here/bluebox.svg" "$dest/usr/share/icons/hicolor/scalable/apps/bluebox.svg"
 install -m 644 "$root/README.md" "$dest/usr/share/doc/bluebox/README.md"
+# The screen saver as an xscreensaver hack: bluebox-afterdark (a link to
+# bluebox, which takes the name as `screensaver --xscreensaver`) and its
+# description for xscreensaver-settings (ScreenSaverDaemon.swift).
+install -d "$dest/usr/libexec/xscreensaver" "$dest/usr/share/xscreensaver/config"
+ln -sf ../../bin/bluebox "$dest/usr/libexec/xscreensaver/bluebox-afterdark"
+install -m 644 "$here/bluebox-afterdark.xml" "$dest/usr/share/xscreensaver/config/bluebox-afterdark.xml"
 
 install -m 644 "$root/LICENSE" "$dest/$licences/LICENSE"
 install -m 644 "$root/Sources/MACE/COPYING.LGPLv2.1" "$dest/$licences/MACE-COPYING.LGPLv2.1"

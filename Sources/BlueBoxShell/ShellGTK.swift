@@ -637,48 +637,74 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
 
     // MARK: The screen saver
 
-    private var saverSound: Bool {
-        get { UserDefaults.standard.bool(forKey: "saverSound") }
-        set { UserDefaults.standard.set(newValue, forKey: "saverSound") }
+    /// The screen saver's settings (IdleSaver.swift), shared with the idle
+    /// daemon and the xscreensaver hack; the shell's first ones (kept in
+    /// its defaults) taken over the first time.
+    private var saverPrefs: ScreenSaverPreferences = ScreenSaverPreferences.read(dataFolder: dataFolder()) ?? {
+        let d = UserDefaults.standard
+        var p = ScreenSaverPreferences()
+        if d.object(forKey: "saverSound") != nil { p.sound = d.bool(forKey: "saverSound") }
+        if d.integer(forKey: "saverEvery") > 0 { p.every = d.integer(forKey: "saverEvery") }
+        if d.object(forKey: "saverRandom") != nil { p.random = d.bool(forKey: "saverRandom") }
+        return p
+    }() {
+        didSet {
+            do {
+                try saverPrefs.write(dataFolder: dataFolder())
+            } catch {
+                say("Could not keep the screen saver's settings: \(error.localizedDescription)")
+            }
+        }
     }
-    private var saverEvery: Int {
-        get { max(1, UserDefaults.standard.integer(forKey: "saverEvery")) }
-        set { UserDefaults.standard.set(newValue, forKey: "saverEvery") }
-    }
-    private var saverRandom: Bool {
-        get { UserDefaults.standard.bool(forKey: "saverRandom") }
-        set { UserDefaults.standard.set(newValue, forKey: "saverRandom") }
-    }
-    private static let saverMinutes = [1, 2, 5, 10, 30]
     private var saver: Process?
+
+    /// The modules taking turns: those chosen, else all of them.
+    private var turnModules: [String] {
+        saverPrefs.turnModules(available: contents.modules.map(\.path), exists: { FileManager.default.fileExists(atPath: $0) })
+    }
+
+    private func moduleChosen(_ path: String) -> Bool { saverPrefs.modules?.contains(path) ?? true }
 
     /// After Dark's modules, run as After Dark ran them (`bluebox
     /// screensaver`): in a window or over the whole display, until a key, a
-    /// click or the mouse moving wakes them; or all of them taking turns,
-    /// as its Randomize.  (Being the desktop's own screen saver is macOS's
-    /// BlueBoxSaver's alone.)
+    /// click or the mouse moving wakes them; or those ticked taking turns,
+    /// as its Randomize; and, when the session is idle, by the daemon
+    /// (ScreenSaverDaemon.swift) the switch starts with the session.
     private func buildScreenSaverPage() {
         bbshell_page_begin("screensaver")
         bbshell_page_header("Screen Saver", contents.modules.isEmpty ? nil : "\(contents.modules.count) After Dark modules",
                             nil, 0, "video-display-symbolic", saver != nil ? "Running" : nil)
-        let several = contents.modules.count > 1
+        let several = turnModules.count > 1
         bbshell_page_button("saverturnswindow", "Take Turns in a Window", 0, several && saver == nil,
-                            "Every module, one after another, in a window")
+                            "The modules ticked below, one after another, in a window")
         bbshell_page_button("saverturnsfull", "Take Turns Full Screen", 1, several && saver == nil,
-                            "Every module, one after another, over the whole display")
+                            "The modules ticked below, one after another, over the whole display")
         bbshell_page_paragraph("After Dark's graphics modules in the library and on Macintosh HD, run as After Dark ran them: "
                                + "until a key, a click or the mouse moving wakes them. Each module keeps its own settings.")
+        bbshell_page_section("When the Computer Is Idle",
+                             "The desktop's own lock and screen blanking still come: set their delays (Settings › Privacy "
+                             + "› Screen Lock, or Power) longer than this one. When they come up the modules stop, and "
+                             + "come back the next time the session is idle. On X11 with xscreensaver, use "
+                             + "bluebox screensaver --install-xscreensaver instead.")
+        bbshell_page_toggle("saver.daemon", "Run the screen saver when the session is idle",
+                            "Starts Blue Box's screen saver daemon with your desktop session (an autostart entry) and now",
+                            saverAutostartInstalled())
+        let delays = ScreenSaverPreferences.delayChoices.map { $0 == 1 ? "1 minute" : "\($0) minutes" }
+        withCStrings(delays) { labels in
+            bbshell_page_choice("saver.delay", "After", nil, labels, Int32(delays.count),
+                                Int32(ScreenSaverPreferences.delayChoices.firstIndex(of: saverPrefs.delayMinutes) ?? 4))
+        }
         bbshell_page_section("Options", nil)
-        bbshell_page_toggle("saver.sound", "Sound", "Let the modules play their sounds", saverSound)
-        let minutes = Self.saverMinutes.map { $0 == 1 ? "1 minute" : "\($0) minutes" }
+        bbshell_page_toggle("saver.sound", "Sound", "Let the modules play their sounds", saverPrefs.sound == true)
+        let minutes = ScreenSaverPreferences.everyChoices.map { $0 == 1 ? "1 minute" : "\($0) minutes" }
         withCStrings(minutes) { labels in
             bbshell_page_choice("saver.every", "Taking turns, a module every", nil, labels, Int32(minutes.count),
-                                Int32(Self.saverMinutes.firstIndex(of: saverEvery) ?? 2))
+                                Int32(ScreenSaverPreferences.everyChoices.firstIndex(of: saverPrefs.everyMinutes) ?? 2))
         }
         withCStrings(["In order", "At random"]) { labels in
-            bbshell_page_choice("saver.order", "In what order", nil, labels, 2, saverRandom ? 1 : 0)
+            bbshell_page_choice("saver.order", "In what order", nil, labels, 2, saverPrefs.random == true ? 1 : 0)
         }
-        bbshell_page_section("Modules", nil)
+        bbshell_page_section("Modules", "The switch: whether the module takes its turn (with none on, every module does).")
         if contents.modules.isEmpty {
             bbshell_page_item("", loading ? "Reading the library\u{2026}"
                                           : "No After Dark modules yet: import an archive or disk image that holds some", nil, nil)
@@ -687,6 +713,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             bbshell_page_item("", m.name, m.place + (m.folder.isEmpty ? "" : " › " + m.folder), nil)
             bbshell_page_item_button("saverwindow:" + m.path, "Window", 0, saver == nil, "Run it in a window")
             bbshell_page_item_button("saverfull:" + m.path, "Full Screen", 0, saver == nil, "Run it over the whole display")
+            bbshell_page_item_switch("saver.use:" + m.path, moduleChosen(m.path), "Takes its turn with the others")
         }
         bbshell_page_end()
         bbshell_set_action_enabled("launch", false)
@@ -695,16 +722,50 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
     func runScreenSaver(_ modules: [String], fullScreen: Bool) {
         guard saver == nil, !modules.isEmpty else { return }
         var args = ["screensaver"] + modules + [fullScreen ? "--fullscreen" : "--window"]
-        if saverSound { args.append("--sound") }
+        if fullScreen { args.append("--all-displays") }
+        if saverPrefs.sound == true { args.append("--sound") }
         if modules.count > 1 {
-            args += ["--every", String(saverEvery * 60)]
-            if saverRandom { args.append("--random") }
+            args += ["--every", String(saverPrefs.everyMinutes * 60)]
+            if saverPrefs.random == true { args.append("--random") }
         }
         saver = spawn(args, what: "the screen saver") { shell, _ in
             shell.saver = nil
             if shell.page == .screenSaver { shell.buildPage() }
         }
         if page == .screenSaver { buildPage() }
+    }
+
+    /// The page's switches: sound, a module taking its turn, and the
+    /// daemon with the session (written and started, or removed and stopped).
+    private func saverToggled(_ id: String, on: Bool) {
+        if id == "saver.sound" { return saverPrefs.sound = on }
+        if id.hasPrefix("saver.use:") {
+            let path = String(id.dropFirst("saver.use:".count))
+            var chosen = saverPrefs.modules ?? contents.modules.map(\.path)
+            chosen.removeAll { $0 == path }
+            if on { chosen.append(path) }
+            // All of them on is "all", so new modules take their turns too.
+            saverPrefs.modules = Set(chosen) == Set(contents.modules.map(\.path)) ? nil : chosen
+            return later { GTKShell.shared?.buildPage() }
+        }
+        guard id == "saver.daemon" else { return }
+        if on {
+            do {
+                _ = try installSaverAutostart()
+            } catch {
+                say("Could not set up the screen saver: \(error)")
+                return later { GTKShell.shared?.buildPage() }
+            }
+            if runningSaverDaemon() == nil {
+                // Its own process, apart from the shell (it outlives it).
+                spawn(["screensaver", "--daemon"], what: "the screen saver daemon")
+            }
+            say("The screen saver runs after \(saverPrefs.delayMinutes) minutes idle, from now and at each login")
+        } else {
+            removeSaverAutostart()
+            stopSaverDaemon()
+            say("The screen saver no longer runs when the session is idle")
+        }
     }
 
     // MARK: Settings
@@ -753,10 +814,13 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
     func choose(_ id: String, index: Int) {
         switch id {
         case "saver.every":
-            if Self.saverMinutes.indices.contains(index) { saverEvery = Self.saverMinutes[index] }
+            if ScreenSaverPreferences.everyChoices.indices.contains(index) { saverPrefs.every = ScreenSaverPreferences.everyChoices[index] }
+            return
+        case "saver.delay":
+            if ScreenSaverPreferences.delayChoices.indices.contains(index) { saverPrefs.delay = ScreenSaverPreferences.delayChoices[index] }
             return
         case "saver.order":
-            saverRandom = index == 1
+            saverPrefs.random = index == 1
             return
         default: break
         }
@@ -1112,7 +1176,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             if folders[id] == nil, contents.apps.contains(where: { $0.path == id }) { openProgram(path: id) }
         case Int(BBSHELL_CHOICE): choose(id, index: index)
         case Int(BBSHELL_TOGGLE):
-            if id == "saver.sound" { saverSound = index != 0 } else { _ = edit(id, redraw: true) { f, s in f.set(&s, index != 0 ? "on" : nil) } }
+            if id.hasPrefix("saver.") { saverToggled(id, on: index != 0) } else { _ = edit(id, redraw: true) { f, s in f.set(&s, index != 0 ? "on" : nil) } }
         case Int(BBSHELL_TEXT): return edit(id, redraw: false) { f, s in f.set(&s, text) }
         case Int(BBSHELL_COLOR): _ = edit(id, redraw: false) { f, s in f.set(&s, text) }
         case Int(BBSHELL_FOLDER): folderChosen(text)
@@ -1175,8 +1239,8 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         guard let colon = id.firstIndex(of: ":") else {
             switch id {
             case "snapreload": readSnapshots()
-            case "saverturnswindow": runScreenSaver(contents.modules.map(\.path), fullScreen: false)
-            case "saverturnsfull": runScreenSaver(contents.modules.map(\.path), fullScreen: true)
+            case "saverturnswindow": runScreenSaver(turnModules, fullScreen: false)
+            case "saverturnsfull": runScreenSaver(turnModules, fullScreen: true)
             default: break
             }
             return

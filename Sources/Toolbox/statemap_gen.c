@@ -4192,6 +4192,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/speech.c", "serve_host.last", 8, 0, 0x0a8c63534ea8bcfa },
     { "Toolbox/speech.c", "speech_defaults", 24, 0, 0x84866f94715a7c27 },
     { "Toolbox/speech.c", "tb_SpeakString.copy", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/speech.c", "utterance", 64, 0, 0xe3410640a42c837a },
     { "Toolbox/startup.c", "cdev_native_running", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/startup.c", "init_paths", 128, 144, 0x2a84dc9e9dd05c1e },
     { "Toolbox/startup.c", "inits_run", 4, 0, 0xb34e18f570e7c710 },
@@ -4408,7 +4409,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2142;
+const unsigned hb_nstatics = 2143;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

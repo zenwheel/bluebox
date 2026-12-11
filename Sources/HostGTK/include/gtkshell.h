@@ -112,6 +112,8 @@ void bbshell_choose_file(const char *id, const char *title, const char *accept);
 /* The last page item's more buttons (style as bbshell_page_button's), and
  * a picture at its left (a PNG, shown width pixels wide). */
 void bbshell_page_item_button(const char *id, const char *label, int style, bool sensitive, const char *tooltip);
+/* ... and a switch at its end (BBSHELL_TOGGLE with id). */
+void bbshell_page_item_switch(const char *id, bool on, const char *tooltip);
 void bbshell_page_item_png(const uint8_t *png, size_t length, int width);
 
 /* The window shown (and focused) again, or hidden (closing it hides it

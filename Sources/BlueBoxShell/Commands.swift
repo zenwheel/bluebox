@@ -728,7 +728,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
           --savepoint-check  a restore step (--keys) compares the machine put back with
                      its save point and says how many places differ (none but pointers to
                      the host's memory, which it leaves out)
-    \(screensaverUsage)
+    \(screensaverUsageText(linux: linux))
       bluebox resume <snapshot> [run options]
           Resume a hibernated program in this process, booted as the run that saved it
           (in any build whose saved state has the same shape: bluebox fingerprint)
@@ -2266,6 +2266,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // the screen in a window, or rootless with --rootless or its display
     // setting rootless.
     #if os(Linux)
+    // The screen saver as an xscreensaver hack: Xlib into xscreensaver's window.
+    if x11HackShrink > 0 && !headless { runX11Hack() }
     if !headless && !census && screenshot == nil && printTo == nil && gtkWindowAvailable() {
         // Rootless, a program's windows have the desktop's frames unless an
         // appearance is chosen (or a known program has one), as on macOS; on
@@ -2520,7 +2522,9 @@ func relaunchAtWantedDepth() {
     fflush(bb_stdout())
     Registration.current?.end() // entered again by the run it becomes
     // --depth also keeps the second run from asking again.
-    let args = [me] + CommandLine.arguments.dropFirst() + ["--depth", String(depth)]
+    // (bluebox-afterdark, xscreensaver's link to bluebox, says what it is.)
+    let hack = (CommandLine.arguments.first.map { ($0 as NSString).lastPathComponent } ?? "") == "bluebox-afterdark"
+    let args = [me] + (hack ? ["screensaver", "--xscreensaver"] : []) + CommandLine.arguments.dropFirst() + ["--depth", String(depth)]
     var cargs = args.map { strdup($0) } + [nil]
     execv(me, &cargs)
     cargs.forEach { free($0) }
@@ -3222,6 +3226,13 @@ package func blueboxMain() -> Never {
     // A bundle carrying its own copy of Blue Box (bluebox install --background)
     // opened: the program it was made for, as it was made to run it.
     if argv.isEmpty, let (app, options) = bundledRun() { runCommand([app] + options) }
+    #endif
+    #if os(Linux)
+    // bluebox-afterdark (a link to bluebox, which the packages put in
+    // xscreensaver's folder of hacks): the xscreensaver hack.
+    if (CommandLine.arguments.first.map { ($0 as NSString).lastPathComponent } ?? "") == "bluebox-afterdark" {
+        screensaverCommand(["--xscreensaver"] + argv)
+    }
     #endif
     guard let command = argv.first else { usage() }
     let rest = Array(argv.dropFirst())

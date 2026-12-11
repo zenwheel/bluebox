@@ -7,6 +7,8 @@
 #   sh scripts/linux/linux.sh test [ARGS]    swift test [ARGS], e.g. --filter MemoryTests
 #   sh scripts/linux/linux.sh all            image, build, build-tests, test
 #   sh scripts/linux/linux.sh cups-test      the printing tests, with a CUPS server inside
+#   sh scripts/linux/linux.sh saver-test MODULES [PART...]  the screen saver on X11 with
+#                                            xscreensaver, sway, mutter and kwin (saver-test.sh)
 #   sh scripts/linux/linux.sh shell          a shell in the container
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
@@ -127,6 +129,16 @@ cups-test)
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
 		"$image" sh scripts/linux/cups-test.sh "$jobs" "$@"
 	;;
+saver-test)
+	# The screen saver on desktops without a display (saver-test.sh): X11
+	# with xscreensaver, sway, and GNOME's mutter and KDE's kwin_wayland when
+	# the image has them (BLUEBOX_SAVER_IMAGE: this image with them put in);
+	# MODULES, a folder of After Dark modules under the scratch folder
+	# (/scratch/...); no network.
+	"$DOCKER" run --rm -i --network none \
+		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"${BLUEBOX_SAVER_IMAGE:-$image}" sh /src/scripts/linux/saver-test.sh "$@"
+	;;
 shell)
 	"$DOCKER" run --rm -it \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
@@ -177,7 +189,7 @@ state-map)
 	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
 	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|saver-test MODULES [PART...]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
 	exit 2
 	;;
 esac

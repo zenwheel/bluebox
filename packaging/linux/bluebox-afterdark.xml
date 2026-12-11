@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+
+<screensaver name="bluebox-afterdark" _label="Blue Box After Dark">
+
+  <command arg="--root"/>
+
+  <_description>
+After Dark's graphics modules (Flying Toasters and the rest), run by Blue
+Box as After Dark ran them on a classic Mac.  The modules, how often they
+take turns, in what order and their sound are chosen on the Screen Saver
+page of Blue Box's window (bluebox shell); each module's own settings are
+kept as After Dark kept them.
+
+Blue Box runs classic Mac programs; the modules are the user's own,
+imported into its library.
+  </_description>
+</screensaver>

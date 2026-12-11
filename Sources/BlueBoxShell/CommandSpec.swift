@@ -59,7 +59,14 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
             OptionSpec("--no-settings"), OptionSpec("--monitor", .text),
             OptionSpec("--depth", .words(["1", "2", "4", "8", "16", "32"])), OptionSpec("--screen", .text),
             OptionSpec("--log", .text),
-        ], operands: .file),
+        ] + (linux ? [
+            // The desktop's screen saver (ScreenSaverDaemon.swift).
+            OptionSpec("--all-displays"), OptionSpec("--daemon"), OptionSpec("--delay", .text),
+            OptionSpec("--idle-source", .words(["auto", "gnome", "wayland", "x11", "freedesktop"])), OptionSpec("--verbose"),
+            OptionSpec("--install-autostart"), OptionSpec("--remove-autostart"), OptionSpec("--stop-daemon"),
+            OptionSpec("--status"), OptionSpec("--xscreensaver"), OptionSpec("--root"), OptionSpec("--window-id", .text),
+            OptionSpec("--install-xscreensaver"), OptionSpec("--write"),
+        ] : []), operands: .file),
         CommandSpec("snapshots", options: [OptionSpec("--permanently")], words: ["list", "delete", "thumbnail"],
                     operands: .snapshot),
         CommandSpec("hibernate-diff", operands: .snapshot),

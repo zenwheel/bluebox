@@ -34,6 +34,10 @@ Build-Depends: debhelper-compat (= 13),
                libcups2-dev,
 # PipeWire's headers (the library is opened at run time)
                libpipewire-0.3-dev,
+# the screen saver's daemon and xscreensaver hack: Xlib, MIT-SCREEN-SAVER, Wayland
+               libx11-dev,
+               libxss-dev,
+               libwayland-dev,
 # FluidSynth's and the ALSA sequencer's headers (the same)
                libfluidsynth-dev,
                libasound2-dev,
@@ -70,6 +74,7 @@ Suggests: libvlc5,
           cups-client,
 # run for `bluebox airprint print FILE` to a printer that takes no PDF
           poppler-utils,
+          xscreensaver,
 Description: classic Mac OS Toolbox environment
  Blue Box runs classic Macintosh applications (System 6 to Mac OS 9.2),
  68k and PowerPC, each as its own Linux application. It doesn't emulate a
@@ -84,5 +89,6 @@ Description: classic Mac OS Toolbox environment
  library and nss-mdns for AirPrint printers, and unar for StuffIt,
  Compact Pro, BinHex and the other archives. Suggested: libvlc for the
  QuickTime codecs Blue Box has none of its own for, cups-client for the
- Chooser's host printers and poppler-utils for raster AirPrint printing of
- PDF files.
+ Chooser's host printers, poppler-utils for raster AirPrint printing of
+ PDF files, and xscreensaver, where After Dark's modules can run as one of
+ its hacks (Blue Box After Dark).

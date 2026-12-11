@@ -38,9 +38,21 @@ core='
 # drive them and xwd and ImageMagick for screenshots of them; gdbus, to
 # read the shell's tray icon on the session bus; librsvg's image loader,
 # which draws the icon theme's SVG icons (the browser's toolbar and
-# sidebar), as a desktop has it.
+# sidebar), as a desktop has it.  The screen saver (ScreenSaverDaemon.swift,
+# idlewatch.c, x11hack.c): Xlib and its MIT-SCREEN-SAVER extension
+# (libXss) for X sessions' idle time and the xscreensaver hack's drawing,
+# libwayland-client for Wayland's ext-idle-notify-v1; xscreensaver and sway
+# (a wlroots compositor with a headless backend, which has
+# ext-idle-notify-v1) to try them, with xwininfo (x11-utils) to find a
+# window to draw in (scripts/linux/saver-test.sh).
 gtk='
 	libgtk-4-dev
+	libx11-dev
+	libxss-dev
+	libwayland-dev
+	xscreensaver
+	sway
+	x11-utils
 	librsvg2-common
 	xvfb
 	xauth

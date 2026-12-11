@@ -16,7 +16,11 @@ nonisolated(unsafe) var screensaverRun = false
 /// The whole display: a borderless window covering it, the cursor hidden.
 nonisolated(unsafe) var hostFullScreen = false
 
-let screensaverUsage = """
+var screensaverUsage: String { screensaverUsageText(linux: linuxBuild) }
+
+func screensaverUsageText(linux: Bool) -> String { screensaverBaseUsage + (linux ? saverLinuxUsage : "") }
+
+private let screensaverBaseUsage = """
   bluebox screensaver <module>... [--window|--fullscreen|--headless] [--seconds N] [--every N] [--random]
             [--png-every N dir] [--sound] [--control I=V]... [--button B]... [--backdrop IMAGE] [--frames-per-tick N]
             [--tick-budget N] [--settings DIR | --no-settings] [--monitor WxH+X+Y]...
@@ -51,7 +55,45 @@ let screensaverUsage = """
       the order given, or picked at random with --random.
 """
 
+/// The screen saver on Linux desktops (ScreenSaverDaemon.swift).
+let saverLinuxUsage = """
+
+  On Linux, as the desktop's screen saver:
+      --all-displays (with --fullscreen) makes each of the desktop's monitors
+      one of the Mac's displays, the module over all of them.
+  bluebox screensaver --daemon [--delay MINUTES] [--idle-source gnome|wayland|x11|freedesktop] [--verbose]
+      Wait for the desktop session to be idle for the Screen Saver page's
+      delay (bluebox shell; default 10 minutes), then run its modules full
+      screen on every display, taking turns as the page says, until a key,
+      a click or the mouse.  The idle time comes from GNOME's Mutter
+      (Wayland or X11), Wayland's ext-idle-notify-v1 (KDE Plasma, sway and
+      other wlroots desktops), X11's MIT-SCREEN-SAVER, or
+      org.freedesktop.ScreenSaver, whichever the session has.  Nothing
+      here stops the desktop's own lock: make its delay (and its screen
+      blanking's) longer than this one; when it locks or blanks, the
+      modules stop, and come back the next time the session is idle.
+  bluebox screensaver --install-autostart | --remove-autostart
+      Start the daemon with the desktop session (an XDG autostart entry,
+      ~/.config/autostart/local.bluebox.ScreenSaver.desktop), or no longer
+      (and stop the one running).  --stop-daemon stops it; --status says
+      what this session offers and what is set up.
+  bluebox screensaver --xscreensaver [module...] [--root | --window-id ID]
+      Run as an xscreensaver hack on X11: draw into the window xscreensaver
+      gives it ($XSCREENSAVER_WINDOW or --window-id), the root window
+      (--root), or a window of its own.  With no modules, the Screen Saver
+      page's.  --install-xscreensaver prints the line for ~/.xscreensaver's
+      programs list (--write puts it there).
+"""
+
 func screensaverCommand(_ args: [String]) {
+    #if os(Linux)
+    // The desktop's screen saver: the daemon and its autostart entry, xscreensaver's line.
+    if let verb = args.first(where: { saverDesktopVerbs.contains($0) }) { saverDesktopCommand(verb, args) }
+    var hackWindow: UInt = 0
+    var hackRoot = false
+    var allDisplays = false
+    var given: Set<String> = []
+    #endif
     var display = "window"
     var seconds: Double?
     var runArgs: [String] = []
@@ -115,6 +157,17 @@ func screensaverCommand(_ args: [String]) {
             let parts = g.split(whereSeparator: { "x+".contains($0) }).compactMap { Int($0) }
             guard parts.count == 4, parts[0] > 0, parts[1] > 0 else { fail("--monitor takes WxH+X+Y") }
             monitorRects.append((parts[2], parts[3], parts[2] + parts[0], parts[3] + parts[1]))
+        #if os(Linux)
+        case "--all-displays": allDisplays = true
+        case "--xscreensaver": display = "xscreensaver"
+        case "--root", "-root": hackRoot = true
+        case "--window-id", "-window-id":
+            let v = next()
+            guard let id = v.hasPrefix("0x") ? UInt(v.dropFirst(2), radix: 16) : UInt(v) else {
+                fail("--window-id takes an X window ID (decimal or 0x hexadecimal)")
+            }
+            hackWindow = id
+        #endif
         case "--settings": settings = next()
         case "--no-settings": settings = nil
         case "--help", "-h":
@@ -135,8 +188,53 @@ func screensaverCommand(_ args: [String]) {
                 modules.append(a)
             }
         }
+        #if os(Linux)
+        given.insert(a)
+        #endif
         i += 1
     }
+    #if os(Linux)
+    if display == "xscreensaver" {
+        // The Screen Saver page's modules and choices, unless given.
+        let prefs = ScreenSaverPreferences.read(dataFolder: dataFolder()) ?? ScreenSaverPreferences()
+        if modules.isEmpty {
+            modules = prefs.turnModules(available: allSaverModules(), exists: { FileManager.default.fileExists(atPath: $0) })
+            guard !modules.isEmpty else { fail("no After Dark modules in the library or on Macintosh HD") }
+            if !given.contains("--every") { every = Double(prefs.everyMinutes * 60) }
+            if !given.contains("--random") { random = prefs.random == true }
+        }
+        if prefs.sound == true && !given.contains("--sound") { machine_screensaver_set_sound(true) }
+        // The window xscreensaver made for it ($XSCREENSAVER_WINDOW first, as
+        // its own hacks take it), else --window-id, --root, or one of its own.
+        if let env = ProcessInfo.processInfo.environment["XSCREENSAVER_WINDOW"], !env.isEmpty {
+            let v = env.trimmingCharacters(in: .whitespaces)
+            hackWindow = (v.hasPrefix("0x") ? UInt(v.dropFirst(2), radix: 16) : UInt(v)) ?? hackWindow
+        }
+        var w: Int32 = 0, h: Int32 = 0
+        var why = [CChar](repeating: 0, count: 256)
+        guard x11hack_open(hackWindow, hackRoot, 800, 600, "Blue Box After Dark", &w, &h, &why, why.count) else {
+            fail("--xscreensaver: \(why.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })")
+        }
+        // The Mac screen the window's size, or a whole multiple of it when
+        // the window is smaller than 640 by 480 (a preview), shrunk to fit.
+        let k = max(1, Int((640.0 / Double(max(1, w))).rounded(.up)), Int((480.0 / Double(max(1, h))).rounded(.up)))
+        if !runArgs.contains("--screen") { runArgs += ["--screen", "\((Int(w) * k + 7) & ~7)x\(Int(h) * k)"] }
+        x11HackShrink = k
+        print("xscreensaver hack: window \(w)x\(h)" + (k > 1 ? ", the Mac screen \(k) times as big, shrunk" : ""))
+        fflush(bb_stdout())
+    }
+    if allDisplays && display == "fullscreen" && monitorRects.isEmpty {
+        // Each of the desktop's monitors one of the Mac's, as arranged.
+        let m = gtkMonitors()
+        if m.count > 1 {
+            let x0 = m.map(\.x).min()!, y0 = m.map(\.y).min()!
+            monitorRects = m.map { ($0.x - x0, $0.y - y0, $0.x - x0 + $0.w, $0.y - y0 + $0.h) }
+            print("screen saver: \(m.count) displays, "
+                  + monitorRects.map { "\($0.2 - $0.0)x\($0.3 - $0.1)+\($0.0)+\($0.1)" }.joined(separator: ", "))
+            fflush(bb_stdout())
+        }
+    }
+    #endif
     guard !modules.isEmpty else { eprint(screensaverUsage + "\n"); exit(2) }
     var files = modules.flatMap(resolveModules)
     if random { files.shuffle() }
@@ -189,6 +287,7 @@ func screensaverCommand(_ args: [String]) {
         #endif
         run += ["--screen-window", "--max", String(UInt64.max / 2)]
     default:
+        // A window, or xscreensaver's (x11HackShrink: Commands.swift runs it).
         run += ["--screen-window", "--max", String(UInt64.max / 2)]
     }
     screensaverRun = true
