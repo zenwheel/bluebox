@@ -240,15 +240,35 @@ static void type3(sbuf *o, const tt_font *f, const char *name)
          name);
 }
 
+/* A font re-encoded with the FOND's own names for the Mac's characters
+ * over its encoding (the Mac's, for one with StandardEncoding), as a font
+ * of the family's own; its name in *used. */
+static void reencode(sbuf *fonts, const char *ps, bool mac, const t1_style *st, int family, char *used, size_t size)
+{
+    snprintf(used, size, "%s-Mac%d", ps, family);
+    sput(fonts, "/%s findfont dup length dict begin {1 index /FID ne {def} {pop pop} ifelse} forall\n"
+                "/Encoding %s 256 array copy\n", ps, mac ? "MacEncoding" : "Encoding");
+    for (int c = 0; c < 256; c++)
+        if (st->enc[c])
+            sput(fonts, "dup %d /%s put\n", c, st->enc[c]);
+    sput(fonts, "def currentdict end /%s exch definefont pop\n", used);
+}
+
 /* The family's style as a Type 1 font the Mac has: sent (or named, when
- * the printer has it) as the rules say; false if there is none. */
+ * the printer has it) as the rules say; false if there is none.  A
+ * Multiple Master instance goes by its name with its design coordinates
+ * ("AdobeSerifMM_790_100"), which the font's own findfont makes (its
+ * makeblendedfont); a FOND with names of its own for the Mac's
+ * characters (its glyph-encoding subtable: Zapf Dingbats' a89 for $80)
+ * has them put over the encoding as the font is re-encoded. */
 static bool type1(sbuf *fonts, sbuf *names, const machine_print_op *op, int face, int kind, const print_font_rules *r)
 {
     if (kind == PS_FONT_CLASSIC && r->substitute)
         return false;
-    t1_font *f = t1_for_family(op->font_id, op->font_name, face);
-    if (!f)
+    t1_style st;
+    if (!t1_style_for(op->font_id, op->font_name, face, &st))
         return false;
+    t1_font *f = st.f;
     const char *name = t1_name(f);
     bool send;
     if (r->to_file)
@@ -264,14 +284,21 @@ static bool type1(sbuf *fonts, sbuf *names, const machine_print_op *op, int face
         sput(fonts, "%s%%%%EndResource\n", len && ps[len - 1] != '\n' ? "\n" : "");
     }
     bool std = t1_standard_encoding(f);
-    if (std) /* the Mac's characters by the Mac's names */
-        sput(fonts, "/%s-Mac /%s RF\n", name, name);
-    sput(names, "%d %d %s%s\n", op->font_id, face, name, std ? "-Mac" : "");
+    char used[160];
+    snprintf(used, sizeof used, "%s", st.ps);
+    if (st.encoded) {
+        reencode(fonts, st.ps, std, &st, op->font_id, used, sizeof used);
+    } else if (std) { /* the Mac's characters by the Mac's names */
+        snprintf(used, sizeof used, "%s-Mac", st.ps);
+        sput(fonts, "/%s /%s RF\n", used, st.ps);
+    }
+    sput(names, "%d %d %s\n", op->font_id, face, used);
     if (r->annotate)
         sput(fonts, "%% Font key: \"%s\" (family %d), style %d: %s (Type 1)%s\n", op->font_name, op->font_id, face,
-             name, send ? ", sent" : "");
-    LOGF(LOG_TRAPS, "  LaserWriter: \"%s\" style %d as the Type 1 font %s%s\n", op->font_name, face, name,
+             st.ps, send ? ", sent" : "");
+    LOGF(LOG_TRAPS, "  LaserWriter: \"%s\" style %d as the Type 1 font %s%s\n", op->font_name, face, st.ps,
          send ? ", sent" : "");
+    t1_style_free(&st);
     return true;
 }
 
@@ -302,8 +329,21 @@ void print_fonts(const machine_print_job *job, const print_font_rules *r, char *
                 continue; /* the printer's Times, Helvetica, Courier */
             bool styled;
             gaddr h = qd_sfnt_for(op->font_id, face, &styled);
-            if (!h || !rd32(h))
-                continue; /* no outline: the printer's stand-in */
+            if (!h || !rd32(h)) { /* no outline: the printer's own, or its stand-in */
+                t1_style st;
+                if (kind == PS_FONT_PRINTER && t1_family_encoding(op->font_id, &st)) {
+                    /* the printer's font with the FOND's own names (Zapf
+                     * Dingbats' a89 for $80) */
+                    char used[160];
+                    const char *pn = print_ps_font(op, &mac, &kind);
+                    char base[96];
+                    snprintf(base, sizeof base, "%s", pn);
+                    reencode(&fonts, base, mac, &st, op->font_id, used, sizeof used);
+                    sput(&names, "%d %d %s\n", op->font_id, face, used);
+                    t1_style_free(&st);
+                }
+                continue;
+            }
             uint32_t n = (uint32_t)tb_GetHandleSize(h);
             uint8_t *d = bb_malloc(n ? n : 1, BB_BYTES);
             tt_font f;

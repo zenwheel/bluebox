@@ -308,6 +308,7 @@ uint8_t *stylewriter_decode(const uint8_t *b, size_t n, const char *model, int *
 
 /* ---- Type 1 fonts (type1.c) ---- */
 typedef struct t1_font t1_font;
+enum { T1_MAX_MASTERS = 16, T1_MAX_AXES = 4 };
 typedef struct {
     machine_path_seg *segs;
     int n, cap;
@@ -330,6 +331,36 @@ void t1_file_name(const char *ps, char *out, size_t size); /* the 5-3-3 file nam
  * Extensions), or a family's style (by its FOND); read once a run. */
 t1_font *t1_find(const char *ps);
 t1_font *t1_for_family(int family, const char *family_name, int face);
+/* A family's style as the Mac shows and prints it: its Type 1 font,
+ * the PostScript name it goes by (a Multiple Master instance's, with its
+ * design coordinates, "AdobeSerifMM_790_100", whose weights are the
+ * instance's; else the font's own, with its default weights), and the
+ * FOND's own glyph names for the Mac's characters, where it has them
+ * (host memory: t1_style_free). False: no Type 1 font. */
+typedef struct {
+    t1_font *f;
+    char ps[128];
+    bool instance;
+    double wv[T1_MAX_MASTERS];
+    char *enc[256];
+    bool encoded;
+} t1_style;
+bool t1_style_for(int family, const char *family_name, int face, t1_style *st);
+void t1_style_free(t1_style *st);
+/* The FOND's own glyph names alone, in st->enc (t1_style_free); false if
+ * it has none. */
+bool t1_family_encoding(int family, t1_style *st);
+/* The family's plain style drawn at ppem pixels an em as an 'NFNT' (the
+ * screen's sizes with no strike, as Adobe Type Manager drew them;
+ * bb_free); false if it has no Type 1 font. */
+bool t1_make_nfnt(int family, int ppem, uint8_t **nfnt, uint32_t *len);
+/* A glyph by name drawn at ppem as the screen draws it (an instance's
+ * weights, NULL the default): a bitmap as tt_render's (bb_free), its
+ * advance in pixels; false if the font has no such glyph. */
+bool t1_render(const t1_font *f, const double *wv, const char *name, int ppem, uint8_t **bits, int *w, int *h,
+               int *left, int *top, int *advance);
+/* The font's masters (0: it is no Multiple Master font). */
+int t1_masters(const t1_font *f);
 void t1_prepare_job(const machine_print_job *job);
 void t1_reset(void);
 /* print_ps.c: the Mac's glyph name for a MacRoman character from 128 */

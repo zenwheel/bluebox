@@ -483,6 +483,22 @@ bitmap; other sizes, and Charcoal, are drawn from the outlines (without
 their hinting instructions, so small sizes are a little softer than on a
 Mac).
 
+PostScript Type 1 fonts work as they did with Adobe Type Manager: put a
+font's suitcase (its bitmap sizes) and its printer font files (type
+'LWFN', named like `HelveBol`) in the Fonts folder, and every size the
+suitcase has no bitmap of is drawn from the Type 1 outlines, fitted to
+the pixels by the font's hints; the sizes it has bitmaps of stay
+bitmaps. Multiple Master fonts draw their default instance, or the
+instance a family's name gives (`AdobeSerMM_790 100`), and a family's
+own names for the Mac's characters (Zapf Dingbats' and Symbol's) are
+used. The same fonts print from their outlines and are sent to a
+LaserWriter (see [printing](#printing)):
+
+```sh
+cp -c "Illustrator 5.5/Disk 7/Fonts/"*Times* "Illustrator 5.5/Disk 7/Fonts/"._*Times* \
+   ~/Library/"Application Support"/"Blue Box"/"Macintosh HD"/"System Folder"/Fonts/
+```
+
 ### The shell
 
 The shell is a window listing the library's applications (and those on
@@ -1373,7 +1389,11 @@ bluebox set --default printer host:Office_Laser   # a CUPS queue, by its name
     with the job. A PostScript Type 1 font the Mac has for the style
     (its 'LWFN' printer font file in the Fonts folder, the System Folder
     or Extensions, found by the family's FOND as LaserWriter 8 found it)
-    is sent as itself; otherwise the font is made from the family's
+    is sent as itself (a Multiple Master instance by its name with
+    its design coordinates, `AdobeSerifMM_790_100`, which the font makes
+    itself; re-encoded with the FOND's own names for the Mac's
+    characters where it has them, as for Zapf Dingbats, the printer's own
+    copy too); otherwise the font is made from the family's
     TrueType outline: as Type 42
     for a Level 2 printer, or drawn from the outlines (a Type 3 font)
     for a Level 1 printer or with Never generate Type 42 format; Always
@@ -2816,10 +2836,11 @@ The things a user might expect that aren't there yet, one line each;
   printing through a driver isn't there); the Chooser's StyleWriter is
   otherwise Blue Box's, speaking lpstyl's reverse-engineered protocol,
   checked only against lpstyl's own coding, Apple's driver's bytes and
-  Blue Box's stand-in printer, not a real StyleWriter; Type 1 fonts print from their outlines but
-  the screen still shows their bitmaps (no Adobe Type Manager), and
-  Multiple Master and CID fonts aren't read; Page Setup's Smooth Text and
-  Smooth Graphics change nothing (M13).
+  Blue Box's stand-in printer, not a real StyleWriter; CID-keyed fonts
+  aren't read (none are in the corpus), a Multiple Master font's
+  instances are drawn only by name (no Font Creator to make them), and
+  Type 1 widths are whole pixels (no fractional widths); Page Setup's
+  Smooth Text and Smooth Graphics change nothing (M13).
 - **Accurate timing** is for a 68000 only; other processors have no cycle
   model (M22).
 - **Open Transport:** link-level frames go only between copies of Blue

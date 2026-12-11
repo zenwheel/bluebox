@@ -1,7 +1,9 @@
 /*
  * Font Manager and QuickDraw text: bitmap fonts (FONT/NFNT, found through
- * FOND families), and outline fonts ('sfnt') drawn as strikes of their
- * sizes (ttscaler.c), drawn with the port's text mode, style and clipping.
+ * FOND families), and outline fonts ('sfnt', ttscaler.c; PostScript Type 1
+ * in 'LWFN' files, type1.c, as Adobe Type Manager drew them) drawn as
+ * strikes of their sizes, drawn with the port's text mode, style and
+ * clipping.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +12,7 @@
 #include "m68k.h"
 #include "qd_internal.h"
 #include "tb_internal.h"
+#include "lw.h"
 #include "trap.h"
 #include "ttscaler.h"
 
@@ -206,6 +209,13 @@ static bool outline_chosen(int family, int size)
     return size >= OUTLINE_MIN_SIZE && (outline_preferred || !has_strike(family, size));
 }
 
+/* The same for a Type 1 outline, which is fitted to the pixels by its
+ * hints: every size without a strike, as Adobe Type Manager drew them. */
+static bool type1_chosen(int family, int size)
+{
+    return !has_any_strike(family) || outline_preferred || !has_strike(family, size);
+}
+
 /* The strikes made from outline fonts: the 'sfnt' (and where its data
  * was, which changes if it is purged and read again), the size, and the
  * strike, a purgeable handle in the system heap as the Font Manager's
@@ -260,10 +270,65 @@ static gaddr outline_nfnt(gaddr sf, int ppem)
     return h;
 }
 
+/* The strikes made from PostScript Type 1 outlines (a family whose FOND
+ * names an 'LWFN' file, type1.c, and has no 'sfnt'), as Adobe Type
+ * Manager made them: by the FOND (and where its data was), the size. */
+static struct {
+    gaddr fond, data, nfnt;
+    int ppem;
+} type1_strikes[NOUTLINE];
+static int type1_next;
+/* The FONDs found to have no Type 1 font (looking is a search of the
+ * font folders), until their data moves. */
+static struct {
+    gaddr fond, data;
+} type1_none[NOUTLINE];
+static int type1_none_next;
+
+static gaddr type1_nfnt(int family, gaddr fond, int ppem)
+{
+    gaddr data = rd32(fond);
+    for (int i = 0; i < NOUTLINE; i++)
+        if (type1_strikes[i].fond == fond && type1_strikes[i].data == data && type1_strikes[i].ppem == ppem &&
+            type1_strikes[i].nfnt && rd32(type1_strikes[i].nfnt))
+            return type1_strikes[i].nfnt;
+    for (int i = 0; i < NOUTLINE; i++)
+        if (type1_none[i].fond == fond && type1_none[i].data == data)
+            return 0;
+    uint8_t *nfnt = NULL;
+    uint32_t nlen = 0;
+    gaddr h = 0;
+    if (t1_make_nfnt(family, ppem, &nfnt, &nlen)) {
+        h = mm_new_handle_in(rd32(LM_SysZone), nlen, false);
+        if (h && rd32(h)) {
+            gput(rd32(h), nfnt, nlen);
+            tb_HPurge(h);
+        }
+        bb_free(nfnt);
+    } else {
+        int i = type1_none_next++ % NOUTLINE;
+        type1_none[i].fond = fond;
+        type1_none[i].data = data;
+    }
+    if (!h)
+        return 0;
+    int i = type1_next++ % NOUTLINE;
+    if (type1_strikes[i].nfnt && type1_strikes[i].nfnt != h) {
+        tb_DisposeHandle(type1_strikes[i].nfnt);
+        outline_dropped++;
+    }
+    type1_strikes[i].fond = fond;
+    type1_strikes[i].data = data;
+    type1_strikes[i].ppem = ppem;
+    type1_strikes[i].nfnt = h;
+    return h;
+}
+
 /* The strike the Font Manager draws a size from when the family has an
  * outline and outline_chosen says to draw it: a strike made from the
- * outline at that size. Above 127 points the outline is drawn at a
- * fraction of the size and that strike scaled, in *got. */
+ * outline at that size (its 'sfnt', else its Type 1 font). Above 127
+ * points the outline is drawn at a fraction of the size and that strike
+ * scaled, in *got. */
 static gaddr outline_strike(int family, int size, int *got)
 {
     uint16_t res_err = rd16(LM_ResErr);
@@ -275,17 +340,25 @@ static gaddr outline_strike(int family, int size, int *got)
         sf = sfnt_resource(family);
     }
     gaddr h = 0;
+    int ppem = size, parts = size > 0 ? (size + MAX_PPEM - 1) / MAX_PPEM : 1;
+    if (parts > 1)
+        ppem = (size + parts / 2) / parts;
     if (sf && size > 0 && outline_chosen(family, size)) {
-        int ppem = size, parts = (size + MAX_PPEM - 1) / MAX_PPEM;
-        if (parts > 1)
-            ppem = (size + parts / 2) / parts;
         int8_t state = tb_HGetState(sf);
         tb_HLock(sf);
         h = outline_nfnt(sf, ppem);
         tb_HSetState(sf, state);
-        if (h)
-            *got = ppem;
+    } else if (!sf && size > 0) {
+        gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+        if (fond && rd32(fond) && type1_chosen(family, size)) {
+            int8_t state = tb_HGetState(fond);
+            tb_HNoPurge(fond);
+            h = type1_nfnt(family, fond, ppem);
+            tb_HSetState(fond, state);
+        }
     }
+    if (h)
+        *got = ppem;
     wr16(LM_ResErr, res_err);
     return h;
 }
@@ -301,6 +374,10 @@ void qd_text_reset(void)
 {
     memset(outline_strikes, 0, sizeof outline_strikes);
     outline_next = 0;
+    memset(type1_strikes, 0, sizeof type1_strikes);
+    type1_next = 0;
+    memset(type1_none, 0, sizeof type1_none);
+    type1_none_next = 0;
     outline_dropped++;
     fmoutput = 0;
 }

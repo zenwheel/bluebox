@@ -42,6 +42,35 @@ bool tt_render(const tt_font *f, int glyph, int ppem, uint8_t **bits, int *w, in
  * in a block the caller frees with bb_free. */
 bool tt_make_nfnt(const tt_font *f, int ppem, uint8_t **nfnt, uint32_t *len);
 
+/* Outlines as straight edges, in pixels with y down, filled as the
+ * TrueType glyphs are (shared with Type 1's, type1.c): an edge added, a
+ * cubic curve added as edges, the edges filled into a bitmap as
+ * tt_render's (false if none), the edges freed. */
+typedef struct {
+    float x0, y0, x1, y1;
+} tt_edge;
+typedef struct {
+    tt_edge *e;
+    int n, cap;
+} tt_edges;
+void tt_edges_add(tt_edges *es, float x0, float y0, float x1, float y1);
+void tt_edges_cubic(tt_edges *es, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3);
+bool tt_edges_fill(const tt_edges *es, uint8_t **bits, int *w, int *h, int *left, int *top);
+void tt_edges_free(tt_edges *es);
+
+/* A strike's characters, 0 to 255 and the missing glyph (the last):
+ * each present one's advance in pixels and its bitmap as tt_render
+ * makes them (bits NULL for a blank one), made an 'NFNT' as
+ * tt_make_nfnt's (the ascent and descent grown to hold every glyph);
+ * the bitmaps stay the caller's. */
+enum { TT_STRIKE_GLYPHS = 257 };
+typedef struct {
+    uint8_t *bits;
+    int w, h, left, top, adv;
+    bool present;
+} tt_strike_glyph;
+bool tt_build_nfnt(tt_strike_glyph *g, int ascent, int descent, int leading, uint8_t **nfnt, uint32_t *len);
+
 /* A glyph's outline as a PostScript path in font units ("x y m", "l",
  * "c" with cubic control points made from TrueType's quadratic ones,
  * "h" closing each contour), malloc'd (bb_free); NULL if it can't be

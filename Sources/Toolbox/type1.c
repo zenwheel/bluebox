@@ -23,21 +23,28 @@
  * 8 downloaded it (print_fonts.c), and the host draws the job's text in
  * its outlines (machine_print_text_outline), the charstrings run here: the
  * font's own glyphs rather than a host font standing in for it.  The
- * charstrings are Type 1's (Adobe Type 1 Font Format, chapter 6), flex
- * and hint replacement through the usual OtherSubrs, seac's accented
- * letters.  A font with StandardEncoding takes the Mac's characters by
- * the Mac's glyph names (as LaserWriter 8 re-encoded such fonts); one
- * with an encoding of its own takes them as they are.
+ * screen draws the sizes a family has no bitmap of from them, as Adobe
+ * Type Manager did (t1_make_nfnt, for qd_text.c), each glyph fitted to
+ * the pixels by its hints.  The charstrings are Type 1's (Adobe Type 1
+ * Font Format, chapter 6), flex and hint replacement through the usual
+ * OtherSubrs, seac's accented letters, and a Multiple Master font's
+ * blends (Adobe Technical Note 5015, OtherSubrs 14 to 18).  A font with
+ * StandardEncoding takes the Mac's characters by the Mac's glyph names
+ * (as LaserWriter 8 re-encoded such fonts); one with an encoding of its
+ * own takes them as they are; either way the FOND's own names for some
+ * characters (its glyph-encoding subtable) go over those.
  */
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "forks.h"
 #include "lw.h"
 #include "tb_internal.h"
+#include "ttscaler.h"
 
 /* (the fonts are the host's memory: not saved, read again after a resume) */
 static char *host_strdup(const char *s)
@@ -63,6 +70,23 @@ struct t1_font {
     int *slen;
     char *pfa;          /* the font as PostScript text */
     size_t pfa_len;
+    double bbox[4];     /* /FontBBox, in the font's units */
+    /* A Multiple Master font: its masters' weights for the default
+     * instance (/WeightVector), where each master sits on the axes
+     * (/BlendDesignPositions) and each axis's design values mapped to 0
+     * to 1 (/BlendDesignMap). */
+    int nmasters, naxes;
+    double wv[T1_MAX_MASTERS];
+    double pos[T1_MAX_MASTERS][T1_MAX_AXES];
+    int nmap[T1_MAX_AXES];
+    double map[T1_MAX_AXES][12][2];
+    /* The alignment zones (the private part's BlueValues, the first a
+     * bottom zone and the rest top ones, and OtherBlues, all bottom
+     * zones), and below what scale their overshoots are flattened. */
+    double blues[14][2];
+    bool blue_top[14];
+    int nblues;
+    double blue_scale;
 };
 
 /* ---------------------------------------------------------------------- */
@@ -207,10 +231,86 @@ static size_t find(const uint8_t *p, size_t n, size_t at, const char *key)
     return n;
 }
 
+/* The numbers of a (nested) array from at; for each, which of the outer
+ * array's own arrays holds it (-1: none). How many. */
+static int numbers(const uint8_t *t, size_t n, size_t at, double *out, int *group, int max)
+{
+    scan s = { t, n, at };
+    char tok[64];
+    int d = 0, k = 0, g = -1;
+    while (token(&s, tok, sizeof tok)) {
+        if (tok[0] == '[' || tok[0] == '{') {
+            if (++d == 2)
+                g++;
+        } else if (tok[0] == ']' || tok[0] == '}') {
+            if (--d <= 0)
+                break;
+        } else if (d == 0 || k == max) {
+            break;
+        } else {
+            char *end;
+            double v = strtod(tok, &end);
+            if (end == tok)
+                break;
+            group[k] = d >= 2 ? g : -1;
+            out[k++] = v;
+        }
+    }
+    return k;
+}
+
+/* A Multiple Master font's design space (FontInfo's
+ * BlendDesignPositions and BlendDesignMap) and default instance
+ * (WeightVector). */
+static void parse_blend(t1_font *f, const uint8_t *t, size_t n)
+{
+    enum { MAXN = 128 };
+    double v[MAXN];
+    int g[MAXN];
+    size_t at = find(t, n, 0, "/WeightVector");
+    if (at >= n)
+        return;
+    int k = numbers(t, n, at + 13, v, g, MAXN);
+    if (k < 2 || k > T1_MAX_MASTERS)
+        return;
+    f->nmasters = k;
+    memcpy(f->wv, v, sizeof v[0] * (size_t)k);
+    at = find(t, n, 0, "/BlendDesignPositions");
+    if (at < n) { /* [ [0 0] [1 0] ... ]: a master's place an array */
+        k = numbers(t, n, at + 21, v, g, MAXN);
+        int axes = k / f->nmasters;
+        if (axes >= 1 && axes <= T1_MAX_AXES && axes * f->nmasters == k) {
+            f->naxes = axes;
+            for (int m = 0; m < f->nmasters; m++)
+                for (int a = 0; a < axes; a++)
+                    f->pos[m][a] = v[m * axes + a];
+        }
+    }
+    at = find(t, n, 0, "/BlendDesignMap");
+    if (at < n && f->naxes) { /* [ [[design normalized] ...] an axis ] */
+        k = numbers(t, n, at + 15, v, g, MAXN);
+        for (int i = 0; i + 1 < k; i += 2) {
+            int a = g[i];
+            if (a < 0 || a >= f->naxes || g[i + 1] != a || f->nmap[a] >= 12)
+                continue;
+            f->map[a][f->nmap[a]][0] = v[i];
+            f->map[a][f->nmap[a]++][1] = v[i + 1];
+        }
+    }
+}
+
 static void parse_clear(t1_font *f, const uint8_t *t, size_t n)
 {
     f->matrix[0] = f->matrix[3] = 0.001;
     char tok[256];
+    size_t bb = find(t, n, 0, "/FontBBox");
+    if (bb < n) {
+        double v[4];
+        int g[4];
+        if (numbers(t, n, bb + 9, v, g, 4) == 4)
+            memcpy(f->bbox, v, sizeof v);
+    }
+    parse_blend(f, t, n);
     size_t at = find(t, n, 0, "/FontName");
     if (at < n) {
         scan s = { t, n, at + 9 };
@@ -269,6 +369,42 @@ static uint8_t *charstring(scan *s, int len, int lenIV, int *out)
     return d;
 }
 
+/* The private part's alignment zones (Adobe Type 1 Font Format, "Font
+ * Level Hints"). */
+static void parse_blues(t1_font *f, const uint8_t *p, size_t n)
+{
+    double v[28];
+    int g[28];
+    f->blue_scale = 0.039625;
+    size_t at = find(p, n, 0, "/BlueScale");
+    if (at < n) {
+        scan s = { p, n, at + 10 };
+        char tok[64];
+        if (token(&s, tok, sizeof tok) && strtod(tok, NULL) > 0)
+            f->blue_scale = strtod(tok, NULL);
+    }
+    /* (a Multiple Master font's are its default instance's, outside its
+     * Blend dictionary's) */
+    at = find(p, n, 0, "/BlueValues");
+    if (at < n) {
+        int k = numbers(p, n, at + 11, v, g, 14);
+        for (int i = 0; i + 1 < k && f->nblues < 14; i += 2) {
+            f->blues[f->nblues][0] = v[i];
+            f->blues[f->nblues][1] = v[i + 1];
+            f->blue_top[f->nblues++] = i > 0;
+        }
+    }
+    at = find(p, n, 0, "/OtherBlues");
+    if (at < n) {
+        int k = numbers(p, n, at + 11, v, g, 10);
+        for (int i = 0; i + 1 < k && f->nblues < 14; i += 2) {
+            f->blues[f->nblues][0] = v[i];
+            f->blues[f->nblues][1] = v[i + 1];
+            f->blue_top[f->nblues++] = false;
+        }
+    }
+}
+
 static void parse_private(t1_font *f, const uint8_t *p, size_t n)
 {
     char tok[256];
@@ -279,6 +415,8 @@ static void parse_private(t1_font *f, const uint8_t *p, size_t n)
         if (token(&s, tok, sizeof tok))
             lenIV = atoi(tok);
     }
+    size_t limit = find(p, n, 0, "/Subrs");
+    parse_blues(f, p, limit);
     size_t chars = find(p, n, 0, "/CharStrings");
     at = find(p, n, 0, "/Subrs");
     if (at < chars) {
@@ -506,6 +644,18 @@ const char *t1_postscript(const t1_font *f, size_t *len)
 /* ---------------------------------------------------------------------- */
 /* The charstrings */
 
+/* A glyph's stems (hstem, vstem; hint replacement's all together), in
+ * the font's units, for fitting its outline to the screen's pixels. */
+enum { T1_MAX_STEMS = 48 };
+typedef struct {
+    double lo, hi;
+    int ghost; /* 0, or an edge alone: 1 a bottom one (at lo), 2 a top one */
+} t1_stem;
+typedef struct {
+    t1_stem h[T1_MAX_STEMS], v[T1_MAX_STEMS];
+    int nh, nv;
+} t1_hints;
+
 typedef struct {
     const t1_font *f;
     t1_path *out;
@@ -521,7 +671,33 @@ typedef struct {
     int nflex;
     bool open;
     int depth;
+    const double *wv;     /* a Multiple Master instance's weights */
+    t1_hints *hints;      /* the stems, gathered for the screen */
 } t1_run;
+
+/* A stem from its edge (from the side bearing) and width; the ghost
+ * stems that only mark an edge (widths -20, -21) are left out. */
+static void hint(t1_run *r, bool vertical, double at, double width)
+{
+    t1_hints *h = r->hints;
+    double base = vertical ? r->sbx : r->sby;
+    t1_stem st = { base + at, base + at + width, 0 };
+    if (width < 0) { /* a ghost stem: -21 a bottom edge at at + width, -20 a top one at at */
+        if (vertical || (width != -20 && width != -21))
+            return;
+        st.ghost = width == -21 ? 1 : 2;
+        st.lo = st.hi = width == -21 ? base + at + width : base + at;
+    } else if (width == 0) {
+        return;
+    }
+    t1_stem *list = vertical ? h->v : h->h;
+    int *n = vertical ? &h->nv : &h->nh;
+    for (int i = 0; i < *n; i++)
+        if (list[i].lo == st.lo && list[i].hi == st.hi && list[i].ghost == st.ghost)
+            return;
+    if (*n < T1_MAX_STEMS)
+        list[(*n)++] = st;
+}
 
 static void seg(t1_run *r, int op, double x1, double y1, double x2, double y2, double x3, double y3)
 {
@@ -596,11 +772,12 @@ static bool seac(t1_run *r, double asb, double adx, double ady, int bchar, int a
     if (b < 0 || a < 0 || r->depth > 2)
         return false;
     double wx = r->wx;
-    t1_run sub = { f, r->out, 0, 0, 0, 0, 0, r->ox, r->oy, { 0 }, 0, { 0 }, 0, false, { { 0 } }, 0, false, r->depth + 1 };
+    t1_run sub = { f, r->out, 0, 0, 0, 0, 0, r->ox, r->oy, { 0 }, 0, { 0 }, 0, false, { { 0 } }, 0, false, r->depth + 1,
+                   r->wv, NULL };
     run(&sub, f->gdata[b], f->glen[b]);
     close_path(&sub);
     t1_run acc = { f, r->out, 0, 0, 0, 0, 0, r->ox + adx - asb, r->oy + ady, { 0 }, 0, { 0 }, 0, false,
-                   { { 0 } }, 0, false, r->depth + 1 };
+                   { { 0 } }, 0, false, r->depth + 1, r->wv, NULL };
     run(&acc, f->gdata[a], f->glen[a]);
     close_path(&acc);
     r->wx = wx;
@@ -632,7 +809,10 @@ static bool run(t1_run *r, const uint8_t *p, int n)
         }
         double *s = r->st;
         switch (v) {
-        case 1: case 3: break; /* hstem, vstem */
+        case 1: case 3: /* hstem, vstem */
+            if (r->hints && r->sp >= 2)
+                hint(r, v == 3, s[0], s[1]);
+            break;
         case 4: move_to(r, 0, s[0]); break;
         case 5: line_to(r, s[0], s[1]); break;
         case 6: line_to(r, s[0], 0); break;
@@ -667,7 +847,11 @@ static bool run(t1_run *r, const uint8_t *p, int n)
                 return false;
             int e = p[i++];
             switch (e) {
-            case 0: case 1: case 2: break; /* dotsection, vstem3, hstem3 */
+            case 0: break; /* dotsection */
+            case 1: case 2: /* vstem3, hstem3 */
+                for (int k = 0; r->hints && k + 1 < r->sp && k < 6; k += 2)
+                    hint(r, e == 1, s[k], s[k + 1]);
+                break;
             case 6: /* seac */
                 if (r->sp >= 5)
                     seac(r, s[0], s[1], s[2], (int)s[3], (int)s[4]);
@@ -691,11 +875,25 @@ static bool run(t1_run *r, const uint8_t *p, int n)
                 int which = (int)s[--r->sp], nargs = (int)s[--r->sp];
                 if (nargs < 0 || nargs > r->sp)
                     nargs = r->sp;
+                r->sp -= nargs;
+                const double *args = s + r->sp;
                 r->psp = 0;
                 for (int k = 0; k < nargs && k < 8; k++) /* (pop gives the last first) */
-                    r->ps[r->psp++] = s[r->sp - nargs + k];
-                r->sp -= nargs;
-                if (which == 1) { /* flex begins */
+                    r->ps[r->psp++] = args[k];
+                int nres = which == 18 ? 6 : which - 13, nm = f->nmasters;
+                if (which >= 14 && which <= 18 && nm > 1 && nargs == nres * nm) {
+                    /* a Multiple Master's blend: the first master's values,
+                     * then each value's differences for the others, weighed
+                     * by the instance (pop gives the first first) */
+                    const double *w = r->wv ? r->wv : f->wv;
+                    r->psp = nres;
+                    for (int i = 0; i < nres; i++) {
+                        double x = args[i];
+                        for (int m = 1; m < nm; m++)
+                            x += args[nres + i * (nm - 1) + m - 1] * w[m];
+                        r->ps[nres - 1 - i] = x;
+                    }
+                } else if (which == 1) { /* flex begins */
                     r->flex = true;
                     r->nflex = 0;
                 } else if (which == 0 && r->flex) { /* flex ends: two curves */
@@ -739,24 +937,39 @@ static bool run(t1_run *r, const uint8_t *p, int n)
     return true;
 }
 
+/* A glyph's outline (an instance's, by its weights: NULL the default)
+ * by its number, put at x0, its stems if asked; its advance. */
+static void glyph_run(const t1_font *f, const double *wv, int g, double x0, t1_path *out, double *advance,
+                      t1_hints *hints)
+{
+    t1_run r;
+    memset(&r, 0, sizeof r);
+    r.f = f;
+    r.out = out;
+    r.ox = x0;
+    r.wv = wv;
+    r.hints = hints;
+    run(&r, f->gdata[g], f->glen[g]);
+    close_path(&r);
+    *advance = r.wx;
+}
+
 /* A glyph's outline by name, in the font's units, put at x0; its
  * advance.  False: no such glyph. */
-bool t1_glyph(const t1_font *f, const char *name, double x0, t1_path *out, double *advance)
+static bool glyph_wv(const t1_font *f, const double *wv, const char *name, double x0, t1_path *out, double *advance)
 {
     int g = glyph_index(f, name);
     if (g < 0)
         g = glyph_index(f, ".notdef");
     if (g < 0)
         return false;
-    t1_run r;
-    memset(&r, 0, sizeof r);
-    r.f = f;
-    r.out = out;
-    r.ox = x0;
-    run(&r, f->gdata[g], f->glen[g]);
-    close_path(&r);
-    *advance = r.wx;
+    glyph_run(f, wv, g, x0, out, advance, NULL);
     return true;
+}
+
+bool t1_glyph(const t1_font *f, const char *name, double x0, t1_path *out, double *advance)
+{
+    return glyph_wv(f, NULL, name, x0, out, advance);
 }
 
 /* The glyph's name for a MacRoman character. */
@@ -765,16 +978,26 @@ const char *t1_char_name(const t1_font *f, uint8_t c)
     return f->standard ? mac_name(c) : f->enc[c];
 }
 
-/* A run of MacRoman text as an outline, in ems (the font matrix applied),
- * from the origin on the baseline, y up; its advance in ems. */
-bool t1_text_path(const t1_font *f, const uint8_t *text, int len, t1_path *out, double *advance)
+/* A character's glyph name in a style: the FOND's own name for it, else
+ * the font's. */
+static const char *style_char_name(const t1_style *st, uint8_t c)
+{
+    return st->enc[c] ? st->enc[c] : t1_char_name(st->f, c);
+}
+
+/* A run of MacRoman text as an outline (an instance's, and by the
+ * FOND's names, given a style), in ems (the font matrix applied), from
+ * the origin on the baseline, y up; its advance in ems. */
+static bool text_path(const t1_font *f, const t1_style *st, const uint8_t *text, int len, t1_path *out,
+                      double *advance)
 {
     double x = 0;
     int first = out->n;
+    const double *wv = st && f->nmasters ? st->wv : NULL;
     for (int i = 0; i < len; i++) {
         double w = 0;
-        const char *name = t1_char_name(f, text[i]);
-        if (name && t1_glyph(f, name, x, out, &w))
+        const char *name = st ? style_char_name(st, text[i]) : t1_char_name(f, text[i]);
+        if (name && glyph_wv(f, wv, name, x, out, &w))
             x += w;
     }
     const double *m = f->matrix;
@@ -790,6 +1013,11 @@ bool t1_text_path(const t1_font *f, const uint8_t *text, int len, t1_path *out, 
     }
     *advance = x * m[0];
     return out->n > first || x > 0;
+}
+
+bool t1_text_path(const t1_font *f, const uint8_t *text, int len, t1_path *out, double *advance)
+{
+    return text_path(f, NULL, text, len, out, advance);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -884,13 +1112,45 @@ BB_HOST static struct {
     t1_font *f;
 } cache[NCACHE];
 BB_HOST static int ncache;
+/* Every LWFN file in the font folders, by its /FontName: looked up
+ * without reading each font again (the screen asks for a family's font
+ * whenever it draws a size it has no strike of), made again when a
+ * folder changes. */
+typedef struct {
+    char path[1024];
+    char name[96];
+} index_entry;
+BB_HOST static index_entry *lwfn_index;
+BB_HOST static int nindex, index_cap;
+BB_HOST static struct {
+    char dir[1024];
+    long long mtime;
+    bool there;
+} index_dirs[3];
 /* The job's families and styles that are Type 1 fonts. */
 enum { NJOB = 64 };
 BB_HOST static struct {
     int family, face;
-    t1_font *f;
+    t1_style st;
+    bool found;
 } job_fonts[NJOB];
 BB_HOST static int njob_fonts;
+
+void t1_style_free(t1_style *st)
+{
+    for (int i = 0; i < 256; i++) {
+        bb_host_free(st->enc[i]);
+        st->enc[i] = NULL;
+    }
+    st->f = NULL;
+}
+
+static void job_fonts_free(void)
+{
+    for (int i = 0; i < njob_fonts; i++)
+        t1_style_free(&job_fonts[i].st);
+    njob_fonts = 0;
+}
 
 /* A new run: the fonts read again when wanted (they may have changed). */
 void t1_reset(void)
@@ -898,7 +1158,11 @@ void t1_reset(void)
     for (int i = 0; i < ncache; i++)
         t1_free(cache[i].f);
     ncache = 0;
-    njob_fonts = 0;
+    job_fonts_free();
+    bb_host_free(lwfn_index);
+    lwfn_index = NULL;
+    nindex = index_cap = 0;
+    memset(index_dirs, 0, sizeof index_dirs);
 }
 
 static t1_font *cached(const char *path)
@@ -921,43 +1185,131 @@ static t1_font *cached(const char *path)
     return f;
 }
 
-t1_font *t1_find(const char *ps)
+/* An LWFN file's /FontName, from the text of its first 'POST'
+ * resources (or its data fork's), without reading the rest. */
+static bool lwfn_name(const char *path, char *out, size_t size)
 {
-    char dirs[3][1024], file[64], path[1100];
-    int nd = font_folders(dirs);
-    t1_file_name(ps, file, sizeof file);
-    for (int i = 0; i < nd; i++) {
-        snprintf(path, sizeof path, "%s/%s", dirs[i], file);
-        t1_font *f = cached(path);
-        if (f && !strcmp(f->name, ps))
-            return f;
+    out[0] = 0;
+    mac_file mf;
+    memset(&mf, 0, sizeof mf);
+    char err[128];
+    if (!appledouble_read(path, &mf, err, sizeof err))
+        return false;
+    rsrc_index idx;
+    if (mf.rsrc && rsrc_parse(mf.rsrc, mf.rsrc_len, &idx, err, sizeof err)) {
+        for (int id = 501; id < 520 && !out[0]; id++) {
+            const rsrc_entry *e = NULL;
+            for (size_t i = 0; i < idx.count && !e; i++)
+                if (idx.entries[i].type == 0x504F5354u /* 'POST' */ && idx.entries[i].id == id)
+                    e = &idx.entries[i];
+            const uint8_t *d = e && e->data_len >= 2 ? rsrc_data(mf.rsrc, &idx, e) : NULL;
+            if (!d || (d[0] != 1 && d[0] != 4))
+                break;
+            const uint8_t *t = d[0] == 4 ? mf.data : d + 2;
+            size_t n = d[0] == 4 ? mf.data_len : e->data_len - 2;
+            size_t at = t ? find(t, n, 0, "/FontName") : n;
+            if (at < n) {
+                scan sc = { t, n, at + 9 };
+                char tok[128];
+                if (token(&sc, tok, sizeof tok) && tok[0] == '/')
+                    snprintf(out, size, "%s", tok + 1);
+            }
+            if (d[0] == 4)
+                break;
+        }
+        rsrc_index_free(&idx);
     }
-    /* any LWFN file with that /FontName */
-    for (int i = 0; i < nd; i++) {
-        DIR *d = opendir(dirs[i]);
+    mac_file_free(&mf);
+    return out[0] != 0;
+}
+
+static long long folder_time(const char *dir, bool *there)
+{
+    struct stat st;
+    *there = stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+    return *there ? (long long)st.st_mtime : 0;
+}
+
+/* The index brought up to date with the folders. */
+static void index_folders(void)
+{
+    char dirs[3][1024];
+    int nd = font_folders(dirs);
+    for (int i = 0; i < 3; i++) {
+        bool there = false;
+        long long t = i < nd ? folder_time(dirs[i], &there) : 0;
+        if (i >= nd)
+            dirs[i][0] = 0;
+        if (!strcmp(index_dirs[i].dir, dirs[i]) && index_dirs[i].there == there && index_dirs[i].mtime == t)
+            continue;
+        /* this folder's entries out, then read again */
+        size_t dl = strlen(index_dirs[i].dir);
+        int k = 0;
+        for (int j = 0; j < nindex; j++)
+            if (!(dl && !strncmp(lwfn_index[j].path, index_dirs[i].dir, dl) && lwfn_index[j].path[dl] == '/' &&
+                  !strchr(lwfn_index[j].path + dl + 1, '/')))
+                lwfn_index[k++] = lwfn_index[j];
+        nindex = k;
+        snprintf(index_dirs[i].dir, sizeof index_dirs[i].dir, "%s", dirs[i]);
+        index_dirs[i].there = there;
+        index_dirs[i].mtime = t;
+        DIR *d = there ? opendir(dirs[i]) : NULL;
         struct dirent *e;
         while (d && (e = readdir(d))) {
             if (e->d_name[0] == '.')
                 continue;
-            snprintf(path, sizeof path, "%s/%s", dirs[i], e->d_name);
-            t1_font *f = cached(path);
-            if (f && !strcmp(f->name, ps)) {
-                closedir(d);
-                return f;
+            index_entry ent;
+            snprintf(ent.path, sizeof ent.path, "%s/%s", dirs[i], e->d_name);
+            if (fm_type_of_path(ent.path) != fourcc("LWFN") || !lwfn_name(ent.path, ent.name, sizeof ent.name))
+                continue;
+            if (nindex == index_cap) {
+                int cap = index_cap ? index_cap * 2 : 64;
+                index_entry *g = bb_host_realloc(lwfn_index, sizeof *g * (size_t)cap);
+                if (!g)
+                    break;
+                lwfn_index = g;
+                index_cap = cap;
             }
+            lwfn_index[nindex++] = ent;
         }
         if (d)
             closedir(d);
     }
+}
+
+t1_font *t1_find(const char *ps)
+{
+    index_folders();
+    /* LaserWriter 8's way first: the 5-3-3 name, the Fonts folder first */
+    char file[64];
+    t1_file_name(ps, file, sizeof file);
+    for (int d = 0; d < 3; d++)
+        for (int i = 0; i < nindex; i++) {
+            const char *slash = strrchr(lwfn_index[i].path, '/');
+            size_t dl = strlen(index_dirs[d].dir);
+            if (slash && !strcmp(slash + 1, file) && !strcmp(lwfn_index[i].name, ps) && dl &&
+                !strncmp(lwfn_index[i].path, index_dirs[d].dir, dl) && lwfn_index[i].path + dl == slash) {
+                t1_font *f = cached(lwfn_index[i].path);
+                if (f && !strcmp(f->name, ps))
+                    return f;
+            }
+        }
+    /* any LWFN file with that /FontName */
+    for (int i = 0; i < nindex; i++)
+        if (!strcmp(lwfn_index[i].name, ps)) {
+            t1_font *f = cached(lwfn_index[i].path);
+            if (f && !strcmp(f->name, ps))
+                return f;
+        }
     return NULL;
 }
 
 /* A family's style as a Type 1 font: by the FOND's name for it, else by
- * the family's name made a PostScript name. */
-t1_font *t1_for_family(int family, const char *family_name, int face)
+ * the family's name made a PostScript name. *ps is the name it was
+ * found by. */
+static t1_font *family_font(int family, const char *family_name, int face, char *ps, size_t size)
 {
-    char ps[256];
-    if (fond_name(family, face, ps, sizeof ps)) {
+    if (fond_name(family, face, ps, size)) {
         t1_font *f = t1_find(ps);
         if (f || (face & 3) == 0)
             return f;
@@ -977,7 +1329,7 @@ t1_font *t1_for_family(int family, const char *family_name, int face)
     const char *const *list = (face & 3) == 1 ? bold : (face & 3) == 2 ? italic : (face & 3) == 3 ? both : plain;
     int nl = (face & 3) == 1 || (face & 3) == 2 ? 2 : (face & 3) == 3 ? 3 : 5;
     for (int i = 0; i < nl; i++) {
-        snprintf(ps, sizeof ps, "%s%s", base, list[i]);
+        snprintf(ps, size, "%s%s", base, list[i]);
         t1_font *f = t1_find(ps);
         if (f)
             return f;
@@ -985,16 +1337,159 @@ t1_font *t1_for_family(int family, const char *family_name, int face)
     return NULL;
 }
 
+t1_font *t1_for_family(int family, const char *family_name, int face)
+{
+    char ps[256];
+    return family_font(family, family_name, face, ps, sizeof ps);
+}
+
+/* The FOND's glyph-encoding subtable (its own names for the Mac's
+ * characters: a count, then each a character code and its glyph's name
+ * as a Pascal string), at a signed offset from the style-mapping table
+ * (Inside Macintosh: Text, "The Font Family Resource"). */
+static void fond_encoding(int family, t1_style *st)
+{
+    gaddr h = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+    if (!h || !rd32(h))
+        return;
+    uint32_t n = (uint32_t)tb_GetHandleSize(h);
+    uint32_t off = rd32(rd32(h) + 24); /* ffStylOff */
+    if (!off || off + 6 > n)
+        return;
+    int64_t at = (int64_t)off + (int32_t)rd32(rd32(h) + off + 2);
+    if (at == off || at < 0 || at + 2 > n)
+        return;
+    gaddr base = rd32(h);
+    int count = (int16_t)rd16(base + (uint32_t)at);
+    at += 2;
+    for (int i = 0; i < count && at + 2 <= n; i++) {
+        int c = rd8(base + (uint32_t)at), len = rd8(base + (uint32_t)at + 1);
+        if (at + 2 + len > n)
+            break;
+        char name[256];
+        for (int k = 0; k < len; k++)
+            name[k] = (char)rd8(base + (uint32_t)at + 2 + (uint32_t)k);
+        name[len] = 0;
+        at += 2 + len;
+        if (len && !st->enc[c]) {
+            st->enc[c] = host_strdup(name);
+            st->encoded = true;
+        }
+    }
+}
+
+bool t1_family_encoding(int family, t1_style *st)
+{
+    memset(st, 0, sizeof *st);
+    fond_encoding(family, st);
+    return st->encoded;
+}
+
+/* A Multiple Master instance's weights from its design coordinates (an
+ * axis each): each normalized by the axis's BlendDesignMap, then each
+ * master weighed by how near the instance is to its corner of the
+ * design space.  False if the font's masters aren't at the corners. */
+static bool instance_weights(const t1_font *f, const double *coord, int n, double *wv)
+{
+    if (n != f->naxes || !n)
+        return false;
+    double norm[T1_MAX_AXES];
+    for (int a = 0; a < n; a++) {
+        int m = f->nmap[a];
+        double x = coord[a];
+        if (m < 2) {
+            norm[a] = x < 0 ? 0 : x > 1 ? 1 : x;
+            continue;
+        }
+        const double (*p)[2] = f->map[a];
+        if (x <= p[0][0])
+            norm[a] = p[0][1];
+        else if (x >= p[m - 1][0])
+            norm[a] = p[m - 1][1];
+        else
+            for (int i = 1; i < m; i++)
+                if (x <= p[i][0]) {
+                    double d = p[i][0] - p[i - 1][0];
+                    norm[a] = p[i - 1][1] + (d ? (x - p[i - 1][0]) / d : 0) * (p[i][1] - p[i - 1][1]);
+                    break;
+                }
+    }
+    for (int m = 0; m < f->nmasters; m++) {
+        double w = 1;
+        for (int a = 0; a < n; a++) {
+            double c = f->pos[m][a];
+            if (c != 0 && c != 1)
+                return false;
+            w *= c ? norm[a] : 1 - norm[a];
+        }
+        wv[m] = w;
+    }
+    return true;
+}
+
+/* The design coordinates in a Multiple Master instance's name: the
+ * numbers after its first '_' ("AdobeSerMM_790 100", "MinionMM_367 RG
+ * 585 NO"), the axes' abbreviations between them skipped. */
+static int design_coords(const char *name, double *out, int max)
+{
+    const char *u = name ? strchr(name, '_') : NULL;
+    int n = 0;
+    for (const char *c = u ? u + 1 : NULL; c && *c && n < max;) {
+        char *end;
+        double v = strtod(c, &end);
+        if (end != c && (*c >= '0' && *c <= '9')) {
+            out[n++] = v;
+            c = end;
+        } else {
+            c++;
+        }
+    }
+    return n;
+}
+
+bool t1_style_for(int family, const char *family_name, int face, t1_style *st)
+{
+    memset(st, 0, sizeof *st);
+    char ps[256];
+    t1_font *f = family_font(family, family_name, face, ps, sizeof ps);
+    if (!f) {
+        /* an instance's own name ("MinionMM_367_RG_585_NO"): its base font */
+        char *u = fond_name(family, face, ps, sizeof ps) ? strchr(ps, '_') : NULL;
+        if (!u)
+            return false;
+        char base[256];
+        snprintf(base, sizeof base, "%.*s", (int)(u - ps), ps);
+        f = t1_find(base);
+        if (!f || !f->nmasters)
+            return false;
+    }
+    st->f = f;
+    snprintf(st->ps, sizeof st->ps, "%s", f->name);
+    if (f->nmasters) {
+        memcpy(st->wv, f->wv, sizeof st->wv);
+        double coord[T1_MAX_AXES];
+        /* the coordinates in the name it was found by, else the family's */
+        int n = strchr(ps, '_') ? design_coords(ps, coord, T1_MAX_AXES) : design_coords(family_name, coord, T1_MAX_AXES);
+        if (n && instance_weights(f, coord, n, st->wv)) {
+            size_t k = strlen(st->ps);
+            for (int a = 0; a < n && k + 16 < sizeof st->ps; a++)
+                k += (size_t)snprintf(st->ps + k, sizeof st->ps - k, "_%g", coord[a]);
+            st->instance = true;
+        }
+    }
+    fond_encoding(family, st);
+    return true;
+}
+
 /* ---------------------------------------------------------------------- */
 /* The job's text in its Type 1 fonts, for the host's drawing */
-
 
 /* The job's families and styles found as Type 1 fonts, for
  * machine_print_text_outline (on the machine's thread, before the host
  * draws the job). */
 void t1_prepare_job(const machine_print_job *job)
 {
-    njob_fonts = 0;
+    job_fonts_free();
     for (int p = 0; job && p < job->npages; p++)
         for (int i = 0; i < job->pages[p].nops; i++) {
             const machine_print_op *op = &job->pages[p].ops[i];
@@ -1008,7 +1503,8 @@ void t1_prepare_job(const machine_print_job *job)
                 continue;
             job_fonts[njob_fonts].family = op->font_id;
             job_fonts[njob_fonts].face = face;
-            job_fonts[njob_fonts++].f = t1_for_family(op->font_id, op->font_name, face);
+            job_fonts[njob_fonts].found = t1_style_for(op->font_id, op->font_name, face, &job_fonts[njob_fonts].st);
+            njob_fonts++;
         }
 }
 
@@ -1019,15 +1515,15 @@ int machine_print_text_outline(const machine_print_op *op, machine_path_seg **se
     if (!op || op->kind != MACHINE_PRINT_TEXT || op->len <= 0)
         return -1;
     int face = op->face & 0x6B;
-    t1_font *f = NULL;
-    for (int k = 0; k < njob_fonts && !f; k++)
-        if (job_fonts[k].family == op->font_id && job_fonts[k].face == face)
-            f = job_fonts[k].f;
-    if (!f || !f->nglyphs)
+    const t1_style *st = NULL;
+    for (int k = 0; k < njob_fonts && !st; k++)
+        if (job_fonts[k].family == op->font_id && job_fonts[k].face == face && job_fonts[k].found)
+            st = &job_fonts[k].st;
+    if (!st || !st->f->nglyphs)
         return -1;
     t1_path path = { NULL, 0, 0 };
     double em = 0;
-    t1_text_path(f, op->text, op->len, &path, &em);
+    text_path(st->f, st, op->text, op->len, &path, &em);
     double size = op->size > 0 ? op->size : 12;
     for (int i = 0; i < path.n; i++) {
         machine_path_seg *s = &path.segs[i];
@@ -1039,3 +1535,236 @@ int machine_print_text_outline(const machine_print_op *op, machine_path_seg **se
 }
 
 void machine_print_outline_free(machine_path_seg *segs) { bb_host_free(segs); }
+
+/* ---------------------------------------------------------------------- */
+/* The screen: an ATM of our own */
+
+int t1_masters(const t1_font *f) { return f->nmasters; }
+
+/* Fitting an outline to the pixels by its stems, as the hints mean it
+ * (Adobe Type 1 Font Format, "Hints"): along an axis, each stem's edges
+ * moved to whole pixels, its width rounded (a pixel at least), and the
+ * points between two edges moved in proportion, those beyond the last
+ * with it.  Overlapping stems (hint replacement's alternatives) keep the
+ * first; the baseline stays where it is. */
+enum { MAX_FIT = 2 * T1_MAX_STEMS + 1 };
+typedef struct {
+    double from[MAX_FIT], to[MAX_FIT];
+    int n;
+} fit;
+
+static int cmp_stem(const void *a, const void *b)
+{
+    double x = ((const t1_stem *)a)->lo, y = ((const t1_stem *)b)->lo;
+    return x < y ? -1 : x > y;
+}
+
+/* Where an edge in an alignment zone goes: to the zone's flat side (its
+ * overshoot flattened while the scale is small enough, else kept in
+ * whole pixels); false if it is in none. */
+static bool zone_edge(const t1_font *f, double edge, bool top, double scale, double *to)
+{
+    for (int i = 0; i < f->nblues; i++) {
+        if (f->blue_top[i] != top)
+            continue;
+        if (edge < f->blues[i][0] - 1 || edge > f->blues[i][1] + 1) /* (BlueFuzz's 1) */
+            continue;
+        double flat = top ? f->blues[i][0] : f->blues[i][1];
+        *to = floor(flat * scale + 0.5);
+        if (scale >= f->blue_scale)
+            *to += floor((edge - flat) * scale + 0.5);
+        return true;
+    }
+    return false;
+}
+
+static void fit_axis(const t1_font *f, const t1_stem *stems, int n, double scale, bool zones, fit *out)
+{
+    t1_stem s[T1_MAX_STEMS];
+    memcpy(s, stems, sizeof s[0] * (size_t)n);
+    qsort(s, (size_t)n, sizeof s[0], cmp_stem);
+    out->n = 0;
+    double last_hi = -1e9, last_to = -1e9;
+    bool base_held = false;
+    for (int i = 0; i < n && out->n + 2 <= MAX_FIT; i++) {
+        double lo = s[i].lo * scale, hi = s[i].hi * scale, to, w = 0;
+        if (s[i].ghost) {
+            if (!zones || lo <= last_hi)
+                continue;
+            if (!zone_edge(f, s[i].lo, s[i].ghost == 2, scale, &to))
+                to = floor(lo + 0.5);
+        } else {
+            if (lo < last_hi)
+                continue;
+            w = floor(hi - lo + 0.5);
+            if (w < 1)
+                w = 1;
+            double t;
+            if (zones && zone_edge(f, s[i].lo, false, scale, &to))
+                ; /* its bottom on a bottom zone */
+            else if (zones && zone_edge(f, s[i].hi, true, scale, &t))
+                to = t - w; /* its top on a top zone */
+            else
+                to = floor((lo + hi) / 2 - w / 2 + 0.5);
+        }
+        if (to < last_to)
+            to = last_to;
+        out->from[out->n] = lo;
+        out->to[out->n++] = to;
+        if (!s[i].ghost) {
+            out->from[out->n] = hi;
+            out->to[out->n++] = to + w;
+            base_held |= lo < 0 && hi > 0;
+        }
+        last_hi = hi;
+        last_to = to + w;
+    }
+    if (!zones || base_held || out->n >= MAX_FIT)
+        return;
+    /* the baseline as a point of its own where no stem holds it, if the
+     * order stays */
+    int at = 0;
+    while (at < out->n && out->from[at] < 0)
+        at++;
+    if (at < out->n && out->from[at] == 0)
+        return;
+    if ((at > 0 && out->to[at - 1] > 0) || (at < out->n && out->to[at] < 0))
+        return;
+    memmove(out->from + at + 1, out->from + at, sizeof out->from[0] * (size_t)(out->n - at));
+    memmove(out->to + at + 1, out->to + at, sizeof out->to[0] * (size_t)(out->n - at));
+    out->from[at] = out->to[at] = 0;
+    out->n++;
+}
+
+static double fitted(const fit *f, double v)
+{
+    if (!f->n)
+        return v;
+    if (v <= f->from[0])
+        return v + f->to[0] - f->from[0];
+    for (int i = 1; i < f->n; i++)
+        if (v <= f->from[i]) {
+            double d = f->from[i] - f->from[i - 1];
+            return f->to[i - 1] + (d > 0 ? (v - f->from[i - 1]) / d * (f->to[i] - f->to[i - 1]) : 0);
+        }
+    return v + f->to[f->n - 1] - f->from[f->n - 1];
+}
+
+/* A glyph drawn at ppem: its outline in pixels (the font matrix and the
+ * size applied, its stems fitted to the pixels when the matrix only
+ * scales), filled; its advance in pixels. */
+static bool render_glyph(const t1_font *f, const double *wv, int g, int ppem, tt_strike_glyph *out)
+{
+    t1_path path = { NULL, 0, 0 };
+    t1_hints hints;
+    memset(&hints, 0, sizeof hints);
+    double adv = 0;
+    glyph_run(f, wv, g, 0, &path, &adv, &hints);
+    const double *m = f->matrix;
+    bool plain = m[1] == 0 && m[2] == 0;
+    fit fx = { { 0 }, { 0 }, 0 }, fy = { { 0 }, { 0 }, 0 };
+    if (plain) {
+        fit_axis(f, hints.v, hints.nv, m[0] * ppem, false, &fx);
+        fit_axis(f, hints.h, hints.nh, m[3] * ppem, true, &fy);
+    }
+    double ax = (m[0] * adv) * ppem;
+    out->present = true;
+    out->adv = (int)floor(ax + 0.5);
+    tt_edges es = { 0 };
+    double sx = 0, sy = 0, px = 0, py = 0;
+    for (int i = 0; i < path.n; i++) {
+        const machine_path_seg *sg = &path.segs[i];
+        double xs[3] = { sg->x1, sg->x2, sg->x }, ys[3] = { sg->y1, sg->y2, sg->y };
+        for (int k = 0; k < 3; k++) {
+            double x = xs[k], y = ys[k];
+            if (plain) {
+                xs[k] = fitted(&fx, m[0] * ppem * x) + m[4] * ppem;
+                ys[k] = -(fitted(&fy, m[3] * ppem * y) + m[5] * ppem);
+            } else {
+                xs[k] = (m[0] * x + m[2] * y + m[4]) * ppem;
+                ys[k] = -(m[1] * x + m[3] * y + m[5]) * ppem;
+            }
+        }
+        switch (sg->op) {
+        case MACHINE_PATH_MOVE:
+            sx = px = xs[2], sy = py = ys[2];
+            break;
+        case MACHINE_PATH_LINE:
+            tt_edges_add(&es, (float)px, (float)py, (float)xs[2], (float)ys[2]);
+            px = xs[2], py = ys[2];
+            break;
+        case MACHINE_PATH_CURVE:
+            tt_edges_cubic(&es, (float)px, (float)py, (float)xs[0], (float)ys[0], (float)xs[1], (float)ys[1],
+                           (float)xs[2], (float)ys[2]);
+            px = xs[2], py = ys[2];
+            break;
+        case MACHINE_PATH_CLOSE:
+            tt_edges_add(&es, (float)px, (float)py, (float)sx, (float)sy);
+            px = sx, py = sy;
+            break;
+        }
+    }
+    bb_host_free(path.segs);
+    tt_edges_fill(&es, &out->bits, &out->w, &out->h, &out->left, &out->top);
+    tt_edges_free(&es);
+    return true;
+}
+
+bool t1_render(const t1_font *f, const double *wv, const char *name, int ppem, uint8_t **bits, int *w, int *h,
+               int *left, int *top, int *advance)
+{
+    tt_strike_glyph g;
+    memset(&g, 0, sizeof g);
+    int gi = glyph_index(f, name);
+    if (gi < 0)
+        return false;
+    render_glyph(f, wv, gi, ppem, &g);
+    *bits = g.bits;
+    *w = g.w, *h = g.h, *left = g.left, *top = g.top, *advance = g.adv;
+    return true;
+}
+
+bool t1_make_nfnt(int family, int ppem, uint8_t **nfnt, uint32_t *len)
+{
+    gaddr fond = tb_GetResource((int32_t)fourcc("FOND"), (int16_t)family);
+    if (!fond || !rd32(fond) || ppem <= 0)
+        return false;
+    char name[256];
+    uint32_t type;
+    int16_t id, ref;
+    if (!rsrc_info_of(fond, &type, &id, name, sizeof name, &ref))
+        name[0] = 0;
+    t1_style st;
+    if (!t1_style_for(family, name, 0, &st))
+        return false;
+    const t1_font *f = st.f;
+    const double *wv = f->nmasters ? st.wv : NULL;
+    enum { N = TT_STRIKE_GLYPHS };
+    tt_strike_glyph *g = bb_calloc(N, sizeof *g, BB_BYTES);
+    if (!g) {
+        t1_style_free(&st);
+        return false;
+    }
+    for (int c = 0; c < N; c++) {
+        int gi = c < 256 ? glyph_index(f, style_char_name(&st, (uint8_t)c)) : glyph_index(f, ".notdef");
+        if (gi >= 0)
+            render_glyph(f, wv, gi, ppem, &g[c]);
+    }
+    /* the family's own line spacing (the FOND's, in 4.12 fractions of an
+     * em), else the font's bounding box */
+    gaddr r = rd32(fond);
+    double asc = (int16_t)rd16(r + 8) / 4096.0, desc = -(int16_t)rd16(r + 10) / 4096.0,
+           lead = (int16_t)rd16(r + 12) / 4096.0;
+    if (asc <= 0 && desc <= 0) {
+        asc = f->bbox[3] * f->matrix[3];
+        desc = -f->bbox[1] * f->matrix[3];
+        lead = 0;
+    }
+    bool ok = tt_build_nfnt(g, (int)floor(asc * ppem + 0.5), (int)floor(desc * ppem + 0.5),
+                            (int)floor(lead * ppem + 0.5), nfnt, len);
+    for (int c = 0; c < N; c++)
+        bb_free(g[c].bits);
+    bb_free(g);
+    t1_style_free(&st);
+    return ok;
+}

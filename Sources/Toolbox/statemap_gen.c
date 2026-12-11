@@ -3960,6 +3960,10 @@ const hb_static hb_statics[] = {
     { "Toolbox/qd_text.c", "outline_preferred", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/qd_text.c", "outline_strikes", 128, 241, 0x2ca35a600cb9fe22 },
     { "Toolbox/qd_text.c", "preserve_glyph", 1, 0, 0xa6aba2e36699f918 },
+    { "Toolbox/qd_text.c", "type1_next", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/qd_text.c", "type1_none", 64, 194, 0x6a8d0d567ee7a180 },
+    { "Toolbox/qd_text.c", "type1_none_next", 4, 0, 0xb34e18f570e7c710 },
+    { "Toolbox/qd_text.c", "type1_strikes", 128, 241, 0xe4288c207440e40b },
     { "Toolbox/qt_atoms.c", "udatas", 6144, 242, 0x332be6fe1ddc190b },
     { "Toolbox/qt_callbacks.c", "cbs", 14336, 243, 0xe164abc0f6229e68 },
     { "Toolbox/qt_callbacks.c", "nsync_tasks", 4, 0, 0xb34e18f570e7c710 },
@@ -4262,17 +4266,14 @@ const hb_static hb_statics[] = {
     { "Toolbox/thme_platinum.c", "menus", 32, 0, 0xff3af851aac91627 },
     { "Toolbox/thme_platinum.c", "only_in", 8, 0, 0xaf71dbb3906120f5 },
     { "Toolbox/thme_platinum.c", "ramp", 24, 0, 0xbd43de9ce8b6104b },
-    { "Toolbox/threadmgr.c", "critical", 2, 0, 0x7579d81a04189ef3 },
     { "Toolbox/threadmgr.c", "current", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/threadmgr.c", "dbg_dispose", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "dbg_new", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "dbg_schedule", 4, 1, 0x4984645b460455b1 },
-    { "Toolbox/threadmgr.c", "interrupted_coop", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "main_pump", 8, 2, 0x4e6b49877cd40551 },
     { "Toolbox/threadmgr.c", "next_id", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "pool", 12, 0, 0x3ae47fab623acc44 },
     { "Toolbox/threadmgr.c", "scheduler", 4, 1, 0x4984645b460455b1 },
-    { "Toolbox/threadmgr.c", "slice_from", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "threads", 12800, 309, 0xe5b130877d2263eb },
     { "Toolbox/timemgr.c", "completing", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/timemgr.c", "completions", 768, 310, 0xd4cc21c295428d6b },
@@ -4404,7 +4405,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2138;
+const unsigned hb_nstatics = 2139;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
@@ -4911,6 +4912,7 @@ const char *const hb_shape_lines[] = {
     "17cb2cf4ebb96946\tP\t*fl_edit",
     "18017d5dd886e3da\tS\t5\tratio@0x00=71afa73e9abbc280;rgba@0x01=d5b69b2ef423c61e",
     "18353f9c27e8548a\tS\t56\tacc@0x00=0a8c63534ea8bcfa;entry@0x08=0a8c63534ea8bcfa;text@0x10=b0613d3fcc579e3a;op@0x30=24fa16e46ec9be9d;typing@0x31=a6aba2e36699f918;error@0x32=a6aba2e36699f918",
+    "183d1e782fff44ee\tS\t16\tfond@0x00=4984645b460455b1;data@0x04=4984645b460455b1;nfnt@0x08=4984645b460455b1;ppem@0x0c=b34e18f570e7c710",
     "184deec6466b01a3\tA\t320\t24fa16e46ec9be9d",
     "18733ed43da5c166\tS\t8\tused@0x00=a6aba2e36699f918;selector@0x02=6fce0cd82d5f48e1;proc@0x04=4984645b460455b1",
     "18b655dc862f4ecf\tA\t64\td133dec9c6cc1723",
@@ -5407,6 +5409,7 @@ const char *const hb_shape_lines[] = {
     "69e12b83fae986d6\tA\t16\t68340d7faed52ebe",
     "6a1b749cdce49288\tP\t*dfield",
     "6a8b77b50c07e461\tP\t*q3class",
+    "6a8d0d567ee7a180\tA\t8\tc548941fc00561a1",
     "6adc13fd1077e68e\tS\t184616\tself_path@0x00=aed46b2759dc8470;fp@0x0400=b85ab4b915c8fe77;reader@0x0408=4e6b49877cd40551;reader_ctx@0x0410=d7288dc52e97bd02;scale@0x0418=b34e18f570e7c710;video@0x0420=b5fcc540f19bf306;sound@0x26a0=b5fcc540f19bf306;music@0x4920=b5fcc540f19bf306;extra@0x6ba0=00a5f30643ac83d8;nextra@0x00017fa0=b34e18f570e7c710;vis@0x00017fa8=40acd546e2a6ef20;nvis@0x0001ba70=b34e18f570e7c710;composite@0x0001ba74=a6aba2e36699f918;composed@0x0001ba75=a6aba2e36699f918;dirty@0x0001ba76=a6aba2e36699f918;canvas@0x0001ba78=9fd7d7c6b4c5d1e4;cw@0x0001ba80=b34e18f570e7c710;ch@0x0001ba84=b34e18f570e7c710;midi@0x0001ba88=5a83053c0c516a08;nmidi@0x0001ba90=abcd60c15ef2d649;dec@0x0001ba98=fe50020506a1dfba;dec_desc@0x0001baa0=b34e18f570e7c710;decoded@0x0001baa8=bfaeadbb81e358d8;frame@0x0001bab0=9fd7d7c6b4c5d1e4;fw@0x0001bab8=b34e18f570e7c710;fh@0x0001babc=b34e18f570e7c710;serial@0x0001bac0=4984645b460455b1;pic@0x0001bac8=3fe264d8fd81f72e;pic_for@0x0001bae8=bb32aad8d1a1fdbc;pic_n@0x0001bb08=e113248f95049ef3;fed1@0x0001bb28=bfaeadbb81e358d8;decodes@0x0001bb30=4984645b460455b1;tween@0x0001bb38=00a5f30643ac83d8;ntween@0x0002cf38=b34e18f570e7c710;tween_place@0x0002cf3c=02c74d839bf96c28;tween_data@0x0002cf60=7a80c7422debf064;tween_len@0x0002cfa0=2ac76fab13b696c3;tween_k@0x0002cfc0=0333c78f1809cb93;place_id@0x0002d000=358775f76f0e5d1f;nplaces@0x0002d080=b34e18f570e7c710;sound_in@0x0002d084=5a3aa29c6aac7f73;nsound_in@0x0002d124=b34e18f570e7c710",
     "6ae8a902321e9552\tS\t68\tx@0x00=2f30739a97d4ec61;y@0x04=2f30739a97d4ec61;z@0x08=2f30739a97d4ec61;invw@0x0c=2f30739a97d4ec61;r@0x10=2f30739a97d4ec61;g@0x14=2f30739a97d4ec61;b@0x18=2f30739a97d4ec61;a@0x1c=2f30739a97d4ec61;u@0x20=2f30739a97d4ec61;v@0x24=2f30739a97d4ec61;kd_r@0x28=2f30739a97d4ec61;kd_g@0x2c=2f30739a97d4ec61;kd_b@0x30=2f30739a97d4ec61;ks_r@0x34=2f30739a97d4ec61;ks_g@0x38=2f30739a97d4ec61;ks_b@0x3c=2f30739a97d4ec61;fog@0x40=2f30739a97d4ec61",
     "6b05fd96e5fd3202\tA\t40\t71afa73e9abbc280",
@@ -5987,6 +5990,7 @@ const char *const hb_shape_lines[] = {
     "c51cf43bb98cfcbb\tA\t11\t3f8fbaebd5612a91",
     "c522e00847b6c7f8\tS\t48\tref@0x00=4984645b460455b1;fire@0x08=0a8c63534ea8bcfa;interval@0x10=0a8c63534ea8bcfa;upp@0x18=4984645b460455b1;data@0x1c=4984645b460455b1;busy@0x20=a6aba2e36699f918;dead@0x21=a6aba2e36699f918;next@0x28=cd5ea77d60e86b52",
     "c525dee6cda0329a\tS\t8\tscript@0x00=4984645b460455b1;ran@0x04=a6aba2e36699f918;quit@0x05=a6aba2e36699f918;stay_open@0x06=a6aba2e36699f918",
+    "c548941fc00561a1\tS\t8\tfond@0x00=4984645b460455b1;data@0x04=4984645b460455b1",
     "c5622b55e0dc4c5f\tA\t16384\t24fa16e46ec9be9d",
     "c5ad42b7e8540777\tS\t24\tcr@0x00=b34e18f570e7c710;cc@0x04=b34e18f570e7c710;charset@0x08=2c36dcdb10ee83fb;gl@0x10=b34e18f570e7c710;attr@0x14=71afa73e9abbc280;fg@0x15=71afa73e9abbc280;bg@0x16=71afa73e9abbc280;origin@0x17=a6aba2e36699f918",
     "c5cc78c3f3854fc7\tA\t9\tb34e18f570e7c710",
@@ -6171,6 +6175,7 @@ const char *const hb_shape_lines[] = {
     "e379443ebfa39128\tS\t48\ttoken@0x00=4984645b460455b1;w@0x08=3e6dc08188653a68;id@0x10=4984645b460455b1;idh@0x14=4984645b460455b1;data@0x18=4984645b460455b1;data_size@0x1c=b34e18f570e7c710;visible@0x20=a6aba2e36699f918;layer@0x22=7579d81a04189ef3;action_sprite@0x24=b34e18f570e7c710;hit_testable@0x28=a6aba2e36699f918",
     "e3f3159c398e6fa6\tS\t216\tfont@0x00=ca04c1f128c3555a;views_size@0xc0=7579d81a04189ef3;arrow_style@0xc2=6fce0cd82d5f48e1;thumb_style@0xc4=6fce0cd82d5f48e1;check_style@0xc6=6fce0cd82d5f48e1;smoothing@0xc8=a6aba2e36699f918;smoothing_size@0xca=6fce0cd82d5f48e1;sounds@0xcc=a6aba2e36699f918;sound_mask@0xd0=4984645b460455b1;dbl_click@0xd4=4984645b460455b1",
     "e40d66fd36c60f87\tS\t168\tused@0x00=a6aba2e36699f918;kind@0x04=0f625480c9256874;ref@0x08=4984645b460455b1;fd@0x0c=b34e18f570e7c710;async@0x10=a6aba2e36699f918;blocking@0x11=a6aba2e36699f918;notifier@0x14=4984645b460455b1;context@0x18=4984645b460455b1;state@0x1c=b34e18f570e7c710;qlen@0x20=b34e18f570e7c710;pending_fd@0x24=b34e18f570e7c710;pending_peer@0x28=2cbe821ed2c4356b;peer@0x38=2cbe821ed2c4356b;connecting@0x48=a6aba2e36699f918;connected@0x49=a6aba2e36699f918;told_connect@0x4a=a6aba2e36699f918;told_data@0x4b=a6aba2e36699f918;told_ordrel@0x4c=a6aba2e36699f918;told_disc@0x4d=a6aba2e36699f918;told_listen@0x4e=a6aba2e36699f918;flow@0x4f=a6aba2e36699f918;told_exdata@0x50=a6aba2e36699f918;heard_ordrel@0x51=a6aba2e36699f918;eof@0x52=a6aba2e36699f918;disconnected@0x53=a6aba2e36699f918;disc_reason@0x54=b34e18f570e7c710;at@0x58=fbe5a114336fa54d;ss@0x60=6bc242beb416e670;st@0x68=ed6d003abf627618;opts@0x70=9c147e9606908eaf;m68k@0x78=a6aba2e36699f918;cancel_err@0x7c=b34e18f570e7c710;last_err@0x80=b34e18f570e7c710;owned_by_xti@0x84=a6aba2e36699f918;local@0x88=2cbe821ed2c4356b;gave_up@0x98=a6aba2e36699f918;gave_call@0x99=71afa73e9abbc280;gave_buf@0x9c=4984645b460455b1;gave_n@0xa0=4984645b460455b1;gave_done@0xa4=4984645b460455b1",
+    "e4288c207440e40b\tA\t8\t183d1e782fff44ee",
     "e442c04f2adc7c45\tS\t8\tclient@0x00=4984645b460455b1;lib@0x04=7579d81a04189ef3;count@0x06=7579d81a04189ef3",
     "e452e35f71d15a48\tS\t72\tname@0x00=47691214f2152784;kind@0x40=b34e18f570e7c710;id@0x44=7579d81a04189ef3",
     "e469a883da494ce2\tA\t128\t33c1998e6451a285",
@@ -6386,6 +6391,6 @@ const char *const hb_shape_lines[] = {
     "ff8e6c953e7f66d3\tA\t80\t24fa16e46ec9be9d",
     "ffc9bda22c822ad1\tA\t96\t4984645b460455b1",
 };
-const unsigned hb_nshape_lines = 1648;
+const unsigned hb_nshape_lines = 1652;
 
 #endif

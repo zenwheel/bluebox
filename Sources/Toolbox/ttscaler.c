@@ -401,16 +401,10 @@ void tt_font_box(const tt_font *f, int box[4])
 
 /* ---- Filling ---- */
 
-typedef struct {
-    float x0, y0, x1, y1;
-} tedge;
+typedef tt_edge tedge;
+typedef tt_edges tedges;
 
-typedef struct {
-    tedge *e;
-    int n, cap;
-} tedges;
-
-static void add_edge(tedges *es, float x0, float y0, float x1, float y1)
+void tt_edges_add(tt_edges *es, float x0, float y0, float x1, float y1)
 {
     if (x0 == x1 && y0 == y1)
         return;
@@ -418,7 +412,33 @@ static void add_edge(tedges *es, float x0, float y0, float x1, float y1)
         es->cap = es->cap ? es->cap * 2 : 128;
         es->e = bb_realloc(es->e, (size_t)es->cap * sizeof *es->e, BB_BYTES);
     }
-    es->e[es->n++] = (tedge){ x0, y0, x1, y1 };
+    es->e[es->n++] = (tt_edge){ x0, y0, x1, y1 };
+}
+
+#define add_edge tt_edges_add
+
+/* A cubic curve (PostScript's, already in pixels) as straight edges, in
+ * enough pieces that none strays much over a tenth of a pixel from it. */
+void tt_edges_cubic(tt_edges *es, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3)
+{
+    float dd = fmaxf(fabsf(x0 - 2 * x1 + x2) + fabsf(y0 - 2 * y1 + y2), fabsf(x1 - 2 * x2 + x3) + fabsf(y1 - 2 * y2 + y3));
+    int steps = 1 + (int)sqrtf(dd * 7.5f);
+    steps = steps > 48 ? 48 : steps;
+    float lx = x0, ly = y0;
+    for (int i = 1; i <= steps; i++) {
+        float t = (float)i / (float)steps, u = 1 - t;
+        float a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+        float nx = a * x0 + b * x1 + c * x2 + d * x3, ny = a * y0 + b * y1 + c * y2 + d * y3;
+        add_edge(es, lx, ly, nx, ny);
+        lx = nx, ly = ny;
+    }
+}
+
+void tt_edges_free(tt_edges *es)
+{
+    bb_free(es->e);
+    es->e = NULL;
+    es->n = es->cap = 0;
 }
 
 /* A quadratic curve as straight edges, cut into enough pieces that none
@@ -534,10 +554,18 @@ bool tt_render(const tt_font *f, int glyph, int ppem, uint8_t **bits, int *w, in
     flatten(&o, (float)ppem / (float)f->units_per_em, &es);
     bb_free(o.pts);
     bb_free(o.ends);
-    if (es.n == 0) {
-        bb_free(es.e);
+    bool ok = tt_edges_fill(&es, bits, w, h, left, top);
+    bb_free(es.e);
+    return ok;
+}
+
+bool tt_edges_fill(const tt_edges *e, uint8_t **bits, int *w, int *h, int *left, int *top)
+{
+    tt_edges es = *e;
+    *bits = NULL;
+    *w = *h = *left = *top = 0;
+    if (es.n == 0)
         return false;
-    }
     float minx = es.e[0].x0, maxx = minx, miny = es.e[0].y0, maxy = miny;
     for (int i = 0; i < es.n; i++) {
         const tedge *e = &es.e[i];
@@ -587,7 +615,6 @@ bool tt_render(const tt_font *f, int glyph, int ppem, uint8_t **bits, int *w, in
         }
     }
     bb_free(xs);
-    bb_free(es.e);
     *bits = img;
     *w = W, *h = H, *left = c0, *top = r0;
     return true;
@@ -603,28 +630,38 @@ static void put16(uint8_t *p, int v)
 
 bool tt_make_nfnt(const tt_font *f, int ppem, uint8_t **nfnt, uint32_t *len)
 {
-    enum { N = 257 }; /* 0-255 and the missing glyph */
-    struct {
-        uint8_t *bits;
-        int w, h, left, top, adv;
-        bool present;
-    } g[N];
+    enum { N = TT_STRIKE_GLYPHS };
+    tt_strike_glyph g[N];
     memset(g, 0, sizeof g);
     float scale = (float)ppem / (float)f->units_per_em;
-    int ascent = (int)floorf((float)f->ascender * scale + 0.5f);
-    int descent = (int)floorf((float)-f->descender * scale + 0.5f);
-    int kern = 0, widmax = 0, total = 0;
     for (int c = 0; c < N; c++) {
         int gl = c < 256 ? tt_glyph(f, (uint8_t)c) : 0;
         if (c < 256 && gl == 0)
             continue;
         g[c].present = true;
         g[c].adv = tt_device_advance(f, gl, ppem);
+        tt_render(f, gl, ppem, &g[c].bits, &g[c].w, &g[c].h, &g[c].left, &g[c].top);
+    }
+    bool ok = tt_build_nfnt(g, (int)floorf((float)f->ascender * scale + 0.5f),
+                            (int)floorf((float)-f->descender * scale + 0.5f),
+                            (int)floorf((float)f->line_gap * scale + 0.5f), nfnt, len);
+    for (int c = 0; c < N; c++)
+        bb_free(g[c].bits);
+    return ok;
+}
+
+bool tt_build_nfnt(tt_strike_glyph *g, int ascent, int descent, int leading, uint8_t **nfnt, uint32_t *len)
+{
+    enum { N = TT_STRIKE_GLYPHS };
+    int kern = 0, widmax = 0, total = 0;
+    for (int c = 0; c < N; c++) {
+        if (!g[c].present)
+            continue;
         if (g[c].adv > 255)
             g[c].adv = 255;
         if (g[c].adv < 0)
             g[c].adv = 0;
-        if (tt_render(f, gl, ppem, &g[c].bits, &g[c].w, &g[c].h, &g[c].left, &g[c].top)) {
+        if (g[c].bits) {
             if (-g[c].top > ascent)
                 ascent = -g[c].top;
             if (g[c].top + g[c].h > descent)
@@ -686,12 +723,10 @@ bool tt_make_nfnt(const tt_font *f, int ppem, uint8_t **nfnt, uint32_t *len)
         put16(out + 16, (int)(owtloc & 0xFFFF));
         put16(out + 18, ascent);
         put16(out + 20, descent);
-        put16(out + 22, (int)floorf((float)f->line_gap * scale + 0.5f));
+        put16(out + 22, leading);
         put16(out + 24, row_words);
         *nfnt = out;
         *len = size;
     }
-    for (int c = 0; c < N; c++)
-        bb_free(g[c].bits);
     return out != NULL;
 }
