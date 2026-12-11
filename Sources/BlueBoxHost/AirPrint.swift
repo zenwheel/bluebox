@@ -7,12 +7,74 @@
 // a JSON file of printers (FakePrinterDiscovery), which then stands for the
 // network.  The real one (BonjourPrinterDiscovery) browses only once the
 // Chooser's AirPrint device asks; on macOS that first browse is what asks
-// the user for Local Network permission.
+// the user for Local Network permission.  On Linux the same code browses
+// through Avahi's Bonjour compatibility library (libdns_sd.so.1), opened at
+// run time; without it (or Avahi's daemon) there is no AirPrint list.
 
 import Foundation
 import Toolbox
 #if canImport(dnssd)
 import dnssd
+#elseif os(Linux)
+import Glibc
+
+// dns_sd.h's calls, as Avahi's compatibility library has them (its own
+// copy of Apple's header: the same types and callbacks).
+typealias DNSServiceRef = OpaquePointer
+typealias DNSServiceFlags = UInt32
+typealias DNSServiceErrorType = Int32
+let kDNSServiceErr_NoError: DNSServiceErrorType = 0
+let kDNSServiceFlagsAdd = 0x2
+typealias DNSServiceBrowseReply = @convention(c) (DNSServiceRef?, DNSServiceFlags, UInt32, DNSServiceErrorType,
+                                                  UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
+                                                  UnsafeMutableRawPointer?) -> Void
+typealias DNSServiceResolveReply = @convention(c) (DNSServiceRef?, DNSServiceFlags, UInt32, DNSServiceErrorType,
+                                                   UnsafePointer<CChar>?, UnsafePointer<CChar>?, UInt16, UInt16,
+                                                   UnsafePointer<UInt8>?, UnsafeMutableRawPointer?) -> Void
+
+/// libdns_sd.so.1 (libavahi-compat-libdnssd1), loaded once; nil without it.
+enum AvahiDNSSD {
+    typealias Browse = @convention(c) (UnsafeMutablePointer<DNSServiceRef?>?, DNSServiceFlags, UInt32,
+                                       UnsafePointer<CChar>?, UnsafePointer<CChar>?, DNSServiceBrowseReply?,
+                                       UnsafeMutableRawPointer?) -> DNSServiceErrorType
+    typealias Resolve = @convention(c) (UnsafeMutablePointer<DNSServiceRef?>?, DNSServiceFlags, UInt32,
+                                        UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
+                                        DNSServiceResolveReply?, UnsafeMutableRawPointer?) -> DNSServiceErrorType
+    typealias SockFD = @convention(c) (DNSServiceRef?) -> Int32
+    typealias Process = @convention(c) (DNSServiceRef?) -> DNSServiceErrorType
+    typealias Deallocate = @convention(c) (DNSServiceRef?) -> Void
+    struct Calls {
+        let browse: Browse, resolve: Resolve, sockFD: SockFD, process: Process, deallocate: Deallocate
+    }
+    static let calls: Calls? = {
+        setenv("AVAHI_COMPAT_NOWARN", "1", 0) // its notice that a program uses the compatibility layer
+        guard let h = dlopen("libdns_sd.so.1", RTLD_NOW) ?? dlopen("libdns_sd.so", RTLD_NOW) else { return nil }
+        func sym<T>(_ name: String, _: T.Type) -> T? { dlsym(h, name).map { unsafeBitCast($0, to: T.self) } }
+        guard let b = sym("DNSServiceBrowse", Browse.self), let r = sym("DNSServiceResolve", Resolve.self),
+              let f = sym("DNSServiceRefSockFD", SockFD.self), let p = sym("DNSServiceProcessResult", Process.self),
+              let d = sym("DNSServiceRefDeallocate", Deallocate.self) else { return nil }
+        return Calls(browse: b, resolve: r, sockFD: f, process: p, deallocate: d)
+    }()
+}
+
+func DNSServiceBrowse(_ ref: UnsafeMutablePointer<DNSServiceRef?>, _ flags: DNSServiceFlags, _ interface: UInt32,
+                      _ type: String, _ domain: UnsafePointer<CChar>?, _ reply: DNSServiceBrowseReply,
+                      _ ctx: UnsafeMutableRawPointer?) -> DNSServiceErrorType {
+    guard let c = AvahiDNSSD.calls else { return -65563 } // kDNSServiceErr_ServiceNotRunning
+    return c.browse(ref, flags, interface, type, domain, reply, ctx)
+}
+
+func DNSServiceResolve(_ ref: UnsafeMutablePointer<DNSServiceRef?>, _ flags: DNSServiceFlags, _ interface: UInt32,
+                       _ name: String, _ type: String, _ domain: String, _ reply: DNSServiceResolveReply,
+                       _ ctx: UnsafeMutableRawPointer?) -> DNSServiceErrorType {
+    guard let c = AvahiDNSSD.calls else { return -65563 }
+    return c.resolve(ref, flags, interface, name, type, domain, reply, ctx)
+}
+
+func DNSServiceRefSockFD(_ ref: DNSServiceRef) -> Int32 { AvahiDNSSD.calls?.sockFD(ref) ?? -1 }
+@discardableResult
+func DNSServiceProcessResult(_ ref: DNSServiceRef) -> DNSServiceErrorType { AvahiDNSSD.calls?.process(ref) ?? -65563 }
+func DNSServiceRefDeallocate(_ ref: DNSServiceRef) { AvahiDNSSD.calls?.deallocate(ref) }
 #endif
 #if canImport(CoreGraphics)
 import CoreGraphics
@@ -95,7 +157,7 @@ public func parseTXT(_ bytes: [UInt8]) -> [String: String] {
     return out
 }
 
-#if canImport(dnssd)
+#if canImport(dnssd) || os(Linux)
 /// Bonjour, through dns_sd: each service browsed is resolved for its host,
 /// port and TXT record.  It stops looking when nothing has asked for a
 /// while, and starts again when asked.
@@ -271,6 +333,8 @@ public enum AirPrint {
         }
         #if canImport(dnssd)
         return network ? BonjourPrinterDiscovery() : nil
+        #elseif os(Linux)
+        return network && AvahiDNSSD.calls != nil ? BonjourPrinterDiscovery() : nil
         #else
         return nil
         #endif
@@ -499,8 +563,10 @@ public enum Raster {
         return all.filter { $0 <= 600 }.max() ?? all.min() ?? 300
     }
 
-    /// A PDF's pages drawn by the host (CoreGraphics), or nil where it has
-    /// no PDF renderer (Linux draws the job's pages again instead).
+    /// A PDF's pages drawn by the host (CoreGraphics; on Linux poppler's
+    /// pdftoppm, a program of its own, when it is installed), or nil where it
+    /// has no PDF renderer (a print job's pages are then drawn again from
+    /// the job).
     public static func pages(pdf: Data) -> Pages? {
         #if canImport(CoreGraphics)
         guard let provider = CGDataProvider(data: pdf as CFData), let doc = CGPDFDocument(provider),
@@ -517,6 +583,93 @@ public enum Raster {
             return out
         }
         #else
+        guard let tool = popplerTool("pdftoppm"), pdf.starts(with: Array("%PDF".utf8)) else { return nil }
+        return { dpi, color in
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("bluebox-raster-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
+            guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return [] }
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let file = dir.appendingPathComponent("doc.pdf")
+            guard (try? pdf.write(to: file)) != nil,
+                  run(tool, ["-r", String(dpi)] + (color ? [] : ["-gray"]) + [file.path, dir.appendingPathComponent("p").path])
+                  != nil
+            else { return [] }
+            // p-1.ppm (or p-01.pgm ...): one a page, in order
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+                .filter { $0.hasPrefix("p-") }.sorted()
+            var out: [Page] = []
+            for name in names {
+                guard let d = FileManager.default.contents(atPath: dir.appendingPathComponent(name).path),
+                      let (w, h, px) = pnm(d, channels: color ? 3 : 1) else { return [] }
+                out.append(Page(points: CGSize(width: Double(w) * 72 / Double(dpi), height: Double(h) * 72 / Double(dpi)),
+                                width: w, height: h, pixels: px))
+            }
+            return out
+        }
+        #endif
+    }
+
+    #if !canImport(CoreGraphics)
+    /// One of poppler's programs (poppler-utils) on the PATH, or nil.
+    static func popplerTool(_ name: String) -> String? {
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        return (path.split(separator: ":").map { "\($0)/\(name)" } + ["/usr/bin/\(name)"])
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// The program run to its end: what it wrote, or nil when it failed.
+    static func run(_ tool: String, _ args: [String]) -> Data? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? data : nil
+    }
+
+    /// A binary PNM (P6 colour, P5 grey, 8 bits) as width, height and pixels.
+    static func pnm(_ d: Data, channels: Int) -> (Int, Int, [UInt8])? {
+        let b = [UInt8](d)
+        var i = 2
+        func number() -> Int? {
+            while i < b.count, b[i] == 0x23 || b[i] <= 0x20 { // spaces, and comments to the line's end
+                if b[i] == 0x23 { while i < b.count, b[i] != 0x0A { i += 1 } }
+                i += 1
+            }
+            var n = 0, any = false
+            while i < b.count, b[i] >= 0x30, b[i] <= 0x39 { n = n * 10 + Int(b[i] - 0x30); i += 1; any = true }
+            return any ? n : nil
+        }
+        guard b.count > 2, b[0] == 0x50, b[1] == (channels == 3 ? 0x36 : 0x35),
+              let w = number(), let h = number(), let max = number(), max == 255 else { return nil }
+        i += 1 // the one space before the pixels
+        guard w > 0, h > 0, b.count - i >= w * h * channels else { return nil }
+        return (w, h, Array(b[i..<i + w * h * channels]))
+    }
+    #endif
+
+    /// A PDF's first page's size in points (its media box), or nil when the
+    /// host can't read it (Linux asks poppler's pdfinfo).
+    public static func pageSize(pdf: Data) -> CGSize? {
+        #if canImport(CoreGraphics)
+        guard let provider = CGDataProvider(data: pdf as CFData) else { return nil }
+        return CGPDFDocument(provider)?.page(at: 1)?.getBoxRect(.mediaBox).size
+        #else
+        guard let tool = popplerTool("pdfinfo") else { return nil }
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bluebox-pdfinfo-\(getpid())-\(UInt32.random(in: 0...UInt32.max)).pdf")
+        guard (try? pdf.write(to: file)) != nil else { return nil }
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let info = run(tool, ["-f", "1", "-l", "1", file.path]) else { return nil }
+        // "Page size:      612 x 792 pts (letter)", or "Page    1 size: ..." with -f
+        for line in String(decoding: info, as: UTF8.self).split(separator: "\n") where line.hasPrefix("Page") && line.contains("size:") {
+            let words = line[line.range(of: "size:")!.upperBound...].split(separator: " ")
+            if words.count >= 3, let w = Double(words[0]), let h = Double(words[2]) { return CGSize(width: w, height: h) }
+        }
         return nil
         #endif
     }

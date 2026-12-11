@@ -131,7 +131,7 @@ sh scripts/linux/linux.sh build-tests && sh scripts/linux/linux.sh state-map   #
 
 `run` runs the Linux
 `bluebox` (with no arguments it lists the commands and options Linux has:
-not `export`, `sdef`, AirPrint, bridged AppleTalk
+not `export`, `sdef`, bridged AppleTalk
 or AppleScript, and `install` as the desktop launcher below) with no network, the folder it is started in mounted at
 `/scratch` (also the program's HOME) and the corpus, if any, read-only at
 `/corpus`:
@@ -195,8 +195,9 @@ libopengl-dev libjpeg-turbo8-dev libgtk-4-dev libpipewire-0.3-dev
 libcairo2-dev libcups2-dev` on Debian and Ubuntu; PipeWire's headers are
 looked for in `/usr/include/pipewire-0.3` and `/usr/include/spa-0.2`, and
 without them Blue Box builds with no sound; printing also wants
-`fonts-urw-base35` for the LaserWriter's fonts); then `swift build -c
-release` as above.
+`fonts-urw-base35` for the LaserWriter's fonts, and the AirPrint device
+Avahi's `libavahi-compat-libdnssd1`); then `swift build -c release` as
+above.
 
 OpenGL, QuickDraw 3D and RAVE draw on Linux through the host's OpenGL,
 offscreen through EGL with no display needed: a GPU's driver where there is
@@ -1426,14 +1427,21 @@ of the LaserWriter's fonts, Nimbus Sans for Helvetica and so on, which
 fontconfig finds), so `--print-to`, the Chooser's Save as PDF and the
 print folder work there too. The Printer device lists CUPS's queues (those
 set up and those CUPS finds on the network) and prints to them through
-libcups; an AirPrint printer is sent PDF, or raster pages drawn again from
-the job. With no printer chosen in the Chooser, a windowed run's Print
-shows GTK's print dialog (CUPS's queues, or Print to File), and the job
-dialog's Save as PDF GTK's save dialog. What Linux lacks: a host Page
-Setup panel (the classic one is used), colour management (a ColorSync
-printer profile's CMYK or grey colours are turned into RGB), Bonjour
-discovery of its own (CUPS's covers it) and raster for `bluebox airprint
-print FILE` (only PDF printers there).
+libcups. With no printer chosen in the Chooser, a windowed run's Print
+shows GTK's print dialog: CUPS's queues and Print to File (PDF, PostScript
+or SVG), with the pages to print, copies, collating, reverse order, pages
+per sheet and scale all carried out, as macOS's print panel does them.
+Page Setup is GTK's page setup dialog (the paper, a printer's own sizes,
+the orientation), its choice kept for the next Print; new documents start
+on the paper of the computer's locale (A4, or Letter in the US). The job
+dialog's Save as PDF is GTK's save dialog. The AirPrint device finds
+printers through Avahi (its daemon running, and its Bonjour compatibility
+library: `libavahi-compat-libdnssd1` on Debian and Ubuntu, part of `avahi`
+on Arch; `nss-mdns` lets their `.local` names be reached), and `bluebox
+airprint` works there too, drawing raster pages for printers that take no
+PDF with poppler's `pdftoppm`. What Linux lacks: colour management (cairo
+has no ICC colour spaces, so a ColorSync printer profile's CMYK or grey
+colours are turned into RGB, with no rendering intent).
 
 ```sh
 bluebox set --default printer host:Office_Laser   # a CUPS queue, by its name
@@ -2916,8 +2924,8 @@ The things a user might expect that aren't there yet, one line each;
 
 - **Linux:** the core, headless runs and the GTK 4 host (the screen in a
   window or rootless), with sampled sound and recording through PipeWire,
-  speech through speech-dispatcher, printing to PDF and CUPS (GTK's
-  print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
+  speech through speech-dispatcher, printing to PDF, CUPS and AirPrint
+  (GTK's print and page setup dialogs as the host's panels), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
   JPEG through libjpeg, music (QuickTime's General MIDI and the MIDI
   Manager) on FluidSynth and the ALSA sequencer, hibernation and save
   points, game controllers (evdev), `install` (a desktop launcher) and the

@@ -406,16 +406,15 @@ struct SettingsFormModel {
         ]
         choices += printers.map { SettingChoice(label: $0.replacingOccurrences(of: "_", with: " "), value: "host:" + $0) }
         if let c = current, c.hasPrefix("laserwriter:") || c.hasPrefix("driver:") || c.hasPrefix("imagewriter:")
-            || c.hasPrefix("lq-imagewriter:") || c.hasPrefix("stylewriter:")
+            || c.hasPrefix("lq-imagewriter:") || c.hasPrefix("stylewriter:") || c.hasPrefix("airprint:")
             || (c.hasPrefix("host:") && !printers.contains(String(c.dropFirst(5)))) {
             choices.append(SettingChoice(label: Self.describePrinter(c, settings.printFolder), value: c))
-        } else if linux, let c = current, c.hasPrefix("airprint:") {
-            choices.append(SettingChoice(label: "AirPrint \(c.dropFirst(9)) (macOS only: not used here)", value: c))
         }
         var printer = SettingField(id: "printer", label: "Printed pages",
-                                   help: "Where a program's printing goes, as its Chooser chooses: the print panel, one of this Mac's printers "
-                                       + "(no panel), or a PDF file in a folder, named after the document and the time. LaserWriters on "
-                                       + "AppleTalk are chosen in the Chooser, in the Apple menu.",
+                                   help: "Where a program's printing goes, as its Chooser chooses: the print panel, one of "
+                                       + (linux ? "this computer's printers (CUPS's queues)" : "this Mac's printers")
+                                       + " (no panel), or a PDF file in a folder, named after the document and the time. LaserWriters on "
+                                       + "AppleTalk and AirPrint printers are chosen in the Chooser, in the Apple menu.",
                                    control: .choice(choices),
                                    get: { s in s.printer ?? (s.printFolder.map { $0.isEmpty ? "panel" : "pdf" }) },
                                    set: { s, v in
@@ -452,6 +451,7 @@ struct SettingsFormModel {
         if p == "pdf" { return "saved as PDF in \((folder ?? "").isEmpty ? "a folder" : abbreviatingHome(folder!))" }
         if p.hasPrefix("host:") { return "printed on \(p.dropFirst(5).replacingOccurrences(of: "_", with: " "))" }
         if p.hasPrefix("laserwriter:") { return "printed on the LaserWriter \(p.dropFirst(12).split(separator: "@").first ?? "")" }
+        if p.hasPrefix("airprint:") { return "printed on the AirPrint printer \(p.dropFirst(9))" }
         if p.hasPrefix("driver:") { return "the print panel (\(p.dropFirst(7)) chosen)" }
         for (prefix, name) in [("imagewriter:", "ImageWriter"), ("lq-imagewriter:", "LQ ImageWriter")] where p.hasPrefix(prefix) {
             return "printed on the \(name) on the \(p.dropFirst(prefix.count)) port"

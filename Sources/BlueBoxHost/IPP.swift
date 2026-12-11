@@ -10,6 +10,9 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if os(Linux)
+import CCups
+#endif
 
 public enum IPPTag {
     // delimiters
@@ -386,6 +389,11 @@ public final class IPPClient: NSObject, URLSessionDelegate, @unchecked Sendable 
         var req = request
         req.requestID = nextID
         nextID += 1
+        #if os(Linux)
+        // FoundationNetworking (curl) can't be told to take a printer's own
+        // certificate: ipps goes through libcups, which takes it as CUPS does.
+        if url.scheme == "https" { return try IPPMessage(decoding: CUPSTransport.send(req.encoded(), to: url, timeout: timeout)) }
+        #endif
         var http = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         http.httpMethod = "POST"
         http.setValue("application/ipp", forHTTPHeaderField: "Content-Type")
@@ -502,3 +510,64 @@ public enum PWGMedia {
         return String(format: "custom_%.2fx%.2fin_%.2fx%.2fin", w, h, w, h)
     }
 }
+
+#if os(Linux)
+/// An encoded IPP request sent over libcups's HTTP (TLS with the printer's
+/// own certificate taken, trust on first use, as CUPS's ipp backend takes
+/// it): the request's attributes read into an ipp_t, the document after
+/// them written as the request's data, the answer written back as bytes.
+enum CUPSTransport {
+    final class Bytes {
+        var data: [UInt8]
+        var at = 0
+        init(_ d: [UInt8] = []) { data = d }
+    }
+
+    static func send(_ body: Data, to url: URL, timeout: TimeInterval) throws -> Data {
+        guard let host = url.host else { throw IPPError("\(url) has no host") }
+        let resource = url.path.isEmpty ? "/ipp/print" : url.path
+        guard let http = httpConnect2(host, Int32(url.port ?? 631), nil, Int32(AF_UNSPEC), HTTP_ENCRYPTION_ALWAYS, 1,
+                                      Int32(timeout * 1000), nil) else {
+            throw IPPError("could not reach \(host): \(String(cString: cupsLastErrorString()))")
+        }
+        defer { httpClose(http) }
+        let input = Bytes([UInt8](body))
+        guard let request = ippNew() else { throw IPPError("out of memory") }
+        let read = ippReadIO(Unmanaged.passUnretained(input).toOpaque(), { ctx, buf, n in
+            let b = Unmanaged<Bytes>.fromOpaque(ctx!).takeUnretainedValue()
+            let k = min(n, b.data.count - b.at)
+            if k > 0, let buf { b.data.withUnsafeBufferPointer { buf.update(from: $0.baseAddress! + b.at, count: k) } }
+            b.at += k
+            return k
+        }, 1, nil, request)
+        guard read == IPP_STATE_DATA else {
+            ippDelete(request)
+            throw IPPError("the request could not be read back for CUPS")
+        }
+        let document = Array(input.data[input.at...])
+        let response: OpaquePointer?
+        if document.isEmpty {
+            response = cupsDoRequest(http, request, resource) // frees the request
+        } else {
+            defer { ippDelete(request) }
+            guard cupsSendRequest(http, request, resource, document.count) == HTTP_STATUS_CONTINUE,
+                  document.withUnsafeBufferPointer({ d in
+                      d.withMemoryRebound(to: CChar.self) { cupsWriteRequestData(http, $0.baseAddress, $0.count) }
+                  }) == HTTP_STATUS_CONTINUE else {
+                throw IPPError(String(cString: cupsLastErrorString()))
+            }
+            response = cupsGetResponse(http, resource)
+        }
+        guard let response else { throw IPPError(String(cString: cupsLastErrorString())) }
+        defer { ippDelete(response) }
+        let output = Bytes()
+        ippSetState(response, IPP_STATE_IDLE)
+        guard ippWriteIO(Unmanaged.passUnretained(output).toOpaque(), { ctx, buf, n in
+            guard let buf else { return 0 }
+            Unmanaged<Bytes>.fromOpaque(ctx!).takeUnretainedValue().data.append(contentsOf: UnsafeBufferPointer(start: buf, count: n))
+            return n
+        }, 1, nil, response) == IPP_STATE_DATA else { throw IPPError("CUPS's answer could not be read") }
+        return Data(output.data)
+    }
+}
+#endif

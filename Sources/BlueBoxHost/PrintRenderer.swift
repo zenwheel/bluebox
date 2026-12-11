@@ -8,6 +8,7 @@
 
 #if canImport(AppKit)
 import AppKit
+import ClassicFiles
 import CoreText
 import Toolbox
 
@@ -329,7 +330,9 @@ public enum ClassicPrint {
     static func text(_ op: machine_print_op, in ctx: CGContext, spaces: Spaces = Spaces(profile: "")) {
         guard op.len > 0, let raw = op.text else { return }
         let bytes = Data(bytes: raw, count: Int(op.len))
-        guard var s = String(data: bytes, encoding: .macOSRoman) else { return }
+        let fontName = withUnsafeBytes(of: op.font_name) { raw in macRomanText(raw.prefix { $0 != 0 }) }
+        guard var s = isSymbolFont(id: op.font_id, name: fontName) ? symbolText(bytes)  // Greek, signs: the font's own
+                : String(data: bytes, encoding: .macOSRoman) else { return }
         s = s.replacingOccurrences(of: "\r", with: " ")
         var o = op
         var c = machine_print_color()

@@ -384,6 +384,27 @@ extension BlueBox {
             #expect(px[100 * 850 + 100] > 224)
         }
 
+        /// A PDF file with no job behind it (`bluebox airprint print FILE`)
+        /// to a printer that takes only Apple raster: its pages drawn by the
+        /// host (CoreGraphics; on Linux poppler's pdftoppm), its size read.
+        @Test func printsAPDFFileAsRaster() throws {
+            #expect(Raster.pageSize(pdf: testPDF(size: CGSize(width: 595, height: 842)))
+                    == CGSize(width: 595, height: 842))
+            let server = IPPTestServer(formats: ["image/urf"], urf: ["W8", "RS100"])
+            defer { server.stop() }
+            let p = NetworkPrinter(name: "Raster", host: "127.0.0.1", port: server.port, txt: ["rp": "ipp/print", "URF": "W8"])
+            try AirPrint.print(pdf: testPDF(), to: p, title: "", copies: 1, options: "", paper: CGSize(width: 612, height: 792))
+            let d = [UInt8](try #require(server.jobs.first).data)
+            #expect(Array(d[0..<8]) == Array("UNIRAST".utf8) + [0])
+            let hd = Array(d[12..<44])
+            func u32(_ i: Int) -> Int { Int(hd[i]) << 24 | Int(hd[i + 1]) << 16 | Int(hd[i + 2]) << 8 | Int(hd[i + 3]) }
+            #expect(u32(12) == 850 && u32(16) == 1100 && u32(20) == 100)
+            let px = decompressRaster(Array(d[44...]), width: 850, height: 1100, bpp: 1)
+            #expect(px.count == 850 * 1100)
+            #expect(px[(1100 - 150) * 850 + 150] < 32)   // in the box
+            #expect(px[100 * 850 + 100] > 224)           // above it
+        }
+
         @Test func rasterLinesCompressAndComeBack() {
             var px: [UInt8] = []
             for y in 0..<5 { for x in 0..<300 { px.append(y < 2 ? 255 : UInt8((x * 7 + y) & 0xFF)) } }

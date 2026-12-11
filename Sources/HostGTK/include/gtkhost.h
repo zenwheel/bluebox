@@ -53,10 +53,26 @@ bool gtkhost_available(void);
  * program asked to quit first, as a Mac's Quit).  The exit status. */
 int gtkhost_run(const gtkhost_options *options);
 
-/* The print panel, from the emulator's thread while the host runs: the PDF
- * at pdf printed where GTK's print dialog says or, with save_as, saved
- * where its save dialog says (title, UTF-8, names it).  Whether it was. */
-bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as);
+/* The print panel, from the emulator's thread while the host runs: GTK's
+ * print dialog, printing (or saving, Print to File) the pages, cairo
+ * recording surfaces (cairo_surface_t *) of a width x height point sheet,
+ * as it says; copies is where its count starts.  Whether they were. */
+bool gtkhost_print_pages(void *const *pages, int npages, double width, double height, const char *title, int copies);
+
+/* The job dialog's Save as PDF: the PDF at pdf saved where GTK's save
+ * dialog says (title, UTF-8, names it).  Whether it was. */
+bool gtkhost_print_pdf(const char *pdf, const char *title);
+
+/* Page Setup, as the macOS host's page layout panel: GTK's page setup
+ * dialog (GtkPageSetupUnixDialog), from the emulator's thread while the
+ * host runs, starting from ps (its paper when it is one of GTK's, else the
+ * session's last choice) and changing it; false if cancelled.  What is
+ * chosen is the session's, which the print dialog then starts from. */
+bool gtkhost_page_setup(machine_page_setup *ps);
+
+/* The host's default page (GTK's default paper for the locale, with its
+ * default margins), for new print records; callable before the host runs. */
+void gtkhost_page_defaults(machine_page_setup *ps);
 
 /* The first display's size in pixels, opening it if need be; false without one. */
 bool gtkhost_display_size(int *width, int *height);

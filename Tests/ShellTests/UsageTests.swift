@@ -11,13 +11,14 @@ import Testing
     static let everywhere = ["run", "pretranslate", "resume", "snapshots", "hibernate-diff", "fingerprint",
                              "screensaver", "import", "send", "quit-all", "apps", "set", "compat-matrix", "report",
                              "chooser", "appletalk", "ppd", "rsrc", "inspect", "exports", "themes", "fonts",
-                             "movie-speed", "install", "shell", "extensions", "startup", "locations", "browser"]
-    /// Those built only with AppKit, and AirPrint (Bonjour) and bridged
-    /// AppleTalk, which Linux builds but cannot do.  (The library's and
+                             "movie-speed", "install", "shell", "extensions", "startup", "locations", "browser",
+                             "airprint"]
+    /// Those built only with AppKit, and bridged AppleTalk, which Linux
+    /// builds but cannot do.  (The library's and
     /// fonts' folders are this host's, so macOS's paths when run there.)
-    static let macOnly = ["bluebox export ", "bluebox sdef", "bluebox airprint",
+    static let macOnly = ["bluebox export ", "bluebox sdef", "Local Network permission",
                           "make-iconset", "--background", "--standalone", "--screen-window", "--camera", "--script",
-                          "bridge:IF", "airprint:", "avspeech", "native (macOS", "Dock",
+                          "bridge:IF", "avspeech", "native (macOS", "Dock",
                           "macOS", "~/Library", "Application Support/Blue Box/Hibernated"]
 
     @Test func linuxNamesNoMacOnlyCommand() {
@@ -33,7 +34,7 @@ import Testing
             }
         }
         let mac = usageText(linux: false)
-        for command in ["export", "sdef", "airprint"] { #expect(mac.contains("bluebox \(command)")) }
+        for command in ["export", "sdef"] { #expect(mac.contains("bluebox \(command)")) }
         #expect(!mac.contains("On Linux:"))
     }
 

@@ -199,9 +199,17 @@ func installPrintToFile(_ path: String) {
 /// printer); the print panel and the classic job dialog's Save as PDF go
 /// to linuxPrintPanel when the windowed host gives one, else they fail
 /// (nothing is printed where no one chose where).
-nonisolated(unsafe) var linuxPrintPanel: ((UnsafePointer<machine_print_job>, Data) -> Bool)?
+nonisolated(unsafe) var linuxPrintPanel: ((UnsafePointer<machine_print_job>) -> Bool)?
+/// Page Setup's host panel, when the windowed host gives one (GTK's page
+/// setup dialog), as NSPageLayout is macOS's; without one Page Setup keeps
+/// the record's page.
+nonisolated(unsafe) var linuxPageSetup: ((inout machine_page_setup) -> Bool)?
 
 func installPrintHandlers() {
+    let pageSetup: machine_page_setup_fn? = linuxPageSetup == nil ? nil : { ps, _ in
+        guard let ps, let panel = linuxPageSetup else { return false }
+        return panel(&ps.pointee)
+    }
     machine_set_print_handlers({ job, _ in
         guard let job else { return false }
         let j = job.pointee
@@ -211,20 +219,19 @@ func installPrintHandlers() {
         let docTitle = withUnsafeBytes(of: j.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         let title = docTitle.isEmpty ? ProcessInfo.processInfo.processName : docTitle
         if destination == Int(MACHINE_PRINT_TO_AIRPRINT), !j.save_pdf { return AirPrint.print(job) }
-        let pdf = ClassicPrint.pdf(job)
         if destination == Int(MACHINE_PRINT_TO_PDF), !j.save_pdf {
-            return (try? pdf.write(to: pdfDestination(folder, title: title))) != nil
+            return (try? ClassicPrint.pdf(job).write(to: pdfDestination(folder, title: title))) != nil
         }
         if destination == Int(MACHINE_PRINT_TO_HOST), !j.save_pdf {
-            return printWithLP(pdf, printer: printerName, title: title, copies: Int(j.copies))
+            return printWithLP(ClassicPrint.pdf(job), printer: printerName, title: title, copies: Int(j.copies))
         }
         guard let panel = linuxPrintPanel else {
             eprint("bluebox: \(j.npages) page(s) not printed: there is no print panel here yet; choose a printer "
                    + "or Save as PDF in the Chooser\n")
             return false
         }
-        return panel(job, pdf)
-    }, nil, nil)
+        return panel(job)
+    }, pageSetup, nil)
 }
 #endif
 

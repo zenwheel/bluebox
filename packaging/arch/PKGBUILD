@@ -58,6 +58,9 @@ optdepends=(
 	'unarchiver: StuffIt, Compact Pro, BinHex and other archives (unar)'
 	'vlc: QuickTime codecs Blue Box has none of its own for (libvlc)'
 	"cups: the Chooser's host printers (lp, lpstat)"
+	"avahi: the Chooser's AirPrint printers, found by Bonjour (libdns_sd.so.1, opened when it looks)"
+	'nss-mdns: AirPrint printers reached by their .local names'
+	'poppler: raster pages for `bluebox airprint print FILE` to a printer that takes no PDF (pdftoppm)'
 )
 # Swift 6.4 or later: AUR's swift-bin (swift.org's toolchain) or anything
 # else that provides "swift".  Headers come with the depends above.

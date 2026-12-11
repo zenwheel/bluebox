@@ -90,6 +90,22 @@ import Toolbox
         guard (env["DISPLAY"] ?? "").isEmpty && (env["WAYLAND_DISPLAY"] ?? "").isEmpty else { return }
         #expect(!gtkhost_available())
     }
+
+    /// New print records' paper, as GTK gives the locale's (glibc's
+    /// LC_PAPER: A4, or US Letter) with its standard margins (a quarter
+    /// inch, 0.56 inch at the foot of A4 and Letter), in points with the
+    /// imageable area from the top left, as print.c takes Page Setup's; no
+    /// display needed.
+    @Test func pageDefaultsAreTheLocalesPaper() {
+        var ps = machine_page_setup()
+        gtkhost_page_defaults(&ps)
+        let a4 = abs(ps.paper_width - 595.28) < 0.5 && abs(ps.paper_height - 841.89) < 0.5
+        let letter = abs(ps.paper_width - 612) < 0.5 && abs(ps.paper_height - 792) < 0.5
+        #expect(a4 || letter, "\(ps.paper_width) x \(ps.paper_height)")
+        #expect(!ps.landscape)
+        #expect(abs(ps.left - 18) < 0.5 && abs(ps.top - 18) < 0.5)
+        #expect(abs(ps.paper_width - ps.right - 18) < 0.5 && abs(ps.paper_height - ps.bottom - 40.32) < 0.5)
+    }
 }
 
 /// Linux's game controllers (Sources/HostGTK/gamepad.c): devices described

@@ -53,7 +53,8 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     // already), FluidSynth's ClassicMusic mixed into it and the ALSA
     // sequencer's ClassicMIDI (none without them), speech-dispatcher
     // unless --speech chose already (its record:FILE included), and the
-    // Chooser's printers with GTK's print dialog as the print panel.
+    // Chooser's printers with GTK's print dialog as the print panel and its
+    // page setup dialog as Page Setup's, the locale's paper the default.
     if soundRecord == nil && !soundOffline && !soundHost {
         ClassicAudio.shared.install()
         ClassicMusic.shared.install()
@@ -61,16 +62,29 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     ClassicSoundInput.shared.install()
     ClassicMIDI.shared.install()
     if !speechGiven { installSpeechd() }
-    installPrintHandlers()
-    linuxPrintPanel = { job, pdf in
-        let title = withUnsafeBytes(of: job.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
-        let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bluebox-print-\(getpid())-\(UInt32.random(in: 0...UInt32.max)).pdf")
-        guard (try? pdf.write(to: file)) != nil else { return false }
-        defer { try? FileManager.default.removeItem(at: file) }
-        return gtkhost_print_pdf(file.path, title.isEmpty ? URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent : title,
-                                 job.pointee.save_pdf)
+    var page = machine_page_setup()
+    gtkhost_page_defaults(&page)         // the locale's paper, as macOS takes the default printer's
+    machine_set_page_defaults(&page)
+    linuxPageSetup = { gtkhost_page_setup(&$0) }
+    linuxPrintPanel = { job in
+        let named = withUnsafeBytes(of: job.pointee.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let title = named.isEmpty ? URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent : named
+        if job.pointee.save_pdf { // the job dialog's Save as PDF
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("bluebox-print-\(getpid())-\(UInt32.random(in: 0...UInt32.max)).pdf")
+            guard (try? ClassicPrint.pdf(job).write(to: file)) != nil else { return false }
+            defer { try? FileManager.default.removeItem(at: file) }
+            return gtkhost_print_pdf(file.path, title)
+        }
+        let (pages, size) = ClassicPrint.recordings(job)
+        defer { ClassicPrint.freeRecordings(pages) }
+        let raw: [UnsafeMutableRawPointer?] = pages.map { UnsafeMutableRawPointer($0) }
+        return raw.withUnsafeBufferPointer { b in
+            gtkhost_print_pages(b.baseAddress, Int32(pages.count), Double(size.width), Double(size.height), title,
+                                job.pointee.copies)
+        }
     }
+    installPrintHandlers()
     // Save points: the keys (Super-Alt-Ctrl-S and -R) and --keys savepoint
     // and restore steps, done by gtkSavePoint once the machine has stopped.
     if hibernateContext != nil {

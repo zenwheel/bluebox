@@ -61,9 +61,15 @@ Recommends: libpipewire-0.3-0t64,
             speech-dispatcher-espeak-ng,
 # the URW clones of the LaserWriter 35 fonts, for printing
             fonts-urw-base35,
+# opened when the Chooser's AirPrint device looks for printers (Avahi's
+# Bonjour), and what reaches their .local names
+            libavahi-compat-libdnssd1,
+            libnss-mdns,
             unar,
 Suggests: libvlc5,
           cups-client,
+# run for `bluebox airprint print FILE` to a printer that takes no PDF
+          poppler-utils,
 Description: classic Mac OS Toolbox environment
  Blue Box runs classic Macintosh applications (System 6 to Mac OS 9.2),
  68k and PowerPC, each as its own Linux application. It doesn't emulate a
@@ -74,7 +80,9 @@ Description: classic Mac OS Toolbox environment
  .
  Recommended: PipeWire for sound, FluidSynth and a General MIDI SoundFont
  for QuickTime's music and the MIDI Manager, speech-dispatcher for the
- Speech Manager's voices, the URW fonts for printing and unar for StuffIt,
+ Speech Manager's voices, the URW fonts for printing, Avahi's Bonjour
+ library and nss-mdns for AirPrint printers, and unar for StuffIt,
  Compact Pro, BinHex and the other archives. Suggested: libvlc for the
- QuickTime codecs Blue Box has none of its own for, and cups-client for
- the Chooser's host printers.
+ QuickTime codecs Blue Box has none of its own for, cups-client for the
+ Chooser's host printers and poppler-utils for raster AirPrint printing of
+ PDF files.

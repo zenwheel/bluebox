@@ -348,7 +348,17 @@ func usageText(linux: Bool = linuxBuild) -> String {
               IPP, as the Chooser's AirPrint device does, without setting up a queue.
               BLUEBOX_AIRPRINT_FAKE=FILE.json stands a list of printers in for Bonjour.
 
-        """, "")
+        """, """
+          bluebox airprint [info NAME | print NAME FILE.pdf]
+              The AirPrint printers the Chooser finds on the local network by Bonjour
+              (through Avahi: its daemon running and its Bonjour compatibility library,
+              libdns_sd.so.1, installed); info asks one what it can do (IPP
+              Get-Printer-Attributes); print sends it a PDF over IPP (raster pages for a
+              printer that takes no PDF, drawn by poppler's pdftoppm), as the Chooser's
+              AirPrint device does, without setting up a CUPS queue.
+              BLUEBOX_AIRPRINT_FAKE=FILE.json stands a list of printers in for Bonjour.
+
+        """)
     let sendScript = os("""
           bluebox send [--to PID|SIGNATURE] --script SOURCE
               Run an AppleScript on the host whose events go to the running classic
@@ -431,13 +441,10 @@ func usageText(linux: Bool = linuxBuild) -> String {
                     [appletalk local|lan|lan:IF|router:HOST[:PORT]|off|default]
 
         """)
-    let setPrinter = os("""
+    let setPrinter = """
                     [printer panel|pdf|host:NAME|airprint:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default]
 
-        """, """
-                    [printer panel|pdf|host:NAME|laserwriter:NAME@ZONE|imagewriter:PORT|lq-imagewriter:PORT|stylewriter:PORT|driver:FILE|default]
-
-        """)
+        """
     let setDebugger = os("""
                     [debugger menu|stop|off|default]
 
@@ -3153,7 +3160,11 @@ func ppdCommand(_ args: [String]) {
 /// `bluebox airprint`: what the Chooser's AirPrint device sees, for
 /// checking a printer by hand.
 func airprintCommand(_ args: [String]) {
-    guard let d = AirPrint.systemDiscovery(network: true) else { fail("Bonjour is not available here") }
+    guard let d = AirPrint.systemDiscovery(network: true) else {
+        fail(linuxBuild ? "Bonjour is not available here: AirPrint printers are found through Avahi's Bonjour "
+             + "compatibility library, libdns_sd.so.1 (Debian and Ubuntu: libavahi-compat-libdnssd1), not installed"
+             : "Bonjour is not available here")
+    }
     AirPrint.discovery = d
     if !d.isFake { AirPrint.configured = { configuredBonjourPrinters(lpstatV: lpstatDevices()) } }
     func find(_ name: String) -> NetworkPrinter {
@@ -3165,7 +3176,10 @@ func airprintCommand(_ args: [String]) {
         _ = d.printers()
         if !d.isFake { Thread.sleep(forTimeInterval: 4) } // a few seconds for Bonjour's answers
         let list = AirPrint.listed()
-        if list.isEmpty { print("No AirPrint printers were found (those set up on this Mac are the Chooser's Printer device's).") }
+        if list.isEmpty {
+            print("No AirPrint printers were found (those set up on this \(linuxBuild ? "computer, CUPS's queues," : "Mac") "
+                  + "are the Chooser's Printer device's).")
+        }
         for p in list {
             print("\(p.name)\n    \(p.uri)\n    \(p.make)\(p.location.isEmpty ? "" : ", " + p.location)"
                   + "\(p.color ? ", colour" : "")\(p.duplex ? ", two-sided" : "")")
@@ -3181,12 +3195,7 @@ func airprintCommand(_ args: [String]) {
     case "print" where args.count == 3:
         let p = find(args[1])
         guard let pdf = FileManager.default.contents(atPath: args[2]) else { fail("could not read \(args[2])") }
-        #if canImport(CoreGraphics)
-        let size = CGPDFDocument(CGDataProvider(data: pdf as CFData)!)?.page(at: 1)?.getBoxRect(.mediaBox).size
-            ?? CGSize(width: 612, height: 792)
-        #else
-        let size = CGSize(width: 612, height: 792)
-        #endif
+        let size = Raster.pageSize(pdf: pdf) ?? CGSize(width: 612, height: 792)
         do {
             let id = try AirPrint.print(pdf: pdf, to: p, title: (args[2] as NSString).lastPathComponent, copies: 1,
                                         options: "", paper: size)

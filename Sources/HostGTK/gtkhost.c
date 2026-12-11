@@ -23,6 +23,7 @@
 #include <gtk/gtk.h>
 #include <gtk/gtkunixprint.h>
 #include <limits.h>
+#include <locale.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -883,7 +884,7 @@ typedef struct {
     guint idle;
     /* A printed job's PDF (gtkhost_print_pdf). */
     const char *pdf, *pdf_title;
-    bool save_pdf, printed;
+    bool printed;
 } host_request;
 
 static void request_wait(host_request *r, GSourceFunc show)
@@ -1619,13 +1620,23 @@ static bool file_handler(const machine_file_request *rq, char *path, size_t size
     return ok;
 }
 
+/* The session's page setup and print settings (the main loop's): Page
+ * Setup's choice and the print dialog's last, each dialog starting from
+ * them as macOS's start from the session's NSPrintInfo. */
+static GtkPageSetup *session_setup;
+static GtkPrintSettings *session_settings;
+
 /* ---- The print panel ----
  *
- * A job the Chooser sent nowhere itself (no printer chosen there, or the
- * job dialog's Save as PDF): its PDF printed on the printer GTK's print
- * dialog chooses (CUPS's queues, or GTK's Print to File), or saved where
- * GTK's save dialog says.  Asked for on the emulator's thread, which waits
- * as it does for an alert. */
+ * A job the Chooser sent nowhere itself (no printer chosen there): GTK's
+ * print dialog (GtkPrintOperation's, not GtkPrintDialog, which wants the
+ * desktop portal), with CUPS's queues and Print to File, its pages played
+ * back from the recordings the Swift side made of them, so GTK does what
+ * its dialog offers (the pages chosen, copies, collating, reverse order,
+ * pages a sheet, scale, PDF, PostScript or SVG for a file) as AppKit does
+ * for macOS's panel.  The job dialog's Save as PDF: the PDF saved where
+ * GTK's save dialog says.  Both asked for on the emulator's thread, which
+ * waits as it does for an alert. */
 
 static void pdf_saved(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -1647,71 +1658,238 @@ static void pdf_saved(GObject *source, GAsyncResult *result, gpointer data)
     request_done(r);
 }
 
-static void pdf_sent(GtkPrintJob *job, gpointer data, const GError *e)
+static gboolean show_save_pdf(gpointer data)
 {
     host_request *r = data;
-    r->printed = !e;
-    if (e)
-        fprintf(stderr, "bluebox: not printed: %s\n", e->message);
-    g_object_unref(job);
-    request_done(r);
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_modal(d, true);
+    gtk_file_dialog_set_title(d, "Save as PDF");
+    char *name = g_strconcat(r->pdf_title && *r->pdf_title ? r->pdf_title : "Untitled", ".pdf", NULL);
+    gtk_file_dialog_set_initial_name(d, name);
+    g_free(name);
+    gtk_file_dialog_save(d, host_parent(), NULL, pdf_saved, r);
+    return G_SOURCE_REMOVE;
 }
 
-/* GTK's own print dialog (GtkPrintUnixDialog, not GtkPrintDialog, which
- * wants the desktop portal), then the PDF sent as it is to the printer
- * chosen: a CUPS queue, or GTK's Print to File. */
-static void print_answered(GtkWidget *dialog, int response, gpointer data)
+bool gtkhost_print_pdf(const char *pdf, const char *title)
 {
-    host_request *r = data;
-    GtkPrintUnixDialog *d = GTK_PRINT_UNIX_DIALOG(dialog);
-    GtkPrinter *printer = response == GTK_RESPONSE_OK ? gtk_print_unix_dialog_get_selected_printer(d) : NULL;
-    GtkPrintJob *job = NULL;
-    if (printer) {
-        job = gtk_print_job_new(r->pdf_title && *r->pdf_title ? r->pdf_title : "Blue Box", printer,
-                                gtk_print_unix_dialog_get_settings(d), gtk_print_unix_dialog_get_page_setup(d));
+    host_request r = {.pdf = pdf, .pdf_title = title};
+    request_wait(&r, show_save_pdf);
+    return r.printed;
+}
+
+typedef struct {
+    host_request r;
+    void *const *pages;      /* cairo_surface_t *, recordings */
+    int npages, copies;
+    double width, height;    /* the sheet, in points */
+} print_request;
+
+static GtkPageSetup *page_for(const machine_page_setup *ps);
+
+static void print_draw_page(GtkPrintOperation *op, GtkPrintContext *context, int n, gpointer data)
+{
+    (void)op;
+    print_request *p = data;
+    if (n < 0 || n >= p->npages)
+        return;
+    cairo_t *cr = gtk_print_context_get_cairo_context(context);
+    cairo_set_source_surface(cr, (cairo_surface_t *)p->pages[n], 0, 0);
+    cairo_paint(cr);
+}
+
+static void print_done(GtkPrintOperation *op, GtkPrintOperationResult result, gpointer data)
+{
+    print_request *p = data;
+    if (result == GTK_PRINT_OPERATION_RESULT_ERROR) {
         GError *e = NULL;
-        if (!gtk_print_job_set_source_file(job, r->pdf, &e)) {
-            fprintf(stderr, "bluebox: not printed: %s\n", e ? e->message : "no job");
-            g_clear_error(&e);
-            g_clear_object(&job);
-        }
+        gtk_print_operation_get_error(op, &e);
+        fprintf(stderr, "bluebox: not printed: %s\n", e ? e->message : "the print dialog failed");
+        g_clear_error(&e);
     }
-    gtk_window_destroy(GTK_WINDOW(dialog));
-    if (job)
-        gtk_print_job_send(job, pdf_sent, r, NULL);
-    else
-        request_done(r);
+    p->r.printed = result == GTK_PRINT_OPERATION_RESULT_APPLY;
+    if (p->r.printed) { /* the next print dialog starts from this one's choices */
+        GtkPrintSettings *kept = gtk_print_settings_copy(gtk_print_operation_get_print_settings(op));
+        gtk_print_settings_set_n_copies(kept, 1); /* copies are the job's, each time */
+        g_clear_object(&session_settings);
+        session_settings = kept;
+    }
+    g_object_unref(op);
+    request_done(&p->r);
 }
 
 static gboolean show_print(gpointer data)
 {
-    host_request *r = data;
-    GtkWindow *parent = host_parent();
-    if (r->save_pdf) {
-        GtkFileDialog *d = gtk_file_dialog_new();
-        gtk_file_dialog_set_modal(d, true);
-        gtk_file_dialog_set_title(d, "Save as PDF");
-        char *name = g_strconcat(r->pdf_title && *r->pdf_title ? r->pdf_title : "Untitled", ".pdf", NULL);
-        gtk_file_dialog_set_initial_name(d, name);
-        g_free(name);
-        gtk_file_dialog_save(d, parent, NULL, pdf_saved, r);
-        return G_SOURCE_REMOVE;
+    print_request *p = data;
+    GtkPrintOperation *op = gtk_print_operation_new();
+    gtk_print_operation_set_job_name(op, p->r.pdf_title && *p->r.pdf_title ? p->r.pdf_title : "Blue Box");
+    gtk_print_operation_set_n_pages(op, p->npages);
+    /* The pages are laid out already, on the sheet Page Setup gave them:
+     * that paper (GTK's own of that size, so the printer is asked for it by
+     * name), the whole sheet theirs, in points. */
+    machine_page_setup sheet = {.paper_width = p->width, .paper_height = p->height, .right = p->width,
+                                .bottom = p->height, .landscape = p->width > p->height};
+    GtkPageSetup *setup = page_for(&sheet);
+    GtkPaperSize *paper = gtk_page_setup_get_paper_size(setup);
+    double w = sheet.landscape ? p->height : p->width, h = sheet.landscape ? p->width : p->height;
+    if (fabs(gtk_paper_size_get_width(paper, GTK_UNIT_POINTS) - w) >= 1
+        || fabs(gtk_paper_size_get_height(paper, GTK_UNIT_POINTS) - h) >= 1) {
+        GtkPaperSize *custom = gtk_paper_size_new_custom("bluebox-sheet", "Blue Box", w, h, GTK_UNIT_POINTS);
+        gtk_page_setup_set_paper_size(setup, custom);
+        gtk_paper_size_free(custom);
     }
-    GtkWidget *d = gtk_print_unix_dialog_new("Print", parent);
+    gtk_print_operation_set_default_page_setup(op, setup);
+    g_object_unref(setup);
+    gtk_print_operation_set_use_full_page(op, true);
+    gtk_print_operation_set_unit(op, GTK_UNIT_POINTS);
+    GtkPrintSettings *settings = session_settings ? gtk_print_settings_copy(session_settings) : gtk_print_settings_new();
+    gtk_print_settings_set_n_copies(settings, p->copies > 1 ? p->copies : 1);
+    gtk_print_settings_set_print_pages(settings, GTK_PRINT_PAGES_ALL);
+    gtk_print_operation_set_print_settings(op, settings);
+    g_object_unref(settings);
+    gtk_print_operation_set_allow_async(op, true);
+    g_signal_connect(op, "draw-page", G_CALLBACK(print_draw_page), p);
+    g_signal_connect(op, "done", G_CALLBACK(print_done), p);
+    /* Asynchronous, with a dialog: always in progress here, done comes when
+     * the dialog is cancelled or the pages are sent. */
+    gtk_print_operation_run(op, GTK_PRINT_OPERATION_ACTION_PRINT_DIALOG, host_parent(), NULL);
+    return G_SOURCE_REMOVE;
+}
+
+bool gtkhost_print_pages(void *const *pages, int npages, double width, double height, const char *title, int copies)
+{
+    print_request p = {.r = {.pdf_title = title}, .pages = pages, .npages = npages, .copies = copies,
+                       .width = width, .height = height};
+    request_wait(&p.r, show_print);
+    return p.r.printed;
+}
+
+/* ---- Page Setup ----
+ *
+ * GTK's page setup dialog standing for the macOS host's page layout panel:
+ * the paper (a printer's own sizes when one is chosen in it), the
+ * orientation and the scale's absence alike.  Its choice is the session's
+ * (the main loop's alone), which the print dialog starts from, as
+ * NSPageLayout's is NSPrintInfo's. */
+
+static GtkPageSetup *session_page(void)
+{
+    if (!session_setup)
+        session_setup = gtk_page_setup_new(); /* the locale's paper (LC_PAPER) */
+    return session_setup;
+}
+
+/* A page setup in points, as print.c takes it: the paper as oriented, the
+ * imageable rectangle within it from the top left. */
+static void page_of(GtkPageSetup *s, machine_page_setup *ps)
+{
+    ps->paper_width = gtk_page_setup_get_paper_width(s, GTK_UNIT_POINTS);
+    ps->paper_height = gtk_page_setup_get_paper_height(s, GTK_UNIT_POINTS);
+    ps->left = gtk_page_setup_get_left_margin(s, GTK_UNIT_POINTS);
+    ps->top = gtk_page_setup_get_top_margin(s, GTK_UNIT_POINTS);
+    ps->right = ps->paper_width - gtk_page_setup_get_right_margin(s, GTK_UNIT_POINTS);
+    ps->bottom = ps->paper_height - gtk_page_setup_get_bottom_margin(s, GTK_UNIT_POINTS);
+    GtkPageOrientation o = gtk_page_setup_get_orientation(s);
+    ps->landscape = o == GTK_PAGE_ORIENTATION_LANDSCAPE || o == GTK_PAGE_ORIENTATION_REVERSE_LANDSCAPE;
+}
+
+void gtkhost_page_defaults(machine_page_setup *ps)
+{
+    setlocale(LC_PAPER, ""); /* as gtk_init sets it, should this come first */
+    GtkPageSetup *s = gtk_page_setup_new();
+    page_of(s, ps);
+    g_object_unref(s);
+}
+
+/* The session's page, with the record's paper and orientation when GTK
+ * knows that paper (within a point). */
+static GtkPageSetup *page_for(const machine_page_setup *ps)
+{
+    GtkPageSetup *s = gtk_page_setup_copy(session_page());
+    double w = ps->paper_width < ps->paper_height ? ps->paper_width : ps->paper_height;
+    double h = ps->paper_width < ps->paper_height ? ps->paper_height : ps->paper_width;
+    GtkPaperSize *cur = gtk_page_setup_get_paper_size(s);
+    bool same = fabs(gtk_paper_size_get_width(cur, GTK_UNIT_POINTS) - w) < 1
+        && fabs(gtk_paper_size_get_height(cur, GTK_UNIT_POINTS) - h) < 1;
+    if (!same) {
+        GList *sizes = gtk_paper_size_get_paper_sizes(false);
+        for (GList *l = sizes; l; l = l->next) {
+            GtkPaperSize *p = l->data;
+            if (fabs(gtk_paper_size_get_width(p, GTK_UNIT_POINTS) - w) < 1
+                && fabs(gtk_paper_size_get_height(p, GTK_UNIT_POINTS) - h) < 1) {
+                gtk_page_setup_set_paper_size_and_default_margins(s, p);
+                break;
+            }
+        }
+        g_list_free_full(sizes, (GDestroyNotify)gtk_paper_size_free);
+    }
+    gtk_page_setup_set_orientation(s, ps->landscape ? GTK_PAGE_ORIENTATION_LANDSCAPE : GTK_PAGE_ORIENTATION_PORTRAIT);
+    return s;
+}
+
+typedef struct {
+    host_request r;
+    machine_page_setup *ps;
+    bool ok;
+} page_request;
+
+static void page_answered(GtkWidget *dialog, int response, gpointer data)
+{
+    page_request *p = data;
+    if (response == GTK_RESPONSE_OK) {
+        GtkPageSetup *s = gtk_page_setup_unix_dialog_get_page_setup(GTK_PAGE_SETUP_UNIX_DIALOG(dialog));
+        GtkPageSetup *kept = gtk_page_setup_copy(s);
+        g_clear_object(&session_setup);
+        session_setup = kept;
+        page_of(session_setup, p->ps);
+        p->ok = true;
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+    request_done(&p->r);
+}
+
+/* The dialog's check buttons, depth first (its orientation radios are its
+ * only ones). */
+static int check_buttons(GtkWidget *w, GtkCheckButton **out, int n, int max)
+{
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+        if (GTK_IS_CHECK_BUTTON(c) && n < max)
+            out[n++] = GTK_CHECK_BUTTON(c);
+        n = check_buttons(c, out, n, max);
+    }
+    return n;
+}
+
+static gboolean show_page_setup(gpointer data)
+{
+    page_request *p = data;
+    GtkWidget *d = gtk_page_setup_unix_dialog_new("Page Setup", host_parent());
     gtk_window_set_modal(GTK_WINDOW(d), true);
-    /* The pages are laid out already: no number-up, reversing or scaling. */
-    gtk_print_unix_dialog_set_manual_capabilities(GTK_PRINT_UNIX_DIALOG(d), 0);
-    gtk_print_unix_dialog_set_embed_page_setup(GTK_PRINT_UNIX_DIALOG(d), false);
-    g_signal_connect(d, "response", G_CALLBACK(print_answered), r);
+    /* GTK 4.14's dialog comes with three of its four orientation radios on
+     * (its .ui sets them before their group), so setting the page's
+     * orientation changes nothing and Portrait is always what it says: all
+     * off first, then the page's on. */
+    GtkCheckButton *radios[8];
+    int nradios = check_buttons(d, radios, 0, 8), on = 0;
+    for (int i = 0; i < nradios; i++)
+        on += gtk_check_button_get_active(radios[i]);
+    for (int i = 0; on > 1 && i < nradios; i++)
+        gtk_check_button_set_active(radios[i], false);
+    GtkPageSetup *s = page_for(p->ps);
+    gtk_page_setup_unix_dialog_set_page_setup(GTK_PAGE_SETUP_UNIX_DIALOG(d), s);
+    g_object_unref(s);
+    if (session_settings)
+        gtk_page_setup_unix_dialog_set_print_settings(GTK_PAGE_SETUP_UNIX_DIALOG(d), session_settings);
+    g_signal_connect(d, "response", G_CALLBACK(page_answered), p);
     gtk_window_present(GTK_WINDOW(d));
     return G_SOURCE_REMOVE;
 }
 
-bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as)
+bool gtkhost_page_setup(machine_page_setup *ps)
 {
-    host_request r = {.pdf = pdf, .pdf_title = title, .save_pdf = save_as};
-    request_wait(&r, show_print);
-    return r.printed;
+    page_request p = {.ps = ps};
+    request_wait(&p.r, show_page_setup);
+    return p.ok;
 }
 
 /* ---- Frames, quitting ---- */
@@ -3347,11 +3525,22 @@ int gtkhost_adb_key(int evdev)
     (void)evdev;
     return -1;
 }
-bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as)
+bool gtkhost_print_pdf(const char *pdf, const char *title)
 {
-    (void)pdf, (void)title, (void)save_as;
+    (void)pdf, (void)title;
     return false;
 }
+bool gtkhost_print_pages(void *const *pages, int npages, double width, double height, const char *title, int copies)
+{
+    (void)pages, (void)npages, (void)width, (void)height, (void)title, (void)copies;
+    return false;
+}
+bool gtkhost_page_setup(machine_page_setup *ps)
+{
+    (void)ps;
+    return false;
+}
+void gtkhost_page_defaults(machine_page_setup *ps) { (void)ps; }
 int gtkhost_monitors(int *rects, int max)
 {
     (void)rects, (void)max;

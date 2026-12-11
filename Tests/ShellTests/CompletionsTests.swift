@@ -13,8 +13,8 @@ import Testing
         let both: Set = ["run", "pretranslate", "resume", "snapshots", "hibernate-diff", "fingerprint", "screensaver",
                          "import", "send", "quit-all", "apps", "set", "compat-matrix", "report", "chooser", "appletalk",
                          "ppd", "rsrc", "inspect", "exports", "themes", "fonts", "movie-speed", "install", "completions", "shell",
-                         "extensions", "startup", "locations", "browser"]
-        return linux ? both : both.union(["airprint", "sdef", "export", "install-tools"])
+                         "extensions", "startup", "locations", "browser", "airprint"]
+        return linux ? both : both.union(["sdef", "export", "install-tools"])
     }
 
     /// The commands the help gives an entry ("  bluebox NAME ...").
@@ -57,8 +57,7 @@ import Testing
     /// leaves them out of set --list; "default" still unsets one a macOS
     /// home stored.  macOS takes them all.
     @Test func linuxRefusesMacOSsOwnSettings() {
-        let macOnly = [("camera", "on"), ("highlight", "host"), ("appletalk", "bridge:eth0"),
-                       ("printer", "airprint:Office"), ("scale", "1.5")]
+        let macOnly = [("camera", "on"), ("highlight", "host"), ("appletalk", "bridge:eth0"), ("scale", "1.5")]
         for (name, value) in macOnly {
             var s = AppSettings()
             do {
@@ -74,6 +73,7 @@ import Testing
         // What Linux has of the same settings.
         var s = AppSettings()
         for (name, value) in [("highlight", "#336699"), ("appletalk", "lan:eth0"), ("printer", "host:Office"),
+                              ("printer", "airprint:Office"),
                               ("appearance", "platinum"), ("appearance", "native"), ("debugger", "stop"), ("scale", "2")] {
             #expect(throws: Never.self, "\(name) \(value)") { try applySetting(name, value, to: &s, linux: true) }
         }
@@ -81,8 +81,8 @@ import Testing
             #expect(!error.message.contains("camera") && error.message.contains("depth"))
         }
         let list = settingListText(linux: true)
-        #expect(!list.contains("camera") && !list.contains("bridge:")
-                && !list.contains("airprint:") && !list.contains("1.5"))
+        #expect(!list.contains("camera") && !list.contains("bridge:") && list.contains("airprint:NAME")
+                && !list.contains("1.5"))
         #expect(list.contains("native|") && list.contains("\ndebugger menu|stop|off|default"))
         #expect(list.contains("\nhighlight VALUE|default\n") && list.hasPrefix("depth 1|2|4|8|16|32|default\n"))
         let mac = settingListText(linux: false)
@@ -112,7 +112,7 @@ import Testing
     @Test func linuxScriptsLeaveOutMacOS() throws {
         for shell in ["bash", "zsh", "fish"] {
             let script = try #require(completionScript(shell, linux: true))
-            for name in ["sdef", "airprint", "--background", "--camera", "avspeech", "bridge:"] {
+            for name in ["sdef", "--background", "--camera", "avspeech", "bridge:"] {
                 #expect(!script.contains(name), "\(shell) has \(name)")
             }
         }

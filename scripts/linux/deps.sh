@@ -79,7 +79,10 @@ speech='
 # the URW clones of the LaserWriter's 35 fonts (Helvetica is Nimbus Sans),
 # libcups sends jobs to the host's printers.  The tests also want a CUPS
 # server (a queue that writes a file, never a printer) and poppler's
-# pdftotext and pdfinfo, to read the PDFs back.
+# pdftotext and pdfinfo, to read the PDFs back; pdftoppm draws a PDF's
+# raster pages for `bluebox airprint print`.  Avahi's Bonjour compatibility
+# library is the AirPrint device's Bonjour (AirPrint.swift opens it at run
+# time; with no Avahi daemon, as in a container, it finds nothing).
 print='
 	libcairo2-dev
 	libcups2-dev
@@ -87,6 +90,7 @@ print='
 	fonts-urw-base35
 	cups
 	poppler-utils
+	libavahi-compat-libdnssd1
 '
 
 # Music and MIDI (linuxmidi): FluidSynth, which HostSound opens at run time

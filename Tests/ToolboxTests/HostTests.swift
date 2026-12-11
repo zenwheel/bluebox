@@ -553,6 +553,26 @@ extension BlueBox {
             tb_CloseDialog(d)
         }
 
+        /// Text in the Symbol font prints as its own characters: the Greek
+        /// letters and signs at the bytes the Symbol encoding gives them, as
+        /// glyphs and as the PDF's text (Linux's Standard Symbols PS is
+        /// found by those characters, not by the Mac's bytes).
+        @Test func symbolTextIsGreek() throws {
+            launchTestApp()
+            _ = initToolbox()
+            printPage {
+                tb_TextFont(23)                                     // Symbol
+                tb_TextSize(24)
+                tb_MoveTo(72, 100)
+                let p = tb_NewPtr(8, false, true)
+                for (i, b) in [5, 0x61, 0x62, 0x67, 0x44, 0xA5].enumerated() { wr8(p + UInt32(i), UInt8(b)) }
+                tb_DrawString(p)                                    // "abgD" and 0xA5
+            }
+            let doc = try #require(PrintedPDF(data: Self.pdf))
+            let text = try #require(doc.text(0))
+            #expect(text.contains("αβγΔ∞"), "\(text)")
+        }
+
         @Test func pageSetupChangesThePrintRecord() {
             launchTestApp()
             machine_set_print_handlers(nil, { ps, _ in

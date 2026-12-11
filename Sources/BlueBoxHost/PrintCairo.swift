@@ -45,6 +45,32 @@ public enum ClassicPrint {
         return sink.data
     }
 
+    /// The pages as cairo recording surfaces (`cairo_surface_t *`, one a
+    /// page, in points from the sheet's top left), for GTK's print dialog to
+    /// play back into whatever it prints or saves (GtkPrintOperation: its
+    /// pages, copies, pages a sheet, scale and file formats), and the
+    /// sheet's size.  freeRecordings releases them.
+    public static func recordings(_ job: UnsafePointer<machine_print_job>) -> (pages: [OpaquePointer], size: CGSize) {
+        let j = job.pointee
+        let (size, sx, sy) = pageSize(j)
+        let fonts = Fonts()
+        let spaces = Spaces(profile: "")
+        var extents = cairo_rectangle_t(x: 0, y: 0, width: Double(size.width), height: Double(size.height))
+        var out: [OpaquePointer] = []
+        for p in 0..<Int(j.npages) {
+            guard let surface = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, &extents) else { break }
+            let ctx = cairo_create(surface)!
+            drawPage(j, p, in: ctx, size: size, sx: sx, sy: sy, fonts: fonts, spaces: spaces)
+            cairo_destroy(ctx)
+            out.append(surface)
+        }
+        return (out, size)   // the fonts' faces live on in the surfaces that use them
+    }
+
+    public static func freeRecordings(_ pages: [OpaquePointer]) {
+        for p in pages { cairo_surface_destroy(p) }
+    }
+
     /// The pages drawn on white at dpi dots an inch, for printers that
     /// take raster rather than PDF (AirPrint.swift's Raster): each page's
     /// size in points, its size in dots and its pixels, rows top first,
@@ -472,9 +498,66 @@ public enum ClassicPrint {
         }
     }
 
+    /// A run in the Symbol font: its characters (Greek, signs) as the PDF's
+    /// text, its glyphs those the font has for them, or where it has them
+    /// only by the Symbol encoding's bytes (Standard Symbols PS, whose cmap
+    /// is a symbol font's), the glyphs at those bytes.
+    static func symbolRun(_ s: String, bytes: UnsafeBufferPointer<UInt8>, outlined: Bool, size: Double, width: Double,
+                          color c: machine_print_color, in ctx: OpaquePointer, spaces: Spaces) {
+        guard let font = cairo_get_scaled_font(ctx) else { return }
+        func glyphs(_ text: String) -> ([cairo_glyph_t], [cairo_text_cluster_t], cairo_text_cluster_flags_t)? {
+            var g: UnsafeMutablePointer<cairo_glyph_t>?
+            var ng: Int32 = 0
+            var cl: UnsafeMutablePointer<cairo_text_cluster_t>?
+            var nc: Int32 = 0
+            var flags = cairo_text_cluster_flags_t(0)
+            let utf8 = Array(text.utf8)
+            let status = utf8.withUnsafeBufferPointer { u in
+                u.withMemoryRebound(to: CChar.self) { u8 in
+                    cairo_scaled_font_text_to_glyphs(font, 0, 0, u8.baseAddress, Int32(u8.count), &g, &ng, &cl, &nc, &flags)
+                }
+            }
+            defer {
+                cairo_glyph_free(g)
+                cairo_text_cluster_free(cl)
+            }
+            guard status == CAIRO_STATUS_SUCCESS, let g else { return nil }
+            return (Array(UnsafeBufferPointer(start: g, count: Int(ng))),
+                    cl.map { Array(UnsafeBufferPointer(start: $0, count: Int(nc))) } ?? [], flags)
+        }
+        guard let (found, clusters, flags) = glyphs(s) else { return }
+        var run = found
+        if run.contains(where: { $0.index == 0 }) {
+            // the bytes as Latin-1 characters, which fontconfig finds a
+            // symbol cmap's glyphs by (0xF020 to 0xF0FF)
+            let latin1 = String(String.UnicodeScalarView(bytes.map { Unicode.Scalar($0 == 0x0D ? 0x20 : $0) }))
+            if let (byByte, _, _) = glyphs(latin1), byByte.count == run.count { run = byByte }
+        }
+        var ext = cairo_text_extents_t()
+        cairo_glyph_extents(ctx, run, Int32(run.count), &ext)
+        let sx = ext.x_advance > 0 && width > 0 ? width / ext.x_advance : 1
+        cairo_scale(ctx, sx, 1)
+        let utf8 = Array(s.utf8).map { CChar(bitPattern: $0) }
+        if outlined { // as the other fonts' Outline: the text all but unseen, its outlines stroked
+            cairo_set_source_rgba(ctx, 0, 0, 0, 0.005)
+            cairo_show_text_glyphs(ctx, utf8, Int32(utf8.count), run, Int32(run.count), clusters, Int32(clusters.count), flags)
+            cairo_new_path(ctx)
+            cairo_glyph_path(ctx, run, Int32(run.count))
+            spaces.set(c, in: ctx)
+            cairo_set_line_width(ctx, size * 0.03)
+            cairo_stroke(ctx)
+        } else {
+            spaces.set(c, in: ctx)
+            cairo_show_text_glyphs(ctx, utf8, Int32(utf8.count), run, Int32(run.count), clusters, Int32(clusters.count), flags)
+        }
+    }
+
     static func text(_ op: machine_print_op, in ctx: OpaquePointer, fonts: Fonts, spaces: Spaces) {
         guard op.len > 0, let raw = op.text else { return }
-        let s = macRomanText(UnsafeBufferPointer(start: raw, count: Int(op.len))).replacingOccurrences(of: "\r", with: " ")
+        let bytes = UnsafeBufferPointer(start: raw, count: Int(op.len))
+        let fontName = withUnsafeBytes(of: op.font_name) { raw in macRomanText(raw.prefix { $0 != 0 }) }
+        let symbol = isSymbolFont(id: op.font_id, name: fontName)
+        let s = (symbol ? symbolText(bytes) : macRomanText(bytes)).replacingOccurrences(of: "\r", with: " ")
         var o = op
         var c = machine_print_color()
         machine_print_ink(&o, &c)   // the foreground, or for srcBic the background
@@ -502,6 +585,11 @@ public enum ClassicPrint {
             } else {
                 cairo_fill(ctx)
             }
+        } else if let face = fonts.face(op), symbol {
+            cairo_set_font_face(ctx, face)
+            cairo_set_font_size(ctx, size)
+            symbolRun(s, bytes: bytes, outlined: outlined, size: size, width: Double(op.width), color: c,
+                      in: ctx, spaces: spaces)
         } else if let face = fonts.face(op) {
             cairo_set_font_face(ctx, face)
             cairo_set_font_size(ctx, size)

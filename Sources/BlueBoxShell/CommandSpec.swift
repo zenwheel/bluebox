@@ -43,7 +43,7 @@ struct CommandSpec {
 
 /// The commands of this system's bluebox (linux: Linux's), as blueboxMain
 /// dispatches them, less those not for people (bpf-helper, make-iconset,
-/// complete-words) and airprint on Linux (built, but no Bonjour there).
+/// complete-words).
 func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
     let run = runOptionSpecs(linux: linux)
     let library = OptionSpec("--library", .folder)
@@ -107,10 +107,10 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
         CommandSpec("completions", words: ["bash", "zsh", "fish"]),
         CommandSpec("shell"),
         CommandSpec("browser", operands: .folder),
+        CommandSpec("airprint", words: ["info", "print"], operands: .file),
     ]
     if !linux {
         specs += [
-            CommandSpec("airprint", words: ["info", "print"], operands: .file),
             CommandSpec("sdef", options: [OptionSpec("--app", .text), OptionSpec("--launch")], operands: .program),
             CommandSpec("export", options: [
                 OptionSpec("--app", .text), OptionSpec("--to", .folder), OptionSpec("--name", .text),
@@ -185,8 +185,7 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
         ("keep-snapshots", ["default"]), ("keep-save-points", ["default"]),
         ("appletalk", appleTalkChoices(linux: linux) + ["default"]), ("appletalk-zone", ["default"]),
         ("modem-port", ["default"]), ("printer-port", ["default"]), ("print-folder", ["panel", "default"]),
-        ("printer", ["panel", "pdf", "host:"] + (linux ? [] : ["airprint:"])
-            + ["laserwriter:", "imagewriter:", "lq-imagewriter:", "stylewriter:", "driver:", "default"]),
+        ("printer", ["panel", "pdf", "host:", "airprint:", "laserwriter:", "imagewriter:", "lq-imagewriter:", "stylewriter:", "driver:", "default"]),
         ("print-driver", ["own", "blue-box", "default"]), ("user-name", ["default"]), ("appleshare", ["none", "default"]),
         ("display", ["rootless", "screen", "default"]), ("screen", ["display", "default"]), ("jit", onOff),
         ("debugger", ["menu", "stop", "off", "default"]),
