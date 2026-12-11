@@ -172,6 +172,8 @@ typedef struct {
     bool force;
     bool fill; /* stretched over its widget (fullscreen), not at the scale */
     GdkTexture *texture;
+    /* Over the view while the program is suspended: Resume and Hibernate. */
+    GtkWidget *panel, *hibernate;
 } mac_view;
 
 enum { MAX_MONITORS = 16 };
@@ -226,7 +228,20 @@ static struct {
     bool pointer_seen;
     GdkSurface *pointer_surface;
     double pointer_x, pointer_y;
+    /* Suspended by the person (the shell, the overlay): the machine held
+     * still, the windows inert (not the program's own Suspend events). */
+    bool held, can_hibernate;
+    char *held_why;
+    int host_key; /* the ADB code of a key the host took: its release is the host's too */
 } host;
+
+static gtkhost_ask_fn ask_fn;
+
+static void ask(int what)
+{
+    if (ask_fn)
+        ask_fn(what);
+}
 
 /* The view's own widget: its texture, scaled. */
 #define BB_TYPE_SCREEN (bb_screen_get_type())
@@ -448,6 +463,24 @@ static bool fullscreen_moved(GdkEvent *event)
     return surface != host.pointer_surface || fabs(x - host.pointer_x) + fabs(y - host.pointer_y) > 8;
 }
 
+/* Hibernate's and the debugger's keys, the host's always (as macOS's
+ * Control-Option-Command-H and -D): Super-Alt-Ctrl-H and -D. */
+static bool host_key(GdkEvent *event)
+{
+    GdkModifierType need = GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK;
+    GdkModifierType mods = gdk_event_get_modifier_state(event) & (need | GDK_SHIFT_MASK);
+    if (mods != need)
+        return false;
+    int adb = gtkhost_adb_key((int)gdk_key_event_get_keycode(event) - 8);
+    int what = adb == 4 ? GTKHOST_ASK_HIBERNATE : adb == 2 ? GTKHOST_ASK_DEBUGGER : -1; /* H, D */
+    if (what < 0 || (what == GTKHOST_ASK_DEBUGGER && !gtkhost_debugger_enabled()))
+        return false;
+    if (host.host_key != adb)
+        ask(what);
+    host.host_key = adb;
+    return true;
+}
+
 /* Every event of a view's window (taken before GTK's own handling, so the
  * menu bar's keys are the program's too). */
 static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
@@ -458,7 +491,11 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
     guint32 t = gdk_event_get_time(event);
     if (t)
         host.event_time = t;
-    switch (gdk_event_get_event_type(event)) {
+    /* Suspended: the pointer is GTK's alone (the overlay's buttons). */
+    GdkEventType type = gdk_event_get_event_type(event);
+    if (host.held && type != GDK_KEY_PRESS && type != GDK_KEY_RELEASE)
+        return false;
+    switch (type) {
     case GDK_MOTION_NOTIFY:
         if (host.release_pending)
             return false;
@@ -531,10 +568,18 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
         return true;
     }
     case GDK_KEY_PRESS:
-        key_event(event, true);
+        if (host_key(event))
+            return true;
+        if (!host.held)
+            key_event(event, true);
         return true;
     case GDK_KEY_RELEASE:
-        key_event(event, false);
+        if (host.host_key && gtkhost_adb_key((int)gdk_key_event_get_keycode(event) - 8) == host.host_key) {
+            host.host_key = 0;
+            return true;
+        }
+        if (!host.held)
+            key_event(event, false);
         return true;
     default:
         return false;
@@ -1145,9 +1190,12 @@ static void ask_quit(void)
 static gboolean on_close(GtkWindow *window, gpointer data)
 {
     (void)window, (void)data;
-    /* As a Mac's Quit: the program decides (and may ask to save). */
+    /* As a Mac's Quit: the program decides (and may ask to save); a
+     * suspended one is resumed first, so that it can. */
     if (host.quit_asked)
         host.done = true;
+    if (host.held)
+        ask(GTKHOST_ASK_RESUME);
     ask_quit();
     return true;
 }
@@ -1186,6 +1234,416 @@ static void view_window(mac_view *v, GtkWidget *win)
     set_cursor_on(v);
 }
 
+/* ---- Suspended: the windows greyed, Resume and Hibernate over them ---- */
+
+static void on_held_button(GtkButton *b, gpointer data)
+{
+    (void)b;
+    ask(GPOINTER_TO_INT(data));
+}
+
+/* The view under an overlay that holds the panel, hidden until suspended. */
+static GtkWidget *with_panel(mac_view *v)
+{
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), v->view);
+    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(panel, "osd");
+    gtk_widget_add_css_class(panel, "bb-held");
+    gtk_widget_set_halign(panel, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(panel, GTK_ALIGN_CENTER);
+    GtkWidget *label = gtk_label_new("Suspended");
+    gtk_widget_add_css_class(label, "heading");
+    gtk_box_append(GTK_BOX(panel), label);
+    GtkWidget *resume = gtk_button_new_with_label("Resume");
+    gtk_widget_set_tooltip_text(resume, "Go on where it was");
+    g_signal_connect(resume, "clicked", G_CALLBACK(on_held_button), GINT_TO_POINTER(GTKHOST_ASK_RESUME));
+    gtk_box_append(GTK_BOX(panel), resume);
+    v->hibernate = gtk_button_new_with_label("Hibernate");
+    g_signal_connect(v->hibernate, "clicked", G_CALLBACK(on_held_button), GINT_TO_POINTER(GTKHOST_ASK_HIBERNATE));
+    gtk_box_append(GTK_BOX(panel), v->hibernate);
+    gtk_widget_set_visible(panel, false);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), panel);
+    v->panel = panel;
+    return overlay;
+}
+
+/* The view as the program's state has it: greyed while suspended, the
+ * panel over it when the window has room for it (a palette is only greyed). */
+static void view_held(mac_view *v)
+{
+    if (!v->view)
+        return;
+    gtk_widget_set_opacity(v->view, host.held ? 0.45 : 1.0);
+    if (!v->panel)
+        return;
+    bool room = v->w * host.scale >= 160 && v->h * host.scale >= 130;
+    gtk_widget_set_visible(v->panel, host.held && room);
+    gtk_widget_set_sensitive(v->hibernate, host.can_hibernate);
+    gtk_widget_set_tooltip_text(v->hibernate, host.can_hibernate || !host.held_why
+                                                  ? "Save it to disk and quit; opening it again resumes it where it was"
+                                                  : host.held_why);
+}
+
+void gtkhost_show_suspended(bool on, bool can_hibernate, const char *why)
+{
+    host.held = on;
+    host.can_hibernate = can_hibernate;
+    g_free(host.held_why);
+    host.held_why = why && *why ? g_strdup(why) : NULL;
+    if (on) {
+        memset(host.keys_down, 0, sizeof host.keys_down);
+        machine_release_keys();
+    }
+    view_held(&host.screen);
+    if (host.windows) {
+        GHashTableIter it;
+        gpointer key, value;
+        g_hash_table_iter_init(&it, host.windows);
+        while (g_hash_table_iter_next(&it, &key, &value))
+            view_held(value);
+    }
+}
+
+/* ---- What the shell and the Swift side ask ---- */
+
+static gtkhost_timer_fn timer_fn;
+
+void gtkhost_set_timer(gtkhost_timer_fn fn) { timer_fn = fn; }
+void gtkhost_set_ask(gtkhost_ask_fn fn) { ask_fn = fn; }
+
+static gboolean host_timer(gpointer data)
+{
+    if (timer_fn)
+        timer_fn(GPOINTER_TO_INT(data));
+    return G_SOURCE_REMOVE;
+}
+
+void gtkhost_after(int ms, int token)
+{
+    if (ms <= 0)
+        g_idle_add(host_timer, GINT_TO_POINTER(token));
+    else
+        g_timeout_add((guint)ms, host_timer, GINT_TO_POINTER(token));
+}
+
+static void present_window(GtkWidget *win, const char *token)
+{
+    if (!win)
+        return;
+    /* The token lets the window take the focus: on Wayland it is
+     * xdg-activation's, on X11 a startup ID whose time the window manager
+     * weighs against the last input. */
+    if (token && *token)
+        gtk_window_set_startup_id(GTK_WINDOW(win), token);
+    gtk_window_unminimize(GTK_WINDOW(win));
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+void gtkhost_present(const char *token)
+{
+    if (!host.rootless) {
+        present_window(host.screen.win, token);
+        return;
+    }
+    if (!host.windows)
+        return;
+    /* Back to front, the front one last and given the focus. */
+    machine_window list[64];
+    int n = machine_windows(list, 64);
+    for (int i = n - 1; i >= 0; i--) {
+        mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(list[i].id));
+        if (v)
+            present_window(v->win, i == 0 ? token : NULL);
+    }
+}
+
+void gtkhost_message(const char *heading, const char *body)
+{
+    GtkAlertDialog *d = gtk_alert_dialog_new("%s", heading ? heading : "");
+    if (body && *body)
+        gtk_alert_dialog_set_detail(d, body);
+    gtk_alert_dialog_show(d, host_parent());
+    g_object_unref(d);
+}
+
+bool gtkhost_display_size(int *width, int *height)
+{
+    if (!gtkhost_available())
+        return false;
+    GListModel *monitors = gdk_display_get_monitors(gdk_display_get_default());
+    if (!monitors || g_list_model_get_n_items(monitors) == 0)
+        return false;
+    GdkMonitor *m = g_list_model_get_item(monitors, 0);
+    GdkRectangle r;
+    gdk_monitor_get_geometry(m, &r);
+    g_object_unref(m);
+    *width = r.width;
+    *height = r.height;
+    return r.width > 0 && r.height > 0;
+}
+
+/* ---- MacsBug's console ----
+ *
+ * The debugger is the machine's (macsbug.c): lines of text in, text out.
+ * This is a window over it, as macOS's (Debugger.swift): the output as it
+ * comes, a command line, the registers beside them, and buttons for what
+ * is typed most.  The machine tells of each stop, output and going on on
+ * its own thread; the window hears of them on the main loop. */
+
+static struct {
+    bool enabled, stopped;
+    char *title;
+    GtkWidget *win, *output, *registers, *entry, *status;
+    GPtrArray *history;
+    guint history_at;
+} dbg;
+
+typedef struct {
+    int event;
+    char *text;
+} dbg_event;
+
+static void dbg_append(const char *text)
+{
+    if (!dbg.output || !text || !*text)
+        return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(dbg.output));
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(b, &end);
+    char *valid = g_utf8_make_valid(text, -1);
+    gtk_text_buffer_insert(b, &end, valid, -1);
+    g_free(valid);
+    /* Kept to the last few hundred thousand characters. */
+    int count = gtk_text_buffer_get_char_count(b);
+    if (count > 400000) {
+        GtkTextIter start, cut;
+        gtk_text_buffer_get_start_iter(b, &start);
+        gtk_text_buffer_get_iter_at_offset(b, &cut, count - 300000);
+        gtk_text_buffer_delete(b, &start, &cut);
+    }
+    gtk_text_buffer_get_end_iter(b, &end);
+    GtkTextMark *mark = gtk_text_buffer_create_mark(b, NULL, &end, false);
+    gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(dbg.output), mark);
+    gtk_text_buffer_delete_mark(b, mark);
+}
+
+static void dbg_registers(void)
+{
+    if (!dbg.registers)
+        return;
+    char buf[8192];
+    machine_debug_registers(buf, sizeof buf);
+    char *valid = g_utf8_make_valid(buf, -1);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(dbg.registers)), valid, -1);
+    g_free(valid);
+}
+
+static void dbg_send(const char *line)
+{
+    if (*line) {
+        const char *last = dbg.history->len ? g_ptr_array_index(dbg.history, dbg.history->len - 1) : NULL;
+        if (!last || strcmp(last, line))
+            g_ptr_array_add(dbg.history, g_strdup(line));
+    }
+    dbg.history_at = dbg.history->len;
+    /* A command typed while the machine runs stops it first. */
+    if (!dbg.stopped)
+        machine_debug_break();
+    machine_debug_post(line);
+}
+
+static void dbg_entered(GtkEntry *e, gpointer data)
+{
+    (void)data;
+    /* Return on an empty line repeats the last command, as in MacsBug. */
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(e));
+    char *line = g_strdup(*text ? text : dbg.history->len ? g_ptr_array_index(dbg.history, dbg.history->len - 1) : "");
+    gtk_editable_set_text(GTK_EDITABLE(e), "");
+    if (*line)
+        dbg_send(line);
+    g_free(line);
+}
+
+/* Up and down walk the command history. */
+static gboolean dbg_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    (void)c, (void)keycode, (void)state, (void)data;
+    if (keyval == GDK_KEY_Up && dbg.history_at > 0) {
+        dbg.history_at--;
+    } else if (keyval == GDK_KEY_Down && dbg.history_at < dbg.history->len) {
+        dbg.history_at++;
+    } else {
+        return false;
+    }
+    const char *s = dbg.history_at < dbg.history->len ? g_ptr_array_index(dbg.history, dbg.history_at) : "";
+    gtk_editable_set_text(GTK_EDITABLE(dbg.entry), s);
+    gtk_editable_set_position(GTK_EDITABLE(dbg.entry), -1);
+    return true;
+}
+
+static void dbg_button(GtkButton *b, gpointer data)
+{
+    (void)b;
+    if (data)
+        dbg_send(data);
+    else if (!dbg.stopped)
+        machine_debug_break();
+}
+
+/* Closing it while stopped lets the machine go on; it is only hidden. */
+static gboolean dbg_close(GtkWindow *w, gpointer data)
+{
+    (void)data;
+    if (dbg.stopped)
+        dbg_send("g");
+    gtk_widget_set_visible(GTK_WIDGET(w), false);
+    return true;
+}
+
+static GtkWidget *dbg_text(GtkWidget **view)
+{
+    *view = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(*view), false);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(*view), true);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(*view), GTK_WRAP_CHAR);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(*view), 4);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(*view), 4);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), *view);
+    gtk_widget_set_vexpand(scroll, true);
+    gtk_widget_set_hexpand(scroll, true);
+    return scroll;
+}
+
+static void dbg_build(void)
+{
+    GtkWidget *win = gtk_window_new();
+    char *title = g_strdup_printf("MacsBug — %s", dbg.title ? dbg.title : host.title);
+    gtk_window_set_title(GTK_WINDOW(win), title);
+    g_free(title);
+    gtk_window_set_default_size(GTK_WINDOW(win), 960, 560);
+    g_signal_connect(win, "close-request", G_CALLBACK(dbg_close), NULL);
+    GtkWidget *bar = gtk_header_bar_new();
+    static const struct {
+        const char *label, *command, *tip;
+    } buttons[] = {
+        {"Go", "g", "g: go on"},
+        {"Step", "t", "t: step over calls and traps"},
+        {"Step Into", "s", "s: step into calls"},
+        {"Return", "mr", "mr: go till the routine returns"},
+        {"Break", NULL, "Stop the machine (Super-Alt-Ctrl-D)"},
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(buttons); i++) {
+        GtkWidget *b = gtk_button_new_with_label(buttons[i].label);
+        gtk_widget_set_tooltip_text(b, buttons[i].tip);
+        g_signal_connect(b, "clicked", G_CALLBACK(dbg_button), (gpointer)buttons[i].command);
+        gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), b);
+    }
+    gtk_window_set_titlebar(GTK_WINDOW(win), bar);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    dbg.status = gtk_label_new("Running");
+    gtk_label_set_xalign(GTK_LABEL(dbg.status), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(dbg.status), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_margin_start(dbg.status, 8);
+    gtk_widget_set_margin_top(dbg.status, 6);
+    gtk_box_append(GTK_BOX(box), dbg.status);
+    GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_paned_set_start_child(GTK_PANED(paned), dbg_text(&dbg.output));
+    GtkWidget *regs = dbg_text(&dbg.registers);
+    gtk_widget_set_size_request(regs, 330, -1);
+    gtk_paned_set_end_child(GTK_PANED(paned), regs);
+    gtk_paned_set_resize_end_child(GTK_PANED(paned), false);
+    gtk_widget_set_vexpand(paned, true);
+    gtk_box_append(GTK_BOX(box), paned);
+    dbg.entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(dbg.entry), "MacsBug command (help lists them)");
+    gtk_widget_add_css_class(dbg.entry, "monospace");
+    gtk_widget_set_margin_start(dbg.entry, 6);
+    gtk_widget_set_margin_end(dbg.entry, 6);
+    gtk_widget_set_margin_bottom(dbg.entry, 6);
+    g_signal_connect(dbg.entry, "activate", G_CALLBACK(dbg_entered), NULL);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(dbg_key), NULL);
+    gtk_widget_add_controller(dbg.entry, keys);
+    gtk_box_append(GTK_BOX(box), dbg.entry);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    dbg.win = win;
+    char *intro = g_strdup_printf("MacsBug for %s.  Type help for the commands; Super-Alt-Ctrl-D breaks in.\n",
+                                  dbg.title ? dbg.title : host.title);
+    dbg_append(intro);
+    g_free(intro);
+    dbg_registers();
+}
+
+static void dbg_show(void)
+{
+    if (!dbg.win)
+        dbg_build();
+    gtk_window_present(GTK_WINDOW(dbg.win));
+}
+
+static gboolean dbg_event_main(gpointer data)
+{
+    dbg_event *e = data;
+    switch (e->event) {
+    case MACHINE_DEBUG_STOP: {
+        dbg.stopped = true;
+        dbg_show();
+        char *s = g_strdup_printf("Stopped: %s", e->text);
+        gtk_label_set_text(GTK_LABEL(dbg.status), s);
+        g_free(s);
+        dbg_registers();
+        gtk_widget_grab_focus(dbg.entry);
+        break;
+    }
+    case MACHINE_DEBUG_OUTPUT:
+        dbg_append(e->text);
+        if (dbg.stopped)
+            dbg_registers();
+        break;
+    default:
+        dbg.stopped = false;
+        if (dbg.status)
+            gtk_label_set_text(GTK_LABEL(dbg.status), "Running");
+        break;
+    }
+    g_free(e->text);
+    g_free(e);
+    return G_SOURCE_REMOVE;
+}
+
+/* On the machine's thread: to the main loop. */
+static void dbg_event_fn(void *ctx, int event, const char *text)
+{
+    (void)ctx;
+    dbg_event *e = g_new0(dbg_event, 1);
+    e->event = event;
+    e->text = g_strdup(text ? text : "");
+    g_idle_add(dbg_event_main, e);
+}
+
+void gtkhost_debugger_enable(const char *title)
+{
+    dbg.enabled = true;
+    g_free(dbg.title);
+    dbg.title = g_strdup(title);
+    if (!dbg.history)
+        dbg.history = g_ptr_array_new_with_free_func(g_free);
+    machine_debug_attach(dbg_event_fn, NULL, true);
+}
+
+bool gtkhost_debugger_enabled(void) { return dbg.enabled; }
+
+void gtkhost_debugger_break(void)
+{
+    if (!dbg.enabled)
+        return;
+    dbg_show();
+    if (!dbg.stopped)
+        machine_debug_break();
+}
+
 /* ---- The screen in a window ---- */
 
 static gboolean screen_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
@@ -1215,10 +1673,16 @@ static void screen_open(void)
     gtk_window_set_title(GTK_WINDOW(win), host.title);
     gtk_window_set_resizable(GTK_WINDOW(win), false);
     v->view = bb_screen_new(v);
-    gtk_window_set_child(GTK_WINDOW(win), v->view);
+    gtk_window_set_child(GTK_WINDOW(win), with_panel(v));
     view_window(v, win);
     g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
     gtk_widget_add_tick_callback(v->view, screen_tick, NULL, NULL);
+    if (host.fullscreen) {
+        gtk_window_set_decorated(GTK_WINDOW(win), false);
+        gtk_window_fullscreen(GTK_WINDOW(win));
+        gtk_widget_set_cursor_from_name(v->view, "none");
+    }
+    view_held(v);
     gtk_window_present(GTK_WINDOW(win));
     gtk_widget_grab_focus(v->view);
 }
@@ -1337,11 +1801,12 @@ static mac_view *rootless_open(const machine_window *mw)
     v->bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(host.menubar));
     gtk_box_append(GTK_BOX(box), v->bar);
     v->view = bb_screen_new(v);
-    gtk_box_append(GTK_BOX(box), v->view);
+    gtk_box_append(GTK_BOX(box), with_panel(v));
     gtk_window_set_child(GTK_WINDOW(win), box);
     gtk_widget_insert_action_group(win, "mac", G_ACTION_GROUP(host.actions));
     view_window(v, win);
     g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+    view_held(v);
     return v;
 }
 
@@ -1789,6 +2254,7 @@ int gtkhost_run(const gtkhost_options *o)
     GtkCssProvider *css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(css, "window.bb-mac { background: none; }"
                                            "window.bb-mac menubar { background-color: @theme_bg_color; }"
+                                           ".bb-held { padding: 12px 16px; border-radius: 10px; }"
                                            "popover.bb-transient > contents { padding: 0; margin: 0;"
                                            " border-radius: 0; box-shadow: none; border: none; background: none; }");
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
@@ -1846,5 +2312,19 @@ int gtkhost_monitors(int *rects, int max)
     (void)rects, (void)max;
     return 0;
 }
+bool gtkhost_display_size(int *width, int *height)
+{
+    (void)width, (void)height;
+    return false;
+}
+void gtkhost_set_timer(gtkhost_timer_fn fn) { (void)fn; }
+void gtkhost_after(int ms, int token) { (void)ms, (void)token; }
+void gtkhost_set_ask(gtkhost_ask_fn fn) { (void)fn; }
+void gtkhost_present(const char *token) { (void)token; }
+void gtkhost_show_suspended(bool on, bool can_hibernate, const char *why) { (void)on, (void)can_hibernate, (void)why; }
+void gtkhost_message(const char *heading, const char *body) { (void)heading, (void)body; }
+void gtkhost_debugger_enable(const char *title) { (void)title; }
+bool gtkhost_debugger_enabled(void) { return false; }
+void gtkhost_debugger_break(void) {}
 
 #endif

@@ -56,6 +56,45 @@ int gtkhost_run(const gtkhost_options *options);
  * where its save dialog says (title, UTF-8, names it).  Whether it was. */
 bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as);
 
+/* The first display's size in pixels, opening it if need be; false without one. */
+bool gtkhost_display_size(int *width, int *height);
+
+/* Work for the Swift side on GTK's main loop: fn(token) there, ms from now
+ * (0: when the loop is next idle).  gtkhost_after may be called from any
+ * thread. */
+typedef void (*gtkhost_timer_fn)(int token);
+void gtkhost_set_timer(gtkhost_timer_fn fn);
+void gtkhost_after(int ms, int token);
+
+/* What the host's own controls ask of the Swift side (RunControlGTK.swift):
+ * the Resume and Hibernate buttons over a suspended program's windows,
+ * Hibernate's and the debugger's keys (Super-Alt-Ctrl-H and -D, as macOS's
+ * Control-Option-Command), and closing a suspended program's window
+ * (resume it, so it can quit). */
+enum { GTKHOST_ASK_RESUME, GTKHOST_ASK_HIBERNATE, GTKHOST_ASK_DEBUGGER };
+typedef void (*gtkhost_ask_fn)(int what);
+void gtkhost_set_ask(gtkhost_ask_fn fn);
+
+/* The program's windows to the front, focused with the window system's
+ * activation token the shell handed on (xdg-activation's, or an X11
+ * startup ID; NULL for none). */
+void gtkhost_present(const char *token);
+
+/* Suspended (the machine held still): its windows greyed and inert, with
+ * Resume and Hibernate over each that has room (Hibernate dimmed, why its
+ * tooltip, unless can_hibernate), or as they were. */
+void gtkhost_show_suspended(bool on, bool can_hibernate, const char *why);
+
+/* An alert over the program's windows (why a request was refused). */
+void gtkhost_message(const char *heading, const char *body);
+
+/* MacsBug's console (macsbug.c's commands, as macOS's Debugger.swift has
+ * it): attached to the machine, its key and the shell's request then
+ * work.  gtkhost_debugger_break shows it and stops the machine. */
+void gtkhost_debugger_enable(const char *title);
+bool gtkhost_debugger_enabled(void);
+void gtkhost_debugger_break(void);
+
 /* The Mac's ADB key code for a Linux input event code (evdev; GDK's and X11's
  * key codes are these plus 8), or -1.  For the tests. */
 int gtkhost_adb_key(int evdev);

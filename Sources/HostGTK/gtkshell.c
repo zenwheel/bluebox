@@ -21,7 +21,7 @@ static struct {
     GtkWidget *page_scroll;
     GtkWidget *page;          /* the page's GtkBox */
     GtkWidget *section;       /* the GtkListBox rows go in */
-    GtkWidget *header_buttons;
+    GtkWidget *header_buttons, *header;
     GtkWidget *status_bar, *status_label, *status_spinner, *status_clear;
     GSimpleActionGroup *actions;
     GHashTable *widgets;      /* the page's controls by id */
@@ -31,6 +31,18 @@ static struct {
     double scroll;
     bool building;            /* widgets being set up: their signals are not the person's */
     bool done;
+    bool hide_on_close;       /* the tray icon keeps the shell: closing hides the window */
+    GtkWidget *item_box;      /* the last page item's row: its buttons go at its end */
+    /* A sidebar row's menu: its items' ids by action number, where it was asked for. */
+    GtkWidget *menu, *side;
+    GMenu *menu_model, *menu_section;
+    GSimpleActionGroup *menu_actions;
+    GPtrArray *menu_ids;
+    double menu_x, menu_y;
+    bool menu_test; /* shown by a test, with no click to grab with */
+    /* The confirmation showing. */
+    GCancellable *confirm;
+    char *confirm_id;
 } sh;
 
 static bool emit(int event, const char *id, int index, const char *text)
@@ -280,7 +292,12 @@ void bbshell_sidebar_row(const char *id, const char *label, const char *tooltip,
     gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(l, true);
     gtk_box_append(GTK_BOX(box), l);
-    if (badge && *badge) {
+    if (badge && !strncmp(badge, "icon:", 5)) {
+        /* A state's icon (suspended, hibernated), its name after "icon:". */
+        GtkWidget *b = gtk_image_new_from_icon_name(badge + 5);
+        gtk_widget_add_css_class(b, "dim-label");
+        gtk_box_append(GTK_BOX(box), b);
+    } else if (badge && *badge) {
         GtkWidget *b = gtk_label_new(badge);
         gtk_widget_add_css_class(b, "bb-badge");
         gtk_box_append(GTK_BOX(box), b);
@@ -330,6 +347,8 @@ void bbshell_page_begin(const char *key)
     gtk_widget_set_margin_bottom(sh.page, 20);
     sh.section = NULL;
     sh.header_buttons = NULL;
+    sh.header = NULL;
+    sh.item_box = NULL;
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sh.page_scroll), sh.page);
 }
 
@@ -365,12 +384,34 @@ void bbshell_page_header(const char *title, const char *subtitle, const uint8_t 
     gtk_widget_set_valign(sh.header_buttons, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(box), sh.header_buttons);
     gtk_box_append(GTK_BOX(sh.page), box);
+    sh.header = box;
+}
+
+/* More than three buttons do not fit beside the name: they go in a row of
+ * their own under it, at its end. */
+static void header_buttons_fit(void)
+{
+    GtkWidget *row = sh.header_buttons;
+    if (!row || !sh.header || gtk_widget_get_parent(row) != sh.header)
+        return;
+    int n = 0;
+    for (GtkWidget *c = gtk_widget_get_first_child(row); c; c = gtk_widget_get_next_sibling(c))
+        n++;
+    if (n <= 3)
+        return;
+    g_object_ref(row);
+    gtk_box_remove(GTK_BOX(sh.header), row);
+    gtk_widget_set_halign(row, GTK_ALIGN_END);
+    gtk_box_insert_child_after(GTK_BOX(sh.page), row, sh.header);
+    g_object_unref(row);
 }
 
 static void on_button(GtkButton *b, gpointer data)
 {
     emit(BBSHELL_BUTTON, get_id(b), 0, NULL);
 }
+
+static void style_button(GtkWidget *b, int style, bool sensitive, const char *tooltip);
 
 static GtkWidget *button(const char *id, const char *label)
 {
@@ -385,17 +426,11 @@ static GtkWidget *button(const char *id, const char *label)
 void bbshell_page_button(const char *id, const char *label, int style, bool sensitive, const char *tooltip)
 {
     GtkWidget *b = button(id, label);
-    if (style == 1) {
-        gtk_widget_add_css_class(b, "suggested-action");
-        if (sensitive)
-            gtk_window_set_default_widget(GTK_WINDOW(sh.win), b);
-    } else if (style == 2) {
-        gtk_widget_add_css_class(b, "destructive-action");
-    }
-    gtk_widget_set_sensitive(b, sensitive);
-    if (tooltip && *tooltip)
-        gtk_widget_set_tooltip_text(b, tooltip);
+    style_button(b, style, sensitive, tooltip);
+    if (style == 1 && sensitive)
+        gtk_window_set_default_widget(GTK_WINDOW(sh.win), b);
     gtk_box_append(GTK_BOX(sh.header_buttons ? sh.header_buttons : sh.page), b);
+    header_buttons_fit();
 }
 
 void bbshell_page_paragraph(const char *text)
@@ -558,19 +593,248 @@ void bbshell_page_item(const char *id, const char *title, const char *subtitle, 
     if (subtitle && *subtitle) {
         GtkWidget *s = dim_label(subtitle);
         gtk_widget_add_css_class(s, "caption");
+        /* Not squeezed to a word a line by a row's buttons. */
+        gtk_label_set_width_chars(GTK_LABEL(s), 28);
         gtk_box_append(GTK_BOX(names), s);
     }
     gtk_widget_set_hexpand(names, true);
     gtk_box_append(GTK_BOX(box), names);
     if (button_label)
         gtk_box_append(GTK_BOX(box), button(id, button_label));
+    sh.item_box = box;
     GtkWidget *row = gtk_list_box_row_new();
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
     gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), false);
     gtk_list_box_append(GTK_LIST_BOX(sh.section), row);
 }
 
+static void style_button(GtkWidget *b, int style, bool sensitive, const char *tooltip)
+{
+    if (style == 1)
+        gtk_widget_add_css_class(b, "suggested-action");
+    else if (style == 2)
+        gtk_widget_add_css_class(b, "destructive-action");
+    gtk_widget_set_sensitive(b, sensitive);
+    if (tooltip && *tooltip)
+        gtk_widget_set_tooltip_text(b, tooltip);
+}
+
+void bbshell_page_item_button(const char *id, const char *label, int style, bool sensitive, const char *tooltip)
+{
+    if (!sh.item_box)
+        return;
+    GtkWidget *b = button(id, label);
+    style_button(b, style, sensitive, tooltip);
+    gtk_box_append(GTK_BOX(sh.item_box), b);
+}
+
+void bbshell_page_item_png(const uint8_t *png, size_t length, int width)
+{
+    if (!sh.item_box)
+        return;
+    GtkWidget *img = NULL;
+    if (png && length) {
+        GBytes *bytes = g_bytes_new(png, length);
+        GdkTexture *t = gdk_texture_new_from_bytes(bytes, NULL);
+        g_bytes_unref(bytes);
+        if (t) {
+            img = gtk_picture_new_for_paintable(GDK_PAINTABLE(t));
+            gtk_picture_set_content_fit(GTK_PICTURE(img), GTK_CONTENT_FIT_CONTAIN);
+            g_object_unref(t);
+        }
+    }
+    if (!img) {
+        img = gtk_image_new_from_icon_name("image-missing-symbolic");
+        gtk_image_set_pixel_size(GTK_IMAGE(img), 32);
+    }
+    gtk_widget_set_size_request(img, width, width * 3 / 4);
+    gtk_widget_set_valign(img, GTK_ALIGN_CENTER);
+    gtk_box_prepend(GTK_BOX(sh.item_box), img);
+}
+
+/* ---- A sidebar row's menu ---- */
+
+static void menu_chosen(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)parameter, (void)data;
+    guint i = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(action), "bb-index"));
+    if (sh.menu_ids && i < sh.menu_ids->len)
+        emit(BBSHELL_MENU, g_ptr_array_index(sh.menu_ids, i), 0, NULL);
+}
+
+void bbshell_menu_begin(void)
+{
+    if (sh.menu_model)
+        g_object_unref(sh.menu_model);
+    if (sh.menu_section)
+        g_object_unref(sh.menu_section);
+    sh.menu_model = g_menu_new();
+    sh.menu_section = g_menu_new();
+    g_menu_append_section(sh.menu_model, NULL, G_MENU_MODEL(sh.menu_section));
+    if (sh.menu_ids)
+        g_ptr_array_unref(sh.menu_ids);
+    sh.menu_ids = g_ptr_array_new_with_free_func(g_free);
+    if (sh.menu_actions)
+        g_object_unref(sh.menu_actions);
+    sh.menu_actions = g_simple_action_group_new();
+}
+
+void bbshell_menu_item(const char *id, const char *label, bool enabled)
+{
+    char name[24];
+    snprintf(name, sizeof name, "i%u", sh.menu_ids->len);
+    GSimpleAction *a = g_simple_action_new(name, NULL);
+    g_object_set_data(G_OBJECT(a), "bb-index", GUINT_TO_POINTER(sh.menu_ids->len));
+    g_simple_action_set_enabled(a, enabled);
+    g_signal_connect(a, "activate", G_CALLBACK(menu_chosen), NULL);
+    g_action_map_add_action(G_ACTION_MAP(sh.menu_actions), G_ACTION(a));
+    g_object_unref(a);
+    g_ptr_array_add(sh.menu_ids, g_strdup(id));
+    char *detailed = g_strconcat("ctx.", name, NULL);
+    g_menu_append(sh.menu_section, label, detailed);
+    g_free(detailed);
+}
+
+void bbshell_menu_section(void)
+{
+    g_object_unref(sh.menu_section);
+    sh.menu_section = g_menu_new();
+    g_menu_append_section(sh.menu_model, NULL, G_MENU_MODEL(sh.menu_section));
+}
+
+void bbshell_menu_end(void)
+{
+    /* Over the sidebar, which outlives its rows, where the click was. */
+    if (!sh.menu) {
+        /* Not on the list itself, whose remove_all would take it for a row. */
+        sh.menu = gtk_popover_menu_new_from_model(NULL);
+        gtk_widget_set_parent(sh.menu, sh.side);
+        gtk_popover_set_has_arrow(GTK_POPOVER(sh.menu), false);
+        gtk_widget_set_halign(sh.menu, GTK_ALIGN_START);
+    }
+    gtk_widget_insert_action_group(sh.menu, "ctx", G_ACTION_GROUP(sh.menu_actions));
+    gtk_popover_menu_set_menu_model(GTK_POPOVER_MENU(sh.menu), G_MENU_MODEL(sh.menu_model));
+    graphene_point_t p = GRAPHENE_POINT_INIT((float)sh.menu_x, (float)sh.menu_y), q = p;
+    if (!gtk_widget_compute_point(sh.sidebar, sh.side, &p, &q))
+        q = p;
+    GdkRectangle at = {(int)q.x, (int)q.y, 1, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(sh.menu), &at);
+    /* A popup that hides itself grabs the pointer, which wants the click
+     * that asked for it: a test's has none, and stays until chosen from. */
+    gtk_popover_set_autohide(GTK_POPOVER(sh.menu), !sh.menu_test);
+    sh.menu_test = false;
+    gtk_popover_popup(GTK_POPOVER(sh.menu));
+}
+
+static void on_sidebar_press(GtkGestureClick *g, int n, double x, double y, gpointer data)
+{
+    (void)n, (void)data;
+    GtkListBoxRow *row = gtk_list_box_get_row_at_y(GTK_LIST_BOX(sh.sidebar), (int)y);
+    if (!row || !get_id(row))
+        return;
+    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+    sh.menu_x = x;
+    sh.menu_y = y;
+    emit(BBSHELL_CONTEXT, get_id(row), 0, NULL);
+}
+
+/* ---- Asking first; one file ---- */
+
+static void confirm_answered(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)data;
+    GError *e = NULL;
+    int i = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, &e);
+    char *id = sh.confirm_id;
+    sh.confirm_id = NULL;
+    g_clear_object(&sh.confirm);
+    if (i == 1 && id)
+        emit(BBSHELL_CONFIRMED, id, 0, NULL);
+    g_clear_error(&e);
+    g_free(id);
+}
+
+void bbshell_confirm(const char *id, const char *heading, const char *body, const char *accept)
+{
+    if (sh.confirm)
+        g_cancellable_cancel(sh.confirm);
+    GtkAlertDialog *d = gtk_alert_dialog_new("%s", heading);
+    if (body && *body)
+        gtk_alert_dialog_set_detail(d, body);
+    const char *buttons[] = {"Cancel", accept, NULL};
+    gtk_alert_dialog_set_buttons(d, buttons);
+    gtk_alert_dialog_set_cancel_button(d, 0);
+    gtk_alert_dialog_set_default_button(d, 0);
+    g_free(sh.confirm_id);
+    sh.confirm_id = g_strdup(id);
+    sh.confirm = g_cancellable_new();
+    gtk_alert_dialog_choose(d, GTK_WINDOW(sh.win), sh.confirm, confirm_answered, NULL);
+    g_object_unref(d);
+}
+
+bool bbshell_test_confirm(void)
+{
+    if (!sh.confirm_id)
+        return false;
+    char *id = g_strdup(sh.confirm_id);
+    g_cancellable_cancel(sh.confirm); /* the dialog goes; its answer is the cancel's */
+    g_free(sh.confirm_id);
+    sh.confirm_id = NULL;
+    emit(BBSHELL_CONFIRMED, id, 0, NULL);
+    g_free(id);
+    return true;
+}
+
+static void file_chosen(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GFile *f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
+    g_object_unref(source);
+    if (f) {
+        char *p = g_file_get_path(f);
+        if (p)
+            emit(BBSHELL_FILE, data, 0, p);
+        g_free(p);
+        g_object_unref(f);
+    }
+    g_free(data);
+}
+
+void bbshell_choose_file(const char *id, const char *title, const char *accept)
+{
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(d, title);
+    gtk_file_dialog_set_accept_label(d, accept);
+    gtk_file_dialog_open(d, GTK_WINDOW(sh.win), NULL, file_chosen, g_strdup(id));
+}
+
+/* ---- The window shown and hidden ---- */
+
+void bbshell_show_window(void)
+{
+    if (!sh.win)
+        return;
+    char *token = bbshell_activation_token();
+    if (token)
+        gtk_window_set_startup_id(GTK_WINDOW(sh.win), token);
+    g_free(token);
+    gtk_window_present(GTK_WINDOW(sh.win));
+}
+
+void bbshell_set_hide_on_close(bool hide) { sh.hide_on_close = hide; }
+
+bool bbshell_window_visible(void) { return sh.win && gtk_widget_get_visible(sh.win); }
+
 /* ---- The status bar ---- */
+
+void bbshell_say(const char *text)
+{
+    emit(BBSHELL_SAY, NULL, 0, text);
+}
+
+bool bbshell_tray_emit(int index, const char *id)
+{
+    return emit(BBSHELL_TRAY, id, index, NULL);
+}
 
 void bbshell_status(const char *text, bool busy, bool clear)
 {
@@ -629,6 +893,39 @@ bool bbshell_test_select(const char *id)
     return true;
 }
 
+bool bbshell_test_context(const char *id)
+{
+    GtkWidget *row = g_hash_table_lookup(sh.rows, id);
+    graphene_rect_t b;
+    if (!row || !gtk_widget_compute_bounds(row, sh.sidebar, &b))
+        return false;
+    sh.menu_x = b.origin.x + 40;
+    sh.menu_y = b.origin.y + b.size.height / 2;
+    sh.menu_test = true;
+    emit(BBSHELL_CONTEXT, id, 0, NULL);
+    sh.menu_test = false;
+    return true;
+}
+
+bool bbshell_test_menu(const char *id)
+{
+    if (!sh.menu || !gtk_widget_get_visible(sh.menu) || !sh.menu_ids)
+        return false;
+    for (guint i = 0; i < sh.menu_ids->len; i++) {
+        if (strcmp(g_ptr_array_index(sh.menu_ids, i), id))
+            continue;
+        char name[16];
+        snprintf(name, sizeof name, "i%u", i);
+        GAction *a = g_action_map_lookup_action(G_ACTION_MAP(sh.menu_actions), name);
+        if (!a || !g_action_get_enabled(a))
+            return false;
+        gtk_popover_popdown(GTK_POPOVER(sh.menu));
+        g_action_activate(a, NULL);
+        return true;
+    }
+    return false;
+}
+
 bool bbshell_test_search(const char *text)
 {
     gtk_editable_set_text(GTK_EDITABLE(sh.search), text);
@@ -662,7 +959,12 @@ bool bbshell_snap(const char *path)
 
 static gboolean on_close(GtkWindow *w, gpointer data)
 {
-    sh.done = true;
+    /* With the tray icon there, the shell stays in it (as macOS's status
+     * item keeps it); Quit, there or in the menu, ends it. */
+    if (sh.hide_on_close)
+        gtk_widget_set_visible(GTK_WIDGET(w), false);
+    else
+        sh.done = true;
     return true; /* bbshell_run destroys it */
 }
 
@@ -718,7 +1020,8 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     static const GActionEntry entries[] = {
         {"import", on_action, NULL, NULL, NULL, {0}},  {"refresh", on_action, NULL, NULL, NULL, {0}},
         {"launch", on_action, NULL, NULL, NULL, {0}},  {"quit", on_action, NULL, NULL, NULL, {0}},
-        {"search", on_action, NULL, NULL, NULL, {0}},
+        {"search", on_action, NULL, NULL, NULL, {0}},  {"fonts", on_action, NULL, NULL, NULL, {0}},
+        {"snapshots", on_action, NULL, NULL, NULL, {0}},
     };
     sh.actions = g_simple_action_group_new();
     g_action_map_add_action_entries(G_ACTION_MAP(sh.actions), entries, G_N_ELEMENTS(entries), NULL);
@@ -742,9 +1045,14 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     menu_item(first, "Refresh Library", "win.refresh", "<Control>r");
     menu_item(first, "Launch", "win.launch", "<Control>Return");
     menu_item(first, "Search Applications", "win.search", "<Control>f");
+    GMenu *more = g_menu_new();
+    menu_item(more, "Import Fonts from Disk Image…", "win.fonts", NULL);
+    menu_item(more, "Hibernated Snapshots", "win.snapshots", NULL);
     menu_item(last, "Quit", "win.quit", "<Control>q");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(first));
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(more));
     g_menu_append_section(menu, NULL, G_MENU_MODEL(last));
+    g_object_unref(more);
     GtkWidget *menu_button = gtk_menu_button_new();
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
@@ -769,11 +1077,16 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     gtk_widget_set_margin_bottom(sh.search, 6);
     g_signal_connect(sh.search, "search-changed", G_CALLBACK(on_search), NULL);
     gtk_box_append(GTK_BOX(side), sh.search);
+    sh.side = side;
     sh.sidebar = gtk_list_box_new();
     gtk_widget_add_css_class(sh.sidebar, "navigation-sidebar");
     gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(sh.sidebar), false);
     g_signal_connect(sh.sidebar, "row-selected", G_CALLBACK(on_row_selected), NULL);
     g_signal_connect(sh.sidebar, "row-activated", G_CALLBACK(on_row_activated), NULL);
+    GtkGesture *context = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(context), GDK_BUTTON_SECONDARY);
+    g_signal_connect(context, "pressed", G_CALLBACK(on_sidebar_press), NULL);
+    gtk_widget_add_controller(sh.sidebar, GTK_EVENT_CONTROLLER(context));
     GtkWidget *side_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(side_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(side_scroll), sh.sidebar);
@@ -824,6 +1137,9 @@ void bbshell_run(void)
     gtk_window_present(GTK_WINDOW(sh.win));
     while (!sh.done)
         g_main_context_iteration(NULL, true);
+    if (sh.menu)
+        gtk_widget_unparent(sh.menu);
+    sh.menu = NULL;
     gtk_window_destroy(GTK_WINDOW(sh.win));
     sh.win = NULL;
     while (g_main_context_pending(NULL))

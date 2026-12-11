@@ -7,6 +7,8 @@ import Foundation
 import Toolbox
 #if canImport(AppKit)
 import AppKit
+#elseif os(Linux)
+import HostGTK
 #endif
 
 /// A screen saver run reports what the module did when it ends.

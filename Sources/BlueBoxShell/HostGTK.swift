@@ -29,6 +29,11 @@ func gtkMonitors() -> [(x: Int, y: Int, w: Int, h: Int)] {
 /// (none: the whole screen on the first).
 nonisolated(unsafe) var fullscreenMonitors: [(Int, Int, Int, Int)] = []
 
+/// A display is named (DISPLAY or WAYLAND_DISPLAY), without opening it.
+func gtkDisplayNamed(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+    !(env["DISPLAY"] ?? "").isEmpty || !(env["WAYLAND_DISPLAY"] ?? "").isEmpty
+}
+
 /// The program in a window until it quits; the process then exits.
 /// Rootless (each of the program's windows a window of the host's) or the
 /// screen in a window.
@@ -39,6 +44,9 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     var options = gtkhost_options()
     options.scale = Int32(max(1, min(4, scale.rounded())))
     options.rootless = rootless
+    options.fullscreen = hostFullScreen
+    // The shell's requests and the host's own (suspend, hibernate, front).
+    MainActor.assumeIsolated { GTKRunControl.shared.start() }
     // Sound, music, speech and printing, as HostWindow.swift installs them
     // on macOS: PipeWire's ClassicAudio and ClassicSoundInput (silent with
     // no PipeWire server; headless --sound offline or host installed it

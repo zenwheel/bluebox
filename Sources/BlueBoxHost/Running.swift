@@ -16,7 +16,8 @@
 //
 // The registry is the shared state, not a way to ask anything: the shell
 // still asks a program to suspend or resume with a distributed
-// notification (SuspendNotice).
+// notification (SuspendNotice), on Linux through the run's socket
+// (RunControl).
 
 import Foundation
 #if canImport(Glibc)

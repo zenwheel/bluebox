@@ -1,11 +1,13 @@
-// macOS host: a run's entry in the registry of running programs
-// (ProgramRegistry), and bringing a program that is running already to the
-// front.
+// A run's entry in the registry of running programs (ProgramRegistry), and
+// bringing a program that is running already to the front: through AppKit
+// on macOS, through the run's socket (RunControl) on Linux.
 
-#if canImport(AppKit)
-import AppKit
+import Foundation
 import BlueBoxHost
 import Toolbox
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// The registry the shell and every run share.
 /// An exported application enters itself in Blue Box's registry when Blue
@@ -24,14 +26,20 @@ func registerRun(app: String, documents: [String], newCopy: Bool) {
     guard Registration.current == nil else { return } // a run resuming its program's snapshot, entered already
     let registry = defaultRegistry()
     let env = ProcessInfo.processInfo.environment
+    #if canImport(AppKit)
     let own = bundledRun() != nil
     // A bundle with its own Blue Box runs a copy of the program: it is the
     // library's program all the same.
     let program = RunningProgram.canonical(own ? Bundle.main.object(forInfoDictionaryKey: bundleAppKey) as? String ?? app : app)
     let (launcher, bundle) = RunningProgram.launcher(environment: env, ownBundle: own ? Bundle.main.bundleIdentifier : nil)
-    unsetenv(RunningProgram.launchedByVariable) // not the programs this one starts
     let title = (own ? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String : nil)
         ?? (app as NSString).lastPathComponent
+    #else
+    let program = RunningProgram.canonical(app)
+    let (launcher, bundle) = RunningProgram.launcher(environment: env, ownBundle: nil)
+    let title = (app as NSString).lastPathComponent
+    #endif
+    unsetenv(RunningProgram.launchedByVariable) // not the programs this one starts
     let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? CommandLine.arguments[0]
     let entry = RunningProgram(program: program, executable: executable, title: title, launchedBy: launcher, bundle: bundle)
     registry.exclusively {
@@ -53,7 +61,11 @@ func registerRun(app: String, documents: [String], newCopy: Bool) {
 /// Another run of the program: resumed, handed the documents, and brought
 /// to the front.
 private func bringForward(_ other: RunningProgram, documents: [String]) {
+    #if canImport(AppKit)
     if other.state == .suspended { SuspendNotice.ask(pid: other.pid, suspend: false) }
+    #else
+    if other.state == .suspended { _ = RunControl.send(.resume, to: other.pid) }
+    #endif
     if !documents.isEmpty {
         var procs = [machine_ae_process](repeating: machine_ae_process(), count: 64)
         let n = Int(procs.withUnsafeMutableBufferPointer { machine_ae_processes($0.baseAddress, 64) })
@@ -66,8 +78,17 @@ private func bringForward(_ other: RunningProgram, documents: [String]) {
             }
         }
     }
+    #if canImport(AppKit)
     MainActor.assumeIsolated { bringToFront(pid: other.pid) }
+    #else
+    // The focus this run was given (by the shell or the desktop's
+    // launcher) handed on.
+    let env = ProcessInfo.processInfo.environment
+    _ = RunControl.send(.front(token: env["XDG_ACTIVATION_TOKEN"] ?? env["DESKTOP_STARTUP_ID"]), to: other.pid)
+    #endif
 }
+
+#if canImport(AppKit)
 
 /// The Process Manager's host side (machine_set_process_host): the
 /// frontmost application as AppKit last said (the emulator thread asks, so

@@ -151,7 +151,7 @@ gui)
 	set -- --network none -e HOME=/scratch/home \
 		-e BLUEBOX_GTK_SNAP -e BLUEBOX_GTK_SNAP_AFTER -e BLUEBOX_GTK_QUIT_AFTER \
 		-e BLUEBOX_X_SHOT -e BLUEBOX_X_SHOT_AFTER -e BLUEBOX_X_DRIVE -e BLUEBOX_GUI -e BLUEBOX_DEBUG_HOST -e GSK_RENDERER \
-		-e BLUEBOX_SHELL_DRIVE \
+		-e BLUEBOX_SHELL_DRIVE -e BLUEBOX_X_DBUS \
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
 		"$image" ${pw:+sh "$pw"} sh /src/scripts/linux/xrun.sh /build/release/bluebox "$@"
 	mkdir -p "$scratch/home"

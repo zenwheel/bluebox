@@ -1676,6 +1676,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
                                     printToFile: printTo != nil) {
         registerRun(app: app, documents: documents, newCopy: newCopy || resume != nil)
     }
+    #elseif os(Linux)
+    // A run in GTK's windows is entered too, so the shell lists it, and
+    // listens for the shell on its socket (GTKRunControl).
+    let gtkWindowed = !isNativeRun && !headless && !census && screenshot == nil && printTo == nil && gtkDisplayNamed()
+    if gtkWindowed && !screensaverRun && runRegisters(headless: headless, census: census, walkMenus: walkMenus, screenshot: false,
+                                   printToFile: false) {
+        registerRun(app: app, documents: documents, newCopy: newCopy || resume != nil)
+    }
     #endif
     // A hibernated program resumes (or, --fresh, starts fresh): the shell's
     // double-click, the Dock, a bundle and a login item all come here.
@@ -1688,8 +1696,16 @@ func runCommand(_ args: [String], resume: String? = nil) {
         // to the runs it starts).
         let named = resumeNamed ?? ProcessInfo.processInfo.environment[resumeSnapshotVariable]
         unsetenv(resumeSnapshotVariable)
+        #if os(Linux)
+        // In GTK's windows, opening a hibernated program resumes its newest
+        // snapshot (the shell asks which first and says --resume or --fresh).
+        let windowedResumes = gtkWindowed
+        #else
+        let windowedResumes = false
+        #endif
         resumeIfHibernated(app: app, program: Registration.current?.entry.program ?? RunningProgram.canonical(app),
-                           extra: extra, resumes: interactive || resumeHibernated || named != nil, named: named,
+                           extra: extra, resumes: interactive || windowedResumes || resumeHibernated || named != nil,
+                           named: named,
                            fresh: fresh, newCopy: newCopy, interactive: interactive && named == nil)
     }
     // The program's period screen: --screen's size with --rootless, else its
@@ -2236,9 +2252,16 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // setting rootless.
     #if os(Linux)
     if !headless && !census && screenshot == nil && printTo == nil && gtkWindowAvailable() {
+        let title = URL(fileURLWithPath: app).lastPathComponent
         // (--screen-window, as the screen saver's run has it: the screen in a window.)
-        runGTKHost(title: URL(fileURLWithPath: app).lastPathComponent, scale: scaleOption ?? saved.scale ?? 1,
-                   rootless: rootlessGiven || (saved.display == "rootless" && !screenWindow), script: keyScript)
+        let rootless = (rootlessGiven || (saved.display == "rootless" && !screenWindow)) && !hostFullScreen
+        // Hibernate and the debugger, as macOS's windowed runs have them.
+        if !isNativeRun {
+            hibernateContext = HibernateContext(app: app, args: args, title: title, screen: [bootWidth, bootHeight],
+                                                depth: bootDepth, display: rootless ? "rootless" : "screen")
+        }
+        if debuggerScript.isEmpty { configureGTKDebugger(title: title, setting: saved.debugger, modeGiven: debuggerGiven) }
+        runGTKHost(title: title, scale: scaleOption ?? saved.scale ?? 1, rootless: rootless, script: keyScript)
     }
     #endif
 

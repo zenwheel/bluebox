@@ -162,6 +162,9 @@ struct ShellContents: Sendable {
     var apps: [ShellApp] = []
     var themes: [String] = []
     var systemItems: [SystemItem] = []
+    /// The After Dark modules (ADgm, A4gm) in the library and on the disk,
+    /// by name: what Linux's shell runs as a screen saver.
+    var modules: [ShellApp] = []
 
     /// The sidebar's places and their trees for a search.
     static func places(_ apps: [ShellApp], query: String) -> [(place: String, nodes: [ShellNode])] {
@@ -184,9 +187,17 @@ struct ShellContents: Sendable {
         let libraryFiles = FileManager.default.fileExists(atPath: library) ? scan(library) : []
         let themePaths = libraryFiles.filter(\.isTheme).map(\.path)
         let themeEntries = Set(themePaths.map { String($0.dropFirst(library.count + 1)).split(separator: "/").first.map(String.init) ?? "" })
+        var modules: [ShellApp] = []
+        let moduleTypes = [fourCCValue("ADgm"), fourCCValue("A4gm")]
         for (root, place) in [(library, "Library"), (disk, "Macintosh HD")] {
             guard FileManager.default.fileExists(atPath: root) else { continue }
-            for a in (root == library ? libraryFiles : scan(root)).filter({ $0.runsAlone }) {
+            let files = root == library ? libraryFiles : scan(root)
+            for m in files where moduleTypes.contains(m.type) {
+                modules.append(ShellApp(path: m.path, place: place,
+                                        folder: (String(m.path.dropFirst(root.count + 1)) as NSString).deletingLastPathComponent,
+                                        architecture: m.architecture, creator: m.creator))
+            }
+            for a in files.filter({ $0.runsAlone }) {
                 let rel = String(a.path.dropFirst(root.count + 1))
                 if rel.hasPrefix("System Folder/") && !rel.hasPrefix("System Folder/Apple Menu Items/") && !a.isFinder {
                     continue
@@ -207,6 +218,7 @@ struct ShellContents: Sendable {
         var contents = ShellContents()
         contents.apps = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         contents.themes = themePaths.map { ($0 as NSString).lastPathComponent }.sorted()
+        contents.modules = modules.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         var items: [SystemItem] = []
         let extensions = Dictionary(startupFolders.flatMap { extensionItems(systemFolder: systemFolder, in: $0) }
             .map { ($0.path, $0) }) { a, _ in a }
@@ -233,6 +245,45 @@ struct ShellContents: Sendable {
         contents.systemItems = items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return contents
     }
+}
+
+// MARK: Moving to the Trash
+
+/// A sidebar folder on disk: in the library or on the classic disk.
+func shellFolderPath(_ node: ShellNode, library: String, disk: String) -> String? {
+    guard node.app == nil, !node.folder.isEmpty else { return nil }
+    return (node.place == "Library" ? library : disk) + "/" + node.folder
+}
+
+/// The applications in a sidebar folder, at any depth.
+func shellApps(_ apps: [ShellApp], in node: ShellNode) -> [ShellApp] {
+    apps.filter { $0.place == node.place && ($0.folder == node.folder || $0.folder.hasPrefix(node.folder + "/")) }
+}
+
+/// Whether a folder may go to the Trash: one inside the library or on the
+/// classic disk, never a place itself nor the disk's System Folder.
+func shellCanTrash(_ node: ShellNode, library: String, disk: String) -> Bool {
+    let parts = node.folder.split(separator: "/")
+    guard shellFolderPath(node, library: library, disk: disk) != nil, ["Library", "Macintosh HD"].contains(node.place),
+          !parts.isEmpty, !parts.contains(where: { $0 == "." || $0 == ".." }) else { return false }
+    return !(node.place == "Macintosh HD" && parts[0] == "System Folder")
+}
+
+/// A file or folder and its AppleDouble sidecar, those that are there,
+/// moved to the Trash by `trash`: whether any went, and a line for each
+/// that could not.
+func shellTrash(_ path: String, trash: (String) throws -> Void) -> (trashed: Bool, failures: [String]) {
+    var trashed = false
+    var failures: [String] = []
+    for p in [path, sidecarPath(path)] where FileManager.default.fileExists(atPath: p) {
+        do {
+            try trash(p)
+            trashed = true
+        } catch {
+            failures.append("Could not move \((p as NSString).lastPathComponent) to the Trash: \(error.localizedDescription)")
+        }
+    }
+    return (trashed, failures)
 }
 
 /// An application's settings changed in a shell's form: kept under its key

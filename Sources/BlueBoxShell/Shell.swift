@@ -651,16 +651,8 @@ enum ShellItem: Hashable {
     /// the macOS Trash, from where it can be put back, and forget its
     /// settings.
     func delete(_ app: ShellApp) {
-        let fm = FileManager.default
-        var trashed = false
-        for path in [app.path, sidecarPath(app.path)] where fm.fileExists(atPath: path) {
-            do {
-                try fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
-                trashed = true
-            } catch {
-                messages.append("Could not move \((path as NSString).lastPathComponent) to the Trash: \(error.localizedDescription)")
-            }
-        }
+        let (trashed, failures) = shellTrash(app.path, trash: moveToTrash)
+        messages += failures
         if trashed {
             settings[settingsKey(app.path)] = nil
             saveSettings(settings, library: library)
@@ -672,24 +664,14 @@ enum ShellItem: Hashable {
     }
 
     /// A sidebar folder on disk.
-    func folderPath(_ node: ShellNode) -> String? {
-        guard node.app == nil, !node.folder.isEmpty else { return nil }
-        return (node.place == "Library" ? library : defaultDisk()) + "/" + node.folder
-    }
+    func folderPath(_ node: ShellNode) -> String? { shellFolderPath(node, library: library, disk: defaultDisk()) }
 
     /// The applications in a sidebar folder, at any depth.
-    func apps(in node: ShellNode) -> [ShellApp] {
-        apps.filter { $0.place == node.place && ($0.folder == node.folder || $0.folder.hasPrefix(node.folder + "/")) }
-    }
+    func apps(in node: ShellNode) -> [ShellApp] { shellApps(apps, in: node) }
 
     /// Whether a folder may go to the Trash: one inside the library or on
     /// the classic disk, never a place itself nor the disk's System Folder.
-    func canTrash(_ node: ShellNode) -> Bool {
-        let parts = node.folder.split(separator: "/")
-        guard folderPath(node) != nil, ["Library", "Macintosh HD"].contains(node.place), !parts.isEmpty,
-              !parts.contains(where: { $0 == "." || $0 == ".." }) else { return false }
-        return !(node.place == "Macintosh HD" && parts[0] == "System Folder")
-    }
+    func canTrash(_ node: ShellNode) -> Bool { shellCanTrash(node, library: library, disk: defaultDisk()) }
 
     /// Move a sidebar folder (with any AppleDouble sidecar of its own; those
     /// of what it holds go inside it) to the macOS Trash, and forget the
@@ -702,16 +684,8 @@ enum ShellItem: Hashable {
             messages.append("Quit the applications in \(name) before moving it to the Trash")
             return
         }
-        let fm = FileManager.default
-        var trashed = false
-        for p in [path, sidecarPath(path)] where fm.fileExists(atPath: p) {
-            do {
-                try fm.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil)
-                trashed = true
-            } catch {
-                messages.append("Could not move \((p as NSString).lastPathComponent) to the Trash: \(error.localizedDescription)")
-            }
-        }
+        let (trashed, failures) = shellTrash(path, trash: moveToTrash)
+        messages += failures
         refresh()
         if trashed {
             // Settings go by name, so those of a namesake still here stay.

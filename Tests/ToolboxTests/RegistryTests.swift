@@ -139,7 +139,6 @@ extension BlueBox {
             #expect(!runRegisters(headless: false, census: false, walkMenus: false, screenshot: false, printToFile: true))
         }
 
-        #if canImport(AppKit)
         /// The shell's view: its children from their launch, the registry's
         /// programs wherever they were started, the registry winning once a
         /// child has entered itself.
@@ -200,7 +199,6 @@ extension BlueBox {
             s.ended("/lib/Bolo")
             #expect(s.open("/lib/Bolo") == .launch)
         }
-        #endif
     }
 }
 

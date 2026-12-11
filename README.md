@@ -526,17 +526,51 @@ hibernated and recent programs, and stays when the window is closed.
 On Linux `bluebox shell` is the same window in GTK 4 (the packages' "Blue
 Box" in the applications menu opens it; [`bluebox install
 --shell`](#on-linux-a-desktop-launcher) adds it for a build from source).
-Its sidebar has Defaults, the System Folder and the applications of the
-library and of Macintosh HD with their own icons, and a search field
-(Ctrl+F). A program's page has Launch (its own `bluebox run`, in windows of
-its own, while the shell stays up; Ctrl+Return, or double-click it in the
-sidebar) and Report Compatibility…, and the same settings as on macOS,
-saved to the same `Settings.json`. Drop archives or disk images on the
-window, or use Import… (Ctrl+O), to import them; the status bar says how it
-went. The window follows the library and the System Folder as they change
-(Refresh, Ctrl+R, reads them again); Ctrl+Q quits. Not on Linux yet: the
-Blue Box Browser, Export as App…, hibernation and snapshots, suspending,
-the menu-bar status item, Delete… and AppleScript.
+Its sidebar has Defaults, the System Folder, Screen Saver, Hibernated
+Snapshots and the applications of the library and of Macintosh HD with
+their own icons, marked when they are running, suspended or hibernated,
+and a search field (Ctrl+F). A program's page has Launch (its own `bluebox
+run`, in windows of its own, while the shell stays up; Ctrl+Return, or
+double-click it in the sidebar), which is Suspend or Resume while it runs
+and Resume when it is hibernated; Bring to Front and Hibernate while it
+runs; Start Fresh and its snapshots (each to resume or move to the Trash)
+when it is hibernated; Report Compatibility…; Delete… (to the Trash); and
+the same settings as on macOS, saved to the same `Settings.json`. A row's
+menu (right-click) has the same and Break into MacsBug and Show in Files
+(the file manager selects it if it answers
+`org.freedesktop.FileManager1`, as Files, Dolphin, Nemo, Thunar and Caja
+do; otherwise its folder opens); a folder's menu moves the whole folder to
+the Trash. Drop archives or disk images on the window, or use Import…
+(Ctrl+O), to import them; Import Fonts from Disk Image… in the menu takes
+the fonts of a System disk image, as `bluebox fonts import` does. The
+Hibernated Snapshots page lists every snapshot kept, with its picture, to
+resume, show or move to the Trash. The Screen Saver page runs the [After
+Dark modules](#after-dark) found in the library and on
+Macintosh HD in a window or over the whole display, one or all of them
+taking turns; being the desktop's own screen saver is the macOS module's
+alone. The window follows the library, the System Folder and the running
+programs as they change (Refresh, Ctrl+R, reads them again); Ctrl+Q quits.
+
+A program started from the shell, from its desktop launcher or with
+`bluebox run` in a window enters itself in the same list of running
+programs as on macOS, so the shell sees it, and opening it again brings it
+to the front (with the desktop's activation token, on Wayland and X11)
+rather than starting another copy. Its window has the keys the host keeps
+with Super in place of Control: Super+Alt+Ctrl+H hibernates it and
+Super+Alt+Ctrl+D breaks into MacsBug (the MacsBug window of [MacsBug and
+lldb](#macsbug-and-lldb), when the developer tools are installed or its
+`debugger` setting asks for it). Suspended, it is greyed, with Resume and
+Hibernate over it.
+
+The shell also puts Blue Box in the desktop's tray (a StatusNotifierItem):
+its menu is the macOS status item's, the running, suspended, hibernated and
+recent programs, Open Blue Box, Hibernated Snapshots…, Import… and Quit
+Blue Box, and closing the window leaves the shell there. KDE Plasma, Xfce,
+Cinnamon, MATE, LXQt and Budgie show it; GNOME shows it with the
+AppIndicator extension. Where nothing shows tray icons (GNOME as it comes,
+a bare window manager) it does no harm: closing the window quits the
+shell, as before. `BLUEBOX_NO_TRAY=1` leaves it out. Not on Linux: the
+Blue Box Browser (yet), Export as App… and AppleScript (macOS's alone).
 
 ### Control panels, Startup Items and extensions
 
@@ -2830,8 +2864,9 @@ The things a user might expect that aren't there yet, one line each;
   print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
   JPEG through libjpeg, music (QuickTime's General MIDI and the MIDI
   Manager) on FluidSynth and the ALSA sequencer, hibernation, `install` (a
-  desktop launcher) and the shell (without the Browser, export or
-  hibernation in it); no game controllers yet, and rootless windows are not
+  desktop launcher) and the shell (with hibernation, suspending, its
+  MacsBug, the screen saver in a window and a tray icon; without the
+  Browser, export or scripting); no game controllers yet, and rootless windows are not
   resized from the desktop (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.

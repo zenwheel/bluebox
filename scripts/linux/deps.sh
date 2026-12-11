@@ -35,7 +35,8 @@ core='
 # The GTK host (HostGTK): GTK 4, and for trying it without a display, an X
 # server in memory (Xvfb) with a window manager (openbox), a Wayland
 # compositor without a display (weston's headless backend), xdotool to
-# drive them and xwd and ImageMagick for screenshots of them.
+# drive them and xwd and ImageMagick for screenshots of them; gdbus, to
+# read the shell's tray icon on the session bus.
 gtk='
 	libgtk-4-dev
 	xvfb
@@ -45,6 +46,7 @@ gtk='
 	openbox
 	imagemagick
 	weston
+	libglib2.0-bin
 '
 
 # Sound (linuxsnd): PipeWire's headers for the host sound wrapper

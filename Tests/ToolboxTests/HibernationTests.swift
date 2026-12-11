@@ -188,7 +188,6 @@ extension BlueBox {
             }
         }
 
-        #if canImport(AppKit) // the shell's view of its programs is AppKit's
         /// The shell: a hibernated program is neither running nor suspended,
         /// its button resumes it, and a copy running (--new) is running.
         @Test func shellStates() {
@@ -216,7 +215,6 @@ extension BlueBox {
             s.ended("/lib/TeachText")
             #expect(s.isHibernated("/lib/TeachText"))
         }
-        #endif
 
         // MARK: Opening a hibernated program
 

@@ -10,10 +10,16 @@
 # BLUEBOX_X_SHOT=FILE and BLUEBOX_X_SHOT_AFTER=SECONDS (default 5): the
 # whole display written to FILE as a PNG that long after the command
 # starts.  BLUEBOX_X_DRIVE=SCRIPT: that sh script run beside the command,
-# to drive it (with xdotool, on X) and take screenshots.  The command's
+# to drive it (with xdotool, on X) and take screenshots.  BLUEBOX_X_DBUS=1:
+# all of it on a session bus of its own (dbus-run-session), for what talks
+# to the desktop (the shell's tray icon, Show in Files).  The command's
 # exit status is this script's.
 
 set -u
+
+if [ "${BLUEBOX_X_DBUS:-}" = 1 ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+	exec dbus-run-session -- sh "$0" "$@"
+fi
 
 shot() {
 	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
