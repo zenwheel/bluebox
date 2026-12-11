@@ -107,6 +107,12 @@ struct SettingsFormModel {
     func sections(_ settings: AppSettings) -> [SettingSection] {
         [SettingSection(title: "Display", fields: display(settings)),
          SettingSection(title: "Machine", fields: machine(settings)),
+         SettingSection(title: "Folders and extensions",
+                        footer: "Granted folders are host folders the classic Mac may see and change, each a disk of its own "
+                            + "on its desktop and in its Open and Save dialogs; elsewhere the host stays out of sight. "
+                            + "Extensions load their startup code (INITs) as the program starts: names in the System "
+                            + "Folder's Extensions folder, which the System Folder page lists.",
+                        fields: files(settings)),
          SettingSection(title: "Network and ports", fields: network(settings)),
          SettingSection(title: "Printing", fields: printing(settings)),
          SettingSection(title: "Internet", footer: "Internet Config's preferences: programs that use Internet Config "
@@ -343,6 +349,31 @@ struct SettingsFormModel {
                                     s.appleShare = v.isEmpty ? nil : v
                                 }))
         return out
+    }
+
+    // MARK: Folders and extensions
+
+    /// A list setting as a line of text, its items separated by commas,
+    /// kept as typed (a comma just typed stays; the items are trimmed where
+    /// they are used).
+    static func listText(_ list: [String]?) -> String { (list ?? []).joined(separator: ",") }
+    static func listValue(_ text: String?) -> [String]? {
+        guard let text, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return text.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    private func files(_ settings: AppSettings) -> [SettingField] {
+        [SettingField(id: "folders", label: "Granted folders",
+                      help: "Host folders, separated by commas (~ is your home folder): each is a disk of its own in the "
+                          + "classic Mac while the program runs.",
+                      control: .text(prompt: fallback.folders.map { "\(inherit): " + Self.listText(listItems($0)) } ?? "~/Documents/Classic"),
+                      get: { Self.listText($0.folders) }, set: { s, v in s.folders = Self.listValue(v) },
+                      valid: { s in grantedVolumes(s.folders ?? []).allSatisfy { $0.missing == nil } }),
+         SettingField(id: "extensions", label: "Extensions",
+                      help: "Extensions whose startup code loads as the program starts, by their names in the System Folder's "
+                          + "Extensions folder (or files), separated by commas.",
+                      control: .text(prompt: fallback.extensions.map { "\(inherit): " + Self.listText(listItems($0)) } ?? "none"),
+                      get: { Self.listText($0.extensions) }, set: { s, v in s.extensions = Self.listValue(v) })]
     }
 
     // MARK: Printing

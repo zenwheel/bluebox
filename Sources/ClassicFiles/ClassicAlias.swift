@@ -47,6 +47,16 @@ public enum ClassicAlias {
 
     /// The host path an alias record names (its own tag), if it has one.
     public static func hostPath(of rec: [UInt8]) -> String? {
+        tag(tagHostPath, in: rec).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The Mac path an alias record gives ("Macintosh HD:Folder:Name", its
+    /// absolute path tag, as the Alias Manager and the Finder wrote it).
+    public static func macPath(of rec: [UInt8]) -> String? {
+        tag(tagAbsolutePath, in: rec).map { macRomanText($0) }
+    }
+
+    private static func tag(_ want: Int16, in rec: [UInt8]) -> ArraySlice<UInt8>? {
         guard rec.count >= fixedSize else { return nil }
         let size = min(rec.count, Int(rec[4]) << 8 | Int(rec[5]))
         var off = fixedSize
@@ -54,7 +64,7 @@ public enum ClassicAlias {
             let t = Int16(bitPattern: UInt16(rec[off]) << 8 | UInt16(rec[off + 1]))
             let l = Int(rec[off + 2]) << 8 | Int(rec[off + 3])
             if t == tagEnd || off + 4 + l > size { break }
-            if t == tagHostPath { return String(decoding: rec[off + 4..<off + 4 + l], as: UTF8.self) }
+            if t == want { return rec[off + 4..<off + 4 + l] }
             off += 4 + ((l + 1) & ~1)
         }
         return nil

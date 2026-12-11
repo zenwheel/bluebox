@@ -24,8 +24,9 @@ public final class ClassicApplicationIndex: @unchecked Sendable {
     /// Blue Box's library and Macintosh HD under a home folder (the real
     /// one: a sandboxed extension's HOME is its container).
     public static func standardRoots(home: String) -> [String] {
-        let support = home + "/Library/Application Support/Blue Box"
-        return [support + "/Library", support + "/Macintosh HD"]
+        let support = BlueBoxPreferences.dataFolder(home: home)
+        let places = BlueBoxPreferences.read(dataFolder: support)
+        return [places.libraryPath(dataFolder: support), places.diskPath(dataFolder: support)]
     }
 
     /// The applications with this creator, nearest the top of the roots first.

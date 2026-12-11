@@ -11,7 +11,7 @@ import Testing
     static let everywhere = ["run", "pretranslate", "resume", "snapshots", "hibernate-diff", "fingerprint",
                              "screensaver", "import", "send", "quit-all", "apps", "set", "compat-matrix", "report",
                              "chooser", "appletalk", "ppd", "rsrc", "inspect", "exports", "themes", "fonts",
-                             "movie-speed", "install", "shell"]
+                             "movie-speed", "install", "shell", "extensions", "startup", "locations"]
     /// Those built only with AppKit, and AirPrint (Bonjour) and bridged
     /// AppleTalk, which Linux builds but cannot do.  (The library's and
     /// fonts' folders are this host's, so macOS's paths when run there.)

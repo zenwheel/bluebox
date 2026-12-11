@@ -7,6 +7,7 @@
 
 import BlueBoxHost
 import CCore
+import ClassicFiles
 import Foundation
 import ForkStore
 
@@ -24,6 +25,12 @@ struct IngestedFile {
     var isFinder: Bool { type == fourCCValue("FNDR") }
     /// What `bluebox run` can start: an application or the Finder.
     var isLaunchable: Bool { isApplication || isFinder }
+    /// What runs as a program of its own when opened, as the Finder opened
+    /// it: an application, the Finder, a control panel (a 'cdev' file in the
+    /// Control Panel's host, an 'APPC' application), a background-only
+    /// application ('appe') or a desk accessory file ('dfil', in the desk
+    /// accessory host).
+    var runsAlone: Bool { runsAloneTypes.contains(type) }
     /// A Kaleidoscope scheme ('Colr'/'Acid') or a Mac OS 8.5 theme file ('thme', or Apple's own
     /// 'tthm': Apple platinum, whose look Blue Box draws).
     var isTheme: Bool {
@@ -59,6 +66,9 @@ enum IngestError: Error, CustomStringConvertible {
     }
 }
 
+/// The file types that open as programs of their own (IngestedFile.runsAlone).
+let runsAloneTypes: Set<UInt32> = Set(["APPL", "FNDR", "APPC", "appe", "cdev", "dfil"].map(fourCCValue))
+
 func fourCCValue(_ s: String) -> UInt32 {
     Array(s.utf8).reduce(0) { ($0 << 8) | UInt32($1) }
 }
@@ -88,32 +98,50 @@ func defaultLibrary() -> String {
     return sharedLibrary()
 }
 
-/// Blue Box's own library, an exported application's or not.
-func sharedLibrary() -> String {
+/// Blue Box's data folder (Application Support/Blue Box, or
+/// ~/.local/share/bluebox): its preferences, snapshots, the registry of
+/// running programs and, unless moved (bluebox locations), the library and
+/// the disk.
+func dataFolder() -> String {
     let env = ProcessInfo.processInfo.environment
-    if let lib = env["BLUEBOX_LIBRARY"], !lib.isEmpty { return lib }
     migrateDataFolder()
-    let home = env["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
-    #if os(macOS)
-    return home + "/Library/Application Support/Blue Box/Library"
-    #else
-    let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.local/share"
-    return data + "/bluebox/library"
-    #endif
+    return BlueBoxPreferences.dataFolder(home: env["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path,
+                                         environment: env)
 }
 
+/// Blue Box's preferences (where the library and the disk are kept ...).
+func blueBoxPreferences() -> BlueBoxPreferences { BlueBoxPreferences.read(dataFolder: dataFolder()) }
+
+/// Blue Box's own library, an exported application's or not: BLUEBOX_LIBRARY,
+/// else where the preferences put it, else in the data folder.
+func sharedLibrary() -> String {
+    if let lib = ProcessInfo.processInfo.environment["BLUEBOX_LIBRARY"], !lib.isEmpty { return lib }
+    let data = dataFolder()
+    return BlueBoxPreferences.read(dataFolder: data).libraryPath(dataFolder: data)
+}
+
+/// The folder beside the library that holds what goes with it but not in
+/// it (the registry of running programs, hibernated snapshots, After Dark's
+/// settings, installed bundles): a BLUEBOX_LIBRARY's own folder, else the
+/// data folder, wherever the library has been moved.
+func sharedSupport() -> String {
+    if let lib = ProcessInfo.processInfo.environment["BLUEBOX_LIBRARY"], !lib.isEmpty {
+        return (lib as NSString).deletingLastPathComponent
+    }
+    return dataFolder()
+}
+
+/// sharedSupport, or an exported application's own folder.
+func defaultSupport() -> String { exportSupport() ?? sharedSupport() }
+
 /// The folder that is the classic Mac's disk (Macintosh HD), where
-/// installers put what they install (see filemgr.c).
+/// installers put what they install (see filemgr.c): an exported
+/// application's own, else where the preferences put it, else in the data
+/// folder.
 func defaultDisk() -> String {
     if let support = exportSupport() { return support + "/Macintosh HD" }
-    let env = ProcessInfo.processInfo.environment
-    let home = env["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
-    #if os(macOS)
-    return home + "/Library/Application Support/Blue Box/Macintosh HD"
-    #else
-    let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.local/share"
-    return data + "/bluebox/Macintosh HD"
-    #endif
+    let data = dataFolder()
+    return BlueBoxPreferences.read(dataFolder: data).diskPath(dataFolder: data)
 }
 
 // MARK: - Recognising inputs

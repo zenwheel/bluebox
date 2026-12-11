@@ -50,6 +50,34 @@ extension BlueBox {
             #expect(Self.launched.count == 1 && Self.launched[0].hasSuffix("Apple Menu Items/Puzzle"))
         }
 
+        /// A control panel, a control panel application and a background
+        /// application in Apple Menu Items open as runs of their own, as
+        /// the Finder opened them; a document does not.
+        @Test func controlPanelsInTheAppleMenuOpenAsRuns() {
+            let folder = (testSystemFolder as NSString).appendingPathComponent("Apple Menu Items")
+            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(atPath: folder) }
+            for (name, type) in [("Sound", "cdev"), ("Appearance", "APPC"), ("Helper", "appe"), ("Notes", "TEXT")] {
+                var f = mac_file()
+                var empty: [UInt8] = []
+                empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+                withUnsafeMutableBytes(of: &f.finder_info) { raw in for (i, b) in type.utf8.enumerated() { raw[i] = b } }
+                f.has_finder_info = true
+                var err = [CChar](repeating: 0, count: 256)
+                #expect(appledouble_write((folder as NSString).appendingPathComponent(name), &f, &err, err.count))
+            }
+            launchTestApp()
+            _ = initToolbox()
+            Self.launched = []
+            machine_set_launch_handler({ p, _, _, _ in
+                MenuManager.launched.append(String(cString: p!))
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            for name in ["Sound", "Appearance", "Helper", "Notes"] { _ = tb_OpenDeskAcc(pstr(name)) }
+            #expect(Self.launched.map { ($0 as NSString).lastPathComponent } == ["Sound", "Appearance", "Helper"])
+        }
+
         /// A program that never calls InitMenus (Test Drive II) gets an
         /// empty menu list from its first InsertMenu, not writes through nil.
         /// The System has MBDF 0, and MBDFHndl holds it after InitMenus:

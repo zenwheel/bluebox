@@ -273,16 +273,15 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         case .systemFolder:
             bbshell_page_begin("system")
             bbshell_page_header("System Folder", nil, nil, 0, "folder-symbolic", nil)
-            bbshell_page_paragraph("What installers have put in the classic Mac's System Folder. Applications in Apple Menu Items "
-                                   + "can be launched here; control panels and extensions are listed, and run once the "
-                                   + "environment supports them.")
+            bbshell_page_paragraph(systemFolderIntro)
             for folder in watchedSystemFolders {
                 bbshell_page_section(folder, nil)
                 let items = contents.systemItems.filter { $0.folder == folder }
                 if items.isEmpty { bbshell_page_item("", "Empty", nil, nil) }
                 for item in items {
-                    bbshell_page_item("launch:" + item.path, item.name, "\(item.kind) · \(item.type)/\(item.creator)",
-                                      item.isApplication ? (isRunning(item.path) ? "Running" : "Launch") : nil)
+                    bbshell_page_item("launch:" + item.path, item.name,
+                                      "\(item.detail ?? item.kind) · \(item.type)/\(item.creator)",
+                                      item.isLaunchable ? (isRunning(item.path) ? "Running" : "Launch") : nil)
                 }
             }
             bbshell_page_end()
@@ -523,6 +522,10 @@ func shellCommand(_ args: [String]) -> Never {
         shell.refreshInBackground()
         shell.readPrinters()
         shell.watch()
+        // The Startup Items, when the preference says and nothing runs yet.
+        if shellOpensStartupItems(preferences: blueBoxPreferences(), running: runningPrograms()) {
+            openStartupItems(ownStartupItems()) { shell.say($0) }
+        }
         if let script = ProcessInfo.processInfo.environment["BLUEBOX_SHELL_DRIVE"] {
             ShellDriver.start(script)
         }

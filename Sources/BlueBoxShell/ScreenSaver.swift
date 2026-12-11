@@ -179,7 +179,7 @@ func screensaverCommand(_ args: [String]) {
 
 /// Where modules' settings are kept: beside Blue Box's library.
 func defaultScreensaverSettings() -> String {
-    ((defaultLibrary() as NSString).deletingLastPathComponent as NSString).appendingPathComponent("After Dark Settings")
+    (defaultSupport() as NSString).appendingPathComponent("After Dark Settings")
 }
 
 /// The modules a name stands for: a folder's (and its folders'), by name,

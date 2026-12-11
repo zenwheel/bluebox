@@ -63,6 +63,7 @@ struct AppSettings: Codable {
     var translateDocuments: Bool? /* documents given to it of kinds it doesn't open translated first (Easy Open); unset: on, or off for a known viewer */
     var powerMac: Bool? /* a 68k program runs on a Power Mac (Mixed Mode, PowerPC code beside its own); unset: on, off for a known program or a 68k processor or Mac chosen */
     var nativeDialogs: Bool? /* its modal dialogs that only say something shown as the host's alerts, as alerts are; unset: on */
+    var folders: [String]? /* host folders granted to it, each a volume of its own on the classic desktop; unset: none */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && printDriver == nil
@@ -73,7 +74,7 @@ struct AppSettings: Codable {
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
             && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil && camera == nil
             && extensions == nil && sharedHeap == nil && translateDocuments == nil && powerMac == nil
-            && nativeDialogs == nil
+            && nativeDialogs == nil && folders == nil
     }
     var summary: String {
         "depth \(depth.map(String.init) ?? "default (32)"), "
@@ -108,7 +109,8 @@ struct AppSettings: Codable {
             + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)"), "
             + "translate-documents \(translateDocuments.map { $0 ? "on" : "off" } ?? "default (on, or off for a known viewer)"), "
             + "power-mac \(powerMac.map { $0 ? "on" : "off" } ?? "default (on: a Power Mac, unless a 68k processor or Mac is chosen)"), "
-            + "native-dialogs \(nativeDialogs.map { $0 ? "on" : "off" } ?? "default (on)")"
+            + "native-dialogs \(nativeDialogs.map { $0 ? "on" : "off" } ?? "default (on)"), "
+            + "folders \(folders.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
 
@@ -135,7 +137,8 @@ struct AppSettings: Codable {
                            camera: camera ?? f.camera, sharedHeap: sharedHeap ?? f.sharedHeap,
                            extensions: extensions ?? f.extensions,
                            translateDocuments: translateDocuments ?? f.translateDocuments,
-                           powerMac: powerMac ?? f.powerMac, nativeDialogs: nativeDialogs ?? f.nativeDialogs)
+                           powerMac: powerMac ?? f.powerMac, nativeDialogs: nativeDialogs ?? f.nativeDialogs,
+                           folders: folders ?? f.folders)
     }
 }
 
@@ -421,7 +424,7 @@ let settingNames: [String] = [
     "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "print-driver", "user-name", "appleshare", "display",
     "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
     "quicktime", "camera", "shared-heap", "extensions", "grace-area", "translate-documents", "power-mac",
-    "native-dialogs",
+    "native-dialogs", "folders",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
 
 func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note: (String) -> Void = { _ in }) throws(SettingError) {
@@ -614,6 +617,11 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         // System Folder's Extensions folder, separated by commas.
         let names = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         s.extensions = value == "default" || value == "none" || names.isEmpty ? nil : names
+    case "folders":
+        // Host folders granted to the program's runs, each mounted as a
+        // volume, separated by commas.
+        let paths = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        s.folders = value == "default" || value == "none" || paths.isEmpty ? nil : paths
     case "grace-area", "gracearea":
         if value == "default" {
             s.graceArea = nil
@@ -690,6 +698,7 @@ func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
     add("translate-documents", s.translateDocuments.map(onOff))
     add("power-mac", s.powerMac.map(onOff))
     add("native-dialogs", s.nativeDialogs.map(onOff))
+    add("folders", s.folders.map { $0.joined(separator: ", ") })
     for f in InternetSettings.fields { add(f.name, s.internet?[keyPath: f.path]) }
     add("passive-ftp", s.internet?.passiveFTP.map(onOff))
     return out

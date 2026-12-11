@@ -5845,10 +5845,19 @@ bool fm_apple_menu_dir(char *out, size_t size)
 uint32_t fm_type_of_path(const char *path);
 bool process_launch(const char *app, const char *const *docs, int ndocs);
 
-/* Open an Apple Menu Items entry by its Mac name: an application is
- * launched, in a run of its own.  False if it is not there or not an
- * application (documents, control panels and desk accessories wait for
- * the environment to run them). */
+/* Whether a file of this type runs as a program of its own when opened:
+ * an application, a control panel ('cdev' files run in the Control
+ * Panel's host, 'APPC' ones are applications), a background-only
+ * application ('appe'). */
+bool fm_type_runs_alone(uint32_t type)
+{
+    return type == 0x4150504Cu /* APPL */ || type == 0x41505043u /* APPC */ || type == 0x61707065u /* appe */ ||
+           type == 0x63646576u /* cdev */;
+}
+
+/* Open an Apple Menu Items entry by its Mac name: an application, control
+ * panel or background application is launched, in a run of its own.
+ * False if it is not there or is a document. */
 bool fm_open_apple_menu_item(const uint8_t *name, int n)
 {
     char dir[PATH_MAX], path[PATH_MAX];
@@ -5863,7 +5872,7 @@ bool fm_open_apple_menu_item(const uint8_t *name, int n)
      * windows); from the Finder, a run of its own (the DA host). */
     if (fm_type_of_path(full) == 0x6466696Cu)
         return g_is_finder ? process_launch(full, NULL, 0) : drv68k_open_da_path(full);
-    if (fm_type_of_path(full) != 0x4150504Cu) /* APPL */
+    if (!fm_type_runs_alone(fm_type_of_path(full)))
         return false;
     return process_launch(full, NULL, 0);
 }

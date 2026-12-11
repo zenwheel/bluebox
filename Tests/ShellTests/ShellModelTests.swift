@@ -70,8 +70,8 @@ import Testing
 
     @Test func theSectionsAreMacOSs() {
         #expect(form().sections(AppSettings()).map(\.title)
-            == ["Display", "Machine", "Network and ports", "Printing", "Internet", "Proxies"])
-        #expect(form().sections(AppSettings())[4].footer?.hasPrefix("Internet Config's preferences") == true)
+            == ["Display", "Machine", "Folders and extensions", "Network and ports", "Printing", "Internet", "Proxies"])
+        #expect(form().sections(AppSettings())[5].footer?.hasPrefix("Internet Config's preferences") == true)
     }
 
     @Test func theFirstChoiceInheritsAndSaysWhat() {

@@ -368,7 +368,7 @@ int32_t amenu_run_script(const char *path)
 static void open_item(const char *path)
 {
     uint32_t type = fm_type_of_path(path);
-    if (type == fourcc("APPL") || type == fourcc("APPC") || type == fourcc("appe"))
+    if (fm_type_runs_alone(type)) /* a control panel too, in a run of its own */
         process_launch(path, NULL, 0);
     else if (type == fourcc("dfil"))
         drv68k_open_da_path(path);
@@ -442,6 +442,21 @@ static void write_sample(const char *dir)
     }
     bb_free(data);
     as_dispose(id);
+}
+
+/* The Control Panels folder and a link to it in Apple Menu Items, as
+ * System 7.5's installer put an alias there: its control panels are a
+ * submenu of the Apple menu, each opened in a run of its own. */
+void amenu_install_control_panels(const char *sysfolder)
+{
+    char panels[PATH_MAX], link[PATH_MAX];
+    snprintf(panels, sizeof panels, "%s/Control Panels", sysfolder);
+    snprintf(link, sizeof link, "%s/Apple Menu Items/Control Panels", sysfolder);
+    if (mkdir(panels, 0755) != 0 && errno != EEXIST)
+        return;
+    struct stat st;
+    if (lstat(link, &st) != 0 && symlink("../Control Panels", link) != 0)
+        LOGF(LOG_UNIMPL, "Apple menu: no Control Panels link: %s\n", strerror(errno));
 }
 
 void amenu_install(const char *sysfolder)

@@ -88,6 +88,22 @@ extension BlueBox {
             #expect(!FileManager.default.fileExists(atPath: dir + "/Calculator"))
         }
 
+        /// The Control Panels folder's alias in Apple Menu Items, as System
+        /// 7.5 put it there: a link to the folder, made once, so thrown
+        /// away it stays away.
+        @Test func controlPanelsAliasInAppleMenuItemsOnce() throws {
+            let sys = tempDir().appendingPathComponent("System Folder").path
+            _ = da_install_into(sys)
+            let link = sys + "/Apple Menu Items/Control Panels"
+            let fm = FileManager.default
+            #expect(try fm.destinationOfSymbolicLink(atPath: link) == "../Control Panels")
+            var isDir: ObjCBool = false
+            #expect(fm.fileExists(atPath: sys + "/Control Panels", isDirectory: &isDir) && isDir.boolValue)
+            try fm.removeItem(atPath: link)
+            _ = da_install_into(sys)
+            #expect((try? fm.destinationOfSymbolicLink(atPath: link)) == nil)
+        }
+
         /// A machine whose Apple menu has been made, and a program's window.
         func boot() -> UInt32 {
             launchTestApp()
@@ -805,6 +821,46 @@ extension BlueBox {
                 tb_InsertMenu(sub, -1)
                 _ = machine_screenshot("\(shot)-apple-menu.png")
             }
+        }
+
+        /// The Control Panels alias is a submenu of the Apple menu; a
+        /// control panel chosen there opens as a run of its own.
+        nonisolated(unsafe) static var launched: [String] = []
+        @Test func controlPanelsSubmenuOpensPanelsAsRuns() throws {
+            amenu_install_control_panels(testSystemFolder)
+            let panels = testSystemFolder + "/Control Panels"
+            let link = testSystemFolder + "/Apple Menu Items/Control Panels"
+            defer {
+                try? FileManager.default.removeItem(atPath: link)
+                try? FileManager.default.removeItem(atPath: panels + "/Monitors")
+                try? FileManager.default.removeItem(atPath: panels + "/._Monitors")
+            }
+            var f = mac_file()
+            var empty: [UInt8] = []
+            empty.withUnsafeMutableBufferPointer { f.data = $0.baseAddress; f.data_len = 0 }
+            withUnsafeMutableBytes(of: &f.finder_info) { raw in for (i, b) in "cdev".utf8.enumerated() { raw[i] = b } }
+            f.has_finder_info = true
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(appledouble_write(panels + "/Monitors", &f, &err, err.count))
+            let apple = boot()
+            let names = items(apple)
+            let at = try #require(names.firstIndex(of: "Control Panels")) + 1
+            let cmd = tb_NewPtr(2, false, true), mark = tb_NewPtr(2, false, true)
+            tb_GetItemCmd(apple, Int16(at), cmd)
+            tb_GetItemMark(apple, Int16(at), mark)
+            #expect(rd16(cmd) == 0x1B)
+            let subID = Int16(bitPattern: rd16(mark))
+            let sub = tb_GetMenuHandle(subID)
+            let monitors = try #require(items(sub).firstIndex(of: "Monitors")) + 1
+            Self.launched = []
+            machine_set_launch_handler({ p, _, _, _ in
+                AppleMenuItems.launched.append(String(cString: p!))
+                return true
+            }, nil)
+            defer { machine_set_launch_handler(nil, nil) }
+            machine_choose_menu(subID, Int16(monitors))
+            #expect(tb_MenuSelect(0) == 0)
+            #expect(Self.launched.map { ($0 as NSString).lastPathComponent } == ["Monitors"])
         }
 
         /// Items' icons in the standard MDEF: the item as tall as its icon

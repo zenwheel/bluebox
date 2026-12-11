@@ -11,9 +11,9 @@ import Toolbox
 /// An exported application enters itself in Blue Box's registry when Blue
 /// Box's folder is there (so the shell lists it), and otherwise in its own.
 func defaultRegistry() -> ProgramRegistry {
-    let shared = sharedLibrary()
-    let there = FileManager.default.fileExists(atPath: (shared as NSString).deletingLastPathComponent)
-    return ProgramRegistry(library: exportSupport() == nil || there ? shared : defaultLibrary())
+    let shared = sharedSupport()
+    let there = FileManager.default.fileExists(atPath: shared)
+    return ProgramRegistry(directory: (exportSupport() == nil || there ? shared : defaultSupport()) + "/Running")
 }
 
 /// Enter this run in the registry for its life.  If the program is running

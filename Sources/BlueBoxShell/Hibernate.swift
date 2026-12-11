@@ -50,7 +50,7 @@ func hibernationRegistry() -> ProgramRegistry {
     #if canImport(AppKit)
     return defaultRegistry()
     #else
-    return ProgramRegistry(library: sharedLibrary())
+    return ProgramRegistry(directory: sharedSupport() + "/Running")
     #endif
 }
 
@@ -59,12 +59,12 @@ func hibernationRegistry() -> ProgramRegistry {
 /// Blue Box).
 func hibernatedFolder() -> String {
     if let support = exportSupport() { return (support as NSString).appendingPathComponent("Hibernated") }
-    return ((sharedLibrary() as NSString).deletingLastPathComponent as NSString).appendingPathComponent("Hibernated")
+    return (sharedSupport() as NSString).appendingPathComponent("Hibernated")
 }
 
 /// Every folder snapshots are kept in that this process knows of.
 func hibernatedFolders() -> [String] {
-    let shared = ((sharedLibrary() as NSString).deletingLastPathComponent as NSString).appendingPathComponent("Hibernated")
+    let shared = (sharedSupport() as NSString).appendingPathComponent("Hibernated")
     return Array(Set([shared, hibernatedFolder()])).sorted()
 }
 

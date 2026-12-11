@@ -325,7 +325,13 @@ uint32_t seg_launch(int16_t app_refnum, uint32_t *a5_out, char *err, size_t errl
 {
     gaddr c0h = get_code(0);
     if (!c0h || !rd32(c0h)) {
-        snprintf(err, errlen, "no CODE 0 resource");
+        /* No code at all: System 7's Views and File Sharing Monitor are
+         * control panels the Finder and the System drew from their own code. */
+        if (!tb_Count1Resources((int32_t)fourcc("CODE")) && !tb_Count1Resources((int32_t)fourcc("cdev")))
+            snprintf(err, errlen, "no code of its own (no CODE or cdev resource): a control panel the Finder drew, "
+                                  "or a file of data");
+        else
+            snprintf(err, errlen, "no CODE 0 resource");
         return 0;
     }
     tb_HLock(c0h);

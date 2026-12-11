@@ -435,6 +435,7 @@ bool print_driver_elsewhere(const char *path, char *out, size_t size); /* the Sy
 bool print_driver_file(const char *path, uint8_t **fork, size_t *len);
 /* Classic file type of a host file (0 if unknown). */
 uint32_t fm_type_of_path(const char *path);
+bool fm_type_runs_alone(uint32_t type); /* opened, a run of its own: APPL, APPC, appe, cdev */
 /* The application (host path) that opens a document: one with the
  * document's creator, on the disk or in a granted folder. */
 bool fm_app_for_document(const char *doc, char *app, size_t appsize);
@@ -1075,6 +1076,7 @@ bool fm_apple_menu_dir(char *out, size_t size);
 void amenu_decorate(gaddr mh);
 int32_t amenu_choice(int32_t r);
 void amenu_install(const char *sysfolder);
+void amenu_install_control_panels(const char *sysfolder); /* its Control Panels link */
 void amenu_reset(void);
 int32_t amenu_run_script(const char *path);
 int16_t chooser_menu_icon(void);

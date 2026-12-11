@@ -469,7 +469,12 @@ and every run uses them from then on:
 bluebox fonts                                   # the fonts every run has
 bluebox fonts import "System 7.5.3 Disk.img"    # raw, Disk Copy or .dmg, gzipped too
 bluebox fonts import "Mac OS 8.1.iso"           # a CD image of Mac OS 8 or 8.1
+bluebox fonts import ~/Classic/Fonts            # a folder of suitcases and font files
+bluebox fonts import "My System"                # a System file: its fonts as one suitcase
 ```
+
+The shell's File > Import Fonts… takes the same: a folder, a suitcase, a
+System file, a disk image or an archive.
 
 Mac OS 8's Chicago and Charcoal are TrueType alone, their bitmaps (Chicago
 12, Geneva 9 and 12, Monaco 9) in the System file: the import puts each
@@ -516,6 +521,61 @@ went. The window follows the library and the System Folder as they change
 (Refresh, Ctrl+R, reads them again); Ctrl+Q quits. Not on Linux yet: the
 Blue Box Browser, Export as App…, hibernation and snapshots, suspending,
 the menu-bar status item, Delete… and AppleScript.
+
+### Control panels, Startup Items and extensions
+
+What an installer puts in the classic Mac's System Folder can be used from
+the shell and the command line. A control panel, a background application
+or a desk accessory file runs on its own, in a run of its own, like an
+application: the shell's System Folder page has a Launch button for each,
+and the library lists those found elsewhere. Chosen in any program's Apple
+menu (the System Folder has a Control Panels submenu there, as System 7.5
+had), it opens in a run of its own too.
+
+```sh
+bluebox run "Default Folder"               # by name, or "System Folder/Control Panels/Default Folder"
+bluebox startup                      # what the Startup Items folder opens
+bluebox startup run                  # open them now, each in its own run
+bluebox startup on                   # and whenever the shell starts
+bluebox extensions                   # extensions and control panels with startup code
+bluebox extensions check "Default Folder"   # run its INITs alone: what it patches
+bluebox set --default extensions "Default Folder"   # load it in every run
+```
+
+Extensions are not loaded unless chosen, since one that goes wrong stops
+every program it is loaded into: `bluebox extensions check` runs each
+one's startup code alone in a small program and names the traps it
+patched, or says how it stopped. The System Folder page has a switch for
+each extension (loaded in every run), and a Startup Items switch; a
+program's own Folders and extensions settings choose them for that program.
+
+### Where the library and disk are kept
+
+The library and the classic Mac's disk (Macintosh HD) are in Blue Box's
+data folder (`~/Library/Application Support/Blue Box`, on Linux
+`~/.local/share/bluebox`) unless moved. `bluebox locations` shows where
+they are, and moves one into another folder, on another disk if need be:
+it is renamed on the same disk, otherwise copied, compared and only then
+removed, and its old place becomes a link to the new. The shell's
+Defaults › Locations does the same with Move…. Nothing moves while a
+program runs; hibernated snapshots remember the old place, so moving the
+disk with some kept needs `--force` (they may not resume after).
+
+```sh
+bluebox locations
+bluebox locations disk /Volumes/Big/Blue\ Box
+bluebox locations library ~/Documents/Classic
+```
+
+Folders of the host's can be granted to programs as disks of their own,
+named for the folder, beside Macintosh HD, for every program or one
+(the shell's Folders and extensions settings):
+
+```sh
+bluebox set --default folders ~/Documents/Classic,~/Downloads
+bluebox set "ClarisWorks 4.0" folders ~/Writing
+bluebox set --default folders none
+```
 
 ## Running programs
 

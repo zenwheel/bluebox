@@ -7,6 +7,7 @@
 
 import Foundation
 import BlueBoxHost
+import ClassicFiles
 
 /// An application the shell can launch.
 struct ShellApp: Identifiable, Hashable {
@@ -15,8 +16,23 @@ struct ShellApp: Identifiable, Hashable {
     let folder: String       /* the folder it is in, relative to its place */
     let architecture: String
     let creator: UInt32
+    /// Its file type: an application, or a control panel, background
+    /// application or desk accessory, which run as programs too.
+    var type: UInt32 = fourCCValue("APPL")
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
+    /// What it is, in words, when it isn't an application.
+    var kind: String? { programKind(fourCCString(type)) }
+}
+
+/// What a program that isn't an application is, in words (nil for one).
+func programKind(_ type: String) -> String? {
+    switch type {
+    case "cdev", "APPC": return "control panel"
+    case "appe": return "background application"
+    case "dfil": return "desk accessory"
+    default: return nil
+    }
 }
 
 /// Something an installer put in the classic System Folder.
@@ -26,15 +42,24 @@ struct SystemItem: Identifiable, Hashable {
     let type: String
     let creator: String
     let architecture: String
+    /// What it does here, when there is more to say than its kind: an
+    /// extension's kind (startup code, a shared library ...), what a
+    /// Startup Item opens.
+    var detail: String?
+    /// An extension with startup code, which loads when asked.
+    var loadable = false
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
     var isApplication: Bool { type == "APPL" || type == "FNDR" }
+    /// Whether it opens as a run of its own: an application, a control
+    /// panel, a background application or a desk accessory.
+    var isLaunchable: Bool { runsAloneTypes.contains(fourCCValue(type)) }
     /// What it is, in words.
     var kind: String {
         switch type {
         case "APPL": return "application"
         case "FNDR": return "the Finder"
-        case "cdev": return "control panel"
+        case "cdev", "APPC": return "control panel"
         case "INIT": return "extension"
         case "appe": return "background application"
         case "FFIL", "tfil": return "font suitcase"
@@ -48,6 +73,20 @@ struct SystemItem: Identifiable, Hashable {
         }
     }
 }
+
+/// What a Startup Item does as the shell starts, in words.
+func startupDetail(_ item: StartupItem) -> String {
+    guard let program = item.program else { return "passed over: " + (item.skipped ?? "") }
+    let name = (program as NSString).lastPathComponent
+    return item.documents.isEmpty ? (program == item.path ? "opens at startup" : "opens \(name) at startup")
+        : "opens with \(name) at startup"
+}
+
+/// What the System Folder page says first, in both shells.
+let systemFolderIntro = "What installers have put in the classic Mac's System Folder. Applications, control panels, "
+    + "background applications and desk accessories launch here, each in a run of its own. Extensions with startup "
+    + "code load at every launch when switched on; the others are found by the programs that use them. Startup Items "
+    + "can open as Blue Box starts."
 
 /// The System Folder's folders the shell shows and watches.
 let watchedSystemFolders = ["Apple Menu Items", "Control Panels", "Extensions", "Startup Items", "Fonts"]
@@ -147,28 +186,48 @@ struct ShellContents: Sendable {
         let themeEntries = Set(themePaths.map { String($0.dropFirst(library.count + 1)).split(separator: "/").first.map(String.init) ?? "" })
         for (root, place) in [(library, "Library"), (disk, "Macintosh HD")] {
             guard FileManager.default.fileExists(atPath: root) else { continue }
-            for a in (root == library ? libraryFiles : scan(root)).filter({ $0.isLaunchable }) {
+            for a in (root == library ? libraryFiles : scan(root)).filter({ $0.runsAlone }) {
                 let rel = String(a.path.dropFirst(root.count + 1))
                 if rel.hasPrefix("System Folder/") && !rel.hasPrefix("System Folder/Apple Menu Items/") && !a.isFinder {
+                    continue
+                }
+                // A System Folder's control panels and background
+                // applications (a Mac OS CD's, a disk image's) belong to
+                // that system, not the library's programs.
+                if !a.isLaunchable && (rel.hasPrefix("System Folder/") || rel.contains("/System Folder/")) {
                     continue
                 }
                 if place == "Library", let entry = rel.split(separator: "/").first, themeEntries.contains(String(entry)) {
                     continue
                 }
                 found.append(ShellApp(path: a.path, place: place, folder: (rel as NSString).deletingLastPathComponent,
-                                      architecture: a.architecture, creator: a.creator))
+                                      architecture: a.architecture, creator: a.creator, type: a.type))
             }
         }
         var contents = ShellContents()
         contents.apps = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         contents.themes = themePaths.map { ($0 as NSString).lastPathComponent }.sorted()
         var items: [SystemItem] = []
+        let extensions = Dictionary(startupFolders.flatMap { extensionItems(systemFolder: systemFolder, in: $0) }
+            .map { ($0.path, $0) }) { a, _ in a }
+        // (The applications by creator only when a Startup Item is a document.)
+        var index: ClassicApplicationIndex?
+        let startup = Dictionary(startupItems(systemFolder: systemFolder, disk: disk, applications: { creator in
+            if index == nil { index = ClassicApplicationIndex(roots: [library, disk]) }
+            return index?.applications(creator: creator) ?? []
+        }).map { ($0.path, $0) }) { a, _ in a }
         for folder in watchedSystemFolders {
             let root = systemFolder + "/" + folder
             guard FileManager.default.fileExists(atPath: root) else { continue }
             for f in scan(root) {
-                items.append(SystemItem(path: f.path, folder: folder, type: fourCCString(f.type),
-                                        creator: fourCCString(f.creator), architecture: f.architecture))
+                var item = SystemItem(path: f.path, folder: folder, type: fourCCString(f.type),
+                                      creator: fourCCString(f.creator), architecture: f.architecture)
+                if let e = extensions[f.path] {
+                    if folder == "Extensions" { item.detail = e.kind.rawValue }
+                    item.loadable = e.loadable
+                }
+                if let s = startup[f.path] { item.detail = startupDetail(s) }
+                items.append(item)
             }
         }
         contents.systemItems = items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

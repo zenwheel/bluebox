@@ -132,7 +132,10 @@ enum ShellItem: Hashable {
     /// Bumped when icons have arrived, so the rows showing them redraw.
     @Published private(set) var iconsVersion = 0
     private var sidebarCache: (query: String, places: [(place: String, nodes: [ShellNode])])?
-    let library = defaultLibrary()
+    /// The library (it moves with Defaults › Locations).
+    @Published private(set) var library = defaultLibrary()
+    /// Where a library or disk is being moved to, while it is.
+    @Published private(set) var moving: [StorageKind: String] = [:]
     private static let genericIcon = NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
 
     /// An application's own Finder icon (from its bundle), or a generic one
@@ -181,6 +184,106 @@ enum ShellItem: Hashable {
         watchRegistry()
         watchSuspensions()
         watchFrontRequests()
+        openStartupItemsAtStart()
+    }
+
+    // MARK: The System Folder's Startup Items and extensions
+
+    /// As the shell starts, the Startup Items open when the preference says
+    /// and no classic program is running yet.
+    private func openStartupItemsAtStart() {
+        guard shellOpensStartupItems(preferences: blueBoxPreferences(), running: runningPrograms()) else { return }
+        Task.detached(priority: .userInitiated) {
+            let items = ownStartupItems()
+            await MainActor.run {
+                for args in startupRunArguments(items) {
+                    if args.count > 1 {
+                        self.openDocuments(Array(args.dropFirst()), application: args[0])
+                    } else {
+                        self.openProgram(path: args[0])
+                    }
+                }
+            }
+        }
+    }
+
+    var startupItemsBinding: Binding<Bool> {
+        Binding(get: { blueBoxPreferences().startupItems ?? false }, set: { on in
+            var p = blueBoxPreferences()
+            p.startupItems = on ? true : nil
+            do { try p.write(dataFolder: dataFolder()) } catch { self.messages.append("Could not save it: \(error)") }
+            self.objectWillChange.send()
+        })
+    }
+
+    /// An extension's startup code loading at every launch (the defaults'
+    /// extensions setting).
+    func extensionBinding(_ item: SystemItem) -> Binding<Bool> {
+        let ext = ExtensionItem(path: item.path, type: item.type, creator: item.creator, kind: .startup)
+        return Binding(get: { extensionLoads(ext, in: self.settings[defaultSettingsKey]) }, set: { on in
+            let s = settingExtension(ext, loads: on, in: self.settings[defaultSettingsKey] ?? AppSettings())
+            storeSettings(s, key: defaultSettingsKey, in: &self.settings, library: self.library)
+        })
+    }
+
+    // MARK: Locations
+
+    func storage(_ kind: StorageKind) -> String { moving[kind] ?? (kind == .library ? library : defaultDisk()) }
+
+    /// Defaults › Locations › Move…: a folder to keep the library or the
+    /// disk in, then the move, away from the main thread.
+    func chooseStorage(_ kind: StorageKind) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Move Here"
+        panel.message = "Choose a folder to keep \(kind.label) in (as \(kind.folderName) inside it)"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let folder = panel.url?.path else { return }
+        let running = runningPrograms()
+        guard running.isEmpty else {
+            messages.append("Quit the programs running first (\(running.joined(separator: ", "))): they have files open there")
+            return
+        }
+        let snapshots = snapshotCount()
+        if snapshots > 0 {
+            let a = NSAlert()
+            a.messageText = "Move \(kind.label) with hibernated snapshots?"
+            a.informativeText = "\(snapshots) hibernated snapshot\(snapshots == 1 ? "" : "s") remember \(kind.label)'s "
+                + "old place, and may not resume after the move. Resume or delete them first to be safe."
+            a.addButton(withTitle: "Cancel")
+            a.addButton(withTitle: "Move Anyway")
+            guard a.runModal() == .alertSecondButtonReturn else { return }
+        }
+        moving[kind] = folder + "/" + kind.folderName
+        messages.append("Moving \(kind.label) to \(abbreviatingHome(folder))\u{2026}")
+        let data = dataFolder()
+        Task.detached(priority: .userInitiated) {
+            let result: String
+            do {
+                let dest = try moveStorage(kind, into: folder, dataFolder: data, running: runningPrograms(),
+                                           snapshots: snapshots, force: true)
+                result = "Moved \(kind.label) to \(abbreviatingHome(dest))"
+            } catch {
+                result = "Could not move \(kind.label): \(error)"
+            }
+            await MainActor.run {
+                self.moving[kind] = nil
+                self.messages.append(result)
+                self.relocated()
+            }
+        }
+    }
+
+    /// The library or the disk moved: read from their places now.
+    private func relocated() {
+        library = defaultLibrary()
+        for w in watchers { w.cancel() }
+        watchers = []
+        watchSystemFolder()
+        sidebarCache = nil
+        refreshInBackground()
     }
 
     /// The printers are read again when CUPS's queues change (it rewrites
@@ -636,14 +739,16 @@ enum ShellItem: Hashable {
         if panel.runModal() == .OK { importFiles(panel.urls) }
     }
 
-    /// File > Import Fonts from Disk Image…: the fonts of a System disk image
-    /// (the user's own) into Blue Box's Fonts folder, for every run after.
+    /// File > Import Fonts…: the fonts of a System disk image, or the font
+    /// files themselves (the user's own), into Blue Box's Fonts folder, for
+    /// every run after.
     func chooseFontImport() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.prompt = "Import Fonts"
-        panel.message = "Choose a System disk image (.img, .dsk, .dmg, or gzipped) to take its fonts from"
+        panel.message = "Choose a System disk image (.img, .dsk, .dmg, or gzipped), or font suitcases, a System file, "
+            + "a folder or an archive of them, to take the fonts from"
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let path = url.path
@@ -652,7 +757,7 @@ enum ShellItem: Hashable {
         Task.detached {
             let result: String
             do {
-                let added = try importFonts(fromImage: path)
+                let added = try importFonts(from: path)
                 result = "Fonts from \(name): \(added.joined(separator: ", ")) (used from the next launch)"
             } catch {
                 result = "Could not import fonts from \(name): \(error)"
@@ -870,6 +975,23 @@ struct DefaultsPage: View {
             SettingsForm(settings: model.settingsBinding(defaultSettingsKey), themes: model.themes,
                          printers: model.hostPrinters, isDefault: true,
                          fallback: AppSettings())
+            Section {
+                ForEach(StorageKind.allCases, id: \.self) { kind in
+                    LabeledContent(kind == .library ? "Library" : "Macintosh HD") {
+                        HStack {
+                            Text(abbreviatingHome(model.storage(kind))).lineLimit(1).truncationMode(.middle)
+                                .foregroundStyle(.secondary)
+                            Button("Move\u{2026}") { model.chooseStorage(kind) }
+                                .disabled(!model.moving.isEmpty)
+                        }
+                    }
+                }
+            } header: {
+                Text("Locations")
+            } footer: {
+                Text("Where the library and the classic Mac's disk are kept. Moving one waits until no classic program "
+                     + "runs; across disks it is copied and checked before the original goes.")
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Defaults")
@@ -882,14 +1004,16 @@ struct SystemFolderPage: View {
     var body: some View {
         Form {
             Section {
-                Text("What installers have put in the classic Mac's System Folder. Applications in Apple Menu Items "
-                     + "can be launched here; control panels and extensions are listed, and run once the "
-                     + "environment supports them.")
-                    .foregroundStyle(.secondary)
+                Text(systemFolderIntro).foregroundStyle(.secondary)
             }
             ForEach(watchedSystemFolders, id: \.self) { folder in
                 let items = model.systemItems.filter { $0.folder == folder }
                 Section(folder) {
+                    if folder == "Startup Items" {
+                        Toggle("Open these when Blue Box starts", isOn: model.startupItemsBinding)
+                            .help("As the shell starts with no classic program running, each item opens: a program in a "
+                                  + "run of its own, an alias as its original, a document with its application")
+                    }
                     if items.isEmpty {
                         Text("Empty").foregroundStyle(.secondary)
                     }
@@ -897,11 +1021,19 @@ struct SystemFolderPage: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(item.name)
-                                Text("\(item.kind) · \(item.type)/\(item.creator)").font(.caption).foregroundStyle(.secondary)
+                                Text("\(item.detail ?? item.kind) · \(item.type)/\(item.creator)").font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if item.isApplication {
-                                Button("Launch") { model.openProgram(path: item.path) }
+                            if item.loadable {
+                                Toggle("Load at every launch", isOn: model.extensionBinding(item))
+                                    .help("Run its startup code (INITs) as every program starts (the defaults' extensions "
+                                          + "setting). Try it first with bluebox extensions check.")
+                            }
+                            if item.isLaunchable {
+                                Button(model.states.isRunning(item.path) ? "Running" : "Launch") {
+                                    model.openProgram(path: item.path)
+                                }
                             }
                         }
                     }
@@ -1611,7 +1743,7 @@ func shellCommand(_ args: [String], browser: String? = nil) -> Never {
     file.addItem(.separator())
     // Sent up the responder chain to the application's delegate.
     file.addItem(withTitle: "Import…", action: #selector(ShellDelegate.importFiles(_:)), keyEquivalent: "")
-    file.addItem(withTitle: "Import Fonts from Disk Image…", action: #selector(ShellDelegate.importFonts(_:)),
+    file.addItem(withTitle: "Import Fonts…", action: #selector(ShellDelegate.importFonts(_:)),
                  keyEquivalent: "")
     file.addItem(withTitle: "Refresh Library", action: #selector(ShellDelegate.refreshLibrary(_:)), keyEquivalent: "")
     file.addItem(.separator())

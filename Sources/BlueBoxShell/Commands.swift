@@ -13,6 +13,7 @@ import Darwin
 import Glibc
 #endif
 import CCore
+import ClassicFiles
 import Foundation
 import ForkStore
 import BlueBoxHost
@@ -743,6 +744,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default] [translate-documents on|off|default]
                 [power-mac on|off|default] [native-dialogs on|off|default]
+                [folders "FOLDER,..."|none|default]
                 [fpu none|68881|68882|68040|default]
     \(setAppearance)\
                 [keep-snapshots N|default] [keep-save-points N|default]
@@ -786,6 +788,12 @@ func usageText(linux: Bool = linuxBuild) -> String {
           native-dialogs off keeps a program's modal dialogs that only say
           something (buttons, text, icons, a picture) as the program draws them;
           on, the default, they are the host's alerts, as alerts are.
+          folders ~/Documents/Mac grants the program's runs host folders (comma-
+          separated), each a volume of its own on the classic desktop and in
+          the Open and Save dialogs; elsewhere the host stays out of sight.
+          extensions "Name" loads an extension's startup code (its INITs) at
+          each launch (bluebox extensions lists them, bluebox extensions check
+          tries one first).
           print-driver own prints through the chosen printer's driver file in the
           System Folder (a driver:FILE printer's, or Apple's StyleWriter for
           stylewriter:PORT) with its own code, its .XPrint driver and PDEFs, as
@@ -847,6 +855,27 @@ func usageText(linux: Bool = linuxBuild) -> String {
           copy the fonts of a System disk image's System Folder there (raw,
           DiskCopy or .dmg, or any of these gzipped): every run opens them,
           so the real classic fonts take the place of Blue Box's look-alikes.
+          import also takes font files (suitcases, a System file, a folder of
+          them, or an archive holding them).
+      bluebox extensions [check <name or file>...]
+          List the System Folder's Extensions: what each is (startup code, a
+          shared library, a component, a driver ...) and whether its startup
+          code loads at every launch (the defaults' extensions setting).  check
+          runs an extension's startup code before a program that only quits,
+          headless, and says whether it ran through and what traps it patched.
+      bluebox startup [run|on|off]
+          List the System Folder's Startup Items and what each opens (an alias
+          as its original; a document with its application).  on: the shell
+          opens them as it starts, when no classic program is running yet;
+          off: it doesn't (the default).  run opens them now.
+      bluebox locations [library|disk <folder> [--force]]
+          Say where the library and the classic Mac's disk are kept, or move
+          one into a folder (as <folder>/\(BlueBoxPreferences.libraryName) or
+          <folder>/Macintosh HD, with the disk's catalog beside it).  Moving
+          is refused while programs run, and while hibernated snapshots would
+          be left behind unless --force; across volumes everything is copied
+          and checked before the original goes.  Its old place in Blue Box's
+          data folder becomes a link to the new one.
     \(completionsUsage)\
 
       The library defaults to \(defaultLibrary())
@@ -1871,6 +1900,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if let (root, name) = volumeRoot(containing: app) {
         if floppyVolume { machine_mount_floppy_folder(root, name) } else { machine_mount_folder(root, name) }
     }
+    // The folders granted to it (the folders setting): each a volume.
+    for folder in grantedVolumes(saved.folders ?? []) {
+        if let missing = folder.missing {
+            eprint("bluebox: the granted folder \(missing) (the folders setting) is not there; it runs without it\n")
+        } else {
+            machine_mount_folder(folder.path, folder.name)
+        }
+    }
     if appleShares.isEmpty, let s = saved.appleShare, !s.isEmpty { appleShares = [s] }
     if !appleShares.isEmpty { atexit { machine_close_appleshares() } }
     for spec in appleShares {
@@ -1891,12 +1928,14 @@ func runCommand(_ args: [String], resume: String? = nil) {
         machine_screensaver_set_settings_dir(defaultScreensaverSettings())
     }
     // The program's extensions setting, when no --init names others: each
-    // a file, or a name in the System Folder's Extensions folder.
+    // a file, or a name in the System Folder's Extensions folder (or its
+    // Control Panels, whose startup code the Start Manager ran too).
     if initFiles.isEmpty, resume == nil, let names = saved.extensions {
-        let folder = (String(cString: machine_system_folder()) as NSString).appendingPathComponent("Extensions")
-        for name in names {
-            let inFolder = (folder as NSString).appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: inFolder) && !name.contains("/") {
+        let system = String(cString: machine_system_folder()) as NSString
+        for name in listItems(names) {
+            let inFolder = startupFolders.map { (system.appendingPathComponent($0) as NSString).appendingPathComponent(name) }
+                .first { FileManager.default.fileExists(atPath: $0) }
+            if let inFolder, !name.contains("/") {
                 initFiles.append(inFolder)
             } else if FileManager.default.fileExists(atPath: name) {
                 initFiles.append(name)
@@ -2409,20 +2448,24 @@ func relaunchAtWantedDepth() {
 /// What `bluebox apps` lists can be given back as it was printed
 /// ("Macintosh HD/Folder/App", or a path inside the library), or just as an
 /// application's name, when no such file exists here.
-func findListedApplication(_ spec: String) -> String? {
+func findListedApplication(_ spec: String, library: String = defaultLibrary(), disk: String = defaultDisk()) -> String? {
     let fm = FileManager.default
     if fm.fileExists(atPath: spec) { return nil }
-    let disk = defaultDisk(), library = defaultLibrary()
     if spec.hasPrefix("Macintosh HD/") {
         let p = disk + "/" + spec.dropFirst("Macintosh HD/".count)
         return fm.fileExists(atPath: p) ? p : nil
     }
     let inLibrary = library + "/" + spec
     if fm.fileExists(atPath: inLibrary) { return inLibrary }
+    // a path on the disk, as in "System Folder/Control Panels/General"
+    let onDisk = disk + "/" + spec
+    if spec.contains("/"), fm.fileExists(atPath: onDisk) { return onDisk }
     if spec.contains("/") { return nil }
+    // by name: an application, or a control panel, background application
+    // or desk accessory file, which runs on its own as one does
     var found: [String] = []
     for root in [library, disk] where fm.fileExists(atPath: root) {
-        found += scan(root, matching: { $0 == spec }).filter { $0.isLaunchable }.map(\.path)
+        found += scan(root, matching: { $0 == spec }).filter { $0.isLaunchable || $0.runsAlone }.map(\.path)
     }
     if found.count > 1 {
         eprint("several applications named \(spec):\n")
@@ -3141,6 +3184,9 @@ package func blueboxMain() -> Never {
     case "exports": exportsCommand(rest)
     case "themes": themesCommand(rest)
     case "fonts": fontsCommand(rest)
+    case "extensions": extensionsCommand(rest)
+    case "startup": startupCommand(rest)
+    case "locations": locationsCommand(rest)
     case "movie-speed": movieSpeedCommand(rest)
     case "completions": completionsCommand(rest)
     case "complete-words": completeWordsCommand(rest) /* the completion scripts': not for people */

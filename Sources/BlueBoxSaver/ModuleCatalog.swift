@@ -4,6 +4,7 @@
 
 #if canImport(ScreenSaver)
 import CCore
+import ClassicFiles
 import Foundation
 import ForkStore
 import Toolbox
@@ -17,8 +18,7 @@ func realHome() -> String {
 
 /// Blue Box's library and its Mac volume, where imported modules are.
 func defaultModuleFolders() -> [String] {
-    let base = realHome() + "/Library/Application Support/Blue Box"
-    return [base + "/Library", base + "/Macintosh HD"]
+    ClassicApplicationIndex.standardRoots(home: realHome()) // where the preferences put them
 }
 
 /// A control in After Dark's panel for the module: 'sVal' slider, 'mVal'

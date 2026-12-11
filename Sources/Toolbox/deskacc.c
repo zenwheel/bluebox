@@ -286,6 +286,11 @@ int da_install_into(const char *sysfolder)
         amenu_install(sysfolder);
         strncat(added, "Scrp\n", sizeof added - strlen(added) - 1);
     }
+    /* The Control Panels folder's alias, as System 7.5 put it there. */
+    if (!strstr(done, "Ctrl\n")) {
+        amenu_install_control_panels(sysfolder);
+        strncat(added, "Ctrl\n", sizeof added - strlen(added) - 1);
+    }
     if (added[0]) {
         f = fopen(marker, "a");
         if (f) {

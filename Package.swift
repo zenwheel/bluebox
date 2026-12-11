@@ -178,7 +178,7 @@ let package = Package(
         .executableTarget(name: "bluebox", dependencies: ["BlueBoxShell"]),
         // Blue Box After Dark.saver: After Dark modules as a macOS screen saver
         // (macOS only; empty elsewhere).
-        .target(name: "BlueBoxSaver", dependencies: ["Toolbox", "ForkStore", "CCore", "BlueBoxHost"],
+        .target(name: "BlueBoxSaver", dependencies: ["Toolbox", "ForkStore", "CCore", "BlueBoxHost", "ClassicFiles"],
                 swiftSettings: [.swiftLanguageMode(.v5)],
                 linkerSettings: [.linkedFramework("ScreenSaver", .when(platforms: [.macOS]))]),
         // The Quick Look extensions (macOS only; empty elsewhere): classic files'

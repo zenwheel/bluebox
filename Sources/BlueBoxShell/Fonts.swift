@@ -78,32 +78,101 @@ func importFonts(fromImage path: String) throws -> [String] {
         mergeSystemStrikes(system + "/System", into: added.map { dest + "/" + $0 })
     } else if let fork = fontResources(system + "/System") {
         // Before System 7.1: the fonts are in the System file.
-        var mf = mac_file()
-        let data = fork.withUnsafeBytes { buf -> UnsafeMutablePointer<UInt8> in
-            let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(buf.count, 1))
-            p.initialize(from: buf.bindMemory(to: UInt8.self).baseAddress!, count: buf.count)
-            return p
-        }
-        mf.rsrc = data
-        mf.rsrc_len = fork.count
-        withUnsafeMutableBytes(of: &mf.finder_info) { fi in
-            for (k, b) in Array("FFILDMOV".utf8).enumerated() { fi[k] = b }
-        }
-        mf.has_finder_info = true
-        withUnsafeMutableBytes(of: &mf.name) { n in
-            for (k, b) in Array("System Fonts".utf8).enumerated() { n[k] = b }
-        }
-        let out = dest + "/System Fonts"
-        try? fm.removeItem(atPath: out)
-        try? fm.removeItem(atPath: dest + "/._System Fonts")
-        defer { data.deallocate() }
-        try writeAppleDouble(&mf, to: out)
+        try writeSuitcase(fork, named: "System Fonts", in: dest)
         added.append("System Fonts")
     }
     guard !added.isEmpty else { throw IngestError.diskImage(path, "no fonts in its System Folder") }
     return added
 }
 
+
+/// A font suitcase ('FFIL'/'DMOV') of these font resources, in a folder.
+private func writeSuitcase(_ fork: Data, named name: String, in dest: String) throws {
+    let fm = FileManager.default
+    var mf = mac_file()
+    let data = fork.withUnsafeBytes { buf -> UnsafeMutablePointer<UInt8> in
+        let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(buf.count, 1))
+        p.initialize(from: buf.bindMemory(to: UInt8.self).baseAddress!, count: buf.count)
+        return p
+    }
+    defer { data.deallocate() }
+    mf.rsrc = data
+    mf.rsrc_len = fork.count
+    withUnsafeMutableBytes(of: &mf.finder_info) { fi in
+        for (k, b) in Array("FFILDMOV".utf8).enumerated() { fi[k] = b }
+    }
+    mf.has_finder_info = true
+    withUnsafeMutableBytes(of: &mf.name) { n in
+        for (k, b) in Array(name.utf8.prefix(31)).enumerated() { n[k] = b }
+    }
+    let out = dest + "/" + name
+    try? fm.removeItem(atPath: out)
+    try? fm.removeItem(atPath: dest + "/._" + name)
+    try writeAppleDouble(&mf, to: out)
+}
+
+/// The font types of files that are fonts themselves: suitcases ('FFIL',
+/// 'tfil' TrueType, 'ffil'), and loose 'FONT' files of Font/DA Mover's day.
+private let fontFileTypes: Set<UInt32> = Set(["FFIL", "tfil", "ffil", "FONT", "sfnt"].map(fourCCValue))
+
+/// Copy the user's own fonts into the Fonts folder: a disk image's System
+/// Folder (importFonts(fromImage:)), or font files themselves: a suitcase,
+/// a System file (whose fonts become one suitcase named after it, "System
+/// Fonts" for one called System), a folder of them, or an archive or
+/// MacBinary file holding them.  Returns the names of the files added.
+func importFonts(from path: String, into dest: String = fontsFolder()) throws -> [String] {
+    let fm = FileManager.default
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: path, isDirectory: &isDir) else { throw IngestError.unreadable(path) }
+    var root = path
+    var files: [IngestedFile]
+    if isDir.boolValue {
+        files = scan(path)
+    } else {
+        switch classify(path) {
+        case .diskImage:
+            guard dest == fontsFolder() else { throw IngestError.diskImage(path, "a disk image's fonts go to Blue Box's own folder") }
+            return try importFonts(fromImage: path)
+        case .appleDouble:
+            root = (path as NSString).deletingLastPathComponent
+            files = summarise(path, sidecar: fm.fileExists(atPath: sidecarPath(path))).map { [$0] } ?? []
+        case .macBinary, .archive:
+            let work = HostTemp.path("fonts")
+            try fm.createDirectory(atPath: work, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(atPath: work) }
+            let entry = try ingest(path, library: work).entry
+            root = entry
+            return try importFontFiles(scan(entry), from: root, into: dest)
+        case .plain: throw IngestError.notAnArchive(path)
+        }
+    }
+    return try importFontFiles(files, from: root, into: dest)
+}
+
+private func importFontFiles(_ files: [IngestedFile], from root: String, into dest: String) throws -> [String] {
+    let fm = FileManager.default
+    try fm.createDirectory(atPath: dest, withIntermediateDirectories: true)
+    var added: [String] = []
+    for f in files {
+        let name = (f.path as NSString).lastPathComponent
+        if fontFileTypes.contains(f.type), fontResources(f.path) != nil {
+            for n in [name, "._" + name] {
+                let from = ((f.path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(n)
+                guard fm.fileExists(atPath: from) else { continue }
+                try? fm.removeItem(atPath: dest + "/" + n)
+                try fm.copyItem(atPath: from, toPath: dest + "/" + n)
+            }
+            if !fm.fileExists(atPath: dest + "/" + name) { fm.createFile(atPath: dest + "/" + name, contents: Data()) }
+            added.append(name)
+        } else if f.type == fourCCValue("zsys"), let fork = fontResources(f.path) {
+            let suitcase = name == "System" ? "System Fonts" : name + " Fonts"
+            try writeSuitcase(fork, named: suitcase, in: dest)
+            added.append(suitcase)
+        }
+    }
+    guard !added.isEmpty else { throw IngestError.diskImage(root, "no fonts in it (suitcases or a System file)") }
+    return added
+}
 
 /// A resource of a fork, its data copied.
 private struct FontRes {
@@ -266,7 +335,7 @@ func installedFonts() -> [String] {
         .filter { !$0.hasPrefix(".") }.sorted()
 }
 
-/// bluebox fonts [import <disk image>...]
+/// bluebox fonts [import <disk image or font files>...]
 func fontsCommand(_ args: [String]) {
     guard let first = args.first else {
         let fonts = installedFonts()
@@ -278,7 +347,7 @@ func fontsCommand(_ args: [String]) {
     var failed = false
     for image in args.dropFirst() {
         do {
-            let added = try importFonts(fromImage: image)
+            let added = try importFonts(from: image)
             print("\((image as NSString).lastPathComponent): \(added.joined(separator: ", "))")
         } catch {
             FileHandle.standardError.write("\((image as NSString).lastPathComponent): \(error)\n".data(using: .utf8)!)
