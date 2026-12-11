@@ -23,7 +23,8 @@
  *   Open, Control and Status run with the device control entry programs
  *   find through PrDrvrDCE; PrCtlCall is a Control call to it.
  * - PrOpen opens that driver and the resource file STR -8192 names (its
- *   refnum in PrintVars at $952, -1 when none); PrClose closes the file.
+ *   refnum in PrintVars at $952, -1 when none); PrClose closes the file
+ *   through _CloseResFile, so that a driver's patch of it runs.
  *
  * The driver keeps its own state in PrintVars ($948, $94C) and its own
  * blocks, set up by its 'PDEF's.  QuickDraw GX printing is not offered
@@ -225,11 +226,29 @@ void print_own_open(void)
         set_error(rd16(LM_ResErr) ? (int16_t)rd16(LM_ResErr) : fnfErr);
 }
 
+/* PrClose closes the printer's file through _CloseResFile, as the System's
+ * Printing Manager did: a driver may have patched it to learn its file is
+ * going.  Apple's StyleWriter II driver does, to take down the A5 world of
+ * its own (the 'SNKR' block at PrintVars $94C) whose segments the file
+ * held; left up, the next PrOpen jumped through its stale jump table. */
+static void close_res_file(int16_t rn)
+{
+    gaddr fn = rd32(TB_TRAP_TABLE + 0x19Au * 4);
+    if (!g_cpu || !fn || native_index_for(fn) >= 0) {
+        tb_CloseResFile(rn);
+        return;
+    }
+    gaddr sp0 = g_cpu->a[7];
+    cpu_push16(g_cpu, (uint16_t)rn);
+    guest_call(fn);
+    guest_result(sp0, 0);
+}
+
 void print_own_close(void)
 {
     int16_t rn = (int16_t)rd16(PrRefNum);
     if (rn > 0)
-        tb_CloseResFile(rn);
+        close_res_file(rn);
     wr16(PrRefNum, 0xFFFF);
 }
 

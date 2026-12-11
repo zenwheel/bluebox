@@ -165,6 +165,37 @@ extension BlueBox {
             tb_PrClose()
         }
 
+        /// PrClose closes the driver's file through _CloseResFile, so a
+        /// driver that patched it hears its file go: Apple's StyleWriter II
+        /// takes down its own A5 world there, and kept it up, its next
+        /// PrOpen jumped through a stale jump table.
+        @Test func prCloseGoesThroughTheDriversCloseResFilePatch() throws {
+            machine_set_print_driver(true)
+            defer { machine_set_print_driver(false); machine_set_printer("panel") }
+            #expect(machine_set_printer("driver:PatchWriter"))
+            launchTestApp()
+            _ = initToolbox()
+            guestStack()
+            let control = tb_NewPtr(4, true, true), closed = tb_NewPtr(4, true, true)
+            let path = try driverFile("PatchWriter", control: control, closed: closed)
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let heard = tb_NewPtr(4, true, true)
+            let old = tb_GetTrapAddress(0xA99A, true, true)
+            let patch = code([0x33EF, 0x0004, hi(heard), lo(heard),   // MOVE.W 4(SP),heard: the refnum
+                              0x2F3C, hi(old), lo(old), 0x4E75])      // on to the old CloseResFile
+            tb_SetTrapAddress(patch, 0xA99A, true, true)
+            defer { tb_SetTrapAddress(old, 0xA99A, true, true) }
+
+            tb_PrOpen()
+            #expect(tb_PrError() == 0)
+            let rn = rd16(0x952)
+            #expect(Int16(bitPattern: rn) > 0)
+            tb_PrClose()
+            #expect(rd16(heard) == rn)
+            #expect(rd16(0x952) == 0xFFFF)
+            #expect(mm_heap_valid())
+        }
+
         /// StdText scales the text by numer/denom, descenders and all (the
         /// StyleWriter driver draws its pages' text at five times the size).
         @Test func stdTextScales() {

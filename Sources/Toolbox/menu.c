@@ -1589,6 +1589,96 @@ static void submenu_arrow(int x, int y)
     }
 }
 
+/* Where a menu goes on the screen: the bottom of its rectangle no lower
+ * than the screen's (leaving its shadow on it), the rest of a taller menu
+ * reached by scrolling. */
+static int screen_bottom(void) { return g_screen_height - 2; }
+
+/* The bottom of a menu shown from top down: its own, or for one taller
+ * than the screen the most whole items that fit (so they line up with
+ * the arrows as it scrolls). */
+static int menu_bottom(gaddr mh, int top)
+{
+    int h = MenuInfo_menuHeight(menu_ptr(mh));
+    if (top + h <= screen_bottom())
+        return top + h;
+    int ih = layout_of(mh).item_h;
+    return top + (screen_bottom() - top) / ih * ih;
+}
+
+/* A pop-up menu with item at top, left (PopUpMenuSelect's, the MDEF's
+ * mPopUpMsg): kept on the screen, below the menu bar, as the MDEF placed
+ * it (a contextual menu at the screen's right edge, a pop-up near its
+ * bottom); one taller than the screen fills it from the bar down, its
+ * item still at top as far as scrolling allows.  *origin is its first
+ * item's top (TopMenuItem). */
+static qrect menu_popup_place(gaddr mh, int top, int left, int item, int *origin)
+{
+    gaddr mp = menu_ptr(mh);
+    item_layout L = layout_of(mh);
+    int t = top - (item > 0 && item <= tb_CountMItems(mh) ? item_top(mh, item, &L) : 0);
+    int w = MenuInfo_menuWidth(mp), h = MenuInfo_menuHeight(mp), l = left;
+    if (l + w + 2 > g_screen_width)
+        l = g_screen_width - w - 2;
+    if (l < 1)
+        l = 1;
+    int lo = mbar_height() + 1, hi = screen_bottom();
+    if (h > hi - lo) {
+        hi = menu_bottom(mh, lo);
+        int o = t > lo ? lo : t;
+        *origin = o + h < hi ? hi - h : o;
+        return (qrect){ (int16_t)lo, (int16_t)l, (int16_t)hi, (int16_t)(l + w) };
+    }
+    if (t + h > hi)
+        t = hi - h;
+    if (t < lo)
+        t = lo;
+    *origin = t;
+    return (qrect){ (int16_t)t, (int16_t)l, (int16_t)(t + h), (int16_t)(l + w) };
+}
+
+/* A menu taller than the screen scrolls, as System 7's did: the Menu
+ * Manager gives the MDEF a rectangle that ends at the screen's bottom and
+ * sets TopMenuItem to where the first item's top is (above the rectangle
+ * once it has scrolled) and AtMenuBottom to where the last item's bottom
+ * is.  Ours believes them when they describe this menu in this rectangle
+ * (a program calling the MDEF itself may not have set them). */
+static int items_origin(gaddr mh, qrect r)
+{
+    int top = (int16_t)rd16(LM_TopMenuItem), bottom = (int16_t)rd16(LM_AtMenuBottom);
+    if (top <= r.top && bottom >= r.bottom && bottom - top == MenuInfo_menuHeight(menu_ptr(mh)))
+        return top;
+    return r.top;
+}
+
+static bool scrolled_up(gaddr mh, qrect r) { return items_origin(mh, r) < r.top; }
+
+static bool more_below(gaddr mh, qrect r)
+{
+    return items_origin(mh, r) + MenuInfo_menuHeight(menu_ptr(mh)) > r.bottom;
+}
+
+/* The arrow in the first or last item's place while there is more of the
+ * menu above or below: a small black triangle, pointing the way it goes. */
+static void scroll_arrow(qrect r, const item_layout *L, bool up, bool th, bool k)
+{
+    qrect slot = up ? (qrect){ r.top, r.left, (int16_t)(r.top + L->item_h), r.right }
+                    : (qrect){ (int16_t)(r.bottom - L->item_h), r.left, r.bottom, r.right };
+    bool drawn = th ? thme_menu_background(slot, menu_kind) : k && theme_menu_background(slot);
+    if (!drawn) {
+        gaddr sr = tb_NewPtr(8, false, false);
+        qrect_put(sr, slot);
+        tb_EraseRect(sr);
+        tb_DisposePtr(sr);
+    }
+    int cx = (r.left + r.right) / 2, y0 = slot.top + (L->item_h - 5) / 2;
+    for (int i = 0; i < 5; i++) {
+        int y = up ? y0 + 4 - i : y0 + i;
+        tb_MoveTo((int16_t)(cx - 4 + i), (int16_t)y);
+        tb_LineTo((int16_t)(cx + 4 - i), (int16_t)y);
+    }
+}
+
 static void mdef_draw(gaddr mh, qrect r, int hilite_item)
 {
     gaddr port = qd_port();
@@ -1608,8 +1698,17 @@ static void mdef_draw(gaddr mh, qrect r, int hilite_item)
         tb_EraseRect(rr);
     int n = tb_CountMItems(mh);
     item_layout L = layout_of(mh);
-    int top = r.top;
+    /* Drawn inside the rectangle: a scrolled menu's items above and below
+     * it are not on the screen. */
+    gaddr clip = tb_NewRgn();
+    tb_GetClip(clip);
+    tb_ClipRect(rr);
+    int top = items_origin(mh, r);
     for (int i = 1; i <= n; i++, top += item_h(mh, i - 1, &L)) {
+        if (top >= r.bottom)
+            break;
+        if (top + item_h(mh, i, &L) <= r.top)
+            continue;
         gaddr it = item_addr(mh, i);
         int nl = rd8(it);
         qrect ir = { (int16_t)top, r.left, (int16_t)(top + item_h(mh, i, &L)), r.right };
@@ -1692,9 +1791,36 @@ static void mdef_draw(gaddr mh, qrect r, int hilite_item)
             hrgn_free(&h);
         }
     }
+    if (scrolled_up(mh, r))
+        scroll_arrow(r, &L, true, th, k);
+    if (more_below(mh, r))
+        scroll_arrow(r, &L, false, th, k);
+    tb_SetClip(clip);
+    tb_DisposeRgn(clip);
     tb_DisposePtr(rr);
     GrafPort_set_txFont(port, old_font);
     GrafPort_set_txSize(port, old_size);
+}
+
+/* The mouse in a scrolling menu's arrow (or below the menu, at the
+ * screen's bottom, or above a pop-up menu, under the menu bar): the menu
+ * scrolls an item's height that way and nothing is chosen.  Tracking
+ * asks once a tick, so it scrolls an item a tick. */
+static bool menu_scroll(gaddr mh, qrect r, int h, int v, const item_layout *L)
+{
+    if (h < r.left || h >= r.right || v < mbar_height())
+        return false;
+    int origin = items_origin(mh, r), height = MenuInfo_menuHeight(menu_ptr(mh)), to = origin;
+    if (origin < r.top && v < r.top + L->item_h)
+        to = origin + L->item_h > r.top ? r.top : origin + L->item_h;
+    else if (origin + height > r.bottom && v >= r.bottom - L->item_h)
+        to = origin - L->item_h < r.bottom - height ? r.bottom - height : origin - L->item_h;
+    if (to == origin)
+        return false;
+    wr16(LM_TopMenuItem, (uint16_t)to);
+    wr16(LM_AtMenuBottom, (uint16_t)(to + height));
+    mdef_draw(mh, r, 0);
+    return true;
 }
 
 /* MDEF 0: PROCEDURE (message, theMenu, VAR menuRect, hitPt, VAR whichItem). */
@@ -1721,9 +1847,14 @@ void menu_standard_mdef(int16_t msg, gaddr mh, gaddr rect, uint32_t hit, gaddr w
     case mChooseMsg: {
         int item = 0;
         int16_t h = pt_h(hit), v = pt_v(hit);
-        if (h >= r.left && h < r.right && v >= r.top && v < r.bottom) {
-            item_layout L = layout_of(mh);
-            int n = tb_CountMItems(mh), top = r.top;
+        item_layout L = layout_of(mh);
+        if (menu_scroll(mh, r, h, v, &L)) {
+            wr16(which, 0);
+            break;
+        }
+        bool arrows = (scrolled_up(mh, r) && v < r.top + L.item_h) || (more_below(mh, r) && v >= r.bottom - L.item_h);
+        if (h >= r.left && h < r.right && v >= r.top && v < r.bottom && !arrows) {
+            int n = tb_CountMItems(mh), top = items_origin(mh, r);
             for (int i = 1; i <= n && !item; top += item_h(mh, i, &L), i++)
                 if (v < top + item_h(mh, i, &L))
                     item = i;
@@ -1743,6 +1874,16 @@ void menu_standard_mdef(int16_t msg, gaddr mh, gaddr rect, uint32_t hit, gaddr w
         if (mh && rd32(mh))
             standard_size(mh);
         break;
+    case mPopUpMsg: {
+        /* The rectangle of a pop-up menu with item *which at hitPt's top
+         * and left, and its first item's top in TopMenuItem. */
+        int origin;
+        qrect box = menu_popup_place(mh, pt_v(hit), pt_h(hit), (int16_t)rd16(which), &origin);
+        qrect_put(rect, box);
+        wr16(LM_TopMenuItem, (uint16_t)origin);
+        wr16(LM_AtMenuBottom, (uint16_t)(origin + MenuInfo_menuHeight(menu_ptr(mh))));
+        break;
+    }
     default:
         break;
     }
@@ -1926,7 +2067,7 @@ int32_t menu_standard_mbdf(int16_t msg, int16_t param1, int32_t param2)
         layout_titles();
         gaddr mp = menu_ptr(menu_at(i));
         qrect t = title_rect(i);
-        qrect_put(mbdf_rect, (qrect){ (int16_t)mbar_height(), t.left, (int16_t)(mbar_height() + MenuInfo_menuHeight(mp)),
+        qrect_put(mbdf_rect, (qrect){ (int16_t)mbar_height(), t.left, (int16_t)menu_bottom(menu_at(i), mbar_height()),
                                       (int16_t)(t.left + MenuInfo_menuWidth(mp)) });
         return (int32_t)mbdf_rect;
     }
@@ -1951,7 +2092,10 @@ int32_t menu_standard_mbdf(int16_t msg, int16_t param1, int32_t param2)
 
 static int32_t last_choice;
 
-/* Save and restore the screen under a pulled-down menu. */
+/* Save and restore the screen under a pulled-down menu: only what is on
+ * the screen, not the memory round it (a menu's area past an edge). */
+static bool on_screen(int x, int y) { return x >= 0 && y >= 0 && x < g_screen_width && y < g_screen_height; }
+
 static uint32_t *save_bits(qrect r)
 {
     int w = r.right - r.left, h = r.bottom - r.top;
@@ -1959,7 +2103,8 @@ static uint32_t *save_bits(qrect r)
     pixdst d = qd_port_pixels(rd32(LM_WMgrPort));
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
-            buf[(size_t)y * (size_t)w + (size_t)x] = get_px(&d, r.left + x, r.top + y);
+            if (on_screen(r.left + x, r.top + y))
+                buf[(size_t)y * (size_t)w + (size_t)x] = get_px(&d, r.left + x, r.top + y);
     return buf;
 }
 
@@ -1969,7 +2114,8 @@ static void restore_bits(qrect r, uint32_t *buf)
     pixdst d = qd_port_pixels(rd32(LM_WMgrPort));
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
-            put_px(&d, r.left + x, r.top + y, buf[(size_t)y * (size_t)w + (size_t)x]);
+            if (on_screen(r.left + x, r.top + y))
+                put_px(&d, r.left + x, r.top + y, buf[(size_t)y * (size_t)w + (size_t)x]);
     bb_free(buf);
 }
 
@@ -2001,6 +2147,7 @@ typedef struct {
     gaddr mh, which;
     qrect box, area;
     uint32_t *under;
+    int16_t top_item, at_bottom; /* its TopMenuItem and AtMenuBottom: how far it has scrolled */
 } menu_level;
 
 /* An item's submenu ID: the mark, or the whole ID SetMenuItemHierarchicalID
@@ -2035,6 +2182,25 @@ static bool in_box(qrect b, uint32_t m)
     return h >= b.left && h < b.right && v >= b.top && v < b.bottom;
 }
 
+/* A level's menu shown in box, its first item's top at origin (above the
+ * box when the menu is taller than the screen and scrolls). */
+static void level_place(menu_level *L, gaddr mh, qrect box, int origin)
+{
+    *L = (menu_level){ .mh = mh, .box = box, .top_item = (int16_t)origin,
+                       .at_bottom = (int16_t)(origin + MenuInfo_menuHeight(menu_ptr(mh))) };
+}
+
+/* A message to a level's MDEF, with TopMenuItem and AtMenuBottom as that
+ * menu has them (each open menu scrolls on its own). */
+static void level_mdef(menu_level *L, int16_t msg, uint32_t hit)
+{
+    wr16(LM_TopMenuItem, (uint16_t)L->top_item);
+    wr16(LM_AtMenuBottom, (uint16_t)L->at_bottom);
+    call_mdef(L->mh, msg, L->box, hit, L->which);
+    L->top_item = (int16_t)rd16(LM_TopMenuItem);
+    L->at_bottom = (int16_t)rd16(LM_AtMenuBottom);
+}
+
 /* A level's menu drawn in its box, the screen under it kept. */
 static void level_show(menu_level *L, int kind)
 {
@@ -2043,7 +2209,7 @@ static void level_show(menu_level *L, int kind)
     L->under = save_bits(L->area);
     menu_frame(L->box, kind != 1);
     L->which = tb_NewPtr(2, false, true);
-    call_mdef(L->mh, mDrawMsg, L->box, 0, L->which);
+    level_mdef(L, mDrawMsg, 0);
     menu_kind = 0;
 }
 
@@ -2066,18 +2232,18 @@ static void open_submenu(menu_level *lv, int p, int item, gaddr sub)
     gaddr sp = menu_ptr(sub);
     int w = MenuInfo_menuWidth(sp), h = MenuInfo_menuHeight(sp);
     item_layout L = layout_of(lv[p].mh);
-    int top = lv[p].box.top + item_top(lv[p].mh, item, &L), left = lv[p].box.right + 1;
+    int top = lv[p].top_item + item_top(lv[p].mh, item, &L), left = lv[p].box.right + 1;
     if (left + w + 2 > g_screen_width)
         left = lv[p].box.left - w - 2;
     if (left < 1)
         left = 1;
-    if (top + h + 2 > g_screen_height)
-        top = g_screen_height - h - 2;
+    if (top + h > screen_bottom())
+        top = screen_bottom() - h;
     if (top < mbar_height() + 1)
         top = mbar_height() + 1;
-    menu_level *L1 = &lv[p + 1];
-    *L1 = (menu_level){ .mh = sub, .box = { (int16_t)top, (int16_t)left, (int16_t)(top + h), (int16_t)(left + w) } };
-    level_show(L1, 2);
+    int bottom = menu_bottom(sub, top);
+    level_place(&lv[p + 1], sub, (qrect){ (int16_t)top, (int16_t)left, (int16_t)bottom, (int16_t)(left + w) }, top);
+    level_show(&lv[p + 1], 2);
 }
 
 /* One look at the mouse while levels 0..*depth-1 are open: the innermost
@@ -2092,7 +2258,7 @@ static void levels_track(menu_level *lv, int *depth, uint32_t m)
     bool outside = in < 0;
     if (outside)
         in = *depth - 1;
-    call_mdef(lv[in].mh, mChooseMsg, lv[in].box, m, lv[in].which);
+    level_mdef(&lv[in], mChooseMsg, m);
     if (outside)
         return;
     int item = (int16_t)rd16(lv[in].which);
@@ -2198,7 +2364,8 @@ int32_t tb_MenuSelect(uint32_t p)
             if (MenuInfo_enableFlags(menu_ptr(mh)) & 1) {
                 gaddr mp = menu_ptr(mh);
                 qrect t = open == n ? app_title_rect() : title_rect(open);
-                qrect box = { (int16_t)mbar_height(), t.left, (int16_t)(mbar_height() + MenuInfo_menuHeight(mp)),
+                /* Down to the screen's bottom at most: a taller menu scrolls. */
+                qrect box = { (int16_t)mbar_height(), t.left, (int16_t)menu_bottom(mh, mbar_height()),
                               (int16_t)(t.left + MenuInfo_menuWidth(mp)) };
                 if (open == n) { /* right-aligned with its title, on the screen */
                     box.right = t.right;
@@ -2229,7 +2396,7 @@ int32_t tb_MenuSelect(uint32_t p)
                         break;
                     }
                 }
-                lv[0] = (menu_level){ .mh = mh, .box = box };
+                level_place(&lv[0], mh, box, box.top);
                 level_show(&lv[0], 0);
                 depth = 1;
                 appearance_sound(fourcc("mnuo"));
@@ -2389,23 +2556,10 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     size_for_showing(mh);
     gaddr saved;
     with_wmgr_port(&saved);
-    gaddr mp = menu_ptr(mh);
-    item_layout L = layout_of(mh);
-    int t = top - (item > 0 ? item_top(mh, item, &L) : 0);
-    /* Kept on the screen, below the menu bar, as the MDEF's pop-up
-     * message placed it (a contextual menu at the screen's right edge,
-     * a pop-up near its bottom). */
-    int w = MenuInfo_menuWidth(mp), h = MenuInfo_menuHeight(mp), l = left;
-    if (l + w + 2 > g_screen_width)
-        l = g_screen_width - w - 2;
-    if (l < 1)
-        l = 1;
-    if (t + h + 2 > g_screen_height)
-        t = g_screen_height - h - 2;
-    if (t < mbar_height() + 1)
-        t = mbar_height() + 1;
     menu_level lv[MAX_LEVELS];
-    lv[0] = (menu_level){ .mh = mh, .box = { (int16_t)t, (int16_t)l, (int16_t)(t + h), (int16_t)(l + w) } };
+    int origin;
+    qrect box = menu_popup_place(mh, top, left, item, &origin);
+    level_place(&lv[0], mh, box, origin);
     int depth = 1;
     level_show(&lv[0], 1);
     levels_transient(lv, depth);

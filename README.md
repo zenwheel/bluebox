@@ -708,6 +708,12 @@ instead, and `--screen WxH` sizes that screen; a game known to need a
 13-inch monitor's 640x480 gets that. `--scale 1.5`, `2` or `3` (the `scale`
 setting) makes classic windows bigger on modern displays.
 
+Menus taller than the screen (a Font menu with a large Fonts folder) end at
+the screen's bottom with an arrow there, and scroll while the mouse rests
+on the arrow (or below it), as System 7's did; once scrolled, an arrow at
+the top scrolls them back. Pop-up menus taller than the screen fill it,
+the item they were opened at still under the mouse.
+
 The look is the `appearance` setting, or `--appearance` for one run:
 `native` (macOS window frames, the default rootless), `bw` (System 7's
 black and white, the default for the whole screen), `platinum` (Mac OS 8's
@@ -1499,7 +1505,8 @@ bluebox set --default printer host:Office_Laser   # a CUPS queue, by its name
   told the port as the Chooser told it). Programs see no QuickDraw GX
   then, so those that would print through GX use the Printing Manager.
   Apple's StyleWriter 7.2.3 (for the first StyleWriter: give the port
-  `stylewriter:1`) prints this way to the stand-in StyleWriter, with its
+  `stylewriter:1`) and StyleWriter II (`driver:StyleWriter II`, the port
+  `stylewriter`) print this way to the stand-in StyleWriter, with their
   own dialogs, from programs that print through the Printing Manager and
   from old ones with the PrLink glue (CinC):
 
@@ -2830,8 +2837,8 @@ The things a user might expect that aren't there yet, one line each;
   shows, and Flash 6's Nellymoser sounds (which QuickTime never played) stay
   silent (M4, M20).
 - **Printing:** Apple's own printer drivers' code runs only with
-  `print-driver own`, and only Apple's StyleWriter 7.2.3 has been checked
-  so (to the stand-in printer; the StyleWriter II and colour drivers,
+  `print-driver own`, and only Apple's StyleWriter 7.2.3 and StyleWriter
+  II have been checked so (to the stand-in printer; the colour drivers,
   ImageWriter and LaserWriter drivers not; PrintMonitor's background
   printing through a driver isn't there); the Chooser's StyleWriter is
   otherwise Blue Box's, speaking lpstyl's reverse-engineered protocol,

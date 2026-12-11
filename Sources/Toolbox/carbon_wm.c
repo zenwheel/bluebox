@@ -1107,7 +1107,7 @@ static void wm_GetWindowContentPattern(ppc_cpu *c)
         gaddr tmp = qd_pixpat_for(pat);
         if (tmp) {
             tb_CopyPixPat(tmp, R(1));
-            tb_DisposeHandle(tmp);
+            qd_pixpat_free(tmp);
         }
     }
     RETURN(noErr);

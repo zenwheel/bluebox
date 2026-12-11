@@ -917,7 +917,7 @@ void tb_DisposePixPat(gaddr pp)
 {
     if (pp) {
         qd_port_pixpat_disposed(pp);
-        tb_DisposeHandle(pp);
+        qd_pixpat_free(pp);
     }
 }
 
@@ -1931,13 +1931,49 @@ int8_t tb_RealColor(gaddr color)
     return (c[0] >> 8) == (back[0] >> 8) && (c[1] >> 8) == (back[1] >> 8) && (c[2] >> 8) == (back[2] >> 8);
 }
 
+/* A handle's contents into another, made when there is none: dst's own. */
+static gaddr copy_into(gaddr src, gaddr dst)
+{
+    if (!src || !rd32(src))
+        return dst;
+    int32_t n = tb_GetHandleSize(src);
+    if (!dst)
+        dst = tb_NewHandle(n, false, false);
+    else
+        tb_SetHandleSize(dst, n);
+    if (dst && rd32(dst) && tb_GetHandleSize(dst) == n)
+        gmemcpy(rd32(dst), rd32(src), (uint32_t)n);
+    return dst;
+}
+
+/* The source's pattern, pixel map and pixels copied into the
+ * destination's own handles (not the handles themselves: each pattern
+ * keeps its own, and disposing of one leaves the other whole). */
 void tb_CopyPixPat(gaddr src, gaddr dst)
 {
-    if (!src || !dst || !rd32(src))
+    if (!src || !dst || !rd32(src) || src == dst)
         return;
-    int32_t n = tb_GetHandleSize(src);
-    tb_SetHandleSize(dst, n);
-    gmemcpy(rd32(dst), rd32(src), (uint32_t)n);
+    if (tb_GetHandleSize(dst) < (int32_t)PixPat_SIZEOF)
+        tb_SetHandleSize(dst, (int32_t)PixPat_SIZEOF);
+    if (!rd32(dst) || tb_GetHandleSize(dst) < (int32_t)PixPat_SIZEOF)
+        return;
+    gaddr sm = rd32(rd32(src) + PixPat_patMap_off), dm = rd32(rd32(dst) + PixPat_patMap_off);
+    if (sm && rd32(sm)) {
+        if (!dm || !rd32(dm)) {
+            dm = tb_NewPixMap();
+            wr32(rd32(dst) + PixPat_patMap_off, dm);
+        }
+        if (dm && rd32(dm))
+            tb_CopyPixMap(sm, dm);
+    }
+    gaddr data = copy_into(rd32(rd32(src) + PixPat_patData_off), rd32(rd32(dst) + PixPat_patData_off));
+    wr32(rd32(dst) + PixPat_patData_off, data);
+    gaddr xdata = copy_into(rd32(rd32(src) + PixPat_patXData_off), rd32(rd32(dst) + PixPat_patXData_off));
+    wr32(rd32(dst) + PixPat_patXData_off, xdata);
+    gaddr s = rd32(src), d = rd32(dst);
+    PixPat_set_patType(d, PixPat_patType(s));
+    gmemcpy(d + PixPat_pat1Data_off, s + PixPat_pat1Data_off, 8);
+    wr16(d + PixPat_patXValid_off, 0xFFFF);
 }
 
 void tb_SetDeviceAttribute(gaddr gdh, int16_t attribute, int8_t value)

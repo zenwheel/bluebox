@@ -159,11 +159,62 @@ static void set_pattern(gaddr dst, const uint8_t pat[8]) { gput(dst, pat, 8); }
 /* A PixPat handle for an old-style pattern (patType 0). */
 gaddr qd_pixpat_for(const uint8_t pat[8])
 {
+    /* With its pixel map and data handles, as NewPixPat made a port's
+     * patterns before PenPat set them: a driver drawing in its own port
+     * (Apple's StyleWriter II) copies them and sizes their data. */
     gaddr h = tb_NewHandle(PixPat_SIZEOF, false, true);
+    gaddr pm = tb_NewHandle(PixMap_SIZEOF, false, true);
+    gaddr data = tb_NewHandle(0, false, true), xdata = tb_NewHandle(0, false, true);
     gaddr p = rd32(h);
     PixPat_set_patType(p, 0);
     gput(p + PixPat_pat1Data_off, pat, 8);
+    /* A one-bit map with a white-and-black table, not the device's: every
+     * port has three of these, and the device's table would cost each 2K.
+     * Drivers flatten it as a 'ppat' and copy the table without asking. */
+    gaddr ct = tb_NewHandle(8 + 2 * 8, false, true);
+    if (ct && rd32(ct)) {
+        gaddr c = rd32(ct);
+        wr16(c + 6, 1); /* ctSize: two entries */
+        wr16(c + 8 + 8, 1);
+        for (int i = 0; i < 3; i++)
+            wr16(c + 8 + 2 + (uint32_t)i * 2, 0xFFFF);
+    }
+    if (pm && rd32(pm)) {
+        PixMap_set_rowBytes(rd32(pm), (int16_t)0x8001);
+        qrect_put(rd32(pm) + PixMap_bounds_off, (qrect){ 0, 0, 8, 8 });
+        PixMap_set_hRes(rd32(pm), 72 << 16);
+        PixMap_set_vRes(rd32(pm), 72 << 16);
+        PixMap_set_pixelSize(rd32(pm), 1);
+        PixMap_set_cmpCount(rd32(pm), 1);
+        PixMap_set_cmpSize(rd32(pm), 1);
+        PixMap_set_pmTable(rd32(pm), ct);
+    }
+    wr32(p + PixPat_patMap_off, pm);
+    wr32(p + PixPat_patData_off, data);
+    wr32(p + PixPat_patXData_off, xdata);
+    wr16(p + PixPat_patXValid_off, 0xFFFF); /* the expanded data needs rebuilding */
     return h;
+}
+
+/* A pixel pattern and the handles it holds (DisposePixPat's work). */
+void qd_pixpat_free(gaddr pp)
+{
+    if (!pp)
+        return;
+    if (rd32(pp)) {
+        gaddr p = rd32(pp);
+        gaddr pm = rd32(p + PixPat_patMap_off), data = rd32(p + PixPat_patData_off);
+        gaddr xdata = rd32(p + PixPat_patXData_off), xmap = rd32(p + PixPat_patXMap_off);
+        if (pm)
+            tb_DisposePixMap(pm);
+        if (data)
+            tb_DisposeHandle(data);
+        if (xdata)
+            tb_DisposeHandle(xdata);
+        if (xmap)
+            tb_DisposeHandle(xmap);
+    }
+    tb_DisposeHandle(pp);
 }
 
 void tb_InitPort(gaddr p)
@@ -410,7 +461,10 @@ void tb_CloseCPort(gaddr p)
     tb_DisposeHandle(rd32(p + CGrafPort_grafVars_off));
     struct port_pats *o = port_pats_of(p);
     for (int i = 0; i < 3; i++)
-        tb_DisposeHandle(o ? o->pp[i] : rd32(p + own_offs[i]));
+        if (o)
+            qd_pixpat_free(o->pp[i]);
+        else
+            tb_DisposeHandle(rd32(p + own_offs[i]));
     if (o)
         *o = own_pats[--nown_pats];
 }
@@ -902,14 +956,13 @@ int16_t tb_QDError(void) { return (int16_t)rd16(LM_QDErr_ADDR); }
 gaddr tb_NewPixPat(void)
 {
     gaddr h = qd_pixpat_for(qd_pat_black);
-    gaddr pm = tb_NewPixMap(), data = tb_NewHandle(0, false, true), xdata = tb_NewHandle(0, false, true);
-    gaddr p = rd32(h);
+    gaddr p = rd32(h), pm = tb_NewPixMap();
     PixPat_set_patType(p, 1); /* pixelPat */
-    PixMap_set_baseAddr(rd32(pm), 0); /* its pixels are patData's */
-    wr32(p + PixPat_patMap_off, pm);
-    wr32(p + PixPat_patData_off, data);
-    wr32(p + PixPat_patXData_off, xdata);
-    wr16(p + PixPat_patXValid_off, 0xFFFF); /* the expanded data needs rebuilding */
+    if (pm && rd32(pm)) {
+        PixMap_set_baseAddr(rd32(pm), 0); /* its pixels are patData's */
+        tb_DisposePixMap(rd32(p + PixPat_patMap_off));
+        wr32(rd32(h) + PixPat_patMap_off, pm);
+    }
     return h;
 }
 

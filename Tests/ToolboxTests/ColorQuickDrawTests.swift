@@ -98,6 +98,39 @@ extension BlueBox {
             tb_DisposeGWorld(port)
         }
 
+        /// A port's own patterns have a pixel map with a colour table and
+        /// data handles, as NewPixPat's did, and CopyPixPat copies into the
+        /// destination's own: Apple's StyleWriter II copies the port's
+        /// patterns, sizes their data and flattens their colour table.
+        @Test func copyPixPatCopiesTheMapAndDataIntoTheCopysOwn() {
+            launchTestApp()
+            _ = initToolbox()
+            let zone = rd32(UInt32(LM_ApplZone))
+            let saved = tb_NewPtr(4, false, true)
+            tb_GetPort(saved)
+            let port = tb_NewPtr(108, true, true)
+            tb_OpenCPort(port)
+            let bk = rd32(port + 32)
+            let map = rd32(rd32(bk) + 2), data = rd32(rd32(bk) + 6)
+            #expect(map != 0 && rd32(map) != 0 && data != 0)
+            let ctab = rd32(rd32(map) + 42)
+            #expect(ctab != 0 && rd32(ctab) != 0 && rd16(rd32(ctab) + 6) == 1) // two entries
+            let copy = tb_NewPixPat()
+            let copyMap = rd32(rd32(copy) + 2), copyData = rd32(rd32(copy) + 6)
+            tb_CopyPixPat(bk, copy)
+            #expect(rd16(rd32(copy)) == 0) // the source's type
+            #expect(rd32(rd32(copy) + 2) == copyMap && rd32(rd32(copy) + 6) == copyData)
+            #expect(rd16(rd32(copyMap) + 32) == 1) // the source's one-bit map
+            #expect(tb_GetHandleSize(copyData) == tb_GetHandleSize(data))
+            #expect(tb_GetHandleSize(rd32(rd32(copyMap) + 42)) == tb_GetHandleSize(ctab))
+            tb_DisposePixPat(copy)
+            #expect(rd32(map) != 0 && rd32(ctab) != 0 && rd32(data) != 0)
+            #expect(mm_check_zone(zone))
+            tb_SetPort(rd32(saved))
+            tb_CloseCPort(port)
+            #expect(mm_check_zone(zone))
+        }
+
         /// BackPixPat and PenPixPat put the program's own pattern in the port:
         /// a program that reads it back and disposes of it before setting the
         /// next (Chromosomethingorother) leaves the heap whole, BackPat goes

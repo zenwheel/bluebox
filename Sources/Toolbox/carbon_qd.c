@@ -288,7 +288,7 @@ static gaddr port_pattern(gaddr port, uint32_t color_off, uint32_t bw_off, gaddr
         gaddr pp = qd_pixpat_for(pat);
         if (pp) {
             tb_CopyPixPat(pp, out);
-            tb_DisposeHandle(pp);
+            qd_pixpat_free(pp);
         }
     }
     return out;
