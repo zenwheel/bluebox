@@ -9,9 +9,12 @@
  * A window holds panes, one a tab (the tabs shown once there are two).  A
  * pane has a sidebar of places, a toolbar (back and forward, the three
  * views, an action menu, search), a path bar, the view and a status bar.
- * Its views: icons (GtkGridView), a list (GtkColumnView, sorted by any
- * column) and columns (a GtkListView a folder, ending in a preview of the
- * file selected alone).  Paths go between the two sides one a line.
+ * Its views: icons (cells on a GtkFixed, each where the Swift side puts
+ * it: where it was dragged, or the grid's next free place), a list (a
+ * GtkColumnView over a tree of the folder, sorted by any column, its
+ * folders opening in place) and columns (a GtkListView a folder, ending in
+ * a preview of the file selected alone).  Paths go between the two sides
+ * one a line.
  *
  * Everything runs on GTK's main loop (the main thread), except
  * bbbrowser_after, which any thread may call, and bbbrowser_content_kind
@@ -45,6 +48,14 @@ enum {
     BBB_INFO_CLOSED, /* pane: the Get Info window */
     BBB_CLOSED,      /* the pane closed (its tab, or its window) */
     BBB_TIMER,       /* index: bbbrowser_after's token (pane 0) */
+    BBB_LAYOUT,      /* the icons want placing (bbbrowser_icons_place), index: the view's width */
+    BBB_ICONS_MOVED, /* id: "DX DY", how far, text: the icons dragged within the view */
+    BBB_ARROW,       /* the icon view's arrow keys: index 0 up, 1 down, 2 left, 3 right; id "extend" with Shift */
+    BBB_EXPAND,      /* id: a folder opened in place in the list: its items wanted (bbbrowser_items_begin, column -2) */
+    BBB_HOVER,       /* index 1: a drag entered, 0: left, id: the folder (NULL: none), for spring-loading */
+    BBB_DRAG_LEFT,   /* a drag left the pane, or ended (dropped or not) */
+    BBB_PREVIEW_KEY, /* pane: the preview's, index: an arrow key as BBB_ARROW's, pressed in the preview */
+    BBB_PREVIEW_CLOSED,
 };
 
 typedef bool (*bbbrowser_handler)(int event, int pane, const char *id, int index, const char *text);
@@ -91,7 +102,9 @@ typedef struct {
 } bbbrowser_item;
 
 /* The view's items (column -1), or column n's (the columns after it
- * removed), replaced whole; then the paths selected. */
+ * removed), replaced whole; then the paths selected.  Column -2: the items
+ * of the folder BBB_EXPAND asked for, while it asks.  The list's folders
+ * opened in place stay open when the view's items are replaced. */
 void bbbrowser_items_begin(int pane, int column);
 void bbbrowser_items_add(int pane, const bbbrowser_item *item);
 void bbbrowser_items_end(int pane, const char *selected);
@@ -102,6 +115,12 @@ void bbbrowser_columns_preview(int pane, int column, const uint8_t *rgba, int si
                                const char *title, const char *facts);
 /* The paths selected in the current view (its last column in columns). */
 void bbbrowser_select(int pane, const char *paths);
+
+/* The icons placed, after BBB_LAYOUT or a move: "x\ty\tpath" a line, each
+ * cell's top left in the view; the view's size. */
+void bbbrowser_icons_place(int pane, const char *places, int width, int height);
+/* The view's width now (0 before it is shown). */
+int bbbrowser_icons_width(int pane);
 
 /* A classic file's own icon for its path in every pane (large for icons,
  * small for lists), and all of them forgotten. */
@@ -160,10 +179,42 @@ bool bbbrowser_content_kind(const char *path, char *out, size_t size);
 int64_t bbbrowser_birth_time(const char *path);
 bool bbbrowser_mounts(char *out, size_t size);
 
+/* The preview (the space bar, as Quick Look's panel): one window for all
+ * the browser's, shown for a pane and filled between begin and end, again
+ * for each item; its arrow keys are the pane's (BBB_PREVIEW_KEY), the
+ * space bar and Escape close it (BBB_PREVIEW_CLOSED). */
+void bbbrowser_preview_begin(int pane, const char *title, const uint8_t *rgba, int size, const char *icon_name,
+                             const char *name, const char *kind);
+/* "label\tvalue" a line. */
+void bbbrowser_preview_facts(const char *facts);
+void bbbrowser_preview_heading(const char *text);
+void bbbrowser_preview_text(const char *text);
+/* A picture: PNG (or any image GDK reads) in memory, or a file. */
+void bbbrowser_preview_picture(const uint8_t *data, size_t length, const char *caption);
+void bbbrowser_preview_picture_file(const char *path, const char *caption);
+/* A sound to play (a WAV file), with GTK's media controls. */
+void bbbrowser_preview_sound(const char *path, const char *caption);
+/* A table: cells tab-separated, a row a line, the first the headings. */
+void bbbrowser_preview_table(const char *rows);
+void bbbrowser_preview_end(void);
+bool bbbrowser_preview_shown(void);
+void bbbrowser_preview_close(void);
+
+/* A drag is over the pane (spring-loading's folders stay open while it is). */
+bool bbbrowser_drag_inside(int pane);
+
 /* For the tests: what a person would do, through the same code. */
 void bbbrowser_test_drop(int pane, const char *folder, const char *paths, int actions);
 bool bbbrowser_test_rename(int pane, const char *text);
 bool bbbrowser_test_activate(int pane);
 bool bbbrowser_snap(int pane, const char *path);
+/* The list's row for the path opened (or closed) in place. */
+bool bbbrowser_test_expand(int pane, const char *path, bool open);
+/* A drag over the pane, or not, as spring-loading sees it. */
+void bbbrowser_test_drag(int pane, bool inside);
+/* Where the icon view drew the path's cell ("x y"), false if it didn't. */
+bool bbbrowser_test_icon_at(int pane, const char *path, int *x, int *y);
+/* Where a person would press on the path's cell (icons, list): in the window. */
+bool bbbrowser_test_cell_point(int pane, const char *path, int *x, int *y);
 
 #endif

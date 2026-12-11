@@ -8,8 +8,14 @@
 //
 // A window holds panes in tabs; each pane shows a folder as icons, a list
 // or columns, with a sidebar of places, back and forward, search and a
-// status bar.  Classic programs and documents open in their own `bluebox
-// run`, host files with the desktop's application for them.  Drags carry
+// status bar.  Icons stay where they are dragged (a folder's or classic
+// file's Finder information keeps the place, as macOS's browser and the
+// Finder in a run do; IconGrid places the rest), the list's folders open in
+// place, a drag held over a folder springs it open (SpringLoading), and the
+// space bar previews the selection (ClassicPreviewPage's parts, drawn by
+// GTK).  Classic programs and documents open in their own `bluebox run`,
+// documents for a program already running in that run; host files with the
+// desktop's application for them.  Drags carry
 // the files with their sidecars (text/uri-list), so the desktop's file
 // manager copies a classic file whole; drops from it are copied in (moved
 // on the same volume), their own forks (extended attributes) made
@@ -79,6 +85,14 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
     /// The classic icons read, for Get Info and the preview column.
     var iconImages: [String: IconImage] = [:]
     private var runs: [String: Process] = [:]
+    /// The runs going (the shell's and every other's), for documents
+    /// opened for a program already running.
+    nonisolated let registry = defaultRegistry()
+    /// The pane the preview shows an item of, and which.
+    var previewPane: Int32?
+    private var previewing: String?
+    private var previewGeneration = 0
+    private var previewFolder: String?
     private var answers: [String: (Int) -> Void] = [:]
     private var choices: [String: (String) -> Void] = [:]
     private var tokens = 0
@@ -228,22 +242,55 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
 
     // MARK: Running programs
 
-    func isRunning(_ path: String) -> Bool { runs[path] != nil || (GTKShell.shared?.isRunning(path) ?? false) }
+    func isRunning(_ path: String) -> Bool {
+        runs[path] != nil || registry.entry(for: path) != nil || (GTKShell.shared?.isRunning(path) ?? false)
+    }
+
+    /// The window system's token for handing the focus to another process.
+    private func activationToken() -> String? {
+        guard let t = bbshell_activation_token() else { return nil }
+        defer { free(t) }
+        return String(cString: t)
+    }
 
     /// A classic program run as the shell runs it (its own `bluebox run`),
     /// with documents to open; through the shell when it is open, which
-    /// then shows it running.
+    /// then shows it running.  Documents for a program already running go
+    /// to its run (resumed if suspended, and brought forward), as the Finder
+    /// gave them to an application already open.
     func launch(_ program: String, documents: [String] = []) {
+        let name = (program as NSString).lastPathComponent
+        if !documents.isEmpty, case .running(let pid, let suspended) = BrowserDocumentTarget.of(program, registry: registry) {
+            let token = activationToken(), count = documents.count
+            DispatchQueue.global(qos: .userInitiated).async {
+                let taken = handDocuments(documents, to: pid, resume: suspended, token: token)
+                onMain {
+                    if taken {
+                        FileHandle.standardError.write(Data("browser: handed \(count) document(s) to \(name) (process \(pid))\n".utf8))
+                    } else {
+                        GTKBrowser.shared?.alert(0, "\(name) is running but couldn't be given the document\(count == 1 ? "" : "s").",
+                                                 info: "It isn't taking Apple events from other programs.")
+                    }
+                }
+            }
+            return
+        }
         if documents.isEmpty, let shell = GTKShell.shared {
             shell.openProgram(path: program)
             return
         }
-        let name = (program as NSString).lastPathComponent
         let p = Process()
         p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
         p.arguments = ["run", program] + documents
         var env = ProcessInfo.processInfo.environment
         env[RunningProgram.launchedByVariable] = "shell"
+        // The new run's first window takes the focus the browser has.
+        env["XDG_ACTIVATION_TOKEN"] = nil
+        env["DESKTOP_STARTUP_ID"] = nil
+        if let token = activationToken() {
+            env["XDG_ACTIVATION_TOKEN"] = token
+            env["DESKTOP_STARTUP_ID"] = token
+        }
         p.environment = env
         p.terminationHandler = { proc in
             let status = proc.terminationStatus
@@ -270,6 +317,10 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
         case Int(BBB_CHOSEN): choices.removeValue(forKey: key)?(text)
         case Int(BBB_INFO): infoChanged(id, field: key, index: index, text: text)
         case Int(BBB_INFO_CLOSED): infos[id] = nil
+        case Int(BBB_PREVIEW_CLOSED):
+            previewPane = nil
+            previewing = nil
+        case Int(BBB_PREVIEW_KEY): panes[id]?.previewMove(index)
         case Int(BBB_CLOSED):
             panes[id] = nil
             if panes.isEmpty && standalone { bbbrowser_quit() }
@@ -282,6 +333,7 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
 
     /// Every browser window closed (and the process ended, on its own).
     func quit() {
+        closePreview()
         for id in Array(panes.keys) { bbbrowser_pane_close(id) }
         if standalone { bbbrowser_quit() }
     }
@@ -327,6 +379,82 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
         bbbrowser_info_end(n)
     }
 
+    // MARK: The preview
+
+    /// The item previewed (the space bar, as Quick Look's panel): built off
+    /// the main thread (a classic file's pictures and sounds are decoded in
+    /// a machine, as macOS's preview decodes them), shown for the pane.
+    func preview(_ item: BrowserItem, pane: Int32) {
+        if previewPane == pane && previewing == item.path && bbbrowser_preview_shown() { return }
+        previewGeneration += 1
+        let generation = previewGeneration
+        previewPane = pane
+        previewing = item.path
+        let lookup = lookup
+        DispatchQueue.global(qos: .userInitiated).async {
+            let content = BrowserPreview(item, lookup: lookup)
+            onMain {
+                guard let browser = GTKBrowser.shared, browser.previewGeneration == generation, browser.previewPane == pane else { return }
+                browser.showPreview(content, item: item, pane: pane)
+            }
+        }
+    }
+
+    private func showPreview(_ content: BrowserPreview, item: BrowserItem, pane: Int32) {
+        let page = content.page
+        let icon = iconImages[item.path].map { scaled($0, to: 64) }
+        let iconName = item.isFolder ? "folder" : item.isClassic ? genericIcon(item) : content.picture != nil ? "image-x-generic" : nil
+        withRGBA(icon) { rgba, size in
+            bbbrowser_preview_begin(pane, item.name, rgba, size, iconName, page?.name ?? item.name, page?.kind ?? item.kind)
+        }
+        bbbrowser_preview_facts((page?.facts ?? content.facts).map { "\($0.label)\t\($0.value)" }.joined(separator: "\n"))
+        if let picture = content.picture { bbbrowser_preview_picture_file(picture, "") }
+        if let text = page?.text ?? content.text {
+            bbbrowser_preview_heading("Text")
+            bbbrowser_preview_text(text)
+        }
+        if let page {
+            if !page.figures.isEmpty { bbbrowser_preview_heading("Pictures") }
+            for f in page.figures {
+                f.png.withUnsafeBytes { bbbrowser_preview_picture($0.bindMemory(to: UInt8.self).baseAddress, $0.count, f.caption) }
+            }
+            // GTK's media controls play files: the sounds written to a
+            // folder of the browser's own, replaced each time.
+            if !page.clips.isEmpty, let folder = previewSoundFolder() {
+                bbbrowser_preview_heading("Sounds")
+                for (i, clip) in page.clips.enumerated() {
+                    let path = folder + "/sound \(previewGeneration)-\(i).wav"
+                    if (try? clip.wav.write(to: URL(fileURLWithPath: path))) != nil { bbbrowser_preview_sound(path, clip.caption) }
+                }
+            }
+            if !page.resourceRows.isEmpty {
+                bbbrowser_preview_heading("Resources")
+                let rows = ["Type\tCount\tSize\tFirst"] + page.resourceRows.map { "\($0.type)\t\($0.count)\t\($0.size)\t\($0.first)" }
+                bbbrowser_preview_table(rows.map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: "\n"))
+            }
+        }
+        bbbrowser_preview_end()
+    }
+
+    /// A folder of the browser's for the preview's sounds (emptied first).
+    private func previewSoundFolder() -> String? {
+        let fm = FileManager.default
+        if previewFolder == nil {
+            let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("bluebox-preview-\(getpid())")
+            guard (try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)) != nil else { return nil }
+            previewFolder = dir
+        }
+        guard let dir = previewFolder else { return nil }
+        for f in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] { try? fm.removeItem(atPath: dir + "/" + f) }
+        return dir
+    }
+
+    func closePreview() {
+        bbbrowser_preview_close()
+        if let dir = previewFolder { try? FileManager.default.removeItem(atPath: dir) }
+        previewFolder = nil
+    }
+
     private func infoChanged(_ n: Int32, field: String, index: Int, text: String) {
         guard let path = infos[n] else { return }
         let name = (path as NSString).lastPathComponent
@@ -360,6 +488,58 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
             }
         default: break
         }
+    }
+}
+
+/// What the preview shows of an item: a classic file's page (Blue Box's
+/// Quick Look preview, in parts), else its facts and, for a picture or a
+/// text file of the host's, the picture or the text.
+private struct BrowserPreview: @unchecked Sendable {
+    var page: ClassicPreviewPage?
+    var facts: [(label: String, value: String)] = []
+    var text: String?
+    var picture: String?
+
+    static let pictures: Set<String> = ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "ico", "svg"]
+
+    init(_ item: BrowserItem, lookup: ClassicIconLookup) {
+        if item.isClassic && !item.isFolder, let page = ClassicPreviewPage(path: item.path, lookup: lookup) {
+            self.page = page
+            return
+        }
+        let dates = DateFormatter()
+        dates.dateStyle = .medium
+        dates.timeStyle = .short
+        if item.isFolder {
+            let n = BrowserListing.items(in: item.path, showHidden: false).count
+            facts = [("Kind", item.kind), ("Contents", n == 1 ? "1 item" : "\(n) items"),
+                     ("Created", dates.string(from: item.created)), ("Modified", dates.string(from: item.modified))]
+            return
+        }
+        facts = ClassicItemFacts.rows(kind: item.kind, dataSize: max(0, item.size - item.resourceSize),
+                                      resourceSize: item.resourceSize, created: item.created, modified: item.modified,
+                                      type: item.type, creator: item.creator, isClassic: item.isClassic, dates: dates)
+        if Self.pictures.contains((item.name as NSString).pathExtension.lowercased()) {
+            picture = item.path
+        } else if let text = Self.text(item.path) {
+            self.text = text
+        }
+    }
+
+    /// A text file's start (64 KB), if it is text: UTF-8 with no NULs.
+    static func text(_ path: String) -> String? {
+        guard let h = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? h.close() }
+        let max = 64 * 1024
+        guard let data = try? h.read(upToCount: max + 1), !data.isEmpty, !data.contains(0) else { return nil }
+        var bytes = data.prefix(max)
+        // A character cut at the end is left out.
+        for _ in 0..<4 {
+            if String(data: bytes, encoding: .utf8) != nil { break }
+            bytes = bytes.dropLast()
+        }
+        guard let s = String(data: bytes, encoding: .utf8) else { return nil }
+        return s + (data.count > max ? "\n…" : "")
     }
 }
 
@@ -410,6 +590,20 @@ private func genericIcon(_ item: BrowserItem) -> String {
     private var changePending = false
     /// Cut (Ctrl+X) paths, moved when pasted here.
     private static var cut: [String] = []
+    /// The icon view: each item's place (nil: the grid's), and the cells
+    /// as last laid out, in the items' order.
+    private var placed: [CGPoint?] = []
+    private(set) var frames: [CGRect] = []
+    /// The list's folders opened in place: what each holds.
+    private(set) var children: [String: [BrowserItem]] = [:]
+    /// Spring-loaded folders: the folder waited on, and the history from
+    /// before the first sprang open.
+    private var spring = SpringLoading()
+    private var springWait: String?
+    private var springHistory: (back: [String], forward: [String])?
+    /// Host files' places, kept in the browser's defaults (folders and
+    /// classic files keep theirs in their Finder information).
+    static let hostPositions = HostIconPositions(defaults: .standard)
 
     init(id: Int32, location: String) {
         self.id = id
@@ -501,6 +695,7 @@ private func genericIcon(_ item: BrowserItem) -> String {
     func reload() {
         if !search.isEmpty { return runSearch() }
         items = BrowserListing.sorted(BrowserListing.items(in: location, showHidden: showHidden))
+        children = [:]
         if mode == .columns {
             showColumns()
         } else {
@@ -531,7 +726,185 @@ private func genericIcon(_ item: BrowserItem) -> String {
                                       icon_name: UnsafePointer(iconName))
             bbbrowser_items_add(id, &info)
         }
+        if column == -1 {
+            placed = BrowserListing.iconPlaces(list, in: location, host: Self.hostPositions.positions(in: location))
+        }
         bbbrowser_items_end(id, selected.joined(separator: "\n"))
+    }
+
+    // MARK: Icons put in places
+
+    /// The icons placed for the view's width: where each was put, the rest
+    /// in the grid's free places, as macOS's icon view lays them out.
+    func layoutIcons(width: Int) {
+        guard width > 0 else { return }
+        if placed.count != items.count {
+            placed = BrowserListing.iconPlaces(items, in: location, host: Self.hostPositions.positions(in: location))
+        }
+        frames = IconGrid.frames(placed, width: CGFloat(width))
+        let size = IconGrid.contentSize(frames, visible: CGSize(width: CGFloat(width), height: 0))
+        let text = zip(items, frames).map { "\(Int($1.minX))\t\(Int($1.minY))\t\($0.path)" }.joined(separator: "\n")
+        bbbrowser_icons_place(id, text, Int32(size.width), Int32(size.height))
+    }
+
+    /// Icons dragged within the view: moved by how far the drag went, kept.
+    func moveIcons(_ paths: [String], by delta: CGPoint) {
+        guard search.isEmpty, frames.count == items.count else { return }
+        var moves: [(String, ClassicPoint?)] = []
+        for (i, item) in items.enumerated() where paths.contains(item.path) {
+            let kept = IconGrid.moved(frames[i], by: delta)
+            placed[i] = IconGrid.point(kept)
+            moves.append((item.path, kept))
+        }
+        layoutIcons(width: Int(bbbrowser_icons_width(id)))
+        keepPlaces(moves)
+    }
+
+    /// View › Clean Up: icons put somewhere snap to the grid; by name, every
+    /// place forgotten and the icons in name order.
+    private func cleanUp(byName: Bool) {
+        guard mode == .icons, search.isEmpty, placed.count == items.count else { return }
+        let tidy = BrowserListing.cleanUp(items.map(\.path), placed: placed, width: CGFloat(bbbrowser_icons_width(id)), byName: byName)
+        placed = tidy.placed
+        layoutIcons(width: Int(bbbrowser_icons_width(id)))
+        keepPlaces(tidy.moves)
+    }
+
+    /// Each place kept where the item keeps it: a folder's or a classic
+    /// file's Finder information (where the Finder in a run sees it too),
+    /// else the browser's list of host files' places.
+    private func keepPlaces(_ moves: [(String, ClassicPoint?)]) {
+        guard !moves.isEmpty else { return }
+        let positions = Self.hostPositions
+        browser.perform("move", in: nil, select: false) { ops in
+            for (path, point) in moves {
+                // A locked file's place isn't kept, as its other Finder information isn't.
+                if (try? ops.setIconLocation(path, point)) ?? true { continue }
+                positions.set(point, for: (path as NSString).lastPathComponent, in: (path as NSString).deletingLastPathComponent)
+            }
+            return []
+        }
+    }
+
+    /// An arrow key in the icon view: the selection moves to the nearest
+    /// icon that way (Shift: added to it), as the Finder's.
+    private func arrow(_ direction: Int, extend: Bool) {
+        let directions: [IconDirection] = [.up, .down, .left, .right]
+        guard directions.indices.contains(direction), !items.isEmpty else { return }
+        let chosen = Set(selection)
+        guard let last = items.indices.last(where: { chosen.contains(items[$0].path) }) else {
+            return select([items[direction == 0 || direction == 2 ? items.count - 1 : 0].path])
+        }
+        guard frames.count == items.count,
+              let next = IconGrid.neighbor(of: last, in: frames, toward: directions[direction]) else { return }
+        select(extend ? selection + [items[next].path] : [items[next].path])
+    }
+
+    // MARK: The list's folders opened in place
+
+    private func expand(_ folder: String) {
+        let list = BrowserListing.sorted(BrowserListing.items(in: folder, showHidden: showHidden))
+        children[folder] = list
+        show(list, column: -2, selected: [])
+        browser.loadIcons(list)
+    }
+
+    // MARK: Spring-loaded folders
+
+    /// A drag over a folder (nil: over none): held there, the folder opens
+    /// in the pane, as the Finder's spring-loaded folders do.
+    func dragHover(_ folder: String?) {
+        guard let delay = SpringLoading.delay() else { return }
+        spring.delay = delay
+        let now = ProcessInfo.processInfo.systemUptime
+        switch spring.hover(folder.flatMap { BrowserListing.readable($0) ? $0 : nil }, location: location, at: now) {
+        case .none:
+            springWait = nil
+        case .wait(let f, let until):
+            guard springWait != f else { return }
+            springWait = f
+            onMain(Int(max(0, until - now) * 1000) + 10) { [self] in
+                guard springWait == f, browser.panes[id] != nil else { return }
+                springWait = nil
+                // Still held over this pane (a drag that left without
+                // saying so springs nothing).
+                guard bbbrowser_drag_inside(id) else { return }
+                dragHover(f)
+            }
+        case .open(let f):
+            let first = springHistory == nil
+            if first { springHistory = (back, forward) }
+            go(to: f)
+            if first { springCheck(since: nil) }
+        }
+    }
+
+    /// While a folder is sprung open: the drag watched (as macOS's window
+    /// watches the mouse), the pane going back once it has been gone, or
+    /// ended without a drop, for half a second.
+    private func springCheck(since gone: TimeInterval?) {
+        onMain(100) { [self] in
+            guard browser.panes[id] != nil, spring.sprang else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if bbbrowser_drag_inside(id) { return springCheck(since: nil) }
+            if let gone, now - gone >= 0.5 { return springBack() }
+            springCheck(since: gone ?? now)
+        }
+    }
+
+    /// The drag left the pane, or ended: unless it was dropped here (a
+    /// moment allowed for the drop), the pane goes back where it was.
+    private func dragLeft() {
+        onMain(500) { [self] in
+            guard browser.panes[id] != nil, !bbbrowser_drag_inside(id) else { return }
+            springBack()
+        }
+    }
+
+    private func springBack() {
+        springWait = nil
+        guard let origin = spring.leave() else { return }
+        let history = springHistory
+        springHistory = nil
+        go(to: origin, remember: false)
+        if let history {
+            back = history.back
+            forward = history.forward
+            bbbrowser_set_history(id, !back.isEmpty, !forward.isEmpty)
+        }
+    }
+
+    /// A drop made in the pane: a folder sprung open stays.
+    private func dropped() {
+        springWait = nil
+        spring.dropped()
+        springHistory = nil
+    }
+
+    // MARK: The preview
+
+    /// The space bar: the selection previewed, or the preview closed.
+    private func preview() {
+        if bbbrowser_preview_shown() && browser.previewPane == id {
+            return browser.closePreview()
+        }
+        guard let item = selectedItems.last else { return }
+        browser.preview(item, pane: id)
+    }
+
+    /// An arrow key in the preview: the selection moves (in the icon view
+    /// by where the icons are, else to the item before or after), and the
+    /// preview with it.
+    func previewMove(_ direction: Int) {
+        if mode == .icons && search.isEmpty {
+            arrow(direction, extend: false)
+        } else {
+            let chosen = Set(selection)
+            let at = items.indices.last { chosen.contains(items[$0].path) }
+            let next = at.map { direction == 0 || direction == 2 ? $0 - 1 : $0 + 1 } ?? 0
+            if items.indices.contains(next) { select([items[next].path]) }
+        }
+        if let item = selectedItems.last { browser.preview(item, pane: id) }
     }
 
     /// The column view: a list for each folder from the place's top down to
@@ -628,7 +1001,26 @@ private func genericIcon(_ item: BrowserItem) -> String {
             let actions = GdkDragActions(index)
             return BrowserDrop.operation(BrowserDrop.sources(lines(text)), into: key, trash: BrowserPlaces.trash,
                                          canMove: actions.move) == .move
-        case Int(BBB_DROP): drop(lines(text), into: key, move: index != 0)
+        case Int(BBB_DROP):
+            dropped()
+            drop(lines(text), into: key, move: index != 0)
+        case Int(BBB_LAYOUT): layoutIcons(width: index)
+        case Int(BBB_ICONS_MOVED):
+            dropped()
+            let by = key.split(separator: " ").compactMap { Double($0) }
+            if by.count == 2 { moveIcons(lines(text), by: CGPoint(x: by[0], y: by[1])) }
+        case Int(BBB_ARROW): arrow(index, extend: key == "extend")
+        case Int(BBB_EXPAND): expand(key)
+        case Int(BBB_HOVER):
+            // Over a folder, or over none (a background); a folder left
+            // stops the wait on it (whichever of a leave and the next
+            // enter comes first).
+            if index != 0 {
+                dragHover(key.isEmpty ? nil : key)
+            } else if !key.isEmpty && key == springWait {
+                dragHover(nil)
+            }
+        case Int(BBB_DRAG_LEFT): dragLeft()
         case Int(BBB_SEARCH):
             search = text.trimmingCharacters(in: .whitespaces)
             if search.isEmpty {
@@ -649,6 +1041,10 @@ private func genericIcon(_ item: BrowserItem) -> String {
     }
 
     private func selectionChanged(_ paths: [String], column: Int) {
+        defer {
+            // The preview follows the selection, as Quick Look's panel does.
+            if browser.previewPane == id && bbbrowser_preview_shown(), let item = selectedItems.last { browser.preview(item, pane: id) }
+        }
         guard column >= 0, mode == .columns else {
             selection = paths
             return updateStatus()
@@ -768,6 +1164,9 @@ private func genericIcon(_ item: BrowserItem) -> String {
         case "new-tab": browser.open(at: location, beside: id)
         case "quit": browser.quit()
         case "open": open(selected)
+        case "preview": preview()
+        case "clean-up": cleanUp(byName: false)
+        case "clean-up-name": cleanUp(byName: true)
         case "info":
             for item in selected.isEmpty ? [BrowserListing.item(location)].compactMap({ $0 }) : selected {
                 browser.showInfo(item, from: id)
@@ -1103,9 +1502,25 @@ func browserCommand(_ args: [String]) -> Never {
 ///                             Control held (a copy), or drop-move with Shift (a move)
 ///   answer N                  the next question asked is answered with button N
 ///   search TEXT
-///   expect NAME               the folder shows it (within ten seconds)
+///   expect NAME               the folder shows it, or a folder opened in the list (within ten seconds)
 ///   expect-gone NAME
 ///   expect-file PATH          the host has it
+///   expect-location PATH      the pane shows that folder
+///   expect-selected NAME[|NAME...]
+///   move NAME|X|Y             an icon dragged within the icon view to (X, Y)
+///   expect-at NAME|X|Y        the icon view drew it there
+///   key up|down|left|right    an arrow key in the icon view
+///   expand NAME, collapse NAME   a folder of the list opened (closed) in place
+///   hover FOLDER              a drag held over the folder named (spring-loading)
+///   hover-end                 the drag gone, not dropped
+///   expect-preview            the preview is open
+///   expect-place NAME|V|H     its Finder information keeps the place (Finder coordinates)
+///   xdrag NAME|DX|DY          a real drag of the item's cell by (DX, DY), by xdotool
+///   xhold NAME|ONTO|SECONDS[|drop]  a real drag of NAME held over ONTO's cell, then taken
+///                             out of the window and let go there (drop: let go in the
+///                             window, below where it was held); not waited for, so the
+///                             steps after see the drag
+///   sh COMMAND                a shell command (xdotool), waited for
 ///   snap FILE                 the window drawn to a PNG
 ///   shot FILE                 the whole X display, as xwd sees it (other windows too)
 ///   quit
@@ -1126,6 +1541,18 @@ func browserCommand(_ args: [String]) -> Never {
         GTKBrowser.shared?.quit()
         bbbrowser_quit()
     }
+
+    /// A shell command started.
+    private static func started(_ command: String, _ args: [String] = []) -> Process {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", command, "sh"] + args
+        try? p.run()
+        return p
+    }
+
+    /// A shell command run to its end (the window's loop waits).
+    private static func shell(_ command: String, _ args: String...) { started(command, args).waitUntilExit() }
 
     /// The newest tab or window: the one a new-tab step made.
     private static var pane: BrowserPane? { GTKBrowser.shared?.panes.values.max { $0.id < $1.id } }
@@ -1174,18 +1601,86 @@ func browserCommand(_ args: [String]) -> Never {
         case "search":
             bbbrowser_set_search(pane.id, rest)
             _ = pane.handle(Int32(BBB_SEARCH), id: "", index: 0, text: rest)
-        case "expect": return until(step) { pane.items.contains { $0.name == rest } }
+        case "expect":
+            return until(step) { pane.items.contains { $0.name == rest } || pane.children.values.contains { $0.contains { $0.name == rest } } }
+        case "expect-location": return until(step) { pane.location == rest }
+        case "expect-selected":
+            let names = Set(rest.split(separator: "|").map(String.init))
+            return until(step) { Set(pane.selectedItems.map(\.name)) == names }
+        case "move", "expect-at":
+            let words = rest.split(separator: "|").map(String.init)
+            guard words.count == 3, let x = Int(words[1]), let y = Int(words[2]),
+                  let item = pane.items.first(where: { $0.name == words[0] }) else { return failed(step, "NAME|X|Y, NAME in the folder") }
+            if verb == "move" {
+                // To (X, Y): dragged by the way there.
+                guard let i = pane.items.firstIndex(of: item), pane.frames.indices.contains(i) else { return failed(step, "not laid out") }
+                pane.moveIcons([item.path], by: CGPoint(x: CGFloat(x) - pane.frames[i].minX, y: CGFloat(y) - pane.frames[i].minY))
+            } else {
+                // Within a point or two: a real drag's place is where the pointer went.
+                return until(step) {
+                    var ax: Int32 = 0, ay: Int32 = 0
+                    return bbbrowser_test_icon_at(pane.id, item.path, &ax, &ay) && abs(Int(ax) - x) <= 2 && abs(Int(ay) - y) <= 2
+                }
+            }
+        case "key":
+            guard let d = ["up", "down", "left", "right"].firstIndex(of: rest) else { return failed(step, "key up|down|left|right") }
+            _ = pane.handle(Int32(BBB_ARROW), id: "", index: d, text: "")
+        case "expand", "collapse":
+            let all = pane.items + pane.children.values.flatMap { $0 }
+            guard let item = all.first(where: { $0.name == rest && $0.isFolder }),
+                  bbbrowser_test_expand(pane.id, item.path, verb == "expand") else { return failed(step, "no such folder in the list") }
+        case "hover":
+            guard let item = pane.items.first(where: { $0.name == rest && $0.isFolder }) else { return failed(step, "no such folder") }
+            bbbrowser_test_drag(pane.id, true)
+            _ = pane.handle(Int32(BBB_HOVER), id: item.path, index: 1, text: "")
+        case "hover-end":
+            bbbrowser_test_drag(pane.id, false)
+            _ = pane.handle(Int32(BBB_DRAG_LEFT), id: "", index: 0, text: "")
+        case "expect-preview": return until(step) { bbbrowser_preview_shown() }
+        case "xdrag":
+            let words = rest.split(separator: "|").map(String.init)
+            var x: Int32 = 0, y: Int32 = 0
+            guard words.count == 3, let dx = Int(words[1]), let dy = Int(words[2]),
+                  let item = (pane.items + pane.children.values.flatMap { $0 }).first(where: { $0.name == words[0] }),
+                  bbbrowser_test_cell_point(pane.id, item.path, &x, &y) else { return failed(step, "NAME|DX|DY, NAME drawn") }
+            // Pressed, moved past GTK's drag threshold in steps, let go.
+            var moves = ""
+            for i in 1...10 { moves += " mousemove_relative --sync -- \(dx / 10 + (i == 10 ? dx % 10 : 0)) \(dy / 10 + (i == 10 ? dy % 10 : 0)) sleep 0.05" }
+            let p = started("w=$(xdotool getactivewindow) && xdotool mousemove --window $w --sync \(x) \(y) sleep 0.2 mousedown 1 sleep 0.2"
+                            + moves + " sleep 0.4 mouseup 1")
+            // GTK's loop goes on (the drag is its) until xdotool is done.
+            return until(step, seconds: 30) { !p.isRunning }
+        case "xhold":
+            let words = rest.split(separator: "|").map(String.init)
+            var x: Int32 = 0, y: Int32 = 0, tx: Int32 = 0, ty: Int32 = 0
+            guard words.count == 3 || words.count == 4, let hold = Double(words[2]),
+                  let a = pane.items.first(where: { $0.name == words[0] }), let b = pane.items.first(where: { $0.name == words[1] }),
+                  bbbrowser_test_cell_point(pane.id, a.path, &x, &y),
+                  bbbrowser_test_cell_point(pane.id, b.path, &tx, &ty) else { return failed(step, "NAME|ONTO|SECONDS, both drawn") }
+            var moves = ""
+            for i in 1...10 { moves += " mousemove --window $w --sync \(x + (tx - x) * Int32(i) / 10) \(y + (ty - y) * Int32(i) / 10) sleep 0.05" }
+            let end = words.count == 4 ? " mousemove --window $w --sync \(tx) \(ty + 150) sleep 0.3"
+                : " mousemove --sync 1275 1015 sleep 1"
+            _ = started("w=$(xdotool getactivewindow) && xdotool mousemove --window $w --sync \(x) \(y) sleep 0.2 mousedown 1 sleep 0.2"
+                        + moves + " sleep \(hold)" + end + " mouseup 1")
+        case "expect-place":
+            let words = rest.split(separator: "|").map(String.init)
+            guard words.count == 3, let v = Int16(words[1]), let h = Int16(words[2]),
+                  let item = pane.items.first(where: { $0.name == words[0] }) else { return failed(step, "NAME|V|H") }
+            return until(step) { GTKBrowser.ops.iconLocation(item.path) == ClassicPoint(v: v, h: h) }
+        case "sh":
+            let p = started(rest)
+            return until(step, seconds: 30) { !p.isRunning }
         case "expect-gone": return until(step) { !pane.items.contains { $0.name == rest } }
         case "expect-file": return until(step) { FileManager.default.fileExists(atPath: rest) }
         case "snap":
-            guard bbbrowser_snap(pane.id, rest) else { return failed(step, "could not draw the window") }
-            FileHandle.standardError.write(Data("browser: the window in \(rest)\n".utf8))
-        case "shot":
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", "xwd -root -silent | convert xwd:- \"png:$1\"", "sh", rest]
-            try? p.run()
-            p.waitUntilExit()
+            // Tried again for a moment: just after a drag the window may not draw yet.
+            return until(step, seconds: 5) {
+                guard bbbrowser_snap(pane.id, rest) else { return false }
+                FileHandle.standardError.write(Data("browser: the window in \(rest)\n".utf8))
+                return true
+            }
+        case "shot": shell("xwd -root -silent | convert xwd:- \"png:$1\"", rest)
         case "quit": return browser.quit()
         default: return failed(step, "unknown step")
         }

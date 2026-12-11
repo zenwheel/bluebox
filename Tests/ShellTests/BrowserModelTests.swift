@@ -228,6 +228,64 @@ import Toolbox
         #expect(BrowserListing.freeSpace(FileManager.default.temporaryDirectory.path) != nil)
     }
 
+    /// Icons put somewhere keep their places where macOS's window and the
+    /// Finder in a run keep them (a classic file's sidecar, a folder's
+    /// catalog entry), a host file's in the browser's own list; Linux's
+    /// window places them from the same places.
+    @Test func iconPlacesComeFromFinderInformationAndTheBrowsersList() throws {
+        let p = try Place()
+        defer { p.cleanUp() }
+        let dir = p.disk
+        try Self.classic(dir + "/Note")
+        try Data("x".utf8).write(to: URL(fileURLWithPath: dir + "/plain.txt"))
+        try FileManager.default.createDirectory(atPath: dir + "/Stuff", withIntermediateDirectories: true)
+        let note = ClassicPoint(v: 40, h: 120), stuff = ClassicPoint(v: 100, h: 10), plain = ClassicPoint(v: 60, h: 60)
+        #expect(try p.ops.setIconLocation(dir + "/Note", note))
+        #expect(try p.ops.setIconLocation(dir + "/Stuff", stuff))
+        #expect(try !p.ops.setIconLocation(dir + "/plain.txt", plain)) // a host file: the browser keeps it
+        let host = HostIconPositions(defaults: nil)
+        host.set(plain, for: "plain.txt", in: dir)
+        let items = BrowserListing.sorted(BrowserListing.items(in: dir, showHidden: false))
+        #expect(items.map(\.name) == ["Note", "plain.txt", "Stuff"])
+        let placed = BrowserListing.iconPlaces(items, in: dir, host: host.positions(in: dir))
+        #expect(placed == [IconGrid.point(note), IconGrid.point(plain), IconGrid.point(stuff)])
+        // Search results, shown in another folder's window: the grid's.
+        #expect(BrowserListing.iconPlaces(items, in: p.root, host: [:]) == [nil, nil, nil])
+        // Dragged by (35, 70) in the view: (20, 40) further in the Finder's.
+        let frames = IconGrid.frames(placed, width: 600)
+        #expect(IconGrid.moved(frames[0], by: CGPoint(x: 35, y: 70)) == ClassicPoint(v: 80, h: 140))
+        // Not off the view's edge.
+        #expect(IconGrid.moved(frames[0], by: CGPoint(x: -1000, y: -1000)) == IconGrid.classic(CGPoint(x: 6, y: 6)))
+        // Clean Up snaps them to the grid; by name forgets every place.
+        let tidy = BrowserListing.cleanUp(items.map(\.path), placed: placed, width: 600, byName: false)
+        #expect(tidy.moves.map(\.0) == items.map(\.path) && tidy.placed.allSatisfy { $0 != nil })
+        let byName = BrowserListing.cleanUp(items.map(\.path), placed: placed, width: 600, byName: true)
+        #expect(byName.placed == [nil, nil, nil] && byName.moves.allSatisfy { $0.1 == nil })
+        // The view's size: what is visible, else to the last icon.
+        #expect(IconGrid.contentSize(frames, visible: CGSize(width: 600, height: 400)).width == 600)
+        #expect(IconGrid.contentSize(frames, visible: CGSize(width: 100, height: 0)).height == frames.map(\.maxY).max()! + 12)
+    }
+
+    /// Documents opened for a program that is running go to its run (the
+    /// Finder handed them to the application open); a hibernated one's go
+    /// to a new run, which resumes it.
+    @Test func documentsGoToTheProgramsRunWhileItIsGoing() throws {
+        let p = try Place()
+        defer { p.cleanUp() }
+        let registry = ProgramRegistry(library: p.library)
+        let app = p.library + "/SimpleText"
+        #expect(BrowserDocumentTarget.of(app, registry: registry) == .newRun)
+        let r = try registry.register(RunningProgram(program: app, executable: "/usr/bin/bluebox", title: "SimpleText",
+                                                     launchedBy: .shell))
+        #expect(BrowserDocumentTarget.of(p.library + "/./SimpleText", registry: registry) == .running(pid: getpid(), suspended: false))
+        #expect(BrowserDocumentTarget.of(p.library + "/TeachText", registry: registry) == .newRun)
+        r.setState(.suspended)
+        #expect(BrowserDocumentTarget.of(app, registry: registry) == .running(pid: getpid(), suspended: true))
+        r.hibernated(snapshot: p.root + "/SimpleText.bbhib")
+        r.end(keeping: true)
+        #expect(BrowserDocumentTarget.of(app, registry: registry) == .newRun)
+    }
+
     #if os(Linux)
     @Test func hostFilesHaveTheDesktopsKinds() throws {
         let p = try Place()

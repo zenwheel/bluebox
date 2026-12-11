@@ -415,6 +415,46 @@ enum BrowserOpening {
     }
 }
 
+/// Where documents opened for a classic program go, as the Finder handed
+/// them to an application already open: to the program's run when one is
+/// going (resumed first when it is suspended), else to a new run (which
+/// resumes a hibernated program's snapshot, or starts it).
+enum BrowserDocumentTarget: Equatable {
+    case running(pid: Int32, suspended: Bool)
+    case newRun
+
+    static func of(_ program: String, registry: ProgramRegistry) -> BrowserDocumentTarget {
+        guard let entry = registry.entry(for: program) else { return .newRun }
+        return .running(pid: entry.pid, suspended: entry.state == .suspended)
+    }
+}
+
+extension BrowserListing {
+    /// Each item's place in the icon view, nil for one the grid places:
+    /// where it was put (a folder's or classic file's Finder information,
+    /// else host, the browser's own list of host files' places by name).
+    /// Search results come from many folders: the grid alone.
+    static func iconPlaces(_ items: [BrowserItem], in location: String, host: [String: ClassicPoint]) -> [CGPoint?] {
+        items.map { item in
+            guard item.parent == location, let p = item.location ?? host[item.name] else { return nil }
+            return IconGrid.point(p)
+        }
+    }
+
+    /// View › Clean Up (byName: Clean Up By Name, every place forgotten):
+    /// the places to keep for the items that moved (nil: forgotten), and
+    /// the view's places after.
+    static func cleanUp(_ paths: [String], placed: [CGPoint?], width: CGFloat,
+                        byName: Bool) -> (moves: [(String, ClassicPoint?)], placed: [CGPoint?]) {
+        let tidy = byName ? placed.map { _ in nil } : IconGrid.cleanUp(placed, width: width)
+        var moves: [(String, ClassicPoint?)] = []
+        for (i, p) in tidy.enumerated() where p != placed[i] && paths.indices.contains(i) {
+            moves.append((paths[i], p.map(IconGrid.classic)))
+        }
+        return (moves, tidy.map { $0.map { IconGrid.point(IconGrid.classic($0)) } })
+    }
+}
+
 /// Dropping items into a folder: the Trash takes them as Move to Trash;
 /// elsewhere they move on the same volume and are copied across volumes
 /// (or when the person asks for a copy), and never into themselves.

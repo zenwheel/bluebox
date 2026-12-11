@@ -445,6 +445,13 @@ extension BlueBox {
             #expect(page.html.contains("In Progress") && page.html.contains("A comment"))
             #expect(page.attachments["icon.png"]?.contentType == "public.png")
             #expect(page.attachments["icon.png"].map { Array($0.data.prefix(4)) } == [0x89, 0x50, 0x4E, 0x47])
+            // In parts, for Linux's preview, which draws them itself.
+            #expect(page.name == "Notes" && page.kind == "Text document")
+            #expect(page.facts.first.map { $0.label == "Type" && $0.value == "'TEXT'" } == true)
+            #expect(page.facts.contains { $0.label == "Comment" && $0.value == "A comment" })
+            #expect(page.text == "Line one\nLine <two> & café")
+            #expect(page.resourceRows.contains { $0.type == "STR " && $0.count == 1 && $0.first.contains("\"abc\"") })
+            #expect(page.figures.isEmpty && page.clips.isEmpty)
             let appPage = try #require(ClassicPreviewPage(path: app, lookup: lookup, decode: false))
             #expect(appPage.html.contains("Classic application program") && appPage.html.contains("<code>BNDL</code>"))
             // A host file is not one to preview.
@@ -473,6 +480,9 @@ extension BlueBox {
             #expect(page.pictures == 1 && page.attachments["pict0.png"] != nil)
             #expect(page.sounds == 1 && page.attachments["snd0.wav"].map { Array($0.data.prefix(4)) } == Array("RIFF".utf8))
             #expect(page.html.contains("cid:pict0.png") && page.html.contains("cid:snd0.wav"))
+            #expect(page.figures.count == 1 && page.figures[0].width == 4 && page.figures[0].height == 4)
+            #expect(page.figures[0].caption == "PICT 128" && page.figures[0].png == page.attachments["pict0.png"]?.data)
+            #expect(page.clips.count == 1 && page.clips[0].caption == "snd 128" && page.clips[0].wav == page.attachments["snd0.wav"]?.data)
             // For the browser's Quick Look panel: one file, its media inline.
             let one = page.selfContainedHTML
             #expect(!one.contains("cid:") && one.contains("src=\"data:image/png;base64,iVBOR"))

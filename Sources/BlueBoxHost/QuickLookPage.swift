@@ -22,6 +22,17 @@ public struct ClassicPreviewPage {
     /// What the page shows, for tests and the page's size.
     public var pictures = 0, sounds = 0, textLength = 0
 
+    /// The page's parts, for a viewer that draws them itself (the Blue Box
+    /// Browser's preview on Linux, which has no web view): the heading,
+    /// the facts, a text file's text, the pictures (PNG) and sounds (WAV)
+    /// decoded, and the resource fork's table.
+    public var name = "", kind = ""
+    public var facts: [(label: String, value: String)] = []
+    public var text: String?
+    public var figures: [(caption: String, png: Data, width: Int, height: Int)] = []
+    public var clips: [(caption: String, wav: Data)] = []
+    public var resourceRows: [(type: String, count: Int, size: String, first: String)] = []
+
     /// How much of a text file the page shows, and how many pictures and
     /// sounds.
     static let maxText = 64 * 1024, maxPictures = 6, maxSounds = 4
@@ -39,7 +50,9 @@ public struct ClassicPreviewPage {
             iconHTML = "<img class=icon src=\"cid:icon.png\" width=64 height=64>"
         }
         let type = fourCCText(meta.type), creator = fourCCText(meta.creator)
-        body += "<header>\(iconHTML)<div><h1>\(esc(file.name))</h1><p class=kind>\(esc(Self.kind(meta)))</p></div></header>"
+        name = file.name
+        kind = Self.kind(meta)
+        body += "<header>\(iconHTML)<div><h1>\(esc(file.name))</h1><p class=kind>\(esc(kind))</p></div></header>"
         var rows: [(String, String)] = [
             ("Type", "'\(type)'"), ("Creator", "'\(creator)'"),
             ("Data fork", byteCount(file.dataLength)), ("Resource fork", byteCount(meta.resourceFork.count)),
@@ -51,6 +64,7 @@ public struct ClassicPreviewPage {
         if !flagNames.isEmpty { rows.append(("Finder flags", flagNames.joined(separator: ", "))) }
         if !meta.comment.isEmpty { rows.append(("Comment", meta.commentText)) }
         if file.isMacBinary { rows.append(("Packed as", "MacBinary")) }
+        facts = rows.map { (label: $0.0, value: $0.1) }
         body += "<table class=info>" + rows.map { "<tr><th>\(esc($0.0))</th><td>\(esc($0.1))</td></tr>" }.joined()
             + "</table>"
 
@@ -60,6 +74,7 @@ public struct ClassicPreviewPage {
             let text = macRomanText(bytes).replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
             textLength = text.count
+            self.text = text + (file.dataLength > Self.maxText ? "\n…" : "")
             body += "<h2>Text</h2><pre>\(esc(text))\(file.dataLength > Self.maxText ? "\n…" : "")</pre>"
         }
 
@@ -87,6 +102,7 @@ public struct ClassicPreviewPage {
                 guard let png = Self.picturePNG(data) else { continue }
                 let name = "pict\(i).png"
                 attachments[name] = Attachment(data: png.data, contentType: "public.png")
+                figures.append((title, png.data, png.width, png.height))
                 shown += "<figure><img src=\"cid:\(name)\" width=\(png.width) height=\(png.height)>"
                     + "<figcaption>\(esc(title))</figcaption></figure>"
                 pictures += 1
@@ -97,6 +113,7 @@ public struct ClassicPreviewPage {
                 guard let wav = Self.soundWAV(r.data) else { continue }
                 let name = "snd\(i).wav"
                 attachments[name] = Attachment(data: wav, contentType: "com.microsoft.waveform-audio")
+                clips.append(("snd \(r.id)" + (r.name.isEmpty ? "" : " “\(r.name)”"), wav))
                 played += "<figure><audio controls src=\"cid:\(name)\"></audio><figcaption>snd \(r.id)"
                     + (r.name.isEmpty ? "" : " “\(esc(r.name))”") + "</figcaption></figure>"
                 sounds += 1
@@ -120,8 +137,10 @@ public struct ClassicPreviewPage {
                 let first = t.list[0]
                 let summary = resourceSummary(first).map { " " + $0 } ?? ""
                 let label = "\(first.id)" + (first.name.isEmpty ? "" : " “\(first.name)”") + summary
+                let size = byteCount(t.list.reduce(0) { $0 + $1.storedSize })
+                resourceRows.append((t.type, t.list.count, size, label))
                 body += "<tr><td><code>\(esc(t.type))</code></td><td>\(t.list.count)</td>"
-                    + "<td>\(byteCount(t.list.reduce(0) { $0 + $1.storedSize }))</td><td>\(esc(label))</td></tr>"
+                    + "<td>\(size)</td><td>\(esc(label))</td></tr>"
             }
             body += "</table>"
         }

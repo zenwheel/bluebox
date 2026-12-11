@@ -186,11 +186,7 @@ func sizeText(_ item: BrowserItem) -> String {
         frames = IconGrid.frames(placed, width: width)
     }
 
-    override var collectionViewContentSize: NSSize {
-        let size = visible
-        return NSSize(width: max(size.width, (frames.map(\.maxX).max() ?? 0) + IconGrid.inset),
-                      height: max(size.height, (frames.map(\.maxY).max() ?? 0) + IconGrid.inset))
-    }
+    override var collectionViewContentSize: NSSize { IconGrid.contentSize(frames, visible: visible) }
 
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
         frames.indices.filter { frames[$0].intersects(rect) }.map(attributes)
@@ -291,11 +287,7 @@ func sizeText(_ item: BrowserItem) -> String {
         self.items = items
         self.location = location
         // Search results come from many folders: the grid alone.
-        let host = delegate?.browserIconPositions(in: location) ?? [:]
-        layout.placed = items.map { item in
-            guard item.parent == location, let p = item.location ?? host[item.name] else { return nil }
-            return IconGrid.point(p)
-        }
+        layout.placed = BrowserListing.iconPlaces(items, in: location, host: delegate?.browserIconPositions(in: location) ?? [:])
         collection.reloadData()
     }
 
@@ -305,9 +297,7 @@ func sizeText(_ item: BrowserItem) -> String {
     private func move(_ indices: [Int], by delta: NSPoint) {
         var placed = layout.placed, moves: [(String, ClassicPoint)] = []
         for i in indices where layout.frames.indices.contains(i) {
-            let f = layout.frames[i]
-            let to = CGPoint(x: max(IconGrid.inset / 2, f.minX + delta.x), y: max(IconGrid.inset / 2, f.minY + delta.y))
-            let kept = IconGrid.classic(to)
+            let kept = IconGrid.moved(layout.frames[i], by: delta)
             placed[i] = IconGrid.point(kept)
             moves.append((items[i].path, kept))
         }
@@ -320,13 +310,9 @@ func sizeText(_ item: BrowserItem) -> String {
     func cleanUp(byName: Bool) {
         guard items.allSatisfy({ $0.parent == location }) else { return }
         let width = scroll.contentSize.width
-        let tidy = byName ? items.map { _ in nil } : IconGrid.cleanUp(layout.placed, width: width)
-        var moves: [(String, ClassicPoint?)] = []
-        for (i, p) in tidy.enumerated() where p != layout.placed[i] {
-            moves.append((items[i].path, p.map(IconGrid.classic)))
-        }
-        layout.placed = tidy.map { $0.map { IconGrid.point(IconGrid.classic($0)) } }
-        delegate?.browserIconsPlaced(moves)
+        let tidy = BrowserListing.cleanUp(items.map(\.path), placed: layout.placed, width: width, byName: byName)
+        layout.placed = tidy.placed
+        delegate?.browserIconsPlaced(tidy.moves)
     }
 
     /// Where each icon is drawn, by name (for tests).

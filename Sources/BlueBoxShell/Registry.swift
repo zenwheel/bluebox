@@ -63,30 +63,45 @@ func registerRun(app: String, documents: [String], newCopy: Bool) {
 private func bringForward(_ other: RunningProgram, documents: [String]) {
     #if canImport(AppKit)
     if other.state == .suspended { SuspendNotice.ask(pid: other.pid, suspend: false) }
-    #else
-    if other.state == .suspended { _ = RunControl.send(.resume, to: other.pid) }
-    #endif
-    if !documents.isEmpty {
-        var procs = [machine_ae_process](repeating: machine_ae_process(), count: 64)
-        let n = Int(procs.withUnsafeMutableBufferPointer { machine_ae_processes($0.baseAddress, 64) })
-        if let target = procs.prefix(n).first(where: { $0.pid == other.pid }) {
-            var result = [CChar](repeating: 0, count: 256)
-            var errn: Int32 = 0
-            _ = withCStringArray(documents) { paths in
-                machine_ae_send_to(target.pid, target.signature, fourCCValue("aevt"), fourCCValue("odoc"), paths,
-                                   Int32(documents.count), nil, false, &result, result.count, &errn)
-            }
-        }
-    }
-    #if canImport(AppKit)
+    _ = sendOpenDocuments(documents, to: other.pid)
     MainActor.assumeIsolated { bringToFront(pid: other.pid) }
     #else
     // The focus this run was given (by the shell or the desktop's
     // launcher) handed on.
     let env = ProcessInfo.processInfo.environment
-    _ = RunControl.send(.front(token: env["XDG_ACTIVATION_TOKEN"] ?? env["DESKTOP_STARTUP_ID"]), to: other.pid)
+    _ = handDocuments(documents, to: other.pid, resume: other.state == .suspended,
+                      token: env["XDG_ACTIVATION_TOKEN"] ?? env["DESKTOP_STARTUP_ID"])
     #endif
 }
+
+/// The documents given to a run as the Finder gave them to an application
+/// already open (an Open Documents event); false if it isn't listening.
+func sendOpenDocuments(_ documents: [String], to pid: Int32) -> Bool {
+    guard !documents.isEmpty else { return true }
+    var procs = [machine_ae_process](repeating: machine_ae_process(), count: 64)
+    let n = Int(procs.withUnsafeMutableBufferPointer { machine_ae_processes($0.baseAddress, 64) })
+    guard let target = procs.prefix(n).first(where: { $0.pid == pid }) else { return false }
+    var result = [CChar](repeating: 0, count: 256)
+    var errn: Int32 = 0
+    let err = withCStringArray(documents) { paths in
+        machine_ae_send_to(target.pid, target.signature, fourCCValue("aevt"), fourCCValue("odoc"), paths,
+                           Int32(documents.count), nil, false, &result, result.count, &errn)
+    }
+    return err == 0
+}
+
+#if os(Linux)
+/// A program's run on Linux given documents (resumed first if it is
+/// suspended) and brought to the front with the activation token, through
+/// its sockets: Apple events' and the run control's.  Off the main thread
+/// (each may wait for the run).  Whether the documents were taken.
+func handDocuments(_ documents: [String], to pid: Int32, resume: Bool, token: String?) -> Bool {
+    if resume { _ = RunControl.send(.resume, to: pid) }
+    let taken = sendOpenDocuments(documents, to: pid)
+    _ = RunControl.send(.front(token: token), to: pid)
+    return taken
+}
+#endif
 
 #if canImport(AppKit)
 

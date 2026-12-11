@@ -1383,10 +1383,18 @@ manager go as files with their `._` sidecars beside them, so a copy there
 stays whole; a drop moves on the same disk and copies to another, as the
 Finder's does, Ctrl copying and Shift moving whatever the disk. A file
 dragged onto a running program's window is opened by it, as on macOS.
-Not on Linux yet: icons placed by hand (the icon view flows), the list's
-folders opening in place, spring-loading, Quick Look, and a running
-program being handed documents opened in the browser (each opens in its
-own run).
+Icons dragged in the icon view stay where they are put, kept in the same
+Finder information as on macOS (so both systems, and the Finder in a run,
+show the same arrangement), with View › Clean Up and Clean Up By Name; the
+list's folders open in place with their triangles (Right and Left too); a
+drag held over a folder springs it open, and the window springs back when
+the drag leaves or ends elsewhere; the space bar (or Ctrl+Y, View ›
+Preview) shows the selection in a preview window of Blue Box's own, made
+from the same parts as macOS's page (information, text, pictures, sounds
+and resources), the arrow keys moving it along. A document opened with a
+program that is already running goes to that run, as on macOS, and the
+run comes to the front. There is no thumbnailer for the desktop's file
+manager on Linux.
 
 ### Printing
 

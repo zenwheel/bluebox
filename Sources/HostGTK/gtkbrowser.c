@@ -2,9 +2,12 @@
  * The Blue Box Browser's windows on Linux (gtkbrowser.h): panes in tabs,
  * each a sidebar of places beside a toolbar, a path bar, the folder in one
  * of three views and a status bar.  The views share one list of items
- * (BbItem, a GObject each): GtkGridView draws it as icons, GtkColumnView as
- * a list sorted by any column; the column view is a row of GtkListViews, a
- * folder each.  Every cell takes a right-click (the context menu), starts a
+ * (BbItem, a GObject each): the icon view draws it as cells on a GtkFixed,
+ * each where the Swift side places it (IconGrid: where it was dragged, or
+ * the grid's next free place), with its own selection by click, rubber band
+ * and arrow keys; GtkColumnView as a list sorted by any column, over a
+ * GtkTreeListModel so its folders open in place; the column view is a row
+ * of GtkListViews, a folder each.  Every cell takes a right-click (the context menu), starts a
  * drag of the selection (text/uri-list: the files, with their sidecars) and,
  * a folder's, takes drops; so do the views' backgrounds (into the folder
  * shown) and the sidebar's places.  What is shown, and what each action
@@ -15,9 +18,13 @@
 #include "gtkbrowser.h"
 
 #include <gtk/gtk.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
+#include <math.h>
 #include <sys/stat.h>
 
 /* ---- An item ---- */
@@ -114,7 +121,7 @@ struct pane {
     GtkWidget *back, *forward, *view_buttons[3], *search;
     GtkWidget *path_box;
     GtkWidget *stack;
-    GtkWidget *grid, *list, *columns_box, *columns_scroll;
+    GtkWidget *list, *columns_box, *columns_scroll;
     bb_list main;
     GtkSelectionModel *list_sel; /* the list view's, over its sorted model */
     GPtrArray *columns;          /* bb_list *, the column view's */
@@ -131,6 +138,26 @@ struct pane {
     GtkWidget *rename_popover, *rename_entry;
     char *rename_path;
     bool rename_done;
+    /* The list's tree: the folder's items, and those of its folders opened
+     * in place (kids: path -> BbItem, owned; monitors: their folders). */
+    GtkTreeListModel *tree;
+    GListStore *filling;          /* the children BBB_EXPAND is filling */
+    GHashTable *kids, *kid_monitors;
+    /* The icon view: cells on canvas (icon_cells: path -> cell), the
+     * rubber band drawn on band. */
+    GtkWidget *icons_scroll, *canvas, *band;
+    GHashTable *icon_cells;
+    bool icons_dirty;
+    int icons_width;
+    guint icons_layout_source;
+    guint icon_anchor;
+    int icon_click_pending;       /* a selected icon clicked: alone selected on release, unless dragged */
+    bool banding;
+    double band_x0, band_y0, band_x1, band_y1;
+    GtkBitset *band_before;
+    double drag_x, drag_y;        /* where an icon drag began, in the canvas */
+    bool drag_inside;             /* a drag is over the pane (spring-loading) */
+    bool test_drag;               /* ... as a test says, no button held */
 };
 
 static struct {
@@ -138,6 +165,10 @@ static struct {
     GHashTable *panes;   /* id -> pane */
     GHashTable *infos;   /* id -> info window */
     GHashTable *icons;   /* path -> bb_icon */
+    pane *drag_pane;     /* the pane whose icon view a drag began in, */
+    char *drag_folder;   /* showing this folder */
+    GtkWidget *preview, *preview_box;
+    int preview_pane;
     int next_id;
     int windows;
     bool ready, done;
@@ -184,6 +215,18 @@ static GdkTexture *texture(const uint8_t *rgba, int size)
 
 /* ---- Selections ---- */
 
+/* The item at a position of a view's model (in the list, its tree's row's). */
+static BbItem *item_at(GListModel *m, guint pos)
+{
+    gpointer o = g_list_model_get_item(m, pos);
+    if (o && GTK_IS_TREE_LIST_ROW(o)) {
+        gpointer it = gtk_tree_list_row_get_item(o);
+        g_object_unref(o);
+        return it;
+    }
+    return o;
+}
+
 static bb_list *list_of(pane *p, int column)
 {
     if (column < 0)
@@ -207,7 +250,7 @@ static char *selected_paths(GtkSelectionModel *sel)
         GtkBitsetIter iter;
         guint pos;
         for (bool ok = gtk_bitset_iter_init_first(&iter, set, &pos); ok; ok = gtk_bitset_iter_next(&iter, &pos)) {
-            BbItem *it = g_list_model_get_item(G_LIST_MODEL(sel), pos);
+            BbItem *it = item_at(G_LIST_MODEL(sel), pos);
             if (it) {
                 g_string_append_printf(s, "%s\n", it->path);
                 g_object_unref(it);
@@ -222,7 +265,7 @@ static guint position_of(GtkSelectionModel *sel, BbItem *item)
 {
     guint n = g_list_model_get_n_items(G_LIST_MODEL(sel));
     for (guint i = 0; i < n; i++) {
-        BbItem *it = g_list_model_get_item(G_LIST_MODEL(sel), i);
+        BbItem *it = item_at(G_LIST_MODEL(sel), i);
         bool same = it == item;
         g_object_unref(it);
         if (same)
@@ -247,7 +290,7 @@ static void select_paths(GtkSelectionModel *sel, const char *paths)
     guint n = g_list_model_get_n_items(G_LIST_MODEL(sel));
     guint first = GTK_INVALID_LIST_POSITION;
     for (guint i = 0; i < n; i++) {
-        BbItem *it = g_list_model_get_item(G_LIST_MODEL(sel), i);
+        BbItem *it = item_at(G_LIST_MODEL(sel), i);
         if (g_hash_table_contains(want, it->path)) {
             gtk_selection_model_select_item(sel, i, false);
             if (first == GTK_INVALID_LIST_POSITION)
@@ -290,7 +333,7 @@ static void activate_at(pane *p, int column, guint position)
     if (gtk_selection_model_is_selected(sel, position)) {
         paths = selected_paths(sel);
     } else {
-        BbItem *it = g_list_model_get_item(G_LIST_MODEL(sel), position);
+        BbItem *it = item_at(G_LIST_MODEL(sel), position);
         paths = g_strdup_printf("%s\n", it ? it->path : "");
         if (it)
             g_object_unref(it);
@@ -299,7 +342,6 @@ static void activate_at(pane *p, int column, guint position)
     g_free(paths);
 }
 
-static void on_grid_activate(GtkGridView *v, guint position, gpointer data) { activate_at(data, -1, position); }
 static void on_list_activate(GtkColumnView *v, guint position, gpointer data) { activate_at(data, -1, position); }
 
 static void on_column_activate(GtkListView *v, guint position, gpointer data)
@@ -379,11 +421,30 @@ static void set_name(GtkWidget *l, BbItem *it)
 
 static BbItem *cell_item(GtkWidget *cell) { return g_object_get_data(G_OBJECT(cell), "bb-item"); }
 
+/* A list item's item (the list's tree row's), and its cell (inside the
+ * list's expander). */
+static BbItem *bound_item(GtkListItem *li)
+{
+    gpointer o = gtk_list_item_get_item(li);
+    if (o && GTK_IS_TREE_LIST_ROW(o)) {
+        BbItem *it = gtk_tree_list_row_get_item(o);
+        g_object_unref(it); /* the row holds it */
+        return it;
+    }
+    return o;
+}
+
+static GtkWidget *cell_of(GtkListItem *li)
+{
+    GtkWidget *child = gtk_list_item_get_child(li);
+    return child && GTK_IS_TREE_EXPANDER(child) ? gtk_tree_expander_get_child(GTK_TREE_EXPANDER(child)) : child;
+}
+
 /* The view a cell is in, and a point of the cell in its coordinates. */
 static GtkWidget *view_widget(cell_ctx *c)
 {
     if (c->view == 0)
-        return c->p->grid;
+        return c->p->canvas;
     if (c->view == 1)
         return c->p->list;
     bb_list *l = list_of(c->p, c->column);
@@ -484,10 +545,25 @@ static GdkContentProvider *on_drag_prepare(GtkDragSource *src, double x, double 
     char *paths = sel ? selected_paths(sel) : g_strdup_printf("%s\n", it->path);
     GdkContentProvider *content = files_content(paths);
     g_free(paths);
+    /* From the icon view: dropped back on its background, the icons move. */
+    graphene_point_t in = GRAPHENE_POINT_INIT((float)x, (float)y), out;
+    if (c->view == 0 && gtk_widget_compute_point(cell, c->p->canvas, &in, &out)) {
+        br.drag_pane = c->p;
+        g_free(br.drag_folder);
+        br.drag_folder = g_strdup(c->p->location);
+        c->p->drag_x = out.x;
+        c->p->drag_y = out.y;
+        c->p->icon_click_pending = -1;
+    }
     GdkPaintable *icon = gtk_widget_paintable_new(cell);
     gtk_drag_source_set_icon(src, icon, (int)x, (int)y);
     g_object_unref(icon);
     return content;
+}
+
+static void on_drag_end(GtkDragSource *src, GdkDrag *drag, gboolean delete_data, gpointer data)
+{
+    br.drag_pane = NULL;
 }
 
 static char *file_list_paths(const GValue *value)
@@ -531,6 +607,27 @@ static bool drop_moves(pane *p, const char *folder, GdkDragAction actions, const
     return emit(BBB_DROP_ASK, p->id, folder, (int)actions, paths);
 }
 
+/* A drag of icons from this pane's icon view over the view's background,
+ * the folder they are in still shown (not another sprung open): dropped,
+ * they move within it. */
+static bool icons_moving(GtkDropTarget *t, pane *p)
+{
+    GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(t));
+    return br.drag_pane == p && p->mode == 0 && w == p->icons_scroll && br.drag_folder && p->location &&
+           !strcmp(br.drag_folder, p->location);
+}
+
+/* A drag entering or leaving a folder, for spring-loading (none: a view's
+ * background, which is the folder shown). */
+static void hover(GtkDropTarget *t, pane *p, bool over)
+{
+    GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(t));
+    const char *folder = g_object_get_data(G_OBJECT(w), "bb-background") ? NULL : drop_folder(t, p);
+    char *f = g_strdup(folder);
+    emit(BBB_HOVER, p->id, f, over, NULL);
+    g_free(f);
+}
+
 static gboolean on_drop_accept(GtkDropTarget *t, GdkDrop *drop, gpointer data)
 {
     pane *p = data;
@@ -542,6 +639,8 @@ static gboolean on_drop_accept(GtkDropTarget *t, GdkDrop *drop, gpointer data)
 static GdkDragAction on_drop_motion(GtkDropTarget *t, double x, double y, gpointer data)
 {
     pane *p = data;
+    if (icons_moving(t, p))
+        return GDK_ACTION_MOVE;
     GdkDragAction cached = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(t), "bb-action"));
     if (cached)
         return cached;
@@ -557,9 +656,16 @@ static GdkDragAction on_drop_motion(GtkDropTarget *t, double x, double y, gpoint
     return a;
 }
 
+static GdkDragAction on_drop_enter(GtkDropTarget *t, double x, double y, gpointer data)
+{
+    hover(t, data, true);
+    return on_drop_motion(t, x, y, data);
+}
+
 static void on_drop_leave(GtkDropTarget *t, gpointer data)
 {
     g_object_set_data(G_OBJECT(t), "bb-action", NULL);
+    hover(t, data, false);
 }
 
 static void dropped(pane *p, const char *folder, GdkDragAction actions, const char *paths)
@@ -577,6 +683,16 @@ static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double 
     GdkDrop *drop = gtk_drop_target_get_current_drop(t);
     if (!folder || !drop)
         return false;
+    if (icons_moving(t, p)) {
+        graphene_point_t in = GRAPHENE_POINT_INIT((float)x, (float)y), out;
+        if (!gtk_widget_compute_point(p->icons_scroll, p->canvas, &in, &out))
+            return false;
+        char *paths = file_list_paths(value), *by = g_strdup_printf("%d %d", (int)(out.x - p->drag_x), (int)(out.y - p->drag_y));
+        emit(BBB_ICONS_MOVED, p->id, by, 0, paths);
+        g_free(by);
+        g_free(paths);
+        return true;
+    }
     char *paths = file_list_paths(value);
     char *where = g_strdup(folder); /* the handler may rebuild the cell */
     dropped(p, where, gdk_drop_get_actions(drop), paths);
@@ -591,7 +707,7 @@ static void add_drop_target(GtkWidget *w, pane *p)
     GtkDropTarget *t = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY | GDK_ACTION_MOVE);
     gtk_drop_target_set_preload(t, true);
     g_signal_connect(t, "accept", G_CALLBACK(on_drop_accept), p);
-    g_signal_connect(t, "enter", G_CALLBACK(on_drop_motion), p);
+    g_signal_connect(t, "enter", G_CALLBACK(on_drop_enter), p);
     g_signal_connect(t, "motion", G_CALLBACK(on_drop_motion), p);
     g_signal_connect(t, "leave", G_CALLBACK(on_drop_leave), p);
     g_signal_connect(t, "drop", G_CALLBACK(on_drop), p);
@@ -608,6 +724,7 @@ static void cell_controllers(GtkWidget *cell, cell_ctx *c)
     GtkDragSource *src = gtk_drag_source_new();
     gtk_drag_source_set_actions(src, GDK_ACTION_COPY | GDK_ACTION_MOVE);
     g_signal_connect(src, "prepare", G_CALLBACK(on_drag_prepare), c);
+    g_signal_connect(src, "drag-end", G_CALLBACK(on_drag_end), c);
     gtk_widget_add_controller(cell, GTK_EVENT_CONTROLLER(src));
     add_drop_target(cell, c->p);
 }
@@ -618,6 +735,7 @@ static void background_controllers(GtkWidget *w, cell_ctx *c)
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(menu), GDK_BUTTON_SECONDARY);
     g_signal_connect(menu, "pressed", G_CALLBACK(on_background_menu), c);
     gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(menu));
+    g_object_set_data(G_OBJECT(w), "bb-background", GINT_TO_POINTER(1));
     add_drop_target(w, c->p);
 }
 
@@ -642,7 +760,10 @@ static void bind_common(GtkWidget *cell, BbItem *it, int view)
 static void unbind_common(GtkListItemFactory *f, GtkListItem *li, gpointer data)
 {
     cell_ctx *c = data;
-    GtkWidget *cell = gtk_list_item_get_child(li);
+    GtkWidget *child = gtk_list_item_get_child(li);
+    if (child && GTK_IS_TREE_EXPANDER(child))
+        gtk_tree_expander_set_list_row(GTK_TREE_EXPANDER(child), NULL);
+    GtkWidget *cell = cell_of(li);
     BbItem *it = cell ? cell_item(cell) : NULL;
     if (!it)
         return;
@@ -655,11 +776,12 @@ static void unbind_common(GtkListItemFactory *f, GtkListItem *li, gpointer data)
     g_object_set_data(G_OBJECT(cell), "bb-handler", NULL);
 }
 
-/* Icons: the icon over its name. */
-static void grid_setup(GtkListItemFactory *f, GtkListItem *li, gpointer data)
+/* Icons: the icon over its name, a cell of the icon view. */
+static GtkWidget *icon_cell_new(cell_ctx *ctx)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-    gtk_widget_set_size_request(box, 104, 104);
+    gtk_widget_set_size_request(box, 104, 112);
+    gtk_widget_add_css_class(box, "bb-icon");
     GtkWidget *img = gtk_image_new();
     gtk_image_set_pixel_size(GTK_IMAGE(img), 64);
     gtk_widget_set_margin_top(img, 6);
@@ -678,21 +800,25 @@ static void grid_setup(GtkListItemFactory *f, GtkListItem *li, gpointer data)
     gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
     gtk_label_set_justify(GTK_LABEL(name), GTK_JUSTIFY_CENTER);
     gtk_label_set_max_width_chars(GTK_LABEL(name), 14);
+    gtk_widget_add_css_class(name, "bb-name");
     gtk_box_append(GTK_BOX(line), name);
     gtk_box_append(GTK_BOX(box), line);
     g_object_set_data(G_OBJECT(box), "bb-image", img);
     g_object_set_data(G_OBJECT(box), "bb-large", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(box), "bb-name", name);
     g_object_set_data(G_OBJECT(box), "bb-dot", dot);
-    cell_controllers(box, data);
-    gtk_list_item_set_child(li, box);
+    cell_controllers(box, ctx);
+    return box;
 }
 
 static void name_bind(GtkListItemFactory *f, GtkListItem *li, gpointer data)
 {
     cell_ctx *c = data;
-    GtkWidget *cell = gtk_list_item_get_child(li);
-    BbItem *it = gtk_list_item_get_item(li);
+    GtkWidget *child = gtk_list_item_get_child(li);
+    if (GTK_IS_TREE_EXPANDER(child))
+        gtk_tree_expander_set_list_row(GTK_TREE_EXPANDER(child), gtk_list_item_get_item(li));
+    GtkWidget *cell = cell_of(li);
+    BbItem *it = bound_item(li);
     set_name(g_object_get_data(G_OBJECT(cell), "bb-name"), it);
     set_dot(g_object_get_data(G_OBJECT(cell), "bb-dot"), it->label);
     GtkWidget *arrow = g_object_get_data(G_OBJECT(cell), "bb-arrow");
@@ -728,7 +854,15 @@ static void name_setup(GtkListItemFactory *f, GtkListItem *li, gpointer data)
     g_object_set_data(G_OBJECT(box), "bb-name", name);
     g_object_set_data(G_OBJECT(box), "bb-dot", dot);
     cell_controllers(box, c);
-    gtk_list_item_set_child(li, box);
+    if (c->view == 1) {
+        /* The list's folders open in place: the disclosure triangle. */
+        GtkWidget *expander = gtk_tree_expander_new();
+        gtk_tree_expander_set_indent_for_icon(GTK_TREE_EXPANDER(expander), true);
+        gtk_tree_expander_set_child(GTK_TREE_EXPANDER(expander), box);
+        gtk_list_item_set_child(li, expander);
+    } else {
+        gtk_list_item_set_child(li, box);
+    }
 }
 
 /* The list's other columns: a line of text each. */
@@ -754,7 +888,7 @@ static void text_bind(GtkListItemFactory *f, GtkListItem *li, gpointer data)
 {
     text_ctx *t = data;
     GtkWidget *l = gtk_list_item_get_child(li);
-    BbItem *it = gtk_list_item_get_item(li);
+    BbItem *it = bound_item(li);
     gtk_label_set_text(GTK_LABEL(l), t->which == TEXT_DATE ? it->date_text : t->which == TEXT_SIZE ? it->size_text : it->kind);
     g_object_set_data(G_OBJECT(l), "bb-item", it);
 }
@@ -917,12 +1051,97 @@ void bbbrowser_items_add(int pane_id, const bbbrowser_item *item)
         g_ptr_array_add(p->added, item_new(item));
 }
 
+/* The paths of the list's folders open in place. */
+static GHashTable *expanded_paths(pane *p)
+{
+    GHashTable *open = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GListModel *m = G_LIST_MODEL(p->tree);
+    guint n = g_list_model_get_n_items(m);
+    for (guint i = 0; i < n; i++) {
+        GtkTreeListRow *row = g_list_model_get_item(m, i);
+        if (gtk_tree_list_row_get_expanded(row)) {
+            BbItem *it = gtk_tree_list_row_get_item(row);
+            g_hash_table_add(open, g_strdup(it->path));
+            g_object_unref(it);
+        }
+        g_object_unref(row);
+    }
+    return open;
+}
+
+/* Those folders opened again (their items read again), outermost first. */
+static void expand_again(pane *p, GHashTable *open)
+{
+    GListModel *m = G_LIST_MODEL(p->tree);
+    for (guint i = 0; g_hash_table_size(open) && i < g_list_model_get_n_items(m); i++) {
+        GtkTreeListRow *row = g_list_model_get_item(m, i);
+        BbItem *it = gtk_tree_list_row_get_item(row);
+        if (g_hash_table_remove(open, it->path))
+            gtk_tree_list_row_set_expanded(row, true);
+        g_object_unref(it);
+        g_object_unref(row);
+    }
+}
+
+static void on_kid_folder_changed(GFileMonitor *m, GFile *file, GFile *other, GFileMonitorEvent event, gpointer data);
+static void icons_rebuild(pane *p);
+static void icons_show_selection(pane *p);
+static void icons_scroll_to(pane *p, GtkWidget *cell);
+
+/* A folder of the list opened in place: its items, as the Swift side
+ * lists them (BBB_EXPAND, then items_begin with column -2). */
+static GListModel *tree_children(gpointer item, gpointer data)
+{
+    pane *p = data;
+    BbItem *it = item;
+    if (!it->folder)
+        return NULL;
+    GListStore *kids = g_list_store_new(BB_TYPE_ITEM);
+    GListStore *was = p->filling;
+    GPtrArray *added = p->added;
+    int adding = p->adding;
+    p->filling = kids;
+    p->added = NULL;
+    emit(BBB_EXPAND, p->id, it->path, 0, NULL);
+    if (p->added)
+        g_ptr_array_unref(p->added);
+    p->filling = was;
+    p->added = added;
+    p->adding = adding;
+    /* Watched while open, as the folder shown is. */
+    if (!g_hash_table_contains(p->kid_monitors, it->path)) {
+        GFile *f = g_file_new_for_path(it->path);
+        GFileMonitor *mon = g_file_monitor_directory(f, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+        g_object_unref(f);
+        if (mon) {
+            g_signal_connect(mon, "changed", G_CALLBACK(on_kid_folder_changed), GINT_TO_POINTER(p->id));
+            g_hash_table_replace(p->kid_monitors, g_strdup(it->path), mon);
+        }
+    }
+    return G_LIST_MODEL(kids);
+}
+
 void bbbrowser_items_end(int pane_id, const char *selected)
 {
     pane *p = pane_of(pane_id);
     if (!p || !p->added)
         return;
+    if (p->adding == -2) {
+        /* A folder's items, opened in place in the list. */
+        if (p->filling) {
+            for (guint i = 0; i < p->added->len; i++) {
+                BbItem *it = g_ptr_array_index(p->added, i);
+                g_hash_table_replace(p->kids, it->path, g_object_ref(it));
+            }
+            g_list_store_splice(p->filling, 0, g_list_model_get_n_items(G_LIST_MODEL(p->filling)), p->added->pdata,
+                                p->added->len);
+        }
+        g_ptr_array_unref(p->added);
+        p->added = NULL;
+        return;
+    }
     bb_list *l;
+    GHashTable *open = NULL;
     if (p->adding < 0) {
         l = &p->main;
     } else {
@@ -935,16 +1154,29 @@ void bbbrowser_items_end(int pane_id, const char *selected)
         BbItem *it = g_ptr_array_index(p->added, i);
         g_hash_table_replace(l->by_path, it->path, it);
     }
+    if (p->adding < 0)
+        open = expanded_paths(p);
     guint old = g_list_model_get_n_items(G_LIST_MODEL(l->store));
     g_list_store_splice(l->store, 0, old, p->added->pdata, p->added->len);
     g_ptr_array_unref(p->added);
     p->added = NULL;
+    if (open) {
+        /* The folders opened in place stay open, read again. */
+        g_hash_table_remove_all(p->kids);
+        g_hash_table_remove_all(p->kid_monitors);
+        expand_again(p, open);
+        g_hash_table_destroy(open);
+        p->icons_dirty = true;
+        if (p->mode == 0)
+            icons_rebuild(p);
+    }
     GtkSelectionModel *sel = p->adding < 0 ? selection_of(p, -1) : l->sel;
     select_paths(sel, selected);
     if (p->adding < 0) {
         /* Both views of the folder agree on what is selected. */
         GtkSelectionModel *other = sel == p->main.sel ? p->list_sel : p->main.sel;
         select_paths(other, selected);
+        icons_show_selection(p);
     }
     p->building--;
 }
@@ -959,6 +1191,16 @@ void bbbrowser_select(int pane_id, const char *paths)
     while (column >= 0 && !list_of(p, column)->sel)
         column--;
     select_paths(selection_of(p, p->mode == 2 ? column : -1), paths);
+    if (p->mode == 0 && paths && *paths) {
+        /* The last named in sight (the arrow keys' move). */
+        char **lines = g_strsplit(paths, "\n", -1);
+        GtkWidget *cell = NULL;
+        for (char **l = lines; *l; l++)
+            if (**l && g_hash_table_lookup(p->icon_cells, *l))
+                cell = g_hash_table_lookup(p->icon_cells, *l);
+        g_strfreev(lines);
+        icons_scroll_to(p, cell);
+    }
 }
 
 static GtkWidget *preview_fact(const char *label, const char *value)
@@ -1014,6 +1256,356 @@ void bbbrowser_columns_preview(int pane_id, int column, const uint8_t *rgba, int
     column_append(p, l);
 }
 
+/* ---- The icon view ---- */
+
+static GtkWidget *canvas_cell_at(pane *p, double x, double y)
+{
+    GtkWidget *w = gtk_widget_pick(p->canvas, x, y, GTK_PICK_DEFAULT);
+    while (w && w != p->canvas && gtk_widget_get_parent(w) != p->canvas)
+        w = gtk_widget_get_parent(w);
+    return w && w != p->canvas && cell_item(w) ? w : NULL;
+}
+
+static void on_icon_cell_destroy(GtkWidget *cell, gpointer data)
+{
+    BbItem *it = cell_item(cell);
+    if (it && it->cell[0] == cell)
+        it->cell[0] = NULL;
+}
+
+/* Clicks on an icon: select it (Control: toggle, Shift: the range from the
+ * last clicked), open it on a double-click.  A click on an icon already
+ * selected keeps the others until the button comes up without a drag, so
+ * they can be dragged together. */
+static void on_icon_pressed(GtkGestureClick *g, int n, double x, double y, gpointer data)
+{
+    pane *p = data;
+    GtkWidget *cell = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
+    BbItem *it = cell_item(cell);
+    if (!it)
+        return;
+    gtk_widget_grab_focus(p->canvas);
+    guint pos = position_of(p->main.sel, it);
+    if (pos == GTK_INVALID_LIST_POSITION)
+        return;
+    GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(g));
+    p->icon_click_pending = -1;
+    if (n == 2) {
+        activate_at(p, -1, pos);
+        return;
+    }
+    if (state & GDK_CONTROL_MASK) {
+        if (gtk_selection_model_is_selected(p->main.sel, pos))
+            gtk_selection_model_unselect_item(p->main.sel, pos);
+        else
+            gtk_selection_model_select_item(p->main.sel, pos, false);
+    } else if ((state & GDK_SHIFT_MASK) && p->icon_anchor != GTK_INVALID_LIST_POSITION) {
+        guint a = MIN(p->icon_anchor, pos), b = MAX(p->icon_anchor, pos);
+        gtk_selection_model_select_range(p->main.sel, a, b - a + 1, true);
+        return;
+    } else if (!gtk_selection_model_is_selected(p->main.sel, pos)) {
+        gtk_selection_model_select_item(p->main.sel, pos, true);
+    } else {
+        p->icon_click_pending = (int)pos;
+    }
+    p->icon_anchor = pos;
+}
+
+static void on_icon_released(GtkGestureClick *g, int n, double x, double y, gpointer data)
+{
+    pane *p = data;
+    if (p->icon_click_pending >= 0)
+        gtk_selection_model_select_item(p->main.sel, (guint)p->icon_click_pending, true);
+    p->icon_click_pending = -1;
+}
+
+static void icon_cell_bind(pane *p, GtkWidget *cell, BbItem *it)
+{
+    g_object_set_data_full(G_OBJECT(cell), "bb-item-ref", g_object_ref(it), g_object_unref);
+    g_object_set_data(G_OBJECT(cell), "bb-item", it);
+    it->cell[0] = cell;
+    set_name(g_object_get_data(G_OBJECT(cell), "bb-name"), it);
+    set_dot(g_object_get_data(G_OBJECT(cell), "bb-dot"), it->label);
+    gtk_widget_set_tooltip_text(cell, it->name);
+    g_signal_connect_object(it, "icon-changed", G_CALLBACK(on_icon_changed), cell, 0);
+    g_signal_connect(cell, "destroy", G_CALLBACK(on_icon_cell_destroy), NULL);
+    on_icon_changed(it, cell);
+    GtkGesture *click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+    g_signal_connect(click, "pressed", G_CALLBACK(on_icon_pressed), p);
+    g_signal_connect(click, "released", G_CALLBACK(on_icon_released), p);
+    gtk_widget_add_controller(cell, GTK_EVENT_CONTROLLER(click));
+}
+
+static gboolean icons_layout_now(gpointer data)
+{
+    pane *p = pane_of(GPOINTER_TO_INT(data));
+    if (!p)
+        return G_SOURCE_REMOVE;
+    p->icons_layout_source = 0;
+    int width = gtk_widget_get_width(p->icons_scroll);
+    p->icons_width = width > 0 ? width : 800;
+    emit(BBB_LAYOUT, p->id, NULL, p->icons_width, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+/* The icons placed again (the Swift side asked: BBB_LAYOUT), soon. */
+static void icons_layout(pane *p)
+{
+    if (!p->icons_layout_source)
+        p->icons_layout_source = g_idle_add(icons_layout_now, GINT_TO_POINTER(p->id));
+}
+
+static void on_icons_width(GtkAdjustment *a, GParamSpec *spec, gpointer data)
+{
+    pane *p = data;
+    int width = gtk_widget_get_width(p->icons_scroll);
+    if (p->mode == 0 && width > 0 && width != p->icons_width)
+        icons_layout(p);
+}
+
+/* The cells made again for the folder's items (each where it was until
+ * placed). */
+static void icons_rebuild(pane *p)
+{
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(p->canvas)))
+        gtk_fixed_remove(GTK_FIXED(p->canvas), child);
+    g_hash_table_remove_all(p->icon_cells);
+    cell_ctx *ctx = g_object_get_data(G_OBJECT(p->icons_scroll), "bb-ctx");
+    guint n = g_list_model_get_n_items(G_LIST_MODEL(p->main.store));
+    for (guint i = 0; i < n; i++) {
+        BbItem *it = g_list_model_get_item(G_LIST_MODEL(p->main.store), i);
+        GtkWidget *cell = icon_cell_new(ctx);
+        icon_cell_bind(p, cell, it);
+        gtk_widget_set_visible(cell, false); /* until placed */
+        gtk_fixed_put(GTK_FIXED(p->canvas), cell, 0, 0);
+        g_hash_table_replace(p->icon_cells, it->path, cell);
+        g_object_unref(it);
+    }
+    p->icons_dirty = false;
+    p->icon_anchor = GTK_INVALID_LIST_POSITION;
+    icons_show_selection(p);
+    icons_layout(p);
+}
+
+/* The selected icons drawn so. */
+static void icons_show_selection(pane *p)
+{
+    if (!p->canvas || p->icons_dirty)
+        return;
+    guint n = g_list_model_get_n_items(G_LIST_MODEL(p->main.sel));
+    for (guint i = 0; i < n; i++) {
+        BbItem *it = item_at(G_LIST_MODEL(p->main.sel), i);
+        GtkWidget *cell = g_hash_table_lookup(p->icon_cells, it->path);
+        if (cell) {
+            if (gtk_selection_model_is_selected(p->main.sel, i))
+                gtk_widget_add_css_class(cell, "bb-selected");
+            else
+                gtk_widget_remove_css_class(cell, "bb-selected");
+        }
+        g_object_unref(it);
+    }
+}
+
+static void on_icons_selection(GtkSelectionModel *sel, guint position, guint n, gpointer data)
+{
+    icons_show_selection(data);
+}
+
+/* The view scrolled so the cell shows. */
+static void icons_scroll_to(pane *p, GtkWidget *cell)
+{
+    graphene_rect_t b;
+    if (!cell || !gtk_widget_compute_bounds(cell, p->canvas, &b))
+        return;
+    GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->icons_scroll));
+    double top = gtk_adjustment_get_value(v), page = gtk_adjustment_get_page_size(v);
+    if (b.origin.y < top)
+        gtk_adjustment_set_value(v, b.origin.y);
+    else if (b.origin.y + b.size.height > top + page)
+        gtk_adjustment_set_value(v, b.origin.y + b.size.height - page);
+}
+
+void bbbrowser_icons_place(int pane_id, const char *places, int width, int height)
+{
+    pane *p = pane_of(pane_id);
+    if (!p || !places)
+        return;
+    char **lines = g_strsplit(places, "\n", -1);
+    for (char **l = lines; *l; l++) {
+        char *t1 = strchr(*l, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (!t2)
+            continue;
+        GtkWidget *cell = g_hash_table_lookup(p->icon_cells, t2 + 1);
+        if (!cell)
+            continue;
+        gtk_fixed_move(GTK_FIXED(p->canvas), cell, g_ascii_strtod(*l, NULL), g_ascii_strtod(t1 + 1, NULL));
+        gtk_widget_set_visible(cell, true);
+    }
+    g_strfreev(lines);
+    gtk_widget_set_size_request(p->canvas, width, height);
+}
+
+int bbbrowser_icons_width(int pane_id)
+{
+    pane *p = pane_of(pane_id);
+    return p ? p->icons_width : 0;
+}
+
+/* The background: a click selects nothing (and takes the keys); a drag
+ * from it is a rubber band selecting the icons it touches. */
+static void on_canvas_pressed(GtkGestureClick *g, int n, double x, double y, gpointer data)
+{
+    pane *p = data;
+    gtk_widget_grab_focus(p->canvas);
+    if (canvas_cell_at(p, x, y))
+        return;
+    GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(g));
+    if (!(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)))
+        gtk_selection_model_unselect_all(p->main.sel);
+}
+
+static void band_select(pane *p)
+{
+    graphene_rect_t band = GRAPHENE_RECT_INIT((float)MIN(p->band_x0, p->band_x1), (float)MIN(p->band_y0, p->band_y1),
+                                              (float)fabs(p->band_x1 - p->band_x0), (float)fabs(p->band_y1 - p->band_y0));
+    GtkBitset *want = p->band_before ? gtk_bitset_copy(p->band_before) : gtk_bitset_new_empty();
+    guint n = g_list_model_get_n_items(G_LIST_MODEL(p->main.store));
+    for (guint i = 0; i < n; i++) {
+        BbItem *it = g_list_model_get_item(G_LIST_MODEL(p->main.store), i);
+        GtkWidget *cell = g_hash_table_lookup(p->icon_cells, it->path);
+        graphene_rect_t b;
+        if (cell && gtk_widget_get_visible(cell) && gtk_widget_compute_bounds(cell, p->canvas, &b) &&
+            graphene_rect_intersection(&band, &b, NULL))
+            gtk_bitset_add(want, i);
+        g_object_unref(it);
+    }
+    GtkBitset *mask = gtk_bitset_new_range(0, n);
+    gtk_selection_model_set_selection(p->main.sel, want, mask);
+    gtk_bitset_unref(want);
+    gtk_bitset_unref(mask);
+}
+
+static void on_band_begin(GtkGestureDrag *g, double x, double y, gpointer data)
+{
+    pane *p = data;
+    if (canvas_cell_at(p, x, y)) {
+        gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
+        return;
+    }
+    GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(g));
+    if (p->band_before)
+        gtk_bitset_unref(p->band_before);
+    p->band_before = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK) ? gtk_selection_model_get_selection(p->main.sel) : NULL;
+    p->banding = true;
+    p->band_x0 = p->band_x1 = x;
+    p->band_y0 = p->band_y1 = y;
+}
+
+static void on_band_update(GtkGestureDrag *g, double dx, double dy, gpointer data)
+{
+    pane *p = data;
+    if (!p->banding)
+        return;
+    p->band_x1 = p->band_x0 + dx;
+    p->band_y1 = p->band_y0 + dy;
+    band_select(p);
+    gtk_widget_queue_draw(p->band);
+}
+
+static void on_band_end(GtkGestureDrag *g, double dx, double dy, gpointer data)
+{
+    pane *p = data;
+    p->banding = false;
+    if (p->band_before) {
+        gtk_bitset_unref(p->band_before);
+        p->band_before = NULL;
+    }
+    gtk_widget_queue_draw(p->band);
+}
+
+static void draw_band(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
+{
+    pane *p = data;
+    if (!p->banding)
+        return;
+    double x = MIN(p->band_x0, p->band_x1), y = MIN(p->band_y0, p->band_y1);
+    double w = fabs(p->band_x1 - p->band_x0), h = fabs(p->band_y1 - p->band_y0);
+    cairo_set_source_rgba(cr, 0.21, 0.52, 0.89, 0.18);
+    cairo_rectangle(cr, x + 0.5, y + 0.5, w, h);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0.21, 0.52, 0.89, 0.8);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+}
+
+/* Keys: the arrows move the selection by where the icons are (the Swift
+ * side knows: BBB_ARROW), Return opens it, Control-A selects all. */
+static gboolean on_canvas_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    pane *p = data;
+    int dir = keyval == GDK_KEY_Up || keyval == GDK_KEY_KP_Up       ? 0
+              : keyval == GDK_KEY_Down || keyval == GDK_KEY_KP_Down ? 1
+              : keyval == GDK_KEY_Left || keyval == GDK_KEY_KP_Left ? 2
+              : keyval == GDK_KEY_Right || keyval == GDK_KEY_KP_Right ? 3
+                                                                       : -1;
+    if (dir >= 0 && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
+        emit(BBB_ARROW, p->id, state & GDK_SHIFT_MASK ? "extend" : "", dir, NULL);
+        return true;
+    }
+    if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
+        char *paths = selected_paths(p->main.sel);
+        if (*paths)
+            emit(BBB_ACTIVATE, p->id, NULL, -1, paths);
+        g_free(paths);
+        return true;
+    }
+    if (keyval == GDK_KEY_a && (state & GDK_CONTROL_MASK)) {
+        gtk_selection_model_select_all(p->main.sel);
+        return true;
+    }
+    return false;
+}
+
+/* The icon view: the canvas, the band over it, in a scrolled window. */
+static GtkWidget *icons_view_new(pane *p, cell_ctx *ctx)
+{
+    p->canvas = gtk_fixed_new();
+    gtk_widget_set_focusable(p->canvas, true);
+    gtk_widget_add_css_class(p->canvas, "bb-canvas");
+    p->icon_cells = g_hash_table_new(g_str_hash, g_str_equal);
+    p->icon_anchor = GTK_INVALID_LIST_POSITION;
+    p->icon_click_pending = -1;
+    p->band = gtk_drawing_area_new();
+    gtk_widget_set_can_target(p->band, false);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(p->band), draw_band, p, NULL);
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), p->canvas);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), p->band);
+    GtkGesture *click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+    g_signal_connect(click, "pressed", G_CALLBACK(on_canvas_pressed), p);
+    gtk_widget_add_controller(p->canvas, GTK_EVENT_CONTROLLER(click));
+    GtkGesture *band = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(band), GDK_BUTTON_PRIMARY);
+    g_signal_connect(band, "drag-begin", G_CALLBACK(on_band_begin), p);
+    g_signal_connect(band, "drag-update", G_CALLBACK(on_band_update), p);
+    g_signal_connect(band, "drag-end", G_CALLBACK(on_band_end), p);
+    gtk_widget_add_controller(p->canvas, GTK_EVENT_CONTROLLER(band));
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_canvas_key), p);
+    gtk_widget_add_controller(p->canvas, keys);
+    g_signal_connect(p->main.sel, "selection-changed", G_CALLBACK(on_icons_selection), p);
+    p->icons_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(p->icons_scroll), overlay);
+    g_signal_connect(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(p->icons_scroll)), "notify::page-size",
+                     G_CALLBACK(on_icons_width), p);
+    g_object_set_data_full(G_OBJECT(p->icons_scroll), "bb-ctx", ctx, g_free);
+    background_controllers(p->icons_scroll, ctx);
+    return p->icons_scroll;
+}
+
 /* ---- Icons ---- */
 
 static void icon_changed_in(bb_list *l, const char *path)
@@ -1037,6 +1629,9 @@ void bbbrowser_set_icon(const char *path, const uint8_t *large, int large_size, 
     while (g_hash_table_iter_next(&iter, &key, &value)) {
         pane *p = value;
         icon_changed_in(&p->main, path);
+        BbItem *kid = g_hash_table_lookup(p->kids, path);
+        if (kid)
+            g_signal_emit(kid, icon_changed_signal, 0);
         for (guint c = 0; c < p->columns->len; c++)
             icon_changed_in(g_ptr_array_index(p->columns, c), path);
     }
@@ -1093,6 +1688,10 @@ void bbbrowser_set_view(int pane_id, int mode)
         g_free(paths);
     }
     p->mode = mode;
+    if (mode == 0 && p->icons_dirty)
+        icons_rebuild(p);
+    else if (mode == 0)
+        icons_layout(p);
     static const char *const pages[] = {"icons", "list", "columns"};
     gtk_stack_set_visible_child_name(GTK_STACK(p->stack), pages[mode]);
     for (int i = 0; i < 3; i++)
@@ -1250,6 +1849,17 @@ static void on_folder_changed(GFileMonitor *m, GFile *file, GFile *other, GFileM
         event == G_FILE_MONITOR_EVENT_RENAMED || event == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ||
         event == G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED)
         emit(BBB_CHANGED, GPOINTER_TO_INT(data), NULL, 0, NULL);
+}
+
+static void on_kid_folder_changed(GFileMonitor *m, GFile *file, GFile *other, GFileMonitorEvent event, gpointer data)
+{
+    on_folder_changed(m, file, other, event, data);
+}
+
+static void monitor_free(gpointer data)
+{
+    g_file_monitor_cancel(data);
+    g_object_unref(data);
 }
 
 void bbbrowser_watch(int pane_id, const char *folder)
@@ -1430,9 +2040,11 @@ void bbbrowser_rename_begin(int pane_id, const char *path, const char *name, int
     if (!p || p->rename_popover)
         return;
     /* Over the item's name where it is drawn, else over the view. */
-    GtkWidget *view = p->mode == 0 ? p->grid : p->mode == 1 ? p->list : p->columns_box, *cell = NULL;
+    GtkWidget *view = p->mode == 0 ? p->canvas : p->mode == 1 ? p->list : p->columns_box, *cell = NULL;
     if (p->mode < 2) {
         BbItem *it = g_hash_table_lookup(p->main.by_path, path);
+        if (!it)
+            it = g_hash_table_lookup(p->kids, path);
         cell = it ? it->cell[p->mode] : NULL;
     } else {
         for (int c = (int)p->columns->len - 1; c >= 0 && !cell; c--) {
@@ -1745,6 +2357,255 @@ bool bbbrowser_mounts(char *out, size_t size)
     snprintf(out, size, "%s", s->str);
     g_string_free(s, true);
     return true;
+}
+
+/* ---- The preview ---- */
+
+static void preview_append(GtkWidget *w)
+{
+    if (br.preview_box)
+        gtk_box_append(GTK_BOX(br.preview_box), w);
+}
+
+static gboolean on_preview_close(GtkWindow *win, gpointer data)
+{
+    int pane_id = br.preview_pane;
+    br.preview = NULL;
+    br.preview_box = NULL;
+    br.preview_pane = 0;
+    emit(BBB_PREVIEW_CLOSED, pane_id, NULL, 0, NULL);
+    return false;
+}
+
+/* The preview's keys: the space bar and Escape close it, the arrows move
+ * the selection in its pane (which shows the next item). */
+static gboolean on_preview_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    if (keyval == GDK_KEY_space || keyval == GDK_KEY_Escape) {
+        bbbrowser_preview_close();
+        return true;
+    }
+    int dir = keyval == GDK_KEY_Up ? 0 : keyval == GDK_KEY_Down ? 1 : keyval == GDK_KEY_Left ? 2 : keyval == GDK_KEY_Right ? 3 : -1;
+    if (dir < 0)
+        return false;
+    emit(BBB_PREVIEW_KEY, br.preview_pane, NULL, dir, NULL);
+    return true;
+}
+
+void bbbrowser_preview_begin(int pane_id, const char *title, const uint8_t *rgba, int size, const char *icon_name,
+                             const char *name, const char *kind)
+{
+    if (!br.ready)
+        return;
+    if (!br.preview) {
+        br.preview = gtk_window_new();
+        gtk_window_set_default_size(GTK_WINDOW(br.preview), 560, 640);
+        g_signal_connect(br.preview, "close-request", G_CALLBACK(on_preview_close), NULL);
+        GtkEventController *keys = gtk_event_controller_key_new();
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(on_preview_key), NULL);
+        gtk_widget_add_controller(br.preview, keys);
+        GtkWindow *owner = window_of(pane_id);
+        if (owner)
+            gtk_window_set_transient_for(GTK_WINDOW(br.preview), owner);
+    }
+    br.preview_pane = pane_id;
+    gtk_window_set_title(GTK_WINDOW(br.preview), title);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(box, 18);
+    gtk_widget_set_margin_end(box, 18);
+    gtk_widget_set_margin_top(box, 18);
+    gtk_widget_set_margin_bottom(box, 18);
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+    GdkTexture *t = texture(rgba, size);
+    GtkWidget *img = t ? gtk_image_new_from_paintable(GDK_PAINTABLE(t)) : gtk_image_new_from_icon_name(icon_name ? icon_name : "text-x-generic");
+    if (t)
+        g_object_unref(t);
+    gtk_image_set_pixel_size(GTK_IMAGE(img), 64);
+    gtk_box_append(GTK_BOX(header), img);
+    GtkWidget *names = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_valign(names, GTK_ALIGN_CENTER);
+    GtkWidget *n = gtk_label_new(name);
+    gtk_widget_add_css_class(n, "bb-preview-title");
+    gtk_label_set_xalign(GTK_LABEL(n), 0);
+    gtk_label_set_wrap(GTK_LABEL(n), true);
+    gtk_box_append(GTK_BOX(names), n);
+    GtkWidget *k = gtk_label_new(kind);
+    gtk_widget_add_css_class(k, "dim-label");
+    gtk_label_set_xalign(GTK_LABEL(k), 0);
+    gtk_box_append(GTK_BOX(names), k);
+    gtk_box_append(GTK_BOX(header), names);
+    gtk_box_append(GTK_BOX(box), header);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    gtk_window_set_child(GTK_WINDOW(br.preview), scroll);
+    br.preview_box = box;
+}
+
+void bbbrowser_preview_facts(const char *facts)
+{
+    if (!br.preview_box)
+        return;
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 3);
+    char **lines = g_strsplit(facts ? facts : "", "\n", -1);
+    int row = 0;
+    for (char **line = lines; *line; line++) {
+        char *tab = strchr(*line, '\t');
+        if (!tab)
+            continue;
+        *tab = 0;
+        GtkWidget *l = gtk_label_new(*line);
+        gtk_widget_add_css_class(l, "dim-label");
+        gtk_label_set_xalign(GTK_LABEL(l), 1);
+        gtk_widget_set_valign(l, GTK_ALIGN_START);
+        GtkWidget *v = gtk_label_new(tab + 1);
+        gtk_label_set_xalign(GTK_LABEL(v), 0);
+        gtk_label_set_wrap(GTK_LABEL(v), true);
+        gtk_label_set_wrap_mode(GTK_LABEL(v), PANGO_WRAP_WORD_CHAR);
+        gtk_widget_set_hexpand(v, true);
+        gtk_grid_attach(GTK_GRID(grid), l, 0, row, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), v, 1, row, 1, 1);
+        row++;
+    }
+    g_strfreev(lines);
+    preview_append(grid);
+}
+
+void bbbrowser_preview_heading(const char *text)
+{
+    GtkWidget *l = gtk_label_new(text);
+    gtk_widget_add_css_class(l, "bb-preview-heading");
+    gtk_widget_add_css_class(l, "dim-label");
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    preview_append(l);
+}
+
+void bbbrowser_preview_text(const char *text)
+{
+    GtkWidget *tv = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(tv), false);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(tv), false);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(tv), true);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(tv), 6);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(tv), 6);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv)), text ? text : "", -1);
+    GtkWidget *frame = gtk_frame_new(NULL);
+    gtk_frame_set_child(GTK_FRAME(frame), tv);
+    preview_append(frame);
+}
+
+static void preview_figure(GdkTexture *t, const char *caption)
+{
+    if (!t)
+        return;
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_halign(box, GTK_ALIGN_START);
+    GtkWidget *pic = gtk_picture_new_for_paintable(GDK_PAINTABLE(t));
+    gtk_picture_set_can_shrink(GTK_PICTURE(pic), true);
+    gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_SCALE_DOWN);
+    /* As large as it is, made smaller only to fit, as macOS's preview page
+     * shows it. */
+    int w = gdk_texture_get_width(t), h = gdk_texture_get_height(t);
+    if (w > 500) {
+        h = h * 500 / w;
+        w = 500;
+    }
+    gtk_widget_set_size_request(pic, w, h);
+    gtk_box_append(GTK_BOX(box), pic);
+    if (caption && *caption) {
+        GtkWidget *c = gtk_label_new(caption);
+        gtk_widget_add_css_class(c, "dim-label");
+        gtk_widget_add_css_class(c, "caption");
+        gtk_label_set_xalign(GTK_LABEL(c), 0);
+        gtk_box_append(GTK_BOX(box), c);
+    }
+    preview_append(box);
+    g_object_unref(t);
+}
+
+void bbbrowser_preview_picture(const uint8_t *data, size_t length, const char *caption)
+{
+    if (!br.preview_box || !data || !length)
+        return;
+    GBytes *bytes = g_bytes_new(data, length);
+    preview_figure(gdk_texture_new_from_bytes(bytes, NULL), caption);
+    g_bytes_unref(bytes);
+}
+
+void bbbrowser_preview_picture_file(const char *path, const char *caption)
+{
+    if (!br.preview_box || !path)
+        return;
+    GFile *f = g_file_new_for_path(path);
+    preview_figure(gdk_texture_new_from_file(f, NULL), caption);
+    g_object_unref(f);
+}
+
+void bbbrowser_preview_sound(const char *path, const char *caption)
+{
+    if (!br.preview_box || !path)
+        return;
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    GtkMediaStream *stream = gtk_media_file_new_for_filename(path);
+    GtkWidget *controls = gtk_media_controls_new(stream);
+    g_object_unref(stream);
+    gtk_widget_set_size_request(controls, 320, -1);
+    gtk_widget_set_halign(controls, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(box), controls);
+    GtkWidget *c = gtk_label_new(caption);
+    gtk_widget_add_css_class(c, "dim-label");
+    gtk_widget_add_css_class(c, "caption");
+    gtk_label_set_xalign(GTK_LABEL(c), 0);
+    gtk_box_append(GTK_BOX(box), c);
+    preview_append(box);
+}
+
+void bbbrowser_preview_table(const char *rows)
+{
+    if (!br.preview_box)
+        return;
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 2);
+    char **lines = g_strsplit(rows ? rows : "", "\n", -1);
+    int r = 0;
+    for (char **line = lines; *line; line++) {
+        if (!**line)
+            continue;
+        char **cells = g_strsplit(*line, "\t", -1);
+        for (int c = 0; cells[c]; c++) {
+            GtkWidget *l = gtk_label_new(cells[c]);
+            gtk_label_set_xalign(GTK_LABEL(l), 0);
+            gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
+            if (r == 0)
+                gtk_widget_add_css_class(l, "heading");
+            if (c == 0 && r > 0)
+                gtk_widget_add_css_class(l, "monospace");
+            gtk_grid_attach(GTK_GRID(grid), l, c, r, 1, 1);
+        }
+        g_strfreev(cells);
+        r++;
+    }
+    g_strfreev(lines);
+    preview_append(grid);
+}
+
+void bbbrowser_preview_end(void)
+{
+    if (br.preview)
+        gtk_window_present(GTK_WINDOW(br.preview));
+}
+
+bool bbbrowser_preview_shown(void) { return br.preview != NULL; }
+
+void bbbrowser_preview_close(void)
+{
+    if (br.preview)
+        gtk_window_close(GTK_WINDOW(br.preview));
 }
 
 /* ---- Get Info ---- */
@@ -2068,6 +2929,16 @@ static void pane_free(gpointer data)
         g_free(l);
     }
     g_ptr_array_unref(p->columns);
+    if (p->icons_layout_source)
+        g_source_remove(p->icons_layout_source);
+    g_hash_table_destroy(p->icon_cells);
+    if (p->band_before)
+        gtk_bitset_unref(p->band_before);
+    g_hash_table_destroy(p->kid_monitors);
+    g_hash_table_destroy(p->kids);
+    g_clear_object(&p->tree);
+    if (br.drag_pane == p)
+        br.drag_pane = NULL;
     g_hash_table_destroy(p->rows);
     g_hash_table_destroy(p->main.by_path);
     g_clear_object(&p->main.sel);
@@ -2199,8 +3070,25 @@ static const struct {
     {"<Control>bracketleft", "back"}, {"<Control>bracketright", "forward"},
     {"<Control><Shift>l", "go-library"}, {"<Control><Shift>c", "go-disk"}, {"<Control><Shift>h", "go-home"},
     {"<Control>h", "hidden"},       {"<Control><Shift>period", "hidden"}, {"<Control>f", "search"},
-    {"F5", "refresh"},
+    {"F5", "refresh"},             {"<Control>y", "preview"},
 };
+
+/* The space bar previews the selection, as Quick Look's: wherever the keys
+ * are, but in a field being typed in. */
+static gboolean on_window_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    bb_window *w = data;
+    if (keyval != GDK_KEY_space || (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)))
+        return false;
+    GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(w->win));
+    for (GtkWidget *f = focus; f; f = gtk_widget_get_parent(f))
+        if (GTK_IS_EDITABLE(f) || GTK_IS_TEXT_VIEW(f))
+            return false;
+    pane *p = current_pane(w);
+    if (p)
+        emit(BBB_ACTION, p->id, "preview", 0, NULL);
+    return p != NULL;
+}
 
 static GMenuModel *window_menu(void)
 {
@@ -2219,6 +3107,9 @@ static GMenuModel *window_menu(void)
     menu_add(view, "as Icons", "view-icons", "<Control>1");
     menu_add(view, "as List", "view-list", "<Control>2");
     menu_add(view, "as Columns", "view-columns", "<Control>3");
+    menu_add(view, "Clean Up", "clean-up", NULL);
+    menu_add(view, "Clean Up By Name", "clean-up-name", NULL);
+    menu_add(view, "Preview", "preview", "<Control>y");
     menu_add(view, "Show or Hide Hidden Files", "hidden", "<Control>h");
     menu_add(view, "Refresh", "refresh", "F5");
     menu_add(last, "Close All Browser Windows", "quit", "<Control>q");
@@ -2253,6 +3144,10 @@ static bb_window *window_new(void)
     for (size_t i = 0; i < G_N_ELEMENTS(keys); i++)
         shortcut(c, keys[i].keys, keys[i].action);
     gtk_widget_add_controller(w->win, c);
+    GtkEventController *space = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(space, GTK_PHASE_CAPTURE);
+    g_signal_connect(space, "key-pressed", G_CALLBACK(on_window_key), w);
+    gtk_widget_add_controller(w->win, space);
 
     GtkWidget *bar = gtk_header_bar_new();
     GtkWidget *tab = gtk_button_new_from_icon_name("tab-new-symbolic");
@@ -2293,6 +3188,7 @@ static GMenuModel *action_menu(void)
     GMenu *menu = g_menu_new(), *a = g_menu_new(), *b = g_menu_new(), *c = g_menu_new();
     menu_add(a, "Open", "open", "<Control>o");
     menu_add(a, "Get Info", "info", "<Control>i");
+    menu_add(a, "Preview", "preview", "<Control>y");
     menu_add(a, "Rename", "rename", "F2");
     menu_add(a, "Duplicate", "duplicate", "<Control>d");
     menu_add(a, "Make Alias", "alias", "<Control>m");
@@ -2313,6 +3209,91 @@ static GMenuModel *action_menu(void)
     return G_MENU_MODEL(menu);
 }
 
+/* The list's Right and Left arrows open and close the folders selected in
+ * place, as the Finder's (Left on an item inside one: its folder). */
+static gboolean on_list_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    pane *p = data;
+    bool right = keyval == GDK_KEY_Right || keyval == GDK_KEY_KP_Right;
+    bool left = keyval == GDK_KEY_Left || keyval == GDK_KEY_KP_Left;
+    if ((!right && !left) || (state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)))
+        return false;
+    GListModel *m = G_LIST_MODEL(p->list_sel);
+    GtkBitset *set = gtk_selection_model_get_selection(p->list_sel);
+    GPtrArray *rows = g_ptr_array_new_with_free_func(g_object_unref);
+    GtkBitsetIter iter;
+    guint pos;
+    for (bool ok = gtk_bitset_iter_init_first(&iter, set, &pos); ok; ok = gtk_bitset_iter_next(&iter, &pos))
+        g_ptr_array_add(rows, g_list_model_get_item(m, pos));
+    gtk_bitset_unref(set);
+    bool done = false;
+    GtkTreeListRow *parent = NULL;
+    for (guint i = 0; i < rows->len; i++) {
+        GtkTreeListRow *row = g_ptr_array_index(rows, i);
+        if (right && gtk_tree_list_row_is_expandable(row) && !gtk_tree_list_row_get_expanded(row)) {
+            gtk_tree_list_row_set_expanded(row, true);
+            done = true;
+        } else if (left && gtk_tree_list_row_get_expanded(row)) {
+            gtk_tree_list_row_set_expanded(row, false);
+            done = true;
+        } else if (left && rows->len == 1 && !parent) {
+            parent = gtk_tree_list_row_get_parent(row);
+        }
+    }
+    g_ptr_array_unref(rows);
+    if (parent) {
+        BbItem *it = gtk_tree_list_row_get_item(parent);
+        guint at = position_of(p->list_sel, it);
+        if (at != GTK_INVALID_LIST_POSITION)
+            gtk_selection_model_select_item(p->list_sel, at, true);
+        g_object_unref(it);
+        g_object_unref(parent);
+        done = true;
+    }
+    return done;
+}
+
+static void on_drag_enter_pane(GtkDropControllerMotion *c, double x, double y, gpointer data)
+{
+    pane *p = data;
+    p->drag_inside = true;
+    p->test_drag = false;
+}
+
+static void on_drag_leave_pane(GtkDropControllerMotion *c, gpointer data)
+{
+    pane *p = data;
+    p->drag_inside = false;
+    emit(BBB_DRAG_LEFT, p->id, NULL, 0, NULL);
+}
+
+/* A drag still over the pane: the drop controller saw it come and not go,
+ * and, where the window system says (X11, whose drags cancelled or dropped
+ * elsewhere may say nothing to the window), the button is still down with
+ * the pointer in the window. */
+bool bbbrowser_drag_inside(int pane_id)
+{
+    pane *p = pane_of(pane_id);
+    if (!p || !p->drag_inside)
+        return false;
+    if (p->test_drag)
+        return true;
+#ifdef GDK_WINDOWING_X11
+    GdkDisplay *d = gtk_widget_get_display(p->w->win);
+    GdkSurface *s = gtk_native_get_surface(GTK_NATIVE(p->w->win));
+    GdkSeat *seat = GDK_IS_X11_DISPLAY(d) ? gdk_display_get_default_seat(d) : NULL;
+    GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+    double x, y;
+    GdkModifierType mask;
+    if (s && pointer && gdk_surface_get_device_position(s, pointer, &x, &y, &mask)) {
+        bool in = x >= 0 && y >= 0 && x < gdk_surface_get_width(s) && y < gdk_surface_get_height(s);
+        if (!(mask & GDK_BUTTON1_MASK) || !in)
+            return false;
+    }
+#endif
+    return true;
+}
+
 int bbbrowser_pane_new(int beside)
 {
     if (!br.ready)
@@ -2325,6 +3306,8 @@ int bbbrowser_pane_new(int beside)
     p->rows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     p->columns = g_ptr_array_new();
     p->adding = -1;
+    p->kids = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_object_unref);
+    p->kid_monitors = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, monitor_free);
     list_init(&p->main);
     g_hash_table_replace(br.panes, GINT_TO_POINTER(p->id), p);
 
@@ -2379,15 +3362,7 @@ int bbbrowser_pane_new(int beside)
     *grid_ctx = (cell_ctx){p, -1, 0};
     p->main.sel = GTK_SELECTION_MODEL(gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(p->main.store))));
     g_signal_connect(p->main.sel, "selection-changed", G_CALLBACK(on_selection), p);
-    p->grid = gtk_grid_view_new(g_object_ref(p->main.sel),
-                                factory(G_CALLBACK(grid_setup), G_CALLBACK(name_bind), G_CALLBACK(unbind_common), grid_ctx));
-    gtk_grid_view_set_max_columns(GTK_GRID_VIEW(p->grid), 32);
-    gtk_grid_view_set_enable_rubberband(GTK_GRID_VIEW(p->grid), true);
-    g_signal_connect(p->grid, "activate", G_CALLBACK(on_grid_activate), p);
-    GtkWidget *grid_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(grid_scroll), p->grid);
-    g_object_set_data_full(G_OBJECT(grid_scroll), "bb-ctx", grid_ctx, g_free);
-    background_controllers(grid_scroll, grid_ctx);
+    GtkWidget *grid_scroll = icons_view_new(p, grid_ctx);
 
     p->list = gtk_column_view_new(NULL);
     gtk_column_view_set_enable_rubberband(GTK_COLUMN_VIEW(p->list), true);
@@ -2396,14 +3371,21 @@ int bbbrowser_pane_new(int beside)
     list_column(p, "Date Modified", TEXT_DATE, by_date, false);
     list_column(p, "Size", TEXT_SIZE, by_size, false);
     list_column(p, "Kind", TEXT_KIND, by_kind, false);
+    /* A tree of the folder, sorted by the column chosen within each
+     * folder opened in place. */
+    p->tree = gtk_tree_list_model_new(G_LIST_MODEL(g_object_ref(p->main.store)), false, false, tree_children, p, NULL);
     GtkSorter *sorter = gtk_column_view_get_sorter(GTK_COLUMN_VIEW(p->list));
-    GtkSortListModel *sorted = gtk_sort_list_model_new(G_LIST_MODEL(g_object_ref(p->main.store)),
-                                                       sorter ? g_object_ref(sorter) : NULL);
+    GtkTreeListRowSorter *rows = gtk_tree_list_row_sorter_new(sorter ? g_object_ref(sorter) : NULL);
+    GtkSortListModel *sorted = gtk_sort_list_model_new(G_LIST_MODEL(g_object_ref(p->tree)), GTK_SORTER(rows));
     p->list_sel = GTK_SELECTION_MODEL(gtk_multi_selection_new(G_LIST_MODEL(sorted)));
     g_signal_connect(p->list_sel, "selection-changed", G_CALLBACK(on_selection), p);
     gtk_column_view_set_model(GTK_COLUMN_VIEW(p->list), p->list_sel);
     gtk_column_view_sort_by_column(GTK_COLUMN_VIEW(p->list), name, GTK_SORT_ASCENDING);
     g_signal_connect(p->list, "activate", G_CALLBACK(on_list_activate), p);
+    GtkEventController *list_keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(list_keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(list_keys, "key-pressed", G_CALLBACK(on_list_key), p);
+    gtk_widget_add_controller(p->list, list_keys);
     GtkWidget *list_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(list_scroll), p->list);
     cell_ctx *list_ctx = g_new0(cell_ctx, 1);
@@ -2460,6 +3442,11 @@ int bbbrowser_pane_new(int beside)
     gtk_box_append(GTK_BOX(p->root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     gtk_box_append(GTK_BOX(p->root), paned);
     g_object_set_data_full(G_OBJECT(p->root), "bb-pane", p, pane_free);
+    /* Whether a drag is over the pane, for spring-loading. */
+    GtkEventController *drags = gtk_drop_controller_motion_new();
+    g_signal_connect(drags, "enter", G_CALLBACK(on_drag_enter_pane), p);
+    g_signal_connect(drags, "leave", G_CALLBACK(on_drag_leave_pane), p);
+    gtk_widget_add_controller(p->root, drags);
 
     GtkWidget *tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     p->tab_label = gtk_label_new("");
@@ -2502,7 +3489,14 @@ bool bbbrowser_init(const char *app_id, bbbrowser_handler handler)
                                            ".bb-browser row:drop(active) { box-shadow: inset 0 0 0 2px @accent_bg_color; }"
                                            ".bb-alias { font-style: italic; }"
                                            ".bb-statusbar { padding: 4px 10px; font-size: smaller; }"
-                                           ".bb-pathbar button { padding: 2px 6px; min-height: 0; }");
+                                           ".bb-pathbar button { padding: 2px 6px; min-height: 0; }"
+                                           ".bb-canvas { background: @view_bg_color; }"
+                                           ".bb-icon image { padding: 4px; border-radius: 6px; }"
+                                           ".bb-icon .bb-name { padding: 0 3px; border-radius: 4px; }"
+                                           ".bb-icon.bb-selected image { background: alpha(@accent_bg_color, 0.22); }"
+                                           ".bb-icon.bb-selected .bb-name { background: @accent_bg_color; color: @accent_fg_color; }"
+                                           ".bb-preview-title { font-weight: bold; font-size: larger; }"
+                                           ".bb-preview-heading { font-weight: bold; font-size: smaller; margin-top: 12px; }");
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
@@ -2565,6 +3559,63 @@ bool bbbrowser_test_activate(int pane_id)
     return any;
 }
 
+bool bbbrowser_test_expand(int pane_id, const char *path, bool open)
+{
+    pane *p = pane_of(pane_id);
+    if (!p || !path)
+        return false;
+    GListModel *m = G_LIST_MODEL(p->tree);
+    for (guint i = 0; i < g_list_model_get_n_items(m); i++) {
+        GtkTreeListRow *row = g_list_model_get_item(m, i);
+        BbItem *it = gtk_tree_list_row_get_item(row);
+        bool found = !strcmp(it->path, path) && gtk_tree_list_row_is_expandable(row);
+        if (found)
+            gtk_tree_list_row_set_expanded(row, open);
+        g_object_unref(it);
+        g_object_unref(row);
+        if (found)
+            return true;
+    }
+    return false;
+}
+
+void bbbrowser_test_drag(int pane_id, bool inside)
+{
+    pane *p = pane_of(pane_id);
+    if (p)
+        p->drag_inside = p->test_drag = inside;
+}
+
+bool bbbrowser_test_icon_at(int pane_id, const char *path, int *x, int *y)
+{
+    pane *p = pane_of(pane_id);
+    GtkWidget *cell = p && path ? g_hash_table_lookup(p->icon_cells, path) : NULL;
+    double cx, cy;
+    if (!cell || !gtk_widget_get_visible(cell))
+        return false;
+    gtk_fixed_get_child_position(GTK_FIXED(p->canvas), cell, &cx, &cy);
+    *x = (int)cx;
+    *y = (int)cy;
+    return true;
+}
+
+bool bbbrowser_test_cell_point(int pane_id, const char *path, int *x, int *y)
+{
+    pane *p = pane_of(pane_id);
+    if (!p || !path || p->mode > 1)
+        return false;
+    BbItem *it = g_hash_table_lookup(p->main.by_path, path);
+    if (!it)
+        it = g_hash_table_lookup(p->kids, path);
+    GtkWidget *cell = it ? it->cell[p->mode] : NULL;
+    graphene_rect_t b;
+    if (!cell || !gtk_widget_compute_bounds(cell, p->w->win, &b))
+        return false;
+    *x = (int)(b.origin.x + b.size.width / 2);
+    *y = (int)(b.origin.y + MIN(b.size.height / 2, 30));
+    return true;
+}
+
 bool bbbrowser_snap(int pane_id, const char *path)
 {
     pane *p = pane_of(pane_id);
@@ -2572,8 +3623,10 @@ bool bbbrowser_snap(int pane_id, const char *path)
     if (!w)
         return false;
     int width = gtk_widget_get_width(w), height = gtk_widget_get_height(w);
-    if (width <= 0 || height <= 0)
+    if (width <= 0 || height <= 0) {
+        fprintf(stderr, "browser: the window is %dx%d\n", width, height);
         return false;
+    }
     GdkPaintable *paintable = gtk_widget_paintable_new(w);
     GtkSnapshot *snapshot = gtk_snapshot_new();
     gdk_paintable_snapshot(paintable, snapshot, width, height);
@@ -2582,8 +3635,11 @@ bool bbbrowser_snap(int pane_id, const char *path)
     bool ok = false;
     if (node && renderer) {
         GdkTexture *t = gsk_renderer_render_texture(renderer, node, NULL);
-        ok = gdk_texture_save_to_png(t, path);
-        g_object_unref(t);
+        ok = t && gdk_texture_save_to_png(t, path);
+        if (t)
+            g_object_unref(t);
+    } else {
+        fprintf(stderr, "browser: the window drew %s\n", node ? "with no renderer" : "nothing");
     }
     if (node)
         gsk_render_node_unref(node);

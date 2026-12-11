@@ -222,6 +222,19 @@ public enum IconGrid {
         return ClassicPoint(v: axis(p.y), h: axis(p.x))
     }
 
+    /// Where an icon whose cell is frame goes when dragged by delta, as
+    /// the Finder keeps it (never off the view's top or left edge).
+    public static func moved(_ frame: CGRect, by delta: CGPoint) -> ClassicPoint {
+        classic(CGPoint(x: max(inset / 2, frame.minX + delta.x), y: max(inset / 2, frame.minY + delta.y)))
+    }
+
+    /// The view's size for these cells: at least what is visible, else to
+    /// the last cell and a margin.
+    public static func contentSize(_ frames: [CGRect], visible: CGSize) -> CGSize {
+        CGSize(width: max(visible.width, (frames.map(\.maxX).max() ?? 0) + inset),
+               height: max(visible.height, (frames.map(\.maxY).max() ?? 0) + inset))
+    }
+
     public static func columns(width: CGFloat) -> Int {
         max(1, Int((width - 2 * inset + spacing) / (cell.width + spacing)))
     }
