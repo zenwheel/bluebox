@@ -41,6 +41,7 @@ depends=(
 	'libglvnd'       # libEGL and libOpenGL: OpenGL, QuickDraw 3D and RAVE (r3d_gl.c)
 	'mesa'           # the EGL driver (and llvmpipe) behind libglvnd
 	'libjpeg-turbo'  # QuickTime's Photo-JPEG and Motion JPEG (hostjpeg.c)
+	'libpng'         # PNG read and written: translation, export, backdrops (hostimage_linux.c)
 	'cairo'          # printed pages drawn into PDF
 	'fontconfig'     # the LaserWriter fonts' clones found for printing
 	'libcups'        # jobs sent to the host's printers

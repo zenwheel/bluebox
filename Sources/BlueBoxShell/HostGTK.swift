@@ -15,6 +15,20 @@ import Toolbox
 /// Whether this run gets a window: not headless, and a display to show it on.
 func gtkWindowAvailable() -> Bool { gtkhost_available() }
 
+/// The host's monitors (x, y, width, height in the desktop's pixels), in
+/// GDK's order; none without a display.
+func gtkMonitors() -> [(x: Int, y: Int, w: Int, h: Int)] {
+    guard gtkhost_available() else { return [] }
+    var r = [Int32](repeating: 0, count: 16 * 4)
+    let n = min(Int(gtkhost_monitors(&r, 16)), 16)
+    return (0..<n).map { (Int(r[$0 * 4]), Int(r[$0 * 4 + 1]), Int(r[$0 * 4 + 2]), Int(r[$0 * 4 + 3])) }
+}
+
+/// bluebox screensaver --fullscreen's monitors: the Mac screen's parts
+/// (left, top, right, bottom), each shown on the host's monitor in turn
+/// (none: the whole screen on the first).
+nonisolated(unsafe) var fullscreenMonitors: [(Int, Int, Int, Int)] = []
+
 /// The program in a window until it quits; the process then exits.
 /// Rootless (each of the program's windows a window of the host's) or the
 /// screen in a window.
@@ -51,13 +65,21 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     }
     options.snap_after = env["BLUEBOX_GTK_SNAP_AFTER"].flatMap(Double.init) ?? 5
     options.quit_after = env["BLUEBOX_GTK_QUIT_AFTER"].flatMap(Double.init) ?? 0
+    // The screen saver over the whole display (ScreenSaver.swift).
+    options.fullscreen = hostFullScreen
+    let rects = fullscreenMonitors.flatMap { [Int32($0.0), Int32($0.1), Int32($0.2), Int32($0.3)] }
+    options.nmonitors = Int32(fullscreenMonitors.count)
     let status = title.withCString { t in
         options.title = t
         return withOptionalCString(snap) { s in
             options.snap_path = s
-            return gtkhost_run(&options)
+            return rects.withUnsafeBufferPointer { r in
+                options.monitors = r.baseAddress
+                return gtkhost_run(&options)
+            }
         }
     }
+    screensaverReport() // a screen saver's run: what the module did, as headless
     exit(status)
 }
 

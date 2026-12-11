@@ -53,10 +53,35 @@ import Testing
 }
 
 @Suite struct ShellSettingsForm {
-    private func form(isDefault: Bool = false, fallback: AppSettings = AppSettings(), printers: [String] = []) -> SettingsFormModel {
+    private func form(isDefault: Bool = false, fallback: AppSettings = AppSettings(), printers: [String] = [],
+                      linux: Bool = false) -> SettingsFormModel {
         SettingsFormModel(themes: ["Gizmo"], printers: printers, isDefault: isDefault, fallback: fallback,
                           interfaces: [NetworkInterface(name: "eth0", address: "10.0.0.2")], serialDevices: ["/dev/ttyS0"],
-                          userName: "Pat")
+                          userName: "Pat", linux: linux)
+    }
+
+    /// Linux's form (the GTK shell's) has none of macOS's own: no window
+    /// frames, no host selection colour, no scale 1.5, no bridged EtherTalk;
+    /// a macOS home's stored value is shown as not used.
+    @Test func linuxsFormLeavesOutMacOSsOwn() {
+        let f = form(linux: true)
+        #expect(choices(field("scale", f)).map(\.value) == [nil, "1.0", "2.0", "3.0"])
+        #expect(!choices(field("appearance", f)).contains { $0.value == "native" })
+        #expect(choices(field("appearance", f)).first?.label == "Default (black and white)")
+        #expect(choices(field("highlight", f)).map(\.value) == [nil, "custom"])
+        #expect(choices(field("highlight", f)).first?.label == "Default (the Mac's own)")
+        #expect(!choices(field("appletalk", f)).contains { $0.value?.hasPrefix("bridge:") == true })
+        #expect(choices(field("appletalk", form(linux: false))).contains { $0.value == "bridge:eth0" })
+        var stored = AppSettings()
+        stored.highlight = "host"
+        stored.appearance = "native"
+        stored.appletalk = "bridge:en0"
+        stored.scale = 1.5
+        for id in ["highlight", "appearance", "appletalk", "scale"] {
+            let c = choices(field(id, f, stored))
+            let shown = field(id, f, stored)?.selected(stored).map { c[$0].label } ?? ""
+            #expect(shown.contains("macOS only: not used here"), "\(id): \(shown)")
+        }
     }
 
     private func field(_ id: String, _ f: SettingsFormModel, _ s: AppSettings = AppSettings()) -> SettingField? {

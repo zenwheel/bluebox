@@ -28,7 +28,21 @@ typedef struct {
     const char *snap_path;
     double snap_after;
     double quit_after;
+    /* The screen saver over the whole display (bluebox screensaver
+     * --fullscreen): undecorated windows filling the monitors, each showing
+     * its part of the Mac screen stretched over it, the pointer hidden; a
+     * key, a click or the mouse moving wakes the module.  monitors holds
+     * nmonitors Mac rectangles (left, top, right, bottom), the n-th shown on
+     * the host's n-th monitor; with none, the whole screen on the first. */
+    bool fullscreen;
+    const int *monitors;
+    int nmonitors;
 } gtkhost_options;
+
+/* The host's monitors (GDK's, in their order), up to max, as x, y, width,
+ * height in the desktop's logical pixels: how many there are.  GTK started
+ * (gtkhost_available) first. */
+int gtkhost_monitors(int *rects, int max);
 
 /* Whether there is a display GTK can open (DISPLAY or WAYLAND_DISPLAY). */
 bool gtkhost_available(void);

@@ -23,10 +23,11 @@ Build-Depends: debhelper-compat (= 13),
                libsqlite3-dev,
                zlib1g-dev,
                libgtk-4-dev,
-# OpenGL, QuickDraw 3D and RAVE through EGL (r3d_gl.c); QuickTime's JPEG
+# OpenGL, QuickDraw 3D and RAVE through EGL (r3d_gl.c); still images (JPEG, PNG)
                libegl-dev,
                libopengl-dev,
                libjpeg-dev,
+               libpng-dev,
 # printing: pages drawn into PDF, the LaserWriter fonts' clones, CUPS
                libcairo2-dev,
                libfontconfig-dev,

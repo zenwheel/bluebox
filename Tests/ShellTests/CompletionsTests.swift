@@ -48,9 +48,53 @@ import Testing
         for (name, values) in settingSpecs(linux: linux) {
             for v in values where !v.hasSuffix(":") {
                 var s = AppSettings()
-                #expect(throws: Never.self, "\(name) \(v)") { try applySetting(name, v, to: &s) }
+                #expect(throws: Never.self, "\(name) \(v)") { try applySetting(name, v, to: &s, linux: linux) }
             }
         }
+    }
+
+    /// Linux refuses the settings only macOS's host can do, saying why, and
+    /// leaves them out of set --list; "default" still unsets one a macOS
+    /// home stored.  macOS takes them all.
+    @Test func linuxRefusesMacOSsOwnSettings() {
+        let macOnly = [("camera", "on"), ("debugger", "stop"), ("highlight", "host"), ("appletalk", "bridge:eth0"),
+                       ("printer", "airprint:Office"), ("appearance", "native"), ("scale", "1.5")]
+        for (name, value) in macOnly {
+            var s = AppSettings()
+            do {
+                try applySetting(name, value, to: &s, linux: true)
+                Issue.record("\(name) \(value) taken on Linux")
+            } catch {
+                #expect(error.message.contains("macOS only"), "\(error.message)")
+            }
+            #expect(throws: Never.self) { try applySetting(name, value, to: &s, linux: false) }
+            #expect(throws: Never.self) { try applySetting(name, "default", to: &s, linux: true) }
+            #expect(settingRefusal(name, value, linux: false) == nil)
+        }
+        // What Linux has of the same settings.
+        var s = AppSettings()
+        for (name, value) in [("highlight", "#336699"), ("appletalk", "lan:eth0"), ("printer", "host:Office"),
+                              ("appearance", "platinum"), ("scale", "2")] {
+            #expect(throws: Never.self, "\(name) \(value)") { try applySetting(name, value, to: &s, linux: true) }
+        }
+        do { try applySetting("bogus", "1", to: &s, linux: true) } catch {
+            #expect(!error.message.contains("camera") && error.message.contains("depth"))
+        }
+        let list = settingListText(linux: true)
+        #expect(!list.contains("camera") && !list.contains("debugger") && !list.contains("bridge:")
+                && !list.contains("airprint:") && !list.contains("native|") && !list.contains("1.5"))
+        #expect(list.contains("\nhighlight VALUE|default\n") && list.hasPrefix("depth 1|2|4|8|16|32|default\n"))
+        let mac = settingListText(linux: false)
+        #expect(mac.contains("\ncamera on|off|default") && mac.contains("airprint:NAME") && mac.contains("highlight host|VALUE|default"))
+        // A macOS home's stored ones, shown as not used on Linux.
+        var stored = AppSettings()
+        stored.camera = true
+        stored.highlight = "host"
+        stored.appletalk = "bridge:en0"
+        let summary = stored.summary(linux: true)
+        #expect(!summary.contains("camera") && summary.contains("highlight host (macOS only: not used here)")
+                && summary.contains("appletalk bridge:en0 (macOS only: not used here)"))
+        #expect(stored.summary(linux: false).contains("camera on"))
     }
 }
 

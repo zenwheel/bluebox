@@ -2,6 +2,7 @@
 // saver (afterdark.c), in a window, the whole display, or headless with
 // PNGs of its frames.
 
+import CCore
 import Foundation
 import Toolbox
 #if canImport(AppKit)
@@ -93,7 +94,9 @@ func screensaverCommand(_ args: [String]) {
             }
         case "--backdrop":
             let image = next()
-            guard let (rgba, w, h) = decodeImageRGBA(image) else { fail("--backdrop: cannot read \(image)") }
+            guard let (rgba, w, h) = decodeImageRGBA(image) else {
+                fail("--backdrop: cannot read \(image)\(linuxBuild ? " (PNG and JPEG are read here)" : "")")
+            }
             rgba.withUnsafeBufferPointer { machine_screensaver_set_backdrop($0.baseAddress, Int32(w), Int32(h)) }
         case "--frames-per-tick":
             guard let n = Int32(next()), n > 0 else { fail("--frames-per-tick takes a number") }
@@ -168,6 +171,19 @@ func screensaverCommand(_ args: [String]) {
         if !runArgs.contains("--screen"), let s = NSScreen.main?.frame.size {
             run += ["--screen", "\(Int(s.width))x\(Int(s.height))"]
         }
+        #elseif os(Linux)
+        // GTK's fullscreen windows: the first monitor's size, or with
+        // --monitor each given monitor on one of the host's in turn (the
+        // whole screen on the first when the host has fewer).
+        let monitors = gtkMonitors()
+        guard let first = monitors.first else {
+            fail("--fullscreen needs a display (DISPLAY or WAYLAND_DISPLAY); --headless runs without one")
+        }
+        if monitorRects.isEmpty {
+            if !runArgs.contains("--screen") { run += ["--screen", "\(first.w)x\(first.h)"] }
+        } else if monitorRects.count <= monitors.count {
+            fullscreenMonitors = monitorRects
+        }
         #endif
         run += ["--screen-window", "--max", String(UInt64.max / 2)]
     default:
@@ -211,7 +227,8 @@ func resolveModule(_ spec: String) -> String {
     return first
 }
 
-/// An image file's pixels as RGBA (ImageIO reads PNG, JPEG, HEIC ...).
+/// An image file's pixels as RGBA (ImageIO reads PNG, JPEG, HEIC ...; on
+/// Linux the host's still images, PNG and JPEG).
 func decodeImageRGBA(_ path: String) -> ([UInt8], Int, Int)? {
     #if canImport(AppKit)
     guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
@@ -227,7 +244,16 @@ func decodeImageRGBA(_ path: String) -> ([UInt8], Int, Int)? {
     }
     return drawn ? (rgba, w, h) : nil
     #else
-    return nil
+    // The host's still images (hostimage_linux.c on Linux: PNG and JPEG).
+    guard let data = FileManager.default.contents(atPath: path) else { return nil }
+    var out: UnsafeMutablePointer<UInt8>?
+    var w: Int32 = 0, h: Int32 = 0
+    let ok = data.withUnsafeBytes { raw in
+        hostimage_decode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &out, &w, &h)
+    }
+    guard ok, let out, w > 0, h > 0 else { return nil }
+    defer { bb_host_free(out) }
+    return (Array(UnsafeBufferPointer(start: out, count: Int(w) * Int(h) * 4)), Int(w), Int(h))
     #endif
 }
 

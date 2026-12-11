@@ -642,7 +642,16 @@ bluebox set "Star Chaos" depth 8           # a game that wants 256 colours
 bluebox set --default scale 2              # every classic window twice the size
 bluebox set "Star Chaos" depth default
 bluebox set "Star Chaos"                   # show them
+bluebox set --list                         # every setting and the values it takes
 ```
+
+On Linux the settings only macOS's host can do are refused, saying why:
+`camera`, `debugger`, `highlight host`, `appletalk bridge:IF`,
+`printer airprint:NAME`, `appearance native` and `scale 1.5`. `bluebox set
+--list`, tab completion and the GTK shell's settings window list only
+Linux's. One a macOS home stored (a shared home folder, a copied
+`Settings.json`) is shown as not used and ignored, and `default` still
+forgets it.
 
 | Settings | What they are |
 |---|---|
@@ -819,7 +828,11 @@ bluebox run SimpleText --headless --hibernate-at 50000000   # save a headless ru
 bluebox run SimpleText --headless --resume     # and go on from it
 ```
 
-Snapshots are named for the program and the time they were saved.
+Snapshots are named for the program and the time they were saved. On
+Linux the Trash is the desktop's, as the freedesktop.org Trash
+specification has it (`~/.local/share/Trash`, or `$XDG_DATA_HOME/Trash`; a
+snapshot on another disk goes to that disk's own `.Trash-UID`), so the file
+manager puts it back.
 
 Make Save Point and Restore Save Point are also in the application menu
 after Hibernate. Opening a program offers its save points beside its
@@ -2703,7 +2716,7 @@ disk) or a path. Any key, click or mouse move ends it:
 
 ```sh
 bluebox screensaver "Flying Toasters"                 # in a window
-bluebox screensaver "Flying Toasters" --fullscreen    # over the whole display
+bluebox screensaver "Flying Toasters" --fullscreen    # over the whole display (on Linux, GTK's fullscreen window)
 bluebox screensaver "Flying Toasters" --sound         # sound is off unless asked for
 ```
 
@@ -2715,7 +2728,8 @@ Player's Choose File, Slide Show's folder). As After Dark kept them in the
 module, the settings stay from one run to the next, in "After Dark
 Settings" beside the library; the module file itself isn't changed.
 `--backdrop IMAGE` gives modules that work on what's on the screen
-(Puzzle, Spotlight) a picture to start from.
+(Puzzle, Spotlight) a picture to start from (any image macOS reads; on
+Linux a PNG or JPEG).
 
 ```sh
 bluebox screensaver Fish! --control 0=80
@@ -2751,7 +2765,9 @@ Also useful:
   colours") runs again at that depth.
 - **Several displays:** `--monitor WxH+X+Y`, given once for each display
   (the main one first), hands the module each display as one of After
-  Dark's monitors.
+  Dark's monitors. On Linux, with `--fullscreen`, each is shown on one of
+  the desktop's monitors in turn (all of them on the first when there are
+  fewer).
 - **68k:** `--68k` runs a module as on a 68k Mac, After Dark 4's included
   (through After Dark 3's linker).
 - **Headless:** `--seconds 10 --png-every 2 frames` draws off-screen and

@@ -552,16 +552,13 @@ public enum HibernatedSnapshots {
         let fm = FileManager.default
         var trashed = false
         if fm.fileExists(atPath: path) {
-            #if os(macOS)
+            // macOS's Trash, or on Linux the freedesktop.org one (HostTrash).
             if toTrash && ProcessInfo.processInfo.environment["BLUEBOX_NO_TRASH"] == nil {
-                try fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                try HostTrash.trash(URL(fileURLWithPath: path))
                 trashed = true
             } else {
                 try fm.removeItem(atPath: path)
             }
-            #else
-            try fm.removeItem(atPath: path)
-            #endif
         }
         registry.forget(snapshot: path)
         return trashed

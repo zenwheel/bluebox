@@ -74,7 +74,10 @@ func appletalkCommand(_ args: [String]) {
         switch a {
         case "--appletalk":
             let v = value()
-            if v == "off" || !machine_set_appletalk(v) { fail("--appletalk expects local, lan, lan:IF, bridge:IF or router:HOST[:PORT]") }
+            if let why = settingRefusal("appletalk", v) { fail("--" + why) }
+            if v == "off" || !machine_set_appletalk(v) {
+                fail("--appletalk expects local, lan, lan:IF, \(linuxBuild ? "" : "bridge:IF ")or router:HOST[:PORT]")
+            }
         case "--ltoudp":
             guard machine_set_ltoudp(value()) else { fail("--ltoudp expects GROUP:PORT, GROUP or :PORT") }
         case "--appletalk-zone": machine_set_appletalk_zone(value())

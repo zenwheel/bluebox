@@ -88,7 +88,7 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
                 OptionSpec("--sign", .text), OptionSpec("--notarize", .text), OptionSpec("--native", .file),
                 OptionSpec("--resources", .file), OptionSpec("--signature", .text), OptionSpec("--no-register"),
             ], operands: .program),
-        CommandSpec("set", options: [library], operands: .program),
+        CommandSpec("set", options: [library, OptionSpec("--list"), OptionSpec("--default")], operands: .program),
         CommandSpec("compat-matrix", options: [OptionSpec("--markdown")], operands: .program),
         CommandSpec("report", options: [OptionSpec("--why", .text), OptionSpec("--what", .text), OptionSpec("--submit")],
                     operands: .program),

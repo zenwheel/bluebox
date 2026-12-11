@@ -37,6 +37,19 @@ func fail(_ message: String) -> Never {
 nonisolated(unsafe) var appleShares: [String] = []
 /// --file-answer's paths, taken in turn by open and save dialogs.
 nonisolated(unsafe) var headlessFileAnswers: [String] = []
+
+/// The machine's open and save dialogs answered from headlessFileAnswers,
+/// one each, in turn; with none left they are cancelled.
+func installFileAnswers() {
+    machine_set_file_handler({ _, pathOut, pathSize, _ in
+        guard let pathOut, !headlessFileAnswers.isEmpty else { return false }
+        let answer = headlessFileAnswers.removeFirst()
+        let bytes = Array(answer.utf8.prefix(pathSize - 1)) + [0]
+        bytes.withUnsafeBufferPointer { pathOut.update(from: UnsafeRawPointer($0.baseAddress!).assumingMemoryBound(to: CChar.self), count: bytes.count) }
+        eprint("bluebox: file dialog answered with \(answer)\n")
+        return true
+    }, nil)
+}
 /// --speech: system (NSSpeechSynthesizer; on Linux speech-dispatcher), avspeech
 /// (AVSpeechSynthesizer), speechd (speech-dispatcher, Linux) or record:FILE.
 nonisolated(unsafe) var speechBackend = "system"
@@ -100,6 +113,27 @@ func usage() -> Never {
     eprint(usageText())
     exit(2)
 }
+
+/// The highlight colour setting: its colour, or with none (or host) in a
+/// window, macOS's selection colour.  (Linux keeps the Mac's own unless a
+/// colour is given.)
+func applyHighlight(_ setting: String?, interactive: Bool) {
+    if let rgb = setting.flatMap(parseHighlight) {
+        machine_set_hilite_color(rgb.0, rgb.1, rgb.2)
+        return
+    }
+    #if canImport(AppKit)
+    if interactive { MainActor.assumeIsolated { useHostSelectionColor() } }
+    #endif
+}
+
+/// The commands only macOS's bluebox has, and why (Linux refuses them).
+let macOnlyCommands: [String: String] = [
+    "sdef": "a macOS application bundle's scripting definition",
+    "export": "a macOS application bundle that stands alone",
+    "install-tools": "macOS's command line tools folder",
+    "make-iconset": "a macOS icon set",
+]
 
 /// Whether this is Linux's build, whose help is its own.
 #if os(Linux)
@@ -301,7 +335,8 @@ func usageText(linux: Bool = linuxBuild) -> String {
 
         """, """
               program keeps its newest 5, or its keep-snapshots setting), deleting
-              them (at once: there is no Trash for them here), and the picture of
+              them: to the desktop's Trash (~/.local/share/Trash, or the volume's own),
+              or at once with --permanently, and the picture of
 
         """)
     let airprint = os("""
@@ -804,7 +839,9 @@ func usageText(linux: Bool = linuxBuild) -> String {
           are Internet Config's preferences, which programs that use it read: bluebox
           set --default http-proxy proxy.example.com:8080 gives every one a web
           proxy; none turns one off for an application.  With no setting given,
-          show them.
+          show them.\(linux ? "  Settings only a Mac's host has (camera, debugger, highlight\n          host, bridged EtherTalk, AirPrint printers, its window frames, scale 1.5) are\n          refused here, and ones a Mac's home stored are not used." : "")
+      bluebox set --list
+          This system's settings, one a line, with the values each takes.
       bluebox compat-matrix [--markdown] [app]
           Print the compatibility matrix: the programs Blue Box knows need another
           value of an option (a depth, a Mac Plus, accurate timing, a screen size ...),
@@ -1284,7 +1321,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
             guard i < args.count else { usage() }
             let p = URL(fileURLWithPath: args[i]).standardizedFileURL.path
             if a == "--snapshot-end" { snapshotEnd = p } else { hibernateTo = p }
-        case "--background": background = true
+        case "--background":
+            if linuxBuild { fail("--background is macOS only (a program in the menu bar's status area, its windows over the desktop)") }
+            background = true
         case "--savepoint-check": savePointCheck = true
         case "--realtime": machine_set_realtime(true)
         case "--date":
@@ -1325,6 +1364,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
             guard i < args.count else { usage() }
             appearanceGiven = true
             appearanceSet = true
+            if let why = settingRefusal("appearance", args[i]) { fail("--" + why) }
             switch args[i] {
             case "bw", "classic": appearance = Int32(MACHINE_APPEARANCE_BW)
             case "native": appearance = Int32(MACHINE_APPEARANCE_NATIVE)
@@ -1385,8 +1425,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
         case "--scale":
             i += 1
             guard i < args.count, let v = Double(args[i]), [1, 1.5, 2, 3].contains(v) else {
-                fail("--scale expects 1, 1.5, 2 or 3")
+                fail(linuxBuild ? "--scale expects 1, 2 or 3" : "--scale expects 1, 1.5, 2 or 3")
             }
+            if let why = settingRefusal("scale", args[i]) { fail("--" + why) }
             scaleOption = v
         case "--jit": useJIT = true
         case "--no-jit": useJIT = false
@@ -1455,7 +1496,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
             i += 1
             guard i < args.count, let n = Int(args[i]), (0...128).contains(n) else { fail("--grace-area expects 0 to 128 bytes") }
             graceAreaOption = n
-        case "--camera": cameraOption = true
+        case "--camera":
+            if let why = settingRefusal("camera", "on") { fail("--" + why) }
+            cameraOption = true
         case "--rave-engine":
             i += 1
             guard i < args.count, ["ati", "standard"].contains(args[i]) else { fail("--rave-engine expects ati or standard") }
@@ -1479,7 +1522,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
             if i < args.count, args[i].hasPrefix("bridge:"), isWireless(String(args[i].dropFirst(7))) {
                 fail("--appletalk: \(args[i].dropFirst(7)) is Wi-Fi, which drops EtherTalk; bridge onto a wired interface")
             }
-            guard i < args.count, machine_set_appletalk(args[i]) else { fail("--appletalk expects local, lan, lan:IF (e.g. lan:en0), bridge:IF, router:HOST[:PORT] or off") }
+            if i < args.count, let why = settingRefusal("appletalk", args[i]) { fail("--" + why) }
+            guard i < args.count, machine_set_appletalk(args[i]) else {
+                fail("--appletalk expects local, lan, lan:IF (e.g. lan:\(linuxBuild ? "eth0" : "en0")), \(linuxBuild ? "" : "bridge:IF, ")"
+                     + "router:HOST[:PORT] or off")
+            }
             appletalkGiven = true
         case "--appletalk-zone":
             i += 1
@@ -1664,6 +1711,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
         let scale = scaleOption ?? saved.scale ?? 1
         MainActor.assumeIsolated { displayScale = CGFloat(scale) }
     }
+    #endif
     // With none chosen, the one a known program gets (Mac OS 8's and 9's
     // Finders: Platinum).
     if !appearanceGiven, let a = saved.appearance ?? requiredAppearance(application: app) {
@@ -1671,6 +1719,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
         case "bw", "classic":
             appearance = Int32(MACHINE_APPEARANCE_BW)
             appearanceSet = true
+        case "native" where linuxBuild:
+            break // macOS's window frames, stored by a macOS home: not Linux's
         case "native":
             appearance = Int32(MACHINE_APPEARANCE_NATIVE)
             appearanceSet = true
@@ -1688,6 +1738,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
             }
         }
     }
+    #if canImport(AppKit)
     if let r = resumeRecord, let sc = r.screen, sc.count == 2 {
         // Resumed: booted on the screen it hibernated with (the snapshot's
         // memory is laid out for it), then, once put back, made the size
@@ -1728,7 +1779,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // Network and serial ports from the settings, unless given here.
     if !appletalkGiven, let a = saved.appletalk, a.hasPrefix("bridge:"), isWireless(String(a.dropFirst(7))) {
         eprint("bluebox: appletalk \"\(a)\" (from the settings) is Wi-Fi, which drops EtherTalk; AppleTalk is on this Mac only\n")
-    } else if !appletalkGiven, let a = saved.appletalk, !machine_set_appletalk(a) {
+    } else if !appletalkGiven, let a = saved.appletalk, settingRefusal("appletalk", a) == nil, !machine_set_appletalk(a) {
         eprint("bluebox: appletalk \"\(a)\" (from the settings) is not local, lan, lan:IF, bridge:IF, router:HOST[:PORT] or off\n")
     }
     if !appletalkZoneGiven, let z = saved.appletalkZone {
@@ -1739,13 +1790,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
             eprint("bluebox: serial port \"\(spec)\" (from the settings) is not one Blue Box knows\n")
         }
     }
-    #if canImport(AppKit)
-    if let rgb = saved.highlight.flatMap(parseHighlight) {
-        machine_set_hilite_color(rgb.0, rgb.1, rgb.2)
-    } else if interactive {
-        MainActor.assumeIsolated { useHostSelectionColor() }
-    }
-    #endif
+    applyHighlight(saved.highlight, interactive: interactive)
     if let themePath {
         var terr = [CChar](repeating: 0, count: 256)
         guard machine_load_theme(themePath, &terr, terr.count) else { fail(str(terr)) }
@@ -1851,7 +1896,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // The Chooser's choices: the user name, the printer, the PDF folder.
     machine_set_user_name(saved.userName ?? hostFullUserName())
     if let f = saved.printFolder, !f.isEmpty { machine_set_print_folder(f) }
-    let printer = saved.printer ?? ((saved.printFolder ?? "").isEmpty ? "panel" : "pdf")
+    // (A macOS home's AirPrint printer is not Linux's: the default there.)
+    let printer = saved.printer.flatMap { settingRefusal("printer", $0) == nil ? $0 : nil }
+        ?? ((saved.printFolder ?? "").isEmpty ? "panel" : "pdf")
     if !machine_set_printer(printer) {
         eprint("bluebox: printer \"\(printer)\" (from the settings) is not \(printerForms)\n")
     }
@@ -1999,13 +2046,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
                 machine_change_appearance(appearance)
             }
         }
-        #if canImport(AppKit)
-        if let rgb = saved.highlight.flatMap(parseHighlight) {
-            machine_set_hilite_color(rgb.0, rgb.1, rgb.2)
-        } else if interactive {
-            MainActor.assumeIsolated { useHostSelectionColor() }
-        }
-        #endif
+        applyHighlight(saved.highlight, interactive: interactive)
     } else {
         guard machine_launch(app, &err, err.count) else { fail(str(err)) }
         // Its system heap shared with the other runs that share theirs.
@@ -2037,19 +2078,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     // Printed pages: to PDF files headless, through the host with someone there.
     if let printTo { installPrintToFile(printTo) } else if !interactive { installHeadlessPrinting() }
-    #if canImport(AppKit)
+    // The host's still images (ImageIO, or libjpeg on Linux): QuickTime's
+    // Photo-JPEG and Motion JPEG.
     ClassicImages.install()
-    if !headlessFileAnswers.isEmpty {
-        // Open and save dialogs answered in turn, without a panel.
-        machine_set_file_handler({ _, pathOut, pathSize, _ in
-            guard let pathOut, !headlessFileAnswers.isEmpty else { return false }
-            let answer = headlessFileAnswers.removeFirst()
-            let bytes = Array(answer.utf8.prefix(pathSize - 1)) + [0]
-            bytes.withUnsafeBufferPointer { pathOut.update(from: UnsafeRawPointer($0.baseAddress!).assumingMemoryBound(to: CChar.self), count: bytes.count) }
-            eprint("bluebox: file dialog answered with \(answer)\n")
-            return true
-        }, nil)
-    }
+    // Open and save dialogs answered in turn, without a panel (headless;
+    // a window's host puts its own panels in, HostWindow.swift or gtkhost.c).
+    if !headlessFileAnswers.isEmpty { installFileAnswers() }
+    #if canImport(AppKit)
     // The launcher's first event for it, in place of Open Application.
     // (the file goes whether or not it is used: a resumed run has its own)
     let firstEvent = firstEventPath.flatMap { FileManager.default.contents(atPath: $0) }
@@ -2201,8 +2236,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // setting rootless.
     #if os(Linux)
     if !headless && !census && screenshot == nil && printTo == nil && gtkWindowAvailable() {
+        // (--screen-window, as the screen saver's run has it: the screen in a window.)
         runGTKHost(title: URL(fileURLWithPath: app).lastPathComponent, scale: scaleOption ?? saved.scale ?? 1,
-                   rootless: rootlessGiven || saved.display == "rootless", script: keyScript)
+                   rootless: rootlessGiven || (saved.display == "rootless" && !screenWindow), script: keyScript)
     }
     #endif
 
@@ -3140,6 +3176,12 @@ package func blueboxMain() -> Never {
     #endif
     guard let command = argv.first else { usage() }
     let rest = Array(argv.dropFirst())
+    // bluebox COMMAND --help: the help (screensaver has its own), rather
+    // than --help taken for a file or a program's name.
+    if ["--help", "-h"].contains(rest.first ?? ""), command != "screensaver" {
+        print(usageText())
+        exit(0)
+    }
     switch command {
     case "run": runCommand(rest)
     case "pretranslate":
@@ -3201,6 +3243,8 @@ package func blueboxMain() -> Never {
     case "install-tools": installToolsCommand(rest)
     #else
     case "install": installCommand(rest) // a desktop launcher (DesktopInstall.swift)
+    case "sdef", "export", "install-tools", "make-iconset":
+        fail("\(command) is macOS only (\(macOnlyCommands[command]!)); bluebox help says what this system has")
     #endif
     default: usage()
     }

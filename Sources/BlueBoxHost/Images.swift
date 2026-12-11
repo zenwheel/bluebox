@@ -58,11 +58,16 @@ public enum ClassicImages {
 #elseif os(Linux)
 import Toolbox
 
-/// JPEG through libjpeg (hostjpeg.c): Photo-JPEG and Motion JPEG frames
-/// decoded, and Photo-JPEG compression.
+/// JPEG through libjpeg (hostjpeg.c) and PNG through libpng (the host's
+/// still images, hostimage_linux.c): Photo-JPEG and Motion JPEG frames
+/// decoded, PNG too where QuickTime asks the host for an image, and
+/// Photo-JPEG compression.
 public enum ClassicImages {
     public static func install() {
-        machine_set_image_decoder(hostjpeg_decode, nil)
+        machine_set_image_decoder({ data, len, rgba, w, h, _ in
+            guard let data, let rgba, let w, let h else { return false }
+            return hostimage_decode(data, len, rgba, w, h)
+        }, nil)
         machine_set_image_encoder(hostjpeg_encode, nil)
     }
 }

@@ -120,6 +120,8 @@ let package = Package(
                                  .linkedLibrary("OpenGL", .when(platforms: [.linux])),
                                  // JPEG for QuickTime's Photo-JPEG on Linux (hostjpeg.c; ImageIO on macOS)
                                  .linkedLibrary("jpeg", .when(platforms: [.linux])),
+                                 // and PNG, the host's still images on Linux (hostimage_linux.c)
+                                 .linkedLibrary("png", .when(platforms: [.linux])),
                                  // The screen shown by the GPU (present_metal.m)
                                  .linkedFramework("QuartzCore", .when(platforms: [.macOS])),
                                  .linkedFramework("Foundation", .when(platforms: [.macOS])),

@@ -170,8 +170,11 @@ typedef struct {
     uint8_t *rgba, *shadow, *shape;
     size_t shadow_len;
     bool force;
+    bool fill; /* stretched over its widget (fullscreen), not at the scale */
     GdkTexture *texture;
 } mac_view;
+
+enum { MAX_MONITORS = 16 };
 
 static struct {
     bool rootless;
@@ -214,6 +217,15 @@ static struct {
     /* Rootless: what the program draws outside its windows (a pop-up menu). */
     GtkWidget *transient;
     mac_view transient_view;
+    /* Fullscreen (the screen saver): the screen window on the first
+     * monitor, these on the others; the pointer's place when it was first
+     * seen, so only a real move wakes the module. */
+    bool fullscreen;
+    mac_view *more[MAX_MONITORS];
+    int nmore;
+    bool pointer_seen;
+    GdkSurface *pointer_surface;
+    double pointer_x, pointer_y;
 } host;
 
 /* The view's own widget: its texture, scaled. */
@@ -231,6 +243,8 @@ static void bb_screen_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
     if (!v || !v->texture)
         return;
     graphene_rect_t r = GRAPHENE_RECT_INIT(0, 0, (float)(v->w * host.scale), (float)(v->h * host.scale));
+    if (v->fill)
+        r.size = GRAPHENE_SIZE_INIT((float)gtk_widget_get_width(widget), (float)gtk_widget_get_height(widget));
     gtk_snapshot_append_scaled_texture(snapshot, v->texture, GSK_SCALING_FILTER_NEAREST, &r);
 }
 
@@ -241,6 +255,8 @@ static void bb_screen_measure(GtkWidget *widget, GtkOrientation orientation, int
     mac_view *v = BB_SCREEN(widget)->v;
     int n = !v ? 0 : orientation == GTK_ORIENTATION_HORIZONTAL ? v->w * host.scale : v->h * host.scale;
     *minimum = *natural = n;
+    if (v && v->fill) /* the monitor's size, whatever that is */
+        *minimum = 1;
     *minimum_baseline = *natural_baseline = -1;
 }
 
@@ -352,6 +368,10 @@ static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
     if (!gtk_widget_compute_bounds(v->view, GTK_WIDGET(native), &b))
         graphene_rect_init(&b, 0, 0, 0, 0);
     double px = (ex - tx - b.origin.x) / host.scale, py = (ey - ty - b.origin.y) / host.scale;
+    if (v->fill && b.size.width > 0 && b.size.height > 0) {
+        px = (ex - tx - b.origin.x) * v->w / b.size.width;
+        py = (ey - ty - b.origin.y) * v->h / b.size.height;
+    }
     int mx = v->left + (int)floor(px), my = v->top + (int)floor(py);
     if (mx < 0)
         mx = 0;
@@ -408,6 +428,26 @@ static void key_event(GdkEvent *event, bool down)
     machine_post_key(ch, adb, mods, down, repeat);
 }
 
+/* Fullscreen: whether the pointer has really moved, a few pixels from
+ * where it was first seen (the window appearing under it, or a jiggle,
+ * is no move): until then the module isn't woken by it. */
+static bool fullscreen_moved(GdkEvent *event)
+{
+    double x = 0, y = 0;
+    gdk_event_get_position(event, &x, &y);
+    /* GTK 4 gives places in a window's surface, not the desktop: on
+     * another monitor's window, it has moved. */
+    GdkSurface *surface = gdk_event_get_surface(event);
+    if (!host.pointer_seen) {
+        host.pointer_seen = true;
+        host.pointer_surface = surface;
+        host.pointer_x = x;
+        host.pointer_y = y;
+        return false;
+    }
+    return surface != host.pointer_surface || fabs(x - host.pointer_x) + fabs(y - host.pointer_y) > 8;
+}
+
 /* Every event of a view's window (taken before GTK's own handling, so the
  * menu bar's keys are the program's too). */
 static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
@@ -421,6 +461,8 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
     switch (gdk_event_get_event_type(event)) {
     case GDK_MOTION_NOTIFY:
         if (host.release_pending)
+            return false;
+        if (host.fullscreen && !fullscreen_moved(event))
             return false;
         mac_point(event, v, &x, &y);
         post_mouse(x, y, -1);
@@ -517,7 +559,7 @@ static void update_cursor(void)
     host.cursor_seen = version;
     if (host.cursor)
         g_object_unref(host.cursor);
-    if (c.hidden) {
+    if (c.hidden || host.fullscreen) { /* a screen saver shows none */
         host.cursor = gdk_cursor_new_from_name("none", NULL);
     } else {
         int s = host.scale, size = 16 * s;
@@ -547,6 +589,8 @@ static void update_cursor(void)
         g_object_unref(t);
     }
     set_cursor_on(&host.screen);
+    for (int i = 0; i < host.nmore; i++)
+        set_cursor_on(host.more[i]);
     if (host.windows) {
         GHashTableIter it;
         gpointer key, value;
@@ -1151,7 +1195,11 @@ static gboolean screen_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer da
         return G_SOURCE_REMOVE;
     if (!frame_common())
         return G_SOURCE_REMOVE;
-    if (host.sw > 0 && host.sh > 0) {
+    if (host.fullscreen) { /* each its part, as placed */
+        view_convert(&host.screen);
+        for (int i = 0; i < host.nmore; i++)
+            view_convert(host.more[i]);
+    } else if (host.sw > 0 && host.sh > 0) {
         view_place(&host.screen, 0, 0, host.sw, host.sh);
         view_convert(&host.screen);
     }
@@ -1173,6 +1221,75 @@ static void screen_open(void)
     gtk_widget_add_tick_callback(v->view, screen_tick, NULL, NULL);
     gtk_window_present(GTK_WINDOW(win));
     gtk_widget_grab_focus(v->view);
+}
+
+/* ---- The screen saver over the whole display ---- */
+
+/* An undecorated window filling a monitor, showing v stretched over it. */
+static void fullscreen_window(mac_view *v, GdkMonitor *monitor, bool first)
+{
+    v->fill = true;
+    v->force = true;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), host.title);
+    gtk_window_set_decorated(GTK_WINDOW(win), false);
+    v->view = bb_screen_new(v);
+    gtk_window_set_child(GTK_WINDOW(win), v->view);
+    view_window(v, win);
+    g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+    if (first)
+        gtk_widget_add_tick_callback(v->view, screen_tick, NULL, NULL);
+    if (monitor)
+        gtk_window_fullscreen_on_monitor(GTK_WINDOW(win), monitor);
+    else
+        gtk_window_fullscreen(GTK_WINDOW(win));
+    gtk_window_present(GTK_WINDOW(win));
+    if (first)
+        gtk_widget_grab_focus(v->view);
+}
+
+/* The Mac screen's monitors on the host's: the n-th rectangle given on the
+ * n-th monitor; with none given, or more than the host has, the whole
+ * screen on the first. */
+static void fullscreen_open(const int *rects, int n)
+{
+    GListModel *monitors = gdk_display_get_monitors(gdk_display_get_default());
+    int have = (int)g_list_model_get_n_items(monitors);
+    if (n > MAX_MONITORS || n > have)
+        n = 0;
+    for (int i = 0; i < (n ? n : 1); i++) {
+        mac_view *v = i == 0 ? &host.screen : g_new0(mac_view, 1);
+        if (n)
+            view_place(v, rects[i * 4], rects[i * 4 + 1], rects[i * 4 + 2] - rects[i * 4], rects[i * 4 + 3] - rects[i * 4 + 1]);
+        else
+            view_place(v, 0, 0, host.sw, host.sh);
+        if (i > 0)
+            host.more[host.nmore++] = v;
+        GdkMonitor *m = i < have ? g_list_model_get_item(monitors, (guint)i) : NULL;
+        fullscreen_window(v, m, i == 0);
+        if (m)
+            g_object_unref(m);
+    }
+}
+
+int gtkhost_monitors(int *rects, int max)
+{
+    GdkDisplay *d = gdk_display_get_default();
+    if (!d)
+        return 0;
+    GListModel *monitors = gdk_display_get_monitors(d);
+    int n = (int)g_list_model_get_n_items(monitors);
+    for (int i = 0; i < n && i < max; i++) {
+        GdkMonitor *m = g_list_model_get_item(monitors, (guint)i);
+        GdkRectangle r;
+        gdk_monitor_get_geometry(m, &r);
+        rects[i * 4] = r.x;
+        rects[i * 4 + 1] = r.y;
+        rects[i * 4 + 2] = r.width;
+        rects[i * 4 + 3] = r.height;
+        g_object_unref(m);
+    }
+    return n;
 }
 
 /* ---- Rootless: each of the program's windows a window of the host's ----
@@ -1663,7 +1780,8 @@ int gtkhost_run(const gtkhost_options *o)
     host.snap_after = o->snap_after;
     host.quit_after = o->quit_after;
     host.started = g_get_monotonic_time();
-    host.rootless = o->rootless;
+    host.rootless = o->rootless && !o->fullscreen;
+    host.fullscreen = o->fullscreen;
     machine_screen_size(&host.sw, &host.sh);
 
     /* The program's windows clear around their shapes; a pop-up menu's
@@ -1682,6 +1800,8 @@ int gtkhost_run(const gtkhost_options *o)
     machine_set_file_handler(file_handler, NULL);
     if (host.rootless)
         rootless_open_all();
+    else if (host.fullscreen)
+        fullscreen_open(o->monitors, o->nmonitors);
     else
         screen_open();
 
@@ -1693,6 +1813,9 @@ int gtkhost_run(const gtkhost_options *o)
     if (host.screen.win)
         gtk_window_destroy(GTK_WINDOW(host.screen.win));
     host.screen.win = NULL;
+    for (int i = 0; i < host.nmore; i++)
+        view_free(host.more[i]);
+    host.nmore = 0;
     while (g_main_context_pending(NULL))
         g_main_context_iteration(NULL, false);
     return 0;
@@ -1717,6 +1840,11 @@ bool gtkhost_print_pdf(const char *pdf, const char *title, bool save_as)
 {
     (void)pdf, (void)title, (void)save_as;
     return false;
+}
+int gtkhost_monitors(int *rects, int max)
+{
+    (void)rects, (void)max;
+    return 0;
 }
 
 #endif

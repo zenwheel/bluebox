@@ -90,6 +90,10 @@ struct SettingsFormModel {
     var interfaces: [NetworkInterface] = NetworkInterface.all()
     var serialDevices: [String] = hostSerialDevices()
     var userName: String = hostFullUserName()
+    /// Linux's form: the settings only macOS's host can do (its window
+    /// frames, its selection colour, scale 1.5, bridged EtherTalk) left
+    /// out, as `bluebox set` refuses them there (settingRefusal).
+    var linux: Bool = linuxBuild
 
     var inherit: String { isDefault ? "Built-in" : "Default" }
 
@@ -153,7 +157,8 @@ struct SettingsFormModel {
         var out = [
             SettingField(id: "scale", label: "Scale", control: .choice(
                 [SettingChoice(label: "\(inherit) (\(Self.scaleName(fallback.scale ?? 1)))", value: nil)]
-                    + [1.0, 1.5, 2.0, 3.0].map { SettingChoice(label: Self.scaleName($0), value: String($0)) }),
+                    + (linux ? [1.0, 2.0, 3.0] : [1.0, 1.5, 2.0, 3.0]).map { SettingChoice(label: Self.scaleName($0), value: String($0)) }
+                    + (linux && settings.scale == 1.5 ? [SettingChoice(label: "1.5× (macOS only: not used here)", value: "1.5")] : [])),
                 get: { $0.scale.map { String($0) } }, set: { $0.scale = $1.flatMap(Double.init) }),
             SettingField(id: "depth", label: "Screen depth", control: .choice(
                 [SettingChoice(label: "\(inherit) (\(Self.depthName(fallback.depth ?? 32).lowercased())\(knownNote("depth")))",
@@ -161,11 +166,12 @@ struct SettingsFormModel {
                     + [1, 2, 4, 8, 16, 32].map { SettingChoice(label: Self.depthName($0), value: String($0)) }),
                 get: { $0.depth.map { String($0) } }, set: { $0.depth = $1.flatMap { Int($0) } }),
             SettingField(id: "appearance", label: "Appearance", control: .choice(
-                [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? ((settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))",
+                [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? (linux || (settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))",
                                value: nil),
-                 SettingChoice(label: "Black and white", value: "bw"),
-                 SettingChoice(label: hostFramesName, value: "native"),
-                 SettingChoice(label: "Platinum", value: "platinum")]
+                 SettingChoice(label: "Black and white", value: "bw")]
+                    + (linux && settings.appearance != "native" ? []
+                        : [SettingChoice(label: hostFramesName + (linux ? " (macOS only: not used here)" : ""), value: "native")])
+                    + [SettingChoice(label: "Platinum", value: "platinum")]
                     + themes.map { SettingChoice(label: "Theme: \($0)", value: $0) }),
                 get: { $0.appearance }, set: { $0.appearance = $1 }),
             SettingField(id: "display", label: "Display",
@@ -188,12 +194,14 @@ struct SettingsFormModel {
                               SettingChoice(label: Self.screenName("display"), value: "display")]
                                  + Self.screenSizes(including: settings.screen).map { SettingChoice(label: Self.screenName($0), value: $0) }),
                          get: { $0.screen }, set: { $0.screen = $1 }),
-            // The highlight colour: the host's selection colour, or one of your own.
-            SettingField(id: "highlight", label: "Highlight colour", control: .choice([
-                SettingChoice(label: "\(inherit) (\(Self.highlightName(fallback.highlight ?? "host")))", value: nil),
-                SettingChoice(label: hostHighlightName, value: "host"),
-                SettingChoice(label: "Custom", value: "custom"),
-            ]), get: { s in s.highlight.map { $0 == "host" ? "host" : "custom" } }, set: { s, v in
+            // The highlight colour: the host's selection colour (macOS's), or one of your own.
+            SettingField(id: "highlight", label: "Highlight colour", control: .choice(
+                [SettingChoice(label: "\(inherit) (\(linux && (fallback.highlight ?? "host") == "host" ? "the Mac's own" : Self.highlightName(fallback.highlight ?? "host")))",
+                               value: nil)]
+                    + (linux && settings.highlight != "host" ? []
+                        : [SettingChoice(label: hostHighlightName + (linux ? " (macOS only: not used here)" : ""), value: "host")])
+                    + [SettingChoice(label: "Custom", value: "custom")]
+            ), get: { s in s.highlight.map { $0 == "host" ? "host" : "custom" } }, set: { s, v in
                 switch v {
                 case nil: s.highlight = nil
                 case "host"?: s.highlight = "host"
@@ -301,23 +309,35 @@ struct SettingsFormModel {
         + "asks for an administrator password each time AppleTalk opens, for a moment's access to "
         + "the interface's raw frames."
 
+    static let appleTalkHelpLinux: String =
+        "LocalTalk over UDP (multicast): copies on this computer find each other, or, on the local network "
+        + "through the interface chosen, other Macs' emulators and AppleTalk routers that speak LToUDP. "
+        + "A router's hub reaches networks that carry no multicast. (EtherTalk bridged onto a wired "
+        + "interface is macOS's own.)"
+
     private func network(_ settings: AppSettings) -> [SettingField] {
         var choices = [SettingChoice(label: "\(inherit) (\(Self.appletalkName(fallback.appletalk ?? "local").lowercased()))", value: nil)]
         choices += ["local", "lan", "off"].map { SettingChoice(label: Self.appletalkName($0), value: $0) }
         choices += interfaces.map { SettingChoice(label: "Local network through \($0.label)", value: "lan:" + $0.name) }
-        choices += interfaces.filter { !isWireless($0.name) }.map {
-            SettingChoice(label: "EtherTalk bridged onto \($0.name) (asks for a password)", value: "bridge:" + $0.name)
+        if !linux {
+            choices += interfaces.filter { !isWireless($0.name) }.map {
+                SettingChoice(label: "EtherTalk bridged onto \($0.name) (asks for a password)", value: "bridge:" + $0.name)
+            }
         }
         choices.append(SettingChoice(label: "Through a router's hub (a tailnet or the internet)",
                                      value: settings.appletalk.map { $0.hasPrefix("router:") ? $0 : "router:" } ?? "router:"))
-        // An interface from the settings that isn't up now.
-        if let a = settings.appletalk, a.hasPrefix("lan:") || a.hasPrefix("bridge:"),
+        // An interface from the settings that isn't up now (or bridged
+        // EtherTalk, a macOS home's, on Linux).
+        if linux, let a = settings.appletalk, a.hasPrefix("bridge:") {
+            choices.append(SettingChoice(label: "\(a) (macOS only: not used here)", value: a))
+        } else if let a = settings.appletalk, a.hasPrefix("lan:") || a.hasPrefix("bridge:"),
            !interfaces.contains(where: { a.hasSuffix(":" + $0.name) }) {
             choices.append(SettingChoice(label: "\(a) (not connected)", value: a))
         } else if let a = settings.appletalk, a.hasPrefix("bridge:"), isWireless(String(a.dropFirst(7))) {
             choices.append(SettingChoice(label: "\(a) (Wi-Fi, which drops EtherTalk: not used)", value: a))
         }
-        var out = [SettingField(id: "appletalk", label: "AppleTalk", help: Self.appleTalkHelp, control: .choice(choices),
+        var out = [SettingField(id: "appletalk", label: "AppleTalk", help: linux ? Self.appleTalkHelpLinux : Self.appleTalkHelp,
+                                control: .choice(choices),
                                 get: { $0.appletalk }, set: { $0.appletalk = $1 })]
         if let a = settings.appletalk, a.hasPrefix("router:") {
             out.append(SettingField(id: "router", label: "Router hub (host or host:port)",
@@ -390,6 +410,8 @@ struct SettingsFormModel {
             || c.hasPrefix("lq-imagewriter:") || c.hasPrefix("stylewriter:")
             || (c.hasPrefix("host:") && !printers.contains(String(c.dropFirst(5)))) {
             choices.append(SettingChoice(label: Self.describePrinter(c, settings.printFolder), value: c))
+        } else if linux, let c = current, c.hasPrefix("airprint:") {
+            choices.append(SettingChoice(label: "AirPrint \(c.dropFirst(9)) (macOS only: not used here)", value: c))
         }
         var printer = SettingField(id: "printer", label: "Printed pages",
                                    help: "Where a program's printing goes, as its Chooser chooses: the print panel, one of this Mac's printers "

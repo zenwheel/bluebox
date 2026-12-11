@@ -17,7 +17,9 @@ set -eu
 
 # The core's libraries, and Mesa (EGL, OpenGL and its llvmpipe software
 # renderer) for the 3D renderer (r3d_gl.c), which draws offscreen without a
-# display; libjpeg-turbo for QuickTime's JPEG (hostjpeg.c).
+# display; libjpeg-turbo and libpng for the host's still images: QuickTime's
+# JPEG, PNG and JPEG translated and exported, screen saver backdrops
+# (hostjpeg.c, hostimage_linux.c).
 core='
 	libegl-dev
 	libegl-mesa0
@@ -25,6 +27,7 @@ core='
 	libicu-dev
 	libjpeg-turbo8-dev
 	libopengl-dev
+	libpng-dev
 	libsqlite3-dev
 	zlib1g-dev
 '

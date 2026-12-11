@@ -1,7 +1,8 @@
 /*
  * The host's decoders where there are none yet (Linux, until a GStreamer
  * implementation of hostvideo.h): nothing is decoded, so movies in codecs
- * Blue Box lacks fall back to libvlc, as before.
+ * Blue Box lacks fall back to libvlc, as before.  (Still images are
+ * hostimage_linux.c's on Linux.)
  */
 #ifndef __APPLE__
 #include "hostvideo.h"
@@ -35,6 +36,7 @@ uint32_t hostaudio_decode(hostaudio_dec *d, const uint8_t *data, size_t len, con
 }
 void hostaudio_close(hostaudio_dec *d) { (void)d; }
 
+#if !defined(__linux__) /* Linux's are hostimage_linux.c's: JPEG and PNG */
 bool hostimage_can_encode(uint32_t file_type) { return (void)file_type, false; }
 bool hostimage_can_decode(uint32_t file_type) { return (void)file_type, false; }
 bool hostimage_decode(const uint8_t *data, size_t len, uint8_t **rgba, int *w, int *h)
@@ -52,4 +54,5 @@ bool hostimage_encode(uint32_t file_type, const uint8_t *rgba, int w, int h, dou
     *len = 0;
     return false;
 }
+#endif
 #endif

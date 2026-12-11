@@ -76,34 +76,47 @@ struct AppSettings: Codable {
             && extensions == nil && sharedHeap == nil && translateDocuments == nil && powerMac == nil
             && nativeDialogs == nil && folders == nil
     }
-    var summary: String {
-        "depth \(depth.map(String.init) ?? "default (32)"), "
+    /// What `bluebox set` says of them: each setting, this system's (on
+    /// Linux macOS's own are left out, or said to be unused when a macOS
+    /// home stored them).
+    var summary: String { summary(linux: linuxBuild) }
+
+    func summary(linux: Bool) -> String {
+        /// A value Linux has no use for, as it is shown there.
+        func here(_ name: String, _ value: String?, _ shown: String) -> String {
+            guard linux, let value, settingRefusal(name, value, linux: true) != nil else { return shown }
+            return "\(value) (macOS only: not used here)"
+        }
+        let macOnly = linux ? "" : "debugger \(debugger ?? "default (the Debug menu when the developer tools are installed)"), "
+        let camera = linux ? "" : "camera \(self.camera.map { $0 ? "on" : "off" } ?? "default (off: the test pattern)"), "
+        return "depth \(depth.map(String.init) ?? "default (32)"), "
             + "cpu \(cpu.map { $0 == powerPCSetting ? "ppc" : String($0) } ?? "default (ppc if fat, else 68040)"), "
             + "powerpc \(powerpc ?? "default (\(powerPCDefault))"), "
             + "fpu \(fpu.map { $0 == 0 ? "none" : String($0) } ?? "default (the processor's own)"), "
             + "addressing \(addressing.map(String.init) ?? "default (24 unless the program is 32-bit clean)"), "
             + "timing \(timing ?? "default (fast, or accurate for a program known to need it)"), "
-            + "scale \(scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) } ?? "default"), "
-            + "appearance \(appearance ?? "default (native in rootless windows, else bw)"), highlight \(highlight ?? "default (host)"), "
-            + "appletalk \(appletalk ?? "default (local)"), "
+            + "scale \(here("scale", scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) }, scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) } ?? "default")), "
+            + "appearance \(here("appearance", appearance, appearance ?? (linux ? "default (bw)" : "default (native in rootless windows, else bw)"))), "
+            + "highlight \(here("highlight", highlight, highlight ?? (linux ? "default (the Mac's own)" : "default (host)"))), "
+            + "appletalk \(here("appletalk", appletalk, appletalk ?? "default (local)")), "
             + "appletalk-zone \(appletalkZone.map { "\"\($0)\"" } ?? "default (the router's)"), modem-port \(modemPort ?? "default (modem)"), "
             + "printer-port \(printerPort ?? "default (none)"), "
             + "print-folder \(printFolder.map { $0.isEmpty ? "panel" : $0 } ?? "default (the print panel)"), "
-            + "printer \(printer ?? "default (the print panel, or PDF files when there is a print folder)"), "
+            + "printer \(here("printer", printer, printer ?? "default (the print panel, or PDF files when there is a print folder)")), "
             + "print-driver \(printDriver ?? "default (blue-box: Blue Box prints for a chosen driver)"), "
             + "user-name \(userName.map { "\"\($0)\"" } ?? "default (this account's full name)"), "
             + "appleshare \(appleShare.map { $0.isEmpty ? "none" : $0 } ?? "default (none)"), "
             + "display \(display ?? "default (rootless, the whole screen when the program wants it)"), "
             + "screen \(screen ?? "default (the display's)"), "
             + "jit \(jit.map { $0 ? "on" : "off" } ?? "default (\(jitByDefault ? "on" : "off"))"), "
-            + "debugger \(debugger ?? "default (the Debug menu when the developer tools are installed)"), "
+            + macOnly
             + "keep-snapshots \(keepSnapshots.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeep))"), "
             + "keep-save-points \(keepSavePoints.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeepSavePoints))"), "
             + "rave-engine \(raveEngine ?? "default (standard)"), "
             + "system \(system ?? "default (7.1 for 68k programs, 9.2.2 for PowerPC ones)"), "
             + "carbonlib \(carbonLib ?? "default (1.6)"), "
             + "quicktime \(quickTime ?? "default (4.1.2)"), "
-            + "camera \(camera.map { $0 ? "on" : "off" } ?? "default (off: the test pattern)"), "
+            + camera
             + "grace-area \(graceArea.map(String.init) ?? "default (\(defaultGraceArea), or what the program is known to need)"), "
             + "shared-heap \(sharedHeap.map { $0 ? "on" : "off" } ?? "default (off)"), "
             + "extensions \(extensions.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)"), "
@@ -375,6 +388,10 @@ func setCommand(_ args: [String]) {
         rest.removeSubrange(i...i + 1)
     }
     guard let app = rest.first else { usage() }
+    if app == "--list" {
+        print(settingListText())
+        return
+    }
     let key = app == "--default" ? defaultSettingsKey : settingsKey(app)
     var all = loadSettings(library)
     var s = all[key] ?? AppSettings()
@@ -404,6 +421,22 @@ func setCommand(_ args: [String]) {
     print("\(key): \(s.summary)\(matrixNote())")
 }
 
+/// `bluebox set --list`: this system's settings, one a line, with the
+/// values each takes (VALUE where it is text, a number or a name; a
+/// prefix such as host: takes a name after it).
+func settingListText(linux: Bool = linuxBuild) -> String {
+    settingSpecs(linux: linux).map { spec in
+        var values = spec.values.map { $0.hasSuffix(":") ? $0 + "NAME" : $0 }
+        let named = spec.values.filter { $0 != "default" }
+        if named.isEmpty || ["system", "carbonlib", "quicktime", "keep-snapshots", "keep-save-points", "grace-area",
+                             "appearance", "highlight", "screen", "extensions", "print-folder", "appletalk-zone",
+                             "modem-port", "printer-port", "appleshare", "user-name"].contains(spec.name) {
+            values.insert("VALUE", at: values.firstIndex(of: "default") ?? values.endIndex)
+        }
+        return spec.name + " " + values.joined(separator: "|")
+    }.joined(separator: "\n")
+}
+
 /// Why a setting's value was refused, in the words `bluebox set` says it.
 struct SettingError: Error {
     let message: String
@@ -418,6 +451,36 @@ struct SettingError: Error {
 let printerForms = "panel, pdf, host:NAME, airprint:NAME, laserwriter:NAME@ZONE, imagewriter:PORT, "
     + "lq-imagewriter:PORT, stylewriter:PORT (PORT modem or printer) or driver:FILE"
 
+/// Why a setting's value is refused on this system though it is one of
+/// `bluebox set`'s: on Linux those only macOS's host can do (nil: taken).
+/// "default" always is, so a value a macOS home stored can be unset; one
+/// left stored is ignored there.
+func settingRefusal(_ name: String, _ value: String, linux: Bool = linuxBuild) -> String? {
+    guard linux, value != "default" else { return nil }
+    switch name {
+    case "camera":
+        return "camera is macOS only (QuickTime's digitizer of the host's camera is AVFoundation's); "
+            + "on Linux the test pattern stands in"
+    case "debugger":
+        return "debugger is macOS only (the Debug menu and MacsBug's console of a window); "
+            + "on Linux run --debugger stop with --debugger-script"
+    case "highlight" where value == "host":
+        return "highlight host (the host's selection colour) is macOS only; on Linux give a colour, #RRGGBB"
+    case "appletalk" where value.hasPrefix("bridge:"):
+        return "appletalk bridge:IF (EtherTalk, bridged through macOS's packet filter) is macOS only; "
+            + "on Linux local, lan, lan:IF, router:HOST[:PORT] or off"
+    case "printer" where value.hasPrefix("airprint:"):
+        return "printer airprint:NAME is macOS only (AirPrint printers are found by Bonjour); "
+            + "on Linux host:NAME prints on a CUPS queue"
+    case "appearance" where value == "native":
+        return "appearance native (macOS's window frames) is macOS only; on Linux bw, platinum or a theme"
+    case "scale" where Double(value) == 1.5:
+        return "scale 1.5 is macOS only; on Linux 1, 2 or 3"
+    default:
+        return nil
+    }
+}
+
 /// The settings applySetting takes (a test checks that each is accepted).
 let settingNames: [String] = [
     "depth", "cpu", "powerpc", "fpu", "timing", "addressing", "scale", "appearance", "highlight", "appletalk",
@@ -427,7 +490,9 @@ let settingNames: [String] = [
     "native-dialogs", "folders",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
 
-func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note: (String) -> Void = { _ in }) throws(SettingError) {
+func applySetting(_ name: String, _ value: String, to s: inout AppSettings, linux: Bool = linuxBuild,
+                  note: (String) -> Void = { _ in }) throws(SettingError) {
+    if let why = settingRefusal(name, value, linux: linux) { throw SettingError(why) }
     switch name {
     case "depth":
         if value == "default" {
@@ -653,7 +718,7 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, note
         i[keyPath: field.path] = value == "default" ? nil : value
         s.internet = i.isEmpty ? nil : i
     default:
-        throw SettingError("unknown setting \(name) (settings: \(settingNames.joined(separator: ", ")))")
+        throw SettingError("unknown setting \(name) (settings: \(settingSpecs(linux: linux).map(\.name).joined(separator: ", ")))")
     }
 }
 
