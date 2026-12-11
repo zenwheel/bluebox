@@ -272,12 +272,12 @@ enum BrowserPlaces {
         ProcessInfo.processInfo.environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
     }
     /// The host's Trash: macOS's ~/.Trash, the freedesktop.org Trash's
-    /// files elsewhere (HostTrash.swift).
+    /// files elsewhere (BrowserTrash.swift).
     static var trash: String {
         #if os(macOS)
         return home + "/.Trash"
         #else
-        return HostTrash.files
+        return BrowserTrash.files
         #endif
     }
 
@@ -493,7 +493,7 @@ enum BrowserTransfer {
 
     /// Done, on the operations' thread; what was made, in order.
     static func perform(_ steps: [Step], into folder: String, move: Bool, ops: ClassicFileOps,
-                        trash: (URL) throws -> URL = HostTrash.move) throws -> [String] {
+                        trash: (URL) throws -> URL = BrowserTrash.move) throws -> [String] {
         var made: [String] = []
         for step in steps {
             if step.replace { _ = try ops.moveToTrash(folder + "/" + step.name, trash: trash) }

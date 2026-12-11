@@ -162,7 +162,7 @@ private func importFontFiles(_ files: [IngestedFile], from root: String, into de
                 try? fm.removeItem(atPath: dest + "/" + n)
                 try fm.copyItem(atPath: from, toPath: dest + "/" + n)
             }
-            if !fm.fileExists(atPath: dest + "/" + name) { fm.createFile(atPath: dest + "/" + name, contents: Data()) }
+            if !fm.fileExists(atPath: dest + "/" + name) { _ = fm.createFile(atPath: dest + "/" + name, contents: Data()) }
             added.append(name)
         } else if f.type == fourCCValue("zsys"), let fork = fontResources(f.path) {
             let suitcase = name == "System" ? "System Fonts" : name + " Fonts"

@@ -71,6 +71,12 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
         return gtkhost_print_pdf(file.path, title.isEmpty ? URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent : title,
                                  job.pointee.save_pdf)
     }
+    // Save points: the keys (Super-Alt-Ctrl-S and -R) and --keys savepoint
+    // and restore steps, done by gtkSavePoint once the machine has stopped.
+    if hibernateContext != nil {
+        gtkhost_set_savepoint_handler(gtkSavePoint)
+        machine_set_savepoint_handler({ action, _ in gtkhost_savepoint(action) }, nil)
+    }
     options.snap_after = env["BLUEBOX_GTK_SNAP_AFTER"].flatMap(Double.init) ?? 5
     options.quit_after = env["BLUEBOX_GTK_QUIT_AFTER"].flatMap(Double.init) ?? 0
     // The screen saver over the whole display (ScreenSaver.swift).
@@ -89,6 +95,67 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) 
     }
     screensaverReport() // a screen saver's run: what the module did, as headless
     exit(status)
+}
+
+/// A save point made or gone back to, on GTK's thread with the machine
+/// stopped (as SavePointer does on macOS): taken here and written on
+/// another thread while the program goes on; gone back to here, where the
+/// host reads nothing of the machine meanwhile.
+private func gtkSavePoint(_ action: Int32, _ parked: Bool) {
+    guard let ctx = hibernateContext else { machine_unpause(); return }
+    if action == Int32(MACHINE_SAVEPOINT_SAVE) {
+        guard parked && machine_hibernatable() else {
+            var why = String(cString: machine_drain_reason())
+            if why.isEmpty { why = parked ? "it stopped where it cannot be saved" : "it did not stop: it is waiting for the host" }
+            machine_unpause()
+            return finished("No save point: \(why)", failed: true)
+        }
+        let taken = takeSavePoint(app: ctx.app, runArgs: ctx.args)
+        machine_unpause() // taken: the program goes on while it is written
+        switch taken {
+        case .failure(let p): finished("No save point: \(p.message)", failed: true)
+        case .success(let held):
+            DispatchQueue.global(qos: .utility).async {
+                switch writeSavePoint(held) {
+                case .success(let bytes):
+                    heldSavePoint = held
+                    print("save point: \(held.path) (\(bytes) bytes; stopped at \(held.record.drainedAt))")
+                    enterSavePoint(app: ctx.app, title: ctx.title, snapshot: held.path)
+                    finished("Saved")
+                case .failure(let p):
+                    finished("No save point: \(p.message)", failed: true)
+                }
+            }
+        }
+        return
+    }
+    guard let choice = latestSavePoint() else {
+        machine_unpause()
+        return finished("No save point to go back to", failed: true)
+    }
+    guard parked && machine_drain_at_safe_point() else {
+        let why = String(cString: machine_drain_reason())
+        machine_unpause()
+        return finished("Could not go back: " + (why.isEmpty ? "it did not stop where it can be" : why), failed: true)
+    }
+    // The host's own players first: what they hold is the timeline left
+    // behind (the save point's queued sound is given again).
+    ClassicAudio.shared.stopAll()
+    let result = restoreSavePoint(choice)
+    machine_unpause()
+    switch result {
+    case .success(let held):
+        print("restored: \(held.path) at instruction \(machine_instruction_count())")
+        finished("Restored")
+    case .failure(let p):
+        finished("Could not go back: \(p.message)", failed: true)
+    }
+}
+
+/// "Saved", "Restored" or why not, for a moment over the program's windows.
+private func finished(_ message: String, failed: Bool = false) {
+    if failed { FileHandle.standardError.write("bluebox: \(message)\n".data(using: .utf8)!) }
+    gtkhost_toast(message)
 }
 
 private func withOptionalCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {

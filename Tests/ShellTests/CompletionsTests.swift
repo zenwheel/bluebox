@@ -44,7 +44,7 @@ import Testing
     /// and every value listed accepted.
     @Test(arguments: [false, true]) func settingsAreSetsOwn(linux: Bool) throws {
         let names = settingSpecs(linux: linux).map(\.name)
-        #expect(Set(names) == Set(settingNames).subtracting(linux ? ["camera", "debugger"] : []))
+        #expect(Set(names) == Set(settingNames).subtracting(linux ? ["camera"] : []))
         for (name, values) in settingSpecs(linux: linux) {
             for v in values where !v.hasSuffix(":") {
                 var s = AppSettings()
@@ -57,8 +57,8 @@ import Testing
     /// leaves them out of set --list; "default" still unsets one a macOS
     /// home stored.  macOS takes them all.
     @Test func linuxRefusesMacOSsOwnSettings() {
-        let macOnly = [("camera", "on"), ("debugger", "stop"), ("highlight", "host"), ("appletalk", "bridge:eth0"),
-                       ("printer", "airprint:Office"), ("appearance", "native"), ("scale", "1.5")]
+        let macOnly = [("camera", "on"), ("highlight", "host"), ("appletalk", "bridge:eth0"),
+                       ("printer", "airprint:Office"), ("scale", "1.5")]
         for (name, value) in macOnly {
             var s = AppSettings()
             do {
@@ -74,15 +74,16 @@ import Testing
         // What Linux has of the same settings.
         var s = AppSettings()
         for (name, value) in [("highlight", "#336699"), ("appletalk", "lan:eth0"), ("printer", "host:Office"),
-                              ("appearance", "platinum"), ("scale", "2")] {
+                              ("appearance", "platinum"), ("appearance", "native"), ("debugger", "stop"), ("scale", "2")] {
             #expect(throws: Never.self, "\(name) \(value)") { try applySetting(name, value, to: &s, linux: true) }
         }
         do { try applySetting("bogus", "1", to: &s, linux: true) } catch {
             #expect(!error.message.contains("camera") && error.message.contains("depth"))
         }
         let list = settingListText(linux: true)
-        #expect(!list.contains("camera") && !list.contains("debugger") && !list.contains("bridge:")
-                && !list.contains("airprint:") && !list.contains("native|") && !list.contains("1.5"))
+        #expect(!list.contains("camera") && !list.contains("bridge:")
+                && !list.contains("airprint:") && !list.contains("1.5"))
+        #expect(list.contains("native|") && list.contains("\ndebugger menu|stop|off|default"))
         #expect(list.contains("\nhighlight VALUE|default\n") && list.hasPrefix("depth 1|2|4|8|16|32|default\n"))
         let mac = settingListText(linux: false)
         #expect(mac.contains("\ncamera on|off|default") && mac.contains("airprint:NAME") && mac.contains("highlight host|VALUE|default"))

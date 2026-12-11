@@ -461,9 +461,6 @@ func settingRefusal(_ name: String, _ value: String, linux: Bool = linuxBuild) -
     case "camera":
         return "camera is macOS only (QuickTime's digitizer of the host's camera is AVFoundation's); "
             + "on Linux the test pattern stands in"
-    case "debugger":
-        return "debugger is macOS only (the Debug menu and MacsBug's console of a window); "
-            + "on Linux run --debugger stop with --debugger-script"
     case "highlight" where value == "host":
         return "highlight host (the host's selection colour) is macOS only; on Linux give a colour, #RRGGBB"
     case "appletalk" where value.hasPrefix("bridge:"):
@@ -472,8 +469,6 @@ func settingRefusal(_ name: String, _ value: String, linux: Bool = linuxBuild) -
     case "printer" where value.hasPrefix("airprint:"):
         return "printer airprint:NAME is macOS only (AirPrint printers are found by Bonjour); "
             + "on Linux host:NAME prints on a CUPS queue"
-    case "appearance" where value == "native":
-        return "appearance native (macOS's window frames) is macOS only; on Linux bw, platinum or a theme"
     case "scale" where Double(value) == 1.5:
         return "scale 1.5 is macOS only; on Linux 1, 2 or 3"
     default:

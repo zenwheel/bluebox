@@ -32,8 +32,17 @@ typedef struct {
 } win_snap;
 
 uint8_t wm_window_flags(gaddr w);
+uint8_t wm_window_parts(gaddr w);
+qrect wm_global_content(gaddr w);
 
 static win_snap wins[64];
+/* Beside each window published: its content's bounds and the parts its
+ * frame has, whoever draws the frame (machine_window_frame).  The host's:
+ * published again after a resume, as the windows are. */
+BB_HOST static struct {
+    qrect content;
+    uint8_t parts;
+} wins_frame[64];
 static int nwins;
 static uint32_t win_version;
 static bool wins_dirty = true;
@@ -66,6 +75,8 @@ void display_trap_done(void)
 static void publish_windows(bool drag_done)
 {
     win_snap fresh[64];
+    qrect contents[64];
+    uint8_t parts[64];
     int n = 0;
     for (gaddr w = rd32(LM_WindowList); w && n < 64; w = WindowRecord_nextWindow(w)) {
         /* (a dialog the host may show as its own alert, held off: wm_hold.c) */
@@ -90,6 +101,8 @@ static void publish_windows(bool drag_done)
         }
         hrgn_free(&s);
         fresh[n] = (win_snap){ w, b, mask, WindowRecord_hilited(w) != 0, wm_window_flags(w), { 0 } };
+        contents[n] = wm_global_content(w);
+        parts[n] = wm_window_parts(w);
         gaddr th = WindowRecord_titleHandle(w);
         if (th && rd32(th)) {
             uint32_t tl = rd8(rd32(th));
@@ -102,6 +115,10 @@ static void publish_windows(bool drag_done)
     for (int i = 0; i < nwins; i++)
         bb_free(wins[i].mask);
     memcpy(wins, fresh, (size_t)n * sizeof *fresh);
+    for (int i = 0; i < n; i++) {
+        wins_frame[i].content = contents[i];
+        wins_frame[i].parts = parts[i];
+    }
     if (n < nwins) /* no copies left of the masks just freed */
         memset(wins + n, 0, (size_t)(nwins - n) * sizeof *wins);
     nwins = n;
@@ -205,6 +222,26 @@ bool machine_window_mask(uint32_t id, uint8_t *out, int width, int height)
         }
         break;
     }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+bool machine_window_frame(uint32_t id, int16_t content[4], uint8_t *parts)
+{
+    pthread_mutex_lock(&lock);
+    bool ok = false;
+    for (int i = 0; i < nwins; i++)
+        if (wins[i].id == id) {
+            qrect c = wins_frame[i].content;
+            content[0] = c.top;
+            content[1] = c.left;
+            content[2] = c.bottom;
+            content[3] = c.right;
+            if (parts)
+                *parts = wins_frame[i].parts;
+            ok = true;
+            break;
+        }
     pthread_mutex_unlock(&lock);
     return ok;
 }

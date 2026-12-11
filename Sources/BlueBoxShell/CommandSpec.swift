@@ -154,7 +154,7 @@ func runOptionSpecs(linux: Bool = linuxBuild) -> [OptionSpec] {
         OptionSpec("--speech", .words(linux ? ["system", "speechd", "record:"] : ["system", "avspeech", "record:"])),
         OptionSpec("--sound", .words(["record:", "wav:", "offline", "host"])), OptionSpec("--appleshare", .text),
         OptionSpec("--file-answer", .file),
-        OptionSpec("--appearance", .words(linux ? ["bw", "platinum"] : ["native", "bw", "platinum"])),
+        OptionSpec("--appearance", .words(["native", "bw", "platinum"])),
         OptionSpec("--keys", .text), OptionSpec("--date", .text), OptionSpec("--hibernate-at", .text),
         OptionSpec("--hibernate-to", .file), OptionSpec("--then", .text), OptionSpec("--snapshot-end", .file),
         OptionSpec("--savepoint-check"),
@@ -180,7 +180,7 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
         ("fpu", ["none", "68881", "68882", "68040", "default"]), ("addressing", ["24", "32", "default"]),
         ("timing", ["fast", "accurate", "default"]),
         ("scale", linux ? ["1", "2", "3", "default"] : ["1", "1.5", "2", "3", "default"]),
-        ("appearance", (linux ? ["bw", "platinum"] : ["native", "bw", "platinum"]) + ["default"]),
+        ("appearance", ["native", "bw", "platinum", "default"]),
         ("highlight", (linux ? [] : ["host"]) + ["default"]),
         ("keep-snapshots", ["default"]), ("keep-save-points", ["default"]),
         ("appletalk", appleTalkChoices(linux: linux) + ["default"]), ("appletalk-zone", ["default"]),
@@ -189,9 +189,10 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
             + ["laserwriter:", "imagewriter:", "lq-imagewriter:", "stylewriter:", "driver:", "default"]),
         ("print-driver", ["own", "blue-box", "default"]), ("user-name", ["default"]), ("appleshare", ["none", "default"]),
         ("display", ["rootless", "screen", "default"]), ("screen", ["display", "default"]), ("jit", onOff),
+        ("debugger", ["menu", "stop", "off", "default"]),
     ]
     if !linux {
-        s += [("camera", onOff), ("debugger", ["menu", "stop", "off", "default"])]
+        s += [("camera", onOff)]
     }
     s += InternetSettings.fields.map { f in
         (f.name, f.name.hasSuffix("proxy") || f.name == "socks" ? ["none", "default"] : ["default"])

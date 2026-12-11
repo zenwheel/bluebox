@@ -4266,14 +4266,17 @@ const hb_static hb_statics[] = {
     { "Toolbox/thme_platinum.c", "menus", 32, 0, 0xff3af851aac91627 },
     { "Toolbox/thme_platinum.c", "only_in", 8, 0, 0xaf71dbb3906120f5 },
     { "Toolbox/thme_platinum.c", "ramp", 24, 0, 0xbd43de9ce8b6104b },
+    { "Toolbox/threadmgr.c", "critical", 2, 0, 0x7579d81a04189ef3 },
     { "Toolbox/threadmgr.c", "current", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/threadmgr.c", "dbg_dispose", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "dbg_new", 4, 1, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "dbg_schedule", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/threadmgr.c", "interrupted_coop", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "main_pump", 8, 2, 0x4e6b49877cd40551 },
     { "Toolbox/threadmgr.c", "next_id", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "pool", 12, 0, 0x3ae47fab623acc44 },
     { "Toolbox/threadmgr.c", "scheduler", 4, 1, 0x4984645b460455b1 },
+    { "Toolbox/threadmgr.c", "slice_from", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/threadmgr.c", "threads", 12800, 309, 0xe5b130877d2263eb },
     { "Toolbox/timemgr.c", "completing", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/timemgr.c", "completions", 768, 310, 0xd4cc21c295428d6b },
@@ -4405,7 +4408,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2139;
+const unsigned hb_nstatics = 2142;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

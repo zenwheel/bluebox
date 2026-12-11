@@ -194,7 +194,7 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
                 browser.lookup.invalidate()
                 for p in browser.panes.values { p.reload() }
                 if select, !result.isEmpty, let paneID, let p = browser.panes[paneID] { p.select(result) }
-                HostTrash.tidy()
+                BrowserTrash.tidy()
             }
         }
     }
@@ -235,7 +235,7 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
     /// then shows it running.
     func launch(_ program: String, documents: [String] = []) {
         if documents.isEmpty, let shell = GTKShell.shared {
-            shell.launch(program)
+            shell.openProgram(path: program)
             return
         }
         let name = (program as NSString).lastPathComponent
@@ -744,7 +744,7 @@ private func genericIcon(_ item: BrowserItem) -> String {
             switch answer {
             case 1:
                 browser.perform("move to the Trash", in: self, select: false) { ops in
-                    [try ops.moveToTrash(path, trash: HostTrash.move)]
+                    [try ops.moveToTrash(path, trash: BrowserTrash.move)]
                 }
             case 2:
                 browser.choose(id, title: "Choose a new original for the alias “\(name)”", accept: "Choose", folder: false,
@@ -875,7 +875,7 @@ private func genericIcon(_ item: BrowserItem) -> String {
         }
         let paths = list.map(\.path)
         browser.perform("move to the Trash", in: self, select: false) { ops in
-            try paths.map { try ops.moveToTrash($0, trash: HostTrash.move) }
+            try paths.map { try ops.moveToTrash($0, trash: BrowserTrash.move) }
         }
     }
 
@@ -895,7 +895,7 @@ private func genericIcon(_ item: BrowserItem) -> String {
                 return browser.perform("put back", in: self, select: false) { ops in
                     var back: [String] = []
                     for step in plan {
-                        if let old = step.replace { _ = try ops.moveToTrash(old, trash: HostTrash.move) }
+                        if let old = step.replace { _ = try ops.moveToTrash(old, trash: BrowserTrash.move) }
                         back.append(try ops.putBack(step.src, name: step.name))
                     }
                     return back
@@ -978,7 +978,7 @@ private func genericIcon(_ item: BrowserItem) -> String {
         case .none: return
         case .trash:
             browser.perform("move to the Trash", in: self, select: false) { ops in
-                try sources.map { try ops.moveToTrash($0, trash: HostTrash.move) }
+                try sources.map { try ops.moveToTrash($0, trash: BrowserTrash.move) }
             }
         case .copy, .move: transfer(sources, into: folder, move: move)
         }

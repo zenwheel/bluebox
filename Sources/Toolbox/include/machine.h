@@ -455,6 +455,13 @@ enum { MACHINE_ACTION_CLOSE = 1, MACHINE_ACTION_ZOOM, MACHINE_ACTION_MOVE, MACHI
 /* MOVE: a, b = the content's new left, top; RESIZE: a, b = new width, height. */
 void machine_window_action(uint32_t id, int action, int a, int b, int x, int y);
 
+/* A shown window's content (Mac global: top, left, bottom, right) and the
+ * parts its frame has (MACHINE_WINDOW_CLOSE, _ZOOM, _GROW), whether the
+ * host or the Window Manager draws the frame: a host resizing a window
+ * from its own edges gives machine_window_action RESIZE the content's new
+ * size.  False if the window is not shown. */
+bool machine_window_frame(uint32_t id, int16_t content[4], uint8_t *parts);
+
 /* Changes whenever the window list or a window's shape or position changes. */
 uint32_t machine_windows_version(void);
 /* Visible windows, front to back. */

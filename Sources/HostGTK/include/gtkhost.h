@@ -14,6 +14,8 @@
 
 #include <stdbool.h>
 
+#include "machine.h"
+
 typedef struct {
     const char *title;
     int scale;              /* host pixels per Mac pixel: 1, 2 or 3 */
@@ -95,8 +97,27 @@ void gtkhost_debugger_enable(const char *title);
 bool gtkhost_debugger_enabled(void);
 void gtkhost_debugger_break(void);
 
+/* Save points (Make Save Point and Restore Save Point: Super-Alt-Ctrl-S
+ * and -R, as macOS's Control-Option-Command-S and -R; or a scripted step):
+ * the handler is called on GTK's thread once the machine has stopped
+ * (parked: at a safe point, else held where it is after six seconds) with
+ * action MACHINE_SAVEPOINT_SAVE or _RESTORE; it saves or goes back and lets
+ * the machine go on (machine_unpause).  gtkhost_savepoint asks for one
+ * from any thread; gtkhost_toast shows a word for a moment over the
+ * program's windows ("Saved", or why not), from any thread. */
+typedef void (*gtkhost_savepoint_fn)(int action, bool parked);
+void gtkhost_set_savepoint_handler(gtkhost_savepoint_fn fn);
+void gtkhost_savepoint(int action);
+void gtkhost_toast(const char *text);
+
 /* The Mac's ADB key code for a Linux input event code (evdev; GDK's and X11's
  * key codes are these plus 8), or -1.  For the tests. */
 int gtkhost_adb_key(int evdev);
+
+/* For the tests (no display wanted): the menus was, as a menu bar shows
+ * them, changed in place to now as the host does while a menu is open:
+ * how many items (or sections) were put in again, or -1 if what is shown
+ * then is not now's menus made afresh. */
+int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_menu *now, int nnow);
 
 #endif

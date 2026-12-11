@@ -66,7 +66,7 @@ import Testing
     @Test func linuxsFormLeavesOutMacOSsOwn() {
         let f = form(linux: true)
         #expect(choices(field("scale", f)).map(\.value) == [nil, "1.0", "2.0", "3.0"])
-        #expect(!choices(field("appearance", f)).contains { $0.value == "native" })
+        #expect(choices(field("appearance", f)).contains { $0.value == "native" })
         #expect(choices(field("appearance", f)).first?.label == "Default (black and white)")
         #expect(choices(field("highlight", f)).map(\.value) == [nil, "custom"])
         #expect(choices(field("highlight", f)).first?.label == "Default (the Mac's own)")
@@ -74,10 +74,9 @@ import Testing
         #expect(choices(field("appletalk", form(linux: false))).contains { $0.value == "bridge:eth0" })
         var stored = AppSettings()
         stored.highlight = "host"
-        stored.appearance = "native"
         stored.appletalk = "bridge:en0"
         stored.scale = 1.5
-        for id in ["highlight", "appearance", "appletalk", "scale"] {
+        for id in ["highlight", "appletalk", "scale"] {
             let c = choices(field(id, f, stored))
             let shown = field(id, f, stored)?.selected(stored).map { c[$0].label } ?? ""
             #expect(shown.contains("macOS only: not used here"), "\(id): \(shown)")

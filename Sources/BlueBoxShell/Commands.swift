@@ -309,7 +309,8 @@ func usageText(linux: Bool = linuxBuild) -> String {
                          bw (the default otherwise); platinum (Mac OS 8's look, drawn
 
         """, """
-              --appearance A  bw (the default); platinum (Mac OS 8's look, drawn
+              --appearance A  native (the desktop's window frames, the default in rootless
+                         windows); bw (the default otherwise); platinum (Mac OS 8's look, drawn
 
         """)
     let keysWindow = os("""
@@ -420,7 +421,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
 
         """, """
                     [addressing 24|32|default] [timing fast|accurate|default] [scale 1|2|3|default]
-                    [appearance bw|platinum|THEME|default] [highlight #RRGGBB|default]
+                    [appearance native|bw|platinum|THEME|default] [highlight #RRGGBB|default]
 
         """)
     let setAppleTalk = os("""
@@ -2259,10 +2260,19 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // setting rootless.
     #if os(Linux)
     if !headless && !census && screenshot == nil && printTo == nil && gtkWindowAvailable() {
-        let title = URL(fileURLWithPath: app).lastPathComponent
-        // (--screen-window, as the screen saver's run has it: the screen in a window.)
+        // Rootless, a program's windows have the desktop's frames unless an
+        // appearance is chosen (or a known program has one), as on macOS; on
+        // the whole screen the Window Manager draws them. (--screen-window,
+        // as the screen saver's run has it: the screen in a window.)
         let rootless = (rootlessGiven || (saved.display == "rootless" && !screenWindow)) && !hostFullScreen
-        // Hibernate and the debugger, as macOS's windowed runs have them.
+        if rootless && !appearanceSet && resume == nil {
+            let depth = machine_screen_depth_setting()
+            machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
+            machine_set_screen_depth(depth)
+        }
+        if !rootless { machine_drop_native_frames() }
+        let title = URL(fileURLWithPath: app).lastPathComponent
+        // Hibernate, save points and the debugger, as macOS's windowed runs have them.
         if !isNativeRun {
             hibernateContext = HibernateContext(app: app, args: args, title: title, screen: [bootWidth, bootHeight],
                                                 depth: bootDepth, display: rootless ? "rootless" : "screen")

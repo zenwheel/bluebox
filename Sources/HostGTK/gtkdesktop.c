@@ -99,21 +99,6 @@ void bbshell_reveal(const char *paths)
     g_object_unref(bus);
 }
 
-/* An interim Trash: GIO's, which follows the freedesktop.org Trash
- * specification (the home Trash, or a volume's own .Trash-UID).  The shell
- * calls it only through moveToTrash (ShellTrash.swift). */
-bool bbshell_trash(const char *path, char *err, size_t errlen)
-{
-    GFile *f = g_file_new_for_path(path);
-    GError *e = NULL;
-    bool ok = g_file_trash(f, NULL, &e);
-    if (!ok && err && errlen)
-        g_strlcpy(err, e ? e->message : "it could not be moved to the Trash", errlen);
-    g_clear_error(&e);
-    g_object_unref(f);
-    return ok;
-}
-
 char *bbshell_activation_token(void)
 {
     char *token = bbshell_tray_take_token();

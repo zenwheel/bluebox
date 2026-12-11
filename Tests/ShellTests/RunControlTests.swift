@@ -131,7 +131,7 @@ private final class Heard: @unchecked Sendable {
         #expect(done.trashed && done.failures.isEmpty)
         #expect(asked == [file, sidecarPath(file)])
 
-        let refused = shellTrash(file) { _ in throw TrashError(description: "no Trash here") }
+        let refused = shellTrash(file) { _ in throw HostTrashError("no Trash here") }
         #expect(!refused.trashed)
         #expect(refused.failures.count == 2 && refused.failures[0].contains("no Trash here"))
 

@@ -17,6 +17,8 @@
 // made if need be; its Path is then from the top folder.  The info file is
 // made first and alone (O_EXCL), so two programs trashing at once never
 // take the same name, and the item is renamed into place, never copied.
+// A sidecar ("._NAME") trashed after its file takes its file's name
+// there, so the desktop's Trash keeps the pair together.
 
 import Foundation
 #if canImport(Darwin)
@@ -112,8 +114,16 @@ public struct FreedesktopTrash {
         }
         let record = "[Trash Info]\nPath=\(Self.escape(original))\nDeletionDate=\(Self.date(now))\n"
         let name = (path as NSString).lastPathComponent
-        for n in 1...10_000 {
-            let candidate = Self.name(name, n)
+        // A sidecar ("._NAME") goes under its file's name in the Trash when
+        // its file went there first, so the pair stays a pair.
+        var candidates: [String] = []
+        if name.hasPrefix("._"), name.count > 2 {
+            let dir = (original as NSString).deletingLastPathComponent
+            let file = (dir.isEmpty ? "" : dir + "/") + String(name.dropFirst(2))
+            if let paired = Self.trashedName(of: file, info: info) { candidates.append("._" + paired) }
+        }
+        candidates += (1...10_000).map { Self.name(name, $0) }
+        for candidate in candidates {
             let infoPath = info + "/" + candidate + ".trashinfo"
             let filePath = files + "/" + candidate
             var st = stat()
@@ -138,6 +148,24 @@ public struct FreedesktopTrash {
             return filePath
         }
         throw HostTrashError("the Trash has too many items named \(name)")
+    }
+
+    /// The name in a trash can's info folder of what was at original (its
+    /// Path as written), the latest if several.
+    static func trashedName(of original: String, info: String) -> String? {
+        let want = "Path=" + escape(original)
+        let base = (original as NSString).lastPathComponent
+        var best: (name: String, date: String)?
+        for i in (try? FileManager.default.contentsOfDirectory(atPath: info)) ?? []
+        where i.hasPrefix(base) && i.hasSuffix(".trashinfo") {
+            guard let text = try? String(contentsOfFile: info + "/" + i, encoding: .utf8) else { continue }
+            let lines = text.split(separator: "\n")
+            guard lines.contains(where: { $0 == want }) else { continue }
+            let date = lines.first { $0.hasPrefix("DeletionDate=") }.map(String.init) ?? ""
+            let name = String(i.dropLast(".trashinfo".count))
+            if best == nil || date >= best!.date { best = (name, date) }
+        }
+        return best?.name
     }
 
     /// The n-th name tried for an item: its own, then "Name.2.ext" and on.

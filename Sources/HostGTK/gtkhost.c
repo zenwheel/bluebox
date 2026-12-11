@@ -22,6 +22,7 @@
 
 #include <gtk/gtk.h>
 #include <gtk/gtkunixprint.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -30,6 +31,7 @@
 #include <string.h>
 
 #include "forks.h"
+#include "gamepad.h"
 #include "machine.h"
 
 /* ---- Keys ---- */
@@ -174,6 +176,20 @@ typedef struct {
     GdkTexture *texture;
     /* Over the view while the program is suspended: Resume and Hibernate. */
     GtkWidget *panel, *hibernate;
+    /* Rootless: the desktop's frame (a header bar) rather than the
+     * program's, and the parts the window has (MACHINE_WINDOW_CLOSE, ...). */
+    bool native;
+    uint8_t parts;
+    /* Resized from the desktop (a window with a grow box): the size the
+     * host's window last had (Mac pixels) and since when; a size asked of
+     * the program (RESIZE), and the program's size being put on the host's
+     * window, each with when. */
+    int seen_w, seen_h;
+    gint64 seen_at;
+    int base_w, base_h; /* the host's window's size when it last fitted the program's */
+    int asked_w, asked_h;
+    gint64 asked_at;
+    gint64 applying_at;
 } mac_view;
 
 enum { MAX_MONITORS = 16 };
@@ -184,6 +200,7 @@ static struct {
     GHashTable *windows; /* rootless: the program's windows, by id */
     uint32_t windows_seen;
     uint32_t front;      /* rootless: the program's front window */
+    bool windows_shown;  /* rootless: it has shown a window */
     int scale;
     int sw, sh;          /* the Mac screen */
     uint32_t cursor_seen;
@@ -213,7 +230,8 @@ static struct {
     /* Rootless: the program's menus as each window's menu bar. */
     GMenu *menubar;
     GSimpleActionGroup *actions;
-    GString *menus_shape; /* what the menu bar holds, to see when it must be made again */
+    GString *menus_titles; /* the menu bar's titles, to see when it must be made again */
+    GPtrArray *menus_shown; /* its menus (GMenu), changed in place */
     uint32_t menus_seen;
     bool tracking;
     /* Rootless: what the program draws outside its windows (a pop-up menu). */
@@ -272,6 +290,10 @@ static void bb_screen_measure(GtkWidget *widget, GtkOrientation orientation, int
     *minimum = *natural = n;
     if (v && v->fill) /* the monitor's size, whatever that is */
         *minimum = 1;
+    /* A window the desktop resizes may be made smaller than it is: the
+     * program's GrowWindow limits answer for its size. */
+    else if (v && v->win && gtk_window_get_resizable(GTK_WINDOW(v->win)))
+        *minimum = n < 32 * host.scale ? n : 32 * host.scale;
     *minimum_baseline = *natural_baseline = -1;
 }
 
@@ -481,6 +503,125 @@ static bool host_key(GdkEvent *event)
     return true;
 }
 
+/* ---- Save points ----
+ *
+ * Make Save Point and Restore Save Point, Super-Alt-Ctrl-S and -R (macOS's
+ * Control-Option-Command-S and -R; Super is Control here), and the scripted
+ * steps: once the pointer's button is up (a drag or a menu held would be
+ * let go of for the program), the machine stopped (machine_pause; parked at
+ * a safe point, or after six seconds where it is), then the host's handler
+ * (HostGTK.swift) on this thread, which saves or goes back and lets the
+ * machine go on.  Not while the program waits in an alert or dialog of the
+ * host's: the drain would close it. */
+
+static gint requests_open; /* the program waits in an alert or dialog of the host's */
+static gtkhost_savepoint_fn savepoint_fn;
+static struct {
+    int action;
+    bool busy, paused;
+    gint64 started;
+    int key; /* the ADB code of the key that asked: its release is the host's too */
+} savepoint;
+
+void gtkhost_set_savepoint_handler(gtkhost_savepoint_fn fn) { savepoint_fn = fn; }
+
+static gboolean toast_gone(gpointer data)
+{
+    GtkWidget *p = data;
+    gtk_popover_popdown(GTK_POPOVER(p));
+    gtk_widget_unparent(p);
+    g_object_unref(p);
+    return G_SOURCE_REMOVE;
+}
+
+/* A popover over the front window's view that takes no focus (keys stay
+ * the program's), gone after a moment. */
+static gboolean toast_show(gpointer data)
+{
+    char *text = data;
+    mac_view *front = host.rootless && host.windows ? g_hash_table_lookup(host.windows, GUINT_TO_POINTER(host.front))
+                                                    : &host.screen;
+    if (front && front->view) {
+        GtkWidget *p = gtk_popover_new();
+        gtk_popover_set_autohide(GTK_POPOVER(p), false);
+        gtk_popover_set_has_arrow(GTK_POPOVER(p), false);
+        GtkWidget *label = gtk_label_new(text);
+        gtk_widget_set_margin_top(label, 6);
+        gtk_widget_set_margin_bottom(label, 6);
+        gtk_widget_set_margin_start(label, 12);
+        gtk_widget_set_margin_end(label, 12);
+        gtk_popover_set_child(GTK_POPOVER(p), label);
+        gtk_widget_set_parent(p, front->view);
+        g_object_ref(p);
+        gtk_popover_popup(GTK_POPOVER(p));
+        g_timeout_add(1600, toast_gone, p);
+    }
+    g_free(text);
+    return G_SOURCE_REMOVE;
+}
+
+void gtkhost_toast(const char *text) { g_idle_add(toast_show, g_strdup(text)); }
+
+static gboolean savepoint_poll(gpointer data)
+{
+    (void)data;
+    gint64 now = g_get_monotonic_time();
+    if (!savepoint.paused) {
+        if (host.button_down)
+            return G_SOURCE_CONTINUE;
+        machine_pause(); /* the clock stands still from here */
+        savepoint.paused = true;
+        savepoint.started = now;
+    }
+    bool parked = machine_pause_parked();
+    if (!parked && now - savepoint.started < 6 * G_USEC_PER_SEC)
+        return G_SOURCE_CONTINUE;
+    savepoint.busy = false;
+    if (savepoint_fn)
+        savepoint_fn(savepoint.action, parked);
+    else
+        machine_unpause();
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean savepoint_start(gpointer data)
+{
+    int action = GPOINTER_TO_INT(data);
+    if (savepoint.busy || !savepoint_fn || machine_halted())
+        return G_SOURCE_REMOVE;
+    if (g_atomic_int_get(&requests_open)) {
+        gtkhost_toast(action == MACHINE_SAVEPOINT_SAVE ? "No save point: close the dialog first"
+                                                       : "Not gone back: close the dialog first");
+        return G_SOURCE_REMOVE;
+    }
+    savepoint.busy = true;
+    savepoint.paused = false;
+    savepoint.action = action;
+    g_timeout_add(10, savepoint_poll, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+void gtkhost_savepoint(int action) { g_idle_add(savepoint_start, GINT_TO_POINTER(action)); }
+
+/* Super-Alt-Ctrl-S or -R: the host's (its release too), not the program's. */
+static bool savepoint_key(GdkEvent *event, bool down)
+{
+    int adb = gtkhost_adb_key((int)gdk_key_event_get_keycode(event) - 8);
+    if (!down) {
+        if (!savepoint.key || adb != savepoint.key)
+            return false;
+        savepoint.key = 0;
+        return true;
+    }
+    GdkModifierType need = GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK;
+    if ((gdk_event_get_modifier_state(event) & (need | GDK_SHIFT_MASK)) != need || (adb != 1 && adb != 15))
+        return false; /* S, R */
+    if (savepoint.key != adb)
+        gtkhost_savepoint(adb == 1 ? MACHINE_SAVEPOINT_SAVE : MACHINE_SAVEPOINT_RESTORE);
+    savepoint.key = adb;
+    return true;
+}
+
 /* Every event of a view's window (taken before GTK's own handling, so the
  * menu bar's keys are the program's too). */
 static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
@@ -568,7 +709,7 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
         return true;
     }
     case GDK_KEY_PRESS:
-        if (host_key(event))
+        if (host_key(event) || savepoint_key(event, true))
             return true;
         if (!host.held)
             key_event(event, true);
@@ -578,6 +719,8 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
             host.host_key = 0;
             return true;
         }
+        if (savepoint_key(event, false))
+            return true;
         if (!host.held)
             key_event(event, false);
         return true;
@@ -745,6 +888,7 @@ typedef struct {
 
 static void request_wait(host_request *r, GSourceFunc show)
 {
+    g_atomic_int_inc(&requests_open);
     g_mutex_init(&r->lock);
     g_cond_init(&r->cond);
     /* An idle source, always run by the main loop's thread (invoking could
@@ -756,6 +900,7 @@ static void request_wait(host_request *r, GSourceFunc show)
     g_mutex_unlock(&r->lock);
     g_mutex_clear(&r->lock);
     g_cond_clear(&r->cond);
+    g_atomic_int_dec_and_test(&requests_open);
 }
 
 static void request_done(host_request *r)
@@ -1016,10 +1161,431 @@ static void file_chosen(GObject *source, GAsyncResult *result, gpointer data)
     request_done(r);
 }
 
+/* ---- Standard File with the program's types and items ----
+ *
+ * GtkFileDialog filters only by name and MIME type, which a classic file's
+ * type (in its sidecar) is not, and has no room for the program's own
+ * items.  An open dialog, or any with the program's items, is GTK's file
+ * chooser in a dialog of its own (deprecated in GTK 4.10 for GtkFileDialog,
+ * but still GTK's own chooser): it shows only files of the types asked
+ * for that the program's file filter keeps (as macOS's panel's
+ * ClassicTypeFilter), by a filter of their names made again for each
+ * folder it shows (folders are always shown); the program's items are laid
+ * out under it as in its own dialog, their clicks going to its dialog hook
+ * (machine_file_item_hit), which decides their states; the program's disks
+ * (its mounted volumes) are among the chooser's places, as Standard File's
+ * Desktop showed them. */
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
+typedef struct {
+    host_request *request;
+    GtkWidget *dialog;
+    GtkFileFilter *filter;
+    GFile *folder; /* what the filter was made for */
+    guint poll;
+    bool refreshing;
+    int nitems;
+    int16_t ids[16];
+    GtkWidget *widgets[16];
+    int kinds[16];
+} chooser;
+
+/* Whether the chooser shows a file: of a type asked for, and not hidden by
+ * the program's filter. */
+static bool chooser_shows(const machine_file_request *rq, const char *path)
+{
+    if (rq->ntypes > 0) {
+        uint32_t t = machine_file_type(path);
+        bool found = false;
+        for (int i = 0; i < rq->ntypes && i < 16; i++)
+            found = found || rq->types[i] == t;
+        if (!found)
+            return false;
+    }
+    return !machine_file_filtered(path);
+}
+
+/* A name as a pattern matching only itself. */
+static void add_name(GtkFileFilter *f, const char *name)
+{
+    GString *p = g_string_new(NULL);
+    for (const char *c = name; *c; c++)
+        if (strchr("*?[\\", *c))
+            g_string_append_printf(p, "[%c]", *c);
+        else
+            g_string_append_c(p, *c);
+    gtk_file_filter_add_pattern(f, p->str);
+    g_string_free(p, true);
+}
+
+/* The filter for the folder the chooser shows now. */
+static void chooser_refilter(chooser *c)
+{
+    GFile *folder = gtk_file_chooser_get_current_folder(GTK_FILE_CHOOSER(c->dialog));
+    if (!folder || (c->folder && g_file_equal(folder, c->folder))) {
+        if (folder)
+            g_object_unref(folder);
+        return;
+    }
+    if (c->folder)
+        g_object_unref(c->folder);
+    c->folder = folder;
+    const machine_file_request *rq = c->request->file;
+    GtkFileFilter *f = gtk_file_filter_new();
+    gtk_file_filter_set_name(f, rq->ntypes ? "Files of the kinds it opens" : "Files it opens");
+    gtk_file_filter_add_pattern(f, "/"); /* (no name matches: none found yet) */
+    GFileEnumerator *e = g_file_enumerate_children(folder, G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                                                   G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    GFileInfo *info;
+    while (e && (info = g_file_enumerator_next_file(e, NULL, NULL))) {
+        const char *name = g_file_info_get_name(info);
+        if (g_file_info_get_file_type(info) != G_FILE_TYPE_DIRECTORY && strncmp(name, "._", 2)) {
+            GFile *child = g_file_get_child(folder, name);
+            char *path = g_file_get_path(child);
+            if (path && chooser_shows(rq, path))
+                add_name(f, name);
+            g_free(path);
+            g_object_unref(child);
+        }
+        g_object_unref(info);
+    }
+    if (e)
+        g_object_unref(e);
+    GtkFileFilter *was = c->filter;
+    c->filter = f;
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(c->dialog), f);
+    gtk_file_chooser_set_filter(GTK_FILE_CHOOSER(c->dialog), f);
+    if (was)
+        gtk_file_chooser_remove_filter(GTK_FILE_CHOOSER(c->dialog), was);
+    g_object_unref(f);
+}
+
+static gboolean chooser_tick(gpointer data)
+{
+    chooser *c = data;
+    if (!c->request->file->save && !c->request->file->folders)
+        chooser_refilter(c);
+    return G_SOURCE_CONTINUE;
+}
+
+static void chooser_refresh(chooser *c);
+
+/* The program's answer to an item's click: its states, and Open (Save) or
+ * Cancel if it asked for them. */
+static void chooser_after(chooser *c, int result)
+{
+    chooser_refresh(c);
+    if (result == 1)
+        gtk_dialog_response(GTK_DIALOG(c->dialog), GTK_RESPONSE_ACCEPT);
+    else if (result == 2)
+        gtk_dialog_response(GTK_DIALOG(c->dialog), GTK_RESPONSE_CANCEL);
+}
+
+static int16_t item_of(chooser *c, GtkWidget *w)
+{
+    for (int i = 0; i < c->nitems; i++)
+        if (c->widgets[i] == w)
+            return c->ids[i];
+    return 0;
+}
+
+static void item_clicked(GtkWidget *w, gpointer data)
+{
+    chooser *c = data;
+    if (c->refreshing)
+        return;
+    /* A radio button's click is the one that went on (its group's other
+     * goes off too). */
+    if (GTK_IS_CHECK_BUTTON(w) && g_object_get_data(G_OBJECT(w), "bb-radio") &&
+        !gtk_check_button_get_active(GTK_CHECK_BUTTON(w)))
+        return;
+    chooser_after(c, machine_file_item_hit(item_of(c, w), NULL));
+}
+
+static void item_edited(GtkEntry *e, gpointer data)
+{
+    chooser *c = data;
+    char *text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(e)));
+    chooser_after(c, machine_file_item_hit(item_of(c, GTK_WIDGET(e)), text));
+    g_free(text);
+}
+
+static void item_chosen(GObject *o, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    chooser *c = data;
+    if (c->refreshing)
+        return;
+    guint k = gtk_drop_down_get_selected(GTK_DROP_DOWN(o));
+    chooser_after(c, machine_file_item_choose(item_of(c, GTK_WIDGET(o)), (int)k + 1));
+}
+
+/* A plain ICON (no mask): black and white, its inside found by filling the
+ * clear pixels reachable from the edge, which stay clear. */
+static GdkTexture *icon_texture(const uint8_t *icon)
+{
+    bool on[32 * 32], outside[32 * 32] = {0};
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++)
+            on[y * 32 + x] = icon[y * 4 + x / 8] & (0x80 >> (x % 8));
+    int stack[4096], n = 0;
+    for (int i = 0; i < 32; i++) {
+        stack[n++] = i;
+        stack[n++] = 31 * 32 + i;
+        stack[n++] = i * 32;
+        stack[n++] = i * 32 + 31;
+    }
+    while (n > 0) {
+        int p = stack[--n];
+        if (on[p] || outside[p])
+            continue;
+        outside[p] = true;
+        int x = p % 32, y = p / 32;
+        if (x > 0 && n < 4096)
+            stack[n++] = p - 1;
+        if (x < 31 && n < 4096)
+            stack[n++] = p + 1;
+        if (y > 0 && n < 4096)
+            stack[n++] = p - 32;
+        if (y < 31 && n < 4096)
+            stack[n++] = p + 32;
+    }
+    uint8_t rgba[32 * 32 * 4] = {0};
+    for (int i = 0; i < 32 * 32; i++)
+        if (!outside[i]) {
+            uint8_t v = on[i] ? 0 : 255;
+            rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = v;
+            rgba[i * 4 + 3] = 255;
+        }
+    return rgba_texture(rgba, 32, 32);
+}
+
+/* The program's items laid out as in its own dialog, under the chooser. */
+static GtkWidget *chooser_items(chooser *c, const machine_file_request *rq)
+{
+    int left = INT_MAX, top = INT_MAX;
+    for (int i = 0; i < rq->nitems && i < 16; i++)
+        if (rq->items[i].visible) {
+            left = MIN(left, rq->items[i].rect.left);
+            top = MIN(top, rq->items[i].rect.top);
+        }
+    if (left == INT_MAX)
+        return NULL;
+    GtkWidget *fixed = gtk_fixed_new();
+    gtk_widget_set_margin_start(fixed, 8);
+    gtk_widget_set_margin_top(fixed, 8);
+    gtk_widget_set_margin_bottom(fixed, 8);
+    GtkCheckButton *group = NULL;
+    /* Icons first, so the buttons over them get the clicks. */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < rq->nitems && i < 16; i++) {
+            const machine_file_item *it = &rq->items[i];
+            if ((it->kind == MACHINE_ITEM_ICON) != (pass == 0))
+                continue;
+            GtkWidget *w = NULL;
+            switch (it->kind) {
+            case MACHINE_ITEM_CHECKBOX:
+            case MACHINE_ITEM_RADIO:
+                w = gtk_check_button_new_with_label(it->title);
+                if (it->kind == MACHINE_ITEM_RADIO) {
+                    g_object_set_data(G_OBJECT(w), "bb-radio", GINT_TO_POINTER(1));
+                    if (group)
+                        gtk_check_button_set_group(GTK_CHECK_BUTTON(w), group);
+                    else
+                        group = GTK_CHECK_BUTTON(w);
+                }
+                g_signal_connect(w, "toggled", G_CALLBACK(item_clicked), c);
+                break;
+            case MACHINE_ITEM_BUTTON:
+                w = gtk_button_new_with_label(it->title);
+                g_signal_connect(w, "clicked", G_CALLBACK(item_clicked), c);
+                break;
+            case MACHINE_ITEM_EDIT:
+                w = gtk_entry_new();
+                gtk_editable_set_text(GTK_EDITABLE(w), it->title);
+                g_signal_connect(w, "activate", G_CALLBACK(item_edited), c);
+                break;
+            case MACHINE_ITEM_POPUP: {
+                char **lines = g_strsplit(it->choices, "\n", -1);
+                GtkWidget *menu = gtk_drop_down_new_from_strings((const char *const *)lines);
+                g_strfreev(lines);
+                g_signal_connect(menu, "notify::selected", G_CALLBACK(item_chosen), c);
+                if (it->title[0]) {
+                    w = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                    gtk_box_append(GTK_BOX(w), gtk_label_new(it->title));
+                    gtk_box_append(GTK_BOX(w), menu);
+                    c->ids[c->nitems] = it->item;
+                    c->widgets[c->nitems] = menu;
+                    c->kinds[c->nitems++] = it->kind;
+                    gtk_fixed_put(GTK_FIXED(fixed), w, it->rect.left - left, it->rect.top - top);
+                    continue;
+                }
+                w = menu;
+                break;
+            }
+            case MACHINE_ITEM_ICON: {
+                GdkTexture *t = it->has_icon ? icon_texture(it->icon) : NULL;
+                w = t ? gtk_image_new_from_paintable(GDK_PAINTABLE(t)) : gtk_image_new();
+                gtk_image_set_pixel_size(GTK_IMAGE(w), 32);
+                if (t)
+                    g_object_unref(t);
+                break;
+            }
+            case MACHINE_ITEM_IMAGE:
+                w = gtk_picture_new();
+                gtk_picture_set_can_shrink(GTK_PICTURE(w), false);
+                break;
+            default:
+                w = gtk_label_new(it->title);
+                gtk_label_set_wrap(GTK_LABEL(w), true);
+                gtk_label_set_xalign(GTK_LABEL(w), 0);
+                break;
+            }
+            int width = it->rect.right - it->rect.left;
+            if (width > 0 && it->kind != MACHINE_ITEM_ICON && it->kind != MACHINE_ITEM_IMAGE)
+                gtk_widget_set_size_request(w, width, -1);
+            c->ids[c->nitems] = it->item;
+            c->widgets[c->nitems] = w;
+            c->kinds[c->nitems++] = it->kind;
+            gtk_fixed_put(GTK_FIXED(fixed), w, it->rect.left - left, it->rect.top - top);
+        }
+    return fixed;
+}
+
+/* The states the program's hook left its items in. */
+static void chooser_refresh(chooser *c)
+{
+    machine_file_item items[16];
+    int n = machine_file_items(items, 16);
+    c->refreshing = true;
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < c->nitems; k++) {
+            if (c->ids[k] != items[i].item)
+                continue;
+            GtkWidget *w = c->widgets[k];
+            const machine_file_item *it = &items[i];
+            GtkWidget *shown = c->kinds[k] == MACHINE_ITEM_POPUP && gtk_widget_get_parent(w) &&
+                                       GTK_IS_BOX(gtk_widget_get_parent(w))
+                                   ? gtk_widget_get_parent(w)
+                                   : w;
+            gtk_widget_set_visible(shown, it->visible);
+            gtk_widget_set_sensitive(w, it->enabled);
+            switch (c->kinds[k]) {
+            case MACHINE_ITEM_CHECKBOX:
+            case MACHINE_ITEM_RADIO:
+                gtk_check_button_set_active(GTK_CHECK_BUTTON(w), it->value != 0);
+                if (g_strcmp0(gtk_check_button_get_label(GTK_CHECK_BUTTON(w)), it->title))
+                    gtk_check_button_set_label(GTK_CHECK_BUTTON(w), it->title);
+                break;
+            case MACHINE_ITEM_BUTTON:
+                if (g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)), it->title))
+                    gtk_button_set_label(GTK_BUTTON(w), it->title);
+                break;
+            case MACHINE_ITEM_POPUP:
+                if (it->value >= 1)
+                    gtk_drop_down_set_selected(GTK_DROP_DOWN(w), (guint)(it->value - 1));
+                break;
+            case MACHINE_ITEM_TEXT:
+                gtk_label_set_text(GTK_LABEL(w), it->title);
+                break;
+            case MACHINE_ITEM_IMAGE: {
+                GdkTexture *t = rgba_texture(it->image, it->image_width, it->image_height);
+                gtk_picture_set_paintable(GTK_PICTURE(w), t ? GDK_PAINTABLE(t) : NULL);
+                if (t)
+                    g_object_unref(t);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    c->refreshing = false;
+}
+
+static void chooser_answered(GtkDialog *dialog, int response, gpointer data)
+{
+    chooser *c = data;
+    host_request *r = c->request;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *f = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        if (f) {
+            r->path = g_file_get_path(f);
+            g_object_unref(f);
+        }
+    }
+    g_source_remove(c->poll);
+    g_source_remove(r->idle);
+    if (c->folder)
+        g_object_unref(c->folder);
+    gtk_window_destroy(GTK_WINDOW(dialog));
+    g_free(c);
+    request_done(r);
+}
+
+static void show_chooser(host_request *r)
+{
+    const machine_file_request *rq = r->file;
+    chooser *c = g_new0(chooser, 1);
+    c->request = r;
+    GtkFileChooserAction action = rq->save      ? GTK_FILE_CHOOSER_ACTION_SAVE
+                                  : rq->folders ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
+                                                : GTK_FILE_CHOOSER_ACTION_OPEN;
+    const char *title = rq->prompt[0] ? rq->prompt : rq->save ? "Save" : "Open";
+    c->dialog = gtk_file_chooser_dialog_new(title, host_parent(), action, "_Cancel", GTK_RESPONSE_CANCEL,
+                                            rq->save ? "_Save" : rq->folders ? "_Choose" : "_Open",
+                                            GTK_RESPONSE_ACCEPT, NULL);
+    gtk_window_set_modal(GTK_WINDOW(c->dialog), true);
+    gtk_dialog_set_default_response(GTK_DIALOG(c->dialog), GTK_RESPONSE_ACCEPT);
+    GtkFileChooser *fc = GTK_FILE_CHOOSER(c->dialog);
+    if (rq->directory[0]) {
+        GFile *dir = g_file_new_for_path(rq->directory);
+        gtk_file_chooser_set_current_folder(fc, dir, NULL);
+        g_object_unref(dir);
+    }
+    if (rq->save && rq->default_name[0])
+        gtk_file_chooser_set_current_name(fc, rq->default_name);
+    /* The program's disks among the places. */
+    for (int i = 0; i < machine_volume_count(); i++) {
+        char name[256], root[1024];
+        if (!machine_volume_info(i, name, sizeof name, root, sizeof root) || !root[0])
+            continue;
+        GFile *dir = g_file_new_for_path(root);
+        gtk_file_chooser_add_shortcut_folder(fc, dir, NULL);
+        g_object_unref(dir);
+    }
+    if (!rq->save && !rq->folders)
+        chooser_refilter(c);
+    GtkWidget *items = chooser_items(c, rq);
+    if (items) {
+        gtk_box_append(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(c->dialog))), items);
+        chooser_refresh(c);
+    }
+    g_signal_connect(c->dialog, "response", G_CALLBACK(chooser_answered), c);
+    /* The application's hook gets null events meanwhile; the filter
+     * follows the folder shown. */
+    r->idle = g_timeout_add(500, file_idle, NULL);
+    c->poll = g_timeout_add(150, chooser_tick, c);
+    gtk_window_present(GTK_WINDOW(c->dialog));
+}
+
+G_GNUC_END_IGNORE_DEPRECATIONS
+
 static gboolean show_file(gpointer data)
 {
     host_request *r = data;
     const machine_file_request *rq = r->file;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: file request %s, %d types, %d items\n",
+                rq->save ? "save" : rq->folders ? "folder" : "open", rq->ntypes, rq->nitems);
+    /* Opening a file, or with the program's items: GTK's chooser, filtered
+     * and with them (above).  Saving or choosing a folder without them:
+     * GtkFileDialog (the desktop's own, through its portal where there is
+     * one). */
+    if ((!rq->save && !rq->folders) || rq->nitems > 0) {
+        show_chooser(r);
+        return G_SOURCE_REMOVE;
+    }
     GtkFileDialog *d = gtk_file_dialog_new();
     gtk_file_dialog_set_modal(d, true);
     gtk_file_dialog_set_title(d, rq->prompt[0] ? rq->prompt : rq->save ? "Save" : "Open");
@@ -1035,10 +1601,8 @@ static gboolean show_file(gpointer data)
         if (rq->default_name[0])
             gtk_file_dialog_set_initial_name(d, rq->default_name);
         gtk_file_dialog_save(d, parent, NULL, file_chosen, r);
-    } else if (rq->folders) {
-        gtk_file_dialog_select_folder(d, parent, NULL, file_chosen, r);
     } else {
-        gtk_file_dialog_open(d, parent, NULL, file_chosen, r);
+        gtk_file_dialog_select_folder(d, parent, NULL, file_chosen, r);
     }
     return G_SOURCE_REMOVE;
 }
@@ -1893,28 +2457,246 @@ static void begin_host_move(mac_view *v)
     gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), pointer, 1, host.press_sx, host.press_sy, host.event_time);
 }
 
-static mac_view *rootless_open(const machine_window *mw)
+/* ---- Rootless: the desktop's frames, and resizing from them ----
+ *
+ * With the native appearance the Window Manager leaves document windows'
+ * frames to the host (MACHINE_WINDOW_NATIVE), as on macOS: the host's
+ * window has a header bar with the window's title and the buttons for the
+ * parts it has (close, zoom as maximize), and the header bar's actions
+ * reach the program as the clicks it knows (machine_window_action): it
+ * calls TrackGoAway, TrackBox or GrowWindow and gets the host's answer, so
+ * its own code closes, zooms and sizes the window.
+ *
+ * A window with a grow box, framed by the desktop or by the Window Manager,
+ * can be resized from the desktop (its edges, a tiling window manager, the
+ * keyboard): once the host's window has kept a new size a moment, the
+ * program is asked to grow its window to it, as its grow box would (its
+ * GrowWindow takes the size, within its limits; its SizeWindow and update
+ * events follow), and the host's window then takes the size the program
+ * gave it. */
+
+enum { SETTLE_US = 250000, ANSWER_US = 1500000 };
+
+/* An action from the host's frame, at a point of the window the program
+ * looks for it in (a grow in the grow box), as the macOS host gives it. */
+static void frame_action(mac_view *v, int action, int a, int b)
+{
+    int16_t c[4];
+    if (!machine_window_frame(v->id, c, NULL))
+        return;
+    bool grow = action == MACHINE_ACTION_RESIZE;
+    machine_window_action(v->id, action, a, b, grow ? c[3] - 8 : c[1] + 2, grow ? c[2] - 8 : c[0] + 2);
+}
+
+static void frame_close(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action, (void)parameter;
+    frame_action(data, MACHINE_ACTION_CLOSE, 0, 0);
+}
+
+static void frame_zoom(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action, (void)parameter;
+    frame_action(data, MACHINE_ACTION_ZOOM, 0, 0);
+}
+
+/* A press on the header bar: the program's title bar clicked, which
+ * brings its window to the front (DragWindow, going nowhere); the desktop
+ * moves the host's window, the program's keeps its place. */
+static void frame_pressed(GtkGestureClick *gesture, int n, double x, double y, gpointer data)
+{
+    (void)gesture, (void)n, (void)x, (void)y;
+    mac_view *v = data;
+    int16_t c[4];
+    if (v->id != host.front && machine_window_frame(v->id, c, NULL))
+        machine_window_action(v->id, MACHINE_ACTION_MOVE, c[1], c[0], c[1] + 2, c[0] + 2);
+}
+
+/* The desktop's layout of a header bar's buttons (gtk-decoration-layout)
+ * with only those the window has: maximize for a zoom box, close for a
+ * close box (minimizing is the desktop's own). */
+static char *decoration_layout(uint8_t parts)
+{
+    char *layout = NULL;
+    g_object_get(gtk_settings_get_default(), "gtk-decoration-layout", &layout, NULL);
+    GString *out = g_string_new(NULL);
+    const char *p = layout ? layout : ":minimize,maximize,close";
+    while (*p) {
+        size_t n = strcspn(p, ",:");
+        bool keep = !((n == 8 && !strncmp(p, "maximize", n) && !(parts & MACHINE_WINDOW_ZOOM)) ||
+                      (n == 5 && !strncmp(p, "close", n) && !(parts & MACHINE_WINDOW_CLOSE)));
+        if (keep && n) {
+            if (out->len && out->str[out->len - 1] != ':')
+                g_string_append_c(out, ',');
+            g_string_append_len(out, p, (gssize)n);
+        }
+        p += n;
+        if (*p == ':')
+            g_string_append_c(out, ':');
+        if (*p)
+            p++;
+    }
+    g_free(layout);
+    return g_string_free(out, false);
+}
+
+/* Closing a window of the program's: its close box, if it has one (the
+ * program closes it); otherwise Quit, as the screen's window. */
+static gboolean rootless_close(GtkWindow *window, gpointer data)
+{
+    mac_view *v = data;
+    if ((v->parts & MACHINE_WINDOW_CLOSE) && !host.held) { /* suspended: resumed and asked to quit */
+        frame_action(v, MACHINE_ACTION_CLOSE, 0, 0);
+        return true;
+    }
+    return on_close(window, NULL);
+}
+
+static mac_view *rootless_open(const machine_window *mw, uint8_t parts)
 {
     mac_view *v = g_new0(mac_view, 1);
     v->id = mw->id;
+    v->native = mw->flags & MACHINE_WINDOW_NATIVE;
+    v->parts = parts;
     GtkWidget *win = gtk_window_new();
     char *title = utf8_of(mw->title);
     gtk_window_set_title(GTK_WINDOW(win), title[0] ? title : host.title);
     g_free(title);
-    gtk_window_set_decorated(GTK_WINDOW(win), false);
-    gtk_window_set_resizable(GTK_WINDOW(win), false);
-    gtk_widget_add_css_class(win, "bb-mac");
+    gtk_window_set_resizable(GTK_WINDOW(win), parts & MACHINE_WINDOW_GROW);
+    if (v->native) {
+        /* The header bar's close and maximize are the program's close and
+         * zoom boxes: its "window" actions stand in for the window's own. */
+        GtkWidget *header = gtk_header_bar_new();
+        char *layout = decoration_layout(parts);
+        gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(header), layout);
+        g_free(layout);
+        GSimpleActionGroup *frame = g_simple_action_group_new();
+        GSimpleAction *a = g_simple_action_new("close", NULL);
+        g_signal_connect(a, "activate", G_CALLBACK(frame_close), v);
+        g_action_map_add_action(G_ACTION_MAP(frame), G_ACTION(a));
+        g_object_unref(a);
+        a = g_simple_action_new("toggle-maximized", NULL);
+        g_signal_connect(a, "activate", G_CALLBACK(frame_zoom), v);
+        g_action_map_add_action(G_ACTION_MAP(frame), G_ACTION(a));
+        g_object_unref(a);
+        gtk_widget_insert_action_group(header, "window", G_ACTION_GROUP(frame));
+        g_object_unref(frame);
+        GtkGesture *click = gtk_gesture_click_new();
+        gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
+        g_signal_connect(click, "pressed", G_CALLBACK(frame_pressed), v);
+        gtk_widget_add_controller(header, GTK_EVENT_CONTROLLER(click));
+        gtk_window_set_titlebar(GTK_WINDOW(win), header);
+        gtk_widget_add_css_class(win, "bb-native");
+    } else {
+        gtk_window_set_decorated(GTK_WINDOW(win), false);
+        gtk_widget_add_css_class(win, "bb-mac");
+    }
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     v->bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(host.menubar));
     gtk_box_append(GTK_BOX(box), v->bar);
     v->view = bb_screen_new(v);
-    gtk_box_append(GTK_BOX(box), with_panel(v));
+    GtkWidget *child = with_panel(v);
+    gtk_widget_set_halign(child, GTK_ALIGN_START);
+    gtk_widget_set_valign(child, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(box), child);
     gtk_window_set_child(GTK_WINDOW(win), box);
     gtk_widget_insert_action_group(win, "mac", G_ACTION_GROUP(host.actions));
     view_window(v, win);
-    g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+    g_signal_connect(win, "close-request", G_CALLBACK(rootless_close), v);
     view_held(v);
     return v;
+}
+
+/* The room the host's window gives its view, in Mac pixels (the view is
+ * as big as the window lets it be, less the menu bar and header bar). */
+static void view_room(mac_view *v, int *w, int *h)
+{
+    GtkWidget *box = gtk_widget_get_parent(v->view);
+    int bw = gtk_widget_get_width(box), bh = gtk_widget_get_height(box) - gtk_widget_get_height(v->bar);
+    *w = bw / host.scale;
+    *h = bh / host.scale;
+}
+
+/* The host's window made to fit the program's window as it is now. */
+static void fit_to_program(mac_view *v, gint64 now)
+{
+    int rw, rh;
+    view_room(v, &rw, &rh);
+    if (rw <= 0 || rh <= 0 || gtk_window_is_maximized(GTK_WINDOW(v->win)))
+        return; /* not laid out yet (it takes its size from the view), or the desktop's */
+    /* The default size follows the window's (its frame, menu bar and
+     * header bar beside the view's room): by as much as the view must. */
+    int dw = 0, dh = 0;
+    gtk_window_get_default_size(GTK_WINDOW(v->win), &dw, &dh);
+    if (dw <= 0 || dh <= 0)
+        return;
+    int least = 0; /* the menu bar's width, if the window is narrower */
+    gtk_widget_measure(gtk_widget_get_parent(v->view), GTK_ORIENTATION_HORIZONTAL, -1, &least, NULL, NULL, NULL);
+    int want = v->w * host.scale > least ? v->w * host.scale : least;
+    gtk_window_set_default_size(GTK_WINDOW(v->win), dw + want - rw * host.scale, dh + (v->h - rh) * host.scale);
+    v->applying_at = now;
+}
+
+/* Each frame: a size the desktop gave the host's window, kept a moment,
+ * asked of the program; the program's answer (or none) put back on the
+ * host's window.  The host's window may be wider than the program's (its
+ * menu bar's room): what the desktop changes is asked for, from the size
+ * the host's window had when it last fitted the program's. */
+static void rootless_sizes(mac_view *v, gint64 now)
+{
+    if (!gtk_window_get_resizable(GTK_WINDOW(v->win)) || !gtk_widget_get_mapped(v->win))
+        return;
+    int rw, rh;
+    view_room(v, &rw, &rh);
+    if (rw <= 0 || rh <= 0)
+        return;
+    if (rw != v->seen_w || rh != v->seen_h) {
+        v->seen_w = rw;
+        v->seen_h = rh;
+        v->seen_at = now;
+    }
+    bool settled = now - v->seen_at >= SETTLE_US;
+    if (!v->base_w || v->applying_at) {
+        if (!v->applying_at ? settled
+                            : (settled && now - v->applying_at >= SETTLE_US) || now - v->applying_at > ANSWER_US) {
+            v->applying_at = 0;
+            v->base_w = rw;
+            v->base_h = rh;
+        }
+        return;
+    }
+    if (rw == v->base_w && rh == v->base_h) {
+        v->asked_at = 0;
+        return;
+    }
+    if (v->asked_at) {
+        /* Asked, and no answer: the program keeps the size it has (it
+         * takes no grow after all, or is at its limit). */
+        if (now - v->asked_at > ANSWER_US && settled) {
+            v->asked_at = 0;
+            fit_to_program(v, now);
+            return;
+        }
+        if (rw == v->asked_w && rh == v->asked_h)
+            return;
+    }
+    if (!settled)
+        return;
+    /* The content grows by as much as the host's window did (the frame the
+     * Window Manager draws keeps its size). */
+    int16_t c[4];
+    if (!machine_window_frame(v->id, c, NULL))
+        return;
+    int cw = (c[3] - c[1]) + rw - v->base_w, ch = (c[2] - c[0]) + rh - v->base_h;
+    if (cw < 1 || ch < 1)
+        return;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: window %u resized to %dx%d from %dx%d: content %dx%d asked\n", v->id, rw, rh,
+                v->base_w, v->base_h, cw, ch);
+    v->asked_w = rw;
+    v->asked_h = rh;
+    v->asked_at = now;
+    frame_action(v, MACHINE_ACTION_RESIZE, cw, ch);
 }
 
 static void rootless_windows(void)
@@ -1945,43 +2727,86 @@ static void rootless_windows(void)
             host.release_pending = 0;
         }
     }
-    if (!changed)
+    gint64 now = g_get_monotonic_time();
+    /* No windows (a program whose last document was closed): its menu bar
+     * in a window of its own, so that its menus (New, Open, Quit) can
+     * still be reached, as the Mac's menu bar always can (not while it
+     * starts, before its first window). */
+    if (n)
+        host.windows_shown = true;
+    if (!n && (host.windows_shown || now - host.started > 3 * G_USEC_PER_SEC) &&
+        !g_hash_table_lookup(host.windows, GUINT_TO_POINTER(0))) {
+        machine_window none = {0};
+        mac_view *v = rootless_open(&none, 0);
+        g_hash_table_insert(host.windows, GUINT_TO_POINTER(0), v);
+        gtk_window_present(GTK_WINDOW(v->win));
+        host.front = 0;
+    }
+    if (!changed) {
+        GHashTableIter it;
+        gpointer key, value;
+        g_hash_table_iter_init(&it, host.windows);
+        while (g_hash_table_iter_next(&it, &key, &value))
+            rootless_sizes(value, now);
         return;
+    }
     if (getenv("BLUEBOX_DEBUG_HOST"))
         for (int i = 0; i < n; i++)
-            fprintf(stderr, "gtkhost: window %u (%d,%d)-(%d,%d)%s\n", list[i].id, list[i].left, list[i].top,
-                    list[i].right, list[i].bottom, list[i].active ? " active" : "");
-    /* Gone. */
+            fprintf(stderr, "gtkhost: window %u (%d,%d)-(%d,%d)%s%s\n", list[i].id, list[i].left, list[i].top,
+                    list[i].right, list[i].bottom, list[i].active ? " active" : "",
+                    list[i].flags & MACHINE_WINDOW_NATIVE ? " native" : "");
+    /* Gone, or framed another way now (the whole screen dropped the
+     * desktop's frames). */
     GHashTableIter it;
     gpointer key, value;
     g_hash_table_iter_init(&it, host.windows);
     while (g_hash_table_iter_next(&it, &key, &value)) {
-        bool there = false;
+        bool there = !key && !n; /* the menu bar's own window, while there are none */
         for (int i = 0; i < n; i++)
             if (list[i].id == GPOINTER_TO_UINT(key))
-                there = true;
+                there = ((mac_view *)value)->native == ((list[i].flags & MACHINE_WINDOW_NATIVE) != 0);
         if (!there)
             g_hash_table_iter_remove(&it);
     }
     /* New and changed, back to front so the front one is shown last. */
     for (int i = n - 1; i >= 0; i--) {
         const machine_window *mw = &list[i];
+        int16_t content[4];
+        uint8_t parts = 0;
+        machine_window_frame(mw->id, content, &parts);
         mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(mw->id));
         bool fresh = !v;
         if (fresh) {
-            v = rootless_open(mw);
+            v = rootless_open(mw, parts);
             g_hash_table_insert(host.windows, GUINT_TO_POINTER(mw->id), v);
+        } else {
+            char *title = utf8_of(mw->title);
+            const char *shown = title[0] ? title : host.title;
+            if (g_strcmp0(gtk_window_get_title(GTK_WINDOW(v->win)), shown))
+                gtk_window_set_title(GTK_WINDOW(v->win), shown);
+            g_free(title);
         }
         int w = mw->right - mw->left, h = mw->bottom - mw->top;
+        bool resized = w != v->w || h != v->h;
         view_place(v, mw->left, mw->top, w, h);
         v->shape = g_realloc(v->shape, (size_t)(w > 0 ? w : 1) * (h > 0 ? h : 1));
         if (!machine_window_mask(mw->id, v->shape, w, h))
             memset(v->shape, 1, (size_t)w * h);
         v->force = true;
         view_convert(v);
-        if (fresh)
+        if (fresh) {
             gtk_window_present(GTK_WINDOW(v->win));
+        } else if (resized && gtk_window_get_resizable(GTK_WINDOW(v->win)) &&
+                   !gtk_window_is_maximized(GTK_WINDOW(v->win))) {
+            /* The program sized its window (its answer to a resize, its
+             * zoom box, its own SizeWindow): the host's follows. */
+            v->asked_at = 0;
+            fit_to_program(v, now);
+        }
     }
+    g_hash_table_iter_init(&it, host.windows);
+    while (g_hash_table_iter_next(&it, &key, &value))
+        rootless_sizes(value, now);
     /* The program's front window in front. */
     if (n > 0 && list[0].id != host.front) {
         host.front = list[0].id;
@@ -2065,19 +2890,16 @@ static GSimpleAction *menu_action(int16_t id, int item)
 static GMenu *menu_model(const machine_menu *m, const machine_menu *subs, int nsubs, int depth)
 {
     GMenu *menu = g_menu_new(), *section = g_menu_new();
-    g_string_append_printf(host.menus_shape, "[%d:", m->id);
     for (int i = 0; i < m->nitems && i < 64; i++) {
         const machine_menu_item *it = &m->items[i];
         if (it->separator) {
             g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
             g_object_unref(section);
             section = g_menu_new();
-            g_string_append(host.menus_shape, "-;");
             continue;
         }
         char *text = utf8_of(it->text);
         char *label = it->mark == 0x12 ? g_strdup_printf("✓ %s", text) : g_strdup(text);
-        g_string_append_printf(host.menus_shape, "%s/%d/%d;", label, it->key, it->modifiers);
         if (it->key == 0x1B && depth < 4) { /* hierarchical: the menu whose ID is its mark */
             for (int s = 0; s < nsubs; s++)
                 if (subs[s].id == it->mark) {
@@ -2110,7 +2932,6 @@ static GMenu *menu_model(const machine_menu *m, const machine_menu *subs, int ns
     }
     g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
     g_object_unref(section);
-    g_string_append(host.menus_shape, "]");
     return menu;
 }
 
@@ -2158,6 +2979,88 @@ static bool any_popover_open(GtkWidget *w)
     return false;
 }
 
+/* An item of a menu model as text: its attributes and what it links to
+ * (a submenu's items, a section's), to see whether it changed. */
+static void item_text(GMenuModel *m, int i, GString *out)
+{
+    GMenuAttributeIter *ai = g_menu_model_iterate_item_attributes(m, i);
+    const char *name;
+    GVariant *value;
+    while (g_menu_attribute_iter_get_next(ai, &name, &value)) {
+        char *text = g_variant_print(value, false);
+        g_string_append_printf(out, "%s=%s,", name, text);
+        g_free(text);
+        g_variant_unref(value);
+    }
+    g_object_unref(ai);
+    GMenuLinkIter *li = g_menu_model_iterate_item_links(m, i);
+    GMenuModel *link;
+    while (g_menu_link_iter_get_next(li, &name, &link)) {
+        g_string_append_printf(out, "<%s:", name);
+        for (int k = 0; k < g_menu_model_get_n_items(link); k++) {
+            item_text(link, k, out);
+            g_string_append_c(out, ';');
+        }
+        g_string_append_c(out, '>');
+        g_object_unref(link);
+    }
+    g_object_unref(li);
+}
+
+static bool item_same(GMenuModel *a, int i, GMenuModel *b, int k)
+{
+    GString *x = g_string_new(NULL), *y = g_string_new(NULL);
+    item_text(a, i, x);
+    item_text(b, k, y);
+    bool same = g_string_equal(x, y);
+    g_string_free(x, true);
+    g_string_free(y, true);
+    return same;
+}
+
+/* A menu shown (its items in sections) made what fresh is, in place: only
+ * the items that changed are put in again, so a menu that is open stays
+ * open and shows the program's new text, marks and keys at once.  How many
+ * items (or sections) were put in again. */
+static int menu_update(GMenu *shown, GMenuModel *fresh)
+{
+    int changed = 0;
+    int n = g_menu_model_get_n_items(G_MENU_MODEL(shown)), m = g_menu_model_get_n_items(fresh);
+    for (int k = 0; k < m || k < n; k++) {
+        if (k >= m) {
+            g_menu_remove(shown, m);
+            changed++;
+            continue;
+        }
+        GMenuModel *had = k < n ? g_menu_model_get_item_link(G_MENU_MODEL(shown), k, G_MENU_LINK_SECTION) : NULL;
+        GMenuModel *has = g_menu_model_get_item_link(fresh, k, G_MENU_LINK_SECTION);
+        if (had && has && G_IS_MENU(had) && g_menu_model_get_n_items(had) == g_menu_model_get_n_items(has)) {
+            /* The same items: each that changed in again. */
+            for (int i = 0; i < g_menu_model_get_n_items(has); i++)
+                if (!item_same(had, i, has, i)) {
+                    GMenuItem *item = g_menu_item_new_from_model(has, i);
+                    g_menu_remove(G_MENU(had), i);
+                    g_menu_insert_item(G_MENU(had), i, item);
+                    g_object_unref(item);
+                    changed++;
+                }
+        } else if (!had || !has || !item_same(G_MENU_MODEL(shown), k, fresh, k)) {
+            /* Items added or taken away: the section in again. */
+            GMenuItem *item = g_menu_item_new_from_model(fresh, k);
+            if (k < n)
+                g_menu_remove(shown, k);
+            g_menu_insert_item(shown, k, item);
+            g_object_unref(item);
+            changed++;
+        }
+        if (had)
+            g_object_unref(had);
+        if (has)
+            g_object_unref(has);
+    }
+    return changed;
+}
+
 static void menus_sync(bool now)
 {
     uint32_t version = machine_menus_version();
@@ -2166,37 +3069,46 @@ static void menus_sync(bool now)
     host.menus_seen = version;
     static machine_menu menus[32], subs[32];
     int n = machine_menus(menus, 32), nsubs = machine_submenus(subs, 32);
-    GString *was = host.menus_shape;
-    host.menus_shape = g_string_new(NULL);
+    GString *titles = g_string_new(NULL);
+    GPtrArray *fresh = g_ptr_array_new_with_free_func(g_object_unref);
     GMenu *bar = g_menu_new();
     for (int j = 0; j < n; j++) {
         char *title = utf8_of(menus[j].title);
         /* The Apple menu, titled with the program's name. */
         const char *label = j == 0 && (!title[0] || (unsigned char)menus[j].title[0] == 0x14) ? host.title : title;
-        g_string_append_printf(host.menus_shape, "{%s}", label);
+        g_string_append_printf(titles, "{%s}", label);
         GMenu *m = menu_model(&menus[j], subs, nsubs, 0);
         g_menu_append_submenu(bar, label, G_MENU_MODEL(m));
-        g_object_unref(m);
+        g_ptr_array_add(fresh, m);
         g_free(title);
     }
     menus_enable(menus, n, subs, nsubs);
-    bool same = was && g_string_equal(was, host.menus_shape);
-    if (was)
-        g_string_free(was, true);
-    if (same || host.tracking) {
-        /* While a menu is open the menu bar is not made again (that would
-         * close it): only its items' enabling is new.  Looked at again
-         * once it closes. */
-        if (!same)
-            host.menus_seen = version - 1;
-        if (!same && was) {
-            g_string_free(host.menus_shape, true);
-            host.menus_shape = g_string_new(NULL);
-        }
+    if (host.menus_titles && g_string_equal(host.menus_titles, titles)) {
+        /* The same menus: their items changed where they did, an open
+         * menu with them. */
+        for (guint j = 0; j < fresh->len; j++)
+            menu_update(g_ptr_array_index(host.menus_shown, j), g_ptr_array_index(fresh, j));
+        g_string_free(titles, true);
+        g_ptr_array_unref(fresh);
+        g_object_unref(bar);
+        return;
+    }
+    if (host.tracking) {
+        /* Menus added or taken away while one is open: the menu bar is
+         * made again (which closes it) once it closes. */
+        host.menus_seen = version - 1;
+        g_string_free(titles, true);
+        g_ptr_array_unref(fresh);
         g_object_unref(bar);
         return;
     }
     /* Made again: each window's menu bar shows the new one. */
+    if (host.menus_titles)
+        g_string_free(host.menus_titles, true);
+    host.menus_titles = titles;
+    if (host.menus_shown)
+        g_ptr_array_unref(host.menus_shown);
+    host.menus_shown = fresh;
     if (host.menubar)
         g_object_unref(host.menubar);
     host.menubar = bar;
@@ -2207,6 +3119,29 @@ static void menus_sync(bool now)
         mac_view *v = value;
         gtk_popover_menu_bar_set_menu_model(GTK_POPOVER_MENU_BAR(v->bar), G_MENU_MODEL(bar));
     }
+}
+
+int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_menu *now, int nnow)
+{
+    if (!host.actions)
+        host.actions = g_simple_action_group_new();
+    int replaced = 0;
+    bool same = nwas == nnow;
+    for (int j = 0; j < nwas && j < nnow; j++) {
+        GMenu *shown = menu_model(&was[j], NULL, 0, 0), *fresh = menu_model(&now[j], NULL, 0, 0);
+        replaced += menu_update(shown, G_MENU_MODEL(fresh));
+        GString *a = g_string_new(NULL), *b = g_string_new(NULL);
+        for (int k = 0; k < g_menu_model_get_n_items(G_MENU_MODEL(shown)); k++)
+            item_text(G_MENU_MODEL(shown), k, a);
+        for (int k = 0; k < g_menu_model_get_n_items(G_MENU_MODEL(fresh)); k++)
+            item_text(G_MENU_MODEL(fresh), k, b);
+        same = same && g_string_equal(a, b);
+        g_string_free(a, true);
+        g_string_free(b, true);
+        g_object_unref(shown);
+        g_object_unref(fresh);
+    }
+    return same ? replaced : -1;
 }
 
 static gboolean tracking_check(gpointer data)
@@ -2238,8 +3173,7 @@ static void bar_pressed(GtkGestureClick *gesture, int n, double x, double y, gpo
 
 static void rootless_tick_menus(void)
 {
-    if (!host.tracking)
-        menus_sync(false);
+    menus_sync(false);
     /* Every menu bar's presses and popovers watched. */
     GHashTableIter it;
     gpointer key, value;
@@ -2281,6 +3215,7 @@ static gboolean rootless_tick(gpointer data)
         rootless_close_all();
         host.rootless = false;
         machine_set_live_window_drag(false);
+        machine_drop_native_frames(); /* the Window Manager draws them again */
         screen_open();
         return G_SOURCE_REMOVE;
     }
@@ -2360,6 +3295,7 @@ int gtkhost_run(const gtkhost_options *o)
      * popover only its pixels. */
     GtkCssProvider *css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(css, "window.bb-mac { background: none; }"
+                                           "window.bb-native { background-color: white; }"
                                            "window.bb-mac menubar { background-color: @theme_bg_color; }"
                                            ".bb-held { padding: 12px 16px; border-radius: 10px; }"
                                            "popover.bb-transient > contents { padding: 0; margin: 0;"
@@ -2369,6 +3305,8 @@ int gtkhost_run(const gtkhost_options *o)
     g_object_unref(css);
 
     machine_set_clipboard_handler(program_clipboard, NULL);
+    /* Game controllers for InputSprocket, as the macOS host's windows have them. */
+    gtkhost_gamepads_start();
     machine_set_alert_handler(alert_handler, NULL);
     machine_set_file_handler(file_handler, NULL);
     if (host.rootless)
@@ -2433,5 +3371,13 @@ void gtkhost_message(const char *heading, const char *body) { (void)heading, (vo
 void gtkhost_debugger_enable(const char *title) { (void)title; }
 bool gtkhost_debugger_enabled(void) { return false; }
 void gtkhost_debugger_break(void) {}
+int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_menu *now, int nnow)
+{
+    (void)was, (void)nwas, (void)now, (void)nnow;
+    return -1;
+}
+void gtkhost_set_savepoint_handler(gtkhost_savepoint_fn fn) { (void)fn; }
+void gtkhost_savepoint(int action) { (void)action; }
+void gtkhost_toast(const char *text) { (void)text; }
 
 #endif

@@ -145,7 +145,7 @@ final class BrowserFilePromise: NSFilePromiseProvider {
             if folder == BrowserPlaces.trash {
                 browser.perform("move to the Trash", reload: [], select: false) { ops in
                     try sources.map { src in
-                        try ops.moveToTrash(src, trash: HostTrash.move)
+                        try ops.moveToTrash(src, trash: BrowserTrash.move)
                     }
                 }
             } else {

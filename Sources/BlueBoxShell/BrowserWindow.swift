@@ -640,7 +640,7 @@ enum BrowserMode: Int { case icons, list, columns }
                 switch response {
                 case .alertSecondButtonReturn:
                     self.perform("move to the Trash", reload: [], select: false) { ops in
-                        [try ops.moveToTrash(item.path, trash: HostTrash.move)]
+                        [try ops.moveToTrash(item.path, trash: BrowserTrash.move)]
                     }
                 case .alertThirdButtonReturn where fixable:
                     let panel = NSOpenPanel()
@@ -754,7 +754,7 @@ enum BrowserMode: Int { case icons, list, columns }
         }
         perform("move to the Trash", reload: [], select: false) { ops in
             try items.map { item in
-                try ops.moveToTrash(item.path, trash: HostTrash.move)
+                try ops.moveToTrash(item.path, trash: BrowserTrash.move)
             }
         }
     }
@@ -800,7 +800,7 @@ enum BrowserMode: Int { case icons, list, columns }
             var back: [String] = []
             for step in steps {
                 if let old = step.replace {
-                    _ = try ops.moveToTrash(old, trash: HostTrash.move)
+                    _ = try ops.moveToTrash(old, trash: BrowserTrash.move)
                 }
                 back.append(try ops.putBack(step.src, name: step.name))
             }

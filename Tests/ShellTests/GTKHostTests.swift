@@ -6,6 +6,7 @@
 import Foundation
 import HostGTK
 import Testing
+import Toolbox
 
 @Suite struct GTKHost {
     /// Linux's input event codes as the Mac's ADB key codes: letters, digits,
@@ -30,12 +31,188 @@ import Testing
         #expect(gtkhost_adb_key(500) == -1)
     }
 
+    /// A menu as machine_menus gives it: items by text ("-" a separator,
+    /// "Name/K" with Command-K).
+    static func menu(_ id: Int16, _ title: String, _ items: [String]) -> machine_menu {
+        var m = machine_menu()
+        m.id = id
+        m.enabled = true
+        withUnsafeMutableBytes(of: &m.title) { $0.copyBytes(from: Array(title.utf8.prefix(63))) }
+        m.nitems = Int32(items.count)
+        withUnsafeMutableBytes(of: &m.items) { raw in
+            let list = raw.bindMemory(to: machine_menu_item.self)
+            for (i, text) in items.enumerated() {
+                var it = machine_menu_item()
+                it.enabled = true
+                if text == "-" {
+                    it.separator = true
+                } else {
+                    let parts = text.split(separator: "/")
+                    withUnsafeMutableBytes(of: &it.text) { $0.copyBytes(from: Array(parts[0].utf8.prefix(63))) }
+                    if parts.count > 1 { it.key = parts[1].utf8.first! }
+                }
+                list[i] = it
+            }
+        }
+        return m
+    }
+
+    /// Menus changed while one is open are changed in place, item by item
+    /// (an open menu stays open and shows the new text, key or mark); items
+    /// added or taken away put their section in again; either way the menus
+    /// shown are then the new ones.
+    @Test func menusChangeInPlace() {
+        let was = [Self.menu(129, "File", ["New/N", "Open.../O", "-", "Close/W", "Save/S", "-", "Quit/Q"]),
+                   Self.menu(130, "Edit", ["Undo/Z", "-", "Cut/X", "Copy/C", "Paste/V"])]
+        // Close becomes Close All (as with Option held), Undo Redo.
+        let renamed = [Self.menu(129, "File", ["New/N", "Open.../O", "-", "Close All/W", "Save/S", "-", "Quit/Q"]),
+                       Self.menu(130, "Edit", ["Redo/Z", "-", "Cut/X", "Copy/C", "Paste/V"])]
+        #expect(gtkhost_menus_update_count(was, 2, renamed, 2) == 2)
+        // Nothing changed: nothing put in again.
+        #expect(gtkhost_menus_update_count(was, 2, was, 2) == 0)
+        // A Command key changed: that item.
+        let rekeyed = [Self.menu(129, "File", ["New/N", "Open.../O", "-", "Close/K", "Save/S", "-", "Quit/Q"]), was[1]]
+        #expect(gtkhost_menus_update_count(was, 2, rekeyed, 2) == 1)
+        // An item added to the second section: that section again, and
+        // Quit, now the eighth item (its action is the eighth's).
+        let added = [Self.menu(129, "File", ["New/N", "Open.../O", "-", "Close/W", "Save/S", "Save As...", "-", "Quit/Q"]), was[1]]
+        #expect(gtkhost_menus_update_count(was, 2, added, 2) == 2)
+        // A section added at the end, and one taken away.
+        let more = [Self.menu(129, "File", ["New/N", "Open.../O", "-", "Close/W", "Save/S", "-", "Quit/Q", "-", "About"]), was[1]]
+        #expect(gtkhost_menus_update_count(was, 2, more, 2) == 1)
+        #expect(gtkhost_menus_update_count(more, 2, was, 2) == 1)
+    }
+
     /// No display (DISPLAY and WAYLAND_DISPLAY unset, as in the tests'
     /// container): no window, and `bluebox run` stays headless.
     @Test func noDisplayNoWindow() {
         let env = ProcessInfo.processInfo.environment
         guard (env["DISPLAY"] ?? "").isEmpty && (env["WAYLAND_DISPLAY"] ?? "").isEmpty else { return }
         #expect(!gtkhost_available())
+    }
+}
+
+/// Linux's game controllers (Sources/HostGTK/gamepad.c): devices described
+/// as evdev reports them (as `evtest` lists them for each driver) and the
+/// events a pad sends, recorded, as InputSprocket gets them.  The container
+/// has no input devices and no uinput, so the device side (opening
+/// /dev/input/event*, hot-plug) is for a real desktop.
+@Suite struct LinuxGamepads {
+    // linux/input-event-codes.h
+    static let EV_SYN: UInt16 = 0, EV_KEY: UInt16 = 1, EV_ABS: UInt16 = 3
+    static let BTN_SOUTH: UInt16 = 0x130, BTN_EAST: UInt16 = 0x131, BTN_NORTH: UInt16 = 0x133, BTN_WEST: UInt16 = 0x134
+    static let BTN_TL: UInt16 = 0x136, BTN_TR: UInt16 = 0x137, BTN_TL2: UInt16 = 0x138, BTN_TR2: UInt16 = 0x139
+    static let BTN_SELECT: UInt16 = 0x13A, BTN_START: UInt16 = 0x13B, BTN_MODE: UInt16 = 0x13C
+    static let BTN_THUMBL: UInt16 = 0x13D, BTN_THUMBR: UInt16 = 0x13E, BTN_TRIGGER: UInt16 = 0x120
+    static let ABS_X: UInt16 = 0, ABS_Y: UInt16 = 1, ABS_Z: UInt16 = 2, ABS_RX: UInt16 = 3, ABS_RY: UInt16 = 4
+    static let ABS_RZ: UInt16 = 5, ABS_HAT0X: UInt16 = 0x10, ABS_HAT0Y: UInt16 = 0x11
+
+    static let padKeys = [BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_MODE,
+                          BTN_THUMBL, BTN_THUMBR]
+    /// xpad's Xbox 360 pad: sticks ±32767, triggers 0-255 on Z and RZ, the d-pad a hat.
+    static let xboxAxes = [gtkhost_pad_axis(code: ABS_X, minimum: -32768, maximum: 32767, flat: 128),
+                           gtkhost_pad_axis(code: ABS_Y, minimum: -32768, maximum: 32767, flat: 128),
+                           gtkhost_pad_axis(code: ABS_Z, minimum: 0, maximum: 255, flat: 0),
+                           gtkhost_pad_axis(code: ABS_RX, minimum: -32768, maximum: 32767, flat: 128),
+                           gtkhost_pad_axis(code: ABS_RY, minimum: -32768, maximum: 32767, flat: 128),
+                           gtkhost_pad_axis(code: ABS_RZ, minimum: 0, maximum: 255, flat: 0),
+                           gtkhost_pad_axis(code: ABS_HAT0X, minimum: -1, maximum: 1, flat: 0),
+                           gtkhost_pad_axis(code: ABS_HAT0Y, minimum: -1, maximum: 1, flat: 0)]
+
+    static func pad(vendor: UInt16, keys: [UInt16], axes: [gtkhost_pad_axis]) -> OpaquePointer? {
+        gtkhost_pad_new(vendor, "Test Pad", keys, Int32(keys.count), axes, Int32(axes.count))
+    }
+
+    /// Events, then the report's end: the state then.
+    static func send(_ p: OpaquePointer, _ events: [(UInt16, UInt16, Int32)]) -> machine_gamepad {
+        for (t, c, v) in events { _ = gtkhost_pad_event(p, t, c, v) }
+        _ = gtkhost_pad_event(p, EV_SYN, 0, 0)
+        var s = machine_gamepad()
+        gtkhost_pad_state(p, &s)
+        return s
+    }
+
+    static func axis<I: BinaryInteger>(_ s: machine_gamepad, _ i: I) -> Float {
+        withUnsafeBytes(of: s.axes) { $0.load(fromByteOffset: Int(i) * 4, as: Float.self) }
+    }
+
+    @Test func xboxPad() throws {
+        let p = try #require(Self.pad(vendor: 0x045E, keys: Self.padKeys, axes: Self.xboxAxes))
+        defer { gtkhost_pad_free(p) }
+        var s = Self.send(p, [])
+        #expect(s.connected && s.buttons == 0 && Self.axis(s, MACHINE_PAD_LX) == 0 && Self.axis(s, MACHINE_PAD_LT) == 0)
+        // A, then xpad's X button (BTN_X, the code BTN_NORTH has): X.
+        s = Self.send(p, [(Self.EV_KEY, Self.BTN_SOUTH, 1), (Self.EV_KEY, Self.BTN_NORTH, 1)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_A | MACHINE_PAD_X))
+        s = Self.send(p, [(Self.EV_KEY, Self.BTN_SOUTH, 0), (Self.EV_KEY, Self.BTN_NORTH, 0), (Self.EV_KEY, Self.BTN_WEST, 1)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_Y))
+        // Start and Back: Menu and Options; the stick buttons.
+        s = Self.send(p, [(Self.EV_KEY, Self.BTN_WEST, 0), (Self.EV_KEY, Self.BTN_START, 1), (Self.EV_KEY, Self.BTN_SELECT, 1),
+                          (Self.EV_KEY, Self.BTN_THUMBR, 1)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_MENU | MACHINE_PAD_OPTIONS | MACHINE_PAD_R3))
+        // The left stick pushed up and right (evdev's Y grows down), inside the flat area at rest.
+        s = Self.send(p, [(Self.EV_KEY, Self.BTN_START, 0), (Self.EV_KEY, Self.BTN_SELECT, 0), (Self.EV_KEY, Self.BTN_THUMBR, 0),
+                          (Self.EV_ABS, Self.ABS_X, 32767), (Self.EV_ABS, Self.ABS_Y, -32768), (Self.EV_ABS, Self.ABS_RX, 100)])
+        #expect(Self.axis(s, MACHINE_PAD_LX) > 0.99 && Self.axis(s, MACHINE_PAD_LY) > 0.99 && Self.axis(s, MACHINE_PAD_RX) == 0)
+        // The right trigger part way, then past half way (pressed).
+        s = Self.send(p, [(Self.EV_ABS, Self.ABS_RZ, 51)])
+        #expect(abs(Self.axis(s, MACHINE_PAD_RT) - 0.2) < 0.01 && s.buttons & UInt32(MACHINE_PAD_R2) == 0)
+        s = Self.send(p, [(Self.EV_ABS, Self.ABS_RZ, 255)])
+        #expect(Self.axis(s, MACHINE_PAD_RT) == 1 && s.buttons & UInt32(MACHINE_PAD_R2) != 0)
+        // The hat: up and left.
+        s = Self.send(p, [(Self.EV_ABS, Self.ABS_RZ, 0), (Self.EV_ABS, Self.ABS_HAT0X, -1), (Self.EV_ABS, Self.ABS_HAT0Y, -1)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_UP | MACHINE_PAD_LEFT))
+        // A report with nothing new is no change.
+        #expect(!gtkhost_pad_event(p, Self.EV_SYN, 0, 0))
+    }
+
+    /// Sony's drivers report the face buttons by position: square BTN_WEST
+    /// (X), triangle BTN_NORTH (Y).
+    @Test func playStationPad() throws {
+        let p = try #require(Self.pad(vendor: 0x054C, keys: Self.padKeys + [Self.BTN_TL2, Self.BTN_TR2], axes: Self.xboxAxes))
+        defer { gtkhost_pad_free(p) }
+        var s = Self.send(p, [(Self.EV_KEY, Self.BTN_WEST, 1)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_X))
+        s = Self.send(p, [(Self.EV_KEY, Self.BTN_WEST, 0), (Self.EV_KEY, Self.BTN_NORTH, 1), (Self.EV_KEY, Self.BTN_TL2, 1)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_Y | MACHINE_PAD_L2))
+    }
+
+    /// An older PlayStation driver, and many USB pads: the right stick on Z
+    /// and RZ, the triggers on RX and RY only when the stick is there.
+    @Test func rightStickOnZ() throws {
+        let axes = [gtkhost_pad_axis(code: Self.ABS_X, minimum: 0, maximum: 255, flat: 0),
+                    gtkhost_pad_axis(code: Self.ABS_Y, minimum: 0, maximum: 255, flat: 0),
+                    gtkhost_pad_axis(code: Self.ABS_Z, minimum: 0, maximum: 255, flat: 0),
+                    gtkhost_pad_axis(code: Self.ABS_RZ, minimum: 0, maximum: 255, flat: 0)]
+        let p = try #require(Self.pad(vendor: 0x0079, keys: Self.padKeys, axes: axes))
+        defer { gtkhost_pad_free(p) }
+        let s = Self.send(p, [(Self.EV_ABS, Self.ABS_X, 128), (Self.EV_ABS, Self.ABS_Y, 128),
+                              (Self.EV_ABS, Self.ABS_Z, 0), (Self.EV_ABS, Self.ABS_RZ, 255)])
+        #expect(Self.axis(s, MACHINE_PAD_RX) < -0.99 && Self.axis(s, MACHINE_PAD_RY) < -0.99)
+        #expect(Self.axis(s, MACHINE_PAD_LT) == 0 && Self.axis(s, MACHINE_PAD_RT) == 0)
+    }
+
+    /// A joystick: its buttons in order as A, B, X, Y; its stick the left one.
+    @Test func joystick() throws {
+        let keys = (0..<6).map { Self.BTN_TRIGGER + UInt16($0) }
+        let axes = [gtkhost_pad_axis(code: Self.ABS_X, minimum: 0, maximum: 1023, flat: 0),
+                    gtkhost_pad_axis(code: Self.ABS_Y, minimum: 0, maximum: 1023, flat: 0)]
+        let p = try #require(Self.pad(vendor: 0x046D, keys: keys, axes: axes))
+        defer { gtkhost_pad_free(p) }
+        let s = Self.send(p, [(Self.EV_KEY, Self.BTN_TRIGGER, 1), (Self.EV_KEY, Self.BTN_TRIGGER + 3, 1),
+                              (Self.EV_ABS, Self.ABS_X, 0), (Self.EV_ABS, Self.ABS_Y, 1023)])
+        #expect(s.buttons == UInt32(MACHINE_PAD_A | MACHINE_PAD_Y))
+        #expect(Self.axis(s, MACHINE_PAD_LX) < -0.99 && Self.axis(s, MACHINE_PAD_LY) < -0.99)
+    }
+
+    /// Not game controllers: a keyboard, a mouse, a pad's motion sensors
+    /// (axes, no buttons), a touchpad.
+    @Test func othersAreNot() {
+        let keyboard: [UInt16] = [1, 30, 31, 32] // KEY_ESC, KEY_A...
+        #expect(Self.pad(vendor: 1, keys: keyboard, axes: []) == nil)
+        #expect(Self.pad(vendor: 1, keys: [0x110, 0x111], axes: Array(Self.xboxAxes.prefix(2))) == nil)
+        #expect(Self.pad(vendor: 0x054C, keys: [], axes: Array(Self.xboxAxes.prefix(3))) == nil)
+        #expect(Self.pad(vendor: 1, keys: [Self.BTN_SOUTH, 0x110], axes: Array(Self.xboxAxes.prefix(2))) == nil)
     }
 }
 #endif

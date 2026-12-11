@@ -146,11 +146,26 @@ With a display (`DISPLAY` or `WAYLAND_DISPLAY`) `bluebox run` shows the
 program in GTK 4: the classic screen in a window by default, or with
 `--rootless` (or the display setting `rootless`) each of the program's
 windows a window of the desktop's, under a menu bar of the program's
-menus; dragging a window's title bar moves it on the desktop. The keys:
+menus; dragging a window's title bar moves it on the desktop. Rootless,
+document windows have the desktop's own frames (a GTK header bar with the
+window's title, its close box as the close button and its zoom box as
+maximize), as on macOS; `--appearance bw` or `platinum` (or `bluebox set
+<app> appearance bw`) keeps the classic frames instead. A window with a
+grow box is resized from the desktop too (its edges, a tiling window
+manager, the keyboard): the program is asked to grow it as its grow box
+would, within its own limits. A menu the program changes while it is open
+(an item's text, mark or key) shows the change at once, and a program with
+no window left keeps its menu bar in a small window of its own. The keys:
 Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is
-Control. Copied text goes to the desktop's clipboard and back, the
-program's alerts are GTK windows and its Open and Save dialogs GTK's file
-chooser. `gui` runs it in the container on a display of its own (Xvfb with
+Control, so the host's keys below are Super+Alt+Ctrl+S, R and so on.
+Copied text goes to the desktop's clipboard and back, the program's alerts
+are GTK windows and its Open and Save dialogs GTK's file chooser; Open
+shows only the files of the types the program asks for (and that its own
+file filter keeps), and the items a program adds to its dialog are under
+the chooser, as on macOS. Game controllers (Xbox, PlayStation, Switch and
+other USB or Bluetooth pads and joysticks the kernel knows; up to four,
+plugged in at any time) are InputSprocket's, read from
+`/dev/input/event*`. `gui` runs it in the container on a display of its own (Xvfb with
 openbox, or weston with `BLUEBOX_GUI=wayland`), for screenshots
 (`BLUEBOX_X_SHOT`) or a script driving it with xdotool (`BLUEBOX_X_DRIVE`):
 
@@ -680,8 +695,8 @@ bluebox set --list                         # every setting and the values it tak
 ```
 
 On Linux the settings only macOS's host can do are refused, saying why:
-`camera`, `debugger`, `highlight host`, `appletalk bridge:IF`,
-`printer airprint:NAME`, `appearance native` and `scale 1.5`. `bluebox set
+`camera`, `highlight host`, `appletalk bridge:IF`,
+`printer airprint:NAME` and `scale 1.5`. `bluebox set
 --list`, tab completion and the GTK shell's settings window list only
 Linux's. One a macOS home stored (a shared home folder, a copied
 `Settings.json`) is shown as not used and ignored, and `default` still
@@ -835,6 +850,10 @@ a few, in a window, in the whole screen and rootless:
 | Control-Option-Command-S | Make Save Point: save the program where it is and go on, as a game's quick save. Nothing quits or pauses for more than a moment; its sound plays on and its network connections stay open. "Saved" shows over its window. |
 | Control-Option-Command-R | Restore Save Point: go back to the latest save point at once, in the same windows, without asking, as a game's quick load. Its sound and connections are those of the save point's moment (a connection is over, as after resuming), and the notifications it posted after the save point are taken back. "Restored" shows over its window. |
 | Control-Option-Command-D | Break into MacsBug, when the Debug menu is there (see [MacsBug](#macsbug-and-lldb)). |
+
+On Linux, where the Super key is Control, the save point keys are
+Super+Alt+Ctrl+S and Super+Alt+Ctrl+R; "Saved" or "Restored" shows for a
+moment over the program's front window.
 
 ### Suspending, hibernating and save points
 
@@ -2880,11 +2899,11 @@ The things a user might expect that aren't there yet, one line each;
   speech through speech-dispatcher, printing to PDF and CUPS (GTK's
   print dialog as the print panel), OpenGL, QuickDraw 3D and RAVE through EGL, QuickTime's
   JPEG through libjpeg, music (QuickTime's General MIDI and the MIDI
-  Manager) on FluidSynth and the ALSA sequencer, hibernation, `install` (a
-  desktop launcher) and the shell (with hibernation, suspending, its
-  MacsBug, the screen saver in a window and a tray icon; without the
-  export or scripting) and the Blue Box Browser; no game controllers yet, and rootless windows are not
-  resized from the desktop (M12). Snapshots
+  Manager) on FluidSynth and the ALSA sequencer, hibernation and save
+  points, game controllers (evdev), `install` (a desktop launcher) and the
+  shell (with hibernation, suspending, its MacsBug, the screen saver in a
+  window and a tray icon; without export or scripting) and the Blue Box
+  Browser (M12). Snapshots
   don't cross between Linux and macOS. Quick Look previews and thumbnails,
   the screen saver module and Sparkle updates are macOS-only by decision.
 - **Intel Macs:** there is no x86-64 JIT, so 68k and PowerPC code is

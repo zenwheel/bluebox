@@ -128,7 +128,6 @@ bool bbshell_window_visible(void);
  * if it gave one, else one asked of the window system; g_free it, NULL
  * if there is none). */
 void bbshell_reveal(const char *paths);
-bool bbshell_trash(const char *path, char *err, size_t errlen);
 char *bbshell_activation_token(void);
 
 /* The tray icon (gtktray.c): a StatusNotifierItem on the session bus, its

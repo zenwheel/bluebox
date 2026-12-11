@@ -17,7 +17,7 @@ import Testing
     /// fonts' folders are this host's, so macOS's paths when run there.)
     static let macOnly = ["bluebox export ", "bluebox sdef", "bluebox airprint",
                           "make-iconset", "--background", "--standalone", "--screen-window", "--camera", "--script",
-                          "bridge:IF", "airprint:", "avspeech", "appearance native", "native (macOS", "Dock",
+                          "bridge:IF", "airprint:", "avspeech", "native (macOS", "Dock",
                           "macOS", "~/Library", "Application Support/Blue Box/Hibernated"]
 
     @Test func linuxNamesNoMacOnlyCommand() {

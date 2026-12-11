@@ -44,7 +44,7 @@ func writeMacFile(_ path: String, type: String, creator: String = "????", flags:
             bb_free(out)
         }
     }
-    FileManager.default.createFile(atPath: path, contents: Data())
+    _ = FileManager.default.createFile(atPath: path, contents: Data())
     try meta.write(sidecarOf: path)
 }
 

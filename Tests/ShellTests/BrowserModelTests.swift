@@ -2,7 +2,7 @@
 // Linux's GTK one (BrowserListing.swift): what a folder lists, what opening
 // items does, whether a drop moves or copies, the questions a copy asks,
 // the column view's folders, and the freedesktop.org Trash Linux's window
-// moves things to (HostTrash.swift).  All in temporary folders, with a
+// moves things to (HostTrash, BrowserTrash.swift).  All in temporary folders, with a
 // catalog of their own; they run on both systems.
 
 import BlueBoxHost
@@ -24,12 +24,14 @@ import Toolbox
             root = FileManager.default.temporaryDirectory.appendingPathComponent("bluebox-browsermodel-\(UUID().uuidString)").path
             disk = root + "/Macintosh HD"
             library = root + "/Library"
-            trash = root + "/Trash"
+            trash = root + "/data/Trash"
             for d in [disk, library] { try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true) }
             ops = ClassicFileOps(disk: disk)
         }
 
-        func moveToTrash(_ url: URL) throws -> URL { try HostTrash.move(url, root: trash) }
+        func moveToTrash(_ url: URL) throws -> URL {
+            URL(fileURLWithPath: try FreedesktopTrash(dataHome: root + "/data").trash(url.path))
+        }
 
         func cleanUp() {
             catalog_close()
@@ -188,11 +190,11 @@ import Toolbox
         #expect(back == first)
         let restored = try #require(ClassicMeta.read(first))
         #expect(restored.resourceFork == meta.resourceFork && restored.commentText == "A comment")
-        HostTrash.tidy(root: p.trash)
+        BrowserTrash.tidy(root: p.trash)
         #expect(!FileManager.default.fileExists(atPath: p.trash + "/info/My Note.trashinfo"))
         #expect(FileManager.default.fileExists(atPath: p.trash + "/info/My Note.2.trashinfo"))
         #expect(try p.ops.emptyTrash(p.trash + "/files") == 1)
-        HostTrash.tidy(root: p.trash)
+        BrowserTrash.tidy(root: p.trash)
         #expect(directoryEntries(p.trash + "/files").map(\.name) == [])
         #expect(directoryEntries(p.trash + "/info").map(\.name) == [])
         // Names with extensions number before them, as file managers do.
@@ -233,7 +235,7 @@ import Toolbox
         try Data("x".utf8).write(to: URL(fileURLWithPath: p.library + "/a.txt"))
         let kind = BrowserListing.item(p.library + "/a.txt")?.kind ?? ""
         #expect(!kind.isEmpty)
-        #expect(BrowserPlaces.trash == HostTrash.root + "/files")
+        #expect(BrowserPlaces.trash == BrowserTrash.root + "/files")
     }
     #endif
 }

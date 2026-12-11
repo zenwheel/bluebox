@@ -397,6 +397,24 @@ uint8_t wm_window_flags(gaddr w)
     return f;
 }
 
+/* The parts a window's frame has, whoever draws it (MACHINE_WINDOW_CLOSE,
+ * _ZOOM and _GROW; none for a program's own definition, whose parts only
+ * it knows): for a host that resizes a window from its own frame. */
+uint8_t wm_window_parts(gaddr w)
+{
+    if (our_wdef(w) != 0)
+        return 0;
+    int var = varcode(w);
+    uint8_t f = 0;
+    if (WindowRecord_goAwayFlag(w))
+        f |= MACHINE_WINDOW_CLOSE;
+    if (has_zoom(var))
+        f |= MACHINE_WINDOW_ZOOM;
+    if (has_grow(var))
+        f |= MACHINE_WINDOW_GROW;
+    return f;
+}
+
 static void title_rect(qrect c, qrect *t) { *t = (qrect){ (int16_t)(c.top - TITLE_HEIGHT), c.left, (int16_t)(c.top - 1), c.right }; }
 
 /* A collapsed document window: no content, the title bar's bottom edge

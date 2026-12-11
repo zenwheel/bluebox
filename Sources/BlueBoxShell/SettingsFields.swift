@@ -169,8 +169,7 @@ struct SettingsFormModel {
                 [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? (linux || (settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))",
                                value: nil),
                  SettingChoice(label: "Black and white", value: "bw")]
-                    + (linux && settings.appearance != "native" ? []
-                        : [SettingChoice(label: hostFramesName + (linux ? " (macOS only: not used here)" : ""), value: "native")])
+                    + [SettingChoice(label: hostFramesName, value: "native")]
                     + [SettingChoice(label: "Platinum", value: "platinum")]
                     + themes.map { SettingChoice(label: "Theme: \($0)", value: $0) }),
                 get: { $0.appearance }, set: { $0.appearance = $1 }),
