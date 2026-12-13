@@ -31,6 +31,20 @@ import Toolbox
         #expect(gtkhost_adb_key(500) == -1)
     }
 
+    /// What the host tells the machine of its windows, as macOS's does: in
+    /// front, all of the host; shown behind another application's, half;
+    /// none shown (minimized, suspended), a tenth.  Rootless and active, the
+    /// program is in front with no window shown (its menu bar is).
+    @Test func visibilityAsMacOSTellsIt() {
+        #expect(gtkhost_visibility(true, true, false) == 0)
+        #expect(gtkhost_visibility(true, false, false) == 1)
+        #expect(gtkhost_visibility(false, false, false) == 2)
+        #expect(gtkhost_visibility(false, true, false) == 2) // minimized, still focused
+        #expect(gtkhost_visibility(false, true, true) == 0)
+        #expect(gtkhost_visibility(false, false, true) == 2)
+        #expect(gtkhost_visibility(true, false, true) == 1)
+    }
+
     /// A menu as machine_menus gives it: items by text ("-" a separator,
     /// "Name/K" with Command-K).
     static func menu(_ id: Int16, _ title: String, _ items: [String]) -> machine_menu {

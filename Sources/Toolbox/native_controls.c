@@ -22,6 +22,7 @@ void machine_set_control_renderer(machine_control_fn fn, void *ctx)
 }
 
 static bool native_on(void) { return g_appearance == MACHINE_APPEARANCE_NATIVE && control_fn; }
+bool native_controls_on(void) { return native_on(); }
 
 /* Render a request and show it at r in the current port, through its clip. */
 static bool show(machine_control_request *rq, qrect r)
@@ -35,16 +36,19 @@ static bool show(machine_control_request *rq, qrect r)
         bb_free(rgba);
         return false;
     }
+    /* What is behind the control is the port's background, as a classic
+     * control erases to (a grey dialog's, a tab pane's): the image goes
+     * over that where it is clear or partly so, not over white, and an
+     * image drawn again doesn't darken its own translucent shades. */
+    gaddr er = mm_scratch_ptr(8, false);
+    qrect_put(er, r);
+    tb_EraseRect(er);
+    tb_DisposePtr(er);
     gaddr port = qd_port();
     pixdst d = qd_port_pixels(port);
     hrgn clip;
     hrgn_init(&clip);
     qd_port_clip(port, &clip);
-    uint32_t white;
-    {
-        static const uint16_t w[3] = { 0xFFFF, 0xFFFF, 0xFFFF };
-        white = qd_rgb_px(d.depth, d.ctab, w);
-    }
     for (int y = 0; y < rq->height; y++) {
         int ty = r.top + y, n;
         const int16_t *xs = hrgn_row(&clip, ty, &n);
@@ -61,13 +65,17 @@ static bool show(machine_control_request *rq, qrect r)
             if (!in || tx < d.bounds.left || tx >= d.bounds.right || ty < d.bounds.top || ty >= d.bounds.bottom)
                 continue;
             const uint8_t *p = rgba + ((size_t)y * (size_t)rq->width + (size_t)x) * 4;
-            /* Composite over white (premultiplied alpha). */
             int a = p[3];
-            uint16_t c[3];
+            if (!a)
+                continue; /* clear: the background shows */
+            int col = tx - d.bounds.left, row = ty - d.bounds.top;
+            uint16_t c[3], under[3] = { 0, 0, 0 };
+            if (a < 255)
+                qd_px_rgb(d.depth, d.ctab, get_px(&d, col, row), under);
+            /* Over what is there (premultiplied alpha). */
             for (int i = 0; i < 3; i++)
-                c[i] = (uint16_t)((p[i] + (255 - a)) * 0x101);
-            uint32_t v = a ? qd_rgb_px(d.depth, d.ctab, c) : white;
-            put_px(&d, tx - d.bounds.left, ty - d.bounds.top, v);
+                c[i] = (uint16_t)(p[i] * 0x101 + (uint32_t)under[i] * (uint32_t)(255 - a) / 255);
+            put_px(&d, col, row, qd_rgb_px(d.depth, d.ctab, c));
         }
     }
     hrgn_free(&clip);

@@ -787,9 +787,13 @@ static void ctl_colors_begin(gaddr ch, ctl_colors *s)
     for (int k = 0; k < 3; k++)
         wr16(c + (uint32_t)k * 2, frame[k]);
     tb_RGBForeColor(c);
-    for (int k = 0; k < 3; k++)
-        wr16(c + (uint32_t)k * 2, body[k]);
-    tb_RGBBackColor(c);
+    /* The host's controls are drawn on the window's background, as Mac OS
+     * 8's are, not in a white body: a grey dialog shows grey round them. */
+    if (!native_controls_on()) {
+        for (int k = 0; k < 3; k++)
+            wr16(c + (uint32_t)k * 2, body[k]);
+        tb_RGBBackColor(c);
+    }
     tb_DisposePtr(c);
 }
 

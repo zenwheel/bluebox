@@ -162,7 +162,8 @@ document windows have the desktop's own frames (a GTK header bar with the
 window's title, its close box as the close button and its zoom box as
 maximize) and the program's push buttons, check boxes, radio buttons, scroll
 bars, pop-up menus and text boxes are drawn in the desktop's GTK theme
-(Adwaita's, say, in its light style), as on macOS; `--appearance bw` or
+(Adwaita's, say, in its light style), as on macOS, on the window's own
+background (a grey dialog's or tab pane's grey shows round them); `--appearance bw` or
 `platinum` (or `bluebox set <app> appearance bw`) keeps the classic frames
 and controls instead. A window with a grow box is resized from the desktop
 too (its edges, a tiling window manager, the keyboard): the program is asked to grow
@@ -1034,8 +1035,9 @@ arm64 and x86-64 (for `capstone`).
 A program waiting for an event by spinning is noticed and lets the host
 sleep, a program drawing faster than the display's 60 frames a second
 waits for the next refresh, and a run whose windows are unseen (minimized,
-hidden, covered) uses at most a tenth of the host, behind another
-application's windows half.
+hidden, covered; on Linux minimized, or suspended by a Wayland compositor
+such as GNOME's) uses at most a tenth of the host, behind another
+application's windows half; its clock, sound and timers go on.
 
 ### Headless runs and scripted input
 

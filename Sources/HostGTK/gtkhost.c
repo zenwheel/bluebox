@@ -246,6 +246,7 @@ static struct {
     bool snapped;
     char *clipboard_ours; /* the text last put on the host's clipboard */
     bool suspended, focus_pending;
+    int visibility; /* what was last told machine_set_host_visibility */
     /* Rootless: the program's menus as each window's menu bar. */
     GMenu *menubar;
     GSimpleActionGroup *actions;
@@ -919,6 +920,65 @@ static void on_active(GObject *window, GParamSpec *spec, gpointer data)
         host.focus_pending = true;
         g_timeout_add(50, focus_check, NULL);
     }
+}
+
+/* ---- What the desktop shows of the program ----
+ *
+ * As macOS's host does (noteHostVisibility), the machine is told how much
+ * of it is seen (machine_set_host_visibility): with none of its windows
+ * shown (minimized, or suspended: a Wayland compositor's word for covered
+ * or on another workspace) it uses a tenth of the host, behind another
+ * application's windows half; the clock, sound and the Time Manager go on.
+ * A window unseen isn't converted meanwhile: the rows that changed are
+ * when it shows again. */
+
+static bool window_seen(GtkWidget *w)
+{
+    if (!w || !gtk_widget_get_visible(w) || !gtk_widget_get_mapped(w))
+        return false;
+    GdkSurface *s = gtk_native_get_surface(GTK_NATIVE(w));
+    if (!s || !gdk_surface_get_mapped(s))
+        return false;
+    if (!GDK_IS_TOPLEVEL(s))
+        return true;
+    GdkToplevelState hidden = GDK_TOPLEVEL_STATE_MINIMIZED;
+#if GTK_CHECK_VERSION(4, 12, 0)
+    hidden |= GDK_TOPLEVEL_STATE_SUSPENDED;
+#endif
+    return !(gdk_toplevel_get_state(GDK_TOPLEVEL(s)) & hidden);
+}
+
+int gtkhost_visibility(bool shown, bool active, bool rootless)
+{
+    /* Rootless and in front: its menu bar is up, its first window may be
+     * yet to come. */
+    if (active && rootless)
+        return 0;
+    return shown ? (active ? 0 : 1) : 2;
+}
+
+static gboolean visibility_tick(gpointer data)
+{
+    (void)data;
+    if (machine_halted()) {
+        host.done = true; /* the frame clock of a minimized window has stopped */
+        g_main_context_wakeup(NULL);
+        return G_SOURCE_REMOVE;
+    }
+    bool shown = false, active = false;
+    GListModel *tops = gtk_window_get_toplevels();
+    for (guint i = 0; i < g_list_model_get_n_items(tops); i++) {
+        GtkWindow *w = g_list_model_get_item(tops, i);
+        active = active || gtk_window_is_active(w);
+        shown = shown || window_seen(GTK_WIDGET(w));
+        g_object_unref(w);
+    }
+    int level = gtkhost_visibility(shown, active, host.rootless);
+    if (level != host.visibility && getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "bluebox: host visibility %d (shown %d, active %d)\n", level, shown, active);
+    host.visibility = level;
+    machine_set_host_visibility(level);
+    return G_SOURCE_CONTINUE;
 }
 
 /* ---- Alerts and Standard File ----
@@ -2850,6 +2910,8 @@ static gboolean screen_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer da
         return G_SOURCE_REMOVE;
     if (!frame_common())
         return G_SOURCE_REMOVE;
+    if (!window_seen(host.screen.win))
+        return G_SOURCE_CONTINUE;
     if (host.fullscreen) { /* each its part, as placed */
         view_convert(&host.screen);
         for (int i = 0; i < host.nmore; i++)
@@ -4060,7 +4122,8 @@ static gboolean rootless_tick(gpointer data)
     rootless_tick_menus();
     if (host.whole) {
         whole_place(host.whole);
-        view_convert(host.whole);
+        if (window_seen(host.whole->win))
+            view_convert(host.whole);
         return G_SOURCE_CONTINUE;
     }
     rootless_windows();
@@ -4068,7 +4131,8 @@ static gboolean rootless_tick(gpointer data)
     gpointer key, value;
     g_hash_table_iter_init(&it, host.windows);
     while (g_hash_table_iter_next(&it, &key, &value))
-        view_convert(value);
+        if (window_seen(((mac_view *)value)->win))
+            view_convert(value);
     rootless_transient();
     return G_SOURCE_CONTINUE;
 }
@@ -4179,6 +4243,7 @@ int gtkhost_run(const gtkhost_options *o)
     else
         screen_open();
 
+    g_timeout_add(100, visibility_tick, NULL);
     pthread_t thread;
     pthread_create(&thread, NULL, machine_thread, NULL);
     while (!host.done)
@@ -4253,6 +4318,12 @@ int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_
 void gtkhost_set_savepoint_handler(gtkhost_savepoint_fn fn) { (void)fn; }
 void gtkhost_savepoint(int action) { (void)action; }
 void gtkhost_toast(const char *text) { (void)text; }
+int gtkhost_visibility(bool shown, bool active, bool rootless)
+{
+    if (active && rootless)
+        return 0;
+    return shown ? (active ? 0 : 1) : 2;
+}
 
 #endif
 

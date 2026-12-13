@@ -1236,6 +1236,49 @@ extension BlueBox {
             #expect(shades.contains { $0 != 0 && $0 != 0xFFFF }, "\(shades)")
             tb_DisposeWindow(w)
         }
+
+        /// GTK's controls on a grey window: grey round them, where they
+        /// showed white boxes (the control's white body erased behind them,
+        /// and the image put over white).
+        @Test(.enabled(if: gtkDisplay)) func theGTKControlsShowAGreyWindowRoundThem() throws {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
+            try #require(gtkcontrols_install(false))
+            defer {
+                machine_set_appearance(Int32(MACHINE_APPEARANCE_BW))
+                machine_set_control_renderer(nil, nil)
+            }
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [60, 100, 260, 400].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            let w = tb_NewCWindow(0, r, 0, 1, 1, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            let grey = tb_NewPtr(6, false, true)
+            for i in 0..<3 { wr16(grey + UInt32(i * 2), 0x8000) }
+            tb_RGBBackColor(grey)
+            let all = tb_NewPtr(8, false, true)
+            for (i, v) in [0, 0, 200, 300].enumerated() { wr16(all + UInt32(i * 2), UInt16(v)) }
+            tb_EraseRect(all)
+            func pixel(_ h: Int16, _ v: Int16) -> [UInt16] {
+                let c = tb_NewPtr(6, false, true)
+                defer { tb_DisposePtr(c) }
+                tb_GetCPixel(h, v, c)
+                return [rd16(c), rd16(c + 2), rd16(c + 4)]
+            }
+            // A check box with no title: its rectangle beyond the indicator.
+            let cr = tb_NewPtr(8, false, true)
+            for (i, v) in [20, 20, 40, 120].enumerated() { wr16(cr + UInt32(i * 2), UInt16(v)) }
+            let check = tb_NewControl(w, cr, 0, 1, 0, 0, 1, 1, 0)
+            tb_Draw1Control(check)
+            #expect(pixel(100, 30).allSatisfy { $0 > 0x7000 && $0 < 0x9000 }, "\(pixel(100, 30))")
+            #expect(pixel(20, 20).allSatisfy { $0 > 0x7000 && $0 < 0x9000 }, "\(pixel(20, 20))")
+            // A push button's corner, outside its rounded bezel.
+            for (i, v) in [100, 20, 120, 90].enumerated() { wr16(cr + UInt32(i * 2), UInt16(v)) }
+            let b = tb_NewControl(w, cr, 0, 1, 0, 0, 1, 0, 0)
+            tb_Draw1Control(b)
+            #expect(pixel(20, 100).allSatisfy { $0 < 0xC000 }, "\(pixel(20, 100))")
+            tb_DisposeWindow(w)
+        }
         #endif
 
         /// A step of the wheel over the window: the mouse-down the program
@@ -1278,6 +1321,64 @@ extension BlueBox {
             let (w, _) = documentWithScrollBar(value: 50)
             #expect(wheelStep(w, down: true) == (21, 21))  // inDownButton
             #expect(wheelStep(w, down: false) == (20, 20)) // inUpButton
+            tb_DisposeWindow(w)
+        }
+
+        /// The host's control image goes over the window's own background
+        /// where it is clear or partly so: a grey dialog shows grey round a
+        /// push button, not a white box (GTK's buttons on Linux), and a
+        /// translucent shade drawn again comes out the same, not darker.
+        @Test func aNativeControlShowsTheBackgroundBehindIt() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
+            defer {
+                machine_set_appearance(Int32(MACHINE_APPEARANCE_BW))
+                machine_set_control_renderer(nil, nil)
+            }
+            // Clear round the edge, then a band of half-opaque black, then
+            // opaque red (premultiplied RGBA).
+            machine_set_control_renderer({ rq, rgba, _ in
+                let w = Int(rq!.pointee.width), h = Int(rq!.pointee.height)
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let edge = min(x, y, w - 1 - x, h - 1 - y)
+                        let p = rgba! + (y * w + x) * 4
+                        if edge < 3 { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0 }
+                        else if edge < 6 { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 128 }
+                        else { p[0] = 255; p[1] = 0; p[2] = 0; p[3] = 255 }
+                    }
+                }
+                return true
+            }, nil)
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [60, 100, 260, 400].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            let w = tb_NewCWindow(0, r, 0, 1, 1, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(w)
+            let grey = tb_NewPtr(6, false, true)
+            for i in 0..<3 { wr16(grey + UInt32(i * 2), 0x8000) }
+            tb_RGBBackColor(grey)
+            let all = tb_NewPtr(8, false, true)
+            for (i, v) in [0, 0, 200, 300].enumerated() { wr16(all + UInt32(i * 2), UInt16(v)) }
+            tb_EraseRect(all)
+            let cr = tb_NewPtr(8, false, true)
+            for (i, v) in [100, 20, 130, 120].enumerated() { wr16(cr + UInt32(i * 2), UInt16(v)) }
+            let b = tb_NewControl(w, cr, 0, 1, 0, 0, 1, 0, 0)
+            func pixel(_ h: Int16, _ v: Int16) -> [UInt16] {
+                let c = tb_NewPtr(6, false, true)
+                defer { tb_DisposePtr(c) }
+                tb_GetCPixel(h, v, c)
+                return [rd16(c), rd16(c + 2), rd16(c + 4)]
+            }
+            tb_Draw1Control(b)
+            let clear = pixel(21, 101), band = pixel(24, 115), solid = pixel(60, 115)
+            #expect(clear.allSatisfy { $0 > 0x7000 && $0 < 0x9000 }, "\(clear)") // the dialog's grey
+            #expect(solid[0] > 0xE000 && solid[1] < 0x2000, "\(solid)")             // the image's red
+            #expect(band.allSatisfy { $0 > 0x3000 && $0 < 0x5000 }, "\(band)")   // half black over grey
+            tb_Draw1Control(b)
+            tb_Draw1Control(b)
+            #expect(pixel(24, 115) == band)
+            #expect(pixel(21, 101) == clear)
             tb_DisposeWindow(w)
         }
 

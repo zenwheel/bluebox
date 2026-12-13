@@ -859,6 +859,7 @@ bool theme_menu_text(int what, bool enabled, uint16_t out[3]);
 bool theme_draw_ring(qrect button, bool active);
 bool theme_draw_progress(qrect r, int32_t min, int32_t max, int32_t value, bool rtl);
 /* Native controls (native_controls.c), drawn by the host. */
+bool native_controls_on(void);
 bool native_draw_button(qrect r, const uint8_t *title, int n, bool pressed, bool disabled);
 bool native_draw_check(qrect box, bool radio, bool on, bool pressed, bool disabled);
 bool native_draw_scrollbar(gaddr ch, qrect r, bool vertical, int hilite, bool enabled, bool active, int value, int min,

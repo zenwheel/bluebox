@@ -132,6 +132,12 @@ void gtkhost_set_savepoint_handler(gtkhost_savepoint_fn fn);
 void gtkhost_savepoint(int action);
 void gtkhost_toast(const char *text);
 
+/* What the host tells machine_set_host_visibility, as macOS's does: 0 with
+ * a window of its own in front (rootless: the program active at all), 1 with
+ * one shown behind another application's, 2 with none shown (minimized,
+ * suspended).  Exposed for the tests. */
+int gtkhost_visibility(bool shown, bool active, bool rootless);
+
 /* The Mac's ADB key code for a Linux input event code (evdev; GDK's and X11's
  * key codes are these plus 8), or -1.  For the tests. */
 int gtkhost_adb_key(int evdev);

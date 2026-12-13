@@ -172,7 +172,7 @@ static qrect tab_pane_of(gaddr ch, ap_ctl *a);
  * boxes had lighter boxes round their titles in the Mega Dialog). */
 static void erase_in(gaddr ch, qrect r)
 {
-    if (g_appearance != MACHINE_APPEARANCE_NATIVE && ap_in_color()) {
+    if (ap_in_color()) {
         ctl_info *ci = ctl_find(ch);
         for (int depth = 0; ci && ci->parent && depth < 16; depth++) {
             ctl_info *pi = ctl_find(ci->parent);
@@ -197,8 +197,7 @@ static void erase_in(gaddr ch, qrect r)
  * background colour being set to it meanwhile. */
 bool ap_pane_background(gaddr w, qrect r, uint16_t saved[3])
 {
-    if (!w || g_appearance == MACHINE_APPEARANCE_NATIVE || !qd_port_is_color(w) || !ap_in_color() ||
-        thme_has_part(300))
+    if (!w || !qd_port_is_color(w) || !ap_in_color() || thme_has_part(300))
         return false;
     for (gaddr x = WindowRecord_controlList(w); x; x = ControlRecord_nextControl(cp(x))) {
         ctl_info *ci = ctl_find(x);
