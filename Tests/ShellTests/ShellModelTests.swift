@@ -61,8 +61,9 @@ import Testing
     }
 
     /// Linux's form (the GTK shell's) has none of macOS's own: no window
-    /// frames, no host selection colour, no scale 1.5, no bridged EtherTalk;
-    /// a macOS home's stored value is shown as not used.
+    /// frames, no scale 1.5, no bridged EtherTalk; a macOS home's stored
+    /// value is shown as not used.  The highlight colour's host is the
+    /// desktop's accent colour there.
     @Test func linuxsFormLeavesOutMacOSsOwn() {
         let f = form(linux: true)
         #expect(choices(field("scale", f)).map(\.value) == [nil, "1.0", "2.0", "3.0"])
@@ -73,15 +74,19 @@ import Testing
         whole.display = "screen"
         #expect(choices(field("appearance", f, whole)).first?.label == "Default (black and white)")
         #expect(choices(field("display", f)).first?.label == "Default (rootless, or the whole screen when wanted)")
-        #expect(choices(field("highlight", f)).map(\.value) == [nil, "custom"])
-        #expect(choices(field("highlight", f)).first?.label == "Default (the Mac's own)")
+        #expect(choices(field("highlight", f)).map(\.value) == [nil, "host", "custom"])
+        #expect(choices(field("highlight", f)).map(\.label)
+            == ["Default (the desktop's accent colour)", "The desktop's accent colour", "Custom"])
+        #expect(field("highlight", f)?.help?.contains("accent colour") == true)
         #expect(!choices(field("appletalk", f)).contains { $0.value?.hasPrefix("bridge:") == true })
         #expect(choices(field("appletalk", form(linux: false))).contains { $0.value == "bridge:eth0" })
         var stored = AppSettings()
         stored.highlight = "host"
         stored.appletalk = "bridge:en0"
         stored.scale = 1.5
-        for id in ["highlight", "appletalk", "scale"] {
+        #expect(field("highlight", f, stored)?.selected(stored).map { choices(field("highlight", f, stored))[$0].label }
+            == "The desktop's accent colour")
+        for id in ["appletalk", "scale"] {
             let c = choices(field(id, f, stored))
             let shown = field(id, f, stored)?.selected(stored).map { c[$0].label } ?? ""
             #expect(shown.contains("macOS only: not used here"), "\(id): \(shown)")
@@ -263,5 +268,62 @@ import Testing
         #expect(!rootless(resumedWhole: true))            // resumed as it was shown
         #expect(rootless(display: "rootless", resumedWhole: true))
         #expect(rootless(given: true, window: true, display: "screen", finder: true, resumedWhole: true))
+    }
+}
+
+/// What the shell says when a run it launched ends badly (Linux's shell
+/// passes on the run's standard error and keeps its last words): the
+/// reason in words, not only "status 1".
+@Suite struct RunEnds {
+    private func output(_ chunks: [String]) -> RunOutput {
+        let o = RunOutput()
+        for c in chunks { o.take(Data(c.utf8)) }
+        return o
+    }
+
+    @Test func aNormalEndSaysNothing() {
+        #expect(runEndedMessage("Finder", status: 0, signalled: false, reason: "stopped: anything") == nil)
+    }
+
+    @Test func aStopIsSaidInWords() {
+        let o = output(["rsrc: 'CODE' 3: corrupt compressed resource ('dcmp' 0)\nsto", "pped: LoadSeg: cannot load CODE 3\n",
+                        "(bluebox:79): Gtk-WARNING **: 06:49:17.369: Unable to acquire session bus\n"])
+        #expect(o.reason == "stopped: LoadSeg: cannot load CODE 3")
+        #expect(runEndedMessage("Finder", status: 1, signalled: false, reason: o.reason)
+            == "Finder stopped: LoadSeg: cannot load CODE 3")
+    }
+
+    @Test func aFailureIsSaidInWords() {
+        let o = output(["sound: no PipeWire server to connect to; the run is silent\n", "bluebox: could not set up guest memory\n",
+                        "libEGL warning: DRI3 error\n"])
+        #expect(runEndedMessage("Finder", status: 1, signalled: false, reason: o.reason)
+            == "Finder could not run: could not set up guest memory")
+        // Anything else it said last, when nothing says why.
+        let other = output(["something went wrong\n"])
+        #expect(runEndedMessage("Tristan", status: 2, signalled: false, reason: other.reason) == "Tristan could not run: something went wrong")
+    }
+
+    @Test func silenceOrASignalIsTheStatus() {
+        #expect(runEndedMessage("Finder", status: 1, signalled: false, reason: nil) == "Finder ended with status 1")
+        #expect(runEndedMessage("Finder", status: 1, signalled: false, reason: output(["libEGL warning: x\n"]).reason)
+            == "Finder ended with status 1")
+        #expect(runEndedMessage("Finder", status: 11, signalled: true, reason: nil) == "Finder crashed (signal 11)")
+    }
+}
+
+/// The highlight colour's host setting from a host's accent colour (the
+/// desktop's on Linux): the accent as it is, the highlight a light tint of
+/// it as macOS makes its selection colour.
+@Suite struct HostAccent {
+    @Test func theHighlightIsALightTint() {
+        // macOS's blue accent, #007AFF, and its selection colour, #B3D7FF.
+        let c = hostAccentColors(0, 122 / 255.0, 1)
+        #expect(c.accent == (0, 0x7A7A, 0xFFFF))
+        #expect(c.hilite.0 >> 8 == 0xB3 && c.hilite.1 >> 8 == 0xD7 && c.hilite.2 == 0xFFFF)
+        let white = hostAccentColors(1, 1, 1), black = hostAccentColors(0, 0, 0)
+        #expect(white.hilite == (0xFFFF, 0xFFFF, 0xFFFF))
+        #expect(black.hilite.0 == 45875 && black.accent == (0, 0, 0))
+        // Out of range clamps.
+        #expect(hostAccentColors(2, -1, 0.5).accent == (0xFFFF, 0, 32768))
     }
 }

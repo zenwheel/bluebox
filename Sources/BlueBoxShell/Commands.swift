@@ -118,9 +118,10 @@ func usage() -> Never {
 }
 
 /// The highlight colour setting: its colour, or with none (or host) in a
-/// window, macOS's selection colour.  (Linux keeps the Mac's own unless a
-/// colour is given.)
+/// window, macOS's selection colour.  (On Linux a GTK window follows the
+/// desktop's accent colour instead: followDesktopAccent, HostGTK.swift.)
 func applyHighlight(_ setting: String?, interactive: Bool) {
+    highlightFollowsHost = setting.flatMap(parseHighlight) == nil
     if let rgb = setting.flatMap(parseHighlight) {
         machine_set_hilite_color(rgb.0, rgb.1, rgb.2)
         return
@@ -128,6 +129,19 @@ func applyHighlight(_ setting: String?, interactive: Bool) {
     #if canImport(AppKit)
     if interactive { MainActor.assumeIsolated { useHostSelectionColor() } }
     #endif
+}
+
+/// Whether the run's highlight colour is the host's (no colour set, or host).
+nonisolated(unsafe) var highlightFollowsHost = true
+
+/// The host's accent colour (each part 0 to 1) as the highlight colour and
+/// the Appearance Manager's accent: the highlight a light tint of it, as
+/// macOS makes its selection colour from its accent (the blue accent's
+/// #B3D7FF is three tenths of it over white).
+func hostAccentColors(_ r: Double, _ g: Double, _ b: Double) -> (hilite: (UInt16, UInt16, UInt16), accent: (UInt16, UInt16, UInt16)) {
+    func word(_ v: Double) -> UInt16 { UInt16((max(0, min(1, v)) * 65535).rounded()) }
+    func tint(_ v: Double) -> UInt16 { word(0.3 * v + 0.7) }
+    return ((tint(r), tint(g), tint(b)), (word(r), word(g), word(b)))
 }
 
 /// The commands only macOS's bluebox has, and why (Linux refuses them).
@@ -436,7 +450,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
 
         """, """
                     [addressing 24|32|default] [timing fast|accurate|default] [scale 1|2|3|default]
-                    [appearance native|bw|platinum|THEME|default] [highlight #RRGGBB|default]
+                    [appearance native|bw|platinum|THEME|default] [highlight host|#RRGGBB|default]
 
         """)
     let setAppleTalk = os("""
@@ -865,7 +879,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
           are Internet Config's preferences, which programs that use it read: bluebox
           set --default http-proxy proxy.example.com:8080 gives every one a web
           proxy; none turns one off for an application.  With no setting given,
-          show them.\(linux ? "  Settings only a Mac's host has (camera, debugger, highlight\n          host, bridged EtherTalk, AirPrint printers, its window frames, scale 1.5) are\n          refused here, and ones a Mac's home stored are not used." : "")
+          show them.\(linux ? "  Settings only a Mac's host has (camera, debugger, bridged\n          EtherTalk, AirPrint printers, its window frames, scale 1.5) are refused here,\n          and ones a Mac's home stored are not used; highlight host is the desktop's\n          accent colour." : "")
       bluebox set --list
           This system's settings, one a line, with the values each takes.
       bluebox compat-matrix [--markdown] [app]
@@ -1969,6 +1983,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     installChooserHost(app: app, keep: !census, network: interactive)
     machine_set_disk(defaultDisk()) // an exported application's own
     guard machine_boot(census) else { fail("could not set up guest memory") }
+    machineBooted = true
     var bootWidth: Int32 = 0, bootHeight: Int32 = 0
     machine_screen_size(&bootWidth, &bootHeight)
     let bootDepth = Int32(machine_screen_depth_setting())
@@ -2310,6 +2325,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
         }
         if !rootless { machine_drop_native_frames() }
         let title = URL(fileURLWithPath: app).lastPathComponent
+        runningApp = app // for reportUnexpectedStop
         // Hibernate, save points and the debugger, as macOS's windowed runs have them.
         if !isNativeRun {
             hibernateContext = HibernateContext(app: app, args: args, title: title, screen: [bootWidth, bootHeight],
@@ -2493,15 +2509,26 @@ nonisolated(unsafe) var runningApp = ""
 /// A windowed run's program stopped: a quit (ExitToShell, main returning)
 /// says nothing; anything else is said in an alert, as a Mac said "… has
 /// unexpectedly quit", and written to ~/Library/Logs/Blue Box/Blue Box.log
-/// with the application, so the reason outlives the window.
-func reportUnexpectedStop() {
+/// with the application, so the reason outlives the window.  On Linux the
+/// alert is GTK's, and the run then ends with status 1, so that the shell
+/// (which shows a run's last line when it ends so) says why.  Whether the
+/// stop was such a one.
+@discardableResult
+func reportUnexpectedStop() -> Bool {
     let reason = String(cString: machine_halt_reason())
     reportOptionHint(app: runningApp) // said even when it quit (a refused depth's alert, then Quit)
-    guard !reason.hasPrefix("ExitToShell") else { return }
+    guard !reason.hasPrefix("ExitToShell") else { return false }
     let name = (runningApp as NSString).lastPathComponent
     let log = runLogPath()
     appendRunLog(app: runningApp, "stopped: \(reason)")
     eprint("stopped: \(reason)\n")
+    #if os(Linux)
+    // Not over a test's run (which asks to quit or snaps by itself).
+    let env = ProcessInfo.processInfo.environment
+    if env["BLUEBOX_GTK_QUIT_AFTER"] == nil && env["BLUEBOX_GTK_SNAP"] == nil {
+        gtkhost_stopped("\(name) has unexpectedly quit.", "\(reason)\n\nThis is noted in \(abbreviatingHome(log)).")
+    }
+    #endif
     #if canImport(AppKit)
     MainActor.assumeIsolated {
         let alert = NSAlert()
@@ -2516,6 +2543,7 @@ func reportUnexpectedStop() {
         }
     }
     #endif
+    return true
 }
 
 /// A run LaunchApplication starts from a headless run that asked for real
@@ -2544,6 +2572,13 @@ func startHeadlessRun(_ path: String, documents: [String]) -> Bool {
     return true
 }
 
+#if os(Linux)
+/// The window system's activation token the run was started with (an
+/// xdg-activation token, an X11 startup ID), kept before GTK takes it out
+/// of the environment, for a depth relaunch (relaunchAtWantedDepth).
+nonisolated(unsafe) var startupActivation: (wayland: String?, x11: String?) = (nil, nil)
+#endif
+
 func relaunchAtWantedDepth() {
     let depth = Int(machine_wanted_depth())
     guard depth > 0, let (app, save) = depthRelaunch, let me = Bundle.main.executablePath else { return }
@@ -2559,6 +2594,13 @@ func relaunchAtWantedDepth() {
           + (save ? " (now its setting)" : "; to keep it: \(optionCommand(app: app, option: "depth", value: String(depth)))"))
     fflush(bb_stdout())
     Registration.current?.end() // entered again by the run it becomes
+    #if os(Linux)
+    // The focus this run was started with, for the window of the run it
+    // becomes (GTK took it out of the environment at its start).
+    for (name, value) in [("XDG_ACTIVATION_TOKEN", startupActivation.wayland), ("DESKTOP_STARTUP_ID", startupActivation.x11)] {
+        if let value { setenv(name, value, 1) }
+    }
+    #endif
     // --depth also keeps the second run from asking again.
     // (bluebox-afterdark, xscreensaver's link to bluebox, says what it is.)
     let hack = (CommandLine.arguments.first.map { ($0 as NSString).lastPathComponent } ?? "") == "bluebox-afterdark"
@@ -3255,6 +3297,10 @@ package func blueboxMain() -> Never {
     if currentExport == nil { migrateDataFolder() }
     // Launch Services once added a process serial number argument.
     exitOnSignals() // a signal ends the run through exit: its temporary files and sockets go
+    #if os(Linux)
+    let env = ProcessInfo.processInfo.environment
+    startupActivation = (env["XDG_ACTIVATION_TOKEN"], env["DESKTOP_STARTUP_ID"])
+    #endif
     let argv = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
     // An exported application opened (bluebox export): the program it carries.
     runExported(argv)

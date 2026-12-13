@@ -363,3 +363,57 @@ func abbreviatingHome(_ path: String) -> String {
     return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     #endif
 }
+
+// MARK: Why a run ended
+
+/// What a run the shell started writes to its standard error, passed on to
+/// the shell's own and its last lines kept, so that a run that ends badly
+/// is explained in words (runEndedMessage) and not only by its status.
+final class RunOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var partial = ""
+    private var said: String? /* the last "bluebox: ..." or "stopped: ..." line */
+    private var last: String? /* the last line of any kind but the toolkit's noise */
+
+    func take(_ data: Data) {
+        let text = String(decoding: data, as: UTF8.self)
+        lock.lock()
+        defer { lock.unlock() }
+        partial += text
+        var lines = partial.components(separatedBy: "\n")
+        partial = lines.removeLast()
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !Self.isNoise(line) else { continue }
+            last = line
+            if line.hasPrefix("bluebox: ") || line.hasPrefix("stopped: ") { said = line }
+        }
+    }
+
+    /// The line that best says why it ended.
+    var reason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return said ?? last
+    }
+
+    /// GTK's, GLib's and Mesa's warnings, which say nothing of the program.
+    static func isNoise(_ line: String) -> Bool {
+        (line.hasPrefix("(") && line.contains("-WARNING **")) || line.hasPrefix("libEGL ") || line.hasPrefix("MESA")
+            || line.hasPrefix("Gtk-") || line.hasPrefix("Gdk-") || line.hasPrefix("GLib-")
+    }
+}
+
+/// What the shell says when a run it started ends: nothing for a normal
+/// end; otherwise its last words (a `fail`'s "bluebox: ..." message or the
+/// machine's "stopped: ..." reason), else its status or signal.
+func runEndedMessage(_ name: String, status: Int32, signalled: Bool, reason: String?) -> String? {
+    guard status != 0 else { return nil }
+    guard var line = reason, !line.isEmpty else {
+        return signalled ? "\(name) crashed (signal \(status))" : "\(name) ended with status \(status)"
+    }
+    if line.hasPrefix("bluebox: ") { line.removeFirst("bluebox: ".count) }
+    if signalled { return "\(name) crashed (signal \(status)): \(line)" }
+    if line.hasPrefix("stopped: ") { return "\(name) stopped: " + line.dropFirst("stopped: ".count) }
+    return "\(name) could not run: \(line)"
+}

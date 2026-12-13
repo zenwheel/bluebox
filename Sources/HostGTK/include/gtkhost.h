@@ -119,6 +119,10 @@ void gtkhost_show_suspended(bool on, bool can_hibernate, const char *why);
 /* An alert over the program's windows (why a request was refused). */
 void gtkhost_message(const char *heading, const char *body);
 
+/* After gtkhost_run, its windows gone: an alert (why the program stopped)
+ * until it is dismissed, as macOS's "has unexpectedly quit". */
+void gtkhost_stopped(const char *heading, const char *body);
+
 /* MacsBug's console (macsbug.c's commands, as macOS's Debugger.swift has
  * it): attached to the machine, its key and the shell's request then
  * work.  gtkhost_debugger_break shows it and stops the machine. */

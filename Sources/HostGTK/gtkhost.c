@@ -2626,6 +2626,28 @@ void gtkhost_message(const char *heading, const char *body)
     g_object_unref(d);
 }
 
+static void stopped_answered(GObject *source, GAsyncResult *result, gpointer data)
+{
+    gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, NULL);
+    *(bool *)data = true;
+}
+
+void gtkhost_stopped(const char *heading, const char *body)
+{
+    if (!gtkhost_available())
+        return;
+    GtkAlertDialog *d = gtk_alert_dialog_new("%s", heading ? heading : "");
+    if (body && *body)
+        gtk_alert_dialog_set_detail(d, body);
+    const char *const ok[] = { "OK", NULL };
+    gtk_alert_dialog_set_buttons(d, ok);
+    bool done = false;
+    gtk_alert_dialog_choose(d, NULL, NULL, stopped_answered, &done);
+    while (!done)
+        g_main_context_iteration(NULL, true);
+    g_object_unref(d);
+}
+
 bool gtkhost_display_size(int *width, int *height)
 {
     if (!gtkhost_available())
@@ -4393,6 +4415,7 @@ void gtkhost_set_ask(gtkhost_ask_fn fn) { (void)fn; }
 void gtkhost_present(const char *token) { (void)token; }
 void gtkhost_show_suspended(bool on, bool can_hibernate, const char *why) { (void)on, (void)can_hibernate, (void)why; }
 void gtkhost_message(const char *heading, const char *body) { (void)heading, (void)body; }
+void gtkhost_stopped(const char *heading, const char *body) { (void)heading, (void)body; }
 void gtkhost_debugger_enable(const char *title) { (void)title; }
 bool gtkhost_debugger_enabled(void) { return false; }
 void gtkhost_debugger_break(void) {}

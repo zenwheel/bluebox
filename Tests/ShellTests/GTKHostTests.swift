@@ -265,4 +265,18 @@ import Toolbox
         #expect(Self.pad(vendor: 1, keys: [Self.BTN_SOUTH, 0x110], axes: Array(Self.xboxAxes.prefix(2))) == nil)
     }
 }
+/// The desktop's accent colour (accent.c): GNOME's names as libadwaita
+/// draws them, for a desktop with GNOME's key and no settings portal.
+@Suite struct DesktopAccent {
+    @Test func gnomesNamesAreLibadwaitasColours() {
+        var rgb = [Double](repeating: 0, count: 3)
+        #expect(accent_named("blue", &rgb))
+        #expect(rgb.map { Int(($0 * 255).rounded()) } == [0x35, 0x84, 0xE4])
+        #expect(accent_named("slate", &rgb))
+        #expect(rgb.map { Int(($0 * 255).rounded()) } == [0x6F, 0x83, 0x96])
+        for name in ["teal", "green", "yellow", "orange", "red", "pink", "purple"] { #expect(accent_named(name, &rgb), "\(name)") }
+        #expect(!accent_named("mauve", &rgb))
+        #expect(!accent_named(nil, &rgb))
+    }
+}
 #endif

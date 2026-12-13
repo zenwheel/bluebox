@@ -54,6 +54,8 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, staysRootless: Boo
     // host's, as runHostWindow has it on macOS.  Left on the instructions'
     // clock, a game timed by Ticks ran hundreds of times too fast.
     machine_attach_host(true)
+    // The highlight colour's host setting (or none): the desktop's accent.
+    if highlightFollowsHost { followDesktopAccent() }
     queueScript(script, start: machine_instruction_count())
     let env = ProcessInfo.processInfo.environment
     let snap = env["BLUEBOX_GTK_SNAP"]
@@ -134,7 +136,31 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, staysRootless: Boo
         }
     }
     screensaverReport() // a screen saver's run: what the module did, as headless
+    // As macOS's host does when the machine stops: a program that asked
+    // for another depth starts again at it (returns only if it didn't;
+    // TRISTAN's "requires 256 colors" alert ended the run unseen), and any
+    // other stop but a quit is said, the run ending with status 1.
+    if status == 0 && machine_halted() {
+        relaunchAtWantedDepth()
+        if reportUnexpectedStop() { exit(1) }
+    }
     exit(status)
+}
+
+/// The desktop's accent colour (GNOME's, through the settings portal) as
+/// the highlight colour and the accent, followed as it changes, as macOS's
+/// host follows its own (useHostSelectionColor).  With none, the Mac's own
+/// lavender stays.
+func followDesktopAccent() {
+    var rgb = [Double](repeating: 0, count: 3)
+    if accent_read(&rgb) { useDesktopAccent(rgb[0], rgb[1], rgb[2]) }
+    accent_follow { r, g, b in useDesktopAccent(r, g, b) }
+}
+
+private func useDesktopAccent(_ r: Double, _ g: Double, _ b: Double) {
+    let c = hostAccentColors(r, g, b)
+    machine_set_hilite_color(c.hilite.0, c.hilite.1, c.hilite.2)
+    machine_set_accent_color(c.accent.0, c.accent.1, c.accent.2)
 }
 
 /// A save point made or gone back to, on GTK's thread with the machine

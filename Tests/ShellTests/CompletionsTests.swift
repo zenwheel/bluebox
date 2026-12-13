@@ -58,7 +58,7 @@ import Testing
     /// leaves them out of set --list; "default" still unsets one a macOS
     /// home stored.  macOS takes them all.
     @Test func linuxRefusesMacOSsOwnSettings() {
-        let macOnly = [("camera", "on"), ("highlight", "host"), ("appletalk", "bridge:eth0"), ("scale", "1.5")]
+        let macOnly = [("camera", "on"), ("appletalk", "bridge:eth0"), ("scale", "1.5")]
         for (name, value) in macOnly {
             var s = AppSettings()
             do {
@@ -73,7 +73,7 @@ import Testing
         }
         // What Linux has of the same settings.
         var s = AppSettings()
-        for (name, value) in [("highlight", "#336699"), ("appletalk", "lan:eth0"), ("printer", "host:Office"),
+        for (name, value) in [("highlight", "#336699"), ("highlight", "host"), ("appletalk", "lan:eth0"), ("printer", "host:Office"),
                               ("printer", "airprint:Office"),
                               ("appearance", "platinum"), ("appearance", "native"), ("debugger", "stop"), ("scale", "2")] {
             #expect(throws: Never.self, "\(name) \(value)") { try applySetting(name, value, to: &s, linux: true) }
@@ -85,7 +85,7 @@ import Testing
         #expect(!list.contains("camera") && !list.contains("bridge:") && list.contains("airprint:NAME")
                 && !list.contains("1.5"))
         #expect(list.contains("native|") && list.contains("\ndebugger menu|stop|off|default"))
-        #expect(list.contains("\nhighlight VALUE|default\n") && list.hasPrefix("depth 1|2|4|8|16|32|default\n"))
+        #expect(list.contains("\nhighlight host|VALUE|default\n") && list.hasPrefix("depth 1|2|4|8|16|32|default\n"))
         let mac = settingListText(linux: false)
         #expect(mac.contains("\ncamera on|off|default") && mac.contains("airprint:NAME") && mac.contains("highlight host|VALUE|default"))
         // A macOS home's stored ones, shown as not used on Linux.
@@ -94,8 +94,9 @@ import Testing
         stored.highlight = "host"
         stored.appletalk = "bridge:en0"
         let summary = stored.summary(linux: true)
-        #expect(!summary.contains("camera") && summary.contains("highlight host (macOS only: not used here)")
+        #expect(!summary.contains("camera") && summary.contains("highlight host,")
                 && summary.contains("appletalk bridge:en0 (macOS only: not used here)"))
+        #expect(AppSettings().summary(linux: true).contains("highlight default (host: the desktop's accent colour)"))
         #expect(stored.summary(linux: false).contains("camera on"))
     }
 }

@@ -188,7 +188,7 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
         ("timing", ["fast", "accurate", "default"]),
         ("scale", linux ? ["1", "2", "3", "default"] : ["1", "1.5", "2", "3", "default"]),
         ("appearance", ["native", "bw", "platinum", "default"]),
-        ("highlight", (linux ? [] : ["host"]) + ["default"]),
+        ("highlight", ["host", "default"]),
         ("keep-snapshots", ["default"]), ("keep-save-points", ["default"]),
         ("appletalk", appleTalkChoices(linux: linux) + ["default"]), ("appletalk-zone", ["default"]),
         ("modem-port", ["default"]), ("printer-port", ["default"]), ("print-folder", ["panel", "default"]),

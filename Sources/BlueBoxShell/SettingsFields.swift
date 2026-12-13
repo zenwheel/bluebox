@@ -65,12 +65,8 @@ struct SettingSection: Identifiable {
 /// The host's words for what it draws: macOS's own, or on Linux the desktop's.
 #if os(Linux)
 let hostFramesName = "Desktop window frames"
-let hostHighlightName = "The desktop's selection colour"
-let hostHighlightInherited = "the desktop's selection colour"
 #else
 let hostFramesName = "macOS window frames"
-let hostHighlightName = "macOS's selection colour"
-let hostHighlightInherited = hostHighlightName
 #endif
 
 /// The settings form for the defaults or for one application: its sections
@@ -194,13 +190,16 @@ struct SettingsFormModel {
                               SettingChoice(label: Self.screenName("display"), value: "display")]
                                  + Self.screenSizes(including: settings.screen).map { SettingChoice(label: Self.screenName($0), value: $0) }),
                          get: { $0.screen }, set: { $0.screen = $1 }),
-            // The highlight colour: the host's selection colour (macOS's), or one of your own.
-            SettingField(id: "highlight", label: "Highlight colour", control: .choice(
-                [SettingChoice(label: "\(inherit) (\(linux && (fallback.highlight ?? "host") == "host" ? "the Mac's own" : Self.highlightName(fallback.highlight ?? "host")))",
-                               value: nil)]
-                    + (linux && settings.highlight != "host" ? []
-                        : [SettingChoice(label: hostHighlightName + (linux ? " (macOS only: not used here)" : ""), value: "host")])
-                    + [SettingChoice(label: "Custom", value: "custom")]
+            // The highlight colour: the host's (macOS's selection colour, the
+            // desktop's accent colour on Linux), or one of your own.
+            SettingField(id: "highlight", label: "Highlight colour",
+                         help: linux ? "The desktop's accent colour (GNOME's Appearance settings, through the settings "
+                             + "portal), lightened as a selection is, and followed as it changes; Mac OS's own lavender "
+                             + "where the desktop has none." : nil,
+                         control: .choice(
+                [SettingChoice(label: "\(inherit) (\(Self.highlightName(fallback.highlight ?? "host", linux: linux)))", value: nil),
+                 SettingChoice(label: Self.hostHighlight(linux: linux), value: "host"),
+                 SettingChoice(label: "Custom", value: "custom")]
             ), get: { s in s.highlight.map { $0 == "host" ? "host" : "custom" } }, set: { s, v in
                 switch v {
                 case nil: s.highlight = nil
@@ -560,7 +559,15 @@ struct SettingsFormModel {
         default: return "Theme: \(a)"
         }
     }
-    static func highlightName(_ h: String) -> String { h == "host" ? hostHighlightInherited : h }
+    static func highlightName(_ h: String, linux: Bool = linuxBuild) -> String {
+        guard h == "host" else { return h }
+        let name = hostHighlight(linux: linux)
+        return name.prefix(1).lowercased() + name.dropFirst()
+    }
+    /// The highlight colour's host setting, in words: on Linux the desktop's accent colour.
+    static func hostHighlight(linux: Bool = linuxBuild) -> String {
+        linux ? "The desktop's accent colour" : "macOS's selection colour"
+    }
 
     static func depthName(_ d: Int) -> String {
         switch d {

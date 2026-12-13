@@ -1,4 +1,5 @@
 import Foundation
+import Toolbox
 
 /// The host's temporary files and folders.  Everything made here is removed
 /// when the process ends: at a normal exit, through `fail` (which calls
@@ -52,26 +53,31 @@ enum HostTemp {
 }
 
 nonisolated(unsafe) private var signalsTaken = false
-nonisolated(unsafe) private var signalSources: [DispatchSourceSignal] = []
+
+/// Set once the run's machine is booted: a signal then holds it still
+/// before the exit (exitForSignal).
+nonisolated(unsafe) var machineBooted = false
 
 /// SIGINT, SIGTERM and SIGHUP end the process through exit, so its atexit
-/// work (temporary files, the run's socket and folder) is done.  exit is
-/// not safe in a signal handler (it may stop in a lock the interrupted
-/// thread holds), so the handler only starts the backstop, and the exit
-/// is made on a queue of its own, which a dispatch source wakes for the
-/// signal whatever the main and emulator threads are doing.  The backstop
-/// (SIGALRM's default) ends the process if that exit hasn't in three
-/// seconds.  The handler is a real one, not SIG_IGN, so a program the run
-/// starts gets the signals' defaults back.
+/// work (temporary files, the run's socket and folder, a recording's WAV
+/// file, the JIT's cache) is done.  Nothing but a note down a pipe and the
+/// backstop happens in the handler (hostsignals.c), as nothing else is
+/// safe there; the exit is made on the signals' own thread, whatever the
+/// main and emulator threads are doing.  The backstop (SIGALRM's default)
+/// ends the process if that exit hasn't in three seconds.
 func exitOnSignals() {
     if signalsTaken { return }
     signalsTaken = true
-    let queue = DispatchQueue(label: "bluebox.signals")
-    for sig in [SIGINT, SIGTERM, SIGHUP] {
-        signal(sig) { _ in alarm(3) } // (alarm is safe in a handler)
-        let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
-        source.setEventHandler { exit(128 + sig) }
-        source.resume()
-        signalSources.append(source)
+    _ = hostsignals_install { sig in exitForSignal(sig) }
+}
+
+/// On the signals' thread: a run's machine held still at a safe point, as
+/// Suspend holds it (for a second at most), so that the atexit work isn't
+/// done under the emulator's feet; then the exit.
+private func exitForSignal(_ sig: Int32) -> Never {
+    if machineBooted && !machine_halted() {
+        machine_pause()
+        for _ in 0..<100 where !machine_pause_parked() && !machine_halted() { usleep(10_000) }
     }
+    exit(128 + sig)
 }

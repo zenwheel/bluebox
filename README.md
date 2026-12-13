@@ -517,6 +517,16 @@ bluebox run "Prince of Persia" --depth 8
 
 `run` also accepts an archive directly; it imports it first.
 
+Blue Box comes with no Apple programs: SimpleText, the Finder and the like
+are your own copies, imported like any other. SimpleText is in a Mac OS
+CD's Utilities folder (Mac OS 8.1's has it, and many program CDs and
+installer disks carry a copy), so importing the CD lists it (`bluebox apps
+| grep SimpleText`, or SimpleText in the shell's search field).
+
+A program that says it needs another screen depth ("requires that the
+main monitor be set to 256 colors") is started again at that depth, which
+becomes its setting: headless, and in a window on macOS and Linux alike.
+
 Every file in the library keeps its type, creator and resource fork in its
 `._` sidecar, a file with only a data fork too (macOS's `unar` would leave
 its type as an extended attribute, Linux's would drop it), so a library
@@ -629,6 +639,10 @@ taking turns; its switch "Run the screen saver when the session is idle"
 makes them [the desktop's screen saver](#after-dark) (its step 7),
 after the delay chosen there. The window follows the library, the System Folder and the running
 programs as they change (Refresh, Ctrl+R, reads them again); Ctrl+Q quits.
+When a program launched from it ends other than by quitting, the status
+bar says why in words: its stop ("Finder stopped: LoadSeg: cannot load
+CODE 3", also said in an alert) or the run's own last message, rather than
+an exit status.
 
 A program started from the shell, from its desktop launcher or with
 `bluebox run` in a window enters itself in the same list of running
@@ -759,7 +773,7 @@ bluebox set --list                         # every setting and the values it tak
 ```
 
 On Linux the settings only macOS's host can do are refused, saying why:
-`camera`, `highlight host`, `appletalk bridge:IF`,
+`camera`, `appletalk bridge:IF`,
 `printer airprint:NAME` and `scale 1.5`. `bluebox set
 --list`, tab completion and the GTK shell's settings window list only
 Linux's. One a macOS home stored (a shared home folder, a copied
@@ -842,8 +856,11 @@ black and white, the default for the whole screen), `platinum` (Mac OS 8's
 look, drawn with no theme file; Mac OS 8's and 9's Finders get it), or a
 theme: a Kaleidoscope scheme or Mac OS 8.5 theme file, an archive of them
 (`"Themes.sit:Name"` picks one), or the name of one imported. Themes use a
-32-bit screen. `highlight` is the highlight colour: `host` (macOS's
-selection colour, the default) or `#RRGGBB`.
+32-bit screen. `highlight` is the highlight colour: `host` (the default:
+macOS's selection colour; on Linux the desktop's accent colour, GNOME's
+Appearance setting read through the settings portal, lightened as a
+selection is, and followed as it changes; Mac OS's lavender where the
+desktop has none) or `#RRGGBB`.
 
 ```sh
 bluebox themes                                  # the themes imported
@@ -2728,7 +2745,8 @@ which of its exports Blue Box provides.
 timed) and `idle` (a program waiting by spinning, found, and every five
 seconds how many frames it drew and the display showed). The log goes to
 stderr; a windowed program's unexpected stop (said in an alert, as a Mac
-said "… has unexpectedly quit") and the option hints are also kept in
+said "… has unexpectedly quit"; on Linux GTK's, and the run then ends with
+status 1) and the option hints are also kept in
 `~/Library/Logs/Blue Box/Blue Box.log`. `--census` keeps going past calls
 Blue Box lacks and lists every call the program made. A headless run
 stops after 50 million instructions unless `--max N` says otherwise.

@@ -728,7 +728,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             args += ["--every", String(saverPrefs.everyMinutes * 60)]
             if saverPrefs.random == true { args.append("--random") }
         }
-        saver = spawn(args, what: "the screen saver") { shell, _ in
+        saver = spawn(args, what: "the screen saver") { shell, _, _, _ in
             shell.saver = nil
             if shell.page == .screenSaver { shell.buildPage() }
         }
@@ -853,10 +853,10 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         let name = (path as NSString).lastPathComponent
         // Its windows go with its own launcher in the dock, if bluebox install made one.
         let appID = desktopLauncherID(program: path, dataHome: xdgDataHome())
-        let p = spawn(["run", path] + extra, what: name, appID: appID) { shell, status in
+        let p = spawn(["run", path] + extra, what: name, appID: appID, explain: true) { shell, status, signalled, reason in
             shell.children[path] = nil
             shell.states.ended(path)
-            if status != 0 { shell.say("\(name) ended with status \(status)") }
+            if let why = runEndedMessage(name, status: status, signalled: signalled, reason: reason) { shell.say(why) }
             shell.readRegistry()
             shell.buildSidebar()
             shell.buildPage()
@@ -875,10 +875,13 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
     }
 
     /// A `bluebox` of its own (a run, a resume, the screen saver), handed
-    /// the focus the shell has; `ended` hears its exit status.
+    /// the focus the shell has; `ended` hears its exit status (or signal)
+    /// and, with `explain`, the line of its standard error that says why
+    /// (RunOutput; passed on to the shell's own; a run ignores SIGPIPE, so
+    /// one that outlives the shell lives on).
     @discardableResult
-    private func spawn(_ args: [String], what: String, appID: String? = nil,
-                       ended: (@Sendable @MainActor (GTKShell, Int32) -> Void)? = nil) -> Process? {
+    private func spawn(_ args: [String], what: String, appID: String? = nil, explain: Bool = false,
+                       ended: (@Sendable @MainActor (GTKShell, Int32, Bool, String?) -> Void)? = nil) -> Process? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
         p.arguments = args
@@ -895,17 +898,30 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             env["DESKTOP_STARTUP_ID"] = token
         }
         p.environment = env
+        let output = RunOutput(), pipe = Pipe()
+        if explain {
+            p.standardError = pipe
+            pipe.fileHandleForReading.readabilityHandler = { h in
+                let data = h.availableData
+                // (Programs it launches keep the pipe after it ends.)
+                if data.isEmpty { h.readabilityHandler = nil; return }
+                _ = data.withUnsafeBytes { write(2, $0.baseAddress, $0.count) } // (errors not raised, as FileHandle's are)
+                output.take(data)
+            }
+        }
         p.terminationHandler = { proc in
-            let status = proc.terminationStatus
-            later {
+            let status = proc.terminationStatus, signalled = proc.terminationReason == .uncaughtSignal
+            // What it wrote last read first.
+            later(200) {
                 guard let shell = GTKShell.shared else { return }
-                ended?(shell, status)
+                ended?(shell, status, signalled, output.reason)
             }
         }
         do {
             try p.run()
             return p
         } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
             say("Could not \(args.first == "run" ? "launch" : "start") \(what): \(error.localizedDescription)")
             return nil
         }

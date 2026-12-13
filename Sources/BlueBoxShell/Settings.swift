@@ -99,7 +99,7 @@ struct AppSettings: Codable {
             + "timing \(timing ?? "default (fast, or accurate for a program known to need it)"), "
             + "scale \(here("scale", scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) }, scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) } ?? "default")), "
             + "appearance \(here("appearance", appearance, appearance ?? "default (native in rootless windows, else bw)")), "
-            + "highlight \(here("highlight", highlight, highlight ?? (linux ? "default (the Mac's own)" : "default (host)"))), "
+            + "highlight \(here("highlight", highlight, highlight ?? (linux ? "default (host: the desktop's accent colour)" : "default (host)"))), "
             + "appletalk \(here("appletalk", appletalk, appletalk ?? "default (local)")), "
             + "appletalk-zone \(appletalkZone.map { "\"\($0)\"" } ?? "default (the router's)"), modem-port \(modemPort ?? "default (modem)"), "
             + "printer-port \(printerPort ?? "default (none)"), "
@@ -481,8 +481,6 @@ func settingRefusal(_ name: String, _ value: String, linux: Bool = linuxBuild) -
     case "camera":
         return "camera is macOS only (QuickTime's digitizer of the host's camera is AVFoundation's); "
             + "on Linux the test pattern stands in"
-    case "highlight" where value == "host":
-        return "highlight host (the host's selection colour) is macOS only; on Linux give a colour, #RRGGBB"
     case "appletalk" where value.hasPrefix("bridge:"):
         return "appletalk bridge:IF (EtherTalk, bridged through macOS's packet filter) is macOS only; "
             + "on Linux local, lan, lan:IF, router:HOST[:PORT] or off"
