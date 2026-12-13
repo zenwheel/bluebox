@@ -2,6 +2,9 @@ import BlueBoxHost
 import CCore
 import CPU68K
 import Foundation
+#if os(Linux)
+import HostGTK
+#endif
 import Testing
 import Toolbox
 
@@ -1188,6 +1191,49 @@ extension BlueBox {
             tb_SetControlValue(ch, 100)
             #expect(tb_TestControl(ch, UInt32(270) << 16 | 292) == 129) // at the bottom
             #expect(tb_TestControl(ch, UInt32(15) << 16 | 292) == 22)   // inPageUp above it
+            tb_DisposeWindow(w)
+        }
+        #endif
+
+        #if os(Linux) // the host's own controls are GTK's (gtkcontrols.c), on a display
+        static let gtkDisplay: Bool = {
+            let env = ProcessInfo.processInfo.environment
+            return !(env["DISPLAY"] ?? "").isEmpty || !(env["WAYLAND_DISPLAY"] ?? "").isEmpty
+        }()
+
+        /// GTK's scroll bar: its slider is hit where it is drawn, at the top
+        /// for the first value and the bottom for the last, with no arrows
+        /// (GTK 4's bars have none); and a push button comes out in the
+        /// theme's shades, not classic black and white.
+        @Test(.enabled(if: gtkDisplay)) func theGTKKnobIsHitWhereItShows() throws {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
+            try #require(gtkcontrols_install(false))
+            defer {
+                machine_set_appearance(Int32(MACHINE_APPEARANCE_BW))
+                machine_set_control_renderer(nil, nil)
+            }
+            let (w, ch) = documentWithScrollBar()
+            #expect(tb_TestControl(ch, UInt32(4) << 16 | 292) == 129)   // inThumb, at the very top: no up arrow
+            #expect(tb_TestControl(ch, UInt32(270) << 16 | 292) == 23)  // inPageDown below it
+            tb_SetControlValue(ch, 100)
+            #expect(tb_TestControl(ch, UInt32(282) << 16 | 292) == 129) // at the bottom: no down arrow
+            #expect(tb_TestControl(ch, UInt32(15) << 16 | 292) == 22)   // inPageUp above it
+            tb_SetControlValue(ch, 50)
+            #expect(tb_TestControl(ch, UInt32(143) << 16 | 292) == 129) // half way
+            // A push button: the bezel's greys where the classic one is white.
+            let cr = tb_NewPtr(8, false, true)
+            for (i, v) in [100, 20, 120, 90].enumerated() { wr16(cr + UInt32(i * 2), UInt16(v)) }
+            let b = tb_NewControl(w, cr, 0, 1, 0, 0, 1, 0, 0)
+            tb_Draw1Control(b)
+            var shades = Set<UInt16>()
+            let c = tb_NewPtr(6, false, true)
+            for h in stride(from: 22, to: 88, by: 3) {
+                tb_GetCPixel(Int16(h), 103, c)
+                shades.insert(rd16(c))
+            }
+            #expect(shades.contains { $0 != 0 && $0 != 0xFFFF }, "\(shades)")
             tb_DisposeWindow(w)
         }
         #endif

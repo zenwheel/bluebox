@@ -154,11 +154,13 @@ windows a window of the desktop's, under a menu bar of the program's
 menus; dragging a window's title bar moves it on the desktop. Rootless,
 document windows have the desktop's own frames (a GTK header bar with the
 window's title, its close box as the close button and its zoom box as
-maximize), as on macOS; `--appearance bw` or `platinum` (or `bluebox set
-<app> appearance bw`) keeps the classic frames instead. A window with a
-grow box is resized from the desktop too (its edges, a tiling window
-manager, the keyboard): the program is asked to grow it as its grow box
-would, within its own limits. A menu the program changes while it is open
+maximize) and the program's push buttons, check boxes, radio buttons, scroll
+bars, pop-up menus and text boxes are drawn in the desktop's GTK theme
+(Adwaita's, say, in its light style), as on macOS; `--appearance bw` or
+`platinum` (or `bluebox set <app> appearance bw`) keeps the classic frames
+and controls instead. A window with a grow box is resized from the desktop
+too (its edges, a tiling window manager, the keyboard): the program is asked to grow
+it as its grow box would, within its own limits. A menu the program changes while it is open
 (an item's text, mark or key) shows the change at once, and a program with
 no window left keeps its menu bar in a small window of its own. The keys:
 Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is

@@ -33,6 +33,7 @@
 
 #include "forks.h"
 #include "gamepad.h"
+#include "gtkcontrols.h"
 #include "machine.h"
 
 /* ---- Keys ---- */
@@ -3781,6 +3782,9 @@ int gtkhost_run(const gtkhost_options *o)
     gtkhost_gamepads_start();
     machine_set_alert_handler(alert_handler, NULL);
     machine_set_file_handler(file_handler, NULL);
+    /* The native appearance's controls in the GTK theme (gtkcontrols.h),
+     * drawn by this thread's main loop. */
+    gtkcontrols_install(true);
     if (host.rootless)
         rootless_open_all();
     else if (host.fullscreen)

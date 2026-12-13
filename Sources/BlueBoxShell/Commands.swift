@@ -21,6 +21,9 @@ import Toolbox
 #if canImport(AppKit)
 import AppKit
 #endif
+#if os(Linux)
+import HostGTK
+#endif
 
 /// Write to standard error (fd 2; glibc's `stderr` global is not concurrency-safe).
 func eprint(_ s: String) {
@@ -1805,6 +1808,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // pictures of what a window shows): BLUEBOX_NATIVE_CONTROLS=1.
     if !interactive && ProcessInfo.processInfo.environment["BLUEBOX_NATIVE_CONTROLS"] == "1" {
         MainActor.assumeIsolated { NativeControls.install() }
+    }
+    #elseif os(Linux)
+    // The same with GTK's controls (gtkcontrols.c), on a display.
+    if !interactive && ProcessInfo.processInfo.environment["BLUEBOX_NATIVE_CONTROLS"] == "1" {
+        if !gtkcontrols_install(false) { eprint("bluebox: BLUEBOX_NATIVE_CONTROLS: no display for GTK\n") }
     }
     #endif
     // Network and serial ports from the settings, unless given here.

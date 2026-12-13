@@ -47,6 +47,8 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      // Arch Linux (either architecture; packaging/arch/PKGBUILD)
      "/usr/lib/glib-2.0/include", "/usr/lib/graphene-1.0/include"].flatMap { ["-isystem", $0] },
     ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0", "graphene-1.0",
+     // The native controls (gtkcontrols.c): titles set smaller, images by cairo.
+     "pango-1.0", "cairo",
      // The screen saver's daemon and xscreensaver hack (idlewatch.c, x11hack.c):
      // Xlib with MIT-SCREEN-SAVER, and Wayland's client library for ext-idle-notify-v1.
      "X11", "Xss", "wayland-client"]
@@ -234,7 +236,8 @@ let package = Package(
         .testTarget(name: "ToolboxTests",
                     dependencies: ["Toolbox", "ForkStore", "CPU68K", "CPUPPC", "CCore", "CPUTestSupport", "BlueBoxHost", "MACE",
                                    "FFDecoders", "ClassicFiles", "HostSound",
-                                   "BlueBoxSaver", "SDKTestSupport", "SDKSwiftTestSupport"],
+                                   "BlueBoxSaver", "SDKTestSupport", "SDKSwiftTestSupport",
+                                   .target(name: "HostGTK", condition: .when(platforms: [.linux]))],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
     ],
     cLanguageStandard: .c17
