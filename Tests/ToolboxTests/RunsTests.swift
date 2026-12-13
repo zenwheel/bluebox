@@ -989,6 +989,111 @@ extension BlueBox {
     }
 }
 
+#if os(Linux)
+/// Xvfb, for a run in the GTK host without a display of the host's.
+private func xvfbPath() -> String? {
+    let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":")
+    return dirs.map { "\($0)/Xvfb" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+}
+
+extension BlueBox {
+    /// A run in the GTK host (Linux's window) is on the wall clock, as one
+    /// in a macOS window is: 60 Ticks a second of the host's, and
+    /// WaitNextEvent's sleep really taken.  It was left on a headless
+    /// run's instruction clock, and Maelstrom and Space Junkie, timed by
+    /// Ticks, ran a hundred times too fast and more.
+    @Suite struct GTKClock {
+        @Test(.enabled(if: blueboxExecutable() != nil && xvfbPath() != nil, "bluebox and Xvfb are there"))
+        func windowRunIsOnTheWallClock() throws {
+            let dir = testTempRoot.appendingPathComponent("gtkclock-" + UUID().uuidString.prefix(8)).path
+            try FileManager.default.createDirectory(atPath: dir + "/home", withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            // DebugStr "start", WaitNextEvent (a second's sleep) until 180
+            // ticks have passed, DebugStr "end", quit.
+            let app = dir + "/Ticker"
+            writeProgram(app, creator: "Tick", code: [
+                0x4FEF, 0xFFF0,                 // 0   lea -16(sp),sp
+                0x244F,                         // 4   movea.l sp,a2
+                0x487A, 0x0032,                 // 6   pea start(pc)         (58 - 8)
+                0xABFF,                         // 10  _DebugStr
+                0x2638, 0x016A,                 // 12  move.l Ticks,d3
+                0x4267,                         // 16  loop: clr.w -(sp)
+                0x3F3C, 0xFFFF,                 // 18  move.w #everyEvent,-(sp)
+                0x2F0A,                         // 22  move.l a2,-(sp)
+                0x2F3C, 0x0000, 0x003C,         // 24  move.l #60,-(sp)
+                0x42A7,                         // 30  clr.l -(sp)
+                0xA860,                         // 32  _WaitNextEvent
+                0x544F,                         // 34  addq.w #2,sp
+                0x2038, 0x016A,                 // 36  move.l Ticks,d0
+                0x9083,                         // 40  sub.l d3,d0
+                0x0C80, 0x0000, 0x00B4,         // 42  cmpi.l #180,d0
+                0x6DDE,                         // 48  blt.s loop            (16 - 50)
+                0x487A, 0x000C,                 // 50  pea end(pc)           (64 - 52)
+                0xABFF,                         // 54  _DebugStr
+                0xA9F4,                         // 56  _ExitToShell
+                0x0573, 0x7461, 0x7274,         // 58  start: "\pstart"
+                0x0365, 0x6E64,                 // 64  end: "\pend"
+            ])
+            // A display of the test's own.
+            var n = 90 + Int(getpid() % 100)
+            while FileManager.default.fileExists(atPath: "/tmp/.X11-unix/X\(n)") { n += 1 }
+            let x = Process()
+            x.executableURL = URL(fileURLWithPath: xvfbPath()!)
+            x.arguments = [":\(n)", "-screen", "0", "1280x1024x24", "-nolisten", "tcp"]
+            x.standardOutput = FileHandle.nullDevice
+            x.standardError = FileHandle.nullDevice
+            try x.run()
+            // SIGKILL: the test runner's children start with SIGTERM blocked.
+            defer { kill(x.processIdentifier, SIGKILL); x.waitUntilExit() }
+            let up = Date().addingTimeInterval(20)
+            while !FileManager.default.fileExists(atPath: "/tmp/.X11-unix/X\(n)") && Date() < up { usleep(50_000) }
+
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
+            p.arguments = ["run", app]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = dir + "/home"
+            env["BLUEBOX_AE_FOLDER"] = dir + "/runs"
+            env["DISPLAY"] = ":\(n)"
+            env["GDK_BACKEND"] = "x11"
+            env["WAYLAND_DISPLAY"] = nil
+            env["NO_AT_BRIDGE"] = "1"            // no accessibility bus to wait for
+            env["BLUEBOX_GTK_QUIT_AFTER"] = "60" // whatever happens
+            p.environment = env
+            let log = dir + "/run.log"
+            _ = FileManager.default.createFile(atPath: log, contents: nil)
+            p.standardOutput = FileHandle(forWritingAtPath: log)
+            p.standardError = p.standardOutput
+            try p.run()
+            defer { if p.isRunning { kill(p.processIdentifier, SIGKILL); p.waitUntilExit() } }
+            // When each message appears, as the run writes it.
+            func said(_ word: String) -> Bool {
+                ((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").contains("\"\(word)\"") // debugger: DebugStr "word" ...
+            }
+            var started: Date?, ended: Date?
+            let deadline = Date().addingTimeInterval(90)
+            while ended == nil && Date() < deadline {
+                let running = p.isRunning
+                if started == nil && said("start") { started = Date() }
+                if started != nil && said("end") { ended = Date() }
+                if !running { break }
+                usleep(20_000)
+            }
+            guard let s = started, let e = ended else {
+                Issue.record("the run said: \((try? String(contentsOfFile: log, encoding: .utf8)) ?? "")")
+                return
+            }
+            // 180 ticks are three seconds of the wall's (a little less: the
+            // first tick may be nearly over).
+            let took = e.timeIntervalSince(s)
+            print("GTKClock: 180 ticks in \(took) s")
+            #expect(took > 2.7, "180 ticks in \(took) s")
+            #expect(took < 30, "180 ticks in \(took) s")
+        }
+    }
+}
+#endif
+
 private nonisolated(unsafe) var launchArgs: [String] = []
 private nonisolated(unsafe) var launchedPaths: [String] = []
 

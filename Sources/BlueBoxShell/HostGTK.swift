@@ -41,6 +41,10 @@ func gtkDisplayNamed(_ env: [String: String] = ProcessInfo.processInfo.environme
 /// go on the whole screen (gtkhost_options.together: 1 from the start,
 /// -1 never, 0 once two show).
 func runGTKHost(title: String, scale: Double, rootless: Bool, together: Int32 = 0, script: [String]) -> Never {
+    // Someone is watching: the machine's clock is the wall's, its waits the
+    // host's, as runHostWindow has it on macOS.  Left on the instructions'
+    // clock, a game timed by Ticks ran hundreds of times too fast.
+    machine_attach_host(true)
     queueScript(script, start: machine_instruction_count())
     let env = ProcessInfo.processInfo.environment
     let snap = env["BLUEBOX_GTK_SNAP"]

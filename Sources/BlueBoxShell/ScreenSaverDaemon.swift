@@ -28,6 +28,7 @@ nonisolated(unsafe) var x11HackShrink = 0
 
 /// The module's screen in xscreensaver's window until it is ended.
 func runX11Hack() -> Never {
+    machine_attach_host(true) // real time, as the macOS saver's: a module's animation at its own pace
     let status = x11hack_run(Int32(x11HackShrink))
     screensaverReport()
     exit(status)

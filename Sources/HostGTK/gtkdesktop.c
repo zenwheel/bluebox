@@ -113,8 +113,10 @@ char *bbshell_activation_token(void)
 #ifdef GDK_WINDOWING_X11
     /* No input yet (a session driven by a script): a startup ID of time 0
      * would tell the window manager not to focus the window at all. */
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS /* GTK 4.18 deprecates the X11 calls */
     if (GDK_IS_X11_DISPLAY(display) && gdk_x11_display_get_user_time(display) == 0)
         return NULL;
+    G_GNUC_END_IGNORE_DEPRECATIONS
 #endif
     GdkAppLaunchContext *ctx = gdk_display_get_app_launch_context(display);
     GAppInfo *me = g_app_info_create_from_commandline("bluebox", "Blue Box",

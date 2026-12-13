@@ -3262,6 +3262,9 @@ static void rootless_sizes(mac_view *v, gint64 now)
 /* Where the desktop has a view's top-left, in its logical pixels; false
  * where a program isn't told (Wayland) or the window isn't shown. */
 #ifdef GDK_WINDOWING_X11
+/* GTK 4.18 marks the X11 backend's own calls deprecated; they are still
+ * there and reached only on X11. */
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 static Display *x11_display(void)
 {
     GdkDisplay *d = gdk_display_get_default();
@@ -3277,6 +3280,7 @@ static Window x11_window(mac_view *v, int *sf)
     *sf = gdk_surface_get_scale_factor(s);
     return gdk_x11_surface_get_xid(s);
 }
+G_GNUC_END_IGNORE_DEPRECATIONS
 #endif
 
 static bool host_place(mac_view *v, int *x, int *y)
@@ -3349,8 +3353,10 @@ static void mac_to_host(int left, int top, int *x, int *y)
     if (m) {
         gdk_monitor_get_geometry(m, &area);
 #ifdef GDK_WINDOWING_X11
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         if (GDK_IS_X11_MONITOR(m))
             gdk_x11_monitor_get_workarea(m, &area);
+        G_GNUC_END_IGNORE_DEPRECATIONS
 #endif
         g_object_unref(m);
     }

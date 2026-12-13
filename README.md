@@ -205,7 +205,10 @@ takes and has its disks among the places; so is every Open with
 `GDK_DEBUG=no-portals`. Game controllers (Xbox, PlayStation, Switch and
 other USB or Bluetooth pads and joysticks the kernel knows; up to four,
 plugged in at any time) are InputSprocket's, read from
-`/dev/input/event*`. `gui` runs it in the container on a display of its own (Xvfb with
+`/dev/input/event*`. As in a macOS window, the run keeps real time (60
+ticks a second, a game timed by them at its own speed, and a program
+waiting for an event lets the host sleep), where a headless run keeps
+its instruction clock. `gui` runs it in the container on a display of its own (Xvfb with
 openbox, or weston with `BLUEBOX_GUI=wayland`), for screenshots
 (`BLUEBOX_X_SHOT`) or a script driving it with xdotool (`BLUEBOX_X_DRIVE`),
 with the desktop portal's file chooser (GTK's) when `BLUEBOX_X_PORTAL=1`:
