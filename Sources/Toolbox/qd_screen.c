@@ -692,18 +692,33 @@ void machine_screen_rgba_bands(int x, int y, int w, int h, const int32_t *bands,
 {
     BB_HOST static uint8_t *desk;
     BB_HOST static size_t desk_cap;
+    BB_HOST static uint32_t *kept;
+    BB_HOST static size_t kept_cap;
     for (int i = 0; i < n; i++) {
         int r0 = bands[i * 2] > y ? bands[i * 2] : y, r1 = bands[i * 2 + 1] < y + h ? bands[i * 2 + 1] : y + h;
         if (r1 <= r0)
             continue;
         size_t first = (size_t)(r0 - y) * (size_t)w, count = (size_t)(r1 - r0) * (size_t)w;
         uint32_t *px = (uint32_t *)(void *)(out + first * 4);
+        /* Under a window in front (2): what out shows there now, kept. */
+        bool keep = shape && memchr(shape + first, 2, count);
+        if (keep && kept_cap < count) {
+            bb_host_free(kept);
+            kept = bb_host_malloc(count * sizeof *kept);
+            kept_cap = kept ? count : 0;
+        }
+        keep = keep && kept;
+        if (keep)
+            memcpy(kept, px, count * sizeof *kept);
         if (!present_hold_rgba(x, y, w, h, r0, r1, out))
             machine_screen_rgba(x, r0, w, r1 - r0, (uint8_t *)px);
         if (shape)
-            for (size_t k = 0; k < count; k++)
+            for (size_t k = 0; k < count; k++) {
                 if (!shape[first + k])
                     px[k] = 0;
+                else if (keep && shape[first + k] == 2)
+                    px[k] = kept[k] ? kept[k] : 0xFFFFFFFFu; /* never shown: white, as erased */
+            }
         if (desktop) {
             if (desk_cap < count) {
                 bb_host_free(desk);

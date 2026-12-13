@@ -151,7 +151,12 @@ With a display (`DISPLAY` or `WAYLAND_DISPLAY`) `bluebox run` shows the
 program in GTK 4: the classic screen in a window by default, or with
 `--rootless` (or the display setting `rootless`) each of the program's
 windows a window of the desktop's, under a menu bar of the program's
-menus; dragging a window's title bar moves it on the desktop. Rootless,
+menus; dragging a window's title bar moves it on the desktop. The desktop
+places the windows where it likes, so each shows only its own pixels: a
+dialog or About box over a window on the Mac's screen shows in its own
+window alone, and what it covered of the window behind keeps what that
+window last showed there (white if it never showed it) until the program
+draws it again. Rootless,
 document windows have the desktop's own frames (a GTK header bar with the
 window's title, its close box as the close button and its zoom box as
 maximize) and the program's push buttons, check boxes, radio buttons, scroll

@@ -201,6 +201,62 @@ extension BlueBox {
             tb_DisposeWindow(back)
         }
 
+        /// Rootless windows the desktop places apart (Linux, the window
+        /// manager's places): a window opened over another, an About box
+        /// over Greg's Browser's window, shows only in its own surface.  The
+        /// window behind is marked 2 where it covers it (machine_window_mask)
+        /// and its surface keeps what it showed there, not the front
+        /// window's pixels a second time; never shown, it is white.
+        @Test func aWindowInFrontIsNotShownInTheOneBehind() {
+            launchTestApp()
+            _ = initToolbox()
+            let back = tb_NewCWindow(0, rect(60, 40, 400, 500), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(back)
+            tb_ValidRect(rect(0, 0, 340, 460))
+            display_trap_done()
+            // The host's surface for the window behind: its pixels and shape,
+            // kept from one look to the next as a host keeps them.
+            let b = bbox(WindowRecord_strucRgn(back))
+            let w = b[3] - b[1], h = b[2] - b[0]
+            var out = [UInt8](repeating: 0, count: w * h * 4)
+            func look() -> [UInt8] {
+                var mask = [UInt8](repeating: 0, count: w * h)
+                #expect(machine_window_mask(back, &mask, Int32(w), Int32(h)))
+                let bands: [Int32] = [Int32(b[0]), Int32(b[2])]
+                machine_screen_rgba_bands(Int32(b[1]), Int32(b[0]), Int32(w), Int32(h), bands, 1, mask, false, &out)
+                let i = ((150 - b[0]) * w + (200 - b[1])) * 4
+                return Array(out[i..<i + 3])
+            }
+            func maskAt(_ win: UInt32, _ x: Int, _ y: Int) -> UInt8 {
+                let r = bbox(WindowRecord_strucRgn(win))
+                var mask = [UInt8](repeating: 0, count: (r[3] - r[1]) * (r[2] - r[0]))
+                _ = machine_window_mask(win, &mask, Int32(r[3] - r[1]), Int32(r[2] - r[0]))
+                return mask[(y - r[0]) * (r[3] - r[1]) + (x - r[1])]
+            }
+            #expect(look() == white)
+            let front = tb_NewCWindow(0, rect(100, 100, 200, 300), 0, 1, 5, 0xFFFF_FFFF, 0, 0) // movableDBoxProc
+            tb_SetPort(front)
+            tb_PaintRect(rect(0, 0, 100, 200))
+            tb_ValidRect(rect(0, 0, 100, 200))
+            display_trap_done()
+            #expect(screen(200, 150) == black) // the front window's, on the program's screen
+            #expect(maskAt(back, 200, 150) == 2)
+            #expect(maskAt(back, 100, 400) == 1) // not under the front one
+            #expect(maskAt(front, 200, 150) == 1)
+            #expect(look() == white) // not the front window's black
+            // A surface that never showed it: white, as erased.
+            out = [UInt8](repeating: 0, count: w * h * 4)
+            #expect(look() == white)
+            // Closed: the window behind shows what the program draws there.
+            tb_DisposeWindow(front)
+            display_trap_done()
+            #expect(maskAt(back, 200, 150) == 1)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460)) // its update
+            #expect(look() == black)
+            tb_DisposeWindow(back)
+        }
+
         /// The whole screen in one window (the outline drag): after the
         /// drop the presenters show the screen as it was until the updates
         /// are drawn, then the screen as it is, with no host to wait for.

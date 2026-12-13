@@ -374,7 +374,10 @@ static void view_place(mac_view *v, int left, int top, int w, int h)
     if (resized || !v->rgba) {
         v->w = w;
         v->h = h;
-        v->rgba = g_realloc(v->rgba, (size_t)w * h * 4 + 4);
+        /* Clear: never shown (what is under a window in front is kept
+         * once shown: machine_window_mask's 2). */
+        g_free(v->rgba);
+        v->rgba = g_malloc0((size_t)w * h * 4 + 4);
         if (v->view)
             gtk_widget_queue_resize(v->view);
     }

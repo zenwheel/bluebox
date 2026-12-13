@@ -256,7 +256,9 @@ bool machine_screen_changed(int x, int y, int w, int h, uint8_t *shadow, size_t 
 int machine_screen_changed_rows(int x, int y, int w, int h, uint8_t *shadow, size_t len, int32_t *bands, int max);
 /* The rect's rows in bands as RGBA into out (the whole rect's, w*h*4),
  * clear outside shape (w*h bytes, 0 outside; NULL for none) and, with
- * desktop, where the desktop shows (machine_desktop_mask). */
+ * desktop, where the desktop shows (machine_desktop_mask).  Where shape is
+ * 2 (a window's, under a window in front: machine_window_mask) out keeps
+ * the pixel it has (white if it is clear: never shown). */
 void machine_screen_rgba_bands(int x, int y, int w, int h, const int32_t *bands, int n, const uint8_t *shape,
                                bool desktop, uint8_t *out);
 /* The screen's rows written since the last call told to the presenters
@@ -488,7 +490,10 @@ const char *machine_rootless_whole_screen(const machine_window *list, int n);
 const char *machine_windows_together(const machine_window *list, int n);
 /* The menu bar's height as the program has it now (0 while it hides it). */
 int machine_menu_bar_shown(void);
-/* The window's shape: width*height bytes, 1 inside.  False if it changed. */
+/* The window's shape: width*height bytes, 1 inside, 2 inside where a
+ * window in front covers it (on the screen its pixels there are the front
+ * window's: a host showing the windows apart keeps what it showed there,
+ * as machine_screen_rgba_bands does).  False if it changed. */
 bool machine_window_mask(uint32_t id, uint8_t *out, int width, int height);
 /* What of the screen from left, top is not desktop (width*height bytes, 1
  * to show, 0 where the Window Manager's desktop is still as it painted it,

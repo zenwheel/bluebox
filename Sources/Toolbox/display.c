@@ -25,7 +25,7 @@ BB_HOST static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct {
     uint32_t id;
     qrect bounds;
-    uint8_t *mask; /* one byte per pixel of bounds: 1 inside the structure region */
+    uint8_t *mask; /* one byte per pixel of bounds: 1 inside the structure region, 2 there under a window in front */
     bool active;
     uint8_t flags;
     char title[256];
@@ -110,6 +110,26 @@ static void publish_windows(bool drag_done)
             fresh[n].title[tl] = 0;
         }
         n++;
+    }
+    /* What a window in front covers is in the screen's pixels the front
+     * one's: marked 2, so a host showing each window by itself keeps what
+     * it last showed there instead of the front window's pixels (where the
+     * host places the windows apart, the front one would show twice). */
+    for (int i = 1; i < n; i++) {
+        qrect b = fresh[i].bounds;
+        int bw = b.right - b.left;
+        for (int j = 0; j < i; j++) {
+            qrect f = fresh[j].bounds;
+            int fw = f.right - f.left;
+            int l = b.left > f.left ? b.left : f.left, r = b.right < f.right ? b.right : f.right;
+            int t = b.top > f.top ? b.top : f.top, bt = b.bottom < f.bottom ? b.bottom : f.bottom;
+            for (int y = t; y < bt; y++)
+                for (int x = l; x < r; x++) {
+                    uint8_t *m = fresh[i].mask + (size_t)(y - b.top) * (size_t)bw + (size_t)(x - b.left);
+                    if (*m && fresh[j].mask[(size_t)(y - f.top) * (size_t)fw + (size_t)(x - f.left)])
+                        *m = 2;
+                }
+        }
     }
     pthread_mutex_lock(&lock);
     for (int i = 0; i < nwins; i++)
