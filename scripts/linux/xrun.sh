@@ -12,11 +12,14 @@
 # starts.  BLUEBOX_X_DRIVE=SCRIPT: that sh script run beside the command,
 # to drive it (with xdotool, on X) and take screenshots.  BLUEBOX_X_DBUS=1:
 # all of it on a session bus of its own (dbus-run-session), for what talks
-# to the desktop (the shell's tray icon, Show in Files).  The command's
+# to the desktop (the shell's tray icon, Show in Files).  BLUEBOX_X_PORTAL=1:
+# that and the desktop portal (xdg-desktop-portal with GTK's backend, as
+# GNOME picks it), for the file dialogs' file chooser portal.  The command's
 # exit status is this script's.
 
 set -u
 
+[ "${BLUEBOX_X_PORTAL:-}" = 1 ] && BLUEBOX_X_DBUS=1
 if [ "${BLUEBOX_X_DBUS:-}" = 1 ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
 	exec dbus-run-session -- sh "$0" "$@"
 fi
@@ -70,6 +73,24 @@ else
 		openbox >/dev/null 2>&1 &
 		sleep 1
 	fi
+fi
+
+if [ "${BLUEBOX_X_PORTAL:-}" = 1 ]; then
+	# Started by the bus when first asked, with the display, as on GNOME.
+	dbus-update-activation-environment DISPLAY="${DISPLAY:-}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+		GDK_BACKEND="$GDK_BACKEND" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" XDG_CURRENT_DESKTOP=GNOME
+	n=0
+	until gdbus call --session --dest org.freedesktop.portal.Desktop \
+		--object-path /org/freedesktop/portal/desktop \
+		--method org.freedesktop.DBus.Properties.Get \
+		org.freedesktop.portal.FileChooser version >/dev/null 2>&1; do
+		n=$((n + 1))
+		if [ "$n" -gt 50 ]; then
+			echo "xrun.sh: the desktop portal did not start" >&2
+			break
+		fi
+		sleep 0.2
+	done
 fi
 
 "$@" &

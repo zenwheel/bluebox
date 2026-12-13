@@ -873,7 +873,7 @@ static void on_active(GObject *window, GParamSpec *spec, gpointer data)
  * Asked for on the emulator's thread, which waits while the main loop shows
  * GTK's dialog (as the macOS host's alerts and panels do). */
 
-typedef struct {
+typedef struct host_request {
     GMutex lock;
     GCond cond;
     bool done;
@@ -885,6 +885,10 @@ typedef struct {
     /* A printed job's PDF (gtkhost_print_pdf). */
     const char *pdf, *pdf_title;
     bool printed;
+    /* An alert of the host's own (no thread waits): called with it
+     * answered, in place of request_done. */
+    void (*answered)(struct host_request *r);
+    void *data;
 } host_request;
 
 static void request_wait(host_request *r, GSourceFunc show)
@@ -947,7 +951,10 @@ static void alert_answer(alert_view *v, int i)
     host_request *r = v->request;
     gtk_window_destroy(GTK_WINDOW(v->window));
     g_free(v);
-    request_done(r);
+    if (r->answered)
+        r->answered(r);
+    else
+        request_done(r);
 }
 
 static void alert_clicked(GtkButton *button, gpointer data)
@@ -1572,6 +1579,277 @@ static void show_chooser(host_request *r)
 
 G_GNUC_END_IGNORE_DEPRECATIONS
 
+/* ---- Opens through the desktop's file chooser portal ----
+ *
+ * A plain open (none of the program's items, no file filter of its own)
+ * is GtkFileDialog, which where the desktop has a file chooser portal
+ * (org.freedesktop.portal.FileChooser: GNOME's, KDE's, GTK's) is the
+ * desktop's own chooser, outside the process.  The portal filters only by
+ * name patterns and MIME types, so the types asked for become those: the
+ * extensions that give a file each type (machine_file_type_extensions)
+ * and, but for text, their MIME types, which shared-mime-info also knows
+ * extensionless files by from their contents; the MIME types of the
+ * classic archives and disk images (bluebox.xml's and freedesktop.org's);
+ * and the names of the files of those types (their ._ sidecars say so) in
+ * the folder it starts in, the folders in that and the program's disks.
+ * "All Files" is the other filter.  The file chosen is checked as the
+ * filtered chooser would have (chooser_shows); one of another type gets an
+ * alert, and Choose Another shows the portal again in its folder.
+ *
+ * A portal's chooser can't be given places, so the program's disks are
+ * not in its sidebar: it starts in the folder the program was last in,
+ * else in its default directory (its own folder, as Standard File did).
+ * The filtered chooser (above) is kept when one of its disks is in a
+ * hidden folder, where the user could hardly find it (an AppleShare
+ * volume's cache), when no portal answers on the session bus (GtkFileDialog
+ * would be GTK's own chooser, with only that filter), and with
+ * GDK_DEBUG=no-portals. */
+
+/* Whether the session bus has a file chooser portal (asked once). */
+static bool portal_available(void)
+{
+    static int known = -1;
+    if (known >= 0)
+        return known;
+    known = 0;
+    const char *debug = getenv("GDK_DEBUG");
+    if (debug && strstr(debug, "no-portals"))
+        return false;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus)
+        return false;
+    GVariant *v = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.DBus.Properties",
+        "Get", g_variant_new("(ss)", "org.freedesktop.portal.FileChooser", "version"), G_VARIANT_TYPE("(v)"),
+        G_DBUS_CALL_FLAGS_NONE, 3000, NULL, NULL);
+    if (v) {
+        known = 1;
+        g_variant_unref(v);
+    }
+    g_object_unref(bus);
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: file chooser portal %s\n", known ? "found" : "not found");
+    return known;
+}
+
+/* Whether a folder is inside a hidden one (a name starting with a dot). */
+static bool in_hidden_folder(const char *path)
+{
+    for (const char *p = strchr(path, '/'); p; p = strchr(p + 1, '/'))
+        if (p[1] == '.' && p[2] && p[2] != '/' && !(p[2] == '.' && (!p[3] || p[3] == '/')))
+            return true;
+    return false;
+}
+
+/* Whether a plain open can be the portal's. */
+static bool portal_open_wanted(const machine_file_request *rq)
+{
+    if (rq->save || rq->folders || rq->nitems > 0 || machine_file_has_filter())
+        return false;
+    /* The program's disks (but its main one, Blue Box's own folder, where
+     * the portal starts when nothing else is asked) somewhere to be found. */
+    for (int i = 1; i < machine_volume_count(); i++) {
+        char name[256], root[1024];
+        if (machine_volume_info(i, name, sizeof name, root, sizeof root) && root[0] && in_hidden_folder(root))
+            return false;
+    }
+    return portal_available();
+}
+
+/* The MIME types classic files of a type have by their contents where no
+ * extension names them: archives and disk images, as shared-mime-info
+ * (with bluebox.xml) knows them. */
+static const struct {
+    const char *type, *mime;
+} classic_mime[] = {
+    { "SIT!", "application/x-stuffit" },
+    { "SITD", "application/x-stuffit" },
+    { "SIT5", "application/x-stuffit" },
+    { "PACT", "application/x-compactpro" },
+    { "dImg", "application/x-dc42-floppy-image" },
+    { "BINA", "application/x-macbinary" },
+};
+
+typedef struct {
+    GtkFileFilter *filter;
+    const machine_file_request *rq;
+    GHashTable *names;
+    int budget; /* files still to be looked at */
+} portal_names;
+
+/* The names of the files of the types asked for in a folder, and in the
+ * folders in it to a depth. */
+static void portal_add_names(portal_names *pn, const char *folder, int depth)
+{
+    GFile *dir = g_file_new_for_path(folder);
+    GFileEnumerator *e = g_file_enumerate_children(dir, G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                                                   G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, NULL);
+    GFileInfo *info;
+    while (e && pn->budget > 0 && (info = g_file_enumerator_next_file(e, NULL, NULL))) {
+        const char *name = g_file_info_get_name(info);
+        char *path = g_build_filename(folder, name, NULL);
+        pn->budget--;
+        if (name[0] == '.') {
+            /* sidecars and hidden files */
+        } else if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
+            if (depth > 0)
+                portal_add_names(pn, path, depth - 1);
+        } else if (!g_hash_table_contains(pn->names, name) && chooser_shows(pn->rq, path)) {
+            g_hash_table_add(pn->names, g_strdup(name));
+            add_name(pn->filter, name);
+        }
+        g_free(path);
+        g_object_unref(info);
+    }
+    if (e)
+        g_object_unref(e);
+    g_object_unref(dir);
+}
+
+static uint32_t fourcc_of(const char *t)
+{
+    return (uint32_t)(uint8_t)t[0] << 24 | (uint32_t)(uint8_t)t[1] << 16 | (uint32_t)(uint8_t)t[2] << 8 |
+           (uint8_t)t[3];
+}
+
+/* The filter for the types asked for (above). */
+static GtkFileFilter *portal_filter(const machine_file_request *rq, const char *start)
+{
+    GtkFileFilter *f = gtk_file_filter_new();
+    gtk_file_filter_set_name(f, "Documents It Opens");
+    for (int i = 0; i < rq->ntypes && i < 16; i++) {
+        const char *exts[32];
+        int n = machine_file_type_extensions(rq->types[i], exts, 32);
+        for (int k = 0; k < n; k++) {
+            gtk_file_filter_add_suffix(f, exts[k]);
+            char *name = g_strdup_printf("file.%s", exts[k]);
+            char *type = g_content_type_guess(name, NULL, 0, NULL);
+            char *mime = type && !g_content_type_is_unknown(type) ? g_content_type_get_mime_type(type) : NULL;
+            /* Not text/plain and its kinds: every text file on the host
+             * is one, and only some have a type. */
+            if (mime && strncmp(mime, "text/", 5))
+                gtk_file_filter_add_mime_type(f, mime);
+            g_free(mime);
+            g_free(type);
+            g_free(name);
+        }
+        for (size_t k = 0; k < G_N_ELEMENTS(classic_mime); k++)
+            if (fourcc_of(classic_mime[k].type) == rq->types[i])
+                gtk_file_filter_add_mime_type(f, classic_mime[k].mime);
+    }
+    portal_names pn = {f, rq, g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL), 4000};
+    if (start)
+        portal_add_names(&pn, start, 1);
+    for (int i = 0; i < machine_volume_count(); i++) {
+        char name[256], root[1024];
+        if (machine_volume_info(i, name, sizeof name, root, sizeof root) && root[0] && g_strcmp0(root, start))
+            portal_add_names(&pn, root, i == 0 ? 0 : 1);
+    }
+    g_hash_table_unref(pn.names);
+    return f;
+}
+
+static void show_portal_open(host_request *r, const char *folder);
+
+/* The refusal's answer: Choose Another (1) shows the portal again. */
+static void portal_refusal_answered(host_request *a)
+{
+    host_request *r = a->data;
+    char *folder = g_path_get_dirname(r->path);
+    g_clear_pointer(&r->path, g_free);
+    if (a->item == 1) {
+        show_portal_open(r, folder);
+    } else {
+        g_source_remove(r->idle);
+        request_done(r);
+    }
+    g_free(folder);
+    g_free((void *)a->alert);
+    g_free(a);
+}
+
+/* A file the program wouldn't take: said so. */
+static void portal_refuse(host_request *r)
+{
+    machine_alert *a = g_new0(machine_alert, 1);
+    a->kind = MACHINE_ALERT_CAUTION;
+    char *base = g_path_get_basename(r->path);
+    char *text = g_strdup_printf("\xE2\x80\x9C%s\xE2\x80\x9D is not a kind of document this program opens.\r\r"
+                                 "Choose another, or Cancel.",
+                                 base);
+    size_t n = utf8_to_macroman(text, (uint8_t *)a->message, sizeof a->message - 1);
+    a->message[n] = 0;
+    g_free(text);
+    g_free(base);
+    a->nbuttons = 2;
+    a->buttons[0] = (machine_alert_button){.item = 1, .title = "Choose Another", .is_default = true};
+    a->buttons[1] = (machine_alert_button){.item = 2, .title = "Cancel", .is_cancel = true};
+    a->default_item = 1;
+    host_request *ar = g_new0(host_request, 1);
+    ar->alert = a;
+    ar->answered = portal_refusal_answered;
+    ar->data = r;
+    show_alert(ar);
+}
+
+static void portal_opened(GObject *source, GAsyncResult *result, gpointer data)
+{
+    host_request *r = data;
+    GtkFileDialog *d = GTK_FILE_DIALOG(source);
+    GFile *f = gtk_file_dialog_open_finish(d, result, NULL);
+    g_object_unref(d);
+    if (f) {
+        r->path = g_file_get_path(f);
+        g_object_unref(f);
+        if (r->path && !chooser_shows(r->file, r->path)) {
+            if (getenv("BLUEBOX_DEBUG_HOST"))
+                fprintf(stderr, "gtkhost: portal open refused %s\n", r->path);
+            portal_refuse(r);
+            return;
+        }
+    }
+    g_source_remove(r->idle);
+    request_done(r);
+}
+
+static void show_portal_open(host_request *r, const char *folder)
+{
+    const machine_file_request *rq = r->file;
+    char start[1024] = "";
+    if (folder)
+        snprintf(start, sizeof start, "%s", folder);
+    else if (rq->directory[0])
+        snprintf(start, sizeof start, "%s", rq->directory);
+    else if (!machine_default_folder(start, sizeof start))
+        start[0] = 0;
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_modal(d, true);
+    gtk_file_dialog_set_title(d, rq->prompt[0] ? rq->prompt : "Open");
+    gtk_file_dialog_set_accept_label(d, "Open");
+    if (start[0]) {
+        GFile *dir = g_file_new_for_path(start);
+        gtk_file_dialog_set_initial_folder(d, dir);
+        g_object_unref(dir);
+    }
+    if (rq->ntypes > 0) {
+        GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+        GtkFileFilter *kinds = portal_filter(rq, start[0] ? start : NULL);
+        GtkFileFilter *all = gtk_file_filter_new();
+        gtk_file_filter_set_name(all, "All Files");
+        gtk_file_filter_add_pattern(all, "*");
+        g_list_store_append(filters, kinds);
+        g_list_store_append(filters, all);
+        gtk_file_dialog_set_filters(d, G_LIST_MODEL(filters));
+        gtk_file_dialog_set_default_filter(d, kinds);
+        g_object_unref(kinds);
+        g_object_unref(all);
+        g_object_unref(filters);
+    }
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: portal open in %s\n", start[0] ? start : "(its choice)");
+    gtk_file_dialog_open(d, host_parent(), NULL, portal_opened, r);
+}
+
 static gboolean show_file(gpointer data)
 {
     host_request *r = data;
@@ -1579,10 +1857,16 @@ static gboolean show_file(gpointer data)
     if (getenv("BLUEBOX_DEBUG_HOST"))
         fprintf(stderr, "gtkhost: file request %s, %d types, %d items\n",
                 rq->save ? "save" : rq->folders ? "folder" : "open", rq->ntypes, rq->nitems);
-    /* Opening a file, or with the program's items: GTK's chooser, filtered
-     * and with them (above).  Saving or choosing a folder without them:
+    /* A plain open: the portal's chooser, where there is one (above).
+     * Another open, or any with the program's items: GTK's chooser,
+     * filtered and with them.  Saving or choosing a folder without them:
      * GtkFileDialog (the desktop's own, through its portal where there is
      * one). */
+    if (portal_open_wanted(rq)) {
+        r->idle = g_timeout_add(500, file_idle, NULL);
+        show_portal_open(r, NULL);
+        return G_SOURCE_REMOVE;
+    }
     if ((!rq->save && !rq->folders) || rq->nitems > 0) {
         show_chooser(r);
         return G_SOURCE_REMOVE;

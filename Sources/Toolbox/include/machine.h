@@ -61,6 +61,9 @@ void machine_close_appleshares(void); /* logged out, forgotten */
  * panels: the name (UTF-8) and the host folder each lives in. */
 int machine_volume_count(void);
 bool machine_volume_info(int i, char *name, size_t namesize, char *root, size_t rootsize);
+/* The host folder of the default directory (at launch the program's own
+ * folder, where Standard File first opened): false if it has none. */
+bool machine_default_folder(char *out, size_t outsize);
 /* A program's own INIT file (an extension or INIT: its 'INIT' resources) to
  * run at startup, before the application's first instruction, as the Start
  * Manager would; the list is kept across boots (startup_reset empties it). */
@@ -678,6 +681,14 @@ int machine_file_item_choose(int16_t item, int value);
 int machine_file_items(machine_file_item *out, int max);
 /* Classic file type of a host file (for filtering open panels). */
 uint32_t machine_file_type(const char *path);
+/* The extensions that give a host file without a sidecar this type (as
+ * machine_file_type reads them: "txt" for TEXT ...), at most max; the
+ * strings are static.  Returns how many. */
+int machine_file_type_extensions(uint32_t type, const char **out, int max);
+/* Whether the open panel being shown has a file filter of the program's
+ * (Standard File's or Navigation Services'), which machine_file_filtered
+ * asks; without one only the types matter. */
+bool machine_file_has_filter(void);
 
 /* ---- Printing (pages recorded from QuickDraw; the host renders them) ---- */
 

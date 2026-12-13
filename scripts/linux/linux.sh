@@ -159,11 +159,11 @@ gui)
 	# The GTK host without a display: Xvfb in the container (xrun.sh).
 	# BLUEBOX_GTK_SNAP* and BLUEBOX_GTK_QUIT_AFTER (HostGTK.swift),
 	# BLUEBOX_SHELL_DRIVE (bluebox shell's steps, ShellGTK.swift) and
-	# BLUEBOX_X_SHOT* (xrun.sh) are passed in for screenshots.
+	# BLUEBOX_X_SHOT*, _DRIVE, _DBUS and _PORTAL (xrun.sh) are passed in.
 	set -- --network none -e HOME=/scratch/home \
 		-e BLUEBOX_GTK_SNAP -e BLUEBOX_GTK_SNAP_AFTER -e BLUEBOX_GTK_QUIT_AFTER \
 		-e BLUEBOX_X_SHOT -e BLUEBOX_X_SHOT_AFTER -e BLUEBOX_X_DRIVE -e BLUEBOX_GUI -e BLUEBOX_DEBUG_HOST -e GSK_RENDERER \
-		-e BLUEBOX_SHELL_DRIVE -e BLUEBOX_X_DBUS -e BLUEBOX_BROWSER_DRIVE -e BLUEBOX_BROWSER_MODE \
+		-e BLUEBOX_SHELL_DRIVE -e BLUEBOX_X_DBUS -e BLUEBOX_X_PORTAL -e GDK_DEBUG -e BLUEBOX_BROWSER_DRIVE -e BLUEBOX_BROWSER_MODE \
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
 		"$image" ${pw:+sh "$pw"} sh /src/scripts/linux/xrun.sh /build/release/bluebox "$@"
 	mkdir -p "$scratch/home"

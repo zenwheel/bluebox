@@ -1532,50 +1532,65 @@ bool fm_host_path(int16_t vref, int32_t dirid, gaddr name, bool hfs, char *out, 
 /* ---------------------------------------------------------------------- */
 /* Plain host files */
 
-/* Classic type and creator for a host file that has no sidecar, from its
- * extension.  Returns true for text, which is converted on the way in and out. */
+/* Classic type and creator of a host file without a sidecar, by its
+ * extension; text is converted on the way in and out. */
+static const struct {
+    const char *ext;
+    const char *type, *creator;
+    bool text;
+} implied_map[] = {
+    { "txt", "TEXT", "ttxt", true }, { "text", "TEXT", "ttxt", true }, { "md", "TEXT", "ttxt", true },
+    { "c", "TEXT", "ttxt", true },   { "h", "TEXT", "ttxt", true },    { "s", "TEXT", "ttxt", true },
+    { "html", "TEXT", "ttxt", true }, { "csv", "TEXT", "ttxt", true }, { "log", "TEXT", "ttxt", true },
+    { "pict", "PICT", "ttxt", false }, { "pct", "PICT", "ttxt", false },
+    /* The rest as Internet Config's standard mappings give them. */
+    { "mod", "STrk", "SNPL", false }, { "xm", "XM  ", "SNPL", false }, { "s3m", "S3M ", "SNPL", false },
+    { "mid", "Midi", "TVOD", false }, { "midi", "Midi", "TVOD", false },
+    { "aif", "AIFF", "TVOD", false }, { "aiff", "AIFF", "TVOD", false }, { "aifc", "AIFC", "TVOD", false },
+    { "wav", "WAVE", "TVOD", false }, { "au", "ULAW", "TVOD", false }, { "snd", "ULAW", "TVOD", false },
+    { "mp3", "MPG3", "TVOD", false }, { "mov", "MooV", "TVOD", false }, { "qt", "MooV", "TVOD", false },
+    { "mpg", "MPEG", "TVOD", false }, { "mpeg", "MPEG", "TVOD", false },
+    { "gif", "GIFf", "ogle", false }, { "jpg", "JPEG", "ogle", false }, { "jpeg", "JPEG", "ogle", false },
+    { "png", "PNGf", "ogle", false }, { "tif", "TIFF", "ogle", false }, { "tiff", "TIFF", "ogle", false },
+    { "bmp", "BMPp", "ogle", false },
+    /* Word processors' documents, as Word and Easy Open's translators
+     * know them (the Translation Manager's host translators read them). */
+    { "rtf", "RTF ", "MSWD", false }, { "doc", "W8BN", "MSWD", false }, { "docx", "WXBN", "MSWD", false },
+    { "odt", "ODT ", "????", false },
+    /* ICC profiles: ColorSync's (a host's .icc file in the ColorSync
+     * Profiles folder is one of its profiles). */
+    { "icc", "prof", "sync", false }, { "icm", "prof", "sync", false },
+};
+
+/* A host file's type and creator by its extension (implied_map): 2 for
+ * text, 1 for another, 0 for none. */
 static int implied_type(const char *path, uint8_t finfo[16])
 {
     const char *dot = strrchr(path, '.');
     const char *slash = strrchr(path, '/');
     if (!dot || (slash && dot < slash))
         return 0;
-    static const struct {
-        const char *ext;
-        const char *type, *creator;
-        bool text;
-    } map[] = {
-        { "txt", "TEXT", "ttxt", true }, { "text", "TEXT", "ttxt", true }, { "md", "TEXT", "ttxt", true },
-        { "c", "TEXT", "ttxt", true },   { "h", "TEXT", "ttxt", true },    { "s", "TEXT", "ttxt", true },
-        { "html", "TEXT", "ttxt", true }, { "csv", "TEXT", "ttxt", true }, { "log", "TEXT", "ttxt", true },
-        { "pict", "PICT", "ttxt", false }, { "pct", "PICT", "ttxt", false },
-        /* The rest as Internet Config's standard mappings give them. */
-        { "mod", "STrk", "SNPL", false }, { "xm", "XM  ", "SNPL", false }, { "s3m", "S3M ", "SNPL", false },
-        { "mid", "Midi", "TVOD", false }, { "midi", "Midi", "TVOD", false },
-        { "aif", "AIFF", "TVOD", false }, { "aiff", "AIFF", "TVOD", false }, { "aifc", "AIFC", "TVOD", false },
-        { "wav", "WAVE", "TVOD", false }, { "au", "ULAW", "TVOD", false }, { "snd", "ULAW", "TVOD", false },
-        { "mp3", "MPG3", "TVOD", false }, { "mov", "MooV", "TVOD", false }, { "qt", "MooV", "TVOD", false },
-        { "mpg", "MPEG", "TVOD", false }, { "mpeg", "MPEG", "TVOD", false },
-        { "gif", "GIFf", "ogle", false }, { "jpg", "JPEG", "ogle", false }, { "jpeg", "JPEG", "ogle", false },
-        { "png", "PNGf", "ogle", false }, { "tif", "TIFF", "ogle", false }, { "tiff", "TIFF", "ogle", false },
-        { "bmp", "BMPp", "ogle", false },
-        /* Word processors' documents, as Word and Easy Open's translators
-         * know them (the Translation Manager's host translators read them). */
-        { "rtf", "RTF ", "MSWD", false }, { "doc", "W8BN", "MSWD", false }, { "docx", "WXBN", "MSWD", false },
-        { "odt", "ODT ", "????", false },
-        /* ICC profiles: ColorSync's (a host's .icc file in the ColorSync
-         * Profiles folder is one of its profiles). */
-        { "icc", "prof", "sync", false }, { "icm", "prof", "sync", false },
-    };
-    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
-        if (strcasecmp(dot + 1, map[i].ext))
+    for (size_t i = 0; i < sizeof implied_map / sizeof implied_map[0]; i++) {
+        if (strcasecmp(dot + 1, implied_map[i].ext))
             continue;
         memset(finfo, 0, 16);
-        memcpy(finfo, map[i].type, 4);
-        memcpy(finfo + 4, map[i].creator, 4);
-        return map[i].text ? 2 : 1;
+        memcpy(finfo, implied_map[i].type, 4);
+        memcpy(finfo + 4, implied_map[i].creator, 4);
+        return implied_map[i].text ? 2 : 1;
     }
     return 0;
+}
+
+int machine_file_type_extensions(uint32_t type, const char **out, int max)
+{
+    int n = 0;
+    for (size_t i = 0; i < sizeof implied_map / sizeof implied_map[0] && n < max; i++) {
+        const char *t = implied_map[i].type;
+        if (((uint32_t)(uint8_t)t[0] << 24 | (uint32_t)(uint8_t)t[1] << 16 | (uint32_t)(uint8_t)t[2] << 8 |
+             (uint8_t)t[3]) == type)
+            out[n++] = implied_map[i].ext;
+    }
+    return n;
 }
 
 /* A sidecar adds nothing to a host text file whose type its extension
@@ -3312,6 +3327,8 @@ static int16_t default_wd(void)
     wd_hold(wd);
     return wd ? wd : default_vref;
 }
+
+bool machine_default_folder(char *out, size_t outsize) { return host_of_dir(default_dir, out, outsize); }
 
 /* The volume the default directory is on (NULL: the main one). */
 static mount *default_mount(void)

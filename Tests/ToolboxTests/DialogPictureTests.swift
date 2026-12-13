@@ -710,18 +710,43 @@ extension BlueBox {
                 machine_set_file_handler({ _, _, _, ctx in
                     let paths = ctx!.assumingMemoryBound(to: [String].self).pointee
                     FilterResults.values = paths.map { machine_file_filtered($0) }
+                    FilterResults.hasFilter.append(machine_file_has_filter())
                     return false
                 }, ptr)
                 let reply = tb_NewPtr(Int32(StandardFileReply_SIZEOF), false, true)
+                FilterResults.hasFilter = []
                 tb_StandardGetFile(code, -1, 0, reply)
+                tb_StandardGetFile(0, -1, 0, reply)
             }
-            #expect(FilterResults.values == [true, false])
+            #expect(FilterResults.values == [false, false])  // the second, without a filter
+            // The host is told which has a filter (GTK's portal can't ask it).
+            #expect(FilterResults.hasFilter == [true, false])
             #expect(!machine_file_filtered(text))           // only while the panel is up
+            #expect(!machine_file_has_filter())
+        }
+
+        /// The extensions that give a host file each type, for a host panel
+        /// that filters only by names (the GTK host's portal).
+        @Test func typesExtensions() {
+            func exts(_ t: String) -> [String] {
+                var out = [UnsafePointer<CChar>?](repeating: nil, count: 16)
+                let n = machine_file_type_extensions(fourCC(t), &out, 16)
+                return out.prefix(Int(n)).map { String(cString: $0!) }
+            }
+            #expect(exts("TEXT").contains("txt") && exts("TEXT").contains("md"))
+            #expect(exts("PICT") == ["pict", "pct"])
+            #expect(exts("JPEG") == ["jpg", "jpeg"])
+            #expect(exts("APPL").isEmpty)
+            var one = [UnsafePointer<CChar>?](repeating: nil, count: 1)
+            #expect(machine_file_type_extensions(fourCC("TEXT"), &one, 1) == 1)
         }
     }
 }
 
-enum FilterResults { nonisolated(unsafe) static var values: [Bool] = [] }
+enum FilterResults {
+    nonisolated(unsafe) static var values: [Bool] = []
+    nonisolated(unsafe) static var hasFilter: [Bool] = []
+}
 
 extension BlueBox {
     /// The 8-bit screen and the colour appearances.

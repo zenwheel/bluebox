@@ -160,15 +160,24 @@ no window left keeps its menu bar in a small window of its own. The keys:
 Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is
 Control, so the host's keys below are Super+Alt+Ctrl+S, R and so on.
 Copied text goes to the desktop's clipboard and back, the program's alerts
-are GTK windows and its Open and Save dialogs GTK's file chooser; Open
-shows only the files of the types the program asks for (and that its own
-file filter keeps), and the items a program adds to its dialog are under
-the chooser, as on macOS. Game controllers (Xbox, PlayStation, Switch and
+are GTK windows and its Open and Save dialogs the desktop's own file
+chooser (its portal, as GNOME and KDE have; GTK's where there is none).
+Open shows the documents of the types the program asks for, by their
+extensions and kinds and, in the folder it starts in and on the program's
+disks, by their names; "All Files" shows the rest, and a document the
+program wouldn't take is refused with a word and the chooser shown again.
+The desktop's chooser starts where the program last was, else in its own
+folder (its disks can't be added to the sidebar). A dialog with the
+program's own items (laid out under the chooser, as on macOS), or with its
+own file filter, is GTK's chooser, which shows only the files the program
+takes and has its disks among the places; so is every Open with
+`GDK_DEBUG=no-portals`. Game controllers (Xbox, PlayStation, Switch and
 other USB or Bluetooth pads and joysticks the kernel knows; up to four,
 plugged in at any time) are InputSprocket's, read from
 `/dev/input/event*`. `gui` runs it in the container on a display of its own (Xvfb with
 openbox, or weston with `BLUEBOX_GUI=wayland`), for screenshots
-(`BLUEBOX_X_SHOT`) or a script driving it with xdotool (`BLUEBOX_X_DRIVE`):
+(`BLUEBOX_X_SHOT`) or a script driving it with xdotool (`BLUEBOX_X_DRIVE`),
+with the desktop portal's file chooser (GTK's) when `BLUEBOX_X_PORTAL=1`:
 
 ```sh
 cd ~/scratch && BLUEBOX_X_SHOT=/scratch/w.png BLUEBOX_GTK_QUIT_AFTER=12 sh ~/bluebox/scripts/linux/linux.sh gui run /scratch/TeachText --rootless

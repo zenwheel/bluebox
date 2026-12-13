@@ -632,6 +632,8 @@ bool stdfile_request(machine_file_request *rq, char *path, size_t pathsize)
 
 void stdfile_set_filter(bool (*fn)(const char *path)) { filter_fn = fn; }
 
+bool machine_file_has_filter(void) { return filter_fn || filter.proc; }
+
 /* System 7 reply.  The chosen folder also becomes the default for the next
  * call, as with the classic package (SFSaveDisk, CurDirStore). */
 static void fill_reply(gaddr reply, bool good, const char *path, bool save)

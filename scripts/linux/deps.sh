@@ -44,7 +44,10 @@ core='
 # libwayland-client for Wayland's ext-idle-notify-v1; xscreensaver and sway
 # (a wlroots compositor with a headless backend, which has
 # ext-idle-notify-v1) to try them, with xwininfo (x11-utils) to find a
-# window to draw in (scripts/linux/saver-test.sh).
+# window to draw in (scripts/linux/saver-test.sh).  The desktop portal
+# (xdg-desktop-portal, with GTK's backend) for GtkFileDialog's file chooser
+# portal, which the file dialogs use where a desktop has one (xrun.sh's
+# BLUEBOX_X_PORTAL).
 gtk='
 	libgtk-4-dev
 	libx11-dev
@@ -62,6 +65,8 @@ gtk='
 	imagemagick
 	weston
 	libglib2.0-bin
+	xdg-desktop-portal
+	xdg-desktop-portal-gtk
 '
 
 # Sound (linuxsnd): PipeWire's headers for the host sound wrapper
