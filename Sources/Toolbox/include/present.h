@@ -76,6 +76,13 @@ void present_surface_set(present_surface *s, double x, double y, double w, doubl
 /* Clear outside the shape: w*h bytes, 0 outside, at the rectangle's top
  * left (NULL: none). */
 void present_surface_set_shape(present_surface *s, const uint8_t *mask, int w, int h);
+/* Rootless: where the shape is 2 (under a window in front, or uncovered
+ * and waiting for its update: machine_window_mask), the window's own
+ * pixels instead of the screen's: rgba (w*h*4, the shape's size) as
+ * machine_window_kept fills it (a pixel 0 where it has none: white there,
+ * as the CPU path shows it).  Only the rect that changed since the last
+ * goes up to the GPU.  NULL: none (white wherever the shape is 2). */
+void present_surface_set_kept(present_surface *s, const uint8_t *rgba, int w, int h);
 /* Clear where the program's desktop shows (machine_desktop_mask). */
 void present_surface_set_desktop(present_surface *s, bool leave_out);
 /* Shown on the display (an occluded or minimized window isn't drawn). */
@@ -100,6 +107,14 @@ uint64_t present_own_link_vsyncs(void);
  * out_w x out_h, read back as RGBA (premultiplied, as the layer has it). */
 bool present_offscreen(double x, double y, double w, double h, int out_w, int out_h, const uint8_t *shape, bool desktop,
                        uint8_t *rgba);
+/* ... and a surface as it is (its shape, kept pixels, desktop), drawn
+ * the same way: uploaded gets the kept pixels' rect that went up to the
+ * GPU for it (x, y, w, h; all 0 for none). */
+bool present_surface_offscreen(present_surface *s, int out_w, int out_h, uint8_t *rgba, int32_t uploaded[4]);
+/* The rect of a w x h picture (bytes a pixel) that changed from copy to
+ * now: r (left, top, right, bottom; empty when right <= left) widened
+ * over it, and the copy brought up to date.  Whether anything changed. */
+bool present_rect_update(uint8_t *copy, const uint8_t *now, int w, int h, int bytes, int32_t r[4]);
 
 /* ---- Frame pacing on the display's refreshes ---- */
 

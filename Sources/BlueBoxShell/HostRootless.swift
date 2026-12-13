@@ -241,6 +241,7 @@ final class MacWindowView: NSView, MacScreenView {
     private let pixels = LayerPixels()
     private var lastClear = false
     private var rgba = [UInt32]()
+    private var keptGPU = [UInt32]() // the GPU path's: what machine_window_kept gave
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -286,12 +287,21 @@ final class MacWindowView: NSView, MacScreenView {
     /// Shown on the display (an occluded window isn't drawn).
     func setSeen(_ on: Bool) { surface?.visible(on) }
 
-    /// The CPU path: the window's own pixels where one in front covers it
-    /// (machine_window_kept), which the conversion keeps there.  (The GPU
-    /// path shows the screen there, hidden under the window in front.)
+    /// The window's own pixels where one in front covers it, or where it
+    /// waits for its update (machine_window_kept).  The CPU path's
+    /// conversion keeps them there; the GPU path is handed them (only
+    /// what changed goes up), white where there are none, as the CPU's.
     func takeKept(_ id: UInt32) {
         let w = Int(macBounds.right) - Int(macBounds.left), h = Int(macBounds.bottom) - Int(macBounds.top)
-        guard surface == nil, w > 0, h > 0 else { return }
+        guard w > 0, h > 0 else { return }
+        if let surface {
+            if keptGPU.count != w * h { keptGPU = [UInt32](repeating: 0, count: w * h) } else { keptGPU.withUnsafeMutableBufferPointer { $0.update(repeating: 0) } }
+            let any = keptGPU.withUnsafeMutableBytes {
+                machine_window_kept(id, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h))
+            }
+            surface.kept(any ? keptGPU : nil, width: w, height: h)
+            return
+        }
         if rgba.count != w * h { rgba = [UInt32](repeating: 0, count: w * h) }
         rgba.withUnsafeMutableBytes {
             _ = machine_window_kept(id, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h))

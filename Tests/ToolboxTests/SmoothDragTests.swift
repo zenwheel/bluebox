@@ -1,6 +1,9 @@
 import CCore
 import CPU68K
 import Foundation
+#if canImport(QuartzCore)
+import QuartzCore
+#endif
 import Testing
 import Toolbox
 
@@ -259,15 +262,31 @@ extension BlueBox {
 
         /// The pixel at (h, v) of window win as a rootless host's surface
         /// shows it: its mask, its own pixels where it is covered
-        /// (machine_window_kept), the screen elsewhere.
+        /// (machine_window_kept), the screen elsewhere.  The GPU presenter,
+        /// handed the mask and kept pixels as the macOS host hands them,
+        /// draws the whole window the same.
         func surface(_ win: UInt32, _ h: Int, _ v: Int) -> [UInt8] {
             let b = bbox(WindowRecord_strucRgn(win))
             let w = b[3] - b[1], ht = b[2] - b[0]
             var mask = [UInt8](repeating: 0, count: w * ht), out = [UInt8](repeating: 0, count: w * ht * 4)
             #expect(machine_window_mask(win, &mask, Int32(w), Int32(ht)))
             _ = machine_window_kept(win, &out, Int32(w), Int32(ht))
+            let kept = out
             let bands: [Int32] = [Int32(b[0]), Int32(b[2])]
             machine_screen_rgba_bands(Int32(b[1]), Int32(b[0]), Int32(w), Int32(ht), bands, 1, mask, false, &out)
+            #if canImport(QuartzCore)
+            let layer = CAMetalLayer()
+            if present_start(), let s = present_surface_new(Unmanaged.passUnretained(layer).toOpaque()) {
+                present_surface_set_visible(s, false) // (no refresh draws it)
+                present_surface_set(s, Double(b[1]), Double(b[0]), Double(w), Double(ht), Int32(w), Int32(ht))
+                present_surface_set_shape(s, mask, Int32(w), Int32(ht))
+                present_surface_set_kept(s, kept, Int32(w), Int32(ht))
+                var gpu = [UInt8](repeating: 0, count: w * ht * 4)
+                #expect(present_surface_offscreen(s, Int32(w), Int32(ht), &gpu, nil))
+                #expect(gpu == out, "the GPU's picture of the window as the CPU's")
+                present_surface_free(s)
+            }
+            #endif
             let i = ((v - b[0]) * w + (h - b[1])) * 4
             return Array(out[i..<i + 3])
         }

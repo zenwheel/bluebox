@@ -251,6 +251,109 @@ extension BlueBox {
             #expect(exact > ow * oh / 4)
         }
 
+        // MARK: Rootless windows' kept pixels
+
+        /// The rect of a picture that changed (what goes up to the GPU).
+        @Test func changedRect() {
+            var copy = [UInt8](repeating: 0, count: 8 * 6 * 4)
+            var now = copy
+            var r: [Int32] = [0, 0, 0, 0]
+            #expect(present_rect_update(&copy, now, 8, 6, 4, &r) == false)
+            #expect(r == [0, 0, 0, 0])
+            now[(2 * 8 + 3) * 4 + 1] = 9 // (3, 2)
+            now[(4 * 8 + 5) * 4 + 3] = 9 // (5, 4)
+            #expect(present_rect_update(&copy, now, 8, 6, 4, &r))
+            #expect(r == [3, 2, 6, 5])
+            #expect(copy == now)
+            now[(0 * 8 + 7) * 4] = 1 // widened over what is still to go up
+            #expect(present_rect_update(&copy, now, 8, 6, 4, &r))
+            #expect(r == [3, 0, 8, 5])
+        }
+
+        /// Rootless, where a window's mask is 2 (a window in front covers
+        /// it, or it waits for its update) the GPU shows the window's kept
+        /// pixels, white where it has none, as the CPU path does
+        /// (machine_screen_rgba_bands keeping what machine_window_kept put
+        /// there), at 1x and scaled; and only what changed goes up.
+        @Test(arguments: [1.0, 2.0, 1.5]) func keptPixelsUnderAWindowInFront(scale: Double) throws {
+            guard present_start() else { return }
+            launchTestApp()
+            _ = initToolbox()
+            #expect(qd_screen_set_depth(8))
+            scramble(seed: 11)
+            let x: Int32 = 40, y: Int32 = 24, sw = 96, sh = 64
+            var mask = [UInt8](repeating: 1, count: sw * sh)
+            for k in 0..<mask.count where (k % 17) < 2 { mask[k] = 0 }
+            for yy in 20..<50 { for xx in 30..<80 { mask[yy * sw + xx] = 2 } } // under the window in front
+            var kept = [UInt32](repeating: 0, count: sw * sh)
+            for yy in 20..<50 { for xx in 30..<70 { kept[yy * sw + xx] = 0xFF00_0000 | UInt32(xx * 3) << 16 | UInt32(yy * 5) << 8 | 0x40 } }
+            // (70..<80: nothing kept: white)
+            func want(_ kept: [UInt32]) -> [UInt8] {
+                var out = kept.withUnsafeBytes { [UInt8]($0) }
+                let all: [Int32] = [y, y + Int32(sh)]
+                machine_screen_rgba_bands(x, y, Int32(sw), Int32(sh), all, 1, mask, false, &out)
+                return out
+            }
+            let layer = CAMetalLayer()
+            let s = try #require(present_surface_new(Unmanaged.passUnretained(layer).toOpaque()))
+            defer { present_surface_free(s) }
+            present_surface_set_visible(s, false) // (no refresh draws it)
+            let ow = Int(Double(sw) * scale), oh = Int(Double(sh) * scale)
+            present_surface_set(s, Double(x), Double(y), Double(sw), Double(sh), Int32(ow), Int32(oh))
+            present_surface_set_shape(s, mask, Int32(sw), Int32(sh))
+            func setKept() { kept.withUnsafeBytes { present_surface_set_kept(s, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), Int32(sw), Int32(sh)) } }
+            func draw() -> ([UInt8], [Int32]) {
+                var px = [UInt8](repeating: 0, count: ow * oh * 4), up: [Int32] = [0, 0, 0, 0]
+                #expect(present_surface_offscreen(s, Int32(ow), Int32(oh), &px, &up))
+                return (px, up)
+            }
+            /// At whole scales every pixel is its source's; at others the
+            /// middles of the pixels are (the sharp filter's flat squares).
+            func check(_ got: [UInt8], _ want: [UInt8], _ what: String) {
+                var bad = 0
+                for oy in 0..<oh {
+                    for ox in 0..<ow {
+                        let tx = (Double(ox) + 0.5) / scale, ty = (Double(oy) + 0.5) / scale
+                        let fx = tx - tx.rounded(.down) - 0.5, fy = ty - ty.rounded(.down) - 0.5
+                        let r = 0.5 - 0.5 / scale
+                        guard abs(fx) <= r + 1e-6 && abs(fy) <= r + 1e-6 else { continue }
+                        let o = (oy * ow + ox) * 4, i = (Int(ty) * sw + Int(tx)) * 4
+                        if got[o..<o + 4] != want[i..<i + 4] { bad += 1 }
+                    }
+                }
+                #expect(bad == 0, "\(what) at \(scale)x")
+            }
+            // No kept pixels yet: white where the mask is 2.
+            var (px, up) = draw()
+            #expect(up == [0, 0, 0, 0])
+            check(px, want([UInt32](repeating: 0, count: sw * sh)), "nothing kept")
+            // Kept: all of it goes up once.
+            setKept()
+            (px, up) = draw()
+            #expect(up == [0, 0, Int32(sw), Int32(sh)])
+            check(px, want(kept), "kept")
+            (px, up) = draw()
+            #expect(up == [0, 0, 0, 0], "nothing changed, nothing goes up")
+            // The window draws in its covered part: that rect alone goes up.
+            for yy in 30..<33 { for xx in 40..<45 { kept[yy * sw + xx] = 0xFF12_3456 } }
+            setKept()
+            (px, up) = draw()
+            #expect(up == [40, 30, 5, 3])
+            check(px, want(kept), "changed")
+            // The same again, and a new mask with the same kept pixels.
+            setKept()
+            for yy in 20..<50 { mask[yy * sw + 30] = 1 }
+            present_surface_set_shape(s, mask, Int32(sw), Int32(sh))
+            (px, up) = draw()
+            #expect(up == [0, 0, 0, 0])
+            check(px, want(kept), "uncovered")
+            // None: white again.
+            present_surface_set_kept(s, nil, 0, 0)
+            kept = [UInt32](repeating: 0, count: sw * sh)
+            (px, _) = draw()
+            check(px, want(kept), "none")
+        }
+
         // MARK: Guest memory moving
 
         /// The arena's pages mapped again (mem_discard over the screen) while

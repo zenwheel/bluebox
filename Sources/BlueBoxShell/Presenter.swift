@@ -45,6 +45,17 @@ final class PresenterSurface: @unchecked Sendable {
         }
     }
 
+    /// Rootless: the window's own pixels where its shape is 2 (nil: none).
+    func kept(_ rgba: [UInt32]?, width: Int, height: Int) {
+        if let rgba, rgba.count == width * height {
+            rgba.withUnsafeBytes {
+                present_surface_set_kept(handle, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), Int32(width), Int32(height))
+            }
+        } else {
+            present_surface_set_kept(handle, nil, 0, 0)
+        }
+    }
+
     func desktop(_ leaveOut: Bool) { present_surface_set_desktop(handle, leaveOut) }
     func visible(_ on: Bool) { present_surface_set_visible(handle, on) }
     func drawNow() { present_surface_draw_now(handle) }

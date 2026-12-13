@@ -33,7 +33,12 @@
  * a sharp bilinear: each pixel stays a flat square but for a band of one
  * output pixel at its edges.  A window's shape and the program's desktop
  * (left out while it is in the background) are textures, made again only
- * when they change.
+ * when they change.  Rootless, where the shape is 2 a window in front
+ * covers the window (or it waits for its update) and the screen's pixels
+ * there are another window's: the window's own kept pixels show there
+ * instead (white where it has none), from a texture of the surface's
+ * whose changed rect alone goes up, by a blit in the drawing's command
+ * buffer (ordered after the reads of it before).
  *
  * Refreshes come from the host's display link (present_vsync) and are
  * handled on a thread of the presenter's own: the copy brought up to date,
@@ -79,7 +84,7 @@ static const char *shader_source =
     "  uint base_off; uint row_bytes;\n"
     "  int width; int height; int depth; int brightness; int lut_on; int sharp;\n"
     "  int has_shape; int shape_x; int shape_y; int shape_w; int shape_h; int has_desk;\n"
-    "  int cx0; int cy0; int cx1; int cy1;\n"
+    "  int cx0; int cy0; int cx1; int cy1; int has_kept;\n"
     "};\n"
     "struct V { float4 pos [[position]]; };\n"
     "vertex V vs(uint i [[vertex_id]]) {\n"
@@ -109,24 +114,40 @@ static const char *shader_source =
     "  if (u.brightness != 255) c = c * uint(u.brightness) / 255;\n"
     "  return c;\n"
     "}\n"
-    "static float3 pf(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut, int2 p) {\n"
+    /* The window's pixel: under a window in front (2), its own kept one,
+     * white where it has none (machine_screen_rgba_bands). */
+    "static uint3 pw(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut,\n"
+    "                texture2d<uint> shape, texture2d<uint> kept, int2 p) {\n"
+    "  if (u.has_shape) {\n"
+    "    int2 k = p - int2(u.shape_x, u.shape_y);\n"
+    "    if (k.x >= 0 && k.y >= 0 && k.x < u.shape_w && k.y < u.shape_h && shape.read(uint2(k)).r == 2) {\n"
+    "      if (u.has_kept) { uint4 o = kept.read(uint2(k)); if (o.a) return o.rgb; }\n"
+    "      return uint3(255);\n"
+    "    }\n"
+    "  }\n"
+    "  return px(s, u, clut, lut, p.x, p.y);\n"
+    "}\n"
+    "static float3 pf(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut,\n"
+    "                 texture2d<uint> shape, texture2d<uint> kept, int2 p) {\n"
     "  p = clamp(p, int2(u.cx0, u.cy0), int2(u.cx1, u.cy1));\n"
-    "  return float3(px(s, u, clut, lut, p.x, p.y));\n"
+    "  return float3(pw(s, u, clut, lut, shape, kept, p));\n"
     "}\n"
     "fragment float4 fs(V in [[stage_in]], constant U &u [[buffer(0)]], const device uchar *s [[buffer(1)]],\n"
     "                   constant uint *clut [[buffer(2)]], constant uchar *lut [[buffer(3)]],\n"
-    "                   texture2d<uint> shape [[texture(0)]], texture2d<uint> desk [[texture(1)]]) {\n"
+    "                   texture2d<uint> shape [[texture(0)]], texture2d<uint> desk [[texture(1)]],\n"
+    "                   texture2d<uint> kept [[texture(2)]]) {\n"
     "  float2 t = u.origin + in.pos.xy * (u.size / u.dst);\n"
     "  float2 fl = floor(t);\n"
     "  int2 p = int2(fl);\n"
     "  float3 c;\n"
-    "  if (!u.sharp) c = float3(px(s, u, clut, lut, p.x, p.y));\n"
+    "  if (!u.sharp) c = float3(pw(s, u, clut, lut, shape, kept, p));\n"
     "  else {\n"
     "    float2 scale = u.dst / u.size, f = t - fl - 0.5, r = 0.5 - 0.5 / scale;\n"
     "    float2 m = fl + (f - clamp(f, -r, r)) * scale;\n"
     "    float2 b = floor(m), w = m - b; int2 q = int2(b);\n"
-    "    c = mix(mix(pf(s, u, clut, lut, q), pf(s, u, clut, lut, q + int2(1, 0)), w.x),\n"
-    "            mix(pf(s, u, clut, lut, q + int2(0, 1)), pf(s, u, clut, lut, q + int2(1, 1)), w.x), w.y);\n"
+    "    c = mix(mix(pf(s, u, clut, lut, shape, kept, q), pf(s, u, clut, lut, shape, kept, q + int2(1, 0)), w.x),\n"
+    "            mix(pf(s, u, clut, lut, shape, kept, q + int2(0, 1)), pf(s, u, clut, lut, shape, kept, q + int2(1, 1)), w.x),\n"
+    "            w.y);\n"
     "  }\n"
     "  float a = 1.0;\n"
     "  if (u.has_shape) {\n"
@@ -142,7 +163,7 @@ typedef struct {
     uint32_t base_off, row_bytes;
     int32_t width, height, depth, brightness, lut_on, sharp;
     int32_t has_shape, shape_x, shape_y, shape_w, shape_h, has_desk;
-    int32_t cx0, cy0, cx1, cy1;
+    int32_t cx0, cy0, cx1, cy1, has_kept;
 } uniforms;
 
 enum { PATH_ZERO_COPY, PATH_SHARED, PATH_MANAGED };
@@ -161,12 +182,20 @@ enum { MAX_BANDS = 64, FULL_EVERY = 60, SCAN_AT_LEAST = 30 };
     int sw, sh;
     bool shape_dirty, desktop, visible, needs;
     id<MTLTexture> shape_tex;
+    /* Rootless: the window's kept pixels (kw x kh RGBA), the rect of them
+     * not yet on the GPU (left, top, right, bottom), and the last that
+     * went up (x, y, w, h: present_surface_offscreen's). */
+    uint8_t *kept;
+    int kw, kh;
+    int32_t kdirty[4], kup[4];
+    id<MTLTexture> kept_tex;
 }
 @end
 @implementation PresentSurface
 - (void)dealloc
 {
     bb_host_free(shape);
+    bb_host_free(kept);
 }
 @end
 
@@ -182,7 +211,7 @@ static int started = -1;
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLRenderPipelineState> pipe_layer;
-static id<MTLTexture> dummy;
+static id<MTLTexture> dummy, dummy4;
 static NSMutableArray<PresentSurface *> *surfaces;
 static int path = PATH_SHARED, best_path = PATH_SHARED;
 
@@ -258,6 +287,10 @@ bool present_start(void)
         dummy = [device newTextureWithDescriptor:td];
         uint8_t one = 1;
         [dummy replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&one bytesPerRow:1];
+        td.pixelFormat = MTLPixelFormatRGBA8Uint;
+        dummy4 = [device newTextureWithDescriptor:td];
+        uint8_t white[4] = { 255, 255, 255, 255 };
+        [dummy4 replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:white bytesPerRow:4];
         surfaces = [NSMutableArray new];
     }
     /* Zero-copy on unified memory (Apple silicon), unless asked not to. */
@@ -409,6 +442,34 @@ void present_surface_set_shape(present_surface *ps, const uint8_t *mask, int w, 
             memcpy(s->shape, mask, (size_t)w * (size_t)h);
         s->sw = w, s->sh = h;
         s->shape_dirty = s->needs = true;
+    }
+    pthread_mutex_unlock(&slock);
+}
+
+void present_surface_set_kept(present_surface *ps, const uint8_t *rgba, int w, int h)
+{
+    if (!ps)
+        return;
+    PresentSurface *s = surface(ps);
+    pthread_mutex_lock(&slock);
+    if (!rgba || w <= 0 || h <= 0) {
+        if (s->kept) {
+            bb_host_free(s->kept);
+            s->kept = NULL;
+            s->kept_tex = nil;
+            s->needs = true;
+        }
+    } else if (!s->kept || s->kw != w || s->kh != h) {
+        bb_host_free(s->kept);
+        s->kept = bb_host_malloc((size_t)w * (size_t)h * 4);
+        if (s->kept)
+            memcpy(s->kept, rgba, (size_t)w * (size_t)h * 4);
+        s->kw = w, s->kh = h;
+        s->kept_tex = nil; /* made again, all of it uploaded */
+        s->kdirty[0] = 0, s->kdirty[1] = 0, s->kdirty[2] = w, s->kdirty[3] = h;
+        s->needs = true;
+    } else if (present_rect_update(s->kept, rgba, w, h, 4, s->kdirty)) {
+        s->needs = true;
     }
     pthread_mutex_unlock(&slock);
 }
@@ -681,10 +742,55 @@ static void update_desk(const int32_t *bands, int n, bool all)
 
 /* ---- Drawing ---- */
 
+/* With the lock held: s's kept pixels that changed put on the GPU, by a
+ * blit in cmd ahead of its drawing (after any drawing before that reads
+ * them: the texture's hazards are tracked). */
+static void upload_kept(id<MTLCommandBuffer> cmd, PresentSurface *s)
+{
+    memset(s->kup, 0, sizeof s->kup);
+    if (!s->kept) {
+        s->kept_tex = nil;
+        return;
+    }
+    if (!s->kept_tex) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Uint
+                                                                                      width:(NSUInteger)s->kw
+                                                                                     height:(NSUInteger)s->kh
+                                                                                  mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        s->kept_tex = [device newTextureWithDescriptor:td];
+        s->kdirty[0] = 0, s->kdirty[1] = 0, s->kdirty[2] = s->kw, s->kdirty[3] = s->kh;
+    }
+    int x = s->kdirty[0], y = s->kdirty[1], w = s->kdirty[2] - x, h = s->kdirty[3] - y;
+    if (!s->kept_tex || w <= 0 || h <= 0)
+        return;
+    size_t rb = (size_t)w * 4;
+    id<MTLBuffer> up = [device newBufferWithLength:rb * (size_t)h options:MTLResourceStorageModeShared];
+    if (!up)
+        return;
+    uint8_t *o = up.contents;
+    for (int r = 0; r < h; r++)
+        memcpy(o + (size_t)r * rb, s->kept + ((size_t)(y + r) * (size_t)s->kw + (size_t)x) * 4, rb);
+    id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
+    [b copyFromBuffer:up
+               sourceOffset:0
+          sourceBytesPerRow:rb
+        sourceBytesPerImage:rb * (size_t)h
+                 sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
+                  toTexture:s->kept_tex
+           destinationSlice:0
+           destinationLevel:0
+          destinationOrigin:MTLOriginMake((NSUInteger)x, (NSUInteger)y, 0)];
+    [b endEncoding];
+    s->kup[0] = x, s->kup[1] = y, s->kup[2] = w, s->kup[3] = h;
+    memset(s->kdirty, 0, sizeof s->kdirty);
+}
+
 /* With the lock held: s drawn into target (w x h pixels). */
 static void encode(id<MTLCommandBuffer> cmd, PresentSurface *s, id<MTLTexture> target)
 {
     const present_state *st = &shown_state;
+    upload_kept(cmd, s);
     if (s->shape && s->shape_dirty) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint
                                                                                       width:(NSUInteger)s->sw
@@ -711,6 +817,7 @@ static void encode(id<MTLCommandBuffer> cmd, PresentSurface *s, id<MTLTexture> t
     u.has_shape = s->shape && s->shape_tex;
     u.shape_x = (int)floor(s->x), u.shape_y = (int)floor(s->y), u.shape_w = s->sw, u.shape_h = s->sh;
     u.has_desk = s->desktop && desk_tex;
+    u.has_kept = u.has_shape && s->kept_tex && s->kw == s->sw && s->kh == s->sh;
     u.cx0 = (int)floor(s->x), u.cy0 = (int)floor(s->y);
     u.cx1 = (int)ceil(s->x + s->w) - 1, u.cy1 = (int)ceil(s->y + s->h) - 1;
     id<MTLBuffer> src = rows_buf;
@@ -738,6 +845,7 @@ static void encode(id<MTLCommandBuffer> cmd, PresentSurface *s, id<MTLTexture> t
     [enc setFragmentBytes:st->lut length:sizeof st->lut atIndex:3];
     [enc setFragmentTexture:u.has_shape ? s->shape_tex : dummy atIndex:0];
     [enc setFragmentTexture:u.has_desk ? desk_tex : dummy atIndex:1];
+    [enc setFragmentTexture:u.has_kept ? s->kept_tex : dummy4 atIndex:2];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
 }
@@ -971,6 +1079,57 @@ void present_stop_display_link(void)
 
 /* ---- Offscreen (tests, benchmarks) ---- */
 
+/* With the lock held: the copy brought up to date and s drawn into an
+ * offscreen target, read back as RGBA; false if there is no copy.  make
+ * sets s up once the copy is. */
+static bool offscreen(PresentSurface *s, int out_w, int out_h, uint8_t *rgba, void (^make)(void))
+{
+    int32_t bands[MAX_BANDS * 2];
+    bool all, scanned;
+    id<MTLCommandBuffer> copy = nil;
+    update_copy(bands, true, &all, &scanned, &copy);
+    if (copy) {
+        [copy commit];
+        last_copy = copy;
+    }
+    if (!copy_valid)
+        return false;
+    make();
+    if (s->desktop)
+        update_desk(bands, 1, true);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:(NSUInteger)out_w
+                                                                                 height:(NSUInteger)out_h
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    if (!device.hasUnifiedMemory)
+        td.storageMode = MTLStorageModeManaged;
+    id<MTLTexture> target = [device newTextureWithDescriptor:td];
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    pthread_mutex_lock(&slock);
+    encode(cmd, s, target);
+    pthread_mutex_unlock(&slock);
+    if (td.storageMode == MTLStorageModeManaged) {
+        id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
+        [b synchronizeResource:target];
+        [b endEncoding];
+    }
+    [cmd commit];
+    last_cmd = cmd;
+    [cmd waitUntilCompleted];
+    [target getBytes:rgba
+         bytesPerRow:(NSUInteger)out_w * 4
+          fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)out_w, (NSUInteger)out_h)
+         mipmapLevel:0];
+    for (size_t i = 0, k = (size_t)out_w * (size_t)out_h; i < k; i++) { /* BGRA to RGBA */
+        uint8_t t = rgba[i * 4];
+        rgba[i * 4] = rgba[i * 4 + 2];
+        rgba[i * 4 + 2] = t;
+    }
+    return cmd.status == MTLCommandBufferStatusCompleted;
+}
+
 bool present_offscreen(double x, double y, double w, double h, int out_w, int out_h, const uint8_t *shape, bool desktop,
                        uint8_t *rgba)
 {
@@ -979,21 +1138,10 @@ bool present_offscreen(double x, double y, double w, double h, int out_w, int ou
     bool ok = false;
     pthread_mutex_lock(&lock);
     @autoreleasepool {
-        int32_t bands[MAX_BANDS * 2];
-        bool all, scanned;
-        id<MTLCommandBuffer> copy = nil;
-        int n = update_copy(bands, true, &all, &scanned, &copy);
-        (void)n;
-        if (copy) {
-            [copy commit];
-            last_copy = copy;
-        }
-        if (copy_valid) {
-            if (desktop)
-                update_desk(bands, 1, true);
-            PresentSurface *s = [PresentSurface new];
-            s->x = x, s->y = y, s->w = w, s->h = h, s->pw = out_w, s->ph = out_h;
-            s->desktop = desktop;
+        PresentSurface *s = [PresentSurface new];
+        s->x = x, s->y = y, s->w = w, s->h = h, s->pw = out_w, s->ph = out_h;
+        s->desktop = desktop;
+        ok = offscreen(s, out_w, out_h, rgba, ^{
             if (shape) {
                 int sw = (int)ceil(w), sh = (int)ceil(h);
                 s->shape = bb_host_malloc((size_t)sw * (size_t)sh);
@@ -1001,37 +1149,25 @@ bool present_offscreen(double x, double y, double w, double h, int out_w, int ou
                 s->sw = sw, s->sh = sh;
                 s->shape_dirty = true;
             }
-            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                          width:(NSUInteger)out_w
-                                                                                         height:(NSUInteger)out_h
-                                                                                      mipmapped:NO];
-            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-            td.storageMode = MTLStorageModeShared;
-            if (!device.hasUnifiedMemory)
-                td.storageMode = MTLStorageModeManaged;
-            id<MTLTexture> target = [device newTextureWithDescriptor:td];
-            id<MTLCommandBuffer> cmd = [queue commandBuffer];
-            encode(cmd, s, target);
-            if (td.storageMode == MTLStorageModeManaged) {
-                id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
-                [b synchronizeResource:target];
-                [b endEncoding];
-            }
-            [cmd commit];
-            last_cmd = cmd;
-            [cmd waitUntilCompleted];
-            [target getBytes:rgba
-                 bytesPerRow:(NSUInteger)out_w * 4
-                  fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)out_w, (NSUInteger)out_h)
-                 mipmapLevel:0];
-            for (size_t i = 0, k = (size_t)out_w * (size_t)out_h; i < k; i++) { /* BGRA to RGBA */
-                uint8_t t = rgba[i * 4];
-                rgba[i * 4] = rgba[i * 4 + 2];
-                rgba[i * 4 + 2] = t;
-            }
-            ok = cmd.status == MTLCommandBufferStatusCompleted;
-        }
+        });
     }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+bool present_surface_offscreen(present_surface *ps, int out_w, int out_h, uint8_t *rgba, int32_t uploaded[4])
+{
+    if (!ps || !present_start() || out_w <= 0 || out_h <= 0)
+        return false;
+    PresentSurface *s = surface(ps);
+    bool ok = false;
+    pthread_mutex_lock(&lock);
+    @autoreleasepool {
+        ok = s->w > 0 && s->h > 0 && offscreen(s, out_w, out_h, rgba, ^{
+        });
+    }
+    if (uploaded)
+        memcpy(uploaded, s->kup, sizeof s->kup);
     pthread_mutex_unlock(&lock);
     return ok;
 }

@@ -247,6 +247,38 @@ void present_stats_tick(void)
             present_live() ? "on refreshes" : "wall clock", guest);
 }
 
+/* ---- Pictures that change in parts ---- */
+
+bool present_rect_update(uint8_t *copy, const uint8_t *now, int w, int h, int bytes, int32_t r[4])
+{
+    size_t rb = (size_t)w * (size_t)bytes;
+    bool any = false;
+    for (int y = 0; y < h; y++) {
+        uint8_t *c = copy + (size_t)y * rb;
+        const uint8_t *n = now + (size_t)y * rb;
+        if (!memcmp(c, n, rb))
+            continue;
+        /* The row's first and last changed pixels. */
+        size_t a = 0, b = rb;
+        while (c[a] == n[a])
+            a++;
+        while (c[b - 1] == n[b - 1])
+            b--;
+        int x0 = (int)(a / (size_t)bytes), x1 = (int)((b + (size_t)bytes - 1) / (size_t)bytes);
+        if (r[2] <= r[0] || r[3] <= r[1]) {
+            r[0] = x0, r[1] = y, r[2] = x1, r[3] = y + 1;
+        } else {
+            r[0] = x0 < r[0] ? x0 : r[0];
+            r[1] = y < r[1] ? y : r[1];
+            r[2] = x1 > r[2] ? x1 : r[2];
+            r[3] = y + 1 > r[3] ? y + 1 : r[3];
+        }
+        memcpy(c, n, rb);
+        any = true;
+    }
+    return any;
+}
+
 /* ---- No GPU presenter on this host ---- */
 
 #if !defined(__APPLE__)
@@ -257,6 +289,7 @@ present_surface *present_surface_new(void *layer) { return NULL; }
 void present_surface_free(present_surface *s) {}
 void present_surface_set(present_surface *s, double x, double y, double w, double h, int pixels_w, int pixels_h) {}
 void present_surface_set_shape(present_surface *s, const uint8_t *mask, int w, int h) {}
+void present_surface_set_kept(present_surface *s, const uint8_t *rgba, int w, int h) {}
 void present_surface_set_desktop(present_surface *s, bool leave_out) {}
 void present_surface_set_visible(present_surface *s, bool visible) {}
 void present_surface_draw_now(present_surface *s) {}
@@ -267,6 +300,10 @@ void present_stop_display_link(void) {}
 uint64_t present_own_link_vsyncs(void) { return 0; }
 bool present_offscreen(double x, double y, double w, double h, int out_w, int out_h, const uint8_t *shape, bool desktop,
                        uint8_t *rgba)
+{
+    return false;
+}
+bool present_surface_offscreen(present_surface *s, int out_w, int out_h, uint8_t *rgba, int32_t uploaded[4])
 {
     return false;
 }
