@@ -137,6 +137,11 @@ static void publish_windows(bool drag_done)
                         *m = 2;
                 }
         }
+        /* None of it left to see: a host showing the windows apart would
+         * show a window no one sees on the Mac's screen. */
+        size_t px = (size_t)bw * (size_t)(b.bottom - b.top);
+        if (!memchr(fresh[i].mask, 1, px))
+            fresh[i].flags |= MACHINE_WINDOW_COVERED;
     }
     /* And rootless, each one's own pixels there (and where it waits for
      * an update to what was uncovered: made 2 as well). */

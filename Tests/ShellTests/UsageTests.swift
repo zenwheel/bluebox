@@ -17,7 +17,7 @@ import Testing
     /// builds but cannot do.  (The library's and
     /// fonts' folders are this host's, so macOS's paths when run there.)
     static let macOnly = ["bluebox export ", "bluebox sdef", "Local Network permission",
-                          "make-iconset", "--background", "--standalone", "--screen-window", "--camera", "--script",
+                          "make-iconset", "--background", "--standalone", "--camera", "--script",
                           "bridge:IF", "avspeech", "native (macOS", "Dock",
                           "macOS", "~/Library", "Application Support/Blue Box/Hibernated"]
 

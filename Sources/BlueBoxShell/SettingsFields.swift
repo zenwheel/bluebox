@@ -166,7 +166,7 @@ struct SettingsFormModel {
                     + [1, 2, 4, 8, 16, 32].map { SettingChoice(label: Self.depthName($0), value: String($0)) }),
                 get: { $0.depth.map { String($0) } }, set: { $0.depth = $1.flatMap { Int($0) } }),
             SettingField(id: "appearance", label: "Appearance", control: .choice(
-                [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? (linux || (settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))",
+                [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? ((settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))",
                                value: nil),
                  SettingChoice(label: "Black and white", value: "bw")]
                     + [SettingChoice(label: hostFramesName, value: "native")]
@@ -186,10 +186,11 @@ struct SettingsFormModel {
             SettingField(id: "screen", label: "Screen size",
                          help: "The Mac screen's size. A period size (what classic games were written for) is drawn far faster "
                              + "on a large display: rootless, the windows are placed under the menu bar as usual; when the "
-                             + "program takes the whole screen it is scaled up to fit the display. By default the display's "
-                             + "size, and 1024×768 once a program first takes the whole screen.",
+                             + "program takes the whole screen it is scaled up to fit the display. "
+                             + (linux ? "By default 1024×768."
+                                 : "By default the display's size, and 1024×768 once a program first takes the whole screen."),
                          control: .choice(
-                             [SettingChoice(label: "\(inherit) (\(Self.screenName(fallback.screen))\(knownNote("screen")))", value: nil),
+                             [SettingChoice(label: "\(inherit) (\(fallback.screen == nil && linux ? "1024×768" : Self.screenName(fallback.screen))\(knownNote("screen")))", value: nil),
                               SettingChoice(label: Self.screenName("display"), value: "display")]
                                  + Self.screenSizes(including: settings.screen).map { SettingChoice(label: Self.screenName($0), value: $0) }),
                          get: { $0.screen }, set: { $0.screen = $1 }),

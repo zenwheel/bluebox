@@ -101,6 +101,27 @@ extension BlueBox {
             #expect(together(published()) == nil, "a document, a palette and a modal dialog stay rootless")
         }
 
+        /// A window that windows in front cover all of on the Mac screen is
+        /// flagged so (StuntCopter's two dialogs, shown behind its game
+        /// window, which a host placing windows apart showed as blank
+        /// windows of their own); one partly showing is not, and a covered
+        /// window without a title bar does not count as one placed.
+        @Test func windowsCoveredAllOver() {
+            setUp()
+            let game = newWindow(20, 0, 346, 514, proc: 2)
+            let behind = tb_NewWindow(0, rect(60, 40, 300, 400), tb_NewPtr(2, false, true), 1, 1, 0, 0, 0)
+            let peeking = tb_NewWindow(0, rect(300, 300, 400, 600), tb_NewPtr(2, false, true), 1, 0, 0, 0, 0)
+            let list = published()
+            let covered = UInt8(MACHINE_WINDOW_COVERED)
+            #expect(flags(behind, in: list).map { $0 & covered != 0 } == true)
+            #expect(flags(game, in: list).map { $0 & covered == 0 } == true)
+            #expect(flags(peeking, in: list).map { $0 & covered == 0 } == true)
+            #expect(together(list) == nil, "the game's window and one no one sees")
+            tb_MoveWindow(behind, 600, 400, 0)
+            #expect(flags(behind, in: published()).map { $0 & covered == 0 } == true, "moved out from under it")
+            #expect(together(published()) != nil)
+        }
+
         /// The decisions from lists a host might be given, without a machine.
         @Test func decisionsFromLists() {
             setUp()

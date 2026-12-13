@@ -45,6 +45,13 @@ typedef struct {
      * second such window opens, 1 from the start (its placed-windows
      * setting, or a known program's), -1 never. */
     int together;
+    /* Rootless, kept rootless when the program wants the whole screen (its
+     * display setting rootless, as macOS's host keeps it). */
+    bool stays_rootless;
+    /* Called when, rootless, the program goes to the whole screen because
+     * it wants it (machine_rootless_whole_screen), with why: the shell
+     * makes that its display setting, as on macOS.  May be NULL. */
+    void (*whole_chosen)(const char *why);
 } gtkhost_options;
 
 /* The host's monitors (GDK's, in their order), up to max, as x, y, width,

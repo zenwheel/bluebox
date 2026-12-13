@@ -4,7 +4,9 @@
 //
 // For trying it without a person: BLUEBOX_GTK_SNAP=FILE writes a PNG of
 // the window BLUEBOX_GTK_SNAP_AFTER seconds in (default 5), and
-// BLUEBOX_GTK_QUIT_AFTER=N asks the program to quit N seconds in.
+// BLUEBOX_GTK_QUIT_AFTER=N asks the program to quit N seconds in;
+// rootless, BLUEBOX_GTK_ZOOM=S1,S2,... clicks the front window's maximize
+// (its zoom box) at those seconds (gtkhost.c's zoom_script).
 
 #if os(Linux)
 import Foundation
@@ -40,7 +42,14 @@ func gtkDisplayNamed(_ env: [String: String] = ProcessInfo.processInfo.environme
 /// together: on Wayland, rootless, whether windows that belong together
 /// go on the whole screen (gtkhost_options.together: 1 from the start,
 /// -1 never, 0 once two show).
-func runGTKHost(title: String, scale: Double, rootless: Bool, together: Int32 = 0, script: [String]) -> Never {
+/// Rootless, told why when the program goes to the whole screen because it
+/// wants it (the run makes that its display setting, as on macOS).
+nonisolated(unsafe) var gtkWholeScreenChosen: ((String) -> Void)?
+
+/// staysRootless: never the whole screen because the program wants it (its
+/// display setting rootless, as macOS keeps it).
+func runGTKHost(title: String, scale: Double, rootless: Bool, staysRootless: Bool = false, together: Int32 = 0,
+                script: [String]) -> Never {
     // Someone is watching: the machine's clock is the wall's, its waits the
     // host's, as runHostWindow has it on macOS.  Left on the instructions'
     // clock, a game timed by Ticks ran hundreds of times too fast.
@@ -52,6 +61,15 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, together: Int32 = 
     options.scale = Int32(max(1, min(4, scale.rounded())))
     options.rootless = rootless
     options.together = together
+    options.stays_rootless = staysRootless
+    if gtkWholeScreenChosen != nil {
+        options.whole_chosen = { why in
+            guard let why else { return }
+            let text = String(cString: why)
+            gtkWholeScreenChosen?(text)
+            gtkWholeScreenChosen = nil // once a run
+        }
+    }
     options.fullscreen = hostFullScreen
     // The shell's requests and the host's own (suspend, hibernate, front).
     MainActor.assumeIsolated { GTKRunControl.shared.start() }

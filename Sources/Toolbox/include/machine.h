@@ -434,9 +434,12 @@ void machine_attach_host(bool attached);
  * the Window Manager draws the windows' frames again (at the next event). */
 void machine_drop_native_frames(void);
 /* PLACED: no title bar to move it by (dBoxProc, plainDBox, altDBoxProc;
- * not a modal dialog or alert): the program alone places it. */
+ * not a modal dialog or alert): the program alone places it.  COVERED:
+ * windows in front cover all of it on the Mac screen, so no one sees it
+ * there (StuntCopter's two dialogs behind its game window); a host that
+ * shows each window apart leaves it out until some of it shows. */
 enum { MACHINE_WINDOW_NATIVE = 1, MACHINE_WINDOW_CLOSE = 2, MACHINE_WINDOW_ZOOM = 4, MACHINE_WINDOW_GROW = 8,
-       MACHINE_WINDOW_PLACED = 16 };
+       MACHINE_WINDOW_PLACED = 16, MACHINE_WINDOW_COVERED = 32 };
 
 typedef struct {
     uint32_t id;                 /* stable for the window's lifetime */

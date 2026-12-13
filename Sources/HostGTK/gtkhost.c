@@ -260,6 +260,8 @@ static struct {
      * belong together go there (gtkhost_options.together). */
     mac_view *whole;
     int together;
+    bool stays_rootless;                /* gtkhost_options' */
+    void (*whole_chosen)(const char *why);
     /* Rootless: what the program draws outside its windows (a pop-up menu). */
     GtkWidget *transient;
     mac_view transient_view;
@@ -3201,10 +3203,14 @@ static mac_view *rootless_open(const machine_window *mw, uint8_t parts)
 }
 
 /* The room the host's window gives its view, in Mac pixels (the view is
- * as big as the window lets it be, less the menu bar and header bar). */
+ * as big as the window lets it be, less the menu bar and header bar).  The
+ * box the menu bar and the view (in its overlay, with_panel) share: the
+ * overlay itself is the view's size, so the menu bar taken from it made
+ * the room that much shorter, and each fit (a zoom and back) that much
+ * taller. */
 static void view_room(mac_view *v, int *w, int *h)
 {
-    GtkWidget *box = gtk_widget_get_parent(v->view);
+    GtkWidget *box = gtk_widget_get_parent(v->bar);
     int bw = gtk_widget_get_width(box), bh = gtk_widget_get_height(box) - gtk_widget_get_height(v->bar);
     *w = bw / host.scale;
     *h = bh / host.scale;
@@ -3224,9 +3230,13 @@ static void fit_to_program(mac_view *v, gint64 now)
     if (dw <= 0 || dh <= 0)
         return;
     int least = 0; /* the menu bar's width, if the window is narrower */
-    gtk_widget_measure(gtk_widget_get_parent(v->view), GTK_ORIENTATION_HORIZONTAL, -1, &least, NULL, NULL, NULL);
+    gtk_widget_measure(gtk_widget_get_parent(v->bar), GTK_ORIENTATION_HORIZONTAL, -1, &least, NULL, NULL, NULL);
     int want = v->w * host.scale > least ? v->w * host.scale : least;
     gtk_window_set_default_size(GTK_WINDOW(v->win), dw + want - rw * host.scale, dh + (v->h - rh) * host.scale);
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: window %u fitted: default %dx%d, window %dx%d, room %dx%d, program %dx%d -> default %dx%d\n",
+                v->id, dw, dh, gtk_widget_get_width(v->win), gtk_widget_get_height(v->win), rw, rh, v->w, v->h,
+                dw + want - rw * host.scale, dh + (v->h - rh) * host.scale);
     v->applying_at = now;
 }
 
@@ -3571,9 +3581,19 @@ static void rootless_windows(void)
     }
     if (getenv("BLUEBOX_DEBUG_HOST"))
         for (int i = 0; i < n; i++)
-            fprintf(stderr, "gtkhost: window %u (%d,%d)-(%d,%d)%s%s\n", list[i].id, list[i].left, list[i].top,
+            fprintf(stderr, "gtkhost: window %u (%d,%d)-(%d,%d)%s%s%s\n", list[i].id, list[i].left, list[i].top,
                     list[i].right, list[i].bottom, list[i].active ? " active" : "",
-                    list[i].flags & MACHINE_WINDOW_NATIVE ? " native" : "");
+                    list[i].flags & MACHINE_WINDOW_NATIVE ? " native" : "",
+                    list[i].flags & MACHINE_WINDOW_COVERED ? " covered" : "");
+    /* Windows in front cover all of it on the Mac screen: not shown, as no
+     * one sees it on a Mac (StuntCopter's two dialogs behind its game
+     * window were blank windows of their own, the desktop putting them
+     * apart or in front). */
+    int shown = 0;
+    for (int i = 0; i < n; i++)
+        if (!(list[i].flags & MACHINE_WINDOW_COVERED))
+            list[shown++] = list[i];
+    n = shown;
     /* Gone, or framed another way now (the whole screen dropped the
      * desktop's frames). */
     GHashTableIter it;
@@ -3587,7 +3607,10 @@ static void rootless_windows(void)
         if (!there)
             g_hash_table_iter_remove(&it);
     }
-    /* New and changed, back to front so the front one is shown last. */
+    /* New and changed, back to front so the front one is shown last; a
+     * new one behind others (opened behind, or no longer covered) has
+     * those brought in front of it again. */
+    int fresh_behind = 0;
     for (int i = n - 1; i >= 0; i--) {
         const machine_window *mw = &list[i];
         int16_t content[4];
@@ -3620,6 +3643,8 @@ static void rootless_windows(void)
         view_convert(v);
         if (fresh) {
             gtk_window_present(GTK_WINDOW(v->win));
+            if (i > fresh_behind)
+                fresh_behind = i;
         } else if (resized && gtk_window_get_resizable(GTK_WINDOW(v->win)) &&
                    !gtk_window_is_maximized(GTK_WINDOW(v->win))) {
             /* The program sized its window (its answer to a resize, its
@@ -3627,6 +3652,11 @@ static void rootless_windows(void)
             v->asked_at = 0;
             fit_to_program(v, now);
         }
+    }
+    for (int i = fresh_behind - 1; i >= 0; i--) {
+        mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(list[i].id));
+        if (v)
+            gtk_window_present(GTK_WINDOW(v->win));
     }
     g_hash_table_iter_init(&it, host.windows);
     while (g_hash_table_iter_next(&it, &key, &value)) {
@@ -4097,6 +4127,33 @@ static bool cannot_place_windows(void)
 #endif
 }
 
+/* For trying it without a person: BLUEBOX_GTK_ZOOM=S1,S2,... clicks the
+ * front window's maximize (its zoom box) that many seconds in. */
+static void zoom_script(void)
+{
+    static const char *next;
+    static bool read;
+    if (!read) {
+        read = true;
+        next = getenv("BLUEBOX_GTK_ZOOM");
+    }
+    if (!next || !*next)
+        return;
+    double secs = (double)(g_get_monotonic_time() - host.started) / G_USEC_PER_SEC;
+    char *end;
+    double at = g_ascii_strtod(next, &end);
+    if (secs < at)
+        return;
+    next = *end == ',' ? end + 1 : NULL;
+    mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(host.front));
+    GtkWidget *bar = v && v->win ? gtk_window_get_titlebar(GTK_WINDOW(v->win)) : NULL;
+    if (getenv("BLUEBOX_DEBUG_HOST") && v && v->win)
+        fprintf(stderr, "gtkhost: zoom clicked at %.1fs: window %u is %dx%d\n", secs, v->id,
+                gtk_widget_get_width(v->win), gtk_widget_get_height(v->win));
+    if (bar)
+        gtk_widget_activate_action(bar, "window.toggle-maximized", NULL);
+}
+
 static gboolean rootless_tick(gpointer data)
 {
     (void)data;
@@ -4104,10 +4161,13 @@ static gboolean rootless_tick(gpointer data)
         return G_SOURCE_REMOVE;
     if (!frame_common())
         return G_SOURCE_REMOVE;
+    zoom_script();
     if (!host.whole) {
         machine_window list[64];
         int n = machine_windows(list, 64);
-        const char *why = machine_rootless_whole_screen(list, n);
+        const char *why = host.stays_rootless ? NULL : machine_rootless_whole_screen(list, n);
+        if (why && host.whole_chosen)
+            host.whole_chosen(why);
         if (!why && host.together >= 0 && cannot_place_windows()) {
             why = machine_windows_together(list, n);
             if (why)
@@ -4211,6 +4271,8 @@ int gtkhost_run(const gtkhost_options *o)
     host.rootless = o->rootless && !o->fullscreen;
     host.fullscreen = o->fullscreen;
     host.together = o->together;
+    host.stays_rootless = o->stays_rootless;
+    host.whole_chosen = o->whole_chosen;
     machine_screen_size(&host.sw, &host.sh);
 
     /* The program's windows clear around their shapes; a pop-up menu's

@@ -28,7 +28,7 @@ const char *machine_windows_together(const machine_window *list, int n)
 {
     int placed = 0;
     for (int i = 0; i < n; i++)
-        if (list[i].flags & MACHINE_WINDOW_PLACED)
+        if ((list[i].flags & (MACHINE_WINDOW_PLACED | MACHINE_WINDOW_COVERED)) == MACHINE_WINDOW_PLACED)
             placed++;
     return placed >= 2 ? "its windows belong together at the places it gives them" : NULL;
 }

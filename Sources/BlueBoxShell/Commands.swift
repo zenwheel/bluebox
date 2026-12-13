@@ -184,10 +184,12 @@ func usageText(linux: Bool = linuxBuild) -> String {
                          resumes it), in a window, in the whole screen and rootless
 
         """, """
-              --rootless  each of the program's windows a window of its own, rather than the
-                         whole classic screen in one (as a display setting of rootless); in a
-                         window Ctrl is Command (Ctrl-Q quits), Alt is Option and the Super
-                         key Control
+              --screen-window  show the whole classic screen in one window instead of
+                         rootless windows (implied by --screen; as a display setting of screen)
+              --rootless  rootless windows (each of the program's windows a window of its
+                         own, the default) even with --screen or a display setting of screen;
+                         in a window Ctrl is Command (Ctrl-Q quits), Alt is Option and the
+                         Super key Control
 
         """)
     let pacing = os("""
@@ -1256,6 +1258,22 @@ func startGDBStub(_ port: Int32) {
     print("gdb: attached")
 }
 
+/// A rootless program went to the whole screen because it wants it: that
+/// becomes its display setting (unless it has one), so its next run starts
+/// there; `also` adds to the settings and says what it added.
+func rememberWholeScreen(for app: String, why: String,
+                         also: (inout AppSettings, String) -> String = { _, _ in "" }) {
+    var all = loadSettings(defaultLibrary())
+    let key = settingsKey(app)
+    var s = all[key] ?? AppSettings()
+    guard s.display == nil else { return }
+    s.display = "screen"
+    let added = also(&s, key)
+    all[key] = s
+    saveSettings(all, library: defaultLibrary())
+    eprint("bluebox: the whole screen for \(key): \(why) (now its display setting\(added))\n")
+}
+
 // MARK: - Commands
 
 /// `resume`: a snapshot to put back (bluebox resume) in place of launching
@@ -2177,23 +2195,15 @@ func runCommand(_ args: [String], resume: String? = nil) {
     MainActor.assumeIsolated {
         RootlessHost.switchesToScreen = saved.display != "rootless" && !background
         RootlessHost.screenModeChosen = { why in
-            var all = loadSettings(defaultLibrary())
-            let key = settingsKey(chosenFor)
-            var s = all[key] ?? AppSettings()
-            guard s.display == nil else { return }
-            s.display = "screen"
-            // And a period screen from its next run, so it is not redrawing
-            // a screen the display's size (ScreenSetting.toRemember).
-            var also = ""
-            let display = MainActor.assumeIsolated { displayMacScreenSize() }
-            if let r = ScreenSetting.toRemember(set: s.screen ?? screenSet, runHasPeriodScreen: periodScreenSize != nil,
-                                                display: display) {
+            rememberWholeScreen(for: chosenFor, why: why) { s, key in
+                // And a period screen from its next run, so it is not redrawing
+                // a screen the display's size (ScreenSetting.toRemember).
+                let display = MainActor.assumeIsolated { displayMacScreenSize() }
+                guard let r = ScreenSetting.toRemember(set: s.screen ?? screenSet, runHasPeriodScreen: periodScreenSize != nil,
+                                                       display: display) else { return "" }
                 s.screen = r.text
-                also = " and screen \(r.text) from its next run; bluebox set \"\(key)\" screen display keeps the display's"
+                return " and screen \(r.text) from its next run; bluebox set \"\(key)\" screen display keeps the display's"
             }
-            all[key] = s
-            saveSettings(all, library: defaultLibrary())
-            eprint("bluebox: the whole screen for \(key): \(why) (now its display setting\(also))\n")
         }
     }
     if interactive {
@@ -2280,8 +2290,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     #endif
 
     // On Linux, with a display, the program in GTK windows (HostGTK.swift):
-    // the screen in a window, or rootless with --rootless or its display
-    // setting rootless.
+    // rootless, or the screen in a window, as on macOS (startsRootless).
     #if os(Linux)
     // The screen saver as an xscreensaver hack: Xlib into xscreensaver's window.
     if x11HackShrink > 0 && !headless { runX11Hack() }
@@ -2290,7 +2299,10 @@ func runCommand(_ args: [String], resume: String? = nil) {
         // appearance is chosen (or a known program has one), as on macOS; on
         // the whole screen the Window Manager draws them. (--screen-window,
         // as the screen saver's run has it: the screen in a window.)
-        let rootless = (rootlessGiven || (saved.display == "rootless" && !screenWindow)) && !hostFullScreen
+        let rootless = startsRootless(rootlessGiven: rootlessGiven, screenWindowGiven: screenWindow,
+                                      display: saved.display, finder: machine_is_finder(),
+                                      knownScreen: requiredSize != nil,
+                                      resumedWhole: resumeRecord?.display == "screen") && !hostFullScreen
         if rootless && !appearanceSet && resume == nil {
             let depth = machine_screen_depth_setting()
             machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
@@ -2307,7 +2319,12 @@ func runCommand(_ args: [String], resume: String? = nil) {
         // On Wayland, rootless: windows that belong together on the whole
         // screen (from the start, as set or known; never; or when two show).
         let placed = saved.placedWindows ?? requiredPlacedWindows(application: app)
+        // Rootless, the whole screen when the program wants it, which then
+        // becomes its display setting; never with the setting rootless.
+        let chosenFor = app
+        gtkWholeScreenChosen = saved.display == nil ? { rememberWholeScreen(for: chosenFor, why: $0) } : nil
         runGTKHost(title: title, scale: scaleOption ?? saved.scale ?? 1, rootless: rootless,
+                   staysRootless: saved.display == "rootless",
                    together: placed == "screen" ? 1 : placed == "rootless" ? -1 : 0, script: keyScript)
     }
     #endif

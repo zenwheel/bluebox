@@ -98,7 +98,7 @@ struct AppSettings: Codable {
             + "addressing \(addressing.map(String.init) ?? "default (24 unless the program is 32-bit clean)"), "
             + "timing \(timing ?? "default (fast, or accurate for a program known to need it)"), "
             + "scale \(here("scale", scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) }, scale.map { $0 == 1.5 ? "1.5" : String(Int($0)) } ?? "default")), "
-            + "appearance \(here("appearance", appearance, appearance ?? (linux ? "default (bw)" : "default (native in rootless windows, else bw)"))), "
+            + "appearance \(here("appearance", appearance, appearance ?? "default (native in rootless windows, else bw)")), "
             + "highlight \(here("highlight", highlight, highlight ?? (linux ? "default (the Mac's own)" : "default (host)"))), "
             + "appletalk \(here("appletalk", appletalk, appletalk ?? "default (local)")), "
             + "appletalk-zone \(appletalkZone.map { "\"\($0)\"" } ?? "default (the router's)"), modem-port \(modemPort ?? "default (modem)"), "
@@ -109,7 +109,7 @@ struct AppSettings: Codable {
             + "user-name \(userName.map { "\"\($0)\"" } ?? "default (this account's full name)"), "
             + "appleshare \(appleShare.map { $0.isEmpty ? "none" : $0 } ?? "default (none)"), "
             + "display \(display ?? "default (rootless, the whole screen when the program wants it)"), "
-            + "screen \(screen ?? "default (the display's)"), "
+            + "screen \(screen ?? (linux ? "default (1024x768)" : "default (the display's)")), "
             + placed
             + "jit \(jit.map { $0 ? "on" : "off" } ?? "default (\(jitByDefault ? "on" : "off"))"), "
             + macOnly
@@ -169,6 +169,21 @@ nonisolated(unsafe) var periodScreenSize: (Int32, Int32)?
 /// window scales it to fit (aspect kept, the rest black).  Without one the
 /// screen follows the window (HostDelegate's requestScreenForWindow).
 nonisolated(unsafe) var screenWindowPeriod = false
+
+/// Whether a run with a window starts rootless rather than with the whole
+/// screen in a window, as macOS's runs decide it: rootless unless --rootless
+/// isn't given and the screen in a window is asked for (--screen-window,
+/// --screen WxH), set (display screen), the Finder's (it draws the desktop;
+/// not with display rootless), a known game's period screen, or how a
+/// resumed run was shown when nothing is set.  The display setting's
+/// default is rootless (going to the whole screen if the program wants it).
+func startsRootless(rootlessGiven: Bool, screenWindowGiven: Bool, display: String?, finder: Bool,
+                    knownScreen: Bool, resumedWhole: Bool) -> Bool {
+    if rootlessGiven { return true }
+    if screenWindowGiven || display == "screen" || knownScreen { return false }
+    if finder && display != "rootless" { return false }
+    return !(resumedWhole && display == nil)
+}
 
 /// The PowerPC processor when neither the run (--powerpc) nor the settings
 /// say: a G4, whose AltiVec unit the interpreter runs (ppc_vec.c).

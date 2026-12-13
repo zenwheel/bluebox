@@ -67,7 +67,12 @@ import Testing
         let f = form(linux: true)
         #expect(choices(field("scale", f)).map(\.value) == [nil, "1.0", "2.0", "3.0"])
         #expect(choices(field("appearance", f)).contains { $0.value == "native" })
-        #expect(choices(field("appearance", f)).first?.label == "Default (black and white)")
+        // Rootless by default, as on macOS: the desktop's frames.
+        #expect(choices(field("appearance", f)).first?.label == "Default (\(hostFramesName.lowercased()))")
+        var whole = AppSettings()
+        whole.display = "screen"
+        #expect(choices(field("appearance", f, whole)).first?.label == "Default (black and white)")
+        #expect(choices(field("display", f)).first?.label == "Default (rootless, or the whole screen when wanted)")
         #expect(choices(field("highlight", f)).map(\.value) == [nil, "custom"])
         #expect(choices(field("highlight", f)).first?.label == "Default (the Mac's own)")
         #expect(!choices(field("appletalk", f)).contains { $0.value?.hasPrefix("bridge:") == true })
@@ -231,5 +236,32 @@ import Testing
         #expect(r.entry == nil)
         #expect(r.error != nil)
         #expect(r.message.hasPrefix("Could not import Nothing.sit: "))
+    }
+}
+
+/// Rootless or the screen in a window, from the display setting and the
+/// run's options: the same on macOS and Linux, where the default had been
+/// the screen in a window whatever the setting said.
+@Suite struct DisplayModeChoice {
+    func rootless(given: Bool = false, window: Bool = false, display: String? = nil, finder: Bool = false,
+                  known: Bool = false, resumedWhole: Bool = false) -> Bool {
+        startsRootless(rootlessGiven: given, screenWindowGiven: window, display: display, finder: finder,
+                       knownScreen: known, resumedWhole: resumedWhole)
+    }
+
+    @Test func theDefaultIsRootless() {
+        #expect(rootless())
+        #expect(rootless(display: "rootless"))
+        #expect(!rootless(display: "screen"))
+    }
+
+    @Test func theScreenInAWindowWhenAskedOrNeeded() {
+        #expect(!rootless(window: true))                  // --screen-window, --screen WxH
+        #expect(!rootless(known: true))                   // a game known to need a 640x480 screen
+        #expect(!rootless(finder: true))                  // the Finder draws the desktop
+        #expect(rootless(display: "rootless", finder: true))
+        #expect(!rootless(resumedWhole: true))            // resumed as it was shown
+        #expect(rootless(display: "rootless", resumedWhole: true))
+        #expect(rootless(given: true, window: true, display: "screen", finder: true, resumedWhole: true))
     }
 }

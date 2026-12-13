@@ -148,10 +148,15 @@ sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --resu
 ```
 
 With a display (`DISPLAY` or `WAYLAND_DISPLAY`) `bluebox run` shows the
-program in GTK 4: the classic screen in a window by default, or with
-`--rootless` (or the display setting `rootless`) each of the program's
+program in GTK 4 as on macOS: rootless by default, each of the program's
 windows a window of the desktop's, under a menu bar of the program's
-menus; dragging a window's title bar moves it on the desktop. The desktop
+menus (dragging a window's title bar moves it on the desktop), or the
+classic screen in a window with `--screen-window` or `bluebox set <app>
+display screen` (the Finder's default, and a game's once it has taken the
+whole screen; `display rootless` keeps a program rootless even then). A
+window wholly behind the program's others on the Mac's screen is not shown
+until some of it is (StuntCopter's two blank dialogs behind its game
+window). The desktop
 places the windows where it likes, so each shows only its own pixels: a
 dialog or About box over a window on the Mac's screen shows in its own
 window alone, and the window behind shows its own content under it as
@@ -183,7 +188,8 @@ windows, hides the menu bar, changes the depth, or opens a window covering
 the screen, as Pararena does) goes from rootless to the whole screen as on
 macOS: the Mac screen in one window over the whole display, under a menu
 bar of its menus, without the classic menu bar's strip, as large as fits
-by whole pixels with black around it. On Wayland, where a program's
+by whole pixels with black around it; that becomes its display setting
+(`screen`, the screen in a window from its next run) unless it has one. On Wayland, where a program's
 windows can't be put where it places them, one whose windows belong
 together (two or more without title bars at once, as Brickles' field and
 score boxes) goes there too when the second shows; `bluebox set <app>
