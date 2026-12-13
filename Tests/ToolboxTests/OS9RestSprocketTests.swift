@@ -16,12 +16,12 @@ extension BlueBox {
         func fourCC(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
 
         /// A device definition of a class, the meta handler that returns
-        /// init (when given selector 1), and the device.
-        func makeDevice(cls: String, initFn: UInt32 = 0) -> UInt32 {
+        /// initFn when given the selector (1, init), and the device.
+        func makeDevice(cls: String, initFn: UInt32 = 0, selector: UInt32 = 1) -> UInt32 {
             let def = Rest.ptr(160)
             guestPString("Test Wheel", at: def)
             wr32(def + 132, fourCC(cls))
-            let meta = Rest.routine([0x2C04_0001, 0x4082_0010, 0x3C60_0000 | (initFn >> 16),
+            let meta = Rest.routine([0x2C04_0000 | selector, 0x4082_0010, 0x3C60_0000 | (initFn >> 16),
                                      0x6063_0000 | (initFn & 0xFFFF), 0x4E80_0020, 0x3860_0000, 0x4E80_0020])
             let out = Rest.ptr(4)
             #expect(Rest.signed("ISpDevice_New", [def, meta, 0x77, out]) == 0)
@@ -128,6 +128,18 @@ extension BlueBox {
             #expect(Rest.signed("ISpElement_PushSimpleData", [fire, 1, 0]) == 0)
             #expect(simple(fire) == (0, 1))
             #expect(Rest.signed("ISpElement_PushSimpleData", [jump, 1, 0]) == -50) // the driver didn't take it
+        }
+
+        /// ISpTickle calls each driver's tickle function (selector 15) with
+        /// its refCon, as InputSprocket Speech wants.
+        @Test func tickleCallsTheDriversTickle() {
+            let counter = Rest.ptr(8)
+            let tickle = Rest.routine(Rest.stash(counter) + [0x818B_0000, 0x398C_0001, 0x918B_0000, // count
+                                                             0x906B_0004, 0x3860_0000, 0x4E80_0020]) // keep the refCon
+            _ = makeDevice(cls: "tckl", initFn: tickle, selector: 15)
+            #expect(Rest.signed("ISpTickle", []) == 0)
+            #expect(Rest.signed("ISpTickle", []) == 0)
+            #expect(rd32(counter) == 2 && rd32(counter + 4) == 0x77)
         }
 
         @Test func drawSprocketsCurrentContext() {

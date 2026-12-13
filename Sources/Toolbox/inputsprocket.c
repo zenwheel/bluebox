@@ -1568,7 +1568,7 @@ static gaddr driver_function(int d, uint32_t selector)
     return isp_call(devices[d].meta_handler, a, 2);
 }
 
-enum { kISpSelector_Init = 1, kISpSelector_Stop = 2 };
+enum { kISpSelector_Init = 1, kISpSelector_Stop = 2, kISpSelector_Tickle = 15 };
 
 /* Hand each driver the needs just made, as ISpInit does: virtual elements
  * a driver says it used are its to push data into. */
@@ -1603,6 +1603,22 @@ static void isp_Stop(ppc_cpu *c)
 {
     for (int d = NDEVICES; d < MAX_DEVICES; d++) {
         gaddr fn = devices[d].driver ? driver_function(d, kISpSelector_Stop) : 0;
+        if (fn) {
+            uint32_t a[1] = { devices[d].refcon };
+            isp_call(fn, a, 1);
+        }
+    }
+    RETURN(0);
+}
+
+/* ISpTickle(): time for the devices that want it (1.1): each driver's
+ * tickle function (meta handler selector 15, from 1.03) is called, as a
+ * polled device such as InputSprocket Speech needs.  The keyboard, mouse
+ * and controllers are read when asked and want none. */
+static void isp_Tickle(ppc_cpu *c)
+{
+    for (int d = NDEVICES; d < MAX_DEVICES; d++) {
+        gaddr fn = devices[d].driver ? driver_function(d, kISpSelector_Tickle) : 0;
         if (fn) {
             uint32_t a[1] = { devices[d].refcon };
             isp_call(fn, a, 1);
@@ -1793,7 +1809,7 @@ const ppc_export isp_exports[] = {
     { "ISpStartup", isp_noErr },
     { "ISpStop", isp_Stop },
     { "ISpSuspend", isp_Suspend },
-    { "ISpTickle", isp_noErr },
+    { "ISpTickle", isp_Tickle },
     { "ISpTimeToMicroseconds", isp_TimeToMicroseconds },
     { "ISpUptime", isp_Uptime },
 };
