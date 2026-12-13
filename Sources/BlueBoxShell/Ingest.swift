@@ -277,6 +277,9 @@ private func unar(_ archive: String, into dest: String) throws -> String? {
     // pipe, and unar would wait on it forever.
     let msg = String(decoding: errPipe.fileHandleForReading.readToEndRetrying(), as: UTF8.self)
     p.waitUntilExit()
+    #if !os(macOS)
+    finderInfoFromListing(archive, into: dest)
+    #endif
     if p.terminationStatus != 0 {
         let failed = msg.split(separator: "\n").filter { $0.contains("Failed!") }
         let out = (try? FileManager.default.contentsOfDirectory(atPath: dest)) ?? []
@@ -287,6 +290,49 @@ private func unar(_ archive: String, into dest: String) throws -> String? {
         throw IngestError.unarFailed(archive, msg.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     return nil
+}
+
+/// The types Linux's unar leaves out: it writes a file's Finder info only
+/// into the sidecar of a file with a resource fork, so a file with only a
+/// data fork (Wrath of the Gods' Director movies, most documents) came out
+/// with no type or creator (macOS's unar keeps them as the file's own
+/// attributes, which normalise makes a sidecar).  lsar, beside unar, lists
+/// them; each such file gets a sidecar holding them.
+private func finderInfoFromListing(_ archive: String, into dest: String) {
+    guard let unar = findUnar() else { return }
+    let lsar = (unar as NSString).deletingLastPathComponent + "/lsar"
+    let fm = FileManager.default
+    guard fm.isExecutableFile(atPath: lsar) else { return }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: lsar)
+    p.arguments = ["-j", archive]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return }
+    let listing = out.fileHandleForReading.readToEndRetrying()
+    p.waitUntilExit()
+    guard let json = try? JSONSerialization.jsonObject(with: listing) as? [String: Any],
+          let entries = json["lsarContents"] as? [[String: Any]] else { return }
+    func number(_ e: [String: Any], _ key: String) -> UInt32 { (e[key] as? NSNumber)?.uint32Value ?? 0 }
+    for e in entries where number(e, "XADIsDirectory") == 0 && number(e, "XADIsResourceFork") == 0 {
+        let type = number(e, "XADFileType"), creator = number(e, "XADFileCreator")
+        guard type != 0 || creator != 0, let name = e["XADFileName"] as? String else { continue }
+        let path = dest + "/" + name
+        guard fm.fileExists(atPath: path), !fm.fileExists(atPath: sidecarPath(path)), !appledouble_has_native(path) else {
+            continue
+        }
+        var meta = ClassicMeta()
+        meta.hasFinderInfo = true
+        let flags = number(e, "XADFinderFlags")
+        for (i, v) in [type, creator].enumerated() {
+            for k in 0..<4 { meta.finderInfo[i * 4 + k] = UInt8(v >> (24 - 8 * k) & 0xFF) }
+        }
+        meta.finderInfo[8] = UInt8(flags >> 8 & 0xFF)
+        meta.finderInfo[9] = UInt8(flags & 0xFF)
+        try? meta.write(sidecarOf: path)
+    }
 }
 
 /// Mac names may contain '/', host names may not; Mac names cannot contain ':'.
@@ -327,6 +373,13 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
         var isDir: ObjCBool = false
         _ = fm.fileExists(atPath: path, isDirectory: &isDir)
         if isDir.boolValue { continue }
+        // Forks macOS's unar left with the file itself (a document with
+        // only a data fork keeps its type and creator as an extended
+        // attribute): a sidecar instead, so the library keeps them when it
+        // is copied to Linux or anywhere else attributes don't go.
+        if !fm.fileExists(atPath: sidecarPath(path)), appledouble_has_native(path), let meta = ClassicMeta.read(path) {
+            try? meta.write(sidecarOf: path)
+        }
         switch classify(path) {
         case .macBinary:
             do {

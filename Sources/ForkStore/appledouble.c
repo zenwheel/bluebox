@@ -7,8 +7,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 #include <sys/xattr.h>
+#define HAVE_NATIVE_XATTRS 1
 #endif
 
 enum {
@@ -158,11 +159,48 @@ uint8_t *appledouble_encode(const mac_file *f, size_t *len_out) { return encode(
 /* Without a sidecar: the Finder info and resource fork macOS keeps with the
  * file itself (extended attributes), as Finder copies, file sharing and
  * files from real Macs carry them.  Read only; writes go to a sidecar,
- * which is read first from then on. */
-bool appledouble_native_finder_info(const char *path, uint8_t out[32])
+ * which is read first from then on.  On Linux they are the same attributes
+ * in the user namespace ("user.com.apple.FinderInfo"), where a Mac's files
+ * keep them when copied with their attributes (rsync -X adds the prefix
+ * to names from a host without namespaces). */
+#ifdef HAVE_NATIVE_XATTRS
+static ssize_t native_xattr(const char *path, const char *name, void *buf, size_t size)
 {
 #ifdef __APPLE__
-    return getxattr(path, "com.apple.FinderInfo", out, 32, 0, 0) == 32;
+    return getxattr(path, name, buf, size, 0, 0);
+#else
+    char n[64];
+    snprintf(n, sizeof n, "user.%s", name);
+    return getxattr(path, n, buf, size);
+#endif
+}
+
+/* The attribute names, one after another, each ending in a 0. */
+static ssize_t native_xattr_list(const char *path, char *names, size_t size)
+{
+#ifdef __APPLE__
+    return listxattr(path, names, size, 0);
+#else
+    return listxattr(path, names, size);
+#endif
+}
+
+/* A listed name, without the namespace Linux puts before it. */
+static bool native_xattr_is(const char *listed, const char *name)
+{
+#ifndef __APPLE__
+    if (strncmp(listed, "user.", 5))
+        return false;
+    listed += 5;
+#endif
+    return !strcmp(listed, name);
+}
+#endif
+
+bool appledouble_native_finder_info(const char *path, uint8_t out[32])
+{
+#ifdef HAVE_NATIVE_XATTRS
+    return native_xattr(path, "com.apple.FinderInfo", out, 32) == 32;
 #else
     (void)path;
     (void)out;
@@ -173,11 +211,11 @@ bool appledouble_native_finder_info(const char *path, uint8_t out[32])
 static void native_forks(const char *path, mac_file *out)
 {
     out->has_finder_info = appledouble_native_finder_info(path, out->finder_info);
-#ifdef __APPLE__
-    ssize_t n = getxattr(path, "com.apple.ResourceFork", NULL, 0, 0, 0);
+#ifdef HAVE_NATIVE_XATTRS
+    ssize_t n = native_xattr(path, "com.apple.ResourceFork", NULL, 0);
     if (n > 0 && n < (64 << 20)) {
         uint8_t *r = bb_malloc((size_t)n, BB_BYTES);
-        if (r && getxattr(path, "com.apple.ResourceFork", r, (size_t)n, 0, 0) == n) {
+        if (r && native_xattr(path, "com.apple.ResourceFork", r, (size_t)n) == n) {
             out->rsrc = r;
             out->rsrc_len = (size_t)n;
         } else {
@@ -192,8 +230,8 @@ bool appledouble_has_native(const char *path)
     uint8_t fi[32];
     if (appledouble_native_finder_info(path, fi) && memcmp(fi, "\0\0\0\0", 4))
         return true;
-#ifdef __APPLE__
-    return getxattr(path, "com.apple.ResourceFork", NULL, 0, 0, 0) > 0;
+#ifdef HAVE_NATIVE_XATTRS
+    return native_xattr(path, "com.apple.ResourceFork", NULL, 0) > 0;
 #else
     return false;
 #endif
@@ -461,6 +499,17 @@ static bool fork_read(const fork_reader *r, uint64_t off, void *buf, size_t n)
     if (off > UINT32_MAX)
         return false;
     return getxattr(r->path, "com.apple.ResourceFork", buf, n, (uint32_t)off, 0) == (ssize_t)n;
+#elif defined(HAVE_NATIVE_XATTRS)
+    /* Linux reads an attribute whole (ext4 keeps at most a block of them). */
+    ssize_t len = native_xattr(r->path, "com.apple.ResourceFork", NULL, 0);
+    if (len <= 0 || off + n > (uint64_t)len)
+        return false;
+    uint8_t *all = bb_malloc((size_t)len, BB_BYTES);
+    bool ok = all && native_xattr(r->path, "com.apple.ResourceFork", all, (size_t)len) == len;
+    if (ok)
+        memcpy(buf, all + off, n);
+    bb_free(all);
+    return ok;
 #else
     return false;
 #endif
@@ -529,18 +578,18 @@ void mac_file_summary_free(mac_file_summary *s)
 static void native_summary(const char *path, mac_file_summary *out)
 {
     out->rsrc_ok = true;
-#ifdef __APPLE__
+#ifdef HAVE_NATIVE_XATTRS
     /* Most files have neither: one call to find that out. */
     char names[4096];
-    ssize_t n = listxattr(path, names, sizeof names, 0);
+    ssize_t n = native_xattr_list(path, names, sizeof names);
     bool finder = n < 0, fork = n < 0; /* too many to list: ask for each */
     for (ssize_t i = 0; i < n; i += (ssize_t)strlen(names + i) + 1) {
-        finder = finder || !strcmp(names + i, "com.apple.FinderInfo");
-        fork = fork || !strcmp(names + i, "com.apple.ResourceFork");
+        finder = finder || native_xattr_is(names + i, "com.apple.FinderInfo");
+        fork = fork || native_xattr_is(names + i, "com.apple.ResourceFork");
     }
     if (finder)
         out->has_finder_info = appledouble_native_finder_info(path, out->finder_info);
-    ssize_t len = fork ? getxattr(path, "com.apple.ResourceFork", NULL, 0, 0, 0) : 0;
+    ssize_t len = fork ? native_xattr(path, "com.apple.ResourceFork", NULL, 0) : 0;
     if (len > 0 && len < (64 << 20)) {
         fork_reader r = { .fd = -1, .path = path };
         out->rsrc_len = (size_t)len;

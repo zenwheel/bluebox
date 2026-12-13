@@ -85,4 +85,26 @@ func binHex(name: String, type: String, creator: String, data: [UInt8], rsrc: [U
         #expect(FileManager.default.fileExists(atPath: program.path))
         #expect(FileManager.default.fileExists(atPath: sidecarPath(program.path)))
     }
+
+    /// A document with only a data fork, as Director's movies were: macOS's
+    /// unar keeps its type and creator as the file's own Finder info (an
+    /// extended attribute), which a copy to Linux loses, and Linux's unar
+    /// drops them.  The import gives it a sidecar with them on both.
+    @Test(.enabled(if: findUnar() != nil, "needs unar")) func dataOnlyFileGetsASidecar() throws {
+        let folder = NSTemporaryDirectory() + "bluebox-ingest-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let archive = folder + "/Movie.hqx"
+        try binHex(name: "Clashing Rocks", type: "MV93", creator: "MD93", data: Array("XFIR movie".utf8), rsrc: [])
+            .write(toFile: archive, atomically: true, encoding: .utf8)
+
+        let (entry, notes) = try ingest(archive, library: folder + "/Library")
+        #expect(notes.isEmpty)
+        let path = entry + "/Clashing Rocks"
+        #expect(FileManager.default.fileExists(atPath: path))
+        try #require(FileManager.default.fileExists(atPath: sidecarPath(path)))
+        let side = try Data(contentsOf: URL(fileURLWithPath: sidecarPath(path)))
+        #expect(side.range(of: Data("MV93MD93".utf8)) != nil)
+        #expect(!appledouble_has_native(path))
+    }
 }

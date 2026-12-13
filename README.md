@@ -9,7 +9,11 @@ the host's own code by a JIT (arm64 and x86-64). PowerPC programs see Mac OS
 9.2.2, 68k programs System 7.1, and the compact Macs and the Mac II System
 6.0.8. Each classic application runs as its own macOS application, with its
 windows on the macOS desktop and its files kept as ordinary files with
-AppleDouble sidecars (`._name`).
+AppleDouble sidecars (`._name`). A file without a sidecar has its type,
+creator and resource fork read from the host's extended attributes, as a
+Mac copies them: macOS's own, and on Linux the same names in the user
+namespace (`user.com.apple.FinderInfo`), where `rsync -X` from a Mac puts
+them.
 
 It is a work in progress. [PLAN.md](PLAN.md) has the milestones and
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) has the latest results from
@@ -470,6 +474,11 @@ bluebox run "Prince of Persia" --depth 8
 ```
 
 `run` also accepts an archive directly; it imports it first.
+
+Every file in the library keeps its type, creator and resource fork in its
+`._` sidecar, a file with only a data fork too (macOS's `unar` would leave
+its type as an extended attribute, Linux's would drop it), so a library
+copied to Linux, or anywhere else, works there as it did.
 
 An installer (Apple's Installer, Installer VISE, StuffIt InstallerMaker)
 installs into Blue Box's Macintosh HD, `~/Library/Application

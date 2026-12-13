@@ -71,6 +71,40 @@ struct ForkStoreTests {
     #endif
     #endif
 
+    #if os(Linux)
+    /// No sidecar on Linux: a Mac's Finder info and resource fork as
+    /// extended attributes in the user namespace, where a copy that keeps
+    /// them (rsync -X from a Mac) puts them.  Read, listed and summarized as
+    /// macOS's own are; a file system without user attributes skips it.
+    @Test func linuxUserXattrsWithoutASidecar() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("Clashing Rocks").path
+        try Data("data".utf8).write(to: URL(fileURLWithPath: path))
+        let info = cat(be32(fourCC("MV93")), be32(fourCC("MD93"))) + [UInt8](repeating: 0, count: 24)
+        let rsrc = buildFork([TestResource(type: "CODE", id: 0, name: nil, data: [UInt8](repeating: 0x4E, count: 1500)), // ext4 keeps a block of attributes
+                              TestResource(type: "STR ", id: 128, name: "hi", data: [2, 0x68, 0x69])])
+        // Glibc's module leaves out sys/xattr.h: the call found by name.
+        typealias SetXattr = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafeRawPointer, Int, Int32) -> Int32
+        let sym = try #require(dlsym(dlopen(nil, RTLD_NOW), "setxattr"))
+        let setxattr = unsafeBitCast(sym, to: SetXattr.self)
+        guard setxattr(path, "user.com.apple.FinderInfo", info, info.count, 0) == 0 else { return }
+        #expect(setxattr(path, "user.com.apple.ResourceFork", rsrc, rsrc.count, 0) == 0)
+        var f = mac_file()
+        var err = [CChar](repeating: 0, count: 256)
+        #expect(appledouble_read(path, &f, &err, err.count))
+        defer { mac_file_free(&f) }
+        #expect(f.has_finder_info && mac_file_type(&f) == fourCC("MV93") && mac_file_creator(&f) == fourCC("MD93"))
+        #expect(Array(UnsafeBufferPointer(start: f.rsrc, count: f.rsrc_len)) == rsrc)
+        #expect(appledouble_has_native(path))
+        var s = mac_file_summary()
+        #expect(appledouble_read_summary(path, true, &s))
+        defer { mac_file_summary_free(&s) }
+        #expect(s.has_finder_info && s.rsrc_ok && s.rsrc_len == rsrc.count)
+        #expect(Array(UnsafeBufferPointer(start: s.types, count: s.ntypes)) == [fourCC("CODE"), fourCC("STR ")])
+    }
+    #endif
+
     /// Listing a library reads a file's summary: the Finder info and the
     /// types in its resource map, not the forks (a CD's worth of them).
     @Test func summaryHasTheFinderInfoAndResourceTypes() throws {
