@@ -1,0 +1,122 @@
+import BlueBoxHost
+import CCore
+import Foundation
+import Testing
+import Toolbox
+
+extension BlueBox {
+    /// Rootless or the whole screen, as every rootless host decides it
+    /// (wholescreen.c): macOS's and Linux's GTK host both ask
+    /// machine_rootless_whole_screen, and the GTK host on Wayland also
+    /// machine_windows_together.
+    @Suite(.serialized) struct RootlessWholeScreen {
+        func rect(_ t: Int, _ l: Int, _ b: Int, _ r: Int) -> UInt32 {
+            let p = tb_NewPtr(8, false, true)
+            for (i, v) in [t, l, b, r].enumerated() { wr16(p + UInt32(i * 2), UInt16(bitPattern: Int16(v))) }
+            return p
+        }
+
+        func setUp() {
+            machine_set_screen(1024, 768)
+            launchTestApp()
+            _ = initToolbox()
+        }
+
+        func newWindow(_ t: Int, _ l: Int, _ b: Int, _ r: Int, proc: Int16) -> UInt32 {
+            tb_NewWindow(0, rect(t, l, b, r), tb_NewPtr(2, false, true), 1, proc, 0xFFFF_FFFF, 0, 0)
+        }
+
+        /// The windows as a host is given them.
+        func published() -> [machine_window] {
+            display_trap_done()
+            var list = [machine_window](repeating: machine_window(), count: 64)
+            let n = Int(machine_windows(&list, 64))
+            return Array(list[0..<n])
+        }
+
+        func flags(_ w: UInt32, in list: [machine_window]) -> UInt8? { list.first { $0.id == w }?.flags }
+
+        func whole(_ list: [machine_window]) -> String? {
+            machine_rootless_whole_screen(list, Int32(list.count)).map { String(cString: $0) }
+        }
+
+        func together(_ list: [machine_window]) -> String? {
+            machine_windows_together(list, Int32(list.count)).map { String(cString: $0) }
+        }
+
+        /// A window covering the screen (Pararena's, sized to the screen)
+        /// gives the whole screen on every rootless host; a smaller one
+        /// leaves the program rootless.
+        @Test func coveringWindowWantsTheWholeScreen() {
+            setUp()
+            defer { machine_set_screen(1024, 768) }
+            _ = newWindow(40, 10, 400, 500, proc: 2)
+            #expect(whole(published()) == nil)
+            _ = newWindow(0, 0, 768, 1024, proc: 2)
+            #expect(whole(published()) == "it opens a window covering the screen")
+        }
+
+        /// Windows without title bars (plainDBox, dBoxProc, altDBoxProc) are
+        /// the program's to place; document windows, floating windows and
+        /// modal dialogs are not.
+        @Test func placedWindowsAreTheTitleless() {
+            setUp()
+            let plain = newWindow(25, 5, 47, 130, proc: 2)
+            let box = newWindow(58, 13, 330, 500, proc: 1)
+            let alt = newWindow(400, 10, 450, 200, proc: 3)
+            let doc = newWindow(500, 10, 600, 300, proc: 0)
+            let movable = newWindow(500, 400, 600, 700, proc: 5)
+            let floating = newWindow(650, 10, 700, 200, proc: 1985)
+            let items = tb_NewHandle(2, false, true)
+            wr16(rd32(items), 0xFFFF) // no items
+            let modal = tb_NewDialog(0, rect(100, 600, 200, 900), 0, 1, 1, 0xFFFF_FFFF, 0, 0, items)
+            let items2 = tb_NewHandle(2, false, true)
+            wr16(rd32(items2), 0xFFFF)
+            let panel = tb_NewDialog(0, rect(220, 600, 300, 900), 0, 1, 2, 0xFFFF_FFFF, 0, 0, items2)
+            let list = published()
+            let placed = UInt8(MACHINE_WINDOW_PLACED)
+            for w in [plain, box, alt, panel] { #expect(flags(w, in: list).map { $0 & placed != 0 } == true) }
+            for w in [doc, movable, floating, modal] { #expect(flags(w, in: list).map { $0 & placed == 0 } == true) }
+        }
+
+        /// Brickles' four windows without title bars, side by side, belong
+        /// together; one such window (a game's field alone), a document
+        /// with a modal dialog over it, or one with a floating palette, do
+        /// not.
+        @Test func windowsTogether() {
+            setUp()
+            let field = newWindow(58, 13, 330, 500, proc: 1)
+            #expect(together(published()) == nil, "a game's one window stays rootless")
+            for l in [5, 135, 260] { _ = newWindow(25, l, 47, l + 120, proc: 2) }
+            #expect(together(published()) == "its windows belong together at the places it gives them")
+            #expect(whole(published()) == nil, "not on a host that can place them")
+            tb_DisposeWindow(field)
+
+            setUp()
+            _ = newWindow(40, 10, 500, 600, proc: 0)
+            _ = newWindow(60, 620, 300, 700, proc: 1985)
+            let items = tb_NewHandle(2, false, true)
+            wr16(rd32(items), 0xFFFF)
+            _ = tb_NewDialog(0, rect(100, 100, 200, 400), 0, 1, 1, 0xFFFF_FFFF, 0, 0, items)
+            #expect(together(published()) == nil, "a document, a palette and a modal dialog stay rootless")
+        }
+
+        /// The decisions from lists a host might be given, without a machine.
+        @Test func decisionsFromLists() {
+            setUp()
+            func w(_ t: Int16, _ l: Int16, _ b: Int16, _ r: Int16, _ f: Int32 = 0) -> machine_window {
+                var m = machine_window()
+                (m.top, m.left, m.bottom, m.right, m.flags) = (t, l, b, r, UInt8(f))
+                return m
+            }
+            #expect(whole([w(0, 0, 768, 1024)]) == "it opens a window covering the screen")
+            #expect(whole([w(-20, -1, 800, 1100)]) == "it opens a window covering the screen")
+            #expect(whole([w(20, 0, 768, 1024), w(0, 0, 700, 1024)]) == nil)
+            #expect(whole([]) == nil)
+            let placed = Int32(MACHINE_WINDOW_PLACED)
+            #expect(together([w(10, 10, 50, 50, placed)]) == nil)
+            #expect(together([w(10, 10, 50, 50, placed), w(10, 60, 50, 90, placed)]) != nil)
+            #expect(together([w(10, 10, 50, 50, placed), w(10, 60, 50, 90, Int32(MACHINE_WINDOW_NATIVE))]) == nil)
+        }
+    }
+}

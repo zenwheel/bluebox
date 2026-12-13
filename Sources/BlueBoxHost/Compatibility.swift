@@ -496,6 +496,17 @@ public let knownTranslateDocuments: [ProgramKey: Known<String>] = [
 /// program runs on a Power Mac unless a 68k processor or Mac is chosen.
 public let knownPowerMac: [ProgramKey: Known<String>] = [:]
 
+/// Programs whose windows belong together at the places they give them
+/// (several without title bars), shown rootless on Wayland, which can't
+/// put the host's windows there, on the whole screen from the start
+/// ("screen") rather than once the second such window shows; "rootless"
+/// for one that should stay rootless all the same.  Linux only.
+public let knownPlacedWindows: [ProgramKey: Known<String>] = [
+    0x4252_4B4C: Known("screen", program: "Brickles", /* BRKL */
+                       why: "its field and three score boxes are four windows without title bars side by side; on "
+                           + "Wayland each went where the desktop put it, the scores away from the field"),
+]
+
 /// The grace area every heap block gets after its data when nothing says
 /// otherwise (memmgr.c's GRACE_DEFAULT).
 public let defaultGraceArea = 16
@@ -579,6 +590,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "power-mac", isSetting: true,
                  applies: "unless a power-mac setting, --power-mac or --no-power-mac chooses, or a 68k processor or Mac is (on, the default: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own; off: a 68k Mac)",
                  table: "knownPowerMac", row: knownRow(quoted: true)),
+    CompatOption(name: "placed-windows", isSetting: true,
+                 applies: "on Linux, rootless on Wayland, unless a placed-windows setting chooses (else the whole screen once two windows without title bars show)",
+                 table: "knownPlacedWindows", row: knownRow(quoted: true)),
 ]
 
 /// A string as a Swift literal.
@@ -694,6 +708,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownGraceAreas", rows: knownGraceAreas.map { key, k in
         CompatRow(program: k.program, key: key, option: "grace-area", value: String(k.value), why: k.why)
+    }),
+    CompatTable(name: "knownPlacedWindows", rows: knownPlacedWindows.map { key, k in
+        CompatRow(program: k.program, key: key, option: "placed-windows", value: k.value, why: k.why)
     }),
 ]
 
@@ -823,6 +840,12 @@ public func requiredQuickTimeVersion(application path: String) -> String? {
 /// ("on", "off"), or nil.
 public func requiredTranslateDocuments(application path: String) -> String? {
     ProgramIdentity(path: path).flatMap { lookup(knownTranslateDocuments, $0)?.value }
+}
+
+/// Whether a known program's windows that belong together go on the whole
+/// screen from the start on Wayland ("screen") or stay rootless, or nil.
+public func requiredPlacedWindows(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownPlacedWindows, $0)?.value }
 }
 
 /// Whether a known 68k program runs on a Power Mac ("on", "off"), or nil.

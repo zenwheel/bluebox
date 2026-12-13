@@ -381,12 +381,27 @@ static bool complete_action(gaddr w, int action, int *a, int *b)
     return ok;
 }
 
+/* A window the program put where it is for good: one of our frames with
+ * no title bar to drag it by (dBoxProc, plainDBox, altDBoxProc), not a
+ * desk accessory's and not a dialog's modal frame (a modal dialog or an
+ * alert, which goes away).  Several at once are a layout of the program's
+ * (Brickles' field and score boxes), which a rootless host that cannot
+ * place its windows (Wayland) shows on the whole screen instead
+ * (machine_windows_together). */
+static bool placed_window(gaddr w, int var)
+{
+    if (our_wdef(w) != 0 || var < 1 || var > 3)
+        return false;
+    int16_t kind = (int16_t)WindowRecord_windowKind(w);
+    return kind >= 0 && !(kind == dialogKind && var != 2);
+}
+
 /* Snapshot flags for the host. */
 uint8_t wm_window_flags(gaddr w)
 {
     int var = varcode(w);
     if (!native_frame(var))
-        return 0;
+        return placed_window(w, var) ? MACHINE_WINDOW_PLACED : 0;
     uint8_t f = MACHINE_WINDOW_NATIVE;
     if (WindowRecord_goAwayFlag(w))
         f |= MACHINE_WINDOW_CLOSE;

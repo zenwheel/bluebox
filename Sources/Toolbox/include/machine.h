@@ -430,7 +430,10 @@ void machine_attach_host(bool attached);
 /* The Mac's whole screen shown in one window: with the native appearance,
  * the Window Manager draws the windows' frames again (at the next event). */
 void machine_drop_native_frames(void);
-enum { MACHINE_WINDOW_NATIVE = 1, MACHINE_WINDOW_CLOSE = 2, MACHINE_WINDOW_ZOOM = 4, MACHINE_WINDOW_GROW = 8 };
+/* PLACED: no title bar to move it by (dBoxProc, plainDBox, altDBoxProc;
+ * not a modal dialog or alert): the program alone places it. */
+enum { MACHINE_WINDOW_NATIVE = 1, MACHINE_WINDOW_CLOSE = 2, MACHINE_WINDOW_ZOOM = 4, MACHINE_WINDOW_GROW = 8,
+       MACHINE_WINDOW_PLACED = 16 };
 
 typedef struct {
     uint32_t id;                 /* stable for the window's lifetime */
@@ -469,6 +472,22 @@ bool machine_window_frame(uint32_t id, int16_t content[4], uint8_t *parts);
 uint32_t machine_windows_version(void);
 /* Visible windows, front to back. */
 int machine_windows(machine_window *out, int max);
+
+/* Rootless, whether the program's windows give way to the whole Mac
+ * screen in one host window, and why (NULL: they stay rootless), from
+ * the windows machine_windows gave: it wants the whole screen
+ * (machine_screen_mode_wanted), or a window of its covers the screen
+ * (a game's backdrop).  Every rootless host decides by this. */
+const char *machine_rootless_whole_screen(const machine_window *list, int n);
+/* For a rootless host that cannot place its windows or follow their moves
+ * (Wayland): why the program's windows belong together at the places it
+ * gave them, so the whole screen shows them instead (NULL if they don't):
+ * two or more shown at once with no title bar to move them by
+ * (MACHINE_WINDOW_PLACED; Brickles' field and score boxes).  Floating
+ * windows, document windows and modal dialogs leave a program rootless. */
+const char *machine_windows_together(const machine_window *list, int n);
+/* The menu bar's height as the program has it now (0 while it hides it). */
+int machine_menu_bar_shown(void);
 /* The window's shape: width*height bytes, 1 inside.  False if it changed. */
 bool machine_window_mask(uint32_t id, uint8_t *out, int width, int height);
 /* What of the screen from left, top is not desktop (width*height bytes, 1

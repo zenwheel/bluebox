@@ -212,6 +212,21 @@ struct SettingsFormModel {
             out.append(SettingField(id: "highlightColour", label: "Custom colour", control: .color,
                                     get: { $0.highlight }, set: { $0.highlight = $1 }))
         }
+        if linux {
+            // Wayland can't put a rootless program's windows where it gives them.
+            let shown = fallback.placedWindows.map { $0 == "screen" ? "the whole screen" : "rootless" }
+                ?? "the whole screen once two show"
+            out.append(SettingField(id: "placedWindows", label: "Windows placed together",
+                                    help: "On Wayland, rootless: a program whose windows belong together at the places "
+                                        + "it gives them (several without title bars, as a game's field and score boxes) "
+                                        + "is shown on the whole screen, as Wayland can't keep them where the program "
+                                        + "put them. By default it goes there when the second such window shows.",
+                                    control: .choice([
+                                        SettingChoice(label: "\(inherit) (\(shown)\(knownNote("placed-windows")))", value: nil),
+                                        SettingChoice(label: "The whole screen from the start", value: "screen"),
+                                        SettingChoice(label: "Rootless", value: "rootless"),
+                                    ]), get: { $0.placedWindows }, set: { $0.placedWindows = $1 }))
+        }
         return out
     }
 

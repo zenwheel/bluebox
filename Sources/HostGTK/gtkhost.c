@@ -25,6 +25,9 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/x11/gdkx.h>
 #endif
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/wayland/gdkwayland.h>
+#endif
 #include <limits.h>
 #include <locale.h>
 #include <math.h>
@@ -178,6 +181,7 @@ typedef struct {
     size_t shadow_len;
     bool force;
     bool fill; /* stretched over its widget (fullscreen), not at the scale */
+    bool fit;  /* the whole screen, rootless: centred on black, as large as fits by whole pixels */
     GdkTexture *texture;
     /* Over the view while the program is suspended: Resume and Hibernate. */
     GtkWidget *panel, *hibernate;
@@ -249,6 +253,12 @@ static struct {
     GPtrArray *menus_shown; /* its menus (GMenu), changed in place */
     uint32_t menus_seen;
     bool tracking;
+    /* Rootless, the program given the whole screen (whole_open): the Mac
+     * screen under its menu bar in one window over the whole display, the
+     * menu bar the host's; and, on Wayland, whether its windows that
+     * belong together go there (gtkhost_options.together). */
+    mac_view *whole;
+    int together;
     /* Rootless: what the program draws outside its windows (a pop-up menu). */
     GtkWidget *transient;
     mac_view transient_view;
@@ -285,6 +295,18 @@ struct _BbScreen {
 };
 G_DEFINE_FINAL_TYPE(BbScreen, bb_screen, GTK_TYPE_WIDGET)
 
+/* Where a view fitted to its widget (fit) shows the screen: as many
+ * host pixels a Mac pixel as fit whole (fewer than one where it is larger
+ * than the widget), centred. */
+static graphene_rect_t fitted_rect(const mac_view *v, double width, double height)
+{
+    double s = v->w > 0 && v->h > 0 ? fmin(width / v->w, height / v->h) : 1;
+    if (s >= 1)
+        s = floor(s);
+    double w = v->w * s, h = v->h * s;
+    return GRAPHENE_RECT_INIT((float)floor((width - w) / 2), (float)floor((height - h) / 2), (float)w, (float)h);
+}
+
 static void bb_screen_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 {
     mac_view *v = BB_SCREEN(widget)->v;
@@ -293,6 +315,12 @@ static void bb_screen_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
     graphene_rect_t r = GRAPHENE_RECT_INIT(0, 0, (float)(v->w * host.scale), (float)(v->h * host.scale));
     if (v->fill)
         r.size = GRAPHENE_SIZE_INIT((float)gtk_widget_get_width(widget), (float)gtk_widget_get_height(widget));
+    if (v->fit) {
+        int ww = gtk_widget_get_width(widget), wh = gtk_widget_get_height(widget);
+        graphene_rect_t all = GRAPHENE_RECT_INIT(0, 0, (float)ww, (float)wh);
+        gtk_snapshot_append_color(snapshot, &(GdkRGBA){0, 0, 0, 1}, &all);
+        r = fitted_rect(v, ww, wh);
+    }
     gtk_snapshot_append_scaled_texture(snapshot, v->texture, GSK_SCALING_FILTER_NEAREST, &r);
 }
 
@@ -303,7 +331,7 @@ static void bb_screen_measure(GtkWidget *widget, GtkOrientation orientation, int
     mac_view *v = BB_SCREEN(widget)->v;
     int n = !v ? 0 : orientation == GTK_ORIENTATION_HORIZONTAL ? v->w * host.scale : v->h * host.scale;
     *minimum = *natural = n;
-    if (v && v->fill) /* the monitor's size, whatever that is */
+    if (v && (v->fill || v->fit)) /* the monitor's size, whatever that is */
         *minimum = 1;
     /* A window the desktop resizes may be made smaller than it is: the
      * program's GrowWindow limits answer for its size. */
@@ -423,6 +451,13 @@ static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
     if (v->fill && b.size.width > 0 && b.size.height > 0) {
         px = (ex - tx - b.origin.x) * v->w / b.size.width;
         py = (ey - ty - b.origin.y) * v->h / b.size.height;
+    }
+    if (v->fit) {
+        graphene_rect_t f = fitted_rect(v, b.size.width, b.size.height);
+        if (f.size.width > 0 && f.size.height > 0) {
+            px = (ex - tx - b.origin.x - f.origin.x) * v->w / f.size.width;
+            py = (ey - ty - b.origin.y - f.origin.y) * v->h / f.size.height;
+        }
     }
     int mx = v->left + (int)floor(px), my = v->top + (int)floor(py);
     if (mx < 0)
@@ -2276,6 +2311,13 @@ static bool drag_entered;
 static void drop_point(mac_view *v, double x, double y, int *mx, int *my)
 {
     int px = v->left + (int)floor(x / host.scale), py = v->top + (int)floor(y / host.scale);
+    if (v->fit) {
+        graphene_rect_t f = fitted_rect(v, gtk_widget_get_width(v->view), gtk_widget_get_height(v->view));
+        if (f.size.width > 0 && f.size.height > 0) {
+            px = v->left + (int)floor((x - f.origin.x) * v->w / f.size.width);
+            py = v->top + (int)floor((y - f.origin.y) * v->h / f.size.height);
+        }
+    }
     *mx = px < 0 ? 0 : px >= host.sw ? host.sw - 1 : px;
     *my = py < 0 ? 0 : py >= host.sh ? host.sh - 1 : py;
 }
@@ -2495,6 +2537,10 @@ void gtkhost_present(const char *token)
     }
     if (!host.windows)
         return;
+    if (host.whole) {
+        present_window(host.whole->win, token);
+        return;
+    }
     /* Back to front, the front one last and given the focus. */
     machine_window list[64];
     int n = machine_windows(list, 64);
@@ -3904,6 +3950,76 @@ static void rootless_close_all(void)
     }
     if (host.windows)
         g_hash_table_remove_all(host.windows);
+    host.whole = NULL;
+}
+
+/* ---- Rootless: the whole screen ----
+ *
+ * A program that wants the whole screen (a game: it draws on the screen
+ * outside its windows, hides the menu bar, changes the depth, or opens a
+ * window covering the screen; machine_rootless_whole_screen, as the macOS
+ * host decides) is shown as macOS's rootless host shows it: the Mac screen
+ * in one window over the whole display, its menu bar the host's (the
+ * program's menus, as each rootless window had them) and the classic menu
+ * bar's strip left out, as on macOS it is under the host's menu bar.  The
+ * screen is as large as fits by whole pixels, centred on black.  On
+ * Wayland, where the program's windows can't be put where it put them, a
+ * program whose windows belong together (machine_windows_together) goes
+ * there too. */
+
+enum { WHOLE_ID = UINT32_MAX };
+
+static void whole_place(mac_view *v)
+{
+    int top = machine_menu_bar_shown();
+    if (top >= host.sh)
+        top = 0;
+    view_place(v, 0, top, host.sw, host.sh - top);
+    gtk_widget_set_visible(v->bar, top > 0);
+}
+
+static void whole_open(const char *why)
+{
+    fprintf(stderr, "bluebox: the whole screen: %s\n", why);
+    rootless_close_all();
+    machine_set_live_window_drag(false);
+    machine_drop_native_frames(); /* the Window Manager draws them again */
+    mac_view *v = g_new0(mac_view, 1);
+    v->id = WHOLE_ID;
+    v->fit = true;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), host.title);
+    gtk_widget_add_css_class(win, "bb-whole");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    v->bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(host.menubar));
+    gtk_box_append(GTK_BOX(box), v->bar);
+    v->view = bb_screen_new(v);
+    GtkWidget *child = with_panel(v);
+    gtk_widget_set_hexpand(child, true);
+    gtk_widget_set_vexpand(child, true);
+    gtk_box_append(GTK_BOX(box), child);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_widget_insert_action_group(win, "mac", G_ACTION_GROUP(host.actions));
+    view_window(v, win);
+    g_signal_connect(win, "close-request", G_CALLBACK(on_close), NULL);
+    whole_place(v);
+    view_held(v);
+    gtk_window_fullscreen(GTK_WINDOW(win));
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(v->view);
+    g_hash_table_insert(host.windows, GUINT_TO_POINTER(WHOLE_ID), v);
+    host.front = WHOLE_ID;
+    host.whole = v;
+}
+
+/* Whether the windows can't be placed, nor their moves followed: Wayland's. */
+static bool cannot_place_windows(void)
+{
+#ifdef GDK_WINDOWING_WAYLAND
+    return GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default());
+#else
+    return false;
+#endif
 }
 
 static gboolean rootless_tick(gpointer data)
@@ -3913,18 +4029,27 @@ static gboolean rootless_tick(gpointer data)
         return G_SOURCE_REMOVE;
     if (!frame_common())
         return G_SOURCE_REMOVE;
-    const char *why = machine_screen_mode_wanted();
-    if (why) {
-        /* The program wants the whole screen shown: the screen in a window. */
-        fprintf(stderr, "bluebox: the whole screen: %s\n", why);
-        rootless_close_all();
-        host.rootless = false;
-        machine_set_live_window_drag(false);
-        machine_drop_native_frames(); /* the Window Manager draws them again */
-        screen_open();
-        return G_SOURCE_REMOVE;
+    if (!host.whole) {
+        machine_window list[64];
+        int n = machine_windows(list, 64);
+        const char *why = machine_rootless_whole_screen(list, n);
+        if (!why && host.together >= 0 && cannot_place_windows()) {
+            why = machine_windows_together(list, n);
+            if (why)
+                fprintf(stderr,
+                        "bluebox: on Wayland its windows can't be put where it places them; `bluebox set \"%s\" "
+                        "placed-windows screen` shows it so from the start, `rootless` keeps it rootless\n",
+                        host.title);
+        }
+        if (why)
+            whole_open(why);
     }
     rootless_tick_menus();
+    if (host.whole) {
+        whole_place(host.whole);
+        view_convert(host.whole);
+        return G_SOURCE_CONTINUE;
+    }
     rootless_windows();
     GHashTableIter it;
     gpointer key, value;
@@ -3944,6 +4069,10 @@ static void rootless_open_all(void)
     host.menubar = g_menu_new();
     menus_sync(true);
     machine_set_live_window_drag(true);
+    /* Known (or set) to keep its windows together: on Wayland, the whole
+     * screen from the start. */
+    if (host.together > 0 && cannot_place_windows())
+        whole_open("its windows belong together (its placed-windows setting)");
     g_timeout_add(16, rootless_tick, NULL);
 }
 
@@ -4004,6 +4133,7 @@ int gtkhost_run(const gtkhost_options *o)
     host.started = g_get_monotonic_time();
     host.rootless = o->rootless && !o->fullscreen;
     host.fullscreen = o->fullscreen;
+    host.together = o->together;
     machine_screen_size(&host.sw, &host.sh);
 
     /* The program's windows clear around their shapes; a pop-up menu's
@@ -4012,6 +4142,8 @@ int gtkhost_run(const gtkhost_options *o)
     gtk_css_provider_load_from_string(css, "window.bb-mac { background: none; }"
                                            "window.bb-native { background-color: white; }"
                                            "window.bb-mac menubar { background-color: @theme_bg_color; }"
+                                           "window.bb-whole { background-color: black; }"
+                                           "window.bb-whole menubar { background-color: @theme_bg_color; }"
                                            ".bb-held { padding: 12px 16px; border-radius: 10px; }"
                                            "popover.bb-transient > contents { padding: 0; margin: 0;"
                                            " border-radius: 0; box-shadow: none; border: none; background: none; }");

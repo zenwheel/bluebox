@@ -476,6 +476,11 @@ func usageText(linux: Bool = linuxBuild) -> String {
         """, """
               screen 640x480 gives a program a period screen of that size rather than
               the default 1024x768.
+              placed-windows screen shows a rootless program whose windows belong
+              together at the places it gives them (several without title bars, as
+              Brickles' field and score boxes) on the whole screen from the start on
+              Wayland, where its windows can't be put there; rootless keeps it
+              rootless; by default it goes there when the second such window shows.
 
         """)
     let shellBrowser = os("""
@@ -797,7 +802,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default] [translate-documents on|off|default]
                 [power-mac on|off|default] [native-dialogs on|off|default]
-                [folders "FOLDER,..."|none|default]
+                [folders "FOLDER,..."|none|default]\(linux ? "\n                [placed-windows screen|rootless|default]" : "")
                 [fpu none|68881|68882|68040|default]
     \(setAppearance)\
                 [keep-snapshots N|default] [keep-save-points N|default]
@@ -2295,7 +2300,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
                                                 depth: bootDepth, display: rootless ? "rootless" : "screen")
         }
         if debuggerScript.isEmpty { configureGTKDebugger(title: title, setting: saved.debugger, modeGiven: debuggerGiven) }
-        runGTKHost(title: title, scale: scaleOption ?? saved.scale ?? 1, rootless: rootless, script: keyScript)
+        // On Wayland, rootless: windows that belong together on the whole
+        // screen (from the start, as set or known; never; or when two show).
+        let placed = saved.placedWindows ?? requiredPlacedWindows(application: app)
+        runGTKHost(title: title, scale: scaleOption ?? saved.scale ?? 1, rootless: rootless,
+                   together: placed == "screen" ? 1 : placed == "rootless" ? -1 : 0, script: keyScript)
     }
     #endif
 

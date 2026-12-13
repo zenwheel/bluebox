@@ -40,11 +40,12 @@ import Testing
         }
     }
 
-    /// set's settings: what applySetting takes, less macOS's own on Linux,
-    /// and every value listed accepted.
+    /// set's settings: what applySetting takes, less macOS's own on Linux
+    /// and Linux's own (placed-windows, for Wayland) on macOS, and every
+    /// value listed accepted.
     @Test(arguments: [false, true]) func settingsAreSetsOwn(linux: Bool) throws {
         let names = settingSpecs(linux: linux).map(\.name)
-        #expect(Set(names) == Set(settingNames).subtracting(linux ? ["camera"] : []))
+        #expect(Set(names) == Set(settingNames).subtracting(linux ? ["camera"] : ["placed-windows"]))
         for (name, values) in settingSpecs(linux: linux) {
             for v in values where !v.hasSuffix(":") {
                 var s = AppSettings()

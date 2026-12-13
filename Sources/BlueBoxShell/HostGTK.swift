@@ -37,13 +37,17 @@ func gtkDisplayNamed(_ env: [String: String] = ProcessInfo.processInfo.environme
 /// The program in a window until it quits; the process then exits.
 /// Rootless (each of the program's windows a window of the host's) or the
 /// screen in a window.
-func runGTKHost(title: String, scale: Double, rootless: Bool, script: [String]) -> Never {
+/// together: on Wayland, rootless, whether windows that belong together
+/// go on the whole screen (gtkhost_options.together: 1 from the start,
+/// -1 never, 0 once two show).
+func runGTKHost(title: String, scale: Double, rootless: Bool, together: Int32 = 0, script: [String]) -> Never {
     queueScript(script, start: machine_instruction_count())
     let env = ProcessInfo.processInfo.environment
     let snap = env["BLUEBOX_GTK_SNAP"]
     var options = gtkhost_options()
     options.scale = Int32(max(1, min(4, scale.rounded())))
     options.rootless = rootless
+    options.together = together
     options.fullscreen = hostFullScreen
     // The shell's requests and the host's own (suspend, hibernate, front).
     MainActor.assumeIsolated { GTKRunControl.shared.start() }

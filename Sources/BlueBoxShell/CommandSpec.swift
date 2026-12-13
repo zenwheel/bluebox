@@ -199,6 +199,8 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
     ]
     if !linux {
         s += [("camera", onOff)]
+    } else {
+        s += [("placed-windows", ["screen", "rootless", "default"])]
     }
     s += InternetSettings.fields.map { f in
         (f.name, f.name.hasSuffix("proxy") || f.name == "socks" ? ["none", "default"] : ["default"])

@@ -64,6 +64,7 @@ struct AppSettings: Codable {
     var powerMac: Bool? /* a 68k program runs on a Power Mac (Mixed Mode, PowerPC code beside its own); unset: on, off for a known program or a 68k processor or Mac chosen */
     var nativeDialogs: Bool? /* its modal dialogs that only say something shown as the host's alerts, as alerts are; unset: on */
     var folders: [String]? /* host folders granted to it, each a volume of its own on the classic desktop; unset: none */
+    var placedWindows: String? /* Linux, rootless on Wayland: screen (its windows that belong together on the whole screen from the start) or rootless (never); unset: the whole screen once two such windows are shown, or screen for a known program */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && printDriver == nil
@@ -74,7 +75,7 @@ struct AppSettings: Codable {
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
             && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil && camera == nil
             && extensions == nil && sharedHeap == nil && translateDocuments == nil && powerMac == nil
-            && nativeDialogs == nil && folders == nil
+            && nativeDialogs == nil && folders == nil && placedWindows == nil
     }
     /// What `bluebox set` says of them: each setting, this system's (on
     /// Linux macOS's own are left out, or said to be unused when a macOS
@@ -89,6 +90,7 @@ struct AppSettings: Codable {
         }
         let macOnly = linux ? "" : "debugger \(debugger ?? "default (the Debug menu when the developer tools are installed)"), "
         let camera = linux ? "" : "camera \(self.camera.map { $0 ? "on" : "off" } ?? "default (off: the test pattern)"), "
+        let placed = !linux ? "" : "placed-windows \(placedWindows ?? "default (on Wayland, the whole screen once windows that belong together show)"), "
         return "depth \(depth.map(String.init) ?? "default (32)"), "
             + "cpu \(cpu.map { $0 == powerPCSetting ? "ppc" : String($0) } ?? "default (ppc if fat, else 68040)"), "
             + "powerpc \(powerpc ?? "default (\(powerPCDefault))"), "
@@ -108,6 +110,7 @@ struct AppSettings: Codable {
             + "appleshare \(appleShare.map { $0.isEmpty ? "none" : $0 } ?? "default (none)"), "
             + "display \(display ?? "default (rootless, the whole screen when the program wants it)"), "
             + "screen \(screen ?? "default (the display's)"), "
+            + placed
             + "jit \(jit.map { $0 ? "on" : "off" } ?? "default (\(jitByDefault ? "on" : "off"))"), "
             + macOnly
             + "keep-snapshots \(keepSnapshots.map(String.init) ?? "default (\(HibernatedSnapshots.defaultKeep))"), "
@@ -151,7 +154,7 @@ struct AppSettings: Codable {
                            extensions: extensions ?? f.extensions,
                            translateDocuments: translateDocuments ?? f.translateDocuments,
                            powerMac: powerMac ?? f.powerMac, nativeDialogs: nativeDialogs ?? f.nativeDialogs,
-                           folders: folders ?? f.folders)
+                           folders: folders ?? f.folders, placedWindows: placedWindows ?? f.placedWindows)
     }
 }
 
@@ -278,6 +281,7 @@ func matrixValues(rows: [CompatRow], own: AppSettings?, defaults: AppSettings?) 
         case "grace-area": applies = saved.graceArea == nil
         case "translate-documents": applies = saved.translateDocuments == nil
         case "power-mac": applies = saved.powerMac == nil
+        case "placed-windows": applies = saved.placedWindows == nil
         default: applies = true
         }
         if applies { out[r.option] = r }
@@ -300,6 +304,7 @@ func fallbackSettings(_ defaults: AppSettings?, matrix: [String: CompatRow]) -> 
         case "system": f.system = r.value
         case "carbonlib": f.carbonLib = r.value
         case "quicktime": f.quickTime = r.value
+        case "placed-windows": f.placedWindows = r.value
         default: break
         }
     }
@@ -376,7 +381,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
 ///     [grace-area N|default] [camera on|off|default] [translate-documents on|off|default] [power-mac on|off|default]
-///     [native-dialogs on|off|default]
+///     [native-dialogs on|off|default] [placed-windows screen|rootless|default]
 ///     [real-name|email|organization|mail-account|smtp-host|news-host|home-page|search-page <text>|default]
 ///     [http-proxy|ftp-proxy|gopher-proxy|socks <host:port>|none|default] [no-proxy <domains>|default]
 ///     [passive-ftp on|off|default]
@@ -479,7 +484,7 @@ let settingNames: [String] = [
     "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "print-driver", "user-name", "appleshare", "display",
     "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
     "quicktime", "camera", "shared-heap", "extensions", "grace-area", "translate-documents", "power-mac",
-    "native-dialogs", "folders",
+    "native-dialogs", "folders", "placed-windows",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
 
 func applySetting(_ name: String, _ value: String, to s: inout AppSettings, linux: Bool = linuxBuild,
@@ -696,6 +701,11 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, linu
     case "native-dialogs":
         guard ["on", "off", "default"].contains(value) else { throw SettingError("native-dialogs expects on, off or default") }
         s.nativeDialogs = value == "default" ? nil : value == "on"
+    case "placed-windows":
+        guard ["screen", "rootless", "default"].contains(value) else {
+            throw SettingError("placed-windows expects screen, rootless or default")
+        }
+        s.placedWindows = value == "default" ? nil : value
     case "passive-ftp":
         guard ["on", "off", "default"].contains(value) else { throw SettingError("passive-ftp expects on, off or default") }
         var i = s.internet ?? InternetSettings()
@@ -756,6 +766,7 @@ func settingPairs(_ s: AppSettings) -> [(name: String, value: String)] {
     add("power-mac", s.powerMac.map(onOff))
     add("native-dialogs", s.nativeDialogs.map(onOff))
     add("folders", s.folders.map { $0.joined(separator: ", ") })
+    add("placed-windows", s.placedWindows)
     for f in InternetSettings.fields { add(f.name, s.internet?[keyPath: f.path]) }
     add("passive-ftp", s.internet?.passiveFTP.map(onOff))
     return out

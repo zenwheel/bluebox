@@ -170,7 +170,18 @@ program's windows keep their Mac places wherever you put them; for the same
 behaviour as X11 under GNOME on Wayland, run it through XWayland:
 `GDK_BACKEND=x11 bluebox run PROGRAM --rootless`. A menu the program changes while it is open
 (an item's text, mark or key) shows the change at once, and a program with
-no window left keeps its menu bar in a small window of its own. The keys:
+no window left keeps its menu bar in a small window of its own. A program
+that wants the whole screen (a game: it draws on the screen outside its
+windows, hides the menu bar, changes the depth, or opens a window covering
+the screen, as Pararena does) goes from rootless to the whole screen as on
+macOS: the Mac screen in one window over the whole display, under a menu
+bar of its menus, without the classic menu bar's strip, as large as fits
+by whole pixels with black around it. On Wayland, where a program's
+windows can't be put where it places them, one whose windows belong
+together (two or more without title bars at once, as Brickles' field and
+score boxes) goes there too when the second shows; `bluebox set <app>
+placed-windows screen` does so from the start (Brickles has it unless set
+otherwise) and `placed-windows rootless` keeps it rootless. The keys:
 Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is
 Control, so the host's keys below are Super+Alt+Ctrl+S, R and so on.
 Copied text goes to the desktop's clipboard and back, the program's alerts

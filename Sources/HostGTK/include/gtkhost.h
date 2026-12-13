@@ -39,6 +39,12 @@ typedef struct {
     bool fullscreen;
     const int *monitors;
     int nmonitors;
+    /* Rootless on Wayland (whose windows can't be placed or followed), a
+     * program whose windows belong together at the places it gives them
+     * (machine_windows_together) is shown on the whole screen: 0 when the
+     * second such window opens, 1 from the start (its placed-windows
+     * setting, or a known program's), -1 never. */
+    int together;
 } gtkhost_options;
 
 /* The host's monitors (GDK's, in their order), up to max, as x, y, width,

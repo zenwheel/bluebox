@@ -775,9 +775,10 @@ final class TransientView: NSView {
         }
         var sw: Int32 = 0, sh: Int32 = 0
         machine_screen_size(&sw, &sh)
-        if screenWindow == nil, Self.switchesToScreen,
-           current.contains(where: { $0.left <= 0 && $0.top <= 0 && Int32($0.right) >= sw && Int32($0.bottom) >= sh }) {
-            switchToScreen(because: "it opens a window covering the screen")
+        // Decided as every rootless host does (it wants the whole screen,
+        // or a window of its covers the screen).
+        if screenWindow == nil, Self.switchesToScreen, let why = machine_rootless_whole_screen(current, Int32(n)) {
+            switchToScreen(because: String(cString: why))
         }
         if screenWindow != nil {
             for w in windows.values { w.orderOut(nil) }

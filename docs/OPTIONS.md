@@ -22,6 +22,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | quicktime | `bluebox set <app> quicktime <value>` | unless a quicktime setting or --gestalt qtim= chooses one (4.1.2) |
 | translate-documents | `bluebox set <app> translate-documents <value>` | unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first) |
 | power-mac | `bluebox set <app> power-mac <value>` | unless a power-mac setting, --power-mac or --no-power-mac chooses, or a 68k processor or Mac is (on, the default: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own; off: a 68k Mac) |
+| placed-windows | `bluebox set <app> placed-windows <value>` | on Linux, rootless on Wayland, unless a placed-windows setting chooses (else the whole screen once two windows without title bars show) |
 
 ## Programs
 
@@ -34,6 +35,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | Beyond The Wall (1996) | `PJ93` named "Wall5" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
 | Beyond The Wall (1996) | `PJ93` named "Wall8" | any | quicktime | 2.5 | its check refuses any QuickTime whose version has a bug-fix digit (4.1.2, 3.0.2): "Your computer needs QuickTime 2.0 (or greater)" |
 | Blind Watchmaker (1987) | `DAWK` | any | machine | plus | its offscreen bitmaps are the screen's size, one bit deep; a 1024 by 768 screen's don't fit its heap, and its first CopyBits went through the nil one over the A-line vector |
+| Brickles | `BRKL` | any | placed-windows | screen | its field and three score boxes are four windows without title bars side by side; on Wayland each went where the desktop put it, the scores away from the field |
 | BS's Flying Circus | `BSFC` | any | depth | 16 (when not at 16) | alert 130 ("Couldn't switch monitor to a usable resolution") and quits at any depth but thousands of colours |
 | BS's Flying Circus | `BSFC` | any | rave-engine | ati | blends its trees, fire and smoke by their alpha only on ATI's engine; on others it leaves RAVE's premultiplied blending, and they draw in white or orange boxes |
 | Bugdom | `BalZ` | any | rave-engine | ati | its whole 640x358 view, normal textures and fog only with ATI's engine |
