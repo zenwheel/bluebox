@@ -2706,6 +2706,18 @@ void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)
     rgn_read(WindowRecord_strucRgn(w), &old);
     rgn_read(WindowRecord_contRgn(w), &old_cont);
     rgn_read(WindowRecord_updateRgn(w), &pending);
+    /* Not yet drawn: all of the window that shows still waits for its
+     * first update. */
+    bool unseen = false;
+    if (!flag && wvisible(w) && !hrgn_empty(&pending)) {
+        hrgn shown;
+        hrgn_init(&shown);
+        visible_struct(w, &shown);
+        hrgn_op(&shown, &shown, &old_cont, RGN_SECT);
+        hrgn_op(&shown, &shown, &pending, RGN_DIFF);
+        unseen = hrgn_empty(&shown);
+        hrgn_free(&shown);
+    }
     gaddr saved = qd_port();
     tb_SetPort(w);
     tb_PortSize(width, height);
@@ -2736,8 +2748,15 @@ void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)
         /* The caller handles updating the new content itself: sizing adds
          * nothing to the update region, but what was already pending stays
          * (Glypha III sizes its new window and waits for its first update
-         * to draw the playfield). */
+         * to draw the playfield).  A window sized before it was ever drawn
+         * has its first update over all of its new content: Pararena 1.3
+         * opens its window the Plus's screen's size, sizes it to the
+         * screen and centres its origin, then paints the margins black on
+         * that update; left to the old size, they stayed white but for a
+         * black box the old window's size in the corner. */
         rgn_read(WindowRecord_contRgn(w), &now);
+        if (unseen)
+            hrgn_copy(&pending, &now);
         hrgn_op(&pending, &pending, &now, RGN_SECT);
         rgn_write(WindowRecord_updateRgn(w), &pending);
     }

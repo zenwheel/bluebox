@@ -1413,27 +1413,35 @@ uint64_t machine_work_due_in(uint64_t ns)
 
 /* The machine's thread waits up to ns of real time, or until input comes
  * (or over says the wait is over), waking when interrupt-time work is due
- * to do it.  The time it waited. */
-static uint64_t wall_wait(uint64_t ns, bool (*over)(void))
+ * to do it.  The time it waited.  The input is any (a key, a click, the
+ * mouse moved: serial ev_input_serial), or with presses only a key or a
+ * button (ev_press_serial). */
+static uint64_t wall_wait_for(uint64_t ns, bool (*over)(void), uint32_t (*serial)(void))
 {
     uint64_t start = now_ns(), now = start;
     while (now - start < ns && !cpu.halted && !(over && over())) {
         uint64_t left = machine_work_due_in(ns - (now - start));
         if (over && left > 4000000)
             left = 4000000;
-        uint32_t input = ev_input_serial();
+        uint32_t input = serial();
         ev_idle_sleep(left);
         machine_advance_ticks();
         time_pump();
         now = now_ns();
-        if (ev_input_serial() != input)
+        if (serial() != input)
             break;
     }
     return now - start;
 }
 
-/* Frame pacing's wait for the next refresh (pace.c), as the throttle's. */
-uint64_t machine_pace_wait(uint64_t ns) { return wall_wait(ns, NULL); }
+static uint64_t wall_wait(uint64_t ns, bool (*over)(void)) { return wall_wait_for(ns, over, ev_input_serial); }
+
+/* Frame pacing's wait for the next refresh (pace.c), as the throttle's,
+ * but over at a key or a click only: a game steered by the mouse
+ * (Pararena 1.3) is moved all the time, and with every move ending the
+ * wait it went as fast as it could draw, several times its speed; the
+ * frame after the wait reads where the mouse is now anyway. */
+uint64_t machine_pace_wait(uint64_t ns) { return wall_wait_for(ns, NULL, ev_press_serial); }
 
 /* ... or, while the display's refreshes drive it (present_live), until
  * refresh seq has read the screen.  Never longer than two of the wall
@@ -1450,12 +1458,12 @@ uint64_t machine_pace_wait_vsync(uint64_t seq)
         uint64_t left = machine_work_due_in(limit - (now - start));
         if (left > 1000000)
             left = 1000000; /* a wake-up missed costs no more */
-        uint32_t input = ev_input_serial();
+        uint32_t input = ev_press_serial(); /* a key or a click, as machine_pace_wait */
         ev_idle_sleep(left);
         machine_advance_ticks();
         time_pump();
         now = now_ns();
-        if (ev_input_serial() != input)
+        if (ev_press_serial() != input)
             break;
     }
     return now - start;

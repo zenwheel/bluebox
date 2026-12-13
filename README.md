@@ -1034,7 +1034,9 @@ arm64 and x86-64 (for `capstone`).
 
 A program waiting for an event by spinning is noticed and lets the host
 sleep, a program drawing faster than the display's 60 frames a second
-waits for the next refresh, and a run whose windows are unseen (minimized,
+waits for the next refresh (a key or a click ends the wait, moving the
+mouse doesn't, so a game steered by the mouse such as Pararena keeps its
+speed while it is played), and a run whose windows are unseen (minimized,
 hidden, covered; on Linux minimized, or suspended by a Wayland compositor
 such as GNOME's) uses at most a tenth of the host, behind another
 application's windows half; its clock, sound and timers go on.

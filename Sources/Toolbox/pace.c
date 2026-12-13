@@ -27,7 +27,8 @@
  * The wait is the throttle's (machine_pace_wait): interrupt-time work (the
  * Time Manager, VBL tasks, sound, the network) goes on through it, the
  * clock moves on as ever, so TickCount and Microseconds read true, and
- * input ends it at once.  A key or a click that came while the frame was
+ * a key or a click ends it at once (the mouse moved doesn't: a game
+ * steered by it, moved all the time, went unpaced).  A key or a click that came while the frame was
  * drawn skips it, and so does a frame drawn the same again and again that
  * idle.c found the program waiting through and slept for.  The instruction clock (headless runs, the corpus walk)
  * never waits, so those runs stay the same (but for 3D frames, below).  While a window is shown and

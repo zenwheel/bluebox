@@ -113,6 +113,29 @@ extension BlueBox {
             #expect(abs(r.ran - r.wall) < 0.05, "the clock moved \(r.ran) s in \(r.wall)")
         }
 
+        /// The mouse moved all the time (a game steered by it: Pararena
+        /// 1.3) doesn't end the wait: only a key or a click does.  Each
+        /// move ended it, and on GTK, whose moves come as they happen,
+        /// the game went as fast as it drew.
+        @Test func theMouseMovingDoesNotHurryTheFrames() throws {
+            final class Flag: @unchecked Sendable { var stop = false }
+            let flag = Flag(), done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                var x: Int32 = 100
+                while !flag.stop {
+                    x = x == 300 ? 100 : x + 1
+                    machine_post_mouse(x, 200, -1)
+                    usleep(2000) // 500 moves a second
+                }
+                done.signal()
+            }
+            defer { flag.stop = true; done.wait() }
+            let loop = invertRect + button
+            let r = try run(drawSetup + loop + [back(loop.count)]) { $0.waits > 10 }
+            #expect(r.waits > 10, "waited \(r.waits) times")
+            #expect(r.drawnPerSecond < 70, "\(r.drawnPerSecond) frames a second")
+        }
+
         @Test func notWithPacingTurnedOff() throws {
             let loop = invertRect + button
             let r = try run(drawSetup + loop + [back(loop.count)], pacing: false)

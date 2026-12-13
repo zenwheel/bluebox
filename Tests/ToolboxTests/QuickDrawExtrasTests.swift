@@ -1122,6 +1122,22 @@ extension BlueBox {
             #expect(tb_CheckUpdate(ev) == 0)
             tb_DisposeWindow(w)
         }
+
+        /// A window sized larger before its first update has that update
+        /// over all of its new content (Pararena 1.3 sizes its 512 by 342
+        /// window to the screen and paints the margins on its first update;
+        /// they stayed white but for the old window's corner).
+        @Test func aWindowSizedBeforeItsFirstUpdateIsUpdatedWhole() {
+            launchTestApp()
+            _ = initToolbox()
+            let r = tb_NewPtr(8, false, true)
+            for (i, v) in [0, 0, 342, 512].enumerated() { wr16(r + UInt32(i * 2), UInt16(v)) }
+            let w = tb_NewWindow(0, r, 0, 1, 2, 0xFFFF_FFFF, 0, 0)
+            tb_SizeWindow(w, 1024, 768, 0)
+            let upd = rd32(WindowRecord_updateRgn(w))
+            #expect((0..<4).map { Int(Int16(bitPattern: rd16(upd + 2 + UInt32($0 * 2)))) } == [0, 0, 768, 1024])
+            tb_DisposeWindow(w)
+        }
     }
 }
 
