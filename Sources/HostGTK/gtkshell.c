@@ -1027,7 +1027,13 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     sh.win = gtk_window_new();
     gtk_widget_add_css_class(sh.win, "bb-shell");
     gtk_window_set_title(GTK_WINDOW(sh.win), title);
-    gtk_window_set_icon_name(GTK_WINDOW(sh.win), app_id && *app_id ? app_id : "bluebox");
+    /* The icon its desktop entry names: the app ID's where `bluebox
+     * install --shell` put one, else the packages' bluebox (an X11 dock
+     * shows the window's own icon, _NET_WM_ICON, when it matches no entry). */
+    GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+    const char *icon = app_id && *app_id && gtk_icon_theme_has_icon(theme, app_id) ? app_id : "bluebox";
+    gtk_window_set_default_icon_name(icon);
+    gtk_window_set_icon_name(GTK_WINDOW(sh.win), icon);
     gtk_window_set_default_size(GTK_WINDOW(sh.win), 960, 640);
     g_signal_connect(sh.win, "close-request", G_CALLBACK(on_close), NULL);
 

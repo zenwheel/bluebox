@@ -1135,7 +1135,9 @@ type is in its `._` sidecar, which the desktop doesn't read, so the
 program's types are its own (`application/x-bluebox-<creator>-<type>`), and
 the launcher also takes the host's types for the ones it has: a program
 whose documents are `TEXT` is offered for text files. Its windows carry the
-launcher's ID, so the dock shows them under its icon. `--name` and `--force`
+launcher's ID, so the dock shows them under its icon, whether it was opened
+from the launcher or from the shell; a program with no launcher shows as
+"Blue Box", with Blue Box's icon. `--name` and `--force`
 work as on macOS; `--remove` takes it all away again:
 
 ```sh

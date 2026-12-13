@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Blue Box's icon, as Sources/BlueBoxShell/AppIcon.swift draws it for
-     macOS (blueBoxIcon), in SVG for Linux desktops: a parcel, a box in deep
-     blue taped shut with lighter blue tape, on a light blue tile.  Keep the
-     two alike when either changes. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Blue Box's icon, as Sources/BlueBoxShell/AppIcon.swift draws it for
+       macOS (blueBoxIcon), in SVG for Linux desktops: a parcel, a box in
+       deep blue taped shut with lighter blue tape, on a light blue tile.
+       Keep the two alike when either changes.  The <svg> element stays
+       first: GNOME's image loaders (glycin) tell an SVG by its first 256
+       bytes, not its name, and take one with a comment first for XML. -->
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#d5ebff"/>

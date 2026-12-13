@@ -851,7 +851,9 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
     func launch(path: String, extra: [String] = []) {
         guard !isRunning(path) else { return }
         let name = (path as NSString).lastPathComponent
-        let p = spawn(["run", path] + extra, what: name) { shell, status in
+        // Its windows go with its own launcher in the dock, if bluebox install made one.
+        let appID = desktopLauncherID(program: path, dataHome: xdgDataHome())
+        let p = spawn(["run", path] + extra, what: name, appID: appID) { shell, status in
             shell.children[path] = nil
             shell.states.ended(path)
             if status != 0 { shell.say("\(name) ended with status \(status)") }
@@ -875,12 +877,15 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
     /// A `bluebox` of its own (a run, a resume, the screen saver), handed
     /// the focus the shell has; `ended` hears its exit status.
     @discardableResult
-    private func spawn(_ args: [String], what: String, ended: (@Sendable @MainActor (GTKShell, Int32) -> Void)? = nil) -> Process? {
+    private func spawn(_ args: [String], what: String, appID: String? = nil,
+                       ended: (@Sendable @MainActor (GTKShell, Int32) -> Void)? = nil) -> Process? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
         env[RunningProgram.launchedByVariable] = "shell"
+        // The windows' app ID (gtkhost.c's set_app_id): a launcher's, else bluebox's.
+        env["BLUEBOX_APP_ID"] = appID
         // GTK in the new process takes the token for its first window (each
         // window system reads its own); an old one inherited is stale.
         env["XDG_ACTIVATION_TOKEN"] = nil

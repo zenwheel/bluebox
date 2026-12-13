@@ -11,7 +11,8 @@ Terminal=false
 Categories=System;Emulator;
 Keywords=Mac;Macintosh;Classic;Toolbox;emulator;StuffIt;HFS;
 MimeType=application/x-stuffit;application/x-stuffitx;application/mac-binhex40;application/x-macbinary;application/x-compactpro;application/x-dc42-floppy-image;application/x-hfs-disk-image;application/x-cd-image;
-# The window's WM_CLASS and Wayland app ID are the program's name.
+# A run's windows say bluebox for their Wayland app ID and X11 WM_CLASS
+# (Sources/HostGTK/gtkhost.c's set_app_id), so the dock shows them as this entry's.
 StartupWMClass=bluebox
 # Not in the applications menu: the shell is (local.bluebox.Shell.desktop);
 # file managers still offer this one for the types above.

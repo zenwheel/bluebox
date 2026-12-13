@@ -154,9 +154,10 @@ repo() {
 
 # test: with no network, after the image installed the package through
 # the system's package manager.  What was installed; its libraries all
-# found; the desktop entry valid; the MIME types known; `bluebox` answering;
-# a program (PROGRAM, if given) run headless and in a window on Xvfb; then
-# the package removed and its files gone.
+# found; the desktop entry valid; the MIME types known; the icon loadable;
+# `bluebox` answering; the shell's window on Xvfb, its WM_CLASS its entry's;
+# a program (PROGRAM, if given) run headless and in a window, its WM_CLASS
+# bluebox.desktop's; then the package removed and its files gone.
 fail=0
 check() { # what, command...
 	what=$1
@@ -180,6 +181,13 @@ bash_finds_completion() {
 zsh_finds_completion() {
 	# shellcheck disable=SC2016 # the script is zsh's
 	zsh -f -c 'autoload -Uz compinit; compinit -u -d /tmp/zcompdump; [[ ${_comps[bluebox]} == _bluebox ]]'
+}
+
+# The WM_CLASS of each top-level window on $DISPLAY.
+window_classes() {
+	xwininfo -root -children | awk '$1 ~ /^0x/ { print $1 }' | while read -r w; do
+		xprop -id "$w" WM_CLASS 2>/dev/null | grep -v 'not found' || true
+	done
 }
 
 run_test() {
@@ -206,7 +214,15 @@ run_test() {
 	check "the shell's entry runs bluebox shell" grep -qx 'Exec=bluebox shell' /usr/share/applications/local.bluebox.Shell.desktop
 	check "MIME types registered" grep -qx 'application/x-compactpro' /usr/share/mime/types
 	check "*.cpt is Compact Pro" grep -q 'application/x-compactpro:\*\.cpt' /usr/share/mime/globs2
-	check "icon installed" test -s /usr/share/icons/hicolor/scalable/apps/bluebox.svg
+	icon=/usr/share/icons/hicolor/scalable/apps/bluebox.svg
+	check "icon installed" test -s "$icon"
+	check "both entries name the icon" sh -c "grep -qx 'Icon=bluebox' /usr/share/applications/bluebox.desktop &&
+		grep -qx 'Icon=bluebox' /usr/share/applications/local.bluebox.Shell.desktop"
+	# GNOME's loaders (glycin) know an SVG by its first 256 bytes only.
+	check "icon reads as SVG by its first bytes" sh -c "head -c 256 '$icon' | grep -q '<svg '"
+	if command -v gdk-pixbuf-csource >/dev/null 2>&1; then
+		check "icon loads (gdk-pixbuf)" sh -c "gdk-pixbuf-csource --raw '$icon' >/dev/null 2>'$res/icon-load.txt'"
+	fi
 	check "bash completion installed" test -s /usr/share/bash-completion/completions/bluebox
 	check "zsh completion installed" test -s "$zsh_completions/_bluebox"
 	check "fish completion installed" test -s /usr/share/fish/vendor_completions.d/bluebox.fish
@@ -215,6 +231,22 @@ run_test() {
 	check "licences installed" test -d "$licences/Fonts"
 	bluebox >"$res/usage.txt" 2>&1 || true
 	check "bluebox answers (usage)" grep -q 'bluebox run' "$res/usage.txt"
+	# The shell's window says the app ID its entry is named for (the
+	# dock's match: X11's WM_CLASS here, Wayland's app ID the same).
+	HOME=/tmp/shell-home
+	export HOME
+	mkdir -p "$HOME"
+	Xvfb :8 -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
+	x=$!
+	sleep 3
+	DISPLAY=:8 bluebox shell >"$res/shell.log" 2>&1 &
+	b=$!
+	sleep 15
+	DISPLAY=:8 window_classes >"$res/shell-classes.txt"
+	check "the shell's window is local.bluebox.Shell's" grep -q '"local.bluebox.Shell"' "$res/shell-classes.txt"
+	kill "$b" 2>/dev/null || true
+	wait "$b" 2>/dev/null || true
+	kill "$x" 2>/dev/null || true
 	if [ -n "${PROGRAM:-}" ]; then
 		# A copy (the corpus is read-only), with its sidecar.
 		HOME=/tmp/home
@@ -239,7 +271,9 @@ run_test() {
 		b=$!
 		sleep 20
 		DISPLAY=:7 xwd -root -silent >"$res/window.xwd"
+		DISPLAY=:7 window_classes >"$res/window-classes.txt"
 		check "window run still running" kill -0 "$b"
+		check "the run's window is bluebox.desktop's" grep -q '= "bluebox", "bluebox"$' "$res/window-classes.txt"
 		check "window screenshot" test -s "$res/window.xwd"
 		kill "$b" 2>/dev/null || true
 		wait "$b" 2>/dev/null || true

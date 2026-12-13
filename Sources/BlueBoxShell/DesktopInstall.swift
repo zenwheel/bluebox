@@ -346,6 +346,19 @@ func installedDesktopID(_ given: String, dataHome: String) -> String? {
     return nil
 }
 
+/// The ID of the launcher bluebox install made for exactly this program
+/// (its X-BlueBox-Program), if any: a run of it started elsewhere (the
+/// shell) says this ID, so the dock shows its windows as the launcher's.
+func desktopLauncherID(program: String, dataHome: String) -> String? {
+    let apps = dataHome + "/applications"
+    let path = URL(fileURLWithPath: program).standardizedFileURL.path
+    for file in (try? FileManager.default.contentsOfDirectory(atPath: apps))?.sorted() ?? []
+    where file.hasSuffix(".desktop") && file != "\(shellAppID).desktop" {
+        if desktopEntryProgram(at: "\(apps)/\(file)") == path { return String(file.dropLast(8)) }
+    }
+    return nil
+}
+
 /// Removes what installDesktopFiles wrote for the ID; returns the paths removed.
 @discardableResult
 func removeDesktopFiles(id: String, dataHome: String) -> [String] {

@@ -122,6 +122,9 @@ import Testing
         #expect(installedDesktopID("local.bluebox.test-writer-1-0.desktop", dataHome: data) == "local.bluebox.test-writer-1-0")
         #expect(installedDesktopID(program, dataHome: data) == "local.bluebox.test-writer-1-0")
         #expect(installedDesktopID("Other", dataHome: data) == nil)
+        // A run from the shell takes the launcher's ID for its windows, by the program's path only.
+        #expect(desktopLauncherID(program: program, dataHome: data) == "local.bluebox.test-writer-1-0")
+        #expect(desktopLauncherID(program: folder + "/Test Writer 1.0", dataHome: data) == nil)
         // Installed again: replaced.
         #expect(try installDesktopFiles(install(), dataHome: data, force: false).count == 14)
         let gone = removeDesktopFiles(id: "local.bluebox.test-writer-1-0", dataHome: data)
@@ -238,6 +241,27 @@ import Testing
         #expect(entry.contains("StartupWMClass=\(shellAppID)\n"))
         let svg = try String(contentsOfFile: packaging + "/bluebox.svg", encoding: .utf8)
         #expect(svg == blueBoxIconSVG + "\n")
+    }
+
+    /// GNOME's image loaders (gdk-pixbuf with glycin, Ubuntu 26.04) tell an
+    /// image's type by its content alone; shared-mime-info's SVG magic is
+    /// "<svg" in the first 256 bytes.  An icon with a longer comment first
+    /// was taken for plain XML and shown as no icon at all.
+    @Test func theIconReadsAsSVGByItsFirstBytes() throws {
+        let packaged = try Data(contentsOf: URL(fileURLWithPath: packaging + "/bluebox.svg"))
+        for data in [packaged, Data(blueBoxIconSVG.utf8)] {
+            #expect(String(decoding: data.prefix(256), as: UTF8.self).contains("<svg "))
+        }
+    }
+
+    /// The run's entry names the class gtkhost.c's set_app_id gives a run's
+    /// windows when no launcher's ID is in BLUEBOX_APP_ID.
+    @Test func theRunEntryMatchesItsWindows() throws {
+        let entry = try String(contentsOfFile: packaging + "/bluebox.desktop", encoding: .utf8)
+        #expect(entry.contains("\nStartupWMClass=bluebox\n"))
+        #expect(entry.contains("\nIcon=bluebox\n"))
+        let host = try String(contentsOfFile: packaging + "/../../Sources/HostGTK/gtkhost.c", encoding: .utf8)
+        #expect(host.contains("g_set_prgname(\"bluebox\");"))
     }
 
     @Test func noProgramsLauncherIsTheShells() {

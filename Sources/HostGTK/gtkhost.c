@@ -3433,13 +3433,17 @@ static void *machine_thread(void *arg)
 
 /* The windows' Wayland app ID and X11 WM_CLASS: a launcher's own
  * (BLUEBOX_APP_ID, which bluebox install's desktop entries set, so the
- * dock shows the windows as that launcher's), else the program's name.
+ * dock shows the windows as that launcher's), else bluebox, the packages'
+ * bluebox.desktop (StartupWMClass=bluebox).  Without one GTK says "GTK
+ * Application", which no entry names, and the dock shows a stock icon.
  * Set before GTK starts, which reads it. */
 static void set_app_id(void)
 {
     const char *id = getenv("BLUEBOX_APP_ID");
     if (id && *id)
         g_set_prgname(id);
+    else if (!g_get_prgname())
+        g_set_prgname("bluebox");
 }
 
 bool gtkhost_available(void)
@@ -3461,6 +3465,12 @@ int gtkhost_run(const gtkhost_options *o)
     host.scale = o->scale >= 1 && o->scale <= 4 ? o->scale : 1;
     host.title = o->title ? o->title : "Blue Box";
     g_set_application_name(host.title);
+    /* The windows' own icon (X11's _NET_WM_ICON, for a dock that matches
+     * them to no entry): the launcher's where it has one, else Blue Box's. */
+    const char *icon = g_get_prgname();
+    if (!icon || !gtk_icon_theme_has_icon(gtk_icon_theme_get_for_display(gdk_display_get_default()), icon))
+        icon = "bluebox";
+    gtk_window_set_default_icon_name(icon);
     host.snap_path = o->snap_path;
     host.snap_after = o->snap_after;
     host.quit_after = o->quit_after;
