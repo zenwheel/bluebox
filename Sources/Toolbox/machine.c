@@ -1776,6 +1776,12 @@ run_status machine_run(uint64_t max)
     uint64_t done = 0;
     cpu_cycles_counted = timed_68000();
     screen_dirty_machine_thread();
+    /* Ticks up to date before the first instruction: on the wall clock the
+     * host's window took its time to open after the clock started, and a
+     * program that read Ticks first thing (the GTK clock test's) read a
+     * count most of a second old, which jumped at the first slice's end. */
+    if (events_host_attached())
+        machine_advance_ticks();
     while (!cpu.halted && done < max) {
         machine_pause_point(); /* suspended: no instructions, no time */
         /* Slices end at whole multiples of the instruction count, not a

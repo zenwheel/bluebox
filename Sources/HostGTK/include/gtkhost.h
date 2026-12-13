@@ -168,4 +168,20 @@ int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_
 void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int scale, int sw, int sh, int *nl,
                          int *nt);
 
+/* The desktop's own cursor (a CSS cursor name) the host shows for the
+ * machine's cursor kind (MACHINE_CURSOR_*): the arrow and the System's
+ * cursors; NULL for the program's own image, which gtkhost_cursor_pixels
+ * draws n by n pixels (RGBA, nearest neighbour). */
+const char *gtkhost_cursor_name(int kind);
+void gtkhost_cursor_pixels(const machine_cursor *c, int n, uint8_t *out);
+
+/* A scroll's deltas as GTK gives them (dx, dy: right and down positive;
+ * in wheel notches, or with pixels the surface's: a touchpad's) as the
+ * machine's lines and columns (*lx, *ly: left and up positive, as
+ * machine_post_wheel takes them): a notch three lines, a touchpad's
+ * twelve pixels one, as the macOS host has them.  *left_x and *left_y
+ * carry what is not yet a whole line to the next scroll.  Plain
+ * arithmetic, for the tests too. */
+void gtkhost_wheel_lines(double dx, double dy, bool pixels, double *left_x, double *left_y, int *lx, int *ly);
+
 #endif

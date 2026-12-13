@@ -19,9 +19,10 @@ public final class ClassicAudio: @unchecked Sendable {
 
     /// PipeWire's usual graph rate: the stream converts if the graph runs at another.
     static let outputRate = 48_000.0
-    /// Frames a cycle asked of PipeWire (21 ms at 48 kHz); the machine
-    /// keeps about a tenth of a second ahead of it.
-    static let latency: Int32 = 1024
+    /// Frames a cycle asked of PipeWire (11 ms at 48 kHz, about what macOS's
+    /// output unit takes; 1024 put another 11 ms between a key and the
+    /// sound it starts); the machine keeps about a tenth of a second ahead.
+    static let latency: Int32 = 512
 
     private let lock = NSLock()
     /* Under `lock`. */

@@ -41,6 +41,7 @@
 #include "gamepad.h"
 #include "gtkcontrols.h"
 #include "machine.h"
+#include "present.h"
 
 /* ---- Keys ---- */
 
@@ -225,6 +226,9 @@ static struct {
     uint32_t cursor_seen;
     bool cursor_known;
     GdkCursor *cursor;
+    GdkCursor *none;     /* no cursor: hidden, or obscured until the mouse moves */
+    bool obscured;
+    machine_cursor cursor_shown; /* what host.cursor shows */
     bool keys_down[256];
     bool secondary;      /* the right button is down: moves are secondary too */
     /* Rootless: the button went down in this window, here (Mac and the
@@ -237,7 +241,10 @@ static struct {
     int press_x, press_y;
     double press_sx, press_sy;
     guint32 event_time;
-    double wheel_x, wheel_y;
+    gint64 looked;       /* the last look at the screen (look_due) */
+    gint64 frame_looked; /* ... the last on a window's refresh, not the timer */
+    double wheel_x, wheel_y; /* the scroll not yet a whole line (up and left positive) */
+    int pointer_mx, pointer_my; /* where the pointer was last seen to move, in Mac pixels */
     bool done, quit_asked;
     gint64 started, quit_at;
     const char *title;
@@ -444,10 +451,8 @@ static GtkWindow *host_parent(void)
 
 /* A point of an event on a view's window, in the Mac's global pixels (kept
  * on the screen). */
-static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
+static void mac_point_at(mac_view *v, double ex, double ey, int *x, int *y)
 {
-    double ex = 0, ey = 0;
-    gdk_event_get_position(event, &ex, &ey);
     GtkNative *native = gtk_widget_get_native(v->view);
     double tx = 0, ty = 0;
     gtk_native_get_surface_transform(native, &tx, &ty);
@@ -477,6 +482,13 @@ static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
         my = host.sh - 1;
     *x = mx;
     *y = my;
+}
+
+static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
+{
+    double ex = 0, ey = 0;
+    gdk_event_get_position(event, &ex, &ey);
+    mac_point_at(v, ex, ey, x, y);
 }
 
 static void post_mouse(int x, int y, int button)
@@ -679,6 +691,9 @@ static bool savepoint_key(GdkEvent *event, bool down)
     return true;
 }
 
+static void cursor_moved(void);
+static gboolean rootless_view_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data);
+
 /* Every event of a view's window (taken before GTK's own handling, so the
  * menu bar's keys are the program's too). */
 static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
@@ -699,7 +714,10 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
             return false;
         if (host.fullscreen && !fullscreen_moved(event))
             return false;
+        cursor_moved();
         mac_point(event, v, &x, &y);
+        host.pointer_mx = x;
+        host.pointer_my = y;
         post_mouse(x, y, -1);
         return false;
     case GDK_BUTTON_PRESS:
@@ -741,26 +759,42 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
         return false;
     }
     case GDK_SCROLL: {
+        /* A touchpad's, or a wheel's in notches (or parts of one); one
+         * a wheel makes as well for programs that know no smooth
+         * scrolling is left out, not counted twice. */
+        if (gdk_event_get_pointer_emulated(event))
+            return true;
         double dx = 0, dy = 0;
+        bool pixels = false;
         switch (gdk_scroll_event_get_direction(event)) {
-        case GDK_SCROLL_UP: dy = 1; break;
-        case GDK_SCROLL_DOWN: dy = -1; break;
-        case GDK_SCROLL_LEFT: dx = 1; break;
-        case GDK_SCROLL_RIGHT: dx = -1; break;
+        case GDK_SCROLL_UP: dy = -1; break;
+        case GDK_SCROLL_DOWN: dy = 1; break;
+        case GDK_SCROLL_LEFT: dx = -1; break;
+        case GDK_SCROLL_RIGHT: dx = 1; break;
         case GDK_SCROLL_SMOOTH:
             gdk_scroll_event_get_deltas(event, &dx, &dy);
-            dx = -dx, dy = -dy;
+            pixels = gdk_scroll_event_get_unit(event) == GDK_SCROLL_UNIT_SURFACE;
+            if (gdk_scroll_event_is_stop(event)) /* a touchpad let go: what was left of a line is dropped */
+                host.wheel_x = host.wheel_y = 0;
             break;
         default: break;
         }
-        /* A notch of the wheel is three lines, as on the Mac host. */
-        host.wheel_x += dx * 3;
-        host.wheel_y += dy * 3;
-        int lx = (int)host.wheel_x, ly = (int)host.wheel_y;
+        int lx, ly;
+        gtkhost_wheel_lines(dx, dy, pixels, &host.wheel_x, &host.wheel_y, &lx, &ly);
         if (lx || ly) {
-            host.wheel_x -= lx;
-            host.wheel_y -= ly;
-            mac_point(event, v, &x, &y);
+            /* GTK 4's scroll events carry no place: the pointer's in the
+             * surface, which X11 and Wayland both keep (the seat's
+             * pointer: X11 refuses the event's own device, a physical one). */
+            double ex = 0, ey = 0;
+            GdkSurface *surface = gdk_event_get_surface(event);
+            GdkSeat *seat = surface ? gdk_display_get_default_seat(gdk_surface_get_display(surface)) : NULL;
+            GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+            if (pointer && gdk_surface_get_device_position(surface, pointer, &ex, &ey, NULL)) {
+                mac_point_at(v, ex, ey, &x, &y);
+            } else {
+                x = host.pointer_mx;
+                y = host.pointer_my;
+            }
             machine_post_wheel(x, y, lx, ly);
         }
         return true;
@@ -786,53 +820,25 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
     }
 }
 
-/* ---- The cursor ---- */
+/* ---- The cursor ----
+ *
+ * As the macOS host shows NSCursor's: the arrow and the System's own
+ * cursors (the I-beam, the crosshair, the plus, the watch) are the
+ * desktop's, by name (Wayland's cursor-shape protocol, X11's theme), so
+ * they show at its size and scale as every other window's do; only a
+ * program's own image is drawn, at the display's scale, with the arrow to
+ * fall back on.  A cursor is set again only when it changes: programs
+ * call SetCursor at every turn of their loop.  ObscureCursor hides it
+ * until the mouse moves. */
 
 static void set_cursor_on(mac_view *v)
 {
     if (v && v->view)
-        gtk_widget_set_cursor(v->view, host.cursor);
+        gtk_widget_set_cursor(v->view, host.obscured ? host.none : host.cursor);
 }
 
-static void update_cursor(void)
+static void set_cursor_all(void)
 {
-    machine_cursor c;
-    uint32_t version = machine_cursor_state(&c);
-    if (host.cursor_known && version == host.cursor_seen)
-        return;
-    host.cursor_known = true;
-    host.cursor_seen = version;
-    if (host.cursor)
-        g_object_unref(host.cursor);
-    if (c.hidden || host.fullscreen) { /* a screen saver shows none */
-        host.cursor = gdk_cursor_new_from_name("none", NULL);
-    } else {
-        int s = host.scale, size = 16 * s;
-        uint8_t *px = g_malloc0((size_t)size * size * 4);
-        for (int y = 0; y < size; y++)
-            for (int x = 0; x < size; x++) {
-                int cx = x / s, cy = y / s;
-                uint8_t *o = px + ((size_t)y * size + x) * 4;
-                if (c.color) {
-                    memcpy(o, c.rgba + (cy * 16 + cx) * 4, 4);
-                    continue;
-                }
-                int bit = 0x80 >> (cx & 7), i = cy * 2 + (cx >> 3);
-                bool dark = c.data[i] & bit, mask = c.mask[i] & bit;
-                if (mask) { /* black or white */
-                    uint8_t g = dark ? 0 : 255;
-                    o[0] = o[1] = o[2] = g;
-                    o[3] = 255;
-                } else if (dark) { /* inverted: black, which shows on most */
-                    o[3] = 255;
-                }
-            }
-        GBytes *bytes = g_bytes_new_take(px, (size_t)size * size * 4);
-        GdkTexture *t = gdk_memory_texture_new(size, size, GDK_MEMORY_R8G8B8A8, bytes, (gsize)size * 4);
-        g_bytes_unref(bytes);
-        host.cursor = gdk_cursor_new_from_texture(t, c.hot_h * s, c.hot_v * s, NULL);
-        g_object_unref(t);
-    }
     set_cursor_on(&host.screen);
     for (int i = 0; i < host.nmore; i++)
         set_cursor_on(host.more[i]);
@@ -843,6 +849,112 @@ static void update_cursor(void)
         while (g_hash_table_iter_next(&it, &key, &value))
             set_cursor_on(value);
     }
+}
+
+typedef struct {
+    machine_cursor c;
+    int scale; /* the host's: a Mac pixel is this many of the desktop's */
+} cursor_image;
+
+static GdkTexture *cursor_texture_at(const cursor_image *ci, int n)
+{
+    uint8_t *px = g_malloc((size_t)n * n * 4);
+    gtkhost_cursor_pixels(&ci->c, n, px);
+    GBytes *bytes = g_bytes_new_take(px, (size_t)n * n * 4);
+    GdkTexture *t = gdk_memory_texture_new(n, n, GDK_MEMORY_R8G8B8A8, bytes, (gsize)n * 4);
+    g_bytes_unref(bytes);
+    return t;
+}
+
+#if GTK_CHECK_VERSION(4, 16, 0)
+/* The image at the display's scale when GTK asks for it (a HiDPI or
+ * fractionally scaled monitor gets whole pixels of its own). */
+static GdkTexture *cursor_texture(GdkCursor *cursor, int size, double scale, int *width, int *height,
+                                  int *hot_x, int *hot_y, gpointer data)
+{
+    (void)cursor, (void)size;
+    const cursor_image *ci = data;
+    int logical = 16 * ci->scale;
+    int n = (int)ceil(logical * (scale > 1 ? scale : 1));
+    *width = *height = logical;
+    *hot_x = ci->c.hot_h * ci->scale;
+    *hot_y = ci->c.hot_v * ci->scale;
+    return cursor_texture_at(ci, n);
+}
+#endif
+
+static GdkCursor *program_cursor(const machine_cursor *c)
+{
+    cursor_image *ci = g_new(cursor_image, 1);
+    ci->c = *c;
+    ci->scale = host.scale > 0 ? host.scale : 1;
+    GdkCursor *fallback = gdk_cursor_new_from_name("default", NULL);
+#if GTK_CHECK_VERSION(4, 16, 0)
+    GdkCursor *cursor = gdk_cursor_new_from_callback(cursor_texture, ci, g_free, fallback);
+#else
+    GdkTexture *t = cursor_texture_at(ci, 16 * ci->scale);
+    GdkCursor *cursor = gdk_cursor_new_from_texture(t, c->hot_h * ci->scale, c->hot_v * ci->scale, fallback);
+    g_object_unref(t);
+    g_free(ci);
+#endif
+    g_object_unref(fallback);
+    return cursor;
+}
+
+/* Whether a and b show alike (the image matters only for the program's own). */
+static bool same_cursor(const machine_cursor *a, const machine_cursor *b)
+{
+    if (a->hidden != b->hidden || a->kind != b->kind)
+        return false;
+    if (a->hidden || gtkhost_cursor_name(a->kind))
+        return true;
+    return a->hot_h == b->hot_h && a->hot_v == b->hot_v && a->color == b->color &&
+           !memcmp(a->data, b->data, sizeof a->data) && !memcmp(a->mask, b->mask, sizeof a->mask) &&
+           (!a->color || !memcmp(a->rgba, b->rgba, sizeof a->rgba));
+}
+
+static void update_cursor(void)
+{
+    machine_cursor c, shown = host.cursor_shown;
+    uint32_t version = machine_cursor_state(&c);
+    if (host.cursor_known && version == host.cursor_seen)
+        return;
+    bool known = host.cursor_known;
+    host.cursor_known = true;
+    host.cursor_seen = version;
+    if (!host.none)
+        host.none = gdk_cursor_new_from_name("none", NULL);
+    if (host.fullscreen) /* a screen saver shows none */
+        c.hidden = true;
+    bool obscure = known && c.obscures != shown.obscures && !c.hidden;
+    if (known && same_cursor(&c, &shown) && !obscure) {
+        host.cursor_shown.obscures = c.obscures;
+        return;
+    }
+    if (!known || !same_cursor(&c, &shown)) {
+        if (host.cursor)
+            g_object_unref(host.cursor);
+        const char *name = gtkhost_cursor_name(c.kind);
+        if (c.hidden)
+            host.cursor = g_object_ref(host.none);
+        else if (name)
+            host.cursor = gdk_cursor_new_from_name(name, NULL);
+        else
+            host.cursor = program_cursor(&c);
+    }
+    host.cursor_shown = c;
+    if (obscure)
+        host.obscured = true;
+    set_cursor_all();
+}
+
+/* The mouse moved: an obscured cursor shows again. */
+static void cursor_moved(void)
+{
+    if (!host.obscured)
+        return;
+    host.obscured = false;
+    set_cursor_all();
 }
 
 /* ---- The clipboard, and the program's turns in front ---- */
@@ -2487,6 +2599,8 @@ static void view_window(mac_view *v, GtkWidget *win)
     gtk_widget_add_controller(win, events);
     g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), NULL);
     set_cursor_on(v);
+    if (host.rootless)
+        gtk_widget_add_tick_callback(v->view, rootless_view_tick, NULL, NULL);
 }
 
 /* ---- Suspended: the windows greyed, Resume and Hibernate over them ---- */
@@ -2925,25 +3039,58 @@ void gtkhost_debugger_break(void)
         machine_debug_break();
 }
 
+/* ---- The looks at the screen, once a refresh ----
+ *
+ * The views take the screen's changed rows on the display's refreshes (a
+ * tick of a window's frame clock, whichever window's comes first in a
+ * refresh) and tell frame pacing (present.h) that the refresh has read
+ * the screen, as macOS's CPU path does on its display link: a program
+ * that finished a frame waits for the next refresh and goes on, so its
+ * frames and the looks take turns.  Rootless, the looks were on a 16 ms
+ * timer of the host's own and pacing on the wall clock's ticks: the three
+ * clocks drifted, a game's frame was shown up to two refreshes after it
+ * was drawn (a key's effect late: Space Junkie), some frames not at all,
+ * and the timer, not the display, set the pace. */
+static bool look_due(GdkFrameClock *clock)
+{
+    gint64 now = g_get_monotonic_time(), interval = 0, presented = 0;
+    gdk_frame_clock_get_refresh_info(clock, gdk_frame_clock_get_frame_time(clock), &interval, &presented);
+    if (interval <= 0)
+        interval = G_USEC_PER_SEC / 60;
+    if (host.looked && now - host.looked < interval / 2)
+        return false; /* another window's tick in this refresh looked */
+    host.looked = host.frame_looked = now;
+    return true;
+}
+
+static bool view_shown(mac_view *v) { return v && v->view && gtk_widget_get_mapped(v->view); }
+
 /* ---- The screen in a window ---- */
 
 static gboolean screen_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
 {
-    (void)widget, (void)clock, (void)data;
+    (void)widget, (void)data;
     if (host.rootless)
         return G_SOURCE_REMOVE;
+    if (!look_due(clock)) /* the screen saver's windows: one look for all */
+        return G_SOURCE_CONTINUE;
     if (!frame_common())
         return G_SOURCE_REMOVE;
     if (!window_seen(host.screen.win))
         return G_SOURCE_CONTINUE;
+    uint64_t seq = present_cpu_refresh_begin();
+    bool shown = view_shown(&host.screen);
     if (host.fullscreen) { /* each its part, as placed */
         view_convert(&host.screen);
-        for (int i = 0; i < host.nmore; i++)
+        for (int i = 0; i < host.nmore; i++) {
             view_convert(host.more[i]);
+            shown |= view_shown(host.more[i]);
+        }
     } else if (host.sw > 0 && host.sh > 0) {
         view_place(&host.screen, 0, 0, host.sw, host.sh);
         view_convert(&host.screen);
     }
+    present_cpu_refresh_done(seq, shown);
     return G_SOURCE_CONTINUE;
 }
 
@@ -4200,6 +4347,40 @@ static void zoom_script(void)
         gtk_widget_activate_action(bar, "window.toggle-maximized", NULL);
 }
 
+/* The program's windows (or the whole screen) take what changed. */
+static void rootless_look(void)
+{
+    uint64_t seq = present_cpu_refresh_begin();
+    bool shown = false;
+    if (host.whole) {
+        whole_place(host.whole);
+        if (window_seen(host.whole->win)) {
+            view_convert(host.whole);
+            shown = view_shown(host.whole);
+        }
+    } else {
+        GHashTableIter it;
+        gpointer key, value;
+        g_hash_table_iter_init(&it, host.windows);
+        while (g_hash_table_iter_next(&it, &key, &value))
+            if (window_seen(((mac_view *)value)->win)) {
+                view_convert(value);
+                shown |= view_shown(value);
+            }
+    }
+    present_cpu_refresh_done(seq, shown);
+}
+
+static gboolean rootless_view_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    (void)widget, (void)data;
+    if (!host.rootless)
+        return G_SOURCE_REMOVE;
+    if (look_due(clock))
+        rootless_look();
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean rootless_tick(gpointer data)
 {
     (void)data;
@@ -4226,20 +4407,17 @@ static gboolean rootless_tick(gpointer data)
             whole_open(why);
     }
     rootless_tick_menus();
-    if (host.whole) {
-        whole_place(host.whole);
-        if (window_seen(host.whole->win))
-            view_convert(host.whole);
-        return G_SOURCE_CONTINUE;
+    if (!host.whole)
+        rootless_windows();
+    /* The windows' refreshes look (rootless_view_tick); with none lately
+     * (hidden, or not shown yet), this timer does. */
+    gint64 now = g_get_monotonic_time();
+    if (now - host.frame_looked > 50000) {
+        host.looked = now;
+        rootless_look();
     }
-    rootless_windows();
-    GHashTableIter it;
-    gpointer key, value;
-    g_hash_table_iter_init(&it, host.windows);
-    while (g_hash_table_iter_next(&it, &key, &value))
-        if (window_seen(((mac_view *)value)->win))
-            view_convert(value);
-    rootless_transient();
+    if (!host.whole)
+        rootless_transient();
     return G_SOURCE_CONTINUE;
 }
 
@@ -4438,6 +4616,7 @@ int gtkhost_visibility(bool shown, bool active, bool rootless)
 
 /* Shared by both (the tests call it anywhere). */
 #include <math.h>
+#include <string.h>
 
 void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int scale, int sw, int sh, int *nl,
                          int *nt)
@@ -4455,4 +4634,44 @@ void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int sc
         hi_t = top;
     *nl = l < lo_l ? lo_l : l > hi_l ? hi_l : l;
     *nt = t < lo_t ? lo_t : t > hi_t ? hi_t : t;
+}
+
+const char *gtkhost_cursor_name(int kind)
+{
+    switch (kind) {
+    case MACHINE_CURSOR_ARROW: return "default";
+    case MACHINE_CURSOR_IBEAM: return "text";
+    case MACHINE_CURSOR_CROSS: return "crosshair";
+    case MACHINE_CURSOR_PLUS: return "cell";
+    case MACHINE_CURSOR_WATCH: return "wait";
+    default: return NULL;
+    }
+}
+
+void gtkhost_cursor_pixels(const machine_cursor *c, int n, uint8_t *out)
+{
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            int cx = x * 16 / n, cy = y * 16 / n;
+            uint8_t *o = out + ((size_t)y * n + x) * 4;
+            if (c->color) {
+                memcpy(o, c->rgba + (cy * 16 + cx) * 4, 4);
+                continue;
+            }
+            int bit = 0x80 >> (cx & 7), i = cy * 2 + (cx >> 3);
+            bool dark = c->data[i] & bit, mask = c->mask[i] & bit;
+            /* Black or white; outside the mask a set bit inverts, shown black. */
+            o[0] = o[1] = o[2] = dark ? 0 : 255;
+            o[3] = dark || mask ? 255 : 0;
+        }
+}
+
+void gtkhost_wheel_lines(double dx, double dy, bool pixels, double *left_x, double *left_y, int *lx, int *ly)
+{
+    *left_x -= pixels ? dx / 12 : dx * 3;
+    *left_y -= pixels ? dy / 12 : dy * 3;
+    *lx = (int)trunc(*left_x);
+    *ly = (int)trunc(*left_y);
+    *left_x -= *lx;
+    *left_y -= *ly;
 }

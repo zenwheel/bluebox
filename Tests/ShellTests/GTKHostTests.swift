@@ -117,6 +117,59 @@ import Toolbox
         #expect(moved(0, 30, 1100, 900, by: 50, 50) == [0, 30])      // larger than the screen
     }
 
+    /// The scroll wheel as the machine's lines (up and left positive), as
+    /// the macOS host has it: a notch three lines, a touchpad's twelve
+    /// pixels one, what is not yet a line kept for the next scroll.
+    @Test func wheelLines() {
+        var leftX = 0.0, leftY = 0.0
+        func lines(_ dx: Double, _ dy: Double, pixels: Bool = false) -> [Int32] {
+            var lx: Int32 = 0, ly: Int32 = 0
+            gtkhost_wheel_lines(dx, dy, pixels, &leftX, &leftY, &lx, &ly)
+            return [lx, ly]
+        }
+        #expect(lines(0, 1) == [0, -3])  // a notch down (GTK's down is positive)
+        #expect(lines(0, -2) == [0, 6])  // two up
+        #expect(lines(1, 0) == [-3, 0])  // right: columns to the right
+        // A high-resolution wheel's eighths of a notch: a line every third.
+        #expect(lines(0, 0.125) == [0, 0])
+        #expect(lines(0, 0.125) == [0, 0])
+        #expect(lines(0, 0.125) == [0, -1])
+        leftX = 0
+        leftY = 0
+        // A touchpad's pixels: 30 down is two lines and a half kept.
+        #expect(lines(0, 30, pixels: true) == [0, -2])
+        #expect(lines(0, 6, pixels: true) == [0, -1])
+        #expect(lines(-24, 0, pixels: true) == [2, 0])
+        #expect(abs(leftY) < 1e-9 && abs(leftX) < 1e-9)
+    }
+
+    /// The arrow and the System's cursors are the desktop's own, by name
+    /// (so they show at its size, as every other window's); a program's
+    /// own is drawn from its image: black, white, clear by data and mask,
+    /// a set bit outside the mask (which inverts) black.
+    @Test func cursors() {
+        #expect(String(cString: gtkhost_cursor_name(Int32(MACHINE_CURSOR_ARROW))) == "default")
+        #expect(String(cString: gtkhost_cursor_name(Int32(MACHINE_CURSOR_IBEAM))) == "text")
+        #expect(String(cString: gtkhost_cursor_name(Int32(MACHINE_CURSOR_WATCH))) == "wait")
+        #expect(String(cString: gtkhost_cursor_name(Int32(MACHINE_CURSOR_CROSS))) == "crosshair")
+        #expect(gtkhost_cursor_name(Int32(MACHINE_CURSOR_CUSTOM)) == nil)
+        var c = machine_cursor()
+        c.kind = Int32(MACHINE_CURSOR_CUSTOM)
+        withUnsafeMutableBytes(of: &c.data) { $0[0] = 0b1010_0000 } // row 0: x 0 and 2 set
+        withUnsafeMutableBytes(of: &c.mask) { $0[0] = 0b1100_0000 } // x 0 and 1 masked
+        for n in [16, 32] {
+            var px = [UInt8](repeating: 7, count: n * n * 4)
+            gtkhost_cursor_pixels(&c, Int32(n), &px)
+            let s = n / 16
+            func at(_ x: Int, _ y: Int) -> [UInt8] { Array(px[(y * s * n + x * s) * 4..<(y * s * n + x * s) * 4 + 4]) }
+            #expect(at(0, 0) == [0, 0, 0, 255])       // set and masked: black
+            #expect(at(1, 0) == [255, 255, 255, 255]) // masked only: white
+            #expect(at(2, 0) == [0, 0, 0, 255])       // set outside the mask: black
+            #expect(at(3, 0)[3] == 0 && at(0, 1)[3] == 0) // neither: clear
+            if n == 32 { #expect(Array(px[4..<8]) == [0, 0, 0, 255]) } // each Mac pixel two of the host's
+        }
+    }
+
     /// No display (DISPLAY and WAYLAND_DISPLAY unset, as in the tests'
     /// container): no window, and `bluebox run` stays headless.
     @Test func noDisplayNoWindow() {

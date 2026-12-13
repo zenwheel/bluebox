@@ -202,6 +202,14 @@ placed-windows screen` does so from the start (Brickles has it unless set
 otherwise) and `placed-windows rootless` keeps it rootless. The keys:
 Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is
 Control, so the host's keys below are Super+Alt+Ctrl+S, R and so on.
+The pointer over the program's windows is the desktop's own arrow,
+I-beam, crosshair or busy cursor when the program shows the classic one
+(at the desktop's cursor size and theme, as every other window's), and the
+program's own cursor image otherwise; it hides while you type when the
+program asks (ObscureCursor) until the mouse moves. The scroll wheel and
+a touchpad's two-finger scroll scroll the window under the pointer, both
+ways, as on macOS: a notch is three lines, a click in the arrow of the
+scroll bar there for each (BBEdit Lite's text, a list's scroll bar).
 Copied text goes to the desktop's clipboard and back, the program's alerts
 are GTK windows and its Open and Save dialogs the desktop's own file
 chooser (its portal, as GNOME and KDE have; GTK's where there is none).
@@ -227,6 +235,13 @@ with the desktop portal's file chooser (GTK's) when `BLUEBOX_X_PORTAL=1`:
 
 ```sh
 cd ~/scratch && BLUEBOX_X_SHOT=/scratch/w.png BLUEBOX_GTK_QUIT_AFTER=12 sh ~/bluebox/scripts/linux/linux.sh gui run /scratch/TeachText --rootless
+```
+
+`scripts/linux/input-test.sh` tries the mouse that way: the desktop's
+cursors over a program's text and beside it, and the wheel scrolling it:
+
+```sh
+sh scripts/linux/input-test.sh ~/scratch/input "BBEdit Lite 3.0" "BBEdit Lite Quickstart"
 ```
 
 Sound on Linux goes through PipeWire: the Sound Manager's channels are
