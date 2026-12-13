@@ -202,6 +202,24 @@ void display_desk_painted(const hrgn *area);
 void wmhold_will_cover(const hrgn *area, gaddr unshown);
 /* What they showed there put back on the screen, where each shows now. */
 void wmhold_put_back(const hrgn *area);
+/* Rootless, each window's own pixels where windows in front cover it
+ * (wm_hold.c): for qd_port_clip, the covered part of port's content its
+ * drawing takes in too (global; false if none or not rootless), its own
+ * pixels swapped onto the screen there until wmhold_back_end; w's update
+ * begun, upd (global) what it is to update, out what its visRgn takes in
+ * of the covered part for it (false: none); the covered part of w's frame
+ * within area (unseen_only: only if some of it was never seen), drawn
+ * between wmhold_back_begin(w, part) and wmhold_back_end; wmhold_exposed:
+ * w's area uncovered, shown from what it kept until its update. */
+bool wmhold_back_clip(gaddr port, hrgn *out);
+bool wmhold_update_begin(gaddr w, const hrgn *upd, hrgn *out);
+bool wmhold_back_frame_area(gaddr w, const hrgn *area, bool unseen_only, hrgn *out);
+bool wmhold_back_begin(gaddr w, const hrgn *area);
+void wmhold_exposed(gaddr w, const hrgn *area);
+/* For display.c: w's kept pixels (its structure's box b) where its mask
+ * is covered (2; made so where it waits for an update to what was
+ * uncovered) as RGBA into rgba, left as is elsewhere; whether any. */
+bool wmhold_kept_rgba(gaddr w, qrect b, uint8_t *mask, uint8_t *rgba);
 /* Draw with this foreground colour instead of the port's (NULL to stop);
  * for the system's own colour drawing in old-style ports. */
 void qd_set_fg_override(const uint16_t *rgb);

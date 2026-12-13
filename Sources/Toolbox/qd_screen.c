@@ -769,6 +769,7 @@ int present_scan_bands(const present_state *s, uint8_t *rows, const int32_t *in,
 
 bool machine_screenshot(const char *path)
 {
+    wmhold_back_end(); /* the screen as the program's (rootless: wm_hold.c) */
     int w = g_screen_width, h = g_screen_height;
     uint8_t *rgba = bb_malloc((size_t)w * (size_t)h * 4, BB_BYTES);
     if (!rgba)

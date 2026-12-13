@@ -286,6 +286,18 @@ final class MacWindowView: NSView, MacScreenView {
     /// Shown on the display (an occluded window isn't drawn).
     func setSeen(_ on: Bool) { surface?.visible(on) }
 
+    /// The CPU path: the window's own pixels where one in front covers it
+    /// (machine_window_kept), which the conversion keeps there.  (The GPU
+    /// path shows the screen there, hidden under the window in front.)
+    func takeKept(_ id: UInt32) {
+        let w = Int(macBounds.right) - Int(macBounds.left), h = Int(macBounds.bottom) - Int(macBounds.top)
+        guard surface == nil, w > 0, h > 0 else { return }
+        if rgba.count != w * h { rgba = [UInt32](repeating: 0, count: w * h) }
+        rgba.withUnsafeMutableBytes {
+            _ = machine_window_kept(id, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h))
+        }
+    }
+
     /// Rebuild the image from the screen if this window's pixels changed.
     func refresh(force: Bool) {
         let left = Int(macBounds.left), top = Int(macBounds.top)
@@ -854,6 +866,7 @@ final class TransientView: NSView {
             view.macBounds = (mw.top, mw.left, mw.bottom, mw.right)
             var mask = [UInt8](repeating: 0, count: width * height)
             if machine_window_mask(mw.id, &mask, Int32(width), Int32(height)) { view.mask = mask }
+            view.takeKept(mw.id)
             view.refresh(force: true)
         }
         // Stack them in Mac order: back first, so the front ends up on top.

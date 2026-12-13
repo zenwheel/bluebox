@@ -719,7 +719,8 @@ func usageText(linux: Bool = linuxBuild) -> String {
                      hwheel:x/y/n (n columns left);
                      pause:N suspends the program (as Suspend in its menu) for N ms
                      of real time; debug stops in MacsBug (the programmer's switch);
-                     snap:F.png saves the screen; sync gives no input but
+                     snap:F.png saves the screen (snap:wins:P, with --rootless: each
+                     window as a rootless host shows it, P-0.png from the front); sync gives no input but
                      wakes a program sleeping until the next input there (wait:N,sync
                      lets a title timed by the clock go on while it sleeps); pace:N
                      puts a sync every N instructions into the waits after it
@@ -2122,6 +2123,9 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     // Printed pages: to PDF files headless, through the host with someone there.
     if let printTo { installPrintToFile(printTo) } else if !interactive { installHeadlessPrinting() }
+    // Headless with --rootless: the windows kept as a rootless host shows
+    // them, each by itself (snap:wins:PREFIX writes them).
+    if !interactive && rootlessGiven { machine_set_rootless_windows(true) }
     // The host's still images (ImageIO, or libjpeg on Linux): QuickTime's
     // Photo-JPEG and Motion JPEG.
     ClassicImages.install()

@@ -445,7 +445,13 @@ void events_script_pump(uint64_t now)
         case 1: machine_post_mouse(s.a, s.b, s.c); break;
         case 15: machine_post_mouse_secondary(s.a, s.b, s.c); break; /* the secondary button */
         case 2: machine_choose_menu((int16_t)s.a, (int16_t)s.b); break;
-        case 5: machine_screenshot(snap_paths[s.a]); break;
+        case 5:
+            /* wins:PREFIX: each window as a rootless host shows it. */
+            if (!strncmp(snap_paths[s.a], "wins:", 5))
+                machine_rootless_snap(snap_paths[s.a] + 5);
+            else
+                machine_screenshot(snap_paths[s.a]);
+            break;
         case 6: machine_post_suspend_resume(s.a != 0, false); break; /* a: resume */
         case 7: machine_post_wheel(s.a, s.b, 0, s.c); break; /* the scroll wheel, c lines (up) */
         case 8: machine_post_wheel(s.a, s.b, s.c, 0); break; /* sideways, c columns (left) */
@@ -1133,6 +1139,7 @@ static bool next_event(int16_t mask, gaddr evt, bool remove, bool os_only)
         return false;
     note_poll();
     queue_polls++;
+    wmhold_back_end(); /* an update left unended: what it drew where others cover it kept */
     if (!dialog_probing())
         wmhold_dialog_end(); /* a dialog held off the screen: the program goes on with it shown */
     wm_host_requests();

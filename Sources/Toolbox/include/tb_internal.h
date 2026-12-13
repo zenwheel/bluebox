@@ -679,6 +679,16 @@ void wmhold_dialog_begin(gaddr w);
 bool wmhold_dialog_held(gaddr w);
 void wmhold_dialog_end(void);
 void display_hold_release(void);
+/* Rootless (wm_hold.c, qd_internal.h's wmhold_back_clip): a window's
+ * drawing where others cover it over, its pixels kept (wmhold_back_end_of:
+ * w going); w's update drawn; the windows' visRgns made again. */
+void wmhold_back_end(void);
+void wmhold_back_end_of(gaddr w);
+void wmhold_update_done(gaddr w);
+void wmhold_vis_changed(void);
+/* A host shows the windows each by itself (display.c): a rootless host
+ * (it shows live window drags) or machine_set_rootless_windows. */
+bool display_rootless(void);
 /* Between BeginUpdate and EndUpdate (wm.c). */
 bool wm_in_update(void);
 /* Scripted input (events.c): apply the steps due by `now`; the next one's time. */

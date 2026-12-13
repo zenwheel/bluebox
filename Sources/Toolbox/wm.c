@@ -1259,6 +1259,7 @@ void wm_screen_resized(int old_w, int old_h)
 /* Recompute every window's visRgn (local coordinates). */
 static void calc_all_vis(void)
 {
+    wmhold_vis_changed(); /* a window drawing where others cover it: done, what covers what made again */
     display_windows_changed();
     hrgn covered, vis, tmp, gray;
     hrgn_init(&covered);
@@ -1304,6 +1305,22 @@ static void draw_frame(gaddr w, const hrgn *area)
     call_wdef(w, wDraw, 0);
     tb_SetRectRgn(GrafPort_clipRgn(wp), -32767, -32767, 32767, 32767);
     tb_SetPort(saved);
+}
+
+/* Rootless: the part of w's frame within area (global) that windows in
+ * front cover drawn too, into what it keeps (wm_hold.c), so a window shown
+ * by itself shows its frame whole (its title bar under a dialog made
+ * inactive with the rest); unseen_only: only if it has never had some of
+ * it (a window shown behind another). */
+static void draw_frame_covered(gaddr w, const hrgn *area, bool unseen_only)
+{
+    hrgn part;
+    hrgn_init(&part);
+    if (wmhold_back_frame_area(w, area, unseen_only, &part) && wmhold_back_begin(w, &part)) {
+        draw_frame(w, &part);
+        wmhold_back_end();
+    }
+    hrgn_free(&part);
 }
 
 static void paint_desk(const hrgn *area)
@@ -1371,6 +1388,8 @@ static void repaint(const hrgn *clobbered)
         if (!wvisible(w))
             continue;
         rgn_read(WindowRecord_strucRgn(w), &tmp);
+        if (!hrgn_empty(&covered))
+            draw_frame_covered(w, clobbered, true);
         hrgn_op(&area, clobbered, &tmp, RGN_SECT);
         hrgn_op(&area, &area, &covered, RGN_DIFF);
         hrgn_op(&area, &area, &gray, RGN_SECT);
@@ -1381,6 +1400,9 @@ static void repaint(const hrgn *clobbered)
             hrgn_init(&cont);
             rgn_read(WindowRecord_contRgn(w), &cont);
             hrgn_op(&cont, &cont, &area, RGN_SECT);
+            /* Rootless: shown as it kept it until its update. */
+            if (!hrgn_empty(&cont) && rd16(LM_SaveUpdate))
+                wmhold_exposed(w, &cont);
             if (!hrgn_empty(&cont) && rd16(LM_SaveUpdate)) {
                 hrgn upd;
                 hrgn_init(&upd);
@@ -1547,6 +1569,8 @@ static void set_hilite(gaddr w, bool on)
             hrgn_op(&s, &s, &c, RGN_DIFF);
         }
         draw_frame(w, &s);
+        rgn_read(WindowRecord_strucRgn(w), &s);
+        draw_frame_covered(w, &s, false);
         hrgn_free(&s);
         hrgn_free(&c);
     }
@@ -2372,6 +2396,17 @@ void tb_BeginUpdate(gaddr w)
     port_offset(w, &dh, &dv);
     hrgn_offset(&u, dh, dv);
     hrgn_op(&v, &v, &u, RGN_SECT);
+    /* Rootless: what windows in front cover of what it updates is drawn
+     * too, into what it keeps there (wm_hold.c's wmhold_back_clip); its
+     * visRgn takes it in until EndUpdate. */
+    hrgn_offset(&u, -dh, -dv);
+    hrgn back;
+    hrgn_init(&back);
+    if (wmhold_update_begin(w, &u, &back)) {
+        hrgn_offset(&back, dh, dv);
+        hrgn_op(&v, &v, &back, RGN_UNION);
+    }
+    hrgn_free(&back);
     rgn_write(GrafPort_visRgn(w), &v);
     tb_SetEmptyRgn(WindowRecord_updateRgn(w));
     hrgn_free(&v);
@@ -2385,6 +2420,7 @@ void tb_EndUpdate(gaddr w)
 {
     if (!w)
         return;
+    wmhold_update_done(w); /* what it drew where others cover it kept, the screen put back */
     gaddr save = rd32(LM_SaveVisRgn);
     if (!save)
         return;

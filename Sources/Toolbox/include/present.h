@@ -141,6 +141,9 @@ bool present_hold_window_copy(const present_state *st, uint8_t *rows, size_t len
 /* Whether a surface showing (x, y, w, h) shows the moved window: its
  * pixels are in the window's page at (x - *ox, y - *oy). */
 bool present_hold_source(double x, double y, double w, double h, int *ox, int *oy);
+/* A pixel of the screen's form st as RGBA (o[3] 255), as the CPU's
+ * conversion shows it. */
+void present_px_rgba(const present_state *st, uint32_t v, uint8_t *o);
 /* The CPU path: rows [r0, r1) of the rectangle (x, y, w, h) as RGBA from
  * what is held (out is the whole rectangle's); false if nothing is. */
 bool present_hold_rgba(int x, int y, int w, int h, int r0, int r1, uint8_t *out);

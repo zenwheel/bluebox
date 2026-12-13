@@ -258,7 +258,8 @@ int machine_screen_changed_rows(int x, int y, int w, int h, uint8_t *shadow, siz
  * clear outside shape (w*h bytes, 0 outside; NULL for none) and, with
  * desktop, where the desktop shows (machine_desktop_mask).  Where shape is
  * 2 (a window's, under a window in front: machine_window_mask) out keeps
- * the pixel it has (white if it is clear: never shown). */
+ * the pixel it has (the window's own: machine_window_kept; white if it is
+ * clear: never shown). */
 void machine_screen_rgba_bands(int x, int y, int w, int h, const int32_t *bands, int n, const uint8_t *shape,
                                bool desktop, uint8_t *out);
 /* The screen's rows written since the last call told to the presenters
@@ -492,9 +493,26 @@ const char *machine_windows_together(const machine_window *list, int n);
 int machine_menu_bar_shown(void);
 /* The window's shape: width*height bytes, 1 inside, 2 inside where a
  * window in front covers it (on the screen its pixels there are the front
- * window's: a host showing the windows apart keeps what it showed there,
- * as machine_screen_rgba_bands does).  False if it changed. */
+ * window's: a host showing the windows apart shows the window's own there,
+ * machine_window_kept, as machine_screen_rgba_bands does), or where it
+ * was uncovered and its program has not drawn it again yet.  False if it
+ * changed. */
 bool machine_window_mask(uint32_t id, uint8_t *out, int width, int height);
+/* Rootless: the window's own pixels where its mask is 2 (covered on the
+ * screen by a window in front, or uncovered and waiting for the program to
+ * draw it again), as the program last drew them, put into rgba (width *
+ * height * 4, the window's RGBA) where it has them; the rest is left as it
+ * is.  A host calls it when it takes the mask, before
+ * machine_screen_rgba_bands, which keeps them.  False if it has none. */
+bool machine_window_kept(uint32_t id, uint8_t *rgba, int width, int height);
+/* The windows shown each by itself with no host to show them (a headless
+ * run with --rootless): covered parts kept as a rootless host's are.  A
+ * rootless host showing live drags (machine_set_live_window_drag) is
+ * taken as one already. */
+void machine_set_rootless_windows(bool on);
+/* Each window as a rootless host shows it, as prefix-N.png (N from the
+ * front, 0 the front window): the number written. */
+int machine_rootless_snap(const char *prefix);
 /* What of the screen from left, top is not desktop (width*height bytes, 1
  * to show, 0 where the Window Manager's desktop is still as it painted it,
  * outside every window).  False if no desktop was painted. */

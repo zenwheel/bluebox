@@ -375,7 +375,8 @@ static void view_place(mac_view *v, int left, int top, int w, int h)
         v->w = w;
         v->h = h;
         /* Clear: never shown (what is under a window in front is kept
-         * once shown: machine_window_mask's 2). */
+         * once shown, or the program's own pixels there:
+         * machine_window_mask's 2, machine_window_kept). */
         g_free(v->rgba);
         v->rgba = g_malloc0((size_t)w * h * 4 + 4);
         if (v->view)
@@ -3544,6 +3545,9 @@ static void rootless_windows(void)
         v->shape = g_realloc(v->shape, (size_t)(w > 0 ? w : 1) * (h > 0 ? h : 1));
         if (!machine_window_mask(mw->id, v->shape, w, h))
             memset(v->shape, 1, (size_t)w * h);
+        /* Its own pixels where a window in front covers it (2), kept by
+         * the conversion. */
+        machine_window_kept(mw->id, v->rgba, w, h);
         v->force = true;
         view_convert(v);
         if (fresh) {

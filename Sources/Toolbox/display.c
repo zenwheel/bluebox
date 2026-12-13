@@ -6,6 +6,7 @@
  * them.  The host never walks guest structures itself.
  */
 #include <pthread.h>
+#include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,12 +44,18 @@ BB_HOST static struct {
     qrect content;
     uint8_t parts;
 } wins_frame[64];
+/* Beside each, rootless: its own pixels where windows in front cover it,
+ * as RGBA (alpha 0 where it has none), or NULL (wm_hold.c's stores). */
+BB_HOST static uint8_t *wins_kept[64];
 static int nwins;
 static uint32_t win_version;
 static bool wins_dirty = true;
 /* A live window drag (machine_set_live_window_drag): the window and how far
  * so far, under the lock.  Whether the host shows one is the host's. */
 BB_HOST static bool live_drag;
+/* The windows shown each by itself with no host showing live drags (a
+ * headless run with --rootless, the tests). */
+BB_HOST static bool rootless_windows;
 static uint32_t drag_w;
 static int16_t drag_h, drag_v;
 
@@ -131,9 +138,25 @@ static void publish_windows(bool drag_done)
                 }
         }
     }
+    /* And rootless, each one's own pixels there (and where it waits for
+     * an update to what was uncovered: made 2 as well). */
+    uint8_t *kept[64] = { 0 };
+    for (int i = 0; display_rootless() && i < n; i++) {
+        qrect b = fresh[i].bounds;
+        size_t px = (size_t)(b.right - b.left) * (size_t)(b.bottom - b.top);
+        kept[i] = bb_host_calloc(px, 4);
+        if (kept[i] && !wmhold_kept_rgba(fresh[i].id, b, fresh[i].mask, kept[i])) {
+            bb_host_free(kept[i]);
+            kept[i] = NULL;
+        }
+    }
     pthread_mutex_lock(&lock);
     for (int i = 0; i < nwins; i++)
         bb_free(wins[i].mask);
+    for (int i = 0; i < 64; i++) {
+        bb_host_free(wins_kept[i]);
+        wins_kept[i] = kept[i];
+    }
     memcpy(wins, fresh, (size_t)n * sizeof *fresh);
     for (int i = 0; i < n; i++) {
         wins_frame[i].content = contents[i];
@@ -149,6 +172,14 @@ static void publish_windows(bool drag_done)
 }
 
 void machine_set_live_window_drag(bool on) { live_drag = on; }
+
+void machine_set_rootless_windows(bool on)
+{
+    rootless_windows = on;
+    wins_dirty = true;
+}
+
+bool display_rootless(void) { return live_drag || rootless_windows; }
 
 bool display_live_window_drag(void) { return live_drag; }
 
@@ -244,6 +275,53 @@ bool machine_window_mask(uint32_t id, uint8_t *out, int width, int height)
     }
     pthread_mutex_unlock(&lock);
     return ok;
+}
+
+bool machine_window_kept(uint32_t id, uint8_t *rgba, int width, int height)
+{
+    pthread_mutex_lock(&lock);
+    bool ok = false;
+    for (int i = 0; i < nwins; i++) {
+        if (wins[i].id != id)
+            continue;
+        int bw = wins[i].bounds.right - wins[i].bounds.left, bh = wins[i].bounds.bottom - wins[i].bounds.top;
+        const uint32_t *k = (const uint32_t *)(const void *)wins_kept[i];
+        if (k && bw == width && bh == height) {
+            uint32_t *o = (uint32_t *)(void *)rgba;
+            for (size_t j = 0, n = (size_t)bw * (size_t)bh; j < n; j++)
+                if (k[j])
+                    o[j] = k[j];
+            ok = true;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+/* Each window as a host showing it by itself first shows it (its covered
+ * parts from what it kept, white where it has nothing), as prefix-N.png,
+ * N from the front; the number written. */
+int machine_rootless_snap(const char *prefix)
+{
+    display_trap_done(); /* the windows as they are now */
+    machine_window list[64];
+    int n = machine_windows(list, 64), done = 0;
+    for (int i = 0; i < n; i++) {
+        int w = list[i].right - list[i].left, h = list[i].bottom - list[i].top;
+        uint8_t *mask = bb_host_malloc((size_t)w * (size_t)h), *rgba = bb_host_calloc((size_t)w * (size_t)h, 4);
+        if (mask && rgba && machine_window_mask(list[i].id, mask, w, h)) {
+            machine_window_kept(list[i].id, rgba, w, h);
+            int32_t bands[2] = { list[i].top, list[i].bottom };
+            machine_screen_rgba_bands(list[i].left, list[i].top, w, h, bands, 1, mask, false, rgba);
+            char path[1024];
+            snprintf(path, sizeof path, "%s-%d.png", prefix, i);
+            done += machine_write_png_alpha(path, rgba, w, h);
+        }
+        bb_host_free(mask);
+        bb_host_free(rgba);
+    }
+    return done;
 }
 
 bool machine_window_frame(uint32_t id, int16_t content[4], uint8_t *parts)

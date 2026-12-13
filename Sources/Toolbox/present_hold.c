@@ -171,6 +171,27 @@ static uint32_t page_px(const uint8_t *page, const present_state *f, int x, int 
     }
 }
 
+void present_px_rgba(const present_state *st, uint32_t v, uint8_t *o)
+{
+    if (st->depth == 32) {
+        o[0] = (uint8_t)(v >> 16), o[1] = (uint8_t)(v >> 8), o[2] = (uint8_t)v;
+    } else if (st->depth == 16) {
+        uint8_t r5 = (v >> 10) & 31, g5 = (v >> 5) & 31, b5 = v & 31;
+        o[0] = (uint8_t)(r5 << 3 | r5 >> 2), o[1] = (uint8_t)(g5 << 3 | g5 >> 2), o[2] = (uint8_t)(b5 << 3 | b5 >> 2);
+    } else if (st->depth == 1) {
+        o[0] = o[1] = o[2] = v ? 0 : 255;
+    } else {
+        o[0] = st->clut[v & 255][0], o[1] = st->clut[v & 255][1], o[2] = st->clut[v & 255][2];
+    }
+    o[3] = 255;
+    if (st->lut_on)
+        for (int k = 0; k < 3; k++)
+            o[k] = st->lut[k][o[k]];
+    if (st->brightness != 255)
+        for (int k = 0; k < 3; k++)
+            o[k] = (uint8_t)(o[k] * st->brightness / 255);
+}
+
 bool present_hold_rgba(int x, int y, int w, int h, int r0, int r1, uint8_t *out)
 {
     pthread_mutex_lock(&lock);
@@ -193,23 +214,7 @@ bool present_hold_rgba(int x, int y, int w, int h, int r0, int r1, uint8_t *out)
                 o[0] = o[1] = o[2] = 255;
                 continue;
             }
-            uint32_t v = page_px(page, &st, sx, sy);
-            if (st.depth == 32) {
-                o[0] = (uint8_t)(v >> 16), o[1] = (uint8_t)(v >> 8), o[2] = (uint8_t)v;
-            } else if (st.depth == 16) {
-                uint8_t r5 = (v >> 10) & 31, g5 = (v >> 5) & 31, b5 = v & 31;
-                o[0] = (uint8_t)(r5 << 3 | r5 >> 2), o[1] = (uint8_t)(g5 << 3 | g5 >> 2), o[2] = (uint8_t)(b5 << 3 | b5 >> 2);
-            } else if (st.depth == 1) {
-                o[0] = o[1] = o[2] = v ? 0 : 255;
-            } else {
-                o[0] = st.clut[v][0], o[1] = st.clut[v][1], o[2] = st.clut[v][2];
-            }
-            if (st.lut_on)
-                for (int k = 0; k < 3; k++)
-                    o[k] = st.lut[k][o[k]];
-            if (st.brightness != 255)
-                for (int k = 0; k < 3; k++)
-                    o[k] = (uint8_t)(o[k] * st.brightness / 255);
+            present_px_rgba(&st, page_px(page, &st, sx, sy), o);
         }
     }
     pthread_mutex_unlock(&lock);

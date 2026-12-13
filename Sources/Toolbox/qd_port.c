@@ -146,6 +146,13 @@ void qd_port_clip(gaddr port, hrgn *out)
     hrgn clip;
     hrgn_init(&clip);
     rgn_read(GrafPort_visRgn(port), out);
+    /* Rootless: a window others cover draws its own pixels there too
+     * (wm_hold.c), in its local coordinates. */
+    if (display_rootless() && wmhold_back_clip(port, &clip)) {
+        qrect pb = qd_port_pixels(port).bounds;
+        hrgn_offset(&clip, pb.left, pb.top);
+        hrgn_op(out, out, &clip, RGN_UNION);
+    }
     rgn_read(GrafPort_clipRgn(port), &clip);
     hrgn_op(out, out, &clip, RGN_SECT);
     pixdst d = qd_port_pixels(port);

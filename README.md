@@ -154,9 +154,10 @@ windows a window of the desktop's, under a menu bar of the program's
 menus; dragging a window's title bar moves it on the desktop. The desktop
 places the windows where it likes, so each shows only its own pixels: a
 dialog or About box over a window on the Mac's screen shows in its own
-window alone, and what it covered of the window behind keeps what that
-window last showed there (white if it never showed it) until the program
-draws it again. Rootless,
+window alone, and the window behind shows its own content under it as
+the program draws it there (Greg's Browser's browser window with its About
+box up at launch), and what it showed before the dialog came.
+Rootless,
 document windows have the desktop's own frames (a GTK header bar with the
 window's title, its close box as the close button and its zoom box as
 maximize) and the program's push buttons, check boxes, radio buttons, scroll
@@ -1050,6 +1051,7 @@ input, comma separated:
 | `click:x/y`, `down:x/y`, `move:x/y`, `up:x/y`, `drag:x1/y1/x2/y2`, `wheel:x/y/n`, `hwheel:x/y/n` | The mouse and the scroll wheel. |
 | `rclick:x/y`, `rdown:x/y`, `rup:x/y` | The right (secondary) button: a Control-click, e.g. `rclick:978/110` for the Finder's contextual menu. |
 | `snap:F.png` | Save the screen. |
+| `snap:wins:P` | With `--rootless`: save each window as a rootless host shows it (its parts under windows in front as it drew them) to P-0.png (the front one), P-1.png ... |
 | `sync`, `pace:N` | Wake a program sleeping until the next input; `pace:N` does so every N instructions in the waits after it. |
 | `pause:N` | Suspend the program for N ms of real time. |
 | `savepoint`, `restore` | Make a save point, go back to it. |

@@ -257,6 +257,185 @@ extension BlueBox {
             tb_DisposeWindow(back)
         }
 
+        /// The pixel at (h, v) of window win as a rootless host's surface
+        /// shows it: its mask, its own pixels where it is covered
+        /// (machine_window_kept), the screen elsewhere.
+        func surface(_ win: UInt32, _ h: Int, _ v: Int) -> [UInt8] {
+            let b = bbox(WindowRecord_strucRgn(win))
+            let w = b[3] - b[1], ht = b[2] - b[0]
+            var mask = [UInt8](repeating: 0, count: w * ht), out = [UInt8](repeating: 0, count: w * ht * 4)
+            #expect(machine_window_mask(win, &mask, Int32(w), Int32(ht)))
+            _ = machine_window_kept(win, &out, Int32(w), Int32(ht))
+            let bands: [Int32] = [Int32(b[0]), Int32(b[2])]
+            machine_screen_rgba_bands(Int32(b[1]), Int32(b[0]), Int32(w), Int32(ht), bands, 1, mask, false, &out)
+            let i = ((v - b[0]) * w + (h - b[1])) * 4
+            return Array(out[i..<i + 3])
+        }
+
+        func qdColor(_ r: Int, _ g: Int, _ b: Int) -> UInt32 {
+            let p = tb_NewPtr(6, false, true)
+            for (i, v) in [r, g, b].enumerated() { wr16(p + UInt32(i * 2), UInt16(v)) }
+            return p
+        }
+
+        func maskAt(_ win: UInt32, _ h: Int, _ v: Int) -> UInt8 {
+            let r = bbox(WindowRecord_strucRgn(win))
+            var mask = [UInt8](repeating: 0, count: (r[3] - r[1]) * (r[2] - r[0]))
+            _ = machine_window_mask(win, &mask, Int32(r[3] - r[1]), Int32(r[2] - r[0]))
+            return mask[(v - r[0]) * (r[3] - r[1]) + (h - r[1])]
+        }
+
+        func update(_ w: UInt32, _ draw: () -> Void) {
+            tb_SetPort(w)
+            tb_BeginUpdate(w)
+            draw()
+            tb_EndUpdate(w)
+            display_trap_done()
+        }
+
+        /// Rootless, a window's own pixels where a window in front covers
+        /// it (wm_hold.c): the window behind draws there too, in its update
+        /// (as Greg's Browser draws its browser window with its About box up
+        /// over it at launch) and outside it (its lists filled in after), and
+        /// its surface shows that drawing, not white (nor the front window's
+        /// pixels).  While it draws, the program's screen has the window's
+        /// own pixels there (ScrollRect reads them) and the presenters show
+        /// the screen as it was; after, the front window's are back.
+        /// Uncovered, the part is erased and updated as on a Mac, shown from
+        /// what the window drew until its update is drawn.
+        @Test func aCoveredWindowShowsItsOwnDrawing() {
+            launchTestApp()
+            _ = initToolbox()
+            let depth = qd_screen_depth() // (colour: a test before may leave it at 1)
+            #expect(qd_screen_set_depth(32))
+            machine_set_rootless_windows(true)
+            defer {
+                machine_set_rootless_windows(false)
+                present_hold_end()
+                _ = qd_screen_set_depth(depth)
+            }
+            let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255]
+            let back = tb_NewCWindow(0, rect(60, 40, 400, 500), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            let front = tb_NewCWindow(0, rect(100, 100, 200, 300), 0, 1, 5, 0xFFFF_FFFF, 0, 0) // movableDBoxProc
+            tb_SetPort(front)
+            tb_PaintRect(rect(0, 0, 100, 200))
+            tb_ValidRect(rect(0, 0, 100, 200))
+            display_trap_done()
+            #expect(maskAt(back, 200, 150) == 2)
+            // The window behind takes its update with the front one up.
+            let frontRect = bbox(WindowRecord_strucRgn(front))
+            var during: (screen: [UInt8], shown: [UInt8], gpu: [UInt8]?) = ([], [], nil)
+            update(back) {
+                tb_RGBForeColor(qdColor(0xFFFF, 0, 0))
+                tb_PaintRect(rect(0, 0, 340, 460))
+                // Its own pixels on the program's screen there while it
+                // draws; the presenters show the front window still.
+                during = (screen(200, 150), shown(frontRect, 200, 150), gpuShown(frontRect, 200, 150))
+            }
+            #expect(during.screen == red)
+            #expect(during.shown == black)
+            if let gpu = during.gpu { #expect(gpu == black) }
+            #expect(screen(200, 150) == black) // the front window's, put back
+            #expect(present_hold_on() == false)
+            #expect(surface(back, 200, 150) == red) // its own drawing
+            #expect(surface(back, 100, 300) == red)
+            #expect(surface(front, 200, 150) == black)
+            // Outside its update too; ScrollRect moves its own pixels from
+            // under the front window into view.
+            tb_SetPort(back)
+            tb_RGBForeColor(qdColor(0, 0, 0xFFFF))
+            tb_PaintRect(rect(80, 140, 120, 180)) // (140...180, 180...220) on the screen: covered
+            #expect(screen(200, 150) == blue)
+            #expect(shown(frontRect, 200, 150) == black)
+            let upd = tb_NewRgn()
+            tb_ScrollRect(rect(0, 0, 340, 460), 0, 150, upd)
+            #expect(screen(200, 310) == blue)
+            tb_DisposeRgn(upd)
+            wmhold_back_end() // (at its next event call, a tick, another port drawing)
+            #expect(screen(200, 150) == black)
+            #expect(screen(200, 310) == blue)
+            display_trap_done()
+            #expect(surface(back, 200, 310) == blue)
+            // The front window drawing ends it first: its own pixels stay its own.
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460))
+            tb_SetPort(front)
+            tb_EraseRect(rect(0, 0, 100, 200))
+            #expect(screen(200, 150) == white)
+            display_trap_done()
+            #expect(surface(back, 200, 150) == blue)
+            #expect(surface(front, 200, 150) == white)
+            // Closed: erased and to be updated, as on a Mac; shown from
+            // what it drew meanwhile, then as the update draws it.
+            tb_DisposeWindow(front)
+            display_trap_done()
+            #expect(screen(200, 150) == white)
+            #expect(maskAt(back, 200, 150) == 2)
+            #expect(surface(back, 200, 150) == blue)
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(back)) == 0)
+            update(back) {
+                tb_RGBForeColor(qdColor(0xFFFF, 0, 0))
+                tb_PaintRect(rect(0, 0, 340, 460))
+            }
+            #expect(maskAt(back, 200, 150) == 1)
+            #expect(surface(back, 200, 150) == red)
+            #expect(screen(200, 150) == red)
+            tb_DisposeWindow(back)
+        }
+
+        /// The whole screen (no rootless host): nothing changes, the update
+        /// draws only where the window shows.
+        @Test func aCoveredWindowsUpdateIsClippedOnTheWholeScreen() {
+            launchTestApp()
+            _ = initToolbox()
+            let back = tb_NewCWindow(0, rect(60, 40, 400, 500), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            let front = tb_NewCWindow(0, rect(100, 100, 200, 300), 0, 1, 5, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(front)
+            tb_ValidRect(rect(0, 0, 100, 200))
+            display_trap_done()
+            var during: [UInt8] = []
+            update(back) {
+                tb_PaintRect(rect(0, 0, 340, 460))
+                during = screen(200, 150)
+            }
+            #expect(during == white)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460))
+            #expect(screen(200, 150) == white)
+            #expect(present_hold_on() == false)
+            var w: [UInt8] = [0, 0, 0, 0]
+            #expect(machine_window_kept(back, &w, 1, 1) == false)
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
+        /// Rootless, a window made inactive by one opened over its title
+        /// bar has its whole frame drawn inactive, also under the new one.
+        @Test func aCoveredFrameIsDrawnWhole() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_rootless_windows(true)
+            defer { machine_set_rootless_windows(false) }
+            let back = tb_NewCWindow(0, rect(60, 40, 400, 500), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(back)
+            tb_ValidRect(rect(0, 0, 340, 460))
+            let front = tb_NewCWindow(0, rect(75, 100, 200, 300), 0, 1, 4, 0xFFFF_FFFF, 0, 0) // noGrowDocProc
+            tb_SetPort(front)
+            tb_ValidRect(rect(0, 0, 125, 200))
+            display_trap_done()
+            #expect(WindowRecord_hilited(back) == 0)
+            let b = bbox(WindowRecord_strucRgn(back)), f = bbox(WindowRecord_strucRgn(front))
+            #expect(f[0] < 60)
+            var covered = 0
+            for v in b[0]..<60 {
+                if maskAt(back, 200, v) == 2 { covered += 1 }
+                #expect(surface(back, 200, v) == surface(back, 450, v), "row \(v)")
+            }
+            #expect(covered > 0)
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
         /// The whole screen in one window (the outline drag): after the
         /// drop the presenters show the screen as it was until the updates
         /// are drawn, then the screen as it is, with no host to wait for.
