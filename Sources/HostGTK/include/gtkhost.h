@@ -136,4 +136,13 @@ int gtkhost_adb_key(int evdev);
  * then is not now's menus made afresh. */
 int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_menu *now, int nnow);
 
+/* Where the program's window goes when the desktop has moved the host's
+ * by dx, dy of its pixels (scale to a Mac pixel): its structure's left
+ * and top from left, top (w by h), as far in Mac pixels, kept on the Mac
+ * screen (sw by sh) under the menu bar, whole where it fits, and never
+ * further off it than it was.  Rootless, on X11 (gtkhost.c); plain
+ * arithmetic, for the tests too. */
+void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int scale, int sw, int sh, int *nl,
+                         int *nt);
+
 #endif

@@ -160,7 +160,15 @@ bars, pop-up menus and text boxes are drawn in the desktop's GTK theme
 `platinum` (or `bluebox set <app> appearance bw`) keeps the classic frames
 and controls instead. A window with a grow box is resized from the desktop
 too (its edges, a tiling window manager, the keyboard): the program is asked to grow
-it as its grow box would, within its own limits. A menu the program changes while it is open
+it as its grow box would, within its own limits. On X11 the windows open where the program
+puts them (the Mac screen centred on the first monitor) and a window moved
+on the desktop, by its header bar, its own title bar or the window
+manager, is moved as far for the program (as its own drag would), and one
+the program moves or zooms moves on the desktop. A Wayland compositor never
+tells a program where its windows are or where it moved them, so there the
+program's windows keep their Mac places wherever you put them; for the same
+behaviour as X11 under GNOME on Wayland, run it through XWayland:
+`GDK_BACKEND=x11 bluebox run PROGRAM --rootless`. A menu the program changes while it is open
 (an item's text, mark or key) shows the change at once, and a program with
 no window left keeps its menu bar in a small window of its own. The keys:
 Ctrl is Command (Ctrl-Q, Ctrl-C), Alt is Option and the Super key is

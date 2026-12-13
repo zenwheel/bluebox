@@ -22,6 +22,9 @@
 
 #include <gtk/gtk.h>
 #include <gtk/gtkunixprint.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 #include <limits.h>
 #include <locale.h>
 #include <math.h>
@@ -192,6 +195,16 @@ typedef struct {
     int asked_w, asked_h;
     gint64 asked_at;
     gint64 applying_at;
+    /* Moved from the desktop (X11; a Wayland client is never told where
+     * its windows are): the view's top-left on the desktop and the Mac
+     * place (structure left, top) it stood for when last in step; the
+     * place last seen and since when; a move of the host's window our own
+     * (the program's moves followed) still settling; a move asked of the
+     * program, and when; whether the program takes one (DragWindow: the
+     * desktop's frame, or a title bar of its own that it dragged). */
+    bool placed, movable;
+    int hx, hy, ml, mt, seen_x, seen_y;
+    gint64 moved_at, placing_at, move_asked_at;
 } mac_view;
 
 enum { MAX_MONITORS = 16 };
@@ -2894,12 +2907,14 @@ int gtkhost_monitors(int *rects, int max)
  *
  * A window of the host's shows the program's window (its frame as the
  * program draws it, its shape clear around it) under a menu bar of the
- * program's menus.  The window system places the host's windows; the
- * program's keep their places on the Mac's screen (each window its own
- * Mac coordinates), so a window moved on the host's desktop has not moved
- * for the program.  When the program drags a window (DragWindow, in its
- * title bar), the window system moves the host's window instead: the drag
- * is let go where it began, and the window system takes the pointer. */
+ * program's menus.  The program's windows keep their places on the Mac's
+ * screen (each window its own Mac coordinates); on X11 the host's windows
+ * are put where the program has them and a move on the desktop is the
+ * program's too, on Wayland the compositor places them and keeps where
+ * to itself (rootless_moves).  When the program drags a window
+ * (DragWindow, in its title bar), the window system moves the host's
+ * window instead: the drag is let go where it began, and the window
+ * system takes the pointer. */
 
 static void menus_sync(bool now);
 
@@ -2915,6 +2930,7 @@ static void begin_host_move(mac_view *v)
      * it there (rootless_windows). */
     machine_post_mouse(host.press_x, host.press_y, -1);
     host.button_down = false;
+    v->movable = true; /* where the desktop puts it is asked of the program */
     host.release_pending = v->id;
     host.release_ticks = 0;
     gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), pointer, 1, host.press_sx, host.press_sy, host.event_time);
@@ -2965,7 +2981,8 @@ static void frame_zoom(GSimpleAction *action, GVariant *parameter, gpointer data
 
 /* A press on the header bar: the program's title bar clicked, which
  * brings its window to the front (DragWindow, going nowhere); the desktop
- * moves the host's window, the program's keeps its place. */
+ * moves the host's window, and the program's follows where the desktop
+ * says where it went (rootless_moves). */
 static void frame_pressed(GtkGestureClick *gesture, int n, double x, double y, gpointer data)
 {
     (void)gesture, (void)n, (void)x, (void)y;
@@ -3020,6 +3037,7 @@ static mac_view *rootless_open(const machine_window *mw, uint8_t parts)
     mac_view *v = g_new0(mac_view, 1);
     v->id = mw->id;
     v->native = mw->flags & MACHINE_WINDOW_NATIVE;
+    v->movable = v->native;
     v->parts = parts;
     GtkWidget *win = gtk_window_new();
     char *title = utf8_of(mw->title);
@@ -3162,6 +3180,224 @@ static void rootless_sizes(mac_view *v, gint64 now)
     frame_action(v, MACHINE_ACTION_RESIZE, cw, ch);
 }
 
+/* ---- Rootless: moves from the desktop ----
+ *
+ * The program's windows keep Mac coordinates (GetWindow's port origin,
+ * global and local points, FindWindow, where it puts its next window, the
+ * whole screen when it wants it), and its window moves when the host's
+ * does, as macOS's windowDidMove has it: once the desktop has put the
+ * host's window somewhere new and the pointer's buttons are up, the
+ * program is asked to move its window as far (machine_window_action MOVE:
+ * its FindWindow says inDrag, its DragWindow moves it there and brings it
+ * to the front), kept on the Mac screen.  That takes a window the program
+ * drags: the desktop's frame (native), or one whose own title bar it
+ * dragged (the host moving it instead).  The other way, when the program
+ * moves its window (MoveWindow, a zoom, or not taking the place asked),
+ * the host's moves as far; and a new window is put where the program has
+ * it, the Mac screen centred on the first monitor's work area as macOS
+ * puts its own.
+ *
+ * Only X11 tells a program where its windows are (XWayland's too, under
+ * GNOME on Wayland with GDK_BACKEND=x11).  A Wayland client is never told
+ * where its windows are, nor can it place them, and the compositor's moves
+ * (gdk_toplevel_begin_move, a header bar's drag) give it no pointer
+ * motion while they last and the pointer back where it was in the window
+ * when they end: the move cannot be seen, even as a difference.  There the
+ * Mac coordinates are the program's own layout, as with the classic
+ * frames: each window shows its part of the Mac screen wherever the
+ * compositor has it, and the pointer's Mac place is from the window it is
+ * in, so clicks, drags between windows and drops land where they are
+ * seen. */
+
+/* Where the desktop has a view's top-left, in its logical pixels; false
+ * where a program isn't told (Wayland) or the window isn't shown. */
+#ifdef GDK_WINDOWING_X11
+static Display *x11_display(void)
+{
+    GdkDisplay *d = gdk_display_get_default();
+    return d && GDK_IS_X11_DISPLAY(d) ? gdk_x11_display_get_xdisplay(d) : NULL;
+}
+
+/* The host's window's X window and its device pixels per logical pixel. */
+static Window x11_window(mac_view *v, int *sf)
+{
+    GdkSurface *s = v->win && gtk_widget_get_realized(v->win) ? gtk_native_get_surface(GTK_NATIVE(v->win)) : NULL;
+    if (!s || !GDK_IS_X11_SURFACE(s))
+        return 0;
+    *sf = gdk_surface_get_scale_factor(s);
+    return gdk_x11_surface_get_xid(s);
+}
+#endif
+
+static bool host_place(mac_view *v, int *x, int *y)
+{
+#ifdef GDK_WINDOWING_X11
+    Display *d = x11_display();
+    int sf = 1;
+    Window w = d && gtk_widget_get_mapped(v->win) ? x11_window(v, &sf) : 0;
+    int rx, ry;
+    Window child;
+    if (!w || !XTranslateCoordinates(d, w, DefaultRootWindow(d), 0, 0, &rx, &ry, &child))
+        return false;
+    GtkNative *native = GTK_NATIVE(v->win);
+    double tx = 0, ty = 0;
+    gtk_native_get_surface_transform(native, &tx, &ty);
+    graphene_rect_t b;
+    if (!gtk_widget_compute_bounds(v->view, GTK_WIDGET(native), &b) || b.size.width <= 0)
+        return false; /* not laid out yet */
+    *x = rx / sf + (int)lround(tx + b.origin.x);
+    *y = ry / sf + (int)lround(ty + b.origin.y);
+    return true;
+#else
+    (void)v, (void)x, (void)y;
+    return false;
+#endif
+}
+
+/* A pointer button is down: the desktop may be moving a window still. */
+static bool host_buttons_down(void)
+{
+#ifdef GDK_WINDOWING_X11
+    Display *d = x11_display();
+    Window root, child;
+    int rx, ry, wx, wy;
+    unsigned mask = 0;
+    if (d && XQueryPointer(d, DefaultRootWindow(d), &root, &child, &rx, &ry, &wx, &wy, &mask))
+        return mask & (Button1Mask | Button2Mask | Button3Mask);
+#endif
+    return false;
+}
+
+/* The host's window moved by dx, dy logical pixels, by us. */
+static void host_move_by(mac_view *v, int dx, int dy, gint64 now)
+{
+#ifdef GDK_WINDOWING_X11
+    Display *d = x11_display();
+    int sf = 1;
+    Window w = d ? x11_window(v, &sf) : 0;
+    int rx, ry;
+    Window child;
+    if (!w || !XTranslateCoordinates(d, w, DefaultRootWindow(d), 0, 0, &rx, &ry, &child))
+        return;
+    XMoveWindow(d, w, rx + dx * sf, ry + dy * sf);
+    XFlush(d);
+    v->placing_at = now;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: window %u: the host's moved by %d,%d to the program's place\n", v->id, dx, dy);
+#else
+    (void)v, (void)dx, (void)dy, (void)now;
+#endif
+}
+
+/* Where a Mac place (a view's top-left) is on the desktop: the Mac screen
+ * centred on the first monitor's work area (on it where it is larger). */
+static void mac_to_host(int left, int top, int *x, int *y)
+{
+    GdkRectangle area = {0, 0, host.sw * host.scale, host.sh * host.scale};
+    GListModel *monitors = gdk_display_get_monitors(gdk_display_get_default());
+    GdkMonitor *m = monitors && g_list_model_get_n_items(monitors) ? g_list_model_get_item(monitors, 0) : NULL;
+    if (m) {
+        gdk_monitor_get_geometry(m, &area);
+#ifdef GDK_WINDOWING_X11
+        if (GDK_IS_X11_MONITOR(m))
+            gdk_x11_monitor_get_workarea(m, &area);
+#endif
+        g_object_unref(m);
+    }
+    int ox = area.x + (area.width - host.sw * host.scale) / 2, oy = area.y + (area.height - host.sh * host.scale) / 2;
+    *x = (ox > area.x ? ox : area.x) + left * host.scale;
+    *y = (oy > area.y ? oy : area.y) + top * host.scale;
+}
+
+/* The program moved its window (MoveWindow, a zoom, an answer to the
+ * desktop's move other than the place asked): the host's follows.  The
+ * place asked, taken, is in step already. */
+static void mac_moved(mac_view *v, int left, int top, gint64 now)
+{
+    if (!v->placed)
+        return;
+    bool asked = left == v->ml && top == v->mt;
+    int dx = (left - v->ml) * host.scale, dy = (top - v->mt) * host.scale;
+    v->ml = left;
+    v->mt = top;
+    v->move_asked_at = 0;
+    if (asked)
+        return;
+    host_move_by(v, dx, dy, now);
+    v->hx += dx;
+    v->hy += dy;
+}
+
+/* Each frame: a window the desktop moved, once it stays, moved as far in
+ * the program; the first sight of a new one, put where the program has
+ * it.  Where the program can't take a move (a window it never dragged, a
+ * modal dialog), the two places part. */
+static void rootless_moves(mac_view *v, gint64 now)
+{
+    int x, y;
+    if (!v->id || host.held || !host_place(v, &x, &y))
+        return;
+    if (!v->placed) {
+        v->placed = true;
+        v->ml = v->left;
+        v->mt = v->top;
+        v->hx = v->seen_x = x;
+        v->hy = v->seen_y = y;
+        v->moved_at = now;
+        int px, py;
+        mac_to_host(v->left, v->top, &px, &py);
+        if (px != x || py != y)
+            host_move_by(v, px - x, py - y, now);
+        return;
+    }
+    if (x != v->seen_x || y != v->seen_y) {
+        v->seen_x = x;
+        v->seen_y = y;
+        v->moved_at = now;
+    }
+    /* Asked, and not taken: the program keeps its window where it is. */
+    if (v->move_asked_at && now - v->move_asked_at > ANSWER_US) {
+        v->move_asked_at = 0;
+        v->ml = v->left;
+        v->mt = v->top;
+    }
+    bool still = now - v->moved_at >= SETTLE_US;
+    if (v->placing_at) {
+        /* Our own move, settled where the desktop let it go: in step there. */
+        if (still && now - v->placing_at >= SETTLE_US) {
+            v->placing_at = 0;
+            v->hx = x;
+            v->hy = y;
+        }
+        return;
+    }
+    if ((x == v->hx && y == v->hy) || !still || v->move_asked_at)
+        return;
+    if (gtk_window_is_maximized(GTK_WINDOW(v->win)) || gtk_window_is_fullscreen(GTK_WINDOW(v->win)))
+        return; /* back where it was when the desktop gives it back */
+    if (v->asked_at || host.button_down || host.release_pending || host_buttons_down())
+        return; /* a resize asked first, or a drag going on */
+    int16_t c[4];
+    if (!v->movable || !machine_window_frame(v->id, c, NULL)) {
+        v->hx = x; /* moved where the program keeps it */
+        v->hy = y;
+        return;
+    }
+    int nl, nt;
+    gtkhost_moved_place(v->left, v->top, v->w, v->h, x - v->hx, y - v->hy, host.scale, host.sw, host.sh, &nl, &nt);
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: window %u moved by the desktop by %d,%d: (%d,%d) asked for (%d,%d)\n", v->id,
+                x - v->hx, y - v->hy, nl, nt, v->left, v->top);
+    v->hx = x;
+    v->hy = y;
+    if (nl == v->left && nt == v->top)
+        return;
+    v->ml = nl;
+    v->mt = nt;
+    v->move_asked_at = now;
+    machine_window_action(v->id, MACHINE_ACTION_MOVE, c[1] + nl - v->left, c[0] + nt - v->top, c[1] + 2, c[0] + 2);
+}
+
 static void rootless_windows(void)
 {
     uint32_t version = machine_windows_version();
@@ -3209,8 +3445,10 @@ static void rootless_windows(void)
         GHashTableIter it;
         gpointer key, value;
         g_hash_table_iter_init(&it, host.windows);
-        while (g_hash_table_iter_next(&it, &key, &value))
+        while (g_hash_table_iter_next(&it, &key, &value)) {
             rootless_sizes(value, now);
+            rootless_moves(value, now);
+        }
         return;
     }
     if (getenv("BLUEBOX_DEBUG_HOST"))
@@ -3251,6 +3489,8 @@ static void rootless_windows(void)
         }
         int w = mw->right - mw->left, h = mw->bottom - mw->top;
         bool resized = w != v->w || h != v->h;
+        if (!fresh && (mw->left != v->left || mw->top != v->top))
+            mac_moved(v, mw->left, mw->top, now);
         view_place(v, mw->left, mw->top, w, h);
         v->shape = g_realloc(v->shape, (size_t)(w > 0 ? w : 1) * (h > 0 ? h : 1));
         if (!machine_window_mask(mw->id, v->shape, w, h))
@@ -3268,8 +3508,10 @@ static void rootless_windows(void)
         }
     }
     g_hash_table_iter_init(&it, host.windows);
-    while (g_hash_table_iter_next(&it, &key, &value))
+    while (g_hash_table_iter_next(&it, &key, &value)) {
         rootless_sizes(value, now);
+        rootless_moves(value, now);
+    }
     /* The program's front window in front. */
     if (n > 0 && list[0].id != host.front) {
         host.front = list[0].id;
@@ -3868,3 +4110,24 @@ void gtkhost_savepoint(int action) { (void)action; }
 void gtkhost_toast(const char *text) { (void)text; }
 
 #endif
+
+/* Shared by both (the tests call it anywhere). */
+#include <math.h>
+
+void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int scale, int sw, int sh, int *nl,
+                         int *nt)
+{
+    if (scale < 1)
+        scale = 1;
+    int l = left + (int)lround((double)dx / scale), t = top + (int)lround((double)dy / scale);
+    /* On the screen, its top under the menu bar: whole where it fits,
+     * else from its top left; never pushed further out than it was. */
+    int lo_l = left < 0 ? left : 0, lo_t = top < 20 ? top : 20;
+    int hi_l = sw - w > lo_l ? sw - w : lo_l, hi_t = sh - h > lo_t ? sh - h : lo_t;
+    if (hi_l < left)
+        hi_l = left;
+    if (hi_t < top)
+        hi_t = top;
+    *nl = l < lo_l ? lo_l : l > hi_l ? hi_l : l;
+    *nt = t < lo_t ? lo_t : t > hi_t ? hi_t : t;
+}

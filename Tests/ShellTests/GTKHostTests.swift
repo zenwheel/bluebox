@@ -83,6 +83,26 @@ import Toolbox
         #expect(gtkhost_menus_update_count(more, 2, was, 2) == 1)
     }
 
+    /// A rootless window the desktop moved (X11): the program's moves as
+    /// far in Mac pixels (the host's at its scale), kept on the Mac screen
+    /// under the menu bar, whole where it fits, and never pushed further
+    /// off it than the program had it.
+    @Test func desktopMovesInMacPixels() {
+        func moved(_ l: Int32, _ t: Int32, _ w: Int32, _ h: Int32, by dx: Int32, _ dy: Int32, scale: Int32 = 1) -> [Int32] {
+            var nl: Int32 = 0, nt: Int32 = 0
+            gtkhost_moved_place(l, t, w, h, dx, dy, scale, 1024, 768, &nl, &nt)
+            return [nl, nt]
+        }
+        #expect(moved(100, 60, 300, 200, by: 40, 25) == [140, 85])
+        #expect(moved(100, 60, 300, 200, by: 60, -31, scale: 2) == [130, 44]) // -15.5 rounds away
+        #expect(moved(600, 60, 300, 200, by: 400, 0) == [724, 60])  // the right edge
+        #expect(moved(100, 500, 300, 200, by: 0, 200) == [100, 568]) // the bottom
+        #expect(moved(100, 40, 300, 200, by: -300, -100) == [0, 20]) // the left, the menu bar
+        #expect(moved(-1, 60, 300, 200, by: -50, 0) == [-1, 60])     // off as it was, no further
+        #expect(moved(-1, 60, 300, 200, by: 10, 0) == [9, 60])
+        #expect(moved(0, 30, 1100, 900, by: 50, 50) == [0, 30])      // larger than the screen
+    }
+
     /// No display (DISPLAY and WAYLAND_DISPLAY unset, as in the tests'
     /// container): no window, and `bluebox run` stays headless.
     @Test func noDisplayNoWindow() {

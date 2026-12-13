@@ -149,6 +149,36 @@ extension BlueBox {
             tb_DisposeWindow(back)
         }
 
+        /// A move from the host's desktop (a rootless window the window
+        /// system moved: macOS's windowDidMove, GTK's on X11): FindWindow
+        /// says inDrag for the window, and DragWindow puts its content
+        /// where the host has it and brings it to the front, without
+        /// tracking the mouse; a classic frame the program draws as well as
+        /// the native appearance's.
+        @Test func aMoveFromTheHostMovesAClassicFrame() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_live_window_drag(true)
+            defer {
+                machine_set_live_window_drag(false)
+                present_hold_end()
+            }
+            let (back, front) = twoWindows()
+            let c0 = bbox(WindowRecord_contRgn(back))
+            machine_window_action(back, Int32(MACHINE_ACTION_MOVE), Int32(c0[1] + 30), Int32(c0[0] + 20),
+                                  Int32(c0[1] + 2), Int32(c0[0] + 2))
+            let wp = tb_NewPtr(4, false, true)
+            let pt = UInt32(c0[0] + 2) << 16 | UInt32(c0[1] + 2)
+            #expect(tb_FindWindow(pt, wp) == 4) // inDrag
+            #expect(rd32(wp) == back)
+            tb_DragWindow(back, pt, rect(20, 0, 700, 1000))
+            tb_FlushEvents(-1, 0)
+            #expect(bbox(WindowRecord_contRgn(back)) == [c0[0] + 20, c0[1] + 30, c0[2] + 20, c0[3] + 30])
+            #expect(tb_FrontWindow() == back)
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
         /// A window behind another, dragged, shows its own pixels where the
         /// other hides it (kept when the other covered it), not the
         /// other's.
