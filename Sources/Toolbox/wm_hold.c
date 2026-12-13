@@ -621,6 +621,7 @@ BB_HOST static struct {
     bool held;
     uint64_t gen;
     uint32_t ticks;
+    bool frame;
 } back;
 
 /* The window in its update (BeginUpdate to EndUpdate) and what it was to
@@ -752,7 +753,10 @@ bool wmhold_back_clip(gaddr port, hrgn *out)
 {
     if (!port || !back_wanted())
         return false;
-    if (back.w == port) {
+    /* The Window Manager drawing w's frame there (wmhold_back_frame_begin)
+     * draws through its own port into the swap, not ending it. */
+    bool wmgr = port == rd32(LM_WMgrPort) || port == rd32(LM_WMgrCPort);
+    if (back.w == port || (back.w && back.frame && wmgr)) {
         hrgn_copy(out, &back.area);
         return true;
     }
@@ -831,6 +835,48 @@ bool wmhold_back_frame_area(gaddr w, const hrgn *area, bool unseen_only, hrgn *o
     return any;
 }
 
+bool wmhold_back_content_area(gaddr w, const hrgn *area, hrgn *out)
+{
+    if (!back_wanted())
+        return false;
+    wmhold_back_end();
+    hrgn c, part;
+    hrgn_init(&c);
+    hrgn_init(&part);
+    rgn_read(WindowRecord_contRgn(w), &c);
+    hrgn_op(&c, &c, area, RGN_SECT);
+    bool any = covered_part(w, &c, &part);
+    if (any) {
+        /* Only what it never had: what it kept there is what it shows. */
+        const store *s = store_of(w);
+        qrect wb = struc_box(w), b = hrgn_bbox(&part);
+        int16_t *runs = bb_host_malloc((size_t)(b.right - b.left + 2) * sizeof *runs);
+        hrgn_rect(out, (qrect){ 0, 0, 0, 0 });
+        for (int y = b.top; runs && y < b.bottom; y++) {
+            int n, nr = 0;
+            const int16_t *xs = hrgn_row(&part, y, &n);
+            int ly = y - wb.top;
+            bool in = false;
+            for (int k = 0; xs && k < n; k += 2)
+                for (int x = xs[k]; x <= xs[k + 1]; x++) {
+                    int lx = x - wb.left;
+                    bool seen = x == xs[k + 1] || (s && lx >= 0 && ly >= 0 && lx < s->bw && ly < s->bh &&
+                                                   s->ok[(size_t)ly * (size_t)s->bw + (size_t)lx]);
+                    if (in == seen) {
+                        runs[nr++] = (int16_t)x;
+                        in = !seen;
+                    }
+                }
+            hrgn_add_runs(out, y, runs, nr);
+        }
+        bb_host_free(runs);
+        any = !hrgn_empty(out);
+    }
+    hrgn_free(&c);
+    hrgn_free(&part);
+    return any;
+}
+
 bool wmhold_back_begin(gaddr w, const hrgn *area)
 {
     wmhold_back_end();
@@ -889,6 +935,14 @@ bool wmhold_back_begin(gaddr w, const hrgn *area)
     back.depth = d.depth;
     back.base = d.base;
     back.ticks = rd32(LM_Ticks);
+    return true;
+}
+
+bool wmhold_back_frame_begin(gaddr w, const hrgn *area)
+{
+    if (!wmhold_back_begin(w, area))
+        return false;
+    back.frame = true;
     return true;
 }
 

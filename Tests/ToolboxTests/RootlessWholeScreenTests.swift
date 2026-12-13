@@ -122,6 +122,32 @@ extension BlueBox {
             #expect(together(published()) != nil)
         }
 
+        /// Modal dialogs, alerts, movable modals and floating windows are
+        /// marked to be kept in front of the window behind them (the GTK
+        /// host makes them transient for it, so the desktop cannot put
+        /// Greg's Browser's About box behind its browser window); document
+        /// windows and windows without title bars are not.
+        @Test func dialogsAndFloatingWindowsAreKeptInFront() {
+            setUp()
+            let inFront = UInt8(MACHINE_WINDOW_IN_FRONT)
+            let doc = newWindow(40, 10, 500, 600, proc: 0)
+            let plain = newWindow(40, 610, 100, 700, proc: 2)
+            let palette = newWindow(60, 620, 300, 700, proc: 1985)
+            let items = tb_NewHandle(2, false, true)
+            wr16(rd32(items), 0xFFFF)
+            let modal = tb_NewDialog(0, rect(100, 100, 200, 400), 0, 1, 1, 0xFFFF_FFFF, 0, 0, items)
+            let items2 = tb_NewHandle(2, false, true)
+            wr16(rd32(items2), 0xFFFF)
+            let movable = tb_NewDialog(0, rect(220, 100, 300, 400), tb_NewPtr(2, false, true), 1, 5, 0xFFFF_FFFF, 0, 0,
+                                       items2)
+            let list = published()
+            #expect(flags(doc, in: list).map { $0 & inFront } == 0)
+            #expect(flags(plain, in: list).map { $0 & inFront } == 0)
+            #expect(flags(palette, in: list).map { $0 & inFront } == inFront)
+            #expect(flags(modal, in: list).map { $0 & inFront } == inFront)
+            #expect(flags(movable, in: list).map { $0 & inFront } == inFront)
+        }
+
         /// The decisions from lists a host might be given, without a machine.
         @Test func decisionsFromLists() {
             setUp()

@@ -161,7 +161,12 @@ places the windows where it likes, so each shows only its own pixels: a
 dialog or About box over a window on the Mac's screen shows in its own
 window alone, and the window behind shows its own content under it as
 the program draws it there (Greg's Browser's browser window with its About
-box up at launch), and what it showed before the dialog came.
+box up at launch), and what it showed before the dialog came. A modal
+dialog, alert or floating window stays in front of the window behind it
+on the Mac (on X11 and on Wayland, where the desktop orders the windows,
+it is that window's dialog), so an About box shown at launch can't end up
+hidden behind the program's window, and the window in front on the Mac
+is brought to the front of the desktop.
 Rootless,
 document windows have the desktop's own frames (a GTK header bar with the
 window's title, its close box as the close button and its zoom box as

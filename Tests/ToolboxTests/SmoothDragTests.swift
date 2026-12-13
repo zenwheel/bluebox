@@ -455,6 +455,53 @@ extension BlueBox {
             tb_DisposeWindow(back)
         }
 
+        /// Rootless, a window shown behind one already up (Greg's Browser's
+        /// browser window, shown after its About box) has its content
+        /// erased in its own colour under the front one, as on the rest of
+        /// it, and its frame drawn there: not white where its program
+        /// draws nothing (the strips beside its panes and status line).
+        @Test func aWindowShownBehindAnotherIsErasedUnderIt() {
+            launchTestApp()
+            _ = initToolbox()
+            let depth = qd_screen_depth()
+            #expect(qd_screen_set_depth(32))
+            machine_set_rootless_windows(true)
+            defer {
+                machine_set_rootless_windows(false)
+                present_hold_end()
+                _ = qd_screen_set_depth(depth)
+            }
+            let front = tb_NewCWindow(0, rect(100, 200, 300, 400), 0, 1, 5, 0xFFFF_FFFF, 0, 0) // movableDBoxProc
+            tb_SetPort(front)
+            tb_PaintRect(rect(0, 0, 200, 200))
+            tb_ValidRect(rect(0, 0, 200, 200))
+            let back = tb_NewCWindow(0, rect(60, 40, 250, 300), 0, 0, 0, front, 0, 0) // documentProc, hidden
+            let ct = tb_NewHandle(8 + 8, false, true)
+            let t = rd32(ct)
+            wr16(t + 6, 0) // ctSize: one entry
+            wr16(t + 8, 0) // wContentColor
+            wr16(t + 10, 0xCCCC); wr16(t + 12, 0xCCCC); wr16(t + 14, 0xCCCC)
+            tb_SetWinColor(back, ct)
+            tb_ShowWindow(back)
+            display_trap_done()
+            #expect(rd32(LM_WindowList) == front)
+            let gray: [UInt8] = [0xCC, 0xCC, 0xCC]
+            #expect(maskAt(back, 250, 200) == 2)
+            #expect(surface(back, 100, 200) == gray) // where it shows
+            #expect(surface(back, 250, 200) == gray) // under the front window
+            // Its frame's right edge (and shadow) under the front window as
+            // above it.
+            let b = bbox(WindowRecord_strucRgn(back))
+            for h in 295..<b[3] {
+                #expect(surface(back, h, 200) == surface(back, h, 80), "column \(h)")
+                // On the program's screen the front window's pixels, not
+                // the frame drawn over them.
+                #expect(screen(h, 200) == screen(250, 200))
+            }
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
         /// The whole screen in one window (the outline drag): after the
         /// drop the presenters show the screen as it was until the updates
         /// are drawn, then the screen as it is, with no host to wait for.

@@ -3526,6 +3526,26 @@ static void rootless_moves(mac_view *v, gint64 now)
     machine_window_action(v->id, MACHINE_ACTION_MOVE, c[1] + nl - v->left, c[0] + nt - v->top, c[1] + 2, c[0] + 2);
 }
 
+/* A modal dialog, alert or floating window (MACHINE_WINDOW_IN_FRONT)
+ * transient for the window behind it in the program's list, so the
+ * desktop keeps it above that one.  On Wayland nothing else orders a
+ * client's windows: mutter puts a newly mapped window of the focused
+ * program on top, and presenting another later needs an activation it
+ * refuses without input, so Greg's Browser's browser window, shown just
+ * after its About box, covered the box the program was modal on.  Any
+ * other window is transient for none, ordered by presenting it. */
+static void keep_in_front(mac_view *v, const machine_window *list, int n, int i)
+{
+    GtkWindow *parent = NULL;
+    for (int j = i + 1; (list[i].flags & MACHINE_WINDOW_IN_FRONT) && j < n && !parent; j++) {
+        mac_view *p = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(list[j].id));
+        if (p && p->win)
+            parent = GTK_WINDOW(p->win);
+    }
+    if (gtk_window_get_transient_for(GTK_WINDOW(v->win)) != parent)
+        gtk_window_set_transient_for(GTK_WINDOW(v->win), parent);
+}
+
 static void rootless_windows(void)
 {
     uint32_t version = machine_windows_version();
@@ -3611,6 +3631,7 @@ static void rootless_windows(void)
      * new one behind others (opened behind, or no longer covered) has
      * those brought in front of it again. */
     int fresh_behind = 0;
+    bool opened_behind = false;
     for (int i = n - 1; i >= 0; i--) {
         const machine_window *mw = &list[i];
         int16_t content[4];
@@ -3641,10 +3662,12 @@ static void rootless_windows(void)
         machine_window_kept(mw->id, v->rgba, w, h);
         v->force = true;
         view_convert(v);
+        keep_in_front(v, list, n, i);
         if (fresh) {
             gtk_window_present(GTK_WINDOW(v->win));
             if (i > fresh_behind)
                 fresh_behind = i;
+            opened_behind = opened_behind || i > 0;
         } else if (resized && gtk_window_get_resizable(GTK_WINDOW(v->win)) &&
                    !gtk_window_is_maximized(GTK_WINDOW(v->win))) {
             /* The program sized its window (its answer to a resize, its
@@ -3663,11 +3686,12 @@ static void rootless_windows(void)
         rootless_sizes(value, now);
         rootless_moves(value, now);
     }
-    /* The program's front window in front. */
-    if (n > 0 && list[0].id != host.front) {
+    /* The program's front window in front (also when one opened behind
+     * it, which the desktop may have put on top). */
+    if (n > 0 && (list[0].id != host.front || opened_behind)) {
         host.front = list[0].id;
         mac_view *v = g_hash_table_lookup(host.windows, GUINT_TO_POINTER(host.front));
-        if (v && !gtk_window_is_active(GTK_WINDOW(v->win)))
+        if (v && (opened_behind || !gtk_window_is_active(GTK_WINDOW(v->win))))
             gtk_window_present(GTK_WINDOW(v->win));
     }
 }

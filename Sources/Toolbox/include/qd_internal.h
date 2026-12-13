@@ -209,12 +209,17 @@ void wmhold_put_back(const hrgn *area);
  * begun, upd (global) what it is to update, out what its visRgn takes in
  * of the covered part for it (false: none); the covered part of w's frame
  * within area (unseen_only: only if some of it was never seen), drawn
- * between wmhold_back_begin(w, part) and wmhold_back_end; wmhold_exposed:
+ * through the Window Manager's port between wmhold_back_frame_begin(w,
+ * part) and wmhold_back_end; the covered part
+ * of w's content within area it never had (shown behind another window
+ * or made larger under one), to be erased the same way; wmhold_exposed:
  * w's area uncovered, shown from what it kept until its update. */
 bool wmhold_back_clip(gaddr port, hrgn *out);
 bool wmhold_update_begin(gaddr w, const hrgn *upd, hrgn *out);
 bool wmhold_back_frame_area(gaddr w, const hrgn *area, bool unseen_only, hrgn *out);
+bool wmhold_back_content_area(gaddr w, const hrgn *area, hrgn *out);
 bool wmhold_back_begin(gaddr w, const hrgn *area);
+bool wmhold_back_frame_begin(gaddr w, const hrgn *area);
 void wmhold_exposed(gaddr w, const hrgn *area);
 /* For display.c: w's kept pixels (its structure's box b) where its mask
  * is covered (2; made so where it waits for an update to what was

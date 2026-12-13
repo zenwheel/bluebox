@@ -437,9 +437,12 @@ void machine_drop_native_frames(void);
  * not a modal dialog or alert): the program alone places it.  COVERED:
  * windows in front cover all of it on the Mac screen, so no one sees it
  * there (StuntCopter's two dialogs behind its game window); a host that
- * shows each window apart leaves it out until some of it shows. */
+ * shows each window apart leaves it out until some of it shows.  IN_FRONT:
+ * a modal dialog, alert, movable modal, floating or utility window (its
+ * window class): a rootless host keeps it in front of the window behind
+ * it (GTK: transient for it), where the desktop orders the windows. */
 enum { MACHINE_WINDOW_NATIVE = 1, MACHINE_WINDOW_CLOSE = 2, MACHINE_WINDOW_ZOOM = 4, MACHINE_WINDOW_GROW = 8,
-       MACHINE_WINDOW_PLACED = 16, MACHINE_WINDOW_COVERED = 32 };
+       MACHINE_WINDOW_PLACED = 16, MACHINE_WINDOW_COVERED = 32, MACHINE_WINDOW_IN_FRONT = 64 };
 
 typedef struct {
     uint32_t id;                 /* stable for the window's lifetime */

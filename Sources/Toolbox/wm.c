@@ -396,13 +396,19 @@ static bool placed_window(gaddr w, int var)
     return kind >= 0 && !(kind == dialogKind && var != 2);
 }
 
+/* A modal dialog, an alert, a floating window (its class): kept in front
+ * of the window behind it by a rootless host. */
+static bool kept_in_front(gaddr w);
+
 /* Snapshot flags for the host. */
 uint8_t wm_window_flags(gaddr w)
 {
     int var = varcode(w);
     if (!native_frame(var))
-        return placed_window(w, var) ? MACHINE_WINDOW_PLACED : 0;
+        return (placed_window(w, var) ? MACHINE_WINDOW_PLACED : 0) | (kept_in_front(w) ? MACHINE_WINDOW_IN_FRONT : 0);
     uint8_t f = MACHINE_WINDOW_NATIVE;
+    if (kept_in_front(w))
+        f |= MACHINE_WINDOW_IN_FRONT;
     if (WindowRecord_goAwayFlag(w))
         f |= MACHINE_WINDOW_CLOSE;
     if (has_zoom(var))
@@ -1316,7 +1322,7 @@ static void draw_frame_covered(gaddr w, const hrgn *area, bool unseen_only)
 {
     hrgn part;
     hrgn_init(&part);
-    if (wmhold_back_frame_area(w, area, unseen_only, &part) && wmhold_back_begin(w, &part)) {
+    if (wmhold_back_frame_area(w, area, unseen_only, &part) && wmhold_back_frame_begin(w, &part)) {
         draw_frame(w, &part);
         wmhold_back_end();
     }
@@ -1375,6 +1381,89 @@ static bool port_on_screen(gaddr w)
     return mem_strip(base) == mem_strip(rd32(LM_ScrnBase));
 }
 
+/* Erase w's content within area (global), as PaintOne does. */
+static void erase_content(gaddr w, const hrgn *area)
+{
+    if (!rd16(LM_PaintWhite) || !port_on_screen(w) || carbonwm_paint_content(w, area))
+        return;
+    hrgn cont;
+    hrgn_init(&cont);
+    hrgn_copy(&cont, area);
+    gaddr saved = qd_port();
+    tb_SetPort(w);
+    int dh, dv;
+    port_offset(w, &dh, &dv);
+    hrgn_offset(&cont, dh, dv);
+    uint8_t bk[8];
+    qd_port_pattern(w, 1, bk);
+    /* Erased in the window's content colour, as PaintOne did
+     * (through the Window Manager's port, white but for the
+     * colour): its colour table's (Shanghai II sets a lavender
+     * one and leaves its board's background to the erasing), or
+     * white, whatever background colour and pattern the program
+     * last left in the window's own port (Lobster's green, its
+     * board's labels drawn on white after each update).  A
+     * content colour the program set for the window
+     * (SetWindowContentColor, a theme background) is its
+     * port's background, kept as it is. */
+    gaddr rgb = mm_scratch_ptr(12, false), saved_bk = rgb + 6;
+    bool own = !has_content_color(w);
+    int32_t saved_old = 0;
+    if (own) {
+        bool colors = own_content_color(w, rgb);
+        if (qd_port_is_color(w)) {
+            if (!colors)
+                memset(gptr(rgb), 0xFF, 6);
+            tb_GetBackColor(saved_bk);
+            tb_RGBBackColor(rgb);
+        } else {
+            saved_old = GrafPort_bkColor(w);
+            if (colors)
+                tb_RGBBackColor(rgb);
+            else
+                GrafPort_set_bkColor(w, 30); /* whiteColor */
+        }
+        memcpy(bk, qd_pat_white, 8);
+    }
+    /* The Window Manager erases what was uncovered whatever
+     * clip the program has left set, which may leave some of
+     * its window out; only the visRgn limits it. */
+    hrgn clip, open;
+    hrgn_init(&clip);
+    hrgn_init(&open);
+    rgn_read(GrafPort_clipRgn(w), &clip);
+    hrgn_rect(&open, (qrect){ -32767, -32767, 32767, 32767 });
+    rgn_write(GrafPort_clipRgn(w), &open);
+    qd_fill_region(w, &cont, bk, patCopy);
+    if (own && qd_port_is_color(w))
+        tb_RGBBackColor(saved_bk);
+    else if (own)
+        GrafPort_set_bkColor(w, saved_old);
+    tb_DisposePtr(rgb);
+    rgn_write(GrafPort_clipRgn(w), &clip);
+    hrgn_free(&clip);
+    hrgn_free(&open);
+    tb_SetPort(saved);
+    hrgn_free(&cont);
+}
+
+/* Rootless: the part of w's content within area (global) that windows in
+ * front cover and it never had erased too, into what it keeps (wm_hold.c),
+ * as Quartz fills a window's backing: a window shown behind another (Greg's
+ * Browser's, behind its About box at launch) is erased there in its own
+ * colour, not left white where its program draws nothing. */
+static void erase_content_covered(gaddr w, const hrgn *area)
+{
+    hrgn part;
+    hrgn_init(&part);
+    if (rd16(LM_PaintWhite) && port_on_screen(w) && wmhold_back_content_area(w, area, &part) &&
+        wmhold_back_begin(w, &part)) {
+        erase_content(w, &part);
+        wmhold_back_end();
+    }
+    hrgn_free(&part);
+}
+
 static void repaint(const hrgn *clobbered)
 {
     calc_all_vis();
@@ -1388,8 +1477,10 @@ static void repaint(const hrgn *clobbered)
         if (!wvisible(w))
             continue;
         rgn_read(WindowRecord_strucRgn(w), &tmp);
-        if (!hrgn_empty(&covered))
+        if (!hrgn_empty(&covered)) {
             draw_frame_covered(w, clobbered, true);
+            erase_content_covered(w, clobbered);
+        }
         hrgn_op(&area, clobbered, &tmp, RGN_SECT);
         hrgn_op(&area, &area, &covered, RGN_DIFF);
         hrgn_op(&area, &area, &gray, RGN_SECT);
@@ -1418,63 +1509,8 @@ static void repaint(const hrgn *clobbered)
              * is left to its update.  MacCheck's and 3D Molecules' were,
              * and erasing it in screen coordinates went past their buffers
              * into the heap. */
-            if (!hrgn_empty(&cont) && rd16(LM_PaintWhite) && port_on_screen(w) && !carbonwm_paint_content(w, &cont)) {
-                gaddr saved = qd_port();
-                tb_SetPort(w);
-                int dh, dv;
-                port_offset(w, &dh, &dv);
-                hrgn_offset(&cont, dh, dv);
-                uint8_t bk[8];
-                qd_port_pattern(w, 1, bk);
-                /* Erased in the window's content colour, as PaintOne did
-                 * (through the Window Manager's port, white but for the
-                 * colour): its colour table's (Shanghai II sets a lavender
-                 * one and leaves its board's background to the erasing), or
-                 * white, whatever background colour and pattern the program
-                 * last left in the window's own port (Lobster's green, its
-                 * board's labels drawn on white after each update).  A
-                 * content colour the program set for the window
-                 * (SetWindowContentColor, a theme background) is its
-                 * port's background, kept as it is. */
-                gaddr rgb = mm_scratch_ptr(12, false), saved_bk = rgb + 6;
-                bool own = !has_content_color(w);
-                int32_t saved_old = 0;
-                if (own) {
-                    bool colors = own_content_color(w, rgb);
-                    if (qd_port_is_color(w)) {
-                        if (!colors)
-                            memset(gptr(rgb), 0xFF, 6);
-                        tb_GetBackColor(saved_bk);
-                        tb_RGBBackColor(rgb);
-                    } else {
-                        saved_old = GrafPort_bkColor(w);
-                        if (colors)
-                            tb_RGBBackColor(rgb);
-                        else
-                            GrafPort_set_bkColor(w, 30); /* whiteColor */
-                    }
-                    memcpy(bk, qd_pat_white, 8);
-                }
-                /* The Window Manager erases what was uncovered whatever
-                 * clip the program has left set, which may leave some of
-                 * its window out; only the visRgn limits it. */
-                hrgn clip, open;
-                hrgn_init(&clip);
-                hrgn_init(&open);
-                rgn_read(GrafPort_clipRgn(w), &clip);
-                hrgn_rect(&open, (qrect){ -32767, -32767, 32767, 32767 });
-                rgn_write(GrafPort_clipRgn(w), &open);
-                qd_fill_region(w, &cont, bk, patCopy);
-                if (own && qd_port_is_color(w))
-                    tb_RGBBackColor(saved_bk);
-                else if (own)
-                    GrafPort_set_bkColor(w, saved_old);
-                tb_DisposePtr(rgb);
-                rgn_write(GrafPort_clipRgn(w), &clip);
-                hrgn_free(&clip);
-                hrgn_free(&open);
-                tb_SetPort(saved);
-            }
+            if (!hrgn_empty(&cont))
+                erase_content(w, &cont);
             hrgn_free(&cont);
             draw_frame(w, &area);
         }
@@ -3440,17 +3476,12 @@ gaddr tb_FrontNonFloatingWindow(void)
 
 int8_t tb_IsValidWindowPtr(gaddr w) { return w && is_window(w); }
 
-int16_t tb_GetWindowClass(gaddr w, gaddr outClass)
+static uint32_t class_of(gaddr w)
 {
-    if (!is_window(w))
-        return errInvalidWindowPtr;
     int var = varcode(w), def = our_wdef(w);
     uint32_t cls = carbonwm_class(w);
-    if (cls) {
-        if (outClass)
-            wr32(outClass, cls);
-        return noErr;
-    }
+    if (cls)
+        return cls;
     cls = kDocumentWindowClass;
     if (def == 124)
         cls = kFloatingWindowClass;
@@ -3460,8 +3491,31 @@ int16_t tb_GetWindowClass(gaddr w, gaddr outClass)
         cls = kPlainWindowClass;
     else if (def == 0 && var == 5)
         cls = kMovableModalWindowClass;
+    return cls;
+}
+
+static bool kept_in_front(gaddr w)
+{
+    switch (class_of(w)) {
+    case kAlertWindowClass:
+    case kMovableAlertWindowClass:
+    case kModalWindowClass:
+    case kMovableModalWindowClass:
+    case kFloatingWindowClass:
+    case kUtilityWindowClass:
+    case kToolbarWindowClass:
+    case kSheetWindowClass:
+    case kSheetAlertWindowClass: return true;
+    default: return false;
+    }
+}
+
+int16_t tb_GetWindowClass(gaddr w, gaddr outClass)
+{
+    if (!is_window(w))
+        return errInvalidWindowPtr;
     if (outClass)
-        wr32(outClass, cls);
+        wr32(outClass, class_of(w));
     return noErr;
 }
 
