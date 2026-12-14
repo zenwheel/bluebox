@@ -243,8 +243,9 @@ static void ppc_ExitToShell(ppc_cpu *c)
     stdclib_terminate();
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
-    cpu_halt(g_cpu, "ExitToShell");
-    ppc_halt(c, "ExitToShell");
+    const char *why = shutdown_exit_reason();
+    cpu_halt(g_cpu, "%s", why);
+    ppc_halt(c, "%s", why);
 }
 
 static void ppc_Debugger(ppc_cpu *c) { debugger_ppc(c, "Debugger", DEBUGGER_ARG_NONE); }

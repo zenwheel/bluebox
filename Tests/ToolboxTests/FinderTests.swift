@@ -684,28 +684,75 @@ extension BlueBox {
         }
 
         /// Mac OS 8's Finder sends its Quit All Applications to the system
-        /// process with AESend, as System 7's posted it: the other runs are
-        /// asked to quit, then the Finder.
-        @Test func quitAllSentToTheSystemProcess() {
+        /// process with AESend, a reply queued and a return ID of its own
+        /// ('shut' or 'rest', a long): once the other runs have quit, the
+        /// answer comes back with that return ID and no error, and the Finder
+        /// then shuts down by itself. (Sent a Quit instead, it tore down
+        /// while its desktop rebuild was still walking a CD.)
+        @Test func quitAllSentToTheSystemProcessIsAnswered() {
             launchTestApp(sizeFlags: 0x0040) // takes high-level events
+            guestStack()
             let runs = testTempRoot.path + "/" + "bbr-" + UUID().uuidString.prefix(8).lowercased()
             aem_set_socket_folder(runs)
             defer { aem_set_socket_folder(nil); try? FileManager.default.removeItem(atPath: runs) }
             g_is_finder = true
             defer { g_is_finder = false }
-            let target = tb_NewPtr(8, false, true), evt = tb_NewPtr(8, false, true)
+            func code(_ s: String) -> Int32 { Int32(bitPattern: fourCC(s)) }
+            let target = tb_NewPtr(8, false, true), evt = tb_NewPtr(8, false, true), reply = tb_NewPtr(8, false, true)
             let system = psn(0, 1)
-            #expect(tb_AECreateDesc(Int32(bitPattern: fourCC("psn ")), system, 8, target) == 0)
-            #expect(tb_AECreateAppleEvent(Int32(bitPattern: fourCC("aevt")), Int32(bitPattern: fourCC("quia")),
-                                          target, -1, 0, evt) == 0)
-            #expect(tb_AESend(evt, 0, 1 /* kAENoReply */, 0, -1, 0, 0) == 0)
+            #expect(tb_AECreateDesc(code("psn "), system, 8, target) == 0)
+            #expect(tb_AECreateAppleEvent(code("aevt"), code("quia"), target, -1, 0, evt) == 0)
+            let shut = tb_NewPtr(4, false, true)
+            wr32(shut, fourCC("shut"))
+            #expect(tb_AEPutAttributePtr(evt, code("rtid"), code("long"), shut, 4) == 0)
+            #expect(tb_AESend(evt, reply, 2 /* kAEQueueReply */, 0, -1, 0, 0) == 0)
+            var rtid: UInt32 = 0, errn: Int32 = -1
+            let answer = pascalProc([4, 4, 4]) { a in
+                let out = tb_NewPtr(4, false, true)
+                if tb_AEGetAttributePtr(a[0], code("rtid"), code("long"), 0, out, 4, 0) == 0 { rtid = rd32(out) }
+                if tb_AEGetParamPtr(a[0], code("errn"), code("long"), 0, out, 4, 0) == 0 {
+                    errn = Int32(bitPattern: rd32(out))
+                }
+                return 0
+            }
+            _ = tb_AEInstallEventHandler(code("aevt"), code("ansr"), answer, 0, 0)
             let e = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
             var got = false
-            for _ in 0..<100 where !got {
+            for _ in 0..<150 where !got {
+                got = tb_GetNextEvent(0x0400, e) != 0
+                if !got { usleep(20_000) }
+            }
+            #expect(got && rd32(e + UInt32(EventRecord_where_off)) == fourCC("ansr"))
+            if got { _ = tb_AEProcessAppleEvent(e) }
+            #expect(rtid == fourCC("shut") && errn == 0)
+        }
+
+        /// System 7's Finder posts it with PostHighLevelEvent, the refCon
+        /// saying which ('shut' or 'rest'): it is sent a Quit, and its run
+        /// ends saying the Finder shut the Mac down.
+        @Test func quitAllPostedBySystem7sFinder() {
+            launchTestApp(sizeFlags: 0x0040)
+            let runs = testTempRoot.path + "/" + "bbr-" + UUID().uuidString.prefix(8).lowercased()
+            aem_set_socket_folder(runs)
+            defer { aem_set_socket_folder(nil); try? FileManager.default.removeItem(atPath: runs) }
+            g_is_finder = true
+            defer { g_is_finder = false; _ = shutdown_exit_reason() }
+            let evt = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true), receiver = tb_NewPtr(8, false, true)
+            wr16(evt, 23)
+            wr32(evt + 2, fourCC("aevt"))
+            wr32(evt + UInt32(EventRecord_where_off), fourCC("quia"))
+            wr32(receiver, 0)
+            wr32(receiver + 4, 1) // the system process
+            #expect(tb_PostHighLevelEvent(evt, receiver, Int32(bitPattern: fourCC("shut")), 0, 0, 0x8000 /* receiverIDisPSN */) == 0)
+            let e = tb_NewPtr(Int32(EventRecord_SIZEOF), false, true)
+            var got = false
+            for _ in 0..<150 where !got {
                 got = tb_GetNextEvent(0x0400, e) != 0
                 if !got { usleep(20_000) }
             }
             #expect(got && rd32(e + UInt32(EventRecord_where_off)) == fourCC("quit"))
+            #expect(String(cString: shutdown_exit_reason()) == "ExitToShell (the Finder shut the Mac down)")
+            #expect(String(cString: shutdown_exit_reason()) == "ExitToShell") // said once
         }
 
         /// A Finder's run gets the System Folder a Mac had: the Finder in it

@@ -4116,6 +4116,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/serial.c", "polling", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/serial.c", "ports", 34592, 285, 0x40b89a5fb98da6b7 },
     { "Toolbox/serial.c", "specs", 512, 0, 0x59d94649bfd3972e },
+    { "Toolbox/shutdown.c", "finder_asked", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/shutdown.c", "nprocs", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/shutdown.c", "procs", 256, 286, 0x06ef0a632436b86a },
     { "Toolbox/slots.c", "build.im", 2052, 0, 0x524379ef513776e2 },
@@ -4409,7 +4410,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2143;
+const unsigned hb_nstatics = 2144;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

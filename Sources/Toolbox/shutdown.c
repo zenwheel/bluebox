@@ -77,3 +77,27 @@ static void shut_down(bool restart)
 
 void tb_ShutDwnPower(void) { shut_down(false); }
 void tb_ShutDwnStart(void) { shut_down(true); }
+
+/* System 7's Finder: its Restart and Shut Down post Quit All Applications
+ * to the system process with 'rest' or 'shut' as the refCon, and the
+ * Process Manager quit every application, then the Finder, then restarted
+ * or powered off.  Here the Finder's run is told to quit (aem.c); when it
+ * ends, it ends as that Restart or Shut Down: a restart starts it again.
+ * (Mac OS 8's and 9's Finders are answered instead, and call ShutDwnStart
+ * or ShutDwnPower themselves.)  Set from the host's thread that waits for
+ * the other runs. */
+static uint32_t finder_asked;
+
+void shutdown_finder_asked(uint32_t kind) { __atomic_store_n(&finder_asked, kind, __ATOMIC_RELEASE); }
+
+/* At ExitToShell or main's return: the reason the run ends with. */
+const char *shutdown_exit_reason(void)
+{
+    uint32_t kind = __atomic_exchange_n(&finder_asked, 0, __ATOMIC_ACQ_REL);
+    if (kind == 0x72657374) /* 'rest' */
+        return process_restart_finders() ? "ExitToShell (the Finder restarted the Mac; the Finder starts again)"
+                                         : "ExitToShell (the Finder restarted the Mac)";
+    if (kind == 0x73687574) /* 'shut' */
+        return "ExitToShell (the Finder shut the Mac down)";
+    return "ExitToShell";
+}

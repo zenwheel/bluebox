@@ -291,7 +291,7 @@ static void raw_ExitToShell(cpu68k *c, uint16_t tw)
     spool_drain(); /* Background Printing's jobs printed as the program goes */
     rm_update_all();
     fm_flush_disks(); /* a program's disks written back through their drivers */
-    cpu_halt(c, "ExitToShell");
+    cpu_halt(c, "%s", shutdown_exit_reason());
 }
 
 /* _Chain ($A9F3, System 6): Launch under another name; the program that

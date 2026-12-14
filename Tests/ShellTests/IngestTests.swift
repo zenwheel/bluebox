@@ -108,3 +108,26 @@ func binHex(name: String, type: String, creator: String, data: [UInt8], rsrc: [U
         #expect(!appledouble_has_native(path))
     }
 }
+
+/// What the library lists as programs: a file with an application's or the
+/// Finder's type and no code (a volume's old Desktop file is 'FNDR'/'ERIK')
+/// is not one, and a Finder with code is.
+@Suite struct ProgramsWithCode {
+    func file(_ type: String, _ creator: String, code: Bool = false, ppc: Bool = false) -> IngestedFile {
+        IngestedFile(path: "/x", type: fourCCValue(type), creator: fourCCValue(creator), dataSize: 0, rsrcSize: 0,
+                     hasCODE: code, hasCfrg: ppc)
+    }
+
+    @Test func theDesktopFileIsNotAProgram() {
+        let desktop = file("FNDR", "ERIK")
+        #expect(!desktop.runsAlone && !desktop.isFinder && !desktop.isLaunchable)
+        #expect(!file("APPL", "kajr").runsAlone)
+    }
+
+    @Test func finderAndProgramsWithCodeAre() {
+        #expect(file("FNDR", "MACS", code: true).isFinder && file("FNDR", "MACS", code: true).runsAlone)
+        #expect(file("FNDR", "MACS", ppc: true).isLaunchable)
+        #expect(file("APPL", "ttxt", code: true).runsAlone)
+        #expect(file("cdev", "xxxx").runsAlone) // run in the Control Panel's host
+    }
+}

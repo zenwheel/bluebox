@@ -271,13 +271,64 @@ void machine_send_flat_apple_event(const uint8_t *event, uint32_t len, machine_a
     aem_queue_flat(event, len, reply, ctx);
 }
 
-/* The Process Manager's answer to Quit All Applications from a program,
- * once the others have quit: an 'ansr' with no error, which the program
- * waits for. */
-static void queue_quit_all_answer(void)
+static uint32_t pad(uint32_t n);
+static gaddr desc_handle(gaddr desc);
+static uint32_t find_entry(gaddr h, uint32_t key, bool attrs);
+
+/* A return ID: an event's keyReturnIDAttr as it was put, its type and up
+ * to four bytes (Mac OS 8's Finder puts a long, 'shut' or 'rest'). */
+typedef struct {
+    uint32_t type, len;
+    uint8_t data[4];
+} return_id;
+
+static return_id event_return_id(gaddr evt)
+{
+    return_id r = { T("shor"), 2, { 0 } };
+    gaddr h = desc_handle(evt);
+    uint32_t off = h ? find_entry(h, T("rtid"), true) : 0;
+    if (off) {
+        gaddr p = rd32(h) + off;
+        uint32_t n = rd32(p + 8);
+        if (n <= sizeof r.data) {
+            r.type = rd32(p + 4);
+            r.len = n;
+            gget(r.data, p + 12, n);
+        }
+    }
+    return r;
+}
+
+/* The Process Manager's answer to Quit All Applications, once the others
+ * have quit: an 'ansr' with no error and the event's own return ID, which
+ * the sender waits for (its kAEQueueReply).  Mac OS 8's and 9's Finders
+ * send it at Shut Down and Restart with the return ID 'shut' or 'rest',
+ * and on that answer call ShutDwnPower or ShutDwnStart themselves. */
+static void queue_quit_all_answer(return_id rtid)
 {
     uint32_t len;
     uint8_t *flat = aem_build_flat(T("aevt"), T("ansr"), NULL, 0, NULL, false, &len);
+    /* Its return ID (aem_build_flat's, a short 0, the fifth attribute and
+     * the last but one) replaced by the event's: the attributes after it
+     * moved along. */
+    uint32_t off = 12;
+    for (uint32_t i = 0, na = rd32be(flat + 4); i < na && off + 12 <= len; i++) {
+        uint32_t n = rd32be(flat + off + 8);
+        if (rd32be(flat + off) == T("rtid"))
+            break;
+        off += 12 + pad(n);
+    }
+    uint32_t old = 12 + pad(rd32be(flat + off + 8)), now = 12 + pad(rtid.len);
+    uint8_t *out = bb_calloc(1, len - old + now, BB_BYTES);
+    memcpy(out, flat, off);
+    put32(out + off, T("rtid"));
+    put32(out + off + 4, rtid.type);
+    put32(out + off + 8, rtid.len);
+    memcpy(out + off + 12, rtid.data, rtid.len);
+    memcpy(out + off + now, flat + off + old, len - off - old);
+    bb_free(flat);
+    flat = out;
+    len = len - old + now;
     uint32_t cap = len;
     uint8_t err[2] = { 0, 0 };
     host_entry(&flat, &len, &cap, T("errn"), T("shor"), err, 2);
@@ -288,20 +339,40 @@ static void queue_quit_all_answer(void)
 
 /* The Finder's Quit All: the other runs asked to quit and waited for on
  * a thread of its own (the Finder goes on meanwhile, as it waited for
- * the Process Manager), then the Finder told to quit. */
+ * the Process Manager), then the Finder answered.  Mac OS 8's and 9's
+ * Finders, which send it as an Apple event, then shut down or restart
+ * themselves; sending them Quit instead tore down their windows and the
+ * folders they were still reading (a disk's first desktop rebuild),
+ * whose tasks then ran on freed objects (8.1's Shut Down with its CD
+ * mounted).  System 7's, which posts it as a high-level event (no
+ * return ID: rtid NULL), is told to quit, as before. */
 static void *quit_all_thread(void *arg)
 {
-    (void)arg;
-    if (machine_quit_other_runs(60000))
-        machine_send_quit();
+    return_id *rtid = arg;
+    if (machine_quit_other_runs(60000)) {
+        if (rtid)
+            queue_quit_all_answer(*rtid);
+        else
+            machine_send_quit();
+    } else {
+        shutdown_finder_asked(0); /* cancelled: the Finder goes on */
+    }
+    bb_free(rtid);
     return NULL;
 }
 
-static void quit_all_then_finder(void)
+static void quit_all_then_finder(const return_id *rtid)
 {
     pthread_t t;
-    if (pthread_create(&t, NULL, quit_all_thread, NULL) == 0)
+    return_id *arg = NULL;
+    if (rtid) {
+        arg = bb_malloc(sizeof *arg, BB_BYTES);
+        *arg = *rtid;
+    }
+    if (pthread_create(&t, NULL, quit_all_thread, arg) == 0)
         pthread_detach(t);
+    else
+        bb_free(arg);
 }
 
 /* A raw high-level event between processes: a header, then the message.
@@ -2815,10 +2886,11 @@ int16_t tb_AESend(gaddr evt, gaddr reply, int32_t send_mode, int16_t priority, i
             LOGF(LOG_TRAPS, "  AESend %08X %08X to the system process\n", attr_long(evt, T("evcl")),
                  attr_long(evt, T("evid")));
             if (attr_long(evt, T("evcl")) == T("aevt") && attr_long(evt, T("evid")) == T("quia")) {
+                return_id rtid = event_return_id(evt);
                 if (g_is_finder)
-                    quit_all_then_finder();
+                    quit_all_then_finder(&rtid);
                 else
-                    queue_quit_all_answer();
+                    queue_quit_all_answer(rtid);
             }
             return noErr;
         }
@@ -3422,10 +3494,14 @@ int16_t tb_PostHighLevelEvent(gaddr evt, gaddr receiver_id, int32_t refcon, gadd
      * the user's own programs. */
     if (atype == T("psn ") && a0 == 0 && a1 == 1) {
         if (e.cls == T("aevt") && e.id == T("quia")) {
-            if (g_is_finder)
-                quit_all_then_finder();
+            LOGF(LOG_TRAPS, "  PostHighLevelEvent quia to the system process, refcon %08X\n", e.refcon);
+            return_id none = { T("shor"), 2, { 0 } };
+            if (g_is_finder) {
+                shutdown_finder_asked(e.refcon == T("rest") || e.refcon == T("shut") ? e.refcon : 0);
+                quit_all_then_finder(NULL);
+            }
             else
-                queue_quit_all_answer();
+                queue_quit_all_answer(none);
         }
         return noErr;
     }

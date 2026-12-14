@@ -22,7 +22,9 @@ struct IngestedFile {
 
     var isApplication: Bool { type == fourCCValue("APPL") }
     /// The Finder (type 'FNDR'), which runs as the system's Finder process.
-    var isFinder: Bool { type == fourCCValue("FNDR") }
+    /// Only one with code: a volume's old Desktop file ('FNDR'/'ERIK', a
+    /// System 6 disk's or an install floppy's) has the type and no code.
+    var isFinder: Bool { type == fourCCValue("FNDR") && (hasCODE || hasCfrg) }
     /// What `bluebox run` can start: an application or the Finder.
     var isLaunchable: Bool { isApplication || isFinder }
     /// What runs as a program of its own when opened, as the Finder opened
@@ -30,7 +32,12 @@ struct IngestedFile {
     /// Control Panel's host, an 'APPC' application), a background-only
     /// application ('appe') or a desk accessory file ('dfil', in the desk
     /// accessory host).
-    var runsAlone: Bool { runsAloneTypes.contains(type) }
+    /// An application or the Finder without code is none: a file of data
+    /// that only has the type, which would stop at once.
+    var runsAlone: Bool {
+        guard runsAloneTypes.contains(type) else { return false }
+        return type == fourCCValue("APPL") || type == fourCCValue("FNDR") ? hasCODE || hasCfrg : true
+    }
     /// A Kaleidoscope scheme ('Colr'/'Acid') or a Mac OS 8.5 theme file ('thme', or Apple's own
     /// 'tthm': Apple platinum, whose look Blue Box draws).
     var isTheme: Bool {
@@ -705,6 +712,7 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
     var vol: UnsafeMutablePointer<UInt8>?
     var vlen = 0
     var owned = false
+    var format = "a raw volume"
     let fd = diskimage_is_ndif(path) ? -1 : open(path, O_RDONLY)
     if fd >= 0 {
         var st = stat()
@@ -726,13 +734,24 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         var f = mac_file()
         guard appledouble_read(path, &f, &err, err.count) else { throw IngestError.unreadable(path) }
         defer { mac_file_free(&f) }
+        switch diskimage_detect(&f) {
+        case DISK_NDIF: format = "a Disk Copy 6 (NDIF) image"
+        case DISK_DC42: format = "a Disk Copy 4.2 image"
+        default: break
+        }
         guard diskimage_decode(&f, &vol, &vlen, &err, err.count) else {
             throw IngestError.diskImage(path, cError(err))
         }
         owned = true
     }
     defer { if owned { bb_free(vol) } }
-    guard let v = hfs_open(vol, vlen, &err, err.count) else { throw IngestError.diskImage(path, cError(err)) }
+    // What was read, with what it held: a report then says which kind of
+    // image a volume didn't come out of, and whether there was anything.
+    guard let v = hfs_open(vol, vlen, &err, err.count) else {
+        let empty = vlen >= 1536 && UnsafeBufferPointer(start: vol, count: 1536).allSatisfy { $0 == 0 }
+        throw IngestError.diskImage(path, "\(cError(err)) (\(format) of \(vlen / 1024)K, type '\(classicTypeCreator(path))'"
+                                        + (empty ? ", its first sectors empty)" : ")"))
+    }
     defer { hfs_close(v) }
     let volName = macRoman(Array(UnsafeBufferPointer(start: hfs_volume_name(v) + 1,
                                                      count: Int(hfs_volume_name(v)[0]))))
@@ -762,6 +781,16 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
     guard ok else { throw IngestError.diskImage(path, cError(err)) }
     keepFloppy(path, in: root)
     return root
+}
+
+/// A file's type and creator as 'TYPE'/'CRTR', for messages.
+private func classicTypeCreator(_ path: String) -> String {
+    var f = mac_file_summary()
+    guard appledouble_read_summary(path, FileManager.default.fileExists(atPath: sidecarPath(path)), &f) else { return "?" }
+    defer { mac_file_summary_free(&f) }
+    let fi = withUnsafeBytes(of: f.finder_info) { Array($0) }
+    func cc(_ at: Int) -> String { fourCCString(fi[at..<at + 4].reduce(0) { $0 << 8 | UInt32($1) }) }
+    return "\(cc(0))'/'\(cc(4))"
 }
 
 /// A floppy disk's image (a sector dump of 400K, 720K, 800K or 1440K, or

@@ -779,6 +779,8 @@ void sm_note_kchr_cache(void); /* ExpandMem's emKeyCache: the keyboard layout's 
 void finder_reset(void); /* the Finder's Process Manager calls (finder.c) */
 void finder_ppc_reset(void); /* the PowerPC Finders' own imports (finder_ppc.c) */
 void shutdown_reset(void); /* the Shutdown Manager's procedures (shutdown.c) */
+void shutdown_finder_asked(uint32_t kind); /* System 7's Finder: 'shut', 'rest' or 0 (shutdown.c) */
+const char *shutdown_exit_reason(void); /* ExitToShell's halt reason (shutdown.c) */
 int finder_apple_menu_items(void); /* the items the Finder last gave the Apple menu */
 /* Whether the system has an icon of its own for a type (creator 'macs'). */
 bool iconservices_knows_type(uint32_t type);

@@ -1386,8 +1386,12 @@ alert sound and a notice, whether or not the Alarm Clock is open.
 
 ### Apple's Finder and programs side by side
 
-Apple's own Finder runs from your own copy (System 7.1's, or Mac OS 8.0's,
-8.1's or 9.1's PowerPC one) as the desktop of a whole-screen run:
+Apple's own Finder runs from your own copy (System 7.1's, Mac OS 7.6's and
+7.6.1's (Finder 7.5.6), or Mac OS 8.0's, 8.1's or 9.1's PowerPC one) as the
+desktop of a whole-screen run. Mac OS 7.6.1's CD has a System Folder with
+its Finder; on Mac OS 7.6's own disks the Finder is inside the Installer's
+Tome, and its Disk Tools floppies' Finders (7.1.1 and 7.5.6) run, as does
+System 7.5's Disk Tools Finder:
 
 ```sh
 bluebox run "/path/to/System Folder/Finder"
@@ -1406,7 +1410,9 @@ It opens folders, copies, renames, trashes and launches programs as runs of
 their own; in Mac OS 8's and 9's, icons dragged on the desktop move, and
 dropped on the Trash or a disk they go there. Folder windows keep their places and views, and those open at
 Shut Down open again next time (kept in Blue Box's catalog beside
-Macintosh HD, as the Finder writes them). A Finder's run puts a link to the
+Macintosh HD, as the Finder writes them). Special's Shut Down ends the
+run quietly once the other programs have quit, and Restart starts the
+Finder again as a new run, in every one of these Finders. A Finder's run puts a link to the
 Finder in Blue Box's System Folder, and stand-ins for the extensions Mac OS
 8's Finder checks for at Shut Down (Appearance Extension, Text Encoding
 Converter) and the System file, which Blue Box has built in (the empty
