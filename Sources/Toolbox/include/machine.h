@@ -440,9 +440,14 @@ void machine_drop_native_frames(void);
  * shows each window apart leaves it out until some of it shows.  IN_FRONT:
  * a modal dialog, alert, movable modal, floating or utility window (its
  * window class): a rootless host keeps it in front of the window behind
- * it (GTK: transient for it), where the desktop orders the windows. */
+ * it (GTK: transient for it), where the desktop orders the windows.
+ * MODAL: of those, a modal dialog, alert, movable modal or sheet, which
+ * the program is modal on: a desktop that focuses new windows itself
+ * (Wayland's) is to give it the focus its window behind would take (GTK:
+ * a modal hint). */
 enum { MACHINE_WINDOW_NATIVE = 1, MACHINE_WINDOW_CLOSE = 2, MACHINE_WINDOW_ZOOM = 4, MACHINE_WINDOW_GROW = 8,
-       MACHINE_WINDOW_PLACED = 16, MACHINE_WINDOW_COVERED = 32, MACHINE_WINDOW_IN_FRONT = 64 };
+       MACHINE_WINDOW_PLACED = 16, MACHINE_WINDOW_COVERED = 32, MACHINE_WINDOW_IN_FRONT = 64,
+       MACHINE_WINDOW_MODAL = 128 };
 
 typedef struct {
     uint32_t id;                 /* stable for the window's lifetime */

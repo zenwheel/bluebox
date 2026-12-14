@@ -55,6 +55,10 @@ typedef struct {
      * it wants it (machine_rootless_whole_screen), with why: the shell
      * makes that its display setting, as on macOS.  May be NULL. */
     void (*whole_chosen)(const char *why);
+    /* Called whenever, rootless, the whole screen opens, for any reason
+     * (wanted, windows that belong together, from the start): the shell
+     * records it for a snapshot.  May be NULL. */
+    void (*whole_shown)(void);
 } gtkhost_options;
 
 /* The host's monitors (GDK's, in their order), up to max, as x, y, width,

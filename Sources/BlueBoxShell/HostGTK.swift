@@ -74,6 +74,11 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, whole: Bool = fals
             gtkWholeScreenChosen = nil // once a run
         }
     }
+    // However it went to the whole screen (wanted, windows that belong
+    // together, from the start), a snapshot from now on says so.
+    options.whole_shown = {
+        if hibernateContext?.display == "rootless" { hibernateContext?.display = "whole" }
+    }
     options.fullscreen = hostFullScreen
     // The shell's requests and the host's own (suspend, hibernate, front).
     MainActor.assumeIsolated { GTKRunControl.shared.start() }

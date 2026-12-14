@@ -211,6 +211,43 @@ static void block_reset(hs_music *m, int b)
     }
 }
 
+/* libinstpatch (FluidSynth's DLS loader), set up by FluidSynth's first
+ * synthesizer, installs an enum property whose default is not in its enum;
+ * GLib 2.86 and later say so in four GLib-GObject criticals on every run
+ * (Ubuntu 26.04), about a property nothing here uses.  They are left out
+ * while that synthesizer is made, through GLib's own log handlers, found
+ * in the process (GTK's GLib, which libinstpatch uses too); other GObject
+ * criticals in those milliseconds go with them. */
+typedef void (*glib_log_fn)(const char *domain, int level, const char *message, void *data);
+
+static void quiet_log(const char *domain, int level, const char *message, void *data)
+{
+    (void)domain, (void)level, (void)message, (void)data;
+}
+
+static void *process_symbol(const char *name)
+{
+    void *self = dlopen(NULL, RTLD_LAZY);
+    void *f = self ? dlsym(self, name) : NULL;
+    if (self)
+        dlclose(self);
+    return f;
+}
+
+static unsigned quiet_gobject(void)
+{
+    unsigned (*set)(const char *, int, glib_log_fn, void *) =
+        (unsigned (*)(const char *, int, glib_log_fn, void *))process_symbol("g_log_set_handler");
+    return set ? set("GLib-GObject", 1 << 3 /* G_LOG_LEVEL_CRITICAL */, quiet_log, NULL) : 0;
+}
+
+static void unquiet_gobject(unsigned id)
+{
+    void (*remove)(const char *, unsigned) = (void (*)(const char *, unsigned))process_symbol("g_log_remove_handler");
+    if (id && remove)
+        remove("GLib-GObject", id);
+}
+
 static void *load(void *arg)
 {
     hs_music *m = arg;
@@ -224,7 +261,9 @@ static void *load(void *arg)
         p_fluid_settings_setint(settings, "synth.midi-channels", BLOCKS * 16);
         p_fluid_settings_setint(settings, "synth.lock-memory", 0);
         p_fluid_settings_setnum(settings, "synth.gain", 0.5);
+        unsigned quiet = quiet_gobject();
         synth = p_new_fluid_synth(settings);
+        unquiet_gobject(quiet);
         if (!synth)
             why = "FluidSynth would not make a synthesizer";
         else if (p_fluid_synth_sfload(synth, m->soundfont, 1) == FLUID_FAILED)

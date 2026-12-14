@@ -50,7 +50,8 @@ package func shellRunNative(_ app: UnsafePointer<CChar>, _ count: Int32,
 func isNativeProgram(_ path: String) -> Bool {
     guard FileManager.default.isExecutableFile(atPath: path), let h = FileHandle(forReadingAtPath: path) else { return false }
     defer { try? h.close() }
-    let m = [UInt8](h.readData(ofLength: 4))
+    // read(upToCount:), not readData: on Linux a folder opens and its read throws.
+    let m = [UInt8]((try? h.read(upToCount: 4)) ?? Data())
     guard m.count == 4 else { return false }
     let be = UInt32(m[0]) << 24 | UInt32(m[1]) << 16 | UInt32(m[2]) << 8 | UInt32(m[3])
     return [0xCFFA_EDFE, 0xCEFA_EDFE, 0xFEED_FACF, 0xFEED_FACE, 0xCAFE_BABE, 0x7F45_4C46].contains(be)

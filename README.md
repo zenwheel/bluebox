@@ -168,7 +168,10 @@ dialog, alert or floating window stays in front of the window behind it
 on the Mac (on X11 and on Wayland, where the desktop orders the windows,
 it is that window's dialog), so an About box shown at launch can't end up
 hidden behind the program's window, and the window in front on the Mac
-is brought to the front of the desktop.
+is brought to the front of the desktop. On Wayland a modal dialog or
+alert is the window's modal dialog for the desktop too, so it has the
+keys even when the window behind it shows after it (GNOME attaches it to
+that window, centred on it, as it does its own dialogs).
 Rootless,
 document windows have the desktop's own frames (a GTK header bar with the
 window's title, its close box as the close button and its zoom box as

@@ -104,7 +104,7 @@ func libraryNames(roots: [String], types: [String], cache: String? = nil) -> [St
 func sidecarType(_ path: String) -> UInt32? {
     guard let h = FileHandle(forReadingAtPath: path) else { return nil }
     defer { try? h.close() }
-    let b = [UInt8](h.readData(ofLength: 1024))
+    let b = [UInt8]((try? h.read(upToCount: 1024)) ?? Data())
     func be(_ at: Int, _ n: Int) -> Int { b[at..<at + n].reduce(0) { $0 << 8 | Int($1) } }
     guard b.count >= 26, be(0, 4) == 0x0005_1607 else { return nil }
     for i in 0..<be(24, 2) {

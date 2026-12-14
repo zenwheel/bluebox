@@ -660,7 +660,7 @@ func isUDIF(_ path: String) -> Bool {
     defer { try? h.close() }
     guard let end = try? h.seekToEnd(), end >= 512 else { return false }
     try? h.seek(toOffset: end - 512)
-    return h.readData(ofLength: 4) == Data("koly".utf8)
+    return (try? h.read(upToCount: 4)) == Data("koly".utf8)
 }
 
 /// Convert a UDIF image to a raw one (hdiutil on macOS, dmg2img elsewhere).
@@ -774,7 +774,7 @@ func keepFloppy(_ path: String, in root: String) {
           let n = (a[.size] as? NSNumber)?.intValue else { return }
     var floppy = sizes.contains(n)
     if !floppy, n > 84, let h = FileHandle(forReadingAtPath: path) {
-        let head = h.readData(ofLength: 84)
+        let head = (try? h.read(upToCount: 84)) ?? Data()
         try? h.close()
         if head.count == 84, head[82] == 1, head[83] == 0 { // Disk Copy 4.2's 0x0100
             let be32 = { (o: Int) in head[o..<o + 4].reduce(0) { $0 << 8 | Int($1) } }

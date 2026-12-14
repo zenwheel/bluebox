@@ -117,7 +117,16 @@ final class HostLoopQueue: @unchecked Sendable {
     }
 
     private func showSuspended() {
-        let state = hibernation
+        var state = hibernation
+        // Still stopping at its safe point (the first few milliseconds of a
+        // suspension): Hibernate is offered already, since choosing it
+        // waits for that stop anyway.  Greyed for those milliseconds, GTK's
+        // button under the pointer took no click once it was offered again
+        // (under mutter, a click on it right after Suspend did nothing).
+        if suspended && !hibernating && hibernateContext != nil && !machine_pause_parked()
+            && machine_drain_state() == Int32(MACHINE_DRAIN_GOING) {
+            state = .available
+        }
         if let why = state.reason {
             why.withCString { gtkhost_show_suspended(suspended, state.enabled, $0) }
         } else {

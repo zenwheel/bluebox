@@ -270,6 +270,7 @@ static struct {
     bool stays_rootless;                /* gtkhost_options' */
     bool whole_start;                   /* gtkhost_options' whole */
     void (*whole_chosen)(const char *why);
+    void (*whole_shown)(void);
     /* Rootless: what the program draws outside its windows (a pop-up menu). */
     GtkWidget *transient;
     mac_view transient_view;
@@ -2616,6 +2617,9 @@ static void on_held_button(GtkButton *b, gpointer data)
 static GtkWidget *with_panel(mac_view *v)
 {
     GtkWidget *overlay = gtk_overlay_new();
+    /* Grey under the view, which suspended is drawn faded over it: a white
+     * window greyed, as on macOS, not merely its black paler. */
+    gtk_widget_add_css_class(overlay, "bb-under");
     gtk_overlay_set_child(GTK_OVERLAY(overlay), v->view);
     GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(panel, "osd");
@@ -2732,35 +2736,86 @@ void gtkhost_present(const char *token)
     }
 }
 
-void gtkhost_message(const char *heading, const char *body)
+/* The host's own message (heading, detail, OK) as a window of ours, not
+ * GtkAlertDialog: that is a GtkDialog, which GTK complains of when mapped
+ * without a transient parent, and a run's stop alert often has no window
+ * left to be transient for.  done, if given, is set when it is answered. */
+static void message_ok(GtkButton *b, gpointer data)
 {
-    GtkAlertDialog *d = gtk_alert_dialog_new("%s", heading ? heading : "");
-    if (body && *body)
-        gtk_alert_dialog_set_detail(d, body);
-    gtk_alert_dialog_show(d, host_parent());
-    g_object_unref(d);
+    (void)data;
+    gtk_window_destroy(GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(b))));
 }
 
-static void stopped_answered(GObject *source, GAsyncResult *result, gpointer data)
+static gboolean message_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state,
+                            gpointer data)
 {
-    gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, NULL);
-    *(bool *)data = true;
+    (void)keycode, (void)state, (void)data;
+    if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter && keyval != GDK_KEY_Escape)
+        return false;
+    gtk_window_destroy(GTK_WINDOW(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(c))));
+    return true;
+}
+
+static void message_gone(GtkWidget *w, gpointer data)
+{
+    (void)w;
+    if (data)
+        *(bool *)data = true;
+}
+
+static void show_message(const char *heading, const char *body, bool *done)
+{
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), host.title ? host.title : "Blue Box");
+    gtk_window_set_resizable(GTK_WINDOW(win), false);
+    gtk_window_set_modal(GTK_WINDOW(win), true);
+    if (host_parent())
+        gtk_window_set_transient_for(GTK_WINDOW(win), host_parent());
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 18);
+    gtk_widget_set_margin_bottom(box, 14);
+    gtk_widget_set_margin_start(box, 18);
+    gtk_widget_set_margin_end(box, 18);
+    GtkWidget *h = gtk_label_new(heading ? heading : "");
+    gtk_widget_add_css_class(h, "heading");
+    gtk_label_set_wrap(GTK_LABEL(h), true);
+    gtk_label_set_max_width_chars(GTK_LABEL(h), 50);
+    gtk_label_set_xalign(GTK_LABEL(h), 0);
+    gtk_box_append(GTK_BOX(box), h);
+    if (body && *body) {
+        GtkWidget *d = gtk_label_new(body);
+        gtk_label_set_wrap(GTK_LABEL(d), true);
+        gtk_label_set_max_width_chars(GTK_LABEL(d), 50);
+        gtk_label_set_xalign(GTK_LABEL(d), 0);
+        gtk_box_append(GTK_BOX(box), d);
+    }
+    GtkWidget *ok = gtk_button_new_with_label("OK");
+    gtk_widget_add_css_class(ok, "suggested-action");
+    gtk_widget_set_halign(ok, GTK_ALIGN_END);
+    g_signal_connect(ok, "clicked", G_CALLBACK(message_ok), NULL);
+    gtk_box_append(GTK_BOX(box), ok);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(message_key), NULL);
+    gtk_widget_add_controller(win, keys);
+    g_signal_connect(win, "destroy", G_CALLBACK(message_gone), done);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(ok);
+}
+
+void gtkhost_message(const char *heading, const char *body)
+{
+    show_message(heading, body, NULL);
 }
 
 void gtkhost_stopped(const char *heading, const char *body)
 {
     if (!gtkhost_available())
         return;
-    GtkAlertDialog *d = gtk_alert_dialog_new("%s", heading ? heading : "");
-    if (body && *body)
-        gtk_alert_dialog_set_detail(d, body);
-    const char *const ok[] = { "OK", NULL };
-    gtk_alert_dialog_set_buttons(d, ok);
     bool done = false;
-    gtk_alert_dialog_choose(d, NULL, NULL, stopped_answered, &done);
+    show_message(heading, body, &done);
     while (!done)
         g_main_context_iteration(NULL, true);
-    g_object_unref(d);
 }
 
 bool gtkhost_display_size(int *width, int *height)
@@ -3703,7 +3758,19 @@ static void rootless_moves(mac_view *v, gint64 now)
  * program on top, and presenting another later needs an activation it
  * refuses without input, so Greg's Browser's browser window, shown just
  * after its About box, covered the box the program was modal on.  Any
- * other window is transient for none, ordered by presenting it. */
+ * other window is transient for none, ordered by presenting it.
+ * On Wayland, one the program is modal on (MACHINE_WINDOW_MODAL) is
+ * modal for the desktop too, which then gives it the focus that the
+ * window behind it takes when mapped (mutter focuses a modal transient in
+ * its parent's place; Greg's Browser's browser window kept the focus
+ * from its About box until clicked).  GNOME then attaches it to that
+ * window, as its own modal dialogs are.  It is in a window group of its
+ * own, so GTK's modal grab leaves the other windows' input to the
+ * program, which decides as a Mac's ModalDialog does.  X11 gives the
+ * front window the focus without it (the window manager weighs the
+ * windows' times), and places the dialog where the program put it. */
+static bool cannot_place_windows(void);
+
 static void keep_in_front(mac_view *v, const machine_window *list, int n, int i)
 {
     GtkWindow *parent = NULL;
@@ -3712,8 +3779,19 @@ static void keep_in_front(mac_view *v, const machine_window *list, int n, int i)
         if (p && p->win)
             parent = GTK_WINDOW(p->win);
     }
-    if (gtk_window_get_transient_for(GTK_WINDOW(v->win)) != parent)
-        gtk_window_set_transient_for(GTK_WINDOW(v->win), parent);
+    GtkWindow *win = GTK_WINDOW(v->win);
+    bool modal = parent && (list[i].flags & MACHINE_WINDOW_MODAL) && cannot_place_windows();
+    if (modal && !gtk_window_has_group(win)) {
+        GtkWindowGroup *group = gtk_window_group_new();
+        gtk_window_group_add_window(group, win);
+        g_object_unref(group);
+    }
+    if (!modal && gtk_window_get_modal(win))
+        gtk_window_set_modal(win, false);
+    if (gtk_window_get_transient_for(win) != parent)
+        gtk_window_set_transient_for(win, parent);
+    if (modal && !gtk_window_get_modal(win))
+        gtk_window_set_modal(win, true);
 }
 
 static void rootless_windows(void)
@@ -4309,6 +4387,8 @@ static void whole_open(const char *why)
     g_hash_table_insert(host.windows, GUINT_TO_POINTER(WHOLE_ID), v);
     host.front = WHOLE_ID;
     host.whole = v;
+    if (host.whole_shown)
+        host.whole_shown();
 }
 
 /* Whether the windows can't be placed, nor their moves followed: Wayland's. */
@@ -4501,6 +4581,7 @@ int gtkhost_run(const gtkhost_options *o)
     host.stays_rootless = o->stays_rootless;
     host.whole_start = o->whole;
     host.whole_chosen = o->whole_chosen;
+    host.whole_shown = o->whole_shown;
     machine_screen_size(&host.sw, &host.sh);
 
     /* The program's windows clear around their shapes; a pop-up menu's
@@ -4512,6 +4593,7 @@ int gtkhost_run(const gtkhost_options *o)
                                            "window.bb-whole { background-color: black; }"
                                            "window.bb-whole menubar { background-color: @theme_bg_color; }"
                                            ".bb-held { padding: 12px 16px; border-radius: 10px; }"
+                                           ".bb-under { background-color: #707070; }"
                                            "popover.bb-transient > contents { padding: 0; margin: 0;"
                                            " border-radius: 0; box-shadow: none; border: none; background: none; }");
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),

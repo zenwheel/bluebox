@@ -126,10 +126,13 @@ extension BlueBox {
         /// marked to be kept in front of the window behind them (the GTK
         /// host makes them transient for it, so the desktop cannot put
         /// Greg's Browser's About box behind its browser window); document
-        /// windows and windows without title bars are not.
+        /// windows and windows without title bars are not.  The dialogs are
+        /// modal too (the GTK host's modal hint on Wayland, so that mutter
+        /// gives the About box the focus); a palette is not.
         @Test func dialogsAndFloatingWindowsAreKeptInFront() {
             setUp()
             let inFront = UInt8(MACHINE_WINDOW_IN_FRONT)
+            let modalFlag = UInt8(MACHINE_WINDOW_MODAL)
             let doc = newWindow(40, 10, 500, 600, proc: 0)
             let plain = newWindow(40, 610, 100, 700, proc: 2)
             let palette = newWindow(60, 620, 300, 700, proc: 1985)
@@ -146,6 +149,10 @@ extension BlueBox {
             #expect(flags(palette, in: list).map { $0 & inFront } == inFront)
             #expect(flags(modal, in: list).map { $0 & inFront } == inFront)
             #expect(flags(movable, in: list).map { $0 & inFront } == inFront)
+            #expect(flags(modal, in: list).map { $0 & modalFlag } == modalFlag)
+            #expect(flags(movable, in: list).map { $0 & modalFlag } == modalFlag)
+            #expect(flags(palette, in: list).map { $0 & modalFlag } == 0)
+            #expect(flags(doc, in: list).map { $0 & modalFlag } == 0)
         }
 
         /// The decisions from lists a host might be given, without a machine.

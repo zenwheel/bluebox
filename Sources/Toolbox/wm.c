@@ -397,18 +397,17 @@ static bool placed_window(gaddr w, int var)
 }
 
 /* A modal dialog, an alert, a floating window (its class): kept in front
- * of the window behind it by a rootless host. */
-static bool kept_in_front(gaddr w);
+ * of the window behind it by a rootless host; MACHINE_WINDOW_MODAL too
+ * for the modal ones. */
+static uint8_t kept_in_front(gaddr w);
 
 /* Snapshot flags for the host. */
 uint8_t wm_window_flags(gaddr w)
 {
     int var = varcode(w);
     if (!native_frame(var))
-        return (placed_window(w, var) ? MACHINE_WINDOW_PLACED : 0) | (kept_in_front(w) ? MACHINE_WINDOW_IN_FRONT : 0);
-    uint8_t f = MACHINE_WINDOW_NATIVE;
-    if (kept_in_front(w))
-        f |= MACHINE_WINDOW_IN_FRONT;
+        return (placed_window(w, var) ? MACHINE_WINDOW_PLACED : 0) | kept_in_front(w);
+    uint8_t f = MACHINE_WINDOW_NATIVE | kept_in_front(w);
     if (WindowRecord_goAwayFlag(w))
         f |= MACHINE_WINDOW_CLOSE;
     if (has_zoom(var))
@@ -3494,19 +3493,19 @@ static uint32_t class_of(gaddr w)
     return cls;
 }
 
-static bool kept_in_front(gaddr w)
+static uint8_t kept_in_front(gaddr w)
 {
     switch (class_of(w)) {
     case kAlertWindowClass:
     case kMovableAlertWindowClass:
     case kModalWindowClass:
     case kMovableModalWindowClass:
+    case kSheetWindowClass:
+    case kSheetAlertWindowClass: return MACHINE_WINDOW_IN_FRONT | MACHINE_WINDOW_MODAL;
     case kFloatingWindowClass:
     case kUtilityWindowClass:
-    case kToolbarWindowClass:
-    case kSheetWindowClass:
-    case kSheetAlertWindowClass: return true;
-    default: return false;
+    case kToolbarWindowClass: return MACHINE_WINDOW_IN_FRONT;
+    default: return 0;
     }
 }
 
