@@ -48,6 +48,9 @@ typedef struct {
     /* Rootless, kept rootless when the program wants the whole screen (its
      * display setting rootless, as macOS's host keeps it). */
     bool stays_rootless;
+    /* Rootless, on the whole screen from the start (its display setting
+     * whole: as a program that went there was shown, remembered). */
+    bool whole;
     /* Called when, rootless, the program goes to the whole screen because
      * it wants it (machine_rootless_whole_screen), with why: the shell
      * makes that its display setting, as on macOS.  May be NULL. */

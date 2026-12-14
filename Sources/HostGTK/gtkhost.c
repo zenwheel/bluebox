@@ -268,6 +268,7 @@ static struct {
     mac_view *whole;
     int together;
     bool stays_rootless;                /* gtkhost_options' */
+    bool whole_start;                   /* gtkhost_options' whole */
     void (*whole_chosen)(const char *why);
     /* Rootless: what the program draws outside its windows (a pop-up menu). */
     GtkWidget *transient;
@@ -4430,9 +4431,11 @@ static void rootless_open_all(void)
     host.menubar = g_menu_new();
     menus_sync(true);
     machine_set_live_window_drag(true);
-    /* Known (or set) to keep its windows together: on Wayland, the whole
-     * screen from the start. */
-    if (host.together > 0 && cannot_place_windows())
+    /* Set to (display whole, as it was remembered), or known (or set) to
+     * keep its windows together on Wayland: the whole screen from the start. */
+    if (host.whole_start)
+        whole_open("from the start, as its display setting (whole) or its snapshot says");
+    else if (host.together > 0 && cannot_place_windows())
         whole_open("its windows belong together (its placed-windows setting)");
     g_timeout_add(16, rootless_tick, NULL);
 }
@@ -4496,6 +4499,7 @@ int gtkhost_run(const gtkhost_options *o)
     host.fullscreen = o->fullscreen;
     host.together = o->together;
     host.stays_rootless = o->stays_rootless;
+    host.whole_start = o->whole;
     host.whole_chosen = o->whole_chosen;
     machine_screen_size(&host.sw, &host.sh);
 

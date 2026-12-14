@@ -45,7 +45,7 @@ struct AppSettings: Codable {
     var printDriver: String? /* own (a driver:FILE printer's own code prints) or blue-box; unset: blue-box */
     var userName: String? /* the Chooser's user name (the owner's, 'STR ' -16096); unset: the host account's full name */
     var appleShare: String? /* an AppleShare volume to mount (machine_mount_appleshare's spec; "": none) */
-    var display: String? /* rootless, or screen (the whole Mac screen in one window); chosen by itself when unset */
+    var display: String? /* rootless, whole (the whole screen from the start, the host's menu bar over it) or screen (the whole Mac screen in one window, its own menu bar); unset: rootless, and whole is remembered when the program first takes the whole screen */
     var screen: String? /* the Mac screen's size, WxH (a period screen, scaled to fit the display when the program takes it whole), or display (the display's); unset: the display's, and 1024x768 is remembered when the program first takes the whole screen */
     var jit: Bool? /* translate the program's code to host code (--jit, --no-jit); unset: jitByDefault */
     var debugger: String? /* menu (the Debug menu), stop (and the program's Debugger calls open it), off; unset: the menu with the developer tools */
@@ -170,19 +170,46 @@ nonisolated(unsafe) var periodScreenSize: (Int32, Int32)?
 /// screen follows the window (HostDelegate's requestScreenForWindow).
 nonisolated(unsafe) var screenWindowPeriod = false
 
-/// Whether a run with a window starts rootless rather than with the whole
-/// screen in a window, as macOS's runs decide it: rootless unless --rootless
-/// isn't given and the screen in a window is asked for (--screen-window,
-/// --screen WxH), set (display screen), the Finder's (it draws the desktop;
-/// not with display rootless), a known game's period screen, or how a
-/// resumed run was shown when nothing is set.  The display setting's
-/// default is rootless (going to the whole screen if the program wants it).
-func startsRootless(rootlessGiven: Bool, screenWindowGiven: Bool, display: String?, finder: Bool,
-                    knownScreen: Bool, resumedWhole: Bool) -> Bool {
-    if rootlessGiven { return true }
-    if screenWindowGiven || display == "screen" || knownScreen { return false }
-    if finder && display != "rootless" { return false }
-    return !(resumedWhole && display == nil)
+/// How a run with a window starts: rootless (each of the program's windows
+/// a window of the host's, going to the whole screen if the program wants
+/// it), on the whole screen from the start (the rootless host's: the Mac
+/// screen over the whole display under the host's menu bar, as it is shown
+/// once a program wants it), or the screen in a window (with the classic
+/// menu bar).
+enum DisplayStart: Equatable { case rootless, whole, screenWindow }
+
+/// How a run with a window starts, as macOS's and Linux's runs decide it:
+/// rootless with --rootless; the screen in a window when asked for
+/// (--screen-window, --screen WxH) or set (display screen); the whole
+/// screen with display whole (what a program that went there by itself
+/// is remembered as); else the screen in a window for a known game's period
+/// screen or the Finder (it draws the desktop; not with display rootless);
+/// else, with nothing set, as a resumed run was shown (resumed: its
+/// record's display); else rootless, the display setting's default.
+func displayStart(rootlessGiven: Bool, screenWindowGiven: Bool, display: String?, finder: Bool,
+                  knownScreen: Bool, resumed: String?) -> DisplayStart {
+    if rootlessGiven { return .rootless }
+    if screenWindowGiven || display == "screen" { return .screenWindow }
+    if display == "whole" { return .whole }
+    if knownScreen { return .screenWindow }
+    if finder && display != "rootless" { return .screenWindow }
+    guard display == nil else { return .rootless }
+    switch resumed {
+    case "screen": return .screenWindow
+    case "whole": return .whole
+    default: return .rootless
+    }
+}
+
+/// The settings with the whole screen remembered, when a program with no
+/// display setting of its own went there because it wants it: display
+/// whole, so its next run opens there (not display screen, the screen in a
+/// window, which is not what was shown).  nil when it has a display setting.
+func rememberingWholeScreen(_ s: AppSettings) -> AppSettings? {
+    guard s.display == nil else { return nil }
+    var r = s
+    r.display = "whole"
+    return r
 }
 
 /// The PowerPC processor when neither the run (--powerpc) nor the settings
@@ -393,7 +420,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [timing fast|accurate|default] [scale 1|1.5|2|3|default] [appearance bw|native|<theme>|default] [highlight host|#RRGGBB|default]
 ///     [appletalk local|lan|lan:IF|bridge:IF|router:HOST[:PORT]|off|default] [appletalk-zone <zone>|default] [modem-port <spec>|default] [printer-port <spec>|default]
 ///     [print-folder <folder>|panel|default] [printer <spec>|default] [print-driver own|blue-box|default] [user-name <name>|default]
-///     [appleshare <spec>|none|default] [display rootless|screen|default] [screen WxH|display|default]
+///     [appleshare <spec>|none|default] [display rootless|whole|screen|default] [screen WxH|display|default]
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
 ///     [grace-area N|default] [camera on|off|default] [translate-documents on|off|default] [power-mac on|off|default]
 ///     [native-dialogs on|off|default] [placed-windows screen|rootless|default]
@@ -628,7 +655,9 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, linu
             throw SettingError("appleshare expects tcp:[user[:pass]@]host/Volume, atalk:[user[:pass]@]Server:AFPServer[@zone]/Volume, none or default")
         }
     case "display":
-        guard ["rootless", "screen", "default"].contains(value) else { throw SettingError("display expects rootless, screen or default") }
+        guard ["rootless", "whole", "screen", "default"].contains(value) else {
+            throw SettingError("display expects rootless, whole, screen or default")
+        }
         s.display = value == "default" ? nil : value
     case "screen":
         if value == "default" {

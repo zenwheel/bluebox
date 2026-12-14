@@ -46,10 +46,11 @@ func gtkDisplayNamed(_ env: [String: String] = ProcessInfo.processInfo.environme
 /// wants it (the run makes that its display setting, as on macOS).
 nonisolated(unsafe) var gtkWholeScreenChosen: ((String) -> Void)?
 
+/// whole: rootless, on the whole screen from the start (display whole).
 /// staysRootless: never the whole screen because the program wants it (its
 /// display setting rootless, as macOS keeps it).
-func runGTKHost(title: String, scale: Double, rootless: Bool, staysRootless: Bool = false, together: Int32 = 0,
-                script: [String]) -> Never {
+func runGTKHost(title: String, scale: Double, rootless: Bool, whole: Bool = false, staysRootless: Bool = false,
+                together: Int32 = 0, script: [String]) -> Never {
     // Someone is watching: the machine's clock is the wall's, its waits the
     // host's, as runHostWindow has it on macOS.  Left on the instructions'
     // clock, a game timed by Ticks ran hundreds of times too fast.
@@ -64,6 +65,7 @@ func runGTKHost(title: String, scale: Double, rootless: Bool, staysRootless: Boo
     options.rootless = rootless
     options.together = together
     options.stays_rootless = staysRootless
+    options.whole = whole
     if gtkWholeScreenChosen != nil {
         options.whole_chosen = { why in
             guard let why else { return }

@@ -828,7 +828,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
                 [modem-port S|default] [printer-port S|default] [print-folder F|panel|default]
     \(setPrinter)\
                 [print-driver own|blue-box|default] [user-name NAME|default]
-                [appleshare S|none|default] [display rootless|screen|default]
+                [appleshare S|none|default] [display rootless|whole|screen|default]
                 [screen WxH|display|default] [jit on|off|default]
     \(setDebugger)\
                 [real-name|email|organization|mail-account|smtp-host|news-host|
@@ -855,6 +855,11 @@ func usageText(linux: Bool = linuxBuild) -> String {
           for a program whose check refuses Blue Box's 4.1.2.  A program that
           refuses its version names the setting to try when it stops.
     \(setScreen)\
+          display rootless keeps a program's windows rootless even when it wants
+          the whole screen; whole opens it on the whole screen from the start (the
+          Mac screen over the display, under the host's menu bar, as a program
+          that went there by itself is remembered); screen shows the classic screen
+          with its own menu bar in one window (as --screen-window).
           translate-documents off gives a program that opens any kind of document
           each one as it is rather than translated first by Easy Open's
           translators (DataViz FileView has it off unless set otherwise).
@@ -1273,19 +1278,20 @@ func startGDBStub(_ port: Int32) {
 }
 
 /// A rootless program went to the whole screen because it wants it: that
-/// becomes its display setting (unless it has one), so its next run starts
-/// there; `also` adds to the settings and says what it added.
+/// becomes its display setting (display whole, unless it has one), so its
+/// next run opens there from the start, as it was shown; `also` adds to the
+/// settings and says what it added.  A snapshot made from now on records
+/// it as shown whole (resumed so when nothing is set).
 func rememberWholeScreen(for app: String, why: String,
                          also: (inout AppSettings, String) -> String = { _, _ in "" }) {
+    if hibernateContext?.display == "rootless" { hibernateContext?.display = "whole" }
     var all = loadSettings(defaultLibrary())
     let key = settingsKey(app)
-    var s = all[key] ?? AppSettings()
-    guard s.display == nil else { return }
-    s.display = "screen"
+    guard var s = rememberingWholeScreen(all[key] ?? AppSettings()) else { return }
     let added = also(&s, key)
     all[key] = s
     saveSettings(all, library: defaultLibrary())
-    eprint("bluebox: the whole screen for \(key): \(why) (now its display setting\(added))\n")
+    eprint("bluebox: the whole screen for \(key): \(why) (now its display setting, whole: its next run opens there\(added))\n")
 }
 
 // MARK: - Commands
@@ -1820,7 +1826,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
         machine_set_screen(sc[0], sc[1])
     } else if let sz = requiredSize {
         machine_set_screen(sz.0, sz.1)
-        if interactive { screenWindow = true }
+        // The screen in a window, or with display whole a period screen
+        // on the whole screen, scaled to fit the display.
+        if interactive && saved.display == "whole" && !screenWindow && !background {
+            periodScreenSize = sz
+        } else if interactive {
+            screenWindow = true
+        }
     } else if interactive && !screenWindow {
         // Rootless: the Mac screen covers the host display's visible area;
         // the whole screen in a window: the window's on that display.
@@ -2195,20 +2207,28 @@ func runCommand(_ args: [String], resume: String? = nil) {
     if background { screenWindow = false }
     if interactive && !background && !screenWindow && !rootlessGiven && saved.display == "screen" { screenWindow = true }
     // The Finder draws the desktop: the whole screen, unless its setting says otherwise.
-    if interactive && !screenWindow && !rootlessGiven && machine_is_finder() && saved.display != "rootless" { screenWindow = true }
+    // Or rootless on the whole screen from the start (display whole, as a
+    // program that went there by itself is remembered, or resumed so).
+    let wholeStart = interactive && !background
+        && displayStart(rootlessGiven: rootlessGiven, screenWindowGiven: screenWindow, display: saved.display,
+                        finder: false, knownScreen: false, resumed: resumeRecord?.display) == .whole
+    if interactive && !screenWindow && !wholeStart && !rootlessGiven && machine_is_finder() && saved.display != "rootless" {
+        screenWindow = true
+    }
     // Rootless, a program's windows have macOS's frames unless an appearance
     // is chosen: they look like the host's own.  On the whole screen the
     // Window Manager draws them.
-    if interactive && !appearanceGiven && saved.appearance == nil && !screenWindow && resume == nil {
+    if interactive && !appearanceGiven && saved.appearance == nil && !screenWindow && !wholeStart && resume == nil {
         let depth = machine_screen_depth_setting() /* as chosen above */
         machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
         machine_set_screen_depth(depth)
     }
-    if screenWindow { machine_drop_native_frames() }
+    if screenWindow || wholeStart { machine_drop_native_frames() }
     let chosenFor = app
     let screenSet = saved.screen /* its own, the defaults' or an exported program's */
     MainActor.assumeIsolated {
         RootlessHost.switchesToScreen = saved.display != "rootless" && !background
+        RootlessHost.startsWhole = wholeStart
         RootlessHost.screenModeChosen = { why in
             rememberWholeScreen(for: chosenFor, why: why) { s, key in
                 // And a period screen from its next run, so it is not redrawing
@@ -2239,7 +2259,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
         // or make save points (its state is the host's own memory).
         if !isNativeRun {
             hibernateContext = HibernateContext(app: app, args: args, title: title, screen: [bootWidth, bootHeight],
-                                                depth: bootDepth, display: background ? "background" : screenWindow ? "screen" : "rootless")
+                                                depth: bootDepth,
+                                                display: background ? "background" : screenWindow ? "screen" : wholeStart ? "whole" : "rootless")
         }
         // The emulator thread's body: the machine's run, or a native program's main.
         let body = nativeRunBody ?? runMachine
@@ -2314,32 +2335,36 @@ func runCommand(_ args: [String], resume: String? = nil) {
         // appearance is chosen (or a known program has one), as on macOS; on
         // the whole screen the Window Manager draws them. (--screen-window,
         // as the screen saver's run has it: the screen in a window.)
-        let rootless = startsRootless(rootlessGiven: rootlessGiven, screenWindowGiven: screenWindow,
-                                      display: saved.display, finder: machine_is_finder(),
-                                      knownScreen: requiredSize != nil,
-                                      resumedWhole: resumeRecord?.display == "screen") && !hostFullScreen
-        if rootless && !appearanceSet && resume == nil {
+        // On the whole screen from the start (display whole, or resumed so),
+        // rootless: as the run that went there showed it, no rootless
+        // windows first.
+        let start = displayStart(rootlessGiven: rootlessGiven, screenWindowGiven: screenWindow,
+                                 display: saved.display, finder: machine_is_finder(),
+                                 knownScreen: requiredSize != nil, resumed: resumeRecord?.display)
+        let rootless = start != .screenWindow && !hostFullScreen
+        let wholeStart = start == .whole && !hostFullScreen
+        if rootless && !wholeStart && !appearanceSet && resume == nil {
             let depth = machine_screen_depth_setting()
             machine_set_appearance(Int32(MACHINE_APPEARANCE_NATIVE))
             machine_set_screen_depth(depth)
         }
-        if !rootless { machine_drop_native_frames() }
+        if !rootless || wholeStart { machine_drop_native_frames() }
         let title = URL(fileURLWithPath: app).lastPathComponent
         runningApp = app // for reportUnexpectedStop
         // Hibernate, save points and the debugger, as macOS's windowed runs have them.
         if !isNativeRun {
             hibernateContext = HibernateContext(app: app, args: args, title: title, screen: [bootWidth, bootHeight],
-                                                depth: bootDepth, display: rootless ? "rootless" : "screen")
+                                                depth: bootDepth, display: wholeStart ? "whole" : rootless ? "rootless" : "screen")
         }
         if debuggerScript.isEmpty { configureGTKDebugger(title: title, setting: saved.debugger, modeGiven: debuggerGiven) }
         // On Wayland, rootless: windows that belong together on the whole
         // screen (from the start, as set or known; never; or when two show).
         let placed = saved.placedWindows ?? requiredPlacedWindows(application: app)
         // Rootless, the whole screen when the program wants it, which then
-        // becomes its display setting; never with the setting rootless.
+        // becomes its display setting (whole); never with the setting rootless.
         let chosenFor = app
         gtkWholeScreenChosen = saved.display == nil ? { rememberWholeScreen(for: chosenFor, why: $0) } : nil
-        runGTKHost(title: title, scale: scaleOption ?? saved.scale ?? 1, rootless: rootless,
+        runGTKHost(title: title, scale: scaleOption ?? saved.scale ?? 1, rootless: rootless, whole: wholeStart,
                    staysRootless: saved.display == "rootless",
                    together: placed == "screen" ? 1 : placed == "rootless" ? -1 : 0, script: keyScript)
     }

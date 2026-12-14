@@ -162,7 +162,7 @@ struct SettingsFormModel {
                     + [1, 2, 4, 8, 16, 32].map { SettingChoice(label: Self.depthName($0), value: String($0)) }),
                 get: { $0.depth.map { String($0) } }, set: { $0.depth = $1.flatMap { Int($0) } }),
             SettingField(id: "appearance", label: "Appearance", control: .choice(
-                [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? ((settings.display ?? fallback.display) == "screen" ? "bw" : "native")).lowercased()))",
+                [SettingChoice(label: "\(inherit) (\(Self.appearanceName(fallback.appearance ?? (["screen", "whole"].contains(settings.display ?? fallback.display) ? "bw" : "native")).lowercased()))",
                                value: nil),
                  SettingChoice(label: "Black and white", value: "bw")]
                     + [SettingChoice(label: hostFramesName, value: "native")]
@@ -170,13 +170,15 @@ struct SettingsFormModel {
                     + themes.map { SettingChoice(label: "Theme: \($0)", value: $0) }),
                 get: { $0.appearance }, set: { $0.appearance = $1 }),
             SettingField(id: "display", label: "Display",
-                         help: "Rootless: each classic window is a window of its own. The whole screen: the Mac's screen in "
-                             + "one window, for programs that draw on the screen outside their windows (games, mostly). By "
-                             + "default a program is rootless until it shows it wants the whole screen, which then becomes "
-                             + "its setting.",
+                         help: "Rootless: each classic window is a window of its own. The whole screen: the Mac's screen "
+                             + "over the whole display, under \(linux ? "a menu bar of the program's menus" : "the menu bar"), "
+                             + "for programs that draw on the screen outside their windows (games, mostly). In a window: the "
+                             + "Mac's screen with its own menu bar in one window. By default a program is rootless until it "
+                             + "shows it wants the whole screen, which then becomes its setting, so it opens there next time.",
                          control: .choice([
                              SettingChoice(label: "\(inherit) (\(Self.displayName(fallback.display).lowercased()))", value: nil),
                              SettingChoice(label: Self.displayName("rootless"), value: "rootless"),
+                             SettingChoice(label: Self.displayName("whole"), value: "whole"),
                              SettingChoice(label: Self.displayName("screen"), value: "screen"),
                          ]), get: { $0.display }, set: { $0.display = $1 }),
             SettingField(id: "screen", label: "Screen size",
@@ -517,6 +519,7 @@ struct SettingsFormModel {
     static func displayName(_ d: String?) -> String {
         switch d {
         case "rootless": return "Rootless windows"
+        case "whole": return "The whole screen"
         case "screen": return "The whole screen in a window"
         default: return "Rootless, or the whole screen when wanted"
         }

@@ -152,8 +152,10 @@ program in GTK 4 as on macOS: rootless by default, each of the program's
 windows a window of the desktop's, under a menu bar of the program's
 menus (dragging a window's title bar moves it on the desktop), or the
 classic screen in a window with `--screen-window` or `bluebox set <app>
-display screen` (the Finder's default, and a game's once it has taken the
-whole screen; `display rootless` keeps a program rootless even then). A
+display screen` (the Finder's default; `display rootless` keeps a program
+rootless even when it wants the whole screen, and `display whole` opens it
+on the whole screen from the start, as a game is remembered once it has
+gone there). A
 window wholly behind the program's others on the Mac's screen is not shown
 until some of it is (StuntCopter's two blank dialogs behind its game
 window). The desktop
@@ -194,7 +196,8 @@ the screen, as Pararena does) goes from rootless to the whole screen as on
 macOS: the Mac screen in one window over the whole display, under a menu
 bar of its menus, without the classic menu bar's strip, as large as fits
 by whole pixels with black around it; that becomes its display setting
-(`screen`, the screen in a window from its next run) unless it has one. On Wayland, where a program's
+(`whole`) unless it has one, so its next run opens straight on the whole
+screen, as you left it, with no rootless windows first. On Wayland, where a program's
 windows can't be put where it places them, one whose windows belong
 together (two or more without title bars at once, as Brickles' field and
 score boxes) goes there too when the second shows; `bluebox set <app>
@@ -853,10 +856,25 @@ page does the same (choose the option and value on the form).
 ### The screen and windows
 
 A program's windows are rootless by default: each is a macOS window, and
-the program's menu bar is the host's. `--screen-window` (or `bluebox set
-<app> display screen`) shows the whole classic screen in one window
-instead, and `--screen WxH` sizes that screen; a game known to need a
-13-inch monitor's 640x480 gets that. `--scale 1.5`, `2` or `3` (the `scale`
+the program's menu bar is the host's. A program that wants the whole screen
+(a game that covers it with a window or draws outside its windows) goes
+there: the Mac screen over the display under macOS's menu bar. That is
+then remembered as its display setting, `whole`, and its next run opens
+there from the start; `bluebox set <app> display whole` does the same for
+any program, and `display rootless` keeps one rootless. `--screen-window`
+(or `bluebox set <app> display screen`) shows the whole classic screen,
+with its own menu bar, in one window instead, and `--screen WxH` sizes
+that screen; a game known to need a 13-inch monitor's 640x480 gets that.
+
+```sh
+bluebox set "Pararena 1.3" display whole     # on the whole screen from the start
+bluebox set "Pararena 1.3" display default   # rootless until it wants the whole screen
+```
+
+Before this, a program that went to the whole screen was remembered as
+`display screen` (the screen in a window); a setting can't say whether it
+was remembered or chosen, so it stays as it is: `bluebox set <app> display
+whole` (or `default`, to have it remembered again) changes it. `--scale 1.5`, `2` or `3` (the `scale`
 setting) makes classic windows bigger on modern displays.
 
 Menus taller than the screen (a Font menu with a large Fonts folder) end at
@@ -891,7 +909,8 @@ set <app> screen 1024x768` gives it a period screen instead: its windows are
 placed under the menu bar as usual, and when it takes the whole screen the
 screen is scaled up to fill the display, with black around it (`--screen
 1024x768 --rootless` does the same for one run). A program that takes the
-whole screen for the first time gets `screen 1024x768` from its next run;
+whole screen for the first time gets `screen 1024x768` from its next run
+(with `display whole`);
 `screen display` keeps the display's size, `screen default` forgets it.
 
 Rootless, a window dragged by its title bar (a program's or a desk

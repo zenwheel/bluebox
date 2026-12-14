@@ -244,20 +244,26 @@ import Testing
     }
 }
 
-/// Rootless or the screen in a window, from the display setting and the
-/// run's options: the same on macOS and Linux, where the default had been
-/// the screen in a window whatever the setting said.
+/// Rootless, the whole screen from the start, or the screen in a window,
+/// from the display setting and the run's options: the same on macOS and
+/// Linux, where the default had been the screen in a window whatever the
+/// setting said.
 @Suite struct DisplayModeChoice {
+    func start(given: Bool = false, window: Bool = false, display: String? = nil, finder: Bool = false,
+               known: Bool = false, resumed: String? = nil) -> DisplayStart {
+        displayStart(rootlessGiven: given, screenWindowGiven: window, display: display, finder: finder,
+                     knownScreen: known, resumed: resumed)
+    }
     func rootless(given: Bool = false, window: Bool = false, display: String? = nil, finder: Bool = false,
                   known: Bool = false, resumedWhole: Bool = false) -> Bool {
-        startsRootless(rootlessGiven: given, screenWindowGiven: window, display: display, finder: finder,
-                       knownScreen: known, resumedWhole: resumedWhole)
+        start(given: given, window: window, display: display, finder: finder, known: known,
+              resumed: resumedWhole ? "screen" : nil) != .screenWindow
     }
 
     @Test func theDefaultIsRootless() {
-        #expect(rootless())
-        #expect(rootless(display: "rootless"))
-        #expect(!rootless(display: "screen"))
+        #expect(start() == .rootless)
+        #expect(start(display: "rootless") == .rootless)
+        #expect(start(display: "screen") == .screenWindow)
     }
 
     @Test func theScreenInAWindowWhenAskedOrNeeded() {
@@ -268,6 +274,53 @@ import Testing
         #expect(!rootless(resumedWhole: true))            // resumed as it was shown
         #expect(rootless(display: "rootless", resumedWhole: true))
         #expect(rootless(given: true, window: true, display: "screen", finder: true, resumedWhole: true))
+    }
+
+    /// display whole: the rootless host on the whole screen from the start,
+    /// as a program that went there by itself was shown.
+    @Test func theWholeScreenFromTheStart() {
+        #expect(start(display: "whole") == .whole)
+        #expect(start(display: "whole", known: true) == .whole)      // its period screen, scaled on the whole screen
+        #expect(start(display: "whole", finder: true) == .whole)
+        #expect(start(display: "whole", resumed: "rootless") == .whole)
+        #expect(start(given: true, display: "whole") == .rootless)   // --rootless
+        #expect(start(window: true, display: "whole") == .screenWindow) // --screen-window
+    }
+
+    /// A snapshot made on the whole screen resumes there when nothing is
+    /// set; a setting says otherwise.
+    @Test func resumedAsItWasShown() {
+        #expect(start(resumed: "whole") == .whole)
+        #expect(start(resumed: "screen") == .screenWindow)
+        #expect(start(resumed: "rootless") == .rootless)
+        #expect(start(resumed: "background") == .rootless)
+        #expect(start(display: "rootless", resumed: "whole") == .rootless)
+        #expect(start(display: "screen", resumed: "whole") == .screenWindow)
+    }
+
+    /// A program that goes to the whole screen by itself is remembered as
+    /// display whole (where it opens next time), not display screen, the
+    /// screen in a window it was never shown in; a setting of its own stays.
+    @Test func theWholeScreenRemembered() {
+        let remembered = rememberingWholeScreen(AppSettings())
+        #expect(remembered?.display == "whole")
+        #expect(start(display: remembered?.display) == .whole)
+        var depth = AppSettings()
+        depth.depth = 8
+        #expect(rememberingWholeScreen(depth)?.depth == 8)
+        for own in ["rootless", "screen", "whole"] {
+            var s = AppSettings()
+            s.display = own
+            #expect(rememberingWholeScreen(s) == nil)
+        }
+    }
+
+    /// bluebox set takes whole; the settings page offers it.
+    @Test func wholeIsASetting() throws {
+        var s = AppSettings()
+        try applySetting("display", "whole", to: &s)
+        #expect(s.display == "whole")
+        #expect(SettingsFormModel.displayName("whole") == "The whole screen")
     }
 }
 

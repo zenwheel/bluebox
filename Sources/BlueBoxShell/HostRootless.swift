@@ -436,6 +436,9 @@ final class TransientView: NSView {
     static var switchesToScreen = true
     /// Told why, once, when the program is switched (main.swift saves it).
     static var screenModeChosen: ((String) -> Void)?
+    /// On the whole screen from the start (display whole: a program that
+    /// went there by itself opens as it was shown, no rootless windows first).
+    static var startsWhole = false
     var menusVersion: UInt32 = .max
     var lastMouse = NSPoint(x: -1, y: -1)
     var timer: Timer?
@@ -609,6 +612,7 @@ final class TransientView: NSView {
         // Windows the program drags move with the pointer: the Window
         // Manager's outline would show only where it crosses a window.
         machine_set_live_window_drag(true)
+        if Self.startsWhole && !background { showWholeScreenNow() }
         let script = self.script
         startMachineThread(emulatorBody)
         if !script.isEmpty {
@@ -906,6 +910,12 @@ final class TransientView: NSView {
     }
 
     func switchToScreen(because why: String) {
+        showWholeScreenNow()
+        Self.screenModeChosen?(why)
+    }
+
+    /// The whole screen from now on, in place of the program's windows.
+    func showWholeScreenNow() {
         machine_set_live_window_drag(false) // the whole screen shows the outline
         var sw: Int32 = 0, sh: Int32 = 0
         machine_screen_size(&sw, &sh)
@@ -913,7 +923,6 @@ final class TransientView: NSView {
         for w in windows.values { w.orderOut(nil) }
         windows.removeAll()
         machine_drop_native_frames()
-        Self.screenModeChosen?(why)
     }
 
     /// Where the whole screen's window goes.  A program with the display's

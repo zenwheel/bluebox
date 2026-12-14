@@ -194,7 +194,7 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
         ("modem-port", ["default"]), ("printer-port", ["default"]), ("print-folder", ["panel", "default"]),
         ("printer", ["panel", "pdf", "host:", "airprint:", "laserwriter:", "imagewriter:", "lq-imagewriter:", "stylewriter:", "driver:", "default"]),
         ("print-driver", ["own", "blue-box", "default"]), ("user-name", ["default"]), ("appleshare", ["none", "default"]),
-        ("display", ["rootless", "screen", "default"]), ("screen", ["display", "default"]), ("jit", onOff),
+        ("display", ["rootless", "whole", "screen", "default"]), ("screen", ["display", "default"]), ("jit", onOff),
         ("debugger", ["menu", "stop", "off", "default"]),
     ]
     if !linux {
