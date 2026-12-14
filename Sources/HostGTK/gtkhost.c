@@ -42,6 +42,7 @@
 #include "gtkcontrols.h"
 #include "machine.h"
 #include "present.h"
+#include "rawkeys.h"
 
 /* ---- Keys ---- */
 
@@ -504,6 +505,7 @@ static void post_mouse(int x, int y, int button)
 static void key_event(GdkEvent *event, bool down)
 {
     int evdev = (int)gdk_key_event_get_keycode(event) - 8;
+    machine_log_keys(down ? "gtk-press" : "gtk-release", evdev, NULL);
     int adb = gtkhost_adb_key(evdev);
     if (adb < 0)
         return;
@@ -515,6 +517,7 @@ static void key_event(GdkEvent *event, bool down)
             mods = down ? mods ^ MOD_CAPS : mods;
         else
             mods = down ? mods | bit : mods & ~bit;
+        rawkeys_gtk_key(evdev, down, false);
         machine_post_key(-1, adb, mods, down, 0);
         return;
     }
@@ -533,7 +536,26 @@ static void key_event(GdkEvent *event, bool down)
     }
     bool repeat = down && host.keys_down[adb];
     host.keys_down[adb] = down;
+    rawkeys_gtk_key(evdev, down, repeat);
     machine_post_key(ch, adb, mods, down, repeat);
+}
+
+/* The keyboard read on a thread of the host's (rawkeys.h), so that the
+ * keys down reach the machine at once however busy this thread is. */
+static void keyboard_reader_start(void)
+{
+    GdkDisplay *d = gdk_display_get_default();
+    bool ok = false;
+#ifdef GDK_WINDOWING_WAYLAND
+    if (GDK_IS_WAYLAND_DISPLAY(d))
+        ok = rawkeys_start(gdk_wayland_display_get_wl_display(d), NULL);
+#endif
+#ifdef GDK_WINDOWING_X11
+    if (GDK_IS_X11_DISPLAY(d))
+        ok = rawkeys_start(NULL, gdk_display_get_name(d));
+#endif
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: the keyboard is read %s\n", ok ? "on a thread of its own" : "from GTK's events");
 }
 
 /* Fullscreen: whether the pointer has really moved, a few pixels from
@@ -1022,7 +1044,7 @@ static gboolean focus_check(gpointer data)
         }
     } else if (!active && !host.suspended) {
         memset(host.keys_down, 0, sizeof host.keys_down);
-        machine_release_keys();
+        rawkeys_release_all();
         host.suspended = true;
         machine_post_suspend_resume(false, false);
     }
@@ -1032,6 +1054,16 @@ static gboolean focus_check(gpointer data)
 static void on_active(GObject *window, GParamSpec *spec, gpointer data)
 {
     (void)window, (void)spec, (void)data;
+    /* The keyboard's reader on X11 counts keys while a window is active;
+     * told at once, not after the moment focus_check waits. */
+    bool active = false;
+    GListModel *tops = gtk_window_get_toplevels();
+    for (guint i = 0; i < g_list_model_get_n_items(tops) && !active; i++) {
+        GtkWindow *w = g_list_model_get_item(tops, i);
+        active = gtk_window_is_active(w);
+        g_object_unref(w);
+    }
+    rawkeys_focus(active);
     if (!host.focus_pending) {
         host.focus_pending = true;
         g_timeout_add(50, focus_check, NULL);
@@ -1071,6 +1103,24 @@ int gtkhost_visibility(bool shown, bool active, bool rootless)
     if (active && rootless)
         return 0;
     return shown ? (active ? 0 : 1) : 2;
+}
+
+/* For trying the keyboard against a slow desktop without one
+ * (scripts/linux/keys-test.sh): BLUEBOX_GTK_BUSY=MS keeps this thread busy
+ * that long in each refresh of each window's frame clock, as a frame drawn
+ * in software does. */
+static gboolean busy_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    (void)widget, (void)clock;
+    g_usleep((gulong)GPOINTER_TO_UINT(data) * 1000);
+    return G_SOURCE_CONTINUE;
+}
+
+static void busy_add(GtkWidget *win)
+{
+    const char *busy = getenv("BLUEBOX_GTK_BUSY");
+    if (busy && atoi(busy) > 0)
+        gtk_widget_add_tick_callback(win, busy_tick, GUINT_TO_POINTER((guint)atoi(busy)), NULL);
 }
 
 static gboolean visibility_tick(gpointer data)
@@ -2600,6 +2650,7 @@ static void view_window(mac_view *v, GtkWidget *win)
     g_signal_connect(events, "event", G_CALLBACK(on_event), v);
     gtk_widget_add_controller(win, events);
     g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), NULL);
+    busy_add(win);
     set_cursor_on(v);
     if (host.rootless)
         gtk_widget_add_tick_callback(v->view, rootless_view_tick, NULL, NULL);
@@ -2665,9 +2716,10 @@ void gtkhost_show_suspended(bool on, bool can_hibernate, const char *why)
     host.can_hibernate = can_hibernate;
     g_free(host.held_why);
     host.held_why = why && *why ? g_strdup(why) : NULL;
+    rawkeys_hold(on);
     if (on) {
         memset(host.keys_down, 0, sizeof host.keys_down);
-        machine_release_keys();
+        rawkeys_release_all();
     }
     view_held(&host.screen);
     if (host.windows) {
@@ -4601,6 +4653,7 @@ int gtkhost_run(const gtkhost_options *o)
     g_object_unref(css);
 
     machine_set_clipboard_handler(program_clipboard, NULL);
+    keyboard_reader_start();
     /* Game controllers for InputSprocket, as the macOS host's windows have them. */
     gtkhost_gamepads_start();
     machine_set_alert_handler(alert_handler, NULL);

@@ -250,6 +250,22 @@ cursors over a program's text and beside it, and the wheel scrolling it:
 sh scripts/linux/input-test.sh ~/scratch/input "BBEdit Lite 3.0" "BBEdit Lite Quickstart"
 ```
 
+The keyboard is read on a thread of the host's own (a Wayland keyboard on
+an event queue of its own; on X11, XInput 2's raw keys), so the keys a
+program polls (GetKeys, the KeyMap: Tristan's flippers, Space Junkie's
+ship) are down at once and for as long as they are held, however long GTK
+takes to draw a frame; GTK's key events, which wait for its main thread,
+bring the characters. On a desktop drawn in software (a virtual machine
+without 3D) a quick tap had come with its release and was missed, and a
+key was a frame or more late. `BLUEBOX_RAW_KEYS=0` goes back to GTK's
+events alone. `linux.sh keys-test` tries it under mutter (or Xvfb, `x11`)
+with GTK's main thread kept busy for so many milliseconds a frame: sixty
+taps, each to be seen within 40 ms and held as long as it was:
+
+```sh
+cd ~/scratch && sh ~/bluebox/scripts/linux/linux.sh keys-test "/scratch/TRISTAN™ DEMO" wayland 100
+```
+
 Sound on Linux goes through PipeWire: the Sound Manager's channels are
 mixed by Blue Box and played as one stream to the default output, and the
 Sound Input Manager (SimpleSound's Add…, `SndRecord`) records from the
@@ -2788,8 +2804,10 @@ which of its exports Blue Box provides.
 `--log` names what to log, comma separated: `traps` (every Toolbox call),
 `unimpl` (calls Blue Box lacks), `seg` (segment loads), `rsrc` (resources),
 `mem` (the Memory Manager), `cpu`, `speech` (the Speech Manager's callbacks,
-timed) and `idle` (a program waiting by spinning, found, and every five
-seconds how many frames it drew and the display showed). The log goes to
+timed), `idle` (a program waiting by spinning, found, and every five
+seconds how many frames it drew and the display showed) and `keys` (each
+key the host tells, and when the program sees it by GetKeys, the KeyMap or
+its event, in milliseconds of the host's monotonic clock). The log goes to
 stderr; a windowed program's unexpected stop (said in an alert, as a Mac
 said "… has unexpectedly quit"; on Linux GTK's, and the run then ends with
 status 1) and the option hints are also kept in

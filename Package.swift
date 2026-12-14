@@ -51,7 +51,8 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      "pango-1.0", "cairo",
      // The screen saver's daemon and xscreensaver hack (idlewatch.c, x11hack.c):
      // Xlib with MIT-SCREEN-SAVER, and Wayland's client library for ext-idle-notify-v1.
-     "X11", "Xss", "wayland-client"]
+     // The keyboard read apart from GTK's events (rawkeys.c): Wayland's, and XInput 2's raw keys.
+     "X11", "Xss", "Xi", "wayland-client"]
 )
 
 let package = Package(

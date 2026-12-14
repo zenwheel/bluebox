@@ -9,6 +9,11 @@
 #   sh scripts/linux/linux.sh cups-test      the printing tests, with a CUPS server inside
 #   sh scripts/linux/linux.sh saver-test MODULES [PART...]  the screen saver on X11 with
 #                                            xscreensaver, sway, mutter and kwin (saver-test.sh)
+#   sh scripts/linux/linux.sh keys-test PROGRAM [wayland|x11] [BUSY_MS]
+#                                            the keyboard against a slow desktop: a program
+#                                            polling it, under mutter or Xvfb, GTK's main
+#                                            thread kept busy (keys-test.sh; PROGRAM under
+#                                            the scratch folder, /scratch/...)
 #   sh scripts/linux/linux.sh shell          a shell in the container
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
@@ -139,6 +144,19 @@ saver-test)
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
 		"${BLUEBOX_SAVER_IMAGE:-$image}" sh /src/scripts/linux/saver-test.sh "$@"
 	;;
+keys-test)
+	# keys-test.sh in this image with GNOME's mutter put in (built once,
+	# as IMAGE-mutter); results in the scratch folder's keys-*; no network.
+	[ $# -ge 1 ] || { echo "usage: sh scripts/linux/linux.sh keys-test PROGRAM [wayland|x11] [BUSY_MS]" >&2; exit 2; }
+	if ! "$DOCKER" image inspect "$image-mutter" >/dev/null 2>&1; then
+		printf 'FROM %s\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mutter && rm -rf /var/lib/apt/lists/*\n' "$image" |
+			"$DOCKER" build -t "$image-mutter" -
+	fi
+	mkdir -p "$scratch/home"
+	"$DOCKER" run --rm -i --network none -e HOME=/scratch/home -e SETTLE -e MAX_MS -e BLUEBOX_RAW_KEYS \
+		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"$image-mutter" sh /src/scripts/linux/keys-test.sh "/scratch/keys-${2:-wayland}-${3:-0}" "$@"
+	;;
 shell)
 	"$DOCKER" run --rm -it \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
@@ -189,7 +207,7 @@ state-map)
 	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
 	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|saver-test MODULES [PART...]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
 	exit 2
 	;;
 esac

@@ -584,7 +584,9 @@ func usageText(linux: Bool = linuxBuild) -> String {
                      and let the host sleep: with a host or --realtime; BLUEBOX_IDLE_SLEEP=0
                      turns that off, and BLUEBOX_IDLE_WHY=1 says each second why a busy
                      program's loop wasn't taken for a wait; and every five seconds how many
-                     frames a program drew and how many the display showed); the debugger's
+                     frames a program drew and how many the display showed), keys (each key
+                     the host tells, and when the program sees it, by GetKeys, the KeyMap or
+                     its event, in milliseconds of the host's clock); the debugger's
     \(pacing)\
           --debugger D  what Debugger, DebugStr and SysBreak do, Blue Box being a Mac with
                      MacsBug installed: log (the default: log the message, where from and how
@@ -1641,6 +1643,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
                 case "cpu": logMask |= UInt32(LOG_CPU)
                 case "speech": logMask |= UInt32(LOG_SPEECH)
                 case "idle": logMask |= UInt32(LOG_IDLE)
+                case "keys": logMask |= UInt32(LOG_KEYS)
                 case "debugger": break
                 default: fail("unknown log category \(item)")
                 }

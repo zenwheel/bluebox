@@ -34,9 +34,11 @@ Build-Depends: debhelper-compat (= 13),
                libcups2-dev,
 # PipeWire's headers (the library is opened at run time)
                libpipewire-0.3-dev,
-# the screen saver's daemon and xscreensaver hack: Xlib, MIT-SCREEN-SAVER, Wayland
+# the screen saver's daemon and xscreensaver hack: Xlib, MIT-SCREEN-SAVER, Wayland;
+# the keyboard read apart from GTK's events: XInput 2
                libx11-dev,
                libxss-dev,
+               libxi-dev,
                libwayland-dev,
 # FluidSynth's and the ALSA sequencer's headers (the same)
                libfluidsynth-dev,

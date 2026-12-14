@@ -174,6 +174,55 @@ extension BlueBox {
             tb_FlushEvents(-1, 0)
         }
 
+        /// The keys down told apart from the key events (the GTK host's
+        /// keyboard reader): GetKeys and the KeyMap follow the state as it
+        /// comes, whenever the events come.  GTK's events, late behind a
+        /// slow frame, brought a tap's press and release together; its
+        /// key-down handed to the program (Tristan calls WaitNextEvent
+        /// between its GetKeys) used up the tap, and the flipper never moved.
+        @Test func keyStateApartFromTheEvents() {
+            tb_FlushEvents(-1, 0)
+            let keys = tb_NewPtr(16, false, true)
+            let evt = tb_NewPtr(16, false, true)
+            machine_set_key_state_apart(true)
+            defer { machine_set_key_state_apart(false); machine_release_keys(); tb_FlushEvents(-1, 0) }
+            tb_GetKeys(keys)
+            machine_post_key_state(6, 1) // Z down, as the reader saw it
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 != 0) // key code 6: byte 0, bit 6
+            events_sync_lowmem()
+            #expect(rd8(UInt32(LM_KeyMap)) & 0x40 != 0)
+            // The events come late, together: the key is still down.
+            machine_post_key(0x7A, 6, 0, 1, 0)
+            machine_post_key(0x7A, 6, 0, 0, 0)
+            #expect(tb_GetOSEvent(8, evt)) // keyDownMask: the character is there
+            #expect(rd32(evt + 2) & 0xFFFF == 0x067A)
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 != 0)
+            machine_post_key_state(6, 0) // let go of
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 == 0)
+            // A tap the reader saw down and up before the program looked
+            // shows once; its events, when they come, don't show it again.
+            machine_post_key_state(6, 1)
+            machine_post_key_state(6, 0)
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 != 0)
+            machine_post_key(0x7A, 6, 0, 1, 0)
+            machine_post_key(0x7A, 6, 0, 0, 0)
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 == 0)
+            // Off again: the events carry the state, as on macOS.
+            machine_set_key_state_apart(false)
+            machine_post_key_state(6, 1)
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 == 0)
+            machine_post_key(0x7A, 6, 0, 1, 0)
+            tb_GetKeys(keys)
+            #expect(rd8(keys + 0) & 0x40 != 0)
+            machine_post_key(0x7A, 6, 0, 0, 0)
+        }
+
         /// Headless, Button waiting for input lets the clock move on, but
         /// not past a key a program polling GetKeys has yet to see: S.C.OUT calls Button and GetKeys in turn,
         /// and the key's release would come before it looked.

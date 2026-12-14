@@ -8,6 +8,10 @@ import HostGTK
 import Testing
 import Toolbox
 
+/// What the keyboard reader told (keyboardReaderAndGTKsEvents): "6v" key
+/// code 6 down, "6^" up.
+nonisolated(unsafe) private var rawKeyPosts: [String] = []
+
 @Suite struct GTKHost {
     /// Linux's input event codes as the Mac's ADB key codes: letters, digits,
     /// the keys that aren't text, and the modifiers as the host gives them
@@ -43,6 +47,69 @@ import Toolbox
         #expect(gtkhost_visibility(false, true, true) == 0)
         #expect(gtkhost_visibility(false, false, true) == 2)
         #expect(gtkhost_visibility(true, false, true) == 1)
+    }
+
+    /// The keyboard read apart from GTK's events (rawkeys.c): the reader's
+    /// keys reach the machine as they come; GTK's events, late behind a
+    /// slow frame, add nothing it told, and stand in for a press it didn't
+    /// see (the focus not known to it yet).
+    @Test func keyboardReaderAndGTKsEvents() {
+        rawKeyPosts = []
+        rawkeys_reset_for_tests { adb, down in rawKeyPosts.append("\(adb)\(down != 0 ? "v" : "^")") }
+        defer { rawkeys_reset_for_tests(nil) }
+        // A tap the reader saw, then GTK's press and release together.
+        rawkeys_key(44, true)   // Z
+        rawkeys_key(44, false)
+        rawkeys_gtk_key(44, true, false)
+        rawkeys_gtk_key(44, false, false)
+        #expect(rawKeyPosts == ["6v", "6^"])
+        // A second tap seen while GTK's first release is still to come:
+        // that release doesn't end the second press.
+        rawKeyPosts = []
+        rawkeys_key(44, true)
+        rawkeys_key(44, false)
+        rawkeys_key(44, true)
+        rawkeys_gtk_key(44, true, false)
+        rawkeys_gtk_key(44, false, false)
+        #expect(rawKeyPosts == ["6v", "6^", "6v"])
+        rawkeys_gtk_key(44, true, true)   // GTK's autorepeat
+        rawkeys_gtk_key(44, true, false)
+        rawkeys_key(44, false)
+        rawkeys_gtk_key(44, false, false)
+        #expect(rawKeyPosts == ["6v", "6^", "6v", "6^"])
+        // Unfocused, the reader passes a press over; GTK's event tells it
+        // and its release ends it.
+        rawKeyPosts = []
+        rawkeys_leave()
+        rawkeys_key(53, true)   // slash
+        rawkeys_gtk_key(53, true, false)
+        rawkeys_key(53, false)
+        rawkeys_gtk_key(53, false, false)
+        #expect(rawKeyPosts == ["44v", "44^"])
+        // The keyboard back with Shift held: what the reader held and is
+        // no longer down is let go of.
+        rawKeyPosts = []
+        rawkeys_enter(nil, 0)
+        rawkeys_key(42, true)
+        rawkeys_key(54, true)   // both Shifts, one Mac key
+        rawkeys_key(42, false)
+        #expect(rawKeyPosts == ["56v"])
+        var held: [Int32] = [30]
+        rawkeys_enter(&held, 1)
+        #expect(rawKeyPosts == ["56v", "56^"])
+        // Super-Alt-Ctrl's keys are the host's; suspended, none are the program's.
+        rawKeyPosts = []
+        for k: Int32 in [29, 56, 125] { rawkeys_key(k, true) }
+        rawkeys_key(31, true)   // S: a save point
+        rawkeys_key(31, false)
+        for k: Int32 in [29, 56, 125] { rawkeys_key(k, false) }
+        #expect(rawKeyPosts == ["55v", "58v", "59v", "55^", "58^", "59^"])
+        rawKeyPosts = []
+        rawkeys_hold(true)
+        rawkeys_key(44, true)
+        rawkeys_hold(false)
+        rawkeys_key(44, false)
+        #expect(rawKeyPosts.isEmpty)
     }
 
     /// A menu as machine_menus gives it: items by text ("-" a separator,

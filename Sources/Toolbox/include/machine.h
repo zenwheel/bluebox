@@ -405,6 +405,16 @@ void machine_post_wheel(int x, int y, int dx, int dy);
 uint32_t machine_mouse_state(int *x, int *y, bool *relative);
 void machine_release_keys(void); /* all keys up: the host lost the keyboard */
 void machine_post_key(int charcode, int keycode, unsigned modifiers, int down, int repeat);
+/* Which keys are down, told apart from the key events: with it on, the
+ * KeyMap and GetKeys follow machine_post_key_state alone (a host that
+ * reads the keyboard at once on a thread of its own while its key events
+ * wait for its main loop: the GTK host's), and machine_post_key's events
+ * carry the characters, modifiers and autorepeat. */
+void machine_set_key_state_apart(bool on);
+void machine_post_key_state(int keycode, int down);
+/* With --log keys: a line timed by the host's monotonic clock (what
+ * happened, a key code, and the keys down if keys is given). */
+void machine_log_keys(const char *what, int code, const uint8_t *keys);
 /* Scripted input for headless runs: kind 0 a key (a = character, b =
  * modifiers), 1 the mouse (a, b = position, c = button: 1 down, 0 up,
  * -1 unchanged), 2 a menu choice (a = menu ID, b = item), applied once the

@@ -40,6 +40,7 @@ depends=(
 	'graphene'       # linked with GTK 4
 	'libx11'         # Xlib: the screen saver's idle time on X11 and its xscreensaver hack
 	'libxss'         # MIT-SCREEN-SAVER: an X session's idle time (idlewatch.c)
+	'libxi'          # XInput 2's raw keys: the keyboard read apart from GTK's events on X11 (rawkeys.c)
 	'wayland'        # libwayland-client: ext-idle-notify-v1, a Wayland session's idle time
 	'libglvnd'       # libEGL and libOpenGL: OpenGL, QuickDraw 3D and RAVE (r3d_gl.c)
 	'mesa'           # the EGL driver (and llvmpipe) behind libglvnd

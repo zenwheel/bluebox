@@ -76,6 +76,9 @@ static uint8_t keymap[16];
 enum { TAP_GETKEYS, TAP_KEYMAP };
 static uint8_t keys_tapped[2][16];
 static bool keys_polled; /* the program has called GetKeys */
+/* The host says which keys are down apart from its key events
+ * (machine_post_key_state). */
+BB_HOST static bool key_state_apart;
 /* Button calls that kept the clock for an unseen tap since GetKeys was last
  * called: a program that polled the keyboard once and now waits on Button
  * alone (Fusion's About box) would otherwise stop the clock for good. */
@@ -520,6 +523,33 @@ static void mirror_queue(void)
     wr32(LM_EventQueue + 6, prev);
 }
 
+/* --log keys: what the host told of the keyboard and when the program
+ * saw it, on the host's monotonic clock (milliseconds), with the keys
+ * down where there are keys. */
+void machine_log_keys(const char *what, int code, const uint8_t *keys)
+{
+    if (!(g_log_mask & LOG_KEYS))
+        return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    char down[400] = "";
+    size_t n = 0;
+    for (int i = 0; keys && i < 128 && n < sizeof down - 8; i++)
+        if (keys[i / 8] & (1u << (i % 8)))
+            n += (size_t)snprintf(down + n, sizeof down - n, " %d", i);
+    log_printf("keys %lld.%03ld %s %d%s\n", (long long)ts.tv_sec, ts.tv_nsec / 1000000, what, code, down);
+}
+
+/* Logged when the keys a program can see change. */
+BB_HOST static uint8_t logged_keymap[16], logged_getkeys[16];
+static void log_keys_seen(const char *via, uint8_t last[16], const uint8_t now[16])
+{
+    if ((g_log_mask & LOG_KEYS) && memcmp(last, now, 16)) {
+        memcpy(last, now, 16);
+        machine_log_keys(via, -1, now);
+    }
+}
+
 void events_sync_lowmem(void)
 {
     mirror_queue();
@@ -559,6 +589,7 @@ void events_sync_lowmem(void)
     pthread_mutex_unlock(&lock);
     if (elsewhere && !key_changed)
         wr32(LM_KeyTime, rd32(LM_Ticks));
+    log_keys_seen("keymap", logged_keymap, keys);
     gput(LM_KeyMap, keys, sizeof keys); /* games read it in place of GetKeys */
     if (key_changed) {
         wr16(LM_KeyLast, last);
@@ -770,8 +801,44 @@ void machine_release_keys(void)
     pthread_mutex_unlock(&lock);
 }
 
+/* The keyboard as the host reads it apart from its key events: GTK's
+ * events wait for its main thread, which a slow refresh (a desktop drawn
+ * in software) keeps busy for a frame or more, so a tap's press and
+ * release came to the program together and a held key late.  The host
+ * reads the keyboard on a thread of its own (rawkeys.c) and says at once
+ * which keys are down; its events then carry characters only. */
+void machine_set_key_state_apart(bool on)
+{
+    pthread_mutex_lock(&lock);
+    key_state_apart = on;
+    pthread_mutex_unlock(&lock);
+}
+
+void machine_post_key_state(int keycode, int down)
+{
+    if (keycode < 0 || keycode >= 128)
+        return;
+    machine_log_keys(down ? "state-down" : "state-up", keycode, NULL);
+    pthread_mutex_lock(&lock);
+    if (key_state_apart) {
+        uint8_t bit = (uint8_t)(1u << (keycode % 8));
+        if (down) {
+            keymap[keycode / 8] |= bit;
+            for (int via = 0; via < 2; via++)
+                keys_tapped[via][keycode / 8] |= bit;
+            input_serial++;
+        } else {
+            keymap[keycode / 8] &= (uint8_t)~bit;
+        }
+        press_serial++; /* a program pacing itself, or asleep, looks again */
+        pthread_cond_broadcast(&arrived);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 void machine_post_key(int charcode, int keycode, unsigned modifiers, int down, int repeat)
 {
+    machine_log_keys(down ? (repeat ? "event-repeat" : "event-down") : "event-up", keycode, NULL);
     pthread_mutex_lock(&lock);
     if (down && !repeat && charcode > 0)
         key_presses++;
@@ -784,7 +851,7 @@ void machine_post_key(int charcode, int keycode, unsigned modifiers, int down, i
         key_new = true;
     }
     key_mods = (uint16_t)modifiers;
-    if (keycode >= 0 && keycode < 128) {
+    if (keycode >= 0 && keycode < 128 && !key_state_apart) {
         if (down) {
             keymap[keycode / 8] |= (uint8_t)(1u << (keycode % 8));
             for (int via = 0; via < 2; via++)
@@ -1208,6 +1275,8 @@ static bool next_event(int16_t mask, gaddr evt, bool remove, bool os_only)
     uint8_t keys[16];
     bool key_event = found && remove && (e.what == keyDown || e.what == autoKey || e.what == keyUp);
     if (key_event) {
+        machine_log_keys(e.what == keyDown ? "taken-down" : e.what == autoKey ? "taken-repeat" : "taken-up",
+                         (int)((e.message >> 8) & 0xFF), NULL);
         keys_seen(keys, TAP_KEYMAP);
         memset(keys_tapped[TAP_GETKEYS], 0, sizeof keys_tapped[TAP_GETKEYS]); /* it has its event */
     }
@@ -1870,6 +1939,7 @@ void tb_GetKeys(gaddr keys)
         walker_idle(g_cpu->icount);
     /* For idle.c, a key held (Caps Lock, pausing Apeiron) is no news;
      * a change is. */
+    log_keys_seen("getkeys", logged_getkeys, now);
     static uint8_t last[16];
     if (memcmp(now, last, sizeof now)) {
         memcpy(last, now, sizeof last);

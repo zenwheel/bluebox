@@ -52,6 +52,7 @@ gtk='
 	libgtk-4-dev
 	libx11-dev
 	libxss-dev
+	libxi-dev
 	libwayland-dev
 	xscreensaver
 	sway
