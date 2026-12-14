@@ -4,8 +4,21 @@
 
 #include "diskimage.h"
 
+static uint64_t be64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++)
+        v = v << 8 | p[i];
+    return v;
+}
 static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+static uint32_t le32(const uint8_t *p) { return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]; }
+static uint64_t le64(const uint8_t *p) { return (uint64_t)le32(p + 4) << 32 | le32(p); }
+
+/* The most a decoded disk may be: past this an image's sizes are not
+ * believed (a damaged or hostile header asking for terabytes). */
+#define DISK_MAX_SECTORS ((uint64_t)1 << 25) /* 16 GB */
 
 /* ---------------------------------------------------------------------- */
 /* Apple Data Compression */
@@ -85,6 +98,71 @@ static bool apm_at(const uint8_t *d, size_t len)
     return be16(d) == 0x4552 /* 'ER' */ || !strncmp((const char *)d + 512 + 48, "Apple_partition_map", 32);
 }
 
+static bool gpt_at(const uint8_t *d, size_t len)
+{
+    return len >= 1024 && !memcmp(d + 512, "EFI PART", 8);
+}
+
+bool diskimage_udif_trailer(const uint8_t *d, size_t n)
+{
+    return n >= 512 && !memcmp(d + n - 512, "koly", 4) && be32(d + n - 512 + 8) == 512;
+}
+
+/* DART's header: the compression (0 fast, 1 best, 2 none), the disk's
+ * kind (1 Mac, 2 Lisa, 3 Apple II, 0x10 Mac 1440K, 0x11 and 0x12 MS-DOS
+ * 720K and 1440K), its size in K, and each 20K block's stored length (in
+ * words for fast compression, -1 for a block stored whole), 40 of them for
+ * disks up to 800K and 72 above.  Each block is 40 sectors and their tags. */
+enum { DART_BLOCK = 20960, DART_BLOCK_DATA = 20480 };
+
+typedef struct {
+    unsigned comp, kind, kbytes, blocks, header;
+} dart_info;
+
+/* head: the file's first bytes (148 or more, or all of it); n: its length. */
+static bool dart_parse(const uint8_t *d, size_t headlen, uint64_t n, bool typed, dart_info *out)
+{
+    if (headlen < 84 || n < 84 || d[0] > 2)
+        return false;
+    unsigned kind = d[1], kb = be16(d + 2);
+    if (!(kind == 1 || kind == 2 || kind == 3 || kind == 0x10 || kind == 0x11 || kind == 0x12))
+        return false;
+    if (!(kb == 400 || kb == 800 || kb == 720 || kb == 1440) && !(typed && kb && kb <= 1440 && kb % 20 == 0))
+        return false;
+    out->comp = d[0];
+    out->kind = kind;
+    out->kbytes = kb;
+    out->header = kb * 2 > 1600 ? 4 + 72 * 2 : 4 + 40 * 2;
+    out->blocks = (kb + 19) / 20;
+    if (headlen < out->header || n < out->header)
+        return false;
+    /* The blocks' lengths must add up to the file. */
+    uint64_t sum = out->header;
+    for (unsigned i = 0; i < out->blocks; i++) {
+        uint16_t l = be16(d + 4 + 2 * i);
+        if (l == 0)
+            break;
+        sum += l == 0xFFFF ? DART_BLOCK : out->comp == 0 ? (uint64_t)l * 2 : l;
+    }
+    return typed ? sum <= n : sum <= n && n - sum < 512;
+}
+
+bool diskimage_dart_header(const uint8_t *head, size_t headlen, uint64_t filelen, bool typed)
+{
+    dart_info di;
+    return dart_parse(head, headlen, filelen, typed, &di);
+}
+
+bool diskimage_plain_volume(const uint8_t *d, size_t n, size_t *off, size_t *len)
+{
+    dart_info di;
+    if (diskimage_udif_trailer(d, n) || dart_parse(d, n, n, false, &di))
+        return false;
+    if (n >= 84 && d[0] <= 63 && be16(d + 82) == 0x0100 && be32(d + 64) && (size_t)be32(d + 64) + 84 <= n)
+        return false; /* Disk Copy 4.2: the tags are after the data */
+    return diskimage_locate_raw(d, n, off, len);
+}
+
 disk_kind diskimage_detect(const mac_file *f)
 {
     size_t blen;
@@ -92,15 +170,131 @@ disk_kind diskimage_detect(const mac_file *f)
         return DISK_NDIF;
     const uint8_t *d = f->data;
     size_t n = f->data_len;
-    if (n >= 84 && d[0] <= 63 && be16(d + 82) == 0x0100 && be32(d + 64) && (size_t)be32(d + 64) + 84 <= n)
+    if (diskimage_udif_trailer(d, n))
+        return DISK_UDIF;
+    bool dc42 = n >= 84 && d[0] <= 63 && be16(d + 82) == 0x0100 && be32(d + 64) && (size_t)be32(d + 64) + 84 <= n;
+    /* A Disk Copy 4.2 image's sizes add up to its length.  A DART image's
+     * header can pass the looser test (its block lengths where the sizes
+     * and private word are), so its own lengths, adding up, come next. */
+    if (dc42 && (uint64_t)be32(d + 64) + be32(d + 68) + 84 == n)
         return DISK_DC42;
-    if (hfs_sig_at(d, n, 0) || apm_at(d, n))
+    uint32_t type = mac_file_type(f), creator = mac_file_creator(f);
+    dart_info di;
+    if (dart_parse(d, n, n, type == 0x444D6466 /* 'DMdf' */ || creator == 0x44415254 /* 'DART' */, &di))
+        return DISK_DART;
+    if (dc42)
+        return DISK_DC42;
+    size_t off, len;
+    if (apm_at(d, n) || diskimage_locate_raw(d, n, &off, &len))
         return DISK_RAW;
     return DISK_NONE;
 }
 
 /* ---------------------------------------------------------------------- */
 /* Decoding */
+
+/* One stored block of a DART image (or an NDIF chunk in DART's codecs)
+ * into its 20960 bytes: sectors, then tags. */
+static bool dart_block(unsigned comp, const uint8_t *in, size_t len, uint8_t *out, size_t outlen)
+{
+    long got;
+    switch (comp) {
+    case 0: got = dart_rle_decompress(in, len, out, outlen); break;
+    case 1: got = dart_lzh_decompress(in, len, out, outlen); break;
+    default:
+        memcpy(out, in, len < outlen ? len : outlen);
+        got = (long)outlen;
+        break;
+    }
+    return got >= 0;
+}
+
+static bool decode_dart(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen)
+{
+    dart_info di;
+    uint32_t type = mac_file_type(f), creator = mac_file_creator(f);
+    if (!dart_parse(f->data, f->data_len, f->data_len, type == 0x444D6466 || creator == 0x44415254, &di)) {
+        snprintf(err, errlen, "DART image with a damaged header");
+        return false;
+    }
+    size_t total = (size_t)di.kbytes * 1024;
+    uint8_t *out = bb_calloc(1, total ? total : 1, BB_BYTES);
+    uint8_t *block = bb_malloc(DART_BLOCK, BB_BYTES);
+    if (!out || !block) {
+        bb_free(out);
+        bb_free(block);
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    size_t at = di.header;
+    for (unsigned i = 0; i < di.blocks; i++) {
+        uint16_t l = be16(f->data + 4 + 2 * i);
+        if (l == 0)
+            break;
+        unsigned comp = l == 0xFFFF ? 2 : di.comp;
+        size_t stored = l == 0xFFFF ? DART_BLOCK : di.comp == 0 ? (size_t)l * 2 : l;
+        memset(block, 0, DART_BLOCK);
+        if (at + stored > f->data_len || !dart_block(comp, f->data + at, stored, block, DART_BLOCK)) {
+            snprintf(err, errlen, "DART block %u is damaged", i);
+            bb_free(out);
+            bb_free(block);
+            return false;
+        }
+        size_t dst = (size_t)i * DART_BLOCK_DATA;
+        if (dst < total)
+            memcpy(out + dst, block, total - dst < DART_BLOCK_DATA ? total - dst : DART_BLOCK_DATA);
+        at += stored;
+    }
+    bb_free(block);
+    *vol = out;
+    *len = total;
+    return true;
+}
+
+/* An NDIF chunk's bytes into dst (want long). */
+static bool ndif_chunk(uint8_t type, const uint8_t *in, size_t clen, uint8_t *dst, size_t want, char *err,
+                       size_t errlen, uint32_t i)
+{
+    switch (type) {
+    case 0x00: /* zero-filled */
+    case 0x01:
+        return true;
+    case 0x02: /* stored */
+        memcpy(dst, in, clen < want ? clen : want);
+        return true;
+    case 0x80: /* KenCode */
+        if (kencode_decompress(in, clen, dst, want) < 0) {
+            snprintf(err, errlen, "NDIF chunk %u: damaged KenCode data", i);
+            return false;
+        }
+        return true;
+    case 0x81: /* DART's codecs, as Disk Copy's driver uses them for DART images */
+    case 0x82: {
+        size_t room = want > DART_BLOCK ? want : DART_BLOCK;
+        uint8_t *tmp = bb_calloc(1, room, BB_BYTES);
+        if (!tmp || !dart_block(type == 0x81 ? 0 : 1, in, clen, tmp, room)) {
+            bb_free(tmp);
+            snprintf(err, errlen, "NDIF chunk %u: damaged DART data", i);
+            return false;
+        }
+        memcpy(dst, tmp, want);
+        bb_free(tmp);
+        return true;
+    }
+    case 0x83: /* ADC */
+        if (adc_decompress(in, clen, dst, want) < 0) {
+            snprintf(err, errlen, "NDIF chunk %u: damaged ADC data", i);
+            return false;
+        }
+        return true;
+    case 0xF0: /* ShrinkWrap 3's own, through the StuffIt Engine: not known */
+        snprintf(err, errlen, "NDIF chunk type 0xF0 (ShrinkWrap 3's compression) is not supported");
+        return false;
+    default:
+        snprintf(err, errlen, "NDIF chunk type 0x%02X is not supported", type);
+        return false;
+    }
+}
 
 static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen)
 {
@@ -136,23 +330,7 @@ static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err
             return false;
         }
         size_t want = (size_t)(next - start) * 512;
-        uint8_t *dst = out + (size_t)start * 512;
-        switch (type) {
-        case 0x00: /* zero-filled */
-        case 0x01:
-            break;
-        case 0x02: /* raw */
-            memcpy(dst, f->data + off, clen < want ? clen : want);
-            break;
-        case 0x83: /* ADC */
-            if (adc_decompress(f->data + off, clen, dst, want) < 0) {
-                snprintf(err, errlen, "NDIF chunk %u: corrupt ADC data", i);
-                bb_free(out);
-                return false;
-            }
-            break;
-        default:
-            snprintf(err, errlen, "NDIF chunk type 0x%02X is not supported", type);
+        if (!ndif_chunk(type, f->data + off, clen, out + (size_t)start * 512, want, err, errlen, i)) {
             bb_free(out);
             return false;
         }
@@ -162,7 +340,233 @@ static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err
     return true;
 }
 
-/* Find the first Apple_HFS partition in an Apple partition map. */
+/* ---- UDIF (.dmg) ---- */
+
+static int b64(int c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* Base64 text (whitespace anywhere) into out, which is at least
+ * len * 3 / 4 long; returns the bytes made. */
+static size_t base64_decode(const char *s, size_t len, uint8_t *out)
+{
+    uint32_t acc = 0;
+    int bits = 0;
+    size_t o = 0;
+    for (size_t i = 0; i < len; i++) {
+        int v = b64((unsigned char)s[i]);
+        if (v < 0)
+            continue;
+        acc = acc << 6 | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (uint8_t)(acc >> bits);
+        }
+    }
+    return o;
+}
+
+static const char *find_text(const char *s, const char *end, const char *what)
+{
+    size_t n = strlen(what);
+    for (; s + n <= end; s++)
+        if (*s == *what && !memcmp(s, what, n))
+            return s;
+    return NULL;
+}
+
+/* Each 'mish' block table of an image: the plist's (its resource-fork
+ * dictionary's blkx entries, as base64 <data>), or a resource fork's own
+ * 'blkx' resources: the one the trailer places in the data fork (images of
+ * Disk Copy 6.3.3's and OS X 10.0's time), else the file's. */
+typedef bool (*mish_fn)(void *ctx, const uint8_t *m, size_t len);
+
+static bool each_mish(const mac_file *f, const uint8_t *koly, mish_fn fn, void *ctx, int *count)
+{
+    uint64_t xml_off = be64(koly + 216), xml_len = be64(koly + 224);
+    uint64_t rsrc_off = be64(koly + 40), rsrc_len = be64(koly + 48);
+    *count = 0;
+    if (xml_len && xml_off <= f->data_len && xml_len <= f->data_len - xml_off) {
+        const char *s = (const char *)f->data + xml_off, *end = s + xml_len;
+        const char *blkx = find_text(s, end, "<key>blkx</key>");
+        const char *stop = blkx ? find_text(blkx, end, "</array>") : NULL;
+        for (const char *p = blkx; p && p < (stop ? stop : end);) {
+            const char *a = find_text(p, end, "<data>");
+            if (!a || (stop && a > stop))
+                break;
+            a += 6;
+            const char *z = find_text(a, end, "</data>");
+            if (!z)
+                break;
+            size_t room = (size_t)(z - a) / 4 * 3 + 3;
+            uint8_t *m = bb_malloc(room, BB_BYTES);
+            if (!m)
+                return false;
+            size_t got = base64_decode(a, (size_t)(z - a), m);
+            bool ok = true;
+            if (got >= 204 && !memcmp(m, "mish", 4)) {
+                ok = fn(ctx, m, got);
+                ++*count;
+            }
+            bb_free(m);
+            if (!ok)
+                return false;
+            p = z + 7;
+        }
+        return true;
+    }
+    const uint8_t *fork = f->rsrc;
+    size_t fork_len = f->rsrc_len;
+    if (rsrc_len && rsrc_off <= f->data_len - 512 && rsrc_len <= f->data_len - 512 - rsrc_off) {
+        fork = f->data + rsrc_off;
+        fork_len = (size_t)rsrc_len;
+    }
+    rsrc_index idx;
+    char err[64];
+    if (!fork_len || !rsrc_parse(fork, fork_len, &idx, err, sizeof err))
+        return true;
+    bool ok = true;
+    for (size_t i = 0; ok && i < idx.count; i++) {
+        if (idx.entries[i].type != 0x626C6B78 /* 'blkx' */)
+            continue;
+        const uint8_t *m = rsrc_data(fork, &idx, &idx.entries[i]);
+        size_t n = idx.entries[i].data_len;
+        if (m && n >= 204 && !memcmp(m, "mish", 4)) {
+            ok = fn(ctx, m, n);
+            ++*count;
+        }
+    }
+    rsrc_index_free(&idx);
+    return ok;
+}
+
+typedef struct {
+    const mac_file *f;
+    uint64_t data_off;   /* the koly's data fork offset */
+    uint64_t sectors;    /* the disk's */
+    uint8_t *out;
+    char *err;
+    size_t errlen;
+} udif_ctx;
+
+static bool udif_extent(void *raw, const uint8_t *m, size_t len)
+{
+    udif_ctx *c = raw;
+    uint64_t sectors = be64(m + 16);
+    uint64_t end = be64(m + 8) + sectors;
+    if (end > c->sectors)
+        c->sectors = end;
+    return true;
+}
+
+static const char *udif_codec_name(uint32_t type)
+{
+    switch (type) {
+    case 0x80000005: return "zlib";
+    case 0x80000006: return "bzip2 (libbz2)";
+    case 0x80000007: return "LZFSE (liblzfse)";
+    case 0x80000008: return "LZMA (liblzma)";
+    default: return "?";
+    }
+}
+
+static bool udif_blocks(void *raw, const uint8_t *m, size_t len)
+{
+    udif_ctx *c = raw;
+    uint64_t first = be64(m + 8);
+    uint64_t pack = be64(m + 24); /* the table's data offset */
+    uint32_t count = be32(m + 200);
+    if ((uint64_t)count * 40 > len - 204) {
+        snprintf(c->err, c->errlen, "UDIF block table out of range");
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *e = m + 204 + (size_t)i * 40;
+        uint32_t type = be32(e);
+        uint64_t sector = first + be64(e + 8), nsec = be64(e + 16);
+        uint64_t off = c->data_off + pack + be64(e + 24), clen = be64(e + 32);
+        if (type == 0xFFFFFFFF)
+            break;
+        if (type == 0x7FFFFFFE || type == 0 || type == 2 || nsec == 0) /* comment, zeros, nothing stored */
+            continue;
+        if (sector > c->sectors || nsec > c->sectors - sector || off > c->f->data_len || clen > c->f->data_len - off) {
+            snprintf(c->err, c->errlen, "UDIF chunk %u out of range", i);
+            return false;
+        }
+        uint8_t *dst = c->out + sector * 512;
+        size_t want = (size_t)nsec * 512;
+        const uint8_t *in = c->f->data + off;
+        long got;
+        switch (type) {
+        case 1: /* stored */
+            memcpy(dst, in, clen < want ? clen : want);
+            continue;
+        case 0x80000004: got = adc_decompress(in, clen, dst, want); break;
+        case 0x80000005: got = zlib_decompress(in, clen, dst, want); break;
+        case 0x80000006: got = bzip2_decompress(in, clen, dst, want); break;
+        case 0x80000007: got = lzfse_decompress(in, clen, dst, want); break;
+        case 0x80000008: got = lzma_decompress(in, clen, dst, want); break;
+        default:
+            snprintf(c->err, c->errlen, "UDIF chunk type 0x%08X is not supported", type);
+            return false;
+        }
+        if (got == DISK_CODEC_UNAVAILABLE) {
+            snprintf(c->err, c->errlen, "the image is compressed with %s, which this system doesn't have",
+                     udif_codec_name(type));
+            return false;
+        }
+        if (got < 0) {
+            snprintf(c->err, c->errlen, "UDIF chunk %u: damaged %s data", i,
+                     type == 0x80000004 ? "ADC" : udif_codec_name(type));
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool decode_udif(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen)
+{
+    const uint8_t *k = f->data + f->data_len - 512;
+    if (be32(k + 60) > 1) {
+        snprintf(err, errlen, "segment %u of %u of a segmented .dmg: join the segments first", be32(k + 56),
+                 be32(k + 60));
+        return false;
+    }
+    udif_ctx c = { f, be64(k + 24), be64(k + 492), NULL, err, errlen };
+    int count;
+    each_mish(f, k, udif_extent, &c, &count);
+    if (!count) {
+        snprintf(err, errlen, "UDIF image without its block tables");
+        return false;
+    }
+    if (c.sectors == 0 || c.sectors > DISK_MAX_SECTORS) {
+        snprintf(err, errlen, "UDIF image of %llu sectors", (unsigned long long)c.sectors);
+        return false;
+    }
+    c.out = bb_calloc(1, (size_t)c.sectors * 512, BB_BYTES);
+    if (!c.out) {
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    if (!each_mish(f, k, udif_blocks, &c, &count)) {
+        bb_free(c.out);
+        return false;
+    }
+    *vol = c.out;
+    *len = (size_t)c.sectors * 512;
+    return true;
+}
+
+/* ---- Finding the volume in a disk ---- */
+
+/* The first HFS (or HFS+/HFSX) partition of an Apple partition map. */
 static bool apm_hfs(const uint8_t *d, size_t n, size_t *off, size_t *plen)
 {
     uint32_t count = be32(d + 512 + 4);
@@ -170,12 +574,91 @@ static bool apm_hfs(const uint8_t *d, size_t n, size_t *off, size_t *plen)
         const uint8_t *p = d + (size_t)i * 512;
         if (be16(p) != 0x504D)
             break;
-        if (!strncmp((const char *)p + 48, "Apple_HFS", 32)) {
+        if (!strncmp((const char *)p + 48, "Apple_HFS", 32) || !strncmp((const char *)p + 48, "Apple_HFSX", 32)) {
             *off = (size_t)be32(p + 8) * 512;
             *plen = (size_t)be32(p + 12) * 512;
             return *off < n;
         }
     }
+    return false;
+}
+
+/* The first HFS+ partition of a GUID partition table (a later .dmg's). */
+static bool gpt_hfs(const uint8_t *d, size_t n, size_t *off, size_t *plen)
+{
+    static const uint8_t hfs_guid[16] = { 0x00, 0x53, 0x46, 0x48, 0x00, 0x00, 0xAA, 0x11,
+                                          0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC };
+    const uint8_t *h = d + 512;
+    uint64_t table = le64(h + 72);
+    uint32_t count = le32(h + 80), size = le32(h + 84);
+    if (size < 128 || size > 4096 || count > 1024 || table > n / 512)
+        return false;
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t at = table * 512 + (uint64_t)i * size;
+        if (at + 128 > n)
+            break;
+        const uint8_t *e = d + at;
+        if (!memcmp(e, hfs_guid, 16)) {
+            uint64_t first = le64(e + 32), last = le64(e + 40);
+            if (first > n / 512 || last < first)
+                return false;
+            *off = (size_t)first * 512;
+            *plen = (size_t)(last - first + 1) * 512;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* An HFS master directory block (or HFS+ header) that looks like one,
+ * for finding a volume where it isn't expected. */
+static bool sane_volume_at(const uint8_t *d, size_t n, size_t off)
+{
+    if (!hfs_sig_at(d, n, off))
+        return false;
+    const uint8_t *m = d + off + 1024;
+    switch (be16(m)) {
+    case 0x4244: { /* HFS: allocation blocks of a multiple of 512, a name */
+        uint32_t ab = be32(m + 20);
+        return ab && ab % 512 == 0 && be16(m + 18) && m[36] >= 1 && m[36] <= 27;
+    }
+    case 0xD2D7: /* MFS */
+        return be32(m + 20) && be32(m + 20) % 512 == 0 && m[36] >= 1 && m[36] <= 27;
+    default: { /* HFS+: version 4 or 5, a power-of-two block size */
+        uint32_t bs = be32(m + 40);
+        return (be16(m + 2) == 4 || be16(m + 2) == 5) && bs >= 512 && !(bs & (bs - 1));
+    }
+    }
+}
+
+bool diskimage_locate_raw(const uint8_t *d, size_t n, size_t *off, size_t *len)
+{
+    *off = 0;
+    *len = n;
+    if (hfs_sig_at(d, n, 0))
+        return true;
+    if (apm_at(d, n) && apm_hfs(d, n, off, len)) {
+        if (*off + *len > n)
+            *len = n - *off;
+        return true;
+    }
+    if (gpt_at(d, n) && gpt_hfs(d, n, off, len)) {
+        if (*off + *len > n)
+            *len = n - *off;
+        return true;
+    }
+    /* A volume behind something else: a header of 84 (Disk Copy 4.2's,
+     * damaged) or 128 bytes (MacBinary's), or a few sectors in. */
+    static const size_t shifts[] = { 84, 128, 512, 1024, 1536, 2048, 4096, 8192, 16384, 32768 };
+    for (size_t i = 0; i < sizeof shifts / sizeof shifts[0]; i++) {
+        if (sane_volume_at(d, n, shifts[i])) {
+            *off = shifts[i];
+            *len = n - shifts[i];
+            return true;
+        }
+    }
+    *off = 0;
+    *len = n;
     return false;
 }
 
@@ -190,18 +673,15 @@ bool diskimage_is_ndif(const char *path)
     return ndif;
 }
 
-bool diskimage_locate_raw(const uint8_t *d, size_t n, size_t *off, size_t *len)
+/* A decoded disk's volume moved to the front of its buffer, if it is
+ * behind a partition map or elsewhere. */
+static void volume_to_front(uint8_t **vol, size_t *len)
 {
-    *off = 0;
-    *len = n;
-    if (hfs_sig_at(d, n, 0))
-        return true;
-    if (apm_at(d, n) && apm_hfs(d, n, off, len)) {
-        if (*off + *len > n)
-            *len = n - *off;
-        return true;
+    size_t off, plen;
+    if (diskimage_locate_raw(*vol, *len, &off, &plen) && off) {
+        memmove(*vol, *vol + off, plen);
+        *len = plen;
     }
-    return false;
 }
 
 bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen)
@@ -212,21 +692,31 @@ bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, 
     case DISK_NDIF:
         if (!decode_ndif(f, vol, len, err, errlen))
             return false;
-        d = *vol;
-        n = *len;
-        if (apm_at(d, n) && apm_hfs(d, n, &off, &plen)) {
-            if (off + plen > n)
-                plen = n - off;
-            memmove(*vol, *vol + off, plen);
-            *len = plen;
-        }
+        volume_to_front(vol, len);
+        return true;
+    case DISK_UDIF:
+        if (!decode_udif(f, vol, len, err, errlen))
+            return false;
+        volume_to_front(vol, len);
+        return true;
+    case DISK_DART:
+        if (!decode_dart(f, vol, len, err, errlen))
+            return false;
+        volume_to_front(vol, len);
         return true;
     case DISK_DC42:
         off = 84;
         plen = be32(d + 64);
+        if (!hfs_sig_at(d, n, off)) { /* a volume further in */
+            size_t at, l;
+            if (diskimage_locate_raw(d + 84, plen <= n - 84 ? plen : n - 84, &at, &l)) {
+                off += at;
+                plen = l;
+            }
+        }
         break;
     case DISK_RAW:
-        if (apm_at(d, n) && !hfs_sig_at(d, n, 0) && !apm_hfs(d, n, &off, &plen)) {
+        if (!diskimage_locate_raw(d, n, &off, &plen)) {
             snprintf(err, errlen, "partition map without an HFS partition");
             return false;
         }
@@ -245,4 +735,21 @@ bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, 
     memcpy(*vol, d + off, plen);
     *len = plen;
     return true;
+}
+
+const char *diskimage_other_volume(const uint8_t *d, size_t n)
+{
+    if (n >= 512 && d[510] == 0x55 && d[511] == 0xAA && (d[0] == 0xEB || d[0] == 0xE9) &&
+        (d[11] | d[12] << 8) == 512)
+        return "an MS-DOS (FAT) disk";
+    if (n >= 32774 && !memcmp(d + 32769, "CD001", 5))
+        return "an ISO 9660 CD";
+    if (n >= 1024 + 43 && d[1024] == 0 && d[1025] == 0 && (d[1028] >> 4) == 0xF && (d[1028] & 0x0F) &&
+        d[1024 + 0x23] == 0x27 && d[1024 + 0x24] == 0x0D)
+        return "a ProDOS (Apple II) disk";
+    if (n == 143360 && d[0x11000 + 1] == 17 && d[0x11000 + 3] == 3)
+        return "an Apple II DOS 3.3 disk";
+    if (n >= 512 && d[0] == 0x01 && d[1] == 0x38 && d[2] == 0xB0)
+        return "an Apple II disk";
+    return NULL;
 }

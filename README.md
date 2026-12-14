@@ -328,7 +328,7 @@ sh scripts/linux/linux.sh run run /scratch/SimpleText --headless --speech speech
 
 These are optional and found at run time:
 
-- **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`; on Linux the `unar` package, Arch's `unarchiver`) imports StuffIt, Compact Pro, BinHex and other archives. MacBinary and disk images need nothing extra.
+- **[The Unarchiver](https://theunarchiver.com)'s `unar`** (`brew install unar`; on Linux the `unar` package, Arch's `unarchiver`) imports StuffIt, Compact Pro, BinHex and other archives. MacBinary and disk images need nothing extra, but for two compressions of `.dmg` images on Linux: bzip2 (UDBZ) and LZMA (ULMO) images use the system's libbz2 and liblzma, which nearly every system has, and LZFSE (ULFO) images need liblzfse (Debian's and Ubuntu's `liblzfse1`, Arch's `lzfse`); macOS has all three.
 - **[VLC](https://www.videolan.org/vlc/)** in `/Applications` plays the QuickTime movies Blue Box's own decoders don't (Indeo and the like); Cinepak, Animation, Graphics, Apple Video, Photo-JPEG, Motion JPEG A and B, Sorenson Video 1 and 3, and their sounds (QDesign Music 1 and 2 among them) need nothing extra.
 
 #### Cleaning
@@ -558,9 +558,24 @@ the library (`~/Library/Application Support/Blue Box/Library`, or set
 `BLUEBOX_LIBRARY` to use another folder):
 
 ```sh
-bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .zip, disk images (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg), any of them .gz or .bz2
+bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .zip, disk images (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg .smi), any of them .gz or .bz2
 bluebox apps                        # list what's in the library
 ```
+
+Disk images are read by Blue Box itself, on macOS and Linux alike: Disk
+Copy 4.2 images; Disk Copy 6 (NDIF) images and self-mounting `.smi`
+images, stored, ADC-compressed, or in the compressions of Apple's own
+installer disks (PlainTalk's and the like) and of DART; UDIF `.dmg`
+images, whether stored, zlib (UDZO), bzip2 (UDBZ), LZFSE (ULFO), LZMA
+(ULMO) or ADC (UDCO), old ones with their tables in a resource fork too;
+DART images (`.dart`, or type `DMdf`), stored, fast or best; and raw
+volumes, bare, behind an Apple partition map, a GUID partition table or an
+unknown header. Inside are HFS, HFS+ and MFS volumes. A volume whose catalog
+has a damaged node still gives the files its sound nodes list. What is not
+read is said: a ShrinkWrap 3 compressed image (chunk type 0xF0; mount it in
+ShrinkWrap or Disk Copy and make a plain image), a segment of a segmented
+`.dmg` (join them first), and a disk of another computer's (an MS-DOS or
+Apple II disk) is named for what it is.
 
 Then run an application by name or path:
 
@@ -597,7 +612,7 @@ bluebox web macintoshgarden.org/games/marathon
 ```
 
 When a link you click downloads an archive or a disk image (StuffIt,
-Compact Pro, BinHex, MacBinary, zip, Disk Copy, HFS, CD and `.dmg` images,
+Compact Pro, BinHex, MacBinary, zip, Disk Copy, DART, HFS, CD, `.smi` and `.dmg` images,
 gzipped or not), it is imported into the library as `bluebox import` would
 import it, and a row under the page says what came of it, with buttons to
 open its programs or show it in the Blue Box Browser, and an × to close it.

@@ -517,7 +517,7 @@ enum BrowserMode: Int { case icons, list, columns }
     private func isImportable(_ item: BrowserItem) -> Bool {
         let ext = (item.path as NSString).pathExtension.lowercased()
         return !item.isFolder && (archiveExtensions.contains(ext)
-            || ["bin", "macbin", "img", "image", "dsk", "dc42", "toast", "iso", "hfs", "cdr", "dmg"].contains(ext)
+            || ["bin", "macbin", "img", "image", "dsk", "dc42", "toast", "iso", "hfs", "cdr", "dmg", "smi", "dart"].contains(ext)
             || isMacArchive(type: item.type, creator: item.creator, name: item.name, data: [])
             || isMacDiskImage(type: item.type, creator: item.creator))
     }

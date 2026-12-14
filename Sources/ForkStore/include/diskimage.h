@@ -2,8 +2,12 @@
  * Disk images and read-only HFS volumes (host side).
  *
  * diskimage_decode turns a disk image file into the raw bytes of its HFS
- * volume.  Supported containers: DiskCopy 4.2, Disk Copy 6 NDIF (raw and
- * ADC-compressed chunks), raw volumes, and Apple partition maps (CD-ROMs).
+ * volume.  Supported containers: Disk Copy 4.2; Disk Copy 6 NDIF (stored,
+ * zero, KenCode, ADC and DART-coded chunks; not ShrinkWrap 3's 0xF0),
+ * self-mounting images (.smi) among them; UDIF (.dmg: stored, zero,
+ * ADC, zlib, bzip2, LZFSE and LZMA chunks); DART (stored, fast and best);
+ * raw volumes; and Apple partition maps (CD-ROMs) and GUID partition
+ * tables within any of them.
  */
 #ifndef FORKSTORE_DISKIMAGE_H
 #define FORKSTORE_DISKIMAGE_H
@@ -19,8 +23,13 @@ typedef enum {
     DISK_NONE = 0,
     DISK_RAW,      /* volume at offset 0 (or behind a partition map) */
     DISK_DC42,     /* DiskCopy 4.2 */
-    DISK_NDIF,     /* Disk Copy 6 ('bcem' resource) */
+    DISK_NDIF,     /* Disk Copy 6 ('bcem' resource), and self-mounting images */
+    DISK_UDIF,     /* .dmg: a 'koly' trailer */
+    DISK_DART,     /* Apple's Disk Archive/Retrieval Tool */
 } disk_kind;
+
+/* Whether a data fork ends in a UDIF ('koly') trailer. */
+bool diskimage_udif_trailer(const uint8_t *d, size_t n);
 
 disk_kind diskimage_detect(const mac_file *f);
 /* Whether a file is a Disk Copy 6 image (its chunk map, 'bcem', in its
@@ -30,11 +39,37 @@ bool diskimage_is_ndif(const char *path);
 /* A raw image's volume (bare, or the first HFS partition of a partition
  * map), found in place: its offset and length.  False if it isn't one. */
 bool diskimage_locate_raw(const uint8_t *d, size_t n, size_t *off, size_t *len);
+/* The same for a file mapped as it is, which only a plain volume (or a
+ * partition map) can be read from in place: false for the kinds that must
+ * be decoded (a .dmg, Disk Copy 4.2, DART). */
+bool diskimage_plain_volume(const uint8_t *d, size_t n, size_t *off, size_t *len);
+/* Whether a file's first bytes (148 or more) are a DART header whose
+ * blocks add up to its length; typed: it is 'DMdf'/'DART', so its size
+ * may be an unusual one and the file longer. */
+bool diskimage_dart_header(const uint8_t *head, size_t headlen, uint64_t filelen, bool typed);
+/* What a disk that holds no Mac volume holds instead, when it is a kind
+ * that is known ("an MS-DOS (FAT) disk", "a ProDOS (Apple II) disk", ...),
+ * else NULL. */
+const char *diskimage_other_volume(const uint8_t *d, size_t n);
 /* Decode to the raw HFS volume (malloc'd). */
 bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen);
 
-/* Apple Data Compression (used by NDIF and UDIF). Returns bytes written or -1. */
+/* The decompressors (diskcodec.c): each writes at most outlen bytes and
+ * returns how many, -1 for damaged data, or DISK_CODEC_UNAVAILABLE when the
+ * library it needs isn't on this system. */
+#define DISK_CODEC_UNAVAILABLE (-2)
+/* Apple Data Compression (NDIF chunk type 0x83, UDIF's 0x80000004). */
 long adc_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+/* KenCode (NDIF 0x80): LZ77 with Disk Copy's fixed variable-length codes. */
+long kencode_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+/* DART's fast (RLE of 16-bit words; NDIF 0x81) and best (LZHUF; NDIF 0x82). */
+long dart_rle_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+long dart_lzh_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+/* UDIF's: zlib (linked), bzip2, LZFSE and LZMA/xz (the system's). */
+long zlib_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+long bzip2_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+long lzfse_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+long lzma_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
 
 typedef struct hfs_volume hfs_volume;
 

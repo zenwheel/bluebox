@@ -94,7 +94,11 @@ let package = Package(
         // PowerPC interpreter (32-bit user mode).
         .target(name: "CPUPPC", dependencies: ["CCore"], cSettings: warnings),
         // AppleDouble, MacBinary, resource fork parsing and decompression (host side).
-        .target(name: "ForkStore", dependencies: ["CCore"], cSettings: warnings),
+        .target(name: "ForkStore", dependencies: ["CCore"], cSettings: warnings,
+                // Disk images' codecs (diskcodec.c): zlib, Apple's Compression framework (LZFSE
+                // and LZMA) on macOS, and dlopen for bzip2, LZMA and LZFSE on Linux.
+                linkerSettings: [.linkedLibrary("z"), .linkedLibrary("compression", .when(platforms: [.macOS])),
+                                 .linkedLibrary("dl", .when(platforms: [.linux]))]),
         // Trap dispatch and the Toolbox managers.
         // MACE 3:1 and 6:1 decoding, from FFmpeg: this target alone is LGPL 2.1+.
         .target(name: "MACE", cSettings: [.define("_DEFAULT_SOURCE", .when(platforms: [.linux]))]),

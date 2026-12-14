@@ -62,6 +62,7 @@ optdepends=(
 	'espeak-ng: a synthesizer for speech-dispatcher'
 	'gsfonts: the URW clones of the LaserWriter 35 fonts (Times, Helvetica...) for printing'
 	'unarchiver: StuffIt, Compact Pro, BinHex and other archives (unar)'
+	'lzfse: .dmg images compressed with LZFSE (liblzfse.so, opened when one is imported)'
 	'vlc: QuickTime codecs Blue Box has none of its own for (libvlc)'
 	"cups: the Chooser's host printers (lp, lpstat)"
 	"avahi: the Chooser's AirPrint printers, found by Bonjour (libdns_sd.so.1, opened when it looks)"

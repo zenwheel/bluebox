@@ -82,6 +82,9 @@ Recommends: libpipewire-0.3-0t64,
 # missing; WebKit itself only Suggests them
             gstreamer1.0-plugins-bad,
             unar,
+# opened when a .dmg compressed with LZFSE (ULFO) is imported; libbz2 and
+# liblzma, for UDBZ and ULMO, are on every system
+            liblzfse1,
 Suggests: libvlc5,
           cups-client,
 # run for `bluebox airprint print FILE` to a printer that takes no PDF

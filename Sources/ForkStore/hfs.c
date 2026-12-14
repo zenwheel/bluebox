@@ -77,6 +77,32 @@ static uint32_t extent_blocks(const uint8_t *rec)
 /* B-tree helpers: walk the leaf chain, calling fn for each record. */
 typedef bool (*leaf_fn)(void *ctx, const uint8_t *rec, size_t reclen);
 
+/* A node's records lie within it, in order. */
+static bool node_sound(const uint8_t *n, uint16_t node_size)
+{
+    uint16_t nrec = be16(n + 10);
+    if ((size_t)2 * (nrec + 1) + 14 > node_size)
+        return false;
+    for (unsigned r = 0; r < nrec; r++) {
+        uint16_t a = be16(n + node_size - 2 * (r + 1));
+        uint16_t b = be16(n + node_size - 2 * (r + 2));
+        if (a < 14 || a >= node_size || b > node_size || b < a)
+            return false;
+    }
+    return true;
+}
+
+static void node_records(const uint8_t *n, uint16_t node_size, leaf_fn fn, void *ctx, bool *stop)
+{
+    uint16_t nrec = be16(n + 10);
+    for (unsigned r = 0; r < nrec && !*stop; r++) {
+        uint16_t a = be16(n + node_size - 2 * (r + 1));
+        uint16_t b = be16(n + node_size - 2 * (r + 2));
+        if (!fn(ctx, n + a, (size_t)(b - a)))
+            *stop = true;
+    }
+}
+
 static bool walk_leaves(const uint8_t *tree, size_t len, leaf_fn fn, void *ctx)
 {
     if (len < 512)
@@ -85,24 +111,30 @@ static bool walk_leaves(const uint8_t *tree, size_t len, leaf_fn fn, void *ctx)
     uint16_t node_size = be16(hdr + 18);
     if (node_size < 512 || node_size > 32768)
         node_size = 512;
-    uint32_t node = be32(hdr + 10); /* first leaf */
+    /* The leaf chain, checked whole before any record is given. */
+    bool chain = true;
     unsigned guard = 0;
-    while (node) {
-        if ((size_t)(node + 1) * node_size > len || ++guard > 1000000)
-            return false;
-        const uint8_t *n = tree + (size_t)node * node_size;
-        uint16_t nrec = be16(n + 10);
-        for (unsigned r = 0; r < nrec; r++) {
-            uint16_t a = be16(n + node_size - 2 * (r + 1));
-            uint16_t b = be16(n + node_size - 2 * (r + 2));
-            if (a >= node_size || b > node_size || b < a)
-                return false;
-            if (!fn(ctx, n + a, (size_t)(b - a)))
-                return true;
-        }
-        node = be32(n);
+    for (uint32_t node = be32(hdr + 10); node && chain; node = be32(tree + (size_t)node * node_size)) {
+        chain = (size_t)(node + 1) * node_size <= len && ++guard <= 1000000 &&
+                node_sound(tree + (size_t)node * node_size, node_size);
     }
-    return true;
+    bool stop = false;
+    if (chain) {
+        for (uint32_t node = be32(hdr + 10); node && !stop; node = be32(tree + (size_t)node * node_size))
+            node_records(tree + (size_t)node * node_size, node_size, fn, ctx, &stop);
+        return true;
+    }
+    /* A damaged node broke the chain (a floppy's bad sector): every
+     * sound leaf node of the tree instead, in the order they lie. */
+    bool any = false;
+    for (size_t node = 1; (node + 1) * node_size <= len && !stop; node++) {
+        const uint8_t *n = tree + node * node_size;
+        if (n[8] == 0xFF && n[9] == 1 && node_sound(n, node_size)) {
+            node_records(n, node_size, fn, ctx, &stop);
+            any = true;
+        }
+    }
+    return any;
 }
 
 typedef struct {

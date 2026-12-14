@@ -821,9 +821,10 @@ func usageText(linux: Bool = linuxBuild) -> String {
           still asks about unsaved changes; a Finder last.  Fails if one stays.
       bluebox import <file>... [--library dir] [--force]
           Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt), BinHex (.hqx),
-          .zip or disk image (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg, DiskCopy
-          4.2, NDIF, raw HFS) files to the library as AppleDouble.  Archives need
-          unar (The Unarchiver); a disk image's files are copied out of it.
+          .zip or disk image (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg .smi .dart:
+          Disk Copy 4.2 and 6 (NDIF, every compression), UDIF of any compression,
+          DART, raw HFS/HFS+/MFS) files to the library as AppleDouble.  Archives
+          need unar (The Unarchiver); a disk image's files are copied out of it.
     \(install)\
       bluebox pretranslate <app-or-archive> [run options]
           Translate the program's code into the JIT's cache ahead of its first run, as a

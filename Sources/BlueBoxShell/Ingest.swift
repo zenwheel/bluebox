@@ -171,7 +171,15 @@ private func readPrefix(_ path: String, _ n: Int = 2048) -> [UInt8] {
 /// Baron.dsk): the signature alone is too weak for a file of any name.
 private func looksLikeMFS(_ b: [UInt8]) -> Bool { b.count >= 1026 && b[1024] == 0xD2 && b[1025] == 0xD7 }
 
-private let diskExtensions: Set<String> = ["img", "image", "dsk", "dc42", "iso", "toast", "hfs", "cdr", "disk"]
+private let diskExtensions: Set<String> = ["img", "image", "dsk", "dc42", "iso", "toast", "hfs", "cdr", "disk", "dmg",
+                                            "smi", "dart"]
+
+/// A DART image: its header, and its blocks' lengths adding up to the file.
+private func looksLikeDART(_ path: String, _ prefix: [UInt8]) -> Bool {
+    guard prefix.count >= 148, let a = try? FileManager.default.attributesOfItem(atPath: path),
+          let n = (a[.size] as? NSNumber)?.uint64Value else { return false }
+    return diskimage_dart_header(prefix, prefix.count, n, false)
+}
 
 /// An HFS signature where a raw volume or a DiskCopy 4.2 image would have one.
 private func looksLikeDiskData(_ b: [UInt8]) -> Bool {
@@ -225,6 +233,12 @@ func classify(_ path: String) -> InputKind {
                 (diskExtensions.contains(ext) && looksLikeMFS(prefix)) {
                 return .diskImage
             }
+            // A self-mounting image (an application whose data fork is
+            // a Disk Copy 6 image), a .dmg, a DART image.
+            switch diskimage_detect(&f) {
+            case DISK_NDIF, DISK_UDIF, DISK_DART: return .diskImage
+            default: break
+            }
             if isMacArchive(type: mac_file_type(&f), creator: mac_file_creator(&f), name: name, data: prefix) {
                 return .archive
             }
@@ -232,7 +246,7 @@ func classify(_ path: String) -> InputKind {
         return .appleDouble
     }
     if archiveExtensions.contains(ext) || looksLikeArchiveData(prefix) || looksCompressed(prefix) { return .archive }
-    if isUDIF(path) { return .diskImage }
+    if isUDIF(path) || looksLikeDART(path, prefix) { return .diskImage }
     if diskExtensions.contains(ext) && (looksLikeDiskData(prefix) || looksLikeMFS(prefix)) { return .diskImage }
     if looksLikeDiskData(prefix) { return .diskImage }
     return .plain
@@ -455,7 +469,7 @@ private func decodeMacBinary(_ path: String, into dir: String, depth: Int, notes
 private func entryName(_ source: String) -> String {
     var name = (source as NSString).lastPathComponent
     let wrappers: Set<String> = ["bin", "sit", "sea", "cpt", "hqx", "macbin", "img", "image", "dsk", "dc42",
-                                 "iso", "toast", "hfs", "cdr", "gz", "tgz", "bz2", "tbz", "tar"]
+                                 "iso", "toast", "hfs", "cdr", "dmg", "smi", "dart", "gz", "tgz", "bz2", "tbz", "tar"]
     while wrappers.contains((name as NSString).pathExtension.lowercased()) {
         name = (name as NSString).deletingPathExtension
     }
@@ -473,7 +487,7 @@ private func sourceStamp(_ source: String) -> String {
 /// Raised when importing extracts more than it did (a disk image or archive
 /// kind newly understood, a decoding fixed): entries made before are made
 /// again the next time their source is imported.
-let importerVersion = 3
+let importerVersion = 4
 
 /// Ingest a file into the library.  Re-ingesting an unchanged source reuses
 /// the existing entry.  Returns the entry folder and any notes.
@@ -670,38 +684,31 @@ func isUDIF(_ path: String) -> Bool {
     return (try? h.read(upToCount: 4)) == Data("koly".utf8)
 }
 
-/// Convert a UDIF image to a raw one (hdiutil on macOS, dmg2img elsewhere).
+#if os(macOS)
+/// A .dmg Blue Box could not decode itself (encrypted, or a kind it doesn't
+/// know), converted to a raw image by the system's hdiutil.
 private func rawFromUDIF(_ path: String) throws -> String {
     let out = HostTemp.path("udif") + ".img"
     HostTemp.adopt(out + ".cdr")
     let p = Process()
-    #if os(macOS)
     p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
     p.arguments = ["convert", path, "-format", "UDTO", "-quiet", "-o", out]
-    #else
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    p.arguments = ["dmg2img", "-s", path, out]
-    #endif
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     try p.run()
     p.waitUntilExit()
     let produced = FileManager.default.fileExists(atPath: out) ? out : out + ".cdr"
     guard p.terminationStatus == 0, FileManager.default.fileExists(atPath: produced) else {
-        throw IngestError.diskImage(path, "could not convert the .dmg (needs hdiutil, or dmg2img on Linux)")
+        throw IngestError.diskImage(path, "hdiutil could not convert the .dmg either")
     }
     return produced
 }
+#endif
 
 /// The volume of a disk image as a folder in dir; only the files whose path
 /// in the volume ("System Folder/Fonts/Chicago") `keep` accepts, if given.
 func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
                       keep: ((String) -> Bool)? = nil) throws -> String {
-    if isUDIF(path) {
-        let raw = try rawFromUDIF(path)
-        defer { try? FileManager.default.removeItem(atPath: raw) }
-        return try extractDiskImage(raw, into: dir, notes: &notes, keep: keep)
-    }
     var err = [CChar](repeating: 0, count: 256)
     // A raw image (a bare volume, or behind a partition map) is read where
     // it lies, mapped from the file: a CD or hard disk image can be
@@ -719,7 +726,7 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         if fstat(fd, &st) == 0, st.st_size > 1536,
            let m = mmap(nil, Int(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0), m != MAP_FAILED {
             var off = 0, len = 0
-            if diskimage_locate_raw(m.assumingMemoryBound(to: UInt8.self), Int(st.st_size), &off, &len) {
+            if diskimage_plain_volume(m.assumingMemoryBound(to: UInt8.self), Int(st.st_size), &off, &len) {
                 mapped = m
                 mappedLen = Int(st.st_size)
                 vol = m.assumingMemoryBound(to: UInt8.self) + off
@@ -734,12 +741,24 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         var f = mac_file()
         guard appledouble_read(path, &f, &err, err.count) else { throw IngestError.unreadable(path) }
         defer { mac_file_free(&f) }
-        switch diskimage_detect(&f) {
-        case DISK_NDIF: format = "a Disk Copy 6 (NDIF) image"
+        let kind = diskimage_detect(&f)
+        switch kind {
+        case DISK_NDIF:
+            format = mac_file_type(&f) == fourCCValue("APPL") ? "a self-mounting (NDIF) image" : "a Disk Copy 6 (NDIF) image"
         case DISK_DC42: format = "a Disk Copy 4.2 image"
+        case DISK_UDIF: format = "a UDIF (.dmg) image"
+        case DISK_DART: format = "a DART image"
         default: break
         }
         guard diskimage_decode(&f, &vol, &vlen, &err, err.count) else {
+            #if os(macOS)
+            // What Blue Box can't decode, macOS's own hdiutil may.
+            if kind == DISK_UDIF, let raw = try? rawFromUDIF(path) {
+                defer { try? FileManager.default.removeItem(atPath: raw) }
+                notes.append("\((path as NSString).lastPathComponent): \(cError(err)); converted with hdiutil")
+                return try extractDiskImage(raw, into: dir, notes: &notes, keep: keep)
+            }
+            #endif
             throw IngestError.diskImage(path, cError(err))
         }
         owned = true
@@ -749,10 +768,22 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
     // image a volume didn't come out of, and whether there was anything.
     guard let v = hfs_open(vol, vlen, &err, err.count) else {
         let empty = vlen >= 1536 && UnsafeBufferPointer(start: vol, count: 1536).allSatisfy { $0 == 0 }
+        // A disk of another computer's (the PC disks of Apple's Windows
+        // software, an Apple II's) is named for what it is.
+        if let other = diskimage_other_volume(vol, vlen) {
+            throw IngestError.diskImage(path, "\(String(cString: other)), not a Mac volume (\(format) of \(vlen / 1024)K)")
+        }
         throw IngestError.diskImage(path, "\(cError(err)) (\(format) of \(vlen / 1024)K, type '\(classicTypeCreator(path))'"
                                         + (empty ? ", its first sectors empty)" : ")"))
     }
     defer { hfs_close(v) }
+    // An HFS+ volume's name is its root folder's, read with the catalog.
+    let sig = hfs_volume_info(v).pointee.signature
+    if sig == 0x482B || sig == 0x4858 {
+        var entries: UnsafeMutablePointer<hfs_entry>?
+        var count = 0
+        if hfs_list(v, &entries, &count, &err, err.count) { bb_free(entries) }
+    }
     let volName = macRoman(Array(UnsafeBufferPointer(start: hfs_volume_name(v) + 1,
                                                      count: Int(hfs_volume_name(v)[0]))))
     let root = uniquePath(dir + "/" + hostName(volName.isEmpty ? "Untitled" : volName))
