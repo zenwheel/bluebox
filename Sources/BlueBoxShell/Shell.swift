@@ -931,7 +931,10 @@ struct StatusBar: View {
                 }
                 Spacer()
                 if model.importing.isEmpty && !model.messages.isEmpty {
-                    Button("Clear") { model.messages.removeAll() }.buttonStyle(.borderless)
+                    Button { model.messages.removeAll() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .help("Close")
+                        .accessibilityLabel("Close")
                 }
             }
             .font(.callout)

@@ -1135,8 +1135,10 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     gtk_label_set_lines(GTK_LABEL(sh.status_label), 2);
     gtk_label_set_ellipsize(GTK_LABEL(sh.status_label), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(sh.status_label, true);
-    sh.status_clear = gtk_button_new_with_label("Clear");
+    sh.status_clear = gtk_button_new_from_icon_name("window-close-symbolic");
     gtk_widget_add_css_class(sh.status_clear, "flat");
+    gtk_widget_set_tooltip_text(sh.status_clear, "Close");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(sh.status_clear), GTK_ACCESSIBLE_PROPERTY_LABEL, "Close", -1);
     g_signal_connect(sh.status_clear, "clicked", G_CALLBACK(on_clear), NULL);
     gtk_box_append(GTK_BOX(sh.status_bar), sh.status_spinner);
     gtk_box_append(GTK_BOX(sh.status_bar), sh.status_label);
