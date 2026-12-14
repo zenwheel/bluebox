@@ -18,6 +18,8 @@
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
 #                                            `bluebox run` shows its GTK window (xrun.sh)
+#   sh scripts/linux/linux.sh web-test       Get Software (bluebox web) against a local web
+#                                            server on Xvfb (scripts/web-test.py), after build
 #   sh scripts/linux/linux.sh state-map [--check]  Linux's state map, from the debug build
 #   sh scripts/linux/linux.sh ci [STEP...]   the CI's steps (scripts/linux/ci.sh: all, or
 #                                            build, build-tests, test, state-map) in a clean
@@ -157,6 +159,15 @@ keys-test)
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
 		"$image-mutter" sh /src/scripts/linux/keys-test.sh "/scratch/keys-${2:-wayland}-${3:-0}" "$@"
 	;;
+web-test)
+	# Get Software (bluebox web) end to end on Xvfb against a web server of
+	# its own on 127.0.0.1 (scripts/web-test.py), after build; no network.
+	# WebKit's web processes run without bubblewrap's sandbox, which has no
+	# namespaces to make in a container.
+	"$DOCKER" run --rm -i --network none -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"$image" sh /src/scripts/linux/xrun.sh python3 -I /src/scripts/web-test.py /build/release/bluebox /scratch/web-test
+	;;
 shell)
 	"$DOCKER" run --rm -it \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
@@ -207,7 +218,7 @@ state-map)
 	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
 	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|web-test|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
 	exit 2
 	;;
 esac

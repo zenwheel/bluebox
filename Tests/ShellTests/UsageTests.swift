@@ -12,7 +12,7 @@ import Testing
                              "screensaver", "import", "send", "quit-all", "apps", "set", "compat-matrix", "report",
                              "chooser", "appletalk", "ppd", "rsrc", "inspect", "exports", "themes", "fonts",
                              "movie-speed", "install", "shell", "extensions", "startup", "locations", "browser",
-                             "airprint"]
+                             "web", "airprint"]
     /// Those built only with AppKit, and bridged AppleTalk, which Linux
     /// builds but cannot do.  (The library's and
     /// fonts' folders are this host's, so macOS's paths when run there.)

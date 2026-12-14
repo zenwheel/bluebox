@@ -47,9 +47,11 @@ core='
 # window to draw in (scripts/linux/saver-test.sh).  The desktop portal
 # (xdg-desktop-portal, with GTK's backend) for GtkFileDialog's file chooser
 # portal, which the file dialogs use where a desktop has one (xrun.sh's
-# BLUEBOX_X_PORTAL).
+# BLUEBOX_X_PORTAL).  WebKitGTK 6.0 (GTK 4's) for Get Software's web
+# window (gtkweb.c), linked like GTK itself.
 gtk='
 	libgtk-4-dev
+	libwebkitgtk-6.0-dev
 	libx11-dev
 	libxss-dev
 	libxi-dev

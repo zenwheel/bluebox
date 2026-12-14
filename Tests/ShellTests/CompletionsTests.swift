@@ -13,7 +13,7 @@ import Testing
         let both: Set = ["run", "pretranslate", "resume", "snapshots", "hibernate-diff", "fingerprint", "screensaver",
                          "import", "send", "quit-all", "apps", "set", "compat-matrix", "report", "chooser", "appletalk",
                          "ppd", "rsrc", "inspect", "exports", "themes", "fonts", "movie-speed", "install", "completions", "shell",
-                         "extensions", "startup", "locations", "browser", "airprint"]
+                         "extensions", "startup", "locations", "browser", "web", "airprint"]
         return linux ? both : both.union(["sdef", "export", "install-tools"])
     }
 

@@ -39,6 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # (GTK 4 and WebKitGTK 6.0 among them: libwebkitgtk-6.0-dev, which
+      # Get Software's window links.)
       - name: Packages (scripts/linux/deps.sh)
         run: sh scripts/linux/deps.sh --ci
 

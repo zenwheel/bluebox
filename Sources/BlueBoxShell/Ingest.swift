@@ -224,7 +224,7 @@ func classify(_ path: String) -> InputKind {
         }
         return .appleDouble
     }
-    if archiveExtensions.contains(ext) || looksLikeArchiveData(prefix) { return .archive }
+    if archiveExtensions.contains(ext) || looksLikeArchiveData(prefix) || looksCompressed(prefix) { return .archive }
     if isUDIF(path) { return .diskImage }
     if diskExtensions.contains(ext) && (looksLikeDiskData(prefix) || looksLikeMFS(prefix)) { return .diskImage }
     if looksLikeDiskData(prefix) { return .diskImage }
@@ -448,7 +448,7 @@ private func decodeMacBinary(_ path: String, into dir: String, depth: Int, notes
 private func entryName(_ source: String) -> String {
     var name = (source as NSString).lastPathComponent
     let wrappers: Set<String> = ["bin", "sit", "sea", "cpt", "hqx", "macbin", "img", "image", "dsk", "dc42",
-                                 "iso", "toast", "hfs", "cdr"]
+                                 "iso", "toast", "hfs", "cdr", "gz", "tgz", "bz2", "tbz", "tar"]
     while wrappers.contains((name as NSString).pathExtension.lowercased()) {
         name = (name as NSString).deletingPathExtension
     }

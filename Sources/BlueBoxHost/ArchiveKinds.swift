@@ -5,7 +5,9 @@ import Foundation
 private let stuffItSignatures: Set<String> = ["SIT!", "ST46", "ST50", "ST60", "ST65", "STin", "STi2", "STi3", "STi4"]
 private let archiveTypes: Set<String> = ["SIT!", "SITD", "SIT5", "SITX", "PACT", "BnHq"]
 private let archiveCreators: Set<String> = ["SIT!", "SITx", "CPCT", "aust", "BnHq", "ArcF"]
-public let archiveExtensions: Set<String> = ["sit", "sea", "cpt", "hqx", "zip"]
+/// (gzip, bzip2 and tar too: what a download site wraps an image or an
+/// archive in, which unar takes off as it does the rest.)
+public let archiveExtensions: Set<String> = ["sit", "sea", "cpt", "hqx", "zip", "gz", "tgz", "bz2", "tbz", "tar"]
 
 private func isZip(_ b: [UInt8]) -> Bool { b.starts(with: [0x50, 0x4B, 0x03, 0x04]) }
 
@@ -24,6 +26,15 @@ public func looksLikeArchiveData(_ b: [UInt8]) -> Bool {
 private let diskImageTypes: Set<String> = ["dImg", "rohd", "dCpy", "ddsk", "hdsk"]
 private let diskImageCreators: Set<String> = ["dCpy", "ddsk", "hdsk"]
 private let programTypes: Set<String> = ["APPL", "appe", "APPC", "APPD", "cdev", "INIT", "dfil"]
+
+/// gzip or bzip2 data: a host file compressed whole (a disk image or an
+/// archive as a web site serves it), which unar takes off.  Only for host
+/// files: a classic program's own data may well be compressed.
+public func looksCompressed(_ b: [UInt8]) -> Bool {
+    if b.starts(with: [0x1F, 0x8B, 0x08]) { return true }
+    return b.count >= 10 && b.starts(with: Array("BZh".utf8)) && (0x31...0x39).contains(b[3])
+        && b[4..<10].elementsEqual([0x31, 0x41, 0x59, 0x26, 0x53, 0x59])
+}
 
 /// Whether a Mac file is a disk image by its type and creator: an image's
 /// type, or the creator of a program that makes them (Disk Copy's, DART's)

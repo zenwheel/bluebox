@@ -510,6 +510,14 @@ func usageText(linux: Bool = linuxBuild) -> String {
               classic files' resource forks, Finder information, labels and comments as it
               copies, moves, renames and trashes them, opens classic programs and documents
               in Blue Box and host files with macOS, and drags files in and out.
+          bluebox web [address]
+              Open Get Software (also in the shell's File menu): a web browser window on
+              the address, or a start page of classic software sites (Macintosh Garden,
+              Macintosh Repository).  An archive or disk image you download there is
+              imported into the library, as bluebox import would, and its programs can be
+              opened from the window; other downloads can be saved to ~/Downloads.  It
+              fetches only what you click; cookies (and so sign-ins) are kept for the
+              next time, Blue Box's own, apart from Safari's.
 
         """, """
           bluebox shell
@@ -524,6 +532,14 @@ func usageText(linux: Bool = linuxBuild) -> String {
               resource forks, Finder information, labels and comments as it copies,
               moves, renames, aliases and trashes them; classic programs and documents
               open in Blue Box, other files with the desktop's application for them.
+          bluebox web [address]
+              Open Get Software (also in the shell's menu), with WebKitGTK 6.0: a web
+              browser window on the address, or a start page of classic software sites
+              (Macintosh Garden, Macintosh Repository).  An archive or disk image you
+              download there is imported into the library, as bluebox import would, and
+              its programs can be opened from the window; other downloads can be saved
+              to your Downloads folder.  It fetches only what you click; cookies (and so
+              sign-ins) are kept for the next time in ~/.local/share/bluebox/Web.
 
         """)
     let completionsUsage = os("""
@@ -3385,9 +3401,13 @@ package func blueboxMain() -> Never {
         // Browser window on the folder (the library by default).
         guard rest.count <= 1, !(rest.first?.hasPrefix("-") ?? false) else { usage() }
         shellCommand([], browser: rest.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? defaultLibrary())
+    case "web":
+        // bluebox web [address]: a Get Software window (WebWindow.swift).
+        shellCommand([], web: webCommandAddress(rest))
     #elseif os(Linux)
     case "shell": shellCommand(rest) // the GTK shell (ShellGTK.swift)
     case "browser": browserCommand(rest) // the GTK browser (BrowserGTK.swift)
+    case "web": webCommand(webCommandAddress(rest)) // Get Software in GTK (WebGTK.swift)
     #endif
     case "set": setCommand(rest)
     case "compat-matrix": compatMatrixCommand(rest)

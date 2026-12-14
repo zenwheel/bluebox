@@ -1044,6 +1044,7 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
         {"search", on_action, NULL, NULL, NULL, {0}},  {"browser", on_action, NULL, NULL, NULL, {0}},
         {"fonts", on_action, NULL, NULL, NULL, {0}},
         {"snapshots", on_action, NULL, NULL, NULL, {0}},
+        {"web", on_action, NULL, NULL, NULL, {0}},
     };
     sh.actions = g_simple_action_group_new();
     g_action_map_add_action_entries(G_ACTION_MAP(sh.actions), entries, G_N_ELEMENTS(entries), NULL);
@@ -1069,6 +1070,7 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     menu_item(first, "Launch", "win.launch", "<Control>Return");
     menu_item(first, "Search Applications", "win.search", "<Control>f");
     menu_item(first, "New Browser Window", "win.browser", "<Control>n");
+    menu_item(first, "Get Software…", "win.web", NULL);
     GMenu *more = g_menu_new();
     menu_item(more, "Import Fonts from Disk Image…", "win.fonts", NULL);
     menu_item(more, "Hibernated Snapshots", "win.snapshots", NULL);

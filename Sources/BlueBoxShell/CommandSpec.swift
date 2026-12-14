@@ -114,6 +114,7 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
         CommandSpec("completions", words: ["bash", "zsh", "fish"]),
         CommandSpec("shell"),
         CommandSpec("browser", operands: .folder),
+        CommandSpec("web", operands: .text),
         CommandSpec("airprint", words: ["info", "print"], operands: .file),
     ]
     if !linux {

@@ -23,6 +23,9 @@ Build-Depends: debhelper-compat (= 13),
                libsqlite3-dev,
                zlib1g-dev,
                libgtk-4-dev,
+# Get Software's web window (gtkweb.c): WebKitGTK 6.0, GTK 4's, and libsoup 3
+               libwebkitgtk-6.0-dev,
+               libsoup-3.0-dev,
 # OpenGL, QuickDraw 3D and RAVE through EGL (r3d_gl.c); still images (JPEG, PNG)
                libegl-dev,
                libopengl-dev,
@@ -53,6 +56,9 @@ Depends: ${shlibs:Depends},
 # the EGL driver and llvmpipe behind libglvnd's libEGL
          libegl-mesa0,
          libgl1-mesa-dri,
+# Get Software's web window (linked: dpkg-shlibdeps finds it too; named
+# here because the feature needs it, as on noble and resolute alike)
+         libwebkitgtk-6.0-4,
 # opened when sound is first wanted, and its server
 Recommends: libpipewire-0.3-0t64,
             pipewire,
@@ -84,6 +90,8 @@ Description: classic Mac OS Toolbox environment
  Toolbox in C and runs each application's code on built-in 68k and
  PowerPC processors. It opens StuffIt, Compact Pro, BinHex and MacBinary
  archives and Disk Copy, HFS and CD images, and runs the programs in them.
+ Get Software, a web browser window (WebKitGTK), imports what you
+ download from classic software sites into its library.
  .
  Recommended: PipeWire for sound, FluidSynth and a General MIDI SoundFont
  for QuickTime's music and the MIDI Manager, speech-dispatcher for the

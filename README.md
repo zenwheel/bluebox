@@ -25,7 +25,8 @@ the rest of Linux parity is M12.
 ## Contents
 
 - [Getting started](#getting-started): [building](#building),
-  [installing](#installing) (and [tab completion](#tab-completion)), [importing and running a program](#importing-and-running-a-program),
+  [installing](#installing) (and [tab completion](#tab-completion)), [importing and running a program](#importing-and-running-a-program)
+  (and [getting software from the web](#getting-software-from-the-web)),
   [the shell](#the-shell)
 - [Running programs](#running-programs): [run options](#run-options),
   [settings for one program or all](#settings-for-one-program-or-all),
@@ -285,9 +286,9 @@ BLUEBOX_LINUX_SOUND=1 sh scripts/linux/linux.sh run run /scratch/SimpleSound --h
 Built directly on a Linux machine it needs Swift 6 and the development
 packages of ICU, SQLite, zlib, EGL and OpenGL, libjpeg, GTK 4, Xlib with
 its screen saver extension, Wayland's client library, PipeWire, cairo and
-CUPS (`libicu-dev libsqlite3-dev zlib1g-dev libegl-dev libopengl-dev
-libjpeg-turbo8-dev libgtk-4-dev libx11-dev libxss-dev libwayland-dev
-libpipewire-0.3-dev libcairo2-dev libcups2-dev` on Debian and Ubuntu; PipeWire's headers are
+CUPS, and WebKitGTK 6.0 for Get Software (`libicu-dev libsqlite3-dev zlib1g-dev libegl-dev libopengl-dev
+libjpeg-turbo8-dev libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev libxss-dev libwayland-dev
+libpipewire-0.3-dev libcairo2-dev libcups2-dev` on Debian and Ubuntu, `webkitgtk-6.0` on Arch; PipeWire's headers are
 looked for in `/usr/include/pipewire-0.3` and `/usr/include/spa-0.2`, and
 without them Blue Box builds with no sound; printing also wants
 `fonts-urw-base35` for the LaserWriter's fonts, and the AirPrint device
@@ -542,7 +543,7 @@ the library (`~/Library/Application Support/Blue Box/Library`, or set
 `BLUEBOX_LIBRARY` to use another folder):
 
 ```sh
-bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .zip, disk images (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg)
+bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .zip, disk images (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg), any of them .gz or .bz2
 bluebox apps                        # list what's in the library
 ```
 
@@ -560,6 +561,34 @@ are your own copies, imported like any other. SimpleText is in a Mac OS
 CD's Utilities folder (Mac OS 8.1's has it, and many program CDs and
 installer disks carry a copy), so importing the CD lists it (`bluebox apps
 | grep SimpleText`, or SimpleText in the shell's search field).
+
+#### Getting software from the web
+
+Get Software (the shell's File menu, its status item or tray menu, or
+`bluebox web`) is a web browser window for classic software sites:
+Macintosh Garden and Macintosh Repository are on its start page and in its
+Sites menu, and any other address can be typed. It is a plain browser that
+you drive: Blue Box fetches nothing you didn't click (neither site has an
+API, and the Garden's robots.txt asks that nothing crawl it).
+
+```sh
+bluebox web                                   # the start page
+bluebox web macintoshgarden.org/games/marathon
+```
+
+When a link you click downloads an archive or a disk image (StuffIt,
+Compact Pro, BinHex, MacBinary, zip, Disk Copy, HFS, CD and `.dmg` images,
+gzipped or not), it is imported into the library as `bluebox import` would
+import it, and a row under the page says what came of it, with buttons to
+open its programs or show it in the Blue Box Browser. Anything else (a
+PDF manual, a Windows file) is offered to your Downloads folder. A download
+a page starts on its own, without your click, is asked about first. Sign-ins
+and other cookies are kept for the next time, Blue Box's own, apart from
+your desktop browser's: in `Web/Cookies.json` in Blue Box's folder on macOS
+(readable only by you), and in `~/.local/share/bluebox/Web` (WebKitGTK's
+files, its cache in `~/.cache/bluebox/Web`) on Linux. A site whose
+certificate isn't valid doesn't load, and the window says why. On Linux it
+needs WebKitGTK 6.0, which the packages bring.
 
 A program that says it needs another screen depth ("requires that the
 main monitor be set to 256 colors") is started again at that depth, which

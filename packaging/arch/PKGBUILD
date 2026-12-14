@@ -36,6 +36,8 @@ depends=(
 	'zlib'           # QuickTime 3's compressed headers, SVQ3
 	'curl'           # libcurl: FoundationNetworking's URLSession (IPP.swift, AirPrint)
 	'gtk4'           # the windowed host and its print dialog (HostGTK)
+	'webkitgtk-6.0'  # Get Software's web window (gtkweb.c), GTK 4's WebKit
+	'libsoup3'       # a download's headers, read in gtkweb.c
 	'glib2'          # GTK's GLib, GIO and GObject, linked directly
 	'graphene'       # linked with GTK 4
 	'libx11'         # Xlib: the screen saver's idle time on X11 and its xscreensaver hack

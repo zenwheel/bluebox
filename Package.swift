@@ -34,7 +34,7 @@ let appExtension: (swift: [SwiftSetting], linker: [LinkerSetting]) = (
     [.unsafeFlags(["-Xlinker", "-application_extension"], .when(platforms: [.macOS]))]
 )
 
-/// GTK 4's headers and libraries for HostGTK, as `pkg-config gtk4 gtk4-unix-print` gives
+/// GTK 4's headers and libraries for HostGTK (and WebKitGTK 6.0's), as `pkg-config gtk4 gtk4-unix-print webkitgtk-6.0` gives
 /// them on Debian and Ubuntu (either architecture), Fedora and Arch, without the
 /// -pthread SwiftPM warns of when a pkgConfig system library passes it on.
 let gtk4: (cflags: [String], libraries: [String]) = (
@@ -45,14 +45,19 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      "/usr/lib/x86_64-linux-gnu/glib-2.0/include", "/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
      "/usr/lib64/glib-2.0/include", "/usr/lib64/graphene-1.0/include",
      // Arch Linux (either architecture; packaging/arch/PKGBUILD)
-     "/usr/lib/glib-2.0/include", "/usr/lib/graphene-1.0/include"].flatMap { ["-isystem", $0] },
+     "/usr/lib/glib-2.0/include", "/usr/lib/graphene-1.0/include",
+     // WebKitGTK 6.0 (Get Software's window, gtkweb.c) and the libsoup it names
+     "/usr/include/webkitgtk-6.0", "/usr/include/libsoup-3.0"].flatMap { ["-isystem", $0] },
     ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0", "graphene-1.0",
      // The native controls (gtkcontrols.c): titles set smaller, images by cairo.
      "pango-1.0", "cairo",
      // The screen saver's daemon and xscreensaver hack (idlewatch.c, x11hack.c):
      // Xlib with MIT-SCREEN-SAVER, and Wayland's client library for ext-idle-notify-v1.
      // The keyboard read apart from GTK's events (rawkeys.c): Wayland's, and XInput 2's raw keys.
-     "X11", "Xss", "Xi", "wayland-client"]
+     "X11", "Xss", "Xi", "wayland-client",
+     // Get Software's web window (gtkweb.c): WebKitGTK 6.0, GTK 4's, and
+     // libsoup for a response's headers.
+     "webkitgtk-6.0", "soup-3.0"]
 )
 
 let package = Package(
@@ -179,7 +184,9 @@ let package = Package(
                                .target(name: "HostGTK", condition: .when(platforms: [.linux])),
                                .product(name: "Sparkle", package: "Sparkle",
                                         condition: .when(platforms: [.macOS]))],
-                linkerSettings: [.unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "Sparkle",
+                linkerSettings: [// Get Software's web window (WebWindow.swift)
+                                 .linkedFramework("WebKit", .when(platforms: [.macOS])),
+                                 .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "Sparkle",
                                                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"],
                                               .when(platforms: [.macOS]))]),
         // Command-line tool: BlueBoxShell's main.

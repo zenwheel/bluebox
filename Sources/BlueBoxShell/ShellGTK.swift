@@ -1070,6 +1070,13 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         if let path { browser.reveal(path) } else { browser.open(at: library) }
     }
 
+    /// Get Software… (WebGTK.swift): a web window on this main loop.
+    func openWeb() {
+        guard GTKWeb.start(), let web = GTKWeb.shared, web.open(nil) != nil else {
+            return say("The Get Software window could not be opened")
+        }
+    }
+
     // MARK: Importing
 
     func importFiles(_ paths: [String]) {
@@ -1146,6 +1153,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         bbshell_tray_item("open", "Open Blue Box", true)
         bbshell_tray_item("snapshots", "Hibernated Snapshots\u{2026}", true)
         bbshell_tray_item("import", "Import\u{2026}", true)
+        bbshell_tray_item("web", "Get Software\u{2026}", true)
         bbshell_tray_item("quit", "Quit Blue Box", true)
         bbshell_tray_end()
     }
@@ -1160,6 +1168,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         case "import":
             bbshell_show_window()
             bbshell_choose_files("Import into the Blue Box Library")
+        case "web": openWeb()
         case "quit": bbshell_quit()
         default: break
         }
@@ -1236,6 +1245,7 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
             case "launch": if let app { primaryAction(app.path) }
             case "quit": bbshell_quit()
             case "browser": openBrowser(revealing: nil)
+            case "web": openWeb()
             default: break
             }
         default: break

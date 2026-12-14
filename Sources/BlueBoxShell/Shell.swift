@@ -859,6 +859,8 @@ struct ShellView: View {
                 HStack {
                     Button { model.chooseImport() } label: { Label("Import…", systemImage: "square.and.arrow.down") }
                         .help("Import archives, disk images or MacBinary files into the library")
+                    Button { WebWindowController.open() } label: { Label("Get Software…", systemImage: "globe") }
+                        .help("Browse Macintosh Garden, Macintosh Repository or any site: what you download is imported")
                     Spacer()
                     Button { BrowserWindowController.open() } label: { Image(systemName: "folder") }
                         .help("Open the Blue Box Browser: the library, Macintosh HD and your files, like the Finder")
@@ -1217,6 +1219,9 @@ extension View {
     /// `bluebox browser [folder]`: a browser window opens instead of the
     /// shell's.
     var initialBrowser: String?
+    /// `bluebox web [address]`: a Get Software window instead (its
+    /// address, or the start page for "").
+    var initialWeb: String?
 
     /// Blue Box.app's scripting (Scripting.swift): the dictionary's
     /// objects act on this model, and Open Documents and Quit are taken
@@ -1232,7 +1237,10 @@ extension View {
         updates?.startUpdater()
 #endif
         BrowserWindowController.model = model
-        if let folder = initialBrowser {
+        if let web = initialWeb {
+            WebWindowController.open(web.isEmpty ? nil : web)
+            if WebWindowController.driven { return }
+        } else if let folder = initialBrowser {
             let browser = BrowserWindowController.open(at: folder)
             // For tests and documentation: the window drawn to a PNG (not
             // shown on the screen), then quit.
@@ -1314,6 +1322,9 @@ extension View {
         let importItem = NSMenuItem(title: "Import…", action: #selector(importFiles(_:)), keyEquivalent: "")
         importItem.target = self
         menu.addItem(importItem)
+        let get = NSMenuItem(title: "Get Software…", action: #selector(getSoftware(_:)), keyEquivalent: "")
+        get.target = self
+        menu.addItem(get)
         menu.addItem(NSMenuItem(title: "Quit Blue Box", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
     }
 
@@ -1386,6 +1397,8 @@ extension View {
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc func importFiles(_ sender: Any?) { model.chooseImport() }
+    /// File › Get Software…: a web window on the classic software sites (WebWindow.swift).
+    @objc func getSoftware(_ sender: Any?) { WebWindowController.open() }
     @objc func importFonts(_ sender: Any?) { model.chooseFontImport() }
     @objc func refreshLibrary(_ sender: Any?) { model.refresh() }
     @objc func checkForUpdates(_ sender: Any?) {
@@ -1644,14 +1657,15 @@ struct SnapshotsView: View {
     }
 }
 
-func shellCommand(_ args: [String], browser: String? = nil) -> Never {
+func shellCommand(_ args: [String], browser: String? = nil, web: String? = nil) -> Never {
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         let snapshot = ProcessInfo.processInfo.environment["BLUEBOX_BROWSER_SNAPSHOT"] != nil && browser != nil
-        app.setActivationPolicy(snapshot ? .prohibited : .regular)
+        app.setActivationPolicy(snapshot || (web != nil && WebWindowController.driven) ? .prohibited : .regular)
         app.applicationIconImage = blueBoxIconImage()
         let delegate = ShellDelegate()
         delegate.initialBrowser = browser
+        delegate.initialWeb = web
         app.delegate = delegate
         app.servicesProvider = delegate
         app.mainMenu = shellMenu(updates: delegate.checksForUpdates)
@@ -1717,6 +1731,7 @@ func shellCommand(_ args: [String], browser: String? = nil) -> Never {
     file.addItem(.separator())
     // Sent up the responder chain to the application's delegate.
     file.addItem(withTitle: "Import…", action: #selector(ShellDelegate.importFiles(_:)), keyEquivalent: "")
+    file.addItem(withTitle: "Get Software…", action: #selector(ShellDelegate.getSoftware(_:)), keyEquivalent: "")
     file.addItem(withTitle: "Import Fonts…", action: #selector(ShellDelegate.importFonts(_:)),
                  keyEquivalent: "")
     file.addItem(withTitle: "Refresh Library", action: #selector(ShellDelegate.refreshLibrary(_:)), keyEquivalent: "")
