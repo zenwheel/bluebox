@@ -809,6 +809,10 @@ int32_t tb_TempMaxMem(gaddr grow)
 
 gaddr tb_TempTopMem(void) { return rd32(LM_ApplLimit); }
 
+/* From the partition's own zone, not whatever ApplZone a program has
+ * made current: temporary memory was the Process Manager's, outside the
+ * program's heaps.  Mac OS 8's Disk Tools Finder points ApplZone at its
+ * segment zone, sized to the byte, and makes 222 temporary handles. */
 gaddr tb_TempNewHandle(int32_t logical_size, gaddr result_code)
 {
     /* A negative size fails, as NewHandle's does, rather than giving an
@@ -817,7 +821,7 @@ gaddr tb_TempNewHandle(int32_t logical_size, gaddr result_code)
     if (logical_size < 0)
         wr16(LM_MemErr, (uint16_t)memFullErr);
     else
-        h = mm_new_handle_in(rd32(LM_ApplZone), (uint32_t)logical_size, false);
+        h = mm_new_handle_in(GA_APPHEAP, (uint32_t)logical_size, false);
     LOGF(LOG_MEM, "TempNewHandle(%d) -> %08X\n", logical_size, h);
     if (result_code)
         wr16(result_code, rd16(LM_MemErr));

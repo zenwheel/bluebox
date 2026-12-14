@@ -136,12 +136,16 @@ bool rsrc_build(const rsrc_spec *specs, size_t n, uint8_t **out, size_t *out_len
 bool rsrc_filter(const uint8_t *fork, size_t len, const uint32_t *types, size_t ntypes, uint8_t **out,
                  size_t *out_len, char *err, size_t errlen);
 
-/* Compressed resources ('dcmp' 0, 1 and 2).  Returns true and a malloc'd
+/* Compressed resources ('dcmp' 0, 1, 2 and 3).  Returns true and a malloc'd
  * buffer if data is a compressed resource that decompressed correctly. */
 bool rsrc_is_compressed(const uint8_t *data, size_t len);
 uint32_t rsrc_decompressed_size(const uint8_t *data, size_t len);
 bool rsrc_decompress(const uint8_t *data, size_t len, uint8_t **out, size_t *out_len,
                      char *err, size_t errlen);
+/* A headerless 'dcmp' 0 or 1 stream (what the System's 'dcmp' resources are
+ * given), decoded to its end code into at most cap bytes: the bytes
+ * written, or -1 if it is damaged. */
+long rsrc_dcmp_stream(int id, const uint8_t *src, size_t srclen, uint8_t *out, size_t cap);
 
 /* Resource attribute bits. */
 enum {

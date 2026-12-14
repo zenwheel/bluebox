@@ -14687,6 +14687,29 @@ static void ppcglue_GetMaxResourceSize(ppc_cpu *c)
     c->pc = c->lr;
 }
 
+static void ppcpatched_RsrcMapEntry(ppc_cpu *c)
+{
+    ppc_trap_begin();
+    ppc_trap_push(4, 0);
+    ppc_trap_push(4, c->gpr[3]);
+    ppc_trap((uint16_t)(0xA9C5));
+    uint32_t r = ppc_trap_result(4);
+    ppc_trap_end();
+    c->gpr[3] = r;
+    c->pc = c->lr;
+}
+
+static void ppcglue_RsrcMapEntry(ppc_cpu *c)
+{
+    if (ppc_trap_patched(0xA9C5)) {
+        ppcpatched_RsrcMapEntry(c);
+        return;
+    }
+    gaddr a_h = (gaddr)c->gpr[3];
+    c->gpr[3] = (uint32_t)tb_RsrcMapEntry(a_h);
+    c->pc = c->lr;
+}
+
 static void ppcpatched_RGetResource(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -38854,18 +38877,6 @@ static void ppctrap_GetMaskTable(ppc_cpu *c)
     c->pc = c->lr;
 }
 
-static void ppctrap_RsrcMapEntry(ppc_cpu *c)
-{
-    ppc_trap_begin();
-    ppc_trap_push(4, 0);
-    ppc_trap_push(4, c->gpr[3]);
-    ppc_trap((uint16_t)(0xA9C5));
-    uint32_t r = ppc_trap_result(4);
-    ppc_trap_end();
-    c->gpr[3] = r;
-    c->pc = c->lr;
-}
-
 static void ppctrap_ROMlib_Fsetenv(ppc_cpu *c)
 {
     ppc_trap_begin();
@@ -44752,7 +44763,7 @@ const ppc_export ppc_exports[] = {
     {"ReverseKeyboardFocus", ppcglue_ReverseKeyboardFocus},
     {"RmvTime", ppcglue_RmvTime},
     {"RotateMatrix", ppcglue_RotateMatrix},
-    {"RsrcMapEntry", ppctrap_RsrcMapEntry},
+    {"RsrcMapEntry", ppcglue_RsrcMapEntry},
     {"RsrcZoneInit", ppcglue_RsrcZoneInit},
     {"RstFLock", ppcglue_RstFLock},
     {"SBDrawBarGraph", ppcglue_SBDrawBarGraph},

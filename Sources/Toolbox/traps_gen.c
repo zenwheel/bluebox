@@ -27177,6 +27177,16 @@ static void glue_RotateMatrix(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_RsrcMapEntry(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    gaddr a_h = (gaddr)cpu_pop32(c);
+    int32_t r = tb_RsrcMapEntry(a_h);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_RsrcZoneInit(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -36257,7 +36267,7 @@ const trap_sig trap_sigs[] = {
     {0xA9C2, -1, "SystemEdit", CONV_STACK, 2, 2, glue_SystemEdit},
     {0xA9C3, -1, "KeyTranslate", CONV_STACK, 10, 4, glue_KeyTranslate},
     {0xA9C4, -1, "OpenRFPerm", CONV_STACK, 8, 2, glue_OpenRFPerm},
-    {0xA9C5, -1, "RsrcMapEntry", CONV_STACK, 4, 4, 0},
+    {0xA9C5, -1, "RsrcMapEntry", CONV_STACK, 4, 4, glue_RsrcMapEntry},
     {0xA9C6, -1, "SecondsToDate", CONV_REG, 0, 0, glue_SecondsToDate},
     {0xA9C7, -1, "DateToSeconds", CONV_REG, 0, 0, glue_DateToSeconds},
     {0xA9C8, -1, "SysBeep", CONV_STACK, 2, 0, glue_SysBeep},

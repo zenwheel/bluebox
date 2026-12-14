@@ -291,6 +291,83 @@ struct ForkStoreTests {
         #expect(Array(UnsafeBufferPointer(start: out, count: outLen)) == [0, 0, 0, 8, 0x4E, 0xBA])
     }
 
+    /// Decompresses `res`, nil if it is refused.
+    func decompressed(_ res: [UInt8]) -> [UInt8]? {
+        var res = res
+        var out: UnsafeMutablePointer<UInt8>?
+        var outLen = 0
+        var err = [CChar](repeating: 0, count: 256)
+        guard rsrc_decompress(&res, res.count, &out, &outLen, &err, err.count) else { return nil }
+        defer { bb_free(out) }
+        return Array(UnsafeBufferPointer(start: out, count: outLen))
+    }
+
+    func words(_ w: [Int]) -> [UInt8] { w.flatMap { be16($0) } }
+
+    @Test func dcmp0EntryVectors() {
+        // FE 01: BSR.W to one routine (8 bytes further back each time), then
+        // JMP d16(A5).  Step 0: each A5 offset is given (0x2122 as a
+        // two-byte varint, E1 22); step 8: they follow on.
+        let given = cat([0xFE, 0x01, 0x16, 0x00, 0x02, 0x22, 0x6A, 0xE1, 0x22], [0xFF])
+        let givenOut = words([0x6100, 0x0016, 0x4EED, 0x0022, 0x6100, 0x000E, 0x4EED, 0x006A,
+                              0x6100, 0x0006, 0x4EED, 0x2122])
+        #expect(decompressed(dcmp0Resource(decompressedSize: givenOut.count, body: given)) == givenOut)
+        let stepped = cat([0xFE, 0x01, 0x0E, 0x08, 0x01, 0x2A], [0xFF])
+        let steppedOut = words([0x6100, 0x000E, 0x4EED, 0x002A, 0x6100, 0x0006, 0x4EED, 0x0032])
+        #expect(decompressed(dcmp0Resource(decompressedSize: steppedOut.count, body: stepped)) == steppedOut)
+    }
+
+    @Test func dcmp0VarintDeltaWordsLongLiteralsAndUnknownKinds() {
+        // FE 05: words with variable-length deltas (+0x200, then -3 as BF FD).
+        let deltas = cat([0xFE, 0x05, 0xD0, 0x00, 0x02, 0xC2, 0x00, 0xBF, 0xFD], [0xFF])
+        #expect(decompressed(dcmp0Resource(decompressedSize: 6, body: deltas)) == words([0x1000, 0x1200, 0x11FD]))
+        // 00 takes a variable-length word count: C0 80 is 128 words.
+        let bytes = (0..<256).map { UInt8($0) }
+        #expect(decompressed(dcmp0Resource(decompressedSize: 256, body: cat([0x00, 0xC0, 0x80], bytes, [0xFF]))) == bytes)
+        // An extended kind Apple's decompressor doesn't know is passed over.
+        #expect(decompressed(dcmp0Resource(decompressedSize: 2, body: [0xFE, 0x07, 0x4B, 0xFF])) == [0, 0])
+    }
+
+    @Test func dcmp0RunsIntoTheExpansionBuffer() {
+        // Eight words of 0x1234 for a 10-byte resource: six bytes over, which
+        // a header with an expansion buffer of 8 (byte 13) allows and one of
+        // 4 doesn't.
+        let body: [UInt8] = [0xFE, 0x03, 0xD2, 0x34, 0x07, 0xFF]
+        func res(_ expansion: UInt8) -> [UInt8] {
+            var r = dcmp0Resource(decompressedSize: 10, body: body)
+            r[13] = expansion
+            return r
+        }
+        #expect(decompressed(res(8)) == words([0x1234, 0x1234, 0x1234, 0x1234, 0x1234]))
+        #expect(decompressed(res(4)) == nil)
+    }
+
+    @Test func dcmp1LongBackReferencesAndExtendedCodes() {
+        func dcmp1Resource(_ size: Int, _ body: [UInt8]) -> [UInt8] {
+            cat([0xA8, 0x9F, 0x65, 0x72], be16(0x12), be16(0x0801), be32(UInt32(size)),
+                [0x00, 0x00], be16(1), be16(0), body)
+        }
+        // 0x1B1 one-byte stored literals, then D3 00 (literal 0x1B0), D4 01 00
+        // (0xB0 + 0x100, the same) and D2 05 (literal 0xB5).
+        let lits = (0...0x1B0).map { UInt8($0 & 0xFF) }
+        let refs = cat(lits.flatMap { [0x10, $0] }, [0xD3, 0x00, 0xD4, 0x01, 0x00, 0xD2, 0x05], [0xFF])
+        #expect(decompressed(dcmp1Resource(lits.count + 3, refs)) == cat(lits, [0xB0, 0xB0, 0xB5]))
+        // D0 takes a variable-length byte count (C0 90: 144); FE 01 as in dcmp 0.
+        let bytes = (0..<144).map { UInt8($0) }
+        let body = cat([0xD0, 0xC0, 0x90], bytes, [0xFE, 0x01, 0x0E, 0x08, 0x01, 0x2A], [0xFF])
+        let expected = cat(bytes, words([0x6100, 0x000E, 0x4EED, 0x002A, 0x6100, 0x0006, 0x4EED, 0x0032]))
+        #expect(decompressed(dcmp1Resource(expected.count, body)) == expected)
+    }
+
+    @Test func dcmp2TaggedLastGroupAndOddByte() {
+        // Tagged, default table, three words and an odd byte: the tag's
+        // bits past the third are not looked at, so 77 is the last byte,
+        // not a table index.
+        let res = cat([0xA8, 0x9F, 0x65, 0x72], be16(0x12), be16(0x0901), be32(7),
+                      be16(2), [0, 0, 0, 0x02], [0xA8, 0x02, 0xAB, 0xCD, 0x01, 0x77])
+        #expect(decompressed(res) == [0x4E, 0xBA, 0xAB, 0xCD, 0x00, 0x08, 0x77])
+    }
+
     /// A type 9 header for dcmp `id`, header length word `hdrLen`, then `body`.
     func dcmp9Resource(id: Int, hdrLen: Int = 0x12, size: Int, body: [UInt8]) -> [UInt8] {
         cat([0xA8, 0x9F, 0x65, 0x72], be16(hdrLen), be16(0x0901), be32(UInt32(size)), be16(id), [0, 0, 0, 0], body)

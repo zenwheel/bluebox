@@ -698,6 +698,33 @@ extension BlueBox {
             #expect(tb_TempNewHandle(0, err) != 0 && rd16(err) == 0)
         }
 
+        /// Temporary handles come from the partition's zone even when the
+        /// program has pointed ApplZone at a zone of its own (Mac OS 8's
+        /// Disk Tools Finder sizes its segment zone to the byte and then
+        /// makes temporary handles): none of the zone's room goes to them.
+        @Test func tempNewHandleIsNotInTheApplZoneAProgramSet() {
+            let size: UInt32 = 4096
+            let sub = tb_NewPtr(Int32(size), false, true)
+            let args = tb_NewPtr(14, false, true)
+            wr32(args, sub)
+            wr32(args + 4, sub + size)
+            wr16(args + 8, 4)
+            var c = cpu68k()
+            c.a.0 = args
+            raw_InitZone(&c, 0xA019)
+            wr32(UInt32(LM_ApplZone), sub)
+            let free = rd32(sub + 12) // zcbFree
+            let h = tb_TempNewHandle(0, 0)
+            wr32(UInt32(LM_ApplZone), appZone)
+            tb_SetZone(appZone)
+            #expect(h != 0 && tb_HandleZone(h) == appZone)
+            #expect(rd32(sub + 12) == free)
+            tb_DisposeHandle(h)
+            tb_DisposePtr(args)
+            tb_DisposePtr(sub)
+            #expect(mm_check_zone(appZone))
+        }
+
         /// A pointer disposed of inside such a zone leaves the zone known
         /// (Hornet Logbook, a Director projector, makes its heaps in
         /// temporary memory): its handles still grow in it, not memWZErr

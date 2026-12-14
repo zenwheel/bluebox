@@ -44,6 +44,8 @@ typedef struct {
  * did.  Header version 8 gets (source, dest, working buffer, size);
  * version 9 gets (size, source, dest, header).  Execution starts at 0 when
  * bytes 4-7 say 'dcmp', else at the offset in bytes 2-3. */
+void dcmp_native(cpu68k *c, uint16_t tw);
+
 static bool guest_decompress(const uint8_t *d, uint32_t len, uint8_t **out, size_t *out_len)
 {
     static int depth;
@@ -58,6 +60,11 @@ static bool guest_decompress(const uint8_t *d, uint32_t len, uint8_t **out, size
     depth++;
     gaddr code = tb_GetResource((int32_t)fourcc("dcmp"), id);
     bool ok = false;
+    /* Our own 'dcmp' 0 to 3 would only fail again, on what
+     * rsrc_decompress already refused. */
+    if (code && rd32(code) && rd16(rd32(code) + 12) == 0x71FF &&
+        native_fn_at(rd16(rd32(code) + 14)) == dcmp_native)
+        code = 0;
     if (code && rd32(code)) {
         tb_HLock(code);
         gaddr base = rd32(code);
@@ -109,6 +116,61 @@ static bool guest_decompress(const uint8_t *d, uint32_t len, uint8_t **out, size
     }
     depth--;
     return ok;
+}
+
+/*
+ * The System's own 'dcmp' 0 to 3, for programs that get one and call it
+ * themselves (Mac OS 8's Disk Tools Finder keeps 'dcmp' 0 for its own
+ * segments, and stops with SysError 41 without it).  They take what the
+ * Resource Manager gives them: dcmp 0 and 1 (source, destination, working
+ * buffer, its size), decoding to the stream's end code; dcmp 2 and 3 (size,
+ * source, destination, header), as many bytes as the header says.  The
+ * trapword is $0800 plus the id (a trapword without $0800 is taken from
+ * D1).
+ */
+void dcmp_native(cpu68k *c, uint16_t tw)
+{
+    unsigned id = tw & 0xFF;
+    uint32_t ret = cpu_pop32(c);
+    uint32_t a1 = cpu_pop32(c), a2 = cpu_pop32(c), a3 = cpu_pop32(c), a4 = cpu_pop32(c);
+    cpu_push32(c, ret);
+    enum { MAXIO = 16u << 20 };
+    if (id <= 1) {
+        gaddr src = a4, dst = a3;
+        uint64_t avail = 0x100000000ull - src;
+        uint8_t *out = bb_host_malloc(MAXIO);
+        long n = out ? rsrc_dcmp_stream(id, gptr(src), avail < MAXIO ? (size_t)avail : MAXIO, out, MAXIO) : -1;
+        if (n > 0)
+            gput(dst, out, (uint32_t)n);
+        else if (n < 0)
+            LOGF(LOG_RSRC, "rsrc: 'dcmp' %u called on a damaged stream at %08X\n", id, src);
+        bb_host_free(out);
+        return;
+    }
+    gaddr hdr = a1, dst = a2, src = a3;
+    uint8_t h[18];
+    gget(h, hdr, sizeof h);
+    uint32_t outlen = ((uint32_t)h[8] << 24) | ((uint32_t)h[9] << 16) | ((uint32_t)h[10] << 8) | h[11];
+    uint64_t want = (uint64_t)outlen + outlen / 4 + 4096, avail = 0x100000000ull - src;
+    if (want > avail)
+        want = avail;
+    if (want > MAXIO)
+        want = MAXIO;
+    uint8_t *in = bb_host_malloc(sizeof h + (size_t)want);
+    if (!in)
+        return;
+    memcpy(in, h, sizeof h);
+    gget(in + sizeof h, src, (uint32_t)want);
+    uint8_t *out = NULL;
+    size_t n = 0;
+    char err[128];
+    if (rsrc_decompress(in, sizeof h + (size_t)want, &out, &n, err, sizeof err)) {
+        gput(dst, out, (uint32_t)n);
+        bb_free(out);
+    } else {
+        LOGF(LOG_RSRC, "rsrc: 'dcmp' %u called: %s\n", id, err);
+    }
+    bb_host_free(in);
 }
 
 static resfile files[MAX_RESFILES];
@@ -385,6 +447,8 @@ static gaddr load_ref_direct(gaddr maph, uint32_t r, uint32_t type)
     } else {
         h = mm_new_handle_in(zone, len, false);
         if (!h) {
+            char tc[5];
+            LOGF(LOG_RSRC, "rsrc: '%s' %d: no room for %u bytes in zone %08X\n", fourcc_str(type, tc), (int16_t)rd16(m + r), len, zone);
             bb_free(dec);
             set_res_err(memFullErr);
             return 0;
@@ -849,6 +913,21 @@ int16_t tb_HomeResFile(gaddr res)
     }
     set_res_err(noErr);
     return map_refnum(maph);
+}
+
+/* RsrcMapEntry(h): the offset of the resource's reference list entry from
+ * the start of its map in memory, or 0 with resNotFound (Inside Macintosh
+ * IV-16).  Mac OS 8's Finder reads the entry for itself. */
+int32_t tb_RsrcMapEntry(gaddr h)
+{
+    gaddr maph;
+    uint32_t r;
+    if (!find_handle(h, &maph, &r, NULL)) {
+        set_res_err(resNotFound);
+        return 0;
+    }
+    set_res_err(noErr);
+    return (int32_t)r;
 }
 
 /* GetNextFOND(fondHandle): the font family's next 'FOND' further down the

@@ -446,6 +446,7 @@ void theme_system_icons(rsrc_spec *specs, size_t *n, size_t max);
 void ldef0_native(cpu68k *c, uint16_t tw);
 void ldef_cpanel_native(cpu68k *c, uint16_t tw);
 void mbdf0_native(cpu68k *c, uint16_t tw);
+void dcmp_native(cpu68k *c, uint16_t tw);
 void events_reset(void);
 void fm_init(const char *root);
 void display_reset(void);
@@ -533,6 +534,17 @@ static bool open_system_file(void)
         uint8_t s[6] = { 0x2F, 0x38, (uint8_t)(entry >> 8), (uint8_t)entry, 0x4E, 0x75 };
         memcpy(packs[i], s, 6);
     }
+    /* The System's decompressors, 'dcmp' 0 to 3, laid out as Apple's are
+     * (BRA.W to the code, 'dcmp', a version word, the id), for programs
+     * that call them: `NATIVE index; RTS`, the id in its trapword. */
+    uint8_t dcmps[4][18];
+    for (int i = 0; i < 4; i++) {
+        const char *names[4] = { "dcmp 0", "dcmp 1", "dcmp 2", "dcmp 3" };
+        int idx = native_index_for(native_register(dcmp_native, names[i], (uint16_t)(0x0800 | i)));
+        uint8_t s[18] = { 0x60, 0x00, 0x00, 0x0A, 'd', 'c', 'm', 'p', 0x00, 0x00, 0x00, (uint8_t)i,
+                          0x71, 0xFF, (uint8_t)(idx >> 8), (uint8_t)idx, 0x4E, 0x75 };
+        memcpy(dcmps[i], s, sizeof s);
+    }
     /* The Appearance Manager's CDEFs. */
     static uint8_t ap_cdefs[32][8];
     static char ap_names[32][12];
@@ -565,6 +577,8 @@ static bool open_system_file(void)
             specs[n++] = (rsrc_spec){ fourcc("PACK"), (int16_t)i, NULL, RES_SYS_HEAP, packs[i], 6 };
     for (int i = 0; i < ap_cdef_stub_count && i < 32; i++)
         specs[n++] = (rsrc_spec){ fourcc("CDEF"), ap_cdef_stubs[i].id, NULL, RES_SYS_HEAP, ap_cdefs[i], 8 };
+    for (int i = 0; i < 4; i++)
+        specs[n++] = (rsrc_spec){ fourcc("dcmp"), (int16_t)i, NULL, RES_SYS_HEAP | RES_LOCKED, dcmps[i], 18 };
     /* Standard cursors, alert icons, the U.S. keyboard layout,
      * international resources and alert sounds (Generators/sysres.py). */
     for (unsigned i = 0; i < sysres_count && n < 512; i++)

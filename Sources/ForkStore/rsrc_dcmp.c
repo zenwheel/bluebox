@@ -3,7 +3,10 @@
  *
  * The formats and lookup tables follow dgelessus's rsrcfork
  * (https://github.com/dgelessus/python-rsrcfork), MIT License,
- * Copyright (c) 2016 dgelessus.
+ * Copyright (c) 2016 dgelessus.  Where rsrcfork stops (dcmp 0's extended
+ * codes 1 and 5, dcmp 1's codes D3 and D4, variable-length literal counts,
+ * dcmp 2's last tag group), they follow the System's own 'dcmp' 0, 1 and 2
+ * resources, read as 68k code.
  *
  * Header (18 bytes): 'a89f6572' signature, header length (0x12), type
  * (0x0801 = type 8, used by dcmp 0/1; 0x0901 = type 9, used by dcmp 2),
@@ -119,13 +122,13 @@ static int rd(dstate *s)
 
 static void emit(dstate *s, const uint8_t *src, size_t n)
 {
-    /* Output may run one byte past the declared size (odd lengths); allow it. */
-    if (s->pos + n > s->cap + 1) {
+    /* The buffer has room past the declared size for what a decompressor
+     * may write there (see rsrc_decompress). */
+    if (s->pos + n > s->cap) {
         s->err = true;
         return;
     }
-    size_t m = s->pos + n > s->cap ? s->cap - s->pos : n;
-    memmove(s->out + s->pos, src, m);
+    memmove(s->out + s->pos, src, n);
     s->pos += n;
 }
 
@@ -160,10 +163,6 @@ static void emit_backref(dstate *s, size_t index)
         return;
     }
     size_t off = s->lit_off[index], n = s->lit_len[index];
-    if (off + n > s->cap) { /* literal was the truncated tail; cannot happen mid-stream */
-        s->err = true;
-        return;
-    }
     emit(s, s->out + off, n);
 }
 
@@ -194,6 +193,72 @@ static void emit32(dstate *s, uint32_t v)
     emit(s, b, 4);
 }
 
+/*
+ * Code 0xFE in 'dcmp' 0 and 1: an extended code, its kind in the next byte.
+ * These follow the System's own 'dcmp' 0 and 1 (Mac OS 8.1's System, and
+ * ResEdit's copies), which share this routine.  Counts are DBRA counts: a
+ * word, one less than the number of items.
+ */
+static void dcmp_extended(dstate *s)
+{
+    int kind = rd(s);
+    if (kind == 0x00) { /* segment loader jump table */
+        uint16_t seg = (uint16_t)rd_varint(s);
+        uint16_t count = (uint16_t)rd_varint(s);
+        uint16_t off = 6;
+        uint8_t tail[6] = { 0x3F, 0x3C, (uint8_t)(seg >> 8), (uint8_t)seg, 0xA9, 0xF0 };
+        for (uint32_t i = 0; i < count && !s->err; i++) {
+            off = (uint16_t)(off + rd_varint(s) - 6);
+            emit(s, tail, 6);
+            emit16(s, off);
+        }
+        emit(s, tail, 6);
+    } else if (kind == 0x01) { /* entry vectors: BSR.W to one routine, JMP d16(A5) */
+        uint16_t disp = (uint16_t)rd_varint(s);
+        uint16_t step = (uint16_t)rd_varint(s);
+        uint16_t count = (uint16_t)rd_varint(s);
+        uint16_t off = (uint16_t)rd_varint(s);
+        for (uint32_t i = 0; i <= count && !s->err; i++) {
+            if (i > 0) {
+                disp = (uint16_t)(disp - 8); /* the same routine, 8 bytes further back */
+                off = step ? (uint16_t)(off + step) : (uint16_t)rd_varint(s);
+            }
+            emit16(s, 0x6100);
+            emit16(s, disp);
+            emit16(s, 0x4EED);
+            emit16(s, off);
+        }
+    } else if (kind == 0x02 || kind == 0x03) { /* repeat 1 or 2 bytes */
+        uint16_t v = (uint16_t)rd_varint(s);
+        uint16_t count = (uint16_t)rd_varint(s);
+        for (uint32_t i = 0; i <= count && !s->err; i++) {
+            if (kind == 0x02) {
+                uint8_t c = (uint8_t)v;
+                emit(s, &c, 1);
+            } else {
+                emit16(s, v);
+            }
+        }
+    } else if (kind == 0x04 || kind == 0x05) { /* delta-encoded words: byte or varint deltas */
+        uint32_t cur = (uint32_t)rd_varint(s);
+        uint16_t count = (uint16_t)rd_varint(s);
+        emit16(s, cur);
+        for (uint32_t i = 0; i < count && !s->err; i++) {
+            cur += kind == 0x04 ? (uint32_t)(int8_t)rd(s) : (uint32_t)rd_varint(s);
+            emit16(s, cur);
+        }
+    } else if (kind == 0x06) { /* delta-encoded 32-bit longs */
+        uint32_t cur = (uint32_t)rd_varint(s);
+        uint16_t count = (uint16_t)rd_varint(s);
+        emit32(s, cur);
+        for (uint32_t i = 0; i < count && !s->err; i++) {
+            cur += (uint32_t)rd_varint(s);
+            emit32(s, cur);
+        }
+    }
+    /* Apple's decompressor passes over any other kind; so do we. */
+}
+
 static void dcmp0(dstate *s)
 {
     for (;;) {
@@ -203,8 +268,10 @@ static void dcmp0(dstate *s)
         if (s->err)
             return;
         if (b < 0x20) {
-            size_t count2 = (b == 0x00 || b == 0x10) ? (size_t)rd(s) : (size_t)(b & 0xF);
-            emit_literal(s, count2 * 2, b >= 0x10);
+            /* 0x00 and 0x10 take their word count as a variable-length
+             * integer, as Apple's decompressor reads it. */
+            size_t n = (b == 0x00 || b == 0x10) ? (uint16_t)(rd_varint(s) * 2) : (size_t)(b & 0xF) * 2;
+            emit_literal(s, n, b >= 0x10);
         } else if (b == 0x20 || b == 0x21) {
             emit_backref(s, 0x28 + (size_t)(((b - 0x20) << 8) | rd(s)));
         } else if (b == 0x22) {
@@ -215,59 +282,7 @@ static void dcmp0(dstate *s)
         } else if (b < 0xFE) {
             emit(s, dcmp0_table + (b - 0x4B) * 2, 2);
         } else if (b == 0xFE) {
-            int kind = rd(s);
-            if (kind == 0x00) { /* segment loader jump table */
-                uint16_t seg = (uint16_t)rd_varint(s);
-                uint8_t tail[6] = { 0x3F, 0x3C, (uint8_t)(seg >> 8), (uint8_t)seg, 0xA9, 0xF0 };
-                emit(s, tail, 6);
-                int32_t count = rd_varint(s);
-                if (count <= 0) {
-                    s->err = true;
-                    return;
-                }
-                uint16_t cur = (uint16_t)rd_varint(s);
-                emit16(s, cur);
-                emit(s, tail, 6);
-                for (int32_t i = 1; i < count && !s->err; i++) {
-                    cur = (uint16_t)(cur + (rd_varint(s) - 6));
-                    emit16(s, cur);
-                    emit(s, tail, 6);
-                }
-            } else if (kind == 0x02 || kind == 0x03) { /* repeat 1 or 2 bytes */
-                uint32_t v = (uint32_t)rd_varint(s);
-                int32_t count = rd_varint(s) + 1;
-                if (count <= 0) {
-                    s->err = true;
-                    return;
-                }
-                for (int32_t i = 0; i < count && !s->err; i++) {
-                    if (kind == 0x02) {
-                        uint8_t c = (uint8_t)v;
-                        emit(s, &c, 1);
-                    } else {
-                        emit16(s, v);
-                    }
-                }
-            } else if (kind == 0x04) { /* delta-encoded 16-bit words */
-                uint16_t cur = (uint16_t)rd_varint(s);
-                emit16(s, cur);
-                int32_t count = rd_varint(s);
-                for (int32_t i = 0; i < count && !s->err; i++) {
-                    cur = (uint16_t)(cur + (int8_t)rd(s));
-                    emit16(s, cur);
-                }
-            } else if (kind == 0x06) { /* delta-encoded 32-bit longs */
-                uint32_t cur = (uint32_t)rd_varint(s);
-                emit32(s, cur);
-                int32_t count = rd_varint(s);
-                for (int32_t i = 0; i < count && !s->err; i++) {
-                    cur += (uint32_t)rd_varint(s);
-                    emit32(s, cur);
-                }
-            } else {
-                s->err = true;
-                return;
-            }
+            dcmp_extended(s);
         } else { /* 0xFF: end */
             return;
         }
@@ -286,28 +301,45 @@ static void dcmp1(dstate *s)
             emit_literal(s, (size_t)(b & 0xF) + 1, b >= 0x10);
         } else if (b < 0xD0) {
             emit_backref(s, (size_t)(b - 0x20));
-        } else if (b == 0xD0 || b == 0xD1) {
-            emit_literal(s, (size_t)rd(s), b == 0xD1);
+        } else if (b == 0xD0 || b == 0xD1) { /* a byte count, as a variable-length integer */
+            emit_literal(s, (uint16_t)rd_varint(s), b == 0xD1);
         } else if (b == 0xD2) {
             emit_backref(s, 0xB0 + (size_t)rd(s));
-        } else if (b >= 0xD5 && b < 0xFE) {
+        } else if (b == 0xD3) {
+            emit_backref(s, 0x1B0 + (size_t)rd(s));
+        } else if (b == 0xD4) {
+            size_t hi = (size_t)rd(s);
+            emit_backref(s, 0xB0 + ((hi << 8) | (size_t)rd(s)));
+        } else if (b < 0xFE) {
             emit(s, dcmp1_table + (b - 0xD5) * 2, 2);
         } else if (b == 0xFE) {
-            if (rd(s) != 0x02) {
-                s->err = true;
-                return;
-            }
-            uint8_t v = (uint8_t)rd_varint(s);
-            int32_t count = rd_varint(s) + 1;
-            for (int32_t i = 0; i < count && !s->err; i++)
-                emit(s, &v, 1);
-        } else if (b == 0xFF) {
-            return;
-        } else {
-            s->err = true;
+            dcmp_extended(s);
+        } else { /* 0xFF: end */
             return;
         }
     }
+}
+
+/*
+ * dcmp 2, as the System's own: the output's words, each a table index or
+ * (tagged) a literal word, in groups of eight under a tag byte whose bits,
+ * high first, say which; the last group has as many bits as words are left.
+ * An odd size ends with one literal byte.
+ */
+static int dcmp2_word(dstate *s, const uint8_t *table, unsigned table_count, bool from_table)
+{
+    if (!from_table) {
+        if (s->end - s->p < 2)
+            return -1;
+        emit(s, s->p, 2);
+        s->p += 2;
+        return 0;
+    }
+    unsigned idx = (unsigned)rd(s);
+    if (s->err || idx >= table_count)
+        return -1;
+    emit(s, table + idx * 2, 2);
+    return 0;
 }
 
 static void dcmp2(dstate *s, const uint8_t *params, uint32_t outlen)
@@ -332,36 +364,21 @@ static void dcmp2(dstate *s, const uint8_t *params, uint32_t outlen)
         table_count = 256;
     }
     bool tagged = flags & 2;
-    while (s->p < s->end && !s->err) {
-        if (s->end - s->p == 1 && (outlen & 1)) {
-            emit(s, s->p, 1);
-            s->p++;
-            break;
+    uint32_t words = outlen / 2;
+    uint8_t tag = 0xFF;
+    for (uint32_t i = 0; i < words; i++) {
+        if (tagged && i % 8 == 0)
+            tag = (uint8_t)rd(s);
+        bool from_table = !tagged || (tag & (0x80u >> (i % 8)));
+        if (s->err || dcmp2_word(s, table, table_count, from_table) < 0) {
+            s->err = true;
+            return;
         }
-        if (!tagged) {
-            unsigned idx = *s->p++;
-            if (idx >= table_count) {
-                s->err = true;
-                return;
-            }
-            emit(s, table + idx * 2, 2);
-            continue;
-        }
-        uint8_t tag = *s->p++;
-        for (int bit = 7; bit >= 0 && s->p < s->end; bit--) {
-            if (tag & (1u << bit)) {
-                unsigned idx = *s->p++;
-                if (idx >= table_count) {
-                    s->err = true;
-                    return;
-                }
-                emit(s, table + idx * 2, 2);
-            } else {
-                size_t n = s->end - s->p >= 2 ? 2 : 1;
-                emit(s, s->p, n);
-                s->p += n;
-            }
-        }
+    }
+    if (outlen & 1) {
+        uint8_t c = (uint8_t)rd(s);
+        if (!s->err)
+            emit(s, &c, 1);
     }
 }
 
@@ -537,6 +554,23 @@ static void dcmp3(dstate *s, uint32_t outlen)
         s->err = true;
 }
 
+/* A 'dcmp' 0 or 1 stream on its own, as a program calling the System's
+ * decompressor hands it over: decoded to its end code, into at most cap
+ * bytes.  The bytes written, or -1 if the stream is damaged. */
+long rsrc_dcmp_stream(int id, const uint8_t *src, size_t srclen, uint8_t *out, size_t cap)
+{
+    if (id != 0 && id != 1)
+        return -1;
+    dstate s = { src, src + srclen, out, 0, cap, false, NULL, NULL, 0, 0 };
+    if (id == 0)
+        dcmp0(&s);
+    else
+        dcmp1(&s);
+    bb_free(s.lit_off);
+    bb_free(s.lit_len);
+    return s.err ? -1 : (long)s.pos;
+}
+
 /* The header length word is 0x12; some compressors left it 0 (their own
  * 'dcmp' ids, 128 and up) and the Resource Manager read them all the same. */
 bool rsrc_is_compressed(const uint8_t *d, size_t len)
@@ -559,7 +593,12 @@ bool rsrc_decompress(const uint8_t *d, size_t len, uint8_t **out, size_t *out_le
     uint16_t type = be16(d + 6);
     uint32_t outlen = be32(d + 8);
     int16_t id = type == 0x0801 ? (int16_t)be16(d + 14) : (int16_t)be16(d + 12);
-    dstate s = { d + 18, d + len, bb_malloc(outlen ? outlen : 1, BB_BYTES), 0, outlen, false, NULL, NULL, 0, 0 };
+    /* dcmp 0 and 1 write whole words, and may write past the declared size
+     * by as much as the type 8 header's expansion buffer size (byte 13)
+     * allows.  MacBrickOut's resources (expansion 255) run up to 15 bytes
+     * over; the excess is dropped. */
+    size_t slack = 1 + (type == 0x0801 ? d[13] : 0);
+    dstate s = { d + 18, d + len, bb_malloc((size_t)outlen + slack, BB_BYTES), 0, (size_t)outlen + slack, false, NULL, NULL, 0, 0 };
     if (!s.out) {
         snprintf(err, errlen, "out of memory");
         return false;
@@ -580,7 +619,7 @@ bool rsrc_decompress(const uint8_t *d, size_t len, uint8_t **out, size_t *out_le
     bb_free(s.lit_off);
     bb_free(s.lit_len);
     /* dcmp 0 works in 2-byte units; an odd size drops the final byte. */
-    if (!s.err && !(s.pos == outlen || (s.pos == (size_t)outlen + 1 && (outlen & 1)))) {
+    if (!s.err && !(s.pos == outlen || (s.pos > outlen && s.pos - outlen <= slack - 1 + (outlen & 1)))) {
         snprintf(err, errlen, "decompressed %zu bytes, expected %u", s.pos, outlen);
         bb_free(s.out);
         return false;

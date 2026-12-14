@@ -1320,6 +1320,15 @@ Apple's own Finder runs from your own copy (System 7.1's, or Mac OS 8.0's,
 bluebox run "/path/to/System Folder/Finder"
 ```
 
+The Disk Tools floppies' own Finders run too, such as the "Finder PPC" on
+Mac OS 8.1's CD (Disk Tools Images, Disk Tools PPC), which loads and
+decompresses its segments itself with the System's 'dcmp' 0:
+
+```sh
+bluebox import "Mac OS 8.1.iso"
+bluebox run "$HOME/Library/Application Support/Blue Box/Library/Mac OS 8.1/Mac OS 8.1/Disk Tools Images/Disk Tools PPC/System Folder/Finder PPC"
+```
+
 It opens folders, copies, renames, trashes and launches programs as runs of
 their own; in Mac OS 8's and 9's, icons dragged on the desktop move, and
 dropped on the Trash or a disk they go there. Folder windows keep their places and views, and those open at

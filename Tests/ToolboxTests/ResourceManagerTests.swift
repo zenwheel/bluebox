@@ -135,6 +135,55 @@ extension BlueBox {
             #expect(UInt8(bitPattern: tb_HGetState(h)) & 0x40 != 0)
         }
 
+        /// RsrcMapEntry is the offset of the resource's reference entry in
+        /// its map (Mac OS 8's Disk Tools Finder reads its segments' file
+        /// offsets from there).
+        @Test func rsrcMapEntryFindsTheReference() {
+            let h = tb_GetResource(Int32(bitPattern: fourCC("TEST")), 128)
+            let off = UInt32(bitPattern: tb_RsrcMapEntry(h))
+            let map = rd32(rd32(UInt32(LM_TopMapHndl)))
+            #expect(off > 0 && resErr() == 0)
+            #expect(Int16(bitPattern: rd16(map + off)) == 128 && rd32(map + off + 8) == h)
+            #expect(tb_RsrcMapEntry(tb_NewHandle(4, false, true)) == 0 && resErr() == -192)
+        }
+
+        /// The System's 'dcmp' 0 and 2 can be called as the Resource
+        /// Manager calls them: dcmp 0 with (source, destination, working
+        /// buffer, its size) and the data after the header; dcmp 2 with
+        /// (size, source, destination, header).
+        @Test func systemDecompressorsCanBeCalled() {
+            launchTestApp()
+            let stack = tb_NewPtr(65536, false, true)
+            g_cpu!.pointee.a.7 = stack + 65536 - 16
+            func put(_ b: [UInt8]) -> UInt32 {
+                let p = tb_NewPtr(Int32(b.count + 16), false, true)
+                for (i, v) in b.enumerated() { wr8(p + UInt32(i), v) }
+                return p
+            }
+            func call(_ id: Int16, _ args: [UInt32]) {
+                let dcmp = tb_GetResource(Int32(bitPattern: fourCC("dcmp")), id)
+                #expect(dcmp != 0 && rd32(rd32(dcmp) + 4) == fourCC("dcmp"))
+                var w = [UInt16]()
+                for a in args { w += [0x2F3C, UInt16(a >> 16), UInt16(a & 0xFFFF)] }
+                w += [0x4EB9, UInt16(rd32(dcmp) >> 16), UInt16(rd32(dcmp) & 0xFFFF), 0x4E75]
+                let code = tb_NewPtr(Int32(w.count * 2), false, false)
+                for (i, v) in w.enumerated() { wr16(code + UInt32(i * 2), v) }
+                let sp = g_cpu!.pointee.a.7
+                guest_call(code)
+                #expect(g_cpu!.pointee.a.7 == sp) // it took its arguments
+            }
+            // dcmp 0: literal ABCD, table word 00 00, end.
+            let src = put([0x02, 0x41, 0x42, 0x43, 0x44, 0x4B, 0xFF])
+            let dst = tb_NewPtr(16, false, true), work = tb_NewPtr(256, false, true)
+            call(0, [src, dst, work, 256])
+            #expect((0..<6).map { rd8(dst + UInt32($0)) } == [0x41, 0x42, 0x43, 0x44, 0, 0])
+            // dcmp 2: untagged, default table entries 1 and 2.
+            let hdr = put(cat([0xA8, 0x9F, 0x65, 0x72], be16(0x12), be16(0x0901), be32(4), be16(2), [0, 0, 0, 0], [1, 2]))
+            let dst2 = tb_NewPtr(16, false, true)
+            call(2, [0x200, hdr + 18, dst2, hdr])
+            #expect((0..<4).map { rd8(dst2 + UInt32($0)) } == [0x00, 0x08, 0x4E, 0xBA])
+        }
+
         @Test func resLoadFalseGivesEmptyHandleUntilLoadResource() {
             tb_SetResLoad(0)
             let h = tb_GetResource(Int32(bitPattern: fourCC("STR ")), 1)

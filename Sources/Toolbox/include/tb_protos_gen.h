@@ -2530,6 +2530,7 @@ int32_t tb_RevealDataBrowserItem(gaddr browser, uint32_t item, uint32_t property
 int16_t tb_ReverseKeyboardFocus(gaddr window);
 void tb_RmvTime(gaddr taskp);
 void tb_RotateMatrix(gaddr m, int32_t degrees, int32_t aboutX, int32_t aboutY);
+int32_t tb_RsrcMapEntry(gaddr h);
 void tb_RsrcZoneInit(void);
 int16_t tb_RstFLock(gaddr filen, int16_t vrn);
 void tb_SBDrawBarGraph(int16_t level, int16_t barCount, int16_t direction, uint32_t barGraphTopLeft);
