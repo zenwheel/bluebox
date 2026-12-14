@@ -143,6 +143,16 @@ typedef struct present_gl_layer {
     void *ctx;
 } present_gl_layer;
 void present_gl_release_sync(void *sync);
+/* The host's checks of what the toolkit shows (the GTK host's self-test):
+ * each refresh waited for until the GPU has done it, a pixel read back
+ * (on: for a driver that passes drawing between contexts only then); a
+ * surface's texture as the presenter's own context reads it (w x h, its
+ * size, RGBA premultiplied, the top row first; false if it has no such
+ * texture); and the presenter given up (the host converts on the CPU
+ * from then on: its surfaces freed first, present_path "cpu"). */
+void present_gl_set_finish(bool on);
+bool present_surface_read(present_surface *s, int w, int h, uint8_t *rgba);
+void present_gl_stop(void);
 
 /* ---- Frame pacing on the display's refreshes ---- */
 

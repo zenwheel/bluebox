@@ -596,14 +596,20 @@ static void view_time_paint(mac_view *v)
 static struct {
     int state; /* -1 undecided, 0 the CPU path, 1 the GPU presenter */
     GdkGLContext *ctx;
-} gpu = {-1, NULL};
+    /* The self-test (gpu_check): done, the looks so far that couldn't
+     * tell, the next due (monotonic), and whether each refresh is waited
+     * for (present_gl_set_finish) since a look found black. */
+    bool checked, finish;
+    int unsure, blacks;
+    gint64 check_at;
+} gpu = {-1, NULL, false, false, 0, 0, 0};
 
 static bool window_seen(GtkWidget *w);
 
 static bool gpu_current(void *ctx)
 {
     gdk_gl_context_make_current(ctx);
-    return true;
+    return gdk_gl_context_get_current() == ctx;
 }
 
 static void gpu_decide(GtkWidget *w)
@@ -638,7 +644,16 @@ static void gpu_decide(GtkWidget *w)
         return;
     }
     bool es = gdk_gl_context_get_api(c) == GDK_GL_API_GLES;
+    if (say) {
+        int major = 0, minor = 0;
+        gdk_gl_context_get_version(c, &major, &minor);
+        fprintf(stderr, "gtkhost: GDK's GL context: %s %d.%d%s%s; GSK's %s\n", es ? "OpenGL ES" : "OpenGL", major, minor,
+                gdk_gl_context_is_legacy(c) ? ", legacy" : "", gdk_gl_context_get_debug_enabled(c) ? ", debug" : "",
+                type);
+    }
     if (!present_gl_use_context(gpu_current, c, es)) {
+        if (say)
+            fprintf(stderr, "gtkhost: the screen on the CPU: GDK's GL context can't be made current\n");
         g_object_unref(c);
         return;
     }
@@ -657,8 +672,9 @@ static void gpu_decide(GtkWidget *w)
     gpu.state = 1;
     host.windows_seen = UINT32_MAX; /* rootless: the windows' shapes and kept pixels taken again for the GPU */
     if (say)
-        fprintf(stderr, "gtkhost: the screen on the GPU: %s (OpenGL%s), GSK's %s\n", present_gl_renderer(), es ? " ES" : "",
-                type);
+        fprintf(stderr, "gtkhost: the screen on the GPU: %s (OpenGL%s), GSK's %s; each view an RGBA8 texture, "
+                        "GSK's as a GdkGLTexture, R8G8B8A8 premultiplied, with a fence\n",
+                present_gl_renderer(), es ? " ES" : "", type);
 }
 
 static void gpu_release(gpointer sync) { present_gl_release_sync(sync); }
@@ -760,6 +776,207 @@ static void gpu_shape(mac_view *v, uint32_t id)
     present_surface_set_kept(v->surface, any ? v->kept_gpu : NULL, v->w, v->h);
 }
 
+/* ---- The GPU's picture checked ----
+ *
+ * A driver may draw the GPU's picture where GSK can't see it: under
+ * UTM's virgl (virtio-gpu, the host's GL on ANGLE on Metal) every window
+ * was black on the GPU path while the presenter reported drawing.  So
+ * until one look settles it, a view's new picture is drawn by GSK itself
+ * (its renderer, its context: what the display shows) and compared with
+ * the CPU's conversion of the same Mac pixels, at each Mac pixel's centre.
+ * Black where the CPU has colour: the presenter's own context reads the
+ * texture back (logged, to tell a drawing that failed from one GSK can't
+ * see), each refresh is waited for from then on (a pixel read back, so the
+ * drawing is done before GSK's context looks), and if GSK still sees black
+ * the screen goes to the CPU for the rest of the run.  Each black look is
+ * believed only when the views drawn again whole look black too.  The looks find out
+ * nothing while the screen is black on the CPU too, so they go on (four
+ * a second) until one can tell, for up to a minute. */
+
+enum { CHECK_RIGHT, CHECK_BLACK, CHECK_UNSURE };
+
+/* Every view there is: the screen window, the full screen's others,
+ * rootless the program's windows and the pop-up's. */
+static int all_views(mac_view **out, int max)
+{
+    int n = 0;
+    if (n < max)
+        out[n++] = &host.screen;
+    for (int i = 0; i < host.nmore && n < max; i++)
+        out[n++] = host.more[i];
+    if (host.windows) {
+        GHashTableIter it;
+        gpointer key, value;
+        g_hash_table_iter_init(&it, host.windows);
+        while (g_hash_table_iter_next(&it, &key, &value) && n < max)
+            out[n++] = value;
+    }
+    if (host.whole && n < max)
+        out[n++] = host.whole;
+    if (n < max)
+        out[n++] = &host.transient_view;
+    return n;
+}
+
+/* rgba (tw x th, the GPU's picture of v; premultiplied, bgra: GDK's
+ * download order, else RGBA) against cpu (v's Mac pixels as
+ * machine_screen_rgba makes them): the counts said in what. */
+static int check_pixels(const mac_view *v, const uint8_t *rgba, bool bgra, int tw, int th, const uint8_t *cpu, char *what,
+                        size_t len)
+{
+    long considered = 0, dark = 0, lit = 0, lit_right = 0, right = 0;
+    for (int my = 0; my < v->h; my++) {
+        int ty = (int)floor((my + 0.5) * th / v->h);
+        for (int mx = 0; mx < v->w; mx++) {
+            if (v->shape && v->shape[(size_t)my * v->w + mx] != 1)
+                continue; /* outside the window, or another's in front */
+            int tx = (int)floor((mx + 0.5) * tw / v->w);
+            const uint8_t *g = rgba + ((size_t)ty * tw + tx) * 4, *c = cpu + ((size_t)my * v->w + mx) * 4;
+            int r = g[bgra ? 2 : 0], gr = g[1], b = g[bgra ? 0 : 2];
+            bool is_lit = c[0] > 8 || c[1] > 8 || c[2] > 8;
+            bool same = g[3] >= 250 && abs(r - c[0]) <= 3 && abs(gr - c[1]) <= 3 && abs(b - c[2]) <= 3;
+            considered++;
+            dark += r < 4 && gr < 4 && b < 4;
+            lit += is_lit;
+            lit_right += is_lit && same;
+            right += same;
+        }
+    }
+    snprintf(what, len, "%ld of %ld Mac pixels as the CPU's, %ld of %ld lit ones, %ld black", right, considered, lit_right,
+             lit, dark);
+    /* Too little lit to tell black from right (a black screen, or one
+     * changing all over between the drawing and the look). */
+    if (lit < 64 && lit * 50 < considered)
+        return CHECK_UNSURE;
+    if (lit_right * 2 >= lit)
+        return CHECK_RIGHT;
+    if (lit_right * 10 < lit && dark * 10 >= considered * 9)
+        return CHECK_BLACK;
+    return CHECK_UNSURE;
+}
+
+/* v's picture as GSK draws it (CHECK_RIGHT ...); own: as the presenter's
+ * context reads it back instead. */
+static int gpu_check_view(mac_view *v, bool own, char *what, size_t len)
+{
+    GdkTexture *t = v->texture;
+    GskRenderer *renderer = v->view ? gtk_native_get_renderer(gtk_widget_get_native(v->view)) : NULL;
+    if (!t || !GDK_IS_GL_TEXTURE(t) || !renderer || v->w <= 0 || v->h <= 0) {
+        snprintf(what, len, "nothing to look at");
+        return CHECK_UNSURE;
+    }
+    int tw = gdk_texture_get_width(t), th = gdk_texture_get_height(t);
+    uint8_t *gpu_px = g_malloc((size_t)tw * th * 4), *cpu = g_malloc((size_t)v->w * v->h * 4);
+    bool got = false;
+    if (own) {
+        got = present_surface_read(v->surface, tw, th, gpu_px);
+    } else {
+        GskRenderNode *node = gsk_texture_node_new(t, &GRAPHENE_RECT_INIT(0, 0, (float)tw, (float)th));
+        GdkTexture *drawn = gsk_renderer_render_texture(renderer, node, NULL);
+        gsk_render_node_unref(node);
+        if (drawn && gdk_texture_get_width(drawn) == tw && gdk_texture_get_height(drawn) == th) {
+            gdk_texture_download(drawn, gpu_px, (gsize)tw * 4);
+            got = true;
+        }
+        g_clear_object(&drawn);
+    }
+    int r = CHECK_UNSURE;
+    if (got) {
+        machine_screen_rgba(v->left, v->top, v->w, v->h, cpu);
+        r = check_pixels(v, gpu_px, !own, tw, th, cpu, what, len);
+    } else {
+        snprintf(what, len, "couldn't read the picture back");
+    }
+    g_free(gpu_px);
+    g_free(cpu);
+    return r;
+}
+
+/* The CPU path from now on, why said. */
+static void gpu_fall_back(const char *why)
+{
+    fprintf(stderr, "gtkhost: the screen on the CPU from now on: %s\n", why);
+    mac_view *views[256];
+    int n = all_views(views, 256);
+    for (int i = 0; i < n; i++) {
+        mac_view *v = views[i];
+        present_surface_free(v->surface);
+        v->surface = NULL;
+        g_clear_object(&v->texture);
+        v->force = true;
+        if (v->view)
+            gtk_widget_queue_draw(v->view);
+    }
+    present_gl_stop();
+    gpu.state = 0;
+    gpu.checked = true;
+    host.windows_seen = UINT32_MAX; /* rootless: the windows' kept pixels taken again for the CPU */
+}
+
+/* After a refresh that drew: a look, when one is due. */
+static void gpu_check(void)
+{
+    if (gpu.state != 1 || gpu.checked)
+        return;
+    gint64 now = g_get_monotonic_time();
+    if (now < gpu.check_at)
+        return;
+    bool say = getenv("BLUEBOX_DEBUG_HOST") || present_stats_on();
+    mac_view *views[256];
+    int n = all_views(views, 256), result = CHECK_UNSURE;
+    char what[200] = "no view drawn";
+    mac_view *v = NULL;
+    for (int i = 0; i < n && result == CHECK_UNSURE; i++)
+        if (views[i]->surface && views[i]->texture && GDK_IS_GL_TEXTURE(views[i]->texture)) {
+            v = views[i];
+            result = gpu_check_view(v, false, what, sizeof what);
+        }
+    if (result == CHECK_RIGHT) {
+        gpu.checked = true;
+        if (say)
+            fprintf(stderr, "gtkhost: GSK shows the GPU's picture%s: %s\n",
+                    gpu.finish ? " (each refresh waited for)" : "", what);
+        return;
+    }
+    if (result == CHECK_UNSURE) {
+        gpu.check_at = now + G_USEC_PER_SEC / 4;
+        if (++gpu.unsure >= 240) {
+            gpu.checked = true;
+            if (say)
+                fprintf(stderr, "gtkhost: the GPU's picture not checked: the screen stayed too dark to tell (%s)\n", what);
+        }
+        return;
+    }
+    /* Black once may be a screen that lit up between the drawing and the
+     * look: believed when all drawn again looks black too. */
+    if (++gpu.blacks < 2) {
+        for (int i = 0; i < n; i++)
+            views[i]->force = true;
+        gpu.check_at = now;
+        if (say)
+            fprintf(stderr, "gtkhost: GSK shows the GPU's picture black (%s): drawn again to look again\n", what);
+        return;
+    }
+    gpu.blacks = 0;
+    char own[200] = "";
+    int mine = gpu_check_view(v, true, own, sizeof own);
+    fprintf(stderr, "gtkhost: GSK shows the GPU's picture black%s (%s); the presenter reads it back %s (%s)\n",
+            gpu.finish ? " though each refresh was waited for" : "", what,
+            mine == CHECK_RIGHT ? "right" : mine == CHECK_BLACK ? "black" : "unsure", own);
+    if (gpu.finish || mine == CHECK_BLACK) {
+        gpu_fall_back(mine == CHECK_BLACK ? "the GPU's drawing came out black" : "GSK can't see the GPU's drawing");
+        return;
+    }
+    /* Drawn but not seen by GSK's context: each refresh waited for, all
+     * drawn again, and looked at again. */
+    gpu.finish = true;
+    present_gl_set_finish(true);
+    for (int i = 0; i < n; i++)
+        views[i]->force = true;
+    gpu.check_at = now;
+    fprintf(stderr, "gtkhost: each GPU refresh waited for from now on, and looked at again\n");
+}
+
 /* A refresh on the GPU, the views told what they show (view_convert):
  * whether any was drawn.  The presenter paces programs by it. */
 static bool gpu_look(void)
@@ -768,7 +985,10 @@ static bool gpu_look(void)
         return false;
     host.gpu_drawn = false;
     present_vsync(60);
-    return host.gpu_drawn;
+    bool drawn = host.gpu_drawn;
+    if (drawn)
+        gpu_check();
+    return drawn;
 }
 
 /* Its pixels, where they changed (all of them when forced): whether any did. */
@@ -784,9 +1004,15 @@ static bool view_convert(mac_view *v)
             v->force = false;
             host.gpu_drawn = false;
             present_surface_draw_now(v->surface);
-            return host.gpu_drawn;
+            bool drawn = host.gpu_drawn;
+            if (drawn)
+                gpu_check();
+            if (gpu.state == 1 || !drawn)
+                return drawn;
+            /* (given up: converted on the CPU below) */
+        } else {
+            return false;
         }
-        return false;
     }
     size_t len = machine_screen_shadow_size(v->left, v->top, v->w, v->h);
     if (len != v->shadow_len || !v->shadow) {

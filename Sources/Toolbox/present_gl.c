@@ -5,8 +5,11 @@
  * One copy of the screen serves every surface: the rows written since the
  * last refresh (dirty.c) compared with it and copied into it by the
  * processor, and only the rows that changed uploaded, as the screen's own
- * bytes, into an integer texture (four bytes a texel where the rows are a
- * whole number of words, else one).  Once a second while the emulator
+ * bytes, into a texture of bytes (four a texel where the rows are a whole
+ * number of words, else one; normalized, as GSK's own textures, each
+ * byte read back exactly: integer textures were the one thing here GSK
+ * never uses, and drivers translating for another GPU, as virgl does,
+ * are least tried there).  Once a second while the emulator
  * runs everything is compared, the safety net under the tracking.  The
  * fragment shader decodes the bytes at every depth (1, 2, 4 and 8 bits
  * through the video hardware's colours, 16 and 32 bits direct), then the
@@ -63,39 +66,37 @@
 /* ---- The shaders ---- */
 
 static const char *vertex_source =
-    "out vec2 unused;\n"
-    "void main() {\n"
-    "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
-    "  unused = p;\n"
-    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-    "}\n";
+    "in vec2 pos;\n"
+    "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
 
 /* Metal's fs (present_metal.m), the same arithmetic.  Output row 0 (the
  * texture's first row in memory, gl_FragCoord.y 0.5) is the top: GDK's GL
  * textures and glReadPixels both take the first row as the top. */
 static const char *fragment_source =
-    "uniform usampler2D src;\n"   /* the screen's rows, its bytes */
-    "uniform usampler2D clut;\n"  /* 256 x 1: the video hardware's colours */
-    "uniform usampler2D lut;\n"   /* 256 x 3: the gamma and fades, r g b */
-    "uniform usampler2D shape;\n" /* the window's shape: 0 out, 1 in, 2 under a window in front */
-    "uniform usampler2D desk;\n"  /* 0 where the desktop shows */
-    "uniform usampler2D kept;\n"  /* the window's own pixels where its shape is 2 */
+    "uniform sampler2D src;\n"   /* the screen's rows, its bytes */
+    "uniform sampler2D clut;\n"  /* 256 x 1: the video hardware's colours */
+    "uniform sampler2D lut;\n"   /* 256 x 3: the gamma and fades, r g b */
+    "uniform sampler2D shape;\n" /* the window's shape: 0 out, 1 in, 2 under a window in front */
+    "uniform sampler2D desk;\n"  /* 0 where the desktop shows */
+    "uniform sampler2D kept;\n"  /* the window's own pixels where its shape is 2 */
+    /* A texel's bytes as they went up (each k/255 exactly, so rounding
+     * gives k back). */
+    "#define AT(t, p) uvec4(texelFetch(t, p, 0) * 255.0 + 0.5)\n"
     "uniform vec2 origin, size, dst;\n"
     "uniform int width, height, depth, brightness, lut_on, sharp, by_word;\n"
     "uniform int has_shape, shape_x, shape_y, shape_w, shape_h, has_desk, has_kept;\n"
     "uniform ivec4 clip;\n"
-    "in vec2 unused;\n"
     "out vec4 frag;\n"
     "uint byte_at(int off, int y) {\n"
-    "  if (by_word != 0) return texelFetch(src, ivec2(off >> 2, y), 0)[off & 3];\n"
-    "  return texelFetch(src, ivec2(off, y), 0).r;\n"
+    "  if (by_word != 0) return AT(src, ivec2(off >> 2, y))[off & 3];\n"
+    "  return AT(src, ivec2(off, y)).r;\n"
     "}\n"
     /* A pixel as machine_screen_rgba makes it: white off the screen. */
     "uvec3 px(int x, int y) {\n"
     "  uvec3 c;\n"
     "  if (x < 0 || y < 0 || x >= width || y >= height) c = uvec3(255u);\n"
     "  else if (depth == 32) {\n"
-    "    if (by_word != 0) c = texelFetch(src, ivec2(x, y), 0).gba;\n"
+    "    if (by_word != 0) c = AT(src, ivec2(x, y)).gba;\n"
     "    else c = uvec3(byte_at(x * 4 + 1, y), byte_at(x * 4 + 2, y), byte_at(x * 4 + 3, y));\n"
     "  } else if (depth == 16) {\n"
     "    uint v = (byte_at(x * 2, y) << 8) | byte_at(x * 2 + 1, y);\n"
@@ -106,10 +107,10 @@ static const char *fragment_source =
     "    else { int bit = x * depth;\n"
     "           v = (byte_at(bit >> 3, y) >> uint(8 - depth - (bit & 7))) & ((1u << uint(depth)) - 1u); }\n"
     "    if (depth == 1) c = v != 0u ? uvec3(0u) : uvec3(255u);\n"
-    "    else c = texelFetch(clut, ivec2(int(v), 0), 0).rgb;\n"
+    "    else c = AT(clut, ivec2(int(v), 0)).rgb;\n"
     "  }\n"
-    "  if (lut_on != 0) c = uvec3(texelFetch(lut, ivec2(int(c.r), 0), 0).r, texelFetch(lut, ivec2(int(c.g), 1), 0).r,\n"
-    "                         texelFetch(lut, ivec2(int(c.b), 2), 0).r);\n"
+    "  if (lut_on != 0) c = uvec3(AT(lut, ivec2(int(c.r), 0)).r, AT(lut, ivec2(int(c.g), 1)).r,\n"
+    "                         AT(lut, ivec2(int(c.b), 2)).r);\n"
     "  if (brightness != 255) c = c * uint(brightness) / 255u;\n"
     "  return c;\n"
     "}\n"
@@ -118,8 +119,8 @@ static const char *fragment_source =
     "uvec3 pw(ivec2 p) {\n"
     "  if (has_shape != 0) {\n"
     "    ivec2 k = p - ivec2(shape_x, shape_y);\n"
-    "    if (k.x >= 0 && k.y >= 0 && k.x < shape_w && k.y < shape_h && texelFetch(shape, k, 0).r == 2u) {\n"
-    "      if (has_kept != 0) { uvec4 o = texelFetch(kept, k, 0); if (o.a != 0u) return o.rgb; }\n"
+    "    if (k.x >= 0 && k.y >= 0 && k.x < shape_w && k.y < shape_h && AT(shape, k).r == 2u) {\n"
+    "      if (has_kept != 0) { uvec4 o = AT(kept, k); if (o.a != 0u) return o.rgb; }\n"
     "      return uvec3(255u);\n"
     "    }\n"
     "  }\n"
@@ -141,9 +142,9 @@ static const char *fragment_source =
     "  float a = 1.0;\n"
     "  if (has_shape != 0) {\n"
     "    ivec2 k = p - ivec2(shape_x, shape_y);\n"
-    "    if (k.x >= 0 && k.y >= 0 && k.x < shape_w && k.y < shape_h && texelFetch(shape, k, 0).r == 0u) a = 0.0;\n"
+    "    if (k.x >= 0 && k.y >= 0 && k.x < shape_w && k.y < shape_h && AT(shape, k).r == 0u) a = 0.0;\n"
     "  }\n"
-    "  if (has_desk != 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height && texelFetch(desk, p, 0).r == 0u) a = 0.0;\n"
+    "  if (has_desk != 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height && AT(desk, p).r == 0u) a = 0.0;\n"
     "  frag = vec4(c / 255.0 * a, a);\n"
     "}\n";
 
@@ -182,6 +183,7 @@ struct present_surface {
     /* What it draws into, kept between refreshes. */
     GLuint out_tex, fbo;
     int out_w, out_h;
+    GLuint blank_tex; /* BLUEBOX_PRESENT_GL_TEST=hide: what the host is handed instead */
     struct present_surface *next;
 };
 
@@ -197,7 +199,7 @@ static char renderer[128];
 static EGLDisplay own_display = EGL_NO_DISPLAY;
 static EGLContext own_context = EGL_NO_CONTEXT;
 
-static GLuint program, vao, src_tex, clut_tex, lut_tex, desk_tex, hold_tex, dummy, dummy4;
+static GLuint program, vao, vbo, src_tex, clut_tex, lut_tex, desk_tex, hold_tex, dummy, dummy4;
 static GLint uniforms[U_COUNT];
 static int src_w, src_h, desk_w, desk_h, hold_w, hold_h;
 static bool src_packed;
@@ -219,6 +221,40 @@ static bool holding, hold_win;
 static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER; /* (a host lets go inside a refresh, its old texture replaced) */
 static GLsync dead_syncs[MAX_SYNCS];
 static int ndead;
+/* Each refresh waited for until the GPU has done it (present_gl_set_finish). */
+static bool finish_mode;
+/* BLUEBOX_PRESENT_GL_TEST=hide, for trying the host's self-test: the host
+ * handed a texture never drawn, as if its renderer couldn't see ours. */
+static bool test_hide;
+/* BLUEBOX_DEBUG_HOST: what draws, and GL's errors after each step. */
+static int debug = -1;
+static int errors_told;
+
+/* With the context current: whether GL has no error, any there was told
+ * with the step it followed (a few at most, more with BLUEBOX_DEBUG_HOST). */
+static bool gl_ok(const char *step)
+{
+    bool ok = true;
+    for (int i = 0; i < 8; i++) {
+        GLenum e = glGetError();
+        if (e == GL_NO_ERROR)
+            break;
+        ok = false;
+        if (errors_told < (debug == 1 ? 200 : 8)) {
+            errors_told++;
+            fprintf(stderr, "present: GL error 0x%04x after %s\n", e, step);
+        }
+    }
+    return ok;
+}
+
+/* ... looked at only with BLUEBOX_DEBUG_HOST (glGetError may wait for
+ * the GPU on some drivers). */
+static void gl_step(const char *step)
+{
+    if (debug == 1)
+        gl_ok(step);
+}
 
 /* ---- The context ---- */
 
@@ -238,11 +274,15 @@ static EGLDisplay open_display(void)
     return EGL_NO_DISPLAY;
 }
 
-/* Our own context: OpenGL 3.2 core without a surface. */
+/* Our own context: OpenGL 3.2 core without a surface, or OpenGL ES 3.0
+ * with BLUEBOX_PRESENT_GL_ES=1 (tests: the ES path GTK takes on most
+ * drivers). */
 static bool own_init(void)
 {
+    const char *es = getenv("BLUEBOX_PRESENT_GL_ES");
+    gles = es && es[0] == '1';
     own_display = open_display();
-    if (own_display == EGL_NO_DISPLAY || !eglBindAPI(EGL_OPENGL_API))
+    if (own_display == EGL_NO_DISPLAY || !eglBindAPI(gles ? EGL_OPENGL_ES_API : EGL_OPENGL_API))
         return false;
     const char *ext = eglQueryString(own_display, EGL_EXTENSIONS);
     if (!ext || !strstr(ext, "EGL_KHR_surfaceless_context"))
@@ -250,13 +290,14 @@ static bool own_init(void)
     EGLConfig config = EGL_NO_CONFIG_KHR;
     if (!strstr(ext, "EGL_KHR_no_config_context") && !strstr(ext, "EGL_MESA_configless_context")) {
         EGLint n = 0;
-        static const EGLint want[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+        const EGLint want[] = { EGL_RENDERABLE_TYPE, gles ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_BIT, EGL_NONE };
         if (!eglChooseConfig(own_display, want, &config, 1, &n) || n < 1)
             return false;
     }
     static const EGLint attrs[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2,
                                     EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
-    own_context = eglCreateContext(own_display, config, EGL_NO_CONTEXT, attrs);
+    static const EGLint es_attrs[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE };
+    own_context = eglCreateContext(own_display, config, EGL_NO_CONTEXT, gles ? es_attrs : attrs);
     return own_context != EGL_NO_CONTEXT;
 }
 
@@ -305,7 +346,7 @@ bool present_gl_software(void) { return software; }
 static GLuint shader(GLenum kind, const char *body)
 {
     const char *head = gles ? "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-                              "precision highp usampler2D;\n"
+                              "precision highp sampler2D;\n"
                             : "#version 150\n";
     const char *parts[2] = { head, body };
     GLuint s = glCreateShader(kind);
@@ -323,7 +364,8 @@ static GLuint shader(GLenum kind, const char *body)
     return s;
 }
 
-static GLuint int_texture(GLint internal, int w, int h, GLenum format, const void *px)
+/* A texture of bytes: one a texel (GL_RED) or four (GL_RGBA). */
+static GLuint byte_texture(GLenum format, int w, int h, const void *px)
 {
     GLuint t;
     glGenTextures(1, &t);
@@ -336,7 +378,7 @@ static GLuint int_texture(GLint internal, int w, int h, GLenum format, const voi
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-    glTexImage2D(GL_TEXTURE_2D, 0, internal, w, h, 0, format, GL_UNSIGNED_BYTE, px);
+    glTexImage2D(GL_TEXTURE_2D, 0, format == GL_RED ? GL_R8 : GL_RGBA8, w, h, 0, format, GL_UNSIGNED_BYTE, px);
     return t;
 }
 
@@ -349,6 +391,7 @@ static bool setup(void)
     program = glCreateProgram();
     glAttachShader(program, vs);
     glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "pos");
     glLinkProgram(program);
     glDeleteShader(vs);
     glDeleteShader(fs);
@@ -365,13 +408,24 @@ static bool setup(void)
         uniforms[i] = glGetUniformLocation(program, uniform_names[i]);
     for (int i = 0; i < 6; i++)
         glUniform1i(glGetUniformLocation(program, sampler_names[i]), i);
+    /* One triangle over the whole target, from a buffer as GSK draws
+     * (not made up from gl_VertexID). */
+    static const float corners[6] = { -1, -1, 3, -1, -1, 3 };
     glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     uint8_t one = 1, white[4] = { 255, 255, 255, 255 };
-    dummy = int_texture(GL_R8UI, 1, 1, GL_RED_INTEGER, &one);
-    dummy4 = int_texture(GL_RGBA8UI, 1, 1, GL_RGBA_INTEGER, white);
-    clut_tex = int_texture(GL_RGBA8UI, 256, 1, GL_RGBA_INTEGER, NULL);
-    lut_tex = int_texture(GL_R8UI, 256, 3, GL_RED_INTEGER, NULL);
-    return glGetError() == GL_NO_ERROR;
+    dummy = byte_texture(GL_RED, 1, 1, &one);
+    dummy4 = byte_texture(GL_RGBA, 1, 1, white);
+    clut_tex = byte_texture(GL_RGBA, 256, 1, NULL);
+    lut_tex = byte_texture(GL_RED, 256, 3, NULL);
+    return gl_ok("setup");
 }
 
 bool present_start(void)
@@ -380,11 +434,24 @@ bool present_start(void)
         return started;
     pthread_mutex_lock(&lock);
     started = 0;
+    debug = getenv("BLUEBOX_DEBUG_HOST") != NULL;
+    const char *test = getenv("BLUEBOX_PRESENT_GL_TEST");
+    test_hide = test && !strcmp(test, "hide");
     const char *e = getenv("BLUEBOX_PRESENT_GL");
     if (!(e && e[0] == '0') && (host_given || own_init()) && current()) {
         if (!host_given)
             read_renderer();
+        if (debug) {
+            const char *v = (const char *)glGetString(GL_VENDOR), *r = (const char *)glGetString(GL_RENDERER),
+                       *ver = (const char *)glGetString(GL_VERSION),
+                       *sl = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
+            fprintf(stderr, "present: GL vendor %s, renderer %s, version %s, GLSL %s, %s context (%s); textures of bytes, "
+                            "drawn into RGBA8\n", v ? v : "?", r ? r : "?", ver ? ver : "?", sl ? sl : "?",
+                    gles ? "OpenGL ES" : "OpenGL", host_given ? "the host's" : "our own");
+        }
         started = setup();
+        if (!started)
+            fprintf(stderr, "present: the GPU presenter couldn't start on %s: the screen is drawn by the CPU\n", renderer);
         done_current();
     }
     pthread_mutex_unlock(&lock);
@@ -437,11 +504,11 @@ present_surface *present_surface_new(void *layer)
 /* With the lock held and the context current: s's GL objects gone. */
 static void drop_objects(struct present_surface *s)
 {
-    GLuint t[3] = { s->shape_tex, s->kept_tex, s->out_tex };
-    glDeleteTextures(3, t);
+    GLuint t[4] = { s->shape_tex, s->kept_tex, s->out_tex, s->blank_tex };
+    glDeleteTextures(4, t);
     if (s->fbo)
         glDeleteFramebuffers(1, &s->fbo);
-    s->shape_tex = s->kept_tex = s->out_tex = s->fbo = 0;
+    s->shape_tex = s->kept_tex = s->out_tex = s->blank_tex = s->fbo = 0;
 }
 
 void present_surface_free(present_surface *s)
@@ -576,7 +643,7 @@ static bool upload_rows(GLuint *t, int *w, int *h, const present_state *st, cons
     if (!*t || *w != tw || *h != st->height || (t == &src_tex && packed != src_packed)) {
         if (*t)
             glDeleteTextures(1, t);
-        *t = int_texture(packed ? GL_RGBA8UI : GL_R8UI, tw, st->height, packed ? GL_RGBA_INTEGER : GL_RED_INTEGER, NULL);
+        *t = byte_texture(packed ? GL_RGBA : GL_RED, tw, st->height, NULL);
         *w = tw, *h = st->height;
         if (t == &src_tex)
             src_packed = packed;
@@ -592,7 +659,7 @@ static bool upload_rows(GLuint *t, int *w, int *h, const present_state *st, cons
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, tw, y1 - y0, packed ? GL_RGBA_INTEGER : GL_RED_INTEGER, GL_UNSIGNED_BYTE,
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, tw, y1 - y0, packed ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE,
                     page + (size_t)y0 * st->row_bytes);
     return made;
 }
@@ -723,9 +790,9 @@ static void upload_colours(void)
         clut[i * 4 + 3] = 255;
     }
     glBindTexture(GL_TEXTURE_2D, clut_tex);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, clut);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, clut);
     glBindTexture(GL_TEXTURE_2D, lut_tex);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 3, GL_RED_INTEGER, GL_UNSIGNED_BYTE, st->lut);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 3, GL_RED, GL_UNSIGNED_BYTE, st->lut);
 }
 
 /* With the context current: the desktop's mask over the changed rows. */
@@ -735,7 +802,7 @@ static void update_desk(const int32_t *bands, int n, bool all)
     if (!desk_tex || desk_w != w || desk_h != h) {
         if (desk_tex)
             glDeleteTextures(1, &desk_tex);
-        desk_tex = int_texture(GL_R8UI, w, h, GL_RED_INTEGER, NULL);
+        desk_tex = byte_texture(GL_RED, w, h, NULL);
         desk_w = w, desk_h = h;
         desk_valid = false;
     }
@@ -756,7 +823,7 @@ static void update_desk(const int32_t *bands, int n, bool all)
             continue;
         if (!machine_desktop_mask(0, y0, w, y1 - y0, m))
             memset(m, 1, (size_t)w * (size_t)(y1 - y0));
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, w, y1 - y0, GL_RED_INTEGER, GL_UNSIGNED_BYTE, m);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, w, y1 - y0, GL_RED, GL_UNSIGNED_BYTE, m);
         bb_host_free(m);
     }
     desk_valid = true;
@@ -777,7 +844,7 @@ static void upload_kept(struct present_surface *s)
     if (!s->kept_tex || s->ktw != s->kw || s->kth != s->kh) {
         if (s->kept_tex)
             glDeleteTextures(1, &s->kept_tex);
-        s->kept_tex = int_texture(GL_RGBA8UI, s->kw, s->kh, GL_RGBA_INTEGER, NULL);
+        s->kept_tex = byte_texture(GL_RGBA, s->kw, s->kh, NULL);
         s->ktw = s->kw, s->kth = s->kh;
         s->kdirty[0] = 0, s->kdirty[1] = 0, s->kdirty[2] = s->kw, s->kdirty[3] = s->kh;
     }
@@ -789,7 +856,7 @@ static void upload_kept(struct present_surface *s)
     glPixelStorei(GL_UNPACK_ROW_LENGTH, s->kw);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, x);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, y);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, s->kept);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s->kept);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
@@ -807,7 +874,7 @@ static void encode(struct present_surface *s, int out_w, int out_h, const int32_
     if (s->shape && s->shape_dirty) {
         if (s->shape_tex)
             glDeleteTextures(1, &s->shape_tex);
-        s->shape_tex = int_texture(GL_R8UI, s->sw, s->sh, GL_RED_INTEGER, s->shape);
+        s->shape_tex = byte_texture(GL_RED, s->sw, s->sh, s->shape);
         s->shape_dirty = false;
     }
     bool has_shape = s->shape && s->shape_tex;
@@ -919,6 +986,23 @@ static bool target(struct present_surface *s)
         glGenFramebuffers(1, &s->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->out_tex, 0);
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+        fprintf(stderr, "present: a view's framebuffer (%dx%d) is incomplete (0x%04x)\n", s->pw, s->ph, status);
+    else if (debug == 1)
+        fprintf(stderr, "present: a view's texture %u, %dx%d RGBA8, its framebuffer complete\n", s->out_tex, s->pw, s->ph);
+    if (test_hide) {
+        uint8_t *zero = bb_host_calloc((size_t)s->pw * (size_t)s->ph, 4);
+        if (s->blank_tex)
+            glDeleteTextures(1, &s->blank_tex);
+        glGenTextures(1, &s->blank_tex);
+        glBindTexture(GL_TEXTURE_2D, s->blank_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s->pw, s->ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero);
+        bb_host_free(zero);
+    }
+    gl_step("the view's texture made");
     s->out_w = s->pw, s->out_h = s->ph;
     return true;
 }
@@ -963,6 +1047,7 @@ static void refresh(struct present_surface *only)
     if (!only) {
         present_stats_look();
         n = update_copy(bands, false, &all, &scanned);
+        gl_step("the screen's rows uploaded");
     }
     /* The copy is taken (or nothing to read): the program may go on. */
     if (seq) {
@@ -973,8 +1058,10 @@ static void refresh(struct present_surface *only)
         done_current();
         return;
     }
-    if (desk && (n || all || !desk_valid))
+    if (desk && (n || all || !desk_valid)) {
         update_desk(bands, n, all);
+        gl_step("the desktop's mask uploaded");
+    }
     int rows = 0;
     for (int i = 0; i < n; i++)
         rows += bands[i * 2 + 1] - bands[i * 2];
@@ -988,6 +1075,7 @@ static void refresh(struct present_surface *only)
             continue;
         if (!colours) {
             upload_colours();
+            gl_step("the colours uploaded");
             colours = true;
         }
         bool whole = target(s) || only || s->needs || all;
@@ -997,18 +1085,33 @@ static void refresh(struct present_surface *only)
         if (!whole && !m)
             continue;
         encode(s, s->out_w, s->out_h, out, m);
+        gl_step("a view drawn");
         int32_t rect[4] = { 0, 0, s->out_w, s->out_h };
         if (m) {
             rect[1] = out[0];
             rect[3] = out[m * 2 - 1] - out[0];
         }
         GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl_step("its fence");
+        if (finish_mode) {
+            /* A pixel read back: the drawing done before GSK's context
+             * looks (a driver forwarding to another GPU, as virgl does,
+             * may not pass our drawing on to the toolkit's context
+             * otherwise). */
+            uint8_t px[4];
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         s->needs = false;
         drawn++;
-        s->layer->drawn(s->layer->ctx, s->out_tex, s->out_w, s->out_h, rect, sync);
+        s->layer->drawn(s->layer->ctx, s->blank_tex ? s->blank_tex : s->out_tex, s->out_w, s->out_h, rect, sync);
     }
+    /* Flushed before the host's renderer waits on the fences: another
+     * context may only wait for a fence that was flushed. */
     glFlush();
+    if (finish_mode && drawn)
+        glFinish();
+    gl_step("the refresh flushed");
     done_current();
     present_stats_gpu(scanned, !scanned && !only, drawn, rows, bytes, present_now_ns() - t0);
 }
@@ -1045,6 +1148,59 @@ bool present_own_display_link(uint32_t display_id)
 }
 void present_stop_display_link(void) {}
 uint64_t present_own_link_vsyncs(void) { return 0; }
+
+/* ---- The host's checks ---- */
+
+void present_gl_set_finish(bool on)
+{
+    pthread_mutex_lock(&lock);
+    finish_mode = on;
+    pthread_mutex_unlock(&lock);
+}
+
+bool present_surface_read(present_surface *s, int w, int h, uint8_t *rgba)
+{
+    if (!s)
+        return false;
+    pthread_mutex_lock(&lock);
+    bool ok = started == 1 && s->fbo && s->out_tex && s->out_w == w && s->out_h == h && current();
+    if (ok) {
+        glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        ok = gl_ok("a view read back");
+        done_current();
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+void present_gl_stop(void)
+{
+    pthread_mutex_lock(&lock);
+    if (started == 1 && current()) {
+        for (struct present_surface *s = surfaces; s; s = s->next)
+            drop_objects(s);
+        pthread_mutex_lock(&sync_lock);
+        for (int i = 0; i < ndead; i++)
+            glDeleteSync(dead_syncs[i]);
+        ndead = 0;
+        pthread_mutex_unlock(&sync_lock);
+        GLuint t[8] = { src_tex, clut_tex, lut_tex, desk_tex, hold_tex, dummy, dummy4, 0 };
+        glDeleteTextures(7, t);
+        glDeleteBuffers(1, &vbo);
+        glDeleteVertexArrays(1, &vao);
+        glDeleteProgram(program);
+        program = vao = vbo = src_tex = clut_tex = lut_tex = desk_tex = hold_tex = dummy = dummy4 = 0;
+        src_w = src_h = desk_w = desk_h = hold_w = hold_h = 0;
+        done_current();
+    }
+    started = 0;
+    copy_valid = desk_valid = false;
+    pthread_mutex_unlock(&lock);
+}
 
 /* ---- Offscreen (tests, benchmarks) ---- */
 

@@ -17,13 +17,16 @@ set -eu
 
 # The core's libraries, and Mesa (EGL, OpenGL and its llvmpipe software
 # renderer) for the 3D renderer (r3d_gl.c), which draws offscreen without a
-# display; libjpeg-turbo and libpng for the host's still images: QuickTime's
+# display, and virglrenderer's vtest server, which Mesa's virgl driver
+# (virpipe) draws through as on a virtual machine's virtio-gpu, for the GPU
+# presenter's tests there (scripts/linux/virgl-test.sh); libjpeg-turbo and libpng for the host's still images: QuickTime's
 # JPEG, PNG and JPEG translated and exported, screen saver backdrops
 # (hostjpeg.c, hostimage_linux.c).
 core='
 	libegl-dev
 	libegl-mesa0
 	libgl1-mesa-dri
+	virgl-server
 	libicu-dev
 	libjpeg-turbo8-dev
 	libopengl-dev

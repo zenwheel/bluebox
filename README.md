@@ -306,11 +306,21 @@ bits), OpenGL shaders turn them into the display's colours, scale them and
 cut out rootless windows, and GTK shows the result without copying it. On
 a desktop whose OpenGL runs on the processor (Mesa's llvmpipe, a virtual
 machine without a virtual GPU) the screen is converted on the processor
-instead, and only the rows that changed are handed to GTK. A run says
-which it took with `BLUEBOX_DEBUG_HOST=1`; `BLUEBOX_PRESENT_GL=0` keeps the
-processor's way and `BLUEBOX_PRESENT_GL=1` takes the GPU's even on
-llvmpipe. `BLUEBOX_PRESENT_STATS=1` prints, every second, the frames drawn
-and the main thread's time per frame.
+instead, and only the rows that changed are handed to GTK. A virtual
+machine's virtual GPU (virgl, as UTM, QEMU and GNOME Boxes give) takes the
+GPU's way. Until the screen shows something to tell by, each run checks
+what GTK really shows of the GPU's picture against the processor's
+conversion: if it comes out black, every refresh is waited for and checked
+again, and if it is still black the run goes on with the processor's way,
+saying so (`gtkhost: the screen on the CPU from now on: ...`), so a driver's
+quirk never leaves black windows. A run says which way it took, the GL
+driver and context, and what the check found with `BLUEBOX_DEBUG_HOST=1`:
+
+    BLUEBOX_DEBUG_HOST=1 bluebox run Maelstrom 2>&1 | grep -E 'gtkhost|present:'
+
+`BLUEBOX_PRESENT_GL=0` keeps the processor's way and `BLUEBOX_PRESENT_GL=1`
+takes the GPU's even on llvmpipe. `BLUEBOX_PRESENT_STATS=1` prints, every
+second, the frames drawn and the main thread's time per frame.
 
 Programs speak through [speech-dispatcher](https://freebsd.github.io/speechd/)
 when it is installed (`speech-dispatcher` and a synthesizer such as

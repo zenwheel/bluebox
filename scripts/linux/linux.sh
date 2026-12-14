@@ -7,6 +7,9 @@
 #   sh scripts/linux/linux.sh test [ARGS]    swift test [ARGS], e.g. --filter MemoryTests
 #   sh scripts/linux/linux.sh all            image, build, build-tests, test
 #   sh scripts/linux/linux.sh cups-test      the printing tests, with a CUPS server inside
+#   sh scripts/linux/linux.sh virgl-test     the GPU presenter's tests on Mesa's virgl driver,
+#                                            as in a virtual machine (virgl-test.sh), after
+#                                            build-tests
 #   sh scripts/linux/linux.sh saver-test MODULES [PART...]  the screen saver on X11 with
 #                                            xscreensaver, sway, mutter and kwin (saver-test.sh)
 #   sh scripts/linux/linux.sh keys-test PROGRAM [wayland|x11] [BUSY_MS]
@@ -136,6 +139,14 @@ cups-test)
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
 		"$image" sh scripts/linux/cups-test.sh "$jobs" "$@"
 	;;
+virgl-test)
+	# PresentTests and SmoothDragTests drawn through virgl: Mesa's virgl
+	# driver against virglrenderer's vtest server on a GLES host (llvmpipe),
+	# the path of a virtual machine's virtio-gpu (virgl-test.sh); no network.
+	"$DOCKER" run --rm -i --network none \
+		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
+		"$image" sh scripts/linux/virgl-test.sh "$jobs" "$@"
+	;;
 saver-test)
 	# The screen saver on desktops without a display (saver-test.sh): X11
 	# with xscreensaver, sway, and GNOME's mutter and KDE's kwin_wayland when
@@ -218,7 +229,7 @@ state-map)
 	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
 	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|web-test|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|virgl-test|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|web-test|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
 	exit 2
 	;;
 esac
