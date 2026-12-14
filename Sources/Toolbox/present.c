@@ -281,7 +281,7 @@ bool present_rect_update(uint8_t *copy, const uint8_t *now, int w, int h, int by
 
 /* ---- No GPU presenter on this host ---- */
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__linux__)
 bool present_start(void) { return false; }
 const char *present_path(void) { return "cpu"; }
 bool present_force_path(const char *path) { return false; }

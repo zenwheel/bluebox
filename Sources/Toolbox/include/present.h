@@ -7,9 +7,10 @@
  * presenter keeps one copy of the screen for every surface, finds the rows
  * that changed and draws only the surfaces they touch, once a refresh of
  * the display (present_vsync).  Everything here is host-neutral: macOS
- * implements it with Metal (present_metal.m); Linux will with OpenGL or
- * Vulkan (PLAN M12).  A host without it (no GPU, BLUEBOX_METAL=0) converts
- * on the CPU (machine_screen_rgba_bands).
+ * implements it with Metal (present_metal.m), Linux with OpenGL
+ * (present_gl.c, in the GTK host's context).  A host without it (no GPU,
+ * BLUEBOX_METAL=0, BLUEBOX_PRESENT_GL=0) converts on the CPU
+ * (machine_screen_rgba_bands).
  *
  * Frame pacing (pace.c) takes its refreshes from here while a surface is
  * shown and the display's refreshes come (present_live): a program that
@@ -54,20 +55,22 @@ void present_add_band(int32_t *bands, int *n, int max, int y0, int y1);
 
 /* ---- The presenter (a host's GPU) ---- */
 
-/* Started (once): false when there is none (no device, BLUEBOX_METAL=0),
- * and the host converts on the CPU. */
+/* Started (once): false when there is none (no device, BLUEBOX_METAL=0,
+ * BLUEBOX_PRESENT_GL=0), and the host converts on the CPU. */
 bool present_start(void);
 /* How the screen reaches the GPU: "zero-copy" (the GPU reads guest memory
  * in place), "shared" (the changed rows copied into memory the GPU
  * shares), "managed" (copied and uploaded: a GPU with its own memory),
- * or "cpu" (no presenter). */
+ * "gl" (OpenGL: the changed rows compared, copied and uploaded), or "cpu"
+ * (no presenter). */
 const char *present_path(void);
 /* Tests: the path to use from the next frame ("zero-copy", "shared",
  * "managed"); false if the device can't. */
 bool present_force_path(const char *path);
 
 typedef struct present_surface present_surface;
-/* A surface drawing into layer (a CAMetalLayer on macOS). */
+/* A surface drawing into layer (a CAMetalLayer on macOS, a
+ * present_gl_layer on Linux; NULL there for one drawn only offscreen). */
 present_surface *present_surface_new(void *layer);
 void present_surface_free(present_surface *s);
 /* The Mac screen's rectangle it shows (in pixels, x y its top left),
@@ -90,7 +93,8 @@ void present_surface_set_visible(present_surface *s, bool visible);
 /* Drawn now on the calling thread: its window was just moved or resized. */
 void present_surface_draw_now(present_surface *s);
 
-/* A refresh of the display, from the host's display link: hz its rate. */
+/* A refresh of the display, from the host's display link: hz its rate.
+ * (OpenGL: handled there and then, on the host's thread, in its context.) */
 void present_vsync(double hz);
 /* A wake-up at the next refresh asked for (the host's own work changed
  * something, as a drag). */
@@ -115,6 +119,30 @@ bool present_surface_offscreen(present_surface *s, int out_w, int out_h, uint8_t
  * now: r (left, top, right, bottom; empty when right <= left) widened
  * over it, and the copy brought up to date.  Whether anything changed. */
 bool present_rect_update(uint8_t *copy, const uint8_t *now, int w, int h, int bytes, int32_t r[4]);
+
+/* ---- OpenGL (Linux: present_gl.c) ---- */
+
+/* The host's context to draw in (GTK's, sharing its textures with the
+ * toolkit's renderer), made current on the calling thread by make_current
+ * (false: it can't be); es: OpenGL ES 3 rather than OpenGL 3.2 core.
+ * Before present_start; without it the presenter makes its own (EGL with
+ * no display: tests, benchmarks).  False if it can't be made current. */
+bool present_gl_use_context(bool (*make_current)(void *), void *ctx, bool es);
+/* What draws (GL_RENDERER; empty before a context), and whether it is the
+ * processor (llvmpipe, softpipe ...): a host may rather convert on the CPU. */
+const char *present_gl_renderer(void);
+bool present_gl_software(void);
+/* A surface's layer on OpenGL: told each picture drawn, on the thread that
+ * refreshed, in the context: the surface's texture (w x h, RGBA with
+ * premultiplied alpha, the top row first; the same texture each time,
+ * drawn again only where the screen changed), rect (x, y, w, h) the part
+ * of it drawn this time, sync a GLsync fence after the drawing, which the
+ * host hands back to present_gl_release_sync when it is done with it. */
+typedef struct present_gl_layer {
+    void (*drawn)(void *ctx, unsigned texture, int w, int h, const int32_t rect[4], void *sync);
+    void *ctx;
+} present_gl_layer;
+void present_gl_release_sync(void *sync);
 
 /* ---- Frame pacing on the display's refreshes ---- */
 

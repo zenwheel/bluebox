@@ -904,7 +904,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
           are Internet Config's preferences, which programs that use it read: bluebox
           set --default http-proxy proxy.example.com:8080 gives every one a web
           proxy; none turns one off for an application.  With no setting given,
-          show them.\(linux ? "  Settings only a Mac's host has (camera, debugger, bridged\n          EtherTalk, AirPrint printers, its window frames, scale 1.5) are refused here,\n          and ones a Mac's home stored are not used; highlight host is the desktop's\n          accent colour." : "")
+          show them.\(linux ? "  Settings only a Mac's host has (camera, debugger, bridged\n          EtherTalk, AirPrint printers, its window frames) are refused here,\n          and ones a Mac's home stored are not used; highlight host is the desktop's\n          accent colour." : "")
       bluebox set --list
           This system's settings, one a line, with the values each takes.
       bluebox compat-matrix [--markdown] [app]
@@ -1507,7 +1507,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
         case "--scale":
             i += 1
             guard i < args.count, let v = Double(args[i]), [1, 1.5, 2, 3].contains(v) else {
-                fail(linuxBuild ? "--scale expects 1, 2 or 3" : "--scale expects 1, 1.5, 2 or 3")
+                fail("--scale expects 1, 1.5, 2 or 3")
             }
             if let why = settingRefusal("scale", args[i]) { fail("--" + why) }
             scaleOption = v

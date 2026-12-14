@@ -169,13 +169,14 @@ nonisolated(unsafe) private var rawKeyPosts: [String] = []
     /// under the menu bar, whole where it fits, and never pushed further
     /// off it than the program had it.
     @Test func desktopMovesInMacPixels() {
-        func moved(_ l: Int32, _ t: Int32, _ w: Int32, _ h: Int32, by dx: Int32, _ dy: Int32, scale: Int32 = 1) -> [Int32] {
+        func moved(_ l: Int32, _ t: Int32, _ w: Int32, _ h: Int32, by dx: Int32, _ dy: Int32, scale: Double = 1) -> [Int32] {
             var nl: Int32 = 0, nt: Int32 = 0
             gtkhost_moved_place(l, t, w, h, dx, dy, scale, 1024, 768, &nl, &nt)
             return [nl, nt]
         }
         #expect(moved(100, 60, 300, 200, by: 40, 25) == [140, 85])
         #expect(moved(100, 60, 300, 200, by: 60, -31, scale: 2) == [130, 44]) // -15.5 rounds away
+        #expect(moved(100, 60, 300, 200, by: 60, -31, scale: 1.5) == [140, 39]) // 40, -20.67
         #expect(moved(600, 60, 300, 200, by: 400, 0) == [724, 60])  // the right edge
         #expect(moved(100, 500, 300, 200, by: 0, 200) == [100, 568]) // the bottom
         #expect(moved(100, 40, 300, 200, by: -300, -100) == [0, 20]) // the left, the menu bar

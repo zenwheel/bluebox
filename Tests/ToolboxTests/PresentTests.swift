@@ -1,10 +1,41 @@
-#if canImport(QuartzCore) // the host framework it checks against or builds its data with
+#if canImport(QuartzCore) || os(Linux) // the host framework it checks against or builds its data with
 import CCore
 import CPU68K
 import Foundation
+#if canImport(QuartzCore)
 import QuartzCore
+#endif
 import Testing
 import Toolbox
+
+/// The presenter's ways of reaching the GPU on this system.
+let presentPaths = linuxPresent ? ["gl"] : ["zero-copy", "shared", "managed"]
+#if os(Linux)
+let linuxPresent = true
+/// A surface's layer that takes its pictures and lets go of them.
+let testGLLayer: UnsafeMutablePointer<present_gl_layer> = {
+    let p = UnsafeMutablePointer<present_gl_layer>.allocate(capacity: 1)
+    p.initialize(to: present_gl_layer(drawn: { _, _, _, _, _, sync in present_gl_release_sync(sync) }, ctx: nil))
+    return p
+}()
+
+/// A surface shown on the host (its layer kept with it).
+func testSurface() -> (OpaquePointer?, AnyObject?) { (present_surface_new(testGLLayer), nil) }
+
+func threadCPUNanoseconds() -> UInt64 {
+    var t = timespec()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)
+    return UInt64(t.tv_sec) * 1_000_000_000 + UInt64(t.tv_nsec)
+}
+#else
+let linuxPresent = false
+func testSurface() -> (OpaquePointer?, AnyObject?) {
+    let layer = CAMetalLayer()
+    return (present_surface_new(Unmanaged.passUnretained(layer).toOpaque()), layer)
+}
+
+func threadCPUNanoseconds() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+#endif
 
 extension BlueBox {
     /// The screen on the host's display (present.h): which rows changed,
@@ -48,7 +79,7 @@ extension BlueBox {
         }
 
         func paths() -> [String] {
-            ["zero-copy", "shared", "managed"].filter { present_force_path($0) }
+            presentPaths.filter { present_force_path($0) }
         }
 
         // MARK: Changed rows
@@ -139,7 +170,7 @@ extension BlueBox {
                 #expect(gpu(100, 50, 300, 200, 300, 200) == cpu(100, 50, 300, 200), "\(p) part")
                 #expect(gpu(Double(w) - 20, Double(h) - 10, 40, 30, 40, 30) == cpu(w - 20, h - 10, 40, 30), "\(p) edge")
             }
-            #expect(present_force_path("zero-copy") || present_force_path("shared"))
+            #expect(present_force_path(presentPaths[0]) || present_force_path("shared"))
         }
 
         @Test func gammaFadesBrightnessAndMasks() throws {
@@ -294,9 +325,9 @@ extension BlueBox {
                 machine_screen_rgba_bands(x, y, Int32(sw), Int32(sh), all, 1, mask, false, &out)
                 return out
             }
-            let layer = CAMetalLayer()
-            let s = try #require(present_surface_new(Unmanaged.passUnretained(layer).toOpaque()))
-            defer { present_surface_free(s) }
+            let (made, layer) = testSurface()
+            let s = try #require(made)
+            defer { present_surface_free(s); _ = layer }
             present_surface_set_visible(s, false) // (no refresh draws it)
             let ow = Int(Double(sw) * scale), oh = Int(Double(sh) * scale)
             present_surface_set(s, Double(x), Double(y), Double(sw), Double(sh), Int32(ow), Int32(oh))
@@ -360,8 +391,8 @@ extension BlueBox {
         /// the GPU reads it in place: the read is waited for and the buffer
         /// made again, never left reading pages gone.
         @Test func memoryRemappedWhilePresenting() throws {
-            guard present_start(), present_force_path("zero-copy") else { return }
-            defer { _ = present_force_path("zero-copy") }
+            guard present_start(), present_force_path(presentPaths[0]) else { return }
+            defer { _ = present_force_path(presentPaths[0]) }
             launchTestApp()
             _ = initToolbox()
             #expect(qd_screen_set_depth(32))
@@ -404,9 +435,8 @@ extension BlueBox {
             guard present_start() else { return }
             launchTestApp()
             _ = initToolbox()
-            let layer = CAMetalLayer()
-            let s = present_surface_new(Unmanaged.passUnretained(layer).toOpaque())
-            defer { present_surface_free(s) }
+            let (s, layer) = testSurface()
+            defer { present_surface_free(s); _ = layer }
             present_surface_set(s, 0, 0, 64, 64, 64, 64)
             final class Flag: @unchecked Sendable { var stop = false }
             let flag = Flag()
@@ -521,7 +551,7 @@ extension BlueBox {
             func ms(_ ns: UInt64) -> Double { Double(ns) / 1e6 }
             func median(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
             func pad(_ s: String, _ n: Int) -> String { s.padding(toLength: n, withPad: " ", startingAt: 0) }
-            func threadCPU() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+            func threadCPU() -> UInt64 { threadCPUNanoseconds() }
             print("size       depth  path       frame       hold ms   cpu ms   publish ms")
             for (w, h, d) in [(1024, 768, 8), (1024, 768, 16), (1024, 768, 32), (2560, 1440, 32)] {
                 machine_set_screen(Int32(w), Int32(h))
@@ -579,11 +609,15 @@ extension BlueBox {
                                  pad("-", 7), median(cpu), median(publish)))
                 }
                 guard present_start() else { continue }
-                for p in ["zero-copy", "shared", "managed"] where present_force_path(p) {
-                    let layer = CAMetalLayer()
-                    let s = present_surface_new(Unmanaged.passUnretained(layer).toOpaque())
+                for p in presentPaths where present_force_path(p) {
+                    let (s, layer) = testSurface()
                     present_surface_set(s, 0, 0, Double(w), Double(h), Int32(w * 2), Int32(h * 2))
                     func refresh() -> (Double, Double) {
+                        if linuxPresent { // drawn there and then, on this thread
+                            let t = present_now_ns(), c = threadCPU()
+                            present_vsync(60)
+                            return (ms(present_now_ns() - t), ms(threadCPU() - c))
+                        }
                         let seq = present_vsync_seq() + 1
                         let c = present_cpu_ns()
                         let t = present_now_ns()
@@ -611,8 +645,9 @@ extension BlueBox {
                                      median(hold), median(cpu), median(publish)))
                     }
                     present_surface_free(s)
+                    _ = layer
                 }
-                _ = present_force_path("zero-copy")
+                _ = present_force_path(presentPaths[0])
             }
         }
     }

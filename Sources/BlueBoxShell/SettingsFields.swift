@@ -153,8 +153,7 @@ struct SettingsFormModel {
         var out = [
             SettingField(id: "scale", label: "Scale", control: .choice(
                 [SettingChoice(label: "\(inherit) (\(Self.scaleName(fallback.scale ?? 1)))", value: nil)]
-                    + (linux ? [1.0, 2.0, 3.0] : [1.0, 1.5, 2.0, 3.0]).map { SettingChoice(label: Self.scaleName($0), value: String($0)) }
-                    + (linux && settings.scale == 1.5 ? [SettingChoice(label: "1.5× (macOS only: not used here)", value: "1.5")] : [])),
+                    + [1.0, 1.5, 2.0, 3.0].map { SettingChoice(label: Self.scaleName($0), value: String($0)) }),
                 get: { $0.scale.map { String($0) } }, set: { $0.scale = $1.flatMap(Double.init) }),
             SettingField(id: "depth", label: "Screen depth", control: .choice(
                 [SettingChoice(label: "\(inherit) (\(Self.depthName(fallback.depth ?? 32).lowercased())\(knownNote("depth")))",

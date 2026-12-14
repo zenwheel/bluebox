@@ -300,6 +300,18 @@ offscreen through EGL with no display needed: a GPU's driver where there is
 one, else Mesa's llvmpipe on the CPU (the container's, `libegl-mesa0
 libgl1-mesa-dri`), so headless runs snap 3D games as on macOS.
 
+The GTK host's screen is drawn by the GPU, as macOS's is by Metal: the
+rows of the Mac screen that changed go up as they are (a byte a pixel at 8
+bits), OpenGL shaders turn them into the display's colours, scale them and
+cut out rootless windows, and GTK shows the result without copying it. On
+a desktop whose OpenGL runs on the processor (Mesa's llvmpipe, a virtual
+machine without a virtual GPU) the screen is converted on the processor
+instead, and only the rows that changed are handed to GTK. A run says
+which it took with `BLUEBOX_DEBUG_HOST=1`; `BLUEBOX_PRESENT_GL=0` keeps the
+processor's way and `BLUEBOX_PRESENT_GL=1` takes the GPU's even on
+llvmpipe. `BLUEBOX_PRESENT_STATS=1` prints, every second, the frames drawn
+and the main thread's time per frame.
+
 Programs speak through [speech-dispatcher](https://freebsd.github.io/speechd/)
 when it is installed (`speech-dispatcher` and a synthesizer such as
 `speech-dispatcher-espeak-ng` on Debian and Ubuntu); Blue Box opens its
@@ -840,8 +852,8 @@ bluebox set --list                         # every setting and the values it tak
 ```
 
 On Linux the settings only macOS's host can do are refused, saying why:
-`camera`, `appletalk bridge:IF`,
-`printer airprint:NAME` and `scale 1.5`. `bluebox set
+`camera`, `appletalk bridge:IF` and
+`printer airprint:NAME`. `bluebox set
 --list`, tab completion and the GTK shell's settings window list only
 Linux's. One a macOS home stored (a shared home folder, a copied
 `Settings.json`) is shown as not used and ignored, and `default` still
@@ -924,7 +936,17 @@ Before this, a program that went to the whole screen was remembered as
 `display screen` (the screen in a window); a setting can't say whether it
 was remembered or chosen, so it stays as it is: `bluebox set <app> display
 whole` (or `default`, to have it remembered again) changes it. `--scale 1.5`, `2` or `3` (the `scale`
-setting) makes classic windows bigger on modern displays.
+setting) makes classic windows bigger on modern displays, on Linux as on
+macOS. 2 and 3 are whole pixels; at 1.5 (and on a desktop scaled by a
+fraction, such as GNOME's 125%) the GPU draws each Mac pixel as a sharp
+square at the display's own pixels, and without the GPU (below) the
+nearest pixel is taken, so the squares alternate between one and two
+display pixels.
+
+```sh
+bluebox run ~/Apps/TeachText --scale 1.5
+bluebox set --default scale 1.5
+```
 
 Menus taller than the screen (a Font menu with a large Fonts folder) end at
 the screen's bottom with an arrow there, and scroll while the mouse rests

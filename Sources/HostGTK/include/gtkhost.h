@@ -18,7 +18,7 @@
 
 typedef struct {
     const char *title;
-    int scale;              /* host pixels per Mac pixel: 1, 2 or 3 */
+    double scale;           /* host pixels per Mac pixel: 1, 1.5, 2 or 3 */
     /* Each of the program's windows a window of the host's, under a menu
      * bar of its menus, rather than the screen in one (until the program
      * wants the whole screen shown). */
@@ -172,7 +172,7 @@ int gtkhost_menus_update_count(const machine_menu *was, int nwas, const machine_
  * screen (sw by sh) under the menu bar, whole where it fits, and never
  * further off it than it was.  Rootless, on X11 (gtkhost.c); plain
  * arithmetic, for the tests too. */
-void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int scale, int sw, int sh, int *nl,
+void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, double scale, int sw, int sh, int *nl,
                          int *nt);
 
 /* The desktop's own cursor (a CSS cursor name) the host shows for the

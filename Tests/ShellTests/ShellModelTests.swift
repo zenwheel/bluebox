@@ -61,12 +61,12 @@ import Testing
     }
 
     /// Linux's form (the GTK shell's) has none of macOS's own: no window
-    /// frames, no scale 1.5, no bridged EtherTalk; a macOS home's stored
+    /// frames, no bridged EtherTalk (scale 1.5 it has); a macOS home's stored
     /// value is shown as not used.  The highlight colour's host is the
     /// desktop's accent colour there.
     @Test func linuxsFormLeavesOutMacOSsOwn() {
         let f = form(linux: true)
-        #expect(choices(field("scale", f)).map(\.value) == [nil, "1.0", "2.0", "3.0"])
+        #expect(choices(field("scale", f)).map(\.value) == [nil, "1.0", "1.5", "2.0", "3.0"])
         #expect(choices(field("appearance", f)).contains { $0.value == "native" })
         // Rootless by default, as on macOS: the desktop's frames.
         #expect(choices(field("appearance", f)).first?.label == "Default (\(hostFramesName.lowercased()))")
@@ -86,11 +86,13 @@ import Testing
         stored.scale = 1.5
         #expect(field("highlight", f, stored)?.selected(stored).map { choices(field("highlight", f, stored))[$0].label }
             == "The desktop's accent colour")
-        for id in ["appletalk", "scale"] {
+        for id in ["appletalk"] {
             let c = choices(field(id, f, stored))
             let shown = field(id, f, stored)?.selected(stored).map { c[$0].label } ?? ""
             #expect(shown.contains("macOS only: not used here"), "\(id): \(shown)")
         }
+        let scales = choices(field("scale", f, stored))
+        #expect(field("scale", f, stored)?.selected(stored).map { scales[$0].label } == "1.5×")
     }
 
     private func field(_ id: String, _ f: SettingsFormModel, _ s: AppSettings = AppSettings()) -> SettingField? {

@@ -179,8 +179,15 @@ typedef struct {
     uint32_t id; /* the program's window, rootless */
     GtkWidget *win, *bar, *view;
     int left, top, w, h; /* the part of the screen shown, Mac pixels */
-    uint8_t *rgba, *shadow, *shape;
+    uint8_t *shadow, *shape;
     size_t shadow_len;
+    /* Its pictures (view_pixels): the one being written, cur, and those
+     * GTK's textures still have; frame counts the pictures shown, and the
+     * rows each changed (view rows [y0, y1)) bring a stale one up to date. */
+    struct view_buf *bufs[3];
+    int cur;
+    uint64_t frame;
+    int32_t changed[8][2];
     bool force;
     bool fill; /* stretched over its widget (fullscreen), not at the scale */
     bool fit;  /* the whole screen, rootless: centred on black, as large as fits by whole pixels */
@@ -211,6 +218,13 @@ typedef struct {
     bool placed, movable;
     int hx, hy, ml, mt, seen_x, seen_y;
     gint64 moved_at, placing_at, move_asked_at;
+    bool paint_timed; /* its frame clock's after-paint ends the main thread's frame time */
+    /* The GPU presenter's surface (gpu.on): its layer, and rootless the
+     * window's kept pixels as machine_window_kept gave them. */
+    present_surface *surface;
+    present_gl_layer layer;
+    uint8_t *kept_gpu;
+    size_t kept_len;
 } mac_view;
 
 enum { MAX_MONITORS = 16 };
@@ -222,7 +236,7 @@ static struct {
     uint32_t windows_seen;
     uint32_t front;      /* rootless: the program's front window */
     bool windows_shown;  /* rootless: it has shown a window */
-    int scale;
+    double scale;        /* host pixels a Mac pixel: 1, 1.5, 2 or 3 */
     int sw, sh;          /* the Mac screen */
     uint32_t cursor_seen;
     bool cursor_known;
@@ -244,6 +258,8 @@ static struct {
     guint32 event_time;
     gint64 looked;       /* the last look at the screen (look_due) */
     gint64 frame_looked; /* ... the last on a window's refresh, not the timer */
+    uint64_t look_ns;    /* BLUEBOX_PRESENT_STATS: when a look that changed a view began */
+    bool gpu_drawn;      /* the GPU presenter drew a view in this look */
     double wheel_x, wheel_y; /* the scroll not yet a whole line (up and left positive) */
     int pointer_mx, pointer_my; /* where the pointer was last seen to move, in Mac pixels */
     bool done, quit_asked;
@@ -342,14 +358,14 @@ static void bb_screen_measure(GtkWidget *widget, GtkOrientation orientation, int
 {
     (void)for_size;
     mac_view *v = BB_SCREEN(widget)->v;
-    int n = !v ? 0 : orientation == GTK_ORIENTATION_HORIZONTAL ? v->w * host.scale : v->h * host.scale;
+    int n = !v ? 0 : (int)ceil((orientation == GTK_ORIENTATION_HORIZONTAL ? v->w : v->h) * host.scale);
     *minimum = *natural = n;
     if (v && (v->fill || v->fit)) /* the monitor's size, whatever that is */
         *minimum = 1;
     /* A window the desktop resizes may be made smaller than it is: the
      * program's GrowWindow limits answer for its size. */
     else if (v && v->win && gtk_window_get_resizable(GTK_WINDOW(v->win)))
-        *minimum = n < 32 * host.scale ? n : 32 * host.scale;
+        *minimum = n < (int)(32 * host.scale) ? n : (int)(32 * host.scale);
     *minimum_baseline = *natural_baseline = -1;
 }
 
@@ -372,6 +388,143 @@ static GtkWidget *bb_screen_new(mac_view *v)
     return GTK_WIDGET(s);
 }
 
+/* ---- A view's pictures ----
+ *
+ * The CPU path converts the changed rows into the view's picture and hands
+ * GTK a texture of it.  A texture's bytes must not change while it lives
+ * (GSK may upload them again), so the picture is not copied whole into a
+ * new one each frame: the view keeps a few, writes one no texture has,
+ * brings it up to date with the rows the frames since it was shown changed
+ * (copied from the last, usually a few rows), and lends it to the next
+ * texture.  With GTK 4.16 the texture also says which rows changed from the
+ * last (GdkMemoryTextureBuilder's update region), so GSK repaints and
+ * uploads only those. */
+
+typedef struct view_buf {
+    uint8_t *px;
+    size_t len;
+    bool lent;      /* a texture has it */
+    bool orphan;    /* its view went or changed size: freed when let go */
+    uint64_t frame; /* the view's frame it shows (0: unknown) */
+} view_buf;
+
+static void view_buf_returned(gpointer data)
+{
+    view_buf *b = data;
+    if (b->orphan) {
+        g_free(b->px);
+        g_free(b);
+    } else {
+        b->lent = false;
+    }
+}
+
+/* All of them let go of (a texture keeps its own until it is done). */
+static void view_bufs_drop(mac_view *v)
+{
+    for (int i = 0; i < 3; i++) {
+        view_buf *b = v->bufs[i];
+        if (!b)
+            continue;
+        if (b->lent) {
+            b->orphan = true;
+        } else {
+            g_free(b->px);
+            g_free(b);
+        }
+        v->bufs[i] = NULL;
+    }
+    v->cur = 0;
+    v->frame = 0;
+}
+
+static view_buf *view_buf_new(mac_view *v)
+{
+    view_buf *b = g_new0(view_buf, 1);
+    b->len = (size_t)v->w * (size_t)v->h * 4 + 4;
+    b->px = g_malloc0(b->len);
+    b->frame = v->frame ? 0 : 1; /* clear is the first frame's picture */
+    return b;
+}
+
+/* The picture to write: as the view last showed it, and no texture's. */
+static uint8_t *view_pixels(mac_view *v)
+{
+    if (!v->frame)
+        v->frame = 1;
+    view_buf *now = v->bufs[v->cur];
+    if (now && !now->lent)
+        return now->px;
+    int pick = -1;
+    for (int i = 0; i < 3 && pick < 0; i++)
+        if (v->bufs[i] && !v->bufs[i]->lent)
+            pick = i;
+    for (int i = 0; i < 3 && pick < 0; i++)
+        if (!v->bufs[i]) {
+            v->bufs[i] = view_buf_new(v);
+            pick = i;
+        }
+    if (pick < 0) { /* all lent: the oldest goes when its texture does */
+        pick = (v->cur + 1) % 3;
+        v->bufs[pick]->orphan = true;
+        v->bufs[pick] = view_buf_new(v);
+        v->bufs[pick]->frame = 0;
+    }
+    view_buf *b = v->bufs[pick];
+    if (now && b->frame != v->frame) {
+        size_t row = (size_t)v->w * 4;
+        if (b->frame && b->frame < v->frame && v->frame - b->frame < 8) {
+            /* The rows the frames since it changed. */
+            for (uint64_t f = b->frame + 1; f <= v->frame; f++) {
+                const int32_t *c = v->changed[f % 8];
+                if (c[1] > c[0])
+                    memcpy(b->px + (size_t)c[0] * row, now->px + (size_t)c[0] * row, (size_t)(c[1] - c[0]) * row);
+            }
+        } else {
+            memcpy(b->px, now->px, b->len);
+        }
+    }
+    b->frame = v->frame;
+    v->cur = pick;
+    return b->px;
+}
+
+/* The picture written lent to a new texture, rows [y0, y1) of the view
+ * changed since the last. */
+static GdkTexture *view_texture(mac_view *v, int y0, int y1)
+{
+    view_buf *b = v->bufs[v->cur];
+    v->frame++;
+    v->changed[v->frame % 8][0] = y0;
+    v->changed[v->frame % 8][1] = y1;
+    b->frame = v->frame;
+    b->lent = true;
+    GBytes *bytes = g_bytes_new_with_free_func(b->px, (size_t)v->w * v->h * 4, view_buf_returned, b);
+#if GTK_CHECK_VERSION(4, 16, 0)
+    GdkMemoryTextureBuilder *mb = gdk_memory_texture_builder_new();
+    gdk_memory_texture_builder_set_bytes(mb, bytes);
+    gdk_memory_texture_builder_set_stride(mb, (gsize)v->w * 4);
+    gdk_memory_texture_builder_set_width(mb, v->w);
+    gdk_memory_texture_builder_set_height(mb, v->h);
+    gdk_memory_texture_builder_set_format(mb, GDK_MEMORY_R8G8B8A8);
+    cairo_region_t *region = NULL;
+    if (v->texture && gdk_texture_get_width(v->texture) == v->w && gdk_texture_get_height(v->texture) == v->h &&
+        y1 - y0 < v->h) {
+        region = cairo_region_create_rectangle(&(cairo_rectangle_int_t){0, y0, v->w, y1 - y0});
+        gdk_memory_texture_builder_set_update_texture(mb, v->texture);
+        gdk_memory_texture_builder_set_update_region(mb, region);
+    }
+    GdkTexture *t = gdk_memory_texture_builder_build(mb);
+    if (region)
+        cairo_region_destroy(region);
+    g_object_unref(mb);
+#else
+    GdkTexture *t = gdk_memory_texture_new(v->w, v->h, GDK_MEMORY_R8G8B8A8, bytes, (gsize)v->w * 4);
+#endif
+    g_bytes_unref(bytes);
+    return t;
+}
+
 /* The view shows this part of the screen from now on. */
 static void view_place(mac_view *v, int left, int top, int w, int h)
 {
@@ -384,17 +537,238 @@ static void view_place(mac_view *v, int left, int top, int w, int h)
         v->force = true;
     v->left = left;
     v->top = top;
-    if (resized || !v->rgba) {
+    if (resized || !v->bufs[v->cur]) {
         v->w = w;
         v->h = h;
         /* Clear: never shown (what is under a window in front is kept
          * once shown, or the program's own pixels there:
          * machine_window_mask's 2, machine_window_kept). */
-        g_free(v->rgba);
-        v->rgba = g_malloc0((size_t)w * h * 4 + 4);
+        view_bufs_drop(v);
         if (v->view)
             gtk_widget_queue_resize(v->view);
     }
+}
+
+/* BLUEBOX_PRESENT_STATS: the main thread's time for a frame that showed
+ * something new, from the look at the screen to the end of GTK's paint
+ * (the conversion, the texture and GSK's drawing and upload of it). */
+static void view_painted(GdkFrameClock *clock, gpointer data)
+{
+    (void)clock, (void)data;
+    if (host.look_ns) {
+        present_stats_main(present_now_ns() - host.look_ns);
+        host.look_ns = 0;
+    }
+}
+
+static void view_time_paint(mac_view *v)
+{
+    if (v->paint_timed || !v->view || !present_stats_on())
+        return;
+    GdkFrameClock *clock = gtk_widget_get_frame_clock(v->view);
+    if (!clock)
+        return;
+    g_signal_connect_object(clock, "after-paint", G_CALLBACK(view_painted), v->view, 0);
+    v->paint_timed = true;
+}
+
+/* ---- The screen on the GPU (present_gl.c) ----
+ *
+ * Where GSK draws with OpenGL, the views are drawn by the GPU presenter, as
+ * macOS's are by Metal: the screen's changed rows go up as they are (a
+ * byte a pixel at 8 bits), the GPU converts them and draws each view into
+ * a texture of its own, in a GL context of GDK's that shares its textures
+ * with GSK's renderer, and GSK shows that texture as it is (a
+ * GdkGLTexture: no copy, no upload).  A whole scale (the view's pixels a
+ * whole number of the display's) is drawn at the Mac's size and GSK scales
+ * it by the nearest pixel, as the CPU's picture; any other (1.5x, a
+ * fractionally scaled desktop, a stretched full screen) at the display's
+ * own pixels, sharp: each Mac pixel a flat square but for a band of one
+ * display pixel at its edges, as on macOS.  GSK's Vulkan renderer (GTK
+ * 4.16 and later under Wayland) takes the GL texture too, as a dmabuf
+ * where the driver can export one.  Decided once, at the first window
+ * shown: GSK with cairo, no GL context, an OpenGL on the processor
+ * (llvmpipe: there the GPU's work is the processor's too, and the
+ * conversion on the CPU with partial uploads costs the process less) or
+ * BLUEBOX_PRESENT_GL=0 keep the CPU path; BLUEBOX_PRESENT_GL=1 takes the
+ * GPU path on a software renderer too. */
+
+static struct {
+    int state; /* -1 undecided, 0 the CPU path, 1 the GPU presenter */
+    GdkGLContext *ctx;
+} gpu = {-1, NULL};
+
+static bool window_seen(GtkWidget *w);
+
+static bool gpu_current(void *ctx)
+{
+    gdk_gl_context_make_current(ctx);
+    return true;
+}
+
+static void gpu_decide(GtkWidget *w)
+{
+    if (gpu.state >= 0 || !w || !gtk_widget_get_realized(w))
+        return;
+    GskRenderer *r = gtk_native_get_renderer(gtk_widget_get_native(w));
+    if (!r)
+        return;
+    gpu.state = 0;
+    const char *e = getenv("BLUEBOX_PRESENT_GL");
+    bool say = getenv("BLUEBOX_DEBUG_HOST") || present_stats_on();
+    const char *type = G_OBJECT_TYPE_NAME(r);
+    if (e && e[0] == '0') {
+        if (say)
+            fprintf(stderr, "gtkhost: the screen on the CPU (BLUEBOX_PRESENT_GL=0), GSK's %s\n", type);
+        return;
+    }
+    bool forced = e && e[0] == '1';
+    if (strstr(type, "Cairo") && !forced) {
+        if (say)
+            fprintf(stderr, "gtkhost: the screen on the CPU: GSK draws with %s, not the GPU\n", type);
+        return;
+    }
+    GError *err = NULL;
+    GdkGLContext *c = gdk_display_create_gl_context(gtk_widget_get_display(w), &err);
+    if (!c || !gdk_gl_context_realize(c, &err)) {
+        if (say)
+            fprintf(stderr, "gtkhost: the screen on the CPU: no GL context (%s)\n", err ? err->message : "?");
+        g_clear_error(&err);
+        g_clear_object(&c);
+        return;
+    }
+    bool es = gdk_gl_context_get_api(c) == GDK_GL_API_GLES;
+    if (!present_gl_use_context(gpu_current, c, es)) {
+        g_object_unref(c);
+        return;
+    }
+    if (present_gl_software() && !forced) {
+        if (say)
+            fprintf(stderr, "gtkhost: the screen on the CPU: OpenGL is %s, on the processor (BLUEBOX_PRESENT_GL=1 uses it)\n",
+                    present_gl_renderer());
+        g_object_unref(c);
+        return;
+    }
+    if (!present_start()) {
+        g_object_unref(c);
+        return;
+    }
+    gpu.ctx = c;
+    gpu.state = 1;
+    host.windows_seen = UINT32_MAX; /* rootless: the windows' shapes and kept pixels taken again for the GPU */
+    if (say)
+        fprintf(stderr, "gtkhost: the screen on the GPU: %s (OpenGL%s), GSK's %s\n", present_gl_renderer(), es ? " ES" : "",
+                type);
+}
+
+static void gpu_release(gpointer sync) { present_gl_release_sync(sync); }
+
+/* The presenter drew v's texture (rect of it new): GSK is handed it. */
+static void gpu_drawn(void *ctx, unsigned texture, int w, int h, const int32_t rect[4], void *sync)
+{
+    mac_view *v = ctx;
+    GdkGLTextureBuilder *b = gdk_gl_texture_builder_new();
+    gdk_gl_texture_builder_set_context(b, gpu.ctx);
+    gdk_gl_texture_builder_set_id(b, texture);
+    gdk_gl_texture_builder_set_width(b, w);
+    gdk_gl_texture_builder_set_height(b, h);
+    gdk_gl_texture_builder_set_format(b, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
+    gdk_gl_texture_builder_set_sync(b, sync);
+    cairo_region_t *region = NULL;
+    if (v->texture && GDK_IS_GL_TEXTURE(v->texture) && gdk_texture_get_width(v->texture) == w &&
+        gdk_texture_get_height(v->texture) == h && (rect[2] < w || rect[3] < h)) {
+        region = cairo_region_create_rectangle(&(cairo_rectangle_int_t){rect[0], rect[1], rect[2], rect[3]});
+        gdk_gl_texture_builder_set_update_texture(b, v->texture);
+        gdk_gl_texture_builder_set_update_region(b, region);
+    }
+    GdkTexture *t = gdk_gl_texture_builder_build(b, gpu_release, sync);
+    if (region)
+        cairo_region_destroy(region);
+    g_object_unref(b);
+    if (v->texture)
+        g_object_unref(v->texture);
+    v->texture = t;
+    if (v->view)
+        gtk_widget_queue_draw(v->view);
+    host.gpu_drawn = true;
+    if (present_stats_on())
+        view_time_paint(v);
+}
+
+/* The display pixels v's picture covers, if they are not a whole number
+ * of Mac pixels each (then drawn at that size, sharp), else the Mac size. */
+static graphene_rect_t fitted_rect(const mac_view *v, double width, double height);
+
+static void gpu_size(mac_view *v, int *pw, int *ph)
+{
+    *pw = v->w, *ph = v->h;
+    if (!v->view || !gtk_widget_get_realized(v->view))
+        return;
+    double lw = v->w * host.scale, lh = v->h * host.scale;
+    if (v->fill) {
+        lw = gtk_widget_get_width(v->view);
+        lh = gtk_widget_get_height(v->view);
+    } else if (v->fit) {
+        graphene_rect_t f = fitted_rect(v, gtk_widget_get_width(v->view), gtk_widget_get_height(v->view));
+        lw = f.size.width, lh = f.size.height;
+    }
+    GdkSurface *s = gtk_native_get_surface(gtk_widget_get_native(v->view));
+#if GTK_CHECK_VERSION(4, 12, 0)
+    double ds = s ? gdk_surface_get_scale(s) : 1;
+#else
+    double ds = s ? gdk_surface_get_scale_factor(s) : 1;
+#endif
+    double dw = lw * ds, dh = lh * ds, kx = dw / v->w, ky = dh / v->h;
+    if (kx >= 1 && ky >= 1 && fabs(kx - round(kx)) < 1e-3 && fabs(ky - round(ky)) < 1e-3)
+        return;
+    *pw = (int)lround(dw), *ph = (int)lround(dh);
+}
+
+/* v's surface told what it shows, made if it has none. */
+static void gpu_set(mac_view *v)
+{
+    if (!v->surface) {
+        v->layer.drawn = gpu_drawn;
+        v->layer.ctx = v;
+        v->surface = present_surface_new(&v->layer);
+        if (!v->surface)
+            return;
+        if (v->shape)
+            present_surface_set_shape(v->surface, v->shape, v->w, v->h);
+    }
+    int pw, ph;
+    gpu_size(v, &pw, &ph);
+    present_surface_set(v->surface, v->left, v->top, v->w, v->h, pw, ph);
+    present_surface_set_visible(v->surface, v->view && gtk_widget_get_mapped(v->view) && window_seen(v->win));
+}
+
+/* Rootless: the window's shape and kept pixels (machine_window_mask's and
+ * _kept's) for its surface. */
+static void gpu_shape(mac_view *v, uint32_t id)
+{
+    gpu_set(v);
+    if (!v->surface)
+        return;
+    present_surface_set_shape(v->surface, v->shape, v->w, v->h);
+    size_t len = (size_t)v->w * (size_t)v->h * 4;
+    if (v->kept_len != len) {
+        v->kept_gpu = g_realloc(v->kept_gpu, len ? len : 4);
+        v->kept_len = len;
+    }
+    memset(v->kept_gpu, 0, len);
+    bool any = machine_window_kept(id, v->kept_gpu, v->w, v->h);
+    present_surface_set_kept(v->surface, any ? v->kept_gpu : NULL, v->w, v->h);
+}
+
+/* A refresh on the GPU, the views told what they show (view_convert):
+ * whether any was drawn.  The presenter paces programs by it. */
+static bool gpu_look(void)
+{
+    if (gpu.state != 1)
+        return false;
+    host.gpu_drawn = false;
+    present_vsync(60);
+    return host.gpu_drawn;
 }
 
 /* Its pixels, where they changed (all of them when forced): whether any did. */
@@ -402,6 +776,18 @@ static bool view_convert(mac_view *v)
 {
     if (v->w <= 0 || v->h <= 0)
         return false;
+    if (gpu.state < 0)
+        gpu_decide(v->view);
+    if (gpu.state == 1) { /* drawn at the refresh (gpu_look); now if it moved or changed */
+        gpu_set(v);
+        if (v->force && v->surface) {
+            v->force = false;
+            host.gpu_drawn = false;
+            present_surface_draw_now(v->surface);
+            return host.gpu_drawn;
+        }
+        return false;
+    }
     size_t len = machine_screen_shadow_size(v->left, v->top, v->w, v->h);
     if (len != v->shadow_len || !v->shadow) {
         v->shadow = g_realloc(v->shadow, len ? len : 1);
@@ -419,10 +805,23 @@ static bool view_convert(mac_view *v)
     }
     if (n <= 0)
         return false;
-    machine_screen_rgba_bands(v->left, v->top, v->w, v->h, bands, n, v->shape, false, v->rgba);
-    GBytes *bytes = g_bytes_new(v->rgba, (size_t)v->w * v->h * 4);
-    GdkTexture *t = gdk_memory_texture_new(v->w, v->h, GDK_MEMORY_R8G8B8A8, bytes, (gsize)v->w * 4);
-    g_bytes_unref(bytes);
+    machine_screen_rgba_bands(v->left, v->top, v->w, v->h, bands, n, v->shape, false, view_pixels(v));
+    /* The view's rows that changed, for the texture's update region. */
+    int y0 = v->h, y1 = 0, rows = 0;
+    for (int i = 0; i < n; i++) {
+        int a = (bands[i * 2] > v->top ? bands[i * 2] : v->top) - v->top;
+        int b = (bands[i * 2 + 1] < v->top + v->h ? bands[i * 2 + 1] : v->top + v->h) - v->top;
+        if (b <= a)
+            continue;
+        rows += b - a;
+        y0 = a < y0 ? a : y0;
+        y1 = b > y1 ? b : y1;
+    }
+    if (present_stats_on()) {
+        present_stats_cpu_frame(rows, v->w);
+        view_time_paint(v);
+    }
+    GdkTexture *t = view_texture(v, y0 < y1 ? y0 : 0, y0 < y1 ? y1 : 0);
     if (v->texture)
         g_object_unref(v->texture);
     v->texture = t;
@@ -437,7 +836,9 @@ static void view_free(mac_view *v)
         gtk_window_destroy(GTK_WINDOW(v->win));
     if (v->texture)
         g_object_unref(v->texture);
-    g_free(v->rgba);
+    present_surface_free(v->surface);
+    g_free(v->kept_gpu);
+    view_bufs_drop(v);
     g_free(v->shadow);
     g_free(v->shape);
     g_free(v);
@@ -485,6 +886,12 @@ static void mac_point_at(mac_view *v, double ex, double ey, int *x, int *y)
         my = host.sh - 1;
     *x = mx;
     *y = my;
+    static int debug = -1;
+    if (debug < 0)
+        debug = getenv("BLUEBOX_DEBUG_POINTER") != NULL;
+    if (debug) /* the hit tests' (scripts/linux/pointer-test.sh) */
+        fprintf(stderr, "gtkhost: pointer %.2f,%.2f of the view -> Mac %d,%d\n", ex - tx - b.origin.x, ey - ty - b.origin.y,
+                mx, my);
 }
 
 static void mac_point(GdkEvent *event, mac_view *v, int *x, int *y)
@@ -877,7 +1284,7 @@ static void set_cursor_all(void)
 
 typedef struct {
     machine_cursor c;
-    int scale; /* the host's: a Mac pixel is this many of the desktop's */
+    double scale; /* the host's: a Mac pixel is this many of the desktop's */
 } cursor_image;
 
 static GdkTexture *cursor_texture_at(const cursor_image *ci, int n)
@@ -898,11 +1305,11 @@ static GdkTexture *cursor_texture(GdkCursor *cursor, int size, double scale, int
 {
     (void)cursor, (void)size;
     const cursor_image *ci = data;
-    int logical = 16 * ci->scale;
+    int logical = (int)lround(16 * ci->scale);
     int n = (int)ceil(logical * (scale > 1 ? scale : 1));
     *width = *height = logical;
-    *hot_x = ci->c.hot_h * ci->scale;
-    *hot_y = ci->c.hot_v * ci->scale;
+    *hot_x = (int)floor(ci->c.hot_h * ci->scale);
+    *hot_y = (int)floor(ci->c.hot_v * ci->scale);
     return cursor_texture_at(ci, n);
 }
 #endif
@@ -916,8 +1323,9 @@ static GdkCursor *program_cursor(const machine_cursor *c)
 #if GTK_CHECK_VERSION(4, 16, 0)
     GdkCursor *cursor = gdk_cursor_new_from_callback(cursor_texture, ci, g_free, fallback);
 #else
-    GdkTexture *t = cursor_texture_at(ci, 16 * ci->scale);
-    GdkCursor *cursor = gdk_cursor_new_from_texture(t, c->hot_h * ci->scale, c->hot_v * ci->scale, fallback);
+    GdkTexture *t = cursor_texture_at(ci, (int)lround(16 * ci->scale));
+    GdkCursor *cursor = gdk_cursor_new_from_texture(t, (int)floor(c->hot_h * ci->scale), (int)floor(c->hot_v * ci->scale),
+                                                    fallback);
     g_object_unref(t);
     g_free(ci);
 #endif
@@ -3186,19 +3594,24 @@ static gboolean screen_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer da
         return G_SOURCE_REMOVE;
     if (!window_seen(host.screen.win))
         return G_SOURCE_CONTINUE;
-    uint64_t seq = present_cpu_refresh_begin();
-    bool shown = view_shown(&host.screen);
+    bool on_gpu = gpu.state == 1;
+    uint64_t seq = on_gpu ? 0 : present_cpu_refresh_begin(), t0 = present_now_ns();
+    bool shown = view_shown(&host.screen), changed = false;
     if (host.fullscreen) { /* each its part, as placed */
-        view_convert(&host.screen);
+        changed = view_convert(&host.screen);
         for (int i = 0; i < host.nmore; i++) {
-            view_convert(host.more[i]);
+            changed |= view_convert(host.more[i]);
             shown |= view_shown(host.more[i]);
         }
     } else if (host.sw > 0 && host.sh > 0) {
         view_place(&host.screen, 0, 0, host.sw, host.sh);
-        view_convert(&host.screen);
+        changed = view_convert(&host.screen);
     }
-    present_cpu_refresh_done(seq, shown);
+    changed |= gpu_look();
+    host.look_ns = changed ? t0 : 0;
+    if (!on_gpu)
+        present_cpu_refresh_done(seq, shown);
+    present_stats_tick();
     return G_SOURCE_CONTINUE;
 }
 
@@ -3491,8 +3904,8 @@ static void view_room(mac_view *v, int *w, int *h)
 {
     GtkWidget *box = gtk_widget_get_parent(v->bar);
     int bw = gtk_widget_get_width(box), bh = gtk_widget_get_height(box) - gtk_widget_get_height(v->bar);
-    *w = bw / host.scale;
-    *h = bh / host.scale;
+    *w = (int)floor(bw / host.scale);
+    *h = (int)floor(bh / host.scale);
 }
 
 /* The host's window made to fit the program's window as it is now. */
@@ -3510,12 +3923,13 @@ static void fit_to_program(mac_view *v, gint64 now)
         return;
     int least = 0; /* the menu bar's width, if the window is narrower */
     gtk_widget_measure(gtk_widget_get_parent(v->bar), GTK_ORIENTATION_HORIZONTAL, -1, &least, NULL, NULL, NULL);
-    int want = v->w * host.scale > least ? v->w * host.scale : least;
-    gtk_window_set_default_size(GTK_WINDOW(v->win), dw + want - rw * host.scale, dh + (v->h - rh) * host.scale);
+    int want = (int)ceil(v->w * host.scale) > least ? (int)ceil(v->w * host.scale) : least;
+    int nw = dw + want - (int)ceil(rw * host.scale), nh = dh + (int)ceil(v->h * host.scale) - (int)ceil(rh * host.scale);
+    gtk_window_set_default_size(GTK_WINDOW(v->win), nw, nh);
     if (getenv("BLUEBOX_DEBUG_HOST"))
         fprintf(stderr, "gtkhost: window %u fitted: default %dx%d, window %dx%d, room %dx%d, program %dx%d -> default %dx%d\n",
                 v->id, dw, dh, gtk_widget_get_width(v->win), gtk_widget_get_height(v->win), rw, rh, v->w, v->h,
-                dw + want - rw * host.scale, dh + (v->h - rh) * host.scale);
+                nw, nh);
     v->applying_at = now;
 }
 
@@ -3698,7 +4112,8 @@ static void host_move_by(mac_view *v, int dx, int dy, gint64 now)
  * centred on the first monitor's work area (on it where it is larger). */
 static void mac_to_host(int left, int top, int *x, int *y)
 {
-    GdkRectangle area = {0, 0, host.sw * host.scale, host.sh * host.scale};
+    int pw = (int)ceil(host.sw * host.scale), ph = (int)ceil(host.sh * host.scale);
+    GdkRectangle area = {0, 0, pw, ph};
     GListModel *monitors = gdk_display_get_monitors(gdk_display_get_default());
     GdkMonitor *m = monitors && g_list_model_get_n_items(monitors) ? g_list_model_get_item(monitors, 0) : NULL;
     if (m) {
@@ -3711,9 +4126,9 @@ static void mac_to_host(int left, int top, int *x, int *y)
 #endif
         g_object_unref(m);
     }
-    int ox = area.x + (area.width - host.sw * host.scale) / 2, oy = area.y + (area.height - host.sh * host.scale) / 2;
-    *x = (ox > area.x ? ox : area.x) + left * host.scale;
-    *y = (oy > area.y ? oy : area.y) + top * host.scale;
+    int ox = area.x + (area.width - pw) / 2, oy = area.y + (area.height - ph) / 2;
+    *x = (ox > area.x ? ox : area.x) + (int)lround(left * host.scale);
+    *y = (oy > area.y ? oy : area.y) + (int)lround(top * host.scale);
 }
 
 /* The program moved its window (MoveWindow, a zoom, an answer to the
@@ -3724,7 +4139,7 @@ static void mac_moved(mac_view *v, int left, int top, gint64 now)
     if (!v->placed)
         return;
     bool asked = left == v->ml && top == v->mt;
-    int dx = (left - v->ml) * host.scale, dy = (top - v->mt) * host.scale;
+    int dx = (int)lround((left - v->ml) * host.scale), dy = (int)lround((top - v->mt) * host.scale);
     v->ml = left;
     v->mt = top;
     v->move_asked_at = 0;
@@ -3960,8 +4375,11 @@ static void rootless_windows(void)
         if (!machine_window_mask(mw->id, v->shape, w, h))
             memset(v->shape, 1, (size_t)w * h);
         /* Its own pixels where a window in front covers it (2), kept by
-         * the conversion. */
-        machine_window_kept(mw->id, v->rgba, w, h);
+         * the conversion, or given to the GPU's surface. */
+        if (gpu.state == 1)
+            gpu_shape(v, mw->id);
+        else
+            machine_window_kept(mw->id, view_pixels(v), w, h);
         v->force = true;
         view_convert(v);
         keep_in_front(v, list, n, i);
@@ -4027,8 +4445,8 @@ static void rootless_transient(void)
         gtk_widget_set_parent(host.transient, front->view);
         t->force = true;
     }
-    GdkRectangle at = {(t->left - front->left) * host.scale, (t->top - front->top) * host.scale - 1,
-                       t->w * host.scale, 1};
+    GdkRectangle at = {(int)lround((t->left - front->left) * host.scale), (int)lround((t->top - front->top) * host.scale) - 1,
+                       (int)lround(t->w * host.scale), 1};
     gtk_popover_set_pointing_to(GTK_POPOVER(host.transient), &at);
     view_convert(t);
     if (!gtk_widget_get_visible(host.transient))
@@ -4485,12 +4903,13 @@ static void zoom_script(void)
 /* The program's windows (or the whole screen) take what changed. */
 static void rootless_look(void)
 {
-    uint64_t seq = present_cpu_refresh_begin();
-    bool shown = false;
+    bool on_gpu = gpu.state == 1;
+    uint64_t seq = on_gpu ? 0 : present_cpu_refresh_begin(), t0 = present_now_ns();
+    bool shown = false, changed = false;
     if (host.whole) {
         whole_place(host.whole);
         if (window_seen(host.whole->win)) {
-            view_convert(host.whole);
+            changed = view_convert(host.whole);
             shown = view_shown(host.whole);
         }
     } else {
@@ -4499,11 +4918,17 @@ static void rootless_look(void)
         g_hash_table_iter_init(&it, host.windows);
         while (g_hash_table_iter_next(&it, &key, &value))
             if (window_seen(((mac_view *)value)->win)) {
-                view_convert(value);
+                changed |= view_convert(value);
                 shown |= view_shown(value);
+            } else if (((mac_view *)value)->surface) {
+                present_surface_set_visible(((mac_view *)value)->surface, false); /* minimized, hidden: not drawn */
             }
     }
-    present_cpu_refresh_done(seq, shown);
+    changed |= gpu_look();
+    host.look_ns = changed ? t0 : 0;
+    if (!on_gpu)
+        present_cpu_refresh_done(seq, shown);
+    present_stats_tick();
 }
 
 static gboolean rootless_view_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
@@ -4759,7 +5184,7 @@ int gtkhost_visibility(bool shown, bool active, bool rootless)
 #include <math.h>
 #include <string.h>
 
-void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, int scale, int sw, int sh, int *nl,
+void gtkhost_moved_place(int left, int top, int w, int h, int dx, int dy, double scale, int sw, int sh, int *nl,
                          int *nt)
 {
     if (scale < 1)

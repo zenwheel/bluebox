@@ -426,9 +426,9 @@ extension BlueBox {
             let kept = out
             let bands: [Int32] = [Int32(b[0]), Int32(b[2])]
             machine_screen_rgba_bands(Int32(b[1]), Int32(b[0]), Int32(w), Int32(ht), bands, 1, mask, false, &out)
-            #if canImport(QuartzCore)
-            let layer = CAMetalLayer()
-            if present_start(), let s = present_surface_new(Unmanaged.passUnretained(layer).toOpaque()) {
+            #if canImport(QuartzCore) || os(Linux)
+            if present_start(), case let (made, layer) = testSurface(), let s = made {
+                defer { _ = layer }
                 present_surface_set_visible(s, false) // (no refresh draws it)
                 present_surface_set(s, Double(b[1]), Double(b[0]), Double(w), Double(ht), Int32(w), Int32(ht))
                 present_surface_set_shape(s, mask, Int32(w), Int32(ht))

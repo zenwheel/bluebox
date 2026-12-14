@@ -511,8 +511,6 @@ func settingRefusal(_ name: String, _ value: String, linux: Bool = linuxBuild) -
     case "appletalk" where value.hasPrefix("bridge:"):
         return "appletalk bridge:IF (EtherTalk, bridged through macOS's packet filter) is macOS only; "
             + "on Linux local, lan, lan:IF, router:HOST[:PORT] or off"
-    case "scale" where Double(value) == 1.5:
-        return "scale 1.5 is macOS only; on Linux 1, 2 or 3"
     default:
         return nil
     }

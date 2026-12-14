@@ -58,7 +58,7 @@ import Testing
     /// leaves them out of set --list; "default" still unsets one a macOS
     /// home stored.  macOS takes them all.
     @Test func linuxRefusesMacOSsOwnSettings() {
-        let macOnly = [("camera", "on"), ("appletalk", "bridge:eth0"), ("scale", "1.5")]
+        let macOnly = [("camera", "on"), ("appletalk", "bridge:eth0")]
         for (name, value) in macOnly {
             var s = AppSettings()
             do {
@@ -75,7 +75,8 @@ import Testing
         var s = AppSettings()
         for (name, value) in [("highlight", "#336699"), ("highlight", "host"), ("appletalk", "lan:eth0"), ("printer", "host:Office"),
                               ("printer", "airprint:Office"),
-                              ("appearance", "platinum"), ("appearance", "native"), ("debugger", "stop"), ("scale", "2")] {
+                              ("appearance", "platinum"), ("appearance", "native"), ("debugger", "stop"), ("scale", "2"),
+                              ("scale", "1.5")] {
             #expect(throws: Never.self, "\(name) \(value)") { try applySetting(name, value, to: &s, linux: true) }
         }
         do { try applySetting("bogus", "1", to: &s, linux: true) } catch {
@@ -83,7 +84,7 @@ import Testing
         }
         let list = settingListText(linux: true)
         #expect(!list.contains("camera") && !list.contains("bridge:") && list.contains("airprint:NAME")
-                && !list.contains("1.5"))
+                && list.contains("scale 1|1.5|2|3|default"))
         #expect(list.contains("native|") && list.contains("\ndebugger menu|stop|off|default"))
         #expect(list.contains("\nhighlight host|VALUE|default\n") && list.hasPrefix("depth 1|2|4|8|16|32|default\n"))
         let mac = settingListText(linux: false)
