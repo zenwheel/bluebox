@@ -23,6 +23,18 @@ import Testing
         #expect(webAddress("/tmp/page.html") == "file:///tmp/page.html")
     }
 
+    @Test func theAddressBarShowsTheHost() {
+        #expect(webShownAddress("https://macintoshgarden.org/games/marathon")
+            == WebShownAddress(text: "macintoshgarden.org", security: .secure,
+                               full: "https://macintoshgarden.org/games/marathon"))
+        #expect(webShownAddress("http://127.0.0.1:8000/x?y=1").text == "127.0.0.1")
+        #expect(webShownAddress("http://127.0.0.1:8000/x").security == .notSecure)
+        #expect(webShownAddress("file:///tmp/Page%20One.html").text == "Page One.html")
+        #expect(webShownAddress("file:///tmp/page.html").security == .none)
+        #expect(webShownAddress("about:blank") == WebShownAddress(text: "", security: .none, full: ""))
+        #expect(webShownAddress(nil).text == "")
+    }
+
     @Test func whatIsADownload() {
         func dl(_ mime: String?, _ file: String? = nil, _ url: String = "https://x.org/a", show: Bool = true,
                 attach: Bool = false) -> Bool {
@@ -153,12 +165,12 @@ import Testing
             #expect(row.text == "Imported Rows Test.hqx.gz into the library as Rows Test")
             #expect(row.detail == "Program: Rows Test")
             let open = try #require(row.buttons.first { $0.id.hasPrefix("open:") })
+            #expect(row.buttons.last == .close) // an × closes it
             #expect(FileManager.default.fileExists(atPath: library + "/Rows Test"))
             #expect(!FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent)) // not kept
             d.press(id, open.id)
             #expect(opened?.hasSuffix("/Rows Test") == true)
-            d.press(id, "dismiss")
-            #expect(d.rows.isEmpty)
+            #expect(d.rows.isEmpty) // done with: the row goes
         }
     }
 
@@ -169,15 +181,43 @@ import Testing
             try Data("%PDF-1.4\n".utf8).write(to: URL(fileURLWithPath: path))
             d.finished(id)
             #expect(d.rows.first?.text == "Manual.pdf is not an archive or disk image Blue Box can import")
+            var status: [String] = []
+            d.say = { status.append($0) }
             d.press(id, "save")
             #expect(FileManager.default.fileExists(atPath: home + "/Downloads/Manual.pdf"))
-            #expect(d.rows.first?.text.hasPrefix("Saved Manual.pdf") == true)
+            #expect(d.rows.isEmpty) // saved: the row goes, the status line says so
+            #expect(status.first?.hasPrefix("Saved Manual.pdf to ") == true)
             // A second of the same name is not written over.
             let (id2, path2) = try #require(d.begin(suggested: "Manual.pdf", url: "http://127.0.0.1/Manual.pdf"))
             try Data("%PDF-1.4\n".utf8).write(to: URL(fileURLWithPath: path2))
             d.finished(id2)
             d.press(id2, "save")
             #expect(FileManager.default.fileExists(atPath: home + "/Downloads/Manual 2.pdf"))
+            // Discard: the file and the row gone.
+            let (id3, path3) = try #require(d.begin(suggested: "Other.pdf", url: "http://127.0.0.1/Other.pdf"))
+            try Data("%PDF-1.4\n".utf8).write(to: URL(fileURLWithPath: path3))
+            d.finished(id3)
+            d.press(id3, "discard")
+            #expect(d.rows.isEmpty && !FileManager.default.fileExists(atPath: path3))
+        }
+    }
+
+    @Test @MainActor func aCancelledDownloadsRowGoes() async throws {
+        try await Self.withHome { home in
+            let d = Self.downloads(home)
+            var cancelled: [Int] = []
+            d.cancel = { cancelled.append($0) }
+            let (id, _) = try #require(d.begin(suggested: "Big.sit", url: "http://127.0.0.1/Big.sit"))
+            d.press(id, "cancel")
+            #expect(cancelled == [id])
+            d.failed(id, "Cancelled") // the window's report once the bytes stop
+            #expect(d.rows.isEmpty && d.said == ["Cancelled Big.sit"])
+            // One that fails by itself stays, with an × to close it.
+            let (id2, _) = try #require(d.begin(suggested: "Gone.sit", url: "http://127.0.0.1/Gone.sit"))
+            d.failed(id2, "Not found")
+            #expect(d.rows.first?.text == "Could not download Gone.sit" && d.rows.first?.buttons == [.close])
+            d.press(id2, "dismiss")
+            #expect(d.rows.isEmpty)
         }
     }
 

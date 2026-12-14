@@ -511,9 +511,9 @@ func usageText(linux: Bool = linuxBuild) -> String {
               copies, moves, renames and trashes them, opens classic programs and documents
               in Blue Box and host files with macOS, and drags files in and out.
           bluebox web [address]
-              Open Get Software (also in the shell's File menu): a web browser window on
-              the address, or a start page of classic software sites (Macintosh Garden,
-              Macintosh Repository).  An archive or disk image you download there is
+              Open Get Software (also the shell's File menu, Command-Shift-O): a web browser
+              window on the address, or a start page of classic software sites (Macintosh
+              Garden, Macintosh Repository); Command-L goes to another address.  An archive or disk image you download there is
               imported into the library, as bluebox import would, and its programs can be
               opened from the window; other downloads can be saved to ~/Downloads.  It
               fetches only what you click; cookies (and so sign-ins) are kept for the
@@ -533,9 +533,9 @@ func usageText(linux: Bool = linuxBuild) -> String {
               moves, renames, aliases and trashes them; classic programs and documents
               open in Blue Box, other files with the desktop's application for them.
           bluebox web [address]
-              Open Get Software (also in the shell's menu), with WebKitGTK 6.0: a web
-              browser window on the address, or a start page of classic software sites
-              (Macintosh Garden, Macintosh Repository).  An archive or disk image you
+              Open Get Software (also the shell's menu, Ctrl+Shift+O), with WebKitGTK 6.0:
+              a web browser window on the address, or a start page of classic software
+              sites (Macintosh Garden, Macintosh Repository); Ctrl+L goes to another.  An archive or disk image you
               download there is imported into the library, as bluebox import would, and
               its programs can be opened from the window; other downloads can be saved
               to your Downloads folder.  It fetches only what you click; cookies (and so

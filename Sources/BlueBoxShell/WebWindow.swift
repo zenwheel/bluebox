@@ -1,6 +1,7 @@
 // Get Software on macOS (WebGet.swift says what it is): a WKWebView window
-// in Blue Box.app's shell, with back, forward, reload, an address field and
-// the start page's sites in a menu, and the downloads' rows under the page.
+// in Blue Box.app's shell, with back, forward, reload, the page's host (the
+// whole address on hover; Command-L asks for another) and the start page's
+// sites in a menu, and the downloads' rows under the page.
 //
 // Cookies: the windows share one data store of Blue Box's own, kept in
 // memory by WebKit and in Blue Box's data folder by us (WebCookieJar:
@@ -94,14 +95,17 @@ import WebKit
 }
 
 @MainActor final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
-    WKDownloadDelegate, NSTextFieldDelegate, WebDriving {
+    WKDownloadDelegate, WebDriving {
     static var windows: [WebWindowController] = []
     /// The tests' steps run, the window never shown (BLUEBOX_WEB_DRIVE).
     static var driven: Bool { ProcessInfo.processInfo.environment["BLUEBOX_WEB_DRIVE"] != nil }
 
     let webView: WKWebView
     let downloads: WebDownloads
-    private let addressField = NSTextField()
+    /// Where the page is: its host and a lock, not a field to type in.
+    private let addressLabel = NSTextField(labelWithString: "")
+    private let lockImage = NSImageView()
+    private let addressBox = NSStackView()
     private let backButton = NSButton(), forwardButton = NSButton(), reloadButton = NSButton()
     private let rowsStack = NSStackView()
     private let statusLine = NSTextField(labelWithString: "")
@@ -145,6 +149,7 @@ import WebKit
         observe()
         downloads.changed = { [weak self] in self?.showRows() }
         downloads.log = { FileHandle.standardError.write(Data("web: \($0)\n".utf8)) }
+        downloads.say = { [weak self] in self?.say($0) }
         downloads.openProgram = { path in
             if let model = BrowserWindowController.model { model.openProgram(path: path) } else { Self.run(path) }
         }
@@ -154,7 +159,15 @@ import WebKit
         // The person's own clicks and keys in this window: what lets a
         // download go ahead without asking (WebClickGate).
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
-            if let self, event.window === self.window { self.downloads.gate.noteUserInput() }
+            guard let self, event.window === self.window else { return event }
+            // Command-L: an address to go to, as in a browser.
+            if event.type == .keyDown,
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "l" {
+                self.goToAddress(nil)
+                return nil
+            }
+            self.downloads.gate.noteUserInput()
             return event
         }
         if let script = ProcessInfo.processInfo.environment["BLUEBOX_WEB_DRIVE"], Self.windows.isEmpty {
@@ -186,12 +199,18 @@ import WebKit
         button(backButton, "chevron.left", "Back", #selector(goBack(_:)))
         button(forwardButton, "chevron.right", "Forward", #selector(goForward(_:)))
         button(reloadButton, "arrow.clockwise", "Reload", #selector(reloadOrStop(_:)))
-        addressField.placeholderString = "Address"
-        addressField.delegate = self
-        addressField.target = self
-        addressField.action = #selector(addressEntered(_:))
-        addressField.lineBreakMode = .byTruncatingTail
-        addressField.cell?.isScrollable = true
+        addressLabel.lineBreakMode = .byTruncatingMiddle
+        addressLabel.alignment = .center
+        addressLabel.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        addressLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        lockImage.contentTintColor = .secondaryLabelColor
+        lockImage.isHidden = true
+        addressBox.setViews([lockImage, addressLabel], in: .center)
+        addressBox.orientation = .horizontal
+        addressBox.spacing = 4
+        // Centred between the buttons, as Safari's.
+        let left = NSView(), right = NSView()
+        for v in [left, right] { v.setContentHuggingPriority(.init(1), for: .horizontal) }
         let sites = NSPopUpButton(frame: .zero, pullsDown: true)
         sites.bezelStyle = .texturedRounded
         sites.addItem(withTitle: "Sites")
@@ -206,11 +225,11 @@ import WebKit
         start.target = self
         sites.menu?.addItem(start)
         sites.toolTip = "Classic software sites"
-        let bar = NSStackView(views: [backButton, forwardButton, reloadButton, addressField, sites])
+        let bar = NSStackView(views: [backButton, forwardButton, reloadButton, left, addressBox, right, sites])
         bar.orientation = .horizontal
         bar.spacing = 6
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        addressField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        left.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
         rowsStack.spacing = 4
@@ -244,10 +263,21 @@ import WebKit
         on(\.isLoading) { $0.updateButtons() }
     }
 
+    /// The page's host alone, a lock for https, the whole address on hover.
     private func showAddress() {
-        guard window?.firstResponder !== addressField.currentEditor() else { return }
-        let url = webView.url?.absoluteString ?? ""
-        addressField.stringValue = url == "about:blank" ? "" : url
+        let shown = webShownAddress(webView.url?.absoluteString)
+        addressLabel.stringValue = shown.text
+        switch shown.security {
+        case .secure: lockImage.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Secure")
+        case .notSecure:
+            lockImage.image = NSImage(systemSymbolName: "lock.open", accessibilityDescription: "Not secure")
+        case .none: lockImage.image = nil
+        }
+        lockImage.isHidden = shown.security == .none
+        let tip = shown.full.isEmpty ? nil : (shown.security == .notSecure ? "Not secure: " : "") + shown.full
+        addressBox.toolTip = tip
+        addressLabel.toolTip = tip
+        lockImage.toolTip = tip
     }
 
     private func updateButtons() {
@@ -297,6 +327,13 @@ import WebKit
                 let button = NSButton(title: b.label, target: self, action: #selector(rowButton(_:)))
                 button.identifier = NSUserInterfaceItemIdentifier("\(row.id)\t\(b.id)")
                 if b.isDefault { button.bezelColor = .controlAccentColor }
+                if b.isClose {
+                    // An × at the row's end.
+                    button.title = ""
+                    button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: b.label)
+                    button.isBordered = false
+                    button.toolTip = b.label
+                }
                 button.controlSize = .small
                 button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
                 parts.append(button)
@@ -332,10 +369,23 @@ import WebKit
 
     private func say(_ text: String) { statusLine.stringValue = text }
 
-    @objc func addressEntered(_ sender: Any?) {
-        let text = addressField.stringValue
-        if !text.isEmpty { load(text) }
-        window?.makeFirstResponder(webView)
+    /// Command-L: a sheet asking for an address to go to.
+    @objc func goToAddress(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Go to Address"
+        alert.addButton(withTitle: "Go")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        field.placeholderString = "macintoshgarden.org"
+        let url = webView.url?.absoluteString ?? ""
+        field.stringValue = url.hasPrefix("about:") ? "" : url
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if answer == .alertFirstButtonReturn, !text.isEmpty { self?.load(text) }
+        }
     }
 
     @objc func goBack(_ sender: Any?) { webView.goBack() }
@@ -343,8 +393,6 @@ import WebKit
     @objc func reloadOrStop(_ sender: Any?) { if webView.isLoading { webView.stopLoading() } else { webView.reload() } }
     @objc func openBookmark(_ sender: NSMenuItem) { if let url = sender.representedObject as? String { load(url) } }
     @objc func goStart(_ sender: Any?) { webView.loadHTMLString(webStartPage(), baseURL: nil) }
-    /// Command-L, as in a browser.
-    @objc func focusAddress(_ sender: Any?) { window?.makeFirstResponder(addressField) }
 
     // MARK: Navigation
 

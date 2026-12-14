@@ -77,6 +77,10 @@ Recommends: libpipewire-0.3-0t64,
 # Bonjour), and what reaches their .local names
             libavahi-compat-libdnssd1,
             libnss-mdns,
+# GStreamer's elements WebKitGTK looks for at every page Get Software
+# loads (fakevideosink, the WebVTT encoder), else it logs that they are
+# missing; WebKit itself only Suggests them
+            gstreamer1.0-plugins-bad,
             unar,
 Suggests: libvlc5,
           cups-client,

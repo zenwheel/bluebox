@@ -13,17 +13,27 @@ whether the browser sent it back.
 
 Two runs of `bluebox web` with BLUEBOX_WEB_DRIVE's steps (WebGet.swift):
 the first signs in, clicks the program's link (imported, as the person's
-click), has the page's own script start the gzipped one (asked about
-first, then allowed), and clicks the PDF (offered to the Downloads folder,
-saved); the second, a new process, loads /check.  Then: both programs in
-the library, the PDF in ~/Downloads, nothing left in the staging folder,
-and the cookie sent in the second run.
+click; its row closed), has the page's own script start the gzipped one
+(asked about first, then allowed), and clicks the PDF (offered to the
+Downloads folder, saved, its row gone); the second, a new process, loads
+/check.  Then: both programs in the library, the PDF in ~/Downloads,
+nothing left in the staging folder, and the cookie sent in the second run.
+
+On Linux, where WebKitGTK doesn't fetch a missing intermediate certificate
+itself (gtkweb.c does), HTTPS servers that send only their leaf, whose
+Authority Information Access names an intermediate this server serves:
+made here (openssl), a test root -> intermediate -> leaf for 127.0.0.1,
+the root trusted for these runs alone (SSL_CERT_FILE).  The page loads
+(the intermediate fetched once, then kept for a new process); a leaf whose
+intermediate comes from a root nobody trusts, an expired leaf and a leaf
+for another host never load.
 
 On Linux, run inside the container with a display (Xvfb) and
 WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 (bubblewrap has no namespaces
 there); scripts/linux/web-test.sh does that.
 """
 
+import datetime
 import gzip
 import http.server
 import os
@@ -121,7 +131,8 @@ def main():
         "Web Gz.hqx.gz": (gzip.compress(program("Web Gz", b"BBw2")), "application/gzip", None),
         "Manual.pdf": (b"%PDF-1.4\n% not a classic file\n", "application/pdf", "attachment; filename=\"Manual.pdf\""),
     }
-    seen = {"check": []}
+    seen = {"check": [], "ports": [], "aia": []}
+    aia = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -145,7 +156,11 @@ def main():
                                  [("Set-Cookie", "session=s3cret; Max-Age=86400; Path=/; HttpOnly")])
             if path == "/check":
                 seen["check"].append(self.headers.get("Cookie") or "")
+                seen["ports"].append(self.server.server_address[1])
                 return self.send(b"<html><body>checked</body></html>", "text/html")
+            if path.startswith("/aia/") and path[5:] in aia:
+                seen["aia"].append(path[5:])
+                return self.send(aia[path[5:]], "application/pkix-cert")
             if path.startswith("/files/") and path[7:] in files:
                 body, ctype, disposition = files[path[7:]]
                 return self.send(body, ctype, [("Content-Disposition", disposition)] if disposition else [])
@@ -171,11 +186,11 @@ def main():
         threading.Thread(target=secure.serve_forever, daemon=True).start()
         secure_base = f"https://127.0.0.1:{secure.server_address[1]}"
 
-    def run(name, steps):
+    def run(name, steps, extra_env=None):
         script = os.path.join(scratch, name + ".steps")
         with open(script, "w") as f:
             f.write("\n".join(steps) + "\n")
-        env = dict(os.environ, HOME=home, BLUEBOX_WEB_DRIVE=script)
+        env = dict(os.environ, HOME=home, BLUEBOX_WEB_DRIVE=script, **(extra_env or {}))
         env.pop("BLUEBOX_LIBRARY", None)
         with open(os.path.join(scratch, name + ".log"), "w") as log:
             p = subprocess.run([bluebox, "web", base + "/"], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=300)
@@ -193,10 +208,11 @@ def main():
         "loaded",
         f"go {base}/login", "loaded",
         f"go {base}/", "loaded",
-        "click #prog", "expect-row Imported Web Test.hqx",
+        "click #prog", "expect-row Imported Web Test.hqx", f"snap {scratch}/imported.png",
+        "press dismiss", "expect-rows 0",
         "script-click #gz", "expect-ask", "press download", "expect-row Imported Web Gz.hqx.gz",
         "click #pdf", "expect-row Manual.pdf is not an archive", f"snap {scratch}/rows.png",
-        "press save", "expect-row Saved Manual.pdf",
+        "press save", "expect-said Saved Manual.pdf", "expect-rows 1",
         "quit",
     ])
     check("first run's steps", first == 0)
@@ -207,6 +223,9 @@ def main():
         run("tls", [f"go {secure_base}/check", "wait 5", "quit"])
         check("a certificate nobody trusts is not bypassed", len(seen["check"]) == before)
         secure.shutdown()
+
+    if sys.platform.startswith("linux") and secure:
+        intermediates(scratch, base, aia, seen, run, check, Handler)
 
     if sys.platform == "darwin":
         data = os.path.join(home, "Library/Application Support/Blue Box")
@@ -229,6 +248,131 @@ def main():
         check("the jar is the person's alone", os.path.isfile(jar) and (os.stat(jar).st_mode & 0o077) == 0)
     server.shutdown()
     return fail
+
+
+def openssl(*args):
+    subprocess.run(["openssl", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def https_server(handler, cert, key):
+    """A server sending cert (its leaf alone) on 127.0.0.1: its address."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def intermediates(scratch, base, aia, seen, run, check, handler):
+    """Leaves served without their intermediate (see the docstring)."""
+    d = os.path.join(scratch, "pki")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+
+    def path(name):
+        return os.path.join(d, name)
+
+    def ca(name, issuer=None):
+        """A root (issuer None) or an intermediate under issuer; its DER served at /aia/NAME.der."""
+        ext = path(name + ".ext")
+        with open(ext, "w") as f:
+            f.write("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
+                    "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
+        subj = "/CN=Blue Box Test " + name
+        if issuer is None:
+            openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path(name + ".key"),
+                    "-out", path(name + ".pem"), "-days", "2", "-subj", subj,
+                    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        else:
+            openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", path(name + ".key"), "-out", path(name + ".csr"),
+                    "-subj", subj)
+            openssl("x509", "-req", "-in", path(name + ".csr"), "-CA", path(issuer + ".pem"), "-CAkey",
+                    path(issuer + ".key"), "-set_serial", str(int.from_bytes(os.urandom(8), "big")),
+                    "-out", path(name + ".pem"), "-days", "2", "-extfile", ext)
+        openssl("x509", "-in", path(name + ".pem"), "-outform", "DER", "-out", path(name + ".der"))
+        with open(path(name + ".der"), "rb") as f:
+            aia[name + ".der"] = f.read()
+
+    def leaf(name, issuer, san, start, end):
+        """A server's certificate from issuer, naming issuer's DER as its CA Issuers."""
+        conf = path(name + ".cnf")
+        with open(path(name + ".index"), "w"):
+            pass
+        with open(path(name + ".serial"), "w") as f:
+            f.write(os.urandom(8).hex() + "\n")
+        with open(conf, "w") as f:
+            f.write(f"""[ca]
+default_ca = d
+[d]
+database = {path(name + ".index")}
+new_certs_dir = {d}
+serial = {path(name + ".serial")}
+default_md = sha256
+policy = p
+unique_subject = no
+[p]
+commonName = supplied
+[leaf]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = {san}
+authorityInfoAccess = caIssuers;URI:{base}/aia/{issuer}.der
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+""")
+        openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", path(name + ".key"), "-out", path(name + ".csr"),
+                "-subj", "/CN=" + name)
+        openssl("ca", "-batch", "-config", conf, "-cert", path(issuer + ".pem"), "-keyfile", path(issuer + ".key"),
+                "-in", path(name + ".csr"), "-out", path(name + ".pem"), "-extensions", "leaf", "-notext",
+                "-startdate", start, "-enddate", end)
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamp = "%Y%m%d%H%M%SZ"
+    start = (now - datetime.timedelta(days=1)).strftime(stamp)
+    end = (now + datetime.timedelta(days=2)).strftime(stamp)
+    ca("Root")
+    ca("Intermediate", "Root")
+    ca("Stranger")  # a root nobody trusts
+    ca("StrangerIntermediate", "Stranger")
+    leaf("good", "Intermediate", "IP:127.0.0.1", start, end)
+    leaf("stranger", "StrangerIntermediate", "IP:127.0.0.1", start, end)
+    leaf("expired", "Intermediate", "IP:127.0.0.1", "20200101000000Z", "20200201000000Z")
+    leaf("elsewhere", "Intermediate", "DNS:elsewhere.invalid", start, end)
+
+    trust = {"SSL_CERT_FILE": path("Root.pem")}
+    servers = {name: https_server(handler, path(name + ".pem"), path(name + ".key"))
+               for name in ("good", "stranger", "expired", "elsewhere")}
+
+    def url(name):
+        return f"https://127.0.0.1:{servers[name].server_address[1]}/check"
+
+    def loaded(name):
+        return servers[name].server_address[1] in seen["ports"]
+
+    def log(name):
+        with open(os.path.join(scratch, name + ".log")) as f:
+            return f.read()
+
+    for name in ("stranger", "expired", "elsewhere"):
+        run("aia-" + name, [f"go {url(name)}", "wait 6", "quit"], trust)
+    run("aia-good", [f"go {url('good')}", "wait 4", "loaded", "expect-url /check", f"snap {scratch}/aia.png", "quit"],
+        trust)
+    check("a leaf sent without its intermediate loads once that is fetched and the chain verified",
+          loaded("good") and "completed from its CA Issuers address and verified" in log("aia-good"))
+    before, fetched = seen["ports"].count(servers["good"].server_address[1]), seen["aia"].count("Intermediate.der")
+    run("aia-again", [f"go {url('good')}", "wait 4", "loaded", "quit"], trust)
+    check("a new process uses the kept intermediate, not fetched again",
+          seen["ports"].count(servers["good"].server_address[1]) > before
+          and seen["aia"].count("Intermediate.der") == fetched)
+    check("an intermediate from a root nobody trusts is fetched and refused",
+          not loaded("stranger") and "StrangerIntermediate.der" in seen["aia"]
+          and "does not verify" in log("aia-stranger"))
+    check("an expired leaf is refused", not loaded("expired") and "does not verify" in log("aia-expired"))
+    check("a leaf for another host is refused", not loaded("elsewhere") and "does not verify" in log("aia-elsewhere"))
+    for s in servers.values():
+        s.shutdown()
 
 
 if __name__ == "__main__":

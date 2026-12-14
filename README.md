@@ -405,7 +405,10 @@ removes it again. The Swift runtime is linked in, so the packages need no
 Swift; they depend on GTK 4, Mesa (EGL and OpenGL), libjpeg-turbo, cairo,
 fontconfig, libcups, ICU, SQLite, libcurl and zlib, and recommend (Arch:
 optdepends) PipeWire for sound, speech-dispatcher with eSpeak NG for speech,
-the URW fonts for printing and `unar` for archives; libvlc and CUPS's `lp`
+the URW fonts for printing, `unar` for archives and GStreamer's bad plugins
+(`gstreamer1.0-plugins-bad`, Arch's `gst-plugins-bad`), whose
+`fakevideosink` and WebVTT encoder WebKitGTK looks for at every page Get
+Software loads (without them it only logs that they are missing); libvlc and CUPS's `lp`
 are suggested. They install `bluebox`; the "Blue Box" launcher in the
 applications menu, which opens [the shell](#the-shell)
 (`local.bluebox.Shell.desktop`, running `bluebox shell`); a desktop
@@ -576,12 +579,17 @@ installer disks carry a copy), so importing the CD lists it (`bluebox apps
 
 #### Getting software from the web
 
-Get Software (the shell's File menu, its status item or tray menu, or
+Get Software (the shell's File menu, Command-Shift-O on macOS and
+Ctrl+Shift+O in the GTK shell, its status item or tray menu, or
 `bluebox web`) is a web browser window for classic software sites:
 Macintosh Garden and Macintosh Repository are on its start page and in its
-Sites menu, and any other address can be typed. It is a plain browser that
-you drive: Blue Box fetches nothing you didn't click (neither site has an
-API, and the Garden's robots.txt asks that nothing crawl it).
+Sites menu. It is a plain browser that you drive: Blue Box fetches nothing
+you didn't click (neither site has an API, and the Garden's robots.txt asks
+that nothing crawl it). The bar at the top shows where you are, the page's
+host alone ("macintoshgarden.org") with a lock for https (an open one for
+plain http); hover over it for the whole address. It isn't a field to type
+in: to go to another address press Command-L (Ctrl+L), which asks for one,
+or give it to `bluebox web`.
 
 ```sh
 bluebox web                                   # the start page
@@ -592,15 +600,29 @@ When a link you click downloads an archive or a disk image (StuffIt,
 Compact Pro, BinHex, MacBinary, zip, Disk Copy, HFS, CD and `.dmg` images,
 gzipped or not), it is imported into the library as `bluebox import` would
 import it, and a row under the page says what came of it, with buttons to
-open its programs or show it in the Blue Box Browser. Anything else (a
-PDF manual, a Windows file) is offered to your Downloads folder. A download
-a page starts on its own, without your click, is asked about first. Sign-ins
-and other cookies are kept for the next time, Blue Box's own, apart from
-your desktop browser's: in `Web/Cookies.json` in Blue Box's folder on macOS
-(readable only by you), and in `~/.local/share/bluebox/Web` (WebKitGTK's
-files, its cache in `~/.cache/bluebox/Web`) on Linux. A site whose
-certificate isn't valid doesn't load, and the window says why. On Linux it
-needs WebKitGTK 6.0, which the packages bring.
+open its programs or show it in the Blue Box Browser, and an × to close it.
+Anything else (a PDF manual, a Windows file) is offered to your Downloads
+folder. A download a page starts on its own, without your click, is asked
+about first. Whichever button you press in a row (Open, Show in Blue Box
+Browser, Save to Downloads, Discard, Download, Ignore, Cancel), the row goes
+once it is done, and the line under the page says what came of a save.
+Sign-ins and other cookies are kept for the next time, Blue Box's own,
+apart from your desktop browser's: in `Web/Cookies.json` in Blue Box's
+folder on macOS (readable only by you), and in `~/.local/share/bluebox/Web`
+(WebKitGTK's files, its cache in `~/.cache/bluebox/Web`) on Linux. A site
+whose certificate isn't valid doesn't load, and the window says why.
+
+Some servers send their certificate without the intermediate one that
+signed it (Macintosh Garden's does). macOS and desktop browsers fetch the
+missing one from the address the certificate names for it; on Linux,
+where WebKitGTK doesn't, Get Software does the same: it fetches the
+intermediate (from http or https, small, within seconds, at most two
+levels up), checks the whole chain against the system's trusted
+authorities for that site, and loads the page only if it verifies with no
+error at all. The intermediates are kept in `~/.local/share/bluebox/Web/Intermediates`,
+so it is fetched once. On Linux it needs WebKitGTK 6.0, which the packages
+bring (and they recommend GStreamer's bad plugins, without which WebKitGTK
+logs at every page that `fakevideosink` and a WebVTT encoder are missing).
 
 A program that says it needs another screen depth ("requires that the
 main monitor be set to 256 colors") is started again at that depth, which

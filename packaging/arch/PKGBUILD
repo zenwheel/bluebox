@@ -66,6 +66,7 @@ optdepends=(
 	"cups: the Chooser's host printers (lp, lpstat)"
 	"avahi: the Chooser's AirPrint printers, found by Bonjour (libdns_sd.so.1, opened when it looks)"
 	'nss-mdns: AirPrint printers reached by their .local names'
+	"gst-plugins-bad: GStreamer elements WebKitGTK looks for at every page Get Software loads (fakevideosink, the WebVTT encoder)"
 	'poppler: raster pages for `bluebox airprint print FILE` to a printer that takes no PDF (pdftoppm)'
 	'xscreensaver: After Dark modules as an xscreensaver hack (bluebox-afterdark)'
 )

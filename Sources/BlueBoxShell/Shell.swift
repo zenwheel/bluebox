@@ -1731,7 +1731,8 @@ func shellCommand(_ args: [String], browser: String? = nil, web: String? = nil) 
     file.addItem(.separator())
     // Sent up the responder chain to the application's delegate.
     file.addItem(withTitle: "Import…", action: #selector(ShellDelegate.importFiles(_:)), keyEquivalent: "")
-    file.addItem(withTitle: "Get Software…", action: #selector(ShellDelegate.getSoftware(_:)), keyEquivalent: "")
+    file.addItem(withTitle: "Get Software…", action: #selector(ShellDelegate.getSoftware(_:)), keyEquivalent: "o")
+        .keyEquivalentModifierMask = [.command, .shift]
     file.addItem(withTitle: "Import Fonts…", action: #selector(ShellDelegate.importFonts(_:)),
                  keyEquivalent: "")
     file.addItem(withTitle: "Refresh Library", action: #selector(ShellDelegate.refreshLibrary(_:)), keyEquivalent: "")

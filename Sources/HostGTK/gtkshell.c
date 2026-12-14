@@ -1057,6 +1057,7 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     shortcut(keys, "<Control>q", "win.quit");
     shortcut(keys, "<Control>f", "win.search");
     shortcut(keys, "<Control>n", "win.browser");
+    shortcut(keys, "<Control><Shift>o", "win.web");
     gtk_widget_add_controller(sh.win, keys);
 
     GtkWidget *bar = gtk_header_bar_new();
@@ -1070,7 +1071,7 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     menu_item(first, "Launch", "win.launch", "<Control>Return");
     menu_item(first, "Search Applications", "win.search", "<Control>f");
     menu_item(first, "New Browser Window", "win.browser", "<Control>n");
-    menu_item(first, "Get Software…", "win.web", NULL);
+    menu_item(first, "Get Software…", "win.web", "<Control><Shift>o");
     GMenu *more = g_menu_new();
     menu_item(more, "Import Fonts from Disk Image…", "win.fonts", NULL);
     menu_item(more, "Hibernated Snapshots", "win.snapshots", NULL);

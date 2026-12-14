@@ -49,6 +49,7 @@ final class WebLoop: @unchecked Sendable {
         downloads = WebDownloads(library: defaultLibrary()) { f in WebLoop.shared.after(0, f) }
         downloads.changed = { [weak self] in self?.showRows() }
         downloads.log = { FileHandle.standardError.write(Data("web: \($0)\n".utf8)) }
+        downloads.say = { bbweb_status(id, $0) }
         downloads.openProgram = { path in
             if let shell = GTKShell.shared { shell.openProgram(path: path) } else { GTKWeb.run(path) }
         }

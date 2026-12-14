@@ -290,6 +290,30 @@ struct WebButton: Equatable {
     let id: String
     let label: String
     var isDefault = false
+
+    /// A row's close button, drawn as an × at its end.
+    static let close = WebButton(id: "dismiss", label: "Close")
+    var isClose: Bool { id == "dismiss" }
+}
+
+/// What the address bar shows for a page: its host alone ("macintoshgarden.org";
+/// a file's name for a file), whether the connection is https, plain http
+/// (shown as not secure) or neither, and the whole address for hovering.
+struct WebShownAddress: Equatable {
+    enum Security { case secure, notSecure, none }
+    var text: String
+    var security: Security
+    var full: String
+}
+
+func webShownAddress(_ url: String?) -> WebShownAddress {
+    guard let url, !url.isEmpty, !url.hasPrefix("about:") else { return WebShownAddress(text: "", security: .none, full: "") }
+    guard let u = URL(string: url) else { return WebShownAddress(text: url, security: .none, full: url) }
+    let scheme = u.scheme?.lowercased() ?? ""
+    let host = u.host ?? ""
+    let text = !host.isEmpty ? host : u.isFileURL ? u.lastPathComponent : url
+    let security: WebShownAddress.Security = scheme == "https" ? .secure : scheme == "http" ? .notSecure : .none
+    return WebShownAddress(text: text, security: security, full: url)
 }
 
 /// A window's downloads, from the moment one is asked for to its import
@@ -303,6 +327,7 @@ struct WebButton: Equatable {
         var path: String?      /* the file being written, in its own staging folder */
         var entry: String?
         var answer: ((Bool) -> Void)?
+        var cancelled = false
     }
 
     private(set) var rows: [WebRow] = []
@@ -326,6 +351,17 @@ struct WebButton: Equatable {
     var imported: (String) -> Void = { _ in }
     /// For the tests: what each row said, as it said it.
     var log: (String) -> Void = { _ in }
+    /// What came of a row's action once its row is gone ("Saved Manual.pdf
+    /// to ~/Downloads"): the window's status line.
+    var say: (String) -> Void = { _ in }
+    /// For the tests: what was said.
+    private(set) var said: [String] = []
+
+    private func tell(_ text: String) {
+        said.append(text)
+        log(text)
+        say(text)
+    }
 
     init(library: String, hop: @escaping @Sendable (@escaping @MainActor () -> Void) -> Void) {
         self.library = library
@@ -434,30 +470,42 @@ struct WebButton: Equatable {
         var buttons = result.programs.prefix(3).map { WebButton(id: "open:" + $0, label: "Open " + ($0 as NSString).lastPathComponent) }
         if !buttons.isEmpty { buttons[0].isDefault = true }
         buttons.append(WebButton(id: "reveal", label: "Show in Blue Box Browser"))
-        buttons.append(WebButton(id: "dismiss", label: "Done"))
+        buttons.append(.close)
         set(id, "Imported \(d.name) into the library as \((entry as NSString).lastPathComponent)", detail: detail,
             buttons: buttons)
     }
 
-    /// The bytes stopped coming (or Cancel).
+    /// The bytes stopped coming (or Cancel, whose row then goes).
     func failed(_ id: Int, _ message: String) {
         guard let d = downloads[id] else { return }
         if let path = d.path { try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent) }
         downloads[id]?.path = nil
-        set(id, "Could not download \(d.name)", detail: message, buttons: [WebButton(id: "dismiss", label: "Done")])
+        if d.cancelled {
+            remove(id)
+            return tell("Cancelled \(d.name)")
+        }
+        set(id, "Could not download \(d.name)", detail: message, buttons: [.close])
     }
 
-    /// A row's button.
+    /// A row's button: what it does done, its row goes (a save that failed
+    /// stays, to say why and try again).
     func press(_ id: Int, _ button: String) {
         guard let d = downloads[id] else { return }
-        if button.hasPrefix("open:") { return openProgram(String(button.dropFirst(5))) }
+        if button.hasPrefix("open:") {
+            remove(id)
+            return openProgram(String(button.dropFirst(5)))
+        }
         switch button {
         case "download", "ignore":
             downloads[id]?.answer = nil
             remove(id)
             d.answer?(button == "download")
-        case "cancel": cancel(id)
-        case "reveal": if let entry = d.entry { reveal(entry) }
+        case "cancel":
+            downloads[id]?.cancelled = true
+            cancel(id)
+        case "reveal":
+            remove(id)
+            if let entry = d.entry { reveal(entry) }
         case "dismiss", "discard": remove(id)
         case "save":
             guard let path = d.path else { return }
@@ -468,8 +516,8 @@ struct WebButton: Equatable {
                 try FileManager.default.moveItem(atPath: path, toPath: dest)
                 try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent)
                 downloads[id]?.path = nil
-                set(id, "Saved \((dest as NSString).lastPathComponent) to \(abbreviatingHome(folder))",
-                    buttons: [WebButton(id: "dismiss", label: "Done")])
+                remove(id)
+                tell("Saved \((dest as NSString).lastPathComponent) to \(abbreviatingHome(folder))")
             } catch {
                 set(id, "Could not save \(d.name)", detail: error.localizedDescription,
                     buttons: [WebButton(id: "discard", label: "Discard"), WebButton(id: "save", label: "Try Again")])
@@ -547,6 +595,8 @@ enum WebCookieJar {
 ///   expect-ask          a row asks whether to download (within 20 seconds)
 ///   expect-row TEXT     a row says TEXT (within 60 seconds)
 ///   press BUTTON        the newest row with that button pressed (download, save, open:..., dismiss ...)
+///   expect-said TEXT    the status line said TEXT after a row's action (within 60 seconds)
+///   expect-rows N       N rows under the page (within 20 seconds)
 ///   expect-url TEXT     the page's address has TEXT in it
 ///   snap FILE           the window drawn to a PNG
 ///   quit
@@ -611,6 +661,8 @@ enum WebCookieJar {
         case "expect-ask": return until(step, seconds: 20) { downloads.asking }
         case "expect-row": return until(step, seconds: 60) { downloads.rows.contains { $0.text.contains(rest) } }
         case "expect-url": return until(step, seconds: 20) { host.currentURL.contains(rest) }
+        case "expect-said": return until(step, seconds: 60) { downloads.said.contains { $0.contains(rest) } }
+        case "expect-rows": return until(step, seconds: 20) { downloads.rows.count == Int(rest) ?? -1 }
         case "press":
             guard let row = downloads.rows.last(where: { $0.buttons.contains { $0.id == rest } }) else {
                 return failed(step, "no row has that button")

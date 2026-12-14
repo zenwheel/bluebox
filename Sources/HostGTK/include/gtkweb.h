@@ -8,10 +8,14 @@
  *
  * Windows share one WebKitNetworkSession with its data in data_dir (the
  * cookies in an SQLite file there, so signing in lasts from run to run) and
- * its cache in cache_dir.  A window has back, forward and reload, an
- * address field, the sites' menu, the page, the downloads' rows and a
- * status line.  TLS errors fail the load (WebKit's own policy); the status
- * line says why, and nothing bypasses them.
+ * its cache in cache_dir.  A window has back, forward and reload, the
+ * page's host (the whole address on hover; Ctrl+L asks for another), the
+ * sites' menu, the page, the downloads' rows (a button "dismiss" is drawn
+ * as an ×) and a status line.  TLS errors fail the load (WebKit's own
+ * policy) and the status line says why; the one exception is a server
+ * that left out its intermediate certificate, which is fetched from the
+ * address its certificate gives and the whole chain verified against the
+ * system's trust store (gtkweb.c says how), as browsers do.
  *
  * Everything runs on GTK's main loop (the main thread), except bbweb_after,
  * which any thread may call.  Elsewhere than Linux it is empty: bbweb_init
@@ -35,7 +39,7 @@ enum {
     BBWEB_FINISHED,     /* dl: all its bytes written */
     BBWEB_FAILED,       /* dl, a: why */
     BBWEB_BUTTON,       /* win, a: a row's id, b: its button's */
-    BBWEB_ADDRESS,      /* win, a: what was typed in the address field */
+    BBWEB_ADDRESS,      /* win, a: an address to go to (typed in Ctrl+L's Go to Address, or a site) */
     BBWEB_CLOSED,       /* win: closed */
     BBWEB_TIMER,        /* value: bbweb_after's token */
 };
