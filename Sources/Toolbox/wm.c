@@ -308,11 +308,19 @@ static struct {
     bool taken;    /* FindWindow reported it; the Track/Drag/Grow call completes it */
 } pending;
 
+/* Where the last action's click is (global), and how often a program has
+ * asked FindWindow there again (take_action) or whether the button is
+ * still down (wm_action_held) since it was posted. */
+BB_HOST static uint32_t action_where;
+BB_HOST static int action_finds, action_asks;
+
 void ev_post_click_at(int x, int y);
 
 void machine_window_action(uint32_t id, int action, int a, int b, int x, int y)
 {
     pthread_mutex_lock(&action_lock);
+    action_where = (uint32_t)make_pt((int16_t)y, (int16_t)x);
+    action_finds = action_asks = 0;
     pending.w = id;
     pending.action = action;
     pending.a = a;
@@ -325,12 +333,19 @@ void machine_window_action(uint32_t id, int action, int a, int b, int x, int y)
     ev_post_click_at(x, y);
 }
 
-/* If a host action is pending for FindWindow, its part (else 0). */
-static int16_t take_action(gaddr wpp)
+/* If a host action is pending for FindWindow, its part (else 0).  Asked
+ * again at its click before the action is completed, the same part: a
+ * program may call FindWindow more than once for a click (BBEdit Lite 4.6
+ * three times, the last deciding), and the click is in the content of a
+ * window the host frames. */
+static int16_t take_action(gaddr wpp, uint32_t p)
 {
     pthread_mutex_lock(&action_lock);
     int16_t part = 0;
-    if (pending.waiting) {
+    bool again = !pending.waiting && pending.taken && p == action_where && action_finds < 8;
+    if (again)
+        action_finds++;
+    if (pending.waiting || again) {
         pending.waiting = false;
         pending.taken = true;
         wr32(wpp, pending.w);
@@ -363,6 +378,22 @@ static int32_t action_hit(gaddr w)
         hit = pending.action == MACHINE_ACTION_CLOSE ? wInGoAway : pending.action == MACHINE_ACTION_MOVE ? wInDrag : 0;
     pthread_mutex_unlock(&action_lock);
     return hit;
+}
+
+/* A host move or resize FindWindow took and the Drag or Grow call has not
+ * yet completed: the click posted for it stands for a press held there, as
+ * a person's drag is, so a program that asks WaitMouseUp or StillDown
+ * before dragging drags (BBEdit Lite 4.6: a mere click selects); a few
+ * times only, for one that never does. */
+bool wm_action_held(void)
+{
+    pthread_mutex_lock(&action_lock);
+    bool held = pending.taken && (pending.action == MACHINE_ACTION_MOVE || pending.action == MACHINE_ACTION_RESIZE) &&
+                action_asks < 4;
+    if (held)
+        action_asks++;
+    pthread_mutex_unlock(&action_lock);
+    return held;
 }
 
 /* The pending action for this window and kind, consumed; false if none. */
@@ -2306,7 +2337,7 @@ int16_t tb_FindWindow(uint32_t p, gaddr wpp)
 {
     wr32(wpp, 0);
     idle_wrote(wpp, 4); /* written again below: the answer is in place when idle.c looks */
-    int16_t action_part = take_action(wpp);
+    int16_t action_part = take_action(wpp, p);
     if (action_part)
         return action_part;
     if (pt_v(p) < (int16_t)rd16(LM_MBarHeight) && pt_v(p) >= 0)
@@ -2589,9 +2620,31 @@ gaddr wm_desk_window(void) { return desk_window; }
 /* Exposed so other managers can repaint after drawing over windows. */
 void wm_repaint_all(void) { repaint_all(); }
 
-/* At the next event: the frames the host stopped drawing, drawn here. */
+/* A window the program drags itself, as the floating-window libraries
+ * did to keep palettes in front (Apple's DragReferencedWindow, PowerPlant's
+ * DragDeskWindow): DragGrayRgn with a copy of its structure region, from a
+ * point in it, then MoveWindow by what that returns (BBEdit Lite 4.6's
+ * documents).  It is a window drag as DragWindow's is: live, so a rootless
+ * host shows the window moving, or moves it itself (the GTK host on
+ * Wayland, where only the compositor can, and the window would otherwise
+ * stay where it was), and a move from the host's desktop is taken without
+ * tracking.  Its end waits for the program's MoveWindow of it, or its next
+ * event call (wm_host_requests).  Not saved: it never outlasts an event call. */
+BB_HOST static gaddr own_drag_w;
+
+static void own_drag_end(void)
+{
+    own_drag_w = 0;
+    display_window_drag_done();
+    wmhold_settle();
+}
+
+/* At the next event: a drag of its own the program moved nothing after,
+ * ended; the frames the host stopped drawing, drawn here. */
 void wm_host_requests(void)
 {
+    if (own_drag_w) /* not moved after all */
+        own_drag_end();
     if (!drop_frames_asked)
         return;
     drop_frames_asked = false;
@@ -2686,6 +2739,10 @@ void tb_MoveWindow(gaddr w, int16_t h, int16_t v, int8_t front)
      * pixels, its pending update moves too, and only what that leaves
      * uncovered (where it was, and the parts of it that were hidden) is
      * repainted. Programs need not redraw a window that only moved. */
+    /* The move a drag of its own asked for (DragGrayRgn), ended after it. */
+    bool own = w == own_drag_w;
+    if (own)
+        own_drag_w = 0;
     hrgn old, shown, now;
     hrgn_init(&old);
     hrgn_init(&shown);
@@ -2728,6 +2785,10 @@ void tb_MoveWindow(gaddr w, int16_t h, int16_t v, int8_t front)
     hrgn_free(&shown);
     hrgn_free(&now);
     carbonwg_moved(w, dh, dv); /* a window group that moves together */
+    if (own) {
+        wmhold_moved(dh, dv);
+        own_drag_end();
+    }
 }
 
 void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)
@@ -2860,20 +2921,29 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, gaddr slop, i
         }
         uint32_t g = ev_mouse_global();
         int mh = pt_h(g) - oh, mv = pt_v(g) - ov;
+        /* A live drag is shown pinned in the limit rectangle where the
+         * outline would wait or go away (a mouse let go outside the slop
+         * still moves nothing): the host has to see the drag to move its
+         * window, and on Wayland, where the pointer's Mac place is from the
+         * window it is in, a window near the Mac screen's edge is soon
+         * dragged past it (BBEdit Lite 4.6's, to the left). */
+        bool beyond = mh < lim.left || mh >= lim.right || mv < lim.top || mv >= lim.bottom;
         if (slop) {
             outside = mh < sl.left || mh >= sl.right || mv < sl.top || mv >= sl.bottom;
-            if (outside) {
+            if (outside && !live) {
                 if (shown)
                     qd_fill_region(wmgr_port(), &moved, pat, patXor);
                 shown = false;
                 ev_wait_tick();
                 continue;
             }
-            mh = mh < lim.left ? lim.left : mh >= lim.right ? lim.right - 1 : mh;
-            mv = mv < lim.top ? lim.top : mv >= lim.bottom ? lim.bottom - 1 : mv;
-        } else if (mh < lim.left || mh >= lim.right || mv < lim.top || mv >= lim.bottom) {
+        } else if (beyond && !live) {
             ev_wait_tick();
             continue;
+        }
+        if (beyond) {
+            mh = mh < lim.left ? lim.left : mh >= lim.right ? lim.right - 1 : mh;
+            mv = mv < lim.top ? lim.top : mv >= lim.bottom ? lim.bottom - 1 : mv;
         }
         int ndh = mh - pt_h(startp), ndv = mv - pt_v(startp);
         if (axis == 1)
@@ -2910,13 +2980,53 @@ static int32_t drag_track(gaddr rgn, uint32_t startp, gaddr limit, gaddr slop, i
     return (int32_t)make_pt((int16_t)dv, (int16_t)dh);
 }
 
+/* The frontmost window the point is in, when the region (in the port
+ * whose (0, 0) is (oh, ov) on the screen) is its structure's shape. */
+static gaddr own_dragged_window(gaddr rgn, uint32_t startp, int oh, int ov)
+{
+    if (!rgn || !rd32(rgn))
+        return 0;
+    qrect r = rgn_bbox(rgn);
+    int h = pt_h(startp) + oh, v = pt_v(startp) + ov;
+    for (gaddr w = wlist(); w; w = WindowRecord_nextWindow(w)) {
+        if (!wvisible(w))
+            continue;
+        qrect s = rgn_bbox(WindowRecord_strucRgn(w));
+        if (h < s.left || h >= s.right || v < s.top || v >= s.bottom)
+            continue;
+        bool same = r.left + oh == s.left && r.top + ov == s.top && r.right + oh == s.right &&
+                    r.bottom + ov == s.bottom;
+        return same ? w : 0;
+    }
+    return 0;
+}
+
 /* DragGrayRgn: the region, the point and the rectangles in the current
  * port's coordinates, as a program's window gives them (Jigsaw Puzzle's
  * pieces, DragControl's); the mouse and the outline are the screen's. */
 int32_t tb_DragGrayRgn(gaddr rgn, uint32_t startp, gaddr limit, gaddr slop, int16_t axis, gaddr proc)
 {
     pixdst d = qd_port_pixels(qd_port());
-    return drag_track(rgn, startp, limit, slop, axis, proc, 0, -d.bounds.left, -d.bounds.top);
+    int oh = -d.bounds.left, ov = -d.bounds.top;
+    gaddr w = display_live_window_drag() ? own_dragged_window(rgn, startp, oh, ov) : 0;
+    if (!w)
+        return drag_track(rgn, startp, limit, slop, axis, proc, 0, oh, ov);
+    if (own_drag_w)
+        own_drag_end();
+    wmhold_drag_begin(w);
+    int nx, ny;
+    int32_t moved;
+    if (complete_action(w, MACHINE_ACTION_MOVE, &nx, &ny)) {
+        /* The host moved its window already: as far, without tracking. */
+        qrect c = global_content(w);
+        moved = (int32_t)make_pt((int16_t)(ny - c.top), (int16_t)(nx - c.left));
+    } else {
+        moved = drag_track(rgn, startp, limit, slop, axis, proc, w, oh, ov);
+    }
+    own_drag_w = w;
+    if (moved == 0 || moved == (int32_t)0x80008000u)
+        own_drag_end(); /* nowhere: the program won't move it */
+    return moved;
 }
 
 void tb_DragWindow(gaddr wp, uint32_t p, gaddr rp)

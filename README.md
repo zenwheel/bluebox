@@ -150,7 +150,8 @@ sh ~/bluebox/scripts/linux/linux.sh run run /scratch/TeachText --headless --resu
 With a display (`DISPLAY` or `WAYLAND_DISPLAY`) `bluebox run` shows the
 program in GTK 4 as on macOS: rootless by default, each of the program's
 windows a window of the desktop's, under a menu bar of the program's
-menus (dragging a window's title bar moves it on the desktop), or the
+menus (dragging a window's title bar moves it on the desktop, with the
+classic `bw` and `platinum` frames too, on Wayland as on X11), or the
 classic screen in a window with `--screen-window` or `bluebox set <app>
 display screen` (the Finder's default; `display rootless` keeps a program
 rootless even when it wants the whole screen, and `display whole` opens it
@@ -934,7 +935,9 @@ whole screen for the first time gets `screen 1024x768` from its next run
 
 Rootless, a window dragged by its title bar (a program's or a desk
 accessory's, such as the Calculator or Key Caps over a document) moves with
-the pointer, and the windows behind it show their own contents where it
+the pointer, also in a program that drags its windows itself to keep its
+palettes in front (BBEdit Lite 4.6, PowerPlant's and the floating-window
+libraries' programs), and the windows behind it show their own contents where it
 was, during the drag and after the drop until their programs have drawn
 them again. With the whole screen in a window the drag shows the Mac's gray
 outline, and the screen changes at the drop only once what the move

@@ -1600,6 +1600,7 @@ bool gestalt_exists(uint32_t selector);
 void gestalt_delete(uint32_t selector);
 void wm_hide_menu_bar(bool hide);
 void wm_host_requests(void); /* what the host asked of the Window Manager, at an event */
+bool wm_action_held(void);    /* a host move or resize's click, held for StillDown and WaitMouseUp */
 void wm_modal_closed(void); /* a host alert or panel closed: the front window active again */
 bool wm_is_collapsed(gaddr w);
 bool wm_set_collapsed(gaddr w, bool on); /* false when the window can't collapse */

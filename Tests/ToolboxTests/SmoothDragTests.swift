@@ -76,6 +76,16 @@ extension BlueBox {
         /// Drag w from (h, v) by (dh, dv) in its tracking, with a look
         /// midway.
         func drag(_ w: UInt32, from h: Int, _ v: Int, by dh: Int, _ dv: Int, look: @escaping () -> Void) {
+            track(from: h, v, by: dh, dv, look: look) {
+                tb_DragWindow(w, UInt32(v) << 16 | UInt32(h), rect(20, 0, 700, 1000))
+            }
+        }
+
+        /// The mouse pressed at (h, v), moved by (dh, dv) and let go, around
+        /// the tracking call, with a look midway.
+        @discardableResult
+        func track<T>(from h: Int, _ v: Int, by dh: Int, _ dv: Int, look: @escaping () -> Void,
+                      _ tracking: () -> T) -> T {
             dragLook = look
             machine_set_savepoint_handler({ _, _ in dragLook() }, nil)
             defer {
@@ -91,7 +101,107 @@ extension BlueBox {
             machine_script_add(t0 + 100_000, 1, Int32(h + dh), Int32(v + dv), -1)
             machine_script_add(t0 + 200_000, 11, Int32(MACHINE_SAVEPOINT_SAVE), 0, 0)
             machine_script_add(t0 + 300_000, 1, Int32(h + dh), Int32(v + dv), 0)
-            tb_DragWindow(w, UInt32(v) << 16 | UInt32(h), rect(20, 0, 700, 1000))
+            return tracking()
+        }
+
+        /// The host's list's entry for window w: its bounds and how far a
+        /// live drag has it.
+        func listed(_ w: UInt32) -> machine_window? {
+            var list = [machine_window](repeating: machine_window(), count: 64)
+            let n = Int(machine_windows(&list, 64))
+            return list[0..<n].first { $0.id == w }
+        }
+
+        /// A program that drags its window itself, as the floating-window
+        /// libraries did (DragGrayRgn with a copy of its structure region in
+        /// the Window Manager's port, then MoveWindow by what it returns:
+        /// BBEdit Lite 4.6's documents), drags it live as DragWindow does:
+        /// the host is told how far (so the GTK host on Wayland can have the
+        /// compositor move it) and no gray outline is drawn, until the
+        /// program's MoveWindow.  A move from the host's desktop is taken
+        /// without tracking (its click held down, and in the title bar for
+        /// FindWindow, until then, for a program that asks more than once);
+        /// any other region is still an outline.
+        @Test func aWindowsOwnDragIsLive() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_live_window_drag(true)
+            defer {
+                machine_set_live_window_drag(false)
+                present_hold_end()
+            }
+            let (back, front) = twoWindows()
+            let f0 = bbox(WindowRecord_strucRgn(front))
+            let saved = tb_NewPtr(4, false, true), wmgr = tb_NewPtr(4, false, true)
+            tb_GetPort(saved)
+            tb_GetWMgrPort(wmgr)
+            tb_SetPort(rd32(wmgr))
+            let rgn = tb_NewRgn()
+            tb_CopyRgn(WindowRecord_strucRgn(front), rgn)
+            display_trap_done()
+            // Where an outline moved by 150, 150 would be drawn: its left edge.
+            let edge = (0..<4).map { (f0[1] + 150, f0[0] + 160 + $0) }
+            let before = edge.map { screen($0.0, $0.1) }
+            var during: (h: Int, v: Int, edge: [[UInt8]]) = (0, 0, [])
+            let moved = track(from: f0[1] + 100, f0[0] + 8, by: 150, 150, look: {
+                let m = self.listed(front)
+                during = (Int(m?.drag_h ?? 0), Int(m?.drag_v ?? 0), edge.map { self.screen($0.0, $0.1) })
+            }) {
+                tb_DragGrayRgn(rgn, UInt32(f0[0] + 8) << 16 | UInt32(f0[1] + 100), rect(20, 0, 700, 1000),
+                               rect(20, 0, 700, 1000), 0, 0)
+            }
+            #expect(moved == 150 << 16 | 150)
+            #expect(during.h == 150 && during.v == 150)
+            #expect(during.edge == before) // no outline
+            #expect(listed(front)?.drag_h == 150) // shown there until the program moves it
+            let c0 = bbox(WindowRecord_contRgn(front))
+            tb_MoveWindow(front, Int16(c0[1] + 150), Int16(c0[0] + 150), 0)
+            display_trap_done()
+            let m = listed(front)
+            #expect(m?.drag_h == 0 && m?.drag_v == 0)
+            #expect(m.map { [Int($0.top), Int($0.left)] } == [f0[0] + 150, f0[1] + 150])
+            hostLooks()
+
+            // Moved from the host's desktop: FindWindow says inDrag, and the
+            // program's DragGrayRgn says how far without tracking.
+            let c1 = bbox(WindowRecord_contRgn(front))
+            tb_CopyRgn(WindowRecord_strucRgn(front), rgn)
+            machine_window_action(front, Int32(MACHINE_ACTION_MOVE), Int32(c1[1] - 30), Int32(c1[0] - 20),
+                                  Int32(c1[1] + 2), Int32(c1[0] + 2))
+            let wp = tb_NewPtr(4, false, true)
+            let pt = UInt32(c1[0] + 2) << 16 | UInt32(c1[1] + 2)
+            #expect(tb_FindWindow(pt, wp) == 4) // inDrag
+            #expect(tb_FindWindow(pt, wp) == 4) // asked again for the click (BBEdit), though in the content
+            #expect(tb_WaitMouseUp() != 0) // the click held, as a drag's press (BBEdit asks)
+            let asked = tb_DragGrayRgn(rgn, pt, rect(20, 0, 700, 1000), rect(20, 0, 700, 1000), 0, 0)
+            #expect(asked == Int32(bitPattern: UInt32(UInt16(bitPattern: -20)) << 16 | UInt32(UInt16(bitPattern: -30))))
+            #expect(tb_StillDown() == 0) // taken: up again
+            #expect(tb_FindWindow(pt, wp) == 3) // and the content is the content
+            tb_MoveWindow(front, Int16(c1[1] - 30), Int16(c1[0] - 20), 0)
+            #expect(bbox(WindowRecord_contRgn(front)) == [c1[0] - 20, c1[1] - 30, c1[2] - 20, c1[3] - 30])
+            tb_FlushEvents(-1, 0)
+            hostLooks()
+
+            // Any other region: the gray outline, and the host told nothing.
+            let f2 = bbox(WindowRecord_strucRgn(front))
+            tb_RectRgn(rgn, rect(f2[0], f2[1], f2[0] + 50, f2[1] + 60))
+            display_trap_done()
+            let edge2 = (0..<4).map { (f2[1] + 150, f2[0] + 10 + 150 + $0) }
+            let before2 = edge2.map { screen($0.0, $0.1) }
+            during = (0, 0, [])
+            track(from: f2[1] + 10, f2[0] + 8, by: 150, 150, look: {
+                let m = self.listed(front)
+                during = (Int(m?.drag_h ?? 0), Int(m?.drag_v ?? 0), edge2.map { self.screen($0.0, $0.1) })
+            }) {
+                tb_DragGrayRgn(rgn, UInt32(f2[0] + 8) << 16 | UInt32(f2[1] + 10), rect(20, 0, 700, 1000),
+                               rect(20, 0, 700, 1000), 0, 0)
+            }
+            #expect(during.h == 0 && during.v == 0)
+            #expect(during.edge != before2) // the outline
+            tb_DisposeRgn(rgn)
+            tb_SetPort(rd32(saved))
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
         }
 
         /// Rootless windows: while the front window is dragged, the window
@@ -178,6 +288,48 @@ extension BlueBox {
             tb_FlushEvents(-1, 0)
             #expect(bbox(WindowRecord_contRgn(back)) == [c0[0] + 20, c0[1] + 30, c0[2] + 20, c0[3] + 30])
             #expect(tb_FrontWindow() == back)
+            tb_DisposeWindow(front)
+            tb_DisposeWindow(back)
+        }
+
+        /// A live drag past the limit rectangle is shown pinned at its edge
+        /// (the outline would wait there), and one out of DragGrayRgn's slop
+        /// too, though let go there it moves nothing: the host still sees
+        /// the drag to move its window (the GTK host on Wayland, where a
+        /// window near the Mac screen's edge is soon dragged past it).
+        @Test func aLiveDragPastTheLimitIsShownAtItsEdge() {
+            launchTestApp()
+            _ = initToolbox()
+            machine_set_live_window_drag(true)
+            defer {
+                machine_set_live_window_drag(false)
+                present_hold_end()
+            }
+            let (back, front) = twoWindows()
+            let f0 = bbox(WindowRecord_strucRgn(front))
+            let h = f0[1] + 100, v = f0[0] + 8
+            var seen: Int16 = 0
+            drag(front, from: h, v, by: -2000, 0) { seen = self.listed(front)?.drag_h ?? 0 }
+            #expect(Int(seen) == -h) // at the limit's left, 0
+            #expect(bbox(WindowRecord_strucRgn(front))[1] == f0[1] - h)
+            hostLooks()
+            let f1 = bbox(WindowRecord_strucRgn(front))
+            let wmgr = tb_NewPtr(4, false, true)
+            tb_GetWMgrPort(wmgr)
+            tb_SetPort(rd32(wmgr))
+            let rgn = tb_NewRgn()
+            tb_CopyRgn(WindowRecord_strucRgn(front), rgn)
+            seen = 0
+            let moved = track(from: f1[1] + 100, f1[0] + 8, by: 0, 2000, look: {
+                seen = self.listed(front)?.drag_v ?? 0
+            }) {
+                tb_DragGrayRgn(rgn, UInt32(f1[0] + 8) << 16 | UInt32(f1[1] + 100), rect(20, 0, 700, 1000),
+                               rect(20, 0, 700, 1000), 0, 0)
+            }
+            #expect(Int(seen) == 699 - (f1[0] + 8))
+            #expect(moved == Int32(bitPattern: 0x8000_8000))
+            #expect(listed(front)?.drag_v == 0) // nowhere: done
+            tb_DisposeRgn(rgn)
             tb_DisposeWindow(front)
             tb_DisposeWindow(back)
         }

@@ -1794,13 +1794,13 @@ int8_t tb_StillDown(void)
 {
     pace_poll(PACE_INPUT);
     /* True if the button is down and no new mouse event is waiting. */
-    return ev_still_down();
+    return ev_still_down() || wm_action_held();
 }
 
 int8_t tb_WaitMouseUp(void)
 {
     pace_poll(PACE_INPUT);
-    bool d = ev_still_down();
+    bool d = ev_still_down() || wm_action_held();
     if (!d) {
         pthread_mutex_lock(&lock);
         for (int i = qhead; i != qtail; i = (i + 1) % QSIZE)

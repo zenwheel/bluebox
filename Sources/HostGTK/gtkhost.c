@@ -3324,6 +3324,8 @@ static void begin_host_move(mac_view *v)
     v->movable = true; /* where the desktop puts it is asked of the program */
     host.release_pending = v->id;
     host.release_ticks = 0;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "gtkhost: window %u dragged by the program: the desktop moves it\n", v->id);
     gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), pointer, 1, host.press_sx, host.press_sy, host.event_time);
 }
 
