@@ -1324,11 +1324,12 @@ void machine_set_realtime(bool on);
  * or covered).  Behind, the machine uses at most half the host's time;
  * unseen, a tenth: the clock goes on, a program drawing fewer frames. */
 void machine_set_host_visibility(int level);
-/* Timing: accurate gives a 68000 a compact Mac's speed (its cycles counted
- * at 7.8336 MHz, QuickDraw's drawing charged as ROM QuickDraw's took, and
- * with the wall clock no faster than that), for programs that time
- * themselves by it; fast (the default) runs it at the host's speed.  Other
- * processors have no cycle model and are the same either way.  Before boot. */
+/* Timing: accurate gives the 68k processor a compact Mac's speed, whatever
+ * its model (a 68000's cycles counted at 7.8336 MHz, QuickDraw's drawing
+ * charged as ROM QuickDraw's took, and with the wall clock no faster than
+ * that), for programs that time themselves by it or wait for nothing; fast
+ * (the default) runs it at the host's speed.  PowerPC code has no cycle
+ * model and is the same either way.  Before boot. */
 void machine_set_accurate_timing(bool on);
 bool machine_accurate_timing(void);
 /* With the wall clock (a host attached or real time), a program waiting

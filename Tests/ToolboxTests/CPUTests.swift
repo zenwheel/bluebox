@@ -184,5 +184,42 @@ extension BlueBox {
             #expect(spent == [308, 8, 70, 10], "cycles \(spent)")
             #expect(c.timed == c.icount)
         }
+
+        /// Accurate timing is a compact Mac's speed whatever the processor:
+        /// a 68040 (the default, where a user's `timing accurate` left
+        /// Pararena 1.3 at the host's speed) or a 68030 counts the cycles
+        /// a 68000 would take for the same code, on the interpreter (the
+        /// JIT keeps none); without it they count none.
+        @Test func laterProcessorsTakeA68000sTimeWhenTimed() {
+            bootMachine()
+            let at: UInt32 = 0x5000_0000
+            // MOVEQ #9,D0; loop: MOVE.L D1,(A0)+; DBRA D0,loop; ADD.L D1,D0; MULU.W D1,D0; BRA *
+            // (not CLR, whose read before the write is the 68000's alone)
+            let code: [UInt16] = [0x7009, 0x20C1, 0x51C8, 0xFFFC, 0xD081, 0xC0C1, 0x60FE]
+            for (i, w) in code.enumerated() { wr16(at + UInt32(i * 2), w) }
+            let jit = cpu_jit_enabled
+            defer { cpu_jit_enabled = jit }
+            cpu_jit_enabled = cpu_jit_available()
+            for model: Int32 in [68000, 68030, 68040] {
+                for timed in [true, false] where model != 68000 || timed {
+                    var c = cpu68k()
+                    cpu_init(&c)
+                    cpu_set_model(&c, model, model == 68000 ? 0 : 68881)
+                    cpu_set_cycles_counted(&c, timed)
+                    defer { cpu_set_cycles_counted(&c, false) }
+                    c.pc = at
+                    c.a.0 = at + 0x100
+                    _ = cpu_run(&c, 24)
+                    if timed {
+                        // MOVEQ 4; ten MOVE.L D1,(A0)+ at 12; nine DBRA taken at 10, the last 14; 8, 70, 10
+                        #expect(c.cycles == 228 + 8 + 70 + 10, "\(model): cycles \(c.cycles)")
+                        #expect(c.timed == c.icount, "\(model): \(c.timed) of \(c.icount) timed")
+                    } else {
+                        #expect(c.timed == 0, "\(model): \(c.timed) timed")
+                    }
+                    cpu_set_model(&c, 68040, 68040) // (let the one instruction cache go)
+                }
+            }
+        }
     }
 }

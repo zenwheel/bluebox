@@ -2877,6 +2877,14 @@ void cpu68k_step_strict(cpu68k *c)
     uint16_t op = fetch16(c);
     c->op = op;
     execute(c, op);
+    /* A later processor with accurate timing takes a 68000's time for
+     * what it runs (its own instructions costed as the nearest 68000
+     * one, or by their bus cycles alone): a compact Mac's speed is what
+     * the setting promises, whatever the instruction set. */
+    if (cpu_cycles_counted) {
+        c->cycles += internal_cycles_68000(c, op);
+        c->timed++;
+    }
 }
 #else
 void cpu_init(cpu68k *c)
@@ -2890,6 +2898,14 @@ void cpu_init(cpu68k *c)
     c->fpu = 68881;
 }
 
+/* Cycles counted (accurate timing) or not: counted, every model runs on
+ * the strict interpreter, which counts them. */
+void cpu_set_cycles_counted(cpu68k *c, bool on)
+{
+    cpu_cycles_counted = on;
+    c->strict = on || c->model == 68000 || c->model == 68020 || c->model == 68030;
+}
+
 /* One cache: one CPU at a time has a model with one. */
 static struct cpu_icache the_icache;
 
@@ -2898,7 +2914,7 @@ void cpu_set_model(cpu68k *c, int model, int fpu)
     c->model = model;
     c->fpu = model == 68000 ? 0 : fpu;
     c->icache = NULL;
-    c->strict = model == 68000 || model == 68020 || model == 68030;
+    c->strict = cpu_cycles_counted || model == 68000 || model == 68020 || model == 68030;
     c->odd_mask = model == 68000;
     if (model == 68020 || model == 68030) {
         memset(&the_icache, 0, sizeof the_icache);
@@ -3007,17 +3023,19 @@ void cpu_execute_at(cpu68k *c, uint32_t pc)
     step(c);
 }
 
-/* Whether the JIT may run the processor as it stands: a 68000 unless its
- * cycles are counted (accurate timing, which the JIT doesn't keep); a
- * 68020 or 68030 with its cache on when the cache holds nothing memory
- * doesn't (then it is emptied, which changes nothing the program can
- * see), and not frozen.  A cache holding code the program has written
+/* Whether the JIT may run the processor as it stands: not while its
+ * cycles are counted (accurate timing, which the JIT doesn't keep); else
+ * a 68000, or a 68020 or 68030 with its cache on when the cache holds
+ * nothing memory doesn't (then it is emptied, which changes nothing the
+ * program can see), and not frozen.  A cache holding code the program has written
  * over since is the interpreter's until it is flushed or that code is
  * fetched again. */
 static bool jit_may_run(cpu68k *c)
 {
+    if (cpu_cycles_counted)
+        return false;
     if (c->model == 68000)
-        return !cpu_cycles_counted;
+        return true;
     if (ic_on(c)) {
         if ((c->cacr & CACR_FI) || !icache_coherent(c))
             return false;

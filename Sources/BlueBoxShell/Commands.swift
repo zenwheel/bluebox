@@ -662,13 +662,15 @@ func usageText(linux: Bool = linuxBuild) -> String {
     \(camera)\
           --fpu F    floating point: none, 68881, 68882 or 68040 (default: the machine's, else the
                      68040's own, a 68882 with a 68030, none with a 68020 or 68000)
-          --timing T  fast (the default) or accurate: a 68000 at a compact Mac's speed, its
-                     clock cycles counted at 7.8336 MHz and QuickDraw's drawing taking ROM
-                     QuickDraw's time (and in a window no faster than that), for games that
-                     time themselves by it (Down Hill Racer and Glypha 3.0 get it unless a
-                     timing is chosen); fast runs a 68000 at this Mac's speed, still a 68000
-                     (24-bit, odd-address errors, no 68020 instructions).  Other processors
-                     have no cycle model yet: accurate changes nothing for them
+          --timing T  fast (the default) or accurate: a compact Mac's speed, a 68000's clock
+                     cycles counted at 7.8336 MHz and QuickDraw's drawing taking ROM
+                     QuickDraw's time (and in a window no faster than that), whatever the 68k
+                     processor (a later one keeps its instructions but takes a 68000's time),
+                     for games that time themselves by it or wait for nothing (Down Hill
+                     Racer, Glypha 3.0 and Pararena 1.x get it unless a timing is chosen);
+                     fast runs a 68000 at this Mac's speed, still a 68000 (24-bit, odd-address
+                     errors, no 68020 instructions).  PowerPC code has no cycle model:
+                     accurate changes nothing for it
           --addressing B  24 or 32 (default: the machine's; else 24 for a 68k program whose SIZE
                      resource doesn't say it is 32-bit clean, as such a program had on a Mac in
                      24-bit mode; the address's top byte is then ignored)

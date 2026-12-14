@@ -32,7 +32,7 @@ struct AppSettings: Codable {
     var powerpc: String? /* g4 (with AltiVec) or g3, the PowerPC processor; unset: g4 */
     var fpu: Int? /* 0 (none), 68881, 68882 or 68040; unset: the processor's own */
     var addressing: Int? /* 24 or 32; unset: 24 for a program whose SIZE resource doesn't say 32-bit clean */
-    var timing: String? /* fast or accurate (a 68000 at a compact Mac's speed); unset: fast, or accurate for a program known to need it */
+    var timing: String? /* fast or accurate (a compact Mac's speed, on any 68k processor); unset: fast, or accurate for a program known to need it */
     var scale: Double? /* host points per Mac pixel */
     var appearance: String? /* bw, native, or a theme's name */
     var highlight: String? /* host (the host's selection colour) or #RRGGBB */

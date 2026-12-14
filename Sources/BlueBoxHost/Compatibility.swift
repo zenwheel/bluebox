@@ -337,8 +337,8 @@ let plusScreen = "draws on the Plus's 512×342 one-bit screen itself, rows of 64
 
 /// Programs that need accurate timing, by creator: they time themselves by
 /// a 68000's speed (Down Hill Racer divides by the ticks a frame takes) or
-/// have no other limit on it (Glypha 3.0's Fastest, its default speed,
-/// waits for nothing), and at the host's speed divided by zero or ran far
+/// have no other limit on it (Glypha 3.0's and Pararena 1.x's Fastest,
+/// their default speed, waits for nothing), and at the host's speed divided by zero or ran far
 /// too fast.  They get it unless their own settings or the run choose a
 /// timing (over the defaults' timing, as their machine is over the
 /// defaults' processor).
@@ -347,6 +347,9 @@ public let knownAccurateTiming: [ProgramKey: Known<String>] = [
                        why: "divides by the ticks a frame takes, zero at the host's speed"),
     0x7364_3039: Known("accurate", program: "Glypha 3.0 (1990)", /* sd09 */
                        why: "Fastest, its default speed, waits for nothing and ran far too fast"),
+    0x7364_3231: Known("accurate", program: "Pararena 1.x (1990-91)", /* sd21 */
+                       why: "Fastest, its default speed, waits for nothing: about 27 frames a second on a Plus, "
+                           + "60 or more at the host's speed"),
 ]
 
 /// Programs that need the screen they were written for, by creator and the

@@ -895,6 +895,24 @@ extension BlueBox {
             }
         }
 
+        /// The same on the default machine, a Quadra's 68040: accurate
+        /// timing is a compact Mac's speed whatever the processor, and
+        /// Pararena 1.3 given `timing accurate` there ran at the host's.
+        @Test func drawingTakesTheCompactMacsTimeOnAnyProcessor() {
+            machine_set_accurate_timing(true)
+            withMachine("quadra") {
+                launchTestApp()
+                #expect(g_cpu!.pointee.model == 68040)
+                _ = initToolbox()
+                let r = tb_NewPtr(8, false, true)
+                wr16(r, 10); wr16(r + 2, 10); wr16(r + 4, 74); wr16(r + 6, 74) // 64 by 64
+                let cycles = g_cpu!.pointee.cycles
+                tb_PaintRect(r)
+                #expect(g_cpu!.pointee.cycles - cycles == 4000 + 2 * 64 * 64)
+                tb_DisposePtr(r)
+            }
+        }
+
         /// A transfer on a 68000 takes ROM QuickDraw's time by the scan line:
         /// each row's setup and edge words, then two words a MOVE.L when the
         /// copy is aligned, each word through the shift and masks when not,

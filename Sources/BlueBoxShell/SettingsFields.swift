@@ -278,11 +278,11 @@ struct SettingsFormModel {
                              SettingChoice(label: "32-bit", value: "32"),
                          ]), get: { $0.addressing.map { String($0) } }, set: { $0.addressing = $1.flatMap { Int($0) } }),
             SettingField(id: "timing", label: "Accurate timing\(timingKnown)",
-                         help: "A 68000 at a compact Mac's speed: its clock cycles counted at 7.8336 MHz and QuickDraw's "
-                             + "drawing taking ROM QuickDraw's time, for games that time themselves by the Plus "
-                             + "(Down Hill Racer and Glypha 3.0 have it unless it is turned off). Off, a 68000 runs at "
-                             + "this Mac's speed, still a 68000. Other processors have no cycle model yet: it changes "
-                             + "nothing for them.",
+                         help: "A compact Mac's speed: a 68000's clock cycles counted at 7.8336 MHz and QuickDraw's "
+                             + "drawing taking ROM QuickDraw's time, on any 68k processor, for games that time themselves "
+                             + "by the Plus or wait for nothing (Down Hill Racer, Glypha 3.0 and Pararena 1.x have it "
+                             + "unless it is turned off). Off, a 68000 runs at this Mac's speed, still a 68000. PowerPC "
+                             + "code has no cycle model: it changes nothing for it.",
                          control: .toggle,
                          get: { ($0.timing ?? fallback.timing) == "accurate" ? "on" : nil },
                          set: { s, v in

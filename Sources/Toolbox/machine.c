@@ -1548,7 +1548,10 @@ static void throttle(void)
     throttle_period = 0;
 }
 
-/* With accurate timing a 68000 (PLAN M22) keeps a compact Mac's time: its
+/* With accurate timing the 68k processor (PLAN M22) keeps a compact Mac's
+ * time, a 68000's whatever model it is (a later one's instructions costed
+ * as the nearest 68000 one's: the setting is a compact Mac's speed, and a
+ * program run on the default 68040 with it ran at the host's): its
  * clocks at 7.8336 MHz, with about a quarter of the bus going to the
  * screen and the sound, as on a Plus or an SE, so it ran as a 6 MHz 68000
  * would.  Early games timed themselves by it (Down Hill Racer divides by
@@ -1561,7 +1564,7 @@ static void throttle(void)
 static bool accurate_timing;
 void machine_set_accurate_timing(bool on) { accurate_timing = on; }
 bool machine_accurate_timing(void) { return accurate_timing; }
-static bool timed_68000(void) { return accurate_timing && cpu.model == 68000 && !g_ppc_mode; }
+static bool timed_68k(void) { return accurate_timing && !g_ppc_mode; }
 enum {
     QD_CALL_CYCLES = 4000, /* a drawing call's setup in ROM QuickDraw, about 0.7 ms */
     QD_PIXEL_CYCLES = 2,   /* a 1-bit pixel moved: 16 to a word, shifted and masked */
@@ -1571,7 +1574,7 @@ static uint64_t cycles_ns(uint64_t cycles) { return (uint64_t)((unsigned __int12
 uint64_t machine_time_ns(void)
 {
     if (!events_host_attached() && !realtime) {
-        if (timed_68000())
+        if (timed_68k())
             return cycles_ns(cpu.cycles) + (cpu.icount - cpu.timed) * 100u + skipped_ns;
         return cpu.icount * 100u + skipped_ns;
     }
@@ -1635,7 +1638,7 @@ void machine_charge_drawing(uint64_t pixels, uint64_t cycles)
      * bits: a compact Mac spent most of a game's frame there (Glypha 3.0's
      * eleven blits a frame).  Counted in its cycles, the time is the same
      * headless and, paced by them, in a window. */
-    if (timed_68000()) {
+    if (timed_68k()) {
         cpu.cycles += cycles;
         return;
     }
@@ -1686,7 +1689,7 @@ void machine_clock_continue(uint64_t ns)
     if (machine_wall_clock()) {
         ticks_base_ns = machine_unpaused_ns(now_ns()) + skipped_ns - ns;
     } else {
-        uint64_t ran = timed_68000() ? cycles_ns(cpu.cycles) + (cpu.icount - cpu.timed) * 100u : cpu.icount * 100u;
+        uint64_t ran = timed_68k() ? cycles_ns(cpu.cycles) + (cpu.icount - cpu.timed) * 100u : cpu.icount * 100u;
         skipped_ns = ns > ran ? ns - ran : 0;
     }
 }
@@ -1725,14 +1728,14 @@ void machine_set_time(uint32_t secs)
     wr32(LM_Time, secs);
 }
 
-/* With the wall clock, a timed 68000 runs no faster than its clocks allow:
+/* With the wall clock, a timed 68k runs no faster than its clocks allow:
  * ahead of them it waits.  A program idle in the host meanwhile (or behind
  * by more than a few ticks) starts the count again rather than racing to
  * catch up. */
 static void pace_68000(void)
 {
     static uint64_t wall0, cycles0;
-    if (!timed_68000() || (!events_host_attached() && !realtime))
+    if (!timed_68k() || (!events_host_attached() && !realtime))
         return;
     uint64_t wall = now_ns() - wall0, run = cycles_ns(cpu.cycles - cycles0);
     if (!wall0 || run + 100000000u < wall || run > wall + 100000000u) {
@@ -1769,12 +1772,12 @@ static void realtime_from_here(void)
 
 run_status machine_run(uint64_t max)
 {
-    /* Ticks and the VBL tasks move on between slices: a timed 68000's
+    /* Ticks and the VBL tasks move on between slices: a timed 68k processor's
      * are shorter, its instructions taking ten times as long, so that a
      * program timing a loop by Ticks sees them change within a tick. */
-    const uint64_t slice = timed_68000() ? 2000 : 20000;
+    const uint64_t slice = timed_68k() ? 2000 : 20000;
     uint64_t done = 0;
-    cpu_cycles_counted = timed_68000();
+    cpu_set_cycles_counted(&cpu, timed_68k());
     screen_dirty_machine_thread();
     /* Ticks up to date before the first instruction: on the wall clock the
      * host's window took its time to open after the clock started, and a

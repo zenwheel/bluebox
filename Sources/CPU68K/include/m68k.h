@@ -93,9 +93,11 @@ void cpu_icache_flush(cpu68k *c, uint32_t addr, uint32_t len);
  * is filled so, from memory (which the store about to change it hasn't
  * yet), and true. */
 bool cpu_icache_recall(cpu68k *c, const uint32_t (*fetched)[2], int n, uint32_t lo, uint32_t hi);
-/* A 68000's cycles are counted (accurate timing, machine.c): the
- * interpreter runs it then, the JIT keeping no cycles. */
+/* A 68000's cycles are counted (accurate timing, machine.c), for any
+ * model: the strict interpreter runs it then, the JIT keeping no cycles.
+ * Set with cpu_set_cycles_counted. */
 extern bool cpu_cycles_counted;
+void cpu_set_cycles_counted(cpu68k *c, bool on);
 void cpu_halt(cpu68k *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 /* The 68k emulator of a PowerPC Mac took some of coprocessor 7's line-F

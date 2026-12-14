@@ -152,6 +152,12 @@ import Testing
         #expect(Set(chrystar.map { "\($0.option) \($0.value)" }) == ["depth 8", "screen 640x480"])
         #expect(knownRows(for: ProgramIdentity(creator: 0x4441_574B)).map { "\($0.option) \($0.value)" }
                 == ["machine plus"]) // Blind Watchmaker
+        // Pararena 1.x: accurate timing on whatever Mac the run is, its
+        // default speed waiting for nothing; Pararena 2 ('RenA') waits for
+        // the tick itself and gets nothing.
+        #expect(knownRows(for: ProgramIdentity(creator: 0x7364_3231, version: 0x0130)).map { "\($0.option) \($0.value)" }
+                == ["timing accurate"])
+        #expect(knownRows(for: ProgramIdentity(creator: 0x5265_6E41)).isEmpty)
         let toyBox = knownRows(for: ProgramIdentity(creator: 0x3F3F_3F3F, name: "ToyBox 1.01"))
         #expect(Set(toyBox.map { "\($0.option) \($0.value)" }) == ["depth 8", "screen 640x480"])
         #expect(knownRows(for: ProgramIdentity(creator: 0x3F3F_3F3F, name: "Other")).isEmpty)
