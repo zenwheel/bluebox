@@ -473,21 +473,40 @@ void machine_screen_rgba(int x, int y, int w, int h, uint8_t *out)
     pixdst d = { display_base, screen_row_bytes, { 0, 0, (int16_t)g_screen_height, (int16_t)g_screen_width },
                  screen_depth, qd_screen_ctab() };
     bool inside = x >= 0 && y >= 0 && x + w <= g_screen_width && y + h <= g_screen_height;
+    const uint8_t (*lut)[256] = video_output_lut();
+    /* At 8 and 16 bits the video output's table goes into the tables the
+     * rows are looked up in, not over the pixels after (the C loops, the
+     * reference, keep the second way). */
+    bool folded = inside && (screen_depth == 8 || screen_depth == 16) && qd_simd_level() != QD_SIMD_C;
+    uint32_t tab[256];
+    uint8_t t5[3][32];
+    if (folded && screen_depth == 8)
+        qd_index_rgba_table((const uint8_t(*)[3])clut, lut, tab);
+    if (folded && screen_depth == 16)
+        qd_x1555_tables(lut, t5);
     for (int r = 0; r < h; r++) {
         uint8_t *o = out + (size_t)r * (size_t)w * 4;
         int sy = y + r;
         /* The usual depths a row at a time (a host refreshes the whole
-         * screen when it changes). */
+         * screen when it changes), on the vector unit (qd_simd.c). */
         if (inside && screen_depth == 32) {
-            const uint8_t *p = gptr(display_base + (uint32_t)sy * screen_row_bytes + (uint32_t)x * 4);
-            for (int c = 0; c < w; c++, o += 4, p += 4)
-                o[0] = p[1], o[1] = p[2], o[2] = p[3], o[3] = 255;
+            qd_xrgb_to_rgba(gptr(display_base + (uint32_t)sy * screen_row_bytes + (uint32_t)x * 4), o, (size_t)w);
+            continue;
+        }
+        if (inside && screen_depth == 16) {
+            const uint8_t *p = gptr(display_base + (uint32_t)sy * screen_row_bytes + (uint32_t)x * 2);
+            if (folded)
+                qd_x1555_to_rgba(p, o, (size_t)w, (const uint8_t(*)[32])t5);
+            else
+                qd_x1555_to_rgba_c(p, o, (size_t)w);
             continue;
         }
         if (inside && screen_depth == 8) {
             const uint8_t *p = gptr(display_base + (uint32_t)sy * screen_row_bytes + (uint32_t)x);
-            for (int c = 0; c < w; c++, o += 4, p++)
-                o[0] = clut[*p][0], o[1] = clut[*p][1], o[2] = clut[*p][2], o[3] = 255;
+            if (folded)
+                qd_index_to_rgba(p, o, (size_t)w, tab);
+            else
+                qd_index_to_rgba_c(p, o, (size_t)w, (const uint8_t(*)[3])clut);
             continue;
         }
         for (int c = 0; c < w; c++, o += 4) {
@@ -517,8 +536,7 @@ void machine_screen_rgba(int x, int y, int w, int h, uint8_t *out)
             o[3] = 255;
         }
     }
-    const uint8_t (*lut)[256] = video_output_lut();
-    if (lut) {
+    if (lut && !folded) {
         uint8_t *o = out;
         for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++, o += 4)
             for (int k = 0; k < 3; k++)

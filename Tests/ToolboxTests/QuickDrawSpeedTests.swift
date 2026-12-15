@@ -102,16 +102,151 @@ extension BlueBox {
             return h
         }
 
+        /// Every vector form this processor has (NEON; SSE2, SSSE3, AVX2),
+        /// the C loops' own (QD_SIMD_C) first.
+        static let levels = (0..<Int32(QD_SIMD_COUNT)).filter { qd_simd_has($0) }
+
+        /// body with each form in turn, then the one chosen before.
+        func eachLevel(_ body: (String) -> Void) {
+            let was = qd_simd_level()
+            defer { _ = qd_simd_force(was) }
+            for l in Self.levels {
+                _ = qd_simd_force(l)
+                body(String(cString: qd_simd_name(l)))
+            }
+        }
+
         @Test func byteTablesMatchTheLoop() {
             var r = Rand(s: 7)
             var lut = [UInt8](repeating: 0, count: 256)
             for i in 0..<256 { lut[i] = r.byte() }
-            for n in [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 100, 257, 1000] {
-                var a = (0..<n).map { _ in r.byte() }
-                var b = a
-                qd_map_bytes(&a, n, lut)
-                qd_map_bytes_c(&b, n, lut)
-                #expect(a == b, "\(n) bytes")
+            eachLevel { name in
+                for n in [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 100, 257, 1000] {
+                    var a = (0..<n).map { _ in r.byte() }
+                    if n == 1000 { for i in 0..<256 { a[i] = UInt8(i) } } // every index
+                    var b = a
+                    qd_map_bytes(&a, n, lut)
+                    qd_map_bytes_c(&b, n, lut)
+                    #expect(a == b, "\(name): \(n) bytes")
+                }
+            }
+        }
+
+        /// The screen's rows as RGBA and rows of raw pixels to and from
+        /// memory: each form against the C loops, at lengths that leave
+        /// every remainder, from every alignment.
+        @Test func rowLoopsMatchTheLoops() {
+            var r = Rand(s: 9)
+            var clut = [UInt8](repeating: 0, count: 256 * 3)
+            for i in clut.indices { clut[i] = r.byte() }
+            // A video output table (gamma, a fade) or none.
+            let gamma = (0..<(3 * 256)).map { _ in r.byte() }
+            let sizes = [0, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 100, 640]
+            /// The C loops' way: the pixels converted, then each channel
+            /// through the output table.
+            func throughLut(_ px: inout [UInt8], _ lut: [UInt8]?) {
+                guard let lut else { return }
+                for i in stride(from: 0, to: px.count, by: 4) {
+                    for k in 0..<3 { px[i + k] = lut[k * 256 + Int(px[i + k])] }
+                }
+            }
+            eachLevel { name in
+                for n in sizes {
+                    for skew in 0..<4 {
+                        let src = (0..<(n * 4 + skew)).map { _ in r.byte() }
+                        let words = (0..<n).map { _ in UInt32(truncatingIfNeeded: r.next() << 8 ^ r.next()) }
+                        src.withUnsafeBufferPointer { sb in
+                            let p = sb.baseAddress! + skew
+                            var a = [UInt8](repeating: 0, count: n * 4), b = a
+                            qd_xrgb_to_rgba(p, &a, n)
+                            qd_xrgb_to_rgba_c(p, &b, n)
+                            #expect(a == b, "\(name): xRGB, \(n) pixels")
+                            for lut in [nil, gamma] {
+                                var t5 = [UInt8](repeating: 0, count: 3 * 32)
+                                var tab = [UInt32](repeating: 0, count: 256)
+                                func withLut(_ body: (OpaquePointer?) -> Void) {
+                                    if let lut { lut.withUnsafeBytes { body(OpaquePointer($0.baseAddress!)) } } else { body(nil) }
+                                }
+                                withLut { l in
+                                    t5.withUnsafeMutableBytes { qd_x1555_tables(UnsafePointer(l), UnsafeMutablePointer(OpaquePointer($0.baseAddress!))) }
+                                    clut.withUnsafeBytes { qd_index_rgba_table(UnsafePointer(OpaquePointer($0.baseAddress!)), UnsafePointer(l), &tab) }
+                                }
+                                t5.withUnsafeBytes { qd_x1555_to_rgba(p, &a, n, UnsafePointer(OpaquePointer($0.baseAddress!))) }
+                                qd_x1555_to_rgba_c(p, &b, n)
+                                throughLut(&b, lut)
+                                #expect(a == b, "\(name): x1555, \(n) pixels, \(lut == nil ? "no" : "a") table")
+                                qd_index_to_rgba(p, &a, n, tab)
+                                clut.withUnsafeBytes { qd_index_to_rgba_c(p, &b, n, UnsafePointer(OpaquePointer($0.baseAddress!))) }
+                                throughLut(&b, lut)
+                                #expect(a == b, "\(name): indexed, \(n) pixels, \(lut == nil ? "no" : "a") table")
+                            }
+                            for depth: Int32 in [8, 16, 32] {
+                                var va = [UInt32](repeating: 0, count: n), vb = va
+                                qd_unpack_row(p, &va, n, depth)
+                                qd_unpack_row_c(p, &vb, n, depth)
+                                #expect(va == vb, "\(name): \(n) pixels from \(depth) bits")
+                                var ba = [UInt8](repeating: 0, count: n * 4 + 4), bb = ba
+                                ba.withUnsafeMutableBufferPointer { qd_pack_row(words, $0.baseAddress! + skew, n, depth) }
+                                bb.withUnsafeMutableBufferPointer { qd_pack_row_c(words, $0.baseAddress! + skew, n, depth) }
+                                #expect(ba == bb, "\(name): \(n) pixels to \(depth) bits")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// BLUEBOX_QD_SIMD_BENCH=1: each loop's time a pixel in each form,
+        /// over a 1024-pixel row in the cache (printed; nothing checked).
+        @Test func loopTimings() {
+            guard ProcessInfo.processInfo.environment["BLUEBOX_QD_SIMD_BENCH"] == "1" else { return }
+            let n = 1024, reps = 20000
+            var r = Rand(s: 3)
+            var src = (0..<(n * 4)).map { _ in r.byte() }
+            let words = (0..<n).map { _ in UInt32(truncatingIfNeeded: r.next()) }
+            var lut = (0..<256).map { _ in r.byte() }
+            let clut = (0..<(256 * 3)).map { _ in r.byte() }
+            var tab = [UInt32](repeating: 0, count: 256)
+            var out = [UInt8](repeating: 0, count: n * 4)
+            var v = [UInt32](repeating: 0, count: n)
+            func time(_ body: () -> Void) -> Double {
+                var best = Double.infinity
+                for _ in 0..<3 {
+                    let t = DispatchTime.now().uptimeNanoseconds
+                    for _ in 0..<reps { body() }
+                    best = min(best, Double(DispatchTime.now().uptimeNanoseconds - t) / Double(reps * n))
+                }
+                return best
+            }
+            var t5 = [UInt8](repeating: 0, count: 3 * 32)
+            t5.withUnsafeMutableBytes { qd_x1555_tables(nil, UnsafeMutablePointer(OpaquePointer($0.baseAddress!))) }
+            src.withUnsafeMutableBufferPointer { sp in
+                clut.withUnsafeBytes { c in
+                    qd_index_rgba_table(UnsafePointer(OpaquePointer(c.baseAddress!)), nil, &tab)
+                    let p = sp.baseAddress!
+                    let loops: [(String, () -> Void)] = [
+                        ("map bytes", { qd_map_bytes(p, n, &lut) }),
+                        ("xRGB->RGBA", { qd_xrgb_to_rgba(p, &out, n) }),
+                        ("x1555->RGBA", { t5.withUnsafeBytes { qd_x1555_to_rgba(p, &out, n, UnsafePointer(OpaquePointer($0.baseAddress!))) } }),
+                        ("index->RGBA", { qd_index_to_rgba(p, &out, n, tab) }),
+                        ("pack 8", { qd_pack_row(words, &out, n, 8) }),
+                        ("pack 16", { qd_pack_row(words, &out, n, 16) }),
+                        ("pack 32", { qd_pack_row(words, &out, n, 32) }),
+                        ("unpack 8", { qd_unpack_row(p, &v, n, 8) }),
+                        ("unpack 16", { qd_unpack_row(p, &v, n, 16) }),
+                        ("unpack 32", { qd_unpack_row(p, &v, n, 32) }),
+                    ]
+                    for (name, body) in loops {
+                        var line = name.padding(toLength: 12, withPad: " ", startingAt: 0)
+                        var c = 0.0
+                        eachLevel { level in
+                            let ns = time(body)
+                            if level == "c" { c = ns }
+                            line += String(format: "  %@ %.3f ns (%.1fx)", level, ns, c / ns)
+                        }
+                        print("qdsimd " + line)
+                    }
+                }
             }
         }
 
@@ -333,7 +468,9 @@ extension BlueBox {
         /// A black-and-white pattern fills by runs in every pattern mode,
         /// each pixel what the mode makes of the pattern's bit and the pixel
         /// there.
-        @Test func patternFillsInEveryMode() {
+        @Test(arguments: levels) func patternFillsInEveryMode(level: Int32) {
+            let was = qd_simd_force(level)
+            defer { _ = qd_simd_force(was) }
             launchTestApp()
             _ = initToolbox()
             let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)
@@ -396,7 +533,9 @@ extension BlueBox {
         /// scaled and not, once from pixels apart (by runs) and once from
         /// the same pixels in the destination's own memory, in rows the
         /// copy leaves alone (a pixel at a time).
-        @Test func copiesByRunsMatchPixelByPixel() {
+        @Test(arguments: levels) func copiesByRunsMatchPixelByPixel(level: Int32) {
+            let was = qd_simd_force(level)
+            defer { _ = qd_simd_force(was) }
             launchTestApp()
             _ = initToolbox()
             let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)

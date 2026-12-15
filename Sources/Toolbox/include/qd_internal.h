@@ -241,9 +241,36 @@ void qd_port_pattern(gaddr port, int which, uint8_t out[8]);
 void qd_port_op_color(gaddr port, uint16_t out[3]);
 
 /* Pixel loops on the host's vector unit (qd_simd.c); the _c forms are the
- * plain loops, the reference the tests compare with. */
+ * plain loops, the reference the tests compare with.  The form is chosen
+ * once (the best the processor has, or BLUEBOX_QD_SIMD=c|neon|sse2|ssse3|
+ * avx2); qd_simd_force picks one that qd_simd_has (tests), returning the
+ * one before. */
+enum { QD_SIMD_C, QD_SIMD_NEON, QD_SIMD_SSE2, QD_SIMD_SSSE3, QD_SIMD_AVX2, QD_SIMD_COUNT };
+int qd_simd_level(void);
+bool qd_simd_has(int level);
+int qd_simd_force(int level);
+const char *qd_simd_name(int level);
 void qd_map_bytes(uint8_t *p, size_t n, const uint8_t lut[256]);
 void qd_map_bytes_c(uint8_t *p, size_t n, const uint8_t lut[256]);
+/* n pixels of the screen as RGBA: 32-bit xRGB; 16-bit x1555 (big-endian),
+ * widened (_c) or each channel through a table of 32 (qd_x1555_tables:
+ * widened and through the video output's table); a byte each through the
+ * colour table (_c) or a table of whole pixels (qd_index_rgba_table, the
+ * video output's table in it). */
+void qd_xrgb_to_rgba(const uint8_t *p, uint8_t *o, size_t n);
+void qd_xrgb_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n);
+void qd_x1555_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n);
+void qd_x1555_tables(const uint8_t (*lut)[256], uint8_t t[3][32]);
+void qd_x1555_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][32]);
+void qd_x1555_lut_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][32]);
+void qd_index_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n, const uint8_t clut[256][3]);
+void qd_index_rgba_table(const uint8_t clut[256][3], const uint8_t (*lut)[256], uint32_t tab[256]);
+void qd_index_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint32_t tab[256]);
+/* n raw pixel values to and from an 8-, 16- or 32-bit row's bytes. */
+void qd_pack_row(const uint32_t *v, uint8_t *b, size_t n, int depth);
+void qd_pack_row_c(const uint32_t *v, uint8_t *b, size_t n, int depth);
+void qd_unpack_row(const uint8_t *p, uint32_t *v, size_t n, int depth);
+void qd_unpack_row_c(const uint8_t *p, uint32_t *v, size_t n, int depth);
 /* Pixels [c0, c1) of a row as raw values (put_px's and get_px's), a run
  * at a time. */
 void qd_put_row(const pixdst *d, int c0, int c1, int row, const uint32_t *v);

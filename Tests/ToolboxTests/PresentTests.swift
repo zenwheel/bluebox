@@ -197,6 +197,35 @@ extension BlueBox {
             #expect(gpu(Double(x), Double(y), Double(sw), Double(sh), Int(sw), Int(sh), shape: shape, desktop: true) == want)
         }
 
+        /// The processor's conversion in each vector form (qd_simd.c) is the
+        /// C loops', at every depth, with and without a fade's table, the
+        /// whole screen and a part off its edge.
+        @Test func everyVectorFormConvertsAsTheCLoops() {
+            launchTestApp()
+            _ = initToolbox()
+            let was = qd_simd_level()
+            defer {
+                _ = qd_simd_force(was)
+                video_fade(100, 0)
+            }
+            for depth: Int32 in [1, 2, 4, 8, 16, 32] {
+                #expect(qd_screen_set_depth(depth))
+                scramble(seed: UInt32(depth))
+                let (w, h) = screenSize()
+                for fade: Int32 in [100, 40] {
+                    video_fade(fade, 0)
+                    _ = qd_simd_force(Int32(QD_SIMD_C))
+                    let whole = cpu(0, 0, w, h), part = cpu(-5, 3, 77, 40)
+                    for l in 1..<Int32(QD_SIMD_COUNT) where qd_simd_has(l) {
+                        _ = qd_simd_force(l)
+                        let name = String(cString: qd_simd_name(l))
+                        #expect(cpu(0, 0, w, h) == whole, "\(name) at \(depth) bits, fade \(fade)")
+                        #expect(cpu(-5, 3, 77, 40) == part, "\(name) at \(depth) bits, fade \(fade), off the edge")
+                    }
+                }
+            }
+        }
+
         @Test func aCompactMacsScreenOffItsPage() throws {
             guard present_start() else { return }
             withMachine("plus") {
