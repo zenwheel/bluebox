@@ -3065,6 +3065,8 @@ const hb_static hb_statics[] = {
     { "Toolbox/events.c", "nscript", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/events.c", "nsnap_paths", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/events.c", "peeked_again.last", 12, 0, 0x09d9c902e6d4dfb6 },
+    { "Toolbox/events.c", "press_when", 4, 0, 0x4984645b460455b1 },
+    { "Toolbox/events.c", "press_where", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/events.c", "presses", 4, 0, 0x4984645b460455b1 },
     { "Toolbox/events.c", "qhead", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/events.c", "qtail", 4, 0, 0xb34e18f570e7c710 },
@@ -4407,7 +4409,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2140;
+const unsigned hb_nstatics = 2142;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

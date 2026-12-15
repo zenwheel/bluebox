@@ -42,6 +42,10 @@
 # BLUEBOX_LINUX_JOBS (default 4) is how many compile jobs run at once;
 # more want more memory than Docker Desktop's default 8 GB.
 #
+# BLUEBOX_TEST_TIMEOUT (default 3h) stops test, all and ci's swift test,
+# failed; inside it a test still running after BLUEBOX_TEST_HANG_MINUTES
+# (default 20) ends the run, naming the test.
+#
 # BLUEBOX_LINUX_PLATFORM (e.g. linux/amd64) runs `ci` for another processor,
 # emulated, in a volume of its own, which `state-map` then reads: each
 # processor has its own state map.
@@ -94,6 +98,25 @@ swift_in() {
 		"$image" ${pw:+sh "$pw"} swift "$@" --scratch-path /build -j "$jobs"
 }
 
+# test_in ARGS...: swift test ARGS in the container, stopped (and failed)
+# after BLUEBOX_TEST_TIMEOUT (default 3h); a test still running after
+# BLUEBOX_TEST_HANG_MINUTES (default 20) ends the run with its name.
+test_in() {
+	status=0
+	"$DOCKER" run --rm -i -e BLUEBOX_TEST_HANG_MINUTES \
+		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
+		"$image" ${pw:+sh "$pw"} timeout -k 1m "${BLUEBOX_TEST_TIMEOUT:-3h}" \
+		swift test "$@" --scratch-path /build -j "$jobs" || status=$?
+	case $status in
+	0) ;;
+	124 | 137)
+		echo "linux.sh: swift test ran past ${BLUEBOX_TEST_TIMEOUT:-3h} (BLUEBOX_TEST_TIMEOUT) and was stopped: a test hangs" >&2
+		exit 1
+		;;
+	*) exit "$status" ;;
+	esac
+}
+
 build_image() {
 	"$DOCKER" build -t "$image" "$here"
 }
@@ -112,13 +135,13 @@ build-tests)
 	swift_in build --build-tests "$@"
 	;;
 test)
-	swift_in test "$@"
+	test_in "$@"
 	;;
 all)
 	build_image
 	swift_in build -c release
 	swift_in build --build-tests
-	swift_in test "$@"
+	test_in "$@"
 	;;
 ci)
 	# The CI's steps (.github/workflows/linux.yml) as it runs them: Swift's
@@ -127,7 +150,7 @@ ci)
 	# shellcheck disable=SC2016 # the script is the container's
 	"$DOCKER" run --rm -i ${platform:+--platform "$platform"} \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
-		-e BLUEBOX_SCRATCH=/build -e BLUEBOX_LINUX_JOBS="$jobs" \
+		-e BLUEBOX_SCRATCH=/build -e BLUEBOX_LINUX_JOBS="$jobs" -e BLUEBOX_TEST_TIMEOUT -e BLUEBOX_TEST_HANG_MINUTES \
 		swift:6.4.2-noble sh -c 'sh scripts/linux/deps.sh --ci >/tmp/deps.log 2>&1 || { cat /tmp/deps.log; exit 1; }
 		[ $# -gt 0 ] || set -- all
 		for step do sh scripts/linux/ci.sh "$step" || exit; done' ci "$@"

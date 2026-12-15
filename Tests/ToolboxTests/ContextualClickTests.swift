@@ -30,17 +30,29 @@ extension BlueBox {
             tb_FlushEvents(-1, 0)
             machine_attach_host(true)
             defer { machine_attach_host(false) }
-            let done = DispatchSemaphore(value: 0)
+            let done = DispatchSemaphore(value: 0), returned = DispatchSemaphore(value: 0)
             nonisolated(unsafe) let timeline = steps
+            nonisolated(unsafe) var stuck = false
             Thread.detachNewThread {
                 for (delay, step) in timeline {
                     Thread.sleep(forTimeInterval: delay)
                     step()
                 }
+                // A menu still up well after the last step waits for a
+                // person who is not there: a key and a release end it, so
+                // the test fails rather than hangs.
+                if returned.wait(timeout: .now() + 10) == .timedOut {
+                    stuck = true
+                    machine_post_key(0x1B, 0x35, 0, 1, 0)
+                    machine_post_key(0x1B, 0x35, 0, 0, 0)
+                    machine_post_mouse(400, 300, 0)
+                }
                 done.signal()
             }
             body()
+            returned.signal()
             done.wait()
+            #expect(!stuck, "the menu was still up 10 seconds after the last of the mouse's steps")
         }
 
         /// The press the program takes from the queue and pops its menu up

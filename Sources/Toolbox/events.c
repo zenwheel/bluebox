@@ -66,6 +66,9 @@ static uint64_t last_relative_ns;
 #define LM_CrsrNew 0x08CEu    /* Byte: nonzero when the cursor must be redrawn at RawMouse */
 static bool button_down;
 static uint32_t presses, key_presses; /* counted, so a quick click is never missed */
+/* Where the button last went down, as a menu opened by that press asks:
+ * the mouse may have moved on, and been let go of, before it opens. */
+static uint32_t press_where, press_when;
 static uint16_t key_mods;
 static uint8_t keymap[16];
 /* Keys pressed since the program last looked at the keyboard: a tap let
@@ -672,8 +675,11 @@ static void post_mouse(int x, int y, int button)
     mouse_v = (int16_t)y;
     if (button >= 0 && (button != 0) != button_down) {
         button_down = button != 0;
-        if (button_down)
+        if (button_down) {
             presses++;
+            press_where = make_pt(mouse_v, mouse_h);
+            press_when = rd32(LM_Ticks);
+        }
         button_new = true;
         enqueue(button_down ? mouseDown : mouseUp, 0);
     }
@@ -875,6 +881,16 @@ void machine_post_key(int charcode, int keycode, unsigned modifiers, int down, i
 uint32_t ev_press_count(void) { return __atomic_load_n(&presses, __ATOMIC_ACQUIRE); }
 
 uint32_t ev_key_count(void) { return __atomic_load_n(&key_presses, __ATOMIC_ACQUIRE); }
+
+/* Where the last press was, and when (Ticks). */
+uint32_t ev_press_where(uint32_t *when)
+{
+    pthread_mutex_lock(&lock);
+    uint32_t p = press_where;
+    *when = press_when;
+    pthread_mutex_unlock(&lock);
+    return p;
+}
 
 void machine_idle(void);
 void machine_pass_tick(void);

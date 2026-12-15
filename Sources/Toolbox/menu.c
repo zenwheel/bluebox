@@ -2529,6 +2529,7 @@ int32_t tb_MenuChoice(void) { return last_choice; }
 
 uint32_t ev_press_count(void);
 uint32_t ev_key_count(void);
+uint32_t ev_press_where(uint32_t *when);
 
 /* The host shows what a pop-up menu draws over the windows (rootless,
  * display_set_transient): the area round all of its open levels. */
@@ -2563,8 +2564,15 @@ int32_t tb_PopUpMenuSelect(gaddr mh, int16_t top, int16_t left, int16_t item)
     int depth = 1;
     level_show(&lv[0], 1);
     levels_transient(lv, depth);
-    /* At least once: a quick click chooses the item under the mouse. */
-    uint32_t start = rd32(LM_Ticks), opened_at = ev_mouse_global();
+    /* At least once: a quick click chooses the item under the mouse.
+     * Whether it moved is told from where the press that opened the menu
+     * was, not where the mouse is when it opens: a busy machine can open
+     * it after a quick drag has moved and let go (the menu, taking that
+     * for a click held still, waited for another that never came). */
+    uint32_t start = rd32(LM_Ticks), pressed_when;
+    uint32_t opened_at = ev_press_where(&pressed_when);
+    if (ev_press_count() == 0 || start - pressed_when >= 30)
+        opened_at = ev_mouse_global(); /* not opened by a press of the mouse */
     do {
         popup_track(lv, &depth);
         if (!ev_still_down())

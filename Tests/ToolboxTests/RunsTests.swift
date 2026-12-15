@@ -50,7 +50,10 @@ private final class StandIn {
     func end() {
         unlink(entry)
         unlink(entry + ".info")
-        process.terminate()
+        // SIGKILL, not terminate()'s SIGTERM: on Linux, Foundation's Process
+        // leaves the child the signals the test's thread blocks, and sleep
+        // then ran out its 30 seconds.
+        kill(process.processIdentifier, SIGKILL)
         process.waitUntilExit()
     }
 }

@@ -8,7 +8,78 @@ import Toolbox
 
 /// Every test that touches the guest arena or the machine runs inside this
 /// suite, one at a time: there is a single address space per process.
-@Suite(.serialized) enum BlueBox {}
+@Suite(.serialized, .hangWatch) enum BlueBox {}
+
+/// A test that runs on far past any test's time ends the whole run, loudly,
+/// with its name: a time limit (.timeLimit) cannot stop a test stuck in
+/// synchronous code, and a run on Linux once waited 21 hours in silence.
+/// BLUEBOX_TEST_HANG_MINUTES sets the limit (default 20; 0 for none).
+struct HangWatchTrait: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { testCase == nil ? nil : self }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void)
+        async throws {
+        let id = HangWatch.shared.begin("\(test.id)")
+        defer { HangWatch.shared.end(id) }
+        try await function()
+    }
+}
+
+extension Trait where Self == HangWatchTrait {
+    static var hangWatch: Self { HangWatchTrait() }
+}
+
+final class HangWatch: @unchecked Sendable {
+    static let shared = HangWatch()
+
+    private let lock = NSLock()
+    private var running: [Int: (name: String, since: Date)] = [:]
+    private var next = 0
+    private let limit: TimeInterval
+    private var watching = false
+
+    private init() {
+        let minutes = ProcessInfo.processInfo.environment["BLUEBOX_TEST_HANG_MINUTES"].flatMap(Double.init) ?? 20
+        limit = minutes * 60
+    }
+
+    func begin(_ name: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        next += 1
+        running[next] = (name, Date())
+        if !watching && limit > 0 {
+            watching = true
+            let t = Thread { [self] in watch() }
+            t.name = "HangWatch"
+            t.start()
+        }
+        return next
+    }
+
+    func end(_ id: Int) {
+        lock.lock()
+        running[id] = nil
+        lock.unlock()
+    }
+
+    private func watch() {
+        while true {
+            Thread.sleep(forTimeInterval: 10)
+            lock.lock()
+            let late = running.values.filter { -$0.since.timeIntervalSinceNow > limit }
+            lock.unlock()
+            guard !late.isEmpty else { continue }
+            for t in late {
+                FileHandle.standardError.write(Data(
+                    "HangWatch: \(t.name) has run for over \(String(format: "%g", limit / 60)) minutes; ending the test run\n".utf8))
+            }
+            _exit(70)
+        }
+    }
+}
 
 /// The suites outside BlueBox run beside it, and the C they call keeps its
 /// memory in tracked blocks (bb_malloc), of which the process has one list.
@@ -29,6 +100,8 @@ struct TrackedBlocksTrait: SuiteTrait, TestTrait, TestScoping {
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void)
         async throws {
         await TrackedBlocksGate.shared.enter(alone: alone)
+        let watched = HangWatch.shared.begin("\(test.id)") // these suites are watched too
+        defer { HangWatch.shared.end(watched) }
         do {
             try await function()
         } catch {

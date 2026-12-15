@@ -20,6 +20,13 @@
 #
 # BLUEBOX_SCRATCH is SwiftPM's folder (default .build), BLUEBOX_LINUX_JOBS
 # its compile jobs at once (default SwiftPM's, one per CPU).
+#
+# swift test is stopped, and fails, after BLUEBOX_TEST_TIMEOUT (default 3h,
+# as timeout(1) reads it), and inside it a test still running after
+# BLUEBOX_TEST_HANG_MINUTES (default 20) ends the run with its name: a hung
+# test fails the step instead of holding it for ever.  A build or test
+# killed (SIGKILL, as the kernel's out-of-memory killer does, or a
+# compiler's crash) is said to be so: fewer jobs want less memory.
 
 set -eu
 
@@ -35,6 +42,19 @@ swiftpm() {
 	swift "$sub" --scratch-path "$scratch" ${BLUEBOX_LINUX_JOBS:+-j "$BLUEBOX_LINUX_JOBS"} "$@"
 }
 
+# killed LOG: says so when LOG shows a process killed by a signal (the
+# compiler or linker, the out-of-memory killer's SIGKILL most often), which
+# SwiftPM may report as no more than "Build failed".
+killed() {
+	if grep -E -i -n 'signal (9|11)|killed|terminated by signal|SIGKILL|SIGSEGV|out of memory|Cannot allocate memory' "$1" >&2; then
+		echo "ci.sh: a process was killed (the lines above); with SIGKILL (9) it is most often out of memory: fewer jobs (BLUEBOX_LINUX_JOBS) or more memory" >&2
+	fi
+	if command -v dmesg >/dev/null 2>&1 && dmesg 2>/dev/null | grep -i -E 'out of memory|oom-kill' | tail -3 | grep . >&2; then
+		echo "ci.sh: the kernel's out-of-memory killer ran (the lines above)" >&2
+	fi
+	free -m 2>/dev/null >&2 || true
+}
+
 # build NAME ARGS...: swift build ARGS, its output kept in NAME.log; fails
 # if the build does, or if it printed a warning.
 build() {
@@ -45,6 +65,16 @@ build() {
 	{ swiftpm build "$@" || echo "$?" >"$log.status"; } 2>&1 | tee "$log"
 	if [ -f "$log.status" ]; then
 		echo "ci.sh: swift build $* failed ($(cat "$log.status"))" >&2
+		if ! grep -q 'error: [^B]' "$log"; then
+			echo "ci.sh: it printed no error of its own; again with one job, verbose, for the reason:" >&2
+			if swiftpm build "$@" -j 1 -v >"$log.again" 2>&1; then
+				echo "ci.sh: with one job it built: the jobs at once most likely ran out of memory (BLUEBOX_LINUX_JOBS)" >&2
+			else
+				grep -E -n -B2 -A10 'error:|signal|[Kk]illed' "$log.again" | tail -60 >&2
+				killed "$log.again"
+			fi
+		fi
+		killed "$log"
 		exit 1
 	fi
 	if grep -n 'warning:' "$log" >"$logs/$name.warnings"; then
@@ -52,6 +82,24 @@ build() {
 		cat "$logs/$name.warnings" >&2
 		exit 1
 	fi
+}
+
+# run_tests ARGS...: swift test ARGS, within BLUEBOX_TEST_TIMEOUT.
+run_tests() {
+	limit=${BLUEBOX_TEST_TIMEOUT:-3h}
+	status=0
+	timeout -k 1m "$limit" swift test --scratch-path "$scratch" ${BLUEBOX_LINUX_JOBS:+-j "$BLUEBOX_LINUX_JOBS"} "$@" || status=$?
+	case $status in
+	0) ;;
+	124 | 137)
+		echo "ci.sh: swift test ran past $limit (BLUEBOX_TEST_TIMEOUT) and was stopped: a test hangs" >&2
+		exit 1
+		;;
+	*)
+		echo "ci.sh: swift test failed ($status)" >&2
+		exit 1
+		;;
+	esac
 }
 
 state_map() {
@@ -69,14 +117,14 @@ cmd=${1:-all}
 case $cmd in
 build) build release -c release "$@" ;;
 build-tests) build tests --build-tests "$@" ;;
-test) swiftpm test "$@" ;;
+test) run_tests "$@" ;;
 state-map) state_map ;;
 completions) sh scripts/linux/completions-check.sh "$scratch/release/bluebox" ;;
 all)
 	build release -c release
 	sh scripts/linux/completions-check.sh "$scratch/release/bluebox"
 	build tests --build-tests
-	swiftpm test
+	run_tests
 	state_map
 	;;
 *)
