@@ -459,13 +459,6 @@ void qd_screen_set_display_base(gaddr base)
 static int brightness = 255;
 void qd_screen_set_brightness(int level) { brightness = level < 0 ? 0 : level > 255 ? 255 : level; }
 
-static void dim(uint8_t *out, size_t n)
-{
-    for (size_t i = 0; i < n; i++, out += 4)
-        for (int k = 0; k < 3; k++)
-            out[k] = (uint8_t)(out[k] * brightness / 255);
-}
-
 void machine_screen_rgba(int x, int y, int w, int h, uint8_t *out)
 {
     if (screen_dirty_on_machine_thread())
@@ -474,23 +467,35 @@ void machine_screen_rgba(int x, int y, int w, int h, uint8_t *out)
                  screen_depth, qd_screen_ctab() };
     bool inside = x >= 0 && y >= 0 && x + w <= g_screen_width && y + h <= g_screen_height;
     const uint8_t (*lut)[256] = video_output_lut();
-    /* At 8 and 16 bits the video output's table goes into the tables the
-     * rows are looked up in, not over the pixels after (the C loops, the
-     * reference, keep the second way). */
-    bool folded = inside && (screen_depth == 8 || screen_depth == 16) && qd_simd_level() != QD_SIMD_C;
+    /* The video output's table and the dimming go into the tables the rows
+     * are looked up in (one table a channel for both, at 32 bits too), not
+     * over the pixels after; off the screen's usual depths and edges, over
+     * them in one pass.  The C loops, the reference, keep the old way:
+     * converted, then each pass. */
+    bool simd = qd_simd_level() != QD_SIMD_C;
+    bool folded = inside && (screen_depth == 8 || screen_depth == 16 || screen_depth == 32) && simd;
+    uint8_t ot[3][256];
+    const uint8_t (*t)[256] = simd ? qd_output_tables(lut, brightness, ot) : NULL;
     uint32_t tab[256];
     uint8_t t5[3][32];
     if (folded && screen_depth == 8)
-        qd_index_rgba_table((const uint8_t(*)[3])clut, lut, tab);
+        qd_index_rgba_table((const uint8_t(*)[3])clut, t, tab);
     if (folded && screen_depth == 16)
-        qd_x1555_tables(lut, t5);
+        qd_x1555_tables(t, t5);
     for (int r = 0; r < h; r++) {
         uint8_t *o = out + (size_t)r * (size_t)w * 4;
         int sy = y + r;
         /* The usual depths a row at a time (a host refreshes the whole
          * screen when it changes), on the vector unit (qd_simd.c). */
         if (inside && screen_depth == 32) {
-            qd_xrgb_to_rgba(gptr(display_base + (uint32_t)sy * screen_row_bytes + (uint32_t)x * 4), o, (size_t)w);
+            const uint8_t *p = gptr(display_base + (uint32_t)sy * screen_row_bytes + (uint32_t)x * 4);
+            /* (Dimmed alone, a multiply beats three lookups.) */
+            if (folded && lut)
+                qd_xrgb_lut_to_rgba(p, o, (size_t)w, t);
+            else
+                qd_xrgb_to_rgba(p, o, (size_t)w);
+            if (folded && !lut && brightness != 255)
+                qd_rgba_dim(o, (size_t)w, brightness);
             continue;
         }
         if (inside && screen_depth == 16) {
@@ -536,14 +541,25 @@ void machine_screen_rgba(int x, int y, int w, int h, uint8_t *out)
             o[3] = 255;
         }
     }
-    if (lut && !folded) {
+    size_t n = (size_t)w * (size_t)h;
+    if (folded)
+        return;
+    if (simd && lut) {
+        qd_rgba_lut(out, n, t);
+        return;
+    }
+    if (lut) {
         uint8_t *o = out;
-        for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++, o += 4)
+        for (size_t i = 0; i < n; i++, o += 4)
             for (int k = 0; k < 3; k++)
                 o[k] = lut[k][o[k]];
     }
-    if (brightness != 255)
-        dim(out, (size_t)w * (size_t)h);
+    if (brightness != 255) {
+        if (simd)
+            qd_rgba_dim(out, n, brightness);
+        else
+            qd_rgba_dim_c(out, n, brightness);
+    }
 }
 
 /* A copy of what part of the screen shows, kept by a host that refreshes

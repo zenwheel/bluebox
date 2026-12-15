@@ -243,9 +243,10 @@ void qd_port_op_color(gaddr port, uint16_t out[3]);
 /* Pixel loops on the host's vector unit (qd_simd.c); the _c forms are the
  * plain loops, the reference the tests compare with.  The form is chosen
  * once (the best the processor has, or BLUEBOX_QD_SIMD=c|neon|sse2|ssse3|
- * avx2); qd_simd_force picks one that qd_simd_has (tests), returning the
- * one before. */
-enum { QD_SIMD_C, QD_SIMD_NEON, QD_SIMD_SSE2, QD_SIMD_SSSE3, QD_SIMD_AVX2, QD_SIMD_COUNT };
+ * avx2|avx512; AVX-512 VBMI only when named, never run here yet);
+ * qd_simd_force picks one that qd_simd_has (tests), returning the one
+ * before. */
+enum { QD_SIMD_C, QD_SIMD_NEON, QD_SIMD_SSE2, QD_SIMD_SSSE3, QD_SIMD_AVX2, QD_SIMD_AVX512, QD_SIMD_COUNT };
 int qd_simd_level(void);
 bool qd_simd_has(int level);
 int qd_simd_force(int level);
@@ -266,6 +267,17 @@ void qd_x1555_lut_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n, const uint8_
 void qd_index_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n, const uint8_t clut[256][3]);
 void qd_index_rgba_table(const uint8_t clut[256][3], const uint8_t (*lut)[256], uint32_t tab[256]);
 void qd_index_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint32_t tab[256]);
+/* The video output's table (NULL: none) and the screen dimmed to
+ * brightness (255: not) as one table a channel, what the C loops do in two
+ * passes; NULL when there is neither.  32-bit xRGB through such tables to
+ * RGBA, RGBA through them in place (alpha kept), and RGBA dimmed alone. */
+const uint8_t (*qd_output_tables(const uint8_t (*lut)[256], int brightness, uint8_t t[3][256]))[256];
+void qd_xrgb_lut_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][256]);
+void qd_xrgb_lut_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][256]);
+void qd_rgba_lut(uint8_t *o, size_t n, const uint8_t t[3][256]);
+void qd_rgba_lut_c(uint8_t *o, size_t n, const uint8_t t[3][256]);
+void qd_rgba_dim(uint8_t *o, size_t n, int brightness);
+void qd_rgba_dim_c(uint8_t *o, size_t n, int brightness);
 /* n raw pixel values to and from an 8-, 16- or 32-bit row's bytes. */
 void qd_pack_row(const uint32_t *v, uint8_t *b, size_t n, int depth);
 void qd_pack_row_c(const uint32_t *v, uint8_t *b, size_t n, int depth);

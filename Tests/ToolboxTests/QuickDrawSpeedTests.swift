@@ -196,6 +196,84 @@ extension BlueBox {
             }
         }
 
+        /// The video output's table and the dimmed screen: folded into the
+        /// tables the screen's rows are looked up in, or over RGBA in one
+        /// pass, in each form, against the C loops' way (converted, through
+        /// the output table, then dimmed), at every remainder and alignment.
+        @Test func outputTablesAndDimmingMatchTheLoops() {
+            var r = Rand(s: 11)
+            var clut = [UInt8](repeating: 0, count: 256 * 3)
+            for i in clut.indices { clut[i] = r.byte() }
+            let gamma = (0..<(3 * 256)).map { _ in r.byte() }
+            let sizes = [0, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 255, 256, 257, 300, 640]
+            func throughLut(_ px: inout [UInt8], _ lut: [UInt8]?) {
+                guard let lut else { return }
+                for i in stride(from: 0, to: px.count, by: 4) {
+                    for k in 0..<3 { px[i + k] = lut[k * 256 + Int(px[i + k])] }
+                }
+            }
+            func withLut(_ lut: [UInt8]?, _ body: (OpaquePointer?) -> Void) {
+                if let lut { lut.withUnsafeBytes { body(OpaquePointer($0.baseAddress!)) } } else { body(nil) }
+            }
+            eachLevel { name in
+                for n in sizes {
+                    for skew in 0..<4 {
+                        let src = (0..<(n * 4 + skew)).map { _ in r.byte() }
+                        src.withUnsafeBufferPointer { sb in
+                            let p = sb.baseAddress! + skew
+                            // Dimmed alone, alpha kept.
+                            for bright: Int32 in [0, 1, 100, 177, 254] {
+                                var a = Array(sb[skew...]), b = a
+                                qd_rgba_dim(&a, n, bright)
+                                qd_rgba_dim_c(&b, n, bright)
+                                #expect(a == b, "\(name): \(n) pixels dimmed to \(bright)")
+                            }
+                            for lut in [nil, gamma] {
+                                for bright: Int32 in [255, 100, 0] {
+                                    let what = "\(name): \(n) pixels, \(lut == nil ? "no" : "a") table, brightness \(bright)"
+                                    var ot = [UInt8](repeating: 0, count: 3 * 256)
+                                    withLut(lut) { l in
+                                        ot.withUnsafeMutableBytes { ob in
+                                            let t = qd_output_tables(UnsafePointer(l), bright,UnsafeMutablePointer(OpaquePointer(ob.baseAddress!)))
+                                            #expect((t == nil) == (lut == nil && bright == 255), "\(what)")
+                                            guard let t else { return }
+                                            // The C loops' way, a pass at a time.
+                                            func reference(_ px: inout [UInt8]) {
+                                                throughLut(&px, lut)
+                                                if bright != 255 { qd_rgba_dim_c(&px, n, bright) }
+                                            }
+                                            var a = [UInt8](repeating: 0, count: n * 4), b = a
+                                            qd_xrgb_lut_to_rgba(p, &a, n, t)
+                                            qd_xrgb_to_rgba_c(p, &b, n)
+                                            reference(&b)
+                                            #expect(a == b, "\(what): xRGB through the tables")
+                                            a = Array(sb[skew...])
+                                            b = a
+                                            qd_rgba_lut(&a, n, t)
+                                            reference(&b)
+                                            #expect(a == b, "\(what): RGBA through the tables")
+                                            var t5 = [UInt8](repeating: 0, count: 3 * 32)
+                                            var tab = [UInt32](repeating: 0, count: 256)
+                                            t5.withUnsafeMutableBytes { qd_x1555_tables(t, UnsafeMutablePointer(OpaquePointer($0.baseAddress!))) }
+                                            clut.withUnsafeBytes { qd_index_rgba_table(UnsafePointer(OpaquePointer($0.baseAddress!)), t, &tab) }
+                                            t5.withUnsafeBytes { qd_x1555_to_rgba(p, &a, n, UnsafePointer(OpaquePointer($0.baseAddress!))) }
+                                            qd_x1555_to_rgba_c(p, &b, n)
+                                            reference(&b)
+                                            #expect(a == b, "\(what): x1555")
+                                            qd_index_to_rgba(p, &a, n, tab)
+                                            clut.withUnsafeBytes { qd_index_to_rgba_c(p, &b, n, UnsafePointer(OpaquePointer($0.baseAddress!))) }
+                                            reference(&b)
+                                            #expect(a == b, "\(what): indexed")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         /// BLUEBOX_QD_SIMD_BENCH=1: each loop's time a pixel in each form,
         /// over a 1024-pixel row in the cache (printed; nothing checked).
         @Test func loopTimings() {
@@ -220,6 +298,16 @@ extension BlueBox {
             }
             var t5 = [UInt8](repeating: 0, count: 3 * 32)
             t5.withUnsafeMutableBytes { qd_x1555_tables(nil, UnsafeMutablePointer(OpaquePointer($0.baseAddress!))) }
+            // A gamma table with the screen dimmed, as one table a channel.
+            let gamma = (0..<(3 * 256)).map { _ in r.byte() }
+            var ot = [UInt8](repeating: 0, count: 3 * 256)
+            gamma.withUnsafeBytes { g in
+                ot.withUnsafeMutableBytes {
+                    _ = qd_output_tables(UnsafePointer(OpaquePointer(g.baseAddress!)), 100,
+                                         UnsafeMutablePointer(OpaquePointer($0.baseAddress!)))
+                }
+            }
+            func withTables(_ body: (OpaquePointer) -> Void) { ot.withUnsafeBytes { body(OpaquePointer($0.baseAddress!)) } }
             src.withUnsafeMutableBufferPointer { sp in
                 clut.withUnsafeBytes { c in
                     qd_index_rgba_table(UnsafePointer(OpaquePointer(c.baseAddress!)), nil, &tab)
@@ -229,6 +317,9 @@ extension BlueBox {
                         ("xRGB->RGBA", { qd_xrgb_to_rgba(p, &out, n) }),
                         ("x1555->RGBA", { t5.withUnsafeBytes { qd_x1555_to_rgba(p, &out, n, UnsafePointer(OpaquePointer($0.baseAddress!))) } }),
                         ("index->RGBA", { qd_index_to_rgba(p, &out, n, tab) }),
+                        ("xRGB+table", { withTables { qd_xrgb_lut_to_rgba(p, &out, n, UnsafePointer($0)) } }),
+                        ("RGBA table", { withTables { qd_rgba_lut(&out, n, UnsafePointer($0)) } }),
+                        ("RGBA dim", { qd_rgba_dim(&out, n, 100) }),
                         ("pack 8", { qd_pack_row(words, &out, n, 8) }),
                         ("pack 16", { qd_pack_row(words, &out, n, 16) }),
                         ("pack 32", { qd_pack_row(words, &out, n, 32) }),

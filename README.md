@@ -328,9 +328,12 @@ second, the frames drawn and the main thread's time per frame.
 
 QuickDraw's pixel loops and the processor's conversion of the screen use
 the vector unit: NEON on arm64, and on x86-64 SSE2, SSSE3 or AVX2,
-whichever the processor has (any x86-64 runs the same binary).
+whichever the processor has (any x86-64 runs the same binary); a gamma
+table, a fade or a screen saver's dimming costs no pass of its own.
 `BLUEBOX_QD_SIMD=c` takes the plain C loops instead, to compare
-(`sse2`, `ssse3`, `avx2` and `neon` pick one form):
+(`sse2`, `ssse3`, `avx2` and `neon` pick one form; `avx512` picks the
+AVX-512 VBMI form, which is never chosen on its own because it has not
+yet been run on a processor that has it):
 
 ```sh
 BLUEBOX_QD_SIMD=c bluebox run "SimTower Demo" --headless --max 1500000000

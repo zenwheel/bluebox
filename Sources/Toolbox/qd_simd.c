@@ -2,7 +2,8 @@
  * QuickDraw's pixel loops on the host's vector unit: NEON on arm64; on
  * x86-64 SSE2 (every x86-64 has it), SSSE3's byte shuffles and AVX2's
  * wider registers where the processor has them, chosen when first used
- * (target attributes, so the binary still runs on any x86-64).  The plain
+ * (target attributes, so the binary still runs on any x86-64), and
+ * AVX-512 VBMI's byte permutes when BLUEBOX_QD_SIMD names them.  The plain
  * C loop (the _c forms) is the reference everywhere; tests force each
  * form in turn and compare.
  */
@@ -19,6 +20,7 @@
 #define QD_X86 1
 #define SSSE3 __attribute__((target("ssse3")))
 #define AVX2 __attribute__((target("avx2")))
+#define VBMI __attribute__((target("avx512f,avx512bw,avx512vbmi")))
 #endif
 
 /* ---- Which forms ---- */
@@ -43,6 +45,10 @@ bool qd_simd_has(int level)
     case QD_SIMD_AVX2:
         __builtin_cpu_init();
         return __builtin_cpu_supports("avx2");
+    case QD_SIMD_AVX512:
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+               __builtin_cpu_supports("avx512vbmi");
 #endif
     default:
         return false;
@@ -51,12 +57,14 @@ bool qd_simd_has(int level)
 
 const char *qd_simd_name(int level)
 {
-    static const char *const names[] = { "c", "neon", "sse2", "ssse3", "avx2" };
+    static const char *const names[] = { "c", "neon", "sse2", "ssse3", "avx2", "avx512" };
     return level >= 0 && level < QD_SIMD_COUNT ? names[level] : "?";
 }
 
 /* The best the processor has, or BLUEBOX_QD_SIMD's (c, neon, sse2, ssse3,
- * avx2) where it has that. */
+ * avx2, avx512) where it has that.  AVX-512 VBMI only when named: no
+ * processor here has it and neither Rosetta nor QEMU emulates it, so its
+ * forms are built but have not been run on a processor. */
 int qd_simd_level(void)
 {
     int l = __atomic_load_n(&qd_level, __ATOMIC_RELAXED);
@@ -64,7 +72,7 @@ int qd_simd_level(void)
         return l;
     l = QD_SIMD_C;
     for (int k = QD_SIMD_COUNT - 1; k > QD_SIMD_C; k--)
-        if (qd_simd_has(k)) {
+        if (k != QD_SIMD_AVX512 && qd_simd_has(k)) {
             l = k;
             break;
         }
@@ -89,6 +97,28 @@ int qd_simd_force(int level)
 }
 
 /* ---- Each byte through a table of 256 ---- */
+
+#if defined(__aarch64__)
+/* Four lookups of 64 entries each, a quarter of the table each: an index
+ * out of a lookup's range leaves what an earlier one found. */
+static inline uint8x16_t lookup256_neon(uint8x16_t ix, const uint8x16x4_t t[4])
+{
+    const uint8x16_t k64 = vdupq_n_u8(64);
+    uint8x16_t r = vqtbl4q_u8(t[0], ix);
+    ix = vsubq_u8(ix, k64);
+    r = vqtbx4q_u8(r, t[1], ix);
+    ix = vsubq_u8(ix, k64);
+    r = vqtbx4q_u8(r, t[2], ix);
+    ix = vsubq_u8(ix, k64);
+    return vqtbx4q_u8(r, t[3], ix);
+}
+
+static inline void load256_neon(const uint8_t *lut, uint8x16x4_t t[4])
+{
+    for (int j = 0; j < 4; j++)
+        t[j] = vld1q_u8_x4(lut + j * 64);
+}
+#endif
 
 void qd_map_bytes_c(uint8_t *p, size_t n, const uint8_t lut[256])
 {
@@ -141,6 +171,122 @@ AVX2 static void map_bytes_avx2(uint8_t *p, size_t n, const uint8_t lut[256])
 #endif
 
 #if defined(QD_X86)
+/* ---- AVX-512 VBMI: 256-entry byte tables in four registers ---- */
+
+/* vpermi2b looks up 128 entries (two registers) by an index's low seven
+ * bits; the top bit picks which half of the table. */
+VBMI static inline __m512i lookup256_vbmi(__m512i x, const __m512i t[4])
+{
+    __m512i lo = _mm512_permutex2var_epi8(t[0], x, t[1]), hi = _mm512_permutex2var_epi8(t[2], x, t[3]);
+    return _mm512_mask_blend_epi8(_mm512_movepi8_mask(x), lo, hi);
+}
+
+VBMI static inline void load256_vbmi(const uint8_t *lut, __m512i t[4])
+{
+    for (int j = 0; j < 4; j++)
+        t[j] = _mm512_loadu_si512((const void *)(lut + j * 64));
+}
+
+/* The first k of 64 lanes (k <= 64). */
+static inline uint64_t first_lanes(size_t k) { return k >= 64 ? ~0ull : (1ull << k) - 1; }
+
+/* 64 bytes a step, the last step's loads and stores masked to the row. */
+VBMI static void map_bytes_vbmi(uint8_t *p, size_t n, const uint8_t lut[256])
+{
+    __m512i t[4];
+    load256_vbmi(lut, t);
+    for (size_t i = 0; i < n; i += 64) {
+        __mmask64 m = first_lanes(n - i);
+        __m512i x = _mm512_maskz_loadu_epi8(m, p + i);
+        _mm512_mask_storeu_epi8(p + i, m, lookup256_vbmi(x, t));
+    }
+}
+
+/* 64 pixels a step: R, G and B looked up 64 at a time from the table of
+ * words taken apart into three of bytes, then interleaved (RG and BA
+ * pairs by vpermi2b, the pairs by vpermi2w) into four registers of RGBA. */
+VBMI static void index_to_rgba_vbmi(const uint8_t *p, uint8_t *o, size_t n, const uint32_t tab[256])
+{
+    uint8_t planes[3][256];
+    for (int k = 0; k < 3; k++)
+        for (int j = 0; j < 16; j++)
+            _mm_storeu_si128((__m128i *)(void *)(planes[k] + j * 16),
+                             _mm512_cvtepi32_epi8(_mm512_srli_epi32(_mm512_loadu_si512((const void *)(tab + j * 16)),
+                                                                    (unsigned)(k * 8))));
+    __m512i tr[4], tg[4], tb[4];
+    load256_vbmi(planes[0], tr);
+    load256_vbmi(planes[1], tg);
+    load256_vbmi(planes[2], tb);
+    uint8_t ib[2][64];
+    uint16_t iw[2][32];
+    for (int i = 0; i < 32; i++) {
+        ib[0][i * 2] = (uint8_t)i, ib[0][i * 2 + 1] = (uint8_t)(64 + i);
+        ib[1][i * 2] = (uint8_t)(32 + i), ib[1][i * 2 + 1] = (uint8_t)(96 + i);
+    }
+    for (int i = 0; i < 16; i++) {
+        iw[0][i * 2] = (uint16_t)i, iw[0][i * 2 + 1] = (uint16_t)(32 + i);
+        iw[1][i * 2] = (uint16_t)(16 + i), iw[1][i * 2 + 1] = (uint16_t)(48 + i);
+    }
+    const __m512i pair_lo = _mm512_loadu_si512((const void *)ib[0]), pair_hi = _mm512_loadu_si512((const void *)ib[1]);
+    const __m512i quad_lo = _mm512_loadu_si512((const void *)iw[0]), quad_hi = _mm512_loadu_si512((const void *)iw[1]);
+    const __m512i a = _mm512_set1_epi8(-1);
+    for (size_t i = 0; i < n; i += 64) {
+        __m512i x = _mm512_maskz_loadu_epi8(first_lanes(n - i), p + i);
+        __m512i r = lookup256_vbmi(x, tr), g = lookup256_vbmi(x, tg), b = lookup256_vbmi(x, tb);
+        __m512i rg[2] = { _mm512_permutex2var_epi8(r, pair_lo, g), _mm512_permutex2var_epi8(r, pair_hi, g) };
+        __m512i ba[2] = { _mm512_permutex2var_epi8(b, pair_lo, a), _mm512_permutex2var_epi8(b, pair_hi, a) };
+        for (int j = 0; j < 4; j++) {
+            size_t done = i * 4 + (size_t)j * 64;
+            if (done >= n * 4)
+                break;
+            __m512i px = _mm512_permutex2var_epi16(rg[j / 2], j & 1 ? quad_hi : quad_lo, ba[j / 2]);
+            _mm512_mask_storeu_epi8(o + done, first_lanes(n * 4 - done), px);
+        }
+    }
+}
+
+/* Sixteen RGBA pixels (in a register's bytes 4i..4i+3) with R, G and B
+ * each through its own table, alpha from a. */
+VBMI static inline __m512i rgba_lookup_vbmi(__m512i x, __m512i a, const __m512i t[3][4])
+{
+    __mmask64 up = _mm512_movepi8_mask(x);
+    for (int k = 0; k < 3; k++) {
+        __mmask64 at = 0x1111111111111111ull << k;
+        a = _mm512_mask_blend_epi8(at & ~up, a, _mm512_permutex2var_epi8(t[k][0], x, t[k][1]));
+        a = _mm512_mask_blend_epi8(at & up, a, _mm512_permutex2var_epi8(t[k][2], x, t[k][3]));
+    }
+    return a;
+}
+
+VBMI static void xrgb_lut_to_rgba_vbmi(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][256])
+{
+    __m512i tt[3][4];
+    for (int k = 0; k < 3; k++)
+        load256_vbmi(t[k], tt[k]);
+    const __m512i a = _mm512_set1_epi32((int)0xFF000000u);
+    for (size_t i = 0; i < n; i += 16) {
+        __mmask16 m = (__mmask16)first_lanes(n - i);
+        /* (Shifted down a byte, xRGB's R G B are where RGBA's go.) */
+        __m512i x = _mm512_srli_epi32(_mm512_maskz_loadu_epi32(m, p + i * 4), 8);
+        _mm512_mask_storeu_epi32(o + i * 4, m, rgba_lookup_vbmi(x, a, tt));
+    }
+}
+
+VBMI static void rgba_lut_vbmi(uint8_t *o, size_t n, const uint8_t t[3][256])
+{
+    __m512i tt[3][4];
+    for (int k = 0; k < 3; k++)
+        load256_vbmi(t[k], tt[k]);
+    for (size_t i = 0; i < n; i += 16) {
+        __mmask16 m = (__mmask16)first_lanes(n - i);
+        __m512i x = _mm512_maskz_loadu_epi32(m, o + i * 4);
+        _mm512_mask_storeu_epi32(o + i * 4, m, rgba_lookup_vbmi(x, x, tt));
+    }
+}
+/* ---- (end of AVX-512 VBMI) ---- */
+#endif
+
+#if defined(QD_X86)
 static uint64_t ns_now(void)
 {
     struct timespec t;
@@ -171,7 +317,9 @@ static int map_bytes_level(int l)
         uint64_t t0 = ns_now();
         qd_map_bytes_c(buf, sizeof buf, lut);
         uint64_t t1 = ns_now();
-        if (l == QD_SIMD_AVX2)
+        if (l == QD_SIMD_AVX512)
+            map_bytes_vbmi(buf, sizeof buf, lut);
+        else if (l == QD_SIMD_AVX2)
             map_bytes_avx2(buf, sizeof buf, lut);
         else
             map_bytes_ssse3(buf, sizeof buf, lut);
@@ -191,24 +339,11 @@ void qd_map_bytes(uint8_t *p, size_t n, const uint8_t lut[256])
     (void)l;
 #if defined(__aarch64__)
     if (n >= 32 && l == QD_SIMD_NEON) {
-        /* Four lookups of 64 entries each, a quarter of the table each:
-         * an index out of a lookup's range leaves what an earlier one
-         * found. */
-        uint8x16x4_t t0 = vld1q_u8_x4(lut), t1 = vld1q_u8_x4(lut + 64), t2 = vld1q_u8_x4(lut + 128),
-                     t3 = vld1q_u8_x4(lut + 192);
-        uint8x16_t k64 = vdupq_n_u8(64);
+        uint8x16x4_t t[4];
+        load256_neon(lut, t);
         size_t i = 0;
-        for (; i + 16 <= n; i += 16) {
-            uint8x16_t ix = vld1q_u8(p + i);
-            uint8x16_t r = vqtbl4q_u8(t0, ix);
-            ix = vsubq_u8(ix, k64);
-            r = vqtbx4q_u8(r, t1, ix);
-            ix = vsubq_u8(ix, k64);
-            r = vqtbx4q_u8(r, t2, ix);
-            ix = vsubq_u8(ix, k64);
-            r = vqtbx4q_u8(r, t3, ix);
-            vst1q_u8(p + i, r);
-        }
+        for (; i + 16 <= n; i += 16)
+            vst1q_u8(p + i, lookup256_neon(vld1q_u8(p + i), t));
         qd_map_bytes_c(p + i, n - i, lut);
         return;
     }
@@ -216,7 +351,11 @@ void qd_map_bytes(uint8_t *p, size_t n, const uint8_t lut[256])
     /* (SSE2 has no byte shuffle: the C loop.) */
     if (n >= 32)
         l = map_bytes_level(l);
-    if (n >= 64 && l == QD_SIMD_AVX2) {
+    if (n >= 32 && l == QD_SIMD_AVX512) {
+        map_bytes_vbmi(p, n, lut);
+        return;
+    }
+    if (n >= 64 && l >= QD_SIMD_AVX2) {
         map_bytes_avx2(p, n, lut);
         return;
     }
@@ -271,9 +410,15 @@ void qd_index_rgba_table(const uint8_t clut[256][3], const uint8_t (*lut)[256], 
 
 /* A word a pixel from the table made once: one load and one store a pixel
  * against three of each, and the video output's table already in it.  (A
- * gather is no faster than this.) */
+ * gather is no faster than this; AVX-512 VBMI's permutes are.) */
 void qd_index_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint32_t tab[256])
 {
+#if defined(QD_X86)
+    if (n >= 64 && qd_simd_level() == QD_SIMD_AVX512) {
+        index_to_rgba_vbmi(p, o, n, tab);
+        return;
+    }
+#endif
     for (size_t c = 0; c < n; c++, o += 4)
         memcpy(o, &tab[p[c]], 4);
 }
@@ -371,7 +516,7 @@ void qd_xrgb_to_rgba(const uint8_t *p, uint8_t *o, size_t n)
 {
 #if defined(QD_X86)
     int l = qd_simd_level();
-    if (l == QD_SIMD_AVX2) {
+    if (l >= QD_SIMD_AVX2) {
         xrgb_to_rgba_avx2(p, o, n);
         return;
     }
@@ -415,6 +560,174 @@ void qd_x1555_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3]
     }
 #endif
     qd_x1555_lut_to_rgba_c(p, o, n, t);
+}
+
+/* ---- The video output's table and the dimmed screen over RGBA ---- */
+
+const uint8_t (*qd_output_tables(const uint8_t (*lut)[256], int brightness, uint8_t t[3][256]))[256]
+{
+    if (!lut && brightness == 255)
+        return NULL;
+    for (int k = 0; k < 3; k++)
+        for (int v = 0; v < 256; v++) {
+            int x = lut ? lut[k][v] : v;
+            t[k][v] = (uint8_t)(brightness == 255 ? x : x * brightness / 255);
+        }
+    return (const uint8_t(*)[256])t;
+}
+
+void qd_xrgb_lut_to_rgba_c(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][256])
+{
+    for (size_t c = 0; c < n; c++, o += 4, p += 4)
+        o[0] = t[0][p[1]], o[1] = t[1][p[2]], o[2] = t[2][p[3]], o[3] = 255;
+}
+
+void qd_rgba_lut_c(uint8_t *o, size_t n, const uint8_t t[3][256])
+{
+    for (size_t c = 0; c < n; c++, o += 4)
+        o[0] = t[0][o[0]], o[1] = t[1][o[1]], o[2] = t[2][o[2]];
+}
+
+/* (After Dark's brightness, as a monitor's gamma dimmed it.) */
+void qd_rgba_dim_c(uint8_t *o, size_t n, int brightness)
+{
+    for (size_t c = 0; c < n; c++, o += 4)
+        for (int k = 0; k < 3; k++)
+            o[k] = (uint8_t)(o[k] * brightness / 255);
+}
+
+/* x * b / 255 for bytes, exactly, is (x*b + 1 + (x*b >> 8)) >> 8 (every
+ * product checked): a multiply, two adds and two shifts in 16-bit lanes
+ * where the C loop divides. */
+#if defined(QD_X86)
+static void rgba_dim_sse2(uint8_t *o, size_t n, int brightness)
+{
+    const __m128i z = _mm_setzero_si128(), b = _mm_set1_epi16((short)brightness), one = _mm_set1_epi16(1);
+    const __m128i am = _mm_set1_epi32((int)0xFF000000u);
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        __m128i x = _mm_loadu_si128((const __m128i *)(const void *)(o + i * 4));
+        __m128i lo = _mm_mullo_epi16(_mm_unpacklo_epi8(x, z), b), hi = _mm_mullo_epi16(_mm_unpackhi_epi8(x, z), b);
+        lo = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), one), 8);
+        hi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), one), 8);
+        __m128i r = _mm_or_si128(_mm_and_si128(am, x), _mm_andnot_si128(am, _mm_packus_epi16(lo, hi)));
+        _mm_storeu_si128((__m128i *)(void *)(o + i * 4), r);
+    }
+    qd_rgba_dim_c(o + i * 4, n - i, brightness);
+}
+#endif
+
+void qd_rgba_dim(uint8_t *o, size_t n, int brightness)
+{
+    int l = qd_simd_level();
+    (void)l;
+#if defined(__aarch64__)
+    if (l == QD_SIMD_NEON) {
+        const uint8x16_t b = vdupq_n_u8((uint8_t)brightness);
+        const uint16x8_t one = vdupq_n_u16(1);
+        const uint8x16_t am = vreinterpretq_u8_u32(vdupq_n_u32(0xFF000000u));
+        size_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+            uint8x16_t x = vld1q_u8(o + i * 4);
+            uint16x8_t lo = vmull_u8(vget_low_u8(x), vget_low_u8(b)), hi = vmull_high_u8(x, b);
+            lo = vsraq_n_u16(lo, lo, 8);
+            hi = vsraq_n_u16(hi, hi, 8);
+            uint8x16_t r = vcombine_u8(vaddhn_u16(lo, one), vaddhn_u16(hi, one));
+            vst1q_u8(o + i * 4, vbslq_u8(am, x, r));
+        }
+        qd_rgba_dim_c(o + i * 4, n - i, brightness);
+        return;
+    }
+#elif defined(QD_X86)
+    /* (AVX2's twice the width measured slower than SSE2 under Rosetta, a
+     * pass that is mostly memory: SSE2's at every level.) */
+    if (l >= QD_SIMD_SSE2) {
+        rgba_dim_sse2(o, n, brightness);
+        return;
+    }
+#endif
+    qd_rgba_dim_c(o, n, brightness);
+}
+
+/* Three tables of 256 are twelve of NEON's 32 registers apiece, so the
+ * lookups keep one at a time: a chunk's channels taken apart into rows of
+ * their own, each row looked up, and put back together. */
+#if defined(__aarch64__)
+enum { PLANE_CHUNK = 256 };
+
+static void rgba_lut_neon(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][256], bool xrgb)
+{
+    uint8_t pl[3][PLANE_CHUNK], al[PLANE_CHUNK];
+    size_t i = 0;
+    for (; i + 16 <= n; i += PLANE_CHUNK) {
+        size_t m = n - i < PLANE_CHUNK ? (n - i) & ~(size_t)15 : PLANE_CHUNK;
+        for (size_t c = 0; c < m; c += 16) {
+            uint8x16x4_t px = vld4q_u8(p + (i + c) * 4);
+            for (int k = 0; k < 3; k++)
+                vst1q_u8(pl[k] + c, px.val[xrgb ? k + 1 : k]);
+            vst1q_u8(al + c, xrgb ? vdupq_n_u8(255) : px.val[3]);
+        }
+        for (int k = 0; k < 3; k++) {
+            uint8x16x4_t tt[4];
+            load256_neon(t[k], tt);
+            for (size_t c = 0; c < m; c += 16)
+                vst1q_u8(pl[k] + c, lookup256_neon(vld1q_u8(pl[k] + c), tt));
+        }
+        for (size_t c = 0; c < m; c += 16) {
+            uint8x16x4_t px = { { vld1q_u8(pl[0] + c), vld1q_u8(pl[1] + c), vld1q_u8(pl[2] + c), vld1q_u8(al + c) } };
+            vst4q_u8(o + (i + c) * 4, px);
+        }
+        if (m < PLANE_CHUNK) {
+            i += m;
+            break;
+        }
+    }
+    if (i < n) {
+        if (xrgb)
+            qd_xrgb_lut_to_rgba_c(p + i * 4, o + i * 4, n - i, t);
+        else
+            qd_rgba_lut_c(o + i * 4, n - i, t);
+    }
+}
+#endif
+
+/* x86-64 below AVX-512 has no lookup that beats a load a byte (pshufb's
+ * sixteen steps a table, three tables), so the C loop, one pass where the
+ * C path takes up to three. */
+void qd_xrgb_lut_to_rgba(const uint8_t *p, uint8_t *o, size_t n, const uint8_t t[3][256])
+{
+    int l = qd_simd_level();
+    (void)l;
+#if defined(__aarch64__)
+    if (l == QD_SIMD_NEON) {
+        rgba_lut_neon(p, o, n, t, true);
+        return;
+    }
+#elif defined(QD_X86)
+    if (l == QD_SIMD_AVX512) {
+        xrgb_lut_to_rgba_vbmi(p, o, n, t);
+        return;
+    }
+#endif
+    qd_xrgb_lut_to_rgba_c(p, o, n, t);
+}
+
+void qd_rgba_lut(uint8_t *o, size_t n, const uint8_t t[3][256])
+{
+    int l = qd_simd_level();
+    (void)l;
+#if defined(__aarch64__)
+    if (l == QD_SIMD_NEON) {
+        rgba_lut_neon(o, o, n, t, false);
+        return;
+    }
+#elif defined(QD_X86)
+    if (l == QD_SIMD_AVX512) {
+        rgba_lut_vbmi(o, n, t);
+        return;
+    }
+#endif
+    qd_rgba_lut_c(o, n, t);
 }
 
 /* ---- Rows of raw pixel values to and from memory (qd_put_row, qd_get_row) ---- */
@@ -601,6 +914,7 @@ void qd_pack_row(const uint32_t *v, uint8_t *b, size_t n, int depth)
 {
 #if defined(QD_X86)
     switch (qd_simd_level()) {
+    case QD_SIMD_AVX512:
     case QD_SIMD_AVX2:
         pack_row_avx2(v, b, n, depth);
         return;
@@ -619,6 +933,7 @@ void qd_unpack_row(const uint8_t *p, uint32_t *v, size_t n, int depth)
 {
 #if defined(QD_X86)
     switch (qd_simd_level()) {
+    case QD_SIMD_AVX512:
     case QD_SIMD_AVX2:
         unpack_row_avx2(p, v, n, depth);
         return;

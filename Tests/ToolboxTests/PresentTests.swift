@@ -198,8 +198,8 @@ extension BlueBox {
         }
 
         /// The processor's conversion in each vector form (qd_simd.c) is the
-        /// C loops', at every depth, with and without a fade's table, the
-        /// whole screen and a part off its edge.
+        /// C loops', at every depth, with and without a fade's table and
+        /// the screen dimmed, the whole screen and a part off its edge.
         @Test func everyVectorFormConvertsAsTheCLoops() {
             launchTestApp()
             _ = initToolbox()
@@ -207,20 +207,23 @@ extension BlueBox {
             defer {
                 _ = qd_simd_force(was)
                 video_fade(100, 0)
+                qd_screen_set_brightness(255)
             }
             for depth: Int32 in [1, 2, 4, 8, 16, 32] {
                 #expect(qd_screen_set_depth(depth))
                 scramble(seed: UInt32(depth))
                 let (w, h) = screenSize()
-                for fade: Int32 in [100, 40] {
+                // A fade's table, After Dark's dimming, both and neither.
+                for (fade, bright): (Int32, Int32) in [(100, 255), (40, 255), (100, 100), (40, 177), (100, 0)] {
                     video_fade(fade, 0)
+                    qd_screen_set_brightness(bright)
                     _ = qd_simd_force(Int32(QD_SIMD_C))
                     let whole = cpu(0, 0, w, h), part = cpu(-5, 3, 77, 40)
                     for l in 1..<Int32(QD_SIMD_COUNT) where qd_simd_has(l) {
                         _ = qd_simd_force(l)
-                        let name = String(cString: qd_simd_name(l))
-                        #expect(cpu(0, 0, w, h) == whole, "\(name) at \(depth) bits, fade \(fade)")
-                        #expect(cpu(-5, 3, 77, 40) == part, "\(name) at \(depth) bits, fade \(fade), off the edge")
+                        let name = String(cString: qd_simd_name(l)), what = "fade \(fade), brightness \(bright)"
+                        #expect(cpu(0, 0, w, h) == whole, "\(name) at \(depth) bits, \(what)")
+                        #expect(cpu(-5, 3, 77, 40) == part, "\(name) at \(depth) bits, \(what), off the edge")
                     }
                 }
             }
