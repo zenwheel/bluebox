@@ -33,8 +33,17 @@ bool rawkeys_start(void *wl_display, const char *x11_name);
 /* The host has the keyboard (suspended): presses are not the program's. */
 void rawkeys_hold(bool held);
 /* X11: whether one of the host's windows is active (Wayland's reader
- * knows from the compositor). */
+ * knows from the compositor; X11's asks the server at each press, and
+ * goes by this only while it knows none of the program's windows). */
 void rawkeys_focus(bool focused);
+/* A window of the program's (a view's) shown or gone: its Wayland
+ * wl_surface, or its X11 window ID.  The keyboard in another of the
+ * host's windows (a menu of the menu bar, an alert, Standard File) is not
+ * the program's: no key is told and those held are let go of. */
+void rawkeys_window(void *id, bool add);
+/* The host's own part of a window has the keyboard (a menu of the menu
+ * bar open; on X11 its keys still go by the window): as above. */
+void rawkeys_away(bool away);
 /* All keys up, the machine told (the host lost the keyboard). */
 void rawkeys_release_all(void);
 /* A key event of GTK's (Linux input event code), after the reader's. */
@@ -42,7 +51,7 @@ void rawkeys_gtk_key(int evdev, bool down, bool repeat);
 
 /* What the reader saw, as its backends tell it (and the tests). */
 void rawkeys_key(int evdev, bool down);
-void rawkeys_enter(const int *evdev, int n);
+void rawkeys_enter(void *window, const int *evdev, int n);
 void rawkeys_leave(void);
 /* For the tests: the reader's state forgotten and its posts sent to sink
  * (ADB key code, down) in place of the machine (NULL: the machine). */

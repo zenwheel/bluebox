@@ -12,7 +12,8 @@ import Toolbox
 /// code 6 down, "6^" up.
 nonisolated(unsafe) private var rawKeyPosts: [String] = []
 
-@Suite struct GTKHost {
+/// Serialized: the keyboard reader's tests share its state (rawkeys.c).
+@Suite(.serialized) struct GTKHost {
     /// Linux's input event codes as the Mac's ADB key codes: letters, digits,
     /// the keys that aren't text, and the modifiers as the host gives them
     /// (Ctrl is Command, Alt is Option, Super is Control).
@@ -89,13 +90,13 @@ nonisolated(unsafe) private var rawKeyPosts: [String] = []
         // The keyboard back with Shift held: what the reader held and is
         // no longer down is let go of.
         rawKeyPosts = []
-        rawkeys_enter(nil, 0)
+        rawkeys_enter(nil, nil, 0)
         rawkeys_key(42, true)
         rawkeys_key(54, true)   // both Shifts, one Mac key
         rawkeys_key(42, false)
         #expect(rawKeyPosts == ["56v"])
         var held: [Int32] = [30]
-        rawkeys_enter(&held, 1)
+        rawkeys_enter(nil, &held, 1)
         #expect(rawKeyPosts == ["56v", "56^"])
         // Super-Alt-Ctrl's keys are the host's; suspended, none are the program's.
         rawKeyPosts = []
@@ -110,6 +111,69 @@ nonisolated(unsafe) private var rawKeyPosts: [String] = []
         rawkeys_hold(false)
         rawkeys_key(44, false)
         #expect(rawKeyPosts.isEmpty)
+    }
+
+    /// Where the keyboard is among the host's windows (rawkeys.c): in the
+    /// program's, its keys are told; in another of the host's (a menu of
+    /// the menu bar, an alert, Standard File) none are, and those held are
+    /// let go of, as macOS shows a program none while an NSMenu tracks.
+    @Test func keyboardReaderFollowsGTKsFocus() {
+        rawKeyPosts = []
+        rawkeys_reset_for_tests { adb, down in rawKeyPosts.append("\(adb)\(down != 0 ? "v" : "^")") }
+        defer { rawkeys_reset_for_tests(nil) }
+        let program = UnsafeMutableRawPointer(bitPattern: 0x1000)!
+        let menu = UnsafeMutableRawPointer(bitPattern: 0x2000)!
+        rawkeys_window(program, true)
+        // The program's window clicked to the front and a key typed at
+        // once: the enter comes first, and the key is the program's.
+        rawkeys_enter(program, nil, 0)
+        rawkeys_key(50, true)   // M
+        rawkeys_key(50, false)
+        #expect(rawKeyPosts == ["46v", "46^"])
+        // A menu opened with Z held: Z let go of, and nothing typed in the
+        // menu is the program's (GTK's events for it go to the menu).
+        rawKeyPosts = []
+        rawkeys_key(44, true)
+        rawkeys_enter(menu, [44], 1)
+        rawkeys_key(108, true)  // down the menu
+        rawkeys_key(108, false)
+        rawkeys_key(44, false)
+        #expect(rawKeyPosts == ["6v", "6^"])
+        // Back in the program's window: its keys again.
+        rawKeyPosts = []
+        rawkeys_enter(program, nil, 0)
+        rawkeys_key(28, true)   // Return
+        rawkeys_key(28, false)
+        #expect(rawKeyPosts == ["36v", "36^"])
+        // X11's menus leave the focus with the window: the host says a
+        // menu is open (rawkeys_away), Shift held is let go of, and
+        // neither the reader nor GTK's events tell a key meanwhile.
+        rawKeyPosts = []
+        rawkeys_key(42, true)
+        rawkeys_away(true)
+        rawkeys_key(103, true)  // up the menu
+        rawkeys_gtk_key(103, true, false)
+        rawkeys_key(103, false)
+        rawkeys_away(false)
+        rawkeys_key(42, false)
+        rawkeys_key(30, true)   // A
+        #expect(rawKeyPosts == ["56v", "56^", "0v"])
+        rawkeys_key(30, false)
+        // A window the keyboard is in that the host learns is the
+        // program's only after (its enter before GTK's map): its keys
+        // are the program's from then on.
+        rawKeyPosts = []
+        rawkeys_reset_for_tests { adb, down in rawKeyPosts.append("\(adb)\(down != 0 ? "v" : "^")") }
+        let second = UnsafeMutableRawPointer(bitPattern: 0x3000)!
+        rawkeys_window(program, true)
+        rawkeys_enter(second, nil, 0)
+        rawkeys_key(31, true)   // S
+        rawkeys_key(31, false)
+        #expect(rawKeyPosts.isEmpty)
+        rawkeys_window(second, true)
+        rawkeys_key(31, true)
+        rawkeys_key(31, false)
+        #expect(rawKeyPosts == ["1v", "1^"])
     }
 
     /// A menu as machine_menus gives it: items by text ("-" a separator,

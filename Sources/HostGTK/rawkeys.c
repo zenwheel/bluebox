@@ -27,8 +27,16 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t by[NKEYS];              /* who told the machine the key is down */
 static bool phys[NKEYS];               /* down as the reader last saw it */
 static uint32_t seen[NKEYS], told[NKEYS]; /* presses the reader told; GTK's presses */
-static bool focused, held, wayland;
+static bool focused, held, away, wayland;
 static void (*sink)(int adb, int down);
+/* The program's windows (its views': a Wayland wl_surface, an X11 window
+ * ID), and the one the keyboard is in: in another of the host's (a menu
+ * open, an alert, Standard File) the keys are not the program's. */
+enum { NWINDOWS = 64 };
+static void *windows[NWINDOWS];
+static int nwindows;
+static void *entered;
+static bool gtk_active = true; /* X11: one of the host's windows active, as GTK last said */
 
 static void post(int adb, int down)
 {
@@ -84,6 +92,32 @@ static bool host_chord(void)
     return (phys[29] || phys[97]) && (phys[56] || phys[100]) && (phys[125] || phys[126]);
 }
 
+/* Whether a window is one of the program's (with none known, as at the
+ * start and in the tests, any of the host's is). */
+static bool program_window(void *w)
+{
+    if (!nwindows)
+        return true;
+    for (int i = 0; i < nwindows; i++)
+        if (windows[i] == w)
+            return true;
+    return false;
+}
+
+/* Every key told let go of: the keyboard is no longer the program's. */
+static void let_go_all(void)
+{
+    for (int i = 0; i < NKEYS; i++)
+        if (by[i])
+            key_up(i);
+}
+
+/* Whether a press now is the program's. */
+static bool keys_are_programs(void)
+{
+    return focused && !held && !away;
+}
+
 void rawkeys_key(int evdev, bool down)
 {
     machine_log_keys(down ? "reader-press" : "reader-release", evdev, NULL);
@@ -94,7 +128,7 @@ void rawkeys_key(int evdev, bool down)
     if (!down) {
         if (by[evdev])
             key_up(evdev);
-    } else if (!by[evdev] && focused && !held && (is_modifier(evdev) || !host_chord())) {
+    } else if (!by[evdev] && keys_are_programs() && (is_modifier(evdev) || !host_chord())) {
         seen[evdev]++;
         key_down(evdev, BY_READER);
     }
@@ -102,19 +136,21 @@ void rawkeys_key(int evdev, bool down)
 }
 
 /* The keyboard came to one of the host's windows (again: from one of its
- * own, in a rootless run): what is no longer down is let go of. */
-void rawkeys_enter(const int *evdev, int n)
+ * own, in a rootless run): what is no longer down is let go of, and all
+ * of it when the window is not the program's (a menu's, a dialog's). */
+void rawkeys_enter(void *window, const int *evdev, int n)
 {
-    machine_log_keys("reader-focus", n, NULL);
     pthread_mutex_lock(&lock);
-    focused = true;
+    entered = window;
+    focused = program_window(window);
+    machine_log_keys(focused ? "reader-focus" : "reader-focus-host", n, NULL);
     bool now[NKEYS] = {false};
     for (int i = 0; i < n; i++)
         if (evdev[i] >= 0 && evdev[i] < NKEYS)
             now[evdev[i]] = true;
     memcpy(phys, now, sizeof phys);
     for (int i = 0; i < NKEYS; i++)
-        if (by[i] && !now[i])
+        if (by[i] && (!now[i] || !focused))
             key_up(i);
     pthread_mutex_unlock(&lock);
 }
@@ -127,14 +163,49 @@ void rawkeys_leave(void)
     machine_log_keys("reader-unfocus", 0, NULL);
     pthread_mutex_lock(&lock);
     focused = false;
+    entered = NULL;
     pthread_mutex_unlock(&lock);
 }
 
 void rawkeys_focus(bool on)
 {
     pthread_mutex_lock(&lock);
+    gtk_active = on;
     if (!wayland)
         focused = on;
+    pthread_mutex_unlock(&lock);
+}
+
+void rawkeys_window(void *id, bool add)
+{
+    if (!id)
+        return;
+    pthread_mutex_lock(&lock);
+    int i = 0;
+    while (i < nwindows && windows[i] != id)
+        i++;
+    if (add && i == nwindows && nwindows < NWINDOWS)
+        windows[nwindows++] = id;
+    else if (!add && i < nwindows)
+        windows[i] = windows[--nwindows];
+    /* The keyboard already in it (its enter came first), or in another of
+     * the host's now that the program's are known. */
+    if (entered) {
+        focused = program_window(entered);
+        if (!focused)
+            let_go_all();
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void rawkeys_away(bool on)
+{
+    pthread_mutex_lock(&lock);
+    if (on != away)
+        machine_log_keys(on ? "reader-away" : "reader-back", 0, NULL);
+    away = on;
+    if (on)
+        let_go_all();
     pthread_mutex_unlock(&lock);
 }
 
@@ -172,7 +243,7 @@ void rawkeys_gtk_key(int evdev, bool down, bool repeat)
     if (down) {
         if (seen[evdev] != told[evdev]) {
             told[evdev]++;
-        } else if (!by[evdev]) {
+        } else if (!by[evdev] && !held && !away) {
             key_down(evdev, BY_GTK);
         }
     } else if (by[evdev] == BY_GTK) {
@@ -188,8 +259,10 @@ void rawkeys_reset_for_tests(void (*fn)(int adb, int down))
     memset(phys, 0, sizeof phys);
     memset(seen, 0, sizeof seen);
     memset(told, 0, sizeof told);
-    focused = true;
-    held = wayland = false;
+    focused = gtk_active = true;
+    held = away = wayland = false;
+    nwindows = 0;
+    entered = NULL;
     sink = fn;
     pthread_mutex_unlock(&lock);
 }
@@ -216,12 +289,12 @@ static void kb_keymap(void *data, struct wl_keyboard *k, uint32_t format, int32_
 
 static void kb_enter(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys)
 {
-    (void)data, (void)k, (void)serial, (void)s;
+    (void)data, (void)k, (void)serial;
     int list[64], n = 0;
     const uint32_t *key = keys->data;
     for (size_t i = 0; i < keys->size / sizeof *key && n < 64; i++)
         list[n++] = (int)key[i];
-    rawkeys_enter(list, n);
+    rawkeys_enter(s, list, n);
 }
 
 static void kb_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s)
@@ -347,6 +420,38 @@ static bool wl_start(struct wl_display *d)
 
 static int xi_opcode;
 
+/* Raw keys come whichever window has the focus: at each press the X
+ * server is asked which has it, rather than waiting for GTK's main
+ * thread to hear of a change (behind a slow frame a key typed into
+ * another program just clicked was counted, and the first typed into
+ * ours just clicked was not).  GTK 4 focuses a child of its toplevel. */
+static void x11_focus(Display *x)
+{
+    static Window last, last_parent;
+    Window w = None;
+    int revert;
+    XGetInputFocus(x, &w, &revert);
+    if (w != None && w != PointerRoot && w != last) {
+        Window root, parent = None, *children = NULL;
+        unsigned n = 0;
+        if (!XQueryTree(x, w, &root, &parent, &children, &n))
+            parent = None;
+        if (children)
+            XFree(children);
+        last = w;
+        last_parent = parent;
+    }
+    pthread_mutex_lock(&lock);
+    bool was = focused;
+    if (w == None || w == PointerRoot || !nwindows)
+        focused = gtk_active; /* none known: as GTK says */
+    else
+        focused = program_window((void *)(uintptr_t)w) || program_window((void *)(uintptr_t)last_parent);
+    if (focused != was)
+        machine_log_keys(focused ? "reader-focus" : "reader-focus-host", (int)w, NULL);
+    pthread_mutex_unlock(&lock);
+}
+
 static void *x11_reader(void *arg)
 {
     Display *x = arg;
@@ -359,6 +464,8 @@ static void *x11_reader(void *arg)
         if (c->evtype == XI_RawKeyPress || c->evtype == XI_RawKeyRelease) {
             const XIRawEvent *r = c->data;
             bool down = c->evtype == XI_RawKeyPress;
+            if (down && !(r->flags & XIKeyRepeat))
+                x11_focus(x);
             if (!(down && (r->flags & XIKeyRepeat)))
                 rawkeys_key(r->detail - 8, down);
         }
@@ -427,7 +534,9 @@ void rawkeys_focus(bool focused) { (void)focused; }
 void rawkeys_release_all(void) {}
 void rawkeys_gtk_key(int evdev, bool down, bool repeat) { (void)evdev, (void)down, (void)repeat; }
 void rawkeys_key(int evdev, bool down) { (void)evdev, (void)down; }
-void rawkeys_enter(const int *evdev, int n) { (void)evdev, (void)n; }
+void rawkeys_enter(void *window, const int *evdev, int n) { (void)window, (void)evdev, (void)n; }
+void rawkeys_window(void *id, bool add) { (void)id, (void)add; }
+void rawkeys_away(bool away) { (void)away; }
 void rawkeys_leave(void) {}
 void rawkeys_reset_for_tests(void (*sink)(int adb, int down)) { (void)sink; }
 

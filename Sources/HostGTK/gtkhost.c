@@ -193,7 +193,7 @@ typedef struct {
     bool fit;  /* the whole screen, rootless: centred on black, as large as fits by whole pixels */
     GdkTexture *texture;
     /* Over the view while the program is suspended: Resume and Hibernate. */
-    GtkWidget *panel, *hibernate;
+    GtkWidget *panel, *resume, *hibernate;
     /* Rootless: the desktop's frame (a header bar) rather than the
      * program's, and the parts the window has (MACHINE_WINDOW_CLOSE, ...). */
     bool native;
@@ -305,6 +305,9 @@ static struct {
     bool held, can_hibernate;
     char *held_why;
     int host_key; /* the ADB code of a key the host took: its release is the host's too */
+    /* Keys pressed while suspended, GTK's (the overlay's buttons): their
+     * releases are GTK's too, not the program's once it goes on. */
+    bool held_keys[128];
 } host;
 
 static gtkhost_ask_fn ask_fn;
@@ -1191,6 +1194,41 @@ static void keyboard_reader_start(void)
         fprintf(stderr, "gtkhost: the keyboard is read %s\n", ok ? "on a thread of its own" : "from GTK's events");
 }
 
+/* A window of the program's as the reader knows it (rawkeys_window):
+ * its Wayland wl_surface or X11 window, while it is shown. */
+static void *keys_window_id(GtkWidget *win)
+{
+    GdkSurface *s = gtk_native_get_surface(GTK_NATIVE(win));
+    if (!s)
+        return NULL;
+#ifdef GDK_WINDOWING_WAYLAND
+    if (GDK_IS_WAYLAND_SURFACE(s))
+        return gdk_wayland_surface_get_wl_surface(s);
+#endif
+#ifdef GDK_WINDOWING_X11
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    if (GDK_IS_X11_SURFACE(s))
+        return (void *)(uintptr_t)gdk_x11_surface_get_xid(s);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
+    return NULL;
+}
+
+static void keys_window_mapped(GtkWidget *win, gpointer data)
+{
+    (void)data;
+    void *id = keys_window_id(win);
+    g_object_set_data(G_OBJECT(win), "bb-keys-window", id);
+    rawkeys_window(id, true);
+}
+
+static void keys_window_unmapped(GtkWidget *win, gpointer data)
+{
+    (void)data;
+    rawkeys_window(g_object_get_data(G_OBJECT(win), "bb-keys-window"), false);
+    g_object_set_data(G_OBJECT(win), "bb-keys-window", NULL);
+}
+
 /* Fullscreen: whether the pointer has really moved, a few pixels from
  * where it was first seen (the window appearing under it, or a jiggle,
  * is no move): until then the module isn't woken by it. */
@@ -1351,6 +1389,29 @@ static bool savepoint_key(GdkEvent *event, bool down)
 static void cursor_moved(void);
 static gboolean rootless_view_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data);
 
+/* Suspended: the keys are GTK's, for the overlay's buttons (Tab and
+ * Shift-Tab between them, Space or Return the one with the focus,
+ * Resume's at first); Escape is Resume, wherever the focus is.  The
+ * program sees none of them, nor, once it goes on, their releases. */
+static gboolean held_key(GdkEvent *event, bool down)
+{
+    int adb = gtkhost_adb_key((int)gdk_key_event_get_keycode(event) - 8);
+    if (adb >= 0 && adb < 128)
+        host.held_keys[adb] = down;
+    if (down && host.held && gdk_key_event_get_keyval(event) == GDK_KEY_Escape) {
+        ask(GTKHOST_ASK_RESUME);
+        return true;
+    }
+    return false;
+}
+
+/* The release of a key pressed while suspended (Return on Resume). */
+static bool held_key_release(GdkEvent *event)
+{
+    int adb = gtkhost_adb_key((int)gdk_key_event_get_keycode(event) - 8);
+    return adb >= 0 && adb < 128 && host.held_keys[adb];
+}
+
 /* Every event of a view's window (taken before GTK's own handling, so the
  * menu bar's keys are the program's too). */
 static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data)
@@ -1459,8 +1520,9 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
     case GDK_KEY_PRESS:
         if (host_key(event) || savepoint_key(event, true))
             return true;
-        if (!host.held)
-            key_event(event, true);
+        if (host.held)
+            return held_key(event, true);
+        key_event(event, true);
         return true;
     case GDK_KEY_RELEASE:
         if (host.host_key && gtkhost_adb_key((int)gdk_key_event_get_keycode(event) - 8) == host.host_key) {
@@ -1469,8 +1531,9 @@ static gboolean on_event(GtkEventControllerLegacy *controller, GdkEvent *event, 
         }
         if (savepoint_key(event, false))
             return true;
-        if (!host.held)
-            key_event(event, false);
+        if (host.held || held_key_release(event))
+            return held_key(event, false);
+        key_event(event, false);
         return true;
     default:
         return false;
@@ -3284,6 +3347,8 @@ static void view_window(mac_view *v, GtkWidget *win)
     g_signal_connect(events, "event", G_CALLBACK(on_event), v);
     gtk_widget_add_controller(win, events);
     g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), NULL);
+    g_signal_connect(win, "map", G_CALLBACK(keys_window_mapped), NULL);
+    g_signal_connect(win, "unmap", G_CALLBACK(keys_window_unmapped), NULL);
     busy_add(win);
     set_cursor_on(v);
     if (host.rootless)
@@ -3314,10 +3379,10 @@ static GtkWidget *with_panel(mac_view *v)
     GtkWidget *label = gtk_label_new("Suspended");
     gtk_widget_add_css_class(label, "heading");
     gtk_box_append(GTK_BOX(panel), label);
-    GtkWidget *resume = gtk_button_new_with_label("Resume");
-    gtk_widget_set_tooltip_text(resume, "Go on where it was");
-    g_signal_connect(resume, "clicked", G_CALLBACK(on_held_button), GINT_TO_POINTER(GTKHOST_ASK_RESUME));
-    gtk_box_append(GTK_BOX(panel), resume);
+    v->resume = gtk_button_new_with_label("Resume");
+    gtk_widget_set_tooltip_text(v->resume, "Go on where it was (Return or Escape)");
+    g_signal_connect(v->resume, "clicked", G_CALLBACK(on_held_button), GINT_TO_POINTER(GTKHOST_ASK_RESUME));
+    gtk_box_append(GTK_BOX(panel), v->resume);
     v->hibernate = gtk_button_new_with_label("Hibernate");
     g_signal_connect(v->hibernate, "clicked", G_CALLBACK(on_held_button), GINT_TO_POINTER(GTKHOST_ASK_HIBERNATE));
     gtk_box_append(GTK_BOX(panel), v->hibernate);
@@ -3337,8 +3402,16 @@ static void view_held(mac_view *v)
     if (!v->panel)
         return;
     bool room = v->w * host.scale >= 160 && v->h * host.scale >= 130;
+    bool was = gtk_widget_get_visible(v->panel);
     gtk_widget_set_visible(v->panel, host.held && room);
     gtk_widget_set_sensitive(v->hibernate, host.can_hibernate);
+    /* The keyboard to the buttons while they show (the view takes none:
+     * Tab goes between them), and back to the view after. */
+    gtk_widget_set_focusable(v->view, !host.held);
+    if (host.held && room && !was)
+        gtk_widget_grab_focus(v->resume);
+    else if (!host.held && was)
+        gtk_widget_grab_focus(v->view);
     gtk_widget_set_tooltip_text(v->hibernate, host.can_hibernate || !host.held_why
                                                   ? "Save it to disk and quit; opening it again resumes it where it was"
                                                   : host.held_why);
@@ -4783,17 +4856,6 @@ static void popover_closed(GtkPopover *popover, gpointer data)
     g_timeout_add(100, tracking_check, NULL);
 }
 
-static void watch_popovers(GtkWidget *w)
-{
-    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
-        if (GTK_IS_POPOVER(c) && !g_object_get_data(G_OBJECT(c), "bb-watched")) {
-            g_object_set_data(G_OBJECT(c), "bb-watched", GINT_TO_POINTER(1));
-            g_signal_connect(c, "closed", G_CALLBACK(popover_closed), NULL);
-        }
-        watch_popovers(c);
-    }
-}
-
 static bool any_popover_open(GtkWidget *w)
 {
     for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
@@ -4803,6 +4865,36 @@ static bool any_popover_open(GtkWidget *w)
             return true;
     }
     return false;
+}
+
+/* A menu of a menu bar shown or gone: while one is, its keys are GTK's
+ * and the program sees none down (GetKeys, the KeyMap), as on macOS
+ * while an NSMenu is tracking. */
+static void menu_shown(GtkWidget *popover, gpointer data)
+{
+    (void)popover, (void)data;
+    bool open = false;
+    if (host.windows) {
+        GHashTableIter it;
+        gpointer key, value;
+        g_hash_table_iter_init(&it, host.windows);
+        while (!open && g_hash_table_iter_next(&it, &key, &value))
+            open = ((mac_view *)value)->bar && any_popover_open(((mac_view *)value)->bar);
+    }
+    rawkeys_away(open);
+}
+
+static void watch_popovers(GtkWidget *w)
+{
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+        if (GTK_IS_POPOVER(c) && !g_object_get_data(G_OBJECT(c), "bb-watched")) {
+            g_object_set_data(G_OBJECT(c), "bb-watched", GINT_TO_POINTER(1));
+            g_signal_connect(c, "closed", G_CALLBACK(popover_closed), NULL);
+            g_signal_connect(c, "map", G_CALLBACK(menu_shown), NULL);
+            g_signal_connect_after(c, "unmap", G_CALLBACK(menu_shown), NULL);
+        }
+        watch_popovers(c);
+    }
 }
 
 /* An item of a menu model as text: its attributes and what it links to

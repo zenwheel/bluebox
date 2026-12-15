@@ -259,7 +259,11 @@ ship) are down at once and for as long as they are held, however long GTK
 takes to draw a frame; GTK's key events, which wait for its main thread,
 bring the characters. On a desktop drawn in software (a virtual machine
 without 3D) a quick tap had come with its release and was missed, and a
-key was a frame or more late. `BLUEBOX_RAW_KEYS=0` goes back to GTK's
+key was a frame or more late. The keys are the program's only while the
+keyboard is in one of its windows: while a menu of its menu bar is open, or
+an alert or Standard File has the keyboard, it sees none down (as on macOS
+while a menu is open), and a key typed into another program just clicked
+is not counted. `BLUEBOX_RAW_KEYS=0` goes back to GTK's
 events alone. `linux.sh keys-test` tries it under mutter (or Xvfb, `x11`)
 with GTK's main thread kept busy for so many milliseconds a frame: sixty
 taps, each to be seen within 40 ms and held as long as it was:
@@ -779,7 +783,9 @@ with Super in place of Control: Super+Alt+Ctrl+H hibernates it and
 Super+Alt+Ctrl+D breaks into MacsBug (the MacsBug window of [MacsBug and
 lldb](#macsbug-and-lldb), when the developer tools are installed or its
 `debugger` setting asks for it). Suspended, it is greyed, with Resume and
-Hibernate over it.
+Hibernate over it; the keyboard is theirs (Tab between them, Return or
+Space presses the one chosen, Resume at first), Escape resumes, and the
+program sees none of those keys.
 
 The shell also puts Blue Box in the desktop's tray (a StatusNotifierItem):
 its menu is the macOS status item's, the running, suspended, hibernated and
