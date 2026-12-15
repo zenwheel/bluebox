@@ -23,7 +23,7 @@ public func looksLikeArchiveData(_ b: [UInt8]) -> Bool {
     return text.contains("(This file must be converted with BinHex")
 }
 
-private let diskImageTypes: Set<String> = ["dImg", "rohd", "dCpy", "ddsk", "hdsk", "DMdf"] // DMdf: DART's
+private let diskImageTypes: Set<String> = ["dImg", "rohd", "dCpy", "ddsk", "hdsk", "DMdf", "dCmp", "dseg"] // DMdf: DART's; dCmp: Disk Copy 5's compressed; dseg: a later part of a Disk Copy 6 image
 private let diskImageCreators: Set<String> = ["dCpy", "ddsk", "hdsk"]
 private let programTypes: Set<String> = ["APPL", "appe", "APPC", "APPD", "cdev", "INIT", "dfil"]
 

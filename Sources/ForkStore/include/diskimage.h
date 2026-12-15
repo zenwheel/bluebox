@@ -2,9 +2,11 @@
  * Disk images and read-only HFS volumes (host side).
  *
  * diskimage_decode turns a disk image file into the raw bytes of its HFS
- * volume.  Supported containers: Disk Copy 4.2; Disk Copy 6 NDIF (stored,
- * zero, KenCode, ADC and DART-coded chunks; not ShrinkWrap 3's 0xF0),
- * self-mounting images (.smi) among them; UDIF (.dmg: stored, zero,
+ * volume.  Supported containers: Disk Copy 4.2, and Disk Copy 5's
+ * compressed ('dCmp') images; Disk Copy 6 NDIF (stored,
+ * zero, KenCode, ADC and DART-coded chunks, and ShrinkWrap 3's StuffIt V2
+ * and LZS221), self-mounting images (.smi) among them, whole or in
+ * segments; UDIF (.dmg, whole or in segments: stored, zero,
  * ADC, zlib, bzip2, LZFSE and LZMA chunks); DART (stored, fast and best);
  * raw volumes; and Apple partition maps (CD-ROMs) and GUID partition
  * tables within any of them.
@@ -26,6 +28,7 @@ typedef enum {
     DISK_NDIF,     /* Disk Copy 6 ('bcem' resource), and self-mounting images */
     DISK_UDIF,     /* .dmg: a 'koly' trailer */
     DISK_DART,     /* Apple's Disk Archive/Retrieval Tool */
+    DISK_DC5,      /* Disk Copy 5's compressed images ('dCmp') */
 } disk_kind;
 
 /* Whether a data fork ends in a UDIF ('koly') trailer. */
@@ -51,6 +54,39 @@ bool diskimage_dart_header(const uint8_t *head, size_t headlen, uint64_t filelen
  * that is known ("an MS-DOS (FAT) disk", "a ProDOS (Apple II) disk", ...),
  * else NULL. */
 const char *diskimage_other_volume(const uint8_t *d, size_t n);
+
+/* A Lisa volume (lisafs.c): its name, if d holds one. */
+bool lisafs_volume(const uint8_t *d, size_t n, char name[33]);
+/* Its folders and files, with their data (bb_malloc'd), read from the
+ * blocks alone: a file whose map goes on past its leader block (more
+ * than ten runs of blocks; the rest is found through the tags) comes out
+ * short, partial set.  Dates are the Lisa's (seconds from 1901).  Free
+ * with lisafs_free. */
+typedef struct {
+    char name[33];       /* the Lisa's characters (MacRoman, near enough) */
+    uint16_t id, parent; /* parent: a folder's id, 0 the top */
+    bool dir, partial;
+    uint32_t size, created, modified;
+    uint8_t *data;
+} lisa_entry;
+bool lisafs_list(const uint8_t *d, size_t n, lisa_entry **out, size_t *count, char *err, size_t errlen);
+void lisafs_free(lisa_entry *e, size_t count);
+/* A segmented image (a .dmg in parts, "Name.002.dmgpart" and on, or Disk
+ * Copy 6's): its parts, found beside it by what they say of themselves.
+ * Returns 0 if f (read from path) is no part of one, -1 with err naming
+ * the missing parts, or 1 with paths (count of them, in order; freed with
+ * diskimage_segments_free) and num, f's own place among them. */
+int diskimage_segments(const char *path, const mac_file *f, char ***paths, uint32_t *num, uint32_t *count,
+                       char *err, size_t errlen);
+/* The same from a file's path alone, reading only what tells. */
+int diskimage_segment_paths(const char *path, char ***paths, uint32_t *num, uint32_t *count, char *err,
+                            size_t errlen);
+void diskimage_segments_free(char **paths, uint32_t count);
+/* f, the first part of a segmented image, with the other parts' data
+ * joined on, as one image to decode: 1 joined, 0 not segmented, -1 failed
+ * (err says why: a part missing or unreadable), 2 f is a later part (err
+ * names the first, which reads it). */
+int diskimage_join_segments(const char *path, mac_file *f, char *err, size_t errlen);
 /* Decode to the raw HFS volume (malloc'd). */
 bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen);
 
@@ -65,6 +101,14 @@ long kencode_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t ou
 /* DART's fast (RLE of 16-bit words; NDIF 0x81) and best (LZHUF; NDIF 0x82). */
 long dart_rle_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
 long dart_lzh_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+/* ShrinkWrap 3's, whose decompressors its images carry as 'Dcmp'
+ * resources: "StuffIt V2" (NDIF 0xF0: LZ77 and Huffman codes, in blocks)
+ * and "LZS221" (NDIF 0xE0: Stac's LZS). */
+long sitv2_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+long lzs_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
+/* Disk Copy 5's ('dCmp' files): counted runs of bytes stored and of one
+ * byte repeated, alternately. */
+long dc5_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
 /* UDIF's: zlib (linked), bzip2, LZFSE and LZMA/xz (the system's). */
 long zlib_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);
 long bzip2_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen);

@@ -1,6 +1,8 @@
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "diskimage.h"
 
@@ -153,10 +155,21 @@ bool diskimage_dart_header(const uint8_t *head, size_t headlen, uint64_t filelen
     return dart_parse(head, headlen, filelen, typed, &di);
 }
 
+/* Disk Copy 5's compressed image ('dCmp'): Disk Copy 4.2's header, its
+ * private word 0x0101, then the data's packed length (these 4 bytes
+ * counted) and the packed data, then the tags'. */
+static bool dc5_at(const uint8_t *d, size_t n)
+{
+    if (n < 88 || d[0] > 63 || be16(d + 82) != 0x0101)
+        return false;
+    uint32_t size = be32(d + 64), packed = be32(d + 84);
+    return size && size % 512 == 0 && size / 512 <= DISK_MAX_SECTORS && packed >= 4 && packed <= n - 84;
+}
+
 bool diskimage_plain_volume(const uint8_t *d, size_t n, size_t *off, size_t *len)
 {
     dart_info di;
-    if (diskimage_udif_trailer(d, n) || dart_parse(d, n, n, false, &di))
+    if (diskimage_udif_trailer(d, n) || dart_parse(d, n, n, false, &di) || dc5_at(d, n))
         return false;
     if (n >= 84 && d[0] <= 63 && be16(d + 82) == 0x0100 && be32(d + 64) && (size_t)be32(d + 64) + 84 <= n)
         return false; /* Disk Copy 4.2: the tags are after the data */
@@ -179,6 +192,8 @@ disk_kind diskimage_detect(const mac_file *f)
     if (dc42 && (uint64_t)be32(d + 64) + be32(d + 68) + 84 == n)
         return DISK_DC42;
     uint32_t type = mac_file_type(f), creator = mac_file_creator(f);
+    if (dc5_at(d, n))
+        return DISK_DC5;
     dart_info di;
     if (dart_parse(d, n, n, type == 0x444D6466 /* 'DMdf' */ || creator == 0x44415254 /* 'DART' */, &di))
         return DISK_DART;
@@ -287,11 +302,22 @@ static bool ndif_chunk(uint8_t type, const uint8_t *in, size_t clen, uint8_t *ds
             return false;
         }
         return true;
-    case 0xF0: /* ShrinkWrap 3's own, through the StuffIt Engine: not known */
-        snprintf(err, errlen, "NDIF chunk type 0xF0 (ShrinkWrap 3's compression) is not supported");
-        return false;
+    case 0xE0: /* ShrinkWrap 3's LZS221 ('Dcmp' 224) */
+        if (lzs_decompress(in, clen, dst, want) != (long)want) {
+            snprintf(err, errlen, "NDIF chunk %u: damaged LZS data", i);
+            return false;
+        }
+        return true;
+    case 0xF0: /* ShrinkWrap 3's StuffIt V2 ('Dcmp' 240) */
+        if (sitv2_decompress(in, clen, dst, want) != (long)want) {
+            snprintf(err, errlen, "NDIF chunk %u: damaged StuffIt V2 data", i);
+            return false;
+        }
+        return true;
     default:
-        snprintf(err, errlen, "NDIF chunk type 0x%02X is not supported", type);
+        /* Disk Copy and ShrinkWrap take a chunk type they don't know to the
+         * 'Dcmp' resource of that ID, which an image may carry itself. */
+        snprintf(err, errlen, "NDIF chunk type 0x%02X ('Dcmp' %u) is not supported", type, type);
         return false;
     }
 }
@@ -306,6 +332,10 @@ static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err
     }
     uint32_t sectors = be32(b + 0x44);
     uint32_t nchunks = be32(b + 0x7C);
+    if (be32(b + 0x74)) { /* ShrinkWrap's 'RSA Crypt' ('Dcmp' 513) */
+        snprintf(err, errlen, "the NDIF image is encrypted (it needs its password in ShrinkWrap)");
+        return false;
+    }
     if ((size_t)0x80 + (size_t)nchunks * 12 > blen || sectors == 0 || sectors > (1u << 23)) {
         snprintf(err, errlen, "NDIF chunk table out of range");
         return false;
@@ -662,6 +692,318 @@ bool diskimage_locate_raw(const uint8_t *d, size_t n, size_t *off, size_t *len)
     return false;
 }
 
+/* ---- Segmented images ---- */
+
+/* The parts of a set say which set they are of (an ID) and their place in
+ * it.  A .dmg's: its trailer (part, count and a 16-byte ID at 56), each
+ * part a 'koly' of its own, the data forks pieces of one data fork (each
+ * part's own place in it at 16).  Disk Copy 6's (NDIF): a 'bcm#' 128
+ * resource in each (part and count, 16-bit, and the ID), the first part
+ * the image with its 'bcem', the others type 'dseg', the data forks
+ * joined in order.  Parts are found by what they say, in the folder of
+ * the first, whatever their names (hdiutil's "Name.002.dmgpart", Disk
+ * Copy's own). */
+typedef struct {
+    bool udif;
+    uint32_t num, count;
+    uint8_t id[16];
+} seg_info;
+
+enum { SEG_MAX = 999 };
+
+static bool seg_of_udif(const uint8_t *koly, seg_info *s)
+{
+    if (memcmp(koly, "koly", 4) || be32(koly + 60) < 2)
+        return false;
+    s->udif = true;
+    s->num = be32(koly + 56);
+    s->count = be32(koly + 60);
+    memcpy(s->id, koly + 64, 16);
+    return true;
+}
+
+static bool seg_of_ndif(const mac_file *f, seg_info *s)
+{
+    size_t len;
+    const uint8_t *b = find_resource(f, 0x62636D23 /* 'bcm#' */, &len);
+    if (!b || len < 20 || be16(b + 2) < 2)
+        return false;
+    s->udif = false;
+    s->num = be16(b);
+    s->count = be16(b + 2);
+    memcpy(s->id, b + 4, 16);
+    return true;
+}
+
+static bool seg_of(const mac_file *f, seg_info *s)
+{
+    if (diskimage_udif_trailer(f->data, f->data_len))
+        return seg_of_udif(f->data + f->data_len - 512, s);
+    return seg_of_ndif(f, s);
+}
+
+/* What another file in the folder is, read no more than it takes. */
+static bool seg_probe(const char *path, bool udif, seg_info *s)
+{
+    if (udif) {
+        uint8_t k[512];
+        FILE *fp = fopen(path, "rb");
+        if (!fp)
+            return false;
+        bool ok = !fseek(fp, -512, SEEK_END) && fread(k, 1, 512, fp) == 512;
+        fclose(fp);
+        return ok && be32(k + 8) == 512 && seg_of_udif(k, s);
+    }
+    mac_file m;
+    if (!appledouble_read_meta(path, &m))
+        return false;
+    bool ok = seg_of_ndif(&m, s);
+    mac_file_free(&m);
+    return ok;
+}
+
+/* The paths are the host's (the caller frees them with
+ * diskimage_segments_free), never a program's state. */
+static char *host_strdup(const char *s, size_t n)
+{
+    char *p = bb_host_malloc(n + 1);
+    if (p) {
+        memcpy(p, s, n);
+        p[n] = 0;
+    }
+    return p;
+}
+
+static const char *base_name(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+void diskimage_segments_free(char **paths, uint32_t count)
+{
+    if (!paths)
+        return;
+    for (uint32_t i = 0; i < count; i++)
+        bb_host_free(paths[i]);
+    bb_host_free(paths);
+}
+
+static int find_segments(const char *path, seg_info me, char ***paths, uint32_t *num, uint32_t *count, char *err,
+                         size_t errlen)
+{
+    if (me.num < 1 || me.num > me.count || me.count > SEG_MAX) {
+        snprintf(err, errlen, "a segmented image's part with damaged segment numbers (%u of %u)", me.num, me.count);
+        return -1;
+    }
+    char **found = bb_host_calloc(me.count, sizeof *found);
+    if (!found) {
+        snprintf(err, errlen, "out of memory");
+        return -1;
+    }
+    found[me.num - 1] = host_strdup(path, strlen(path));
+    const char *slash = strrchr(path, '/');
+    size_t dirlen = slash ? (size_t)(slash - path) : 1;
+    char *dir = slash ? host_strdup(path, dirlen ? dirlen : 1) : host_strdup(".", 1);
+    DIR *d = dir ? opendir(dir) : NULL;
+    struct dirent *de;
+    while (d && (de = readdir(d))) {
+        if (de->d_name[0] == '.')
+            continue; /* ., .., sidecars and the library's own */
+        size_t n = strlen(dir) + strlen(de->d_name) + 2;
+        char *other = bb_host_malloc(n);
+        if (!other)
+            break;
+        snprintf(other, n, "%s/%s", dir, de->d_name);
+        struct stat st;
+        seg_info s;
+        if (strcmp(base_name(other), base_name(path)) && !stat(other, &st) && S_ISREG(st.st_mode) &&
+            seg_probe(other, me.udif, &s) && s.count == me.count && !memcmp(s.id, me.id, 16) && s.num >= 1 &&
+            s.num <= me.count && !found[s.num - 1]) {
+            found[s.num - 1] = other;
+            other = NULL;
+        }
+        bb_host_free(other);
+    }
+    if (d)
+        closedir(d);
+    bb_host_free(dir);
+    /* The parts that are not there, named by number. */
+    char missing[160] = "";
+    uint32_t lost = 0;
+    for (uint32_t i = 0; i < me.count; i++) {
+        if (found[i])
+            continue;
+        size_t at = strlen(missing);
+        if (lost < 12 && at < sizeof missing - 16)
+            snprintf(missing + at, sizeof missing - at, "%s%u", lost ? ", " : "", i + 1);
+        lost++;
+    }
+    if (lost) {
+        snprintf(err, errlen, "a segmented image in %u parts, part%s %s%s missing (the parts are looked for beside %s)",
+                 me.count, lost > 1 ? "s" : "", missing, lost > 12 ? "..." : "", base_name(path));
+        diskimage_segments_free(found, me.count);
+        return -1;
+    }
+    *paths = found;
+    *num = me.num;
+    *count = me.count;
+    return 1;
+}
+
+int diskimage_segments(const char *path, const mac_file *f, char ***paths, uint32_t *num, uint32_t *count,
+                       char *err, size_t errlen)
+{
+    seg_info me;
+    *paths = NULL;
+    *num = *count = 0;
+    if (err && errlen)
+        err[0] = 0;
+    return seg_of(f, &me) ? find_segments(path, me, paths, num, count, err, errlen) : 0;
+}
+
+int diskimage_segment_paths(const char *path, char ***paths, uint32_t *num, uint32_t *count, char *err,
+                            size_t errlen)
+{
+    seg_info me;
+    *paths = NULL;
+    *num = *count = 0;
+    if (err && errlen)
+        err[0] = 0;
+    if (!seg_probe(path, true, &me) && !seg_probe(path, false, &me))
+        return 0;
+    return find_segments(path, me, paths, num, count, err, errlen);
+}
+
+/* The parts' data forks as one, in f (whose data is part 1's). */
+static bool join_udif(mac_file *f, char **paths, uint32_t count, char *err, size_t errlen)
+{
+    const uint8_t *k0 = f->data + f->data_len - 512;
+    uint64_t total = 0;
+    uint64_t xml_off = be64(k0 + 216), xml_len = be64(k0 + 224);
+    uint64_t rsrc_off = be64(k0 + 40), rsrc_len = be64(k0 + 48);
+    if (xml_off > f->data_len || xml_len > f->data_len - xml_off)
+        xml_len = 0;
+    if (rsrc_off > f->data_len || rsrc_len > f->data_len - rsrc_off)
+        rsrc_len = 0;
+    mac_file *parts = bb_host_calloc(count, sizeof *parts);
+    if (!parts) {
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < count; i++) {
+        char e[128];
+        if (i == 0) {
+            parts[0].data = f->data, parts[0].data_len = f->data_len;
+        } else if (!appledouble_read(paths[i], &parts[i], e, sizeof e) ||
+                   !diskimage_udif_trailer(parts[i].data, parts[i].data_len)) {
+            snprintf(err, errlen, "part %u of the segmented image (%s) can't be read", i + 1, base_name(paths[i]));
+            ok = false;
+            break;
+        }
+        const uint8_t *k = parts[i].data + parts[i].data_len - 512;
+        uint64_t at = be64(k + 16), off = be64(k + 24), len = be64(k + 32);
+        if (off > parts[i].data_len - 512 || len > parts[i].data_len - 512 - off || at + len > DISK_MAX_SECTORS * 512) {
+            snprintf(err, errlen, "part %u of the segmented image (%s) is damaged", i + 1, base_name(paths[i]));
+            ok = false;
+        } else if (at + len > total) {
+            total = at + len;
+        }
+    }
+    uint8_t *joined = ok ? bb_calloc(1, (size_t)(total + xml_len + rsrc_len + 512), BB_BYTES) : NULL;
+    if (ok && !joined) {
+        snprintf(err, errlen, "out of memory");
+        ok = false;
+    }
+    if (ok) {
+        for (uint32_t i = 0; i < count; i++) {
+            const uint8_t *k = parts[i].data + parts[i].data_len - 512;
+            memcpy(joined + be64(k + 16), parts[i].data + be64(k + 24), (size_t)be64(k + 32));
+        }
+        /* Part 1's tables after the data, and its trailer as one whole
+         * image's: one part, the data at 0. */
+        uint8_t *p = joined + total;
+        memcpy(p, f->data + xml_off, (size_t)xml_len);
+        memcpy(p + xml_len, f->data + rsrc_off, (size_t)rsrc_len);
+        uint8_t *k = joined + total + xml_len + rsrc_len;
+        memcpy(k, k0, 512);
+        for (int b = 0; b < 8; b++) {
+            k[16 + b] = 0;
+            k[24 + b] = 0;
+            k[32 + b] = (uint8_t)(total >> (56 - 8 * b));
+            k[40 + b] = (uint8_t)((rsrc_len ? total + xml_len : 0) >> (56 - 8 * b));
+            k[216 + b] = (uint8_t)((xml_len ? total : 0) >> (56 - 8 * b));
+        }
+        memset(k + 56, 0, 8);
+        k[59] = 1;
+        k[63] = 1;
+    }
+    for (uint32_t i = 1; i < count; i++)
+        mac_file_free(&parts[i]);
+    bb_host_free(parts);
+    if (!ok)
+        return false;
+    bb_free(f->data);
+    f->data = joined;
+    f->data_len = (size_t)(total + xml_len + rsrc_len + 512);
+    return true;
+}
+
+static bool join_ndif(mac_file *f, char **paths, uint32_t count, char *err, size_t errlen)
+{
+    size_t total = f->data_len;
+    uint8_t *joined = NULL;
+    for (uint32_t i = 1; i < count; i++) {
+        uint8_t *buf;
+        size_t len;
+        if (!read_file(paths[i], &buf, &len)) {
+            snprintf(err, errlen, "part %u of the segmented image (%s) can't be read", i + 1, base_name(paths[i]));
+            bb_free(joined);
+            return false;
+        }
+        uint8_t *grown = total + len > total ? bb_malloc(total + len ? total + len : 1, BB_BYTES) : NULL;
+        if (!grown) {
+            bb_free(buf);
+            bb_free(joined);
+            snprintf(err, errlen, "out of memory");
+            return false;
+        }
+        memcpy(grown, joined ? joined : f->data, total);
+        memcpy(grown + total, buf, len);
+        bb_free(buf);
+        bb_free(joined);
+        joined = grown;
+        total += len;
+    }
+    if (joined) {
+        bb_free(f->data);
+        f->data = joined;
+        f->data_len = total;
+    }
+    return true;
+}
+
+int diskimage_join_segments(const char *path, mac_file *f, char *err, size_t errlen)
+{
+    char **paths;
+    uint32_t num, count;
+    int got = diskimage_segments(path, f, &paths, &num, &count, err, errlen);
+    if (got <= 0)
+        return got;
+    int result = 1;
+    if (num != 1) {
+        snprintf(err, errlen, "part %u of %u of a segmented image, read with its first part (%s)", num, count,
+                 base_name(paths[0]));
+        result = 2;
+    } else if (!(diskimage_udif_trailer(f->data, f->data_len) ? join_udif : join_ndif)(f, paths, count, err,
+                                                                                         errlen)) {
+        result = -1;
+    }
+    diskimage_segments_free(paths, count);
+    return result;
+}
+
 bool diskimage_is_ndif(const char *path)
 {
     mac_file f;
@@ -704,6 +1046,23 @@ bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, 
             return false;
         volume_to_front(vol, len);
         return true;
+    case DISK_DC5: {
+        size_t size = be32(d + 64), packed = be32(d + 84) - 4;
+        uint8_t *out = bb_malloc(size, BB_BYTES);
+        if (!out) {
+            snprintf(err, errlen, "out of memory");
+            return false;
+        }
+        if (dc5_decompress(d + 88, packed, out, size) != (long)size) {
+            bb_free(out);
+            snprintf(err, errlen, "Disk Copy 5 image with damaged data");
+            return false;
+        }
+        *vol = out;
+        *len = size;
+        volume_to_front(vol, len);
+        return true;
+    }
     case DISK_DC42:
         off = 84;
         plen = be32(d + 64);

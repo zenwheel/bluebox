@@ -378,6 +378,432 @@ long dart_lzh_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t o
 }
 
 /* ---------------------------------------------------------------------- */
+/* ShrinkWrap's "StuffIt V2" (NDIF chunk type 0xF0), read from ShrinkWrap
+ * 3's 'Dcmp' 240.  A chunk is blocks, each a header (its length, header
+ * included, and the bytes it makes, little-endian, then 8 bytes unused),
+ * two Huffman codes' lengths (literals and 20 match lengths; 16 distance
+ * classes) and the LZ77 stream, its bits taken from the bottom of each
+ * byte up. */
+
+enum { SIT2_LITLEN = 256 + 20, SIT2_DIST = 16 };
+
+typedef struct {
+    const uint8_t *p;
+    size_t len, at;   /* the next byte */
+    uint32_t buf;     /* bits not yet used, the next at the bottom */
+    unsigned n;       /* how many */
+    size_t over;      /* bytes read past the end (as zeros) */
+} sit2_bits;
+
+static void sit2_fill(sit2_bits *b, unsigned want)
+{
+    while (b->n < want) {
+        uint32_t c = 0;
+        if (b->at < b->len)
+            c = b->p[b->at];
+        else
+            b->over++;
+        b->at++;
+        b->buf |= c << b->n;
+        b->n += 8;
+    }
+}
+
+static uint32_t sit2_get(sit2_bits *b, unsigned n)
+{
+    if (!n)
+        return 0;
+    sit2_fill(b, n);
+    uint32_t v = b->buf & (n >= 32 ? 0xFFFFFFFFu : (1u << n) - 1);
+    b->buf = n >= 32 ? 0 : b->buf >> n;
+    b->n -= n;
+    return v;
+}
+
+/* Symbols in order of their code lengths, as ShrinkWrap's own quicksort
+ * leaves those of one length (the codes depend on it). */
+static void sit2_sort(uint8_t *len, uint16_t *sym, unsigned lo, unsigned hi, unsigned depth)
+{
+    while (hi - lo > 1 && depth < 64) {
+        unsigned i = lo, j = hi;
+        uint8_t pivot = len[lo], t8;
+        uint16_t t16;
+        for (;;) {
+            do
+                i++;
+            while (i < hi && len[i] < pivot);
+            do
+                j--;
+            while (j > lo && len[j] > pivot);
+            if (i >= j)
+                break;
+            t8 = len[i], len[i] = len[j], len[j] = t8;
+            t16 = sym[i], sym[i] = sym[j], sym[j] = t16;
+        }
+        if (j == lo) {
+            lo++;
+            continue;
+        }
+        t8 = len[lo], len[lo] = len[j], len[j] = t8;
+        t16 = sym[lo], sym[lo] = sym[j], sym[j] = t16;
+        if (j - lo < hi - (j + 1)) {
+            sit2_sort(len, sym, lo, j, depth + 1);
+            lo = j + 1;
+        } else {
+            sit2_sort(len, sym, j + 1, hi, depth + 1);
+            hi = j;
+        }
+    }
+}
+
+/* A Huffman code as a tree: node k's children are tree[k] and tree[k + 1];
+ * a value of 2n or more is the leaf of symbol value - 2n.  look (if any)
+ * takes the next 8 bits at once to a node or leaf, looklen saying how
+ * many of them that was. */
+typedef struct {
+    unsigned n;
+    uint16_t tree[2 * SIT2_LITLEN];
+    uint16_t look[256];
+    uint8_t looklen[256];
+} sit2_code;
+
+static bool sit2_build(sit2_code *c, const uint8_t *lens, unsigned n, bool lookup)
+{
+    uint8_t sorted[SIT2_LITLEN];
+    uint16_t sym[SIT2_LITLEN];
+    uint32_t codes[SIT2_LITLEN];
+    memcpy(sorted, lens, n);
+    for (unsigned i = 0; i < n; i++)
+        sym[i] = (uint16_t)i, codes[i] = 0;
+    sit2_sort(sorted, sym, 0, n, 0);
+    /* Canonical codes, shortest first, each stored bit-reversed (the
+     * stream's first bit at the bottom). */
+    unsigned i = 0;
+    while (i < n && !sorted[i])
+        i++;
+    uint32_t code = 0;
+    for (; i < n; i++) {
+        if (sorted[i] > 32)
+            return false;
+        if (i)
+            code <<= sorted[i] - sorted[i - 1];
+        uint32_t rev = 0, v = code;
+        for (unsigned k = 0; k < sorted[i]; k++, v >>= 1)
+            rev = rev << 1 | (v & 1);
+        codes[sym[i]] = rev;
+        code++;
+    }
+    c->n = n;
+    memset(c->tree, 0, sizeof c->tree);
+    memset(c->look, 0, sizeof c->look);
+    memset(c->looklen, 0, sizeof c->looklen);
+    unsigned next = 2, leaves = 2 * n;
+    for (unsigned s = 0; s < n; s++) {
+        unsigned len = lens[s], node = 0;
+        uint32_t v = codes[s];
+        for (unsigned k = 0; k < len; k++, v >>= 1) {
+            node += v & 1;
+            if (node >= leaves)
+                return false;
+            if (k + 1 < len) {
+                if (!c->tree[node]) {
+                    if (next >= leaves)
+                        return false;
+                    c->tree[node] = (uint16_t)next;
+                    next += 2;
+                }
+                node = c->tree[node];
+                if (node >= leaves)
+                    return false; /* a code that goes on past another's end */
+                if (k + 1 == 8 && lookup) {
+                    c->look[codes[s] & 0xFF] = (uint16_t)node;
+                    c->looklen[codes[s] & 0xFF] = 8;
+                }
+            } else {
+                c->tree[node] = (uint16_t)(s + leaves);
+                if (k + 1 == 8 && lookup) {
+                    c->look[codes[s] & 0xFF] = (uint16_t)(s + leaves);
+                    c->looklen[codes[s] & 0xFF] = 8;
+                }
+            }
+        }
+        if (len && len < 8 && lookup) {
+            for (unsigned d = 0; d < 1u << (8 - len); d++) {
+                unsigned at = ((d << len) | codes[s]) & 0xFF;
+                c->look[at] = c->tree[node];
+                c->looklen[at] = (uint8_t)len;
+            }
+        }
+    }
+    return true;
+}
+
+/* The next symbol, or -1. */
+static int sit2_symbol(const sit2_code *c, sit2_bits *b, bool lookup)
+{
+    unsigned leaves = 2 * c->n, node = 0;
+    if (lookup) {
+        sit2_fill(b, 8);
+        unsigned at = b->buf & 0xFF;
+        node = c->look[at];
+        sit2_get(b, c->looklen[at]);
+    }
+    for (unsigned steps = 0; node < leaves; steps++) {
+        if (steps > 40)
+            return -1; /* no code is that long: a tree with holes, or not data */
+        node = c->tree[node + sit2_get(b, 1)];
+    }
+    return node - leaves < c->n ? (int)(node - leaves) : -1;
+}
+
+/* A code's lengths: a byte saying how they are written (each a value of
+ * 2 to 5 bits, plus 1 to 8, or a Huffman code for those values whose own
+ * lengths come next), the top value a repeat of the last length 3 or more
+ * times, the one under it (if the byte says so) a length of 0.  Returns
+ * the bytes used, or -1. */
+static long sit2_lengths(const uint8_t *in, size_t inlen, unsigned n, uint8_t *lens, unsigned depth)
+{
+    if (!inlen || depth > 3)
+        return -1;
+    unsigned head = in[0];
+    unsigned base = ((head >> 3) & 7) + 1, width = ((head >> 1) & 3) + 2;
+    unsigned values = 1u << width, repeat = values - 1;
+    int zero = head & 1 ? (int)values - 2 : -1;
+    bool huff = head & 0x40;
+    sit2_bits b = { in, inlen, 1, 0, 0, 0 };
+    sit2_code *meta = NULL;
+    if (huff) {
+        uint8_t mlens[32];
+        long used = sit2_lengths(in + 1, inlen - 1, values, mlens, depth + 1);
+        meta = bb_malloc(sizeof *meta, BB_BYTES);
+        if (used < 0 || !meta || !sit2_build(meta, mlens, values, false)) {
+            bb_free(meta);
+            return -1;
+        }
+        b.at += (size_t)used;
+    }
+    unsigned i = 0;
+    bool ok = true;
+    while (ok && i < n) {
+        int v = huff ? sit2_symbol(meta, &b, false) : (int)sit2_get(&b, width);
+        if (v < 0) {
+            ok = false;
+        } else if (v == zero) {
+            lens[i++] = 0;
+        } else if ((unsigned)v == repeat) {
+            int count = huff ? sit2_symbol(meta, &b, false) : (int)sit2_get(&b, width);
+            if (count < 0 || i == 0) {
+                ok = false;
+                break;
+            }
+            for (count += 3; count-- && i < n; i++)
+                lens[i] = lens[i - 1];
+        } else {
+            lens[i++] = (uint8_t)(base + (unsigned)v);
+        }
+        if (b.over)
+            ok = false;
+    }
+    bb_free(meta);
+    /* Whole bytes: the bits left in the last one are not used. */
+    size_t used = b.at - b.n / 8;
+    return ok ? (long)used : -1;
+}
+
+/* One block: its codes and stream (in), making exactly outlen bytes. */
+static bool sit2_block(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen, sit2_code *lit, sit2_code *dist)
+{
+    /* Match lengths 4 to 1027 and distances 1 to 65535, each a class and
+     * extra bits, as ShrinkWrap's tables have them. */
+    uint8_t lenbits[20];
+    uint16_t lenbase[20];
+    unsigned sum = 0;
+    for (unsigned i = 0; i < 20; i++) {
+        lenbits[i] = (uint8_t)(i < 2 ? 0 : (i - 2) >> 1);
+        lenbase[i] = (uint16_t)(sum + 4);
+        sum += 1u << lenbits[i];
+    }
+    uint8_t lens[SIT2_LITLEN];
+    long used = sit2_lengths(in, inlen, SIT2_LITLEN, lens, 0);
+    if (used < 0 || !sit2_build(lit, lens, SIT2_LITLEN, true))
+        return false;
+    size_t at = (size_t)used;
+    used = sit2_lengths(in + at, inlen - at, SIT2_DIST, lens, 0);
+    if (used < 0 || !sit2_build(dist, lens, SIT2_DIST, true))
+        return false;
+    at += (size_t)used;
+    sit2_bits b = { in, inlen, at, 0, 0, 0 };
+    size_t o = 0;
+    while (o < outlen) {
+        int s = sit2_symbol(lit, &b, true);
+        if (s < 0 || b.over > 4)
+            return false;
+        if (s < 256) {
+            out[o++] = (uint8_t)s;
+            continue;
+        }
+        s -= 256;
+        size_t len = lenbase[s] + sit2_get(&b, lenbits[s]);
+        int d = sit2_symbol(dist, &b, true);
+        if (d < 0)
+            return false;
+        size_t back = ((size_t)1 << d) + sit2_get(&b, (unsigned)d);
+        if (back > o || len > outlen - o)
+            return false;
+        for (size_t k = 0; k < len; k++, o++) /* may overlap */
+            out[o] = out[o - back];
+    }
+    return b.over <= 4;
+}
+
+static uint32_t le32_at(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+long sitv2_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen)
+{
+    sit2_code *codes = bb_malloc(2 * sizeof *codes, BB_BYTES);
+    if (!codes)
+        return -1;
+    size_t i = 0, o = 0;
+    bool ok = true;
+    while (ok && i < inlen && o < outlen) {
+        if (inlen - i < 16) {
+            ok = false;
+            break;
+        }
+        size_t blen = le32_at(in + i), bout = le32_at(in + i + 4);
+        if (blen < 16 || blen > inlen - i || bout > outlen - o) {
+            ok = false;
+            break;
+        }
+        ok = sit2_block(in + i + 16, blen - 16, out + o, bout, &codes[0], &codes[1]);
+        i += blen;
+        o += bout;
+    }
+    bb_free(codes);
+    return ok ? (long)o : -1;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Disk Copy 5's compressed images (type 'dCmp'), read from its
+ * self-extractor's code ('dExt' 2): a count of bytes stored and the
+ * bytes, then a count and the byte it repeats, and so on.  A count is a
+ * byte under 0x80, or 0x80 + its high 7 bits and a byte, or 0xFF and 4
+ * bytes. */
+
+static bool dc5_count(const uint8_t *in, size_t inlen, size_t *i, size_t *n)
+{
+    if (*i >= inlen)
+        return false;
+    unsigned b = in[(*i)++];
+    if (b < 0x80) {
+        *n = b;
+    } else if (b == 0xFF) {
+        if (inlen - *i < 4)
+            return false;
+        *n = (size_t)in[*i] << 24 | (size_t)in[*i + 1] << 16 | (size_t)in[*i + 2] << 8 | in[*i + 3];
+        *i += 4;
+    } else {
+        if (*i >= inlen)
+            return false;
+        *n = (size_t)(b & 0x7F) << 8 | in[(*i)++];
+    }
+    return true;
+}
+
+long dc5_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen)
+{
+    size_t i = 0, o = 0, n;
+    while (o < outlen) {
+        if (!dc5_count(in, inlen, &i, &n) || n > inlen - i)
+            return -1;
+        if (n > outlen - o)
+            n = outlen - o;
+        memcpy(out + o, in + i, n);
+        i += n;
+        o += n;
+        if (o == outlen)
+            break;
+        if (!dc5_count(in, inlen, &i, &n) || i >= inlen)
+            return -1;
+        uint8_t c = in[i++];
+        if (n > outlen - o)
+            n = outlen - o;
+        memset(out + o, c, n);
+        o += n;
+    }
+    return (long)o;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Stac's LZS (ANSI X3.241), ShrinkWrap's "LZS221" (NDIF chunk type 0xE0,
+ * 'Dcmp' 224): its bits from the top of each byte down, a literal or a
+ * 7- or 11-bit distance and a length; a 7-bit distance of 0 ends a stream,
+ * the next starting at the next byte. */
+
+typedef struct {
+    const uint8_t *p;
+    size_t bits, pos;
+    bool bad;
+} lzs_bits;
+
+static unsigned lzs_get(lzs_bits *b, unsigned n)
+{
+    if (b->pos + n > b->bits) {
+        b->bad = true;
+        b->pos = b->bits;
+        return 0;
+    }
+    unsigned v = 0;
+    for (unsigned i = 0; i < n; i++, b->pos++)
+        v = v << 1 | ((b->p[b->pos >> 3] >> (7 - (b->pos & 7))) & 1);
+    return v;
+}
+
+long lzs_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen)
+{
+    lzs_bits b = { in, inlen * 8, 0, false };
+    size_t o = 0;
+    while (o < outlen && b.pos < b.bits) {
+        for (;;) {
+            if (!lzs_get(&b, 1)) {
+                unsigned c = lzs_get(&b, 8);
+                if (b.bad || o >= outlen)
+                    return -1;
+                out[o++] = (uint8_t)c;
+                continue;
+            }
+            size_t back;
+            if (lzs_get(&b, 1)) {
+                back = lzs_get(&b, 7);
+                if (!back && !b.bad) {
+                    b.pos = (b.pos + 7) & ~(size_t)7;
+                    break;
+                }
+            } else {
+                back = lzs_get(&b, 11);
+            }
+            size_t len;
+            unsigned v = lzs_get(&b, 2);
+            if (v < 3) {
+                len = 2 + v;
+            } else if ((v = lzs_get(&b, 2)) < 3) {
+                len = 5 + v;
+            } else {
+                len = 8;
+                while ((v = lzs_get(&b, 4)) == 15 && !b.bad)
+                    len += 15;
+                len += v;
+            }
+            if (b.bad || !back || back > o || len > outlen - o)
+                return -1;
+            for (size_t k = 0; k < len; k++, o++) /* may overlap */
+                out[o] = out[o - back];
+        }
+    }
+    return (long)o;
+}
+
+/* ---------------------------------------------------------------------- */
 /* zlib, bzip2, LZMA (xz) and LZFSE */
 
 long zlib_decompress(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen)

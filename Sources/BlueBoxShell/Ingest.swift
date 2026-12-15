@@ -60,6 +60,8 @@ enum IngestError: Error, CustomStringConvertible {
     case unarFailed(String, String)
     case notAnArchive(String)
     case diskImage(String, String)
+    /// A later part of a segmented image, read with its first.
+    case segmentPart(String, String)
 
     var description: String {
         switch self {
@@ -68,7 +70,8 @@ enum IngestError: Error, CustomStringConvertible {
             return "extracting archives needs unar (The Unarchiver): brew install unar, or apt install unar"
         case .unarFailed(let p, let msg): return "unar could not extract \(p): \(msg)"
         case .notAnArchive(let p): return "\(p) is not MacBinary, an archive, a disk image, or an AppleDouble file"
-        case .diskImage(let p, let msg): return "\((p as NSString).lastPathComponent): \(msg)"
+        case .diskImage(let p, let msg), .segmentPart(let p, let msg):
+            return "\((p as NSString).lastPathComponent): \(msg)"
         }
     }
 }
@@ -194,6 +197,10 @@ private func looksLikeDiskData(_ b: [UInt8]) -> Bool {
     // its first entry still names itself.
     if b.count >= 1026 && b[512] == 0x50 && b[513] == 0x4D
         && b[560..<579].elementsEqual("Apple_partition_map".utf8) { return true }
+    // Disk Copy 5's compressed image ('dCmp'): Disk Copy 4.2's header with
+    // its private word 0x0101, the disk's size a whole number of sectors.
+    if b.count >= 88 && b[0] <= 63 && b[82] == 0x01 && b[83] == 0x01 && b[64..<68] != [0, 0, 0, 0] && b[67] == 0
+        && b[66] & 1 == 0 { return true }
     return b.count >= 84 + 1026 && b[0] <= 63 && b[82] == 0x01 && b[83] == 0x00 && volume(84 + 1024)
 }
 
@@ -236,7 +243,7 @@ func classify(_ path: String) -> InputKind {
             // A self-mounting image (an application whose data fork is
             // a Disk Copy 6 image), a .dmg, a DART image.
             switch diskimage_detect(&f) {
-            case DISK_NDIF, DISK_UDIF, DISK_DART: return .diskImage
+            case DISK_NDIF, DISK_UDIF, DISK_DART, DISK_DC5: return .diskImage
             default: break
             }
             if isMacArchive(type: mac_file_type(&f), creator: mac_file_creator(&f), name: name, data: prefix) {
@@ -393,7 +400,8 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
         let path = dir + "/" + name
         var isDir: ObjCBool = false
         _ = fm.fileExists(atPath: path, isDirectory: &isDir)
-        if isDir.boolValue { continue }
+        // A segmented image's other parts go once its first is read.
+        if isDir.boolValue || !fm.fileExists(atPath: path) { continue }
         // Forks macOS's unar left with the file itself (a document with
         // only a data fork keeps its type and creator as an extended
         // attribute): a sidecar instead, so the library keeps them when it
@@ -411,12 +419,21 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
             }
         case .diskImage where depth < 4:
             do {
+                // A later part of a segmented image whose parts are all
+                // here: read with the first.
+                let parts = segmentParts(path)
+                if parts.count > 1 && parts[0] != path { continue }
                 let vol = try extractDiskImage(path, into: dir, notes: &notes)
-                notes.append("\(name): extracted volume \"\((vol as NSString).lastPathComponent)\"")
+                notes.append("\(name): extracted volume \"\((vol as NSString).lastPathComponent)\""
+                             + (parts.count > 1 ? " from its \(parts.count) parts" : ""))
                 // The volume replaces the image (a copy: the original stays where it was).
-                try? fm.removeItem(atPath: path)
-                try? fm.removeItem(atPath: sidecarPath(path))
+                for part in parts.isEmpty ? [path] : parts {
+                    try? fm.removeItem(atPath: part)
+                    try? fm.removeItem(atPath: sidecarPath(part))
+                }
                 try normalise(vol, depth: depth + 1, notes: &notes)
+            } catch IngestError.segmentPart(_, let msg) {
+                notes.append("\(name): \(msg)")
             } catch {
                 notes.append("\(name): not extracted (\(error))")
             }
@@ -513,10 +530,13 @@ func ingest(_ source: String, library: String, force: Bool = false) throws -> (e
             }
             try normalise(entry, depth: 1, notes: &notes)
         case .appleDouble, .diskImage:
-            let name = (source as NSString).lastPathComponent
-            try fm.copyItem(atPath: source, toPath: entry + "/" + name)
-            if fm.fileExists(atPath: sidecarPath(source)) {
-                try fm.copyItem(atPath: sidecarPath(source), toPath: entry + "/._" + name)
+            // A segmented image's other parts come with it.
+            for part in [source] + segmentParts(source).filter({ $0 != source }) {
+                let name = (part as NSString).lastPathComponent
+                try fm.copyItem(atPath: part, toPath: entry + "/" + name)
+                if fm.fileExists(atPath: sidecarPath(part)) {
+                    try fm.copyItem(atPath: sidecarPath(part), toPath: entry + "/._" + name)
+                }
             }
             try normalise(entry, depth: 1, notes: &notes)
         case .plain:
@@ -684,6 +704,18 @@ func isUDIF(_ path: String) -> Bool {
     return (try? h.read(upToCount: 4)) == Data("koly".utf8)
 }
 
+/// The parts of the segmented image path is one of, first to last (path
+/// among them); empty when it is a whole image, or parts are missing (the
+/// import's error then names them).
+func segmentParts(_ path: String) -> [String] {
+    var paths: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+    var num: UInt32 = 0, count: UInt32 = 0
+    var err = [CChar](repeating: 0, count: 256)
+    guard diskimage_segment_paths(path, &paths, &num, &count, &err, err.count) == 1, let paths else { return [] }
+    defer { diskimage_segments_free(paths, count) }
+    return (0..<Int(count)).compactMap { paths[$0].map { String(cString: $0) } }
+}
+
 #if os(macOS)
 /// A .dmg Blue Box could not decode itself (encrypted, or a kind it doesn't
 /// know), converted to a raw image by the system's hdiutil.
@@ -741,6 +773,12 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         var f = mac_file()
         guard appledouble_read(path, &f, &err, err.count) else { throw IngestError.unreadable(path) }
         defer { mac_file_free(&f) }
+        // A segmented image: its parts joined, read from the first.
+        switch diskimage_join_segments(path, &f, &err, err.count) {
+        case -1: throw IngestError.diskImage(path, cError(err))
+        case 2: throw IngestError.segmentPart(path, cError(err))
+        default: break
+        }
         let kind = diskimage_detect(&f)
         switch kind {
         case DISK_NDIF:
@@ -748,6 +786,7 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         case DISK_DC42: format = "a Disk Copy 4.2 image"
         case DISK_UDIF: format = "a UDIF (.dmg) image"
         case DISK_DART: format = "a DART image"
+        case DISK_DC5: format = "a Disk Copy 5 compressed image"
         default: break
         }
         guard diskimage_decode(&f, &vol, &vlen, &err, err.count) else {
@@ -770,6 +809,10 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         let empty = vlen >= 1536 && UnsafeBufferPointer(start: vol, count: 1536).allSatisfy { $0 == 0 }
         // A disk of another computer's (the PC disks of Apple's Windows
         // software, an Apple II's) is named for what it is.
+        if let vol, let root = try extractLisaVolume(vol, vlen, path: path, into: dir, format: format,
+                                                    notes: &notes, keep: keep) {
+            return root
+        }
         if let other = diskimage_other_volume(vol, vlen) {
             throw IngestError.diskImage(path, "\(String(cString: other)), not a Mac volume (\(format) of \(vlen / 1024)K)")
         }
@@ -811,6 +854,70 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
     notes += ctx.notes
     guard ok else { throw IngestError.diskImage(path, cError(err)) }
     keepFloppy(path, in: root)
+    return root
+}
+
+/// A Lisa's disk (the Lisa Office System's, the Pascal Workshop's): its
+/// files copied out as plain data into a folder named for the volume, to
+/// read or convert; nothing on it runs on a Mac.  nil if vol is no Lisa
+/// volume.
+private func extractLisaVolume(_ vol: UnsafeMutablePointer<UInt8>, _ vlen: Int, path: String, into dir: String,
+                               format: String, notes: inout [String],
+                               keep: ((String) -> Bool)?) throws -> String? {
+    var name = [CChar](repeating: 0, count: 33)
+    guard lisafs_volume(vol, vlen, &name) else { return nil }
+    let image = (path as NSString).lastPathComponent
+    var err = [CChar](repeating: 0, count: 256)
+    var entries: UnsafeMutablePointer<lisa_entry>?
+    var count = 0
+    guard lisafs_list(vol, vlen, &entries, &count, &err, err.count), let entries else {
+        throw IngestError.diskImage(path, "a Lisa volume, not a Mac one (\(format) of \(vlen / 1024)K): \(cError(err))")
+    }
+    defer { lisafs_free(entries, count) }
+    let lisaName = { (e: lisa_entry) -> String in
+        withUnsafeBytes(of: e.name) { macRoman(Array($0.prefix { $0 != 0 })) }
+    }
+    let volName = macRoman(name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) })
+    let root = uniquePath(dir + "/" + hostName(volName.isEmpty ? "Lisa" : volName))
+    let fm = FileManager.default
+    try fm.createDirectory(atPath: root, withIntermediateDirectories: true)
+    // Folders by their ids, each under its parent (0: the top).
+    let list = Array(UnsafeBufferPointer(start: entries, count: count))
+    var folders: [UInt16: String] = [0: ""]
+    var pending = list.filter { $0.dir }
+    while !pending.isEmpty {
+        let before = pending.count
+        pending.removeAll { e in
+            guard let parent = folders[e.parent] else { return false }
+            folders[e.id] = (parent.isEmpty ? "" : parent + "/") + hostName(lisaName(e))
+            return true
+        }
+        if pending.count == before { break } // a folder whose parent isn't there: left out
+    }
+    // The Lisa counts seconds from 1901.
+    let lisaEpoch = Date(timeIntervalSince1970: -2_177_452_800)
+    var files = 0, short = [String]()
+    for e in list where !e.dir {
+        guard let folder = folders[e.parent] else { continue }
+        let rel = (folder.isEmpty ? "" : folder + "/") + hostName(lisaName(e))
+        if let keep, !keep(rel) { continue }
+        let at = root + "/" + rel
+        try fm.createDirectory(atPath: (at as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let data = e.size > 0 ? Data(bytes: e.data, count: Int(e.size)) : Data()
+        guard fm.createFile(atPath: at, contents: data) else { throw IngestError.diskImage(path, "cannot write \(at)") }
+        if e.modified != 0 && e.modified < 0x8000_0000 {
+            try? fm.setAttributes([.modificationDate: lisaEpoch.addingTimeInterval(TimeInterval(e.modified))],
+                                  ofItemAtPath: at)
+        }
+        files += 1
+        if e.partial { short.append(rel) }
+    }
+    notes.append("\(image): a Lisa volume, not a Mac one (\(format)): its \(files) files copied out as data,"
+                 + " for reading; Lisa programs don't run on a Mac")
+    if !short.isEmpty {
+        notes.append("\(image): cut short (the rest of their block maps is in the disk's tags, which the image"
+                     + " doesn't have): \(short.joined(separator: ", "))")
+    }
     return root
 }
 

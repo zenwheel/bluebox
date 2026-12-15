@@ -369,7 +369,8 @@ func volumeFiles(_ v: [UInt8]?) -> [String: [UInt8]] {
 }
 
 /// An NDIF image: a data fork of chunks and its 'bcem' chunk table.
-func ndifImage(_ disk: [UInt8], chunkSectors: Int, coder: (Int, [UInt8]) -> (UInt8, [UInt8])) -> (data: [UInt8], rsrc: [UInt8]) {
+func ndifImage(_ disk: [UInt8], chunkSectors: Int, extra: [TestResource] = [], encrypted: Bool = false,
+               coder: (Int, [UInt8]) -> (UInt8, [UInt8])) -> (data: [UInt8], rsrc: [UInt8]) {
     var data: [UInt8] = [], table: [UInt8] = []
     let sectors = disk.count / 512
     for (n, start) in stride(from: 0, to: sectors, by: chunkSectors).enumerated() {
@@ -386,7 +387,8 @@ func ndifImage(_ disk: [UInt8], chunkSectors: Int, coder: (Int, [UInt8]) -> (UIn
     for (i, c) in name.enumerated() { bcem[5 + i] = c }
     bcem.replaceSubrange(0x44..<0x48, with: be32(UInt32(sectors)))
     bcem.replaceSubrange(0x7C..<0x80, with: be32(UInt32(table.count / 12)))
-    return (data, buildFork([TestResource(type: "bcem", id: 128, name: "Test Disk", data: bcem + table)]))
+    if encrypted { bcem[0x77] = 1 }
+    return (data, buildFork([TestResource(type: "bcem", id: 128, name: "Test Disk", data: bcem + table)] + extra))
 }
 
 /// A UDIF image: chunks of the disk, its 'mish' tables in a plist (or in
@@ -522,9 +524,9 @@ extension BlueBox {
             // A self-mounting image: the same, as an application's forks.
             let smi = decodeImage(data: image.data, rsrc: image.rsrc, type: "APPL", creator: "oneb")
             #expect(smi.kind == DISK_NDIF && smi.volume == volume)
-            // ShrinkWrap 3's own chunks are named, not mistaken.
+            // ShrinkWrap 3's own chunks, damaged, are named, not mistaken.
             let sw = ndifImage(volume, chunkSectors: 128) { _, c in (0xF0, c) }
-            #expect(decodeImage(data: sw.data, rsrc: sw.rsrc).error.contains("ShrinkWrap"))
+            #expect(decodeImage(data: sw.data, rsrc: sw.rsrc).error.contains("StuffIt V2"))
         }
 
         @Test func udifChunksOfEveryKind() throws {

@@ -587,19 +587,26 @@ bluebox apps                        # list what's in the library
 ```
 
 Disk images are read by Blue Box itself, on macOS and Linux alike: Disk
-Copy 4.2 images; Disk Copy 6 (NDIF) images and self-mounting `.smi`
-images, stored, ADC-compressed, or in the compressions of Apple's own
-installer disks (PlainTalk's and the like) and of DART; UDIF `.dmg`
-images, whether stored, zlib (UDZO), bzip2 (UDBZ), LZFSE (ULFO), LZMA
-(ULMO) or ADC (UDCO), old ones with their tables in a resource fork too;
-DART images (`.dart`, or type `DMdf`), stored, fast or best; and raw
-volumes, bare, behind an Apple partition map, a GUID partition table or an
-unknown header. Inside are HFS, HFS+ and MFS volumes. A volume whose catalog
-has a damaged node still gives the files its sound nodes list. What is not
-read is said: a ShrinkWrap 3 compressed image (chunk type 0xF0; mount it in
-ShrinkWrap or Disk Copy and make a plain image), a segment of a segmented
-`.dmg` (join them first), and a disk of another computer's (an MS-DOS or
-Apple II disk) is named for what it is.
+Copy 4.2 images, and Disk Copy 5's compressed ones (type `dCmp`); Disk
+Copy 6 (NDIF) images and self-mounting `.smi` images, stored,
+ADC-compressed, in the compressions of Apple's own installer disks
+(PlainTalk's and the like) and of DART, or in ShrinkWrap 3's own (its
+StuffIt V2 and LZS chunks); UDIF `.dmg` images, whether stored, zlib
+(UDZO), bzip2 (UDBZ), LZFSE (ULFO), LZMA (ULMO) or ADC (UDCO), old ones
+with their tables in a resource fork too; DART images (`.dart`, or type
+`DMdf`), stored, fast or best; and raw volumes, bare, behind an Apple
+partition map, a GUID partition table or an unknown header. Inside are
+HFS, HFS+ and MFS volumes. A volume whose catalog has a damaged node still
+gives the files its sound nodes list. An image in parts (a segmented
+`.dmg`, `Name.dmg` with `Name.002.dmgpart` and on, or Disk Copy 6's
+segments) is read whole from any of its parts, the others found beside it
+by what they say of themselves; a part missing is named. A Lisa's disk
+(the Office System's, the Pascal Workshop's) has its files copied out as
+plain data, to read: only the first ten runs of a file's blocks are found
+without the disk's tags, which images seldom keep, and a file cut short is
+named. What is not read is said: an encrypted ShrinkWrap image, and a disk
+of another computer's (an MS-DOS or Apple II disk) is named for what it
+is.
 
 Then run an application by name or path:
 
