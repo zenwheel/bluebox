@@ -63,23 +63,24 @@ int16_t tb_QTGetPixelFormatDepthForImageDescription(int32_t pixelFormat)
     return bits >= 24 ? 24 : bits;
 }
 
-static int16_t new_gworld(gaddr out, uint32_t format, gaddr bounds, gaddr ctab, gaddr gdh, int32_t flags, bool update)
+static int32_t new_gworld(gaddr out, uint32_t format, gaddr bounds, gaddr ctab, gaddr gdh, int32_t flags, bool update)
 {
     int depth = pixel_depth(format);
     if (!depth) /* the other formats as the nearest QuickDraw has */
         depth = tb_QTGetPixelSize((int32_t)format) >= 24 ? 32 : tb_QTGetPixelSize((int32_t)format) == 16 ? 16 : 0;
     /* Format 0 is NewGWorld's depth 0: the deepest screen's under bounds. */
     if (!depth && format)
-        return update ? (int16_t)-2096 : (int16_t)paramErr;
-    if (update)
-        return (int16_t)tb_UpdateGWorld(out, (int16_t)depth, bounds, ctab, gdh, flags);
+        return update ? -2096 : paramErr;
+    if (update) /* the flags, which an int16_t would lose */
+        return tb_UpdateGWorld(out, (int16_t)depth, bounds, ctab, gdh, flags);
     return tb_NewGWorld(out, (int16_t)depth, bounds, ctab, gdh, flags);
 }
 
 int16_t tb_QTNewGWorld(gaddr offscreenGWorld, int32_t PixelFormat, gaddr boundsRect, int32_t cTable, int32_t aGDevice,
                        int32_t flags)
 {
-    return new_gworld(offscreenGWorld, (uint32_t)PixelFormat, boundsRect, (gaddr)cTable, (gaddr)aGDevice, flags, false);
+    return (int16_t)new_gworld(offscreenGWorld, (uint32_t)PixelFormat, boundsRect, (gaddr)cTable, (gaddr)aGDevice, flags,
+                               false);
 }
 
 int32_t tb_QTUpdateGWorld(gaddr offscreenGWorld, int32_t PixelFormat, gaddr boundsRect, int32_t cTable,

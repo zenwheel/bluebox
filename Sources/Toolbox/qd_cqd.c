@@ -449,6 +449,77 @@ int16_t tb_QTNewGWorldFromPtr(gaddr gw, int32_t pixelFormat, gaddr boundsRect, i
     return noErr;
 }
 
+enum { mapPix = 1 << 16, newDepth = 1 << 17, reallocPix = 1 << 20, clipPix = 1 << 28, stretchPix = 1 << 29 };
+
+static int nearest_index(gaddr dt, gaddr rgb, uint16_t *dist);
+
+/* Whether two colour tables hold the same entries (seeds and flags aside). */
+static bool same_entries(gaddr a, gaddr b)
+{
+    uint32_t n = tb_GetHandleSize(a);
+    if (n < 8 || n != (uint32_t)tb_GetHandleSize(b) || rd16(rd32(a) + 6) != rd16(rd32(b) + 6))
+        return false;
+    for (uint32_t i = 8; i + 2 <= n; i += 2)
+        if (rd16(rd32(a) + i) != rd16(rd32(b) + i))
+            return false;
+    return true;
+}
+
+/* A new colour table for a world of the same size and depth: the world
+ * takes a copy if its colours differ from the ones it has (a table edited
+ * in place without CTabChanged still counts, as programs' own copies of
+ * GetCTable's tables keep its seed).  With clipPix or
+ * stretchPix its pixels are remapped to the new table's nearest colours
+ * (mapPix); without, they stay as they were.  NASCAR Pinball builds its
+ * 8-bit world, then gives it its own colours with Palette2CTab,
+ * CTabChanged and UpdateGWorld, and draws with those indexes. */
+static int32_t update_world_table(gaddr port, int depth, gaddr cTable, int32_t flags)
+{
+    gaddr pm = rd32(rd32(port + CGrafPort_portPixMap_off));
+    gaddr old = PixMap_pmTable(pm);
+    if (depth > 8 || !cTable || !rd32(cTable) || cTable == old)
+        return 0;
+    if (old && rd32(old) && same_entries(old, cTable))
+        return 0;
+    uint32_t ct = cTable;
+    if (tb_HandToHand(&ct) || !ct)
+        return 0;
+    int32_t r = 0;
+    /* The pixels: a handle's until LockPixels, else the address itself. */
+    gaddr base = PixMap_baseAddr(pm);
+    if (PixMap_pmVersion(pm) == 2)
+        base = base ? rd32(base) : 0;
+    if ((flags & (clipPix | stretchPix)) && old && rd32(old) && base) {
+        int n = 1 << depth, olds = (int16_t)rd16(rd32(old) + 6) + 1;
+        uint8_t map[256];
+        for (int k = 0; k < n; k++) {
+            uint16_t d;
+            map[k] = (uint8_t)(k < olds ? nearest_index(ct, rd32(old) + 8 + (uint32_t)k * 8 + 2, &d) : k);
+        }
+        qrect b = qrect_get(pm + PixMap_bounds_off);
+        uint32_t rb = (uint16_t)PixMap_rowBytes(pm) & 0x3FFF;
+        uint32_t w = (uint32_t)(b.right - b.left), h = (uint32_t)(b.bottom - b.top);
+        uint32_t mask = (uint32_t)n - 1;
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                gaddr a = base + y * rb + x * (uint32_t)depth / 8;
+                int shift = 8 - depth - (int)(x * (uint32_t)depth % 8);
+                uint8_t v = rd8(a);
+                uint32_t i = (uint32_t)(v >> shift) & mask;
+                wr8(a, (uint8_t)((v & ~(mask << shift)) | (uint32_t)map[i] << shift));
+            }
+        r = mapPix;
+    }
+    if (old)
+        tb_DisposeHandle(old);
+    PixMap_set_pmTable(pm, ct);
+    /* The world's device answers Color2Index and the like by the new table. */
+    struct gworld_dev *g = gworld_of(port);
+    if (g && g->own)
+        describe_offscreen_device(g->gdh, port);
+    return r;
+}
+
 int32_t tb_UpdateGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsRect, gaddr cTable, gaddr aGDevice,
                         int32_t flags)
 {
@@ -461,8 +532,9 @@ int32_t tb_UpdateGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsR
         depth == PixMap_pixelSize(pm)) {
         qrect_put(pm + PixMap_bounds_off, r);
         set_port_rect(port, pr);
-        return 0;
+        return update_world_table(port, depth, cTable, flags);
     }
+    bool deeper = depth != PixMap_pixelSize(pm);
     bool locked = PixMap_pmVersion(pm) == 1;
     gaddr old = pixels_handle(pm);
     if (!set_pixels(port, r, depth, cTable))
@@ -475,7 +547,7 @@ int32_t tb_UpdateGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsR
     struct gworld_dev *g = gworld_of(port);
     if (g && g->own)
         describe_offscreen_device(g->gdh, port);
-    return 1 << 2; /* reallocPix */
+    return reallocPix | (deeper ? newDepth : 0);
 }
 
 void tb_DisposeGWorld(gaddr port)

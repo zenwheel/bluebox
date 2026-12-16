@@ -668,6 +668,63 @@ extension BlueBox {
             tb_DisposeGWorld(rd32(gw))
         }
 
+        /// UpdateGWorld with a new colour table for a world of the same size
+        /// and depth gives the world that table: NASCAR Pinball makes its
+        /// colours with Palette2CTab and CTabChanged and passes them in,
+        /// and its pictures came out in the standard table's colours.  With
+        /// clipPix the pixels are remapped to keep their colours (mapPix);
+        /// a new size reallocates them (reallocPix, and newDepth for a new
+        /// depth).
+        @Test func updateGWorldTakesANewColourTable() {
+            launchTestApp()
+            _ = initToolbox()
+            let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)
+            tb_GetGWorld(screen, dev)
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 8, rect(0, 0, 4, 4), 0, 0, 0) == 0)
+            let port = rd32(gw), pmh = tb_GetGWorldPixMap(port)
+            func entry(_ i: Int) -> [UInt16] {
+                let ct = rd32(PixMap_pmTable(rd32(pmh)))
+                return (0..<3).map { rd16(ct + 8 + UInt32(i * 8 + 2 + $0 * 2)) }
+            }
+            let pal = tb_NewPalette(256, tb_GetCTable(8), 2, 0)
+            tb_SetEntryColor(pal, 1, rgb(0x1234, 0x5678, 0x9ABC))
+            let ct = tb_GetCTable(8)
+            tb_Palette2CTab(pal, ct)
+            tb_CTabChanged(ct)
+            #expect(tb_UpdateGWorld(gw, 8, rect(0, 0, 4, 4), ct, 0, 0) == 0)
+            #expect(entry(1) == [0x1234, 0x5678, 0x9ABC])
+            #expect(PixMap_pmTable(rd32(pmh)) != ct) // the world's own copy
+            // The world's device answers by the new table.
+            tb_SetGWorld(port, 0)
+            #expect(tb_Color2Index(rgb(0x1234, 0x5678, 0x9ABC)) == 1)
+            // clipPix keeps the colours: swap entries 1 and 2 and pixel 1 becomes 2.
+            let base = tb_GetPixBaseAddr(pmh)
+            wr8(base, 1)
+            let swapped = tb_GetCTable(8)
+            tb_Palette2CTab(pal, swapped)
+            for k in 0..<3 {
+                let a = rd32(swapped) + 8 + UInt32(8 + 2 + k * 2), b = a + 8
+                let t = rd16(a)
+                wr16(a, rd16(b)); wr16(b, t)
+            }
+            tb_CTabChanged(swapped)
+            #expect(tb_UpdateGWorld(gw, 8, rect(0, 0, 4, 4), swapped, 0, 1 << 28) == 1 << 16)
+            #expect(rd8(tb_GetPixBaseAddr(pmh)) == 2 && entry(2) == [0x1234, 0x5678, 0x9ABC])
+            // The same table again changes nothing; one edited in place, with
+            // its seed as it was, is new.
+            #expect(tb_UpdateGWorld(gw, 8, rect(0, 0, 4, 4), swapped, 0, 1 << 28) == 0)
+            wr16(rd32(swapped) + 8 + UInt32(3 * 8 + 2), 0x4321)
+            #expect(tb_UpdateGWorld(gw, 8, rect(0, 0, 4, 4), swapped, 0, 0) == 0)
+            #expect(entry(3)[0] == 0x4321)
+            #expect(tb_UpdateGWorld(gw, 8, rect(0, 0, 8, 8), 0, 0, 0) == 1 << 20)
+            #expect(tb_UpdateGWorld(gw, 32, rect(0, 0, 8, 8), 0, 0, 0) == (1 << 20 | 1 << 17))
+            tb_SetGWorld(rd32(screen), rd32(dev))
+            tb_DisposeGWorld(port)
+            tb_DisposePalette(pal)
+            for h in [ct, swapped] { tb_DisposeCTable(h) }
+        }
+
         /// The host sees the cursor's level, image and shield rectangle.
         @Test func cursorStateReachesTheHost() {
             launchTestApp()
