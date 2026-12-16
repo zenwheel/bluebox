@@ -76,6 +76,9 @@ final class IPPTestServer: @unchecked Sendable {
             lock.lock()
             let done = stopped
             lock.unlock()
+            // A signal (SIGCHLD from pdftoppm, which Rosetta's amd64 Linux
+            // doesn't restart accept after) is no reason to stop serving.
+            if c < 0, errno == EINTR, !done { continue }
             if c < 0 || done {
                 if c >= 0 { close(c) }
                 return
@@ -90,6 +93,7 @@ final class IPPTestServer: @unchecked Sendable {
         var buf = [UInt8](repeating: 0, count: 65536)
         while !want(data) {
             let n = read(c, &buf, buf.count)
+            if n < 0, errno == EINTR { continue }
             if n <= 0 { break }
             data.append(contentsOf: buf[0..<n])
         }
@@ -149,6 +153,7 @@ final class IPPTestServer: @unchecked Sendable {
             var at = 0
             while at < p.count {
                 let n = write(c, p.baseAddress! + at, p.count - at)
+                if n < 0, errno == EINTR { continue }
                 if n <= 0 { break }
                 at += n
             }
