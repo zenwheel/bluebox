@@ -51,7 +51,9 @@ core='
 # (xdg-desktop-portal, with GTK's backend) for GtkFileDialog's file chooser
 # portal, which the file dialogs use where a desktop has one (xrun.sh's
 # BLUEBOX_X_PORTAL).  WebKitGTK 6.0 (GTK 4's) for Get Software's web
-# window (gtkweb.c), linked like GTK itself.
+# window (gtkweb.c), linked like GTK itself, and GNOME Keyring, a Secret
+# Service for its remembered sign-ins in the tests (xrun.sh's
+# BLUEBOX_X_KEYRING).
 gtk='
 	libgtk-4-dev
 	libwebkitgtk-6.0-dev
@@ -73,6 +75,7 @@ gtk='
 	libglib2.0-bin
 	xdg-desktop-portal
 	xdg-desktop-portal-gtk
+	gnome-keyring
 '
 
 # Sound (linuxsnd): PipeWire's headers for the host sound wrapper

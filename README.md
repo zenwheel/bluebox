@@ -651,7 +651,12 @@ that nothing crawl it). The bar at the top shows where you are, the page's
 host alone ("macintoshgarden.org") with a lock for https (an open one for
 plain http); hover over it for the whole address. It isn't a field to type
 in: to go to another address press Command-L (Ctrl+L), which asks for one,
-or give it to `bluebox web`.
+or give it to `bluebox web`. Back and Forward are Command-[ and Command-],
+Command-Left and Command-Right, or Control-Left and Control-Right on macOS
+(the Go menu), and Alt+Left and Alt+Right or Ctrl+Left and Ctrl+Right on
+Linux; in a text field of the page those keys still move through the text.
+Command-Shift-O (Ctrl+Shift+O) in a Get Software window opens another;
+held down, it opens one.
 
 ```sh
 bluebox web                                   # the start page
@@ -673,6 +678,37 @@ apart from your desktop browser's: in `Web/Cookies.json` in Blue Box's
 folder on macOS (readable only by you), and in `~/.local/share/bluebox/Web`
 (WebKitGTK's files, its cache in `~/.cache/bluebox/Web`) on Linux. A site
 whose certificate isn't valid doesn't load, and the window says why.
+
+A site that asks for a user name and password itself (a server's Basic or
+Digest sign-in, as some sites protect their downloads) is asked about in a
+sheet over the window (a small window on Linux) that names the site and
+the area it gave ("Members"); on plain http it says the password goes as
+typed. Tick Remember this password to keep it: on macOS in your Keychain,
+as an internet password for that site; on Linux in the desktop's keyring
+(GNOME Keyring or KWallet, by the Secret Service), where WebKitGTK keeps
+it. The next time the site gets it without asking; if it's refused you're
+asked again, and unticking the box there forgets it (on macOS).
+
+A download that breaks off keeps its row, with Resume: when the server
+takes ranges only the rest is fetched (macOS keeps WebKit's resume data;
+on Linux Blue Box asks for the rest itself, with the page's cookies and
+sign-in, and If-Range so a file that changed on the server comes whole),
+otherwise it says Try Again and downloads it all again. Cancel keeps what
+came, so it can be resumed later from the Downloads list. Closing the
+window while something downloads stops it the same way: it is in the list
+as interrupted, with what came, to resume from there later.
+
+The Downloads button (the arrow in a circle at the right of the bar) shows
+the downloads so far beside the page, newest first, from run to run: each
+one's name, what came of it (imported as which library entry, saved where,
+discarded, failed and why, cancelled, interrupted), its site, when and how big. Open
+opens an imported entry's program (or shows the entry, if it has none) or
+a saved file; Show in Blue Box Browser and Show in Finder (Show in Folder
+on Linux) show them; Resume goes on with a broken or cancelled one; the ×
+takes one off the list and Clear empties it. The list is `Web/History.json`
+in Blue Box's folder, readable only by you; what is kept to resume a
+download (`Web/Resume`, and its bytes so far in `Web/Downloads`) goes once
+it is done with or taken off the list, and anything left a day.
 
 Some servers send their certificate without the intermediate one that
 signed it (Macintosh Garden's does). macOS and desktop browsers fetch the

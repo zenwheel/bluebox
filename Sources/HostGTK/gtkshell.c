@@ -8,6 +8,7 @@
 #ifdef __linux__
 
 #include "gtkshell.h"
+#include "gtkweb.h"
 
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -990,6 +991,25 @@ static void shortcut(GtkEventController *c, const char *keys, const char *action
                                                           gtk_named_action_new(action)));
 }
 
+/* Ctrl+Shift+O, Get Software: once a press.  A shortcut fires again at
+ * every key repeat, and the shell kept the focus (or the new window took
+ * it and opened more): a window at each repeat.  gtkweb.c's latch, shared
+ * with the Get Software windows, lets one through a press. */
+static gboolean on_web_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
+    if ((keyval != GDK_KEY_O && keyval != GDK_KEY_o) || mods != (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
+        return false;
+    if (bbweb_new_window_key(keyval, state, true))
+        emit(BBSHELL_ACTION, "web", 0, NULL);
+    return true;
+}
+
+static void on_web_key_up(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    bbweb_new_window_key(keyval, state, false);
+}
+
 static void menu_item(GMenu *menu, const char *label, const char *action, const char *accel)
 {
     GMenuItem *item = g_menu_item_new(label, action);
@@ -1057,8 +1077,13 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     shortcut(keys, "<Control>q", "win.quit");
     shortcut(keys, "<Control>f", "win.search");
     shortcut(keys, "<Control>n", "win.browser");
-    shortcut(keys, "<Control><Shift>o", "win.web");
     gtk_widget_add_controller(sh.win, keys);
+    GtkEventController *web_keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(web_keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(web_keys, "key-pressed", G_CALLBACK(on_web_key), NULL);
+    g_signal_connect(web_keys, "key-released", G_CALLBACK(on_web_key_up), NULL);
+    gtk_widget_add_controller(sh.win, web_keys);
+
 
     GtkWidget *bar = gtk_header_bar_new();
     GtkWidget *import = gtk_button_new_with_label("Import…");

@@ -704,6 +704,10 @@ enum ShellItem: Hashable {
     /// Import dropped or chosen files into the library, off the main thread.
     /// Ask for files to import (the File menu, the sidebar, the status item).
     func chooseImport() {
+        // Get Software's tests drive the menus and never show a window.
+        if WebWindowController.driven {
+            return FileHandle.standardError.write(Data("web: Import… chosen (no panel while driven)\n".utf8))
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
@@ -1401,7 +1405,31 @@ extension View {
     }
     @objc func importFiles(_ sender: Any?) { model.chooseImport() }
     /// File › Get Software…: a web window on the classic software sites (WebWindow.swift).
-    @objc func getSoftware(_ sender: Any?) { WebWindowController.open() }
+    /// A key held down repeats its key equivalent: one window a press.
+    @objc func getSoftware(_ sender: Any?) {
+        if let e = NSApp.currentEvent, e.type == .keyDown, e.isARepeat {
+            if WebWindowController.driven { FileHandle.standardError.write(Data("web: Command-Shift-O held: no more windows\n".utf8)) }
+            return
+        }
+        WebWindowController.open()
+    }
+
+    /// The Get Software window in front (the tests' window, never shown, when driven).
+    private var frontWeb: WebWindowController? {
+        if let c = NSApp.keyWindow?.windowController as? WebWindowController { return c }
+        return WebWindowController.driven ? WebWindowController.windows.first : nil
+    }
+
+    /// Command-Left and -Right (and Control's, as the person may type them):
+    /// Back and Forward in a Get Software window, as Safari's.  A page's
+    /// text field takes them first (WebKit gives the menu only what the page
+    /// didn't use).
+    @objc func webGoBack(_ sender: Any?) { frontWeb?.goBack(sender) }
+    @objc func webGoForward(_ sender: Any?) { frontWeb?.goForward(sender) }
+    /// Go › Back and Forward (Command-[ and -]) reach a Get Software window
+    /// by its controller; here only when none is key (the tests' window).
+    @objc func goBack(_ sender: Any?) { frontWeb?.goBack(sender) }
+    @objc func goForward(_ sender: Any?) { frontWeb?.goForward(sender) }
     @objc func importFonts(_ sender: Any?) { model.chooseFontImport() }
     @objc func refreshLibrary(_ sender: Any?) { model.refresh() }
     @objc func checkForUpdates(_ sender: Any?) {
@@ -1467,6 +1495,8 @@ extension View {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let browser = frontBrowser
         switch item.action {
+        case #selector(webGoBack(_:)), #selector(goBack(_:)): return frontWeb?.webView.canGoBack ?? false
+        case #selector(webGoForward(_:)), #selector(goForward(_:)): return frontWeb?.webView.canGoForward ?? false
         case #selector(openOrImport(_:)):
             item.title = browser != nil ? "Open" : "Import…"
             return browser.map { !$0.selectedForMenu.isEmpty } ?? true
@@ -1734,8 +1764,9 @@ func shellCommand(_ args: [String], browser: String? = nil, web: String? = nil) 
     file.addItem(.separator())
     // Sent up the responder chain to the application's delegate.
     file.addItem(withTitle: "Import…", action: #selector(ShellDelegate.importFiles(_:)), keyEquivalent: "")
-    file.addItem(withTitle: "Get Software…", action: #selector(ShellDelegate.getSoftware(_:)), keyEquivalent: "o")
-        .keyEquivalentModifierMask = [.command, .shift]
+    // "O" (Shift implied), not "o" with Shift in its mask: an event whose
+    // characters are "O" matches only this form.
+    file.addItem(withTitle: "Get Software…", action: #selector(ShellDelegate.getSoftware(_:)), keyEquivalent: "O")
     file.addItem(withTitle: "Import Fonts…", action: #selector(ShellDelegate.importFonts(_:)),
                  keyEquivalent: "")
     file.addItem(withTitle: "Refresh Library", action: #selector(ShellDelegate.refreshLibrary(_:)), keyEquivalent: "")
@@ -1781,6 +1812,20 @@ func shellCommand(_ args: [String], browser: String? = nil, web: String? = nil) 
     let go = NSMenu(title: "Go")
     go.addItem(withTitle: "Back", action: #selector(BrowserWindowController.goBack(_:)), keyEquivalent: "[")
     go.addItem(withTitle: "Forward", action: #selector(BrowserWindowController.goForward(_:)), keyEquivalent: "]")
+    // Get Software's other Back and Forward keys, not shown: Command- and
+    // Control-Left and -Right.
+    for (title, action, arrow, mods) in [
+        ("Back", #selector(ShellDelegate.webGoBack(_:)), NSLeftArrowFunctionKey, NSEvent.ModifierFlags.command),
+        ("Forward", #selector(ShellDelegate.webGoForward(_:)), NSRightArrowFunctionKey, .command),
+        ("Back", #selector(ShellDelegate.webGoBack(_:)), NSLeftArrowFunctionKey, .control),
+        ("Forward", #selector(ShellDelegate.webGoForward(_:)), NSRightArrowFunctionKey, .control),
+    ] {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: String(Character(UnicodeScalar(arrow)!)))
+        item.keyEquivalentModifierMask = mods
+        item.isHidden = true
+        item.allowsKeyEquivalentWhenHidden = true
+        go.addItem(item)
+    }
     go.addItem(withTitle: "Enclosing Folder", action: #selector(BrowserWindowController.goUp(_:)),
                keyEquivalent: String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)))
     go.addItem(.separator())

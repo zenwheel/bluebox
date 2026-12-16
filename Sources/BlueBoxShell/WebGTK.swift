@@ -5,6 +5,12 @@
 // (~/.local/share/bluebox/Web, the cookies in cookies.sqlite there) and
 // whose cache is ~/.cache/bluebox/Web.
 //
+// A server's sign-in is asked about in gtkweb.c's prompt with words from
+// here (webAuthText); WebKitGTK remembers a password in the desktop's
+// Secret Service (libsecret) when asked to.  A broken download goes on with
+// gtkweb.c's own Range request when the server takes ranges (what failure
+// reports says so), otherwise it starts again as a new WebKit download.
+//
 // It runs on its own (`bluebox web [address]`) or inside the GTK shell
 // (Get Software… in its menu and tray menu), on the same main loop.  For
 // trying it without a person: BLUEBOX_WEB_DRIVE=FILE (WebDriver).
@@ -43,6 +49,9 @@ final class WebLoop: @unchecked Sendable {
     /// WebKit's downloads (gtkweb.c's ids) by row, and back.
     var rowOf: [Int32: Int] = [:]
     var downloadOf: [Int: Int32] = [:]
+    private var historyObserver: NSObjectProtocol?
+    /// Whether the tests drive it: programs and files are named, not opened.
+    static let driven = ProcessInfo.processInfo.environment["BLUEBOX_WEB_DRIVE"] != nil
 
     init(id: Int32) {
         self.id = id
@@ -51,16 +60,88 @@ final class WebLoop: @unchecked Sendable {
         downloads.log = { FileHandle.standardError.write(Data("web: \($0)\n".utf8)) }
         downloads.say = { bbweb_status(id, $0) }
         downloads.openProgram = { path in
+            if Self.driven { return FileHandle.standardError.write(Data("web: open \(path)\n".utf8)) }
             if let shell = GTKShell.shared { shell.openProgram(path: path) } else { GTKWeb.run(path) }
         }
         downloads.reveal = { entry in
+            if Self.driven { return FileHandle.standardError.write(Data("web: reveal \(entry)\n".utf8)) }
             if GTKBrowser.start(), let browser = GTKBrowser.shared { browser.reveal(entry) }
+        }
+        downloads.openFile = { path in
+            if Self.driven { return FileHandle.standardError.write(Data("web: open \(path)\n".utf8)) }
+            bbweb_open_file(id, path, false)
+        }
+        downloads.showFile = { path in
+            if Self.driven { return FileHandle.standardError.write(Data("web: show \(path)\n".utf8)) }
+            bbweb_open_file(id, path, true)
         }
         downloads.imported = { _ in GTKShell.shared?.refreshInBackground() }
         downloads.cancel = { [weak self] row in if let dl = self?.downloadOf[row] { bbweb_download_cancel(dl) } }
+        downloads.resumer = { [weak self] row, url, path, resume in self?.goOn(row, url: url, path: path, resume: resume) }
+        historyObserver = NotificationCenter.default.addObserver(forName: .webHistoryChanged, object: nil, queue: nil) {
+            [weak self] _ in MainActor.assumeIsolated { self?.showHistoryRows() }
+        }
     }
 
+    func close() {
+        if let historyObserver { NotificationCenter.default.removeObserver(historyObserver) }
+        historyObserver = nil
+    }
+
+    /// Resume or Try Again: the rest by gtkweb.c's own Range request, when
+    /// the server takes ranges and the bytes so far are there; else WebKit
+    /// downloads it all again (its destination then this row's file).
+    private func goOn(_ row: Int, url: String, path: String, resume: WebResume?) {
+        var dl: Int32 = 0
+        if let r = resume, r.canResume, let partial = r.partial {
+            dl = bbweb_download_resume(id, url, path, partial, r.validator)
+        }
+        if dl == 0 {
+            if let partial = resume?.partial { try? FileManager.default.removeItem(atPath: partial) }
+            dl = bbweb_download_start(id, url)
+        }
+        guard dl != 0 else { return downloads.failed(row, "Could not start it again") }
+        rowOf[dl] = row
+        downloadOf[row] = dl
+    }
+
+    /// The history's list, made again (while it is shown).
+    func showHistoryRows() {
+        guard bbweb_history_shown(id) else { return }
+        downloads.history.reload()
+        bbweb_history_begin(id)
+        for row in downloads.history.rows(showLabel: "Show in Folder") {
+            let buttons = row.buttons.map { "\($0.id)\t\($0.label)\t\($0.isDefault ? 1 : 0)" }.joined(separator: "\n")
+            bbweb_history_row(id, Int32(row.id), row.text, row.detail, buttons)
+        }
+        bbweb_history_end(id)
+    }
+
+    /// A server asks for a user name and password: the prompt, with words from here.
+    func askSignIn(host: String, realm: String, user: String?, flags: Int64) {
+        let f = Int32(flags)
+        let space = WebProtectionSpace(host: host, port: 0, secure: f & Int32(BBWEB_AUTH_SECURE) != 0, realm: realm,
+                                       digest: f & Int32(BBWEB_AUTH_DIGEST) != 0)
+        let request = WebAuthRequest(space: space, user: user ?? "", retry: f & Int32(BBWEB_AUTH_RETRY) != 0,
+                                     canRemember: f & Int32(BBWEB_AUTH_CAN_SAVE) != 0,
+                                     remembered: f & Int32(BBWEB_AUTH_SAVED) != 0)
+        let text = webAuthText(request)
+        bbweb_auth_prompt(id, text.title, text.message, request.user, request.canRemember, request.remembered)
+    }
+
+    /// The rows: changed in place when only their words and progress
+    /// changed (a progress report at every few kilobytes made them all again,
+    /// and a click whose press and release fell on two different Cancel
+    /// buttons was lost: Cancel did nothing), else made again.
+    private var shownRows: [(id: Int, buttons: [WebButton])] = []
+
     private func showRows() {
+        let layout = downloads.rows.map { (id: $0.id, buttons: $0.buttons) }
+        if layout.map(\.id) == shownRows.map(\.id), layout.map(\.buttons) == shownRows.map(\.buttons),
+           downloads.rows.allSatisfy({ bbweb_row_update(id, Int32($0.id), $0.text, $0.detail, $0.progress ?? .nan) }) {
+            return
+        }
+        shownRows = layout
         bbweb_rows_begin(id)
         for row in downloads.rows {
             let buttons = row.buttons.map { "\($0.id)\t\($0.label)\t\($0.isDefault ? 1 : 0)" }.joined(separator: "\n")
@@ -72,6 +153,11 @@ final class WebLoop: @unchecked Sendable {
     /// A download WebKit started: its file decided (after asking, without
     /// the person's click).
     func download(_ dl: Int32, url: String, suggested: String?) {
+        // One started again: its row's file.
+        if let row = rowOf[dl] {
+            guard let path = downloads.path(row) else { return bbweb_download_cancel(dl) }
+            return bbweb_download_destination(dl, path)
+        }
         let go = { [weak self] in
             guard let self, let (row, path) = self.downloads.begin(suggested: suggested, url: url) else {
                 return bbweb_download_cancel(dl)
@@ -93,6 +179,20 @@ final class WebLoop: @unchecked Sendable {
     // MARK: WebDriving
 
     var isLoading: Bool { bbweb_is_loading(id) }
+    var pageTitle: String {
+        guard let p = bbweb_title(id) else { return "" }
+        defer { free(p) }
+        return String(cString: p)
+    }
+    var authPrompt: String? {
+        guard let p = bbweb_auth_text(id) else { return nil }
+        defer { free(p) }
+        return String(cString: p)
+    }
+    func answerAuth(_ answer: WebAuthAnswer?) {
+        bbweb_auth_answer(id, answer?.user ?? "", answer?.password ?? "", answer?.remember ?? false, answer != nil)
+    }
+    func showHistory(_ shown: Bool) { bbweb_history_show(id, shown) }
     var currentURL: String {
         guard let p = bbweb_uri(id) else { return "" }
         defer { free(p) }
@@ -113,6 +213,32 @@ final class WebLoop: @unchecked Sendable {
         GTKWeb.status = status
         bbweb_quit()
     }
+
+    func holdPress(row: Int, button: String, ms: Int) {
+        if !bbweb_hold_press(id, Int32(row), button, Int32(ms)) {
+            FileHandle.standardError.write(Data("web: no such button to press\n".utf8))
+        }
+    }
+
+    func closeWindow() { bbweb_close(id) }
+
+    /// Keys typed into the X display (xdotool, as the tests' person), to
+    /// the window that has the focus; "hold:SECONDS:keys" held that long.
+    func key(_ keys: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        if keys.hasPrefix("hold:") {
+            let parts = keys.split(separator: ":", maxSplits: 2).map(String.init)
+            let seconds = parts.count == 3 ? parts[1] : "2"
+            let combo = parts.last ?? ""
+            p.arguments = ["-c", "xdotool keydown \"$1\"; sleep \"$2\"; xdotool keyup \"$1\"", "sh", combo, seconds]
+        } else {
+            p.arguments = ["-c", "xdotool key \"$1\"", "sh", keys]
+        }
+        try? p.run()
+    }
+
+    var windowCount: Int { GTKWeb.shared?.windows.count ?? 0 }
 }
 
 /// Every window, and what gtkweb.c hears.
@@ -120,6 +246,8 @@ final class WebLoop: @unchecked Sendable {
     static var shared: GTKWeb?
     static var status: Int32 = 0
     var windows: [Int32: GTKWebWindow] = [:]
+    /// Windows closed while their downloads stop: kept until each is in the history.
+    var closing: [Int32: GTKWebWindow] = [:]
 
     /// GTK and the network session set up (once); false without a display.
     static func start() -> Bool {
@@ -152,7 +280,14 @@ final class WebLoop: @unchecked Sendable {
         try? p.run()
     }
 
-    private func window(of dl: Int32) -> GTKWebWindow? { windows.values.first { $0.rowOf[dl] != nil } }
+    private func window(of dl: Int32) -> GTKWebWindow? {
+        windows.values.first { $0.rowOf[dl] != nil } ?? closing.values.first { $0.rowOf[dl] != nil }
+    }
+
+    /// A closed window's download has said how it stopped: the window goes once none is left.
+    private func settle(_ w: GTKWebWindow) {
+        if w.downloads.closing && w.rowOf.isEmpty { closing[w.id] = nil }
+    }
 
     func handle(_ event: Int32, win: Int32, dl: Int32, a: String?, b: String?, c: String?, value: Int64) -> Bool {
         switch Int(event) {
@@ -175,20 +310,39 @@ final class WebLoop: @unchecked Sendable {
             if let w = window(of: dl), let row = w.rowOf[dl] {
                 w.ended(dl)
                 w.downloads.finished(row)
+                settle(w)
             }
         case Int(BBWEB_FAILED):
             if let w = window(of: dl), let row = w.rowOf[dl] {
                 w.ended(dl)
-                w.downloads.failed(row, a ?? "")
+                // The bytes so far, kept by gtkweb.c, and the server's validator if it takes ranges.
+                let resume = b.map { WebResume(path: w.downloads.path(row) ?? "", partial: $0, validator: c, bytes: value) }
+                w.downloads.failed(row, a ?? "", resume: resume)
+                settle(w)
             }
+        case Int(BBWEB_AUTH):
+            guard let w = windows[win] else { return false }
+            w.askSignIn(host: a ?? "", realm: b ?? "", user: c, flags: value)
+        case Int(BBWEB_HISTORY): windows[win]?.showHistoryRows()
+        case Int(BBWEB_HISTORY_BUTTON):
+            guard let w = windows[win] else { break }
+            if b == "clear" { w.downloads.clearHistory() } else if let n = Int(a ?? "") { w.downloads.pressHistory(n, b ?? "") }
         case Int(BBWEB_BUTTON):
             if let w = windows[win], let row = Int(a ?? "") { w.downloads.press(row, b ?? "") }
         case Int(BBWEB_ADDRESS):
             if let text = a, !text.isEmpty { windows[win]?.load(text) }
         case Int(BBWEB_CLOSED):
+            // Downloads under way stop, each kept in the history as
+            // interrupted with its bytes so far, for Resume later.
             if let w = windows.removeValue(forKey: win) {
-                for dl in w.rowOf.keys { bbweb_download_cancel(dl) }
+                w.downloads.closing = true
+                if !w.rowOf.isEmpty {
+                    closing[win] = w
+                    for dl in w.rowOf.keys { bbweb_download_cancel(dl) }
+                }
+                w.close()
             }
+        case Int(BBWEB_NEW_WINDOW): open(nil)
         case Int(BBWEB_TIMER): WebLoop.shared.take(value)?()
         default: break
         }

@@ -197,8 +197,10 @@ web-test)
 	# Get Software (bluebox web) end to end on Xvfb against a web server of
 	# its own on 127.0.0.1 (scripts/web-test.py), after build; no network.
 	# WebKit's web processes run without bubblewrap's sandbox, which has no
-	# namespaces to make in a container.
-	"$DOCKER" run --rm -i --network none -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+	# namespaces to make in a container.  With GNOME Keyring in the image
+	# (deps.sh), its Secret Service on a session bus of the run's own keeps
+	# a remembered sign-in for a second process (xrun.sh's BLUEBOX_X_KEYRING).
+	"$DOCKER" run --rm -i --network none -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 -e BLUEBOX_X_KEYRING=1 \
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
 		"$image" sh /src/scripts/linux/xrun.sh python3 -I /src/scripts/web-test.py /build/release/bluebox /scratch/web-test
 	;;

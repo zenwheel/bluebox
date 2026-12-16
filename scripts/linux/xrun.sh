@@ -14,14 +14,29 @@
 # all of it on a session bus of its own (dbus-run-session), for what talks
 # to the desktop (the shell's tray icon, Show in Files).  BLUEBOX_X_PORTAL=1:
 # that and the desktop portal (xdg-desktop-portal with GTK's backend, as
-# GNOME picks it), for the file dialogs' file chooser portal.  The command's
-# exit status is this script's.
+# GNOME picks it), for the file dialogs' file chooser portal.
+# BLUEBOX_X_KEYRING=1: that and GNOME Keyring's Secret Service on it, its
+# login keyring made and unlocked with a throwaway password (in a folder of
+# its own), for what keeps passwords there (Get Software's remembered
+# sign-ins, by WebKitGTK's libsecret), when the image has it (deps.sh).
+# The command's exit status is this script's.
 
 set -u
 
 [ "${BLUEBOX_X_PORTAL:-}" = 1 ] && BLUEBOX_X_DBUS=1
+[ "${BLUEBOX_X_KEYRING:-}" = 1 ] && BLUEBOX_X_DBUS=1
 if [ "${BLUEBOX_X_DBUS:-}" = 1 ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
 	exec dbus-run-session -- sh "$0" "$@"
+fi
+
+if [ "${BLUEBOX_X_KEYRING:-}" = 1 ] && command -v gnome-keyring-daemon >/dev/null 2>&1; then
+	keyring_home=$(mktemp -d)
+	# The daemon prints its control socket's variable; it stays on the bus.
+	eval "$(printf 'blue box' | HOME=$keyring_home XDG_DATA_HOME=$keyring_home gnome-keyring-daemon --unlock --components=secrets)"
+	export GNOME_KEYRING_CONTROL
+	# What runs knows there is one (scripts/web-test.py's second sign-in).
+	BLUEBOX_WEB_TEST_KEYRING=1
+	export BLUEBOX_WEB_TEST_KEYRING
 fi
 
 shot() {

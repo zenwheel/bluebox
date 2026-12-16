@@ -16,15 +16,75 @@
 // rest.  One that follows no click of the person's in the window (an NSEvent
 // monitor sees the clicks and keys) is asked about first.  HTTPS errors are
 // WebKit's: the load fails and the window says why; nothing bypasses them.
+// A download that breaks keeps WKDownload's resume data (Web/Resume), and
+// Resume asks for the rest; without any (a server that doesn't take
+// ranges) it starts again.  The Downloads button shows the history's list
+// beside the page.
+//
+// Signing in: a server's Basic or Digest sign-in is asked about in a sheet
+// (the host, the realm, the user name and password, and whether to
+// remember it); a remembered password is an internet password in the
+// person's Keychain (WebKeychain) and is used by itself the next time.  The
+// tests' runs keep theirs in memory alone.
 
 #if canImport(AppKit) && canImport(WebKit)
 import AppKit
+import Security
 import WebKit
+
+/// Remembered passwords in the person's Keychain: an internet password for
+/// the host, with its port, protocol, realm and kind of sign-in.
+struct WebKeychain: WebPasswordStore {
+    static func query(_ s: WebProtectionSpace) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: s.host,
+            kSecAttrProtocol as String: s.secure ? kSecAttrProtocolHTTPS : kSecAttrProtocolHTTP,
+            kSecAttrAuthenticationType as String: s.digest ? kSecAttrAuthenticationTypeHTTPDigest
+                : kSecAttrAuthenticationTypeHTTPBasic,
+        ]
+        if s.port > 0 { q[kSecAttrPort as String] = s.port }
+        if !s.realm.isEmpty { q[kSecAttrSecurityDomain as String] = s.realm }
+        return q
+    }
+
+    func find(_ space: WebProtectionSpace) -> (user: String, password: String)? {
+        var q = Self.query(space)
+        q[kSecReturnAttributes as String] = true
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let item = out as? [String: Any],
+              let user = item[kSecAttrAccount as String] as? String, let data = item[kSecValueData as String] as? Data,
+              let password = String(data: data, encoding: .utf8) else { return nil }
+        return (user, password)
+    }
+
+    func save(_ space: WebProtectionSpace, user: String, password: String) -> Bool {
+        let q = Self.query(space)
+        let values: [String: Any] = [kSecAttrAccount as String: user, kSecValueData as String: Data(password.utf8)]
+        var status = SecItemUpdate(q as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = q.merging(values) { $1 }
+            add[kSecAttrLabel as String] = space.host
+            add[kSecAttrComment as String] = "Blue Box Get Software"
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        return status == errSecSuccess
+    }
+
+    func remove(_ space: WebProtectionSpace) { SecItemDelete(Self.query(space) as CFDictionary) }
+}
 
 /// The data store every Get Software window shares, and its cookie jar.
 @MainActor final class WebSession: NSObject, WKHTTPCookieStoreObserver {
     static let shared = WebSession()
     let store = WKWebsiteDataStore.nonPersistent()
+    /// Sign-ins: remembered in the Keychain, or in memory for the tests'
+    /// runs (BLUEBOX_WEB_DRIVE without BLUEBOX_WEB_KEYCHAIN).
+    let signIn = WebSignIn(store: WebWindowController.driven
+                           && ProcessInfo.processInfo.environment["BLUEBOX_WEB_KEYCHAIN"] == nil
+                           ? WebMemoryPasswords() : WebKeychain())
     private var loaded = false
     private var waiting: [() -> Void] = []
     private var saveScheduled = false
@@ -94,9 +154,16 @@ import WebKit
     }
 }
 
+/// A clip view whose document starts at its top (the history's list).
+private final class WebFlippedClip: NSClipView {
+    override var isFlipped: Bool { true }
+}
+
 @MainActor final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
     WKDownloadDelegate, WebDriving {
     static var windows: [WebWindowController] = []
+    /// Windows closed with downloads still stopping: kept until each is in the history.
+    static var closing: [WebWindowController] = []
     /// The tests' steps run, the window never shown (BLUEBOX_WEB_DRIVE).
     static var driven: Bool { ProcessInfo.processInfo.environment["BLUEBOX_WEB_DRIVE"] != nil }
 
@@ -107,13 +174,30 @@ import WebKit
     private let lockImage = NSImageView()
     private let addressBox = NSStackView()
     private let backButton = NSButton(), forwardButton = NSButton(), reloadButton = NSButton()
+    private let downloadsButton = NSButton()
     private let rowsStack = NSStackView()
+    /// The downloads' history, beside the page while it is shown.
+    private let historyPanel = NSStackView()
+    private let historyList = NSStackView()
+    private var historyObserver: NSObjectProtocol?
+    /// The rows as shown (each one's id and buttons), and their changing parts,
+    /// so a progress report changes them in place: rows made again at every
+    /// report lost a click whose press and release fell on different buttons.
+    private var shownRows: [(id: Int, buttons: [WebButton])] = []
+    private var rowParts: [Int: (text: NSTextField, detail: NSTextField, bar: NSProgressIndicator)] = [:]
     private let statusLine = NSTextField(labelWithString: "")
     private var observations: [NSKeyValueObservation] = []
     private var monitor: Any?
     private var wkDownloads: [Int: WKDownload] = [:]
     private var ids: [ObjectIdentifier: Int] = [:]
     private var progressObservations: [Int: NSKeyValueObservation] = [:]
+    /// Downloads resumed or started again: the file each is written to.
+    private var destinations: [ObjectIdentifier: String] = [:]
+    /// Downloads being cancelled: the cancel's resume data decides.
+    private var cancelling: Set<Int> = []
+    /// Sign-in prompts waiting, and the one shown.
+    private var authQueue: [(request: WebAuthRequest, reply: (WebAuthAnswer?) -> Void)] = []
+    private var authShown: (request: WebAuthRequest, reply: (WebAuthAnswer?) -> Void, alert: NSAlert?)?
 
     /// A new window on the address (the start page for nil).
     @discardableResult
@@ -151,11 +235,27 @@ import WebKit
         downloads.log = { FileHandle.standardError.write(Data("web: \($0)\n".utf8)) }
         downloads.say = { [weak self] in self?.say($0) }
         downloads.openProgram = { path in
+            if Self.driven { return FileHandle.standardError.write(Data("web: open \(path)\n".utf8)) }
             if let model = BrowserWindowController.model { model.openProgram(path: path) } else { Self.run(path) }
         }
-        downloads.reveal = { BrowserWindowController.reveal($0) }
+        downloads.reveal = { entry in
+            if Self.driven { return FileHandle.standardError.write(Data("web: reveal \(entry)\n".utf8)) }
+            BrowserWindowController.reveal(entry)
+        }
         downloads.imported = { _ in BrowserWindowController.model?.refresh() }
-        downloads.cancel = { [weak self] id in self?.wkDownloads[id]?.cancel { _ in } }
+        downloads.cancel = { [weak self] id in self?.cancelDownload(id) }
+        downloads.resumer = { [weak self] id, url, path, resume in self?.goOn(id, url: url, path: path, resume: resume) }
+        downloads.openFile = { path in
+            if Self.driven { return FileHandle.standardError.write(Data("web: open \(path)\n".utf8)) }
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+        downloads.showFile = { path in
+            if Self.driven { return FileHandle.standardError.write(Data("web: show \(path)\n".utf8)) }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+        historyObserver = NotificationCenter.default.addObserver(forName: .webHistoryChanged, object: nil, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.showHistoryRows() }
+        }
         // The person's own clicks and keys in this window: what lets a
         // download go ahead without asking (WebClickGate).
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
@@ -225,7 +325,9 @@ import WebKit
         start.target = self
         sites.menu?.addItem(start)
         sites.toolTip = "Classic software sites"
-        let bar = NSStackView(views: [backButton, forwardButton, reloadButton, left, addressBox, right, sites])
+        button(downloadsButton, "arrow.down.circle", "Downloads", #selector(toggleHistory(_:)))
+        let bar = NSStackView(views: [backButton, forwardButton, reloadButton, left, addressBox, right, downloadsButton,
+                                      sites])
         bar.orientation = .horizontal
         bar.spacing = 6
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
@@ -239,11 +341,20 @@ import WebKit
         statusLine.lineBreakMode = .byTruncatingMiddle
         let foot = NSStackView(views: [statusLine])
         foot.edgeInsets = NSEdgeInsets(top: 2, left: 10, bottom: 4, right: 10)
-        let all = NSStackView(views: [bar, webView, rowsStack, foot])
+        layOutHistory()
+        let middle = NSStackView(views: [webView, historyPanel])
+        middle.orientation = .horizontal
+        middle.spacing = 0
+        middle.alignment = .top
+        for v in [webView, historyPanel] { v.heightAnchor.constraint(equalTo: middle.heightAnchor).isActive = true }
+        webView.setContentHuggingPriority(.init(1), for: .horizontal)
+        let all = NSStackView(views: [bar, middle, rowsStack, foot])
         all.orientation = .vertical
         all.spacing = 0
         all.alignment = .leading
-        for v in [bar, webView, rowsStack, foot] { v.widthAnchor.constraint(equalTo: all.widthAnchor).isActive = true }
+        for v in [bar, middle, rowsStack, foot] { v.widthAnchor.constraint(equalTo: all.widthAnchor).isActive = true }
+        middle.setContentHuggingPriority(.init(1), for: .vertical)
+        middle.setContentCompressionResistancePriority(.init(1), for: .vertical)
         webView.setContentHuggingPriority(.init(1), for: .vertical)
         webView.setContentCompressionResistancePriority(.init(1), for: .vertical)
         window.contentView = all
@@ -289,68 +400,294 @@ import WebKit
         reloadButton.toolTip = loading ? "Stop" : "Reload"
     }
 
-    /// The downloads' rows, made again.
+    /// The downloads' rows: changed in place when only their words and
+    /// progress changed, else made again.
     private func showRows() {
+        let layout = downloads.rows.map { (id: $0.id, buttons: $0.buttons) }
+        if layout.map(\.id) == shownRows.map(\.id), layout.map(\.buttons) == shownRows.map(\.buttons) {
+            for row in downloads.rows {
+                guard let parts = rowParts[row.id] else { continue }
+                parts.text.stringValue = row.text
+                parts.detail.stringValue = row.detail ?? ""
+                parts.detail.isHidden = row.detail == nil
+                Self.setProgress(parts.bar, row.progress)
+            }
+            return
+        }
+        shownRows = layout
+        rowParts = [:]
         for v in rowsStack.arrangedSubviews { v.removeFromSuperview() }
         for row in downloads.rows {
-            let text = NSTextField(labelWithString: row.text)
-            text.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
-            text.lineBreakMode = .byTruncatingMiddle
-            var lines: [NSView] = [text]
-            if let detail = row.detail {
-                let d = NSTextField(labelWithString: detail)
-                d.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-                d.textColor = .secondaryLabelColor
-                d.lineBreakMode = .byTruncatingTail
-                lines.append(d)
-            }
-            let words = NSStackView(views: lines)
-            words.orientation = .vertical
-            words.alignment = .leading
-            words.spacing = 1
-            words.setContentHuggingPriority(.init(1), for: .horizontal)
-            words.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            // A spring between the words and the buttons, which keeps them at the right.
-            let spring = NSView()
-            spring.setContentHuggingPriority(.init(1), for: .horizontal)
-            var parts: [NSView] = [words, spring]
-            if let p = row.progress {
-                let bar = NSProgressIndicator()
-                bar.style = .bar
-                bar.isIndeterminate = p < 0
-                if p < 0 { bar.startAnimation(nil) } else { bar.doubleValue = p * 100 }
-                bar.widthAnchor.constraint(equalToConstant: 160).isActive = true
-                bar.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-                parts.append(bar)
-            }
-            for b in row.buttons {
-                let button = NSButton(title: b.label, target: self, action: #selector(rowButton(_:)))
-                button.identifier = NSUserInterfaceItemIdentifier("\(row.id)\t\(b.id)")
-                if b.isDefault { button.bezelColor = .controlAccentColor }
-                if b.isClose {
-                    // An × at the row's end.
-                    button.title = ""
-                    button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: b.label)
-                    button.isBordered = false
-                    button.toolTip = b.label
-                }
-                button.controlSize = .small
-                button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-                parts.append(button)
-            }
-            let line = NSStackView(views: parts)
-            line.orientation = .horizontal
-            line.spacing = 8
-            line.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+            let line = rowView(row, action: #selector(rowButton(_:)))
             rowsStack.addArrangedSubview(line)
             line.widthAnchor.constraint(equalTo: rowsStack.widthAnchor, constant: -20).isActive = true
         }
+    }
+
+    private static func setProgress(_ bar: NSProgressIndicator, _ p: Double?) {
+        bar.isHidden = p == nil
+        guard let p else { return bar.stopAnimation(nil) }
+        if p < 0 {
+            bar.isIndeterminate = true
+            bar.startAnimation(nil)
+        } else {
+            bar.stopAnimation(nil)
+            bar.isIndeterminate = false
+            bar.doubleValue = p * 100
+        }
+    }
+
+    /// A row: its words, its progress, its buttons (each identified as
+    /// "row\tbutton" for `action`).
+    private func rowView(_ row: WebRow, action: Selector, compact: Bool = false) -> NSView {
+        let text = NSTextField(labelWithString: row.text)
+        text.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        text.lineBreakMode = .byTruncatingMiddle
+        var lines: [NSView] = [text]
+        if let detail = row.detail ?? (compact ? nil : "") {
+            let d = NSTextField(labelWithString: detail)
+            d.isHidden = row.detail == nil
+            d.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            d.textColor = .secondaryLabelColor
+            d.lineBreakMode = .byTruncatingTail
+            d.toolTip = detail
+            if compact {
+                d.lineBreakMode = .byWordWrapping
+                d.maximumNumberOfLines = 3
+                d.preferredMaxLayoutWidth = 300
+            }
+            lines.append(d)
+        }
+        let words = NSStackView(views: lines)
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 1
+        words.setContentHuggingPriority(.init(1), for: .horizontal)
+        words.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A spring between the words and the buttons, which keeps them at the right.
+        let spring = NSView()
+        spring.setContentHuggingPriority(.init(1), for: .horizontal)
+        var parts: [NSView] = [words, spring]
+        if !compact {
+            let bar = NSProgressIndicator()
+            bar.style = .bar
+            Self.setProgress(bar, row.progress)
+            bar.widthAnchor.constraint(equalToConstant: 160).isActive = true
+            bar.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            parts.append(bar)
+            if let d = lines.last as? NSTextField, lines.count == 2 { rowParts[row.id] = (text, d, bar) }
+        }
+        for b in row.buttons {
+            let button = NSButton(title: b.label, target: self, action: action)
+            button.identifier = NSUserInterfaceItemIdentifier("\(row.id)\t\(b.id)")
+            if b.isDefault { button.bezelColor = .controlAccentColor }
+            if b.isClose {
+                // An × at the row's end.
+                button.title = ""
+                button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: b.label)
+                button.isBordered = false
+                button.toolTip = b.label
+            }
+            button.controlSize = .small
+            button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            parts.append(button)
+        }
+        if compact {
+            // The history's list: the buttons under the words.
+            let buttons = NSStackView(views: Array(parts.dropFirst(2)))
+            buttons.orientation = .horizontal
+            buttons.spacing = 6
+            let entry = NSStackView(views: [words, buttons])
+            entry.orientation = .vertical
+            entry.alignment = .leading
+            entry.spacing = 4
+            entry.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+            return entry
+        }
+        let line = NSStackView(views: parts)
+        line.orientation = .horizontal
+        line.spacing = 8
+        line.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+        return line
     }
 
     @objc private func rowButton(_ sender: NSButton) {
         let parts = (sender.identifier?.rawValue ?? "").split(separator: "\t", maxSplits: 1).map(String.init)
         guard parts.count == 2, let id = Int(parts[0]) else { return }
         downloads.press(id, parts[1])
+    }
+
+    // MARK: The downloads' history
+
+    private func layOutHistory() {
+        let title = NSTextField(labelWithString: "Downloads")
+        title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        let spring = NSView()
+        spring.setContentHuggingPriority(.init(1), for: .horizontal)
+        let clear = NSButton(title: "Clear", target: self, action: #selector(clearHistory(_:)))
+        clear.controlSize = .small
+        clear.toolTip = "Remove every download from the list"
+        let head = NSStackView(views: [title, spring, clear])
+        head.orientation = .horizontal
+        head.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 4, right: 12)
+        historyList.orientation = .vertical
+        historyList.alignment = .leading
+        historyList.spacing = 0
+        historyList.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 8, right: 12)
+        historyList.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView()
+        scroll.contentView = WebFlippedClip()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.documentView = historyList
+        historyList.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        historyList.topAnchor.constraint(equalTo: scroll.contentView.topAnchor).isActive = true
+        historyPanel.setViews([head, scroll], in: .top)
+        historyPanel.orientation = .vertical
+        historyPanel.alignment = .leading
+        historyPanel.spacing = 0
+        for v in [head, scroll] { v.widthAnchor.constraint(equalTo: historyPanel.widthAnchor).isActive = true }
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        historyPanel.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        historyPanel.wantsLayer = true
+        historyPanel.layer?.borderWidth = 0.5
+        historyPanel.layer?.borderColor = NSColor.separatorColor.cgColor
+        historyPanel.isHidden = true
+    }
+
+    /// The history's entries, made again (while the list is shown).
+    private func showHistoryRows() {
+        guard !historyPanel.isHidden else { return }
+        for v in historyList.arrangedSubviews { v.removeFromSuperview() }
+        downloads.history.reload()
+        let rows = downloads.history.rows(showLabel: "Show in Finder")
+        if rows.isEmpty {
+            let none = NSTextField(labelWithString: "Nothing downloaded yet.")
+            none.textColor = .secondaryLabelColor
+            historyList.addArrangedSubview(none)
+        }
+        for (i, row) in rows.enumerated() {
+            if i > 0 {
+                let line = NSBox()
+                line.boxType = .separator
+                historyList.addArrangedSubview(line)
+                line.widthAnchor.constraint(equalTo: historyList.widthAnchor, constant: -24).isActive = true
+            }
+            let v = rowView(row, action: #selector(historyButton(_:)), compact: true)
+            historyList.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: historyList.widthAnchor, constant: -24).isActive = true
+        }
+    }
+
+    @objc func toggleHistory(_ sender: Any?) { showHistory(historyPanel.isHidden) }
+
+    func showHistory(_ shown: Bool) {
+        historyPanel.isHidden = !shown
+        downloadsButton.state = shown ? .on : .off
+        showHistoryRows()
+    }
+
+    @objc private func clearHistory(_ sender: Any?) { downloads.clearHistory() }
+
+    @objc private func historyButton(_ sender: NSButton) {
+        let parts = (sender.identifier?.rawValue ?? "").split(separator: "\t", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let n = Int(parts[0]) else { return }
+        downloads.pressHistory(n, parts[1])
+    }
+
+    // MARK: Signing in
+
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        signIn(challenge, completionHandler)
+    }
+
+    func download(_ download: WKDownload, didReceive challenge: URLAuthenticationChallenge,
+                  completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        signIn(challenge, completionHandler)
+    }
+
+    /// A server's Basic or Digest sign-in: the remembered password, or the
+    /// person asked.  Anything else (a server's certificate, a client
+    /// certificate) is WebKit's own handling, as it was.
+    private func signIn(_ challenge: URLAuthenticationChallenge,
+                        _ done: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let s = challenge.protectionSpace
+        let method = s.authenticationMethod
+        guard method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest,
+              !s.isProxy() else { return done(.performDefaultHandling, nil) }
+        let space = WebProtectionSpace(host: s.host, port: s.port, secure: s.protocol?.lowercased() == "https",
+                                       realm: s.realm ?? "", digest: method == NSURLAuthenticationMethodHTTPDigest)
+        WebSession.shared.signIn.challenge(space, failures: challenge.previousFailureCount,
+                                           proposedUser: challenge.proposedCredential?.user,
+                                           ask: { [weak self] request, reply in
+                                               guard let self else { return reply(nil) }
+                                               self.authQueue.append((request, reply))
+                                               self.showNextSignIn()
+                                           }) { answer in
+            guard let answer else { return done(.rejectProtectionSpace, nil) } // the server's refusal page
+            done(.useCredential, URLCredential(user: answer.user, password: answer.password, persistence: .forSession))
+        }
+    }
+
+    /// The next sign-in asked about in a sheet (by the tests' steps, never shown, when driven).
+    private func showNextSignIn() {
+        guard authShown == nil, !authQueue.isEmpty else { return }
+        let (request, reply) = authQueue.removeFirst()
+        guard let window else { return reply(nil) }
+        let text = webAuthText(request)
+        let alert = NSAlert()
+        alert.messageText = text.title
+        alert.informativeText = text.message
+        alert.addButton(withTitle: "Sign In")
+        alert.addButton(withTitle: "Cancel")
+        let user = NSTextField(frame: NSRect(x: 0, y: 60, width: 300, height: 24))
+        user.placeholderString = "User name"
+        user.stringValue = request.user
+        let password = NSSecureTextField(frame: NSRect(x: 0, y: 30, width: 300, height: 24))
+        password.placeholderString = "Password"
+        let remember = NSButton(checkboxWithTitle: "Remember this password in my keychain", target: nil, action: nil)
+        remember.frame = NSRect(x: 0, y: 0, width: 300, height: 22)
+        remember.state = request.remembered ? .on : .off
+        remember.isHidden = !request.canRemember
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 86))
+        for v in [user, password, remember] { box.addSubview(v) }
+        user.nextKeyView = password
+        password.nextKeyView = remember
+        alert.accessoryView = box
+        alert.window.initialFirstResponder = request.user.isEmpty ? user : password
+        authShown = (request, reply, alert)
+        // The tests' steps answer it, never shown (snap draws it).
+        if Self.driven { return alert.layout() }
+        if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) } // Go to Address
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let answer = response == .alertFirstButtonReturn
+                ? WebAuthAnswer(user: user.stringValue, password: password.stringValue, remember: remember.state == .on) : nil
+            self?.authShown = nil
+            reply(answer)
+            self?.showNextSignIn()
+        }
+    }
+
+    var authPrompt: String? {
+        authShown.map { let t = webAuthText($0.request); return t.title + "\n" + t.message }
+    }
+
+    func answerAuth(_ answer: WebAuthAnswer?) {
+        guard let shown = authShown else { return }
+        if let alert = shown.alert, let window {
+            // The sheet's own fields, as the person would fill them in.
+            let fields = alert.accessoryView?.subviews ?? []
+            (fields.first { $0 is NSTextField && !($0 is NSSecureTextField) } as? NSTextField)?.stringValue = answer?.user ?? ""
+            (fields.first { $0 is NSSecureTextField } as? NSSecureTextField)?.stringValue = answer?.password ?? ""
+            (fields.first { $0 is NSButton } as? NSButton)?.state = answer?.remember == true ? .on : .off
+            if !Self.driven {
+                return window.endSheet(alert.window, returnCode: answer != nil ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+            }
+        }
+        authShown = nil
+        shown.reply(answer)
+        showNextSignIn()
     }
 
     // MARK: Going places
@@ -492,6 +829,11 @@ import WebKit
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                   completionHandler: @escaping @MainActor (URL?) -> Void) {
+        // One resumed or started again goes to its row's file.
+        if let path = destinations.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(atPath: path)
+            return completionHandler(URL(fileURLWithPath: path))
+        }
         let url = response.url?.absoluteString ?? download.originalRequest?.url?.absoluteString ?? ""
         let go = { [weak self] in
             guard let self, let (id, path) = self.downloads.begin(suggested: suggestedFilename, url: url) else {
@@ -512,6 +854,7 @@ import WebKit
     }
 
     func downloadDidFinish(_ download: WKDownload) {
+        destinations[ObjectIdentifier(download)] = nil
         guard let id = ids.removeValue(forKey: ObjectIdentifier(download)) else { return }
         wkDownloads[id] = nil
         progressObservations[id] = nil
@@ -519,11 +862,61 @@ import WebKit
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        guard let id = ids.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        destinations[ObjectIdentifier(download)] = nil
+        guard let id = ids[ObjectIdentifier(download)], !cancelling.contains(id) else { return } // cancel's handler says
+        let e = error as NSError
+        stopped(download, id, e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled ? "Cancelled" : e.localizedDescription,
+                resumeData)
+    }
+
+    /// Cancel: WebKit's resume data kept for the history's Resume.
+    private func cancelDownload(_ id: Int) {
+        guard let download = wkDownloads[id] else { return }
+        cancelling.insert(id)
+        download.cancel { [weak self] data in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.cancelling.remove(id)
+                self.stopped(download, id, "Cancelled", data)
+            }
+        }
+    }
+
+    /// A download stopped: what WebKit kept to go on with it, with its row.
+    private func stopped(_ download: WKDownload, _ id: Int, _ message: String, _ resumeData: Data?) {
+        guard ids.removeValue(forKey: ObjectIdentifier(download)) != nil else { return }
+        let bytes = download.progress.completedUnitCount
         wkDownloads[id] = nil
         progressObservations[id] = nil
-        let e = error as NSError
-        downloads.failed(id, e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled ? "Cancelled" : e.localizedDescription)
+        let path = downloads.path(id) ?? ""
+        let resume = resumeData.flatMap { webKeepResumeData($0) }.map { WebResume(path: path, data: $0, bytes: bytes) }
+        FileHandle.standardError.write(Data("web: stopped at \(bytes) bytes, \(resume != nil ? "resume data kept" : "no resume data")\n".utf8))
+        downloads.failed(id, message, resume: resume)
+        if downloads.closing && wkDownloads.isEmpty { Self.closing.removeAll { $0 === self } }
+    }
+
+    /// Resume or Try Again: the rest asked for with WebKit's resume data, or
+    /// the whole file again, into the row's file.
+    private func goOn(_ id: Int, url: String, path: String, resume: WebResume?) {
+        let adopt: @MainActor (WKDownload) -> Void = { [weak self] download in
+            guard let self else { return }
+            download.delegate = self
+            let key = ObjectIdentifier(download)
+            self.ids[key] = id
+            self.wkDownloads[id] = download
+            self.destinations[key] = path
+            self.progressObservations[id] = download.progress.observe(\.fractionCompleted) { [weak self] p, _ in
+                let fraction = p.fractionCompleted, bytes = p.completedUnitCount
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.downloads.progress(id, fraction, bytes: bytes) } }
+            }
+        }
+        if let file = resume?.data, let data = FileManager.default.contents(atPath: file) {
+            webView.resumeDownload(fromResumeData: data) { download in MainActor.assumeIsolated { adopt(download) } }
+        } else if let u = URL(string: url) {
+            webView.startDownload(using: URLRequest(url: u)) { download in MainActor.assumeIsolated { adopt(download) } }
+        } else {
+            downloads.failed(id, "Not a web address")
+        }
     }
 
     // MARK: Closing
@@ -531,7 +924,16 @@ import WebKit
     func windowWillClose(_ notification: Notification) {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        for d in wkDownloads.values { d.cancel { _ in } }
+        // Downloads under way stop, each kept in the history as interrupted
+        // with WebKit's resume data, to resume from a later window or run;
+        // the controller stays until they have.
+        downloads.closing = true
+        if !wkDownloads.isEmpty {
+            Self.closing.append(self)
+            for id in Array(wkDownloads.keys) { cancelDownload(id) }
+        }
+        if let historyObserver { NotificationCenter.default.removeObserver(historyObserver) }
+        historyObserver = nil
         WebSession.shared.save()
         Self.windows.removeAll { $0 === self }
     }
@@ -539,11 +941,13 @@ import WebKit
     // MARK: WebDriving (the tests' steps)
 
     var isLoading: Bool { webView.isLoading }
+    var pageTitle: String { webView.title ?? "" }
     var currentURL: String { webView.url?.absoluteString ?? "" }
     func runScript(_ js: String) { webView.evaluateJavaScript(js, completionHandler: nil) }
     /// The window's controls and rows (the page, drawn by another process, is left blank).
     func snap(_ path: String) -> Bool {
-        guard let w = window, let view = w.contentView else { return false }
+        // A sign-in prompt up: its sheet drawn.
+        guard let w = authShown?.alert?.window ?? window, let view = w.contentView else { return false }
         // The tests' pictures in the light appearance, on the window's background.
         w.appearance = NSAppearance(named: .aqua)
         w.layoutIfNeeded()
@@ -553,6 +957,79 @@ import WebKit
         guard let png = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
+    /// A row's button pressed as a person does: the press now, the release
+    /// ms later, on the same button only if it is still there.
+    func holdPress(row: Int, button: String, ms: Int) {
+        let id = NSUserInterfaceItemIdentifier("\(row)\t\(button)")
+        func find(_ v: NSView) -> NSButton? {
+            if let b = v as? NSButton, b.identifier == id { return b }
+            for s in v.subviews { if let b = find(s) { return b } }
+            return nil
+        }
+        guard let pressed = find(rowsStack) else {
+            return FileHandle.standardError.write(Data("web: no such button to press\n".utf8))
+        }
+        after(ms) { [weak self] in
+            guard let self, pressed.window != nil, pressed.isDescendant(of: self.rowsStack) else {
+                return FileHandle.standardError.write(Data("web: the button went while it was held: no click\n".utf8))
+            }
+            pressed.performClick(nil)
+        }
+    }
+
+    /// The window closed as its close button does; the run ends a few seconds later.
+    func closeWindow() {
+        window?.performClose(nil)
+        if Self.windows.contains(where: { $0 === self }) { window?.close() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { WebSession.shared.save { exit(0) } }
+    }
+
+    /// A key as the person types it, through the application's own event
+    /// queue (its menus' key equivalents); "repeat" as a held key's repeat.
+    func key(_ keys: String) {
+        // Held: the press, then the repeats a held key sends.
+        if keys.hasPrefix("hold:") {
+            let combo = String(keys.split(separator: ":").last ?? "")
+            key(combo)
+            for _ in 0..<10 { key("repeat+" + combo) }
+            return
+        }
+        var parts = keys.lowercased().split(separator: "+").map(String.init)
+        let isRepeat = parts.first == "repeat"
+        if isRepeat { parts.removeFirst() }
+        var flags: NSEvent.ModifierFlags = []
+        var chars = ""
+        var code: UInt16 = 0
+        for p in parts {
+            switch p {
+            case "cmd": flags.insert(.command)
+            case "ctrl": flags.insert(.control)
+            case "shift": flags.insert(.shift)
+            case "alt", "option": flags.insert(.option)
+            case "left":
+                chars = String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!))
+                code = 123
+                flags.formUnion([.function, .numericPad])
+            case "right":
+                chars = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+                code = 124
+                flags.formUnion([.function, .numericPad])
+            default:
+                chars = p
+                // The US layout's key codes for the keys the tests type.
+                code = ["o": 31, "[": 33, "]": 30, "l": 37, "w": 13][p] ?? 0
+            }
+        }
+        let shifted = flags.contains(.shift) ? chars.uppercased() : chars
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, characters: shifted,
+                                           charactersIgnoringModifiers: shifted, isARepeat: isRepeat, keyCode: code)
+        else { return }
+        NSApp.postEvent(event, atStart: false)
+    }
+
+    var windowCount: Int { Self.windows.count }
+
     func after(_ ms: Int, _ f: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { MainActor.assumeIsolated(f) }
     }

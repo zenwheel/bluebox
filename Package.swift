@@ -56,8 +56,9 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      // The keyboard read apart from GTK's events (rawkeys.c): Wayland's, and XInput 2's raw keys.
      "X11", "Xss", "Xi", "wayland-client",
      // Get Software's web window (gtkweb.c): WebKitGTK 6.0, GTK 4's, and
-     // libsoup for a response's headers.
-     "webkitgtk-6.0", "soup-3.0"]
+     // libsoup for a response's headers, and JavaScriptCore's for a page's
+     // script message (its own package's, a dependency of WebKitGTK's).
+     "webkitgtk-6.0", "soup-3.0", "javascriptcoregtk-6.0"]
 )
 
 let package = Package(

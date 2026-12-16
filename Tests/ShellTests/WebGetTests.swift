@@ -2,12 +2,17 @@
 // download, the click a download needs, the names and folders it is
 // written to, the cookie jar's file, and a download's rows from its start
 // to its import into a library (a synthetic program in BinHex, gzipped, as
-// a site might serve it; skipped without unar) or its save to Downloads.
+// a site might serve it; skipped without unar) or its save to Downloads;
+// a server's sign-in (the prompt's words, a remembered password used once
+// by itself), a broken download's Resume, and the downloads' history.
 // scripts/web-test.py tries the windows themselves against a local server.
 
 import CCore
 import ForkStore
 import Foundation
+#if canImport(Security)
+import Security
+#endif
 import Testing
 @testable import BlueBoxShell
 
@@ -113,7 +118,9 @@ import Testing
     }
 
     @MainActor private static func downloads(_ home: String) -> WebDownloads {
-        let d = WebDownloads(library: home + "/Library") { f in DispatchQueue.main.async { MainActor.assumeIsolated(f) } }
+        let d = WebDownloads(library: home + "/Library", history: WebHistory(file: home + "/History.json")) { f in
+            DispatchQueue.main.async { MainActor.assumeIsolated(f) }
+        }
         d.stagingFolder = home + "/Staging"
         d.saveFolder = home + "/Downloads"
         return d
@@ -212,12 +219,103 @@ import Testing
             #expect(cancelled == [id])
             d.failed(id, "Cancelled") // the window's report once the bytes stop
             #expect(d.rows.isEmpty && d.said == ["Cancelled Big.sit"])
-            // One that fails by itself stays, with an × to close it.
+            #expect(d.history.entries.first?.outcome == .cancelled) // kept in the history, to resume later
+            // One that fails by itself stays, with Try Again and an × to close it.
             let (id2, _) = try #require(d.begin(suggested: "Gone.sit", url: "http://127.0.0.1/Gone.sit"))
             d.failed(id2, "Not found")
-            #expect(d.rows.first?.text == "Could not download Gone.sit" && d.rows.first?.buttons == [.close])
+            #expect(d.rows.first?.text == "Could not download Gone.sit")
+            #expect(d.rows.first?.buttons == [WebButton(id: "resume", label: "Try Again", isDefault: true), .close])
             d.press(id2, "dismiss")
             #expect(d.rows.isEmpty)
+            #expect(d.history.entries.first?.outcome == .failed && d.history.entries.first?.message == "Not found")
+        }
+    }
+
+    @Test @MainActor func aBrokenDownloadResumes() async throws {
+        try await Self.withHome { home in
+            let d = Self.downloads(home)
+            var asked: [(Int, String, String, WebResume?)] = []
+            d.resumer = { asked.append(($0, $1, $2, $3)) }
+            let (id, path) = try #require(d.begin(suggested: "Big.pdf", url: "http://127.0.0.1/Big.pdf"))
+            // Linux's way: the bytes so far kept beside the file, and the server's ETag.
+            let partial = path + ".part"
+            try Data(repeating: 1, count: 1000).write(to: URL(fileURLWithPath: partial))
+            d.progress(id, 0.5, bytes: 1000)
+            d.failed(id, "The connection was lost",
+                     resume: WebResume(path: path, partial: partial, validator: "\"abc\"", bytes: 1000))
+            #expect(d.rows.first?.buttons.first == WebButton(id: "resume", label: "Resume", isDefault: true))
+            let n = try #require(d.history.entries.first?.n)
+            #expect(d.history.entries.first?.resume?.partial == partial)
+            #expect(d.history.rows(showLabel: "Show").first?.buttons.first?.label == "Resume")
+            d.press(id, "resume")
+            #expect(asked.count == 1 && asked[0].0 == id && asked[0].2 == path && asked[0].3?.validator == "\"abc\"")
+            #expect(d.rows.first?.text == "Downloading Big.pdf\u{2026}" && d.rows.first?.detail == "Resuming")
+            // The rest came: the whole file is there; the same history entry says so.
+            try FileManager.default.removeItem(atPath: partial)
+            try Data("%PDF-1.4\n".utf8).write(to: URL(fileURLWithPath: path))
+            d.finished(id)
+            #expect(d.history.entries.count == 1 && d.history.entries[0].n == n && d.history.entries[0].outcome == .waiting)
+            #expect(d.history.entries[0].resume == nil)
+            d.press(id, "save")
+            #expect(d.history.entries[0].outcome == .saved && d.history.entries[0].saved == home + "/Downloads/Big.pdf")
+            #expect(d.history.entries[0].said.hasPrefix("Saved to "))
+            // Without what is needed to resume: Try Again starts it over.
+            let (id2, _) = try #require(d.begin(suggested: "Again.sit", url: "http://127.0.0.1/Again.sit"))
+            d.failed(id2, "Lost")
+            d.press(id2, "resume")
+            #expect(asked.count == 2 && asked[1].3 == nil && d.rows.first { $0.id == id2 }?.detail == "Starting again")
+        }
+    }
+
+    @Test @MainActor func theHistoryResumesACancelledOne() async throws {
+        try await Self.withHome { home in
+            let d = Self.downloads(home)
+            var asked: [(Int, WebResume?)] = []
+            d.resumer = { id, _, _, resume in asked.append((id, resume)) }
+            let (id, path) = try #require(d.begin(suggested: "Slow.sit", url: "http://127.0.0.1/Slow.sit"))
+            try Data(repeating: 2, count: 10).write(to: URL(fileURLWithPath: path + ".part"))
+            d.press(id, "cancel")
+            d.failed(id, "Cancelled", resume: WebResume(path: path, partial: path + ".part", validator: "x", bytes: 10))
+            #expect(d.rows.isEmpty)
+            #expect(FileManager.default.fileExists(atPath: path + ".part")) // kept for the history's Resume
+            let row = try #require(d.history.rows(showLabel: "Show").first)
+            #expect(row.text == "Slow.sit" && row.detail?.hasPrefix("Cancelled") == true)
+            #expect(row.buttons.map(\.id) == ["resume", "dismiss"])
+            d.pressHistory(row.id, "resume")
+            #expect(asked.count == 1 && asked[0].1?.partial == path + ".part")
+            #expect(d.rows.first?.text == "Downloading Slow.sit\u{2026}")
+            d.pressHistory(row.id, "resume") // under way already: nothing more
+            #expect(asked.count == 1)
+            // Removing it from the list removes what was kept.
+            d.failed(asked[0].0, "Lost again", resume: WebResume(path: path, partial: path + ".part", validator: "x", bytes: 10))
+            d.press(asked[0].0, "dismiss")
+            d.pressHistory(row.id, "dismiss")
+            #expect(d.history.entries.isEmpty && !FileManager.default.fileExists(atPath: path + ".part"))
+        }
+    }
+
+    @Test @MainActor func closingTheWindowKeepsWhatCameInTheHistory() async throws {
+        try await Self.withHome { home in
+            let d = Self.downloads(home)
+            var asked: [WebResume?] = []
+            d.resumer = { _, _, _, resume in asked.append(resume) }
+            let (id, path) = try #require(d.begin(suggested: "Slow.sit", url: "http://127.0.0.1/Slow.sit"))
+            d.progress(id, 0.25, bytes: 200_000)
+            try Data(repeating: 2, count: 10).write(to: URL(fileURLWithPath: path + ".part"))
+            d.closing = true
+            d.failed(id, "Cancelled", resume: WebResume(path: path, partial: path + ".part", validator: "x", bytes: 10))
+            #expect(d.rows.isEmpty && FileManager.default.fileExists(atPath: path + ".part"))
+            let entry = try #require(d.history.entries.first)
+            #expect(entry.outcome == .interrupted && entry.message == nil && entry.resume?.partial == path + ".part")
+            // A later window (another run) resumes it from the history.
+            let later = WebDownloads(library: d.library, history: WebHistory(file: d.history.file)) { f in
+                DispatchQueue.main.async { MainActor.assumeIsolated(f) }
+            }
+            later.resumer = { _, _, _, resume in asked.append(resume) }
+            let row = try #require(later.history.rows(showLabel: "Show").first)
+            #expect(row.detail?.hasPrefix("Interrupted") == true && row.buttons.map(\.id) == ["resume", "dismiss"])
+            later.pressHistory(row.id, "resume")
+            #expect(asked.count == 1 && asked[0]?.partial == path + ".part")
         }
     }
 
@@ -232,4 +330,93 @@ import Testing
             #expect(answers == [false] && d.rows.isEmpty && !d.asking)
         }
     }
+}
+
+@Suite struct WebHistoryList {
+    @Test @MainActor func keptPrivatelyNewestFirstAndCleared() throws {
+        let folder = NSTemporaryDirectory() + "bluebox-history-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let file = folder + "/History.json"
+        let h = WebHistory(file: file)
+        let a = h.record(nil, name: "A.sit", url: "https://macintoshgarden.org/a/A.sit") { e in
+            e.outcome = .imported
+            e.entry = folder + "/Library/A"
+            e.size = 2048
+        }
+        let b = h.record(nil, name: "B.pdf", url: "http://127.0.0.1/B.pdf") { $0.outcome = .discarded }
+        #expect(b == a + 1)
+        // Another window's (or run's) list reads the same file.
+        let other = WebHistory(file: file)
+        #expect(other.entries.map(\.name) == ["B.pdf", "A.sit"])
+        let mode = try FileManager.default.attributesOfItem(atPath: file)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+        let rows = h.rows(showLabel: "Show in Finder")
+        #expect(rows[1].detail?.hasPrefix("Imported as \u{201C}A\u{201D} \u{00B7} macintoshgarden.org \u{00B7} ") == true)
+        #expect(rows[1].buttons.map(\.id) == ["dismiss"]) // its library entry is gone: nothing to open
+        #expect(rows[0].detail?.hasPrefix("Discarded") == true)
+        other.remove(a)
+        h.reload()
+        #expect(h.entries.map(\.n) == [b])
+        h.clear(keeping: [b])
+        #expect(h.entries.count == 1)
+        h.clear()
+        #expect(h.entries.isEmpty)
+        for i in 0..<(WebHistory.limit + 5) { h.record(nil, name: "\(i)", url: "") { $0.outcome = .discarded } }
+        #expect(h.entries.count == WebHistory.limit && h.entries.first?.name == "\(WebHistory.limit + 4)")
+    }
+}
+
+@Suite struct WebSigningIn {
+    let space = WebProtectionSpace(host: "127.0.0.1", port: 8000, secure: false, realm: "Test Area", digest: false)
+
+    @Test func thePromptsWords() {
+        var r = WebAuthRequest(space: space, user: "", retry: false, canRemember: true, remembered: false)
+        #expect(webAuthText(r).title == "Sign in to 127.0.0.1")
+        #expect(webAuthText(r).message == "127.0.0.1 asks for a user name and password for \u{201C}Test Area\u{201D}. "
+            + "The connection is not secure: the password is sent as it is typed.")
+        r.retry = true
+        r.space.secure = true
+        #expect(webAuthText(r).message == "The user name or password was not accepted. "
+            + "127.0.0.1 asks for a user name and password for \u{201C}Test Area\u{201D}.")
+        r.space.secure = false
+        r.space.digest = true // Digest never sends the password itself
+        r.space.realm = ""
+        #expect(!webAuthText(r).message.contains("not secure") && webAuthText(r).message.hasSuffix("a user name and password."))
+    }
+
+    @Test @MainActor func aRememberedPasswordIsUsedOnceByItself() {
+        let store = WebMemoryPasswords()
+        let signIn = WebSignIn(store: store)
+        signIn.log = { _ in }
+        var asked: [WebAuthRequest] = []
+        var answered: [WebAuthAnswer?] = []
+        let ask: (WebAuthRequest, @escaping (WebAuthAnswer?) -> Void) -> Void = { request, reply in
+            asked.append(request)
+            reply(WebAuthAnswer(user: "mac", password: "classic", remember: true))
+        }
+        signIn.challenge(space, failures: 0, proposedUser: nil, ask: ask) { answered.append($0) }
+        #expect(asked.count == 1 && store.find(space)?.password == "classic") // asked, then remembered
+        signIn.challenge(space, failures: 0, proposedUser: nil, ask: ask) { answered.append($0) }
+        #expect(asked.count == 1 && answered.last??.password == "classic") // used by itself
+        // Refused: asked again, the remembered user name to start with.
+        signIn.challenge(space, failures: 1, proposedUser: nil, ask: { request, reply in
+            asked.append(request)
+            reply(WebAuthAnswer(user: "mac", password: "other", remember: false))
+        }) { answered.append($0) }
+        #expect(asked.last?.retry == true && asked.last?.user == "mac" && asked.last?.remembered == true)
+        #expect(store.find(space) == nil) // not to be remembered: forgotten
+        // Cancel: nothing to answer with.
+        signIn.challenge(space, failures: 0, proposedUser: "x", ask: { _, reply in reply(nil) }) { answered.append($0) }
+        #expect(answered.last! == nil)
+    }
+    #if canImport(AppKit) && canImport(WebKit)
+    @Test func theKeychainsItem() {
+        let q = WebKeychain.query(space)
+        #expect(q[kSecAttrServer as String] as? String == "127.0.0.1")
+        #expect(q[kSecAttrPort as String] as? Int == 8000)
+        #expect(q[kSecAttrSecurityDomain as String] as? String == "Test Area")
+        #expect((q[kSecClass as String] as! CFString) == kSecClassInternetPassword)
+        #expect((q[kSecAttrProtocol as String] as! CFString) == kSecAttrProtocolHTTP)
+    }
+    #endif
 }

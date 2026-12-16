@@ -275,6 +275,317 @@ func webPrograms(in entry: String) -> [String] {
     }.map(\.path).sorted()
 }
 
+// MARK: - Signing in (a server's HTTP authentication)
+
+/// Where a server asks for a user name and password: its host, port and
+/// scheme, the realm it names, and whether it is Digest (whose password is
+/// never sent as it is) rather than Basic.  A remembered password is kept
+/// for exactly this (macOS's Keychain: an internet password for the host).
+struct WebProtectionSpace: Hashable {
+    var host: String
+    var port: Int
+    var secure: Bool
+    var realm: String
+    var digest: Bool
+}
+
+/// A sign-in the window asks the person about: what the server said, the
+/// user name to start with (a remembered one, or the last one tried), and
+/// whether the last try was refused.
+struct WebAuthRequest: Equatable {
+    var space: WebProtectionSpace
+    var user: String
+    var retry: Bool
+    var canRemember: Bool
+    var remembered: Bool
+}
+
+/// The prompt's title and words.
+func webAuthText(_ r: WebAuthRequest) -> (title: String, message: String) {
+    let host = r.space.host
+    var words: [String] = []
+    if r.retry { words.append("The user name or password was not accepted.") }
+    words.append(r.space.realm.isEmpty ? "\(host) asks for a user name and password."
+                 : "\(host) asks for a user name and password for \u{201C}\(r.space.realm)\u{201D}.")
+    if !r.space.secure && !r.space.digest {
+        words.append("The connection is not secure: the password is sent as it is typed.")
+    }
+    return ("Sign in to \(host)", words.joined(separator: " "))
+}
+
+/// What the person answered: nil for Cancel.
+struct WebAuthAnswer: Equatable {
+    var user: String
+    var password: String
+    var remember: Bool
+}
+
+/// Where remembered passwords are kept: macOS's Keychain (WebKeychain), or
+/// memory alone (the tests' runs, which never touch the person's Keychain).
+/// On Linux WebKitGTK keeps them itself, in the desktop's Secret Service.
+protocol WebPasswordStore {
+    func find(_ space: WebProtectionSpace) -> (user: String, password: String)?
+    func save(_ space: WebProtectionSpace, user: String, password: String) -> Bool
+    func remove(_ space: WebProtectionSpace)
+}
+
+final class WebMemoryPasswords: WebPasswordStore {
+    private var kept: [WebProtectionSpace: (user: String, password: String)] = [:]
+    func find(_ space: WebProtectionSpace) -> (user: String, password: String)? { kept[space] }
+    func save(_ space: WebProtectionSpace, user: String, password: String) -> Bool {
+        kept[space] = (user, password)
+        return true
+    }
+    func remove(_ space: WebProtectionSpace) { kept[space] = nil }
+}
+
+/// A server's sign-in with a store of ours (macOS's window; on Linux
+/// gtkweb.c does the same with WebKitGTK's own store): a remembered
+/// password is used once by itself; otherwise (or when it was refused) the
+/// person is asked, and what they answer is remembered or forgotten as
+/// they say.  `ask` shows the window's prompt and hears its answer.
+@MainActor final class WebSignIn {
+    let store: WebPasswordStore
+    var log: (String) -> Void = { FileHandle.standardError.write(Data("web: \($0)\n".utf8)) }
+
+    init(store: WebPasswordStore) { self.store = store }
+
+    /// What to answer the server with (nil: go on without, and the server's
+    /// own refusal page shows).  `failures` is how many tries it refused.
+    func challenge(_ space: WebProtectionSpace, failures: Int, proposedUser: String?, canRemember: Bool = true,
+                   ask: (WebAuthRequest, @escaping (WebAuthAnswer?) -> Void) -> Void,
+                   answer: @escaping (WebAuthAnswer?) -> Void) {
+        let saved = store.find(space)
+        if failures == 0, let saved {
+            log("used the remembered password for \(space.host) (\(space.realm))")
+            return answer(WebAuthAnswer(user: saved.user, password: saved.password, remember: true))
+        }
+        let request = WebAuthRequest(space: space, user: saved?.user ?? proposedUser ?? "", retry: failures > 0,
+                                     canRemember: canRemember, remembered: saved != nil)
+        log("asked to sign in to \(space.host) (\(space.realm))\(failures > 0 ? " again" : "")")
+        ask(request) { [store, log] reply in
+            if let reply {
+                if reply.remember && canRemember {
+                    if store.save(space, user: reply.user, password: reply.password) {
+                        log("remembered the password for \(space.host) (\(space.realm))")
+                    }
+                } else if saved != nil {
+                    store.remove(space)
+                    log("forgot the password for \(space.host) (\(space.realm))")
+                }
+            } else {
+                log("sign-in to \(space.host) cancelled")
+            }
+            answer(reply)
+        }
+    }
+}
+
+// MARK: - Going on with a broken download
+
+/// What is kept of a download that stopped, to go on with it: where it was
+/// written, and either WebKit's resume data (macOS: WKDownload's, kept in a
+/// file of its own) or the bytes so far and the server's validator (Linux:
+/// its ETag or Last-Modified, when it takes ranges), for a Range request
+/// that asks for the rest only if the file is still the same.
+struct WebResume: Codable, Equatable {
+    var path: String
+    var data: String?
+    var partial: String?
+    var validator: String?
+    var bytes: Int64 = 0
+
+    /// Whether the rest can be asked for; otherwise it starts again.
+    var canResume: Bool {
+        if let data { return FileManager.default.fileExists(atPath: data) }
+        guard let partial, validator != nil, bytes > 0 else { return false }
+        return FileManager.default.fileExists(atPath: partial)
+    }
+
+    /// Its files gone (the download done with, or removed from the list).
+    func removeFiles() {
+        let fm = FileManager.default
+        if let data { try? fm.removeItem(atPath: data) }
+        if let partial { try? fm.removeItem(atPath: partial) }
+    }
+}
+
+/// WebKit's resume data kept in the Web folder's Resume folder (readable by
+/// the person alone): its file, or nil.
+func webKeepResumeData(_ data: Data, folder: String = webDataFolder() + "/Resume") -> String? {
+    let fm = FileManager.default
+    try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let file = folder + "/" + UUID().uuidString + ".resume"
+    return fm.createFile(atPath: file, contents: data, attributes: [.posixPermissions: 0o600]) ? file : nil
+}
+
+// MARK: - The downloads' history
+
+/// A download as the history keeps it: what, from where, when, how big, and
+/// what came of it.
+struct WebHistoryEntry: Codable, Equatable {
+    enum Outcome: String, Codable {
+        case imported, saved, discarded, waiting, failed, cancelled
+        /// Stopped because its window was closed.
+        case interrupted
+    }
+    var n: Int
+    var name: String
+    var url: String
+    var date: Date
+    var size: Int64?
+    var outcome: Outcome
+    /// The library entry it became (imported).
+    var entry: String?
+    /// Where it was saved (saved).
+    var saved: String?
+    /// Why it failed, or could not be imported.
+    var message: String?
+    /// How to go on with it (failed, cancelled).
+    var resume: WebResume?
+
+    var host: String { URL(string: url)?.host ?? "" }
+
+    /// What came of it, as the list says it.
+    var said: String {
+        switch outcome {
+        case .imported:
+            return "Imported as \u{201C}\(((entry ?? name) as NSString).lastPathComponent)\u{201D}"
+        case .saved:
+            guard let saved else { return "Saved" }
+            let folder = abbreviatingHome((saved as NSString).deletingLastPathComponent)
+            let file = (saved as NSString).lastPathComponent
+            return file == name ? "Saved to \(folder)" : "Saved as \(file) in \(folder)"
+        case .discarded: return "Discarded"
+        case .waiting: return message.map { "Not imported: \($0)" } ?? "Not imported or saved"
+        case .failed: return "Failed" + (message.map { ": \($0)" } ?? "")
+        case .cancelled: return "Cancelled"
+        case .interrupted: return "Interrupted: its window was closed"
+        }
+    }
+}
+
+extension Notification.Name {
+    /// The downloads' history changed: the windows show it again.
+    static let webHistoryChanged = Notification.Name("BlueBoxWebHistoryChanged")
+}
+
+/// The list of past downloads, kept in the Web folder's History.json
+/// (readable by the person alone), newest first, the last 200.  Every
+/// change reads the file again first, so windows of other runs add to it
+/// rather than write over each other.
+@MainActor final class WebHistory {
+    static let shared = WebHistory(file: webDataFolder() + "/History.json")
+    static let limit = 200
+
+    let file: String
+    private(set) var entries: [WebHistoryEntry] = []
+
+    init(file: String) {
+        self.file = file
+        reload()
+    }
+
+    func reload() {
+        guard let data = FileManager.default.contents(atPath: file) else { return entries = [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        entries = (try? decoder.decode([WebHistoryEntry].self, from: data)) ?? []
+    }
+
+    private func write() {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(entries) else { return }
+        let temp = file + ".new"
+        guard fm.createFile(atPath: temp, contents: data, attributes: [.posixPermissions: 0o600]) else { return }
+        _ = rename(temp, file)
+        NotificationCenter.default.post(name: .webHistoryChanged, object: self)
+    }
+
+    func entry(_ n: Int) -> WebHistoryEntry? { entries.first { $0.n == n } }
+
+    /// A download's entry made (n nil) or changed; its number.
+    @discardableResult
+    func record(_ n: Int?, name: String, url: String, _ change: (inout WebHistoryEntry) -> Void) -> Int {
+        reload()
+        if let n, let i = entries.firstIndex(where: { $0.n == n }) {
+            var e = entries[i]
+            let old = e.resume
+            change(&e)
+            // What was kept to go on with, and is no longer, is done with.
+            if let d = old?.data, d != e.resume?.data { try? FileManager.default.removeItem(atPath: d) }
+            if let p = old?.partial, p != e.resume?.partial { try? FileManager.default.removeItem(atPath: p) }
+            entries[i] = e
+            write()
+            return n
+        }
+        let number = (entries.map(\.n).max() ?? 0) + 1
+        var e = WebHistoryEntry(n: number, name: name, url: url, date: Date(), outcome: .waiting)
+        change(&e)
+        entries.insert(e, at: 0)
+        for old in entries.dropFirst(Self.limit) { old.resume?.removeFiles() }
+        entries = Array(entries.prefix(Self.limit))
+        write()
+        return number
+    }
+
+    /// An entry removed from the list (what was kept to resume it too).
+    func remove(_ n: Int) {
+        reload()
+        for e in entries where e.n == n { e.resume?.removeFiles() }
+        entries.removeAll { $0.n == n }
+        write()
+    }
+
+    /// Every entry removed, except those `keep` names (downloads under way).
+    func clear(keeping keep: Set<Int> = []) {
+        reload()
+        for e in entries where !keep.contains(e.n) { e.resume?.removeFiles() }
+        entries.removeAll { !keep.contains($0.n) }
+        write()
+    }
+
+    private static let dates: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        f.doesRelativeDateFormatting = true
+        return f
+    }()
+
+    /// The list as rows: the name, then what came of it, the host, when and
+    /// how big, and buttons for what can be done with it now.
+    func rows(showLabel: String) -> [WebRow] {
+        let fm = FileManager.default
+        return entries.map { e in
+            let size = e.size.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil }
+            let detail = [e.said, e.host, Self.dates.string(from: e.date), size].compactMap { $0 }
+                .filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+            var buttons: [WebButton] = []
+            switch e.outcome {
+            case .imported:
+                if let entry = e.entry, fm.fileExists(atPath: entry) {
+                    buttons = [WebButton(id: "open", label: "Open"), WebButton(id: "reveal", label: "Show in Blue Box Browser")]
+                }
+            case .saved:
+                if let saved = e.saved, fm.fileExists(atPath: saved) {
+                    buttons = [WebButton(id: "open", label: "Open"), WebButton(id: "show", label: showLabel)]
+                }
+            case .failed, .cancelled, .interrupted:
+                buttons = [WebButton(id: "resume", label: e.resume?.canResume == true ? "Resume" : "Try Again",
+                                     isDefault: true)]
+            case .discarded, .waiting: break
+            }
+            buttons.append(WebButton(id: "dismiss", label: "Remove from List"))
+            return WebRow(id: e.n, text: e.name, detail: detail, progress: nil, buttons: buttons)
+        }
+    }
+}
+
 // MARK: - The downloads' rows
 
 /// A row under the page: a line, a progress bar while the bytes come, and buttons.
@@ -317,9 +628,10 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
 }
 
 /// A window's downloads, from the moment one is asked for to its import
-/// (or save): the rows a window shows, and what their buttons do.  The
-/// window gives the files' bytes (WKDownload, WebKitDownload); this decides
-/// the rest, the same on both systems.
+/// (or save): the rows a window shows, and what their buttons do, and the
+/// history's entries they make.  The window gives the files' bytes
+/// (WKDownload, WebKitDownload, or on Linux a request of its own for the
+/// rest of a broken one); this decides the rest, the same on both systems.
 @MainActor final class WebDownloads {
     private struct Download {
         var name: String
@@ -328,6 +640,11 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
         var entry: String?
         var answer: ((Bool) -> Void)?
         var cancelled = false
+        var bytes: Int64 = 0
+        /// Its entry in the history, once something came of it.
+        var history: Int?
+        /// How to go on with it, once it stopped.
+        var resume: WebResume?
     }
 
     private(set) var rows: [WebRow] = []
@@ -335,6 +652,8 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
     private var next = 1
     let gate = WebClickGate()
     let library: String
+    /// The past downloads' list (the tests' own file).
+    let history: WebHistory
     /// Where downloads are written, and saved (the tests' own folders).
     var stagingFolder = webStagingFolder()
     var saveFolder = webSaveFolder()
@@ -347,6 +666,9 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
     var openProgram: (String) -> Void = { _ in }
     /// A library entry shown in the Blue Box Browser.
     var reveal: (String) -> Void = { _ in }
+    /// A saved file opened as the desktop opens it, and shown in its folder.
+    var openFile: (String) -> Void = { _ in }
+    var showFile: (String) -> Void = { _ in }
     /// Something went into the library (the shell reads it again).
     var imported: (String) -> Void = { _ in }
     /// For the tests: what each row said, as it said it.
@@ -356,6 +678,8 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
     var say: (String) -> Void = { _ in }
     /// For the tests: what was said.
     private(set) var said: [String] = []
+    /// The window is closing: downloads that stop now were interrupted.
+    var closing = false
 
     private func tell(_ text: String) {
         said.append(text)
@@ -363,8 +687,10 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
         say(text)
     }
 
-    init(library: String, hop: @escaping @Sendable (@escaping @MainActor () -> Void) -> Void) {
+    init(library: String, history: WebHistory? = nil,
+         hop: @escaping @Sendable (@escaping @MainActor () -> Void) -> Void) {
         self.library = library
+        self.history = history ?? WebHistory.shared
         self.hop = hop
     }
 
@@ -382,11 +708,25 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
         changed()
     }
 
-    private func remove(_ id: Int) {
+    /// A row gone, and its staged file unless what is kept to resume it is
+    /// still wanted (its history entry's).
+    private func remove(_ id: Int, keepFiles: Bool = false) {
         rows.removeAll { $0.id == id }
-        if let path = downloads[id]?.path { try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent) }
+        if !keepFiles, let path = downloads[id]?.path {
+            try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent)
+        }
         downloads[id] = nil
         changed()
+    }
+
+    /// What came of a download, in its history entry.
+    private func record(_ id: Int, _ change: (inout WebHistoryEntry) -> Void) {
+        guard let d = downloads[id] else { return }
+        let bytes = d.bytes
+        downloads[id]?.history = history.record(d.history, name: d.name, url: d.url) { e in
+            if bytes > 0 { e.size = bytes }
+            change(&e)
+        }
     }
 
     /// A download a page started without a click: asked about in a row;
@@ -405,28 +745,41 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
     /// staging folder of its own, so the library entry keeps its name).
     func begin(suggested: String?, url: String) -> (id: Int, path: String)? {
         let name = webSafeName(suggested, url: url)
-        let folder = stagingFolder + "/" + UUID().uuidString.prefix(8)
-        do {
-            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        } catch {
-            return nil
-        }
+        guard let path = stagedPath(name) else { return nil }
         let id = next
         next += 1
-        let path = folder + "/" + name
         downloads[id] = Download(name: name, url: url, path: path)
         set(id, "Downloading \(name)\u{2026}", detail: URL(string: url)?.host, progress: 0,
             buttons: [WebButton(id: "cancel", label: "Cancel")])
         return (id, path)
     }
 
+    private func stagedPath(_ name: String) -> String? {
+        let folder = stagingFolder + "/" + UUID().uuidString.prefix(8)
+        do {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        return folder + "/" + name
+    }
+
     /// Cancel asked for: the window stops the bytes, then calls failed.
     var cancel: (Int) -> Void = { _ in }
+
+    /// Resume (or Try Again) pressed: the window asks for the rest of the
+    /// file (the row's id, its address, the file, what was kept) or for all
+    /// of it again, and reports as for a new download.
+    var resumer: (_ id: Int, _ url: String, _ path: String, _ resume: WebResume?) -> Void = { _, _, _, _ in }
+
+    /// The file a download is written to (a restart's, the platform asking).
+    func path(_ id: Int) -> String? { downloads[id]?.path }
 
     func progress(_ id: Int, _ fraction: Double, bytes: Int64 = 0) {
         // Only while its bytes come (a late report after the end is dropped).
         guard let d = downloads[id], d.path != nil, let i = rows.firstIndex(where: { $0.id == id }),
               let shown = rows[i].progress, shown >= 0, rows[i].text.hasPrefix("Downloading") else { return }
+        if bytes > 0 { downloads[id]?.bytes = bytes }
         let size = bytes > 0 ? ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) : nil
         let detail = [URL(string: d.url)?.host, size].compactMap { $0 }.joined(separator: " · ")
         set(id, rows[i].text, detail: detail.isEmpty ? nil : detail, progress: max(0, min(1, fraction)),
@@ -437,7 +790,16 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
     /// the main thread; anything else is offered to the Downloads folder.
     func finished(_ id: Int) {
         guard let d = downloads[id], let path = d.path else { return }
+        if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber {
+            downloads[id]?.bytes = size.int64Value
+        }
+        downloads[id]?.resume = nil
         guard FileManager.default.fileExists(atPath: path), classify(path) != .plain else {
+            record(id) { e in
+                e.outcome = .waiting
+                e.message = nil
+                e.resume = nil
+            }
             return set(id, "\(d.name) is not an archive or disk image Blue Box can import", buttons: [
                 WebButton(id: "discard", label: "Discard"),
                 WebButton(id: "save", label: "Save to Downloads", isDefault: true),
@@ -454,6 +816,11 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
     private func importDone(_ id: Int, _ result: WebImportResult) {
         guard var d = downloads[id] else { return }
         guard let entry = result.entry else {
+            record(id) { e in
+                e.outcome = .waiting
+                e.message = result.error
+                e.resume = nil
+            }
             return set(id, "Could not import \(d.name)", detail: result.error, buttons: [
                 WebButton(id: "discard", label: "Discard"), WebButton(id: "save", label: "Save to Downloads"),
             ])
@@ -463,6 +830,12 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
         d.path = nil
         d.entry = entry
         downloads[id] = d
+        record(id) { e in
+            e.outcome = .imported
+            e.entry = entry
+            e.message = nil
+            e.resume = nil
+        }
         imported(entry)
         let names = result.programs.map { ($0 as NSString).lastPathComponent }
         let detail = names.isEmpty ? "No programs in it: documents or other files"
@@ -475,20 +848,53 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
             buttons: buttons)
     }
 
-    /// The bytes stopped coming (or Cancel, whose row then goes).
-    func failed(_ id: Int, _ message: String) {
+    /// The bytes stopped coming (or Cancel, whose row then goes), with what
+    /// the window kept to go on with them.  The row offers Resume when the
+    /// rest can be asked for, Try Again when it would start again; the
+    /// history keeps it to resume later.
+    func failed(_ id: Int, _ message: String, resume: WebResume? = nil) {
         guard let d = downloads[id] else { return }
-        if let path = d.path { try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent) }
-        downloads[id]?.path = nil
+        downloads[id]?.resume = resume
+        if let bytes = resume?.bytes, bytes > 0 { downloads[id]?.bytes = bytes }
+        let interrupted = closing && !d.cancelled
+        record(id) { e in
+            e.outcome = d.cancelled ? .cancelled : interrupted ? .interrupted : .failed
+            e.message = d.cancelled || interrupted ? nil : message
+            e.resume = resume ?? d.path.map { WebResume(path: $0) }
+        }
+        if interrupted {
+            remove(id, keepFiles: true)
+            return log("Interrupted \(d.name): its window was closed")
+        }
         if d.cancelled {
-            remove(id)
+            remove(id, keepFiles: true)
             return tell("Cancelled \(d.name)")
         }
-        set(id, "Could not download \(d.name)", detail: message, buttons: [.close])
+        let again = resume?.canResume == true ? "Resume" : "Try Again"
+        set(id, "Could not download \(d.name)", detail: message,
+            buttons: [WebButton(id: "resume", label: again, isDefault: true), .close])
+    }
+
+    /// The rest of a download asked for (or all of it again), in its row.
+    private func goOn(_ id: Int) {
+        guard let d = downloads[id] else { return }
+        var path = d.path
+        if let p = path, !FileManager.default.fileExists(atPath: (p as NSString).deletingLastPathComponent) {
+            path = nil
+        }
+        if path == nil { path = stagedPath(d.name) }
+        guard let path else { return }
+        let resume = d.resume?.canResume == true ? d.resume : nil
+        downloads[id]?.path = path
+        downloads[id]?.cancelled = false
+        downloads[id]?.resume = nil
+        set(id, "Downloading \(d.name)\u{2026}", detail: resume != nil ? "Resuming" : "Starting again",
+            progress: 0, buttons: [WebButton(id: "cancel", label: "Cancel")])
+        resumer(id, d.url, path, resume)
     }
 
     /// A row's button: what it does done, its row goes (a save that failed
-    /// stays, to say why and try again).
+    /// stays, to say why and try again; Resume makes it a download again).
     func press(_ id: Int, _ button: String) {
         guard let d = downloads[id] else { return }
         if button.hasPrefix("open:") {
@@ -503,10 +909,19 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
         case "cancel":
             downloads[id]?.cancelled = true
             cancel(id)
+        case "resume": goOn(id)
         case "reveal":
             remove(id)
             if let entry = d.entry { reveal(entry) }
-        case "dismiss", "discard": remove(id)
+        case "dismiss":
+            // A failed one's bytes are kept for its history entry's Resume.
+            remove(id, keepFiles: d.resume != nil)
+        case "discard":
+            record(id) { e in
+                e.outcome = .discarded
+                e.resume = nil
+            }
+            remove(id)
         case "save":
             guard let path = d.path else { return }
             let folder = saveFolder
@@ -516,6 +931,11 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
                 try FileManager.default.moveItem(atPath: path, toPath: dest)
                 try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent)
                 downloads[id]?.path = nil
+                record(id) { e in
+                    e.outcome = .saved
+                    e.saved = dest
+                    e.message = nil
+                }
                 remove(id)
                 tell("Saved \((dest as NSString).lastPathComponent) to \(abbreviatingHome(folder))")
             } catch {
@@ -525,6 +945,39 @@ func webShownAddress(_ url: String?) -> WebShownAddress {
         default: break
         }
     }
+
+    /// The history's entries whose downloads are under way in this window.
+    var historyUnderWay: Set<Int> { Set(downloads.values.compactMap(\.history)) }
+
+    /// A button of the history's list pressed (n: its entry).
+    func pressHistory(_ n: Int, _ button: String) {
+        guard let e = history.entry(n) else { return }
+        switch button {
+        case "open":
+            if e.outcome == .imported, let entry = e.entry {
+                if let program = webPrograms(in: entry).first { openProgram(program) } else { reveal(entry) }
+            } else if let saved = e.saved {
+                openFile(saved)
+            }
+        case "reveal": if let entry = e.entry { reveal(entry) }
+        case "show": if let saved = e.saved { showFile(saved) }
+        case "resume":
+            // Already under way here: nothing more.
+            if downloads.values.contains(where: { $0.history == n }) { return }
+            let id = next
+            next += 1
+            let path = e.resume?.path
+            downloads[id] = Download(name: e.name, url: e.url, path: path, history: n, resume: e.resume)
+            goOn(id)
+        case "dismiss":
+            if downloads.values.contains(where: { $0.history == n }) { return tell("\(e.name) is still downloading") }
+            history.remove(n)
+        default: break
+        }
+    }
+
+    /// The history's Clear: every entry but those under way here.
+    func clearHistory() { history.clear(keeping: historyUnderWay) }
 
     /// Rows that ask a question, for the tests.
     var asking: Bool { downloads.values.contains { $0.answer != nil } }
@@ -580,6 +1033,26 @@ enum WebCookieJar {
     func finish(status: Int32)
     /// The window drawn to a PNG (the page itself too where the system can).
     func snap(_ path: String) -> Bool
+    /// The page's title.
+    var pageTitle: String { get }
+    /// The sign-in prompt up, its title and words; nil if none.
+    var authPrompt: String? { get }
+    /// The prompt answered as the person would (nil: Cancel).
+    func answerAuth(_ answer: WebAuthAnswer?)
+    /// The downloads' list shown or hidden.
+    func showHistory(_ shown: Bool)
+    /// A row's button pressed as a person does: released ms later, on the
+    /// same button only if it is still there.
+    func holdPress(row: Int, button: String, ms: Int)
+    /// The window closed as its close button does (the run ends once
+    /// what it stopped is recorded).
+    func closeWindow()
+    /// Keys as the person types them ("ctrl+shift+o", "alt+Left"; on macOS
+    /// through the application's event queue, on Linux by xdotool to the
+    /// X display; "hold:SECONDS:keys" held down that long).
+    func key(_ keys: String)
+    /// Get Software windows open.
+    var windowCount: Int { get }
 }
 
 /// BLUEBOX_WEB_DRIVE=FILE: the steps in FILE, one a line, each once the one
@@ -598,6 +1071,22 @@ enum WebCookieJar {
 ///   expect-said TEXT    the status line said TEXT after a row's action (within 60 seconds)
 ///   expect-rows N       N rows under the page (within 20 seconds)
 ///   expect-url TEXT     the page's address has TEXT in it
+///   expect-title TEXT   the page's title has TEXT in it (within 20 seconds)
+///   expect-auth TEXT    a sign-in prompt is up whose words have TEXT in them (within 20 seconds)
+///   auth USER PASSWORD [remember]   the prompt answered so
+///   auth-cancel         the prompt's Cancel
+///   history             the downloads' list shown
+///   expect-history TEXT an entry of the list says TEXT (within 60 seconds)
+///   history-press BUTTON   the newest entry with that button pressed (open, reveal, resume, dismiss ...)
+///   history-clear       the list's Clear
+///   expect-history-count N   N entries in the list
+///   press-held BUTTON   the newest row with that button pressed as a person does, the
+///                       release half a second later (lost if the button was made again)
+///   close               the window closed with its close button (the steps end)
+///   key KEYS            keys typed (WebDriving.key)
+///   focus SELECTOR      the page's element given the focus
+///   blur                the page's focused element loses it
+///   expect-windows N    N Get Software windows (within 10 seconds)
 ///   snap FILE           the window drawn to a PNG
 ///   quit
 @MainActor enum WebDriver {
@@ -663,6 +1152,58 @@ enum WebCookieJar {
         case "expect-url": return until(step, seconds: 20) { host.currentURL.contains(rest) }
         case "expect-said": return until(step, seconds: 60) { downloads.said.contains { $0.contains(rest) } }
         case "expect-rows": return until(step, seconds: 20) { downloads.rows.count == Int(rest) ?? -1 }
+        case "expect-title": return until(step, seconds: 20) { host.pageTitle.contains(rest) }
+        case "expect-auth": return until(step, seconds: 20) { host.authPrompt?.contains(rest) == true }
+        case "auth", "auth-cancel":
+            guard host.authPrompt != nil else { return failed(step, "no sign-in prompt") }
+            let words = rest.split(separator: " ").map(String.init)
+            if verb == "auth-cancel" {
+                host.answerAuth(nil)
+            } else {
+                guard words.count >= 2 else { return failed(step, "auth USER PASSWORD [remember]") }
+                host.answerAuth(WebAuthAnswer(user: words[0], password: words[1], remember: words.count > 2 && words[2] == "remember"))
+            }
+            return host.after(300) { next() }
+        case "history":
+            host.showHistory(true)
+            return host.after(300) { next() }
+        case "expect-history":
+            return until(step, seconds: 60) {
+                downloads.history.reload()
+                return downloads.history.rows(showLabel: "").contains { $0.text.contains(rest) || ($0.detail ?? "").contains(rest) }
+            }
+        case "expect-history-count":
+            return until(step, seconds: 20) {
+                downloads.history.reload()
+                return downloads.history.entries.count == Int(rest) ?? -1
+            }
+        case "history-press":
+            downloads.history.reload()
+            guard let row = downloads.history.rows(showLabel: "").first(where: { $0.buttons.contains { $0.id == rest } }) else {
+                return failed(step, "no entry has that button")
+            }
+            downloads.pressHistory(row.id, rest)
+            return host.after(300) { next() }
+        case "history-clear":
+            downloads.clearHistory()
+            return host.after(300) { next() }
+        case "press-held":
+            guard let row = downloads.rows.last(where: { $0.buttons.contains { $0.id == rest } }) else {
+                return failed(step, "no row has that button")
+            }
+            host.holdPress(row: row.id, button: rest, ms: 500)
+            return host.after(800) { next() }
+        case "close":
+            steps = []
+            return host.closeWindow()
+        case "key":
+            host.key(rest)
+            return host.after(rest.hasPrefix("hold:") ? 3000 : 800) { next() }
+        case "focus", "blur":
+            host.runScript(verb == "blur" ? "if(document.activeElement)document.activeElement.blur();"
+                           : "(function(){var e=document.querySelector(\(jsString(rest)));if(e)e.focus();})()")
+            return host.after(300) { next() }
+        case "expect-windows": return until(step, seconds: 10) { host.windowCount == Int(rest) ?? -1 }
         case "press":
             guard let row = downloads.rows.last(where: { $0.buttons.contains { $0.id == rest } }) else {
                 return failed(step, "no row has that button")
