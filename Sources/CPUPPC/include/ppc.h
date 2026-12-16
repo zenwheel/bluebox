@@ -80,7 +80,7 @@ void ppc_halt(ppc_cpu *c, const char *fmt, ...) __attribute__((format(printf, 2,
 
 /* The JIT (ppc_jit.c): off by default.  When on, ppc_run translates the
  * blocks it meets into host code and runs them, the interpreter taking the
- * instructions it doesn't translate.  Only on arm64 hosts for now. */
+ * instructions it doesn't translate.  On arm64 and x86-64 hosts. */
 extern bool ppc_jit_enabled;
 bool ppc_jit_available(void);
 /* Turn the JIT on or off; `cache_dir`, when not NULL, keeps translations
@@ -93,8 +93,17 @@ typedef struct ppc_jit_stats {
     uint64_t blocks, translated, from_cache, invalidated, flushes, chained, interpreted, jitted;
     uint64_t translate_ns;
     uint64_t cache_moved, cache_fixed; /* from the cache at another address; kept for one address only */
+    /* x86-64: blocks the lowering left to the interpreter, and blocks made
+     * again with their vector instructions interpreted (jit_x64.h) */
+    uint64_t unlowered, vec_interpreted;
 } ppc_jit_stats;
 void ppc_jit_get_stats(ppc_jit_stats *s);
+/* x86-64: the processor features the JIT's lowering may use, the host's
+ * less those `off` names ("fma", "avx2", "sse4", "ssse3", "vec"; NULL:
+ * BLUEBOX_JIT_X64_OFF's), every translation dropped; returns
+ * jit_x64_level's bits (1 SSSE3, 2 SSE4.1, 4 FMA3, 8 AVX2), or -1 on
+ * other hosts.  For the tests, which try each. */
+int ppc_jit_x64_features(const char *off);
 /* Ahead-of-time translation (bluebox pretranslate): the block at pc made
  * as the dispatcher would make it (so kept in the translation cache), or
  * found.  Returns the bytes of guest code it covers (0: nothing there to

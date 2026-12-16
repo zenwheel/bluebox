@@ -99,10 +99,18 @@ int ppc_jit_selftest_vec(uint32_t seed, int blocks, uint32_t code_at, uint32_t s
 {
     return ppc_jit_selftest(seed, blocks, code_at, scratch, why, whylen);
 }
+int ppc_jit_x64_features(const char *off)
+{
+    (void)off;
+    return -1;
+}
 
 #else
 
 #include "jit_a64.h"
+#if defined(__x86_64__)
+#include "jit_x64.h"
+#endif
 
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, CODE_SIZE = 64 << 20 };
@@ -167,6 +175,7 @@ typedef struct tctx {
     bool fprf_dead[MAX_INSN];    /* FPSCR's FPRF set where nothing reads it */
     int at;                      /* index of the instruction */
     bool stored;                 /* the instruction may have stored */
+    bool vec;                    /* vector instructions translated */
 } tctx;
 
 /* Pinned state (jit.h): guest registers that stay in host registers for
@@ -454,10 +463,13 @@ static void exit_indirect(tctx *t)
 #define UIMM(op) ((op) & 0xFFFF)
 
 enum kind { K_STOP, K_NATIVE, K_EXEC, K_BRANCH };
-/* AltiVec is translated to NEON (ppc_jit_vec.h) on arm64; on x86-64 the
- * interpreter runs it inside the block. */
+/* AltiVec is translated to NEON (ppc_jit_vec.h); on x86-64 that is lowered
+ * to SSE with the rest (jit_x64_vec.h), and a block the lowering can't take
+ * is made again with its vector instructions run by the interpreter inside
+ * it (translate). */
 #if defined(__x86_64__)
-#define VEC_KIND K_EXEC
+BB_HOST static enum kind vec_kind = K_NATIVE;
+#define VEC_KIND vec_kind
 #else
 #define VEC_KIND K_NATIVE
 #endif
@@ -1361,6 +1373,7 @@ static bool emit(tctx *t, uint32_t op, uint32_t pc)
     case 16: case 18:
         return false; /* branches: emit_branch */
     case 4:
+        t->vec = true;
         return emit_vec4(t, op);
     case 31:
         break;
@@ -1371,6 +1384,7 @@ static bool emit(tctx *t, uint32_t op, uint32_t pc)
         switch (XO10(op)) {
         case 6: case 38: case 7: case 39: case 71: case 103: case 359: case 135: case 167: case 199:
         case 231: case 487: case 342: case 374: case 822:
+            t->vec = true;
             return emit_vec31(t, op);
         default:
             break;
@@ -1724,6 +1738,9 @@ static jit_block *translate(uint32_t pc)
     uint64_t t0 = now_ns();
     if (jit_churning(&E, pc))
         return jit_marker(&E, pc, 0);
+#if defined(__x86_64__)
+again:;
+#endif
 
     /* How far the block goes. */
     uint32_t ops[MAX_INSN];
@@ -1869,6 +1886,24 @@ static jit_block *translate(uint32_t pc)
     exit_plain(&t);
     if (b->full)
         return jit_marker(&E, pc, 4); /* too big: leave it to the interpreter */
+#if defined(__x86_64__)
+    /* Vector code the lowering can't take (an instruction it doesn't know,
+     * or a feature this processor lacks): the block again, its vector
+     * instructions left to the interpreter, so the rest still runs
+     * translated. */
+    if (t.vec && vec_kind == K_NATIVE && !E.shadow) {
+        uint32_t bytes, dead_off;
+        if (!jit_x64_lower(&E, b->p, b->n, dead_at, &bytes, &dead_off) && g_jit_x64_why_vec) {
+            if (getenv("BLUEBOX_JIT_X64_DEBUG"))
+                fprintf(stderr, "jit x64: block at %08X has its vector instructions interpreted: %s\n", pc,
+                        g_jit_x64_why);
+            st.vec_interpreted++;
+            vec_kind = K_EXEC;
+            goto again;
+        }
+    }
+    vec_kind = K_NATIVE;
+#endif
 
     jit_block *blk = jit_install(&E, pc, n, 4 * n, b->p, b->n, dead_at, deps, ndeps);
     if (blk) {
@@ -1999,6 +2034,22 @@ void ppc_jit_get_stats(ppc_jit_stats *s)
     s->chained = E.chained;
     s->cache_moved = E.cache_moved;
     s->cache_fixed = E.cache_fixed;
+#if defined(__x86_64__)
+    s->unlowered = E.x64_unlowered;
+#endif
+}
+
+int ppc_jit_x64_features(const char *off)
+{
+#if defined(__x86_64__)
+    jit_x64_features(off);
+    if (E.ready)
+        jit_flush(&E);
+    return jit_x64_level();
+#else
+    (void)off;
+    return -1;
+#endif
 }
 
 uint32_t ppc_jit_pretranslate(uint32_t pc, uint32_t *ninsn)

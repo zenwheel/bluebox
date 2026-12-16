@@ -178,10 +178,15 @@ typedef struct jit_ctx {
     void *helper[JIT_MAX_HELPERS]; /* the translator's */
 #if defined(__x86_64__)
     /* The x86-64 back end's (jit_x64.h): the homes of the arm64 registers
-     * no host register or pinned place holds, the flags images msr loads,
-     * and the flags put aside while instructions that change x86's run. */
+     * no host register or pinned place holds (the vector ones 16 bytes,
+     * aligned for SSE's memory operands), the xmm registers a vector
+     * instruction's lowering borrows, kept meanwhile, the flags images
+     * msr loads, and the flags put aside while instructions that change
+     * x86's run. */
     uint64_t x64_r[32];
-    uint64_t x64_f[32];
+    _Alignas(16) uint64_t x64_f[32][2];
+    _Alignas(16) uint64_t x64_vkeep[8][2];
+    _Alignas(16) uint64_t x64_vk[2][2]; /* pshufb's byte reversals in halfwords, words */
     uint64_t x64_nzcv[16];
     uint64_t x64_saved;
 #endif

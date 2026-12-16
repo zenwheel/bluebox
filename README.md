@@ -1283,13 +1283,20 @@ bluebox pretranslate "Bugdom"
 ```
 
 On x86-64 the translators' arm64 is turned into x86-64 as each block is
-installed; a block with something that step doesn't know runs in the
-interpreter, as do blocks with fused multiply-adds on a processor without
-FMA3 or with rounding on one without SSE4.1, and AltiVec instructions
-inside translated blocks. `BLUEBOX_JIT_X64_DEBUG=1` prints why a block was
+installed, AltiVec's vector instructions into SSE2, or SSSE3, SSE4.1, FMA3
+and AVX2 where the processor has them; a block with something that step
+doesn't know runs in the interpreter, as do blocks with fused multiply-adds
+on a processor without FMA3 or with rounding on one without SSE4.1 (a
+block whose vector instructions it can't take runs them in the interpreter
+and the rest translated). `BLUEBOX_JIT_X64_DEBUG=1` prints why a block was
 left to the interpreter, `BLUEBOX_JIT_X64_OFF=fma,sse4` acts as if the
-processor lacked those, and `BLUEBOX_JIT_X64_DUMP=FILE` writes each block's
-arm64 and x86-64 (for `capstone`).
+processor lacked those (also `ssse3`, `avx2`, and `vec` for no vector
+lowering at all), and `BLUEBOX_JIT_X64_DUMP=FILE` writes each block's
+arm64 and x86-64 (for `capstone`):
+
+```sh
+BLUEBOX_JIT_X64_OFF=ssse3,fma bluebox run "G4TimeDemo"   # SSE2 only
+```
 
 A program waiting for an event by spinning is noticed and lets the host
 sleep, a program drawing faster than the display's 60 frames a second
@@ -3322,7 +3329,7 @@ The things a user might expect that aren't there yet, one line each;
   the `.saver` module and Sparkle updates are macOS-only by decision.
 - **Intel Macs and x86-64 Linux:** the JIT's x86-64 back end has been run
   only emulated (Rosetta in Docker on Apple silicon), not yet on an Intel
-  processor (M12); AltiVec runs in the interpreter there. The After Dark
+  processor (M12), AltiVec's SSE forms included. The After Dark
   screen saver's Intel half is built but untried.
 - **Mac OS X programs** that load Mac OS X's own frameworks (Mach-O code)
   don't run; Carbon programs that use only CarbonLib do (M20).

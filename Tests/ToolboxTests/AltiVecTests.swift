@@ -512,20 +512,13 @@ extension BlueBox {
 
         // ---- The JIT translates vector code (ppc_jit_vec.h)
 
-        /// Every case of the reference model again, each instruction run as a
-        /// translated block (the instruction, then a NATIVE opcode that stops
-        /// the run): the same vD, VSCR and CR6 as the interpreter's.
-        @Test func everyInstructionMatchesTheReferenceModelUnderTheJIT() throws {
-            guard ppc_jit_available() else { return }
-            bootMachine()
-            ppc_altivec = true
-            ppc_jit_enable(true, nil, nil)
-            defer { ppc_jit_enable(false, nil, nil) }
+        /// Every case of the reference model run as a translated block each
+        /// (the instruction, then a NATIVE opcode that stops the run), the
+        /// JIT on: how many, and those whose vD, VSCR or CR6 differ.
+        static func referenceCasesUnderTheJIT() throws -> (cases: Int, bad: [String]) {
             let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("PPC/altivec_vectors.txt")
             let text = try String(contentsOf: url, encoding: .utf8)
-            var before = ppc_jit_stats()
-            ppc_jit_get_stats(&before)
             var cases = 0, bad: [String] = []
             for line in text.split(separator: "\n") where !line.hasPrefix("#") {
                 let f = line.split(separator: " ").map(String.init)
@@ -552,6 +545,20 @@ extension BlueBox {
                     bad.append("\(f[0]) \(f[2]) \(f[3]) \(f[4]) vscr \(f[5]): got \(got) vscr \(String(format: "%X", c.vscr)) cr6 \(cr6), want \(f[7]) \(f[8]) \(f[9])")
                 }
             }
+            return (cases, bad)
+        }
+
+        /// Every case of the reference model again under the JIT: the same
+        /// vD, VSCR and CR6 as the interpreter's.
+        @Test func everyInstructionMatchesTheReferenceModelUnderTheJIT() throws {
+            guard ppc_jit_available() else { return }
+            bootMachine()
+            ppc_altivec = true
+            ppc_jit_enable(true, nil, nil)
+            defer { ppc_jit_enable(false, nil, nil) }
+            var before = ppc_jit_stats()
+            ppc_jit_get_stats(&before)
+            let (cases, bad) = try Self.referenceCasesUnderTheJIT()
             var after = ppc_jit_stats()
             ppc_jit_get_stats(&after)
             #expect(cases > 2000)
@@ -569,6 +576,80 @@ extension BlueBox {
             var why = [CChar](repeating: 0, count: 2048)
             let bad = ppc_jit_selftest_vec(0x5EED_0A17, 20000, Self.codeAt, 0x6000_0000, &why, Int32(why.count))
             #expect(bad == 0, "\(bad) mismatches; first: \(String(cString: why))")
+        }
+
+        /// On x86-64 the translator's NEON is lowered to SSE (jit_x64_vec.h)
+        /// in the forms the processor has; each level in turn (SSE4.1, SSSE3
+        /// and SSE2, with FMA3 and without): the reference model's cases and
+        /// random blocks as the interpreter has them, every vector
+        /// instruction lowered (none left to the interpreter).
+        @Test(arguments: ["", "avx2", "avx2,fma", "sse4", "sse4,fma", "ssse3", "ssse3,fma"])
+        func jitOnX86_64AtEachSSELevel(_ off: String) throws {
+            guard ppc_jit_available(), ppc_jit_x64_features(off) >= 0 else { return }
+            defer { _ = ppc_jit_x64_features(nil) }
+            bootMachine()
+            ppc_altivec = true
+            ppc_jit_enable(true, nil, nil)
+            var before = ppc_jit_stats()
+            ppc_jit_get_stats(&before)
+            let (cases, bad) = try Self.referenceCasesUnderTheJIT()
+            ppc_jit_enable(false, nil, nil)
+            var why = [CChar](repeating: 0, count: 2048)
+            let badBlocks = ppc_jit_selftest_vec(0x5EED_0A17 &+ UInt32(off.count), 5000, Self.codeAt, 0x6000_0000, &why,
+                                                 Int32(why.count))
+            var after = ppc_jit_stats()
+            ppc_jit_get_stats(&after)
+            #expect(cases > 2000)
+            #expect(bad.isEmpty, "\(off): \(bad.count) of \(cases) differ:\n\(bad.prefix(25).joined(separator: "\n"))")
+            #expect(badBlocks == 0, "\(off): \(badBlocks) mismatches; first: \(String(cString: why))")
+            #expect(after.vec_interpreted == before.vec_interpreted, "\(off): every vector instruction lowered")
+        }
+
+        /// vmaddfp and vnmsubfp where the product is a single's halfway case
+        /// and the addend far below it (where a sum rounded to double first
+        /// and then to single goes wrong): the fused result, with FMA3 and,
+        /// on x86-64, without it.
+        @Test(arguments: ["", "fma"])
+        func multiplyAddRoundsOnceUnderTheJIT(_ off: String) {
+            guard ppc_jit_available() else { return }
+            if !off.isEmpty && ppc_jit_x64_features(off) < 0 { return }
+            defer { _ = ppc_jit_x64_features(nil) }
+            bootMachine()
+            ppc_altivec = true
+            ppc_jit_enable(true, nil, nil)
+            defer { ppc_jit_enable(false, nil, nil) }
+            var s: UInt32 = 12345
+            func rnd() -> UInt32 {
+                s ^= s << 13
+                s ^= s >> 17
+                s ^= s << 5
+                return s
+            }
+            var bad = 0
+            for k in 0..<8000 {
+                var c = Self.cpu()
+                c.native = { c, _ in c?.pointee.halted = true }
+                for v in 2...4 {
+                    Self.setV(&c, v, Self.words((0..<4).map { _ in
+                        if v == 3 { // the addend: tiny, of either sign
+                            return rnd() & 0x8000_0000 | UInt32(60 + rnd() % 40) << 23 | rnd() & 0x7F_FFFF
+                        }
+                        // 13 significant bits: products often halfway between singles
+                        return rnd() & 0x8000_0000 | UInt32(100 + rnd() % 50) << 23 | rnd() & 0x7F_F800
+                    }))
+                }
+                let op = Self.va(k & 1 == 0 ? 46 : 47, 1, 2, 3, 4)
+                var ci = c
+                ppc_execute(&ci, op)
+                let at = Self.codeAt + UInt32(k % 4096) * 16
+                wr32(at, op)
+                wr32(at + 4, PPC_NATIVE_OP)
+                if k % 4096 == 4095 { ppc_jit_flush() }
+                c.pc = at
+                _ = ppc_run(&c, 2)
+                if Self.getV(c, 1) != Self.getV(ci, 1) { bad += 1 }
+            }
+            #expect(bad == 0, "\(off): \(bad) of 8000 differ")
         }
 
         /// On a G3 the vector instructions are illegal under the JIT too, and

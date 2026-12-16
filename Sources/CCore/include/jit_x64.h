@@ -67,8 +67,19 @@ void jit_x64_jump(void *at, const void *to);
  * and the flags: it calls helper h through ctx.sync with x0 and x1 (swapped
  * first if swap01), the result in x0.  NULL if there is no room. */
 void *jit_x64_keeping_call(jit_engine *e, int h, bool swap01);
-/* Why the last block wasn't lowered (for BLUEBOX_JIT_X64_DEBUG). */
+/* Why the last block wasn't lowered (for BLUEBOX_JIT_X64_DEBUG), and
+ * whether that was a vector instruction (jit_x64_vec.h). */
 extern const char *g_jit_x64_why;
+extern bool g_jit_x64_why_vec;
+/* The processor features the lowering uses: the host's, less those `off`
+ * names ("fma", "avx2", "sse4", "ssse3", as BLUEBOX_JIT_X64_OFF has them; NULL:
+ * that variable's), so the tests can try each level on one machine; and
+ * which it uses now.  SSE2 is always there.  "vec" turns the vector
+ * lowering off (the interpreter then runs AltiVec inside the blocks), to
+ * measure what it gains. */
+enum { JIT_X64_SSSE3 = 1, JIT_X64_SSE41 = 2, JIT_X64_FMA = 4, JIT_X64_AVX2 = 8 };
+void jit_x64_features(const char *off);
+int jit_x64_level(void);
 
 #endif
 

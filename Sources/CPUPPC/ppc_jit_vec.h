@@ -1,6 +1,7 @@
 /*
  * AltiVec in the PowerPC JIT: the vector instructions (ppc_vec.c's set)
- * translated to NEON, included by ppc_jit.c (arm64 only).
+ * translated to NEON, included by ppc_jit.c (on x86-64, lowered to SSE as
+ * the rest is: jit_x64_vec.h).
  *
  * A vector register stays in the ppc_cpu (its 16 bytes in the guest's
  * order); each instruction loads its operands into v0 (vA), v1 (vB) and v2

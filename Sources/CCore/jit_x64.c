@@ -24,6 +24,9 @@ enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, 
 enum { XT = 14, XS = 15 }; /* the lowering's xmm registers */
 
 BB_HOST const char *g_jit_x64_why;
+BB_HOST bool g_jit_x64_why_vec;
+
+#define CTX(f) ((int32_t)offsetof(jit_ctx, f))
 
 /* ------------------------------------------------------------------ */
 /* Encoding */
@@ -336,23 +339,53 @@ typedef struct low {
     uint32_t nfix, capfix;
     const char *why;
     bool saved; /* the flags are in ctx.x64_saved, not in EFLAGS */
+    /* A vector instruction's xmm registers (jit_x64_vec.h): its operands'
+     * homes, those taken as temporaries, and those borrowed from other
+     * arm64 registers (kept in ctx.x64_vkeep until it ends). */
+    uint16_t vused, vtaken;
+    uint8_t nkept;
+    int8_t kept[8];
 } low;
 
-BB_HOST static bool have_fma, have_sse41, features_known;
+BB_HOST static bool have_fma, have_sse41, have_ssse3, have_avx2, have_vec, features_known;
 
-static void features(void)
+static void features_from(const char *off)
 {
-    if (features_known)
-        return;
     features_known = true;
     __builtin_cpu_init();
+    have_ssse3 = __builtin_cpu_supports("ssse3");
     have_sse41 = __builtin_cpu_supports("sse4.1");
     have_fma = __builtin_cpu_supports("fma") && __builtin_cpu_supports("avx");
-    const char *off = getenv("BLUEBOX_JIT_X64_OFF");
+    have_avx2 = __builtin_cpu_supports("avx2");
+    if (off && strstr(off, "avx2"))
+        have_avx2 = false;
     if (off && strstr(off, "fma"))
         have_fma = false;
     if (off && strstr(off, "sse4"))
         have_sse41 = false;
+    if (off && strstr(off, "ssse3"))
+        have_ssse3 = have_sse41 = false;
+    if (!have_sse41)
+        have_avx2 = false; /* (each level has the ones below it) */
+    have_vec = !(off && strstr(off, "vec")); /* (the vector lowering, to compare it with the interpreter) */
+}
+
+static void features(void)
+{
+    if (!features_known)
+        features_from(getenv("BLUEBOX_JIT_X64_OFF"));
+}
+
+void jit_x64_features(const char *off)
+{
+    features_from(off ? off : getenv("BLUEBOX_JIT_X64_OFF"));
+}
+
+int jit_x64_level(void)
+{
+    features();
+    return (have_ssse3 ? JIT_X64_SSSE3 : 0) | (have_sse41 ? JIT_X64_SSE41 : 0) | (have_fma ? JIT_X64_FMA : 0) |
+           (have_avx2 ? JIT_X64_AVX2 : 0);
 }
 
 static bool fail(low *L, const char *why)
@@ -1095,10 +1128,14 @@ static bool lower_csel(low *L, uint32_t w)
 
 /* ---- loads and stores ---- */
 
+static bool lower_ldst_q(low *L, int rt, rm m, bool ld); /* (jit_x64_vec.h) */
+
 static bool lower_ldst(low *L, uint32_t w, rm m, int size, bool ld, bool fp)
 {
     xb *b = &L->x;
     int rt = w & 31;
+    if (fp && size == 16)
+        return lower_ldst_q(L, rt, m, ld);
     if (fp) {
         if (size != 8 && size != 4)
             return fail(L, "fp load size");
@@ -1154,6 +1191,10 @@ static bool lower_mem(low *L, uint32_t w)
 {
     int size = 1 << (w >> 30), opc = (w >> 22) & 3, rn = (w >> 5) & 31;
     bool fp = (w >> 26) & 1;
+    if (fp && size == 1 && opc >= 2) { /* ldr, str q */
+        size = 16;
+        opc -= 2;
+    }
     if (opc > 1 || (fp && size < 4))
         return fail(L, "load form");
     int base;
@@ -1583,10 +1624,14 @@ static bool lower_fmov_imm(low *L, uint32_t w)
     return true;
 }
 
+#include "jit_x64_vec.h"
+
 /* ---- one word ---- */
 
 static bool lower_word(low *L, uint32_t w)
 {
+    if ((w & 0x9E000000u) == 0x0E000000u || (w & 0xDF000000u) == 0x5E000000u || (w & 0xFF000000u) == 0x9C000000u)
+        return lower_neon(L, w);
     if ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x72800000u || (w & 0x7F800000u) == 0x12800000u)
         return lower_movw(L, w);
     if ((w & 0x1F000000u) == 0x0A000000u)
@@ -1784,6 +1829,13 @@ const uint8_t *jit_x64_lower(jit_engine *e, const uint32_t *code, uint32_t n, ui
                 ltarget[a] = 1;
         }
     }
+    /* ldr q's literals (data in the code, which a branch goes around) */
+    for (uint32_t i = 0; i < n; i++)
+        if ((code[i] & 0xFF000000u) == 0x9C000000u) {
+            int64_t a = (int64_t)i + ((int32_t)(code[i] << 8) >> 13);
+            for (int64_t k = a; k >= 0 && k < a + 4 && k < (int64_t)n; k++)
+                ltarget[k] |= 2;
+        }
     ltarget[dead_at] = 1;
     memset(llive, 0, n + 1);
     for (bool changed = true; changed;) {
@@ -1805,11 +1857,16 @@ const uint8_t *jit_x64_lower(jit_engine *e, const uint32_t *code, uint32_t n, ui
         }
     }
     xb *b = &L->x;
+again:
     for (uint32_t i = 0; i < n && !b->full; i++) {
         L->i = i;
         uint32_t w = code[i];
         /* The dead path and an exit's head (what chaining patches) start on
          * four bytes, as the engine's pointers to them are words. */
+        if (ltarget[i] & 2) { /* a literal */
+            loff[i] = b->n;
+            continue;
+        }
         if (ltarget[i]) {
             /* Code that jumps here has the flags in EFLAGS. */
             if (live_in(L, i))
@@ -1831,8 +1888,23 @@ const uint8_t *jit_x64_lower(jit_engine *e, const uint32_t *code, uint32_t n, ui
                 b1(b, 0x90);
     }
     loff[n] = b->n;
+    if (b->full && !L->why && lbuf_cap < (1u << 22)) {
+        /* (vector code can take many times the room of the rest) */
+        uint8_t *p = bb_host_realloc(lbuf, 2 * lbuf_cap);
+        if (p) {
+            lbuf = p;
+            lbuf_cap *= 2;
+            L->x = (xb){ lbuf, 0, lbuf_cap, false };
+            L->nfix = 0;
+            L->saved = false;
+            goto again;
+        }
+    }
     if (L->why || b->full) {
         g_jit_x64_why = L->why ? L->why : "too big";
+        uint32_t w = L->i < n ? code[L->i] : 0;
+        g_jit_x64_why_vec = L->why && ((w & 0x9E000000u) == 0x0E000000u || (w & 0xDF000000u) == 0x5E000000u ||
+                                       (w & 0xFF000000u) == 0x9C000000u || (w & 0xFE800000u) == 0x3C800000u);
         return NULL;
     }
     for (uint32_t f = 0; f < L->nfix; f++) {
@@ -1856,13 +1928,11 @@ void jit_x64_jump(void *at, const void *to)
 /* ------------------------------------------------------------------ */
 /* The engine's homes and routines */
 
-#define CTX(f) ((int32_t)offsetof(jit_ctx, f))
-
 static void set_homes(jit_engine *e)
 {
     for (int v = 0; v < 32; v++) {
         e->x64_gp[v] = (home){ -1, R15, 8, CTX(x64_r) + 8 * v };
-        e->x64_fp[v] = (home){ -1, R15, 8, CTX(x64_f) + 8 * v };
+        e->x64_fp[v] = (home){ -1, R15, 16, CTX(x64_f) + 16 * v };
     }
     for (int i = 0; i < e->npins; i++) {
         const jit_pin *p = &e->pins[i];
@@ -1908,6 +1978,10 @@ static void set_homes(jit_engine *e)
         if (k & 1) f |= 0x800; /* V: OF */
         e->ctx.x64_nzcv[k] = f;
     }
+    e->ctx.x64_vk[0][0] = 0x0607040502030001ull;
+    e->ctx.x64_vk[0][1] = 0x0E0F0C0D0A0B0809ull;
+    e->ctx.x64_vk[1][0] = 0x0405060700010203ull;
+    e->ctx.x64_vk[1][1] = 0x0C0D0E0F08090A0Bull;
 }
 
 /* The pinned registers that have host registers, to or from the CPU
