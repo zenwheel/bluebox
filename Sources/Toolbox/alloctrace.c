@@ -82,6 +82,8 @@ static int thread_slot(void)
     return t < 0 ? 0 : t % MAX_THREADS;
 }
 
+bool alloctrace_on(void) { return tracing(); }
+
 void alloctrace_enter(const char *name)
 {
     if (!tracing())

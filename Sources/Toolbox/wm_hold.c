@@ -65,6 +65,7 @@ typedef struct {
     uint32_t pend_at;
 } store;
 BB_HOST static store stores[NSTORES], desk;
+BB_HOST static bool any_pend; /* a store may have a pend */
 
 static bool back_drawing(void);
 static uint32_t back_since(void);
@@ -1006,6 +1007,7 @@ void wmhold_exposed(gaddr w, const hrgn *area)
         st->pend = bb_host_calloc((size_t)st->bw * (size_t)st->bh, 1);
     if (!st->pend)
         return;
+    any_pend = true;
     bool any = false;
     qrect b = hrgn_bbox(area);
     for (int y = b.top; y < b.bottom; y++) {
@@ -1050,10 +1052,17 @@ void wmhold_update_done(gaddr w)
 
 static void pend_poll(void)
 {
+    /* (At every SystemTask: the stores looked through only while one may
+     * have what it uncovered waiting.) */
+    if (!any_pend)
+        return;
     uint32_t now = rd32(LM_Ticks);
-    for (int i = 0; i < NSTORES; i++)
+    any_pend = false;
+    for (int i = 0; i < NSTORES; i++) {
         if (stores[i].pend && now - stores[i].pend_at >= PEND_TICKS)
             pend_clear(&stores[i]);
+        any_pend |= stores[i].pend != NULL;
+    }
 }
 
 /* For display.c's windows: where the window w (its structure's box b, its

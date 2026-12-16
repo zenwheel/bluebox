@@ -145,6 +145,10 @@ static unsigned census_slot(uint16_t key, int32_t sel)
 
 static void census_note(uint16_t trap, int32_t sel, bool implemented)
 {
+    /* Kept for --census and for the list a headless run ends with; a
+     * program in a window, where nothing reads it, skips it. */
+    if (!g_trap_census && events_host_attached())
+        return;
     /* Normalise the trap word so flag variants count together. */
     uint16_t key = (trap & 0x0800) ? (uint16_t)(0xA800 | (trap & 0x3FF)) : (uint16_t)(0xA000 | (trap & 0xFF));
     unsigned h = census_slot(key, sel);
@@ -865,14 +869,19 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             gaddr sp0 = c->a[7];
             uint8_t args[ARGS_KEPT];
             gget(args, sp0, sizeof args);
-            const char *name = trap_name(op); /* (again after the call: a nested one may reuse its buffer) */
-            if (!mm_debug_before_call(name)) {
-                cpu_halt(c, "heap damaged before %s%s", name, mm_damage_hint());
-                return;
-            }
-            if (!code_check_before_call(name)) {
-                cpu_halt(c, "code changed before %s", name);
-                return;
+            /* The checks around the call, when any is on (none in an
+             * ordinary run, where the call isn't named for them). */
+            bool checks = mm_call_checks_on();
+            if (checks) {
+                const char *name = trap_name(op); /* (again after the call: a nested one may reuse its buffer) */
+                if (!mm_debug_before_call(name)) {
+                    cpu_halt(c, "heap damaged before %s%s", name, mm_damage_hint());
+                    return;
+                }
+                if (!code_check_before_call(name)) {
+                    cpu_halt(c, "code changed before %s", name);
+                    return;
+                }
             }
             current_trap = op;
             uint16_t saved = last_trapword;
@@ -888,11 +897,13 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             current_trap = 0;
             if (rewound(c, op, &er, sp0, args, sizeof args))
                 return;
-            name = trap_name(op);
-            if (!mm_debug_after_call(name))
-                cpu_halt(c, "heap damaged by %s%s", name, mm_damage_hint());
-            else if (!code_check_after_call(name))
-                cpu_halt(c, "code changed by %s", name);
+            if (checks) {
+                const char *name = trap_name(op);
+                if (!mm_debug_after_call(name))
+                    cpu_halt(c, "heap damaged by %s%s", name, mm_damage_hint());
+                else if (!code_check_after_call(name))
+                    cpu_halt(c, "code changed by %s", name);
+            }
             if (tb_reg_traps[op & 0x3FF]) {
                 /* Register-based routines with Toolbox numbers (HandToHand,
                  * PtrToHand ...) leave the condition codes from D0.W, as
@@ -939,14 +950,17 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
     walker_note_call(c->op_pc, op);
     idle_trap(op, n >= 0 && natives[n].fn == dispatch_native);
     if (n >= 0) {
-        const char *name = trap_name(op); /* (again after the call: a nested one may reuse its buffer) */
-        if (!mm_debug_before_call(name)) {
-            cpu_halt(c, "heap damaged before %s%s", name, mm_damage_hint());
-            return;
-        }
-        if (!code_check_before_call(name)) {
-            cpu_halt(c, "code changed before %s", name);
-            return;
+        bool checks = mm_call_checks_on(); /* (as for a Toolbox trap) */
+        if (checks) {
+            const char *name = trap_name(op); /* (again after the call: a nested one may reuse its buffer) */
+            if (!mm_debug_before_call(name)) {
+                cpu_halt(c, "heap damaged before %s%s", name, mm_damage_hint());
+                return;
+            }
+            if (!code_check_before_call(name)) {
+                cpu_halt(c, "code changed before %s", name);
+                return;
+            }
         }
         entry_regs er;
         note_entry(c, &er);
@@ -960,11 +974,13 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
         current_trap = 0;
         if (rewound(c, op, &er, 0, NULL, 0))
             return;
-        name = trap_name(op);
-        if (!mm_debug_after_call(name))
-            cpu_halt(c, "heap damaged by %s%s", name, mm_damage_hint());
-        else if (!code_check_after_call(name))
-            cpu_halt(c, "code changed by %s", name);
+        if (checks) {
+            const char *name = trap_name(op);
+            if (!mm_debug_after_call(name))
+                cpu_halt(c, "heap damaged by %s%s", name, mm_damage_hint());
+            else if (!code_check_after_call(name))
+                cpu_halt(c, "code changed by %s", name);
+        }
         if (param_block_trap(op) && a0 && !c->halted)
             c->d[0] = (uint32_t)(int32_t)pb_call_done(a0, (int16_t)c->d[0], (op & 0x0400) != 0);
         c->a[1] = a1;

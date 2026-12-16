@@ -144,6 +144,10 @@ typedef struct {
 } lport;
 
 static lnk links[MAX_PROVIDERS];
+/* The slots that may hold a stream (tb_internal.h): looked through at
+ * every poll of Open Transport's, with none in most runs. */
+BB_HOST static scan_top links_top;
+static int links_in_use(void) { return scan_top_of(&links_top, MAX_PROVIDERS); }
 static lport lports[MAX_LPORTS + 1];
 static int ip_stream = -1;              /* TCP/IP's link stream, a provider index */
 static char ip_mods[MAX_IPMODS][32];    /* the modules it was built with, or last tried */
@@ -315,9 +319,13 @@ static void seg_send(int port, const uint8_t *frame, int n)
 /* Whether anything on this run listens: a bound stream or endpoint. */
 static bool listening(void)
 {
-    for (int i = 0; i < MAX_PROVIDERS; i++)
+    int top = links_in_use();
+    for (int i = 0; i < top; i++)
         if (links[i].used && links[i].port != LOOP_PORT && (links[i].state == DL_IDLE || links[i].promisc))
             return true;
+    while (top > 0 && !links[top - 1].used)
+        top--;
+    scan_top_trim(&links_top, top);
     return false;
 }
 
@@ -1368,6 +1376,7 @@ void ot_link_open(int s, const char *driver)
     lnk *l = &links[s];
     memset(l, 0, sizeof *l);
     int port = port_of(driver);
+    scan_top_use(&links_top, s, MAX_PROVIDERS);
     l->used = true;
     l->port = (uint8_t)(port < 0 ? 0 : port);
     l->state = DL_UNBOUND;

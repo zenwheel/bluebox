@@ -491,6 +491,7 @@ void heapwatch_reset(void)
     const char *e = getenv("BLUEBOX_HEAPWATCH");
     g_heapwatch = asked >= 0 ? asked > 0 : e && *e && strcmp(e, "0");
     g_jit_store_pcs = g_heapwatch;
+    mm_call_checks_changed();
     pend.len = 0;
     nhost = 0;
     tails_logged = free_logged = nil_logged = stops = 0;
@@ -507,6 +508,7 @@ void heapwatch_reset(void)
     if (!fresh_bits()) {
         log_printf("heapwatch: no memory for the marks; not watching\n");
         g_heapwatch = g_jit_store_pcs = false;
+        mm_call_checks_changed();
         return;
     }
     g_code_written[4] = host_written; /* CODE_HEAP's */

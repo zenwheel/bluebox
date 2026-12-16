@@ -2397,6 +2397,7 @@ void machine_set_heap_check(int n)
 {
     every = n > 0 ? n : 0;
     blocks_walked = 0; /* a budget of its own */
+    mm_call_checks_changed();
 }
 
 /* What BLUEBOX_HEAPCHECK's value asks for: every nth call; none when
@@ -2534,26 +2535,33 @@ const char *mm_damage_hint(void)
  * (the Toolbox's own writes, which BLUEBOX_WATCH's store watch does not
  * see), logged with what the range holds after them; and changes made
  * between two calls, by the program or anything else that ran. */
-static void watch_calls(const char *name, bool before)
+BB_HOST static int watch_on = -1;
+BB_HOST static gaddr watch_lo, watch_len;
+BB_HOST static uint8_t watch_was[64];
+
+static bool watching_calls(void)
 {
-    BB_HOST static int on = -1;
-    BB_HOST static gaddr lo, len;
-    BB_HOST static uint8_t was[64];
-    if (on < 0) {
+    if (watch_on < 0) {
         const char *e = getenv("BLUEBOX_WATCH_CALLS");
-        on = e && *e;
-        if (on) {
+        watch_on = e && *e;
+        if (watch_on) {
             char *end;
-            lo = (gaddr)strtoul(e, &end, 16);
-            len = *end == ',' ? (gaddr)strtoul(end + 1, NULL, 0) : 4;
-            if (len > sizeof was)
-                len = sizeof was;
-            gget(was, lo, len);
+            watch_lo = (gaddr)strtoul(e, &end, 16);
+            watch_len = *end == ',' ? (gaddr)strtoul(end + 1, NULL, 0) : 4;
+            if (watch_len > sizeof watch_was)
+                watch_len = sizeof watch_was;
+            gget(watch_was, watch_lo, watch_len);
         }
     }
-    if (!on)
+    return watch_on;
+}
+
+static void watch_calls(const char *name, bool before)
+{
+    if (!watching_calls())
         return;
-    uint8_t now[64];
+    gaddr lo = watch_lo, len = watch_len;
+    uint8_t *was = watch_was, now[64];
     gget(now, lo, len);
     if (!memcmp(now, was, len))
         return;
@@ -2563,6 +2571,24 @@ static void watch_calls(const char *name, bool before)
     for (gaddr i = 0; i < len; i++)
         log_printf(" %02X", now[i]);
     log_printf("\n");
+}
+
+BB_HOST static struct {
+    bool known, on;
+    unsigned epoch;
+} call_checks;
+
+void mm_call_checks_changed(void) { call_checks.known = false; }
+
+bool mm_call_checks_on(void)
+{
+    if (!call_checks.known || call_checks.epoch != g_restore_epoch) {
+        call_checks.on = g_heapwatch || watching_calls() || alloctrace_on() || screen_dirty_verifying() ||
+                         heap_check_every() || code_check_on();
+        call_checks.known = true;
+        call_checks.epoch = g_restore_epoch;
+    }
+    return call_checks.on;
 }
 
 bool mm_debug_after_call(const char *name)

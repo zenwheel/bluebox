@@ -760,6 +760,10 @@ static struct {
     uint32_t due;     /* Ticks; 0 for a bufcall (at once) */
 } calls[MAX_CALLS];
 static uint32_t next_call_id;
+/* The slots that may hold a call or a timer (tb_internal.h): polled at
+ * every SystemTask, with none in a program that never opens a stream. */
+BB_HOST static scan_top calls_top, timers_top;
+static int calls_in_use(void) { return scan_top_of(&calls_top, MAX_CALLS); }
 
 static uint32_t add_call(gaddr func, gaddr arg, uint32_t due)
 {
@@ -767,6 +771,7 @@ static uint32_t add_call(gaddr func, gaddr arg, uint32_t due)
         if (!calls[i].id) {
             if (!++next_call_id)
                 next_call_id = 1;
+            scan_top_use(&calls_top, i, MAX_CALLS);
             calls[i].id = next_call_id;
             calls[i].func = func;
             calls[i].arg = arg;
@@ -789,6 +794,7 @@ enum { MTB_Q = 0, MTB_DUE = 4, MTB_STATE = 8, MTB_SIZE = 16 };
 enum { TB_IDLE = 0, TB_RUNNING = 1, TB_FIRED = 2, TB_TO_BE_FREED = 3, TB_RESCHEDULED = 4 };
 enum { MAX_TIMERS = 64 };
 static gaddr timers[MAX_TIMERS]; /* the messages of the timers running */
+static int timers_in_use(void) { return scan_top_of(&timers_top, MAX_TIMERS); }
 
 static gaddr mtb_of(gaddr mp) { return rd32(rd32(mp + B_DATAP) + DB_BASE); }
 
@@ -804,8 +810,10 @@ static void timer_list(gaddr mp, bool on)
         if (!timers[i] && free_at < 0)
             free_at = i;
     }
-    if (on && free_at >= 0)
+    if (on && free_at >= 0) {
+        scan_top_use(&timers_top, free_at, MAX_TIMERS);
         timers[free_at] = mp;
+    }
 }
 
 static uint32_t ticks_now(void) { return rd32(LM_Ticks); }
@@ -816,8 +824,11 @@ static void run_service(void);
 /* The calls and timers that are due. */
 static void run_due(void)
 {
+    if (!calls_in_use() && !timers_in_use())
+        return;
     uint32_t now = ticks_now();
-    for (int i = 0; i < MAX_CALLS; i++) {
+    /* (A call may add another: the bound is read again each time.) */
+    for (int i = 0; i < calls_in_use(); i++) {
         if (!calls[i].id || (calls[i].due && (int32_t)(now - calls[i].due) < 0))
             continue;
         gaddr func = calls[i].func;
@@ -827,7 +838,7 @@ static void run_due(void)
         kcall(func, &arg, 1);
         kdepth--;
     }
-    for (int i = 0; i < MAX_TIMERS; i++) {
+    for (int i = 0; i < timers_in_use(); i++) {
         gaddr mp = timers[i];
         if (!mp)
             continue;
@@ -838,6 +849,14 @@ static void run_due(void)
         wr32(mtb + MTB_STATE, TB_FIRED);
         k_put(rd32(mtb + MTB_Q), mp);
     }
+    int top = calls_in_use();
+    while (top > 0 && !calls[top - 1].id)
+        top--;
+    scan_top_trim(&calls_top, top);
+    top = timers_in_use();
+    while (top > 0 && !timers[top - 1])
+        top--;
+    scan_top_trim(&timers_top, top);
 }
 
 /* The service routines enabled, until none is (deferred task time). */
@@ -849,7 +868,7 @@ static void run_service(void)
     for (int guard = 0; guard < 100000; guard++) {
         if (!nrunq) {
             bool any = false;
-            for (int i = 0; i < MAX_CALLS && !any; i++)
+            for (int i = 0; i < calls_in_use() && !any; i++)
                 any = calls[i].id && !calls[i].due;
             if (!any)
                 break;

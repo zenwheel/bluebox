@@ -137,6 +137,14 @@ bool mm_debug_after_call(const char *name);
 /* BLUEBOX_HEAPCHECK=1: the zones checked before a call too; false if the
  * code run since the last check damaged them. */
 bool mm_debug_before_call(const char *name);
+/* Whether any of the checks around a Toolbox call is on (these two,
+ * codecheck.c's below, the heap watch, BLUEBOX_WATCH_CALLS, the
+ * allocation trace, the screen's dirty verification): with none, as in an
+ * ordinary run, the dispatchers skip them and don't name the call for
+ * them.  Cheap; worked out again when a setting changes
+ * (mm_call_checks_changed) and after a restore. */
+bool mm_call_checks_on(void);
+void mm_call_checks_changed(void);
 /* Blue Box's scratch zone (memmgr.c): a block Blue Box takes for itself
  * inside a Toolbox call and disposes of (DisposePtr, DisposeHandle) before
  * the call returns, kept out of the program's zone; from the system heap,
@@ -154,6 +162,7 @@ void alloctrace_enter(const char *name);
 void alloctrace_leave(const char *name);
 void alloctrace_alloc(gaddr addr, uint32_t size, char kind);
 void alloctrace_free(gaddr addr);
+bool alloctrace_on(void);
 /* BLUEBOX_CODECHECK (codecheck.c): code loaded at base kept for comparing
  * after Toolbox calls (what names it in the report), forgotten when it is
  * unloaded or the next program launches; false after a call when some of
@@ -163,6 +172,7 @@ void code_check_remove(gaddr base);
 bool code_check_after_call(const char *name);
 bool code_check_before_call(const char *name);
 void code_check_reset(void);
+bool code_check_on(void);
 /* The menu bar for the menu walker (menu.c, dialogs.c, walker.c). */
 int menu_bar_count(void);
 int16_t menu_bar_id(int i);

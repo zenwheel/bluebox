@@ -337,7 +337,8 @@ bool drain_take_rewind_named(cpu68k *c, const char *name)
     return true;
 }
 
-bool drain_take_rewind(cpu68k *c, uint16_t op) { return drain_take_rewind_named(c, trap_name(op)); }
+/* (After every trap: the trap named only when a rewind is wanted.) */
+bool drain_take_rewind(cpu68k *c, uint16_t op) { return rewind_wanted && drain_take_rewind_named(c, trap_name(op)); }
 
 /* What a snapshot cannot carry: the reason, or NULL. */
 const char *machine_hibernate_blocker(void)

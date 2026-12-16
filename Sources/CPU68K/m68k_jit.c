@@ -2508,7 +2508,11 @@ uint64_t cpu_jit_run(cpu68k *c, uint64_t max)
          * exception after each instruction; an odd address too, where
          * the processor takes its address error fetching. */
         bool settling = done == settle && settle < MAX_INSN;
-        if ((c->sr & SR_T) || (c->pc & 1) || !run_block(c, max - done, done != 0, settling)) {
+        /* A trap is the interpreter's (no block starts with one): a
+         * program calling the Toolbox in a loop (TickCount, Button) isn't
+         * looked up in the blocks at each call. */
+        bool trap = !cached && (rd16(c->pc & cur_mask) & 0xF000) == 0xA000;
+        if ((c->sr & SR_T) || (c->pc & 1) || trap || !run_block(c, max - done, done != 0, settling)) {
             if (settling)
                 settle++;
             if (cached) {

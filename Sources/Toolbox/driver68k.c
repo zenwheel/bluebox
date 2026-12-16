@@ -940,6 +940,61 @@ bool drv68k_system_edit(int16_t cmd)
 }
 
 /* SystemTask: the drivers that need time are run when their delay is up. */
+static bool run_if_due(gaddr e, uint32_t now)
+{
+    if (!e || (flags_of(e) & (dOpened | dNeedTime)) != (dOpened | dNeedTime) || driver_is_native(refnum_of(e)))
+        return false;
+    if ((int32_t)(now - rd32(e + DCtlEntry_dCtlCurTicks_off)) < 0)
+        return false;
+    wr32(e + DCtlEntry_dCtlCurTicks_off, now + rd16(e + DCtlEntry_dCtlDelay_off));
+    control_now(e, accRun, 0);
+    return true;
+}
+
+/* Every unit from u on, the table and its size read again only after a
+ * driver has run (it may have changed them), not for every unit as
+ * dce_of_unit does. */
+static void run_units_from(int u, int count, uint32_t now)
+{
+    gaddr table = rd32(LM_UTableBase);
+    int live = table ? rd16(LM_UnitNtryCnt) : 0;
+    for (; u < count && u < MAX_UNITS; u++) {
+        if (u >= live)
+            break;
+        gaddr h = rd32(table + 4 * (uint32_t)u);
+        if (run_if_due(h ? rd32(h) : 0, now)) {
+            table = rd32(LM_UTableBase);
+            live = table ? rd16(LM_UnitNtryCnt) : 0;
+        }
+    }
+}
+
+/* The unit table as SystemTask last went through it (its address, size
+ * and words) and the units with a driver there: a program calling
+ * SystemTask in a loop had every empty entry read at each call, and the
+ * table seldom changes.  Host state, a hint: compared with the table at
+ * each call (a snapshot put back, a driver installed: looked through
+ * again). */
+BB_HOST static struct {
+    gaddr table;
+    int live;
+    uint8_t words[MAX_UNITS * 4];
+    uint8_t units[MAX_UNITS];
+    int nunits;
+} seen_units = { .live = -1 };
+
+static int table_live(gaddr table, int count)
+{
+    int live = table ? count : 0;
+    return live > MAX_UNITS ? MAX_UNITS : live;
+}
+
+static bool units_as_seen(gaddr table, int live)
+{
+    return table == seen_units.table && live == seen_units.live &&
+           (!live || !memcmp(seen_units.words, g_mem + table, (size_t)live * 4));
+}
+
 void drv68k_periodic(void)
 {
     static int busy;
@@ -948,24 +1003,27 @@ void drv68k_periodic(void)
     busy++;
     int count = rd16(LM_UnitNtryCnt);
     uint32_t now = rd32(LM_Ticks);
-    /* Called at every SystemTask: the table and its size are read again
-     * only after a driver has run (it may have changed them), not for
-     * every unit as dce_of_unit does. */
     gaddr table = rd32(LM_UTableBase);
-    int live = table ? rd16(LM_UnitNtryCnt) : 0;
-    for (int u = 0; u < count && u < MAX_UNITS; u++) {
-        if (u >= live)
-            break;
+    int live = table_live(table, count);
+    if (!units_as_seen(table, live)) {
+        seen_units.table = table, seen_units.live = live, seen_units.nunits = 0;
+        if (live)
+            memcpy(seen_units.words, g_mem + table, (size_t)live * 4);
+        for (int u = 0; u < live; u++)
+            if (rd32(table + 4 * (uint32_t)u))
+                seen_units.units[seen_units.nunits++] = (uint8_t)u;
+    }
+    for (int k = 0; k < seen_units.nunits; k++) {
+        int u = seen_units.units[k];
         gaddr h = rd32(table + 4 * (uint32_t)u);
-        gaddr e = h ? rd32(h) : 0;
-        if (!e || (flags_of(e) & (dOpened | dNeedTime)) != (dOpened | dNeedTime) || driver_is_native(refnum_of(e)))
+        if (!run_if_due(h ? rd32(h) : 0, now))
             continue;
-        if ((int32_t)(now - rd32(e + DCtlEntry_dCtlCurTicks_off)) < 0)
-            continue;
-        wr32(e + DCtlEntry_dCtlCurTicks_off, now + rd16(e + DCtlEntry_dCtlDelay_off));
-        control_now(e, accRun, 0);
+        /* A driver ran: if it changed the table, the rest as it is now. */
         table = rd32(LM_UTableBase);
-        live = table ? rd16(LM_UnitNtryCnt) : 0;
+        if (!units_as_seen(table, table_live(table, rd16(LM_UnitNtryCnt)))) {
+            run_units_from(u + 1, count, now);
+            break;
+        }
     }
     busy--;
 }

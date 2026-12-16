@@ -52,6 +52,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include "bbclock.h"
 #include "forks.h"
 #include "machine.h"
 #include "ot_internal.h"
@@ -141,6 +142,13 @@ static ns_notifier notifiers[MAX_NOTIFIERS];
 static ns_access access_ids[MAX_ACCESS];
 
 enum { DB_MAGIC = 0x4E530000u, ACCESS_MAGIC = 0x4E410000u };
+
+/* Each change to the entities or the current area, counted: what is worked
+ * out from them at every poll of Open Transport's (below_ip) is kept until
+ * the next.  Host state, as what it keeps is (made again after a restore,
+ * g_restore_epoch). */
+BB_HOST static unsigned db_gen;
+static void db_changed(void) { db_gen++; }
 
 /* A four-character code for the log. */
 static const char *fcc(uint32_t v, char out[5])
@@ -526,6 +534,7 @@ static ns_pref *pref_of(ns_entity *e, uint32_t type)
 
 static bool pref_set(ns_entity *e, uint32_t type, const uint8_t *data, uint32_t size)
 {
+    db_changed();
     ns_pref *p = pref_of(e, type);
     if (!p) {
         if (e->npref >= MAX_PREFS)
@@ -551,6 +560,7 @@ static void pref_delete(ns_entity *e, uint32_t type)
     ns_pref *p = pref_of(e, type);
     if (!p)
         return;
+    db_changed();
     bb_free(p->data);
     int i = (int)(p - e->pref);
     memmove(&e->pref[i], &e->pref[i + 1], (size_t)(e->npref - i - 1) * sizeof e->pref[0]);
@@ -573,6 +583,7 @@ static bool pref_read(ns_entity *e, uint32_t type, buf_t *b)
 
 static void entity_clear(ns_entity *e)
 {
+    db_changed();
     for (int i = 0; i < e->npref; i++)
         bb_free(e->pref[i].data);
     memset(e, 0, sizeof *e);
@@ -582,6 +593,7 @@ static ns_entity *entity_new(void)
 {
     for (int i = 0; i < MAX_ENTS; i++)
         if (!ents[i].used) {
+            db_changed();
             memset(&ents[i], 0, sizeof ents[i]);
             ents[i].used = true;
             return &ents[i];
@@ -940,13 +952,12 @@ static void legacy_note_seen(void)
  * at most every two seconds of the host's time, so that runs that poll all
  * the time don't pay for a stat each time. */
 static BB_HOST bool legacy_polled;
-static BB_HOST struct timespec legacy_polled_at;
+static BB_HOST uint64_t legacy_polled_at; /* bb_clock_ns, the cheapest clock to read */
 
 static bool legacy_poll_due(void)
 {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    if (legacy_polled && now.tv_sec - legacy_polled_at.tv_sec < 2)
+    uint64_t now = bb_clock_ns();
+    if (legacy_polled && now - legacy_polled_at < 2000000000u)
         return false;
     legacy_polled_at = now;
     return true;
@@ -1194,6 +1205,7 @@ static void seed(void)
     if (!a)
         return;
     current_area = a->id;
+    db_changed();
     ns_entity *tcp = entity_make(a->id, C_CONN, T_TCP, name);
     if (tcp)
         tcp->host = true;
@@ -1216,6 +1228,7 @@ static void ensure_loaded(void)
     loaded = true;
     if (!load_file())
         seed();
+    db_changed();
 }
 
 /* ---- Notifiers ---- */
@@ -1330,6 +1343,7 @@ static void ns_SetCurrentArea(ppc_cpu *c)
         return;
     }
     current_area = a->id;
+    db_changed();
     save();
     notify(a->id, ANY, ANY);
     ot_netsetup_changed();
@@ -1541,6 +1555,7 @@ static void ns_CommitAreaModifications(ppc_cpu *c)
     for (int i = 0; i < MAX_ENTS; i++)
         if (ents[i].used && ents[i].area == w->id)
             ents[i].area = a->id;
+    db_changed();
     w->used = false;
     a->writing = 0;
     for (int i = 0; i < MAX_ENTS; i++) /* host values a program wrote back are the host's */
@@ -2117,10 +2132,32 @@ static void ns_Decrypt(ppc_cpu *c) { scramble(c, false); }
  * poll of Open Transport's. */
 static int below_ip(char (*names)[32], int max);
 
+/* below_ip's last answer, for the database as db_gen and g_restore_epoch
+ * say it was. */
+enum { BELOW_KEPT = 8 };
+BB_HOST static struct {
+    bool valid;
+    unsigned gen, epoch;
+    int max, n;
+    char names[BELOW_KEPT][32];
+} below_kept;
+
+static int below_ip_kept(char (*names)[32], int max)
+{
+    if (max > BELOW_KEPT)
+        return below_ip(names, max);
+    if (!below_kept.valid || below_kept.gen != db_gen || below_kept.epoch != g_restore_epoch || below_kept.max != max) {
+        below_kept.n = below_ip(below_kept.names, max);
+        below_kept.valid = true, below_kept.gen = db_gen, below_kept.epoch = g_restore_epoch, below_kept.max = max;
+    }
+    memcpy(names, below_kept.names, (size_t)below_kept.n * sizeof names[0]);
+    return below_kept.n;
+}
+
 int ot_netsetup_below_ip(char (*names)[32], int max)
 {
     ensure_loaded();
-    int n = below_ip(names, max);
+    int n = below_ip_kept(names, max);
     if (!legacy_poll_due())
         return n;
     if (!legacy_polled) {
@@ -2198,6 +2235,7 @@ void ot_netsetup_reset(void)
     loaded = false;
     next_id = 0;
     current_area = 0;
+    db_changed();
     legacy_polled = legacy_synced = false;
 }
 

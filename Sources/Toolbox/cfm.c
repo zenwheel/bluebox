@@ -154,11 +154,12 @@ static void dispatch_native(ppc_cpu *c, uint32_t index)
     LOGF(LOG_TRAPS, "%08X PowerPC %s\n", c->lr, natives[index].name);
     walker_note_call(c->lr, index);
     idle_native(index, natives[index].name);
-    if (!mm_debug_before_call(natives[index].name)) {
+    bool checks = mm_call_checks_on(); /* (none in an ordinary run) */
+    if (checks && !mm_debug_before_call(natives[index].name)) {
         ppc_halt(c, "heap damaged before %s", natives[index].name);
         return;
     }
-    if (!code_check_before_call(natives[index].name)) {
+    if (checks && !code_check_before_call(natives[index].name)) {
         ppc_halt(c, "code changed before %s", natives[index].name);
         return;
     }
@@ -186,6 +187,8 @@ static void dispatch_native(ppc_cpu *c, uint32_t index)
         c->tb--;
         return;
     }
+    if (!checks)
+        return;
     if (!mm_debug_after_call(natives[index].name))
         ppc_halt(c, "heap damaged by %s%s", natives[index].name, mm_damage_hint());
     else if (!code_check_after_call(natives[index].name))

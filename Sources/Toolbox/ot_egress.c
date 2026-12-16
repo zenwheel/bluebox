@@ -39,6 +39,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "bbclock.h"
 #include "machine.h"
 #include "ot_internal.h"
 #include "tb_internal.h"
@@ -86,12 +87,7 @@ static void be32put(uint8_t *p, uint32_t v)
 static uint32_t be16get(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
 static uint32_t be32get(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
-static int64_t now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
+static int64_t now_ms(void) { return (int64_t)(bb_clock_ns() / 1000000u); }
 
 static uint32_t sum16(const uint8_t *p, int n, uint32_t s)
 {
@@ -569,11 +565,13 @@ static void dgram_poll(sess *s, int64_t now)
 
 void ot_egress_poll(void)
 {
-    int64_t now = now_ms();
+    int64_t now = -1; /* the clock read only with a session open: polled at every SystemTask */
     for (int i = 0; i < MAX_SESS; i++) {
         sess *s = &sessions[i];
         if (!s->used)
             continue;
+        if (now < 0)
+            now = now_ms();
         if (s->proto == 6)
             tcp_poll(s, now);
         else

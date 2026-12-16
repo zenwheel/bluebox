@@ -39,7 +39,13 @@ static bool enabled(void)
     return every > 0;
 }
 
-void machine_set_code_check(int n) { every = n > 0 ? n : 0; }
+void machine_set_code_check(int n)
+{
+    every = n > 0 ? n : 0;
+    mm_call_checks_changed();
+}
+
+bool code_check_on(void) { return enabled(); }
 
 void code_check_add(gaddr base, uint32_t size, const char *what)
 {
