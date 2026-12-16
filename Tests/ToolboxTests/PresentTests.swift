@@ -173,6 +173,16 @@ extension BlueBox {
             #expect(present_force_path(presentPaths[0]) || present_force_path("shared"))
         }
 
+        #if os(Linux)
+        /// The probe's ladder (BLUEBOX_PRESENT_GL_PROBE): every step right
+        /// on a working driver, the screen shader's two forms at every
+        /// depth among them.
+        @Test func theProbePasses() throws {
+            guard present_start() else { return }
+            #expect(present_gl_probe() == 0)
+        }
+        #endif
+
         @Test func gammaFadesBrightnessAndMasks() throws {
             guard present_start() else { return }
             launchTestApp()

@@ -13,7 +13,8 @@
  * runs everything is compared, the safety net under the tracking.  The
  * fragment shader decodes the bytes at every depth (1, 2, 4 and 8 bits
  * through the video hardware's colours, 16 and 32 bits direct), then the
- * gamma and fades and After Dark's brightness, with integers, so that at
+ * gamma and fades and After Dark's brightness, in whole numbers (two forms
+ * of the shader: float arithmetic, or integers), so that at
  * 1x it shows exactly what machine_screen_rgba makes; the window's shape,
  * its kept pixels (rootless, where a window in front covers it: only their
  * changed rect goes up) and the desktop left out are textures too.  Whole
@@ -69,10 +70,103 @@ static const char *vertex_source =
     "in vec2 pos;\n"
     "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
 
-/* Metal's fs (present_metal.m), the same arithmetic.  Output row 0 (the
- * texture's first row in memory, gl_FragCoord.y 0.5) is the top: GDK's GL
- * textures and glReadPixels both take the first row as the top. */
-static const char *fragment_source =
+/* Two forms of the same fragment shader, each drawing exactly what
+ * machine_screen_rgba makes.  Output row 0 (the texture's first row in
+ * memory, gl_FragCoord.y 0.5) is the top: GDK's GL textures and
+ * glReadPixels both take the first row as the top.
+ *
+ * The float form, the default: every value a whole number held in a
+ * float (bytes, shifts as divisions by powers of two, masks as remainders,
+ * a word's byte picked by comparisons), so nothing but float arithmetic,
+ * texelFetch and float uniforms.  Exact: the numbers stay far below 2^24,
+ * and each division is floor((a + 0.5) / d), half a step from any whole
+ * number, so a GPU's approximate division still lands on the right one.
+ * Drivers that pass the shader on to another GPU's compiler (virgl to the
+ * host's GL, which may be ANGLE on Metal) have the least to translate. */
+static const char *fragment_float_source =
+    "uniform sampler2D src;\n"
+    "uniform sampler2D clut;\n"
+    "uniform sampler2D lut;\n"
+    "uniform sampler2D shape;\n"
+    "uniform sampler2D desk;\n"
+    "uniform sampler2D kept;\n"
+    "#define AT(t, p) floor(texelFetch(t, ivec2(p), 0) * 255.0 + 0.5)\n"
+    "uniform vec2 origin, size, dst;\n"
+    "uniform float width, height, depth, brightness, lut_on, sharp, by_word;\n"
+    "uniform float has_shape, shape_x, shape_y, shape_w, shape_h, has_desk, has_kept;\n"
+    "uniform vec4 clip;\n"
+    "out vec4 frag;\n"
+    "float idiv(float a, float d) { return floor((a + 0.5) / d); }\n"
+    "vec3 idiv(vec3 a, float d) { return floor((a + 0.5) / d); }\n"
+    "float imod(float a, float d) { return a - d * idiv(a, d); }\n"
+    "vec3 imod(vec3 a, float d) { return a - d * idiv(a, d); }\n"
+    "float p2(float n) { return floor(exp2(n) + 0.5); }\n"
+    "float byte_at(float off, float y) {\n"
+    "  if (by_word != 0.0) {\n"
+    "    vec4 t = AT(src, vec2(idiv(off, 4.0), y));\n"
+    "    float k = imod(off, 4.0);\n"
+    "    return k < 0.5 ? t.r : k < 1.5 ? t.g : k < 2.5 ? t.b : t.a;\n"
+    "  }\n"
+    "  return AT(src, vec2(off, y)).r;\n"
+    "}\n"
+    "vec3 px(float x, float y) {\n"
+    "  vec3 c;\n"
+    "  if (x < 0.0 || y < 0.0 || x >= width || y >= height) c = vec3(255.0);\n"
+    "  else if (depth == 32.0) {\n"
+    "    if (by_word != 0.0) c = AT(src, vec2(x, y)).gba;\n"
+    "    else c = vec3(byte_at(x * 4.0 + 1.0, y), byte_at(x * 4.0 + 2.0, y), byte_at(x * 4.0 + 3.0, y));\n"
+    "  } else if (depth == 16.0) {\n"
+    "    float v = byte_at(x * 2.0, y) * 256.0 + byte_at(x * 2.0 + 1.0, y);\n"
+    "    vec3 f = imod(vec3(idiv(v, 1024.0), idiv(v, 32.0), v), 32.0);\n"
+    "    c = f * 8.0 + idiv(f, 4.0);\n"
+    "  } else {\n"
+    "    float v;\n"
+    "    if (depth == 8.0) v = byte_at(x, y);\n"
+    "    else { float bit = x * depth;\n"
+    "           v = imod(idiv(byte_at(idiv(bit, 8.0), y), p2(8.0 - depth - imod(bit, 8.0))), p2(depth)); }\n"
+    "    if (depth == 1.0) c = v != 0.0 ? vec3(0.0) : vec3(255.0);\n"
+    "    else c = AT(clut, vec2(v, 0.0)).rgb;\n"
+    "  }\n"
+    "  if (lut_on != 0.0) c = vec3(AT(lut, vec2(c.r, 0.0)).r, AT(lut, vec2(c.g, 1.0)).r, AT(lut, vec2(c.b, 2.0)).r);\n"
+    "  if (brightness != 255.0) c = idiv(c * brightness, 255.0);\n"
+    "  return c;\n"
+    "}\n"
+    "vec3 pw(vec2 p) {\n"
+    "  if (has_shape != 0.0) {\n"
+    "    vec2 k = p - vec2(shape_x, shape_y);\n"
+    "    if (k.x >= 0.0 && k.y >= 0.0 && k.x < shape_w && k.y < shape_h && AT(shape, k).r == 2.0) {\n"
+    "      if (has_kept != 0.0) { vec4 o = AT(kept, k); if (o.a != 0.0) return o.rgb; }\n"
+    "      return vec3(255.0);\n"
+    "    }\n"
+    "  }\n"
+    "  return px(p.x, p.y);\n"
+    "}\n"
+    "vec3 pf(vec2 p) { return pw(clamp(p, clip.xy, clip.zw)); }\n"
+    "void main() {\n"
+    "  vec2 t = origin + gl_FragCoord.xy * (size / dst);\n"
+    "  vec2 fl = floor(t);\n"
+    "  vec3 c;\n"
+    "  if (sharp == 0.0) c = pw(fl);\n"
+    "  else {\n"
+    "    vec2 scale = dst / size, f = t - fl - 0.5, r = 0.5 - 0.5 / scale;\n"
+    "    vec2 m = fl + (f - clamp(f, -r, r)) * scale;\n"
+    "    vec2 b = floor(m), w = m - b;\n"
+    "    c = mix(mix(pf(b), pf(b + vec2(1.0, 0.0)), w.x), mix(pf(b + vec2(0.0, 1.0)), pf(b + vec2(1.0, 1.0)), w.x), w.y);\n"
+    "  }\n"
+    "  float a = 1.0;\n"
+    "  if (has_shape != 0.0) {\n"
+    "    vec2 k = fl - vec2(shape_x, shape_y);\n"
+    "    if (k.x >= 0.0 && k.y >= 0.0 && k.x < shape_w && k.y < shape_h && AT(shape, k).r == 0.0) a = 0.0;\n"
+    "  }\n"
+    "  if (has_desk != 0.0 && fl.x >= 0.0 && fl.y >= 0.0 && fl.x < width && fl.y < height && AT(desk, fl).r == 0.0) a = 0.0;\n"
+    "  frag = vec4(c / 255.0 * a, a);\n"
+    "}\n";
+
+/* The integer form (Metal's fs, present_metal.m, the same arithmetic):
+ * unsigned ints, shifts and masks, a word's byte by a dynamic index, int
+ * uniforms.  Taken when the float form can't be (BLUEBOX_PRESENT_GL_SHADER
+ * =int, or the host's self-test finding the float form's drawing black). */
+static const char *fragment_int_source =
     "uniform sampler2D src;\n"   /* the screen's rows, its bytes */
     "uniform sampler2D clut;\n"  /* 256 x 1: the video hardware's colours */
     "uniform sampler2D lut;\n"   /* 256 x 3: the gamma and fades, r g b */
@@ -199,8 +293,16 @@ static char renderer[128];
 static EGLDisplay own_display = EGL_NO_DISPLAY;
 static EGLContext own_context = EGL_NO_CONTEXT;
 
-static GLuint program, vao, vbo, src_tex, clut_tex, lut_tex, desk_tex, hold_tex, dummy, dummy4;
-static GLint uniforms[U_COUNT];
+/* A screen shader linked: its uniforms, and which form (fl: the float one). */
+struct screen_prog {
+    GLuint id;
+    GLint u[U_COUNT];
+    bool fl;
+};
+static struct screen_prog prog;
+/* The forms tried in this run (1: the int one, 2: the float one). */
+static int forms_tried;
+static GLuint vao, vbo, src_tex, clut_tex, lut_tex, desk_tex, hold_tex, dummy, dummy4;
 static int src_w, src_h, desk_w, desk_h, hold_w, hold_h;
 static bool src_packed;
 
@@ -226,6 +328,10 @@ static bool finish_mode;
 /* BLUEBOX_PRESENT_GL_TEST=hide, for trying the host's self-test: the host
  * handed a texture never drawn, as if its renderer couldn't see ours. */
 static bool test_hide;
+/* BLUEBOX_PRESENT_GL_TEST=drop: the first form's drawing skipped, as a
+ * driver that drops a shader it can't translate does (the host's ladder
+ * of forms tried). */
+static bool test_drop;
 /* BLUEBOX_DEBUG_HOST: what draws, and GL's errors after each step. */
 static int debug = -1;
 static int errors_told;
@@ -325,6 +431,8 @@ static void read_renderer(void)
                strstr(renderer, "Software") || strstr(renderer, "lavapipe");
 }
 
+static void probe_run(void);
+
 bool present_gl_use_context(bool (*make_current)(void *), void *ctx, bool es)
 {
     pthread_mutex_lock(&lock);
@@ -335,6 +443,9 @@ bool present_gl_use_context(bool (*make_current)(void *), void *ctx, bool es)
         gles = es;
         host_given = true;
         read_renderer();
+        const char *pr = getenv("BLUEBOX_PRESENT_GL_PROBE");
+        if (pr && pr[0] == '1')
+            probe_run();
     }
     pthread_mutex_unlock(&lock);
     return ok;
@@ -343,7 +454,9 @@ bool present_gl_use_context(bool (*make_current)(void *), void *ctx, bool es)
 const char *present_gl_renderer(void) { return renderer; }
 bool present_gl_software(void) { return software; }
 
-static GLuint shader(GLenum kind, const char *body)
+/* A shader compiled (0 if it didn't), the compiler's log (warnings too)
+ * appended to log. */
+static GLuint shader(GLenum kind, const char *body, char *log, size_t len)
 {
     const char *head = gles ? "#version 300 es\nprecision highp float;\nprecision highp int;\n"
                               "precision highp sampler2D;\n"
@@ -354,15 +467,89 @@ static GLuint shader(GLenum kind, const char *body)
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    size_t at = strlen(log);
+    if (at + 1 < len)
+        glGetShaderInfoLog(s, (GLsizei)(len - at), NULL, log + at);
     if (!ok) {
-        char log[1024] = "";
-        glGetShaderInfoLog(s, sizeof log, NULL, log);
-        fprintf(stderr, "bluebox: the screen's shader didn't compile: %s\n", log);
         glDeleteShader(s);
         return 0;
     }
     return s;
 }
+
+/* A program of the vertex shader and fragment shader fs (0 if it doesn't
+ * compile or link), the logs in log. */
+static GLuint link_program(const char *fs_body, char *log, size_t len)
+{
+    log[0] = 0;
+    GLuint vs = shader(GL_VERTEX_SHADER, vertex_source, log, len), fs = shader(GL_FRAGMENT_SHADER, fs_body, log, len);
+    if (!vs || !fs) {
+        if (vs)
+            glDeleteShader(vs);
+        if (fs)
+            glDeleteShader(fs);
+        return 0;
+    }
+    GLuint p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glBindAttribLocation(p, 0, "pos");
+    glLinkProgram(p);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    size_t at = strlen(log);
+    if (at + 1 < len)
+        glGetProgramInfoLog(p, (GLsizei)(len - at), NULL, log + at);
+    if (!ok) {
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
+/* The screen shader in form fl (the float one, else the int one) linked
+ * into *p, its samplers given their units; false (and why in log) if it
+ * can't be. */
+static bool build_screen(struct screen_prog *p, bool fl, char *log, size_t len)
+{
+    memset(p, 0, sizeof *p);
+    p->fl = fl;
+    p->id = link_program(fl ? fragment_float_source : fragment_int_source, log, len);
+    if (!p->id)
+        return false;
+    glUseProgram(p->id);
+    for (int i = 0; i < U_COUNT; i++)
+        p->u[i] = glGetUniformLocation(p->id, uniform_names[i]);
+    for (int i = 0; i < 6; i++)
+        glUniform1i(glGetUniformLocation(p->id, sampler_names[i]), i);
+    return true;
+}
+
+/* The screen shader's uniforms: f origin, size and dst (pairs), iv the
+ * rest by their U_ numbers (clip's four from U_CLIP), as floats to the
+ * float form. */
+static void screen_uniforms(const struct screen_prog *p, const float f[6], const int iv[U_COUNT + 3])
+{
+    glUseProgram(p->id);
+    glUniform2f(p->u[U_ORIGIN], f[0], f[1]);
+    glUniform2f(p->u[U_SIZE], f[2], f[3]);
+    glUniform2f(p->u[U_DST], f[4], f[5]);
+    for (int i = U_WIDTH; i < U_CLIP; i++) {
+        if (p->fl)
+            glUniform1f(p->u[i], (float)iv[i]);
+        else
+            glUniform1i(p->u[i], iv[i]);
+    }
+    const int *c = iv + U_CLIP;
+    if (p->fl)
+        glUniform4f(p->u[U_CLIP], (float)c[0], (float)c[1], (float)c[2], (float)c[3]);
+    else
+        glUniform4i(p->u[U_CLIP], c[0], c[1], c[2], c[3]);
+}
+
+const char *present_gl_shader_name(void) { return started == 1 ? (prog.fl ? "float" : "int") : "none"; }
 
 /* A texture of bytes: one a texel (GL_RED) or four (GL_RGBA). */
 static GLuint byte_texture(GLenum format, int w, int h, const void *px)
@@ -385,29 +572,20 @@ static GLuint byte_texture(GLenum format, int w, int h, const void *px)
 /* With the context current: the program and the small textures. */
 static bool setup(void)
 {
-    GLuint vs = shader(GL_VERTEX_SHADER, vertex_source), fs = shader(GL_FRAGMENT_SHADER, fragment_source);
-    if (!vs || !fs)
-        return false;
-    program = glCreateProgram();
-    glAttachShader(program, vs);
-    glAttachShader(program, fs);
-    glBindAttribLocation(program, 0, "pos");
-    glLinkProgram(program);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(program, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024] = "";
-        glGetProgramInfoLog(program, sizeof log, NULL, log);
-        fprintf(stderr, "bluebox: the screen's shader didn't link: %s\n", log);
-        return false;
+    /* The float form unless BLUEBOX_PRESENT_GL_SHADER=int; the other if
+     * the one asked for won't build. */
+    const char *form = getenv("BLUEBOX_PRESENT_GL_SHADER");
+    bool fl = !(form && !strcmp(form, "int"));
+    char log[2048];
+    forms_tried = 0;
+    for (int i = 0; i < 2; i++, fl = !fl) {
+        forms_tried |= fl ? 2 : 1;
+        if (build_screen(&prog, fl, log, sizeof log))
+            break;
+        fprintf(stderr, "present: the screen's %s shader didn't build: %s\n", fl ? "float" : "int", log);
+        if (i == 1)
+            return false;
     }
-    glUseProgram(program);
-    for (int i = 0; i < U_COUNT; i++)
-        uniforms[i] = glGetUniformLocation(program, uniform_names[i]);
-    for (int i = 0; i < 6; i++)
-        glUniform1i(glGetUniformLocation(program, sampler_names[i]), i);
     /* One triangle over the whole target, from a buffer as GSK draws
      * (not made up from gl_VertexID). */
     static const float corners[6] = { -1, -1, 3, -1, -1, 3 };
@@ -437,6 +615,7 @@ bool present_start(void)
     debug = getenv("BLUEBOX_DEBUG_HOST") != NULL;
     const char *test = getenv("BLUEBOX_PRESENT_GL_TEST");
     test_hide = test && !strcmp(test, "hide");
+    test_drop = test && !strcmp(test, "drop");
     const char *e = getenv("BLUEBOX_PRESENT_GL");
     if (!(e && e[0] == '0') && (host_given || own_init()) && current()) {
         if (!host_given)
@@ -450,6 +629,8 @@ bool present_start(void)
                     gles ? "OpenGL ES" : "OpenGL", host_given ? "the host's" : "our own");
         }
         started = setup();
+        if (started && debug)
+            fprintf(stderr, "present: the screen's shader in its %s form\n", prog.fl ? "float" : "int");
         if (!started)
             fprintf(stderr, "present: the GPU presenter couldn't start on %s: the screen is drawn by the CPU\n", renderer);
         done_current();
@@ -895,25 +1076,14 @@ static void encode(struct present_surface *s, int out_w, int out_h, const int32_
         sx -= hx, sy -= hy;
         cx0 -= hx, cy0 -= hy, cx1 -= hx, cy1 -= hy;
     }
-    glUseProgram(program);
-    glUniform2f(uniforms[U_ORIGIN], ox, oy);
-    glUniform2f(uniforms[U_SIZE], (float)s->w, (float)s->h);
-    glUniform2f(uniforms[U_DST], (float)out_w, (float)out_h);
-    glUniform1i(uniforms[U_WIDTH], st->width);
-    glUniform1i(uniforms[U_HEIGHT], st->height);
-    glUniform1i(uniforms[U_DEPTH], st->depth);
-    glUniform1i(uniforms[U_BRIGHTNESS], st->brightness);
-    glUniform1i(uniforms[U_LUT_ON], st->lut_on);
-    glUniform1i(uniforms[U_SHARP], sharp);
-    glUniform1i(uniforms[U_PACKED], src_packed);
-    glUniform1i(uniforms[U_HAS_SHAPE], has_shape);
-    glUniform1i(uniforms[U_SHAPE_X], sx);
-    glUniform1i(uniforms[U_SHAPE_Y], sy);
-    glUniform1i(uniforms[U_SHAPE_W], s->sw);
-    glUniform1i(uniforms[U_SHAPE_H], s->sh);
-    glUniform1i(uniforms[U_HAS_DESK], has_desk);
-    glUniform1i(uniforms[U_HAS_KEPT], has_kept);
-    glUniform4i(uniforms[U_CLIP], cx0, cy0, cx1, cy1);
+    const float f[6] = { ox, oy, (float)s->w, (float)s->h, (float)out_w, (float)out_h };
+    int iv[U_COUNT + 3] = { 0 };
+    iv[U_WIDTH] = st->width, iv[U_HEIGHT] = st->height, iv[U_DEPTH] = st->depth;
+    iv[U_BRIGHTNESS] = st->brightness, iv[U_LUT_ON] = st->lut_on, iv[U_SHARP] = sharp, iv[U_PACKED] = src_packed;
+    iv[U_HAS_SHAPE] = has_shape, iv[U_SHAPE_X] = sx, iv[U_SHAPE_Y] = sy, iv[U_SHAPE_W] = s->sw, iv[U_SHAPE_H] = s->sh;
+    iv[U_HAS_DESK] = has_desk, iv[U_HAS_KEPT] = has_kept;
+    iv[U_CLIP] = cx0, iv[U_CLIP + 1] = cy0, iv[U_CLIP + 2] = cx1, iv[U_CLIP + 3] = cy1;
+    screen_uniforms(&prog, f, iv);
     GLuint units[6] = { src, clut_tex, lut_tex, has_shape ? s->shape_tex : dummy, has_desk ? desk_tex : dummy,
                         has_kept ? s->kept_tex : dummy4 };
     for (int i = 0; i < 6; i++) {
@@ -928,7 +1098,9 @@ static void encode(struct present_surface *s, int out_w, int out_h, const int32_
     glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glBindVertexArray(vao);
-    if (!nrects) {
+    if (test_drop && forms_tried != 3) {
+        /* (nothing drawn) */
+    } else if (!nrects) {
         glDisable(GL_SCISSOR_TEST);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     } else {
@@ -1177,6 +1349,31 @@ bool present_surface_read(present_surface *s, int w, int h, uint8_t *rgba)
     return ok;
 }
 
+bool present_gl_other_shader(void)
+{
+    pthread_mutex_lock(&lock);
+    bool ok = false;
+    if (started == 1 && forms_tried != 3 && current()) {
+        bool fl = !(forms_tried & 2);
+        forms_tried = 3;
+        char log[2048];
+        struct screen_prog p;
+        if (build_screen(&p, fl, log, sizeof log)) {
+            glDeleteProgram(prog.id);
+            prog = p;
+            for (struct present_surface *s = surfaces; s; s = s->next)
+                s->needs = true;
+            ok = true;
+        } else {
+            fprintf(stderr, "present: the screen's %s shader didn't build: %s\n", fl ? "float" : "int", log);
+        }
+        gl_ok("the other shader built");
+        done_current();
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
 void present_gl_stop(void)
 {
     pthread_mutex_lock(&lock);
@@ -1192,14 +1389,515 @@ void present_gl_stop(void)
         glDeleteTextures(7, t);
         glDeleteBuffers(1, &vbo);
         glDeleteVertexArrays(1, &vao);
-        glDeleteProgram(program);
-        program = vao = vbo = src_tex = clut_tex = lut_tex = desk_tex = hold_tex = dummy = dummy4 = 0;
+        glDeleteProgram(prog.id);
+        prog.id = vao = vbo = src_tex = clut_tex = lut_tex = desk_tex = hold_tex = dummy = dummy4 = 0;
         src_w = src_h = desk_w = desk_h = hold_w = hold_h = 0;
         done_current();
     }
     started = 0;
     copy_valid = desk_valid = false;
     pthread_mutex_unlock(&lock);
+}
+
+/* ---- The probe (BLUEBOX_PRESENT_GL_PROBE=1) ----
+ *
+ * A ladder of small drawings in the context the presenter draws in (the
+ * GTK host's, when it hands one over), each read back and compared with
+ * what it must give, a line each: from a plain clear up to the screen
+ * shader itself in both forms at every depth, so a driver that leaves the
+ * picture black shows at which step.  The compiler's logs and GL's errors
+ * are told with each step. */
+
+enum { PRB_W = 8, PRB_H = 4, PRB_RB = 36 };
+
+static struct {
+    int n, failed;
+    char first[96];
+    GLuint vao, vbo, fbo, tex;
+    int w, h;
+} probe;
+
+/* GL's errors since the last look, as text ("none"). */
+static void probe_errors(char *out, size_t len)
+{
+    size_t at = 0;
+    out[0] = 0;
+    for (int i = 0; i < 8 && at + 8 < len; i++) {
+        GLenum e = glGetError();
+        if (e == GL_NO_ERROR)
+            break;
+        at += (size_t)snprintf(out + at, len - at, "%s0x%04x", at ? "," : "", e);
+    }
+    if (!out[0])
+        snprintf(out, len, "none");
+}
+
+static void probe_line(const char *name, bool ok, const char *what, const char *errors)
+{
+    probe.n++;
+    if (!ok) {
+        probe.failed++;
+        if (!probe.first[0])
+            snprintf(probe.first, sizeof probe.first, "%d (%s)", probe.n, name);
+    }
+    fprintf(stderr, "probe %2d %-50s %s  %s; GL errors %s\n", probe.n, name, ok ? "ok    " : "FAILED", what, errors);
+}
+
+/* The probe's target made w x h (RGBA8) and bound, drawn over whole: its
+ * completeness. */
+static GLenum probe_target(int w, int h)
+{
+    if (probe.tex)
+        glDeleteTextures(1, &probe.tex);
+    /* (on a unit of its own: the stages' textures stay bound) */
+    GLint unit = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+    glActiveTexture(GL_TEXTURE7);
+    glGenTextures(1, &probe.tex);
+    glBindTexture(GL_TEXTURE_2D, probe.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture((GLenum)unit);
+    glBindFramebuffer(GL_FRAMEBUFFER, probe.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, probe.tex, 0);
+    probe.w = w, probe.h = h;
+    glViewport(0, 0, w, h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER);
+}
+
+/* The target read back against want (each byte within tol): the number
+ * wrong, the first described in what. */
+static long probe_compare(const uint8_t *want, int tol, char *what, size_t len)
+{
+    int w = probe.w, h = probe.h;
+    uint8_t *got = bb_host_malloc((size_t)w * (size_t)h * 4);
+    if (!got) {
+        snprintf(what, len, "no memory");
+        return 1;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    long bad = 0, zero = 0, first = -1;
+    for (long i = 0; i < (long)w * h; i++) {
+        const uint8_t *g = got + i * 4, *x = want + i * 4;
+        bool same = true;
+        for (int k = 0; k < 4; k++)
+            same &= abs(g[k] - x[k]) <= tol;
+        if (!same && first < 0)
+            first = i;
+        bad += !same;
+        zero += !(g[0] | g[1] | g[2] | g[3]);
+    }
+    long at = first < 0 ? 0 : first;
+    const uint8_t *g = got + at * 4, *x = want + at * 4;
+    if (!bad)
+        snprintf(what, len, "%dx%d right (%d %d %d %d at %ld,%ld)", w, h, g[0], g[1], g[2], g[3], at % w, at / w);
+    else
+        snprintf(what, len, "%ld of %d pixels wrong, first at %ld,%ld: got %d %d %d %d, want %d %d %d %d%s", bad, w * h,
+                 at % w, at / w, g[0], g[1], g[2], g[3], x[0], x[1], x[2], x[3],
+                 zero == (long)w * h ? " (all zero: nothing drawn)" : "");
+    bb_host_free(got);
+    return bad;
+}
+
+/* A stage's line from the target read back against want. */
+static void probe_check(const char *name, const uint8_t *want, int tol)
+{
+    char what[200], errors[64];
+    long bad = probe_compare(want, tol, what, sizeof what);
+    probe_errors(errors, sizeof errors);
+    probe_line(name, !bad && !strcmp(errors, "none"), what, errors);
+}
+
+/* A probe's shader linked (0, its stage's line told, if it isn't), its
+ * compiler's log told if it has one. */
+static GLuint probe_program(const char *name, const char *fs)
+{
+    char log[2048];
+    GLuint p = link_program(fs, log, sizeof log);
+    size_t n = strlen(log);
+    while (n && (log[n - 1] == '\n' || log[n - 1] == ' ' || log[n - 1] == '\r'))
+        log[--n] = 0;
+    char errors[64];
+    probe_errors(errors, sizeof errors);
+    if (!p) {
+        char what[2100];
+        snprintf(what, sizeof what, "didn't compile or link: %s", log[0] ? log : "(no log)");
+        probe_line(name, false, what, errors);
+        return 0;
+    }
+    if (log[0])
+        fprintf(stderr, "probe    %s: the compiler's log: %s\n", name, log);
+    glUseProgram(p);
+    return p;
+}
+
+static void probe_draw(GLuint p)
+{
+    glUseProgram(p);
+    glBindVertexArray(probe.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
+/* want filled with one colour (w x h). */
+static void probe_fill(uint8_t *want, int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    for (long i = 0; i < (long)w * h; i++)
+        want[i * 4] = r, want[i * 4 + 1] = g, want[i * 4 + 2] = b, want[i * 4 + 3] = a;
+}
+
+/* A stage drawing one shader over a PRB_W x PRB_H target, its textures
+ * and uniforms set by the caller after probe_program. */
+static void probe_simple(const char *name, GLuint p, const uint8_t *want, int tol)
+{
+    if (!p)
+        return;
+    probe_draw(p);
+    probe_check(name, want, tol);
+    glDeleteProgram(p);
+}
+
+/* The probe's screen (PRB_W x PRB_H, PRB_RB bytes a row), its colours and
+ * gamma table, and what machine_screen_rgba makes of them (white right of
+ * the screen, through the gamma table and brightness too). */
+static void probe_ref(const uint8_t *scr, const uint8_t *clut, const uint8_t *lut, int depth, bool lut_on, int bright,
+                      int x, int y, uint8_t *out)
+{
+    out[3] = 255;
+    const uint8_t *row = scr + y * PRB_RB;
+    int c[3];
+    if (x >= PRB_W) {
+        c[0] = c[1] = c[2] = 255;
+    } else if (depth == 32) {
+        c[0] = row[x * 4 + 1], c[1] = row[x * 4 + 2], c[2] = row[x * 4 + 3];
+    } else if (depth == 16) {
+        int v = row[x * 2] << 8 | row[x * 2 + 1];
+        int f[3] = { (v >> 10) & 31, (v >> 5) & 31, v & 31 };
+        for (int k = 0; k < 3; k++)
+            c[k] = f[k] << 3 | f[k] >> 2;
+    } else {
+        int v = row[x];
+        if (depth < 8) {
+            int bit = x * depth;
+            v = (row[bit >> 3] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+        }
+        for (int k = 0; k < 3; k++)
+            c[k] = depth == 1 ? (v ? 0 : 255) : clut[v * 4 + k];
+    }
+    for (int k = 0; k < 3; k++) {
+        if (lut_on)
+            c[k] = lut[k * 256 + c[k]];
+        if (bright != 255)
+            c[k] = c[k] * bright / 255;
+        out[k] = (uint8_t)c[k];
+    }
+}
+
+/* The screen shader in form fl at depth (lut_on, bright: the gamma table
+ * and brightness on): drawn sharp and not, from words and from bytes,
+ * against probe_ref; one line. */
+static void probe_screen(bool fl, int depth, bool lut_on, int bright, const uint8_t *scr, const uint8_t *clut,
+                         const uint8_t *lut, GLuint clut_t, GLuint lut_t, GLuint one, GLuint one4)
+{
+    char name[64], log[2048], what[200] = "", errors[64];
+    if (lut_on)
+        snprintf(name, sizeof name, "screen shader, %s form, gamma, brightness %d", fl ? "float" : "int", bright);
+    else
+        snprintf(name, sizeof name, "screen shader, %s form, depth %d", fl ? "float" : "int", depth);
+    struct screen_prog p;
+    if (!build_screen(&p, fl, log, sizeof log)) {
+        probe_errors(errors, sizeof errors);
+        char why[2100];
+        snprintf(why, sizeof why, "didn't compile or link: %s", log[0] ? log : "(no log)");
+        probe_line(name, false, why, errors);
+        return;
+    }
+    if (log[0] && depth == 1)
+        fprintf(stderr, "probe    the screen's %s shader: the compiler's log: %s\n", fl ? "float" : "int", log);
+    const int ow = PRB_W + 2;
+    uint8_t want[(PRB_W + 2) * PRB_H * 4];
+    for (int y = 0; y < PRB_H; y++)
+        for (int x = 0; x < ow; x++)
+            probe_ref(scr, clut, lut, depth, lut_on, bright, x, y, want + (y * ow + x) * 4);
+    long bad = 0;
+    for (int packed = 1; packed >= 0 && !bad; packed--)
+        for (int sharp = 0; sharp <= 1 && !bad; sharp++) {
+            probe_target(ow, PRB_H);
+            glActiveTexture(GL_TEXTURE0);
+            GLuint src = byte_texture(packed ? GL_RGBA : GL_RED, packed ? PRB_RB / 4 : PRB_RB, PRB_H, scr);
+            GLuint units[6] = { src, clut_t, lut_t, one, one, one4 };
+            for (int i = 5; i >= 0; i--) {
+                glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+                glBindTexture(GL_TEXTURE_2D, units[i]);
+            }
+            const float f[6] = { 0, 0, ow, PRB_H, ow, PRB_H };
+            int iv[U_COUNT + 3] = { 0 };
+            iv[U_WIDTH] = PRB_W, iv[U_HEIGHT] = PRB_H, iv[U_DEPTH] = depth, iv[U_BRIGHTNESS] = bright;
+            iv[U_LUT_ON] = lut_on, iv[U_SHARP] = sharp, iv[U_PACKED] = packed;
+            iv[U_CLIP + 2] = ow - 1, iv[U_CLIP + 3] = PRB_H - 1;
+            screen_uniforms(&p, f, iv);
+            probe_draw(p.id);
+            char one_what[200];
+            bad = probe_compare(want, 0, one_what, sizeof one_what);
+            snprintf(what, sizeof what, "%s%s, %s: %s", bad ? "" : "4 drawings; last ", sharp ? "sharp" : "nearest",
+                     packed ? "from words" : "from bytes", one_what);
+            glDeleteTextures(1, &src);
+        }
+    probe_errors(errors, sizeof errors);
+    probe_line(name, !bad && !strcmp(errors, "none"), what, errors);
+    glDeleteProgram(p.id);
+}
+
+/* With the context current: the ladder run, its lines on stderr. */
+static void probe_run(void)
+{
+    memset(&probe, 0, sizeof probe);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    const char *v = (const char *)glGetString(GL_VENDOR), *r = (const char *)glGetString(GL_RENDERER),
+               *ver = (const char *)glGetString(GL_VERSION), *sl = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
+    fprintf(stderr, "probe: GL vendor %s, renderer %s, version %s, GLSL %s, %s context (%s)\n", v ? v : "?", r ? r : "?",
+            ver ? ver : "?", sl ? sl : "?", gles ? "OpenGL ES" : "OpenGL", host_given ? "the host's" : "our own");
+    static const float corners[6] = { -1, -1, 3, -1, -1, 3 };
+    glGenVertexArrays(1, &probe.vao);
+    glBindVertexArray(probe.vao);
+    glGenBuffers(1, &probe.vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, probe.vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glGenFramebuffers(1, &probe.fbo);
+
+    enum { N = PRB_W * PRB_H };
+    uint8_t want[N * 4], in4[N * 4], in1[N];
+    for (int i = 0; i < N * 4; i++)
+        in4[i] = (uint8_t)(i * 37 + 11);
+    for (int i = 0; i < N; i++)
+        in1[i] = (uint8_t)(i * 53 + 7);
+    char what[200], errors[64];
+
+    /* 1: a clear, nothing of ours compiled. */
+    GLenum status = probe_target(PRB_W, PRB_H);
+    probe_errors(errors, sizeof errors);
+    snprintf(what, sizeof what, "status 0x%04x", status);
+    probe_line("an RGBA8 texture's framebuffer complete", status == GL_FRAMEBUFFER_COMPLETE && !strcmp(errors, "none"),
+               what, errors);
+    glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    probe_fill(want, PRB_W, PRB_H, 51, 102, 153, 255);
+    probe_check("glClear of it to a colour", want, 1);
+
+    /* The simplest shaders. */
+    static const char *constant = "out vec4 frag;\nvoid main() { frag = vec4(0.25, 0.5, 0.75, 1.0); }\n";
+    probe_target(PRB_W, PRB_H);
+    probe_fill(want, PRB_W, PRB_H, 64, 128, 191, 255);
+    probe_simple("a shader writing a constant colour", probe_program("constant colour", constant), want, 1);
+    probe_target(PRB_W, PRB_H);
+    for (int y = 0; y < PRB_H; y++)
+        for (int x = 0; x < PRB_W; x++) {
+            uint8_t *w = want + (y * PRB_W + x) * 4;
+            w[0] = (uint8_t)(x * 16), w[1] = (uint8_t)(y * 16), w[2] = 0, w[3] = 255;
+        }
+    probe_simple("gl_FragCoord", probe_program("gl_FragCoord",
+                 "out vec4 frag;\nvoid main() { frag = vec4((gl_FragCoord.xy - 0.5) * 16.0 / 255.0, 0.0, 1.0); }\n"),
+                 want, 1);
+    probe_target(PRB_W, PRB_H);
+    probe_fill(want, PRB_W, PRB_H, 0, 0, 0, 0);
+    for (int y = 1; y < 3; y++)
+        probe_fill(want + y * PRB_W * 4, PRB_W, 1, 64, 128, 191, 255);
+    GLuint p = probe_program("scissored", constant);
+    if (p) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 1, PRB_W, 2);
+        probe_draw(p);
+        glDisable(GL_SCISSOR_TEST);
+        probe_check("a constant colour, scissored to rows 1-2", want, 1);
+        glDeleteProgram(p);
+    }
+    probe_target(1024, 768);
+    uint8_t *big = bb_host_malloc(1024 * 768 * 4);
+    p = probe_program("1024x768", constant);
+    if (big && p) {
+        probe_fill(big, 1024, 768, 64, 128, 191, 255);
+        probe_draw(p);
+        probe_check("a constant colour over 1024x768", big, 1);
+    }
+    if (p)
+        glDeleteProgram(p);
+    bb_host_free(big);
+
+    /* Textures sampled. */
+    glActiveTexture(GL_TEXTURE0);
+    GLuint t4 = byte_texture(GL_RGBA, PRB_W, PRB_H, in4), t1 = byte_texture(GL_RED, PRB_W, PRB_H, in1);
+    glBindTexture(GL_TEXTURE_2D, t4);
+    probe_target(PRB_W, PRB_H);
+    probe_simple("texture() of an RGBA8 texture", probe_program("texture() RGBA8",
+                 "uniform sampler2D t;\nout vec4 frag;\n"
+                 "void main() { frag = texture(t, gl_FragCoord.xy / vec2(8.0, 4.0)); }\n"), in4, 0);
+    probe_target(PRB_W, PRB_H);
+    probe_simple("texelFetch() of an RGBA8 texture", probe_program("texelFetch() RGBA8",
+                 "uniform sampler2D t;\nout vec4 frag;\n"
+                 "void main() { frag = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n"), in4, 0);
+    for (int i = 0; i < N; i++)
+        want[i * 4] = in1[i], want[i * 4 + 1] = 0, want[i * 4 + 2] = 0, want[i * 4 + 3] = 255;
+    glBindTexture(GL_TEXTURE_2D, t1);
+    probe_target(PRB_W, PRB_H);
+    probe_simple("texture() of an R8 texture", probe_program("texture() R8",
+                 "uniform sampler2D t;\nout vec4 frag;\n"
+                 "void main() { frag = vec4(texture(t, gl_FragCoord.xy / vec2(8.0, 4.0)).r, 0.0, 0.0, 1.0); }\n"),
+                 want, 0);
+    probe_target(PRB_W, PRB_H);
+    probe_simple("texelFetch() of an R8 texture", probe_program("texelFetch() R8",
+                 "uniform sampler2D t;\nout vec4 frag;\n"
+                 "void main() { frag = vec4(texelFetch(t, ivec2(gl_FragCoord.xy), 0).r, 0.0, 0.0, 1.0); }\n"),
+                 want, 0);
+
+    /* Integers, as the int form uses them. */
+    glBindTexture(GL_TEXTURE_2D, t4);
+#define PRB_U "uniform sampler2D t;\nout vec4 frag;\nvoid main() {\n" \
+              "  uvec4 u = uvec4(texelFetch(t, ivec2(gl_FragCoord.xy), 0) * 255.0 + 0.5);\n"
+    probe_target(PRB_W, PRB_H);
+    probe_simple("float to uint and back", probe_program("float to uint", PRB_U "  frag = vec4(u) / 255.0;\n}\n"), in4,
+                 0);
+    for (int i = 0; i < N; i++) {
+        const uint8_t *u = in4 + i * 4;
+        uint8_t *w = want + i * 4;
+        w[0] = (uint8_t)(u[0] << 3), w[1] = u[1] >> 2, w[2] = (uint8_t)((u[2] & 15) | (u[3] & 3) << 6), w[3] = 255;
+    }
+    probe_target(PRB_W, PRB_H);
+    probe_simple("uint shifts and masks", probe_program("uint shifts",
+                 PRB_U "  uvec4 o = uvec4((u.r << 3u) & 255u, u.g >> 2u, (u.b & 15u) | ((u.a & 3u) << 6u), 255u);\n"
+                 "  frag = vec4(o) / 255.0;\n}\n"), want, 0);
+    for (int i = 0; i < N; i++) {
+        uint8_t *w = want + i * 4;
+        w[0] = in4[i * 4 + (i % PRB_W & 3)], w[1] = 0, w[2] = 0, w[3] = 255;
+    }
+    probe_target(PRB_W, PRB_H);
+    probe_simple("a uvec4's component by a dynamic index", probe_program("dynamic index",
+                 PRB_U "  int k = int(gl_FragCoord.x) & 3;\n  frag = vec4(float(u[k]), 0.0, 0.0, 255.0) / 255.0;\n}\n"),
+                 want, 0);
+#undef PRB_U
+    for (int y = 0; y < PRB_H; y++)
+        for (int x = 0; x < PRB_W; x++) {
+            uint8_t *w = want + (y * PRB_W + x) * 4;
+            w[0] = (uint8_t)(((x * 37 + y * 11) >> 1) & 255), w[1] = (uint8_t)(x << 4), w[2] = (uint8_t)(10 - y), w[3] = 255;
+        }
+    probe_target(PRB_W, PRB_H);
+    probe_simple("int arithmetic, shifts and masks", probe_program("int arithmetic",
+                 "out vec4 frag;\nvoid main() {\n  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+                 "  int v = ((p.x * 37 + p.y * 11) >> 1) & 255;\n"
+                 "  frag = vec4(float(v), float(p.x << 4), float(10 - p.y), 255.0) / 255.0;\n}\n"), want, 0);
+
+    /* Uniforms of each type the screen shader uses. */
+    probe_target(PRB_W, PRB_H);
+    p = probe_program("uniforms", "uniform int ui;\nuniform ivec4 uv;\nuniform float uf;\nuniform vec2 u2;\n"
+                                  "uniform vec4 u4;\nout vec4 frag;\n"
+                                  "void main() { frag = vec4(float(ui), float(uv.y + uv.w), uf + u2.y, u4.z) / 255.0; }\n");
+    if (p) {
+        glUniform1i(glGetUniformLocation(p, "ui"), 17);
+        glUniform4i(glGetUniformLocation(p, "uv"), 1, 40, 3, 2);
+        glUniform1f(glGetUniformLocation(p, "uf"), 100);
+        glUniform2f(glGetUniformLocation(p, "u2"), 0, 23);
+        glUniform4f(glGetUniformLocation(p, "u4"), 0, 0, 255, 0);
+    }
+    probe_fill(want, PRB_W, PRB_H, 17, 42, 123, 255);
+    probe_simple("int, ivec4, float, vec2 and vec4 uniforms", p, want, 1);
+
+    /* Six samplers at once, R8 and RGBA8, as the screen shader has. */
+    GLuint six[6];
+    for (int i = 0; i < 6; i++) {
+        uint8_t b[4] = { (uint8_t)(10 * (i + 1)), 0, 0, 255 };
+        glActiveTexture(GL_TEXTURE0);
+        six[i] = byte_texture(i & 1 ? GL_RGBA : GL_RED, 1, 1, b);
+    }
+    probe_target(PRB_W, PRB_H);
+    p = probe_program("six samplers",
+                      "uniform sampler2D a;\nuniform sampler2D b;\nuniform sampler2D c;\nuniform sampler2D d;\n"
+                      "uniform sampler2D e;\nuniform sampler2D f;\nout vec4 frag;\n"
+                      "#define R(s) texelFetch(s, ivec2(0), 0).r\n"
+                      "void main() { frag = vec4(R(a), R(b), R(c), R(d)) + vec4(R(e), R(f), 0.0, 0.0); }\n");
+    if (p) {
+        static const char *names[6] = { "a", "b", "c", "d", "e", "f" };
+        for (int i = 0; i < 6; i++) {
+            glUniform1i(glGetUniformLocation(p, names[i]), i);
+            glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+            glBindTexture(GL_TEXTURE_2D, six[i]);
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
+    probe_fill(want, PRB_W, PRB_H, 60, 80, 30, 40);
+    probe_simple("six samplers at once", p, want, 1);
+    glDeleteTextures(6, six);
+    glDeleteTextures(1, &t4);
+    glDeleteTextures(1, &t1);
+
+    /* The screen shader itself, both forms, at every depth. */
+    uint8_t scr[PRB_RB * PRB_H], clut[256 * 4], lut[256 * 3];
+    for (int i = 0; i < (int)sizeof scr; i++)
+        scr[i] = (uint8_t)(i * 73 + 5);
+    for (int i = 0; i < 256; i++) {
+        clut[i * 4] = (uint8_t)i, clut[i * 4 + 1] = (uint8_t)(255 - i), clut[i * 4 + 2] = (uint8_t)(i * 7), clut[i * 4 + 3] = 255;
+        lut[i] = (uint8_t)(255 - i), lut[256 + i] = (uint8_t)(i / 2), lut[512 + i] = (uint8_t)(i ^ 0x55);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    uint8_t onev = 1, white[4] = { 255, 255, 255, 255 };
+    GLuint clut_t = byte_texture(GL_RGBA, 256, 1, clut), lut_t = byte_texture(GL_RED, 256, 3, lut);
+    GLuint one = byte_texture(GL_RED, 1, 1, &onev), one4 = byte_texture(GL_RGBA, 1, 1, white);
+    static const int depths[6] = { 1, 2, 4, 8, 16, 32 };
+    for (int fl = 1; fl >= 0; fl--) {
+        for (int i = 0; i < 6; i++)
+            probe_screen(fl, depths[i], false, 255, scr, clut, lut, clut_t, lut_t, one, one4);
+        probe_screen(fl, 8, true, 200, scr, clut, lut, clut_t, lut_t, one, one4);
+    }
+    GLuint left[4] = { clut_t, lut_t, one, one4 };
+    glDeleteTextures(4, left);
+
+    /* Left as found. */
+    for (int i = 5; i >= 0; i--) {
+        glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glUseProgram(0);
+    glDeleteTextures(1, &probe.tex);
+    glDeleteFramebuffers(1, &probe.fbo);
+    glDeleteBuffers(1, &probe.vbo);
+    glDeleteVertexArrays(1, &probe.vao);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    if (probe.failed)
+        fprintf(stderr, "probe: %d of %d steps failed; the first: %s\n", probe.failed, probe.n, probe.first);
+    else
+        fprintf(stderr, "probe: all %d steps passed\n", probe.n);
+}
+
+int present_gl_probe(void)
+{
+    pthread_mutex_lock(&lock);
+    int failed = -1;
+    if ((host_given || own_context != EGL_NO_CONTEXT || own_init()) && current()) {
+        probe_run();
+        failed = probe.failed;
+        done_current();
+    } else {
+        fprintf(stderr, "probe: no GL context\n");
+    }
+    pthread_mutex_unlock(&lock);
+    return failed;
 }
 
 /* ---- Offscreen (tests, benchmarks) ---- */

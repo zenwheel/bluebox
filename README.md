@@ -322,6 +322,19 @@ driver and context, and what the check found with `BLUEBOX_DEBUG_HOST=1`:
 
     BLUEBOX_DEBUG_HOST=1 bluebox run Maelstrom 2>&1 | grep -E 'gtkhost|present:'
 
+The shader that converts the screen comes in two forms that draw the same
+pixels: one with only float arithmetic (the default, the least for a
+virtual GPU's driver to translate) and one with integers. If the check
+finds the GPU's own drawing black, the run tries the other form before
+going to the processor. `BLUEBOX_PRESENT_GL_SHADER=int` starts with the
+integer form. To see where a GPU goes wrong, `BLUEBOX_PRESENT_GL_PROBE=1`
+runs a ladder of small drawings in GTK's GL context when the first window
+opens (a clear, a constant colour, textures sampled, integer operations,
+uniforms, then the screen shader in both forms at every depth), each read
+back and checked, one line each, ending with the first step that failed:
+
+    BLUEBOX_PRESENT_GL_PROBE=1 BLUEBOX_DEBUG_HOST=1 bluebox run Maelstrom 2>&1 | grep -E '^probe|gtkhost|present:'
+
 `BLUEBOX_PRESENT_GL=0` keeps the processor's way and `BLUEBOX_PRESENT_GL=1`
 takes the GPU's even on llvmpipe. `BLUEBOX_PRESENT_STATS=1` prints, every
 second, the frames drawn and the main thread's time per frame.

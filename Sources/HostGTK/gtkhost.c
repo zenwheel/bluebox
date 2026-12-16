@@ -937,8 +937,8 @@ static void gpu_check(void)
     if (result == CHECK_RIGHT) {
         gpu.checked = true;
         if (say)
-            fprintf(stderr, "gtkhost: GSK shows the GPU's picture%s: %s\n",
-                    gpu.finish ? " (each refresh waited for)" : "", what);
+            fprintf(stderr, "gtkhost: GSK shows the GPU's picture%s, the shader's %s form: %s\n",
+                    gpu.finish ? " (each refresh waited for)" : "", present_gl_shader_name(), what);
         return;
     }
     if (result == CHECK_UNSURE) {
@@ -966,6 +966,18 @@ static void gpu_check(void)
     fprintf(stderr, "gtkhost: GSK shows the GPU's picture black%s (%s); the presenter reads it back %s (%s)\n",
             gpu.finish ? " though each refresh was waited for" : "", what,
             mine == CHECK_RIGHT ? "right" : mine == CHECK_BLACK ? "black" : "unsure", own);
+    /* The drawing itself black: the shader's other form, if there is one
+     * (a driver translating for another GPU may drop one silently), and
+     * looked at again; else the CPU. */
+    if (mine == CHECK_BLACK && present_gl_other_shader()) {
+        fprintf(stderr, "gtkhost: the GPU's drawing came out black: drawn with the shader's %s form instead, "
+                        "and looked at again\n", present_gl_shader_name());
+        gpu.unsure = 0;
+        for (int i = 0; i < n; i++)
+            views[i]->force = true;
+        gpu.check_at = now;
+        return;
+    }
     if (gpu.finish || mine == CHECK_BLACK) {
         gpu_fall_back(mine == CHECK_BLACK ? "the GPU's drawing came out black" : "GSK can't see the GPU's drawing");
         return;

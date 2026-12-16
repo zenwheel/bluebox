@@ -153,6 +153,18 @@ void present_gl_release_sync(void *sync);
 void present_gl_set_finish(bool on);
 bool present_surface_read(present_surface *s, int w, int h, uint8_t *rgba);
 void present_gl_stop(void);
+/* The screen shader has two forms, each exact: "float" (the default:
+ * float arithmetic only, the least for a driver to translate) and "int"
+ * (unsigned ints, shifts and masks).  Which is in use ("none" before a
+ * start), and the other one taken instead, if it hasn't been tried in this
+ * run and builds (the surfaces then drawn again whole): whether it was. */
+const char *present_gl_shader_name(void);
+bool present_gl_other_shader(void);
+/* BLUEBOX_PRESENT_GL_PROBE=1: a ladder of small drawings in the
+ * presenter's context, each read back and checked, a line each on stderr
+ * (run by present_gl_use_context in the host's; this runs it in ours, or
+ * the host's if given).  The number that failed; -1 with no context. */
+int present_gl_probe(void);
 
 /* ---- Frame pacing on the display's refreshes ---- */
 
