@@ -902,6 +902,158 @@ extension BlueBox {
             tb_RestoreDeviceClut(0)
         }
 
+        /// An entry made explicit takes its own index, whatever slot an
+        /// earlier usage got it, and an animated explicit one is animated
+        /// there.  Lemmings activates its palette tolerant, then makes the
+        /// entries explicit and writes their numbers into the screen; the
+        /// old slots showed other colours.
+        @Test func explicitEntriesTakeTheirOwnIndexAfterAUsageChange() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            let w = initToolbox()
+            let ct = rd32(PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice())))))
+            func color(_ k: Int) -> [UInt16] { (0..<3).map { rd16(ct + 8 + UInt32(k * 8 + 2 + $0 * 2)) } }
+            func rgb(_ c: [UInt16]) -> UInt32 {
+                let p = tb_NewPtr(6, false, true)
+                wr16(p, c[0]); wr16(p + 2, c[1]); wr16(p + 4, c[2])
+                return p
+            }
+            func rgbOf(_ i: Int) -> [UInt16] { [UInt16(i) << 8 | 0x11, 0x1234, UInt16(i)] }
+            let pal = tb_NewPalette(16, 0, 2, 0) // pmTolerant: arbitrated slots
+            for i in 0..<16 { tb_SetEntryColor(pal, Int16(i), rgb(rgbOf(i))) }
+            tb_SetPalette(w, pal, 1)
+            tb_ActivatePalette(w)
+            #expect(color(5) != rgbOf(5))
+            for i in 0..<16 { tb_SetEntryUsage(pal, Int16(i), 0x000A, 0) } // pmExplicit + pmTolerant
+            tb_ActivatePalette(w)
+            #expect((1..<16).allSatisfy { color($0) == rgbOf($0) })
+            #expect(color(0) == [0xFFFF, 0xFFFF, 0xFFFF]) // never white's index
+            // Animated and explicit: AnimateEntry changes index i itself.
+            for i in 0..<16 { tb_SetEntryUsage(pal, Int16(i), 0x000C, 0) }
+            tb_ActivatePalette(w)
+            tb_AnimateEntry(w, 7, rgb([0x0102, 0x0304, 0x0506]))
+            #expect(color(7) == [0x0102, 0x0304, 0x0506])
+            tb_DisposePalette(pal)
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// The window in front takes its palette's colours as it comes
+        /// forward, the application's default palette for a window without
+        /// one: the Window Manager calls ActivatePalette.  Ultimate Pool
+        /// sets its palette with SetPalette((WindowPtr)-1, ...) before it
+        /// makes its windows and never activates it itself.
+        @Test func aWindowShownInFrontTakesTheDefaultPalette() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            _ = initToolbox()
+            let ct = rd32(PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice())))))
+            func color(_ k: Int) -> [UInt16] { (0..<3).map { rd16(ct + 8 + UInt32(k * 8 + 2 + $0 * 2)) } }
+            let pal = tb_NewPalette(8, 0, 0x000A, 0) // pmExplicit + pmTolerant
+            let c = tb_NewPtr(6, false, true)
+            wr16(c, 0x1357); wr16(c + 2, 0x2468); wr16(c + 4, 0x369C)
+            tb_SetEntryColor(pal, 3, c)
+            tb_SetPalette(0xFFFF_FFFF, pal, 0)
+            #expect(color(3) != [0x1357, 0x2468, 0x369C])
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 40); wr16(r + 2, 40); wr16(r + 4, 100); wr16(r + 6, 100)
+            let win = tb_NewCWindow(0, r, tb_NewPtr(1, false, true), 0, 0, 0xFFFF_FFFF, 0, 0)
+            tb_ShowWindow(win)
+            #expect(color(3) == [0x1357, 0x2468, 0x369C])
+            tb_DisposeWindow(win)
+            tb_SetPalette(0xFFFF_FFFF, 0, 0)
+            tb_DisposePalette(pal)
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// Palette entries keep the screen's indexes while a GWorld is the
+        /// current port: Missile Command draws its explosions with
+        /// PmForeColor and animates them between copies from its worlds.
+        @Test func paletteSlotsStayTheScreensWithAWorldSet() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            let w = initToolbox()
+            let dt = PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice()))))
+            let pal = tb_NewPalette(8, 0, 0x0004, 0) // pmAnimated: a slot from the top
+            tb_SetPalette(w, pal, 1)
+            tb_ActivatePalette(w)
+            let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)
+            tb_GetGWorld(screen, dev)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 0); wr16(r + 2, 0); wr16(r + 4, 4); wr16(r + 6, 4)
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 8, r, 0, 0, 0) == 0)
+            tb_SetGWorld(rd32(gw), 0)
+            let c = tb_NewPtr(6, false, true)
+            wr16(c, 0x7777); wr16(c + 2, 0x0101); wr16(c + 4, 0x2323)
+            tb_AnimateEntry(w, 2, c)
+            tb_SetGWorld(rd32(screen), rd32(dev))
+            let slot = (1..<255).first { rd16(rd32(dt) + 8 + UInt32($0 * 8 + 2)) == 0x7777 }
+            #expect(slot != nil)
+            tb_DisposeGWorld(rd32(gw))
+            tb_DisposePalette(pal)
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// A world of depth 0 takes the screen's colour table, whatever
+        /// table it is given, with the screen's seed: CopyBits puts its
+        /// indexes on the screen as they are.  Prince of Persia 2 draws its
+        /// frames in one under its animated palette.
+        @Test func aDepthZeroWorldTakesTheScreensTable() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            _ = initToolbox()
+            let dt = PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice()))))
+            let spec = tb_NewPtr(8, false, true)
+            wr16(spec, 5); wr16(spec + 2, 0x1111); wr16(spec + 4, 0x2222); wr16(spec + 6, 0x3333)
+            tb_SetEntries(5, 0, spec)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 0); wr16(r + 2, 0); wr16(r + 4, 4); wr16(r + 6, 4)
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 0, r, tb_GetCTable(8), 0, 0) == 0)
+            let wt = PixMap_pmTable(rd32(tb_GetGWorldPixMap(rd32(gw))))
+            #expect(wt != dt) // a copy of its own
+            #expect(rd32(rd32(wt)) == rd32(rd32(dt))) // the screen's seed
+            #expect((0..<3).map { rd16(rd32(wt) + 8 + 5 * 8 + 2 + UInt32($0 * 2)) } == [0x1111, 0x2222, 0x3333])
+            // A depth of its own keeps the table it is given.
+            let gw8 = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw8, 8, r, tb_GetCTable(8), 0, 0) == 0)
+            let t8 = PixMap_pmTable(rd32(tb_GetGWorldPixMap(rd32(gw8))))
+            #expect(rd16(rd32(t8) + 8 + 5 * 8 + 2) != 0x1111)
+            tb_DisposeGWorld(rd32(gw))
+            tb_DisposeGWorld(rd32(gw8))
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// Animating entries changes the screen's colours but not its
+        /// table's seed, and activating a palette whose colours are there
+        /// already changes neither: worlds copied from the screen's table
+        /// stay the screen's (Prince of Persia 2's fades came out black).
+        @Test func animationKeepsTheScreensSeed() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            let w = initToolbox()
+            let dt = PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice()))))
+            func seed() -> UInt32 { rd32(rd32(dt)) }
+            let pal = tb_NewPalette(16, 0, 0x000C, 0) // pmAnimated + pmExplicit
+            tb_SetPalette(w, pal, 1)
+            tb_ActivatePalette(w)
+            let s = seed()
+            let c = tb_NewPtr(6, false, true)
+            wr16(c, 0x4444); wr16(c + 2, 0x5555); wr16(c + 4, 0x6666)
+            tb_AnimateEntry(w, 4, c)
+            #expect(rd16(rd32(dt) + 8 + 4 * 8 + 2) == 0x4444)
+            #expect(seed() == s)
+            tb_ActivatePalette(w)
+            #expect(seed() == s)
+            tb_DisposePalette(pal)
+            tb_RestoreDeviceClut(0)
+        }
+
         /// Moving or sizing a hidden window leaves the windows under it as
         /// they were (Solitaire Till Dawn sizes its game window while its
         /// splash dialog shows, and never redraws the dialog).

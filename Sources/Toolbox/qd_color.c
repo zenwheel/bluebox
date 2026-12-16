@@ -235,6 +235,8 @@ static palette *palette_for(int depth, gaddr ctab, uint32_t seed)
     return p;
 }
 
+void qd_colors_changed(void) { pal_last = -1; }
+
 uint32_t qd_rgb_px(int depth, gaddr ctab, const uint16_t rgb[3])
 {
     switch (depth) {

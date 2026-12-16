@@ -224,6 +224,22 @@ static qrect gworld_bounds(int16_t pixelDepth, qrect r, int depth, qrect *port_r
     return r;
 }
 
+/* Depth 0 takes the screen's colour table, whatever cTable says (Inside
+ * Macintosh: Imaging With QuickDraw, NewGWorld): the world's copy keeps the
+ * screen's seed, so CopyBits puts the world's indexes on the screen as they
+ * are.  Prince of Persia 2 draws its frames in such a world under an
+ * animated palette; through the standard table its fades came out in
+ * wrong colours, with a white frame for black. */
+static gaddr world_table(int16_t pixelDepth, int depth, gaddr cTable)
+{
+    gaddr gd = rd32(LM_MainDevice);
+    if (pixelDepth != 0 || depth > 8 || !gd || !rd32(gd))
+        return cTable;
+    gaddr pmh = GDevice_gdPMap(rd32(gd));
+    gaddr ct = pmh && rd32(pmh) ? PixMap_pmTable(rd32(pmh)) : 0;
+    return ct && rd32(ct) ? ct : cTable;
+}
+
 static void set_port_rect(gaddr port, qrect r)
 {
     qrect_put(port + GrafPort_portRect_off, r);
@@ -410,7 +426,7 @@ int16_t tb_NewGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsRect
     PixMap_set_pmTable(rd32(rd32(port + CGrafPort_portPixMap_off)), 0);
     int depth = gworld_depth(pixelDepth);
     qrect pr, r = gworld_bounds(pixelDepth, qrect_get(boundsRect), depth, &pr);
-    if (!set_pixels(port, r, depth, cTable)) {
+    if (!set_pixels(port, r, depth, world_table(pixelDepth, depth, cTable))) {
         tb_CloseCPort(port);
         dispose_gworld_port(port);
         tb_SetPort(saved);
@@ -532,12 +548,12 @@ int32_t tb_UpdateGWorld(gaddr offscreenGWorld, int16_t pixelDepth, gaddr boundsR
         depth == PixMap_pixelSize(pm)) {
         qrect_put(pm + PixMap_bounds_off, r);
         set_port_rect(port, pr);
-        return update_world_table(port, depth, cTable, flags);
+        return update_world_table(port, depth, world_table(pixelDepth, depth, cTable), flags);
     }
     bool deeper = depth != PixMap_pixelSize(pm);
     bool locked = PixMap_pmVersion(pm) == 1;
     gaddr old = pixels_handle(pm);
-    if (!set_pixels(port, r, depth, cTable))
+    if (!set_pixels(port, r, depth, world_table(pixelDepth, depth, cTable)))
         return memFullErr;
     set_port_rect(port, pr);
     if (old)
@@ -1185,12 +1201,16 @@ static uint16_t generation = 1;
 
 static int table_size(gaddr ct) { return ct && rd32(ct) ? (int16_t)rd16(rd32(ct) + 6) + 1 : 0; }
 
-/* The screen's table, if the screen is indexed; reservations follow it. */
+/* The screen's table, if the screen is indexed; reservations follow it.
+ * The screen's, not the current device's: with a GWorld set, its table
+ * was taken for a new one and every slot was given up (Missile Command
+ * draws its explosions with PmForeColor between copies from its worlds,
+ * and its animated entries lost their indexes). */
 static gaddr indexed_table(void)
 {
     if (qd_screen_depth() > 8 || qd_screen_depth() < 2)
         return 0;
-    gaddr dt = device_table();
+    gaddr dt = qd_screen_ctab();
     if (dt != claimed_for) {
         memset(claimed, 0, sizeof claimed);
         memset(reserved, 0, sizeof reserved);
@@ -1209,9 +1229,14 @@ static int slot_of(gaddr pal, int i)
     return (int)(v & 0xFFFF) - 1;
 }
 
-static void set_slot_color(gaddr dt, int idx, gaddr rgb)
+/* A slot's colour; whether it changed. */
+static bool set_slot_color(gaddr dt, int idx, gaddr rgb)
 {
-    gmemcpy(rd32(dt) + 8 + (uint32_t)idx * 8 + 2, rgb, 6);
+    gaddr c = rd32(dt) + 8 + (uint32_t)idx * 8 + 2;
+    if (rd16(c) == rd16(rgb) && rd16(c + 2) == rd16(rgb + 2) && rd16(c + 4) == rd16(rgb + 4))
+        return false;
+    gmemcpy(c, rgb, 6);
+    return true;
 }
 
 /* Give an entry a slot: its own index if explicit, else a free one from the
@@ -1304,7 +1329,22 @@ static void activate(gaddr pal)
     bool changed = false, taken[256] = { false };
     taken[0] = taken[black] = true;
     int tolerators = 0;
-    /* Explicit and animated entries first: their own index, or a slot. */
+    /* Explicit and animated entries first: their own index, or a slot.  An
+     * entry keeps the slot it has unless its usage changed since: an
+     * explicit entry is given its own index even if an earlier usage got
+     * it another (Lemmings activates its palette tolerant, then makes its
+     * entries explicit and writes their numbers to the screen), and a
+     * courteous one gives its slot up. */
+    for (int i = 0; i < entries(pal); i++) {
+        gaddr e = entry(pal, i);
+        uint16_t usage = rd16(e + ColorInfo_ciUsage_off);
+        int idx = slot_of(pal, i);
+        bool explicit_ = (usage & pmExplicit) && (usage & (pmAnimated | pmTolerant));
+        if (idx >= 0 && (!(usage & (pmAnimated | pmTolerant)) || (explicit_ && idx != i % n))) {
+            claimed[idx] = reserved[idx] = false;
+            wr32(e + ColorInfo_ciPrivate_off, 0);
+        }
+    }
     for (int i = 0; i < entries(pal); i++) {
         gaddr e = entry(pal, i);
         uint16_t usage = rd16(e + ColorInfo_ciUsage_off);
@@ -1312,6 +1352,8 @@ static void activate(gaddr pal)
         if (usage & pmAnimated) {
             if (idx < 0)
                 idx = claim_slot(pal, i, usage & pmExplicit, true);
+            else
+                reserved[idx] = true;
         } else if (usage & pmTolerant) {
             if (!(usage & pmExplicit)) {
                 tolerators++;
@@ -1319,13 +1361,14 @@ static void activate(gaddr pal)
             }
             if (idx < 0)
                 idx = claim_slot(pal, i, true, false);
+            else
+                reserved[idx] = false;
         } else {
             continue;
         }
         if (idx >= 0) {
             taken[idx] = true;
-            set_slot_color(dt, idx, e + ColorInfo_ciRGB_off);
-            changed = true;
+            changed |= set_slot_color(dt, idx, e + ColorInfo_ciRGB_off);
         }
     }
     /* The list of indexes to give out. */
@@ -1350,7 +1393,7 @@ static void activate(gaddr pal)
         uint16_t tolerance = rd16(e + ColorInfo_ciTolerance_off);
         int idx = slot_of(pal, i);
         if (idx >= 0)
-            claimed[idx] = false; /* given out again below */
+            claimed[idx] = reserved[idx] = false; /* given out again below */
         wr32(e + ColorInfo_ciPrivate_off, 0);
         int k = -1;
         if (tolerators < 33 || !missed || tolerance > 0x400) {
@@ -1378,8 +1421,7 @@ static void activate(gaddr pal)
         taken[k] = claimed[k] = true;
         reserved[k] = false;
         wr32(e + ColorInfo_ciPrivate_off, (uint32_t)generation << 16 | (uint32_t)(k + 1));
-        set_slot_color(dt, k, e + ColorInfo_ciRGB_off);
-        changed = true;
+        changed |= set_slot_color(dt, k, e + ColorInfo_ciRGB_off);
     }
     if (changed)
         bump_seed(dt);
@@ -1579,8 +1621,18 @@ static bool animate_entry(gaddr pal, int i, gaddr rgb)
     int idx = slot_of(pal, i);
     if (idx < 0 || !(rd16(entry(pal, i) + ColorInfo_ciUsage_off) & pmAnimated))
         return false;
-    set_slot_color(device_table(), idx, rgb);
-    return true;
+    return set_slot_color(indexed_table(), idx, rgb);
+}
+
+/* Animation changes the screen's colours, not its table's seed: an animated
+ * entry's index stays its own, and worlds whose tables were copied from the
+ * screen's keep putting their indexes on it as they are.  Prince of Persia
+ * 2 fades its pictures in with AnimatePalette and copies them from a world
+ * of the screen's depth, which came out black while the seeds differed. */
+static void animated(void)
+{
+    qd_colors_changed();
+    qd_screen_load_clut(indexed_table());
 }
 
 static gaddr palette_of_window(gaddr w)
@@ -1592,7 +1644,7 @@ static gaddr palette_of_window(gaddr w)
 void tb_AnimateEntry(gaddr w, int16_t i, gaddr c)
 {
     if (animate_entry(palette_of_window(w), i, c))
-        bump_seed(device_table());
+        animated();
 }
 
 void tb_AnimatePalette(gaddr w, gaddr ctab, int16_t index, int16_t dst, int16_t n)
@@ -1604,7 +1656,7 @@ void tb_AnimatePalette(gaddr w, gaddr ctab, int16_t index, int16_t dst, int16_t 
     for (int k = 0; k < n && index + k < table_size(ctab); k++)
         changed |= animate_entry(pal, dst + k, rd32(ctab) + 8 + (uint32_t)(index + k) * 8 + 2);
     if (changed)
-        bump_seed(device_table());
+        animated();
 }
 
 void tb_CopyPalette(gaddr src, gaddr dst, int16_t src_start, int16_t dst_start, int16_t n)
@@ -1783,7 +1835,10 @@ void tb_SaveEntries(gaddr src, gaddr result, gaddr selection)
 }
 
 /* srcTable's entries, in order, go to the entries of dstTable (the
- * device's, and the screen, when nil) that the selection names. */
+ * device's, and the screen, when nil) that the selection names.  Unlike
+ * SetEntries it leaves the table's seed and the inverse table alone
+ * (Inside Macintosh: Advanced Color Imaging, RestoreEntries): a world
+ * copied from the screen's table keeps copying its indexes as they are. */
 void tb_RestoreEntries(gaddr src, gaddr dst, gaddr selection)
 {
     if (!src || !rd32(src) || !selection)
@@ -1793,18 +1848,9 @@ void tb_RestoreEntries(gaddr src, gaddr dst, gaddr selection)
         n = want;
     if (n < 1)
         return;
-    if (!dst || dst == device_table()) {
-        gaddr tmp = tb_NewPtr(n * 8, false, false);
-        if (!tmp)
-            return;
-        gmemcpy(tmp, rd32(src) + 8, (uint32_t)n * 8);
-        for (int i = 0; i < n; i++)
-            wr16(tmp + (uint32_t)i * 8, rd16(selection + 2 + (uint32_t)i * 2));
-        tb_SetEntries(-1, (int16_t)(n - 1), tmp);
-        tb_DisposePtr(tmp);
-        return;
-    }
-    if (!rd32(dst))
+    if (!dst)
+        dst = device_table();
+    if (!dst || !rd32(dst))
         return;
     int have = (int16_t)rd16(rd32(dst) + 6) + 1;
     for (int i = 0; i < n; i++) {
@@ -1812,7 +1858,8 @@ void tb_RestoreEntries(gaddr src, gaddr dst, gaddr selection)
         if (index >= 0 && index < have)
             gmemcpy(rd32(dst) + 8 + (uint32_t)index * 8 + 2, rd32(src) + 8 + (uint32_t)i * 8 + 2, 6);
     }
-    bump_seed(dst);
+    qd_colors_changed();
+    qd_screen_load_clut(dst);
 }
 
 void tb_ProtectEntry(int16_t index, int8_t protect) {}

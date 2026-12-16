@@ -627,8 +627,10 @@ extension BlueBox {
             #expect(rd16(entry(saved, 1)) == 9 && rd16(entry(saved, 1) + 2) == 0x5678)
             // Back into other entries of another table.
             wr16(sel + 2, 1); wr16(sel + 4, 2)
+            let seed = rd32(rd32(dst))
             tb_RestoreEntries(saved, dst, sel)
             #expect(rd16(entry(dst, 1) + 2) == 0x1234 && rd16(entry(dst, 2) + 2) == 0x5678)
+            #expect(rd32(rd32(dst)) == seed) // unlike SetEntries, the seed stays
             tb_DisposeHandle(saved)
             tb_DisposeCTable(src)
             tb_DisposeCTable(dst)

@@ -119,6 +119,9 @@ void qd_px_rgb(int depth, gaddr ctab, uint32_t v, uint16_t rgb[3]);
 /* Every value's colour at an indexed depth (2, 4 or 8) at once. */
 void qd_px_rgb_all(int depth, gaddr ctab, uint16_t (*rgb)[3]);
 uint32_t qd_rgb_px(int depth, gaddr ctab, const uint16_t rgb[3]);
+/* A table's colours changed with its seed as it was (palette animation):
+ * colours are found again by the table's entries, not its seed. */
+void qd_colors_changed(void);
 /* The standard Macintosh colour for an 8-bit index. */
 void qd_std_rgb8(int i, uint16_t rgb[3]);
 int qd_classic_family(const char *name);

@@ -1659,7 +1659,24 @@ static hrgn old_struc, old_cont;
  * next window made would bring an activate for it (Squirt Derby! shows
  * its window that way, then rebuilt its buffers on the activate and
  * crashed disposing them). */
-static void took_front(void) { active_window = front_active(); }
+/* A new window in front takes its palette's colours (the application's
+ * default palette, or the system's, when it has none of its own): the
+ * Window Manager calls ActivatePalette as it activates a window.  Ultimate
+ * Pool gives its windows its colours with SetPalette((WindowPtr)-1, ...)
+ * and copies its worlds' indices to the screen as they are. */
+static void front_palette(gaddr was)
+{
+    gaddr front = front_active();
+    if (front && front != was)
+        tb_ActivatePalette(front);
+}
+
+static void took_front(void)
+{
+    gaddr was = active_window;
+    active_window = front_active();
+    front_palette(was);
+}
 
 /* Make the frontmost visible window the active one, queuing activate events. */
 static void update_active(void)
@@ -1679,7 +1696,9 @@ static void update_active(void)
         set_hilite(front, true);
         wr32(LM_CurActivate, front);
     }
+    gaddr was = active_window;
     active_window = front;
+    front_palette(was);
 }
 
 /* ---------------------------------------------------------------------- */
