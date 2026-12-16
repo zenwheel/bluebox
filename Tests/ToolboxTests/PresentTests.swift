@@ -239,6 +239,64 @@ extension BlueBox {
             }
         }
 
+        /// A held window move's conversion (present_hold_rgba, the CPU path
+        /// while a window is dragged) in each vector form is the pixel at a
+        /// time way's, at every depth, faded and dimmed: the screen held,
+        /// a part reaching off its edge, and the moved window's own page
+        /// where it was and where it went.
+        @Test func aHeldMoveConvertsAsThePixelLoop() {
+            launchTestApp()
+            _ = initToolbox()
+            let was = qd_simd_level()
+            defer {
+                present_hold_end()
+                _ = qd_simd_force(was)
+                video_fade(100, 0)
+                qd_screen_set_brightness(255)
+            }
+            func held(_ x: Int32, _ y: Int32, _ w: Int32, _ h: Int32) -> [UInt8]? {
+                var px = [UInt8](repeating: 0, count: Int(w) * Int(h) * 4)
+                // In two bands, as a presenter asks for the rows it needs.
+                let half = y + h / 2
+                guard present_hold_rgba(x, y, w, h, y, half, &px), present_hold_rgba(x, y, w, h, half, y + h, &px) else {
+                    return nil
+                }
+                return px
+            }
+            for depth: Int32 in [1, 2, 4, 8, 16, 32] {
+                #expect(qd_screen_set_depth(depth))
+                scramble(seed: UInt32(depth) + 40)
+                let (w, h) = screenSize()
+                let n = Int(qd_screen_row_bytes()) * Int(h), base = rd32(UInt32(LM_ScrnBase))
+                func page(_ flip: UInt8) -> UnsafeMutablePointer<UInt8> {
+                    let p = bb_host_malloc(n)!.assumingMemoryBound(to: UInt8.self)
+                    for i in 0..<n { p[i] = gptr(base + UInt32(i))!.pointee ^ flip }
+                    return p
+                }
+                // A window at (40, 30) 200 by 120, moved by (-60, 25): its
+                // own page another picture than the screen's.
+                present_hold_begin(page(0), page(0x5A), 40, 30, 200, 120)
+                present_hold_moved(-60, 25)
+                for (fade, bright): (Int32, Int32) in [(100, 255), (40, 255), (100, 100), (40, 177), (100, 0)] {
+                    video_fade(fade, 0)
+                    qd_screen_set_brightness(bright)
+                    let rects: [(Int32, Int32, Int32, Int32)] = [(0, 0, w, h), (-5, 3, 77, 40), (w - 20, h - 10, 40, 30),
+                                                                 (40, 30, 200, 120), (-20, 55, 200, 120)]
+                    _ = qd_simd_force(Int32(QD_SIMD_C))
+                    let want = rects.map { held($0.0, $0.1, $0.2, $0.3) }
+                    #expect(want.allSatisfy { $0 != nil })
+                    for l in 1..<Int32(QD_SIMD_COUNT) where qd_simd_has(l) {
+                        _ = qd_simd_force(l)
+                        let name = String(cString: qd_simd_name(l)), what = "fade \(fade), brightness \(bright)"
+                        for (r, rect) in rects.enumerated() {
+                            #expect(held(rect.0, rect.1, rect.2, rect.3) == want[r], "\(name) at \(depth) bits, \(what), \(rect)")
+                        }
+                    }
+                }
+                present_hold_end()
+            }
+        }
+
         @Test func aCompactMacsScreenOffItsPage() throws {
             guard present_start() else { return }
             withMachine("plus") {
@@ -690,6 +748,52 @@ extension BlueBox {
                     _ = layer
                 }
                 _ = present_force_path(presentPaths[0])
+            }
+        }
+
+        /// A held window move's frame on the CPU path (present_hold_rgba
+        /// over a 1024x768 screen): the pixel at a time way (the C loops')
+        /// against the vector form chosen, plain, faded and dimmed.
+        @Test func heldMoveTimings() throws {
+            guard ProcessInfo.processInfo.environment["BLUEBOX_PRESENT_BENCH"] == "1" else { return }
+            machine_set_screen(1024, 768)
+            launchTestApp()
+            _ = initToolbox()
+            let was = qd_simd_level()
+            defer {
+                present_hold_end()
+                _ = qd_simd_force(was)
+                video_fade(100, 0)
+                qd_screen_set_brightness(255)
+            }
+            func median(_ a: [Double]) -> Double { a.sorted()[a.count / 2] }
+            print("held move  depth  colour     pixel loop ms  \(String(cString: qd_simd_name(was))) ms")
+            var rgba = [UInt8](repeating: 0, count: 1024 * 768 * 4)
+            for d: Int32 in [1, 8, 16, 32] {
+                #expect(qd_screen_set_depth(d))
+                let n = Int(qd_screen_row_bytes()) * 768
+                let page = bb_host_malloc(n)!.assumingMemoryBound(to: UInt8.self)
+                for i in 0..<n { page[i] = UInt8(truncatingIfNeeded: (i &* 2_654_435_761) >> 13) }
+                present_hold_begin(page, nil, 0, 0, 0, 0)
+                for (name, fade, bright): (String, Int32, Int32) in [("plain", 100, 255), ("faded", 40, 255),
+                                                                     ("dimmed", 100, 100), ("both", 40, 177)] {
+                    video_fade(fade, 0)
+                    qd_screen_set_brightness(bright)
+                    var times = [Double]()
+                    for l in [Int32(QD_SIMD_C), was] {
+                        _ = qd_simd_force(l)
+                        var t = [Double]()
+                        for _ in 0..<15 {
+                            let c = threadCPUNanoseconds()
+                            _ = present_hold_rgba(0, 0, 1024, 768, 0, 768, &rgba)
+                            t.append(Double(threadCPUNanoseconds() - c) / 1e6)
+                        }
+                        times.append(median(t))
+                    }
+                    print(String(format: "1024x768   %2d     %@  %8.3f       %8.3f", d,
+                                 name.padding(toLength: 9, withPad: " ", startingAt: 0), times[0], times[1]))
+                }
+                present_hold_end()
             }
         }
     }

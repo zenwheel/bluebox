@@ -16,6 +16,7 @@
 #ifdef __linux__
 
 #include "gtkbrowser.h"
+#include "gtkweb.h"
 
 #include <gtk/gtk.h>
 #ifdef GDK_WINDOWING_X11
@@ -3090,6 +3091,27 @@ static gboolean on_window_key(GtkEventControllerKey *c, guint keyval, guint keyc
     return p != NULL;
 }
 
+/* Ctrl+Shift+O, Get Software, as from the shell and a Get Software window:
+ * taken in the capture phase, once a press, through gtkweb.c's latch for
+ * the process (a held key's repeats, here or in the window it opens, are
+ * not more presses). */
+static gboolean on_web_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    bb_window *w = data;
+    GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
+    if ((keyval != GDK_KEY_O && keyval != GDK_KEY_o) || mods != (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
+        return false;
+    pane *p = current_pane(w);
+    if (bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), true))
+        emit(BBB_ACTION, p ? p->id : 0, "get-software", 0, NULL);
+    return true;
+}
+
+static void on_web_key_up(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), false);
+}
+
 static GMenuModel *window_menu(void)
 {
     GMenu *menu = g_menu_new(), *file = g_menu_new(), *go = g_menu_new(), *view = g_menu_new(), *last = g_menu_new();
@@ -3097,6 +3119,7 @@ static GMenuModel *window_menu(void)
     menu_add(file, "New Tab", "new-tab", "<Control>t");
     menu_add(file, "New Folder", "new-folder", "<Control><Shift>n");
     menu_add(file, "Close Tab", "close", "<Control>w");
+    menu_add(file, "Get Software…", "get-software", "<Control><Shift>o");
     menu_add(go, "Back", "back", "<Alt>Left");
     menu_add(go, "Forward", "forward", "<Alt>Right");
     menu_add(go, "Enclosing Folder", "up", "<Alt>Up");
@@ -3148,6 +3171,11 @@ static bb_window *window_new(void)
     gtk_event_controller_set_propagation_phase(space, GTK_PHASE_CAPTURE);
     g_signal_connect(space, "key-pressed", G_CALLBACK(on_window_key), w);
     gtk_widget_add_controller(w->win, space);
+    GtkEventController *web = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(web, GTK_PHASE_CAPTURE);
+    g_signal_connect(web, "key-pressed", G_CALLBACK(on_web_key), w);
+    g_signal_connect(web, "key-released", G_CALLBACK(on_web_key_up), NULL);
+    gtk_widget_add_controller(w->win, web);
 
     GtkWidget *bar = gtk_header_bar_new();
     GtkWidget *tab = gtk_button_new_from_icon_name("tab-new-symbolic");

@@ -101,10 +101,11 @@ bool bbweb_row_update(int win, int id, const char *text, const char *detail, dou
 bool bbweb_hold_press(int win, int id, const char *button, int ms);
 /* The window closed as its close button does. */
 void bbweb_close(int win);
-/* Ctrl+Shift+O's key event (pressed or released) in any of the process's
- * windows: true when it should open a window (once a press: not for a held
- * key's repeats, wherever the focus went). */
-bool bbweb_new_window_key(unsigned int keyval, unsigned int state, bool pressed);
+/* Ctrl+Shift+O's key event (pressed or released, the event's time in ms,
+ * 0 if it has none) in any of the process's windows: true when it should
+ * open a window (once a press: not for a held key's repeats, wherever the
+ * focus went). */
+bool bbweb_new_window_key(unsigned int keyval, unsigned int state, uint32_t time, bool pressed);
 
 void bbweb_download_destination(int dl, const char *path);
 void bbweb_download_cancel(int dl);

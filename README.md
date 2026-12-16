@@ -104,6 +104,7 @@ sh scripts/linux/linux.sh test --filter MemoryTests
 sh scripts/linux/linux.sh shell         # a shell in the container, the repository at /src
 sh scripts/linux/linux.sh cups-test     # the printing tests, with a CUPS server whose queue writes a file
 sh scripts/linux/linux.sh saver-test /scratch/modules   # the desktop screen saver on X11, xscreensaver and sway (your After Dark modules)
+sh scripts/linux/linux.sh web-test wayland   # Get Software against a local server, on GNOME's mutter (x11: on Xvfb)
 ```
 
 The repository is mounted read-only and the build is kept in a Docker
@@ -655,8 +656,9 @@ or give it to `bluebox web`. Back and Forward are Command-[ and Command-],
 Command-Left and Command-Right, or Control-Left and Control-Right on macOS
 (the Go menu), and Alt+Left and Alt+Right or Ctrl+Left and Ctrl+Right on
 Linux; in a text field of the page those keys still move through the text.
-Command-Shift-O (Ctrl+Shift+O) in a Get Software window opens another;
-held down, it opens one.
+Command-Shift-O (Ctrl+Shift+O) in a Get Software window opens another,
+and in a Blue Box Browser window opens one too (on Linux also its menu's
+Get Software…); held down, it opens one.
 
 ```sh
 bluebox web                                   # the start page

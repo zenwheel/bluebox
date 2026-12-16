@@ -1115,11 +1115,14 @@ static void on_reload(GtkButton *b, gpointer data)
  * too): a held key repeats, and the window it opens may take the focus
  * while it is held, so the repeats reach that window as presses of its own.
  * One latch for all, let go when the O comes up anywhere, or when no press
- * came for a second (its release went elsewhere). */
-static gint64 o_last;
+ * came for a second (its release went elsewhere).  The second is the
+ * events' own time, not when they are handled: opening a window can keep
+ * the loop a second or more, and the repeats queued meanwhile (on Wayland
+ * GTK makes them itself) are still the same press. */
+static uint32_t o_last;
 static bool o_down;
 
-bool bbweb_new_window_key(unsigned int keyval, unsigned int state, bool pressed)
+bool bbweb_new_window_key(unsigned int keyval, unsigned int state, uint32_t time, bool pressed)
 {
     if (keyval != GDK_KEY_O && keyval != GDK_KEY_o)
         return false;
@@ -1130,9 +1133,10 @@ bool bbweb_new_window_key(unsigned int keyval, unsigned int state, bool pressed)
     GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
     if (mods != (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
         return false;
-    gint64 now = g_get_monotonic_time();
-    bool repeat = o_down && now - o_last < G_USEC_PER_SEC;
-    o_last = now;
+    if (!time)
+        time = (uint32_t)(g_get_monotonic_time() / 1000);
+    bool repeat = o_down && (uint32_t)(time - o_last) < 1000;
+    o_last = time;
     o_down = true;
     if (repeat)
         g_printerr("web: Ctrl+Shift+O held: no more windows\n");
@@ -1145,14 +1149,14 @@ static gboolean on_web_key(GtkEventControllerKey *c, guint keyval, guint keycode
     GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
     if ((keyval != GDK_KEY_O && keyval != GDK_KEY_o) || mods != (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
         return false;
-    if (bbweb_new_window_key(keyval, state, true))
+    if (bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), true))
         emit(BBWEB_NEW_WINDOW, w->id, 0, NULL, NULL, NULL, 0);
     return true;
 }
 
 static void on_web_key_up(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
 {
-    bbweb_new_window_key(keyval, state, false);
+    bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), false);
 }
 
 /* Whether the page's focus is in something typed in: a script of ours in

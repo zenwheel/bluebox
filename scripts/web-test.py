@@ -431,6 +431,15 @@ def main():
     keys = run("keys", steps)
     check("Back and Forward by keys, the page's text field keeping its own, "
           "and a held Get Software key opening one window", keys == 0)
+    # The same key from a Blue Box Browser window (macOS: never shown, its
+    # views asked first as a key window's are, then the menus).
+    browser = run("browser-keys", ["loaded", "expect-title Test Garden", "expect-windows 1", "browser",
+                                   f"key hold:2:{more}", "wait 2", "expect-windows 2", "quit"],
+                  {"BLUEBOX_BROWSER_SNAPSHOT": os.path.join(scratch, "unused.png")} if sys.platform == "darwin" else None)
+    said = log("browser-keys")
+    check("a held Get Software key in the Blue Box Browser opening one window", browser == 0
+          and "the browser window took" not in said
+          and (sys.platform == "darwin" or said.count("browser: Get Software") == 1))
 
     # The history in a new process: what came of each, Show, Remove, Clear.
     hist = run("history", [

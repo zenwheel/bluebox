@@ -21,8 +21,10 @@
 #   sh scripts/linux/linux.sh run ARGS       .build/release/bluebox ARGS, no network
 #   sh scripts/linux/linux.sh gui ARGS       the same on an X server in memory (Xvfb), where
 #                                            `bluebox run` shows its GTK window (xrun.sh)
-#   sh scripts/linux/linux.sh web-test       Get Software (bluebox web) against a local web
-#                                            server on Xvfb (scripts/web-test.py), after build
+#   sh scripts/linux/linux.sh web-test [x11|wayland]  Get Software (bluebox web) against a
+#                                            local web server (scripts/web-test.py), after
+#                                            build: on Xvfb, or on GNOME's mutter without a
+#                                            display (IMAGE-mutter, made once as keys-test's)
 #   sh scripts/linux/linux.sh state-map [--check]  Linux's state map, from the debug build
 #   sh scripts/linux/linux.sh ci [STEP...]   the CI's steps (scripts/linux/ci.sh: all, or
 #                                            build, build-tests, test, state-map) in a clean
@@ -121,6 +123,16 @@ build_image() {
 	"$DOCKER" build -t "$image" "$here"
 }
 
+# This image with GNOME's mutter put in (BLUEBOX_LINUX_MUTTER_IMAGE, default
+# IMAGE-mutter), made once: its name in $mutter.
+mutter_image() {
+	mutter=${BLUEBOX_LINUX_MUTTER_IMAGE:-$image-mutter}
+	if ! "$DOCKER" image inspect "$mutter" >/dev/null 2>&1; then
+		printf 'FROM %s\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mutter && rm -rf /var/lib/apt/lists/*\n' "$image" |
+			"$DOCKER" build -t "$mutter" -
+	fi
+}
+
 cmd=${1:-all}
 [ $# -gt 0 ] && shift
 
@@ -184,14 +196,11 @@ keys-test)
 	# keys-test.sh in this image with GNOME's mutter put in (built once,
 	# as IMAGE-mutter); results in the scratch folder's keys-*; no network.
 	[ $# -ge 1 ] || { echo "usage: sh scripts/linux/linux.sh keys-test PROGRAM [wayland|x11] [BUSY_MS]" >&2; exit 2; }
-	if ! "$DOCKER" image inspect "$image-mutter" >/dev/null 2>&1; then
-		printf 'FROM %s\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mutter && rm -rf /var/lib/apt/lists/*\n' "$image" |
-			"$DOCKER" build -t "$image-mutter" -
-	fi
+	mutter_image
 	mkdir -p "$scratch/home"
 	"$DOCKER" run --rm -i --network none -e HOME=/scratch/home -e SETTLE -e MAX_MS -e BLUEBOX_RAW_KEYS \
 		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
-		"$image-mutter" sh /src/scripts/linux/keys-test.sh "/scratch/keys-${2:-wayland}-${3:-0}" "$@"
+		"$mutter" sh /src/scripts/linux/keys-test.sh "/scratch/keys-${2:-wayland}-${3:-0}" "$@"
 	;;
 web-test)
 	# Get Software (bluebox web) end to end on Xvfb against a web server of
@@ -200,9 +209,19 @@ web-test)
 	# namespaces to make in a container.  With GNOME Keyring in the image
 	# (deps.sh), its Secret Service on a session bus of the run's own keeps
 	# a remembered sign-in for a second process (xrun.sh's BLUEBOX_X_KEYRING).
+	# wayland: the same on mutter (xrun.sh's BLUEBOX_GUI=mutter), keys typed
+	# through its RemoteDesktop; results in the scratch folder's web-test-wayland.
+	case ${1:-x11} in
+	x11) web_image=$image gui=x11 out=/scratch/web-test ;;
+	wayland)
+		mutter_image
+		web_image=$mutter gui=mutter out=/scratch/web-test-wayland
+		;;
+	*) echo "usage: sh scripts/linux/linux.sh web-test [x11|wayland]" >&2; exit 2 ;;
+	esac
 	"$DOCKER" run --rm -i --network none -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 -e BLUEBOX_X_KEYRING=1 \
-		-v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
-		"$image" sh /src/scripts/linux/xrun.sh python3 -I /src/scripts/web-test.py /build/release/bluebox /scratch/web-test
+		-e BLUEBOX_GUI="$gui" -v "$repo:/src:ro" -v "$volume:/build:ro" -v "$scratch:/scratch" -w /scratch \
+		"$web_image" sh /src/scripts/linux/xrun.sh python3 -I /src/scripts/web-test.py /build/release/bluebox "$out"
 	;;
 shell)
 	"$DOCKER" run --rm -it \
@@ -254,7 +273,7 @@ state-map)
 	python3 -I "$repo/scripts/state-map.py" "$@" "$out"
 	;;
 *)
-	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|virgl-test|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|web-test|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
+	echo "usage: sh scripts/linux/linux.sh [image|build|build-tests|test [ARGS]|all|cups-test [ARGS]|virgl-test|saver-test MODULES [PART...]|keys-test PROGRAM [wayland|x11] [BUSY_MS]|web-test [x11|wayland]|shell|run ARGS|gui ARGS|state-map [--check]|ci [STEP...]]" >&2
 	exit 2
 	;;
 esac

@@ -1025,10 +1025,24 @@ private final class WebFlippedClip: NSClipView {
                                            windowNumber: 0, context: nil, characters: shifted,
                                            charactersIgnoringModifiers: shifted, isARepeat: isRepeat, keyCode: code)
         else { return }
+        // With the tests' browser window as the key window: its views are
+        // asked first, as AppKit asks a key window's before the menus.
+        if let w = Self.testBrowser?.window, w.performKeyEquivalent(with: event) {
+            return FileHandle.standardError.write(Data("web: the browser window took \(keys)\n".utf8))
+        }
         NSApp.postEvent(event, atStart: false)
     }
 
     var windowCount: Int { Self.windows.count }
+
+    /// The tests' browser window (never shown), the keys' key window.
+    private static weak var testBrowser: BrowserWindowController?
+
+    func openBrowser() -> Bool {
+        guard BrowserWindowController.ephemeral else { return false } // never on the screen
+        Self.testBrowser = BrowserWindowController.open(at: NSHomeDirectory())
+        return true
+    }
 
     func after(_ ms: Int, _ f: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { MainActor.assumeIsolated(f) }

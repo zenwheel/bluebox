@@ -1000,14 +1000,14 @@ static gboolean on_web_key(GtkEventControllerKey *c, guint keyval, guint keycode
     GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
     if ((keyval != GDK_KEY_O && keyval != GDK_KEY_o) || mods != (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
         return false;
-    if (bbweb_new_window_key(keyval, state, true))
+    if (bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), true))
         emit(BBSHELL_ACTION, "web", 0, NULL);
     return true;
 }
 
 static void on_web_key_up(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
 {
-    bbweb_new_window_key(keyval, state, false);
+    bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), false);
 }
 
 static void menu_item(GMenu *menu, const char *label, const char *action, const char *accel)

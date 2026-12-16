@@ -224,9 +224,22 @@ final class WebLoop: @unchecked Sendable {
 
     /// Keys typed into the X display (xdotool, as the tests' person), to
     /// the window that has the focus; "hold:SECONDS:keys" held that long.
+    /// On Wayland, through GNOME Mutter's RemoteDesktop (BLUEBOX_KEYINJECT,
+    /// scripts/linux/keyinject.c, which xrun.sh builds for mutter).
     func key(_ keys: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        let env = ProcessInfo.processInfo.environment
+        if env["WAYLAND_DISPLAY"] != nil, let inject = env["BLUEBOX_KEYINJECT"] {
+            guard let steps = webKeyinjectSteps(keys) else {
+                return FileHandle.standardError.write(Data("web: no key codes for \(keys)\n".utf8))
+            }
+            p.executableURL = URL(fileURLWithPath: inject)
+            p.arguments = ["--mutter"] + steps
+            p.standardOutput = FileHandle.nullDevice
+            try? p.run()
+            return
+        }
         if keys.hasPrefix("hold:") {
             let parts = keys.split(separator: ":", maxSplits: 2).map(String.init)
             let seconds = parts.count == 3 ? parts[1] : "2"
@@ -239,6 +252,43 @@ final class WebLoop: @unchecked Sendable {
     }
 
     var windowCount: Int { GTKWeb.shared?.windows.count ?? 0 }
+
+    func openBrowser() -> Bool {
+        guard GTKBrowser.start(), let browser = GTKBrowser.shared else { return false }
+        return browser.open(at: NSHomeDirectory()) != nil
+    }
+}
+
+/// keyinject's steps for keys as xdotool names them ("ctrl+shift+o",
+/// "alt+Left"; "hold:SECONDS:keys" held that long): Linux input event
+/// codes pressed in order and let go of in reverse.  A Shift tapped first:
+/// mutter makes a session's virtual keyboard at its first key and loses it.
+func webKeyinjectSteps(_ keys: String) -> [String]? {
+    var combo = keys, held = 50
+    if keys.hasPrefix("hold:") {
+        let parts = keys.split(separator: ":", maxSplits: 2).map(String.init)
+        held = Int((Double(parts.count == 3 ? parts[1] : "2") ?? 2) * 1000)
+        combo = parts.last ?? ""
+    }
+    let named: [String: Int] = ["ctrl": 29, "control": 29, "shift": 42, "alt": 56, "super": 125, "left": 105,
+                                "right": 106, "up": 103, "down": 108, "bracketleft": 26, "bracketright": 27,
+                                "return": 28, "escape": 1, "tab": 15, "space": 57]
+    let letters = Array("qwertyuiop"), row2 = Array("asdfghjkl"), row3 = Array("zxcvbnm")
+    var codes: [Int] = []
+    for part in combo.lowercased().split(separator: "+").map(String.init) {
+        if let c = named[part] {
+            codes.append(c)
+        } else if part.count == 1, let ch = part.first {
+            if let i = letters.firstIndex(of: ch) { codes.append(16 + i) }
+            else if let i = row2.firstIndex(of: ch) { codes.append(30 + i) }
+            else if let i = row3.firstIndex(of: ch) { codes.append(44 + i) }
+            else { return nil }
+        } else {
+            return nil
+        }
+    }
+    guard !codes.isEmpty else { return nil }
+    return ["tap:42:30", "sleep:500"] + codes.map { "down:\($0)" } + ["sleep:\(held)"] + codes.reversed().map { "up:\($0)" }
 }
 
 /// Every window, and what gtkweb.c hears.

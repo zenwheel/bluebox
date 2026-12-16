@@ -126,6 +126,15 @@ private func onMain(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { Brows
         open(at: (path as NSString).deletingLastPathComponent, selecting: [path])
     }
 
+    /// Get Software… (Ctrl+Shift+O, as in the shell): a window on this
+    /// main loop, in the shell's process or `bluebox browser`'s own.
+    func getSoftware() {
+        FileHandle.standardError.write(Data("browser: Get Software\n".utf8))
+        guard GTKWeb.start(), GTKWeb.shared?.open(nil) != nil else {
+            return alert(0, "The Get Software window could not be opened.")
+        }
+    }
+
     // MARK: Icons
 
     private func key(_ item: BrowserItem) -> String { "\(item.modified.timeIntervalSince1970)|\(item.flags)|\(item.size)" }
@@ -1163,6 +1172,7 @@ private func genericIcon(_ item: BrowserItem) -> String {
         case "new-window": browser.open(at: location)
         case "new-tab": browser.open(at: location, beside: id)
         case "quit": browser.quit()
+        case "get-software": browser.getSoftware()
         case "open": open(selected)
         case "preview": preview()
         case "clean-up": cleanUp(byName: false)
@@ -1482,6 +1492,9 @@ func browserCommand(_ args: [String]) -> Never {
             BrowserDriver.start(script)
         }
         bbbrowser_run()
+        // Get Software windows opened from it outlast the last browser
+        // window (and their downloads stopping get a few seconds).
+        if GTKWeb.shared != nil { bbweb_run() }
         return BrowserDriver.status
     }
     exit(status)

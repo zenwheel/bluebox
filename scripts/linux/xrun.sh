@@ -5,7 +5,10 @@
 # By default an X server (Xvfb) with a window manager (openbox: title bars,
 # dialogs placed over their windows), GTK on X11.  With BLUEBOX_GUI=wayland,
 # a Wayland compositor instead (weston's headless backend, its desktop
-# shell), GTK on Wayland.
+# shell), GTK on Wayland.  With BLUEBOX_GUI=mutter, GNOME's mutter without
+# a display (when the image has it: linux.sh's IMAGE-mutter), on a session
+# bus of its own, and scripts/linux/keyinject.c built as BLUEBOX_KEYINJECT
+# for keys typed through its RemoteDesktop (Get Software's tests).
 #
 # BLUEBOX_X_SHOT=FILE and BLUEBOX_X_SHOT_AFTER=SECONDS (default 5): the
 # whole display written to FILE as a PNG that long after the command
@@ -24,6 +27,7 @@
 set -u
 
 [ "${BLUEBOX_X_PORTAL:-}" = 1 ] && BLUEBOX_X_DBUS=1
+[ "${BLUEBOX_GUI:-}" = mutter ] && BLUEBOX_X_DBUS=1
 [ "${BLUEBOX_X_KEYRING:-}" = 1 ] && BLUEBOX_X_DBUS=1
 if [ "${BLUEBOX_X_DBUS:-}" = 1 ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
 	exec dbus-run-session -- sh "$0" "$@"
@@ -50,7 +54,32 @@ shot() {
 	fi
 }
 
-if [ "${BLUEBOX_GUI:-x11}" = wayland ]; then
+if [ "${BLUEBOX_GUI:-x11}" = mutter ]; then
+	command -v mutter >/dev/null 2>&1 || { echo "xrun.sh: no mutter in this image" >&2; exit 1; }
+	XDG_RUNTIME_DIR=$(mktemp -d)
+	export XDG_RUNTIME_DIR
+	here=$(cd "$(dirname "$0")" && pwd)
+	# shellcheck disable=SC2046 # pkg-config's flags are words
+	clang -O1 -o "$XDG_RUNTIME_DIR/keyinject" "$here/keyinject.c" $(pkg-config --cflags --libs gio-2.0 x11) -ldl ||
+		{ echo "xrun.sh: keyinject did not build" >&2; exit 1; }
+	BLUEBOX_KEYINJECT=$XDG_RUNTIME_DIR/keyinject
+	export BLUEBOX_KEYINJECT
+	mutter --headless --wayland --no-x11 --virtual-monitor 1280x1024 --wayland-display=wayland-bb >"$XDG_RUNTIME_DIR/mutter.log" 2>&1 &
+	server=$!
+	n=0
+	while [ ! -S "$XDG_RUNTIME_DIR/wayland-bb" ]; do
+		n=$((n + 1))
+		if [ "$n" -gt 100 ]; then
+			echo "xrun.sh: mutter did not start" >&2
+			cat "$XDG_RUNTIME_DIR/mutter.log" >&2
+			exit 1
+		fi
+		sleep 0.1
+	done
+	WAYLAND_DISPLAY=wayland-bb
+	GDK_BACKEND=wayland
+	export WAYLAND_DISPLAY GDK_BACKEND
+elif [ "${BLUEBOX_GUI:-x11}" = wayland ]; then
 	XDG_RUNTIME_DIR=$(mktemp -d)
 	export XDG_RUNTIME_DIR
 	weston --backend=headless --renderer=pixman --width=1280 --height=1024 \

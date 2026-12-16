@@ -25,6 +25,7 @@
 
 #include "bbmem.h"
 #include "present.h"
+#include "qd_internal.h"
 
 BB_HOST static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 /* Under the lock: the screen shown and the window's pixels (the screen's
@@ -192,6 +193,35 @@ void present_px_rgba(const present_state *st, uint32_t v, uint8_t *o)
             o[k] = (uint8_t)(o[k] * st->brightness / 255);
 }
 
+/* One row's run of n pixels from column sx of the page as RGBA, through
+ * the output tables t (NULL: none; the video output's table and the
+ * dimming in one, qd_output_tables), on the vector unit at 8, 16 and 32
+ * bits (qd_simd.c) and through one table of whole pixels below 8. */
+static void page_run(const uint8_t *row, const present_state *f, int sx, int n, const uint8_t (*t)[256],
+                     const uint32_t *tab, const uint8_t (*t5)[32], uint8_t *o)
+{
+    switch (f->depth) {
+    case 32:
+        /* (Dimmed alone, a multiply beats three lookups.) */
+        if (f->lut_on) {
+            qd_xrgb_lut_to_rgba(row + (size_t)sx * 4, o, (size_t)n, t);
+        } else {
+            qd_xrgb_to_rgba(row + (size_t)sx * 4, o, (size_t)n);
+            if (f->brightness != 255)
+                qd_rgba_dim(o, (size_t)n, f->brightness);
+        }
+        return;
+    case 16: qd_x1555_to_rgba(row + (size_t)sx * 2, o, (size_t)n, t5); return;
+    case 8: qd_index_to_rgba(row + sx, o, (size_t)n, tab); return;
+    default:
+        for (int c = 0; c < n; c++, o += 4) {
+            int bit = (sx + c) * f->depth;
+            memcpy(o, &tab[(row[bit >> 3] >> (8 - f->depth - (bit & 7))) & ((1u << f->depth) - 1)], 4);
+        }
+        return;
+    }
+}
+
 bool present_hold_rgba(int x, int y, int w, int h, int r0, int r1, uint8_t *out)
 {
     pthread_mutex_lock(&lock);
@@ -205,17 +235,50 @@ bool present_hold_rgba(int x, int y, int w, int h, int r0, int r1, uint8_t *out)
         pthread_mutex_unlock(&lock);
         return false;
     }
+    /* The C loops (BLUEBOX_QD_SIMD=c) keep the pixel at a time way, the
+     * reference: converted, then the output table, then the dimming. */
+    if (qd_simd_level() == QD_SIMD_C) {
+        for (int r = r0; r < r1; r++) {
+            uint8_t *o = out + (size_t)(r - y) * (size_t)w * 4;
+            for (int c = 0; c < w; c++, o += 4) {
+                int sx = x + c - ox, sy = r - oy;
+                o[3] = 255;
+                if (sx < 0 || sy < 0 || sx >= st.width || sy >= st.height) {
+                    o[0] = o[1] = o[2] = 255;
+                    continue;
+                }
+                present_px_rgba(&st, page_px(page, &st, sx, sy), o);
+            }
+        }
+        pthread_mutex_unlock(&lock);
+        return true;
+    }
+    /* Otherwise the output table and the dimming go into the tables the
+     * rows are looked up in, as machine_screen_rgba's do, once a call. */
+    uint8_t ot[3][256], t5[3][32];
+    const uint8_t (*t)[256] = qd_output_tables(st.lut_on ? (const uint8_t(*)[256])st.lut : NULL, st.brightness, ot);
+    uint32_t tab[256];
+    if (st.depth == 16) {
+        qd_x1555_tables(t, t5);
+    } else if (st.depth == 1) {
+        const uint8_t bw[256][3] = { { 255, 255, 255 } }; /* 0 white, 1 black */
+        qd_index_rgba_table(bw, t, tab);
+    } else if (st.depth < 16) {
+        qd_index_rgba_table((const uint8_t(*)[3])st.clut, t, tab);
+    }
+    /* The columns on the page; off its edge white, as before (not dimmed). */
+    int c0 = ox - x > 0 ? ox - x : 0, c1 = st.width + ox - x < w ? st.width + ox - x : w;
     for (int r = r0; r < r1; r++) {
         uint8_t *o = out + (size_t)(r - y) * (size_t)w * 4;
-        for (int c = 0; c < w; c++, o += 4) {
-            int sx = x + c - ox, sy = r - oy;
-            o[3] = 255;
-            if (sx < 0 || sy < 0 || sx >= st.width || sy >= st.height) {
-                o[0] = o[1] = o[2] = 255;
-                continue;
-            }
-            present_px_rgba(&st, page_px(page, &st, sx, sy), o);
+        int sy = r - oy;
+        if (sy < 0 || sy >= st.height || c1 <= c0) {
+            memset(o, 255, (size_t)w * 4);
+            continue;
         }
+        memset(o, 255, (size_t)c0 * 4);
+        page_run(page + (size_t)sy * st.row_bytes, &st, x + c0 - ox, c1 - c0, t, tab, (const uint8_t(*)[32])t5,
+                 o + (size_t)c0 * 4);
+        memset(o + (size_t)c1 * 4, 255, (size_t)(w - c1) * 4);
     }
     pthread_mutex_unlock(&lock);
     return true;

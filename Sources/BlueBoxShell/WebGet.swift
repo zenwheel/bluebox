@@ -1053,6 +1053,11 @@ enum WebCookieJar {
     func key(_ keys: String)
     /// Get Software windows open.
     var windowCount: Int { get }
+    /// A Blue Box Browser window opened in this process, where the keys
+    /// typed after go (on Linux shown, taking the focus; on macOS never
+    /// shown, BLUEBOX_BROWSER_SNAPSHOT, its views asked first as AppKit
+    /// asks a key window's); false if it can't be.
+    func openBrowser() -> Bool
 }
 
 /// BLUEBOX_WEB_DRIVE=FILE: the steps in FILE, one a line, each once the one
@@ -1087,6 +1092,7 @@ enum WebCookieJar {
 ///   focus SELECTOR      the page's element given the focus
 ///   blur                the page's focused element loses it
 ///   expect-windows N    N Get Software windows (within 10 seconds)
+///   browser             a Blue Box Browser window opened, the keys after typed in it
 ///   snap FILE           the window drawn to a PNG
 ///   quit
 @MainActor enum WebDriver {
@@ -1204,6 +1210,9 @@ enum WebCookieJar {
                            : "(function(){var e=document.querySelector(\(jsString(rest)));if(e)e.focus();})()")
             return host.after(300) { next() }
         case "expect-windows": return until(step, seconds: 10) { host.windowCount == Int(rest) ?? -1 }
+        case "browser":
+            guard host.openBrowser() else { return failed(step, "no browser window can be opened here") }
+            return host.after(1500) { next() }
         case "press":
             guard let row = downloads.rows.last(where: { $0.buttons.contains { $0.id == rest } }) else {
                 return failed(step, "no row has that button")
