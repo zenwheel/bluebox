@@ -1343,6 +1343,15 @@ static void copy_bits(gaddr src_bm, gaddr dst_bm, qrect sr, qrect dr, int mode, 
             for (int v = 0; v < (1 << d.depth); v++)
                 for (int c = 0; c < 3; c++)
                     hash = (hash ^ dcolours[v][c]) * 1099511628211ull;
+            /* And its entries' values: which are reserved, and how they are
+             * numbered, change what colours match. */
+            gaddr dt = d.ctab ? rd32(d.ctab) : 0;
+            if (dt) {
+                int dn = (int16_t)rd16(dt + 6) + 1;
+                hash = (hash ^ rd16(dt + 4)) * 1099511628211ull;
+                for (int i = 0; i < dn && i < 256; i++)
+                    hash = (hash ^ rd16(dt + 8 + (uint32_t)i * 8)) * 1099511628211ull;
+            }
         }
         uint32_t dseed = d.ctab && rd32(d.ctab) ? rd32(rd32(d.ctab)) : 0;
         int hit = -1;

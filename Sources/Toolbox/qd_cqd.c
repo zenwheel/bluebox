@@ -248,6 +248,9 @@ static void set_port_rect(gaddr port, qrect r)
 
 static uint32_t row_bytes_for(int w, int depth) { return (uint32_t)((w * depth + 31) / 32 * 4); }
 
+static bool is_device_table(gaddr ct);
+static bool clear_entry_flags(gaddr ct);
+
 static bool set_pixels(gaddr port, qrect r, int depth, gaddr ctab)
 {
     int w = r.right - r.left, h = r.bottom - r.top;
@@ -279,8 +282,10 @@ static bool set_pixels(gaddr port, qrect r, int depth, gaddr ctab)
      * standard one for the depth; a direct-colour world gets the 8-bit
      * table), which DisposeGWorld disposes. */
     uint32_t ct = ctab ? ctab : tb_GetCTable((int16_t)(depth <= 8 ? depth : 8));
-    if (ctab)
+    if (ctab) {
         tb_HandToHand(&ct);
+        clear_entry_flags(ct); /* the device's reservations are not the world's */
+    }
     /* The pixmap's handle is unlocked: those allocations may have moved
      * it (PixelToy's full-screen world grows the zone, 1995 Toyota Test
      * Drive's strip of cars moves it), so it is found again only now. */
@@ -467,16 +472,18 @@ int16_t tb_QTNewGWorldFromPtr(gaddr gw, int32_t pixelFormat, gaddr boundsRect, i
 
 enum { mapPix = 1 << 16, newDepth = 1 << 17, reallocPix = 1 << 20, clipPix = 1 << 28, stretchPix = 1 << 29 };
 
-static int nearest_index(gaddr dt, gaddr rgb, uint16_t *dist);
+static int nearest_index(gaddr dt, gaddr rgb, uint16_t *dist, bool unreserved);
 
-/* Whether two colour tables hold the same entries (seeds and flags aside). */
+/* Whether two colour tables hold the same entries (seeds and flags aside;
+ * in device tables, the entries' flags too). */
 static bool same_entries(gaddr a, gaddr b)
 {
     uint32_t n = tb_GetHandleSize(a);
     if (n < 8 || n != (uint32_t)tb_GetHandleSize(b) || rd16(rd32(a) + 6) != rd16(rd32(b) + 6))
         return false;
+    bool devices = is_device_table(a) && is_device_table(b);
     for (uint32_t i = 8; i + 2 <= n; i += 2)
-        if (rd16(rd32(a) + i) != rd16(rd32(b) + i))
+        if (!(devices && i % 8 == 0) && rd16(rd32(a) + i) != rd16(rd32(b) + i))
             return false;
     return true;
 }
@@ -500,6 +507,7 @@ static int32_t update_world_table(gaddr port, int depth, gaddr cTable, int32_t f
     uint32_t ct = cTable;
     if (tb_HandToHand(&ct) || !ct)
         return 0;
+    clear_entry_flags(ct);
     int32_t r = 0;
     /* The pixels: a handle's until LockPixels, else the address itself. */
     gaddr base = PixMap_baseAddr(pm);
@@ -510,7 +518,7 @@ static int32_t update_world_table(gaddr port, int depth, gaddr cTable, int32_t f
         uint8_t map[256];
         for (int k = 0; k < n; k++) {
             uint16_t d;
-            map[k] = (uint8_t)(k < olds ? nearest_index(ct, rd32(old) + 8 + (uint32_t)k * 8 + 2, &d) : k);
+            map[k] = (uint8_t)(k < olds ? nearest_index(ct, rd32(old) + 8 + (uint32_t)k * 8 + 2, &d, false) : k);
         }
         qrect b = qrect_get(pm + PixMap_bounds_off);
         uint32_t rb = (uint16_t)PixMap_rowBytes(pm) & 0x3FFF;
@@ -1201,6 +1209,74 @@ static uint16_t generation = 1;
 
 static int table_size(gaddr ct) { return ct && rd32(ct) ? (int16_t)rd16(rd32(ct) + 6) + 1 : 0; }
 
+enum { cRangeErr = -153, cProtectErr = -154, cDevErr = -155 };
+
+/* A device table's entry flags (ProtectEntry, ReserveEntry): in the value
+ * field, with the client that set them in its low byte.  The Palette
+ * Manager gives out no entry a program has flagged.  Its own animated
+ * slots it keeps in reserved[], not in the table: programs draw by colour
+ * onto them and copy the screen's table as it is (ChaosCastle writes its
+ * text in colours its animated palette holds, Flashback maps its worlds'
+ * pictures onto its animated palette, Royal Flush copies the screen's
+ * table for its world), and with them left out of colour matching their
+ * pictures came out black, grey or white. */
+static bool is_device_table(gaddr ct) { return ct && rd32(ct) && (rd16(rd32(ct) + 4) & 0x8000); }
+
+static bool entry_flagged(gaddr ct, int idx, uint16_t bits)
+{
+    return is_device_table(ct) && idx >= 0 && idx < table_size(ct) &&
+           (rd16(rd32(ct) + 8 + (uint32_t)idx * 8) & bits);
+}
+
+/* Set or clear a flag; whether it changed.  An entry left with no flag has
+ * its index as its value again, as the screen's table was made. */
+static bool set_entry_flag(gaddr ct, int idx, uint16_t bit, bool on, int client)
+{
+    if (!is_device_table(ct) || idx < 0 || idx >= table_size(ct))
+        return false;
+    gaddr e = rd32(ct) + 8 + (uint32_t)idx * 8;
+    uint16_t v = rd16(e), flags = v & (ctProtectBit | ctReserveBit);
+    if (!!(v & bit) == on)
+        return false;
+    flags = on ? (uint16_t)(flags | bit) : (uint16_t)(flags & ~bit);
+    wr16(e, !flags ? (uint16_t)idx : (uint16_t)(flags | (on ? client & ctClientMask : v & ctClientMask)));
+    return true;
+}
+
+static bool flagged_by_another(gaddr ct, int idx, uint16_t bits, int client)
+{
+    return entry_flagged(ct, idx, bits) && (rd16(rd32(ct) + 8 + (uint32_t)idx * 8) & ctClientMask) != (client & ctClientMask);
+}
+
+/* The client a device's reservations are made for (SetClientID). */
+static int client_of(gaddr gdh) { return gdh && rd32(gdh) ? GDevice_gdID(rd32(gdh)) : 0; }
+
+/* A table's flags all cleared, and whether there were any: a world's
+ * copy of the screen's table is a table of its own, whose entries nobody
+ * has protected or reserved. */
+static bool clear_entry_flags(gaddr ct)
+{
+    bool any = false;
+    if (!is_device_table(ct))
+        return false;
+    for (int i = 0; i < table_size(ct); i++)
+        if (rd16(rd32(ct) + 8 + (uint32_t)i * 8) & (ctProtectBit | ctReserveBit)) {
+            wr16(rd32(ct) + 8 + (uint32_t)i * 8, (uint16_t)i);
+            any = true;
+        }
+    return any;
+}
+
+/* Colours are matched again once reservations change: the colour cache
+ * dropped, and the device's inverse table made again, its seed as it was
+ * (a world copied from the screen's table keeps copying its indexes). */
+static void reservations_changed(gaddr gdh)
+{
+    qd_colors_changed();
+    if (gdh && rd32(gdh) && rd32(rd32(gdh) + GDevice_gdITable_off))
+        qd_device_itable(gdh);
+}
+
 /* The screen's table, if the screen is indexed; reservations follow it.
  * The screen's, not the current device's: with a GWorld set, its table
  * was taken for a new one and every slot was given up (Missile Command
@@ -1240,8 +1316,9 @@ static bool set_slot_color(gaddr dt, int idx, gaddr rgb)
 }
 
 /* Give an entry a slot: its own index if explicit, else a free one from the
- * top; never the first (white) or last (black).  An animated entry's slot
- * is reserved: no tolerant entry is given it. */
+ * top; never the first (white) or last (black), nor one the program has
+ * protected or reserved itself.  An animated entry's slot is reserved:
+ * no tolerant entry is given it. */
 static int claim_slot(gaddr pal, int i, bool explicit_, bool animated)
 {
     gaddr dt = indexed_table();
@@ -1251,11 +1328,11 @@ static int claim_slot(gaddr pal, int i, bool explicit_, bool animated)
     int idx = -1;
     if (explicit_) {
         idx = i % n;
-        if (idx == 0 || idx == n - 1)
+        if (idx == 0 || idx == n - 1 || entry_flagged(dt, idx, ctProtectBit | ctReserveBit))
             return -1;
     } else {
         for (int k = n - 2; k >= 1; k--)
-            if (!claimed[k]) {
+            if (!claimed[k] && !entry_flagged(dt, k, ctProtectBit | ctReserveBit)) {
                 idx = k;
                 break;
             }
@@ -1295,12 +1372,15 @@ static uint16_t color_distance(gaddr a, gaddr b)
 
 /* The nearest colour in the table: its index and how far it is.  Ties go
  * to the higher index, as an inverse table built from the top gives black
- * its usual last place rather than another black slot. */
-static int nearest_index(gaddr dt, gaddr rgb, uint16_t *dist)
+ * its usual last place rather than another black slot.  Reserved entries
+ * are left out when colours are matched as Color2Index matches them. */
+static int nearest_index(gaddr dt, gaddr rgb, uint16_t *dist, bool unreserved)
 {
     int best = 0;
     uint16_t bd = 0xFFFF;
     for (int k = table_size(dt) - 1; k >= 0; k--) {
+        if (unreserved && entry_flagged(dt, k, ctReserveBit))
+            continue;
         uint16_t d = color_distance(rd32(dt) + 8 + (uint32_t)k * 8 + 2, rgb);
         if (d < bd) {
             bd = d;
@@ -1368,7 +1448,8 @@ static void activate(gaddr pal)
         }
         if (idx >= 0) {
             taken[idx] = true;
-            changed |= set_slot_color(dt, idx, e + ColorInfo_ciRGB_off);
+            if (!entry_flagged(dt, idx, ctProtectBit)) /* protected since: its colour stays */
+                changed |= set_slot_color(dt, idx, e + ColorInfo_ciRGB_off);
         }
     }
     /* The list of indexes to give out. */
@@ -1376,7 +1457,8 @@ static void activate(gaddr pal)
     for (int pass = 0; pass < 2; pass++)
         for (int d = black; d >= 0; d--) {
             int k = black & 0x10 ? ((d >> 4) | (d << 4)) & 0xFF : d;
-            if (k >= n || taken[k] || (pass == 0 ? claimed[k] : !claimed[k] || reserved[k]))
+            if (k >= n || taken[k] || (pass == 0 ? claimed[k] : !claimed[k] || reserved[k]) ||
+                entry_flagged(dt, k, ctProtectBit | ctReserveBit))
                 continue;
             bool listed = false;
             for (int j = 0; j < nlist && !listed; j++)
@@ -1398,7 +1480,7 @@ static void activate(gaddr pal)
         int k = -1;
         if (tolerators < 33 || !missed || tolerance > 0x400) {
             uint16_t dist;
-            k = nearest_index(dt, e + ColorInfo_ciRGB_off, &dist);
+            k = nearest_index(dt, e + ColorInfo_ciRGB_off, &dist, true);
             if (dist <= tolerance) {
                 taken[k] = true; /* close enough: nothing changes */
                 if (k == idx) { /* its own slot still: it keeps it */
@@ -1407,7 +1489,7 @@ static void activate(gaddr pal)
                 }
                 continue;
             }
-            if (taken[k] || reserved[k]) /* another's, or animating */
+            if (taken[k] || reserved[k] || entry_flagged(dt, k, ctProtectBit | ctReserveBit)) /* another's, or animating */
                 k = -1;
         }
         while (k < 0 && next < nlist)
@@ -1500,8 +1582,11 @@ void tb_RestoreDeviceClut(gaddr gdh)
     }
     memset(claimed, 0, sizeof claimed);
     memset(reserved, 0, sizeof reserved);
+    bool flagged = clear_entry_flags(dt);
     generation++;
     bump_seed(dt);
+    if (flagged)
+        reservations_changed(rd32(LM_MainDevice));
 }
 
 void tb_NSetPalette(gaddr w, gaddr pal, int16_t updates)
@@ -1790,13 +1875,25 @@ int32_t tb_GetCTSeed(void)
 }
 
 /* count is the number of entries less one; start -1 takes each entry's
- * value as its index. */
+ * value as its index.  An entry protected, or reserved by another client,
+ * is not changed, and then none is (QDError cProtectErr). */
 void tb_SetEntries(int16_t start, int16_t count, gaddr specs)
 {
     gaddr ct = device_table();
     if (!ct || !rd32(ct))
         return;
-    int n = (int16_t)rd16(rd32(ct) + 6) + 1;
+    int n = (int16_t)rd16(rd32(ct) + 6) + 1, client = client_of(current_device());
+    int16_t err = noErr;
+    for (int i = 0; i <= count; i++) {
+        gaddr s = specs + (uint32_t)i * 8;
+        int index = start < 0 ? (int16_t)rd16(s) : start + i;
+        if (index < 0 || index >= n)
+            err = cRangeErr;
+        else if (entry_flagged(ct, index, ctProtectBit) || flagged_by_another(ct, index, ctReserveBit, client)) {
+            wr16(LM_QDErr_ADDR, (uint16_t)cProtectErr);
+            return;
+        }
+    }
     for (int i = 0; i <= count; i++) {
         gaddr s = specs + (uint32_t)i * 8;
         int index = start < 0 ? (int16_t)rd16(s) : start + i;
@@ -1804,6 +1901,7 @@ void tb_SetEntries(int16_t start, int16_t count, gaddr specs)
             continue;
         gmemcpy(rd32(ct) + 8 + (uint32_t)index * 8 + 2, s + 2, 6);
     }
+    wr16(LM_QDErr_ADDR, (uint16_t)err);
     bump_seed(ct);
     if (rd32(rd32(current_device()) + GDevice_gdITable_off))
         qd_device_itable(current_device());
@@ -1862,9 +1960,40 @@ void tb_RestoreEntries(gaddr src, gaddr dst, gaddr selection)
     qd_screen_load_clut(dst);
 }
 
-void tb_ProtectEntry(int16_t index, int8_t protect) {}
-void tb_ReserveEntry(int16_t index, int8_t reserve) {}
-void tb_SetClientID(int16_t id) {}
+/* ProtectEntry and ReserveEntry flag an entry of the current device's
+ * table for the current client (Inside Macintosh: Advanced Color Imaging,
+ * Color Manager).  A protected entry SetEntries will not change; a
+ * reserved one only its client may, and Color2Index, the inverse table,
+ * RGBForeColor and CopyBits leave it out, so what is drawn by colour never
+ * animates with it.  Setting a flag another client set is cProtectErr;
+ * clearing one is allowed whoever set it.  The table's seed stays, so
+ * worlds copied from it keep copying their indexes. */
+static void flag_entry(int16_t index, uint16_t bit, bool on)
+{
+    gaddr gdh = current_device(), ct = device_table(), pm = device_pixmap();
+    int16_t err = noErr;
+    if (!ct || !pm || PixMap_pixelSize(pm) > 8 || !is_device_table(ct))
+        err = cDevErr;
+    else if (index < 0 || index >= table_size(ct))
+        err = cRangeErr;
+    else if (on && flagged_by_another(ct, index, bit, client_of(gdh)))
+        err = cProtectErr;
+    else if (set_entry_flag(ct, index, bit, on, client_of(gdh)) && bit == ctReserveBit)
+        reservations_changed(gdh);
+    wr16(LM_QDErr_ADDR, (uint16_t)err);
+}
+
+void tb_ProtectEntry(int16_t index, int8_t protect) { flag_entry(index, ctProtectBit, protect != 0); }
+void tb_ReserveEntry(int16_t index, int8_t reserve) { flag_entry(index, ctReserveBit, reserve != 0); }
+
+/* The client the current device's protections and reservations are made
+ * for, and which reserved entries SetEntries may change. */
+void tb_SetClientID(int16_t id)
+{
+    gaddr gdh = current_device();
+    if (gdh && rd32(gdh))
+        GDevice_set_gdID(rd32(gdh), id);
+}
 /* An inverse table: iTabSeed (the colour table's seed), iTabRes, then for
  * every colour cut to res bits a component (red highest) the index of
  * the nearest entry.  Programs that set pixels themselves look colours up
@@ -1905,17 +2034,22 @@ void tb_MakeITable(gaddr ctab, gaddr itab, int16_t res)
         bool used;
         int depth, res;
         uint16_t rgb[256][3];
+        uint16_t flags, values[256]; /* how the entries are numbered, and which are reserved */
         uint8_t cells[1u << 15];
     } kept[KEPT];
     BB_HOST static int next_kept;
-    uint16_t colours[256][3];
+    uint16_t colours[256][3], values[256];
     int nc = n < 256 ? n : 256;
     memset(colours, 0, sizeof colours);
-    for (int v = 0; v < nc; v++)
+    memset(values, 0, sizeof values);
+    uint16_t flags = rd16(rd32(ctab) + 4);
+    for (int v = 0; v < nc; v++) {
         qd_px_rgb(depth, ctab, (uint32_t)v, colours[v]);
+        values[v] = rd16(rd32(ctab) + 8 + (uint32_t)v * 8);
+    }
     for (int k = 0; k < KEPT; k++)
-        if (kept[k].used && kept[k].depth == depth && kept[k].res == res &&
-            !memcmp(kept[k].rgb, colours, sizeof colours)) {
+        if (kept[k].used && kept[k].depth == depth && kept[k].res == res && kept[k].flags == flags &&
+            !memcmp(kept[k].rgb, colours, sizeof colours) && !memcmp(kept[k].values, values, sizeof values)) {
             gput(t + 6, kept[k].cells, cells);
             return;
         }
@@ -1934,6 +2068,8 @@ void tb_MakeITable(gaddr ctab, gaddr itab, int16_t res)
     kept[k].depth = depth;
     kept[k].res = res;
     memcpy(kept[k].rgb, colours, sizeof colours);
+    kept[k].flags = flags;
+    memcpy(kept[k].values, values, sizeof values);
     gput(t + 6, kept[k].cells, cells);
 }
 

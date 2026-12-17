@@ -165,6 +165,12 @@ typedef struct {
     uint8_t entries[PAL_ENTRIES * 8];
     uint32_t n;
     uint16_t rgb[PAL_ENTRIES][3];
+    /* A device table's reserved entries, which colours are never matched
+     * to; and a table whose values number its entries other than in order
+     * is matched by position (npos entries, their colours in pos_rgb). */
+    bool excluded[PAL_ENTRIES], any_excluded;
+    int npos;
+    uint16_t pos_rgb[PAL_ENTRIES][3];
     struct { uint32_t key; uint8_t v; bool used; } hits[PAL_HITS];
 } palette;
 BB_HOST static palette *palettes;
@@ -230,6 +236,31 @@ static palette *palette_for(int depth, gaddr ctab, uint32_t seed)
     if (p->n > PAL_ENTRIES)
         p->n = PAL_ENTRIES;
     qd_px_rgb_all(depth, ctab, p->rgb);
+    memset(p->excluded, 0, sizeof p->excluded);
+    p->any_excluded = false;
+    p->npos = 0;
+    if (t && fits) {
+        bool distinct = true, in_order = true, seen[PAL_ENTRIES] = { false };
+        for (int i = 0; i < count; i++) {
+            uint16_t v = rd16(t + 8 + (uint32_t)i * 8);
+            if (device) {
+                if ((v & ctReserveBit) && (uint32_t)i < p->n)
+                    p->excluded[i] = p->any_excluded = true;
+                continue;
+            }
+            in_order &= v == i;
+            if (v >= p->n || seen[v])
+                distinct = false;
+            else
+                seen[v] = true;
+        }
+        if (!device && !in_order && distinct) {
+            p->npos = count < (int)p->n ? count : (int)p->n;
+            for (int i = 0; i < p->npos; i++)
+                for (int c = 0; c < 3; c++)
+                    p->pos_rgb[i][c] = rd16(t + 8 + (uint32_t)i * 8 + 2 + (uint32_t)c * 2);
+        }
+    }
     memset(p->hits, 0, sizeof p->hits);
     pal_last = fits ? pick : -1;
     return p;
@@ -255,22 +286,35 @@ uint32_t qd_rgb_px(int depth, gaddr ctab, const uint16_t rgb[3])
     uint32_t slot = ((key >> 12) ^ (key >> 4) ^ key) & (PAL_HITS - 1);
     if (pal->hits[slot].used && pal->hits[slot].key == key)
         return pal->hits[slot].v;
-    uint32_t best = 0, best_d = UINT32_MAX, n = pal->n;
+    /* A table numbered out of order is matched by its entries' positions,
+     * as the Color Manager's inverse tables hold them: Ultimate Pool's
+     * table numbers its entries from 1, and the pictures it draws in its
+     * worlds put their positions on the screen (its palette's indexes),
+     * which drew the green felt in the next entry's grey. */
+    const uint16_t (*cols)[3] = pal->npos ? (const uint16_t (*)[3])pal->pos_rgb : (const uint16_t (*)[3])pal->rgb;
+    uint32_t best = 0, best_d = UINT32_MAX, n = pal->npos ? (uint32_t)pal->npos : pal->n;
     /* Black is the last entry when that is black, as in a device's table,
      * even while a fade has made other entries black too. */
-    if (black && !dist(pal->rgb[n - 1], rgb)) {
+    if (black && !pal->excluded[n - 1] && !dist(cols[n - 1], rgb)) {
         best = n - 1;
         n = 0;
     }
-    for (uint32_t v = 0; v < n; v++) {
-        uint32_t d = dist(pal->rgb[v], rgb);
-        if (d < best_d) {
-            best_d = d;
-            best = v;
-            if (!d)
-                break;
+    /* Reserved entries are left out (Inside Macintosh: Advanced Color
+     * Imaging, ReserveEntry): they are for animation, and what is drawn
+     * by colour must not change with them.  If every entry is, the
+     * nearest of them all still answers. */
+    for (int pass = pal->any_excluded ? 0 : 1; pass < 2 && best_d == UINT32_MAX && n; pass++)
+        for (uint32_t v = 0; v < n; v++) {
+            if (pass == 0 && pal->excluded[v])
+                continue;
+            uint32_t d = dist(cols[v], rgb);
+            if (d < best_d) {
+                best_d = d;
+                best = v;
+                if (!d)
+                    break;
+            }
         }
-    }
     pal->hits[slot].key = key;
     pal->hits[slot].v = (uint8_t)best;
     pal->hits[slot].used = true;

@@ -119,6 +119,11 @@ void qd_px_rgb(int depth, gaddr ctab, uint32_t v, uint16_t rgb[3]);
 /* Every value's colour at an indexed depth (2, 4 or 8) at once. */
 void qd_px_rgb_all(int depth, gaddr ctab, uint16_t (*rgb)[3]);
 uint32_t qd_rgb_px(int depth, gaddr ctab, const uint16_t rgb[3]);
+/* A device colour table's entries keep flags in their value field
+ * (Inside Macintosh: Advanced Color Imaging, ProtectEntry and
+ * ReserveEntry): protected from SetEntries, reserved (left out of colour
+ * matching, for animation), and in the low byte the client that set them. */
+enum { ctProtectBit = 0x8000, ctReserveBit = 0x4000, ctClientMask = 0x00FF };
 /* A table's colours changed with its seed as it was (palette animation):
  * colours are found again by the table's entries, not its seed. */
 void qd_colors_changed(void);

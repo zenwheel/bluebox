@@ -1054,6 +1054,212 @@ extension BlueBox {
             tb_RestoreDeviceClut(0)
         }
 
+        /// ReserveEntry flags an entry of the device's table (bit 14 of its
+        /// value, the client in the low byte), and colour matching leaves it
+        /// out: Color2Index, the device's inverse table, RGBForeColor and
+        /// CopyBits' mapping.  The seed stays.  Clearing it puts it back.
+        @Test func reservedEntriesAreLeftOutOfColourMatching() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            _ = initToolbox()
+            let gdh = tb_GetMainDevice()
+            let dt = PixMap_pmTable(rd32(GDevice_gdPMap(rd32(gdh))))
+            func value(_ k: Int) -> UInt16 { rd16(rd32(dt) + 8 + UInt32(k * 8)) }
+            let x = tb_NewPtr(6, false, true)
+            wr16(x, 0x1234); wr16(x + 2, 0x5678); wr16(x + 4, 0x9ABC)
+            let spec = tb_NewPtr(8, false, true)
+            wr16(spec, 10); gmemcpy(spec + 2, x, 6)
+            tb_SetEntries(10, 0, spec)
+            #expect(tb_Color2Index(x) == 10)
+            let seed = rd32(rd32(dt))
+            tb_ReserveEntry(10, 1)
+            #expect(tb_QDError() == 0)
+            #expect(value(10) & 0x4000 != 0)
+            #expect(rd32(rd32(dt)) == seed)
+            #expect(tb_Color2Index(x) != 10)
+            // The device's inverse table: the cell for the colour.
+            let itab = rd32(rd32(gdh) + UInt32(GDevice_gdITable_off))
+            let res = Int(rd16(rd32(itab) + 4))
+            let cell = (Int(0x1234) >> (16 - res)) << (2 * res) | (Int(0x5678) >> (16 - res)) << res | Int(0x9ABC) >> (16 - res)
+            #expect(rd8(rd32(itab) + 6 + UInt32(cell)) != 10)
+            // RGBForeColor in a colour port on the screen.
+            let saved = tb_NewPtr(4, false, true)
+            tb_GetPort(saved)
+            let port = tb_NewPtr(108, true, true)
+            tb_OpenCPort(port)
+            tb_RGBForeColor(x)
+            #expect(GrafPort_fgColor(port) != 10)
+            // CopyBits into a world whose device table has the entry reserved.
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 0); wr16(r + 2, 0); wr16(r + 4, 1); wr16(r + 6, 1)
+            let src = tb_NewPtr(4, false, true), dst = tb_NewPtr(4, false, true)
+            let sct = tb_GetCTable(8)
+            gmemcpy(rd32(sct) + 8 + 3 * 8 + 2, x, 6)
+            #expect(tb_NewGWorld(src, 8, r, sct, 0, 0) == 0)
+            let dct = tb_GetCTable(8)
+            wr16(rd32(dct) + 4, 0x8000) // a device table
+            gmemcpy(rd32(dct) + 8 + 10 * 8 + 2, x, 6)
+            wr16(rd32(dct) + 8 + 10 * 8, 0x4000)
+            #expect(tb_NewGWorld(dst, 8, r, dct, 0, 0) == 0)
+            let dwt = PixMap_pmTable(rd32(tb_GetGWorldPixMap(rd32(dst))))
+            wr16(rd32(dwt) + 8 + 10 * 8, 0x4000) // the world's copy came without it
+            tb_CTabChanged(dwt)
+            let spm = tb_GetGWorldPixMap(rd32(src)), dpm = tb_GetGWorldPixMap(rd32(dst))
+            wr8(tb_GetPixBaseAddr(spm), 3)
+            tb_SetGWorld(rd32(dst), 0)
+            tb_CopyBits(rd32(spm), rd32(dpm), r, r, 0, 0)
+            tb_SetPort(rd32(saved))
+            #expect(rd8(tb_GetPixBaseAddr(dpm)) != 10)
+            wr16(rd32(dwt) + 8 + 10 * 8, 10)
+            tb_CTabChanged(dwt)
+            tb_CopyBits(rd32(spm), rd32(dpm), r, r, 0, 0)
+            #expect(rd8(tb_GetPixBaseAddr(dpm)) == 10)
+            tb_SetGWorld(rd32(saved), gdh)
+            // Reservation cleared: matched again.
+            tb_ReserveEntry(10, 0)
+            #expect(value(10) == 10)
+            #expect(tb_Color2Index(x) == 10)
+            #expect(rd8(rd32(itab) + 6 + UInt32(cell)) == 10)
+            tb_DisposeGWorld(rd32(src))
+            tb_DisposeGWorld(rd32(dst))
+            tb_CloseCPort(port)
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// A palette's animated slots are the Palette Manager's own record:
+        /// the table's values stay as they were and colours drawn by RGB
+        /// still find them.  ChaosCastle writes its text in colours its
+        /// animated palette holds, Flashback maps its worlds' pictures onto
+        /// its animated palette and Royal Flush copies the screen's table
+        /// for its world; flagged and left out of matching, their screens
+        /// came out white, grey and black.  A world copied from the
+        /// screen's table has none of the program's own flags.
+        @Test func animatedSlotsLeaveTheTableAsItIs() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            let w = initToolbox()
+            let dt = PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice()))))
+            func value(_ k: Int) -> UInt16 { rd16(rd32(dt) + 8 + UInt32(k * 8)) }
+            let pal = tb_NewPalette(4, 0, 0x000C, 0) // pmAnimated + pmExplicit
+            let c = tb_NewPtr(6, false, true)
+            wr16(c, 0x2468); wr16(c + 2, 0x1357); wr16(c + 4, 0xFEDC)
+            tb_SetEntryColor(pal, 2, c)
+            tb_SetPalette(w, pal, 1)
+            tb_ActivatePalette(w)
+            #expect(rd16(rd32(dt) + 8 + 2 * 8 + 2) == 0x2468)
+            #expect((0..<256).allSatisfy { value($0) == UInt16($0) })
+            #expect(tb_Color2Index(c) == 2)
+            tb_ReserveEntry(7, 1)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 0); wr16(r + 2, 0); wr16(r + 4, 4); wr16(r + 6, 4)
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 0, r, 0, 0, 0) == 0)
+            let wt = PixMap_pmTable(rd32(tb_GetGWorldPixMap(rd32(gw))))
+            #expect(value(7) == 0x4000)
+            #expect(rd16(rd32(wt) + 8 + 7 * 8) == 7 && rd32(rd32(wt)) == rd32(rd32(dt)))
+            tb_DisposeGWorld(rd32(gw))
+            tb_ReserveEntry(7, 0)
+            tb_DisposePalette(pal)
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// ProtectEntry keeps SetEntries from changing an entry (none of the
+        /// call's entries change, and QDError says cProtectErr); a reserved
+        /// entry only its client may change.  Flags another client set are
+        /// not set again, but anyone may clear them.  The Palette Manager
+        /// gives out neither kind of entry.
+        @Test func protectedAndReservedEntriesAndSetEntries() {
+            machine_set_screen_depth(8)
+            defer { machine_set_screen_depth(1) }
+            launchTestApp()
+            let w = initToolbox()
+            let dt = PixMap_pmTable(rd32(GDevice_gdPMap(rd32(tb_GetMainDevice()))))
+            func color(_ k: Int) -> UInt16 { rd16(rd32(dt) + 8 + UInt32(k * 8 + 2)) }
+            func value(_ k: Int) -> UInt16 { rd16(rd32(dt) + 8 + UInt32(k * 8)) }
+            let specs = tb_NewPtr(24, true, true)
+            for i in 0..<3 { wr16(specs + UInt32(i * 8 + 2), 0x1111 * UInt16(i + 1)) }
+            let before = (19...21).map { color($0) }
+            tb_ProtectEntry(20, 1)
+            #expect(tb_QDError() == 0 && value(20) == 0x8000)
+            tb_SetEntries(19, 2, specs)
+            #expect(tb_QDError() == -154)
+            #expect((19...21).map { color($0) } == before)
+            tb_SetClientID(5)
+            tb_ProtectEntry(20, 1)
+            #expect(tb_QDError() == -154)
+            tb_ProtectEntry(20, 0)
+            #expect(tb_QDError() == 0 && value(20) == 20)
+            tb_SetEntries(19, 2, specs)
+            #expect(tb_QDError() == 0 && color(20) == 0x2222)
+            // Reserved by client 5: its own SetEntries may, another's not.
+            tb_ReserveEntry(30, 1)
+            #expect(value(30) == 0x4005)
+            tb_SetEntries(30, 0, specs)
+            #expect(tb_QDError() == 0 && color(30) == 0x1111)
+            tb_SetClientID(0)
+            tb_SetEntries(30, 0, specs + 8)
+            #expect(tb_QDError() == -154 && color(30) == 0x1111)
+            tb_ReserveEntry(30, 0)
+            #expect(value(30) == 30)
+            tb_ReserveEntry(300, 1)
+            #expect(tb_QDError() == -153)
+            // The Palette Manager leaves them alone: an explicit entry on a
+            // protected index keeps its colour, and slots from the top pass
+            // over a reserved one.
+            tb_ProtectEntry(3, 1)
+            tb_ReserveEntry(254, 1)
+            let keep = color(3)
+            let pal = tb_NewPalette(8, 0, 0x000A, 0) // pmExplicit + pmTolerant
+            let c = tb_NewPtr(6, false, true)
+            wr16(c, 0x0F0F); wr16(c + 2, 0x0F0F); wr16(c + 4, 0x0F0F)
+            for i in 0..<8 { tb_SetEntryColor(pal, Int16(i), c) }
+            let anim = tb_NewPalette(1, 0, 0x0004, 0) // pmAnimated: a slot from the top
+            wr16(c, 0x7070)
+            tb_SetEntryColor(anim, 0, c)
+            tb_SetPalette(w, pal, 1)
+            tb_ActivatePalette(w)
+            #expect(color(3) == keep && color(4) == 0x0F0F)
+            tb_SetPalette(w, anim, 1)
+            tb_ActivatePalette(w)
+            #expect(color(254) != 0x7070 && color(253) == 0x7070)
+            tb_DisposePalette(pal)
+            tb_DisposePalette(anim)
+            tb_ProtectEntry(3, 0)
+            tb_ReserveEntry(254, 0)
+            tb_RestoreDeviceClut(0)
+        }
+
+        /// A table whose values number its entries out of order is matched
+        /// by position, as an inverse table holds it: Ultimate Pool numbers
+        /// its table from 1, draws its pictures in worlds with it and puts
+        /// their pixels on the screen as they are, under a palette made
+        /// from the same table by position; its green felt came out grey.
+        @Test func aTableNumberedOutOfOrderIsMatchedByPosition() {
+            launchTestApp()
+            _ = initToolbox()
+            let ct = tb_GetCTable(8)
+            for i in 0..<255 { wr16(rd32(ct) + 8 + UInt32(i * 8), UInt16(i + 1)) }
+            wr16(rd32(ct) + 6, 254) // 255 entries, numbered 1 to 255
+            tb_CTabChanged(ct)
+            let r = tb_NewPtr(8, false, true)
+            wr16(r, 0); wr16(r + 2, 0); wr16(r + 4, 1); wr16(r + 6, 1)
+            let gw = tb_NewPtr(4, false, true)
+            #expect(tb_NewGWorld(gw, 8, r, ct, 0, 0) == 0)
+            let screen = tb_NewPtr(4, false, true), dev = tb_NewPtr(4, false, true)
+            tb_GetGWorld(screen, dev)
+            tb_SetGWorld(rd32(gw), 0)
+            let c = tb_NewPtr(6, false, true)
+            gmemcpy(c, rd32(ct) + 8 + 100 * 8 + 2, 6)
+            #expect(tb_Color2Index(c) == 100)
+            tb_SetCPixel(0, 0, c)
+            #expect(rd8(tb_GetPixBaseAddr(tb_GetGWorldPixMap(rd32(gw)))) == 100)
+            tb_SetGWorld(rd32(screen), rd32(dev))
+            tb_DisposeGWorld(rd32(gw))
+            tb_DisposeCTable(ct)
+        }
+
         /// Moving or sizing a hidden window leaves the windows under it as
         /// they were (Solitaire Till Dawn sizes its game window while its
         /// splash dialog shows, and never redraws the dialog).
