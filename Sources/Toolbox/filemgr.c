@@ -2089,12 +2089,29 @@ static int16_t pb_write(gaddr pb, bool async)
     if (!f->write && !view)
         return wrPermErr;
     uint16_t mode = rd16(pb + IOParam_ioPosMode_off);
-    int16_t err = set_mark(f, mode, (int32_t)rd32(pb + IOParam_ioPosOffset_off));
-    if (err && err != eofErr)
-        return err;
+    /* Resolve the mark without clamping it to the end: a write positioned
+     * past the logical end-of-file extends the file, as the File Manager
+     * does (set_mark returns eofErr and clamps to the end, which suits a
+     * read, not a write).  R Mover (MCUS #76) builds a resource file by
+     * writing its 16-byte header at offset 0 and its map 240 bytes past
+     * the end, then reads the map back; clamping dropped the map right
+     * after the header, so the read for it hit the end-of-file and the
+     * program stopped with SysError -1. */
+    int32_t off = (int32_t)rd32(pb + IOParam_ioPosOffset_off);
+    int64_t mark;
+    switch (mode & 3) {
+    case fsFromStart: mark = off; break;
+    case fsFromLEOF: mark = (int64_t)f->len + off; break;
+    case fsFromMark: mark = (int64_t)f->pos + off; break;
+    default: mark = f->pos; break;
+    }
+    if (mark < 0)
+        return posErr;
+    f->pos = (uint32_t)mark;
     uint32_t n = rd32(pb + IOParam_ioReqCount_off);
     if (view) {
-        if ((err = rsrc_view_write(rn, f, f->pos, rd32(pb + IOParam_ioBuffer_off), n, false)))
+        int16_t err = rsrc_view_write(rn, f, f->pos, rd32(pb + IOParam_ioBuffer_off), n, false);
+        if (err)
             return err;
         wr32(pb + IOParam_ioActCount_off, n);
         wr32(pb + IOParam_ioPosOffset_off, f->pos);
@@ -2102,6 +2119,8 @@ static int16_t pb_write(gaddr pb, bool async)
     }
     if (!reserve(f, (uint64_t)f->pos + n))
         return dskFulErr;
+    if (f->pos > f->len) /* fill the gap a write past the end leaves */
+        memset(f->buf + f->len, 0, (size_t)(f->pos - f->len));
     gget(f->buf + f->pos, rd32(pb + IOParam_ioBuffer_off), n);
     f->pos += n;
     if (f->pos > f->len)
