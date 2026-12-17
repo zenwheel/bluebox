@@ -19974,6 +19974,17 @@ static void glue_LClick(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_LClipAbove(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int32_t a_port = (int32_t)cpu_pop32(c);
+    int32_t a_layer = (int32_t)cpu_pop32(c);
+    int32_t r = tb_LClipAbove(a_layer, a_port);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_LClrCell(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -34012,6 +34023,16 @@ static void glue_TSMMenuSelect(cpu68k *c, uint16_t trapword)
     cpu_push32(c, ret);
 }
 
+static void glue_TWFGSwitch(cpu68k *c, uint16_t trapword)
+{
+    (void)trapword;
+    uint32_t ret = cpu_pop32(c);
+    int16_t a_layer = (int16_t)cpu_pop16(c);
+    int32_t r = tb_TWFGSwitch(a_layer);
+    wr32(c->a[7], (uint32_t)r);
+    cpu_push32(c, ret);
+}
+
 static void glue_TaskLevel(cpu68k *c, uint16_t trapword)
 {
     (void)trapword;
@@ -37941,7 +37962,9 @@ const dispatch_sig dispatch_sigs[] = {
     {0xA88F, (int32_t)0x2u, "GetSwitchInfo", CONV_STACK, 4, 0, glue_GetSwitchInfo},
     {0xA88F, (int32_t)0x3u, "CancelSwitch", CONV_STACK, 0, 0, glue_CancelSwitch},
     {0xA88F, (int32_t)0x4u, "CurrentProcessToken", CONV_STACK, 0, 4, glue_CurrentProcessToken},
+    {0xA88F, (int32_t)0x8u, "LClipAbove", CONV_STACK, 8, 4, glue_LClipAbove},
     {0xA88F, (int32_t)0xFu, "ProcessTokenAt", CONV_STACK, 4, 4, glue_ProcessTokenAt},
+    {0xA88F, (int32_t)0x11u, "TWFGSwitch", CONV_STACK, 2, 4, glue_TWFGSwitch},
     {0xA88F, (int32_t)0x13u, "OSDispatch13", CONV_STACK, 0, 2, glue_OSDispatch13},
     {0xA88F, (int32_t)0x14u, "NewDesktopWindow", CONV_STACK, 4, 2, glue_NewDesktopWindow},
     {0xA88F, (int32_t)0x15u, "TempMaxMem", CONV_STACK, 4, 4, glue_TempMaxMem},
@@ -41392,7 +41415,9 @@ const char *const dispatch_sig_args[] = {
     "P||switchInfo=p4",
     "P||",
     "P|i4|",
+    "P|i4|layer=i4,port=i4",
     "P|i4|where=P4",
+    "P|i4|layer=i2",
     "P|i2|",
     "P|e2|deskWindow=p4",
     "P|i4|grow=p4",

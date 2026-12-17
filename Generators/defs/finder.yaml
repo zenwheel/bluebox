@@ -192,6 +192,39 @@
     ppc: false
     selector: 0x000F
 
+# $08: LClipAbove, one of the Process Manager's Layer Manager routines
+# ($04 to $0F; $04 GetLayer and $0F LayerFind are the two above).  The real
+# routine clips a graphics port to leave out the layers above a given one,
+# so the Finder may draw under them; the Finder calls it at startup, behind
+# a feature flag, with a nil layer, and ignores the result.  Blue Box's
+# Window Manager keeps each window's own clip and has no separate layers to
+# draw under, so there is nothing to do.
+- function:
+    name: LClipAbove
+    return: LONGINT
+    args:
+      - name: layer
+        type: LONGINT
+      - name: port
+        type: LONGINT
+    dispatcher: OSDispatch
+    ppc: false
+    selector: 0x0008
+
+# $11: TWFGSwitch, the Process Manager's old call to bring a process to the
+# front (it defers to SetFrontProcess on a real system).  The Finder calls
+# it with a layer word and ignores the result.  Blue Box runs one program
+# at a time, always frontmost, so the switch is already done: nothing to do.
+- function:
+    name: TWFGSwitch
+    return: LONGINT
+    args:
+      - name: layer
+        type: INTEGER
+    dispatcher: OSDispatch
+    ppc: false
+    selector: 0x0011
+
 # $4F: a process's entry in the Process Manager's table, by serial number
 # (PEntryFromProcessSerialNumber).  The Finder reads a few of its fields
 # to tell whether a block of memory is a process's own.

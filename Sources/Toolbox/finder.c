@@ -97,6 +97,26 @@ int32_t tb_CurrentProcessToken(void)
 
 int32_t tb_ProcessTokenAt(uint32_t where) { return wm_window_at(where) ? tb_CurrentProcessToken() : 0; }
 
+/* LClipAbove ($08): the Layer Manager's clip of what sits above a layer
+ * (finder.yaml).  Blue Box's Window Manager has no separate layers and
+ * keeps each window's own clip, so there is nothing to do; the Finder
+ * ignores the answer. */
+int32_t tb_LClipAbove(int32_t layer, int32_t port)
+{
+    (void)layer;
+    (void)port;
+    return 0;
+}
+
+/* TWFGSwitch ($11): the old call to bring a process to the front
+ * (finder.yaml).  Blue Box's one program is always frontmost, so the
+ * switch is already done; the Finder ignores the answer. */
+int32_t tb_TWFGSwitch(int16_t layer)
+{
+    (void)layer;
+    return 0;
+}
+
 /* The Process Manager's entry for a process: this run's is a block of its
  * own, all zero, so nothing it is asked about (a heap, a handle) is found
  * to be a process's own; another run's has none (nil). */
