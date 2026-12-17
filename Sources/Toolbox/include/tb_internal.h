@@ -302,6 +302,11 @@ void rm_init(void);
 void rm_update_all(void);
 /* Open a host file's resource fork as a resource file; returns refnum or -1. */
 int16_t rm_open_host_file(const char *path, const uint8_t *fork, uint32_t len, bool read_only);
+/* If h is the map handle of an open resource file, close that file (keeping
+ * the resource chain consistent) and return true.  DisposeHandle calls this
+ * so a program that frees a stale handle landing on a map does not brick the
+ * Resource Manager. */
+bool rm_close_if_map_handle(gaddr h);
 /* A program writing its own file, which the launch opened read-only: an
  * AppleScript applet saving its script as it quits.  Its changed
  * resources written as UpdateResFile writes them, when the File Manager

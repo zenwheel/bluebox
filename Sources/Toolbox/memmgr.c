@@ -1523,6 +1523,12 @@ static void dispose_handle(gaddr h)
 
 void tb_DisposeHandle(gaddr h)
 {
+    /* A resource map handle still open: close the file, so the resource
+     * chain stays whole rather than pointing at the freed block (rsrcmgr.c). */
+    if (rm_close_if_map_handle(h)) {
+        set_mem_err(noErr);
+        return;
+    }
     bool shared = shared_begin(h);
     dispose_handle(h);
     shared_end(shared);

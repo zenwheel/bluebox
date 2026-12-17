@@ -1120,6 +1120,29 @@ int16_t rm_open_host_file(const char *path, const uint8_t *fork, uint32_t len, b
     return open_fork(path, fork, len, read_only, rd32(LM_TheZone));
 }
 
+/* A handle the guest is about to free that is a resource map still open.
+ * The resource map handles live in the heap like any other, so a program
+ * that frees a stale handle can land on one: Disk Librarian keeps a handle
+ * in a global, frees it, and frees it again on its way out of printing,
+ * after that master pointer had been reused for the printer driver's map.
+ * Freeing the block alone would leave the map's "next" field (and the file
+ * table) pointing at freed memory, so the resource chain led into garbage
+ * and no CODE segment would load.  Closing the file instead keeps the chain
+ * and the table consistent; the System file, which never closes, is left
+ * alone.  Returns true if h was an open map (the file is now closed). */
+bool rm_close_if_map_handle(gaddr h)
+{
+    if (!h)
+        return false;
+    for (int i = 0; i < MAX_RESFILES; i++)
+        if (files[i].used && files[i].maph == h) {
+            if (files[i].refnum != sys_refnum)
+                tb_CloseResFile(files[i].refnum);
+            return true;
+        }
+    return false;
+}
+
 void rm_set_system(int16_t rn)
 {
     sys_refnum = rn;
@@ -1174,6 +1197,7 @@ void tb_CloseResFile(int16_t rn)
     }
     if ((int16_t)rd16(LM_CurMap) == rn)
         wr16(LM_CurMap, (uint16_t)(rd32(LM_TopMapHndl) ? map_refnum(rd32(LM_TopMapHndl)) : sys_refnum));
+    f->maph = 0; /* forget it before freeing, so the free is not read as a close */
     tb_DisposeHandle(maph);
     fm_fcb_forget(f->refnum);
     bb_free(f->path);
