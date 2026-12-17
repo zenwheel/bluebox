@@ -1,11 +1,15 @@
 /*
  * Standard File Package.
  *
- * The host shows its own open and save panels.  An application's own
- * dialog items are shown in the panel and clicks on them go to its dialog
- * hook (System 7 and the original calling conventions); its file filter
- * decides which files the panel offers.  Replies are filled as the classic
- * package would.  Without a host every request is cancelled.
+ * The host shows its own open and save panels for plain calls.  A program
+ * that reaches into the dialog (a dialog hook, a modal-dialog filter, a
+ * dialog of its own) gets the classic dialog, drawn and run in the machine
+ * (stdfile_classic.c), as does any program whose stdfile setting is
+ * classic; with stdfile native, its own items are shown in the host's
+ * panel instead and clicks on them go to its hook, in a hidden classic
+ * dialog.  The file filter decides which files either offers.  Replies are
+ * filled as the classic package would.  Without a host every request is
+ * cancelled, unless answered (--file-answer).
  */
 #include <limits.h>
 #include <stdio.h>
@@ -52,17 +56,28 @@ static bool (*filter_fn)(const char *path);
 
 BB_HOST static machine_file_fn file_fn;
 BB_HOST static void *file_ctx;
+BB_HOST static bool file_panel; /* file_fn shows a person the host's panel */
+BB_HOST static int stdfile_mode; /* MACHINE_STDFILE_* */
 static char last_dir[PATH_MAX]; /* where the last panel was left */
 
 void machine_set_file_handler(machine_file_fn fn, void *ctx)
 {
     file_fn = fn;
     file_ctx = ctx;
+    file_panel = false;
 }
+
+void machine_set_file_panel(bool shows_panel) { file_panel = shows_panel && file_fn; }
+
+void machine_set_stdfile_mode(int mode) { stdfile_mode = mode; }
+
+bool stdfile_host_panel(void) { return file_fn && file_panel; }
+
+bool stdfile_answers(void) { return file_fn && !file_panel; }
 
 uint32_t machine_file_type(const char *path) { return fm_type_of_path(path); }
 
-static void utf8_from_pstr(gaddr p, char *out, size_t outsize)
+void utf8_from_pstr(gaddr p, char *out, size_t outsize)
 {
     out[0] = 0;
     if (!p)
@@ -474,6 +489,8 @@ static void begin_session(int16_t dlgid, gaddr hook, gaddr data, bool save, bool
     session.filter_proc = filter_proc;
     session.first_extra = old ? 11 : save ? 13 : 10;
     standard_user_items(d, session.first_extra);
+    if (filter_proc)
+        tb_option_hint("stdfile", "classic", "its Standard File filter sees no keys or clicks in the host's panel");
     call_hook(sfHookFirstCall);
 }
 
@@ -567,6 +584,12 @@ static bool walk_saves(gaddr default_name, char *path, size_t pathsize)
     if (ok)
         LOGF(LOG_UNIMPL, "Standard File: asked again, the walk saves as %s\n", path);
     return ok;
+}
+
+/* (Its statics keep walk_saves's name: a snapshot's are found by it.) */
+bool stdfile_walk_save(gaddr default_name, char *path, size_t pathsize)
+{
+    return walk_saves(default_name, path, pathsize);
 }
 
 /* Ask the host; returns true with a path if the user did not cancel. */
@@ -681,8 +704,71 @@ static void fill_old_reply(gaddr reply, bool good, const char *path, bool save)
     (void)save;
 }
 
+/* The classic dialog, for a call that reaches into it (or every call, as
+ * the stdfile setting asks); the host's panel for plain ones. */
+static bool classic_wanted(gaddr hook, gaddr filter_proc, int16_t dlgid, bool old, bool save)
+{
+    if (stdfile_mode == MACHINE_STDFILE_NATIVE)
+        return false;
+    if (stdfile_mode == MACHINE_STDFILE_CLASSIC)
+        return true;
+    int16_t standard = old ? (save ? -3999 : -4000) : (save ? -6043 : -6042);
+    return hook || filter_proc || (dlgid && dlgid != standard);
+}
+
+/* Run the classic dialog and fill the reply: false if it could not be
+ * made (the program's DLOG missing), for the host's panel to be asked. */
+static bool classic(const stdfile_call *call)
+{
+    char path[PATH_MAX];
+    bool replacing = false, abandoned = false;
+    int r = stdfile_classic(call, path, sizeof path, &replacing, &abandoned);
+    if (r < 0)
+        return false;
+    if (abandoned) /* a drain: the call is made again after resuming */
+        return true;
+    if (call->old) {
+        fill_old_reply(call->reply, r > 0, path, call->save);
+    } else {
+        fill_reply(call->reply, r > 0, path, call->save);
+        if (r > 0)
+            wr8(call->reply + StandardFileReply_sfReplacing_off, replacing);
+    }
+    if (r > 0) {
+        snprintf(last_dir, sizeof last_dir, "%s", path);
+        char *slash = strrchr(last_dir, '/');
+        if (slash)
+            *slash = 0;
+    }
+    return true;
+}
+
+static bool classic_get(gaddr filef, int16_t numt, gaddr tl, gaddr reply, int16_t dlgid, uint32_t where, gaddr hook,
+                        gaddr filter_proc, gaddr active_list, gaddr activate_proc, gaddr data, bool old)
+{
+    if (!classic_wanted(hook, filter_proc, dlgid, old, false))
+        return false;
+    stdfile_call c = { .save = false, .old = old, .dlgid = dlgid, .where = where, .file_filter = filef,
+                       .ntypes = numt, .types = tl, .hook = hook, .filter_proc = filter_proc,
+                       .active_list = active_list, .activate_proc = activate_proc, .data = data, .reply = reply };
+    return classic(&c);
+}
+
+static bool classic_put(gaddr prompt, gaddr name, gaddr reply, int16_t dlgid, uint32_t where, gaddr hook,
+                        gaddr filter_proc, gaddr active_list, gaddr activate_proc, gaddr data, bool old)
+{
+    if (!classic_wanted(hook, filter_proc, dlgid, old, true))
+        return false;
+    stdfile_call c = { .save = true, .old = old, .dlgid = dlgid, .where = where, .prompt = prompt,
+                       .default_name = name, .hook = hook, .filter_proc = filter_proc, .active_list = active_list,
+                       .activate_proc = activate_proc, .data = data, .reply = reply };
+    return classic(&c);
+}
+
 void tb_StandardGetFile(gaddr filef, int16_t numt, gaddr tl, gaddr replyp)
 {
+    if (!filter.proc && classic_get(filef, numt, tl, replyp, 0, 0xFFFFFFFFu, 0, 0, 0, 0, 0, false))
+        return;
     char path[PATH_MAX];
     if (!filter.proc)
         set_filter(filef, 0, false);
@@ -692,6 +778,8 @@ void tb_StandardGetFile(gaddr filef, int16_t numt, gaddr tl, gaddr replyp)
 
 void tb_StandardPutFile(gaddr prompt, gaddr defaultname, gaddr replyp)
 {
+    if (!session.dialog && classic_put(prompt, defaultname, replyp, 0, 0xFFFFFFFFu, 0, 0, 0, 0, 0, false))
+        return;
     char path[PATH_MAX];
     fill_reply(replyp, ask(true, prompt, defaultname, 0, 0, path, sizeof path), path, true);
 }
@@ -699,6 +787,9 @@ void tb_StandardPutFile(gaddr prompt, gaddr defaultname, gaddr replyp)
 void tb_CustomGetFile(gaddr filefilter, int16_t numtypes, gaddr typelist, gaddr replyp, int16_t dlgid, uint32_t where,
                       gaddr dlghook, gaddr filterproc, gaddr activeList, gaddr activateproc, gaddr yourdatap)
 {
+    if (classic_get(filefilter, numtypes, typelist, replyp, dlgid, where, dlghook, filterproc, activeList,
+                    activateproc, yourdatap, false))
+        return;
     begin_session(dlgid, dlghook, yourdatap, false, false, filterproc);
     set_filter(filefilter, yourdatap, true);
     tb_StandardGetFile(filefilter, numtypes, typelist, replyp);
@@ -710,6 +801,9 @@ void tb_CustomGetFile(gaddr filefilter, int16_t numtypes, gaddr typelist, gaddr 
 void tb_CustomPutFile(gaddr prompt, gaddr defaultName, gaddr replyp, int16_t dlgid, uint32_t where, gaddr dlghook,
                       gaddr filterproc, gaddr activeList, gaddr activateproc, gaddr yourdatap)
 {
+    if (classic_put(prompt, defaultName, replyp, dlgid, where, dlghook, filterproc, activeList, activateproc,
+                    yourdatap, false))
+        return;
     begin_session(dlgid, dlghook, yourdatap, true, false, filterproc);
     tb_StandardPutFile(prompt, defaultName, replyp);
     if (!rd8(replyp + StandardFileReply_sfGood_off))
@@ -719,6 +813,8 @@ void tb_CustomPutFile(gaddr prompt, gaddr defaultName, gaddr replyp, int16_t dlg
 
 void tb_SFGetFile(uint32_t p, gaddr prompt, gaddr filef, int16_t numt, gaddr tl, gaddr dh, gaddr rep)
 {
+    if (!session.dialog && classic_get(filef, numt, tl, rep, 0, p, dh, 0, 0, 0, 0, true))
+        return;
     char path[PATH_MAX];
     set_filter(filef, 0, false);
     fill_old_reply(rep, ask(false, prompt, 0, tl, numt, path, sizeof path), path, false);
@@ -727,6 +823,8 @@ void tb_SFGetFile(uint32_t p, gaddr prompt, gaddr filef, int16_t numt, gaddr tl,
 
 void tb_SFPutFile(uint32_t p, gaddr prompt, gaddr name, gaddr dh, gaddr rep)
 {
+    if (!session.dialog && classic_put(prompt, name, rep, 0, p, dh, 0, 0, 0, 0, true))
+        return;
     char path[PATH_MAX];
     fill_old_reply(rep, ask(true, prompt, name, 0, 0, path, sizeof path), path, true);
 }
@@ -734,6 +832,8 @@ void tb_SFPutFile(uint32_t p, gaddr prompt, gaddr name, gaddr dh, gaddr rep)
 void tb_SFPGetFile(uint32_t p, gaddr prompt, gaddr filef, int16_t numt, gaddr tl, gaddr dh, gaddr rep, int16_t dig,
                    gaddr fp)
 {
+    if (classic_get(filef, numt, tl, rep, dig, p, dh, fp, 0, 0, 0, true))
+        return;
     begin_session(dig, dh, 0, false, true, 0);
     tb_SFGetFile(p, prompt, filef, numt, tl, dh, rep);
     if (!rd8(rep + SFReply_good_off))
@@ -773,6 +873,8 @@ int16_t tb_AddFilePreview(int16_t refnum, int32_t type, int32_t data) { return n
 
 void tb_SFPPutFile(uint32_t p, gaddr prompt, gaddr name, gaddr dh, gaddr rep, int16_t dig, gaddr fp)
 {
+    if (classic_put(prompt, name, rep, dig, p, dh, fp, 0, 0, 0, true))
+        return;
     begin_session(dig, dh, 0, true, true, 0);
     tb_SFPutFile(p, prompt, name, dh, rep);
     if (!rd8(rep + SFReply_good_off))

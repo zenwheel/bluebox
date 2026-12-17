@@ -985,7 +985,7 @@ forgets it.
 
 | Settings | What they are |
 |---|---|
-| `depth`, `scale`, `appearance`, `highlight`, `display`, `screen`, `native-dialogs` | [The screen and windows](#the-screen-and-windows) |
+| `depth`, `scale`, `appearance`, `highlight`, `display`, `screen`, `native-dialogs`, `stdfile` | [The screen and windows](#the-screen-and-windows) |
 | `cpu`, `powerpc`, `power-mac`, `fpu`, `addressing`, `timing`, `jit` | The processor ([run options](#run-options), [speed](#speed)) |
 | `system`, `carbonlib`, `quicktime` | [The versions a program sees](#the-versions-a-program-sees) |
 | `extensions`, `shared-heap` | [Programs side by side](#apples-finder-and-programs-side-by-side) |
@@ -1147,6 +1147,32 @@ runs always do.
 
 ```sh
 bluebox set "Some Program" native-dialogs off    # its own dialogs as it draws them
+```
+
+Open and Save dialogs are the host's panels for a program that only asks
+for a file. A program that reaches into the dialog (a dialog hook, a
+filter that sees its keys and clicks, its own items in `CustomGetFile`,
+`CustomPutFile`, `SFPGetFile` or `SFPPutFile`) gets System 7's own
+Standard File dialog instead, drawn in the machine by the Dialog
+Manager: the file list with its icons and type-ahead, the folder pop-up,
+Desktop, Eject and New Folder, the replace and new-folder dialogs, and
+every pseudo-item a hook is given (first and last call, null events,
+rebuilding the list, opening a folder, the selection changed ...).
+`bluebox set <app> stdfile classic` gives a program the classic dialogs
+always, `native` the host's always, `auto` (the default) as above.
+Headless runs answer either with `--file-answer` and the walk's answers.
+In the classic dialog, Eject (or Command-E) puts away the disk it is in, or
+the volume selected on the Desktop, as the Finder's Eject does: it is
+enabled for a mounted disk image, CD or floppy, and dimmed for the startup
+disk and AppleShare volumes; the dialog then shows the startup disk. The
+old forms' Drive button (and Command-Left and Right) goes round the
+volumes in the order of their drives, back to the first after the last,
+and is dimmed when there is only one volume. Balloon help's item (3) is
+System 7's invisible help item; nothing of it is drawn, and balloons are
+not shown.
+
+```sh
+bluebox set "Some Program" stdfile classic    # System 7's Open and Save dialogs in the machine
 ```
 
 ### Keys the host keeps

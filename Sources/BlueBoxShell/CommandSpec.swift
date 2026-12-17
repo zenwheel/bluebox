@@ -184,7 +184,7 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
         ("rave-engine", ["ati", "standard", "default"]), ("system", ["default"]), ("carbonlib", ["default"]),
         ("quicktime", ["default"]), ("grace-area", ["default"]), ("extensions", ["none", "default"]),
         ("shared-heap", onOff), ("translate-documents", onOff), ("power-mac", onOff), ("native-dialogs", onOff),
-        ("folders", ["none", "default"]),
+        ("stdfile", ["classic", "native", "auto", "default"]), ("folders", ["none", "default"]),
         ("fpu", ["none", "68881", "68882", "68040", "default"]), ("addressing", ["24", "32", "default"]),
         ("timing", ["fast", "accurate", "default"]),
         ("scale", ["1", "1.5", "2", "3", "default"]),

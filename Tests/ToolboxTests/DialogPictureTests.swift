@@ -562,6 +562,10 @@ extension BlueBox {
             Self.hookItems = []
             Self.offeredItems = []
             let hook = native_register(Self.hook, "test hook", 0)
+            // The host's panel with the hook (stdfile native); the classic
+            // dialog is StandardFileClassic's.
+            machine_set_stdfile_mode(Int32(MACHINE_STDFILE_NATIVE))
+            defer { machine_set_stdfile_mode(Int32(MACHINE_STDFILE_AUTO)) }
             machine_set_file_handler({ rq, _, _, _ in
                 guard let rq = rq?.pointee else { return false }
                 withUnsafeBytes(of: rq.items) { raw in
@@ -617,6 +621,8 @@ extension BlueBox {
             Self.filterEvents = []
             let hook = native_register(Self.hook, "test hook", 0)
             let filter = native_register(Self.filter, "test filter", 0)
+            machine_set_stdfile_mode(Int32(MACHINE_STDFILE_NATIVE))
+            defer { machine_set_stdfile_mode(Int32(MACHINE_STDFILE_AUTO)) }
             machine_set_file_handler({ _, _, _, _ in
                 machine_file_idle()
                 return false

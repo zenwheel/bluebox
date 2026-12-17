@@ -65,8 +65,9 @@ static as_obj *text_param(as_obj *v)
 /* BLUEBOX_SCRIPT_ANSWERS: a headless run's answers to the dialogs, in
  * order, separated by "|": a button's title chooses it, anything else is
  * typed into the dialog's text field (or picks a list's item) and the
- * default button chosen.  Once they run out, the defaults again. */
-static bool scripted_answer(machine_script_dialog *d, int *button)
+ * default button chosen.  Once they run out, the defaults again.  The
+ * classic Standard File dialog takes its answers from them too. */
+bool as_script_answer(char *out, size_t size)
 {
     BB_HOST static const char *next; /* the run's environment */
     BB_HOST static bool started;
@@ -78,9 +79,16 @@ static bool scripted_answer(machine_script_dialog *d, int *button)
         return false;
     const char *end = strchr(next, '|');
     size_t n = end ? (size_t)(end - next) : strlen(next);
-    char answer[256];
-    snprintf(answer, sizeof answer, "%.*s", (int)(n < 255 ? n : 255), next);
+    snprintf(out, size, "%.*s", (int)(n < size - 1 ? n : size - 1), next);
     next = end ? end + 1 : next + n;
+    return true;
+}
+
+static bool scripted_answer(machine_script_dialog *d, int *button)
+{
+    char answer[256];
+    if (!as_script_answer(answer, sizeof answer))
+        return false;
     for (int i = 0; i < d->nbuttons; i++)
         if (!strcmp(d->buttons[i], answer)) {
             *button = i + 1;

@@ -5415,6 +5415,7 @@ int gtkhost_run(const gtkhost_options *o)
     gtkhost_gamepads_start();
     machine_set_alert_handler(alert_handler, NULL);
     machine_set_file_handler(file_handler, NULL);
+    machine_set_file_panel(true); /* a person works the classic Standard File dialog too */
     /* The native appearance's controls in the GTK theme (gtkcontrols.h),
      * drawn by this thread's main loop. */
     gtkcontrols_install(true);

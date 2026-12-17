@@ -4,3 +4,5 @@ cmake_minimum_required(VERSION 3.10)
 project(ClassicProbes C)
 
 add_subdirectory(MemRsrc)
+
+add_subdirectory(SFHooks)

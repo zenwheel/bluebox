@@ -23,6 +23,7 @@ Some programs need a value of an option other than Blue Box's default: a game th
 | translate-documents | `bluebox set <app> translate-documents <value>` | unless a translate-documents setting chooses (on: documents of kinds it doesn't open translated first) |
 | power-mac | `bluebox set <app> power-mac <value>` | unless a power-mac setting, --power-mac or --no-power-mac chooses, or a 68k processor or Mac is (on, the default: a 68k program runs on a Power Mac, Mixed Mode and PowerPC code beside its own; off: a 68k Mac) |
 | placed-windows | `bluebox set <app> placed-windows <value>` | on Linux, rootless on Wayland, unless a placed-windows setting chooses (else the whole screen once two windows without title bars show) |
+| stdfile | `bluebox set <app> stdfile <value>` | unless a stdfile setting chooses (else auto: System 7's classic dialog for a program that installs a dialog hook or filter or has its own dialog, the host's panels for the rest) |
 
 ## Programs
 

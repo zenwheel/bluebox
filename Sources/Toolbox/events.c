@@ -428,6 +428,8 @@ uint64_t events_script_next_at(void)
     return 0;
 }
 
+bool events_script_pending(void) { return script_next < nscript; }
+
 void machine_choose_menu(int16_t menu_id, int16_t item);
 
 void machine_advance_ticks(void);

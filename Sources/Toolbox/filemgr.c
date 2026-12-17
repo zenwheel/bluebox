@@ -4661,6 +4661,28 @@ static int16_t unmount_volume(mount *m, int kind)
     return noErr;
 }
 
+bool fm_volume_ejectable(int16_t vref)
+{
+    mount *m = NULL;
+    if (!vinfo_volume(0, vref, 0, &m) || !m)
+        return false; /* the startup disk stays */
+    return !as_is_share_path(m->root);
+}
+
+int16_t fm_eject_volume(int16_t vref)
+{
+    mount *m = NULL;
+    if (!vinfo_volume(0, vref, 0, &m))
+        return nsvErr;
+    if (!m)
+        return fBsyErr;
+    int16_t gone = m->vref;
+    int16_t err = unmount_volume(m, EJECT);
+    if (err)
+        finder_volume_notice(VN_ABOUT_TO_GO_OFFLINE, gone, err);
+    return err;
+}
+
 int16_t tb_PBUnmountVol(gaddr pb) { return unmount(pb, UNMOUNT); }
 int16_t tb_PBEject(gaddr pb) { return unmount(pb, EJECT); }
 int16_t tb_PBOffLine(gaddr pb) { return unmount(pb, OFFLINE); }

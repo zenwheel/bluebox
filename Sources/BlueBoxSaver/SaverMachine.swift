@@ -202,6 +202,9 @@ final class SaverMachine: @unchecked Sendable {
     static func installFileHandler() {
         guard !fileHandlerInstalled else { return }
         fileHandlerInstalled = true
+        // A module's setup asks through the host's panel whatever it
+        // passes: its screen here takes no clicks or keys for a dialog.
+        machine_set_stdfile_mode(Int32(MACHINE_STDFILE_NATIVE))
         machine_set_file_handler({ rqPtr, pathOut, pathSize, _ in
             guard let rq = rqPtr?.pointee, let pathOut else { return false }
             let prompt = withUnsafeBytes(of: rq.prompt) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }

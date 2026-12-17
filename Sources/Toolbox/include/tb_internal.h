@@ -422,6 +422,28 @@ uint32_t gestalt_value(uint32_t selector, uint32_t fallback);
  * a request answered with a host path, and a filter of its own for the
  * files an open panel offers (true hides; NULL for none). */
 bool stdfile_request(machine_file_request *rq, char *path, size_t pathsize);
+/* A Standard File call for the classic dialog (stdfile_classic.c). */
+typedef struct {
+    bool save, old;             /* Put; the original forms (SFGetFile, SFPPutFile ...) */
+    int16_t dlgid;              /* the program's DLOG, or 0 for the standard one */
+    uint32_t where;             /* top-left, or (-1, -1) centred */
+    gaddr prompt, default_name; /* Put's Pascal strings */
+    gaddr file_filter;          /* Get's FileFilterProc (YD in System 7's forms) */
+    int16_t ntypes;
+    gaddr types;
+    gaddr hook, filter_proc, active_list, activate_proc, data; /* data: yourDataPtr */
+    gaddr reply;                /* StandardFileReply, or SFReply for the original forms */
+} stdfile_call;
+/* Run it: 1 with the host path chosen (replacing set for a file there
+ * already), 0 cancelled, -1 if the dialog could not be made; abandoned
+ * for a drain (the call is made again after resuming). */
+int stdfile_classic(const stdfile_call *call, char *path, size_t pathsize, bool *replacing, bool *abandoned);
+bool stdfile_host_panel(void);  /* a person is shown the host's panel */
+bool stdfile_answers(void);     /* a script answers file dialogs (--file-answer) */
+bool stdfile_walk_save(gaddr default_name, char *path, size_t pathsize);
+void utf8_from_pstr(gaddr p, char *out, size_t outsize);
+/* BLUEBOX_SCRIPT_ANSWERS's next answer, taken (as_osax.c). */
+bool as_script_answer(char *out, size_t size);
 bool stdfile_save_with_popup(const char *prompt, const char *default_name, const char *label, const char *choices,
                              int *choice, char *path, size_t pathsize);
 void stdfile_set_filter(bool (*fn)(const char *path));
@@ -557,6 +579,12 @@ void fm_host_moved(const char *from, const char *to);
 void fm_host_deleted(const char *path);
 bool fm_path_in_use(const char *path);
 void fm_volume_touched(const char *root);
+bool as_is_share_path(const char *path);
+/* Standard File's Eject: is the volume one a disk leaves (a mounted disk
+ * image, CD or floppy; not the startup disk or an AppleShare volume), and
+ * put it away as the Finder's Eject does (the error, if it stays). */
+bool fm_volume_ejectable(int16_t vref);
+int16_t fm_eject_volume(int16_t vref);
 bool appleshare_mount_now(const char *spec, char *err, size_t errlen); /* mounted while the program runs */
 int16_t fm_mount_folder_now(const char *root, const char *name, int16_t *drive); /* a folder as a volume, now */
 void notify_host(int id, const char *text); /* a host notification of ours (notify.c) */
@@ -704,6 +732,7 @@ bool wm_in_update(void);
 /* Scripted input (events.c): apply the steps due by `now`; the next one's time. */
 void events_script_pump(uint64_t now);
 uint64_t events_script_next_at(void);
+bool events_script_pending(void); /* any scripted step still to come */
 /* Bring Ticks up to host time. */
 void machine_advance_ticks(void);
 /* The machine's clock (ns): wall clock with a host, instructions without. */
@@ -1050,6 +1079,12 @@ uint8_t menu_item_modifiers(gaddr mh, int item); /* Mac OS 8's kMenu...Modifier 
 gaddr dialog_from_resource(int16_t id, gaddr dst, gaddr behind, int vis_override, int32_t refcon_override,
                            bool use_refcon);
 void dialogs_reset(void);
+/* ModalDialog on dialog d with a filter in C, which sees each event first
+ * (true: *itemp is the item hit), as a program's filter would. */
+typedef bool (*dialog_cfilter)(gaddr d, gaddr evt, gaddr itemp, void *ctx);
+void dialog_modal_cfilter(gaddr d, dialog_cfilter fn, void *ctx, gaddr itemp);
+/* A PowerPC procedure given as a bare transition vector (dialogs.c). */
+bool dialog_bare_tvector(gaddr p);
 
 /* ---- Alias Manager ---- */
 

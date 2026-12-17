@@ -79,7 +79,15 @@ static void trap_done_native(cpu68k *c, uint16_t tw)
 
 /* A new run: the trap code went with the old heap, its native with the old
  * table of natives. */
-void ppc_glue_reset(void) { trap_code = 0; }
+/* Set at each boot: pb_scratch's block was in the last boot's system heap
+ * (cleared there, it overwrote what the next program put in its place). */
+BB_HOST static bool pb_stale;
+
+void ppc_glue_reset(void)
+{
+    trap_code = 0;
+    pb_stale = true;
+}
 
 bool ppc_trap_word_at(gaddr pc) { return trap_code && pc >= trap_code && pc < trap_code + TRAP_DEPTH * 8; }
 /* The trap code's place in the guest's memory: a trap word, the native
@@ -176,6 +184,10 @@ void ppc_copy(gaddr dst, gaddr src, uint32_t n)
 static gaddr pb_scratch(void)
 {
     static gaddr pb;
+    if (pb_stale) {
+        pb = 0;
+        pb_stale = false;
+    }
     if (!pb)
         pb = tb_NewPtr(128, true, true);
     gmemset(pb, 0, 128);

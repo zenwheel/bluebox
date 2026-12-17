@@ -840,6 +840,7 @@ func usageText(linux: Bool = linuxBuild) -> String {
                 [grace-area N|default] [extensions "FILE,..."|none|default]
                 [shared-heap on|off|default] [translate-documents on|off|default]
                 [power-mac on|off|default] [native-dialogs on|off|default]
+                [stdfile classic|native|auto|default]
                 [folders "FOLDER,..."|none|default]\(linux ? "\n                [placed-windows screen|rootless|default]" : "")
                 [fpu none|68881|68882|68040|default]
     \(setAppearance)\
@@ -889,6 +890,11 @@ func usageText(linux: Bool = linuxBuild) -> String {
           native-dialogs off keeps a program's modal dialogs that only say
           something (buttons, text, icons, a picture) as the program draws them;
           on, the default, they are the host's alerts, as alerts are.
+          stdfile classic gives the program System 7's own Open and Save
+          dialogs, drawn in the machine (its file list, folder pop-up, Desktop
+          and New Folder, typing to choose a name); native, the host's panels
+          always; auto, the default, the classic ones only for a program that
+          reaches into the dialog (a dialog hook, a filter, a dialog of its own).
           folders ~/Documents/Mac grants the program's runs host folders (comma-
           separated), each a volume of its own on the classic desktop and in
           the Open and Save dialogs; elsewhere the host stays out of sight.
@@ -1959,6 +1965,11 @@ func runCommand(_ args: [String], resume: String? = nil) {
     // A program's own dialogs that only say something: the host's alerts
     // unless set off.
     machine_set_native_dialogs(saved.nativeDialogs ?? true)
+    // Standard File's dialogs: as set, else what the program is known to
+    // want, else auto (the classic dialog for a program that reaches into it).
+    let stdFile = saved.stdFile ?? requiredStdFile(application: app) ?? "auto"
+    machine_set_stdfile_mode(stdFile == "classic" ? Int32(MACHINE_STDFILE_CLASSIC)
+        : stdFile == "native" ? Int32(MACHINE_STDFILE_NATIVE) : Int32(MACHINE_STDFILE_AUTO))
     // Grace areas: as chosen, else what the program is known to need, else the default.
     if let g = graceAreaOption ?? saved.graceArea ?? requiredGraceArea(application: app) {
         machine_set_heap_grace(Int32(g), true)

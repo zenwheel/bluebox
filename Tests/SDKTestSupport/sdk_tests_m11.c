@@ -1042,6 +1042,9 @@ const char *sdk_test_custom_file(const char *dir)
     const OSType types[1] = { 'TEXT' };
     SInt16 order[3] = { 2, 10, 11 };
 
+    /* The host's panel with the program's procedures (stdfile native): the
+     * classic dialog's are StandardFileClassic's. */
+    machine_set_stdfile_mode(MACHINE_STDFILE_NATIVE);
     machine_set_file_handler(sf_answer, NULL);
     StandardFileReply reply;
     memset(&reply, 0xAA, sizeof reply);
@@ -1088,6 +1091,7 @@ const char *sdk_test_custom_file(const char *dir)
     DisposeDlgHookYDUPP(hook);
     DisposeModalFilterYDUPP(mf);
     DisposeActivateYDUPP(act);
+    machine_set_stdfile_mode(MACHINE_STDFILE_AUTO);
     BBDetachFromMachine();
     return NULL;
 }

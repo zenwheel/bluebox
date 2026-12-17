@@ -734,6 +734,17 @@ void machine_file_idle(void);
 bool machine_file_filtered(const char *path);
 typedef bool (*machine_file_fn)(const machine_file_request *rq, char *path, size_t pathsize, void *ctx);
 void machine_set_file_handler(machine_file_fn fn, void *ctx);
+/* Whether the handler shows a person the host's panel (the shell's
+ * windows), rather than answering from a script (--file-answer, tests):
+ * with a person there the classic dialog is worked by them; without, it
+ * takes the handler's answer.  machine_set_file_handler clears it. */
+void machine_set_file_panel(bool shows_panel);
+/* Which Standard File dialog programs get (the stdfile setting): auto,
+ * the classic one for a program that reaches into it (a dialog hook, a
+ * modal-dialog filter, a dialog of its own) and the host's panel for the
+ * rest; classic for every call; native, the host's panel always. */
+enum { MACHINE_STDFILE_AUTO, MACHINE_STDFILE_CLASSIC, MACHINE_STDFILE_NATIVE };
+void machine_set_stdfile_mode(int mode);
 /* While the panel is up (callable from the host's main thread): the user
  * clicked an extra item, or edited one (text is UTF-8, or NULL).  Runs the
  * app's dialog hook; returns 0, or 1 / 2 if the app asks to save (open) or

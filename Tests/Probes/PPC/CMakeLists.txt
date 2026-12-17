@@ -4,3 +4,5 @@ cmake_minimum_required(VERSION 3.10)
 project(ClassicPPCProbes C)
 
 add_subdirectory(PPCHello)
+
+add_subdirectory(PPCSFHooks)

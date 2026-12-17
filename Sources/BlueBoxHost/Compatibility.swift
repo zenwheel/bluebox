@@ -510,6 +510,13 @@ public let knownPlacedWindows: [ProgramKey: Known<String>] = [
                            + "Wayland each went where the desktop put it, the scores away from the field"),
 ]
 
+/// Programs and the Standard File dialogs they want (stdfile): "classic"
+/// for one that needs System 7's own dialog in the machine though it
+/// installs no hook (it reads the dialog's state some other way), "native"
+/// for one whose hook is better left to the host's panel.  Unlisted, a
+/// program gets the classic dialog when it reaches into it (auto).
+public let knownStdFile: [ProgramKey: Known<String>] = [:]
+
 /// The grace area every heap block gets after its data when nothing says
 /// otherwise (memmgr.c's GRACE_DEFAULT).
 public let defaultGraceArea = 16
@@ -596,6 +603,9 @@ public let compatOptions: [CompatOption] = [
     CompatOption(name: "placed-windows", isSetting: true,
                  applies: "on Linux, rootless on Wayland, unless a placed-windows setting chooses (else the whole screen once two windows without title bars show)",
                  table: "knownPlacedWindows", row: knownRow(quoted: true)),
+    CompatOption(name: "stdfile", isSetting: true,
+                 applies: "unless a stdfile setting chooses (else auto: System 7's classic dialog for a program that installs a dialog hook or filter or has its own dialog, the host's panels for the rest)",
+                 table: "knownStdFile", row: knownRow(quoted: true)),
 ]
 
 /// A string as a Swift literal.
@@ -714,6 +724,9 @@ public let compatibilityTables: [CompatTable] = [
     }),
     CompatTable(name: "knownPlacedWindows", rows: knownPlacedWindows.map { key, k in
         CompatRow(program: k.program, key: key, option: "placed-windows", value: k.value, why: k.why)
+    }),
+    CompatTable(name: "knownStdFile", rows: knownStdFile.map { key, k in
+        CompatRow(program: k.program, key: key, option: "stdfile", value: k.value, why: k.why)
     }),
 ]
 
@@ -849,6 +862,11 @@ public func requiredTranslateDocuments(application path: String) -> String? {
 /// screen from the start on Wayland ("screen") or stay rootless, or nil.
 public func requiredPlacedWindows(application path: String) -> String? {
     ProgramIdentity(path: path).flatMap { lookup(knownPlacedWindows, $0)?.value }
+}
+
+/// The Standard File dialogs a known program wants ("classic", "native"), or nil.
+public func requiredStdFile(application path: String) -> String? {
+    ProgramIdentity(path: path).flatMap { lookup(knownStdFile, $0)?.value }
 }
 
 /// Whether a known 68k program runs on a Power Mac ("on", "off"), or nil.

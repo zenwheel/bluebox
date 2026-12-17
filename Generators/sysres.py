@@ -4,7 +4,8 @@
 The cursors every System file had (CURS 1-4: I-beam, cross, plus, watch),
 the alert icons (ICON 0-2: stop, note, caution), drawn here as ASCII art
 (our own designs in the classic manner), and the Standard File dialogs
-(DLOG/DITL -4000, -3999, -6042, -6043) with the item numbers applications
+(DLOG/DITL -4000, -3999, -6042, -6043, and -6045 to -6047, its New Folder,
+Replace and error dialogs) with the item numbers applications
 rely on when they customise them, the U.S. keyboard layout, the ADB key
 maps (KMAP 0 and 2) and the U.S.
 international resources (itl0, itl1, itl2, itl4, itlb, itlc, itlm; intlres.py),
@@ -207,15 +208,19 @@ ICONS = {
 }
 
 
-# Dialog items: (type, (top, left, bottom, right), text).
-USER, BUTTON, STAT, EDIT, DISABLED = 0, 4, 8, 16, 128
+# Dialog items: (type, (top, left, bottom, right), text, or an icon's ID as bytes).
+USER, HELP, BUTTON, STAT, EDIT, ICON, DISABLED = 0, 1, 4, 8, 16, 32, 128
+# A help item (Balloon Help's): drawn as nothing, it names the 'hdlg' that
+# gives the dialog's balloons: scan from the dialog's own resource, hdlg ID.
+def help_item(hdlg_id):
+    return (HELP | DISABLED, (0, 0, 0, 0), bytes([0, 1]) + (hdlg_id & 0xFFFF).to_bytes(2, "big"))
 
 DIALOGS = {
     # System 7 SFGetFile / CustomGetFile
     -6042: ((0, 0, 200, 344), [
         (BUTTON, (135, 252, 155, 332), "Open"),
         (BUTTON, (104, 252, 124, 332), "Cancel"),
-        (USER | DISABLED, (0, 0, 0, 0), ""),            # balloon help
+        help_item(-6042),                               # balloon help
         (USER | DISABLED, (29, 248, 49, 344), ""),      # volume
         (BUTTON, (56, 252, 76, 332), "Eject"),
         (BUTTON, (79, 252, 99, 332), "Desktop"),
@@ -227,7 +232,7 @@ DIALOGS = {
     -6043: ((0, 0, 188, 344), [
         (BUTTON, (161, 252, 181, 332), "Save"),
         (BUTTON, (130, 252, 150, 332), "Cancel"),
-        (USER | DISABLED, (0, 0, 0, 0), ""),
+        help_item(-6043),
         (USER | DISABLED, (8, 235, 24, 337), ""),
         (BUTTON, (32, 252, 52, 332), "Eject"),
         (BUTTON, (60, 252, 80, 332), "Desktop"),
@@ -236,7 +241,26 @@ DIALOGS = {
         (USER | DISABLED, (88, 251, 89, 333), ""),
         (EDIT, (157, 15, 173, 227), ""),                # file name
         (STAT | DISABLED, (136, 15, 152, 227), ""),     # prompt
-        (USER | DISABLED, (101, 252, 121, 332), ""),    # new folder
+        (BUTTON, (101, 252, 121, 332), "New Folder"),   # new folder
+    ]),
+    # Standard File's own smaller dialogs (refCons 'nfdr', 'rplc', 'err '):
+    # the new folder's name, replacing a file, and what went wrong.
+    -6045: ((0, 0, 100, 280), [
+        (BUTTON, (68, 190, 88, 260), "Create"),
+        (BUTTON, (68, 104, 88, 174), "Cancel"),
+        (STAT | DISABLED, (10, 16, 26, 260), "Name of new folder:"),
+        (EDIT, (34, 19, 50, 257), "untitled folder"),
+    ]),
+    -6046: ((0, 0, 100, 320), [
+        (BUTTON, (68, 230, 88, 300), "Cancel"),
+        (BUTTON, (68, 144, 88, 214), "Replace"),
+        (STAT | DISABLED, (12, 60, 56, 304), "Replace existing \u201c^0\u201d?"),
+        (ICON | DISABLED, (12, 16, 44, 48), b"\x00\x02"),  # the caution icon
+    ]),
+    -6047: ((0, 0, 100, 320), [
+        (BUTTON, (68, 230, 88, 300), "OK"),
+        (STAT | DISABLED, (12, 60, 56, 304), "^0"),
+        (ICON | DISABLED, (12, 16, 44, 48), b"\x00\x00"),  # the stop icon
     ]),
     # The original SFGetFile
     -4000: ((0, 0, 200, 348), [
@@ -260,7 +284,7 @@ DIALOGS = {
         (BUTTON, (32, 217, 50, 287), "Eject"),
         (BUTTON, (58, 217, 76, 287), "Drive"),
         (EDIT, (136, 17, 152, 197), ""),                # file name
-        (USER | DISABLED, (29, 14, 127, 197), ""),      # file list
+        (USER | DISABLED, (29, 14, 95, 197), ""),       # file list, above the prompt
         (USER | DISABLED, (6, 14, 25, 197), ""),        # folder pop-up
         (USER | DISABLED, (89, 209, 90, 297), ""),      # divider
     ]),
@@ -310,7 +334,7 @@ def pstr(text):
 def ditl(items):
     out = bytearray(be16(len(items) - 1))
     for kind, (t, l, b, r), text in items:
-        data = text.encode("mac_roman")
+        data = text if isinstance(text, bytes) else text.encode("mac_roman")
         out += bytes(4) + be16(t) + be16(l) + be16(b) + be16(r) + bytes([kind, len(data)]) + data
         if len(data) & 1:
             out.append(0)

@@ -2397,8 +2397,34 @@ static gaddr in_modal;
 
 bool dialog_modal(gaddr d) { return d && d == in_modal; }
 
+/* A filter of the Toolbox's own, in C (Standard File's dialogs): it sees
+ * each event before the Dialog Manager, as a program's filter would. */
+BB_HOST static dialog_cfilter modal_cfilter;
+BB_HOST static void *modal_cfilter_ctx;
+
+void dialog_modal_cfilter(gaddr d, dialog_cfilter fn, void *ctx, gaddr itemp)
+{
+    dialog_cfilter outer = modal_cfilter;
+    void *outer_ctx = modal_cfilter_ctx;
+    modal_cfilter = fn;
+    modal_cfilter_ctx = ctx;
+    if (d && d != tb_FrontWindow())
+        tb_SelectWindow(d);
+    tb_ModalDialog(0, itemp);
+    modal_cfilter = outer;
+    modal_cfilter_ctx = outer_ctx;
+}
+
+bool dialog_bare_tvector(gaddr p) { return bare_tvector(p); }
+
 void tb_ModalDialog(gaddr filter, gaddr itemp)
 {
+    /* A program's own ModalDialog inside one of ours (from a dialog hook)
+     * has no part in our filter. */
+    dialog_cfilter cfilter = modal_cfilter;
+    void *cfilter_ctx = modal_cfilter_ctx;
+    modal_cfilter = NULL;
+    modal_cfilter_ctx = NULL;
     gaddr d = tb_FrontWindow();
     if (!is_dialog(d) && native_hidden_dialog())
         d = native_hidden_dialog(); /* again, the host showed it last time */
@@ -2416,7 +2442,7 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
         wr16(itemp, 1);
         return;
     }
-    if (host_alert_instead(d, itemp, true, filter))
+    if (!cfilter && host_alert_instead(d, itemp, true, filter))
         return;
     wmhold_dialog_end(); /* a dialog after all: shown */
     if (!WindowRecord_visible(d)) /* the host showed it last time: a dialog now */
@@ -2444,7 +2470,7 @@ void tb_ModalDialog(gaddr filter, gaddr itemp)
                 break;
             }
         }
-        if (call_filter(d, filter, evt, itemp))
+        if (cfilter ? cfilter(d, evt, itemp, cfilter_ctx) : call_filter(d, filter, evt, itemp))
             break;
         if (got && (int16_t)rd16(evt) == updateEvt && !is_dialog(rd32(evt + EventRecord_message_off))) {
             /* Nobody else will handle it during the dialog; don't spin on it. */

@@ -1599,6 +1599,8 @@ func installFileHandler() {
         pathOut[bytes.count] = 0
         return true
     }, nil)
+    // A person works the classic Standard File dialog too (not this handler).
+    machine_set_file_panel(true)
 }
 #endif
 

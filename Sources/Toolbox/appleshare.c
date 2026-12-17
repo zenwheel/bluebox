@@ -251,6 +251,9 @@ static share *share_of(const char *path)
     return NULL;
 }
 
+/* Is the folder on (or under the root of) a mounted AppleShare volume. */
+bool as_is_share_path(const char *path) { return share_of(path) != NULL; }
+
 static share_dir *dir_of(share *sh, const char *path)
 {
     if (!path[0])
