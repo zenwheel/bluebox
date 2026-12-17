@@ -412,6 +412,11 @@ public let knownAddressing: [ProgramKey: Known<Int>] = [
     0x4341_5350: Known(32, program: "Russian Spell Check 6.65 (1997)", /* CASP */
                        why: "stores past a 64-byte block of its globals, over the next block's header: "
                            + "harmless in a 32-bit heap, over the block's size in a 24-bit one"),
+    0x4D44_4D50: Known(32, program: "MacDump V2.1 (1990)", /* MDMP */
+                       why: "has no SIZE resource, so it runs in 24-bit mode; a loop in its CODE 2 fills "
+                           + "12 bytes past an 8-byte handle, over the next block's header before FSDispatch "
+                           + "in a 24-bit heap, where the blocks abut; a 32-bit heap's slack keeps that "
+                           + "header whole"),
     0x4649_4C49: Known(24, program: "File List+ 1.0b1 (1991)", /* FILI */
                        why: "its SIZE says 32-bit clean, but it keeps a flag in its dialog pointer's high "
                            + "byte; in 32-bit mode the dialog calls write through 0x08xxxxxx and over its "
@@ -528,6 +533,10 @@ public let defaultGraceArea = 16
 public let knownGraceAreas: [ProgramKey: Known<Int>] = [
     0x4669_7245: Known(32, program: "Firefall Demo 1.0b (1995)", /* FirE */
                        why: "its demo's 'snd ' resources are empty, and it writes a sample rate 28 bytes into each"),
+    0x4D44_4D50: Known(32, program: "MacDump V2.1 (1990)", /* MDMP */
+                       why: "a loop in its CODE 2 fills 12 bytes past an 8-byte handle; in 32-bit mode the "
+                           + "default 16-byte grace is just consumed, so the wider grace keeps clear margin "
+                           + "off the next block's header"),
 ]
 
 // MARK: The options
